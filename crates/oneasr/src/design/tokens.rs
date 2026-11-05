@@ -116,14 +116,15 @@ pub mod radius {
 pub mod size {
     /// 标题栏高度：与 gpui-kit 原版 TitleBar 的 TITLE_BAR_HEIGHT 一致。
     pub const TITLEBAR: f32 = 34.0;
-    /// 侧栏宽度（≥1200 宽窗口）。14px 标签 + 18px 图标下 208 刚好，不靠加宽换空间。
-    pub const SIDEBAR: f32 = 208.0;
+    /// 侧栏宽度（≥1200 宽窗口）。14px 标签 + 20px 图标下 188 刚好：靠加高加粗换手感，
+    /// 不靠加宽换空间（加宽只会让短标签后面多出一条空白）。
+    pub const SIDEBAR: f32 = 188.0;
     /// 右侧文稿栏宽度。
     pub const RAIL: f32 = 384.0;
     /// 导航行高与行距。
-    pub const NAV_ROW: f32 = 38.0;
+    pub const NAV_ROW: f32 = 42.0;
     /// 导航图标：16px 在一列 14px 文字旁显得小，固定 18。
-    pub const NAV_ICON: f32 = 18.0;
+    pub const NAV_ICON: f32 = 20.0;
     /// 底部状态栏高度。
     pub const STATUS_BAR: f32 = 28.0;
     /// 控件高度。

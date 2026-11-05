@@ -124,67 +124,7 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         .child(top_col)
         .child(div().flex_1())
         .child(bottom_col)
-        .child(engine_card(app))
         .child(div().h(px(space::S3)))
-}
-
-/// 侧栏底部的引擎状态卡：模型 / 后端 / 是否就绪。
-fn engine_card(app: &OneAsrApp) -> Div {
-    let ready = app.start_blocker();
-    let (dot, status, status_fg) = match &ready {
-        None => (color::POSITIVE, "就绪", color::POSITIVE),
-        Some(_) => (color::WARNING, "未就绪", color::WARNING),
-    };
-    let backend = match app.settings.backend.as_str() {
-        "gpu" => "GPU",
-        "cpu" => "CPU",
-        _ => "自动后端",
-    };
-    let model = app.settings.asr_model.replace("-hf", "");
-
-    let mut card = div()
-        .mx(px(space::S2))
-        .p(px(space::S3))
-        .flex()
-        .flex_col()
-        .gap(px(space::S1))
-        .rounded(px(radius::CARD))
-        .bg(color::RAISED)
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(color::FAINT)
-                .child("引擎"),
-        )
-        .child(
-            div()
-                .text_size(px(fs::CELL))
-                .font_weight(FontWeight(500.0))
-                .text_color(color::TEXT)
-                .child(model),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::S1))
-                .child(div().size(px(6.0)).rounded_full().bg(dot))
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(status_fg)
-                        .child(format!("{status} · {backend}")),
-                ),
-        );
-    if let Some(reason) = ready {
-        card = card.child(
-            div()
-                .text_size(px(fs::PILL))
-                .text_color(color::MUTED)
-                .child(reason),
-        );
-    }
-    card
 }
 
 fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Stateful<Div> {
@@ -248,11 +188,6 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Sta
 ///
 /// 引擎状态在切片 2 接上模型探针后放左边；现在不写假的"模型就绪"。
 pub fn status_bar(app: &OneAsrApp) -> Stateful<Div> {
-    let lang = match oneasr_core::i18n::ui_lang() {
-        oneasr_core::i18n::UiLang::Zh => "zh",
-        oneasr_core::i18n::UiLang::En => "en",
-    };
-
     // 消息按性质取色与图标：成功绿、待办琥珀、失败红、普通灰。
     // 颜色不是唯一通道——每类都配一个图标与文字，色盲用户也读得出。
     // 正在跑时状态栏先报进度（比"已加入"重要），跑完再让位给结果消息。
@@ -285,7 +220,7 @@ pub fn status_bar(app: &OneAsrApp) -> Stateful<Div> {
                     )
                     .child(format!("转写中 · {label} · {pct}%")),
             )
-            .child(format!("{} · {lang}", std::env::consts::OS));
+            .child(engines(app));
     }
 
     let (fg, icon) = match app.notice.as_ref().map(|n| n.kind) {
@@ -327,5 +262,59 @@ pub fn status_bar(app: &OneAsrApp) -> Stateful<Div> {
         .text_size(px(fs::META))
         .text_color(color::FAINT)
         .child(left)
-        .child(format!("{} · {lang}", std::env::consts::OS))
+        .child(engines(app))
+}
+
+/// 状态栏右侧：转写引擎与对齐引擎的当前状态。
+///
+/// 显示的是"这台机器现在到底能不能跑、用的是什么"，比原来那串 `windows · zh` 有用。
+fn engines(app: &OneAsrApp) -> Div {
+    let (asr, align) = app.engine_status();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S4))
+        .child(engine_chip("转写", &asr))
+        .child(engine_chip("对齐", &align))
+}
+
+fn engine_chip(kind: &'static str, status: &crate::app::EngineStatus) -> Div {
+    let (dot, fg, tail) = if status.skipped.is_some() {
+        (color::FAINT, color::FAINT, "不参与".to_owned())
+    } else if status.ready {
+        (color::POSITIVE, color::POSITIVE, "就绪".to_owned())
+    } else {
+        // 没就绪时把原因的前半句直接写出来：状态栏要给的是"为什么不行"，
+        // 而不是一个还得去别处查的"未就绪"。
+        let reason = status.reason.as_deref().unwrap_or("未就绪");
+        let short: String = reason
+            .chars()
+            .take_while(|c| *c != ':' && *c != '：')
+            .collect();
+        let short = if short.is_empty() {
+            "未就绪".to_owned()
+        } else {
+            short
+        };
+        (color::WARNING, color::WARNING, short)
+    };
+
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S1))
+        .child(div().size(px(6.0)).rounded_full().bg(dot))
+        .child(
+            div()
+                .text_size(px(fs::PILL))
+                .text_color(color::FAINT)
+                .child(kind),
+        )
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(color::MUTED)
+                .child(status.label.clone()),
+        )
+        .child(div().text_size(px(fs::META)).text_color(fg).child(tail))
 }

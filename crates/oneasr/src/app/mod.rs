@@ -82,6 +82,16 @@ pub enum Msg {
     },
 }
 
+/// 一个引擎（转写 / 对齐）当前的状态，给状态栏用。
+pub struct EngineStatus {
+    pub label: String,
+    pub ready: bool,
+    /// 不参与本次运行的原因（例如纯文本输出时对齐器不需要）。
+    pub skipped: Option<String>,
+    /// 没就绪时的原因。
+    pub reason: Option<String>,
+}
+
 pub(crate) struct OneAsrApp {
     pub(crate) focus: FocusHandle,
     pub(crate) screen: crate::ui::Screen,
@@ -296,6 +306,33 @@ impl OneAsrApp {
     pub(crate) fn select(&mut self, id: &str, cx: &mut Context<Self>) {
         self.selected = Some(id.to_owned());
         cx.notify();
+    }
+
+    /// 转写引擎与对齐引擎的状态（状态栏右下角）。
+    ///
+    /// 判据全部来自 core 的两个 check_*_model_dir，界面**不**自己判断目录里有什么。
+    pub fn engine_status(&self) -> (EngineStatus, EngineStatus) {
+        let asr_err = oneasr_core::asr::check_asr_model_dir(&self.settings.asr_model_dir).err();
+        let timed_output = self.settings.output_srt || self.settings.output_ass;
+        let align_err = if timed_output {
+            oneasr_core::asr::check_aligner_model_dir(&self.settings.aligner_model_dir).err()
+        } else {
+            None
+        };
+        (
+            EngineStatus {
+                label: self.settings.asr_model.replace("-hf", ""),
+                ready: asr_err.is_none(),
+                skipped: None,
+                reason: asr_err.map(|e| e.to_string()),
+            },
+            EngineStatus {
+                label: self.settings.aligner_model.replace("-hf", ""),
+                ready: timed_output && align_err.is_none(),
+                skipped: (!timed_output).then(|| "纯文本输出时不需要".to_owned()),
+                reason: align_err.map(|e| e.to_string()),
+            },
+        )
     }
 
     /// 当前选中的那一行（右栏与文稿屏共用）。
