@@ -117,6 +117,9 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         .flex()
         .flex_col()
         .bg(ink.bg)
+        // 侧栏与画布之间一条 1px 竖线：两者同底色，没有线时读起来是"融成一片"。
+        .border_r_1()
+        .border_color(ink.border)
         .pt(px(space::S3))
         .child(top_col)
         .child(div().flex_1())
