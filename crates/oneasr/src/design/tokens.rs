@@ -114,8 +114,8 @@ pub mod radius {
 /// 尺寸（px）。
 #[allow(dead_code)]
 pub mod size {
-    /// 自绘标题栏高度。
-    pub const TITLEBAR: f32 = 32.0;
+    /// 标题栏高度：与 gpui-kit 原版 TitleBar 的 TITLE_BAR_HEIGHT 一致。
+    pub const TITLEBAR: f32 = 34.0;
     /// 侧栏宽度（≥1200 宽窗口）。
     pub const SIDEBAR: f32 = 230.0;
     /// 右侧文稿栏宽度。

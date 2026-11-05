@@ -1,0 +1,200 @@
+//! 队列屏幕：行、空态、行内动作。
+//!
+//! 视觉来自 `docs/design/screens.md` §3；控件用 gpui-kit 原版（`Button` / `Tag` / `Icon`）。
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::tag::Tag;
+use gpui_kit::component::{Icon, Sizable, Size};
+use gpui_kit::*;
+
+use crate::app::OneAsrApp;
+use crate::app::task::{Task, TaskStatus};
+use crate::design::tokens::{color, fs, radius, size, space};
+
+pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+    if app.tasks.is_empty() {
+        return empty_state().into_any_element();
+    }
+
+    let mut list = div()
+        .id("queue-list")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .overflow_y_scroll()
+        .rounded(px(radius::CARD))
+        .border_1()
+        .border_color(color::BORDER)
+        .bg(color::SURFACE);
+
+    for task in &app.tasks {
+        list = list.child(row(app, task, cx));
+    }
+
+    list.into_any_element()
+}
+
+/// 空态：保留框与标题，第一动作放在数据将出现的位置。
+fn empty_state() -> Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .w(px(520.0))
+                .py(px(space::S8))
+                .px(px(space::S6))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(space::S2))
+                .rounded(px(radius::CARD))
+                .border_1()
+                .border_dashed()
+                .border_color(color::CONTROL)
+                .child(
+                    Icon::new(IconName::AudioLines)
+                        .with_size(Size::Large)
+                        .text_color(color::FAINT),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::BODY))
+                        .text_color(color::MUTED)
+                        .child("还没有任务"),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(color::FAINT)
+                        .child("添加音视频，或把文件拖进窗口"),
+                ),
+        )
+}
+
+fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+    let selected = app.selected.as_deref() == Some(task.id.as_str());
+    let bg = if selected {
+        color::ACCENT_SOFT
+    } else {
+        color::SURFACE
+    };
+    let id = task.id.clone();
+    let remove_id = task.id.clone();
+    let open_path = task.path.clone();
+
+    let icon = if oneasr_core::media::is_video_ext(&task.format) {
+        IconName::Video
+    } else {
+        IconName::AudioLines
+    };
+
+    div()
+        .id(ElementId::Name(format!("row-{}", task.id).into()))
+        .h(px(size::ROW_2))
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(space::S3))
+        .px(px(space::S4))
+        .border_b_1()
+        .border_color(color::RULE)
+        .bg(bg)
+        .cursor_pointer()
+        .hover(|s| s.bg(color::RAISED))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select(&id, cx)))
+        // 媒体类型方块：形状区分音频/视频，不用彩色图标底
+        .child(
+            div()
+                .w(px(40.0))
+                .h(px(40.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(radius::CONTROL))
+                .bg(color::RAISED)
+                .child(Icon::new(icon).small().text_color(color::MUTED)),
+        )
+        // 身份列：文件名 + 第二行事实
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(fs::CELL))
+                        .font_weight(FontWeight(500.0))
+                        .text_color(color::TEXT)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(task.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(color::FAINT)
+                        .child(format!(
+                            "{} · {} · {}",
+                            task.size_label(),
+                            task.duration.label(),
+                            status_label(task.status)
+                        )),
+                ),
+        )
+        // 状态胶囊（原版 Tag）
+        .child(status_tag(task))
+        // 行内动作：打开所在目录、删除
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S1))
+                .child(
+                    Button::new(ElementId::Name(format!("open-{}", task.id).into()))
+                        .ghost()
+                        .icon(IconName::Folder)
+                        .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
+                            let _ = crate::shell::open_containing_folder(&open_path);
+                        })),
+                )
+                .child(
+                    Button::new(ElementId::Name(format!("del-{}", task.id).into()))
+                        .ghost()
+                        .icon(IconName::Trash)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.remove_task(&remove_id, cx);
+                        })),
+                ),
+        )
+}
+
+fn status_label(status: TaskStatus) -> &'static str {
+    match status {
+        TaskStatus::Pending => "待处理",
+        TaskStatus::Queued => "排队中",
+        TaskStatus::Processing => "进行中",
+        TaskStatus::Done => "完成",
+        TaskStatus::Error => "失败",
+    }
+}
+
+fn status_tag(task: &Task) -> Tag {
+    match task.status {
+        TaskStatus::Pending => Tag::secondary().child(status_label(task.status)),
+        TaskStatus::Queued => Tag::info().child(status_label(task.status)),
+        TaskStatus::Processing => Tag::primary().child(status_label(task.status)),
+        TaskStatus::Done => Tag::success().child(status_label(task.status)),
+        TaskStatus::Error => Tag::danger().child(status_label(task.status)),
+    }
+}

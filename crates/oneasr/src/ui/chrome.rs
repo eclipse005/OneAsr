@@ -1,69 +1,40 @@
-//! 窗口外壳：自绘标题栏、侧栏、底部状态栏。
+//! 窗口外壳：标题栏、侧栏、底部状态栏。
 //!
-//! 结构来自 `docs/design/screens.md` §0–2：侧栏贴在页面地面上（open plane），
-//! 画布与侧栏之间没有分隔线；标题栏只有产品标记与窗口控制，不放任何应用内容。
+//! 标题栏直接用 gpui-kit 原版的 `TitleBar`：窗口按钮是它的 SVG 图标，平台判定
+//! （macOS 用系统红绿灯、Linux 服务端装饰时不自绘、最大化/还原切换、双击最大化）
+//! 全在组件内部，本文件不再自己判断。我们只往里放产品标记。
+//!
+//! 侧栏与状态栏是本项目自己的：`None` 是通用组件库不提供的部分（信息架构属于应用）。
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, Sizable, TitleBar};
 use gpui_kit::*;
 
 use crate::design::tokens::{color, fs, radius, size, space};
-use crate::ui::{OneAsrApp, Screen};
+
+/// 每个目的地一个 Lucide 图标（gpui-kit 内置图标集，不自己画）。
+fn screen_icon(screen: Screen) -> IconName {
+    match screen {
+        Screen::Queue => IconName::ListChecks,
+        Screen::Transcript => IconName::FileText,
+        Screen::Hotwords => IconName::Languages,
+        Screen::Stats => IconName::ChartColumn,
+        Screen::Settings => IconName::Settings,
+        Screen::Guide => IconName::Compass,
+    }
+}
+use crate::app::OneAsrApp;
+use crate::ui::Screen;
 
 /// 版本号唯一来源：`Cargo.toml`。别在这里手写。
 pub const APP_VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
-/// 每屏共用的自绘标题栏。
+/// 标题栏：原版 `TitleBar` + 我们的产品标记。
 ///
-/// - Windows：`window_control_area(Drag)` 让系统把这一条当标题栏处理（拖动 / 双击最大化）；
-///   自绘的最小/最大/关闭按钮各自带 `WindowControlArea`，所以系统行为与真标题栏一致。
-/// - Linux（Wayland/X11）：`WindowControlArea` 的命中测试后端不实现，拖动改由 `start_window_move`。
-/// - macOS：`WindowControlArea` 被忽略、红绿灯由系统画（左上角），所以**不画**自绘按钮，
-///   只把左侧内缩出来给红绿灯让位。
-pub fn titlebar() -> Div {
-    let left_pad = if cfg!(target_os = "macos") {
-        78.0
-    } else {
-        12.0
-    };
-
-    let drag = div()
-        .id("titlebar-drag")
-        .flex_1()
-        .h_full()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .pl(px(left_pad))
-        .window_control_area(WindowControlArea::Drag)
-        .child(product_mark());
-
-    #[cfg(target_os = "linux")]
-    let drag = drag.on_mouse_down(
-        MouseButton::Left,
-        |_: &MouseDownEvent, window: &mut Window, _| {
-            window.start_window_move();
-        },
-    );
-
-    let mut bar = div()
-        .h(px(size::TITLEBAR))
-        .w_full()
-        .flex()
-        .items_center()
-        .bg(color::GROUND)
-        .text_size(px(fs::META))
-        .child(drag);
-
-    if !cfg!(target_os = "macos") {
-        bar = bar
-            .child(caption_button("caption-min", WindowControlArea::Min, "—"))
-            .child(caption_button("caption-max", WindowControlArea::Max, "▢"))
-            .child(caption_button(
-                "caption-close",
-                WindowControlArea::Close,
-                "✕",
-            ));
-    }
-    bar
+/// 高度、内边距、拖拽区、窗口控制按钮全部由 `TitleBar` 决定（`TITLE_BAR_HEIGHT = 34`）；
+/// 想改外观走 `ui::init` 里的主题覆盖，不要在这一层重画。
+pub fn titlebar() -> impl IntoElement {
+    TitleBar::new().child(product_mark())
 }
 
 /// 产品标记：accent 方块里三根声波竖条 + 名字 + 版本。
@@ -111,40 +82,6 @@ fn product_mark() -> Div {
                 .text_size(px(fs::PILL))
                 .text_color(color::FAINT)
                 .child(APP_VERSION),
-        )
-}
-
-fn caption_button(id: &'static str, area: WindowControlArea, glyph: &'static str) -> Stateful<Div> {
-    let close = matches!(area, WindowControlArea::Close);
-    let hover = if close {
-        color::NEGATIVE_SOFT
-    } else {
-        color::RAISED
-    };
-
-    div()
-        .id(id)
-        .w(px(40.0))
-        .h_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .window_control_area(area)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .on_click(
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| match area {
-                WindowControlArea::Min => window.minimize_window(),
-                WindowControlArea::Max => window.zoom_window(),
-                WindowControlArea::Close => cx.quit(),
-                WindowControlArea::Drag => {}
-            },
-        )
-        .child(
-            div()
-                .text_size(px(fs::PILL))
-                .text_color(color::MUTED)
-                .child(glyph),
         )
 }
 
@@ -218,6 +155,8 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Sta
         .font_weight(weight)
         .text_color(fg)
         .cursor_pointer()
+        .gap(px(space::S2))
+        .child(Icon::new(screen_icon(screen)).small().text_color(fg))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             if this.screen != screen {
                 this.screen = screen;
@@ -236,7 +175,7 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Sta
 /// 底部状态栏：左产品版本，右界面语言与平台。
 ///
 /// 引擎状态在切片 2 接上模型探针后放左边；现在不写假的"模型就绪"。
-pub fn status_bar() -> Div {
+pub fn status_bar(app: &OneAsrApp) -> Div {
     let lang = match oneasr_core::i18n::ui_lang() {
         oneasr_core::i18n::UiLang::Zh => "zh",
         oneasr_core::i18n::UiLang::En => "en",
@@ -254,6 +193,6 @@ pub fn status_bar() -> Div {
         .bg(color::GROUND)
         .text_size(px(fs::META))
         .text_color(color::FAINT)
-        .child(format!("OneAsr {APP_VERSION}"))
+        .child(app.notice.clone().unwrap_or_else(|| app.queue_summary()))
         .child(format!("{} · {lang}", std::env::consts::OS))
 }

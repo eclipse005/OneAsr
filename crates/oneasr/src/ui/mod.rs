@@ -1,14 +1,20 @@
-//! 根视图：当前屏幕 + 全局状态。
+//! 根视图：外壳 + 当前屏幕。
 //!
-//! 切片 1 只搭外壳：六个屏幕能切换，队列给出空态，状态栏显示版本与语言。
-//! 队列、运行控制、设置、文稿、热词、统计的业务在后续切片接入（`docs/design/architecture.md` §5）。
+//! 状态在 [`crate::app::OneAsrApp`]，这里只负责画。可见组件全部来自 gpui-kit 原版
+//! （`TitleBar` / `Button` / `Tag` / `Icon` / `Theme`），本文件不重画控件。
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Theme;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::*;
 
-use crate::design::tokens::{color, fs, radius, size, space};
+use crate::app::OneAsrApp;
+use crate::design::tokens::{color, fs, size, space};
 
 pub mod chrome;
+pub mod queue;
 
+/// 侧栏的六个目的地。`nav_label` 同时是全应用的屏幕名与导航 id。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
     Queue,
@@ -20,7 +26,6 @@ pub enum Screen {
 }
 
 impl Screen {
-    /// 侧栏标签（同时用作导航项的稳定 id）。
     pub fn nav_label(self) -> &'static str {
         match self {
             Screen::Queue => "队列",
@@ -45,20 +50,52 @@ impl Screen {
     }
 }
 
-pub struct OneAsrApp {
-    pub screen: Screen,
-    pub focus: FocusHandle,
+/// 把 gpui-component 的主题对齐到本项目的 token。
+///
+/// 只覆盖几项颜色（标题栏与其分割线、页面背景、次级悬停/按下），其余用原版默认：
+/// 组件的行为与视觉都是库自己的，我们只把颜色接到自己的调色板上。
+pub fn init(cx: &mut App) {
+    Theme::update(cx, |theme| {
+        theme.title_bar = Hsla::from(color::GROUND);
+        theme.title_bar_border = Hsla::from(color::GROUND);
+        theme.background = Hsla::from(color::GROUND);
+        theme.secondary_hover = Hsla::from(color::RAISED);
+        theme.secondary_active = Hsla::from(color::BORDER);
+        theme.primary = Hsla::from(color::ACCENT);
+        theme.primary_foreground = Hsla::from(color::SURFACE);
+    });
+}
+
+impl Render for OneAsrApp {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("oneasr-root")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(color::GROUND)
+            .text_color(color::TEXT)
+            .can_drop(|drag, _, _| drag.is::<ExternalPaths>())
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.add_paths(paths.paths().to_vec(), cx);
+            }))
+            .child(chrome::titlebar())
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .child(chrome::sidebar(self, cx))
+                    .child(self.canvas(cx)),
+            )
+            .child(chrome::status_bar(self))
+    }
 }
 
 impl OneAsrApp {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        Self {
-            screen: Screen::Queue,
-            focus: cx.focus_handle(),
-        }
-    }
-
-    fn canvas(&self) -> impl IntoElement {
+    fn canvas(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex_1()
             .min_w_0()
@@ -67,12 +104,45 @@ impl OneAsrApp {
             .flex_col()
             .px(px(space::S6))
             .pt(px(space::S6))
-            .child(self.title_row())
-            .child(self.body())
+            .child(self.title_row(cx))
+            .child(match self.screen {
+                Screen::Queue => queue::render(self, cx).into_any_element(),
+                other => placeholder(other),
+            })
     }
 
-    /// 标题行：h1 + 副行（一句话事实），右侧留给该屏的主操作。
-    fn title_row(&self) -> impl IntoElement {
+    /// 标题行：h1 + 副行（一句话事实）+ 右侧主操作。
+    fn title_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut right = div().flex().items_center().gap(px(space::S2));
+        if self.screen == Screen::Queue {
+            right = right
+                .child(
+                    Button::new("add-files")
+                        .secondary()
+                        .icon(IconName::FileText)
+                        .label("文稿")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.pick_files(cx);
+                        })),
+                )
+                .child(
+                    Button::new("clear-all")
+                        .ghost()
+                        .icon(IconName::Trash)
+                        .label("清空")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx))),
+                )
+                .child(
+                    Button::new("add-media")
+                        .primary()
+                        .icon(IconName::Plus)
+                        .label("添加")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.pick_files(cx);
+                        })),
+                );
+        }
+
         div()
             .w_full()
             .flex()
@@ -95,126 +165,55 @@ impl OneAsrApp {
                         div()
                             .text_size(px(fs::META))
                             .text_color(color::FAINT)
-                            .child(self.screen.question()),
+                            .child(match self.screen {
+                                Screen::Queue => self.queue_summary(),
+                                other => other.question().to_owned(),
+                            }),
                     ),
             )
-    }
-
-    fn body(&self) -> impl IntoElement {
-        div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(match self.screen {
-                Screen::Queue => queue_body().into_any_element(),
-                other => placeholder(other).into_any_element(),
-            })
+            .child(right)
     }
 }
 
-/// 队列空态：保留框与标题，把第一动作放在数据将出现的位置（`screens.md` §3.3）。
-fn queue_body() -> Div {
-    div().flex_1().min_h_0().w_full().child(
-        div()
-            .w_full()
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .w(px(520.0))
-                    .py(px(space::S8))
-                    .px(px(space::S6))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(space::S2))
-                    .rounded(px(radius::CARD))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(color::CONTROL)
-                    .child(
-                        div()
-                            .text_size(px(fs::BODY))
-                            .text_color(color::MUTED)
-                            .child("还没有任务"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(fs::META))
-                            .text_color(color::FAINT)
-                            .child("导入与拖放在下一片接入"),
-                    ),
-            ),
-    )
+/// 其他屏幕：先给出名字与问题，内容在后续切片填。
+fn placeholder(screen: Screen) -> AnyElement {
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .w(px(520.0))
+                .py(px(space::S8))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(space::S2))
+                .rounded(px(crate::design::tokens::radius::CARD))
+                .border_1()
+                .border_dashed()
+                .border_color(color::CONTROL)
+                .child(
+                    div()
+                        .text_size(px(fs::BODY))
+                        .text_color(color::MUTED)
+                        .child(format!("{} · 待接入", screen.nav_label())),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(color::FAINT)
+                        .child("本屏在后续切片接入"),
+                ),
+        )
+        .into_any_element()
 }
 
-/// 其他屏幕：先给出这一屏的名字与一个问题，内容在后续切片填。
-fn placeholder(screen: Screen) -> Div {
-    div().flex_1().min_h_0().w_full().child(
-        div()
-            .w_full()
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .w(px(520.0))
-                    .py(px(space::S8))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(space::S2))
-                    .rounded(px(radius::CARD))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(color::CONTROL)
-                    .child(
-                        div()
-                            .text_size(px(fs::BODY))
-                            .text_color(color::MUTED)
-                            .child(format!("{} · 待接入", screen.nav_label())),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(fs::META))
-                            .text_color(color::FAINT)
-                            .child("本屏在后续切片接入"),
-                    ),
-            ),
-    )
-}
-
-impl Render for OneAsrApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("oneasr-root")
-            .track_focus(&self.focus)
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(color::GROUND)
-            .text_color(color::TEXT)
-            .child(chrome::titlebar())
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .child(chrome::sidebar(self, cx))
-                    .child(div().flex_1().min_w_0().child(self.canvas())),
-            )
-            .child(chrome::status_bar())
-    }
-}
-
-/// 状态栏与尺寸常量在这里被引用一次，保证 `size` 模块不会因为切片尚未用到而报警。
+/// 尺寸常量在这里被引用一次，避免切片未用到的 token 报 dead_code。
 #[allow(dead_code)]
-fn _layout_anchor() -> (Pixels, Pixels) {
-    (px(size::SIDEBAR), px(size::RAIL))
+fn _layout_anchor() -> Pixels {
+    px(size::RAIL)
 }

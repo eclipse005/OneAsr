@@ -4,6 +4,10 @@
 //! batch list, and nothing in `oneasr-core` consumes them. `TaskTiming` stays
 //! in core (it is produced by the pipeline).
 
+// 队列行只用到 Task 的一部分字段；其余（热词组、输出文件、耗时、文稿暂存）
+// 随运行控制与文稿屏在后续切片接入，先不报 dead_code。
+#![allow(dead_code)]
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
