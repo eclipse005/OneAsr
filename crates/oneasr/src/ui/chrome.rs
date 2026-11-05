@@ -204,6 +204,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &App) -> Stateful<Div> {
             .border_color(ink.border)
             .bg(ink.bg)
             .text_size(px(fs::META))
+            .child(engines(app, &ink))
             .child(
                 div()
                     .flex()
@@ -216,21 +217,30 @@ pub fn status_bar(app: &OneAsrApp, cx: &App) -> Stateful<Div> {
                             .text_color(ink.accent),
                     )
                     .child(format!("转写中 · {label} · {pct}%")),
-            )
-            .child(engines(app, &ink));
+            );
     }
 
-    let (fg, icon) = match app.notice.as_ref().map(|n| n.kind) {
-        Some(NoticeKind::Ok) => (ink.success, Some(IconName::CircleCheck)),
-        Some(NoticeKind::Warn) => (ink.warn, Some(IconName::TriangleAlert)),
-        Some(NoticeKind::Error) => (ink.danger, Some(IconName::CircleX)),
-        Some(NoticeKind::Info) | None => (ink.muted, None),
+    // 有未保存的改动时先报这个：否则刚保存过的消息会一直挂着，
+    // 用户改完东西看到的还是"已保存"（实测反馈过）。
+    let dirty = app.hotword_dirty || app.settings_dirty;
+    let (fg, icon) = if dirty {
+        (ink.warn, Some(IconName::TriangleAlert))
+    } else {
+        match app.notice.as_ref().map(|n| n.kind) {
+            Some(NoticeKind::Ok) => (ink.success, Some(IconName::CircleCheck)),
+            Some(NoticeKind::Warn) => (ink.warn, Some(IconName::TriangleAlert)),
+            Some(NoticeKind::Error) => (ink.danger, Some(IconName::CircleX)),
+            Some(NoticeKind::Info) | None => (ink.muted, None),
+        }
     };
-    let text = app
-        .notice
-        .as_ref()
-        .map(|n: &Notice| n.text.clone())
-        .unwrap_or_else(|| app.queue_summary());
+    let text = if dirty {
+        "有未保存的改动".to_owned()
+    } else {
+        app.notice
+            .as_ref()
+            .map(|n: &Notice| n.text.clone())
+            .unwrap_or_else(|| app.queue_summary())
+    };
 
     let mut left = div()
         .flex()
@@ -258,8 +268,9 @@ pub fn status_bar(app: &OneAsrApp, cx: &App) -> Stateful<Div> {
         .bg(ink.bg)
         .text_size(px(fs::META))
         .text_color(ink.faint)
-        .child(left)
+        // 左侧放引擎状态（常驻信息），右侧放这次操作的消息（按人习惯靠右）。
         .child(engines(app, &ink))
+        .child(left)
 }
 
 /// 状态栏右侧：转写引擎与对齐引擎的当前状态。
