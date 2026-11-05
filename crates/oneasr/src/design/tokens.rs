@@ -116,8 +116,8 @@ pub mod radius {
 pub mod size {
     /// 标题栏高度：与 gpui-kit 原版 TitleBar 的 TITLE_BAR_HEIGHT 一致。
     pub const TITLEBAR: f32 = 34.0;
-    /// 侧栏宽度（≥1200 宽窗口）。
-    pub const SIDEBAR: f32 = 230.0;
+    /// 侧栏宽度（≥1200 宽窗口）。14px 标签 + 18px 图标下 208 刚好，不靠加宽换空间。
+    pub const SIDEBAR: f32 = 208.0;
     /// 右侧文稿栏宽度。
     pub const RAIL: f32 = 384.0;
     /// 导航行高与行距。

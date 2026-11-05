@@ -96,7 +96,6 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
     const BOTTOM: &[Screen] = &[Screen::Settings, Screen::Guide];
 
     let mut top_col = div().flex().flex_col().px(px(space::S2));
-    top_col = top_col.child(group_label("工作台"));
     for screen in TOP {
         top_col = top_col.child(nav_item(app, *screen, cx));
     }
@@ -105,8 +104,10 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         .flex()
         .flex_col()
         .px(px(space::S2))
-        .pt(px(space::S2))
-        .child(group_label("偏好"));
+        .pt(px(space::S3))
+        .mt(px(space::S2))
+        .border_t_1()
+        .border_color(color::RULE);
     for screen in BOTTOM {
         bottom_col = bottom_col.child(nav_item(app, *screen, cx));
     }
@@ -125,17 +126,6 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         .child(bottom_col)
         .child(engine_card(app))
         .child(div().h(px(space::S3)))
-}
-
-/// 侧栏分组标题：12px 灰，给下面的行为一个层级（不是装饰）。
-fn group_label(text: &'static str) -> Div {
-    div()
-        .pt(px(space::S4))
-        .pb(px(space::S1))
-        .px(px(space::S3))
-        .text_size(px(fs::META))
-        .text_color(color::FAINT)
-        .child(text)
 }
 
 /// 侧栏底部的引擎状态卡：模型 / 后端 / 是否就绪。

@@ -186,6 +186,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                         .small()
                         .icon(IconName::Folder)
                         .accessibility_label("打开所在文件夹")
+                        .tooltip("打开所在文件夹")
                         .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
                             let _ = crate::shell::open_containing_folder(&open_path);
                         })),
@@ -196,6 +197,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                         .small()
                         .icon(IconName::Trash)
                         .accessibility_label("删除这一行")
+                        .tooltip("删除这一行")
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.remove_task(&remove_id, cx);
                         })),
@@ -255,6 +257,7 @@ fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
                 .small()
                 .icon(IconName::Square)
                 .accessibility_label("停止转写")
+                .tooltip("停止转写")
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.stop_task(&id, cx);
                 }))
@@ -267,6 +270,7 @@ fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
                 .small()
                 .icon(IconName::Play)
                 .accessibility_label("开始转写")
+                .tooltip("开始转写这一行")
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.start_task(&id, cx);
                 }))

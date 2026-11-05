@@ -124,7 +124,7 @@ impl OneAsrApp {
             .items_center()
             .justify_between()
             .gap(px(space::S4))
-            .pb(px(space::S4))
+            .pb(px(space::S5))
             .child(match self.screen {
                 Screen::Queue => queue::context(self),
                 Screen::Transcript => transcript::context(self, cx),

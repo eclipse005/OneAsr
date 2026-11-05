@@ -68,13 +68,14 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     div()
         .flex()
         .items_center()
-        .gap(px(space::S3))
+        .gap(px(space::S4))
         .child(
             Button::new("tr-back")
                 .ghost()
                 .small()
                 .icon(IconName::ArrowLeft)
                 .label("队列")
+                .tooltip("返回队列（选中行不变）")
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_to_queue(cx))),
         )
         .child(
@@ -83,6 +84,7 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .small()
                 .icon(IconName::ChevronLeft)
                 .accessibility_label("上一条任务")
+                .tooltip("上一条任务")
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.select_prev_task(cx))),
         )
         .child(
@@ -91,9 +93,10 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .small()
                 .icon(IconName::ChevronRight)
                 .accessibility_label("下一条任务")
+                .tooltip("下一条任务")
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.select_next_task(cx))),
         )
-        .child(lines)
+        .child(div().flex_1().min_w_0().child(lines))
         .into_any_element()
 }
 
@@ -119,6 +122,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .secondary()
                 .icon(IconName::Scissors)
                 .label("智能断句")
+                .tooltip("智能断句：只拆过长的行，一个字都不动")
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.smart_break(&smart_id, cx);
                 })),
@@ -127,7 +131,8 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             Button::new("tr-polish")
                 .ghost()
                 .icon(IconName::WandSparkles)
-                .label("美化")
+                .accessibility_label("美化")
+                .tooltip("美化：标点、全半角、中英文之间加空格（不改行）")
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.polish(&polish_id, cx);
                 })),
@@ -136,7 +141,8 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             Button::new("tr-reread")
                 .ghost()
                 .icon(IconName::RefreshCw)
-                .label("重新读取")
+                .accessibility_label("重新读取")
+                .tooltip("重新读取：丢掉暂存改动，回到文件里的内容")
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.reread_transcript(&reread_id, cx);
                 })),
@@ -145,7 +151,8 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             Button::new("tr-remove")
                 .ghost()
                 .icon(IconName::Trash)
-                .label("移除")
+                .accessibility_label("移除文稿")
+                .tooltip("移除文稿：只解除绑定，不改动文件")
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.remove_transcript(&remove_id, cx);
                 })),
