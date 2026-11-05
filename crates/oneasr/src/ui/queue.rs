@@ -110,6 +110,11 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         .bg(bg)
         .cursor_pointer()
         .hover(|s| s.bg(color::RAISED))
+        // 无障碍：一行在 UIA 里就是一个可选中项，名字给出文件名与状态。
+        .role(Role::ListItem)
+        .aria_label(format!("{} · {}", task.name, status_label(task.status)))
+        .accessibility_id(format!("task-{}", task.id))
+        .aria_selected(selected)
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select(&id, cx)))
         // 媒体类型方块：形状区分音频/视频，不用彩色图标底
         .child(
@@ -164,6 +169,9 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         .child(vocal_chip(task, cx))
         // 状态胶囊（原版 Tag）
         .child(status_tag(task))
+        // 文稿状态：挂着文稿时是 accent 浅底（一眼看得出这行走文稿而不是识别），
+        // 没挂时是灰色的「加上」入口。点它都进文稿屏 —— 队列与文稿屏由此连通。
+        .child(transcript_button(app, task, cx))
         // 运行 / 停止：整个产品最主要的一个动作，永远可见
         .child(run_button(task, cx))
         // 行内动作：打开所在目录、删除
@@ -177,6 +185,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                         .ghost()
                         .small()
                         .icon(IconName::Folder)
+                        .accessibility_label("打开所在文件夹")
                         .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
                             let _ = crate::shell::open_containing_folder(&open_path);
                         })),
@@ -186,6 +195,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                         .ghost()
                         .small()
                         .icon(IconName::Trash)
+                        .accessibility_label("删除这一行")
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.remove_task(&remove_id, cx);
                         })),
@@ -244,6 +254,7 @@ fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
                 .ghost()
                 .small()
                 .icon(IconName::Square)
+                .accessibility_label("停止转写")
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.stop_task(&id, cx);
                 }))
@@ -255,6 +266,7 @@ fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
                 .secondary()
                 .small()
                 .icon(IconName::Play)
+                .accessibility_label("开始转写")
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.start_task(&id, cx);
                 }))
@@ -281,6 +293,7 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
 
     Toggle::new(ElementId::Name(format!("lang-{}", task.id).into()))
         .outline()
+        .tooltip(format!("语言：{label}（点击切换）"))
         .child(chip_body(IconName::Languages, label))
         .checked(false)
         .disabled(locked)
@@ -295,6 +308,11 @@ fn vocal_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let id = task.id.clone();
     Toggle::new(ElementId::Name(format!("vocal-{}", task.id).into()))
         .outline()
+        .tooltip(if task.vocal_separation {
+            "人声分离：开"
+        } else {
+            "人声分离：关"
+        })
         .child(chip_body(IconName::AudioWaveform, "分离"))
         .checked(task.vocal_separation)
         .disabled(locked)
@@ -311,4 +329,52 @@ fn chip_body(icon: IconName, label: &'static str) -> impl IntoElement {
         .gap(px(space::S1))
         .child(Icon::new(icon).small())
         .child(div().text_size(px(fs::META)).child(label))
+}
+
+/// 行内的文稿入口：把"这一行有没有文稿"变成看得见的状态。
+///
+/// 交互约定（两屏由此关联）：
+/// - 没文稿：灰色 + 图标，点击 = 选文件挂上；挂上后原地变 accent 浅底。
+/// - 有文稿：accent 浅底，点击 = 直接打开文稿屏并选中这一行（不是再弹一次选择器）。
+/// - 运行中：禁用（文稿是本次运行的输入，改不得）。
+fn transcript_button(
+    app: &OneAsrApp,
+    task: &Task,
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
+    let attached = task.transcript.is_some();
+    let locked = task.status.locks_transcript_actions();
+    let id = task.id.clone();
+    let bg = if attached {
+        color::ACCENT_SOFT
+    } else {
+        color::SURFACE
+    };
+    let fg = if attached {
+        color::ACCENT_INK
+    } else {
+        color::MUTED
+    };
+    let lines = task
+        .transcript
+        .as_ref()
+        .map(|t| t.line_count())
+        .unwrap_or_default();
+    let label = if attached {
+        format!("文稿 · {lines} 行")
+    } else {
+        "加文稿".to_owned()
+    };
+
+    let _ = app;
+    Button::new(ElementId::Name(format!("tr-{}", task.id).into()))
+        .small()
+        .icon(IconName::FileText)
+        .label(label)
+        .disabled(locked)
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.open_transcript_for(&id, cx);
+        }))
+        .text_color(fg)
+        .bg(bg)
 }

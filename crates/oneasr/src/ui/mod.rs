@@ -119,15 +119,6 @@ impl OneAsrApp {
         if self.screen == Screen::Queue {
             right = right
                 .child(
-                    Button::new("add-files")
-                        .secondary()
-                        .icon(IconName::FileText)
-                        .label("文稿")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.pick_files(cx);
-                        })),
-                )
-                .child(
                     Button::new("start-all")
                         .secondary()
                         .icon(IconName::Play)

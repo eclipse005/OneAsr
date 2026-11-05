@@ -304,6 +304,52 @@ impl OneAsrApp {
         self.tasks.iter().find(|t| t.id == id)
     }
 
+    /// 队列行上的文稿入口：有文稿就进文稿屏看它，没有就选一份挂上。
+    pub(crate) fn open_transcript_for(&mut self, id: &str, cx: &mut Context<Self>) {
+        let attached = self
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.transcript.is_some())
+            .unwrap_or(false);
+        self.selected = Some(id.to_owned());
+        if attached {
+            self.screen = crate::ui::Screen::Transcript;
+            cx.notify();
+        } else {
+            self.pick_transcript(id, cx);
+        }
+    }
+
+    /// 回队列（文稿屏的返回）。
+    pub(crate) fn go_to_queue(&mut self, cx: &mut Context<Self>) {
+        self.screen = crate::ui::Screen::Queue;
+        cx.notify();
+    }
+
+    /// 在文稿屏里切上一条 / 下一条（不用回队列再点一次）。
+    pub(crate) fn select_next_task(&mut self, cx: &mut Context<Self>) {
+        self.step_selection(1, cx);
+    }
+
+    pub(crate) fn select_prev_task(&mut self, cx: &mut Context<Self>) {
+        self.step_selection(-1, cx);
+    }
+
+    fn step_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.tasks.is_empty() {
+            return;
+        }
+        let current = self
+            .selected
+            .as_deref()
+            .and_then(|id| self.tasks.iter().position(|t| t.id == id))
+            .unwrap_or(0) as isize;
+        let next = (current + delta).rem_euclid(self.tasks.len() as isize) as usize;
+        self.selected = Some(self.tasks[next].id.clone());
+        cx.notify();
+    }
+
     /// 队列副行用的一句话事实。
     pub(crate) fn queue_summary(&self) -> String {
         if self.tasks.is_empty() {

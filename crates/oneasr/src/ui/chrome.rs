@@ -7,7 +7,7 @@
 //! 侧栏与状态栏是本项目自己的：`None` 是通用组件库不提供的部分（信息架构属于应用）。
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{Icon, Sizable, TitleBar};
+use gpui_kit::component::{Icon, Sizable, Size as CompSize, TitleBar};
 use gpui_kit::*;
 
 use crate::design::tokens::{color, fs, radius, size, space};
@@ -96,6 +96,7 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
     const BOTTOM: &[Screen] = &[Screen::Settings, Screen::Guide];
 
     let mut top_col = div().flex().flex_col().px(px(space::S2));
+    top_col = top_col.child(group_label("工作台"));
     for screen in TOP {
         top_col = top_col.child(nav_item(app, *screen, cx));
     }
@@ -105,12 +106,13 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         .flex_col()
         .px(px(space::S2))
         .pt(px(space::S2))
-        .border_t_1()
-        .border_color(color::RULE);
+        .child(group_label("偏好"));
     for screen in BOTTOM {
         bottom_col = bottom_col.child(nav_item(app, *screen, cx));
     }
 
+    // 底部不是留白，而是这台机器的引擎状态：模型是谁、后端是什么、能不能开跑。
+    // 一列 230px 的侧栏如果只有 6 行字，剩下的高度读起来就是"没做完"。
     div()
         .w(px(size::SIDEBAR))
         .h_full()
@@ -121,7 +123,78 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         .child(top_col)
         .child(div().flex_1())
         .child(bottom_col)
+        .child(engine_card(app))
         .child(div().h(px(space::S3)))
+}
+
+/// 侧栏分组标题：12px 灰，给下面的行为一个层级（不是装饰）。
+fn group_label(text: &'static str) -> Div {
+    div()
+        .pt(px(space::S4))
+        .pb(px(space::S1))
+        .px(px(space::S3))
+        .text_size(px(fs::META))
+        .text_color(color::FAINT)
+        .child(text)
+}
+
+/// 侧栏底部的引擎状态卡：模型 / 后端 / 是否就绪。
+fn engine_card(app: &OneAsrApp) -> Div {
+    let ready = app.start_blocker();
+    let (dot, status, status_fg) = match &ready {
+        None => (color::POSITIVE, "就绪", color::POSITIVE),
+        Some(_) => (color::WARNING, "未就绪", color::WARNING),
+    };
+    let backend = match app.settings.backend.as_str() {
+        "gpu" => "GPU",
+        "cpu" => "CPU",
+        _ => "自动后端",
+    };
+    let model = app.settings.asr_model.replace("-hf", "");
+
+    let mut card = div()
+        .mx(px(space::S2))
+        .p(px(space::S3))
+        .flex()
+        .flex_col()
+        .gap(px(space::S1))
+        .rounded(px(radius::CARD))
+        .bg(color::RAISED)
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(color::FAINT)
+                .child("引擎"),
+        )
+        .child(
+            div()
+                .text_size(px(fs::CELL))
+                .font_weight(FontWeight(500.0))
+                .text_color(color::TEXT)
+                .child(model),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S1))
+                .child(div().size(px(6.0)).rounded_full().bg(dot))
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(status_fg)
+                        .child(format!("{status} · {backend}")),
+                ),
+        );
+    if let Some(reason) = ready {
+        card = card.child(
+            div()
+                .text_size(px(fs::PILL))
+                .text_color(color::MUTED)
+                .child(reason),
+        );
+    }
+    card
 }
 
 fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Stateful<Div> {
@@ -151,12 +224,21 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Sta
         .items_center()
         .rounded(px(radius::CONTROL))
         .bg(bg)
-        .text_size(px(fs::CELL))
+        .text_size(px(fs::BODY))
         .font_weight(weight)
         .text_color(fg)
         .cursor_pointer()
-        .gap(px(space::S2))
-        .child(Icon::new(screen_icon(screen)).small().text_color(fg))
+        // 无障碍：导航项要能被读屏与 computer-use 按名字找到（div + on_click 默认不出树）。
+        .role(Role::Button)
+        .aria_label(screen.nav_label())
+        .accessibility_id(format!("nav-{}", screen.nav_label()))
+        .aria_selected(active)
+        .gap(px(space::S3))
+        .child(
+            Icon::new(screen_icon(screen))
+                .with_size(CompSize::Size(px(size::NAV_ICON)))
+                .text_color(fg),
+        )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             if this.screen != screen {
                 this.screen = screen;
@@ -175,7 +257,7 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Sta
 /// 底部状态栏：左产品版本，右界面语言与平台。
 ///
 /// 引擎状态在切片 2 接上模型探针后放左边；现在不写假的"模型就绪"。
-pub fn status_bar(app: &OneAsrApp) -> Div {
+pub fn status_bar(app: &OneAsrApp) -> Stateful<Div> {
     let lang = match oneasr_core::i18n::ui_lang() {
         oneasr_core::i18n::UiLang::Zh => "zh",
         oneasr_core::i18n::UiLang::En => "en",
@@ -186,6 +268,10 @@ pub fn status_bar(app: &OneAsrApp) -> Div {
     // 正在跑时状态栏先报进度（比"已加入"重要），跑完再让位给结果消息。
     if let Some((pct, label)) = app.progress.as_ref() {
         return div()
+            .id("status-bar-progress")
+            .role(Role::Status)
+            .aria_label(format!("转写中 · {label} · {pct}%"))
+            .accessibility_id("status-bar")
             .h(px(size::STATUS_BAR))
             .w_full()
             .flex()
@@ -232,9 +318,13 @@ pub fn status_bar(app: &OneAsrApp) -> Div {
     if let Some(icon) = icon {
         left = left.child(Icon::new(icon).small().text_color(fg));
     }
-    left = left.child(div().text_color(fg).child(text));
+    left = left.child(div().text_color(fg).child(text.clone()));
 
     div()
+        .id("status-bar")
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .accessibility_id("status-bar")
         .h(px(size::STATUS_BAR))
         .w_full()
         .flex()

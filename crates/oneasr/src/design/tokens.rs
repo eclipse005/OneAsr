@@ -121,7 +121,9 @@ pub mod size {
     /// 右侧文稿栏宽度。
     pub const RAIL: f32 = 384.0;
     /// 导航行高与行距。
-    pub const NAV_ROW: f32 = 32.0;
+    pub const NAV_ROW: f32 = 38.0;
+    /// 导航图标：16px 在一列 14px 文字旁显得小，固定 18。
+    pub const NAV_ICON: f32 = 18.0;
     /// 底部状态栏高度。
     pub const STATUS_BAR: f32 = 28.0;
     /// 控件高度。

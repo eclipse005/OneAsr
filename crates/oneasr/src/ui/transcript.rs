@@ -41,6 +41,33 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         summary.push_str(" · 来自粘贴");
     }
 
+    // 上一条 / 下一条：文稿屏不锁定在某一行，同批任务可以直接翻，
+    // 不用回队列再点一次（这是两屏之间最容易丢的一条路径）。
+    let mut nav = div().flex().items_center().gap(px(space::S1));
+    nav = nav
+        .child(
+            Button::new("tr-back")
+                .ghost()
+                .small()
+                .icon(IconName::ArrowLeft)
+                .label("队列")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_to_queue(cx))),
+        )
+        .child(
+            Button::new("tr-prev")
+                .ghost()
+                .small()
+                .icon(IconName::ChevronLeft)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.select_prev_task(cx))),
+        )
+        .child(
+            Button::new("tr-next")
+                .ghost()
+                .small()
+                .icon(IconName::ChevronRight)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.select_next_task(cx))),
+        );
+
     let mut toolbar = div().flex().items_center().gap(px(space::S2));
     let smart_id = id.clone();
     let polish_id = id.clone();
@@ -98,6 +125,10 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     for (ix, line) in lines.iter().enumerate() {
         list = list.child(
             div()
+                .id(ElementId::Name(format!("line-{ix}").into()))
+                .role(Role::Paragraph)
+                .aria_label((*line).to_owned())
+                .accessibility_id(format!("line-{ix}"))
                 .flex()
                 .items_start()
                 .gap(px(space::S4))
@@ -156,7 +187,14 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                                 .child(summary),
                         ),
                 )
-                .child(toolbar),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S4))
+                        .child(nav)
+                        .child(toolbar),
+                ),
         )
         .child(list)
         .into_any_element()
