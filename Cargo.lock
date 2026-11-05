@@ -5528,6 +5528,7 @@ dependencies = [
  "png 0.18.1",
  "rfd",
  "rodio",
+ "serde_json",
  "tray-icon",
  "windows 0.62.2",
  "winresource",

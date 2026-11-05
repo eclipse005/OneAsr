@@ -144,16 +144,24 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                     div()
                         .text_size(px(fs::META))
                         .text_color(color::FAINT)
-                        .child(format!(
-                            "{} · {} · {}",
-                            task.size_label(),
-                            task.duration.label(),
-                            status_label(task.status)
-                        )),
+                        .child(match task.status {
+                            TaskStatus::Processing => match app.progress.as_ref() {
+                                Some((pct, label)) => format!("{label} · {pct}%"),
+                                None => "进行中".to_owned(),
+                            },
+                            _ => format!(
+                                "{} · {} · {}",
+                                task.size_label(),
+                                task.duration.label(),
+                                status_label(task.status)
+                            ),
+                        }),
                 ),
         )
         // 状态胶囊（原版 Tag）
         .child(status_tag(task))
+        // 运行 / 停止：整个产品最主要的一个动作，永远可见
+        .child(run_button(task, cx))
         // 行内动作：打开所在目录、删除
         .child(
             div()
@@ -196,5 +204,31 @@ fn status_tag(task: &Task) -> Tag {
         TaskStatus::Processing => Tag::primary().child(status_label(task.status)),
         TaskStatus::Done => Tag::success().child(status_label(task.status)),
         TaskStatus::Error => Tag::danger().child(status_label(task.status)),
+    }
+}
+
+/// 行尾的运行 / 停止按钮。
+fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+    let id = task.id.clone();
+    match task.status {
+        TaskStatus::Processing | TaskStatus::Queued => {
+            Button::new(ElementId::Name(format!("stop-{}", task.id).into()))
+                .ghost()
+                .icon(IconName::Square)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.stop_task(&id, cx);
+                }))
+                .into_any_element()
+        }
+        _ => {
+            let id = task.id.clone();
+            Button::new(ElementId::Name(format!("run-{}", task.id).into()))
+                .primary()
+                .icon(IconName::Play)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.start_task(&id, cx);
+                }))
+                .into_any_element()
+        }
     }
 }

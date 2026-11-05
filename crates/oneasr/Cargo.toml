@@ -16,6 +16,7 @@ oneasr-core = { workspace = true }
 # 整条 UI 栈来自 GPUI Kit：gpui-pre（Zed 0.3.11 快照）+ 平台后端 + 组件。钉死版本。
 gpui-kit = "=0.9.0"
 anyhow = { workspace = true }
+serde_json = { workspace = true }
 rfd = "0.15"
 # Cross-platform native audio output; WAV assets stay embedded in the binary.
 rodio = { version = "0.22.2", default-features = false, features = ["playback", "hound"] }

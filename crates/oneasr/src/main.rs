@@ -64,16 +64,26 @@ fn main() {
                 ..TitleBar::window_options()
             };
 
-            // 命令行带进来的文件直接进队列（也用于真机手测与“打开方式”集成）。
-            let initial: Vec<std::path::PathBuf> = std::env::args_os()
-                .skip(1)
-                .map(std::path::PathBuf::from)
-                .filter(|p| p.exists())
-                .collect();
+            // --run：带文件启动时立即开跑第一条（"打开方式"与真机验证都走它）。
+            let mut auto_run = false;
+            let mut initial: Vec<std::path::PathBuf> = Vec::new();
+            for arg in std::env::args_os().skip(1) {
+                if arg == "--run" {
+                    auto_run = true;
+                    continue;
+                }
+                let path = std::path::PathBuf::from(&arg);
+                if path.exists() {
+                    initial.push(path);
+                }
+            }
 
             gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| {
-                    let app = OneAsrApp::new(cx, initial);
+                    let mut app = OneAsrApp::new(cx, initial);
+                    if auto_run {
+                        app.run_first(cx);
+                    }
                     app.focus.focus(window, cx);
                     app
                 })

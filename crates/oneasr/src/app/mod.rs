@@ -12,6 +12,7 @@ use oneasr_core::settings::Settings;
 
 use crate::app::task::{Task, TaskStatus, accept_input_path};
 
+pub mod runner;
 pub mod task;
 
 /// 后台线程回到 UI 的消息。
@@ -20,6 +21,11 @@ pub enum Msg {
     Picked(Vec<PathBuf>),
     /// 时长探针回来了。
     Duration { id: String, secs: Option<f64> },
+    /// 转写进程的事件。
+    Run {
+        id: String,
+        event: crate::app::runner::RunEvent,
+    },
 }
 
 pub(crate) struct OneAsrApp {
@@ -33,6 +39,12 @@ pub(crate) struct OneAsrApp {
     pub(crate) picking: bool,
     /// 状态栏一句话（成功/失败的即时反馈）。
     pub(crate) notice: Option<String>,
+    /// 正在跑的转写进程（同一时刻只有一个）。
+    child: Option<std::process::Child>,
+    /// 当前进度：百分比 + 阶段标签。
+    pub(crate) progress: Option<(u32, String)>,
+    /// 上一个 Done/Failed 之后是否已经推进过队列（防 Exited 重复推进）。
+    advanced: bool,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
 }
@@ -52,9 +64,16 @@ impl OneAsrApp {
             selected: None,
             picking: false,
             notice: None,
+            child: None,
+            progress: None,
+            advanced: false,
             tx,
             rx,
         };
+        // 启动即把能不能开跑的结论说出来：禁用按钮不该让人猜原因。
+        if let Err(reason) = app.settings.can_start() {
+            app.notice = Some(reason);
+        }
         app.start_pump(cx);
         if !initial.is_empty() {
             app.add_paths(initial, cx);
@@ -94,6 +113,7 @@ impl OneAsrApp {
                 self.picking = false;
                 self.add_paths(paths, cx);
             }
+            Msg::Run { id, event } => self.apply_run(id, event, cx),
             Msg::Duration { id, secs } => {
                 if let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) {
                     task.duration = match secs {
@@ -202,5 +222,151 @@ impl OneAsrApp {
             running,
             done
         )
+    }
+}
+
+impl OneAsrApp {
+    /// 启动即跑第一条（--run）。
+    pub(crate) fn run_first(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.tasks.first().map(|t| t.id.clone()) {
+            self.start_task(&id, cx);
+        }
+    }
+
+    /// 这一行现在能不能点"开始"——门禁只有 core 一处判据。
+    pub(crate) fn start_blocker(&self) -> Option<String> {
+        self.settings.can_start().err()
+    }
+
+    /// 开始一行：空闲就直接起进程，已经有任务在跑就排队。
+    pub(crate) fn start_task(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(reason) = self.start_blocker() {
+            self.notice = Some(reason);
+            cx.notify();
+            return;
+        }
+        if self.child.is_some() {
+            let seq = self
+                .tasks
+                .iter()
+                .filter_map(|t| t.queue_seq)
+                .max()
+                .unwrap_or(0)
+                + 1;
+            if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                t.status = TaskStatus::Queued;
+                t.queue_seq = Some(seq);
+            }
+            cx.notify();
+            return;
+        }
+        self.spawn_task(id, cx);
+    }
+
+    fn spawn_task(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(index) = self.tasks.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let task = self.tasks[index].clone();
+        let app_root = oneasr_core::resolve_app_root_dir();
+        let Some(cli) = crate::app::runner::cli_path(&app_root) else {
+            self.notice =
+                Some("找不到 oneasr-cli（先 cargo build -p oneasr-core --bin oneasr-cli）".into());
+            cx.notify();
+            return;
+        };
+        match crate::app::runner::spawn(&cli, &self.settings, &task, &app_root, self.tx.clone()) {
+            Ok(child) => {
+                self.child = Some(child);
+                self.advanced = false;
+                self.progress = Some((0, "准备中".into()));
+                self.tasks[index].status = TaskStatus::Processing;
+                self.tasks[index].error = None;
+                self.tasks[index].queue_seq = None;
+                self.selected = Some(id.to_owned());
+            }
+            Err(err) => {
+                self.tasks[index].status = TaskStatus::Error;
+                self.tasks[index].error = Some(err.to_string());
+                self.notice = Some(format!("启动失败：{err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    /// 停掉当前这一行：杀进程，行回到待处理。
+    pub(crate) fn stop_task(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        // 停一行 = 停整轮：当前行与排队行都回到待处理（同一时刻只有一条在跑）。
+        for t in &mut self.tasks {
+            if t.id == id || t.status == TaskStatus::Queued {
+                t.status = TaskStatus::Pending;
+                t.queue_seq = None;
+            }
+        }
+        self.progress = None;
+        self.notice = Some("已取消".into());
+        self.advanced = true;
+        cx.notify();
+    }
+
+    fn apply_run(
+        &mut self,
+        id: String,
+        event: crate::app::runner::RunEvent,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::app::runner::RunEvent;
+        match event {
+            RunEvent::Stage { pct, label } => {
+                self.progress = Some((pct, label));
+            }
+            RunEvent::Done { output } => {
+                if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                    t.status = TaskStatus::Done;
+                    t.output_file = output;
+                }
+                self.notice = Some("完成".into());
+                self.finish_child(cx);
+            }
+            RunEvent::Failed { message } => {
+                if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                    t.status = TaskStatus::Error;
+                    t.error = Some(message.clone());
+                }
+                self.notice = Some(message);
+                self.finish_child(cx);
+            }
+            RunEvent::Exited => {
+                // 没有 done / error 就退出 = 进程异常结束。
+                if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id && t.status == TaskStatus::Processing) {
+                    t.status = TaskStatus::Error;
+                    t.error = Some("转写进程意外退出".into());
+                    self.notice = Some("转写进程意外退出".into());
+                }
+                self.finish_child(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// 收尾：清进程、清进度，然后启动队列里的下一个。
+    fn finish_child(&mut self, cx: &mut Context<Self>) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.wait();
+        }
+        self.progress = None;
+        let next = self
+            .tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Queued)
+            .min_by_key(|t| t.queue_seq.unwrap_or(u64::MAX))
+            .map(|t| t.id.clone());
+        if let Some(next) = next {
+            self.spawn_task(&next, cx);
+        }
     }
 }
