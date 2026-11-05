@@ -60,7 +60,7 @@ impl Screen {
 pub fn init(_cx: &mut App) {}
 
 impl Render for OneAsrApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         div()
             .id("oneasr-root")
@@ -82,14 +82,14 @@ impl Render for OneAsrApp {
                     .w_full()
                     .flex()
                     .child(chrome::sidebar(self, cx))
-                    .child(self.canvas(cx)),
+                    .child(self.canvas(window, cx)),
             )
             .child(chrome::status_bar(self, cx))
     }
 }
 
 impl OneAsrApp {
-    fn canvas(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn canvas(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex_1()
             .min_w_0()
@@ -108,7 +108,7 @@ impl OneAsrApp {
                 Screen::Queue => queue::render(self, cx).into_any_element(),
                 Screen::Transcript => transcript::render(self, cx),
                 Screen::Settings => settings::render(self, cx),
-                Screen::Hotwords => hotwords::render(self, cx),
+                Screen::Hotwords => hotwords::render(self, window, cx),
                 Screen::Stats => stats::render(self, cx),
                 other => placeholder(other, cx),
             })

@@ -1,12 +1,15 @@
 //! 热词屏：顶部是词组 Tab，下面是这一组的词条。
 //!
-//! 交互约定（`docs/design/screens.md` §5）：
-//! - **组名就是 Tab**：点它切组；选中那个 Tab 尾部带 ✕（删除只出现在选中项上）。
-//! - **保存跟着编辑区走**：`N 个词 | 导入词表 · 保存热词` 同一行，不再钉在窗口右上角。
+//! 交互（`docs/design/screens.md` §5）：
+//! - **点组名就改名**：选中那个 Tab 再点一下，名字原地变成输入框；
+//!   Enter 或点别处即提交，没有"确定/取消"——**保存热词**才真正写盘。
+//! - **删除**：选中 Tab 上的那个 ✕。
+//! - 组多时 Tab 行横向滚动，"+" 跟在最后一个组后面。
 //! - 屏幕名与词数都不在上下文条重复：组名在 Tab、词数在面板。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};
+use gpui_kit::component::input::Input;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
@@ -14,35 +17,75 @@ use crate::app::OneAsrApp;
 use crate::design::ink;
 use crate::design::tokens::{fs, radius, space};
 
-pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
+    let _ = window;
 
-    // ── 组：一排 Tab，组多时横向滚动；"+" 跟在最后一个组后面 ──
+    // ── 组：一排 Tab ──
     let mut tab_row = div().flex().items_center().gap(px(2.0));
     for group in &app.hotwords.groups {
         let selected = app.hotword_current().as_deref() == Some(group.id.as_str());
+        let renaming = app
+            .hotword_rename
+            .as_ref()
+            .is_some_and(|(id, _)| id == &group.id);
         let name = if group.name.is_empty() {
             "未命名".to_owned()
         } else {
             group.name.clone()
         };
-        let count = oneasr_core::hotword::count_group_words(&group.words);
         let group_id = group.id.clone();
+        let can_delete = app.hotwords.groups.len() > 1;
 
-        if selected {
-            // 选中项：整块作为一个 Tab，✕ 放在边框**里面** —— 否则它会看起来
-            // 像是挂在下一个组上（实测过一次，很容易误读）。
-            let for_select = group_id.clone();
-            let for_delete = group_id.clone();
+        if selected && renaming {
+            // 改名：只留一个紧凑输入框 + 删除 ✕，外面不再套边框/底色。
+            let Some((_, state)) = app.hotword_rename.as_ref() else {
+                continue;
+            };
+            let state = state.clone();
+            let del_id = group_id.clone();
+            tab_row = tab_row.child(
+                div()
+                    .id("hw-tab-editing")
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S1))
+                    .child(div().w(px(120.0)).child(
+                        // 无背景无边框：它就是这段文字本身，不该看起来像嵌了一个输入框。
+                        Input::new(&state).appearance(false).focus_bordered(false),
+                    ))
+                    .child(if can_delete {
+                        Button::new(ElementId::Name(format!("hw-del-{del_id}").into()))
+                            .ghost()
+                            .small()
+                            .icon(IconName::X)
+                            .accessibility_label("删除这个词组")
+                            .tooltip("删除这个词组（保存后生效）")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.remove_hotword_group_of(&del_id, cx)
+                            }))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    })
+                    // 点别处 = 收起并提交（否则只有 Enter 一条路，像卡住了）。
+                    .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        this.commit_rename_hotword_group(cx)
+                    })),
+            );
+        } else if selected {
+            let for_click = group_id.clone();
+            let del_id = group_id.clone();
             tab_row = tab_row.child(
                 div()
                     .id(ElementId::Name(format!("hw-tab-{group_id}").into()))
                     .role(Role::Button)
-                    .aria_label(format!("{name}（当前组）"))
+                    .aria_label(format!("{name}（当前组，点一下改名）"))
                     .accessibility_id(format!("hw-tab-{group_id}"))
                     .h(px(30.0))
                     .pl(px(space::S3))
-                    .pr(px(space::S1))
+                    .pr(px(space::S2))
                     .flex()
                     .items_center()
                     .gap(px(space::S1))
@@ -53,19 +96,22 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     .text_size(px(fs::CELL))
                     .text_color(ink.fg)
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.select_hotword_group(&for_select, cx)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        // 已经是当前组：点一下直接进入改名。
+                        let _ = this.hotword_current();
+                        this.begin_rename_hotword_group(&for_click, window, cx);
                     }))
-                    .child(name.clone())
-                    .child(if app.hotwords.groups.len() > 1 {
-                        Button::new(ElementId::Name(format!("hw-del-{for_delete}").into()))
+                    .child(name)
+                    .child(if can_delete {
+                        Button::new(ElementId::Name(format!("hw-del-{del_id}").into()))
                             .ghost()
                             .small()
                             .icon(IconName::X)
                             .accessibility_label("删除这个词组")
                             .tooltip("删除这个词组（保存后生效）")
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.remove_hotword_group_of(&for_delete, cx)
+                                cx.stop_propagation();
+                                this.remove_hotword_group_of(&del_id, cx)
                             }))
                             .into_any_element()
                     } else {
@@ -73,14 +119,18 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     }),
             );
         } else {
+            let for_select = group_id.clone();
             tab_row = tab_row.child(
                 Toggle::new(ElementId::Name(format!("hw-tab-{group_id}").into()))
                     .outline()
                     .checked(false)
                     .label(name.clone())
-                    .tooltip(format!("{name} · {count} 个词"))
+                    .tooltip(format!(
+                        "{name} · {} 个词",
+                        oneasr_core::hotword::count_group_words(&group.words)
+                    ))
                     .on_click(cx.listener(move |this, _: &bool, _, cx| {
-                        this.select_hotword_group(&group_id, cx)
+                        this.select_hotword_group(&for_select, cx)
                     })),
             );
         }

@@ -124,6 +124,10 @@ pub(crate) struct OneAsrApp {
     pub(crate) hotword_dirty: bool,
     /// 热词屏当前编辑的组。
     pub(crate) hotword_group: Option<String>,
+    /// 正在改名的组 + 它的输入框。
+    pub(crate) hotword_rename: Option<(String, Entity<gpui_kit::component::input::InputState>)>,
+    /// 改名输入框的订阅（Enter 提交 / 失焦提交）。丢掉它订阅就失效了。
+    rename_sub: Option<Subscription>,
     /// 账本汇总（统计屏）。启动读一次，每完成一个任务重算。
     pub(crate) stats: oneasr_core::stats::StatsSummary,
     /// 上一个 Done/Failed 之后是否已经推进过队列（防 Exited 重复推进）。
@@ -157,6 +161,8 @@ impl OneAsrApp {
             hotwords: oneasr_core::HotwordStore::load().0,
             hotword_dirty: false,
             hotword_group: None,
+            hotword_rename: None,
+            rename_sub: None,
             stats: oneasr_core::stats::summarize(&oneasr_core::stats::load(
                 &oneasr_core::paths::data_dir(),
             )),
@@ -1043,6 +1049,54 @@ impl OneAsrApp {
     pub fn hotword_current_group(&self) -> Option<&oneasr_core::HotwordGroup> {
         let id = self.hotword_current()?;
         self.hotwords.groups.iter().find(|g| g.id == id)
+    }
+
+    /// 进入改名：为这一组建一个输入框，初值是现在的名字。
+    pub(crate) fn begin_rename_hotword_group(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .hotwords
+            .groups
+            .iter()
+            .find(|g| g.id == id)
+            .map(|g| g.name.clone())
+            .unwrap_or_default();
+        let state = cx.new(|cx| {
+            let s = gpui_kit::component::input::InputState::new(window, cx);
+            if current.is_empty() {
+                s.placeholder("组名")
+            } else {
+                s.default_value(current.clone())
+            }
+        });
+        // 没有确定/取消按钮：Enter 或失焦即提交，Esc 由输入框自己处理。
+        let sub = cx.subscribe_in(&state, window, |this, _, event, _, cx| {
+            use gpui_kit::component::input::InputEvent;
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.commit_rename_hotword_group(cx);
+            }
+        });
+        self.rename_sub = Some(sub);
+        self.hotword_rename = Some((id.to_owned(), state));
+        cx.notify();
+    }
+
+    /// 提交改名（空名 = 回到未命名）。
+    pub(crate) fn commit_rename_hotword_group(&mut self, cx: &mut Context<Self>) {
+        let Some((id, state)) = self.hotword_rename.take() else {
+            return;
+        };
+        self.rename_sub = None;
+        let name = state.read(cx).value().trim().to_owned();
+        if let Some(group) = self.hotwords.groups.iter_mut().find(|g| g.id == id) {
+            group.name = name;
+        }
+        self.hotword_dirty = true;
+        cx.notify();
     }
 
     pub(crate) fn select_hotword_group(&mut self, id: &str, cx: &mut Context<Self>) {
