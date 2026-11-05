@@ -38,7 +38,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         let can_delete = app.hotwords.groups.len() > 1;
 
         if selected && renaming {
-            // 改名：只留一个紧凑输入框 + 删除 ✕，外面不再套边框/底色。
+            // 编辑态：**沿用选中 Tab 那个框**（同高同边同底色），输入框本身不再画边，
+            // 删除 ✕ 只在这个状态出现 —— 平时选中不需要它，占地方也容易误点。
             let Some((_, state)) = app.hotword_rename.as_ref() else {
                 continue;
             };
@@ -47,13 +48,24 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             tab_row = tab_row.child(
                 div()
                     .id("hw-tab-editing")
+                    .h(px(30.0))
+                    .pl(px(space::S3))
+                    .pr(px(space::S2))
                     .flex()
                     .items_center()
                     .gap(px(space::S1))
-                    .child(div().w(px(120.0)).child(
-                        // 无背景无边框：它就是这段文字本身，不该看起来像嵌了一个输入框。
-                        Input::new(&state).appearance(false).focus_bordered(false),
-                    ))
+                    .rounded(px(radius::CONTROL))
+                    .border_1()
+                    .border_color(ink.border)
+                    .bg(ink.surface)
+                    .child(
+                        div().w(px(104.0)).child(
+                            Input::new(&state)
+                                .appearance(false)
+                                .focus_bordered(false)
+                                .h(px(26.0)),
+                        ),
+                    )
                     .child(if can_delete {
                         Button::new(ElementId::Name(format!("hw-del-{del_id}").into()))
                             .ghost()
@@ -69,14 +81,13 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     } else {
                         div().into_any_element()
                     })
-                    // 点别处 = 收起并提交（否则只有 Enter 一条路，像卡住了）。
+                    // 点别处 = 收起并提交。
                     .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                         this.commit_rename_hotword_group(cx)
                     })),
             );
         } else if selected {
             let for_click = group_id.clone();
-            let del_id = group_id.clone();
             tab_row = tab_row.child(
                 div()
                     .id(ElementId::Name(format!("hw-tab-{group_id}").into()))
@@ -84,11 +95,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .aria_label(format!("{name}（当前组，点一下改名）"))
                     .accessibility_id(format!("hw-tab-{group_id}"))
                     .h(px(30.0))
-                    .pl(px(space::S3))
-                    .pr(px(space::S2))
+                    .px(px(space::S3))
                     .flex()
                     .items_center()
-                    .gap(px(space::S1))
                     .rounded(px(radius::CONTROL))
                     .border_1()
                     .border_color(ink.border)
@@ -97,26 +106,10 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .text_color(ink.fg)
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        // 已经是当前组：点一下直接进入改名。
-                        let _ = this.hotword_current();
+                        // 已经是当前组：点一下即进入改名（删除 ✕ 这时才出现）。
                         this.begin_rename_hotword_group(&for_click, window, cx);
                     }))
-                    .child(name)
-                    .child(if can_delete {
-                        Button::new(ElementId::Name(format!("hw-del-{del_id}").into()))
-                            .ghost()
-                            .small()
-                            .icon(IconName::X)
-                            .accessibility_label("删除这个词组")
-                            .tooltip("删除这个词组（保存后生效）")
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.remove_hotword_group_of(&del_id, cx)
-                            }))
-                            .into_any_element()
-                    } else {
-                        div().into_any_element()
-                    }),
+                    .child(name),
             );
         } else {
             let for_select = group_id.clone();
