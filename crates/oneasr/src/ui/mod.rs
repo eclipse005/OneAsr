@@ -14,6 +14,7 @@ pub mod chrome;
 pub mod hotwords;
 pub mod queue;
 pub mod settings;
+pub mod stats;
 pub mod transcript;
 
 /// 侧栏的六个目的地。`nav_label` 同时是全应用的屏幕名与导航 id。
@@ -108,6 +109,7 @@ impl OneAsrApp {
                 Screen::Transcript => transcript::render(self, cx),
                 Screen::Settings => settings::render(self, cx),
                 Screen::Hotwords => hotwords::render(self, cx),
+                Screen::Stats => stats::render(self, cx),
                 other => placeholder(other, cx),
             })
     }
@@ -124,7 +126,8 @@ impl OneAsrApp {
             .child(match self.screen {
                 Screen::Queue => queue::context(self, cx),
                 Screen::Transcript => transcript::context(self, cx),
-                Screen::Hotwords => hotwords::context(self, cx),
+                Screen::Hotwords => div().into_any_element(),
+                Screen::Stats => stats::context(self, cx),
                 Screen::Settings => div()
                     .text_size(px(fs::BODY))
                     .text_color(if self.settings_dirty {
@@ -148,7 +151,7 @@ impl OneAsrApp {
                 Screen::Queue => queue::actions(self, cx).into_any_element(),
                 Screen::Transcript => transcript::actions(self, cx).into_any_element(),
                 Screen::Settings => settings::actions(self, cx),
-                Screen::Hotwords => hotwords::actions(self, cx),
+                Screen::Hotwords => div().into_any_element(),
                 _ => div().into_any_element(),
             })
     }

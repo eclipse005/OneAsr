@@ -124,8 +124,12 @@ pub(crate) struct OneAsrApp {
     pub(crate) hotword_dirty: bool,
     /// 热词屏当前编辑的组。
     pub(crate) hotword_group: Option<String>,
+    /// 账本汇总（统计屏）。启动读一次，每完成一个任务重算。
+    pub(crate) stats: oneasr_core::stats::StatsSummary,
     /// 上一个 Done/Failed 之后是否已经推进过队列（防 Exited 重复推进）。
     advanced: bool,
+    /// 当前这条任务的墙钟开始时间（账本要记处理耗时）。
+    run_started: Option<std::time::Instant>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
 }
@@ -153,7 +157,11 @@ impl OneAsrApp {
             hotwords: oneasr_core::HotwordStore::load().0,
             hotword_dirty: false,
             hotword_group: None,
+            stats: oneasr_core::stats::summarize(&oneasr_core::stats::load(
+                &oneasr_core::paths::data_dir(),
+            )),
             advanced: false,
+            run_started: None,
             tx,
             rx,
         };
@@ -680,6 +688,7 @@ impl OneAsrApp {
             Ok(child) => {
                 self.child = Some(child);
                 self.advanced = false;
+                self.run_started = Some(std::time::Instant::now());
                 self.progress = Some((0, "准备中".into()));
                 self.tasks[index].status = TaskStatus::Processing;
                 self.tasks[index].error = None;
@@ -728,9 +737,11 @@ impl OneAsrApp {
             RunEvent::Done { output } => {
                 if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
                     t.status = TaskStatus::Done;
-                    t.output_file = output;
+                    t.output_file = output.clone();
                 }
                 self.notice = Some(Notice::ok("完成"));
+                self.record_stats(&id, true, output.as_deref());
+                self.reload_stats();
                 self.finish_child(cx);
             }
             RunEvent::Failed { message } => {
@@ -739,6 +750,8 @@ impl OneAsrApp {
                     t.error = Some(message.clone());
                 }
                 self.notice = Some(Notice::error(message));
+                self.record_stats(&id, false, None);
+                self.reload_stats();
                 self.finish_child(cx);
             }
             RunEvent::Exited => {
@@ -900,6 +913,44 @@ impl OneAsrApp {
         cx.notify();
     }
 
+    /// 往账本里写一条记录（成功的任务带上媒体时长与产出）。
+    ///
+    /// 账本是统计屏的唯一来源；写失败只记日志，不打扰用户——统计写不进去
+    /// 不该让一次成功的转写变成失败。
+    fn record_stats(&mut self, id: &str, ok: bool, output: Option<&std::path::Path>) {
+        let Some(task) = self.tasks.iter().find(|t| t.id == id) else {
+            return;
+        };
+        let cues = output
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|text| text.lines().filter(|l| !l.trim().is_empty()).count() as u32)
+            .unwrap_or(0);
+        let record = oneasr_core::stats::StatsRecord {
+            v: oneasr_core::stats::LEDGER_VERSION,
+            day: today(),
+            media_sec: task.duration_seconds(),
+            process_ms: self
+                .run_started
+                .map(|t| t.elapsed().as_millis() as u64)
+                .unwrap_or(0),
+            lang: task.language.clone(),
+            sep: task.vocal_separation,
+            transcript: task.transcript.is_some(),
+            ok,
+            cues,
+        };
+        if let Err(err) = oneasr_core::stats::append(&oneasr_core::paths::data_dir(), &record) {
+            crate::crashlog::log_warn(format!("stats append failed: {err}"));
+        }
+    }
+
+    /// 重读账本（统计屏的唯一数据来源）。
+    pub(crate) fn reload_stats(&mut self) {
+        self.stats = oneasr_core::stats::summarize(&oneasr_core::stats::load(
+            &oneasr_core::paths::data_dir(),
+        ));
+    }
+
     /// 切换设置屏的分区。
     pub(crate) fn set_settings_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.settings_tab = ix;
@@ -1007,13 +1058,11 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    pub(crate) fn remove_hotword_group(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.hotword_current() else {
-            return;
-        };
-        self.hotwords.remove_group(&id);
+    pub(crate) fn remove_hotword_group_of(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.hotwords.remove_group(id);
         self.hotword_group = self.hotwords.groups.first().map(|g| g.id.clone());
         self.hotword_dirty = true;
+        self.notice = Some(Notice::info("已删除词组（保存后生效）"));
         cx.notify();
     }
 
@@ -1069,4 +1118,32 @@ impl OneAsrApp {
         }
         cx.notify();
     }
+}
+
+/// 本地日历日（账本的键，YYYY-MM-DD）。
+///
+/// 不引第三方日期库：从 UNIX 天数按格里高利历换算（UTC+8 近似），
+/// 账本按天聚合，这一档误差不影响结论。
+fn today() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    civil_from_days((secs + 8 * 3600) / 86_400)
+}
+
+/// Howard Hinnant 的 civil_from_days：日数 → yyyy-mm-dd。
+fn civil_from_days(z: i64) -> String {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
 }
