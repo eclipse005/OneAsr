@@ -351,7 +351,7 @@ impl OneAsrApp {
     }
 
     /// 队列副行用的一句话事实。
-    pub(crate) fn queue_summary(&self) -> String {
+    pub fn queue_summary(&self) -> String {
         if self.tasks.is_empty() {
             return "还没有任务".into();
         }

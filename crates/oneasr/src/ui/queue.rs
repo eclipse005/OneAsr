@@ -378,3 +378,43 @@ fn transcript_button(
         .text_color(fg)
         .bg(bg)
 }
+
+/// 队列顶条左侧：一句话事实（任务数 / 状态分布）。
+pub fn context(app: &OneAsrApp) -> AnyElement {
+    div()
+        .text_size(px(fs::BODY))
+        .text_color(color::MUTED)
+        .child(app.queue_summary())
+        .into_any_element()
+}
+
+/// 队列顶条右侧：全部开始 / 清空 / 添加（一屏只有一个实心主按钮）。
+pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let has_tasks = !app.tasks.is_empty();
+    let mut row = div().flex().items_center().gap(px(space::S2));
+    if has_tasks {
+        row = row
+            .child(
+                Button::new("start-all")
+                    .secondary()
+                    .icon(IconName::Play)
+                    .label("全部开始")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_all(cx))),
+            )
+            .child(
+                Button::new("clear-all")
+                    .ghost()
+                    .icon(IconName::Trash)
+                    .label("清空")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx))),
+            );
+    }
+    row.child(
+        Button::new("add-media")
+            .primary()
+            .icon(IconName::Plus)
+            .label("添加")
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx))),
+    )
+    .into_any_element()
+}

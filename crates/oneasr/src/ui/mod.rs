@@ -3,9 +3,7 @@
 //! 状态在 [`crate::app::OneAsrApp`]，这里只负责画。可见组件全部来自 gpui-kit 原版
 //! （`TitleBar` / `Button` / `Tag` / `Icon` / `Theme`），本文件不重画控件。
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::Theme;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
@@ -104,8 +102,14 @@ impl OneAsrApp {
             .flex()
             .flex_col()
             .px(px(space::S6))
-            .pt(px(space::S6))
-            .child(self.title_row(cx))
+            .id("canvas")
+            .pt(px(space::S4))
+            .role(Role::Group)
+            .aria_label(self.screen.nav_label())
+            .accessibility_id("canvas")
+            // 顶条不再是"重复屏幕名"：侧栏已经说了这是哪一屏。
+            // 这条只放三件事：返回/切换、当前对象的名字、这一步能做的动作。
+            .child(self.context_bar(cx))
             .child(match self.screen {
                 Screen::Queue => queue::render(self, cx).into_any_element(),
                 Screen::Transcript => transcript::render(self, cx),
@@ -113,65 +117,28 @@ impl OneAsrApp {
             })
     }
 
-    /// 标题行：h1 + 副行（一句话事实）+ 右侧主操作。
-    fn title_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut right = div().flex().items_center().gap(px(space::S2));
-        if self.screen == Screen::Queue {
-            right = right
-                .child(
-                    Button::new("start-all")
-                        .secondary()
-                        .icon(IconName::Play)
-                        .label("全部开始")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_all(cx))),
-                )
-                .child(
-                    Button::new("clear-all")
-                        .ghost()
-                        .icon(IconName::Trash)
-                        .label("清空")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx))),
-                )
-                .child(
-                    Button::new("add-media")
-                        .primary()
-                        .icon(IconName::Plus)
-                        .label("添加")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.pick_files(cx);
-                        })),
-                );
-        }
-
+    fn context_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .w_full()
             .flex()
-            .items_end()
+            .items_center()
             .justify_between()
-            .pb(px(space::S6))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(space::S1))
-                    .child(
-                        div()
-                            .text_size(px(fs::TITLE))
-                            .font_weight(FontWeight(600.0))
-                            .text_color(color::TEXT)
-                            .child(self.screen.nav_label()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(fs::META))
-                            .text_color(color::FAINT)
-                            .child(match self.screen {
-                                Screen::Queue => self.queue_summary(),
-                                other => other.question().to_owned(),
-                            }),
-                    ),
-            )
-            .child(right)
+            .gap(px(space::S4))
+            .pb(px(space::S4))
+            .child(match self.screen {
+                Screen::Queue => queue::context(self),
+                Screen::Transcript => transcript::context(self, cx),
+                other => div()
+                    .text_size(px(fs::META))
+                    .text_color(color::FAINT)
+                    .child(other.question())
+                    .into_any_element(),
+            })
+            .child(match self.screen {
+                Screen::Queue => queue::actions(self, cx).into_any_element(),
+                Screen::Transcript => transcript::actions(self, cx).into_any_element(),
+                _ => div().into_any_element(),
+            })
     }
 }
 

@@ -1,7 +1,7 @@
 //! 文稿屏：逐行预览 + 断句 / 美化 / 重新读取 / 移除。
 //!
-//! 视觉来自 `docs/design/screens.md` §4：序号列右对齐、正文行高 22、逐行虚拟滚动。
-//! 控件全用 gpui-kit 原版（`Button` / `Tag`）。
+//! 这一屏只负责"打磨文稿"。识别/打轴属于队列那一屏，两屏共用同一份选中状态：
+//! 队列行的「文稿 · N 行」点进来就是这里（见 `docs/design/screens.md` §0.1）。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -11,40 +11,64 @@ use gpui_kit::*;
 use crate::app::OneAsrApp;
 use crate::design::tokens::{color, fs, radius, space};
 
-pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+// ── 顶条 ────────────────────────────────────────────────────────
+
+/// 顶条左侧：返回队列 + 上一条/下一条 + 媒体名 + 文稿文件名 + 统计。
+///
+/// 屏幕名不在这里重复（侧栏已经说明了）；这里放的是"当前在处理哪个对象"。
+pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let Some(task) = app.selected_task() else {
-        return empty_state(cx, None);
-    };
-    let Some(staged) = task.transcript.as_ref() else {
-        return empty_state(cx, Some(task.id.clone()));
+        return div().into_any_element();
     };
 
-    let id = task.id.clone();
-    let lines: Vec<&str> = staged.text().lines().collect();
-    let rate = task
-        .duration_seconds()
-        .and_then(|secs| staged.speech_rate(secs))
-        .map(|r| {
-            let unit = if r.spaced { "词/秒" } else { "字/秒" };
-            format!("{:.1} {unit}", r.per_second)
-        });
+    let transcript_name = task
+        .transcript
+        .as_ref()
+        .and_then(|t| t.path.as_ref())
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned());
 
-    // 摘要行：行数 · 字数 ·（有音频时长时）语速
-    let mut summary = format!("{} 行 · {} 字", staged.line_count(), staged.char_count());
-    if let Some(rate) = rate {
-        summary.push_str(&format!(" · 语速 {rate}"));
-    }
-    if staged.dropped_timecodes {
-        summary.push_str(" · 原时间轴已丢弃");
-    }
-    if staged.path.is_none() {
-        summary.push_str(" · 来自粘贴");
-    }
+    let mut lines = div().flex().flex_col().gap(px(2.0)).child(
+        div()
+            .text_size(px(fs::CELL))
+            .font_weight(FontWeight(500.0))
+            .text_color(color::TEXT)
+            .child(task.name.clone()),
+    );
 
-    // 上一条 / 下一条：文稿屏不锁定在某一行，同批任务可以直接翻，
-    // 不用回队列再点一次（这是两屏之间最容易丢的一条路径）。
-    let mut nav = div().flex().items_center().gap(px(space::S1));
-    nav = nav
+    // 第二行：文稿文件名（有就写，没有就写明"还没挂文稿"）+ 统计
+    let stats = match task.transcript.as_ref() {
+        Some(st) => {
+            let mut s = format!("{} 行 · {} 字", st.line_count(), st.char_count());
+            if let Some(rate) = task
+                .duration_seconds()
+                .and_then(|secs| st.speech_rate(secs))
+            {
+                let unit = if rate.spaced { "词/秒" } else { "字/秒" };
+                s.push_str(&format!(" · {:.1} {unit}", rate.per_second));
+            }
+            if st.dropped_timecodes {
+                s.push_str(" · 原时间轴已丢弃");
+            }
+            s
+        }
+        None => "还没挂文稿".to_owned(),
+    };
+    let second = match transcript_name {
+        Some(name) => format!("{name} · {stats}"),
+        None => stats,
+    };
+    lines = lines.child(
+        div()
+            .text_size(px(fs::META))
+            .text_color(color::FAINT)
+            .child(second),
+    );
+
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S3))
         .child(
             Button::new("tr-back")
                 .ghost()
@@ -58,6 +82,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .ghost()
                 .small()
                 .icon(IconName::ChevronLeft)
+                .accessibility_label("上一条任务")
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.select_prev_task(cx))),
         )
         .child(
@@ -65,15 +90,30 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .ghost()
                 .small()
                 .icon(IconName::ChevronRight)
+                .accessibility_label("下一条任务")
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.select_next_task(cx))),
-        );
+        )
+        .child(lines)
+        .into_any_element()
+}
 
-    let mut toolbar = div().flex().items_center().gap(px(space::S2));
-    let smart_id = id.clone();
-    let polish_id = id.clone();
-    let reread_id = id.clone();
-    let remove_id = id.clone();
-    toolbar = toolbar
+/// 顶条右侧：挂上文稿之后才有意义的那组动作。
+pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let Some(task) = app.selected_task() else {
+        return div().into_any_element();
+    };
+    if task.transcript.is_none() {
+        return div().into_any_element();
+    }
+    let smart_id = task.id.clone();
+    let polish_id = task.id.clone();
+    let reread_id = task.id.clone();
+    let remove_id = task.id.clone();
+
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
         .child(
             Button::new("tr-smart")
                 .secondary()
@@ -109,7 +149,19 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.remove_transcript(&remove_id, cx);
                 })),
-        );
+        )
+        .into_any_element()
+}
+
+// ── 正文 ────────────────────────────────────────────────────────
+
+pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let Some(task) = app.selected_task() else {
+        return empty_state(cx, None);
+    };
+    let Some(staged) = task.transcript.as_ref() else {
+        return empty_state(cx, Some(task.id.clone()));
+    };
 
     let mut list = div()
         .id("transcript-lines")
@@ -122,12 +174,12 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .border_color(color::BORDER)
         .bg(color::SURFACE);
 
-    for (ix, line) in lines.iter().enumerate() {
+    for (ix, line) in staged.text().lines().enumerate() {
         list = list.child(
             div()
                 .id(ElementId::Name(format!("line-{ix}").into()))
                 .role(Role::Paragraph)
-                .aria_label((*line).to_owned())
+                .aria_label(line.to_owned())
                 .accessibility_id(format!("line-{ix}"))
                 .flex()
                 .items_start()
@@ -150,60 +202,18 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                         .min_w_0()
                         .text_size(px(fs::BODY))
                         .text_color(color::TEXT)
-                        .child((*line).to_owned()),
+                        .child(line.to_owned()),
                 ),
         );
     }
 
-    div()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(space::S3))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(space::S4))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(space::S1))
-                        .child(
-                            div()
-                                .text_size(px(fs::CELL))
-                                .font_weight(FontWeight(500.0))
-                                .text_color(color::TEXT)
-                                .child(task.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(fs::META))
-                                .text_color(color::FAINT)
-                                .child(summary),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(space::S4))
-                        .child(nav)
-                        .child(toolbar),
-                ),
-        )
-        .child(list)
-        .into_any_element()
+    list.into_any_element()
 }
 
-/// 没挂文稿时：一句话 + 两个真动作（选文件 / 提示拖入）。
+/// 没挂文稿时：一句话 + 一个真动作（选文件）。
 fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyElement {
-    let mut actions = div().flex().items_center().gap(px(space::S2));
     let has_task = task_id.is_some();
+    let mut actions = div().flex().items_center().gap(px(space::S2));
     if let Some(id) = task_id {
         actions = actions.child(
             Button::new("tr-pick")
