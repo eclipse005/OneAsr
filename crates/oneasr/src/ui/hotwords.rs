@@ -5,7 +5,7 @@
 //! `hotword.json`，与设置分开落盘（见 core 的 `HotwordStore`）。
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
@@ -63,25 +63,46 @@ pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
 
-    // 左：组列表
-    let mut list = div()
-        .w(px(220.0))
-        .flex_shrink_0()
+    // 组做成顶部的 Tab 行：组多时横向滚动，不再长期占掉左边一列。
+    // "+" 跟着最后一个组走（同一个滚动容器里），读起来才是"组列表 + 新建"。
+    let mut tab_row = div().flex().items_center().gap(px(2.0));
+    for group in &app.hotwords.groups {
+        let selected = app.hotword_current().as_deref() == Some(group.id.as_str());
+        let name = if group.name.is_empty() {
+            "未命名".to_owned()
+        } else {
+            group.name.clone()
+        };
+        let group_id = group.id.clone();
+        let tooltip = format!(
+            "{name} · {} 个词",
+            oneasr_core::hotword::count_group_words(&group.words)
+        );
+        tab_row = tab_row.child(
+            Toggle::new(ElementId::Name(format!("hw-{group_id}").into()))
+                .outline()
+                .checked(selected)
+                .label(name)
+                .tooltip(tooltip)
+                .on_click(cx.listener(move |this, _: &bool, _, cx| {
+                    this.select_hotword_group(&group_id, cx)
+                })),
+        );
+    }
+    let tabs = div()
+        .id("hotword-tabs")
+        .w_full()
         .flex()
-        .flex_col()
-        .gap(px(2.0))
+        .items_center()
         .child(
             div()
+                .id("hotword-tab-scroll")
+                .min_w_0()
                 .flex()
                 .items_center()
-                .justify_between()
-                .pb(px(space::S2))
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child("词组"),
-                )
+                .gap(px(2.0))
+                .overflow_x_scroll()
+                .child(tab_row)
                 .child(
                     Button::new("hotwords-add-group")
                         .ghost()
@@ -95,44 +116,24 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 ),
         );
 
-    for group in &app.hotwords.groups {
-        let selected = app.hotword_current().as_deref() == Some(group.id.as_str());
-        let name = if group.name.is_empty() {
-            "未命名".to_owned()
-        } else {
-            group.name.clone()
-        };
-        let group_id = group.id.clone();
-        let word_count = oneasr_core::hotword::count_group_words(&group.words);
-        list = list.child(
-            div()
-                .id(ElementId::Name(format!("hw-{}", group.id).into()))
-                .role(Role::Button)
-                .aria_label(name.clone())
-                .accessibility_id(format!("hw-{}", group.id))
-                .aria_selected(selected)
-                .h(px(36.0))
-                .px(px(space::S3))
-                .flex()
-                .items_center()
-                .justify_between()
-                .rounded(px(radius::CONTROL))
-                .bg(if selected { ink.accent_soft } else { ink.bg })
-                .text_size(px(fs::CELL))
-                .text_color(if selected { ink.accent_fg } else { ink.muted })
-                .cursor_pointer()
-                .hover(|s| s.bg(ink.raised))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.select_hotword_group(&group_id, cx)
-                }))
-                .child(name)
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(word_count.to_string()),
-                ),
-        );
+    if app.hotword_current_group().is_none() {
+        return div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(px(space::S4))
+            .child(tabs)
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(fs::BODY))
+                    .text_color(ink.muted)
+                    .child("还没有词组，点右上角的 + 新建一个"),
+            )
+            .into_any_element();
     }
 
     // 右：词条
@@ -216,8 +217,9 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .min_h_0()
         .w_full()
         .flex()
-        .gap(px(space::S6))
-        .child(list)
+        .flex_col()
+        .gap(px(space::S4))
+        .child(tabs)
         .child(
             div()
                 .flex_1()
