@@ -55,9 +55,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .items_center()
                     .gap(px(space::S1))
                     .rounded(px(radius::CONTROL))
-                    .border_1()
-                    .border_color(ink.border)
-                    .bg(ink.surface)
+                    .bg(ink.raised)
                     .child(
                         div().w(px(104.0)).child(
                             Input::new(&state)
@@ -99,10 +97,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .flex()
                     .items_center()
                     .rounded(px(radius::CONTROL))
-                    .border_1()
-                    .border_color(ink.border)
-                    .bg(ink.surface)
+                    // 选中 = 填一档底色 + 深色字 + 中粗；未选中的是"纯文字"，
+                    // 两者差的是**明暗与重量**，不是再加一条边框。
+                    .bg(ink.raised)
                     .text_size(px(fs::CELL))
+                    .font_weight(FontWeight(500.0))
                     .text_color(ink.fg)
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -115,7 +114,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             let for_select = group_id.clone();
             tab_row = tab_row.child(
                 Toggle::new(ElementId::Name(format!("hw-tab-{group_id}").into()))
-                    .outline()
+                    .ghost()
                     .checked(false)
                     .label(name.clone())
                     .tooltip(format!(
@@ -134,6 +133,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .w_full()
         .flex()
         .items_center()
+        .pb(px(space::S2))
+        .border_b_1()
+        .border_color(ink.border)
         .child(
             div()
                 .id("hotword-tab-scroll")
