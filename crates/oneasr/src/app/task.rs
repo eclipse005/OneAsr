@@ -163,6 +163,14 @@ impl StagedTranscript {
 }
 
 impl Task {
+    /// 已知时长（秒）。探针还没回来时是 None。
+    pub fn duration_seconds(&self) -> Option<f64> {
+        match self.duration {
+            DurationState::Known(s) if s.is_finite() && s > 0.0 => Some(s),
+            _ => None,
+        }
+    }
+
     /// Build a task; `language` is normalized to a catalog short id (e.g. `zh`).
     /// `vocal_separation` is the settings default captured when the row is added.
     pub fn from_path(

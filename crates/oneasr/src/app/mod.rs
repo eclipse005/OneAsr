@@ -65,8 +65,16 @@ impl Notice {
 pub enum Msg {
     /// 用户选完文件（对话框在后台线程里跑）。
     Picked(Vec<PathBuf>),
+    /// 某一行选好的文稿文件。
+    TranscriptPicked { id: String, path: PathBuf },
     /// 时长探针回来了。
     Duration { id: String, secs: Option<f64> },
+    /// 智能断句在后台线程跑完，回来的整段文本。
+    TranscriptBroken {
+        id: String,
+        input: String,
+        text: String,
+    },
     /// 转写进程的事件。
     Run {
         id: String,
@@ -160,6 +168,26 @@ impl OneAsrApp {
                 self.add_paths(paths, cx);
             }
             Msg::Run { id, event } => self.apply_run(id, event, cx),
+            Msg::TranscriptPicked { id, path } => {
+                self.picking = false;
+                self.attach_transcript(&id, path, cx);
+            }
+            Msg::TranscriptBroken { id, input, text } => {
+                // 只在这一版正文没被换过时才落盘（断句是秒级的，期间可能重新读取）。
+                if let Some(st) = self
+                    .tasks
+                    .iter_mut()
+                    .find(|t| {
+                        t.id == id
+                            && t.transcript.as_ref().map(|s| s.text()) == Some(input.as_str())
+                    })
+                    .and_then(|t| t.transcript.as_mut())
+                {
+                    st.set_text(text);
+                    self.notice = Some(Notice::ok("已按长度断句"));
+                }
+                cx.notify();
+            }
             Msg::Duration { id, secs } => {
                 if let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) {
                     task.duration = match secs {
@@ -215,11 +243,40 @@ impl OneAsrApp {
             self.tasks.push(task);
             added += 1;
         }
+        // 同名 .txt / .srt 与媒体自动配对（拖进来的一起、目录里的也认）。
+        self.pair_transcripts();
         if added > 0 {
             self.selected = self.tasks.last().map(|t| t.id.clone());
             self.notice = Some(Notice::info(format!("已加入 {added} 个任务")));
         }
         cx.notify();
+    }
+
+    /// 给还没有文稿的行找同名文稿：同名同目录、扩展名是文稿类。
+    fn pair_transcripts(&mut self) {
+        for task in &mut self.tasks {
+            if task.transcript.is_some() {
+                continue;
+            }
+            let Some(parent) = task.path.parent() else {
+                continue;
+            };
+            let Some(stem) = task.path.file_stem() else {
+                continue;
+            };
+            for ext in oneasr_core::transcript::TRANSCRIPT_EXTS {
+                let candidate = parent.join(format!("{}.{ext}", stem.to_string_lossy()));
+                if candidate.is_file() {
+                    if let Ok(t) = oneasr_core::transcript::read_transcript(&candidate) {
+                        task.transcript = Some(crate::app::task::StagedTranscript::from_core(
+                            &t,
+                            Some(candidate),
+                        ));
+                    }
+                    break;
+                }
+            }
+        }
     }
 
     pub(crate) fn remove_task(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -239,6 +296,12 @@ impl OneAsrApp {
     pub(crate) fn select(&mut self, id: &str, cx: &mut Context<Self>) {
         self.selected = Some(id.to_owned());
         cx.notify();
+    }
+
+    /// 当前选中的那一行（右栏与文稿屏共用）。
+    pub(crate) fn selected_task(&self) -> Option<&Task> {
+        let id = self.selected.as_deref()?;
+        self.tasks.iter().find(|t| t.id == id)
     }
 
     /// 队列副行用的一句话事实。
@@ -309,6 +372,106 @@ impl OneAsrApp {
             t.vocal_separation = on;
         }
         cx.notify();
+    }
+
+    /// 给某一行挂文稿（读文件 → 解析成一行一条字幕 → 存进暂存）。
+    pub(crate) fn attach_transcript(&mut self, id: &str, path: PathBuf, cx: &mut Context<Self>) {
+        match oneasr_core::transcript::read_transcript(&path) {
+            Ok(t) => {
+                let staged = crate::app::task::StagedTranscript::from_core(&t, Some(path));
+                if let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) {
+                    task.transcript = Some(staged);
+                }
+                self.notice = Some(Notice::ok("已挂上文稿"));
+            }
+            Err(err) => self.notice = Some(Notice::error(err)),
+        }
+        cx.notify();
+    }
+
+    /// 选一份文稿挂到某一行（后台线程开对话框）。
+    pub(crate) fn pick_transcript(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.picking {
+            return;
+        }
+        self.picking = true;
+        let tx = self.tx.clone();
+        let id = id.to_owned();
+        let exts = oneasr_core::transcript::TRANSCRIPT_EXTS;
+        cx.background_executor()
+            .spawn(async move {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Transcript", exts)
+                    .pick_file()
+                {
+                    let _ = tx.send(Msg::TranscriptPicked { id, path });
+                }
+            })
+            .detach();
+        cx.notify();
+    }
+
+    /// 移除文稿（文件本身不动，只解除绑定）。
+    pub(crate) fn remove_transcript(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            t.transcript = None;
+        }
+        self.notice = Some(Notice::info("已移除文稿"));
+        cx.notify();
+    }
+
+    /// 智能断句：只拆过长的行，一个字都不动；jieba + 排版 DP 放后台线程。
+    pub(crate) fn smart_break(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some((input, lang)) = self.tasks.iter().find(|t| t.id == id).and_then(|t| {
+            t.transcript
+                .as_ref()
+                .map(|s| (s.text().to_owned(), t.language.clone()))
+        }) else {
+            return;
+        };
+        let preset = self.settings.subtitle_length_preset.clone();
+        let tx = self.tx.clone();
+        let job_id = id.to_owned();
+        cx.background_executor()
+            .spawn(async move {
+                let text = broken_text(&input, &lang, &preset);
+                let _ = tx.send(Msg::TranscriptBroken {
+                    id: job_id,
+                    input,
+                    text,
+                });
+            })
+            .detach();
+        self.notice = Some(Notice::info("正在断句…"));
+        cx.notify();
+    }
+
+    /// 整稿美化：标点、全半角、中英之间加空格，不改行。
+    pub(crate) fn polish(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(st) = self
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == id)
+            .and_then(|t| t.transcript.as_mut())
+        {
+            let out = oneasr_core::subtitle::polish::polish_text(st.text());
+            st.set_text(out);
+        }
+        self.notice = Some(Notice::ok("已美化"));
+        cx.notify();
+    }
+
+    /// 重新读取：丢掉暂存改动，回到文件里的样子。
+    pub(crate) fn reread_transcript(&mut self, id: &str, cx: &mut Context<Self>) {
+        let path = self
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.transcript.as_ref())
+            .and_then(|s| s.path.clone());
+        if let Some(path) = path {
+            self.attach_transcript(id, path, cx);
+        }
     }
 
     /// 启动即跑第一条（--run）。
@@ -458,5 +621,41 @@ impl OneAsrApp {
         if let Some(next) = next {
             self.spawn_task(&next, cx);
         }
+    }
+}
+
+/// 智能断句的唯一实现：只拆过长的行，一个字都不动。
+///
+/// 抽成纯函数是为了让单测走的是界面真正调用的那一条路（而不是另写一份）。
+pub(crate) fn broken_text(input: &str, lang: &str, preset: &str) -> String {
+    oneasr_core::sentence_boundary::break_long_lines(input, lang, preset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::broken_text;
+
+    /// 过长的一行必须被拆开，而短行一个字都不能动。
+    #[test]
+    fn smart_break_splits_only_long_lines() {
+        let input = "大家好，今天我想聊聊我们团队最近在做的一个事情，就是把整个音频转写流程从原来的方案迁移到全新的架构上，中间踩了不少坑\n第三行：短句。";
+        let out = broken_text(input, "zh", "standard");
+        assert!(
+            out.lines().count() > input.lines().count(),
+            "长行没有被拆开: {out}"
+        );
+        assert!(out.contains("第三行：短句。"), "短行被改动了: {out}");
+        // 只动换行，不动字符：把换行去掉后必须与原文字符一致。
+        let strip = |s: &str| s.chars().filter(|c| *c != '\n').collect::<String>();
+        assert_eq!(strip(&out), strip(input), "断句改动了正文内容");
+    }
+
+    /// 已经够短的一篇不该被改动（幂等：再跑一次结果不变）。
+    #[test]
+    fn smart_break_is_idempotent() {
+        let input = "第一句很短。\n第二句也很短。";
+        let once = broken_text(input, "zh", "standard");
+        assert_eq!(once, input);
+        assert_eq!(broken_text(&once, "zh", "standard"), once);
     }
 }

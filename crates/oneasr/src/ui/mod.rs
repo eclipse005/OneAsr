@@ -13,6 +13,7 @@ use crate::design::tokens::{color, fs, size, space};
 
 pub mod chrome;
 pub mod queue;
+pub mod transcript;
 
 /// 侧栏的六个目的地。`nav_label` 同时是全应用的屏幕名与导航 id。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -107,6 +108,7 @@ impl OneAsrApp {
             .child(self.title_row(cx))
             .child(match self.screen {
                 Screen::Queue => queue::render(self, cx).into_any_element(),
+                Screen::Transcript => transcript::render(self, cx),
                 other => placeholder(other),
             })
     }

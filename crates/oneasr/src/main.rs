@@ -66,10 +66,29 @@ fn main() {
 
             // --run：带文件启动时立即开跑第一条（"打开方式"与真机验证都走它）。
             let mut auto_run = false;
+            let mut screen: Option<ui::Screen> = None;
+            let mut take_screen = false;
             let mut initial: Vec<std::path::PathBuf> = Vec::new();
             for arg in std::env::args_os().skip(1) {
                 if arg == "--run" {
                     auto_run = true;
+                    continue;
+                }
+                // --screen <name>：启动直接落到某一屏（截图 / 排查用）。
+                if arg == "--screen" {
+                    take_screen = true;
+                    continue;
+                }
+                if take_screen {
+                    screen = Some(match arg.to_string_lossy().as_ref() {
+                        "transcript" => ui::Screen::Transcript,
+                        "hotwords" => ui::Screen::Hotwords,
+                        "stats" => ui::Screen::Stats,
+                        "settings" => ui::Screen::Settings,
+                        "guide" => ui::Screen::Guide,
+                        _ => ui::Screen::Queue,
+                    });
+                    take_screen = false;
                     continue;
                 }
                 let path = std::path::PathBuf::from(&arg);
@@ -81,6 +100,9 @@ fn main() {
             gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| {
                     let mut app = OneAsrApp::new(cx, initial);
+                    if let Some(screen) = screen {
+                        app.screen = screen;
+                    }
                     if auto_run {
                         app.run_first(cx);
                     }
