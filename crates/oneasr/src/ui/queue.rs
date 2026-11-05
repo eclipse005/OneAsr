@@ -4,8 +4,9 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Toggle, ToggleVariants};
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{Icon, Sizable, Size};
+use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
@@ -158,6 +159,9 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                         }),
                 ),
         )
+        // 逐行参数：语言 + 人声分离（都是原版控件，运行中锁住）
+        .child(language_chip(task, cx))
+        .child(vocal_chip(task, cx))
         // 状态胶囊（原版 Tag）
         .child(status_tag(task))
         // 运行 / 停止：整个产品最主要的一个动作，永远可见
@@ -257,4 +261,54 @@ fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
                 .into_any_element()
         }
     }
+}
+
+/// 语言 chip：原版 Toggle 做成"当前语言"的胶囊，点一下轮换到下一个语言。
+///
+/// 轮换而不是下拉是刻意的：语言只有 5 个，而每行都要点一次的场景是"整批都
+/// 是英文"——那时「全部开始」之前的这一步越快越好。下拉在下一片接热词组时
+/// 一起换成原版 DropdownButton。
+fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+    let langs = oneasr_core::lang::SOURCE_LANGUAGES;
+    let current = langs
+        .iter()
+        .position(|l| l.id == task.language)
+        .unwrap_or(0);
+    let label = langs[current].short;
+    let locked = task.status.locks_row_actions();
+    let id = task.id.clone();
+    let next = langs[(current + 1) % langs.len()].id;
+
+    Toggle::new(ElementId::Name(format!("lang-{}", task.id).into()))
+        .outline()
+        .child(chip_body(IconName::Languages, label))
+        .checked(false)
+        .disabled(locked)
+        .on_click(cx.listener(move |this, _: &bool, _, cx| {
+            this.set_language(&id, next, cx);
+        }))
+}
+
+/// 人声分离 chip：原版 Toggle 的选中态就是"开"。
+fn vocal_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+    let locked = task.status.locks_row_actions();
+    let id = task.id.clone();
+    Toggle::new(ElementId::Name(format!("vocal-{}", task.id).into()))
+        .outline()
+        .child(chip_body(IconName::AudioWaveform, "分离"))
+        .checked(task.vocal_separation)
+        .disabled(locked)
+        .on_click(cx.listener(move |this, on: &bool, _, cx| {
+            this.set_vocal_separation(&id, *on, cx);
+        }))
+}
+
+/// chip 的内部布局：图标 + 4px + 文字，统一 12px、次要色。
+fn chip_body(icon: IconName, label: &'static str) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S1))
+        .child(Icon::new(icon).small())
+        .child(div().text_size(px(fs::META)).child(label))
 }

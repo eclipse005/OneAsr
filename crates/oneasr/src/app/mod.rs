@@ -272,6 +272,45 @@ impl OneAsrApp {
 }
 
 impl OneAsrApp {
+    /// 全部开始：按入队顺序把待处理的行排上去（当前空闲就立刻起第一条）。
+    pub(crate) fn start_all(&mut self, cx: &mut Context<Self>) {
+        if let Some(reason) = self.start_blocker() {
+            self.notice = Some(Notice::warn(reason));
+            cx.notify();
+            return;
+        }
+        let ids: Vec<String> = self
+            .tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Pending)
+            .map(|t| t.id.clone())
+            .collect();
+        if ids.is_empty() {
+            self.notice = Some(Notice::info("没有待处理的任务"));
+            cx.notify();
+            return;
+        }
+        for id in ids {
+            self.start_task(&id, cx);
+        }
+    }
+
+    /// 改某一行的语言（每行独立，之后新任务仍用设置里的默认值）。
+    pub(crate) fn set_language(&mut self, id: &str, lang: &str, cx: &mut Context<Self>) {
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            t.language = lang.to_owned();
+        }
+        cx.notify();
+    }
+
+    /// 改某一行的人声分离开关。
+    pub(crate) fn set_vocal_separation(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            t.vocal_separation = on;
+        }
+        cx.notify();
+    }
+
     /// 启动即跑第一条（--run）。
     pub(crate) fn run_first(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.tasks.first().map(|t| t.id.clone()) {

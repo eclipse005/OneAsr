@@ -126,6 +126,13 @@ impl OneAsrApp {
                         })),
                 )
                 .child(
+                    Button::new("start-all")
+                        .secondary()
+                        .icon(IconName::Play)
+                        .label("全部开始")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_all(cx))),
+                )
+                .child(
                     Button::new("clear-all")
                         .ghost()
                         .icon(IconName::Trash)
