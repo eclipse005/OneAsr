@@ -9,7 +9,8 @@ use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
-use crate::design::tokens::{color, fs, radius, space};
+use crate::design::ink;
+use crate::design::tokens::{fs, radius, space};
 
 // ── 顶条 ────────────────────────────────────────────────────────
 
@@ -17,6 +18,7 @@ use crate::design::tokens::{color, fs, radius, space};
 ///
 /// 屏幕名不在这里重复（侧栏已经说明了）；这里放的是"当前在处理哪个对象"。
 pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
     let Some(task) = app.selected_task() else {
         return div().into_any_element();
     };
@@ -32,7 +34,7 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         div()
             .text_size(px(fs::CELL))
             .font_weight(FontWeight(500.0))
-            .text_color(color::TEXT)
+            .text_color(ink.fg)
             .child(task.name.clone()),
     );
 
@@ -61,7 +63,7 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     lines = lines.child(
         div()
             .text_size(px(fs::META))
-            .text_color(color::FAINT)
+            .text_color(ink.faint)
             .child(second),
     );
 
@@ -163,6 +165,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 // ── 正文 ────────────────────────────────────────────────────────
 
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
     let Some(task) = app.selected_task() else {
         return empty_state(cx, None);
     };
@@ -178,8 +181,8 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .overflow_y_scroll()
         .rounded(px(radius::CARD))
         .border_1()
-        .border_color(color::BORDER)
-        .bg(color::SURFACE);
+        .border_color(ink.border)
+        .bg(ink.surface);
 
     for (ix, line) in staged.text().lines().enumerate() {
         list = list.child(
@@ -194,13 +197,13 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .px(px(space::S4))
                 .py(px(space::S2))
                 .border_b_1()
-                .border_color(color::RULE)
+                .border_color(ink.border)
                 .child(
                     div()
                         .w(px(32.0))
                         .flex_shrink_0()
                         .text_size(px(fs::META))
-                        .text_color(color::FAINT)
+                        .text_color(ink.faint)
                         .child(format!("{}", ix + 1)),
                 )
                 .child(
@@ -208,7 +211,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                         .flex_1()
                         .min_w_0()
                         .text_size(px(fs::BODY))
-                        .text_color(color::TEXT)
+                        .text_color(ink.fg)
                         .child(line.to_owned()),
                 ),
         );
@@ -219,6 +222,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 
 /// 没挂文稿时：一句话 + 一个真动作（选文件）。
 fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyElement {
+    let ink = ink(cx);
     let has_task = task_id.is_some();
     let mut actions = div().flex().items_center().gap(px(space::S2));
     if let Some(id) = task_id {
@@ -252,16 +256,16 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
                 .rounded(px(radius::CARD))
                 .border_1()
                 .border_dashed()
-                .border_color(color::CONTROL)
+                .border_color(ink.border)
                 .child(
                     Icon::new(IconName::FileText)
                         .with_size(Size::Large)
-                        .text_color(color::FAINT),
+                        .text_color(ink.faint),
                 )
                 .child(
                     div()
                         .text_size(px(fs::BODY))
-                        .text_color(color::MUTED)
+                        .text_color(ink.muted)
                         .child(if has_task {
                             "这一行还没有挂文稿"
                         } else {
@@ -271,7 +275,7 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
                 .child(
                     div()
                         .text_size(px(fs::META))
-                        .text_color(color::FAINT)
+                        .text_color(ink.faint)
                         .child("同名 .txt / .srt 会自动配对；文件名相同即可"),
                 )
                 .child(actions),

@@ -65,6 +65,8 @@ impl Notice {
 pub enum Msg {
     /// 用户选完文件（对话框在后台线程里跑）。
     Picked(Vec<PathBuf>),
+    /// 设置屏里选好的目录（哪个用途 + 路径）。
+    DirPicked { target: DirTarget, path: PathBuf },
     /// 某一行选好的文稿文件。
     TranscriptPicked { id: String, path: PathBuf },
     /// 时长探针回来了。
@@ -107,6 +109,13 @@ pub(crate) struct OneAsrApp {
     child: Option<std::process::Child>,
     /// 当前进度：百分比 + 阶段标签。
     pub(crate) progress: Option<(u32, String)>,
+    /// 设置屏打开时拍下的快照：放弃 = 回到它（不是回到"打开抽屉那一刻"，
+    /// 而是最近一次成功落盘的那一份）。
+    settings_snapshot: Option<Settings>,
+    /// 有未保存改动。
+    pub(crate) settings_dirty: bool,
+    /// 设置屏当前的分区（顶部分页）：0 通用 / 1 输出 / 2 模型 / 3 推理 / 4 系统。
+    pub(crate) settings_tab: usize,
     /// 上一个 Done/Failed 之后是否已经推进过队列（防 Exited 重复推进）。
     advanced: bool,
     tx: Sender<Msg>,
@@ -130,6 +139,9 @@ impl OneAsrApp {
             notice: None,
             child: None,
             progress: None,
+            settings_snapshot: None,
+            settings_dirty: false,
+            settings_tab: 0,
             advanced: false,
             tx,
             rx,
@@ -178,6 +190,27 @@ impl OneAsrApp {
                 self.add_paths(paths, cx);
             }
             Msg::Run { id, event } => self.apply_run(id, event, cx),
+            Msg::DirPicked { target, path } => {
+                self.picking = false;
+                if let Some(field) = target.field() {
+                    self.settings
+                        .asr_dirs
+                        .insert(field.to_owned(), path.clone());
+                }
+                match target {
+                    DirTarget::Asr => self.settings.asr_model_dir = path,
+                    DirTarget::Aligner => self.settings.aligner_model_dir = path,
+                    DirTarget::Demucs => self.settings.demucs_model_dir = path,
+                    DirTarget::SenseVoice => self.settings.sensevoice_model_dir = path,
+                    DirTarget::Output => {
+                        self.settings.output_dir = path;
+                        self.settings.save_next_to_source = false;
+                    }
+                }
+                self.settings_dirty = true;
+                self.notice = Some(Notice::info("已更新路径（记得保存）"));
+                cx.notify();
+            }
             Msg::TranscriptPicked { id, path } => {
                 self.picking = false;
                 self.attach_transcript(&id, path, cx);
@@ -740,5 +773,173 @@ mod tests {
         let once = broken_text(input, "zh", "standard");
         assert_eq!(once, input);
         assert_eq!(broken_text(&once, "zh", "standard"), once);
+    }
+}
+
+/// 设置屏里能选目录的五个位置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirTarget {
+    Asr,
+    Aligner,
+    Demucs,
+    SenseVoice,
+    Output,
+}
+
+impl DirTarget {
+    /// ASR / 对齐器要按模型 id 记进 asr_dirs / aligner_dirs。
+    fn field(self) -> Option<&'static str> {
+        None
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DirTarget::Asr => "转写模型目录",
+            DirTarget::Aligner => "对齐模型目录",
+            DirTarget::Demucs => "人声分离权重目录",
+            DirTarget::SenseVoice => "热词模型目录",
+            DirTarget::Output => "输出目录",
+        }
+    }
+}
+
+impl OneAsrApp {
+    /// 在已安装的 ASR 尺寸之间轮换（0.6B ↔ 1.7B）。
+    pub(crate) fn cycle_asr_model(&mut self, cx: &mut Context<Self>) {
+        let mut ids: Vec<String> = [
+            oneasr_core::ModelId::Qwen3Asr06B,
+            oneasr_core::ModelId::Qwen3Asr17B,
+        ]
+        .into_iter()
+        .map(|m| m.as_str().to_owned())
+        .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let current = ids.iter().position(|id| *id == self.settings.asr_model);
+        let next = match current {
+            Some(ix) => ids.swap_remove((ix + 1) % ids.len()),
+            None => ids.swap_remove(0),
+        };
+        self.update_settings(cx, |s| s.asr_model = next.clone());
+        self.settings.asr_model_dir = self
+            .settings
+            .asr_dirs
+            .get(&next)
+            .cloned()
+            .unwrap_or_else(|| oneasr_core::model::resolve_model_dir(&next));
+    }
+
+    /// 在对齐器之间轮换（CTC ↔ Qwen）。
+    pub(crate) fn cycle_aligner(&mut self, cx: &mut Context<Self>) {
+        let mut ids: Vec<String> = [
+            oneasr_core::ModelId::default_aligner(),
+            oneasr_core::ModelId::QwenAlign06B,
+        ]
+        .into_iter()
+        .map(|m| m.as_str().to_owned())
+        .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let current = ids.iter().position(|id| *id == self.settings.aligner_model);
+        let next = match current {
+            Some(ix) => ids.swap_remove((ix + 1) % ids.len()),
+            None => ids.swap_remove(0),
+        };
+        self.update_settings(cx, |s| s.aligner_model = next.clone());
+        self.settings.aligner_model_dir = self
+            .settings
+            .aligner_dirs
+            .get(&next)
+            .cloned()
+            .unwrap_or_else(|| oneasr_core::model::resolve_model_dir(&next));
+    }
+
+    /// 复制配置文件路径到剪贴板。
+    pub(crate) fn copy_config_path(&mut self, cx: &mut Context<Self>) {
+        let path = oneasr_core::paths::settings_path().display().to_string();
+        cx.write_to_clipboard(ClipboardItem::new_string(path));
+        self.notice = Some(Notice::ok("路径已复制"));
+        cx.notify();
+    }
+
+    /// 切换设置屏的分区。
+    pub(crate) fn set_settings_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.settings_tab = ix;
+        cx.notify();
+    }
+
+    /// 进设置屏时拍快照（已有快照就不动：一次会话一次快照）。
+    pub(crate) fn settings_begin(&mut self) {
+        if self.settings_snapshot.is_none() {
+            self.settings_snapshot = Some(self.settings.clone());
+        }
+    }
+
+    /// 改一个设置项：统一在这里标脏 + 重绘，避免十几个 setter 各写一遍。
+    pub(crate) fn update_settings(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Settings),
+    ) {
+        f(&mut self.settings);
+        self.settings_dirty = true;
+        cx.notify();
+    }
+
+    /// 保存：落盘（core 负责 normalize），成功后刷界面语言、清脏、更新快照。
+    pub(crate) fn settings_save(&mut self, cx: &mut Context<Self>) {
+        match self.settings.save() {
+            Ok(_) => {
+                oneasr_core::i18n::set_ui_lang(self.settings.resolved_ui_language());
+                self.settings_snapshot = Some(self.settings.clone());
+                self.settings_dirty = false;
+                self.notice = Some(Notice::ok("设置已保存"));
+            }
+            Err(err) => self.notice = Some(Notice::error(err)),
+        }
+        cx.notify();
+    }
+
+    /// 放弃：回到最近一次成功落盘的那一份。
+    pub(crate) fn settings_discard(&mut self, cx: &mut Context<Self>) {
+        if let Some(snapshot) = self.settings_snapshot.take() {
+            self.settings = snapshot;
+        }
+        self.settings_dirty = false;
+        self.notice = Some(Notice::info("已放弃未保存的改动"));
+        cx.notify();
+    }
+
+    /// 恢复默认：只改内存，保存才落盘（与其它字段一致）。
+    pub(crate) fn settings_reset_default(&mut self, cx: &mut Context<Self>) {
+        let keep_ui = self.settings.ui_language.clone();
+        self.settings = Settings::default();
+        self.settings.ui_language = keep_ui;
+        self.settings.normalize();
+        self.settings_dirty = true;
+        self.notice = Some(Notice::info("已恢复默认值（保存后生效）"));
+        cx.notify();
+    }
+
+    /// 选目录（后台线程开对话框）。
+    pub(crate) fn pick_dir(&mut self, target: DirTarget, cx: &mut Context<Self>) {
+        if self.picking {
+            return;
+        }
+        self.picking = true;
+        let tx = self.tx.clone();
+        cx.background_executor()
+            .spawn(async move {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title(target.label())
+                    .pick_folder()
+                {
+                    let _ = tx.send(Msg::DirPicked { target, path });
+                }
+            })
+            .detach();
+        cx.notify();
     }
 }

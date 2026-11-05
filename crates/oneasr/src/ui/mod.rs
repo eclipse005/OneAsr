@@ -2,15 +2,17 @@
 //!
 //! 状态在 [`crate::app::OneAsrApp`]，这里只负责画。可见组件全部来自 gpui-kit 原版
 //! （`TitleBar` / `Button` / `Tag` / `Icon` / `Theme`），本文件不重画控件。
+//! 颜色一律取自当前主题（`crate::design::ink`），不再自带一套调色板。
 
-use gpui_kit::component::Theme;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
-use crate::design::tokens::{color, fs, size, space};
+use crate::design::ink;
+use crate::design::tokens::{fs, space};
 
 pub mod chrome;
 pub mod queue;
+pub mod settings;
 pub mod transcript;
 
 /// 侧栏的六个目的地。`nav_label` 同时是全应用的屏幕名与导航 id。
@@ -36,7 +38,7 @@ impl Screen {
         }
     }
 
-    /// 这一屏回答的唯一问题（写在标题副行）。
+    /// 这一屏回答的唯一问题（占位屏与无障碍用）。
     pub fn question(self) -> &'static str {
         match self {
             Screen::Queue => "这一批里还剩什么没跑",
@@ -49,37 +51,28 @@ impl Screen {
     }
 }
 
-/// 把 gpui-component 的主题对齐到本项目的 token。
+/// 主题初始化：**不覆盖** gpui-kit 的默认主题。
 ///
-/// 只覆盖几项颜色（标题栏与其分割线、页面背景、次级悬停/按下），其余用原版默认：
-/// 组件的行为与视觉都是库自己的，我们只把颜色接到自己的调色板上。
-pub fn init(cx: &mut App) {
-    Theme::update(cx, |theme| {
-        theme.title_bar = Hsla::from(color::GROUND);
-        theme.title_bar_border = Hsla::from(color::GROUND);
-        theme.background = Hsla::from(color::GROUND);
-        theme.secondary_hover = Hsla::from(color::RAISED);
-        theme.secondary_active = Hsla::from(color::BORDER);
-        theme.primary = Hsla::from(color::ACCENT);
-        theme.primary_foreground = Hsla::from(color::SURFACE);
-    });
-}
+/// 颜色、圆角、按钮与标题栏的样式都来自 `gpui-component`（`cx.theme()`）；
+/// 本项目只决定布局、层级与信息密度。要换主题就用库的 `ThemeMode`。
+pub fn init(_cx: &mut App) {}
 
 impl Render for OneAsrApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ink = ink(cx);
         div()
             .id("oneasr-root")
             .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
-            .bg(color::GROUND)
-            .text_color(color::TEXT)
+            .bg(ink.bg)
+            .text_color(ink.fg)
             .can_drop(|drag, _, _| drag.is::<ExternalPaths>())
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.add_paths(paths.paths().to_vec(), cx);
             }))
-            .child(chrome::titlebar())
+            .child(chrome::titlebar(cx))
             .child(
                 div()
                     .flex_1()
@@ -89,7 +82,7 @@ impl Render for OneAsrApp {
                     .child(chrome::sidebar(self, cx))
                     .child(self.canvas(cx)),
             )
-            .child(chrome::status_bar(self))
+            .child(chrome::status_bar(self, cx))
     }
 }
 
@@ -101,49 +94,66 @@ impl OneAsrApp {
             .h_full()
             .flex()
             .flex_col()
-            .px(px(space::S6))
             .id("canvas")
+            .px(px(space::S6))
             .pt(px(space::S4))
             .role(Role::Group)
             .aria_label(self.screen.nav_label())
             .accessibility_id("canvas")
-            // 顶条不再是"重复屏幕名"：侧栏已经说了这是哪一屏。
-            // 这条只放三件事：返回/切换、当前对象的名字、这一步能做的动作。
+            // 顶条只放三件事：返回/切换、当前对象的名字、这一步能做的动作。
             .child(self.context_bar(cx))
             .child(match self.screen {
                 Screen::Queue => queue::render(self, cx).into_any_element(),
                 Screen::Transcript => transcript::render(self, cx),
-                other => placeholder(other),
+                Screen::Settings => settings::render(self, cx),
+                other => placeholder(other, cx),
             })
     }
 
     fn context_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ink = ink(cx);
         div()
             .w_full()
             .flex()
             .items_center()
             .justify_between()
             .gap(px(space::S4))
-            .pb(px(space::S5))
+            .pb(px(space::S4))
             .child(match self.screen {
-                Screen::Queue => queue::context(self),
+                Screen::Queue => queue::context(self, cx),
                 Screen::Transcript => transcript::context(self, cx),
+                Screen::Settings => div()
+                    .text_size(px(fs::BODY))
+                    .text_color(if self.settings_dirty {
+                        ink.warn
+                    } else {
+                        ink.muted
+                    })
+                    .child(if self.settings_dirty {
+                        "有未保存的改动"
+                    } else {
+                        "改动保存后生效"
+                    })
+                    .into_any_element(),
                 other => div()
                     .text_size(px(fs::META))
-                    .text_color(color::FAINT)
+                    .text_color(ink.faint)
                     .child(other.question())
                     .into_any_element(),
             })
             .child(match self.screen {
                 Screen::Queue => queue::actions(self, cx).into_any_element(),
                 Screen::Transcript => transcript::actions(self, cx).into_any_element(),
+                Screen::Settings => settings::actions(self, cx),
                 _ => div().into_any_element(),
             })
     }
 }
 
-/// 其他屏幕：先给出名字与问题，内容在后续切片填。
-fn placeholder(screen: Screen) -> AnyElement {
+/// 还没接内容的屏：一句话 + 虚线框（保留框，不抢眼）。
+fn placeholder(screen: Screen, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
+    let _ = cx;
     div()
         .flex_1()
         .min_h_0()
@@ -159,28 +169,22 @@ fn placeholder(screen: Screen) -> AnyElement {
                 .flex_col()
                 .items_center()
                 .gap(px(space::S2))
-                .rounded(px(crate::design::tokens::radius::CARD))
+                .rounded(px(10.0))
                 .border_1()
                 .border_dashed()
-                .border_color(color::CONTROL)
+                .border_color(ink.border)
                 .child(
                     div()
                         .text_size(px(fs::BODY))
-                        .text_color(color::MUTED)
+                        .text_color(ink.muted)
                         .child(format!("{} · 待接入", screen.nav_label())),
                 )
                 .child(
                     div()
                         .text_size(px(fs::META))
-                        .text_color(color::FAINT)
-                        .child("本屏在后续切片接入"),
+                        .text_color(ink.faint)
+                        .child(screen.question()),
                 ),
         )
         .into_any_element()
-}
-
-/// 尺寸常量在这里被引用一次，避免切片未用到的 token 报 dead_code。
-#[allow(dead_code)]
-fn _layout_anchor() -> Pixels {
-    px(size::RAIL)
 }

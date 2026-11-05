@@ -10,7 +10,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable, Size as CompSize, TitleBar};
 use gpui_kit::*;
 
-use crate::design::tokens::{color, fs, radius, size, space};
+use crate::design::tokens::{fs, radius, size, space};
+use crate::design::{Ink, ink};
 
 /// 每个目的地一个 Lucide 图标（gpui-kit 内置图标集，不自己画）。
 fn screen_icon(screen: Screen) -> IconName {
@@ -33,22 +34,17 @@ pub const APP_VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 ///
 /// 高度、内边距、拖拽区、窗口控制按钮全部由 `TitleBar` 决定（`TITLE_BAR_HEIGHT = 34`）；
 /// 想改外观走 `ui::init` 里的主题覆盖，不要在这一层重画。
-pub fn titlebar() -> impl IntoElement {
-    TitleBar::new().child(product_mark())
+pub fn titlebar(cx: &App) -> impl IntoElement {
+    let ink = ink(cx);
+    TitleBar::new().child(product_mark(&ink))
 }
 
 /// 产品标记：accent 方块里三根声波竖条 + 名字 + 版本。
 ///
 /// 这是"只有这个产品有"的元素之一（见 `docs/design/README.md` §2.2）：
 /// 它由应用的音频属性画出来，而不是一个字母方块。
-fn product_mark() -> Div {
-    let bar = |h: f32| {
-        div()
-            .w(px(2.0))
-            .h(px(h))
-            .rounded(px(1.0))
-            .bg(color::SURFACE)
-    };
+fn product_mark(ink: &Ink) -> Div {
+    let bar = |h: f32| div().w(px(2.0)).h(px(h)).rounded(px(1.0)).bg(ink.surface);
 
     div()
         .flex()
@@ -63,7 +59,7 @@ fn product_mark() -> Div {
                 .w(px(20.0))
                 .h(px(20.0))
                 .rounded(px(radius::CONTROL))
-                .bg(color::ACCENT)
+                .bg(ink.accent)
                 .child(bar(5.0))
                 .child(bar(10.0))
                 .child(bar(7.0)),
@@ -73,20 +69,21 @@ fn product_mark() -> Div {
                 .pl(px(space::S2))
                 .text_size(px(fs::CELL))
                 .font_weight(FontWeight(600.0))
-                .text_color(color::TEXT)
+                .text_color(ink.fg)
                 .child("OneAsr"),
         )
         .child(
             div()
                 .pl(px(space::S1))
                 .text_size(px(fs::PILL))
-                .text_color(color::FAINT)
+                .text_color(ink.faint)
                 .child(APP_VERSION),
         )
 }
 
 /// 左侧导航：产品信息在标题栏，这里只有目的地。
 pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
+    let ink = ink(cx);
     const TOP: &[Screen] = &[
         Screen::Queue,
         Screen::Transcript,
@@ -107,7 +104,7 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         .pt(px(space::S3))
         .mt(px(space::S2))
         .border_t_1()
-        .border_color(color::RULE);
+        .border_color(ink.border);
     for screen in BOTTOM {
         bottom_col = bottom_col.child(nav_item(app, *screen, cx));
     }
@@ -119,7 +116,7 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         .h_full()
         .flex()
         .flex_col()
-        .bg(color::GROUND)
+        .bg(ink.bg)
         .pt(px(space::S3))
         .child(top_col)
         .child(div().flex_1())
@@ -128,17 +125,10 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
 }
 
 fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Stateful<Div> {
+    let ink = ink(cx);
     let active = app.screen == screen;
-    let bg = if active {
-        color::ACCENT_SOFT
-    } else {
-        color::GROUND
-    };
-    let fg = if active {
-        color::ACCENT_INK
-    } else {
-        color::MUTED
-    };
+    let bg = if active { ink.accent_soft } else { ink.bg };
+    let fg = if active { ink.accent_fg } else { ink.muted };
     let weight = if active {
         FontWeight(500.0)
     } else {
@@ -172,6 +162,9 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Sta
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             if this.screen != screen {
                 this.screen = screen;
+                if screen == Screen::Settings {
+                    this.settings_begin();
+                }
                 cx.notify();
             }
         }))
@@ -180,14 +173,15 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Sta
     if active {
         item
     } else {
-        item.hover(|s| s.bg(color::RAISED))
+        item.hover(|s| s.bg(ink.raised))
     }
 }
 
 /// 底部状态栏：左产品版本，右界面语言与平台。
 ///
 /// 引擎状态在切片 2 接上模型探针后放左边；现在不写假的"模型就绪"。
-pub fn status_bar(app: &OneAsrApp) -> Stateful<Div> {
+pub fn status_bar(app: &OneAsrApp, cx: &App) -> Stateful<Div> {
+    let ink = ink(cx);
     // 消息按性质取色与图标：成功绿、待办琥珀、失败红、普通灰。
     // 颜色不是唯一通道——每类都配一个图标与文字，色盲用户也读得出。
     // 正在跑时状态栏先报进度（比"已加入"重要），跑完再让位给结果消息。
@@ -204,30 +198,30 @@ pub fn status_bar(app: &OneAsrApp) -> Stateful<Div> {
             .justify_between()
             .px(px(space::S4))
             .border_t_1()
-            .border_color(color::RULE)
-            .bg(color::GROUND)
+            .border_color(ink.border)
+            .bg(ink.bg)
             .text_size(px(fs::META))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(space::S2))
-                    .text_color(color::ACCENT_INK)
+                    .text_color(ink.accent_fg)
                     .child(
                         Icon::new(IconName::LoaderCircle)
                             .small()
-                            .text_color(color::ACCENT),
+                            .text_color(ink.accent),
                     )
                     .child(format!("转写中 · {label} · {pct}%")),
             )
-            .child(engines(app));
+            .child(engines(app, &ink));
     }
 
     let (fg, icon) = match app.notice.as_ref().map(|n| n.kind) {
-        Some(NoticeKind::Ok) => (color::POSITIVE, Some(IconName::CircleCheck)),
-        Some(NoticeKind::Warn) => (color::WARNING, Some(IconName::TriangleAlert)),
-        Some(NoticeKind::Error) => (color::NEGATIVE, Some(IconName::CircleX)),
-        Some(NoticeKind::Info) | None => (color::MUTED, None),
+        Some(NoticeKind::Ok) => (ink.success, Some(IconName::CircleCheck)),
+        Some(NoticeKind::Warn) => (ink.warn, Some(IconName::TriangleAlert)),
+        Some(NoticeKind::Error) => (ink.danger, Some(IconName::CircleX)),
+        Some(NoticeKind::Info) | None => (ink.muted, None),
     };
     let text = app
         .notice
@@ -257,32 +251,32 @@ pub fn status_bar(app: &OneAsrApp) -> Stateful<Div> {
         .justify_between()
         .px(px(space::S4))
         .border_t_1()
-        .border_color(color::RULE)
-        .bg(color::GROUND)
+        .border_color(ink.border)
+        .bg(ink.bg)
         .text_size(px(fs::META))
-        .text_color(color::FAINT)
+        .text_color(ink.faint)
         .child(left)
-        .child(engines(app))
+        .child(engines(app, &ink))
 }
 
 /// 状态栏右侧：转写引擎与对齐引擎的当前状态。
 ///
 /// 显示的是"这台机器现在到底能不能跑、用的是什么"，比原来那串 `windows · zh` 有用。
-fn engines(app: &OneAsrApp) -> Div {
+fn engines(app: &OneAsrApp, ink: &Ink) -> Div {
     let (asr, align) = app.engine_status();
     div()
         .flex()
         .items_center()
         .gap(px(space::S4))
-        .child(engine_chip("转写", &asr))
-        .child(engine_chip("对齐", &align))
+        .child(engine_chip("转写", &asr, ink))
+        .child(engine_chip("对齐", &align, ink))
 }
 
-fn engine_chip(kind: &'static str, status: &crate::app::EngineStatus) -> Div {
+fn engine_chip(kind: &'static str, status: &crate::app::EngineStatus, ink: &Ink) -> Div {
     let (dot, fg, tail) = if status.skipped.is_some() {
-        (color::FAINT, color::FAINT, "不参与".to_owned())
+        (ink.faint, ink.faint, "不参与".to_owned())
     } else if status.ready {
-        (color::POSITIVE, color::POSITIVE, "就绪".to_owned())
+        (ink.success, ink.success, "就绪".to_owned())
     } else {
         // 没就绪时把原因的前半句直接写出来：状态栏要给的是"为什么不行"，
         // 而不是一个还得去别处查的"未就绪"。
@@ -296,7 +290,7 @@ fn engine_chip(kind: &'static str, status: &crate::app::EngineStatus) -> Div {
         } else {
             short
         };
-        (color::WARNING, color::WARNING, short)
+        (ink.warn, ink.warn, short)
     };
 
     div()
@@ -307,13 +301,13 @@ fn engine_chip(kind: &'static str, status: &crate::app::EngineStatus) -> Div {
         .child(
             div()
                 .text_size(px(fs::PILL))
-                .text_color(color::FAINT)
+                .text_color(ink.faint)
                 .child(kind),
         )
         .child(
             div()
                 .text_size(px(fs::META))
-                .text_color(color::MUTED)
+                .text_color(ink.muted)
                 .child(status.label.clone()),
         )
         .child(div().text_size(px(fs::META)).text_color(fg).child(tail))

@@ -11,11 +11,13 @@ use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::app::task::{Task, TaskStatus};
-use crate::design::tokens::{color, fs, radius, size, space};
+use crate::design::tokens::{fs, radius, size, space};
+use crate::design::{Ink, ink};
 
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+    let ink = ink(cx);
     if app.tasks.is_empty() {
-        return empty_state().into_any_element();
+        return empty_state(&ink).into_any_element();
     }
 
     let mut list = div()
@@ -28,8 +30,8 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
         .overflow_y_scroll()
         .rounded(px(radius::CARD))
         .border_1()
-        .border_color(color::BORDER)
-        .bg(color::SURFACE);
+        .border_color(ink.border)
+        .bg(ink.surface);
 
     for task in &app.tasks {
         list = list.child(row(app, task, cx));
@@ -39,7 +41,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
 }
 
 /// 空态：保留框与标题，第一动作放在数据将出现的位置。
-fn empty_state() -> Div {
+fn empty_state(ink: &Ink) -> Div {
     div()
         .flex_1()
         .min_h_0()
@@ -59,33 +61,34 @@ fn empty_state() -> Div {
                 .rounded(px(radius::CARD))
                 .border_1()
                 .border_dashed()
-                .border_color(color::CONTROL)
+                .border_color(ink.border)
                 .child(
                     Icon::new(IconName::AudioLines)
                         .with_size(Size::Large)
-                        .text_color(color::FAINT),
+                        .text_color(ink.faint),
                 )
                 .child(
                     div()
                         .text_size(px(fs::BODY))
-                        .text_color(color::MUTED)
+                        .text_color(ink.muted)
                         .child("还没有任务"),
                 )
                 .child(
                     div()
                         .text_size(px(fs::META))
-                        .text_color(color::FAINT)
+                        .text_color(ink.faint)
                         .child("添加音视频，或把文件拖进窗口"),
                 ),
         )
 }
 
 fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+    let ink = ink(cx);
     let selected = app.selected.as_deref() == Some(task.id.as_str());
     let bg = if selected {
-        color::ACCENT_SOFT
+        ink.accent_soft
     } else {
-        color::SURFACE
+        ink.surface
     };
     let id = task.id.clone();
     let remove_id = task.id.clone();
@@ -106,10 +109,10 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         .gap(px(space::S3))
         .px(px(space::S4))
         .border_b_1()
-        .border_color(color::RULE)
+        .border_color(ink.border)
         .bg(bg)
         .cursor_pointer()
-        .hover(|s| s.bg(color::RAISED))
+        .hover(|s| s.bg(ink.raised))
         // 无障碍：一行在 UIA 里就是一个可选中项，名字给出文件名与状态。
         .role(Role::ListItem)
         .aria_label(format!("{} · {}", task.name, status_label(task.status)))
@@ -126,8 +129,8 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                 .items_center()
                 .justify_center()
                 .rounded(px(radius::CONTROL))
-                .bg(color::RAISED)
-                .child(Icon::new(icon).small().text_color(color::MUTED)),
+                .bg(ink.raised)
+                .child(Icon::new(icon).small().text_color(ink.muted)),
         )
         // 身份列：文件名 + 第二行事实
         .child(
@@ -141,34 +144,31 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                     div()
                         .text_size(px(fs::CELL))
                         .font_weight(FontWeight(500.0))
-                        .text_color(color::TEXT)
+                        .text_color(ink.fg)
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .child(task.name.clone()),
                 )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(color::FAINT)
-                        .child(match task.status {
-                            TaskStatus::Processing => match app.progress.as_ref() {
-                                Some((pct, label)) => format!("{label} · {pct}%"),
-                                None => "进行中".to_owned(),
-                            },
-                            _ => format!(
-                                "{} · {} · {}",
-                                task.size_label(),
-                                task.duration.label(),
-                                status_label(task.status)
-                            ),
-                        }),
-                ),
+                .child(div().text_size(px(fs::META)).text_color(ink.faint).child(
+                    match task.status {
+                        TaskStatus::Processing => match app.progress.as_ref() {
+                            Some((pct, label)) => format!("{label} · {pct}%"),
+                            None => "进行中".to_owned(),
+                        },
+                        _ => format!(
+                            "{} · {} · {}",
+                            task.size_label(),
+                            task.duration.label(),
+                            status_label(task.status)
+                        ),
+                    },
+                )),
         )
         // 逐行参数：语言 + 人声分离（都是原版控件，运行中锁住）
         .child(language_chip(task, cx))
         .child(vocal_chip(task, cx))
         // 状态胶囊（原版 Tag）
-        .child(status_tag(task))
+        .child(status_tag(task, &ink))
         // 文稿状态：挂着文稿时是 accent 浅底（一眼看得出这行走文稿而不是识别），
         // 没挂时是灰色的「加上」入口。点它都进文稿屏 —— 队列与文稿屏由此连通。
         .child(transcript_button(app, task, cx))
@@ -215,35 +215,20 @@ fn status_label(status: TaskStatus) -> &'static str {
     }
 }
 
-fn status_tag(task: &Task) -> Tag {
+fn status_tag(task: &Task, ink: &Ink) -> Tag {
     match task.status {
         TaskStatus::Pending => Tag::secondary().child(status_label(task.status)),
-        TaskStatus::Queued => Tag::custom(
-            Hsla::from(color::RAISED),
-            Hsla::from(color::MUTED),
-            Hsla::from(color::BORDER),
-        )
-        .child(status_label(task.status)),
+        TaskStatus::Queued => {
+            Tag::custom(ink.raised, ink.muted, ink.border).child(status_label(task.status))
+        }
         // 进行中是"浅调 + 墨色"，不是实心色块：一屏里实心只留给主操作。
-        TaskStatus::Processing => Tag::custom(
-            Hsla::from(color::ACCENT_SOFT),
-            Hsla::from(color::ACCENT_INK),
-            Hsla::from(color::ACCENT_TRACK),
-        )
-        .child(status_label(task.status)),
+        TaskStatus::Processing => Tag::custom(ink.accent_soft, ink.accent_fg, ink.accent_soft)
+            .child(status_label(task.status)),
         // 成功/失败也用"浅底 + 深墨"，不用实心色块：实心只留给主操作。
-        TaskStatus::Done => Tag::custom(
-            Hsla::from(color::POSITIVE_SOFT),
-            Hsla::from(color::POSITIVE),
-            Hsla::from(color::POSITIVE_SOFT),
-        )
-        .child(status_label(task.status)),
-        TaskStatus::Error => Tag::custom(
-            Hsla::from(color::NEGATIVE_SOFT),
-            Hsla::from(color::NEGATIVE),
-            Hsla::from(color::NEGATIVE_SOFT),
-        )
-        .child(status_label(task.status)),
+        TaskStatus::Done => Tag::custom(ink.success_soft, ink.success, ink.success_soft)
+            .child(status_label(task.status)),
+        TaskStatus::Error => Tag::custom(ink.danger_soft, ink.danger, ink.danger_soft)
+            .child(status_label(task.status)),
     }
 }
 
@@ -285,6 +270,7 @@ fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
 /// 是英文"——那时「全部开始」之前的这一步越快越好。下拉在下一片接热词组时
 /// 一起换成原版 DropdownButton。
 fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+    let ink = crate::design::ink(cx);
     let langs = oneasr_core::lang::SOURCE_LANGUAGES;
     let current = langs
         .iter()
@@ -298,7 +284,7 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     Toggle::new(ElementId::Name(format!("lang-{}", task.id).into()))
         .outline()
         .tooltip(format!("语言：{label}（点击切换）"))
-        .child(chip_body(IconName::Languages, label))
+        .child(chip_body(IconName::Languages, label, &ink))
         .checked(false)
         .disabled(locked)
         .on_click(cx.listener(move |this, _: &bool, _, cx| {
@@ -308,6 +294,7 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
 
 /// 人声分离 chip：原版 Toggle 的选中态就是"开"。
 fn vocal_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+    let ink = crate::design::ink(cx);
     let locked = task.status.locks_row_actions();
     let id = task.id.clone();
     Toggle::new(ElementId::Name(format!("vocal-{}", task.id).into()))
@@ -317,7 +304,7 @@ fn vocal_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
         } else {
             "人声分离：关"
         })
-        .child(chip_body(IconName::AudioWaveform, "分离"))
+        .child(chip_body(IconName::AudioWaveform, "分离", &ink))
         .checked(task.vocal_separation)
         .disabled(locked)
         .on_click(cx.listener(move |this, on: &bool, _, cx| {
@@ -326,13 +313,18 @@ fn vocal_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
 }
 
 /// chip 的内部布局：图标 + 4px + 文字，统一 12px、次要色。
-fn chip_body(icon: IconName, label: &'static str) -> impl IntoElement {
+fn chip_body(icon: IconName, label: &'static str, ink: &Ink) -> impl IntoElement {
     div()
         .flex()
         .items_center()
         .gap(px(space::S1))
-        .child(Icon::new(icon).small())
-        .child(div().text_size(px(fs::META)).child(label))
+        .child(Icon::new(icon).small().text_color(ink.muted))
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.fg)
+                .child(label),
+        )
 }
 
 /// 行内的文稿入口：把"这一行有没有文稿"变成看得见的状态。
@@ -346,19 +338,16 @@ fn transcript_button(
     task: &Task,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
+    let ink = ink(cx);
     let attached = task.transcript.is_some();
     let locked = task.status.locks_transcript_actions();
     let id = task.id.clone();
     let bg = if attached {
-        color::ACCENT_SOFT
+        ink.accent_soft
     } else {
-        color::SURFACE
+        ink.surface
     };
-    let fg = if attached {
-        color::ACCENT_INK
-    } else {
-        color::MUTED
-    };
+    let fg = if attached { ink.accent_fg } else { ink.muted };
     let lines = task
         .transcript
         .as_ref()
@@ -384,10 +373,11 @@ fn transcript_button(
 }
 
 /// 队列顶条左侧：一句话事实（任务数 / 状态分布）。
-pub fn context(app: &OneAsrApp) -> AnyElement {
+pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
+    let ink = ink(cx);
     div()
         .text_size(px(fs::BODY))
-        .text_color(color::MUTED)
+        .text_color(ink.muted)
         .child(app.queue_summary())
         .into_any_element()
 }
