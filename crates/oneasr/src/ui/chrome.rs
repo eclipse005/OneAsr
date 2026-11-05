@@ -165,6 +165,9 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Sta
                 if screen == Screen::Settings {
                     this.settings_begin();
                 }
+                if screen == Screen::Hotwords && this.hotword_group.is_none() {
+                    this.hotword_group = this.hotword_current();
+                }
                 cx.notify();
             }
         }))

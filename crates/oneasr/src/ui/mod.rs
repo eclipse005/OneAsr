@@ -11,6 +11,7 @@ use crate::design::ink;
 use crate::design::tokens::{fs, space};
 
 pub mod chrome;
+pub mod hotwords;
 pub mod queue;
 pub mod settings;
 pub mod transcript;
@@ -106,6 +107,7 @@ impl OneAsrApp {
                 Screen::Queue => queue::render(self, cx).into_any_element(),
                 Screen::Transcript => transcript::render(self, cx),
                 Screen::Settings => settings::render(self, cx),
+                Screen::Hotwords => hotwords::render(self, cx),
                 other => placeholder(other, cx),
             })
     }
@@ -122,6 +124,7 @@ impl OneAsrApp {
             .child(match self.screen {
                 Screen::Queue => queue::context(self, cx),
                 Screen::Transcript => transcript::context(self, cx),
+                Screen::Hotwords => hotwords::context(self, cx),
                 Screen::Settings => div()
                     .text_size(px(fs::BODY))
                     .text_color(if self.settings_dirty {
@@ -145,6 +148,7 @@ impl OneAsrApp {
                 Screen::Queue => queue::actions(self, cx).into_any_element(),
                 Screen::Transcript => transcript::actions(self, cx).into_any_element(),
                 Screen::Settings => settings::actions(self, cx),
+                Screen::Hotwords => hotwords::actions(self, cx),
                 _ => div().into_any_element(),
             })
     }

@@ -65,6 +65,8 @@ impl Notice {
 pub enum Msg {
     /// 用户选完文件（对话框在后台线程里跑）。
     Picked(Vec<PathBuf>),
+    /// 导入的词表文本（追加到某个组）。
+    HotwordsImported { id: String, text: String },
     /// 设置屏里选好的目录（哪个用途 + 路径）。
     DirPicked { target: DirTarget, path: PathBuf },
     /// 某一行选好的文稿文件。
@@ -116,6 +118,12 @@ pub(crate) struct OneAsrApp {
     pub(crate) settings_dirty: bool,
     /// 设置屏当前的分区（顶部分页）：0 通用 / 1 输出 / 2 模型 / 3 推理 / 4 系统。
     pub(crate) settings_tab: usize,
+    /// 热词库（热词屏编辑的就是它）。
+    pub(crate) hotwords: oneasr_core::HotwordStore,
+    /// 热词有未保存改动。
+    pub(crate) hotword_dirty: bool,
+    /// 热词屏当前编辑的组。
+    pub(crate) hotword_group: Option<String>,
     /// 上一个 Done/Failed 之后是否已经推进过队列（防 Exited 重复推进）。
     advanced: bool,
     tx: Sender<Msg>,
@@ -142,6 +150,9 @@ impl OneAsrApp {
             settings_snapshot: None,
             settings_dirty: false,
             settings_tab: 0,
+            hotwords: oneasr_core::HotwordStore::load().0,
+            hotword_dirty: false,
+            hotword_group: None,
             advanced: false,
             tx,
             rx,
@@ -190,6 +201,31 @@ impl OneAsrApp {
                 self.add_paths(paths, cx);
             }
             Msg::Run { id, event } => self.apply_run(id, event, cx),
+            Msg::HotwordsImported { id, text } => {
+                self.picking = false;
+                let add: Vec<String> = text
+                    .lines()
+                    .map(|l| l.trim().to_owned())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                if let Some(group) = self.hotwords.groups.iter_mut().find(|g| g.id == id) {
+                    let mut words: Vec<String> = group
+                        .words
+                        .split([',', '，', '\n'])
+                        .map(|w| w.trim().to_owned())
+                        .filter(|w| !w.is_empty())
+                        .collect();
+                    for w in add {
+                        if !words.contains(&w) {
+                            words.push(w);
+                        }
+                    }
+                    group.words = words.join("\n");
+                    self.hotword_dirty = true;
+                    self.notice = Some(Notice::info("已导入词表（记得保存）"));
+                }
+                cx.notify();
+            }
             Msg::DirPicked { target, path } => {
                 self.picking = false;
                 if let Some(field) = target.field() {
@@ -940,6 +976,97 @@ impl OneAsrApp {
                 }
             })
             .detach();
+        cx.notify();
+    }
+}
+
+impl OneAsrApp {
+    /// 热词屏当前组 id（没选就退回默认组）。
+    pub fn hotword_current(&self) -> Option<String> {
+        self.hotword_group
+            .clone()
+            .or_else(|| self.hotwords.default_group_id())
+            .or_else(|| self.hotwords.groups.first().map(|g| g.id.clone()))
+    }
+
+    pub fn hotword_current_group(&self) -> Option<&oneasr_core::HotwordGroup> {
+        let id = self.hotword_current()?;
+        self.hotwords.groups.iter().find(|g| g.id == id)
+    }
+
+    pub(crate) fn select_hotword_group(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.hotword_group = Some(id.to_owned());
+        cx.notify();
+    }
+
+    pub(crate) fn add_hotword_group(&mut self, cx: &mut Context<Self>) {
+        let name = format!("组 {}", self.hotwords.groups.len() + 1);
+        let id = self.hotwords.add_group(&name);
+        self.hotword_group = Some(id);
+        self.hotword_dirty = true;
+        cx.notify();
+    }
+
+    pub(crate) fn remove_hotword_group(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.hotword_current() else {
+            return;
+        };
+        self.hotwords.remove_group(&id);
+        self.hotword_group = self.hotwords.groups.first().map(|g| g.id.clone());
+        self.hotword_dirty = true;
+        cx.notify();
+    }
+
+    /// 从当前组里去掉一个词（按行/逗号切分后精确匹配）。
+    pub(crate) fn remove_hotword(&mut self, word: &str, cx: &mut Context<Self>) {
+        let Some(id) = self.hotword_current() else {
+            return;
+        };
+        if let Some(group) = self.hotwords.groups.iter_mut().find(|g| g.id == id) {
+            let kept: Vec<&str> = group
+                .words
+                .split([',', '，', '\n'])
+                .map(|w| w.trim())
+                .filter(|w| !w.is_empty() && *w != word)
+                .collect();
+            group.words = kept.join("\n");
+        }
+        self.hotword_dirty = true;
+        cx.notify();
+    }
+
+    /// 导入一份词表（每行一个词，追加到当前组）。
+    pub(crate) fn import_hotwords(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.hotword_current() else {
+            return;
+        };
+        if self.picking {
+            return;
+        }
+        self.picking = true;
+        let tx = self.tx.clone();
+        cx.background_executor()
+            .spawn(async move {
+                if let Some(text) = rfd::FileDialog::new()
+                    .add_filter("Words", &["txt"])
+                    .pick_file()
+                    .and_then(|path| std::fs::read_to_string(path).ok())
+                {
+                    let _ = tx.send(Msg::HotwordsImported { id, text });
+                }
+            })
+            .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn save_hotwords(&mut self, cx: &mut Context<Self>) {
+        match self.hotwords.save() {
+            Ok(_) => {
+                self.hotword_dirty = false;
+                self.notice = Some(Notice::ok("热词已保存"));
+            }
+            Err(err) => self.notice = Some(Notice::error(err)),
+        }
         cx.notify();
     }
 }
