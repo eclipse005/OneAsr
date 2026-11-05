@@ -23,7 +23,7 @@ fn screen_icon(screen: Screen) -> IconName {
         Screen::Guide => IconName::Compass,
     }
 }
-use crate::app::OneAsrApp;
+use crate::app::{Notice, NoticeKind, OneAsrApp};
 use crate::ui::Screen;
 
 /// 版本号唯一来源：`Cargo.toml`。别在这里手写。
@@ -181,6 +181,59 @@ pub fn status_bar(app: &OneAsrApp) -> Div {
         oneasr_core::i18n::UiLang::En => "en",
     };
 
+    // 消息按性质取色与图标：成功绿、待办琥珀、失败红、普通灰。
+    // 颜色不是唯一通道——每类都配一个图标与文字，色盲用户也读得出。
+    // 正在跑时状态栏先报进度（比"已加入"重要），跑完再让位给结果消息。
+    if let Some((pct, label)) = app.progress.as_ref() {
+        return div()
+            .h(px(size::STATUS_BAR))
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(space::S4))
+            .border_t_1()
+            .border_color(color::RULE)
+            .bg(color::GROUND)
+            .text_size(px(fs::META))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S2))
+                    .text_color(color::ACCENT_INK)
+                    .child(
+                        Icon::new(IconName::LoaderCircle)
+                            .small()
+                            .text_color(color::ACCENT),
+                    )
+                    .child(format!("转写中 · {label} · {pct}%")),
+            )
+            .child(format!("{} · {lang}", std::env::consts::OS));
+    }
+
+    let (fg, icon) = match app.notice.as_ref().map(|n| n.kind) {
+        Some(NoticeKind::Ok) => (color::POSITIVE, Some(IconName::CircleCheck)),
+        Some(NoticeKind::Warn) => (color::WARNING, Some(IconName::TriangleAlert)),
+        Some(NoticeKind::Error) => (color::NEGATIVE, Some(IconName::CircleX)),
+        Some(NoticeKind::Info) | None => (color::MUTED, None),
+    };
+    let text = app
+        .notice
+        .as_ref()
+        .map(|n: &Notice| n.text.clone())
+        .unwrap_or_else(|| app.queue_summary());
+
+    let mut left = div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .text_color(fg);
+    if let Some(icon) = icon {
+        left = left.child(Icon::new(icon).small().text_color(fg));
+    }
+    left = left.child(div().text_color(fg).child(text));
+
     div()
         .h(px(size::STATUS_BAR))
         .w_full()
@@ -193,6 +246,6 @@ pub fn status_bar(app: &OneAsrApp) -> Div {
         .bg(color::GROUND)
         .text_size(px(fs::META))
         .text_color(color::FAINT)
-        .child(app.notice.clone().unwrap_or_else(|| app.queue_summary()))
+        .child(left)
         .child(format!("{} · {lang}", std::env::consts::OS))
 }

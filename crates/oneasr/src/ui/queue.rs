@@ -171,6 +171,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                 .child(
                     Button::new(ElementId::Name(format!("open-{}", task.id).into()))
                         .ghost()
+                        .small()
                         .icon(IconName::Folder)
                         .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
                             let _ = crate::shell::open_containing_folder(&open_path);
@@ -179,6 +180,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                 .child(
                     Button::new(ElementId::Name(format!("del-{}", task.id).into()))
                         .ghost()
+                        .small()
                         .icon(IconName::Trash)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.remove_task(&remove_id, cx);
@@ -200,10 +202,32 @@ fn status_label(status: TaskStatus) -> &'static str {
 fn status_tag(task: &Task) -> Tag {
     match task.status {
         TaskStatus::Pending => Tag::secondary().child(status_label(task.status)),
-        TaskStatus::Queued => Tag::info().child(status_label(task.status)),
-        TaskStatus::Processing => Tag::primary().child(status_label(task.status)),
-        TaskStatus::Done => Tag::success().child(status_label(task.status)),
-        TaskStatus::Error => Tag::danger().child(status_label(task.status)),
+        TaskStatus::Queued => Tag::custom(
+            Hsla::from(color::RAISED),
+            Hsla::from(color::MUTED),
+            Hsla::from(color::BORDER),
+        )
+        .child(status_label(task.status)),
+        // 进行中是"浅调 + 墨色"，不是实心色块：一屏里实心只留给主操作。
+        TaskStatus::Processing => Tag::custom(
+            Hsla::from(color::ACCENT_SOFT),
+            Hsla::from(color::ACCENT_INK),
+            Hsla::from(color::ACCENT_TRACK),
+        )
+        .child(status_label(task.status)),
+        // 成功/失败也用"浅底 + 深墨"，不用实心色块：实心只留给主操作。
+        TaskStatus::Done => Tag::custom(
+            Hsla::from(color::POSITIVE_SOFT),
+            Hsla::from(color::POSITIVE),
+            Hsla::from(color::POSITIVE_SOFT),
+        )
+        .child(status_label(task.status)),
+        TaskStatus::Error => Tag::custom(
+            Hsla::from(color::NEGATIVE_SOFT),
+            Hsla::from(color::NEGATIVE),
+            Hsla::from(color::NEGATIVE_SOFT),
+        )
+        .child(status_label(task.status)),
     }
 }
 
@@ -214,6 +238,7 @@ fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
         TaskStatus::Processing | TaskStatus::Queued => {
             Button::new(ElementId::Name(format!("stop-{}", task.id).into()))
                 .ghost()
+                .small()
                 .icon(IconName::Square)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.stop_task(&id, cx);
@@ -223,7 +248,8 @@ fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
         _ => {
             let id = task.id.clone();
             Button::new(ElementId::Name(format!("run-{}", task.id).into()))
-                .primary()
+                .secondary()
+                .small()
                 .icon(IconName::Play)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.start_task(&id, cx);

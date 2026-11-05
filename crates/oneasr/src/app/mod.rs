@@ -15,6 +15,52 @@ use crate::app::task::{Task, TaskStatus, accept_input_path};
 pub mod runner;
 pub mod task;
 
+/// 状态栏一条消息的性质。颜色与图标都由它决定，界面层不再自己猜。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoticeKind {
+    /// 普通事实（加入了几个任务、已取消）。
+    Info,
+    /// 成功（转写完成、设置已保存）。
+    Ok,
+    /// 需要人处理但不阻断（模型未就绪、可以重试）。
+    Warn,
+    /// 失败（任务报错、进程异常退出）。
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Notice {
+    pub(crate) kind: NoticeKind,
+    pub(crate) text: String,
+}
+
+impl Notice {
+    pub(crate) fn info(text: impl Into<String>) -> Self {
+        Self {
+            kind: NoticeKind::Info,
+            text: text.into(),
+        }
+    }
+    pub(crate) fn ok(text: impl Into<String>) -> Self {
+        Self {
+            kind: NoticeKind::Ok,
+            text: text.into(),
+        }
+    }
+    pub(crate) fn warn(text: impl Into<String>) -> Self {
+        Self {
+            kind: NoticeKind::Warn,
+            text: text.into(),
+        }
+    }
+    pub(crate) fn error(text: impl Into<String>) -> Self {
+        Self {
+            kind: NoticeKind::Error,
+            text: text.into(),
+        }
+    }
+}
+
 /// 后台线程回到 UI 的消息。
 pub enum Msg {
     /// 用户选完文件（对话框在后台线程里跑）。
@@ -38,7 +84,7 @@ pub(crate) struct OneAsrApp {
     /// 文件对话框正在开着（防重复点）。
     pub(crate) picking: bool,
     /// 状态栏一句话（成功/失败的即时反馈）。
-    pub(crate) notice: Option<String>,
+    pub(crate) notice: Option<Notice>,
     /// 正在跑的转写进程（同一时刻只有一个）。
     child: Option<std::process::Child>,
     /// 当前进度：百分比 + 阶段标签。
@@ -72,7 +118,7 @@ impl OneAsrApp {
         };
         // 启动即把能不能开跑的结论说出来：禁用按钮不该让人猜原因。
         if let Err(reason) = app.settings.can_start() {
-            app.notice = Some(reason);
+            app.notice = Some(Notice::warn(reason));
         }
         app.start_pump(cx);
         if !initial.is_empty() {
@@ -171,7 +217,7 @@ impl OneAsrApp {
         }
         if added > 0 {
             self.selected = self.tasks.last().map(|t| t.id.clone());
-            self.notice = Some(format!("已加入 {added} 个任务"));
+            self.notice = Some(Notice::info(format!("已加入 {added} 个任务")));
         }
         cx.notify();
     }
@@ -241,7 +287,7 @@ impl OneAsrApp {
     /// 开始一行：空闲就直接起进程，已经有任务在跑就排队。
     pub(crate) fn start_task(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(reason) = self.start_blocker() {
-            self.notice = Some(reason);
+            self.notice = Some(Notice::warn(reason));
             cx.notify();
             return;
         }
@@ -270,8 +316,9 @@ impl OneAsrApp {
         let task = self.tasks[index].clone();
         let app_root = oneasr_core::resolve_app_root_dir();
         let Some(cli) = crate::app::runner::cli_path(&app_root) else {
-            self.notice =
-                Some("找不到 oneasr-cli（先 cargo build -p oneasr-core --bin oneasr-cli）".into());
+            self.notice = Some(Notice::error(
+                "找不到 oneasr-cli（先 cargo build -p oneasr-core --bin oneasr-cli）",
+            ));
             cx.notify();
             return;
         };
@@ -288,7 +335,7 @@ impl OneAsrApp {
             Err(err) => {
                 self.tasks[index].status = TaskStatus::Error;
                 self.tasks[index].error = Some(err.to_string());
-                self.notice = Some(format!("启动失败：{err}"));
+                self.notice = Some(Notice::error(format!("启动失败：{err}")));
             }
         }
         cx.notify();
@@ -308,7 +355,7 @@ impl OneAsrApp {
             }
         }
         self.progress = None;
-        self.notice = Some("已取消".into());
+        self.notice = Some(Notice::info("已取消"));
         self.advanced = true;
         cx.notify();
     }
@@ -329,7 +376,7 @@ impl OneAsrApp {
                     t.status = TaskStatus::Done;
                     t.output_file = output;
                 }
-                self.notice = Some("完成".into());
+                self.notice = Some(Notice::ok("完成"));
                 self.finish_child(cx);
             }
             RunEvent::Failed { message } => {
@@ -337,15 +384,19 @@ impl OneAsrApp {
                     t.status = TaskStatus::Error;
                     t.error = Some(message.clone());
                 }
-                self.notice = Some(message);
+                self.notice = Some(Notice::error(message));
                 self.finish_child(cx);
             }
             RunEvent::Exited => {
                 // 没有 done / error 就退出 = 进程异常结束。
-                if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id && t.status == TaskStatus::Processing) {
+                if let Some(t) = self
+                    .tasks
+                    .iter_mut()
+                    .find(|t| t.id == id && t.status == TaskStatus::Processing)
+                {
                     t.status = TaskStatus::Error;
                     t.error = Some("转写进程意外退出".into());
-                    self.notice = Some("转写进程意外退出".into());
+                    self.notice = Some(Notice::error("转写进程意外退出"));
                 }
                 self.finish_child(cx);
             }
