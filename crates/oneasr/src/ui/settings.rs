@@ -10,7 +10,7 @@ use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::*;
 use oneasr_core::settings::Settings;
 
-use crate::app::{DirTarget, OneAsrApp};
+use crate::app::{DirTarget, DownloadTarget, OneAsrApp};
 use crate::design::tokens::{fs, radius, space};
 use crate::design::{Ink, ink};
 
@@ -52,6 +52,7 @@ const TABS: [&str; 5] = ["通用", "输出", "模型", "推理", "系统"];
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let s = &app.settings;
+    let (asr_status, aligner_status) = app.engine_status();
 
     // 顶部分页：一屏只放一个分区，不再靠滚动找设置项。
     //
@@ -282,6 +283,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 DirTarget::Asr,
                 cx,
             ))
+            .child(download_row(app, DownloadTarget::Asr, &asr_status, cx))
             .child(field(
                 &ink,
                 "对齐模型",
@@ -300,6 +302,12 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 "对齐模型目录",
                 &s.aligner_model_dir.display().to_string(),
                 DirTarget::Aligner,
+                cx,
+            ))
+            .child(download_row(
+                app,
+                DownloadTarget::Aligner,
+                &aligner_status,
                 cx,
             ))
             .child(path_row(
@@ -798,3 +806,71 @@ fn lang_label(id: &str) -> &'static str {
 /// 让 `Settings` 的类型在本模块内可见（避免 unused import 警告）。
 #[allow(dead_code)]
 fn _settings_ty(_: &Settings) {}
+
+/// 一个模型的下载状态行：已就绪 / 下载中（带百分比）/ 可下载。
+fn download_row(
+    app: &OneAsrApp,
+    which: DownloadTarget,
+    status: &crate::app::EngineStatus,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
+    let ink = ink(cx);
+    let busy = app
+        .downloading
+        .as_ref()
+        .is_some_and(|(label, _)| label == &status.label);
+
+    let mut row = div().flex().items_center().gap(px(space::S2)).child(
+        div()
+            .text_size(px(fs::META))
+            .text_color(color_of(status, busy, &ink))
+            .child(if busy {
+                app.downloading
+                    .as_ref()
+                    .map(|(_, pct)| format!("下载中 · {pct}%"))
+                    .unwrap_or_default()
+            } else if status.ready {
+                "已就绪".to_owned()
+            } else if status.skipped.is_some() {
+                "当前输出格式不需要它".to_owned()
+            } else {
+                "权重不在位".to_owned()
+            }),
+    );
+
+    if busy {
+        row = row.child(
+            Button::new(ElementId::Name(
+                format!("dl-cancel-{}", status.label).into(),
+            ))
+            .ghost()
+            .small()
+            .icon(IconName::X)
+            .label("取消下载")
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_download(cx))),
+        );
+    } else if !status.ready && status.skipped.is_none() {
+        row = row.child(
+            Button::new(ElementId::Name(format!("dl-{}", status.label).into()))
+                .secondary()
+                .small()
+                .icon(IconName::Download)
+                .label("下载权重")
+                .tooltip("下载到这个模型自己的目录")
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.download_model(which, cx)),
+                ),
+        );
+    }
+    row
+}
+
+fn color_of(status: &crate::app::EngineStatus, busy: bool, ink: &crate::design::Ink) -> Hsla {
+    if busy {
+        ink.warn
+    } else if status.ready {
+        ink.success
+    } else {
+        ink.muted
+    }
+}

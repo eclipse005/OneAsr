@@ -65,6 +65,10 @@ impl Notice {
 pub enum Msg {
     /// 用户选完文件（对话框在后台线程里跑）。
     Picked(Vec<PathBuf>),
+    /// 模型下载进度（百分比 0..=100 + 说明）。
+    DownloadProgress { percent: u32, message: String },
+    /// 模型下载结束（成功与否）。
+    DownloadDone { ok: bool, message: String },
     /// 导入的词表文本（追加到某个组）。
     HotwordsImported { id: String, text: String },
     /// 设置屏里选好的目录（哪个用途 + 路径）。
@@ -128,6 +132,10 @@ pub(crate) struct OneAsrApp {
     pub(crate) hotword_rename: Option<(String, Entity<gpui_kit::component::input::InputState>)>,
     /// 改名输入框的订阅（Enter 提交 / 失焦提交）。丢掉它订阅就失效了。
     rename_sub: Option<Subscription>,
+    /// 正在下载的模型（模型 id）与其百分比；None = 没在下。
+    pub(crate) downloading: Option<(String, u32)>,
+    /// 下载取消句柄（点取消时置位）。
+    download_cancel: Option<oneasr_core::DownloadHandle>,
     /// 账本汇总（统计屏）。启动读一次，每完成一个任务重算。
     pub(crate) stats: oneasr_core::stats::StatsSummary,
     /// 上一个 Done/Failed 之后是否已经推进过队列（防 Exited 重复推进）。
@@ -163,6 +171,8 @@ impl OneAsrApp {
             hotword_group: None,
             hotword_rename: None,
             rename_sub: None,
+            downloading: None,
+            download_cancel: None,
             stats: oneasr_core::stats::summarize(&oneasr_core::stats::load(
                 &oneasr_core::paths::data_dir(),
             )),
@@ -215,6 +225,23 @@ impl OneAsrApp {
                 self.add_paths(paths, cx);
             }
             Msg::Run { id, event } => self.apply_run(id, event, cx),
+            Msg::DownloadProgress { percent, message } => {
+                if let Some((_, pct)) = self.downloading.as_mut() {
+                    *pct = percent;
+                }
+                self.notice = Some(Notice::info(message));
+                cx.notify();
+            }
+            Msg::DownloadDone { ok, message } => {
+                self.downloading = None;
+                self.download_cancel = None;
+                self.notice = Some(if ok {
+                    Notice::ok(message)
+                } else {
+                    Notice::error(message)
+                });
+                cx.notify();
+            }
             Msg::HotwordsImported { id, text } => {
                 self.picking = false;
                 let add: Vec<String> = text
@@ -831,6 +858,13 @@ mod tests {
     }
 }
 
+/// 能下载的模型角色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadTarget {
+    Asr,
+    Aligner,
+}
+
 /// 设置屏里能选目录的五个位置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirTarget {
@@ -957,6 +991,72 @@ impl OneAsrApp {
         ));
     }
 
+    /// 下载当前选中的转写模型（或对齐器）到它自己的目录。
+    ///
+    /// 下载在后台线程跑，进度通过 Msg 回传；取消就是把 handle 的原子位置位。
+    pub(crate) fn download_model(
+        &mut self,
+        which: crate::app::DownloadTarget,
+        cx: &mut Context<Self>,
+    ) {
+        if self.downloading.is_some() {
+            return;
+        }
+        let (model_id, dir, label) = match which {
+            DownloadTarget::Asr => (
+                oneasr_core::ModelId::parse_asr(&self.settings.asr_model),
+                self.settings.asr_model_dir.clone(),
+                self.settings.asr_model.clone(),
+            ),
+            DownloadTarget::Aligner => (
+                oneasr_core::ModelId::parse_aligner(&self.settings.aligner_model),
+                self.settings.aligner_model_dir.clone(),
+                self.settings.aligner_model.clone(),
+            ),
+        };
+        let handle = oneasr_core::DownloadHandle::new(model_id, dir);
+        self.download_cancel = Some(handle.clone());
+        self.downloading = Some((label.clone(), 0));
+        let label_for_task = label.clone();
+        let tx = self.tx.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let label = label_for_task;
+                let outcome = oneasr_core::download_model(&handle, |p| {
+                    let percent = p
+                        .downloaded_bytes
+                        .min(p.total_bytes)
+                        .checked_mul(100)
+                        .and_then(|v| v.checked_div(p.total_bytes))
+                        .unwrap_or(0) as u32;
+                    let _ = tx.send(Msg::DownloadProgress {
+                        percent,
+                        message: format!("{label} · {percent}%"),
+                    });
+                });
+                let (ok, message) = match outcome {
+                    oneasr_core::DownloadOutcome::Completed { .. } => {
+                        (true, format!("{label} 下载完成"))
+                    }
+                    oneasr_core::DownloadOutcome::Cancelled { .. } => {
+                        (false, "下载已取消".to_owned())
+                    }
+                    oneasr_core::DownloadOutcome::Failed { message, .. } => (false, message),
+                };
+                let _ = tx.send(Msg::DownloadDone { ok, message });
+            })
+            .detach();
+        self.notice = Some(Notice::info(format!("开始下载 {label}")));
+        cx.notify();
+    }
+
+    /// 取消进行中的下载。
+    pub(crate) fn cancel_download(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.download_cancel.take() {
+            handle.cancel();
+        }
+        cx.notify();
+    }
     /// 从指南跳到设置屏的「模型」分区（0 通用 / 1 输出 / 2 模型 / 3 推理 / 4 系统）。
     pub(crate) fn open_settings_models(&mut self, cx: &mut Context<Self>) {
         self.screen = crate::ui::Screen::Settings;

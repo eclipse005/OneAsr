@@ -139,7 +139,7 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Sta
         .id(screen.nav_label())
         .h(px(size::NAV_ROW))
         .mb(px(2.0))
-        .px(px(space::S3))
+        .px(px(space::S2))
         .flex()
         .items_center()
         .rounded(px(radius::CONTROL))
@@ -153,7 +153,7 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Sta
         .aria_label(screen.nav_label())
         .accessibility_id(format!("nav-{}", screen.nav_label()))
         .aria_selected(active)
-        .gap(px(space::S3))
+        .gap(px(space::S2))
         .child(
             Icon::new(screen_icon(screen))
                 .with_size(CompSize::Size(px(size::NAV_ICON)))
