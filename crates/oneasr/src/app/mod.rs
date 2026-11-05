@@ -957,6 +957,22 @@ impl OneAsrApp {
         ));
     }
 
+    /// 从指南跳到设置屏的「模型」分区（0 通用 / 1 输出 / 2 模型 / 3 推理 / 4 系统）。
+    pub(crate) fn open_settings_models(&mut self, cx: &mut Context<Self>) {
+        self.screen = crate::ui::Screen::Settings;
+        self.settings_begin();
+        self.settings_tab = 2;
+        cx.notify();
+    }
+
+    /// 从指南跳到设置屏的「输出」分区。
+    pub(crate) fn open_settings_output(&mut self, cx: &mut Context<Self>) {
+        self.screen = crate::ui::Screen::Settings;
+        self.settings_begin();
+        self.settings_tab = 1;
+        cx.notify();
+    }
+
     /// 切换设置屏的分区。
     pub(crate) fn set_settings_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.settings_tab = ix;

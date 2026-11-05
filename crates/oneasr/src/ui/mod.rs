@@ -11,6 +11,7 @@ use crate::design::ink;
 use crate::design::tokens::{fs, space};
 
 pub mod chrome;
+pub mod guide;
 pub mod hotwords;
 pub mod queue;
 pub mod settings;
@@ -37,18 +38,6 @@ impl Screen {
             Screen::Stats => "统计",
             Screen::Settings => "设置",
             Screen::Guide => "指南",
-        }
-    }
-
-    /// 这一屏回答的唯一问题（占位屏与无障碍用）。
-    pub fn question(self) -> &'static str {
-        match self {
-            Screen::Queue => "这一批里还剩什么没跑",
-            Screen::Transcript => "这段转写读起来对吗",
-            Screen::Hotwords => "哪些词现在会被纠正",
-            Screen::Stats => "今年我一共转了多少",
-            Screen::Settings => "我要改的这一个值在哪",
-            Screen::Guide => "我还缺什么才能开始转写",
         }
     }
 }
@@ -110,7 +99,7 @@ impl OneAsrApp {
                 Screen::Settings => settings::render(self, cx),
                 Screen::Hotwords => hotwords::render(self, window, cx),
                 Screen::Stats => stats::render(self, cx),
-                other => placeholder(other, cx),
+                Screen::Guide => guide::render(self, cx),
             })
     }
 
@@ -128,6 +117,7 @@ impl OneAsrApp {
                 Screen::Transcript => transcript::context(self, cx),
                 Screen::Hotwords => div().into_any_element(),
                 Screen::Stats => stats::context(self, cx),
+                Screen::Guide => div().into_any_element(),
                 Screen::Settings => div()
                     .text_size(px(fs::BODY))
                     .text_color(if self.settings_dirty {
@@ -141,11 +131,6 @@ impl OneAsrApp {
                         "改动保存后生效"
                     })
                     .into_any_element(),
-                other => div()
-                    .text_size(px(fs::META))
-                    .text_color(ink.faint)
-                    .child(other.question())
-                    .into_any_element(),
             })
             .child(match self.screen {
                 Screen::Queue => queue::actions(self, cx).into_any_element(),
@@ -155,43 +140,4 @@ impl OneAsrApp {
                 _ => div().into_any_element(),
             })
     }
-}
-
-/// 还没接内容的屏：一句话 + 虚线框（保留框，不抢眼）。
-fn placeholder(screen: Screen, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let ink = ink(cx);
-    let _ = cx;
-    div()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .w(px(520.0))
-                .py(px(space::S8))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(space::S2))
-                .rounded(px(10.0))
-                .border_1()
-                .border_dashed()
-                .border_color(ink.border)
-                .child(
-                    div()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.muted)
-                        .child(format!("{} · 待接入", screen.nav_label())),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(screen.question()),
-                ),
-        )
-        .into_any_element()
 }
