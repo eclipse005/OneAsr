@@ -1092,10 +1092,17 @@ impl OneAsrApp {
         };
         self.rename_sub = None;
         let name = state.read(cx).value().trim().to_owned();
+        let mut changed = false;
         if let Some(group) = self.hotwords.groups.iter_mut().find(|g| g.id == id) {
-            group.name = name;
+            // 只是点进来又点出去、名字没动，就不该算改动（也就不该点亮"保存"）。
+            if group.name != name {
+                group.name = name;
+                changed = true;
+            }
         }
-        self.hotword_dirty = true;
+        if changed {
+            self.hotword_dirty = true;
+        }
         cx.notify();
     }
 

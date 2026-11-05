@@ -192,14 +192,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .tooltip("从一个 .txt 导入，一行一个词（追加到本组）")
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.import_hotwords(cx))),
     );
-    if app.hotword_dirty {
-        toolbar = toolbar.child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.warn)
-                .child("未保存"),
-        );
-    }
     toolbar = toolbar.child(
         Button::new("hotwords-save")
             .primary()
