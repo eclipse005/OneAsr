@@ -3,7 +3,7 @@ name = "oneasr"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "OneAsr desktop app — pure GPUI shell"
+description = "OneAsr desktop app — pure Rust UI on GPUI Kit"
 # 只通过 GitHub Release 分发，不进 crates.io；显式声明免得误发。
 publish = false
 
@@ -13,7 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 oneasr-core = { workspace = true }
-gpui = "0.2.2"
+# 整条 UI 栈来自 GPUI Kit：gpui-pre（Zed 0.3.11 快照）+ 平台后端 + 组件。钉死版本。
+gpui-kit = "=0.9.0"
 anyhow = { workspace = true }
 rfd = "0.15"
 # Cross-platform native audio output; WAV assets stay embedded in the binary.
