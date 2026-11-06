@@ -7,6 +7,7 @@
 //! 侧栏与状态栏是本项目自己的：`None` 是通用组件库不提供的部分（信息架构属于应用）。
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Sizable, Size as CompSize, TitleBar};
 use gpui_kit::*;
 
@@ -25,7 +26,7 @@ fn screen_icon(screen: Screen) -> IconName {
         Screen::Guide => IconName::Compass,
     }
 }
-use crate::app::{Notice, NoticeKind, OneAsrApp};
+use crate::app::{Notice, NoticeKind, OneAsrApp, UndoKind};
 use crate::ui::Screen;
 
 /// 版本号唯一来源：`Cargo.toml`。别在这里手写。
@@ -189,7 +190,7 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Sta
 /// 底部状态栏：左产品版本，右界面语言与平台。
 ///
 /// 引擎状态在切片 2 接上模型探针后放左边；现在不写假的"模型就绪"。
-pub fn status_bar(app: &OneAsrApp, cx: &App) -> Stateful<Div> {
+pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div> {
     let ink = ink(cx);
     // 消息按性质取色与图标：成功绿、待办琥珀、失败红、普通灰。
     // 颜色不是唯一通道——每类都配一个图标与文字，色盲用户也读得出。
@@ -226,6 +227,9 @@ pub fn status_bar(app: &OneAsrApp, cx: &App) -> Stateful<Div> {
             );
     }
 
+    // 撤销优先于一切：刚清空 / 删行的这 5 秒里，用户最该看见的是「还能反悔」，
+    // 而不是那条「已保存」或者队列摘要。
+    let undo = app.undo_live();
     // 有未保存的改动时先报这个：否则刚保存过的消息会一直挂着，
     // 用户改完东西看到的还是"已保存"（实测反馈过）。
     let dirty = app.hotword_dirty || app.settings_dirty;
@@ -239,7 +243,12 @@ pub fn status_bar(app: &OneAsrApp, cx: &App) -> Stateful<Div> {
             Some(NoticeKind::Info) | None => (ink.muted, None),
         }
     };
-    let text = if dirty {
+    let text = if let Some(state) = undo {
+        match state.kind {
+            UndoKind::Clear => crate::i18n::cleared_undo(state.removed),
+            UndoKind::Remove => t(L::ROW_REMOVED).to_owned(),
+        }
+    } else if dirty {
         t(L::DIRTY_UNSAVED).to_owned()
     } else {
         app.notice
@@ -248,15 +257,32 @@ pub fn status_bar(app: &OneAsrApp, cx: &App) -> Stateful<Div> {
             .unwrap_or_else(|| app.queue_summary())
     };
 
-    let mut left = div()
-        .flex()
-        .items_center()
-        .gap(px(space::S2))
-        .text_color(fg);
-    if let Some(icon) = icon {
-        left = left.child(Icon::new(icon).small().text_color(fg));
-    }
-    left = left.child(div().text_color(fg).child(text.clone()));
+    let left = if undo.is_some() {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(space::S2))
+            .text_color(ink.warn)
+            .child(div().child(text.clone()))
+            .child(
+                Button::new("undo-last")
+                    .ghost()
+                    .small()
+                    .label(t(L::UNDO))
+                    .accessibility_label(t(L::UNDO))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.undo_last(cx))),
+            )
+    } else {
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(px(space::S2))
+            .text_color(fg);
+        if let Some(icon) = icon {
+            row = row.child(Icon::new(icon).small().text_color(fg));
+        }
+        row.child(div().text_color(fg).child(text.clone()))
+    };
 
     div()
         .id("status-bar")

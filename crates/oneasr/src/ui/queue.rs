@@ -2,9 +2,12 @@
 //!
 //! 视觉来自 `docs/design/screens.md` §3；控件用 gpui-kit 原版（`Button` / `Tag` / `Icon`）。
 
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::button::{Toggle, ToggleVariants};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
@@ -41,28 +44,26 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
     list.into_any_element()
 }
 
-/// 空态：保留框与标题，第一动作放在数据将出现的位置。
+/// 空态：用一档底色把"这里还没有内容"说出来，不套虚线框。
+///
+/// 虚线框把空态读成一个"待填的容器"，用户明确不喜欢；现在是整块地面降一档
+/// （raised），中间只有一句大号事实与一句做法，字级用 SECTION / BODY 两档拉开。
 fn empty_state(ink: &Ink) -> Div {
     div()
         .flex_1()
+        .h_full()
         .min_h_0()
         .w_full()
         .flex()
         .items_center()
         .justify_center()
+        .bg(ink.raised)
         .child(
             div()
-                .w(px(520.0))
-                .py(px(space::S8))
-                .px(px(space::S6))
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(space::S2))
-                .rounded(px(radius::CARD))
-                .border_1()
-                .border_dashed()
-                .border_color(ink.border)
                 .child(
                     Icon::new(IconName::AudioLines)
                         .with_size(Size::Large)
@@ -70,14 +71,15 @@ fn empty_state(ink: &Ink) -> Div {
                 )
                 .child(
                     div()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.muted)
+                        .text_size(px(fs::SECTION))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(ink.fg)
                         .child(t(L::QUEUE_EMPTY)),
                 )
                 .child(
                     div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
+                        .text_size(px(fs::BODY))
+                        .text_color(ink.muted)
                         .child(t(L::QUEUE_EMPTY_HINT)),
                 ),
         )
@@ -92,8 +94,6 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         ink.surface
     };
     let id = task.id.clone();
-    let remove_id = task.id.clone();
-    let open_path = task.path.clone();
 
     let icon = if oneasr_core::media::is_video_ext(&task.format) {
         IconName::Video
@@ -101,7 +101,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         IconName::AudioLines
     };
 
-    div()
+    let row = div()
         .id(ElementId::Name(format!("row-{}", task.id).into()))
         .h(px(size::ROW_2))
         .w_full()
@@ -113,7 +113,6 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         .border_color(ink.border)
         .bg(bg)
         .cursor_pointer()
-        .hover(|s| s.bg(ink.raised))
         // 无障碍：一行在 UIA 里就是一个可选中项，名字给出文件名与状态。
         .role(Role::ListItem)
         .aria_label(format!("{} · {}", task.name, status_label(task.status)))
@@ -173,36 +172,57 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         .child(transcript_button(app, task, cx))
         // 运行 / 停止：整个产品最主要的一个动作，永远可见
         .child(run_button(task, cx))
-        // 行内动作：打开所在目录、删除
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::S1))
-                .child(
-                    Button::new(ElementId::Name(format!("open-{}", task.id).into()))
-                        .ghost()
-                        .small()
-                        .icon(IconName::Folder)
-                        .accessibility_label(t(L::TASK_OPEN_DIR))
-                        .tooltip(t(L::TASK_OPEN_DIR))
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
-                            let _ = crate::shell::open_containing_folder(&open_path);
-                        })),
-                )
-                .child(
-                    Button::new(ElementId::Name(format!("del-{}", task.id).into()))
-                        .ghost()
-                        .small()
-                        .icon(IconName::Trash)
-                        .accessibility_label(t(L::TASK_REMOVE))
-                        .tooltip(t(L::TASK_REMOVE))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.remove_task(&remove_id, cx);
-                        })),
-                ),
-        )
+        // 行尾一个 ⋯：打开所在目录、删除都收进来。行内常驻的只剩
+        // 参数 chip、状态、文稿入口与运行按钮（原来一行要放 8 个可点元素）。
+        .child(more_menu(task, cx));
+
+    // 主题里 `raised` 与 `accent_soft` 恰好是同一个 secondary 值：悬停若也用它，
+    // 鼠标划过哪一行看起来都像"被选中"。非选中行悬停只降一档到页面地面色。
+    if selected {
+        row
+    } else {
+        row.hover(|s| s.bg(ink.bg))
+    }
 }
+
+/// 行尾的「⋯」菜单：低频动作一次展开，不再各占一个常驻按钮。
+///
+/// 菜单里的 handler 用 `cx.listener` 预先造好再包进 `Rc`：下拉的 builder 是
+/// `Fn`（菜单每次关掉再开会重跑），handler 因此不能按值搬进闭包。
+fn more_menu(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+    let open_path = task.path.clone();
+    let remove_id = task.id.clone();
+    let on_open: MenuHandler = Rc::new(cx.listener(move |_, _: &ClickEvent, _, _| {
+        let _ = crate::shell::open_containing_folder(&open_path);
+    }));
+    let on_remove: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.remove_task(&remove_id, cx);
+    }));
+
+    Button::new(ElementId::Name(format!("more-{}", task.id).into()))
+        .ghost()
+        .small()
+        .icon(IconName::Ellipsis)
+        .accessibility_label(t(L::TASK_MORE))
+        .tooltip(t(L::TASK_MORE))
+        .dropdown_menu(move |menu, _, _| {
+            let open = on_open.clone();
+            let remove = on_remove.clone();
+            menu.item(
+                PopupMenuItem::new(t(L::TASK_OPEN_DIR))
+                    .icon(IconName::Folder)
+                    .on_click(move |e, w, cx| (*open)(e, w, cx)),
+            )
+            .item(
+                PopupMenuItem::new(t(L::TASK_REMOVE))
+                    .icon(IconName::Trash)
+                    .on_click(move |e, w, cx| (*remove)(e, w, cx)),
+            )
+        })
+}
+
+/// 下拉菜单项的点击处理器（`cx.listener` 产出的闭包类型无法写全，统一别名）。
+type MenuHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 fn status_label(status: TaskStatus) -> &'static str {
     match status {
@@ -214,20 +234,31 @@ fn status_label(status: TaskStatus) -> &'static str {
     }
 }
 
+/// 状态胶囊：各自浅底 + 一圈 1px `control` 描边。
+///
+/// 选中行的底色是 `accent_soft`，跟「待处理」（原 `Tag::secondary()`）和
+/// 「进行中」的胶囊底完全同色 —— 不加边就等于把它们擦掉了。描边比换底色
+/// 稳妥：状态语义（绿/红/青）保持不变，选中行也仍是设计文档里的浅青。
 fn status_tag(task: &Task, ink: &Ink) -> Tag {
+    let edge = ink.control;
     match task.status {
-        TaskStatus::Pending => Tag::secondary().child(status_label(task.status)),
+        TaskStatus::Pending => {
+            Tag::custom(ink.surface, ink.muted, edge).child(status_label(task.status))
+        }
         TaskStatus::Queued => {
-            Tag::custom(ink.raised, ink.muted, ink.border).child(status_label(task.status))
+            Tag::custom(ink.raised, ink.muted, edge).child(status_label(task.status))
         }
         // 进行中是"浅调 + 墨色"，不是实心色块：一屏里实心只留给主操作。
-        TaskStatus::Processing => Tag::custom(ink.accent_soft, ink.accent_fg, ink.accent_soft)
-            .child(status_label(task.status)),
+        TaskStatus::Processing => {
+            Tag::custom(ink.accent_soft, ink.accent_fg, edge).child(status_label(task.status))
+        }
         // 成功/失败也用"浅底 + 深墨"，不用实心色块：实心只留给主操作。
-        TaskStatus::Done => Tag::custom(ink.success_soft, ink.success, ink.success_soft)
-            .child(status_label(task.status)),
-        TaskStatus::Error => Tag::custom(ink.danger_soft, ink.danger, ink.danger_soft)
-            .child(status_label(task.status)),
+        TaskStatus::Done => {
+            Tag::custom(ink.success_soft, ink.success, edge).child(status_label(task.status))
+        }
+        TaskStatus::Error => {
+            Tag::custom(ink.danger_soft, ink.danger, edge).child(status_label(task.status))
+        }
     }
 }
 
@@ -263,32 +294,56 @@ fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     }
 }
 
-/// 语言 chip：原版 Toggle 做成"当前语言"的胶囊，点一下轮换到下一个语言。
+/// 语言 chip：一次点开、一次选中 11 种语言之一。
 ///
-/// 轮换而不是下拉是刻意的：语言只有 5 个，而每行都要点一次的场景是"整批都
-/// 是英文"——那时「全部开始」之前的这一步越快越好。下拉在下一片接热词组时
-/// 一起换成原版 DropdownButton。
+/// 原来点一下轮换到下一个：选第 11 种最坏要点 10 次，而且看不到候选全貌。
+/// 现在用原版下拉，当前项打勾，键盘也能操作（菜单本身有焦点与方向键）。
 fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
-    let ink = crate::design::ink(cx);
     let langs = oneasr_core::lang::SOURCE_LANGUAGES;
     let current = langs
         .iter()
         .position(|l| l.id == task.language)
         .unwrap_or(0);
-    let label = langs[current].short;
     let locked = task.status.locks_row_actions();
     let id = task.id.clone();
-    let next = langs[(current + 1) % langs.len()].id;
+    let name = i18n::queue_language(langs[current].label);
 
-    Toggle::new(ElementId::Name(format!("lang-{}", task.id).into()))
+    // builder 是 `Fn`（菜单每次关掉再开会重跑），handler 只能按引用反复取用。
+    let handlers: Vec<MenuHandler> = langs
+        .iter()
+        .map(|l| {
+            let lang = l.id;
+            let task_id = id.clone();
+            Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.set_language(&task_id, lang, cx);
+            })) as MenuHandler
+        })
+        .collect();
+    let items: Vec<(&'static str, bool)> = langs
+        .iter()
+        .map(|l| (l.label, l.id == task.language))
+        .collect();
+
+    Button::new(ElementId::Name(format!("lang-{}", task.id).into()))
         .outline()
-        .tooltip(i18n::queue_language(label))
-        .child(chip_body(IconName::Languages, label, &ink))
-        .checked(false)
+        .small()
+        .icon(IconName::Languages)
+        .label(langs[current].short)
+        .accessibility_label(name.clone())
+        .tooltip(name)
         .disabled(locked)
-        .on_click(cx.listener(move |this, _: &bool, _, cx| {
-            this.set_language(&id, next, cx);
-        }))
+        .dropdown_menu(move |menu, _, _| {
+            let mut menu = menu;
+            for (ix, (label, checked)) in items.iter().enumerate() {
+                let handler = handlers[ix].clone();
+                menu = menu.item(
+                    PopupMenuItem::new(*label)
+                        .checked(*checked)
+                        .on_click(move |e, w, cx| (*handler)(e, w, cx)),
+                );
+            }
+            menu
+        })
 }
 
 /// 人声分离 chip：原版 Toggle 的选中态就是"开"。
@@ -365,6 +420,9 @@ fn transcript_button(
         }))
         .text_color(fg)
         .bg(bg)
+        // 与状态胶囊同一条规矩：压在浅青选中行上，浅底按钮也要有轮廓。
+        .border_1()
+        .border_color(ink.control)
 }
 
 /// 队列顶条左侧：一句话事实（任务数 / 状态分布）。

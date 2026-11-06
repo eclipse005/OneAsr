@@ -10,7 +10,7 @@ use gpui_kit::*;
 
 use crate::app::{DirTarget, OneAsrApp};
 use crate::design::ink;
-use crate::design::tokens::{fs, radius, space};
+use crate::design::tokens::{fs, space};
 use crate::i18n::{self, L, t};
 
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
@@ -28,7 +28,13 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 
     let models_ready = asr.ready && (aligner.ready || aligner.skipped.is_some());
 
-    let mut steps = div().flex().flex_col().gap(px(space::S3));
+    // 一条列表 + 行间 1px 分隔线，不再给每一步各套一张描边卡片。
+    // 三张同形卡片读起来是"三个托盘"，而它们本来就是同一步检查单的三行。
+    let mut steps = div()
+        .flex()
+        .flex_col()
+        .border_t_1()
+        .border_color(ink.border);
 
     // ① 模型
     steps = steps.child(step(
@@ -159,35 +165,22 @@ fn step(
 ) -> Div {
     div()
         .w_full()
-        .p(px(space::S4))
+        .h(px(72.0))
         .flex()
         .items_center()
         .gap(px(space::S3))
-        .rounded(px(radius::CARD))
-        .border_1()
+        .border_b_1()
         .border_color(ink.border)
-        .bg(ink.surface)
+        // 完成与否只由序号与说明文字承担：顶部那句状态已经说了一遍，
+        // 每行再放一个绿勾就把同一件事说了四次。
         .child(
             div()
-                .size(px(24.0))
+                .w(px(24.0))
                 .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(if ok { ink.success } else { ink.raised })
-                .child(if ok {
-                    Icon::new(IconName::Check)
-                        .with_size(Size::Size(px(14.0)))
-                        .text_color(ink.surface)
-                        .into_any_element()
-                } else {
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.muted)
-                        .child(index)
-                        .into_any_element()
-                }),
+                .text_size(px(fs::BODY))
+                .font_weight(FontWeight(500.0))
+                .text_color(if ok { ink.success } else { ink.muted })
+                .child(index),
         )
         .child(
             div()

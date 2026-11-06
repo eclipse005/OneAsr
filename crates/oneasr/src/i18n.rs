@@ -63,6 +63,12 @@ pub mod L {
     pub const TASK_STOP: Str = Str::new("停止转写", "Stop");
     pub const TASK_OPEN_DIR: Str = Str::new("打开所在文件夹", "Show in folder");
     pub const TASK_REMOVE: Str = Str::new("删除这一行", "Remove this row");
+    pub const TASK_MORE: Str = Str::new("这一行的更多操作", "More actions for this row");
+    pub const QUEUE_LANG: Str = Str::new("识别语言", "Source language");
+    pub const UNDO: Str = Str::new("撤销", "Undo");
+    pub const UNDONE: Str = Str::new("已撤销", "Undone");
+    pub const ROW_REMOVED: Str =
+        Str::new("已删除这一行，可以撤销", "Row removed, undo is available");
     pub const SEP_ON: Str = Str::new("分离", "Sep");
     pub const SCRIPT_ATTACH: Str = Str::new("加文稿", "Add script");
 
@@ -364,11 +370,20 @@ pub fn script_lines(lines: usize) -> String {
     }
 }
 
-/// `语言：中文普通话（点击切换）` / `Language: Chinese Mandarin (click to change)`。
+/// `识别语言：中文普通话（点开选择）` / `Source language: Chinese Mandarin (open to choose)`。
 pub fn queue_language(label: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("语言：{label}（点击切换）"),
-        UiLang::En => format!("Language: {label} (click to change)"),
+        UiLang::Zh => format!("{}：{label}（点开选择）", t(L::QUEUE_LANG)),
+        UiLang::En => format!("{}: {label} (open to choose)", t(L::QUEUE_LANG)),
+    }
+}
+
+/// `已清空 3 个任务` / `Cleared 3 tasks`（撤销条，只写事实）。
+pub fn cleared_undo(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("已清空 {n} 个任务"),
+        UiLang::En if n == 1 => "Cleared 1 task".to_owned(),
+        UiLang::En => format!("Cleared {n} tasks"),
     }
 }
 

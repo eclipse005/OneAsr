@@ -1,7 +1,8 @@
 # OneAsr 2.0.0 交接说明（HANDOFF）
 
-> 这份文件是给**接手的 AI**看的。读完后从「待办」第 2 项接着做，不要重做已完成的。
-> 最后更新：字体三档 + 队列去重复状态 已改完、**尚未提交**。
+> 这份文件是给**接手的 AI**看的。读完后从「待办」里第一个 ⬜ 接着做，不要重做已完成的。
+> 最后更新：2026-11-06 —— 3.1–3.5 的 UI 打磨做完并真机验证，门禁六条全绿；
+> 逐按钮点验过一批（见「点验记录」），**80 条功能契约仍未逐条核对**，那才是真正的主线。
 
 ## 一句话现状
 
@@ -34,29 +35,59 @@ f1124a7 feat(i18n): 界面文案全部走上双语表，版本 2.0.0 收尾
 
 1. ✅ 字号收敛：文本三档 12 / 14 / 20 + 数字 28（`design/tokens.rs` 的 `fs` 模块；
    `CELL` / `PILL` / `TITLE` 已删除，别再加回来）。
-2. 🔄 **去重复状态**（就差最后一点）：
-   - ✅ 队列行第二行改成只写事实：`218.8 KB · 0:07`（运行中写阶段名），状态交给右侧胶囊。
-   - ✅ 顶条摘要只写非零项：`1 个任务 · 1 待处理`（不再 `· 0 进行中 · 0 完成`）。
-   - ❌ **没做完**：选中行的底色 = `ink.accent_soft` = `t.secondary`，而状态胶囊
-     （`Tag::secondary()` / 自定义 `raised`）和「文稿 · N 行」按钮的底色**也是同一个色**，
-     于是选中行上这些"胶囊"看不见了。**要么**把行选中色改成 `ink.raised` 并让胶囊用
-     `ink.surface` + 1px `ink.border`，**要么**给胶囊加边框。改完在选中行上确认三者可分辨。
-3. 队列行动作收敛：现在一行有 8 个可点元素（语言 / 分离 / 状态 / 加文稿 / ▶ / 📁 / 🗑 + 整行）。
-   目标：行内只留 ▶（或停止）+ 状态胶囊 + 文稿入口；「打开所在文件夹」「删除这一行」收进行尾
-   一个 `⋯` 菜单。**「加文稿」现在是跳到文稿屏，标签却写着"加"** —— 改成直接开文件对话框
-   （`pick_transcript(id, cx)` 已存在，队列行直接调它）。
-4. 破坏性操作加保护：`clear_all` 无确认直接清空、`remove_task` 无撤销。加二段确认或撤销。
-5. 语言选择直选：语言 chip 现在是**轮换 11 种**（最坏点 10 次）。改成一次选中的下拉/菜单。
-   `oneasr_core::lang::SOURCE_LANGUAGES` 是数据源。
-6. 指南屏三张同形 1px 边卡 → 改一条列表 + 分隔线；空态（队列/文稿）去掉 `border_dashed`，
-   用 tone step + 大号空态文字。
-7. **逐按钮真机点验**（见下节，这是用户最在意的）。发现的每个问题都修掉。
-8. 收尾：跑门禁四条 + 重新打包 + 提交（提交信息用 conventional commits + 中文，
-   正文写清"为什么"和"验证边界"）。
+2. ✅ **去重复状态**：状态胶囊与「文稿 · N 行」按钮统一加 1px `ink.control` 描边
+   （`design/mod.rs` 新增这一档，从主题 `muted_foreground` 派生），选中行仍是 `accent_soft`。
+   **顺手修了一个同构 bug**：主题里 `raised` 与 `accent_soft` 都是 `t.secondary`，
+   所以"把选中色改成 raised"根本无效，且原来的 hover 也用它 —— 鼠标划过哪行都像被选中。
+   现在非选中行 hover 只降到页面地面色。截图 `target/shot-31-selected.png`：三者可分辨。
+3. ✅ **队列行动作收敛**：📁 / 🗑 收进行尾 `⋯` 菜单（原版 `DropdownMenu` + `PopupMenuItem`）。
+   「加文稿」核对后发现代码里**本来就是**直接开文件对话框（`open_transcript_for` 无文稿 →
+   `pick_transcript`），交接说明写的是旧状态，不用再改。
+4. ✅ **破坏性操作**：`clear_all` / `remove_task` 改成 5 秒可撤销：整份队列快照 +
+   状态栏一句话 +「撤销」按钮；过期由 100ms 消息泵清掉。新增两个单测做过断骨验证
+   （把"不删行 / 撤销永不过期"还原后两条都红，恢复后 53 passed / 1 ignored）。
+5. ✅ **语言直选**：11 种一次选中的下拉，当前项打勾；`cx.listener` 造好的 handler 包 `Rc`
+   才能进 `Fn` 形状的菜单 builder。真机点 English 后 chip 变 `识别语言：English`。
+6. ✅ **指南屏与空态**：三步改成一条列表 + 1px 分隔线、数字序号，整体状态只在顶部说一次；
+   队列 / 文稿空态去掉 `border_dashed`，改 `raised` 底色 + `fs::SECTION` 大号文字
+   （文稿屏外面那层容器不是 flex，必须补 `h_full()` 才不会只剩一条灰横幅）。
+   `docs/design/visual.md` §6 与 `docs/design/screens.md` §3.3 / §4 / §8 已同步。
+7. 🔄 **逐按钮真机点验**：本轮点过的一批见「点验记录」；**仍有一批没点到**，见该节末尾。
+8. ⬜ **功能契约 80 条逐条核对**（`docs/design/features.md` §1.1–§1.10）。**没做。**
+   这是真正的主线，UI 好看不能替代它；接手后从这里开始。
+9. ✅ 收尾：门禁六条全绿；`release/OneAsr_2.0.0_windows_portable.zip` 重打（64.9 MB），
+   解包到 `target/portable-check/`、接上模型 junction 后 `--run` 跑通（产物落解包目录的
+   `output/sample.srt` + `.timeline.json`）；本轮改动已**本地提交**，未 push / 未打 tag / 未发版。
 
-还没点过的按钮（清单）：清空 / 删行 / 打开所在文件夹 / 停止转写 / 设置保存·放弃·恢复默认·
-复制路径 / 模型下载与取消 / 热词新建·导入·保存·改名·删除·删除组 / 指南四个按钮 / 托盘菜单 /
-键盘 Tab 顺序与 Esc。
+## 点验记录（2026-11-06，全程后台）
+
+**方式（用户明确要求：不抢鼠标键盘）**：`CreateProcessW + SW_SHOWNOACTIVATE` 启动窗口并放
+`HWND_BOTTOM`；点击与按键一律 `PostMessage`（`WM_LBUTTONDOWN/UP`、`WM_KEYDOWN/UP`）；
+状态读 UIA 无障碍树；截图用 `PrintWindow(PW_RENDERFULLCONTENT)`。
+脚本在 `%TEMP%`（`startbg.ps1` / `postclick.ps1` / `printwin_big.ps1` / `wakebg.ps1`），不进仓库。
+**坑**：窗口放到底层后 GPUI 仍更新 UIA 树，但 DWM 画面停在最后一帧（截图不变、树已变）。
+要抓某屏画面，用 `--screen <name>` 启动新实例抓初始帧；另外 `PostMessage` 前补一条
+`WM_ACTIVATE` / `WM_ACTIVATEAPP` 消息，后台窗口才会继续吃输入。
+
+| 按钮 / 动作 | 预期 | 实际 |
+|---|---|---|
+| 语言 chip | 一次选中的 11 项菜单 | 11 项全列、当前项打勾；点 English 后变 `识别语言：English` ✓ |
+| `⋯` 菜单 | 展开两个低频动作 | 「打开所在文件夹」「删除这一行」都在 UIA 树里 ✓ |
+| 删除这一行 | 行消失 + 可撤销 | 状态栏 `已删除这一行，可以撤销` + [撤销] ✓ |
+| 撤销（删行） | 行回来 | `sample.wav · 待处理` 回来，状态栏 `已撤销` ✓ |
+| 清空 | 队列空 + 可撤销 | `已清空 1 个任务` + [撤销]，队列空态无虚线框 ✓ |
+| 撤销（清空） | 队列恢复 | 任务与选中行一起回来 ✓ |
+| 侧栏六屏 | 落到对应屏 | 统计 / 指南 / 文稿 / 设置屏截图确认 ✓（后台树会滞后，以截图为准） |
+| 指南屏 | 一条列表、状态只说一次 | `target/shot-final-guide.png` ✓ |
+| 队列 / 文稿空态 | 无虚线框、tone step + 大号文字 | `shot-34-clear-undo.png` / `shot-final-transcript.png` ✓ |
+| `--run` 真实转写 | `.srt` + `.timeline.json` 落盘、行变「完成」 | `output/sample.srt`（`嗯。` 0.02–1.04s）、`output/sample.timeline.json`（VAD 0–7s + words）落盘；`stats.jsonl` 1→2 行；UIA 读到 `sample.wav · 完成` ✓ |
+| 便携包解包跑一次 | 解包后能独立转写 | `target/portable-check/`（zip 解出 + 模型 junction）`--run` 后产出 `output/sample.srt` / `sample.timeline.json` ✓ |
+
+**没点到的**（下一轮继续）：文稿屏工具行四个按钮、热词屏新建·导入·保存·改名·删组、
+设置屏五个分页与保存·放弃·恢复默认·复制路径·四个选目录、模型下载与取消、指南四个按钮、
+托盘菜单、Tab 顺序、Esc 关浮层（ESC 消息发过，但后台窗口节流，没能确认）。
+文件对话框（添加 / 加文稿 / 选择目录）在后台无法代选文件，只验到"能打开、取消能归位"，
+真机上仍需人工走一遍。
 
 ## 功能对齐（parity）—— 这是真正的主线，别只做"好看"
 
@@ -142,6 +173,8 @@ pwsh -NoProfile -File /tmp/printwin.ps1 -Out "D:\OneAsr-gpui-kit\target\shot-x.p
 | **exe 被占用** | 重编前先 taskkill |
 | **CRLF 资料** | 仓库 `.rs` / `.md` 都是 CRLF；改文件时按原样写回 |
 | 改完只在 Windows 跑过 | CI 只在 ubuntu 跑 `cargo test`，跨平台断言用 `join` 构造路径 |
+| **不许抢鼠标键盘** | 用户明确要求全程后台。不许 `SetCursorPos` / `mouse_event` / `SendKeys` / `SetForegroundWindow`；启动用 `CreateProcessW + SW_SHOWNOACTIVATE` + `HWND_BOTTOM`，交互用 `PostMessage`，截图用 `PrintWindow` |
+| **后台窗口不重绘** | 窗口放底层后 UIA 无障碍树仍更新，DWM 画面却停在最后一帧（`PrintWindow` 抓到旧图）。抓某屏用 `--screen <name>` 启动新实例抓初始帧；`PostMessage` 前补 `WM_ACTIVATE` / `WM_ACTIVATEAPP` 后台窗口才继续吃输入 |
 
 ## 设计约束（用户明确要过的）
 

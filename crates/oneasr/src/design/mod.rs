@@ -27,6 +27,9 @@ pub struct Ink {
     /// 比 surface 深一档的填充（次级面板、悬停底）。
     pub raised: Hsla,
     pub border: Hsla,
+    /// 控件描边：比 `border` 深一档。浅底胶囊压在浅底选中行上时，
+    /// 1px 的 `border` 几乎看不见，轮廓要靠这一档才立得住。
+    pub control: Hsla,
     pub fg: Hsla,
     pub muted: Hsla,
     pub faint: Hsla,
@@ -49,6 +52,7 @@ pub fn ink(cx: &App) -> Ink {
         surface: t.popover,
         raised: t.secondary,
         border: t.border,
+        control: t.muted_foreground.opacity(0.42),
         fg: t.foreground,
         muted: t.muted_foreground,
         faint: t.muted_foreground.opacity(0.72),

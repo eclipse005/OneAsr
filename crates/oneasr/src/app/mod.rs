@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use oneasr_core::settings::Settings;
@@ -62,6 +63,74 @@ impl Notice {
     }
 }
 
+/// 清空 / 删行之后还能反悔多久。队列是用户的劳动成果，误点一次不该清零。
+pub(crate) const UNDO_WINDOW: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UndoKind {
+    Clear,
+    Remove,
+}
+
+/// 一次破坏性操作之前的整份队列快照。
+///
+/// 存整份而不是只存被删的那一行：撤销要连**顺序**和**选中行**一起还原，
+/// 只记一行就得在界面层再写一份插入规则，两份规则迟早对不上。
+pub(crate) struct UndoState {
+    tasks: Vec<Task>,
+    selected: Option<String>,
+    /// 这次拿掉了多少行（状态栏写事实，不写"操作已完成"这种空话）。
+    pub(crate) removed: usize,
+    pub(crate) kind: UndoKind,
+    at: Instant,
+}
+
+impl UndoState {
+    pub(crate) fn live(&self, now: Instant) -> bool {
+        now.duration_since(self.at) < UNDO_WINDOW
+    }
+
+    fn restore(self, tasks: &mut Vec<Task>, selected: &mut Option<String>) {
+        *tasks = self.tasks;
+        *selected = self.selected;
+    }
+}
+
+/// 破坏性操作前的快照（纯函数，单测直接走这条路径）。
+///
+/// 返回「剩下的行 / 新的选中 / 撤销快照」。`remove = None` 是清空。
+fn snapshot_before_destructive(
+    tasks: Vec<Task>,
+    selected: Option<String>,
+    remove: Option<&str>,
+    now: Instant,
+    kind: UndoKind,
+) -> (Vec<Task>, Option<String>, UndoState) {
+    let kept: Vec<Task> = match remove {
+        Some(id) => tasks.iter().filter(|t| t.id != id).cloned().collect(),
+        None => Vec::new(),
+    };
+    let next_selected = if remove.is_none() {
+        None
+    } else if selected.as_deref() == remove {
+        kept.first().map(|t| t.id.clone())
+    } else {
+        selected.clone()
+    };
+    let removed = tasks.len() - kept.len();
+    (
+        kept,
+        next_selected,
+        UndoState {
+            tasks,
+            selected,
+            removed,
+            kind,
+            at: now,
+        },
+    )
+}
+
 /// 后台线程回到 UI 的消息。
 pub enum Msg {
     /// 用户选完文件（对话框在后台线程里跑）。
@@ -115,6 +184,8 @@ pub(crate) struct OneAsrApp {
     pub(crate) picking: bool,
     /// 状态栏一句话（成功/失败的即时反馈）。
     pub(crate) notice: Option<Notice>,
+    /// 最近一次清空 / 删行的快照（5 秒内可撤销，过期由消息泵清掉）。
+    pub(crate) undo: Option<UndoState>,
     /// 正在跑的转写进程（同一时刻只有一个）。
     child: Option<std::process::Child>,
     /// 当前进度：百分比 + 阶段标签。
@@ -200,6 +271,7 @@ impl OneAsrApp {
             selected: None,
             picking: false,
             notice: None,
+            undo: None,
             child: None,
             progress: None,
             settings_snapshot: None,
@@ -254,6 +326,16 @@ impl OneAsrApp {
                 let Ok(messages) = this.update(cx, |this, _| this.drain()) else {
                     break;
                 };
+                // 撤销窗口过了就把快照丢掉，并让状态栏那句「撤销」消失。
+                let _ = this.update(cx, |this, cx| {
+                    if this
+                        .undo
+                        .take_if(|undo| !undo.live(Instant::now()))
+                        .is_some()
+                    {
+                        cx.notify();
+                    }
+                });
                 for msg in messages {
                     let _ = this.update(cx, |this, cx| this.apply(msg, cx));
                 }
@@ -472,17 +554,50 @@ impl OneAsrApp {
         cx.notify();
     }
 
+    /// 删一行：先整份拍下来，5 秒内「撤销」能连顺序与选中行一起还原。
     pub(crate) fn remove_task(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.tasks.retain(|t| t.id != id);
-        if self.selected.as_deref() == Some(id) {
-            self.selected = self.tasks.first().map(|t| t.id.clone());
-        }
+        let (kept, selected, snapshot) = snapshot_before_destructive(
+            std::mem::take(&mut self.tasks),
+            self.selected.take(),
+            Some(id),
+            Instant::now(),
+            UndoKind::Remove,
+        );
+        self.tasks = kept;
+        self.selected = selected;
+        self.undo = Some(snapshot);
         cx.notify();
     }
 
+    /// 清空整个队列：同样可撤销。运行中的进程由调用方各自停，这里只管队列这份数据。
     pub(crate) fn clear_all(&mut self, cx: &mut Context<Self>) {
-        self.tasks.clear();
-        self.selected = None;
+        let (kept, selected, snapshot) = snapshot_before_destructive(
+            std::mem::take(&mut self.tasks),
+            self.selected.take(),
+            None,
+            Instant::now(),
+            UndoKind::Clear,
+        );
+        self.tasks = kept;
+        self.selected = selected;
+        self.undo = Some(snapshot);
+        cx.notify();
+    }
+
+    /// 还处在窗口里的撤销快照（状态栏据此决定要不要显示「撤销」）。
+    pub(crate) fn undo_live(&self) -> Option<&UndoState> {
+        self.undo.as_ref().filter(|u| u.live(Instant::now()))
+    }
+
+    /// 把最近一次清空 / 删行整个还原。过期快照直接丢弃，不做半截恢复。
+    pub(crate) fn undo_last(&mut self, cx: &mut Context<Self>) {
+        match self.undo.take_if(|u| u.live(Instant::now())) {
+            Some(state) => {
+                state.restore(&mut self.tasks, &mut self.selected);
+                self.notice = Some(Notice::info(crate::i18n::t(L::UNDONE)));
+            }
+            None => self.undo = None,
+        }
         cx.notify();
     }
 
@@ -896,8 +1011,72 @@ pub(crate) fn broken_text(input: &str, lang: &str, preset: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{broken_text, script_target, split_dropped, stem_key};
+    use super::{
+        UNDO_WINDOW, UndoKind, broken_text, script_target, snapshot_before_destructive,
+        split_dropped, stem_key,
+    };
+    use crate::app::task::Task;
     use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    fn task(name: &str) -> Task {
+        let mut task = Task::from_path(PathBuf::from(name), "zh", false);
+        task.id = name.to_owned();
+        task
+    }
+
+    /// 删中间一行不打乱其余顺序；撤销要把整份队列与选中行一起还原。
+    /// 断骨：把 `snapshot_before_destructive` 的 `kept` 改成 `tasks.clone()`
+    /// （等于没删），这条会在第一个断言上变红。
+    #[test]
+    fn destructive_snapshot_keeps_order_and_selection() {
+        let tasks = vec![task("a.wav"), task("b.wav"), task("c.wav")];
+        let (kept, selected, undo) = snapshot_before_destructive(
+            tasks,
+            Some("b.wav".into()),
+            Some("b.wav"),
+            Instant::now(),
+            UndoKind::Remove,
+        );
+        assert_eq!(
+            kept.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["a.wav", "c.wav"]
+        );
+        assert_eq!(selected.as_deref(), Some("a.wav"));
+        assert_eq!(undo.removed, 1);
+        assert_eq!(undo.kind, UndoKind::Remove);
+
+        let mut restored = kept;
+        let mut sel = selected;
+        undo.restore(&mut restored, &mut sel);
+        assert_eq!(
+            restored.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["a.wav", "b.wav", "c.wav"]
+        );
+        assert_eq!(sel.as_deref(), Some("b.wav"), "撤销后选中行也要回来");
+    }
+
+    /// 清空是同一条路径；窗口边界必须真的会关（否则「撤销」会永久挂着）。
+    /// 断骨：把 `live` 改成恒 `true`，第二个断言变红。
+    #[test]
+    fn clear_snapshot_restores_everything_and_expires() {
+        let tasks = vec![task("a.wav"), task("b.wav")];
+        let now = Instant::now();
+        let (kept, selected, undo) =
+            snapshot_before_destructive(tasks, Some("b.wav".into()), None, now, UndoKind::Clear);
+        assert!(kept.is_empty());
+        assert_eq!(selected, None);
+        assert_eq!(undo.removed, 2);
+        assert_eq!(undo.kind, UndoKind::Clear);
+        assert!(undo.live(now + Duration::from_secs(4)));
+        assert!(!undo.live(now + UNDO_WINDOW));
+
+        let mut restored = kept;
+        let mut sel = selected;
+        undo.restore(&mut restored, &mut sel);
+        assert_eq!(restored.len(), 2);
+        assert_eq!(sel.as_deref(), Some("b.wav"));
+    }
 
     /// 只拖音频时**不许**把目录里同名 .txt 拉进来：这是用户报的「拖视频却带进文稿」。
     /// 旧实现走目录扫描，这个用例在它上面会拿到 1 份文稿而失败。

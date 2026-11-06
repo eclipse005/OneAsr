@@ -10,7 +10,7 @@ use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::design::ink;
-use crate::design::tokens::{fs, radius, space};
+use crate::design::tokens::{fs, space};
 use crate::i18n::{self, L, t};
 
 // ── 顶条 ────────────────────────────────────────────────────────
@@ -180,8 +180,8 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .min_h_0()
         .w_full()
         .overflow_y_scroll()
-        .rounded(px(radius::CARD))
-        .border_1()
+        // 列表贴边：与顶条之间只留一条 1px 线，不再把整列框进一张卡片。
+        .border_t_1()
         .border_color(ink.border)
         .bg(ink.surface);
 
@@ -240,24 +240,21 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
 
     div()
         .flex_1()
+        .h_full()
         .min_h_0()
         .w_full()
         .flex()
         .items_center()
         .justify_center()
+        // 与队列空态同一套：地面降一档 + 大号事实，不用虚线框把空态说成待填容器。
+        // h_full：非队列屏外面还套了一层普通 div，光靠 flex_1 只会得到一条灰横幅。
+        .bg(ink.raised)
         .child(
             div()
-                .w(px(560.0))
-                .py(px(space::S8))
-                .px(px(space::S6))
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(space::S3))
-                .rounded(px(radius::CARD))
-                .border_1()
-                .border_dashed()
-                .border_color(ink.border)
                 .child(
                     Icon::new(IconName::FileText)
                         .with_size(Size::Large)
@@ -265,8 +262,9 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
                 )
                 .child(
                     div()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.muted)
+                        .text_size(px(fs::SECTION))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(ink.fg)
                         .child(if has_task {
                             t(L::TR_NONE_ROW)
                         } else {
@@ -275,8 +273,8 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
                 )
                 .child(
                     div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
+                        .text_size(px(fs::BODY))
+                        .text_color(ink.muted)
                         .child(t(L::TR_PAIR_HINT)),
                 )
                 .child(actions),
