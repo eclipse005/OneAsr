@@ -199,6 +199,19 @@ impl OneAsrApp {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(100))
                     .await;
+                // 托盘菜单不经过 gpui，是独立事件源：一拍里先收它。
+                match crate::tray::poll() {
+                    Some(crate::tray::TrayCommand::Show) => {
+                        let _ = this.update(cx, |_, cx| crate::tray::show_window(cx));
+                    }
+                    Some(crate::tray::TrayCommand::Quit) => {
+                        crate::tray::shutdown();
+                        let _ = this.update(cx, |_, cx| cx.quit());
+                        break;
+                    }
+                    None => {}
+                }
+
                 let Ok(messages) = this.update(cx, |this, _| this.drain()) else {
                     break;
                 };

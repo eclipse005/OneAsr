@@ -10,6 +10,7 @@ mod app;
 mod crashlog;
 mod design;
 mod shell;
+mod tray;
 // 内存/显存探针只在崩溃日志的会话上下文里用；切片 2 起随任务日志一起接。
 #[allow(dead_code)]
 mod sysinfo;
@@ -97,7 +98,7 @@ fn main() {
                 }
             }
 
-            gpui_kit::open_window(options, cx, move |window, cx| {
+            let (handle, view) = gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| {
                     let mut app = OneAsrApp::new(cx, initial);
                     if let Some(screen) = screen {
@@ -111,6 +112,30 @@ fn main() {
                 })
             })
             .expect("open window");
+
+            // 关窗行为：设置里勾了"关窗到托盘"就最小化到托盘，否则直接退出。
+            // 托盘那边点"显示窗口"用这个句柄把窗口叫回来。
+            let weak = view.downgrade();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    window.on_window_should_close(cx, move |window, cx| {
+                        // read_with 直接返回值（不是 Result），取不到实体时按"不隐藏"处理。
+                        let to_tray = weak
+                            .upgrade()
+                            .map(|app| app.read_with(cx, |app, _| app.settings.close_to_tray))
+                            .unwrap_or(false);
+                        if to_tray {
+                            window.minimize_window();
+                            false
+                        } else {
+                            cx.quit();
+                            true
+                        }
+                    });
+                });
+            });
+            crate::tray::install();
+            crate::tray::set_window_handle(handle);
 
             cx.activate(true);
         });
