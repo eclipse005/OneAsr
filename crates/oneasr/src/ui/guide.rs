@@ -11,6 +11,7 @@ use gpui_kit::*;
 use crate::app::{DirTarget, OneAsrApp};
 use crate::design::ink;
 use crate::design::tokens::{fs, radius, space};
+use crate::i18n::{self, L, t};
 
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
@@ -33,15 +34,15 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     steps = steps.child(step(
         "1",
         models_ready,
-        "模型",
+        t(L::GUIDE_STEP_MODEL),
         if models_ready {
-            format!("{} · {} 已就绪", asr.label, aligner.label)
+            i18n::guide_models_ready(&asr.label, &aligner.label)
         } else {
             let missing = if !asr.ready { &asr } else { &aligner };
             missing
                 .reason
                 .clone()
-                .unwrap_or_else(|| format!("{} 未就绪", missing.label))
+                .unwrap_or_else(|| i18n::guide_model_missing(&missing.label))
         },
         div()
             .flex()
@@ -51,7 +52,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 Button::new("guide-pick-model")
                     .secondary()
                     .icon(IconName::FolderOpen)
-                    .label("选择模型目录")
+                    .label(t(L::GUIDE_PICK_MODEL))
                     .on_click(
                         cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.pick_dir(DirTarget::Asr, cx)
@@ -62,7 +63,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 Button::new("guide-open-settings")
                     .ghost()
                     .icon(IconName::Settings)
-                    .label("去设置")
+                    .label(t(L::GUIDE_GO_SETTINGS))
                     .on_click(
                         cx.listener(|this, _: &ClickEvent, _, cx| this.open_settings_models(cx)),
                     ),
@@ -74,16 +75,16 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     steps = steps.child(step(
         "2",
         formats > 0,
-        "输出格式",
+        t(L::GUIDE_STEP_OUTPUT),
         if formats > 0 {
-            format!("已选 {formats} 种（SRT / TXT / ASS 至少一种）")
+            i18n::guide_formats(formats)
         } else {
-            "至少选一种输出格式".to_owned()
+            t(L::GUIDE_NO_FORMAT).to_owned()
         },
         Button::new("guide-output")
             .secondary()
             .icon(IconName::FileText)
-            .label("设置输出")
+            .label(t(L::GUIDE_GO_OUTPUT))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_settings_output(cx))),
         &ink,
     ));
@@ -92,16 +93,16 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     steps = steps.child(step(
         "3",
         done > 0,
-        "转第一个文件",
+        t(L::GUIDE_STEP_FILE),
         if done > 0 {
-            format!("已经完成 {done} 个任务")
+            i18n::guide_done(done)
         } else {
-            "把音视频拖进窗口，或在队列里点「添加」".to_owned()
+            t(L::GUIDE_DRAG_HINT).to_owned()
         },
         Button::new("guide-add")
             .primary()
             .icon(IconName::Plus)
-            .label("添加文件")
+            .label(t(L::GUIDE_ADD_FILE))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx))),
         &ink,
     ));
@@ -138,9 +139,9 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                         .text_size(px(fs::BODY))
                         .text_color(ink.fg)
                         .child(if all_ready {
-                            "全部就绪，可以开始转写了"
+                            t(L::GUIDE_ALL_READY)
                         } else {
-                            "还差几步就能开始"
+                            t(L::GUIDE_STEPS_LEFT)
                         }),
                 ),
         )

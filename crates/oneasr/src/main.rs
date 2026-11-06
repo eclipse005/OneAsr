@@ -9,6 +9,7 @@ mod app;
 #[allow(dead_code)]
 mod crashlog;
 mod design;
+mod i18n;
 mod sfx;
 mod shell;
 mod tray;

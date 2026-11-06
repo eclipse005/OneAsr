@@ -128,7 +128,7 @@ pub fn spawn(
                         let message = value
                             .get("message")
                             .and_then(|v| v.as_str())
-                            .unwrap_or("转写失败")
+                            .unwrap_or(crate::i18n::t(crate::i18n::L::TASK_FAILED))
                             .to_owned();
                         let _ = tx.send(Msg::Run {
                             id: id.clone(),

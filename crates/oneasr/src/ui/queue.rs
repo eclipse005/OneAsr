@@ -13,6 +13,7 @@ use crate::app::OneAsrApp;
 use crate::app::task::{Task, TaskStatus};
 use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{Ink, ink};
+use crate::i18n::{self, L, t};
 
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let ink = ink(cx);
@@ -71,13 +72,13 @@ fn empty_state(ink: &Ink) -> Div {
                     div()
                         .text_size(px(fs::BODY))
                         .text_color(ink.muted)
-                        .child("还没有任务"),
+                        .child(t(L::QUEUE_EMPTY)),
                 )
                 .child(
                     div()
                         .text_size(px(fs::META))
                         .text_color(ink.faint)
-                        .child("添加音视频，或把文件拖进窗口"),
+                        .child(t(L::QUEUE_EMPTY_HINT)),
                 ),
         )
 }
@@ -153,7 +154,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                     match task.status {
                         TaskStatus::Processing => match app.progress.as_ref() {
                             Some((pct, label)) => format!("{label} · {pct}%"),
-                            None => "进行中".to_owned(),
+                            None => t(L::TASK_RUNNING).to_owned(),
                         },
                         _ => format!(
                             "{} · {} · {}",
@@ -185,8 +186,8 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                         .ghost()
                         .small()
                         .icon(IconName::Folder)
-                        .accessibility_label("打开所在文件夹")
-                        .tooltip("打开所在文件夹")
+                        .accessibility_label(t(L::TASK_OPEN_DIR))
+                        .tooltip(t(L::TASK_OPEN_DIR))
                         .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
                             let _ = crate::shell::open_containing_folder(&open_path);
                         })),
@@ -196,8 +197,8 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                         .ghost()
                         .small()
                         .icon(IconName::Trash)
-                        .accessibility_label("删除这一行")
-                        .tooltip("删除这一行")
+                        .accessibility_label(t(L::TASK_REMOVE))
+                        .tooltip(t(L::TASK_REMOVE))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.remove_task(&remove_id, cx);
                         })),
@@ -207,11 +208,11 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
 
 fn status_label(status: TaskStatus) -> &'static str {
     match status {
-        TaskStatus::Pending => "待处理",
-        TaskStatus::Queued => "排队中",
-        TaskStatus::Processing => "进行中",
-        TaskStatus::Done => "完成",
-        TaskStatus::Error => "失败",
+        TaskStatus::Pending => t(L::TASK_PENDING),
+        TaskStatus::Queued => t(L::TASK_QUEUED),
+        TaskStatus::Processing => t(L::TASK_RUNNING),
+        TaskStatus::Done => t(L::TASK_DONE),
+        TaskStatus::Error => t(L::TASK_FAILED),
     }
 }
 
@@ -241,8 +242,8 @@ fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
                 .ghost()
                 .small()
                 .icon(IconName::Square)
-                .accessibility_label("停止转写")
-                .tooltip("停止转写")
+                .accessibility_label(t(L::TASK_STOP))
+                .tooltip(t(L::TASK_STOP))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.stop_task(&id, cx);
                 }))
@@ -254,8 +255,8 @@ fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
                 .secondary()
                 .small()
                 .icon(IconName::Play)
-                .accessibility_label("开始转写")
-                .tooltip("开始转写这一行")
+                .accessibility_label(t(L::TASK_START))
+                .tooltip(t(L::TASK_START_THIS))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.start_task(&id, cx);
                 }))
@@ -283,7 +284,7 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
 
     Toggle::new(ElementId::Name(format!("lang-{}", task.id).into()))
         .outline()
-        .tooltip(format!("语言：{label}（点击切换）"))
+        .tooltip(i18n::queue_language(label))
         .child(chip_body(IconName::Languages, label, &ink))
         .checked(false)
         .disabled(locked)
@@ -299,12 +300,8 @@ fn vocal_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let id = task.id.clone();
     Toggle::new(ElementId::Name(format!("vocal-{}", task.id).into()))
         .outline()
-        .tooltip(if task.vocal_separation {
-            "人声分离：开"
-        } else {
-            "人声分离：关"
-        })
-        .child(chip_body(IconName::AudioWaveform, "分离", &ink))
+        .tooltip(i18n::separation_tooltip(task.vocal_separation))
+        .child(chip_body(IconName::AudioWaveform, t(L::SEP_ON), &ink))
         .checked(task.vocal_separation)
         .disabled(locked)
         .on_click(cx.listener(move |this, on: &bool, _, cx| {
@@ -354,9 +351,9 @@ fn transcript_button(
         .map(|t| t.line_count())
         .unwrap_or_default();
     let label = if attached {
-        format!("文稿 · {lines} 行")
+        i18n::script_lines(lines)
     } else {
-        "加文稿".to_owned()
+        t(L::SCRIPT_ATTACH).to_owned()
     };
 
     let _ = app;
@@ -392,14 +389,14 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 Button::new("start-all")
                     .secondary()
                     .icon(IconName::Play)
-                    .label("全部开始")
+                    .label(t(L::QUEUE_START_ALL))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_all(cx))),
             )
             .child(
                 Button::new("clear-all")
                     .ghost()
                     .icon(IconName::Trash)
-                    .label("清空")
+                    .label(t(L::QUEUE_CLEAR))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx))),
             );
     }
@@ -407,7 +404,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         Button::new("add-media")
             .primary()
             .icon(IconName::Plus)
-            .label("添加")
+            .label(t(L::QUEUE_ADD))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx))),
     )
     .into_any_element()

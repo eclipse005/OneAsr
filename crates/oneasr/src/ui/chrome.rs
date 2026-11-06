@@ -12,6 +12,7 @@ use gpui_kit::*;
 
 use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{Ink, ink};
+use crate::i18n::{L, t};
 
 /// 每个目的地一个 Lucide 图标（gpui-kit 内置图标集，不自己画）。
 fn screen_icon(screen: Screen) -> IconName {
@@ -111,8 +112,10 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
 
     // 底部不是留白，而是这台机器的引擎状态：模型是谁、后端是什么、能不能开跑。
     // 一列 230px 的侧栏如果只有 6 行字，剩下的高度读起来就是"没做完"。
+    // 侧栏宽度按当前语言的标签实算：中文两字是 96，英文长标签会再加宽。
+    let labels: Vec<&str> = Screen::ALL.iter().map(|s| s.nav_label()).collect();
     div()
-        .w(px(size::SIDEBAR))
+        .w(px(size::sidebar_width(&labels)))
         .h_full()
         .flex()
         .flex_col()
@@ -195,7 +198,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &App) -> Stateful<Div> {
         return div()
             .id("status-bar-progress")
             .role(Role::Status)
-            .aria_label(format!("转写中 · {label} · {pct}%"))
+            .aria_label(crate::i18n::status_running(label, *pct))
             .accessibility_id("status-bar")
             .h(px(size::STATUS_BAR))
             .w_full()
@@ -219,7 +222,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &App) -> Stateful<Div> {
                             .small()
                             .text_color(ink.accent),
                     )
-                    .child(format!("转写中 · {label} · {pct}%")),
+                    .child(crate::i18n::status_running(label, *pct)),
             );
     }
 
@@ -237,7 +240,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &App) -> Stateful<Div> {
         }
     };
     let text = if dirty {
-        "有未保存的改动".to_owned()
+        t(L::DIRTY_UNSAVED).to_owned()
     } else {
         app.notice
             .as_ref()
@@ -285,27 +288,21 @@ fn engines(app: &OneAsrApp, ink: &Ink) -> Div {
         .flex()
         .items_center()
         .gap(px(space::S4))
-        .child(engine_chip("转写", &asr, ink))
-        .child(engine_chip("对齐", &align, ink))
+        .child(engine_chip(t(L::ENGINE_ASR), &asr, ink))
+        .child(engine_chip(t(L::ENGINE_ALIGN), &align, ink))
 }
 
 fn engine_chip(kind: &'static str, status: &crate::app::EngineStatus, ink: &Ink) -> Div {
     let (dot, fg, tail) = if status.skipped.is_some() {
-        (ink.faint, ink.faint, "不参与".to_owned())
+        (ink.faint, ink.faint, t(L::ENGINE_SKIPPED).to_owned())
     } else if status.ready {
-        (ink.success, ink.success, "就绪".to_owned())
+        (ink.success, ink.success, t(L::ENGINE_READY).to_owned())
     } else {
         // 没就绪时要答的是"为什么"，但也不能把 core 那句完整错误搬上来：
         // 它自带"语音识别/对齐"前缀，与左边 chip 的标签重复，一行也写不下。
         let reason = status.reason.as_deref().unwrap_or("");
-        let short = if reason.contains("不存在") {
-            "模型缺失"
-        } else if reason.contains("不完整") || reason.contains("缺少") {
-            "模型不完整"
-        } else {
-            "未就绪"
-        };
-        (ink.warn, ink.warn, short.to_owned())
+        let short = crate::i18n::engine_reason(reason).to_owned();
+        (ink.warn, ink.warn, short)
     };
 
     div()

@@ -25,13 +25,13 @@
 
 ## 下载安装
 
-当前版本 **[v1.4.0](https://github.com/eclipse005/OneAsr/releases/tag/v1.4.0)**（点文件名即下载）：
+当前版本 **[v2.0.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.0.0)**（点文件名即下载）：
 
 | 平台 | 下载 |
 |------|------|
-| Windows | [安装包](https://github.com/eclipse005/OneAsr/releases/download/v1.4.0/OneAsr_1.4.0_windows_setup.exe) · [便携包](https://github.com/eclipse005/OneAsr/releases/download/v1.4.0/OneAsr_1.4.0_windows_portable.zip) |
-| Linux x64 | [安装包](https://github.com/eclipse005/OneAsr/releases/download/v1.4.0/OneAsr_1.4.0_linux_x64.deb) · [便携包](https://github.com/eclipse005/OneAsr/releases/download/v1.4.0/OneAsr_1.4.0_linux_x64.tar.gz) |
-| macOS（M 芯片） | [磁盘映像](https://github.com/eclipse005/OneAsr/releases/download/v1.4.0/OneAsr_1.4.0_macos.dmg) |
+| Windows | [安装包](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_setup.exe) · [便携包](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_portable.zip) |
+| Linux x64 | [安装包](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.deb) · [便携包](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.tar.gz) |
+| macOS（M 芯片） | [磁盘映像](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_macos.dmg) |
 
 ## 快速上手
 
@@ -43,14 +43,20 @@
 
 ## 界面预览
 
-主界面与设置抽屉（并排同一尺寸）：
+当前版本的四个屏（同一窗口尺寸）：
 
-| 主界面（空态） | 设置抽屉 |
+| 队列 | 文稿 |
 |---|---|
-| <img src="docs/images/main.png" width="420" alt="主界面空态" /> | <img src="docs/images/settings.png" width="420" alt="设置抽屉" /> |
+| <img src="docs/images/main.png" width="420" alt="队列，含一个任务" /> | <img src="docs/images/transcript.png" width="420" alt="文稿匹配，逐行预览" /> |
+
+| 统计 | 设置 |
+|---|---|
+| <img src="docs/images/stats.png" width="420" alt="统计：总计、年度热力图、按月、语言" /> | <img src="docs/images/settings.png" width="420" alt="设置：通用 / 输出 / 模型 / 推理 / 系统" /> |
 
 ## 功能
 
+- **小而原生**：只有一个 Rust 程序，不带 Electron、不带内嵌浏览器 —— 便携包 65 MB（此前 220 MB），启动不到一秒
+- **六个屏一个窗口**：队列 · 文稿 · 热词 · 统计 · 设置 · 指南，都从左侧窄栏直达；状态栏常驻两个引擎的状态（就绪，或为什么不行）
 - **完全本地**：转写与对齐都在本机，下完模型可断网用
 - **批量队列**：一次丢多个文件，进度与阶段一目了然
 - **时间轴可靠**：词级对齐 + 智能断句，不是整段估时间

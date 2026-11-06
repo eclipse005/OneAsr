@@ -9,6 +9,8 @@ use std::sync::OnceLock;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{TrayIcon, TrayIconBuilder};
 
+use crate::i18n::{L, t};
+
 /// 托盘菜单能发出的命令。
 pub enum TrayCommand {
     Show,
@@ -35,8 +37,8 @@ pub fn install() {
     }
 
     let menu = Menu::new();
-    let show = MenuItem::new("显示窗口", true, None);
-    let quit = MenuItem::new("退出", true, None);
+    let show = MenuItem::new(t(L::TRAY_SHOW), true, None);
+    let quit = MenuItem::new(t(L::TRAY_QUIT), true, None);
     let _ = menu.append(&show);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&quit);

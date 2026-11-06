@@ -136,7 +136,7 @@ worker.rs ──► OneAsrApp（Entity）──► screens/* 的 render
 | `AGENTS.md` | 删 Electron 命令段；门禁表换成 §4；目录说明更新 | M5 |
 | `README.md` / `README.zh-CN.md` | 体积数字、下载链接、截图、macOS 安装段落重写 | M5 |
 | `installer/`（Inno Setup）与 `scripts/pack-release.*` | **保留并适配**（Windows 打包仍走它） | M1 |
-| `Cargo.toml` 版本 | `1.4.0` → `3.0.0`（`apps/electron/package.json` 随分支消失） | M5 |
+| `Cargo.toml` 版本 | `1.4.0` → `2.0.0`（`apps/electron/package.json` 随分支消失） | M5 |
 
 ### 需要现在就处理的一件事
 

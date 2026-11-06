@@ -25,13 +25,13 @@ Optional vocal separation (HTDemucs) can run before either mode.
 
 ## Download
 
-Current version **[v1.4.0](https://github.com/eclipse005/OneAsr/releases/tag/v1.4.0)** (click a file name to download):
+Current version **[v2.0.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.0.0)** (click a file name to download):
 
 | Platform | Download |
 |------|------|
-| Windows | [Installer](https://github.com/eclipse005/OneAsr/releases/download/v1.4.0/OneAsr_1.4.0_windows_setup.exe) · [Portable](https://github.com/eclipse005/OneAsr/releases/download/v1.4.0/OneAsr_1.4.0_windows_portable.zip) |
-| Linux x64 | [.deb](https://github.com/eclipse005/OneAsr/releases/download/v1.4.0/OneAsr_1.4.0_linux_x64.deb) · [Portable](https://github.com/eclipse005/OneAsr/releases/download/v1.4.0/OneAsr_1.4.0_linux_x64.tar.gz) |
-| macOS (Apple Silicon) | [Disk image](https://github.com/eclipse005/OneAsr/releases/download/v1.4.0/OneAsr_1.4.0_macos.dmg) |
+| Windows | [Installer](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_setup.exe) · [Portable](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_portable.zip) |
+| Linux x64 | [.deb](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.deb) · [Portable](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.tar.gz) |
+| macOS (Apple Silicon) | [Disk image](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_macos.dmg) |
 
 ## Quick start
 
@@ -43,14 +43,20 @@ Current version **[v1.4.0](https://github.com/eclipse005/OneAsr/releases/tag/v1.
 
 ## Screenshots
 
-The main window and the settings drawer (same window size, side by side):
+Four screens of this build (same window size):
 
-| Main window (empty state) | Settings drawer |
+| Queue | Transcript |
 |---|---|
-| <img src="docs/images/main.png" width="420" alt="Main window, empty state" /> | <img src="docs/images/settings.png" width="420" alt="Settings drawer" /> |
+| <img src="docs/images/main.png" width="420" alt="Queue with one task" /> | <img src="docs/images/transcript.png" width="420" alt="Transcript matching, line by line" /> |
+
+| Statistics | Settings |
+|---|---|
+| <img src="docs/images/stats.png" width="420" alt="Statistics: totals, year heatmap, months, languages" /> | <img src="docs/images/settings.png" width="420" alt="Settings: general / output / models / inference / system" /> |
 
 ## Features
 
+- **Small and native**: one Rust binary, no Electron, no bundled browser — the portable zip is 65 MB instead of 220 MB, and it starts in well under a second
+- **Six screens, one window**: queue · transcript · hotwords · statistics · settings · guide, all reachable from a narrow rail; the status bar always shows both engines (ready / why not)
 - **Fully local**: transcription and alignment run on your machine; after the models are downloaded you can go offline
 - **Batch queue**: drop in many files at once; progress and stage are always visible
 - **Reliable timing**: word-level alignment + smart sentence segmentation — not whole-segment guesses

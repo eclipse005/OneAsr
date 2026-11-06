@@ -122,6 +122,26 @@ pub mod size {
     /// 再宽只会让两字标签后面多出一条空白（实测 188 时整列读起来是"空的"）。
     pub const SIDEBAR_INNER_PAD: f32 = 8.0;
     pub const SIDEBAR: f32 = 96.0;
+
+    /// 侧栏宽度：按标签实算，中文两字正好落在 96，英文长标签（Hotwords）
+    /// 不被裁掉。
+    ///
+    /// 96 曾经写死，接上英文后才暴露出问题：`Hotwords` 八个字母约 58px，
+    /// 比两个汉字宽一倍，写死就等于裁字。宽度是纯函数，单测在两个语言下各断言一次。
+    pub fn sidebar_width(labels: &[&str]) -> f32 {
+        // 68 = 96（两字中文刚好够）− 28（两个汉字）。这是实测值，不是猜的：
+        // 按 52 算时英文的 Hotwords 会顶出侧栏的 1px 竖线。
+        const OVERHEAD: f32 = 68.0;
+        let widest = labels
+            .iter()
+            .map(|l| {
+                l.chars()
+                    .map(|c| if (c as u32) >= 0x2E80 { 14.0 } else { 7.3 })
+                    .sum::<f32>()
+            })
+            .fold(0.0_f32, f32::max);
+        (OVERHEAD + widest).max(SIDEBAR).ceil()
+    }
     /// 右侧文稿栏宽度。
     pub const RAIL: f32 = 384.0;
     /// 导航行高与行距。
@@ -146,6 +166,15 @@ pub mod size {
 #[cfg(test)]
 mod tests {
     use super::color as c;
+    use super::size;
+
+    /// 侧栏宽度：中文两字不窄于 96（写死那版的视觉密度），英文长标签要更宽。
+    #[test]
+    fn sidebar_fits_longest_label() {
+        assert_eq!(size::sidebar_width(&["队列", "文稿", "设置"]), 96.0);
+        assert!(size::sidebar_width(&["Queue", "Hotwords", "Settings"]) > 96.0);
+        assert!(size::sidebar_width(&["Hotwords"]) >= 8.0 + 8.0 + 20.0 + 8.0 + 8.0 + 8.0 * 7.3);
+    }
 
     /// WCAG 相对亮度。
     fn luminance(rgba: gpui_kit::Rgba) -> f32 {

@@ -11,6 +11,7 @@ use gpui_kit::*;
 use oneasr_core::settings::Settings;
 
 use crate::app::task::{Task, TaskStatus, accept_input_path};
+use crate::i18n::L;
 
 pub mod runner;
 pub mod task;
@@ -276,7 +277,7 @@ impl OneAsrApp {
                     }
                     group.words = words.join("\n");
                     self.hotword_dirty = true;
-                    self.notice = Some(Notice::info("已导入词表（记得保存）"));
+                    self.notice = Some(Notice::info(crate::i18n::t(L::HW_IMPORTED)));
                 }
                 cx.notify();
             }
@@ -298,7 +299,7 @@ impl OneAsrApp {
                     }
                 }
                 self.settings_dirty = true;
-                self.notice = Some(Notice::info("已更新路径（记得保存）"));
+                self.notice = Some(Notice::info(crate::i18n::t(L::PATH_UPDATED)));
                 cx.notify();
             }
             Msg::TranscriptPicked { id, path } => {
@@ -317,7 +318,7 @@ impl OneAsrApp {
                     .and_then(|t| t.transcript.as_mut())
                 {
                     st.set_text(text);
-                    self.notice = Some(Notice::ok("已按长度断句"));
+                    self.notice = Some(Notice::ok(crate::i18n::t(L::SPLIT_DONE)));
                 }
                 cx.notify();
             }
@@ -380,7 +381,7 @@ impl OneAsrApp {
         self.pair_transcripts();
         if added > 0 {
             self.selected = self.tasks.last().map(|t| t.id.clone());
-            self.notice = Some(Notice::info(format!("已加入 {added} 个任务")));
+            self.notice = Some(Notice::info(crate::i18n::tasks_added(added)));
         }
         cx.notify();
     }
@@ -452,7 +453,7 @@ impl OneAsrApp {
             EngineStatus {
                 label: self.settings.aligner_model.replace("-hf", ""),
                 ready: timed_output && align_err.is_none(),
-                skipped: (!timed_output).then(|| "纯文本输出时不需要".to_owned()),
+                skipped: (!timed_output).then(|| crate::i18n::t(L::NOT_NEEDED_TXT).to_owned()),
                 reason: align_err.map(|e| e.to_string()),
             },
         )
@@ -513,7 +514,7 @@ impl OneAsrApp {
     /// 队列副行用的一句话事实。
     pub fn queue_summary(&self) -> String {
         if self.tasks.is_empty() {
-            return "还没有任务".into();
+            return crate::i18n::t(L::QUEUE_EMPTY).into();
         }
         let pending = self
             .tasks
@@ -530,13 +531,7 @@ impl OneAsrApp {
             .iter()
             .filter(|t| t.status == TaskStatus::Done)
             .count();
-        format!(
-            "{} 个任务 · {} 待处理 · {} 进行中 · {} 完成",
-            self.tasks.len(),
-            pending,
-            running,
-            done
-        )
+        crate::i18n::queue_summary(self.tasks.len(), pending, running, done)
     }
 }
 
@@ -555,7 +550,7 @@ impl OneAsrApp {
             .map(|t| t.id.clone())
             .collect();
         if ids.is_empty() {
-            self.notice = Some(Notice::info("没有待处理的任务"));
+            self.notice = Some(Notice::info(crate::i18n::t(L::NO_PENDING)));
             cx.notify();
             return;
         }
@@ -588,7 +583,7 @@ impl OneAsrApp {
                 if let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) {
                     task.transcript = Some(staged);
                 }
-                self.notice = Some(Notice::ok("已挂上文稿"));
+                self.notice = Some(Notice::ok(crate::i18n::t(L::SCRIPT_ATTACHED_OK)));
             }
             Err(err) => self.notice = Some(Notice::error(err)),
         }
@@ -622,7 +617,7 @@ impl OneAsrApp {
         if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
             t.transcript = None;
         }
-        self.notice = Some(Notice::info("已移除文稿"));
+        self.notice = Some(Notice::info(crate::i18n::t(L::SCRIPT_REMOVED)));
         cx.notify();
     }
 
@@ -648,7 +643,7 @@ impl OneAsrApp {
                 });
             })
             .detach();
-        self.notice = Some(Notice::info("正在断句…"));
+        self.notice = Some(Notice::info(crate::i18n::t(L::SPLITTING)));
         cx.notify();
     }
 
@@ -663,7 +658,7 @@ impl OneAsrApp {
             let out = oneasr_core::subtitle::polish::polish_text(st.text());
             st.set_text(out);
         }
-        self.notice = Some(Notice::ok("已美化"));
+        self.notice = Some(Notice::ok(crate::i18n::t(L::POLISHED)));
         cx.notify();
     }
 
@@ -724,9 +719,7 @@ impl OneAsrApp {
         let task = self.tasks[index].clone();
         let app_root = oneasr_core::resolve_app_root_dir();
         let Some(cli) = crate::app::runner::cli_path(&app_root) else {
-            self.notice = Some(Notice::error(
-                "找不到 oneasr-cli（先 cargo build -p oneasr-core --bin oneasr-cli）",
-            ));
+            self.notice = Some(Notice::error(crate::i18n::t(L::CLI_MISSING)));
             cx.notify();
             return;
         };
@@ -735,7 +728,7 @@ impl OneAsrApp {
                 self.child = Some(child);
                 self.advanced = false;
                 self.run_started = Some(std::time::Instant::now());
-                self.progress = Some((0, "准备中".into()));
+                self.progress = Some((0, crate::i18n::t(L::TASK_PREPARING).into()));
                 self.tasks[index].status = TaskStatus::Processing;
                 self.tasks[index].error = None;
                 self.tasks[index].queue_seq = None;
@@ -744,7 +737,7 @@ impl OneAsrApp {
             Err(err) => {
                 self.tasks[index].status = TaskStatus::Error;
                 self.tasks[index].error = Some(err.to_string());
-                self.notice = Some(Notice::error(format!("启动失败：{err}")));
+                self.notice = Some(Notice::error(crate::i18n::start_failed(&err.to_string())));
             }
         }
         cx.notify();
@@ -764,7 +757,7 @@ impl OneAsrApp {
             }
         }
         self.progress = None;
-        self.notice = Some(Notice::info("已取消"));
+        self.notice = Some(Notice::info(crate::i18n::t(L::TASK_CANCELLED)));
         self.advanced = true;
         cx.notify();
     }
@@ -786,7 +779,7 @@ impl OneAsrApp {
                     t.output_file = output.clone();
                 }
                 self.beep(crate::sfx::Sfx::Reminder);
-                self.notice = Some(Notice::ok("完成"));
+                self.notice = Some(Notice::ok(crate::i18n::t(L::TASK_DONE)));
                 self.record_stats(&id, true, output.as_deref());
                 self.reload_stats();
                 self.finish_child(cx);
@@ -810,8 +803,8 @@ impl OneAsrApp {
                     .find(|t| t.id == id && t.status == TaskStatus::Processing)
                 {
                     t.status = TaskStatus::Error;
-                    t.error = Some("转写进程意外退出".into());
-                    self.notice = Some(Notice::error("转写进程意外退出"));
+                    t.error = Some(crate::i18n::t(L::WORKER_EXITED).into());
+                    self.notice = Some(Notice::error(crate::i18n::t(L::WORKER_EXITED)));
                 }
                 self.finish_child(cx);
             }
@@ -898,11 +891,11 @@ impl DirTarget {
 
     pub fn label(self) -> &'static str {
         match self {
-            DirTarget::Asr => "转写模型目录",
-            DirTarget::Aligner => "对齐模型目录",
-            DirTarget::Demucs => "人声分离权重目录",
-            DirTarget::SenseVoice => "热词模型目录",
-            DirTarget::Output => "输出目录",
+            DirTarget::Asr => crate::i18n::t(L::S_ASR_DIR),
+            DirTarget::Aligner => crate::i18n::t(L::S_ALIGN_DIR),
+            DirTarget::Demucs => crate::i18n::t(L::S_DEMUCS),
+            DirTarget::SenseVoice => crate::i18n::t(L::S_SENSEVOICE_DIR),
+            DirTarget::Output => crate::i18n::t(L::S_OUTPUT_DIR),
         }
     }
 }
@@ -964,7 +957,7 @@ impl OneAsrApp {
     pub(crate) fn copy_config_path(&mut self, cx: &mut Context<Self>) {
         let path = oneasr_core::paths::settings_path().display().to_string();
         cx.write_to_clipboard(ClipboardItem::new_string(path));
-        self.notice = Some(Notice::ok("路径已复制"));
+        self.notice = Some(Notice::ok(crate::i18n::t(L::PATH_COPIED)));
         cx.notify();
     }
 
@@ -1051,10 +1044,10 @@ impl OneAsrApp {
                 });
                 let (ok, message) = match outcome {
                     oneasr_core::DownloadOutcome::Completed { .. } => {
-                        (true, format!("{label} 下载完成"))
+                        (true, crate::i18n::model_download_done(&label))
                     }
                     oneasr_core::DownloadOutcome::Cancelled { .. } => {
-                        (false, "下载已取消".to_owned())
+                        (false, crate::i18n::t(L::DOWNLOAD_CANCELLED).to_owned())
                     }
                     oneasr_core::DownloadOutcome::Failed { message, .. } => (false, message),
                 };
@@ -1062,7 +1055,7 @@ impl OneAsrApp {
             })
             .detach();
         self.beep(crate::sfx::Sfx::Click);
-        self.notice = Some(Notice::info(format!("开始下载 {label}")));
+        self.notice = Some(Notice::info(crate::i18n::model_download_start(&label)));
         cx.notify();
     }
 
@@ -1121,7 +1114,7 @@ impl OneAsrApp {
                 self.settings_snapshot = Some(self.settings.clone());
                 self.settings_dirty = false;
                 self.beep(crate::sfx::Sfx::Click);
-                self.notice = Some(Notice::ok("设置已保存"));
+                self.notice = Some(Notice::ok(crate::i18n::t(L::SETTINGS_SAVED_OK)));
             }
             Err(err) => self.notice = Some(Notice::error(err)),
         }
@@ -1134,7 +1127,7 @@ impl OneAsrApp {
             self.settings = snapshot;
         }
         self.settings_dirty = false;
-        self.notice = Some(Notice::info("已放弃未保存的改动"));
+        self.notice = Some(Notice::info(crate::i18n::t(L::SETTINGS_DISCARDED)));
         cx.notify();
     }
 
@@ -1145,7 +1138,7 @@ impl OneAsrApp {
         self.settings.ui_language = keep_ui;
         self.settings.normalize();
         self.settings_dirty = true;
-        self.notice = Some(Notice::info("已恢复默认值（保存后生效）"));
+        self.notice = Some(Notice::info(crate::i18n::t(L::DEFAULTS_RESTORED)));
         cx.notify();
     }
 
@@ -1201,7 +1194,7 @@ impl OneAsrApp {
         let state = cx.new(|cx| {
             let s = gpui_kit::component::input::InputState::new(window, cx);
             if current.is_empty() {
-                s.placeholder("组名")
+                s.placeholder(crate::i18n::t(L::GROUP_NAME))
             } else {
                 s.default_value(current.clone())
             }
@@ -1245,7 +1238,7 @@ impl OneAsrApp {
     }
 
     pub(crate) fn add_hotword_group(&mut self, cx: &mut Context<Self>) {
-        let name = format!("组 {}", self.hotwords.groups.len() + 1);
+        let name = crate::i18n::hotword_default_group(self.hotwords.groups.len() + 1);
         let id = self.hotwords.add_group(&name);
         self.hotword_group = Some(id);
         self.hotword_dirty = true;
@@ -1256,7 +1249,7 @@ impl OneAsrApp {
         self.hotwords.remove_group(id);
         self.hotword_group = self.hotwords.groups.first().map(|g| g.id.clone());
         self.hotword_dirty = true;
-        self.notice = Some(Notice::info("已删除词组（保存后生效）"));
+        self.notice = Some(Notice::info(crate::i18n::t(L::HW_GROUP_DELETED)));
         cx.notify();
     }
 
@@ -1307,7 +1300,7 @@ impl OneAsrApp {
             Ok(_) => {
                 self.hotword_dirty = false;
                 self.beep(crate::sfx::Sfx::Click);
-                self.notice = Some(Notice::ok("热词已保存"));
+                self.notice = Some(Notice::ok(crate::i18n::t(L::HW_SAVED)));
             }
             Err(err) => self.notice = Some(Notice::error(err)),
         }

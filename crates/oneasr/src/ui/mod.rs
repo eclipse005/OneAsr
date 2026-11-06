@@ -9,6 +9,7 @@ use gpui_kit::*;
 use crate::app::OneAsrApp;
 use crate::design::ink;
 use crate::design::tokens::{fs, space};
+use crate::i18n::{L, t};
 
 pub mod chrome;
 pub mod guide;
@@ -30,14 +31,24 @@ pub enum Screen {
 }
 
 impl Screen {
+    /// 六个屏的固定顺序（侧栏宽度要按全部标签算，不能只看当前可见的）。
+    pub const ALL: [Screen; 6] = [
+        Screen::Queue,
+        Screen::Transcript,
+        Screen::Hotwords,
+        Screen::Stats,
+        Screen::Settings,
+        Screen::Guide,
+    ];
+
     pub fn nav_label(self) -> &'static str {
         match self {
-            Screen::Queue => "队列",
-            Screen::Transcript => "文稿",
-            Screen::Hotwords => "热词",
-            Screen::Stats => "统计",
-            Screen::Settings => "设置",
-            Screen::Guide => "指南",
+            Screen::Queue => t(L::NAV_QUEUE),
+            Screen::Transcript => t(L::NAV_TRANSCRIPT),
+            Screen::Hotwords => t(L::NAV_HOTWORDS),
+            Screen::Stats => t(L::NAV_STATS),
+            Screen::Settings => t(L::NAV_SETTINGS),
+            Screen::Guide => t(L::NAV_GUIDE),
         }
     }
 }
@@ -135,17 +146,15 @@ impl OneAsrApp {
                 Screen::Hotwords => div().into_any_element(),
                 Screen::Stats => stats::context(self, cx),
                 Screen::Guide => div().into_any_element(),
+                // 设置屏左侧只在有改动时开口：没改就是空白，不写「改动保存后生效」
+                // 这种"什么也没发生"的说明（右侧的保存/放弃已经说明一切）。
                 Screen::Settings => div()
                     .text_size(px(fs::BODY))
-                    .text_color(if self.settings_dirty {
-                        ink.warn
-                    } else {
-                        ink.muted
-                    })
+                    .text_color(ink.warn)
                     .child(if self.settings_dirty {
-                        "有未保存的改动"
+                        t(L::DIRTY_UNSAVED)
                     } else {
-                        "改动保存后生效"
+                        ""
                     })
                     .into_any_element(),
             })

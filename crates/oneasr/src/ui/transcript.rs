@@ -11,6 +11,7 @@ use gpui_kit::*;
 use crate::app::OneAsrApp;
 use crate::design::ink;
 use crate::design::tokens::{fs, radius, space};
+use crate::i18n::{self, L, t};
 
 // ── 顶条 ────────────────────────────────────────────────────────
 
@@ -41,20 +42,20 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     // 第二行：文稿文件名（有就写，没有就写明"还没挂文稿"）+ 统计
     let stats = match task.transcript.as_ref() {
         Some(st) => {
-            let mut s = format!("{} 行 · {} 字", st.line_count(), st.char_count());
+            let mut s = i18n::transcript_size(st.line_count(), st.char_count());
             if let Some(rate) = task
                 .duration_seconds()
                 .and_then(|secs| st.speech_rate(secs))
             {
-                let unit = if rate.spaced { "词/秒" } else { "字/秒" };
-                s.push_str(&format!(" · {:.1} {unit}", rate.per_second));
+                s.push_str(" · ");
+                s.push_str(&i18n::transcript_rate(rate.per_second, !rate.spaced));
             }
             if st.dropped_timecodes {
-                s.push_str(" · 原时间轴已丢弃");
+                s.push_str(t(L::TR_TIMELINE_DROPPED));
             }
             s
         }
-        None => "还没挂文稿".to_owned(),
+        None => t(L::TR_NONE_ROW).to_owned(),
     };
     let second = match transcript_name {
         Some(name) => format!("{name} · {stats}"),
@@ -76,8 +77,8 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .ghost()
                 .small()
                 .icon(IconName::ArrowLeft)
-                .label("队列")
-                .tooltip("返回队列（选中行不变）")
+                .label(t(L::TR_BACK))
+                .tooltip(t(L::TR_BACK_TIP))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_to_queue(cx))),
         )
         .child(
@@ -85,8 +86,8 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .ghost()
                 .small()
                 .icon(IconName::ChevronLeft)
-                .accessibility_label("上一条任务")
-                .tooltip("上一条任务")
+                .accessibility_label(t(L::TR_PREV))
+                .tooltip(t(L::TR_PREV))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.select_prev_task(cx))),
         )
         .child(
@@ -94,8 +95,8 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .ghost()
                 .small()
                 .icon(IconName::ChevronRight)
-                .accessibility_label("下一条任务")
-                .tooltip("下一条任务")
+                .accessibility_label(t(L::TR_NEXT))
+                .tooltip(t(L::TR_NEXT))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.select_next_task(cx))),
         )
         .child(div().flex_1().min_w_0().child(lines))
@@ -123,8 +124,8 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             Button::new("tr-smart")
                 .secondary()
                 .icon(IconName::Scissors)
-                .label("智能断句")
-                .tooltip("智能断句：只拆过长的行，一个字都不动")
+                .label(t(L::TR_SPLIT))
+                .tooltip(t(L::TR_SPLIT_TIP))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.smart_break(&smart_id, cx);
                 })),
@@ -133,8 +134,8 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             Button::new("tr-polish")
                 .ghost()
                 .icon(IconName::WandSparkles)
-                .accessibility_label("美化")
-                .tooltip("美化：标点、全半角、中英文之间加空格（不改行）")
+                .accessibility_label(t(L::TR_POLISH))
+                .tooltip(t(L::TR_POLISH_TIP))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.polish(&polish_id, cx);
                 })),
@@ -143,8 +144,8 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             Button::new("tr-reread")
                 .ghost()
                 .icon(IconName::RefreshCw)
-                .accessibility_label("重新读取")
-                .tooltip("重新读取：丢掉暂存改动，回到文件里的内容")
+                .accessibility_label(t(L::TR_RELOAD))
+                .tooltip(t(L::TR_RELOAD_TIP))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.reread_transcript(&reread_id, cx);
                 })),
@@ -153,8 +154,8 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             Button::new("tr-remove")
                 .ghost()
                 .icon(IconName::Trash)
-                .accessibility_label("移除文稿")
-                .tooltip("移除文稿：只解除绑定，不改动文件")
+                .accessibility_label(t(L::TR_REMOVE))
+                .tooltip(t(L::TR_REMOVE_TIP))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.remove_transcript(&remove_id, cx);
                 })),
@@ -230,7 +231,7 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
             Button::new("tr-pick")
                 .primary()
                 .icon(IconName::FileText)
-                .label("选择文稿")
+                .label(t(L::TR_PICK))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.pick_transcript(&id, cx);
                 })),
@@ -267,16 +268,16 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
                         .text_size(px(fs::BODY))
                         .text_color(ink.muted)
                         .child(if has_task {
-                            "这一行还没有挂文稿"
+                            t(L::TR_NONE_ROW)
                         } else {
-                            "先在队列里选一行"
+                            t(L::TR_PICK_ROW)
                         }),
                 )
                 .child(
                     div()
                         .text_size(px(fs::META))
                         .text_color(ink.faint)
-                        .child("同名 .txt / .srt 会自动配对；文件名相同即可"),
+                        .child(t(L::TR_PAIR_HINT)),
                 )
                 .child(actions),
         )

@@ -13,41 +13,55 @@ use oneasr_core::settings::Settings;
 use crate::app::{DirTarget, DownloadTarget, OneAsrApp};
 use crate::design::tokens::{fs, radius, space};
 use crate::design::{Ink, ink};
+use crate::i18n::{self, L, t};
 
-/// 顶条右侧：保存 / 放弃 / 改动标记。
+/// 顶条右侧：**没有改动时什么都不放**。
+///
+/// 以前这里常驻一个灰掉的「已保存」按钮：什么都没做就先告诉你"已保存"，
+/// 读起来像刚发生过一次操作，也占掉了顶条唯一的位置。现在只有改了东西，
+/// 才出现「未保存 · 放弃 · 保存」——顶条的状态只在需要动作时开口。
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    let dirty = app.settings_dirty;
-    let mut row = div().flex().items_center().gap(px(space::S2));
-
-    if dirty {
-        row = row
-            .child(
-                div()
-                    .text_size(px(fs::META))
-                    .text_color(ink.warn)
-                    .child("未保存"),
-            )
-            .child(
-                Button::new("settings-discard")
-                    .ghost()
-                    .label("放弃")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.settings_discard(cx))),
-            );
+    if !app.settings_dirty {
+        return div().into_any_element();
     }
 
-    row.child(
-        Button::new("settings-save")
-            .primary()
-            .icon(IconName::Save)
-            .label(if dirty { "保存" } else { "已保存" })
-            .disabled(!dirty)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.settings_save(cx))),
-    )
-    .into_any_element()
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.warn)
+                .child(t(L::S_UNSAVED)),
+        )
+        .child(
+            Button::new("settings-discard")
+                .ghost()
+                .label(t(L::S_DISCARD))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.settings_discard(cx))),
+        )
+        .child(
+            Button::new("settings-save")
+                .primary()
+                .icon(IconName::Save)
+                .label(t(L::S_SAVE))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.settings_save(cx))),
+        )
+        .into_any_element()
 }
 
-const TABS: [&str; 5] = ["通用", "输出", "模型", "推理", "系统"];
+/// 分页标签：顺序与 `settings_tab` 的下标一致。
+fn tab_labels() -> [&'static str; 5] {
+    [
+        t(L::S_TAB_GENERAL),
+        t(L::S_TAB_OUTPUT),
+        t(L::S_TAB_MODELS),
+        t(L::S_TAB_INFERENCE),
+        t(L::S_TAB_SYSTEM),
+    ]
+}
 
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
@@ -60,7 +74,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     // 只是一个 text 节点，按键与读屏都点不到；Toggle 是带名字的 button，
     // 读屏与 computer-use 都能按名字按下去，视觉上同样是库的分段控件。
     let mut tabs = div().flex().items_center().gap(px(2.0));
-    for (ix, label) in TABS.iter().enumerate() {
+    for (ix, label) in tab_labels().iter().enumerate() {
         tabs = tabs.child(
             Toggle::new(ElementId::Name(format!("settings-tab-{ix}").into()))
                 .outline()
@@ -76,19 +90,19 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     // ── 通用 ──────────────────────────────────────────────
     let general = section(
         &ink,
-        "通用",
-        "界面语言、默认识别语言、提示音、关窗行为",
+        t(L::S_TAB_GENERAL),
+        t(L::S_GENERAL_DESC),
         div()
             .flex()
             .flex_col()
             .gap(px(space::S4))
             .child(field(
                 &ink,
-                "界面语言",
-                "切换后立即生效（保存即落盘）",
+                t(L::S_UI_LANG),
+                t(L::S_UI_LANG_DESC),
                 seg3(
                     "ui-lang",
-                    ["跟随系统", "中文", "English"],
+                    [t(L::S_UI_LANG_SYSTEM), t(L::S_UI_LANG_ZH), "English"],
                     match s.ui_language.as_str() {
                         "zh" => 1,
                         "en" => 2,
@@ -112,8 +126,8 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             ))
             .child(field(
                 &ink,
-                "默认识别语言",
-                "新加入的任务默认用它，行上还能单独改",
+                t(L::S_DEFAULT_LANG),
+                t(L::S_DEFAULT_LANG_DESC),
                 div().flex().items_center().child(
                     Button::new("settings-language")
                         .secondary()
@@ -131,15 +145,15 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 ),
             ))
             .child(switch_row(
-                "提示音",
-                "点击音与完成提示音",
+                t(L::S_SOUND),
+                t(L::S_SOUND_DESC),
                 s.sound,
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.sound = on),
             ))
             .child(switch_row(
-                "关窗到托盘",
-                "关闭窗口时隐藏到托盘，任务继续跑",
+                t(L::S_TRAY),
+                t(L::S_TRAY_DESC),
                 s.close_to_tray,
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.close_to_tray = on),
@@ -156,29 +170,29 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     // ── 输出 ──────────────────────────────────────────────
     let output = section(
         &ink,
-        "输出",
-        "字幕格式、保存位置、排版规则",
+        t(L::S_TAB_OUTPUT),
+        t(L::S_OUTPUT_DESC),
         div()
             .flex()
             .flex_col()
             .gap(px(space::S4))
             .child(switch_row(
-                "保存到源文件旁边",
-                "关掉则写入下面这个输出目录",
+                t(L::S_ALONGSIDE),
+                t(L::S_ALONGSIDE_DESC),
                 s.save_next_to_source,
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.save_next_to_source = on),
             ))
             .child(path_row(
-                "输出目录",
+                t(L::S_OUTPUT_DIR),
                 &s.output_dir.display().to_string(),
                 DirTarget::Output,
                 cx,
             ))
             .child(field(
                 &ink,
-                "输出格式",
-                "至少保留一个",
+                t(L::S_FORMATS),
+                t(L::S_KEEP_ONE),
                 div()
                     .flex()
                     .items_center()
@@ -206,19 +220,19 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     )),
             ))
             .child(switch_row(
-                "字幕美化",
-                "标点、全半角、中英文之间加空格（不重新断行）",
+                t(L::S_POLISH),
+                t(L::S_POLISH_DESC),
                 s.subtitle_beautify,
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.subtitle_beautify = on),
             ))
             .child(field(
                 &ink,
-                "中文字形",
-                "仅中文/粤语源生效",
+                t(L::S_HAN),
+                t(L::S_HAN_DESC),
                 seg2(
                     "text-script",
-                    ["简体", "繁体"],
+                    [t(L::S_HAN_SIMPLIFIED), t(L::S_HAN_TRADITIONAL)],
                     usize::from(s.text_script == "traditional"),
                     cx,
                     |this, ix, cx| {
@@ -231,11 +245,11 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             ))
             .child(field(
                 &ink,
-                "字幕长度",
-                "断句时的目标行长",
+                t(L::S_SEGMENT),
+                t(L::S_SEGMENT_DESC),
                 seg3(
                     "preset",
-                    ["短", "标准", "宽松"],
+                    [t(L::S_SEG_SHORT), t(L::S_SEG_NORMAL), t(L::S_SEG_LOOSE)],
                     match s.subtitle_length_preset.as_str() {
                         "short" => 0,
                         "loose" => 2,
@@ -257,16 +271,16 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     // ── 模型 ──────────────────────────────────────────────
     let models = section(
         &ink,
-        "模型",
-        "转写、对齐、人声分离、热词粗转各自的权重目录",
+        t(L::S_TAB_MODELS),
+        t(L::S_MODELS_DESC),
         div()
             .flex()
             .flex_col()
             .gap(px(space::S4))
             .child(field(
                 &ink,
-                "转写模型",
-                "尺寸决定速度与精度；每个尺寸各记一个目录",
+                t(L::S_ASR_MODEL),
+                t(L::S_ASR_MODEL_DESC),
                 div().flex().items_center().gap(px(space::S2)).child(
                     Button::new("settings-asr-model")
                         .secondary()
@@ -278,7 +292,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 ),
             ))
             .child(path_row(
-                "转写模型目录",
+                t(L::S_ASR_DIR),
                 &s.asr_model_dir.display().to_string(),
                 DirTarget::Asr,
                 cx,
@@ -286,8 +300,8 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .child(download_row(app, DownloadTarget::Asr, &asr_status, cx))
             .child(field(
                 &ink,
-                "对齐模型",
-                "只出 TXT 时不需要对齐",
+                t(L::S_ALIGN_MODEL),
+                t(L::S_ALIGN_DESC),
                 div().flex().items_center().child(
                     Button::new("settings-aligner")
                         .secondary()
@@ -299,7 +313,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 ),
             ))
             .child(path_row(
-                "对齐模型目录",
+                t(L::S_ALIGN_DIR),
                 &s.aligner_model_dir.display().to_string(),
                 DirTarget::Aligner,
                 cx,
@@ -311,13 +325,13 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 cx,
             ))
             .child(path_row(
-                "人声分离权重",
+                t(L::S_DEMUCS),
                 &s.resolved_demucs_model_dir().display().to_string(),
                 DirTarget::Demucs,
                 cx,
             ))
             .child(path_row(
-                "热词模型目录",
+                t(L::S_SENSEVOICE_DIR),
                 &s.sensevoice_model_dir.display().to_string(),
                 DirTarget::SenseVoice,
                 cx,
@@ -327,19 +341,19 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     // ── 推理 ──────────────────────────────────────────────
     let infer = section(
         &ink,
-        "推理",
-        "后端与分块参数",
+        t(L::S_TAB_INFERENCE),
+        t(L::S_INFERENCE_DESC),
         div()
             .flex()
             .flex_col()
             .gap(px(space::S4))
             .child(field(
                 &ink,
-                "推理后端",
-                "自动 = 有显卡用显卡，否则回落到 CPU",
+                t(L::S_BACKEND),
+                t(L::S_BACKEND_DESC),
                 seg3(
                     "backend",
-                    ["自动", "GPU", "CPU"],
+                    [t(L::S_AUTO), "GPU", "CPU"],
                     match s.backend.as_str() {
                         "gpu" => 1,
                         "cpu" => 2,
@@ -357,8 +371,8 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 ),
             ))
             .child(stepper_row(
-                "单块最大 token",
-                "长音频按这个上限切块",
+                t(L::S_MAX_TOKENS),
+                t(L::S_MAX_TOKENS_DESC),
                 s.max_new_tokens,
                 cx,
                 |this, delta, cx| {
@@ -368,8 +382,8 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 },
             ))
             .child(stepper_row(
-                "分块目标时长（秒）",
-                "VAD 之后每块的目标长度",
+                t(L::S_CHUNK_SEC),
+                t(L::S_CHUNK_SEC_DESC),
                 s.chunk_target_seconds as usize,
                 cx,
                 |this, delta, cx| {
@@ -385,16 +399,16 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let config_path = oneasr_core::paths::settings_path();
     let system = section(
         &ink,
-        "系统",
-        "配置文件位置与恢复默认",
+        t(L::S_TAB_SYSTEM),
+        t(L::S_SYSTEM_DESC),
         div()
             .flex()
             .flex_col()
             .gap(px(space::S4))
             .child(field(
                 &ink,
-                "配置文件",
-                "保存后写入这里",
+                t(L::S_CONFIG_FILE),
+                t(L::S_CONFIG_FILE_DESC),
                 div()
                     .flex()
                     .items_center()
@@ -412,7 +426,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                             .ghost()
                             .small()
                             .icon(IconName::Copy)
-                            .tooltip("复制路径")
+                            .tooltip(t(L::S_COPY_PATH))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.copy_config_path(cx);
                             })),
@@ -435,19 +449,19 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                                 div()
                                     .text_size(px(fs::CELL))
                                     .text_color(ink.fg)
-                                    .child("恢复默认"),
+                                    .child(t(L::S_RESET)),
                             )
                             .child(
                                 div()
                                     .text_size(px(fs::META))
                                     .text_color(ink.faint)
-                                    .child("只改界面里的值，保存后才落盘"),
+                                    .child(t(L::S_RESET_DESC)),
                             ),
                     )
                     .child(
                         Button::new("settings-reset")
                             .ghost()
-                            .label("恢复默认")
+                            .label(t(L::S_RESET))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.settings_reset_default(cx);
                             })),
@@ -639,7 +653,7 @@ fn path_row(
                         .secondary()
                         .small()
                         .icon(IconName::FolderOpen)
-                        .label("选择")
+                        .label(t(L::S_BROWSE))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.pick_dir(target, cx);
                         })),
@@ -715,11 +729,7 @@ fn format_toggle(
         .checked(checked)
         .disabled(only_one)
         .label(label)
-        .tooltip(if only_one {
-            "至少保留一种输出格式"
-        } else {
-            label
-        })
+        .tooltip(if only_one { t(L::S_ONE_FORMAT) } else { label })
         .on_click(cx.listener(move |this, on: &bool, _, cx| {
             this.update_settings(cx, |s| match id {
                 "srt" => s.output_srt = *on,
@@ -800,7 +810,7 @@ fn stepper_row(
 fn lang_label(id: &str) -> &'static str {
     oneasr_core::lang::source_language_by_id(id)
         .map(|l| l.label)
-        .unwrap_or("中文普通话")
+        .unwrap_or(t(L::S_LANG_FALLBACK))
 }
 
 /// 让 `Settings` 的类型在本模块内可见（避免 unused import 警告）。
@@ -827,14 +837,14 @@ fn download_row(
             .child(if busy {
                 app.downloading
                     .as_ref()
-                    .map(|(_, pct)| format!("下载中 · {pct}%"))
+                    .map(|(_, pct)| i18n::download_progress(*pct))
                     .unwrap_or_default()
             } else if status.ready {
-                "已就绪".to_owned()
+                t(L::S_MODEL_READY).to_owned()
             } else if status.skipped.is_some() {
-                "当前输出格式不需要它".to_owned()
+                t(L::S_MODEL_NOT_NEEDED).to_owned()
             } else {
-                "权重不在位".to_owned()
+                t(L::S_MODEL_MISSING).to_owned()
             }),
     );
 
@@ -846,7 +856,7 @@ fn download_row(
             .ghost()
             .small()
             .icon(IconName::X)
-            .label("取消下载")
+            .label(t(L::S_MODEL_CANCEL))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_download(cx))),
         );
     } else if !status.ready && status.skipped.is_none() {
@@ -855,8 +865,8 @@ fn download_row(
                 .secondary()
                 .small()
                 .icon(IconName::Download)
-                .label("下载权重")
-                .tooltip("下载到这个模型自己的目录")
+                .label(t(L::S_MODEL_DOWNLOAD))
+                .tooltip(t(L::S_MODEL_DOWNLOAD_TIP))
                 .on_click(
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.download_model(which, cx)),
                 ),

@@ -12,20 +12,20 @@ use oneasr_core::stats::StatsSummary;
 use crate::app::OneAsrApp;
 use crate::design::ink;
 use crate::design::tokens::{fs, radius, space};
+use crate::i18n::{self, L, t};
 
 /// 顶条左侧：一句话说法（总时长 + 任务数）。
 pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
     let ink = ink(cx);
     let s = &app.stats;
     let text = if s.is_empty() {
-        "还没有记录".to_owned()
+        t(L::STATS_EMPTY).to_owned()
     } else {
-        format!(
-            "{} · {} 个任务（{} 成功 / {} 失败）",
-            human_secs(s.media_sec),
+        i18n::stats_head(
+            &human_secs(s.media_sec),
             s.tasks_total(),
             s.tasks_ok,
-            s.tasks_err
+            s.tasks_err,
         )
     };
     div()
@@ -53,12 +53,12 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     .gap(px(space::S2))
                     .text_size(px(fs::BODY))
                     .text_color(ink.muted)
-                    .child("今年还没有任务")
+                    .child(t(L::STATS_YEAR_EMPTY))
                     .child(
                         div()
                             .text_size(px(fs::META))
                             .text_color(ink.faint)
-                            .child("跑完第一个任务后，这里会出现年度热力图"),
+                            .child(t(L::STATS_YEAR_EMPTY_HINT)),
                     ),
             )
             .into_any_element();
@@ -116,26 +116,31 @@ fn kpi_strip(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
         .border_color(ink.border)
         .bg(ink.surface)
         .child(kpi_cell(
-            "处理时长",
+            t(L::STATS_TOTAL_TIME),
             &human_secs(stats.media_sec),
             true,
             ink,
         ))
         .child(kpi_divider(ink))
         .child(kpi_cell(
-            "任务",
+            t(L::STATS_TASKS),
             &stats.tasks_total().to_string(),
             false,
             ink,
         ))
         .child(kpi_divider(ink))
-        .child(kpi_cell("成功率", &rate, false, ink))
+        .child(kpi_cell(t(L::STATS_SUCCESS), &rate, false, ink))
         .child(kpi_divider(ink))
-        .child(kpi_cell("平均倍速", &speed, false, ink))
+        .child(kpi_cell(t(L::STATS_SPEED), &speed, false, ink))
         .child(kpi_divider(ink))
-        .child(kpi_cell("节省时间", &saved, false, ink))
+        .child(kpi_cell(t(L::STATS_SAVED), &saved, false, ink))
         .child(kpi_divider(ink))
-        .child(kpi_cell("输出句数", &stats.cues.to_string(), false, ink))
+        .child(kpi_cell(
+            t(L::STATS_CUES),
+            &stats.cues.to_string(),
+            false,
+            ink,
+        ))
 }
 
 fn kpi_divider(ink: &crate::design::Ink) -> Div {
@@ -177,11 +182,9 @@ fn year_card(stats: &StatsSummary, year: i32, ink: &crate::design::Ink) -> Div {
         for (day, minutes, tasks) in week {
             let bg = heat(minutes, ink);
             let label = match (day, tasks) {
-                (Some(day), n) if n > 0 => {
-                    format!("{day} · {n} 个任务 · {}", human_secs(minutes * 60.0))
-                }
-                (Some(day), _) => format!("{day} · 无任务"),
-                (None, _) => "不在今年".to_owned(),
+                (Some(day), n) if n > 0 => i18n::stats_day(&day, n, &human_secs(minutes * 60.0)),
+                (Some(day), _) => i18n::stats_day_empty(&day),
+                (None, _) => t(L::STATS_NOT_THIS_YEAR).to_owned(),
             };
             col = col.child(
                 div()
@@ -216,13 +219,13 @@ fn year_card(stats: &StatsSummary, year: i32, ink: &crate::design::Ink) -> Div {
                         .text_size(px(fs::SECTION))
                         .font_weight(FontWeight(600.0))
                         .text_color(ink.fg)
-                        .child(format!("{year} 年")),
+                        .child(i18n::stats_year(year)),
                 )
                 .child(
                     div()
                         .text_size(px(fs::META))
                         .text_color(ink.faint)
-                        .child("每天处理了多少"),
+                        .child(t(L::STATS_HEATMAP_TITLE)),
                 ),
         )
         .child(cells)
@@ -233,7 +236,7 @@ fn year_card(stats: &StatsSummary, year: i32, ink: &crate::design::Ink) -> Div {
                 .gap(px(space::S1))
                 .text_size(px(fs::META))
                 .text_color(ink.faint)
-                .child("少")
+                .child(t(L::STATS_LESS))
                 .child(
                     div().flex().items_center().gap(px(2.0)).children(
                         [0.0, 15.0, 60.0, 180.0, 400.0]
@@ -241,7 +244,7 @@ fn year_card(stats: &StatsSummary, year: i32, ink: &crate::design::Ink) -> Div {
                             .map(|m| div().size(px(10.0)).rounded(px(2.0)).bg(heat(m, ink))),
                     ),
                 )
-                .child("多"),
+                .child(t(L::STATS_MORE)),
         )
 }
 
@@ -272,7 +275,7 @@ fn month_card(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
                         .w(px(28.0))
                         .text_size(px(fs::META))
                         .text_color(ink.faint)
-                        .child(format!("{label} 月")),
+                        .child(i18n::stats_month(&label)),
                 )
                 .child(bar(pct, ink))
                 .child(
@@ -285,7 +288,7 @@ fn month_card(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
         );
     }
 
-    card("按月", "每个月的处理时长", list, ink)
+    card(t(L::STATS_BY_MONTH), t(L::STATS_BY_MONTH_DESC), list, ink)
 }
 
 fn lang_card(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
@@ -325,7 +328,7 @@ fn lang_card(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
         );
     }
 
-    card("语言", "成功任务按源语言", list, ink)
+    card(t(L::STATS_LANGS), t(L::STATS_LANGS_DESC), list, ink)
 }
 
 fn card(
@@ -434,11 +437,11 @@ fn human_secs(secs: f64) -> String {
     let h = total / 3600;
     let m = (total % 3600) / 60;
     if h > 0 {
-        format!("{h} 小时 {m} 分")
+        i18n::duration_hm(h, m)
     } else if m > 0 {
-        format!("{m} 分")
+        i18n::duration_m(m)
     } else {
-        format!("{total} 秒")
+        i18n::duration_s(total)
     }
 }
 

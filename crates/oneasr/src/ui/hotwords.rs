@@ -16,6 +16,7 @@ use gpui_kit::*;
 use crate::app::OneAsrApp;
 use crate::design::ink;
 use crate::design::tokens::{fs, radius, space};
+use crate::i18n::{self, L, t};
 
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
@@ -30,7 +31,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .as_ref()
             .is_some_and(|(id, _)| id == &group.id);
         let name = if group.name.is_empty() {
-            "未命名".to_owned()
+            t(L::HW_UNNAMED).to_owned()
         } else {
             group.name.clone()
         };
@@ -69,8 +70,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             .ghost()
                             .small()
                             .icon(IconName::X)
-                            .accessibility_label("删除这个词组")
-                            .tooltip("删除这个词组（保存后生效）")
+                            .accessibility_label(t(L::HW_DELETE_GROUP))
+                            .tooltip(t(L::HW_DELETE_GROUP_TIP))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.remove_hotword_group_of(&del_id, cx)
@@ -90,7 +91,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 div()
                     .id(ElementId::Name(format!("hw-tab-{group_id}").into()))
                     .role(Role::Button)
-                    .aria_label(format!("{name}（当前组，点一下改名）"))
+                    .aria_label(i18n::hotword_rename_tip(&name))
                     .accessibility_id(format!("hw-tab-{group_id}"))
                     .h(px(30.0))
                     .px(px(space::S3))
@@ -117,9 +118,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .ghost()
                     .checked(false)
                     .label(name.clone())
-                    .tooltip(format!(
-                        "{name} · {} 个词",
-                        oneasr_core::hotword::count_group_words(&group.words)
+                    .tooltip(i18n::hotword_group_words(
+                        &name,
+                        oneasr_core::hotword::count_group_words(&group.words),
                     ))
                     .on_click(cx.listener(move |this, _: &bool, _, cx| {
                         this.select_hotword_group(&for_select, cx)
@@ -150,8 +151,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         .ghost()
                         .small()
                         .icon(IconName::Plus)
-                        .accessibility_label("新建词组")
-                        .tooltip("新建词组")
+                        .accessibility_label(t(L::HW_NEW_GROUP))
+                        .tooltip(t(L::HW_NEW_GROUP))
                         .on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| this.add_hotword_group(cx)),
                         ),
@@ -173,7 +174,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .justify_center()
                     .text_size(px(fs::BODY))
                     .text_color(ink.muted)
-                    .child("还没有词组，点右上角的 + 新建一个"),
+                    .child(t(L::HW_EMPTY)),
             )
             .into_any_element();
     };
@@ -190,15 +191,15 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         Button::new("hotwords-import")
             .secondary()
             .icon(IconName::FileText)
-            .label("导入词表")
-            .tooltip("从一个 .txt 导入，一行一个词（追加到本组）")
+            .label(t(L::HW_IMPORT))
+            .tooltip(t(L::HW_IMPORT_TIP))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.import_hotwords(cx))),
     );
     toolbar = toolbar.child(
         Button::new("hotwords-save")
             .primary()
             .icon(IconName::Save)
-            .label("保存热词")
+            .label(t(L::HW_SAVE))
             .disabled(!app.hotword_dirty)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_hotwords(cx))),
     );
@@ -212,7 +213,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             div()
                 .id(ElementId::Name(format!("word-{word_owned}").into()))
                 .role(Role::Button)
-                .aria_label(format!("删除热词 {word_owned}"))
+                .aria_label(i18n::hotword_delete(&word_owned))
                 .accessibility_id(format!("word-{word_owned}"))
                 .h(px(26.0))
                 .px(px(space::S2))
@@ -258,7 +259,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         .text_size(px(fs::CELL))
                         .font_weight(FontWeight(500.0))
                         .text_color(ink.fg)
-                        .child(format!("{} 个词", words.len())),
+                        .child(i18n::hotword_words(words.len())),
                 )
                 .child(toolbar),
         )
@@ -278,7 +279,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     div()
                         .text_size(px(fs::META))
                         .text_color(ink.faint)
-                        .child("这一组还没有词（用「导入词表」加词）")
+                        .child(t(L::HW_GROUP_EMPTY))
                         .into_any_element()
                 } else {
                     chips.into_any_element()
