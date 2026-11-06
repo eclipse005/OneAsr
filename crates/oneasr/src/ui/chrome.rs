@@ -295,19 +295,17 @@ fn engine_chip(kind: &'static str, status: &crate::app::EngineStatus, ink: &Ink)
     } else if status.ready {
         (ink.success, ink.success, "就绪".to_owned())
     } else {
-        // 没就绪时把原因的前半句直接写出来：状态栏要给的是"为什么不行"，
-        // 而不是一个还得去别处查的"未就绪"。
-        let reason = status.reason.as_deref().unwrap_or("未就绪");
-        let short: String = reason
-            .chars()
-            .take_while(|c| *c != ':' && *c != '：')
-            .collect();
-        let short = if short.is_empty() {
-            "未就绪".to_owned()
+        // 没就绪时要答的是"为什么"，但也不能把 core 那句完整错误搬上来：
+        // 它自带"语音识别/对齐"前缀，与左边 chip 的标签重复，一行也写不下。
+        let reason = status.reason.as_deref().unwrap_or("");
+        let short = if reason.contains("不存在") {
+            "模型缺失"
+        } else if reason.contains("不完整") || reason.contains("缺少") {
+            "模型不完整"
         } else {
-            short
+            "未就绪"
         };
-        (ink.warn, ink.warn, short)
+        (ink.warn, ink.warn, short.to_owned())
     };
 
     div()
