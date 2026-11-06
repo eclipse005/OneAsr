@@ -19,7 +19,7 @@ use rodio::cpal::traits::HostTrait;
 use rodio::stream::MixerDeviceSink;
 use rodio::{Decoder, DeviceSinkBuilder, DeviceTrait, Player};
 
-use crate::{assets::asset_bytes, crashlog};
+use crate::crashlog;
 
 const IDLE_OUTPUT_TIMEOUT: Duration = Duration::from_secs(30);
 const OUTPUT_RETRY_DELAY: Duration = Duration::from_secs(5);
@@ -193,7 +193,7 @@ fn asset_for(kind: Sfx) -> Option<&'static [u8]> {
         Sfx::Click => "sounds/click.wav",
         Sfx::Reminder => "sounds/reminder.wav",
     };
-    asset_bytes(path)
+    embedded_wav(path)
 }
 
 /// Owns the native output stream for the lifetime of the worker. The sink must
@@ -393,6 +393,18 @@ fn run_audio_worker(inbox: Inbox) {
                 }
             }
         }
+    }
+}
+
+/// 内嵌的 WAV（打包进二进制，运行期不读盘、不依赖安装目录）。
+///
+/// 之前这里借的是 gpui 的 `AssetSource`；换到 gpui-kit 之后那条路没了，
+/// 声音本来就只有两个固定文件，直接 include_bytes 更简单也不会找错路径。
+fn embedded_wav(path: &str) -> Option<&'static [u8]> {
+    match path {
+        "sounds/click.wav" => Some(include_bytes!("../../../assets/sounds/click.wav")),
+        "sounds/reminder.wav" => Some(include_bytes!("../../../assets/sounds/reminder.wav")),
+        _ => None,
     }
 }
 

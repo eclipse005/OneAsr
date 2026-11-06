@@ -9,6 +9,7 @@ mod app;
 #[allow(dead_code)]
 mod crashlog;
 mod design;
+mod sfx;
 mod shell;
 mod tray;
 // 内存/显存探针只在崩溃日志的会话上下文里用；切片 2 起随任务日志一起接。

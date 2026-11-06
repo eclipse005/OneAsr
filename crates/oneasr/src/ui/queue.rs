@@ -28,8 +28,8 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
         .flex()
         .flex_col()
         .overflow_y_scroll()
-        .rounded(px(radius::CARD))
-        .border_1()
+        // 列表占满下方整块：与操作区之间只有一条分隔线，不再套一层带边距的卡片。
+        .border_t_1()
         .border_color(ink.border)
         .bg(ink.surface);
 

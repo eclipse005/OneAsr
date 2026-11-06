@@ -785,6 +785,7 @@ impl OneAsrApp {
                     t.status = TaskStatus::Done;
                     t.output_file = output.clone();
                 }
+                self.beep(crate::sfx::Sfx::Reminder);
                 self.notice = Some(Notice::ok("完成"));
                 self.record_stats(&id, true, output.as_deref());
                 self.reload_stats();
@@ -795,6 +796,7 @@ impl OneAsrApp {
                     t.status = TaskStatus::Error;
                     t.error = Some(message.clone());
                 }
+                self.beep(crate::sfx::Sfx::Reminder);
                 self.notice = Some(Notice::error(message));
                 self.record_stats(&id, false, None);
                 self.reload_stats();
@@ -1059,6 +1061,7 @@ impl OneAsrApp {
                 let _ = tx.send(Msg::DownloadDone { ok, message });
             })
             .detach();
+        self.beep(crate::sfx::Sfx::Click);
         self.notice = Some(Notice::info(format!("开始下载 {label}")));
         cx.notify();
     }
@@ -1117,6 +1120,7 @@ impl OneAsrApp {
                 oneasr_core::i18n::set_ui_lang(self.settings.resolved_ui_language());
                 self.settings_snapshot = Some(self.settings.clone());
                 self.settings_dirty = false;
+                self.beep(crate::sfx::Sfx::Click);
                 self.notice = Some(Notice::ok("设置已保存"));
             }
             Err(err) => self.notice = Some(Notice::error(err)),
@@ -1302,6 +1306,7 @@ impl OneAsrApp {
         match self.hotwords.save() {
             Ok(_) => {
                 self.hotword_dirty = false;
+                self.beep(crate::sfx::Sfx::Click);
                 self.notice = Some(Notice::ok("热词已保存"));
             }
             Err(err) => self.notice = Some(Notice::error(err)),
@@ -1336,4 +1341,13 @@ fn civil_from_days(z: i64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+impl OneAsrApp {
+    /// 播一个音效（设置里关掉提示音时静默）。
+    fn beep(&self, kind: crate::sfx::Sfx) {
+        if self.settings.sound {
+            crate::sfx::play(kind);
+        }
+    }
 }

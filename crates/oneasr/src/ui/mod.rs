@@ -86,27 +86,44 @@ impl OneAsrApp {
             .flex()
             .flex_col()
             .id("canvas")
-            .px(px(space::S6))
-            .pt(px(space::S4))
             .role(Role::Group)
             .aria_label(self.screen.nav_label())
             .accessibility_id("canvas")
             // 顶条只放三件事：返回/切换、当前对象的名字、这一步能做的动作。
             .child(self.context_bar(cx))
-            .child(match self.screen {
-                Screen::Queue => queue::render(self, cx).into_any_element(),
-                Screen::Transcript => transcript::render(self, cx),
-                Screen::Settings => settings::render(self, cx),
-                Screen::Hotwords => hotwords::render(self, window, cx),
-                Screen::Stats => stats::render(self, cx),
-                Screen::Guide => guide::render(self, cx),
+            .child({
+                let content: AnyElement = match self.screen {
+                    Screen::Queue => queue::render(self, cx).into_any_element(),
+                    Screen::Transcript => transcript::render(self, cx),
+                    Screen::Settings => settings::render(self, cx),
+                    Screen::Hotwords => hotwords::render(self, window, cx),
+                    Screen::Stats => stats::render(self, cx),
+                    Screen::Guide => guide::render(self, cx),
+                };
+                // 队列的列表要贴到画布边缘（只靠一条分隔线与操作区分开）；
+                // 其余屏是内容页，统一留出左右边距与底部留白。
+                if matches!(self.screen, Screen::Queue) {
+                    content
+                } else {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .px(px(space::S6))
+                        .pb(px(space::S6))
+                        .child(content)
+                        .into_any_element()
+                }
             })
     }
 
     fn context_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
+        // 顶条自己带内边距：列表要贴到画布边缘，画布整体不能再加 padding。
         div()
             .w_full()
+            .px(px(space::S6))
+            .pt(px(space::S4))
             .flex()
             .items_center()
             .justify_between()
