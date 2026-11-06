@@ -198,7 +198,7 @@ fn step(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(fs::CELL))
+                        .text_size(px(fs::BODY))
                         .font_weight(FontWeight(500.0))
                         .text_color(ink.fg)
                         .child(title),

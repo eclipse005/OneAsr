@@ -68,7 +68,7 @@ fn product_mark(ink: &Ink) -> Div {
         .child(
             div()
                 .pl(px(space::S2))
-                .text_size(px(fs::CELL))
+                .text_size(px(fs::BODY))
                 .font_weight(FontWeight(600.0))
                 .text_color(ink.fg)
                 .child("OneAsr"),
@@ -76,7 +76,7 @@ fn product_mark(ink: &Ink) -> Div {
         .child(
             div()
                 .pl(px(space::S1))
-                .text_size(px(fs::PILL))
+                .text_size(px(fs::META))
                 .text_color(ink.faint)
                 .child(APP_VERSION),
         )
@@ -312,7 +312,7 @@ fn engine_chip(kind: &'static str, status: &crate::app::EngineStatus, ink: &Ink)
         .child(div().size(px(6.0)).rounded_full().bg(dot))
         .child(
             div()
-                .text_size(px(fs::PILL))
+                .text_size(px(fs::META))
                 .text_color(ink.faint)
                 .child(kind),
         )

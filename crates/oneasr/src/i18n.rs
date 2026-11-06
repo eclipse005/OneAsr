@@ -441,15 +441,43 @@ pub fn tasks_added(n: usize) -> String {
 }
 
 /// `3 个任务 · 1 待处理 · 1 进行中 · 1 完成` / `3 tasks · 1 pending · 1 running · 1 done`。
+///
+/// **只写非零的那几项**：一个待处理的任务不该读成"1 个任务 · 1 待处理 · 0 进行中 ·
+/// 0 完成"—— 后面两个 0 是拿模板填空，不是信息。总数与至少一项状态仍然保留。
 pub fn queue_summary(total: usize, pending: usize, running: usize, done: usize) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("{total} 个任务 · {pending} 待处理 · {running} 进行中 · {done} 完成"),
-        // 英文要数得清单数：`1 task` 不是 `1 tasks`。
-        UiLang::En => {
-            let t = if total == 1 { "task" } else { "tasks" };
-            format!("{total} {t} · {pending} pending · {running} running · {done} done")
+    let parts: Vec<String> = match ui_lang() {
+        UiLang::Zh => {
+            let mut v = vec![format!("{total} 个任务")];
+            if pending > 0 {
+                v.push(format!("{pending} 待处理"));
+            }
+            if running > 0 {
+                v.push(format!("{running} 进行中"));
+            }
+            if done > 0 {
+                v.push(format!("{done} 完成"));
+            }
+            v
         }
-    }
+        UiLang::En => {
+            let mut v = vec![if total == 1 {
+                "1 task".to_owned()
+            } else {
+                format!("{total} tasks")
+            }];
+            if pending > 0 {
+                v.push(format!("{pending} pending"));
+            }
+            if running > 0 {
+                v.push(format!("{running} running"));
+            }
+            if done > 0 {
+                v.push(format!("{done} done"));
+            }
+            v
+        }
+    };
+    parts.join(" · ")
 }
 
 /// `转写启动失败：{err}` / `Failed to start: {err}`。

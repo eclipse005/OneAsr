@@ -143,25 +143,23 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(fs::CELL))
+                        .text_size(px(fs::BODY))
                         .font_weight(FontWeight(500.0))
                         .text_color(ink.fg)
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .child(task.name.clone()),
                 )
+                // 第二行只写**事实**：大小与时长（跑起来时补一个百分比）。
+                // 状态由右侧那个胶囊负责 —— 同一句话在一行里出现两次，
+                // 读的人会以为它们是两件事。
                 .child(div().text_size(px(fs::META)).text_color(ink.faint).child(
                     match task.status {
                         TaskStatus::Processing => match app.progress.as_ref() {
                             Some((pct, label)) => format!("{label} · {pct}%"),
                             None => t(L::TASK_RUNNING).to_owned(),
                         },
-                        _ => format!(
-                            "{} · {} · {}",
-                            task.size_label(),
-                            task.duration.label(),
-                            status_label(task.status)
-                        ),
+                        _ => format!("{} · {}", task.size_label(), task.duration.label()),
                     },
                 )),
         )

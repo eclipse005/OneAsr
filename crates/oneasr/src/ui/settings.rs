@@ -447,7 +447,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                             .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_size(px(fs::CELL))
+                                    .text_size(px(fs::BODY))
                                     .text_color(ink.fg)
                                     .child(t(L::S_RESET)),
                             )
@@ -563,7 +563,7 @@ fn field(ink: &Ink, label: &'static str, hint: &'static str, control: impl IntoE
                 )
                 .child(
                     div()
-                        .text_size(px(fs::PILL))
+                        .text_size(px(fs::META))
                         .text_color(ink.faint)
                         .child(hint),
                 ),
@@ -591,13 +591,13 @@ fn switch_row(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(fs::CELL))
+                        .text_size(px(fs::BODY))
                         .text_color(ink.fg)
                         .child(label),
                 )
                 .child(
                     div()
-                        .text_size(px(fs::PILL))
+                        .text_size(px(fs::META))
                         .text_color(ink.faint)
                         .child(hint),
                 ),
@@ -761,13 +761,13 @@ fn stepper_row(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(fs::CELL))
+                        .text_size(px(fs::BODY))
                         .text_color(ink.fg)
                         .child(label),
                 )
                 .child(
                     div()
-                        .text_size(px(fs::PILL))
+                        .text_size(px(fs::META))
                         .text_color(ink.faint)
                         .child(hint),
                 ),
@@ -791,7 +791,7 @@ fn stepper_row(
                         .w(px(56.0))
                         .flex()
                         .justify_center()
-                        .text_size(px(fs::CELL))
+                        .text_size(px(fs::BODY))
                         .text_color(ink.fg)
                         .child(value.to_string()),
                 )

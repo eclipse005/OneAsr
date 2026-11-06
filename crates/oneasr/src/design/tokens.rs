@@ -72,23 +72,20 @@ pub mod color {
     pub const STATS_4: Rgba = hex(0x0F766E);
 }
 
-/// 字号（px）。7 档，每档一个职责，见 `docs/design/visual.md` §2.2。
-#[allow(dead_code)]
+/// 字号（px）。文本三档 + 数字一档，见 `docs/design/visual.md` §2.2。
 pub mod fs {
-    /// 屏幕标题（每屏一个 h1）。
-    pub const TITLE: f32 = 20.0;
+    /// 分区标题 / 一屏的标题。
+    ///
+    /// 原来这里还有 15 一档，配上正文 14、单元格 13、元信息 12、徽标 11 ——
+    /// 五档挤在 4px 之内，层级读不出来（相邻两档只差 1px 等于没有层级）。
+    /// 现在文本只用三档：12 元信息、14 正文、20 标题；数字单独一档 28。
+    pub const SECTION: f32 = 20.0;
     /// 一屏里最大的数字。
     pub const FIGURE: f32 = 28.0;
-    /// 卡片 / 分区标题。
-    pub const SECTION: f32 = 15.0;
-    /// 正文、说明、文稿正文。
+    /// 正文、说明、文稿正文、列表单元格、导航标签。
     pub const BODY: f32 = 14.0;
-    /// 列表与表格单元格、导航标签。
-    pub const CELL: f32 = 13.0;
-    /// 第二行、时间码、单位、元信息。
+    /// 第二行、时间码、单位、元信息、徽标与状态 pill。
     pub const META: f32 = 12.0;
-    /// 徽标与状态 pill（下限，不得更小）。
-    pub const PILL: f32 = 11.0;
 }
 
 /// 间距（px），4 基数。
@@ -136,7 +133,9 @@ pub mod size {
             .iter()
             .map(|l| {
                 l.chars()
-                    .map(|c| if (c as u32) >= 0x2E80 { 14.0 } else { 7.3 })
+                    // 14px 正文下的字宽：汉字 14，西文平均 8（量自队列屏的
+                    // Hotwords / Settings 两个最长标签）。
+                    .map(|c| if (c as u32) >= 0x2E80 { 14.0 } else { 8.0 })
                     .sum::<f32>()
             })
             .fold(0.0_f32, f32::max);

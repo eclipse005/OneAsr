@@ -101,7 +101,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     // 选中 = 填一档底色 + 深色字 + 中粗；未选中的是"纯文字"，
                     // 两者差的是**明暗与重量**，不是再加一条边框。
                     .bg(ink.raised)
-                    .text_size(px(fs::CELL))
+                    .text_size(px(fs::BODY))
                     .font_weight(FontWeight(500.0))
                     .text_color(ink.fg)
                     .cursor_pointer()
@@ -256,7 +256,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .gap(px(space::S4))
                 .child(
                     div()
-                        .text_size(px(fs::CELL))
+                        .text_size(px(fs::BODY))
                         .font_weight(FontWeight(500.0))
                         .text_color(ink.fg)
                         .child(i18n::hotword_words(words.len())),
