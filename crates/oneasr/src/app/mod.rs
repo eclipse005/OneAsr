@@ -73,9 +73,12 @@ pub enum Msg {
     /// 导入的词表文本（追加到某个组）。
     HotwordsImported { id: String, text: String },
     /// 设置屏里选好的目录（哪个用途 + 路径）。
-    DirPicked { target: DirTarget, path: PathBuf },
+    DirPicked {
+        target: DirTarget,
+        path: Option<PathBuf>,
+    },
     /// 某一行选好的文稿文件。
-    TranscriptPicked { id: String, path: PathBuf },
+    TranscriptPicked { id: String, path: Option<PathBuf> },
     /// 时长探针回来了。
     Duration { id: String, secs: Option<f64> },
     /// 智能断句在后台线程跑完，回来的整段文本。
@@ -145,6 +148,41 @@ pub(crate) struct OneAsrApp {
     run_started: Option<std::time::Instant>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
+}
+
+/// 拖入的一批路径分成「媒体」与「文稿」两类（纯函数，单测覆盖）。
+///
+/// 只看文件名主干与扩展名，不碰磁盘：判据是"用户拖了什么"，不是"目录里有什么"。
+pub(crate) fn split_dropped(paths: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut media = Vec::new();
+    let mut scripts = Vec::new();
+    for path in paths {
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if oneasr_core::transcript::TRANSCRIPT_EXTS.contains(&ext.as_str()) {
+            scripts.push(path.clone());
+        } else if crate::app::task::is_media_path(path) {
+            media.push(path.clone());
+        }
+    }
+    (media, scripts)
+}
+
+/// 一份文稿配给队列里的哪一行：**同名（主干）且还没挂文稿**。
+///
+/// 入参是队列的 `(路径, 已挂文稿)`，出参是行下标 —— 规则不碰目录，
+/// 所以"目录里恰好有个同名 txt"永远不会把文稿塞给谁。
+pub(crate) fn script_target(rows: &[(PathBuf, bool)], script: &std::path::Path) -> Option<usize> {
+    let stem = stem_key(script)?;
+    rows.iter()
+        .position(|(path, attached)| !attached && stem_key(path).as_deref() == Some(stem.as_str()))
+}
+
+/// 文件名主干（小写），配对只认这个。
+pub(crate) fn stem_key(path: &std::path::Path) -> Option<String> {
+    path.file_stem().map(|s| s.to_string_lossy().to_lowercase())
 }
 
 impl OneAsrApp {
@@ -283,6 +321,10 @@ impl OneAsrApp {
             }
             Msg::DirPicked { target, path } => {
                 self.picking = false;
+                let Some(path) = path else {
+                    cx.notify();
+                    return;
+                };
                 if let Some(field) = target.field() {
                     self.settings
                         .asr_dirs
@@ -304,7 +346,11 @@ impl OneAsrApp {
             }
             Msg::TranscriptPicked { id, path } => {
                 self.picking = false;
-                self.attach_transcript(&id, path, cx);
+                if let Some(path) = path {
+                    self.attach_transcript(&id, path, cx);
+                } else {
+                    cx.notify();
+                }
             }
             Msg::TranscriptBroken { id, input, text } => {
                 // 只在这一版正文没被换过时才落盘（断句是秒级的，期间可能重新读取）。
@@ -342,21 +388,30 @@ impl OneAsrApp {
         self.picking = true;
         let tx = self.tx.clone();
         let exts = oneasr_core::media::supported_exts();
-        let tx_task = cx.background_executor().spawn(async move {
-            let picked = rfd::FileDialog::new()
-                .add_filter("Audio / Video", &exts)
-                .pick_files();
-            let _ = tx.send(Msg::Picked(picked.unwrap_or_default()));
-        });
-        #[allow(clippy::let_underscore_future)]
-        let _ = tx_task;
+        // `.detach()`：Task 掉进 `let _ =` 就被取消，对话框根本不会出现
+        // （这正是「点添加没反应」的成因）。取消时也回一条空结果，
+        // 让 `picking` 归位，不然第一次点过之后就再也打不开任何对话框。
+        cx.background_executor()
+            .spawn(async move {
+                let picked = rfd::FileDialog::new()
+                    .add_filter("Audio / Video", &exts)
+                    .pick_files();
+                let _ = tx.send(Msg::Picked(picked.unwrap_or_default()));
+            })
+            .detach();
         cx.notify();
     }
 
-    /// 把一批路径并进队列：媒体成行、文稿与同名媒体配对。
+    /// 把一批路径并进队列：媒体成行，**只有同一次拖入的文稿才配对**。
+    ///
+    /// 以前这里会去媒体所在目录里找同名 .txt / .srt 自动挂上 —— 用户拖一个
+    /// 视频进来，旁边的草稿就被悄悄挂成了"文稿匹配"，那不是他要的结果。
+    /// 现在配对只发生在两种显式情形：同一次拖入里同时有媒体与文稿（按文件名
+    /// 主干配对），或者在某一行上点「加文稿」自己选。目录扫描不再做。
     pub(crate) fn add_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let (media, scripts) = split_dropped(&paths);
         let mut added = 0usize;
-        for path in paths {
+        for path in media.iter().cloned() {
             if !accept_input_path(&path) {
                 continue;
             }
@@ -377,40 +432,44 @@ impl OneAsrApp {
             self.tasks.push(task);
             added += 1;
         }
-        // 同名 .txt / .srt 与媒体自动配对（拖进来的一起、目录里的也认）。
-        self.pair_transcripts();
-        if added > 0 {
-            self.selected = self.tasks.last().map(|t| t.id.clone());
-            self.notice = Some(Notice::info(crate::i18n::tasks_added(added)));
-        }
-        cx.notify();
-    }
-
-    /// 给还没有文稿的行找同名文稿：同名同目录、扩展名是文稿类。
-    fn pair_transcripts(&mut self) {
-        for task in &mut self.tasks {
-            if task.transcript.is_some() {
-                continue;
-            }
-            let Some(parent) = task.path.parent() else {
-                continue;
-            };
-            let Some(stem) = task.path.file_stem() else {
-                continue;
-            };
-            for ext in oneasr_core::transcript::TRANSCRIPT_EXTS {
-                let candidate = parent.join(format!("{}.{ext}", stem.to_string_lossy()));
-                if candidate.is_file() {
-                    if let Ok(t) = oneasr_core::transcript::read_transcript(&candidate) {
-                        task.transcript = Some(crate::app::task::StagedTranscript::from_core(
-                            &t,
-                            Some(candidate),
-                        ));
+        // 同一次拖入里的文稿：按主干配给刚进来的那一行。
+        let mut paired = 0usize;
+        for script in scripts {
+            let rows: Vec<(PathBuf, bool)> = self
+                .tasks
+                .iter()
+                .map(|t| (t.path.clone(), t.transcript.is_some()))
+                .collect();
+            let target = script_target(&rows, &script);
+            match target {
+                Some(ix) => {
+                    if let Ok(t) = oneasr_core::transcript::read_transcript(&script) {
+                        self.tasks[ix].transcript = Some(
+                            crate::app::task::StagedTranscript::from_core(&t, Some(script.clone())),
+                        );
+                        paired += 1;
                     }
-                    break;
+                }
+                None => {
+                    // 没有同名媒体：挂到当前选中的那一行（用户自己选过，是显式动作）。
+                    match self.selected.clone() {
+                        Some(id) => self.attach_transcript(&id, script.clone(), cx),
+                        None => {
+                            self.notice = Some(Notice::error(crate::i18n::t(L::SCRIPT_NO_MEDIA)));
+                        }
+                    }
                 }
             }
         }
+        if added > 0 {
+            self.selected = self.tasks.last().map(|t| t.id.clone());
+            self.notice = Some(Notice::info(if paired > 0 {
+                crate::i18n::script_paired(paired)
+            } else {
+                crate::i18n::tasks_added(added)
+            }));
+        }
+        cx.notify();
     }
 
     pub(crate) fn remove_task(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -601,12 +660,10 @@ impl OneAsrApp {
         let exts = oneasr_core::transcript::TRANSCRIPT_EXTS;
         cx.background_executor()
             .spawn(async move {
-                if let Some(path) = rfd::FileDialog::new()
+                let path = rfd::FileDialog::new()
                     .add_filter("Transcript", exts)
-                    .pick_file()
-                {
-                    let _ = tx.send(Msg::TranscriptPicked { id, path });
-                }
+                    .pick_file();
+                let _ = tx.send(Msg::TranscriptPicked { id, path });
             })
             .detach();
         cx.notify();
@@ -839,7 +896,58 @@ pub(crate) fn broken_text(input: &str, lang: &str, preset: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::broken_text;
+    use super::{broken_text, script_target, split_dropped, stem_key};
+    use std::path::PathBuf;
+
+    /// 只拖音频时**不许**把目录里同名 .txt 拉进来：这是用户报的「拖视频却带进文稿」。
+    /// 旧实现走目录扫描，这个用例在它上面会拿到 1 份文稿而失败。
+    #[test]
+    fn media_alone_brings_no_script() {
+        let (media, scripts) = split_dropped(&[PathBuf::from("/m/会议录音.wav")]);
+        assert_eq!(media.len(), 1);
+        assert!(scripts.is_empty(), "只拖媒体时不该有文稿入列");
+    }
+
+    /// 同一次拖入里两份都要，各进各的桶（配对按文件名主干，见 add_paths）。
+    #[test]
+    fn media_and_script_dropped_together_are_separated() {
+        let (media, scripts) =
+            split_dropped(&[PathBuf::from("/m/a.wav"), PathBuf::from("/m/a.txt")]);
+        assert_eq!(media, vec![PathBuf::from("/m/a.wav")]);
+        assert_eq!(scripts, vec![PathBuf::from("/m/a.txt")]);
+    }
+
+    /// 配对只在**本批拖入的媒体**里找：目录里躺着的同名文件不算。
+    /// 这条断言就是「拖视频却带进 txt」那个 bug 的守门人。
+    #[test]
+    fn script_pairs_only_with_a_queue_row() {
+        let rows = vec![(PathBuf::from("/m/a.wav"), false)];
+        assert_eq!(
+            script_target(&rows, std::path::Path::new("/m/a.txt")),
+            Some(0)
+        );
+        // 队列里没有同名的那一行：目录里就算有 a.txt 也不许塞给人。
+        let other = vec![(PathBuf::from("/m/b.wav"), false)];
+        assert_eq!(
+            script_target(&other, std::path::Path::new("/m/a.txt")),
+            None
+        );
+        // 已经挂了文稿的行不再被覆盖。
+        let taken = vec![(PathBuf::from("/m/a.wav"), true)];
+        assert_eq!(
+            script_target(&taken, std::path::Path::new("/m/a.txt")),
+            None
+        );
+    }
+
+    /// 主干比较不区分大小写：Windows 上 A.TXT 与 a.txt 是同一个名字。
+    #[test]
+    fn stem_key_ignores_case() {
+        assert_eq!(
+            stem_key(std::path::Path::new("/m/A.TXT")).as_deref(),
+            Some("a")
+        );
+    }
 
     /// 过长的一行必须被拆开，而短行一个字都不能动。
     #[test]
@@ -1151,12 +1259,10 @@ impl OneAsrApp {
         let tx = self.tx.clone();
         cx.background_executor()
             .spawn(async move {
-                if let Some(path) = rfd::FileDialog::new()
+                let path = rfd::FileDialog::new()
                     .set_title(target.label())
-                    .pick_folder()
-                {
-                    let _ = tx.send(Msg::DirPicked { target, path });
-                }
+                    .pick_folder();
+                let _ = tx.send(Msg::DirPicked { target, path });
             })
             .detach();
         cx.notify();

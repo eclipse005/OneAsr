@@ -276,7 +276,7 @@ fn format_duration(sec: f64) -> String {
 
 /// 拖进来 / 粘贴进来的路径算不算媒体：问 core 那张唯一的表
 /// （[`oneasr_core::media::media_kind`]），界面层不再列第二份扩展名。
-fn is_media_path(path: &Path) -> bool {
+pub(crate) fn is_media_path(path: &Path) -> bool {
     oneasr_core::media::media_kind(path) != oneasr_core::media::MediaKind::Other
 }
 

@@ -95,8 +95,8 @@ pub mod L {
     pub const TR_NONE_ROW: Str = Str::new("这一行还没有挂文稿", "This row has no script yet");
     pub const TR_PICK_ROW: Str = Str::new("先在队列里选一行", "Pick a row in the queue first");
     pub const TR_PAIR_HINT: Str = Str::new(
-        "同名 .txt / .srt 会自动配对；文件名相同即可",
-        "A .txt / .srt with the same file name is paired automatically",
+        "点「选择文稿」挑一份，或把它和音视频一起拖进窗口",
+        "Use Choose a script, or drop it together with the audio/video",
     );
     pub const TR_TIMELINE_DROPPED: Str = Str::new(" · 原时间轴已丢弃", " · old timing dropped");
 
@@ -311,6 +311,10 @@ pub mod L {
     pub const NO_PENDING: Str = Str::new("没有待处理的任务", "No pending tasks");
     pub const SCRIPT_ATTACHED_OK: Str = Str::new("已挂上文稿", "Script attached");
     pub const SCRIPT_REMOVED: Str = Str::new("已移除文稿", "Script removed");
+    pub const SCRIPT_NO_MEDIA: Str = Str::new(
+        "没有可配对的媒体：把它和同名音视频一起拖进来，或在某一行上点「加文稿」",
+        "No matching media: drop it together with the same-named audio/video, or use Add script on a row",
+    );
     pub const SPLITTING: Str = Str::new("正在断句…", "Splitting…");
     pub const SPLIT_DONE: Str = Str::new("已按长度断句", "Long lines split");
     pub const POLISHED: Str = Str::new("已美化", "Beautified");
@@ -415,6 +419,15 @@ pub fn hotword_default_group(n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("组 {n}"),
         UiLang::En => format!("Group {n}"),
+    }
+}
+
+/// `已配对 2 份文稿` / `2 scripts paired`（同一次拖入里既有媒体又有文稿时）。
+pub fn script_paired(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("已配对 {n} 份文稿"),
+        UiLang::En if n == 1 => "1 script paired".to_owned(),
+        UiLang::En => format!("{n} scripts paired"),
     }
 }
 
