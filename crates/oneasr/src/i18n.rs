@@ -164,6 +164,8 @@ pub mod L {
         "Successful runs keep a copy here; failed ones are not kept",
     );
     pub const HISTORY_SEARCH: Str = Str::new("搜索文件名或日期", "Search name or date");
+    pub const HISTORY_MODE_TRANSCRIBE: Str = Str::new("识别转写", "Transcription");
+    pub const HISTORY_MODE_ALIGN: Str = Str::new("文稿对齐", "Script alignment");
     pub const HISTORY_SELECT_ALL: Str = Str::new("全选", "Select all");
     pub const HISTORY_EXPORT: Str = Str::new("导出", "Export");
     pub const HISTORY_DELETE: Str = Str::new("删除", "Delete");

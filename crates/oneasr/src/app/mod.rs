@@ -36,6 +36,8 @@ pub(crate) struct Notice {
     pub(crate) text: String,
     /// 一次性提示（Info / Ok）3 秒后自动消失；Warn / Error 要等人处理，常驻。
     pub(crate) at: Instant,
+    /// 结果类提示（导出完成）不自动消失：用户要看到“导出了几个文件”。
+    sticky: bool,
 }
 
 impl Notice {
@@ -44,6 +46,7 @@ impl Notice {
             kind: NoticeKind::Info,
             text: text.into(),
             at: Instant::now(),
+            sticky: false,
         }
     }
     pub(crate) fn ok(text: impl Into<String>) -> Self {
@@ -51,6 +54,17 @@ impl Notice {
             kind: NoticeKind::Ok,
             text: text.into(),
             at: Instant::now(),
+            sticky: false,
+        }
+    }
+
+    /// 导出完成这类“结果”：绿色、常驻到下一条提示。
+    pub(crate) fn ok_sticky(text: impl Into<String>) -> Self {
+        Self {
+            kind: NoticeKind::Ok,
+            text: text.into(),
+            at: Instant::now(),
+            sticky: true,
         }
     }
     pub(crate) fn warn(text: impl Into<String>) -> Self {
@@ -58,6 +72,7 @@ impl Notice {
             kind: NoticeKind::Warn,
             text: text.into(),
             at: Instant::now(),
+            sticky: false,
         }
     }
     pub(crate) fn error(text: impl Into<String>) -> Self {
@@ -65,12 +80,13 @@ impl Notice {
             kind: NoticeKind::Error,
             text: text.into(),
             at: Instant::now(),
+            sticky: false,
         }
     }
 
     /// 会不会自己消失（规范：一次性提示 3 秒，警告与错误不自动消失）。
-    fn transient(self_kind: NoticeKind) -> bool {
-        matches!(self_kind, NoticeKind::Info | NoticeKind::Ok)
+    fn transient(self_kind: NoticeKind, sticky: bool) -> bool {
+        !sticky && matches!(self_kind, NoticeKind::Info | NoticeKind::Ok)
     }
 }
 
@@ -178,8 +194,11 @@ pub enum Msg {
     },
     /// 某一行选好的文稿文件。
     TranscriptPicked { id: String, path: Option<PathBuf> },
-    /// 历史导出选好的目标目录。
-    HistoryDirPicked(Option<PathBuf>),
+    /// 历史导出选好的目标目录（格式随消息带走：对话框期间菜单可能被关掉）。
+    HistoryDirPicked {
+        path: Option<PathBuf>,
+        formats: std::collections::BTreeSet<String>,
+    },
     /// 时长探针回来了。
     Duration { id: String, secs: Option<f64> },
     /// 智能断句在后台线程跑完，回来的整段文本。
@@ -562,7 +581,7 @@ impl OneAsrApp {
                     let transient = this
                         .notice
                         .as_ref()
-                        .is_some_and(|n| Notice::transient(n.kind));
+                        .is_some_and(|n| Notice::transient(n.kind, n.sticky));
                     if transient
                         && this
                             .notice
@@ -634,10 +653,10 @@ impl OneAsrApp {
                 self.notice = Some(Notice::info(crate::i18n::t(L::PATH_UPDATED)));
                 cx.notify();
             }
-            Msg::HistoryDirPicked(path) => {
+            Msg::HistoryDirPicked { path, formats } => {
                 self.picking = false;
                 if let Some(dest) = path {
-                    self.export_history_to(&dest, cx);
+                    self.export_history_to(&dest, formats, cx);
                 }
                 cx.notify();
             }
@@ -1633,6 +1652,7 @@ mod tests {
     use super::OneAsrApp;
     use super::model_download_key;
     use super::settings_for_row;
+    use super::{Notice, NoticeKind};
     use super::{
         UNDO_WINDOW, UndoKind, apply_row_params, broken_text, expand_dropped_dirs, first_screen,
         is_current_run, reconcile_hotword_group, reset_model_dirs, script_target,
@@ -1981,6 +2001,14 @@ mod tests {
         assert_eq!(same, "甲");
         assert_eq!(added, 0);
         assert!(!duplicate);
+    }
+
+    /// 导出结果提示要常驻：3 秒就消失会让用户以为没导出成功。
+    #[test]
+    fn export_notice_stays_until_the_next_one() {
+        assert!(!Notice::transient(NoticeKind::Ok, true));
+        assert!(Notice::transient(NoticeKind::Ok, false));
+        assert!(!Notice::transient(NoticeKind::Warn, false));
     }
 
     /// 旧进程晚到的 Exited 必须被忽略；当前进程的事件才推进队列。
@@ -2774,23 +2802,33 @@ impl OneAsrApp {
             return;
         }
         self.picking = true;
+        // 先把格式拷出来再开对话框：系统对话框关闭时可能先关掉菜单，
+        // 不能等到消息回来才去 `history_export` 里取。
+        let formats = self
+            .history_export
+            .as_ref()
+            .map(|e| e.formats.clone())
+            .unwrap_or_default();
         let tx = self.tx.clone();
         cx.background_executor()
             .spawn(async move {
                 let path = rfd::FileDialog::new()
                     .set_title(crate::i18n::t(L::HISTORY_EXPORT_PICK))
                     .pick_folder();
-                let _ = tx.send(Msg::HistoryDirPicked(path));
+                let _ = tx.send(Msg::HistoryDirPicked { path, formats });
             })
             .detach();
         cx.notify();
     }
 
-    fn export_history_to(&mut self, dest: &std::path::Path, cx: &mut Context<Self>) {
-        let Some(export) = self.history_export.take() else {
-            return;
-        };
-        if export.formats.is_empty() {
+    fn export_history_to(
+        &mut self,
+        dest: &std::path::Path,
+        formats: std::collections::BTreeSet<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.history_export = None;
+        if formats.is_empty() {
             self.notice = Some(Notice::warn(crate::i18n::t(L::HISTORY_NO_FORMATS)));
             cx.notify();
             return;
@@ -2800,9 +2838,9 @@ impl OneAsrApp {
             .into_iter()
             .cloned()
             .collect();
-        match crate::history::export(&entries, &export.formats, dest) {
+        match crate::history::export(&entries, &formats, dest) {
             Ok(report) => {
-                self.notice = Some(Notice::ok(crate::i18n::history_exported(
+                self.notice = Some(Notice::ok_sticky(crate::i18n::history_exported(
                     report.written,
                     report.skipped,
                 )));

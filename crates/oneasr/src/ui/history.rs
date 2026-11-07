@@ -308,6 +308,7 @@ fn header(ink: &crate::design::Ink) -> Div {
         .border_b_1()
         .border_color(ink.border)
         .child(div().w(px(24.0)))
+        .child(div().w(px(24.0)))
         .child(cell(ink, 160.0, t(L::HISTORY_COL_TIME)))
         .child(
             div()
@@ -319,7 +320,7 @@ fn header(ink: &crate::design::Ink) -> Div {
         )
         .child(cell(ink, 72.0, t(L::HISTORY_COL_LANG)))
         .child(cell(ink, 88.0, t(L::HISTORY_COL_DURATION)))
-        .child(cell(ink, 120.0, t(L::HISTORY_COL_FORMATS)))
+        .child(cell(ink, 132.0, t(L::HISTORY_COL_FORMATS)))
 }
 
 fn cell(ink: &crate::design::Ink, width: f32, label: &str) -> Div {
@@ -343,13 +344,17 @@ fn row(
         .map(|l| l.short)
         .unwrap_or("—");
     let duration = oneasr_core::format_process_ms((entry.media_sec * 1000.0).round() as u64);
+    let available = crate::history::available_formats(&[entry]);
     let mut formats = div()
-        .w(px(120.0))
+        .w(px(132.0))
         .flex_shrink_0()
         .flex()
         .items_center()
         .gap(px(space::S1));
-    for format in &entry.formats {
+    for format in ["srt", "txt", "ass"]
+        .into_iter()
+        .filter(|f| available.contains(*f))
+    {
         formats = formats.child(
             div()
                 .px(px(space::S1))
@@ -360,6 +365,11 @@ fn row(
                 .child(format.to_ascii_uppercase()),
         );
     }
+    let (mode_icon, mode_label) = if entry.alignment {
+        (IconName::TextAlignStart, t(L::HISTORY_MODE_ALIGN))
+    } else {
+        (IconName::AudioLines, t(L::HISTORY_MODE_TRANSCRIBE))
+    };
 
     div()
         .id(ElementId::Name(format!("history-{}", entry.id).into()))
@@ -387,6 +397,16 @@ fn row(
                     this.toggle_history_checked(&id, *on, cx)
                 }),
             ),
+        )
+        .child(
+            div()
+                .id(ElementId::Name(format!("history-mode-{}", entry.id).into()))
+                .w(px(24.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .aria_label(mode_label)
+                .child(Icon::new(mode_icon).small().text_color(ink.faint)),
         )
         .child(
             div()

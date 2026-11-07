@@ -36,6 +36,8 @@ pub struct HistoryEntry {
     pub beautify: bool,
     /// 这条是文稿对齐：历史目录里有 `transcript.txt`，重新渲染时作为断行来源。
     pub has_transcript: bool,
+    /// 任务类型：`true` = 文稿对齐，`false` = 识别转写。
+    pub alignment: bool,
 }
 
 impl HistoryEntry {
@@ -116,6 +118,15 @@ fn entry_from_meta(value: &Value, dir: &Path) -> Option<HistoryEntry> {
             .get("has_transcript")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        alignment: value
+            .get("alignment")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| {
+                value
+                    .get("has_transcript")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            }),
     })
 }
 
@@ -188,6 +199,7 @@ pub fn record_success(
         "script": settings.text_script,
         "beautify": settings.subtitle_beautify,
         "has_transcript": has_transcript,
+        "alignment": task.transcript.is_some(),
     });
     std::fs::write(
         dir.join(META_FILE),
@@ -214,6 +226,7 @@ pub fn record_success(
         script: settings.text_script.clone(),
         beautify: settings.subtitle_beautify,
         has_transcript,
+        alignment: task.transcript.is_some(),
     })
 }
 
