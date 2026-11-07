@@ -95,6 +95,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         ink.surface
     };
     let id = task.id.clone();
+    let status = status_text(task, app);
 
     let icon = if oneasr_core::media::is_video_ext(&task.format) {
         IconName::Video
@@ -116,7 +117,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         .cursor_pointer()
         // 无障碍：一行在 UIA 里就是一个可选中项，名字给出文件名与状态。
         .role(Role::ListItem)
-        .aria_label(format!("{} · {}", task.name, status_label(task.status)))
+        .aria_label(format!("{} · {status}", task.name))
         .accessibility_id(format!("task-{}", task.id))
         .aria_selected(selected)
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -157,7 +158,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                 // 完成后补总用时，悬停看每阶段（契约 #7 / #17）。
                 // 状态由右侧那个胶囊负责 —— 同一句话在一行里出现两次，
                 // 读的人会以为它们是两件事。
-                .child(row_facts(app, task, &ink)),
+                .child(row_facts(task, &ink)),
         )
         // 三段语义分开摆：可改的参数 / 只读的状态 / 能点的动作。
         // 原来六种控件平铺成一条，读的人分不出哪个是输入、哪个是结果。
@@ -171,7 +172,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                 .child(hotword_chip(app, task, cx)),
         )
         .child(group_divider(&ink))
-        .child(status_tag(task, &ink))
+        .child(status_tag(&status, task.status, &ink))
         .child(group_divider(&ink))
         .child(
             div()
@@ -214,9 +215,8 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
 ///
 /// 明细卡用原版 `HoverCard`，不自画浮层：位置、键盘可访问性与“减少动态效果”
 /// 由组件统一处理。没明细时就是一个普通文本，不包一层空浮层。
-fn row_facts(app: &OneAsrApp, task: &Task, ink: &Ink) -> AnyElement {
-    // 失败的行先说**原因**：状态胶囊只说“失败”，不说为什么（契约 #27）。
-    // 文案可能很长：行内单行裁切，悬停看全文 + 重试提示。
+fn row_facts(task: &Task, ink: &Ink) -> AnyElement {
+    // 失败的行先说原因（契约 #27）：状态位只说“失败”，这里说为什么。
     if task.status == TaskStatus::Error {
         let reason = task
             .error
@@ -252,13 +252,8 @@ fn row_facts(app: &OneAsrApp, task: &Task, ink: &Ink) -> AnyElement {
             )
             .into_any_element();
     }
-    let facts = match task.status {
-        TaskStatus::Processing => match app.progress.as_ref() {
-            Some((pct, label)) => format!("{label} · {pct}%"),
-            None => t(L::TASK_RUNNING).to_owned(),
-        },
-        _ => format!("{} · {}", task.size_label(), task.duration.label()),
-    };
+
+    let facts = format!("{} · {}", task.size_label(), task.duration.label());
     let Some(timing) = task.timing.as_ref().filter(|t| !t.stages.is_empty()) else {
         return div()
             .text_size(px(fs::META))
@@ -298,6 +293,17 @@ fn row_facts(app: &OneAsrApp, task: &Task, ink: &Ink) -> AnyElement {
                 })),
         )
         .into_any_element()
+}
+
+/// 状态位显示什么：处理中直接给阶段 + 百分比，其余给固定状态词。
+fn status_text(task: &Task, app: &OneAsrApp) -> String {
+    match task.status {
+        TaskStatus::Processing => match app.progress.as_ref() {
+            Some((pct, label)) => format!("{label} {pct}%"),
+            None => t(L::TASK_RUNNING).to_owned(),
+        },
+        _ => status_label(task.status).to_owned(),
+    }
 }
 
 /// 行尾的「⋯」菜单：低频动作一次展开，不再各占一个常驻按钮。
@@ -392,10 +398,11 @@ fn status_label(status: TaskStatus) -> &'static str {
 /// 选中行的底色是 `accent_soft`，跟「待处理」（原 `Tag::secondary()`）和
 /// 「进行中」的胶囊底完全同色 —— 不加边就等于把它们擦掉了。描边比换底色
 /// 稳妥：状态语义（绿/红/青）保持不变，选中行也仍是设计文档里的浅青。
-fn status_tag(task: &Task, ink: &Ink) -> Div {
+fn status_tag(status: &str, state: TaskStatus, ink: &Ink) -> Div {
     // 状态是**只读**的：不套胶囊、不加描边，就一个点 + 文字。
-    // 之前它和可点的 chip 同一副样子，读的人会以为“完成”也能按。
-    let (dot, color) = match task.status {
+    // 固定一个槽位并右对齐：完成 / 待处理 / 分段规划 29% 都落在同一条右沿，
+    // 后面的分隔线与动作列不会被文字长短顶着走。
+    let (dot, color) = match state {
         TaskStatus::Done => (ink.success, ink.success),
         TaskStatus::Error => (ink.danger, ink.danger),
         TaskStatus::Processing => (ink.accent, ink.accent_fg),
@@ -403,18 +410,21 @@ fn status_tag(task: &Task, ink: &Ink) -> Div {
         TaskStatus::Pending => (ink.faint, ink.muted),
     };
     div()
-        .w(px(64.0))
+        .w(px(168.0))
         .flex_shrink_0()
         .flex()
         .items_center()
+        .justify_end()
         .gap(px(space::S1))
+        .overflow_hidden()
         .child(div().size(px(6.0)).rounded_full().bg(dot))
         .child(
             div()
                 .text_size(px(fs::META))
                 .font_weight(FontWeight(500.0))
                 .text_color(color)
-                .child(status_label(task.status)),
+                .whitespace_nowrap()
+                .child(status.to_owned()),
         )
 }
 
@@ -431,6 +441,7 @@ fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
             Button::new(ElementId::Name(format!("stop-{}", task.id).into()))
                 .ghost()
                 .small()
+                .h(px(26.0))
                 .icon(IconName::Square)
                 .accessibility_label(t(L::TASK_STOP))
                 .tooltip(t(L::TASK_STOP))
@@ -444,6 +455,7 @@ fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
             Button::new(ElementId::Name(format!("run-{}", task.id).into()))
                 .ghost()
                 .small()
+                .h(px(26.0))
                 .icon(IconName::Play)
                 .accessibility_label(t(L::TASK_START))
                 .tooltip(t(L::TASK_START_THIS))
@@ -488,6 +500,7 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     Button::new(ElementId::Name(format!("lang-{}", task.id).into()))
         .outline()
         .small()
+        .h(px(26.0))
         .icon(IconName::Languages)
         .label(langs[current].short)
         .accessibility_label(name.clone())
@@ -522,6 +535,7 @@ fn vocal_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl
     let id = task.id.clone();
     Toggle::new(ElementId::Name(format!("vocal-{}", task.id).into()))
         .outline()
+        .h(px(26.0))
         .tooltip(tooltip)
         .child(chip_body(IconName::AudioWaveform, t(L::SEP_ON), &ink))
         .checked(task.vocal_separation)
@@ -573,6 +587,7 @@ fn hotword_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> An
     Button::new(ElementId::Name(format!("hw-{}", task.id).into()))
         .outline()
         .small()
+        .h(px(26.0))
         .icon(IconName::Tags)
         .label(label)
         .accessibility_label(tooltip.clone())
@@ -648,6 +663,7 @@ fn transcript_button(
     let _ = app;
     Button::new(ElementId::Name(format!("tr-{}", task.id).into()))
         .small()
+        .h(px(26.0))
         .ghost()
         .icon(IconName::FileText)
         .label(label)
