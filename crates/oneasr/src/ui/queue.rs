@@ -178,8 +178,16 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                 .flex()
                 .items_center()
                 .gap(px(space::S2))
-                // 文稿入口：有文稿时进文稿屏，没挂时直接开文件对话框。
-                .child(transcript_button(app, task, cx))
+                // 文稿入口：固定一个槽位，标签长短（加文稿 / 文稿 · 243 行）
+                // 不把后面的开始 / 更多按钮顶来顶去。
+                .child(
+                    div()
+                        .w(px(120.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_end()
+                        .child(transcript_button(app, task, cx)),
+                )
                 // 运行 / 停止：整个产品最主要的一个动作，永远可见。
                 .child(run_button(task, cx))
                 // 打开所在目录、删除收在 ⋯ 里，不再各占一个常驻按钮。
@@ -395,6 +403,8 @@ fn status_tag(task: &Task, ink: &Ink) -> Div {
         TaskStatus::Pending => (ink.faint, ink.muted),
     };
     div()
+        .w(px(64.0))
+        .flex_shrink_0()
         .flex()
         .items_center()
         .gap(px(space::S1))
