@@ -70,6 +70,9 @@ pub fn init(cx: &mut App) {
         theme.primary_hover = color::ACCENT_INK.into();
         theme.primary_active = color::ACCENT_INK.into();
         theme.primary_foreground = color::SURFACE.into();
+        // 所有“当前选中”的统一底色：侧栏、Tab、分段控件、菜单 hover。
+        theme.accent = color::ACCENT_SOFT.into();
+        theme.accent_foreground = color::ACCENT_INK.into();
     });
 }
 
@@ -165,7 +168,7 @@ impl OneAsrApp {
                 Screen::Hotwords => hotwords::context(self, cx).into_any_element(),
                 Screen::Stats => stats::context(self, cx),
                 Screen::History => history::context(self, cx).into_any_element(),
-                Screen::Guide => div().into_any_element(),
+                Screen::Guide => guide::context(self, cx).into_any_element(),
                 // 设置屏没有“当前对象”：顶条左侧放分区 Tab，右侧放保存/放弃。
                 Screen::Settings => settings::context(self, cx),
             })
@@ -175,6 +178,7 @@ impl OneAsrApp {
                 Screen::Settings => settings::actions(self, cx),
                 Screen::Hotwords => hotwords::actions(self, cx).into_any_element(),
                 Screen::History => history::actions(self, cx).into_any_element(),
+                Screen::Guide => guide::actions(self, cx).into_any_element(),
                 _ => div().into_any_element(),
             })
     }

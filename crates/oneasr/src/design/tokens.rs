@@ -120,6 +120,16 @@ pub mod size {
     pub const SIDEBAR_INNER_PAD: f32 = 8.0;
     pub const SIDEBAR: f32 = 96.0;
 
+    // ── 控件高度：三档，别再多第四档 ────────────────────────────
+    /// 行内 chip / 小按钮（队列行、表格行）。
+    pub const CONTROL_ROW: f32 = 26.0;
+    /// 顶栏动作 / 面板主按钮。
+    pub const CONTROL_BAR: f32 = 32.0;
+    /// 输入框、路径框、搜索框。
+    pub const CONTROL_FIELD: f32 = 34.0;
+    /// 输入框内部的编辑区（外壳比它高 6px）。
+    pub const CONTROL_FIELD_INNER: f32 = 28.0;
+
     /// 侧栏宽度：按标签实算，中文两字正好落在 96，英文长标签（Hotwords）
     /// 不被裁掉。
     ///

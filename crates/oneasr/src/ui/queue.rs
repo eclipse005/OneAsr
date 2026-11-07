@@ -432,8 +432,8 @@ fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
             Button::new(ElementId::Name(format!("stop-{}", task.id).into()))
                 .ghost()
                 .small()
-                .h(px(26.0))
-                .icon(IconName::Square)
+                .h(px(size::CONTROL_ROW))
+                .icon(IconName::CircleStop)
                 .accessibility_label(t(L::TASK_STOP))
                 .tooltip(t(L::TASK_STOP))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -446,7 +446,7 @@ fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
             Button::new(ElementId::Name(format!("run-{}", task.id).into()))
                 .ghost()
                 .small()
-                .h(px(26.0))
+                .h(px(size::CONTROL_ROW))
                 .icon(IconName::Play)
                 .accessibility_label(t(L::TASK_START))
                 .tooltip(t(L::TASK_START_THIS))
@@ -491,7 +491,7 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     Button::new(ElementId::Name(format!("lang-{}", task.id).into()))
         .outline()
         .small()
-        .h(px(26.0))
+        .h(px(size::CONTROL_ROW))
         .icon(IconName::Languages)
         .label(langs[current].short)
         .accessibility_label(name.clone())
@@ -526,7 +526,7 @@ fn vocal_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl
     let id = task.id.clone();
     Toggle::new(ElementId::Name(format!("vocal-{}", task.id).into()))
         .outline()
-        .h(px(26.0))
+        .h(px(size::CONTROL_ROW))
         .tooltip(tooltip)
         .child(chip_body(IconName::AudioWaveform, t(L::SEP_ON), &ink))
         .checked(task.vocal_separation)
@@ -548,7 +548,7 @@ fn hotword_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> An
     let lang = oneasr_core::i18n::ui_lang();
     let current = task.hotword_group.clone();
     let current_name = current.as_ref().and_then(|id| app.hotwords.label(id, lang));
-    let label = i18n::chip_truncate(current_name.as_deref().unwrap_or(t(L::HW_CHIP)), 10);
+    let label = i18n::chip_truncate(current_name.as_deref().unwrap_or(t(L::HW_CHIP_NONE)), 10);
     let tooltip = match &current_name {
         Some(name) => format!("{} · {name}", t(L::HW_CHIP_TOOLTIP)),
         None => t(L::HW_CHIP_TOOLTIP).to_owned(),
@@ -578,7 +578,7 @@ fn hotword_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> An
     Button::new(ElementId::Name(format!("hw-{}", task.id).into()))
         .outline()
         .small()
-        .h(px(26.0))
+        .h(px(size::CONTROL_ROW))
         .icon(IconName::Tags)
         .label(label)
         .accessibility_label(tooltip.clone())
@@ -654,7 +654,7 @@ fn transcript_button(
     let _ = app;
     Button::new(ElementId::Name(format!("tr-{}", task.id).into()))
         .small()
-        .h(px(26.0))
+        .h(px(size::CONTROL_ROW))
         .ghost()
         .icon(IconName::FileText)
         .label(label)

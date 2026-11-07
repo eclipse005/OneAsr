@@ -89,7 +89,6 @@ pub mod L {
     pub const SCRIPT_REMOVED_UNDO: Str =
         Str::new("已移除文稿，可以撤销", "Script removed, undo is available");
     pub const SEP_ON: Str = Str::new("分离", "Sep");
-    pub const HW_CHIP: Str = Str::new("热词", "Hotwords");
     pub const HW_CHIP_TOOLTIP: Str = Str::new("这一行用哪个热词组", "Hotword group for this row");
     pub const HW_CHIP_NONE: Str = Str::new("无热词", "No hotwords");
     pub const SCRIPT_ATTACH: Str = Str::new("加文稿", "Add script");
@@ -124,7 +123,11 @@ pub mod L {
     pub const TR_COL_TEXT: Str = Str::new("正文", "Text");
     pub const TR_COL_CHARS: Str = Str::new("字数", "Chars");
     pub const TR_NONE_ROW: Str = Str::new("这一行还没有挂文稿", "This row has no script yet");
-    pub const TR_PICK_ROW: Str = Str::new("先在队列里选一行", "Pick a row in the queue first");
+    pub const TR_NO_TASK_EMPTY: Str = Str::new("还没有可编辑的文稿", "Nothing to edit yet");
+    pub const TR_NO_TASK_EMPTY_HINT: Str = Str::new(
+        "这里编辑的文本会用于打轴；也可以把 txt / srt 拖进来",
+        "Text edited here is used for alignment; you can also drop a txt / srt",
+    );
     pub const TR_NO_TASK_TITLE: Str = Str::new("未选择任务", "No task selected");
     pub const TR_NO_TASK_HINT: Str = Str::new(
         "在队列里选一行就能编辑它的文稿",
@@ -205,6 +208,7 @@ pub mod L {
         "还没有词组，点右上角的 + 新建一个",
         "No groups yet — use + in the top right",
     );
+    pub const HW_GROUP_EMPTY: Str = Str::new("这一组还没有词", "This group has no words yet");
     pub const HW_UNNAMED: Str = Str::new("未命名", "Untitled");
     pub const HW_DELETE_GROUP: Str = Str::new("删除这个词组", "Delete this group");
     pub const HW_DELETE_GROUP_TIP: Str = Str::new(
@@ -219,6 +223,8 @@ pub mod L {
 
     // ---- 统计屏 ----
     pub const STATS_EMPTY: Str = Str::new("还没有记录", "Nothing recorded yet");
+    pub const STATS_SHOW_YEAR: Str = Str::new("查看全年热力图", "Show the full year");
+    pub const STATS_HIDE_YEAR: Str = Str::new("收起全年", "Hide the full year");
     pub const STATS_YEAR_EMPTY: Str = Str::new("今年还没有任务", "No tasks this year yet");
     pub const STATS_YEAR_EMPTY_HINT: Str = Str::new(
         "跑完第一个任务后，这里会出现年度热力图",
@@ -791,6 +797,14 @@ pub fn guide_model_missing(label: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{label} 未就绪"),
         UiLang::En => format!("{label} not ready"),
+    }
+}
+
+/// `今年只有 2 天有记录` / `Only 2 active days this year`。
+pub fn stats_low_data(days: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("今年只有 {days} 天有记录"),
+        UiLang::En => format!("Only {days} active days this year"),
     }
 }
 

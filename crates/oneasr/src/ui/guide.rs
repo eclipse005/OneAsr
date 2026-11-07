@@ -13,6 +13,70 @@ use crate::design::ink;
 use crate::design::tokens::{fs, space};
 use crate::i18n::{self, L, t};
 
+/// 这一屏的“就绪”判据：模型 + 至少一种输出格式。
+fn all_ready(app: &OneAsrApp) -> bool {
+    let (asr, aligner) = app.engine_status();
+    let formats = [
+        app.settings.output_srt,
+        app.settings.output_txt,
+        app.settings.output_ass,
+    ]
+    .into_iter()
+    .filter(|v| *v)
+    .count();
+    asr.ready && (aligner.ready || aligner.skipped.is_some()) && formats > 0
+}
+
+/// 顶条左侧：就绪状态（与内容区同一句，不再重复）。
+pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
+    let ink = ink(cx);
+    let ready = all_ready(app);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .child(
+            Icon::new(if ready {
+                IconName::CircleCheck
+            } else {
+                IconName::TriangleAlert
+            })
+            .with_size(Size::Size(px(18.0)))
+            .text_color(if ready { ink.success } else { ink.warn }),
+        )
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .text_color(ink.fg)
+                .child(if ready {
+                    t(L::GUIDE_ALL_READY)
+                } else {
+                    t(L::GUIDE_STEPS_LEFT)
+                }),
+        )
+        .into_any_element()
+}
+
+/// 顶条右侧：就绪去队列，未就绪可跳过。
+pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    if all_ready(app) {
+        return Button::new("guide-go-queue")
+            .primary()
+            .icon(IconName::ListChecks)
+            .label(t(L::GUIDE_GO_QUEUE))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.finish_welcome(cx)))
+            .into_any_element();
+    }
+    if !app.settings.welcome_done {
+        return Button::new("guide-skip")
+            .ghost()
+            .label(t(L::GUIDE_SKIP))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.finish_welcome(cx)))
+            .into_any_element();
+    }
+    div().into_any_element()
+}
+
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let (asr, aligner) = app.engine_status();
@@ -128,57 +192,6 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         &ink,
     ));
 
-    let mut head = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::S2))
-                .child(
-                    Icon::new(if all_ready {
-                        IconName::CircleCheck
-                    } else {
-                        IconName::TriangleAlert
-                    })
-                    .with_size(Size::Size(px(18.0)))
-                    .text_color(if all_ready {
-                        ink.success
-                    } else {
-                        ink.warn
-                    }),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.fg)
-                        .child(if all_ready {
-                            t(L::GUIDE_ALL_READY)
-                        } else {
-                            t(L::GUIDE_STEPS_LEFT)
-                        }),
-                ),
-        );
-    if all_ready {
-        head = head.child(
-            Button::new("guide-go-queue")
-                .primary()
-                .icon(IconName::ListChecks)
-                .label(t(L::GUIDE_GO_QUEUE))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.finish_welcome(cx))),
-        );
-    } else if !app.settings.welcome_done {
-        head = head.child(
-            Button::new("guide-skip")
-                .ghost()
-                .label(t(L::GUIDE_SKIP))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.finish_welcome(cx))),
-        );
-    }
-
     div()
         .flex_1()
         .min_h_0()
@@ -186,7 +199,6 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex()
         .flex_col()
         .gap(px(space::S5))
-        .child(head)
         .child(steps)
         .into_any_element()
 }

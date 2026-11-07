@@ -9,6 +9,8 @@
 
 use std::collections::BTreeMap;
 
+use gpui_kit::component::Sizable;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::*;
 use oneasr_core::stats::StatsSummary;
@@ -82,7 +84,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .gap(px(space::S5))
         .child(hero(stats, &ink))
         .child(kpi_grid(stats, &ink))
-        .child(year_section(stats, &ink))
+        .child(year_section(stats, &ink, app.stats_year_open, cx))
         .child(trend_section(stats, &ink))
         .child(distribution_row(stats, &ink))
         .child(recent_section(app, &ink))
@@ -217,8 +219,44 @@ fn kpi_cell(label: &'static str, value: &str, ink: &crate::design::Ink) -> Div {
 
 // ── 年度热力矩阵：月份 / 星期刻度 + 绝对色阶 ─────────────────────
 
-fn year_section(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
+fn year_section(
+    stats: &StatsSummary,
+    ink: &crate::design::Ink,
+    open: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
     let year = year_of(stats);
+    let active = active_days(stats);
+    // 低数据时先不铺 365 个空格子：一块灰毯只会让人以为界面坏了。
+    if active < 7 && !open {
+        return section(
+            &i18n::stats_year(year),
+            t(L::STATS_HEATMAP_TITLE),
+            div()
+                .pt(px(space::S3))
+                .border_t_1()
+                .border_color(ink.border)
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.muted)
+                        .child(i18n::stats_low_data(active)),
+                )
+                .child(
+                    Button::new("stats-show-year")
+                        .ghost()
+                        .small()
+                        .label(t(L::STATS_SHOW_YEAR))
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_stats_year(cx)),
+                        ),
+                ),
+            ink,
+        );
+    }
     let grid = year_grid(year, stats);
 
     // 格子按可用宽度均分（53 列占满整行，右侧不再空一大块），
@@ -318,7 +356,28 @@ fn year_section(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
                     .child(ticks)
                     .child(cells),
             )
-            .child(div().pt(px(space::S2)).child(legend)),
+            .child(
+                div()
+                    .pt(px(space::S2))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(legend)
+                    .child(if active < 7 {
+                        Button::new("stats-hide-year")
+                            .ghost()
+                            .small()
+                            .label(t(L::STATS_HIDE_YEAR))
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.toggle_stats_year(cx)
+                                }),
+                            )
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }),
+            ),
         ink,
     )
 }
@@ -362,28 +421,21 @@ fn trend_section(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
             stats.per_day_tasks.get(day).copied().unwrap_or(0),
             &human_secs(*secs),
         );
+        // 柱子直接作为 flex 子项：包一层 HoverCard 会把宽度量成 0，
+        // 整张趋势图变成空白。明细靠 aria label，热力格那边已有悬停卡。
         bars = bars.child(
-            HoverCard::new(ElementId::Name(format!("trend-hover-{day}").into()))
-                .trigger(
-                    div()
-                        .id(ElementId::Name(format!("trend-{day}").into()))
-                        .role(Role::Label)
-                        .aria_label(label.clone())
-                        .flex_1()
-                        .h(px(height))
-                        .rounded(px(2.0))
-                        .bg(if *secs > 0.0 {
-                            ink.accent
-                        } else {
-                            ink.border.opacity(0.5)
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.fg)
-                        .child(label.clone()),
-                ),
+            div()
+                .id(ElementId::Name(format!("trend-{day}").into()))
+                .role(Role::Label)
+                .aria_label(label)
+                .flex_1()
+                .h(px(height))
+                .rounded(px(2.0))
+                .bg(if *secs > 0.0 {
+                    ink.accent
+                } else {
+                    crate::design::tokens::color::STATS_0.into()
+                }),
         );
     }
 

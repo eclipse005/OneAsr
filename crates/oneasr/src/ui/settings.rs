@@ -14,7 +14,7 @@ use gpui_kit::*;
 use oneasr_core::settings::Settings;
 
 use crate::app::{DirTarget, DownloadTarget, OneAsrApp};
-use crate::design::tokens::{fs, radius, space};
+use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
 
@@ -608,11 +608,14 @@ fn section(
                 ),
         )
         .child(
+            // 不再套“大灰托盘”：与指南 / 历史一样，内容直接落在页面上，
+            // 只用上下两条 1px 线把分区圈住。
             div()
                 .w_full()
-                .p(px(space::S5))
-                .rounded(px(radius::CARD))
-                .bg(ink.raised)
+                .py(px(space::S5))
+                .border_t_1()
+                .border_b_1()
+                .border_color(ink.border)
                 .child(panel),
         )
 }
@@ -787,6 +790,7 @@ fn seg3(
         row = row.child(
             Toggle::new(ElementId::Name(format!("{id}-{ix}").into()))
                 .outline()
+                .h(px(size::CONTROL_BAR))
                 .checked(ix == selected)
                 .label(label)
                 .tooltip(label)
@@ -814,6 +818,7 @@ fn seg2(
         row = row.child(
             Toggle::new(ElementId::Name(format!("{id}-{ix}").into()))
                 .outline()
+                .h(px(size::CONTROL_BAR))
                 .checked(ix == selected)
                 .label(label)
                 .on_click(cx.listener(move |this, _: &bool, _, cx| on_pick(this, ix, cx))),
@@ -834,6 +839,7 @@ fn format_toggle(
 
     Toggle::new(ElementId::Name(format!("fmt-{id}").into()))
         .outline()
+        .h(px(size::CONTROL_BAR))
         .checked(checked)
         .disabled(only_one)
         .label(label)

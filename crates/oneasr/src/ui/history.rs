@@ -6,13 +6,14 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
 use crate::app::{HistoryExport, OneAsrApp};
 use crate::design::ink;
-use crate::design::tokens::{fs, radius, space};
+use crate::design::tokens::{fs, radius, size, space};
 use crate::i18n::{self, L, t};
 
 /// 顶条左侧：筛选后的记录数。
@@ -86,7 +87,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         tools = tools.child(
             div()
                 .w(px(360.0))
-                .h(px(34.0))
+                .h(px(size::CONTROL_FIELD))
                 .px(px(space::S3))
                 .flex()
                 .items_center()
@@ -98,7 +99,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     Input::new(state)
                         .appearance(false)
                         .focus_bordered(false)
-                        .h(px(28.0)),
+                        .h(px(size::CONTROL_FIELD_INNER)),
                 ),
         );
     }
@@ -298,6 +299,14 @@ fn empty_body(ink: &crate::design::Ink) -> AnyElement {
         .into_any_element()
 }
 
+/// `2026-11-07 15:23:43` → `11-07 15:23`；表头已经写了“时间”，年份不重复。
+fn short_stamp(stamp: &str) -> String {
+    stamp
+        .get(5..16)
+        .map(str::to_owned)
+        .unwrap_or_else(|| stamp.to_owned())
+}
+
 fn header(ink: &crate::design::Ink) -> Div {
     div()
         .flex()
@@ -377,14 +386,25 @@ fn row(
             ),
         )
         .child(
-            div()
-                .id(ElementId::Name(format!("history-mode-{}", entry.id).into()))
-                .w(px(24.0))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .aria_label(mode_label)
-                .child(Icon::new(mode_icon).small().text_color(ink.faint)),
+            HoverCard::new(ElementId::Name(format!("history-mode-{}", entry.id).into()))
+                .trigger(
+                    div()
+                        .id(ElementId::Name(
+                            format!("history-mode-trigger-{}", entry.id).into(),
+                        ))
+                        .w(px(24.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .aria_label(mode_label)
+                        .child(Icon::new(mode_icon).small().text_color(ink.faint)),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.fg)
+                        .child(mode_label),
+                ),
         )
         .child(
             div()
@@ -392,7 +412,7 @@ fn row(
                 .flex_shrink_0()
                 .text_size(px(fs::META))
                 .text_color(ink.muted)
-                .child(entry.created_at.clone()),
+                .child(short_stamp(&entry.created_at)),
         )
         .child(
             div()

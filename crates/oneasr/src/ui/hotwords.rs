@@ -15,7 +15,7 @@ use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::design::ink;
-use crate::design::tokens::{fs, radius, space};
+use crate::design::tokens::{fs, radius, size, space};
 use crate::i18n::{self, L, t};
 
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
@@ -249,7 +249,16 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .items_start()
                 .gap(px(space::S3))
                 .child(word_entry(app, cx))
-                .child(chips.into_any_element()),
+                .child(if words.is_empty() {
+                    div()
+                        .pt(px(space::S2))
+                        .text_size(px(fs::BODY))
+                        .text_color(ink.muted)
+                        .child(t(L::HW_GROUP_EMPTY))
+                        .into_any_element()
+                } else {
+                    chips.into_any_element()
+                }),
         )
         .into_any_element()
 }
@@ -321,7 +330,7 @@ fn word_entry(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .child(
                     div()
                         .w(px(520.0))
-                        .h(px(34.0))
+                        .h(px(size::CONTROL_FIELD))
                         .px(px(space::S3))
                         .flex()
                         .items_center()
@@ -333,7 +342,7 @@ fn word_entry(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                             Input::new(state)
                                 .appearance(false)
                                 .focus_bordered(false)
-                                .h(px(28.0)),
+                                .h(px(size::CONTROL_FIELD_INNER)),
                         ),
                 )
                 .child(

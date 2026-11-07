@@ -135,7 +135,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .gap(px(space::S2))
         .child(
             Button::new("tr-save")
-                .secondary()
+                .primary()
                 .icon(IconName::Save)
                 .label(t(L::TR_SAVE))
                 .tooltip(t(L::TR_SAVE_TIP))
@@ -146,7 +146,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         )
         .child(
             Button::new("tr-smart")
-                .secondary()
+                .ghost()
                 .icon(IconName::Scissors)
                 .label(t(L::TR_SPLIT))
                 .tooltip(t(L::TR_SPLIT_TIP))
@@ -376,7 +376,7 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
                         .child(if has_task {
                             t(L::TR_NONE_ROW)
                         } else {
-                            t(L::TR_PICK_ROW)
+                            t(L::TR_NO_TASK_EMPTY)
                         }),
                 )
                 .child(
@@ -386,7 +386,7 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
                         .child(if has_task {
                             t(L::TR_PAIR_HINT)
                         } else {
-                            t(L::TR_NO_TASK_HINT)
+                            t(L::TR_NO_TASK_EMPTY_HINT)
                         }),
                 )
                 .child(actions),
