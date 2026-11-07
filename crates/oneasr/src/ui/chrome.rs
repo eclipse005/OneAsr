@@ -169,23 +169,7 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Sta
                 .text_color(fg),
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            if this.screen != screen {
-                this.screen = screen;
-                if screen == Screen::Settings {
-                    this.settings_begin();
-                }
-                if screen == Screen::Hotwords {
-                    if this.hotword_group.is_none() {
-                        this.hotword_group = this.hotword_current();
-                    }
-                    // 常驻输入框：进屏就准备好，不用先点「加词」。
-                    this.ensure_hotword_input(window, cx);
-                }
-                if screen == Screen::History {
-                    this.ensure_history_search(window, cx);
-                }
-                cx.notify();
-            }
+            this.go_screen(screen, window, cx);
         }))
         .child(screen.nav_label());
 

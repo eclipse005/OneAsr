@@ -972,6 +972,32 @@ impl OneAsrApp {
         }
     }
 
+    /// 统一切屏：侧栏点击与全局快捷键走同一条路，屏幕自己的“进入准备”只写一份。
+    pub(crate) fn go_screen(
+        &mut self,
+        screen: crate::ui::Screen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.screen == screen {
+            return;
+        }
+        self.screen = screen;
+        match screen {
+            crate::ui::Screen::Settings => self.settings_begin(),
+            crate::ui::Screen::Hotwords => {
+                if self.hotword_group.is_none() {
+                    self.hotword_group = self.hotword_current();
+                }
+                // 常驻输入框：进屏就准备好，不用先点「加词」。
+                self.ensure_hotword_input(window, cx);
+            }
+            crate::ui::Screen::History => self.ensure_history_search(window, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
     /// 回队列（文稿屏的返回）。
     pub(crate) fn go_to_queue(&mut self, cx: &mut Context<Self>) {
         self.screen = crate::ui::Screen::Queue;

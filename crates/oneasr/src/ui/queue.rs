@@ -434,7 +434,7 @@ fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
                 .ghost()
                 .small()
                 .h(px(size::CONTROL_ROW))
-                .icon(IconName::CircleStop)
+                .icon(Icon::default().data(STOP_GLYPH))
                 .accessibility_label(t(L::TASK_STOP))
                 .tooltip(t(L::TASK_STOP))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -681,34 +681,66 @@ pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// 队列顶条右侧：全部开始 / 清空 / 添加（一屏只有一个实心主按钮）。
+/// 停止用实心方块：Lucide 的 `square` 是描边方框，16px 下会被读成复选框；
+/// `circle-stop` 是一圈套一点，也不够直接。这是组件图标之外唯一手绘的停止字形，
+/// 只为一个所有播放器都通用的“停止”符号；颜色仍走 `currentColor`。
+const STOP_GLYPH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>"#;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum QueuePrimary {
+    Stop,
+    Start { enabled: bool },
+}
+
+/// 顶条那一格现在该显示什么：有行在跑/排队就只给停止；否则给开始，
+/// 开始是否可按只看有没有待处理（全部完成时不能按）。
+fn queue_primary(statuses: impl IntoIterator<Item = TaskStatus>) -> QueuePrimary {
+    let mut pending = false;
+    let mut active = false;
+    for status in statuses {
+        match status {
+            TaskStatus::Pending => pending = true,
+            TaskStatus::Queued | TaskStatus::Processing => active = true,
+            TaskStatus::Done | TaskStatus::Error => {}
+        }
+    }
+    if active {
+        QueuePrimary::Stop
+    } else {
+        QueuePrimary::Start { enabled: pending }
+    }
+}
+
+/// 队列顶条右侧：开始/停止（同一格）、清空、添加。
+///
+/// 开始与停止是**互斥**的两个状态，不该并排占两个按钮：空闲时只有一个
+/// 实心「全部开始」，有行在跑/排队时同一格换成「全部停止」。宽度固定，
+/// 切换不让右边那组动作横移；停止用 secondary，不与主按钮抢实心色。
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let has_tasks = !app.tasks.is_empty();
-    let running = app
-        .tasks
-        .iter()
-        .any(|t| matches!(t.status, TaskStatus::Processing | TaskStatus::Queued));
 
-    // 工具栏是固定的：空队列时按钮也在，只是不可按。
-    // 以前整组按钮跟着 has_tasks 消失，顶栏在“空 / 有任务”之间换了一副样子。
-    let mut row = div().flex().items_center().gap(px(space::S2));
-    row = row
-        .child(
-            Button::new("start-all")
-                .secondary()
-                .icon(IconName::Play)
-                .label(t(L::QUEUE_START_ALL))
-                .disabled(!has_tasks)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_all(cx))),
-        )
-        .child(
-            Button::new("stop-all")
-                .ghost()
-                .icon(IconName::Square)
-                .label(t(L::QUEUE_STOP_ALL))
-                .disabled(!running)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_all(cx))),
-        )
+    // 工具栏常驻：空队列时按钮也在，只是不可按；顶栏不在“空 / 有任务”之间换脸。
+    let primary = match queue_primary(app.tasks.iter().map(|t| t.status)) {
+        QueuePrimary::Stop => Button::new("stop-all")
+            .secondary()
+            .icon(Icon::default().data(STOP_GLYPH))
+            .label(t(L::QUEUE_STOP_ALL))
+            .min_w(px(104.0))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_all(cx))),
+        QueuePrimary::Start { enabled } => Button::new("start-all")
+            .primary()
+            .icon(IconName::Play)
+            .label(t(L::QUEUE_START_ALL))
+            .min_w(px(104.0))
+            .disabled(!enabled)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_all(cx))),
+    };
+
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .child(primary)
         .child(
             Button::new("clear-all")
                 .ghost()
@@ -723,6 +755,38 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .icon(IconName::Plus)
                 .label(t(L::QUEUE_ADD))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx))),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    // 显式导入：glob 会把 gpui 的宏带进来，#[test] 会撞递归上限。
+    use super::{QueuePrimary, queue_primary};
+    use crate::app::task::TaskStatus;
+
+    #[test]
+    fn queue_primary_stops_while_active_and_starts_when_idle() {
+        assert_eq!(
+            queue_primary([TaskStatus::Pending, TaskStatus::Queued]),
+            QueuePrimary::Stop
         );
-    row.into_any_element()
+        assert_eq!(
+            queue_primary([TaskStatus::Processing, TaskStatus::Pending]),
+            QueuePrimary::Stop
+        );
+    }
+
+    #[test]
+    fn queue_primary_start_is_enabled_only_with_pending_rows() {
+        assert_eq!(
+            queue_primary([TaskStatus::Pending, TaskStatus::Done]),
+            QueuePrimary::Start { enabled: true }
+        );
+        assert_eq!(
+            queue_primary([TaskStatus::Done, TaskStatus::Error]),
+            QueuePrimary::Start { enabled: false }
+        );
+        assert_eq!(queue_primary([]), QueuePrimary::Start { enabled: false });
+    }
 }

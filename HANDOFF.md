@@ -4,7 +4,7 @@
 > 「4 已完成的」不要重做。
 >
 > 最后更新：2026-11-07 18:10 ｜ 代码基线 HEAD `6ac46fb`
-> 工作树干净 ｜ 七条门禁全绿（688 passed / 2 ignored）
+> 工作树干净 ｜ 七条门禁全绿（690 passed / 2 ignored）
 > **未 push / 未打 tag / 未发版。**
 
 ## 0.0 2026-11-07 接手后的变更（用户当面拍板，已提交）
@@ -58,7 +58,7 @@ Esc 浮层栈与完整键盘导航未做。
 ```bash
 cargo check  --locked --offline --workspace --all-targets          # 0 警告
 cargo clippy --locked --offline --workspace --all-targets -- -D warnings
-cargo test   --locked --offline -p oneasr-core -p oneasr           # 683 passed / 2 ignored（壳 74 / 1）
+cargo test   --locked --offline -p oneasr-core -p oneasr           # 690 passed / 2 ignored（壳 81 / 1）
 python scripts/verify-i18n.py
 python scripts/verify-version.py --tag v2.0.0
 python scripts/verify-motion.py
