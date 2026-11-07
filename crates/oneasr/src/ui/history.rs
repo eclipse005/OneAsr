@@ -167,10 +167,14 @@ fn export_overlay(
 ) -> AnyElement {
     let ink = ink(cx);
     let mut formats = div().flex().flex_col().gap(px(space::S2));
-    for format in &export.available {
+    // 固定显示顺序：SRT → TXT → ASS。BTreeSet 的字母序会把 ASS 顶到最前面。
+    for format in ["srt", "txt", "ass"]
+        .into_iter()
+        .filter(|f| export.available.contains(*f))
+    {
         let checked = export.formats.contains(format);
         let name = format.to_ascii_uppercase();
-        let format = format.clone();
+        let format = format.to_owned();
         formats = formats.child(
             Checkbox::new(ElementId::Name(format!("hist-modal-{format}").into()))
                 .checked(checked)

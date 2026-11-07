@@ -192,6 +192,11 @@ pub fn available_formats(entries: &[&HistoryEntry]) -> BTreeSet<String> {
         if entry.formats.iter().any(|f| f == "srt" || f == "ass") {
             out.insert("txt".to_owned());
         }
+        // 有时间轴就能重新渲染 SRT / ASS（karaoke），不受当时输出格式限制。
+        if entry.has_timeline {
+            out.insert("srt".to_owned());
+            out.insert("ass".to_owned());
+        }
     }
     out
 }
@@ -220,9 +225,7 @@ pub fn export(
                 report.written += 1;
                 continue;
             }
-            if format == "txt"
-                && let Some(text) = derived_text(entry)
-            {
+            if let Some(text) = derived_format(entry, format) {
                 let target = unique_target(dest, &entry.stem, format);
                 std::fs::write(&target, text).map_err(|e| format!("export write: {e}"))?;
                 report.written += 1;
@@ -232,6 +235,50 @@ pub fn export(
         }
     }
     Ok(report)
+}
+
+/// 缺什么就现做：TXT 从字幕提取，SRT / ASS 从 `timeline.json` 重新渲染。
+/// 都不行就返回 `None`（调用方计入 skipped，绝不写空文件）。
+fn derived_format(entry: &HistoryEntry, format: &str) -> Option<String> {
+    match format {
+        "txt" => derived_text(entry),
+        "srt" | "ass" => derived_subtitle(entry, format),
+        _ => None,
+    }
+}
+
+/// 用历史里存的时间轴重新渲染字幕。
+///
+/// 有已存的 SRT / ASS 时，把它的每条文本当作 transcript 传回去：标题断行是
+/// 上一次定稿的结果，重新渲染只换格式，不该再跑一遍断句把行改掉。
+fn derived_subtitle(entry: &HistoryEntry, format: &str) -> Option<String> {
+    let timeline_path = entry.dir.join(format!("{}.timeline.json", entry.stem));
+    let timeline = oneasr_core::read_timeline(&timeline_path).ok()?;
+    let transcript = std::fs::read_to_string(entry.dir.join(format!("{}.srt", entry.stem)))
+        .ok()
+        .map(|raw| text_from_srt(&raw))
+        .or_else(|| {
+            std::fs::read_to_string(entry.dir.join(format!("{}.ass", entry.stem)))
+                .ok()
+                .map(|raw| text_from_ass(&raw))
+        });
+    let rendered = oneasr_core::render(
+        &timeline,
+        &oneasr_core::RenderOptions {
+            preset: None,
+            script: oneasr_core::TextScript::Original,
+            transcript,
+            srt: format == "srt",
+            ass: format == "ass",
+            beautify: false,
+        },
+    )
+    .ok()?;
+    if format == "srt" {
+        rendered.srt
+    } else {
+        rendered.ass
+    }
 }
 
 /// 从已存的 SRT / ASS 派生纯文本：格式缺失时也能导出 TXT。
@@ -463,6 +510,59 @@ mod tests {
         let report = export(&[entry], &formats, &dest).unwrap();
         assert_eq!(report.written, 2);
         assert!(dest.join("sample (2).srt").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 有 timeline 就能把 ASS 现渲染出来：导出面板列出来，文件也要真的非空。
+    /// 断骨：把 `derived_subtitle` 的 ass 分支删掉，导出会变成 skipped。
+    #[test]
+    fn ass_is_derived_from_the_stored_timeline() {
+        let root = temp_dir("ass");
+        let source_dir = root.join("src");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        let output = source_dir.join("sample.srt");
+        std::fs::write(
+            &output,
+            "1
+00:00:00,000 --> 00:00:01,200
+你好世界
+",
+        )
+        .unwrap();
+        let timeline = oneasr_core::Timeline {
+            version: oneasr_core::Timeline::VERSION,
+            media: "sample.wav".into(),
+            lang: "zh".into(),
+            preset: "standard".into(),
+            vad_speech_segments: vec![(0.0, 1.2)],
+            words: vec![
+                oneasr_core::TimelineWord {
+                    text: "你好".into(),
+                    start: 0.0,
+                    end: 0.6,
+                },
+                oneasr_core::TimelineWord {
+                    text: "世界".into(),
+                    start: 0.6,
+                    end: 1.2,
+                },
+            ],
+        };
+        std::fs::write(
+            source_dir.join("sample.timeline.json"),
+            serde_json::to_vec(&timeline).unwrap(),
+        )
+        .unwrap();
+        let entry = record_success(&task("sample.wav"), &output, 1.0, &root).unwrap();
+        assert!(available_formats(&[&entry]).contains("ass"));
+
+        let formats = BTreeSet::from(["ass".to_string()]);
+        let dest = root.join("dest");
+        let report = export(std::slice::from_ref(&entry), &formats, &dest).unwrap();
+        assert_eq!(report.written, 1, "ASS 应该从 timeline 现渲染");
+        let ass = std::fs::read_to_string(dest.join("sample.ass")).unwrap();
+        assert!(ass.contains("[Events]"), "{ass}");
+        assert!(ass.contains("Dialogue:"), "{ass}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
