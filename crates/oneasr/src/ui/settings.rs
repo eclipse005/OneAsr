@@ -61,16 +61,9 @@ fn tab_labels() -> [&'static str; 5] {
     ]
 }
 
-pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let ink = ink(cx);
-    let s = &app.settings;
-    let (asr_status, aligner_status) = app.engine_status();
-
-    // 顶部分页：一屏只放一个分区，不再靠滚动找设置项。
-    //
-    // 用原版 Toggle 的 segmented 形态而不是 TabBar：TabBar 的 tab 在 UIA 里
-    // 只是一个 text 节点，按键与读屏都点不到；Toggle 是带名字的 button，
-    // 读屏与 computer-use 都能按名字按下去，视觉上同样是库的分段控件。
+/// 顶条左侧：设置分区（Tab）。设置屏没有“当前对象”，分区就是它的上下文。
+/// 与保存按钮同一排，内容区从分区标题开始，五个屏的顶栏读法一致。
+pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let mut tabs = div().flex().items_center().gap(px(2.0));
     for (ix, label) in tab_labels().iter().enumerate() {
         tabs = tabs.child(
@@ -84,6 +77,13 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 })),
         );
     }
+    tabs.into_any_element()
+}
+
+pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
+    let s = &app.settings;
+    let (asr_status, aligner_status) = app.engine_status();
 
     // ── 通用 ──────────────────────────────────────────────
     let general = section(
@@ -567,7 +567,6 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex()
         .flex_col()
         .gap(px(space::S4))
-        .child(tabs)
         .child(
             div()
                 .id("settings-panel")

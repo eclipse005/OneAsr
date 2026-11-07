@@ -86,9 +86,14 @@ pub struct Task {
     pub output_file: Option<PathBuf>,
     /// Per-stage processing wall time (set when a run finishes or fails mid-way).
     pub timing: Option<TimingDetail>,
-    /// 这条任务挂着的文稿。挂了就意味着「这次不识别」——所以它不是任务的模式
-    /// 开关，是任务的**另一个输入**。行上那个芯片就是它的全部呈现。
+    /// 这条任务挂着的文稿（用户提供的输入）。挂了就意味着「这次不识别」——所以它
+    /// 不是任务的模式开关，是任务的**另一个输入**。行上那个芯片就是它的全部呈现。
     pub transcript: Option<StagedTranscript>,
+    /// 转写产物读回来的结果（只给文稿屏预览/编辑用，**不作为下次运行的输入**）。
+    ///
+    /// 与 `transcript` 分开：结果不是用户给的文稿，不能改变“这一行有没有文稿匹配”
+    /// 的语义，也不能在重跑时被当成对齐输入。
+    pub output_transcript: Option<StagedTranscript>,
 }
 
 /// 一次运行的耗时明细：每阶段 + 总耗时（来自 CLI 的 `timing` / `total` 事件）。
@@ -279,6 +284,20 @@ pub fn rewrite_srt(original: &str, text: &str) -> Result<String, String> {
 }
 
 impl Task {
+    /// 文稿屏显示哪一份：挂着的输入优先，其次才是转写结果。
+    pub fn script(&self) -> Option<&StagedTranscript> {
+        self.transcript.as_ref().or(self.output_transcript.as_ref())
+    }
+
+    /// 同上，可写版本：编辑/保存作用于「当前显示的那一份」。
+    pub fn script_mut(&mut self) -> Option<&mut StagedTranscript> {
+        if self.transcript.is_some() {
+            self.transcript.as_mut()
+        } else {
+            self.output_transcript.as_mut()
+        }
+    }
+
     /// 已知时长（秒）。探针还没回来时是 None。
     pub fn duration_seconds(&self) -> Option<f64> {
         match self.duration {
@@ -320,6 +339,7 @@ impl Task {
             output_file: None,
             timing: None,
             transcript: None,
+            output_transcript: None,
         }
     }
 

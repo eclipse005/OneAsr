@@ -651,11 +651,8 @@ impl OneAsrApp {
                 if let Some(st) = self
                     .tasks
                     .iter_mut()
-                    .find(|t| {
-                        t.id == id
-                            && t.transcript.as_ref().map(|s| s.text()) == Some(input.as_str())
-                    })
-                    .and_then(|t| t.transcript.as_mut())
+                    .find(|t| t.id == id && t.script().map(|s| s.text()) == Some(input.as_str()))
+                    .and_then(|t| t.script_mut())
                 {
                     st.set_text(text);
                     self.notice = Some(Notice::ok(crate::i18n::t(L::SPLIT_DONE)));
@@ -910,7 +907,7 @@ impl OneAsrApp {
             .tasks
             .iter()
             .find(|t| t.id == id)
-            .map(|t| t.transcript.is_some())
+            .map(|t| t.script().is_some())
             .unwrap_or(false);
         self.selected = Some(id.to_owned());
         if attached {
@@ -1196,8 +1193,7 @@ impl OneAsrApp {
     /// 智能断句：只拆过长的行，一个字都不动；jieba + 排版 DP 放后台线程。
     pub(crate) fn smart_break(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some((input, lang)) = self.tasks.iter().find(|t| t.id == id).and_then(|t| {
-            t.transcript
-                .as_ref()
+            t.script()
                 .map(|s| (s.text().to_owned(), t.language.clone()))
         }) else {
             return;
@@ -1225,7 +1221,7 @@ impl OneAsrApp {
             .tasks
             .iter_mut()
             .find(|t| t.id == id)
-            .and_then(|t| t.transcript.as_mut())
+            .and_then(|t| t.script_mut())
         {
             let out = oneasr_core::subtitle::polish::polish_text(st.text());
             st.set_text(out);
@@ -1236,15 +1232,29 @@ impl OneAsrApp {
 
     /// 重新读取：丢掉暂存改动，回到文件里的样子。
     pub(crate) fn reread_transcript(&mut self, id: &str, cx: &mut Context<Self>) {
-        let path = self
-            .tasks
-            .iter()
-            .find(|t| t.id == id)
-            .and_then(|t| t.transcript.as_ref())
-            .and_then(|s| s.path.clone());
-        if let Some(path) = path {
-            self.attach_transcript(id, path, cx);
+        let Some((path, is_output)) = self.tasks.iter().find(|t| t.id == id).and_then(|t| {
+            let path = t.script()?.path.clone()?;
+            Some((
+                path.clone(),
+                t.output_file.as_deref() == Some(path.as_path()),
+            ))
+        }) else {
+            return;
+        };
+        match oneasr_core::transcript::read_transcript(&path) {
+            Ok(parsed) => {
+                let staged = crate::app::task::StagedTranscript::from_core(&parsed, Some(path));
+                if let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) {
+                    if is_output {
+                        task.output_transcript = Some(staged);
+                    } else {
+                        task.transcript = Some(staged);
+                    }
+                }
+            }
+            Err(err) => self.notice = Some(Notice::error(err)),
         }
+        cx.notify();
     }
 
     /// 开始行内编辑某一行（契约 #34）：排队/运行中的文稿直接拒，理由说清楚。
@@ -1256,7 +1266,7 @@ impl OneAsrApp {
         cx: &mut Context<Self>,
     ) {
         let Some((locked, line)) = self.tasks.iter().find(|t| t.id == id).and_then(|t| {
-            t.transcript.as_ref().map(|st| {
+            t.script().map(|st| {
                 (
                     t.status.locks_transcript_actions(),
                     st.text().lines().nth(index).unwrap_or("").to_owned(),
@@ -1294,7 +1304,7 @@ impl OneAsrApp {
             .tasks
             .iter_mut()
             .find(|t| t.id == id)
-            .and_then(|t| t.transcript.as_mut())
+            .and_then(|t| t.script_mut())
         {
             st.set_line(index, value);
         }
@@ -1317,7 +1327,7 @@ impl OneAsrApp {
             .tasks
             .iter_mut()
             .find(|t| t.id == id)
-            .and_then(|t| t.transcript.as_mut())
+            .and_then(|t| t.script_mut())
             .map(|st| st.save());
         match outcome {
             Some(Ok(())) => {
@@ -1346,14 +1356,19 @@ impl OneAsrApp {
 
     /// 这一行现在能不能开始：先叠上它自己的热词组，再问 core 的同一个判据。
     pub(crate) fn start_blocker_for(&self, task: &Task) -> Option<String> {
-        settings_for_row(
+        let mut row = settings_for_row(
             &self.settings,
             &self.hotwords,
             task,
             oneasr_core::i18n::ui_lang(),
-        )
-        .can_start()
-        .err()
+        );
+        if task.transcript.is_some() {
+            // 文稿模式走 align，固定 CTC；与 CLI 的门禁同一条判据。
+            row.select_aligner_model(oneasr_core::ModelId::OmniAsrCtc300M);
+            row.can_start_transcript().err()
+        } else {
+            row.can_start().err()
+        }
     }
 
     /// 开始一行：空闲就直接起进程，已经有任务在跑就排队。
@@ -1406,6 +1421,7 @@ impl OneAsrApp {
                 self.tasks[index].status = TaskStatus::Processing;
                 self.tasks[index].error = None;
                 self.tasks[index].timing = None;
+                self.tasks[index].output_transcript = None;
                 self.tasks[index].queue_seq = None;
                 self.selected = Some(id.to_owned());
             }
@@ -1472,6 +1488,16 @@ impl OneAsrApp {
                 if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
                     t.status = TaskStatus::Done;
                     t.output_file = output.clone();
+                }
+                // 产物读回文稿屏：转完就能看到内容，不用再“导入”一次。
+                if let Some(path) = output.as_deref()
+                    && let Ok(parsed) = oneasr_core::transcript::read_transcript(path)
+                    && let Some(task) = self.tasks.iter_mut().find(|t| t.id == id)
+                {
+                    task.output_transcript = Some(crate::app::task::StagedTranscript::from_core(
+                        &parsed,
+                        Some(path.to_path_buf()),
+                    ));
                 }
                 self.beep(crate::sfx::Sfx::Reminder);
                 self.notice = Some(Notice::ok(crate::i18n::t(L::TASK_DONE)));

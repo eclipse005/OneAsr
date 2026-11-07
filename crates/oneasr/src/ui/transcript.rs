@@ -26,8 +26,7 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     };
 
     let transcript_name = task
-        .transcript
-        .as_ref()
+        .script()
         .and_then(|t| t.path.as_ref())
         .and_then(|p| p.file_name())
         .map(|n| n.to_string_lossy().into_owned());
@@ -41,7 +40,7 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     );
 
     // 第二行：文稿文件名（有就写，没有就写明"还没挂文稿"）+ 统计
-    let stats = match task.transcript.as_ref() {
+    let stats = match task.script() {
         Some(st) => {
             let mut s = i18n::transcript_size(st.line_count(), st.char_count());
             if let Some(rate) = task
@@ -106,7 +105,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let Some(task) = app.selected_task() else {
         return div().into_any_element();
     };
-    if task.transcript.is_none() {
+    if task.script().is_none() {
         return div().into_any_element();
     }
     let smart_id = task.id.clone();
@@ -116,9 +115,9 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let save_id = task.id.clone();
     // 保存只在真的改了东西时出现（不在改动前就摆一个“已保存”）；
     // 排队 / 运行中不能写回，与编辑的锁定是同一条规则。
-    let can_save = task.transcript.as_ref().is_some_and(|t| t.dirty())
+    let can_save = task.script().is_some_and(|t| t.dirty())
         && !task.status.locks_transcript_actions()
-        && task.transcript.as_ref().is_some_and(|t| t.path.is_some());
+        && task.script().is_some_and(|t| t.path.is_some());
 
     let mut row = div().flex().items_center().gap(px(space::S2));
     if can_save {
@@ -163,7 +162,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 this.reread_transcript(&reread_id, cx);
             })),
     )
-    .child(
+    .child(if task.transcript.is_some() {
         Button::new("tr-remove")
             .ghost()
             .icon(IconName::Trash)
@@ -171,8 +170,11 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .tooltip(t(L::TR_REMOVE_TIP))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.remove_transcript(&remove_id, cx);
-            })),
-    )
+            }))
+            .into_any_element()
+    } else {
+        div().into_any_element()
+    })
     .into_any_element()
 }
 
@@ -183,7 +185,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let Some(task) = app.selected_task() else {
         return empty_state(cx, None);
     };
-    let Some(staged) = task.transcript.as_ref() else {
+    let Some(staged) = task.script() else {
         return empty_state(cx, Some(task.id.clone()));
     };
 

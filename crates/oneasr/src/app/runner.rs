@@ -35,21 +35,43 @@ pub fn cli_path(app_root: &Path) -> Option<PathBuf> {
 
 /// 按设置与这一行的参数拼出 CLI 参数表（纯函数，单测直接断言）。
 pub fn build_args(settings: &Settings, task: &Task, app_root: &Path) -> Vec<String> {
-    let mut args: Vec<String> = vec![
-        "transcribe".into(),
-        "--input".into(),
-        task.path.display().to_string(),
-        "--app-root".into(),
-        app_root.display().to_string(),
-        "--language".into(),
-        task.language.clone(),
-        "--chunk-seconds".into(),
-        settings.chunk_target_seconds.to_string(),
-        "--backend".into(),
-        settings.backend.clone(),
-        "--events=json".into(),
-    ];
-    if settings.max_new_tokens > 0 {
+    // 挂了文稿 = 走 `align`：文字来自用户，不再识别；`--text` 是脚本的唯一入口。
+    // 没有文稿才走 `transcribe`。两条子命令的输出旗标同义（见 CLI 的 cmd_align）。
+    let script = task.transcript.as_ref().and_then(|s| s.path.as_deref());
+    let mut args: Vec<String> = if let Some(script) = script {
+        vec![
+            "align".into(),
+            "--audio".into(),
+            task.path.display().to_string(),
+            "--text".into(),
+            script.display().to_string(),
+            "--app-root".into(),
+            app_root.display().to_string(),
+            "--language".into(),
+            task.language.clone(),
+            "--chunk-seconds".into(),
+            settings.chunk_target_seconds.to_string(),
+            "--backend".into(),
+            settings.backend.clone(),
+            "--events=json".into(),
+        ]
+    } else {
+        vec![
+            "transcribe".into(),
+            "--input".into(),
+            task.path.display().to_string(),
+            "--app-root".into(),
+            app_root.display().to_string(),
+            "--language".into(),
+            task.language.clone(),
+            "--chunk-seconds".into(),
+            settings.chunk_target_seconds.to_string(),
+            "--backend".into(),
+            settings.backend.clone(),
+            "--events=json".into(),
+        ]
+    };
+    if script.is_none() && settings.max_new_tokens > 0 {
         args.push("--max-new-tokens".into());
         args.push(settings.max_new_tokens.to_string());
     }
@@ -68,7 +90,9 @@ pub fn build_args(settings: &Settings, task: &Task, app_root: &Path) -> Vec<Stri
     if task.vocal_separation {
         args.push("--vocal-separation".into());
     }
-    if let Some(group) = &task.hotword_group {
+    if script.is_none()
+        && let Some(group) = &task.hotword_group
+    {
         args.push("--hotword-group".into());
         args.push(group.clone());
     }
@@ -220,6 +244,30 @@ mod tests {
         assert!(args.iter().any(|a| a == "--txt"));
         assert!(args.iter().any(|a| a == "--ass"));
         assert!(args.iter().any(|a| a == "--no-srt"));
+    }
+
+    /// 挂了文稿必须走 `align`：`--audio` + `--text`，而不是把文稿当空气的 `transcribe`。
+    /// 断骨：把 `build_args` 的子命令改回恒 `transcribe`，第一条断言变红。
+    #[test]
+    fn a_script_task_uses_align_and_passes_the_file() {
+        let core = oneasr_core::transcript::Transcript {
+            text: "第一句".into(),
+            kind: oneasr_core::transcript::TranscriptKind::Plain,
+            original: "第一句".into(),
+        };
+        let mut t = task();
+        t.transcript = Some(crate::app::task::StagedTranscript::from_core(
+            &core,
+            Some(std::path::PathBuf::from("C:/tmp/a.txt")),
+        ));
+        let args = build_args(&settings(), &t, Path::new("C:/app"));
+        assert_eq!(args[0], "align");
+        assert!(args.iter().any(|a| a == "--audio"));
+        assert!(
+            args.windows(2).any(|w| w == ["--text", "C:/tmp/a.txt"]),
+            "{args:?}"
+        );
+        assert!(!args.iter().any(|a| a == "--hotword-group"));
     }
 
     /// 行级开关只在打开时才出现（关掉的项不能传，否则等于强制打开）。

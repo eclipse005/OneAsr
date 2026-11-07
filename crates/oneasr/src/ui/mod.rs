@@ -8,7 +8,7 @@ use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::design::ink;
-use crate::design::tokens::{fs, space};
+use crate::design::tokens::space;
 use crate::i18n::{L, t};
 
 pub mod chrome;
@@ -139,7 +139,6 @@ impl OneAsrApp {
     }
 
     fn context_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let ink = ink(cx);
         // 顶条自己带内边距：列表要贴到画布边缘，画布整体不能再加 padding。
         div()
             .w_full()
@@ -157,17 +156,8 @@ impl OneAsrApp {
                 Screen::Stats => stats::context(self, cx),
                 Screen::History => history::context(self, cx).into_any_element(),
                 Screen::Guide => div().into_any_element(),
-                // 设置屏左侧只在有改动时开口：没改就是空白，不写「改动保存后生效」
-                // 这种"什么也没发生"的说明（右侧的保存/放弃已经说明一切）。
-                Screen::Settings => div()
-                    .text_size(px(fs::BODY))
-                    .text_color(ink.warn)
-                    .child(if self.settings_dirty {
-                        t(L::DIRTY_UNSAVED)
-                    } else {
-                        ""
-                    })
-                    .into_any_element(),
+                // 设置屏没有“当前对象”：顶条左侧放分区 Tab，右侧放保存/放弃。
+                Screen::Settings => settings::context(self, cx),
             })
             .child(match self.screen {
                 Screen::Queue => queue::actions(self, cx).into_any_element(),

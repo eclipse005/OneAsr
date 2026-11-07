@@ -9,7 +9,6 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::button::{Toggle, ToggleVariants};
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
@@ -388,33 +387,28 @@ fn status_label(status: TaskStatus) -> &'static str {
 /// 选中行的底色是 `accent_soft`，跟「待处理」（原 `Tag::secondary()`）和
 /// 「进行中」的胶囊底完全同色 —— 不加边就等于把它们擦掉了。描边比换底色
 /// 稳妥：状态语义（绿/红/青）保持不变，选中行也仍是设计文档里的浅青。
-fn status_tag(task: &Task, ink: &Ink) -> Tag {
-    let edge = ink.control;
-    // 状态是**只读**的：给它一个 6px 形状点，与两侧可点的 chip / 按钮区分开，
-    // 也满足"颜色不是唯一通道"——文字 + 形状 + 颜色三重表达。
-    let dot = match task.status {
-        TaskStatus::Done => ink.success,
-        TaskStatus::Error => ink.danger,
-        TaskStatus::Processing => ink.accent,
-        _ => ink.faint,
+fn status_tag(task: &Task, ink: &Ink) -> Div {
+    // 状态是**只读**的：不套胶囊、不加描边，就一个点 + 文字。
+    // 之前它和可点的 chip 同一副样子，读的人会以为“完成”也能按。
+    let (dot, color) = match task.status {
+        TaskStatus::Done => (ink.success, ink.success),
+        TaskStatus::Error => (ink.danger, ink.danger),
+        TaskStatus::Processing => (ink.accent, ink.accent_fg),
+        TaskStatus::Queued => (ink.faint, ink.muted),
+        TaskStatus::Pending => (ink.faint, ink.muted),
     };
-    let body = || {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(space::S1))
-            .child(div().size(px(6.0)).rounded_full().bg(dot))
-            .child(status_label(task.status))
-    };
-    match task.status {
-        TaskStatus::Pending => Tag::custom(ink.surface, ink.muted, edge).child(body()),
-        TaskStatus::Queued => Tag::custom(ink.raised, ink.muted, edge).child(body()),
-        // 进行中是"浅调 + 墨色"，不是实心色块：一屏里实心只留给主操作。
-        TaskStatus::Processing => Tag::custom(ink.accent_soft, ink.accent_fg, edge).child(body()),
-        // 成功/失败也用"浅底 + 深墨"，不用实心色块。
-        TaskStatus::Done => Tag::custom(ink.success_soft, ink.success, edge).child(body()),
-        TaskStatus::Error => Tag::custom(ink.danger_soft, ink.danger, edge).child(body()),
-    }
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S1))
+        .child(div().size(px(6.0)).rounded_full().bg(dot))
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .font_weight(FontWeight(500.0))
+                .text_color(color)
+                .child(status_label(task.status)),
+        )
 }
 
 /// 三段之间的 1px 竖线：分组靠结构，不靠多套颜色。
@@ -441,7 +435,7 @@ fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
         _ => {
             let id = task.id.clone();
             Button::new(ElementId::Name(format!("run-{}", task.id).into()))
-                .secondary()
+                .ghost()
                 .small()
                 .icon(IconName::Play)
                 .accessibility_label(t(L::TASK_START))
@@ -647,6 +641,7 @@ fn transcript_button(
     let _ = app;
     Button::new(ElementId::Name(format!("tr-{}", task.id).into()))
         .small()
+        .ghost()
         .icon(IconName::FileText)
         .label(label)
         .disabled(locked)
@@ -655,9 +650,6 @@ fn transcript_button(
         }))
         .text_color(fg)
         .bg(bg)
-        // 与状态胶囊同一条规矩：压在浅青选中行上，浅底按钮也要有轮廓。
-        .border_1()
-        .border_color(ink.control)
 }
 
 /// 队列顶条左侧：一句话事实（任务数 / 状态分布）。
