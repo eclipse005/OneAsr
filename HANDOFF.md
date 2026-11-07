@@ -82,7 +82,9 @@ f1124a7 feat(i18n): 界面文案全部走上双语表，版本 2.0.0 收尾
 | 指南屏 | 一条列表、状态只说一次 | `target/shot-final-guide.png` ✓ |
 | 队列 / 文稿空态 | 无虚线框、tone step + 大号文字 | `shot-34-clear-undo.png` / `shot-final-transcript.png` ✓ |
 | `--run` 真实转写 | `.srt` + `.timeline.json` 落盘、行变「完成」 | `output/sample.srt`（`嗯。` 0.02–1.04s）、`output/sample.timeline.json`（VAD 0–7s + words）落盘；`stats.jsonl` 1→2 行；UIA 读到 `sample.wav · 完成` ✓ |
+| 热词屏 | 空组有加词入口、提示不自相矛盾 | 提示为「这一组还没有词」，「+ 加词」与「N 个词」左沿对齐；有改动才出现「未保存」✓ |
 | 便携包解包跑一次 | 解包后能独立转写 | `target/portable-check2/`（新 zip 解出 + 模型 junction）`--run` 后产出 `output/sample.srt` / `sample.timeline.json`，账本 `cues:1`（修复前同一条字幕写 3）✓ |
+| 便携包解包开某屏 | 与开发构建一致 | 解包目录 `--screen hotwords` 截图与 `target/review-hotwords.png` **逐字节相同**（同 hash），说明 zip 里就是最新构建 ✓ |
 
 **没点到的**（下一轮继续）：文稿屏工具行四个按钮、热词屏新建·导入·保存·改名·删组、
 设置屏五个分页与保存·放弃·恢复默认·复制路径·四个选目录、模型下载与取消、指南四个按钮、
