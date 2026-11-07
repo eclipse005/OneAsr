@@ -1,16 +1,18 @@
 //! 热词屏：顶部是词组 Tab，下面是这一组的词条。
 //!
 //! 交互（`docs/design/screens.md` §5）：
-//! - **点组名就改名**：选中那个 Tab 再点一下，名字原地变成输入框；
-//!   Enter 或点别处即提交，没有"确定/取消"——**保存热词**才真正写盘。
+//! - **改名走官方 Popover**：选中 Tab 名字后面的铅笔一开一个浮层（输入框 +
+//!   删除），Esc / 点外即提交；没有"确定/取消"，**保存热词**才真正写盘。
 //! - **删除**：选中 Tab 上的那个 ✕。
 //! - 组多时 Tab 行横向滚动，"+" 跟在最后一个组后面。
 //! - 组名在 Tab；词数与「保存热词」在顶条（与其他屏同一条基线）。
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
@@ -23,147 +25,59 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let ink = ink(cx);
     let _ = window;
 
-    // ── 组：一排 Tab ──
-    let mut tab_row = div().flex().items_center().gap(px(2.0));
-    for group in &app.hotwords.groups {
-        let selected = app.hotword_current().as_deref() == Some(group.id.as_str());
-        let renaming = app
-            .hotword_rename
-            .as_ref()
-            .is_some_and(|(id, _)| id == &group.id);
+    // ── 组：官方 TabBar ──
+    // 选中组的名字就是“当前上下文”；改名用一个挂在选中 Tab 铅笔上的
+    // 官方 Popover，不再把 Tab 原地换成输入框（那会把整排 Tab 的宽度带走）。
+    let current_id = app.hotword_current();
+    let current_ix = current_id
+        .as_deref()
+        .and_then(|id| app.hotwords.groups.iter().position(|g| g.id == id))
+        .unwrap_or(0);
+    let mut tabs: Vec<Tab> = Vec::new();
+    for (ix, group) in app.hotwords.groups.iter().enumerate() {
+        let selected = ix == current_ix;
         let name = if group.name.is_empty() {
             t(L::HW_UNNAMED).to_owned()
         } else {
             group.name.clone()
         };
+        let words = oneasr_core::hotword::count_group_words(&group.words);
         let group_id = group.id.clone();
-        let can_delete = app.hotwords.groups.len() > 1;
-
-        if selected && renaming {
-            // 编辑态：**沿用选中 Tab 那个框**（同高同边同底色），输入框本身不再画边，
-            // 删除 ✕ 只在这个状态出现 —— 平时选中不需要它，占地方也容易误点。
-            let Some((_, state)) = app.hotword_rename.as_ref() else {
-                continue;
-            };
-            let state = state.clone();
-            let del_id = group_id.clone();
-            tab_row = tab_row.child(
-                div()
-                    .id("hw-tab-editing")
-                    .h(px(30.0))
-                    .pl(px(space::S3))
-                    .pr(px(space::S2))
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S1))
-                    .rounded(px(radius::CONTROL))
-                    .bg(ink.raised)
-                    .child(
-                        div().w(px(104.0)).child(
-                            Input::new(&state)
-                                .appearance(false)
-                                .focus_bordered(false)
-                                .h(px(26.0)),
-                        ),
-                    )
-                    .child(if can_delete {
-                        Button::new(ElementId::Name(format!("hw-del-{del_id}").into()))
-                            .ghost()
-                            .small()
-                            .icon(IconName::X)
-                            .accessibility_label(t(L::HW_DELETE_GROUP))
-                            .tooltip(t(L::HW_DELETE_GROUP_TIP))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.remove_hotword_group_of(&del_id, cx)
-                            }))
-                            .into_any_element()
-                    } else {
-                        div().into_any_element()
-                    })
-                    // 点别处 = 收起并提交。
-                    .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                        this.commit_rename_hotword_group(cx)
-                    })),
-            );
-        } else if selected {
-            let for_click = group_id.clone();
-            tab_row = tab_row.child(
-                div()
-                    .id(ElementId::Name(format!("hw-tab-{group_id}").into()))
-                    .role(Role::Button)
-                    .aria_label(i18n::hotword_rename_tip(&name))
-                    .accessibility_id(format!("hw-tab-{group_id}"))
-                    .h(px(30.0))
-                    .px(px(space::S3))
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S1))
-                    .rounded(px(radius::CONTROL))
-                    // 选中 = 填一档底色 + 深色字 + 中粗；未选中的是"纯文字"，
-                    // 两者差的是**明暗与重量**，不是再加一条边框。
-                    .bg(ink.raised)
-                    .text_size(px(fs::BODY))
-                    .font_weight(FontWeight(500.0))
-                    .text_color(ink.fg)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        // 已经是当前组：点一下即进入改名（删除 ✕ 这时才出现）。
-                        this.begin_rename_hotword_group(&for_click, window, cx);
-                    }))
-                    // 铅笔是这个 Tab 唯一多出来的东西：不点开菜单也看得出“能改名”。
-                    .child(name)
-                    .child(
-                        Icon::new(IconName::PenLine)
-                            .with_size(Size::Size(px(12.0)))
-                            .text_color(ink.faint),
-                    ),
-            );
-        } else {
-            let for_select = group_id.clone();
-            tab_row = tab_row.child(
-                Toggle::new(ElementId::Name(format!("hw-tab-{group_id}").into()))
-                    .ghost()
-                    .checked(false)
-                    .label(name.clone())
-                    .tooltip(i18n::hotword_group_words(
-                        &name,
-                        oneasr_core::hotword::count_group_words(&group.words),
-                    ))
-                    .on_click(cx.listener(move |this, _: &bool, _, cx| {
-                        this.select_hotword_group(&for_select, cx)
-                    })),
-            );
+        let for_click = group_id.clone();
+        let mut tab = Tab::new()
+            .label(name.clone())
+            .aria_label(i18n::hotword_group_words(&name, words))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if this.hotword_current().as_deref() == Some(for_click.as_str()) {
+                    // 已经是当前组：点名字继续走原来的“点一下改名”。
+                    this.begin_rename_hotword_group(&for_click, window, cx);
+                } else {
+                    this.commit_rename_hotword_group(cx);
+                    this.select_hotword_group(&for_click, cx);
+                }
+            }));
+        if selected {
+            tab = tab.suffix(rename_popover(app, &group_id, &name, cx));
         }
+        tabs.push(tab);
     }
 
-    let tabs = div()
-        .id("hotword-tabs")
-        .w_full()
-        .flex()
-        .items_center()
-        .pb(px(space::S2))
-        .child(
-            div()
-                .id("hotword-tab-scroll")
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(2.0))
-                .overflow_x_scrollbar()
-                .child(tab_row)
-                .child(
-                    Button::new("hotwords-add-group")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Plus)
-                        .accessibility_label(t(L::HW_NEW_GROUP))
-                        .tooltip(t(L::HW_NEW_GROUP))
-                        .on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.add_hotword_group(cx)),
-                        ),
-                ),
-        );
+    let add_group = Button::new("hotwords-add-group")
+        .ghost()
+        .small()
+        .icon(IconName::Plus)
+        .accessibility_label(t(L::HW_NEW_GROUP))
+        .tooltip(t(L::HW_NEW_GROUP))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add_hotword_group(cx)));
+    let tabs = div().id("hotword-tabs").w_full().pb(px(space::S2)).child(
+        TabBar::new("hotword-tab-bar")
+            .underline()
+            .menu(true)
+            .max_width(px(220.0))
+            .selected_index(current_ix)
+            .children(tabs)
+            .suffix(add_group),
+    );
 
     let Some(group) = app.hotword_current_group() else {
         return div()
@@ -364,4 +278,75 @@ fn word_entry(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .child(t(L::HW_ADD_WORD_TIP)),
         )
         .into_any_element()
+}
+
+/// 浮层里的点击回调（`Rc<dyn Fn>`，供 Button 的 `on_click` 直接取用）。
+type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// 选中 Tab 铅笔上的改名 Popover：Input + 删除。
+///
+/// 组名在 Tab 里保持稳定宽度；编辑面板浮在铅笔下方，Esc/点外即提交，
+/// 删除只在编辑面板里出现（和原交互一致）。
+fn rename_popover(app: &OneAsrApp, id: &str, name: &str, cx: &mut Context<OneAsrApp>) -> Popover {
+    let input = app
+        .hotword_rename
+        .as_ref()
+        .filter(|(group_id, _)| group_id == id)
+        .map(|(_, state)| state.clone());
+    let open = input.is_some();
+    let can_delete = app.hotwords.groups.len() > 1;
+    let id_open = id.to_owned();
+    let on_open = cx.listener(move |this, open: &bool, window, cx| {
+        if *open {
+            this.begin_rename_hotword_group(&id_open, window, cx);
+        } else {
+            this.commit_rename_hotword_group(cx);
+        }
+    });
+    let id_delete = id.to_owned();
+    let delete: ClickHandler = std::rc::Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        cx.stop_propagation();
+        this.hotword_rename = None;
+        this.remove_hotword_group_of(&id_delete, cx);
+    }));
+    let tip = i18n::hotword_rename_tip(name);
+    let trigger = Button::new(ElementId::Name(format!("hw-rename-trigger-{id}").into()))
+        .ghost()
+        .small()
+        .icon(IconName::PenLine)
+        .accessibility_label(tip.clone())
+        .tooltip(tip)
+        // 铅笔在 Tab 内部：别让点击再冒泡，把 Tab 的“点名字改名”重复触发一次。
+        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()));
+    Popover::new(ElementId::Name(format!("hw-rename-popover-{id}").into()))
+        .open(open)
+        .on_open_change(move |open, window, cx| on_open(open, window, cx))
+        .trigger(trigger)
+        .content(move |_, _, _cx| {
+            let Some(input) = input.as_ref() else {
+                return div().into_any_element();
+            };
+            let mut body = div()
+                .w(px(280.0))
+                .p(px(space::S3))
+                .flex()
+                .flex_col()
+                .gap(px(space::S2))
+                .child(Input::new(input).h(px(size::CONTROL_FIELD)));
+            if can_delete {
+                let delete = delete.clone();
+                body = body.child(
+                    div().flex().justify_end().child(
+                        Button::new("hw-delete-group")
+                            .danger()
+                            .small()
+                            .icon(IconName::Trash)
+                            .label(t(L::HW_DELETE_GROUP))
+                            .tooltip(t(L::HW_DELETE_GROUP_TIP))
+                            .on_click(move |e, w, cx| delete(e, w, cx)),
+                    ),
+                );
+            }
+            body.into_any_element()
+        })
 }

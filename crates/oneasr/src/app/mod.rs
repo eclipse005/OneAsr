@@ -420,6 +420,16 @@ pub(crate) fn deliverable_count(text: &str, ext: &str) -> u32 {
 
 /// 启动时落在哪一屏：首启且没带文件 → 指南；其余 → 队列。
 /// 抽成纯函数，单测不用建窗口（契约 #79）。
+/// 新文件进来后该不该把用户带回队列屏。
+///
+/// 在统计 / 设置 / 指南屏拖入（或“添加”）文件时，只有状态栏会多一句
+/// “2 个任务 · 2 待处理”，屏幕还停在原地——用户会以为文件根本没进去
+/// （2026-11-07 真机复现：停在统计屏，底部写着 2 个任务）。
+/// 队列屏自己不需要跳（本来就在看队列）；一个都没加进来也别跳。
+fn jumps_to_queue(screen: crate::ui::Screen, added: usize) -> bool {
+    added > 0 && screen != crate::ui::Screen::Queue
+}
+
 fn first_screen(welcome_done: bool, opening_with_media: bool) -> crate::ui::Screen {
     if !welcome_done && !opening_with_media {
         crate::ui::Screen::Guide
@@ -812,6 +822,10 @@ impl OneAsrApp {
             } else {
                 crate::i18n::tasks_added(added)
             }));
+            // 但**必须让用户看见刚给的文件**（见 `jumps_to_queue`）。
+            if jumps_to_queue(self.screen, added) {
+                self.screen = crate::ui::Screen::Queue;
+            }
         }
         cx.notify();
     }
@@ -1703,10 +1717,11 @@ mod tests {
     use super::{Notice, NoticeKind};
     use super::{
         UNDO_WINDOW, UndoKind, apply_row_params, broken_text, expand_dropped_dirs, first_screen,
-        is_current_run, reconcile_hotword_group, reset_model_dirs, script_target,
+        is_current_run, jumps_to_queue, reconcile_hotword_group, reset_model_dirs, script_target,
         snapshot_before_destructive, split_dropped, stem_key,
     };
     use crate::app::task::{Task, TaskStatus};
+    use crate::ui::Screen;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
@@ -1714,6 +1729,29 @@ mod tests {
         let mut task = Task::from_path(PathBuf::from(name), "zh", false);
         task.id = name.to_owned();
         task
+    }
+
+    /// 在别的屏拖入文件必须跳回队列，否则用户看不见自己刚给的文件。
+    /// 断骨：把 `jumps_to_queue` 的 `screen != Queue` 改成 `true`，
+    /// 第二个断言（队列屏不该跳）会红。
+    #[test]
+    fn adding_files_jumps_back_to_the_queue_from_any_other_screen() {
+        for screen in [
+            Screen::Transcript,
+            Screen::Hotwords,
+            Screen::Stats,
+            Screen::History,
+            Screen::Settings,
+            Screen::Guide,
+        ] {
+            assert!(
+                jumps_to_queue(screen, 1),
+                "{} 屏拖入文件后没有回队列",
+                screen.nav_label()
+            );
+        }
+        assert!(!jumps_to_queue(Screen::Queue, 1), "队列屏不该跳");
+        assert!(!jumps_to_queue(Screen::Stats, 0), "一个都没加进来不该跳");
     }
 
     /// 应用到全部必须跳过运行中的行，且不改源行自己。
