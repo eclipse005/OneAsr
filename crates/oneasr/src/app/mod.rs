@@ -9,6 +9,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_kit::*;
 use oneasr_core::settings::Settings;
 
@@ -278,6 +279,10 @@ pub(crate) struct OneAsrApp {
     settings_snapshot: Option<Settings>,
     /// 有未保存改动。
     pub(crate) settings_dirty: bool,
+    /// 设置 · 分块目标时长：官方 Slider 的持久状态（值是秒）。
+    pub(crate) chunk_slider: Entity<SliderState>,
+    /// 订阅句柄必须留在 owner 上，丢掉就等于取消 Slider 事件。
+    _chunk_slider_sub: Option<Subscription>,
     /// 设置屏当前的分区（顶部分页）：0 通用 / 1 输出 / 2 模型 / 3 推理 / 4 系统。
     pub(crate) settings_tab: usize,
     /// 热词库（热词屏编辑的就是它）。
@@ -487,6 +492,20 @@ impl OneAsrApp {
         // 界面语言先于任何窗口内容生效。
         oneasr_core::i18n::set_ui_lang(settings.resolved_ui_language());
         let (tx, rx) = mpsc::channel();
+        let chunk_slider = cx.new(|_| {
+            SliderState::new()
+                .min(oneasr_core::settings::CHUNK_TARGET_MIN_SEC as f32)
+                .max(oneasr_core::settings::CHUNK_TARGET_MAX_SEC as f32)
+                .step(5.0)
+                .default_value(settings.chunk_target_seconds as f32)
+        });
+        let chunk_slider_sub = cx.subscribe(&chunk_slider, |this, _, event: &SliderEvent, cx| {
+            if let SliderEvent::Release(SliderValue::Single(value)) = event {
+                let seconds =
+                    oneasr_core::settings::clamp_chunk_target_seconds(value.round() as u32);
+                this.update_settings(cx, |s| s.chunk_target_seconds = seconds);
+            }
+        });
 
         // 首启（且不是带文件启动）：直接落在指南屏，而不是一个空队列（契约 #78）。
         let screen = first_screen(settings.welcome_done, !initial.is_empty());
@@ -505,6 +524,8 @@ impl OneAsrApp {
             progress: None,
             settings_snapshot: None,
             settings_dirty: false,
+            chunk_slider,
+            _chunk_slider_sub: Some(chunk_slider_sub),
             settings_tab: 0,
             hotwords: oneasr_core::HotwordStore::load().0,
             hotword_dirty: false,
@@ -2450,24 +2471,34 @@ impl OneAsrApp {
     }
 
     /// 放弃：回到最近一次成功落盘的那一份。
-    pub(crate) fn settings_discard(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn settings_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(snapshot) = self.settings_snapshot.take() {
             self.settings = snapshot;
         }
+        self.sync_chunk_slider(window, cx);
         self.settings_dirty = false;
         self.notice = Some(Notice::info(crate::i18n::t(L::SETTINGS_DISCARDED)));
         cx.notify();
     }
 
     /// 恢复默认：只改内存，保存才落盘（与其它字段一致）。
-    pub(crate) fn settings_reset_default(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn settings_reset_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let keep_ui = self.settings.ui_language.clone();
         self.settings = Settings::default();
         self.settings.ui_language = keep_ui;
         self.settings.normalize();
+        self.sync_chunk_slider(window, cx);
         self.settings_dirty = true;
         self.notice = Some(Notice::info(crate::i18n::t(L::DEFAULTS_RESTORED)));
         cx.notify();
+    }
+
+    /// 把设置里的秒数同步回 Slider（放弃 / 恢复默认之后）。
+    pub(crate) fn sync_chunk_slider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let seconds = self.settings.chunk_target_seconds as f32;
+        self.chunk_slider.update(cx, |state, cx| {
+            state.set_value(SliderValue::Single(seconds), window, cx);
+        });
     }
 
     /// 选目录（后台线程开对话框）。

@@ -6,18 +6,20 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};
+use gpui_kit::component::Selectable;
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::slider::Slider;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::*;
 use oneasr_core::settings::Settings;
 
 use crate::app::{DirTarget, DownloadTarget, OneAsrApp};
-use crate::design::tokens::{fs, radius, size, space};
+use crate::design::tokens::{fs, radius, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
 
@@ -42,7 +44,9 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 Button::new("settings-discard")
                     .ghost()
                     .label(t(L::S_DISCARD))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.settings_discard(cx))),
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.settings_discard(window, cx)
+                    })),
             );
     }
     row.child(
@@ -70,20 +74,25 @@ fn tab_labels() -> [&'static str; 5] {
 /// 顶条左侧：设置分区（Tab）。设置屏没有“当前对象”，分区就是它的上下文。
 /// 与保存按钮同一排，内容区从分区标题开始，五个屏的顶栏读法一致。
 pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let mut tabs = div().flex().items_center().gap(px(2.0));
-    for (ix, label) in tab_labels().iter().enumerate() {
-        tabs = tabs.child(
-            Toggle::new(ElementId::Name(format!("settings-tab-{ix}").into()))
-                .outline()
-                .checked(ix == app.settings_tab)
+    // 官方 ButtonGroup：一个轮廓、中间不开口，选中态由组件统一。
+    let buttons: Vec<Button> = tab_labels()
+        .iter()
+        .enumerate()
+        .map(|(ix, label)| {
+            Button::new(ElementId::Name(format!("settings-tab-{ix}").into()))
                 .label(*label)
-                .tooltip(*label)
-                .on_click(cx.listener(move |this, _: &bool, _, cx| {
-                    this.set_settings_tab(ix, cx);
-                })),
-        );
-    }
-    tabs.into_any_element()
+                .selected(ix == app.settings_tab)
+        })
+        .collect();
+    ButtonGroup::new("settings-tabs")
+        .outline()
+        .children(buttons)
+        .on_click(cx.listener(|this, ixs: &Vec<usize>, _, cx| {
+            if let Some(ix) = ixs.first() {
+                this.set_settings_tab(*ix, cx);
+            }
+        }))
+        .into_any_element()
 }
 
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
@@ -410,17 +419,22 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     })
                 },
             ))
-            .child(stepper_row(
+            .child(field(
+                &ink,
                 t(L::S_CHUNK_SEC),
                 t(L::S_CHUNK_SEC_DESC),
-                s.chunk_target_seconds as usize,
-                cx,
-                |this, delta, cx| {
-                    this.update_settings(cx, |s| {
-                        s.chunk_target_seconds =
-                            (s.chunk_target_seconds as isize + delta as isize).max(0) as u32
-                    })
-                },
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S4))
+                    .child(Slider::new(&app.chunk_slider).flex_1())
+                    .child(
+                        div()
+                            .w(px(64.0))
+                            .text_size(px(fs::META))
+                            .text_color(ink.muted)
+                            .child(i18n::duration_s(s.chunk_target_seconds as u64)),
+                    ),
             )),
     );
 
@@ -540,8 +554,8 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                         Button::new("settings-reset")
                             .ghost()
                             .label(t(L::S_RESET))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.settings_reset_default(cx);
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.settings_reset_default(window, cx);
                             })),
                     ),
             ),
@@ -782,25 +796,25 @@ fn seg3(
     selected: usize,
     cx: &mut Context<OneAsrApp>,
     on_pick: impl Fn(&mut OneAsrApp, usize, &mut Context<OneAsrApp>) + Clone + 'static,
-) -> Stateful<Div> {
-    let mut row = div()
-        .id(ElementId::Name(format!("seg-{id}").into()))
-        .flex()
-        .items_center()
-        .gap(px(2.0));
-    for (ix, label) in labels.into_iter().enumerate() {
-        let on_pick = on_pick.clone();
-        row = row.child(
-            Toggle::new(ElementId::Name(format!("{id}-{ix}").into()))
-                .outline()
-                .h(px(size::CONTROL_BAR))
-                .checked(ix == selected)
+) -> impl IntoElement {
+    let buttons: Vec<Button> = labels
+        .into_iter()
+        .enumerate()
+        .map(|(ix, label)| {
+            Button::new(ElementId::Name(format!("{id}-{ix}").into()))
                 .label(label)
-                .tooltip(label)
-                .on_click(cx.listener(move |this, _: &bool, _, cx| on_pick(this, ix, cx))),
-        );
-    }
-    row
+                .selected(ix == selected)
+        })
+        .collect();
+    ButtonGroup::new(ElementId::Name(format!("seg-{id}").into()))
+        .outline()
+        .small()
+        .children(buttons)
+        .on_click(cx.listener(move |this, ixs: &Vec<usize>, _, cx| {
+            if let Some(ix) = ixs.first() {
+                on_pick(this, *ix, cx);
+            }
+        }))
 }
 
 /// 两选一的分段控件（同一套形态，少一格）。
@@ -810,24 +824,25 @@ fn seg2(
     selected: usize,
     cx: &mut Context<OneAsrApp>,
     on_pick: impl Fn(&mut OneAsrApp, usize, &mut Context<OneAsrApp>) + Clone + 'static,
-) -> Stateful<Div> {
-    let mut row = div()
-        .id(ElementId::Name(format!("seg-{id}").into()))
-        .flex()
-        .items_center()
-        .gap(px(2.0));
-    for (ix, label) in labels.into_iter().enumerate() {
-        let on_pick = on_pick.clone();
-        row = row.child(
-            Toggle::new(ElementId::Name(format!("{id}-{ix}").into()))
-                .outline()
-                .h(px(size::CONTROL_BAR))
-                .checked(ix == selected)
+) -> impl IntoElement {
+    let buttons: Vec<Button> = labels
+        .into_iter()
+        .enumerate()
+        .map(|(ix, label)| {
+            Button::new(ElementId::Name(format!("{id}-{ix}").into()))
                 .label(label)
-                .on_click(cx.listener(move |this, _: &bool, _, cx| on_pick(this, ix, cx))),
-        );
-    }
-    row
+                .selected(ix == selected)
+        })
+        .collect();
+    ButtonGroup::new(ElementId::Name(format!("seg-{id}").into()))
+        .outline()
+        .small()
+        .children(buttons)
+        .on_click(cx.listener(move |this, ixs: &Vec<usize>, _, cx| {
+            if let Some(ix) = ixs.first() {
+                on_pick(this, *ix, cx);
+            }
+        }))
 }
 
 /// 输出格式开关：至少留一个（关掉最后一个时按钮禁用）。
