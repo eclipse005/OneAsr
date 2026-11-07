@@ -172,9 +172,9 @@ pub mod L {
     pub const HISTORY_SELECT_ALL: Str = Str::new("全选", "Select all");
     pub const HISTORY_EXPORT: Str = Str::new("导出", "Export");
     pub const HISTORY_DELETE: Str = Str::new("删除", "Delete");
-    pub const HISTORY_DELETE_CONFIRM: Str = Str::new(
-        "再点一次「删除」会连历史文件一起删掉",
-        "Click Delete again to remove the history files too",
+    pub const HISTORY_DELETE_DESC: Str = Str::new(
+        "会同时删除磁盘上的历史文件，无法撤销。",
+        "The history files on disk are deleted too. This cannot be undone.",
     );
     pub const HISTORY_EXPORT_TITLE: Str = Str::new("导出历史", "Export history");
     pub const HISTORY_EXPORT_FORMATS: Str = Str::new("选择格式", "Formats");
@@ -608,6 +608,14 @@ pub fn history_exported(written: usize, skipped: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("已导出 {written} 个文件（跳过 {skipped} 个）"),
         UiLang::En => format!("Exported {written} files ({skipped} skipped)"),
+    }
+}
+
+/// `删除 2 条历史？` / `Delete 2 history entries?`。
+pub fn history_delete_title(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("删除 {n} 条历史？"),
+        UiLang::En => format!("Delete {n} history entries?"),
     }
 }
 

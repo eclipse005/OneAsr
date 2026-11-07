@@ -3,16 +3,19 @@
 //! 不复制转写流程：这一屏只读 `{app_root}/history/*`，导出就是把选中的记录
 //! 按格式复制到用户挑的目录。格式以当时真正存下来的为准，缺 TXT 时从字幕派生。
 
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
-use crate::app::{HistoryExport, OneAsrApp};
+use crate::app::OneAsrApp;
 use crate::design::ink;
 use crate::design::tokens::{fs, radius, size, space};
 use crate::i18n::{self, L, t};
@@ -49,23 +52,16 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     cx.listener(move |this, on: &bool, _, cx| this.toggle_all_history(*on, cx)),
                 ),
         )
-        .child(
-            Button::new("history-export")
-                .secondary()
-                .icon(IconName::Download)
-                .label(t(L::HISTORY_EXPORT))
-                .disabled(selected == 0)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.begin_history_export(cx))),
-        )
+        .child(export_popover(app, selected, cx))
         .child(
             Button::new("history-delete")
                 .ghost()
                 .icon(IconName::Trash)
                 .label(t(L::HISTORY_DELETE))
                 .disabled(selected == 0)
-                .on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.delete_history_selected(cx)),
-                ),
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.confirm_delete_history(window, cx)
+                })),
         )
         .into_any_element()
 }
@@ -136,76 +132,77 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex()
         .flex_col();
     page = page.child(content);
-    if let Some(export) = app.history_export.as_ref() {
-        page = page.child(export_overlay(
-            export,
-            app.selected_history_entries().len(),
-            cx,
-        ));
-    }
     page.into_any_element()
 }
 
-/// 导出菜单：贴着顶条右侧的小面板，不再用居中大遮罩。
-fn export_overlay(
-    export: &HistoryExport,
-    selected: usize,
-    cx: &mut Context<OneAsrApp>,
-) -> AnyElement {
-    let ink = ink(cx);
-    let mut formats = div().flex().flex_col().gap(px(space::S2));
-    // 固定显示顺序：SRT → TXT → ASS。BTreeSet 的字母序会把 ASS 顶到最前面。
-    for format in ["srt", "txt", "ass"]
+/// 导出菜单：官方 `Popover`，定位、Esc、点击外部关闭与焦点归还都由组件负责。
+fn export_popover(app: &OneAsrApp, selected: usize, cx: &mut Context<OneAsrApp>) -> Popover {
+    type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+    type BoolHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+    type OpenHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+    let open = app.history_export.is_some();
+    let available = crate::history::available_formats(&app.selected_history_entries());
+    let formats = app
+        .history_export
+        .as_ref()
+        .map(|e| e.formats.clone())
+        .unwrap_or_else(|| available.clone());
+    let items: Vec<(String, bool, BoolHandler)> = ["srt", "txt", "ass"]
         .into_iter()
-        .filter(|f| export.available.contains(*f))
-    {
-        let checked = export.formats.contains(format);
-        let name = format.to_ascii_uppercase();
-        let format = format.to_owned();
-        formats = formats.child(
-            Checkbox::new(ElementId::Name(format!("hist-menu-{format}").into()))
-                .checked(checked)
-                .label(name)
-                .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                    this.toggle_history_export_format(&format, *on, cx)
-                })),
-        );
-    }
+        .filter(|f| available.contains(*f))
+        .map(|format| {
+            let id = format.to_owned();
+            let checked = formats.contains(format);
+            let handler: BoolHandler = Rc::new(cx.listener(move |this, on: &bool, _, cx| {
+                this.toggle_history_export_format(&id, *on, cx);
+            }));
+            (format.to_owned(), checked, handler)
+        })
+        .collect();
+    let on_open: OpenHandler = Rc::new(cx.listener(|this, open: &bool, _, cx| {
+        if *open {
+            this.begin_history_export(cx);
+        } else {
+            this.history_export = None;
+            cx.notify();
+        }
+    }));
+    let cancel: ClickHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+        this.history_export = None;
+        cx.notify();
+    }));
+    let confirm: ClickHandler =
+        Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_history_export_dir(cx)));
 
-    div()
-        .absolute()
-        .top(px(0.0))
-        .left(px(0.0))
-        .right(px(0.0))
-        .bottom(px(0.0))
-        // 透明背板：点空白处收菜单；面板是它的兄弟节点，点面板不会关。
-        .child(
-            div()
-                .id("history-export-backdrop")
-                .absolute()
-                .top(px(0.0))
-                .left(px(0.0))
-                .right(px(0.0))
-                .bottom(px(0.0))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.history_export = None;
-                    cx.notify();
-                })),
+    Popover::new("history-export-popover")
+        .open(open)
+        .on_open_change(move |open, window, cx| on_open(open, window, cx))
+        .trigger(
+            Button::new("history-export")
+                .secondary()
+                .icon(IconName::Download)
+                .label(t(L::HISTORY_EXPORT))
+                .disabled(selected == 0),
         )
-        .child(
+        .content(move |_, _, cx| {
+            let ink = ink(cx);
+            let mut rows = div().flex().flex_col().gap(px(space::S2));
+            for (format, checked, handler) in &items {
+                let name = format.to_ascii_uppercase();
+                let handler = handler.clone();
+                rows = rows.child(
+                    Checkbox::new(ElementId::Name(format!("history-fmt-{format}").into()))
+                        .checked(*checked)
+                        .label(name)
+                        .on_click(move |on, window, cx| handler(on, window, cx)),
+                );
+            }
             div()
-                .absolute()
-                .top(px(space::S2))
-                .right(px(space::S6))
-                .w(px(260.0))
+                .w(px(240.0))
                 .p(px(space::S4))
                 .flex()
                 .flex_col()
                 .gap(px(space::S3))
-                .rounded(px(radius::CARD))
-                .border_1()
-                .border_color(ink.border)
-                .bg(ink.surface)
                 .child(
                     div()
                         .flex()
@@ -227,17 +224,11 @@ fn export_overlay(
                 )
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(space::S2))
-                        .child(
-                            div()
-                                .text_size(px(fs::META))
-                                .text_color(ink.faint)
-                                .child(t(L::HISTORY_EXPORT_FORMATS)),
-                        )
-                        .child(formats),
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .child(t(L::HISTORY_EXPORT_FORMATS)),
                 )
+                .child(rows)
                 .child(
                     div()
                         .flex()
@@ -248,24 +239,24 @@ fn export_overlay(
                                 .ghost()
                                 .small()
                                 .label(t(L::HISTORY_EXPORT_CANCEL))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.history_export = None;
-                                    cx.notify();
-                                })),
+                                .on_click({
+                                    let cancel = cancel.clone();
+                                    move |e, w, cx| cancel(e, w, cx)
+                                }),
                         )
                         .child(
                             Button::new("history-export-confirm")
                                 .primary()
                                 .small()
                                 .label(t(L::HISTORY_EXPORT))
-                                .disabled(export.formats.is_empty())
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.pick_history_export_dir(cx)
-                                })),
+                                .disabled(formats.is_empty())
+                                .on_click({
+                                    let confirm = confirm.clone();
+                                    move |e, w, cx| confirm(e, w, cx)
+                                }),
                         ),
-                ),
-        )
-        .into_any_element()
+                )
+        })
 }
 
 fn empty_body(ink: &crate::design::Ink) -> AnyElement {

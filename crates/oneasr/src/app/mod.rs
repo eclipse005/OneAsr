@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use oneasr_core::settings::Settings;
 
@@ -322,8 +323,6 @@ pub(crate) struct OneAsrApp {
     history_query: String,
     /// 导出面板（None = 没在导出）。
     pub(crate) history_export: Option<HistoryExport>,
-    /// 删除历史需要第二声确认（历史目录一并删除，不可撤销）。
-    history_confirm: Option<Instant>,
     /// 当前这一批的成败计数（None = 没在跑一批）。
     batch: Option<BatchState>,
     /// 上一个 Done/Failed 之后是否已经推进过队列（防 Exited 重复推进）。
@@ -529,7 +528,6 @@ impl OneAsrApp {
             history_sub: None,
             history_query: String::new(),
             history_export: None,
-            history_confirm: None,
             batch: None,
             advanced: false,
             run_started: None,
@@ -2734,7 +2732,6 @@ impl OneAsrApp {
         } else {
             self.history_checked.remove(id);
         }
-        self.history_confirm = None;
         cx.notify();
     }
 
@@ -2752,7 +2749,6 @@ impl OneAsrApp {
                 self.history_checked.remove(&id);
             }
         }
-        self.history_confirm = None;
         cx.notify();
     }
 
@@ -2776,7 +2772,6 @@ impl OneAsrApp {
             formats: available.clone(),
             available,
         });
-        self.history_confirm = None;
         cx.notify();
     }
 
@@ -2860,21 +2855,31 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    /// 删除勾选的历史：第二声确认之后连磁盘目录一起删（不可撤销）。
-    pub(crate) fn delete_history_selected(&mut self, cx: &mut Context<Self>) {
+    /// 删除确认走官方 `AlertDialog`：说清对象与不可撤销，确认后才删。
+    pub(crate) fn confirm_delete_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.history_checked.is_empty() {
             return;
         }
-        let armed = self
-            .history_confirm
-            .is_some_and(|at| at.elapsed() < CLEAR_CONFIRM_WINDOW);
-        if !armed {
-            self.history_confirm = Some(Instant::now());
-            self.notice = Some(Notice::warn(crate::i18n::t(L::HISTORY_DELETE_CONFIRM)));
-            cx.notify();
-            return;
-        }
-        self.history_confirm = None;
+        let count = self.history_checked.len();
+        let weak = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let weak = weak.clone();
+            alert
+                .confirm()
+                .title(crate::i18n::history_delete_title(count))
+                .description(crate::i18n::t(L::HISTORY_DELETE_DESC))
+                .ok_text(crate::i18n::t(L::HISTORY_DELETE))
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                .cancel_text(crate::i18n::t(L::HISTORY_EXPORT_CANCEL))
+                .on_ok(move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| this.delete_history_now(cx));
+                    true
+                })
+        });
+    }
+
+    /// 真正删除勾选的历史（连磁盘目录一起删，不可撤销）。
+    fn delete_history_now(&mut self, cx: &mut Context<Self>) {
         let ids = self.history_checked.clone();
         let mut kept = Vec::new();
         let mut removed = 0usize;

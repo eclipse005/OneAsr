@@ -7,7 +7,9 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable};
@@ -838,9 +840,8 @@ fn format_toggle(
 ) -> impl IntoElement {
     let only_one = checked && enabled == 1;
 
-    Toggle::new(ElementId::Name(format!("fmt-{id}").into()))
-        .outline()
-        .h(px(size::CONTROL_BAR))
+    // 官方 Checkbox：独立多选就用它，不用 Toggle 冒充。
+    Checkbox::new(ElementId::Name(format!("fmt-{id}").into()))
         .checked(checked)
         .disabled(only_one)
         .label(label)
@@ -998,6 +999,15 @@ fn download_row(
     );
 
     if busy {
+        if let Some(pct) = app.downloading.get(&key) {
+            row = row.child(
+                Progress::new(ElementId::Name(
+                    format!("dl-progress-{}", status.label).into(),
+                ))
+                .value(*pct as f32 / 100.0)
+                .w(px(140.0)),
+            );
+        }
         row = row.child(
             Button::new(ElementId::Name(
                 format!("dl-cancel-{}", status.label).into(),
