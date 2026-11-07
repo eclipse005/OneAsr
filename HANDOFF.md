@@ -1,71 +1,286 @@
 # OneAsr 2.0.0 交接说明（HANDOFF）
 
-> 这份文件是给**接手的 AI**看的。读完后从「待办」里第一个 ⬜ 接着做，不要重做已完成的。
-> 最后更新：2026-11-06 晚 —— 评审后按 P0 → P1 → P2 全做完，统计屏增强，
-> 并与主仓 `D:/OneAsr` 做了只读功能对比（见「主仓功能对比」）；全套门禁真实全绿。
-> **80 条功能契约仍未逐条核对**，那是下一轮真正的主线；未 push / 未打 tag / 未发版。
+> **给接手的 AI**：先看「0 接手第一步」，再看「3 下一步做什么」，从 3.A 的第一条 ⬜ 开始。
+> 「4 已完成的」不要重做。
+>
+> 最后更新：2026-11-07 09:45 ｜ 代码基线 HEAD `84c4da0`（本文件的重写在它之后提交）
+> ｜ 工作树干净 ｜ 七条门禁全绿（666 passed / 2 ignored）
+> **未 push / 未打 tag / 未发版。**
 
-## 一句话现状
+## 0. 接手第一步（10 分钟）
 
-OneAsr 已从 Electron / 旧 GPUI 壳重写成**纯 Rust + gpui-kit 0.9.0** 的单一桌面应用，
-版本号 **2.0.0**，六屏（队列 / 文稿 / 热词 / 统计 / 设置 / 指南）全部接完、界面文案全双语、
-Windows 便携包 64.9 MB 已能打包并跑通一次真实转写。**剩下的是逐按钮真机点验 + 80 条功能契约。**
+**先读这四份，别跳：**
 
-## 仓库与分支
+| 文件 | 为什么必须读 |
+|---|---|
+| 本文 | 现状、待办、坑、设计约束、真机操作方式 |
+| `docs/design/features.md` | **80 条功能契约（§1）+ 12 条行为契约（§2），唯一判据** |
+| `docs/design/visual.md`、`screens.md` | 改 UI 必须遵守的视觉与分屏规格 |
+| `docs/design/motion.md` | 动效常量与文档由门禁绑定，改一边必须改另一边 |
+
+**再跑这几条，确认起点是绿的**（`cd /d/OneAsr-gpui-kit`，`--offline` 必须带）：
+
+```bash
+cargo check  --locked --offline --workspace --all-targets          # 0 警告
+cargo clippy --locked --offline --workspace --all-targets -- -D warnings
+cargo test   --locked --offline -p oneasr-core -p oneasr           # 666 passed / 2 ignored（壳 57 / 1）
+python scripts/verify-i18n.py
+python scripts/verify-version.py --tag v2.0.0
+python scripts/verify-motion.py
+cargo fmt --all --check
+```
+
+有一条红就先修到绿，不要带着红基线改 UI。
+
+> ⚠️ **别去找"未提交的改动"**：`git status` 现在是空的。本文旧版写过"有一批未提交改动"，
+> 那是 11-06 的状态，已提交，那段描述作废。
+
+## 1. 一句话现状
+
+OneAsr 已从 Electron / 旧 GPUI 壳重写成**纯 Rust + gpui-kit 0.9.0** 的单一桌面应用，版本 **2.0.0**。
+六屏（队列 / 文稿 / 热词 / 统计 / 设置 / 指南）全部接完、界面文案全双语、便携包 64.9 MB 能打包并跑通真实转写。
+**UI 打磨与 P0–P2 评审项已完成；没完成的是「80 条功能契约逐条核对」和「剩余按钮真机点验」。**
+
+## 2. 仓库与分支
 
 | 项 | 值 |
 |---|---|
-| 工作目录 | `D:/OneAsr-gpui-kit`（git worktree，分支 `gpui-kit`） |
-| 主仓 | `D:/OneAsr`（`feat/electron-ui` 旧线，**不要动**） |
-| 版本 | `Cargo.toml` → 2.0.0（唯一出处） |
-| 便携包 | `release/OneAsr_2.0.0_windows_portable.zip`（64.9 MB） |
-| 设计文档 | `docs/design/{README,visual,motion,screens,architecture,features}.md`（要遵守） |
-| 发布说明 | `docs/release-notes/v2.0.0.md`（已写好双语） |
+| 工作目录 | `D:/OneAsr-gpui-kit`（git worktree，分支 `gpui-kit`，直接提交，不走 PR） |
+| 主仓 | `D:/OneAsr`（`feat/electron-ui` 旧线，**绝对不要动**） |
+| 版本 | `Cargo.toml` → `[workspace.package] version = "2.0.0"`（唯一出处） |
+| 便携包 | `release/OneAsr_2.0.0_windows_portable.zip`（64.9 MB，11-07 09:22 重打） |
+| 设计文档 | `docs/design/{README,visual,motion,screens,architecture,features}.md` |
+| 发布说明 | `docs/release-notes/v2.0.0.md`（双语，已写好） |
+| 引擎 | `crates/oneasr-core`（37k 行、609 tests；**一行都不要改**，壳只调用） |
+| 壳 | `crates/oneasr`（`main.rs` / `app/` / `ui/` / `design/`；57 tests） |
 
-最近三次提交：
+最近的关键提交（交接文档的重写提交在它们之后；最新一条以 `git log -1` 为准）：
 
 ```
-8984dd4 fix(app): 添加按钮开不出对话框；只拖视频不再自动挂同名文稿
-f1124a7 feat(i18n): 界面文案全部走上双语表，版本 2.0.0 收尾
-582b0f0 build: Windows 便携包 64.8 MB（对比 Electron 219.6 MB / 旧 GPUI 81 MB）
+84c4da0 docs(handoff): 补热词屏与便携包解包开屏的点验记录
+f482abf fix(hotwords): 空组提示不再让人以为只能导入，加词入口与词数左沿对齐
+38e6a8c feat(ui): 按设计评审落地 P0–P2，统计屏重做并补回旧版功能
+fafea2e fix(ui): 队列行可分辨、动作收敛、破坏性操作可撤销、语言直选与空态重做
+6020878 docs: 交接说明 —— 状态、待办、门禁、坑，以及 80 条功能对齐契约
 ```
 
-**未提交的改动**（本轮做完 #1/#2 的产物，别丢）：`design/tokens.rs`、`i18n.rs`、`ui/{chrome,guide,hotwords,queue,settings,transcript}.rs`、`docs/design/visual.md`。
+## 3. 下一步做什么（只做这三件，按顺序）
 
-## 待办（按顺序做，做完一项就更新本文件）
+### 3.A 主线：80 条功能契约逐条核对（0 / 80）
 
-1. ✅ 字号收敛：文本三档 12 / 14 / 20 + 数字 28（`design/tokens.rs` 的 `fs` 模块；
-   `CELL` / `PILL` / `TITLE` 已删除，别再加回来）。
-2. ✅ **去重复状态**：状态胶囊与「文稿 · N 行」按钮统一加 1px `ink.control` 描边
-   （`design/mod.rs` 新增这一档，从主题 `muted_foreground` 派生），选中行仍是 `accent_soft`。
-   **顺手修了一个同构 bug**：主题里 `raised` 与 `accent_soft` 都是 `t.secondary`，
-   所以"把选中色改成 raised"根本无效，且原来的 hover 也用它 —— 鼠标划过哪行都像被选中。
-   现在非选中行 hover 只降到页面地面色。截图 `target/shot-31-selected.png`：三者可分辨。
-3. ✅ **队列行动作收敛**：📁 / 🗑 收进行尾 `⋯` 菜单（原版 `DropdownMenu` + `PopupMenuItem`）。
-   「加文稿」核对后发现代码里**本来就是**直接开文件对话框（`open_transcript_for` 无文稿 →
-   `pick_transcript`），交接说明写的是旧状态，不用再改。
-4. ✅ **破坏性操作**：`clear_all` / `remove_task` 改成 5 秒可撤销：整份队列快照 +
-   状态栏一句话 +「撤销」按钮；过期由 100ms 消息泵清掉。新增两个单测做过断骨验证
-   （把"不删行 / 撤销永不过期"还原后两条都红，恢复后 53 passed / 1 ignored）。
-5. ✅ **语言直选**：11 种一次选中的下拉，当前项打勾；`cx.listener` 造好的 handler 包 `Rc`
-   才能进 `Fn` 形状的菜单 builder。真机点 English 后 chip 变 `识别语言：English`。
-6. ✅ **指南屏与空态**：三步改成一条列表 + 1px 分隔线、数字序号，整体状态只在顶部说一次；
-   队列 / 文稿空态去掉 `border_dashed`，改 `raised` 底色 + `fs::SECTION` 大号文字
-   （文稿屏外面那层容器不是 flex，必须补 `h_full()` 才不会只剩一条灰横幅）。
-   `docs/design/visual.md` §6 与 `docs/design/screens.md` §3.3 / §4 / §8 已同步。
-7. 🔄 **逐按钮真机点验**：本轮点过的一批见「点验记录」；**仍有一批没点到**，见该节末尾。
-8. ⬜ **功能契约 80 条逐条核对**（`docs/design/features.md` §1.1–§1.10）。**没做。**
-   这是真正的主线，UI 好看不能替代它；接手后从这里开始。
-9. ✅ 收尾：门禁六条全绿；`release/OneAsr_2.0.0_windows_portable.zip` 重打（64.9 MB），
-   解包到 `target/portable-check/`、接上模型 junction 后 `--run` 跑通（产物落解包目录的
-   `output/sample.srt` + `.timeline.json`）；本轮改动已**本地提交**，未 push / 未打 tag / 未发版。
+**为什么这是主线**：UI 好看不能替代功能。判据不是印象，是 `docs/design/features.md`
+§1.1–§1.10 的 80 条，每条都有「来源（G/E/C）」与「验收」两列。**80 条全绿才算 parity 完成。**
 
-## 点验记录（2026-11-06，全程后台）
+标签含义：**G** = 旧 GPUI 壳有 · **E** = Electron 线有 · **C** = core / CLI 提供。
+标 G+E 的两边都有、语义必须一致；**只标 E 的是 Electron 补齐而旧壳没有的 —— 也要做**，
+不许用"旧壳没有"当理由略过。
+
+**怎么做一条：**
+
+1. 读契约的「功能 / 来源 / 验收」三格，明确"行为等价"到底指什么。
+2. 到代码里找实现（见 §5 文件地图）。有单测就跑；没有就补一个。
+3. 验收写「手动」的，在真机窗口里点一遍（§7，全程后台，不抢鼠标键盘）。
+4. 留证据：**单测名 / 截图路径 / 手动步骤与结果**，三者至少一项。**"看起来做了"不算过。**
+5. 做完一条就记进下表（或 commit 正文），别攒到最后一次性补记录。
+
+**进度表**（每核对完一条，把编号写进「已核对」，「发现的缺口」写缺什么）：
+
+| 节 | 编号 | 条数 | 已核对 | 发现的缺口 |
+|---|---|---|---|---|
+| §1.1 导入 | 1–6 | 6 | — | — |
+| §1.2 队列行 | 7–19 | 13 | — | — |
+| §1.3 运行 | 20–28 | 9 | — | — |
+| §1.4 文稿 | 29–36 | 8 | — | — |
+| §1.5 热词 | 37–41 | 5 | — | — |
+| §1.6 模型与下载 | 42–49 | 8 | — | — |
+| §1.7 设置 | 50–64 | 15 | — | — |
+| §1.8 统计 | 65–69 | 5 | — | — |
+| §1.9 系统与壳 | 70–77 | 8 | — | — |
+| §1.10 引导 | 78–80 | 3 | — | — |
+| **合计** | 1–80 | **80** | **0** | — |
+
+> 核对前先看 §8 的「主仓功能对比」，那里已经点出了一批明确缺口，能少走弯路；
+> 但那张表是 11-06 的只读盘点，**不能代替逐条核对**。
+
+### 3.B 剩余按钮真机点验（用户最在意）
+
+已经点过的见 §9，别重复。**还没点过的**（点一个划一个）：
+
+- 队列：⬜ 停止转写 ⬜ 全部开始（多任务）⬜ 应用到全部 ⬜ 打开输出文件
+- 文稿：⬜ 选择文稿 ⬜ 智能断句 ⬜ 美化 ⬜ 重新读取 ⬜ 移除文稿 ⬜ 上一条 / 下一条 ⬜ 返回队列
+- 热词：⬜ 新建词组 ⬜ 导入词表 ⬜ 保存 ⬜ 改名（Enter 与失焦两种）⬜ 删词 ⬜ 删组 ⬜ 切组
+- 设置：⬜ 五个分页 ⬜ 保存 ⬜ 放弃 ⬜ 恢复默认 ⬜ 复制路径 ⬜ 四个「选择目录」
+  ⬜ 推理后端分段 ⬜ 输出格式互斥 ⬜ 模型行下载与取消
+- 指南：⬜ 选择模型目录 ⬜ 去设置 ⬜ 设置输出 ⬜ 添加文件
+- 托盘：⬜ 显示窗口 ⬜ 退出 ⬜ 勾上 `close_to_tray` 后点 ×（任务应继续跑）
+- 键盘：⬜ Tab 顺序 ⬜ Esc 关浮层 / 取消改名 ⬜ Enter 提交 ⬜ 可点元素都有 accessible name
+
+规则：
+
+- 每个问题**当场修、修完再验**，不要最后一次性修一堆。
+- 记录写进 §9，格式「按钮 → 预期 → 实际（通过 / 修了什么）」。
+- 文件对话框（添加 / 加文稿 / 选目录）在后台**无法代选文件**（系统模态）：只验
+  "能打开、取消能归位"，选文件本身请用户人工走一遍。**不要为了验它去抢鼠标键盘。**
+
+### 3.C 已知功能缺口（只优化、只增加，绝不砍功能）
+
+按优先级：
+
+1. 每行热词组选择（受该行语言约束，换语言后失效绑定自动清）
+2. 用时明细（每阶段耗时 + 总耗时，来自 CLI `timing` 事件）
+3. 文稿行内编辑并保存回文件（锁定态拒绝）
+4. 任务日志：打开 / 清空 / 定位
+5. Esc 浮层栈与完整键盘导航
+6. 文稿时间码列（**可能需要 core 保留时间轴，见下**）
+7. 批量勾选（批量开始 / 删除）与「取消全部」的入口
+8. 统计 30 天趋势的 hover 明细卡（现在只有 aria label）
+9. 设计债：设置屏仍是"大灰托盘"，与其余屏的"列表 + 1px 分隔线"不一致
+
+> ⑥ 的难点：core 的 `StagedTranscript` 只留文本，时间码要靠源文件重新解析。
+> **`crates/oneasr-core` 是"不要改"的**：先在壳里想别的办法（例如读源 `.srt` / 调 CLI）；
+> 确实必须动 core，**先问用户**，别擅自改。
+
+**需要用户拍板、别自己定的三件事：**
+
+1. `features.md` §6 的开放项：重复加入同一路径是否去重、是否加单实例锁、文件夹拖入递归深度。
+2. 文稿时间码列如果必须动 `oneasr-core`（契约要求时间轴，而 core 现在只留文本）。
+3. 任何"砍功能换简洁"的方案 —— 用户明确要求**只优化、只增加**。
+
+## 4. 已完成的（别重做）
+
+| # | 做了什么 | 关键点（别改回去） |
+|---|---|---|
+| 1 | 字号收敛三档 | `fs::{META 12, BODY 14, SECTION 20}` + 数字 `FIGURE 28`；`CELL` / `PILL` / `TITLE` 已删，别加回来 |
+| 2 | 队列行三者可分辨 | 选中行 `accent_soft`；状态胶囊与「文稿 · N 行」按钮加 1px `ink.control`（从主题 `muted_foreground` 派生）；非选中行 hover 只降到 `ink.bg` |
+| 3 | 行动作收敛 | 📁 / 🗑 收进行尾 `⋯`；行内只留 ▶/停止 + 状态 + 文稿入口；「加文稿」直接开文件对话框，不跳屏 |
+| 4 | 破坏性操作可撤销 | 清空 / 删行 / 移除文稿 → 5 秒快照撤销；过期由 100ms 消息泵清；两个单测做过断骨 |
+| 5 | 语言直选 | 11 种下拉、当前项打勾、可键盘操作；不再轮换 |
+| 6 | 指南与空态 | 指南 = 一条列表 + 1px 分隔线 + 序号；空态去掉虚线框，改 `raised` 底 + 大号文字 |
+| 7 | 统计屏重做 | 12 项 KPI、365 格热力（月份/星期刻度）、近 30 天趋势、按月/星期/语言、本次会话；全部来自账本已有字段，无假数据 |
+| 8 | 只增不减补回 | 热词手动加词、设置常驻保存入口、应用到全部、打开输出文件、批量结束汇总 |
+| 9 | 动效真的接线 | 行到达淡入 / 状态栏提示 / 撤销条；只引用 `design/motion.rs` 常量；`verify-motion.py` 会查 |
+| 10 | 交接收尾 | 便携包重打、解包 `--run` 跑通；`deliverable_count` 按格式数条目（修掉 SRT 3 倍虚高） |
+
+另外两处**容易再犯的坑**已经修了，别改回去：
+
+- 六屏外面那层 wrapper 必须 **`.flex_1().min_h_0().w_full().flex()`** —— 漏 `.flex()` 会让子元素的
+  `flex_1()` 全部失效，之前导致 5 个屏"看起来是空的"。
+- 主题里 `raised` 与 `accent_soft` 都是 `t.secondary`，所以"把选中色改成 raised"是无效的；
+  三者可分辨靠的是给胶囊加 `ink.control` 描边，不是换底色。
+
+> 统计屏 hero 显示的是**媒体时长**（`media_sec`），KPI 里的「处理耗时」是墙钟时间，
+> 两个数不相等是正常的（14 秒媒体跑了 59 秒），别当 bug 去"修"。
+
+## 5. 文件地图（改哪找哪）
+
+| 想改什么 | 去哪 |
+|---|---|
+| 启动参数 / 窗口 | `crates/oneasr/src/main.rs`（`--screen <name>`、`--run <media>`；142 行 `cx.activate(true)` 启动会激活一次窗口） |
+| 应用状态 / 消息 / 撤销 / 提示 | `app/mod.rs`：`OneAsrApp`、`Msg`、`apply()`、`start_pump()`（100ms）、`UndoState`、`Notice`、`deliverable_count()` |
+| 单任务状态机 / 行格式化 | `app/task.rs` |
+| CLI 子进程 / 事件流 | `app/runner.rs` |
+| 六屏 | `ui/{queue,transcript,hotwords,stats,settings,guide}.rs` |
+| 外壳 / 侧栏 / 标题栏 / 状态栏 | `ui/chrome.rs`；屏幕枚举与六屏包装在 `ui/mod.rs` |
+| 颜色 / 间距 / 字号 | `design/tokens.rs`（`ink`、`space`、`fs`、`radius`、`size`）+ `design/mod.rs` 的 `ink(cx)` |
+| 动效 | `design/motion.rs`（UI 层只许引用常量，不许裸写毫秒/曲线） |
+| 文案 | `i18n.rs`（`Str::new(zh, en)` + `t()`，带参数的写 helper） |
+| 功能契约 | `docs/design/features.md` |
+| 后台点验工具 | `scripts/backstage/`（启动 / 点击 / 截图 / 重绘，全程不抢焦点） |
+| 门禁脚本 | `scripts/verify-{i18n,version,motion}.py` + 两个 `test_verify_*.py` 自测 |
+
+## 6. 门禁（一条不能少）
+
+```bash
+cd /d/OneAsr-gpui-kit
+cargo check --locked --offline --workspace --all-targets      # 0 警告
+cargo clippy --locked --offline --workspace --all-targets -- -D warnings
+cargo test --locked --offline -p oneasr-core -p oneasr        # 666 passed / 2 ignored（壳 57 / 1）
+python scripts/verify-i18n.py                                 # 界面文案双语
+python scripts/verify-version.py --tag v2.0.0
+python scripts/verify-motion.py                               # 常量↔文档 + 业务层真的接线
+python scripts/test_verify_motion.py                          # 动效门禁自己的断骨自测
+python scripts/test_verify_i18n.py                            # 双语门禁自己的自测
+cargo fmt --all --check
+```
+
+- `--offline` **必须带**：本机到 crates.io 的索引经常失败。
+- **门禁要看真实退出码**：把输出管到 `tail` 会吞掉退出码，曾经因此打过一次假的「ALL GREEN」。
+  要么不加管道，要么 `set -euo pipefail`。
+- 改 UI 文案必须同步 `i18n.rs` 的双语表，否则 `verify-i18n.py` 会红。
+- 改 `design/tokens.rs` 必须同步 `docs/design/visual.md`。
+- 改 `design/motion.rs` 必须同步 `docs/design/motion.md` §2，且至少两个 UI 文件真的用上动画。
+- 新增测试要**断骨验证**：把修复还原后测试必须变红，否则等于没写。
+
+## 7. 真机操作手册（Windows）
+
+**编译 / 运行**
+
+```bash
+cargo build -p oneasr --release --offline        # 约 50-60 秒
+# 先杀进程，否则 exe 被占用会 "拒绝访问 (os error 5)"
+for pid in $(tasklist //FI "IMAGENAME eq oneasr.exe" //FO CSV //NH | awk -F'","' '{print $2}'); do taskkill //PID $pid //F; done
+./target/release/oneasr.exe --screen <queue|transcript|hotwords|stats|settings|guide> [媒体路径]
+```
+
+- `--run <媒体>`：启动即开跑。`--screen` 有时会被文件参数顶回队列屏，**每次截图确认屏别**。
+- `models` 是指向 `D:/OneAsr/models` 的 junction（**不要提交**）；没有它会显示「模型缺失」。
+
+**后台工具（已入库，`scripts/backstage/`，说明见该目录 README）**
+
+```bash
+# 后台启动：窗口可见但不激活、压在最底层
+pwsh -NoProfile -File scripts/backstage/start-bg.ps1 -AppArgs "--screen stats"
+# 列 UIA 树 / 按名字点 / 发按键 / 点完截图
+pwsh -NoProfile -File scripts/backstage/click-bg.ps1 -List
+pwsh -NoProfile -File scripts/backstage/click-bg.ps1 -Name "全部开始" -Out target\after.png
+pwsh -NoProfile -File scripts/backstage/click-bg.ps1 -Keys "ESC,TAB,ENTER"
+# 只截图 / 让后台窗口重绘
+pwsh -NoProfile -File scripts/backstage/shot-bg.ps1 -Out target\shot-x.png
+pwsh -NoProfile -File scripts/backstage/wake-bg.ps1
+```
+
+输出 `printwindow=True 1196x768` 才对；出现 `160x28` 说明抓到的是最小化窗口，
+先 `ShowWindow(hwnd, 9)` 恢复再截。
+
+**点按钮的两种方式**：`scripts/backstage/click-bg.ps1`（PostMessage，够快）；
+或 UIA 工具链 `find_roots` → `observe_ui` → `search_ui`/`expand_ui` 拿 `@eN` →
+`act_ui(stateId, actions:[{action:"press",ref:"@eN"}], expect:{text:"...", timeoutMs:5000})`。
+**每次动作后 stateId / UIA 树都会变**，必须重新 observe；拿旧 ref 去按会按到别的东西
+（踩过一次：把窗口最小化了）。
+
+**测试素材**
+
+- `target/会议录音 2026-11-05.wav`（7 秒）+ 同名 `.txt`（4 行）
+- `C:/Users/ADMIN/Videos/Donald Trump & Volodymyr Zelensky’s explosive White House fight IN FULL.mp4`
+  （48 MB / 3:59，用户实测用的就是这个）
+- 账本在 `{app_root}/stats.jsonl`，`--run` 一次写一条，统计屏才有数据。
+
+## 8. 主仓功能对比（2026-11-06 只读盘点 `D:/OneAsr`）
+
+Electron 源码在主仓提交 `39ff26a`（工作树当前没有 `apps/`，从 git 对象库只读检索），
+旧 GPUI 壳在 `crates/oneasr/`。**结论：不是所有功能都实现了。** 原则是只优化、只增加，
+绝不拿"简化"当理由砍掉旧版能力。这张表是线索，不是验收记录（验收仍以 §3.A 为准）。
+
+| 域 | 旧实现有 | 新壳状态 |
+|---|---|---|
+| 导入 | 多选/拖放/同批同名配对/单行换文稿/探针并发闸门 2/拖文稿到某行 | 前 4 项 ✅；并发闸门、拖到某行 ❌ |
+| 队列行 | 应用到全部、输出到文件/所在目录、用时明细、批量勾选、热词组按语言绑定 | 应用到全部 ✅、打开输出 ✅、打开目录 ✅、文稿/语言/分离 ✅；用时明细、批量勾选、热词组选择器 ❌ |
+| 运行 | 串行/顺序/取消/阶段进度/锁定/门禁/批量汇总/失败原因/崩溃恢复 | 全部 ✅（批量汇总已补）；「删除运行中先停后删」还差一步 |
+| 文稿 | 逐行/时间码/字数/断句/重读/移除/行内编辑保存/美化/格式约束 | 逐行 + 字数 ✅；**时间码列 ❌**、行内编辑保存 ❌；移除文稿已补撤销 ✅ |
+| 热词 | 组增删改/词表编辑/语言绑定/与设置同次提交/粗转降级 | 组增删改 ✅、手动加词 ✅、落盘 ✅；语言绑定 ❌、降级说明部分 |
+| 模型 | 四角色/下载取消进度/打开模型文件夹/重置配置/尺寸与对齐器切换 | 下载取消进度 ✅、尺寸切换 ✅；打开模型文件夹、重置配置 ❌ |
+| 设置 | 五分区/保存放弃恢复默认/复制路径/选目录/诊断日志打开清理 | 前四项 ✅；日志打开与清理 ❌ |
+| 统计 | 8 卡 / 30 天折线 / 90 天热力 / 语言条形 / 本次会话 / 悬停明细 | 已增强：12 项指标、365 格热力、30 天趋势、三列分布、本次会话；hover card ❌ |
+| 系统壳 | 标题栏/托盘/关窗到托盘/崩溃日志/任务日志/复制文本/Esc 浮层栈/快捷键 | 标题栏/托盘/关窗/崩溃日志/复制路径 ✅；任务日志三动作、Esc 浮层栈、完整快捷键 ❌ |
+| 引导 | 7 步 tour / 使用说明 6 tab / 跳过与 welcome_done | 指南屏三步 ✅；tour、使用说明、welcome_done ❌ |
+
+## 9. 点验记录（2026-11-06 ~ 11-07，全程后台）
 
 **方式（用户明确要求：不抢鼠标键盘）**：`CreateProcessW + SW_SHOWNOACTIVATE` 启动窗口并放
 `HWND_BOTTOM`；点击与按键一律 `PostMessage`（`WM_LBUTTONDOWN/UP`、`WM_KEYDOWN/UP`）；
 状态读 UIA 无障碍树；截图用 `PrintWindow(PW_RENDERFULLCONTENT)`。
-脚本在 `%TEMP%`（`startbg.ps1` / `postclick.ps1` / `printwin_big.ps1` / `wakebg.ps1`），不进仓库。
+脚本已入库：`scripts/backstage/{start,click,shot,wake}-bg.ps1`（用法与限制见该目录 `README.md`）。
+
 **坑**：窗口放到底层后 GPUI 仍更新 UIA 树，但 DWM 画面停在最后一帧（截图不变、树已变）。
 要抓某屏画面，用 `--screen <name>` 启动新实例抓初始帧；另外 `PostMessage` 前补一条
 `WM_ACTIVATE` / `WM_ACTIVATEAPP` 消息，后台窗口才会继续吃输入。
@@ -86,144 +301,40 @@ f1124a7 feat(i18n): 界面文案全部走上双语表，版本 2.0.0 收尾
 | 便携包解包跑一次 | 解包后能独立转写 | `target/portable-check2/`（新 zip 解出 + 模型 junction）`--run` 后产出 `output/sample.srt` / `sample.timeline.json`，账本 `cues:1`（修复前同一条字幕写 3）✓ |
 | 便携包解包开某屏 | 与开发构建一致 | 解包目录 `--screen hotwords` 截图与 `target/review-hotwords.png` **逐字节相同**（同 hash），说明 zip 里就是最新构建 ✓ |
 
-**没点到的**（下一轮继续）：文稿屏工具行四个按钮、热词屏新建·导入·保存·改名·删组、
-设置屏五个分页与保存·放弃·恢复默认·复制路径·四个选目录、模型下载与取消、指南四个按钮、
-托盘菜单、Tab 顺序、Esc 关浮层（ESC 消息发过，但后台窗口节流，没能确认）。
-文件对话框（添加 / 加文稿 / 选择目录）在后台无法代选文件，只验到"能打开、取消能归位"，
+**没点到的**：见 §3.B 的清单。文件对话框在后台无法代选文件，只验到"能打开、取消能归位"，
 真机上仍需人工走一遍。
 
-## 功能对齐（parity）—— 这是真正的主线，别只做"好看"
-
-**OneAsr 是原版，功能必须一条不少地对齐。** 判据不是我的印象，是仓库里的契约表：
-
-| 来源 | 位置 | 用途 |
-|---|---|---|
-| **功能契约 80 条** | `docs/design/features.md` §1.1–§1.10 | **唯一判据**。每条都有"来源（G/E/C）"与"验收"列 |
-| 行为契约 | 同文件 §2 | 必须逐条成立，最好写成测试 |
-| core 能力（不重写） | `crates/oneasr-core`（37k 行、583 测试） | 引擎已完备，壳只负责调用；**不要改 core** |
-| 旧实现（只作参考，不提交） | 主仓 `D:/OneAsr` 的 `apps/electron`（Electron 线）与 `crates/oneasr`（旧 GPUI 壳） | 行为有歧义时去读它，但**不要在那边改代码** |
-
-标签含义：**G** = 旧 GPUI 壳有、**E** = Electron 线有、**C** = core / CLI 提供的。
-标 G+E 的两边都有，语义必须一致；只标 E 的是 Electron 补齐而旧 GPUI 没有的 —— **也要做**。
-
-工作方式：打开 `features.md`，按 §1.1 → §1.10 逐节过，每完成一条就在你的 commit 正文或
-本文件末尾记一行「#编号 已对齐 + 验收方式」。**80 条全绿才算 parity 完成**，
-UI 打磨（下面的 2–8）是并行的质量线，不能替代它。
-
-### 主仓功能对比（2026-11-06，只读盘点 `D:/OneAsr`）
-
-Electron 源码在主仓提交 `39ff26a`（工作树当前没有 `apps/`，从 git 对象库只读检索），
-旧 GPUI 壳在 `crates/oneasr/`。**结论：不是所有功能都实现了。** 下面是差异，
-原则是只优化、只增加，绝不拿"简化"当理由砍掉旧版能力。
-
-| 域 | 旧实现有 | 新壳状态 |
-|---|---|---|
-| 导入 | 多选/拖放/同批同名配对/单行换文稿/探针并发闸门 2/拖文稿到某行 | 前 4 项 ✅；并发闸门、拖到某行 ❌ |
-| 队列行 | 应用到全部、输出到文件/所在目录、用时明细、批量勾选、热词组按语言绑定 | 应用到全部 ✅（本轮补）、打开输出 ✅（本轮补）、打开目录 ✅、文稿/语言/分离 ✅；用时明细、批量勾选、热词组选择器 ❌ |
-| 运行 | 串行/顺序/取消/阶段进度/锁定/门禁/批量汇总/失败原因/崩溃恢复 | 全部 ✅（批量结束汇总本轮补回）；「删除运行中先停后删」还差一步 |
-| 文稿 | 逐行/时间码/字数/断句/重读/移除/行内编辑保存/美化/格式约束 | 逐行 + 字数列表 ✅（本轮补真实字数列）；**时间码列 ❌**（core 的 `StagedTranscript` 只留文本，要恢复得 core 支持）、行内编辑保存 ❌；移除文稿已补撤销 ✅ |
-| 热词 | 组增删改/词表编辑/语言绑定/与设置同次提交/粗转降级 | 组增删改 ✅、手动加词 ✅（本轮补）、落盘 ✅；语言绑定 ❌、降级说明部分 |
-| 模型 | 四角色/下载取消进度/打开模型文件夹/重置配置/尺寸与对齐器切换 | 下载取消进度 ✅、尺寸切换 ✅；打开模型文件夹、重置配置 ❌ |
-| 设置 | 五分区/保存放弃恢复默认/复制路径/选目录/诊断日志打开清理 | 前四项 ✅；日志打开与清理 ❌ |
-| 统计 | 8 卡 / 30 天折线 / 90 天热力 / 语言条形 / 本次会话 / 悬停明细 | **本轮增强**：12 项指标、年度 365 格热力（月份+星期刻度）、近 30 天趋势、按月/按星期/按语言三列、本次会话、批量汇总；悬停某天只有 aria label，缺 hover card |
-| 系统壳 | 标题栏/托盘/关窗到托盘/崩溃日志/任务日志打开清空定位/复制文本/Esc 浮层栈/快捷键 | 标题栏/托盘/关窗/崩溃日志/复制路径 ✅；任务日志三动作、Esc 浮层栈、完整快捷键 ❌ |
-| 引导 | 7 步 tour / 使用说明 6 tab / 跳过与 welcome_done | 指南屏三步 ✅；tour、使用说明、welcome_done ❌ |
-
-**本轮新增/补回（只增不减）**：热词手动加词、设置常驻保存入口、移除文稿撤销、
-应用到全部、打开输出文件、批量结束汇总、统计 12 项指标 + 近 30 天趋势 + 按星期分布
-+ 本次会话、动效接线与 `verify-motion.py` 门禁、状态栏一次性提示 3 秒消失。
-
-**下一轮优先补**：① 每行热词组选择（含语言约束）② 用时明细展示 ③ 文稿行内编辑保存
-④ 任务日志打开/清空/定位 ⑤ Esc 浮层栈与键盘导航 ⑥ 时间码列（需 core 保留时间轴）
-⑦ 批量勾选与「取消全部」⑧ 30 天趋势补 hover card。80 条契约仍要逐条打勾。
-
-## 门禁（一条不能少）
-
-```bash
-cd /d/OneAsr-gpui-kit
-cargo check --locked --offline --workspace --all-targets      # 0 警告
-cargo clippy --locked --offline --workspace --all-targets -- -D warnings
-cargo test --locked --offline -p oneasr-core -p oneasr        # 现在 57 passed / 1 ignored（壳）
-python scripts/verify-i18n.py                                 # 界面文案双语
-python scripts/verify-version.py --tag v2.0.0
-python scripts/verify-motion.py                               # 动效常量↔文档 + 业务层真的接线
-python scripts/test_verify_motion.py                          # 动效门禁自己的断骨自测
-python scripts/test_verify_i18n.py                            # 双语门禁自己的自测
-cargo fmt --all --check
-```
-
-- `--offline` **必须带**：本机到 crates.io 的索引经常失败。
-- 改 UI 文案后必须同步 `crates/oneasr/src/i18n.rs` 的双语表（`L::X` + `t(L::X)`，
-  带参数的写 helper 函数），否则 `verify-i18n.py` 会红。
-- 改 `design/tokens.rs` 必须同步 `docs/design/visual.md`。
-- 改 `design/motion.rs` 必须同步 `docs/design/motion.md` §2；UI 层只能引用 `motion::` 常量，
-  不许裸写毫秒或曲线，且至少两个 UI 文件真的用上动画——`verify-motion.py` 会查。
-
-## 真机操作手册（Windows）
-
-**编译 / 运行**
-
-```bash
-cargo build -p oneasr --release --offline        # 约 50-60 秒
-# 先杀进程，否则 exe 被占用会 "拒绝访问 (os error 5)"
-for pid in $(tasklist //FI "IMAGENAME eq oneasr.exe" //FO CSV //NH | awk -F'","' '{print $2}'); do taskkill //PID $pid //F; done
-./target/release/oneasr.exe --screen <queue|transcript|hotwords|stats|settings|guide> [媒体路径]
-```
-
-- `--run <媒体>`：启动即开跑。`--screen` 有时会被文件参数顶回队列屏，**每次截图确认屏别**。
-- `models` 是指向 `D:/OneAsr/models` 的 junction（**不要提交**）。
-
-**截图（不动鼠标）**
-
-```bash
-pwsh -NoProfile -File /tmp/printwin.ps1 -Out "D:\OneAsr-gpui-kit\target\shot-x.png"
-```
-
-输出 `printwindow=True 1196x768` 才对；出现 `160x28` 说明抓到的是最小化窗口，先恢复窗口：
-`ShowWindow(hwnd, 9)`（PowerShell + user32，见会话历史）。
-
-**点按钮（UIA，不抢焦点）**
-
-`find_roots` → `observe_ui(root)` → `search_ui`/`expand_ui` 拿 `@eN` →
-`act_ui(stateId, actions:[{action:"press",ref:"@eN"}], expect:{text:"...", timeoutMs:5000})`。
-**每次动作后 stateId 会变**，必须重新 observe；拿旧 ref 去按会按到别的东西
-（踩过一次：把窗口最小化了）。
-
-**测试素材**
-
-- `target/会议录音 2026-11-05.wav`（7 秒静音以外的正弦）+ 同名 `.txt`（4 行）
-- `C:/Users/ADMIN/Videos/Donald Trump & Volodymyr Zelensky’s explosive White House fight IN FULL.mp4`
-  （48 MB / 3:59，用户实测用的就是这个）
-- 账本在 `{app_root}/stats.jsonl`，`--run` 一次就会写一条，统计屏才有数据。
-
-## 已经踩过的坑（别再踩）
+## 10. 已经踩过的坑（别再踩）
 
 | 坑 | 说明 |
 |---|---|
-| **`find /` 会挂死** | 从文件系统根扫全盘，卡了 3 小时。找 crate 用 `ls "$USERPROFILE/.cargo/registry/src/"*/gpui-kit-0.9.0`（gpui-kit 的组件在旁边的 `gpui-component-0.9.0` / `gpui-base-0.9.0` 里） |
-| **`background_executor().spawn()` 必须 `.detach()`** | 把 Task 丢进 `let _ =` 等于**取消**。`pick_files` 就是这么坏的：对话框从没出现，还让 `picking` 永久卡住 |
+| **`find /` 会挂死** | 从文件系统根扫全盘，卡了 3 小时。找 crate 用 `ls "$USERPROFILE/.cargo/registry/src/"*/gpui-kit-0.9.0`（组件在旁边的 `gpui-component-0.9.0` / `gpui-base-0.9.0` 里） |
+| **`background_executor().spawn()` 必须 `.detach()`** | 丢进 `let _ =` 等于**取消**。`pick_files` 就这么坏的：对话框从没出现，`picking` 永久卡住 |
 | **对话框开关要能归位** | `picking` 只在对话框返回时清；用户取消也必须回一条消息（`Msg::{DirPicked,TranscriptPicked}` 的 path 已是 `Option`） |
 | **别扫目录给文稿配对** | 用户明确要求：只有**同一次拖入**里有同名媒体与文稿才配对，不许去目录里找 |
-| **UIA ref 过期** | 见上节；旧 ref 会命中别的控件 |
+| **UIA ref 过期** | 每次动作后重新 observe；旧 ref 会命中别的控件 |
 | **exe 被占用** | 重编前先 taskkill |
-| **CRLF 资料** | 仓库 `.rs` / `.md` 都是 CRLF；改文件时按原样写回 |
+| **CRLF 资料** | 仓库 `.rs` / `.md` 工作树都是 CRLF；改文件时按原样写回 |
+| **门禁假绿** | `cargo clippy ... \| tail` 吞退出码，打印了「ALL GREEN」其实红的。用 `set -euo pipefail` 或看真实退出码 |
+| **六屏 wrapper 漏 `.flex()`** | 会导致该屏子元素全部塌成一条灰横幅；包装 div 必须 `flex_1 + min_h_0 + w_full + flex` |
+| **后台窗口不重绘** | 窗口放底层后 UIA 树仍更新，DWM 画面停在最后一帧。抓某屏用 `--screen <name>` 启动新实例抓初始帧，或先跑 `scripts/backstage/wake-bg.ps1`；`PostMessage` 前补 `WM_ACTIVATE` / `WM_ACTIVATEAPP` 后台窗口才继续吃输入 |
+| **启动仍会激活一次窗口** | `main.rs:142` 有 `cx.activate(true)`；`--background` 开关提过但**没做**。要严格全程后台，先加这个开关再自动化 |
 | 改完只在 Windows 跑过 | CI 只在 ubuntu 跑 `cargo test`，跨平台断言用 `join` 构造路径 |
-| **不许抢鼠标键盘** | 用户明确要求全程后台。不许 `SetCursorPos` / `mouse_event` / `SendKeys` / `SetForegroundWindow`；启动用 `CreateProcessW + SW_SHOWNOACTIVATE` + `HWND_BOTTOM`，交互用 `PostMessage`，截图用 `PrintWindow` |
-| **后台窗口不重绘** | 窗口放底层后 UIA 无障碍树仍更新，DWM 画面却停在最后一帧（`PrintWindow` 抓到旧图）。抓某屏用 `--screen <name>` 启动新实例抓初始帧；`PostMessage` 前补 `WM_ACTIVATE` / `WM_ACTIVATEAPP` 后台窗口才继续吃输入 |
 
-## 设计约束（用户明确要过的）
+## 11. 设计约束（用户明确要过的，违反会被打回）
 
 - 侧栏窄而密：中文 96px（图标 20 + 两字标签），英文按标签实算（`size::sidebar_width`），
   绝不放宽成一排无名字图标。
 - 一屏只有一个实心主按钮；状态胶囊用「浅底 + 深墨」，不用实心色块。
-- 键盘动作零动画；UI 动效 ≤300ms。
+- 键盘动作零动画；UI 动效 ≤300ms，只引用 `motion::` 常量。
 - 页面标题不在画布重复（侧栏已高亮）；顶条只放「返回/切换 · 当前对象名 · 该屏动作」。
 - 队列列表贴边（与操作区之间只一条 1px 分隔线），不要卡片框。
 - 所有控件必须有 accessible name（也是能 UIA 点的前提）。
+- 字号只许三档文本（12 / 14 / 20）+ 数字 28，不许再加 13 / 15 / 11 这种差 1px 的档。
 - 用户不喜欢：输入框套灰底/阴影、删除按钮常驻、改动前就显示「未保存」/「已保存」、
-  列表被卡片框住、空态用虚线框。
+  列表被卡片框住、空态用虚线框、同一个状态说三遍。
 
-## 发版（等用户点头再做）
+## 12. 发版（等用户点头再做）
 
 代码在 `gpui-kit` 分支，`master` 还是旧 Electron 线。发版 = push 分支 → 合 master →
 `git tag v2.0.0` → push tag（触发 `.github/workflows/release.yml` 出三平台产物 + 建 Release）。
