@@ -3,8 +3,11 @@
 //! 规则来自 `docs/design/screens.md` §7：**一屏一保存**——否则用户不知道改到哪一步算生效。
 //! 保存 / 放弃在顶条右侧，落在磁盘上由 `Settings::save()`（core）负责 normalize。
 
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::*;
@@ -126,21 +129,10 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 &ink,
                 t(L::S_DEFAULT_LANG),
                 t(L::S_DEFAULT_LANG_DESC),
-                div().flex().items_center().child(
-                    Button::new("settings-language")
-                        .secondary()
-                        .icon(IconName::Languages)
-                        .label(lang_label(&s.language))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            let langs = oneasr_core::lang::SOURCE_LANGUAGES;
-                            let current = langs
-                                .iter()
-                                .position(|l| l.id == this.settings.language)
-                                .unwrap_or(0);
-                            let next = langs[(current + 1) % langs.len()].id;
-                            this.update_settings(cx, |s| s.language = next.to_owned());
-                        })),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .child(default_language_menu(s, cx)),
             ))
             .child(switch_row(
                 t(L::S_SOUND),
@@ -921,6 +913,41 @@ fn stepper_row(
                         ),
                 ),
         )
+}
+
+/// 默认识别语言：一次拉开 11 项，当前项打勾；不再“点一次切一个”。
+fn default_language_menu(s: &Settings, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+    type MenuHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+    let langs = oneasr_core::lang::SOURCE_LANGUAGES;
+    let handlers: Vec<MenuHandler> = langs
+        .iter()
+        .map(|lang| {
+            let id = lang.id;
+            Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.update_settings(cx, |s| s.language = id.to_owned());
+            })) as MenuHandler
+        })
+        .collect();
+    let items: Vec<(&'static str, bool)> = langs
+        .iter()
+        .map(|lang| (lang.label, lang.id == s.language))
+        .collect();
+    Button::new("settings-language")
+        .secondary()
+        .icon(IconName::Languages)
+        .label(lang_label(&s.language))
+        .dropdown_menu(move |menu, _, _| {
+            let mut menu = menu;
+            for (ix, (label, checked)) in items.iter().enumerate() {
+                let handler = handlers[ix].clone();
+                menu = menu.item(
+                    PopupMenuItem::new(*label)
+                        .checked(*checked)
+                        .on_click(move |e, w, cx| (*handler)(e, w, cx)),
+                );
+            }
+            menu
+        })
 }
 
 fn lang_label(id: &str) -> &'static str {

@@ -162,6 +162,10 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         )
         // 三段语义分开摆：可改的参数 / 只读的状态 / 能点的动作。
         // 原来六种控件平铺成一条，读的人分不出哪个是输入、哪个是结果。
+        // 状态单独占一段：在文件名和参数按钮之间，右对齐并留出呼吸位。
+        .child(status_tag(&status, task.status, &ink))
+        // 参数与文稿入口放在同一组：语言 / 分离 / 热词 后移，与「加文稿」
+        // 一起成为右侧可点的动作区；中间不再插分隔线。
         .child(
             div()
                 .flex()
@@ -169,16 +173,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                 .gap(px(space::S2))
                 .child(language_chip(task, cx))
                 .child(vocal_chip(app, task, cx))
-                .child(hotword_chip(app, task, cx)),
-        )
-        .child(group_divider(&ink))
-        .child(status_tag(&status, task.status, &ink))
-        .child(group_divider(&ink))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::S2))
+                .child(hotword_chip(app, task, cx))
                 // 文稿入口：固定一个槽位，标签长短（加文稿 / 文稿 · 243 行）
                 // 不把后面的开始 / 更多按钮顶来顶去。
                 .child(
@@ -412,6 +407,7 @@ fn status_tag(status: &str, state: TaskStatus, ink: &Ink) -> Div {
     div()
         .w(px(168.0))
         .flex_shrink_0()
+        .mr(px(space::S4))
         .flex()
         .items_center()
         .justify_end()
@@ -426,11 +422,6 @@ fn status_tag(status: &str, state: TaskStatus, ink: &Ink) -> Div {
                 .whitespace_nowrap()
                 .child(status.to_owned()),
         )
-}
-
-/// 三段之间的 1px 竖线：分组靠结构，不靠多套颜色。
-fn group_divider(ink: &Ink) -> Div {
-    div().w(px(1.0)).h(px(20.0)).flex_shrink_0().bg(ink.border)
 }
 
 /// 行尾的运行 / 停止按钮。
