@@ -192,7 +192,7 @@ impl OneAsrApp {
                     Screen::Settings => settings::render(self, cx),
                     Screen::Hotwords => hotwords::render(self, window, cx),
                     Screen::Stats => stats::render(self, cx),
-                    Screen::History => history::render(self, cx),
+                    Screen::History => history::render(self, window, cx),
                     Screen::Guide => guide::render(self, cx),
                 };
                 // 队列的列表要贴到画布边缘（只靠一条分隔线与操作区分开）；

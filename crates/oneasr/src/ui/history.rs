@@ -1,7 +1,7 @@
 //! 历史屏：成功任务的本地副本 + 手动 / 批量导出。
 //!
-//! 不复制转写流程：这一屏只读 `{app_root}/history/*`，导出就是把选中的记录
-//! 按格式复制到用户挑的目录。格式以当时真正存下来的为准，缺 TXT 时从字幕派生。
+//! 不复制转写流程：这一屏只读 `{app_root}/history/*`；导出用记录里的 timeline
+//! 按当次设置重新渲染，旧记录没有 timeline 时才回退到复制已有文件。
 
 use std::rc::Rc;
 
@@ -11,7 +11,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
@@ -66,7 +66,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let entries = app.filtered_history();
 
@@ -109,20 +109,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         return content.into_any_element();
     }
 
-    content = content.child(header(&ink));
-
-    let mut list = div()
-        .id("history-list")
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .overflow_y_scrollbar()
-        .flex()
-        .flex_col();
-    for entry in &entries {
-        list = list.child(row(app, entry, &ink, cx));
-    }
-    content = content.child(list);
+    content = content.child(history_table(app, entries, window, cx));
 
     let mut page = div()
         .relative()
@@ -133,6 +120,248 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex_col();
     page = page.child(content);
     page.into_any_element()
+}
+
+/// 表格的一行：先把文案与格式算好，渲染时不再读盘、不再查语言表。
+#[derive(Clone, PartialEq)]
+struct TableRow {
+    id: String,
+    stamp: String,
+    name: String,
+    source: String,
+    language: String,
+    duration: String,
+    mode: String,
+    alignment: bool,
+    checked: bool,
+}
+
+struct HistoryTable {
+    app: Entity<OneAsrApp>,
+    rows: Vec<TableRow>,
+}
+
+impl TableDelegate for HistoryTable {
+    fn columns_count(&self, _: &App) -> usize {
+        6
+    }
+
+    fn rows_count(&self, _: &App) -> usize {
+        self.rows.len()
+    }
+
+    fn column(&self, ix: usize, _: &App) -> Column {
+        let base = |key: &str, name: &str| {
+            Column::new(key.to_owned(), name.to_owned())
+                .resizable(false)
+                .movable(false)
+        };
+        match ix {
+            // 勾选与类型列不参与表格自己的选择，点击只落到 Checkbox 上。
+            0 => base("check", "").width(px(40.0)).selectable(false),
+            1 => base("mode", "").width(px(40.0)).selectable(false),
+            2 => base("time", t(L::HISTORY_COL_TIME)).width(px(132.0)),
+            3 => base("file", t(L::HISTORY_COL_FILE))
+                .width(px(480.0))
+                .min_width(px(260.0))
+                .max_width(px(900.0)),
+            4 => base("lang", t(L::HISTORY_COL_LANG)).width(px(80.0)),
+            _ => base("duration", t(L::HISTORY_COL_DURATION)).width(px(92.0)),
+        }
+    }
+
+    fn render_td(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let ink = ink(cx);
+        let Some(row) = self.rows.get(row_ix) else {
+            return div().into_any_element();
+        };
+        let text = |value: String, color| {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .text_size(px(fs::META))
+                .text_color(color)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(value)
+        };
+        match col_ix {
+            0 => {
+                let app = self.app.clone();
+                let id = row.id.clone();
+                let checked = row.checked;
+                let name = row.id.clone();
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .child(
+                        Checkbox::new(ElementId::Name(format!("history-check-{name}").into()))
+                            .checked(checked)
+                            .on_click(move |on, _, cx| {
+                                app.update(cx, |app, cx| app.toggle_history_checked(&id, *on, cx));
+                            }),
+                    )
+                    .into_any_element()
+            }
+            1 => {
+                let icon = if row.alignment {
+                    IconName::TextAlignStart
+                } else {
+                    IconName::AudioLines
+                };
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .child(
+                        HoverCard::new(ElementId::Name(format!("history-mode-{}", row.id).into()))
+                            .trigger(
+                                div()
+                                    .id(ElementId::Name(
+                                        format!("history-mode-trigger-{}", row.id).into(),
+                                    ))
+                                    .flex()
+                                    .items_center()
+                                    .aria_label(row.mode.clone())
+                                    .child(Icon::new(icon).small().text_color(ink.faint)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(fs::META))
+                                    .text_color(ink.fg)
+                                    .child(row.mode.clone()),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            2 => text(row.stamp.clone(), ink.muted).into_any_element(),
+            3 => div()
+                .size_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w(px(240.0))
+                        .overflow_hidden()
+                        .text_size(px(fs::BODY))
+                        .text_color(ink.fg)
+                        .child(row.name.clone()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .child(format!("· {}", row.source)),
+                )
+                .into_any_element(),
+            4 => text(row.language.clone(), ink.muted).into_any_element(),
+            _ => text(row.duration.clone(), ink.muted).into_any_element(),
+        }
+    }
+
+    fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
+        let row = self.rows.get(row_ix)?;
+        Some(
+            match col_ix {
+                0 => String::new(),
+                1 => row.mode.clone(),
+                2 => row.stamp.clone(),
+                3 => format!("{} · {}", row.name, row.source),
+                4 => row.language.clone(),
+                _ => row.duration.clone(),
+            }
+            .into(),
+        )
+    }
+}
+
+fn table_rows(app: &OneAsrApp, entries: &[&crate::history::HistoryEntry]) -> Vec<TableRow> {
+    entries
+        .iter()
+        .map(|entry| {
+            let language = oneasr_core::lang::source_language_by_id(&entry.language)
+                .map(|l| l.short)
+                .unwrap_or("—");
+            let duration =
+                oneasr_core::format_process_ms((entry.media_sec * 1000.0).round() as u64);
+            TableRow {
+                id: entry.id.clone(),
+                stamp: short_stamp(&entry.created_at),
+                name: entry.name.clone(),
+                source: entry.source.display().to_string(),
+                language: language.to_owned(),
+                duration: duration.to_string(),
+                mode: if entry.alignment {
+                    t(L::HISTORY_MODE_ALIGN).to_owned()
+                } else {
+                    t(L::HISTORY_MODE_TRANSCRIBE).to_owned()
+                },
+                alignment: entry.alignment,
+                checked: app.history_checked.contains(&entry.id),
+            }
+        })
+        .collect()
+}
+
+fn history_table(
+    app: &OneAsrApp,
+    entries: Vec<&crate::history::HistoryEntry>,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let rows = table_rows(app, &entries);
+    let app_entity = cx.entity();
+    let initial = rows.clone();
+    // 表格状态挂在窗口上：切屏再回来滚动位置还在，delegate 里的数据随筛选刷新。
+    let holder = window.use_keyed_state("history-table", cx, move |window, cx| {
+        cx.new(|cx| {
+            TableState::new(
+                HistoryTable {
+                    app: app_entity,
+                    rows: initial,
+                },
+                window,
+                cx,
+            )
+            .row_selectable(false)
+            .sortable(false)
+            .col_movable(false)
+            .col_resizable(false)
+        })
+    });
+    let table = holder.read(cx).clone();
+    if table.read(cx).delegate().rows != rows {
+        table.update(cx, |state, cx| {
+            state.delegate_mut().rows = rows;
+            state.refresh(cx);
+        });
+    }
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .child(
+            DataTable::new(&table)
+                .stripe(false)
+                .bordered(false)
+                .header_row_height(px(34.0)),
+        )
+        .into_any_element()
 }
 
 /// 导出菜单：官方 `Popover`，定位、Esc、点击外部关闭与焦点归还都由组件负责。
@@ -297,154 +526,4 @@ fn short_stamp(stamp: &str) -> String {
         .get(5..16)
         .map(str::to_owned)
         .unwrap_or_else(|| stamp.to_owned())
-}
-
-fn header(ink: &crate::design::Ink) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(space::S4))
-        .px(px(space::S3))
-        .py(px(space::S2))
-        .border_b_1()
-        .border_color(ink.border)
-        .child(div().w(px(24.0)))
-        .child(div().w(px(24.0)))
-        .child(cell(ink, 160.0, t(L::HISTORY_COL_TIME)))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(t(L::HISTORY_COL_FILE)),
-        )
-        .child(cell(ink, 72.0, t(L::HISTORY_COL_LANG)))
-        .child(cell(ink, 88.0, t(L::HISTORY_COL_DURATION)))
-}
-
-fn cell(ink: &crate::design::Ink, width: f32, label: &str) -> Div {
-    div()
-        .w(px(width))
-        .flex_shrink_0()
-        .text_size(px(fs::META))
-        .text_color(ink.faint)
-        .child(label.to_owned())
-}
-
-fn row(
-    app: &OneAsrApp,
-    entry: &crate::history::HistoryEntry,
-    ink: &crate::design::Ink,
-    cx: &mut Context<OneAsrApp>,
-) -> AnyElement {
-    let id = entry.id.clone();
-    let checked = app.history_checked.contains(&entry.id);
-    let language = oneasr_core::lang::source_language_by_id(&entry.language)
-        .map(|l| l.short)
-        .unwrap_or("—");
-    let duration = oneasr_core::format_process_ms((entry.media_sec * 1000.0).round() as u64);
-    let (mode_icon, mode_label) = if entry.alignment {
-        (IconName::TextAlignStart, t(L::HISTORY_MODE_ALIGN))
-    } else {
-        (IconName::AudioLines, t(L::HISTORY_MODE_TRANSCRIBE))
-    };
-
-    div()
-        .id(ElementId::Name(format!("history-{}", entry.id).into()))
-        .role(Role::ListItem)
-        .aria_label(format!(
-            "{} · {} · {}",
-            entry.created_at, entry.name, entry.language
-        ))
-        .accessibility_id(format!("history-{}", entry.id))
-        .flex()
-        .items_center()
-        .gap(px(space::S4))
-        .px(px(space::S3))
-        .py(px(space::S2))
-        .border_b_1()
-        .border_color(ink.border)
-        .hover(|s| s.bg(ink.raised))
-        .child(
-            Checkbox::new(ElementId::Name(
-                format!("history-check-{}", entry.id).into(),
-            ))
-            .checked(checked)
-            .on_click(
-                cx.listener(move |this, on: &bool, _, cx| {
-                    this.toggle_history_checked(&id, *on, cx)
-                }),
-            ),
-        )
-        .child(
-            HoverCard::new(ElementId::Name(format!("history-mode-{}", entry.id).into()))
-                .trigger(
-                    div()
-                        .id(ElementId::Name(
-                            format!("history-mode-trigger-{}", entry.id).into(),
-                        ))
-                        .w(px(24.0))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .aria_label(mode_label)
-                        .child(Icon::new(mode_icon).small().text_color(ink.faint)),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.fg)
-                        .child(mode_label),
-                ),
-        )
-        .child(
-            div()
-                .w(px(160.0))
-                .flex_shrink_0()
-                .text_size(px(fs::META))
-                .text_color(ink.muted)
-                .child(short_stamp(&entry.created_at)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.fg)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .child(entry.name.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .child(entry.source.display().to_string()),
-                ),
-        )
-        .child(
-            div()
-                .w(px(72.0))
-                .flex_shrink_0()
-                .text_size(px(fs::META))
-                .text_color(ink.muted)
-                .child(language.to_owned()),
-        )
-        .child(
-            div()
-                .w(px(88.0))
-                .flex_shrink_0()
-                .text_size(px(fs::META))
-                .text_color(ink.muted)
-                .child(duration),
-        )
-        .into_any_element()
 }
