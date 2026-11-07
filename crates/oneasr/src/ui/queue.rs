@@ -9,6 +9,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::button::{Toggle, ToggleVariants};
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
@@ -31,13 +32,13 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
         .w_full()
         .flex()
         .flex_col()
-        .overflow_y_scroll()
         // 点列表空白处取消选中；行自己的点击会先 stop_propagation。
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_selection(cx)))
         // 列表占满下方整块：与操作区之间只有一条分隔线，不再套一层带边距的卡片。
         .border_t_1()
         .border_color(ink.border)
-        .bg(ink.surface);
+        .bg(ink.surface)
+        .overflow_y_scrollbar();
 
     for task in &app.tasks {
         list = list.child(row(app, task, cx));
@@ -718,7 +719,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         )
         .child(
             Button::new("add-media")
-                .primary()
+                .secondary()
                 .icon(IconName::Plus)
                 .label(t(L::QUEUE_ADD))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx))),

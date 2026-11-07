@@ -10,6 +10,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
@@ -149,7 +150,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .flex()
                 .items_center()
                 .gap(px(2.0))
-                .overflow_x_scroll()
+                .overflow_x_scrollbar()
                 .child(tab_row)
                 .child(
                     Button::new("hotwords-add-group")
@@ -241,7 +242,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .overflow_y_scroll()
+                .overflow_y_scrollbar()
                 // 左右不缩进：词条与「N 个词」同一左沿；上下留白即可。
                 .py(px(space::S4))
                 .flex()

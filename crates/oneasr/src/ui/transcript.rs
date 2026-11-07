@@ -6,6 +6,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
@@ -207,7 +208,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex_1()
         .min_h_0()
         .w_full()
-        .overflow_y_scroll()
+        .overflow_y_scrollbar()
         // 列表贴边：与顶条之间只留一条 1px 线，不再把整列框进一张卡片。
         .border_t_1()
         .border_color(ink.border)
@@ -338,7 +339,7 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
     if let Some(id) = task_id {
         actions = actions.child(
             Button::new("tr-pick")
-                .primary()
+                .secondary()
                 .icon(IconName::FileText)
                 .label(t(L::TR_PICK))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

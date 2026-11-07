@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::hover_card::HoverCard;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::*;
 use oneasr_core::stats::StatsSummary;
 
@@ -78,7 +79,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex_1()
         .min_h_0()
         .w_full()
-        .overflow_y_scroll()
+        .overflow_y_scrollbar()
         .flex()
         .flex_col()
         .gap(px(space::S5))

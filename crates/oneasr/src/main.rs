@@ -108,8 +108,13 @@ fn main() {
                 ..TitleBar::window_options()
             };
 
-            let (handle, view) = gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| {
+            // 窗口里的第一层必须是 `Root`：对话框、浮层、通知、焦点陷阱与 tooltip
+            // 都由它统一挂载；把应用 view 直接交给窗口会绕过这些设施。
+            let app_weak: std::rc::Rc<std::cell::RefCell<Option<gpui_kit::WeakEntity<OneAsrApp>>>> =
+                std::rc::Rc::new(std::cell::RefCell::new(None));
+            let app_weak_slot = std::rc::Rc::clone(&app_weak);
+            let (handle, _view) = gpui_kit::open_window(options, cx, move |window, cx| {
+                let app = cx.new(|cx| {
                     let mut app = OneAsrApp::new(cx, initial);
                     if let Some(screen) = screen {
                         app.screen = screen;
@@ -126,13 +131,18 @@ fn main() {
                     }
                     app.focus.focus(window, cx);
                     app
-                })
+                });
+                *app_weak_slot.borrow_mut() = Some(app.downgrade());
+                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
             })
             .expect("open window");
 
             // 关窗行为：设置里勾了"关窗到托盘"就最小化到托盘，否则直接退出。
             // 托盘那边点"显示窗口"用这个句柄把窗口叫回来。
-            let weak = view.downgrade();
+            let weak = app_weak
+                .borrow()
+                .clone()
+                .expect("app entity exists after open_window");
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, cx| {
                     window.on_window_should_close(cx, move |window, cx| {

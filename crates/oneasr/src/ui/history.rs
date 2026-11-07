@@ -8,6 +8,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
@@ -50,7 +51,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         )
         .child(
             Button::new("history-export")
-                .primary()
+                .secondary()
                 .icon(IconName::Download)
                 .label(t(L::HISTORY_EXPORT))
                 .disabled(selected == 0)
@@ -119,7 +120,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex_1()
         .min_h_0()
         .w_full()
-        .overflow_y_scroll()
+        .overflow_y_scrollbar()
         .flex()
         .flex_col();
     for entry in &entries {

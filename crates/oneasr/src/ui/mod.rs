@@ -73,6 +73,72 @@ pub fn init(cx: &mut App) {
         // 所有“当前选中”的统一底色：侧栏、Tab、分段控件、菜单 hover。
         theme.accent = color::ACCENT_SOFT.into();
         theme.accent_foreground = color::ACCENT_INK.into();
+
+        // 把产品 tokens 投影到 gpui-kit 主题：官方组件（输入框、菜单、Table、
+        // Dialog…）默认读 `cx.theme()`，不投影的话它们会继续用 shadcn neutral，
+        // 和手写界面拼在一起就是两套语言。
+        theme.background = color::GROUND.into();
+        theme.foreground = color::TEXT.into();
+        theme.popover = color::SURFACE.into();
+        theme.popover_foreground = color::TEXT.into();
+        theme.border = color::BORDER.into();
+        theme.input = color::CONTROL.into();
+        theme.ring = color::ACCENT.into();
+        theme.caret = color::TEXT.into();
+        theme.muted = color::RAISED.into();
+        theme.muted_foreground = color::MUTED.into();
+        theme.secondary = color::RAISED.into();
+        theme.secondary_hover = color::BORDER.into();
+        theme.secondary_active = color::BORDER.into();
+        theme.secondary_foreground = color::TEXT.into();
+        theme.danger = color::NEGATIVE.into();
+        theme.danger_foreground = color::SURFACE.into();
+        theme.success = color::POSITIVE.into();
+        theme.success_foreground = color::SURFACE.into();
+        theme.warning = color::WARNING.into();
+        theme.warning_foreground = color::SURFACE.into();
+        theme.info = color::ACCENT.into();
+        theme.info_foreground = color::SURFACE.into();
+        theme.sidebar = color::GROUND.into();
+        theme.sidebar_foreground = color::TEXT.into();
+        theme.sidebar_border = color::BORDER.into();
+        theme.sidebar_accent = color::ACCENT_SOFT.into();
+        theme.sidebar_accent_foreground = color::ACCENT_INK.into();
+        theme.list_hover = color::RAISED.into();
+        theme.list_active = color::ACCENT_SOFT.into();
+        theme.list_active_border = color::ACCENT.into();
+        theme.list_head = color::RAISED.into();
+        theme.list_even = color::SURFACE.into();
+        theme.table = color::SURFACE.into();
+        theme.table_head = color::RAISED.into();
+        theme.table_hover = color::RAISED.into();
+        theme.table_active = color::ACCENT_SOFT.into();
+        theme.table_active_border = color::ACCENT.into();
+        theme.table_row_border = color::BORDER.into();
+        theme.tab_bar = color::RAISED.into();
+        theme.tab_bar_segmented = color::RAISED.into();
+        theme.tab_active = color::ACCENT_SOFT.into();
+        theme.tab_active_foreground = color::ACCENT_INK.into();
+        theme.tab_foreground = color::MUTED.into();
+        theme.selection = color::ACCENT_SOFT.into();
+        theme.scrollbar = color::RAISED.into();
+        theme.scrollbar_thumb = color::CONTROL.into();
+        theme.scrollbar_thumb_hover = color::MUTED.into();
+        theme.skeleton = color::RAISED.into();
+        theme.slider_bar = color::ACCENT_TRACK.into();
+        theme.slider_thumb = color::ACCENT.into();
+        theme.switch = color::CONTROL.into();
+        theme.switch_thumb = color::SURFACE.into();
+        theme.progress_bar = color::ACCENT.into();
+        theme.group_box = color::RAISED.into();
+        theme.group_box_foreground = color::TEXT.into();
+        theme.title_bar = color::GROUND.into();
+        theme.title_bar_border = color::BORDER.into();
+        theme.status_bar = color::GROUND.into();
+        theme.status_bar_border = color::BORDER.into();
+        theme.link = color::ACCENT.into();
+        theme.link_hover = color::ACCENT_INK.into();
+        theme.link_active = color::ACCENT_INK.into();
     });
 }
 

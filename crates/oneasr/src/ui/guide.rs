@@ -61,7 +61,7 @@ pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     if all_ready(app) {
         return Button::new("guide-go-queue")
-            .primary()
+            .secondary()
             .icon(IconName::ListChecks)
             .label(t(L::GUIDE_GO_QUEUE))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.finish_welcome(cx)))
@@ -187,7 +187,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         if all_ready {
             add_btn.ghost()
         } else {
-            add_btn.primary()
+            add_btn.secondary()
         },
         &ink,
     ));
