@@ -320,7 +320,6 @@ fn header(ink: &crate::design::Ink) -> Div {
         )
         .child(cell(ink, 72.0, t(L::HISTORY_COL_LANG)))
         .child(cell(ink, 88.0, t(L::HISTORY_COL_DURATION)))
-        .child(cell(ink, 132.0, t(L::HISTORY_COL_FORMATS)))
 }
 
 fn cell(ink: &crate::design::Ink, width: f32, label: &str) -> Div {
@@ -344,27 +343,6 @@ fn row(
         .map(|l| l.short)
         .unwrap_or("—");
     let duration = oneasr_core::format_process_ms((entry.media_sec * 1000.0).round() as u64);
-    let available = crate::history::available_formats(&[entry]);
-    let mut formats = div()
-        .w(px(132.0))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(space::S1));
-    for format in ["srt", "txt", "ass"]
-        .into_iter()
-        .filter(|f| available.contains(*f))
-    {
-        formats = formats.child(
-            div()
-                .px(px(space::S1))
-                .rounded(px(radius::PILL))
-                .bg(ink.raised)
-                .text_size(px(fs::META))
-                .text_color(ink.muted)
-                .child(format.to_ascii_uppercase()),
-        );
-    }
     let (mode_icon, mode_label) = if entry.alignment {
         (IconName::TextAlignStart, t(L::HISTORY_MODE_ALIGN))
     } else {
@@ -456,6 +434,5 @@ fn row(
                 .text_color(ink.muted)
                 .child(duration),
         )
-        .child(formats)
         .into_any_element()
 }

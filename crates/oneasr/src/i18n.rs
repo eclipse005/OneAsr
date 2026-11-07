@@ -185,7 +185,6 @@ pub mod L {
     pub const HISTORY_COL_FILE: Str = Str::new("文件", "File");
     pub const HISTORY_COL_LANG: Str = Str::new("语言", "Language");
     pub const HISTORY_COL_DURATION: Str = Str::new("时长", "Duration");
-    pub const HISTORY_COL_FORMATS: Str = Str::new("格式", "Formats");
 
     // ---- 热词屏 ----
     pub const HW_NEW_GROUP: Str = Str::new("新建词组", "New group");
