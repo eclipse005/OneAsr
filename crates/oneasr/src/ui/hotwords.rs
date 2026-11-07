@@ -186,8 +186,18 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .filter(|w| !w.is_empty())
         .collect();
 
-    // ── 面板顶行：左侧词数，右侧导入 + 保存 ──
-    let mut toolbar = div().flex().items_center().gap(px(space::S2)).child(
+    // ── 面板顶行：左侧词数，右侧未保存提示 + 导入 + 保存 ──
+    let mut toolbar = div().flex().items_center().gap(px(space::S2));
+    // 有改动才出现「未保存」：保存按钮为什么亮不起来，不用去猜。
+    if app.hotword_dirty {
+        toolbar = toolbar.child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.warn)
+                .child(t(L::S_UNSAVED)),
+        );
+    }
+    toolbar = toolbar.child(
         Button::new("hotwords-import")
             .secondary()
             .icon(IconName::FileText)
@@ -270,7 +280,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .min_h_0()
                 .w_full()
                 .overflow_y_scroll()
-                .p(px(space::S4))
+                // 左右不缩进：词条与「N 个词」同一左沿；上下留白即可。
+                .py(px(space::S4))
                 .flex()
                 .flex_col()
                 .items_start()
@@ -294,18 +305,30 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
 
 /// 词条区第一行：手动加词。没点开时是一个入口，点开后是输入框 + 确认。
 fn word_entry(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
     if let Some(state) = app.hotword_new_word.as_ref() {
         return div()
             .flex()
             .items_center()
             .gap(px(space::S2))
             .child(
-                div().w(px(240.0)).child(
-                    Input::new(state)
-                        .appearance(false)
-                        .focus_bordered(false)
-                        .h(px(28.0)),
-                ),
+                // 输入时是一个看得见的框：无边框的 Input 在空白页上跟正文没区别。
+                div()
+                    .w(px(240.0))
+                    .h(px(30.0))
+                    .px(px(space::S2))
+                    .flex()
+                    .items_center()
+                    .rounded(px(radius::CONTROL))
+                    .border_1()
+                    .border_color(ink.border)
+                    .bg(ink.surface)
+                    .child(
+                        Input::new(state)
+                            .appearance(false)
+                            .focus_bordered(false)
+                            .h(px(26.0)),
+                    ),
             )
             .child(
                 Button::new("hotwords-add-word-confirm")

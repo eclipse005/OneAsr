@@ -137,10 +137,7 @@ pub mod L {
         "还没有词组，点右上角的 + 新建一个",
         "No groups yet — use + in the top right",
     );
-    pub const HW_GROUP_EMPTY: Str = Str::new(
-        "这一组还没有词（用「导入词表」加词）",
-        "This group is empty — use \"Import word list\"",
-    );
+    pub const HW_GROUP_EMPTY: Str = Str::new("这一组还没有词", "This group has no words yet");
     pub const HW_UNNAMED: Str = Str::new("未命名", "Untitled");
     pub const HW_DELETE_GROUP: Str = Str::new("删除这个词组", "Delete this group");
     pub const HW_DELETE_GROUP_TIP: Str = Str::new(
