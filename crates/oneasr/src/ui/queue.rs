@@ -21,7 +21,7 @@ use crate::i18n::{self, L, t};
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let ink = ink(cx);
     if app.tasks.is_empty() {
-        return empty_state(&ink, cx).into_any_element();
+        return empty_state(&ink).into_any_element();
     }
 
     let mut list = div()
@@ -48,7 +48,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
 ///
 /// 虚线框把空态读成一个"待填的容器"，用户明确不喜欢；现在是整块地面降一档
 /// （raised），中间只有一句大号事实与一句做法，字级用 SECTION / BODY 两档拉开。
-fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
+fn empty_state(ink: &Ink) -> Div {
     div()
         .flex_1()
         .h_full()
@@ -80,14 +80,6 @@ fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
                         .text_size(px(fs::BODY))
                         .text_color(ink.muted)
                         .child(t(L::QUEUE_EMPTY_HINT)),
-                )
-                // 第一动作放在数据将出现的位置：视线在空态中央，按钮就别只待在右上角。
-                .child(
-                    Button::new("queue-empty-add")
-                        .secondary()
-                        .icon(IconName::Plus)
-                        .label(t(L::QUEUE_ADD))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx))),
                 ),
         )
 }
@@ -669,43 +661,45 @@ pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
 /// 队列顶条右侧：全部开始 / 清空 / 添加（一屏只有一个实心主按钮）。
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let has_tasks = !app.tasks.is_empty();
+    let running = app
+        .tasks
+        .iter()
+        .any(|t| matches!(t.status, TaskStatus::Processing | TaskStatus::Queued));
+
+    // 工具栏是固定的：空队列时按钮也在，只是不可按。
+    // 以前整组按钮跟着 has_tasks 消失，顶栏在“空 / 有任务”之间换了一副样子。
     let mut row = div().flex().items_center().gap(px(space::S2));
-    if has_tasks {
-        row = row.child(
+    row = row
+        .child(
             Button::new("start-all")
                 .secondary()
                 .icon(IconName::Play)
                 .label(t(L::QUEUE_START_ALL))
+                .disabled(!has_tasks)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_all(cx))),
-        );
-        // 有任务在跑 / 排队时给一个「全部停止」入口（契约 #22）：不用等着去点某一行。
-        if app
-            .tasks
-            .iter()
-            .any(|t| matches!(t.status, TaskStatus::Processing | TaskStatus::Queued))
-        {
-            row = row.child(
-                Button::new("stop-all")
-                    .ghost()
-                    .icon(IconName::Square)
-                    .label(t(L::QUEUE_STOP_ALL))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_all(cx))),
-            );
-        }
-        row = row.child(
+        )
+        .child(
+            Button::new("stop-all")
+                .ghost()
+                .icon(IconName::Square)
+                .label(t(L::QUEUE_STOP_ALL))
+                .disabled(!running)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_all(cx))),
+        )
+        .child(
             Button::new("clear-all")
                 .ghost()
                 .icon(IconName::Trash)
                 .label(t(L::QUEUE_CLEAR))
+                .disabled(!has_tasks)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx))),
+        )
+        .child(
+            Button::new("add-media")
+                .primary()
+                .icon(IconName::Plus)
+                .label(t(L::QUEUE_ADD))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx))),
         );
-    }
-    row.child(
-        Button::new("add-media")
-            .primary()
-            .icon(IconName::Plus)
-            .label(t(L::QUEUE_ADD))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx))),
-    )
-    .into_any_element()
+    row.into_any_element()
 }

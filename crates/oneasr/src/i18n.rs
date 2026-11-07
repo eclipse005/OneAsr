@@ -125,6 +125,11 @@ pub mod L {
     pub const TR_COL_CHARS: Str = Str::new("字数", "Chars");
     pub const TR_NONE_ROW: Str = Str::new("这一行还没有挂文稿", "This row has no script yet");
     pub const TR_PICK_ROW: Str = Str::new("先在队列里选一行", "Pick a row in the queue first");
+    pub const TR_NO_TASK_TITLE: Str = Str::new("未选择任务", "No task selected");
+    pub const TR_NO_TASK_HINT: Str = Str::new(
+        "在队列里选一行就能编辑它的文稿",
+        "Pick a queue row to edit its script",
+    );
     pub const TR_PAIR_HINT: Str = Str::new(
         "点「选择文稿」挑一份，或把它和音视频一起拖进窗口",
         "Use Choose a script, or drop it together with the audio/video",
@@ -167,8 +172,10 @@ pub mod L {
         "再点一次「删除」会连历史文件一起删掉",
         "Click Delete again to remove the history files too",
     );
-    pub const HISTORY_EXPORT_FORMATS: Str = Str::new("导出格式", "Formats");
-    pub const HISTORY_EXPORT_PICK: Str = Str::new("选择文件夹并导出", "Choose folder and export");
+    pub const HISTORY_EXPORT_TITLE: Str = Str::new("导出历史", "Export history");
+    pub const HISTORY_EXPORT_FORMATS: Str = Str::new("选择格式", "Formats");
+    pub const HISTORY_EXPORT_NEXT: Str = Str::new("下一步：选择目录", "Next: choose folder");
+    pub const HISTORY_EXPORT_PICK: Str = Str::new("选择导出目录", "Choose export folder");
     pub const HISTORY_EXPORT_CANCEL: Str = Str::new("取消", "Cancel");
     pub const HISTORY_NO_FORMATS: Str = Str::new(
         "选中的记录没有可导出的格式",

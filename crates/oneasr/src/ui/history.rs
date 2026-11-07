@@ -4,7 +4,7 @@
 //! 按格式复制到用户挑的目录。格式以当时真正存下来的为准，缺 TXT 时从字幕派生。
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
@@ -34,21 +34,20 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .all(|entry| app.history_checked.contains(&entry.id));
     let selected = app.selected_history_entries().len();
     let mut row = div().flex().items_center().gap(px(space::S2));
-    if !filtered.is_empty() {
-        row = row.child(
-            Button::new("history-select-all")
-                .ghost()
-                .small()
-                .label(if all_checked {
-                    t(L::HISTORY_CLEAR_SELECT)
-                } else {
-                    t(L::HISTORY_SELECT_ALL)
-                })
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.toggle_all_history(!all_checked, cx)
-                })),
-        );
-    }
+    row = row.child(
+        Button::new("history-select-all")
+            .ghost()
+            .small()
+            .label(if all_checked {
+                t(L::HISTORY_CLEAR_SELECT)
+            } else {
+                t(L::HISTORY_SELECT_ALL)
+            })
+            .disabled(filtered.is_empty())
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.toggle_all_history(!all_checked, cx)
+            })),
+    );
     row = row
         .child(
             Button::new("history-export")
@@ -131,10 +130,6 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         return content.into_any_element();
     }
 
-    if let Some(export) = app.history_export.as_ref() {
-        content = content.child(export_panel(export, cx));
-    }
-
     content = content.child(header(&ink));
 
     let mut list = div()
@@ -149,7 +144,123 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         list = list.child(row(app, entry, &ink, cx));
     }
     content = content.child(list);
-    content.into_any_element()
+
+    let mut page = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col();
+    page = page.child(content);
+    if let Some(export) = app.history_export.as_ref() {
+        page = page.child(export_overlay(export, selected, cx));
+    }
+    page.into_any_element()
+}
+
+/// 导出面板：居中、格式用勾选项；「下一步」才去选目录。
+fn export_overlay(
+    export: &HistoryExport,
+    selected: usize,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let ink = ink(cx);
+    let mut formats = div().flex().flex_col().gap(px(space::S2));
+    for format in &export.available {
+        let checked = export.formats.contains(format);
+        let name = format.to_ascii_uppercase();
+        let format = format.clone();
+        formats = formats.child(
+            Checkbox::new(ElementId::Name(format!("hist-modal-{format}").into()))
+                .checked(checked)
+                .label(name)
+                .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                    this.toggle_history_export_format(&format, *on, cx)
+                })),
+        );
+    }
+
+    div()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(0.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(ink.fg.opacity(0.18))
+        .child(
+            div()
+                .w(px(480.0))
+                .p(px(space::S6))
+                .flex()
+                .flex_col()
+                .gap(px(space::S4))
+                .rounded(px(radius::CARD))
+                .border_1()
+                .border_color(ink.border)
+                .bg(ink.surface)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(space::S1))
+                        .child(
+                            div()
+                                .text_size(px(fs::SECTION))
+                                .font_weight(FontWeight(600.0))
+                                .text_color(ink.fg)
+                                .child(t(L::HISTORY_EXPORT_TITLE)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(fs::META))
+                                .text_color(ink.muted)
+                                .child(i18n::history_selected(selected)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(space::S2))
+                        .child(
+                            div()
+                                .text_size(px(fs::META))
+                                .text_color(ink.faint)
+                                .child(t(L::HISTORY_EXPORT_FORMATS)),
+                        )
+                        .child(formats),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(space::S2))
+                        .child(
+                            Button::new("history-export-cancel")
+                                .ghost()
+                                .label(t(L::HISTORY_EXPORT_CANCEL))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.history_export = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("history-export-next")
+                                .primary()
+                                .icon(IconName::FolderOpen)
+                                .label(t(L::HISTORY_EXPORT_NEXT))
+                                .disabled(export.formats.is_empty())
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.pick_history_export_dir(cx)
+                                })),
+                        ),
+                ),
+        )
+        .into_any_element()
 }
 
 fn empty_body(ink: &crate::design::Ink) -> AnyElement {
@@ -182,56 +293,6 @@ fn empty_body(ink: &crate::design::Ink) -> AnyElement {
                 .child(t(L::HISTORY_EMPTY_HINT)),
         )
         .into_any_element()
-}
-
-fn export_panel(export: &HistoryExport, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let ink = ink(cx);
-    let mut row = div()
-        .flex()
-        .items_center()
-        .gap(px(space::S2))
-        .pb(px(space::S3))
-        .border_b_1()
-        .border_color(ink.border)
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.muted)
-                .child(t(L::HISTORY_EXPORT_FORMATS)),
-        );
-    for format in &export.available {
-        let checked = export.formats.contains(format);
-        let name = format.to_ascii_uppercase();
-        let format = format.clone();
-        row = row.child(
-            Toggle::new(ElementId::Name(format!("hist-fmt-{format}").into()))
-                .outline()
-                .small()
-                .checked(checked)
-                .label(name)
-                .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                    this.toggle_history_export_format(&format, *on, cx)
-                })),
-        );
-    }
-    row.child(
-        Button::new("history-export-pick")
-            .secondary()
-            .icon(IconName::FolderOpen)
-            .label(t(L::HISTORY_EXPORT_PICK))
-            .disabled(export.formats.is_empty())
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_history_export_dir(cx))),
-    )
-    .child(
-        Button::new("history-export-cancel")
-            .ghost()
-            .label(t(L::HISTORY_EXPORT_CANCEL))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.history_export = None;
-                cx.notify();
-            })),
-    )
-    .into_any_element()
 }
 
 fn header(ink: &crate::design::Ink) -> Div {

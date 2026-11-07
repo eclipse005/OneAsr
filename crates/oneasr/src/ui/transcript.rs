@@ -6,7 +6,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{Icon, Sizable, Size};
+use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
@@ -21,49 +21,59 @@ use crate::i18n::{self, L, t};
 /// 屏幕名不在这里重复（侧栏已经说明了）；这里放的是"当前在处理哪个对象"。
 pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    let Some(task) = app.selected_task() else {
-        return div().into_any_element();
-    };
+    let task = app.selected_task();
+    let can_step = app.tasks.len() > 1;
 
-    let transcript_name = task
-        .script()
-        .and_then(|t| t.path.as_ref())
-        .and_then(|p| p.file_name())
-        .map(|n| n.to_string_lossy().into_owned());
-
-    let mut lines = div().flex().flex_col().gap(px(2.0)).child(
-        div()
-            .text_size(px(fs::BODY))
-            .font_weight(FontWeight(500.0))
-            .text_color(ink.fg)
-            .child(task.name.clone()),
-    );
-
-    // 第二行：文稿文件名（有就写，没有就写明"还没挂文稿"）+ 统计
-    let stats = match task.script() {
-        Some(st) => {
-            let mut s = i18n::transcript_size(st.line_count(), st.char_count());
-            if let Some(rate) = task
-                .duration_seconds()
-                .and_then(|secs| st.speech_rate(secs))
-            {
-                s.push_str(" · ");
-                s.push_str(&i18n::transcript_rate(rate.per_second, !rate.spaced));
-            }
-            s
+    let (title, second) = match task {
+        None => (
+            t(L::TR_NO_TASK_TITLE).to_owned(),
+            t(L::TR_NO_TASK_HINT).to_owned(),
+        ),
+        Some(task) => {
+            let transcript_name = task
+                .script()
+                .and_then(|t| t.path.as_ref())
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned());
+            let stats = match task.script() {
+                Some(st) => {
+                    let mut s = i18n::transcript_size(st.line_count(), st.char_count());
+                    if let Some(rate) = task
+                        .duration_seconds()
+                        .and_then(|secs| st.speech_rate(secs))
+                    {
+                        s.push_str(" · ");
+                        s.push_str(&i18n::transcript_rate(rate.per_second, !rate.spaced));
+                    }
+                    s
+                }
+                None => t(L::TR_NONE_ROW).to_owned(),
+            };
+            let second = match transcript_name {
+                Some(name) => format!("{name} · {stats}"),
+                None => stats,
+            };
+            (task.name.clone(), second)
         }
-        None => t(L::TR_NONE_ROW).to_owned(),
     };
-    let second = match transcript_name {
-        Some(name) => format!("{name} · {stats}"),
-        None => stats,
-    };
-    lines = lines.child(
-        div()
-            .text_size(px(fs::META))
-            .text_color(ink.faint)
-            .child(second),
-    );
+
+    let lines = div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .font_weight(FontWeight(500.0))
+                .text_color(ink.fg)
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(second),
+        );
 
     div()
         .flex()
@@ -85,6 +95,7 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .icon(IconName::ChevronLeft)
                 .accessibility_label(t(L::TR_PREV))
                 .tooltip(t(L::TR_PREV))
+                .disabled(!can_step)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.select_prev_task(cx))),
         )
         .child(
@@ -94,88 +105,90 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .icon(IconName::ChevronRight)
                 .accessibility_label(t(L::TR_NEXT))
                 .tooltip(t(L::TR_NEXT))
+                .disabled(!can_step)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.select_next_task(cx))),
         )
         .child(div().flex_1().min_w_0().child(lines))
         .into_any_element()
 }
 
-/// 顶条右侧：挂上文稿之后才有意义的那组动作。
+/// 顶条右侧：动作固定摆着，没有文稿 / 没选任务时按不可用处理。
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let Some(task) = app.selected_task() else {
-        return div().into_any_element();
-    };
-    if task.script().is_none() {
-        return div().into_any_element();
-    }
-    let smart_id = task.id.clone();
-    let polish_id = task.id.clone();
-    let reread_id = task.id.clone();
-    let remove_id = task.id.clone();
-    let save_id = task.id.clone();
-    // 保存只在真的改了东西时出现（不在改动前就摆一个“已保存”）；
-    // 排队 / 运行中不能写回，与编辑的锁定是同一条规则。
-    let can_save = task.script().is_some_and(|t| t.dirty())
-        && !task.status.locks_transcript_actions()
-        && task.script().is_some_and(|t| t.path.is_some());
+    let task = app.selected_task();
+    let id = task.map(|t| t.id.clone()).unwrap_or_default();
+    let script = task.and_then(|t| t.script());
+    let has_script = script.is_some();
+    let has_input = task.is_some_and(|t| t.transcript.is_some());
+    let locked = task.is_some_and(|t| t.status.locks_transcript_actions());
+    let can_edit = has_script && !locked;
+    let can_save =
+        can_edit && script.is_some_and(|t| t.dirty()) && script.is_some_and(|t| t.path.is_some());
 
-    let mut row = div().flex().items_center().gap(px(space::S2));
-    if can_save {
-        row = row.child(
+    let save_id = id.clone();
+    let smart_id = id.clone();
+    let polish_id = id.clone();
+    let reread_id = id.clone();
+    let remove_id = id.clone();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .child(
             Button::new("tr-save")
                 .secondary()
                 .icon(IconName::Save)
                 .label(t(L::TR_SAVE))
                 .tooltip(t(L::TR_SAVE_TIP))
+                .disabled(!can_save)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.save_transcript(&save_id, cx);
                 })),
-        );
-    }
-    row.child(
-        Button::new("tr-smart")
-            .secondary()
-            .icon(IconName::Scissors)
-            .label(t(L::TR_SPLIT))
-            .tooltip(t(L::TR_SPLIT_TIP))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.smart_break(&smart_id, cx);
-            })),
-    )
-    .child(
-        Button::new("tr-polish")
-            .ghost()
-            .icon(IconName::WandSparkles)
-            .accessibility_label(t(L::TR_POLISH))
-            .tooltip(t(L::TR_POLISH_TIP))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.polish(&polish_id, cx);
-            })),
-    )
-    .child(
-        Button::new("tr-reread")
-            .ghost()
-            .icon(IconName::RefreshCw)
-            .accessibility_label(t(L::TR_RELOAD))
-            .tooltip(t(L::TR_RELOAD_TIP))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.reread_transcript(&reread_id, cx);
-            })),
-    )
-    .child(if task.transcript.is_some() {
-        Button::new("tr-remove")
-            .ghost()
-            .icon(IconName::Trash)
-            .accessibility_label(t(L::TR_REMOVE))
-            .tooltip(t(L::TR_REMOVE_TIP))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.remove_transcript(&remove_id, cx);
-            }))
-            .into_any_element()
-    } else {
-        div().into_any_element()
-    })
-    .into_any_element()
+        )
+        .child(
+            Button::new("tr-smart")
+                .secondary()
+                .icon(IconName::Scissors)
+                .label(t(L::TR_SPLIT))
+                .tooltip(t(L::TR_SPLIT_TIP))
+                .disabled(!can_edit)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.smart_break(&smart_id, cx);
+                })),
+        )
+        .child(
+            Button::new("tr-polish")
+                .ghost()
+                .icon(IconName::WandSparkles)
+                .accessibility_label(t(L::TR_POLISH))
+                .tooltip(t(L::TR_POLISH_TIP))
+                .disabled(!can_edit)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.polish(&polish_id, cx);
+                })),
+        )
+        .child(
+            Button::new("tr-reread")
+                .ghost()
+                .icon(IconName::RefreshCw)
+                .accessibility_label(t(L::TR_RELOAD))
+                .tooltip(t(L::TR_RELOAD_TIP))
+                .disabled(!has_script)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.reread_transcript(&reread_id, cx);
+                })),
+        )
+        .child(
+            Button::new("tr-remove")
+                .ghost()
+                .icon(IconName::Trash)
+                .accessibility_label(t(L::TR_REMOVE))
+                .tooltip(t(L::TR_REMOVE_TIP))
+                .disabled(!has_input)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.remove_transcript(&remove_id, cx);
+                })),
+        )
+        .into_any_element()
 }
 
 // ── 正文 ────────────────────────────────────────────────────────
@@ -370,7 +383,11 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
                     div()
                         .text_size(px(fs::BODY))
                         .text_color(ink.muted)
-                        .child(t(L::TR_PAIR_HINT)),
+                        .child(if has_task {
+                            t(L::TR_PAIR_HINT)
+                        } else {
+                            t(L::TR_NO_TASK_HINT)
+                        }),
                 )
                 .child(actions),
         )
