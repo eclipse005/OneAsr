@@ -18,6 +18,7 @@ import tempfile
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+from _verify_common import utf8_when_redirected  # noqa: E402
 _spec = importlib.util.spec_from_file_location("verify_motion_under_test", SCRIPTS / "verify-motion.py")
 v = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(v)
@@ -70,6 +71,8 @@ def case(name: str, expect_problem: str | None, **kwargs) -> None:
 
 
 def main() -> int:
+    # 诊断里的「→」/中文在 cp936 管道下会抛 UnicodeEncodeError，用例明明过了却报红。
+    utf8_when_redirected()
     case("常量与文档一致 + 动画已接线 → 绿", None)
     case(
         "文档少一行 → 红",

@@ -41,7 +41,56 @@ pub fn open_containing_folder(file: &Path) -> Result<(), String> {
     }
 }
 
+/// Open a file with the OS default application (the output subtitle, for example).
+///
+/// 与 [`open_containing_folder`] 分开：那一个是在资源管理器里定位，用户要的是
+/// “打开产物本身”时不该只弹出文件夹。
+pub fn open_path(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err(file_not_found(&path.display().to_string()));
+    }
+
+    #[cfg(windows)]
+    {
+        // explorer.exe 带文件路径会用默认关联程序打开它（CreateProcess 不能直接
+        // 执行 .srt / .txt，所以不能用 `Command::new(path)`）。
+        Command::new("explorer")
+            .arg(path.as_os_str())
+            .spawn()
+            .map_err(|e| open_failed(&e))?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(path.as_os_str())
+            .spawn()
+            .map_err(|e| open_failed(&e))?;
+        Ok(())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(path.as_os_str())
+            .spawn()
+            .map_err(|e| open_failed(&e))?;
+        Ok(())
+    }
+}
+
+fn open_failed(e: &std::io::Error) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("无法打开文件: {e}"),
+        UiLang::En => format!("Failed to open the file: {e}"),
+    }
+}
+
 fn open_folder(dir: &Path) -> Result<(), String> {
+    if !dir.exists() {
+        return Err(folder_not_found(&dir.display().to_string()));
+    }
     #[cfg(windows)]
     {
         Command::new("explorer")
@@ -83,6 +132,20 @@ fn resolve_output_failed() -> String {
     match ui_lang() {
         UiLang::Zh => "无法解析输出目录".into(),
         UiLang::En => "Cannot resolve the output folder".into(),
+    }
+}
+
+/// Open a folder in the OS file manager (model folders, output folders).
+///
+/// 不存在时返回可读错误，不静默失败：设置屏里那行路径可能是旧设备的残留。
+pub fn open_dir(dir: &Path) -> Result<(), String> {
+    open_folder(dir)
+}
+
+fn folder_not_found(path: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("文件夹不存在: {path}"),
+        UiLang::En => format!("Folder not found: {path}"),
     }
 }
 

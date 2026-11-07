@@ -8,7 +8,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::*;
 
-use crate::app::{DirTarget, OneAsrApp};
+use crate::app::{DirTarget, DownloadTarget, OneAsrApp};
 use crate::design::ink;
 use crate::design::tokens::{fs, space};
 use crate::i18n::{self, L, t};
@@ -45,6 +45,28 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .icon(IconName::Settings)
         .label(t(L::GUIDE_GO_SETTINGS))
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_settings_models(cx)));
+    let download_btn = Button::new("guide-download")
+        .icon(IconName::Download)
+        .label(t(L::GUIDE_DOWNLOAD))
+        .on_click(
+            cx.listener(|this, _: &ClickEvent, _, cx| this.download_model(DownloadTarget::Asr, cx)),
+        );
+    let mut model_actions = div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .child(if all_ready {
+            pick_model.ghost()
+        } else {
+            pick_model.secondary()
+        });
+    // 模型不在位时把“下载”直接给出来，不用先去设置屏找（契约 #78）。
+    if !asr.ready {
+        model_actions = model_actions.child(download_btn.secondary());
+    } else {
+        model_actions = model_actions.child(download_btn.ghost());
+    }
+    model_actions = model_actions.child(settings_btn);
     steps = steps.child(step(
         "1",
         models_ready,
@@ -58,16 +80,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .clone()
                 .unwrap_or_else(|| i18n::guide_model_missing(&missing.label))
         },
-        div()
-            .flex()
-            .items_center()
-            .gap(px(space::S2))
-            .child(if all_ready {
-                pick_model.ghost()
-            } else {
-                pick_model.secondary()
-            })
-            .child(settings_btn),
+        model_actions,
         &ink,
     ));
 
@@ -155,7 +168,14 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .primary()
                 .icon(IconName::ListChecks)
                 .label(t(L::GUIDE_GO_QUEUE))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_to_queue(cx))),
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.finish_welcome(cx))),
+        );
+    } else if !app.settings.welcome_done {
+        head = head.child(
+            Button::new("guide-skip")
+                .ghost()
+                .label(t(L::GUIDE_SKIP))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.finish_welcome(cx))),
         );
     }
 
@@ -222,7 +242,7 @@ fn step(
         // 固定动作列宽：第一行两个按钮、二三条一个，右沿仍然对齐。
         .child(
             div()
-                .w(px(240.0))
+                .w(px(320.0))
                 .flex_shrink_0()
                 .flex()
                 .justify_end()

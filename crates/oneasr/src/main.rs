@@ -9,6 +9,7 @@ mod app;
 #[allow(dead_code)]
 mod crashlog;
 mod design;
+mod history;
 mod i18n;
 mod sfx;
 mod shell;
@@ -39,6 +40,46 @@ fn main() {
             gpui_kit::init(cx);
             ui::init(cx);
 
+            // --run：带文件启动时立即开跑第一条（"打开方式"与真机验证都走它）。
+            let mut background = false;
+            let mut auto_run = false;
+            let mut screen: Option<ui::Screen> = None;
+            let mut take_screen = false;
+            let mut initial: Vec<std::path::PathBuf> = Vec::new();
+            for arg in std::env::args_os().skip(1) {
+                // --background：不激活窗口（后台点验 / 自动化用）。
+                if arg == "--background" {
+                    background = true;
+                    continue;
+                }
+                if arg == "--run" {
+                    auto_run = true;
+                    continue;
+                }
+                // --screen <name>：启动直接落到某一屏（截图 / 排查用）。
+                if arg == "--screen" {
+                    take_screen = true;
+                    continue;
+                }
+                if take_screen {
+                    screen = Some(match arg.to_string_lossy().as_ref() {
+                        "transcript" => ui::Screen::Transcript,
+                        "hotwords" => ui::Screen::Hotwords,
+                        "stats" => ui::Screen::Stats,
+                        "history" => ui::Screen::History,
+                        "settings" => ui::Screen::Settings,
+                        "guide" => ui::Screen::Guide,
+                        _ => ui::Screen::Queue,
+                    });
+                    take_screen = false;
+                    continue;
+                }
+                let path = std::path::PathBuf::from(&arg);
+                if path.exists() {
+                    initial.push(path);
+                }
+            }
+
             let bounds = Bounds::centered(None, size(px(sz::WINDOW_W), px(sz::WINDOW_H)), cx);
 
             // Linux 用客户端装饰：自绘标题栏就是真正的顶条。
@@ -62,49 +103,23 @@ fn main() {
                 window_decorations,
                 app_id,
                 show: true,
-                focus: true,
+                focus: !background,
                 window_min_size: Some(size(px(sz::WINDOW_MIN_W), px(sz::WINDOW_MIN_H))),
                 ..TitleBar::window_options()
             };
-
-            // --run：带文件启动时立即开跑第一条（"打开方式"与真机验证都走它）。
-            let mut auto_run = false;
-            let mut screen: Option<ui::Screen> = None;
-            let mut take_screen = false;
-            let mut initial: Vec<std::path::PathBuf> = Vec::new();
-            for arg in std::env::args_os().skip(1) {
-                if arg == "--run" {
-                    auto_run = true;
-                    continue;
-                }
-                // --screen <name>：启动直接落到某一屏（截图 / 排查用）。
-                if arg == "--screen" {
-                    take_screen = true;
-                    continue;
-                }
-                if take_screen {
-                    screen = Some(match arg.to_string_lossy().as_ref() {
-                        "transcript" => ui::Screen::Transcript,
-                        "hotwords" => ui::Screen::Hotwords,
-                        "stats" => ui::Screen::Stats,
-                        "settings" => ui::Screen::Settings,
-                        "guide" => ui::Screen::Guide,
-                        _ => ui::Screen::Queue,
-                    });
-                    take_screen = false;
-                    continue;
-                }
-                let path = std::path::PathBuf::from(&arg);
-                if path.exists() {
-                    initial.push(path);
-                }
-            }
 
             let (handle, view) = gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| {
                     let mut app = OneAsrApp::new(cx, initial);
                     if let Some(screen) = screen {
                         app.screen = screen;
+                    }
+                    if app.screen == ui::Screen::Hotwords {
+                        // 直接落到热词屏（`--screen hotwords`）时也要有常驻输入框。
+                        app.ensure_hotword_input(window, cx);
+                    }
+                    if app.screen == ui::Screen::History {
+                        app.ensure_history_search(window, cx);
                     }
                     if auto_run {
                         app.run_first(cx);
@@ -139,6 +154,9 @@ fn main() {
             crate::tray::install();
             crate::tray::set_window_handle(handle);
 
-            cx.activate(true);
+            // 只有前台启动才激活；--background 时窗口存在但不抢焦点。
+            if !background {
+                cx.activate(true);
+            }
         });
 }

@@ -7,6 +7,7 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::button::{Toggle, ToggleVariants};
+use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
@@ -57,7 +58,6 @@ fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .bg(ink.raised)
         .child(
             div()
                 .flex()
@@ -157,18 +157,11 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                         .whitespace_nowrap()
                         .child(task.name.clone()),
                 )
-                // 第二行只写**事实**：大小与时长（跑起来时补一个百分比）。
+                // 第二行只写**事实**：大小与时长（跑起来时补一个百分比）；
+                // 完成后补总用时，悬停看每阶段（契约 #7 / #17）。
                 // 状态由右侧那个胶囊负责 —— 同一句话在一行里出现两次，
                 // 读的人会以为它们是两件事。
-                .child(div().text_size(px(fs::META)).text_color(ink.faint).child(
-                    match task.status {
-                        TaskStatus::Processing => match app.progress.as_ref() {
-                            Some((pct, label)) => format!("{label} · {pct}%"),
-                            None => t(L::TASK_RUNNING).to_owned(),
-                        },
-                        _ => format!("{} · {}", task.size_label(), task.duration.label()),
-                    },
-                )),
+                .child(row_facts(app, task, &ink)),
         )
         // 三段语义分开摆：可改的参数 / 只读的状态 / 能点的动作。
         // 原来六种控件平铺成一条，读的人分不出哪个是输入、哪个是结果。
@@ -178,7 +171,8 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                 .items_center()
                 .gap(px(space::S2))
                 .child(language_chip(task, cx))
-                .child(vocal_chip(task, cx)),
+                .child(vocal_chip(app, task, cx))
+                .child(hotword_chip(app, task, cx)),
         )
         .child(group_divider(&ink))
         .child(status_tag(task, &ink))
@@ -212,6 +206,96 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
     )
 }
 
+/// 行第二行：大小 / 时长 / 进度，完成后补总用时；有阶段明细时悬停展开。
+///
+/// 明细卡用原版 `HoverCard`，不自画浮层：位置、键盘可访问性与“减少动态效果”
+/// 由组件统一处理。没明细时就是一个普通文本，不包一层空浮层。
+fn row_facts(app: &OneAsrApp, task: &Task, ink: &Ink) -> AnyElement {
+    // 失败的行先说**原因**：状态胶囊只说“失败”，不说为什么（契约 #27）。
+    // 文案可能很长：行内单行裁切，悬停看全文 + 重试提示。
+    if task.status == TaskStatus::Error {
+        let reason = task
+            .error
+            .clone()
+            .unwrap_or_else(|| t(L::TASK_FAILED).to_owned());
+        return HoverCard::new(ElementId::Name(format!("error-{}", task.id).into()))
+            .trigger(
+                div()
+                    .text_size(px(fs::META))
+                    .text_color(ink.danger)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(reason.clone()),
+            )
+            .child(
+                div()
+                    .max_w(px(360.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::S1))
+                    .child(
+                        div()
+                            .text_size(px(fs::META))
+                            .text_color(ink.fg)
+                            .child(reason),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(fs::META))
+                            .text_color(ink.muted)
+                            .child(t(L::TASK_RETRY_HINT)),
+                    ),
+            )
+            .into_any_element();
+    }
+    let facts = match task.status {
+        TaskStatus::Processing => match app.progress.as_ref() {
+            Some((pct, label)) => format!("{label} · {pct}%"),
+            None => t(L::TASK_RUNNING).to_owned(),
+        },
+        _ => format!("{} · {}", task.size_label(), task.duration.label()),
+    };
+    let Some(timing) = task.timing.as_ref().filter(|t| !t.stages.is_empty()) else {
+        return div()
+            .text_size(px(fs::META))
+            .text_color(ink.faint)
+            .child(facts)
+            .into_any_element();
+    };
+
+    let total = timing.total_label();
+    let rows = timing.stage_rows();
+    let trigger = format!("{facts} · {}", i18n::elapsed(&total));
+    HoverCard::new(ElementId::Name(format!("timing-{}", task.id).into()))
+        .trigger(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(trigger),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(space::S1))
+                .p(px(space::S3))
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(ink.fg)
+                        .child(format!("{} · {total}", t(L::TASK_TIMING))),
+                )
+                .children(rows.into_iter().map(|row| {
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.muted)
+                        .child(row)
+                })),
+        )
+        .into_any_element()
+}
+
 /// 行尾的「⋯」菜单：低频动作一次展开，不再各占一个常驻按钮。
 ///
 /// 菜单里的 handler 用 `cx.listener` 预先造好再包进 `Rc`：下拉的 builder 是
@@ -220,6 +304,8 @@ fn more_menu(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let open_path = task.path.clone();
     let remove_id = task.id.clone();
     let output_id = task.id.clone();
+    let reveal_id = task.id.clone();
+    let copy_err_id = task.id.clone();
     let apply_id = task.id.clone();
     let on_open: MenuHandler = Rc::new(cx.listener(move |_, _: &ClickEvent, _, _| {
         let _ = crate::shell::open_containing_folder(&open_path);
@@ -229,6 +315,12 @@ fn more_menu(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     }));
     let on_apply: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
         this.apply_task_to_all(&apply_id, cx);
+    }));
+    let on_reveal: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.reveal_task_output(&reveal_id, cx);
+    }));
+    let on_copy_err: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.copy_task_error(&copy_err_id, cx);
     }));
     let on_remove: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
         this.remove_task(&remove_id, cx);
@@ -243,6 +335,8 @@ fn more_menu(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
         .dropdown_menu(move |menu, _, _| {
             let open = on_open.clone();
             let output = on_output.clone();
+            let reveal = on_reveal.clone();
+            let copy_err = on_copy_err.clone();
             let apply = on_apply.clone();
             let remove = on_remove.clone();
             menu.item(
@@ -253,6 +347,14 @@ fn more_menu(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
             .item(
                 PopupMenuItem::new(t(L::TASK_OPEN_OUTPUT))
                     .on_click(move |e, w, cx| (*output)(e, w, cx)),
+            )
+            .item(
+                PopupMenuItem::new(t(L::TASK_OPEN_OUTPUT_DIR))
+                    .on_click(move |e, w, cx| (*reveal)(e, w, cx)),
+            )
+            .item(
+                PopupMenuItem::new(t(L::TASK_COPY_ERROR))
+                    .on_click(move |e, w, cx| (*copy_err)(e, w, cx)),
             )
             .separator()
             .item(
@@ -405,19 +507,94 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
 }
 
 /// 人声分离 chip：原版 Toggle 的选中态就是"开"。
-fn vocal_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+///
+/// 未装 Demucs 权重时**只锁“打开”**：已经打开的仍可关掉，否则用户会被困在一个
+/// 跑不起来的开关上（契约 #9 要的是“禁用并说明原因”，不是不给退路）。
+fn vocal_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let ink = crate::design::ink(cx);
     let locked = task.status.locks_row_actions();
+    let blocker = app.demucs_blocker();
+    let tooltip = match blocker.as_deref() {
+        Some(reason) if !task.vocal_separation => i18n::separation_unavailable(reason),
+        _ => i18n::separation_tooltip(task.vocal_separation).to_owned(),
+    };
     let id = task.id.clone();
     Toggle::new(ElementId::Name(format!("vocal-{}", task.id).into()))
         .outline()
-        .tooltip(i18n::separation_tooltip(task.vocal_separation))
+        .tooltip(tooltip)
         .child(chip_body(IconName::AudioWaveform, t(L::SEP_ON), &ink))
         .checked(task.vocal_separation)
-        .disabled(locked)
+        .disabled(locked || (blocker.is_some() && !task.vocal_separation))
         .on_click(cx.listener(move |this, on: &bool, _, cx| {
             this.set_vocal_separation(&id, *on, cx);
         }))
+}
+
+/// 每行热词组（契约 #10）：只在中文 / 英文行出现（core 的 `supports_hotwords`
+/// 是唯一判据）。换到其它语言时 `set_language` 已把绑定清掉，这里不再自己判断一次。
+///
+/// 组名可长可短：chip 上截到 10 个字符，完整名字放悬停提示；列表本身由菜单
+/// 承担，不在行里再摆一个下拉框。
+fn hotword_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    if !oneasr_core::lang::supports_hotwords(&task.language) {
+        return div().into_any_element();
+    }
+    let lang = oneasr_core::i18n::ui_lang();
+    let current = task.hotword_group.clone();
+    let current_name = current.as_ref().and_then(|id| app.hotwords.label(id, lang));
+    let label = i18n::chip_truncate(current_name.as_deref().unwrap_or(t(L::HW_CHIP)), 10);
+    let tooltip = match &current_name {
+        Some(name) => format!("{} · {name}", t(L::HW_CHIP_TOOLTIP)),
+        None => t(L::HW_CHIP_TOOLTIP).to_owned(),
+    };
+    let options = app.hotwords.menu_options(lang);
+    let items: Vec<(String, bool)> = options
+        .iter()
+        .map(|(id, name)| (name.clone(), current.as_deref() == Some(id.as_str())))
+        .collect();
+    let id = task.id.clone();
+    let handlers: Vec<MenuHandler> = options
+        .iter()
+        .map(|(gid, _)| {
+            let gid = gid.clone();
+            let task_id = id.clone();
+            Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.set_hotword_group(&task_id, Some(gid.clone()), cx);
+            })) as MenuHandler
+        })
+        .collect();
+    let clear_id = task.id.clone();
+    let on_clear: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.set_hotword_group(&clear_id, None, cx);
+    }));
+    let checked_none = current.is_none();
+
+    Button::new(ElementId::Name(format!("hw-{}", task.id).into()))
+        .outline()
+        .small()
+        .icon(IconName::Tags)
+        .label(label)
+        .accessibility_label(tooltip.clone())
+        .tooltip(tooltip)
+        .disabled(task.status.locks_row_actions())
+        .dropdown_menu(move |menu, _, _| {
+            let clear = on_clear.clone();
+            let mut menu = menu.item(
+                PopupMenuItem::new(t(L::HW_CHIP_NONE))
+                    .checked(checked_none)
+                    .on_click(move |e, w, cx| (*clear)(e, w, cx)),
+            );
+            for (ix, (name, checked)) in items.iter().enumerate() {
+                let handler = handlers[ix].clone();
+                menu = menu.item(
+                    PopupMenuItem::new(name.clone())
+                        .checked(*checked)
+                        .on_click(move |e, w, cx| (*handler)(e, w, cx)),
+                );
+            }
+            menu
+        })
+        .into_any_element()
 }
 
 /// chip 的内部布局：图标 + 4px + 文字，统一 12px、次要色。
@@ -502,21 +679,34 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let has_tasks = !app.tasks.is_empty();
     let mut row = div().flex().items_center().gap(px(space::S2));
     if has_tasks {
-        row = row
-            .child(
-                Button::new("start-all")
-                    .secondary()
-                    .icon(IconName::Play)
-                    .label(t(L::QUEUE_START_ALL))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_all(cx))),
-            )
-            .child(
-                Button::new("clear-all")
+        row = row.child(
+            Button::new("start-all")
+                .secondary()
+                .icon(IconName::Play)
+                .label(t(L::QUEUE_START_ALL))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_all(cx))),
+        );
+        // 有任务在跑 / 排队时给一个「全部停止」入口（契约 #22）：不用等着去点某一行。
+        if app
+            .tasks
+            .iter()
+            .any(|t| matches!(t.status, TaskStatus::Processing | TaskStatus::Queued))
+        {
+            row = row.child(
+                Button::new("stop-all")
                     .ghost()
-                    .icon(IconName::Trash)
-                    .label(t(L::QUEUE_CLEAR))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx))),
+                    .icon(IconName::Square)
+                    .label(t(L::QUEUE_STOP_ALL))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_all(cx))),
             );
+        }
+        row = row.child(
+            Button::new("clear-all")
+                .ghost()
+                .icon(IconName::Trash)
+                .label(t(L::QUEUE_CLEAR))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx))),
+        );
     }
     row.child(
         Button::new("add-media")

@@ -289,7 +289,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                         })),
                 ),
             ))
-            .child(path_row(
+            .child(path_row_open(
                 t(L::S_ASR_DIR),
                 &s.asr_model_dir.display().to_string(),
                 DirTarget::Asr,
@@ -310,7 +310,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                         })),
                 ),
             ))
-            .child(path_row(
+            .child(path_row_open(
                 t(L::S_ALIGN_DIR),
                 &s.aligner_model_dir.display().to_string(),
                 DirTarget::Aligner,
@@ -322,18 +322,54 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 &aligner_status,
                 cx,
             ))
-            .child(path_row(
+            .child(path_row_open(
                 t(L::S_DEMUCS),
                 &s.resolved_demucs_model_dir().display().to_string(),
                 DirTarget::Demucs,
                 cx,
             ))
-            .child(path_row(
+            .child(path_row_open(
                 t(L::S_SENSEVOICE_DIR),
                 &s.sensevoice_model_dir.display().to_string(),
                 DirTarget::SenseVoice,
                 cx,
-            )),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pt(px(space::S2))
+                    .border_t_1()
+                    .border_color(ink.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(fs::BODY))
+                                    .text_color(ink.fg)
+                                    .child(t(L::S_MODELS_RESET)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(fs::META))
+                                    .text_color(ink.faint)
+                                    .child(t(L::S_MODELS_RESET_DESC)),
+                            ),
+                    )
+                    .child(
+                        Button::new("settings-models-reset")
+                            .ghost()
+                            .icon(IconName::RotateCcw)
+                            .label(t(L::S_MODELS_RESET))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.reset_model_config(cx);
+                            })),
+                    ),
+            ),
     );
 
     // ── 推理 ──────────────────────────────────────────────
@@ -427,6 +463,55 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                             .tooltip(t(L::S_COPY_PATH))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.copy_config_path(cx);
+                            })),
+                    ),
+            ))
+            .child(field(
+                &ink,
+                t(L::S_TASK_LOG),
+                t(L::S_TASK_LOG_DESC),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S2))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(fs::META))
+                            .text_color(ink.muted)
+                            .child(crate::crashlog::log_path().display().to_string()),
+                    )
+                    .child(
+                        Button::new("log-open")
+                            .ghost()
+                            .small()
+                            .icon(IconName::FileText)
+                            .label(t(L::S_LOG_OPEN))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.open_task_log(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("log-reveal")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Folder)
+                            .accessibility_label(t(L::S_LOG_REVEAL))
+                            .tooltip(t(L::S_LOG_REVEAL))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.reveal_task_log(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("log-clear")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Trash)
+                            .accessibility_label(t(L::S_LOG_CLEAR))
+                            .tooltip(t(L::S_LOG_CLEAR))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.clear_task_log(cx);
                             })),
                     ),
             ))
@@ -608,14 +693,57 @@ fn switch_row(
         )
 }
 
-/// 目录一行：路径 + 「选择」。
+/// 目录一行：路径 + 「选择」（模型行额外给一个「打开文件夹」）。
 fn path_row(
     label: &'static str,
     path: &str,
     target: DirTarget,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
+    path_row_inner(label, path, target, false, cx)
+}
+
+/// 模型目录一行：「选择目录」旁再加一个直接打开系统文件管理器的入口（契约 #47）。
+fn path_row_open(
+    label: &'static str,
+    path: &str,
+    target: DirTarget,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
+    path_row_inner(label, path, target, true, cx)
+}
+
+fn path_row_inner(
+    label: &'static str,
+    path: &str,
+    target: DirTarget,
+    openable: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
     let ink = ink(cx);
+    let mut buttons = div().flex().items_center().gap(px(space::S2)).child(
+        Button::new(ElementId::Name(format!("pick-{label}").into()))
+            .secondary()
+            .small()
+            .icon(IconName::FolderOpen)
+            .label(t(L::S_BROWSE))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.pick_dir(target, cx);
+            })),
+    );
+    if openable {
+        buttons = buttons.child(
+            Button::new(ElementId::Name(format!("open-{label}").into()))
+                .ghost()
+                .small()
+                .icon(IconName::Folder)
+                .accessibility_label(t(L::S_OPEN_FOLDER))
+                .tooltip(t(L::S_OPEN_FOLDER))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.open_model_folder(target, cx);
+                })),
+        );
+    }
     div()
         .flex()
         .flex_col()
@@ -646,16 +774,7 @@ fn path_row(
                         .text_color(ink.muted)
                         .child(path.to_owned()),
                 )
-                .child(
-                    Button::new(ElementId::Name(format!("pick-{label}").into()))
-                        .secondary()
-                        .small()
-                        .icon(IconName::FolderOpen)
-                        .label(t(L::S_BROWSE))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.pick_dir(target, cx);
-                        })),
-                ),
+                .child(buttons),
         )
 }
 
@@ -823,10 +942,9 @@ fn download_row(
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     let ink = ink(cx);
-    let busy = app
-        .downloading
-        .as_ref()
-        .is_some_and(|(label, _)| label == &status.label);
+    // 按模型 key 判忙：另一个模型在下载不该把这一行也锁住（契约 #45）。
+    let key = app.download_key(which);
+    let busy = app.downloading.contains_key(&key);
 
     let mut row = div().flex().items_center().gap(px(space::S2)).child(
         div()
@@ -834,8 +952,8 @@ fn download_row(
             .text_color(color_of(status, busy, &ink))
             .child(if busy {
                 app.downloading
-                    .as_ref()
-                    .map(|(_, pct)| i18n::download_progress(*pct))
+                    .get(&key)
+                    .map(|pct| i18n::download_progress(*pct))
                     .unwrap_or_default()
             } else if status.ready {
                 t(L::S_MODEL_READY).to_owned()
@@ -855,7 +973,9 @@ fn download_row(
             .small()
             .icon(IconName::X)
             .label(t(L::S_MODEL_CANCEL))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_download(cx))),
+            .on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.cancel_download(which, cx)),
+            ),
         );
     } else if !status.ready && status.skipped.is_none() {
         row = row.child(

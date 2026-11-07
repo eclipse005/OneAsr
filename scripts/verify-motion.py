@@ -28,6 +28,8 @@ import pathlib
 import re
 import sys
 
+from _verify_common import utf8_when_redirected
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MOTION_RS = ROOT / "crates" / "oneasr" / "src" / "design" / "motion.rs"
 MOTION_MD = ROOT / "docs" / "design" / "motion.md"
@@ -98,6 +100,9 @@ def scan(motion_rs: pathlib.Path, motion_md: pathlib.Path, ui_dir: pathlib.Path)
 
 
 def main() -> int:
+    # 输出被管道/CI 捕获时切 UTF-8：成功那句里的 `↔` 在 cp936 下会抛
+    # UnicodeEncodeError，把一条绿门禁变成红（退出码 1），与别的校验脚本一致。
+    utf8_when_redirected()
     problems = scan(MOTION_RS, MOTION_MD, UI_DIR)
     if problems:
         print("动效门禁未通过：", file=sys.stderr)
@@ -105,7 +110,7 @@ def main() -> int:
             print(f"  - {line}", file=sys.stderr)
         print("动效规范校验失败", file=sys.stdout)
         return 1
-    print("动效规范校验通过（常量↔文档对齐、业务层无裸字面量、动画已接线）")
+    print("动效规范校验通过（常量与文档对齐、业务层无裸字面量、动画已接线）")
     return 0
 
 

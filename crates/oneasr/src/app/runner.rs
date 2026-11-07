@@ -100,42 +100,11 @@ pub fn spawn(
                 let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
                     continue;
                 };
-                let event = value.get("event").and_then(|v| v.as_str()).unwrap_or("");
-                match event {
-                    "stage" => {
-                        let pct = value.get("pct").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                        let label = value
-                            .get("label")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_owned();
-                        let _ = tx.send(Msg::Run {
-                            id: id.clone(),
-                            event: RunEvent::Stage { pct, label },
-                        });
-                    }
-                    "done" => {
-                        let output = value
-                            .get("output")
-                            .and_then(|v| v.as_str())
-                            .map(PathBuf::from);
-                        let _ = tx.send(Msg::Run {
-                            id: id.clone(),
-                            event: RunEvent::Done { output },
-                        });
-                    }
-                    "error" => {
-                        let message = value
-                            .get("message")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(crate::i18n::t(crate::i18n::L::TASK_FAILED))
-                            .to_owned();
-                        let _ = tx.send(Msg::Run {
-                            id: id.clone(),
-                            event: RunEvent::Failed { message },
-                        });
-                    }
-                    _ => {}
+                if let Some(event) = parse_event(&value) {
+                    let _ = tx.send(Msg::Run {
+                        id: id.clone(),
+                        event,
+                    });
                 }
             }
             // stdout 关了：进程马上退出，这里只负责把"跑完了"这一拍叫醒界面。
@@ -147,6 +116,48 @@ pub fn spawn(
     }
 
     Ok(child)
+}
+
+/// 把一行 `--events=json` 翻译成界面事件（纯函数，单测直接嗂事件体）。
+///
+/// `timing` / `total` 在 `done` **之前**发出（见 CLI 的 `timing_events`），
+/// 所以耗时明细会先落进任务，再被完成事件收尾，顺序不依赖运气。
+pub fn parse_event(value: &serde_json::Value) -> Option<RunEvent> {
+    match value.get("event").and_then(|v| v.as_str())? {
+        "stage" => Some(RunEvent::Stage {
+            pct: value.get("pct").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+            label: value
+                .get("label")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned(),
+        }),
+        "timing" => Some(RunEvent::Timing {
+            label: value
+                .get("label")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned(),
+            ms: value.get("ms").and_then(|v| v.as_u64()).unwrap_or(0),
+        }),
+        "total" => Some(RunEvent::Total {
+            ms: value.get("ms").and_then(|v| v.as_u64()).unwrap_or(0),
+        }),
+        "done" => Some(RunEvent::Done {
+            output: value
+                .get("output")
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from),
+        }),
+        "error" => Some(RunEvent::Failed {
+            message: value
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or(crate::i18n::t(crate::i18n::L::TASK_FAILED))
+                .to_owned(),
+        }),
+        _ => None,
+    }
 }
 
 /// 一条任务的运行事件。
@@ -161,6 +172,15 @@ pub enum RunEvent {
     },
     Failed {
         message: String,
+    },
+    /// 一个阶段的耗时（`timing` 事件）：展示用，按到达顺序聚合。
+    Timing {
+        label: String,
+        ms: u64,
+    },
+    /// 整条任务的墙钟耗时（`total` 事件）。
+    Total {
+        ms: u64,
     },
     /// stdout 关闭（正常或被杀）。界面用它推进队列。
     Exited,
@@ -214,5 +234,40 @@ mod tests {
         let args = build_args(&settings(), &t, Path::new("C:/app"));
         assert!(args.iter().any(|a| a == "--vocal-separation"));
         assert!(args.windows(2).any(|w| w == ["--hotword-group", "g1"]));
+    }
+
+    /// 事件解析：`timing` / `total` 不能当未知事件丢掉，否则行上永远没有耗时明细。
+    /// 断骨：把 `parse_event` 里的 `"timing"` 分支删掉，第二个断言会变红。
+    #[test]
+    fn parses_stage_timing_and_total_events() {
+        match parse_event(&serde_json::json!({
+            "event": "stage", "pct": 42, "label": "转写 2/5"
+        }))
+        .expect("stage 事件没解出来")
+        {
+            RunEvent::Stage { pct, label } => {
+                assert_eq!(pct, 42);
+                assert_eq!(label, "转写 2/5");
+            }
+            other => panic!("阶段事件被解成了别的：{other:?}"),
+        }
+        match parse_event(&serde_json::json!({
+            "event": "timing", "key": "transcribing", "label": "转写", "ms": 1234
+        }))
+        .expect("timing 事件没解出来")
+        {
+            RunEvent::Timing { label, ms } => {
+                assert_eq!(label, "转写");
+                assert_eq!(ms, 1234);
+            }
+            other => panic!("耗时事件被解成了别的：{other:?}"),
+        }
+        match parse_event(&serde_json::json!({ "event": "total", "ms": 5678 }))
+            .expect("total 事件没解出来")
+        {
+            RunEvent::Total { ms } => assert_eq!(ms, 5678),
+            other => panic!("总耗时事件被解成了别的：{other:?}"),
+        }
+        assert!(parse_event(&serde_json::json!({ "event": "noise" })).is_none());
     }
 }

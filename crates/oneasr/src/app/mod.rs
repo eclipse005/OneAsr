@@ -77,6 +77,17 @@ impl Notice {
 /// 清空 / 删行之后还能反悔多久。队列是用户的劳动成果，误点一次不该清零。
 pub(crate) const UNDO_WINDOW: Duration = Duration::from_secs(5);
 
+/// 有任务在跑时，「清空」要点两次（契约 #14：需确认，确认后先停再清）。
+/// 不用模态弹窗：第二声点就是确认，误点第一次不会丢东西。
+pub(crate) const CLEAR_CONFIRM_WINDOW: Duration = Duration::from_secs(4);
+
+/// 清空前要不要先问一声：只要有任务在跑或在排队，就有东西会被中断。
+pub(crate) fn clear_needs_confirm(tasks: &[Task]) -> bool {
+    tasks
+        .iter()
+        .any(|t| matches!(t.status, TaskStatus::Processing | TaskStatus::Queued))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UndoKind {
     Clear,
@@ -148,12 +159,18 @@ fn snapshot_before_destructive(
 pub enum Msg {
     /// 用户选完文件（对话框在后台线程里跑）。
     Picked(Vec<PathBuf>),
-    /// 模型下载进度（百分比 0..=100 + 说明）。
-    DownloadProgress { percent: u32, message: String },
+    /// 模型下载进度（模型 key + 百分比 0..=100 + 说明）。
+    DownloadProgress {
+        key: String,
+        percent: u32,
+        message: String,
+    },
     /// 模型下载结束（成功与否）。
-    DownloadDone { ok: bool, message: String },
-    /// 导入的词表文本（追加到某个组）。
-    HotwordsImported { id: String, text: String },
+    DownloadDone {
+        key: String,
+        ok: bool,
+        message: String,
+    },
     /// 设置屏里选好的目录（哪个用途 + 路径）。
     DirPicked {
         target: DirTarget,
@@ -161,6 +178,8 @@ pub enum Msg {
     },
     /// 某一行选好的文稿文件。
     TranscriptPicked { id: String, path: Option<PathBuf> },
+    /// 历史导出选好的目标目录。
+    HistoryDirPicked(Option<PathBuf>),
     /// 时长探针回来了。
     Duration { id: String, secs: Option<f64> },
     /// 智能断句在后台线程跑完，回来的整段文本。
@@ -187,11 +206,20 @@ pub(crate) struct RecentTask {
     pub(crate) secs: f64,
 }
 
-/// 一批任务的成败计数（整批只在结束时汇总一次，不按行反复提示）。
+/// 一批任务的成败计数与耗时（整批只在结束时汇总一次，不按行反复提示）。
 #[derive(Debug, Clone, Copy, Default)]
 struct BatchState {
     ok: usize,
     err: usize,
+    /// 这批里成功的媒体总时长（秒），用来算“节省时间”。
+    media_sec: f64,
+    /// 这批实际花掉的处理时间（秒）。
+    process_sec: f64,
+}
+
+/// 这批省下的墙钟时间：媒体时长 − 处理时间，负数按 0 算（跑得比实时慢时不吹牛）。
+fn batch_saved_sec(media_sec: f64, process_sec: f64) -> f64 {
+    (media_sec - process_sec).max(0.0)
 }
 
 /// 一个引擎（转写 / 对齐）当前的状态，给状态栏用。
@@ -217,6 +245,8 @@ pub(crate) struct OneAsrApp {
     pub(crate) notice: Option<Notice>,
     /// 最近一次清空 / 删行的快照（5 秒内可撤销，过期由消息泵清掉）。
     pub(crate) undo: Option<UndoState>,
+    /// 最近一次点「清空」的时间：有任务在跑时第二次点才真的清（≤ 4 秒内）。
+    clear_confirm: Option<Instant>,
     /// 正在跑的转写进程（同一时刻只有一个）。
     child: Option<std::process::Child>,
     /// 当前进度：百分比 + 阶段标签。
@@ -241,14 +271,36 @@ pub(crate) struct OneAsrApp {
     /// 「加词」输入框（Enter 提交，提交后收起）。
     pub(crate) hotword_new_word: Option<Entity<gpui_kit::component::input::InputState>>,
     word_sub: Option<Subscription>,
-    /// 正在下载的模型（模型 id）与其百分比；None = 没在下。
-    pub(crate) downloading: Option<(String, u32)>,
-    /// 下载取消句柄（点取消时置位）。
-    download_cancel: Option<oneasr_core::DownloadHandle>,
+    /// 文稿屏里正在行内编辑的那一行：`(任务 id, 行下标, 输入框)`。
+    pub(crate) transcript_edit: Option<(
+        String,
+        usize,
+        Entity<gpui_kit::component::input::InputState>,
+    )>,
+    edit_sub: Option<Subscription>,
+    /// 正在下载的模型：key = 模型 id，值 = 百分比。
+    ///
+    /// 用 map 而不是单个 Option：契约 #45 要求**不同模型可并行**，同一个
+    /// 模型重复点开始是幂等的（key 已在就不重复起）。
+    pub(crate) downloading: std::collections::BTreeMap<String, u32>,
+    /// 每个下载自己的取消句柄。
+    download_cancel: std::collections::BTreeMap<String, oneasr_core::DownloadHandle>,
     /// 账本汇总（统计屏）。启动读一次，每完成一个任务重算。
     pub(crate) stats: oneasr_core::stats::StatsSummary,
     /// 本次会话完成的任务（最多 6 条，新的在前）。
     pub(crate) recent: Vec<RecentTask>,
+    /// 成功任务的本地历史（`{app_root}/history/*`，启动时扫一次）。
+    pub(crate) history: Vec<crate::history::HistoryEntry>,
+    /// 历史屏勾选的条目 id。
+    pub(crate) history_checked: std::collections::BTreeSet<String>,
+    /// 历史搜索框 + 当前查询串。
+    pub(crate) history_search: Option<Entity<gpui_kit::component::input::InputState>>,
+    history_sub: Option<Subscription>,
+    history_query: String,
+    /// 导出面板（None = 没在导出）。
+    pub(crate) history_export: Option<HistoryExport>,
+    /// 删除历史需要第二声确认（历史目录一并删除，不可撤销）。
+    history_confirm: Option<Instant>,
     /// 当前这一批的成败计数（None = 没在跑一批）。
     batch: Option<BatchState>,
     /// 上一个 Done/Failed 之后是否已经推进过队列（防 Exited 重复推进）。
@@ -270,10 +322,22 @@ pub(crate) fn apply_row_params(source: &Task, rows: &mut [Task]) -> usize {
         }
         row.language = source.language.clone();
         row.vocal_separation = source.vocal_separation;
-        row.hotword_group = source.hotword_group.clone();
+        row.hotword_group = reconcile_hotword_group(&row.language, source.hotword_group.clone());
         changed += 1;
     }
     changed
+}
+
+/// 热词只接中文与英文（core 的 `supports_hotwords` 是唯一判据）。
+///
+/// 换到别的语言时，原来绑的组必须自动解绑——否则行上会挂着一个“永远不生效”
+/// 的热词组（契约 #10）。`bound` 按值传，调用方不用先 clone。
+pub(crate) fn reconcile_hotword_group(language: &str, bound: Option<String>) -> Option<String> {
+    if oneasr_core::lang::supports_hotwords(language) {
+        bound
+    } else {
+        None
+    }
 }
 
 /// 拖入的一批路径分成「媒体」与「文稿」两类（纯函数，单测覆盖）。
@@ -327,6 +391,74 @@ pub(crate) fn deliverable_count(text: &str, ext: &str) -> u32 {
     }
 }
 
+/// 启动时落在哪一屏：首启且没带文件 → 指南；其余 → 队列。
+/// 抽成纯函数，单测不用建窗口（契约 #79）。
+fn first_screen(welcome_done: bool, opening_with_media: bool) -> crate::ui::Screen {
+    if !welcome_done && !opening_with_media {
+        crate::ui::Screen::Guide
+    } else {
+        crate::ui::Screen::Queue
+    }
+}
+
+/// 某一行的**完整**门禁输入：全局设置 + 这一行绑定的热词组。
+///
+/// `Settings::can_start` 是 core 里唯一的判据；壳只负责把“这一行到底带不带热词”
+/// 告诉它（契约 #25）。不带这一步，选了空词组的行会静默开跑，再在 CLI 里失败。
+fn settings_for_row(
+    settings: &Settings,
+    hotwords: &oneasr_core::HotwordStore,
+    task: &Task,
+    lang: oneasr_core::i18n::UiLang,
+) -> Settings {
+    let mut row = settings.clone();
+    // 语言也是行级参数：core 的 `check_hotword_ready` / 语言门禁都看 `settings.language`。
+    row.language = task.language.clone();
+    row.hotword_run = hotwords.resolve_run(task.hotword_group.as_deref(), lang);
+    row
+}
+
+/// 拖入的文件夹展开成文件（递归，深度上限 [`MAX_DROP_DEPTH`]）。
+///
+/// 只收 core 认得的媒体 / 文稿扩展名：不可接受的文件直接忽略，不报错（契约 #6）。
+/// 目录项先按文件名排序，同一批导入的顺序不随文件系统变化（队列顺序 = 加入顺序）。
+pub(crate) const MAX_DROP_DEPTH: usize = 8;
+
+pub(crate) fn expand_dropped_dirs(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for path in paths {
+        if path.is_dir() {
+            collect_dropped_files(&path, 0, &mut out);
+        } else {
+            out.push(path);
+        }
+    }
+    out
+}
+
+fn collect_dropped_files(dir: &std::path::Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth >= MAX_DROP_DEPTH {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    children.sort();
+    for path in children {
+        if path.is_dir() {
+            collect_dropped_files(&path, depth + 1, out);
+        } else if crate::app::task::is_media_path(&path)
+            || oneasr_core::transcript::TRANSCRIPT_EXTS.iter().any(|ext| {
+                path.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+            })
+        {
+            out.push(path);
+        }
+    }
+}
+
 impl OneAsrApp {
     pub(crate) fn new(cx: &mut Context<Self>, initial: Vec<PathBuf>) -> Self {
         let settings = Settings::load();
@@ -334,15 +466,18 @@ impl OneAsrApp {
         oneasr_core::i18n::set_ui_lang(settings.resolved_ui_language());
         let (tx, rx) = mpsc::channel();
 
+        // 首启（且不是带文件启动）：直接落在指南屏，而不是一个空队列（契约 #78）。
+        let screen = first_screen(settings.welcome_done, !initial.is_empty());
         let mut app = Self {
             focus: cx.focus_handle(),
-            screen: crate::ui::Screen::Queue,
+            screen,
             tasks: Vec::new(),
             settings,
             selected: None,
             picking: false,
             notice: None,
             undo: None,
+            clear_confirm: None,
             child: None,
             progress: None,
             settings_snapshot: None,
@@ -355,12 +490,21 @@ impl OneAsrApp {
             rename_sub: None,
             hotword_new_word: None,
             word_sub: None,
-            downloading: None,
-            download_cancel: None,
+            transcript_edit: None,
+            edit_sub: None,
+            downloading: std::collections::BTreeMap::new(),
+            download_cancel: std::collections::BTreeMap::new(),
             stats: oneasr_core::stats::summarize(&oneasr_core::stats::load(
                 &oneasr_core::paths::data_dir(),
             )),
             recent: Vec::new(),
+            history: crate::history::load_all(&crate::history::root_dir()),
+            history_checked: std::collections::BTreeSet::new(),
+            history_search: None,
+            history_sub: None,
+            history_query: String::new(),
+            history_export: None,
+            history_confirm: None,
             batch: None,
             advanced: false,
             run_started: None,
@@ -452,46 +596,25 @@ impl OneAsrApp {
                 self.add_paths(paths, cx);
             }
             Msg::Run { id, event } => self.apply_run(id, event, cx),
-            Msg::DownloadProgress { percent, message } => {
-                if let Some((_, pct)) = self.downloading.as_mut() {
+            Msg::DownloadProgress {
+                key,
+                percent,
+                message,
+            } => {
+                if let Some(pct) = self.downloading.get_mut(&key) {
                     *pct = percent;
                 }
                 self.notice = Some(Notice::info(message));
                 cx.notify();
             }
-            Msg::DownloadDone { ok, message } => {
-                self.downloading = None;
-                self.download_cancel = None;
+            Msg::DownloadDone { key, ok, message } => {
+                self.downloading.remove(&key);
+                self.download_cancel.remove(&key);
                 self.notice = Some(if ok {
                     Notice::ok(message)
                 } else {
                     Notice::error(message)
                 });
-                cx.notify();
-            }
-            Msg::HotwordsImported { id, text } => {
-                self.picking = false;
-                let add: Vec<String> = text
-                    .lines()
-                    .map(|l| l.trim().to_owned())
-                    .filter(|l| !l.is_empty())
-                    .collect();
-                if let Some(group) = self.hotwords.groups.iter_mut().find(|g| g.id == id) {
-                    let mut words: Vec<String> = group
-                        .words
-                        .split([',', '，', '\n'])
-                        .map(|w| w.trim().to_owned())
-                        .filter(|w| !w.is_empty())
-                        .collect();
-                    for w in add {
-                        if !words.contains(&w) {
-                            words.push(w);
-                        }
-                    }
-                    group.words = words.join("\n");
-                    self.hotword_dirty = true;
-                    self.notice = Some(Notice::info(crate::i18n::t(L::HW_IMPORTED)));
-                }
                 cx.notify();
             }
             Msg::DirPicked { target, path } => {
@@ -500,23 +623,19 @@ impl OneAsrApp {
                     cx.notify();
                     return;
                 };
-                if let Some(field) = target.field() {
-                    self.settings
-                        .asr_dirs
-                        .insert(field.to_owned(), path.clone());
-                }
-                match target {
-                    DirTarget::Asr => self.settings.asr_model_dir = path,
-                    DirTarget::Aligner => self.settings.aligner_model_dir = path,
-                    DirTarget::Demucs => self.settings.demucs_model_dir = path,
-                    DirTarget::SenseVoice => self.settings.sensevoice_model_dir = path,
-                    DirTarget::Output => {
-                        self.settings.output_dir = path;
-                        self.settings.save_next_to_source = false;
-                    }
-                }
+                // 目录归属交给 core：`set_asr_dir` / `set_aligner_dir` 会按
+                // **当前激活的模型 id** 记账（契约 #43：每个尺寸各记一个），
+                // 壳层只决定“这一下是给谁的”，不再自己拼 map。
+                apply_dir_pick(&mut self.settings, target, path);
                 self.settings_dirty = true;
                 self.notice = Some(Notice::info(crate::i18n::t(L::PATH_UPDATED)));
+                cx.notify();
+            }
+            Msg::HistoryDirPicked(path) => {
+                self.picking = false;
+                if let Some(dest) = path {
+                    self.export_history_to(&dest, cx);
+                }
                 cx.notify();
             }
             Msg::TranscriptPicked { id, path } => {
@@ -584,7 +703,12 @@ impl OneAsrApp {
     /// 现在配对只发生在两种显式情形：同一次拖入里同时有媒体与文稿（按文件名
     /// 主干配对），或者在某一行上点「加文稿」自己选。目录扫描不再做。
     pub(crate) fn add_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        // 文件夹先展开；只留下 core 认识的媒体 / 文稿（契约 #2 / #6）。
+        let paths = expand_dropped_dirs(paths);
         let (media, scripts) = split_dropped(&paths);
+        // 只跟**这一批**新加进来的行配对：队列里早就有同名媒体，也不该被
+        // 单独拖进来的文稿静默挂上（HANDOFF 的“同一次拖入”规则）。
+        let first_new = self.tasks.len();
         let mut added = 0usize;
         for path in media.iter().cloned() {
             if !accept_input_path(&path) {
@@ -593,11 +717,15 @@ impl OneAsrApp {
             if self.tasks.iter().any(|t| t.path == path) {
                 continue;
             }
-            let task = Task::from_path(
+            let mut task = Task::from_path(
                 path,
                 self.settings.language.clone(),
                 self.settings.vocal_separation,
             );
+            // 新任务默认绑设置里的那个热词组（core 的 `new_task_group`）；
+            // 语言不支持热词时不绑，免得挂一个永远不生效的绑定。
+            task.hotword_group =
+                reconcile_hotword_group(&task.language, self.hotwords.new_task_group());
             let id = task.id.clone();
             let probe_path = task.path.clone();
             let tx = self.tx.clone();
@@ -610,12 +738,11 @@ impl OneAsrApp {
         // 同一次拖入里的文稿：按主干配给刚进来的那一行。
         let mut paired = 0usize;
         for script in scripts {
-            let rows: Vec<(PathBuf, bool)> = self
-                .tasks
+            let rows: Vec<(PathBuf, bool)> = self.tasks[first_new..]
                 .iter()
                 .map(|t| (t.path.clone(), t.transcript.is_some()))
                 .collect();
-            let target = script_target(&rows, &script);
+            let target = script_target(&rows, &script).map(|ix| first_new + ix);
             match target {
                 Some(ix) => {
                     if let Ok(t) = oneasr_core::transcript::read_transcript(&script) {
@@ -648,7 +775,17 @@ impl OneAsrApp {
     }
 
     /// 删一行：先整份拍下来，5 秒内「撤销」能连顺序与选中行一起还原。
+    /// 运行中的行**先停后删**（契约 #13）：直接抽走数据会让子进程继续写产物，
+    /// 下一次启动时产物和账本对不上。
     pub(crate) fn remove_task(&mut self, id: &str, cx: &mut Context<Self>) {
+        let running = self
+            .tasks
+            .iter()
+            .any(|t| t.id == id && t.status == TaskStatus::Processing);
+        if running {
+            // 先停下来（行回待处理），快照记的就是可撤销的“未跑”状态。
+            self.halt_run();
+        }
         let (kept, selected, snapshot) = snapshot_before_destructive(
             std::mem::take(&mut self.tasks),
             self.selected.take(),
@@ -662,8 +799,23 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    /// 清空整个队列：同样可撤销。运行中的进程由调用方各自停，这里只管队列这份数据。
+    /// 清空整个队列：有任务在跑时第一次点只是确认，第二次才真清（先停再清）。
+    /// 两种情况都留 5 秒撤销，运行中的行先回待处理再快照（见 `halt_run`）。
     pub(crate) fn clear_all(&mut self, cx: &mut Context<Self>) {
+        let needs = clear_needs_confirm(&self.tasks);
+        let armed = self
+            .clear_confirm
+            .is_some_and(|at| at.elapsed() < CLEAR_CONFIRM_WINDOW);
+        if needs && !armed {
+            self.clear_confirm = Some(Instant::now());
+            self.notice = Some(Notice::warn(crate::i18n::t(L::CLEAR_RUNNING_CONFIRM)));
+            cx.notify();
+            return;
+        }
+        self.clear_confirm = None;
+        if needs {
+            self.halt_run();
+        }
         let (kept, selected, snapshot) = snapshot_before_destructive(
             std::mem::take(&mut self.tasks),
             self.selected.take(),
@@ -674,7 +826,27 @@ impl OneAsrApp {
         self.tasks = kept;
         self.selected = selected;
         self.undo = Some(snapshot);
+        self.batch = None;
         cx.notify();
+    }
+
+    /// 杀掉当前进程、把所有在跑/排队的行收回待处理。不动 notice：调用方
+    /// （停止 / 删行 / 清空）各自决定要说哪句事实。
+    fn halt_run(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        for t in &mut self.tasks {
+            if matches!(t.status, TaskStatus::Processing | TaskStatus::Queued) {
+                t.status = TaskStatus::Pending;
+                t.queue_seq = None;
+            }
+        }
+        self.progress = None;
+        // 停下来的这一轮不再累计汇总：下一次开始是一批新的。
+        self.batch = None;
+        self.advanced = true;
     }
 
     /// 还处在窗口里的撤销快照（状态栏据此决定要不要显示「撤销」）。
@@ -755,6 +927,24 @@ impl OneAsrApp {
         cx.notify();
     }
 
+    /// 首启引导完成 / 跳过：`welcome_done` 落盘后不再自动出现（契约 #79）。
+    /// 落盘失败就把内存里的标记改回去——否则这次进来不再弹，下次重启又弹，
+    /// 用户会以为“跳过没生效”。
+    pub(crate) fn finish_welcome(&mut self, cx: &mut Context<Self>) {
+        self.settings.welcome_done = true;
+        match self.settings.save() {
+            Ok(_) => {
+                self.screen = crate::ui::Screen::Queue;
+                self.notice = Some(Notice::ok(crate::i18n::t(L::WELCOME_DONE)));
+            }
+            Err(err) => {
+                self.settings.welcome_done = false;
+                self.notice = Some(Notice::error(err));
+            }
+        }
+        cx.notify();
+    }
+
     /// 在文稿屏里切上一条 / 下一条（不用回队列再点一次）。
     pub(crate) fn select_next_task(&mut self, cx: &mut Context<Self>) {
         self.step_selection(1, cx);
@@ -826,10 +1016,59 @@ impl OneAsrApp {
         }
     }
 
+    /// 人声分离能不能用：未装 Demucs 权重时 chip 要禁用并说明原因（契约 #9）。
+    /// 判据来自 core，壳不自己看目录里有什么。
+    pub fn demucs_blocker(&self) -> Option<String> {
+        oneasr_core::check_demucs_model_dir(&self.settings.resolved_demucs_model_dir())
+            .err()
+            .map(|e| e.to_string())
+    }
+
+    /// 在系统文件管理器里打开某个角色的模型目录（契约 #47）。
+    pub(crate) fn open_model_folder(&mut self, target: DirTarget, cx: &mut Context<Self>) {
+        let dir = match target {
+            DirTarget::Asr => self.settings.asr_model_dir.clone(),
+            DirTarget::Aligner => self.settings.aligner_model_dir.clone(),
+            DirTarget::Demucs => self.settings.resolved_demucs_model_dir(),
+            DirTarget::SenseVoice => self.settings.resolved_sensevoice_model_dir(),
+            DirTarget::Output => self.settings.resolved_output_dir(),
+        };
+        if let Err(err) = crate::shell::open_dir(&dir) {
+            self.notice = Some(Notice::error(err));
+        }
+        cx.notify();
+    }
+
+    /// 重置模型配置：四个角色的目录都回到安装布局，已选的尺寸 / 引擎不变（契约 #48）。
+    /// 只改内存，和其它设置一样要保存才落盘。
+    pub(crate) fn reset_model_config(&mut self, cx: &mut Context<Self>) {
+        reset_model_dirs(&mut self.settings);
+        self.settings_dirty = true;
+        self.notice = Some(Notice::info(crate::i18n::t(L::S_MODELS_RESET_DONE)));
+        cx.notify();
+    }
+
     /// 改某一行的语言（每行独立，之后新任务仍用设置里的默认值）。
     pub(crate) fn set_language(&mut self, id: &str, lang: &str, cx: &mut Context<Self>) {
         if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
             t.language = lang.to_owned();
+            // 换到不支持热词的语言：失效的绑定自动清掉（契约 #10）。
+            t.hotword_group = reconcile_hotword_group(&t.language, t.hotword_group.clone());
+        }
+        cx.notify();
+    }
+
+    /// 改某一行绑定的热词组（`None` = 这一行不用热词）。
+    pub(crate) fn set_hotword_group(
+        &mut self,
+        id: &str,
+        group: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id)
+            && oneasr_core::lang::supports_hotwords(&t.language)
+        {
+            t.hotword_group = group;
         }
         cx.notify();
     }
@@ -845,7 +1084,28 @@ impl OneAsrApp {
     }
 
     /// 在文件夹里显示这一行的产物；没有产物就直说，不静默失败。
+    ///
+    /// 契约 #16 要两个动作：打开**输出文件**本身，和打开它所在的目录。
+    /// 这里打开文件；菜单里另一条「打开所在文件夹」走资源管理器定位。
     pub(crate) fn open_task_output(&mut self, id: &str, cx: &mut Context<Self>) {
+        let target = self
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.output_file.clone());
+        match target {
+            Some(path) => {
+                if let Err(err) = crate::shell::open_path(&path) {
+                    self.notice = Some(Notice::error(err));
+                }
+            }
+            None => self.notice = Some(Notice::warn(crate::i18n::t(L::TASK_NO_OUTPUT))),
+        }
+        cx.notify();
+    }
+
+    /// 在资源管理器里定位产物（与「打开输出文件」配对）。
+    pub(crate) fn reveal_task_output(&mut self, id: &str, cx: &mut Context<Self>) {
         let target = self
             .tasks
             .iter()
@@ -869,7 +1129,16 @@ impl OneAsrApp {
     }
 
     /// 给某一行挂文稿（读文件 → 解析成一行一条字幕 → 存进暂存）。
+    /// 挂文稿会替换整份暂存：正在编辑的那一行坐标已失效，先收起来。
     pub(crate) fn attach_transcript(&mut self, id: &str, path: PathBuf, cx: &mut Context<Self>) {
+        if self
+            .transcript_edit
+            .as_ref()
+            .is_some_and(|(task_id, _, _)| task_id == id)
+        {
+            self.transcript_edit = None;
+            self.edit_sub = None;
+        }
         match oneasr_core::transcript::read_transcript(&path) {
             Ok(t) => {
                 let staged = crate::app::task::StagedTranscript::from_core(&t, Some(path));
@@ -978,6 +1247,91 @@ impl OneAsrApp {
         }
     }
 
+    /// 开始行内编辑某一行（契约 #34）：排队/运行中的文稿直接拒，理由说清楚。
+    pub(crate) fn begin_edit_transcript_line(
+        &mut self,
+        id: &str,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((locked, line)) = self.tasks.iter().find(|t| t.id == id).and_then(|t| {
+            t.transcript.as_ref().map(|st| {
+                (
+                    t.status.locks_transcript_actions(),
+                    st.text().lines().nth(index).unwrap_or("").to_owned(),
+                )
+            })
+        }) else {
+            return;
+        };
+        if locked {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED)));
+            cx.notify();
+            return;
+        }
+        let state = cx
+            .new(|cx| gpui_kit::component::input::InputState::new(window, cx).default_value(line));
+        let sub = cx.subscribe_in(&state, window, |this, _, event, _, cx| {
+            use gpui_kit::component::input::InputEvent;
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.commit_transcript_line(cx);
+            }
+        });
+        self.edit_sub = Some(sub);
+        self.transcript_edit = Some((id.to_owned(), index, state));
+        cx.notify();
+    }
+
+    /// 提交行内编辑：空字符串也算一次真实的修改（清空这一行），不偷偷删行。
+    pub(crate) fn commit_transcript_line(&mut self, cx: &mut Context<Self>) {
+        let Some((id, index, state)) = self.transcript_edit.take() else {
+            return;
+        };
+        self.edit_sub = None;
+        let value = state.read(cx).value().trim().to_owned();
+        if let Some(st) = self
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == id)
+            .and_then(|t| t.transcript.as_mut())
+        {
+            st.set_line(index, value);
+        }
+        cx.notify();
+    }
+
+    /// 把文稿写回源文件（锁定态拒绝）：`.txt` 直写，`.srt` 保留原时间码。
+    pub(crate) fn save_transcript(&mut self, id: &str, cx: &mut Context<Self>) {
+        let locked = self
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .is_none_or(|t| t.status.locks_transcript_actions());
+        if locked {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED)));
+            cx.notify();
+            return;
+        }
+        let outcome = self
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == id)
+            .and_then(|t| t.transcript.as_mut())
+            .map(|st| st.save());
+        match outcome {
+            Some(Ok(())) => {
+                self.transcript_edit = None;
+                self.edit_sub = None;
+                self.beep(crate::sfx::Sfx::Click);
+                self.notice = Some(Notice::ok(crate::i18n::t(L::TR_SAVED)));
+            }
+            Some(Err(err)) => self.notice = Some(Notice::error(err)),
+            None => self.notice = Some(Notice::warn(crate::i18n::t(L::TR_SAVE_NO_PATH))),
+        }
+        cx.notify();
+    }
+
     /// 启动即跑第一条（--run）。
     pub(crate) fn run_first(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.tasks.first().map(|t| t.id.clone()) {
@@ -985,14 +1339,29 @@ impl OneAsrApp {
         }
     }
 
-    /// 这一行现在能不能点"开始"——门禁只有 core 一处判据。
+    /// 全局门禁（不看某一行的热词绑定）：用在“全部开始”前的快速预检。
     pub(crate) fn start_blocker(&self) -> Option<String> {
         self.settings.can_start().err()
     }
 
+    /// 这一行现在能不能开始：先叠上它自己的热词组，再问 core 的同一个判据。
+    pub(crate) fn start_blocker_for(&self, task: &Task) -> Option<String> {
+        settings_for_row(
+            &self.settings,
+            &self.hotwords,
+            task,
+            oneasr_core::i18n::ui_lang(),
+        )
+        .can_start()
+        .err()
+    }
+
     /// 开始一行：空闲就直接起进程，已经有任务在跑就排队。
     pub(crate) fn start_task(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(reason) = self.start_blocker() {
+        let Some(row) = self.tasks.iter().find(|t| t.id == id).cloned() else {
+            return;
+        };
+        if let Some(reason) = self.start_blocker_for(&row) {
             self.notice = Some(Notice::warn(reason));
             cx.notify();
             return;
@@ -1036,6 +1405,7 @@ impl OneAsrApp {
                 self.progress = Some((0, crate::i18n::t(L::TASK_PREPARING).into()));
                 self.tasks[index].status = TaskStatus::Processing;
                 self.tasks[index].error = None;
+                self.tasks[index].timing = None;
                 self.tasks[index].queue_seq = None;
                 self.selected = Some(id.to_owned());
             }
@@ -1048,22 +1418,18 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    /// 停掉当前这一行：杀进程，行回到待处理。
-    pub(crate) fn stop_task(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        // 停一行 = 停整轮：当前行与排队行都回到待处理（同一时刻只有一条在跑）。
-        for t in &mut self.tasks {
-            if t.id == id || t.status == TaskStatus::Queued {
-                t.status = TaskStatus::Pending;
-                t.queue_seq = None;
-            }
-        }
-        self.progress = None;
+    /// 取消全部：把所有在跑/排队的行收回待处理，一句通知收尾（契约 #22）。
+    pub(crate) fn stop_all(&mut self, cx: &mut Context<Self>) {
+        self.halt_run();
         self.notice = Some(Notice::info(crate::i18n::t(L::TASK_CANCELLED)));
-        self.advanced = true;
+        cx.notify();
+    }
+
+    /// 停掉当前这一行：杀进程，行回到待处理。
+    pub(crate) fn stop_task(&mut self, _id: &str, cx: &mut Context<Self>) {
+        // 停一行 = 停整轮：当前行与排队行都回到待处理（同一时刻只有一条在跑）。
+        self.halt_run();
+        self.notice = Some(Notice::info(crate::i18n::t(L::TASK_CANCELLED)));
         cx.notify();
     }
 
@@ -1078,7 +1444,31 @@ impl OneAsrApp {
             RunEvent::Stage { pct, label } => {
                 self.progress = Some((pct, label));
             }
+            // `timing` / `total` 在 `done` 之前到达：先累进任务，完成时行上就能
+            // 直接显示总用时，悬停看每阶段（契约 #17）。
+            RunEvent::Timing { label, ms } => {
+                if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                    t.timing
+                        .get_or_insert_with(Default::default)
+                        .push_stage(label, ms);
+                }
+            }
+            RunEvent::Total { ms } => {
+                if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                    t.timing.get_or_insert_with(Default::default).total_ms = ms;
+                }
+            }
             RunEvent::Done { output } => {
+                let media_sec = self
+                    .tasks
+                    .iter()
+                    .find(|t| t.id == id)
+                    .and_then(|t| t.duration_seconds())
+                    .unwrap_or(0.0);
+                let elapsed = self
+                    .run_started
+                    .map(|t| t.elapsed().as_secs_f64())
+                    .unwrap_or(0.0);
                 if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
                     t.status = TaskStatus::Done;
                     t.output_file = output.clone();
@@ -1087,8 +1477,11 @@ impl OneAsrApp {
                 self.notice = Some(Notice::ok(crate::i18n::t(L::TASK_DONE)));
                 if let Some(batch) = self.batch.as_mut() {
                     batch.ok += 1;
+                    batch.media_sec += media_sec;
+                    batch.process_sec += elapsed;
                 }
                 self.record_stats(&id, true, output.as_deref());
+                self.record_history(&id, output.as_deref(), elapsed);
                 self.reload_stats();
                 self.finish_child(cx);
             }
@@ -1099,8 +1492,13 @@ impl OneAsrApp {
                 }
                 self.beep(crate::sfx::Sfx::Reminder);
                 self.notice = Some(Notice::error(message));
+                let elapsed = self
+                    .run_started
+                    .map(|t| t.elapsed().as_secs_f64())
+                    .unwrap_or(0.0);
                 if let Some(batch) = self.batch.as_mut() {
                     batch.err += 1;
+                    batch.process_sec += elapsed;
                 }
                 self.record_stats(&id, false, None);
                 self.reload_stats();
@@ -1140,14 +1538,9 @@ impl OneAsrApp {
         } else if let Some(batch) = self.batch.take() {
             // 整批跑完才给一句汇总，不按行各提示一次（旧版 Electron 的 batch_summary）。
             if batch.ok + batch.err > 0 {
-                let took: f64 = self
-                    .recent
-                    .iter()
-                    .take(batch.ok + batch.err)
-                    .map(|r| r.secs)
-                    .sum();
-                self.notice = Some(Notice::ok(crate::i18n::stats_head(
-                    &crate::i18n::duration_s(took.round() as u64),
+                let saved = batch_saved_sec(batch.media_sec, batch.process_sec);
+                self.notice = Some(Notice::ok(crate::i18n::batch_summary(
+                    &crate::i18n::duration_s(saved.round() as u64),
                     batch.ok + batch.err,
                     batch.ok,
                     batch.err,
@@ -1166,9 +1559,13 @@ pub(crate) fn broken_text(input: &str, lang: &str, preset: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::OneAsrApp;
+    use super::model_download_key;
+    use super::settings_for_row;
     use super::{
-        UNDO_WINDOW, UndoKind, apply_row_params, broken_text, script_target,
-        snapshot_before_destructive, split_dropped, stem_key,
+        UNDO_WINDOW, UndoKind, apply_row_params, broken_text, expand_dropped_dirs, first_screen,
+        reconcile_hotword_group, reset_model_dirs, script_target, snapshot_before_destructive,
+        split_dropped, stem_key,
     };
     use crate::app::task::{Task, TaskStatus};
     use std::path::PathBuf;
@@ -1315,6 +1712,206 @@ mod tests {
         assert_eq!(super::deliverable_count("一\n二\n\n三\n", "txt"), 3);
     }
 
+    /// 选目录要按“当前激活的模型”记账：每个 ASR 尺寸各记一个，换回来要恢复。
+    /// 断骨：把 `apply_dir_pick` 的 Asr 分支改回只写 `asr_model_dir`（旧实现），
+    /// 第二段里「切回 0.6B 目录还在」的断言会变红。
+    #[test]
+    fn picking_a_model_folder_remembers_it_per_model() {
+        use crate::app::{DirTarget, apply_dir_pick};
+        use oneasr_core::settings::Settings;
+
+        let mut s = Settings::default();
+        let small = oneasr_core::ModelId::Qwen3Asr06B;
+        let large = oneasr_core::ModelId::Qwen3Asr17B;
+        s.select_asr_model(small);
+        let small_dir = PathBuf::from("D:/models/asr-0.6b");
+        apply_dir_pick(&mut s, DirTarget::Asr, small_dir.clone());
+        assert_eq!(s.asr_dir_for(small), small_dir);
+
+        // 换到另一个尺寸：它还没被挑过，所以仍是安装布局；再挑一个，两份都得在。
+        s.select_asr_model(large);
+        let large_dir = PathBuf::from("D:/models/asr-1.7b");
+        apply_dir_pick(&mut s, DirTarget::Asr, large_dir.clone());
+        assert_eq!(
+            s.asr_dir_for(small),
+            small_dir,
+            "换尺寸后上一个尺寸的目录丢了"
+        );
+        assert_eq!(s.asr_dir_for(large), large_dir);
+        // 切回去必须恢复该尺寸自己的选择，而不是布局默认。
+        s.select_asr_model(small);
+        assert_eq!(s.asr_model_dir, small_dir);
+
+        // 对齐器是同一条规则（两处都修，不留一半）。
+        let align = oneasr_core::ModelId::QwenAlign06B;
+        s.select_aligner_model(align);
+        let align_dir = PathBuf::from("D:/models/align");
+        apply_dir_pick(&mut s, DirTarget::Aligner, align_dir.clone());
+        assert_eq!(s.aligner_dir_for(align), align_dir);
+    }
+
+    /// 清空只在“会中断正在跑的东西”时才要第二声点（契约 #14）。
+    /// 断骨：把 `clear_needs_confirm` 改成只看 Processing（漏掉 Queued），
+    /// 第二段断言会红——排队中的行也是用户的期待，不能悄悄清掉。
+    #[test]
+    fn clear_asks_first_only_when_a_run_would_be_interrupted() {
+        use super::clear_needs_confirm;
+
+        let mut rows = vec![task("a.wav")];
+        assert!(!clear_needs_confirm(&rows), "全是待处理时不该多问一句");
+        rows[0].status = TaskStatus::Done;
+        assert!(!clear_needs_confirm(&rows));
+        rows[0].status = TaskStatus::Queued;
+        assert!(clear_needs_confirm(&rows), "排队中的行也会被清掉，必须确认");
+        rows[0].status = TaskStatus::Processing;
+        assert!(clear_needs_confirm(&rows));
+    }
+
+    /// 换语言后失效的热词绑定必须自动清掉；zh / en 保留（契约 #10）。
+    /// 断骨：把 `reconcile_hotword_group` 改成恒返回 `bound`，第一条断言变红。
+    #[test]
+    fn switching_language_drops_a_hotword_binding_it_cannot_use() {
+        assert_eq!(reconcile_hotword_group("ja", Some("g1".into())), None);
+        assert_eq!(
+            reconcile_hotword_group("zh", Some("g1".into())),
+            Some("g1".into())
+        );
+        assert_eq!(
+            reconcile_hotword_group("en", Some("g1".into())),
+            Some("g1".into())
+        );
+        assert_eq!(reconcile_hotword_group("en", None), None);
+    }
+
+    /// 重置模型配置只清“按模型记的目录”，不改用户选的尺寸 / 引擎。
+    /// 断骨：删掉 `reset_model_dirs` 里的 `asr_dirs.clear()`，第一条断言变红。
+    #[test]
+    fn reset_model_config_clears_picks_but_keeps_the_choices() {
+        use crate::app::{DirTarget, apply_dir_pick};
+        use oneasr_core::settings::Settings;
+
+        let mut s = Settings::default();
+        let asr = oneasr_core::ModelId::Qwen3Asr17B;
+        s.select_asr_model(asr);
+        apply_dir_pick(&mut s, DirTarget::Asr, PathBuf::from("D:/models/custom"));
+        s.demucs_model_dir = PathBuf::from("D:/models/demucs-old");
+        assert_eq!(s.asr_dir_for(asr), PathBuf::from("D:/models/custom"));
+
+        reset_model_dirs(&mut s);
+
+        assert!(s.asr_dirs.is_empty(), "按模型记的目录没清掉");
+        assert_eq!(s.asr_model, asr.as_str(), "重置配置不该改选中的尺寸");
+        assert_eq!(
+            s.asr_dir_for(asr),
+            oneasr_core::model::resolve_model_dir(asr.as_str()),
+            "目录没有回到安装布局"
+        );
+        assert_eq!(
+            s.demucs_model_dir,
+            oneasr_core::model::default_demucs_model_dir()
+        );
+    }
+
+    /// 拖文件夹要递归展开，只留媒体与文稿；别的扩展名静静忽略（契约 #2 / #6）。
+    /// 断骨：把 `expand_dropped_dirs` 改成直接返回入参，嵌套的 `a.txt` 就不会出现。
+    #[test]
+    fn dropped_folders_expand_recursively_and_ignore_other_files() {
+        let root = std::env::temp_dir().join(format!("oneasr-drop-{}", std::process::id()));
+        let nested = root.join("nested");
+        std::fs::create_dir_all(&nested).expect("temp dir");
+        let media = root.join("a.wav");
+        let script = nested.join("a.txt");
+        let other = nested.join("notes.md");
+        std::fs::write(&media, b"x").expect("write media");
+        std::fs::write(&script, "台词").expect("write script");
+        std::fs::write(&other, "x").expect("write other");
+
+        let out = expand_dropped_dirs(vec![root.clone()]);
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(out.len(), 2, "只应留下媒体与文稿：{out:?}");
+        assert!(out.contains(&media));
+        assert!(out.contains(&script));
+    }
+
+    /// 首启落指南屏、且只自动落一次；带文件启动不被引导挡住（契约 #78 / #79）。
+    /// 断骨：把 `first_screen` 改成恒 `Queue`，第一条断言变红。
+    #[test]
+    fn first_launch_opens_the_guide_once() {
+        use crate::ui::Screen;
+        assert_eq!(first_screen(false, false), Screen::Guide);
+        assert_eq!(first_screen(true, false), Screen::Queue);
+        assert_eq!(
+            first_screen(false, true),
+            Screen::Queue,
+            "带文件启动不该被引导挡住"
+        );
+    }
+
+    /// 行级门禁要把这一行绑的热词组交给 core：空词组必须挡开始，非热词语言不挡。
+    /// 断骨：把 `settings_for_row` 改成直接返回 `settings.clone()`，第一条断言变红。
+    #[test]
+    fn row_gate_feeds_the_bound_hotword_group_to_core() {
+        use oneasr_core::HotwordStore;
+        use oneasr_core::hotword::HotwordGroup;
+        use oneasr_core::i18n::UiLang;
+        use oneasr_core::settings::Settings;
+
+        let store = HotwordStore {
+            groups: vec![HotwordGroup {
+                id: "g1".into(),
+                name: "组".into(),
+                words: String::new(),
+            }],
+            ..Default::default()
+        };
+        let mut row = task("a.wav");
+        row.language = "zh".into();
+        row.hotword_group = Some("g1".into());
+
+        let s = settings_for_row(&Settings::default(), &store, &row, UiLang::Zh);
+        assert!(s.hotword_run.is_some(), "行绑定没进到门禁输入里");
+        assert!(s.hotword_blocks_start(), "空词组的绑定必须挡开始");
+
+        row.language = "ja".into();
+        let s = settings_for_row(&Settings::default(), &store, &row, UiLang::Zh);
+        assert!(!s.hotword_blocks_start(), "日文行不该被热词挡");
+    }
+
+    /// 下载键按模型而不是按角色：换尺寸后旧的下载不会被误认为“这个角色在忙”。
+    /// 断骨：把 `model_download_key` 改成返回角色名（"asr"），第二条断言变红。
+    #[test]
+    fn download_keys_are_per_model_not_per_role() {
+        use crate::app::DownloadTarget;
+        use oneasr_core::settings::Settings;
+
+        let mut s = Settings::default();
+        let asr_key = model_download_key(&s, DownloadTarget::Asr);
+        let align_key = model_download_key(&s, DownloadTarget::Aligner);
+        assert_ne!(asr_key, align_key, "两个角色必须是两个下载");
+        s.select_asr_model(oneasr_core::ModelId::Qwen3Asr17B);
+        assert_ne!(
+            model_download_key(&s, DownloadTarget::Asr),
+            asr_key,
+            "换尺寸后仍是同一个 key，会把旧模型的下载状态算到新模型头上"
+        );
+    }
+
+    /// 批量粘贴：中英文逗号 + 换行都切；重复词跳过；空输入不动词表。
+    /// 断骨：把分隔符里的 `'，'` 删掉，中文逗号那段会变成一个词而不是两个。
+    #[test]
+    fn pasting_a_list_adds_all_words_and_skips_duplicates() {
+        let (merged, added, duplicate) = OneAsrApp::merge_hotwords("甲", "乙,丙，丁\n甲\n");
+        assert_eq!(merged, "甲\n乙\n丙\n丁");
+        assert_eq!(added, 3);
+        assert!(duplicate, "重复词要被指出来");
+
+        let (same, added, duplicate) = OneAsrApp::merge_hotwords("甲", " , ，\n");
+        assert_eq!(same, "甲");
+        assert_eq!(added, 0);
+        assert!(!duplicate);
+    }
+
     /// 过长的一行必须被拆开，而短行一个字都不能动。
     #[test]
     fn smart_break_splits_only_long_lines() {
@@ -1347,6 +1944,13 @@ pub enum DownloadTarget {
     Aligner,
 }
 
+/// 历史导出面板：可选格式（并集）与当前勾选的格式。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HistoryExport {
+    pub(crate) formats: std::collections::BTreeSet<String>,
+    pub(crate) available: std::collections::BTreeSet<String>,
+}
+
 /// 设置屏里能选目录的五个位置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirTarget {
@@ -1358,11 +1962,6 @@ pub enum DirTarget {
 }
 
 impl DirTarget {
-    /// ASR / 对齐器要按模型 id 记进 asr_dirs / aligner_dirs。
-    fn field(self) -> Option<&'static str> {
-        None
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             DirTarget::Asr => crate::i18n::t(L::S_ASR_DIR),
@@ -1371,6 +1970,50 @@ impl DirTarget {
             DirTarget::SenseVoice => crate::i18n::t(L::S_SENSEVOICE_DIR),
             DirTarget::Output => crate::i18n::t(L::S_OUTPUT_DIR),
         }
+    }
+}
+
+/// 把一个“选目录”的结果落进设置（纯函数，单测直接走这条路径）。
+///
+/// ASR / 对齐器用 core 的 `set_*_dir`：它们按**当前激活的模型 id** 记进
+/// `asr_dirs` / `aligner_dirs`，并把“布局默认目录”从表里删掉（默认值每次从数据目录
+/// 重算，存进去反而把本机绝对路径钉死）。壳层以前自己 insert，key 拿不到就整条丢掉，
+/// 换尺寸后用户挑的目录会静默消失。
+fn apply_dir_pick(settings: &mut Settings, target: DirTarget, path: PathBuf) {
+    match target {
+        DirTarget::Asr => {
+            settings.set_asr_dir(path);
+        }
+        DirTarget::Aligner => {
+            settings.set_aligner_dir(path);
+        }
+        DirTarget::Demucs => settings.demucs_model_dir = path,
+        DirTarget::SenseVoice => settings.sensevoice_model_dir = path,
+        DirTarget::Output => {
+            settings.output_dir = path;
+            settings.save_next_to_source = false;
+        }
+    }
+}
+
+/// 重置模型配置的纯逻辑（单测直接走这条路径）：清掉按模型记的目录，
+/// 让每个角色回到安装布局，但**保留**用户选的模型尺寸 / 引擎。
+fn reset_model_dirs(settings: &mut Settings) {
+    settings.asr_dirs.clear();
+    settings.aligner_dirs.clear();
+    let asr = oneasr_core::ModelId::parse_asr(&settings.asr_model);
+    let align = oneasr_core::ModelId::parse_aligner(&settings.aligner_model);
+    settings.asr_model_dir = settings.asr_dir_for(asr);
+    settings.aligner_model_dir = settings.aligner_dir_for(align);
+    settings.demucs_model_dir = oneasr_core::model::default_demucs_model_dir();
+    settings.sensevoice_model_dir = oneasr_core::model::default_sensevoice_model_dir();
+}
+
+/// 下载的幂等键 = **模型 id**，不是角色：不同模型可并行、同模型重复点无效（契约 #45）。
+fn model_download_key(settings: &Settings, which: DownloadTarget) -> String {
+    match which {
+        DownloadTarget::Asr => settings.asr_model.clone(),
+        DownloadTarget::Aligner => settings.aligner_model.clone(),
     }
 }
 
@@ -1392,13 +2035,9 @@ impl OneAsrApp {
             Some(ix) => ids.swap_remove((ix + 1) % ids.len()),
             None => ids.swap_remove(0),
         };
-        self.update_settings(cx, |s| s.asr_model = next.clone());
-        self.settings.asr_model_dir = self
-            .settings
-            .asr_dirs
-            .get(&next)
-            .cloned()
-            .unwrap_or_else(|| oneasr_core::model::resolve_model_dir(&next));
+        // core 的 `select_asr_model` 负责“每个尺寸各自记目录”，壳不复制这条规则。
+        let next_id = oneasr_core::ModelId::parse_asr(&next);
+        self.update_settings(cx, |s| s.select_asr_model(next_id));
     }
 
     /// 在对齐器之间轮换（CTC ↔ Qwen）。
@@ -1418,13 +2057,9 @@ impl OneAsrApp {
             Some(ix) => ids.swap_remove((ix + 1) % ids.len()),
             None => ids.swap_remove(0),
         };
-        self.update_settings(cx, |s| s.aligner_model = next.clone());
-        self.settings.aligner_model_dir = self
-            .settings
-            .aligner_dirs
-            .get(&next)
-            .cloned()
-            .unwrap_or_else(|| oneasr_core::model::resolve_model_dir(&next));
+        // 同上：对齐器也交给 core，别在壳里再写一份“按模型查目录”。
+        let next_id = oneasr_core::ModelId::parse_aligner(&next);
+        self.update_settings(cx, |s| s.select_aligner_model(next_id));
     }
 
     /// 复制配置文件路径到剪贴板。
@@ -1432,6 +2067,54 @@ impl OneAsrApp {
         let path = oneasr_core::paths::settings_path().display().to_string();
         cx.write_to_clipboard(ClipboardItem::new_string(path));
         self.notice = Some(Notice::ok(crate::i18n::t(L::PATH_COPIED)));
+        cx.notify();
+    }
+
+    /// 任务日志的三个动作（契约 #74）：打开、定位、清空。
+    ///
+    /// 日志就是那份 `oneasr-error.log`（任务失败与崩溃都并进来），路径只有一个出处，
+    /// 界面不自己拼 `/logs` 目录。
+    pub(crate) fn open_task_log(&mut self, cx: &mut Context<Self>) {
+        let path = crate::crashlog::log_path();
+        if let Err(err) = crate::shell::open_path(&path) {
+            self.notice = Some(Notice::error(err));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn reveal_task_log(&mut self, cx: &mut Context<Self>) {
+        let path = crate::crashlog::log_path();
+        let _ = crate::shell::open_containing_folder(&path);
+        cx.notify();
+    }
+
+    pub(crate) fn clear_task_log(&mut self, cx: &mut Context<Self>) {
+        let path = crate::crashlog::log_path();
+        match std::fs::write(&path, "") {
+            Ok(()) => self.notice = Some(Notice::ok(crate::i18n::t(L::LOG_CLEARED))),
+            Err(err) => {
+                self.notice = Some(Notice::error(crate::i18n::log_clear_failed(
+                    &err.to_string(),
+                )))
+            }
+        }
+        cx.notify();
+    }
+
+    /// 复制某一行的错误原因（契约 #75：路径之外的文本也要能复制）。
+    pub(crate) fn copy_task_error(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(error) = self
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.error.clone())
+        else {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::TASK_NO_ERROR)));
+            cx.notify();
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(error));
+        self.notice = Some(Notice::ok(crate::i18n::t(L::ERROR_COPIED)));
         cx.notify();
     }
 
@@ -1487,15 +2170,22 @@ impl OneAsrApp {
         ));
     }
 
+    /// 下载一个模型 key：`asr_model` / `aligner_model` 的原值（稳定的模型 id）。
+    pub(crate) fn download_key(&self, which: DownloadTarget) -> String {
+        model_download_key(&self.settings, which)
+    }
+
     /// 下载当前选中的转写模型（或对齐器）到它自己的目录。
     ///
     /// 下载在后台线程跑，进度通过 Msg 回传；取消就是把 handle 的原子位置位。
+    /// 不同模型各自一份（可并行），同一个模型重复点开始直接忽略（契约 #45）。
     pub(crate) fn download_model(
         &mut self,
         which: crate::app::DownloadTarget,
         cx: &mut Context<Self>,
     ) {
-        if self.downloading.is_some() {
+        let key = self.download_key(which);
+        if self.downloading.contains_key(&key) {
             return;
         }
         let (model_id, dir, label) = match which {
@@ -1511,13 +2201,12 @@ impl OneAsrApp {
             ),
         };
         let handle = oneasr_core::DownloadHandle::new(model_id, dir);
-        self.download_cancel = Some(handle.clone());
-        self.downloading = Some((label.clone(), 0));
+        self.download_cancel.insert(key.clone(), handle.clone());
+        self.downloading.insert(key.clone(), 0);
         let label_for_task = label.clone();
         let tx = self.tx.clone();
         cx.background_executor()
             .spawn(async move {
-                let label = label_for_task;
                 let outcome = oneasr_core::download_model(&handle, |p| {
                     let percent = p
                         .downloaded_bytes
@@ -1526,20 +2215,21 @@ impl OneAsrApp {
                         .and_then(|v| v.checked_div(p.total_bytes))
                         .unwrap_or(0) as u32;
                     let _ = tx.send(Msg::DownloadProgress {
+                        key: key.clone(),
                         percent,
-                        message: format!("{label} · {percent}%"),
+                        message: format!("{label_for_task} · {percent}%"),
                     });
                 });
                 let (ok, message) = match outcome {
                     oneasr_core::DownloadOutcome::Completed { .. } => {
-                        (true, crate::i18n::model_download_done(&label))
+                        (true, crate::i18n::model_download_done(&label_for_task))
                     }
                     oneasr_core::DownloadOutcome::Cancelled { .. } => {
                         (false, crate::i18n::t(L::DOWNLOAD_CANCELLED).to_owned())
                     }
                     oneasr_core::DownloadOutcome::Failed { message, .. } => (false, message),
                 };
-                let _ = tx.send(Msg::DownloadDone { ok, message });
+                let _ = tx.send(Msg::DownloadDone { key, ok, message });
             })
             .detach();
         self.beep(crate::sfx::Sfx::Click);
@@ -1547,9 +2237,10 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    /// 取消进行中的下载。
-    pub(crate) fn cancel_download(&mut self, cx: &mut Context<Self>) {
-        if let Some(handle) = self.download_cancel.take() {
+    /// 取消某一个模型的下载（另一个模型的下载不受影响）。
+    pub(crate) fn cancel_download(&mut self, which: DownloadTarget, cx: &mut Context<Self>) {
+        let key = self.download_key(which);
+        if let Some(handle) = self.download_cancel.remove(&key) {
             handle.cancel();
         }
         cx.notify();
@@ -1595,17 +2286,40 @@ impl OneAsrApp {
     }
 
     /// 保存：落盘（core 负责 normalize），成功后刷界面语言、清脏、更新快照。
+    ///
+    /// 热词有未保存改动时**一起提交**（契约 #40）：两半各自成功与否都要说清楚，
+    /// 尤其“热词写进去了、设置没写进去”不能笼统报一句保存失败。
     pub(crate) fn settings_save(&mut self, cx: &mut Context<Self>) {
-        match self.settings.save() {
-            Ok(_) => {
-                oneasr_core::i18n::set_ui_lang(self.settings.resolved_ui_language());
-                self.settings_snapshot = Some(self.settings.clone());
-                self.settings_dirty = false;
-                self.beep(crate::sfx::Sfx::Click);
-                self.notice = Some(Notice::ok(crate::i18n::t(L::SETTINGS_SAVED_OK)));
-            }
-            Err(err) => self.notice = Some(Notice::error(err)),
+        let hotwords_dirty = self.hotword_dirty;
+        let settings_result = self.settings.save();
+        let hotwords_result = if hotwords_dirty {
+            Some(self.hotwords.save())
+        } else {
+            None
+        };
+        let settings_ok = settings_result.is_ok();
+        let hotwords_ok = hotwords_result.as_ref().is_none_or(|r| r.is_ok());
+        if settings_ok {
+            oneasr_core::i18n::set_ui_lang(self.settings.resolved_ui_language());
+            self.settings_snapshot = Some(self.settings.clone());
+            self.settings_dirty = false;
         }
+        if hotwords_dirty && hotwords_ok {
+            self.hotword_dirty = false;
+        }
+        self.notice = Some(match (settings_result, hotwords_result) {
+            (Ok(_), Some(Err(err))) => {
+                Notice::error(crate::i18n::half_commit_hotwords_failed(&err))
+            }
+            (Err(err), Some(Ok(_))) => {
+                Notice::error(crate::i18n::half_commit_settings_failed(&err))
+            }
+            (Err(err), _) => Notice::error(err),
+            (Ok(_), _) => {
+                self.beep(crate::sfx::Sfx::Click);
+                Notice::ok(crate::i18n::t(L::SETTINGS_SAVED_OK))
+            }
+        });
         cx.notify();
     }
 
@@ -1739,18 +2453,19 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    /// 从当前组里去掉一个词（按行/逗号切分后精确匹配）。
-    /// 进入「加词」：建一个输入框，Enter 提交。提交后输入框收起，避免同一个词被
-    /// 连按 Enter 加两遍；想连续加词就再点一次「加词」。
-    pub(crate) fn begin_add_hotword_word(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 页面进来时准备常驻输入框（幂等）：Enter 提交，提交后清空、不收起。
+    pub(crate) fn ensure_hotword_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hotword_new_word.is_some() {
+            return;
+        }
         let state = cx.new(|cx| {
             gpui_kit::component::input::InputState::new(window, cx)
                 .placeholder(crate::i18n::t(L::HW_ADD_WORD_PLACEHOLDER))
         });
-        let sub = cx.subscribe_in(&state, window, |this, _, event, _, cx| {
+        let sub = cx.subscribe_in(&state, window, |this, _, event, window, cx| {
             use gpui_kit::component::input::InputEvent;
             if matches!(event, InputEvent::PressEnter { .. }) {
-                this.commit_new_hotword_word(cx);
+                this.commit_new_hotword_word(window, cx);
             }
         });
         self.word_sub = Some(sub);
@@ -1758,21 +2473,10 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    /// 提交新词：一行一个或逗号分隔，去重后追加到当前组（与「导入词表」同一条规则）。
-    pub(crate) fn commit_new_hotword_word(&mut self, cx: &mut Context<Self>) {
-        let Some(state) = self.hotword_new_word.take() else {
-            return;
-        };
-        self.word_sub = None;
-        let raw = state.read(cx).value().to_string();
-        let Some(id) = self.hotword_current() else {
-            return;
-        };
-        let Some(group) = self.hotwords.groups.iter_mut().find(|g| g.id == id) else {
-            return;
-        };
-        let mut words: Vec<String> = group
-            .words
+    /// 合并词表：中英文逗号与换行都切，去重，返回（新词表, 新增数, 是否遇到重复）。
+    /// 抽成纯函数：批量粘贴（一整列词）的规则要能被单测直接验到。
+    fn merge_hotwords(existing: &str, raw: &str) -> (String, usize, bool) {
+        let mut words: Vec<String> = existing
             .split([',', '，', '\n'])
             .map(str::trim)
             .filter(|w| !w.is_empty())
@@ -1792,10 +2496,28 @@ impl OneAsrApp {
             words.push(word.to_owned());
             added += 1;
         }
-        group.words = words.join("\n");
+        (words.join("\n"), added, duplicate)
+    }
+
+    /// 提交输入框里的词：中英文逗号与换行都切，批量添加、去重，提交后清空输入框。
+    pub(crate) fn commit_new_hotword_word(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.hotword_new_word.clone() else {
+            return;
+        };
+        let raw = state.read(cx).value().to_string();
+        let Some(id) = self.hotword_current() else {
+            return;
+        };
+        let Some(group) = self.hotwords.groups.iter_mut().find(|g| g.id == id) else {
+            return;
+        };
+        let (merged, added, duplicate) = Self::merge_hotwords(&group.words, &raw);
+        group.words = merged;
         if added > 0 {
             self.hotword_dirty = true;
         }
+        // 提交后清空，焦点留在框里：下一批可以直接粘贴。
+        state.update(cx, |input, cx| input.set_value("", window, cx));
         self.notice = Some(if added > 0 {
             Notice::info(crate::i18n::t(L::HW_WORD_ADDED))
         } else if duplicate {
@@ -1823,30 +2545,6 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    /// 导入一份词表（每行一个词，追加到当前组）。
-    pub(crate) fn import_hotwords(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.hotword_current() else {
-            return;
-        };
-        if self.picking {
-            return;
-        }
-        self.picking = true;
-        let tx = self.tx.clone();
-        cx.background_executor()
-            .spawn(async move {
-                if let Some(text) = rfd::FileDialog::new()
-                    .add_filter("Words", &["txt"])
-                    .pick_file()
-                    .and_then(|path| std::fs::read_to_string(path).ok())
-                {
-                    let _ = tx.send(Msg::HotwordsImported { id, text });
-                }
-            })
-            .detach();
-        cx.notify();
-    }
-
     pub(crate) fn save_hotwords(&mut self, cx: &mut Context<Self>) {
         match self.hotwords.save() {
             Ok(_) => {
@@ -1857,6 +2555,227 @@ impl OneAsrApp {
             Err(err) => self.notice = Some(Notice::error(err)),
         }
         cx.notify();
+    }
+}
+
+impl OneAsrApp {
+    /// 历史搜索框：进屏时准备一次（幂等）；输入即过滤。
+    pub(crate) fn ensure_history_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history_search.is_some() {
+            return;
+        }
+        let state = cx.new(|cx| {
+            gpui_kit::component::input::InputState::new(window, cx)
+                .placeholder(crate::i18n::t(L::HISTORY_SEARCH))
+        });
+        let sub = cx.subscribe_in(&state, window, |this, state, event, _, cx| {
+            use gpui_kit::component::input::InputEvent;
+            if matches!(event, InputEvent::Change) {
+                this.history_query = state.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
+        self.history_sub = Some(sub);
+        self.history_search = Some(state);
+        cx.notify();
+    }
+
+    /// 搜索串过滤：文件名 / 日期（`2026-11-06`）。
+    pub(crate) fn filtered_history(&self) -> Vec<&crate::history::HistoryEntry> {
+        let query = self.history_query.trim().to_lowercase();
+        self.history
+            .iter()
+            .filter(|entry| {
+                query.is_empty()
+                    || entry.name.to_lowercase().contains(&query)
+                    || entry
+                        .source
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .contains(&query)
+                    || entry.day.contains(&query)
+                    || entry.created_at.to_lowercase().contains(&query)
+            })
+            .collect()
+    }
+
+    /// 勾选 / 取消一条历史。
+    pub(crate) fn toggle_history_checked(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+        if on {
+            self.history_checked.insert(id.to_owned());
+        } else {
+            self.history_checked.remove(id);
+        }
+        self.history_confirm = None;
+        cx.notify();
+    }
+
+    /// 全选 / 取消全选：只作用于当前筛选结果。
+    pub(crate) fn toggle_all_history(&mut self, on: bool, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self
+            .filtered_history()
+            .into_iter()
+            .map(|entry| entry.id.clone())
+            .collect();
+        if on {
+            self.history_checked.extend(ids);
+        } else {
+            for id in ids {
+                self.history_checked.remove(&id);
+            }
+        }
+        self.history_confirm = None;
+        cx.notify();
+    }
+
+    /// 当前勾选且仍存在的记录（按列表顺序）。
+    pub(crate) fn selected_history_entries(&self) -> Vec<&crate::history::HistoryEntry> {
+        self.history
+            .iter()
+            .filter(|entry| self.history_checked.contains(&entry.id))
+            .collect()
+    }
+
+    /// 打开导出面板：默认勾上选中记录里出现过的所有格式。
+    pub(crate) fn begin_history_export(&mut self, cx: &mut Context<Self>) {
+        let available = crate::history::available_formats(&self.selected_history_entries());
+        if available.is_empty() {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::HISTORY_NO_FORMATS)));
+            cx.notify();
+            return;
+        }
+        self.history_export = Some(HistoryExport {
+            formats: available.clone(),
+            available,
+        });
+        self.history_confirm = None;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_history_export_format(
+        &mut self,
+        format: &str,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(export) = self.history_export.as_mut() {
+            if on {
+                export.formats.insert(format.to_owned());
+            } else {
+                export.formats.remove(format);
+            }
+        }
+        cx.notify();
+    }
+
+    /// 选导出目录（后台线程开对话框，取消也回一条消息让 picking 归位）。
+    pub(crate) fn pick_history_export_dir(&mut self, cx: &mut Context<Self>) {
+        if self
+            .history_export
+            .as_ref()
+            .is_none_or(|e| e.formats.is_empty())
+        {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::HISTORY_NO_FORMATS)));
+            cx.notify();
+            return;
+        }
+        if self.picking {
+            return;
+        }
+        self.picking = true;
+        let tx = self.tx.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let path = rfd::FileDialog::new()
+                    .set_title(crate::i18n::t(L::HISTORY_EXPORT_PICK))
+                    .pick_folder();
+                let _ = tx.send(Msg::HistoryDirPicked(path));
+            })
+            .detach();
+        cx.notify();
+    }
+
+    fn export_history_to(&mut self, dest: &std::path::Path, cx: &mut Context<Self>) {
+        let Some(export) = self.history_export.take() else {
+            return;
+        };
+        if export.formats.is_empty() {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::HISTORY_NO_FORMATS)));
+            cx.notify();
+            return;
+        }
+        let entries: Vec<crate::history::HistoryEntry> = self
+            .selected_history_entries()
+            .into_iter()
+            .cloned()
+            .collect();
+        match crate::history::export(&entries, &export.formats, dest) {
+            Ok(report) => {
+                self.notice = Some(Notice::ok(crate::i18n::history_exported(
+                    report.written,
+                    report.skipped,
+                )));
+                self.history_checked.clear();
+            }
+            Err(err) => self.notice = Some(Notice::error(err)),
+        }
+        cx.notify();
+    }
+
+    /// 删除勾选的历史：第二声确认之后连磁盘目录一起删（不可撤销）。
+    pub(crate) fn delete_history_selected(&mut self, cx: &mut Context<Self>) {
+        if self.history_checked.is_empty() {
+            return;
+        }
+        let armed = self
+            .history_confirm
+            .is_some_and(|at| at.elapsed() < CLEAR_CONFIRM_WINDOW);
+        if !armed {
+            self.history_confirm = Some(Instant::now());
+            self.notice = Some(Notice::warn(crate::i18n::t(L::HISTORY_DELETE_CONFIRM)));
+            cx.notify();
+            return;
+        }
+        self.history_confirm = None;
+        let ids = self.history_checked.clone();
+        let mut kept = Vec::new();
+        let mut removed = 0usize;
+        for entry in std::mem::take(&mut self.history) {
+            if ids.contains(&entry.id) {
+                match crate::history::delete(&entry) {
+                    Ok(()) => removed += 1,
+                    Err(err) => {
+                        crate::crashlog::log_warn(format!("history delete: {err}"));
+                        kept.push(entry);
+                    }
+                }
+            } else {
+                kept.push(entry);
+            }
+        }
+        self.history = kept;
+        self.history_checked.clear();
+        self.notice = Some(Notice::info(crate::i18n::history_deleted(removed)));
+        cx.notify();
+    }
+
+    /// 成功收尾时留一份历史。写失败只记日志：历史不该让一次成功转写变成失败。
+    fn record_history(&mut self, id: &str, output: Option<&std::path::Path>, process_sec: f64) {
+        let (Some(task), Some(output)) = (
+            self.tasks.iter().find(|task| task.id == id).cloned(),
+            output,
+        ) else {
+            return;
+        };
+        match crate::history::record_success(
+            &task,
+            output,
+            process_sec,
+            &crate::history::root_dir(),
+        ) {
+            Ok(entry) => self.history.insert(0, entry),
+            Err(err) => crate::crashlog::log_warn(format!("history: {err}")),
+        }
     }
 }
 

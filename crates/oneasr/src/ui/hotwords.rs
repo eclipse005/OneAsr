@@ -5,7 +5,7 @@
 //!   Enter 或点别处即提交，没有"确定/取消"——**保存热词**才真正写盘。
 //! - **删除**：选中 Tab 上的那个 ✕。
 //! - 组多时 Tab 行横向滚动，"+" 跟在最后一个组后面。
-//! - 屏幕名与词数都不在上下文条重复：组名在 Tab、词数在面板。
+//! - 组名在 Tab；词数与「保存热词」在顶条（与其他屏同一条基线）。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};
@@ -97,6 +97,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .px(px(space::S3))
                     .flex()
                     .items_center()
+                    .gap(px(space::S1))
                     .rounded(px(radius::CONTROL))
                     // 选中 = 填一档底色 + 深色字 + 中粗；未选中的是"纯文字"，
                     // 两者差的是**明暗与重量**，不是再加一条边框。
@@ -109,7 +110,13 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         // 已经是当前组：点一下即进入改名（删除 ✕ 这时才出现）。
                         this.begin_rename_hotword_group(&for_click, window, cx);
                     }))
-                    .child(name),
+                    // 铅笔是这个 Tab 唯一多出来的东西：不点开菜单也看得出“能改名”。
+                    .child(name)
+                    .child(
+                        Icon::new(IconName::PenLine)
+                            .with_size(Size::Size(px(12.0)))
+                            .text_color(ink.faint),
+                    ),
             );
         } else {
             let for_select = group_id.clone();
@@ -135,8 +142,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex()
         .items_center()
         .pb(px(space::S2))
-        .border_b_1()
-        .border_color(ink.border)
         .child(
             div()
                 .id("hotword-tab-scroll")
@@ -186,34 +191,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .filter(|w| !w.is_empty())
         .collect();
 
-    // ── 面板顶行：左侧词数，右侧未保存提示 + 导入 + 保存 ──
-    let mut toolbar = div().flex().items_center().gap(px(space::S2));
-    // 有改动才出现「未保存」：保存按钮为什么亮不起来，不用去猜。
-    if app.hotword_dirty {
-        toolbar = toolbar.child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.warn)
-                .child(t(L::S_UNSAVED)),
-        );
-    }
-    toolbar = toolbar.child(
-        Button::new("hotwords-import")
-            .secondary()
-            .icon(IconName::FileText)
-            .label(t(L::HW_IMPORT))
-            .tooltip(t(L::HW_IMPORT_TIP))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.import_hotwords(cx))),
-    );
-    toolbar = toolbar.child(
-        Button::new("hotwords-save")
-            .primary()
-            .icon(IconName::Save)
-            .label(t(L::HW_SAVE))
-            .disabled(!app.hotword_dirty)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_hotwords(cx))),
-    );
-
     // ── 词条 ──
     let mut chips = div().flex().items_center().gap(px(space::S2)).flex_wrap();
     for word in &words {
@@ -260,21 +237,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .child(tabs)
         .child(
             div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(space::S4))
-                .child(
-                    div()
-                        .text_size(px(fs::BODY))
-                        .font_weight(FontWeight(500.0))
-                        .text_color(ink.fg)
-                        .child(i18n::hotword_words(words.len())),
-                )
-                .child(toolbar),
-        )
-        .child(
-            div()
                 .id("hotword-chips")
                 .flex_1()
                 .min_h_0()
@@ -286,69 +248,110 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .flex_col()
                 .items_start()
                 .gap(px(space::S3))
-                // 与指南屏一致：一条列表 + 1px 分隔线，不再把词条区套进描边卡片。
-                .border_t_1()
-                .border_color(ink.border)
                 .child(word_entry(app, cx))
-                .child(if words.is_empty() {
-                    div()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.muted)
-                        .child(t(L::HW_GROUP_EMPTY))
-                        .into_any_element()
-                } else {
-                    chips.into_any_element()
-                }),
+                .child(chips.into_any_element()),
         )
         .into_any_element()
 }
 
-/// 词条区第一行：手动加词。没点开时是一个入口，点开后是输入框 + 确认。
+/// 顶条左侧：当前组有多少词。组名已经在 Tab 上，这里不重复。
+pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
+    let ink = ink(cx);
+    let count = app
+        .hotword_current_group()
+        .map_or(0, |g| oneasr_core::hotword::count_group_words(&g.words));
+    div()
+        .text_size(px(fs::BODY))
+        .text_color(ink.muted)
+        .child(i18n::hotword_words(count))
+        .into_any_element()
+}
+
+/// 顶条右侧：未保存标记 + 保存。与设置屏同一条规矩：有改动才出现。
+pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
+    let mut row = div().flex().items_center().gap(px(space::S2));
+    if app.hotword_dirty {
+        row = row.child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.warn)
+                .child(t(L::S_UNSAVED)),
+        );
+    }
+    row.child(
+        Button::new("hotwords-save")
+            .primary()
+            .icon(IconName::Save)
+            .label(t(L::HW_SAVE))
+            .disabled(!app.hotword_dirty)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_hotwords(cx))),
+    )
+    .into_any_element()
+}
+
+/// 词条区第一行：常驻输入框。中英文逗号 / 换行都能批量分隔，Enter 或「添加」提交，
+/// 提交后清空但**不收起**——接着粘下一批就行。
 fn word_entry(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    if let Some(state) = app.hotword_new_word.as_ref() {
-        return div()
-            .flex()
-            .items_center()
-            .gap(px(space::S2))
-            .child(
-                // 输入时是一个看得见的框：无边框的 Input 在空白页上跟正文没区别。
-                div()
-                    .w(px(240.0))
-                    .h(px(30.0))
-                    .px(px(space::S2))
-                    .flex()
-                    .items_center()
-                    .rounded(px(radius::CONTROL))
-                    .border_1()
-                    .border_color(ink.border)
-                    .bg(ink.surface)
-                    .child(
-                        Input::new(state)
-                            .appearance(false)
-                            .focus_bordered(false)
-                            .h(px(26.0)),
-                    ),
-            )
-            .child(
-                Button::new("hotwords-add-word-confirm")
-                    .secondary()
-                    .small()
-                    .label(t(L::HW_ADD_WORD))
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.commit_new_hotword_word(cx)),
-                    ),
+    let Some(state) = app.hotword_new_word.as_ref() else {
+        // 只有 `--screen hotwords` 这种绕过导航的入口会到这里：点一下再建框。
+        return Button::new("hotwords-add-word")
+            .ghost()
+            .small()
+            .icon(IconName::Plus)
+            .label(t(L::HW_ADD_WORD))
+            .on_click(
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.ensure_hotword_input(window, cx)
+                }),
             )
             .into_any_element();
-    }
-    Button::new("hotwords-add-word")
-        .ghost()
-        .small()
-        .icon(IconName::Plus)
-        .label(t(L::HW_ADD_WORD))
-        .tooltip(t(L::HW_ADD_WORD_TIP))
-        .on_click(
-            cx.listener(|this, _: &ClickEvent, window, cx| this.begin_add_hotword_word(window, cx)),
+    };
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(space::S2))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .child(
+                    div()
+                        .w(px(520.0))
+                        .h(px(34.0))
+                        .px(px(space::S3))
+                        .flex()
+                        .items_center()
+                        .rounded(px(radius::CONTROL))
+                        .border_1()
+                        .border_color(ink.border)
+                        .bg(ink.surface)
+                        .child(
+                            Input::new(state)
+                                .appearance(false)
+                                .focus_bordered(false)
+                                .h(px(28.0)),
+                        ),
+                )
+                .child(
+                    Button::new("hotwords-add-word-confirm")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label(t(L::HW_ADD_WORD))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.commit_new_hotword_word(window, cx)
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(t(L::HW_ADD_WORD_TIP)),
         )
         .into_any_element()
 }

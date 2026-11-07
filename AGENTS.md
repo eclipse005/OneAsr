@@ -66,7 +66,8 @@ OneAsr —— 本地、离线的音视频转字幕桌面应用（Qwen3-ASR，Rus
 - `docs/lessons.md` —— 从已合并的改动里学到的规则：每条带**为什么**与**证据**
   （哪次提交、哪个 issue、哪天），并记 Seen N×；第 3 次被撞上的才迁进本文，
   两边都要读。改代码前先读它——那是本文这些规矩的出处
-- 运行期布局：`bin/ffmpeg`、`models/`、`output/`、`runs/` 都在 app_root 下
+- 运行期布局：`bin/ffmpeg`、`models/`、`output/`、`runs/`、`history/` 都在 app_root 下
+  （`history/` 只存成功任务的本地副本；界面删条目时连目录一起删，已在 `.gitignore`）
 
 ## 代码风格
 

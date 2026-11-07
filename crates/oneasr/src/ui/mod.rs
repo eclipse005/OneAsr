@@ -13,30 +13,33 @@ use crate::i18n::{L, t};
 
 pub mod chrome;
 pub mod guide;
+pub mod history;
 pub mod hotwords;
 pub mod queue;
 pub mod settings;
 pub mod stats;
 pub mod transcript;
 
-/// 侧栏的六个目的地。`nav_label` 同时是全应用的屏幕名与导航 id。
+/// 侧栏的七个目的地。`nav_label` 同时是全应用的屏幕名与导航 id。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
     Queue,
     Transcript,
     Hotwords,
     Stats,
+    History,
     Settings,
     Guide,
 }
 
 impl Screen {
-    /// 六个屏的固定顺序（侧栏宽度要按全部标签算，不能只看当前可见的）。
-    pub const ALL: [Screen; 6] = [
+    /// 七个屏的固定顺序（侧栏宽度要按全部标签算，不能只看当前可见的）。
+    pub const ALL: [Screen; 7] = [
         Screen::Queue,
         Screen::Transcript,
         Screen::Hotwords,
         Screen::Stats,
+        Screen::History,
         Screen::Settings,
         Screen::Guide,
     ];
@@ -47,6 +50,7 @@ impl Screen {
             Screen::Transcript => t(L::NAV_TRANSCRIPT),
             Screen::Hotwords => t(L::NAV_HOTWORDS),
             Screen::Stats => t(L::NAV_STATS),
+            Screen::History => t(L::NAV_HISTORY),
             Screen::Settings => t(L::NAV_SETTINGS),
             Screen::Guide => t(L::NAV_GUIDE),
         }
@@ -109,6 +113,7 @@ impl OneAsrApp {
                     Screen::Settings => settings::render(self, cx),
                     Screen::Hotwords => hotwords::render(self, window, cx),
                     Screen::Stats => stats::render(self, cx),
+                    Screen::History => history::render(self, cx),
                     Screen::Guide => guide::render(self, cx),
                 };
                 // 队列的列表要贴到画布边缘（只靠一条分隔线与操作区分开）；
@@ -148,8 +153,9 @@ impl OneAsrApp {
             .child(match self.screen {
                 Screen::Queue => queue::context(self, cx),
                 Screen::Transcript => transcript::context(self, cx),
-                Screen::Hotwords => div().into_any_element(),
+                Screen::Hotwords => hotwords::context(self, cx).into_any_element(),
                 Screen::Stats => stats::context(self, cx),
+                Screen::History => history::context(self, cx).into_any_element(),
                 Screen::Guide => div().into_any_element(),
                 // 设置屏左侧只在有改动时开口：没改就是空白，不写「改动保存后生效」
                 // 这种"什么也没发生"的说明（右侧的保存/放弃已经说明一切）。
@@ -167,7 +173,8 @@ impl OneAsrApp {
                 Screen::Queue => queue::actions(self, cx).into_any_element(),
                 Screen::Transcript => transcript::actions(self, cx).into_any_element(),
                 Screen::Settings => settings::actions(self, cx),
-                Screen::Hotwords => div().into_any_element(),
+                Screen::Hotwords => hotwords::actions(self, cx).into_any_element(),
+                Screen::History => history::actions(self, cx).into_any_element(),
                 _ => div().into_any_element(),
             })
     }

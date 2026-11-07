@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use oneasr_core::{TaskTiming, normalize_source_language};
+use oneasr_core::normalize_source_language;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskStatus {
@@ -85,17 +85,49 @@ pub struct Task {
     /// SRT output is switched off) — what the row's “打开” action reveals.
     pub output_file: Option<PathBuf>,
     /// Per-stage processing wall time (set when a run finishes or fails mid-way).
-    pub timing: Option<TaskTiming>,
+    pub timing: Option<TimingDetail>,
     /// 这条任务挂着的文稿。挂了就意味着「这次不识别」——所以它不是任务的模式
     /// 开关，是任务的**另一个输入**。行上那个芯片就是它的全部呈现。
     pub transcript: Option<StagedTranscript>,
 }
 
+/// 一次运行的耗时明细：每阶段 + 总耗时（来自 CLI 的 `timing` / `total` 事件）。
+///
+/// 不用 core 的 `TaskTiming`：事件里带的是 `label` + `ms`，而 `AsrStage` 没有
+/// 从 `key` 反查的公开入口；为了展示在壳里再抄一份阶段表不划算（两张表一定会分叉）。
+/// 事件自带 label，界面语言由 CLI 进程决定——与现有 progress 阶段标签同一口径。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TimingDetail {
+    /// `(阶段名, 毫秒)`，按 CLI 发出的顺序。
+    pub stages: Vec<(String, u64)>,
+    /// 任务开始到结束的墙钟时间。
+    pub total_ms: u64,
+}
+
+impl TimingDetail {
+    pub fn push_stage(&mut self, label: impl Into<String>, ms: u64) {
+        self.stages.push((label.into(), ms));
+    }
+
+    /// `1:05` / `12.3 s`（core 的格式化规则，壳不重写）。
+    pub fn total_label(&self) -> String {
+        oneasr_core::format_process_ms(self.total_ms)
+    }
+
+    /// 明细卡里的每一行：`转写 12 s`。
+    pub fn stage_rows(&self) -> Vec<String> {
+        self.stages
+            .iter()
+            .map(|(label, ms)| format!("{label} {}", oneasr_core::format_process_ms(*ms)))
+            .collect()
+    }
+}
+
 /// 一份挂在任务上的文稿。
 ///
-/// **程序永不写回用户的原文件。** `text` 是从文件解析出来的一份暂存：只有
-/// 「智能断句」会改它（且只改换行），其余时候它和文件里的内容一致——所以
-/// 「恢复原始内容」不是撤销，是重新读一遍。
+/// `text` 是从文件解析出来的一份暂存：智能断句 / 美化 / 行内编辑都会改它，
+/// **保存**才写回文件。写回是显式动作（见 [`Self::save`]）：`.txt` 直写；
+/// `.srt` 保留原序号与时间码，只换每条字幕的正文。
 ///
 /// 这里**没有**「文稿第几版 / 字幕是哪一版打出来的」这类计数：这不是文稿编辑器，
 /// 没有多轮改写要记账，进度由状态胶囊的 `打轴 8/8` 说完就够了。
@@ -103,45 +135,85 @@ pub struct Task {
 pub struct StagedTranscript {
     /// 规范化后的纯文本，**一行 = 一条字幕**。
     ///
-    /// 私有是有意的：改写只能走 [`Self::set_text`]。任务列表每帧重绘一次、每行都要
-    /// 重问一次行数/字数/语速，这三个数由 [`Self::stats`] 一次性算好缓存着；留一个
-    /// 公开字段就等于留了一条「改了正文、缓存不重算」的路，而那条路不报错，只是
-    /// 让整列任务一直显示旧的字数。
+    /// 私有是有意的：改写只能走 [`Self::set_text`] / [`Self::set_line`]。任务列表
+    /// 每帧重绘一次、每行都要重问一次行数/字数/语速，这三个数由 `stats` 一次性算好
+    /// 缓存着；留一个公开字段就等于留了一条「改了正文、缓存不重算」的路，而那条路
+    /// 不报错，只是让整列任务一直显示旧的字数。
     text: String,
     /// 由 `text` 派生的缓存，见 [`Self::set_text`]。
     stats: oneasr_core::transcript::TextStats,
     /// 原始文件路径。文稿来自粘贴时为 `None`。
     pub path: Option<PathBuf>,
-    /// 原时间轴被丢弃了没有——挂 `.srt` 时为真，界面上要说明一次。这是程序
-    /// 唯一一次对「你文件的内容」动了手脚，所以那句话说一次就够。
-    pub dropped_timecodes: bool,
+    /// 读进来的原始内容（一字未动）。`.srt` 回写时靠它保留序号与时间码。
+    original: String,
+    /// 最近一次读取 / 保存时的正文。与 `text` 不同 = 有未保存的修改。
+    saved_text: String,
 }
 
 impl StagedTranscript {
     pub fn from_core(t: &oneasr_core::transcript::Transcript, path: Option<PathBuf>) -> Self {
         let text = t.text.clone();
         let stats = oneasr_core::transcript::text_stats(&text);
+        let original = t.original.clone();
         Self {
-            text,
+            text: text.clone(),
             stats,
             path,
-            dropped_timecodes: t.dropped_timecodes(),
+            original,
+            saved_text: text,
         }
     }
 
-    /// 正文。只读——要改走 [`Self::set_text`]，那条路会顺带重算缓存。
+    /// 正文。只读——要改走 [`Self::set_text`] / [`Self::set_line`]，那条路会顺带
+    /// 重算缓存。
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// 换掉整份文稿，并把行数/字数/语速重算一遍。
-    ///
-    /// 唯一在用它是「智能断句」：那份 DP 要在后台线程上跑，回来时正文可能已经被
-    /// 换过（重新读取、换了文稿），所以换文本的时机由调用方决定，缓存在这里保证
-    /// 永远跟着正文走。
+    /// 有未保存的修改（智能断句 / 美化 / 行内编辑都会点亮它）。
+    pub fn dirty(&self) -> bool {
+        self.text != self.saved_text
+    }
+
+    /// 换掉整份文稿，并把行数/字数/语速重算一遍（断句 / 美化走这条）。
     pub fn set_text(&mut self, text: String) {
         self.stats = oneasr_core::transcript::text_stats(&text);
         self.text = text;
+    }
+
+    /// 改第 `index` 行（行内编辑提交时走这条）。行不存在就什么都不做。
+    /// 断骨：不调 `set_text` 直接改 `self.text`，字数缓存就不会重算。
+    pub fn set_line(&mut self, index: usize, value: String) {
+        let mut lines: Vec<String> = self.text.lines().map(str::to_owned).collect();
+        let Some(slot) = lines.get_mut(index) else {
+            return;
+        };
+        *slot = value;
+        self.set_text(lines.join("\n"));
+    }
+
+    /// 把当前正文写回源文件（`.txt` 直写；`.srt` 保留原时间轴，只换 cue 正文）。
+    /// 不写临时副本、不静默失败：写不进去就把原因返回给状态栏。
+    pub fn save(&mut self) -> Result<(), String> {
+        let Some(path) = self.path.clone() else {
+            return Err(crate::i18n::t(crate::i18n::L::TR_SAVE_NO_PATH).to_owned());
+        };
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        let payload = match ext.as_str() {
+            "txt" => self.text.clone(),
+            "srt" => rewrite_srt(&self.original, &self.text)?,
+            _ => return Err(crate::i18n::t(crate::i18n::L::TR_SAVE_NO_PATH).to_owned()),
+        };
+        oneasr_core::media::write_atomic(&path, payload.as_bytes())
+            .map_err(|e| crate::i18n::transcript_save_failed(&e.to_string()))?;
+        // `.srt` 回写后的内容就是新的原文：下次保存沿用这一版时间轴。
+        self.original = payload;
+        self.saved_text = self.text.clone();
+        Ok(())
     }
 
     /// 文字量（不含空白）——卡片上的字数与密度校验共用。
@@ -160,6 +232,50 @@ impl StagedTranscript {
     pub fn speech_rate(&self, audio_seconds: f64) -> Option<oneasr_core::transcript::SpeechRate> {
         self.stats.rate(audio_seconds)
     }
+}
+
+/// 把编辑后的正文写回一份 SRT：序号与时间码原样保留，每个 cue 的正文换成
+/// 当前文本的对应行。
+///
+/// 行数对不上时**不猜**：智能断句会改变行数，那一版没有现成的时间轴可落，
+/// 宁可返回错误让用户重新读取，也不把字幕写成“时间码一对应不上”的假对齐。
+pub fn rewrite_srt(original: &str, text: &str) -> Result<String, String> {
+    let original = original.trim_start_matches('\u{feff}');
+    let norm = original.replace("\r\n", "\n").replace('\r', "\n");
+    let cues: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let blocks: Vec<&str> = norm
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .collect();
+    if blocks.len() != cues.len() {
+        return Err(crate::i18n::transcript_cue_mismatch(
+            cues.len(),
+            blocks.len(),
+        ));
+    }
+    let mut out = String::new();
+    for (block, cue) in blocks.iter().zip(cues) {
+        let mut prefix: Vec<&str> = Vec::new();
+        let mut has_timing = false;
+        for line in block.lines() {
+            prefix.push(line.trim_end());
+            if line.contains("-->") {
+                has_timing = true;
+                break;
+            }
+        }
+        if !has_timing {
+            return Err(crate::i18n::t(crate::i18n::L::TR_BAD_SRT).to_owned());
+        }
+        for line in prefix {
+            out.push_str(line);
+            out.push('\n');
+        }
+        out.push_str(cue);
+        out.push_str("\n\n");
+    }
+    Ok(out)
 }
 
 impl Task {
@@ -298,6 +414,85 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    /// 保存 `.srt` 要把改过的正文写回文件，同时保留原时间码（契约 #34）。
+    #[test]
+    fn saving_an_srt_writes_the_edited_lines_with_the_original_timings() {
+        let dir = std::env::temp_dir().join(format!("oneasr-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("a.srt");
+        std::fs::write(
+            &path,
+            "1\n00:00:00,020 --> 00:00:01,040\n嗯。\n\n2\n00:00:01,200 --> 00:00:02,500\n好的。\n",
+        )
+        .expect("write fixture");
+
+        let parsed = oneasr_core::transcript::read_transcript(&path).expect("read fixture");
+        let mut staged = StagedTranscript::from_core(&parsed, Some(path.clone()));
+        staged.set_line(0, "第一句改过了".into());
+        staged.save().expect("save back");
+        let written = std::fs::read_to_string(&path).expect("read back");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            written.contains("00:00:00,020 --> 00:00:01,040"),
+            "{written}"
+        );
+        assert!(
+            written.contains("00:00:01,200 --> 00:00:02,500"),
+            "{written}"
+        );
+        assert!(written.contains("第一句改过了"), "{written}");
+        assert!(written.contains("好的。"), "{written}");
+    }
+
+    /// 断骨：把 `rewrite_srt` 改成直写 `text`，第一段的时间码断言变红。
+    #[test]
+    fn rewriting_an_srt_keeps_timings_and_refuses_a_moved_line_count() {
+        let original = "1\r\n00:00:00,020 --> 00:00:01,040\r\n嗯。\r\n\r\n2\r\n00:00:01,200 --> 00:00:02,500\r\n好的。\r\n";
+        let out = rewrite_srt(original, "第一句\n第二句").expect("两条对两条，应该能写回");
+        assert!(out.contains("00:00:00,020 --> 00:00:01,040"));
+        assert!(out.contains("00:00:01,200 --> 00:00:02,500"));
+        assert!(out.contains("第一句") && out.contains("第二句"));
+        assert!(!out.contains("嗯。") && !out.contains("好的。"));
+        assert!(out.starts_with("1\n"), "序号被丢了：{out}");
+
+        let err = rewrite_srt(original, "只剩一句").expect_err("行数不匹配时必须拒绝");
+        assert!(
+            err.contains('1') && err.contains('2'),
+            "错误里要给出两边的行数：{err}"
+        );
+    }
+
+    /// 行内编辑换掉一行后，字数缓存必须跟着正文走（不是旧的缓存）。
+    /// 断骨：`set_line` 里不调 `set_text`（直接改 text），第二个断言变红。
+    #[test]
+    fn set_line_refreshes_the_cached_counts() {
+        let core = oneasr_core::transcript::Transcript {
+            text: "第一句\n第二句".into(),
+            kind: oneasr_core::transcript::TranscriptKind::Plain,
+            original: "第一句\n第二句".into(),
+        };
+        let mut staged = StagedTranscript::from_core(&core, Some(PathBuf::from("a.txt")));
+        assert!(!staged.dirty());
+        let before = staged.char_count();
+        staged.set_line(1, "第二句改长了很多".into());
+        assert!(staged.dirty(), "改了正文却没标记未保存");
+        assert!(staged.char_count() > before, "字数缓存没重算");
+        assert!(staged.text().contains("第二句改长了很多"));
+    }
+
+    /// 耗时明细按到达顺序保留每阶段，总耗时用 core 的格式化规则。
+    /// 断骨：把 `push_stage` 改成 `insert(0, ...)`，行序断言变红。
+    #[test]
+    fn timing_detail_keeps_stage_order_and_formats_total() {
+        let mut t = TimingDetail::default();
+        t.push_stage("转写", 12_300);
+        t.push_stage("打轴", 900);
+        t.total_ms = 14_000;
+        assert_eq!(t.stage_rows(), vec!["转写 12 s", "打轴 900 ms"]);
+        assert_eq!(t.total_label(), "14 s");
+    }
+
     #[test]
     fn rejects_srt_and_non_media() {
         assert!(!is_media_path(Path::new("a.srt")));
@@ -418,20 +613,6 @@ mod transcript_tests {
                 );
             }
         }
-    }
-
-    /// 挂 SRT 时原时间轴被丢了，界面上要说明一次。
-    #[test]
-    fn an_srt_records_that_its_timings_were_dropped() {
-        let t = parse_transcript(
-            TranscriptKind::SubRip,
-            "1\n00:00:01,000 --> 00:00:03,000\n你好。\n",
-        )
-        .expect("srt");
-        let st = StagedTranscript::from_core(&t, None);
-        assert!(st.dropped_timecodes);
-        assert_eq!(st.text(), "你好。", "只剩正文，时间轴没了");
-        assert!(!staged("你好。").dropped_timecodes);
     }
 
     #[test]

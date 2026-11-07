@@ -1,0 +1,377 @@
+//! 历史屏：成功任务的本地副本 + 手动 / 批量导出。
+//!
+//! 不复制转写流程：这一屏只读 `{app_root}/history/*`，导出就是把选中的记录
+//! 按格式复制到用户挑的目录。格式以当时真正存下来的为准，缺 TXT 时从字幕派生。
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleVariants};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::Input;
+use gpui_kit::component::{Disableable, Icon, Sizable, Size};
+use gpui_kit::*;
+
+use crate::app::{HistoryExport, OneAsrApp};
+use crate::design::ink;
+use crate::design::tokens::{fs, radius, space};
+use crate::i18n::{self, L, t};
+
+/// 顶条左侧：筛选后的记录数。
+pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
+    let ink = ink(cx);
+    div()
+        .text_size(px(fs::BODY))
+        .text_color(ink.muted)
+        .child(i18n::history_count(app.filtered_history().len()))
+        .into_any_element()
+}
+
+/// 顶条右侧：全选 / 导出 / 删除。删除连磁盘目录一起删，所以要第二声确认。
+pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let filtered = app.filtered_history();
+    let all_checked = !filtered.is_empty()
+        && filtered
+            .iter()
+            .all(|entry| app.history_checked.contains(&entry.id));
+    let selected = app.selected_history_entries().len();
+    let mut row = div().flex().items_center().gap(px(space::S2));
+    if !filtered.is_empty() {
+        row = row.child(
+            Button::new("history-select-all")
+                .ghost()
+                .small()
+                .label(if all_checked {
+                    t(L::HISTORY_CLEAR_SELECT)
+                } else {
+                    t(L::HISTORY_SELECT_ALL)
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.toggle_all_history(!all_checked, cx)
+                })),
+        );
+    }
+    row = row
+        .child(
+            Button::new("history-export")
+                .primary()
+                .icon(IconName::Download)
+                .label(if selected > 0 {
+                    i18n::history_export_btn(selected)
+                } else {
+                    t(L::HISTORY_EXPORT).to_owned()
+                })
+                .disabled(selected == 0)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.begin_history_export(cx))),
+        )
+        .child(
+            Button::new("history-delete")
+                .ghost()
+                .icon(IconName::Trash)
+                .label(if selected > 0 {
+                    i18n::history_delete_btn(selected)
+                } else {
+                    t(L::HISTORY_DELETE).to_owned()
+                })
+                .disabled(selected == 0)
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.delete_history_selected(cx)),
+                ),
+        );
+    row.into_any_element()
+}
+
+pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
+    let entries = app.filtered_history();
+
+    let mut content = div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(space::S4));
+
+    // 搜索框常驻：空态也要能搜（用户可能只是搜索词没匹配）。
+    let mut tools = div().flex().items_center().gap(px(space::S2));
+    if let Some(state) = app.history_search.as_ref() {
+        tools = tools.child(
+            div()
+                .w(px(360.0))
+                .h(px(34.0))
+                .px(px(space::S3))
+                .flex()
+                .items_center()
+                .rounded(px(radius::CONTROL))
+                .border_1()
+                .border_color(ink.border)
+                .bg(ink.surface)
+                .child(
+                    Input::new(state)
+                        .appearance(false)
+                        .focus_bordered(false)
+                        .h(px(28.0)),
+                ),
+        );
+    }
+    let selected = app.selected_history_entries().len();
+    if selected > 0 {
+        tools = tools.child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(i18n::history_selected(selected)),
+        );
+    }
+    if app.history_search.is_some() {
+        content = content.child(tools);
+    }
+
+    if entries.is_empty() {
+        content = content.child(empty_body(&ink));
+        return content.into_any_element();
+    }
+
+    if let Some(export) = app.history_export.as_ref() {
+        content = content.child(export_panel(export, cx));
+    }
+
+    content = content.child(header(&ink));
+
+    let mut list = div()
+        .id("history-list")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col();
+    for entry in &entries {
+        list = list.child(row(app, entry, &ink, cx));
+    }
+    content = content.child(list);
+    content.into_any_element()
+}
+
+fn empty_body(ink: &crate::design::Ink) -> AnyElement {
+    div()
+        .flex_1()
+        .h_full()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(space::S3))
+        .child(
+            Icon::new(IconName::FolderClock)
+                .with_size(Size::Large)
+                .text_color(ink.faint),
+        )
+        .child(
+            div()
+                .text_size(px(fs::SECTION))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.fg)
+                .child(t(L::HISTORY_EMPTY)),
+        )
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .text_color(ink.muted)
+                .child(t(L::HISTORY_EMPTY_HINT)),
+        )
+        .into_any_element()
+}
+
+fn export_panel(export: &HistoryExport, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
+    let mut row = div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .pb(px(space::S3))
+        .border_b_1()
+        .border_color(ink.border)
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .child(t(L::HISTORY_EXPORT_FORMATS)),
+        );
+    for format in &export.available {
+        let checked = export.formats.contains(format);
+        let name = format.to_ascii_uppercase();
+        let format = format.clone();
+        row = row.child(
+            Toggle::new(ElementId::Name(format!("hist-fmt-{format}").into()))
+                .outline()
+                .small()
+                .checked(checked)
+                .label(name)
+                .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                    this.toggle_history_export_format(&format, *on, cx)
+                })),
+        );
+    }
+    row.child(
+        Button::new("history-export-pick")
+            .secondary()
+            .icon(IconName::FolderOpen)
+            .label(t(L::HISTORY_EXPORT_PICK))
+            .disabled(export.formats.is_empty())
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_history_export_dir(cx))),
+    )
+    .child(
+        Button::new("history-export-cancel")
+            .ghost()
+            .label(t(L::HISTORY_EXPORT_CANCEL))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.history_export = None;
+                cx.notify();
+            })),
+    )
+    .into_any_element()
+}
+
+fn header(ink: &crate::design::Ink) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S4))
+        .px(px(space::S3))
+        .py(px(space::S2))
+        .border_b_1()
+        .border_color(ink.border)
+        .child(div().w(px(24.0)))
+        .child(cell(ink, 160.0, t(L::HISTORY_COL_TIME)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(t(L::HISTORY_COL_FILE)),
+        )
+        .child(cell(ink, 72.0, t(L::HISTORY_COL_LANG)))
+        .child(cell(ink, 88.0, t(L::HISTORY_COL_DURATION)))
+        .child(cell(ink, 120.0, t(L::HISTORY_COL_FORMATS)))
+}
+
+fn cell(ink: &crate::design::Ink, width: f32, label: &str) -> Div {
+    div()
+        .w(px(width))
+        .flex_shrink_0()
+        .text_size(px(fs::META))
+        .text_color(ink.faint)
+        .child(label.to_owned())
+}
+
+fn row(
+    app: &OneAsrApp,
+    entry: &crate::history::HistoryEntry,
+    ink: &crate::design::Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let id = entry.id.clone();
+    let checked = app.history_checked.contains(&entry.id);
+    let language = oneasr_core::lang::source_language_by_id(&entry.language)
+        .map(|l| l.short)
+        .unwrap_or("—");
+    let duration = oneasr_core::format_process_ms((entry.media_sec * 1000.0).round() as u64);
+    let mut formats = div()
+        .w(px(120.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(space::S1));
+    for format in &entry.formats {
+        formats = formats.child(
+            div()
+                .px(px(space::S1))
+                .rounded(px(radius::PILL))
+                .bg(ink.raised)
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .child(format.to_ascii_uppercase()),
+        );
+    }
+
+    div()
+        .id(ElementId::Name(format!("history-{}", entry.id).into()))
+        .role(Role::ListItem)
+        .aria_label(format!(
+            "{} · {} · {}",
+            entry.created_at, entry.name, entry.language
+        ))
+        .accessibility_id(format!("history-{}", entry.id))
+        .flex()
+        .items_center()
+        .gap(px(space::S4))
+        .px(px(space::S3))
+        .py(px(space::S2))
+        .border_b_1()
+        .border_color(ink.border)
+        .hover(|s| s.bg(ink.raised))
+        .child(
+            Checkbox::new(ElementId::Name(
+                format!("history-check-{}", entry.id).into(),
+            ))
+            .checked(checked)
+            .on_click(
+                cx.listener(move |this, on: &bool, _, cx| {
+                    this.toggle_history_checked(&id, *on, cx)
+                }),
+            ),
+        )
+        .child(
+            div()
+                .w(px(160.0))
+                .flex_shrink_0()
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .child(entry.created_at.clone()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(fs::BODY))
+                        .text_color(ink.fg)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(entry.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(entry.source.display().to_string()),
+                ),
+        )
+        .child(
+            div()
+                .w(px(72.0))
+                .flex_shrink_0()
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .child(language.to_owned()),
+        )
+        .child(
+            div()
+                .w(px(88.0))
+                .flex_shrink_0()
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .child(duration),
+        )
+        .child(formats)
+        .into_any_element()
+}

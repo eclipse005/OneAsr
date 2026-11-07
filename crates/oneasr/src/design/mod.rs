@@ -1,19 +1,18 @@
-//! 设计层：排版与尺寸 token，加上一层"当前主题的取色入口"。
+//! 设计层：排版与尺寸 token，加上一层的取色入口。
 //!
-//! 颜色**不再由本项目自带一套**：界面跟随 gpui-kit 的主题（`cx.theme()`），
-//! 换主题就是换库的 theme，而不是改我们自己的调色板。这里只把常用的几档
-//! 起个短名字，避免每个组件里写 `cx.theme().muted_foreground`。
+//! 颜色来自 [`tokens::color`]，与 `docs/design/visual.md` §1 逐项对应
+//! （青绿一支色相 + 三档灰 + 三档线）。不跟库默认主题走：默认主题是
+//! shadcn neutral，`accent` 是浅灰，落进界面就是“选中行和热力图一片灰”。
 //!
-//! 布局与字号仍然由本项目定（间距 4 基数、字号 7 档），因为它们是"这个产品怎么排"，
-//! 不是"这个库长什么样"。
+//! 布局与字号同样由本项目定（间距 4 基数、字号三档）。
 
 // 动画执行要到动效层接入后才用到这些常量。
 #[allow(dead_code)]
 pub mod motion;
 pub mod tokens;
 
-use gpui_kit::component::{ActiveTheme, Theme};
-use gpui_kit::{App, Hsla};
+use gpui_kit::App;
+use gpui_kit::Hsla;
 
 /// 一屏里会用到的几档颜色，全部来自当前 gpui-kit 主题。
 /// 主题取色结果。字段按主题一次取全，具体屏幕用到哪几个由屏幕决定。
@@ -45,25 +44,25 @@ pub struct Ink {
     pub warn_soft: Hsla,
 }
 
-pub fn ink(cx: &App) -> Ink {
-    let t: &Theme = cx.theme();
+pub fn ink(_cx: &App) -> Ink {
+    use tokens::color;
     Ink {
-        bg: t.background,
-        surface: t.popover,
-        raised: t.secondary,
-        border: t.border,
-        control: t.muted_foreground.opacity(0.42),
-        fg: t.foreground,
-        muted: t.muted_foreground,
-        faint: t.muted_foreground.opacity(0.72),
-        accent: t.accent,
-        accent_fg: t.accent_foreground,
-        accent_soft: t.secondary,
-        success: t.success,
-        success_soft: t.success.opacity(0.14),
-        danger: t.danger,
-        danger_soft: t.danger.opacity(0.14),
-        warn: t.warning,
-        warn_soft: t.warning.opacity(0.14),
+        bg: color::GROUND.into(),
+        surface: color::SURFACE.into(),
+        raised: color::RAISED.into(),
+        border: color::BORDER.into(),
+        control: color::CONTROL.into(),
+        fg: color::TEXT.into(),
+        muted: color::MUTED.into(),
+        faint: color::FAINT.into(),
+        accent: color::ACCENT.into(),
+        accent_fg: color::ACCENT_INK.into(),
+        accent_soft: color::ACCENT_SOFT.into(),
+        success: color::POSITIVE.into(),
+        success_soft: color::POSITIVE_SOFT.into(),
+        danger: color::NEGATIVE.into(),
+        danger_soft: color::NEGATIVE_SOFT.into(),
+        warn: color::WARNING.into(),
+        warn_soft: color::WARNING_SOFT.into(),
     }
 }

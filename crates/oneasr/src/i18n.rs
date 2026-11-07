@@ -25,6 +25,7 @@ pub mod L {
     pub const NAV_TRANSCRIPT: Str = Str::new("文稿", "Script");
     pub const NAV_HOTWORDS: Str = Str::new("热词", "Hotwords");
     pub const NAV_STATS: Str = Str::new("统计", "Stats");
+    pub const NAV_HISTORY: Str = Str::new("历史", "History");
     pub const NAV_SETTINGS: Str = Str::new("设置", "Settings");
     pub const NAV_GUIDE: Str = Str::new("指南", "Guide");
 
@@ -50,6 +51,7 @@ pub mod L {
     );
     pub const QUEUE_START_ALL: Str = Str::new("全部开始", "Start all");
     pub const QUEUE_CLEAR: Str = Str::new("清空", "Clear");
+    pub const QUEUE_STOP_ALL: Str = Str::new("全部停止", "Stop all");
     pub const QUEUE_ADD: Str = Str::new("添加", "Add");
     pub const TASK_PENDING: Str = Str::new("待处理", "Pending");
     pub const TASK_QUEUED: Str = Str::new("排队中", "Queued");
@@ -66,8 +68,19 @@ pub mod L {
     pub const TASK_MORE: Str = Str::new("这一行的更多操作", "More actions for this row");
     pub const TASK_APPLY_ALL: Str =
         Str::new("把这行参数应用到全部", "Apply this row's settings to all");
-    pub const TASK_OPEN_OUTPUT: Str = Str::new("打开输出文件", "Reveal output");
+    pub const TASK_COPY_ERROR: Str = Str::new("复制错误原因", "Copy error");
+    pub const TASK_NO_ERROR: Str = Str::new("这一行没有错误原因", "No error on this row");
+    pub const ERROR_COPIED: Str = Str::new("错误原因已复制", "Error copied");
+    pub const TASK_OPEN_OUTPUT: Str = Str::new("打开输出文件", "Open output file");
+    pub const TASK_OPEN_OUTPUT_DIR: Str = Str::new("打开输出所在文件夹", "Show output in folder");
+    pub const CLEAR_RUNNING_CONFIRM: Str = Str::new(
+        "有任务在运行：再点一次「清空」会先停止再清空",
+        "A task is running: click Clear again to stop it, then clear",
+    );
     pub const TASK_NO_OUTPUT: Str = Str::new("这一行还没有输出文件", "No output file yet");
+    pub const TASK_TIMING: Str = Str::new("耗时明细", "Time breakdown");
+    pub const TASK_RETRY_HINT: Str =
+        Str::new("点右侧的开始按钮重试", "Use Start on the right to retry");
     pub const QUEUE_LANG: Str = Str::new("识别语言", "Source language");
     pub const UNDO: Str = Str::new("撤销", "Undo");
     pub const UNDONE: Str = Str::new("已撤销", "Undone");
@@ -76,6 +89,9 @@ pub mod L {
     pub const SCRIPT_REMOVED_UNDO: Str =
         Str::new("已移除文稿，可以撤销", "Script removed, undo is available");
     pub const SEP_ON: Str = Str::new("分离", "Sep");
+    pub const HW_CHIP: Str = Str::new("热词", "Hotwords");
+    pub const HW_CHIP_TOOLTIP: Str = Str::new("这一行用哪个热词组", "Hotword group for this row");
+    pub const HW_CHIP_NONE: Str = Str::new("无热词", "No hotwords");
     pub const SCRIPT_ATTACH: Str = Str::new("加文稿", "Add script");
 
     // ---- 文稿屏 ----
@@ -113,23 +129,69 @@ pub mod L {
         "点「选择文稿」挑一份，或把它和音视频一起拖进窗口",
         "Use Choose a script, or drop it together with the audio/video",
     );
-    pub const TR_TIMELINE_DROPPED: Str = Str::new(" · 原时间轴已丢弃", " · old timing dropped");
+    pub const TR_SAVE: Str = Str::new("保存文稿", "Save script");
+    pub const TR_SAVE_TIP: Str = Str::new(
+        "写回源文件；SRT 保留原时间码，只换字幕正文",
+        "Write back to the source file; SRT keeps its timings and only swaps the cue text",
+    );
+    pub const TR_SAVED: Str = Str::new("文稿已保存", "Script saved");
+    pub const TR_SAVE_NO_PATH: Str = Str::new(
+        "这份文稿没有源文件，没法保存回去",
+        "This script has no source file to save back to",
+    );
+    pub const TR_EDIT_TIP: Str = Str::new(
+        "点一下改这一行（Enter 提交）",
+        "Click to edit this line (Enter commits)",
+    );
+    pub const TR_EDIT_LOCKED: Str = Str::new(
+        "排队 / 运行中的文稿不能改",
+        "A queued or running script is locked",
+    );
+    pub const TR_BAD_SRT: Str = Str::new(
+        "这份 SRT 里找不到时间码，没法安全回写",
+        "No timecodes found in this SRT; refusing to write it back",
+    );
+
+    // ---- 历史屏 ----
+    pub const HISTORY_EMPTY: Str = Str::new("还没有历史记录", "No history yet");
+    pub const HISTORY_EMPTY_HINT: Str = Str::new(
+        "转写成功后会留一份副本在这里；失败的记录不留",
+        "Successful runs keep a copy here; failed ones are not kept",
+    );
+    pub const HISTORY_SEARCH: Str = Str::new("搜索文件名或日期", "Search name or date");
+    pub const HISTORY_SELECT_ALL: Str = Str::new("全选", "Select all");
+    pub const HISTORY_CLEAR_SELECT: Str = Str::new("取消全选", "Clear selection");
+    pub const HISTORY_EXPORT: Str = Str::new("导出", "Export");
+    pub const HISTORY_DELETE: Str = Str::new("删除", "Delete");
+    pub const HISTORY_DELETE_CONFIRM: Str = Str::new(
+        "再点一次「删除」会连历史文件一起删掉",
+        "Click Delete again to remove the history files too",
+    );
+    pub const HISTORY_EXPORT_FORMATS: Str = Str::new("导出格式", "Formats");
+    pub const HISTORY_EXPORT_PICK: Str = Str::new("选择文件夹并导出", "Choose folder and export");
+    pub const HISTORY_EXPORT_CANCEL: Str = Str::new("取消", "Cancel");
+    pub const HISTORY_NO_FORMATS: Str = Str::new(
+        "选中的记录没有可导出的格式",
+        "The selected records have no exportable format",
+    );
+    pub const HISTORY_COL_TIME: Str = Str::new("时间", "Time");
+    pub const HISTORY_COL_FILE: Str = Str::new("文件", "File");
+    pub const HISTORY_COL_LANG: Str = Str::new("语言", "Language");
+    pub const HISTORY_COL_DURATION: Str = Str::new("时长", "Duration");
+    pub const HISTORY_COL_FORMATS: Str = Str::new("格式", "Formats");
 
     // ---- 热词屏 ----
     pub const HW_NEW_GROUP: Str = Str::new("新建词组", "New group");
-    pub const HW_IMPORT: Str = Str::new("导入词表", "Import word list");
-    pub const HW_IMPORT_TIP: Str = Str::new(
-        "从一个 .txt 导入，一行一个词（追加到本组）",
-        "Import a .txt, one word per line (appends to this group)",
-    );
     pub const HW_SAVE: Str = Str::new("保存热词", "Save hotwords");
-    pub const HW_ADD_WORD: Str = Str::new("加词", "Add word");
+    pub const HW_ADD_WORD: Str = Str::new("添加", "Add");
     pub const HW_ADD_WORD_TIP: Str = Str::new(
-        "一行一个词，也可以用逗号分隔",
-        "One word per line, or separate with commas",
+        "中英文逗号或换行分隔，可一次粘贴一整列词",
+        "Separate with commas or newlines; paste a whole list at once",
     );
-    pub const HW_ADD_WORD_PLACEHOLDER: Str =
-        Str::new("输入词后按 Enter", "Type a word, press Enter");
+    pub const HW_ADD_WORD_PLACEHOLDER: Str = Str::new(
+        "输入或粘贴词表，Enter 批量添加",
+        "Type or paste words, Enter to add",
+    );
     pub const HW_WORD_ADDED: Str = Str::new("已加词（记得保存）", "Word added (save to apply)");
     pub const HW_WORD_DUPLICATE: Str =
         Str::new("这个词已经在组里了", "That word is already in this group");
@@ -137,7 +199,6 @@ pub mod L {
         "还没有词组，点右上角的 + 新建一个",
         "No groups yet — use + in the top right",
     );
-    pub const HW_GROUP_EMPTY: Str = Str::new("这一组还没有词", "This group has no words yet");
     pub const HW_UNNAMED: Str = Str::new("未命名", "Untitled");
     pub const HW_DELETE_GROUP: Str = Str::new("删除这个词组", "Delete this group");
     pub const HW_DELETE_GROUP_TIP: Str = Str::new(
@@ -145,10 +206,6 @@ pub mod L {
         "Delete this group (applies on save)",
     );
     pub const HW_SAVED: Str = Str::new("热词已保存", "Hotwords saved");
-    pub const HW_IMPORTED: Str = Str::new(
-        "已导入词表（记得保存）",
-        "Word list imported (save to apply)",
-    );
     pub const HW_GROUP_DELETED: Str = Str::new(
         "已删除词组（保存后生效）",
         "Group deleted (applies on save)",
@@ -205,6 +262,12 @@ pub mod L {
     pub const GUIDE_GO_SETTINGS: Str = Str::new("去设置", "Open Settings");
     pub const GUIDE_GO_QUEUE: Str = Str::new("去队列", "Go to queue");
     pub const GUIDE_GO_OUTPUT: Str = Str::new("设置输出", "Set output");
+    pub const GUIDE_SKIP: Str = Str::new("跳过引导", "Skip the guide");
+    pub const GUIDE_DOWNLOAD: Str = Str::new("下载权重", "Download weights");
+    pub const WELCOME_DONE: Str = Str::new(
+        "引导已完成，下次不再自动打开",
+        "Guide finished; it will not open automatically again",
+    );
     pub const GUIDE_ADD_FILE: Str = Str::new("添加文件", "Add files");
     pub const GUIDE_ALL_READY: Str = Str::new(
         "全部就绪，可以开始转写了",
@@ -315,6 +378,16 @@ pub mod L {
         "Downloads into this model's own folder",
     );
     pub const S_MODEL_CANCEL: Str = Str::new("取消下载", "Cancel download");
+    pub const S_OPEN_FOLDER: Str = Str::new("打开文件夹", "Open folder");
+    pub const S_MODELS_RESET: Str = Str::new("重置模型配置", "Reset model folders");
+    pub const S_MODELS_RESET_DESC: Str = Str::new(
+        "四个角色都回到安装布局，已选的尺寸不变",
+        "Every role goes back to the install layout; the chosen models stay",
+    );
+    pub const S_MODELS_RESET_DONE: Str = Str::new(
+        "模型目录已回到安装布局，保存后生效",
+        "Model folders are back to the install layout; save to apply",
+    );
 
     // ---- 设置屏：推理 ----
     pub const S_INFERENCE_DESC: Str = Str::new("后端与分块参数", "Backend and chunking");
@@ -348,6 +421,15 @@ pub mod L {
         "只改界面里的值，保存后才落盘",
         "Only changes the values on screen; written on save",
     );
+    pub const S_TASK_LOG: Str = Str::new("任务日志", "Task log");
+    pub const S_TASK_LOG_DESC: Str = Str::new(
+        "任务失败与崩溃都记在同一份日志里",
+        "Task failures and crashes share one file",
+    );
+    pub const S_LOG_OPEN: Str = Str::new("打开", "Open");
+    pub const S_LOG_REVEAL: Str = Str::new("定位", "Show in folder");
+    pub const S_LOG_CLEAR: Str = Str::new("清空", "Clear");
+    pub const LOG_CLEARED: Str = Str::new("日志已清空", "Log cleared");
 
     // ---- 应用层消息（状态栏 / 提示） ----
     pub const PATH_COPIED: Str = Str::new("路径已复制", "Path copied");
@@ -439,6 +521,105 @@ pub fn separation_tooltip(on: bool) -> &'static str {
         (UiLang::Zh, false) => "人声分离：关",
         (UiLang::En, true) => "Vocal separation: on",
         (UiLang::En, false) => "Vocal separation: off",
+    }
+}
+
+/// `人声分离不可用：…` / `Vocal separation unavailable: …`（未装 Demucs 权重时）。
+/// 禁用按钮必须说清为什么：只灰下去不说原因，用户只能去猜（契约 #9）。
+pub fn separation_unavailable(reason: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("人声分离不可用：{reason}"),
+        UiLang::En => format!("Vocal separation unavailable: {reason}"),
+    }
+}
+
+/// `日志清空失败：…` / `Could not clear the log: …`。
+pub fn log_clear_failed(reason: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("日志清空失败：{reason}"),
+        UiLang::En => format!("Could not clear the log: {reason}"),
+    }
+}
+
+/// `行数与时间轴对不上（{lines} 行 / {cues} 条）`，保存前就拒绝。
+pub fn transcript_cue_mismatch(lines: usize, cues: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("行数与时间轴对不上（{lines} 行 / {cues} 条），先重新读取再改"),
+        UiLang::En => format!(
+            "Line count no longer matches the timings ({lines} lines / {cues} cues); reload first"
+        ),
+    }
+}
+
+/// `文稿保存失败：…` / `Could not save the script: …`。
+pub fn transcript_save_failed(reason: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("文稿保存失败：{reason}"),
+        UiLang::En => format!("Could not save the script: {reason}"),
+    }
+}
+
+/// `热词已保存，但设置未保存：…`（契约 #40 的半提交）。
+pub fn half_commit_settings_failed(reason: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("热词已保存，但设置未保存：{reason}"),
+        UiLang::En => format!("Hotwords saved, but settings were not: {reason}"),
+    }
+}
+
+/// `设置已保存，但热词未保存：…`（另一半失败）。
+pub fn half_commit_hotwords_failed(reason: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("设置已保存，但热词未保存：{reason}"),
+        UiLang::En => format!("Settings saved, but hotwords were not: {reason}"),
+    }
+}
+
+/// `3 条记录` / `3 records`。
+pub fn history_count(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{n} 条记录"),
+        UiLang::En => format!("{n} records"),
+    }
+}
+
+/// `已选 2 条` / `2 selected`。
+pub fn history_selected(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("已选 {n} 条"),
+        UiLang::En => format!("{n} selected"),
+    }
+}
+
+/// `导出（2）` / `Export (2)`。
+pub fn history_export_btn(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("导出（{n}）"),
+        UiLang::En => format!("Export ({n})"),
+    }
+}
+
+/// `删除（2）` / `Delete (2)`。
+pub fn history_delete_btn(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("删除（{n}）"),
+        UiLang::En => format!("Delete ({n})"),
+    }
+}
+
+/// `已导出 2 个文件（跳过 1 个）` / `Exported 2 files (1 skipped)`。
+pub fn history_exported(written: usize, skipped: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("已导出 {written} 个文件（跳过 {skipped} 个）"),
+        UiLang::En => format!("Exported {written} files ({skipped} skipped)"),
+    }
+}
+
+/// `已删除 2 条历史` / `Removed 2 history entries`。
+pub fn history_deleted(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("已删除 {n} 条历史"),
+        UiLang::En => format!("Removed {n} history entries"),
     }
 }
 
@@ -623,12 +804,11 @@ pub fn guide_model_missing(label: &str) -> String {
     }
 }
 
-/// `总览：7 秒 · 1 个任务（1 成功 / 0 失败）`
-/// / `7 s · 1 task (1 ok / 0 failed)`。
-pub fn stats_head(took: &str, total: usize, ok: usize, err: usize) -> String {
+/// 整批结束后的那一句：`节省 3 分 · 4 个任务（3 成功 / 1 失败）`。
+pub fn batch_summary(saved: &str, total: usize, ok: usize, err: usize) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("{took} · {total} 个任务（{ok} 成功 / {err} 失败）"),
-        UiLang::En => format!("{took} · {total} tasks ({ok} ok / {err} failed)"),
+        UiLang::Zh => format!("节省 {saved} · {total} 个任务（{ok} 成功 / {err} 失败）"),
+        UiLang::En => format!("Saved {saved} · {total} tasks ({ok} ok / {err} failed)"),
     }
 }
 
@@ -669,14 +849,6 @@ pub fn stats_range(first_day: &str, active: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("自 {first_day} 起 · 活跃 {active} 天"),
         UiLang::En => format!("Since {first_day} · {active} active days"),
-    }
-}
-
-/// `活跃 3 天` / `3 active days`（统计 hero 副行）。
-pub fn stats_active_days(n: usize) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("活跃 {n} 天"),
-        UiLang::En => format!("{n} active days"),
     }
 }
 
@@ -737,6 +909,28 @@ pub fn duration_s(s: u64) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{s} 秒"),
         UiLang::En => format!("{s} s"),
+    }
+}
+
+/// 两个名字（热词组）在列表里的显示宽度有限：超过这个字符数就截断。
+/// 完整名字由悬停提示给出，不靠压缩字号。
+pub fn chip_truncate(name: &str, max: usize) -> String {
+    let mut out = String::new();
+    for (ix, ch) in name.chars().enumerate() {
+        if ix == max {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// `用时 1:05` / `took 1:05`（队列行完成后的第二条事实）。
+pub fn elapsed(label: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("用时 {label}"),
+        UiLang::En => format!("took {label}"),
     }
 }
 

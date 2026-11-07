@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 
+use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::*;
 use oneasr_core::stats::StatsSummary;
 
@@ -112,23 +113,13 @@ fn hero(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
                 .child(t(L::STATS_HERO_LABEL)),
         )
         .child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap(px(space::S3))
-                .child(
-                    div()
-                        .text_size(px(fs::FIGURE))
-                        .font_weight(FontWeight(500.0))
-                        .text_color(ink.fg)
-                        .child(human_secs(stats.media_sec)),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.muted)
-                        .child(i18n::stats_active_days(active)),
-                ),
+            div().flex().items_baseline().gap(px(space::S3)).child(
+                div()
+                    .text_size(px(fs::FIGURE))
+                    .font_weight(FontWeight(500.0))
+                    .text_color(ink.fg)
+                    .child(human_secs(stats.media_sec)),
+            ),
         )
         .child(
             div()
@@ -187,18 +178,10 @@ fn kpi_grid(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
         (t(L::STATS_FASTEST), fastest),
     ];
 
-    let mut grid = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .border_t_1()
-        .border_color(ink.border);
+    let mut grid = div().w_full().flex().flex_col().gap(px(space::S5));
     for chunk in items.chunks(6) {
-        let mut row = div().w_full().flex().border_b_1().border_color(ink.border);
-        for (ix, (label, value)) in chunk.iter().enumerate() {
-            if ix > 0 {
-                row = row.child(vdivider(ink));
-            }
+        let mut row = div().w_full().flex().gap(px(space::S4));
+        for (label, value) in chunk.iter() {
             row = row.child(kpi_cell(label, value, ink));
         }
         grid = grid.child(row);
@@ -214,8 +197,6 @@ fn kpi_cell(label: &'static str, value: &str, ink: &crate::design::Ink) -> Div {
     div()
         .flex_1()
         .min_w_0()
-        .px(px(space::S3))
-        .py(px(space::S3))
         .flex()
         .flex_col()
         .gap(px(space::S1))
@@ -240,6 +221,8 @@ fn year_section(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
     let year = year_of(stats);
     let grid = year_grid(year, stats);
 
+    // 格子按可用宽度均分（53 列占满整行，右侧不再空一大块），
+    // 月份刻度也铺满同一宽度。
     let mut month_row = div().w_full().pl(px(28.0)).flex().justify_between();
     for month in 1..=12 {
         month_row = month_row.child(
@@ -250,12 +233,11 @@ fn year_section(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
         );
     }
 
-    let mut ticks = div().flex().flex_col().gap(px(2.0)).mr(px(space::S2));
+    let mut ticks = div().flex().flex_col().justify_between().mr(px(space::S2));
     for ix in 0..7 {
         ticks = ticks.child(
             div()
                 .w(px(20.0))
-                .h(px(12.0))
                 .flex()
                 .items_center()
                 .text_size(px(fs::META))
@@ -264,24 +246,45 @@ fn year_section(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
         );
     }
 
-    let mut cells = div().flex().items_start().gap(px(2.0));
+    let mut cells = div().flex().w_full().gap(px(2.0));
     for week in &grid {
-        let mut col = div().flex().flex_col().gap(px(2.0));
+        let mut col = div().flex_1().flex().flex_col().gap(px(2.0));
         for (day, minutes, tasks) in week {
-            let bg = heat(*minutes, ink);
+            let bg = if day.is_none() {
+                ink.bg
+            } else {
+                heat(*minutes)
+            };
             let label = match (day, tasks) {
                 (Some(day), n) if *n > 0 => i18n::stats_day(day, *n, &human_secs(minutes * 60.0)),
                 (Some(day), _) => i18n::stats_day_empty(day),
                 (None, _) => t(L::STATS_NOT_THIS_YEAR).to_owned(),
             };
             col = col.child(
-                div()
-                    .id(ElementId::Name(format!("heat-{label}").into()))
-                    .role(Role::Label)
-                    .aria_label(label)
-                    .size(px(12.0))
-                    .rounded(px(2.0))
-                    .bg(bg),
+                HoverCard::new(ElementId::Name(format!("heat-hover-{label}").into()))
+                    // 契约 #69：悬停某天给出当天明细（不是只有无障碍名）。
+                    // 触碰反馈：格子放大占满列宽，悬停时底色提亮一档。
+                    .trigger(
+                        div()
+                            .id(ElementId::Name(format!("heat-{label}").into()))
+                            .role(Role::Label)
+                            .aria_label(label.clone())
+                            .w_full()
+                            .aspect_square()
+                            .rounded(px(2.0))
+                            // 悬停不改数据色：一只 accent 细环就够“被碰到”了，
+                            // 把空格子填成深青会被误读成“这天任务很多”。
+                            .border_1()
+                            .border_color(ink.bg)
+                            .bg(bg)
+                            .hover(|s| s.border_color(ink.accent)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(fs::META))
+                            .text_color(ink.fg)
+                            .child(label.clone()),
+                    ),
             );
         }
         cells = cells.child(col);
@@ -295,7 +298,7 @@ fn year_section(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
         .text_color(ink.faint)
         .child(t(L::STATS_LESS));
     for minutes in [0.0, 15.0, 60.0, 180.0, 400.0] {
-        legend = legend.child(div().size(px(10.0)).rounded(px(2.0)).bg(heat(minutes, ink)));
+        legend = legend.child(div().size(px(10.0)).rounded(px(2.0)).bg(heat(minutes)));
     }
     legend = legend.child(t(L::STATS_MORE));
 
@@ -307,7 +310,14 @@ fn year_section(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
             .flex_col()
             .gap(px(space::S2))
             .child(month_row)
-            .child(div().flex().items_start().child(ticks).child(cells))
+            .child(
+                div()
+                    .flex()
+                    .w_full()
+                    .items_stretch()
+                    .child(ticks)
+                    .child(cells),
+            )
             .child(div().pt(px(space::S2)).child(legend)),
         ink,
     )
@@ -353,14 +363,27 @@ fn trend_section(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
             &human_secs(*secs),
         );
         bars = bars.child(
-            div()
-                .id(ElementId::Name(format!("trend-{day}").into()))
-                .role(Role::Label)
-                .aria_label(label)
-                .flex_1()
-                .h(px(height))
-                .rounded(px(2.0))
-                .bg(if *secs > 0.0 { ink.accent } else { ink.raised }),
+            HoverCard::new(ElementId::Name(format!("trend-hover-{day}").into()))
+                .trigger(
+                    div()
+                        .id(ElementId::Name(format!("trend-{day}").into()))
+                        .role(Role::Label)
+                        .aria_label(label.clone())
+                        .flex_1()
+                        .h(px(height))
+                        .rounded(px(2.0))
+                        .bg(if *secs > 0.0 {
+                            ink.accent
+                        } else {
+                            ink.border.opacity(0.5)
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.fg)
+                        .child(label.clone()),
+                ),
         );
     }
 
@@ -661,14 +684,16 @@ fn year_grid(year: i32, stats: &StatsSummary) -> Vec<Vec<(Option<String>, f64, u
 
 /// 热力四档 + 空档。阈值是绝对的：15 分钟 / 1 小时 / 3 小时。
 /// 用主题强调色（青绿）派生，而不是黑白灰——数据填充是品牌色该出现的地方。
-fn heat(minutes: f64, ink: &crate::design::Ink) -> Hsla {
+fn heat(minutes: f64) -> Hsla {
+    use crate::design::tokens::color;
     match minutes {
-        m if m >= 180.0 => ink.accent,
-        m if m >= 60.0 => ink.accent.opacity(0.72),
-        m if m >= 15.0 => ink.accent.opacity(0.5),
+        m if m >= 180.0 => color::STATS_4.into(),
+        m if m >= 60.0 => color::STATS_3.into(),
+        m if m >= 15.0 => color::STATS_2.into(),
         // 有记录但不足 15 分钟也要给颜色，否则"有记录"和"没记录"看起来一样。
-        m if m > 0.0 => ink.accent.opacity(0.45),
-        _ => ink.raised,
+        m if m > 0.0 => color::STATS_1.into(),
+        // 窗口内零记录必须能看出是一个格子（visual.md §1.4）。
+        _ => color::STATS_0.into(),
     }
 }
 
