@@ -286,9 +286,10 @@ fn year_section(
     }
 
     let mut cells = div().flex().w_full().gap(px(2.0));
-    for week in &grid {
+    for (week_ix, week) in grid.iter().enumerate() {
         let mut col = div().flex_1().flex().flex_col().gap(px(2.0));
-        for (day, minutes, tasks) in week {
+        for (day_ix, (day, minutes, tasks)) in week.iter().enumerate() {
+            let cell_key = format!("{week_ix}-{day_ix}");
             let bg = if day.is_none() {
                 ink.bg
             } else {
@@ -300,12 +301,12 @@ fn year_section(
                 (None, _) => t(L::STATS_NOT_THIS_YEAR).to_owned(),
             };
             col = col.child(
-                HoverCard::new(ElementId::Name(format!("heat-hover-{label}").into()))
+                HoverCard::new(ElementId::Name(format!("heat-hover-{cell_key}").into()))
                     // 契约 #69：悬停某天给出当天明细（不是只有无障碍名）。
                     // 触碰反馈：格子放大占满列宽，悬停时底色提亮一档。
                     .trigger(
                         div()
-                            .id(ElementId::Name(format!("heat-{label}").into()))
+                            .id(ElementId::Name(format!("heat-{cell_key}").into()))
                             .role(Role::Label)
                             .aria_label(label.clone())
                             .w_full()
