@@ -2797,6 +2797,7 @@ impl OneAsrApp {
             &task,
             output,
             process_sec,
+            &self.settings,
             &crate::history::root_dir(),
         ) {
             Ok(entry) => self.history.insert(0, entry),

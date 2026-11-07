@@ -30,6 +30,12 @@ pub struct HistoryEntry {
     pub formats: Vec<String>,
     pub dir: PathBuf,
     pub has_timeline: bool,
+    /// 当次输出的设置快照：手动导出用同一套 render 重新生成，不再复用旧文件。
+    pub preset: String,
+    pub script: String,
+    pub beautify: bool,
+    /// 这条是文稿对齐：历史目录里有 `transcript.txt`，重新渲染时作为断行来源。
+    pub has_transcript: bool,
 }
 
 impl HistoryEntry {
@@ -92,6 +98,24 @@ fn entry_from_meta(value: &Value, dir: &Path) -> Option<HistoryEntry> {
             .get("has_timeline")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        preset: value
+            .get("preset")
+            .and_then(Value::as_str)
+            .unwrap_or("standard")
+            .to_owned(),
+        script: value
+            .get("script")
+            .and_then(Value::as_str)
+            .unwrap_or("original")
+            .to_owned(),
+        beautify: value
+            .get("beautify")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        has_transcript: value
+            .get("has_transcript")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
 }
 
@@ -100,6 +124,7 @@ pub fn record_success(
     task: &crate::app::task::Task,
     output: &Path,
     process_sec: f64,
+    settings: &oneasr_core::Settings,
     root: &Path,
 ) -> Result<HistoryEntry, String> {
     let (day, clock) = local_now();
@@ -137,6 +162,13 @@ pub fn record_success(
         std::fs::copy(&timeline, dir.join(format!("{stem}.timeline.json")))
             .map_err(|e| format!("history timeline: {e}"))?;
     }
+    // 文稿对齐的原文：重新渲染时只有它能还原上次的断行。
+    let input_text = task.transcript.as_ref().map(|s| s.text().to_owned());
+    let has_transcript = input_text.is_some();
+    if let Some(text) = &input_text {
+        std::fs::write(dir.join("transcript.txt"), text)
+            .map_err(|e| format!("history transcript: {e}"))?;
+    }
 
     // 绝对路径，但不要 Windows 的扩展路径前缀（`canonicalize` 会带，显示很难看）。
     let source = std::path::absolute(&task.path).unwrap_or_else(|_| task.path.clone());
@@ -152,6 +184,10 @@ pub fn record_success(
         "process_sec": process_sec,
         "formats": formats,
         "has_timeline": has_timeline,
+        "preset": settings.subtitle_length_preset,
+        "script": settings.text_script,
+        "beautify": settings.subtitle_beautify,
+        "has_transcript": has_transcript,
     });
     std::fs::write(
         dir.join(META_FILE),
@@ -174,6 +210,10 @@ pub fn record_success(
         formats,
         dir,
         has_timeline,
+        preset: settings.subtitle_length_preset.clone(),
+        script: settings.text_script.clone(),
+        beautify: settings.subtitle_beautify,
+        has_transcript,
     })
 }
 
@@ -183,19 +223,21 @@ pub fn delete(entry: &HistoryEntry) -> Result<(), String> {
 }
 
 /// 选中的记录能导出哪些格式（并集）。
+///
+/// 有 timeline 的记录可以重新渲染出全部三种格式，不再受当时输出选项限制；
+/// 没有 timeline 的旧记录才退回“存了什么给什么”。
 pub fn available_formats(entries: &[&HistoryEntry]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for entry in entries {
-        out.extend(entry.formats());
-        // 有 SRT / ASS 就能派生纯文本：导出面板里也列出来，别让用户
-        // 因为“当时没开 TXT”而以为导不了。
-        if entry.formats.iter().any(|f| f == "srt" || f == "ass") {
-            out.insert("txt".to_owned());
-        }
-        // 有时间轴就能重新渲染 SRT / ASS（karaoke），不受当时输出格式限制。
         if entry.has_timeline {
             out.insert("srt".to_owned());
+            out.insert("txt".to_owned());
             out.insert("ass".to_owned());
+        } else {
+            out.extend(entry.formats());
+            if entry.formats.iter().any(|f| f == "srt" || f == "ass") {
+                out.insert("txt".to_owned());
+            }
         }
     }
     out
@@ -208,7 +250,11 @@ pub struct ExportReport {
     pub skipped: usize,
 }
 
-/// 把选中的历史导出到 `dest`：只写请求的格式；TXT 缺失但有 SRT/ASS 时从字幕提取。
+/// 把选中的历史导出到 `dest`。
+///
+/// **统一一套逻辑**：有 timeline 就从 timeline 重新 render 请求的格式，和正常
+/// 转写收尾用的是同一个 `oneasr_core::render`；不再“有旧文件就复制旧文件、
+/// 没有就拿旧 SRT 当稿子”。只有没有 timeline 的旧记录才退回复制存量文件。
 pub fn export(
     entries: &[HistoryEntry],
     formats: &BTreeSet<String>,
@@ -217,6 +263,20 @@ pub fn export(
     std::fs::create_dir_all(dest).map_err(|e| format!("export dir: {e}"))?;
     let mut report = ExportReport::default();
     for entry in entries {
+        if entry.has_timeline {
+            match render_formats(entry, formats) {
+                Ok(outputs) => {
+                    for (ext, text) in outputs {
+                        let target = unique_target(dest, &entry.stem, &ext);
+                        std::fs::write(&target, text).map_err(|e| format!("export write: {e}"))?;
+                        report.written += 1;
+                    }
+                }
+                Err(_) => report.skipped += formats.len(),
+            }
+            continue;
+        }
+        // 旧的、没有时间轴的记录：存量格式照旧复制，缺 TXT 从字幕提取。
         for format in formats {
             let source = entry.dir.join(format!("{}.{}", entry.stem, format));
             if source.is_file() {
@@ -225,7 +285,9 @@ pub fn export(
                 report.written += 1;
                 continue;
             }
-            if let Some(text) = derived_format(entry, format) {
+            if format == "txt"
+                && let Some(text) = derived_text(entry)
+            {
                 let target = unique_target(dest, &entry.stem, format);
                 std::fs::write(&target, text).map_err(|e| format!("export write: {e}"))?;
                 report.written += 1;
@@ -237,48 +299,51 @@ pub fn export(
     Ok(report)
 }
 
-/// 缺什么就现做：TXT 从字幕提取，SRT / ASS 从 `timeline.json` 重新渲染。
-/// 都不行就返回 `None`（调用方计入 skipped，绝不写空文件）。
-fn derived_format(entry: &HistoryEntry, format: &str) -> Option<String> {
-    match format {
-        "txt" => derived_text(entry),
-        "srt" | "ass" => derived_subtitle(entry, format),
-        _ => None,
-    }
-}
-
-/// 用历史里存的时间轴重新渲染字幕。
-///
-/// 有已存的 SRT / ASS 时，把它的每条文本当作 transcript 传回去：标题断行是
-/// 上一次定稿的结果，重新渲染只换格式，不该再跑一遍断句把行改掉。
-fn derived_subtitle(entry: &HistoryEntry, format: &str) -> Option<String> {
+/// 从历史里的 timeline 重新渲染一次（与正常转写收尾同一个 `render`）。
+fn render_formats(
+    entry: &HistoryEntry,
+    formats: &BTreeSet<String>,
+) -> Result<Vec<(String, String)>, String> {
     let timeline_path = entry.dir.join(format!("{}.timeline.json", entry.stem));
-    let timeline = oneasr_core::read_timeline(&timeline_path).ok()?;
-    let transcript = std::fs::read_to_string(entry.dir.join(format!("{}.srt", entry.stem)))
-        .ok()
-        .map(|raw| text_from_srt(&raw))
-        .or_else(|| {
-            std::fs::read_to_string(entry.dir.join(format!("{}.ass", entry.stem)))
-                .ok()
-                .map(|raw| text_from_ass(&raw))
-        });
+    let timeline = oneasr_core::read_timeline(&timeline_path)?;
+    let transcript = if entry.has_transcript {
+        Some(
+            std::fs::read_to_string(entry.dir.join("transcript.txt"))
+                .map_err(|e| format!("history transcript: {e}"))?,
+        )
+    } else {
+        None
+    };
+    let want_srt = formats.contains("srt");
+    let want_ass = formats.contains("ass");
     let rendered = oneasr_core::render(
         &timeline,
         &oneasr_core::RenderOptions {
-            preset: None,
-            script: oneasr_core::TextScript::Original,
+            // 设置快照优先；没有快照的旧记录用 timeline 自己的 preset。
+            preset: (!entry.preset.is_empty()).then(|| entry.preset.clone()),
+            script: oneasr_core::TextScript::from_id(&entry.script),
             transcript,
-            srt: format == "srt",
-            ass: format == "ass",
-            beautify: false,
+            srt: want_srt,
+            ass: want_ass,
+            beautify: entry.beautify,
         },
-    )
-    .ok()?;
-    if format == "srt" {
-        rendered.srt
-    } else {
-        rendered.ass
+    )?;
+    let mut out = Vec::new();
+    if let Some(srt) = rendered.srt {
+        out.push(("srt".to_owned(), srt));
     }
+    if let Some(ass) = rendered.ass {
+        out.push(("ass".to_owned(), ass));
+    }
+    if formats.contains("txt") {
+        let parts = rendered
+            .sentences
+            .translation_sentences
+            .iter()
+            .map(|sentence| sentence.text.as_str());
+        out.push(("txt".to_owned(), oneasr_core::txt::body_from_parts(parts)));
+    }
+    Ok(out)
 }
 
 /// 从已存的 SRT / ASS 派生纯文本：格式缺失时也能导出 TXT。
@@ -442,6 +507,41 @@ mod tests {
         crate::app::task::Task::from_path(name, "zh", false)
     }
 
+    fn settings() -> oneasr_core::Settings {
+        oneasr_core::Settings::default()
+    }
+
+    /// 一条最小但合法的 timeline：两个字，1.2 秒。
+    fn timeline() -> oneasr_core::Timeline {
+        oneasr_core::Timeline {
+            version: oneasr_core::Timeline::VERSION,
+            media: "sample.wav".into(),
+            lang: "zh".into(),
+            preset: "standard".into(),
+            vad_speech_segments: vec![(0.0, 1.2)],
+            words: vec![
+                oneasr_core::TimelineWord {
+                    text: "你好".into(),
+                    start: 0.0,
+                    end: 0.6,
+                },
+                oneasr_core::TimelineWord {
+                    text: "世界".into(),
+                    start: 0.6,
+                    end: 1.2,
+                },
+            ],
+        }
+    }
+
+    fn write_timeline(dir: &Path) {
+        std::fs::write(
+            dir.join("sample.timeline.json"),
+            serde_json::to_vec(&timeline()).unwrap(),
+        )
+        .unwrap();
+    }
+
     /// SRT / ASS 派生纯文本：去序号、时间码与样式标签，一条字幕一行。
     #[test]
     fn text_is_extracted_from_srt_and_ass() {
@@ -464,7 +564,7 @@ mod tests {
         std::fs::write(source_dir.join("sample.txt"), "嗯。\n").unwrap();
         std::fs::write(source_dir.join("sample.timeline.json"), "{\"words\":[]}").unwrap();
 
-        let entry = record_success(&task("sample.wav"), &output, 1.5, &root).unwrap();
+        let entry = record_success(&task("sample.wav"), &output, 1.5, &settings(), &root).unwrap();
         assert!(entry.dir.join("sample.srt").is_file());
         assert!(entry.dir.join("sample.txt").is_file());
         assert!(entry.dir.join("sample.timeline.json").is_file());
@@ -481,35 +581,93 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 导出只写请求的格式；TXT 缺失时从 SRT 派生；重名不覆盖。
+    /// 导出统一走 timeline 重新 render：SRT / TXT / ASS 都是现生成的，不复制旧文件。
     #[test]
-    fn export_writes_the_requested_formats_and_derives_txt() {
+    fn export_regenerates_formats_from_the_timeline() {
         let root = temp_dir("export");
         let source_dir = root.join("src");
         std::fs::create_dir_all(&source_dir).unwrap();
         let output = source_dir.join("sample.srt");
-        std::fs::write(&output, "1\n00:00:00,020 --> 00:00:01,040\n嗯。\n").unwrap();
-        let entry = record_success(&task("sample.wav"), &output, 1.0, &root).unwrap();
+        std::fs::write(&output, "1\n00:00:00,000 --> 00:00:01,200\n你好世界\n").unwrap();
+        write_timeline(&source_dir);
+        let entry = record_success(&task("sample.wav"), &output, 1.0, &settings(), &root).unwrap();
 
         let available = available_formats(&[&entry]);
         assert!(available.contains("srt"));
-        assert!(available.contains("txt"), "有 SRT 就应该能导出派生 TXT");
+        assert!(available.contains("txt"));
+        assert!(available.contains("ass"), "有 timeline 就能渲染 ASS");
 
         let dest = root.join("dest");
         let formats = BTreeSet::from(["srt".to_string(), "txt".to_string()]);
         let report = export(std::slice::from_ref(&entry), &formats, &dest).unwrap();
         assert_eq!(report.written, 2);
         assert_eq!(report.skipped, 0);
-        assert!(dest.join("sample.srt").is_file());
+        let srt = std::fs::read_to_string(dest.join("sample.srt")).unwrap();
         assert_eq!(
-            std::fs::read_to_string(dest.join("sample.txt")).unwrap(),
-            "嗯。"
+            text_from_srt(&srt),
+            "你好世界",
+            "SRT 应重新生成而不是复制旧文件"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest.join("sample.txt"))
+                .unwrap()
+                .trim_end(),
+            "你好世界"
         );
 
         // 再导一次：同名不能覆盖，自动加序号。
         let report = export(&[entry], &formats, &dest).unwrap();
         assert_eq!(report.written, 2);
         assert!(dest.join("sample (2).srt").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 文稿对齐的历史：原文要存下来，重新渲染 SRT 时按它的断行出 cue。
+    /// 断骨：不给 `render_formats` 传 transcript，输出会变成重新断句的一整条。
+    #[test]
+    fn aligned_history_regenerates_with_the_original_line_breaks() {
+        let root = temp_dir("aligned");
+        let source_dir = root.join("src");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        let output = source_dir.join("sample.srt");
+        std::fs::write(
+            &output,
+            "1
+00:00:00,000 --> 00:00:01,200
+你好
+世界
+",
+        )
+        .unwrap();
+        write_timeline(&source_dir);
+
+        let core = oneasr_core::transcript::Transcript {
+            text: "你好
+世界"
+                .into(),
+            kind: oneasr_core::transcript::TranscriptKind::Plain,
+            original: "你好
+世界"
+                .into(),
+        };
+        let mut task = task("sample.wav");
+        task.transcript = Some(crate::app::task::StagedTranscript::from_core(&core, None));
+        let entry = record_success(&task, &output, 1.0, &settings(), &root).unwrap();
+        assert!(entry.has_transcript);
+        assert_eq!(
+            std::fs::read_to_string(entry.dir.join("transcript.txt")).unwrap(),
+            "你好
+世界"
+        );
+
+        let formats = BTreeSet::from(["srt".to_string()]);
+        export(std::slice::from_ref(&entry), &formats, &root.join("dest")).unwrap();
+        let srt = std::fs::read_to_string(root.join("dest/sample.srt")).unwrap();
+        assert_eq!(
+            text_from_srt(&srt),
+            "你好
+世界"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -529,31 +687,8 @@ mod tests {
 ",
         )
         .unwrap();
-        let timeline = oneasr_core::Timeline {
-            version: oneasr_core::Timeline::VERSION,
-            media: "sample.wav".into(),
-            lang: "zh".into(),
-            preset: "standard".into(),
-            vad_speech_segments: vec![(0.0, 1.2)],
-            words: vec![
-                oneasr_core::TimelineWord {
-                    text: "你好".into(),
-                    start: 0.0,
-                    end: 0.6,
-                },
-                oneasr_core::TimelineWord {
-                    text: "世界".into(),
-                    start: 0.6,
-                    end: 1.2,
-                },
-            ],
-        };
-        std::fs::write(
-            source_dir.join("sample.timeline.json"),
-            serde_json::to_vec(&timeline).unwrap(),
-        )
-        .unwrap();
-        let entry = record_success(&task("sample.wav"), &output, 1.0, &root).unwrap();
+        write_timeline(&source_dir);
+        let entry = record_success(&task("sample.wav"), &output, 1.0, &settings(), &root).unwrap();
         assert!(available_formats(&[&entry]).contains("ass"));
 
         let formats = BTreeSet::from(["ass".to_string()]);
@@ -574,7 +709,7 @@ mod tests {
         std::fs::create_dir_all(&source_dir).unwrap();
         let output = source_dir.join("sample.txt");
         std::fs::write(&output, "嗯。\n").unwrap();
-        let entry = record_success(&task("sample.wav"), &output, 1.0, &root).unwrap();
+        let entry = record_success(&task("sample.wav"), &output, 1.0, &settings(), &root).unwrap();
         let formats = BTreeSet::from(["srt".to_string()]);
         let report = export(&[entry], &formats, &root.join("dest")).unwrap();
         assert_eq!(report.written, 0);

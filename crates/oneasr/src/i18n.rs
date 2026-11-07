@@ -165,7 +165,6 @@ pub mod L {
     );
     pub const HISTORY_SEARCH: Str = Str::new("搜索文件名或日期", "Search name or date");
     pub const HISTORY_SELECT_ALL: Str = Str::new("全选", "Select all");
-    pub const HISTORY_CLEAR_SELECT: Str = Str::new("取消全选", "Clear selection");
     pub const HISTORY_EXPORT: Str = Str::new("导出", "Export");
     pub const HISTORY_DELETE: Str = Str::new("删除", "Delete");
     pub const HISTORY_DELETE_CONFIRM: Str = Str::new(
@@ -174,7 +173,6 @@ pub mod L {
     );
     pub const HISTORY_EXPORT_TITLE: Str = Str::new("导出历史", "Export history");
     pub const HISTORY_EXPORT_FORMATS: Str = Str::new("选择格式", "Formats");
-    pub const HISTORY_EXPORT_NEXT: Str = Str::new("下一步：选择目录", "Next: choose folder");
     pub const HISTORY_EXPORT_PICK: Str = Str::new("选择导出目录", "Choose export folder");
     pub const HISTORY_EXPORT_CANCEL: Str = Str::new("取消", "Cancel");
     pub const HISTORY_NO_FORMATS: Str = Str::new(
@@ -595,22 +593,6 @@ pub fn history_selected(n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("已选 {n} 条"),
         UiLang::En => format!("{n} selected"),
-    }
-}
-
-/// `导出（2）` / `Export (2)`。
-pub fn history_export_btn(n: usize) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("导出（{n}）"),
-        UiLang::En => format!("Export ({n})"),
-    }
-}
-
-/// `删除（2）` / `Delete (2)`。
-pub fn history_delete_btn(n: usize) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("删除（{n}）"),
-        UiLang::En => format!("Delete ({n})"),
     }
 }
 
