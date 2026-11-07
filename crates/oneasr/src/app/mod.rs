@@ -249,6 +249,8 @@ pub(crate) struct OneAsrApp {
     clear_confirm: Option<Instant>,
     /// 正在跑的转写进程（同一时刻只有一个）。
     child: Option<std::process::Child>,
+    /// `child` 属于哪一行。旧进程的 `Exited` 晚到时靠它识别并忽略。
+    running_id: Option<String>,
     /// 当前进度：百分比 + 阶段标签。
     pub(crate) progress: Option<(u32, String)>,
     /// 设置屏打开时拍下的快照：放弃 = 回到它（不是回到"打开抽屉那一刻"，
@@ -479,6 +481,7 @@ impl OneAsrApp {
             undo: None,
             clear_confirm: None,
             child: None,
+            running_id: None,
             progress: None,
             settings_snapshot: None,
             settings_dirty: false,
@@ -781,8 +784,8 @@ impl OneAsrApp {
             .iter()
             .any(|t| t.id == id && t.status == TaskStatus::Processing);
         if running {
-            // 先停下来（行回待处理），快照记的就是可撤销的“未跑”状态。
-            self.halt_run();
+            // 先停这一行（队列里的下一条继续），快照记的是“未跑”状态。
+            self.stop_task(id, cx);
         }
         let (kept, selected, snapshot) = snapshot_before_destructive(
             std::mem::take(&mut self.tasks),
@@ -835,6 +838,7 @@ impl OneAsrApp {
             let _ = child.kill();
             let _ = child.wait();
         }
+        self.running_id = None;
         for t in &mut self.tasks {
             if matches!(t.status, TaskStatus::Processing | TaskStatus::Queued) {
                 t.status = TaskStatus::Pending;
@@ -1424,6 +1428,7 @@ impl OneAsrApp {
         match crate::app::runner::spawn(&cli, &self.settings, &task, &app_root, self.tx.clone()) {
             Ok(child) => {
                 self.child = Some(child);
+                self.running_id = Some(id.to_owned());
                 self.advanced = false;
                 self.run_started = Some(std::time::Instant::now());
                 self.progress = Some((0, crate::i18n::t(L::TASK_PREPARING).into()));
@@ -1434,6 +1439,7 @@ impl OneAsrApp {
                 self.tasks[index].queue_seq = None;
             }
             Err(err) => {
+                self.running_id = None;
                 self.tasks[index].status = TaskStatus::Error;
                 self.tasks[index].error = Some(err.to_string());
                 self.notice = Some(Notice::error(crate::i18n::start_failed(&err.to_string())));
@@ -1449,11 +1455,36 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    /// 停掉当前这一行：杀进程，行回到待处理。
-    pub(crate) fn stop_task(&mut self, _id: &str, cx: &mut Context<Self>) {
-        // 停一行 = 停整轮：当前行与排队行都回到待处理（同一时刻只有一条在跑）。
-        self.halt_run();
-        self.notice = Some(Notice::info(crate::i18n::t(L::TASK_CANCELLED)));
+    /// 停掉**这一行**：运行中只杀自己的进程，排队中的只撤下自己的排队。
+    ///
+    /// 排队行不能跟着一起停（用户 2026-11-07 明确要求）；要停全部用「全部停止」。
+    pub(crate) fn stop_task(&mut self, id: &str, cx: &mut Context<Self>) {
+        let status = self.tasks.iter().find(|t| t.id == id).map(|t| t.status);
+        match status {
+            Some(TaskStatus::Processing) => {
+                if let Some(mut child) = self.child.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                self.running_id = None;
+                if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                    t.status = TaskStatus::Pending;
+                    t.queue_seq = None;
+                }
+                self.progress = None;
+                // 旧的 Exited 晚到会被 running_id 拦掉；这里主动推进下一个排队行。
+                self.finish_child(cx);
+                self.notice = Some(Notice::info(crate::i18n::t(L::TASK_CANCELLED)));
+            }
+            Some(TaskStatus::Queued) => {
+                if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                    t.status = TaskStatus::Pending;
+                    t.queue_seq = None;
+                }
+                self.notice = Some(Notice::info(crate::i18n::t(L::TASK_CANCELLED)));
+            }
+            _ => {}
+        }
         cx.notify();
     }
 
@@ -1464,6 +1495,11 @@ impl OneAsrApp {
         cx: &mut Context<Self>,
     ) {
         use crate::app::runner::RunEvent;
+        // 旧进程的事件可能在新进程启动后才到：只认“当前这一行”的事件，
+        // 否则一个晚到的 Exited 会把刚起的下一个任务等死/跳掉。
+        if !is_current_run(self.running_id.as_deref(), &id) {
+            return;
+        }
         match event {
             RunEvent::Stage { pct, label } => {
                 self.progress = Some((pct, label));
@@ -1560,6 +1596,7 @@ impl OneAsrApp {
         if let Some(mut child) = self.child.take() {
             let _ = child.wait();
         }
+        self.running_id = None;
         self.progress = None;
         let next = self
             .tasks
@@ -1598,8 +1635,8 @@ mod tests {
     use super::settings_for_row;
     use super::{
         UNDO_WINDOW, UndoKind, apply_row_params, broken_text, expand_dropped_dirs, first_screen,
-        reconcile_hotword_group, reset_model_dirs, script_target, snapshot_before_destructive,
-        split_dropped, stem_key,
+        is_current_run, reconcile_hotword_group, reset_model_dirs, script_target,
+        snapshot_before_destructive, split_dropped, stem_key,
     };
     use crate::app::task::{Task, TaskStatus};
     use std::path::PathBuf;
@@ -1946,6 +1983,18 @@ mod tests {
         assert!(!duplicate);
     }
 
+    /// 旧进程晚到的 Exited 必须被忽略；当前进程的事件才推进队列。
+    /// 断骨：把 `is_current_run` 改成恒 true，第一条断言变红。
+    #[test]
+    fn stale_run_events_are_ignored() {
+        assert!(!is_current_run(None, "t1"));
+        assert!(
+            !is_current_run(Some("t2"), "t1"),
+            "旧进程的事件不能推进新任务"
+        );
+        assert!(is_current_run(Some("t1"), "t1"));
+    }
+
     /// 过长的一行必须被拆开，而短行一个字都不能动。
     #[test]
     fn smart_break_splits_only_long_lines() {
@@ -1969,6 +2018,14 @@ mod tests {
         assert_eq!(once, input);
         assert_eq!(broken_text(&once, "zh", "standard"), once);
     }
+}
+
+/// 这条事件是不是当前这个进程发出的。
+///
+/// 停止/完成后紧接着启动下一个时，旧进程的 `Exited` 可能晚到；靠 `running_id`
+/// 分辨，晚到的旧事件不能再去推进队列（否则会把新任务等死或跳掉）。
+fn is_current_run(running: Option<&str>, id: &str) -> bool {
+    running == Some(id)
 }
 
 /// 能下载的模型角色。
