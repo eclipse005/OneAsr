@@ -1,14 +1,15 @@
 # OneAsr 2.0.0 交接说明（HANDOFF）
 
 > 这份文件是给**接手的 AI**看的。读完后从「待办」里第一个 ⬜ 接着做，不要重做已完成的。
-> 最后更新：2026-11-06 —— 3.1–3.5 的 UI 打磨做完并真机验证，门禁六条全绿；
-> 逐按钮点验过一批（见「点验记录」），**80 条功能契约仍未逐条核对**，那才是真正的主线。
+> 最后更新：2026-11-06 晚 —— 评审后按 P0 → P1 → P2 全做完，统计屏增强，
+> 并与主仓 `D:/OneAsr` 做了只读功能对比（见「主仓功能对比」）；全套门禁真实全绿。
+> **80 条功能契约仍未逐条核对**，那是下一轮真正的主线；未 push / 未打 tag / 未发版。
 
 ## 一句话现状
 
 OneAsr 已从 Electron / 旧 GPUI 壳重写成**纯 Rust + gpui-kit 0.9.0** 的单一桌面应用，
 版本号 **2.0.0**，六屏（队列 / 文稿 / 热词 / 统计 / 设置 / 指南）全部接完、界面文案全双语、
-Windows 便携包 64.8 MB 已能打包并跑通一次真实转写。**剩下的是 UI 打磨 + 逐按钮真机点验。**
+Windows 便携包 64.9 MB 已能打包并跑通一次真实转写。**剩下的是逐按钮真机点验 + 80 条功能契约。**
 
 ## 仓库与分支
 
@@ -17,7 +18,7 @@ Windows 便携包 64.8 MB 已能打包并跑通一次真实转写。**剩下的�
 | 工作目录 | `D:/OneAsr-gpui-kit`（git worktree，分支 `gpui-kit`） |
 | 主仓 | `D:/OneAsr`（`feat/electron-ui` 旧线，**不要动**） |
 | 版本 | `Cargo.toml` → 2.0.0（唯一出处） |
-| 便携包 | `release/OneAsr_2.0.0_windows_portable.zip`（64.8 MB） |
+| 便携包 | `release/OneAsr_2.0.0_windows_portable.zip`（64.9 MB） |
 | 设计文档 | `docs/design/{README,visual,motion,screens,architecture,features}.md`（要遵守） |
 | 发布说明 | `docs/release-notes/v2.0.0.md`（已写好双语） |
 
@@ -81,7 +82,7 @@ f1124a7 feat(i18n): 界面文案全部走上双语表，版本 2.0.0 收尾
 | 指南屏 | 一条列表、状态只说一次 | `target/shot-final-guide.png` ✓ |
 | 队列 / 文稿空态 | 无虚线框、tone step + 大号文字 | `shot-34-clear-undo.png` / `shot-final-transcript.png` ✓ |
 | `--run` 真实转写 | `.srt` + `.timeline.json` 落盘、行变「完成」 | `output/sample.srt`（`嗯。` 0.02–1.04s）、`output/sample.timeline.json`（VAD 0–7s + words）落盘；`stats.jsonl` 1→2 行；UIA 读到 `sample.wav · 完成` ✓ |
-| 便携包解包跑一次 | 解包后能独立转写 | `target/portable-check/`（zip 解出 + 模型 junction）`--run` 后产出 `output/sample.srt` / `sample.timeline.json` ✓ |
+| 便携包解包跑一次 | 解包后能独立转写 | `target/portable-check2/`（新 zip 解出 + 模型 junction）`--run` 后产出 `output/sample.srt` / `sample.timeline.json`，账本 `cues:1`（修复前同一条字幕写 3）✓ |
 
 **没点到的**（下一轮继续）：文稿屏工具行四个按钮、热词屏新建·导入·保存·改名·删组、
 设置屏五个分页与保存·放弃·恢复默认·复制路径·四个选目录、模型下载与取消、指南四个按钮、
@@ -107,15 +108,45 @@ f1124a7 feat(i18n): 界面文案全部走上双语表，版本 2.0.0 收尾
 本文件末尾记一行「#编号 已对齐 + 验收方式」。**80 条全绿才算 parity 完成**，
 UI 打磨（下面的 2–8）是并行的质量线，不能替代它。
 
-## 门禁（四条，一条不能少）
+### 主仓功能对比（2026-11-06，只读盘点 `D:/OneAsr`）
+
+Electron 源码在主仓提交 `39ff26a`（工作树当前没有 `apps/`，从 git 对象库只读检索），
+旧 GPUI 壳在 `crates/oneasr/`。**结论：不是所有功能都实现了。** 下面是差异，
+原则是只优化、只增加，绝不拿"简化"当理由砍掉旧版能力。
+
+| 域 | 旧实现有 | 新壳状态 |
+|---|---|---|
+| 导入 | 多选/拖放/同批同名配对/单行换文稿/探针并发闸门 2/拖文稿到某行 | 前 4 项 ✅；并发闸门、拖到某行 ❌ |
+| 队列行 | 应用到全部、输出到文件/所在目录、用时明细、批量勾选、热词组按语言绑定 | 应用到全部 ✅（本轮补）、打开输出 ✅（本轮补）、打开目录 ✅、文稿/语言/分离 ✅；用时明细、批量勾选、热词组选择器 ❌ |
+| 运行 | 串行/顺序/取消/阶段进度/锁定/门禁/批量汇总/失败原因/崩溃恢复 | 全部 ✅（批量结束汇总本轮补回）；「删除运行中先停后删」还差一步 |
+| 文稿 | 逐行/时间码/字数/断句/重读/移除/行内编辑保存/美化/格式约束 | 逐行 + 字数列表 ✅（本轮补真实字数列）；**时间码列 ❌**（core 的 `StagedTranscript` 只留文本，要恢复得 core 支持）、行内编辑保存 ❌；移除文稿已补撤销 ✅ |
+| 热词 | 组增删改/词表编辑/语言绑定/与设置同次提交/粗转降级 | 组增删改 ✅、手动加词 ✅（本轮补）、落盘 ✅；语言绑定 ❌、降级说明部分 |
+| 模型 | 四角色/下载取消进度/打开模型文件夹/重置配置/尺寸与对齐器切换 | 下载取消进度 ✅、尺寸切换 ✅；打开模型文件夹、重置配置 ❌ |
+| 设置 | 五分区/保存放弃恢复默认/复制路径/选目录/诊断日志打开清理 | 前四项 ✅；日志打开与清理 ❌ |
+| 统计 | 8 卡 / 30 天折线 / 90 天热力 / 语言条形 / 本次会话 / 悬停明细 | **本轮增强**：12 项指标、年度 365 格热力（月份+星期刻度）、近 30 天趋势、按月/按星期/按语言三列、本次会话、批量汇总；悬停某天只有 aria label，缺 hover card |
+| 系统壳 | 标题栏/托盘/关窗到托盘/崩溃日志/任务日志打开清空定位/复制文本/Esc 浮层栈/快捷键 | 标题栏/托盘/关窗/崩溃日志/复制路径 ✅；任务日志三动作、Esc 浮层栈、完整快捷键 ❌ |
+| 引导 | 7 步 tour / 使用说明 6 tab / 跳过与 welcome_done | 指南屏三步 ✅；tour、使用说明、welcome_done ❌ |
+
+**本轮新增/补回（只增不减）**：热词手动加词、设置常驻保存入口、移除文稿撤销、
+应用到全部、打开输出文件、批量结束汇总、统计 12 项指标 + 近 30 天趋势 + 按星期分布
++ 本次会话、动效接线与 `verify-motion.py` 门禁、状态栏一次性提示 3 秒消失。
+
+**下一轮优先补**：① 每行热词组选择（含语言约束）② 用时明细展示 ③ 文稿行内编辑保存
+④ 任务日志打开/清空/定位 ⑤ Esc 浮层栈与键盘导航 ⑥ 时间码列（需 core 保留时间轴）
+⑦ 批量勾选与「取消全部」⑧ 30 天趋势补 hover card。80 条契约仍要逐条打勾。
+
+## 门禁（一条不能少）
 
 ```bash
 cd /d/OneAsr-gpui-kit
 cargo check --locked --offline --workspace --all-targets      # 0 警告
 cargo clippy --locked --offline --workspace --all-targets -- -D warnings
-cargo test --locked --offline -p oneasr-core -p oneasr        # 现在 51 passed / 1 ignored
+cargo test --locked --offline -p oneasr-core -p oneasr        # 现在 57 passed / 1 ignored（壳）
 python scripts/verify-i18n.py                                 # 界面文案双语
 python scripts/verify-version.py --tag v2.0.0
+python scripts/verify-motion.py                               # 动效常量↔文档 + 业务层真的接线
+python scripts/test_verify_motion.py                          # 动效门禁自己的断骨自测
+python scripts/test_verify_i18n.py                            # 双语门禁自己的自测
 cargo fmt --all --check
 ```
 
@@ -123,6 +154,8 @@ cargo fmt --all --check
 - 改 UI 文案后必须同步 `crates/oneasr/src/i18n.rs` 的双语表（`L::X` + `t(L::X)`，
   带参数的写 helper 函数），否则 `verify-i18n.py` 会红。
 - 改 `design/tokens.rs` 必须同步 `docs/design/visual.md`。
+- 改 `design/motion.rs` 必须同步 `docs/design/motion.md` §2；UI 层只能引用 `motion::` 常量，
+  不许裸写毫秒或曲线，且至少两个 UI 文件真的用上动画——`verify-motion.py` 会查。
 
 ## 真机操作手册（Windows）
 

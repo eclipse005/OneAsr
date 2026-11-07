@@ -64,11 +64,17 @@ pub mod L {
     pub const TASK_OPEN_DIR: Str = Str::new("打开所在文件夹", "Show in folder");
     pub const TASK_REMOVE: Str = Str::new("删除这一行", "Remove this row");
     pub const TASK_MORE: Str = Str::new("这一行的更多操作", "More actions for this row");
+    pub const TASK_APPLY_ALL: Str =
+        Str::new("把这行参数应用到全部", "Apply this row's settings to all");
+    pub const TASK_OPEN_OUTPUT: Str = Str::new("打开输出文件", "Reveal output");
+    pub const TASK_NO_OUTPUT: Str = Str::new("这一行还没有输出文件", "No output file yet");
     pub const QUEUE_LANG: Str = Str::new("识别语言", "Source language");
     pub const UNDO: Str = Str::new("撤销", "Undo");
     pub const UNDONE: Str = Str::new("已撤销", "Undone");
     pub const ROW_REMOVED: Str =
         Str::new("已删除这一行，可以撤销", "Row removed, undo is available");
+    pub const SCRIPT_REMOVED_UNDO: Str =
+        Str::new("已移除文稿，可以撤销", "Script removed, undo is available");
     pub const SEP_ON: Str = Str::new("分离", "Sep");
     pub const SCRIPT_ATTACH: Str = Str::new("加文稿", "Add script");
 
@@ -98,6 +104,9 @@ pub mod L {
         "Remove: unbinds the script, the file itself is untouched",
     );
     pub const TR_PICK: Str = Str::new("选择文稿", "Choose a script");
+    pub const TR_COL_INDEX: Str = Str::new("序号", "No.");
+    pub const TR_COL_TEXT: Str = Str::new("正文", "Text");
+    pub const TR_COL_CHARS: Str = Str::new("字数", "Chars");
     pub const TR_NONE_ROW: Str = Str::new("这一行还没有挂文稿", "This row has no script yet");
     pub const TR_PICK_ROW: Str = Str::new("先在队列里选一行", "Pick a row in the queue first");
     pub const TR_PAIR_HINT: Str = Str::new(
@@ -114,6 +123,16 @@ pub mod L {
         "Import a .txt, one word per line (appends to this group)",
     );
     pub const HW_SAVE: Str = Str::new("保存热词", "Save hotwords");
+    pub const HW_ADD_WORD: Str = Str::new("加词", "Add word");
+    pub const HW_ADD_WORD_TIP: Str = Str::new(
+        "一行一个词，也可以用逗号分隔",
+        "One word per line, or separate with commas",
+    );
+    pub const HW_ADD_WORD_PLACEHOLDER: Str =
+        Str::new("输入词后按 Enter", "Type a word, press Enter");
+    pub const HW_WORD_ADDED: Str = Str::new("已加词（记得保存）", "Word added (save to apply)");
+    pub const HW_WORD_DUPLICATE: Str =
+        Str::new("这个词已经在组里了", "That word is already in this group");
     pub const HW_EMPTY: Str = Str::new(
         "还没有词组，点右上角的 + 新建一个",
         "No groups yet — use + in the top right",
@@ -145,7 +164,6 @@ pub mod L {
         "跑完第一个任务后，这里会出现年度热力图",
         "Finish your first task and the year heatmap shows up here",
     );
-    pub const STATS_TOTAL_TIME: Str = Str::new("处理时长", "Processed");
     pub const STATS_TASKS: Str = Str::new("任务", "Tasks");
     pub const STATS_SUCCESS: Str = Str::new("成功率", "Success");
     pub const STATS_SPEED: Str = Str::new("平均倍速", "Avg speed");
@@ -161,12 +179,34 @@ pub mod L {
     pub const STATS_LANGS_DESC: Str =
         Str::new("成功任务按源语言", "Successful tasks by source language");
     pub const STATS_NOT_THIS_YEAR: Str = Str::new("不在今年", "not this year");
+    pub const STATS_HERO_LABEL: Str = Str::new("累计处理媒体", "Media processed");
+    pub const STATS_DAILY_AVG: Str = Str::new("日均处理", "Daily average");
+    pub const STATS_PROCESS_TIME: Str = Str::new("处理耗时", "Processing time");
+    pub const STATS_FAILED: Str = Str::new("失败", "Failed");
+    pub const STATS_OK: Str = Str::new("成功", "Succeeded");
+    pub const STATS_TRANSCRIPT_TASKS: Str = Str::new("文稿匹配", "Script matched");
+    pub const STATS_SEP_TASKS: Str = Str::new("人声分离", "Vocal separation");
+    pub const STATS_LONGEST: Str = Str::new("最长单条", "Longest media");
+    pub const STATS_FASTEST: Str = Str::new("最快倍速", "Best speed");
+    pub const STATS_BY_WEEKDAY: Str = Str::new("按星期", "By weekday");
+    pub const STATS_BY_WEEKDAY_DESC: Str =
+        Str::new("一周里哪天处理得最多", "Which weekday you process the most");
+    pub const STATS_RECENT: Str = Str::new("本次会话", "This session");
+    pub const STATS_RECENT_DESC: Str =
+        Str::new("本次启动以来完成的任务", "Tasks finished since launch");
+    pub const STATS_RECENT_EMPTY: Str =
+        Str::new("这次还没跑过任务", "Nothing has run in this session");
+    pub const STATS_TOOK: Str = Str::new("耗时", "took");
+    pub const STATS_TREND: Str = Str::new("近 30 天", "Last 30 days");
+    pub const STATS_TREND_DESC: Str = Str::new("每天处理的媒体时长", "Media processed each day");
+    pub const STATS_TREND_FULL: Str = Str::new("满格 1 小时", "Full bar = 1 h");
 
     // ---- 指南屏 ----
     pub const GUIDE_STEP_MODEL: Str = Str::new("模型", "Models");
     pub const GUIDE_STEP_OUTPUT: Str = Str::new("输出格式", "Output format");
     pub const GUIDE_STEP_FILE: Str = Str::new("转第一个文件", "Run your first file");
     pub const GUIDE_GO_SETTINGS: Str = Str::new("去设置", "Open Settings");
+    pub const GUIDE_GO_QUEUE: Str = Str::new("去队列", "Go to queue");
     pub const GUIDE_GO_OUTPUT: Str = Str::new("设置输出", "Set output");
     pub const GUIDE_ADD_FILE: Str = Str::new("添加文件", "Add files");
     pub const GUIDE_ALL_READY: Str = Str::new(
@@ -316,7 +356,6 @@ pub mod L {
     pub const PATH_COPIED: Str = Str::new("路径已复制", "Path copied");
     pub const NO_PENDING: Str = Str::new("没有待处理的任务", "No pending tasks");
     pub const SCRIPT_ATTACHED_OK: Str = Str::new("已挂上文稿", "Script attached");
-    pub const SCRIPT_REMOVED: Str = Str::new("已移除文稿", "Script removed");
     pub const SCRIPT_NO_MEDIA: Str = Str::new(
         "没有可配对的媒体：把它和同名音视频一起拖进来，或在某一行上点「加文稿」",
         "No matching media: drop it together with the same-named audio/video, or use Add script on a row",
@@ -375,6 +414,15 @@ pub fn queue_language(label: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{}：{label}（点开选择）", t(L::QUEUE_LANG)),
         UiLang::En => format!("{}: {label} (open to choose)", t(L::QUEUE_LANG)),
+    }
+}
+
+/// `已套用到 3 行` / `Applied to 3 rows`（应用到全部的一次性反馈）。
+pub fn applied_to_all(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("已套用到 {n} 行"),
+        UiLang::En if n == 1 => "Applied to 1 row".to_owned(),
+        UiLang::En => format!("Applied to {n} rows"),
     }
 }
 
@@ -616,6 +664,58 @@ pub fn stats_month(label: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{label} 月"),
         UiLang::En => label.to_owned(),
+    }
+}
+
+/// `自 2026-11-06 起 · 活跃 3 天` / `Since 2026-11-06 · 3 active days`（顶条数据范围）。
+pub fn stats_range(first_day: &str, active: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("自 {first_day} 起 · 活跃 {active} 天"),
+        UiLang::En => format!("Since {first_day} · {active} active days"),
+    }
+}
+
+/// `活跃 3 天` / `3 active days`（统计 hero 副行）。
+pub fn stats_active_days(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("活跃 {n} 天"),
+        UiLang::En => format!("{n} active days"),
+    }
+}
+
+/// 热力图上的月份刻度：`11 月` / `Nov`。
+pub fn stats_month_tick(month: usize) -> String {
+    const ZH: [&str; 12] = [
+        "1 月", "2 月", "3 月", "4 月", "5 月", "6 月", "7 月", "8 月", "9 月", "10 月", "11 月",
+        "12 月",
+    ];
+    const EN: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let ix = month.clamp(1, 12) - 1;
+    match ui_lang() {
+        UiLang::Zh => ZH[ix].to_owned(),
+        UiLang::En => EN[ix].to_owned(),
+    }
+}
+
+/// 星期名（0 = 周一）：`周一` / `Mon`。
+pub fn stats_weekday(ix: usize) -> &'static str {
+    const ZH: [&str; 7] = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+    const EN: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    match ui_lang() {
+        UiLang::Zh => ZH[ix.min(6)],
+        UiLang::En => EN[ix.min(6)],
+    }
+}
+
+/// 星期短刻度（热力图左侧）：`一` / `M`。
+pub fn stats_week_tick(ix: usize) -> &'static str {
+    const ZH: [&str; 7] = ["一", "", "三", "", "五", "", ""];
+    const EN: [&str; 7] = ["M", "", "W", "", "F", "", ""];
+    match ui_lang() {
+        UiLang::Zh => ZH[ix.min(6)],
+        UiLang::En => EN[ix.min(6)],
     }
 }
 

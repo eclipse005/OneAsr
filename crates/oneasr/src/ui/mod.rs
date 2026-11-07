@@ -120,6 +120,11 @@ impl OneAsrApp {
                         .flex_1()
                         .min_h_0()
                         .w_full()
+                        // 内容屏自己是 flex 容器，子元素的 flex_1() 才生效。
+                        // 少了这一行，文稿/热词/统计/设置/指南的内容都只按内容高度渲染，
+                        // 下面留一大片空白（2.0.0 评审里五屏同时中招的根因）。
+                        .flex()
+                        .flex_col()
                         .px(px(space::S6))
                         .pb(px(space::S6))
                         .child(content)

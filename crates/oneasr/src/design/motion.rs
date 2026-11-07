@@ -81,6 +81,15 @@ pub fn spring(spec: (f32, f32, f32)) -> gpui_kit::SpringConfig {
     gpui_kit::SpringConfig::new(spec.0, spec.1, spec.2)
 }
 
+/// 业务层唯一的进场动画入口：时长由调用方从上面的 `DUR_*` 里挑，曲线固定 `EASE_OUT`。
+///
+/// `Animation::new` 默认是 linear（规范里 linear 只留给进度条这种持续运动），
+/// 所以这里统一包一层；`with_animation` 自身会在系统开启"减少动态效果"时
+/// 直接渲染终态，不再排动画帧（gpui-pre 的行为，见 `AnimationExt` 文档）。
+pub fn enter(duration: Duration) -> gpui_kit::Animation {
+    gpui_kit::Animation::new(duration).with_easing(move |t| bezier(EASE_OUT, t))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -183,7 +183,43 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         // 列表贴边：与顶条之间只留一条 1px 线，不再把整列框进一张卡片。
         .border_t_1()
         .border_color(ink.border)
-        .bg(ink.surface);
+        .bg(ink.surface)
+        // 表头：三列一次说清，右边那列是每行真实字数（不是编造的时间码）。
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S4))
+                .px(px(space::S4))
+                .py(px(space::S2))
+                .border_b_1()
+                .border_color(ink.border)
+                .bg(ink.raised)
+                .child(
+                    div()
+                        .w(px(32.0))
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .child(t(L::TR_COL_INDEX)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .child(t(L::TR_COL_TEXT)),
+                )
+                .child(
+                    div()
+                        .w(px(56.0))
+                        .flex()
+                        .justify_end()
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .child(t(L::TR_COL_CHARS)),
+                ),
+        );
 
     for (ix, line) in staged.text().lines().enumerate() {
         list = list.child(
@@ -214,6 +250,15 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                         .text_size(px(fs::BODY))
                         .text_color(ink.fg)
                         .child(line.to_owned()),
+                )
+                .child(
+                    div()
+                        .w(px(56.0))
+                        .flex()
+                        .justify_end()
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .child(line.chars().count().to_string()),
                 ),
         );
     }

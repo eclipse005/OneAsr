@@ -15,41 +15,39 @@ use crate::design::tokens::{fs, radius, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
 
-/// 顶条右侧：**没有改动时什么都不放**。
+/// 顶条右侧：保存入口常驻，但**没改动时不写「未保存/已保存」**。
 ///
-/// 以前这里常驻一个灰掉的「已保存」按钮：什么都没做就先告诉你"已保存"，
-/// 读起来像刚发生过一次操作，也占掉了顶条唯一的位置。现在只有改了东西，
-/// 才出现「未保存 · 放弃 · 保存」——顶条的状态只在需要动作时开口。
+/// 以前整条隐藏，用户第一次进设置根本找不到保存按钮；改成常驻一个禁用态的
+/// 「保存」，有改动时才点亮并补上「未保存 · 放弃」。标签不描述发生过什么，
+/// 只描述这个按钮现在能不能按，避开用户明确不喜欢的"改动前就报状态"。
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    if !app.settings_dirty {
-        return div().into_any_element();
+    let dirty = app.settings_dirty;
+    let mut row = div().flex().items_center().gap(px(space::S2));
+    if dirty {
+        row = row
+            .child(
+                div()
+                    .text_size(px(fs::META))
+                    .text_color(ink.warn)
+                    .child(t(L::S_UNSAVED)),
+            )
+            .child(
+                Button::new("settings-discard")
+                    .ghost()
+                    .label(t(L::S_DISCARD))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.settings_discard(cx))),
+            );
     }
-
-    div()
-        .flex()
-        .items_center()
-        .gap(px(space::S2))
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.warn)
-                .child(t(L::S_UNSAVED)),
-        )
-        .child(
-            Button::new("settings-discard")
-                .ghost()
-                .label(t(L::S_DISCARD))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.settings_discard(cx))),
-        )
-        .child(
-            Button::new("settings-save")
-                .primary()
-                .icon(IconName::Save)
-                .label(t(L::S_SAVE))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.settings_save(cx))),
-        )
-        .into_any_element()
+    row.child(
+        Button::new("settings-save")
+            .primary()
+            .icon(IconName::Save)
+            .label(t(L::S_SAVE))
+            .disabled(!dirty)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.settings_save(cx))),
+    )
+    .into_any_element()
 }
 
 /// 分页标签：顺序与 `settings_tab` 的下标一致。

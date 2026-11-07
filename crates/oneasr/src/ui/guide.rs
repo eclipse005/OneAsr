@@ -25,18 +25,26 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     .filter(|v| *v)
     .count();
     let done = app.stats.tasks_ok;
-
     let models_ready = asr.ready && (aligner.ready || aligner.skipped.is_some());
+    let all_ready = models_ready && formats > 0;
 
     // 一条列表 + 行间 1px 分隔线，不再给每一步各套一张描边卡片。
-    // 三张同形卡片读起来是"三个托盘"，而它们本来就是同一步检查单的三行。
     let mut steps = div()
         .flex()
         .flex_col()
         .border_t_1()
         .border_color(ink.border);
 
-    // ① 模型
+    // ① 模型：两步动作都保留，全部就绪后降为次要动作（不再像"还缺这一步"）。
+    let pick_model = Button::new("guide-pick-model")
+        .icon(IconName::FolderOpen)
+        .label(t(L::GUIDE_PICK_MODEL))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_dir(DirTarget::Asr, cx)));
+    let settings_btn = Button::new("guide-open-settings")
+        .ghost()
+        .icon(IconName::Settings)
+        .label(t(L::GUIDE_GO_SETTINGS))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_settings_models(cx)));
     steps = steps.child(step(
         "1",
         models_ready,
@@ -54,30 +62,20 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .flex()
             .items_center()
             .gap(px(space::S2))
-            .child(
-                Button::new("guide-pick-model")
-                    .secondary()
-                    .icon(IconName::FolderOpen)
-                    .label(t(L::GUIDE_PICK_MODEL))
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.pick_dir(DirTarget::Asr, cx)
-                        }),
-                    ),
-            )
-            .child(
-                Button::new("guide-open-settings")
-                    .ghost()
-                    .icon(IconName::Settings)
-                    .label(t(L::GUIDE_GO_SETTINGS))
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.open_settings_models(cx)),
-                    ),
-            ),
+            .child(if all_ready {
+                pick_model.ghost()
+            } else {
+                pick_model.secondary()
+            })
+            .child(settings_btn),
         &ink,
     ));
 
     // ② 输出格式
+    let output_btn = Button::new("guide-output")
+        .icon(IconName::FileText)
+        .label(t(L::GUIDE_GO_OUTPUT))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_settings_output(cx)));
     steps = steps.child(step(
         "2",
         formats > 0,
@@ -87,15 +85,19 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         } else {
             t(L::GUIDE_NO_FORMAT).to_owned()
         },
-        Button::new("guide-output")
-            .secondary()
-            .icon(IconName::FileText)
-            .label(t(L::GUIDE_GO_OUTPUT))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_settings_output(cx))),
+        if all_ready {
+            output_btn.ghost()
+        } else {
+            output_btn.secondary()
+        },
         &ink,
     ));
 
-    // ③ 转第一个文件
+    // ③ 转第一个文件：没就绪时它是唯一的主操作；已经就绪就把主操作让给顶部「去队列」。
+    let add_btn = Button::new("guide-add")
+        .icon(IconName::Plus)
+        .label(t(L::GUIDE_ADD_FILE))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx)));
     steps = steps.child(step(
         "3",
         done > 0,
@@ -105,23 +107,19 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         } else {
             t(L::GUIDE_DRAG_HINT).to_owned()
         },
-        Button::new("guide-add")
-            .primary()
-            .icon(IconName::Plus)
-            .label(t(L::GUIDE_ADD_FILE))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx))),
+        if all_ready {
+            add_btn.ghost()
+        } else {
+            add_btn.primary()
+        },
         &ink,
     ));
 
-    let all_ready = models_ready && formats > 0;
-
-    div()
-        .flex_1()
-        .min_h_0()
+    let mut head = div()
         .w_full()
         .flex()
-        .flex_col()
-        .gap(px(space::S5))
+        .items_center()
+        .justify_between()
         .child(
             div()
                 .flex()
@@ -150,7 +148,25 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                             t(L::GUIDE_STEPS_LEFT)
                         }),
                 ),
-        )
+        );
+    if all_ready {
+        head = head.child(
+            Button::new("guide-go-queue")
+                .primary()
+                .icon(IconName::ListChecks)
+                .label(t(L::GUIDE_GO_QUEUE))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_to_queue(cx))),
+        );
+    }
+
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(space::S5))
+        .child(head)
         .child(steps)
         .into_any_element()
 }
@@ -203,5 +219,13 @@ fn step(
                         .child(detail),
                 ),
         )
-        .child(action)
+        // 固定动作列宽：第一行两个按钮、二三条一个，右沿仍然对齐。
+        .child(
+            div()
+                .w(px(240.0))
+                .flex_shrink_0()
+                .flex()
+                .justify_end()
+                .child(action),
+        )
 }

@@ -34,6 +34,8 @@ pub(crate) enum NoticeKind {
 pub(crate) struct Notice {
     pub(crate) kind: NoticeKind,
     pub(crate) text: String,
+    /// 一次性提示（Info / Ok）3 秒后自动消失；Warn / Error 要等人处理，常驻。
+    pub(crate) at: Instant,
 }
 
 impl Notice {
@@ -41,25 +43,34 @@ impl Notice {
         Self {
             kind: NoticeKind::Info,
             text: text.into(),
+            at: Instant::now(),
         }
     }
     pub(crate) fn ok(text: impl Into<String>) -> Self {
         Self {
             kind: NoticeKind::Ok,
             text: text.into(),
+            at: Instant::now(),
         }
     }
     pub(crate) fn warn(text: impl Into<String>) -> Self {
         Self {
             kind: NoticeKind::Warn,
             text: text.into(),
+            at: Instant::now(),
         }
     }
     pub(crate) fn error(text: impl Into<String>) -> Self {
         Self {
             kind: NoticeKind::Error,
             text: text.into(),
+            at: Instant::now(),
         }
+    }
+
+    /// 会不会自己消失（规范：一次性提示 3 秒，警告与错误不自动消失）。
+    fn transient(self_kind: NoticeKind) -> bool {
+        matches!(self_kind, NoticeKind::Info | NoticeKind::Ok)
     }
 }
 
@@ -70,6 +81,8 @@ pub(crate) const UNDO_WINDOW: Duration = Duration::from_secs(5);
 pub(crate) enum UndoKind {
     Clear,
     Remove,
+    /// 移除文稿也是破坏性操作：整份队列（含文稿暂存）一起快照，撤销能原样还原。
+    Script,
 }
 
 /// 一次破坏性操作之前的整份队列快照。
@@ -163,6 +176,24 @@ pub enum Msg {
     },
 }
 
+/// 本次会话里完成的一条任务（统计屏「本次会话」列表）。
+///
+/// 账本只按天聚合、不存文件名，所以"刚跑过哪几个文件"只能由壳在运行时记。
+/// 与 Electron 线的 `recentSession` 同义，重启即清空。
+#[derive(Debug, Clone)]
+pub(crate) struct RecentTask {
+    pub(crate) name: String,
+    pub(crate) ok: bool,
+    pub(crate) secs: f64,
+}
+
+/// 一批任务的成败计数（整批只在结束时汇总一次，不按行反复提示）。
+#[derive(Debug, Clone, Copy, Default)]
+struct BatchState {
+    ok: usize,
+    err: usize,
+}
+
 /// 一个引擎（转写 / 对齐）当前的状态，给状态栏用。
 pub struct EngineStatus {
     pub label: String,
@@ -207,18 +238,42 @@ pub(crate) struct OneAsrApp {
     pub(crate) hotword_rename: Option<(String, Entity<gpui_kit::component::input::InputState>)>,
     /// 改名输入框的订阅（Enter 提交 / 失焦提交）。丢掉它订阅就失效了。
     rename_sub: Option<Subscription>,
+    /// 「加词」输入框（Enter 提交，提交后收起）。
+    pub(crate) hotword_new_word: Option<Entity<gpui_kit::component::input::InputState>>,
+    word_sub: Option<Subscription>,
     /// 正在下载的模型（模型 id）与其百分比；None = 没在下。
     pub(crate) downloading: Option<(String, u32)>,
     /// 下载取消句柄（点取消时置位）。
     download_cancel: Option<oneasr_core::DownloadHandle>,
     /// 账本汇总（统计屏）。启动读一次，每完成一个任务重算。
     pub(crate) stats: oneasr_core::stats::StatsSummary,
+    /// 本次会话完成的任务（最多 6 条，新的在前）。
+    pub(crate) recent: Vec<RecentTask>,
+    /// 当前这一批的成败计数（None = 没在跑一批）。
+    batch: Option<BatchState>,
     /// 上一个 Done/Failed 之后是否已经推进过队列（防 Exited 重复推进）。
     advanced: bool,
     /// 当前这条任务的墙钟开始时间（账本要记处理耗时）。
     run_started: Option<std::time::Instant>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
+}
+
+/// 把某一行的逐行参数套到其它行；**运行中的行跳过**（契约 #15）。
+///
+/// 抽成纯函数是为了让"跳过 running"这条规则能被单测直接验到，而不是靠真机点一次。
+pub(crate) fn apply_row_params(source: &Task, rows: &mut [Task]) -> usize {
+    let mut changed = 0usize;
+    for row in rows {
+        if row.id == source.id || row.status.locks_row_actions() {
+            continue;
+        }
+        row.language = source.language.clone();
+        row.vocal_separation = source.vocal_separation;
+        row.hotword_group = source.hotword_group.clone();
+        changed += 1;
+    }
+    changed
 }
 
 /// 拖入的一批路径分成「媒体」与「文稿」两类（纯函数，单测覆盖）。
@@ -256,6 +311,22 @@ pub(crate) fn stem_key(path: &std::path::Path) -> Option<String> {
     path.file_stem().map(|s| s.to_string_lossy().to_lowercase())
 }
 
+/// 账本里的「条数」：产物到底有多少条字幕 / 多少句。
+///
+/// 直接数非空行会把一条 SRT 字幕算成 3 条（序号 / 时间码 / 正文各一行），
+/// 统计屏上就是三倍虚高。按格式分别数：字幕数时间码行，ASS 数 `Dialogue:`，
+/// 其余（纯文本）一行一句。
+pub(crate) fn deliverable_count(text: &str, ext: &str) -> u32 {
+    match ext.to_ascii_lowercase().as_str() {
+        "srt" | "vtt" => text.lines().filter(|l| l.contains("-->")).count() as u32,
+        "ass" | "ssa" => text
+            .lines()
+            .filter(|l| l.trim_start().starts_with("Dialogue:"))
+            .count() as u32,
+        _ => text.lines().filter(|l| !l.trim().is_empty()).count() as u32,
+    }
+}
+
 impl OneAsrApp {
     pub(crate) fn new(cx: &mut Context<Self>, initial: Vec<PathBuf>) -> Self {
         let settings = Settings::load();
@@ -282,11 +353,15 @@ impl OneAsrApp {
             hotword_group: None,
             hotword_rename: None,
             rename_sub: None,
+            hotword_new_word: None,
+            word_sub: None,
             downloading: None,
             download_cancel: None,
             stats: oneasr_core::stats::summarize(&oneasr_core::stats::load(
                 &oneasr_core::paths::data_dir(),
             )),
+            recent: Vec::new(),
+            batch: None,
             advanced: false,
             run_started: None,
             tx,
@@ -326,13 +401,31 @@ impl OneAsrApp {
                 let Ok(messages) = this.update(cx, |this, _| this.drain()) else {
                     break;
                 };
-                // 撤销窗口过了就把快照丢掉，并让状态栏那句「撤销」消失。
+                // 撤销窗口过了就把快照丢掉；一次性提示 3 秒后消失。
+                // 警告/错误要等人处理，不能自动清掉。
                 let _ = this.update(cx, |this, cx| {
+                    let mut changed = false;
                     if this
                         .undo
                         .take_if(|undo| !undo.live(Instant::now()))
                         .is_some()
                     {
+                        changed = true;
+                    }
+                    let transient = this
+                        .notice
+                        .as_ref()
+                        .is_some_and(|n| Notice::transient(n.kind));
+                    if transient
+                        && this
+                            .notice
+                            .as_ref()
+                            .is_some_and(|n| n.at.elapsed() >= Duration::from_secs(3))
+                    {
+                        this.notice = None;
+                        changed = true;
+                    }
+                    if changed {
                         cx.notify();
                     }
                 });
@@ -741,6 +834,32 @@ impl OneAsrApp {
         cx.notify();
     }
 
+    /// 把这一行的语言 / 人声分离 / 热词组套到其它行（跳过运行中的行）。
+    pub(crate) fn apply_task_to_all(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(source) = self.tasks.iter().find(|t| t.id == id).cloned() else {
+            return;
+        };
+        let n = apply_row_params(&source, &mut self.tasks);
+        self.notice = Some(Notice::info(crate::i18n::applied_to_all(n)));
+        cx.notify();
+    }
+
+    /// 在文件夹里显示这一行的产物；没有产物就直说，不静默失败。
+    pub(crate) fn open_task_output(&mut self, id: &str, cx: &mut Context<Self>) {
+        let target = self
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.output_file.clone());
+        match target {
+            Some(path) => {
+                let _ = crate::shell::open_containing_folder(&path);
+            }
+            None => self.notice = Some(Notice::warn(crate::i18n::t(L::TASK_NO_OUTPUT))),
+        }
+        cx.notify();
+    }
+
     /// 改某一行的人声分离开关。
     pub(crate) fn set_vocal_separation(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
         if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
@@ -784,12 +903,24 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    /// 移除文稿（文件本身不动，只解除绑定）。
+    /// 移除文稿（文件本身不动，只解除绑定），和清空 / 删行一样 5 秒内可撤销。
+    ///
+    /// 快照的是**整份队列**而不是那一行的文稿：撤销要把文稿暂存、行状态、
+    /// 选中行一起还原，只记一份 staged 就得在别处再写一次插入规则。
     pub(crate) fn remove_transcript(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+        let before = std::mem::take(&mut self.tasks);
+        let mut after = before.clone();
+        if let Some(t) = after.iter_mut().find(|t| t.id == id) {
             t.transcript = None;
         }
-        self.notice = Some(Notice::info(crate::i18n::t(L::SCRIPT_REMOVED)));
+        self.tasks = after;
+        self.undo = Some(UndoState {
+            tasks: before,
+            selected: self.selected.clone(),
+            removed: 0,
+            kind: UndoKind::Script,
+            at: Instant::now(),
+        });
         cx.notify();
     }
 
@@ -866,6 +997,8 @@ impl OneAsrApp {
             cx.notify();
             return;
         }
+        // 一批从第一条开始算；start_all 连续调用时只开一次。
+        self.batch.get_or_insert(BatchState::default());
         if self.child.is_some() {
             let seq = self
                 .tasks
@@ -952,6 +1085,9 @@ impl OneAsrApp {
                 }
                 self.beep(crate::sfx::Sfx::Reminder);
                 self.notice = Some(Notice::ok(crate::i18n::t(L::TASK_DONE)));
+                if let Some(batch) = self.batch.as_mut() {
+                    batch.ok += 1;
+                }
                 self.record_stats(&id, true, output.as_deref());
                 self.reload_stats();
                 self.finish_child(cx);
@@ -963,6 +1099,9 @@ impl OneAsrApp {
                 }
                 self.beep(crate::sfx::Sfx::Reminder);
                 self.notice = Some(Notice::error(message));
+                if let Some(batch) = self.batch.as_mut() {
+                    batch.err += 1;
+                }
                 self.record_stats(&id, false, None);
                 self.reload_stats();
                 self.finish_child(cx);
@@ -998,6 +1137,22 @@ impl OneAsrApp {
             .map(|t| t.id.clone());
         if let Some(next) = next {
             self.spawn_task(&next, cx);
+        } else if let Some(batch) = self.batch.take() {
+            // 整批跑完才给一句汇总，不按行各提示一次（旧版 Electron 的 batch_summary）。
+            if batch.ok + batch.err > 0 {
+                let took: f64 = self
+                    .recent
+                    .iter()
+                    .take(batch.ok + batch.err)
+                    .map(|r| r.secs)
+                    .sum();
+                self.notice = Some(Notice::ok(crate::i18n::stats_head(
+                    &crate::i18n::duration_s(took.round() as u64),
+                    batch.ok + batch.err,
+                    batch.ok,
+                    batch.err,
+                )));
+            }
         }
     }
 }
@@ -1012,10 +1167,10 @@ pub(crate) fn broken_text(input: &str, lang: &str, preset: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        UNDO_WINDOW, UndoKind, broken_text, script_target, snapshot_before_destructive,
-        split_dropped, stem_key,
+        UNDO_WINDOW, UndoKind, apply_row_params, broken_text, script_target,
+        snapshot_before_destructive, split_dropped, stem_key,
     };
-    use crate::app::task::Task;
+    use crate::app::task::{Task, TaskStatus};
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
@@ -1023,6 +1178,23 @@ mod tests {
         let mut task = Task::from_path(PathBuf::from(name), "zh", false);
         task.id = name.to_owned();
         task
+    }
+
+    /// 应用到全部必须跳过运行中的行，且不改源行自己。
+    /// 断骨：把 apply_row_params 里的 locks_row_actions 判断去掉，第二个断言会红。
+    #[test]
+    fn apply_row_params_skips_running_rows() {
+        let mut source = task("a.wav");
+        source.language = "en".into();
+        let mut running = task("b.wav");
+        running.status = TaskStatus::Processing;
+        let other = task("c.wav");
+        let mut rows = vec![task("a.wav"), running, other];
+        let n = apply_row_params(&source, &mut rows);
+        assert_eq!(n, 1);
+        assert_eq!(rows[1].language, "zh", "运行中的行被改了");
+        assert_eq!(rows[2].language, "en");
+        assert_eq!(rows[2].vocal_separation, source.vocal_separation);
     }
 
     /// 删中间一行不打乱其余顺序；撤销要把整份队列与选中行一起还原。
@@ -1126,6 +1298,21 @@ mod tests {
             stem_key(std::path::Path::new("/m/A.TXT")).as_deref(),
             Some("a")
         );
+    }
+
+    /// 字幕条数按「条」算，不按行算：一条 SRT 占 3 行，别把统计屏虚高成三倍。
+    #[test]
+    fn deliverable_count_counts_cues_not_lines() {
+        let srt =
+            "1\n00:00:00,020 --> 00:00:01,040\n嗯。\n\n2\n00:00:01,200 --> 00:00:02,500\n好的。\n";
+        assert_eq!(super::deliverable_count(srt, "srt"), 2);
+        assert_eq!(super::deliverable_count(srt, "SRT"), 2, "扩展名大小写");
+        let vtt = "WEBVTT\n\n00:00.020 --> 00:01.040\n嗯。\n";
+        assert_eq!(super::deliverable_count(vtt, "vtt"), 1);
+        let ass = "[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.02,0:00:01.04,Default,,0,0,0,,嗯。\nDialogue: 0,0:00:01.20,0:00:02.50,Default,,0,0,0,,好的。\n";
+        assert_eq!(super::deliverable_count(ass, "ass"), 2);
+        // 纯文本就是一行一句，空行不算。
+        assert_eq!(super::deliverable_count("一\n二\n\n三\n", "txt"), 3);
     }
 
     /// 过长的一行必须被拆开，而短行一个字都不能动。
@@ -1257,9 +1444,13 @@ impl OneAsrApp {
             return;
         };
         let cues = output
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .map(|text| text.lines().filter(|l| !l.trim().is_empty()).count() as u32)
+            .and_then(|p| {
+                let text = std::fs::read_to_string(p).ok()?;
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+                Some(deliverable_count(&text, ext))
+            })
             .unwrap_or(0);
+        let name = task.name.clone();
         let record = oneasr_core::stats::StatsRecord {
             v: oneasr_core::stats::LEDGER_VERSION,
             day: today(),
@@ -1277,6 +1468,16 @@ impl OneAsrApp {
         if let Err(err) = oneasr_core::stats::append(&oneasr_core::paths::data_dir(), &record) {
             crate::crashlog::log_warn(format!("stats append failed: {err}"));
         }
+        // 统计屏「本次会话」：账本按天聚合、不存文件名，只能在这里记一条。
+        self.recent.insert(
+            0,
+            RecentTask {
+                name,
+                ok,
+                secs: record.process_ms as f64 / 1000.0,
+            },
+        );
+        self.recent.truncate(6);
     }
 
     /// 重读账本（统计屏的唯一数据来源）。
@@ -1539,6 +1740,72 @@ impl OneAsrApp {
     }
 
     /// 从当前组里去掉一个词（按行/逗号切分后精确匹配）。
+    /// 进入「加词」：建一个输入框，Enter 提交。提交后输入框收起，避免同一个词被
+    /// 连按 Enter 加两遍；想连续加词就再点一次「加词」。
+    pub(crate) fn begin_add_hotword_word(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = cx.new(|cx| {
+            gpui_kit::component::input::InputState::new(window, cx)
+                .placeholder(crate::i18n::t(L::HW_ADD_WORD_PLACEHOLDER))
+        });
+        let sub = cx.subscribe_in(&state, window, |this, _, event, _, cx| {
+            use gpui_kit::component::input::InputEvent;
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.commit_new_hotword_word(cx);
+            }
+        });
+        self.word_sub = Some(sub);
+        self.hotword_new_word = Some(state);
+        cx.notify();
+    }
+
+    /// 提交新词：一行一个或逗号分隔，去重后追加到当前组（与「导入词表」同一条规则）。
+    pub(crate) fn commit_new_hotword_word(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.hotword_new_word.take() else {
+            return;
+        };
+        self.word_sub = None;
+        let raw = state.read(cx).value().to_string();
+        let Some(id) = self.hotword_current() else {
+            return;
+        };
+        let Some(group) = self.hotwords.groups.iter_mut().find(|g| g.id == id) else {
+            return;
+        };
+        let mut words: Vec<String> = group
+            .words
+            .split([',', '，', '\n'])
+            .map(str::trim)
+            .filter(|w| !w.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let mut added = 0usize;
+        let mut duplicate = false;
+        for word in raw
+            .split([',', '，', '\n'])
+            .map(str::trim)
+            .filter(|w| !w.is_empty())
+        {
+            if words.iter().any(|w| w == word) {
+                duplicate = true;
+                continue;
+            }
+            words.push(word.to_owned());
+            added += 1;
+        }
+        group.words = words.join("\n");
+        if added > 0 {
+            self.hotword_dirty = true;
+        }
+        self.notice = Some(if added > 0 {
+            Notice::info(crate::i18n::t(L::HW_WORD_ADDED))
+        } else if duplicate {
+            Notice::warn(crate::i18n::t(L::HW_WORD_DUPLICATE))
+        } else {
+            Notice::info(crate::i18n::t(L::HW_ADD_WORD_TIP))
+        });
+        cx.notify();
+    }
+
     pub(crate) fn remove_hotword(&mut self, word: &str, cx: &mut Context<Self>) {
         let Some(id) = self.hotword_current() else {
             return;

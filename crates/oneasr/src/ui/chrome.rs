@@ -247,6 +247,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
         match state.kind {
             UndoKind::Clear => crate::i18n::cleared_undo(state.removed),
             UndoKind::Remove => t(L::ROW_REMOVED).to_owned(),
+            UndoKind::Script => t(L::SCRIPT_REMOVED_UNDO).to_owned(),
         }
     } else if dirty {
         t(L::DIRTY_UNSAVED).to_owned()
@@ -254,7 +255,14 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
         app.notice
             .as_ref()
             .map(|n: &Notice| n.text.clone())
-            .unwrap_or_else(|| app.queue_summary())
+            .unwrap_or_else(|| {
+                // 空态已经说过一次；状态栏不该变成第三个「还没有任务」。
+                if app.tasks.is_empty() {
+                    String::new()
+                } else {
+                    app.queue_summary()
+                }
+            })
     };
 
     let left = if undo.is_some() {
@@ -283,6 +291,24 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
         }
         row.child(div().text_color(fg).child(text.clone()))
     };
+
+    // 一次性提示 / 撤销条淡入：高频反馈 120ms，浮层性质的撤销条 180ms。
+    // id 带上 notice 的时间戳，内容换了才会重播（oneshot 结束后同 id 不会再动）。
+    let (anim_id, duration) = if undo.is_some() {
+        ("status-undo".to_owned(), crate::design::motion::DUR_POPOVER)
+    } else {
+        let stamp = app
+            .notice
+            .as_ref()
+            .map(|n| format!("status-notice-{:?}", n.at))
+            .unwrap_or_else(|| "status-idle".to_owned());
+        (stamp, crate::design::motion::DUR_MICRO)
+    };
+    let left = left.with_animation(
+        ElementId::Name(anim_id.into()),
+        crate::design::motion::enter(duration),
+        |this, p| this.opacity(p),
+    );
 
     div()
         .id("status-bar")

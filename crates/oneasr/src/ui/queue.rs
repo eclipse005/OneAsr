@@ -21,7 +21,7 @@ use crate::i18n::{self, L, t};
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let ink = ink(cx);
     if app.tasks.is_empty() {
-        return empty_state(&ink).into_any_element();
+        return empty_state(&ink, cx).into_any_element();
     }
 
     let mut list = div()
@@ -48,7 +48,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
 ///
 /// 虚线框把空态读成一个"待填的容器"，用户明确不喜欢；现在是整块地面降一档
 /// （raised），中间只有一句大号事实与一句做法，字级用 SECTION / BODY 两档拉开。
-fn empty_state(ink: &Ink) -> Div {
+fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
     div()
         .flex_1()
         .h_full()
@@ -81,6 +81,14 @@ fn empty_state(ink: &Ink) -> Div {
                         .text_size(px(fs::BODY))
                         .text_color(ink.muted)
                         .child(t(L::QUEUE_EMPTY_HINT)),
+                )
+                // 第一动作放在数据将出现的位置：视线在空态中央，按钮就别只待在右上角。
+                .child(
+                    Button::new("queue-empty-add")
+                        .secondary()
+                        .icon(IconName::Plus)
+                        .label(t(L::QUEUE_ADD))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx))),
                 ),
         )
 }
@@ -162,27 +170,46 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                     },
                 )),
         )
-        // 逐行参数：语言 + 人声分离（都是原版控件，运行中锁住）
-        .child(language_chip(task, cx))
-        .child(vocal_chip(task, cx))
-        // 状态胶囊（原版 Tag）
+        // 三段语义分开摆：可改的参数 / 只读的状态 / 能点的动作。
+        // 原来六种控件平铺成一条，读的人分不出哪个是输入、哪个是结果。
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .child(language_chip(task, cx))
+                .child(vocal_chip(task, cx)),
+        )
+        .child(group_divider(&ink))
         .child(status_tag(task, &ink))
-        // 文稿状态：挂着文稿时是 accent 浅底（一眼看得出这行走文稿而不是识别），
-        // 没挂时是灰色的「加上」入口。点它都进文稿屏 —— 队列与文稿屏由此连通。
-        .child(transcript_button(app, task, cx))
-        // 运行 / 停止：整个产品最主要的一个动作，永远可见
-        .child(run_button(task, cx))
-        // 行尾一个 ⋯：打开所在目录、删除都收进来。行内常驻的只剩
-        // 参数 chip、状态、文稿入口与运行按钮（原来一行要放 8 个可点元素）。
-        .child(more_menu(task, cx));
+        .child(group_divider(&ink))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                // 文稿入口：有文稿时进文稿屏，没挂时直接开文件对话框。
+                .child(transcript_button(app, task, cx))
+                // 运行 / 停止：整个产品最主要的一个动作，永远可见。
+                .child(run_button(task, cx))
+                // 打开所在目录、删除收在 ⋯ 里，不再各占一个常驻按钮。
+                .child(more_menu(task, cx)),
+        );
 
     // 主题里 `raised` 与 `accent_soft` 恰好是同一个 secondary 值：悬停若也用它，
     // 鼠标划过哪一行看起来都像"被选中"。非选中行悬停只降一档到页面地面色。
-    if selected {
+    let row = if selected {
         row
     } else {
         row.hover(|s| s.bg(ink.bg))
-    }
+    };
+    // 行到达：140ms 淡入（EASE_OUT）。oneshot + 稳定 id = 只在这一行第一次出现时播；
+    // 系统开了「减少动态效果」时 `with_animation` 会直接给终态，不排帧。
+    row.with_animation(
+        ElementId::Name(format!("row-enter-{}", task.id).into()),
+        crate::design::motion::enter(crate::design::motion::DUR_ROW_ENTER),
+        |this, p| this.opacity(p),
+    )
 }
 
 /// 行尾的「⋯」菜单：低频动作一次展开，不再各占一个常驻按钮。
@@ -192,8 +219,16 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
 fn more_menu(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let open_path = task.path.clone();
     let remove_id = task.id.clone();
+    let output_id = task.id.clone();
+    let apply_id = task.id.clone();
     let on_open: MenuHandler = Rc::new(cx.listener(move |_, _: &ClickEvent, _, _| {
         let _ = crate::shell::open_containing_folder(&open_path);
+    }));
+    let on_output: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.open_task_output(&output_id, cx);
+    }));
+    let on_apply: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.apply_task_to_all(&apply_id, cx);
     }));
     let on_remove: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
         this.remove_task(&remove_id, cx);
@@ -207,12 +242,24 @@ fn more_menu(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
         .tooltip(t(L::TASK_MORE))
         .dropdown_menu(move |menu, _, _| {
             let open = on_open.clone();
+            let output = on_output.clone();
+            let apply = on_apply.clone();
             let remove = on_remove.clone();
             menu.item(
                 PopupMenuItem::new(t(L::TASK_OPEN_DIR))
                     .icon(IconName::Folder)
                     .on_click(move |e, w, cx| (*open)(e, w, cx)),
             )
+            .item(
+                PopupMenuItem::new(t(L::TASK_OPEN_OUTPUT))
+                    .on_click(move |e, w, cx| (*output)(e, w, cx)),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new(t(L::TASK_APPLY_ALL))
+                    .on_click(move |e, w, cx| (*apply)(e, w, cx)),
+            )
+            .separator()
             .item(
                 PopupMenuItem::new(t(L::TASK_REMOVE))
                     .icon(IconName::Trash)
@@ -241,25 +288,36 @@ fn status_label(status: TaskStatus) -> &'static str {
 /// 稳妥：状态语义（绿/红/青）保持不变，选中行也仍是设计文档里的浅青。
 fn status_tag(task: &Task, ink: &Ink) -> Tag {
     let edge = ink.control;
+    // 状态是**只读**的：给它一个 6px 形状点，与两侧可点的 chip / 按钮区分开，
+    // 也满足"颜色不是唯一通道"——文字 + 形状 + 颜色三重表达。
+    let dot = match task.status {
+        TaskStatus::Done => ink.success,
+        TaskStatus::Error => ink.danger,
+        TaskStatus::Processing => ink.accent,
+        _ => ink.faint,
+    };
+    let body = || {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(space::S1))
+            .child(div().size(px(6.0)).rounded_full().bg(dot))
+            .child(status_label(task.status))
+    };
     match task.status {
-        TaskStatus::Pending => {
-            Tag::custom(ink.surface, ink.muted, edge).child(status_label(task.status))
-        }
-        TaskStatus::Queued => {
-            Tag::custom(ink.raised, ink.muted, edge).child(status_label(task.status))
-        }
+        TaskStatus::Pending => Tag::custom(ink.surface, ink.muted, edge).child(body()),
+        TaskStatus::Queued => Tag::custom(ink.raised, ink.muted, edge).child(body()),
         // 进行中是"浅调 + 墨色"，不是实心色块：一屏里实心只留给主操作。
-        TaskStatus::Processing => {
-            Tag::custom(ink.accent_soft, ink.accent_fg, edge).child(status_label(task.status))
-        }
-        // 成功/失败也用"浅底 + 深墨"，不用实心色块：实心只留给主操作。
-        TaskStatus::Done => {
-            Tag::custom(ink.success_soft, ink.success, edge).child(status_label(task.status))
-        }
-        TaskStatus::Error => {
-            Tag::custom(ink.danger_soft, ink.danger, edge).child(status_label(task.status))
-        }
+        TaskStatus::Processing => Tag::custom(ink.accent_soft, ink.accent_fg, edge).child(body()),
+        // 成功/失败也用"浅底 + 深墨"，不用实心色块。
+        TaskStatus::Done => Tag::custom(ink.success_soft, ink.success, edge).child(body()),
+        TaskStatus::Error => Tag::custom(ink.danger_soft, ink.danger, edge).child(body()),
     }
+}
+
+/// 三段之间的 1px 竖线：分组靠结构，不靠多套颜色。
+fn group_divider(ink: &Ink) -> Div {
+    div().w(px(1.0)).h(px(20.0)).flex_shrink_0().bg(ink.border)
 }
 
 /// 行尾的运行 / 停止按钮。
@@ -427,6 +485,10 @@ fn transcript_button(
 
 /// 队列顶条左侧：一句话事实（任务数 / 状态分布）。
 pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
+    // 空态画布中央已经说了「还没有任务」，顶条与状态栏不再重复第三遍。
+    if app.tasks.is_empty() {
+        return div().into_any_element();
+    }
     let ink = ink(cx);
     div()
         .text_size(px(fs::BODY))

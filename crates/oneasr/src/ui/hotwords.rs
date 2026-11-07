@@ -271,19 +271,61 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .w_full()
                 .overflow_y_scroll()
                 .p(px(space::S4))
-                .rounded(px(radius::CARD))
-                .border_1()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(space::S3))
+                // 与指南屏一致：一条列表 + 1px 分隔线，不再把词条区套进描边卡片。
+                .border_t_1()
                 .border_color(ink.border)
-                .bg(ink.surface)
+                .child(word_entry(app, cx))
                 .child(if words.is_empty() {
                     div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
+                        .text_size(px(fs::BODY))
+                        .text_color(ink.muted)
                         .child(t(L::HW_GROUP_EMPTY))
                         .into_any_element()
                 } else {
                     chips.into_any_element()
                 }),
+        )
+        .into_any_element()
+}
+
+/// 词条区第一行：手动加词。没点开时是一个入口，点开后是输入框 + 确认。
+fn word_entry(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    if let Some(state) = app.hotword_new_word.as_ref() {
+        return div()
+            .flex()
+            .items_center()
+            .gap(px(space::S2))
+            .child(
+                div().w(px(240.0)).child(
+                    Input::new(state)
+                        .appearance(false)
+                        .focus_bordered(false)
+                        .h(px(28.0)),
+                ),
+            )
+            .child(
+                Button::new("hotwords-add-word-confirm")
+                    .secondary()
+                    .small()
+                    .label(t(L::HW_ADD_WORD))
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.commit_new_hotword_word(cx)),
+                    ),
+            )
+            .into_any_element();
+    }
+    Button::new("hotwords-add-word")
+        .ghost()
+        .small()
+        .icon(IconName::Plus)
+        .label(t(L::HW_ADD_WORD))
+        .tooltip(t(L::HW_ADD_WORD_TIP))
+        .on_click(
+            cx.listener(|this, _: &ClickEvent, window, cx| this.begin_add_hotword_word(window, cx)),
         )
         .into_any_element()
 }
