@@ -70,6 +70,7 @@ Esc 浮层栈 → 时间码列 → 批量勾选 → 趋势 hover → 设置屏�
 1. **不许抢用户的鼠标键盘。** 全程后台：`CreateProcessW + SW_SHOWNOACTIVATE` + `HWND_BOTTOM`，
    交互用 `PostMessage`，截图用 `PrintWindow`，读状态用 UIA。
    **禁止** `SetCursorPos` / `mouse_event` / `SendKeys` / `SetForegroundWindow`。
+   工具已入库：`scripts/backstage/`（用法见该目录 `README.md`）。
    文件对话框在后台无法代选文件，只验"能打开 / 取消能归位"，选文件请用户人工走一遍。
 2. **不许改 `crates/oneasr-core`**。确实必须动（例如契约要求 core 保留时间轴），**先问用户**。
 3. **不许动 `D:/OneAsr`**（只读参考）。
