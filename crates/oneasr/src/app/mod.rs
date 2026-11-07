@@ -761,7 +761,8 @@ impl OneAsrApp {
             }
         }
         if added > 0 {
-            self.selected = self.tasks.last().map(|t| t.id.clone());
+            // 不自动选中新行：选中只是高亮 + 文稿屏的当前对象，
+            // 没点就不该替用户选（点空白处还能取消）。
             self.notice = Some(Notice::info(if paired > 0 {
                 crate::i18n::script_paired(paired)
             } else {
@@ -866,6 +867,14 @@ impl OneAsrApp {
     pub(crate) fn select(&mut self, id: &str, cx: &mut Context<Self>) {
         self.selected = Some(id.to_owned());
         cx.notify();
+    }
+
+    /// 点列表空白处：取消选中。选中只是文稿屏的当前对象，不是“必须有一个”。
+    pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selected.is_some() {
+            self.selected = None;
+            cx.notify();
+        }
     }
 
     /// 转写引擎与对齐引擎的状态（状态栏右下角）。
@@ -1423,7 +1432,6 @@ impl OneAsrApp {
                 self.tasks[index].timing = None;
                 self.tasks[index].output_transcript = None;
                 self.tasks[index].queue_seq = None;
-                self.selected = Some(id.to_owned());
             }
             Err(err) => {
                 self.tasks[index].status = TaskStatus::Error;

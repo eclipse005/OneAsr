@@ -32,6 +32,8 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
         .flex()
         .flex_col()
         .overflow_y_scroll()
+        // 点列表空白处取消选中；行自己的点击会先 stop_propagation。
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_selection(cx)))
         // 列表占满下方整块：与操作区之间只有一条分隔线，不再套一层带边距的卡片。
         .border_t_1()
         .border_color(ink.border)
@@ -117,7 +119,10 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         .aria_label(format!("{} · {}", task.name, status_label(task.status)))
         .accessibility_id(format!("task-{}", task.id))
         .aria_selected(selected)
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select(&id, cx)))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            this.select(&id, cx);
+        }))
         // 媒体类型方块：形状区分音频/视频，不用彩色图标底
         .child(
             div()

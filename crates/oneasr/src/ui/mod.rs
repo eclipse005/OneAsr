@@ -57,11 +57,21 @@ impl Screen {
     }
 }
 
-/// 主题初始化：**不覆盖** gpui-kit 的默认主题。
+/// 主题初始化：只把“主按钮”的颜色换成项目自己的青绿。
 ///
-/// 颜色、圆角、按钮与标题栏的样式都来自 `gpui-component`（`cx.theme()`）；
-/// 本项目只决定布局、层级与信息密度。要换主题就用库的 `ThemeMode`。
-pub fn init(_cx: &mut App) {}
+/// 其余颜色已经由 `design::ink` 直接来自 tokens；但 `Button::primary()` 读的是
+/// gpui-kit 主题的 `primary`（默认近黑），不换就会和青绿的选中态 / 数据色
+/// 两套语言。改这一处，所有实心主按钮（添加、导出、保存…）统一成同一支色相。
+pub fn init(cx: &mut App) {
+    use crate::design::tokens::color;
+    use gpui_kit::component::Theme;
+    Theme::update(cx, |theme| {
+        theme.primary = color::ACCENT.into();
+        theme.primary_hover = color::ACCENT_INK.into();
+        theme.primary_active = color::ACCENT_INK.into();
+        theme.primary_foreground = color::SURFACE.into();
+    });
+}
 
 impl Render for OneAsrApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
