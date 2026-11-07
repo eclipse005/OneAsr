@@ -3,9 +3,44 @@
 > **给接手的 AI**：先看「0 接手第一步」，再看「3 下一步做什么」，从 3.A 的第一条 ⬜ 开始。
 > 「4 已完成的」不要重做。
 >
-> 最后更新：2026-11-07 09:45 ｜ 代码基线 HEAD `84c4da0`（本文件的重写在它之后提交）
-> 工作树干净 ｜ 七条门禁全绿（666 passed / 2 ignored）
+> 最后更新：2026-11-07 12:15 ｜ 代码基线 HEAD `6df545b`（本文件的重写在它之后提交）
+> 工作树干净 ｜ 七条门禁全绿（683 passed / 2 ignored）
 > **未 push / 未打 tag / 未发版。**
+
+## 0.0 2026-11-07 接手后的变更（用户当面拍板，已提交）
+
+**产品决策（覆盖旧契约）：**
+
+- **队列不再有多选**：删掉「多选 / 开始所选 / 删除所选」。批量操作改由历史屏承担。
+- **文稿屏不展示时间码**，也不再提示「原时间轴已丢弃」：它只是文本编辑 / 打轴输入，
+  上传 SRT 也只取文本；`features.md` #30 已按这条修订。
+- **热词不再要「导入词表」**：页面常驻一个输入框，中英文逗号 / 换行批量添加，
+  Enter 或「添加」提交后清空、不收起；可直接粘贴一整列词。
+
+**新增：历史屏（侧栏第 7 项）**
+
+- `{app_root}/history/<时间>-<文件名>/`：`meta.json` + 当时真实产物（srt/txt/ass）
+  + `timeline.json`；**只留成功任务**；已在 `.gitignore`。
+- 界面删除条目 → 同步删目录（二次确认，不可撤销）。
+- 搜索（文件名 / 源路径 / 日期）、全选 / 多选、按格式导出到手动选择的目录；
+  同名自动加序号；缺 TXT 时从 SRT/ASS 派生，**不伪造时间轴**。
+- 实现：`crates/oneasr/src/history.rs` + `ui/history.rs`；存储与导出都有单测。
+
+**视觉统一（本轮一并做掉）：**
+
+- 颜色不再跟随默认主题（shadcn neutral 的 `accent` 是浅灰）：`design::ink` 改为读
+  `design/tokens::color`，青绿 accent + 三档灰 + 三档线，与 `visual.md` §1 一致。
+- 队列 / 文稿 / 统计空态去掉整块灰底；统计热力矩阵铺满宽度、空格子变淡，
+  悬停只加 accent 细环并显示当天明细（不再把空格子填成高热度色）。
+- 统计 KPI 去掉竖分隔线，英雄数字不再重复「活跃 N 天」。
+
+**验证边界：** 七条门禁全绿（683 passed / 2 ignored）；`--background` 真机跑通一次
+转写并生成历史条目，历史屏勾选 / 导出面板 / 删除同步删目录点过。未验：macOS / Linux
+真机；导出目录选择器实际选目录（系统模态，后台无法代选）。
+
+**还没做的：** 80 条契约进度表仍未逐条回填；#39 热词组与语言绑定需要 core 增加字段
+（未获批准）；欢迎 tour（旧契约 #78 的 7 步）未做；设置屏「大灰托盘」设计债仍在；
+Esc 浮层栈与完整键盘导航未做。
 
 ## 0. 接手第一步（10 分钟）
 
@@ -23,7 +58,7 @@
 ```bash
 cargo check  --locked --offline --workspace --all-targets          # 0 警告
 cargo clippy --locked --offline --workspace --all-targets -- -D warnings
-cargo test   --locked --offline -p oneasr-core -p oneasr           # 666 passed / 2 ignored（壳 57 / 1）
+cargo test   --locked --offline -p oneasr-core -p oneasr           # 683 passed / 2 ignored（壳 74 / 1）
 python scripts/verify-i18n.py
 python scripts/verify-version.py --tag v2.0.0
 python scripts/verify-motion.py
@@ -126,15 +161,15 @@ fafea2e fix(ui): 队列行可分辨、动作收敛、破坏性操作可撤销、
 
 按优先级：
 
-1. 每行热词组选择（受该行语言约束，换语言后失效绑定自动清）
-2. 用时明细（每阶段耗时 + 总耗时，来自 CLI `timing` 事件）
-3. 文稿行内编辑并保存回文件（锁定态拒绝）
-4. 任务日志：打开 / 清空 / 定位
-5. Esc 浮层栈与完整键盘导航
-6. 文稿时间码列（**可能需要 core 保留时间轴，见下**）
-7. 批量勾选（批量开始 / 删除）与「取消全部」的入口
-8. 统计 30 天趋势的 hover 明细卡（现在只有 aria label）
-9. 设计债：设置屏仍是"大灰托盘"，与其余屏的"列表 + 1px 分隔线"不一致
+1. ✅ 每行热词组选择（已做；换到不支持热词的语言自动清绑定。**组本身的语言标签需要 core 字段，未做**）
+2. ✅ 用时明细（完成行显示总用时，悬停看每阶段）
+3. ✅ 文稿行内编辑并保存回文件（锁定态拒绝；SRT 保留原时间轴）
+4. ✅ 任务日志：打开 / 清空 / 定位（设置 · 系统）
+5. ⬜ Esc 浮层栈与完整键盘导航
+6. ❌ 文稿时间码列 —— **用户 2026-11-07 明确取消**（文稿只关心文本）
+7. ❌ 队列批量勾选 —— **用户明确取消**；历史屏已提供全选/多选导出；「全部停止」已补
+8. ✅ 统计热力格 hover 明细（趋势柱同）
+9. ⬜ 设计债：设置屏仍是"大灰托盘"，与其余屏的"列表 + 1px 分隔线"不一致
 
 > ⑥ 的难点：core 的 `StagedTranscript` 只留文本，时间码要靠源文件重新解析。
 > **`crates/oneasr-core` 是"不要改"的**：先在壳里想别的办法（例如读源 `.srt` / 调 CLI）；
@@ -179,7 +214,7 @@ fafea2e fix(ui): 队列行可分辨、动作收敛、破坏性操作可撤销、
 | 应用状态 / 消息 / 撤销 / 提示 | `app/mod.rs`：`OneAsrApp`、`Msg`、`apply()`、`start_pump()`（100ms）、`UndoState`、`Notice`、`deliverable_count()` |
 | 单任务状态机 / 行格式化 | `app/task.rs` |
 | CLI 子进程 / 事件流 | `app/runner.rs` |
-| 六屏 | `ui/{queue,transcript,hotwords,stats,settings,guide}.rs` |
+| 七屏 | `ui/{queue,transcript,hotwords,stats,history,settings,guide}.rs` |
 | 外壳 / 侧栏 / 标题栏 / 状态栏 | `ui/chrome.rs`；屏幕枚举与六屏包装在 `ui/mod.rs` |
 | 颜色 / 间距 / 字号 | `design/tokens.rs`（`ink`、`space`、`fs`、`radius`、`size`）+ `design/mod.rs` 的 `ink(cx)` |
 | 动效 | `design/motion.rs`（UI 层只许引用常量，不许裸写毫秒/曲线） |
@@ -300,6 +335,13 @@ Electron 源码在主仓提交 `39ff26a`（工作树当前没有 `apps/`，从 g
 | 热词屏 | 空组有加词入口、提示不自相矛盾 | 提示为「这一组还没有词」，「+ 加词」与「N 个词」左沿对齐；有改动才出现「未保存」✓ |
 | 便携包解包跑一次 | 解包后能独立转写 | `target/portable-check2/`（新 zip 解出 + 模型 junction）`--run` 后产出 `output/sample.srt` / `sample.timeline.json`，账本 `cues:1`（修复前同一条字幕写 3）✓ |
 | 便携包解包开某屏 | 与开发构建一致 | 解包目录 `--screen hotwords` 截图与 `target/review-hotwords.png` **逐字节相同**（同 hash），说明 zip 里就是最新构建 ✓ |
+| 队列去多选（2026-11-07） | 顶条只剩 全部开始 / 清空 / 添加 | `--background --screen queue` 截图确认，多选/开始所选/删除所选全部消失 ✓ |
+| 文稿去时间码 | 列表只有序号 / 正文 / 字数，无“原时间轴已丢弃” | `--background --screen transcript` 截图确认 ✓ |
+| 热词批量粘贴 | 常驻输入框；逗号/换行批量添加；无导入按钮 | `--screen hotwords` 截图确认；`merge_hotwords` 单测覆盖中英文逗号/换行/去重 ✓ |
+| 历史生成 | 成功转写后 `history/<条目>/` 落 meta + srt + timeline | `--background --run target\sample.wav` 后目录与 `meta.json` 确认（formats=[srt]，has_timeline=true）✓ |
+| 历史导出面板 | 勾选后「导出（1）」→ 面板出现格式与「选择文件夹并导出」 | UIA 点 checkbox → 导出，expect 通过 ✓；目录选择器实际选目录未验（系统模态） |
+| 历史删除同步目录 | 点两次「删除（1）」后 `history/` 为空 | 后台两次 PostMessage 点击后 `ls history` 为空 ✓ |
+| 配色/空态/统计 | 选中行为浅青绿；空态无灰块；热力图铺满、悬停加环不改数据色 | 队列/文稿/热词/统计截图确认；悬停明细分未真机点（避免抢鼠标） |
 
 **没点到的**：见 §3.B 的清单。文件对话框在后台无法代选文件，只验到"能打开、取消能归位"，
 真机上仍需人工走一遍。
