@@ -5540,6 +5540,7 @@ version = "2.0.0"
 dependencies = [
  "ctc-forced-aligner-wgpu",
  "demucs-core",
+ "encoding_rs",
  "ferrous-opencc",
  "fireredvad",
  "hound",
