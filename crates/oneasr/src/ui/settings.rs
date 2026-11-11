@@ -19,7 +19,7 @@ use gpui_kit::*;
 use oneasr_core::settings::Settings;
 
 use crate::app::{DirTarget, DownloadTarget, OneAsrApp};
-use crate::design::tokens::{fs, radius, space};
+use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
 
@@ -300,7 +300,12 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 DirTarget::Asr,
                 cx,
             ))
-            .child(download_row(app, DownloadTarget::Asr, &asr_status, cx))
+            .child(form_row(
+                &ink,
+                t(L::S_MODEL_STATE),
+                None,
+                download_row(app, DownloadTarget::Asr, &asr_status, cx),
+            ))
             .child(switch_row(
                 t(L::S_QUANT),
                 t(L::S_QUANT_DESC),
@@ -330,11 +335,11 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 DirTarget::Aligner,
                 cx,
             ))
-            .child(download_row(
-                app,
-                DownloadTarget::Aligner,
-                &aligner_status,
-                cx,
+            .child(form_row(
+                &ink,
+                t(L::S_MODEL_STATE),
+                None,
+                download_row(app, DownloadTarget::Aligner, &aligner_status, cx),
             ))
             .child(path_row_open(
                 t(L::S_SENSEVOICE_DIR),
@@ -342,11 +347,11 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 DirTarget::SenseVoice,
                 cx,
             ))
-            .child(download_row(
-                app,
-                DownloadTarget::SenseVoice,
-                &sensevoice_status,
-                cx,
+            .child(form_row(
+                &ink,
+                t(L::S_MODEL_STATE),
+                None,
+                download_row(app, DownloadTarget::SenseVoice, &sensevoice_status, cx),
             ))
             .child(
                 div()
@@ -600,7 +605,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 
 // ── 区块积木 ────────────────────────────────────────────────────
 
-/// 一个分区：左标签列 220px + 右面板（`raised` 填充，无边框无阴影）。
+/// 一个分区：标题/说明 + 1px 线内的表单行（行内 280px 标签列 + 控件列）。
 fn section(
     ink: &Ink,
     title: &'static str,
@@ -647,32 +652,56 @@ fn section(
         )
 }
 
-/// 一行字段：标签在上，控件在 8px 之下。
-fn field(ink: &Ink, label: &'static str, hint: &'static str, control: impl IntoElement) -> Div {
-    div()
+/// 设置表单的一行：280px 标签列 + 控件列。整屏共用同一条左沿与同一条控件左沿，
+/// 开关、按钮、路径都落在 280 之后，眼睛不用横跨整块画布去配对。
+fn form_row(
+    ink: &Ink,
+    label: &'static str,
+    hint: Option<&'static str>,
+    control: impl IntoElement,
+) -> Div {
+    let mut label_col = div()
+        .w(px(280.0))
+        .flex_shrink_0()
         .flex()
         .flex_col()
-        .gap(px(space::S2))
+        .gap(px(space::S1))
         .child(
             div()
+                .text_size(px(fs::BODY))
+                .font_weight(FontWeight(500.0))
+                .text_color(ink.fg)
+                .child(label),
+        );
+    if let Some(hint) = hint {
+        label_col = label_col.child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(hint),
+        );
+    }
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S6))
+        .py(px(space::S3))
+        .border_b_1()
+        .border_color(ink.border)
+        .child(label_col)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .items_center()
-                .gap(px(space::S2))
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .font_weight(FontWeight(500.0))
-                        .text_color(ink.fg)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(hint),
-                ),
+                .child(control),
         )
-        .child(control)
+}
+
+/// 一行字段：标签在左，控件在右。
+fn field(ink: &Ink, label: &'static str, hint: &'static str, control: impl IntoElement) -> Div {
+    form_row(ink, label, Some(hint), control)
 }
 
 fn switch_row(
@@ -683,35 +712,16 @@ fn switch_row(
     on_change: impl Fn(&mut OneAsrApp, bool, &mut Context<OneAsrApp>) + 'static,
 ) -> Div {
     let ink = ink(cx);
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(space::S4))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.fg)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(hint),
-                ),
-        )
-        .child(
-            Switch::new(ElementId::Name(format!("sw-{label}").into()))
-                .checked(checked)
-                .accessibility_label(label)
-                .on_click(cx.listener(move |this, on: &bool, _, cx| on_change(this, *on, cx))),
-        )
+    let switch = Switch::new(ElementId::Name(format!("sw-{label}").into()))
+        .checked(checked)
+        .accessibility_label(label)
+        .on_click(cx.listener(move |this, on: &bool, _, cx| on_change(this, *on, cx)));
+    form_row(
+        &ink,
+        label,
+        Some(hint),
+        div().flex().items_center().child(switch),
+    )
 }
 
 /// 目录一行：路径 + 「选择」（模型行额外给一个「打开文件夹」）。
@@ -765,38 +775,39 @@ fn path_row_inner(
                 })),
         );
     }
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(space::S2))
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .font_weight(FontWeight(500.0))
-                .text_color(ink.fg)
-                .child(label),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::S2))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .px(px(space::S3))
-                        .py(px(space::S2))
-                        .rounded(px(radius::CONTROL))
-                        .bg(ink.surface)
-                        .border_1()
-                        .border_color(ink.border)
-                        .text_size(px(fs::META))
-                        .text_color(ink.muted)
-                        .child(path.to_owned()),
-                )
-                .child(buttons),
-        )
+    form_row(
+        &ink,
+        label,
+        None,
+        div()
+            .flex()
+            .items_center()
+            .gap(px(space::S2))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(size::CONTROL_FIELD))
+                    .flex()
+                    .items_center()
+                    .px(px(space::S3))
+                    .rounded(px(radius::CONTROL))
+                    .bg(ink.surface)
+                    .border_1()
+                    .border_color(ink.border)
+                    .text_size(px(fs::META))
+                    .text_color(ink.muted)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(path.to_owned()),
+                    ),
+            )
+            .child(buttons),
+    )
 }
 
 /// 三选一的分段控件（原版 Toggle 的 segmented 形态）。

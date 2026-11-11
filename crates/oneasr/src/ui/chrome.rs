@@ -96,7 +96,21 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
     ];
     const BOTTOM: &[Screen] = &[Screen::Settings, Screen::Guide];
 
-    let mut top_col = div().flex().flex_col().px(px(space::S2));
+    let group_label = |label: &'static str| {
+        div()
+            .px(px(space::S2))
+            .pt(px(space::S3))
+            .pb(px(space::S1))
+            .text_size(px(fs::META))
+            .text_color(ink.faint)
+            .child(label)
+    };
+
+    let mut top_col = div()
+        .flex()
+        .flex_col()
+        .px(px(space::S2))
+        .child(group_label(t(L::NAV_GROUP_WORKSPACE)));
     for screen in TOP {
         top_col = top_col.child(nav_item(app, *screen, cx));
     }
@@ -109,6 +123,7 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         .mt(px(space::S2))
         .border_t_1()
         .border_color(ink.border);
+    bottom_col = bottom_col.child(group_label(t(L::NAV_GROUP_PREFERENCES)));
     for screen in BOTTOM {
         bottom_col = bottom_col.child(nav_item(app, *screen, cx));
     }

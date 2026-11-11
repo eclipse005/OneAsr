@@ -254,7 +254,7 @@ fafea2e fix(ui): 队列行可分辨、动作收敛、破坏性操作可撤销、
 6. ❌ 文稿时间码列 —— **用户 2026-11-07 明确取消**（文稿只关心文本）
 7. ❌ 队列批量勾选 —— **用户明确取消**；历史屏已提供全选/多选导出；「全部停止」已补
 8. ✅ 统计热力格 hover 明细（趋势柱同）
-9. ⬜ 设计债：设置屏仍是"大灰托盘"，与其余屏的"列表 + 1px 分隔线"不一致
+9. ✅ 设置屏改 280px 标签列 + 控件列的两栏表单；与其余屏的列表 + 1px 分隔线一致（`polish-settings-models2.png`；紧凑 896×568 `polish-settings-compact.png` 无溢出）
 
 > ⑥ 的难点：core 的 `StagedTranscript` 只留文本，时间码要靠源文件重新解析。
 > **`crates/oneasr-core` 是"不要改"的**：先在壳里想别的办法（例如读源 `.srt` / 调 CLI）；
@@ -439,6 +439,7 @@ Electron 源码在主仓提交 `39ff26a`（工作树当前没有 `apps/`，从 g
 | 状态栏复制 | 提示右侧复制按钮；点后回执「已复制」 | `target/after-copy-before.png` → `after-copy-after.png` ✓ |
 | `--run` 真实转写（Demucs 删除后） | 行变完成、SRT 落盘、用时 | `target/after-run-sample.png`：`sample.wav · 完成 · 用时 30 s`；`output/sample.srt` 含 `嗯。` ✓ |
 | 全部停止 | 运行行回「待处理」，状态栏「已取消」 | `target/after-run-before-stop.png`（分段规划 29%）→ `after-run-stopped.png`（待处理 / 已取消）✓ |
+| 设置两栏 / 侧栏分组 | 280 标签列 + 控件列；工作台 / 偏好分组 | `target/polish-settings-models2.png`；紧凑 896×568 `polish-settings-compact.png` 路径/按钮不溢出 ✓ |
 
 **仍未验**：文件对话框实际选文件/目录（系统模态，后台不能代选）、悬停浮层（倍速 / 时序卡）、
 托盘图标文字与三个平台的标题栏、崩溃日志制造 panic、#78 的 7 步 tour（未实现）。

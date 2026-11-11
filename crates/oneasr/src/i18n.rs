@@ -28,6 +28,8 @@ pub mod L {
     pub const NAV_HISTORY: Str = Str::new("历史", "History");
     pub const NAV_SETTINGS: Str = Str::new("设置", "Settings");
     pub const NAV_GUIDE: Str = Str::new("指南", "Guide");
+    pub const NAV_GROUP_WORKSPACE: Str = Str::new("工作台", "Workspace");
+    pub const NAV_GROUP_PREFERENCES: Str = Str::new("偏好", "Preferences");
 
     // ---- 托盘菜单 ----
     pub const TRAY_SHOW: Str = Str::new("显示窗口", "Show window");
@@ -413,6 +415,7 @@ pub mod L {
     );
     pub const S_ALIGN_DIR: Str = Str::new("对齐模型目录", "Aligner folder");
     pub const S_SENSEVOICE_DIR: Str = Str::new("热词模型目录", "Hotword model folder");
+    pub const S_MODEL_STATE: Str = Str::new("权重状态", "Weights");
     pub const S_MODEL_READY: Str = Str::new("已就绪", "Ready");
     pub const S_MODEL_MISSING: Str = Str::new("权重不在位", "Weights missing");
     pub const S_MODEL_NOT_NEEDED: Str =
