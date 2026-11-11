@@ -822,14 +822,20 @@ impl OneAsrApp {
         }
         self.picking = true;
         let tx = self.tx.clone();
-        let exts = oneasr_core::media::supported_exts();
+        // 媒体与文稿同一个筛选器：用户一次多选同名媒体 + .txt/.srt，
+        // `add_paths` 会按文件名主干自动配对，不用再点一步「文稿匹配」。
+        let mut exts = oneasr_core::media::supported_exts();
+        exts.extend_from_slice(oneasr_core::transcript::TRANSCRIPT_EXTS);
+        let title = crate::i18n::t(L::ADD_FILE_TITLE);
+        let filter = crate::i18n::t(L::ADD_FILE_FILTER);
         // `.detach()`：Task 掉进 `let _ =` 就被取消，对话框根本不会出现
         // （这正是「点添加没反应」的成因）。取消时也回一条空结果，
         // 让 `picking` 归位，不然第一次点过之后就再也打不开任何对话框。
         cx.background_executor()
             .spawn(async move {
                 let picked = rfd::FileDialog::new()
-                    .add_filter("Audio / Video", &exts)
+                    .set_title(title)
+                    .add_filter(filter, &exts)
                     .pick_files();
                 let _ = tx.send(Msg::Picked(picked.unwrap_or_default()));
             })
@@ -1847,7 +1853,7 @@ mod tests {
     use super::{Notice, NoticeKind};
     use super::{
         UNDO_WINDOW, UndoKind, apply_row_params, broken_text, expand_dropped_dirs, first_screen,
-        hotword_load_failed, is_current_run, jumps_to_queue, next_asr_model, next_selection,
+        hotword_load_failed, is_current_run, jumps_to_queue, next_selection,
         reconcile_hotword_group, reset_model_dirs, script_target, settings_load_failed,
         snapshot_before_destructive, split_dropped, stem_key,
     };
@@ -2301,24 +2307,6 @@ mod tests {
         assert_eq!(next_selection(Some(1), 0, 1), None);
     }
 
-    /// 尺寸轮换必须保留 int8 选择：开着量化点尺寸，不能静默退回 fp16。
-    #[test]
-    fn asr_cycle_keeps_quantization() {
-        use oneasr_core::ModelId;
-        assert_eq!(
-            next_asr_model("Qwen3-ASR-0.6B-int8", true),
-            ModelId::Qwen3Asr17BInt8
-        );
-        assert_eq!(
-            next_asr_model("Qwen3-ASR-1.7B-int8", true),
-            ModelId::Qwen3Asr06BInt8
-        );
-        assert_eq!(
-            next_asr_model("Qwen3-ASR-0.6B-hf", false),
-            ModelId::Qwen3Asr17B
-        );
-    }
-
     /// #64：只有“读不了 / 解析不了”才在启动时报警；normalize 的目录自愈与
     /// 旧配置迁移只是日志事实，不能把设置屏变成常驻错误。
     #[test]
@@ -2402,24 +2390,6 @@ fn apply_dir_pick(settings: &mut Settings, target: DirTarget, path: PathBuf) {
     }
 }
 
-/// 转写模型的下一个尺寸，**保留当前的 int8 选择**。
-///
-/// 以前轮换只认 fp16 id：量化开着时点一下尺寸，模型会静默退回 fp16，
-/// 用户以为量化没生效。`asr_base()` 把两种变体归到同一尺寸，再套回量化状态。
-fn next_asr_model(current: &str, quantized: bool) -> oneasr_core::ModelId {
-    let ids = [
-        oneasr_core::ModelId::Qwen3Asr06B,
-        oneasr_core::ModelId::Qwen3Asr17B,
-    ];
-    let base = oneasr_core::ModelId::parse_asr(current).asr_base();
-    let next = ids
-        .iter()
-        .position(|id| *id == base)
-        .map(|ix| (ix + 1) % ids.len())
-        .unwrap_or(0);
-    ids[next].with_quant(quantized)
-}
-
 /// 重置模型配置的纯逻辑（单测直接走这条路径）：清掉按模型记的目录，
 /// 让每个角色回到安装布局，但**保留**用户选的模型尺寸 / 引擎。
 fn reset_model_dirs(settings: &mut Settings) {
@@ -2442,35 +2412,6 @@ fn model_download_key(settings: &Settings, which: DownloadTarget) -> String {
 }
 
 impl OneAsrApp {
-    /// 在已安装的 ASR 尺寸之间轮换（0.6B ↔ 1.7B）。
-    pub(crate) fn cycle_asr_model(&mut self, cx: &mut Context<Self>) {
-        let next = next_asr_model(&self.settings.asr_model, self.settings.asr_quantized());
-        // core 的 `select_asr_model` 负责“每个尺寸各自记目录”，壳不复制这条规则。
-        self.update_settings(cx, |s| s.select_asr_model(next));
-    }
-
-    /// 在对齐器之间轮换（CTC ↔ Qwen）。
-    pub(crate) fn cycle_aligner(&mut self, cx: &mut Context<Self>) {
-        let mut ids: Vec<String> = [
-            oneasr_core::ModelId::default_aligner(),
-            oneasr_core::ModelId::QwenAlign06B,
-        ]
-        .into_iter()
-        .map(|m| m.as_str().to_owned())
-        .collect();
-        if ids.is_empty() {
-            return;
-        }
-        let current = ids.iter().position(|id| *id == self.settings.aligner_model);
-        let next = match current {
-            Some(ix) => ids.swap_remove((ix + 1) % ids.len()),
-            None => ids.swap_remove(0),
-        };
-        // 同上：对齐器也交给 core，别在壳里再写一份“按模型查目录”。
-        let next_id = oneasr_core::ModelId::parse_aligner(&next);
-        self.update_settings(cx, |s| s.select_aligner_model(next_id));
-    }
-
     /// 复制配置文件路径到剪贴板。
     pub(crate) fn copy_config_path(&mut self, cx: &mut Context<Self>) {
         let path = oneasr_core::paths::settings_path().display().to_string();

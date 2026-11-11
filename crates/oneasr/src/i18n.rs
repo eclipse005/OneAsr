@@ -59,8 +59,8 @@ pub mod L {
     // ---- 队列 ----
     pub const QUEUE_EMPTY: Str = Str::new("还没有任务", "No tasks yet");
     pub const QUEUE_EMPTY_HINT: Str = Str::new(
-        "添加音视频，或把文件拖进窗口",
-        "Add audio or video, or drop files into the window",
+        "添加音视频或 TXT / SRT 文稿，也可以直接拖进窗口",
+        "Add media with an optional TXT / SRT script, or drop files into the window",
     );
     pub const QUEUE_START_ALL: Str = Str::new("全部开始", "Start all");
     pub const QUEUE_CLEAR: Str = Str::new("清空", "Clear");
@@ -397,6 +397,10 @@ pub mod L {
     pub const S_SEG_LOOSE: Str = Str::new("宽松", "Loose");
     pub const S_BROWSE: Str = Str::new("选择", "Browse");
 
+    // ---- 添加文件 ----
+    pub const ADD_FILE_TITLE: Str = Str::new("添加音视频或文稿", "Add media or script");
+    pub const ADD_FILE_FILTER: Str = Str::new("音视频 / TXT / SRT", "Media / TXT / SRT");
+
     // ---- 设置屏：模型 ----
     pub const S_MODELS_DESC: Str = Str::new(
         "转写、对齐、热词粗转各自的权重目录",
@@ -404,13 +408,8 @@ pub mod L {
     );
     pub const S_ASR_MODEL: Str = Str::new("转写模型", "Recognition model");
     pub const S_ASR_MODEL_DESC: Str = Str::new(
-        "尺寸决定速度与精度；每个尺寸各记一个目录",
-        "Size sets the speed/accuracy trade-off; each size keeps its own folder",
-    );
-    pub const S_QUANT: Str = Str::new("量化（int8）", "Quantization (int8)");
-    pub const S_QUANT_DESC: Str = Str::new(
-        "同尺寸的 int8 权重，占用更小",
-        "The int8 checkpoint of the same size uses less memory",
+        "尺寸与量化决定速度、精度与显存；每个变体各记一个目录",
+        "Size and quantization set speed, accuracy and VRAM; each variant keeps its own folder",
     );
     pub const S_ASR_DIR: Str = Str::new("转写模型目录", "Recognition folder");
     pub const S_ALIGN_MODEL: Str = Str::new("对齐模型", "Aligner model");

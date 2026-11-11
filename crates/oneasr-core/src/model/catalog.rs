@@ -92,8 +92,10 @@ impl ModelId {
     /// in behavior, not in "size".
     pub fn short_label(self) -> &'static str {
         match self {
-            Self::Qwen3Asr06B | Self::Qwen3Asr06BInt8 => "0.6B",
-            Self::Qwen3Asr17B | Self::Qwen3Asr17BInt8 => "1.7B",
+            Self::Qwen3Asr06B => "0.6B",
+            Self::Qwen3Asr06BInt8 => "0.6B int8",
+            Self::Qwen3Asr17B => "1.7B",
+            Self::Qwen3Asr17BInt8 => "1.7B int8",
             Self::QwenAlign06B => "Qwen",
             Self::OmniAsrCtc300M => "CTC",
             Self::SenseVoiceSmall => "SenseVoice",
@@ -736,6 +738,6 @@ mod tests {
         );
         assert_eq!(ModelId::QwenAlign06B.asr_base(), ModelId::QwenAlign06B);
         // The four ASR ids carry their own size label.
-        assert_eq!(ModelId::Qwen3Asr17BInt8.short_label(), "1.7B");
+        assert_eq!(ModelId::Qwen3Asr17BInt8.short_label(), "1.7B int8");
     }
 }

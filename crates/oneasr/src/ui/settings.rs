@@ -285,14 +285,14 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 &ink,
                 t(L::S_ASR_MODEL),
                 t(L::S_ASR_MODEL_DESC),
-                div().flex().items_center().gap(px(space::S2)).child(
-                    Button::new("settings-asr-model")
-                        .secondary()
-                        .icon(IconName::Cpu)
-                        .label(s.asr_model.replace("-hf", ""))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.cycle_asr_model(cx);
-                        })),
+                model_choice_row(
+                    "settings-asr-model",
+                    &ASR_MODEL_CHOICES,
+                    oneasr_core::ModelId::parse_asr(&s.asr_model),
+                    cx,
+                    |this, id, cx| {
+                        this.update_settings(cx, |s| s.select_asr_model(id));
+                    },
                 ),
             ))
             .child(path_row_open(
@@ -307,27 +307,18 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 None,
                 download_row(app, DownloadTarget::Asr, &asr_status, cx),
             ))
-            .child(switch_row(
-                t(L::S_QUANT),
-                t(L::S_QUANT_DESC),
-                s.asr_quantized(),
-                cx,
-                |this, on, cx| {
-                    this.update_settings(cx, |s| s.set_asr_quantized(on));
-                },
-            ))
             .child(field(
                 &ink,
                 t(L::S_ALIGN_MODEL),
                 t(L::S_ALIGN_DESC),
-                div().flex().items_center().child(
-                    Button::new("settings-aligner")
-                        .secondary()
-                        .icon(IconName::TextAlignStart)
-                        .label(s.aligner_model.replace("-hf", ""))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.cycle_aligner(cx);
-                        })),
+                model_choice_row(
+                    "settings-aligner",
+                    &oneasr_core::ModelId::ALIGNER_CHOICES,
+                    s.selected_aligner_id(),
+                    cx,
+                    |this, id, cx| {
+                        this.update_settings(cx, |s| s.select_aligner_model(id));
+                    },
                 ),
             ))
             .child(path_row_open(
@@ -595,6 +586,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .w_full()
             .flex()
             .items_start()
+            .justify_between()
             .gap(px(space::S6))
             .child(div().flex_1().min_w_0().max_w(px(1120.0)).child(active))
             .child(status_rail(
@@ -751,6 +743,46 @@ fn section(
                 .border_color(ink.border)
                 .child(panel),
         )
+}
+
+/// 四档转写模型：两档尺寸 × fp16 / int8。量化不再是一个独立开关，
+/// 它就是这两个 int8 选项；选哪档，目录 / 下载 / 就绪都跟着该档走。
+const ASR_MODEL_CHOICES: [oneasr_core::ModelId; 4] = [
+    oneasr_core::ModelId::Qwen3Asr06B,
+    oneasr_core::ModelId::Qwen3Asr06BInt8,
+    oneasr_core::ModelId::Qwen3Asr17B,
+    oneasr_core::ModelId::Qwen3Asr17BInt8,
+];
+
+/// 模型选择：所有候选**平铺**成官方 ButtonGroup，不再点一下换一个。
+fn model_choice_row(
+    group: &'static str,
+    ids: &'static [oneasr_core::ModelId],
+    current: oneasr_core::ModelId,
+    cx: &mut Context<OneAsrApp>,
+    on_pick: impl Fn(&mut OneAsrApp, oneasr_core::ModelId, &mut Context<OneAsrApp>) + 'static,
+) -> Div {
+    let lang = oneasr_core::i18n::ui_lang();
+    let buttons: Vec<Button> = ids
+        .iter()
+        .map(|id| {
+            Button::new(ElementId::Name(format!("{group}-{}", id.as_str()).into()))
+                .label(id.short_label())
+                .tooltip(id.label(lang))
+                .selected(*id == current)
+        })
+        .collect();
+    let on_pick = Rc::new(on_pick);
+    div().w_full().flex().items_center().child(
+        ButtonGroup::new(group)
+            .outline()
+            .children(buttons)
+            .on_click(cx.listener(move |this, ixs: &Vec<usize>, _, cx| {
+                if let Some(ix) = ixs.first() {
+                    on_pick(this, ids[*ix], cx);
+                }
+            })),
+    )
 }
 
 /// 设置表单的一行：280px 标签列 + 控件列。整屏共用同一条左沿与同一条控件左沿，
