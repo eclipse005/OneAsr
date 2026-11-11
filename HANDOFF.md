@@ -453,6 +453,7 @@ Electron 源码在主仓提交 `39ff26a`（工作树当前没有 `apps/`，从 g
 | 全屏历史 | 文件名列 1000，语言/时长不被挤出 | `target/full2-history.png` ✓ |
 | 全屏统计 | 低数据行内联，趋势 2/3 + 本次会话 | `target/full2-stats.png` ✓ |
 | 全屏热词 | 内容限宽 1100；输入框 520→随宽至 720；896 自适应不溢出 | `target/full4-hotwords.png` / `polish-hotwords-compact2.png` ✓ |
+| 设置输出 / 推理 | 推理滑块铺满控件列，max token 步进器回到 280 左沿；输出页与右栏同宽 | `target/default-settings-inference.png` / `full-settings-inference2.png` / `full-settings-output.png` ✓ |
 
 **仍未验**：文件对话框实际选文件/目录（系统模态，后台不能代选）、悬停浮层（倍速 / 时序卡）、
 托盘图标文字与三个平台的标题栏、崩溃日志制造 panic、#78 的 7 步 tour（未实现）。

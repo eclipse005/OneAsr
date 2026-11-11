@@ -440,6 +440,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 t(L::S_CHUNK_SEC),
                 t(L::S_CHUNK_SEC_DESC),
                 div()
+                    .w_full()
                     .flex()
                     .items_center()
                     .gap(px(space::S4))
@@ -997,62 +998,34 @@ fn stepper_row(
 ) -> Div {
     let ink = ink(cx);
     let minus = on_step.clone();
-    div()
+    let control = div()
         .flex()
         .items_center()
-        .justify_between()
-        .gap(px(space::S4))
+        .gap(px(space::S2))
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.fg)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(hint),
-                ),
+            Button::new(ElementId::Name(format!("dec-{label}").into()))
+                .ghost()
+                .small()
+                .icon(IconName::Minus)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| minus(this, -1, cx))),
         )
         .child(
             div()
+                .w(px(56.0))
                 .flex()
-                .items_center()
-                .gap(px(space::S2))
-                .child(
-                    Button::new(ElementId::Name(format!("dec-{label}").into()))
-                        .ghost()
-                        .small()
-                        .icon(IconName::Minus)
-                        .on_click(
-                            cx.listener(move |this, _: &ClickEvent, _, cx| minus(this, -1, cx)),
-                        ),
-                )
-                .child(
-                    div()
-                        .w(px(56.0))
-                        .flex()
-                        .justify_center()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.fg)
-                        .child(value.to_string()),
-                )
-                .child(
-                    Button::new(ElementId::Name(format!("inc-{label}").into()))
-                        .ghost()
-                        .small()
-                        .icon(IconName::Plus)
-                        .on_click(
-                            cx.listener(move |this, _: &ClickEvent, _, cx| on_step(this, 1, cx)),
-                        ),
-                ),
+                .justify_center()
+                .text_size(px(fs::BODY))
+                .text_color(ink.fg)
+                .child(value.to_string()),
         )
+        .child(
+            Button::new(ElementId::Name(format!("inc-{label}").into()))
+                .ghost()
+                .small()
+                .icon(IconName::Plus)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_step(this, 1, cx))),
+        );
+    form_row(&ink, label, Some(hint), control)
 }
 
 /// 默认识别语言：一次拉开 11 项，当前项打勾；不再“点一次切一个”。
