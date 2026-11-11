@@ -122,6 +122,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     for word in &words {
         let word_owned = (*word).to_owned();
         let for_click = word_owned.clone();
+        let for_key = word_owned.clone();
         chips = chips.child(
             div()
                 .id(ElementId::Name(format!("word-{word_owned}").into()))
@@ -139,8 +140,15 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .bg(ink.surface)
                 .text_size(px(fs::META))
                 .text_color(ink.fg)
+                .tab_index(0)
+                .focus_visible(|style| style.bg(ink.accent_soft))
                 .cursor_pointer()
                 .hover(|s| s.border_color(ink.danger))
+                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                    if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
+                        this.remove_hotword(&for_key, cx);
+                    }
+                }))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.remove_hotword(&for_click, cx)
                 }))

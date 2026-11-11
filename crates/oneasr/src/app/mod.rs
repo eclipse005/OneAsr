@@ -375,6 +375,21 @@ pub(crate) fn reconcile_hotword_group(
     bound.filter(|id| hotwords.group_matches_language(id, language))
 }
 
+/// 键盘行列导航：在当前队列里按 `delta` 移动选中行，两端回绕。
+///
+/// 纯函数，单测直接验；`None` 表示还没选中，按方向落到首行 / 末行。
+pub(crate) fn next_selection(current: Option<usize>, len: usize, delta: isize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let len_i = len as isize;
+    match current {
+        Some(ix) => Some((ix as isize + delta).rem_euclid(len_i) as usize),
+        None if delta < 0 => Some(len - 1),
+        None => Some(0),
+    }
+}
+
 /// 拖入的一批路径分成「媒体」与「文稿」两类（纯函数，单测覆盖）。
 ///
 /// 只看文件名主干与扩展名，不碰磁盘：判据是"用户拖了什么"，不是"目录里有什么"。
@@ -1097,6 +1112,46 @@ impl OneAsrApp {
     }
 
     /// 回队列（文稿屏的返回）。
+    fn move_queue_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.screen != crate::ui::Screen::Queue || self.tasks.is_empty() {
+            return;
+        }
+        let current = self
+            .selected
+            .as_deref()
+            .and_then(|id| self.tasks.iter().position(|t| t.id == id));
+        self.selected =
+            next_selection(current, self.tasks.len(), delta).map(|ix| self.tasks[ix].id.clone());
+        cx.notify();
+    }
+
+    pub(crate) fn select_prev_row(&mut self, cx: &mut Context<Self>) {
+        self.move_queue_selection(-1, cx);
+    }
+
+    pub(crate) fn select_next_row(&mut self, cx: &mut Context<Self>) {
+        self.move_queue_selection(1, cx);
+    }
+
+    /// Enter：选中行在跑 / 排队 → 停止；其余 → 开始。
+    pub(crate) fn start_selected_row(&mut self, cx: &mut Context<Self>) {
+        let Some(task) = self.selected_task().cloned() else {
+            return;
+        };
+        if task.status.locks_row_actions() || task.status == TaskStatus::Queued {
+            self.stop_task(&task.id, cx);
+        } else {
+            self.start_task(&task.id, cx);
+        }
+    }
+
+    pub(crate) fn delete_selected_row(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        self.remove_task(&id, cx);
+    }
+
     pub(crate) fn go_to_queue(&mut self, cx: &mut Context<Self>) {
         self.screen = crate::ui::Screen::Queue;
         cx.notify();
@@ -1785,7 +1840,7 @@ mod tests {
     use super::{Notice, NoticeKind};
     use super::{
         UNDO_WINDOW, UndoKind, apply_row_params, broken_text, expand_dropped_dirs, first_screen,
-        hotword_load_failed, is_current_run, jumps_to_queue, next_asr_model,
+        hotword_load_failed, is_current_run, jumps_to_queue, next_asr_model, next_selection,
         reconcile_hotword_group, reset_model_dirs, script_target, settings_load_failed,
         snapshot_before_destructive, split_dropped, stem_key,
     };
@@ -2226,6 +2281,17 @@ mod tests {
         let once = broken_text(input, "zh", "standard");
         assert_eq!(once, input);
         assert_eq!(broken_text(&once, "zh", "standard"), once);
+    }
+
+    /// 键盘行列导航：首尾回绕；空队列没有选中。
+    #[test]
+    fn keyboard_selection_wraps_and_handles_empty() {
+        assert_eq!(next_selection(None, 3, 1), Some(0));
+        assert_eq!(next_selection(None, 3, -1), Some(2));
+        assert_eq!(next_selection(Some(0), 3, 1), Some(1));
+        assert_eq!(next_selection(Some(2), 3, 1), Some(0));
+        assert_eq!(next_selection(Some(0), 3, -1), Some(2));
+        assert_eq!(next_selection(Some(1), 0, 1), None);
     }
 
     /// 尺寸轮换必须保留 int8 选择：开着量化点尺寸，不能静默退回 fp16。

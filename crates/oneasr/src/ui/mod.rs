@@ -145,12 +145,32 @@ pub fn init(cx: &mut App) {
 impl Render for OneAsrApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
-        div()
-            .id("oneasr-root")
+        let base = if self.screen == Screen::Queue {
+            div().key_context("Queue")
+        } else {
+            div()
+        };
+        base.id("oneasr-root")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &crate::DismissOverlays, window, cx| {
                 this.dismiss_overlays(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::SelectPrevRow, _, cx| this.select_prev_row(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::SelectNextRow, _, cx| this.select_next_row(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::StartSelectedRow, _, cx| this.start_selected_row(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::DeleteSelectedRow, _, cx| {
+                    this.delete_selected_row(cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &crate::AddMedia, _, cx| this.pick_files(cx)))
+            .on_action(cx.listener(|this, _: &crate::StartAllRows, _, cx| this.start_all(cx)))
             .size_full()
             .flex()
             .flex_col()

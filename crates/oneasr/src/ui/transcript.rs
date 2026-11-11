@@ -263,10 +263,18 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 );
         } else {
             let task_id = task.id.clone();
+            let key_task = task_id.clone();
             row = row
                 .role(Role::Button)
                 .aria_label(format!("{} · {}", line, t(L::TR_EDIT_TIP)))
                 .accessibility_id(format!("line-{ix}"))
+                .tab_index(0)
+                .focus_visible(|style| style.bg(ink.accent_soft))
+                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                    if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
+                        this.begin_edit_transcript_line(&key_task, ix, window, cx);
+                    }
+                }))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.begin_edit_transcript_line(&task_id, ix, window, cx);
