@@ -28,6 +28,8 @@ struct TrayHandles {
 // 所以放在线程本地而不是全局静态里。
 thread_local! {
     static TRAY: std::cell::RefCell<Option<TrayHandles>> = const { std::cell::RefCell::new(None) };
+    /// 上次设置的 tooltip：任务进行中阶段词会频繁变化，内容没变就不动托盘。
+    static LAST_TOOLTIP: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// 建托盘。失败只记日志——没有托盘也必须能正常用应用。
@@ -61,6 +63,27 @@ pub fn install() {
         }
         Err(err) => crate::crashlog::log_warn(format!("tray init failed: {err}")),
     }
+}
+
+/// 托盘 tooltip：显示当前阶段（`OneAsr · 转写 2/5`）。内容没变就跳过。
+pub fn set_tooltip(text: &str) {
+    TRAY.with(|t| {
+        let borrow = t.borrow();
+        let Some(handles) = borrow.as_ref() else {
+            return;
+        };
+        let changed = LAST_TOOLTIP.with_borrow_mut(|last| {
+            if last.as_deref() == Some(text) {
+                false
+            } else {
+                *last = Some(text.to_owned());
+                true
+            }
+        });
+        if changed && let Err(error) = handles._icon.set_tooltip(Some(text.to_owned())) {
+            crate::crashlog::log_warn(format!("tray tooltip update failed: {error}"));
+        }
+    });
 }
 
 /// 取一条托盘命令（没有就是 None）。由界面每 100ms 调一次。

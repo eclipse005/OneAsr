@@ -3,8 +3,8 @@
 > **给接手的 AI**：先看「0 接手第一步」，再看「3 下一步做什么」，从 3.A 的第一条 ⬜ 开始。
 > 「4 已完成的」不要重做。
 >
-> 最后更新：2026-11-11 ｜ 代码基线 HEAD `0f44014`
-> 工作树干净 ｜ 八条门禁全绿（706 passed / 2 ignored）
+> 最后更新：2026-11-11 ｜ 代码基线 HEAD `db1039b`
+> 工作树干净 ｜ 八条门禁全绿（709 passed / 2 ignored）
 > **未 push / 未打 tag / 未发版。**
 
 ## 0.2 2026-11-11 功能优先（用户新指令）
@@ -23,21 +23,29 @@
   `--vocal-separation` / `--demucs-model-dir`、`status` 的 demucs slot 与 catalog 条目、
   统计 `sep` 字段、`deny.toml` 的 allow-git 条目、i18n 文案。产品与代码里不再有入口。
 - **`0f44014` 更新队列截图**：README 不再展示已移除的「分离」chip。
-- **本条（#64）**：`Settings::load_with_report()` / `HotwordStore::load()` 的报告不再
+- **`db1039b`（#64）**：`Settings::load_with_report()` / `HotwordStore::load()` 的报告不再
   丢弃 —— 读不了 / 解析不了时状态栏常驻一句「设置读取失败，已用默认值启动；详情见
   日志」，并把路径、`found`、`read_error` / `parse_error`、`repairs` 写进
   `oneasr-error.log`；normalize 的目录自愈与旧配置迁移只记日志，不报常驻错。
   真机验证：临时数据目录放 `{ bad json`，启动后底栏出现该提示，日志有
   `settings load report: ... parse_error=...`（截图 `target/after-load-report.png`）。
+- **本条：补回旧壳能力**：设置模型页的 int8 量化开关（尺寸轮换保留量化状态）、
+  热词屏的默认组 / 「新任务默认用热词」、完成行悬停的实时倍速、状态栏提示点击复制、
+  托盘 tooltip 跟随阶段、Esc 关闭热词改名 / 历史导出 / 文稿行内编辑（改名按既有约定提交）。
+  真机：`target/after-quant-on.png`（int8 选中、路径切到 int8、未保存）、
+  `target/after-default-on.png`（默认组）、`target/esc-before2.png` → `esc-after2.png`、
+  `target/after-copy-before.png` → `after-copy-after.png`。
 
-验证：`cargo test --locked --offline -p oneasr-core -p oneasr` = 706 passed / 2 ignored
-（713 − 8 条 Demucs 测试 + 1 条 #64 单测）；clippy `-D warnings`、`fmt --check`、
+验证：`cargo test --locked --offline -p oneasr-core -p oneasr` = 709 passed / 2 ignored
+（713 − 8 条 Demucs 测试 + 1 条 #64 + 3 条本轮新测）；clippy `-D warnings`、`fmt --check`、
 `cargo check --locked` 干净；`verify-i18n.py` 通过；真机截图
 `target/after-remove-separation-queue.png`、`target/after-sensevoice-hotwords.png`、
-`target/after-sensevoice-settings-models.png`、`target/after-load-report.png`。
+`target/after-sensevoice-settings-models.png`、`target/after-load-report.png`、
+`target/after-quant-on.png`、`target/after-default-on.png`、`target/esc-after2.png`、
+`target/after-copy-after.png`。
 
-下一批：旧壳量化 / 默认热词组 / 倍速 / 托盘 / Esc → #39（需要 core 的
-`HotwordGroup.language` 字段）。
+下一批：#39（需要 core 的 `HotwordGroup.language` 字段）→ 80 条逐条验收 →
+UI/UX 打磨（gpui-kit 原生组件）。
 
 ## 0.1 2026-11-11 同步自 master 的两个核心修复（已提交）
 

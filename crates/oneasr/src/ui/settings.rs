@@ -301,6 +301,15 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 cx,
             ))
             .child(download_row(app, DownloadTarget::Asr, &asr_status, cx))
+            .child(switch_row(
+                t(L::S_QUANT),
+                t(L::S_QUANT_DESC),
+                s.asr_quantized(),
+                cx,
+                |this, on, cx| {
+                    this.update_settings(cx, |s| s.set_asr_quantized(on));
+                },
+            ))
             .child(field(
                 &ink,
                 t(L::S_ALIGN_MODEL),

@@ -42,6 +42,9 @@ pub mod L {
     pub const ENGINE_MODEL_PARTIAL: Str = Str::new("模型不完整", "model incomplete");
     pub const ENGINE_NOT_READY: Str = Str::new("未就绪", "not ready");
     pub const DIRTY_UNSAVED: Str = Str::new("有未保存的改动", "Unsaved changes");
+    /// 状态栏提示的复制入口（路径、错误原因）。
+    pub const TIP_HINT_COPY: Str = Str::new("点击复制", "Click to copy");
+    pub const HINT_COPIED: Str = Str::new("已复制", "Copied");
     pub const SETTINGS_LOAD_FAILED: Str = Str::new(
         "设置读取失败，已用默认值启动；详情见日志",
         "Could not read settings; started with defaults (see the log)",
@@ -216,6 +219,13 @@ pub mod L {
         "No groups yet — use + in the top right",
     );
     pub const HW_GROUP_EMPTY: Str = Str::new("这一组还没有词", "This group has no words yet");
+    pub const HW_SET_DEFAULT: Str = Str::new("设为默认组", "Set as default");
+    pub const HW_DEFAULT_BADGE: Str = Str::new("默认组", "Default group");
+    pub const HW_DEFAULT_ENABLED: Str = Str::new("新任务默认用热词", "Bind new tasks by default");
+    pub const HW_DEFAULT_HINT: Str = Str::new(
+        "只影响新加入的任务；每行仍可单独改",
+        "Only new tasks; each row can still override",
+    );
     pub const HW_MODEL_MISSING: Str = Str::new(
         "热词模型未就绪：SenseVoiceSmall",
         "Hotword model missing: SenseVoiceSmall",
@@ -385,6 +395,11 @@ pub mod L {
     pub const S_ASR_MODEL_DESC: Str = Str::new(
         "尺寸决定速度与精度；每个尺寸各记一个目录",
         "Size sets the speed/accuracy trade-off; each size keeps its own folder",
+    );
+    pub const S_QUANT: Str = Str::new("量化（int8）", "Quantization (int8)");
+    pub const S_QUANT_DESC: Str = Str::new(
+        "同尺寸的 int8 权重，占用更小",
+        "The int8 checkpoint of the same size uses less memory",
     );
     pub const S_ASR_DIR: Str = Str::new("转写模型目录", "Recognition folder");
     pub const S_ALIGN_MODEL: Str = Str::new("对齐模型", "Aligner model");

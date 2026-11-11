@@ -25,6 +25,8 @@ use gpui_kit::*;
 use crate::app::OneAsrApp;
 use crate::design::tokens::size as sz;
 
+actions!(oneasr, [DismissOverlays]);
+
 fn main() {
     // 先把 rayon 的线程数压下来，模型加载时给 UI 线程留一个核。
     oneasr_core::init_runtime();
@@ -38,6 +40,7 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
+            cx.bind_keys([KeyBinding::new("escape", DismissOverlays, None)]);
             ui::init(cx);
 
             // --run：带文件启动时立即开跑第一条（"打开方式"与真机验证都走它）。

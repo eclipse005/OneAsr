@@ -258,6 +258,13 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
             })
     };
 
+    // 提示文本本身可复制：路径、错误原因都能直接贴进 issue / 终端。
+    let copy_text = if undo.is_none() && !dirty {
+        app.notice.as_ref().map(|n| n.text.clone())
+    } else {
+        None
+    };
+
     let left = if undo.is_some() {
         div()
             .flex()
@@ -282,7 +289,23 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
         if let Some(icon) = icon {
             row = row.child(Icon::new(icon).small().text_color(fg));
         }
-        row.child(div().text_color(fg).child(text.clone()))
+        row = row.child(div().text_color(fg).child(text.clone()));
+        if let Some(copy) = copy_text {
+            row = row.child(
+                Button::new("status-copy")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Copy)
+                    .accessibility_label(t(L::TIP_HINT_COPY))
+                    .tooltip(t(L::TIP_HINT_COPY))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                        this.notice = Some(Notice::info(crate::i18n::t(L::HINT_COPIED)));
+                        cx.notify();
+                    })),
+            );
+        }
+        row
     };
 
     // 一次性提示 / 撤销条淡入：高频反馈 120ms，浮层性质的撤销条 180ms。

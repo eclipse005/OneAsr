@@ -649,6 +649,15 @@ impl OneAsrApp {
                     None => {}
                 }
 
+                // 托盘 tooltip 跟随当前阶段；内容没变时 tray 自己跳过。
+                let _ = this.update(cx, |this, _| {
+                    let tooltip = match this.progress.as_ref() {
+                        Some((_, stage)) if !stage.is_empty() => format!("OneAsr · {stage}"),
+                        _ => "OneAsr".to_owned(),
+                    };
+                    crate::tray::set_tooltip(&tooltip);
+                });
+
                 let Ok(messages) = this.update(cx, |this, _| this.drain()) else {
                     break;
                 };
@@ -1763,9 +1772,9 @@ mod tests {
     use super::{Notice, NoticeKind};
     use super::{
         UNDO_WINDOW, UndoKind, apply_row_params, broken_text, expand_dropped_dirs, first_screen,
-        hotword_load_failed, is_current_run, jumps_to_queue, reconcile_hotword_group,
-        reset_model_dirs, script_target, settings_load_failed, snapshot_before_destructive,
-        split_dropped, stem_key,
+        hotword_load_failed, is_current_run, jumps_to_queue, next_asr_model,
+        reconcile_hotword_group, reset_model_dirs, script_target, settings_load_failed,
+        snapshot_before_destructive, split_dropped, stem_key,
     };
     use crate::app::task::{Task, TaskStatus};
     use crate::ui::Screen;
@@ -2174,6 +2183,24 @@ mod tests {
         assert_eq!(broken_text(&once, "zh", "standard"), once);
     }
 
+    /// 尺寸轮换必须保留 int8 选择：开着量化点尺寸，不能静默退回 fp16。
+    #[test]
+    fn asr_cycle_keeps_quantization() {
+        use oneasr_core::ModelId;
+        assert_eq!(
+            next_asr_model("Qwen3-ASR-0.6B-int8", true),
+            ModelId::Qwen3Asr17BInt8
+        );
+        assert_eq!(
+            next_asr_model("Qwen3-ASR-1.7B-int8", true),
+            ModelId::Qwen3Asr06BInt8
+        );
+        assert_eq!(
+            next_asr_model("Qwen3-ASR-0.6B-hf", false),
+            ModelId::Qwen3Asr17B
+        );
+    }
+
     /// #64：只有“读不了 / 解析不了”才在启动时报警；normalize 的目录自愈与
     /// 旧配置迁移只是日志事实，不能把设置屏变成常驻错误。
     #[test]
@@ -2257,6 +2284,24 @@ fn apply_dir_pick(settings: &mut Settings, target: DirTarget, path: PathBuf) {
     }
 }
 
+/// 转写模型的下一个尺寸，**保留当前的 int8 选择**。
+///
+/// 以前轮换只认 fp16 id：量化开着时点一下尺寸，模型会静默退回 fp16，
+/// 用户以为量化没生效。`asr_base()` 把两种变体归到同一尺寸，再套回量化状态。
+fn next_asr_model(current: &str, quantized: bool) -> oneasr_core::ModelId {
+    let ids = [
+        oneasr_core::ModelId::Qwen3Asr06B,
+        oneasr_core::ModelId::Qwen3Asr17B,
+    ];
+    let base = oneasr_core::ModelId::parse_asr(current).asr_base();
+    let next = ids
+        .iter()
+        .position(|id| *id == base)
+        .map(|ix| (ix + 1) % ids.len())
+        .unwrap_or(0);
+    ids[next].with_quant(quantized)
+}
+
 /// 重置模型配置的纯逻辑（单测直接走这条路径）：清掉按模型记的目录，
 /// 让每个角色回到安装布局，但**保留**用户选的模型尺寸 / 引擎。
 fn reset_model_dirs(settings: &mut Settings) {
@@ -2281,24 +2326,9 @@ fn model_download_key(settings: &Settings, which: DownloadTarget) -> String {
 impl OneAsrApp {
     /// 在已安装的 ASR 尺寸之间轮换（0.6B ↔ 1.7B）。
     pub(crate) fn cycle_asr_model(&mut self, cx: &mut Context<Self>) {
-        let mut ids: Vec<String> = [
-            oneasr_core::ModelId::Qwen3Asr06B,
-            oneasr_core::ModelId::Qwen3Asr17B,
-        ]
-        .into_iter()
-        .map(|m| m.as_str().to_owned())
-        .collect();
-        if ids.is_empty() {
-            return;
-        }
-        let current = ids.iter().position(|id| *id == self.settings.asr_model);
-        let next = match current {
-            Some(ix) => ids.swap_remove((ix + 1) % ids.len()),
-            None => ids.swap_remove(0),
-        };
+        let next = next_asr_model(&self.settings.asr_model, self.settings.asr_quantized());
         // core 的 `select_asr_model` 负责“每个尺寸各自记目录”，壳不复制这条规则。
-        let next_id = oneasr_core::ModelId::parse_asr(&next);
-        self.update_settings(cx, |s| s.select_asr_model(next_id));
+        self.update_settings(cx, |s| s.select_asr_model(next));
     }
 
     /// 在对齐器之间轮换（CTC ↔ Qwen）。
@@ -2716,6 +2746,46 @@ impl OneAsrApp {
     pub(crate) fn select_hotword_group(&mut self, id: &str, cx: &mut Context<Self>) {
         self.hotword_group = Some(id.to_owned());
         cx.notify();
+    }
+
+    /// 把当前组设为 / 取消默认组。只改内存，保存热词才落盘。
+    pub(crate) fn toggle_default_hotword_group(&mut self, cx: &mut Context<Self>) {
+        let current = self.hotword_current();
+        let is_default = self.hotwords.default_group_id() == current;
+        let next = if is_default { None } else { current.as_deref() };
+        self.hotwords.set_default_group(next);
+        self.hotword_dirty = true;
+        cx.notify();
+    }
+
+    /// 「新任务默认用热词」开关；开启时若还没有默认组，就把当前组作为默认。
+    pub(crate) fn set_default_hotword_enabled(&mut self, on: bool, cx: &mut Context<Self>) {
+        let current = self.hotword_current();
+        self.hotwords
+            .set_default_group_enabled(on, current.as_deref());
+        self.hotword_dirty = true;
+        cx.notify();
+    }
+
+    /// Esc：关掉应用级浮层 / 取消行内编辑。热词改名按既有约定提交（不是丢弃）。
+    pub(crate) fn dismiss_overlays(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let mut changed = false;
+        if self.history_export.is_some() {
+            self.history_export = None;
+            changed = true;
+        }
+        if self.hotword_rename.is_some() {
+            self.commit_rename_hotword_group(cx);
+            changed = true;
+        }
+        if self.transcript_edit.is_some() {
+            self.transcript_edit = None;
+            self.edit_sub = None;
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
     }
 
     pub(crate) fn add_hotword_group(&mut self, cx: &mut Context<Self>) {

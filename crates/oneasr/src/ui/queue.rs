@@ -258,6 +258,11 @@ fn row_facts(task: &Task, ink: &Ink) -> AnyElement {
 
     let total = timing.total_label();
     let rows = timing.stage_rows();
+    let speed = crate::app::task::realtime_factor_label(
+        task.duration_seconds(),
+        timing.total_ms,
+        oneasr_core::i18n::ui_lang(),
+    );
     let trigger = format!("{facts} · {}", i18n::elapsed(&total));
     HoverCard::new(ElementId::Name(format!("timing-{}", task.id).into()))
         .trigger(
@@ -277,7 +282,10 @@ fn row_facts(task: &Task, ink: &Ink) -> AnyElement {
                         .text_size(px(fs::META))
                         .font_weight(FontWeight(600.0))
                         .text_color(ink.fg)
-                        .child(format!("{} · {total}", t(L::TASK_TIMING))),
+                        .child(match speed {
+                            Some(speed) => format!("{} · {total} · {speed}", t(L::TASK_TIMING)),
+                            None => format!("{} · {total}", t(L::TASK_TIMING)),
+                        }),
                 )
                 .children(rows.into_iter().map(|row| {
                     div()

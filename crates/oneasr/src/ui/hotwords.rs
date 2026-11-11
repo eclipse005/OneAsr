@@ -8,11 +8,13 @@
 //! - 组名在 Tab；词数与「保存热词」在顶条（与其他屏同一条基线）。
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::Selectable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
@@ -155,33 +157,33 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     if let Some(banner) = banner {
         view = view.child(banner);
     }
-    view.child(tabs)
-        .child(
-            div()
-                .id("hotword-chips")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_y_scrollbar()
-                // 左右不缩进：词条与「N 个词」同一左沿；上下留白即可。
-                .py(px(space::S4))
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(space::S3))
-                .child(word_entry(app, cx))
-                .child(if words.is_empty() {
-                    div()
-                        .pt(px(space::S2))
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.muted)
-                        .child(t(L::HW_GROUP_EMPTY))
-                        .into_any_element()
-                } else {
-                    chips.into_any_element()
-                }),
-        )
-        .into_any_element()
+    view = view.child(tabs).child(default_row(app, cx));
+    view.child(
+        div()
+            .id("hotword-chips")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scrollbar()
+            // 左右不缩进：词条与「N 个词」同一左沿；上下留白即可。
+            .py(px(space::S4))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(space::S3))
+            .child(word_entry(app, cx))
+            .child(if words.is_empty() {
+                div()
+                    .pt(px(space::S2))
+                    .text_size(px(fs::BODY))
+                    .text_color(ink.muted)
+                    .child(t(L::HW_GROUP_EMPTY))
+                    .into_any_element()
+            } else {
+                chips.into_any_element()
+            }),
+    )
+    .into_any_element()
 }
 
 /// 热词模型未就绪时的提示条：不挡住词表编辑，只把“为什么不会生效”和
@@ -261,6 +263,59 @@ fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Any
     }
 
     Some(bar.into_any_element())
+}
+
+/// 默认组一行：当前组设为默认 + 「新任务默认用热词」开关。
+///
+/// 两个状态都住在 `HotwordStore` 里，和词表一起由「保存热词」落盘；
+/// 这里不复制“新任务绑哪组”的规则（`add_paths` 直接问 `new_task_group()`）。
+fn default_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
+    let ink = ink(cx);
+    let Some(current) = app.hotword_current() else {
+        return div();
+    };
+    let is_default = app.hotwords.default_group_id().as_deref() == Some(current.as_str());
+    let enabled = app.hotwords.default_group_enabled;
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .pb(px(space::S2))
+        .child(
+            Button::new("hw-default")
+                .ghost()
+                .small()
+                .icon(IconName::Star)
+                .label(if is_default {
+                    t(L::HW_DEFAULT_BADGE)
+                } else {
+                    t(L::HW_SET_DEFAULT)
+                })
+                .selected(is_default)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.toggle_default_hotword_group(cx);
+                })),
+        )
+        .child(
+            Switch::new(ElementId::Name("hw-default-enabled".into()))
+                .checked(enabled)
+                .accessibility_label(t(L::HW_DEFAULT_ENABLED))
+                .on_click(cx.listener(|this, on: &bool, _, cx| {
+                    this.set_default_hotword_enabled(*on, cx);
+                })),
+        )
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(t(L::HW_DEFAULT_ENABLED)),
+        )
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(t(L::HW_DEFAULT_HINT)),
+        )
 }
 
 /// 顶条左侧：当前组有多少词。组名已经在 Tab 上，这里不重复。
@@ -394,6 +449,11 @@ fn rename_popover(app: &OneAsrApp, id: &str, name: &str, cx: &mut Context<OneAsr
         this.hotword_rename = None;
         this.remove_hotword_group_of(&id_delete, cx);
     }));
+    let escape = std::rc::Rc::new(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+        if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+            this.commit_rename_hotword_group(cx);
+        }
+    }));
     let tip = i18n::hotword_rename_tip(name);
     let trigger = Button::new(ElementId::Name(format!("hw-rename-trigger-{id}").into()))
         .ghost()
@@ -417,6 +477,12 @@ fn rename_popover(app: &OneAsrApp, id: &str, name: &str, cx: &mut Context<OneAsr
                 .flex()
                 .flex_col()
                 .gap(px(space::S2))
+                .on_key_down({
+                    let escape = escape.clone();
+                    move |ev: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                        escape(ev, window, cx)
+                    }
+                })
                 .child(Input::new(input).h(px(size::CONTROL_FIELD)));
             if can_delete {
                 let delete = delete.clone();

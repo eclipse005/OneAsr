@@ -403,6 +403,12 @@ fn export_popover(app: &OneAsrApp, selected: usize, cx: &mut Context<OneAsrApp>)
     let confirm: ClickHandler =
         Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_history_export_dir(cx)));
 
+    let escape = std::rc::Rc::new(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+        if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+            this.history_export = None;
+            cx.notify();
+        }
+    }));
     Popover::new("history-export-popover")
         .open(open)
         .on_open_change(move |open, window, cx| on_open(open, window, cx))
@@ -432,6 +438,12 @@ fn export_popover(app: &OneAsrApp, selected: usize, cx: &mut Context<OneAsrApp>)
                 .flex()
                 .flex_col()
                 .gap(px(space::S3))
+                .on_key_down({
+                    let escape = escape.clone();
+                    move |ev: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                        escape(ev, window, cx)
+                    }
+                })
                 .child(
                     div()
                         .flex()

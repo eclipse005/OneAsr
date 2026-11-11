@@ -148,6 +148,9 @@ impl Render for OneAsrApp {
         div()
             .id("oneasr-root")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &crate::DismissOverlays, window, cx| {
+                this.dismiss_overlays(window, cx)
+            }))
             .size_full()
             .flex()
             .flex_col()

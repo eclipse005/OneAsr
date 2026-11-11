@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use oneasr_core::i18n::UiLang;
 use oneasr_core::normalize_source_language;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +124,33 @@ impl TimingDetail {
             .map(|(label, ms)| format!("{label} {}", oneasr_core::format_process_ms(*ms)))
             .collect()
     }
+}
+
+/// `6.5 倍速` / `6.5×` for the timing card header — media seconds ÷ wall-clock.
+///
+/// 端到端倍速：模型加载也算在分母里，所以和旁边的「总用时」同一个口径。
+/// 未知素材时长、没见过时钟、非有限值都给 `None`，宁可隐藏也不打印 `∞` / `NaN`。
+/// 超过 100× 小数位是噪音，取整。
+pub(crate) fn realtime_factor_label(
+    media_sec: Option<f64>,
+    process_ms: u64,
+    lang: UiLang,
+) -> Option<String> {
+    let media = media_sec.filter(|s| s.is_finite() && *s > 0.0)?;
+    let wall = process_ms as f64 / 1000.0;
+    if wall <= 0.0 {
+        return None;
+    }
+    let factor = media / wall;
+    let number = if factor >= 100.0 {
+        format!("{factor:.0}")
+    } else {
+        format!("{factor:.1}")
+    };
+    Some(match lang {
+        UiLang::Zh => format!("{number} 倍速"),
+        UiLang::En => format!("{number}×"),
+    })
 }
 
 /// 一份挂在任务上的文稿。
@@ -498,6 +526,34 @@ mod tests {
         t.total_ms = 14_000;
         assert_eq!(t.stage_rows(), vec!["转写 12 s", "打轴 900 ms"]);
         assert_eq!(t.total_label(), "14 s");
+    }
+
+    #[test]
+    fn realtime_factor_needs_usable_numbers() {
+        assert_eq!(realtime_factor_label(None, 37_000, UiLang::Zh), None);
+        assert_eq!(realtime_factor_label(Some(0.0), 37_000, UiLang::Zh), None);
+        assert_eq!(
+            realtime_factor_label(Some(f64::NAN), 37_000, UiLang::Zh),
+            None
+        );
+        assert_eq!(realtime_factor_label(Some(239.0), 0, UiLang::Zh), None);
+    }
+
+    #[test]
+    fn realtime_factor_is_media_over_the_same_wall_clock() {
+        assert_eq!(
+            realtime_factor_label(Some(239.0), 37_000, UiLang::Zh).as_deref(),
+            Some("6.5 倍速")
+        );
+        assert_eq!(
+            realtime_factor_label(Some(239.0), 37_000, UiLang::En).as_deref(),
+            Some("6.5×")
+        );
+        // 100× 以上不保留小数：位数会撑破卡片，且这个量级的小数没有意义。
+        assert_eq!(
+            realtime_factor_label(Some(10_000.0), 10_000, UiLang::En).as_deref(),
+            Some("1000×")
+        );
     }
 
     #[test]
