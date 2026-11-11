@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::button::{Toggle, ToggleVariants};
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -165,7 +164,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         // 原来六种控件平铺成一条，读的人分不出哪个是输入、哪个是结果。
         // 状态单独占一段：在文件名和参数按钮之间，右对齐并留出呼吸位。
         .child(status_tag(&status, task.status, &ink))
-        // 参数与文稿入口放在同一组：语言 / 分离 / 热词 后移，与「加文稿」
+        // 参数与文稿入口放在同一组：语言 / 热词 后移，与「加文稿」
         // 一起成为右侧可点的动作区；中间不再插分隔线。
         .child(
             div()
@@ -173,7 +172,6 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                 .items_center()
                 .gap(px(space::S2))
                 .child(language_chip(task, cx))
-                .child(vocal_chip(app, task, cx))
                 .child(hotword_chip(app, task, cx))
                 // 文稿入口：固定一个槽位，标签长短（加文稿 / 文稿 · 243 行）
                 // 不把后面的开始 / 更多按钮顶来顶去。
@@ -512,31 +510,6 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
         })
 }
 
-/// 人声分离 chip：原版 Toggle 的选中态就是"开"。
-///
-/// 未装 Demucs 权重时**只锁“打开”**：已经打开的仍可关掉，否则用户会被困在一个
-/// 跑不起来的开关上（契约 #9 要的是“禁用并说明原因”，不是不给退路）。
-fn vocal_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
-    let ink = crate::design::ink(cx);
-    let locked = task.status.locks_row_actions();
-    let blocker = app.demucs_blocker();
-    let tooltip = match blocker.as_deref() {
-        Some(reason) if !task.vocal_separation => i18n::separation_unavailable(reason),
-        _ => i18n::separation_tooltip(task.vocal_separation).to_owned(),
-    };
-    let id = task.id.clone();
-    Toggle::new(ElementId::Name(format!("vocal-{}", task.id).into()))
-        .outline()
-        .h(px(size::CONTROL_ROW))
-        .tooltip(tooltip)
-        .child(chip_body(IconName::AudioWaveform, t(L::SEP_ON), &ink))
-        .checked(task.vocal_separation)
-        .disabled(locked || (blocker.is_some() && !task.vocal_separation))
-        .on_click(cx.listener(move |this, on: &bool, _, cx| {
-            this.set_vocal_separation(&id, *on, cx);
-        }))
-}
-
 /// 每行热词组（契约 #10）：只在中文 / 英文行出现（core 的 `supports_hotwords`
 /// 是唯一判据）。换到其它语言时 `set_language` 已把绑定清掉，这里不再自己判断一次。
 ///
@@ -603,21 +576,6 @@ fn hotword_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> An
             menu
         })
         .into_any_element()
-}
-
-/// chip 的内部布局：图标 + 4px + 文字，统一 12px、次要色。
-fn chip_body(icon: IconName, label: &'static str, ink: &Ink) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(space::S1))
-        .child(Icon::new(icon).small().text_color(ink.muted))
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.fg)
-                .child(label),
-        )
 }
 
 /// 行内的文稿入口：把"这一行有没有文稿"变成看得见的状态。

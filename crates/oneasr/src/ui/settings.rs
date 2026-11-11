@@ -99,6 +99,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let s = &app.settings;
     let (asr_status, aligner_status) = app.engine_status();
+    let sensevoice_status = app.sensevoice_status();
 
     // ── 通用 ──────────────────────────────────────────────
     let general = section(
@@ -327,15 +328,15 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 cx,
             ))
             .child(path_row_open(
-                t(L::S_DEMUCS),
-                &s.resolved_demucs_model_dir().display().to_string(),
-                DirTarget::Demucs,
-                cx,
-            ))
-            .child(path_row_open(
                 t(L::S_SENSEVOICE_DIR),
                 &s.sensevoice_model_dir.display().to_string(),
                 DirTarget::SenseVoice,
+                cx,
+            ))
+            .child(download_row(
+                app,
+                DownloadTarget::SenseVoice,
+                &sensevoice_status,
                 cx,
             ))
             .child(

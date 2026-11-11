@@ -11,12 +11,13 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
-use crate::app::OneAsrApp;
+use crate::app::{DownloadTarget, OneAsrApp};
 use crate::design::ink;
 use crate::design::tokens::{fs, radius, size, space};
 use crate::i18n::{self, L, t};
@@ -79,12 +80,14 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .suffix(add_group),
     );
 
+    let banner = sensevoice_banner(app, cx);
+
     let Some(group) = app.hotword_current_group() else {
-        return div()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .gap(px(space::S4))
+        let mut view = div().flex_1().flex().flex_col().gap(px(space::S4));
+        if let Some(banner) = banner {
+            view = view.child(banner);
+        }
+        return view
             .child(tabs)
             .child(
                 div()
@@ -142,14 +145,17 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         );
     }
 
-    div()
+    let mut view = div()
         .flex_1()
         .min_h_0()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(space::S4))
-        .child(tabs)
+        .gap(px(space::S4));
+    if let Some(banner) = banner {
+        view = view.child(banner);
+    }
+    view.child(tabs)
         .child(
             div()
                 .id("hotword-chips")
@@ -176,6 +182,85 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 }),
         )
         .into_any_element()
+}
+
+/// 热词模型未就绪时的提示条：不挡住词表编辑，只把“为什么不会生效”和
+/// “去哪儿下载”说清楚。下载中显示真实进度与取消（契约 #41）。
+fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<AnyElement> {
+    let status = app.sensevoice_status();
+    if status.ready {
+        return None;
+    }
+    let ink = ink(cx);
+    let key = app.download_key(DownloadTarget::SenseVoice);
+    let busy = app.downloading.get(&key).copied();
+
+    let mut bar = div()
+        .id("hotword-model-banner")
+        .h(px(size::BANNER))
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(space::S3))
+        .px(px(space::S3))
+        .rounded(px(radius::CONTROL))
+        .bg(ink.accent_soft)
+        .child(
+            Icon::new(IconName::TriangleAlert)
+                .with_size(Size::Size(px(16.0)))
+                .text_color(ink.accent_fg),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(space::S1))
+                .child(
+                    div()
+                        .text_size(px(fs::BODY))
+                        .text_color(ink.accent_fg)
+                        .child(t(L::HW_MODEL_MISSING)),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.accent_fg)
+                        .child(t(L::HW_MODEL_HINT)),
+                ),
+        )
+        .child(div().flex_1());
+
+    if let Some(pct) = busy {
+        bar = bar
+            .child(
+                Progress::new(ElementId::Name("hotword-model-progress".into()))
+                    .value(pct as f32 / 100.0)
+                    .w(px(140.0)),
+            )
+            .child(
+                Button::new("hotword-model-cancel")
+                    .ghost()
+                    .small()
+                    .icon(IconName::X)
+                    .label(t(L::S_MODEL_CANCEL))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.cancel_download(DownloadTarget::SenseVoice, cx);
+                    })),
+            );
+    } else {
+        bar = bar.child(
+            Button::new("hotword-model-download")
+                .secondary()
+                .small()
+                .icon(IconName::Download)
+                .label(t(L::HW_MODEL_DOWNLOAD))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.download_model(DownloadTarget::SenseVoice, cx);
+                })),
+        );
+    }
+
+    Some(bar.into_any_element())
 }
 
 /// 顶条左侧：当前组有多少词。组名已经在 Tab 上，这里不重复。

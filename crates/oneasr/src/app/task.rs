@@ -71,9 +71,6 @@ pub struct Task {
     pub format: String,
     /// Source language short id (`zh`, `en`, …). Per-task; defaults from settings.
     pub language: String,
-    /// Run HTDemucs vocal separation for this task; defaults from settings,
-    /// overridable per row (same model as [`Self::language`]).
-    pub vocal_separation: bool,
     /// 本任务绑定的热词组 id（`None` = 不用热词）。按稳定 id 绑定，所以组改名
     /// 不会掉绑定；默认值来自 settings 的 `hotword_default_group`，可逐行覆盖。
     pub hotword_group: Option<String>,
@@ -307,12 +304,7 @@ impl Task {
     }
 
     /// Build a task; `language` is normalized to a catalog short id (e.g. `zh`).
-    /// `vocal_separation` is the settings default captured when the row is added.
-    pub fn from_path(
-        path: impl Into<PathBuf>,
-        language: impl Into<String>,
-        vocal_separation: bool,
-    ) -> Self {
+    pub fn from_path(path: impl Into<PathBuf>, language: impl Into<String>) -> Self {
         let path = path.into();
         let name = path
             .file_name()
@@ -331,7 +323,6 @@ impl Task {
             duration: DurationState::Probing,
             format,
             language: normalize_source_language(&language.into()),
-            vocal_separation,
             hotword_group: None,
             status: TaskStatus::Pending,
             error: None,
@@ -346,11 +337,6 @@ impl Task {
     /// Set source language (normalized to a known catalog id).
     pub fn set_language(&mut self, language: impl AsRef<str>) {
         self.language = normalize_source_language(language.as_ref());
-    }
-
-    /// Toggle per-task vocal separation.
-    pub fn set_vocal_separation(&mut self, enabled: bool) {
-        self.vocal_separation = enabled;
     }
 
     /// 绑定 / 解绑热词组（`None` = 不用热词）。
@@ -560,16 +546,14 @@ mod tests {
 
     #[test]
     fn task_ids_are_unique() {
-        let a = Task::from_path("a.wav", "zh", false);
-        let b = Task::from_path("b.wav", "en", true);
-        let c = Task::from_path("c.wav", "ja", false);
+        let a = Task::from_path("a.wav", "zh");
+        let b = Task::from_path("b.wav", "en");
+        let c = Task::from_path("c.wav", "ja");
         assert_ne!(a.id, b.id);
         assert_ne!(b.id, c.id);
         assert_ne!(a.id, c.id);
         assert_eq!(a.language, "zh");
         assert_eq!(b.language, "en");
-        assert!(!a.vocal_separation);
-        assert!(b.vocal_separation);
     }
 }
 

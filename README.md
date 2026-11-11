@@ -21,8 +21,6 @@ Everything runs on your machine — no cloud, no account.
 | **Transcribe** | audio / video | VAD → Qwen3-ASR → CTC alignment → smart segmentation | SRT / ASS / TXT |
 | **Transcript matching** | audio / video + a checked .txt / .srt | CTC alignment (recognition is skipped) | SRT / ASS |
 
-Optional vocal separation (HTDemucs) can run before either mode.
-
 ## Download
 
 Current version **[v2.0.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.0.0)** (click a file name to download):
@@ -69,7 +67,6 @@ Four screens of this build (same window size):
 - **Output options**: SRT / ASS / TXT, in any combination; saved next to the video by default
 - **Transcribe only**: tick TXT alone (no SRT / ASS) and the task stops at transcription — one sentence per line, cut on sentence punctuation; an aligner model is not needed at all
 - **Chinese script choice**: original / Simplified / Traditional (Chinese & Cantonese only; timing is unaffected)
-- **Vocal separation (optional)**: strips BGM / noise before transcribing
 - **Hotwords (optional)**: put the names and terms the model keeps mishearing in a list and the transcription gets them right; Chinese and English only (separate ~940 MB model download)
 - **GPU acceleration**: NVIDIA / AMD / Intel / Apple Silicon; falls back to CPU automatically when no discrete GPU is present
 
@@ -83,7 +80,6 @@ The installer ships **no** weights; models download from ModelScope on first use
 | Qwen3-ASR-1.7B-hf | ~4.1 GB | Higher accuracy |
 | omniASR-CTC-300M-v2-hf | ~1.3 GB | Required, shared by all ASR sizes |
 | Qwen3-ForcedAligner-0.6B-hf | ~1.8 GB | Optional — only if you switch the aligner |
-| HTDemucs v4 vocal weights | ~84 MB | Optional |
 | SenseVoiceSmall (hotword model) | ~940 MB | Optional — only when you use hotwords |
 
 Common setups total about 2.9–5.4 GB. Only the model download needs network; transcription itself runs offline.
@@ -96,7 +92,7 @@ The installer ships `oneasr-cli` (same pipeline as the GUI). Download the models
 oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --output "out.srt"
 ```
 
-`align` attaches a transcript (`--text script.txt`) and stamps it with timestamps without recognition; `render` re-renders a saved `timeline.json` into another preset without loading any models. `transcript inspect|split|polish` summarizes, re-segments or beautifies a script before alignment; `status` reports model readiness and `probe` reports a file's duration and media kind; `--events=json` streams machine-readable progress. `--txt` also writes a text transcript, `--script original|simplified|traditional` switches the Chinese glyph set, `--vocal-separation` separates vocals first, `--hotword-group <name>` uses a saved hotword group and `--hotwords <list>` takes an inline list (Chinese / English tasks). See `--help` for all options.
+`align` attaches a transcript (`--text script.txt`) and stamps it with timestamps without recognition; `render` re-renders a saved `timeline.json` into another preset without loading any models. `transcript inspect|split|polish` summarizes, re-segments or beautifies a script before alignment; `status` reports model readiness and `probe` reports a file's duration and media kind; `--events=json` streams machine-readable progress. `--txt` also writes a text transcript, `--script original|simplified|traditional` switches the Chinese glyph set, `--hotword-group <name>` uses a saved hotword group and `--hotwords <list>` takes an inline list (Chinese / English tasks). See `--help` for all options.
 
 ## Requirements
 
@@ -111,7 +107,6 @@ oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --out
 ## Tips
 
 - **Picking the wrong source language** is the most common failure; choose 粤语 for Cantonese, and 中文普通话 for other Chinese dialects
-- With heavy BGM / noise, turn on vocal separation first — accuracy improves a lot
 - The macOS build is unsigned: the DMG includes 安装 OneAsr.command + 安装说明.txt; follow the notes — the Terminal method is listed first and works on every macOS version
 - On Linux, extract the tar.gz into your home folder
 - On Linux, run `bash install-desktop.sh` from the portable package on first use — it registers the app icon and launcher (Linux does not embed icons in ELF executables)
@@ -124,7 +119,7 @@ Announced and discussed at: [LINUX DO](https://linux.do/) · [52pojie](https://w
 
 - This project's code: **MIT**
 - Model weights and their terms follow [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) and their hosts
-- Engines: [qwen3-asr-wgpu](https://github.com/eclipse005/qwen3-asr-wgpu) · [ctc-forced-aligner-wgpu](https://github.com/eclipse005/ctc-forced-aligner-wgpu) · [qwen3-aligner-wgpu](https://github.com/eclipse005/qwen3-aligner-wgpu) · [demucs-wgpu](https://github.com/eclipse005/demucs-wgpu)
+- Engines: [qwen3-asr-wgpu](https://github.com/eclipse005/qwen3-asr-wgpu) · [ctc-forced-aligner-wgpu](https://github.com/eclipse005/ctc-forced-aligner-wgpu) · [qwen3-aligner-wgpu](https://github.com/eclipse005/qwen3-aligner-wgpu)
 
 ## Star History
 

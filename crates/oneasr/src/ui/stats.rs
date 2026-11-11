@@ -176,7 +176,6 @@ fn kpi_grid(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
             t(L::STATS_TRANSCRIPT_TASKS),
             stats.transcript_tasks.to_string(),
         ),
-        (t(L::STATS_SEP_TASKS), stats.sep_tasks.to_string()),
         (t(L::STATS_LONGEST), longest),
         (t(L::STATS_FASTEST), fastest),
     ];

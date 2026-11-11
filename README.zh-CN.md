@@ -21,8 +21,6 @@
 | **转写** | 音视频 | VAD 分段 → Qwen3-ASR 转写 → CTC 词级打轴 → 智能断句 | SRT / ASS / TXT |
 | **文稿匹配** | 音视频 + 校对好的 .txt / .srt | CTC 对齐（跳过识别） | SRT / ASS |
 
-两种模式都可以先做人声分离（HTDemucs）。
-
 ## 下载安装
 
 当前版本 **[v2.0.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.0.0)**（点文件名即下载）：
@@ -69,7 +67,6 @@
 - **输出可选**：SRT / ASS / TXT 任意组合，默认与视频同目录
 - **仅转录**：只勾 TXT、不勾 SRT / ASS 时，任务转到转写为止——一行一句、按句末标点断句；完全不需要对齐模型
 - **简繁可选**：原文 / 简体 / 繁体（仅中文、粤语生效，不影响时间轴）
-- **人声分离（可选）**：转写前压掉 BGM / 噪声
 - **热词（可选）**：把总被听错的词（人名、品牌、术语）放进词表，转写就按你写的出；仅中文与英文（热词模型另下，约 940 MB）
 - **GPU 加速**：NVIDIA / AMD / Intel / Mac M 芯片；无独显自动走 CPU
 
@@ -83,7 +80,6 @@
 | Qwen3-ASR-1.7B-hf | ~4.1 GB | 更高精度 |
 | omniASR-CTC-300M-v2-hf | ~1.3 GB | 必需，所有 ASR 共用 |
 | Qwen3-ForcedAligner-0.6B-hf | ~1.8 GB | 可选 —— 切换对齐器时才需要 |
-| HTDemucs v4 人声权重 | ~84 MB | 可选 |
 | SenseVoiceSmall（热词模型） | ~940 MB | 可选 —— 用热词时才需要 |
 
 常用组合约 2.9～5.4 GB。仅下模型需要联网，转写过程可离线。
@@ -96,7 +92,7 @@
 oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --output "out.srt"
 ```
 
-`align` 挂文稿（`--text 文稿.txt`）打轴、不跑识别；`render` 从落盘的 `timeline.json` 免加载模型重渲染其它预设。`transcript inspect|split|polish` 在打轴之前读文稿 / 智能断句 / 美化；`status` 报模型就绪、`probe` 报文件的时长与类型；`--events=json` 输出逐行 JSON 进度。`--txt` 额外出 txt、`--script original|simplified|traditional` 切中文字形、`--vocal-separation` 先做人声分离、`--hotword-group <组名>` 用保存的热词组、`--hotwords <词表>` 直接给词表（仅中文 / 英文任务）。`--help` 看完整参数。
+`align` 挂文稿（`--text 文稿.txt`）打轴、不跑识别；`render` 从落盘的 `timeline.json` 免加载模型重渲染其它预设。`transcript inspect|split|polish` 在打轴之前读文稿 / 智能断句 / 美化；`status` 报模型就绪、`probe` 报文件的时长与类型；`--events=json` 输出逐行 JSON 进度。`--txt` 额外出 txt、`--script original|simplified|traditional` 切中文字形、`--hotword-group <组名>` 用保存的热词组、`--hotwords <词表>` 直接给词表（仅中文 / 英文任务）。`--help` 看完整参数。
 
 ## 配置要求
 
@@ -111,7 +107,6 @@ oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --out
 ## 提示
 
 - **语种选错**是最常见的翻车原因；粤语选「粤语」，其他中文方言一般选「中文普通话」
-- 带 BGM / 噪声先开「人声分离」，准得多
 - macOS 包未签名：dmg 里有「安装 OneAsr.command」+「安装说明.txt」，按说明装一次即可（说明里终端方式排在前面，任何版本都能用）
 - Linux 建议把 tar.gz 解压到用户目录
 - Linux 便携包首次使用运行 `bash install-desktop.sh`，注册应用图标和启动器（Linux 不会把图标嵌入 ELF 可执行文件）
@@ -124,7 +119,7 @@ oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --out
 
 - 本项目代码：**MIT**
 - 模型权重与协议以 [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) 及对应托管方为准
-- 引擎：[qwen3-asr-wgpu](https://github.com/eclipse005/qwen3-asr-wgpu) · [ctc-forced-aligner-wgpu](https://github.com/eclipse005/ctc-forced-aligner-wgpu) · [qwen3-aligner-wgpu](https://github.com/eclipse005/qwen3-aligner-wgpu) · [demucs-wgpu](https://github.com/eclipse005/demucs-wgpu)
+- 引擎：[qwen3-asr-wgpu](https://github.com/eclipse005/qwen3-asr-wgpu) · [ctc-forced-aligner-wgpu](https://github.com/eclipse005/ctc-forced-aligner-wgpu) · [qwen3-aligner-wgpu](https://github.com/eclipse005/qwen3-aligner-wgpu)
 
 ## 星标历史
 

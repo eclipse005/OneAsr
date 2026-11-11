@@ -517,7 +517,7 @@ mod tests {
     }
 
     fn task(name: &str) -> crate::app::task::Task {
-        crate::app::task::Task::from_path(name, "zh", false)
+        crate::app::task::Task::from_path(name, "zh")
     }
 
     fn settings() -> oneasr_core::Settings {

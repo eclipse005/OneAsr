@@ -4,8 +4,28 @@
 > 「4 已完成的」不要重做。
 >
 > 最后更新：2026-11-11 ｜ 代码基线 HEAD `94f6051`
-> 工作树干净 ｜ 八条门禁全绿（713 passed / 2 ignored）
+> 工作树：本次功能改动待提交（17 文件） ｜ 八条门禁全绿（713 passed / 2 ignored）
 > **未 push / 未打 tag / 未发版。**
+
+## 0.2 2026-11-11 功能优先（用户新指令）
+
+用户明确：**先把该实现的功能全部实现好，UI/UX 之后再用 gpui-kit 原生组件打磨**；
+同时**去掉人声分离**（Demucs）。本轮已完成两件，尚未提交：
+
+- **人声分离移除**：壳层/GUI/README/契约全清（`Task.vocal_separation`、队列 chip、设置
+  Demucs 目录、`DirTarget::Demucs`、runner 的 `--vocal-separation`、统计“人声分离”KPI、
+  i18n 文案）。**`oneasr-core` 引擎与 CLI 旗标暂留**（37k 行 / 557 tests），待用户决定
+  是否连引擎一起删；GUI 已无任何入口。
+- **SenseVoice 下载/就绪**：新增 `DownloadTarget::SenseVoice` 与 `sensevoice_status()`；
+  设置模型页有下载行，热词屏顶部 48px 就绪条（下载 / 真实进度 / 取消）。这是最后一个
+  “GUI 无法获取模型”的角色。
+
+验证：`cargo test --locked --offline -p oneasr-core -p oneasr` = 713 passed / 2 ignored；
+clippy / fmt 干净；`verify-i18n.py` 通过；真机截图 `target/after-remove-separation-queue.png`、
+`target/after-sensevoice-hotwords.png`、`target/after-sensevoice-settings-models.png`。
+
+下一批：设置/热词读取失败告知（#64）→ 旧壳量化 / 默认热词组 / 倍速 / 托盘 / Esc →
+#39（需要 core 的 `HotwordGroup.language` 字段）。
 
 ## 0.1 2026-11-11 同步自 master 的两个核心修复（已提交）
 

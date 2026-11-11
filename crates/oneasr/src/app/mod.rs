@@ -348,7 +348,6 @@ pub(crate) fn apply_row_params(source: &Task, rows: &mut [Task]) -> usize {
             continue;
         }
         row.language = source.language.clone();
-        row.vocal_separation = source.vocal_separation;
         row.hotword_group = reconcile_hotword_group(&row.language, source.hotword_group.clone());
         changed += 1;
     }
@@ -768,11 +767,7 @@ impl OneAsrApp {
             if self.tasks.iter().any(|t| t.path == path) {
                 continue;
             }
-            let mut task = Task::from_path(
-                path,
-                self.settings.language.clone(),
-                self.settings.vocal_separation,
-            );
+            let mut task = Task::from_path(path, self.settings.language.clone());
             // 新任务默认绑设置里的那个热词组（core 的 `new_task_group`）；
             // 语言不支持热词时不绑，免得挂一个永远不生效的绑定。
             task.hotword_group =
@@ -963,6 +958,20 @@ impl OneAsrApp {
         )
     }
 
+    /// 热词粗转模型（SenseVoiceSmall）的就绪状态：热词屏的提示条与设置屏的下载行共用。
+    pub fn sensevoice_status(&self) -> EngineStatus {
+        let err = oneasr_core::asr::check_sensevoice_model_dir(
+            &self.settings.resolved_sensevoice_model_dir(),
+        )
+        .err();
+        EngineStatus {
+            label: oneasr_core::ModelId::SenseVoiceSmall.as_str().to_owned(),
+            ready: err.is_none(),
+            skipped: None,
+            reason: err.map(|e| e.to_string()),
+        }
+    }
+
     /// 当前选中的那一行（右栏与文稿屏共用）。
     pub(crate) fn selected_task(&self) -> Option<&Task> {
         let id = self.selected.as_deref()?;
@@ -1107,20 +1116,11 @@ impl OneAsrApp {
         }
     }
 
-    /// 人声分离能不能用：未装 Demucs 权重时 chip 要禁用并说明原因（契约 #9）。
-    /// 判据来自 core，壳不自己看目录里有什么。
-    pub fn demucs_blocker(&self) -> Option<String> {
-        oneasr_core::check_demucs_model_dir(&self.settings.resolved_demucs_model_dir())
-            .err()
-            .map(|e| e.to_string())
-    }
-
     /// 在系统文件管理器里打开某个角色的模型目录（契约 #47）。
     pub(crate) fn open_model_folder(&mut self, target: DirTarget, cx: &mut Context<Self>) {
         let dir = match target {
             DirTarget::Asr => self.settings.asr_model_dir.clone(),
             DirTarget::Aligner => self.settings.aligner_model_dir.clone(),
-            DirTarget::Demucs => self.settings.resolved_demucs_model_dir(),
             DirTarget::SenseVoice => self.settings.resolved_sensevoice_model_dir(),
             DirTarget::Output => self.settings.resolved_output_dir(),
         };
@@ -1164,7 +1164,7 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    /// 把这一行的语言 / 人声分离 / 热词组套到其它行（跳过运行中的行）。
+    /// 把这一行的语言 / 热词组套到其它行（跳过运行中的行）。
     pub(crate) fn apply_task_to_all(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(source) = self.tasks.iter().find(|t| t.id == id).cloned() else {
             return;
@@ -1207,14 +1207,6 @@ impl OneAsrApp {
                 let _ = crate::shell::open_containing_folder(&path);
             }
             None => self.notice = Some(Notice::warn(crate::i18n::t(L::TASK_NO_OUTPUT))),
-        }
-        cx.notify();
-    }
-
-    /// 改某一行的人声分离开关。
-    pub(crate) fn set_vocal_separation(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
-        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
-            t.vocal_separation = on;
         }
         cx.notify();
     }
@@ -1726,7 +1718,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn task(name: &str) -> Task {
-        let mut task = Task::from_path(PathBuf::from(name), "zh", false);
+        let mut task = Task::from_path(PathBuf::from(name), "zh");
         task.id = name.to_owned();
         task
     }
@@ -1768,7 +1760,6 @@ mod tests {
         assert_eq!(n, 1);
         assert_eq!(rows[1].language, "zh", "运行中的行被改了");
         assert_eq!(rows[2].language, "en");
-        assert_eq!(rows[2].vocal_separation, source.vocal_separation);
     }
 
     /// 删中间一行不打乱其余顺序；撤销要把整份队列与选中行一起还原。
@@ -1971,7 +1962,6 @@ mod tests {
         let asr = oneasr_core::ModelId::Qwen3Asr17B;
         s.select_asr_model(asr);
         apply_dir_pick(&mut s, DirTarget::Asr, PathBuf::from("D:/models/custom"));
-        s.demucs_model_dir = PathBuf::from("D:/models/demucs-old");
         assert_eq!(s.asr_dir_for(asr), PathBuf::from("D:/models/custom"));
 
         reset_model_dirs(&mut s);
@@ -1982,10 +1972,6 @@ mod tests {
             s.asr_dir_for(asr),
             oneasr_core::model::resolve_model_dir(asr.as_str()),
             "目录没有回到安装布局"
-        );
-        assert_eq!(
-            s.demucs_model_dir,
-            oneasr_core::model::default_demucs_model_dir()
         );
     }
 
@@ -2147,6 +2133,7 @@ fn is_current_run(running: Option<&str>, id: &str) -> bool {
 pub enum DownloadTarget {
     Asr,
     Aligner,
+    SenseVoice,
 }
 
 /// 历史导出面板：可选格式（并集）与当前勾选的格式。
@@ -2156,12 +2143,11 @@ pub(crate) struct HistoryExport {
     pub(crate) available: std::collections::BTreeSet<String>,
 }
 
-/// 设置屏里能选目录的五个位置。
+/// 设置屏里能选目录的四个位置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirTarget {
     Asr,
     Aligner,
-    Demucs,
     SenseVoice,
     Output,
 }
@@ -2171,7 +2157,6 @@ impl DirTarget {
         match self {
             DirTarget::Asr => crate::i18n::t(L::S_ASR_DIR),
             DirTarget::Aligner => crate::i18n::t(L::S_ALIGN_DIR),
-            DirTarget::Demucs => crate::i18n::t(L::S_DEMUCS),
             DirTarget::SenseVoice => crate::i18n::t(L::S_SENSEVOICE_DIR),
             DirTarget::Output => crate::i18n::t(L::S_OUTPUT_DIR),
         }
@@ -2192,7 +2177,6 @@ fn apply_dir_pick(settings: &mut Settings, target: DirTarget, path: PathBuf) {
         DirTarget::Aligner => {
             settings.set_aligner_dir(path);
         }
-        DirTarget::Demucs => settings.demucs_model_dir = path,
         DirTarget::SenseVoice => settings.sensevoice_model_dir = path,
         DirTarget::Output => {
             settings.output_dir = path;
@@ -2210,7 +2194,6 @@ fn reset_model_dirs(settings: &mut Settings) {
     let align = oneasr_core::ModelId::parse_aligner(&settings.aligner_model);
     settings.asr_model_dir = settings.asr_dir_for(asr);
     settings.aligner_model_dir = settings.aligner_dir_for(align);
-    settings.demucs_model_dir = oneasr_core::model::default_demucs_model_dir();
     settings.sensevoice_model_dir = oneasr_core::model::default_sensevoice_model_dir();
 }
 
@@ -2219,6 +2202,7 @@ fn model_download_key(settings: &Settings, which: DownloadTarget) -> String {
     match which {
         DownloadTarget::Asr => settings.asr_model.clone(),
         DownloadTarget::Aligner => settings.aligner_model.clone(),
+        DownloadTarget::SenseVoice => oneasr_core::ModelId::SenseVoiceSmall.as_str().to_owned(),
     }
 }
 
@@ -2348,7 +2332,7 @@ impl OneAsrApp {
                 .map(|t| t.elapsed().as_millis() as u64)
                 .unwrap_or(0),
             lang: task.language.clone(),
-            sep: task.vocal_separation,
+            sep: false,
             transcript: task.transcript.is_some(),
             ok,
             cues,
@@ -2409,6 +2393,11 @@ impl OneAsrApp {
                 oneasr_core::ModelId::parse_aligner(&self.settings.aligner_model),
                 self.settings.aligner_model_dir.clone(),
                 self.settings.aligner_model.clone(),
+            ),
+            DownloadTarget::SenseVoice => (
+                oneasr_core::ModelId::SenseVoiceSmall,
+                self.settings.resolved_sensevoice_model_dir(),
+                oneasr_core::ModelId::SenseVoiceSmall.as_str().to_owned(),
             ),
         };
         let handle = oneasr_core::DownloadHandle::new(model_id, dir);

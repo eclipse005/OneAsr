@@ -87,9 +87,6 @@ pub fn build_args(settings: &Settings, task: &Task, app_root: &Path) -> Vec<Stri
     }
     args.push("--preset".into());
     args.push(settings.subtitle_length_preset.clone());
-    if task.vocal_separation {
-        args.push("--vocal-separation".into());
-    }
     if script.is_none()
         && let Some(group) = &task.hotword_group
     {
@@ -220,7 +217,7 @@ mod tests {
     }
 
     fn task() -> Task {
-        Task::from_path("C:/tmp/会议录音.wav", "zh", false)
+        Task::from_path("C:/tmp/会议录音.wav", "zh")
     }
 
     /// 参数表是契约：`transcribe` 子命令 + 输入 + app-root + 事件开关必须在。
@@ -275,13 +272,8 @@ mod tests {
     #[test]
     fn row_switches_are_opt_in() {
         let mut t = task();
-        let args = build_args(&settings(), &t, Path::new("C:/app"));
-        assert!(!args.iter().any(|a| a == "--vocal-separation"));
-
-        t.vocal_separation = true;
         t.hotword_group = Some("g1".into());
         let args = build_args(&settings(), &t, Path::new("C:/app"));
-        assert!(args.iter().any(|a| a == "--vocal-separation"));
         assert!(args.windows(2).any(|w| w == ["--hotword-group", "g1"]));
     }
 

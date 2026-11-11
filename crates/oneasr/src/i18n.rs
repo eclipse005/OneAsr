@@ -88,7 +88,6 @@ pub mod L {
         Str::new("已删除这一行，可以撤销", "Row removed, undo is available");
     pub const SCRIPT_REMOVED_UNDO: Str =
         Str::new("已移除文稿，可以撤销", "Script removed, undo is available");
-    pub const SEP_ON: Str = Str::new("分离", "Sep");
     pub const HW_CHIP_TOOLTIP: Str = Str::new("这一行用哪个热词组", "Hotword group for this row");
     pub const HW_CHIP_NONE: Str = Str::new("无热词", "No hotwords");
     pub const SCRIPT_ATTACH: Str = Str::new("加文稿", "Add script");
@@ -209,6 +208,15 @@ pub mod L {
         "No groups yet — use + in the top right",
     );
     pub const HW_GROUP_EMPTY: Str = Str::new("这一组还没有词", "This group has no words yet");
+    pub const HW_MODEL_MISSING: Str = Str::new(
+        "热词模型未就绪：SenseVoiceSmall",
+        "Hotword model missing: SenseVoiceSmall",
+    );
+    pub const HW_MODEL_HINT: Str = Str::new(
+        "下载后才能用热词，约 940 MB",
+        "Download it to use hotwords, about 940 MB",
+    );
+    pub const HW_MODEL_DOWNLOAD: Str = Str::new("下载 940 MB", "Download 940 MB");
     pub const HW_UNNAMED: Str = Str::new("未命名", "Untitled");
     pub const HW_DELETE_GROUP: Str = Str::new("删除这个词组", "Delete this group");
     pub const HW_DELETE_GROUP_TIP: Str = Str::new(
@@ -251,7 +259,6 @@ pub mod L {
     pub const STATS_FAILED: Str = Str::new("失败", "Failed");
     pub const STATS_OK: Str = Str::new("成功", "Succeeded");
     pub const STATS_TRANSCRIPT_TASKS: Str = Str::new("文稿匹配", "Script matched");
-    pub const STATS_SEP_TASKS: Str = Str::new("人声分离", "Vocal separation");
     pub const STATS_LONGEST: Str = Str::new("最长单条", "Longest media");
     pub const STATS_FASTEST: Str = Str::new("最快倍速", "Best speed");
     pub const STATS_BY_WEEKDAY: Str = Str::new("按星期", "By weekday");
@@ -363,8 +370,8 @@ pub mod L {
 
     // ---- 设置屏：模型 ----
     pub const S_MODELS_DESC: Str = Str::new(
-        "转写、对齐、人声分离、热词粗转各自的权重目录",
-        "Weight folders for recognition, alignment, separation and hotword recall",
+        "转写、对齐、热词粗转各自的权重目录",
+        "Weight folders for recognition, alignment and hotword recall",
     );
     pub const S_ASR_MODEL: Str = Str::new("转写模型", "Recognition model");
     pub const S_ASR_MODEL_DESC: Str = Str::new(
@@ -378,7 +385,6 @@ pub mod L {
         "Not needed when only TXT is written",
     );
     pub const S_ALIGN_DIR: Str = Str::new("对齐模型目录", "Aligner folder");
-    pub const S_DEMUCS: Str = Str::new("人声分离权重", "Vocal separation weights");
     pub const S_SENSEVOICE_DIR: Str = Str::new("热词模型目录", "Hotword model folder");
     pub const S_MODEL_READY: Str = Str::new("已就绪", "Ready");
     pub const S_MODEL_MISSING: Str = Str::new("权重不在位", "Weights missing");
@@ -523,25 +529,6 @@ pub fn cleared_undo(n: usize) -> String {
         UiLang::Zh => format!("已清空 {n} 个任务"),
         UiLang::En if n == 1 => "Cleared 1 task".to_owned(),
         UiLang::En => format!("Cleared {n} tasks"),
-    }
-}
-
-/// `分离：开 / 关` 的 tooltip。
-pub fn separation_tooltip(on: bool) -> &'static str {
-    match (ui_lang(), on) {
-        (UiLang::Zh, true) => "人声分离：开",
-        (UiLang::Zh, false) => "人声分离：关",
-        (UiLang::En, true) => "Vocal separation: on",
-        (UiLang::En, false) => "Vocal separation: off",
-    }
-}
-
-/// `人声分离不可用：…` / `Vocal separation unavailable: …`（未装 Demucs 权重时）。
-/// 禁用按钮必须说清为什么：只灰下去不说原因，用户只能去猜（契约 #9）。
-pub fn separation_unavailable(reason: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("人声分离不可用：{reason}"),
-        UiLang::En => format!("Vocal separation unavailable: {reason}"),
     }
 }
 

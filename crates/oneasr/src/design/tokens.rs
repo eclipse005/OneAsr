@@ -159,6 +159,8 @@ pub mod size {
     pub const NAV_ICON: f32 = 20.0;
     /// 底部状态栏高度。
     pub const STATUS_BAR: f32 = 28.0;
+    /// 屏内提示条（热词模型未就绪等）。
+    pub const BANNER: f32 = 48.0;
     /// 控件高度。
     pub const CONTROL: f32 = 32.0;
     pub const CONTROL_SM: f32 = 24.0;
