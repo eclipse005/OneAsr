@@ -157,10 +157,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     if let Some(banner) = banner {
         view = view.child(banner);
     }
-    view = view
-        .child(tabs)
-        .child(default_row(app, cx))
-        .child(group_language_row(app, cx));
+    view = view.child(tabs).child(meta_row(app, cx));
     view.child(
         div()
             .id("hotword-chips")
@@ -268,21 +265,37 @@ fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Any
     Some(bar.into_any_element())
 }
 
-/// 默认组一行：当前组设为默认 + 「新任务默认用热词」开关。
-///
-/// 两个状态都住在 `HotwordStore` 里，和词表一起由「保存热词」落盘；
-/// 这里不复制“新任务绑哪组”的规则（`add_paths` 直接问 `new_task_group()`）。
-fn default_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
+/// 当前组的元信息：默认组、新任务默认、适用语言。三件事挤在一行，词表区上移。
+fn meta_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
     let ink = ink(cx);
     let Some(current) = app.hotword_current() else {
         return div();
     };
+    let Some(group) = app.hotword_current_group() else {
+        return div();
+    };
     let is_default = app.hotwords.default_group_id().as_deref() == Some(current.as_str());
     let enabled = app.hotwords.default_group_enabled;
+    let current_lang = match group.language.as_str() {
+        "zh" => 1,
+        "en" => 2,
+        _ => 0,
+    };
+    let labels = [t(L::HW_LANG_ANY), t(L::HW_LANG_ZH), t(L::HW_LANG_EN)];
+    let buttons: Vec<Button> = labels
+        .iter()
+        .enumerate()
+        .map(|(ix, label)| {
+            Button::new(ElementId::Name(format!("hw-lang-{ix}").into()))
+                .label(*label)
+                .selected(ix == current_lang)
+        })
+        .collect();
     div()
         .flex()
         .items_center()
         .gap(px(space::S2))
+        .flex_wrap()
         .pb(px(space::S2))
         .child(
             Button::new("hw-default")
@@ -313,40 +326,7 @@ fn default_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
                 .text_color(ink.faint)
                 .child(t(L::HW_DEFAULT_ENABLED)),
         )
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(t(L::HW_DEFAULT_HINT)),
-        )
-}
-
-/// 组的适用语言（#39）：不限 / 中文 / English。换语言会解绑不匹配的队列行。
-fn group_language_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
-    let ink = ink(cx);
-    let Some(group) = app.hotword_current_group() else {
-        return div();
-    };
-    let current = match group.language.as_str() {
-        "zh" => 1,
-        "en" => 2,
-        _ => 0,
-    };
-    let labels = [t(L::HW_LANG_ANY), t(L::HW_LANG_ZH), t(L::HW_LANG_EN)];
-    let buttons: Vec<Button> = labels
-        .iter()
-        .enumerate()
-        .map(|(ix, label)| {
-            Button::new(ElementId::Name(format!("hw-lang-{ix}").into()))
-                .label(*label)
-                .selected(ix == current)
-        })
-        .collect();
-    div()
-        .flex()
-        .items_center()
-        .gap(px(space::S2))
-        .pb(px(space::S2))
+        .child(div().w(px(1.0)).h(px(16.0)).bg(ink.border))
         .child(
             div()
                 .text_size(px(fs::META))
@@ -367,6 +347,12 @@ fn group_language_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
                         this.set_hotword_group_language(language, cx);
                     }
                 })),
+        )
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(t(L::HW_DEFAULT_HINT)),
         )
 }
 
