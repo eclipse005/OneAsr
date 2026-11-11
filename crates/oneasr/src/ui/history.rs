@@ -105,7 +105,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     }
 
     if entries.is_empty() {
-        content = content.child(empty_body(&ink));
+        content = content.child(empty_body(&ink, cx));
         return content.into_any_element();
     }
 
@@ -500,7 +500,7 @@ fn export_popover(app: &OneAsrApp, selected: usize, cx: &mut Context<OneAsrApp>)
         })
 }
 
-fn empty_body(ink: &crate::design::Ink) -> AnyElement {
+fn empty_body(ink: &crate::design::Ink, cx: &mut Context<OneAsrApp>) -> AnyElement {
     div()
         .flex_1()
         .h_full()
@@ -511,6 +511,7 @@ fn empty_body(ink: &crate::design::Ink) -> AnyElement {
         .items_center()
         .justify_center()
         .gap(px(space::S3))
+        .bg(ink.raised)
         .child(
             Icon::new(IconName::FolderClock)
                 .with_size(Size::Large)
@@ -528,6 +529,15 @@ fn empty_body(ink: &crate::design::Ink) -> AnyElement {
                 .text_size(px(fs::BODY))
                 .text_color(ink.muted)
                 .child(t(L::HISTORY_EMPTY_HINT)),
+        )
+        .child(
+            Button::new("history-go-queue")
+                .secondary()
+                .icon(IconName::ArrowLeft)
+                .label(t(L::GUIDE_GO_QUEUE))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.go_screen(crate::ui::Screen::Queue, window, cx);
+                })),
         )
         .into_any_element()
 }

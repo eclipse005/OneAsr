@@ -346,6 +346,14 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
                     this.pick_transcript(&id, cx);
                 })),
         );
+    } else {
+        actions = actions.child(
+            Button::new("tr-go-queue")
+                .secondary()
+                .icon(IconName::ArrowLeft)
+                .label(t(L::GUIDE_GO_QUEUE))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_to_queue(cx))),
+        );
     }
 
     div()
@@ -356,8 +364,9 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
         .flex()
         .items_center()
         .justify_center()
-        // 与队列空态同一套：直接落在画布上（不铺一块灰底），大号事实 + 一个真动作。
+        // 与队列 / 统计空态同一套：整块地面降一档（raised），大号事实 + 一个真动作。
         // h_full：非队列屏外面还套了一层普通 div，光靠 flex_1 只会得到一条灰横幅。
+        .bg(ink.raised)
         .child(
             div()
                 .flex()
