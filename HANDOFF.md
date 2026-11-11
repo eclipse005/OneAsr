@@ -3,9 +3,31 @@
 > **给接手的 AI**：先看「0 接手第一步」，再看「3 下一步做什么」，从 3.A 的第一条 ⬜ 开始。
 > 「4 已完成的」不要重做。
 >
-> 最后更新：2026-11-07 18:10 ｜ 代码基线 HEAD `6ac46fb`
-> 工作树干净 ｜ 七条门禁全绿（690 passed / 2 ignored）
+> 最后更新：2026-11-11 ｜ 代码基线 HEAD `94f6051`
+> 工作树干净 ｜ 八条门禁全绿（713 passed / 2 ignored）
 > **未 push / 未打 tag / 未发版。**
+
+## 0.1 2026-11-11 同步自 master 的两个核心修复（已提交）
+
+分叉点 `fdc8d08` 之后 master 只多了 3 个提交，其中两个和 UI 无关、gpui-kit 一直缺：
+
+- `156fd9b` **文稿编码契约**（cherry-pick master `33cfc27`）：新增
+  `crates/oneasr-core/src/text_decode.rs`，文稿「字节 → 文字」只走这一层，契约是
+  **看不懂就失败**：BOM（UTF-8 / UTF-16 LE·BE，UTF-32 拒绝）→ 无 BOM 含 NUL 判非文本
+  → 严格 UTF-8（截断拒绝）→ 最后 GB18030 兜底；`Transcript.encoding` 记录按哪种编码
+  读的，`read_transcript` 返回 `TranscriptError`（文案按语言在展示时取）。
+  依赖只把 `encoding_rs` 提成直接依赖（原本就在依赖图里）。
+- `4805604` 壳侧跟上上一条：三处测试构造的 `Transcript` 补 `encoding: None`，两处
+  `Notice::error` 改 `err.to_string()`。等价于 master `8de6789`，但按 gpui-kit 的文件重写。
+- `94f6051` **字幕按首末字取时间**（取 master `0562756` 的 `sentence_boundary` 三件套）：
+  `LineSpan` 从词下标改为字符下标、新增 `CharStream`，修掉「文稿每句按原文断句，
+  但文本落后于声音」的累积偏移；master 实测 64/243 条延迟 >50ms、最大 +2.74s。
+  master 那份提交里的版本号 / README / `docs/release-notes/v1.4.1.md` 属于 1.4.x
+  线，**没有搬**。
+
+当前门禁：八条全绿，测试 **713 passed / 2 ignored**（原 690 / 2；新增 47 条来自上面两个
+提交的测试）。真机抽验：GBK 文稿 `transcript inspect --json` 输出
+`"encoding":"gb18030"` 且正文正确，并给出「按 GB18030 读取」的提示行。
 
 ## 0.0 2026-11-07 接手后的变更（用户当面拍板，已提交）
 
