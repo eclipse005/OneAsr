@@ -95,11 +95,12 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let s = &app.settings;
     let (asr_status, aligner_status) = app.engine_status();
     let sensevoice_status = app.sensevoice_status();
+    let wide = window.viewport_size().width >= px(1500.0);
 
     // ── 通用 ──────────────────────────────────────────────
     let general = section(
@@ -584,6 +585,24 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         _ => general.into_any_element(),
     };
 
+    let body = if wide {
+        div()
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(px(space::S6))
+            .child(div().flex_1().min_w_0().max_w(px(1120.0)).child(active))
+            .child(status_rail(
+                &ink,
+                &asr_status,
+                &aligner_status,
+                &sensevoice_status,
+            ))
+            .into_any_element()
+    } else {
+        div().w_full().child(active).into_any_element()
+    };
+
     div()
         .flex_1()
         .min_h_0()
@@ -598,9 +617,86 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .min_h_0()
                 .w_full()
                 .overflow_y_scrollbar()
-                .child(active),
+                .child(body),
         )
         .into_any_element()
+}
+
+/// 宽窗口右栏：当前三个引擎的就绪状态与配置文件。给 1920 宽屏一个稳定的右沿，
+/// 表单本身限宽 1120，避免标签和控件被拉到两端。
+fn status_rail(
+    ink: &Ink,
+    asr: &crate::app::EngineStatus,
+    aligner: &crate::app::EngineStatus,
+    sensevoice: &crate::app::EngineStatus,
+) -> Div {
+    let config = oneasr_core::paths::settings_path();
+    div()
+        .w(px(300.0))
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(px(space::S4))
+        .pt(px(space::S2))
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.fg)
+                .child(t(L::S_STATUS)),
+        )
+        .child(rail_row(asr, ink))
+        .child(rail_row(aligner, ink))
+        .child(rail_row(sensevoice, ink))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(space::S1))
+                .pt(px(space::S3))
+                .border_t_1()
+                .border_color(ink.border)
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .child(t(L::S_CONFIG_FILE)),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.muted)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(config.display().to_string()),
+                ),
+        )
+}
+
+fn rail_row(status: &crate::app::EngineStatus, ink: &Ink) -> Div {
+    let (state, color) = if status.skipped.is_some() {
+        (t(L::ENGINE_SKIPPED), ink.muted)
+    } else if status.ready {
+        (t(L::S_MODEL_READY), ink.success)
+    } else {
+        (t(L::S_MODEL_MISSING), ink.warn)
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .child(div().size(px(6.0)).rounded_full().bg(color))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(fs::META))
+                .text_color(ink.fg)
+                .child(status.label.clone()),
+        )
+        .child(div().text_size(px(fs::META)).text_color(color).child(state))
 }
 
 // ── 区块积木 ────────────────────────────────────────────────────

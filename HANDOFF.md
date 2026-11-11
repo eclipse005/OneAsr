@@ -446,6 +446,12 @@ Electron 源码在主仓提交 `39ff26a`（工作树当前没有 `apps/`，从 g
 | 文稿 / 历史空态 | 两者与队列同用 raised 底；无任务 / 无历史时给「去队列」真动作；历史表格贴边对齐 | `target/polish-transcript-empty.png`；历史当前有 1 条真实记录（`polish-history-empty.png` 实为表格态，未清空用户历史）✓ |
 | 历史紧凑表 | 窗口 <1000 时文件名列 480→360，语言/时长列不被挤出视口 | `target/polish-history-compact2.png`（896×568）✓ |
 | 文稿内容 / 紧凑 | 4 行文稿在 896 宽自动换行，序号与字数右沿对齐；工具栏不溢出 | `target/polish-transcript-content.png` / `polish-transcript-compact.png` ✓ |
+| 默认启动 / 全屏队列 | 空态 560 宽 + 唯一实心「添加」，顶条添加降 ghost | `target/default-queue2.png` / `full3-queue.png` ✓ |
+| 全屏设置 | ≥1500 显示右栏（三引擎就绪 / 配置文件），表单限宽 1120 | `target/full2-settings.png`；1180 无右栏 `default-settings.png` ✓ |
+| 全屏指南 | 「开始使用」标题 + 980 步进列 | `target/full2-guide.png` / `default-guide.png` ✓ |
+| 全屏文稿 | 列表限宽 1100（约 72 字度量），右侧留白 | `target/full3-transcript.png` ✓ |
+| 全屏历史 | 文件名列 1000，语言/时长不被挤出 | `target/full2-history.png` ✓ |
+| 全屏统计 | 低数据行内联，趋势 2/3 + 本次会话 | `target/full2-stats.png` ✓ |
 
 **仍未验**：文件对话框实际选文件/目录（系统模态，后台不能代选）、悬停浮层（倍速 / 时序卡）、
 托盘图标文字与三个平台的标题栏、崩溃日志制造 panic、#78 的 7 步 tour（未实现）。

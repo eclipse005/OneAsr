@@ -299,6 +299,11 @@ pub mod L {
     pub const STATS_TREND_FULL: Str = Str::new("满格 ≥1 小时", "Full bar ≥ 1 h");
 
     // ---- 指南屏 ----
+    pub const GUIDE_TITLE: Str = Str::new("开始使用", "Get started");
+    pub const GUIDE_HINT: Str = Str::new(
+        "三步之后，音频就变成字幕",
+        "Three steps from audio to subtitles",
+    );
     pub const GUIDE_STEP_MODEL: Str = Str::new("模型", "Models");
     pub const GUIDE_STEP_OUTPUT: Str = Str::new("输出格式", "Output format");
     pub const GUIDE_STEP_FILE: Str = Str::new("转第一个文件", "Run your first file");
@@ -415,6 +420,7 @@ pub mod L {
     );
     pub const S_ALIGN_DIR: Str = Str::new("对齐模型目录", "Aligner folder");
     pub const S_SENSEVOICE_DIR: Str = Str::new("热词模型目录", "Hotword model folder");
+    pub const S_STATUS: Str = Str::new("当前状态", "Status");
     pub const S_MODEL_STATE: Str = Str::new("权重状态", "Weights");
     pub const S_MODEL_READY: Str = Str::new("已就绪", "Ready");
     pub const S_MODEL_MISSING: Str = Str::new("权重不在位", "Weights missing");

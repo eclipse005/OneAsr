@@ -208,6 +208,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex_1()
         .min_h_0()
         .w_full()
+        .max_w(px(1100.0))
         .overflow_y_scrollbar()
         // 列表贴边：与顶条之间只留一条 1px 线，不再把整列框进一张卡片。
         .border_t_1()

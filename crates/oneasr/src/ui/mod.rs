@@ -192,7 +192,7 @@ impl OneAsrApp {
                 let content: AnyElement = match self.screen {
                     Screen::Queue => queue::render(self, cx).into_any_element(),
                     Screen::Transcript => transcript::render(self, cx),
-                    Screen::Settings => settings::render(self, cx),
+                    Screen::Settings => settings::render(self, window, cx),
                     Screen::Hotwords => hotwords::render(self, window, cx),
                     Screen::Stats => stats::render(self, cx),
                     Screen::History => history::render(self, window, cx),

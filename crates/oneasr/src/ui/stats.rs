@@ -237,7 +237,7 @@ fn year_section(
                 .border_color(ink.border)
                 .flex()
                 .items_center()
-                .justify_between()
+                .gap(px(space::S3))
                 .child(
                     div()
                         .text_size(px(fs::META))

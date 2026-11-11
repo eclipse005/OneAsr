@@ -21,7 +21,7 @@ use crate::i18n::{self, L, t};
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let ink = ink(cx);
     if app.tasks.is_empty() {
-        return empty_state(&ink).into_any_element();
+        return empty_state(&ink, cx).into_any_element();
     }
 
     let mut list = div()
@@ -50,7 +50,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
 ///
 /// 虚线框把空态读成一个"待填的容器"，用户明确不喜欢；现在是整块地面降一档
 /// （raised），中间只有一句大号事实与一句做法，字级用 SECTION / BODY 两档拉开。
-fn empty_state(ink: &Ink) -> Div {
+fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
     div()
         .flex_1()
         .h_full()
@@ -62,10 +62,12 @@ fn empty_state(ink: &Ink) -> Div {
         .bg(ink.raised)
         .child(
             div()
+                .w_full()
+                .max_w(px(560.0))
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(space::S2))
+                .gap(px(space::S3))
                 .child(
                     Icon::new(IconName::AudioLines)
                         .with_size(Size::Large)
@@ -83,6 +85,30 @@ fn empty_state(ink: &Ink) -> Div {
                         .text_size(px(fs::BODY))
                         .text_color(ink.muted)
                         .child(t(L::QUEUE_EMPTY_HINT)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S2))
+                        .child(
+                            Button::new("queue-empty-add")
+                                .primary()
+                                .icon(IconName::Plus)
+                                .label(t(L::QUEUE_ADD))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.pick_files(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("queue-empty-guide")
+                                .ghost()
+                                .icon(IconName::Compass)
+                                .label(t(L::NAV_GUIDE))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.go_screen(crate::ui::Screen::Guide, window, cx);
+                                })),
+                        ),
                 ),
         )
 }
@@ -721,11 +747,12 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .icon(IconName::Plus)
                 .label(t(L::QUEUE_ADD))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx)));
-            // 空队列时「添加」才是这一屏的主操作；有任务时主操作让给「全部开始」。
+            // 空队列的主操作在空态里（居中、唯一实心）；顶条只留一个低权入口。
+            // 有任务时主操作让给「全部开始」，顶条「添加」降为次级。
             if has_tasks {
                 add.secondary()
             } else {
-                add.primary()
+                add.ghost()
             }
         })
         .into_any_element()

@@ -199,7 +199,26 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex()
         .flex_col()
         .gap(px(space::S5))
-        .child(steps)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(space::S1))
+                .child(
+                    div()
+                        .text_size(px(fs::SECTION))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(ink.fg)
+                        .child(t(L::GUIDE_TITLE)),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .child(t(L::GUIDE_HINT)),
+                ),
+        )
+        .child(div().w_full().max_w(px(980.0)).child(steps))
         .into_any_element()
 }
 
