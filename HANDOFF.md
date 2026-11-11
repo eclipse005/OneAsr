@@ -3,9 +3,55 @@
 > **给接手的 AI**：先看「0 接手第一步」，再看「3 下一步做什么」，从 3.A 的第一条 ⬜ 开始。
 > 「4 已完成的」不要重做。
 >
-> 最后更新：2026-11-11 ｜ 代码基线 HEAD `0b7db9f`
-> 工作树干净 ｜ 八条门禁全绿（714 passed / 2 ignored）
+> 最后更新：2026-11-11 ｜ 代码基线 HEAD `10e4c68`
+> 工作树干净 ｜ 八条门禁全绿（716 passed / 2 ignored）
 > **未 push / 未打 tag / 未发版。**
+
+## 0.3 2026-11-11 统计屏改版 + 全局动效接线（用户新指令）
+
+用户看过导出的应用后提了两点：
+
+1. 统计屏太丑，统计项的 UI/UX 动效要有；
+2. 动效应该贯穿整个项目，并先查官方最佳实践。
+
+先查了 **gpui-kit 官方 Animation Guide**（<https://gpui-kit.com/docs/animation>）：
+
+- 三层动效：GPUI `AnimationExt::with_animation`（固定播放，自动尊重
+  `App::reduce_motion`）；Base motion（可重定向的 `transition` / `spring` /
+  `Presence` / `Keyframes`）；组件主题的 motion tokens；
+- 选择依据是"谁拥有变化的值"：一次性进场用第一层，可被打断的选择器才用第二层；
+- ID 稳定才保播放；换 ID 才重播；reduce-motion 下一次性的直接给终态。
+
+**`247221a`（上一条）**：转写/对齐模型平铺（四档 + 两档），添加文件支持
+TXT/SRT 并按文件名自动配对，宽屏设置状态栏贴右沿。
+
+**`10e4c68`（统计屏 + 动效）**：
+
+- 统计屏从"十二项指标铺两行的表格"改成仪表盘：hero 卡（总计 + 日均 + 三项速览）、
+  三张分组指标卡（任务 / 产出 / 效率）、年度热力图 + 当年摘要（活跃 / 最长连续 /
+  最忙一天）、近 30 天趋势（2/3）+ 本次会话（1/3）、三张分布卡（按月 12 根柱、
+  按星期 7 根柱、语言堆叠条 + 图例）。月份/星期标签的悬停卡给精确值。
+- 修掉年度低数据时 `.flex_1()` 在纵向 body 里吃掉空白、把"查看全年"下面撑出
+  一大块灰色空区的问题；现在全年热力图常驻，不再需要展开按钮。
+- 动效：`design/motion.rs` 新增 `STAGGER_STATS`（20ms）与 `enter_after(delay)`
+  （把等待压进同一条缓动曲线，不另排定时器）。统计屏 5 个模块一次性淡入、
+  最多错开 80ms（总 ≤260ms）；30 天/按月/按星期柱从 0 长到值；热力图整体淡入；
+  内容屏切换与设置分区各 240ms 淡入（不位移）；全部走 `with_animation`，
+  reduce-motion 直接终态；数字仍然不做滚动计数。
+- 文档：`docs/design/motion.md` §3 + 新增 §3.1（数据进场的例外、官方来源、
+  reduce-motion、数字不滚动）；`docs/design/visual.md` §3.5（统计卡片布局）；
+  README 的统计/设置截图与 alt 同步。
+- 真机截图：`target/stats-final-top.png`（1936 顶部）、`target/stats-final-bottom.png`
+  （滚动后的趋势与三张分布卡）、`target/settings-final-1936.png`（模型平铺 + 右栏贴边）。
+
+验证：`cargo test --locked --offline -p oneasr-core -p oneasr` = **716 passed / 2 ignored**；
+`cargo fmt --all --check`、`cargo clippy --locked --offline -p oneasr-core -p oneasr
+--all-targets -- -D warnings`、`verify-i18n.py`、`verify-motion.py`、`verify-version.py`
+全绿。未验：系统文件对话框的实际多选（后台无法代选文件）；动效的 reduce-motion
+三平台真机切换；统计屏在 896 宽以下的三列塌缩只做了代码路径，未截图。
+
+下一步：80 条契约的手动 §3.B 点验（用户在场）；#78 的 7 步 tour 是否要用 3 步指南
+替代仍需用户拍板；把同一套"内容屏淡入 + 数据一次性进场"推广到历史/文稿的列表。
 
 ## 0.2 2026-11-11 功能优先（用户新指令）
 
