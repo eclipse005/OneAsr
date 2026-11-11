@@ -428,6 +428,21 @@ Electron 源码在主仓提交 `39ff26a`（工作树当前没有 `apps/`，从 g
 | 历史删除同步目录 | 点两次「删除（1）」后 `history/` 为空 | 后台两次 PostMessage 点击后 `ls history` 为空 ✓ |
 | 配色/空态/统计 | 选中行为浅青绿；空态无灰块；热力图铺满、悬停加环不改数据色 | 队列/文稿/热词/统计截图确认；悬停明细分未真机点（避免抢鼠标） |
 
+### 2026-11-11 功能复核（本轮提交）
+
+| 按钮 / 动作 | 预期 | 实际 |
+|---|---|---|
+| int8 量化 | 打开后模型 id / 目录切到 int8，未保存 | `target/after-quant-on.png`：`Qwen3-ASR-0.6B-int8`、目录切换、`权重不在位`、保存点亮 ✓ |
+| 默认热词组 | 点「设为默认组」变「默认组」，保存点亮 | `target/after-default-on.png` ✓ |
+| 组语言 | 「适用语言」三档；选中文后未保存 | `target/after-group-language-zh.png` ✓ |
+| Esc 热词改名 | 浮层关闭（按既有约定提交） | `target/esc-before2.png` → `esc-after2.png` ✓ |
+| 状态栏复制 | 提示右侧复制按钮；点后回执「已复制」 | `target/after-copy-before.png` → `after-copy-after.png` ✓ |
+| `--run` 真实转写（Demucs 删除后） | 行变完成、SRT 落盘、用时 | `target/after-run-sample.png`：`sample.wav · 完成 · 用时 30 s`；`output/sample.srt` 含 `嗯。` ✓ |
+| 全部停止 | 运行行回「待处理」，状态栏「已取消」 | `target/after-run-before-stop.png`（分段规划 29%）→ `after-run-stopped.png`（待处理 / 已取消）✓ |
+
+**仍未验**：文件对话框实际选文件/目录（系统模态，后台不能代选）、悬停浮层（倍速 / 时序卡）、
+托盘图标文字与三个平台的标题栏、崩溃日志制造 panic、#78 的 7 步 tour（未实现）。
+
 **没点到的**：见 §3.B 的清单。文件对话框在后台无法代选文件，只验到"能打开、取消能归位"，
 真机上仍需人工走一遍。
 
