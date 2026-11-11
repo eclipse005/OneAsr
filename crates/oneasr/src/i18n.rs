@@ -294,7 +294,7 @@ pub mod L {
     pub const STATS_TOOK: Str = Str::new("耗时", "took");
     pub const STATS_TREND: Str = Str::new("近 30 天", "Last 30 days");
     pub const STATS_TREND_DESC: Str = Str::new("每天处理的媒体时长", "Media processed each day");
-    pub const STATS_TREND_FULL: Str = Str::new("满格 1 小时", "Full bar = 1 h");
+    pub const STATS_TREND_FULL: Str = Str::new("满格 ≥1 小时", "Full bar ≥ 1 h");
 
     // ---- 指南屏 ----
     pub const GUIDE_STEP_MODEL: Str = Str::new("模型", "Models");
@@ -352,10 +352,10 @@ pub mod L {
     );
     pub const S_SOUND: Str = Str::new("提示音", "Sounds");
     pub const S_SOUND_DESC: Str = Str::new("点击音与完成提示音", "Click and completion cues");
-    pub const S_TRAY: Str = Str::new("关窗到托盘", "Close to tray");
+    pub const S_TRAY: Str = Str::new("关闭时最小化", "Minimize on close");
     pub const S_TRAY_DESC: Str = Str::new(
-        "关闭窗口时隐藏到托盘，任务继续跑",
-        "Closing the window hides it to the tray and keeps tasks running",
+        "关闭窗口时最小化到任务栏，任务继续跑",
+        "Closing the window minimizes it to the taskbar and keeps tasks running",
     );
 
     // ---- 设置屏：输出 ----
