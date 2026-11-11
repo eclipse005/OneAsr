@@ -341,14 +341,19 @@ pub(crate) struct OneAsrApp {
 /// 把某一行的逐行参数套到其它行；**运行中的行跳过**（契约 #15）。
 ///
 /// 抽成纯函数是为了让"跳过 running"这条规则能被单测直接验到，而不是靠真机点一次。
-pub(crate) fn apply_row_params(source: &Task, rows: &mut [Task]) -> usize {
+pub(crate) fn apply_row_params(
+    source: &Task,
+    rows: &mut [Task],
+    hotwords: &oneasr_core::HotwordStore,
+) -> usize {
     let mut changed = 0usize;
     for row in rows {
         if row.id == source.id || row.status.locks_row_actions() {
             continue;
         }
         row.language = source.language.clone();
-        row.hotword_group = reconcile_hotword_group(&row.language, source.hotword_group.clone());
+        row.hotword_group =
+            reconcile_hotword_group(hotwords, &row.language, source.hotword_group.clone());
         changed += 1;
     }
     changed
@@ -358,12 +363,16 @@ pub(crate) fn apply_row_params(source: &Task, rows: &mut [Task]) -> usize {
 ///
 /// 换到别的语言时，原来绑的组必须自动解绑——否则行上会挂着一个“永远不生效”
 /// 的热词组（契约 #10）。`bound` 按值传，调用方不用先 clone。
-pub(crate) fn reconcile_hotword_group(language: &str, bound: Option<String>) -> Option<String> {
-    if oneasr_core::lang::supports_hotwords(language) {
-        bound
-    } else {
-        None
+pub(crate) fn reconcile_hotword_group(
+    hotwords: &oneasr_core::HotwordStore,
+    language: &str,
+    bound: Option<String>,
+) -> Option<String> {
+    if !oneasr_core::lang::supports_hotwords(language) {
+        return None;
     }
+    // 组带语言标签（#39）时，换到别的语言必须解绑；空标签 = 不限。
+    bound.filter(|id| hotwords.group_matches_language(id, language))
 }
 
 /// 拖入的一批路径分成「媒体」与「文稿」两类（纯函数，单测覆盖）。
@@ -450,7 +459,7 @@ fn settings_for_row(
     let mut row = settings.clone();
     // 语言也是行级参数：core 的 `check_hotword_ready` / 语言门禁都看 `settings.language`。
     row.language = task.language.clone();
-    row.hotword_run = hotwords.resolve_run(task.hotword_group.as_deref(), lang);
+    row.hotword_run = hotwords.resolve_run(task.hotword_group.as_deref(), &task.language, lang);
     row
 }
 
@@ -833,8 +842,11 @@ impl OneAsrApp {
             let mut task = Task::from_path(path, self.settings.language.clone());
             // 新任务默认绑设置里的那个热词组（core 的 `new_task_group`）；
             // 语言不支持热词时不绑，免得挂一个永远不生效的绑定。
-            task.hotword_group =
-                reconcile_hotword_group(&task.language, self.hotwords.new_task_group());
+            task.hotword_group = reconcile_hotword_group(
+                &self.hotwords,
+                &task.language,
+                self.hotwords.new_task_group(&task.language),
+            );
             let id = task.id.clone();
             let probe_path = task.path.clone();
             let tx = self.tx.clone();
@@ -1207,7 +1219,8 @@ impl OneAsrApp {
         if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
             t.language = lang.to_owned();
             // 换到不支持热词的语言：失效的绑定自动清掉（契约 #10）。
-            t.hotword_group = reconcile_hotword_group(&t.language, t.hotword_group.clone());
+            t.hotword_group =
+                reconcile_hotword_group(&self.hotwords, &t.language, t.hotword_group.clone());
         }
         cx.notify();
     }
@@ -1232,7 +1245,7 @@ impl OneAsrApp {
         let Some(source) = self.tasks.iter().find(|t| t.id == id).cloned() else {
             return;
         };
-        let n = apply_row_params(&source, &mut self.tasks);
+        let n = apply_row_params(&source, &mut self.tasks, &self.hotwords);
         self.notice = Some(Notice::info(crate::i18n::applied_to_all(n)));
         cx.notify();
     }
@@ -1820,7 +1833,7 @@ mod tests {
         running.status = TaskStatus::Processing;
         let other = task("c.wav");
         let mut rows = vec![task("a.wav"), running, other];
-        let n = apply_row_params(&source, &mut rows);
+        let n = apply_row_params(&source, &mut rows, &oneasr_core::HotwordStore::default());
         assert_eq!(n, 1);
         assert_eq!(rows[1].language, "zh", "运行中的行被改了");
         assert_eq!(rows[2].language, "en");
@@ -1999,20 +2012,51 @@ mod tests {
         assert!(clear_needs_confirm(&rows));
     }
 
-    /// 换语言后失效的热词绑定必须自动清掉；zh / en 保留（契约 #10）。
-    /// 断骨：把 `reconcile_hotword_group` 改成恒返回 `bound`，第一条断言变红。
+    /// 换语言后失效的热词绑定必须自动清掉；zh / en 保留，带语言标签的组按标签过滤
+    /// （契约 #10 / #39）。
+    /// 断骨：把 `group_matches_language` 改成恒 true，最后两条断言变红。
     #[test]
     fn switching_language_drops_a_hotword_binding_it_cannot_use() {
-        assert_eq!(reconcile_hotword_group("ja", Some("g1".into())), None);
+        use oneasr_core::HotwordGroup;
+        let store = oneasr_core::HotwordStore {
+            groups: vec![
+                HotwordGroup {
+                    id: "g1".into(),
+                    name: String::new(),
+                    words: String::new(),
+                    language: String::new(),
+                },
+                HotwordGroup {
+                    id: "zh".into(),
+                    name: String::new(),
+                    words: String::new(),
+                    language: "zh".into(),
+                },
+            ],
+            ..Default::default()
+        };
         assert_eq!(
-            reconcile_hotword_group("zh", Some("g1".into())),
+            reconcile_hotword_group(&store, "ja", Some("g1".into())),
+            None
+        );
+        assert_eq!(
+            reconcile_hotword_group(&store, "zh", Some("g1".into())),
             Some("g1".into())
         );
         assert_eq!(
-            reconcile_hotword_group("en", Some("g1".into())),
+            reconcile_hotword_group(&store, "en", Some("g1".into())),
             Some("g1".into())
         );
-        assert_eq!(reconcile_hotword_group("en", None), None);
+        assert_eq!(
+            reconcile_hotword_group(&store, "en", Some("zh".into())),
+            None,
+            "zh 组不能挂到英文行"
+        );
+        assert_eq!(
+            reconcile_hotword_group(&store, "zh", Some("zh".into())),
+            Some("zh".into())
+        );
+        assert_eq!(reconcile_hotword_group(&store, "en", None), None);
     }
 
     /// 重置模型配置只清“按模型记的目录”，不改用户选的尺寸 / 引擎。
@@ -2089,6 +2133,7 @@ mod tests {
                 id: "g1".into(),
                 name: "组".into(),
                 words: String::new(),
+                language: String::new(),
             }],
             ..Default::default()
         };
@@ -2755,6 +2800,23 @@ impl OneAsrApp {
         let next = if is_default { None } else { current.as_deref() };
         self.hotwords.set_default_group(next);
         self.hotword_dirty = true;
+        cx.notify();
+    }
+
+    /// 改当前组的适用语言（`""` / `zh` / `en`）；不匹配的已绑定行立即解绑。
+    pub(crate) fn set_hotword_group_language(&mut self, language: &str, cx: &mut Context<Self>) {
+        let Some(id) = self.hotword_current() else {
+            return;
+        };
+        self.hotwords.set_group_language(&id, language);
+        self.hotword_dirty = true;
+        let hotwords = &self.hotwords;
+        for task in &mut self.tasks {
+            if task.hotword_group.as_deref() == Some(id.as_str()) {
+                task.hotword_group =
+                    reconcile_hotword_group(hotwords, &task.language, task.hotword_group.clone());
+            }
+        }
         cx.notify();
     }
 

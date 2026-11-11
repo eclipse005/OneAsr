@@ -535,7 +535,7 @@ fn hotword_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> An
         Some(name) => format!("{} · {name}", t(L::HW_CHIP_TOOLTIP)),
         None => t(L::HW_CHIP_TOOLTIP).to_owned(),
     };
-    let options = app.hotwords.menu_options(lang);
+    let options = app.hotwords.menu_options_for_source(&task.language, lang);
     let items: Vec<(String, bool)> = options
         .iter()
         .map(|(id, name)| (name.clone(), current.as_deref() == Some(id.as_str())))

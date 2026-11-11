@@ -3,8 +3,8 @@
 > **给接手的 AI**：先看「0 接手第一步」，再看「3 下一步做什么」，从 3.A 的第一条 ⬜ 开始。
 > 「4 已完成的」不要重做。
 >
-> 最后更新：2026-11-11 ｜ 代码基线 HEAD `db1039b`
-> 工作树干净 ｜ 八条门禁全绿（709 passed / 2 ignored）
+> 最后更新：2026-11-11 ｜ 代码基线 HEAD `0b7db9f`
+> 工作树干净 ｜ 八条门禁全绿（713 passed / 2 ignored）
 > **未 push / 未打 tag / 未发版。**
 
 ## 0.2 2026-11-11 功能优先（用户新指令）
@@ -36,16 +36,21 @@
   `target/after-default-on.png`（默认组）、`target/esc-before2.png` → `esc-after2.png`、
   `target/after-copy-before.png` → `after-copy-after.png`。
 
-验证：`cargo test --locked --offline -p oneasr-core -p oneasr` = 709 passed / 2 ignored
-（713 − 8 条 Demucs 测试 + 1 条 #64 + 3 条本轮新测）；clippy `-D warnings`、`fmt --check`、
+- **本条（#39）**：`HotwordGroup` 增加 `language`（空 = 不限，`zh` / `en` 为标签，
+  老 `hotword.json` 缺字段按不限读）；新任务默认组、行内热词菜单、`resolve_run`
+  都按源语言过滤，组换语言时已绑定的不匹配行立即解绑；热词屏加“适用语言”
+  三档（不限 / 中文 / English）；CLI 点名一个不匹配的组会报错退出 2，不静默忽略。
+  真机截图 `target/after-group-language-zh.png`（中文选中、未保存）。
+
+验证：`cargo test --locked --offline -p oneasr-core -p oneasr` = 713 passed / 2 ignored
+（core 553 / CLI 47 / 壳 86 + 集成 27）；clippy `-D warnings`、`fmt --check`、
 `cargo check --locked` 干净；`verify-i18n.py` 通过；真机截图
 `target/after-remove-separation-queue.png`、`target/after-sensevoice-hotwords.png`、
 `target/after-sensevoice-settings-models.png`、`target/after-load-report.png`、
 `target/after-quant-on.png`、`target/after-default-on.png`、`target/esc-after2.png`、
-`target/after-copy-after.png`。
+`target/after-copy-after.png`、`target/after-group-language-zh.png`。
 
-下一批：#39（需要 core 的 `HotwordGroup.language` 字段）→ 80 条逐条验收 →
-UI/UX 打磨（gpui-kit 原生组件）。
+下一批：80 条逐条验收 → UI/UX 打磨（gpui-kit 原生组件）。
 
 ## 0.1 2026-11-11 同步自 master 的两个核心修复（已提交）
 

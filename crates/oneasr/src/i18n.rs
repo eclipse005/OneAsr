@@ -221,6 +221,10 @@ pub mod L {
     pub const HW_GROUP_EMPTY: Str = Str::new("这一组还没有词", "This group has no words yet");
     pub const HW_SET_DEFAULT: Str = Str::new("设为默认组", "Set as default");
     pub const HW_DEFAULT_BADGE: Str = Str::new("默认组", "Default group");
+    pub const HW_LANG_LABEL: Str = Str::new("适用语言", "Language");
+    pub const HW_LANG_ANY: Str = Str::new("不限", "Any");
+    pub const HW_LANG_ZH: Str = Str::new("中文", "Chinese");
+    pub const HW_LANG_EN: Str = Str::new("English", "English");
     pub const HW_DEFAULT_ENABLED: Str = Str::new("新任务默认用热词", "Bind new tasks by default");
     pub const HW_DEFAULT_HINT: Str = Str::new(
         "只影响新加入的任务；每行仍可单独改",

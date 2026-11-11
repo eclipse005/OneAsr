@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use super::count_words;
 use crate::i18n::UiLang;
+use crate::lang::to_lang_key;
 
 /// 默认热词组的保留 id（也是「用户还没起名」时显示的占位名）。
 pub const DEFAULT_HOTWORD_GROUP_ID: &str = "default";
@@ -48,6 +49,11 @@ pub struct HotwordGroup {
     /// 词表：逗号 / 中英文逗号 / 换行分隔，一行一个词。
     #[serde(default)]
     pub words: String,
+    /// 适用语言：`""` = 不限，`zh` / `en` = 只给该语言的行用。
+    ///
+    /// 老 `hotword.json` 没有这个字段 → 空串（不限），行为与升级前一致。
+    #[serde(default)]
+    pub language: String,
 }
 
 /// 提示 / 报错里显示的名字：起过名就用名字；没起名用**本地化占位名**
@@ -160,6 +166,7 @@ impl Default for HotwordGroup {
             id: DEFAULT_HOTWORD_GROUP_ID.to_string(),
             name: String::new(),
             words: String::new(),
+            language: String::new(),
         }
     }
 }
@@ -324,6 +331,22 @@ impl HotwordStore {
             notes.push("no hotword groups -> created the default one".into());
         }
         dedupe_ids(&mut self.groups, notes);
+        // 组语言只认 `""` / `zh` / `en`；别的写法一律回到“不限”，并在日志里说一声。
+        for group in &mut self.groups {
+            let normalized = match group.language.trim().to_ascii_lowercase().as_str() {
+                "" | "any" => String::new(),
+                "zh" | "chinese" => "zh".into(),
+                "en" | "english" => "en".into(),
+                other => {
+                    notes.push(format!(
+                        "hotword group {} had language {other:?} -> any",
+                        group.id
+                    ));
+                    String::new()
+                }
+            };
+            group.language = normalized;
+        }
         let exists = self
             .groups
             .iter()
@@ -427,6 +450,40 @@ impl HotwordStore {
             .collect()
     }
 
+    /// 给某一行（源语言）可选的组：组语言为空（不限）或与源语言一致。
+    pub fn menu_options_for_source(
+        &self,
+        source_lang: &str,
+        ui_lang: UiLang,
+    ) -> Vec<(String, String)> {
+        let key = to_lang_key(source_lang);
+        self.groups
+            .iter()
+            .filter(|g| g.language.is_empty() || g.language == key)
+            .map(|g| (g.id.clone(), display_name(g, ui_lang)))
+            .collect()
+    }
+
+    /// 组是否适用于这个源语言（空语言 = 不限）。
+    pub fn group_matches_language(&self, group_id: &str, source_lang: &str) -> bool {
+        let Some(group) = self.group(group_id) else {
+            return false;
+        };
+        group.language.is_empty() || group.language == to_lang_key(source_lang)
+    }
+
+    /// 改一个组的适用语言（`""` / `zh` / `en`；其它值按不限处理）。
+    pub fn set_group_language(&mut self, id: &str, language: &str) {
+        let normalized = match language.trim().to_ascii_lowercase().as_str() {
+            "zh" | "chinese" => "zh",
+            "en" | "english" => "en",
+            _ => "",
+        };
+        if let Some(group) = self.groups.iter_mut().find(|g| g.id == id) {
+            group.language = normalized.into();
+        }
+    }
+
     /// 词条数（组不存在时为 0）。
     pub fn word_count(&self, id: &str) -> usize {
         self.group(id).map_or(0, |g| count_words(&g.words))
@@ -438,11 +495,13 @@ impl HotwordStore {
         self.default_group.clone()
     }
 
-    /// **新加入的任务**该绑哪一组：开关关着就是 `None`（无热词）。
-    pub fn new_task_group(&self) -> Option<String> {
+    /// **新加入的任务**该绑哪一组：开关关着、或默认组不适用于这个源语言，
+    /// 都是 `None`（无热词）。
+    pub fn new_task_group(&self, source_lang: &str) -> Option<String> {
         self.default_group_enabled
             .then(|| self.default_group.clone())
             .flatten()
+            .filter(|id| self.group_matches_language(id, source_lang))
     }
 
     /// 本次运行该带的参数：选了哪个组就给哪个组的词表 + 当前调参。
@@ -452,9 +511,19 @@ impl HotwordStore {
     /// [`crate::settings::Settings::can_start`] 当错误报出来——「选了却什么都没
     /// 发生」比直接说清楚更糟。
     ///
-    /// `lang` 只影响 `group_name`（报错文案里要显示的名字），组 id 与词表都跟语言无关。
-    pub fn resolve_run(&self, group_id: Option<&str>, lang: UiLang) -> Option<HotwordRun> {
+    /// `source_lang` 是这一行的源语言：组带语言标签且不匹配时返回 `None`，
+    /// 与「组被删了」同一个结果——调用方据此不跑粗转。`lang` 只影响
+    /// `group_name`（报错文案里要显示的名字），组 id 与词表都跟语言无关。
+    pub fn resolve_run(
+        &self,
+        group_id: Option<&str>,
+        source_lang: &str,
+        lang: UiLang,
+    ) -> Option<HotwordRun> {
         let group = self.group(group_id?)?;
+        if !group.language.is_empty() && group.language != to_lang_key(source_lang) {
+            return None;
+        }
         Some(HotwordRun {
             group_id: group.id.clone(),
             group_name: display_name(group, lang),
@@ -473,6 +542,7 @@ impl HotwordStore {
             id: id.clone(),
             name: name.trim().to_string(),
             words: String::new(),
+            language: String::new(),
         });
         id
     }
@@ -690,6 +760,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             words: words.into(),
+            language: String::new(),
         }
     }
 
@@ -962,7 +1033,7 @@ mod tests {
         s.top_k = 7;
         s.threshold = 0.42;
         let run = s
-            .resolve_run(Some(&id), UiLang::Zh)
+            .resolve_run(Some(&id), "zh", UiLang::Zh)
             .expect("选中的组必须解析出参数");
         assert_eq!(run.group_id, id);
         assert_eq!(run.group_name, "甲");
@@ -984,7 +1055,7 @@ mod tests {
         let id = s.add_group("甲");
         s.set_group_words(&id, "甲词");
         s.remove_group(&id);
-        assert_eq!(s.resolve_run(Some(&id), UiLang::Zh), None);
+        assert_eq!(s.resolve_run(Some(&id), "zh", UiLang::Zh), None);
     }
 
     /// 组还在但没词：**仍然返回 `Some`**，只是不可用——留给 `can_start` 报错。
@@ -994,12 +1065,16 @@ mod tests {
         let mut s = HotwordStore::default();
         let id = s.add_group("空组");
         let run = s
-            .resolve_run(Some(&id), UiLang::Zh)
+            .resolve_run(Some(&id), "zh", UiLang::Zh)
             .expect("选中的组要解析出来");
         assert!(!run.is_usable(), "空组不能被当成「可用」");
         assert_eq!(run.group_name, "空组");
         assert_eq!(run.word_count(), 0);
-        assert_eq!(s.resolve_run(None, UiLang::Zh), None, "没选组才是 None");
+        assert_eq!(
+            s.resolve_run(None, "zh", UiLang::Zh),
+            None,
+            "没选组才是 None"
+        );
     }
 
     // ── 按 id / 组名查找（CLI `--hotword-group`）────────────────────────
@@ -1114,16 +1189,16 @@ mod tests {
 
         // 全新安装：开关关着 → 新任务「无热词」
         assert!(!s.default_group_enabled);
-        assert_eq!(s.new_task_group(), None);
+        assert_eq!(s.new_task_group("zh"), None);
 
         // 打开：顺手把当前这一组标为默认，于是新任务立刻用上它
         s.set_default_group_enabled(true, Some(&id));
         assert_eq!(s.default_group.as_deref(), Some(id.as_str()));
-        assert_eq!(s.new_task_group().as_deref(), Some(id.as_str()));
+        assert_eq!(s.new_task_group("zh").as_deref(), Some(id.as_str()));
 
         // 关掉：新任务回到「无热词」，但默认组的选择留着
         s.set_default_group_enabled(false, None);
-        assert_eq!(s.new_task_group(), None);
+        assert_eq!(s.new_task_group("zh"), None);
         assert_eq!(
             s.default_group.as_deref(),
             Some(id.as_str()),
@@ -1132,7 +1207,7 @@ mod tests {
 
         // 重新打开：接着用原来那一组，不用重新标记
         s.set_default_group_enabled(true, None);
-        assert_eq!(s.new_task_group().as_deref(), Some(id.as_str()));
+        assert_eq!(s.new_task_group("zh").as_deref(), Some(id.as_str()));
     }
 
     /// 默认组没了（被删 / 被取消标记）时开关自己关掉：不留「开关亮着、却没有任何
@@ -1146,14 +1221,14 @@ mod tests {
         // ① 删掉默认组
         s.remove_group(&id);
         assert!(!s.default_group_enabled, "默认组被删，开关必须跟着关");
-        assert_eq!(s.new_task_group(), None);
+        assert_eq!(s.new_task_group("zh"), None);
 
         // ② 取消默认标记（chip 上那颗「默认」）
         let other = s.add_group("乙");
         s.set_default_group_enabled(true, Some(&other));
         s.set_default_group(None);
         assert!(!s.default_group_enabled);
-        assert_eq!(s.new_task_group(), None);
+        assert_eq!(s.new_task_group("zh"), None);
     }
 
     /// 打开开关时给的 fallback 必须是真实存在的组（界面列表可能已过期）：悬空 id
@@ -1164,7 +1239,58 @@ mod tests {
         s.set_default_group_enabled(true, Some("nope"));
         assert_eq!(s.default_group, None);
         assert!(!s.default_group_enabled);
-        assert_eq!(s.new_task_group(), None);
+        assert_eq!(s.new_task_group("zh"), None);
+    }
+
+    /// #39：组语言过滤新任务默认绑定、行内菜单与运行参数。
+    #[test]
+    fn group_language_filters_new_tasks_menu_and_runs() {
+        let mut s = HotwordStore::default();
+        let id = s.add_group("英文组");
+        s.set_group_words(&id, "alpha");
+        s.set_default_group(Some(&id));
+        s.set_default_group_enabled(true, Some(&id));
+        s.set_group_language(&id, "en");
+
+        assert_eq!(s.new_task_group("zh"), None, "中文新任务不能绑英文组");
+        assert_eq!(s.new_task_group("en").as_deref(), Some(id.as_str()));
+        assert!(
+            s.resolve_run(Some(&id), "zh", UiLang::Zh).is_none(),
+            "不匹配的组不能进管线"
+        );
+        assert!(s.resolve_run(Some(&id), "en", UiLang::Zh).is_some());
+        assert!(
+            !s.menu_options_for_source("zh", UiLang::Zh)
+                .iter()
+                .any(|(gid, _)| gid == &id),
+            "中文行的热词菜单不该出现英文组"
+        );
+        assert!(
+            s.menu_options_for_source("en", UiLang::Zh)
+                .iter()
+                .any(|(gid, _)| gid == &id)
+        );
+    }
+
+    /// 组语言只接受 zh / en；其它值回到“不限”，大小写不敏感。
+    #[test]
+    fn group_language_normalizes_to_zh_en_or_any() {
+        let mut s = HotwordStore::default();
+        let id = s.add_group("甲");
+        s.set_group_language(&id, "EN");
+        assert_eq!(s.group(&id).unwrap().language, "en");
+        s.set_group_language(&id, "fr");
+        assert_eq!(s.group(&id).unwrap().language, "");
+        s.set_group_language(&id, "zh");
+        assert_eq!(s.group(&id).unwrap().language, "zh");
+    }
+
+    /// 老 `hotword.json` 没有 `language` 字段：解析成“不限”，行为不变。
+    #[test]
+    fn legacy_group_without_language_parses_as_any() {
+        let parsed: HotwordGroup = serde_json::from_str(r#"{"id":"g1","name":"","words":"甲词"}"#)
+            .expect("老格式必须能读");
+        assert!(parsed.language.is_empty());
     }
 
     // ── 改名不掉绑定 / 计数口径 ───────────────────────────────────────

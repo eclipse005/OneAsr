@@ -1269,6 +1269,18 @@ pub fn cli_hotword_group_unknown(query: &str, options: &[(String, String)]) -> S
     }
 }
 
+/// `热词组「{query}」不适用于 {source}`
+/// / `hotword group "{query}" does not apply to {source}`。
+///
+/// 组带语言标签（中文 / English）时，命令行点名一个不匹配的组要说清楚，
+/// 不能静默当作「没用热词」。
+pub fn cli_hotword_group_language_mismatch(query: &str, source: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("热词组「{query}」不适用于 {source}"),
+        UiLang::En => format!("hotword group \"{query}\" does not apply to {source}"),
+    }
+}
+
 /// `热词组「{query}」有重名，用 id 指名：{ids}`
 /// / `hotword group "{query}" is ambiguous — use an id: {ids}`。
 pub fn cli_hotword_group_ambiguous(query: &str, ids: &[&str]) -> String {

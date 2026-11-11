@@ -241,6 +241,7 @@ fn cmd_transcribe(args: &[String]) -> Result<(), i32> {
             &store,
             hotword_group.as_deref(),
             hotword_words.as_deref(),
+            &settings.language,
             i18n::ui_lang(),
         )?;
     }
@@ -798,6 +799,7 @@ fn apply_status_overrides(settings: &mut Settings, args: &[String]) -> Result<()
             &store,
             hotword_group.as_deref(),
             hotword_words.as_deref(),
+            &settings.language,
             i18n::ui_lang(),
         )?;
     }
@@ -1623,6 +1625,7 @@ fn resolve_cli_hotwords(
     store: &HotwordStore,
     group: Option<&str>,
     words: Option<&str>,
+    source_lang: &str,
     lang: i18n::UiLang,
 ) -> Result<Option<HotwordRun>, i32> {
     match (group, words) {
@@ -1632,7 +1635,16 @@ fn resolve_cli_hotwords(
             Err(2)
         }
         (Some(query), None) => match store.group_by_id_or_name(query) {
-            GroupLookup::Found(g) => Ok(store.resolve_run(Some(&g.id), lang)),
+            GroupLookup::Found(g) => {
+                if !store.group_matches_language(&g.id, source_lang) {
+                    eprintln!(
+                        "{}",
+                        i18n::cli_hotword_group_language_mismatch(query, source_lang)
+                    );
+                    return Err(2);
+                }
+                Ok(store.resolve_run(Some(&g.id), source_lang, lang))
+            }
             GroupLookup::Ambiguous(ids) => {
                 eprintln!("{}", i18n::cli_hotword_group_ambiguous(query, &ids));
                 Err(2)
@@ -2921,6 +2933,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             words: words.into(),
+            language: String::new(),
         }
     }
 
@@ -2941,7 +2954,7 @@ mod tests {
             hotword_group("default", "", ""),
             hotword_group("terms", "术语表", "甲词, 乙词"),
         ]);
-        let run = resolve_cli_hotwords(&store, Some("terms"), None, i18n::UiLang::Zh)
+        let run = resolve_cli_hotwords(&store, Some("terms"), None, "zh", i18n::UiLang::Zh)
             .expect("按 id 必须命中")
             .expect("给了组旗标就该有 run");
         assert_eq!(run.group_id, "terms");
@@ -2949,6 +2962,20 @@ mod tests {
         assert_eq!(run.top_k, 7, "调参要沿用库里存的");
         assert_eq!(run.threshold, 0.42);
         assert!(run.is_usable());
+    }
+
+    /// 组带语言标签时不匹配要报错（2），不能静默当作“没用热词”。
+    #[test]
+    fn cli_hotword_group_language_mismatch_is_refused() {
+        let mut store = hotword_store(vec![
+            hotword_group("default", "", ""),
+            hotword_group("zhg", "中文组", "甲词"),
+        ]);
+        store.groups[1].language = "zh".into();
+        assert_eq!(
+            resolve_cli_hotwords(&store, Some("zhg"), None, "en", i18n::UiLang::Zh).unwrap_err(),
+            2
+        );
     }
 
     /// 组名（含大小写不敏感）也能命中：用户记住的是 chip 上的名字，不是 id。
@@ -2962,7 +2989,7 @@ mod tests {
             hotword_group("g1", "Glossary", "alpha"),
         ]);
         for query in ["Glossary", "glossary", "GLOSSARY"] {
-            let run = resolve_cli_hotwords(&store, Some(query), None, i18n::UiLang::Zh)
+            let run = resolve_cli_hotwords(&store, Some(query), None, "zh", i18n::UiLang::Zh)
                 .expect("组名必须命中")
                 .expect("run");
             assert_eq!(run.group_id, "g1", "query={query}");
@@ -2980,7 +3007,7 @@ mod tests {
             hotword_group("g2", "甲", "b"),
         ]);
         assert_eq!(
-            resolve_cli_hotwords(&store, Some("甲"), None, i18n::UiLang::Zh).unwrap_err(),
+            resolve_cli_hotwords(&store, Some("甲"), None, "zh", i18n::UiLang::Zh).unwrap_err(),
             2
         );
     }
@@ -2990,7 +3017,7 @@ mod tests {
     fn cli_hotword_group_unknown_is_refused() {
         let store = hotword_store(vec![hotword_group("default", "", "")]);
         assert_eq!(
-            resolve_cli_hotwords(&store, Some("nope"), None, i18n::UiLang::Zh).unwrap_err(),
+            resolve_cli_hotwords(&store, Some("nope"), None, "zh", i18n::UiLang::Zh).unwrap_err(),
             2
         );
     }
@@ -3002,7 +3029,7 @@ mod tests {
     fn cli_hotword_flags_are_mutually_exclusive() {
         let store = hotword_store(vec![hotword_group("default", "", "")]);
         assert_eq!(
-            resolve_cli_hotwords(&store, Some("default"), Some("甲"), i18n::UiLang::Zh)
+            resolve_cli_hotwords(&store, Some("default"), Some("甲"), "zh", i18n::UiLang::Zh)
                 .unwrap_err(),
             2
         );
@@ -3013,7 +3040,7 @@ mod tests {
     fn cli_without_hotword_flags_resolves_to_none() {
         let store = hotword_store(vec![hotword_group("default", "", "")]);
         assert_eq!(
-            resolve_cli_hotwords(&store, None, None, i18n::UiLang::Zh).unwrap(),
+            resolve_cli_hotwords(&store, None, None, "zh", i18n::UiLang::Zh).unwrap(),
             None
         );
     }
@@ -3022,9 +3049,15 @@ mod tests {
     #[test]
     fn cli_inline_hotwords_carry_the_store_knobs() {
         let store = hotword_store(vec![hotword_group("default", "", "")]);
-        let run = resolve_cli_hotwords(&store, None, Some("窦神归来, 柳宗元"), i18n::UiLang::Zh)
-            .expect("即席词表必须解析出来")
-            .expect("run");
+        let run = resolve_cli_hotwords(
+            &store,
+            None,
+            Some("窦神归来, 柳宗元"),
+            "zh",
+            i18n::UiLang::Zh,
+        )
+        .expect("即席词表必须解析出来")
+        .expect("run");
         assert_eq!(run.text, "窦神归来, 柳宗元");
         assert_eq!(run.group_id, "cli");
         assert!(
@@ -3042,7 +3075,7 @@ mod tests {
         let store = hotword_store(vec![hotword_group("default", "", "")]);
         for raw in ["", "   ", ",,,", "，", " , \n , "] {
             assert_eq!(
-                resolve_cli_hotwords(&store, None, Some(raw), i18n::UiLang::Zh).unwrap_err(),
+                resolve_cli_hotwords(&store, None, Some(raw), "zh", i18n::UiLang::Zh).unwrap_err(),
                 2,
                 "raw={raw:?}"
             );
