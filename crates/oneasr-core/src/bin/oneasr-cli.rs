@@ -35,7 +35,6 @@ use std::time::Instant;
 
 use oneasr_core::i18n;
 use oneasr_core::media::slice_wav;
-use oneasr_core::model::HTDEMUCS_FT;
 use oneasr_core::{
     AsrStage, DownloadHandle, DownloadOutcome, GroupLookup, HotwordRun, HotwordStore, ModelId,
     ModelKind, ProcessExportOptions, Settings, StageClock, StageUpdate, TaskTiming, download_model,
@@ -135,8 +134,6 @@ fn cmd_transcribe(args: &[String]) -> Result<(), i32> {
     let no_srt = flag(args, "--no-srt");
     let no_timeline = flag(args, "--no-timeline");
     let script = script_arg(args)?;
-    let vocal_separation = flag(args, "--vocal-separation");
-    let demucs_model_dir = arg(args, "--demucs-model-dir").map(PathBuf::from);
     let asr_dir_flag = arg(args, "--asr-model-dir").map(PathBuf::from);
     let aligner_dir_flag = arg(args, "--aligner-model-dir").map(PathBuf::from);
     let hotword_group = arg(args, "--hotword-group");
@@ -187,7 +184,6 @@ fn cmd_transcribe(args: &[String]) -> Result<(), i32> {
     if let Some(s) = script {
         settings.text_script = s;
     }
-    settings.vocal_separation = vocal_separation;
 
     // `--asr 0.6b|1.7b|<目录名>`：显式指定只认那一个，否则按 0.6B→1.7B、
     // fp16 优先的顺序扫描已装目录。与 `--aligner` 同一套优先级。
@@ -267,11 +263,8 @@ fn cmd_transcribe(args: &[String]) -> Result<(), i32> {
             .insert(id.as_str().into(), dir.clone());
         settings.aligner_model_dir = dir;
     }
-    // 人声分离 / 热词粗转没有 per-id 表，显式旗标在 normalize 之后落，
+    // 热词粗转没有 per-id 表，显式旗标在 normalize 之后落，
     // 缺目录时门禁会如实报错，而不是被修回安装布局。
-    if let Some(dir) = demucs_model_dir {
-        settings.demucs_model_dir = dir;
-    }
     if let Some(dir) = sensevoice_model_dir {
         settings.sensevoice_model_dir = dir;
     }
@@ -320,7 +313,6 @@ fn cmd_transcribe(args: &[String]) -> Result<(), i32> {
             settings.output_srt,
             settings.output_txt,
             settings.text_script_choice().label(i18n::ui_lang()),
-            settings.vocal_separation,
         ),
     );
 
@@ -480,17 +472,11 @@ fn stage_progress(plan: &[AsrStage], stage: AsrStage) -> Option<StageProgress> {
 /// `transcribe` 这一趟会出现的阶段，顺序 = 管线实际发射顺序。
 ///
 /// 条件阶段与管线**同一套判据**（这里不重抄条件）：
-/// - `Separating` ← `settings.vocal_separation`；
 /// - `RoughTranscribing` ← 语言接热词 + 词表可用 + 音素索引非空
 ///   （`asr.rs::stage_rough_transcribe` 的前三道闸）；
 /// - `LoadingAligner` / `Aligning` ← [`oneasr_core::needs_alignment`]（TXT-only 不跑）。
 fn transcribe_stage_plan(settings: &Settings, export: &ProcessExportOptions) -> Vec<AsrStage> {
-    let mut plan = Vec::new();
-    if settings.vocal_separation {
-        plan.push(AsrStage::Separating);
-    }
-    plan.push(AsrStage::Converting);
-    plan.push(AsrStage::Planning);
+    let mut plan = vec![AsrStage::Converting, AsrStage::Planning];
     if hotword_rough_will_run(settings) {
         plan.push(AsrStage::RoughTranscribing);
     }
@@ -507,15 +493,13 @@ fn transcribe_stage_plan(settings: &Settings, export: &ProcessExportOptions) -> 
 /// `align` 这一趟的阶段：没有识别、没有分段规划、没有热词
 /// （见 `asr.rs::Pipeline::run_with_transcript`）。
 fn align_stage_plan(settings: &Settings) -> Vec<AsrStage> {
-    let mut plan = Vec::new();
-    if settings.vocal_separation {
-        plan.push(AsrStage::Separating);
-    }
-    plan.push(AsrStage::Converting);
-    plan.push(AsrStage::LoadingAligner);
-    plan.push(AsrStage::Aligning);
-    plan.push(AsrStage::Exporting);
-    plan
+    let _ = settings;
+    vec![
+        AsrStage::Converting,
+        AsrStage::LoadingAligner,
+        AsrStage::Aligning,
+        AsrStage::Exporting,
+    ]
 }
 
 /// 热词粗转这一趟会不会真跑（与 `asr.rs::stage_rough_transcribe` 同款三闸）。
@@ -600,7 +584,7 @@ type StageCursor = Option<(AsrStage, Option<(usize, usize)>)>;
 /// 这一次阶段更新要不要发 stage 事件。
 ///
 /// 阶段变了就发。同一阶段里，只有分段计数变了才再发（`total <= 1` 不算分段）。
-/// 同阶段、没有新分段的更新（例如人声分离改走 CPU 的警告）不发，免得把已经
+/// 同阶段、没有新分段的更新（例如 GPU 改走 CPU 的警告）不发，免得把已经
 /// 显示的 n/N 清掉。返回 `(事件, 下一次用来去重的游标)`。
 fn stage_note(
     plan: &mut Vec<AsrStage>,
@@ -689,7 +673,7 @@ impl StageEvents {
 /// 所以文案语言也跟着 `resolved_ui_language()`；其余子命令只认参数、跟随系统语言。
 /// `--json` 时 stdout 上只有一个 JSON 对象，人读行一律 stderr。
 ///
-/// 逐行开关（`--language` / `--vocal-separation` / `--hotword-group` /
+/// 逐行开关（`--language` / `--hotword-group` /
 /// `--hotwords` / `--txt` / `--ass` / `--no-srt`）回答的是「**这一行**这样跑能不能起」：
 /// 给了哪些就叠到设置副本上再问 `Settings::can_start()`，一个都不给就是全局设置的
 /// 结论。判据本身只有 core 那一处，这里不做第二次判断。
@@ -792,9 +776,6 @@ fn apply_status_overrides(settings: &mut Settings, args: &[String]) -> Result<()
             }
         }
     }
-    if flag(args, "--vocal-separation") {
-        settings.vocal_separation = true;
-    }
     if flag(args, "--txt") {
         settings.output_txt = true;
     }
@@ -881,7 +862,6 @@ struct StatusReport {
     transcript_exts: Vec<&'static str>,
     asr: ModelSlot,
     aligner: ModelSlot,
-    demucs: ModelSlot,
     sensevoice: ModelSlot,
     catalog: Vec<CatalogEntry>,
     /// `None` = 可以开跑；`Some(reason)` 就是 `can_start()` 的双语错误串。
@@ -920,7 +900,6 @@ impl StatusReport {
             "models": {
                 "asr": slot(&self.asr),
                 "aligner": slot(&self.aligner),
-                "demucs": slot(&self.demucs),
                 "sensevoice": slot(&self.sensevoice),
             },
             "catalog": self
@@ -974,7 +953,6 @@ fn status_report(
         transcript_exts: oneasr_core::transcript::TRANSCRIPT_EXTS.to_vec(),
         asr: slot(settings.selected_asr_id(), &settings.asr_model_dir),
         aligner: slot(settings.selected_aligner_id(), &settings.aligner_model_dir),
-        demucs: slot(ModelId::HtdemucsFt, &settings.resolved_demucs_model_dir()),
         sensevoice: slot(
             ModelId::SenseVoiceSmall,
             &settings.resolved_sensevoice_model_dir(),
@@ -1034,7 +1012,6 @@ fn print_status_human(report: &StatusReport) {
     for (role, slot) in [
         ("asr", &report.asr),
         ("aligner", &report.aligner),
-        ("demucs", &report.demucs),
         ("sensevoice", &report.sensevoice),
     ] {
         println!(
@@ -1468,7 +1445,6 @@ fn apply_saved_model_config(settings: &mut Settings, saved: &Settings) {
     settings.asr_dirs = saved.asr_dirs.clone();
     settings.aligner_model = saved.aligner_model.clone();
     settings.aligner_dirs = saved.aligner_dirs.clone();
-    settings.demucs_model_dir = saved.demucs_model_dir.clone();
     settings.sensevoice_model_dir = saved.sensevoice_model_dir.clone();
 }
 
@@ -1506,7 +1482,6 @@ fn configured_model_dir(settings: &Settings, id: ModelId) -> PathBuf {
     match id.kind() {
         ModelKind::Asr => settings.asr_dir_for(id),
         ModelKind::Align => settings.aligner_dir_for(id),
-        ModelKind::Demucs => settings.resolved_demucs_model_dir(),
         ModelKind::Hotword => settings.resolved_sensevoice_model_dir(),
     }
 }
@@ -1600,16 +1575,9 @@ fn apply_app_root_paths(
             settings.aligner_model_dir = dir;
         }
     }
-    let demucs = roots
-        .iter()
-        .map(|root| root.join("models").join(HTDEMUCS_FT))
-        .find(|dir| dir.is_dir());
-    if let Some(dir) = demucs {
-        settings.demucs_model_dir = dir;
-    }
-    // 热词粗转模型（SenseVoiceSmall）：与 demucs 同一个形状——数据目录优先、
-    // 安装目录兜底。都没有就保留 `Settings::default()` 解析出的落点（那会再看
-    // 一次 exe 安装目录），让 `can_start` 报缺。
+    // 热词粗转模型（SenseVoiceSmall）：数据目录优先、安装目录兜底。都没有就保留
+    // `Settings::default()` 解析出的落点（那会再看一次 exe 安装目录），让
+    // `can_start` 报缺。
     let sensevoice = roots
         .iter()
         .map(|root| root.join("models").join(ModelId::SenseVoiceSmall.as_str()))
@@ -1731,7 +1699,6 @@ fn cmd_align(args: &[String]) -> Result<(), i32> {
     }
     let output_dir = arg(args, "--output-dir").map(PathBuf::from);
     let save_next_to_source = flag(args, "--save-next-to-source");
-    let demucs_dir_flag = arg(args, "--demucs-model-dir").map(PathBuf::from);
     let aligner_dir_flag = arg(args, "--aligner-model-dir").map(PathBuf::from);
     let script_flag = script_arg(args)?;
 
@@ -1769,7 +1736,6 @@ fn cmd_align(args: &[String]) -> Result<(), i32> {
     let mut settings = Settings {
         language,
         backend,
-        vocal_separation: flag(args, "--vocal-separation"),
         save_next_to_source: false,
         ..Settings::default()
     };
@@ -1809,14 +1775,10 @@ fn cmd_align(args: &[String]) -> Result<(), i32> {
         // pin 会把 aligner 恢复成设置里选的那个；文稿匹配必须是 CTC。
         settings.select_aligner_model(oneasr_core::ModelId::OmniAsrCtc300M);
         settings.aligner_model_dir = saved.aligner_dir_for(oneasr_core::ModelId::OmniAsrCtc300M);
-        settings.demucs_model_dir = saved.resolved_demucs_model_dir();
         settings.sensevoice_model_dir = saved.resolved_sensevoice_model_dir();
     }
     if let Some(dir) = aligner_dir_flag {
         settings.aligner_model_dir = dir;
-    }
-    if let Some(dir) = demucs_dir_flag {
-        settings.demucs_model_dir = dir;
     }
     if let Err(e) = settings.can_start_transcript() {
         eprintln!("{e}");
@@ -2099,7 +2061,7 @@ impl DownloadPick {
 ///
 /// **复用 transcribe 的解析**：[`parse_asr_arg`]（尺寸别名 + 四个 ASR 目录名）与
 /// [`parse_aligner_arg`]（`ctc` / `qwen` / `qwen-align` + 两个对齐目录名），这里只补
-/// 两个没有转写旗标的可选模型（Demucs / SenseVoice）的短别名。别名到目录名的对应
+/// 没有转写旗标的可选模型（SenseVoice）的短别名。别名到目录名的对应
 /// 关系仍然只有 catalog 一处真源——这里不出现任何目录名字面量。
 fn parse_download_arg(raw: &str) -> Option<DownloadPick> {
     let s = raw.trim();
@@ -2109,10 +2071,7 @@ fn parse_download_arg(raw: &str) -> Option<DownloadPick> {
     if let Some(id) = parse_aligner_arg(s) {
         return Some(DownloadPick::one(id));
     }
-    for (id, aliases) in [
-        (ModelId::HtdemucsFt, &["demucs", "htdemucs"][..]),
-        (ModelId::SenseVoiceSmall, &["sensevoice"][..]),
-    ] {
+    for (id, aliases) in [(ModelId::SenseVoiceSmall, &["sensevoice"][..])] {
         if s.eq_ignore_ascii_case(id.as_str()) || aliases.iter().any(|a| s.eq_ignore_ascii_case(a))
         {
             return Some(DownloadPick::one(id));
@@ -2344,7 +2303,6 @@ fn check_model_dir(id: ModelId, dir: &Path) -> Result<(), String> {
     let checked = match id.kind() {
         ModelKind::Asr => oneasr_core::check_asr_model_dir(dir),
         ModelKind::Align => oneasr_core::check_aligner_model_dir(dir),
-        ModelKind::Demucs => oneasr_core::check_demucs_model_dir(dir),
         ModelKind::Hotword => oneasr_core::check_sensevoice_model_dir(dir),
     };
     checked.map_err(|e| e.to_string())
@@ -2787,11 +2745,11 @@ mod tests {
 
     // ── download：`--model` 解析与「先验后下」的扫描顺序 ────────────────
 
-    /// catalog 里 8 个条目的**完整目录名**全都认得，且落到它自己（不换成同尺寸的
+    /// catalog 里 7 个条目的**完整目录名**全都认得，且落到它自己（不换成同尺寸的
     /// 另一份）。清单从 `ModelId::ALL` 枚举，测试里不复制第二份字面量。
     #[test]
     fn download_arg_resolves_every_catalog_directory_name() {
-        assert_eq!(ModelId::ALL.len(), 8, "catalog 清单只有一处");
+        assert_eq!(ModelId::ALL.len(), 7, "catalog 清单只有一处");
         for id in ModelId::ALL {
             let pick = parse_download_arg(id.as_str())
                 .unwrap_or_else(|| panic!("目录名 {} 必须认得", id.as_str()));
@@ -2801,7 +2759,7 @@ mod tests {
     }
 
     /// 友好写法：尺寸别名带两个候选（fp16 优先），int8 短写法只认 int8，对齐器与
-    /// 两个可选模型各有一组别名；大小写与首尾空格都不敏感。
+    /// 热词模型有一组别名；大小写与首尾空格都不敏感。
     #[test]
     fn download_arg_resolves_the_friendly_aliases() {
         let size = parse_download_arg(" 0.6B ").expect("0.6b");
@@ -2844,13 +2802,7 @@ mod tests {
             ModelId::QwenAlign06B
         );
 
-        // 没有转写旗标的两个可选模型：短别名与目录名都认。
-        for alias in ["demucs", "htdemucs"] {
-            assert_eq!(
-                parse_download_arg(alias).unwrap().target,
-                ModelId::HtdemucsFt
-            );
-        }
+        // 没有转写旗标的可选模型：短别名与目录名都认。
         assert_eq!(
             parse_download_arg("sensevoice").unwrap().target,
             ModelId::SenseVoiceSmall
@@ -2929,7 +2881,7 @@ mod tests {
     /// 断骨锚点：把 `configured_model_dir` 换回 `models_root()/id`，本用例变红。
     #[test]
     fn download_gate_uses_each_models_configured_dir() {
-        let (root, asr, aligner, demucs, sensevoice) = fake_model_dirs("download-dirs");
+        let (root, asr, aligner, sensevoice) = fake_model_dirs("download-dirs");
         let saved = Settings {
             asr_dirs: [(ModelId::Qwen3Asr06B.as_str().to_string(), asr.clone())]
                 .into_iter()
@@ -2940,7 +2892,6 @@ mod tests {
             )]
             .into_iter()
             .collect(),
-            demucs_model_dir: demucs.clone(),
             sensevoice_model_dir: sensevoice.clone(),
             ..Settings::default()
         };
@@ -2956,7 +2907,6 @@ mod tests {
             ]),
             Some((ModelId::OmniAsrCtc300M, aligner))
         );
-        assert_eq!(configured_model_dir(&saved, ModelId::HtdemucsFt), demucs);
         assert_eq!(
             configured_model_dir(&saved, ModelId::SenseVoiceSmall),
             sensevoice
@@ -3099,7 +3049,7 @@ mod tests {
         }
     }
 
-    /// `apply_app_root_paths` 也认安装布局里的热词模型目录（与 demucs 同一套
+    /// `apply_app_root_paths` 也认安装布局里的热词模型目录（
     /// 数据目录优先、安装目录兜底）。
     ///
     /// 断骨验证：删掉 `apply_app_root_paths` 里 sensevoice 那一段扫描，本测试变红
@@ -3152,14 +3102,13 @@ mod tests {
     /// 安装布局名走清单精确校验（逐文件尺寸），4 KB 占位文件过不了；自定义目录名才
     /// 走「文件在不在 / 够不够大」这条宽松判据 —— 与 settings.rs 的 can_start 用例
     /// 同一套造法，**不依赖本机真权重**（CI 上没有几 GB 的权重可装）。
-    fn fake_model_dirs(tag: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
+    fn fake_model_dirs(tag: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
         let root = env::temp_dir().join(format!("oneasr-cli-status-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let asr = root.join("asr-test");
         let aligner = root.join("aligner-test");
-        let demucs = root.join("demucs-test");
         let sensevoice = root.join("sensevoice-test");
-        for dir in [&asr, &aligner, &demucs, &sensevoice] {
+        for dir in [&asr, &aligner, &sensevoice] {
             std::fs::create_dir_all(dir).unwrap();
         }
         let blob = vec![0u8; 4096];
@@ -3171,28 +3120,17 @@ mod tests {
             std::fs::write(aligner.join(file), &blob).unwrap();
         }
         std::fs::write(aligner.join("model.safetensors"), &blob).unwrap();
-        std::fs::write(
-            demucs.join(oneasr_core::engine::local::DEMUCS_WEIGHTS_FILE),
-            &blob,
-        )
-        .unwrap();
         for file in oneasr_core::engine::local::SENSEVOICE_REQUIRED_FILES {
             std::fs::write(sensevoice.join(file), &blob).unwrap();
         }
-        (root, asr, aligner, demucs, sensevoice)
+        (root, asr, aligner, sensevoice)
     }
 
-    /// 四个槽位都指向假目录、界面语言钉成 zh 的 settings（探系统语言不适合进断言）。
-    fn settings_with_all_models(
-        asr: &Path,
-        aligner: &Path,
-        demucs: &Path,
-        sensevoice: &Path,
-    ) -> Settings {
+    /// 三个槽位都指向假目录、界面语言钉成 zh 的 settings（探系统语言不适合进断言）。
+    fn settings_with_all_models(asr: &Path, aligner: &Path, sensevoice: &Path) -> Settings {
         Settings {
             asr_model_dir: asr.to_path_buf(),
             aligner_model_dir: aligner.to_path_buf(),
-            demucs_model_dir: demucs.to_path_buf(),
             sensevoice_model_dir: sensevoice.to_path_buf(),
             ui_language: "zh".into(),
             ..Settings::default()
@@ -3209,7 +3147,7 @@ mod tests {
         }
     }
 
-    /// `status --json` 的形状：四条槽位 + 8 条 catalog + can_start。
+    /// `status --json` 的形状：三条槽位 + 7 条 catalog + can_start。
     ///
     /// 就绪用的是 core 那唯一一条 `check_*_model_dir`：假的自定义目录能过宽松判据
     /// （ready=true），假的安装布局目录过不了精确校验（catalog ready=false）——
@@ -3218,11 +3156,11 @@ mod tests {
     /// 断骨锚点：把 catalog 那行的 `check_model_dir` 换成常量 false、或把
     /// `ModelId::ALL` 换成 ASR_CHOICES，本用例立刻变红。
     #[test]
-    fn status_json_lists_the_four_slots_and_all_eight_catalog_entries() {
-        let (root, asr, aligner, demucs, sensevoice) = fake_model_dirs("json");
-        let settings = settings_with_all_models(&asr, &aligner, &demucs, &sensevoice);
+    fn status_json_lists_the_three_slots_and_all_seven_catalog_entries() {
+        let (root, asr, aligner, sensevoice) = fake_model_dirs("json");
+        let settings = settings_with_all_models(&asr, &aligner, &sensevoice);
         let models_root = root.join("models");
-        // 8 条 catalog 目录都建出来，但**都是空目录**：松判据（目录存在 / 目录非空）
+        // 7 条 catalog 目录都建出来，但**都是空目录**：松判据（目录存在 / 目录非空）
         // 会说 ready=true，只有清单精确校验会说 false —— 下面那条断言靠这个把
         // 「目录非空即就绪」挡在门外。
         for id in ModelId::ALL {
@@ -3243,7 +3181,6 @@ mod tests {
         for (key, dir, id) in [
             ("asr", &asr, ModelId::Qwen3Asr06B),
             ("aligner", &aligner, ModelId::OmniAsrCtc300M),
-            ("demucs", &demucs, ModelId::HtdemucsFt),
             ("sensevoice", &sensevoice, ModelId::SenseVoiceSmall),
         ] {
             assert_eq!(value["models"][key]["id"], id.as_str(), "{key}");
@@ -3263,10 +3200,10 @@ mod tests {
         assert_eq!(value["can_start"]["ok"], true);
         assert_eq!(value["can_start"]["reason"], serde_json::Value::Null);
 
-        // catalog：8 条全来自 ModelId::ALL，dir = {models_root}/{id}，kind 是契约值。
+        // catalog：7 条全来自 ModelId::ALL，dir = {models_root}/{id}，kind 是契约值。
         let catalog = value["catalog"].as_array().expect("catalog 必须是数组");
-        assert_eq!(catalog.len(), 8);
-        assert_eq!(ModelId::ALL.len(), 8, "catalog 清单只有一处");
+        assert_eq!(catalog.len(), 7);
+        assert_eq!(ModelId::ALL.len(), 7, "catalog 清单只有一处");
         let kinds: Vec<&str> = catalog
             .iter()
             .map(|entry| entry["kind"].as_str().unwrap_or_default())
@@ -3280,7 +3217,6 @@ mod tests {
                 "asr",
                 "aligner",
                 "aligner",
-                "demucs",
                 "sensevoice"
             ]
         );
@@ -3303,8 +3239,8 @@ mod tests {
     /// 本用例立刻变红（`value["media_exts"]` 是 null，不是数组）。
     #[test]
     fn status_json_exposes_core_media_exts() {
-        let (root, asr, aligner, demucs, sensevoice) = fake_model_dirs("media-exts");
-        let settings = settings_with_all_models(&asr, &aligner, &demucs, &sensevoice);
+        let (root, asr, aligner, sensevoice) = fake_model_dirs("media-exts");
+        let settings = settings_with_all_models(&asr, &aligner, &sensevoice);
         let report = status_report(&settings, &root, &root, &root.join("models"));
 
         let value = report.to_json();
@@ -3344,7 +3280,6 @@ mod tests {
         let settings = Settings {
             asr_model_dir: root.join("no-asr"),
             aligner_model_dir: root.join("no-aligner"),
-            demucs_model_dir: root.join("no-demucs"),
             sensevoice_model_dir: root.join("no-sensevoice"),
             ui_language: "zh".into(),
             ..Settings::default()
@@ -3367,20 +3302,19 @@ mod tests {
         assert!(!report.can_start_ok());
     }
 
-    /// 逐行开关：给到哪几个就只叠哪几个，再问 `Settings::can_start()` —— 全局
-    /// 关着人声分离、这一行开着，Demucs 缺失就必须拦；只导 TXT 则不必有对齐模型。
+    /// 逐行开关：给到哪几个就只叠哪几个，再问 `Settings::can_start()` —— 只导
+    /// TXT 则不必有对齐模型。
     ///
     /// 断骨锚点：把 `apply_status_overrides` 里三个输出格式旗标改成「只导点名的
     /// 那些」（`--txt` 顺手关掉 SRT），第三条断言立刻变红。
     #[test]
     fn status_overrides_answer_for_this_row() {
-        let (root, asr, aligner, demucs, sensevoice) = fake_model_dirs("overrides");
-        let _ = (&aligner, &demucs, &sensevoice);
-        // 只留 ASR 在盘上，对齐器与人声分离都缺。
+        let (root, asr, aligner, sensevoice) = fake_model_dirs("overrides");
+        let _ = (&aligner, &sensevoice);
+        // 只留 ASR 在盘上，对齐器缺。
         let base = Settings {
             asr_model_dir: asr.clone(),
             aligner_model_dir: root.join("no-aligner"),
-            demucs_model_dir: root.join("no-demucs"),
             sensevoice_model_dir: root.join("no-sensevoice"),
             ui_language: "zh".into(),
             ..Settings::default()
@@ -3404,12 +3338,6 @@ mod tests {
             txt_with_srt.can_start().is_err(),
             "SRT 还开着就必须有对齐模型，否则门禁会放行一个跑不起来的任务"
         );
-
-        // 人声分离：全局关着，这一行开着 → Demucs 缺失就得拦（逐行门禁问的正是这个）。
-        let mut separating = base.clone();
-        apply_status_overrides(&mut separating, &["--vocal-separation".to_string()]).unwrap();
-        assert!(separating.vocal_separation);
-        assert!(separating.can_start().is_err());
 
         // 语言门禁：非中英的任务不接热词，空组 / 缺粗转模型都不该拦。
         // 用 TXT-only 的副本，免得「对齐模型缺失」先一步把门禁拦下、盖住热词这条。
@@ -3750,7 +3678,7 @@ mod tests {
 
     /// 阶段编号：条件阶段不进分母，pct = index / total 四舍五入。
     ///
-    /// 断骨锚点：把 `transcribe_stage_plan` 里 `Separating` / `RoughTranscribing` /
+    /// 断骨锚点：把 `transcribe_stage_plan` 里 `RoughTranscribing` /
     /// 对齐两段的 if 去掉（无条件全列），前两条断言立刻变红。
     #[test]
     fn stage_plan_counts_only_the_stages_this_run_will_have() {
@@ -3770,25 +3698,24 @@ mod tests {
                 AsrStage::Aligning,
                 AsrStage::Exporting,
             ],
-            "没人声分离、没热词组：两个条件阶段都不进计划"
+            "没热词组：条件阶段不进计划"
         );
         let progress = stage_progress(&plain, AsrStage::Transcribing).expect("在计划里");
         assert_eq!((progress.index, progress.total, progress.pct), (4, 7, 57));
 
-        // 人声分离 + 热词组都在：9 个阶段，转写第 6 —— 与契约样例的 6/9 一致。
+        // 热词组在：8 个阶段，转写第 5。
         let full = Settings {
-            vocal_separation: true,
             language: "zh".into(),
             hotword_run: Some(hotword_run("你好")),
             ..Settings::default()
         };
         let full_plan = transcribe_stage_plan(&full, &ProcessExportOptions::default());
-        assert_eq!(full_plan.len(), 9, "{full_plan:?}");
-        assert_eq!(full_plan.first(), Some(&AsrStage::Separating), "分离先发");
+        assert_eq!(full_plan.len(), 8, "{full_plan:?}");
+        assert_eq!(full_plan.first(), Some(&AsrStage::Converting));
         assert_eq!(full_plan.last(), Some(&AsrStage::Exporting));
         let progress = stage_progress(&full_plan, AsrStage::Transcribing).expect("在计划里");
-        assert_eq!((progress.index, progress.total), (6, 9));
-        assert_eq!(progress.pct, 67, "6/9 四舍五入是 67");
+        assert_eq!((progress.index, progress.total), (5, 8));
+        assert_eq!(progress.pct, 63, "5/8 四舍五入是 63");
 
         // 计划外阶段没有编号可给（调用方兜底），最后一个阶段是 100%。
         assert_eq!(stage_progress(&plain, AsrStage::RoughTranscribing), None);
@@ -3829,14 +3756,6 @@ mod tests {
                 AsrStage::Aligning,
                 AsrStage::Exporting,
             ]
-        );
-        let separating = Settings {
-            vocal_separation: true,
-            ..Settings::default()
-        };
-        assert_eq!(
-            align_stage_plan(&separating).first(),
-            Some(&AsrStage::Separating)
         );
     }
 
@@ -3985,18 +3904,18 @@ mod tests {
         );
         assert!(repeat.is_none(), "只有一段时不发 1/1，也不重复");
 
-        // 人声分离已经报到 3/10，接着一条没分段的警告不能把进度清掉。
-        let mut sep_plan = vec![AsrStage::Separating];
+        // 热词粗转已经报到 3/10，接着一条没分段的警告不能把进度清掉。
+        let mut rough_plan = vec![AsrStage::RoughTranscribing];
         let (progress, cursor) = stage_note(
-            &mut sep_plan,
+            &mut rough_plan,
             None,
-            &StageUpdate::with_chunk(AsrStage::Separating, 3, 10),
+            &StageUpdate::with_chunk(AsrStage::RoughTranscribing, 3, 10),
         );
-        assert_eq!(progress.expect("分离进度要发")["chunk"], 3);
+        assert_eq!(progress.expect("粗转进度要发")["chunk"], 3);
         let (warn, kept) = stage_note(
-            &mut sep_plan,
+            &mut rough_plan,
             cursor,
-            &StageUpdate::new(AsrStage::Separating).with_warning("已改用 CPU"),
+            &StageUpdate::new(AsrStage::RoughTranscribing).with_warning("已改用 CPU"),
         );
         assert!(warn.is_none(), "同阶段没有新分段时不重发");
         assert_eq!(kept, cursor, "游标留在 3/10，下一次分段还能接着比");

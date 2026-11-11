@@ -2,9 +2,9 @@
 #
 # 为什么选 cargo-deny 而不是 cargo-audit：
 #   cargo-audit 只做「已知漏洞」一件事；本项目真正的供应链风险面更大 ——
-#   产物里含 7 个 GitHub git 依赖（6 个直接声明：qwen3-asr-wgpu /
-#   qwen3-aligner-wgpu / fireredvad / demucs-core / punkt /
-#   sensevoice-small-wgpu，外加传递依赖 nagisa-rs）。cargo-deny 能把
+#   产物里含 6 个 GitHub git 依赖（5 个直接声明：qwen3-asr-wgpu /
+#   qwen3-aligner-wgpu / fireredvad / punkt / sensevoice-small-wgpu，
+#   外加传递依赖 nagisa-rs）。cargo-deny 能把
 #   「git 依赖只能来自这份显式清单、而且必须带 tag/rev 说明符」写成硬规则，
 #   [advisories] 同时覆盖漏洞。
 #   一个工具、一份配置、一条命令，比两个工具更好维护。
@@ -50,7 +50,7 @@ version = 2
 #
 # 2026-10-16 起**暂降为 warn**：zip 上游当天凌晨把 9.0.3 之前的全部版本一次性
 # yank（crates.io 上 `cargo update -p zip` 已无未撤回版本可选），而三个引擎
-# 依赖链（demucs-core / sensevoice-small-wgpu 直接钉 `zip = "2"`；fireredvad
+# 依赖链（sensevoice-small-wgpu 直接钉 `zip = "2"`；fireredvad
 # 经 ndarray-npy 0.9 间接钉 `zip = "2"`）都还停在 2.x —— 门禁提示的那条
 # 「更新锁文件」修复路径被堵死，硬失败只会让
 # 这条门禁长期变红、被当成噪音（与上面 unmaintained 一节同一个道理）。
@@ -85,9 +85,9 @@ ignore = [
     # （SUID/SGID 位保留、符号链接越界、经符号链接套用权限）。
     # 本依赖图只调 ZipArchive::new + by_name/by_index 读模型归档，没有任何一处
     # 调用 extract()，也不解压用户提供的 zip；对 OneAsr 不可达。
-    # zip 9 目前进不来：demucs-core / sensevoice 直接钉 zip="2"，ndarray-npy 0.9.1
+    # zip 9 目前进不来：sensevoice 直接钉 zip="2"，ndarray-npy 0.9.1
     # 钉 "2"（其最新 0.10.0 也只到 ^6），fireredvad 用 ndarray-npy 0.9。
-    # 移除条件：ndarray-npy 支持 zip>=9（或 fireredvad 去掉它）且三个引擎 rev
+    # 移除条件：ndarray-npy 支持 zip>=9（或 fireredvad 去掉它）且两个引擎 rev
     # 升到 zip 9 之后，删掉这三行。
     "RUSTSEC-2026-0367",
     "RUSTSEC-2026-0368",
@@ -105,7 +105,6 @@ unknown-git = "deny"
 allow-git = [
     "https://github.com/eclipse005/FireRedVad",
     "https://github.com/eclipse005/ctc-forced-aligner-wgpu",
-    "https://github.com/eclipse005/demucs-wgpu",
     # 传递依赖：qwen3-aligner-wgpu 自己拉了 nagisa-rs，不是本仓库直接声明的，
     # 但同样会被打进产物，所以一样要在清单里（这条就是 check sources 逼出来的）。
     "https://github.com/eclipse005/nagisa-rs",

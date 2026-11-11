@@ -55,9 +55,6 @@ pub struct StatsRecord {
     pub process_ms: u64,
     /// Source language short id (`zh`, `en`, …).
     pub lang: String,
-    /// Whether vocal separation ran for this task.
-    #[serde(default)]
-    pub sep: bool,
     /// Whether this task aligned a user-supplied transcript.
     #[serde(default)]
     pub transcript: bool,
@@ -82,8 +79,6 @@ pub struct StatsSummary {
     pub process_ms: u64,
     /// `(lang, count)` for successful tasks, most used first then alphabetical.
     pub langs: Vec<(String, usize)>,
-    /// Tasks that ran vocal separation.
-    pub sep_tasks: usize,
     /// Successful tasks that matched a user-supplied transcript.
     pub transcript_tasks: usize,
     /// Media seconds per local day (successful tasks), for the year grid.

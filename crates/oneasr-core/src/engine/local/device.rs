@@ -58,17 +58,6 @@ pub(super) fn aligner_selector_from_env()
     Ok(selector)
 }
 
-/// HTDemucs（wgpu）的设备选择，策略与 [`asr_selector_from_env`] 一致。
-pub(super) fn demucs_selector_from_env() -> Result<demucs_core::gpu::DeviceSelector, EngineError> {
-    let Some(spec) = oneasr_device_spec() else {
-        return Ok(demucs_core::gpu::DeviceSelector::Auto);
-    };
-    let selector = demucs_core::gpu::DeviceSelector::parse(&spec)
-        .map_err(|e| EngineError::new(crate::i18n::device_spec_invalid(&spec, &e.to_string())))?;
-    trace_log(format!("ONEASR_DEVICE={spec} → HTDemucs wgpu selector"));
-    Ok(selector)
-}
-
 /// CTC 对齐器（wgpu）的设备选择，策略与 [`asr_selector_from_env`] 一致。
 pub(super) fn ctc_selector_from_env() -> Result<ctc_forced_aligner_wgpu::DeviceSelector, EngineError>
 {

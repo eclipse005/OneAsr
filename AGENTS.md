@@ -14,7 +14,7 @@ OneAsr —— 本地、离线的音视频转字幕桌面应用（Qwen3-ASR，Rus
   `oneasr-core` 的 tests / examples 根本进不了 lint 视野——那正是 ci.yml 里留着的教训）
 - 测试：`cargo test --locked -p oneasr-core -p oneasr`（改动引擎或设置模型时必跑）
 - 模型选择与目录：以 `settings.json` 为唯一来源，**每个模型各记各的路径**（`asr_dirs` /
-  `aligner_dirs` / `demucs_model_dir` / `sensevoice_model_dir`）；CLI 的 `transcribe` / `align` /
+  `aligner_dirs` / `sensevoice_model_dir`）；CLI 的 `transcribe` / `align` /
   `status` / `download` 都读它，显式旗标（`--asr-model-dir` 等）可覆盖。存进去的目录原样读回
   （WYSIWYG），不替用户改写。
 - 文稿匹配：GUI 把同名 `.txt` / `.srt` 与媒体一起拖入，或把文稿拖到某一行；CLI 用
@@ -107,7 +107,7 @@ OneAsr —— 本地、离线的音视频转字幕桌面应用（Qwen3-ASR，Rus
   带参数的句子写成按语言的 helper，两种语言的语序差异在 helper 内消化；
   纯格式化函数显式接收 `UiLang` 参数（单测不读全局），渲染/动作边界才用 `ui_lang()`
 - 术语表（zh → en）：任务 task · 队列 queue · 转写 transcribe · 断句 sentence segmentation ·
-  打轴/对齐 alignment · 人声分离 vocal separation · 字幕 subtitle · 分段时长 segment length ·
+  打轴/对齐 alignment · 字幕 subtitle · 分段时长 segment length ·
   量化 quantization(int8) · 推理后端 inference backend
 
 ## 发布流程

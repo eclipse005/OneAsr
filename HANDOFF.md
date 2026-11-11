@@ -3,25 +3,29 @@
 > **给接手的 AI**：先看「0 接手第一步」，再看「3 下一步做什么」，从 3.A 的第一条 ⬜ 开始。
 > 「4 已完成的」不要重做。
 >
-> 最后更新：2026-11-11 ｜ 代码基线 HEAD `94f6051`
-> 工作树：本次功能改动待提交（17 文件） ｜ 八条门禁全绿（713 passed / 2 ignored）
+> 最后更新：2026-11-11 ｜ 代码基线 HEAD `ba3205a`
+> 工作树干净 ｜ 八条门禁全绿（705 passed / 2 ignored）
 > **未 push / 未打 tag / 未发版。**
 
 ## 0.2 2026-11-11 功能优先（用户新指令）
 
 用户明确：**先把该实现的功能全部实现好，UI/UX 之后再用 gpui-kit 原生组件打磨**；
-同时**去掉人声分离**（Demucs）。本轮已完成两件，尚未提交：
+同时**去掉人声分离**（Demucs）。分两支提交完成：
 
-- **人声分离移除**：壳层/GUI/README/契约全清（`Task.vocal_separation`、队列 chip、设置
-  Demucs 目录、`DirTarget::Demucs`、runner 的 `--vocal-separation`、统计“人声分离”KPI、
-  i18n 文案）。**`oneasr-core` 引擎与 CLI 旗标暂留**（37k 行 / 557 tests），待用户决定
-  是否连引擎一起删；GUI 已无任何入口。
-- **SenseVoice 下载/就绪**：新增 `DownloadTarget::SenseVoice` 与 `sensevoice_status()`；
-  设置模型页有下载行，热词屏顶部 48px 就绪条（下载 / 真实进度 / 取消）。这是最后一个
-  “GUI 无法获取模型”的角色。
+- **`ba3205a` 壳层移除 + SenseVoice**：GUI/README/契约去掉人声分离
+  （`Task.vocal_separation`、队列 chip、设置 Demucs 目录、`DirTarget::Demucs`、
+  runner 的 `--vocal-separation`、统计 KPI、i18n 文案）；热词屏新增
+  `DownloadTarget::SenseVoice` 与 48px 就绪条（下载 / 进度 / 取消），设置模型页也有
+  下载行。
+- **第二支（本条提交）：core/CLI 也删干净**：`engine/local/demucs.rs`、
+  `demucs-core` 依赖、`ModelId::HtdemucsFt` / `ModelKind::Demucs`、
+  `Settings.vocal_separation` / `demucs_model_dir`、`AsrStage::Separating`、
+  `--vocal-separation` / `--demucs-model-dir`、`status` 的 demucs slot 与 catalog 条目、
+  统计 `sep` 字段、`deny.toml` 的 allow-git 条目、i18n 文案。产品与代码里不再有入口。
 
-验证：`cargo test --locked --offline -p oneasr-core -p oneasr` = 713 passed / 2 ignored；
-clippy / fmt 干净；`verify-i18n.py` 通过；真机截图 `target/after-remove-separation-queue.png`、
+验证：`cargo test --locked --offline -p oneasr-core -p oneasr` = 705 passed / 2 ignored
+（713 − 8 条 Demucs 测试）；clippy `-D warnings`、`fmt --check`、`cargo check --locked`
+干净；`verify-i18n.py` 通过；真机截图 `target/after-remove-separation-queue.png`、
 `target/after-sensevoice-hotwords.png`、`target/after-sensevoice-settings-models.png`。
 
 下一批：设置/热词读取失败告知（#64）→ 旧壳量化 / 默认热词组 / 倍速 / 托盘 / Esc →

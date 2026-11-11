@@ -491,30 +491,6 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Extract the audio track to a PCM s16le **stereo** WAV at 44.1 kHz — the
-/// sample rate HTDemucs inference requires. ffmpeg downmixes multi-channel
-/// sources (mono is duplicated) and resamples; the vocals WAV is later
-/// transcoded to the 16 kHz mono master.
-pub fn extract_audio_wav(input: &Path, out_wav: &Path) -> Result<PathBuf, MediaError> {
-    if let Some(parent) = out_wav.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-
-    let ffmpeg = resolve_ffmpeg()?;
-    let mut cmd = ffmpeg_command(&ffmpeg);
-    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
-        .arg(input)
-        .args(["-vn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le"])
-        .arg(out_wav);
-    let output = cmd.output()?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(MediaError::FfmpegFailed(stderr.chars().take(500).collect()));
-    }
-    Ok(out_wav.to_path_buf())
-}
-
 /// Slice `[start, end)` seconds from a pipeline PCM WAV into `out_wav`.
 ///
 /// Uses in-process sample I/O (no ffmpeg). Input must be target PCM

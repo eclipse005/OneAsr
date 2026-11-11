@@ -6,8 +6,7 @@
 //! engine lifetime, export formats, script conversion and warnings.
 //!
 //! No weights, no GPU and no ffmpeg are involved: inputs and model dirs are
-//! synthesized, and the fake separator writes the pipeline's own 16 kHz mono
-//! master format so the transcode step takes its copy fast-path.
+//! synthesized.
 
 // 这里必须用 `cfg(debug_assertions)` 而不是 `cfg(test)`：集成测试是独立 crate，
 // 把 oneasr-core 当普通依赖编译，`cfg(test)` 只在 lib 自己那一侧成立，在这一侧
@@ -22,7 +21,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use oneasr_core::engine::AlignedToken;
 use oneasr_core::engine::testing::{
     FAKE_DEGENERATE_RETRY_TEXT, FAKE_DEGENERATE_TEXT, FakeDegeneration, FakeProvider,
-    FakeSeparation,
 };
 use oneasr_core::{ProcessExportOptions, Settings, StageUpdate, process_media_file_with_provider};
 use oneasr_core::{TranscriptInput, process_media_file_with_transcript};
@@ -77,12 +75,11 @@ fn write_master_wav(path: &Path, seconds: f32) {
 }
 
 /// Fake model dirs that satisfy the custom-dir checks (name ≠ catalog folder).
-fn install_fake_models(root: &Path, with_demucs: bool) -> (PathBuf, PathBuf, PathBuf) {
+fn install_fake_models(root: &Path) -> (PathBuf, PathBuf) {
     let models = root.join("models");
     let asr = models.join("asr-test");
     let align = models.join("align-test");
-    let demucs = models.join("demucs-test");
-    for dir in [&asr, &align, &demucs] {
+    for dir in [&asr, &align] {
         std::fs::create_dir_all(dir).expect("create model dir");
     }
     let blob = vec![0u8; 4096];
@@ -93,10 +90,7 @@ fn install_fake_models(root: &Path, with_demucs: bool) -> (PathBuf, PathBuf, Pat
     std::fs::write(align.join("tokenizer.json"), &blob).unwrap();
     std::fs::write(align.join("tokenizer_config.json"), &blob).unwrap();
     std::fs::write(align.join("model.safetensors"), &blob).unwrap();
-    if with_demucs {
-        std::fs::write(demucs.join("htdemucs_ft_vocals.safetensors"), &blob).unwrap();
-    }
-    (asr, align, demucs)
+    (asr, align)
 }
 
 struct Run {
@@ -106,9 +100,9 @@ struct Run {
 }
 
 impl Run {
-    fn new(label: &str, with_demucs: bool) -> Self {
+    fn new(label: &str, _with_demucs: bool) -> Self {
         let app_root = scratch_root(label);
-        let (asr, align, demucs) = install_fake_models(&app_root, with_demucs);
+        let (asr, align) = install_fake_models(&app_root);
         let input = app_root.join("sample.wav");
         write_master_wav(&input, 4.0);
 
@@ -118,7 +112,6 @@ impl Run {
             // 让管线走「标点从转写贴回」的 Qwen 路径（CTC 路径 token 自带标点）。
             aligner_model: oneasr_core::model::QWEN_ALIGN_06B.into(),
             aligner_model_dir: align,
-            demucs_model_dir: demucs,
             output_dir: app_root.join("output"),
             save_next_to_source: false,
             language: "zh".into(),
@@ -242,9 +235,6 @@ fn engines_are_used_one_at_a_time() {
         ],
         "engine lifecycle changed"
     );
-
-    // Separation is off → the provider must not even be asked for one.
-    assert_eq!(provider.separator_loads(), 0);
 
     // Stage stream still describes the run for the UI.
     let labels: Vec<String> = stages
@@ -504,43 +494,6 @@ fn script_conversion_happens_after_alignment() {
 
     // …while the engine still aligned the raw transcript.
     assert_eq!(provider.align_inputs(), vec!["我们测试。".to_string()]);
-}
-
-#[test]
-fn separation_reports_progress_and_cpu_fallback() {
-    let mut run = Run::new("separation", true);
-    run.settings.vocal_separation = true;
-    let provider = FakeProvider::new("你好世界。", tokens()).with_separation(FakeSeparation {
-        progress_total: 3,
-        fall_back_to_cpu: true,
-        vocals_seconds: 4.0,
-    });
-    let (stages, result) = run.run(&provider);
-    result.expect("pipeline should succeed with a fake separator");
-
-    assert_eq!(provider.separator_loads(), 1, "separator must load once");
-    let labels: Vec<String> = stages
-        .iter()
-        .map(|s| s.label(oneasr_core::i18n::UiLang::Zh))
-        .collect();
-    assert!(
-        labels.iter().any(|l| l == "人声分离 1/3") && labels.iter().any(|l| l == "人声分离 3/3"),
-        "progress labels missing: {labels:?}"
-    );
-    assert!(
-        stages
-            .iter()
-            .any(|s| s.warning.as_deref().is_some_and(|w| w.contains("改用 CPU"))),
-        "CPU fallback must reach the UI as a warning"
-    );
-
-    // Separation runs before the master transcode.
-    let sep = labels
-        .iter()
-        .position(|l| l.starts_with("人声分离"))
-        .unwrap();
-    let conv = labels.iter().position(|l| l == "转码音频").unwrap();
-    assert!(sep < conv, "stage order changed: {labels:?}");
 }
 
 /// 文稿路径的那一段静默，是这个功能最贵的一处体验债：一份二十分钟的文稿要对着

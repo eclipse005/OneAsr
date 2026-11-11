@@ -132,17 +132,11 @@ pub struct Settings {
     /// Applies to `zh` / `yue` sources; other languages ignore it.
     #[serde(default = "default_text_script")]
     pub text_script: String,
-    /// Run HTDemucs vocal separation before VAD/ASR (needs Demucs weights).
-    #[serde(default)]
-    pub vocal_separation: bool,
-    /// HTDemucs weights directory (default `{app}/models/htdemucs_ft`).
-    #[serde(default = "default_demucs_model_dir")]
-    pub demucs_model_dir: PathBuf,
     /// **本次运行**要用的热词（`None` = 不跑粗转）。
     ///
-    /// 不落盘（`serde(skip)`）：它是**任务级**的运行时状态，与 `language` /
-    /// `vocal_separation` 同一套路——GUI 每次开跑前从任务上抄进这份副本，持久化
-    /// 的那份在 [`crate::hotword::HotwordStore`]（`hotword.json`）。
+    /// 不落盘（`serde(skip)`）：它是**任务级**的运行时状态，与 `language` 同一
+    /// 套路——GUI 每次开跑前从任务上抄进这份副本，持久化的那份在
+    /// [`crate::hotword::HotwordStore`]（`hotword.json`）。
     ///
     /// 这里存的是**已经解析好的**词表文本与调参，不是组 id：管线因此拿不到悬空
     /// id，「组被删了却仍按热词去要求粗转模型」那类自相矛盾从结构上消失。
@@ -225,10 +219,6 @@ fn default_text_script() -> String {
     TextScript::ORIGINAL_ID.into()
 }
 
-fn default_demucs_model_dir() -> PathBuf {
-    crate::model::default_demucs_model_dir()
-}
-
 fn default_sensevoice_model_dir() -> PathBuf {
     crate::model::default_sensevoice_model_dir()
 }
@@ -291,8 +281,6 @@ impl Default for Settings {
             output_ass: false,
             subtitle_beautify: false,
             text_script: default_text_script(),
-            vocal_separation: false,
-            demucs_model_dir: default_demucs_model_dir(),
             sensevoice_model_dir: default_sensevoice_model_dir(),
             // 运行期状态：每次开跑由 GUI 从任务 + 热词库填进来，不落盘。
             hotword_run: None,
@@ -482,11 +470,6 @@ impl Settings {
         if script != self.text_script {
             self.text_script = script.into();
         }
-        repair_stale_model_dir(
-            &mut self.demucs_model_dir,
-            default_demucs_model_dir(),
-            notes,
-        );
 
         // One-time migration from the root-pick shape: `asr_dirs` used to
         // store the picked *root* while `asr_model_dir` held the sibling
@@ -652,14 +635,6 @@ impl Settings {
     /// does not apply (non-Chinese sources keep the raw ASR script).
     pub fn text_script_for(&self, lang_key: &str) -> Option<TextScript> {
         text_script::applies_to_language(lang_key).then(|| self.text_script_choice())
-    }
-
-    /// Directory that owns the Demucs weights (never empty).
-    pub fn resolved_demucs_model_dir(&self) -> PathBuf {
-        if self.demucs_model_dir.as_os_str().is_empty() {
-            return default_demucs_model_dir();
-        }
-        self.demucs_model_dir.clone()
     }
 
     /// 热词粗转模型目录（空 = 安装布局默认）。
@@ -829,10 +804,6 @@ impl Settings {
             crate::asr::check_aligner_model_dir(&self.aligner_model_dir)
                 .map_err(|e| e.to_string())?;
         }
-        if self.vocal_separation {
-            crate::asr::check_demucs_model_dir(&self.resolved_demucs_model_dir())
-                .map_err(|e| e.to_string())?;
-        }
         self.check_hotword_ready()
     }
 
@@ -845,10 +816,6 @@ impl Settings {
             );
         }
         crate::asr::check_aligner_model_dir(&self.aligner_model_dir).map_err(|e| e.to_string())?;
-        if self.vocal_separation {
-            crate::asr::check_demucs_model_dir(&self.resolved_demucs_model_dir())
-                .map_err(|e| e.to_string())?;
-        }
         Ok(())
     }
 
@@ -917,7 +884,6 @@ impl Settings {
             }
             // Weights always land in the install-layout dir the settings
             // already point at; nothing to re-bind.
-            ModelKind::Demucs => false,
             // 热词粗转同理：它没有「选中 id」这回事，下载落点就是设置里那个目录。
             ModelKind::Hotword => false,
         }
@@ -1035,49 +1001,6 @@ mod tests {
             ..Settings::default()
         };
         assert!(s.can_start().is_err());
-    }
-
-    #[test]
-    fn can_start_requires_demucs_only_when_separation_on() {
-        let root =
-            std::env::temp_dir().join(format!("oneasr_can_start_demucs_{}", std::process::id()));
-        let asr = root.join("asr-test");
-        let align = root.join("align-test");
-        let demucs = root.join("demucs-test");
-        let _ = std::fs::remove_dir_all(&root);
-        for dir in [&asr, &align, &demucs] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        let blob = vec![0u8; 4096];
-        std::fs::write(asr.join("config.json"), &blob).unwrap();
-        std::fs::write(asr.join("tokenizer.json"), &blob).unwrap();
-        std::fs::write(asr.join("model.safetensors"), &blob).unwrap();
-        std::fs::write(align.join("config.json"), &blob).unwrap();
-        std::fs::write(align.join("tokenizer.json"), &blob).unwrap();
-        std::fs::write(align.join("tokenizer_config.json"), &blob).unwrap();
-        std::fs::write(align.join("model.safetensors"), &blob).unwrap();
-
-        let mut s = Settings {
-            asr_model_dir: asr,
-            aligner_model_dir: align,
-            demucs_model_dir: demucs.clone(),
-            vocal_separation: false,
-            ..Settings::default()
-        };
-        assert!(s.can_start().is_ok(), "{:?}", s.can_start());
-
-        s.vocal_separation = true;
-        let err = crate::i18n::with_ui_lang(crate::i18n::UiLang::Zh, || s.can_start().unwrap_err());
-        assert!(err.contains("人声分离"), "{err}");
-        assert!(err.contains("htdemucs_ft_vocals.safetensors"), "{err}");
-
-        std::fs::write(
-            demucs.join(crate::engine::local::DEMUCS_WEIGHTS_FILE),
-            vec![0u8; 4096],
-        )
-        .unwrap();
-        assert!(s.can_start().is_ok(), "{:?}", s.can_start());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// 文稿路径的文字来自用户，ASR 没装也不该挡；但它仍然要求 CTC 对齐器与
@@ -1942,51 +1865,6 @@ mod tests {
         assert_eq!(s.text_script_for("yue"), Some(TextScript::Traditional));
         assert_eq!(s.text_script_for("ja"), None);
         assert_eq!(s.text_script_for("en"), None);
-    }
-
-    #[test]
-    fn demucs_dir_defaults_under_models_and_repairs_empty() {
-        let default = crate::model::default_demucs_model_dir();
-        let mut s = Settings::default();
-        assert!(
-            s.resolved_demucs_model_dir().ends_with("htdemucs_ft"),
-            "default dir should be the install-layout folder: {}",
-            s.resolved_demucs_model_dir().display()
-        );
-
-        s.demucs_model_dir = PathBuf::new();
-        s.normalize();
-        // 修复只在「默认目录确实存在」时发生 —— 这是刻意的：默认目录
-        // 不存在时保留空值，好过替用户编一个不存在的路径。因此按默认
-        // 目录是否存在分别断言 —— 不能假设它一定在：CI 的 checkout 里
-        // models/ 被 .gitignore 了，没有 htdemucs_ft，写死会在 Linux 上失败。
-        if default.is_dir() {
-            assert_eq!(
-                s.demucs_model_dir, default,
-                "默认目录存在时，空值应被修复成它"
-            );
-        } else {
-            assert!(
-                s.demucs_model_dir.as_os_str().is_empty(),
-                "默认目录不存在时不应凭空造路径: {:?}",
-                s.demucs_model_dir
-            );
-        }
-        // 无论走哪条分支，读出来的都必须落在 htdemucs_ft 上（空值回落到默认）。
-        assert!(
-            s.resolved_demucs_model_dir().ends_with("htdemucs_ft"),
-            "resolved dir should fall back to the install-layout folder: {}",
-            s.resolved_demucs_model_dir().display()
-        );
-    }
-
-    #[test]
-    fn vocal_separation_defaults_off() {
-        let mut s = Settings::default();
-        assert!(!s.vocal_separation, "sep must be opt-in");
-        // Point at a missing dir so the gate is deterministic on any machine.
-        s.asr_model_dir = PathBuf::from(r"D:\__oneasr_no_such_asr_dir__");
-        assert!(s.can_start().is_err(), "missing ASR dir must fail the gate");
     }
 
     #[test]

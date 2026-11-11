@@ -1,11 +1,8 @@
 //! The concrete [`EngineProvider`] the pipeline is handed.
 
 use super::aligner::QwenAlignerAdapter;
-use super::backend::{
-    ComputeBackend, gpu_load_failure_msg, is_forced_gpu, resolve_compute_backend,
-};
+use super::backend::{ComputeBackend, gpu_load_failure_msg, resolve_compute_backend};
 use super::ctc_aligner::CtcAlignerAdapter;
-use super::demucs::DemucsSeparatorAdapter;
 use super::qwen_asr::QwenAsrAdapter;
 use super::sensevoice::SenseVoiceRoughAdapter;
 use crate::model::ModelId;
@@ -15,7 +12,7 @@ use std::path::PathBuf;
 #[cfg(debug_assertions)]
 use crate::diagnostics::pipeline_trace;
 use crate::diagnostics::trace_log;
-use crate::engine::{Aligner, AsrEngine, EngineError, EngineProvider, RoughAsr, Separator};
+use crate::engine::{Aligner, AsrEngine, EngineError, EngineProvider, RoughAsr};
 use crate::settings::Settings;
 
 /// Real engines backed by local weights, with the product's backend policy.
@@ -27,10 +24,8 @@ pub struct LocalEngineProvider {
     aligner_model_dir: PathBuf,
     /// Which aligner engine the settings selected (`CTC` | `Qwen`).
     aligner: ModelId,
-    demucs_model_dir: PathBuf,
     /// 热词粗转（SenseVoice）的目录。只有选了热词组的运行才会读它。
     rough_model_dir: PathBuf,
-    backend_pref: String,
     resolved: Cell<ComputeBackend>,
 }
 
@@ -56,9 +51,7 @@ impl LocalEngineProvider {
             asr_model_dir: settings.asr_model_dir.clone(),
             aligner_model_dir: settings.aligner_model_dir.clone(),
             aligner: settings.selected_aligner_id(),
-            demucs_model_dir: settings.resolved_demucs_model_dir(),
             rough_model_dir: settings.resolved_sensevoice_model_dir(),
-            backend_pref: settings.backend.clone(),
             resolved: Cell::new(resolved),
         })
     }
@@ -66,10 +59,6 @@ impl LocalEngineProvider {
     /// Backend currently in use (after any fallback).
     pub fn resolved_backend(&self) -> &'static str {
         self.resolved.get().label()
-    }
-
-    fn forced_gpu(&self) -> bool {
-        is_forced_gpu(&self.backend_pref)
     }
 }
 
@@ -161,16 +150,6 @@ impl EngineProvider for LocalEngineProvider {
             }
             Err(e) => Err(e),
         }
-    }
-
-    fn load_separator(&self) -> Result<Box<dyn Separator>, EngineError> {
-        DemucsSeparatorAdapter::load(
-            &self.demucs_model_dir,
-            self.resolved.get(),
-            self.forced_gpu(),
-            trace_log,
-        )
-        .map(|engine| Box::new(engine) as Box<dyn Separator>)
     }
 
     fn load_rough_asr(&self) -> Result<Box<dyn RoughAsr>, EngineError> {

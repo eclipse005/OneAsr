@@ -148,6 +148,7 @@ pub(super) fn resolve_compute_backend(backend: &str) -> Result<ComputeBackend, E
 }
 
 /// Settings explicitly pinned to GPU (vs auto/cpu) — no silent CPU fallback.
+#[cfg(test)]
 pub(super) fn is_forced_gpu(backend: &str) -> bool {
     backend.trim().eq_ignore_ascii_case("gpu")
 }

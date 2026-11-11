@@ -1,3 +1,5 @@
+> **2026-11-11**：人声分离（HTDemucs）已从产品移除；下面的对照实验保留为历史记录，不再代表当前功能。
+
 # 分段长度（chunk_target_seconds）对转写精度的影响 —— 多语言实测报告
 
 > 测试日期 2026-10-05 · 引擎 Qwen3-ASR-0.6B-hf（fp16, wgpu/Vulkan, Intel iGPU）+ ForcedAligner

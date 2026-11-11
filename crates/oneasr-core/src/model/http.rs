@@ -191,7 +191,7 @@ mod tests {
     /// layout, a user's previous folder) must not be counted into this job.
     #[test]
     fn initial_bytes_counts_only_the_given_directory() {
-        let definition = crate::model::model_definition(crate::model::ModelId::HtdemucsFt);
+        let definition = crate::model::model_definition(crate::model::ModelId::QwenAlign06B);
         let file = &definition.download_files[0];
         let base =
             std::env::temp_dir().join(format!("oneasr-initial-bytes-{}", std::process::id()));

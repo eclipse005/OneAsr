@@ -126,9 +126,6 @@ pub fn summarize(records: &[StatsRecord]) -> StatsSummary {
         // so counting their runtime as "spent" would understate what was saved.
         s.process_ms = s.process_ms.saturating_add(r.process_ms);
         s.cues += r.cues as u64;
-        if r.sep {
-            s.sep_tasks += 1;
-        }
         if r.transcript {
             s.transcript_tasks += 1;
         }
@@ -171,7 +168,6 @@ mod tests {
             media_sec: media,
             process_ms: ms,
             lang: "zh".into(),
-            sep: false,
             transcript: false,
             ok,
             cues: 0,
@@ -290,8 +286,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
 
         let a = rec("2026-09-12", Some(600.0), 60_000, true);
-        let mut b = rec("2026-09-13", None, 5000, false);
-        b.sep = true;
+        let b = rec("2026-09-13", None, 5000, false);
         append(&dir, &a).unwrap();
         append(&dir, &b).unwrap();
 
@@ -315,7 +310,6 @@ mod tests {
 
         let s = summarize(&loaded);
         assert_eq!(s.tasks_total(), 2);
-        assert_eq!(s.sep_tasks, 0, "the sep flag belonged to a failed task");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -345,7 +339,6 @@ mod tests {
         assert_eq!(parsed.v, 0);
         assert_eq!(parsed.day, "2026-09-10");
         assert_eq!(parsed.media_sec, None);
-        assert!(!parsed.sep);
         assert_eq!(parsed.cues, 0);
     }
 }

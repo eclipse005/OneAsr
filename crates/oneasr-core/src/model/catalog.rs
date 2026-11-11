@@ -3,7 +3,7 @@
 pub const QWEN3_ASR_06B: &str = "Qwen3-ASR-0.6B-hf";
 pub const QWEN3_ASR_17B: &str = "Qwen3-ASR-1.7B-hf";
 /// Int8-quantized checkpoints of the two ASR sizes, published by the same
-/// account as the Demucs shard. The wgpu loader auto-detects the quantized
+/// account as the int8 checkpoints. The wgpu loader auto-detects the quantized
 /// weights from the safetensors, so directory layout and load call are
 /// identical to the fp16 checkpoints.
 pub const QWEN3_ASR_06B_INT8: &str = "Qwen3-ASR-0.6B-int8";
@@ -12,8 +12,6 @@ pub const QWEN_ALIGN_06B: &str = "Qwen3-ForcedAligner-0.6B-hf";
 /// CTC forced-alignment checkpoint (Meta Omnilingual family, Apache-2.0
 /// upstream). The ModelScope repo name omits the `-hf` install-layout suffix.
 pub const OMNI_ASR_CTC_300M: &str = "omniASR-CTC-300M-v2-hf";
-/// HTDemucs v4 vocals weights (optional vocal separation stage).
-pub const HTDEMUCS_FT: &str = "htdemucs_ft";
 /// 热词粗转用的 SenseVoiceSmall（可选阶段：只服务热词召回，不参与正式转写）。
 pub const SENSEVOICE_SMALL: &str = "SenseVoiceSmall";
 
@@ -21,8 +19,6 @@ pub const SENSEVOICE_SMALL: &str = "SenseVoiceSmall";
 pub enum ModelKind {
     Asr,
     Align,
-    /// Optional HTDemucs vocal-separation weights.
-    Demucs,
     /// 热词粗转（SenseVoiceSmall，可选阶段）。
     Hotword,
 }
@@ -35,7 +31,6 @@ impl ModelKind {
         match self {
             Self::Asr => "asr",
             Self::Align => "aligner",
-            Self::Demucs => "demucs",
             Self::Hotword => "sensevoice",
         }
     }
@@ -49,8 +44,6 @@ pub enum ModelId {
     Qwen3Asr17BInt8,
     QwenAlign06B,
     OmniAsrCtc300M,
-    /// HTDemucs v4 vocals shard (`htdemucs_ft_vocals.safetensors`).
-    HtdemucsFt,
     /// SenseVoiceSmall —— 热词的第一趟粗转（可选）。
     SenseVoiceSmall,
 }
@@ -64,7 +57,6 @@ impl ModelId {
             Self::Qwen3Asr17BInt8 => QWEN3_ASR_17B_INT8,
             Self::QwenAlign06B => QWEN_ALIGN_06B,
             Self::OmniAsrCtc300M => OMNI_ASR_CTC_300M,
-            Self::HtdemucsFt => HTDEMUCS_FT,
             Self::SenseVoiceSmall => SENSEVOICE_SMALL,
         }
     }
@@ -76,7 +68,6 @@ impl ModelId {
             | Self::Qwen3Asr06BInt8
             | Self::Qwen3Asr17BInt8 => ModelKind::Asr,
             Self::QwenAlign06B | Self::OmniAsrCtc300M => ModelKind::Align,
-            Self::HtdemucsFt => ModelKind::Demucs,
             Self::SenseVoiceSmall => ModelKind::Hotword,
         }
     }
@@ -89,10 +80,6 @@ impl ModelId {
             Self::Qwen3Asr17BInt8 => "Qwen3-ASR 1.7B int8",
             Self::QwenAlign06B => "ForcedAligner 0.6B",
             Self::OmniAsrCtc300M => "omniASR-CTC 300M",
-            Self::HtdemucsFt => match lang {
-                crate::i18n::UiLang::Zh => "人声分离 HTDemucs",
-                crate::i18n::UiLang::En => "Vocal separation (HTDemucs)",
-            },
             Self::SenseVoiceSmall => match lang {
                 crate::i18n::UiLang::Zh => "热词模型 SenseVoice",
                 crate::i18n::UiLang::En => "Hotword model (SenseVoice)",
@@ -109,7 +96,6 @@ impl ModelId {
             Self::Qwen3Asr17B | Self::Qwen3Asr17BInt8 => "1.7B",
             Self::QwenAlign06B => "Qwen",
             Self::OmniAsrCtc300M => "CTC",
-            Self::HtdemucsFt => "Demucs",
             Self::SenseVoiceSmall => "SenseVoice",
         }
     }
@@ -140,19 +126,18 @@ impl ModelId {
         }
     }
 
-    /// 全部 8 个 catalog 条目 —— **唯一**的完整清单。
+    /// 全部 7 个 catalog 条目 —— **唯一**的完整清单。
     ///
     /// 顺序 = `status --json` 的 catalog 顺序（同尺寸的 fp16 / int8 相邻，再对齐器、
-    /// 人声分离、热词）。新增模型必须加在这里：清单只写一份，界面清单、status 与
+    /// 热词）。新增模型必须加在这里：清单只写一份，界面清单、status 与
     /// 下载解析的完整性测试都从它枚举。
-    pub const ALL: [ModelId; 8] = [
+    pub const ALL: [ModelId; 7] = [
         Self::Qwen3Asr06B,
         Self::Qwen3Asr06BInt8,
         Self::Qwen3Asr17B,
         Self::Qwen3Asr17BInt8,
         Self::QwenAlign06B,
         Self::OmniAsrCtc300M,
-        Self::HtdemucsFt,
         Self::SenseVoiceSmall,
     ];
 
@@ -272,7 +257,7 @@ pub fn model_definition(id: ModelId) -> ModelDefinition {
     match id {
         ModelId::Qwen3Asr06B => model_def(id, "Qwen", QWEN3_ASR_06B, qwen3_asr_06b_files()),
         ModelId::Qwen3Asr17B => model_def(id, "Qwen", QWEN3_ASR_17B, qwen3_asr_17b_files()),
-        // The int8 checkpoints are published by the same account as the Demucs
+        // The int8 checkpoints are published by the same account as the fp16
         // shard; loader treats them identically to the fp16 ones.
         ModelId::Qwen3Asr06BInt8 => model_def(
             id,
@@ -287,8 +272,6 @@ pub fn model_definition(id: ModelId) -> ModelDefinition {
             qwen3_asr_17b_int8_files(),
         ),
         ModelId::QwenAlign06B => model_def(id, "Qwen", QWEN_ALIGN_06B, qwen_align_files()),
-        // ModelScope repo name differs from the install-layout folder name.
-        ModelId::HtdemucsFt => model_def(id, "eclipse005", "htdemucs", htdemucs_ft_files()),
         ModelId::OmniAsrCtc300M => model_def(
             id,
             "eclipse005",
@@ -322,19 +305,6 @@ fn model_def(id: ModelId, owner: &str, repo: &str, files: Vec<CatalogFile>) -> M
             })
             .collect(),
     }
-}
-
-/// HTDemucs v4 vocals-only shard (~84 MB). The fine-tuned bag's vocals
-/// specialist loaded as a single FourStem network — same output as the
-/// full bag's vocals lane, ~4× smaller. Revision-pinned to the ModelScope
-/// commit that uploaded `htdemucs_ft_vocals.safetensors`.
-fn htdemucs_ft_files() -> Vec<CatalogFile> {
-    vec![CatalogFile {
-        file_name: crate::engine::local::DEMUCS_WEIGHTS_FILE,
-        size: 84_025_440,
-        sha256: "68854b0d7c2b3274723b5761f6fd9f5aec5f1bcd3f0de7c1669546fdb7871b7c",
-        revision: "d7057b07a0432fede79326e7d56f50c031d9cb50",
-    }]
 }
 
 /// SenseVoiceSmall（热词粗转）。下面这四个文件合计 937,031,977 字节（≈ 937 MB /
@@ -575,7 +545,7 @@ mod tests {
                 .iter()
                 .all(|f| f.url.contains("models/Qwen/Qwen3-ASR-1.7B-hf/"))
         );
-        // The int8 checkpoints ship from the same account as the Demucs shard.
+        // The int8 checkpoints ship from the same account as the fp16 ones.
         let asr06_int8 = model_definition(ModelId::Qwen3Asr06BInt8);
         assert!(
             asr06_int8
@@ -703,26 +673,6 @@ mod tests {
         assert_eq!(
             ModelId::try_from_aligner_dir(&std::path::Path::new("m").join("custom")),
             None
-        );
-    }
-
-    #[test]
-    fn demucs_catalog_is_vocals_shard() {
-        let def = model_definition(ModelId::HtdemucsFt);
-        let weights = crate::engine::local::DEMUCS_WEIGHTS_FILE;
-        assert_eq!(def.required_files, [weights]);
-        let file = &def.download_files[0];
-        assert_eq!(file.file_name, weights);
-        assert!(file.url.contains("models/eclipse005/htdemucs/"));
-        assert!(
-            file.url
-                .contains("/resolve/d7057b07a0432fede79326e7d56f50c031d9cb50/")
-        );
-        assert!(file.url.ends_with(&format!("/{weights}")), "{}", file.url);
-        assert_eq!(file.expected_size, 84_025_440);
-        assert_eq!(
-            file.sha256,
-            "68854b0d7c2b3274723b5761f6fd9f5aec5f1bcd3f0de7c1669546fdb7871b7c"
         );
     }
 

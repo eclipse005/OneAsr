@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use crate::media::resolve_app_root;
 use crate::paths::{DataRootSource, MODELS_DIR, choose_model_dir, data_root};
 
-use super::catalog::{HTDEMUCS_FT, ModelId, QWEN3_ASR_06B};
+use super::catalog::{ModelId, QWEN3_ASR_06B};
 
 /// Directory of the running `oneasr.exe` (install dir or `target/*/`).
 pub fn resolve_exe_dir() -> PathBuf {
@@ -64,11 +64,6 @@ pub fn default_asr_model_dir() -> PathBuf {
 /// 不钉死在某个引擎上——否则「默认引擎」和「默认目录」会指向两个模型。
 pub fn default_aligner_model_dir() -> PathBuf {
     resolve_model_dir(ModelId::default_aligner().as_str())
-}
-
-/// `{data}/models/htdemucs_ft` — optional vocal-separation weights.
-pub fn default_demucs_model_dir() -> PathBuf {
-    resolve_model_dir(HTDEMUCS_FT)
 }
 
 /// 热词粗转（SenseVoiceSmall）的安装布局目录。和别的模型一样：装在哪读哪。

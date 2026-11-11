@@ -127,8 +127,6 @@ pub fn detect_system_lang() -> UiLang {
 pub const ROLE_ASR: Str = Str::new("语音识别", "ASR");
 /// 见 [`ROLE_ASR`]。
 pub const ROLE_ALIGNER: Str = Str::new("对齐", "Aligner");
-/// 见 [`ROLE_ASR`]。
-pub const ROLE_DEMUCS: Str = Str::new("人声分离", "Vocal separation");
 /// 见 [`ROLE_ASR`]。热词这一路的模型（SenseVoiceSmall，负责第一趟转录 + 召回）。
 pub const ROLE_HOTWORD: Str = Str::new("热词模型", "Hotword model");
 
@@ -261,19 +259,6 @@ pub fn stage_io_error(stage: &str, e: &std::io::Error) -> String {
     }
 }
 
-/// `人声分离 GPU 不可用，已改用 CPU（速度明显变慢）：{reason}`
-/// / `Vocal separation: GPU unavailable, falling back to CPU (much slower): {reason}`。
-pub fn sep_gpu_fallback(reason: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("人声分离 GPU 不可用，已改用 CPU（速度明显变慢）：{reason}"),
-        UiLang::En => {
-            format!(
-                "Vocal separation: GPU unavailable, falling back to CPU (much slower): {reason}"
-            )
-        }
-    }
-}
-
 /// `{start}–{end}s 这段解码不完整（复读截断），切成小块也救不回来；该段字幕可能漏字`
 /// / `{start}–{end}s decoded incompletely (repetition cut-off); smaller windows did not
 /// recover it, so this span may be missing lines`。
@@ -350,45 +335,7 @@ pub fn weight_map_empty() -> String {
     }
 }
 
-// ---- 人声分离 / 引擎 ----
-
-/// `人声分离模型不存在: {dir}（请在设置中下载）`
-/// / `Vocal-separation model not found: {dir} (download it in Settings)`。
-pub fn demucs_model_missing(dir: &std::path::Path) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("人声分离模型不存在: {}（请在设置中下载）", dir.display()),
-        UiLang::En => format!(
-            "Vocal-separation model not found: {} (download it in Settings)",
-            dir.display()
-        ),
-    }
-}
-
-/// `人声分离 GPU 加载失败，改用 CPU: {e}`
-/// / `Vocal separation: GPU load failed, using CPU: {e}`。
-pub fn sep_gpu_load_failed_cpu(e: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("人声分离 GPU 加载失败，改用 CPU: {e}"),
-        UiLang::En => format!("Vocal separation: GPU load failed, using CPU: {e}"),
-    }
-}
-
-/// `加载人声分离模型失败（{backend}）: {e}`
-/// / `Failed to load the vocal-separation model ({backend}): {e}`。
-pub fn sep_load_failed(backend: &str, e: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("加载人声分离模型失败（{backend}）: {e}"),
-        UiLang::En => format!("Failed to load the vocal-separation model ({backend}): {e}"),
-    }
-}
-
-/// `GPU 加载失败` / `GPU load failed`（FellBackToCpu 的 reason）。
-pub fn sep_gpu_load_failed_reason() -> &'static str {
-    match ui_lang() {
-        UiLang::Zh => "GPU 加载失败",
-        UiLang::En => "GPU load failed",
-    }
-}
+// ---- 引擎 ----
 
 /// `显卡设备丢失（驱动已重置），已自动改用 CPU 重跑本次任务（速度明显变慢）`
 /// / `The GPU device was lost (the driver was reset); re-running this task on CPU (much slower)`。
@@ -408,67 +355,6 @@ pub fn device_spec_invalid(spec: &str, e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("ONEASR_DEVICE 无效（{spec}）: {e}"),
         UiLang::En => format!("Invalid ONEASR_DEVICE ({spec}): {e}"),
-    }
-}
-
-/// `人声分离失败: {e}` / `Vocal separation failed: {e}`。
-pub fn sep_failed(e: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("人声分离失败: {e}"),
-        UiLang::En => format!("Vocal separation failed: {e}"),
-    }
-}
-
-/// `人声分离没有返回 vocals 轨道`
-/// / `Vocal separation returned no vocals track`。
-pub fn sep_no_vocals() -> &'static str {
-    match ui_lang() {
-        UiLang::Zh => "人声分离没有返回 vocals 轨道",
-        UiLang::En => "Vocal separation returned no vocals track",
-    }
-}
-
-/// `读取分离输入失败 {path}: {e}` / `Failed to read the separation input {path}: {e}`。
-pub fn sep_read_input_failed(path: &std::path::Path, e: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("读取分离输入失败 {}: {e}", path.display()),
-        UiLang::En => format!(
-            "Failed to read the separation input {}: {e}",
-            path.display()
-        ),
-    }
-}
-
-/// `读取分离输入失败: {e}` / `Failed to read the separation input: {e}`。
-pub fn sep_read_input_failed_bare(e: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("读取分离输入失败: {e}"),
-        UiLang::En => format!("Failed to read the separation input: {e}"),
-    }
-}
-
-/// `分离输入没有声道` / `Separation input has no channels`。
-pub fn sep_no_channels() -> &'static str {
-    match ui_lang() {
-        UiLang::Zh => "分离输入没有声道",
-        UiLang::En => "Separation input has no channels",
-    }
-}
-
-/// `写入人声轨道失败 {path}: {e}`
-/// / `Failed to write the vocals track {path}: {e}`。
-pub fn sep_write_failed(path: &std::path::Path, e: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("写入人声轨道失败 {}: {e}", path.display()),
-        UiLang::En => format!("Failed to write the vocals track {}: {e}", path.display()),
-    }
-}
-
-/// `写入人声轨道失败: {e}` / `Failed to write the vocals track: {e}`。
-pub fn sep_write_failed_bare(e: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("写入人声轨道失败: {e}"),
-        UiLang::En => format!("Failed to write the vocals track: {e}"),
     }
 }
 
@@ -731,7 +617,7 @@ Commands:
                beautifying is done HERE, on the transcript, and never after it
   render       Re-present a measured timeline. No models, no ffmpeg, no audio:
                reads {stem}.timeline.json and writes a subtitle again
-  download     Download one model (ASR / aligner / Demucs / hotword) into its
+  download     Download one model (ASR / aligner / hotword) into its
                per-model path from settings.json, or {data-root}/models/<name>
                when no settings exist; already complete files are never
                downloaded twice
@@ -752,10 +638,10 @@ status options:
                                       dot; the same table probe's kind comes from),
                              transcript_exts: [\"txt\", \"srt\"]
                                       (same table transcript reading / pairing uses),
-                             models: {asr, aligner, demucs, sensevoice}
+                             models: {asr, aligner, sensevoice}
                                      each {id, dir, ready, error},
                              catalog: [{id, kind, dir, ready}]  (all 8 entries;
-                                      kind = asr | aligner | demucs | sensevoice),
+                                      kind = asr | aligner | sensevoice),
                              can_start: {ok, reason}
                            ready is the one rule the pipeline uses; dir is resolved
                            exactly like transcribe resolves it; language / ui_language
@@ -773,7 +659,6 @@ status options:
                            Ask about this aligner directory for the selected model
   --transcript             This row matches a transcript: require SRT or ASS
                            and ask about the CTC aligner
-  --vocal-separation       This row runs vocal separation (Demucs becomes required)
   --hotword-group <id|name>
                            This row uses that saved hotword group
   --hotwords <list>        This row uses this inline word list
@@ -834,8 +719,6 @@ transcribe options:
                            (--txt --no-srt --no-timeline = transcription only)
   --script <original|simplified|traditional>
                            Chinese output script for zh / yue (default: original)
-  --vocal-separation       Run HTDemucs vocal separation before ASR
-  --demucs-model-dir <dir> Directory holding htdemucs_ft_vocals.safetensors
   --words-json <path>      Write ForcedAligner word/char tokens + timestamps (JSON)
   --hotword-group <id|name>
                            Use a saved hotword group from {data-root}/hotword.json;
@@ -883,8 +766,6 @@ align options:
   --output-dir <dir>       Directory for all enabled outputs (default: {data-root}/output)
   --save-next-to-source    Write outputs next to the source media (GUI default);
                            --output-dir is then only the fallback
-  --vocal-separation       Run HTDemucs vocal separation before alignment
-  --demucs-model-dir <dir> Directory holding htdemucs_ft_vocals.safetensors
   --beautify               Polish finished cues (punctuation; spaces beside Han
                            and English or digits, not beside punctuation)
   --events=json            Machine-readable progress on stdout; see the events
@@ -918,10 +799,9 @@ download options:
                              ASR; 0.6b / 1.7b take that size's fp16 checkpoint, or
                              the same size's int8 one when that is already installed
                            ctc | qwen-align      aligner (CTC / ForcedAligner)
-                           demucs                vocal separation (HTDemucs)
                            sensevoice            hotword rough pass (SenseVoiceSmall)
                            Exact install-layout folder names work too, e.g.
-                           Qwen3-ASR-1.7B-int8, omniASR-CTC-300M-v2-hf, htdemucs_ft
+                           Qwen3-ASR-1.7B-int8, omniASR-CTC-300M-v2-hf
   --app-root <dir>         App root; a model already complete under its models/ counts
                            as downloaded (default: this exe's install dir)
   --data-root <dir>        Data directory; new weights land in {data-root}/models/
@@ -950,16 +830,16 @@ events (--events=json, transcribe / align):
                              {\"event\":\"stage\",\"key\":\"transcribing\",\"label\":\"Transcribing\",
                               \"index\":6,\"total\":9,\"pct\":67,\"chunk\":2,\"chunkTotal\":5}
                                one per stage change, and again when the chunk pair
-                               changes (transcribe, align, vocal separation). chunk
+                               changes (transcribe, align). chunk
                                and chunkTotal are the piece in progress (2/5); both
                                are omitted when the stage has no pieces or only one.
                                index/total/pct stay the stage plan, not the chunk
                                count. key is a stable English id:
-                               converting / separating / planning / rough_transcribing /
+                               converting / planning / rough_transcribing /
                                loading_asr / transcribing / loading_aligner /
                                aligning / exporting. index counts from 1; total counts
-                               only the stages THIS run will have (no separation -> no
-                               separating; no word list -> no rough_transcribing);
+                               only the stages THIS run will have (no word list -> no
+                               rough_transcribing);
                                pct = index / total, rounded to an integer
                              {\"event\":\"timing\",\"key\":\"transcribing\",\"label\":\"Transcribing\",\"ms\":587}
                                per-stage wall time, emitted at the end of the run
@@ -1005,11 +885,11 @@ oneasr-cli — 免界面的 Qwen ASR + ForcedAligner 流水线
   transcript   读 / 摘要 / 智能断句 / 美化一份文稿，不跑流水线；GUI 在打轴之前
                用它。美化只在这里做（改的是文稿本身），不会在后面再跑一遍：
                文稿模式的文字就是文稿，机器只加时间戳
-  download     下载一个模型（识别 / 对齐 / 人声分离 / 热词）到 settings.json
+  download     下载一个模型（识别 / 对齐 / 热词）到 settings.json
                里该模型自己的目录；没有配置时落到 {data-root}/models/<目录名>。
                已装好且校验通过的不重下
   status       这份安装 + 这份设置的机器可读快照：根目录、选中的模型、就绪
-               （与管线同一套 check_*_model_dir）、8 条可选模型、支持的音视频
+               （与管线同一套 check_*_model_dir）、7 条可选模型、支持的音视频
                扩展名、能不能开跑
   probe        一个媒体文件的尺寸 + 时长 + 类型（音频/视频/其他）
 
@@ -1024,10 +904,10 @@ status 选项：
                                       与 probe 的 kind 是同一张表），
                              transcript_exts: [\"txt\", \"srt\"]
                                       （文稿读取 / 配对用的同一张表），
-                             models: {asr, aligner, demucs, sensevoice}
+                             models: {asr, aligner, sensevoice}
                                      各是 {id, dir, ready, error}，
-                             catalog: [{id, kind, dir, ready}]（8 条全列；
-                                      kind = asr | aligner | demucs | sensevoice），
+                             catalog: [{id, kind, dir, ready}]（7 条全列；
+                                      kind = asr | aligner | sensevoice），
                              can_start: {ok, reason}
                            ready 用管线那唯一一条判据；dir 与 transcribe 解析出来的
                            完全一致；language / ui_language 都是解析后的值（不会是
@@ -1042,7 +922,6 @@ status 选项：
   --aligner-model-dir <目录>
                            按这个目录问当前选中的对齐模型
   --transcript             这一行挂文稿：要求 SRT 或 ASS，并按 CTC 对齐器问门禁
-  --vocal-separation       这一行做人声分离（于是要求 Demucs 就位）
   --hotword-group <id|组名>
                            这一行用这个热词组
   --hotwords <词表>        这一行用这份即席词表
@@ -1094,8 +973,6 @@ transcribe 选项：
                            对齐器才不加载（--txt --no-srt --no-timeline = 纯转录）
   --script <original|simplified|traditional>
                            zh / yue 的中文字形（默认 original）
-  --vocal-separation       转写前先做人声分离
-  --demucs-model-dir <目录> 存放 htdemucs_ft_vocals.safetensors 的目录
   --words-json <路径>      写出 ForcedAligner 的词/字级时间轴（JSON）
   --hotword-group <id|组名>
                            使用 {data-root}/hotword.json 里保存的热词组；热词逐段
@@ -1137,8 +1014,6 @@ align 选项：
                            这一趟改用这个 CTC 对齐目录
   --output-dir <目录>      所有启用格式的输出目录（默认 {data-root}/output）
   --save-next-to-source    输出写到源文件旁（GUI 默认）；--output-dir 此时只作兜底
-  --vocal-separation       对齐前先做人声分离
-  --demucs-model-dir <目录> 存放 htdemucs_ft_vocals.safetensors 的目录
   --beautify               成稿字幕美化（标点；汉字与英文、数字之间加空格，标点旁边不加）
   --events=json            机器可读进度走 stdout，格式见下面「事件流」一节；默认关闭
 
@@ -1167,10 +1042,9 @@ download 选项：
                              识别模型；0.6b / 1.7b 下该尺寸的 fp16 权重，该尺寸的
                              int8 已经装好时也认它已装（不再下一份）
                            ctc | qwen-align      对齐器（CTC / ForcedAligner）
-                           demucs                人声分离（HTDemucs）
                            sensevoice            热词粗转（SenseVoiceSmall）
                            完整目录名同样可用，如 Qwen3-ASR-1.7B-int8、
-                           omniASR-CTC-300M-v2-hf、htdemucs_ft
+                           omniASR-CTC-300M-v2-hf
   --app-root <目录>        应用目录；它 models/ 下已装好且校验通过的模型算「已下好」
                            （默认取本程序安装目录）
   --data-root <目录>       数据目录；新权重落在 {data-root}/models/ 下
@@ -1195,15 +1069,14 @@ download 进度（每行都是一整行，这里为排版折行）：
   stdout                   每行一个 JSON 对象；人读的 [阶段] 行仍走 stderr。事件按顺序：
                              {\"event\":\"stage\",\"key\":\"transcribing\",\"label\":\"转写\",
                               \"index\":6,\"total\":9,\"pct\":67,\"chunk\":2,\"chunkTotal\":5}
-                               阶段变化时一条；同一阶段里分段变了再发一条（转写、打轴、
-                               人声分离）。chunk / chunkTotal 是正在处理的第几段（2/5）；
+                               阶段变化时一条；同一阶段里分段变了再发一条（转写、打轴）。chunk / chunkTotal 是正在处理的第几段（2/5）；
                                这一阶段没有分段、或只有一段时不带这两个字段。
                                index / total / pct 仍是阶段计划，不是分段计数。
                                key 是稳定的英文标识：converting /
-                               separating / planning / rough_transcribing /
+                               planning / rough_transcribing /
                                loading_asr / transcribing / loading_aligner /
                                aligning / exporting。index 从 1 数；total 只算这一趟
-                               真会出现的阶段（没人声分离就不含 separating，没热词组
+                               真会出现的阶段（没热词组
                                就不含 rough_transcribing）；pct = index / total 四舍五入
                              {\"event\":\"timing\",\"key\":\"transcribing\",\"label\":\"转写\",\"ms\":587}
                                每个阶段的耗时，收尾时发出
@@ -1551,10 +1424,10 @@ pub const CLI_KV_TARGET: Str = Str::new("落点:    ", "target:  ");
 pub fn cli_download_unknown(raw: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!(
-            "未知的模型：{raw}（可选 0.6b | 0.6b-int8 | 1.7b | 1.7b-int8 | ctc | qwen-align | demucs | sensevoice，或完整目录名）"
+            "未知的模型：{raw}（可选 0.6b | 0.6b-int8 | 1.7b | 1.7b-int8 | ctc | qwen-align | sensevoice，或完整目录名）"
         ),
         UiLang::En => format!(
-            "Unknown model: {raw} (choose 0.6b | 0.6b-int8 | 1.7b | 1.7b-int8 | ctc | qwen-align | demucs | sensevoice, or an exact directory name)"
+            "Unknown model: {raw} (choose 0.6b | 0.6b-int8 | 1.7b | 1.7b-int8 | ctc | qwen-align | sensevoice, or an exact directory name)"
         ),
     }
 }
@@ -1871,9 +1744,9 @@ pub fn cli_run_flags_decode(
     format!("lang={lang} chunk={chunk}s backend={backend} max_new_tokens={max_new_tokens}")
 }
 
-/// `srt={srt} txt={txt} script={script} vocal_sep={vocal_sep}`（键名即 flag 名）。
-pub fn cli_run_flags_output(srt: bool, txt: bool, script: &str, vocal_sep: bool) -> String {
-    format!("srt={srt} txt={txt} script={script} vocal_sep={vocal_sep}")
+/// `srt={srt} txt={txt} script={script}`（键名即 flag 名）。
+pub fn cli_run_flags_output(srt: bool, txt: bool, script: &str) -> String {
+    format!("srt={srt} txt={txt} script={script}")
 }
 
 /// `[阶段] {label}` / `[stage] {label}`。
@@ -2309,7 +2182,6 @@ mod tests {
                 "1.7b-int8",
                 "ctc",
                 "qwen-align",
-                "demucs",
                 "sensevoice",
             ] {
                 assert!(help.contains(id), "{lang} help 少了 id {id}");
@@ -2327,7 +2199,7 @@ mod tests {
             assert_eq!(t(CLI_KV_TARGET), "落点:    ");
             assert_eq!(
                 cli_download_unknown("nope"),
-                "未知的模型：nope（可选 0.6b | 0.6b-int8 | 1.7b | 1.7b-int8 | ctc | qwen-align | demucs | sensevoice，或完整目录名）"
+                "未知的模型：nope（可选 0.6b | 0.6b-int8 | 1.7b | 1.7b-int8 | ctc | qwen-align | sensevoice，或完整目录名）"
             );
             assert_eq!(
                 cli_download_progress("Qwen3-ASR-0.6B-hf", 1_073_741_824, 2_147_483_648, 8_388_608),
@@ -2335,8 +2207,8 @@ mod tests {
             );
             // 总量与速度未知时整段不出现——不编造一个 0。
             assert_eq!(
-                cli_download_progress("htdemucs_ft", 5, 0, 0),
-                "[下载] htdemucs_ft 5 B"
+                cli_download_progress("sensevoice", 5, 0, 0),
+                "[下载] sensevoice 5 B"
             );
             assert_eq!(
                 cli_download_already("Qwen3-ASR-0.6B-hf", &dir),
@@ -2353,8 +2225,8 @@ mod tests {
                 "[download] Qwen3-ASR-0.6B-hf 50% 1.00 GB / 2.00 GB (8.0 MB/s)"
             );
             assert_eq!(
-                cli_download_failed("htdemucs_ft", "os error 5"),
-                "download failed: htdemucs_ft: os error 5"
+                cli_download_failed("sensevoice", "os error 5"),
+                "download failed: sensevoice: os error 5"
             );
         });
     }
@@ -2383,22 +2255,14 @@ mod tests {
                 );
                 // total 未知：pct 整段缺省（不是 pct=0）。
                 assert_eq!(
-                    cli_download_event("verifying", "htdemucs_ft", 0, 0, 0, None, None),
-                    "[download] state=verifying model=htdemucs_ft done=0 total=0"
+                    cli_download_event("verifying", "sensevoice", 0, 0, 0, None, None),
+                    "[download] state=verifying model=sensevoice done=0 total=0"
                 );
                 // 终态带 dir；路径可能含空格，所以加引号。
                 assert_eq!(
-                    cli_download_event(
-                        "done",
-                        "htdemucs_ft",
-                        84_025_440,
-                        84_025_440,
-                        0,
-                        Some(dir),
-                        None
-                    ),
+                    cli_download_event("done", "sensevoice", 100, 100, 0, Some(dir), None),
                     format!(
-                        "[download] state=done model=htdemucs_ft done=84025440 total=84025440 pct=100 dir=\"{}\"",
+                        "[download] state=done model=sensevoice done=100 total=100 pct=100 dir=\"{}\"",
                         dir.display()
                     )
                 );
@@ -2406,14 +2270,14 @@ mod tests {
                 assert_eq!(
                     cli_download_event(
                         "error",
-                        "htdemucs_ft",
+                        "sensevoice",
                         100,
                         200,
                         0,
                         None,
                         Some("connection reset\nretry")
                     ),
-                    "[download] state=error model=htdemucs_ft done=100 total=200 pct=50 message=\"connection reset retry\""
+                    "[download] state=error model=sensevoice done=100 total=200 pct=50 message=\"connection reset retry\""
                 );
             });
         }
@@ -2429,8 +2293,8 @@ mod tests {
                     "lang=zh chunk=60s backend=auto max_new_tokens=2048"
                 );
                 assert_eq!(
-                    cli_run_flags_output(true, false, "原文", false),
-                    "srt=true txt=false script=原文 vocal_sep=false"
+                    cli_run_flags_output(true, false, "原文"),
+                    "srt=true txt=false script=原文"
                 );
                 assert_eq!(
                     cli_timing(12.3, 12_300, 3),

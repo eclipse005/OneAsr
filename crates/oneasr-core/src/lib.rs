@@ -29,16 +29,16 @@ pub mod vad;
 
 pub use asr::{
     AsrStage, ProcessExportOptions, StageClock, StageTiming, StageUpdate, TaskTiming,
-    TranscriptInput, check_aligner_model_dir, check_asr_model_dir, check_demucs_model_dir,
-    check_sensevoice_model_dir, format_process_ms, invalidate_all_model_checks,
-    invalidate_model_check, is_model_ready, needs_alignment, process_media_file_with_export,
-    process_media_file_with_progress, process_media_file_with_provider,
-    process_media_file_with_transcript, process_media_file_with_transcript_export,
+    TranscriptInput, check_aligner_model_dir, check_asr_model_dir, check_sensevoice_model_dir,
+    format_process_ms, invalidate_all_model_checks, invalidate_model_check, is_model_ready,
+    needs_alignment, process_media_file_with_export, process_media_file_with_progress,
+    process_media_file_with_provider, process_media_file_with_transcript,
+    process_media_file_with_transcript_export,
 };
 pub use diagnostics::take_trace;
 pub use engine::{
-    AlignRequest, AlignedToken, Aligner, AsrEngine, EngineError, EngineProvider, SeparateRequest,
-    SeparationEvent, Separator, TranscribeRequest, Transcript,
+    AlignRequest, AlignedToken, Aligner, AsrEngine, EngineError, EngineProvider, TranscribeRequest,
+    Transcript,
 };
 pub use hotword::{DEFAULT_HOTWORD_GROUP_ID, GroupLookup, HotwordGroup, HotwordRun, HotwordStore};
 pub use lang::{
@@ -49,10 +49,10 @@ pub use media::{
     media_kind, probe_duration_async, probe_duration_sec, resolve_app_root, supported_exts,
 };
 pub use model::{
-    DownloadHandle, DownloadOutcome, DownloadProgress, DownloadState, HTDEMUCS_FT, ModelId,
-    ModelKind, QWEN3_ASR_06B, QWEN3_ASR_17B, SENSEVOICE_SMALL, default_aligner_model_dir,
-    default_asr_model_dir, default_demucs_model_dir, default_sensevoice_model_dir, download_model,
-    probe_writable, resolve_app_root_dir, resolve_models_root,
+    DownloadHandle, DownloadOutcome, DownloadProgress, DownloadState, ModelId, ModelKind,
+    QWEN3_ASR_06B, QWEN3_ASR_17B, SENSEVOICE_SMALL, default_aligner_model_dir,
+    default_asr_model_dir, default_sensevoice_model_dir, download_model, probe_writable,
+    resolve_app_root_dir, resolve_models_root,
 };
 pub use paths::{
     DataEnv, DataRoot, DataRootError, DataRootSource, Platform, data_dir, data_root,

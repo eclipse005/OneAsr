@@ -1,7 +1,7 @@
 //! ASR pipeline: prepare → VAD → transcribe → [align] → export.
 //!
 //! ```text
-//! [optional vocal separation] → 16 kHz master
+//! → 16 kHz master
 //! load ASR once → all VAD chunks transcribed → unload ASR
 //! load Aligner once → all chunks aligned → unload Aligner      ← 只有需要时间轴时才走
 //! word normalize → sentence_boundary → SRT / ASS
@@ -31,9 +31,8 @@ mod export;
 mod model_check;
 
 pub use model_check::{
-    check_aligner_model_dir, check_asr_model_dir, check_demucs_model_dir,
-    check_sensevoice_model_dir, invalidate_all_model_checks, invalidate_model_check,
-    is_model_ready,
+    check_aligner_model_dir, check_asr_model_dir, check_sensevoice_model_dir,
+    invalidate_all_model_checks, invalidate_model_check, is_model_ready,
 };
 
 use std::fmt;
@@ -42,8 +41,8 @@ use std::time::Instant;
 
 use crate::diagnostics::trace_log;
 use crate::engine::{
-    AlignRequest, AlignedToken, EngineProvider, SeparateRequest, SeparationEvent,
-    TranscribeRequest, Transcript, degenerate_transcript,
+    AlignRequest, AlignedToken, EngineProvider, TranscribeRequest, Transcript,
+    degenerate_transcript,
 };
 use crate::hotword::HotwordRun;
 use crate::i18n::{self, UiLang, t};
@@ -159,8 +158,6 @@ impl AsrError {
 pub enum AsrStage {
     /// ffmpeg → 16 kHz mono master WAV.
     Converting,
-    /// Optional HTDemucs vocal separation (vocals replace the master WAV).
-    Separating,
     /// VAD + chunk plan (or single-chunk plan for short audio).
     Planning,
     /// 热词第一趟：SenseVoice 粗转 + 逐块召回（只有选了热词组时出现）。
@@ -186,8 +183,6 @@ impl AsrStage {
         match (self, lang) {
             (Self::Converting, UiLang::Zh) => "转码音频",
             (Self::Converting, UiLang::En) => "Converting audio",
-            (Self::Separating, UiLang::Zh) => "人声分离",
-            (Self::Separating, UiLang::En) => "Separating vocals",
             (Self::Planning, UiLang::Zh) => "分段规划",
             (Self::Planning, UiLang::En) => "Planning segments",
             (Self::RoughTranscribing, UiLang::Zh) => "热词提取",
@@ -213,7 +208,6 @@ impl AsrStage {
     pub fn key(self) -> &'static str {
         match self {
             Self::Converting => "converting",
-            Self::Separating => "separating",
             Self::Planning => "planning",
             Self::RoughTranscribing => "rough_transcribing",
             Self::LoadingAsr => "loading_asr",
@@ -229,7 +223,7 @@ impl AsrStage {
 pub struct StageUpdate {
     pub stage: AsrStage,
     pub chunk: Option<(usize, usize)>,
-    /// Non-fatal message for the user (e.g.「人声分离已改用 CPU」).
+    /// Non-fatal message for the user (e.g. a GPU fallback warning).
     /// The GUI flashes it in the status bar; the CLI prints it once.
     pub warning: Option<String>,
 }
@@ -578,7 +572,7 @@ fn cpu_backend_settings(settings: &Settings) -> Settings {
 /// [`process_media_file_with_export`] with an explicit
 /// `EngineProvider`.
 ///
-/// Production calls go through the wrapper above (local Qwen / HTDemucs
+/// Production calls go through the wrapper above (local Qwen
 /// engines); embedding and tests pass their own
 /// [`crate::engine::EngineProvider`] — the in-memory doubles live in the
 /// `engine::testing` module, which only debug builds ship.
@@ -610,7 +604,7 @@ pub struct TranscriptInput {
 /// 文稿匹配：音频 + 文稿 → 字幕，**整个 ASR 阶段被跳过**。
 ///
 /// 与 [`process_media_file_with_export`] 的差别只有一句：文字从哪来。管线其余
-/// 部件（转码、人声分离、模型加载、归一化、呈现、产物落盘）全部共用，所以这个
+/// 部件（转码、模型加载、归一化、呈现、产物落盘）全部共用，所以这个
 /// 功能没有第二条管线，只是少了一段。
 ///
 /// `RenderOptions.script` 在这条路径上被忽略——用户的字一个都不改。
@@ -881,7 +875,7 @@ impl<'a> Pipeline<'a> {
         let stem = media_stem(Path::new(media_name));
         write_export_file(&target_dir, &fallback_dir, &stem, "txt", &body)
     }
-    /// 文稿匹配：转码 → [人声分离] → **打轴整段文稿** → 呈现。
+    /// 文稿匹配：转码 → **打轴整段文稿** → 呈现。
     ///
     /// 跳过 VAD 与 ASR，两条理由都不是为了快：VAD 的产物是「静音处硬切」和排版
     /// DP 的间隔代价，而文稿已经给了边界，两个消费者都不需要；ASR 整个不需要
@@ -930,14 +924,12 @@ impl<'a> Pipeline<'a> {
         )
     }
 
-    // ── Stage 1: optional vocal separation → 16 kHz mono master ─────────
+    // ── Stage 1: 16 kHz mono master ─────────────────────────────────────
 
     /// Build the master WAV the rest of the pipeline consumes.
     ///
-    /// With separation on, the input is decoded **once** at 44.1 kHz for
-    /// HTDemucs and the vocals are transcoded to the 16 kHz master; without it
-    /// the input is transcoded directly. Either way exactly one full decode
-    /// feeds the run.
+    /// The input is transcoded directly to the 16 kHz master; exactly one full
+    /// decode feeds the run.
     ///
     /// The scratch dir is owned by [`ConvertedAudio`] from before the first
     /// decode, so every early return (and panic) cleans up through `Drop`.
@@ -959,15 +951,9 @@ impl<'a> Pipeline<'a> {
             chunk_sec: self.settings.chunk_target_seconds_clamped() as f32,
         };
 
-        let master_source = if self.settings.vocal_separation {
-            self.stage_separate_vocals(input, &conv.work_dir)?
-        } else {
-            input.to_path_buf()
-        };
-
         self.emit(StageUpdate::new(AsrStage::Converting));
         let wav_path = conv.work_dir.join("input_16k.wav");
-        convert_to_16k_mono_wav(&master_source, &wav_path)?;
+        convert_to_16k_mono_wav(input, &wav_path)?;
         conv.duration = wav_duration_sec(&wav_path)
             .ok_or_else(|| AsrError::Other(t(i18n::ERR_READ_DURATION).into()))?
             as f32;
@@ -980,47 +966,6 @@ impl<'a> Pipeline<'a> {
         ));
         Ok(conv)
     }
-
-    /// Separate the vocals stem (HTDemucs v4, wgpu/CPU) and return the vocals
-    /// WAV. Runs before VAD so chunk planning and ASR both see the
-    /// music-suppressed audio.
-    fn stage_separate_vocals(&self, input: &Path, work_dir: &Path) -> Result<PathBuf, AsrError> {
-        self.emit(StageUpdate::new(AsrStage::Separating));
-        let model_dir = self.settings.resolved_demucs_model_dir();
-        let separator = self
-            .provider
-            .load_separator()
-            .map_err(|e| AsrError::Other(e.message().to_string()))?;
-        let vocals = separator
-            .separate(
-                SeparateRequest {
-                    input,
-                    out_dir: work_dir,
-                },
-                // Chunk-level progress → 「人声分离 n/N」, backend fallbacks →
-                // a status-bar warning; both ride the existing stage channel.
-                &mut |event| match event {
-                    SeparationEvent::Progress { done, total } => {
-                        self.emit(StageUpdate::with_chunk(AsrStage::Separating, done, total));
-                    }
-                    SeparationEvent::FellBackToCpu { reason } => {
-                        self.emit(
-                            StageUpdate::new(AsrStage::Separating)
-                                .with_warning(i18n::sep_gpu_fallback(&reason)),
-                        );
-                    }
-                },
-            )
-            .map_err(|e| AsrError::Other(e.message().to_string()))?;
-
-        trace_log(format!(
-            "vocal separation: vocals stem ready ({})",
-            model_dir.display()
-        ));
-        Ok(vocals)
-    }
-
-    // ── Stage 2: VAD speech segmentation + chunk plan ───────────────────
 
     /// Run FireRedVAD and derive silence-cut chunk boundaries.
     fn stage_vad_plan(&self, conv: &ConvertedAudio) -> Result<VadPlan, AsrError> {
@@ -1930,7 +1875,6 @@ mod tests {
     fn every_stage_has_a_distinct_machine_key() {
         let keys: Vec<&str> = [
             AsrStage::Converting,
-            AsrStage::Separating,
             AsrStage::Planning,
             AsrStage::RoughTranscribing,
             AsrStage::LoadingAsr,
@@ -1942,7 +1886,7 @@ mod tests {
         .into_iter()
         .map(AsrStage::key)
         .collect();
-        assert_eq!(keys.len(), 9);
+        assert_eq!(keys.len(), 8);
         for key in &keys {
             assert!(
                 !key.is_empty()
@@ -2040,57 +1984,6 @@ mod tests {
         assert!(err.contains("model-00001-of-00001.safetensors"), "{err}");
         assert!(err.contains("不完整"), "{err}");
 
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn check_demucs_rejects_legacy_merged_weights() {
-        let parent =
-            std::env::temp_dir().join(format!("oneasr_demucs_legacy_{}", std::process::id()));
-        let dir = parent.join("htdemucs_ft");
-        let _ = std::fs::remove_dir_all(&parent);
-        std::fs::create_dir_all(&dir).unwrap();
-        // Old CUDA-era merged bag must not count as ready.
-        std::fs::write(dir.join("htdemucs_ft.safetensors"), vec![0u8; 4096]).unwrap();
-        let err = i18n::with_ui_lang(UiLang::Zh, || {
-            check_demucs_model_dir(&dir).unwrap_err().to_string()
-        });
-        assert!(err.contains("htdemucs_ft_vocals.safetensors"), "{err}");
-        assert!(err.contains("人声分离"), "{err}");
-
-        // Wrong size of the vocals shard is still incomplete.
-        std::fs::write(
-            dir.join(crate::engine::local::DEMUCS_WEIGHTS_FILE),
-            vec![0u8; 4096],
-        )
-        .unwrap();
-        let err = i18n::with_ui_lang(UiLang::Zh, || {
-            check_demucs_model_dir(&dir).unwrap_err().to_string()
-        });
-        assert!(err.contains("htdemucs_ft_vocals.safetensors"), "{err}");
-        assert!(err.contains("字节"), "{err}");
-        let _ = std::fs::remove_dir_all(&parent);
-    }
-
-    #[test]
-    fn check_demucs_custom_dir_looks_for_vocals_file() {
-        let dir = std::env::temp_dir().join(format!("oneasr_demucs_custom_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("htdemucs_ft.safetensors"), vec![0u8; 4096]).unwrap();
-        let err = check_demucs_model_dir(&dir).unwrap_err().to_string();
-        assert!(err.contains("htdemucs_ft_vocals.safetensors"), "{err}");
-
-        std::fs::write(
-            dir.join(crate::engine::local::DEMUCS_WEIGHTS_FILE),
-            vec![0u8; 2048],
-        )
-        .unwrap();
-        assert!(
-            check_demucs_model_dir(&dir).is_ok(),
-            "{:?}",
-            check_demucs_model_dir(&dir)
-        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

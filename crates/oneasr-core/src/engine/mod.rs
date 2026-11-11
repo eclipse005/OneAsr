@@ -4,7 +4,7 @@
 //! "one model resident at a time" rule, VAD chunking, export formats. It talks
 //! to engines only through the traits below, so:
 //!
-//! - concrete engines (Qwen ASR / Qwen ForcedAligner / HTDemucs) live in
+//! - concrete engines (Qwen ASR / Qwen ForcedAligner) live in
 //!   [`local`] as adapters and can be replaced without touching the pipeline;
 //! - pipeline behaviour (stage order, engine lifetime, export rules, warnings)
 //!   is testable with the in-memory doubles in [`testing`] — no weights, no
@@ -14,7 +14,7 @@
 //! never engine-specific ones.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub mod local;
 // 测试替身（无权重、无 GPU、无 ffmpeg）本来是公共 API 的一部分，会随 release
@@ -188,24 +188,6 @@ pub struct AlignedToken {
     pub end_sec: f64,
 }
 
-/// One vocal-separation call: source media (or a decoded WAV) plus the scratch
-/// directory that receives the vocals stem.
-#[derive(Debug, Clone, Copy)]
-pub struct SeparateRequest<'a> {
-    pub input: &'a Path,
-    pub out_dir: &'a Path,
-}
-
-/// Events raised while separating: chunk progress and non-fatal backend
-/// decisions (so the UI can show「人声分离 n/N」and warn about a CPU fallback).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SeparationEvent {
-    /// One finished inference chunk (always ends at `done == total`).
-    Progress { done: usize, total: usize },
-    /// `auto` could not use the GPU and continued on CPU.
-    FellBackToCpu { reason: String },
-}
-
 /// AsrEngine: transcribes one prepared WAV.
 pub trait AsrEngine {
     fn transcribe(&self, req: TranscribeRequest<'_>) -> Result<Transcript, EngineError>;
@@ -238,25 +220,14 @@ pub trait Aligner {
     ) -> Result<Vec<AlignedToken>, EngineError>;
 }
 
-/// Vocal-separation engine: writes a vocals-only WAV and returns its path.
-pub trait Separator {
-    fn separate(
-        &self,
-        req: SeparateRequest<'_>,
-        on_event: &mut dyn FnMut(SeparationEvent),
-    ) -> Result<PathBuf, EngineError>;
-}
-
 /// Lazily constructs engines.
 ///
 /// Lazy on purpose: the pipeline's "one model resident at a time" rule depends
 /// on the ASR engine being *dropped* before the aligner is created, so a
-/// provider must not preload both. [`load_separator`](Self::load_separator) is
-/// only called by runs that enabled vocal separation.
+/// provider must not preload both.
 pub trait EngineProvider {
     fn load_asr(&self) -> Result<Box<dyn AsrEngine>, EngineError>;
     fn load_aligner(&self) -> Result<Box<dyn Aligner>, EngineError>;
-    fn load_separator(&self) -> Result<Box<dyn Separator>, EngineError>;
 
     /// 热词粗转用的引擎。只有「选了热词组」的运行才会调用它——TXT-only、
     /// 没选热词组的任务在引擎生命周期里都看不到它。

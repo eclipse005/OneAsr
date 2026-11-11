@@ -2332,7 +2332,6 @@ impl OneAsrApp {
                 .map(|t| t.elapsed().as_millis() as u64)
                 .unwrap_or(0),
             lang: task.language.clone(),
-            sep: false,
             transcript: task.transcript.is_some(),
             ok,
             cues,

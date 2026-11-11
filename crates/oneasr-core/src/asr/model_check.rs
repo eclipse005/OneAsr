@@ -6,7 +6,7 @@
 //! [`invalidate_all_model_checks`]）：下载完成、模型目录变更时失效。
 
 use super::AsrError;
-use crate::i18n::{self, ROLE_ALIGNER, ROLE_ASR, ROLE_DEMUCS, ROLE_HOTWORD};
+use crate::i18n::{self, ROLE_ALIGNER, ROLE_ASR, ROLE_HOTWORD};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -22,7 +22,6 @@ use crate::model::{ModelId, ModelKind, resolve_model_dir};
 enum ModelRole {
     Asr,
     Aligner,
-    Demucs,
     /// 热词粗转（SenseVoiceSmall）。
     Rough,
 }
@@ -80,7 +79,6 @@ pub fn is_model_ready(id: ModelId) -> bool {
     match id.kind() {
         ModelKind::Asr => check_asr_model_dir(&dir).is_ok(),
         ModelKind::Align => check_aligner_model_dir(&dir).is_ok(),
-        ModelKind::Demucs => check_demucs_model_dir(&dir).is_ok(),
         ModelKind::Hotword => check_sensevoice_model_dir(&dir).is_ok(),
     }
 }
@@ -126,48 +124,6 @@ pub fn check_aligner_model_dir(model_dir: &Path) -> Result<(), AsrError> {
     })
 }
 
-/// Check the optional HTDemucs weights directory (vocal separation).
-///
-/// Same rule as the ASR / aligner dirs: the install-layout folder is validated
-/// against the catalog's exact size; a custom user-picked folder only has to
-/// hold the one weights file the loader expects.
-pub fn check_demucs_model_dir(model_dir: &Path) -> Result<(), AsrError> {
-    run_cached_model_check(ModelRole::Demucs, model_dir, || {
-        let is_install_layout = model_dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case(crate::model::HTDEMUCS_FT));
-        if is_install_layout {
-            return check_model_dir_against_catalog(
-                ROLE_DEMUCS,
-                model_dir,
-                crate::model::ModelId::HtdemucsFt,
-            );
-        }
-        if !model_dir.is_dir() {
-            return Err(AsrError::Other(i18n::model_dir_missing(
-                ROLE_DEMUCS,
-                model_dir,
-            )));
-        }
-        let mut missing = Vec::new();
-        check_weight_file(
-            model_dir,
-            crate::engine::local::DEMUCS_WEIGHTS_FILE,
-            &mut missing,
-        );
-        if missing.is_empty() {
-            Ok(())
-        } else {
-            Err(AsrError::ModelIncomplete {
-                role: ROLE_DEMUCS,
-                missing: join_missing(&missing),
-                dir: model_dir.display().to_string(),
-            })
-        }
-    })
-}
-
 /// Check the optional SenseVoiceSmall directory (hotword rough transcription).
 ///
 /// 判据就是 `Model::load` 真正会打开的那 4 个文件（见
@@ -177,7 +133,7 @@ pub fn check_demucs_model_dir(model_dir: &Path) -> Result<(), AsrError> {
 pub fn check_sensevoice_model_dir(model_dir: &Path) -> Result<(), AsrError> {
     run_cached_model_check(ModelRole::Rough, model_dir, || {
         // 安装布局目录按目录清单精确校验（尺寸 + sha256），与 ASR / 对齐器 /
-        // 人声分离同一条规则；用户自选目录只看那 4 个文件在不在。
+        // 用户自选目录只看那 4 个文件在不在。
         let is_install_layout = model_dir
             .file_name()
             .and_then(|n| n.to_str())

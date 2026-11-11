@@ -1,4 +1,4 @@
-//! Local engine adapters: Qwen3-ASR, Qwen3-ForcedAligner, HTDemucs.
+//! Local engine adapters: Qwen3-ASR, Qwen3-ForcedAligner.
 //!
 //! Everything that knows about concrete model crates lives here — the pipeline
 //! only sees [`crate::engine`] ports. Backend resolution (CPU/GPU, the
@@ -11,7 +11,6 @@
 mod aligner;
 mod backend;
 mod ctc_aligner;
-mod demucs;
 mod device;
 mod ja_units;
 mod provider;
@@ -21,6 +20,5 @@ mod sensevoice;
 mod tests;
 
 pub use backend::gpu_report;
-pub use demucs::DEMUCS_WEIGHTS_FILE;
 pub use provider::LocalEngineProvider;
 pub use sensevoice::REQUIRED_FILES as SENSEVOICE_REQUIRED_FILES;
