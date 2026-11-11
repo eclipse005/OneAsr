@@ -207,6 +207,7 @@ impl TableDelegate for HistoryTable {
                     .child(
                         Checkbox::new(ElementId::Name(format!("history-check-{name}").into()))
                             .checked(checked)
+                            .accessibility_label(i18n::history_select(&row.name))
                             .on_click(move |on, _, cx| {
                                 app.update(cx, |app, cx| app.toggle_history_checked(&id, *on, cx));
                             }),

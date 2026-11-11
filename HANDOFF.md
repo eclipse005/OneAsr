@@ -457,6 +457,7 @@ Electron 源码在主仓提交 `39ff26a`（工作树当前没有 `apps/`，从 g
 | 队列键盘 | ↑/↓ 回绕选中；Enter 开始/停止；Delete 删行；Ctrl+O 添加；Ctrl+Shift+A 全部开始 | `target/kbd-queue-down1.png` / `kbd-queue-start.png` ✓；修饰键与 Delete 未在后台按（脚本无映射） |
 | 文稿行 / 热词 chip 焦点 | tab_index + focus_visible；背景 Tab 焦点环可见 | `target/kbd-transcript-tab.png` ✓；Enter 激活在后台未稳定复现，留真机 |
 | 侧栏键盘 | 7 项 nav 可 Tab、焦点描边；Enter/Space 进入；队列 Enter 不再抢侧栏 | `target/kbd-nav2-tab.png` / `kbd-nav2-enter.png` ✓ |
+| 可访问名补全 | 推理 ±、分块滑块、历史行勾选都有可访问名；文稿行 / 热词 chip / 侧栏本来就有 | UIA 树与代码核对 ✓ |
 
 **仍未验**：文件对话框实际选文件/目录（系统模态，后台不能代选）、悬停浮层（倍速 / 时序卡）、
 托盘图标文字与三个平台的标题栏、崩溃日志制造 panic、#78 的 7 步 tour（未实现）。

@@ -444,7 +444,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .flex()
                     .items_center()
                     .gap(px(space::S4))
-                    .child(Slider::new(&app.chunk_slider).flex_1())
+                    .child(
+                        Slider::new(&app.chunk_slider)
+                            .flex_1()
+                            .accessibility_label(t(L::S_CHUNK_SEC)),
+                    )
                     .child(
                         div()
                             .w(px(64.0))
@@ -1007,6 +1011,7 @@ fn stepper_row(
                 .ghost()
                 .small()
                 .icon(IconName::Minus)
+                .accessibility_label(t(L::S_STEP_DOWN))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| minus(this, -1, cx))),
         )
         .child(
@@ -1023,6 +1028,7 @@ fn stepper_row(
                 .ghost()
                 .small()
                 .icon(IconName::Plus)
+                .accessibility_label(t(L::S_STEP_UP))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_step(this, 1, cx))),
         );
     form_row(&ink, label, Some(hint), control)

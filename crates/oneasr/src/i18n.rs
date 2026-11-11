@@ -454,6 +454,8 @@ pub mod L {
     /// 识别语言 id 查不到时的回退名。
     pub const S_LANG_FALLBACK: Str = Str::new("中文普通话", "Chinese Mandarin");
     pub const S_MAX_TOKENS: Str = Str::new("单块最大 token", "Max tokens per chunk");
+    pub const S_STEP_DOWN: Str = Str::new("减少", "Decrease");
+    pub const S_STEP_UP: Str = Str::new("增加", "Increase");
     pub const S_MAX_TOKENS_DESC: Str =
         Str::new("长音频按这个上限切块", "Long audio is cut at this limit");
     pub const S_CHUNK_SEC: Str = Str::new("分块目标时长（秒）", "Chunk target (seconds)");
@@ -565,6 +567,14 @@ pub fn cleared_undo(n: usize) -> String {
         UiLang::Zh => format!("已清空 {n} 个任务"),
         UiLang::En if n == 1 => "Cleared 1 task".to_owned(),
         UiLang::En => format!("Cleared {n} tasks"),
+    }
+}
+
+/// `选择 {name}` / `Select {name}`（历史行勾选的可访问名）。
+pub fn history_select(name: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("选择 {name}"),
+        UiLang::En => format!("Select {name}"),
     }
 }
 
