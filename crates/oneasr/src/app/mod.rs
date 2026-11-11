@@ -1238,7 +1238,7 @@ impl OneAsrApp {
                 }
                 self.notice = Some(Notice::ok(crate::i18n::t(L::SCRIPT_ATTACHED_OK)));
             }
-            Err(err) => self.notice = Some(Notice::error(err)),
+            Err(err) => self.notice = Some(Notice::error(err.to_string())),
         }
         cx.notify();
     }
@@ -1346,7 +1346,7 @@ impl OneAsrApp {
                     }
                 }
             }
-            Err(err) => self.notice = Some(Notice::error(err)),
+            Err(err) => self.notice = Some(Notice::error(err.to_string())),
         }
         cx.notify();
     }

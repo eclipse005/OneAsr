@@ -491,6 +491,7 @@ mod tests {
             text: "第一句\n第二句".into(),
             kind: oneasr_core::transcript::TranscriptKind::Plain,
             original: "第一句\n第二句".into(),
+            encoding: None, // 测试里自己造的文字，没有字节层
         };
         let mut staged = StagedTranscript::from_core(&core, Some(PathBuf::from("a.txt")));
         assert!(!staged.dirty());

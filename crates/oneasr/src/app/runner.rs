@@ -254,6 +254,7 @@ mod tests {
             text: "第一句".into(),
             kind: oneasr_core::transcript::TranscriptKind::Plain,
             original: "第一句".into(),
+            encoding: None, // 测试自己造的文字，没有字节层
         };
         let mut t = task();
         t.transcript = Some(crate::app::task::StagedTranscript::from_core(

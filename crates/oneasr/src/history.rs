@@ -662,6 +662,7 @@ mod tests {
             original: "你好
 世界"
                 .into(),
+            encoding: None, // 测试里自己造的文字，没有字节层
         };
         let mut task = task("sample.wav");
         task.transcript = Some(crate::app::task::StagedTranscript::from_core(&core, None));
