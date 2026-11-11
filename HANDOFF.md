@@ -3,33 +3,41 @@
 > **给接手的 AI**：先看「0 接手第一步」，再看「3 下一步做什么」，从 3.A 的第一条 ⬜ 开始。
 > 「4 已完成的」不要重做。
 >
-> 最后更新：2026-11-11 ｜ 代码基线 HEAD `ba3205a`
-> 工作树干净 ｜ 八条门禁全绿（705 passed / 2 ignored）
+> 最后更新：2026-11-11 ｜ 代码基线 HEAD `0f44014`
+> 工作树干净 ｜ 八条门禁全绿（706 passed / 2 ignored）
 > **未 push / 未打 tag / 未发版。**
 
 ## 0.2 2026-11-11 功能优先（用户新指令）
 
 用户明确：**先把该实现的功能全部实现好，UI/UX 之后再用 gpui-kit 原生组件打磨**；
-同时**去掉人声分离**（Demucs）。分两支提交完成：
+同时**去掉人声分离**（Demucs）、先补 #64。已提交：
 
 - **`ba3205a` 壳层移除 + SenseVoice**：GUI/README/契约去掉人声分离
   （`Task.vocal_separation`、队列 chip、设置 Demucs 目录、`DirTarget::Demucs`、
   runner 的 `--vocal-separation`、统计 KPI、i18n 文案）；热词屏新增
   `DownloadTarget::SenseVoice` 与 48px 就绪条（下载 / 进度 / 取消），设置模型页也有
   下载行。
-- **第二支（本条提交）：core/CLI 也删干净**：`engine/local/demucs.rs`、
+- **`57c5c55` core/CLI 也删干净**：`engine/local/demucs.rs`、
   `demucs-core` 依赖、`ModelId::HtdemucsFt` / `ModelKind::Demucs`、
   `Settings.vocal_separation` / `demucs_model_dir`、`AsrStage::Separating`、
   `--vocal-separation` / `--demucs-model-dir`、`status` 的 demucs slot 与 catalog 条目、
   统计 `sep` 字段、`deny.toml` 的 allow-git 条目、i18n 文案。产品与代码里不再有入口。
+- **`0f44014` 更新队列截图**：README 不再展示已移除的「分离」chip。
+- **本条（#64）**：`Settings::load_with_report()` / `HotwordStore::load()` 的报告不再
+  丢弃 —— 读不了 / 解析不了时状态栏常驻一句「设置读取失败，已用默认值启动；详情见
+  日志」，并把路径、`found`、`read_error` / `parse_error`、`repairs` 写进
+  `oneasr-error.log`；normalize 的目录自愈与旧配置迁移只记日志，不报常驻错。
+  真机验证：临时数据目录放 `{ bad json`，启动后底栏出现该提示，日志有
+  `settings load report: ... parse_error=...`（截图 `target/after-load-report.png`）。
 
-验证：`cargo test --locked --offline -p oneasr-core -p oneasr` = 705 passed / 2 ignored
-（713 − 8 条 Demucs 测试）；clippy `-D warnings`、`fmt --check`、`cargo check --locked`
-干净；`verify-i18n.py` 通过；真机截图 `target/after-remove-separation-queue.png`、
-`target/after-sensevoice-hotwords.png`、`target/after-sensevoice-settings-models.png`。
+验证：`cargo test --locked --offline -p oneasr-core -p oneasr` = 706 passed / 2 ignored
+（713 − 8 条 Demucs 测试 + 1 条 #64 单测）；clippy `-D warnings`、`fmt --check`、
+`cargo check --locked` 干净；`verify-i18n.py` 通过；真机截图
+`target/after-remove-separation-queue.png`、`target/after-sensevoice-hotwords.png`、
+`target/after-sensevoice-settings-models.png`、`target/after-load-report.png`。
 
-下一批：设置/热词读取失败告知（#64）→ 旧壳量化 / 默认热词组 / 倍速 / 托盘 / Esc →
-#39（需要 core 的 `HotwordGroup.language` 字段）。
+下一批：旧壳量化 / 默认热词组 / 倍速 / 托盘 / Esc → #39（需要 core 的
+`HotwordGroup.language` 字段）。
 
 ## 0.1 2026-11-11 同步自 master 的两个核心修复（已提交）
 

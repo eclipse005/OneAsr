@@ -495,11 +495,61 @@ fn collect_dropped_files(dir: &std::path::Path, depth: usize, out: &mut Vec<Path
     }
 }
 
+/// 设置读取的**失败**（不是自愈/迁移）：只有这两种情况才配一条常驻提示。
+/// `normalize` 修了一个旧目录属于“修好了”，进日志即可，不该在启动时报警。
+fn settings_load_failed(report: &oneasr_core::SettingsLoadReport) -> bool {
+    report.read_error.is_some() || report.parse_error.is_some()
+}
+
+/// 热词库读取的失败；自愈/迁移同样只进日志。
+fn hotword_load_failed(report: &oneasr_core::hotword::HotwordLoadReport) -> bool {
+    report.read_error.is_some() || report.parse_error.is_some()
+}
+
+/// 把设置读取报告写成一行可贴进日志的事实（路径、是否读到、错在哪、修了什么）。
+fn log_settings_report(report: &oneasr_core::SettingsLoadReport) {
+    if !report.is_notable() {
+        return;
+    }
+    let path = report
+        .config_path
+        .as_ref()
+        .map_or_else(|| "<none>".to_string(), |p| p.display().to_string());
+    let mut line = format!("settings load report: path={path} found={}", report.found);
+    if let Some(e) = &report.read_error {
+        line.push_str(&format!(" read_error={e}"));
+    }
+    if let Some(e) = &report.parse_error {
+        line.push_str(&format!(" parse_error={e}"));
+    }
+    if !report.repairs.is_empty() {
+        line.push_str(&format!(" repairs={:?}", report.repairs));
+    }
+    crate::crashlog::log_warn(line);
+}
+
+/// 热词库报告自带一行摘要（含迁移 / 读失败 / 解析失败 / 落盘失败 / 自愈）。
+fn log_hotword_report(report: &oneasr_core::hotword::HotwordLoadReport) {
+    if report.is_notable() {
+        crate::crashlog::log_warn(format!("hotword load report: {}", report.summary()));
+    }
+}
+
 impl OneAsrApp {
     pub(crate) fn new(cx: &mut Context<Self>, initial: Vec<PathBuf>) -> Self {
-        let settings = Settings::load();
+        let (settings, settings_report) = Settings::load_with_report();
+        log_settings_report(&settings_report);
         // 界面语言先于任何窗口内容生效。
         oneasr_core::i18n::set_ui_lang(settings.resolved_ui_language());
+        let (hotwords, hotword_report) = oneasr_core::HotwordStore::load();
+        log_hotword_report(&hotword_report);
+        let startup_notice = if settings_load_failed(&settings_report) {
+            Some(Notice::warn(crate::i18n::t(L::SETTINGS_LOAD_FAILED)))
+        } else if hotword_load_failed(&hotword_report) {
+            Some(Notice::warn(crate::i18n::t(L::HOTWORDS_LOAD_FAILED)))
+        } else {
+            None
+        };
         let (tx, rx) = mpsc::channel();
         let chunk_slider = cx.new(|_| {
             SliderState::new()
@@ -525,7 +575,7 @@ impl OneAsrApp {
             settings,
             selected: None,
             picking: false,
-            notice: None,
+            notice: startup_notice,
             undo: None,
             clear_confirm: None,
             child: None,
@@ -536,7 +586,7 @@ impl OneAsrApp {
             chunk_slider,
             _chunk_slider_sub: Some(chunk_slider_sub),
             settings_tab: 0,
-            hotwords: oneasr_core::HotwordStore::load().0,
+            hotwords,
             hotword_dirty: false,
             hotword_group: None,
             hotword_rename: None,
@@ -565,7 +615,11 @@ impl OneAsrApp {
             rx,
         };
         // 启动即把能不能开跑的结论说出来：禁用按钮不该让人猜原因。
-        if let Err(reason) = app.settings.can_start() {
+        // 设置读取失败的提示优先级更高——那是“配置去哪了”的答案，不能被
+        // “模型未就绪”顶掉（模型状态在底栏已经说了一次）。
+        if app.notice.is_none()
+            && let Err(reason) = app.settings.can_start()
+        {
             app.notice = Some(Notice::warn(reason));
         }
         app.start_pump(cx);
@@ -1709,8 +1763,9 @@ mod tests {
     use super::{Notice, NoticeKind};
     use super::{
         UNDO_WINDOW, UndoKind, apply_row_params, broken_text, expand_dropped_dirs, first_screen,
-        is_current_run, jumps_to_queue, reconcile_hotword_group, reset_model_dirs, script_target,
-        snapshot_before_destructive, split_dropped, stem_key,
+        hotword_load_failed, is_current_run, jumps_to_queue, reconcile_hotword_group,
+        reset_model_dirs, script_target, settings_load_failed, snapshot_before_destructive,
+        split_dropped, stem_key,
     };
     use crate::app::task::{Task, TaskStatus};
     use crate::ui::Screen;
@@ -2117,6 +2172,23 @@ mod tests {
         let once = broken_text(input, "zh", "standard");
         assert_eq!(once, input);
         assert_eq!(broken_text(&once, "zh", "standard"), once);
+    }
+
+    /// #64：只有“读不了 / 解析不了”才在启动时报警；normalize 的目录自愈与
+    /// 旧配置迁移只是日志事实，不能把设置屏变成常驻错误。
+    #[test]
+    fn load_failures_are_distinct_from_repairs() {
+        let mut settings = oneasr_core::SettingsLoadReport::default();
+        settings.repairs.push("old -> new".into());
+        assert!(!settings_load_failed(&settings));
+        settings.parse_error = Some("bad json".into());
+        assert!(settings_load_failed(&settings));
+
+        let mut hotwords = oneasr_core::hotword::HotwordLoadReport::default();
+        hotwords.repairs.push("renumbered g1".into());
+        assert!(!hotword_load_failed(&hotwords));
+        hotwords.read_error = Some("permission denied".into());
+        assert!(hotword_load_failed(&hotwords));
     }
 }
 

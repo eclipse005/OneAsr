@@ -42,6 +42,14 @@ pub mod L {
     pub const ENGINE_MODEL_PARTIAL: Str = Str::new("模型不完整", "model incomplete");
     pub const ENGINE_NOT_READY: Str = Str::new("未就绪", "not ready");
     pub const DIRTY_UNSAVED: Str = Str::new("有未保存的改动", "Unsaved changes");
+    pub const SETTINGS_LOAD_FAILED: Str = Str::new(
+        "设置读取失败，已用默认值启动；详情见日志",
+        "Could not read settings; started with defaults (see the log)",
+    );
+    pub const HOTWORDS_LOAD_FAILED: Str = Str::new(
+        "热词库读取失败，已用可用部分启动；详情见日志",
+        "Could not read the hotword library; started with what was readable (see the log)",
+    );
 
     // ---- 队列 ----
     pub const QUEUE_EMPTY: Str = Str::new("还没有任务", "No tasks yet");
