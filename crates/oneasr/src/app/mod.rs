@@ -255,6 +255,9 @@ pub struct EngineStatus {
 
 pub(crate) struct OneAsrApp {
     pub(crate) focus: FocusHandle,
+    /// 队列内容区的焦点：Queue 键盘动作只在队列画布里有上下文，
+    /// 侧栏导航的 Enter 才不会被「开始选中行」抢走。
+    pub(crate) queue_focus: FocusHandle,
     pub(crate) screen: crate::ui::Screen,
     pub(crate) tasks: Vec<Task>,
     pub(crate) settings: Settings,
@@ -594,6 +597,7 @@ impl OneAsrApp {
         let screen = first_screen(settings.welcome_done, !initial.is_empty());
         let mut app = Self {
             focus: cx.focus_handle(),
+            queue_focus: cx.focus_handle(),
             screen,
             tasks: Vec::new(),
             settings,
@@ -1096,6 +1100,9 @@ impl OneAsrApp {
             return;
         }
         self.screen = screen;
+        if screen == crate::ui::Screen::Queue {
+            self.queue_focus.focus(window, cx);
+        }
         match screen {
             crate::ui::Screen::Settings => self.settings_begin(),
             crate::ui::Screen::Hotwords => {

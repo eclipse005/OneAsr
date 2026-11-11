@@ -145,12 +145,8 @@ pub fn init(cx: &mut App) {
 impl Render for OneAsrApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
-        let base = if self.screen == Screen::Queue {
-            div().key_context("Queue")
-        } else {
-            div()
-        };
-        base.id("oneasr-root")
+        div()
+            .id("oneasr-root")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &crate::DismissOverlays, window, cx| {
                 this.dismiss_overlays(window, cx)
@@ -210,7 +206,16 @@ impl OneAsrApp {
             .child(self.context_bar(cx))
             .child({
                 let content: AnyElement = match self.screen {
-                    Screen::Queue => queue::render(self, cx).into_any_element(),
+                    Screen::Queue => div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .track_focus(&self.queue_focus)
+                        .key_context("Queue")
+                        .child(queue::render(self, cx))
+                        .into_any_element(),
                     Screen::Transcript => transcript::render(self, cx),
                     Screen::Settings => settings::render(self, window, cx),
                     Screen::Hotwords => hotwords::render(self, window, cx),

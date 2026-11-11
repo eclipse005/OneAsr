@@ -152,6 +152,9 @@ fn main() {
                         app.run_first(cx);
                     }
                     app.focus.focus(window, cx);
+                    if app.screen == ui::Screen::Queue {
+                        app.queue_focus.focus(window, cx);
+                    }
                     app
                 });
                 *app_weak_slot.borrow_mut() = Some(app.downgrade());
