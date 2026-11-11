@@ -86,9 +86,8 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .child(hero(stats, &ink))
         .child(kpi_grid(stats, &ink))
         .child(year_section(stats, &ink, app.stats_year_open, cx))
-        .child(trend_section(stats, &ink))
+        .child(trend_recent_row(app, stats, &ink))
         .child(distribution_row(stats, &ink))
-        .child(recent_section(app, &ink))
         .into_any_element()
 }
 
@@ -464,6 +463,23 @@ fn trend_section(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
 
 // ── 三列分布：按月 / 按星期 / 按语言 ────────────────────────────
 
+/// 近 30 天趋势（2/3）+ 本次会话（1/3）：稀疏数据下趋势不必独占整行，
+/// 右边这一列正好回答“刚刚跑的是什么”。
+fn trend_recent_row(app: &OneAsrApp, stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .items_stretch()
+        .gap(px(space::S6))
+        .child(div().flex_1().min_w_0().child(trend_section(stats, ink)))
+        .child(
+            div()
+                .w(px(300.0))
+                .flex_shrink_0()
+                .child(recent_section(app, ink)),
+        )
+}
+
 fn distribution_row(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
     div()
         .w_full()
@@ -608,6 +624,8 @@ fn recent_section(app: &OneAsrApp, ink: &crate::design::Ink) -> Div {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
                             .text_size(px(fs::BODY))
                             .text_color(ink.fg)
                             .child(item.name.clone()),
