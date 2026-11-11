@@ -440,6 +440,7 @@ Electron 源码在主仓提交 `39ff26a`（工作树当前没有 `apps/`，从 g
 | `--run` 真实转写（Demucs 删除后） | 行变完成、SRT 落盘、用时 | `target/after-run-sample.png`：`sample.wav · 完成 · 用时 30 s`；`output/sample.srt` 含 `嗯。` ✓ |
 | 全部停止 | 运行行回「待处理」，状态栏「已取消」 | `target/after-run-before-stop.png`（分段规划 29%）→ `after-run-stopped.png`（待处理 / 已取消）✓ |
 | 设置两栏 / 侧栏分组 | 280 标签列 + 控件列；工作台 / 偏好分组 | `target/polish-settings-models2.png`；紧凑 896×568 `polish-settings-compact.png` 路径/按钮不溢出 ✓ |
+| 队列空态 / 主按钮 | 空态抬一档底色；空队列时「添加」是唯一实心主按钮，有任务时让给「全部开始」 | `target/polish-queue-empty.png` / `polish-queue-one.png` ✓ |
 
 **仍未验**：文件对话框实际选文件/目录（系统模态，后台不能代选）、悬停浮层（倍速 / 时序卡）、
 托盘图标文字与三个平台的标题栏、崩溃日志制造 panic、#78 的 7 步 tour（未实现）。

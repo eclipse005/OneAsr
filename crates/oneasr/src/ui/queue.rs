@@ -59,6 +59,7 @@ fn empty_state(ink: &Ink) -> Div {
         .flex()
         .items_center()
         .justify_center()
+        .bg(ink.raised)
         .child(
             div()
                 .flex()
@@ -715,13 +716,18 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .disabled(!has_tasks)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx))),
         )
-        .child(
-            Button::new("add-media")
-                .secondary()
+        .child({
+            let add = Button::new("add-media")
                 .icon(IconName::Plus)
                 .label(t(L::QUEUE_ADD))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx))),
-        )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx)));
+            // 空队列时「添加」才是这一屏的主操作；有任务时主操作让给「全部开始」。
+            if has_tasks {
+                add.secondary()
+            } else {
+                add.primary()
+            }
+        })
         .into_any_element()
 }
 
