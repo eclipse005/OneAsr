@@ -49,7 +49,7 @@
 
 | 统计 | 设置 |
 |---|---|
-| <img src="docs/images/stats.png" width="420" alt="统计：总计、年度热力图、按月、语言" /> | <img src="docs/images/settings.png" width="420" alt="设置：通用 / 输出 / 模型 / 推理 / 系统" /> |
+| <img src="docs/images/stats.png" width="420" alt="统计：总计、分组指标、年度热力图、30 天趋势" /> | <img src="docs/images/settings.png" width="420" alt="设置：通用 / 输出 / 模型 / 推理 / 系统" /> |
 
 ## 功能
 

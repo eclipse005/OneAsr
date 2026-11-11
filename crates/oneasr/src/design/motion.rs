@@ -29,6 +29,10 @@ pub const DUR_DIALOG: Duration = Duration::from_millis(260);
 /// 提示气泡首开的悬停延时。
 pub const DELAY_TOOLTIP_FIRST: Duration = Duration::from_millis(400);
 
+/// 统计屏模块之间的错开步长。最多 4 步 = 80ms，叠在 180ms 进场之内，
+/// 总时长仍 ≤ 300ms（与 §3 的「任何 UI 动效 ≤ 300ms」一致）。
+pub const STAGGER_STATS: Duration = Duration::from_millis(20);
+
 // ── 曲线 ────────────────────────────────────────────────────────
 
 /// 进场与所有反馈：起步就动。
@@ -90,6 +94,24 @@ pub fn enter(duration: Duration) -> gpui_kit::Animation {
     gpui_kit::Animation::new(duration).with_easing(move |t| bezier(EASE_OUT, t))
 }
 
+/// 迟到的进场：前 `delay` 保持 0，再用 `duration` 走完 `EASE_OUT`。
+///
+/// `with_animation` 本身没有 delay 参数；统计屏的几个模块用同一个一次性
+/// 进场、只错开 20ms，靠这个函数把等待压进曲线里，不多排一帧定时器。
+pub fn enter_after(duration: Duration, delay: Duration) -> gpui_kit::Animation {
+    let total = duration + delay;
+    let dur = duration.as_secs_f32().max(f32::EPSILON);
+    let wait = delay.as_secs_f32();
+    gpui_kit::Animation::new(total).with_easing(move |t| {
+        let elapsed = t * total.as_secs_f32();
+        if elapsed <= wait {
+            0.0
+        } else {
+            bezier(EASE_OUT, ((elapsed - wait) / dur).clamp(0.0, 1.0))
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +143,17 @@ mod tests {
     #[test]
     fn keyboard_durations_are_zero() {
         assert!(DUR_KEYBOARD.is_zero());
+    }
+
+    /// 迟到的进场：延迟段必须精确为 0，结束后落到 1；总时长仍受 300ms 上限约束。
+    #[test]
+    fn enter_after_holds_then_reaches_one() {
+        let a = enter_after(DUR_POPOVER, STAGGER_STATS * 4);
+        assert_eq!(a.duration, DUR_POPOVER + STAGGER_STATS * 4);
+        assert!(a.duration <= Duration::from_millis(300));
+        assert_eq!((a.easing)(0.0), 0.0);
+        assert_eq!((a.easing)(0.1), 0.0);
+        assert!(((a.easing)(1.0) - 1.0).abs() < 1e-3);
     }
 
     /// 曲线端点必须精确：0 → 0，1 → 1，且单调不减。

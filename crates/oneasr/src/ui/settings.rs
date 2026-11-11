@@ -581,6 +581,16 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         _ => general.into_any_element(),
     };
 
+    let active = div()
+        .w_full()
+        .child(active)
+        .with_animation(
+            ElementId::Name(format!("settings-tab-{}", app.settings_tab).into()),
+            crate::design::motion::enter(crate::design::motion::DUR_LAYER),
+            |this, p| this.opacity(p),
+        )
+        .into_any_element();
+
     let body = if wide {
         div()
             .w_full()

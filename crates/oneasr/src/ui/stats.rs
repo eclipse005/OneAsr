@@ -4,21 +4,27 @@
 //! 不做第二种聚合，也不按当前最大值归一化热度——同一个颜色在任何时候都代表
 //! 同一段时长（见 `docs/design/visual.md` §1.4）。
 //!
-//! 2.0.1：把原来六格 KPI 扩到十二项真实指标，补按星期分布与本次会话，
-//! 并去掉"每个块一个圆角托盘"——统一成标题 + 1px 分隔线的列表语言。
+//! 2026-11-11 改版：从"十二项指标铺两行的表格"改成仪表盘——一张 hero 卡、
+//! 三张分组指标卡、年度热力图 + 当年摘要、30 天趋势 + 本次会话、三张分布卡。
+//! 所有卡片都只用 surface + 1px border，不加阴影、不加彩色图标圆底。
+//!
+//! 动效按 `docs/design/motion.md` §3.1 与 gpui-kit 官方动画指南：
+//! - 模块进场是一次性 `with_animation`（180ms + 最多 80ms 错开，总 ≤ 300ms）；
+//! - 图表柱子与热力图在进场时生长/淡入，reduce-motion 直接给终态；
+//! - 数字不做滚动计数；悬停只改颜色，不位移。
 
-use std::collections::BTreeMap;
-
-use gpui_kit::component::Sizable;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::*;
 use oneasr_core::stats::StatsSummary;
 
 use crate::app::OneAsrApp;
-use crate::design::ink;
-use crate::design::tokens::{fs, space};
+use crate::design::motion;
+use crate::design::tokens::{fs, radius, space};
+use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
 
 /// 顶条左侧：只说**数据范围**，不重复 KPI 里的数字。
@@ -37,44 +43,21 @@ pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let stats = &app.stats;
 
     if stats.is_empty() {
-        return div()
-            .flex_1()
-            .h_full()
-            .min_h_0()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(ink.raised)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(space::S2))
-                    .child(
-                        div()
-                            .text_size(px(fs::SECTION))
-                            .font_weight(FontWeight(600.0))
-                            .text_color(ink.fg)
-                            .child(t(L::STATS_YEAR_EMPTY)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(fs::BODY))
-                            .text_color(ink.muted)
-                            .child(t(L::STATS_YEAR_EMPTY_HINT)),
-                    ),
-            )
-            .into_any_element();
+        return empty_state(&ink).into_any_element();
     }
 
-    div()
+    let width = window.viewport_size().width;
+    // 880–1100：三张卡并排会把每张压到 240 以下，改成单列。
+    // 1180 默认窗口仍是三列（每张约 330），2×2 指标读得下。
+    let compact = width < px(1100.0);
+    let year = year_of(stats);
+
+    let body = div()
         .id("stats-body")
         .flex_1()
         .min_h_0()
@@ -83,28 +66,116 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex()
         .flex_col()
         .gap(px(space::S5))
-        .child(hero(stats, &ink))
-        .child(kpi_grid(stats, &ink))
-        .child(year_section(stats, &ink, app.stats_year_open, cx))
-        .child(trend_recent_row(app, stats, &ink))
-        .child(distribution_row(stats, &ink))
-        .into_any_element()
+        .child(reveal(hero(stats, &ink, compact), "hero", 0))
+        .child(reveal(kpi_row(stats, &ink, compact), "kpi", 1))
+        .child(reveal(year_card(stats, year, &ink, compact), "year", 2))
+        .child(reveal(
+            trend_session_row(app, stats, &ink, compact, cx),
+            "trend",
+            3,
+        ))
+        .child(reveal(
+            distribution_row(stats, year, &ink, compact),
+            "dist",
+            4,
+        ));
+
+    body.into_any_element()
 }
 
-// ── Hero：一屏里唯一的大数字 ────────────────────────────────────
+fn empty_state(ink: &Ink) -> Div {
+    div()
+        .flex_1()
+        .h_full()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(radius::CARD))
+        .bg(ink.surface)
+        .border_1()
+        .border_color(ink.border)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(space::S2))
+                .child(
+                    div()
+                        .text_size(px(fs::SECTION))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(ink.fg)
+                        .child(t(L::STATS_YEAR_EMPTY)),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::BODY))
+                        .text_color(ink.muted)
+                        .child(t(L::STATS_YEAR_EMPTY_HINT)),
+                ),
+        )
+}
 
-fn hero(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
+// ── 进场：一次性、错开 20ms、reduce-motion 直接终态 ───────────────
+
+/// 给一个模块套上进场。`ix` 只用来错开，最多 4 步（80ms）。
+fn reveal(el: Div, key: &'static str, ix: u32) -> impl IntoElement {
+    el.with_animation(
+        ElementId::Name(format!("stats-enter-{key}").into()),
+        motion::enter_after(motion::DUR_POPOVER, motion::STAGGER_STATS * ix),
+        |this, p| this.opacity(p),
+    )
+}
+
+fn card(ink: &Ink) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .p(px(space::S5))
+        .rounded(px(radius::CARD))
+        .bg(ink.surface)
+        .border_1()
+        .border_color(ink.border)
+}
+
+fn card_title(icon: Option<IconName>, title: &str, hint: &'static str, ink: &Ink) -> Div {
+    let mut row = div().flex().items_center().gap(px(space::S2));
+    if let Some(icon) = icon {
+        row = row.child(Icon::new(icon).small().text_color(ink.muted));
+    }
+    row.child(
+        div()
+            .text_size(px(fs::SECTION))
+            .font_weight(FontWeight(600.0))
+            .text_color(ink.fg)
+            .child(title.to_owned()),
+    )
+    .child(
+        div()
+            .text_size(px(fs::META))
+            .text_color(ink.faint)
+            .child(hint),
+    )
+}
+
+// ── Hero：一屏里唯一的大数字 + 三项速览 ──────────────────────────
+
+fn hero(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
     let active = active_days(stats);
     let daily = if active > 0 {
         human_secs(stats.media_sec / active as f64)
     } else {
         "—".to_owned()
     };
-    div()
-        .w_full()
-        .pb(px(space::S4))
-        .border_b_1()
-        .border_color(ink.border)
+    let rate = success_rate(stats);
+    let speed = stats
+        .avg_speed()
+        .map(|x| format!("{x:.1}×"))
+        .unwrap_or_else(|| "—".into());
+
+    let summary = div()
         .flex()
         .flex_col()
         .gap(px(space::S2))
@@ -115,89 +186,57 @@ fn hero(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
                 .child(t(L::STATS_HERO_LABEL)),
         )
         .child(
-            div().flex().items_baseline().gap(px(space::S3)).child(
-                div()
-                    .text_size(px(fs::FIGURE))
-                    .font_weight(FontWeight(500.0))
-                    .text_color(ink.fg)
-                    .child(human_secs(stats.media_sec)),
-            ),
+            div()
+                .text_size(px(fs::FIGURE))
+                .font_weight(FontWeight(500.0))
+                .text_color(ink.fg)
+                .child(human_secs(stats.media_sec)),
         )
         .child(
             div()
                 .text_size(px(fs::META))
-                .text_color(ink.faint)
+                .text_color(ink.muted)
                 .child(format!("{} · {}", t(L::STATS_DAILY_AVG), daily)),
-        )
-}
+        );
 
-// ── 十二项指标：1px 网格，不是十二张卡 ───────────────────────────
+    let facts = div()
+        .flex()
+        .items_center()
+        .gap(px(space::S5))
+        .child(quick_fact(
+            t(L::STATS_TASKS),
+            &stats.tasks_total().to_string(),
+            ink,
+        ))
+        .child(vdivider(ink))
+        .child(quick_fact(t(L::STATS_SUCCESS), &rate, ink))
+        .child(vdivider(ink))
+        .child(quick_fact(t(L::STATS_SPEED), &speed, ink));
 
-fn kpi_grid(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
-    let speed = stats
-        .avg_speed()
-        .map(|x| format!("{x:.1}×"))
-        .unwrap_or_else(|| "—".into());
-    let fastest = stats
-        .fastest_speed
-        .map(|x| format!("{x:.1}×"))
-        .unwrap_or_else(|| "—".into());
-    let saved = stats
-        .saved_sec()
-        .map(human_secs)
-        .unwrap_or_else(|| "—".into());
-    let longest = stats
-        .longest_media_sec
-        .map(human_secs)
-        .unwrap_or_else(|| "—".into());
-    let rate = if stats.tasks_total() > 0 {
-        format!(
-            "{:.0}%",
-            stats.tasks_ok as f64 * 100.0 / stats.tasks_total() as f64
-        )
+    let content = if compact {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(space::S4))
+            .child(summary)
+            .child(facts)
     } else {
-        "—".into()
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(space::S5))
+            .child(summary)
+            .child(facts)
     };
 
-    let items: Vec<(&'static str, String)> = vec![
-        (
-            t(L::STATS_PROCESS_TIME),
-            human_secs(stats.process_ms as f64 / 1000.0),
-        ),
-        (t(L::STATS_TASKS), stats.tasks_total().to_string()),
-        (t(L::STATS_OK), stats.tasks_ok.to_string()),
-        (t(L::STATS_FAILED), stats.tasks_err.to_string()),
-        (t(L::STATS_SUCCESS), rate),
-        (t(L::STATS_SPEED), speed),
-        (t(L::STATS_SAVED), saved),
-        (t(L::STATS_CUES), stats.cues.to_string()),
-        (
-            t(L::STATS_TRANSCRIPT_TASKS),
-            stats.transcript_tasks.to_string(),
-        ),
-        (t(L::STATS_LONGEST), longest),
-        (t(L::STATS_FASTEST), fastest),
-    ];
-
-    let mut grid = div().w_full().flex().flex_col().gap(px(space::S5));
-    for chunk in items.chunks(6) {
-        let mut row = div().w_full().flex().gap(px(space::S4));
-        for (label, value) in chunk.iter() {
-            row = row.child(kpi_cell(label, value, ink));
-        }
-        grid = grid.child(row);
-    }
-    grid
+    card(ink).w_full().child(content)
 }
 
-fn vdivider(ink: &crate::design::Ink) -> Div {
-    div().w(px(1.0)).self_stretch().bg(ink.border)
-}
-
-fn kpi_cell(label: &'static str, value: &str, ink: &crate::design::Ink) -> Div {
+fn quick_fact(label: &'static str, value: &str, ink: &Ink) -> Div {
     div()
-        .flex_1()
-        .min_w_0()
         .flex()
         .flex_col()
         .gap(px(space::S1))
@@ -216,50 +255,327 @@ fn kpi_cell(label: &'static str, value: &str, ink: &crate::design::Ink) -> Div {
         )
 }
 
-// ── 年度热力矩阵：月份 / 星期刻度 + 绝对色阶 ─────────────────────
+fn vdivider(ink: &Ink) -> Div {
+    div().w(px(1.0)).h(px(32.0)).bg(ink.border)
+}
 
-fn year_section(
-    stats: &StatsSummary,
-    ink: &crate::design::Ink,
-    open: bool,
-    cx: &mut Context<OneAsrApp>,
-) -> Div {
-    let year = year_of(stats);
-    let active = active_days(stats);
-    // 低数据时先不铺 365 个空格子：一块灰毯只会让人以为界面坏了。
-    if active < 7 && !open {
-        return section(
-            &i18n::stats_year(year),
-            t(L::STATS_HEATMAP_TITLE),
+// ── 三张分组指标卡：任务 / 产出 / 效率 ──────────────────────────
+
+struct Metric {
+    label: &'static str,
+    value: String,
+    tone: Option<Hsla>,
+}
+
+fn kpi_row(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
+    let rate = success_rate(stats);
+    let speed = stats
+        .avg_speed()
+        .map(|x| format!("{x:.1}×"))
+        .unwrap_or_else(|| "—".into());
+    let fastest = stats
+        .fastest_speed
+        .map(|x| format!("{x:.1}×"))
+        .unwrap_or_else(|| "—".into());
+    let saved = stats
+        .saved_sec()
+        .map(human_secs)
+        .unwrap_or_else(|| "—".into());
+    let longest = stats
+        .longest_media_sec
+        .map(human_secs)
+        .unwrap_or_else(|| "—".into());
+    let daily = if active_days(stats) > 0 {
+        human_secs(stats.media_sec / active_days(stats) as f64)
+    } else {
+        "—".to_owned()
+    };
+
+    let tasks = metric_card(
+        IconName::ListChecks,
+        t(L::STATS_TASKS),
+        vec![
+            Metric {
+                label: t(L::STATS_TASKS_TOTAL),
+                value: stats.tasks_total().to_string(),
+                tone: None,
+            },
+            Metric {
+                label: t(L::STATS_OK),
+                value: stats.tasks_ok.to_string(),
+                tone: Some(ink.success),
+            },
+            Metric {
+                label: t(L::STATS_FAILED),
+                value: stats.tasks_err.to_string(),
+                tone: Some(ink.danger),
+            },
+            Metric {
+                label: t(L::STATS_SUCCESS),
+                value: rate,
+                tone: Some(ink.success),
+            },
+        ],
+        ink,
+    );
+    let output = metric_card(
+        IconName::FileText,
+        t(L::STATS_OUTPUT),
+        vec![
+            Metric {
+                label: t(L::STATS_PROCESS_TIME),
+                value: human_secs(stats.process_ms as f64 / 1000.0),
+                tone: None,
+            },
+            Metric {
+                label: t(L::STATS_SAVED),
+                value: saved,
+                tone: Some(ink.accent),
+            },
+            Metric {
+                label: t(L::STATS_CUES),
+                value: stats.cues.to_string(),
+                tone: None,
+            },
+            Metric {
+                label: t(L::STATS_TRANSCRIPT_TASKS),
+                value: stats.transcript_tasks.to_string(),
+                tone: None,
+            },
+        ],
+        ink,
+    );
+    let efficiency = metric_card(
+        IconName::Gauge,
+        t(L::STATS_EFFICIENCY),
+        vec![
+            Metric {
+                label: t(L::STATS_SPEED),
+                value: speed,
+                tone: Some(ink.accent),
+            },
+            Metric {
+                label: t(L::STATS_FASTEST),
+                value: fastest,
+                tone: None,
+            },
+            Metric {
+                label: t(L::STATS_LONGEST),
+                value: longest,
+                tone: None,
+            },
+            Metric {
+                label: t(L::STATS_DAILY_AVG),
+                value: daily,
+                tone: None,
+            },
+        ],
+        ink,
+    );
+
+    if compact {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(space::S4))
+            .child(tasks)
+            .child(output)
+            .child(efficiency)
+    } else {
+        div()
+            .w_full()
+            .flex()
+            .items_stretch()
+            .gap(px(space::S4))
+            .child(tasks)
+            .child(output)
+            .child(efficiency)
+    }
+}
+
+fn metric_card(icon: IconName, title: &'static str, metrics: Vec<Metric>, ink: &Ink) -> Div {
+    let mut grid = div().flex().flex_col().gap(px(space::S3));
+    for pair in metrics.chunks(2) {
+        let mut row = div().flex().gap(px(space::S4));
+        for metric in pair {
+            row = row.child(metric_cell(metric, ink));
+        }
+        grid = grid.child(row);
+    }
+
+    card(ink)
+        .flex_1()
+        .min_w_0()
+        .gap(px(space::S4))
+        .hover(|s| s.border_color(ink.control))
+        .child(
             div()
-                .pt(px(space::S3))
-                .border_t_1()
-                .border_color(ink.border)
                 .flex()
                 .items_center()
-                .gap(px(space::S3))
+                .gap(px(space::S2))
+                .child(Icon::new(icon).small().text_color(ink.muted))
                 .child(
                     div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.muted)
-                        .child(i18n::stats_low_data(active)),
-                )
-                .child(
-                    Button::new("stats-show-year")
-                        .ghost()
-                        .small()
-                        .label(t(L::STATS_SHOW_YEAR))
-                        .on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_stats_year(cx)),
-                        ),
+                        .text_size(px(fs::BODY))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(ink.fg)
+                        .child(title),
                 ),
-            ink,
-        );
+        )
+        .child(grid)
+}
+
+fn metric_cell(metric: &Metric, ink: &Ink) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(space::S1))
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(metric.label),
+        )
+        .child(
+            div()
+                .text_size(px(fs::SECTION))
+                .font_weight(FontWeight(500.0))
+                .text_color(metric.tone.unwrap_or(ink.fg))
+                .child(metric.value.clone()),
+        )
+}
+
+fn success_rate(stats: &StatsSummary) -> String {
+    if stats.tasks_total() > 0 {
+        format!(
+            "{:.0}%",
+            stats.tasks_ok as f64 * 100.0 / stats.tasks_total() as f64
+        )
+    } else {
+        "—".into()
     }
+}
+
+// ── 年度热力矩阵 + 当年摘要 ──────────────────────────────────────
+
+fn year_card(stats: &StatsSummary, year: i32, ink: &Ink, compact: bool) -> Div {
+    let overview = year_overview(stats, year);
+    let heat = year_heatmap(year, stats, ink);
+    let summary = year_summary(&overview, ink);
+
+    let body = if compact {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(space::S5))
+            .child(heat)
+            .child(summary)
+    } else {
+        div()
+            .flex()
+            .items_start()
+            .gap(px(space::S6))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .max_w(px(1200.0))
+                    .flex_grow(2.0)
+                    .child(heat),
+            )
+            .child(summary)
+    };
+
+    card(ink)
+        .w_full()
+        .gap(px(space::S4))
+        .child(card_title(
+            Some(IconName::CalendarDays),
+            &i18n::stats_year(year),
+            t(L::STATS_HEATMAP_TITLE),
+            ink,
+        ))
+        .child(body)
+}
+
+fn year_summary(overview: &YearOverview, ink: &Ink) -> Div {
+    let best = overview
+        .best
+        .as_ref()
+        .map(|(day, secs)| i18n::stats_best_day(short_day(day), &human_secs(*secs)))
+        .unwrap_or_else(|| "—".to_owned());
+
+    let facts = div()
+        .flex()
+        .flex_col()
+        .gap(px(space::S2))
+        .child(fact_row(
+            t(L::STATS_ACTIVE_DAYS),
+            &i18n::stats_days(overview.active),
+            ink,
+        ))
+        .child(fact_row(
+            t(L::STATS_STREAK),
+            &i18n::stats_days(overview.streak),
+            ink,
+        ))
+        .child(fact_row(t(L::STATS_BEST_DAY), &best, ink));
+
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(space::S3))
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(t(L::STATS_YEAR_TOTAL)),
+        )
+        .child(
+            div()
+                .text_size(px(fs::FIGURE))
+                .font_weight(FontWeight(500.0))
+                .text_color(ink.fg)
+                .child(human_secs(overview.total)),
+        )
+        .child(facts)
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(i18n::stats_low_data(overview.active)),
+        )
+}
+
+fn fact_row(label: &'static str, value: &str, ink: &Ink) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(space::S3))
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(label),
+        )
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .font_weight(FontWeight(500.0))
+                .text_color(ink.fg)
+                .child(value.to_owned()),
+        )
+}
+
+fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink) -> Div {
     let grid = year_grid(year, stats);
 
-    // 格子按可用宽度均分（53 列占满整行，右侧不再空一大块），
-    // 月份刻度也铺满同一宽度。
     let mut month_row = div().w_full().pl(px(28.0)).flex().justify_between();
     for month in 1..=12 {
         month_row = month_row.child(
@@ -300,8 +616,6 @@ fn year_section(
             };
             col = col.child(
                 HoverCard::new(ElementId::Name(format!("heat-hover-{cell_key}").into()))
-                    // 契约 #69：悬停某天给出当天明细（不是只有无障碍名）。
-                    // 触碰反馈：格子放大占满列宽，悬停时底色提亮一档。
                     .trigger(
                         div()
                             .id(ElementId::Name(format!("heat-{cell_key}").into()))
@@ -310,8 +624,6 @@ fn year_section(
                             .w_full()
                             .aspect_square()
                             .rounded(px(2.0))
-                            // 悬停不改数据色：一只 accent 细环就够“被碰到”了，
-                            // 把空格子填成深青会被误读成“这天任务很多”。
                             .border_1()
                             .border_color(ink.bg)
                             .bg(bg)
@@ -327,6 +639,12 @@ fn year_section(
         }
         cells = cells.child(col);
     }
+    // 一次性淡入：热力格有 365 个，不逐格错开，避免一次排太多帧。
+    let cells = cells.with_animation(
+        ElementId::Name("stats-heatmap".into()),
+        motion::enter(motion::DUR_LAYER),
+        |this, p| this.opacity(p),
+    );
 
     let mut legend = div()
         .flex()
@@ -340,89 +658,217 @@ fn year_section(
     }
     legend = legend.child(t(L::STATS_MORE));
 
-    section(
-        &i18n::stats_year(year),
-        t(L::STATS_HEATMAP_TITLE),
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(space::S2))
-            .child(month_row)
-            .child(
-                div()
-                    .flex()
-                    .w_full()
-                    .items_stretch()
-                    .child(ticks)
-                    .child(cells),
-            )
-            .child(
-                div()
-                    .pt(px(space::S2))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(legend)
-                    .child(if active < 7 {
-                        Button::new("stats-hide-year")
-                            .ghost()
-                            .small()
-                            .label(t(L::STATS_HIDE_YEAR))
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.toggle_stats_year(cx)
-                                }),
-                            )
-                            .into_any_element()
-                    } else {
-                        div().into_any_element()
-                    }),
-            ),
-        ink,
-    )
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(space::S2))
+        .child(month_row)
+        .child(
+            div()
+                .flex()
+                .w_full()
+                .items_stretch()
+                .child(ticks)
+                .child(cells),
+        )
+        .child(div().pt(px(space::S2)).flex().items_center().child(legend))
 }
 
-// ── 近 30 天趋势：绝对量级，不按窗口最大值归一 ──────────────────
+struct YearOverview {
+    active: usize,
+    total: f64,
+    best: Option<(String, f64)>,
+    streak: usize,
+}
 
-fn trend_section(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
-    // 窗口跟着账本走：最后一条记录所在日往前 29 天，不用系统时间造空格子。
-    let mut days: Vec<(String, f64)> = Vec::new();
-    if let Some(last) = stats.per_day.keys().next_back().cloned() {
-        let mut cursor = last;
-        let mut buf = Vec::new();
-        for _ in 0..30 {
-            buf.push(cursor.clone());
-            let Some(prev) = oneasr_core::stats::shift_days(&cursor, -1) else {
-                break;
-            };
-            cursor = prev;
+fn year_overview(stats: &StatsSummary, year: i32) -> YearOverview {
+    let prefix = format!("{year}-");
+    let mut out = YearOverview {
+        active: 0,
+        total: 0.0,
+        best: None,
+        streak: 0,
+    };
+    let mut prev: Option<String> = None;
+    let mut current = 0usize;
+    for (day, secs) in &stats.per_day {
+        if !day.starts_with(&prefix) {
+            continue;
         }
-        buf.reverse();
-        for day in buf {
-            let secs = stats.per_day.get(&day).copied().unwrap_or(0.0);
-            days.push((day, secs));
+        if *secs <= 0.0 {
+            prev = None;
+            current = 0;
+            continue;
         }
+        out.active += 1;
+        out.total += secs;
+        if out.best.as_ref().is_none_or(|(_, best)| secs > best) {
+            out.best = Some((day.clone(), *secs));
+        }
+        let consecutive = prev
+            .as_deref()
+            .and_then(|p| oneasr_core::stats::shift_days(p, 1))
+            .as_deref()
+            == Some(day.as_str());
+        current = if consecutive { current + 1 } else { 1 };
+        out.streak = out.streak.max(current);
+        prev = Some(day.clone());
+    }
+    out
+}
+
+// ── 近 30 天趋势 + 本次会话 ─────────────────────────────────────
+
+fn trend_session_row(
+    app: &OneAsrApp,
+    stats: &StatsSummary,
+    ink: &Ink,
+    compact: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
+    let trend = trend_card(stats, ink);
+    let recent = recent_card(app, ink, cx);
+    if compact {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(space::S5))
+            .child(trend)
+            .child(recent)
+    } else {
+        div()
+            .w_full()
+            .flex()
+            .items_stretch()
+            .gap(px(space::S5))
+            .child(div().flex_1().min_w_0().flex_grow(2.0).child(trend))
+            .child(div().flex_1().min_w_0().child(recent))
+    }
+}
+
+fn trend_card(stats: &StatsSummary, ink: &Ink) -> Div {
+    let days = trend_days(stats);
+    let mut body = div().flex().flex_col().gap(px(space::S2));
+    if days.is_empty() {
+        body = body.child(
+            div()
+                .py(px(space::S5))
+                .text_size(px(fs::BODY))
+                .text_color(ink.muted)
+                .child(t(L::STATS_NO_DATA)),
+        );
+    } else {
+        let y_axis = div()
+            .h(px(120.0))
+            .w(px(52.0))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .items_end()
+            .whitespace_nowrap()
+            .text_size(px(fs::META))
+            .text_color(ink.faint)
+            .child(i18n::duration_h(1))
+            .child(i18n::duration_m(30))
+            .child("0");
+
+        let mut plot = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(px(120.0))
+            .flex()
+            .items_end()
+            .gap(px(2.0));
+        for top in [0.0_f32, 59.5, 119.0] {
+            plot = plot.child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .top(px(top))
+                    .h(px(1.0))
+                    .bg(ink.border),
+            );
+        }
+        let ink_copy = *ink;
+        let days_for_bars = days.clone();
+        let plot = plot.with_animation(
+            ElementId::Name("stats-trend-bars".into()),
+            motion::enter(motion::DUR_LAYER),
+            move |this, p| this.child(trend_bars(&days_for_bars, &ink_copy, p)),
+        );
+
+        let labels = [0usize, 7, 14, 21, 29]
+            .iter()
+            .filter_map(|ix| days.get(*ix).map(|(day, _)| short_day(day).to_owned()))
+            .collect::<Vec<_>>();
+        let mut label_row = div()
+            .flex()
+            .justify_between()
+            .pl(px(60.0))
+            .h(px(20.0))
+            .text_size(px(fs::META))
+            .text_color(ink.faint);
+        for label in labels {
+            label_row = label_row.child(label);
+        }
+
+        body = body
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(space::S2))
+                    .child(y_axis)
+                    .child(plot),
+            )
+            .child(label_row);
     }
 
-    // 1 小时 = 满格。和年度热力图同一条规矩：同一根柱子的高度在任何时候
-    // 都代表同一段时长，学得会、也不会被某一天的峰值带偏。
+    card(ink)
+        .flex_1()
+        .min_w_0()
+        .gap(px(space::S4))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(space::S3))
+                .child(card_title(
+                    Some(IconName::ChartColumn),
+                    t(L::STATS_TREND),
+                    t(L::STATS_TREND_DESC),
+                    ink,
+                ))
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .child(t(L::STATS_TREND_FULL)),
+                ),
+        )
+        .child(body)
+}
+
+fn trend_bars(days: &[(String, f64)], ink: &Ink, p: f32) -> Div {
     const FULL_SECS: f64 = 3600.0;
-    let mut bars = div().w_full().h(px(96.0)).flex().items_end().gap(px(2.0));
-    for (day, secs) in &days {
-        // 有记录的日子至少给 8px：数据少时（例如只有一条 7 秒录音）也得看得见
-        // "哪天跑过"，否则绝对量级会把柱子压成一条看不见的线。
-        let height = if *secs > 0.0 {
-            (((secs / FULL_SECS).clamp(0.0, 1.0) * 84.0) as f32 + 8.0).min(96.0)
+    let mut bars = div().w_full().h(px(120.0)).flex().items_end().gap(px(2.0));
+    for (day, secs) in days {
+        let target = if *secs > 0.0 {
+            (((secs / FULL_SECS).clamp(0.0, 1.0) * 100.0) as f32 + 8.0).min(108.0)
         } else {
             2.0
         };
+        let height = (target * p).max(0.0);
         let label = i18n::stats_day(
             day,
-            stats.per_day_tasks.get(day).copied().unwrap_or(0),
+            // 这里没有单独的 per_day_tasks，柱子的无障碍名只报时长与日期。
+            0,
             &human_secs(*secs),
         );
-        // 柱子直接作为 flex 子项：包一层 HoverCard 会把宽度量成 0，
-        // 整张趋势图变成空白。明细靠 aria label，热力格那边已有悬停卡。
         bars = bars.child(
             div()
                 .id(ElementId::Name(format!("trend-{day}").into()))
@@ -435,182 +881,62 @@ fn trend_section(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
                     ink.accent
                 } else {
                     crate::design::tokens::color::STATS_0.into()
-                }),
+                })
+                .hover(|s| s.bg(ink.accent_fg)),
         );
     }
+    bars
+}
 
-    section(
-        t(L::STATS_TREND),
-        t(L::STATS_TREND_DESC),
+fn trend_days(stats: &StatsSummary) -> Vec<(String, f64)> {
+    // 窗口跟着账本走：最后一条记录所在日往前 29 天，不用系统时间造空格子。
+    let Some(last) = stats.per_day.keys().next_back().cloned() else {
+        return Vec::new();
+    };
+    let mut cursor = last;
+    let mut buf = Vec::new();
+    for _ in 0..30 {
+        buf.push(cursor.clone());
+        let Some(prev) = oneasr_core::stats::shift_days(&cursor, -1) else {
+            break;
+        };
+        cursor = prev;
+    }
+    buf.reverse();
+    buf.into_iter()
+        .map(|day| {
+            let secs = stats.per_day.get(&day).copied().unwrap_or(0.0);
+            (day, secs)
+        })
+        .collect()
+}
+
+fn recent_card(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
+    let body = if app.recent.is_empty() {
         div()
+            .flex_1()
+            .min_h(px(120.0))
             .flex()
             .flex_col()
-            .gap(px(space::S2))
-            .child(bars)
+            .items_center()
+            .justify_center()
+            .gap(px(space::S3))
             .child(
                 div()
-                    .flex()
-                    .justify_between()
-                    .text_size(px(fs::META))
-                    .text_color(ink.faint)
-                    .child(days.first().map(|(d, _)| d.clone()).unwrap_or_default())
-                    .child(t(L::STATS_TREND_FULL))
-                    .child(days.last().map(|(d, _)| d.clone()).unwrap_or_default()),
-            ),
-        ink,
-    )
-}
-
-// ── 三列分布：按月 / 按星期 / 按语言 ────────────────────────────
-
-/// 近 30 天趋势（2/3）+ 本次会话（1/3）：稀疏数据下趋势不必独占整行，
-/// 右边这一列正好回答“刚刚跑的是什么”。
-fn trend_recent_row(app: &OneAsrApp, stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
-    div()
-        .w_full()
-        .flex()
-        .items_stretch()
-        .gap(px(space::S6))
-        .child(div().flex_1().min_w_0().child(trend_section(stats, ink)))
-        .child(
-            div()
-                .w(px(300.0))
-                .flex_shrink_0()
-                .child(recent_section(app, ink)),
-        )
-}
-
-fn distribution_row(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
-    div()
-        .w_full()
-        .flex()
-        .items_stretch()
-        .child(section(
-            t(L::STATS_BY_MONTH),
-            t(L::STATS_BY_MONTH_DESC),
-            month_list(stats, ink),
-            ink,
-        ))
-        .child(vdivider(ink))
-        .child(section(
-            t(L::STATS_BY_WEEKDAY),
-            t(L::STATS_BY_WEEKDAY_DESC),
-            weekday_list(stats, ink),
-            ink,
-        ))
-        .child(vdivider(ink))
-        .child(section(
-            t(L::STATS_LANGS),
-            t(L::STATS_LANGS_DESC),
-            lang_list(stats, ink),
-            ink,
-        ))
-}
-
-fn month_list(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
-    let mut months: BTreeMap<String, f64> = BTreeMap::new();
-    for (day, secs) in &stats.per_day {
-        if let Some(month) = day.get(..7) {
-            *months.entry(month.to_owned()).or_default() += secs;
-        }
-    }
-    let rows: Vec<(String, f64)> = months.into_iter().collect();
-    let max = rows.iter().map(|(_, s)| *s).fold(0.0_f64, f64::max);
-
-    let mut list = div().flex().flex_col().gap(px(space::S2));
-    for (month, secs) in &rows {
-        let pct = if max > 0.0 { (*secs / max) as f32 } else { 0.0 };
-        let label = month.get(5..).unwrap_or(month).to_owned();
-        list = list.child(bar_row(
-            &i18n::stats_month(&label),
-            pct,
-            &human_secs(*secs),
-            ink,
-        ));
-    }
-    list
-}
-
-fn weekday_list(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
-    let buckets = weekday_buckets(stats);
-    let max = buckets.iter().copied().fold(0.0_f64, f64::max);
-    let mut list = div().flex().flex_col().gap(px(space::S2));
-    for (ix, secs) in buckets.iter().enumerate() {
-        let pct = if max > 0.0 { (*secs / max) as f32 } else { 0.0 };
-        list = list.child(bar_row(
-            i18n::stats_weekday(ix),
-            pct,
-            &human_secs(*secs),
-            ink,
-        ));
-    }
-    list
-}
-
-fn lang_list(stats: &StatsSummary, ink: &crate::design::Ink) -> Div {
-    let max = stats
-        .langs
-        .iter()
-        .map(|(_, n)| *n)
-        .max()
-        .unwrap_or(0)
-        .max(1);
-    let mut list = div().flex().flex_col().gap(px(space::S2));
-    for (lang, count) in &stats.langs {
-        let name = oneasr_core::lang::source_language_by_id(lang)
-            .map(|l| l.label)
-            .unwrap_or(lang.as_str());
-        list = list.child(bar_row(
-            name,
-            *count as f32 / max as f32,
-            &count.to_string(),
-            ink,
-        ));
-    }
-    list
-}
-
-fn bar_row(label: &str, pct: f32, value: &str, ink: &crate::design::Ink) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(space::S2))
-        .child(
-            div()
-                .w(px(48.0))
-                .flex_shrink_0()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                // 「11 月」这类两字标签不许折成两行。
-                .whitespace_nowrap()
-                .child(label.to_owned()),
-        )
-        .child(bar(pct, ink))
-        .child(
-            div()
-                .w(px(64.0))
-                .flex_shrink_0()
-                .flex()
-                .justify_end()
-                .text_size(px(fs::META))
-                .text_color(ink.muted)
-                .child(value.to_owned()),
-        )
-}
-
-// ── 本次会话 ──────────────────────────────────────────────────
-
-fn recent_section(app: &OneAsrApp, ink: &crate::design::Ink) -> Div {
-    let mut list = div().flex().flex_col();
-    if app.recent.is_empty() {
-        list = list.child(
-            div()
-                .py(px(space::S2))
-                .text_size(px(fs::BODY))
-                .text_color(ink.muted)
-                .child(t(L::STATS_RECENT_EMPTY)),
-        );
+                    .text_size(px(fs::BODY))
+                    .text_color(ink.muted)
+                    .child(t(L::STATS_RECENT_EMPTY)),
+            )
+            .child(
+                Button::new("stats-go-queue")
+                    .secondary()
+                    .label(t(L::GUIDE_GO_QUEUE))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.go_screen(crate::ui::Screen::Queue, window, cx);
+                    })),
+            )
     } else {
+        let mut list = div().flex().flex_col();
         for item in &app.recent {
             list = list.child(
                 div()
@@ -651,49 +977,249 @@ fn recent_section(app: &OneAsrApp, ink: &crate::design::Ink) -> Div {
                     ),
             );
         }
-    }
-    section(t(L::STATS_RECENT), t(L::STATS_RECENT_DESC), list, ink)
-}
+        list
+    };
 
-/// 统一的"一节"：标题 + 副标题 + 1px 分隔线 + 内容，不套圆角卡片。
-fn section(
-    title: &str,
-    hint: &'static str,
-    body: impl IntoElement,
-    ink: &crate::design::Ink,
-) -> Div {
-    div()
+    card(ink)
         .flex_1()
         .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(space::S3))
-        .child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap(px(space::S2))
-                .pb(px(space::S2))
-                .border_b_1()
-                .border_color(ink.border)
-                .child(
-                    div()
-                        .text_size(px(fs::SECTION))
-                        .font_weight(FontWeight(500.0))
-                        .text_color(ink.fg)
-                        .child(title.to_owned()),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(hint),
-                ),
-        )
+        .gap(px(space::S4))
+        .child(card_title(
+            Some(IconName::Clock),
+            t(L::STATS_RECENT),
+            t(L::STATS_RECENT_DESC),
+            ink,
+        ))
         .child(body)
 }
 
-// ── 纯函数 ──────────────────────────────────────────────────
+// ── 三列分布：按月 / 按星期 / 按语言 ────────────────────────────
+
+fn distribution_row(stats: &StatsSummary, year: i32, ink: &Ink, compact: bool) -> Div {
+    let month = month_card(stats, year, ink);
+    let weekday = weekday_card(stats, ink);
+    let lang = lang_card(stats, ink);
+    if compact {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(space::S4))
+            .child(month)
+            .child(weekday)
+            .child(lang)
+    } else {
+        div()
+            .w_full()
+            .flex()
+            .items_stretch()
+            .gap(px(space::S4))
+            .child(month)
+            .child(weekday)
+            .child(lang)
+    }
+}
+
+fn month_card(stats: &StatsSummary, year: i32, ink: &Ink) -> Div {
+    let values = month_buckets(stats, year);
+    let max = values.iter().copied().fold(0.0_f64, f64::max).max(1.0);
+    let labels = (1..=12).map(|m| m.to_string()).collect::<Vec<_>>();
+
+    card(ink)
+        .flex_1()
+        .min_w_0()
+        .gap(px(space::S4))
+        .child(card_title(
+            None,
+            t(L::STATS_BY_MONTH),
+            t(L::STATS_BY_MONTH_DESC),
+            ink,
+        ))
+        .child(column_chart(
+            "stats-month",
+            labels,
+            values.to_vec(),
+            max,
+            ink,
+        ))
+}
+
+fn weekday_card(stats: &StatsSummary, ink: &Ink) -> Div {
+    let values = weekday_buckets(stats);
+    let max = values.iter().copied().fold(0.0_f64, f64::max).max(1.0);
+    let labels = (0..7).map(i18n::stats_weekday).map(str::to_owned).collect();
+    card(ink)
+        .flex_1()
+        .min_w_0()
+        .gap(px(space::S4))
+        .child(card_title(
+            None,
+            t(L::STATS_BY_WEEKDAY),
+            t(L::STATS_BY_WEEKDAY_DESC),
+            ink,
+        ))
+        .child(column_chart(
+            "stats-weekday",
+            labels,
+            values.to_vec(),
+            max,
+            ink,
+        ))
+}
+
+fn column_chart(
+    id: &'static str,
+    labels: Vec<String>,
+    values: Vec<f64>,
+    max: f64,
+    ink: &Ink,
+) -> Div {
+    let labels_for_row = labels.clone();
+    let values_for_bars = values.clone();
+    let ink_copy = *ink;
+
+    let plot = div()
+        .h(px(72.0))
+        .flex()
+        .items_end()
+        .gap(px(space::S1))
+        .with_animation(
+            ElementId::Name(format!("{id}-bars").into()),
+            motion::enter(motion::DUR_LAYER),
+            move |this, p| {
+                let mut plot = this;
+                for (ix, secs) in values_for_bars.iter().enumerate() {
+                    let target = if *secs > 0.0 {
+                        ((*secs / max).clamp(0.0, 1.0) * 64.0) as f32 + 6.0
+                    } else {
+                        2.0
+                    };
+                    let height = (target * p).max(0.0);
+                    plot = plot.child(
+                        div()
+                            .id(ElementId::Name(format!("{id}-{ix}").into()))
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(height))
+                            .rounded(px(radius::PILL))
+                            .bg(if *secs > 0.0 {
+                                ink_copy.accent
+                            } else {
+                                crate::design::tokens::color::STATS_0.into()
+                            })
+                            .role(Role::Label)
+                            .aria_label(format!(
+                                "{} {}",
+                                labels_for_row.get(ix).map(String::as_str).unwrap_or(""),
+                                human_secs(*secs)
+                            ))
+                            .hover(|s| s.bg(ink_copy.accent_fg)),
+                    );
+                }
+                plot
+            },
+        );
+
+    let mut row = div()
+        .flex()
+        .gap(px(space::S1))
+        .text_size(px(fs::META))
+        .text_color(ink.faint);
+    for label in labels {
+        row = row.child(div().flex_1().min_w_0().text_center().child(label));
+    }
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(space::S2))
+        .child(plot)
+        .child(row)
+}
+
+fn lang_card(stats: &StatsSummary, ink: &Ink) -> Div {
+    let total: usize = stats.langs.iter().map(|(_, n)| *n).sum();
+    let body = if total == 0 {
+        div()
+            .py(px(space::S5))
+            .text_size(px(fs::BODY))
+            .text_color(ink.muted)
+            .child(t(L::STATS_NO_DATA))
+    } else {
+        let mut bar = div()
+            .w_full()
+            .h(px(10.0))
+            .flex()
+            .overflow_hidden()
+            .rounded(px(radius::PILL))
+            .bg(ink.raised);
+        let mut legend = div().flex().flex_col().gap(px(space::S2));
+        for (ix, (lang, count)) in stats.langs.iter().enumerate() {
+            let color = language_color(ix);
+            bar = bar.child(
+                div()
+                    .h_full()
+                    .flex_grow(*count as f32 / total as f32)
+                    .bg(color),
+            );
+            let name = oneasr_core::lang::source_language_by_id(lang)
+                .map(|l| l.label)
+                .unwrap_or(lang.as_str());
+            legend = legend.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S2))
+                    .child(div().size(px(8.0)).rounded(px(2.0)).bg(color))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(fs::BODY))
+                            .text_color(ink.fg)
+                            .child(name.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(fs::META))
+                            .text_color(ink.muted)
+                            .child(count.to_string()),
+                    ),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(space::S4))
+            .child(bar)
+            .child(legend)
+    };
+
+    card(ink)
+        .flex_1()
+        .min_w_0()
+        .gap(px(space::S4))
+        .child(card_title(
+            None,
+            t(L::STATS_LANGS),
+            t(L::STATS_LANGS_DESC),
+            ink,
+        ))
+        .child(body)
+}
+
+fn language_color(ix: usize) -> Hsla {
+    use crate::design::tokens::color;
+    match ix {
+        0 => color::STATS_4.into(),
+        1 => color::STATS_3.into(),
+        2 => color::STATS_2.into(),
+        3 => color::STATS_1.into(),
+        _ => color::ACCENT_TRACK.into(),
+    }
+}
+
+// ── 纯函数 ──────────────────────────────────────────────────────
 
 /// 有媒体时长的天数（失败但没有产出的那天不算"活跃"，per_day 里本来就是 0）。
 fn active_days(stats: &StatsSummary) -> usize {
@@ -712,6 +1238,25 @@ fn weekday_buckets(stats: &StatsSummary) -> [f64; 7] {
                 *bucket += secs;
                 break;
             }
+        }
+    }
+    buckets
+}
+
+/// 某一年的 12 个月处理时长（0 = 1 月）。跨年账本按年份过滤，别让 2025-11
+/// 和 2026-11 挤进同一个“11 月”柱子。
+fn month_buckets(stats: &StatsSummary, year: i32) -> [f64; 12] {
+    let prefix = format!("{year}-");
+    let mut buckets = [0.0_f64; 12];
+    for (day, secs) in &stats.per_day {
+        if !day.starts_with(&prefix) {
+            continue;
+        }
+        let Some(month) = day.get(5..7).and_then(|m| m.parse::<usize>().ok()) else {
+            continue;
+        };
+        if (1..=12).contains(&month) {
+            buckets[month - 1] += secs;
         }
     }
     buckets
@@ -779,6 +1324,10 @@ fn year_of(stats: &StatsSummary) -> i32 {
         .unwrap_or(2026)
 }
 
+fn short_day(day: &str) -> &str {
+    day.get(5..).unwrap_or(day)
+}
+
 fn human_secs(secs: f64) -> String {
     let total = secs.max(0.0).round() as u64;
     let h = total / 3600;
@@ -792,28 +1341,10 @@ fn human_secs(secs: f64) -> String {
     }
 }
 
-/// 一条按比例的横条：左边填充、右边轨道，宽度用 flex_grow 分配。
-///
-/// 不用 `relative(pct)`：在 flex 容器里它的解析基准可能是尚未确定的宽度，
-/// 实测填充只画出几个像素。填充用强调色，与热力图同族。
-fn bar(pct: f32, ink: &crate::design::Ink) -> Div {
-    let pct = pct.clamp(0.0, 1.0);
-    div()
-        .flex_1()
-        .min_w_0()
-        .h(px(6.0))
-        .flex()
-        .overflow_hidden()
-        .rounded(px(3.0))
-        .bg(ink.raised)
-        .child(div().h_full().flex_grow(pct).bg(ink.accent))
-        .child(div().h_full().flex_grow(1.0 - pct))
-}
-
 #[cfg(test)]
 mod tests {
     // 显式导入：glob 会把 gpui 的一堆泛型/宏带进测试模块，#[test] 展开会撞递归上限。
-    use super::{active_days, weekday_buckets};
+    use super::{active_days, month_buckets, weekday_buckets, year_overview};
     use oneasr_core::stats::StatsSummary;
 
     /// 星期桶不能把同一天算进两天，也不能把 0 秒的那天算成"活跃"。
@@ -836,5 +1367,38 @@ mod tests {
         stats.per_day.insert("2026-11-07".into(), 0.0);
         stats.per_day_err.insert("2026-11-08".into(), 1);
         assert_eq!(active_days(&stats), 1);
+    }
+
+    /// 12 个月柱按年份过滤：2025 年和 2026 年的同一个月不能相加。
+    #[test]
+    fn month_buckets_filter_by_year() {
+        let mut stats = StatsSummary::default();
+        stats.per_day.insert("2025-11-03".into(), 60.0);
+        stats.per_day.insert("2026-01-05".into(), 30.0);
+        stats.per_day.insert("2026-11-06".into(), 90.0);
+        let buckets = month_buckets(&stats, 2026);
+        assert_eq!(buckets[0], 30.0);
+        assert_eq!(buckets[10], 90.0);
+        assert_eq!(buckets.iter().sum::<f64>(), 120.0);
+    }
+
+    /// 当年摘要：活跃天数、总时长、最忙一天、最长连续都要对。
+    /// 断骨验证：把 11-07 的 0 改成 10 秒，最长连续应变成 3。
+    #[test]
+    fn year_overview_counts_streak_and_best_day() {
+        let mut stats = StatsSummary::default();
+        stats.per_day.insert("2026-11-05".into(), 60.0);
+        stats.per_day.insert("2026-11-06".into(), 180.0);
+        stats.per_day.insert("2026-11-07".into(), 0.0);
+        stats.per_day.insert("2026-11-09".into(), 30.0);
+        stats.per_day.insert("2025-11-08".into(), 999.0);
+        let overview = year_overview(&stats, 2026);
+        assert_eq!(overview.active, 3);
+        assert!((overview.total - 270.0).abs() < 1e-6);
+        assert_eq!(
+            overview.best.as_ref().map(|(d, _)| d.as_str()),
+            Some("2026-11-06")
+        );
+        assert_eq!(overview.streak, 2);
     }
 }

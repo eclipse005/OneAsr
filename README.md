@@ -49,7 +49,7 @@ Four screens of this build (same window size):
 
 | Statistics | Settings |
 |---|---|
-| <img src="docs/images/stats.png" width="420" alt="Statistics: totals, year heatmap, months, languages" /> | <img src="docs/images/settings.png" width="420" alt="Settings: general / output / models / inference / system" /> |
+| <img src="docs/images/stats.png" width="420" alt="Statistics: totals, grouped KPIs, year heatmap, 30-day trend" /> | <img src="docs/images/settings.png" width="420" alt="Settings: general / output / models / inference / system" /> |
 
 ## Features
 

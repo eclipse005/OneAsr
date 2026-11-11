@@ -320,7 +320,6 @@ pub(crate) struct OneAsrApp {
     /// 本次会话完成的任务（最多 6 条，新的在前）。
     pub(crate) recent: Vec<RecentTask>,
     /// 统计屏：低数据时全年热力图默认折叠，用户点了才展开。
-    pub(crate) stats_year_open: bool,
     /// 成功任务的本地历史（`{app_root}/history/*`，启动时扫一次）。
     pub(crate) history: Vec<crate::history::HistoryEntry>,
     /// 历史屏勾选的条目 id。
@@ -629,7 +628,6 @@ impl OneAsrApp {
                 &oneasr_core::paths::data_dir(),
             )),
             recent: Vec::new(),
-            stats_year_open: false,
             history: crate::history::load_all(&crate::history::root_dir()),
             history_checked: std::collections::BTreeSet::new(),
             history_search: None,
@@ -2510,12 +2508,6 @@ impl OneAsrApp {
             },
         );
         self.recent.truncate(6);
-    }
-
-    /// 低数据时展开 / 收起全年热力图。
-    pub(crate) fn toggle_stats_year(&mut self, cx: &mut Context<Self>) {
-        self.stats_year_open = !self.stats_year_open;
-        cx.notify();
     }
 
     /// 重读账本（统计屏的唯一数据来源）。

@@ -219,10 +219,26 @@ impl OneAsrApp {
                     Screen::Transcript => transcript::render(self, cx),
                     Screen::Settings => settings::render(self, window, cx),
                     Screen::Hotwords => hotwords::render(self, window, cx),
-                    Screen::Stats => stats::render(self, cx),
+                    Screen::Stats => stats::render(self, window, cx),
                     Screen::History => history::render(self, window, cx),
                     Screen::Guide => guide::render(self, cx),
                 };
+                // 切屏只做一次 240ms 淡入，不做位移；id 带屏幕名，切到哪屏就从哪屏开始。
+                // 这是 gpui-kit 官方动画指南里的 finite element animation：
+                // with_animation 自己尊重 reduce-motion，开启后直接给终态。
+                let content = div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(content)
+                    .with_animation(
+                        ElementId::Name(format!("screen-enter-{:?}", self.screen).into()),
+                        crate::design::motion::enter(crate::design::motion::DUR_LAYER),
+                        |this, p| this.opacity(p),
+                    )
+                    .into_any_element();
                 // 队列的列表要贴到画布边缘（只靠一条分隔线与操作区分开）；
                 // 其余屏是内容页，统一留出左右边距与底部留白。
                 if matches!(self.screen, Screen::Queue) {

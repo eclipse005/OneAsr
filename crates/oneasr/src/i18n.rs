@@ -255,14 +255,20 @@ pub mod L {
 
     // ---- 统计屏 ----
     pub const STATS_EMPTY: Str = Str::new("还没有记录", "Nothing recorded yet");
-    pub const STATS_SHOW_YEAR: Str = Str::new("查看全年热力图", "Show the full year");
-    pub const STATS_HIDE_YEAR: Str = Str::new("收起全年", "Hide the full year");
     pub const STATS_YEAR_EMPTY: Str = Str::new("今年还没有任务", "No tasks this year yet");
     pub const STATS_YEAR_EMPTY_HINT: Str = Str::new(
         "跑完第一个任务后，这里会出现年度热力图",
         "Finish your first task and the year heatmap shows up here",
     );
     pub const STATS_TASKS: Str = Str::new("任务", "Tasks");
+    pub const STATS_TASKS_TOTAL: Str = Str::new("任务数", "Total tasks");
+    pub const STATS_OUTPUT: Str = Str::new("产出", "Output");
+    pub const STATS_EFFICIENCY: Str = Str::new("效率", "Efficiency");
+    pub const STATS_ACTIVE_DAYS: Str = Str::new("活跃天数", "Active days");
+    pub const STATS_STREAK: Str = Str::new("最长连续", "Longest streak");
+    pub const STATS_BEST_DAY: Str = Str::new("最忙一天", "Busiest day");
+    pub const STATS_YEAR_TOTAL: Str = Str::new("今年累计", "This year");
+    pub const STATS_NO_DATA: Str = Str::new("暂无数据", "No data");
     pub const STATS_SUCCESS: Str = Str::new("成功率", "Success");
     pub const STATS_SPEED: Str = Str::new("平均倍速", "Avg speed");
     pub const STATS_SAVED: Str = Str::new("节省时间", "Saved");
@@ -272,7 +278,8 @@ pub mod L {
     pub const STATS_LESS: Str = Str::new("少", "Less");
     pub const STATS_MORE: Str = Str::new("多", "More");
     pub const STATS_BY_MONTH: Str = Str::new("按月", "By month");
-    pub const STATS_BY_MONTH_DESC: Str = Str::new("每个月的处理时长", "Processed time per month");
+    pub const STATS_BY_MONTH_DESC: Str =
+        Str::new("今年每月的处理时长", "Processed time each month this year");
     pub const STATS_LANGS: Str = Str::new("语言", "Languages");
     pub const STATS_LANGS_DESC: Str =
         Str::new("成功任务按源语言", "Successful tasks by source language");
@@ -880,12 +887,18 @@ pub fn stats_year(year: i32) -> String {
     }
 }
 
-/// `11 月` / `Nov`。
-pub fn stats_month(label: &str) -> String {
+/// `3 天` / `3 days`。
+pub fn stats_days(n: usize) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("{label} 月"),
-        UiLang::En => label.to_owned(),
+        UiLang::Zh => format!("{n} 天"),
+        UiLang::En if n == 1 => "1 day".to_owned(),
+        UiLang::En => format!("{n} days"),
     }
+}
+
+/// `11-06 · 54 分` / `11-06 · 54m`（年度摘要里的“最忙一天”）。
+pub fn stats_best_day(day: &str, took: &str) -> String {
+    format!("{day} · {took}")
 }
 
 /// `自 2026-11-06 起 · 活跃 3 天` / `Since 2026-11-06 · 3 active days`（顶条数据范围）。
@@ -929,6 +942,14 @@ pub fn stats_week_tick(ix: usize) -> &'static str {
     match ui_lang() {
         UiLang::Zh => ZH[ix.min(6)],
         UiLang::En => EN[ix.min(6)],
+    }
+}
+
+/// `1 小时` / `1 h`（图表坐标轴用，不带 0 分）。
+pub fn duration_h(h: u64) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{h} 小时"),
+        UiLang::En => format!("{h} h"),
     }
 }
 
