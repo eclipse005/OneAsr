@@ -444,6 +444,7 @@ Electron 源码在主仓提交 `39ff26a`（工作树当前没有 `apps/`，从 g
 | 热词元信息 | 默认组 / 新任务默认 / 适用语言压成一行，词表区上移；896×568 仍单行不溢出 | `target/polish-hotwords-meta.png` / `polish-hotwords-compact.png` ✓ |
 | 统计趋势 / 本次会话 | 近 30 天占 2/3，本次会话 1/3；稀疏数据不再独占整行 | `target/polish-stats-trend.png` / `polish-stats-compact.png` ✓ |
 | 文稿 / 历史空态 | 两者与队列同用 raised 底；无任务 / 无历史时给「去队列」真动作；历史表格贴边对齐 | `target/polish-transcript-empty.png`；历史当前有 1 条真实记录（`polish-history-empty.png` 实为表格态，未清空用户历史）✓ |
+| 历史紧凑表 | 窗口 <1000 时文件名列 480→360，语言/时长列不被挤出视口 | `target/polish-history-compact2.png`（896×568）✓ |
 
 **仍未验**：文件对话框实际选文件/目录（系统模态，后台不能代选）、悬停浮层（倍速 / 时序卡）、
 托盘图标文字与三个平台的标题栏、崩溃日志制造 panic、#78 的 7 步 tour（未实现）。

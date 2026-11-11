@@ -139,6 +139,8 @@ struct TableRow {
 struct HistoryTable {
     app: Entity<OneAsrApp>,
     rows: Vec<TableRow>,
+    /// 窄窗口把文件名列收窄，保证「时长」列不被挤到视口外。
+    compact: bool,
 }
 
 impl TableDelegate for HistoryTable {
@@ -162,7 +164,7 @@ impl TableDelegate for HistoryTable {
             1 => base("mode", "").width(px(40.0)).selectable(false),
             2 => base("time", t(L::HISTORY_COL_TIME)).width(px(132.0)),
             3 => base("file", t(L::HISTORY_COL_FILE))
-                .width(px(480.0))
+                .width(px(if self.compact { 360.0 } else { 480.0 }))
                 .min_width(px(260.0))
                 .max_width(px(900.0)),
             4 => base("lang", t(L::HISTORY_COL_LANG)).width(px(80.0)),
@@ -327,6 +329,7 @@ fn history_table(
     let rows = table_rows(app, &entries);
     let app_entity = cx.entity();
     let initial = rows.clone();
+    let compact = window.viewport_size().width < px(1000.0);
     // 表格状态挂在窗口上：切屏再回来滚动位置还在，delegate 里的数据随筛选刷新。
     let holder = window.use_keyed_state("history-table", cx, move |window, cx| {
         cx.new(|cx| {
@@ -334,6 +337,7 @@ fn history_table(
                 HistoryTable {
                     app: app_entity,
                     rows: initial,
+                    compact,
                 },
                 window,
                 cx,
@@ -345,6 +349,12 @@ fn history_table(
         })
     });
     let table = holder.read(cx).clone();
+    if table.read(cx).delegate().compact != compact {
+        table.update(cx, |state, cx| {
+            state.delegate_mut().compact = compact;
+            state.refresh(cx);
+        });
+    }
     if table.read(cx).delegate().rows != rows {
         table.update(cx, |state, cx| {
             state.delegate_mut().rows = rows;
