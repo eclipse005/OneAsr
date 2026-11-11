@@ -85,7 +85,13 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let banner = sensevoice_banner(app, cx);
 
     let Some(group) = app.hotword_current_group() else {
-        let mut view = div().flex_1().flex().flex_col().gap(px(space::S4));
+        let mut view = div()
+            .flex_1()
+            .w_full()
+            .max_w(px(1100.0))
+            .flex()
+            .flex_col()
+            .gap(px(space::S4));
         if let Some(banner) = banner {
             view = view.child(banner);
         }
@@ -151,6 +157,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex_1()
         .min_h_0()
         .w_full()
+        .max_w(px(1100.0))
         .flex()
         .flex_col()
         .gap(px(space::S4));
@@ -422,7 +429,9 @@ fn word_entry(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .gap(px(space::S2))
                 .child(
                     div()
-                        .w(px(520.0))
+                        .flex_1()
+                        .min_w_0()
+                        .max_w(px(720.0))
                         .h(px(size::CONTROL_FIELD))
                         .px(px(space::S3))
                         .flex()
@@ -435,6 +444,7 @@ fn word_entry(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                             Input::new(state)
                                 .appearance(false)
                                 .focus_bordered(false)
+                                .w_full()
                                 .h(px(size::CONTROL_FIELD_INNER)),
                         ),
                 )
