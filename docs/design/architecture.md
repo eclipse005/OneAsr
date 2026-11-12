@@ -27,7 +27,7 @@ gpui-kit = "=0.9.1"
 | Windows 自绘标题栏 NC 按钮失效 | 事件层重写：`WM_NCLBUTTONDOWN` 先派发 GPUI 事件，未消费才落 `DefWindowProc`（`gpui-pre-windows/src/events.rs:117`），全 crate 无 `default_prevented` 拦截 | **删除补丁**；M1 真机验：拖动、最小化、最大化、关闭 |
 | `select_font` 缺字体 panic | 已改为 `log_err()` + `continue` 逐候选跳过（`direct_write.rs:395-462`） | **删除补丁**；保留我们自己的 `ui_font.rs` 字体计划（它是应用层，不是补丁） |
 | `taffy` f32 字面量 lint | 布局栈不同 | 无关 |
-| `PlatformWindow::set_visible`（关窗到托盘） | **仍无**：只有创建时 `WindowOptions.show` 与 `minimize_window()` | 按决策 3：先做「最小化到托盘」；M4 后再评估是否 vendor 两个 crate 打补丁 |
+| `PlatformWindow::set_visible`（关窗到托盘） | **仍无**：只有创建时 `WindowOptions.show` 与 `minimize_window()` | 不再 vendor 补丁：Windows 用原版 `Window: HasWindowHandle` 取 HWND，在 `shell.rs` 调 `ShowWindowAsync(SW_HIDE)`，托盘唤回 `SW_SHOW` / `SW_RESTORE`；macOS / Linux 按 2026-11-12 用户决定保持最小化 |
 
 ---
 
@@ -114,7 +114,7 @@ worker.rs ──► OneAsrApp（Entity）──► screens/* 的 render
 | 阶段 | 交付 | 验收（缺一不可） |
 | --- | --- | --- |
 | **M0 设计规格**（本文档集） | 视觉/动效/屏幕/架构四份规格 + 决策记录 | 拍板通过 |
-| **M1 骨架** | 依赖接入、`vendor/gpui` 删除、能开窗、自绘标题栏、托盘（最小化）、拖放、`design/` 落地 | 三端能启动；`cargo check` 0 警告；标题栏四项真机可用；setup 体积初测 ≤ 35 MB |
+| **M1 骨架** | 依赖接入、`vendor/gpui` 删除、能开窗、自绘标题栏、托盘（Windows 隐藏 / 其它平台最小化）、拖放、`design/` 落地 | 三端能启动；`cargo check` 0 警告；标题栏四项真机可用；setup 体积初测 ≤ 35 MB |
 | **M2 队列主屏** | 行、chip、WaveRail、右栏、状态栏、四态、虚拟滚动、音效邮箱 | `features.md` §1.1–1.3 全绿；5000 行滚动不闪；四态截图 ×2 视口（1440×900 / 880×560）；headless 测试覆盖四态 |
 | **M3 设置 + 热词 + 统计** | 两栏设置、粘性保存栏、热词编辑、年度矩阵 | `features.md` §1.5–1.8 全绿；每个设置字段都能改并落盘（对照 `Settings` 全字段清单）；保存/放弃/回滚与半提交提示逐条对上 §2.6–2.7 |
 | **M4 文稿 + 指南 + 动效与音效打磨** | 整页文稿、引导屏、弹簧与 reduce-motion 全量验收、三个音效 | `features.md` §1.4、§1.10、§4 全绿；三端 reduce-motion 截图（位移为 0）；动效门禁绿；断骨验证通过 |

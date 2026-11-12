@@ -27,7 +27,7 @@
 | --- | --- | --- | --- |
 | 1 | 是否重写引擎 | **不重写**。`crates/oneasr-core` 一行不改 = 引擎、CLI、设置格式、583 个测试全部留住 | 这不等于"养着两条线"。旧线会删；保留 core 是因为它已经是纯 Rust、与 UI 框架无关，重写它等于用一个里程碑换取零收益。**引擎与 UI 分开重写**是这次重构唯一的安全垫 |
 | 2 | 用哪一层 | **`gpui-pre` + `gpui-base` 自建设计系统**，`gpui-component` 只在纯行为重的地方按需借用 | 抄它的默认皮肤 = 应用长成 Zed 的样子，且以后改一个圆角都要跟上游打架。纯视觉原语（按钮/chip/开关/面板/分隔控件/提示/数字环等）自己写约 600 行；**文本输入、下拉、选择器的行为直接借 gpui-kit**（IME、光标、选中区、粘贴是硬功夫，不重写） |
-| 3 | 关窗到托盘 | **保留，但先降级为"最小化到托盘"**；`set_visible` 补丁延到 M4 之后再评估 | gpui-pre 0.3.12 仍然没有运行时隐藏窗口的 API（只有创建时的 `WindowOptions.show` 与 `minimize_window()`）。最小化不需要补丁，先上了再说 |
+| 3 | 关窗到托盘 | **Windows 真隐藏**：应用层从原版 `Window: HasWindowHandle` 取 HWND 调 Win32 `ShowWindowAsync`；macOS / Linux 按 2026-11-12 用户决定保持最小化。不 fork、不 vendor 补丁 | gpui-pre 0.3.12 仍无运行时隐藏窗口的 setter（只有 `WindowOptions.show` 与 `minimize_window()`），但原版 `HasWindowHandle` 给了 HWND；Wayland 协议本身无法 unmap toplevel，三端一致不追 |
 | 4 | 视觉方向 | 由 `taste-skill` 的 app-screen 掷出三案，选 **`accent-ladder`**，色相换成产品自己的青，详见 §2 | 长会话、媒体、单人、白天 —— 与这个 style 的适用面完全对上 |
 | 5 | 动效规矩 | 接受"键盘动作零动画、UI 动效 ≤300ms、禁原生 ease-in" | 见 `motion.md`；弹簧的收敛时间写成单测断言 |
 | 6 | Rust 侧 UI 测试 | 接受，`gpui_kit::test` 进 CI | 四态与焦点顺序变成机器可查，而不是靠人眼看 |

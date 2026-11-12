@@ -366,10 +366,10 @@ pub mod L {
     );
     pub const S_SOUND: Str = Str::new("提示音", "Sounds");
     pub const S_SOUND_DESC: Str = Str::new("点击音与完成提示音", "Click and completion cues");
-    pub const S_TRAY: Str = Str::new("关闭时最小化", "Minimize on close");
+    pub const S_TRAY: Str = Str::new("关闭时隐藏到托盘", "Hide to tray on close");
     pub const S_TRAY_DESC: Str = Str::new(
-        "关闭窗口时最小化到任务栏，任务继续跑",
-        "Closing the window minimizes it to the taskbar and keeps tasks running",
+        "关闭窗口时收进托盘，任务继续跑，从托盘菜单唤回（Windows 隐藏窗口，其它平台最小化）",
+        "Closing sends the app to the tray and keeps tasks running; the tray menu brings it back (hidden on Windows, minimized elsewhere)",
     );
 
     // ---- 设置屏：输出 ----

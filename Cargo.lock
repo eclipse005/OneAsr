@@ -5462,6 +5462,7 @@ dependencies = [
  "gpui-kit",
  "oneasr-core",
  "png 0.18.1",
+ "raw-window-handle",
  "rfd",
  "rodio",
  "serde_json",

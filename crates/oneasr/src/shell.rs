@@ -155,3 +155,88 @@ fn open_folder_failed(e: &std::io::Error) -> String {
         UiLang::En => format!("Failed to open folder: {e}"),
     }
 }
+
+// ---- 关窗到托盘 ----
+
+/// 关窗动作：抽成纯函数，CI（Linux）也能单测，不依赖窗口与平台。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloseAction {
+    /// 收进托盘：进程与任务继续，窗口从桌面撤下。
+    ToTray,
+    /// 直接退出。
+    Quit,
+}
+
+pub(crate) fn close_action(close_to_tray: bool) -> CloseAction {
+    if close_to_tray {
+        CloseAction::ToTray
+    } else {
+        CloseAction::Quit
+    }
+}
+
+/// Windows 真隐藏：从原版 `Window: HasWindowHandle` 取 HWND，交给 Win32 `SW_HIDE`。
+/// 不 fork gpui-kit、不改 vendor；拿不到句柄时退回最小化并记日志，不静默吞掉。
+#[cfg(windows)]
+pub fn hide_window(window: &gpui_kit::Window) {
+    let Some(hwnd) = win32_hwnd(window) else {
+        crate::crashlog::log_warn("hide_window: no Win32 handle; minimized instead");
+        window.minimize_window();
+        return;
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindowAsync};
+    let _ = unsafe { ShowWindowAsync(hwnd, SW_HIDE) };
+}
+
+/// 托盘「显示窗口」：隐藏的先 `SW_SHOW`，最小化的先 `SW_RESTORE`，再激活。
+#[cfg(windows)]
+pub fn restore_window(window: &gpui_kit::Window) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW, ShowWindowAsync,
+    };
+    let Some(hwnd) = win32_hwnd(window) else {
+        window.activate_window();
+        return;
+    };
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        let _ = unsafe { ShowWindowAsync(hwnd, SW_SHOW) };
+    } else if unsafe { IsIconic(hwnd) }.as_bool() {
+        let _ = unsafe { ShowWindowAsync(hwnd, SW_RESTORE) };
+    }
+    window.activate_window();
+}
+
+#[cfg(windows)]
+fn win32_hwnd(window: &gpui_kit::Window) -> Option<windows::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    // `Window` 自己有个同名 `window_handle() -> AnyWindowHandle`，必须显式走 trait。
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(win32) => Some(HWND(win32.hwnd.get() as *mut core::ffi::c_void)),
+        _ => None,
+    }
+}
+
+/// 其它平台按用户 2026-11-12 的决定保持原行为（最小化 / 激活），不追三端一致。
+#[cfg(not(windows))]
+pub fn hide_window(window: &gpui_kit::Window) {
+    window.minimize_window();
+}
+
+#[cfg(not(windows))]
+pub fn restore_window(window: &gpui_kit::Window) {
+    window.activate_window();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 断骨：把 `close_action` 里的判断反转，这条测试必须变红。
+    #[test]
+    fn close_to_tray_keeps_running_instead_of_quitting() {
+        assert_eq!(close_action(true), CloseAction::ToTray);
+        assert_eq!(close_action(false), CloseAction::Quit);
+    }
+}

@@ -75,6 +75,8 @@ Esc 浮层栈 → 时间码列 → 批量勾选 → 趋势 hover → 设置屏�
 2. **不许改 `crates/oneasr-core`**。确实必须动（例如契约要求 core 保留时间轴），**先问用户**。
 3. **不许动 `D:/OneAsr`**（只读参考）。
 4. **只用 gpui-kit 0.9.1 原版 API**；颜色一律经 `crate::design::ink(cx)`，不自己定调色板。
+   例外（用户 2026-11-12 放行）：窗口可见性允许应用层直接调 Win32 `ShowWindowAsync`
+   （`shell.rs` 从原版 `Window: HasWindowHandle` 取 HWND），**不 fork / 不 vendor 补丁**。
 5. **门禁要看真实退出码**：输出管到 `tail` 会吞掉退出码（曾经打出假的 ALL GREEN），
    用 `set -euo pipefail` 或直接看 `$?`。
 6. **新增测试必须断骨验证**：把修复还原后测试要变红，否则等于没写。

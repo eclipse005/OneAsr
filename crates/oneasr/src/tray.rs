@@ -123,13 +123,13 @@ pub fn set_window_handle(handle: gpui_kit::AnyWindowHandle) {
     let _ = WINDOW.set(handle);
 }
 
-/// 把窗口从最小化/后台叫回前台。
+/// 把窗口从托盘（Windows 隐藏 / 其它平台最小化）叫回前台。
 pub fn show_window(cx: &mut gpui_kit::App) {
     let Some(handle) = WINDOW.get() else {
         return;
     };
     let _ = handle.update(cx, |_, window, _| {
-        window.activate_window();
+        crate::shell::restore_window(window);
     });
 }
 
