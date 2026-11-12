@@ -3,9 +3,46 @@
 > **给接手的 AI**：先看「0 接手第一步」，再看「3 下一步做什么」，从 3.A 的第一条 ⬜ 开始。
 > 「4 已完成的」不要重做。
 >
-> 最后更新：2026-11-11 ｜ 代码基线 HEAD `10e4c68`
+> 最后更新：2026-11-12 ｜ 代码基线：本文件提交前的 HEAD `b65126d`（最新以 `git log -1` 为准）
 > 工作树干净 ｜ 八条门禁全绿（716 passed / 2 ignored）
-> **未 push / 未打 tag / 未发版。**
+> **仅本地提交，未打 tag / 未发版（按用户要求不推送）。**
+
+## 0.4 2026-11-12 升级到 gpui-kit 0.9.1 后的真机冒烟
+
+用户确认上一条提交 `b65126d` 的 review 后，要求补升级后的真机冒烟并更新交接记录，
+明确只在本地提交、不推送。
+
+**升级内容已在 `b65126d`**：`Cargo.toml` 钉 `=0.9.1`，`Cargo.lock` 里 25 个 `gpui-*`
+crate 整批换版本与校验和（gpui-pre 0.3.11 → 0.3.12）；全仓文档的版本号、
+`AGENTS.md` 的 vendor 描述、`transcript-alignment-design.md` 里「不做输入框」的理由
+一起跟现状对齐，删掉无引用的 `docs/titlebar-handoff.md`。**没有改 .rs 源码**。
+
+**本轮冒烟**：`cargo build -p oneasr --release --offline` 重编 3m13s（日志里
+0.3.12 / 0.9.1 全部重编，退出码 0）；用 `--background` + `scripts/backstage/`
+后台点验，全程不抢鼠标键盘，实例只按自己的 PID 收尾。
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 启动 / 七屏 | 队列 / 文稿 / 热词 / 统计 / 历史 / 设置 / 指南 都能开；侧栏切换后 UIA `canvas` 名字逐屏对应（统计屏 430 个元素） | `target/091-*-wide.png`、`target/091-*-compact.png` |
+| 两个视口 | 默认窗口 1196×768 与紧凑 896×568 各七屏截图，空态 / 1 条历史 / 22 次统计等真实数据都无溢出 | 同上；`091-stats-wide.png`、`091-settings-compact.png`、`091-guide-wide.png` |
+| 浮层定位 | 历史「全选 → 导出」Popover 挂在按钮下方，SRT / TXT / ASS 与取消 / 导出都在视口内（打开时 UIA 元素 29 → 35，Esc 后浮层元素消失） | `091-history-popover.png`、`091-history-esc.png` |
+| 窗口动作 | minimize / maximize / restore 三条 `delivered_verified`；恢复后仍是 1196×768 | `091-window-restored.png` |
+| 日志 | `oneasr-error.log` 时间戳仍是 11-11 15:11，冒烟期间无新增 panic / 错误 | 文件时间戳 |
+
+验证：`cargo check --locked --offline --workspace --all-targets`（0 警告）、
+`cargo clippy --locked --offline --workspace --all-targets -- -D warnings`、
+`cargo fmt --all --check`、
+`cargo test --locked --offline -p oneasr-core -p oneasr`（716 passed / 2 ignored）；
+`verify-i18n.py` / `verify-version.py --tag v2.0.0` / `verify-motion.py` 与两个门禁自测、
+`git diff --check` 全绿。
+
+**未验**：自绘标题栏的拖动与三个 NC 按钮（后台 PostMessage 代按不了，UIA 树里也无可访问名）、
+托盘图标与菜单（shell surface 要抢前台，违反「不抢输入」）、文件对话框实际选文件 / 目录、
+动效 reduce-motion 三平台切换、§3.B 剩余按钮逐条点验、macOS / Linux。
+**一次异常**：首个实例 PID 10156 在指南屏截图后消失，无崩溃日志、无 WER 事件；
+重启后切到指南屏仍存活，未复现，原因未定，留真机观察。
+
+下一步仍是 §3.B 手动点验（用户在场）；#78 的 7 步 tour 是否用三步指南替代仍需用户拍板。
 
 ## 0.3 2026-11-11 统计屏改版 + 全局动效接线（用户新指令）
 
@@ -525,7 +562,7 @@ Electron 源码在主仓提交 `39ff26a`（工作树当前没有 `apps/`，从 g
 | **门禁假绿** | `cargo clippy ... \| tail` 吞退出码，打印了「ALL GREEN」其实红的。用 `set -euo pipefail` 或看真实退出码 |
 | **六屏 wrapper 漏 `.flex()`** | 会导致该屏子元素全部塌成一条灰横幅；包装 div 必须 `flex_1 + min_h_0 + w_full + flex` |
 | **后台窗口不重绘** | 窗口放底层后 UIA 树仍更新，DWM 画面停在最后一帧。抓某屏用 `--screen <name>` 启动新实例抓初始帧，或先跑 `scripts/backstage/wake-bg.ps1`；`PostMessage` 前补 `WM_ACTIVATE` / `WM_ACTIVATEAPP` 后台窗口才继续吃输入 |
-| **启动仍会激活一次窗口** | `main.rs:142` 有 `cx.activate(true)`；`--background` 开关提过但**没做**。要严格全程后台，先加这个开关再自动化 |
+| **后台启动要带 `--background`** | `main.rs` 已实现：`focus: !background`，且只有前台才 `cx.activate(true)`；配合 `start-bg.ps1`（SW_SHOWNOACTIVATE + HWND_BOTTOM）才能全程不抢焦点。早期记的「开关没做」已过时 |
 | 改完只在 Windows 跑过 | CI 只在 ubuntu 跑 `cargo test`，跨平台断言用 `join` 构造路径 |
 
 ## 11. 设计约束（用户明确要过的，违反会被打回）

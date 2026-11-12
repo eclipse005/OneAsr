@@ -45,5 +45,6 @@ pwsh -NoProfile -File scripts/backstage/wake-bg.ps1
 - 窗口压到底层后，GPUI 会继续更新 UIA 树，但 DWM 画面可能停在最后一帧：**树是新的、图是旧的**。
   要抓某屏画面，用 `start-bg.ps1 -AppArgs "--screen <name>"` 起新实例抓初始帧，或先 `wake-bg.ps1`。
 - UIA 的 ref 每次动作后都会变：先重新 `-List`，再按名字/坐标点。用旧坐标可能点到别的控件。
-- `main.rs` 启动时仍有一次 `cx.activate(true)`，所以进程刚起来会短暂激活窗口；目前没有
-  `--background` 开关。需要严格零打扰时，先加这个开关再自动化。
+- `main.rs` 已有 `--background`：窗口 `focus: !background`，且只有前台启动才
+  `cx.activate(true)`。配合 `start-bg.ps1 -AppArgs "--background --screen <name>"`
+  即可全程零打扰；早期记的「没有这个开关」已过时。
