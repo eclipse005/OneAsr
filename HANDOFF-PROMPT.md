@@ -32,7 +32,7 @@ cargo fmt --all --check
 | 项 | 值 |
 |---|---|
 | 产品 | 本地离线的音视频转字幕桌面应用（Qwen3-ASR） |
-| 技术 | 纯 Rust + `gpui-kit` 0.9.0（**只用原版 API，不许 fork / 打补丁**） |
+| 技术 | 纯 Rust + `gpui-kit` 0.9.1（**只用原版 API，不许 fork / 打补丁**） |
 | 工作目录 | `D:/OneAsr-gpui-kit`（worktree，分支 `gpui-kit`，直接提交，不走 PR） |
 | 主仓（只读参考，**不要动**） | `D:/OneAsr`（Electron 线 + 旧 GPUI 壳） |
 | 引擎 | `crates/oneasr-core`（37k 行 / 609 tests，**不要改**；壳只通过 CLI 调用） |
@@ -74,7 +74,7 @@ Esc 浮层栈 → 时间码列 → 批量勾选 → 趋势 hover → 设置屏�
    文件对话框在后台无法代选文件，只验"能打开 / 取消能归位"，选文件请用户人工走一遍。
 2. **不许改 `crates/oneasr-core`**。确实必须动（例如契约要求 core 保留时间轴），**先问用户**。
 3. **不许动 `D:/OneAsr`**（只读参考）。
-4. **只用 gpui-kit 0.9.0 原版 API**；颜色一律经 `crate::design::ink(cx)`，不自己定调色板。
+4. **只用 gpui-kit 0.9.1 原版 API**；颜色一律经 `crate::design::ink(cx)`，不自己定调色板。
 5. **门禁要看真实退出码**：输出管到 `tail` 会吞掉退出码（曾经打出假的 ALL GREEN），
    用 `set -euo pipefail` 或直接看 `$?`。
 6. **新增测试必须断骨验证**：把修复还原后测试要变红，否则等于没写。
@@ -92,7 +92,7 @@ Esc 浮层栈 → 时间码列 → 批量勾选 → 趋势 hover → 设置屏�
 | 六屏 wrapper 漏 `.flex()` | 子元素 `flex_1()` 全失效，整屏塌成一条灰横幅 |
 | UIA ref 过期 | 每次动作后必须重新 observe，旧 ref 会按到别的控件 |
 | 后台窗口不重绘 | 抓某屏用 `--screen <name>` 启动新实例抓初始帧 |
-| `find /` | 会挂死几小时；找 crate 用 `ls ~/.cargo/registry/src/*/gpui-kit-0.9.0` |
+| `find /` | 会挂死几小时；找 crate 用 `ls ~/.cargo/registry/src/*/gpui-kit-0.9.1` |
 | 改文案不同步 `i18n.rs` | `verify-i18n.py` 会红 |
 | 改 tokens/motion 不同步文档 | 视觉/动效门禁会红 |
 

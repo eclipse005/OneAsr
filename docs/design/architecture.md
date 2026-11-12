@@ -8,21 +8,21 @@
 # crates/oneasr/Cargo.toml
 [dependencies]
 oneasr-core = { workspace = true }
-# 钉死快照：gpui-pre 是 Zed @ f816e1f 的重发版本，跟 longbridge 走，不是官方语义化版本。
-gpui-kit = { version = "=0.9.0", default-features = false, features = ["test-support"] }
-gpui-base = { version = "=0.9.0", default-features = false }
+# 钉死快照：gpui-pre 是 Zed 的重发版本，跟 longbridge 走，不是官方语义化版本。
+gpui-kit = "=0.9.1"
 ```
 
-- **不启用 `gpui-component` 的默认皮肤**（见 `README.md` 决策 2）；需要表格/编辑器时按 feature 单独加。
+- **不启用 `gpui-component` 的默认皮肤**（见 `README.md` 决策 2）：`component` 随默认 feature
+  引入，但只用它的行为（文本输入、下拉、选择器），视觉一律走自己的 `design/tokens.rs`。
 - **不加 `[patch.crates-io] gpui`**：删除 `vendor/gpui/`（约 5 MB）与仓库里那份 4 条补丁说明。
   逐个核实结论见下表。
 - `[patch.crates-io] gpu-allocator`（钉 `windows 0.62`）**保留**——它服务的是 wgpu-hal，不是 gpui。
-- 工具链保持 `rust-toolchain.toml` 的 **1.96.0**：实测 gpui-kit 0.9.0 在 1.96 上 `cargo check` 通过
-  （54s），不需要升级。
+- 工具链保持 `rust-toolchain.toml` 的 **1.96.0**：实测 gpui-kit 0.9.1 在 1.96 上
+  `cargo check --locked --workspace --all-targets` 通过、0 警告，不需要升级。
 
 ### 1.1 旧补丁的去留
 
-| 旧补丁 | 0.3.11 现状（已读源码） | 处置 |
+| 旧补丁 | 0.3.12 现状（已读源码） | 处置 |
 | --- | --- | --- |
 | Windows 自绘标题栏 NC 按钮失效 | 事件层重写：`WM_NCLBUTTONDOWN` 先派发 GPUI 事件，未消费才落 `DefWindowProc`（`gpui-pre-windows/src/events.rs:117`），全 crate 无 `default_prevented` 拦截 | **删除补丁**；M1 真机验：拖动、最小化、最大化、关闭 |
 | `select_font` 缺字体 panic | 已改为 `log_err()` + `continue` 逐候选跳过（`direct_write.rs:395-462`） | **删除补丁**；保留我们自己的 `ui_font.rs` 字体计划（它是应用层，不是补丁） |
@@ -165,7 +165,7 @@ worker.rs ──► OneAsrApp（Entity）──► screens/* 的 render
 
 | 风险 | 对策 |
 | --- | --- |
-| gpui-pre 是快照重发，上游 API 会漂 | `=0.9.0` 钉死 + `Cargo.lock` 提交 + `deny.toml` 白名单；升级是显式动作（整条快照一起换） |
+| gpui-pre 是快照重发，上游 API 会漂 | `=0.9.1` 钉死 + `Cargo.lock` 提交 + `deny.toml` 白名单；升级是显式动作（整条快照一起换） |
 | 三端字体与等宽数字不一致 | M1 在三端各截一张数字列；不一致就用时间码/数字的等宽回退字体 |
 | Linux CI 缺系统库 | M1 就把 `ubuntu-24.04` 上的 `cargo check` 跑通，缺什么写进 `docs/`，不要留到 M5 |
 | 视觉回退（重写完不如 Electron） | 验收以 **`features.md` 的功能清单 + 四态截图** 为准，不以印象为准；设计规格里的块清单是逐屏对照物 |

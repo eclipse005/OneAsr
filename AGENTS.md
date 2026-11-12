@@ -48,7 +48,8 @@ OneAsr —— 本地、离线的音视频转字幕桌面应用（Qwen3-ASR，Rus
 - `crates/oneasr-core/src/i18n.rs` —— 双语机制（`UiLang` / `Str` / `t` / 系统语言探测）
   + 管线自产文案（错误、阶段名、下载进度）的双语表
 - `crates/oneasr/src/i18n.rs` —— GUI 界面标签的双语表（复用 core 机制）
-- `vendor/gpui/` —— 打过补丁的 gpui；每处改动都要登记进 `vendor/gpui/PATCHES.md`
+- `vendor/gpu-allocator/` —— crates.io 0.28.0 的拷贝，只把 `windows` 依赖钉到 0.62
+  （配 wgpu-hal 30 的 DX12 类型）；改动登记在它的 `PATCHES.md`。服务的是 wgpu，不是 gpui
 - `installer/` —— Windows Inno Setup 脚本；`installer/macos/` 是 macOS 的安装说明与安装脚本源文件
 - `scripts/` —— 打包脚本与图标生成，外加四道校验与它们的自测：
   `verify-version.py`（版本一致性）、`verify-i18n.py`（界面文案双语）、
