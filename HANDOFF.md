@@ -24,7 +24,7 @@ GitHub 上只剩一个开放式 issue（#22），里面两条都做了；用户�
   `source_limit` / `source_char_limit`（中日韩 16/22/28 字，拉丁 12/16/20 词 ×5.5），
   **壳不另写一份预算**。
 - `crates/oneasr/src/ui/transcript.rs`：正文列画 1px 竖参考线；默认位置 = 上述预算换算的像素；
-  按住线 ±6px 拖动，**按整字吸附**（步长用字体实测的「中」/「n」字宽，量不到退回字号）；
+  按住线 ±6px 拖动，**按整字吸附**（`guide_unit`：中日韩 1em、拉丁 0.5em，与默认位置同一个步长）；
   下限 3 字、上限 160 字夹取；只存内存，不写 settings.json。
 - 命中判定不走线的 hitbox：滚动层的命中层压在它后面，线自己挂 `on_mouse_down` 收不到事件
   （实测日志：只有外层容器收到）。改成容器 `on_mouse_down` 按「指针与线的距离」判定，
@@ -38,15 +38,23 @@ GitHub 上只剩一个开放式 issue（#22），里面两条都做了；用户�
 | 拖动 | 按住线拖到客户端 548 → 线停在 548，偏移 364 = **26 × 14** | `target/issue22-guide-dragged2.png` |
 | 整字吸附 | 拖到 555（半格）→ 线跳到 562 = **27 × 14**，不落在字中间 | `target/issue22-guide-snap.png` |
 | 点行不被当成拖动 | 线 ±6px 外的行点击照旧进入行内编辑 | `target/issue22-click-row.png` |
+| 拉丁语言（真机） | 行语言 = English（`settings.json` 给 `"language":"en"`，媒体与文稿取自 `D:/mini_asr_data` 的 FLEURS en 样本 + 它的 reference 文本）：默认线在客户端 **x=800 = 184 + 88×7**（16 词 × 5.5 = 88 显示字符，每格 0.5em）；拖到 830 落在 **828 = 184 + 92×7**，与默认同一套网格 | `target/091-guide-latin2.png` / `target/091-guide-latin-drag2.png` |
 | 分号 | 中文行里 `；` / `;` 变空格；**网址里的 `;` 保留**；纯英文行一字不动 | 单测 `semicolons_collapse_to_one_space_in_chinese_lines` / `semicolons_inside_urls_survive` + 新编的 CLI：`第一句；第二句` → `第一句 第二句`、`见https://a.co/x;y=1。` → `见 https://a.co/x;y=1`、`Hello, world; keep it.` 原样 |
 
-验证：`cargo check / clippy -D warnings / fmt --check / test`（722 passed / 2 ignored、0 警告）、
+验证：`cargo check / clippy -D warnings / fmt --check / test`（723 passed / 2 ignored、0 警告）、
 `verify-i18n / verify-version --tag v2.0.0 / verify-motion` 与两个门禁自测、`git diff --check` 全绿。
 四处断骨都验过：`snapped_guide_offset` 的 `round`→`floor`、`guide_offset` 的 em 乘错、
 `subtitle_line_budget` 的 22→23、分号的 `inside_url` 守卫，均使对应单测变红。
 
-**未验**：拉丁语言下的吸附步长只过了单测（要改行语言才看得到，没在真机上切）；
-参考线拖动的**鼠标指针形状**（`col-resize`）在无 hitbox 后不再显示；键盘无法拖线。
+**修过一处不一致**：拖动吸附原先用字体实测的 `'n'` 字宽（8px），而默认位置按 0.5em（7px）算，
+两套步长不同源——拖一下就发现线在 8 的网格上、默认值在 7 的网格上。现在统一走
+`guide_unit`（中日韩 1em / 拉丁 0.5em），默认与吸附同一个步长，并补了单测锁住。
+
+**拉丁语怎么验的**（不需要跑 ASR、不需要模型）：参考线的换算只取决于 `task.language`。
+给临时数据目录写一份 `{"language":"en"}` 的 `settings.json`，用 `D:/mini_asr_data` 里的一条
+FLEURS en 音频 + 它的 reference 文本当同名 `.txt`，`--background` 启动后进文稿屏量像素即可。
+
+**未验**：参考线拖动的**鼠标指针形状**（`col-resize`）在无 hitbox 后不再显示；键盘无法拖线。
 
 **已知取舍**：一行里只要出现汉字，整行都按中文规则美化——所以「纯英文 后面接英文句;子」这类
 中英混排行的英文分号也会变空格。这与逗号一直以来的口径一致（同一行同一套规则），不是新行为。

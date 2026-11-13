@@ -214,7 +214,7 @@ pub(crate) fn guide_offset(limit_chars: f32, char_based: bool) -> f32 {
 /// 拖动中的新偏移：**按字符格吸附**。
 ///
 /// 线只能停在字符边界上（不会落在字中间）：一个汉字、一个全角标点都是一个
-/// 字宽；比例字体的字母用「代表字母」的宽度做步长（见 [`guide_unit_width`]）。
+/// 字宽；比例字体的字母按半个字宽一格（见 [`guide_unit`]）。
 pub(crate) fn snapped_guide_offset(raw: f32, unit: f32) -> f32 {
     if unit.is_nan() || unit <= 0.0 {
         return raw.clamp(fs::BODY * 3.0, fs::BODY * 160.0);
@@ -379,15 +379,14 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .on_prepaint(move |bounds, _, _| origin_cell.set(f32::from(bounds.left())))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+            cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
                 if !hits_guide_band(f32::from(ev.position.x), band) {
                     return;
                 }
-                // 步长在按下时量一次：同一帧里字体 / 字号不会中途变。
                 this.transcript_guide_drag = Some(crate::app::GuideDrag {
                     start_offset: guide_x,
                     start_x: f32::from(ev.position.x),
-                    unit: guide_unit_width(window, budget.char_based),
+                    unit: guide_unit(budget.char_based),
                 });
                 cx.notify();
             }),
@@ -422,23 +421,12 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-/// 一个字符的实测宽度（拖动吸附用的步长）。
+/// 一个字符格有多宽：中日韩 1em（汉字与全角标点都是这个宽度），其余 0.5em。
 ///
-/// 以字计数的语言量「中」（全角，1em，与正文里的汉字、全角标点一致）；
-/// 其余量「n」（半角字母）。量不到就退回字号估算，不让功能整个失效。
-fn guide_unit_width(window: &mut Window, char_based: bool) -> f32 {
-    let probe = if char_based { '中' } else { 'n' };
-    let font = window.text_style().font();
-    let text_system = window.text_system();
-    let font_id = text_system.resolve_font(&font);
-    let width = f32::from(text_system.layout_width(font_id, px(fs::BODY), probe));
-    if width > 1.0 {
-        width
-    } else if char_based {
-        fs::BODY
-    } else {
-        fs::BODY * 0.5
-    }
+/// 与 [`guide_offset`] 用的是同一个口径——默认位置按它算，拖动吸附也按它吸，
+/// 两处不会各自漂移。比例字体没有统一的字格，这里的「字」是排版意义上的格。
+pub(crate) fn guide_unit(char_based: bool) -> f32 {
+    if char_based { fs::BODY } else { fs::BODY * 0.5 }
 }
 
 /// 列表表头：序号 / 正文 / 字数。
@@ -555,7 +543,7 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
 mod tests {
     // 不写 `use super::*`：`gpui_kit::*` 会把 gpui 的 `#[test]` 宏带进来，
     // 盖掉 std 的 `#[test]`（报 recursion limit）。只取要测的三个纯函数。
-    use super::{GUIDE_GRAB_PX, guide_offset, hits_guide_band, snapped_guide_offset};
+    use super::{GUIDE_GRAB_PX, guide_offset, guide_unit, hits_guide_band, snapped_guide_offset};
     use crate::design::tokens::fs;
 
     /// 断骨：把 `guide_offset` 里的 em 乘错（例如中日韩也用半个字宽），
@@ -567,6 +555,19 @@ mod tests {
         assert_eq!(guide_offset(16.0, true), 16.0 * fs::BODY);
         // 法语 standard = 16 词 → 88 个显示字符，半个字宽一个。
         assert_eq!(guide_offset(88.0, false), 88.0 * fs::BODY * 0.5);
+    }
+
+    /// 默认位置与拖动吸附必须是同一套字格，否则「没拖过的线」不落在网格上。
+    #[test]
+    fn guide_unit_matches_the_default_offsets_step() {
+        assert_eq!(guide_unit(true), fs::BODY, "中日韩 1em");
+        assert_eq!(guide_unit(false), fs::BODY * 0.5, "拉丁 0.5em");
+        // 一个字格的偏移就正好是一个步长。
+        assert_eq!(guide_offset(1.0, true), guide_unit(true));
+        assert_eq!(guide_offset(1.0, false), guide_unit(false));
+        // 22 个汉字 = 22 步，616 这种拉丁默认值也在网格上。
+        assert_eq!(guide_offset(22.0, true), 22.0 * guide_unit(true));
+        assert_eq!(guide_offset(88.0, false), 88.0 * guide_unit(false));
     }
 
     /// 拖动只停在字符边界：半个字的位置会吸附到最近的字格上。
