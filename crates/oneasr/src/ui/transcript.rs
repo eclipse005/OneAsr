@@ -4,7 +4,6 @@
 //! 队列行的「文稿 · N 行」点进来就是这里（见 `docs/design/screens.md` §0.1）。
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -223,11 +222,6 @@ pub(crate) fn snapped_guide_offset(raw: f32, unit: f32) -> f32 {
     (clamped / unit).round() * unit
 }
 
-/// 指针是否落在参考线的可拖点上（窗口坐标）。
-pub(crate) fn hits_guide_band(pointer_x: f32, guide_x: f32) -> bool {
-    (pointer_x - guide_x).abs() <= GUIDE_GRAB_PX
-}
-
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let Some(task) = app.selected_task() else {
@@ -245,11 +239,6 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let guide_x = app
         .transcript_guide
         .unwrap_or_else(|| guide_offset(budget.display_chars as f32, budget.char_based));
-    // 容器在窗口里的左沿：上一帧 prepaint 量到的。首帧还是 0，那时没人会拖线，
-    // 下一帧起就是真实值。
-    let origin = app.transcript_guide_origin.get();
-    let band = origin + TEXT_COLUMN_LEFT + guide_x;
-
     let mut list = div()
         .id("transcript-lines")
         .flex_1()
@@ -311,7 +300,6 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         } else {
             let task_id = task.id.clone();
             let key_task = task_id.clone();
-            let guide_band = band;
             row = row
                 .role(Role::Button)
                 .aria_label(format!("{} · {}", line, t(L::TR_EDIT_TIP)))
@@ -324,13 +312,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     }
                 }))
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                    // 落在参考线上的点击是「拖线」，不该顺手打开这一行的编辑器。
-                    if let ClickEvent::Mouse(mouse) = ev
-                        && hits_guide_band(f32::from(mouse.down.position.x), guide_band)
-                    {
-                        return;
-                    }
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.begin_edit_transcript_line(&task_id, ix, window, cx);
                 }))
                 .child(
@@ -355,34 +337,26 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     }
 
     // 参考线：1px 竖线盖在正文列上，超长行越过它就看得出来。
-    // 它只负责画：命中判定在容器的 `on_mouse_down` 里按距离算——
-    // 滚动层的命中层压在它后面，自己挂 `on_mouse_down` 永远收不到事件（实测）。
+    //
+    // 它带一个**只用来悬停**的命中框（`.occlude()` + `cursor_col_resize`），
+    // 宽度就是拖动的可拉带（`GUIDE_GRAB_PX`），静止时里面只有 1px 可见。
+    // 不挂任何 `on_mouse_*`：真正的事件处理在容器的 `on_mouse_down` 里按距离算——
+    // 滚动层的命中层压在它后面，自己挂监听收不到（实测只有外层容器收到）。
     let drag = app.transcript_guide_drag.is_some();
     let guide = div()
+        .id("transcript-guide")
+        .occlude()
+        .cursor_col_resize()
         .absolute()
         .top_0()
         .bottom_0()
-        .left(px(TEXT_COLUMN_LEFT + guide_x - 0.5))
-        .w(px(1.0))
-        .bg(if drag { ink.accent } else { ink.control });
-
-    let origin_cell = app.transcript_guide_origin.clone();
-    div()
+        .left(px(TEXT_COLUMN_LEFT + guide_x - GUIDE_GRAB_PX))
+        .w(px(GUIDE_GRAB_PX * 2.0 + 1.0))
         .flex()
-        .flex_col()
-        .relative()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .max_w(px(1100.0))
-        // 记容器在窗口里的左沿：下一帧按它算参考线的可拖位置。
-        .on_prepaint(move |bounds, _, _| origin_cell.set(f32::from(bounds.left())))
+        .justify_center()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
-                if !hits_guide_band(f32::from(ev.position.x), band) {
-                    return;
-                }
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 this.transcript_guide_drag = Some(crate::app::GuideDrag {
                     start_offset: guide_x,
                     start_x: f32::from(ev.position.x),
@@ -391,6 +365,21 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 cx.notify();
             }),
         )
+        .child(
+            div()
+                .w(px(1.0))
+                .h_full()
+                .bg(if drag { ink.accent } else { ink.control }),
+        );
+
+    div()
+        .flex()
+        .flex_col()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .max_w(px(1100.0))
         .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
             let Some(drag) = this.transcript_guide_drag.as_mut() else {
                 return;
@@ -543,7 +532,7 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
 mod tests {
     // 不写 `use super::*`：`gpui_kit::*` 会把 gpui 的 `#[test]` 宏带进来，
     // 盖掉 std 的 `#[test]`（报 recursion limit）。只取要测的三个纯函数。
-    use super::{GUIDE_GRAB_PX, guide_offset, guide_unit, hits_guide_band, snapped_guide_offset};
+    use super::{guide_offset, guide_unit, snapped_guide_offset};
     use crate::design::tokens::fs;
 
     /// 断骨：把 `guide_offset` 里的 em 乘错（例如中日韩也用半个字宽），
@@ -589,15 +578,5 @@ mod tests {
         assert_eq!(snapped_guide_offset(-10_000.0, unit), unit * 3.0);
         assert_eq!(snapped_guide_offset(10_000.0, unit), unit * 160.0);
         assert_eq!(snapped_guide_offset(-10_000.0, 0.0), fs::BODY * 3.0);
-    }
-
-    /// 只有贴近那 1px 线才算「拖线」；点行正文不该被当成拖动。
-    #[test]
-    fn only_a_band_around_the_line_starts_a_drag() {
-        assert!(hits_guide_band(500.0, 500.0));
-        assert!(hits_guide_band(505.5, 500.0));
-        assert!(hits_guide_band(494.5, 500.0));
-        assert!(!hits_guide_band(500.0 + GUIDE_GRAB_PX + 1.0, 500.0));
-        assert!(!hits_guide_band(300.0, 500.0));
     }
 }

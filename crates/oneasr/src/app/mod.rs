@@ -323,9 +323,6 @@ pub(crate) struct OneAsrApp {
     pub(crate) transcript_guide: Option<f32>,
     /// 一次拖动过程中的状态；`None` = 没在拖。
     pub(crate) transcript_guide_drag: Option<GuideDrag>,
-    /// 文稿屏容器在窗口里的左沿（由 prepaint 实测写回）。
-    /// 用 `Cell` 而不是字段：prepaint 回调拿不到实体，写字段会把渲染重入。
-    pub(crate) transcript_guide_origin: std::rc::Rc<std::cell::Cell<f32>>,
     /// 正在下载的模型：key = 模型 id，值 = 百分比。
     ///
     /// 用 map 而不是单个 Option：契约 #45 要求**不同模型可并行**，同一个
@@ -641,7 +638,6 @@ impl OneAsrApp {
             transcript_edit: None,
             transcript_guide: None,
             transcript_guide_drag: None,
-            transcript_guide_origin: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             edit_sub: None,
             downloading: std::collections::BTreeMap::new(),
             download_cancel: std::collections::BTreeMap::new(),
