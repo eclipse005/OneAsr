@@ -245,7 +245,8 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let guide_x = app
         .transcript_guide
         .unwrap_or_else(|| guide_offset(budget.display_chars as f32, budget.char_based));
-    // 容器在窗口里的左沿：上一帧 prepaint 量到的；没量到就按侧栏宽估。
+    // 容器在窗口里的左沿：上一帧 prepaint 量到的。首帧还是 0，那时没人会拖线，
+    // 下一帧起就是真实值。
     let origin = app.transcript_guide_origin.get();
     let band = origin + TEXT_COLUMN_LEFT + guide_x;
 
@@ -385,7 +386,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 // 步长在按下时量一次：同一帧里字体 / 字号不会中途变。
                 this.transcript_guide_drag = Some(crate::app::GuideDrag {
                     start_offset: guide_x,
-                    start_x: Some(f32::from(ev.position.x)),
+                    start_x: f32::from(ev.position.x),
                     unit: guide_unit_width(window, budget.char_based),
                 });
                 cx.notify();
@@ -402,8 +403,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 return;
             }
             let now = f32::from(ev.position.x);
-            let from = *drag.start_x.get_or_insert(now);
-            let snapped = snapped_guide_offset(drag.start_offset + (now - from), drag.unit);
+            let snapped = snapped_guide_offset(drag.start_offset + (now - drag.start_x), drag.unit);
             if this.transcript_guide != Some(snapped) {
                 this.transcript_guide = Some(snapped);
                 cx.notify();

@@ -23,8 +23,8 @@ pub mod task;
 pub(crate) struct GuideDrag {
     /// 按下时参考线的偏移（正文列内 px）。
     pub start_offset: f32,
-    /// 第一次 move 事件里的指针 x；之后所有增量都相对它算。
-    pub start_x: Option<f32>,
+    /// 按下时的指针 x（与 move 事件同一套窗口坐标）；增量都相对它算。
+    pub start_x: f32,
     /// 一个字符的实测宽度（吸附步长）。
     pub unit: f32,
 }
@@ -321,8 +321,7 @@ pub(crate) struct OneAsrApp {
     /// 文稿屏竖向参考线：`None` = 跟随「字幕长度」设置，`Some(px)` = 本次会话
     /// 拖到的位置（不落盘：用户要的是「临时拖一下」，不是又一个配置项）。
     pub(crate) transcript_guide: Option<f32>,
-    /// 拖动起点：按下时的参考线偏移与字符步长；`start_x` 在第一次 move 事件时
-    /// 记下（按下与移动可能不在同一坐标系，混用会让线跳一下）。
+    /// 一次拖动过程中的状态；`None` = 没在拖。
     pub(crate) transcript_guide_drag: Option<GuideDrag>,
     /// 文稿屏容器在窗口里的左沿（由 prepaint 实测写回）。
     /// 用 `Cell` 而不是字段：prepaint 回调拿不到实体，写字段会把渲染重入。

@@ -11,6 +11,7 @@
 //! * 有这些字时，才做 Netflix 简体那套标点（句号、逗号、**分号**都改成一个
 //!   空格，问叹号收成全角且不叠用，省略号收成 `…`，引号收成全角）和全角半角折叠。
 //!   分号归到「不吃」的一类是 issue #22 的反馈：美化之后句子中间还留着分号。
+//!   网址里的 `;` 例外：那是查询串分隔符，吃掉会把链接拆开。
 //! * 汉字（以及假名）和英文单词、阿拉伯数字贴在一起时，中间补一个空格。
 //!   旁边如果是标点（冒号、问号、书名号）就不补，已经有的也去掉。
 //!   字母和数字自己贴在一起（`MP3`、`3.14`、`4:12`）不拆开。行首行尾不补空格。
@@ -192,6 +193,9 @@ fn apply_punct(input: &[MappedChar]) -> Vec<MappedChar> {
             '，' | ',' => Some(' '),
             // 分号和逗号同一条规则：字幕里不拿它断句，收成一个空格。
             // 中文行才会走到这里（纯英文行 `needs_polish` 就返回 false）。
+            // 网址里的分号是查询串分隔符（`x=1;y=2`、`;jsessionid=…`），与 `?` 一样保留：
+            // 吃掉它会把链接拆成两段。
+            '；' | ';' if inside_url(input, i) => Some(ch),
             '；' | ';' => Some(' '),
             // 时刻保持半角冒号。网址、盘符（一边是字母或 `/`）也不改成全角，
             // 否则 `https://` 会被拆开。其余冒号按简体字幕收成全角。
@@ -290,14 +294,18 @@ fn is_sentence_mark(ch: char) -> bool {
 fn is_url_query(input: &[MappedChar], index: usize) -> bool {
     let next_ok = neighbor_char(input, index, 1)
         .is_some_and(|ch| is_latin_letter(ch) || ch.is_ascii_digit() || ch == '=');
-    if !next_ok {
-        return false;
-    }
+    next_ok && inside_url(input, index)
+}
+
+/// 这一格标点是否落在网址里：往回扫到空白或汉字为止，见到 `.` 或 `/` 就算。
+///
+/// 与 [`is_url_query`] 共用：`?` 还要看右边，`;` 只看它自己在不在链接里。
+fn inside_url(input: &[MappedChar], index: usize) -> bool {
     let mut j = index;
     while j > 0 {
         let ch = input[j - 1].ch;
         if ch.is_whitespace() || is_no_space_script(ch) {
-            break;
+            return false;
         }
         if ch == '.' || ch == '/' {
             return true;
@@ -543,6 +551,19 @@ mod tests {
         assert_eq!(polish("第一句;第二句"), "第一句 第二句");
         assert_eq!(polish("结尾还有分号；"), "结尾还有分号");
         assert_eq!(polish("中文；Mixed; 分隔"), "中文 Mixed 分隔");
+    }
+
+    /// 网址里的分号是查询串分隔符，不能当句子标点吃掉——否则链接断成两段。
+    /// 断骨：去掉 `inside_url` 那个守卫，前两条变红。
+    #[test]
+    fn semicolons_inside_urls_survive() {
+        assert_eq!(polish("见https://a.co/x;y=1。"), "见 https://a.co/x;y=1");
+        assert_eq!(
+            polish("链接http://a.cn/p;jsessionid=7，后面。"),
+            "链接 http://a.cn/p;jsessionid=7 后面"
+        );
+        // 不在链接里的分号仍然按句子标点处理。
+        assert_eq!(polish("第一句；第二句"), "第一句 第二句");
     }
 
     #[test]

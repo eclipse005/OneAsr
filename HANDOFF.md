@@ -17,6 +17,8 @@ GitHub 上只剩一个开放式 issue（#22），里面两条都做了；用户�
 
 - `crates/oneasr-core/src/subtitle/polish.rs`：中文语境下 `；` / `;` 与 `，` 同一条规则收成
   一个空格（纯英文行仍一字不动，`needs_polish` 已经先把它们挡在外面）。
+  **网址里的 `;` 保留**：那是查询串分隔符（`x=1;y=2`、`;jsessionid=…`），吃掉会把链接拆开；
+  复用 `?` 那套「往回扫到空白/汉字、见到 `.` / `/` 就算在链接里」的判据（`inside_url`）。
 - `crates/oneasr-core/src/sentence_boundary/preset.rs`：新增公开的
   `subtitle_line_budget(preset_id, language) -> SubtitleLineBudget`。数字直接读语言 profile 的
   `source_limit` / `source_char_limit`（中日韩 16/22/28 字，拉丁 12/16/20 词 ×5.5），
@@ -36,15 +38,21 @@ GitHub 上只剩一个开放式 issue（#22），里面两条都做了；用户�
 | 拖动 | 按住线拖到客户端 548 → 线停在 548，偏移 364 = **26 × 14** | `target/issue22-guide-dragged2.png` |
 | 整字吸附 | 拖到 555（半格）→ 线跳到 562 = **27 × 14**，不落在字中间 | `target/issue22-guide-snap.png` |
 | 点行不被当成拖动 | 线 ±6px 外的行点击照旧进入行内编辑 | `target/issue22-click-row.png` |
-| 分号 | CLI `transcript polish` 与界面「美化」都把 `；` 变成空格；纯英文行不变 | 单测 + UIA 读到「这一行稍微长一点 用了分号来分隔内容」 |
+| 分号 | 中文行里 `；` / `;` 变空格；**网址里的 `;` 保留**；纯英文行一字不动 | 单测 `semicolons_collapse_to_one_space_in_chinese_lines` / `semicolons_inside_urls_survive` + 新编的 CLI：`第一句；第二句` → `第一句 第二句`、`见https://a.co/x;y=1。` → `见 https://a.co/x;y=1`、`Hello, world; keep it.` 原样 |
 
-验证：`cargo check / clippy -D warnings / fmt --check / test`（721 passed / 2 ignored、0 警告）、
+验证：`cargo check / clippy -D warnings / fmt --check / test`（722 passed / 2 ignored、0 警告）、
 `verify-i18n / verify-version --tag v2.0.0 / verify-motion` 与两个门禁自测、`git diff --check` 全绿。
-三处断骨都验过：`snapped_guide_offset` 的 `round`→`floor`、`guide_offset` 的 em 乘错、
-`subtitle_line_budget` 的 22→23，均使对应单测变红。
+四处断骨都验过：`snapped_guide_offset` 的 `round`→`floor`、`guide_offset` 的 em 乘错、
+`subtitle_line_budget` 的 22→23、分号的 `inside_url` 守卫，均使对应单测变红。
 
 **未验**：拉丁语言下的吸附步长只过了单测（要改行语言才看得到，没在真机上切）；
 参考线拖动的**鼠标指针形状**（`col-resize`）在无 hitbox 后不再显示；键盘无法拖线。
+
+**已知取舍**：一行里只要出现汉字，整行都按中文规则美化——所以「纯英文 后面接英文句;子」这类
+中英混排行的英文分号也会变空格。这与逗号一直以来的口径一致（同一行同一套规则），不是新行为。
+
+**踩过的坑（写进 §10 了）**：`target/release/oneasr-cli.exe` 不会跟着 `cargo build -p oneasr` 重编，
+拿旧二进制验 CLI 行为会得出反向结论——这次差点把「CLI 已经修好」写成没验过的结论。
 
 ## 0.5 2026-11-12 关窗到托盘改为 Windows 真隐藏（用户拍板）
 
@@ -634,6 +642,7 @@ Electron 源码在主仓提交 `39ff26a`（工作树当前没有 `apps/`，从 g
 | **别扫目录给文稿配对** | 用户明确要求：只有**同一次拖入**里有同名媒体与文稿才配对，不许去目录里找 |
 | **UIA ref 过期** | 每次动作后重新 observe；旧 ref 会命中别的控件 |
 | **exe 被占用** | 重编前先 taskkill |
+| **CLI 二进制是旧的** | `cargo build -p oneasr` 只重编 GUI，**不会**重编 `oneasr-cli.exe`。验 CLI 行为前先 `cargo build --release -p oneasr-core --bin oneasr-cli`，否则拿老二进制得出的结论是反的（2026-11-12 踩过：以为分号已修，实际是旧 exe 的旧行为） |
 | **CRLF 资料** | 仓库 `.rs` / `.md` 工作树都是 CRLF；改文件时按原样写回 |
 | **门禁假绿** | `cargo clippy ... \| tail` 吞退出码，打印了「ALL GREEN」其实红的。用 `set -euo pipefail` 或看真实退出码 |
 | **六屏 wrapper 漏 `.flex()`** | 会导致该屏子元素全部塌成一条灰横幅；包装 div 必须 `flex_1 + min_h_0 + w_full + flex` |
