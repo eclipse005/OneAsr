@@ -4,6 +4,7 @@
 //! 队列行的「文稿 · N 行」点进来就是这里（见 `docs/design/screens.md` §0.1）。
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -194,6 +195,39 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 
 // ── 正文 ────────────────────────────────────────────────────────
 
+/// 正文列的左边距：列表 padding + 序号列宽 + 列间距（与 [`render`] 的行布局同一份）。
+const TEXT_COLUMN_LEFT: f32 = space::S4 + 32.0 + space::S4;
+
+/// 参考线的可拖点宽度：线只有 1px，可点区太窄就拖不住。
+const GUIDE_GRAB_PX: f32 = 6.0;
+
+/// 参考线默认位置：字幕长度预算换算成正文列内的像素偏移。
+///
+/// 中日韩按「字号 = 全角字宽」直接乘；以词计数的语言按每个显示字符半个字宽
+/// （`display_chars` 已经是词 × 5.5）。字体是比例字体，所以这是个度量近似，
+/// 但它与实际字幕排版用的是同一个预算，不会是另一套数字。
+pub(crate) fn guide_offset(limit_chars: f32, char_based: bool) -> f32 {
+    let em = fs::BODY;
+    limit_chars * if char_based { em } else { em * 0.5 }
+}
+
+/// 拖动中的新偏移：**按字符格吸附**。
+///
+/// 线只能停在字符边界上（不会落在字中间）：一个汉字、一个全角标点都是一个
+/// 字宽；比例字体的字母用「代表字母」的宽度做步长（见 [`guide_unit_width`]）。
+pub(crate) fn snapped_guide_offset(raw: f32, unit: f32) -> f32 {
+    if unit.is_nan() || unit <= 0.0 {
+        return raw.clamp(fs::BODY * 3.0, fs::BODY * 160.0);
+    }
+    let clamped = raw.clamp(unit * 3.0, unit * 160.0);
+    (clamped / unit).round() * unit
+}
+
+/// 指针是否落在参考线的可拖点上（窗口坐标）。
+pub(crate) fn hits_guide_band(pointer_x: f32, guide_x: f32) -> bool {
+    (pointer_x - guide_x).abs() <= GUIDE_GRAB_PX
+}
+
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let Some(task) = app.selected_task() else {
@@ -202,6 +236,18 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let Some(staged) = task.script() else {
         return empty_state(cx, Some(task.id.clone()));
     };
+
+    // 参考线位置：默认跟「字幕长度」设置走，拖动后只在本会话内覆盖。
+    let budget = oneasr_core::sentence_boundary::subtitle_line_budget(
+        &app.settings.subtitle_length_preset,
+        &task.language,
+    );
+    let guide_x = app
+        .transcript_guide
+        .unwrap_or_else(|| guide_offset(budget.display_chars as f32, budget.char_based));
+    // 容器在窗口里的左沿：上一帧 prepaint 量到的；没量到就按侧栏宽估。
+    let origin = app.transcript_guide_origin.get();
+    let band = origin + TEXT_COLUMN_LEFT + guide_x;
 
     let mut list = div()
         .id("transcript-lines")
@@ -264,6 +310,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         } else {
             let task_id = task.id.clone();
             let key_task = task_id.clone();
+            let guide_band = band;
             row = row
                 .role(Role::Button)
                 .aria_label(format!("{} · {}", line, t(L::TR_EDIT_TIP)))
@@ -276,7 +323,13 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     }
                 }))
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    // 落在参考线上的点击是「拖线」，不该顺手打开这一行的编辑器。
+                    if let ClickEvent::Mouse(mouse) = ev
+                        && hits_guide_band(f32::from(mouse.down.position.x), guide_band)
+                    {
+                        return;
+                    }
                     this.begin_edit_transcript_line(&task_id, ix, window, cx);
                 }))
                 .child(
@@ -300,7 +353,92 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         list = list.child(row);
     }
 
-    list.into_any_element()
+    // 参考线：1px 竖线盖在正文列上，超长行越过它就看得出来。
+    // 它只负责画：命中判定在容器的 `on_mouse_down` 里按距离算——
+    // 滚动层的命中层压在它后面，自己挂 `on_mouse_down` 永远收不到事件（实测）。
+    let drag = app.transcript_guide_drag.is_some();
+    let guide = div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(TEXT_COLUMN_LEFT + guide_x - 0.5))
+        .w(px(1.0))
+        .bg(if drag { ink.accent } else { ink.control });
+
+    let origin_cell = app.transcript_guide_origin.clone();
+    div()
+        .flex()
+        .flex_col()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .max_w(px(1100.0))
+        // 记容器在窗口里的左沿：下一帧按它算参考线的可拖位置。
+        .on_prepaint(move |bounds, _, _| origin_cell.set(f32::from(bounds.left())))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                if !hits_guide_band(f32::from(ev.position.x), band) {
+                    return;
+                }
+                // 步长在按下时量一次：同一帧里字体 / 字号不会中途变。
+                this.transcript_guide_drag = Some(crate::app::GuideDrag {
+                    start_offset: guide_x,
+                    start_x: Some(f32::from(ev.position.x)),
+                    unit: guide_unit_width(window, budget.char_based),
+                });
+                cx.notify();
+            }),
+        )
+        .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+            let Some(drag) = this.transcript_guide_drag.as_mut() else {
+                return;
+            };
+            if ev.pressed_button != Some(MouseButton::Left) {
+                // 松手事件丢了（拖出窗口）也要能收尾，不能让线粘着鼠标。
+                this.transcript_guide_drag = None;
+                cx.notify();
+                return;
+            }
+            let now = f32::from(ev.position.x);
+            let from = *drag.start_x.get_or_insert(now);
+            let snapped = snapped_guide_offset(drag.start_offset + (now - from), drag.unit);
+            if this.transcript_guide != Some(snapped) {
+                this.transcript_guide = Some(snapped);
+                cx.notify();
+            }
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                if this.transcript_guide_drag.take().is_some() {
+                    cx.notify();
+                }
+            }),
+        )
+        .child(list)
+        .child(guide)
+        .into_any_element()
+}
+
+/// 一个字符的实测宽度（拖动吸附用的步长）。
+///
+/// 以字计数的语言量「中」（全角，1em，与正文里的汉字、全角标点一致）；
+/// 其余量「n」（半角字母）。量不到就退回字号估算，不让功能整个失效。
+fn guide_unit_width(window: &mut Window, char_based: bool) -> f32 {
+    let probe = if char_based { '中' } else { 'n' };
+    let font = window.text_style().font();
+    let text_system = window.text_system();
+    let font_id = text_system.resolve_font(&font);
+    let width = f32::from(text_system.layout_width(font_id, px(fs::BODY), probe));
+    if width > 1.0 {
+        width
+    } else if char_based {
+        fs::BODY
+    } else {
+        fs::BODY * 0.5
+    }
 }
 
 /// 列表表头：序号 / 正文 / 字数。
@@ -411,4 +549,54 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
                 .child(actions),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    // 不写 `use super::*`：`gpui_kit::*` 会把 gpui 的 `#[test]` 宏带进来，
+    // 盖掉 std 的 `#[test]`（报 recursion limit）。只取要测的三个纯函数。
+    use super::{GUIDE_GRAB_PX, guide_offset, hits_guide_band, snapped_guide_offset};
+    use crate::design::tokens::fs;
+
+    /// 断骨：把 `guide_offset` 里的 em 乘错（例如中日韩也用半个字宽），
+    /// 第一条断言变红。数字本身来自 core 的 `subtitle_line_budget`。
+    #[test]
+    fn guide_defaults_track_the_subtitle_length_budget() {
+        // 中文 standard = 22 字，全角字宽 = 字号。
+        assert_eq!(guide_offset(22.0, true), 22.0 * fs::BODY);
+        assert_eq!(guide_offset(16.0, true), 16.0 * fs::BODY);
+        // 法语 standard = 16 词 → 88 个显示字符，半个字宽一个。
+        assert_eq!(guide_offset(88.0, false), 88.0 * fs::BODY * 0.5);
+    }
+
+    /// 拖动只停在字符边界：半个字的位置会吸附到最近的字格上。
+    /// 断骨：把 `round` 换成 `floor`，第二条断言变红（落在字中间）。
+    #[test]
+    fn dragging_snaps_to_whole_characters() {
+        let unit = fs::BODY; // 中文全角 1em
+        assert_eq!(snapped_guide_offset(308.0, unit), 308.0, "整格不动");
+        assert_eq!(snapped_guide_offset(303.0, unit), 308.0, "差半个字吸到格上");
+        assert_eq!(snapped_guide_offset(297.0, unit), 294.0, "往前吸一格");
+        // 半角字母的步长也按同一个规则吸附。
+        assert_eq!(snapped_guide_offset(104.0, 7.0), 105.0);
+    }
+
+    /// 吸附后的位置仍然不出正文列；量不出步长时退回字号夹取，不是 NaN。
+    #[test]
+    fn snapping_keeps_the_guide_inside_the_text_column() {
+        let unit = fs::BODY;
+        assert_eq!(snapped_guide_offset(-10_000.0, unit), unit * 3.0);
+        assert_eq!(snapped_guide_offset(10_000.0, unit), unit * 160.0);
+        assert_eq!(snapped_guide_offset(-10_000.0, 0.0), fs::BODY * 3.0);
+    }
+
+    /// 只有贴近那 1px 线才算「拖线」；点行正文不该被当成拖动。
+    #[test]
+    fn only_a_band_around_the_line_starts_a_drag() {
+        assert!(hits_guide_band(500.0, 500.0));
+        assert!(hits_guide_band(505.5, 500.0));
+        assert!(hits_guide_band(494.5, 500.0));
+        assert!(!hits_guide_band(500.0 + GUIDE_GRAB_PX + 1.0, 500.0));
+        assert!(!hits_guide_band(300.0, 500.0));
+    }
 }

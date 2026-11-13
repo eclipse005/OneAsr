@@ -42,6 +42,7 @@ use util::{from_core_words, to_core_words};
 use watchability_merge::merge_watchability_spans;
 
 pub use assembly::source_sentences_to_srt;
+pub use preset::{SubtitleLineBudget, subtitle_line_budget};
 pub use types::{
     BoundaryDecisionKind, SentenceBoundaryRequest, SourceSentence,
     SourceSentenceStep2 as SourceSentences,

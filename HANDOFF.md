@@ -3,9 +3,48 @@
 > **给接手的 AI**：先看「0 接手第一步」，再看「3 下一步做什么」，从 3.A 的第一条 ⬜ 开始。
 > 「4 已完成的」不要重做。
 >
-> 最后更新：2026-11-12 ｜ 代码基线：本文件提交前的 HEAD `83a03de`（最新以 `git log -1` 为准）
-> 工作树干净 ｜ 八条门禁全绿（717 passed / 2 ignored）
+> 最后更新：2026-11-12 ｜ 代码基线：本文件提交前的 HEAD `875b565`（最新以 `git log -1` 为准）
+> 工作树干净 ｜ 八条门禁全绿（721 passed / 2 ignored）
 > **仅本地提交，未打 tag / 未发版（按用户要求不推送）。**
+
+## 0.6 2026-11-12 issue #22：文稿参考线 + 美化吃掉分号
+
+GitHub 上只剩一个开放式 issue（#22），里面两条都做了；用户补充的口径：**分号也吃掉**（用户
+选 A）、参考线**不持久化**，且**长度要跟设置里的「字幕长度」关联**，拖动**按整字吸附**（线不能
+插在字中间；标点、字母也是一个单位）。
+
+**做了什么**：
+
+- `crates/oneasr-core/src/subtitle/polish.rs`：中文语境下 `；` / `;` 与 `，` 同一条规则收成
+  一个空格（纯英文行仍一字不动，`needs_polish` 已经先把它们挡在外面）。
+- `crates/oneasr-core/src/sentence_boundary/preset.rs`：新增公开的
+  `subtitle_line_budget(preset_id, language) -> SubtitleLineBudget`。数字直接读语言 profile 的
+  `source_limit` / `source_char_limit`（中日韩 16/22/28 字，拉丁 12/16/20 词 ×5.5），
+  **壳不另写一份预算**。
+- `crates/oneasr/src/ui/transcript.rs`：正文列画 1px 竖参考线；默认位置 = 上述预算换算的像素；
+  按住线 ±6px 拖动，**按整字吸附**（步长用字体实测的「中」/「n」字宽，量不到退回字号）；
+  下限 3 字、上限 160 字夹取；只存内存，不写 settings.json。
+- 命中判定不走线的 hitbox：滚动层的命中层压在它后面，线自己挂 `on_mouse_down` 收不到事件
+  （实测日志：只有外层容器收到）。改成容器 `on_mouse_down` 按「指针与线的距离」判定，
+  并在行的点击里忽略这条带上的一次点击。
+
+**真机点验**（release 重编，`--background` + 合成鼠标消息，不抢键鼠）：
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 默认位置跟设置 | 中文 standard（22 字 × 14px）= 308px；截图里线在客户端 x=492（容器左沿 120 + 序号列 64 + 308） | `target/issue22-guide-base.png` |
+| 拖动 | 按住线拖到客户端 548 → 线停在 548，偏移 364 = **26 × 14** | `target/issue22-guide-dragged2.png` |
+| 整字吸附 | 拖到 555（半格）→ 线跳到 562 = **27 × 14**，不落在字中间 | `target/issue22-guide-snap.png` |
+| 点行不被当成拖动 | 线 ±6px 外的行点击照旧进入行内编辑 | `target/issue22-click-row.png` |
+| 分号 | CLI `transcript polish` 与界面「美化」都把 `；` 变成空格；纯英文行不变 | 单测 + UIA 读到「这一行稍微长一点 用了分号来分隔内容」 |
+
+验证：`cargo check / clippy -D warnings / fmt --check / test`（721 passed / 2 ignored、0 警告）、
+`verify-i18n / verify-version --tag v2.0.0 / verify-motion` 与两个门禁自测、`git diff --check` 全绿。
+三处断骨都验过：`snapped_guide_offset` 的 `round`→`floor`、`guide_offset` 的 em 乘错、
+`subtitle_line_budget` 的 22→23，均使对应单测变红。
+
+**未验**：拉丁语言下的吸附步长只过了单测（要改行语言才看得到，没在真机上切）；
+参考线拖动的**鼠标指针形状**（`col-resize`）在无 hitbox 后不再显示；键盘无法拖线。
 
 ## 0.5 2026-11-12 关窗到托盘改为 Windows 真隐藏（用户拍板）
 

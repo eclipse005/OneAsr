@@ -19,6 +19,16 @@ use crate::i18n::L;
 pub mod runner;
 pub mod task;
 
+/// 文稿参考线一次拖动过程中的状态。
+pub(crate) struct GuideDrag {
+    /// 按下时参考线的偏移（正文列内 px）。
+    pub start_offset: f32,
+    /// 第一次 move 事件里的指针 x；之后所有增量都相对它算。
+    pub start_x: Option<f32>,
+    /// 一个字符的实测宽度（吸附步长）。
+    pub unit: f32,
+}
+
 /// 状态栏一条消息的性质。颜色与图标都由它决定，界面层不再自己猜。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NoticeKind {
@@ -308,6 +318,15 @@ pub(crate) struct OneAsrApp {
         Entity<gpui_kit::component::input::InputState>,
     )>,
     edit_sub: Option<Subscription>,
+    /// 文稿屏竖向参考线：`None` = 跟随「字幕长度」设置，`Some(px)` = 本次会话
+    /// 拖到的位置（不落盘：用户要的是「临时拖一下」，不是又一个配置项）。
+    pub(crate) transcript_guide: Option<f32>,
+    /// 拖动起点：按下时的参考线偏移与字符步长；`start_x` 在第一次 move 事件时
+    /// 记下（按下与移动可能不在同一坐标系，混用会让线跳一下）。
+    pub(crate) transcript_guide_drag: Option<GuideDrag>,
+    /// 文稿屏容器在窗口里的左沿（由 prepaint 实测写回）。
+    /// 用 `Cell` 而不是字段：prepaint 回调拿不到实体，写字段会把渲染重入。
+    pub(crate) transcript_guide_origin: std::rc::Rc<std::cell::Cell<f32>>,
     /// 正在下载的模型：key = 模型 id，值 = 百分比。
     ///
     /// 用 map 而不是单个 Option：契约 #45 要求**不同模型可并行**，同一个
@@ -621,6 +640,9 @@ impl OneAsrApp {
             hotword_new_word: None,
             word_sub: None,
             transcript_edit: None,
+            transcript_guide: None,
+            transcript_guide_drag: None,
+            transcript_guide_origin: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             edit_sub: None,
             downloading: std::collections::BTreeMap::new(),
             download_cancel: std::collections::BTreeMap::new(),
