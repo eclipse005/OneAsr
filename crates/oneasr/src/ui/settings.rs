@@ -460,6 +460,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .flex()
             .flex_col()
             .gap(px(space::S4))
+            .child(update_row(app, cx))
             .child(field(
                 &ink,
                 t(L::S_CONFIG_FILE),
@@ -845,6 +846,93 @@ fn form_row(
 /// 一行字段：标签在左，控件在右。
 fn field(ink: &Ink, label: &'static str, hint: &'static str, control: impl IntoElement) -> Div {
     form_row(ink, label, Some(hint), control)
+}
+
+/// 版本与更新：**一个按钮**，按 [`crate::app::UpdateState`] 换文案与动作。
+///
+/// 产品口径：只检查，不下载。查到新版本时按钮变成「下载 vX」，点击只是用默认
+/// 浏览器打开 release 页，安装仍旧是用户自己下包。
+fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
+    use crate::app::UpdateState;
+    let ink = ink(cx);
+    let version = crate::ui::chrome::APP_VERSION;
+
+    let (label, primary, enabled, hint) = match &app.update {
+        UpdateState::Idle => (
+            t(L::UPDATE_CHECK).to_owned(),
+            false,
+            true,
+            crate::i18n::update_current(version),
+        ),
+        UpdateState::Checking => (
+            t(L::UPDATE_CHECKING).to_owned(),
+            false,
+            false,
+            crate::i18n::update_current(version),
+        ),
+        UpdateState::UpToDate => (
+            t(L::UPDATE_RECHECK).to_owned(),
+            false,
+            true,
+            crate::i18n::update_latest(version),
+        ),
+        UpdateState::Available { tag, .. } => (
+            crate::i18n::update_download(tag),
+            true,
+            true,
+            crate::i18n::update_available(tag),
+        ),
+        UpdateState::Failed(reason) => (
+            t(L::UPDATE_RETRY).to_owned(),
+            false,
+            true,
+            crate::i18n::update_failed(reason, oneasr_core::i18n::ui_lang()),
+        ),
+    };
+    let available = matches!(app.update, UpdateState::Available { .. });
+    let url = match &app.update {
+        UpdateState::Available { url, .. } => url.clone(),
+        _ => String::new(),
+    };
+
+    let mut button = Button::new("update-action").label(label).disabled(!enabled);
+    button = if primary {
+        button.primary()
+    } else {
+        button.ghost().icon(IconName::RefreshCw)
+    };
+    let button = button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        if available {
+            this.open_release_page(&url, cx);
+        } else {
+            this.check_update(cx);
+        }
+    }));
+
+    let hue = if matches!(app.update, UpdateState::Failed(_)) {
+        ink.warn
+    } else {
+        ink.muted
+    };
+
+    field(
+        &ink,
+        t(L::S_UPDATE),
+        t(L::S_UPDATE_DESC),
+        div()
+            .flex()
+            .items_center()
+            .gap(px(space::S3))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(fs::META))
+                    .text_color(hue)
+                    .child(hint),
+            )
+            .child(button),
+    )
 }
 
 fn switch_row(

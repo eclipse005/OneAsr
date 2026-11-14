@@ -183,6 +183,21 @@ fn snapshot_before_destructive(
     )
 }
 
+/// 一次检查结果落进界面后的状态机（就一个按钮，按状态换文案与动作）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UpdateState {
+    /// 还没查过（或刚重开设置屏）：按钮 = 「检查更新」。
+    Idle,
+    /// 请求在路上：按钮禁用，文案「检查中…」。
+    Checking,
+    /// 已是最新：按钮 = 「重新检查」，旁边灰字显示本地版本。
+    UpToDate,
+    /// 有新版本：按钮变主按钮「下载 vX」，点击在浏览器里打开 release 页。
+    Available { tag: String, url: String },
+    /// 查不到：按钮 = 「重试」，旁边灰字带原因。
+    Failed(oneasr_core::update::UpdateError),
+}
+
 /// 后台线程回到 UI 的消息。
 pub enum Msg {
     /// 用户选完文件（对话框在后台线程里跑）。
@@ -224,6 +239,8 @@ pub enum Msg {
         id: String,
         event: crate::app::runner::RunEvent,
     },
+    /// 更新检查回来了（`Result` 原样带回来，失败原因在 `Err` 里）。
+    UpdateChecked(Result<oneasr_core::update::UpdateStatus, oneasr_core::update::UpdateError>),
 }
 
 /// 本次会话里完成的一条任务（统计屏「本次会话」列表）。
@@ -290,6 +307,8 @@ pub(crate) struct OneAsrApp {
     /// 设置屏打开时拍下的快照：放弃 = 回到它（不是回到"打开抽屉那一刻"，
     /// 而是最近一次成功落盘的那一份）。
     settings_snapshot: Option<Settings>,
+    /// 更新检查的当前状态（设置 → 系统 那个单按钮靠它决定文案与动作）。
+    pub(crate) update: UpdateState,
     /// 有未保存改动。
     pub(crate) settings_dirty: bool,
     /// 设置 · 分块目标时长：官方 Slider 的持久状态（值是秒）。
@@ -624,6 +643,7 @@ impl OneAsrApp {
             running_id: None,
             progress: None,
             settings_snapshot: None,
+            update: UpdateState::Idle,
             settings_dirty: false,
             chunk_slider,
             _chunk_slider_sub: Some(chunk_slider_sub),
@@ -753,6 +773,18 @@ impl OneAsrApp {
             Msg::Picked(paths) => {
                 self.picking = false;
                 self.add_paths(paths, cx);
+            }
+            Msg::UpdateChecked(result) => {
+                self.update = match result {
+                    Ok(oneasr_core::update::UpdateStatus::UpToDate(_version)) => {
+                        UpdateState::UpToDate
+                    }
+                    Ok(oneasr_core::update::UpdateStatus::Newer { tag, url }) => {
+                        UpdateState::Available { tag, url }
+                    }
+                    Err(reason) => UpdateState::Failed(reason),
+                };
+                cx.notify();
             }
             Msg::Run { id, event } => self.apply_run(id, event, cx),
             Msg::DownloadProgress {
@@ -2432,6 +2464,35 @@ impl OneAsrApp {
         let path = oneasr_core::paths::settings_path().display().to_string();
         cx.write_to_clipboard(ClipboardItem::new_string(path));
         self.notice = Some(Notice::ok(crate::i18n::t(L::PATH_COPIED)));
+        cx.notify();
+    }
+
+    /// 检查更新：后台问一次 GitHub，结果走 [`Msg::UpdateChecked`] 回来。
+    ///
+    /// 产品口径：**只检查**，不下载、不安装；发现新版本也只是把用户引到
+    /// release 页。点击是唯一的触发点（启动时不联网），所以这里不排队、
+    /// 不缓存：正在查的时候再点直接忽略（按钮此时也是禁用的）。
+    pub(crate) fn check_update(&mut self, cx: &mut Context<Self>) {
+        if self.update == UpdateState::Checking {
+            return;
+        }
+        self.update = UpdateState::Checking;
+        cx.notify();
+        let tx = self.tx.clone();
+        // `.detach()`：Task 掉进 `let _ =` 就等于取消（与 pick_files 同一个坑）。
+        cx.background_executor()
+            .spawn(async move {
+                let result = oneasr_core::update::check_latest(env!("CARGO_PKG_VERSION"));
+                let _ = tx.send(Msg::UpdateChecked(result));
+            })
+            .detach();
+    }
+
+    /// 打开 release 页（「下载」按钮）：不在应用里下载，交给默认浏览器。
+    pub(crate) fn open_release_page(&mut self, url: &str, cx: &mut Context<Self>) {
+        if let Err(err) = crate::shell::open_url(url) {
+            self.notice = Some(Notice::error(err));
+        }
         cx.notify();
     }
 

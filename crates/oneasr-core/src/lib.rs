@@ -25,6 +25,7 @@ pub mod text_script;
 pub mod timeline;
 pub mod transcript;
 pub mod txt;
+pub mod update;
 pub mod vad;
 
 pub use asr::{

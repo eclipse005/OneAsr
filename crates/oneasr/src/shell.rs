@@ -142,6 +142,40 @@ pub fn open_dir(dir: &Path) -> Result<(), String> {
     open_folder(dir)
 }
 
+/// 在默认浏览器里打开一个网址（更新检查的 release 页）。
+///
+/// 与 [`open_path`] 分开：那个走「用关联程序打开文件」，而网址要交给默认浏览器；
+/// Windows 上 `explorer.exe` 会把 `https://…` 转给浏览器，不会弹控制台窗口
+/// （`cmd /c start` 会闪一下，所以不用它）。
+pub fn open_url(url: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        Command::new("explorer")
+            .arg(url)
+            .spawn()
+            .map_err(|e| open_failed(&e))?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| open_failed(&e))?;
+        Ok(())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| open_failed(&e))?;
+        Ok(())
+    }
+}
+
 fn folder_not_found(path: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("文件夹不存在: {path}"),

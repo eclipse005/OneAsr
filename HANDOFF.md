@@ -3,9 +3,47 @@
 > **给接手的 AI**：先看「0 接手第一步」，再看「3 下一步做什么」，从 3.A 的第一条 ⬜ 开始。
 > 「4 已完成的」不要重做。
 >
-> 最后更新：2026-11-12 ｜ 代码基线：本文件提交前的 HEAD `875b565`（最新以 `git log -1` 为准）
-> 工作树干净 ｜ 八条门禁全绿（721 passed / 2 ignored）
+> 最后更新：2026-11-13 ｜ 代码基线：本文件提交前的 HEAD `a0cf652`（最新以 `git log -1` 为准）
+> 工作树干净 ｜ 八条门禁全绿（730 passed / 2 ignored）
 > **仅本地提交，未打 tag / 未发版（按用户要求不推送）。**
+
+## 0.7 2026-11-13 更新检查（只检查、不下载）
+
+用户定的口径：**不做在线更新**，只做「有没有新版本」的检测，发现就引导用户去 GitHub 的
+release 页面，下载与安装仍旧手动。界面按用户要求合并成**一个按钮**：检查 / 检查中 / 重新检查 /
+下载 vX / 重试 五种状态换文案与动作，旁边一行灰字给结果。
+
+**做了什么**：
+
+- `crates/oneasr-core/src/update.rs`（新）：`compare_versions`（`v` 前缀、缺段补 0、大数字按数值比、
+  预发布低于同号正式版）与 `check_latest`（一次 GET `releases/latest`，8 秒超时，取 `tag_name`）。
+  失败是**分类**的 `UpdateError`（Network / RateLimited / Http(code) / BadResponse），
+  `Display` 只给日志用的英文短语。
+- 壳：`Msg::UpdateChecked` + `UpdateState` 状态机；按钮在 `设置 → 系统 → 版本与更新`；
+  打开页面走 `shell::open_url`（Windows `explorer <url>`、macOS `open`、Linux `xdg-open`）。
+- 失败文案在 `i18n::update_failed(err, lang)` 里翻译成人话，**不把 reqwest 原始报错贴到界面**
+  （第一版试过，长且读不懂，还会把布局撑坏）。
+- 只在点按钮时联网：启动不查、不缓存、不落盘。
+
+**真机点验**（`--background` + UIA 点击，不抢键鼠）：
+
+| 状态 | 结果 | 证据 |
+|---|---|---|
+| 未检查 | 灰字「当前版本 v2.0.0」+ ghost「检查更新」 | `target/091-update-idle2.png` |
+| 已是最新 | 真请求成功：灰字「已是最新 · v2.0.0」+「重新检查」 | `target/091-update-after.png` |
+| 有新版本 | 灰字「发现新版本 v2.0.4」+ **主按钮**「下载 v2.0.4」 | `target/091-update-available.png` |
+| 失败 | 坏代理（`HTTPS_PROXY=http://127.0.0.1:9`）：橙字「无法检查更新：网络不可用或超时」+「重试」 | `target/091-update-failed3.png` |
+
+**一个必须记住的事实**：线上 `releases/latest` 是 **v1.4.2（Electron 线）**，本地这条线是 2.0.0，
+所以真实点一次得到的结论正确但是「已是最新」。「有新版本」那个分支是**临时把远端 tag 固定成
+v2.0.4** 截的图，截完已改回（`git diff` 干净可查）。
+
+验证：`cargo check / clippy -D warnings / fmt --check` 全绿（0 警告）；`cargo test` 730 passed / 2 ignored；
+`verify-i18n / verify-version --tag v2.0.0 / verify-motion` 与两个门禁自测、`git diff --check` 全绿。
+断骨两处：`compare_versions` 的 `a.cmp(&b)` 改成反向（3 条红）、失败文案改回贴原始错误（1 条红）。
+
+**未验**：点「下载 v2.0.4」是否真的拉起浏览器（会在用户桌面弹窗口，没擅自点）；
+GitHub 限流那一条只有单测（没真把自己查到 403）；macOS / Linux 的 `open` / `xdg-open` 分支本地无环境。
 
 ## 0.6 2026-11-12 issue #22：文稿参考线 + 美化吃掉分号
 

@@ -491,6 +491,22 @@ pub mod L {
     pub const S_LOG_OPEN: Str = Str::new("打开", "Open");
     pub const S_LOG_REVEAL: Str = Str::new("定位", "Show in folder");
     pub const S_LOG_CLEAR: Str = Str::new("清空", "Clear");
+
+    // ---- 设置 · 系统 · 检查更新（只检查，不下载：用户 2026-11-13 定的口径）----
+    pub const S_UPDATE: Str = Str::new("版本与更新", "Version and updates");
+    pub const S_UPDATE_DESC: Str = Str::new(
+        "只检查有没有新版本；下载与安装仍在 GitHub 的发布页手动完成",
+        "Only checks whether a newer release exists; download and install stay manual on GitHub",
+    );
+    pub const UPDATE_CHECK: Str = Str::new("检查更新", "Check for updates");
+    pub const UPDATE_CHECKING: Str = Str::new("检查中…", "Checking…");
+    pub const UPDATE_RECHECK: Str = Str::new("重新检查", "Check again");
+    pub const UPDATE_RETRY: Str = Str::new("重试", "Retry");
+    pub const UPDATE_AVAILABLE: Str = Str::new("发现新版本", "Update available");
+
+    pub const UPDATE_LATEST: Str = Str::new("已是最新", "Up to date");
+    pub const UPDATE_CURRENT: Str = Str::new("当前版本", "Current version");
+    pub const UPDATE_FAILED: Str = Str::new("无法检查更新", "Could not check for updates");
     pub const LOG_CLEARED: Str = Str::new("日志已清空", "Log cleared");
 
     // ---- 应用层消息（状态栏 / 提示） ----
@@ -543,6 +559,61 @@ pub fn status_running(label: &str, pct: u32) -> String {
 }
 
 /// `文稿 · 4 行` / `Script · 4 lines`（队列行的文稿入口）。
+/// 还没查过时的灰字：`当前版本 v2.0.0` / `Current version v2.0.0`。
+///
+/// 不能在检查之前就写「已是最新」——那是结论，不是事实。
+pub fn update_current(version: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{} {version}", t(L::UPDATE_CURRENT)),
+        UiLang::En => format!("{} {version}", t(L::UPDATE_CURRENT)),
+    }
+}
+
+/// 更新检查的结果文本（灰色那行）：`已是最新 · v2.0.0` / `Up to date · v2.0.0`。
+pub fn update_latest(version: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{} · {}", t(L::UPDATE_LATEST), version),
+        UiLang::En => format!("{} · {}", t(L::UPDATE_LATEST), version),
+    }
+}
+
+/// `发现新版本 v2.0.4` / `Update available v2.0.4`。
+pub fn update_available(tag: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{} {}", t(L::UPDATE_AVAILABLE), tag),
+        UiLang::En => format!("{} {}", t(L::UPDATE_AVAILABLE), tag),
+    }
+}
+
+/// 有新版本时那个主按钮：`下载 v2.0.4` / `Download v2.0.4`。
+pub fn update_download(tag: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("下载 {tag}"),
+        UiLang::En => format!("Download {tag}"),
+    }
+}
+
+/// 检查失败时那句话：`无法检查更新：网络不可用或超时`。
+///
+/// 只接分类后的原因，不把 `reqwest` 的原始报错贴上来——那是日志的内容。
+pub fn update_failed(reason: &oneasr_core::update::UpdateError, lang: UiLang) -> String {
+    use oneasr_core::update::UpdateError;
+    let detail = match (lang, reason) {
+        (UiLang::Zh, UpdateError::Network) => "网络不可用或超时",
+        (UiLang::Zh, UpdateError::RateLimited) => "请求过于频繁，稍后再试",
+        (UiLang::Zh, UpdateError::Http(code)) => &format!("GitHub 返回 {code}"),
+        (UiLang::Zh, UpdateError::BadResponse) => "GitHub 的响应格式不对",
+        (UiLang::En, UpdateError::Network) => "network unavailable or timed out",
+        (UiLang::En, UpdateError::RateLimited) => "too many requests, try again later",
+        (UiLang::En, UpdateError::Http(code)) => &format!("GitHub returned {code}"),
+        (UiLang::En, UpdateError::BadResponse) => "unexpected response from GitHub",
+    };
+    match lang {
+        UiLang::Zh => format!("{}：{detail}", t(L::UPDATE_FAILED)),
+        UiLang::En => format!("{}: {detail}", t(L::UPDATE_FAILED)),
+    }
+}
+
 pub fn script_lines(lines: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("文稿 · {lines} 行"),
@@ -1002,6 +1073,22 @@ pub fn elapsed(label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oneasr_core::update::UpdateError;
+
+    /// 失败文案只给人话，不贴 reqwest 原始报错；两种语言都要能读。
+    /// 断骨：把 `UpdateError::RateLimit` 那臂改回 `reason.to_string()`，第二条变红。
+    #[test]
+    fn update_failures_are_short_sentences() {
+        let zh = update_failed(&UpdateError::Network, UiLang::Zh);
+        let en = update_failed(&UpdateError::RateLimited, UiLang::En);
+        assert!(zh.contains("网络不可用"), "{zh}");
+        assert!(en.contains("too many requests"), "{en}");
+        let http = update_failed(&UpdateError::Http(503), UiLang::Zh);
+        assert!(http.contains("503"), "{http}");
+        // 不能把内部英文短语（日志口径）漏到界面上。
+        assert!(!zh.contains("network unavailable"), "{zh}");
+        assert!(!http.contains("GitHub responded"), "{http}");
+    }
 
     /// 引擎原因的归类只看关键字，不看整句：core 的完整错误会带着
     /// 「语音识别/对齐」前缀，状态栏放不下，也不该重复 chip 标签。
