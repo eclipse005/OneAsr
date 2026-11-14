@@ -336,7 +336,15 @@ impl HotwordStore {
             let normalized = match group.language.trim().to_ascii_lowercase().as_str() {
                 "" | "any" => String::new(),
                 "zh" | "chinese" => "zh".into(),
-                "en" | "english" => "en".into(),
+                // 英文档已取消（2026-11-14）：热词只服务中文。老的 `en` 组按
+                // 「不限」读回，词表不丢；它只会在中文任务上生效。
+                "en" | "english" => {
+                    notes.push(format!(
+                        "hotword group {} was English-only -> any",
+                        group.id
+                    ));
+                    String::new()
+                }
                 other => {
                     notes.push(format!(
                         "hotword group {} had language {other:?} -> any",
@@ -456,6 +464,9 @@ impl HotwordStore {
         source_lang: &str,
         ui_lang: UiLang,
     ) -> Vec<(String, String)> {
+        if !crate::lang::supports_hotwords(source_lang) {
+            return Vec::new();
+        }
         let key = to_lang_key(source_lang);
         self.groups
             .iter()
@@ -474,9 +485,9 @@ impl HotwordStore {
 
     /// 改一个组的适用语言（`""` / `zh` / `en`；其它值按不限处理）。
     pub fn set_group_language(&mut self, id: &str, language: &str) {
+        // 只有「中文」与「不限」两档：英文档已取消（热词只服务中文）。
         let normalized = match language.trim().to_ascii_lowercase().as_str() {
             "zh" | "chinese" => "zh",
-            "en" | "english" => "en",
             _ => "",
         };
         if let Some(group) = self.groups.iter_mut().find(|g| g.id == id) {
@@ -498,6 +509,11 @@ impl HotwordStore {
     /// **新加入的任务**该绑哪一组：开关关着、或默认组不适用于这个源语言，
     /// 都是 `None`（无热词）。
     pub fn new_task_group(&self, source_lang: &str) -> Option<String> {
+        // 热词只服务中文（见 [`crate::lang::supports_hotwords`]）：英文等语言
+        // 连「默认组」都不绑，免得界面上挂着一个永远不生效的绑定。
+        if !crate::lang::supports_hotwords(source_lang) {
+            return None;
+        }
         self.default_group_enabled
             .then(|| self.default_group.clone())
             .flatten()
@@ -520,6 +536,11 @@ impl HotwordStore {
         source_lang: &str,
         lang: UiLang,
     ) -> Option<HotwordRun> {
+        // 语言门禁先行：非中文任务一个词都不注入（英文档已取消，见
+        // [`crate::lang::supports_hotwords`]）。
+        if !crate::lang::supports_hotwords(source_lang) {
+            return None;
+        }
         let group = self.group(group_id?)?;
         if !group.language.is_empty() && group.language != to_lang_key(source_lang) {
             return None;
@@ -1242,46 +1263,49 @@ mod tests {
         assert_eq!(s.new_task_group("zh"), None);
     }
 
-    /// #39：组语言过滤新任务默认绑定、行内菜单与运行参数。
+    /// 组语言仍按「中文 / 不限」过滤，且**英文行拿不到任何热词**。
+    ///
+    /// 断骨：把 `supports_hotwords` 放回 `"zh" | "en"`，最后两条断言变红。
     #[test]
-    fn group_language_filters_new_tasks_menu_and_runs() {
+    fn group_language_and_the_chinese_only_gate() {
         let mut s = HotwordStore::default();
-        let id = s.add_group("英文组");
-        s.set_group_words(&id, "alpha");
-        s.set_default_group(Some(&id));
-        s.set_default_group_enabled(true, Some(&id));
-        s.set_group_language(&id, "en");
+        // 中文组：只给中文任务
+        let zh = s.add_group("中文组");
+        s.set_group_words(&zh, "北京");
+        s.set_group_language(&zh, "zh");
+        assert!(s.resolve_run(Some(&zh), "zh", UiLang::Zh).is_some());
+        assert!(
+            s.resolve_run(Some(&zh), "en", UiLang::Zh).is_none(),
+            "英文任务不跑热词"
+        );
 
-        assert_eq!(s.new_task_group("zh"), None, "中文新任务不能绑英文组");
-        assert_eq!(s.new_task_group("en").as_deref(), Some(id.as_str()));
-        assert!(
-            s.resolve_run(Some(&id), "zh", UiLang::Zh).is_none(),
-            "不匹配的组不能进管线"
+        // 不限组：对中文任务生效
+        let any = s.add_group("不限组");
+        s.set_group_words(&any, "上海");
+        assert!(s.resolve_run(Some(&any), "zh", UiLang::Zh).is_some());
+        assert_eq!(
+            s.new_task_group("zh").as_deref(),
+            None,
+            "没标默认组时不自动绑"
         );
-        assert!(s.resolve_run(Some(&id), "en", UiLang::Zh).is_some());
-        assert!(
-            !s.menu_options_for_source("zh", UiLang::Zh)
-                .iter()
-                .any(|(gid, _)| gid == &id),
-            "中文行的热词菜单不该出现英文组"
-        );
-        assert!(
-            s.menu_options_for_source("en", UiLang::Zh)
-                .iter()
-                .any(|(gid, _)| gid == &id)
-        );
+
+        // 默认组开关 + 绑定：只对中文生效
+        s.set_default_group(Some(&any));
+        s.set_default_group_enabled(true, Some(&any));
+        assert_eq!(s.new_task_group("zh").as_deref(), Some(any.as_str()));
+        assert_eq!(s.new_task_group("en"), None, "英文新任务不该绑热词");
     }
 
-    /// 组语言只接受 zh / en；其它值回到“不限”，大小写不敏感。
+    /// 组语言只接受 zh；其它值（含旧的 `en`）回到“不限”，大小写不敏感。
     #[test]
-    fn group_language_normalizes_to_zh_en_or_any() {
+    fn group_language_normalizes_to_zh_or_any() {
         let mut s = HotwordStore::default();
         let id = s.add_group("甲");
         s.set_group_language(&id, "EN");
-        assert_eq!(s.group(&id).unwrap().language, "en");
+        assert_eq!(s.group(&id).unwrap().language, "", "英文档已取消");
         s.set_group_language(&id, "fr");
         assert_eq!(s.group(&id).unwrap().language, "");
-        s.set_group_language(&id, "zh");
+        s.set_group_language(&id, "ZH");
         assert_eq!(s.group(&id).unwrap().language, "zh");
     }
 

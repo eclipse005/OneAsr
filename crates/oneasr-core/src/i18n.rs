@@ -976,7 +976,7 @@ transcribe 选项：
   --words-json <路径>      写出 ForcedAligner 的词/字级时间轴（JSON）
   --hotword-group <id|组名>
                            使用 {data-root}/hotword.json 里保存的热词组；热词逐段
-                           召回后作为提示词交给识别模型（仅对中文与英文任务生效）
+                           召回后作为提示词交给识别模型（仅对中文任务生效）
   --hotwords <词表>        直接给热词表（逗号 / 换行分隔），不经过热词组
   --sensevoice-model-dir <目录>
                            存放 SenseVoiceSmall 热词模型的目录
@@ -1335,7 +1335,7 @@ pub fn cli_hotword_store_issue(summary: &str) -> String {
 /// 语言不支持时的跳过提示（配合 [`cli_warn`]）：选了组也不会生效，必须说出来。
 pub fn cli_hotwords_language_skipped(language: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("热词已跳过：「{language}」不使用热词（只接中文与英文）"),
+        UiLang::Zh => format!("热词已跳过：「{language}」不使用热词（只接中文）"),
         UiLang::En => {
             format!(
                 "hotwords skipped: \"{language}\" does not use hotwords (Chinese and English only)"
@@ -2093,7 +2093,7 @@ mod tests {
             assert!(en.contains(flag), "en help 少了 {flag}: {en}");
         }
         assert!(
-            zh.contains("仅对中文与英文"),
+            zh.contains("仅对中文"),
             "zh help 要写明热词的语言范围: {zh}"
         );
         assert!(
@@ -2133,7 +2133,7 @@ mod tests {
             );
             assert_eq!(
                 cli_hotwords_language_skipped("ja"),
-                "热词已跳过：「ja」不使用热词（只接中文与英文）"
+                "热词已跳过：「ja」不使用热词（只接中文）"
             );
         });
         with_ui_lang(UiLang::En, || {

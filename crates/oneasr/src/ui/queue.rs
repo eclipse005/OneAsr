@@ -545,7 +545,7 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
         })
 }
 
-/// 每行热词组（契约 #10）：只在中文 / 英文行出现（core 的 `supports_hotwords`
+/// 每行热词组（契约 #10）：只在中文行出现（core 的 `supports_hotwords`
 /// 是唯一判据）。换到其它语言时 `set_language` 已把绑定清掉，这里不再自己判断一次。
 ///
 /// 组名可长可短：chip 上截到 10 个字符，完整名字放悬停提示；列表本身由菜单

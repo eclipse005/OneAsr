@@ -1050,7 +1050,7 @@ impl<'a> Pipeline<'a> {
         conv: &ConvertedAudio,
         vad: &VadPlan,
     ) -> Result<Option<Vec<String>>, AsrError> {
-        // 语言门禁：热词只接中文与英文（见 [`crate::lang::supports_hotwords`]）。
+        // 语言门禁：热词只接中文（见 [`crate::lang::supports_hotwords`]）。
         // 其他语言的任务**整趟不跑**——粗转模型不加载、context 不注入。
         // 这道闸放在这里而不是只放 `can_start`：库调用方与测试都能绕过开跑检查
         // 直接进管线，而「没有消费者」的粗转是纯浪费（日语素材实测白跑一趟）。

@@ -291,12 +291,12 @@ fn meta_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
     };
     let is_default = app.hotwords.default_group_id().as_deref() == Some(current.as_str());
     let enabled = app.hotwords.default_group_enabled;
+    // 只有「不限 / 中文」两档：热词只服务中文，英文档已取消（2026-11-14）。
     let current_lang = match group.language.as_str() {
         "zh" => 1,
-        "en" => 2,
         _ => 0,
     };
-    let labels = [t(L::HW_LANG_ANY), t(L::HW_LANG_ZH), t(L::HW_LANG_EN)];
+    let labels = [t(L::HW_LANG_ANY), t(L::HW_LANG_ZH)];
     let buttons: Vec<Button> = labels
         .iter()
         .enumerate()
@@ -356,7 +356,6 @@ fn meta_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
                     if let Some(ix) = ixs.first() {
                         let language = match ix {
                             1 => "zh",
-                            2 => "en",
                             _ => "",
                         };
                         this.set_hotword_group_language(language, cx);

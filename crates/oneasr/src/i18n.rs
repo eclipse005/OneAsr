@@ -28,8 +28,6 @@ pub mod L {
     pub const NAV_HISTORY: Str = Str::new("历史", "History");
     pub const NAV_SETTINGS: Str = Str::new("设置", "Settings");
     pub const NAV_GUIDE: Str = Str::new("指南", "Guide");
-    pub const NAV_GROUP_WORKSPACE: Str = Str::new("工作台", "Workspace");
-    pub const NAV_GROUP_PREFERENCES: Str = Str::new("偏好", "Preferences");
 
     // ---- 托盘菜单 ----
     pub const TRAY_SHOW: Str = Str::new("显示窗口", "Show window");
@@ -226,7 +224,6 @@ pub mod L {
     pub const HW_LANG_LABEL: Str = Str::new("适用语言", "Language");
     pub const HW_LANG_ANY: Str = Str::new("不限", "Any");
     pub const HW_LANG_ZH: Str = Str::new("中文", "Chinese");
-    pub const HW_LANG_EN: Str = Str::new("English", "English");
     pub const HW_DEFAULT_ENABLED: Str = Str::new("新任务默认用热词", "Bind new tasks by default");
     pub const HW_DEFAULT_HINT: Str = Str::new(
         "只影响新加入的任务；每行仍可单独改",

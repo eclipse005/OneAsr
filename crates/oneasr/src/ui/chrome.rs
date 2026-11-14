@@ -96,21 +96,9 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
     ];
     const BOTTOM: &[Screen] = &[Screen::Settings, Screen::Guide];
 
-    let group_label = |label: &'static str| {
-        div()
-            .px(px(space::S2))
-            .pt(px(space::S3))
-            .pb(px(space::S1))
-            .text_size(px(fs::META))
-            .text_color(ink.faint)
-            .child(label)
-    };
-
-    let mut top_col = div()
-        .flex()
-        .flex_col()
-        .px(px(space::S2))
-        .child(group_label(t(L::NAV_GROUP_WORKSPACE)));
+    // 侧栏不再写「工作台 / 偏好」两个分组标题：它们只是把同一列导航切成两段，
+    // 每段多一行灰字，反而让 7 个入口读起来更碎。分组间隔交给下面那条分隔线。
+    let mut top_col = div().flex().flex_col().px(px(space::S2)).pt(px(space::S3));
     for screen in TOP {
         top_col = top_col.child(nav_item(app, *screen, cx));
     }
@@ -123,7 +111,6 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         .mt(px(space::S2))
         .border_t_1()
         .border_color(ink.border);
-    bottom_col = bottom_col.child(group_label(t(L::NAV_GROUP_PREFERENCES)));
     for screen in BOTTOM {
         bottom_col = bottom_col.child(nav_item(app, *screen, cx));
     }

@@ -825,7 +825,7 @@ impl Settings {
     /// 时 [`crate::hotword::HotwordStore::resolve_run`] 返回 `None`，进不到这里：那是
     /// 「这一行显示无热词、那就真不用热词」，不该反过来要求粗转模型。
     ///
-    /// **语言门禁先行**：热词只接中文与英文（[`crate::lang::supports_hotwords`]）。
+    /// **语言门禁先行**：热词只接中文（[`crate::lang::supports_hotwords`]）。
     /// 其他语言的任务即使带着 `hotword_run`，也不该为词表或粗转模型报错——流程
     /// 压根不会跑（管线侧同一个判据见 `asr.rs::stage_rough_transcribe`）。
     ///

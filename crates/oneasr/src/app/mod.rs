@@ -320,7 +320,11 @@ pub(crate) struct OneAsrApp {
     /// 热词库（热词屏编辑的就是它）。
     pub(crate) hotwords: oneasr_core::HotwordStore,
     /// 热词有未保存改动。
+    /// 热词是否有未保存改动。**由「当前库」与「最近一次成功落盘的那份」比较得出**，
+    /// 不是「动过就为真」——只加又删、改了又改回原样，都不该点亮保存按钮。
     pub(crate) hotword_dirty: bool,
+    /// 最近一次成功落盘（或启动时读到）的热词库，用来算 [`Self::hotword_dirty`]。
+    hotwords_saved: oneasr_core::HotwordStore,
     /// 热词屏当前编辑的组。
     pub(crate) hotword_group: Option<String>,
     /// 正在改名的组 + 它的输入框。
@@ -395,7 +399,7 @@ pub(crate) fn apply_row_params(
     changed
 }
 
-/// 热词只接中文与英文（core 的 `supports_hotwords` 是唯一判据）。
+/// 热词只接中文（core 的 `supports_hotwords` 是唯一判据）。
 ///
 /// 换到别的语言时，原来绑的组必须自动解绑——否则行上会挂着一个“永远不生效”
 /// 的热词组（契约 #10）。`bound` 按值传，调用方不用先 clone。
@@ -648,6 +652,7 @@ impl OneAsrApp {
             chunk_slider,
             _chunk_slider_sub: Some(chunk_slider_sub),
             settings_tab: 0,
+            hotwords_saved: hotwords.clone(),
             hotwords,
             hotword_dirty: false,
             hotword_group: None,
@@ -1900,7 +1905,7 @@ mod tests {
     use super::{Notice, NoticeKind};
     use super::{
         UNDO_WINDOW, UndoKind, apply_row_params, broken_text, expand_dropped_dirs, first_screen,
-        hotword_load_failed, is_current_run, jumps_to_queue, next_selection,
+        hotword_load_failed, hotwords_need_save, is_current_run, jumps_to_queue, next_selection,
         reconcile_hotword_group, reset_model_dirs, script_target, settings_load_failed,
         snapshot_before_destructive, split_dropped, stem_key,
     };
@@ -2127,9 +2132,10 @@ mod tests {
         assert!(clear_needs_confirm(&rows));
     }
 
-    /// 换语言后失效的热词绑定必须自动清掉；zh / en 保留，带语言标签的组按标签过滤
-    /// （契约 #10 / #39）。
-    /// 断骨：把 `group_matches_language` 改成恒 true，最后两条断言变红。
+    /// 换语言后失效的热词绑定必须自动清掉；带语言标签的组按标签过滤，
+    /// 而**非中文行一律清空**（热词只服务中文，2026-11-14）。
+    /// 断骨：把 `reconcile_hotword_group` 里的 `supports_hotwords` 门禁去掉，
+    /// 「英文行不该保留任何热词绑定」那条变红。
     #[test]
     fn switching_language_drops_a_hotword_binding_it_cannot_use() {
         use oneasr_core::HotwordGroup;
@@ -2158,14 +2164,17 @@ mod tests {
             reconcile_hotword_group(&store, "zh", Some("g1".into())),
             Some("g1".into())
         );
+        // 英文行一律不保留热词绑定（热词只服务中文，2026-11-14）：连「不限」组也清掉，
+        // 否则界面上会挂着一个永远不会生效的 chip。
         assert_eq!(
             reconcile_hotword_group(&store, "en", Some("g1".into())),
-            Some("g1".into())
+            None,
+            "英文行不该保留任何热词绑定"
         );
         assert_eq!(
             reconcile_hotword_group(&store, "en", Some("zh".into())),
             None,
-            "zh 组不能挂到英文行"
+            "zh 组也不能挂到英文行"
         );
         assert_eq!(
             reconcile_hotword_group(&store, "zh", Some("zh".into())),
@@ -2369,6 +2378,55 @@ mod tests {
         assert!(!hotword_load_failed(&hotwords));
         hotwords.read_error = Some("permission denied".into());
         assert!(hotword_load_failed(&hotwords));
+    }
+
+    /// 热词的「未保存」要按**内容**算，不按「动过」算。
+    ///
+    /// 断骨：把 `hotwords_need_save` 改成 `true`，前四条全红——状态栏会一直挂着
+    /// 「有未保存的改动」，哪怕用户只是加了个词又删掉。
+    #[test]
+    fn hotword_dirty_follows_content_not_history() {
+        use oneasr_core::HotwordStore;
+        let saved = HotwordStore::default();
+
+        // 1) 加一个词 → 脏
+        let mut added = saved.clone();
+        added.groups[0].words = "北京".to_string();
+        assert!(hotwords_need_save(&saved, &added), "加了词就该提示保存");
+
+        // 2) 再加一个又删掉，回到原样 → 不脏
+        let mut round_trip = saved.clone();
+        round_trip.groups[0].words = "北京".to_string();
+        round_trip.groups[0].words = String::new();
+        assert!(
+            !hotwords_need_save(&saved, &round_trip),
+            "只加又删，内容没变，不该提示保存"
+        );
+
+        // 3) 改名又改回来 → 不脏
+        let mut renamed = saved.clone();
+        renamed.groups[0].name = "临时".to_string();
+        renamed.groups[0].name = String::new();
+        assert!(
+            !hotwords_need_save(&saved, &renamed),
+            "改名又改回，不该提示保存"
+        );
+
+        // 4) 切适用语言又切回、开默认组开关又关回 → 不脏
+        let mut toggled = saved.clone();
+        toggled.groups[0].language = "zh".to_string();
+        toggled.groups[0].language = String::new();
+        toggled.default_group_enabled = true;
+        toggled.default_group_enabled = false;
+        assert!(
+            !hotwords_need_save(&saved, &toggled),
+            "开关来回切回原样，不该提示保存"
+        );
+
+        // 5) 真的改了（词条不同）→ 脏
+        let mut real = saved.clone();
+        real.groups[0].words = "上海".to_string();
+        assert!(hotwords_need_save(&saved, &real));
     }
 }
 
@@ -2735,6 +2793,7 @@ impl OneAsrApp {
             self.settings_dirty = false;
         }
         if hotwords_dirty && hotwords_ok {
+            self.hotwords_saved = self.hotwords.clone();
             self.hotword_dirty = false;
         }
         self.notice = Some(match (settings_result, hotwords_result) {
@@ -2867,7 +2926,7 @@ impl OneAsrApp {
             }
         }
         if changed {
-            self.hotword_dirty = true;
+            self.refresh_hotword_dirty();
         }
         cx.notify();
     }
@@ -2883,7 +2942,7 @@ impl OneAsrApp {
         let is_default = self.hotwords.default_group_id() == current;
         let next = if is_default { None } else { current.as_deref() };
         self.hotwords.set_default_group(next);
-        self.hotword_dirty = true;
+        self.refresh_hotword_dirty();
         cx.notify();
     }
 
@@ -2893,7 +2952,7 @@ impl OneAsrApp {
             return;
         };
         self.hotwords.set_group_language(&id, language);
-        self.hotword_dirty = true;
+        self.refresh_hotword_dirty();
         let hotwords = &self.hotwords;
         for task in &mut self.tasks {
             if task.hotword_group.as_deref() == Some(id.as_str()) {
@@ -2909,7 +2968,7 @@ impl OneAsrApp {
         let current = self.hotword_current();
         self.hotwords
             .set_default_group_enabled(on, current.as_deref());
-        self.hotword_dirty = true;
+        self.refresh_hotword_dirty();
         cx.notify();
     }
 
@@ -2938,14 +2997,14 @@ impl OneAsrApp {
         let name = crate::i18n::hotword_default_group(self.hotwords.groups.len() + 1);
         let id = self.hotwords.add_group(&name);
         self.hotword_group = Some(id);
-        self.hotword_dirty = true;
+        self.refresh_hotword_dirty();
         cx.notify();
     }
 
     pub(crate) fn remove_hotword_group_of(&mut self, id: &str, cx: &mut Context<Self>) {
         self.hotwords.remove_group(id);
         self.hotword_group = self.hotwords.groups.first().map(|g| g.id.clone());
-        self.hotword_dirty = true;
+        self.refresh_hotword_dirty();
         self.notice = Some(Notice::info(crate::i18n::t(L::HW_GROUP_DELETED)));
         cx.notify();
     }
@@ -3011,7 +3070,7 @@ impl OneAsrApp {
         let (merged, added, duplicate) = Self::merge_hotwords(&group.words, &raw);
         group.words = merged;
         if added > 0 {
-            self.hotword_dirty = true;
+            self.refresh_hotword_dirty();
         }
         // 提交后清空，焦点留在框里：下一批可以直接粘贴。
         state.update(cx, |input, cx| input.set_value("", window, cx));
@@ -3038,13 +3097,23 @@ impl OneAsrApp {
                 .collect();
             group.words = kept.join("\n");
         }
-        self.hotword_dirty = true;
+        self.refresh_hotword_dirty();
         cx.notify();
+    }
+
+    /// 重新计算热词的「未保存」标记：拿当前库与**最近一次成功落盘的那份**比。
+    ///
+    /// 任何一次 mutation（改词表、改组名、切默认组、改适用语言、开开关、增删组）之后
+    /// 都必须走这里，而不是直接置 `true`：只加又删、改名又改回，内容其实没变，
+    /// 就不该点亮「保存热词」，也不该在状态栏挂「有未保存的改动」。
+    fn refresh_hotword_dirty(&mut self) {
+        self.hotword_dirty = hotwords_need_save(&self.hotwords_saved, &self.hotwords);
     }
 
     pub(crate) fn save_hotwords(&mut self, cx: &mut Context<Self>) {
         match self.hotwords.save() {
             Ok(_) => {
+                self.hotwords_saved = self.hotwords.clone();
                 self.hotword_dirty = false;
                 self.beep(crate::sfx::Sfx::Click);
                 self.notice = Some(Notice::ok(crate::i18n::t(L::HW_SAVED)));
@@ -3329,4 +3398,15 @@ impl OneAsrApp {
             crate::sfx::play(kind);
         }
     }
+}
+
+/// 热词是否需要保存：**内容是否与已落盘的那份不同**。
+///
+/// 与「动过就脏」的区别就是这条规则的全部意义：只加又删、改名又改回，
+/// 内容没变就不该点亮保存按钮。抽成纯函数，单测直接比较两个库。
+pub(crate) fn hotwords_need_save(
+    saved: &oneasr_core::HotwordStore,
+    current: &oneasr_core::HotwordStore,
+) -> bool {
+    saved != current
 }

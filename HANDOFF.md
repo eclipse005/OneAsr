@@ -3,9 +3,39 @@
 > **给接手的 AI**：先看「0 接手第一步」，再看「3 下一步做什么」，从 3.A 的第一条 ⬜ 开始。
 > 「4 已完成的」不要重做。
 >
-> 最后更新：2026-11-13 ｜ 代码基线：本文件提交前的 HEAD `a0cf652`（最新以 `git log -1` 为准）
-> 工作树干净 ｜ 八条门禁全绿（730 passed / 2 ignored）
+> 最后更新：2026-11-14 ｜ 代码基线：本文件提交前的 HEAD `a0cf652`（最新以 `git log -1` 为准）
+> 工作树干净 ｜ 八条门禁全绿（731 passed / 2 ignored）
 > **仅本地提交，未打 tag / 未发版（按用户要求不推送）。**
+
+## 0.8 2026-11-14 热词脏标记按内容算 + 热词只服务中文 + 侧栏去掉分组标题
+
+用户当天提了三件事，一次做完：
+
+1. **热词「未保存」要按内容算**。旧实现是裸布尔：任何一次 mutation 都置脏，只有保存才清。
+   于是「加两个词 → 再删掉」这种净改动为零的操作，也会让状态栏一直挂「有未保存的改动」、
+   「保存热词」常亮（真机复现过）。现在 `hotword_dirty` 由
+   `hotwords_need_save(saved, current)`（= 当前库与最近一次成功落盘的那份比较）得出，
+   所有 mutation 走同一个 `refresh_hotword_dirty()`，保存成功后同步快照。
+2. **热词只服务中文**。判据本来就只有一个（`lang::supports_hotwords`），把它从 `zh | en`
+   收成 `zh`；`new_task_group` / `resolve_run` / `menu_options_for_source` /
+   `reconcile_hotword_group` 四道口都按它拦。UI 侧：hotwords 屏的「适用语言」只留
+   **不限 / 中文** 两档；队列里只有中文行出现热词组 chip。老的 `en` 组在 `normalize` 里
+   按「不限」读回（词表不丢），只会在中文任务上生效。
+3. **侧栏删掉「工作台 / 偏好」两个分组标题**：它们把同一列导航切成两段、各多一行灰字，
+   分组间隔改由那条 1px 分隔线承担。
+
+**真机验证**（`scripts/backstage` + UIA，不抢键鼠）：中文行有「这一行用哪个热词组」，
+切到 English 后该按钮消失；hotwords 屏的语言档只剩「不限 / 中文」；侧栏 UIA 里已无
+「工作台 / 偏好」。
+
+**断骨**：① `hotwords_need_save` 改成恒 `true` → 脏标记用例红；② `supports_hotwords`
+放回 `"zh" | "en"` → `hotwords_are_limited_to_chinese` 与
+`group_language_and_the_chinese_only_gate` 红；③ 去掉 `reconcile_hotword_group` 的语言门禁
+→ 「英文行不该保留任何热词绑定」红。
+
+验证：`cargo check / clippy -D warnings / fmt --check` 全绿、0 警告；`cargo test` 731 passed / 2 ignored；
+`verify-i18n / verify-version --tag v2.0.0 / verify-motion` 与两个门禁自测、
+`git diff --check` 全绿。
 
 ## 0.7 2026-11-13 更新检查（只检查、不下载）
 
