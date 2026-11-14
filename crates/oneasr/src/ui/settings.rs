@@ -191,6 +191,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 t(L::S_OUTPUT_DIR),
                 &s.output_dir.display().to_string(),
                 DirTarget::Output,
+                // 开关打开时写源文件旁边，输出目录这一行不会生效；
+                // 仍然可点会让人以为改了这里就会生效。
+                s.save_next_to_source,
                 cx,
             ))
             .child(field(
@@ -482,6 +485,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             .ghost()
                             .small()
                             .icon(IconName::Copy)
+                            .accessibility_label(t(L::S_COPY_PATH))
                             .tooltip(t(L::S_COPY_PATH))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.copy_config_path(cx);
@@ -960,9 +964,10 @@ fn path_row(
     label: &'static str,
     path: &str,
     target: DirTarget,
+    disabled: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    path_row_inner(label, path, target, false, cx)
+    path_row_inner(label, path, target, false, disabled, cx)
 }
 
 /// 模型目录一行：「选择目录」旁再加一个直接打开系统文件管理器的入口（契约 #47）。
@@ -972,7 +977,7 @@ fn path_row_open(
     target: DirTarget,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    path_row_inner(label, path, target, true, cx)
+    path_row_inner(label, path, target, true, false, cx)
 }
 
 fn path_row_inner(
@@ -980,6 +985,7 @@ fn path_row_inner(
     path: &str,
     target: DirTarget,
     openable: bool,
+    disabled: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     let ink = ink(cx);
@@ -989,6 +995,7 @@ fn path_row_inner(
             .small()
             .icon(IconName::FolderOpen)
             .label(t(L::S_BROWSE))
+            .disabled(disabled)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.pick_dir(target, cx);
             })),
@@ -1027,7 +1034,8 @@ fn path_row_inner(
                     .border_1()
                     .border_color(ink.border)
                     .text_size(px(fs::META))
-                    .text_color(ink.muted)
+                    .text_color(if disabled { ink.faint } else { ink.muted })
+                    .opacity(if disabled { 0.65 } else { 1.0 })
                     .overflow_hidden()
                     .child(
                         div()

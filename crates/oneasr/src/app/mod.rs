@@ -304,9 +304,12 @@ pub(crate) struct OneAsrApp {
     running_id: Option<String>,
     /// 当前进度：百分比 + 阶段标签。
     pub(crate) progress: Option<(u32, String)>,
-    /// 设置屏打开时拍下的快照：放弃 = 回到它（不是回到"打开抽屉那一刻"，
-    /// 而是最近一次成功落盘的那一份）。
-    settings_snapshot: Option<Settings>,
+    /// 最近一次成功落盘的那一份设置：放弃 = 回到它。
+    ///
+    /// 构造时直接取载入的那一份，保存成功后刷新；放弃只读取、不消费，
+    /// 所以连续放弃多次仍然回到同一个基线（曾经用 `Option::take`，第二次
+    /// 放弃就悄悄什么都没做）。
+    settings_snapshot: Settings,
     /// 更新检查的当前状态（设置 → 系统 那个单按钮靠它决定文案与动作）。
     pub(crate) update: UpdateState,
     /// 有未保存改动。
@@ -599,6 +602,18 @@ fn log_hotword_report(report: &oneasr_core::hotword::HotwordLoadReport) {
     }
 }
 
+/// 历史搜索词是否有效：空白不算，避免用户按了空格就看到“没有匹配”。
+fn history_query_active(query: &str) -> bool {
+    !query.trim().is_empty()
+}
+
+/// 放弃设置时把当前值恢复成基线。
+///
+/// 基线是 `&Settings`，只读不消费：调用方可以在同一个会话里连续放弃多次。
+fn restore_saved_settings(current: &mut Settings, saved: &Settings) {
+    *current = saved.clone();
+}
+
 impl OneAsrApp {
     pub(crate) fn new(cx: &mut Context<Self>, initial: Vec<PathBuf>) -> Self {
         let (settings, settings_report) = Settings::load_with_report();
@@ -637,7 +652,7 @@ impl OneAsrApp {
             queue_focus: cx.focus_handle(),
             screen,
             tasks: Vec::new(),
-            settings,
+            settings: settings.clone(),
             selected: None,
             picking: false,
             notice: startup_notice,
@@ -646,7 +661,7 @@ impl OneAsrApp {
             child: None,
             running_id: None,
             progress: None,
-            settings_snapshot: None,
+            settings_snapshot: settings,
             update: UpdateState::Idle,
             settings_dirty: false,
             chunk_slider,
@@ -1162,7 +1177,6 @@ impl OneAsrApp {
             self.queue_focus.focus(window, cx);
         }
         match screen {
-            crate::ui::Screen::Settings => self.settings_begin(),
             crate::ui::Screen::Hotwords => {
                 if self.hotword_group.is_none() {
                     self.hotword_group = self.hotword_current();
@@ -1513,7 +1527,46 @@ impl OneAsrApp {
     }
 
     /// 重新读取：丢掉暂存改动，回到文件里的样子。
-    pub(crate) fn reread_transcript(&mut self, id: &str, cx: &mut Context<Self>) {
+    ///
+    /// 有未保存的编辑时先确认——这个动作会直接丢掉用户刚改的内容，
+    /// 不能只靠一个没有文案的刷新图标就静默执行。
+    pub(crate) fn reread_transcript(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dirty = self
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.script())
+            .is_some_and(|s| s.dirty());
+        if !dirty {
+            self.reread_transcript_now(id, cx);
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        let id = id.to_owned();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let weak = weak.clone();
+            let id = id.clone();
+            alert
+                .confirm()
+                .title(crate::i18n::t(L::TR_REREAD_TITLE))
+                .description(crate::i18n::t(L::TR_REREAD_DESC))
+                .ok_text(crate::i18n::t(L::TR_REREAD_OK))
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                .cancel_text(crate::i18n::t(L::HISTORY_EXPORT_CANCEL))
+                .on_ok(move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| this.reread_transcript_now(&id, cx));
+                    true
+                })
+        });
+    }
+
+    /// 实际重读；确认弹窗和「没有改动」两条路共用。
+    fn reread_transcript_now(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some((path, is_output)) = self.tasks.iter().find(|t| t.id == id).and_then(|t| {
             let path = t.script()?.path.clone()?;
             Some((
@@ -1905,9 +1958,10 @@ mod tests {
     use super::{Notice, NoticeKind};
     use super::{
         UNDO_WINDOW, UndoKind, apply_row_params, broken_text, expand_dropped_dirs, first_screen,
-        hotword_load_failed, hotwords_need_save, is_current_run, jumps_to_queue, next_selection,
-        reconcile_hotword_group, reset_model_dirs, script_target, settings_load_failed,
-        snapshot_before_destructive, split_dropped, stem_key,
+        history_query_active, hotword_load_failed, hotwords_need_save, is_current_run,
+        jumps_to_queue, next_selection, reconcile_hotword_group, reset_model_dirs,
+        restore_saved_settings, script_target, settings_load_failed, snapshot_before_destructive,
+        split_dropped, stem_key,
     };
     use crate::app::task::{Task, TaskStatus};
     use crate::ui::Screen;
@@ -2428,6 +2482,40 @@ mod tests {
         real.groups[0].words = "上海".to_string();
         assert!(hotwords_need_save(&saved, &real));
     }
+
+    /// 放弃设置的基线不能消费：连续两次「改 → 放弃」都要回到同一份。
+    /// 断骨：把 `restore_saved_settings` 改成 take/消费语义，第二次断言变红。
+    #[test]
+    fn settings_discard_restores_the_saved_baseline_more_than_once() {
+        use oneasr_core::settings::Settings;
+
+        let saved = Settings {
+            sound: true,
+            ui_language: "en".into(),
+            ..Default::default()
+        };
+        let mut current = saved.clone();
+        current.sound = false;
+        current.ui_language = "zh".into();
+
+        restore_saved_settings(&mut current, &saved);
+        assert!(current.sound, "第一次放弃没有恢复提示音");
+        assert_eq!(current.ui_language, "en");
+
+        current.sound = false;
+        current.ui_language = "zh".into();
+        restore_saved_settings(&mut current, &saved);
+        assert!(current.sound, "第二次放弃没有恢复提示音");
+        assert_eq!(current.ui_language, "en");
+    }
+
+    /// 纯空白不是搜索词：否则只按一个空格就会看到“没有匹配”。
+    #[test]
+    fn blank_history_search_is_not_an_active_query() {
+        assert!(!history_query_active(""));
+        assert!(!history_query_active("   	"));
+        assert!(history_query_active("sample"));
+    }
 }
 
 /// 这条事件是不是当前这个进程发出的。
@@ -2736,7 +2824,6 @@ impl OneAsrApp {
     /// 从指南跳到设置屏的「模型」分区（0 通用 / 1 输出 / 2 模型 / 3 推理 / 4 系统）。
     pub(crate) fn open_settings_models(&mut self, cx: &mut Context<Self>) {
         self.screen = crate::ui::Screen::Settings;
-        self.settings_begin();
         self.settings_tab = 2;
         cx.notify();
     }
@@ -2744,7 +2831,6 @@ impl OneAsrApp {
     /// 从指南跳到设置屏的「输出」分区。
     pub(crate) fn open_settings_output(&mut self, cx: &mut Context<Self>) {
         self.screen = crate::ui::Screen::Settings;
-        self.settings_begin();
         self.settings_tab = 1;
         cx.notify();
     }
@@ -2753,13 +2839,6 @@ impl OneAsrApp {
     pub(crate) fn set_settings_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.settings_tab = ix;
         cx.notify();
-    }
-
-    /// 进设置屏时拍快照（已有快照就不动：一次会话一次快照）。
-    pub(crate) fn settings_begin(&mut self) {
-        if self.settings_snapshot.is_none() {
-            self.settings_snapshot = Some(self.settings.clone());
-        }
     }
 
     /// 改一个设置项：统一在这里标脏 + 重绘，避免十几个 setter 各写一遍。
@@ -2789,7 +2868,7 @@ impl OneAsrApp {
         let hotwords_ok = hotwords_result.as_ref().is_none_or(|r| r.is_ok());
         if settings_ok {
             oneasr_core::i18n::set_ui_lang(self.settings.resolved_ui_language());
-            self.settings_snapshot = Some(self.settings.clone());
+            self.settings_snapshot = self.settings.clone();
             self.settings_dirty = false;
         }
         if hotwords_dirty && hotwords_ok {
@@ -2813,10 +2892,13 @@ impl OneAsrApp {
     }
 
     /// 放弃：回到最近一次成功落盘的那一份。
+    ///
+    /// 基线不消费，所以第二次、第三次放弃仍然有效；界面语言是即时生效的
+    /// 全局状态，恢复设置后必须一并切回去，否则会出现「界面是中文、分段控件
+    /// 显示 English」这种自相矛盾的状态。
     pub(crate) fn settings_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(snapshot) = self.settings_snapshot.take() {
-            self.settings = snapshot;
-        }
+        restore_saved_settings(&mut self.settings, &self.settings_snapshot);
+        oneasr_core::i18n::set_ui_lang(self.settings.resolved_ui_language());
         self.sync_chunk_slider(window, cx);
         self.settings_dirty = false;
         self.notice = Some(Notice::info(crate::i18n::t(L::SETTINGS_DISCARDED)));
@@ -3126,6 +3208,20 @@ impl OneAsrApp {
         });
         self.history_sub = Some(sub);
         self.history_search = Some(state);
+        cx.notify();
+    }
+
+    /// 搜索框里有没有有效关键词（空串 / 纯空白不算）。
+    pub(crate) fn history_search_active(&self) -> bool {
+        history_query_active(&self.history_query)
+    }
+
+    /// 清空历史搜索：输入框和过滤串一起回到空，列表立即恢复全部。
+    pub(crate) fn clear_history_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.history_query.clear();
+        if let Some(state) = self.history_search.as_ref() {
+            state.update(cx, |input, cx| input.set_value("", window, cx));
+        }
         cx.notify();
     }
 

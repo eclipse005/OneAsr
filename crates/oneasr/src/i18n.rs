@@ -22,7 +22,7 @@ pub mod L {
 
     // ---- 侧栏导航 ----
     pub const NAV_QUEUE: Str = Str::new("队列", "Queue");
-    pub const NAV_TRANSCRIPT: Str = Str::new("文稿", "Script");
+    pub const NAV_TRANSCRIPT: Str = Str::new("文稿", "Transcript");
     pub const NAV_HOTWORDS: Str = Str::new("热词", "Hotwords");
     pub const NAV_STATS: Str = Str::new("统计", "Stats");
     pub const NAV_HISTORY: Str = Str::new("历史", "History");
@@ -148,6 +148,13 @@ pub mod L {
         "Use Choose a script, or drop it together with the audio/video",
     );
     pub const TR_SAVE: Str = Str::new("保存文稿", "Save script");
+    pub const TR_UNSAVED: Str = Str::new("未保存", "Unsaved");
+    pub const TR_REREAD_TITLE: Str = Str::new("放弃未保存的修改？", "Discard unsaved changes?");
+    pub const TR_REREAD_DESC: Str = Str::new(
+        "重新读取会丢掉这次编辑，回到文件里的内容。",
+        "Re-reading will discard your edits and reload the file.",
+    );
+    pub const TR_REREAD_OK: Str = Str::new("放弃并重读", "Discard and re-read");
     pub const TR_SAVE_TIP: Str = Str::new(
         "写回源文件；SRT 保留原时间码，只换字幕正文",
         "Write back to the source file; SRT keeps its timings and only swaps the cue text",
@@ -176,6 +183,12 @@ pub mod L {
         "转写成功后会留一份副本在这里；失败的记录不留",
         "Successful runs keep a copy here; failed ones are not kept",
     );
+    pub const HISTORY_NO_MATCH: Str = Str::new("没有匹配的记录", "No matching records");
+    pub const HISTORY_NO_MATCH_HINT: Str = Str::new(
+        "换个关键词，或清除搜索查看全部",
+        "Try another keyword, or clear the search to see everything",
+    );
+    pub const HISTORY_CLEAR_SEARCH: Str = Str::new("清除搜索", "Clear search");
     pub const HISTORY_SEARCH: Str = Str::new("搜索文件名或日期", "Search name or date");
     pub const HISTORY_MODE_TRANSCRIBE: Str = Str::new("识别转写", "Transcription");
     pub const HISTORY_MODE_ALIGN: Str = Str::new("文稿对齐", "Script alignment");
@@ -307,7 +320,7 @@ pub mod L {
     );
     pub const GUIDE_STEP_MODEL: Str = Str::new("模型", "Models");
     pub const GUIDE_STEP_OUTPUT: Str = Str::new("输出格式", "Output format");
-    pub const GUIDE_STEP_FILE: Str = Str::new("转第一个文件", "Run your first file");
+    pub const GUIDE_STEP_FILE: Str = Str::new("转一个文件", "Transcribe a file");
     pub const GUIDE_GO_SETTINGS: Str = Str::new("去设置", "Open Settings");
     pub const GUIDE_GO_QUEUE: Str = Str::new("去队列", "Go to queue");
     pub const GUIDE_GO_OUTPUT: Str = Str::new("设置输出", "Set output");

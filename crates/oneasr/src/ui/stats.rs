@@ -267,6 +267,11 @@ struct Metric {
     tone: Option<Hsla>,
 }
 
+/// 只有非零计数才染色：0 个成功 / 0 个失败是事实，不是状态。
+fn non_zero_tone(count: usize, color: Hsla) -> Option<Hsla> {
+    (count > 0).then_some(color)
+}
+
 fn kpi_row(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
     let rate = success_rate(stats);
     let speed = stats
@@ -303,12 +308,12 @@ fn kpi_row(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
             Metric {
                 label: t(L::STATS_OK),
                 value: stats.tasks_ok.to_string(),
-                tone: Some(ink.success),
+                tone: non_zero_tone(stats.tasks_ok, ink.success),
             },
             Metric {
                 label: t(L::STATS_FAILED),
                 value: stats.tasks_err.to_string(),
-                tone: Some(ink.danger),
+                tone: non_zero_tone(stats.tasks_err, ink.danger),
             },
             Metric {
                 label: t(L::STATS_SUCCESS),
@@ -1400,5 +1405,16 @@ mod tests {
             Some("2026-11-06")
         );
         assert_eq!(overview.streak, 2);
+    }
+
+    /// 0 个失败不该用危险色；1 个失败才该点亮。
+    /// 断骨：把 `non_zero_tone` 改成恒 `Some`，第一条断言变红。
+    #[test]
+    fn zero_counts_have_no_status_color() {
+        use super::non_zero_tone;
+
+        let danger: gpui_kit::Hsla = crate::design::tokens::color::NEGATIVE.into();
+        assert_eq!(non_zero_tone(0, danger), None);
+        assert_eq!(non_zero_tone(1, danger), Some(danger));
     }
 }

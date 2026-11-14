@@ -105,7 +105,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     }
 
     if entries.is_empty() {
-        content = content.child(empty_body(&ink, cx));
+        content = content.child(if app.history_search_active() {
+            no_match_body(&ink, cx)
+        } else {
+            empty_body(&ink, cx)
+        });
         return content.into_any_element();
     }
 
@@ -555,6 +559,52 @@ fn empty_body(ink: &crate::design::Ink, cx: &mut Context<OneAsrApp>) -> AnyEleme
                 .label(t(L::GUIDE_GO_QUEUE))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.go_screen(crate::ui::Screen::Queue, window, cx);
+                })),
+        )
+        .into_any_element()
+}
+
+/// 搜索无匹配：和「一条记录都没有」分开说，并给一个清空搜索的出口。
+///
+/// 之前两者共用 `HISTORY_EMPTY`，搜不到时告诉用户「还没有历史记录」，
+/// 还会把「去队列」当成建议——但记录其实都在，只是被过滤掉了。
+fn no_match_body(ink: &crate::design::Ink, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    div()
+        .flex_1()
+        .h_full()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(space::S3))
+        .bg(ink.raised)
+        .child(
+            Icon::new(IconName::Search)
+                .with_size(Size::Large)
+                .text_color(ink.faint),
+        )
+        .child(
+            div()
+                .text_size(px(fs::SECTION))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.fg)
+                .child(t(L::HISTORY_NO_MATCH)),
+        )
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .text_color(ink.muted)
+                .child(t(L::HISTORY_NO_MATCH_HINT)),
+        )
+        .child(
+            Button::new("history-clear-search")
+                .secondary()
+                .icon(IconName::X)
+                .label(t(L::HISTORY_CLEAR_SEARCH))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.clear_history_search(window, cx);
                 })),
         )
         .into_any_element()

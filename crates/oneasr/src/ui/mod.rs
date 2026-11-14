@@ -59,17 +59,35 @@ impl Screen {
 
 /// 主题初始化：只把“主按钮”的颜色换成项目自己的青绿。
 ///
-/// 其余颜色已经由 `design::ink` 直接来自 tokens；但 `Button::primary()` 读的是
-/// gpui-kit 主题的 `primary`（默认近黑），不换就会和青绿的选中态 / 数据色
-/// 两套语言。改这一处，所有实心主按钮（添加、导出、保存…）统一成同一支色相。
+/// 其余颜色已经由 `design::ink` 直接来自 tokens；但 gpui-component 0.9 的
+/// `Button::primary()` 实际读的是 `theme.tokens.button_primary`，不是
+/// `theme.primary`。只改后者会让主按钮继续用默认近黑（设计文档里主按钮
+/// 应该是唯一一支满色相的 accent）。两边一起投影，所有实心主按钮
+/// （添加、导出、保存…）才统一成同一支色相。
 pub fn init(cx: &mut App) {
     use crate::design::tokens::color;
     use gpui_kit::component::Theme;
     Theme::update(cx, |theme| {
-        theme.primary = color::ACCENT.into();
-        theme.primary_hover = color::ACCENT_INK.into();
-        theme.primary_active = color::ACCENT_INK.into();
-        theme.primary_foreground = color::SURFACE.into();
+        let accent: Hsla = color::ACCENT.into();
+        let accent_ink: Hsla = color::ACCENT_INK.into();
+        let surface: Hsla = color::SURFACE.into();
+
+        theme.primary = accent;
+        theme.primary_hover = accent_ink;
+        theme.primary_active = accent_ink;
+        theme.primary_foreground = surface;
+        theme.button_primary_foreground = surface;
+
+        // legacy token 与 `Button::primary()` 读的 button_* token 是两套字段，
+        // 只写一套会留下“主题看着是青绿、按钮还是近黑”的假投影。
+        theme.tokens.primary = accent.into();
+        theme.tokens.primary_hover = accent_ink.into();
+        theme.tokens.primary_active = accent_ink.into();
+        theme.tokens.primary_foreground = surface.into();
+        theme.tokens.button_primary = accent.into();
+        theme.tokens.button_primary_hover = accent_ink.into();
+        theme.tokens.button_primary_active = accent_ink.into();
+        theme.tokens.button_primary_foreground = surface.into();
         // 所有“当前选中”的统一底色：侧栏、Tab、分段控件、菜单 hover。
         theme.accent = color::ACCENT_SOFT.into();
         theme.accent_foreground = color::ACCENT_INK.into();

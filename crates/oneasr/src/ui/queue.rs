@@ -179,6 +179,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                         .text_color(ink.fg)
                         .overflow_hidden()
                         .whitespace_nowrap()
+                        .text_ellipsis()
                         .child(task.name.clone()),
                 )
                 // 第二行只写**事实**：大小与时长（跑起来时补一个百分比）；
@@ -342,6 +343,9 @@ fn status_text(task: &Task, app: &OneAsrApp) -> String {
 fn more_menu(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let open_path = task.path.clone();
     let remove_id = task.id.clone();
+    // 菜单按行状态裁剪：成功的行没有“错误原因”，待处理的行也没有输出文件。
+    let has_output = task.output_file.is_some();
+    let is_error = task.status == TaskStatus::Error;
     let output_id = task.id.clone();
     let reveal_id = task.id.clone();
     let copy_err_id = task.id.clone();
@@ -378,34 +382,39 @@ fn more_menu(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
             let copy_err = on_copy_err.clone();
             let apply = on_apply.clone();
             let remove = on_remove.clone();
-            menu.item(
+            let mut menu = menu.item(
                 PopupMenuItem::new(t(L::TASK_OPEN_DIR))
                     .icon(IconName::Folder)
                     .on_click(move |e, w, cx| (*open)(e, w, cx)),
-            )
-            .item(
-                PopupMenuItem::new(t(L::TASK_OPEN_OUTPUT))
-                    .on_click(move |e, w, cx| (*output)(e, w, cx)),
-            )
-            .item(
-                PopupMenuItem::new(t(L::TASK_OPEN_OUTPUT_DIR))
-                    .on_click(move |e, w, cx| (*reveal)(e, w, cx)),
-            )
-            .item(
-                PopupMenuItem::new(t(L::TASK_COPY_ERROR))
-                    .on_click(move |e, w, cx| (*copy_err)(e, w, cx)),
-            )
-            .separator()
-            .item(
-                PopupMenuItem::new(t(L::TASK_APPLY_ALL))
-                    .on_click(move |e, w, cx| (*apply)(e, w, cx)),
-            )
-            .separator()
-            .item(
-                PopupMenuItem::new(t(L::TASK_REMOVE))
-                    .icon(IconName::Trash)
-                    .on_click(move |e, w, cx| (*remove)(e, w, cx)),
-            )
+            );
+            if has_output {
+                menu = menu
+                    .item(
+                        PopupMenuItem::new(t(L::TASK_OPEN_OUTPUT))
+                            .on_click(move |e, w, cx| (*output)(e, w, cx)),
+                    )
+                    .item(
+                        PopupMenuItem::new(t(L::TASK_OPEN_OUTPUT_DIR))
+                            .on_click(move |e, w, cx| (*reveal)(e, w, cx)),
+                    );
+            }
+            if is_error {
+                menu = menu.item(
+                    PopupMenuItem::new(t(L::TASK_COPY_ERROR))
+                        .on_click(move |e, w, cx| (*copy_err)(e, w, cx)),
+                );
+            }
+            menu.separator()
+                .item(
+                    PopupMenuItem::new(t(L::TASK_APPLY_ALL))
+                        .on_click(move |e, w, cx| (*apply)(e, w, cx)),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new(t(L::TASK_REMOVE))
+                        .icon(IconName::Trash)
+                        .on_click(move |e, w, cx| (*remove)(e, w, cx)),
+                )
         })
 }
 

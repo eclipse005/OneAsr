@@ -115,6 +115,7 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 
 /// 顶条右侧：动作固定摆着，没有文稿 / 没选任务时按不可用处理。
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
     let task = app.selected_task();
     let id = task.map(|t| t.id.clone()).unwrap_or_default();
     let script = task.and_then(|t| t.script());
@@ -130,10 +131,17 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let polish_id = id.clone();
     let reread_id = id.clone();
     let remove_id = id.clone();
-    div()
-        .flex()
-        .items_center()
-        .gap(px(space::S2))
+
+    let mut row = div().flex().items_center().gap(px(space::S2));
+    if can_save {
+        row = row.child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.warn)
+                .child(t(L::TR_UNSAVED)),
+        );
+    }
+    row = row
         .child(
             Button::new("tr-save")
                 .primary()
@@ -174,8 +182,8 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .accessibility_label(t(L::TR_RELOAD))
                 .tooltip(t(L::TR_RELOAD_TIP))
                 .disabled(!has_script)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.reread_transcript(&reread_id, cx);
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.reread_transcript(&reread_id, window, cx);
                 })),
         )
         .child(
@@ -188,8 +196,8 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.remove_transcript(&remove_id, cx);
                 })),
-        )
-        .into_any_element()
+        );
+    row.into_any_element()
 }
 
 // ── 正文 ────────────────────────────────────────────────────────

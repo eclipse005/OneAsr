@@ -310,18 +310,29 @@ fn meta_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
                 })),
         )
         .child(
-            Switch::new(ElementId::Name("hw-default-enabled".into()))
-                .checked(enabled)
-                .accessibility_label(t(L::HW_DEFAULT_ENABLED))
-                .on_click(cx.listener(|this, on: &bool, _, cx| {
-                    this.set_default_hotword_enabled(*on, cx);
-                })),
-        )
-        .child(
+            // 第二个开关和「设为默认组」之间加一条竖线：两个开关挨着摆时，
+            // 用户会以为右边这个是在开关左边的按钮。
             div()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(t(L::HW_DEFAULT_ENABLED)),
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .pl(px(space::S3))
+                .border_l_1()
+                .border_color(ink.border)
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .child(t(L::HW_DEFAULT_ENABLED)),
+                )
+                .child(
+                    Switch::new(ElementId::Name("hw-default-enabled".into()))
+                        .checked(enabled)
+                        .accessibility_label(t(L::HW_DEFAULT_ENABLED))
+                        .on_click(cx.listener(|this, on: &bool, _, cx| {
+                            this.set_default_hotword_enabled(*on, cx);
+                        })),
+                ),
         )
         .child(
             div()
