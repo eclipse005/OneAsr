@@ -146,6 +146,7 @@ pub mod L {
         "点「选择文稿」挑一份，或把它和音视频一起拖进窗口",
         "Use Choose a script, or drop it together with the audio/video",
     );
+    pub const SCRIPT_LABEL: Str = Str::new("文稿", "Script");
     pub const TR_SAVE: Str = Str::new("保存文稿", "Save script");
     pub const TR_UNSAVED: Str = Str::new("未保存", "Unsaved");
     pub const TR_REREAD_TITLE: Str = Str::new("放弃未保存的修改？", "Discard unsaved changes?");

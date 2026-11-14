@@ -248,19 +248,12 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
             div()
                 .flex()
                 .items_center()
-                .gap(px(space::S2))
+                .gap(px(space::S1))
                 .child(language_chip(task, cx))
                 .child(hotword_chip(app, task, cx))
-                // 文稿入口：固定一个槽位，标签长短（加文稿 / 文稿 · 243 行）
-                // 不把后面的开始 / 更多按钮顶来顶去。
-                .child(
-                    div()
-                        .w(px(150.0))
-                        .flex_shrink_0()
-                        .flex()
-                        .justify_end()
-                        .child(transcript_button(app, task, cx)),
-                )
+                // 文稿入口自己占固定宽度（见 transcript_button），
+                // 标签只写「文稿 / 加文稿」，行数放 tooltip。
+                .child(transcript_button(app, task, cx))
                 // 运行 / 停止：整个产品最主要的一个动作，永远可见。
                 .child(run_button(app, task, cx))
                 // 打开所在目录、删除收在 ⋯ 里，不再各占一个常驻按钮。
@@ -612,6 +605,7 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     Button::new(ElementId::Name(format!("lang-{}", task.id).into()))
         .outline()
         .small()
+        .compact()
         .h(px(size::CONTROL_ROW))
         .icon(IconName::Languages)
         .label(langs[current].short)
@@ -674,6 +668,7 @@ fn hotword_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> An
     Button::new(ElementId::Name(format!("hw-{}", task.id).into()))
         .outline()
         .small()
+        .compact()
         .h(px(size::CONTROL_ROW))
         .icon(IconName::Tags)
         .label(label)
@@ -733,21 +728,36 @@ fn transcript_button(
         .as_ref()
         .map(|t| t.line_count())
         .unwrap_or_default();
-    let label = if dirty {
-        i18n::script_unsaved(lines)
+    let label = if attached {
+        t(L::SCRIPT_LABEL).to_owned()
+    } else {
+        t(L::SCRIPT_ATTACH).to_owned()
+    };
+    // 行数只进 tooltip / 读屏名，不再撑宽按钮。
+    let detail = if dirty {
+        format!("{} · {}", t(L::SCRIPT_LABEL), i18n::script_unsaved(lines))
     } else if attached {
         i18n::script_lines(lines)
     } else {
-        t(L::SCRIPT_ATTACH).to_owned()
+        t(L::TR_PICK).to_owned()
+    };
+    // 两种文案在中文下只差一个字，固定同一格宽；英文的 “Add script” 需要更宽。
+    let slot = match oneasr_core::i18n::ui_lang() {
+        oneasr_core::i18n::UiLang::Zh => 78.0,
+        oneasr_core::i18n::UiLang::En => 104.0,
     };
 
     let _ = app;
     Button::new(ElementId::Name(format!("tr-{}", task.id).into()))
         .small()
+        .compact()
         .h(px(size::CONTROL_ROW))
+        .w(px(slot))
         .ghost()
         .icon(IconName::FileText)
         .label(label)
+        .accessibility_label(detail.clone())
+        .tooltip(detail)
         .disabled(locked)
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.open_transcript_for(&id, cx);
