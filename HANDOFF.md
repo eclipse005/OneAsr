@@ -18,15 +18,16 @@
    所有 mutation 走同一个 `refresh_hotword_dirty()`，保存成功后同步快照。
 2. **热词只服务中文**。判据本来就只有一个（`lang::supports_hotwords`），把它从 `zh | en`
    收成 `zh`；`new_task_group` / `resolve_run` / `menu_options_for_source` /
-   `reconcile_hotword_group` 四道口都按它拦。UI 侧：hotwords 屏的「适用语言」只留
-   **不限 / 中文** 两档；队列里只有中文行出现热词组 chip。老的 `en` 组在 `normalize` 里
-   按「不限」读回（词表不丢），只会在中文任务上生效。
+   `reconcile_hotword_group` 四道口都按它拦。UI 侧：**「适用语言」整组控件已删除**
+   （只有中文就没有可选的第二档），组元信息只剩「设为默认组 / 新任务默认用热词」；
+   队列里只有中文行出现热词组 chip。core 的 `HotwordGroup.language` 字段保留作数据兼容
+   （老的 `en` / `zh` 都按「不限」读回），但已没有界面入口。
 3. **侧栏删掉「工作台 / 偏好」两个分组标题**：它们把同一列导航切成两段、各多一行灰字，
    分组间隔改由那条 1px 分隔线承担。
 
 **真机验证**（`scripts/backstage` + UIA，不抢键鼠）：中文行有「这一行用哪个热词组」，
-切到 English 后该按钮消失；hotwords 屏的语言档只剩「不限 / 中文」；侧栏 UIA 里已无
-「工作台 / 偏好」。
+切到 English 后该按钮消失；hotwords 屏只剩「设为默认组 / 新任务默认用热词」，语言档已消失；
+侧栏 UIA 里已无「工作台 / 偏好」。
 
 **断骨**：① `hotwords_need_save` 改成恒 `true` → 脏标记用例红；② `supports_hotwords`
 放回 `"zh" | "en"` → `hotwords_are_limited_to_chinese` 与

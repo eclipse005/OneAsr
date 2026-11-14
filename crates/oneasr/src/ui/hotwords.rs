@@ -9,7 +9,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Selectable;
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::Progress;
@@ -280,32 +280,14 @@ fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Any
     Some(bar.into_any_element())
 }
 
-/// 当前组的元信息：默认组、新任务默认、适用语言。三件事挤在一行，词表区上移。
+/// 当前组的元信息：默认组、新任务默认。热词只服务中文，所以没有「适用语言」这一档了。
 fn meta_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
     let ink = ink(cx);
     let Some(current) = app.hotword_current() else {
         return div();
     };
-    let Some(group) = app.hotword_current_group() else {
-        return div();
-    };
     let is_default = app.hotwords.default_group_id().as_deref() == Some(current.as_str());
     let enabled = app.hotwords.default_group_enabled;
-    // 只有「不限 / 中文」两档：热词只服务中文，英文档已取消（2026-11-14）。
-    let current_lang = match group.language.as_str() {
-        "zh" => 1,
-        _ => 0,
-    };
-    let labels = [t(L::HW_LANG_ANY), t(L::HW_LANG_ZH)];
-    let buttons: Vec<Button> = labels
-        .iter()
-        .enumerate()
-        .map(|(ix, label)| {
-            Button::new(ElementId::Name(format!("hw-lang-{ix}").into()))
-                .label(*label)
-                .selected(ix == current_lang)
-        })
-        .collect();
     div()
         .flex()
         .items_center()
@@ -340,27 +322,6 @@ fn meta_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
                 .text_size(px(fs::META))
                 .text_color(ink.faint)
                 .child(t(L::HW_DEFAULT_ENABLED)),
-        )
-        .child(div().w(px(1.0)).h(px(16.0)).bg(ink.border))
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(t(L::HW_LANG_LABEL)),
-        )
-        .child(
-            ButtonGroup::new("hw-group-lang")
-                .outline()
-                .children(buttons)
-                .on_click(cx.listener(|this, ixs: &Vec<usize>, _, cx| {
-                    if let Some(ix) = ixs.first() {
-                        let language = match ix {
-                            1 => "zh",
-                            _ => "",
-                        };
-                        this.set_hotword_group_language(language, cx);
-                    }
-                })),
         )
         .child(
             div()

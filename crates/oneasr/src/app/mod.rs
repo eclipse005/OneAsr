@@ -2946,23 +2946,6 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    /// 改当前组的适用语言（`""` / `zh` / `en`）；不匹配的已绑定行立即解绑。
-    pub(crate) fn set_hotword_group_language(&mut self, language: &str, cx: &mut Context<Self>) {
-        let Some(id) = self.hotword_current() else {
-            return;
-        };
-        self.hotwords.set_group_language(&id, language);
-        self.refresh_hotword_dirty();
-        let hotwords = &self.hotwords;
-        for task in &mut self.tasks {
-            if task.hotword_group.as_deref() == Some(id.as_str()) {
-                task.hotword_group =
-                    reconcile_hotword_group(hotwords, &task.language, task.hotword_group.clone());
-            }
-        }
-        cx.notify();
-    }
-
     /// 「新任务默认用热词」开关；开启时若还没有默认组，就把当前组作为默认。
     pub(crate) fn set_default_hotword_enabled(&mut self, on: bool, cx: &mut Context<Self>) {
         let current = self.hotword_current();
