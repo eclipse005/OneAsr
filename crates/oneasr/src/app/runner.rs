@@ -85,6 +85,15 @@ pub fn build_args(settings: &Settings, task: &Task, app_root: &Path) -> Vec<Stri
     if !settings.output_srt {
         args.push("--no-srt".into());
     }
+    // 输出落点：GUI 的「保存到源文件旁边」与自定义目录必须显式带回 CLI。
+    // 缺失时 CLI 会按批处理约定把文件写进 {data-root}/output，界面设置等于没生效
+    // （2026-11-14 走查实测：源目录没有产物，output/ 里却多了一份）。
+    if settings.save_next_to_source {
+        args.push("--save-next-to-source".into());
+    } else {
+        args.push("--output-dir".into());
+        args.push(settings.output_dir.display().to_string());
+    }
     args.push("--preset".into());
     args.push(settings.subtitle_length_preset.clone());
     if script.is_none()
@@ -228,6 +237,30 @@ mod tests {
         for needle in ["--input", "--app-root", "--language", "--events=json"] {
             assert!(args.iter().any(|a| a == needle), "缺少 {needle}");
         }
+    }
+
+    /// 输出落点也是契约：开「源文件旁边」要带旗标，关掉要带自定义目录。
+    /// 断骨：删掉 `build_args` 里这两行的任意一支，对应断言会变红。
+    #[test]
+    fn output_placement_follows_settings() {
+        let mut s = settings();
+        s.save_next_to_source = true;
+        let args = build_args(&s, &task(), Path::new("C:/app"));
+        assert!(
+            args.iter().any(|a| a == "--save-next-to-source"),
+            "开了「源文件旁边」却没把旗标带给 CLI: {args:?}"
+        );
+        assert!(!args.iter().any(|a| a == "--output-dir"), "{args:?}");
+
+        let mut s = settings();
+        s.save_next_to_source = false;
+        s.output_dir = std::path::PathBuf::from("C:/out");
+        let args = build_args(&s, &task(), Path::new("C:/app"));
+        assert!(
+            args.windows(2).any(|w| w == ["--output-dir", "C:/out"]),
+            "关掉后没把自定义目录带给 CLI: {args:?}"
+        );
+        assert!(!args.iter().any(|a| a == "--save-next-to-source"));
     }
 
     /// 输出格式旗标与设置逐字一致；SRT 关闭时必须是 `--no-srt`。

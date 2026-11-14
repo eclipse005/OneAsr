@@ -43,6 +43,53 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
         list = list.child(row(app, task, cx));
     }
 
+    let banner = app.start_blocker().map(|reason| {
+        let short = if crate::i18n::is_model_reason(&reason) {
+            i18n::engine_reason(&reason).to_owned()
+        } else {
+            reason.clone()
+        };
+        div()
+            .id("queue-blocked")
+            .w_full()
+            .px(px(space::S4))
+            .py(px(space::S2))
+            .flex()
+            .items_center()
+            .gap(px(space::S2))
+            .bg(ink.warn_soft)
+            .border_b_1()
+            .border_color(ink.border)
+            .text_size(px(fs::META))
+            .text_color(ink.warn)
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .small()
+                    .text_color(ink.warn),
+            )
+            .child(div().flex_1().min_w_0().child(i18n::queue_blocked(&short)))
+            .child(
+                Button::new("queue-blocked-settings")
+                    .ghost()
+                    .small()
+                    .label(t(L::GUIDE_GO_SETTINGS))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.open_settings_models(cx);
+                    })),
+            )
+    });
+
+    if let Some(banner) = banner {
+        return div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(banner)
+            .child(list)
+            .into_any_element();
+    }
     list.into_any_element()
 }
 
@@ -182,16 +229,19 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                         .text_ellipsis()
                         .child(task.name.clone()),
                 )
-                // 第二行只写**事实**：大小与时长（跑起来时补一个百分比）；
-                // 完成后补总用时，悬停看每阶段（契约 #7 / #17）。
-                // 状态由右侧那个胶囊负责 —— 同一句话在一行里出现两次，
-                // 读的人会以为它们是两件事。
-                .child(row_facts(task, &ink)),
+                // 第二行：状态 + 事实（大小/时长/进度）。
+                // 状态贴着文件名，宽屏下不再出现「名字在左、状态在 1.3k px 外」
+                // 的串行；右侧只留可点的参数与动作。
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S2))
+                        .min_w_0()
+                        .child(status_tag(&status, task.status, &ink))
+                        .child(div().flex_1().min_w_0().child(row_facts(task, &ink))),
+                ),
         )
-        // 三段语义分开摆：可改的参数 / 只读的状态 / 能点的动作。
-        // 原来六种控件平铺成一条，读的人分不出哪个是输入、哪个是结果。
-        // 状态单独占一段：在文件名和参数按钮之间，右对齐并留出呼吸位。
-        .child(status_tag(&status, task.status, &ink))
         // 参数与文稿入口放在同一组：语言 / 热词 后移，与「加文稿」
         // 一起成为右侧可点的动作区；中间不再插分隔线。
         .child(
@@ -205,14 +255,14 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                 // 不把后面的开始 / 更多按钮顶来顶去。
                 .child(
                     div()
-                        .w(px(120.0))
+                        .w(px(150.0))
                         .flex_shrink_0()
                         .flex()
                         .justify_end()
                         .child(transcript_button(app, task, cx)),
                 )
                 // 运行 / 停止：整个产品最主要的一个动作，永远可见。
-                .child(run_button(task, cx))
+                .child(run_button(app, task, cx))
                 // 打开所在目录、删除收在 ⋯ 里，不再各占一个常驻按钮。
                 .child(more_menu(task, cx)),
         );
@@ -448,12 +498,9 @@ fn status_tag(status: &str, state: TaskStatus, ink: &Ink) -> Div {
         TaskStatus::Pending => (ink.faint, ink.muted),
     };
     div()
-        .w(px(168.0))
         .flex_shrink_0()
-        .mr(px(space::S4))
         .flex()
         .items_center()
-        .justify_end()
         .gap(px(space::S1))
         .overflow_hidden()
         .child(div().size(px(6.0)).rounded_full().bg(dot))
@@ -467,18 +514,24 @@ fn status_tag(status: &str, state: TaskStatus, ink: &Ink) -> Div {
         )
 }
 
-/// 行尾的运行 / 停止按钮。
-fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+/// 行尾的运行 / 停止按钮。挂文稿的行说的是「打轴」，不是「转写」。
+fn run_button(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let id = task.id.clone();
+    let aligning = task.transcript.is_some();
     match task.status {
         TaskStatus::Processing | TaskStatus::Queued => {
+            let label = if aligning {
+                t(L::TASK_STOP_ALIGN)
+            } else {
+                t(L::TASK_STOP)
+            };
             Button::new(ElementId::Name(format!("stop-{}", task.id).into()))
                 .ghost()
                 .small()
                 .h(px(size::CONTROL_ROW))
                 .icon(Icon::default().data(STOP_GLYPH))
-                .accessibility_label(t(L::TASK_STOP))
-                .tooltip(t(L::TASK_STOP))
+                .accessibility_label(label)
+                .tooltip(label)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.stop_task(&id, cx);
                 }))
@@ -486,17 +539,42 @@ fn run_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
         }
         _ => {
             let id = task.id.clone();
-            Button::new(ElementId::Name(format!("run-{}", task.id).into()))
+            let label = if aligning {
+                t(L::TASK_START_ALIGN)
+            } else {
+                t(L::TASK_START)
+            };
+            let mut button = Button::new(ElementId::Name(format!("run-{}", task.id).into()))
                 .ghost()
                 .small()
                 .h(px(size::CONTROL_ROW))
                 .icon(IconName::Play)
-                .accessibility_label(t(L::TASK_START))
-                .tooltip(t(L::TASK_START_THIS))
+                .accessibility_label(label)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.start_task(&id, cx);
-                }))
-                .into_any_element()
+                }));
+            if let Some(reason) = app.start_blocker_for(task) {
+                if i18n::is_model_reason(&reason) {
+                    // 模型问题由队列横幅解释；行按钮禁用并给短原因。
+                    let short = i18n::engine_reason(&reason).to_owned();
+                    button = button.disabled(true).tooltip(short);
+                } else {
+                    // 热词组为空这类「这一行」的问题：保留可点，点了在状态栏
+                    // 说清怎么改。禁用它会让原因藏进一个不显示的 tooltip。
+                    button = button.tooltip(if aligning {
+                        t(L::TASK_START_ALIGN)
+                    } else {
+                        t(L::TASK_START_THIS)
+                    });
+                }
+            } else {
+                button = button.tooltip(if aligning {
+                    t(L::TASK_START_ALIGN)
+                } else {
+                    t(L::TASK_START_THIS)
+                });
+            }
+            button.into_any_element()
         }
     }
 }
@@ -637,18 +715,27 @@ fn transcript_button(
     let attached = task.transcript.is_some();
     let locked = task.status.locks_transcript_actions();
     let id = task.id.clone();
-    let bg = if attached {
+    let dirty = task.transcript.as_ref().is_some_and(|t| t.dirty());
+    let bg = if dirty || attached {
         ink.accent_soft
     } else {
         ink.surface
     };
-    let fg = if attached { ink.accent_fg } else { ink.muted };
+    let fg = if dirty {
+        ink.warn
+    } else if attached {
+        ink.accent_fg
+    } else {
+        ink.muted
+    };
     let lines = task
         .transcript
         .as_ref()
         .map(|t| t.line_count())
         .unwrap_or_default();
-    let label = if attached {
+    let label = if dirty {
+        i18n::script_unsaved(lines)
+    } else if attached {
         i18n::script_lines(lines)
     } else {
         t(L::SCRIPT_ATTACH).to_owned()
@@ -729,13 +816,27 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .label(t(L::QUEUE_STOP_ALL))
             .min_w(px(104.0))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_all(cx))),
-        QueuePrimary::Start { enabled } => Button::new("start-all")
-            .primary()
-            .icon(IconName::Play)
-            .label(t(L::QUEUE_START_ALL))
-            .min_w(px(104.0))
-            .disabled(!enabled)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_all(cx))),
+        QueuePrimary::Start { enabled } => {
+            let blocked = app.start_blocker();
+            let mut button = Button::new("start-all")
+                .primary()
+                .icon(IconName::Play)
+                .label(t(L::QUEUE_START_ALL))
+                .min_w(px(104.0))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_all(cx)));
+            button = match blocked {
+                Some(reason) => {
+                    let short = if crate::i18n::is_model_reason(&reason) {
+                        i18n::engine_reason(&reason).to_owned()
+                    } else {
+                        reason
+                    };
+                    button.disabled(true).tooltip(short)
+                }
+                None => button.disabled(!enabled),
+            };
+            button
+        }
     };
 
     div()

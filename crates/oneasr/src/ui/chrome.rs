@@ -237,10 +237,10 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
     // 撤销优先于一切：刚清空 / 删行的这 5 秒里，用户最该看见的是「还能反悔」，
     // 而不是那条「已保存」或者队列摘要。
     let undo = app.undo_live();
-    // 有未保存的改动时先报这个：否则刚保存过的消息会一直挂着，
-    // 用户改完东西看到的还是"已保存"（实测反馈过）。
-    let dirty = app.hotword_dirty || app.settings_dirty;
-    let (fg, icon) = if dirty {
+    // 未保存提示只在“这一屏没有保存按钮”时出现，并带一个可点的去处：
+    // 队列/历史看到它时，用户能直接回到该保存的那一屏（走查 P1-5）。
+    let dirty = app.dirty_hint_text();
+    let (fg, icon) = if dirty.is_some() {
         (ink.warn, Some(IconName::TriangleAlert))
     } else {
         match app.notice.as_ref().map(|n| n.kind) {
@@ -256,8 +256,8 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
             UndoKind::Remove => t(L::ROW_REMOVED).to_owned(),
             UndoKind::Script => t(L::SCRIPT_REMOVED_UNDO).to_owned(),
         }
-    } else if dirty {
-        t(L::DIRTY_UNSAVED).to_owned()
+    } else if let Some(hint) = &dirty {
+        hint.clone()
     } else {
         app.notice
             .as_ref()
@@ -273,13 +273,13 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
     };
 
     // 提示文本本身可复制：路径、错误原因都能直接贴进 issue / 终端。
-    let copy_text = if undo.is_none() && !dirty {
-        app.notice.as_ref().map(|n| n.text.clone())
+    let copy_text = if undo.is_none() && dirty.is_none() {
+        app.notice.as_ref().map(|n| n.copy_text().to_owned())
     } else {
         None
     };
 
-    let left = if undo.is_some() {
+    let mut left = if undo.is_some() {
         div()
             .flex()
             .items_center()
@@ -297,13 +297,27 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
     } else {
         let mut row = div()
             .flex()
+            .flex_1()
+            .min_w_0()
+            .justify_end()
             .items_center()
             .gap(px(space::S2))
             .text_color(fg);
         if let Some(icon) = icon {
             row = row.child(Icon::new(icon).small().text_color(fg));
         }
-        row = row.child(div().text_color(fg).child(text.clone()));
+        row = row.child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(fg)
+                .child(text.clone()),
+        );
+        if dirty.is_some() {
+            row = row.child(crate::ui::confirm::dirty_action(cx));
+        }
         if let Some(copy) = copy_text {
             row = row.child(
                 Button::new("status-copy")
@@ -321,6 +335,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
         }
         row
     };
+    left = left.flex_1().min_w_0().justify_end();
 
     // 一次性提示 / 撤销条淡入：高频反馈 120ms，浮层性质的撤销条 180ms。
     // id 带上 notice 的时间戳，内容换了才会重播（oneshot 结束后同 id 不会再动）。

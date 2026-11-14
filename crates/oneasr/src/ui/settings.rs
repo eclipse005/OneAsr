@@ -54,6 +54,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .primary()
             .icon(IconName::Save)
             .label(t(L::S_SAVE))
+            .tooltip(t(L::SAVE_SHORTCUT))
             .disabled(!dirty)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.settings_save(cx))),
     )
@@ -80,6 +81,7 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .enumerate()
         .map(|(ix, label)| {
             Button::new(ElementId::Name(format!("settings-tab-{ix}").into()))
+                .ghost()
                 .label(*label)
                 .selected(ix == app.settings_tab)
         })
@@ -348,42 +350,20 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 None,
                 download_row(app, DownloadTarget::SenseVoice, &sensevoice_status, cx),
             ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .pt(px(space::S2))
-                    .border_t_1()
-                    .border_color(ink.border)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(px(fs::BODY))
-                                    .text_color(ink.fg)
-                                    .child(t(L::S_MODELS_RESET)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(fs::META))
-                                    .text_color(ink.faint)
-                                    .child(t(L::S_MODELS_RESET_DESC)),
-                            ),
-                    )
-                    .child(
-                        Button::new("settings-models-reset")
-                            .ghost()
-                            .icon(IconName::RotateCcw)
-                            .label(t(L::S_MODELS_RESET))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.reset_model_config(cx);
-                            })),
-                    ),
-            ),
+            // 重置属于表单的一部分：和上面三个目录一样走同一条标签/控件轴线，
+            // 不再飘到分区的右下角（宽屏下离标签 900px）。
+            .child(form_row(
+                &ink,
+                t(L::S_MODELS_RESET),
+                Some(t(L::S_MODELS_RESET_DESC)),
+                Button::new("settings-models-reset")
+                    .ghost()
+                    .icon(IconName::RotateCcw)
+                    .label(t(L::S_MODELS_RESET))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.reset_model_config(cx);
+                    })),
+            )),
     );
 
     // ── 推理 ──────────────────────────────────────────────
@@ -541,41 +521,19 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             })),
                     ),
             ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .pt(px(space::S2))
-                    .border_t_1()
-                    .border_color(ink.border)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(px(fs::BODY))
-                                    .text_color(ink.fg)
-                                    .child(t(L::S_RESET)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(fs::META))
-                                    .text_color(ink.faint)
-                                    .child(t(L::S_RESET_DESC)),
-                            ),
-                    )
-                    .child(
-                        Button::new("settings-reset")
-                            .ghost()
-                            .label(t(L::S_RESET))
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.settings_reset_default(window, cx);
-                            })),
-                    ),
-            ),
+            // 和模型页的重置一样走表单轴线：标签在 120、按钮在 424，
+            // 不再把“恢复默认”单独甩到分区最右边。
+            .child(form_row(
+                &ink,
+                t(L::S_RESET),
+                Some(t(L::S_RESET_DESC)),
+                Button::new("settings-reset")
+                    .ghost()
+                    .label(t(L::S_RESET))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.request_reset_default(cx);
+                    })),
+            )),
     );
 
     let active = match app.settings_tab {
@@ -782,6 +740,7 @@ fn model_choice_row(
         .iter()
         .map(|id| {
             Button::new(ElementId::Name(format!("{group}-{}", id.as_str()).into()))
+                .ghost()
                 .label(id.short_label())
                 .tooltip(id.label(lang))
                 .selected(*id == current)
@@ -1022,9 +981,11 @@ fn path_row_inner(
             .items_center()
             .gap(px(space::S2))
             .child(
+                // 固定字段宽：三行路径的「选择」按钮落在同一条竖轴上，
+                // 不再随路径长度左右跳（走查 P2-3）。
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .w(px(360.0))
+                    .flex_shrink_0()
                     .h(px(size::CONTROL_FIELD))
                     .flex()
                     .items_center()
@@ -1042,6 +1003,7 @@ fn path_row_inner(
                             .w_full()
                             .overflow_hidden()
                             .whitespace_nowrap()
+                            .text_ellipsis()
                             .child(path.to_owned()),
                     ),
             )
@@ -1062,6 +1024,7 @@ fn seg3(
         .enumerate()
         .map(|(ix, label)| {
             Button::new(ElementId::Name(format!("{id}-{ix}").into()))
+                .ghost()
                 .label(label)
                 .selected(ix == selected)
         })
@@ -1090,6 +1053,7 @@ fn seg2(
         .enumerate()
         .map(|(ix, label)| {
             Button::new(ElementId::Name(format!("{id}-{ix}").into()))
+                .ghost()
                 .label(label)
                 .selected(ix == selected)
         })

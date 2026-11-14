@@ -99,11 +99,17 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .border_t_1()
         .border_color(ink.border);
 
-    // ① 模型：两步动作都保留，全部就绪后降为次要动作（不再像"还缺这一步"）。
+    // ① 模型：两个动作都指向**缺的那一个**。只缺对齐器时把 ASR 目录
+    // 再选一遍是无效动作（走查 P2-1 的兄弟问题）。
+    let (missing_dir, missing_download) = if !asr.ready {
+        (DirTarget::Asr, DownloadTarget::Asr)
+    } else {
+        (DirTarget::Aligner, DownloadTarget::Aligner)
+    };
     let pick_model = Button::new("guide-pick-model")
         .icon(IconName::FolderOpen)
         .label(t(L::GUIDE_PICK_MODEL))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_dir(DirTarget::Asr, cx)));
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_dir(missing_dir, cx)));
     let settings_btn = Button::new("guide-open-settings")
         .ghost()
         .icon(IconName::Settings)
@@ -112,9 +118,9 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let download_btn = Button::new("guide-download")
         .icon(IconName::Download)
         .label(t(L::GUIDE_DOWNLOAD))
-        .on_click(
-            cx.listener(|this, _: &ClickEvent, _, cx| this.download_model(DownloadTarget::Asr, cx)),
-        );
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.download_model(missing_download, cx)
+        }));
     let mut model_actions = div()
         .flex()
         .items_center()
@@ -125,7 +131,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             pick_model.secondary()
         });
     // 模型不在位时把“下载”直接给出来，不用先去设置屏找（契约 #78）。
-    if !asr.ready {
+    if !models_ready {
         model_actions = model_actions.child(download_btn.secondary());
     } else {
         model_actions = model_actions.child(download_btn.ghost());
@@ -134,15 +140,16 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     steps = steps.child(step(
         "1",
         models_ready,
-        t(L::GUIDE_STEP_MODEL),
+        t(L::GUIDE_STEP_MODEL).to_owned(),
         if models_ready {
             i18n::guide_models_ready(&asr.label, &aligner.label)
         } else {
             let missing = if !asr.ready { &asr } else { &aligner };
-            missing
-                .reason
-                .clone()
-                .unwrap_or_else(|| i18n::guide_model_missing(&missing.label))
+            // 状态栏放短句；core 的完整文件名清单留在日志/复制里。
+            i18n::guide_model_short(
+                &missing.label,
+                i18n::engine_reason(missing.reason.as_deref().unwrap_or("")),
+            )
         },
         model_actions,
         &ink,
@@ -156,7 +163,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     steps = steps.child(step(
         "2",
         formats > 0,
-        t(L::GUIDE_STEP_OUTPUT),
+        t(L::GUIDE_STEP_OUTPUT).to_owned(),
         if formats > 0 {
             i18n::guide_formats(formats)
         } else {
@@ -175,10 +182,15 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .icon(IconName::Plus)
         .label(t(L::GUIDE_ADD_FILE))
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx)));
+    let file_title = if done > 0 {
+        t(L::GUIDE_STEP_FILE_MORE)
+    } else {
+        t(L::GUIDE_STEP_FILE)
+    };
     steps = steps.child(step(
         "3",
         done > 0,
-        t(L::GUIDE_STEP_FILE),
+        file_title.to_owned(),
         if done > 0 {
             i18n::guide_done(done)
         } else {
@@ -188,6 +200,26 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             add_btn.ghost()
         } else {
             add_btn.secondary()
+        },
+        &ink,
+    ));
+
+    // ④ 文稿对齐：产品的第二条核心路径；指南不能只讲“转写”。
+    let script_btn = Button::new("guide-script")
+        .icon(IconName::FileText)
+        .label(t(L::GUIDE_GO_SCRIPT))
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.go_screen(crate::ui::Screen::Transcript, window, cx);
+        }));
+    steps = steps.child(step(
+        "4",
+        models_ready,
+        t(L::GUIDE_STEP_SCRIPT).to_owned(),
+        t(L::GUIDE_SCRIPT_HINT).to_owned(),
+        if all_ready {
+            script_btn.ghost()
+        } else {
+            script_btn.secondary()
         },
         &ink,
     ));
@@ -225,7 +257,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 fn step(
     index: &'static str,
     ok: bool,
-    title: &'static str,
+    title: String,
     detail: String,
     action: impl IntoElement,
     ink: &crate::design::Ink,

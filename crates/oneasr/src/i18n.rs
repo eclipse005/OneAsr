@@ -41,7 +41,6 @@ pub mod L {
     pub const ENGINE_NO_MODEL: Str = Str::new("模型缺失", "model missing");
     pub const ENGINE_MODEL_PARTIAL: Str = Str::new("模型不完整", "model incomplete");
     pub const ENGINE_NOT_READY: Str = Str::new("未就绪", "not ready");
-    pub const DIRTY_UNSAVED: Str = Str::new("有未保存的改动", "Unsaved changes");
     /// 状态栏提示的复制入口（路径、错误原因）。
     pub const TIP_HINT_COPY: Str = Str::new("点击复制", "Click to copy");
     pub const HINT_COPIED: Str = Str::new("已复制", "Copied");
@@ -315,8 +314,8 @@ pub mod L {
     // ---- 指南屏 ----
     pub const GUIDE_TITLE: Str = Str::new("开始使用", "Get started");
     pub const GUIDE_HINT: Str = Str::new(
-        "三步之后，音频就变成字幕",
-        "Three steps from audio to subtitles",
+        "设好模型与格式，音视频就能变成字幕；带文稿还能自动打轴",
+        "Set up models and formats, then audio becomes subtitles; add a script to auto-align",
     );
     pub const GUIDE_STEP_MODEL: Str = Str::new("模型", "Models");
     pub const GUIDE_STEP_OUTPUT: Str = Str::new("输出格式", "Output format");
@@ -332,8 +331,8 @@ pub mod L {
     );
     pub const GUIDE_ADD_FILE: Str = Str::new("添加文件", "Add files");
     pub const GUIDE_ALL_READY: Str = Str::new(
-        "全部就绪，可以开始转写了",
-        "All set — you can start transcribing",
+        "全部就绪，可以开始转写或打轴了",
+        "All set — transcribe or align",
     );
     pub const GUIDE_STEPS_LEFT: Str = Str::new("还差几步就能开始", "A few steps to go");
     pub const GUIDE_PICK_MODEL: Str = Str::new("选择模型目录", "Choose model folder");
@@ -544,6 +543,150 @@ pub mod L {
         Str::new("已更新路径（记得保存）", "Folder updated (save to apply)");
     pub const GROUP_NAME: Str = Str::new("组名", "Group name");
     pub const NOT_NEEDED_TXT: Str = Str::new("纯文本输出时不需要", "Not needed for TXT-only runs");
+
+    // ---- 未保存改动 / 退出守卫 ----
+    pub const DIRTY_SETTINGS: Str = Str::new("设置有未保存的改动", "Settings have unsaved changes");
+    pub const DIRTY_HOTWORDS: Str = Str::new("热词有未保存的改动", "Hotwords have unsaved changes");
+    pub const DIRTY_SCRIPT: Str = Str::new("文稿有未保存的改动", "Script has unsaved changes");
+    pub const DIRTY_SCRIPT_OF: Str = Str::new("的文稿", "'s script");
+    pub const DIRTY_GO_SAVE: Str = Str::new("去保存", "Save");
+    pub const SAVE_SHORTCUT: Str = Str::new("保存（Ctrl+S）", "Save (Ctrl+S)");
+    pub const SAVED_ALL: Str = Str::new("已保存", "Saved");
+    pub const QUIT_UNSAVED_TITLE: Str =
+        Str::new("退出前还有未保存的改动", "Unsaved changes before quitting");
+    pub const QUIT_RUNNING_TITLE: Str = Str::new("任务还在运行", "A task is still running");
+    pub const QUIT_SAVE_EXIT: Str = Str::new("保存并退出", "Save and quit");
+    pub const QUIT_DISCARD_EXIT: Str = Str::new("放弃并退出", "Discard and quit");
+    pub const QUIT_STOP_EXIT: Str = Str::new("停止并退出", "Stop and quit");
+    pub const QUIT_KEEP_EDITING: Str = Str::new("继续编辑", "Keep editing");
+    pub const QUIT_SAVE_FAILED: Str =
+        Str::new("保存失败，已取消退出", "Save failed; quit cancelled");
+    pub const QUIT_RUNNING_BODY: Str = Str::new(
+        "还有任务在运行，退出会先停止它。",
+        "A task is running; quitting will stop it first.",
+    );
+    pub const QUIT_UNSAVED_BODY: Str = Str::new("未保存：", "Unsaved: ");
+    pub const POLISH_TITLE: Str =
+        Str::new("把文稿收成字幕体？", "Polish the script for subtitles?");
+    pub const POLISH_BODY: Str = Str::new(
+        "会把逗号、句号收成空格，并统一全半角；点「保存文稿」后才写入源文件。",
+        "This turns commas and periods into spaces and normalizes width; the source file changes only after you save.",
+    );
+    pub const POLISH_OK: Str = Str::new("美化", "Polish");
+    pub const RESET_SETTINGS_TITLE: Str =
+        Str::new("恢复全部默认设置？", "Restore all default settings?");
+    pub const RESET_SETTINGS_BODY: Str = Str::new(
+        "所有设置会回到默认值；界面语言保持不变，点「保存」后才落盘。",
+        "All settings return to their defaults; the UI language is kept and nothing is written until you save.",
+    );
+    pub const RESET_SETTINGS_OK: Str = Str::new("恢复默认", "Restore defaults");
+    pub const HW_DELETE_TITLE: Str = Str::new("删除这个词组？", "Delete this group?");
+    pub const HW_DELETE_OK: Str = Str::new("删除词组", "Delete group");
+    pub const HISTORY_COL_MODE: Str = Str::new("类型", "Type");
+    pub const HISTORY_LOCAL_ONLY: Str = Str::new(
+        "仅列本机保留的记录；累计见统计",
+        "Only records kept on this device; totals are in Stats",
+    );
+    pub const SPLIT_NO_CHANGE: Str =
+        Str::new("当前正文无需断句", "This script needs no re-splitting");
+    pub const TASK_START_ALIGN: Str = Str::new("开始打轴", "Start aligning");
+    pub const TASK_STOP_ALIGN: Str = Str::new("停止打轴", "Stop aligning");
+    pub const GUIDE_STEP_SCRIPT: Str = Str::new("文稿对齐", "Align a script");
+    pub const GUIDE_SCRIPT_HINT: Str = Str::new(
+        "音视频 + 同名 TXT / SRT 一起拖入，自动打轴；也可以逐行改稿",
+        "Drop audio/video with a same-name TXT / SRT to auto-align; edit lines if needed",
+    );
+    pub const GUIDE_STEP_FILE_MORE: Str = Str::new("继续转写或打轴", "Transcribe or align another");
+    pub const GUIDE_GO_SCRIPT: Str = Str::new("去文稿", "Open script");
+}
+
+/// `frankenstein.mp4 的文稿` / `script of frankenstein.mp4`。
+pub fn dirty_script_of(name: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{name}{}", t(L::DIRTY_SCRIPT_OF)),
+        UiLang::En => format!("script of {name}"),
+    }
+}
+
+/// 状态栏「去保存」前的整句：`设置有未保存的改动` / `Settings have unsaved changes`。
+pub fn dirty_settings() -> String {
+    t(L::DIRTY_SETTINGS).to_owned()
+}
+pub fn dirty_hotwords() -> String {
+    t(L::DIRTY_HOTWORDS).to_owned()
+}
+pub fn dirty_script(name: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{name} {}", t(L::DIRTY_SCRIPT)),
+        UiLang::En => format!("{name}: {}", t(L::DIRTY_SCRIPT)),
+    }
+}
+
+/// 退出确认的正文：未保存项列表 + 运行中提示。
+pub fn quit_body(parts: &[String], running: bool) -> String {
+    let mut out = String::new();
+    if !parts.is_empty() {
+        out.push_str(t(L::QUIT_UNSAVED_BODY));
+        out.push_str(&parts.join(match ui_lang() {
+            UiLang::Zh => "、",
+            UiLang::En => ", ",
+        }));
+        out.push('\n');
+    }
+    if running {
+        out.push_str(t(L::QUIT_RUNNING_BODY));
+    }
+    out
+}
+
+/// 队列顶部的阻止横幅：短原因 + 下一步。
+pub fn queue_blocked(short: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("模型还没就绪（{short}）。先选择目录或下载权重，再开始。"),
+        UiLang::En => {
+            format!("Models are not ready ({short}). Choose a folder or download weights first.")
+        }
+    }
+}
+
+/// 指南第一步的短原因：带模型名，不搬 core 的整句文件名清单。
+pub fn guide_model_short(label: &str, reason: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{label} 未就绪（{reason}）"),
+        UiLang::En => format!("{label} is not ready ({reason})"),
+    }
+}
+
+/// `已保存 3 项` / `Saved 3 items`。
+pub fn saved_all(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{} {n} 项", t(L::SAVED_ALL)),
+        UiLang::En => format!("{} {n} items", t(L::SAVED_ALL)),
+    }
+}
+
+/// 删除热词组前的正文：`词组「X」（4 个词）将被删除；保存热词后生效。`
+pub fn hotword_delete_body(name: &str, n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("词组「{name}」（{n} 个词）会被删除；保存热词后生效。"),
+        UiLang::En => {
+            format!("Group \"{name}\" ({n} words) will be deleted; save hotwords to apply.")
+        }
+    }
+}
+
+/// 状态栏/队列行稿件的脏标记：`243 行 · 未保存` / `243 lines · unsaved`。
+pub fn script_unsaved(lines: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{lines} 行 · {}", t(L::TR_UNSAVED)),
+        UiLang::En => format!("{lines} lines · {}", t(L::TR_UNSAVED)),
+    }
+}
+
+/// core 的模型错误（含“模型/权重”关键词）才需要收成短句；
+/// 热词组的「还没有词」不是模型问题，原文要保留。
+pub fn is_model_reason(reason: &str) -> bool {
+    reason.contains("模型") || reason.contains("权重")
 }
 
 /// 状态栏引擎 chip 的尾词：为什么不行（两三个字），而不是整句错误。
@@ -560,8 +703,8 @@ pub fn engine_reason(reason: &str) -> &'static str {
 /// `转写中 · 0.6B · 42%` / `Transcribing · 0.6B · 42%`（状态栏进度）。
 pub fn status_running(label: &str, pct: u32) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("转写中 · {label} · {pct}%"),
-        UiLang::En => format!("Transcribing · {label} · {pct}%"),
+        UiLang::Zh => format!("进行中 · {label} · {pct}%"),
+        UiLang::En => format!("Working · {label} · {pct}%"),
     }
 }
 
@@ -681,6 +824,14 @@ pub fn transcript_cue_mismatch(lines: usize, cues: usize) -> String {
 }
 
 /// `文稿保存失败：…` / `Could not save the script: …`。
+/// 启动对齐前发现文稿没保存、且写回失败：任务不开始，原因说清楚。
+pub fn script_save_blocked(reason: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("文稿保存失败，任务未开始：{reason}"),
+        UiLang::En => format!("Could not save the script, so the task did not start: {reason}"),
+    }
+}
+
 pub fn transcript_save_failed(reason: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("文稿保存失败：{reason}"),
@@ -918,13 +1069,6 @@ pub fn guide_models_ready(asr: &str, aligner: &str) -> String {
 }
 
 /// `Qwen3-ASR-0.6B 未就绪` / `Qwen3-ASR-0.6B not ready`。
-pub fn guide_model_missing(label: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("{label} 未就绪"),
-        UiLang::En => format!("{label} not ready"),
-    }
-}
-
 /// `今年只有 2 天有记录` / `Only 2 active days this year`。
 pub fn stats_low_data(days: usize) -> String {
     match ui_lang() {
@@ -1095,6 +1239,14 @@ mod tests {
         // 不能把内部英文短语（日志口径）漏到界面上。
         assert!(!zh.contains("network unavailable"), "{zh}");
         assert!(!http.contains("GitHub responded"), "{http}");
+    }
+
+    /// 只有模型/权重类错误才收短句；空热词组的原因要原样留着。
+    #[test]
+    fn model_reason_is_scoped() {
+        assert!(is_model_reason("语音识别模型文件不完整: 缺少 x"));
+        assert!(is_model_reason("对齐 权重不在位"));
+        assert!(!is_model_reason("热词组「组 2」还没有词"));
     }
 
     /// 引擎原因的归类只看关键字，不看整句：core 的完整错误会带着

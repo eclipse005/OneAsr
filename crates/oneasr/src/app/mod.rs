@@ -16,8 +16,11 @@ use oneasr_core::settings::Settings;
 use crate::app::task::{Task, TaskStatus, accept_input_path};
 use crate::i18n::L;
 
+pub mod confirm;
 pub mod runner;
 pub mod task;
+
+use confirm::{Confirm, ConfirmKind};
 
 /// 文稿参考线一次拖动过程中的状态。
 pub(crate) struct GuideDrag {
@@ -50,6 +53,8 @@ pub(crate) struct Notice {
     pub(crate) at: Instant,
     /// 结果类提示（导出完成）不自动消失：用户要看到“导出了几个文件”。
     sticky: bool,
+    /// 给“复制”用的完整原文：状态栏只展示短句，日志/工单要的是完整路径与缺了哪些文件。
+    pub(crate) detail: Option<String>,
 }
 
 impl Notice {
@@ -59,6 +64,7 @@ impl Notice {
             text: text.into(),
             at: Instant::now(),
             sticky: false,
+            detail: None,
         }
     }
     pub(crate) fn ok(text: impl Into<String>) -> Self {
@@ -67,6 +73,7 @@ impl Notice {
             text: text.into(),
             at: Instant::now(),
             sticky: false,
+            detail: None,
         }
     }
 
@@ -77,6 +84,7 @@ impl Notice {
             text: text.into(),
             at: Instant::now(),
             sticky: true,
+            detail: None,
         }
     }
     pub(crate) fn warn(text: impl Into<String>) -> Self {
@@ -85,6 +93,7 @@ impl Notice {
             text: text.into(),
             at: Instant::now(),
             sticky: false,
+            detail: None,
         }
     }
     pub(crate) fn error(text: impl Into<String>) -> Self {
@@ -93,7 +102,18 @@ impl Notice {
             text: text.into(),
             at: Instant::now(),
             sticky: false,
+            detail: None,
         }
+    }
+
+    /// 完整细节只给“复制”，不拿它撑满状态栏。
+    pub(crate) fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub(crate) fn copy_text(&self) -> &str {
+        self.detail.as_deref().unwrap_or(&self.text)
     }
 
     /// 会不会自己消失（规范：一次性提示 3 秒，警告与错误不自动消失）。
@@ -103,7 +123,7 @@ impl Notice {
 }
 
 /// 清空 / 删行之后还能反悔多久。队列是用户的劳动成果，误点一次不该清零。
-pub(crate) const UNDO_WINDOW: Duration = Duration::from_secs(5);
+pub(crate) const UNDO_WINDOW: Duration = Duration::from_secs(10);
 
 /// 有任务在跑时，「清空」要点两次（契约 #14：需确认，确认后先停再清）。
 /// 不用模态弹窗：第二声点就是确认，误点第一次不会丢东西。
@@ -114,6 +134,17 @@ pub(crate) fn clear_needs_confirm(tasks: &[Task]) -> bool {
     tasks
         .iter()
         .any(|t| matches!(t.status, TaskStatus::Processing | TaskStatus::Queued))
+}
+
+/// 模型类阻断的提示：状态栏只放短句，完整文件名/路径进“复制”。
+/// 热词组为空之类的短原因原样保留。
+fn blocked_notice(reason: String) -> Notice {
+    let short = if crate::i18n::is_model_reason(&reason) {
+        crate::i18n::engine_reason(&reason).to_owned()
+    } else {
+        reason.clone()
+    };
+    Notice::warn(short).with_detail(reason)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -373,6 +404,8 @@ pub(crate) struct OneAsrApp {
     pub(crate) history_export: Option<HistoryExport>,
     /// 当前这一批的成败计数（None = 没在跑一批）。
     batch: Option<BatchState>,
+    /// 需要用户明确回答一次的破坏性动作（退出守卫 / 美化 / 删热词组）。
+    pub(crate) confirm: Option<Confirm>,
     /// 上一个 Done/Failed 之后是否已经推进过队列（防 Exited 重复推进）。
     advanced: bool,
     /// 当前这条任务的墙钟开始时间（账本要记处理耗时）。
@@ -692,6 +725,7 @@ impl OneAsrApp {
             history_query: String::new(),
             history_export: None,
             batch: None,
+            confirm: None,
             advanced: false,
             run_started: None,
             tx,
@@ -703,7 +737,7 @@ impl OneAsrApp {
         if app.notice.is_none()
             && let Err(reason) = app.settings.can_start()
         {
-            app.notice = Some(Notice::warn(reason));
+            app.notice = Some(blocked_notice(reason));
         }
         app.start_pump(cx);
         if !initial.is_empty() {
@@ -725,9 +759,23 @@ impl OneAsrApp {
                         let _ = this.update(cx, |_, cx| crate::tray::show_window(cx));
                     }
                     Some(crate::tray::TrayCommand::Quit) => {
-                        crate::tray::shutdown();
-                        let _ = this.update(cx, |_, cx| cx.quit());
-                        break;
+                        // 托盘退出也是退出：有未保存/运行中时把窗口叫回来问一声。
+                        let quit_now = this.update(cx, |this, cx| match this.close_guard() {
+                            Some(confirm) => {
+                                this.confirm = Some(confirm);
+                                crate::tray::show_window(cx);
+                                cx.notify();
+                                false
+                            }
+                            None => {
+                                crate::tray::shutdown();
+                                cx.quit();
+                                true
+                            }
+                        });
+                        if quit_now.unwrap_or(true) {
+                            break;
+                        }
                     }
                     None => {}
                 }
@@ -865,8 +913,13 @@ impl OneAsrApp {
                     .find(|t| t.id == id && t.script().map(|s| s.text()) == Some(input.as_str()))
                     .and_then(|t| t.script_mut())
                 {
+                    let changed = text != input;
                     st.set_text(text);
-                    self.notice = Some(Notice::ok(crate::i18n::t(L::SPLIT_DONE)));
+                    self.notice = Some(if changed {
+                        Notice::ok(crate::i18n::t(L::SPLIT_DONE))
+                    } else {
+                        Notice::info(crate::i18n::t(L::SPLIT_NO_CHANGE))
+                    });
                 }
                 cx.notify();
             }
@@ -1511,8 +1564,39 @@ impl OneAsrApp {
         cx.notify();
     }
 
+    /// 「美化」会改写用户手上的正文：先问一次，再说怎么改。
+    ///
+    /// 这不是多余的一步——它会吃掉逗号/句号，点保存就写回源文件。
+    pub(crate) fn request_polish(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.confirm.is_some() {
+            return;
+        }
+        if self
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.script())
+            .is_none()
+        {
+            return;
+        }
+        self.confirm = Some(Confirm {
+            kind: ConfirmKind::Polish {
+                task: id.to_owned(),
+            },
+            title: crate::i18n::t(L::POLISH_TITLE).to_owned(),
+            body: crate::i18n::t(L::POLISH_BODY).to_owned(),
+            primary: crate::i18n::t(L::POLISH_OK).to_owned(),
+            secondary: None,
+            cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
+            primary_danger: false,
+            secondary_danger: false,
+        });
+        cx.notify();
+    }
+
     /// 整稿美化：标点、全半角、中英之间加空格，不改行。
-    pub(crate) fn polish(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn polish_now(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(st) = self
             .tasks
             .iter_mut()
@@ -1600,6 +1684,11 @@ impl OneAsrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 切到另一行前先把上一行提交掉。旧实现直接换掉 `transcript_edit`，
+        // 输入框里的文字随旧 state 一起被丢掉（2026-11-14 复现）。
+        if self.transcript_edit.is_some() {
+            self.commit_transcript_line(cx);
+        }
         let Some((locked, line)) = self.tasks.iter().find(|t| t.id == id).and_then(|t| {
             t.script().map(|st| {
                 (
@@ -1711,8 +1800,29 @@ impl OneAsrApp {
         let Some(row) = self.tasks.iter().find(|t| t.id == id).cloned() else {
             return;
         };
+        // 跑的就是屏幕上这一份：文稿有未保存编辑时先落盘。
+        // 写不进去就不开始——静默用旧稿比报错更难发现（走查 P1-1）。
+        let needs_save = self
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.transcript.as_ref())
+            .is_some_and(|s| s.dirty());
+        if needs_save {
+            let outcome = self
+                .tasks
+                .iter_mut()
+                .find(|t| t.id == id)
+                .and_then(|t| t.transcript.as_mut())
+                .map(|s| s.save());
+            if let Some(Err(err)) = outcome {
+                self.notice = Some(Notice::error(crate::i18n::script_save_blocked(&err)));
+                cx.notify();
+                return;
+            }
+        }
         if let Some(reason) = self.start_blocker_for(&row) {
-            self.notice = Some(Notice::warn(reason));
+            self.notice = Some(blocked_notice(reason));
             cx.notify();
             return;
         }
@@ -2362,6 +2472,15 @@ mod tests {
         assert!(!duplicate);
     }
 
+    /// 状态栏只放短句；“复制”要拿到完整原文（路径、缺了哪些文件）。
+    #[test]
+    fn notice_copy_uses_the_full_detail() {
+        let notice = Notice::warn("模型不完整").with_detail("语音识别模型文件不完整：D:/m");
+        assert_eq!(notice.copy_text(), "语音识别模型文件不完整：D:/m");
+        let plain = Notice::warn("热词组还没有词");
+        assert_eq!(plain.copy_text(), "热词组还没有词");
+    }
+
     /// 导出结果提示要常驻：3 秒就消失会让用户以为没导出成功。
     #[test]
     fn export_notice_stays_until_the_next_one() {
@@ -2905,6 +3024,24 @@ impl OneAsrApp {
         cx.notify();
     }
 
+    /// 「恢复默认」是全量改动：先确认，再走可放弃的内存修改。
+    pub(crate) fn request_reset_default(&mut self, cx: &mut Context<Self>) {
+        if self.confirm.is_some() {
+            return;
+        }
+        self.confirm = Some(Confirm {
+            kind: ConfirmKind::ResetSettings,
+            title: crate::i18n::t(L::RESET_SETTINGS_TITLE).to_owned(),
+            body: crate::i18n::t(L::RESET_SETTINGS_BODY).to_owned(),
+            primary: crate::i18n::t(L::RESET_SETTINGS_OK).to_owned(),
+            secondary: None,
+            cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
+            primary_danger: true,
+            secondary_danger: false,
+        });
+        cx.notify();
+    }
+
     /// 恢复默认：只改内存，保存才落盘（与其它字段一致）。
     pub(crate) fn settings_reset_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let keep_ui = self.settings.ui_language.clone();
@@ -2915,6 +3052,243 @@ impl OneAsrApp {
         self.settings_dirty = true;
         self.notice = Some(Notice::info(crate::i18n::t(L::DEFAULTS_RESTORED)));
         cx.notify();
+    }
+
+    /// 未保存的来源：设置 / 热词 / 某一行文稿。三个屏幕各管一半，
+    /// 但退出与「全部保存」需要一份统一的清单。
+    fn unsaved_parts(&self) -> Vec<String> {
+        let mut parts = Vec::new();
+        if self.settings_dirty {
+            parts.push(crate::i18n::t(L::NAV_SETTINGS).to_owned());
+        }
+        if self.hotword_dirty {
+            parts.push(crate::i18n::t(L::NAV_HOTWORDS).to_owned());
+        }
+        for task in &self.tasks {
+            if task.script().is_some_and(|s| s.dirty()) {
+                parts.push(crate::i18n::dirty_script_of(&task.name));
+            }
+        }
+        parts
+    }
+
+    pub(crate) fn has_unsaved(&self) -> bool {
+        self.settings_dirty
+            || self.hotword_dirty
+            || self
+                .tasks
+                .iter()
+                .any(|t| t.script().is_some_and(|s| s.dirty()))
+    }
+
+    /// 状态栏的未保存提示：**只在不拥有这份保存按钮的屏幕上出现**。
+    ///
+    /// 设置/热词/文稿三个屏各自有明确的保存入口；在队列/历史再挂
+    /// 「有未保存的改动」只会让人找不到改的是哪一份（走查 P1-5）。
+    /// 这里给出的永远是“有归属 + 可跳转”的一句。
+    pub(crate) fn dirty_hint_text(&self) -> Option<String> {
+        let owned_here = match self.screen {
+            crate::ui::Screen::Settings => self.settings_dirty,
+            crate::ui::Screen::Hotwords => self.hotword_dirty,
+            crate::ui::Screen::Transcript => self
+                .selected_task()
+                .and_then(|t| t.script())
+                .is_some_and(|s| s.dirty()),
+            _ => false,
+        };
+        if owned_here {
+            return None;
+        }
+        if self.settings_dirty {
+            return Some(crate::i18n::dirty_settings());
+        }
+        if self.hotword_dirty {
+            return Some(crate::i18n::dirty_hotwords());
+        }
+        self.tasks
+            .iter()
+            .find(|t| t.script().is_some_and(|s| s.dirty()))
+            .map(|t| crate::i18n::dirty_script(&t.name))
+    }
+
+    /// 点状态栏的「去保存」：落到真正能保存的那一屏（文稿还要选中那一行）。
+    pub(crate) fn go_dirty_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_dirty {
+            self.go_screen(crate::ui::Screen::Settings, window, cx);
+        } else if self.hotword_dirty {
+            self.go_screen(crate::ui::Screen::Hotwords, window, cx);
+        } else if let Some(id) = self
+            .tasks
+            .iter()
+            .find(|t| t.script().is_some_and(|s| s.dirty()))
+            .map(|t| t.id.clone())
+        {
+            self.selected = Some(id);
+            self.go_screen(crate::ui::Screen::Transcript, window, cx);
+        }
+    }
+
+    /// 保存全部未保存：设置、热词、每一条脏文稿。成功返回条数；
+    /// 失败把「哪一份 + 为什么」一起返回，成功的部分已经落盘。
+    pub(crate) fn save_all_dirty(&mut self, cx: &mut Context<Self>) -> Result<usize, String> {
+        let mut saved = 0usize;
+        let mut errors: Vec<String> = Vec::new();
+        if self.settings_dirty {
+            match self.settings.save() {
+                Ok(_) => {
+                    oneasr_core::i18n::set_ui_lang(self.settings.resolved_ui_language());
+                    self.settings_snapshot = self.settings.clone();
+                    self.settings_dirty = false;
+                    saved += 1;
+                }
+                Err(err) => errors.push(format!("{}：{err}", crate::i18n::t(L::NAV_SETTINGS))),
+            }
+        }
+        if self.hotword_dirty {
+            match self.hotwords.save() {
+                Ok(_) => {
+                    self.hotwords_saved = self.hotwords.clone();
+                    self.hotword_dirty = false;
+                    saved += 1;
+                }
+                Err(err) => errors.push(format!("{}：{err}", crate::i18n::t(L::NAV_HOTWORDS))),
+            }
+        }
+        let dirty_scripts: Vec<(String, String)> = self
+            .tasks
+            .iter()
+            .filter(|t| t.script().is_some_and(|s| s.dirty()))
+            .map(|t| (t.id.clone(), t.name.clone()))
+            .collect();
+        for (id, name) in dirty_scripts {
+            let outcome = self
+                .tasks
+                .iter_mut()
+                .find(|t| t.id == id)
+                .and_then(|t| t.script_mut())
+                .map(|st| st.save());
+            match outcome {
+                Some(Ok(())) => saved += 1,
+                Some(Err(err)) => errors.push(format!("{name}：{err}")),
+                None => {}
+            }
+        }
+        if errors.is_empty() {
+            if saved > 0 {
+                self.beep(crate::sfx::Sfx::Click);
+                self.notice = Some(Notice::ok(crate::i18n::saved_all(saved)));
+            }
+            cx.notify();
+            Ok(saved)
+        } else {
+            cx.notify();
+            Err(errors.join("；"))
+        }
+    }
+
+    /// Ctrl+S：只做「保存全部」，不猜用户想保存哪一份。
+    pub(crate) fn save_shortcut(&mut self, cx: &mut Context<Self>) {
+        if !self.has_unsaved() {
+            return;
+        }
+        if let Err(err) = self.save_all_dirty(cx) {
+            self.notice = Some(Notice::error(err));
+            cx.notify();
+        }
+    }
+
+    /// 关窗前的守卫：有未保存或还有任务在跑时，交给确认层。
+    pub(crate) fn close_guard(&self) -> Option<Confirm> {
+        let parts = self.unsaved_parts();
+        let running = self.child.is_some()
+            || self
+                .tasks
+                .iter()
+                .any(|t| matches!(t.status, TaskStatus::Processing | TaskStatus::Queued));
+        if parts.is_empty() && !running {
+            return None;
+        }
+        let unsaved = !parts.is_empty();
+        let title = if unsaved {
+            crate::i18n::t(L::QUIT_UNSAVED_TITLE)
+        } else {
+            crate::i18n::t(L::QUIT_RUNNING_TITLE)
+        };
+        Some(Confirm {
+            kind: ConfirmKind::Quit { running },
+            title: title.to_owned(),
+            body: crate::i18n::quit_body(&parts, running),
+            primary: if unsaved {
+                crate::i18n::t(L::QUIT_SAVE_EXIT).to_owned()
+            } else {
+                crate::i18n::t(L::QUIT_STOP_EXIT).to_owned()
+            },
+            secondary: unsaved.then(|| crate::i18n::t(L::QUIT_DISCARD_EXIT).to_owned()),
+            cancel: crate::i18n::t(L::QUIT_KEEP_EDITING).to_owned(),
+            primary_danger: !unsaved,
+            secondary_danger: true,
+        })
+    }
+
+    pub(crate) fn confirm_cancel(&mut self, cx: &mut Context<Self>) {
+        if self.confirm.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn confirm_primary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(confirm) = self.confirm.take() else {
+            return;
+        };
+        match confirm.kind {
+            ConfirmKind::Quit { running } => {
+                if self.has_unsaved() {
+                    match self.save_all_dirty(cx) {
+                        Ok(_) => {
+                            if running {
+                                self.halt_run();
+                            }
+                            cx.quit();
+                        }
+                        Err(err) => {
+                            self.notice = Some(
+                                Notice::warn(crate::i18n::t(L::QUIT_SAVE_FAILED)).with_detail(err),
+                            );
+                            cx.notify();
+                        }
+                    }
+                } else {
+                    if running {
+                        self.halt_run();
+                    }
+                    cx.quit();
+                }
+            }
+            ConfirmKind::Polish { task } => self.polish_now(&task, cx),
+            ConfirmKind::DeleteHotword { group } => self.remove_hotword_group_now(&group, cx),
+            ConfirmKind::ResetSettings => self.settings_reset_default(window, cx),
+        }
+    }
+
+    /// 退出确认里的第二个动作：不保存，直接退出（运行中的先停）。
+    pub(crate) fn confirm_secondary(&mut self, cx: &mut Context<Self>) {
+        let Some(confirm) = self.confirm.take() else {
+            return;
+        };
+        if matches!(confirm.kind, ConfirmKind::Quit { .. }) {
+            self.halt_run();
+            cx.quit();
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// 取消行内编辑：Esc 该走的路。与提交不同，不写回任何一行。
+    pub(crate) fn cancel_transcript_line(&mut self, cx: &mut Context<Self>) {
+        if self.transcript_edit.take().is_some() {
+            self.edit_sub = None;
+            cx.notify();
+        }
     }
 
     /// 把设置里的秒数同步回 Slider（放弃 / 恢复默认之后）。
@@ -3024,6 +3398,11 @@ impl OneAsrApp {
         let is_default = self.hotwords.default_group_id() == current;
         let next = if is_default { None } else { current.as_deref() };
         self.hotwords.set_default_group(next);
+        // 标为默认就同时打开「新任务默认用热词」：否则用户点完星标还得再开
+        // 一个开关，两个控件表达同一件事（走查 P3-8）。
+        if next.is_some() {
+            self.hotwords.set_default_group_enabled(true, next);
+        }
         self.refresh_hotword_dirty();
         cx.notify();
     }
@@ -3040,6 +3419,9 @@ impl OneAsrApp {
     /// Esc：关掉应用级浮层 / 取消行内编辑。热词改名按既有约定提交（不是丢弃）。
     pub(crate) fn dismiss_overlays(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let mut changed = false;
+        if self.confirm.take().is_some() {
+            changed = true;
+        }
         if self.history_export.is_some() {
             self.history_export = None;
             changed = true;
@@ -3066,7 +3448,36 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    pub(crate) fn remove_hotword_group_of(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// 删组前确认：先把组名与词数摆出来，避免一个红色图标就把词清掉。
+    pub(crate) fn request_remove_hotword_group_of(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.confirm.is_some() {
+            return;
+        }
+        let Some(group) = self.hotwords.groups.iter().find(|g| g.id == id) else {
+            return;
+        };
+        let name = if group.name.is_empty() {
+            crate::i18n::t(L::HW_UNNAMED).to_owned()
+        } else {
+            group.name.clone()
+        };
+        let words = oneasr_core::hotword::count_group_words(&group.words);
+        self.confirm = Some(Confirm {
+            kind: ConfirmKind::DeleteHotword {
+                group: id.to_owned(),
+            },
+            title: crate::i18n::t(L::HW_DELETE_TITLE).to_owned(),
+            body: crate::i18n::hotword_delete_body(&name, words),
+            primary: crate::i18n::t(L::HW_DELETE_OK).to_owned(),
+            secondary: None,
+            cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
+            primary_danger: true,
+            secondary_danger: false,
+        });
+        cx.notify();
+    }
+
+    fn remove_hotword_group_now(&mut self, id: &str, cx: &mut Context<Self>) {
         self.hotwords.remove_group(id);
         self.hotword_group = self.hotwords.groups.first().map(|g| g.id.clone());
         self.refresh_hotword_dirty();

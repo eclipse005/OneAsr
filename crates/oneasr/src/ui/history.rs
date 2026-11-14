@@ -8,7 +8,6 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
@@ -26,7 +25,19 @@ pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
     div()
         .text_size(px(fs::BODY))
         .text_color(ink.muted)
-        .child(i18n::history_count(app.filtered_history().len()))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .child(i18n::history_count(app.filtered_history().len()))
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .child(t(L::HISTORY_LOCAL_ONLY)),
+                ),
+        )
         .into_any_element()
 }
 
@@ -165,12 +176,14 @@ impl TableDelegate for HistoryTable {
         match ix {
             // 勾选与类型列不参与表格自己的选择，点击只落到 Checkbox 上。
             0 => base("check", "").width(px(40.0)).selectable(false),
-            1 => base("mode", "").width(px(40.0)).selectable(false),
+            1 => base("mode", t(L::HISTORY_COL_MODE))
+                .width(px(96.0))
+                .selectable(false),
             2 => base("time", t(L::HISTORY_COL_TIME)).width(px(132.0)),
             3 => base("file", t(L::HISTORY_COL_FILE))
                 .width(px(self.file_width))
                 .min_width(px(260.0))
-                .max_width(px(900.0)),
+                .max_width(px(1400.0)),
             4 => base("lang", t(L::HISTORY_COL_LANG)).width(px(80.0)),
             _ => base("duration", t(L::HISTORY_COL_DURATION)).width(px(92.0)),
         }
@@ -228,24 +241,14 @@ impl TableDelegate for HistoryTable {
                     .size_full()
                     .flex()
                     .items_center()
+                    .gap(px(space::S1))
+                    .child(Icon::new(icon).small().text_color(ink.faint))
                     .child(
-                        HoverCard::new(ElementId::Name(format!("history-mode-{}", row.id).into()))
-                            .trigger(
-                                div()
-                                    .id(ElementId::Name(
-                                        format!("history-mode-trigger-{}", row.id).into(),
-                                    ))
-                                    .flex()
-                                    .items_center()
-                                    .aria_label(row.mode.clone())
-                                    .child(Icon::new(icon).small().text_color(ink.faint)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(fs::META))
-                                    .text_color(ink.fg)
-                                    .child(row.mode.clone()),
-                            ),
+                        div()
+                            .text_size(px(fs::META))
+                            .text_color(ink.muted)
+                            .whitespace_nowrap()
+                            .child(row.mode.clone()),
                     )
                     .into_any_element()
             }
@@ -263,6 +266,8 @@ impl TableDelegate for HistoryTable {
                         .flex_shrink_0()
                         .max_w(px(240.0))
                         .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
                         .text_size(px(fs::BODY))
                         .text_color(ink.fg)
                         .child(row.name.clone()),
@@ -271,6 +276,8 @@ impl TableDelegate for HistoryTable {
                     div()
                         .min_w_0()
                         .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
                         .text_size(px(fs::META))
                         .text_color(ink.faint)
                         .child(format!("· {}", row.source)),
@@ -335,12 +342,17 @@ fn history_table(
     let app_entity = cx.entity();
     let initial = rows.clone();
     let width = window.viewport_size().width;
+    // 文件名列跟着窗口分档：新增「类型」列后，窄窗也要给最后一列留位置。
     let file_width = if width < px(1000.0) {
         360.0
+    } else if width > px(1700.0) {
+        1350.0
     } else if width > px(1500.0) {
-        1000.0
+        900.0
+    } else if width > px(1100.0) {
+        500.0
     } else {
-        480.0
+        360.0
     };
     // 表格状态挂在窗口上：切屏再回来滚动位置还在，delegate 里的数据随筛选刷新。
     let holder = window.use_keyed_state("history-table", cx, move |window, cx| {

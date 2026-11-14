@@ -372,6 +372,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .primary()
             .icon(IconName::Save)
             .label(t(L::HW_SAVE))
+            .tooltip(t(L::SAVE_SHORTCUT))
             .disabled(!app.hotword_dirty)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_hotwords(cx))),
     )
@@ -474,7 +475,7 @@ fn rename_popover(app: &OneAsrApp, id: &str, name: &str, cx: &mut Context<OneAsr
     let delete: ClickHandler = std::rc::Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
         cx.stop_propagation();
         this.hotword_rename = None;
-        this.remove_hotword_group_of(&id_delete, cx);
+        this.request_remove_hotword_group_of(&id_delete, cx);
     }));
     let escape = std::rc::Rc::new(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
         if ev.keystroke.key.eq_ignore_ascii_case("escape") {

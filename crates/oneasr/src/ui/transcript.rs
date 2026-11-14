@@ -147,7 +147,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .primary()
                 .icon(IconName::Save)
                 .label(t(L::TR_SAVE))
-                .tooltip(t(L::TR_SAVE_TIP))
+                .tooltip(format!("{} · {}", t(L::TR_SAVE_TIP), t(L::SAVE_SHORTCUT)))
                 .disabled(!can_save)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.save_transcript(&save_id, cx);
@@ -172,7 +172,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .tooltip(t(L::TR_POLISH_TIP))
                 .disabled(!can_edit)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.polish(&polish_id, cx);
+                    this.request_polish(&polish_id, cx);
                 })),
         )
         .child(
@@ -252,7 +252,6 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex_1()
         .min_h_0()
         .w_full()
-        .max_w(px(1100.0))
         .overflow_y_scrollbar()
         // 列表贴边：与顶条之间只留一条 1px 线，不再把整列框进一张卡片。
         .border_t_1()
@@ -289,12 +288,23 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             // 编辑态：输入框直接占正文列，序号与字数继续对位（字数在提交后刷新）。
             row = row
                 .child(
-                    div().flex_1().min_w_0().child(
-                        Input::new(&state)
-                            .appearance(false)
-                            .focus_bordered(false)
-                            .h(px(26.0)),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        // Esc 在输入框的 key context 里会被组件先接走；capture 阶段
+                        // 先一步取消编辑，才能做到“Esc 放弃这一行”而不是没反应。
+                        .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                            if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                                cx.stop_propagation();
+                                this.cancel_transcript_line(cx);
+                            }
+                        }))
+                        .child(
+                            Input::new(&state)
+                                .appearance(false)
+                                .focus_bordered(false)
+                                .h(px(26.0)),
+                        ),
                 )
                 .child(
                     div()
@@ -387,7 +397,6 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex_1()
         .min_h_0()
         .w_full()
-        .max_w(px(1100.0))
         .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
             let Some(drag) = this.transcript_guide_drag.as_mut() else {
                 return;

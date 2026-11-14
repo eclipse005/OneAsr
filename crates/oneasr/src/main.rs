@@ -35,6 +35,8 @@ actions!(
         DeleteSelectedRow,
         AddMedia,
         StartAllRows,
+        SaveDirty,
+        UndoLast,
     ]
 );
 
@@ -52,13 +54,16 @@ fn main() {
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
             cx.bind_keys([
-                KeyBinding::new("escape", DismissOverlays, None),
                 KeyBinding::new("up", SelectPrevRow, Some("Queue")),
                 KeyBinding::new("down", SelectNextRow, Some("Queue")),
                 KeyBinding::new("enter", StartSelectedRow, Some("Queue")),
                 KeyBinding::new("delete", DeleteSelectedRow, Some("Queue")),
                 KeyBinding::new("ctrl-o", AddMedia, Some("Queue")),
                 KeyBinding::new("ctrl-shift-a", StartAllRows, Some("Queue")),
+                // 保存全部未保存：设置/热词/文稿三个屏都吃这一条。
+                KeyBinding::new("ctrl-s", SaveDirty, None),
+                // 队列的破坏性动作（清空/删行/移文稿）都能反悔；输入框里的 Ctrl+Z 归组件。
+                KeyBinding::new("ctrl-z", UndoLast, None),
             ]);
             ui::init(cx);
 
@@ -182,8 +187,23 @@ fn main() {
                                 false
                             }
                             crate::shell::CloseAction::Quit => {
-                                cx.quit();
-                                true
+                                // 有未保存改动或还有任务在跑：先让用户回答，别把
+                                // 内存里的编辑和半个任务一起丢掉（走查 P1-4）。
+                                let Some(app) = weak.upgrade() else {
+                                    cx.quit();
+                                    return true;
+                                };
+                                let guard = app.read_with(cx, |app, _| app.close_guard());
+                                if let Some(confirm) = guard {
+                                    app.update(cx, |app, cx| {
+                                        app.confirm = Some(confirm);
+                                        cx.notify();
+                                    });
+                                    false
+                                } else {
+                                    cx.quit();
+                                    true
+                                }
                             }
                         }
                     });

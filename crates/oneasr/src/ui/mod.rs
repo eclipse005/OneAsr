@@ -4,6 +4,7 @@
 //! （`TitleBar` / `Button` / `Tag` / `Icon` / `Theme`），本文件不重画控件。
 //! 颜色一律取自当前主题（`crate::design::ink`），不再自带一套调色板。
 
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
@@ -12,6 +13,7 @@ use crate::design::tokens::space;
 use crate::i18n::{L, t};
 
 pub mod chrome;
+pub mod confirm;
 pub mod guide;
 pub mod history;
 pub mod hotwords;
@@ -70,6 +72,7 @@ pub fn init(cx: &mut App) {
     Theme::update(cx, |theme| {
         let accent: Hsla = color::ACCENT.into();
         let accent_ink: Hsla = color::ACCENT_INK.into();
+        let accent_soft: Hsla = color::ACCENT_SOFT.into();
         let surface: Hsla = color::SURFACE.into();
 
         theme.primary = accent;
@@ -88,6 +91,11 @@ pub fn init(cx: &mut App) {
         theme.tokens.button_primary_hover = accent_ink.into();
         theme.tokens.button_primary_active = accent_ink.into();
         theme.tokens.button_primary_foreground = surface.into();
+        // 轮廓按钮组的「选中」走 `button_active`：设置页签、语言/字形/字幕长度/
+        // 模型档位都从这里取色。默认是中性灰，和禁用按钮几乎同色；换成品牌浅底
+        // 后与侧栏、热词组页签的“选中”是同一支色相（走查 P3-4）。
+        // 只改这一颗：实心 Default 的按下态也跟着变浅青绿，属于可接受的品牌反馈。
+        theme.tokens.button_active = accent_soft.into();
         // 所有“当前选中”的统一底色：侧栏、Tab、分段控件、菜单 hover。
         theme.accent = color::ACCENT_SOFT.into();
         theme.accent_foreground = color::ACCENT_INK.into();
@@ -163,8 +171,13 @@ pub fn init(cx: &mut App) {
 impl Render for OneAsrApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
+        let overlay = self
+            .confirm
+            .as_ref()
+            .map(|confirm| confirm::render(confirm, cx));
         div()
             .id("oneasr-root")
+            .relative()
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &crate::DismissOverlays, window, cx| {
                 this.dismiss_overlays(window, cx)
@@ -185,6 +198,28 @@ impl Render for OneAsrApp {
             )
             .on_action(cx.listener(|this, _: &crate::AddMedia, _, cx| this.pick_files(cx)))
             .on_action(cx.listener(|this, _: &crate::StartAllRows, _, cx| this.start_all(cx)))
+            .on_action(cx.listener(|this, _: &crate::SaveDirty, _, cx| this.save_shortcut(cx)))
+            .on_action(cx.listener(|this, _: &crate::UndoLast, _, cx| this.undo_last(cx)))
+            // 焦点在分段按钮里时，keymap 的全局绑定会被组件上下文挡住；
+            // 在冒泡阶段再接一次，保证 Ctrl+S 在设置/热词/文稿任何焦点下都能存。
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let k = &ev.keystroke;
+                if k.modifiers.control
+                    && !k.modifiers.shift
+                    && !k.modifiers.alt
+                    && k.key.eq_ignore_ascii_case("s")
+                {
+                    this.save_shortcut(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                // 不再用 keymap 绑全局 Escape：那会抢在菜单/输入框的 Cancel 之前，
+                // 把它们该处理的 Esc 吃掉（走查 P2-6）。冒泡到根节点时再兜底。
+                if k.key.eq_ignore_ascii_case("escape") {
+                    this.dismiss_overlays(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -205,6 +240,7 @@ impl Render for OneAsrApp {
                     .child(self.canvas(window, cx)),
             )
             .child(chrome::status_bar(self, cx))
+            .when_some(overlay, |this, overlay| this.child(overlay))
     }
 }
 
