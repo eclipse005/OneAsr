@@ -6,13 +6,21 @@
 //!
 //! 布局与字号同样由本项目定（间距 4 基数、字号三档）。
 
-// 动画执行要到动效层接入后才用到这些常量。
-#[allow(dead_code)]
 pub mod motion;
 pub mod tokens;
 
+use std::sync::Arc;
+
 use gpui_kit::App;
+use gpui_kit::FontFeatures;
 use gpui_kit::Hsla;
+
+/// 表格、时间码、统计数字用的等宽数字（OpenType `tnum`）。
+///
+/// 比例数字会让同一列在刷新时左右跳；`tnum` 让所有数字占同一个宽度。
+pub fn tabular() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+}
 
 /// 一屏里会用到的几档颜色，全部来自当前 gpui-kit 主题。
 /// 主题取色结果。字段按主题一次取全，具体屏幕用到哪几个由屏幕决定。
@@ -23,8 +31,10 @@ pub struct Ink {
     pub bg: Hsla,
     /// 卡片 / 面板底色。
     pub surface: Hsla,
-    /// 比 surface 深一档的填充（次级面板、悬停底）。
+    /// 比 surface 深一档的填充（次级面板）。
     pub raised: Hsla,
+    /// 可点元素的悬停/空态底；比 `raised` 再深一档。
+    pub hover: Hsla,
     pub border: Hsla,
     /// 控件描边：比 `border` 深一档。浅底胶囊压在浅底选中行上时，
     /// 1px 的 `border` 几乎看不见，轮廓要靠这一档才立得住。
@@ -50,6 +60,7 @@ pub fn ink(_cx: &App) -> Ink {
         bg: color::GROUND.into(),
         surface: color::SURFACE.into(),
         raised: color::RAISED.into(),
+        hover: color::HOVER.into(),
         border: color::BORDER.into(),
         control: color::CONTROL.into(),
         fg: color::TEXT.into(),

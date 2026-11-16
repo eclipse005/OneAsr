@@ -12,6 +12,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
@@ -43,6 +44,7 @@ pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
 
 /// 顶条右侧：全选 / 导出 / 删除。删除连磁盘目录一起删，所以要第二声确认。
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
     let filtered = app.filtered_history();
     let all_checked = !filtered.is_empty()
         && filtered
@@ -64,16 +66,21 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 ),
         )
         .child(export_popover(app, selected, cx))
-        .child(
-            Button::new("history-delete")
+        .child({
+            let delete = Button::new("history-delete")
                 .ghost()
                 .icon(IconName::Trash)
                 .label(t(L::HISTORY_DELETE))
                 .disabled(selected == 0)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.confirm_delete_history(window, cx)
-                })),
-        )
+                }));
+            if selected == 0 {
+                crate::ui::quiet_disabled(delete, &ink)
+            } else {
+                delete
+            }
+        })
         .into_any_element()
 }
 
@@ -92,6 +99,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     // 搜索框常驻：空态也要能搜（用户可能只是搜索词没匹配）。
     let mut tools = div().flex().items_center().gap(px(space::S2));
     if let Some(state) = app.history_search.as_ref() {
+        let focused = state.read(cx).focus_handle(cx).is_focused(window);
         tools = tools.child(
             div()
                 .w(px(360.0))
@@ -101,7 +109,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .items_center()
                 .rounded(px(radius::CONTROL))
                 .border_1()
-                .border_color(ink.border)
+                .border_color(if focused { ink.accent } else { ink.border })
                 .bg(ink.surface)
                 .child(
                     Input::new(state)
@@ -177,15 +185,19 @@ impl TableDelegate for HistoryTable {
             // 勾选与类型列不参与表格自己的选择，点击只落到 Checkbox 上。
             0 => base("check", "").width(px(40.0)).selectable(false),
             1 => base("mode", t(L::HISTORY_COL_MODE))
-                .width(px(96.0))
+                .width(px(110.0))
                 .selectable(false),
-            2 => base("time", t(L::HISTORY_COL_TIME)).width(px(132.0)),
+            2 => base("time", t(L::HISTORY_COL_TIME))
+                .width(px(132.0))
+                .text_right(),
             3 => base("file", t(L::HISTORY_COL_FILE))
                 .width(px(self.file_width))
-                .min_width(px(260.0))
+                .min_width(px(160.0))
                 .max_width(px(1400.0)),
             4 => base("lang", t(L::HISTORY_COL_LANG)).width(px(80.0)),
-            _ => base("duration", t(L::HISTORY_COL_DURATION)).width(px(92.0)),
+            _ => base("duration", t(L::HISTORY_COL_DURATION))
+                .width(px(92.0))
+                .text_right(),
         }
     }
 
@@ -200,11 +212,14 @@ impl TableDelegate for HistoryTable {
         let Some(row) = self.rows.get(row_ix) else {
             return div().into_any_element();
         };
-        let text = |value: String, color| {
+        let text = |value: String, color, numeric: bool| {
             div()
                 .size_full()
                 .flex()
                 .items_center()
+                .when(numeric, |this| {
+                    this.justify_end().font_features(crate::design::tabular())
+                })
                 .text_size(px(fs::META))
                 .text_color(color)
                 .overflow_hidden()
@@ -252,7 +267,7 @@ impl TableDelegate for HistoryTable {
                     )
                     .into_any_element()
             }
-            2 => text(row.stamp.clone(), ink.muted).into_any_element(),
+            2 => text(row.stamp.clone(), ink.muted, true).into_any_element(),
             3 => div()
                 .size_full()
                 .min_w_0()
@@ -283,8 +298,8 @@ impl TableDelegate for HistoryTable {
                         .child(format!("· {}", row.source)),
                 )
                 .into_any_element(),
-            4 => text(row.language.clone(), ink.muted).into_any_element(),
-            _ => text(row.duration.clone(), ink.muted).into_any_element(),
+            4 => text(row.language.clone(), ink.muted, false).into_any_element(),
+            _ => text(row.duration.clone(), ink.muted, true).into_any_element(),
         }
     }
 
@@ -308,17 +323,18 @@ fn table_rows(app: &OneAsrApp, entries: &[&crate::history::HistoryEntry]) -> Vec
     entries
         .iter()
         .map(|entry| {
-            let language = oneasr_core::lang::source_language_by_id(&entry.language)
-                .map(|l| l.short)
-                .unwrap_or("—");
-            let duration =
-                oneasr_core::format_process_ms((entry.media_sec * 1000.0).round() as u64);
+            let language = if oneasr_core::lang::source_language_by_id(&entry.language).is_some() {
+                crate::i18n::source_language_short(&entry.language, oneasr_core::i18n::ui_lang())
+            } else {
+                "—".to_owned()
+            };
+            let duration = crate::app::task::format_duration(entry.media_sec);
             TableRow {
                 id: entry.id.clone(),
                 stamp: short_stamp(&entry.created_at),
                 name: entry.name.clone(),
                 source: entry.source.display().to_string(),
-                language: language.to_owned(),
+                language,
                 duration: duration.to_string(),
                 mode: if entry.alignment {
                     t(L::HISTORY_MODE_ALIGN).to_owned()
@@ -341,19 +357,15 @@ fn history_table(
     let rows = table_rows(app, &entries);
     let app_entity = cx.entity();
     let initial = rows.clone();
-    let width = window.viewport_size().width;
-    // 文件名列跟着窗口分档：新增「类型」列后，窄窗也要给最后一列留位置。
-    let file_width = if width < px(1000.0) {
-        360.0
-    } else if width > px(1700.0) {
-        1350.0
-    } else if width > px(1500.0) {
-        900.0
-    } else if width > px(1100.0) {
-        500.0
-    } else {
-        360.0
-    };
+    // 文件名列吃剩余宽度：先减掉侧栏与画布 padding，再减掉其它五列的固定宽。
+    // 用 viewport 分档会在英文侧栏变宽后仍然溢出（880 真机验证过）。
+    let labels: Vec<&str> = crate::ui::Screen::ALL
+        .iter()
+        .map(|screen| screen.nav_label())
+        .collect();
+    let canvas =
+        f32::from(window.viewport_size().width) - size::sidebar_width(&labels) - space::S6 * 2.0;
+    let file_width = history_file_width(canvas);
     // 表格状态挂在窗口上：切屏再回来滚动位置还在，delegate 里的数据随筛选刷新。
     let holder = window.use_keyed_state("history-table", cx, move |window, cx| {
         cx.new(|cx| {
@@ -396,6 +408,14 @@ fn history_table(
                 .header_row_height(px(34.0)),
         )
         .into_any_element()
+}
+
+/// 文件名列 = 画布宽 − 其它五列（40/110/132/80/92），再夹到 160–1400。
+///
+/// 用 viewport 分档会在英文侧栏变宽后仍然溢出；这个函数直接吃画布宽，单测覆盖 880。
+fn history_file_width(canvas: f32) -> f32 {
+    const OTHER_COLUMNS: f32 = 40.0 + 110.0 + 132.0 + 80.0 + 92.0;
+    (canvas - OTHER_COLUMNS).clamp(160.0, 1400.0)
 }
 
 /// 导出菜单：官方 `Popover`，定位、Esc、点击外部关闭与焦点归还都由组件负责。
@@ -545,7 +565,7 @@ fn empty_body(ink: &crate::design::Ink, cx: &mut Context<OneAsrApp>) -> AnyEleme
         .items_center()
         .justify_center()
         .gap(px(space::S3))
-        .bg(ink.raised)
+        .bg(ink.hover)
         .child(
             Icon::new(IconName::FolderClock)
                 .with_size(Size::Large)
@@ -591,7 +611,7 @@ fn no_match_body(ink: &crate::design::Ink, cx: &mut Context<OneAsrApp>) -> AnyEl
         .items_center()
         .justify_center()
         .gap(px(space::S3))
-        .bg(ink.raised)
+        .bg(ink.hover)
         .child(
             Icon::new(IconName::Search)
                 .with_size(Size::Large)
@@ -628,4 +648,18 @@ fn short_stamp(stamp: &str) -> String {
         .get(5..16)
         .map(str::to_owned)
         .unwrap_or_else(|| stamp.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::history_file_width;
+
+    /// 880 英文侧栏（canvas 669）下，六列必须仍然装得下；断骨：把上限去掉，
+    /// 400 的 canvas 会得到负的文件列宽，表格重新溢出。
+    #[test]
+    fn history_file_column_fits_the_narrow_canvas() {
+        assert_eq!(history_file_width(669.0), 215.0);
+        assert_eq!(history_file_width(200.0), 160.0);
+        assert_eq!(history_file_width(2000.0), 1400.0);
+    }
 }

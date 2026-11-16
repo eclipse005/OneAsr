@@ -2,45 +2,36 @@
 //!
 //! 规矩（由单测与 `scripts/verify-motion.py` 守）：
 //! - 业务代码只能引用本文件的常量，不许内联毫秒数或曲线；
-//! - 键盘触发的状态切换用 `DUR_KEYBOARD`（0ms），即不动画；
-//! - 任何 UI 动效 ≤ 300ms，`ease-in` 禁用。
+//! - 任何 UI 动效 ≤ 300ms，`ease-in` 禁用；
+//! - 只保留真的被 UI 引用的 token；没有引用的常量不放在这里冒充规范。
 
 use std::time::Duration;
 
 // ── 时长 ────────────────────────────────────────────────────────
 
-/// 键盘触发的状态切换：立即生效，**不动画**。
-pub const DUR_KEYBOARD: Duration = Duration::from_millis(0);
-/// 按下、悬停、chip 切换、行选中。
+/// 状态栏提示、chip 切换等高频反馈。
 pub const DUR_MICRO: Duration = Duration::from_millis(120);
-/// 行离开（比进入快）。
-pub const DUR_ROW_LEAVE: Duration = Duration::from_millis(120);
-/// 行到达（淡入 + 4px 上移）。
+/// 内容进场（统计模块、模型卡）。
 pub const DUR_ROW_ENTER: Duration = Duration::from_millis(140);
-/// 提示气泡（仅第一个有 400ms 延时）。
-pub const DUR_TOOLTIP: Duration = Duration::from_millis(160);
-/// 下拉、菜单、选择器。
+/// 统计模块与撤销条（原来的浮层面板；现在只用于这两处）。
 pub const DUR_POPOVER: Duration = Duration::from_millis(180);
-/// 右栏滑出、sheet、分区切页。
+/// 切屏与图表进场。
 pub const DUR_LAYER: Duration = Duration::from_millis(240);
 /// 仅破坏性确认。
 pub const DUR_DIALOG: Duration = Duration::from_millis(260);
-
-/// 提示气泡首开的悬停延时。
-pub const DELAY_TOOLTIP_FIRST: Duration = Duration::from_millis(400);
 
 /// 统计屏模块之间的错开步长。最多 4 步 = 80ms，叠在 180ms 进场之内，
 /// 总时长仍 ≤ 300ms（与 §3 的「任何 UI 动效 ≤ 300ms」一致）。
 pub const STAGGER_STATS: Duration = Duration::from_millis(20);
 
+/// 模型库扇形发牌的错开步长。7 张牌 × 24ms 叠在 140ms 进场之内，
+/// 总时长 284ms ≤ 300ms；最后一张牌落定后不再重播。
+pub const STAGGER_CARDS: Duration = Duration::from_millis(24);
+
 // ── 曲线 ────────────────────────────────────────────────────────
 
 /// 进场与所有反馈：起步就动。
 pub const EASE_OUT: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);
-/// 屏内位置移动：就地变形、指示器滑动。
-pub const EASE_IN_OUT: (f32, f32, f32, f32) = (0.77, 0.0, 0.175, 1.0);
-/// 面板 / 抽屉滑出滑入。
-pub const EASE_LAYER: (f32, f32, f32, f32) = (0.32, 0.72, 0.0, 1.0);
 
 /// 三次贝塞尔缓动：给定控制点与进度 `t∈[0,1]`，返回缓动后的值。
 ///
@@ -73,12 +64,8 @@ fn cubic(p1: f32, p2: f32, u: f32) -> f32 {
 
 // ── 弹簧（gpui 的 SpringConfig 参数三元组 stiffness / damping / mass）──
 
-/// 指针跟随、波形播放位、悬停鼓包平滑。
-pub const SPRING_FOLLOW: (f32, f32, f32) = (420.0, 38.0, 1.0);
-/// 浮层进出。
-pub const SPRING_POP: (f32, f32, f32) = (600.0, 42.0, 1.0);
-/// 导航 / 分段控件的指示器滑动。
-pub const SPRING_NAV: (f32, f32, f32) = (520.0, 34.0, 1.0);
+/// 模型卡中轴翻转：阻尼比 0.922，感知落定 ~279ms（≤300ms）。
+pub const SPRING_FLIP: (f32, f32, f32) = (320.0, 33.0, 1.0);
 
 /// 把三元组变成 gpui 的 `SpringConfig`。
 pub fn spring(spec: (f32, f32, f32)) -> gpui_kit::SpringConfig {
@@ -118,9 +105,7 @@ mod tests {
 
     const UI_DURATIONS: &[(&str, Duration)] = &[
         ("DUR_MICRO", DUR_MICRO),
-        ("DUR_ROW_LEAVE", DUR_ROW_LEAVE),
         ("DUR_ROW_ENTER", DUR_ROW_ENTER),
-        ("DUR_TOOLTIP", DUR_TOOLTIP),
         ("DUR_POPOVER", DUR_POPOVER),
         ("DUR_LAYER", DUR_LAYER),
         ("DUR_DIALOG", DUR_DIALOG),
@@ -129,7 +114,6 @@ mod tests {
     /// 上限 300ms。断骨验证：把 DUR_LAYER 改成 420 跑一遍，必须红。
     #[test]
     fn ui_durations_stay_under_300ms() {
-        assert_eq!(DUR_KEYBOARD, Duration::ZERO, "键盘动作必须零动画");
         for (name, d) in UI_DURATIONS {
             assert!(
                 *d <= Duration::from_millis(300),
@@ -137,12 +121,6 @@ mod tests {
                 d
             );
         }
-    }
-
-    /// 键盘动作零动画这条规则本身也要能红。
-    #[test]
-    fn keyboard_durations_are_zero() {
-        assert!(DUR_KEYBOARD.is_zero());
     }
 
     /// 迟到的进场：延迟段必须精确为 0，结束后落到 1；总时长仍受 300ms 上限约束。
@@ -156,85 +134,55 @@ mod tests {
         assert!(((a.easing)(1.0) - 1.0).abs() < 1e-3);
     }
 
-    /// 曲线端点必须精确：0 → 0，1 → 1，且单调不减。
+    /// 模型库发牌：7 张牌错开后的总时长也必须 ≤ 300ms。
+    /// 断骨验证：把 `STAGGER_CARDS` 改成 40ms 跑一遍，这条必须红。
     #[test]
-    fn easing_curves_have_exact_endpoints() {
-        for (name, p) in [
-            ("EASE_OUT", EASE_OUT),
-            ("EASE_IN_OUT", EASE_IN_OUT),
-            ("EASE_LAYER", EASE_LAYER),
-        ] {
-            assert!(bezier(p, 0.0).abs() < 1e-3, "{name} 起点不是 0");
-            assert!((bezier(p, 1.0) - 1.0).abs() < 1e-3, "{name} 终点不是 1");
-            let mut prev = bezier(p, 0.0);
-            for i in 1..=100 {
-                let v = bezier(p, i as f32 / 100.0);
-                assert!(v >= prev - 1e-3, "{name} 在 t={} 处回退", i as f32 / 100.0);
-                prev = v;
-            }
-        }
+    fn fan_deal_stays_under_300ms() {
+        let a = enter_after(DUR_ROW_ENTER, STAGGER_CARDS * 6);
+        assert_eq!(a.duration, DUR_ROW_ENTER + STAGGER_CARDS * 6);
+        assert!(a.duration <= Duration::from_millis(300));
     }
 
-    /// 三条曲线互不相同（复制粘贴时最容易犯的错）。
-    ///
-    /// 只比 t=0.25 会误判：ease-out 与 drawer 曲线在前段都很陡，采样差 <0.01。
-    /// 所以沿整条曲线取 19 个点，比最大差。
+    /// 曲线端点必须精确：0 → 0，1 → 1，且单调不减。
     #[test]
-    fn easing_curves_are_distinct() {
-        let sample = |p: (f32, f32, f32, f32)| -> Vec<f32> {
-            (1..=19).map(|i| bezier(p, i as f32 / 20.0)).collect()
-        };
-        let max_diff = |a: &[f32], b: &[f32]| {
-            a.iter()
-                .zip(b)
-                .map(|(x, y)| (x - y).abs())
-                .fold(0.0_f32, f32::max)
-        };
-        let out = sample(EASE_OUT);
-        let in_out = sample(EASE_IN_OUT);
-        let layer = sample(EASE_LAYER);
-        assert!(
-            max_diff(&out, &in_out) > 0.05,
-            "EASE_OUT 与 EASE_IN_OUT 太像"
-        );
-        assert!(max_diff(&out, &layer) > 0.05, "EASE_OUT 与 EASE_LAYER 太像");
-        assert!(
-            max_diff(&in_out, &layer) > 0.05,
-            "EASE_IN_OUT 与 EASE_LAYER 太像"
-        );
+    fn easing_curve_has_exact_endpoints() {
+        let p = EASE_OUT;
+        assert!(bezier(p, 0.0).abs() < 1e-3, "起点不是 0");
+        assert!((bezier(p, 1.0) - 1.0).abs() < 1e-3, "终点不是 1");
+        let mut prev = bezier(p, 0.0);
+        for i in 1..=100 {
+            let v = bezier(p, i as f32 / 100.0);
+            assert!(v >= prev - 1e-3, "在 t={} 处回退", i as f32 / 100.0);
+            prev = v;
+        }
     }
 
     /// 弹簧必须是"有重叠、不回弹"（ζ ∈ 0.7–0.95）且感知落定 ≤ 300ms。
     ///
-    /// ε=1% 的落定估计 t ≈ ln(100)/ (ζ·ω₀)。断骨验证：把 SPRING_POP 的 damping 改成 8
-    /// （ζ≈0.16，明显回弹）跑一遍，必须红。
+    /// ε=1% 的落定估计 t ≈ ln(100)/ (ζ·ω₀)。断骨验证：把 SPRING_FLIP 的 damping
+    /// 改成 8（ζ≈0.22，明显回弹）跑一遍，必须红。
     #[test]
     fn springs_settle_fast_enough() {
-        for (name, (k, c, m)) in [
-            ("SPRING_FOLLOW", SPRING_FOLLOW),
-            ("SPRING_POP", SPRING_POP),
-            ("SPRING_NAV", SPRING_NAV),
-        ] {
-            let omega0 = (k / m).sqrt();
-            let zeta = c / (2.0 * (k * m).sqrt());
-            assert!(
-                (0.7..=0.95).contains(&zeta),
-                "{name} 阻尼比 ζ={zeta:.3} 不在 0.7–0.95（会回弹或发木）"
-            );
-            let settle_ms = 4.605 / (zeta * omega0) * 1000.0;
-            assert!(
-                settle_ms <= 300.0,
-                "{name} 落定 {settle_ms:.0}ms 超过 300ms"
-            );
-        }
+        let (name, (k, c, m)) = ("SPRING_FLIP", SPRING_FLIP);
+        let omega0 = (k / m).sqrt();
+        let zeta = c / (2.0 * (k * m).sqrt());
+        assert!(
+            (0.7..=0.95).contains(&zeta),
+            "{name} 阻尼比 ζ={zeta:.3} 不在 0.7–0.95（会回弹或发木）"
+        );
+        let settle_ms = 4.605 / (zeta * omega0) * 1000.0;
+        assert!(
+            settle_ms <= 300.0,
+            "{name} 落定 {settle_ms:.0}ms 超过 300ms"
+        );
     }
 
     /// 与 gpui 的 SpringConfig 对齐（参数顺序写错会静默变成一个很硬的弹簧）。
     #[test]
     fn spring_config_matches_spec() {
-        let cfg = spring(SPRING_NAV);
-        assert!((cfg.stiffness - 520.0).abs() < f32::EPSILON);
-        assert!((cfg.damping - 34.0).abs() < f32::EPSILON);
+        let cfg = spring(SPRING_FLIP);
+        assert!((cfg.stiffness - 320.0).abs() < f32::EPSILON);
+        assert!((cfg.damping - 33.0).abs() < f32::EPSILON);
         assert!((cfg.mass - 1.0).abs() < f32::EPSILON);
     }
 }

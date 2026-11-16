@@ -50,14 +50,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         let mut tab = Tab::new()
             .label(name.clone())
             .aria_label(i18n::hotword_group_words(&name, words))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                if this.hotword_current().as_deref() == Some(for_click.as_str()) {
-                    // 已经是当前组：点名字继续走原来的“点一下改名”。
-                    this.begin_rename_hotword_group(&for_click, window, cx);
-                } else {
-                    this.commit_rename_hotword_group(cx);
-                    this.select_hotword_group(&for_click, cx);
-                }
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                // 点 Tab 只切换组；改名走旁边那颗铅笔，避免“再点一次就进编辑”
+                // 这种没有可见提示的手势。
+                this.commit_rename_hotword_group(cx);
+                this.select_hotword_group(&for_click, cx);
             }));
         if selected {
             tab = tab.suffix(rename_popover(app, &group_id, &name, cx));
@@ -75,7 +72,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let tabs = div().id("hotword-tabs").w_full().pb(px(space::S2)).child(
         TabBar::new("hotword-tab-bar")
             .underline()
-            .menu(true)
+            .menu(app.hotwords.groups.len() > 1)
             .max_width(px(220.0))
             .selected_index(current_ix)
             .children(tabs)
@@ -126,11 +123,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         chips = chips.child(
             div()
                 .id(ElementId::Name(format!("word-{word_owned}").into()))
-                .role(Role::Button)
-                .aria_label(i18n::hotword_delete(&word_owned))
-                .accessibility_id(format!("word-{word_owned}"))
                 .h(px(26.0))
-                .px(px(space::S2))
+                .pl(px(space::S2))
+                .pr(px(space::S1))
                 .flex()
                 .items_center()
                 .gap(px(space::S1))
@@ -140,23 +135,35 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .bg(ink.surface)
                 .text_size(px(fs::META))
                 .text_color(ink.fg)
-                .tab_index(0)
-                .focus_visible(|style| style.bg(ink.accent_soft))
-                .cursor_pointer()
-                .hover(|s| s.border_color(ink.danger))
-                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
-                    if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
-                        this.remove_hotword(&for_key, cx);
-                    }
-                }))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.remove_hotword(&for_click, cx)
-                }))
                 .child(word_owned.clone())
                 .child(
-                    Icon::new(IconName::X)
-                        .with_size(Size::Size(px(12.0)))
-                        .text_color(ink.faint),
+                    // 只有这个小按钮删除；点词本身不再误删。
+                    div()
+                        .id(ElementId::Name(format!("word-del-{word_owned}").into()))
+                        .role(Role::Button)
+                        .aria_label(i18n::hotword_delete(&word_owned))
+                        .accessibility_id(format!("word-{word_owned}"))
+                        .size(px(20.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(radius::PILL))
+                        .tab_index(0)
+                        .focus_visible(|style| style.border_1().border_color(ink.accent))
+                        .hover(|s| s.bg(ink.danger_soft))
+                        .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                            if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
+                                this.remove_hotword(&for_key, cx);
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.remove_hotword(&for_click, cx)
+                        }))
+                        .child(
+                            Icon::new(IconName::X)
+                                .with_size(Size::Size(px(12.0)))
+                                .text_color(ink.faint),
+                        ),
                 ),
         );
     }
@@ -186,7 +193,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .flex_col()
             .items_start()
             .gap(px(space::S3))
-            .child(word_entry(app, cx))
+            .child(word_entry(app, window, cx))
             .child(if words.is_empty() {
                 div()
                     .pt(px(space::S2))
@@ -367,21 +374,28 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .child(t(L::S_UNSAVED)),
         );
     }
-    row.child(
-        Button::new("hotwords-save")
-            .primary()
-            .icon(IconName::Save)
-            .label(t(L::HW_SAVE))
-            .tooltip(t(L::SAVE_SHORTCUT))
-            .disabled(!app.hotword_dirty)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_hotwords(cx))),
-    )
+    let save = Button::new("hotwords-save")
+        .primary()
+        .icon(IconName::Save)
+        .label(t(L::HW_SAVE))
+        .tooltip(if app.hotword_dirty {
+            t(L::SAVE_SHORTCUT)
+        } else {
+            t(L::S_NO_CHANGES)
+        })
+        .disabled(!app.hotword_dirty)
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_hotwords(cx)));
+    row.child(if app.hotword_dirty {
+        save
+    } else {
+        crate::ui::quiet_disabled(save, &ink)
+    })
     .into_any_element()
 }
 
 /// 词条区第一行：常驻输入框。中英文逗号 / 换行都能批量分隔，Enter 或「添加」提交，
 /// 提交后清空但**不收起**——接着粘下一批就行。
-fn word_entry(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+fn word_entry(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let Some(state) = app.hotword_new_word.as_ref() else {
         // 只有 `--screen hotwords` 这种绕过导航的入口会到这里：点一下再建框。
@@ -397,6 +411,7 @@ fn word_entry(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             )
             .into_any_element();
     };
+    let focused = state.read(cx).focus_handle(cx).is_focused(window);
     div()
         .w_full()
         .flex()
@@ -418,7 +433,7 @@ fn word_entry(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                         .items_center()
                         .rounded(px(radius::CONTROL))
                         .border_1()
-                        .border_color(ink.border)
+                        .border_color(if focused { ink.accent } else { ink.border })
                         .bg(ink.surface)
                         .child(
                             Input::new(state)
@@ -444,6 +459,12 @@ fn word_entry(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .text_size(px(fs::META))
                 .text_color(ink.faint)
                 .child(t(L::HW_ADD_WORD_TIP)),
+        )
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(t(L::HW_LANG_NOTE)),
         )
         .into_any_element()
 }
@@ -479,7 +500,8 @@ fn rename_popover(app: &OneAsrApp, id: &str, name: &str, cx: &mut Context<OneAsr
     }));
     let escape = std::rc::Rc::new(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
         if ev.keystroke.key.eq_ignore_ascii_case("escape") {
-            this.commit_rename_hotword_group(cx);
+            // Esc 是取消，不是提交；点外面才是提交。
+            this.cancel_rename_hotword_group(cx);
         }
     }));
     let tip = i18n::hotword_rename_tip(name);

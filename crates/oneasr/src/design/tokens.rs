@@ -27,8 +27,13 @@ pub mod color {
     pub const GROUND: Rgba = hex(0xF7F9F9);
     /// 卡片、行、面板、输入框。
     pub const SURFACE: Rgba = hex(0xFFFFFF);
-    /// 设置面板填充、分组底、悬停底。
+    /// 设置面板填充、分组底。
     pub const RAISED: Rgba = hex(0xF3F6F5);
+    /// 可点的行/导航/空态的悬停与落点底色。
+    ///
+    /// `RAISED` 与 `GROUND` 只差 1.03:1，拿来当悬停底等于没变；这一档对
+    /// `SURFACE` 1.17:1、对 `GROUND` 1.11:1，肉眼能读出来，又不抢状态色。
+    pub const HOVER: Rgba = hex(0xE9EEED);
 
     // ── 线 ──────────────────────────────────────────────────────
     /// 卡片与面板的边（与阴影二选一）。
@@ -89,7 +94,6 @@ pub mod fs {
 }
 
 /// 间距（px），4 基数。
-#[allow(dead_code)]
 pub mod space {
     pub const S1: f32 = 4.0;
     pub const S2: f32 = 8.0;
@@ -97,7 +101,6 @@ pub mod space {
     pub const S4: f32 = 16.0;
     pub const S5: f32 = 20.0;
     pub const S6: f32 = 24.0;
-    pub const S8: f32 = 32.0;
 }
 
 /// 圆角（px），三档。
@@ -109,22 +112,16 @@ pub mod radius {
 }
 
 /// 尺寸（px）。
-#[allow(dead_code)]
 pub mod size {
-    /// 标题栏高度：与 gpui-kit 原版 TitleBar 的 TITLE_BAR_HEIGHT 一致。
-    pub const TITLEBAR: f32 = 34.0;
     /// 侧栏宽度（≥1200 宽窗口）。
     ///
     /// 96 = 8 列内边距 + 8 项内边距 + 20 图标 + 8 间隔 + 两个汉字（28）+ 8。
     /// 再宽只会让两字标签后面多出一条空白（实测 188 时整列读起来是"空的"）。
-    pub const SIDEBAR_INNER_PAD: f32 = 8.0;
     pub const SIDEBAR: f32 = 96.0;
 
     // ── 控件高度：三档，别再多第四档 ────────────────────────────
     /// 行内 chip / 小按钮（队列行、表格行）。
     pub const CONTROL_ROW: f32 = 26.0;
-    /// 顶栏动作 / 面板主按钮。
-    pub const CONTROL_BAR: f32 = 32.0;
     /// 输入框、路径框、搜索框。
     pub const CONTROL_FIELD: f32 = 34.0;
     /// 输入框内部的编辑区（外壳比它高 6px）。
@@ -151,8 +148,6 @@ pub mod size {
             .fold(0.0_f32, f32::max);
         (OVERHEAD + widest).max(SIDEBAR).ceil()
     }
-    /// 右侧文稿栏宽度。
-    pub const RAIL: f32 = 384.0;
     /// 导航行高与行距。
     pub const NAV_ROW: f32 = 42.0;
     /// 导航图标：16px 在一列 14px 文字旁显得小，固定 18。
@@ -161,11 +156,7 @@ pub mod size {
     pub const STATUS_BAR: f32 = 28.0;
     /// 屏内提示条（热词模型未就绪等）。
     pub const BANNER: f32 = 48.0;
-    /// 控件高度。
-    pub const CONTROL: f32 = 32.0;
-    pub const CONTROL_SM: f32 = 24.0;
-    /// 单行 / 双行列表行高。
-    pub const ROW_1: f32 = 44.0;
+    /// 双行列表行高。
     pub const ROW_2: f32 = 56.0;
     /// 默认窗口与最小窗口。
     pub const WINDOW_W: f32 = 1180.0;
@@ -253,6 +244,21 @@ mod tests {
         assert!(
             control >= 1.45,
             "CONTROL = {control:.2}:1 太淡，输入框会看不出"
+        );
+    }
+
+    /// 悬停/空态底必须真的和地面、卡片分开，否则状态看不见。
+    #[test]
+    fn hover_and_empty_surfaces_are_visible() {
+        let on_ground = ratio(c::HOVER, c::GROUND);
+        let on_surface = ratio(c::HOVER, c::SURFACE);
+        assert!(
+            on_ground >= 1.08,
+            "HOVER vs GROUND = {on_ground:.2}:1，太淡"
+        );
+        assert!(
+            on_surface >= 1.08,
+            "HOVER vs SURFACE = {on_surface:.2}:1，太淡"
         );
     }
 

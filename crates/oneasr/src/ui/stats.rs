@@ -2,7 +2,7 @@
 //!
 //! 数据只有一个来源：core 的账本（`stats::load` + `stats::summarize`）。这一屏
 //! 不做第二种聚合，也不按当前最大值归一化热度——同一个颜色在任何时候都代表
-//! 同一段时长（见 `docs/design/visual.md` §1.4）。
+//! 同一段时长（见 `docs/design/visual.md` §1.5）。
 //!
 //! 2026-11-11 改版：从"十二项指标铺两行的表格"改成仪表盘——一张 hero 卡、
 //! 三张分组指标卡、年度热力图 + 当年摘要、30 天趋势 + 本次会话、三张分布卡。
@@ -48,7 +48,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let stats = &app.stats;
 
     if stats.is_empty() {
-        return empty_state(&ink).into_any_element();
+        return empty_state(&ink, cx).into_any_element();
     }
 
     let width = window.viewport_size().width;
@@ -83,7 +83,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     body.into_any_element()
 }
 
-fn empty_state(ink: &Ink) -> Div {
+fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
     div()
         .flex_1()
         .h_full()
@@ -93,9 +93,7 @@ fn empty_state(ink: &Ink) -> Div {
         .items_center()
         .justify_center()
         .rounded(px(radius::CARD))
-        .bg(ink.surface)
-        .border_1()
-        .border_color(ink.border)
+        .bg(ink.hover)
         .child(
             div()
                 .flex()
@@ -114,6 +112,15 @@ fn empty_state(ink: &Ink) -> Div {
                         .text_size(px(fs::BODY))
                         .text_color(ink.muted)
                         .child(t(L::STATS_YEAR_EMPTY_HINT)),
+                )
+                .child(
+                    Button::new("stats-empty-queue")
+                        .secondary()
+                        .icon(IconName::ListChecks)
+                        .label(t(L::GUIDE_GO_QUEUE))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.go_screen(crate::ui::Screen::Queue, window, cx);
+                        })),
                 ),
         )
 }
@@ -189,6 +196,7 @@ fn hero(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
             div()
                 .text_size(px(fs::FIGURE))
                 .font_weight(FontWeight(500.0))
+                .font_features(crate::design::tabular())
                 .text_color(ink.fg)
                 .child(human_secs(stats.media_sec)),
         )
@@ -250,6 +258,7 @@ fn quick_fact(label: &'static str, value: &str, ink: &Ink) -> Div {
             div()
                 .text_size(px(fs::SECTION))
                 .font_weight(FontWeight(500.0))
+                .font_features(crate::design::tabular())
                 .text_color(ink.fg)
                 .child(value.to_owned()),
         )
@@ -413,7 +422,6 @@ fn metric_card(icon: IconName, title: &'static str, metrics: Vec<Metric>, ink: &
         .flex_1()
         .min_w_0()
         .gap(px(space::S4))
-        .hover(|s| s.border_color(ink.control))
         .child(
             div()
                 .flex()
@@ -448,6 +456,7 @@ fn metric_cell(metric: &Metric, ink: &Ink) -> Div {
             div()
                 .text_size(px(fs::SECTION))
                 .font_weight(FontWeight(500.0))
+                .font_features(crate::design::tabular())
                 .text_color(metric.tone.unwrap_or(ink.fg))
                 .child(metric.value.clone()),
         )
@@ -545,6 +554,7 @@ fn year_summary(overview: &YearOverview, ink: &Ink) -> Div {
             div()
                 .text_size(px(fs::FIGURE))
                 .font_weight(FontWeight(500.0))
+                .font_features(crate::design::tabular())
                 .text_color(ink.fg)
                 .child(human_secs(overview.total)),
         )
@@ -573,6 +583,7 @@ fn fact_row(label: &'static str, value: &str, ink: &Ink) -> Div {
             div()
                 .text_size(px(fs::BODY))
                 .font_weight(FontWeight(500.0))
+                .font_features(crate::design::tabular())
                 .text_color(ink.fg)
                 .child(value.to_owned()),
         )
@@ -581,13 +592,31 @@ fn fact_row(label: &'static str, value: &str, ink: &Ink) -> Div {
 fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink) -> Div {
     let grid = year_grid(year, stats);
 
-    let mut month_row = div().w_full().pl(px(28.0)).flex().justify_between();
-    for month in 1..=12 {
+    // 月份刻度按“该月第一周”落位，而不是 12 个等距标签：
+    // 等距标签在非 1 月起始的年份会和格子错开一格以上。
+    let mut month_row = div().w_full().pl(px(28.0)).flex().gap(px(2.0));
+    let mut last_month = 0u32;
+    for week in grid.iter() {
+        let month = week
+            .iter()
+            .find_map(|(day, _, _)| day.as_deref())
+            .and_then(|day| day.get(5..7))
+            .and_then(|m| m.parse::<u32>().ok())
+            .unwrap_or(last_month);
+        let label = if month != last_month {
+            last_month = month;
+            i18n::stats_month_tick(month as usize).to_owned()
+        } else {
+            String::new()
+        };
         month_row = month_row.child(
             div()
+                .flex_1()
+                .min_w_0()
+                .whitespace_nowrap()
                 .text_size(px(fs::META))
                 .text_color(ink.faint)
-                .child(i18n::stats_month_tick(month)),
+                .child(label),
         );
     }
 
@@ -773,6 +802,7 @@ fn trend_card(stats: &StatsSummary, ink: &Ink) -> Div {
             .items_end()
             .whitespace_nowrap()
             .text_size(px(fs::META))
+            .font_features(crate::design::tabular())
             .text_color(ink.faint)
             .child(i18n::duration_h(1))
             .child(i18n::duration_m(30))
@@ -797,13 +827,13 @@ fn trend_card(stats: &StatsSummary, ink: &Ink) -> Div {
                     .bg(ink.border),
             );
         }
-        let ink_copy = *ink;
-        let days_for_bars = days.clone();
-        let plot = plot.with_animation(
+        // 柱子高度一次成型，只对整张图做一次淡入；逐帧改高度会触发布局重排，
+        // 而且 reduce-motion 下没有任何额外收益。
+        let plot = plot.child(trend_bars(&days, ink).with_animation(
             ElementId::Name("stats-trend-bars".into()),
             motion::enter(motion::DUR_LAYER),
-            move |this, p| this.child(trend_bars(&days_for_bars, &ink_copy, p)),
-        );
+            |this, p| this.opacity(p),
+        ));
 
         let labels = [0usize, 7, 14, 21, 29]
             .iter()
@@ -858,37 +888,38 @@ fn trend_card(stats: &StatsSummary, ink: &Ink) -> Div {
         .child(body)
 }
 
-fn trend_bars(days: &[(String, f64)], ink: &Ink, p: f32) -> Div {
+fn trend_bars(days: &[(String, f64)], ink: &Ink) -> Div {
     const FULL_SECS: f64 = 3600.0;
     let mut bars = div().w_full().h(px(120.0)).flex().items_end().gap(px(2.0));
     for (day, secs) in days {
-        let target = if *secs > 0.0 {
+        let height = if *secs > 0.0 {
             (((secs / FULL_SECS).clamp(0.0, 1.0) * 100.0) as f32 + 8.0).min(108.0)
         } else {
             2.0
         };
-        let height = (target * p).max(0.0);
         let label = i18n::stats_day(
             day,
             // 这里没有单独的 per_day_tasks，柱子的无障碍名只报时长与日期。
             0,
             &human_secs(*secs),
         );
-        bars = bars.child(
-            div()
-                .id(ElementId::Name(format!("trend-{day}").into()))
-                .role(Role::Label)
-                .aria_label(label)
-                .flex_1()
-                .h(px(height))
-                .rounded(px(2.0))
-                .bg(if *secs > 0.0 {
-                    ink.accent
-                } else {
-                    crate::design::tokens::color::STATS_0.into()
-                })
-                .hover(|s| s.bg(ink.accent_fg)),
-        );
+        let bar = div()
+            .id(ElementId::Name(format!("trend-{day}").into()))
+            .role(Role::Label)
+            .aria_label(label)
+            .flex_1()
+            .h(px(height))
+            .rounded(px(2.0))
+            .bg(if *secs > 0.0 {
+                ink.accent
+            } else {
+                crate::design::tokens::color::STATS_0.into()
+            });
+        bars = bars.child(if *secs > 0.0 {
+            bar.hover(|s| s.bg(ink.accent_fg))
+        } else {
+            bar
+        });
     }
     bars
 }
@@ -1080,50 +1111,42 @@ fn column_chart(
     ink: &Ink,
 ) -> Div {
     let labels_for_row = labels.clone();
-    let values_for_bars = values.clone();
-    let ink_copy = *ink;
-
-    let plot = div()
-        .h(px(72.0))
-        .flex()
-        .items_end()
-        .gap(px(space::S1))
-        .with_animation(
-            ElementId::Name(format!("{id}-bars").into()),
-            motion::enter(motion::DUR_LAYER),
-            move |this, p| {
-                let mut plot = this;
-                for (ix, secs) in values_for_bars.iter().enumerate() {
-                    let target = if *secs > 0.0 {
-                        ((*secs / max).clamp(0.0, 1.0) * 64.0) as f32 + 6.0
-                    } else {
-                        2.0
-                    };
-                    let height = (target * p).max(0.0);
-                    plot = plot.child(
-                        div()
-                            .id(ElementId::Name(format!("{id}-{ix}").into()))
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(height))
-                            .rounded(px(radius::PILL))
-                            .bg(if *secs > 0.0 {
-                                ink_copy.accent
-                            } else {
-                                crate::design::tokens::color::STATS_0.into()
-                            })
-                            .role(Role::Label)
-                            .aria_label(format!(
-                                "{} {}",
-                                labels_for_row.get(ix).map(String::as_str).unwrap_or(""),
-                                human_secs(*secs)
-                            ))
-                            .hover(|s| s.bg(ink_copy.accent_fg)),
-                    );
-                }
-                plot
-            },
+    let mut plot = div().h(px(72.0)).flex().items_end().gap(px(space::S1));
+    for (ix, secs) in values.iter().enumerate() {
+        let height = if *secs > 0.0 {
+            ((*secs / max).clamp(0.0, 1.0) * 64.0) as f32 + 6.0
+        } else {
+            2.0
+        };
+        let label = format!(
+            "{} {}",
+            labels_for_row.get(ix).map(String::as_str).unwrap_or(""),
+            human_secs(*secs)
         );
+        let bar = div()
+            .id(ElementId::Name(format!("{id}-{ix}").into()))
+            .flex_1()
+            .min_w_0()
+            .h(px(height))
+            .rounded(px(radius::PILL))
+            .bg(if *secs > 0.0 {
+                ink.accent
+            } else {
+                crate::design::tokens::color::STATS_0.into()
+            })
+            .role(Role::Label)
+            .aria_label(label);
+        plot = plot.child(if *secs > 0.0 {
+            bar.hover(|s| s.bg(ink.accent_fg))
+        } else {
+            bar
+        });
+    }
+    let plot = plot.with_animation(
+        ElementId::Name(format!("{id}-bars").into()),
+        motion::enter(motion::DUR_LAYER),
+        |this, p| this.opacity(p),
+    );
 
     let mut row = div()
         .flex()
@@ -1313,7 +1336,7 @@ fn heat(minutes: f64) -> Hsla {
         m if m >= 15.0 => color::STATS_2.into(),
         // 有记录但不足 15 分钟也要给颜色，否则"有记录"和"没记录"看起来一样。
         m if m > 0.0 => color::STATS_1.into(),
-        // 窗口内零记录必须能看出是一个格子（visual.md §1.4）。
+        // 窗口内零记录必须能看出是一个格子（visual.md §1.5）。
         _ => color::STATS_0.into(),
     }
 }

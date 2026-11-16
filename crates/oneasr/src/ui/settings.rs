@@ -15,6 +15,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use oneasr_core::settings::Settings;
 
@@ -31,7 +32,17 @@ use crate::i18n::{self, L, t};
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let dirty = app.settings_dirty;
-    let mut row = div().flex().items_center().gap(px(space::S2));
+    let mut row = div().flex().items_center().gap(px(space::S2)).child(
+        Button::new("settings-manual")
+            .ghost()
+            .small()
+            .icon(IconName::CircleQuestionMark)
+            .accessibility_label(t(L::M_OPEN_MANUAL))
+            .tooltip(t(L::M_OPEN_MANUAL))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.open_manual(crate::ui::manual::ManualTab::Settings, cx);
+            })),
+    );
     if dirty {
         row = row
             .child(
@@ -49,15 +60,26 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     })),
             );
     }
-    row.child(
-        Button::new("settings-save")
-            .primary()
-            .icon(IconName::Save)
-            .label(t(L::S_SAVE))
-            .tooltip(t(L::SAVE_SHORTCUT))
-            .disabled(!dirty)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.settings_save(cx))),
-    )
+    let save = Button::new("settings-save")
+        .primary()
+        .icon(IconName::Save)
+        .label(if dirty {
+            t(L::S_SAVE)
+        } else {
+            t(L::S_NO_CHANGES)
+        })
+        .tooltip(if dirty {
+            t(L::SAVE_SHORTCUT)
+        } else {
+            t(L::S_NO_CHANGES)
+        })
+        .disabled(!dirty)
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.settings_save(cx)));
+    row.child(if dirty {
+        save
+    } else {
+        crate::ui::quiet_disabled(save, &ink)
+    })
     .into_any_element()
 }
 
@@ -81,7 +103,7 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .enumerate()
         .map(|(ix, label)| {
             Button::new(ElementId::Name(format!("settings-tab-{ix}").into()))
-                .ghost()
+                .secondary()
                 .label(*label)
                 .selected(ix == app.settings_tab)
         })
@@ -112,7 +134,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         div()
             .flex()
             .flex_col()
-            .gap(px(space::S4))
             .child(field(
                 &ink,
                 t(L::S_UI_LANG),
@@ -181,7 +202,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         div()
             .flex()
             .flex_col()
-            .gap(px(space::S4))
             .child(switch_row(
                 t(L::S_ALONGSIDE),
                 t(L::S_ALONGSIDE_DESC),
@@ -189,15 +209,14 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.save_next_to_source = on),
             ))
-            .child(path_row(
-                t(L::S_OUTPUT_DIR),
-                &s.output_dir.display().to_string(),
-                DirTarget::Output,
-                // 开关打开时写源文件旁边，输出目录这一行不会生效；
-                // 仍然可点会让人以为改了这里就会生效。
-                s.save_next_to_source,
-                cx,
-            ))
+            .when(!s.save_next_to_source, |this| {
+                this.child(path_row(
+                    t(L::S_OUTPUT_DIR),
+                    &s.output_dir.display().to_string(),
+                    DirTarget::Output,
+                    cx,
+                ))
+            })
             .child(field(
                 &ink,
                 t(L::S_FORMATS),
@@ -235,23 +254,25 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.subtitle_beautify = on),
             ))
-            .child(field(
-                &ink,
-                t(L::S_HAN),
-                t(L::S_HAN_DESC),
-                seg2(
-                    "text-script",
-                    [t(L::S_HAN_SIMPLIFIED), t(L::S_HAN_TRADITIONAL)],
-                    usize::from(s.text_script == "traditional"),
-                    cx,
-                    |this, ix, cx| {
-                        this.update_settings(cx, |s| {
-                            s.text_script =
-                                if ix == 1 { "traditional" } else { "simplified" }.to_owned()
-                        })
-                    },
-                ),
-            ))
+            .when(matches!(s.language.as_str(), "zh" | "yue"), |this| {
+                this.child(field(
+                    &ink,
+                    t(L::S_HAN),
+                    t(L::S_HAN_DESC),
+                    seg2(
+                        "text-script",
+                        [t(L::S_HAN_SIMPLIFIED), t(L::S_HAN_TRADITIONAL)],
+                        usize::from(s.text_script == "traditional"),
+                        cx,
+                        |this, ix, cx| {
+                            this.update_settings(cx, |s| {
+                                s.text_script =
+                                    if ix == 1 { "traditional" } else { "simplified" }.to_owned()
+                            })
+                        },
+                    ),
+                ))
+            })
             .child(field(
                 &ink,
                 t(L::S_SEGMENT),
@@ -285,7 +306,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         div()
             .flex()
             .flex_col()
-            .gap(px(space::S4))
             .child(field(
                 &ink,
                 t(L::S_ASR_MODEL),
@@ -308,7 +328,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             ))
             .child(form_row(
                 &ink,
-                t(L::S_MODEL_STATE),
+                t(L::S_ASR_STATE),
                 None,
                 download_row(app, DownloadTarget::Asr, &asr_status, cx),
             ))
@@ -334,7 +354,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             ))
             .child(form_row(
                 &ink,
-                t(L::S_MODEL_STATE),
+                t(L::S_ALIGN_STATE),
                 None,
                 download_row(app, DownloadTarget::Aligner, &aligner_status, cx),
             ))
@@ -346,7 +366,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             ))
             .child(form_row(
                 &ink,
-                t(L::S_MODEL_STATE),
+                t(L::S_SENSEVOICE_STATE),
                 None,
                 download_row(app, DownloadTarget::SenseVoice, &sensevoice_status, cx),
             ))
@@ -359,7 +379,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 Button::new("settings-models-reset")
                     .ghost()
                     .icon(IconName::RotateCcw)
-                    .label(t(L::S_MODELS_RESET))
+                    .label(t(L::S_RESET_ACTION))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.reset_model_config(cx);
                     })),
@@ -374,7 +394,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         div()
             .flex()
             .flex_col()
-            .gap(px(space::S4))
             .child(field(
                 &ink,
                 t(L::S_BACKEND),
@@ -405,7 +424,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 cx,
                 |this, delta, cx| {
                     this.update_settings(cx, |s| {
-                        s.max_new_tokens = s.max_new_tokens.saturating_add_signed(delta as isize)
+                        s.max_new_tokens = crate::app::clamp_max_new_tokens(
+                            s.max_new_tokens.saturating_add_signed(delta as isize),
+                        )
                     })
                 },
             ))
@@ -442,7 +463,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         div()
             .flex()
             .flex_col()
-            .gap(px(space::S4))
             .child(update_row(app, cx))
             .child(field(
                 &ink,
@@ -516,8 +536,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             .icon(IconName::Trash)
                             .accessibility_label(t(L::S_LOG_CLEAR))
                             .tooltip(t(L::S_LOG_CLEAR))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.clear_task_log(cx);
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.request_clear_task_log(window, cx);
                             })),
                     ),
             ))
@@ -525,7 +545,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             // 不再把“恢复默认”单独甩到分区最右边。
             .child(form_row(
                 &ink,
-                t(L::S_RESET),
+                t(L::S_RESET_LABEL),
                 Some(t(L::S_RESET_DESC)),
                 Button::new("settings-reset")
                     .ghost()
@@ -544,15 +564,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         _ => general.into_any_element(),
     };
 
-    let active = div()
-        .w_full()
-        .child(active)
-        .with_animation(
-            ElementId::Name(format!("settings-tab-{}", app.settings_tab).into()),
-            crate::design::motion::enter(crate::design::motion::DUR_LAYER),
-            |this, p| this.opacity(p),
-        )
-        .into_any_element();
+    // 分区内容移过来就能读，不再每次切页都等 240ms 淡入；高频切换保持即时。
+    let active = div().w_full().child(active).into_any_element();
 
     let body = if wide {
         div()
@@ -582,7 +595,10 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .gap(px(space::S4))
         .child(
             div()
-                .id("settings-panel")
+                // 每个分区自己的滚动位置：从长表单切到短分区不会停在半截。
+                .id(ElementId::Name(
+                    format!("settings-panel-{}", app.settings_tab).into(),
+                ))
                 .flex_1()
                 .min_h_0()
                 .w_full()
@@ -671,11 +687,13 @@ fn rail_row(status: &crate::app::EngineStatus, ink: &Ink) -> Div {
 
 // ── 区块积木 ────────────────────────────────────────────────────
 
-/// 一个分区：标题/说明 + 1px 线内的表单行（行内 280px 标签列 + 控件列）。
+/// 一个设置分区：Tab 已经是标题，内容只保留一条顶线与表单行。
+///
+/// `hint` 参数暂时保留给调用点，但**不渲染**：解释统一放在指南的说明书里。
 fn section(
     ink: &Ink,
     title: &'static str,
-    hint: &'static str,
+    _hint: &'static str,
     panel: impl IntoElement,
 ) -> Stateful<Div> {
     div()
@@ -683,39 +701,10 @@ fn section(
         .role(Role::Section)
         .aria_label(title)
         .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(space::S4))
-        .child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap(px(space::S2))
-                .child(
-                    div()
-                        .text_size(px(fs::SECTION))
-                        .font_weight(FontWeight(600.0))
-                        .text_color(ink.fg)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(hint),
-                ),
-        )
-        .child(
-            // 不再套“大灰托盘”：与指南 / 历史一样，内容直接落在页面上，
-            // 只用上下两条 1px 线把分区圈住。
-            div()
-                .w_full()
-                .py(px(space::S5))
-                .border_t_1()
-                .border_b_1()
-                .border_color(ink.border)
-                .child(panel),
-        )
+        .pt(px(space::S2))
+        .border_t_1()
+        .border_color(ink.border)
+        .child(panel)
 }
 
 /// 四档转写模型：两档尺寸 × fp16 / int8。量化不再是一个独立开关，
@@ -740,7 +729,7 @@ fn model_choice_row(
         .iter()
         .map(|id| {
             Button::new(ElementId::Name(format!("{group}-{}", id.as_str()).into()))
-                .ghost()
+                .secondary()
                 .label(id.short_label())
                 .tooltip(id.label(lang))
                 .selected(*id == current)
@@ -759,43 +748,31 @@ fn model_choice_row(
     )
 }
 
-/// 设置表单的一行：280px 标签列 + 控件列。整屏共用同一条左沿与同一条控件左沿，
-/// 开关、按钮、路径都落在 280 之后，眼睛不用横跨整块画布去配对。
+/// 设置表单的一行：220px 标签列 + 控件列，单行、无第二行说明。
+///
+/// 说明文字已经移到 `ui/manual.rs`；这里只保留标签和控件，给控件更多宽度。
 fn form_row(
     ink: &Ink,
     label: &'static str,
-    hint: Option<&'static str>,
+    _hint: Option<&'static str>,
     control: impl IntoElement,
 ) -> Div {
-    let mut label_col = div()
-        .w(px(280.0))
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .gap(px(space::S1))
-        .child(
-            div()
-                .text_size(px(fs::BODY))
-                .font_weight(FontWeight(500.0))
-                .text_color(ink.fg)
-                .child(label),
-        );
-    if let Some(hint) = hint {
-        label_col = label_col.child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(hint),
-        );
-    }
     div()
         .flex()
         .items_center()
         .gap(px(space::S6))
-        .py(px(space::S3))
+        .py(px(10.0))
         .border_b_1()
         .border_color(ink.border)
-        .child(label_col)
+        .child(
+            div()
+                .w(px(220.0))
+                .flex_shrink_0()
+                .text_size(px(fs::BODY))
+                .font_weight(FontWeight(500.0))
+                .text_color(ink.fg)
+                .child(label),
+        )
         .child(
             div()
                 .flex_1()
@@ -807,6 +784,9 @@ fn form_row(
 }
 
 /// 一行字段：标签在左，控件在右。
+///
+/// `hint` 不在设置屏渲染；真正的解释在 `ui/manual.rs`，两处共享同一个
+/// `L::S_*_DESC`，避免文案分叉。
 fn field(ink: &Ink, label: &'static str, hint: &'static str, control: impl IntoElement) -> Div {
     form_row(ink, label, Some(hint), control)
 }
@@ -898,6 +878,7 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
     )
 }
 
+/// 一行开关；`hint` 同上，只供说明书使用。
 fn switch_row(
     label: &'static str,
     hint: &'static str,
@@ -923,10 +904,9 @@ fn path_row(
     label: &'static str,
     path: &str,
     target: DirTarget,
-    disabled: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    path_row_inner(label, path, target, false, disabled, cx)
+    path_row_inner(label, path, target, false, cx)
 }
 
 /// 模型目录一行：「选择目录」旁再加一个直接打开系统文件管理器的入口（契约 #47）。
@@ -936,7 +916,7 @@ fn path_row_open(
     target: DirTarget,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    path_row_inner(label, path, target, true, false, cx)
+    path_row_inner(label, path, target, true, cx)
 }
 
 fn path_row_inner(
@@ -944,21 +924,18 @@ fn path_row_inner(
     path: &str,
     target: DirTarget,
     openable: bool,
-    disabled: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     let ink = ink(cx);
-    let mut buttons = div().flex().items_center().gap(px(space::S2)).child(
-        Button::new(ElementId::Name(format!("pick-{label}").into()))
-            .secondary()
-            .small()
-            .icon(IconName::FolderOpen)
-            .label(t(L::S_BROWSE))
-            .disabled(disabled)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.pick_dir(target, cx);
-            })),
-    );
+    let browse = Button::new(ElementId::Name(format!("pick-{label}").into()))
+        .secondary()
+        .small()
+        .icon(IconName::FolderOpen)
+        .label(t(L::S_BROWSE))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.pick_dir(target, cx);
+        }));
+    let mut buttons = div().flex().items_center().gap(px(space::S2)).child(browse);
     if openable {
         buttons = buttons.child(
             Button::new(ElementId::Name(format!("open-{label}").into()))
@@ -981,11 +958,12 @@ fn path_row_inner(
             .items_center()
             .gap(px(space::S2))
             .child(
-                // 固定字段宽：三行路径的「选择」按钮落在同一条竖轴上，
-                // 不再随路径长度左右跳（走查 P2-3）。
+                // 字段宽有上限、但可以收缩：宽屏时三行「选择」仍落在同一条
+                // 竖轴上，880 最小窗口下按钮不会被挤出窗口。
                 div()
-                    .w(px(360.0))
-                    .flex_shrink_0()
+                    .flex_1()
+                    .min_w(px(160.0))
+                    .max_w(px(360.0))
                     .h(px(size::CONTROL_FIELD))
                     .flex()
                     .items_center()
@@ -995,8 +973,8 @@ fn path_row_inner(
                     .border_1()
                     .border_color(ink.border)
                     .text_size(px(fs::META))
-                    .text_color(if disabled { ink.faint } else { ink.muted })
-                    .opacity(if disabled { 0.65 } else { 1.0 })
+                    .text_color(ink.muted)
+                    .bg(ink.surface)
                     .overflow_hidden()
                     .child(
                         div()
@@ -1024,7 +1002,7 @@ fn seg3(
         .enumerate()
         .map(|(ix, label)| {
             Button::new(ElementId::Name(format!("{id}-{ix}").into()))
-                .ghost()
+                .secondary()
                 .label(label)
                 .selected(ix == selected)
         })
@@ -1053,7 +1031,7 @@ fn seg2(
         .enumerate()
         .map(|(ix, label)| {
             Button::new(ElementId::Name(format!("{id}-{ix}").into()))
-                .ghost()
+                .secondary()
                 .label(label)
                 .selected(ix == selected)
         })
@@ -1094,7 +1072,7 @@ fn format_toggle(
         }))
 }
 
-/// 数字加减行。
+/// 数字加减行；`hint` 同上，只供说明书使用。
 fn stepper_row(
     label: &'static str,
     hint: &'static str,
@@ -1149,9 +1127,14 @@ fn default_language_menu(s: &Settings, cx: &mut Context<OneAsrApp>) -> impl Into
             })) as MenuHandler
         })
         .collect();
-    let items: Vec<(&'static str, bool)> = langs
+    let items: Vec<(String, bool)> = langs
         .iter()
-        .map(|lang| (lang.label, lang.id == s.language))
+        .map(|lang| {
+            (
+                crate::i18n::source_language_label(lang.id, oneasr_core::i18n::ui_lang()),
+                lang.id == s.language,
+            )
+        })
         .collect();
     Button::new("settings-language")
         .secondary()
@@ -1162,7 +1145,7 @@ fn default_language_menu(s: &Settings, cx: &mut Context<OneAsrApp>) -> impl Into
             for (ix, (label, checked)) in items.iter().enumerate() {
                 let handler = handlers[ix].clone();
                 menu = menu.item(
-                    PopupMenuItem::new(*label)
+                    PopupMenuItem::new(label.clone())
                         .checked(*checked)
                         .on_click(move |e, w, cx| (*handler)(e, w, cx)),
                 );
@@ -1171,10 +1154,11 @@ fn default_language_menu(s: &Settings, cx: &mut Context<OneAsrApp>) -> impl Into
         })
 }
 
-fn lang_label(id: &str) -> &'static str {
-    oneasr_core::lang::source_language_by_id(id)
-        .map(|l| l.label)
-        .unwrap_or(t(L::S_LANG_FALLBACK))
+fn lang_label(id: &str) -> String {
+    if oneasr_core::lang::source_language_by_id(id).is_none() {
+        return t(L::S_LANG_FALLBACK).to_owned();
+    }
+    crate::i18n::source_language_label(id, oneasr_core::i18n::ui_lang())
 }
 
 /// 让 `Settings` 的类型在本模块内可见（避免 unused import 警告）。
@@ -1251,7 +1235,8 @@ fn download_row(
 
 fn color_of(status: &crate::app::EngineStatus, busy: bool, ink: &crate::design::Ink) -> Hsla {
     if busy {
-        ink.warn
+        // 下载中是“正在进行”，不是警告；琥珀只留给真的失败。
+        ink.accent
     } else if status.ready {
         ink.success
     } else {

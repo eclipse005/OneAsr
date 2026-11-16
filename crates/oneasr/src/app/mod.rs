@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use gpui_kit::base::VirtualListScrollHandle;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_kit::*;
@@ -316,7 +317,21 @@ pub(crate) struct OneAsrApp {
     /// 队列内容区的焦点：Queue 键盘动作只在队列画布里有上下文，
     /// 侧栏导航的 Enter 才不会被「开始选中行」抢走。
     pub(crate) queue_focus: FocusHandle,
+    /// 确认层的焦点陷阱容器；打开时把焦点移进来，关闭时还给原来的控件。
+    pub(crate) confirm_focus: FocusHandle,
+    /// 打开确认层之前焦点在哪儿（关闭后归还）。
+    pub(crate) confirm_return: Option<FocusHandle>,
+    /// 队列虚拟列表的滚动位置：切屏回来时不回到顶部。
+    pub(crate) queue_scroll: VirtualListScrollHandle,
+    /// 文稿虚拟列表的滚动位置。
+    pub(crate) transcript_scroll: VirtualListScrollHandle,
     pub(crate) screen: crate::ui::Screen,
+    /// 指南内部：首页 / 模型库 / 说明书。
+    pub(crate) guide_page: crate::ui::guide::Page,
+    /// 模型库当前悬停的卡；卡片弹簧只跟这一个值。
+    pub(crate) guide_hover: Option<oneasr_core::ModelId>,
+    /// 各自翻到背面的模型卡；每张卡独立，互不干扰。
+    pub(crate) flipped_cards: Vec<oneasr_core::ModelId>,
     pub(crate) tasks: Vec<Task>,
     pub(crate) settings: Settings,
     /// 右栏跟随的行。
@@ -412,6 +427,14 @@ pub(crate) struct OneAsrApp {
     run_started: Option<std::time::Instant>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
+}
+
+/// 单块最大 token 的安全范围：0 会让模型没有输出，过大又可能吃光显存。
+pub(crate) const MAX_NEW_TOKENS_MIN: usize = 64;
+pub(crate) const MAX_NEW_TOKENS_MAX: usize = 8192;
+
+pub(crate) fn clamp_max_new_tokens(value: usize) -> usize {
+    value.clamp(MAX_NEW_TOKENS_MIN, MAX_NEW_TOKENS_MAX)
 }
 
 /// 把某一行的逐行参数套到其它行；**运行中的行跳过**（契约 #15）。
@@ -683,7 +706,14 @@ impl OneAsrApp {
         let mut app = Self {
             focus: cx.focus_handle(),
             queue_focus: cx.focus_handle(),
+            confirm_focus: cx.focus_handle(),
+            confirm_return: None,
+            queue_scroll: VirtualListScrollHandle::new(),
+            transcript_scroll: VirtualListScrollHandle::new(),
             screen,
+            guide_page: crate::ui::guide::Page::Home,
+            guide_hover: None,
+            flipped_cards: Vec::new(),
             tasks: Vec::new(),
             settings: settings.clone(),
             selected: None,
@@ -1041,6 +1071,9 @@ impl OneAsrApp {
             if jumps_to_queue(self.screen, added) {
                 self.screen = crate::ui::Screen::Queue;
             }
+            // 新加的行在列表末尾：滚过去，别让用户自己找。
+            self.queue_scroll
+                .scroll_to_item(self.tasks.len().saturating_sub(1), ScrollStrategy::Bottom);
         }
         cx.notify();
     }
@@ -1068,6 +1101,12 @@ impl OneAsrApp {
         self.selected = selected;
         self.undo = Some(snapshot);
         cx.notify();
+    }
+
+    /// 有运行中任务时「清空」已经进入第二次确认窗口。
+    pub(crate) fn clear_armed(&self) -> bool {
+        self.clear_confirm
+            .is_some_and(|at| at.elapsed() < CLEAR_CONFIRM_WINDOW)
     }
 
     /// 清空整个队列：有任务在跑时第一次点只是确认，第二次才真清（先停再清）。
@@ -1243,6 +1282,47 @@ impl OneAsrApp {
         cx.notify();
     }
 
+    /// 指南首页 → 模型库。
+    pub(crate) fn open_guide_models(&mut self, cx: &mut Context<Self>) {
+        self.guide_page = crate::ui::guide::Page::Models;
+        self.guide_hover = None;
+        self.flipped_cards.clear();
+        cx.notify();
+    }
+
+    /// 在模型库里把某张卡翻到背面/翻回正面；每张卡独立，不开新页面。
+    pub(crate) fn toggle_model_card(&mut self, id: oneasr_core::ModelId, cx: &mut Context<Self>) {
+        if let Some(index) = self.flipped_cards.iter().position(|card| *card == id) {
+            self.flipped_cards.remove(index);
+        } else {
+            self.flipped_cards.push(id);
+        }
+        cx.notify();
+    }
+
+    /// 指南子页返回上一层；首页再返回就什么都不做。
+    pub(crate) fn guide_back(&mut self, cx: &mut Context<Self>) {
+        let parent = self.guide_page.parent();
+        if parent != self.guide_page {
+            self.guide_page = parent;
+            self.guide_hover = None;
+            self.flipped_cards.clear();
+            cx.notify();
+        }
+    }
+
+    /// 模型库的指针几何命中：只有真的换了牌才 notify。
+    pub(crate) fn set_guide_hover_at(
+        &mut self,
+        id: Option<oneasr_core::ModelId>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.guide_hover != id {
+            self.guide_hover = id;
+            cx.notify();
+        }
+    }
+
     /// 回队列（文稿屏的返回）。
     fn move_queue_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         if self.screen != crate::ui::Screen::Queue || self.tasks.is_empty() {
@@ -1252,8 +1332,10 @@ impl OneAsrApp {
             .selected
             .as_deref()
             .and_then(|id| self.tasks.iter().position(|t| t.id == id));
-        self.selected =
-            next_selection(current, self.tasks.len(), delta).map(|ix| self.tasks[ix].id.clone());
+        if let Some(ix) = next_selection(current, self.tasks.len(), delta) {
+            self.selected = Some(self.tasks[ix].id.clone());
+            self.queue_scroll.scroll_to_item(ix, ScrollStrategy::Center);
+        }
         cx.notify();
     }
 
@@ -2067,11 +2149,11 @@ mod tests {
     use super::settings_for_row;
     use super::{Notice, NoticeKind};
     use super::{
-        UNDO_WINDOW, UndoKind, apply_row_params, broken_text, expand_dropped_dirs, first_screen,
-        history_query_active, hotword_load_failed, hotwords_need_save, is_current_run,
-        jumps_to_queue, next_selection, reconcile_hotword_group, reset_model_dirs,
-        restore_saved_settings, script_target, settings_load_failed, snapshot_before_destructive,
-        split_dropped, stem_key,
+        UNDO_WINDOW, UndoKind, apply_row_params, broken_text, clamp_max_new_tokens,
+        expand_dropped_dirs, first_screen, history_query_active, hotword_load_failed,
+        hotwords_need_save, is_current_run, jumps_to_queue, next_selection,
+        reconcile_hotword_group, reset_model_dirs, restore_saved_settings, script_target,
+        settings_load_failed, snapshot_before_destructive, split_dropped, stem_key,
     };
     use crate::app::task::{Task, TaskStatus};
     use crate::ui::Screen;
@@ -2082,6 +2164,15 @@ mod tests {
         let mut task = Task::from_path(PathBuf::from(name), "zh");
         task.id = name.to_owned();
         task
+    }
+
+    /// 最大 token 只能落在安全范围：0 会让模型没有输出，过大可能吃光显存。
+    /// 断骨：把 clamp 的上下界去掉，两端断言必须红。
+    #[test]
+    fn max_new_tokens_is_clamped() {
+        assert_eq!(clamp_max_new_tokens(0), 64);
+        assert_eq!(clamp_max_new_tokens(1024), 1024);
+        assert_eq!(clamp_max_new_tokens(usize::MAX), 8192);
     }
 
     /// 在别的屏拖入文件必须跳回队列，否则用户看不见自己刚给的文件。
@@ -2779,6 +2870,25 @@ impl OneAsrApp {
         cx.notify();
     }
 
+    /// 清空日志前问一次：这是本地排障记录，截断就回不来了。
+    pub(crate) fn request_clear_task_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let weak = weak.clone();
+            alert
+                .confirm()
+                .title(crate::i18n::t(L::LOG_CLEAR_TITLE))
+                .description(crate::i18n::t(L::LOG_CLEAR_DESC))
+                .ok_text(crate::i18n::t(L::S_LOG_CLEAR))
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                .cancel_text(crate::i18n::t(L::HISTORY_EXPORT_CANCEL))
+                .on_ok(move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| this.clear_task_log(cx));
+                    true
+                })
+        });
+    }
+
     pub(crate) fn clear_task_log(&mut self, cx: &mut Context<Self>) {
         let path = crate::crashlog::log_path();
         match std::fs::write(&path, "") {
@@ -2942,15 +3052,29 @@ impl OneAsrApp {
     }
     /// 从指南跳到设置屏的「模型」分区（0 通用 / 1 输出 / 2 模型 / 3 推理 / 4 系统）。
     pub(crate) fn open_settings_models(&mut self, cx: &mut Context<Self>) {
-        self.screen = crate::ui::Screen::Settings;
-        self.settings_tab = 2;
-        cx.notify();
+        self.open_settings_tab(2, cx);
     }
 
     /// 从指南跳到设置屏的「输出」分区。
     pub(crate) fn open_settings_output(&mut self, cx: &mut Context<Self>) {
+        self.open_settings_tab(1, cx);
+    }
+
+    /// 从说明书跳到设置屏的指定分区。
+    pub(crate) fn open_settings_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
         self.screen = crate::ui::Screen::Settings;
-        self.settings_tab = 1;
+        self.settings_tab = tab.min(4);
+        cx.notify();
+    }
+
+    /// 从设置屏的「说明书」按钮或指南首页进入说明书。
+    pub(crate) fn open_manual(
+        &mut self,
+        tab: crate::ui::manual::ManualTab,
+        cx: &mut Context<Self>,
+    ) {
+        self.screen = crate::ui::Screen::Guide;
+        self.guide_page = crate::ui::guide::Page::Manual(tab);
         cx.notify();
     }
 
@@ -3367,6 +3491,13 @@ impl OneAsrApp {
     }
 
     /// 提交改名（空名 = 回到未命名）。
+    /// Esc 放弃改名：回到打开浮层前的组名。
+    pub(crate) fn cancel_rename_hotword_group(&mut self, cx: &mut Context<Self>) {
+        self.hotword_rename = None;
+        self.rename_sub = None;
+        cx.notify();
+    }
+
     pub(crate) fn commit_rename_hotword_group(&mut self, cx: &mut Context<Self>) {
         let Some((id, state)) = self.hotword_rename.take() else {
             return;

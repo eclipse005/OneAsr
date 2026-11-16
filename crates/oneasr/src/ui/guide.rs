@@ -1,17 +1,188 @@
 //! 指南屏：回答"我还缺什么才能开始转写"。
 //!
-//! 三步全部给**真实状态**（不是勾选清单）：模型在不在、输出格式有没有、跑过没有。
+//! 四步全部给**真实状态**（不是勾选清单）：模型、输出格式、转过没有、文稿对齐。
 //! 每一步都配一个当场能做的动作，用户不需要先去别的屏找入口。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::*;
 
 use crate::app::{DirTarget, DownloadTarget, OneAsrApp};
 use crate::design::ink;
-use crate::design::tokens::{fs, space};
+use crate::design::tokens::{fs, radius, space};
 use crate::i18n::{self, L, t};
+use crate::ui::manual::{self, ManualTab};
+use oneasr_core::ModelId;
+use oneasr_core::i18n::Str;
+
+/// 指南内部的三层：首页 → 模型库 → 模型卡。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    Home,
+    Models,
+    Manual(ManualTab),
+}
+
+impl Page {
+    /// 返回上一层；首页没有上一层。
+    pub(crate) fn parent(self) -> Self {
+        match self {
+            Self::Models | Self::Manual(_) | Self::Home => Self::Home,
+        }
+    }
+}
+
+/// 一张模型卡的内容。事实字段先按已核实的写，未知不编。
+pub(super) struct ModelCard {
+    pub(super) id: ModelId,
+    pub(super) family: &'static str,
+    pub(super) type_label: Str,
+    pub(super) params: &'static str,
+    pub(super) precision: &'static str,
+    pub(super) languages: Str,
+    pub(super) summary: Str,
+    pub(super) fit: &'static [Str],
+    pub(super) avoid: &'static [Str],
+    pub(super) arch: &'static str,
+    pub(super) developer: &'static str,
+    pub(super) license: Str,
+    pub(super) source: Str,
+    pub(super) watermark: &'static str,
+    /// 是否支持 int8 量化；只作为卡上的标签，不再单独建卡。
+    pub(super) quant: Option<Str>,
+}
+
+const FIT_06B: [Str; 3] = [L::MODEL_06B_FIT_1, L::MODEL_06B_FIT_2, L::MODEL_06B_FIT_3];
+const AVOID_06B: [Str; 2] = [L::MODEL_06B_AVOID_1, L::MODEL_06B_AVOID_2];
+
+const CARD_06B: ModelCard = ModelCard {
+    id: ModelId::Qwen3Asr06B,
+    family: "Qwen3-ASR",
+    type_label: L::MODEL_TYPE_ASR,
+    params: "0.6B",
+    precision: "fp16",
+    languages: L::MODEL_LANG_MULTI,
+    summary: L::MODEL_06B_SUMMARY,
+    fit: &FIT_06B,
+    avoid: &AVOID_06B,
+    arch: "Qwen3-ASR",
+    developer: "Qwen",
+    license: L::MODEL_LICENSE_SEE,
+    source: L::MODEL_SOURCE_QWEN,
+    watermark: "0.6B",
+    quant: Some(L::MODEL_QUANT_INT8),
+};
+
+const FIT_17B: [Str; 3] = [L::MODEL_17B_FIT_1, L::MODEL_17B_FIT_2, L::MODEL_17B_FIT_3];
+const AVOID_17B: [Str; 2] = [L::MODEL_17B_AVOID_1, L::MODEL_17B_AVOID_2];
+
+const CARD_17B: ModelCard = ModelCard {
+    id: ModelId::Qwen3Asr17B,
+    family: "Qwen3-ASR",
+    type_label: L::MODEL_TYPE_ASR,
+    params: "1.7B",
+    precision: "fp16",
+    languages: L::MODEL_LANG_MULTI,
+    summary: L::MODEL_17B_SUMMARY,
+    fit: &FIT_17B,
+    avoid: &AVOID_17B,
+    arch: "Qwen3-ASR",
+    developer: "Qwen",
+    license: L::MODEL_LICENSE_SEE,
+    source: L::MODEL_SOURCE_QWEN,
+    watermark: "1.7B",
+    quant: Some(L::MODEL_QUANT_INT8),
+};
+
+const FIT_CTC: [Str; 3] = [L::MODEL_CTC_FIT_1, L::MODEL_CTC_FIT_2, L::MODEL_CTC_FIT_3];
+const AVOID_CTC: [Str; 1] = [L::MODEL_CTC_AVOID_1];
+
+const CARD_CTC: ModelCard = ModelCard {
+    id: ModelId::OmniAsrCtc300M,
+    family: "omniASR-CTC",
+    type_label: L::MODEL_TYPE_ALIGN,
+    params: "300M",
+    precision: "—",
+    languages: L::MODEL_LANG_DASH,
+    summary: L::MODEL_CTC_SUMMARY,
+    fit: &FIT_CTC,
+    avoid: &AVOID_CTC,
+    arch: "Wav2Vec2-CTC",
+    developer: "Meta",
+    license: L::MODEL_LICENSE_APACHE,
+    source: L::MODEL_SOURCE_CTC,
+    watermark: "300M",
+    quant: None,
+};
+
+const FIT_QWEN_ALIGN: [Str; 2] = [L::MODEL_QWEN_ALIGN_FIT_1, L::MODEL_QWEN_ALIGN_FIT_2];
+const AVOID_QWEN_ALIGN: [Str; 1] = [L::MODEL_QWEN_ALIGN_AVOID_1];
+
+const CARD_QWEN_ALIGN: ModelCard = ModelCard {
+    id: ModelId::QwenAlign06B,
+    family: "ForcedAligner",
+    type_label: L::MODEL_TYPE_ALIGN,
+    params: "0.6B",
+    precision: "—",
+    languages: L::MODEL_LANG_DASH,
+    summary: L::MODEL_QWEN_ALIGN_SUMMARY,
+    fit: &FIT_QWEN_ALIGN,
+    avoid: &AVOID_QWEN_ALIGN,
+    arch: "Qwen3-ASR TokenClassification",
+    developer: "Qwen",
+    license: L::MODEL_LICENSE_SEE,
+    source: L::MODEL_SOURCE_QWEN,
+    watermark: "0.6B",
+    quant: None,
+};
+
+const FIT_SENSEVOICE: [Str; 3] = [
+    L::MODEL_SENSEVOICE_FIT_1,
+    L::MODEL_SENSEVOICE_FIT_2,
+    L::MODEL_SENSEVOICE_FIT_3,
+];
+const AVOID_SENSEVOICE: [Str; 2] = [L::MODEL_SENSEVOICE_AVOID_1, L::MODEL_SENSEVOICE_AVOID_2];
+
+const CARD_SENSEVOICE: ModelCard = ModelCard {
+    id: ModelId::SenseVoiceSmall,
+    family: "SenseVoice",
+    type_label: L::MODEL_TYPE_ASR,
+    params: "—",
+    precision: "—",
+    languages: L::MODEL_LANG_FIVE,
+    summary: L::MODEL_SENSEVOICE_SUMMARY,
+    fit: &FIT_SENSEVOICE,
+    avoid: &AVOID_SENSEVOICE,
+    arch: "SenseVoice",
+    developer: "FunAudioLLM",
+    license: L::MODEL_LICENSE_SEE,
+    source: L::MODEL_SOURCE_SENSEVOICE,
+    watermark: "SV",
+    quant: None,
+};
+
+pub(super) fn model_card(id: ModelId) -> Option<&'static ModelCard> {
+    Some(match id {
+        ModelId::Qwen3Asr06B => &CARD_06B,
+        ModelId::Qwen3Asr17B => &CARD_17B,
+        ModelId::OmniAsrCtc300M => &CARD_CTC,
+        ModelId::QwenAlign06B => &CARD_QWEN_ALIGN,
+        ModelId::SenseVoiceSmall => &CARD_SENSEVOICE,
+        // int8 是同一张卡上的量化标签，不再单独建卡。
+        ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 => return None,
+    })
+}
+
+/// 模型库从左到右的顺序（5 张基础模型卡）。
+pub(super) const LIBRARY_ORDER: [ModelId; 5] = [
+    ModelId::Qwen3Asr06B,
+    ModelId::Qwen3Asr17B,
+    ModelId::OmniAsrCtc300M,
+    ModelId::QwenAlign06B,
+    ModelId::SenseVoiceSmall,
+];
 
 /// 这一屏的“就绪”判据：模型 + 至少一种输出格式。
 fn all_ready(app: &OneAsrApp) -> bool {
@@ -27,8 +198,16 @@ fn all_ready(app: &OneAsrApp) -> bool {
     asr.ready && (aligner.ready || aligner.skipped.is_some()) && formats > 0
 }
 
-/// 顶条左侧：就绪状态（与内容区同一句，不再重复）。
-pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
+/// 顶条左侧：首页是就绪状态；模型库/模型卡是返回 + 当前对象。
+pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    match app.guide_page {
+        Page::Home => home_context(app, cx),
+        Page::Models => subpage_context(t(L::MODEL_LIBRARY), t(L::NAV_GUIDE), cx),
+        Page::Manual(_) => subpage_context(t(L::M_TITLE), t(L::NAV_GUIDE), cx),
+    }
+}
+
+fn home_context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let ready = all_ready(app);
     div()
@@ -57,28 +236,85 @@ pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// 顶条右侧：就绪去队列，未就绪可跳过。
-pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    if all_ready(app) {
-        return Button::new("guide-go-queue")
-            .secondary()
-            .icon(IconName::ListChecks)
-            .label(t(L::GUIDE_GO_QUEUE))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.finish_welcome(cx)))
-            .into_any_element();
-    }
-    if !app.settings.welcome_done {
-        return Button::new("guide-skip")
-            .ghost()
-            .label(t(L::GUIDE_SKIP))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.finish_welcome(cx)))
-            .into_any_element();
-    }
-    div().into_any_element()
+/// 子页顶条：“← 上一层 + 当前对象”。返回是 Button，不是 Link。
+fn subpage_context(
+    title: &'static str,
+    back: &'static str,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let ink = ink(cx);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .child(
+            Button::new("guide-back")
+                .ghost()
+                .small()
+                .icon(IconName::ArrowLeft)
+                .label(back)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.guide_back(cx))),
+        )
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .font_weight(FontWeight(500.0))
+                .text_color(ink.fg)
+                .child(title),
+        )
+        .into_any_element()
 }
 
-pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+/// 顶条右侧：首页给「说明书」常驻入口 + 当前该做的那一个动作；
+/// 说明书的子页保持纯阅读，不放动作。
+pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    if app.guide_page != Page::Home {
+        return div().into_any_element();
+    }
+    let manual = Button::new("guide-manual")
+        .ghost()
+        .icon(IconName::BookOpenText)
+        .label(t(L::M_TITLE))
+        .on_click(
+            cx.listener(|this, _: &ClickEvent, _, cx| this.open_manual(ManualTab::Features, cx)),
+        );
+    let action: Option<Button> = if all_ready(app) {
+        Some(
+            Button::new("guide-go-queue")
+                .primary()
+                .icon(IconName::ListChecks)
+                .label(t(L::GUIDE_GO_QUEUE))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.finish_welcome(cx))),
+        )
+    } else if !app.settings.welcome_done {
+        Some(
+            Button::new("guide-skip")
+                .ghost()
+                .label(t(L::GUIDE_SKIP))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.finish_welcome(cx))),
+        )
+    } else {
+        None
+    };
+    let mut row = div().flex().items_center().gap(px(space::S2)).child(manual);
+    if let Some(action) = action {
+        row = row.child(action);
+    }
+    row.into_any_element()
+}
+
+pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    match app.guide_page {
+        Page::Home => home(app, window, cx),
+        Page::Models => super::guide_models::models(app, window, cx),
+        Page::Manual(tab) => manual::render(app, tab, window, cx),
+    }
+}
+
+fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
+    // 窄窗把动作收到文字下方：320px 固定动作列在英文 880 宽下会压进说明列。
+    let stacked = window.viewport_size().width < px(1000.0);
     let (asr, aligner) = app.engine_status();
     let formats = [
         app.settings.output_srt,
@@ -153,6 +389,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         },
         model_actions,
         &ink,
+        stacked,
     ));
 
     // ② 输出格式
@@ -175,6 +412,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             output_btn.secondary()
         },
         &ink,
+        stacked,
     ));
 
     // ③ 转第一个文件：没就绪时它是唯一的主操作；已经就绪就把主操作让给顶部「去队列」。
@@ -202,6 +440,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             add_btn.secondary()
         },
         &ink,
+        stacked,
     ));
 
     // ④ 文稿对齐：产品的第二条核心路径；指南不能只讲“转写”。
@@ -222,12 +461,15 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             script_btn.secondary()
         },
         &ink,
+        stacked,
     ));
 
     div()
+        .id("guide-home")
         .flex_1()
         .min_h_0()
         .w_full()
+        .overflow_y_scrollbar()
         .flex()
         .flex_col()
         .gap(px(space::S5))
@@ -251,6 +493,159 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 ),
         )
         .child(div().w_full().max_w(px(980.0)).child(steps))
+        .child(div().w_full().max_w(px(980.0)).child(manual_entry(cx)))
+        .child(
+            div()
+                .w_full()
+                .max_w(px(980.0))
+                .flex()
+                .flex_col()
+                .gap(px(space::S2))
+                .child(
+                    div()
+                        .text_size(px(fs::BODY))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(ink.fg)
+                        .child(t(L::GUIDE_MORE)),
+                )
+                .child(model_library_entry(cx)),
+        )
+        .into_any_element()
+}
+
+/// 首页的“说明书”入口。
+fn manual_entry(cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
+    div()
+        .id("guide-manual-entry")
+        .role(Role::Button)
+        .aria_label(t(L::M_TITLE))
+        .tab_index(0)
+        .focus_visible(|style| style.border_2().border_color(ink.accent))
+        .on_click(
+            cx.listener(|this, _: &ClickEvent, _, cx| this.open_manual(ManualTab::Features, cx)),
+        )
+        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
+                this.open_manual(ManualTab::Features, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(space::S3))
+        .p(px(space::S3))
+        .rounded(px(radius::CARD))
+        .border_1()
+        .border_color(ink.border)
+        .bg(ink.surface)
+        .hover(|style| style.bg(ink.hover))
+        .child(
+            div()
+                .size(px(36.0))
+                .rounded(px(radius::CONTROL))
+                .bg(ink.raised)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Icon::new(IconName::BookOpenText)
+                        .small()
+                        .text_color(ink.muted),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(fs::BODY))
+                        .font_weight(FontWeight(500.0))
+                        .text_color(ink.fg)
+                        .child(t(L::M_TITLE)),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .child(t(L::M_DESC)),
+                ),
+        )
+        .child(
+            Icon::new(IconName::ChevronRight)
+                .small()
+                .text_color(ink.faint),
+        )
+        .into_any_element()
+}
+
+/// 首页的“模型库”入口：先把卡片样张接进来；其余手册入口内容就绪后再加。
+fn model_library_entry(cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
+    div()
+        .id("guide-models-entry")
+        .role(Role::Button)
+        .aria_label(t(L::MODEL_LIBRARY))
+        .tab_index(0)
+        .focus_visible(|style| style.border_2().border_color(ink.accent))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_guide_models(cx)))
+        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
+                this.open_guide_models(cx);
+                cx.stop_propagation();
+            }
+        }))
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(space::S3))
+        .p(px(space::S3))
+        .rounded(px(radius::CARD))
+        .border_1()
+        .border_color(ink.border)
+        .bg(ink.surface)
+        .hover(|style| style.bg(ink.hover))
+        .child(
+            div()
+                .size(px(36.0))
+                .rounded(px(radius::CONTROL))
+                .bg(ink.raised)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(IconName::Gauge).small().text_color(ink.muted)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(fs::BODY))
+                        .font_weight(FontWeight(500.0))
+                        .text_color(ink.fg)
+                        .child(t(L::MODEL_LIBRARY)),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .child(t(L::GUIDE_MODELS_ENTRY_DESC)),
+                ),
+        )
+        .child(
+            Icon::new(IconName::ChevronRight)
+                .small()
+                .text_color(ink.faint),
+        )
         .into_any_element()
 }
 
@@ -261,17 +656,13 @@ fn step(
     detail: String,
     action: impl IntoElement,
     ink: &crate::design::Ink,
+    stacked: bool,
 ) -> Div {
-    div()
-        .w_full()
-        .h(px(72.0))
+    let head = div()
+        .min_w_0()
         .flex()
         .items_center()
         .gap(px(space::S3))
-        .border_b_1()
-        .border_color(ink.border)
-        // 完成与否只由序号与说明文字承担：顶部那句状态已经说了一遍，
-        // 每行再放一个绿勾就把同一件事说了四次。
         .child(
             div()
                 .w(px(24.0))
@@ -301,14 +692,99 @@ fn step(
                         .text_color(if ok { ink.muted } else { ink.warn })
                         .child(detail),
                 ),
-        )
-        // 固定动作列宽：第一行两个按钮、二三条一个，右沿仍然对齐。
-        .child(
-            div()
-                .w(px(320.0))
-                .flex_shrink_0()
-                .flex()
-                .justify_end()
-                .child(action),
-        )
+        );
+    let actions = div()
+        .flex()
+        .flex_wrap()
+        .justify_end()
+        .gap(px(space::S2))
+        .child(action);
+
+    let row = div()
+        .w_full()
+        .min_h(px(72.0))
+        .border_b_1()
+        .border_color(ink.border);
+    if stacked {
+        row.py(px(space::S2))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(space::S2))
+            .child(head)
+            .child(div().w_full().flex().justify_start().child(actions))
+    } else {
+        row.flex()
+            .items_center()
+            .gap(px(space::S3))
+            .child(head.flex_1())
+            // 固定动作列宽：第一行两个按钮、二三条一个，右沿仍然对齐。
+            .child(
+                div()
+                    .min_w(px(320.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_end()
+                    .child(actions),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LIBRARY_ORDER, model_card};
+    use oneasr_core::ModelId;
+
+    /// 模型库只收 5 张基础模型；int8 是标签，不是单独卡。
+    #[test]
+    fn library_has_five_base_cards_and_no_int8_cards() {
+        assert_eq!(LIBRARY_ORDER.len(), 5);
+        for id in LIBRARY_ORDER {
+            assert!(model_card(id).is_some(), "{} 没有模型卡", id.as_str());
+        }
+        assert!(model_card(ModelId::Qwen3Asr06BInt8).is_none());
+        assert!(model_card(ModelId::Qwen3Asr17BInt8).is_none());
+    }
+
+    /// 五张卡各一次，0.6B 排在第一个。
+    #[test]
+    fn library_order_is_complete_and_starts_with_06b() {
+        for id in LIBRARY_ORDER {
+            assert_eq!(
+                LIBRARY_ORDER.iter().filter(|&&other| other == id).count(),
+                1,
+                "{} 在模型库里出现了不止一次",
+                id.as_str()
+            );
+        }
+        assert_eq!(LIBRARY_ORDER[0], ModelId::Qwen3Asr06B);
+    }
+
+    /// 卡面必填事实不能是空串；未知一律写 "—"，不能留白。
+    /// int8 只出现在 0.6B / 1.7B 的量化标签上。
+    #[test]
+    fn card_facts_are_filled_and_quant_is_a_label() {
+        for id in LIBRARY_ORDER {
+            let card = model_card(id).expect("card");
+            for (field, value) in [
+                ("family", card.family),
+                ("params", card.params),
+                ("precision", card.precision),
+                ("arch", card.arch),
+                ("developer", card.developer),
+                ("watermark", card.watermark),
+            ] {
+                assert!(!value.trim().is_empty(), "{} 的 {field} 为空", id.as_str());
+            }
+            assert!(!card.fit.is_empty());
+            assert!(!card.avoid.is_empty());
+            let expect_quant = matches!(id, ModelId::Qwen3Asr06B | ModelId::Qwen3Asr17B);
+            assert_eq!(
+                card.quant.is_some(),
+                expect_quant,
+                "{} 的量化标签不对",
+                id.as_str()
+            );
+        }
+    }
 }

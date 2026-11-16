@@ -412,7 +412,7 @@ fn format_bytes(n: u64) -> String {
     }
 }
 
-fn format_duration(sec: f64) -> String {
+pub(crate) fn format_duration(sec: f64) -> String {
     let s = sec.max(0.0).round() as u64;
     let h = s / 3600;
     let m = (s % 3600) / 60;

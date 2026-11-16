@@ -158,7 +158,6 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Sta
         .text_size(px(fs::BODY))
         .font_weight(weight)
         .text_color(fg)
-        .cursor_pointer()
         // 无障碍：导航项要能被读屏与 computer-use 按名字找到（div + on_click 默认不出树）。
         .role(Role::Button)
         .aria_label(screen.nav_label())
@@ -190,7 +189,7 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Sta
     if active {
         item
     } else {
-        item.hover(|s| s.bg(ink.raised))
+        item.hover(|s| s.bg(ink.hover))
     }
 }
 
@@ -225,6 +224,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
                     .items_center()
                     .gap(px(space::S2))
                     .text_color(ink.accent_fg)
+                    .font_features(crate::design::tabular())
                     .child(
                         Icon::new(IconName::LoaderCircle)
                             .small()
@@ -237,9 +237,19 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
     // 撤销优先于一切：刚清空 / 删行的这 5 秒里，用户最该看见的是「还能反悔」，
     // 而不是那条「已保存」或者队列摘要。
     let undo = app.undo_live();
+    // 错误/警告优先于「未保存」：模型下载失败这类消息不能被一句
+    // “Settings have unsaved changes” 永久盖住。
+    let urgent_notice = matches!(
+        app.notice.as_ref().map(|n| n.kind),
+        Some(NoticeKind::Warn | NoticeKind::Error)
+    );
     // 未保存提示只在“这一屏没有保存按钮”时出现，并带一个可点的去处：
     // 队列/历史看到它时，用户能直接回到该保存的那一屏（走查 P1-5）。
-    let dirty = app.dirty_hint_text();
+    let dirty = if urgent_notice {
+        None
+    } else {
+        app.dirty_hint_text()
+    };
     let (fg, icon) = if dirty.is_some() {
         (ink.warn, Some(IconName::TriangleAlert))
     } else {
@@ -263,8 +273,9 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
             .as_ref()
             .map(|n: &Notice| n.text.clone())
             .unwrap_or_else(|| {
-                // 空态已经说过一次；状态栏不该变成第三个「还没有任务」。
-                if app.tasks.is_empty() {
+                // 空态已经说过一次；队列屏的顶条也说了同一句摘要。
+                // 状态栏只在别的屏兜底，队列屏不再重复。
+                if app.tasks.is_empty() || app.screen == Screen::Queue {
                     String::new()
                 } else {
                     app.queue_summary()

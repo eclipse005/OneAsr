@@ -5,11 +5,11 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Disableable, Icon, Sizable, Size};
+use gpui_kit::component::{Disableable, Icon, Sizable, Size as CompSize};
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
@@ -24,8 +24,15 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
         return empty_state(&ink, cx).into_any_element();
     }
 
-    let mut list = div()
-        .id("queue-list")
+    // 队列是唯一可能上千行的列表：用虚拟列表，只为可见范围建行。
+    // 行高统一 56px，item_sizes 只填长度，不逐行量。
+    let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+        (0..app.tasks.len())
+            .map(|_| size(px(0.0), px(size::ROW_2)))
+            .collect(),
+    );
+    let list = div()
+        .id("queue-list-wrap")
         .flex_1()
         .min_h_0()
         .w_full()
@@ -37,11 +44,24 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
         .border_t_1()
         .border_color(ink.border)
         .bg(ink.surface)
-        .overflow_y_scrollbar();
-
-    for task in &app.tasks {
-        list = list.child(row(app, task, cx));
-    }
+        .child(
+            v_virtual_list(
+                cx.entity(),
+                "queue-list",
+                item_sizes,
+                |app, range, _window, cx| {
+                    let mut rows = Vec::with_capacity(range.len());
+                    for ix in range {
+                        if let Some(task) = app.tasks.get(ix) {
+                            rows.push(row(app, task, cx).into_any_element());
+                        }
+                    }
+                    rows
+                },
+            )
+            .track_scroll(&app.queue_scroll),
+        )
+        .child(Scrollbar::vertical(&app.queue_scroll));
 
     let banner = app.start_blocker().map(|reason| {
         let short = if crate::i18n::is_model_reason(&reason) {
@@ -106,7 +126,7 @@ fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .bg(ink.raised)
+        .bg(ink.hover)
         .child(
             div()
                 .w_full()
@@ -117,7 +137,7 @@ fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
                 .gap(px(space::S3))
                 .child(
                     Icon::new(IconName::AudioLines)
-                        .with_size(Size::Large)
+                        .with_size(CompSize::Large)
                         .text_color(ink.faint),
                 )
                 .child(
@@ -188,7 +208,6 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         .border_b_1()
         .border_color(ink.border)
         .bg(bg)
-        .cursor_pointer()
         // 无障碍：一行在 UIA 里就是一个可选中项，名字给出文件名与状态。
         .role(Role::ListItem)
         .aria_label(format!("{} · {status}", task.name))
@@ -265,15 +284,11 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
     let row = if selected {
         row
     } else {
-        row.hover(|s| s.bg(ink.bg))
+        row.hover(|s| s.bg(ink.hover))
     };
-    // 行到达：140ms 淡入（EASE_OUT）。oneshot + 稳定 id = 只在这一行第一次出现时播；
-    // 系统开了「减少动态效果」时 `with_animation` 会直接给终态，不排帧。
-    row.with_animation(
-        ElementId::Name(format!("row-enter-{}", task.id).into()),
-        crate::design::motion::enter(crate::design::motion::DUR_ROW_ENTER),
-        |this, p| this.opacity(p),
-    )
+    // 行本身不再做进场：虚拟列表滚动时行会反复挂载/卸载，重播会闪。
+    // 到达感由切屏那一次 240ms 淡入承担。
+    row
 }
 
 /// 行第二行：大小 / 时长 / 进度，完成后补总用时；有阶段明细时悬停展开。
@@ -322,6 +337,7 @@ fn row_facts(task: &Task, ink: &Ink) -> AnyElement {
     let Some(timing) = task.timing.as_ref().filter(|t| !t.stages.is_empty()) else {
         return div()
             .text_size(px(fs::META))
+            .font_features(crate::design::tabular())
             .text_color(ink.faint)
             .child(facts)
             .into_any_element();
@@ -501,6 +517,7 @@ fn status_tag(status: &str, state: TaskStatus, ink: &Ink) -> Div {
             div()
                 .text_size(px(fs::META))
                 .font_weight(FontWeight(500.0))
+                .font_features(crate::design::tabular())
                 .text_color(color)
                 .whitespace_nowrap()
                 .child(status.to_owned()),
@@ -578,13 +595,12 @@ fn run_button(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl
 /// 现在用原版下拉，当前项打勾，键盘也能操作（菜单本身有焦点与方向键）。
 fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let langs = oneasr_core::lang::SOURCE_LANGUAGES;
-    let current = langs
-        .iter()
-        .position(|l| l.id == task.language)
-        .unwrap_or(0);
     let locked = task.status.locks_row_actions();
     let id = task.id.clone();
-    let name = i18n::queue_language(langs[current].label);
+    let name = i18n::queue_language(&i18n::source_language_label(
+        &task.language,
+        oneasr_core::i18n::ui_lang(),
+    ));
 
     // builder 是 `Fn`（菜单每次关掉再开会重跑），handler 只能按引用反复取用。
     let handlers: Vec<MenuHandler> = langs
@@ -597,9 +613,14 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
             })) as MenuHandler
         })
         .collect();
-    let items: Vec<(&'static str, bool)> = langs
+    let items: Vec<(String, bool)> = langs
         .iter()
-        .map(|l| (l.label, l.id == task.language))
+        .map(|l| {
+            (
+                i18n::source_language_label(l.id, oneasr_core::i18n::ui_lang()),
+                l.id == task.language,
+            )
+        })
         .collect();
 
     Button::new(ElementId::Name(format!("lang-{}", task.id).into()))
@@ -608,7 +629,10 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
         .compact()
         .h(px(size::CONTROL_ROW))
         .icon(IconName::Languages)
-        .label(langs[current].short)
+        .label(i18n::source_language_short(
+            &task.language,
+            oneasr_core::i18n::ui_lang(),
+        ))
         .accessibility_label(name.clone())
         .tooltip(name)
         .disabled(locked)
@@ -617,7 +641,7 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
             for (ix, (label, checked)) in items.iter().enumerate() {
                 let handler = handlers[ix].clone();
                 menu = menu.item(
-                    PopupMenuItem::new(*label)
+                    PopupMenuItem::new(label.clone())
                         .checked(*checked)
                         .on_click(move |e, w, cx| (*handler)(e, w, cx)),
                 );
@@ -638,7 +662,13 @@ fn hotword_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> An
     let lang = oneasr_core::i18n::ui_lang();
     let current = task.hotword_group.clone();
     let current_name = current.as_ref().and_then(|id| app.hotwords.label(id, lang));
-    let label = i18n::chip_truncate(current_name.as_deref().unwrap_or(t(L::HW_CHIP_NONE)), 10);
+    // 中文 10 个字够用；英文单词更长，10 个字符会把 “No hotword group”
+    // 截成 “No hotword…”。按语言给上限，不按一种语言的宽度定控件。
+    let limit = match oneasr_core::i18n::ui_lang() {
+        oneasr_core::i18n::UiLang::Zh => 10,
+        oneasr_core::i18n::UiLang::En => 16,
+    };
+    let label = i18n::chip_truncate(current_name.as_deref().unwrap_or(t(L::HW_CHIP_NONE)), limit);
     let tooltip = match &current_name {
         Some(name) => format!("{} · {name}", t(L::HW_CHIP_TOOLTIP)),
         None => t(L::HW_CHIP_TOOLTIP).to_owned(),
@@ -816,6 +846,7 @@ fn queue_primary(statuses: impl IntoIterator<Item = TaskStatus>) -> QueuePrimary
 /// 实心「全部开始」，有行在跑/排队时同一格换成「全部停止」。宽度固定，
 /// 切换不让右边那组动作横移；停止用 secondary，不与主按钮抢实心色。
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
     let has_tasks = !app.tasks.is_empty();
 
     // 工具栏常驻：空队列时按钮也在，只是不可按；顶栏不在“空 / 有任务”之间换脸。
@@ -841,9 +872,10 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     } else {
                         reason
                     };
-                    button.disabled(true).tooltip(short)
+                    crate::ui::quiet_disabled(button.disabled(true).tooltip(short), &ink)
                 }
-                None => button.disabled(!enabled),
+                None if enabled => button,
+                None => crate::ui::quiet_disabled(button.disabled(true), &ink),
             };
             button
         }
@@ -854,14 +886,27 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .items_center()
         .gap(px(space::S2))
         .child(primary)
-        .child(
-            Button::new("clear-all")
+        .child({
+            let armed = app.clear_armed();
+            let clear = Button::new("clear-all")
                 .ghost()
                 .icon(IconName::Trash)
-                .label(t(L::QUEUE_CLEAR))
+                .label(if armed {
+                    t(L::QUEUE_CLEAR_CONFIRM)
+                } else {
+                    t(L::QUEUE_CLEAR)
+                })
+                .min_w(px(88.0))
                 .disabled(!has_tasks)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx))),
-        )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx)));
+            if !has_tasks {
+                crate::ui::quiet_disabled(clear, &ink)
+            } else if armed {
+                clear.danger()
+            } else {
+                clear
+            }
+        })
         .child({
             let add = Button::new("add-media")
                 .icon(IconName::Plus)

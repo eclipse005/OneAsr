@@ -43,7 +43,7 @@ crates/oneasr/
 │   └── icons.rs         16px outline 图标的加载与着色
 ├── primitives/          Button Chip Field Toggle Segmented Panel Tooltip Kebab Ring
 ├── components/
-│   ├── queue_row.rs     一行任务（含 WaveRail）
+│   ├── queue.rs         一行任务（无 WaveRail）
 │   ├── wave_rail.rs     签名动效（见 motion.md §4）
 │   ├── transcript_view.rs
 │   ├── settings_panel.rs
@@ -98,7 +98,7 @@ worker.rs ──► OneAsrApp（Entity）──► screens/* 的 render
 | 格式 | `cargo fmt --all --check` | — |
 | 引擎测试 | `cargo test --locked -p oneasr-core` | 583 个既有测试（**一行不改就该全绿**） |
 | 视觉与动效单测 | `cargo test -p oneasr` | 对比度 ≥4.5:1、时长 ≤300ms、弹簧落定 ≤300ms、曲线端点、tokens ↔ 文档一致 |
-| UI 集成测试 | `cargo test -p oneasr --features test-support` | `gpui_kit::test`：四态构造、键盘焦点顺序、选中行与右栏联动 |
+| UI 集成测试（未落地） | 暂无 `test-support` feature | 目标是用 `gpui_kit::test` 覆盖四态、键盘焦点顺序、模态焦点陷阱；当前只有纯函数单测 + 真机截图 |
 | 动效门禁 | `python3 scripts/verify-motion.py` | 常量与文档双向对账；业务代码里的裸时长/曲线字面量 |
 | 双语门禁 | `python3 scripts/verify-i18n.py` + 新线自己的键齐平单测 | 管线文案（既有）+ UI 文案 zh/en 键集合一致、无硬编码中文 |
 | 版本一致 | `python3 scripts/verify-version.py --tag v3.0.0` | `Cargo.toml` ↔ 两份 README ↔ tag |
@@ -115,7 +115,7 @@ worker.rs ──► OneAsrApp（Entity）──► screens/* 的 render
 | --- | --- | --- |
 | **M0 设计规格**（本文档集） | 视觉/动效/屏幕/架构四份规格 + 决策记录 | 拍板通过 |
 | **M1 骨架** | 依赖接入、`vendor/gpui` 删除、能开窗、自绘标题栏、托盘（Windows 隐藏 / 其它平台最小化）、拖放、`design/` 落地 | 三端能启动；`cargo check` 0 警告；标题栏四项真机可用；setup 体积初测 ≤ 35 MB |
-| **M2 队列主屏** | 行、chip、WaveRail、右栏、状态栏、四态、虚拟滚动、音效邮箱 | `features.md` §1.1–1.3 全绿；5000 行滚动不闪；四态截图 ×2 视口（1440×900 / 880×560）；headless 测试覆盖四态 |
+| **M2 队列主屏** | 行、chip、状态栏、四态、虚拟滚动、音效邮箱（WaveRail 与右栏文稿未落地；文稿为独立屏） | `features.md` §1.1–1.3 全绿；5000 行滚动不闪；四态截图 ×2 视口（1440×900 / 880×560）；headless 测试待补 |
 | **M3 设置 + 热词 + 统计** | 两栏设置、粘性保存栏、热词编辑、年度矩阵 | `features.md` §1.5–1.8 全绿；每个设置字段都能改并落盘（对照 `Settings` 全字段清单）；保存/放弃/回滚与半提交提示逐条对上 §2.6–2.7 |
 | **M4 文稿 + 指南 + 动效与音效打磨** | 整页文稿、引导屏、弹簧与 reduce-motion 全量验收、三个音效 | `features.md` §1.4、§1.10、§4 全绿；三端 reduce-motion 截图（位移为 0）；动效门禁绿；断骨验证通过 |
 | **M5 发版** | 三端包、体积复核、README ×2、`docs/release-notes/v3.0.0.md` | CI 全绿；`features.md` 全部 80 条打勾；`gh release view v3.0.0` 五个产物齐全 |

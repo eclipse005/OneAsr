@@ -3,11 +3,13 @@
 //! 这一屏只负责"打磨文稿"。识别/打轴属于队列那一屏，两屏共用同一份选中状态：
 //! 队列行的「文稿 · N 行」点进来就是这里（见 `docs/design/screens.md` §0.1）。
 
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
+use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Disableable, Icon, Sizable, Size};
+use gpui_kit::component::{Disableable, Icon, Sizable, Size as CompSize};
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
@@ -142,17 +144,26 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         );
     }
     row = row
-        .child(
-            Button::new("tr-save")
+        .child({
+            let save = Button::new("tr-save")
                 .primary()
                 .icon(IconName::Save)
                 .label(t(L::TR_SAVE))
-                .tooltip(format!("{} · {}", t(L::TR_SAVE_TIP), t(L::SAVE_SHORTCUT)))
+                .tooltip(if can_save {
+                    format!("{} · {}", t(L::TR_SAVE_TIP), t(L::SAVE_SHORTCUT))
+                } else {
+                    t(L::S_NO_CHANGES).to_owned()
+                })
                 .disabled(!can_save)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.save_transcript(&save_id, cx);
-                })),
-        )
+                }));
+            if can_save {
+                save
+            } else {
+                crate::ui::quiet_disabled(save, &ink)
+            }
+        })
         .child(
             Button::new("tr-smart")
                 .ghost()
@@ -247,112 +258,48 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let guide_x = app
         .transcript_guide
         .unwrap_or_else(|| guide_offset(budget.display_chars as f32, budget.char_based));
-    let mut list = div()
-        .id("transcript-lines")
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .overflow_y_scrollbar()
-        // 列表贴边：与顶条之间只留一条 1px 线，不再把整列框进一张卡片。
-        .border_t_1()
-        .border_color(ink.border)
-        .bg(ink.surface)
-        // 表头：时间码列只在“原 SRT 的行数还对得上”时出现（契约 #30），
-        // 右边那列是每行真实字数。
-        .child(header(&ink));
-
-    for (ix, line) in staged.text().lines().enumerate() {
-        let editing = app
-            .transcript_edit
-            .as_ref()
-            .filter(|(task_id, at, _)| task_id == &task.id && *at == ix)
-            .map(|(_, _, state)| state.clone());
-        let mut row = div()
-            .id(ElementId::Name(format!("line-{ix}").into()))
-            .flex()
-            .items_start()
-            .gap(px(space::S4))
-            .px(px(space::S4))
-            .py(px(space::S2))
-            .border_b_1()
-            .border_color(ink.border)
-            .child(
-                div()
-                    .w(px(32.0))
-                    .flex_shrink_0()
-                    .text_size(px(fs::META))
-                    .text_color(ink.faint)
-                    .child(format!("{}", ix + 1)),
-            );
-        if let Some(state) = editing {
-            // 编辑态：输入框直接占正文列，序号与字数继续对位（字数在提交后刷新）。
-            row = row
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        // Esc 在输入框的 key context 里会被组件先接走；capture 阶段
-                        // 先一步取消编辑，才能做到“Esc 放弃这一行”而不是没反应。
-                        .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                            if ev.keystroke.key.eq_ignore_ascii_case("escape") {
-                                cx.stop_propagation();
-                                this.cancel_transcript_line(cx);
-                            }
-                        }))
-                        .child(
-                            Input::new(&state)
-                                .appearance(false)
-                                .focus_bordered(false)
-                                .h(px(26.0)),
-                        ),
-                )
-                .child(
-                    div()
-                        .w(px(56.0))
-                        .flex()
-                        .justify_end()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(line.chars().count().to_string()),
-                );
-        } else {
-            let task_id = task.id.clone();
-            let key_task = task_id.clone();
-            row = row
-                .role(Role::Button)
-                .aria_label(format!("{} · {}", line, t(L::TR_EDIT_TIP)))
-                .accessibility_id(format!("line-{ix}"))
-                .tab_index(0)
-                .focus_visible(|style| style.bg(ink.accent_soft))
-                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
-                    if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
-                        this.begin_edit_transcript_line(&key_task, ix, window, cx);
-                    }
-                }))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.begin_edit_transcript_line(&task_id, ix, window, cx);
-                }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.fg)
-                        .child(line.to_owned()),
-                )
-                .child(
-                    div()
-                        .w(px(56.0))
-                        .flex()
-                        .justify_end()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(line.chars().count().to_string()),
-                );
-        }
-        list = list.child(row);
-    }
+    let lines: Rc<Vec<String>> = Rc::new(staged.text().lines().map(ToOwned::to_owned).collect());
+    let editing_ix = app
+        .transcript_edit
+        .as_ref()
+        .filter(|(task_id, _, _)| task_id == &task.id)
+        .map(|(_, at, _)| *at);
+    let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+        (0..lines.len())
+            .map(|ix| {
+                let height = if Some(ix) == editing_ix { 42.0 } else { 38.0 };
+                size(px(0.0), px(height))
+            })
+            .collect(),
+    );
+    let task_id = task.id.clone();
+    let list = v_virtual_list(
+        cx.entity(),
+        "transcript-lines",
+        item_sizes,
+        move |app, range, window, cx| {
+            let mut rows = Vec::with_capacity(range.len());
+            for ix in range {
+                if let Some(line) = lines.get(ix) {
+                    rows.push(
+                        line_row(
+                            app,
+                            &task_id,
+                            ix,
+                            line,
+                            if Some(ix) == editing_ix { 42.0 } else { 38.0 },
+                            window,
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                }
+            }
+            rows
+        },
+    )
+    .track_scroll(&app.transcript_scroll)
+    .bg(ink.surface);
 
     // 参考线：1px 竖线盖在正文列上，超长行越过它就看得出来。
     //
@@ -397,34 +344,156 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex_1()
         .min_h_0()
         .w_full()
-        .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-            let Some(drag) = this.transcript_guide_drag.as_mut() else {
-                return;
-            };
-            if ev.pressed_button != Some(MouseButton::Left) {
-                // 松手事件丢了（拖出窗口）也要能收尾，不能让线粘着鼠标。
-                this.transcript_guide_drag = None;
-                cx.notify();
-                return;
-            }
-            let now = f32::from(ev.position.x);
-            let snapped = snapped_guide_offset(drag.start_offset + (now - drag.start_x), drag.unit);
-            if this.transcript_guide != Some(snapped) {
-                this.transcript_guide = Some(snapped);
-                cx.notify();
-            }
-        }))
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                if this.transcript_guide_drag.take().is_some() {
-                    cx.notify();
-                }
-            }),
+        .border_t_1()
+        .border_color(ink.border)
+        .child(header(&ink))
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                    let Some(drag) = this.transcript_guide_drag.as_mut() else {
+                        return;
+                    };
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        // 松手事件丢了（拖出窗口）也要能收尾，不能让线粘着鼠标。
+                        this.transcript_guide_drag = None;
+                        cx.notify();
+                        return;
+                    }
+                    let now = f32::from(ev.position.x);
+                    let snapped =
+                        snapped_guide_offset(drag.start_offset + (now - drag.start_x), drag.unit);
+                    if this.transcript_guide != Some(snapped) {
+                        this.transcript_guide = Some(snapped);
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        if this.transcript_guide_drag.take().is_some() {
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(list)
+                .child(Scrollbar::vertical(&app.transcript_scroll))
+                .child(guide),
         )
-        .child(list)
-        .child(guide)
         .into_any_element()
+}
+
+/// 一行文稿：序号列 + 正文/行内输入框 + 字数。
+///
+/// 虚拟列表按固定高度收行：普通 38、编辑 42；行内不再让内容撑高。
+fn line_row(
+    app: &OneAsrApp,
+    task_id: &str,
+    ix: usize,
+    line: &str,
+    height: f32,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
+    let ink = ink(cx);
+    let editing = app
+        .transcript_edit
+        .as_ref()
+        .filter(|(id, at, _)| id == task_id && *at == ix)
+        .map(|(_, _, state)| state.clone());
+    let focused = editing
+        .as_ref()
+        .is_some_and(|state| state.read(cx).focus_handle(cx).is_focused(window));
+    let mut row = div()
+        .id(ElementId::Name(format!("line-{ix}").into()))
+        .w_full()
+        .h(px(height))
+        .flex()
+        .items_center()
+        .gap(px(space::S4))
+        .px(px(space::S4))
+        .border_b_1()
+        .border_color(if focused { ink.accent } else { ink.border })
+        .child(
+            div()
+                .w(px(32.0))
+                .flex_shrink_0()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .font_features(crate::design::tabular())
+                .child(format!("{}", ix + 1)),
+        );
+    if let Some(state) = editing {
+        row = row
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    // Esc 在输入框的 key context 里会被组件先接走；capture 阶段
+                    // 先一步取消编辑，才能做到“Esc 放弃这一行”而不是没反应。
+                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                        if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                            cx.stop_propagation();
+                            this.cancel_transcript_line(cx);
+                        }
+                    }))
+                    .child(
+                        Input::new(&state)
+                            .appearance(false)
+                            .focus_bordered(false)
+                            .h(px(26.0)),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(56.0))
+                    .flex()
+                    .justify_end()
+                    .text_size(px(fs::META))
+                    .text_color(ink.faint)
+                    .font_features(crate::design::tabular())
+                    .child(line.chars().count().to_string()),
+            );
+    } else {
+        let task_id = task_id.to_owned();
+        let key_task = task_id.clone();
+        row = row
+            .role(Role::Button)
+            .aria_label(format!("{} · {}", line, t(L::TR_EDIT_TIP)))
+            .accessibility_id(format!("line-{ix}"))
+            .tab_index(0)
+            .focus_visible(|style| style.border_b_2().border_color(ink.accent))
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
+                    this.begin_edit_transcript_line(&key_task, ix, window, cx);
+                }
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.begin_edit_transcript_line(&task_id, ix, window, cx);
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(fs::BODY))
+                    .text_color(ink.fg)
+                    .child(line.to_owned()),
+            )
+            .child(
+                div()
+                    .w(px(56.0))
+                    .flex()
+                    .justify_end()
+                    .text_size(px(fs::META))
+                    .text_color(ink.faint)
+                    .font_features(crate::design::tabular())
+                    .child(line.chars().count().to_string()),
+            );
+    }
+    row
 }
 
 /// 一个字符格有多宽：中日韩 1em（汉字与全角标点都是这个宽度），其余 0.5em。
@@ -507,7 +576,7 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
         .justify_center()
         // 与队列 / 统计空态同一套：整块地面降一档（raised），大号事实 + 一个真动作。
         // h_full：非队列屏外面还套了一层普通 div，光靠 flex_1 只会得到一条灰横幅。
-        .bg(ink.raised)
+        .bg(ink.hover)
         .child(
             div()
                 .flex()
@@ -516,7 +585,7 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
                 .gap(px(space::S3))
                 .child(
                     Icon::new(IconName::FileText)
-                        .with_size(Size::Large)
+                        .with_size(CompSize::Large)
                         .text_color(ink.faint),
                 )
                 .child(
