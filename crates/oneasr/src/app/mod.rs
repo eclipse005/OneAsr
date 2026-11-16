@@ -326,7 +326,7 @@ pub(crate) struct OneAsrApp {
     /// 文稿虚拟列表的滚动位置。
     pub(crate) transcript_scroll: VirtualListScrollHandle,
     pub(crate) screen: crate::ui::Screen,
-    /// 指南内部：首页 / 模型库 / 说明书。
+    /// 指南内部：首页 / 说明书。
     pub(crate) guide_page: crate::ui::guide::Page,
     /// 模型库当前悬停的卡；卡片弹簧只跟这一个值。
     pub(crate) guide_hover: Option<oneasr_core::ModelId>,
@@ -1279,14 +1279,6 @@ impl OneAsrApp {
             crate::ui::Screen::History => self.ensure_history_search(window, cx),
             _ => {}
         }
-        cx.notify();
-    }
-
-    /// 指南首页 → 模型库。
-    pub(crate) fn open_guide_models(&mut self, cx: &mut Context<Self>) {
-        self.guide_page = crate::ui::guide::Page::Models;
-        self.guide_hover = None;
-        self.flipped_cards.clear();
         cx.notify();
     }
 

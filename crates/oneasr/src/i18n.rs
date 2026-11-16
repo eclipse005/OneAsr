@@ -610,12 +610,6 @@ pub mod L {
     pub const TASK_START_ALIGN: Str = Str::new("开始打轴", "Start aligning");
     pub const TASK_STOP_ALIGN: Str = Str::new("停止打轴", "Stop aligning");
     // ---- 指南 · 模型库（样张） ----
-    pub const GUIDE_MORE: Str = Str::new("深入了解", "Go deeper");
-    pub const MODEL_LIBRARY: Str = Str::new("模型库", "Model library");
-    pub const GUIDE_MODELS_ENTRY_DESC: Str = Str::new(
-        "每个模型的角色、取舍与能力边界",
-        "What each model does, where it fits, and its limits",
-    );
     pub const MODEL_STAGE_TITLE: Str = Str::new("五张模型卡", "Five model cards");
     pub const MODEL_STAGE_HINT: Str =
         Str::new("点击卡片翻到背面。", "Click a card to see the other side.");

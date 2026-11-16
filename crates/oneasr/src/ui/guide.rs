@@ -17,11 +17,10 @@ use crate::ui::manual::{self, ManualTab};
 use oneasr_core::ModelId;
 use oneasr_core::i18n::Str;
 
-/// 指南内部的三层：首页 → 模型库 → 模型卡。
+/// 指南内部：首页 / 说明书。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Home,
-    Models,
     Manual(ManualTab),
 }
 
@@ -29,7 +28,7 @@ impl Page {
     /// 返回上一层；首页没有上一层。
     pub(crate) fn parent(self) -> Self {
         match self {
-            Self::Models | Self::Manual(_) | Self::Home => Self::Home,
+            Self::Manual(_) | Self::Home => Self::Home,
         }
     }
 }
@@ -198,11 +197,10 @@ fn all_ready(app: &OneAsrApp) -> bool {
     asr.ready && (aligner.ready || aligner.skipped.is_some()) && formats > 0
 }
 
-/// 顶条左侧：首页是就绪状态；模型库/模型卡是返回 + 当前对象。
+/// 顶条左侧：首页是就绪状态；说明书是返回 + 当前对象。
 pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     match app.guide_page {
         Page::Home => home_context(app, cx),
-        Page::Models => subpage_context(t(L::MODEL_LIBRARY), t(L::NAV_GUIDE), cx),
         Page::Manual(_) => subpage_context(t(L::M_TITLE), t(L::NAV_GUIDE), cx),
     }
 }
@@ -306,7 +304,6 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     match app.guide_page {
         Page::Home => home(app, window, cx),
-        Page::Models => super::guide_models::models(app, window, cx),
         Page::Manual(tab) => manual::render(app, tab, window, cx),
     }
 }
@@ -494,22 +491,6 @@ fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> An
         )
         .child(div().w_full().max_w(px(980.0)).child(steps))
         .child(div().w_full().max_w(px(980.0)).child(manual_entry(cx)))
-        .child(
-            div()
-                .w_full()
-                .max_w(px(980.0))
-                .flex()
-                .flex_col()
-                .gap(px(space::S2))
-                .child(
-                    div()
-                        .text_size(px(fs::BODY))
-                        .font_weight(FontWeight(600.0))
-                        .text_color(ink.fg)
-                        .child(t(L::GUIDE_MORE)),
-                )
-                .child(model_library_entry(cx)),
-        )
         .into_any_element()
 }
 
@@ -574,71 +555,6 @@ fn manual_entry(cx: &mut Context<OneAsrApp>) -> AnyElement {
                         .text_size(px(fs::META))
                         .text_color(ink.faint)
                         .child(t(L::M_DESC)),
-                ),
-        )
-        .child(
-            Icon::new(IconName::ChevronRight)
-                .small()
-                .text_color(ink.faint),
-        )
-        .into_any_element()
-}
-
-/// 首页的“模型库”入口：先把卡片样张接进来；其余手册入口内容就绪后再加。
-fn model_library_entry(cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let ink = ink(cx);
-    div()
-        .id("guide-models-entry")
-        .role(Role::Button)
-        .aria_label(t(L::MODEL_LIBRARY))
-        .tab_index(0)
-        .focus_visible(|style| style.border_2().border_color(ink.accent))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_guide_models(cx)))
-        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-            if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
-                this.open_guide_models(cx);
-                cx.stop_propagation();
-            }
-        }))
-        .w_full()
-        .flex()
-        .items_center()
-        .gap(px(space::S3))
-        .p(px(space::S3))
-        .rounded(px(radius::CARD))
-        .border_1()
-        .border_color(ink.border)
-        .bg(ink.surface)
-        .hover(|style| style.bg(ink.hover))
-        .child(
-            div()
-                .size(px(36.0))
-                .rounded(px(radius::CONTROL))
-                .bg(ink.raised)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(IconName::Gauge).small().text_color(ink.muted)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(fs::BODY))
-                        .font_weight(FontWeight(500.0))
-                        .text_color(ink.fg)
-                        .child(t(L::MODEL_LIBRARY)),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(t(L::GUIDE_MODELS_ENTRY_DESC)),
                 ),
         )
         .child(
