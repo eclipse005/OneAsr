@@ -306,10 +306,11 @@ fn front_face(card: &'static ModelCard, ink: &Ink, lang: UiLang) -> Vec<FaceLaye
     text.push_str(
         r##"<line x1="16" y1="344" x2="320" y2="344" stroke="#000" stroke-width="1" stroke-opacity="0.12"/><line x1="16" y1="404" x2="320" y2="404" stroke="#000" stroke-width="1" stroke-opacity="0.12"/>"##,
     );
+    let size = model_size(card.id);
     for (x, label, value) in [
-        (16.0, t(L::MODEL_PARAM), card.params),
-        (121.0, t(L::MODEL_PRECISION), card.precision),
-        (226.0, t(L::MODEL_LANG), t(card.languages)),
+        (16.0, t(L::MODEL_SIZE), size.as_str()),
+        (121.0, t(L::MODEL_USAGE), t(card.usage)),
+        (226.0, t(L::MODEL_WHEN), t(card.when)),
     ] {
         text.push_str(&svg_text(x, 366.0, 11.0, 400, 0.72, "start", label));
         text.push_str(&svg_text(x, 388.0, 14.0, 500, 1.0, "start", value));
@@ -452,6 +453,9 @@ fn back_face(card: &'static ModelCard, ink: &Ink, lang: UiLang) -> Vec<FaceLayer
     ));
     let fields = [
         (t(L::MODEL_TYPE), t(card.type_label).to_owned()),
+        (t(L::MODEL_PARAM), card.params.to_owned()),
+        (t(L::MODEL_PRECISION), card.precision.to_owned()),
+        (t(L::MODEL_LANG), t(card.languages).to_owned()),
         (t(L::MODEL_ARCH), card.arch.to_owned()),
         (t(L::MODEL_DEVELOPER), card.developer.to_owned()),
         (t(L::MODEL_LICENSE), t(card.license).to_owned()),
@@ -545,6 +549,20 @@ fn text_width(value: &str, size: f32) -> f32 {
         .chars()
         .map(|ch| if ch.is_ascii() { size * 0.55 } else { size })
         .sum()
+}
+
+/// 这张卡要下多少 —— 直接问 catalog 的文件清单，不手抄一份会过期的数字。
+fn model_size(id: oneasr_core::ModelId) -> String {
+    let bytes: u64 = oneasr_core::model::model_definition(id)
+        .download_files
+        .iter()
+        .map(|file| file.expected_size)
+        .sum();
+    if bytes >= 1 << 30 {
+        format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
+    } else {
+        format!("{} MB", bytes / (1 << 20))
+    }
 }
 
 fn wrap_text(value: &str, max_width: f32, font: f32, max_lines: usize) -> Vec<String> {

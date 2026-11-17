@@ -595,6 +595,18 @@ pub mod L {
     pub const MODEL_STAGE_COUNT: Str = Str::new("5 张", "5 cards");
     pub const MODEL_TYPE_ASR: Str = Str::new("语音识别", "Speech recognition");
     pub const MODEL_TYPE_ALIGN: Str = Str::new("对齐", "Alignment");
+    // 卡面只放能直接做决定的三件事；参数量 / 精度挪到背面「规格」。
+    pub const MODEL_SIZE: Str = Str::new("体积", "Size");
+    pub const MODEL_USAGE: Str = Str::new("用途", "Use");
+    pub const MODEL_WHEN: Str = Str::new("何时下载", "When");
+    pub const MODEL_USE_TRANSCRIBE: Str = Str::new("转写", "Transcribe");
+    pub const MODEL_USE_SCRIPT: Str = Str::new("文稿匹配", "Scripts");
+    pub const MODEL_USE_ALIGN: Str = Str::new("逐字打轴", "Subtitles");
+    pub const MODEL_USE_HOTWORD: Str = Str::new("热词粗转", "Hotwords");
+    pub const MODEL_WHEN_REQUIRED: Str = Str::new("必装一个", "Required");
+    pub const MODEL_WHEN_SCRIPT: Str = Str::new("挂文稿时", "For scripts");
+    pub const MODEL_WHEN_SUBTITLE: Str = Str::new("出字幕时", "For subtitles");
+    pub const MODEL_WHEN_HOTWORD: Str = Str::new("用热词时", "For hotwords");
     pub const MODEL_PARAM: Str = Str::new("参数", "Parameters");
     pub const MODEL_PRECISION: Str = Str::new("精度", "Precision");
     pub const MODEL_QUANT: Str = Str::new("量化", "Quantization");
