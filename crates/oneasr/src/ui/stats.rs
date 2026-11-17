@@ -56,6 +56,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     // 880–1100：三张卡并排会把每张压到 240 以下，改成单列。
     // 1180 默认窗口仍是三列（每张约 330），2×2 指标读得下。
     let compact = width < px(1100.0);
+    // 年卡单独一档：并排时热力图只剩 2/3 宽，1500 以下 52 周会挤到 15px 以下。
+    let heat_side = width >= px(1500.0);
     let year = year_of(stats);
 
     let body = div()
@@ -69,7 +71,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .gap(px(space::S5))
         .child(reveal(hero(stats, &ink, compact), "hero", 0))
         .child(reveal(kpi_row(stats, &ink, compact), "kpi", 1))
-        .child(reveal(year_card(stats, year, &ink, compact), "year", 2))
+        .child(reveal(year_card(stats, year, &ink, !heat_side), "year", 2))
         .child(reveal(
             trend_session_row(app, stats, &ink, compact, cx),
             "trend",
@@ -504,19 +506,21 @@ fn success_rate(stats: &StatsSummary) -> String {
 
 // ── 年度热力矩阵 + 当年摘要 ──────────────────────────────────────
 
-fn year_card(stats: &StatsSummary, year: i32, ink: &Ink, compact: bool) -> Div {
+fn year_card(stats: &StatsSummary, year: i32, ink: &Ink, stacked: bool) -> Div {
     let overview = year_overview(stats, year);
     let heat = year_heatmap(year, stats, ink);
-    let summary = year_summary(&overview, ink);
 
-    let body = if compact {
+    let body = if stacked {
+        // 窄窗口把摘要放到热力图下面：并排时热力图只剩 2/3 宽，52 周挤成
+        // 11px 的小方格，一眼看不出哪天有量。
         div()
             .flex()
             .flex_col()
-            .gap(px(space::S5))
+            .gap(px(space::S4))
             .child(heat)
-            .child(summary)
+            .child(year_summary_stacked(&overview, ink))
     } else {
+        let summary = year_summary(&overview, ink);
         div()
             .flex()
             .items_start()
@@ -593,6 +597,84 @@ fn year_summary(overview: &YearOverview, ink: &Ink) -> Div {
                 .text_size(px(fs::META))
                 .text_color(ink.faint)
                 .child(i18n::stats_low_data(overview.active)),
+        )
+}
+
+/// 窄窗口的年度摘要：热力图下面一条，标签在上、数字在下。
+///
+/// 宽版那套「标签靠左、数字靠右」在整卡宽度下会把数字甩到七八百像素之外，
+/// 一眼对不上号。
+fn year_summary_stacked(overview: &YearOverview, ink: &Ink) -> Div {
+    let best = overview
+        .best
+        .as_ref()
+        .map(|(day, secs)| i18n::stats_best_day(short_day(day), &human_secs(*secs)))
+        .unwrap_or_else(|| "—".to_owned());
+
+    div()
+        .w_full()
+        .flex()
+        .items_end()
+        .gap(px(space::S6))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(space::S1))
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .child(t(L::STATS_YEAR_TOTAL)),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::FIGURE))
+                        .font_weight(FontWeight(500.0))
+                        .font_features(crate::design::tabular())
+                        .text_color(ink.fg)
+                        .child(human_secs(overview.total)),
+                ),
+        )
+        .child(fact_cell(
+            t(L::STATS_ACTIVE_DAYS),
+            &i18n::stats_days(overview.active),
+            ink,
+        ))
+        .child(fact_cell(
+            t(L::STATS_STREAK),
+            &i18n::stats_days(overview.streak),
+            ink,
+        ))
+        .child(fact_cell(t(L::STATS_BEST_DAY), &best, ink))
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(i18n::stats_low_data(overview.active)),
+        )
+}
+
+fn fact_cell(label: &'static str, value: &str, ink: &Ink) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(space::S1))
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(label),
+        )
+        .child(
+            div()
+                .whitespace_nowrap()
+                .text_size(px(fs::BODY))
+                .font_weight(FontWeight(500.0))
+                .font_features(crate::design::tabular())
+                .text_color(ink.fg)
+                .child(value.to_owned()),
         )
 }
 
