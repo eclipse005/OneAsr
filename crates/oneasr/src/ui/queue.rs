@@ -272,8 +272,9 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                 .child(transcript_button(app, task, cx))
                 // 运行 / 停止：整个产品最主要的一个动作，永远可见。
                 .child(run_button(app, task, cx))
-                // 打开所在目录、删除收在 ⋯ 里，不再各占一个常驻按钮。
-                .child(more_menu(task, cx)),
+                // 打开目录、删除直接放在行尾：两个动作都不冷门，藏进「更多」
+                // 只会让人多点一次。失败行额外给一个「复制错误」。
+                .child(row_actions(task, cx)),
         );
 
     // 主题里 `raised` 与 `accent_soft` 恰好是同一个 secondary 值：悬停若也用它，
@@ -392,85 +393,47 @@ fn status_text(task: &Task, app: &OneAsrApp) -> String {
     }
 }
 
-/// 行尾的「⋯」菜单：低频动作一次展开，不再各占一个常驻按钮。
-///
-/// 菜单里的 handler 用 `cx.listener` 预先造好再包进 `Rc`：下拉的 builder 是
-/// `Fn`（菜单每次关掉再开会重跑），handler 因此不能按值搬进闭包。
-fn more_menu(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+/// 行尾常驻动作：打开所在目录 / 复制错误（仅失败行）/ 删除。
+fn row_actions(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let open_path = task.path.clone();
     let remove_id = task.id.clone();
-    // 菜单按行状态裁剪：成功的行没有“错误原因”，待处理的行也没有输出文件。
-    let has_output = task.output_file.is_some();
     let is_error = task.status == TaskStatus::Error;
-    let output_id = task.id.clone();
-    let reveal_id = task.id.clone();
     let copy_err_id = task.id.clone();
-    let apply_id = task.id.clone();
-    let on_open: MenuHandler = Rc::new(cx.listener(move |_, _: &ClickEvent, _, _| {
-        let _ = crate::shell::open_containing_folder(&open_path);
-    }));
-    let on_output: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        this.open_task_output(&output_id, cx);
-    }));
-    let on_apply: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        this.apply_task_to_all(&apply_id, cx);
-    }));
-    let on_reveal: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        this.reveal_task_output(&reveal_id, cx);
-    }));
-    let on_copy_err: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        this.copy_task_error(&copy_err_id, cx);
-    }));
-    let on_remove: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        this.remove_task(&remove_id, cx);
-    }));
+    let locked = task.status.locks_row_actions();
 
-    btn::ghost(ElementId::Name(format!("more-{}", task.id).into()))
-        .small()
-        .icon(IconName::Ellipsis)
-        .accessibility_label(t(L::TASK_MORE))
-        .tooltip(t(L::TASK_MORE))
-        .dropdown_menu(move |menu, _, _| {
-            let open = on_open.clone();
-            let output = on_output.clone();
-            let reveal = on_reveal.clone();
-            let copy_err = on_copy_err.clone();
-            let apply = on_apply.clone();
-            let remove = on_remove.clone();
-            let mut menu = menu.item(
-                PopupMenuItem::new(t(L::TASK_OPEN_DIR))
-                    .icon(IconName::Folder)
-                    .on_click(move |e, w, cx| (*open)(e, w, cx)),
-            );
-            if has_output {
-                menu = menu
-                    .item(
-                        PopupMenuItem::new(t(L::TASK_OPEN_OUTPUT))
-                            .on_click(move |e, w, cx| (*output)(e, w, cx)),
-                    )
-                    .item(
-                        PopupMenuItem::new(t(L::TASK_OPEN_OUTPUT_DIR))
-                            .on_click(move |e, w, cx| (*reveal)(e, w, cx)),
-                    );
-            }
-            if is_error {
-                menu = menu.item(
-                    PopupMenuItem::new(t(L::TASK_COPY_ERROR))
-                        .on_click(move |e, w, cx| (*copy_err)(e, w, cx)),
-                );
-            }
-            menu.separator()
-                .item(
-                    PopupMenuItem::new(t(L::TASK_APPLY_ALL))
-                        .on_click(move |e, w, cx| (*apply)(e, w, cx)),
-                )
-                .separator()
-                .item(
-                    PopupMenuItem::new(t(L::TASK_REMOVE))
-                        .icon(IconName::Trash)
-                        .on_click(move |e, w, cx| (*remove)(e, w, cx)),
-                )
-        })
+    let mut row = div().flex().items_center().gap(px(space::S1)).child(
+        btn::ghost(ElementId::Name(format!("open-{}", task.id).into()))
+            .small()
+            .icon(IconName::Folder)
+            .accessibility_label(t(L::TASK_OPEN_DIR))
+            .tooltip(t(L::TASK_OPEN_DIR))
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
+                let _ = crate::shell::open_containing_folder(&open_path);
+            })),
+    );
+    if is_error {
+        row = row.child(
+            btn::ghost(ElementId::Name(format!("copy-err-{}", task.id).into()))
+                .small()
+                .icon(IconName::Copy)
+                .accessibility_label(t(L::TASK_COPY_ERROR))
+                .tooltip(t(L::TASK_COPY_ERROR))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.copy_task_error(&copy_err_id, cx);
+                })),
+        );
+    }
+    row.child(
+        btn::ghost(ElementId::Name(format!("remove-{}", task.id).into()))
+            .small()
+            .icon(IconName::Trash)
+            .accessibility_label(t(L::TASK_REMOVE))
+            .tooltip(t(L::TASK_REMOVE))
+            .disabled(locked)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.remove_task(&remove_id, cx);
+            })),
+    )
 }
 
 /// 下拉菜单项的点击处理器（`cx.listener` 产出的闭包类型无法写全，统一别名）。
@@ -616,6 +579,12 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
             )
         })
         .collect();
+    let apply_handler: MenuHandler = {
+        let task_id = id.clone();
+        Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.apply_language_to_all(&task_id, cx);
+        }))
+    };
 
     Button::new(ElementId::Name(format!("lang-{}", task.id).into()))
         .outline()
@@ -640,7 +609,12 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
                         .on_click(move |e, w, cx| (*handler)(e, w, cx)),
                 );
             }
-            menu
+            // 一批素材通常是同一种语言：选完顺手就能套到所有行。
+            let apply = apply_handler.clone();
+            menu.separator().item(
+                PopupMenuItem::new(t(L::TASK_LANGUAGE_ALL))
+                    .on_click(move |e, w, cx| (*apply)(e, w, cx)),
+            )
         })
 }
 

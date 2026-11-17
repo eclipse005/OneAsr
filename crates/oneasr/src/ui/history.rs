@@ -335,8 +335,8 @@ fn history_row(
     let more = btn::ghost(ElementId::Name(format!("hist-more-{id}").into()))
         .small()
         .icon(IconName::Ellipsis)
-        .accessibility_label(t(L::TASK_MORE))
-        .tooltip(t(L::TASK_MORE))
+        .accessibility_label(t(L::HISTORY_MORE))
+        .tooltip(t(L::HISTORY_MORE))
         .dropdown_menu(move |menu, _, _| {
             let export = on_export.clone();
             let reveal = on_reveal.clone();

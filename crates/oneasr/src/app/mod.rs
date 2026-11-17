@@ -426,27 +426,6 @@ pub(crate) struct OneAsrApp {
     rx: Receiver<Msg>,
 }
 
-/// 把某一行的逐行参数套到其它行；**运行中的行跳过**（契约 #15）。
-///
-/// 抽成纯函数是为了让"跳过 running"这条规则能被单测直接验到，而不是靠真机点一次。
-pub(crate) fn apply_row_params(
-    source: &Task,
-    rows: &mut [Task],
-    hotwords: &oneasr_core::HotwordStore,
-) -> usize {
-    let mut changed = 0usize;
-    for row in rows {
-        if row.id == source.id || row.status.locks_row_actions() {
-            continue;
-        }
-        row.language = source.language.clone();
-        row.hotword_group =
-            reconcile_hotword_group(hotwords, &row.language, source.hotword_group.clone());
-        changed += 1;
-    }
-    changed
-}
-
 /// 热词只接中文（core 的 `supports_hotwords` 是唯一判据）。
 ///
 /// 换到别的语言时，原来绑的组必须自动解绑——否则行上会挂着一个“永远不生效”
@@ -1445,49 +1424,30 @@ impl OneAsrApp {
     }
 
     /// 把这一行的语言 / 热词组套到其它行（跳过运行中的行）。
-    pub(crate) fn apply_task_to_all(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(source) = self.tasks.iter().find(|t| t.id == id).cloned() else {
+    /// 把这一行的语言套到其它行（语言菜单最后一项）。
+    ///
+    /// 只套语言：菜单里的「应用整行参数」其实只有语言这一项，套完再按新语言
+    /// 重新绑定或解绑热词组，免得别的语言上挂着一个永不生效的组。
+    pub(crate) fn apply_language_to_all(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(language) = self
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.language.clone())
+        else {
             return;
         };
-        let n = apply_row_params(&source, &mut self.tasks, &self.hotwords);
-        self.notice = Some(Notice::info(crate::i18n::applied_to_all(n)));
-        cx.notify();
-    }
-
-    /// 在文件夹里显示这一行的产物；没有产物就直说，不静默失败。
-    ///
-    /// 契约 #16 要两个动作：打开**输出文件**本身，和打开它所在的目录。
-    /// 这里打开文件；菜单里另一条「打开所在文件夹」走资源管理器定位。
-    pub(crate) fn open_task_output(&mut self, id: &str, cx: &mut Context<Self>) {
-        let target = self
-            .tasks
-            .iter()
-            .find(|t| t.id == id)
-            .and_then(|t| t.output_file.clone());
-        match target {
-            Some(path) => {
-                if let Err(err) = crate::shell::open_path(&path) {
-                    self.notice = Some(Notice::error(err));
-                }
+        let mut changed = 0usize;
+        for row in &mut self.tasks {
+            if row.id == id || row.status.locks_row_actions() {
+                continue;
             }
-            None => self.notice = Some(Notice::warn(crate::i18n::t(L::TASK_NO_OUTPUT))),
+            row.language = language.clone();
+            row.hotword_group =
+                reconcile_hotword_group(&self.hotwords, &row.language, row.hotword_group.take());
+            changed += 1;
         }
-        cx.notify();
-    }
-
-    /// 在资源管理器里定位产物（与「打开输出文件」配对）。
-    pub(crate) fn reveal_task_output(&mut self, id: &str, cx: &mut Context<Self>) {
-        let target = self
-            .tasks
-            .iter()
-            .find(|t| t.id == id)
-            .and_then(|t| t.output_file.clone());
-        match target {
-            Some(path) => {
-                let _ = crate::shell::open_containing_folder(&path);
-            }
-            None => self.notice = Some(Notice::warn(crate::i18n::t(L::TASK_NO_OUTPUT))),
-        }
+        self.notice = Some(Notice::info(crate::i18n::applied_to_all(changed)));
         cx.notify();
     }
 
@@ -2084,7 +2044,7 @@ mod tests {
     use super::settings_for_row;
     use super::{Notice, NoticeKind};
     use super::{
-        UNDO_WINDOW, UndoKind, apply_row_params, broken_text, expand_dropped_dirs, first_screen,
+        UNDO_WINDOW, UndoKind, broken_text, expand_dropped_dirs, first_screen,
         history_query_active, hotword_load_failed, hotwords_need_save, is_current_run,
         jumps_to_queue, next_selection, reconcile_hotword_group, restore_saved_settings,
         script_target, settings_load_failed, snapshot_before_destructive, split_dropped, stem_key,
@@ -2121,22 +2081,6 @@ mod tests {
         }
         assert!(!jumps_to_queue(Screen::Queue, 1), "队列屏不该跳");
         assert!(!jumps_to_queue(Screen::Stats, 0), "一个都没加进来不该跳");
-    }
-
-    /// 应用到全部必须跳过运行中的行，且不改源行自己。
-    /// 断骨：把 apply_row_params 里的 locks_row_actions 判断去掉，第二个断言会红。
-    #[test]
-    fn apply_row_params_skips_running_rows() {
-        let mut source = task("a.wav");
-        source.language = "en".into();
-        let mut running = task("b.wav");
-        running.status = TaskStatus::Processing;
-        let other = task("c.wav");
-        let mut rows = vec![task("a.wav"), running, other];
-        let n = apply_row_params(&source, &mut rows, &oneasr_core::HotwordStore::default());
-        assert_eq!(n, 1);
-        assert_eq!(rows[1].language, "zh", "运行中的行被改了");
-        assert_eq!(rows[2].language, "en");
     }
 
     /// 删中间一行不打乱其余顺序；撤销要把整份队列与选中行一起还原。

@@ -72,23 +72,21 @@ pub mod L {
     pub const TASK_CANCELLED: Str = Str::new("已取消", "Cancelled");
     pub const TASK_PREPARING: Str = Str::new("准备中", "Preparing");
     pub const TASK_START: Str = Str::new("开始转写", "Start");
-    pub const TASK_START_THIS: Str = Str::new("开始转写这一行", "Start this file");
+    pub const TASK_START_THIS: Str = Str::new("开始转写", "Start transcribing");
     pub const TASK_STOP: Str = Str::new("停止转写", "Stop");
     pub const TASK_OPEN_DIR: Str = Str::new("打开所在文件夹", "Show in folder");
-    pub const TASK_REMOVE: Str = Str::new("删除这一行", "Remove this row");
-    pub const TASK_MORE: Str = Str::new("这一行的更多操作", "More actions for this row");
-    pub const TASK_APPLY_ALL: Str =
-        Str::new("把这行参数应用到全部", "Apply this row's settings to all");
+    pub const TASK_REMOVE: Str = Str::new("删除", "Remove");
+    pub const HISTORY_MORE: Str = Str::new("这一条的更多操作", "More actions for this entry");
+    /// 语言菜单最后一项：把这一行的语言套到所有行。
+    pub const TASK_LANGUAGE_ALL: Str = Str::new("应用到所有任务", "Apply to all tasks");
     pub const TASK_COPY_ERROR: Str = Str::new("复制错误原因", "Copy error");
     pub const TASK_NO_ERROR: Str = Str::new("这一行没有错误原因", "No error on this row");
     pub const ERROR_COPIED: Str = Str::new("错误原因已复制", "Error copied");
-    pub const TASK_OPEN_OUTPUT: Str = Str::new("打开输出文件", "Open output file");
     pub const TASK_OPEN_OUTPUT_DIR: Str = Str::new("打开输出所在文件夹", "Show output in folder");
     pub const CLEAR_RUNNING_CONFIRM: Str = Str::new(
         "有任务在运行：再点一次「清空」会先停止再清空",
         "A task is running: click Clear again to stop it, then clear",
     );
-    pub const TASK_NO_OUTPUT: Str = Str::new("这一行还没有输出文件", "No output file yet");
     pub const TASK_TIMING: Str = Str::new("耗时明细", "Time breakdown");
     pub const TASK_RETRY_HINT: Str =
         Str::new("点右侧的开始按钮重试", "Use Start on the right to retry");
