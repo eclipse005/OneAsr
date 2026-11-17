@@ -94,7 +94,6 @@ fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
         .items_center()
         .justify_center()
         .rounded(px(radius::CARD))
-        .bg(ink.hover)
         .child(
             div()
                 .flex()
@@ -776,8 +775,16 @@ fn trend_session_row(
             .flex()
             .items_stretch()
             .gap(px(space::S5))
-            .child(div().flex_1().min_w_0().flex_grow(2.0).child(trend))
-            .child(div().flex_1().min_w_0().child(recent))
+            // 两张卡都撑满这一行：右边「本次会话」内容少，不撑高就会在下方留出
+            // 一个缺口，下一行的起点也跟着参差。
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_grow(2.0)
+                    .child(trend.h_full()),
+            )
+            .child(div().flex_1().min_w_0().child(recent.h_full()))
     }
 }
 

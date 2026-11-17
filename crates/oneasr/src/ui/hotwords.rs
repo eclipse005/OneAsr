@@ -84,16 +84,15 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         let mut view = div()
             .flex_1()
             .w_full()
-            .max_w(px(1100.0))
+            .max_w(px(size::PAGE_MAX))
             .flex()
             .flex_col()
             .gap(px(space::S4));
         if let Some(banner) = banner {
             view = view.child(banner);
         }
-        return view
-            .child(tabs)
-            .child(
+        return centered(
+            view.child(tabs).child(
                 div()
                     .flex_1()
                     .flex()
@@ -102,8 +101,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .text_size(px(fs::BODY))
                     .text_color(ink.muted)
                     .child(t(L::HW_EMPTY)),
-            )
-            .into_any_element();
+            ),
+        );
     };
 
     let words: Vec<&str> = group
@@ -171,7 +170,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex_1()
         .min_h_0()
         .w_full()
-        .max_w(px(1100.0))
+        .max_w(px(size::PAGE_MAX))
         .flex()
         .flex_col()
         .gap(px(space::S4));
@@ -179,32 +178,46 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         view = view.child(banner);
     }
     view = view.child(tabs).child(meta_row(app, cx));
-    view.child(
-        div()
-            .id("hotword-chips")
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_y_scrollbar()
-            // 左右不缩进：词条与「N 个词」同一左沿；上下留白即可。
-            .py(px(space::S4))
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap(px(space::S3))
-            .child(word_entry(app, window, cx))
-            .child(if words.is_empty() {
-                div()
-                    .pt(px(space::S2))
-                    .text_size(px(fs::BODY))
-                    .text_color(ink.muted)
-                    .child(t(L::HW_GROUP_EMPTY))
-                    .into_any_element()
-            } else {
-                chips.into_any_element()
-            }),
+    centered(
+        view.child(
+            div()
+                .id("hotword-chips")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scrollbar()
+                // 左右不缩进：词条与「N 个词」同一左沿；上下留白即可。
+                .py(px(space::S4))
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(space::S3))
+                .child(word_entry(app, window, cx))
+                .child(if words.is_empty() {
+                    div()
+                        .pt(px(space::S2))
+                        .text_size(px(fs::BODY))
+                        .text_color(ink.muted)
+                        .child(t(L::HW_GROUP_EMPTY))
+                        .into_any_element()
+                } else {
+                    chips.into_any_element()
+                }),
+        ),
     )
-    .into_any_element()
+}
+
+/// 整页居中：内容列限宽后贴在左侧时，全屏下会空出一条比内容还宽的空白。
+fn centered(view: Div) -> AnyElement {
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(view)
+        .into_any_element()
 }
 
 /// 热词模型未就绪时的提示条：不挡住词表编辑，只把“为什么不会生效”和

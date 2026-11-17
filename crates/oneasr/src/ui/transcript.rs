@@ -595,9 +595,8 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
         .flex()
         .items_center()
         .justify_center()
-        // 与队列 / 统计空态同一套：整块地面降一档（raised），大号事实 + 一个真动作。
+        // 与队列 / 统计空态同一套：居中图标 + 一句事实 + 一个真动作，不铺底色。
         // h_full：非队列屏外面还套了一层普通 div，光靠 flex_1 只会得到一条灰横幅。
-        .bg(ink.hover)
         .child(
             div()
                 .flex()

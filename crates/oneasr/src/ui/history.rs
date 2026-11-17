@@ -561,7 +561,6 @@ fn empty_body(ink: &crate::design::Ink, cx: &mut Context<OneAsrApp>) -> AnyEleme
         .items_center()
         .justify_center()
         .gap(px(space::S3))
-        .bg(ink.hover)
         .child(
             Icon::new(IconName::FolderClock)
                 .with_size(Size::Large)

@@ -126,7 +126,6 @@ fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .bg(ink.hover)
         .child(
             div()
                 .w_full()
