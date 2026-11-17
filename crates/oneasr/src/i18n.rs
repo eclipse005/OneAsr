@@ -208,10 +208,6 @@ pub mod L {
         "选中的记录没有可导出的格式",
         "The selected records have no exportable format",
     );
-    pub const HISTORY_COL_TIME: Str = Str::new("时间", "Time");
-    pub const HISTORY_COL_FILE: Str = Str::new("文件", "File");
-    pub const HISTORY_COL_LANG: Str = Str::new("语言", "Language");
-    pub const HISTORY_COL_DURATION: Str = Str::new("时长", "Duration");
 
     // ---- 热词屏 ----
     pub const HW_NEW_GROUP: Str = Str::new("新建词组", "New group");
@@ -585,7 +581,6 @@ pub mod L {
     pub const RESET_SETTINGS_OK: Str = Str::new("恢复默认", "Restore defaults");
     pub const HW_DELETE_TITLE: Str = Str::new("删除这个词组？", "Delete this group?");
     pub const HW_DELETE_OK: Str = Str::new("删除词组", "Delete group");
-    pub const HISTORY_COL_MODE: Str = Str::new("类型", "Type");
     pub const HISTORY_LOCAL_ONLY: Str = Str::new(
         "仅列本机保留的记录；累计见统计",
         "Only records kept on this device; totals are in Stats",
@@ -902,6 +897,66 @@ pub mod L {
     pub const M_META_RESET: Str = Str::new("界面语言保留", "Locale is kept");
 }
 
+/// 历史分组头：今天 / 昨天 / `MM-DD`。
+pub fn history_day_label(day: &str) -> String {
+    let today = crate::history::today();
+    if day == today {
+        return match ui_lang() {
+            UiLang::Zh => "今天".into(),
+            UiLang::En => "Today".into(),
+        };
+    }
+    let yesterday = oneasr_core::stats::shift_days(&today, -1).unwrap_or_default();
+    if day == yesterday {
+        return match ui_lang() {
+            UiLang::Zh => "昨天".into(),
+            UiLang::En => "Yesterday".into(),
+        };
+    }
+    day.get(5..).unwrap_or(day).to_owned()
+}
+
+/// `3 条 · 24 分`。
+pub fn history_day_meta(count: usize, duration: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{count} 条 · {duration}"),
+        UiLang::En => format!("{count} items · {duration}"),
+    }
+}
+
+/// `24 条 · 8 小时 12 分 · 平均 5.1×`。
+pub fn history_summary(count: usize, duration: &str, speed: f64) -> String {
+    match ui_lang() {
+        UiLang::Zh => {
+            if speed > 0.0 {
+                format!("{count} 条 · {duration} · 平均 {speed:.1}×")
+            } else {
+                format!("{count} 条 · {duration}")
+            }
+        }
+        UiLang::En => {
+            if speed > 0.0 {
+                format!("{count} items · {duration} · {speed:.1}× average")
+            } else {
+                format!("{count} items · {duration}")
+            }
+        }
+    }
+}
+
+/// `24 条字幕`。
+pub fn history_cues(cues: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{cues} 条"),
+        UiLang::En => format!("{cues} cues"),
+    }
+}
+
+/// `5.1×`。
+pub fn history_speed(speed: f64) -> String {
+    format!("{speed:.1}×")
+}
+
 /// `frankenstein.mp4 的文稿` / `script of frankenstein.mp4`。
 pub fn dirty_script_of(name: &str) -> String {
     match ui_lang() {
@@ -1125,14 +1180,6 @@ pub fn cleared_undo(n: usize) -> String {
         UiLang::Zh => format!("已清空 {n} 个任务"),
         UiLang::En if n == 1 => "Cleared 1 task".to_owned(),
         UiLang::En => format!("Cleared {n} tasks"),
-    }
-}
-
-/// `选择 {name}` / `Select {name}`（历史行勾选的可访问名）。
-pub fn history_select(name: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("选择 {name}"),
-        UiLang::En => format!("Select {name}"),
     }
 }
 
@@ -1526,6 +1573,21 @@ pub fn duration_m(m: u64) -> String {
         UiLang::Zh => format!("{m} 分"),
         UiLang::En => format!("{m} m"),
     }
+}
+
+/// 秒数 → `1 小时 33 分` / `48 分` / `40 秒`。历史概览与分组头用它：
+/// `1:33:00` 那种写法在"一共多久"的语境里要读两遍。
+pub fn duration_human(sec: f64) -> String {
+    let total = sec.max(0.0).round() as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    if h > 0 {
+        return duration_hm(h, m);
+    }
+    if m > 0 {
+        return duration_m(m);
+    }
+    duration_s(total)
 }
 
 /// `7 秒` / `7 s`。

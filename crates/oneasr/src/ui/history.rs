@@ -9,15 +9,15 @@ use gpui_kit::assets::IconName;
 
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
-use crate::design::ink;
 use crate::design::tokens::{fs, radius, size, space};
+use crate::design::{Ink, ink};
+use crate::history::HistoryEntry;
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
@@ -131,7 +131,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         return content.into_any_element();
     }
 
-    content = content.child(history_table(app, entries, window, cx));
+    content = content
+        .child(summary_strip(&entries, &ink))
+        .child(history_list(app, entries, &ink, cx));
 
     let mut page = div()
         .relative()
@@ -144,277 +146,245 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     page.into_any_element()
 }
 
-/// 表格的一行：先把文案与格式算好，渲染时不再读盘、不再查语言表。
-#[derive(Clone, PartialEq)]
-struct TableRow {
-    id: String,
-    stamp: String,
-    name: String,
-    source: String,
-    language: String,
-    duration: String,
-    mode: String,
-    alignment: bool,
-    checked: bool,
-}
-
-struct HistoryTable {
-    app: Entity<OneAsrApp>,
-    rows: Vec<TableRow>,
-    /// 文件名列宽：窄窗口收窄保证「时长」可见，宽窗口放大填满画布。
-    file_width: f32,
-}
-
-impl TableDelegate for HistoryTable {
-    fn columns_count(&self, _: &App) -> usize {
-        6
-    }
-
-    fn rows_count(&self, _: &App) -> usize {
-        self.rows.len()
-    }
-
-    fn column(&self, ix: usize, _: &App) -> Column {
-        let base = |key: &str, name: &str| {
-            Column::new(key.to_owned(), name.to_owned())
-                .resizable(false)
-                .movable(false)
-        };
-        match ix {
-            // 勾选与类型列不参与表格自己的选择，点击只落到 Checkbox 上。
-            0 => base("check", "").width(px(40.0)).selectable(false),
-            1 => base("mode", t(L::HISTORY_COL_MODE))
-                .width(px(110.0))
-                .selectable(false),
-            2 => base("time", t(L::HISTORY_COL_TIME))
-                .width(px(132.0))
-                .text_right(),
-            3 => base("file", t(L::HISTORY_COL_FILE))
-                .width(px(self.file_width))
-                .min_width(px(160.0))
-                .max_width(px(1400.0)),
-            4 => base("lang", t(L::HISTORY_COL_LANG)).width(px(80.0)),
-            _ => base("duration", t(L::HISTORY_COL_DURATION))
-                .width(px(92.0))
-                .text_right(),
-        }
-    }
-
-    fn render_td(
-        &mut self,
-        row_ix: usize,
-        col_ix: usize,
-        _: &mut Window,
-        cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        let ink = ink(cx);
-        let Some(row) = self.rows.get(row_ix) else {
-            return div().into_any_element();
-        };
-        let text = |value: String, color, numeric: bool| {
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .when(numeric, |this| {
-                    this.justify_end().font_features(crate::design::tabular())
-                })
-                .text_size(px(fs::META))
-                .text_color(color)
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .child(value)
-        };
-        match col_ix {
-            0 => {
-                let app = self.app.clone();
-                let id = row.id.clone();
-                let checked = row.checked;
-                let name = row.id.clone();
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .child(
-                        Checkbox::new(ElementId::Name(format!("history-check-{name}").into()))
-                            .checked(checked)
-                            .accessibility_label(i18n::history_select(&row.name))
-                            .on_click(move |on, _, cx| {
-                                app.update(cx, |app, cx| app.toggle_history_checked(&id, *on, cx));
-                            }),
-                    )
-                    .into_any_element()
-            }
-            1 => {
-                let icon = if row.alignment {
-                    IconName::TextAlignStart
-                } else {
-                    IconName::AudioLines
-                };
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S1))
-                    .child(Icon::new(icon).small().text_color(ink.faint))
-                    .child(
-                        div()
-                            .text_size(px(fs::META))
-                            .text_color(ink.muted)
-                            .whitespace_nowrap()
-                            .child(row.mode.clone()),
-                    )
-                    .into_any_element()
-            }
-            2 => text(row.stamp.clone(), ink.muted, true).into_any_element(),
-            3 => div()
-                .size_full()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(space::S2))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .max_w(px(240.0))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.fg)
-                        .child(row.name.clone()),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(format!("· {}", row.source)),
-                )
-                .into_any_element(),
-            4 => text(row.language.clone(), ink.muted, false).into_any_element(),
-            _ => text(row.duration.clone(), ink.muted, true).into_any_element(),
-        }
-    }
-
-    fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
-        let row = self.rows.get(row_ix)?;
-        Some(
-            match col_ix {
-                0 => String::new(),
-                1 => row.mode.clone(),
-                2 => row.stamp.clone(),
-                3 => format!("{} · {}", row.name, row.source),
-                4 => row.language.clone(),
-                _ => row.duration.clone(),
-            }
-            .into(),
-        )
-    }
-}
-
-fn table_rows(app: &OneAsrApp, entries: &[&crate::history::HistoryEntry]) -> Vec<TableRow> {
-    entries
-        .iter()
-        .map(|entry| {
-            let language = if oneasr_core::lang::source_language_by_id(&entry.language).is_some() {
-                crate::i18n::source_language_short(&entry.language, oneasr_core::i18n::ui_lang())
-            } else {
-                "—".to_owned()
-            };
-            let duration = crate::app::task::format_duration(entry.media_sec);
-            TableRow {
-                id: entry.id.clone(),
-                stamp: short_stamp(&entry.created_at),
-                name: entry.name.clone(),
-                source: entry.source.display().to_string(),
-                language,
-                duration: duration.to_string(),
-                mode: if entry.alignment {
-                    t(L::HISTORY_MODE_ALIGN).to_owned()
-                } else {
-                    t(L::HISTORY_MODE_TRANSCRIBE).to_owned()
-                },
-                alignment: entry.alignment,
-                checked: app.history_checked.contains(&entry.id),
-            }
-        })
-        .collect()
-}
-
-fn history_table(
+/// 按天分组的列表：历史是「按时间回忆」，不是「按字段比较」。
+///
+/// 表格把每条压成六个字段，用户真正问的两件事（这条拿到了什么、我现在要它干
+/// 什么）都答不了。分组列表把这些放进行内，并让「今天 / 昨天」一眼可扫。
+fn history_list(
     app: &OneAsrApp,
-    entries: Vec<&crate::history::HistoryEntry>,
-    window: &mut Window,
+    entries: Vec<&HistoryEntry>,
+    ink: &Ink,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
-    let rows = table_rows(app, &entries);
-    let app_entity = cx.entity();
-    let initial = rows.clone();
-    // 文件名列吃剩余宽度：先减掉侧栏与画布 padding，再减掉其它五列的固定宽。
-    // 用 viewport 分档会在英文侧栏变宽后仍然溢出（880 真机验证过）。
-    let labels: Vec<&str> = crate::ui::Screen::ALL
-        .iter()
-        .map(|screen| screen.nav_label())
-        .collect();
-    let canvas =
-        f32::from(window.viewport_size().width) - size::sidebar_width(&labels) - space::S6 * 2.0;
-    let file_width = history_file_width(canvas);
-    // 表格状态挂在窗口上：切屏再回来滚动位置还在，delegate 里的数据随筛选刷新。
-    let holder = window.use_keyed_state("history-table", cx, move |window, cx| {
-        cx.new(|cx| {
-            TableState::new(
-                HistoryTable {
-                    app: app_entity,
-                    rows: initial,
-                    file_width,
-                },
-                window,
-                cx,
-            )
-            .row_selectable(false)
-            .sortable(false)
-            .col_movable(false)
-            .col_resizable(false)
-        })
-    });
-    let table = holder.read(cx).clone();
-    if table.read(cx).delegate().file_width != file_width {
-        table.update(cx, |state, cx| {
-            state.delegate_mut().file_width = file_width;
-            state.refresh(cx);
-        });
-    }
-    if table.read(cx).delegate().rows != rows {
-        table.update(cx, |state, cx| {
-            state.delegate_mut().rows = rows;
-            state.refresh(cx);
-        });
+    let mut list = div().w_full().flex().flex_col().gap(px(space::S5));
+    for (day, group) in crate::history::group_by_day(&entries) {
+        list = list.child(day_group(app, &day, &group, ink, cx));
     }
     div()
+        .id("history-scroll")
         .flex_1()
         .min_h_0()
         .w_full()
-        .child(
-            DataTable::new(&table)
-                .stripe(false)
-                .bordered(false)
-                .header_row_height(px(34.0)),
-        )
+        .overflow_y_scroll()
+        .child(list)
         .into_any_element()
 }
 
-/// 文件名列 = 画布宽 − 其它五列（40/110/132/80/92），再夹到 160–1400。
-///
-/// 用 viewport 分档会在英文侧栏变宽后仍然溢出；这个函数直接吃画布宽，单测覆盖 880。
-fn history_file_width(canvas: f32) -> f32 {
-    const OTHER_COLUMNS: f32 = 40.0 + 110.0 + 132.0 + 80.0 + 92.0;
-    (canvas - OTHER_COLUMNS).clamp(160.0, 1400.0)
+fn day_group(
+    app: &OneAsrApp,
+    day: &str,
+    entries: &[&HistoryEntry],
+    ink: &Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
+    let total: f64 = entries.iter().map(|e| e.media_sec).sum();
+    let mut rows = div().w_full().flex().flex_col();
+    for entry in entries {
+        rows = rows.child(history_row(app, entry, ink, cx));
+    }
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(space::S1))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(space::S3))
+                .pb(px(space::S1))
+                .child(
+                    div()
+                        .text_size(px(fs::BODY))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(ink.fg)
+                        .child(crate::i18n::history_day_label(day)),
+                )
+                .child(div().text_size(px(fs::META)).text_color(ink.faint).child(
+                    crate::i18n::history_day_meta(
+                        entries.len(),
+                        &crate::i18n::duration_human(total),
+                    ),
+                )),
+        )
+        .child(rows)
+}
+
+fn history_row(
+    app: &OneAsrApp,
+    entry: &HistoryEntry,
+    ink: &Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
+    let id = entry.id.clone();
+    let checked = app.history_checked.contains(&entry.id);
+    let check_id = id.clone();
+    let check = Checkbox::new(ElementId::Name(format!("hist-check-{id}").into()))
+        .checked(checked)
+        .on_click(cx.listener(move |this, on: &bool, _, cx| {
+            this.toggle_history_checked(&check_id, *on, cx);
+        }));
+
+    // 类型：文稿对齐 / 识别转写。图标 + 文字，不只靠颜色。
+    let (icon, kind) = if entry.alignment {
+        (IconName::TextAlignStart, t(L::HISTORY_MODE_ALIGN))
+    } else {
+        (IconName::AudioLines, t(L::HISTORY_MODE_TRANSCRIBE))
+    };
+
+    // 行内事实：格式 / 条数 / 语言 / 时长 / 倍速 —— 都是「我拿到了什么」。
+    let mut facts = div().flex().items_center().flex_wrap().gap(px(space::S2));
+    for format in &entry.formats {
+        facts = facts.child(chip(format.to_ascii_uppercase(), ink));
+    }
+    if let Some(cues) = entry.cues {
+        facts = facts.child(chip(crate::i18n::history_cues(cues), ink));
+    }
+    facts = facts.child(chip(
+        crate::i18n::source_language_short(&entry.language, oneasr_core::i18n::ui_lang()),
+        ink,
+    ));
+    facts = facts.child(chip(crate::i18n::duration_human(entry.media_sec), ink));
+    if entry.process_sec > 0.5 {
+        facts = facts.child(chip(
+            crate::i18n::history_speed(entry.media_sec / entry.process_sec),
+            ink,
+        ));
+    }
+
+    // 菜单项的回调先建好再交进菜单：`dropdown_menu` 的闭包活得比这次渲染久，
+    // 直接把 `&mut Context` 借进去会逃出生命周期。
+    type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+    let on_export: ClickHandler = {
+        let target = id.clone();
+        std::rc::Rc::new(
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.export_history_entry(&target, cx)),
+        )
+    };
+    let on_reveal: ClickHandler = {
+        let target = id.clone();
+        std::rc::Rc::new(
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.reveal_history_entry(&target, cx)),
+        )
+    };
+    let on_delete: ClickHandler = {
+        let target = id.clone();
+        std::rc::Rc::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.delete_history_entry(&target, window, cx)
+        }))
+    };
+    let more = btn::ghost(ElementId::Name(format!("hist-more-{id}").into()))
+        .small()
+        .icon(IconName::Ellipsis)
+        .accessibility_label(t(L::TASK_MORE))
+        .tooltip(t(L::TASK_MORE))
+        .dropdown_menu(move |menu, _, _| {
+            let export = on_export.clone();
+            let reveal = on_reveal.clone();
+            let delete = on_delete.clone();
+            menu.item(
+                PopupMenuItem::new(t(L::HISTORY_EXPORT))
+                    .icon(IconName::Download)
+                    .on_click(move |e, w, cx| (*export)(e, w, cx)),
+            )
+            .item(
+                PopupMenuItem::new(t(L::TASK_OPEN_OUTPUT_DIR))
+                    .icon(IconName::Folder)
+                    .on_click(move |e, w, cx| (*reveal)(e, w, cx)),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new(t(L::HISTORY_DELETE))
+                    .icon(IconName::Trash)
+                    .on_click(move |e, w, cx| (*delete)(e, w, cx)),
+            )
+        });
+
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(space::S3))
+        .px(px(space::S3))
+        .py(px(space::S3))
+        .rounded(px(radius::CONTROL))
+        .hover(|style| style.bg(ink.raised))
+        .child(check)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .child(Icon::new(icon).size(px(14.0)).text_color(ink.muted))
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.muted)
+                        .child(kind),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(fs::BODY))
+                        .text_color(ink.fg)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(entry.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(entry.source.display().to_string()),
+                ),
+        )
+        .child(facts)
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(short_stamp(&entry.created_at)),
+        )
+        .child(more)
+}
+
+fn chip(text: String, ink: &Ink) -> Div {
+    div()
+        .px(px(6.0))
+        .py(px(1.0))
+        .rounded(px(radius::PILL))
+        .bg(ink.raised)
+        .text_size(px(fs::META))
+        .text_color(ink.muted)
+        .child(text)
+}
+
+/// 概览条：进来先知道「一共跑了多少」，不用去统计屏。
+fn summary_strip(entries: &[&HistoryEntry], ink: &Ink) -> Div {
+    let total: f64 = entries.iter().map(|e| e.media_sec).sum();
+    let spent: f64 = entries.iter().map(|e| e.process_sec).sum();
+    let speed = if spent > 0.5 { total / spent } else { 0.0 };
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .text_size(px(fs::META))
+        .text_color(ink.muted)
+        .child(crate::i18n::history_summary(
+            entries.len(),
+            &crate::i18n::duration_human(total),
+            speed,
+        ))
 }
 
 /// 导出菜单：官方 `Popover`，定位、Esc、点击外部关闭与焦点归还都由组件负责。
@@ -645,14 +615,12 @@ fn short_stamp(stamp: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::history_file_width;
+    use super::short_stamp;
 
-    /// 880 英文侧栏（canvas 669）下，六列必须仍然装得下；断骨：把上限去掉，
-    /// 400 的 canvas 会得到负的文件列宽，表格重新溢出。
+    /// 时间戳只留「月-日 时:分」：分组头已经有日期，行里再带年份是噪音。
     #[test]
-    fn history_file_column_fits_the_narrow_canvas() {
-        assert_eq!(history_file_width(669.0), 215.0);
-        assert_eq!(history_file_width(200.0), 160.0);
-        assert_eq!(history_file_width(2000.0), 1400.0);
+    fn row_stamp_drops_the_year() {
+        assert_eq!(short_stamp("2026-11-07 15:23:43"), "11-07 15:23");
+        assert_eq!(short_stamp("nonsense"), "nonsense");
     }
 }

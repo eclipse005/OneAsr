@@ -38,6 +38,12 @@ pub struct HistoryEntry {
     pub has_transcript: bool,
     /// 任务类型：`true` = 文稿对齐，`false` = 识别转写。
     pub alignment: bool,
+    /// 产出的字幕条数（从 SRT 数出来；只出 TXT 时为 `None`）。
+    pub cues: Option<usize>,
+    /// 这次用的识别档位（`Qwen3-ASR-0.6B-hf` 等）；老记录为空。
+    pub asr_model: String,
+    /// 这次用的对齐器（`omniASR-CTC-300M-v2-hf` 等）；老记录为空。
+    pub aligner_model: String,
 }
 
 impl HistoryEntry {
@@ -45,6 +51,23 @@ impl HistoryEntry {
     pub fn formats(&self) -> BTreeSet<String> {
         self.formats.iter().cloned().collect()
     }
+}
+
+/// 按天分组，天按新到旧。返回 `(day, 当天的条目)`，条目保持传入顺序。
+pub fn group_by_day<'a>(entries: &[&'a HistoryEntry]) -> Vec<(String, Vec<&'a HistoryEntry>)> {
+    let mut groups: Vec<(String, Vec<&'a HistoryEntry>)> = Vec::new();
+    for entry in entries {
+        match groups.last_mut() {
+            Some((day, list)) if *day == entry.day => list.push(entry),
+            _ => groups.push((entry.day.clone(), vec![entry])),
+        }
+    }
+    groups
+}
+
+/// 今天的日期（`YYYY-MM-DD`），给「今天 / 昨天」的判断用。
+pub fn today() -> String {
+    local_today()
 }
 
 /// `{程序目录}/history`。
@@ -127,6 +150,20 @@ fn entry_from_meta(value: &Value, dir: &Path) -> Option<HistoryEntry> {
                     .and_then(Value::as_bool)
                     .unwrap_or(false)
             }),
+        cues: value
+            .get("cues")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize),
+        asr_model: value
+            .get("asr_model")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        aligner_model: value
+            .get("aligner_model")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
     })
 }
 
@@ -183,8 +220,21 @@ pub fn record_success(
 
     // 绝对路径，但不要 Windows 的扩展路径前缀（`canonicalize` 会带，显示很难看）。
     let source = std::path::absolute(&task.path).unwrap_or_else(|_| task.path.clone());
+    // 字幕条数：SRT 的编号行就是一个 cue，数它比再切一遍句便宜且不会走样。
+    let cues = formats.iter().any(|f| f == "srt").then(|| {
+        std::fs::read_to_string(dir.join(format!("{stem}.srt")))
+            .map(|text| {
+                text.lines()
+                    .filter(|line| {
+                        let line = line.trim();
+                        !line.is_empty() && line.chars().all(|c| c.is_ascii_digit())
+                    })
+                    .count()
+            })
+            .ok()
+    });
     let meta = json!({
-        "v": 1,
+        "v": 2,
         "created_at": format!("{day} {clock}"),
         "day": day,
         "name": task.name,
@@ -200,6 +250,9 @@ pub fn record_success(
         "beautify": settings.subtitle_beautify,
         "has_transcript": has_transcript,
         "alignment": task.transcript.is_some(),
+        "cues": cues.flatten(),
+        "asr_model": settings.selected_asr_id().as_str(),
+        "aligner_model": settings.selected_aligner_id().as_str(),
     });
     std::fs::write(
         dir.join(META_FILE),
@@ -227,6 +280,9 @@ pub fn record_success(
         beautify: settings.subtitle_beautify,
         has_transcript,
         alignment: task.transcript.is_some(),
+        cues: cues.flatten(),
+        asr_model: settings.selected_asr_id().as_str().to_owned(),
+        aligner_model: settings.selected_aligner_id().as_str().to_owned(),
     })
 }
 
@@ -487,6 +543,16 @@ fn local_now() -> (String, String) {
         format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay),
         format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond),
     )
+}
+
+#[cfg(windows)]
+fn local_today() -> String {
+    local_now().0
+}
+
+#[cfg(not(windows))]
+fn local_today() -> String {
+    local_now().0
 }
 
 #[cfg(not(windows))]
