@@ -27,15 +27,12 @@
 | token | 值 | 用途 |
 | --- | --- | --- |
 | `DUR_MICRO` | 120 ms | 状态栏提示、撤销条等高频反馈 |
-| `DUR_ROW_ENTER` | 140 ms | 内容进场（模型卡；统计卡叠在 180ms 里） |
 | `DUR_POPOVER` | 180 ms | 统计屏模块进场、撤销条 |
 | `DUR_LAYER` | 240 ms | 切屏、统计图表一次性进场 |
 | `DUR_DIALOG` | 260 ms | **仅**破坏性确认 |
 
 统计屏的模块错开另有 `STAGGER_STATS` = 20 ms；它叠在 180 ms 的进场之内
 （最多 4 步 = 80 ms），总时长仍 ≤ 300 ms。
-
-模型库发牌用 `STAGGER_CARDS` = 24 ms：5 张牌叠在 140 ms 进场之内。
 
 上限 **300ms**。超过就是错，不是风格。
 
@@ -72,9 +69,9 @@
 | 行选中 | 中 | 底色 `surface → accent-soft` | 瞬时 |
 | 内容屏切换 | 中 | **只淡入，不位移** | `DUR_LAYER` / `EASE_OUT` |
 | 设置分区切页 | 中 | **立即**（内容已就绪，不排 240ms） | 0 |
+| 说明书内切章 | 中 | **立即**（同上） | 0 |
 | 统计卡片进场 | 低 | 淡入 + 20ms 错开（最多 4 步） | `DUR_POPOVER` + `STAGGER_STATS` |
 | 统计柱子 / 热力图 | 低 | 整张图一次性淡入；**不逐帧长高** | `DUR_LAYER` / `EASE_OUT` |
-| 模型卡进场 | 低 | 淡入 + 24ms 错开 | `DUR_ROW_ENTER` + `STAGGER_CARDS` |
 | 模型卡翻面 | 低 | 中轴 `scaleX = cos(πp)`，p=0.5 换面 | `SPRING_FLIP` |
 | 模态确认出现 | 低 | 卡片淡入；遮罩立即出现 | `DUR_DIALOG` / `EASE_OUT` |
 | 状态栏提示 | 高 | 一次性 120ms 淡入；不淡出 | `DUR_MICRO` |

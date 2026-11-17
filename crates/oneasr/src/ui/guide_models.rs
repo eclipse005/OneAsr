@@ -39,8 +39,7 @@ pub(super) fn models(
     let cards = LIBRARY_ORDER
         .iter()
         .filter_map(|id| model_card(*id))
-        .enumerate()
-        .map(|(ix, card)| card_cell(app, ix, card, &ink, cx))
+        .map(|card| card_cell(app, card, &ink, cx))
         .collect::<Vec<_>>();
 
     let content = div()
@@ -109,7 +108,6 @@ pub(super) fn models(
 
 fn card_cell(
     app: &OneAsrApp,
-    ix: usize,
     card: &'static ModelCard,
     ink: &Ink,
     cx: &mut Context<OneAsrApp>,
@@ -168,11 +166,8 @@ fn card_cell(
         .h(px(CARD_H))
         .children(layers)
         .child(overlay)
-        .with_animation(
-            ElementId::Name(format!("model-enter-{}", card.id.as_str()).into()),
-            motion::enter_after(motion::DUR_ROW_ENTER, motion::STAGGER_CARDS * ix as u32),
-            |this, p| this.opacity(p),
-        )
+        // 不再做入场淡入：切换 tab 是在已有内容之间移动，等一段淡入只会
+        // 让人以为在加载（同一页里的翻转动画已经说明了这是卡片）。
         .into_any_element()
 }
 

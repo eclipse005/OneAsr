@@ -11,8 +11,6 @@ use std::time::Duration;
 
 /// 状态栏提示、chip 切换等高频反馈。
 pub const DUR_MICRO: Duration = Duration::from_millis(120);
-/// 内容进场（统计模块、模型卡）。
-pub const DUR_ROW_ENTER: Duration = Duration::from_millis(140);
 /// 统计模块与撤销条（原来的浮层面板；现在只用于这两处）。
 pub const DUR_POPOVER: Duration = Duration::from_millis(180);
 /// 切屏与图表进场。
@@ -23,10 +21,6 @@ pub const DUR_DIALOG: Duration = Duration::from_millis(260);
 /// 统计屏模块之间的错开步长。最多 4 步 = 80ms，叠在 180ms 进场之内，
 /// 总时长仍 ≤ 300ms（与 §3 的「任何 UI 动效 ≤ 300ms」一致）。
 pub const STAGGER_STATS: Duration = Duration::from_millis(20);
-
-/// 模型库扇形发牌的错开步长。7 张牌 × 24ms 叠在 140ms 进场之内，
-/// 总时长 284ms ≤ 300ms；最后一张牌落定后不再重播。
-pub const STAGGER_CARDS: Duration = Duration::from_millis(24);
 
 // ── 曲线 ────────────────────────────────────────────────────────
 
@@ -105,7 +99,6 @@ mod tests {
 
     const UI_DURATIONS: &[(&str, Duration)] = &[
         ("DUR_MICRO", DUR_MICRO),
-        ("DUR_ROW_ENTER", DUR_ROW_ENTER),
         ("DUR_POPOVER", DUR_POPOVER),
         ("DUR_LAYER", DUR_LAYER),
         ("DUR_DIALOG", DUR_DIALOG),
@@ -132,15 +125,6 @@ mod tests {
         assert_eq!((a.easing)(0.0), 0.0);
         assert_eq!((a.easing)(0.1), 0.0);
         assert!(((a.easing)(1.0) - 1.0).abs() < 1e-3);
-    }
-
-    /// 模型库发牌：7 张牌错开后的总时长也必须 ≤ 300ms。
-    /// 断骨验证：把 `STAGGER_CARDS` 改成 40ms 跑一遍，这条必须红。
-    #[test]
-    fn fan_deal_stays_under_300ms() {
-        let a = enter_after(DUR_ROW_ENTER, STAGGER_CARDS * 6);
-        assert_eq!(a.duration, DUR_ROW_ENTER + STAGGER_CARDS * 6);
-        assert!(a.duration <= Duration::from_millis(300));
     }
 
     /// 曲线端点必须精确：0 → 0，1 → 1，且单调不减。

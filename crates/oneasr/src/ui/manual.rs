@@ -271,7 +271,9 @@ pub fn render(
     let body: AnyElement = match tab {
         ManualTab::Features => features(app, &ink),
         ManualTab::Settings => settings(app, wide, &ink, cx),
-        ManualTab::Models => scroll(app, "models", super::guide_models::models(app, window, cx)),
+        // 模型章自己拥有滚动（卡片墙 + 缩放动画都在里面）；再套一层滚动容器
+        // 就成了嵌套滚动，滚轮归属和布局都会被两边同时争。
+        ManualTab::Models => super::guide_models::models(app, window, cx),
     };
 
     div()
