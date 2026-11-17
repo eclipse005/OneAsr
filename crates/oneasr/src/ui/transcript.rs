@@ -128,6 +128,26 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let can_save =
         can_edit && script.is_some_and(|t| t.dirty()) && script.is_some_and(|t| t.path.is_some());
 
+    // 禁用就写清为什么：五个按钮共用这三种原因，别让用户点一下再等右下角提示。
+    let why_no_edit = if task.is_none() {
+        t(L::WHY_NO_TASK)
+    } else if !has_script {
+        t(L::WHY_NO_SCRIPT)
+    } else {
+        t(L::WHY_LOCKED)
+    };
+    let why_no_save = if !has_script {
+        if task.is_none() {
+            t(L::WHY_NO_TASK)
+        } else {
+            t(L::WHY_NO_SCRIPT)
+        }
+    } else if locked {
+        t(L::WHY_LOCKED)
+    } else {
+        t(L::S_NO_CHANGES)
+    };
+
     let save_id = id.clone();
     let smart_id = id.clone();
     let polish_id = id.clone();
@@ -152,7 +172,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .tooltip(if can_save {
                     format!("{} · {}", t(L::TR_SAVE_TIP), t(L::SAVE_SHORTCUT))
                 } else {
-                    t(L::S_NO_CHANGES).to_owned()
+                    why_no_save.to_owned()
                 })
                 .disabled(!can_save)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -169,7 +189,11 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .ghost()
                 .icon(IconName::Scissors)
                 .label(t(L::TR_SPLIT))
-                .tooltip(t(L::TR_SPLIT_TIP))
+                .tooltip(if can_edit {
+                    t(L::TR_SPLIT_TIP)
+                } else {
+                    why_no_edit
+                })
                 .disabled(!can_edit)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.smart_break(&smart_id, cx);
@@ -180,7 +204,11 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .ghost()
                 .icon(IconName::WandSparkles)
                 .accessibility_label(t(L::TR_POLISH))
-                .tooltip(t(L::TR_POLISH_TIP))
+                .tooltip(if can_edit {
+                    t(L::TR_POLISH_TIP)
+                } else {
+                    why_no_edit
+                })
                 .disabled(!can_edit)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.request_polish(&polish_id, cx);
@@ -191,7 +219,11 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .ghost()
                 .icon(IconName::RefreshCw)
                 .accessibility_label(t(L::TR_RELOAD))
-                .tooltip(t(L::TR_RELOAD_TIP))
+                .tooltip(if has_script {
+                    t(L::TR_RELOAD_TIP)
+                } else {
+                    why_no_edit
+                })
                 .disabled(!has_script)
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.reread_transcript(&reread_id, window, cx);
@@ -202,7 +234,11 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .ghost()
                 .icon(IconName::Trash)
                 .accessibility_label(t(L::TR_REMOVE))
-                .tooltip(t(L::TR_REMOVE_TIP))
+                .tooltip(if has_input {
+                    t(L::TR_REMOVE_TIP)
+                } else {
+                    t(L::WHY_NO_INPUT)
+                })
                 .disabled(!has_input)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.remove_transcript(&remove_id, cx);

@@ -875,7 +875,14 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     crate::ui::quiet_disabled(button.disabled(true).tooltip(short), &ink)
                 }
                 None if enabled => button,
-                None => crate::ui::quiet_disabled(button.disabled(true), &ink),
+                None => {
+                    let why = if has_tasks {
+                        t(L::WHY_NO_PENDING)
+                    } else {
+                        t(L::WHY_QUEUE_EMPTY)
+                    };
+                    crate::ui::quiet_disabled(button.disabled(true).tooltip(why), &ink)
+                }
             };
             button
         }
@@ -898,6 +905,11 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 })
                 .min_w(px(88.0))
                 .disabled(!has_tasks)
+                .tooltip(if has_tasks {
+                    t(L::QUEUE_CLEAR)
+                } else {
+                    t(L::WHY_QUEUE_EMPTY)
+                })
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx)));
             if !has_tasks {
                 crate::ui::quiet_disabled(clear, &ink)

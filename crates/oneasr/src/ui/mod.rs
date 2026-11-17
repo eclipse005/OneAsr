@@ -110,6 +110,25 @@ pub fn init(cx: &mut App) {
         // 后与侧栏、热词组页签的“选中”是同一支色相（走查 P3-4）。
         // 只改这一颗：实心 Default 的按下态也跟着变浅青绿，属于可接受的品牌反馈。
         theme.tokens.button_active = accent_soft.into();
+        // 悬停态读的是 `tokens.button_*`，不是 legacy 的 `theme.*`：只投影一套，
+        // 鼠标放上去就不会变色（Ghost 的悬停读 `tokens.accent`，同一回事）。
+        let hover: Hsla = color::HOVER.into();
+        let raised: Hsla = color::RAISED.into();
+        let text: Hsla = color::TEXT.into();
+        let negative: Hsla = color::NEGATIVE.into();
+        theme.tokens.button = surface.into();
+        theme.tokens.button_foreground = text.into();
+        theme.tokens.button_hover = hover.into();
+        theme.tokens.button_secondary = raised.into();
+        theme.tokens.button_secondary_foreground = text.into();
+        theme.tokens.button_secondary_hover = hover.into();
+        theme.tokens.button_secondary_active = accent_soft.into();
+        theme.tokens.button_danger = negative.into();
+        theme.tokens.button_danger_foreground = surface.into();
+        theme.tokens.button_danger_hover = negative.into();
+        theme.tokens.button_danger_active = negative.into();
+        theme.tokens.accent = accent_soft.into();
+        theme.tokens.accent_foreground = accent_ink.into();
         // 所有“当前选中”的统一底色：侧栏、Tab、分段控件、菜单 hover。
         theme.accent = color::ACCENT_SOFT.into();
         theme.accent_foreground = color::ACCENT_INK.into();

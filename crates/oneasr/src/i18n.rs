@@ -353,6 +353,20 @@ pub mod L {
     pub const S_UNSAVED: Str = Str::new("未保存", "Unsaved");
     pub const S_SAVE: Str = Str::new("保存", "Save");
     pub const S_NO_CHANGES: Str = Str::new("没有未保存的更改", "No unsaved changes");
+    // 禁用态的原因：写在 tooltip 里，而不是让人点一下再等右下角提示。
+    pub const WHY_NO_TASK: Str = Str::new("先在队列里选一行", "Select a row in the queue first");
+    pub const WHY_LOCKED: Str = Str::new(
+        "这一行正在跑，先停下再改",
+        "This row is running; stop it first",
+    );
+    pub const WHY_NO_SCRIPT: Str = Str::new("这一行还没有文稿", "This row has no script yet");
+    pub const WHY_NO_INPUT: Str = Str::new(
+        "这一行没有挂文稿或文稿输入",
+        "No script or text input on this row",
+    );
+    pub const WHY_QUEUE_EMPTY: Str = Str::new("队列里还没有任务", "The queue is empty");
+    pub const WHY_NO_PENDING: Str = Str::new("没有待处理的任务", "Nothing pending to start");
+    pub const WHY_NO_SELECTION: Str = Str::new("先勾选条目", "Select some entries first");
     pub const S_DISCARD: Str = Str::new("放弃", "Discard");
     pub const S_PAGE_HINT: Str = Str::new(
         "改完点右上角保存；设置一次保存全部生效",

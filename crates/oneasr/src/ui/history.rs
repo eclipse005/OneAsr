@@ -72,6 +72,11 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .icon(IconName::Trash)
                 .label(t(L::HISTORY_DELETE))
                 .disabled(selected == 0)
+                .tooltip(if selected == 0 {
+                    t(L::WHY_NO_SELECTION)
+                } else {
+                    t(L::HISTORY_DELETE)
+                })
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.confirm_delete_history(window, cx)
                 }));
