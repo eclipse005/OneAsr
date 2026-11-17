@@ -188,8 +188,6 @@ pub mod L {
     );
     pub const HISTORY_CLEAR_SEARCH: Str = Str::new("清除搜索", "Clear search");
     pub const HISTORY_SEARCH: Str = Str::new("搜索文件名或日期", "Search name or date");
-    pub const HISTORY_MODE_TRANSCRIBE: Str = Str::new("识别转写", "Transcribe");
-    pub const HISTORY_MODE_ALIGN: Str = Str::new("文稿对齐", "Align script");
     pub const HISTORY_SELECT_ALL: Str = Str::new("全选", "Select all");
     pub const HISTORY_EXPORT: Str = Str::new("导出", "Export");
     pub const HISTORY_DELETE: Str = Str::new("删除", "Delete");
@@ -939,11 +937,6 @@ pub fn history_summary(count: usize, duration: &str, speed: f64) -> String {
             }
         }
     }
-}
-
-/// `5.1×`。
-pub fn history_speed(speed: f64) -> String {
-    format!("{speed:.1}×")
 }
 
 /// `frankenstein.mp4 的文稿` / `script of frankenstein.mp4`。

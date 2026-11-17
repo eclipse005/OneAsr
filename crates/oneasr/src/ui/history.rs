@@ -283,27 +283,19 @@ fn history_row(
             this.toggle_history_checked(&check_id, *on, cx);
         }));
 
-    // 类型：文稿对齐 / 识别转写。图标 + 文字，不只靠颜色。
-    let (icon, kind) = if entry.alignment {
-        (IconName::TextAlignStart, t(L::HISTORY_MODE_ALIGN))
+    // 类型只用图标区分：文稿对齐用「文稿」那张图标，识别转写用波形。
+    // 每条都写一遍「识别转写」是废话——绝大多数任务都是它。
+    let icon = if entry.alignment {
+        IconName::FileText
     } else {
-        (IconName::AudioLines, t(L::HISTORY_MODE_TRANSCRIBE))
+        IconName::AudioLines
     };
 
-    // 行内只留能用来分辨的：语言、时长、倍速。格式和条数每条都差不多，
-    // 铺成 chip 只是噪音（真要格式，导出面板里会列）。
-    let mut facts = div().flex().items_center().flex_wrap().gap(px(space::S2));
-    facts = facts.child(chip(
+    // 行内只留语言：时长、倍速、格式、条数每条都差不多，读起来只是噪音。
+    let facts = div().flex().items_center().child(chip(
         crate::i18n::source_language_short(&entry.language, oneasr_core::i18n::ui_lang()),
         ink,
     ));
-    facts = facts.child(chip(crate::i18n::duration_human(entry.media_sec), ink));
-    if entry.process_sec > 0.5 {
-        facts = facts.child(chip(
-            crate::i18n::history_speed(entry.media_sec / entry.process_sec),
-            ink,
-        ));
-    }
 
     // 打开目录 / 删除直接放在行尾，和队列行同一套：常用动作不藏进菜单。
     let open_dir = entry.dir.clone();
@@ -335,18 +327,15 @@ fn history_row(
         .rounded(px(radius::CONTROL))
         .hover(|style| style.bg(ink.raised))
         .child(check)
+        // 固定宽度：两种图标宽度一致，文件名左沿不会跳。
         .child(
             div()
+                .w(px(18.0))
+                .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap(px(space::S2))
-                .child(Icon::new(icon).size(px(14.0)).text_color(ink.muted))
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.muted)
-                        .child(kind),
-                ),
+                .justify_center()
+                .child(Icon::new(icon).size(px(14.0)).text_color(ink.muted)),
         )
         .child(
             div()
