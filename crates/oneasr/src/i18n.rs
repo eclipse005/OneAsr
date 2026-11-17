@@ -1434,6 +1434,14 @@ pub fn stats_day_empty(day: &str) -> String {
     }
 }
 
+/// 图表读数：`11-07 · 1 小时 15 分` / `Nov 7 · 1h 15m`。
+///
+/// 柱状图没有坐标轴刻度可读，鼠标落在某一根上时把「这一个桶是多少」报在这
+/// 一行里——比弹层省事，也不会盖住相邻的柱子。
+pub fn stats_point(label: &str, took: &str) -> String {
+    format!("{label} · {took}")
+}
+
 /// `2026 年` / `2026`。
 pub fn stats_year(year: i32) -> String {
     match ui_lang() {

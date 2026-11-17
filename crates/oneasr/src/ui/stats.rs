@@ -21,7 +21,7 @@ use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::*;
 use oneasr_core::stats::StatsSummary;
 
-use crate::app::OneAsrApp;
+use crate::app::{OneAsrApp, StatsHover};
 use crate::design::motion;
 use crate::design::tokens::{fs, radius, space};
 use crate::design::{Ink, ink};
@@ -76,7 +76,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             3,
         ))
         .child(reveal(
-            distribution_row(stats, year, &ink, compact),
+            distribution_row(stats, year, &ink, compact, app.stats_hover.as_ref(), cx),
             "dist",
             4,
         ));
@@ -147,7 +147,12 @@ fn card(ink: &Ink) -> Div {
 }
 
 fn card_title(icon: Option<IconName>, title: &str, hint: &'static str, ink: &Ink) -> Div {
-    let mut row = div().flex().items_center().gap(px(space::S2));
+    let mut row = div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .min_w_0()
+        .flex_1();
     if let Some(icon) = icon {
         row = row.child(Icon::new(icon).small().text_color(ink.muted));
     }
@@ -160,10 +165,35 @@ fn card_title(icon: Option<IconName>, title: &str, hint: &'static str, ink: &Ink
     )
     .child(
         div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .whitespace_nowrap()
             .text_size(px(fs::META))
             .text_color(ink.faint)
             .child(hint),
     )
+}
+
+/// 标题行 + 右上角读数：三张图表共用的头。
+///
+/// 读数固定在右端而不是跟着柱子跑：柱子挨得近时（近 30 天每根只有十几像素）
+/// 贴柱子上的读数会压到邻居。
+fn card_header(
+    icon: Option<IconName>,
+    title: &str,
+    hint: &'static str,
+    readout: Option<&str>,
+    ink: &Ink,
+) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(space::S2))
+        .child(card_title(icon, title, hint, ink))
+        .child(chart_readout(readout, "", ink))
 }
 
 // ── Hero：一屏里唯一的大数字 + 三项速览 ──────────────────────────
@@ -759,7 +789,7 @@ fn trend_session_row(
     compact: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    let trend = trend_card(stats, ink);
+    let trend = trend_card(stats, ink, app.stats_hover.as_ref(), cx);
     let recent = recent_card(app, ink, cx);
     if compact {
         div()
@@ -788,7 +818,12 @@ fn trend_session_row(
     }
 }
 
-fn trend_card(stats: &StatsSummary, ink: &Ink) -> Div {
+fn trend_card(
+    stats: &StatsSummary,
+    ink: &Ink,
+    hover: Option<&StatsHover>,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
     let days = trend_days(stats);
     let mut body = div().flex().flex_col().gap(px(space::S2));
     if days.is_empty() {
@@ -836,7 +871,7 @@ fn trend_card(stats: &StatsSummary, ink: &Ink) -> Div {
         }
         // 柱子高度一次成型，只对整张图做一次淡入；逐帧改高度会触发布局重排，
         // 而且 reduce-motion 下没有任何额外收益。
-        let plot = plot.child(trend_bars(&days, ink).with_animation(
+        let plot = plot.child(trend_bars(&days, ink, cx).with_animation(
             ElementId::Name("stats-trend-bars".into()),
             motion::enter(motion::DUR_LAYER),
             |this, p| this.opacity(p),
@@ -885,36 +920,38 @@ fn trend_card(stats: &StatsSummary, ink: &Ink) -> Div {
                     t(L::STATS_TREND_DESC),
                     ink,
                 ))
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(t(L::STATS_TREND_FULL)),
-                ),
+                .child(chart_readout(
+                    hover_text(hover, "trend"),
+                    t(L::STATS_TREND_FULL),
+                    ink,
+                )),
         )
         .child(body)
 }
 
-fn trend_bars(days: &[(String, f64)], ink: &Ink) -> Div {
+fn trend_bars(days: &[(String, f64)], ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
     const FULL_SECS: f64 = 3600.0;
-    let mut bars = div().w_full().h(px(120.0)).flex().items_end().gap(px(2.0));
-    for (day, secs) in days {
+    const PLOT_H: f32 = 120.0;
+    let mut bars = div()
+        .relative()
+        .w_full()
+        .h(px(PLOT_H))
+        .flex()
+        .items_end()
+        .gap(px(2.0));
+    for (day, secs) in days.iter() {
         let height = if *secs > 0.0 {
             (((secs / FULL_SECS).clamp(0.0, 1.0) * 100.0) as f32 + 8.0).min(108.0)
         } else {
             2.0
         };
-        let label = i18n::stats_day(
-            day,
-            // 这里没有单独的 per_day_tasks，柱子的无障碍名只报时长与日期。
-            0,
-            &human_secs(*secs),
-        );
+        // 这里没有单独的 per_day_tasks，柱子的无障碍名只报时长与日期。
+        let label = i18n::stats_point(short_day(day), &human_secs(*secs));
         let bar = div()
             .id(ElementId::Name(format!("trend-{day}").into()))
             .role(Role::Label)
-            .aria_label(label)
-            .flex_1()
+            .aria_label(label.clone())
+            .w_full()
             .h(px(height))
             .rounded(px(2.0))
             .bg(if *secs > 0.0 {
@@ -922,13 +959,70 @@ fn trend_bars(days: &[(String, f64)], ink: &Ink) -> Div {
             } else {
                 crate::design::tokens::color::STATS_0.into()
             });
-        bars = bars.child(if *secs > 0.0 {
+        let bar = if *secs > 0.0 {
             bar.hover(|s| s.bg(ink.accent_fg))
         } else {
             bar
-        });
+        };
+        // 槽位占满绘图区高度：柱子可能只有 2px 高，不这样鼠标根本放不上去。
+        let slot = div()
+            .id(ElementId::Name(format!("trend-slot-{day}").into()))
+            .w_full()
+            .h(px(PLOT_H))
+            .flex()
+            .items_end()
+            .child(bar);
+        // 空格子不挂悬停：读数只会是「0 秒」，纯噪音。
+        let slot = if *secs > 0.0 {
+            slot.on_hover(hover_bar(cx, "trend", label))
+        } else {
+            slot
+        };
+        bars = bars.child(slot);
     }
     bars
+}
+
+/// 卡片右上角的读数：没在悬停时显示 `hint`，悬停时换成那一根柱子的值。
+///
+/// 位置固定在标题行右端：三张图共用一处，读数不会跟相邻的柱子打架。
+fn chart_readout(hover: Option<&str>, hint: &'static str, ink: &Ink) -> Div {
+    div()
+        .whitespace_nowrap()
+        .text_size(px(fs::META))
+        .font_features(crate::design::tabular())
+        .text_color(if hover.is_some() { ink.fg } else { ink.faint })
+        .child(hover.unwrap_or(hint).to_owned())
+}
+
+/// 这张图要显示的读数：别的图上的悬停不显示。
+fn hover_text<'a>(hover: Option<&'a StatsHover>, chart: &str) -> Option<&'a str> {
+    hover.filter(|h| h.chart == chart).map(|h| h.text.as_str())
+}
+
+/// 柱子悬停 → 把「哪张图、读什么」写进 `stats_hover`。
+fn hover_bar(
+    cx: &mut Context<OneAsrApp>,
+    chart: &'static str,
+    text: String,
+) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    cx.listener(move |this, hovered: &bool, _window, cx| {
+        if *hovered {
+            this.stats_hover = Some(StatsHover {
+                chart,
+                text: text.clone(),
+            });
+        } else if this
+            .stats_hover
+            .as_ref()
+            .is_some_and(|h| h.chart == chart && h.text == text)
+        {
+            this.stats_hover = None;
+        } else {
+            return;
+        }
+        cx.notify();
+    })
 }
 
 fn trend_days(stats: &StatsSummary) -> Vec<(String, f64)> {
@@ -1037,9 +1131,16 @@ fn recent_card(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
 
 // ── 三列分布：按月 / 按星期 / 按语言 ────────────────────────────
 
-fn distribution_row(stats: &StatsSummary, year: i32, ink: &Ink, compact: bool) -> Div {
-    let month = month_card(stats, year, ink);
-    let weekday = weekday_card(stats, ink);
+fn distribution_row(
+    stats: &StatsSummary,
+    year: i32,
+    ink: &Ink,
+    compact: bool,
+    hover: Option<&StatsHover>,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
+    let month = month_card(stats, year, ink, hover, cx);
+    let weekday = weekday_card(stats, ink, hover, cx);
     let lang = lang_card(stats, ink);
     if compact {
         div()
@@ -1062,7 +1163,13 @@ fn distribution_row(stats: &StatsSummary, year: i32, ink: &Ink, compact: bool) -
     }
 }
 
-fn month_card(stats: &StatsSummary, year: i32, ink: &Ink) -> Div {
+fn month_card(
+    stats: &StatsSummary,
+    year: i32,
+    ink: &Ink,
+    hover: Option<&StatsHover>,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
     let values = month_buckets(stats, year);
     let max = values.iter().copied().fold(0.0_f64, f64::max).max(1.0);
     let labels = (1..=12).map(|m| m.to_string()).collect::<Vec<_>>();
@@ -1071,68 +1178,88 @@ fn month_card(stats: &StatsSummary, year: i32, ink: &Ink) -> Div {
         .flex_1()
         .min_w_0()
         .gap(px(space::S4))
-        .child(card_title(
+        .child(card_header(
             None,
             t(L::STATS_BY_MONTH),
             t(L::STATS_BY_MONTH_DESC),
+            hover_text(hover, "stats-month"),
             ink,
         ))
         .child(column_chart(
             "stats-month",
             labels,
+            (1..=12).map(i18n::stats_month_tick).collect(),
             values.to_vec(),
             max,
             ink,
+            cx,
         ))
 }
 
-fn weekday_card(stats: &StatsSummary, ink: &Ink) -> Div {
+fn weekday_card(
+    stats: &StatsSummary,
+    ink: &Ink,
+    hover: Option<&StatsHover>,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
     let values = weekday_buckets(stats);
     let max = values.iter().copied().fold(0.0_f64, f64::max).max(1.0);
-    let labels = (0..7).map(i18n::stats_weekday).map(str::to_owned).collect();
+    let labels: Vec<String> = (0..7).map(i18n::stats_weekday).map(str::to_owned).collect();
     card(ink)
         .flex_1()
         .min_w_0()
         .gap(px(space::S4))
-        .child(card_title(
+        .child(card_header(
             None,
             t(L::STATS_BY_WEEKDAY),
             t(L::STATS_BY_WEEKDAY_DESC),
+            hover_text(hover, "stats-weekday"),
             ink,
         ))
         .child(column_chart(
             "stats-weekday",
+            labels.clone(),
             labels,
             values.to_vec(),
             max,
             ink,
+            cx,
         ))
 }
 
 fn column_chart(
     id: &'static str,
     labels: Vec<String>,
+    hover_labels: Vec<String>,
     values: Vec<f64>,
     max: f64,
     ink: &Ink,
+    cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    let labels_for_row = labels.clone();
-    let mut plot = div().h(px(72.0)).flex().items_end().gap(px(space::S1));
+    let labels_for_row = hover_labels.clone();
+    const PLOT_H: f32 = 72.0;
+    let mut plot = div()
+        .relative()
+        .h(px(PLOT_H))
+        .flex()
+        .items_end()
+        .gap(px(space::S1));
     for (ix, secs) in values.iter().enumerate() {
         let height = if *secs > 0.0 {
             ((*secs / max).clamp(0.0, 1.0) * 64.0) as f32 + 6.0
         } else {
             2.0
         };
-        let label = format!(
-            "{} {}",
+        // 读数只报时长：是哪个桶，坐标轴上已经写着（1..12 / 周一..周日）。
+        let took = human_secs(*secs);
+        // 无障碍名仍带桶名：读屏时听不到坐标轴。
+        let label = i18n::stats_point(
             labels_for_row.get(ix).map(String::as_str).unwrap_or(""),
-            human_secs(*secs)
+            &took,
         );
         let bar = div()
             .id(ElementId::Name(format!("{id}-{ix}").into()))
-            .flex_1()
-            .min_w_0()
+            .w_full()
             .h(px(height))
             .rounded(px(radius::PILL))
             .bg(if *secs > 0.0 {
@@ -1141,12 +1268,25 @@ fn column_chart(
                 crate::design::tokens::color::STATS_0.into()
             })
             .role(Role::Label)
-            .aria_label(label);
-        plot = plot.child(if *secs > 0.0 {
+            .aria_label(label.clone());
+        let bar = if *secs > 0.0 {
             bar.hover(|s| s.bg(ink.accent_fg))
         } else {
             bar
-        });
+        };
+        let slot = div()
+            .id(ElementId::Name(format!("{id}-slot-{ix}").into()))
+            .w_full()
+            .h(px(PLOT_H))
+            .flex()
+            .items_end()
+            .child(bar);
+        let slot = if *secs > 0.0 {
+            slot.on_hover(hover_bar(cx, id, took))
+        } else {
+            slot
+        };
+        plot = plot.child(slot);
     }
     let plot = plot.with_animation(
         ElementId::Name(format!("{id}-bars").into()),
@@ -1358,6 +1498,10 @@ fn year_of(stats: &StatsSummary) -> i32 {
         .unwrap_or(2026)
 }
 
+/// `2026-11-07` → `11-07`：年份在卡片标题上，读数只报月-日。
+///
+/// 非 ASCII 的日键在 5 字节处不是字符边界时 `get` 返回 None，原样退回而不是
+/// panic（历史里的日期键来自文件名，什么都可能有）。
 fn short_day(day: &str) -> &str {
     day.get(5..).unwrap_or(day)
 }
@@ -1378,8 +1522,17 @@ fn human_secs(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     // 显式导入：glob 会把 gpui 的一堆泛型/宏带进测试模块，#[test] 展开会撞递归上限。
-    use super::{active_days, month_buckets, weekday_buckets, year_overview};
+    use super::{active_days, month_buckets, short_day, weekday_buckets, year_overview};
     use oneasr_core::stats::StatsSummary;
+
+    /// 柱子读数只报月-日；畸形 / 非 ASCII 日键原样返回，不能 panic。
+    #[test]
+    fn short_day_trims_year_and_survives_garbage() {
+        assert_eq!(short_day("2026-11-07"), "11-07");
+        assert_eq!(short_day("2026-11-07T08:00"), "11-07T08:00");
+        // 5 字节不是字符边界时 get 返回 None，退回原串。
+        assert_eq!(short_day("二〇二六-11-07"), "二〇二六-11-07");
+    }
 
     /// 星期桶不能把同一天算进两天，也不能把 0 秒的那天算成"活跃"。
     #[test]

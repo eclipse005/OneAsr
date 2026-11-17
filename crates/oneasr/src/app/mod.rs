@@ -311,6 +311,15 @@ pub struct EngineStatus {
     pub reason: Option<String>,
 }
 
+/// 统计屏被悬停的柱子：哪张图 + 读什么。
+#[derive(Clone)]
+pub(crate) struct StatsHover {
+    /// `trend` / `stats-month` / `stats-weekday`。
+    pub(crate) chart: &'static str,
+    /// 读数正文，`11-07 · 1 小时 15 分`。
+    pub(crate) text: String,
+}
+
 pub(crate) struct OneAsrApp {
     pub(crate) focus: FocusHandle,
     /// 队列内容区的焦点：Queue 键盘动作只在队列画布里有上下文，
@@ -401,6 +410,11 @@ pub(crate) struct OneAsrApp {
     download_cancel: std::collections::BTreeMap<String, oneasr_core::DownloadHandle>,
     /// 账本汇总（统计屏）。启动读一次，每完成一个任务重算。
     pub(crate) stats: oneasr_core::stats::StatsSummary,
+    /// 统计屏上正被悬停的那一根柱子的读数（卡片右上角固定显示）。
+    ///
+    /// 放在 App 里而不是局部状态：读数在卡片标题行，柱子的 `on_hover`
+    /// 回调与标题行不在同一个渲染闭包里。
+    pub(crate) stats_hover: Option<StatsHover>,
     /// 本次会话完成的任务（最多 6 条，新的在前）。
     pub(crate) recent: Vec<RecentTask>,
     /// 统计屏：低数据时全年热力图默认折叠，用户点了才展开。
@@ -702,6 +716,7 @@ impl OneAsrApp {
             stats: oneasr_core::stats::summarize(&oneasr_core::stats::load(
                 &oneasr_core::paths::data_dir(),
             )),
+            stats_hover: None,
             recent: Vec::new(),
             history: crate::history::load_all(&crate::history::root_dir()),
             history_checked: std::collections::BTreeSet::new(),
