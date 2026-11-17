@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use crate::app::{DirTarget, DownloadTarget, OneAsrApp};
 use crate::design::ink;
-use crate::design::tokens::{fs, radius, space};
+use crate::design::tokens::{fs, radius, size, space};
 use crate::i18n::{self, L, t};
 use crate::ui::manual::{self, ManualTab};
 use oneasr_core::ModelId;
@@ -382,7 +382,11 @@ fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> An
     model_actions = model_actions.child(settings_btn);
     steps = steps.child(step(
         "1",
-        models_ready,
+        if models_ready {
+            StepState::Done
+        } else {
+            StepState::Pending
+        },
         t(L::GUIDE_STEP_MODEL).to_owned(),
         if models_ready {
             i18n::guide_models_ready(&asr.label, &aligner.label)
@@ -408,7 +412,11 @@ fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> An
         );
     steps = steps.child(step(
         "2",
-        formats > 0,
+        if formats > 0 {
+            StepState::Done
+        } else {
+            StepState::Pending
+        },
         t(L::GUIDE_STEP_OUTPUT).to_owned(),
         if formats > 0 {
             i18n::guide_formats(formats)
@@ -436,7 +444,11 @@ fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> An
     };
     steps = steps.child(step(
         "3",
-        done > 0,
+        if all_ready {
+            StepState::Ready
+        } else {
+            StepState::Pending
+        },
         file_title.to_owned(),
         if done > 0 {
             i18n::guide_done(done)
@@ -461,7 +473,11 @@ fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> An
         }));
     steps = steps.child(step(
         "4",
-        models_ready,
+        if all_ready {
+            StepState::Ready
+        } else {
+            StepState::Pending
+        },
         t(L::GUIDE_STEP_SCRIPT).to_owned(),
         t(L::GUIDE_SCRIPT_HINT).to_owned(),
         if all_ready {
@@ -473,36 +489,46 @@ fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> An
         stacked,
     ));
 
+    // 与说明书用同一条整页宽度、同样居中：两页之间来回切时，正文左沿不会跳。
     div()
         .id("guide-home")
         .flex_1()
         .min_h_0()
         .w_full()
+        .px(px(space::S5))
         .overflow_y_scrollbar()
         .flex()
         .flex_col()
-        .gap(px(space::S5))
+        .items_center()
         .child(
             div()
+                .w_full()
+                .max_w(px(size::PAGE_MAX))
                 .flex()
                 .flex_col()
-                .gap(px(space::S1))
+                .gap(px(space::S5))
                 .child(
                     div()
-                        .text_size(px(fs::SECTION))
-                        .font_weight(FontWeight(600.0))
-                        .text_color(ink.fg)
-                        .child(t(L::GUIDE_TITLE)),
+                        .flex()
+                        .flex_col()
+                        .gap(px(space::S1))
+                        .child(
+                            div()
+                                .text_size(px(fs::SECTION))
+                                .font_weight(FontWeight(600.0))
+                                .text_color(ink.fg)
+                                .child(t(L::GUIDE_TITLE)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(fs::META))
+                                .text_color(ink.faint)
+                                .child(t(L::GUIDE_HINT)),
+                        ),
                 )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(t(L::GUIDE_HINT)),
-                ),
+                .child(steps)
+                .child(manual_entry(cx)),
         )
-        .child(div().w_full().max_w(px(980.0)).child(steps))
-        .child(div().w_full().max_w(px(980.0)).child(manual_entry(cx)))
         .into_any_element()
 }
 
@@ -577,9 +603,24 @@ fn manual_entry(cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
+/// 检查单每一步的状态。
+///
+/// 别用一个布尔糊过去：前两步是**前置条件**（满足就打勾），后两步是**动作**
+/// （能开始就是能开始，永远不算「已完成」）。混成一个 `ok` 会让「文稿对齐」
+/// 这种可选动作挂上勾，等于对用户撒谎。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StepState {
+    /// 前置条件已满足。
+    Done,
+    /// 现在就能做（下一步该点这里）。
+    Ready,
+    /// 还差东西。
+    Pending,
+}
+
 fn step(
     index: &'static str,
-    ok: bool,
+    state: StepState,
     title: String,
     detail: String,
     action: impl IntoElement,
@@ -591,15 +632,53 @@ fn step(
         .flex()
         .items_center()
         .gap(px(space::S3))
-        .child(
-            div()
-                .w(px(24.0))
+        // 前置条件打勾，动作保持数字：勾是「这件事已经不用管了」的意思，
+        // 给一个还能做的动作打勾，用户就不再去看它了。
+        .child(match state {
+            StepState::Done => div()
+                .size(px(24.0))
                 .flex_shrink_0()
-                .text_size(px(fs::BODY))
-                .font_weight(FontWeight(500.0))
-                .text_color(if ok { ink.success } else { ink.muted })
-                .child(index),
-        )
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(ink.success_soft)
+                .child(
+                    Icon::new(IconName::Check)
+                        .size(px(14.0))
+                        .text_color(ink.success),
+                )
+                .into_any_element(),
+            StepState::Ready => div()
+                .size(px(24.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_color(ink.accent)
+                .bg(ink.accent_soft)
+                .text_size(px(fs::META))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.accent)
+                .child(index)
+                .into_any_element(),
+            StepState::Pending => div()
+                .size(px(24.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_color(ink.control)
+                .text_size(px(fs::META))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.muted)
+                .child(index)
+                .into_any_element(),
+        })
         .child(
             div()
                 .flex_1()
@@ -610,14 +689,22 @@ fn step(
                 .child(
                     div()
                         .text_size(px(fs::BODY))
-                        .font_weight(FontWeight(500.0))
+                        .font_weight(if state == StepState::Ready {
+                            FontWeight(600.0)
+                        } else {
+                            FontWeight(500.0)
+                        })
                         .text_color(ink.fg)
                         .child(title),
                 )
                 .child(
                     div()
                         .text_size(px(fs::META))
-                        .text_color(if ok { ink.muted } else { ink.warn })
+                        .text_color(if state == StepState::Pending {
+                            ink.warn
+                        } else {
+                            ink.muted
+                        })
                         .child(detail),
                 ),
         );

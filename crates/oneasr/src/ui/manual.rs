@@ -22,15 +22,10 @@ use gpui_kit::*;
 use oneasr_core::i18n::Str;
 
 use crate::app::OneAsrApp;
-use crate::design::tokens::{fs, radius, space};
+use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 
-/// 整页（tab 行 + 正文）的最大宽度。
-///
-/// 限宽是阅读需要；对齐方式决定全屏下**谁**在留白：贴在侧栏边上时右侧会空出
-/// 三分之一，看着像没排满。整块居中后两侧一起留白，重心回到中间。
-const PAGE_MAX: f32 = 1120.0;
 /// 两列参数表 / 两列卡片要的窗口宽度；再窄就把说明并到标签下面。
 const TWO_COLUMN_MIN_VIEWPORT: f32 = 1180.0;
 /// 参数表第一列（参数名）。
@@ -291,7 +286,7 @@ pub fn render(
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .max_w(px(PAGE_MAX))
+                .max_w(px(size::PAGE_MAX))
                 .flex()
                 .flex_col()
                 .gap(px(space::S4))
