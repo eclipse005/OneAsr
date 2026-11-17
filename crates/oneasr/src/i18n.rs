@@ -1017,10 +1017,10 @@ pub fn engine_reason(reason: &str) -> &'static str {
 }
 
 /// `转写中 · 0.6B · 42%` / `Transcribing · 0.6B · 42%`（状态栏进度）。
-pub fn status_running(label: &str, pct: u32) -> String {
+pub fn status_running(label: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("进行中 · {label} · {pct}%"),
-        UiLang::En => format!("Working · {label} · {pct}%"),
+        UiLang::Zh => format!("进行中 · {label}"),
+        UiLang::En => format!("Working · {label}"),
     }
 }
 

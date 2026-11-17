@@ -7,9 +7,23 @@
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::*;
 
-use crate::design::tokens::{fs, radius, space};
+use crate::design::tokens::{fs, space};
 use crate::design::{Ink, motion};
 use crate::i18n::{L, t};
+
+/// 行尾那一句：`48.19 MB · 3:59`，跑完了才补 `· 用时 18 s`。
+///
+/// 总耗时还是 0 就说明这一趟还没结算——写「用时 0 ms」等于给用户看一个
+/// 假数字（跑到一半的队列行就是这样）。
+fn facts_line(facts: &str, total_ms: u64) -> String {
+    if total_ms == 0 {
+        return facts.to_owned();
+    }
+    format!(
+        "{facts} · {}",
+        crate::i18n::elapsed(&oneasr_core::format_process_ms(total_ms))
+    )
+}
 
 /// `48.19 MB · 3:59 · 用时 18 s`；有阶段明细时整段可悬停展开。
 ///
@@ -23,13 +37,13 @@ pub(crate) fn facts_with_timing(
     media_sec: Option<f64>,
 ) -> AnyElement {
     let total = oneasr_core::format_process_ms(total_ms);
-    let trigger = format!("{facts} · {}", crate::i18n::elapsed(&total));
+    let elapsed = crate::i18n::elapsed(&total);
     if stages.is_empty() {
         return div()
             .text_size(px(fs::META))
             .font_features(crate::design::tabular())
             .text_color(ink.faint)
-            .child(trigger)
+            .child(facts_line(facts, total_ms))
             .into_any_element();
     }
 
@@ -43,25 +57,34 @@ pub(crate) fn facts_with_timing(
         .open_delay(motion::DUR_MICRO)
         .trigger(
             div()
+                .flex()
+                .items_center()
                 .text_size(px(fs::META))
                 .font_features(crate::design::tabular())
                 .text_color(ink.faint)
-                // 悬停时加深并加下划线：告诉用户这一段能点开。
-                .hover(|style| style.text_color(ink.fg).underline())
-                .child(trigger),
+                .child(format!("{facts} · "))
+                // 「用时」常驻一条细下划线：它和左边的体积/时长不是一个东西
+                // ——那两段是事实，这一段能展开。只在悬停时才划线，用户根本
+                // 不会把鼠标放上来。
+                .child(
+                    div()
+                        .text_color(ink.muted)
+                        .underline()
+                        .text_decoration_1()
+                        .text_decoration_color(ink.faint)
+                        .hover(|style| style.text_color(ink.fg).text_decoration_color(ink.fg))
+                        .child(elapsed),
+                ),
         )
         .child(
+            // 底色 / 描边 / 圆角 / 内边距都由浮层自己给（`appearance` 默认开）：
+            // 这里再套一层就是「里面一层、外面一层」的两道框。
             div()
                 .id(ElementId::Name(format!("timing-card-{id}").into()))
-                .w(px(196.0))
+                .w(px(180.0))
                 .flex()
                 .flex_col()
                 .gap(px(space::S2))
-                .p(px(space::S3))
-                .rounded(px(radius::CARD))
-                .bg(ink.surface)
-                .border_1()
-                .border_color(ink.border)
                 .child(
                     div()
                         .flex()
@@ -125,4 +148,20 @@ pub(crate) fn facts_with_timing(
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::facts_line;
+
+    /// 没结算（总耗时 0）的行只有事实，不能挂「用时 0 ms」。
+    ///
+    /// 断骨：把 `facts_line` 里的 `total_ms == 0` 守卫去掉，第一个断言变红。
+    #[test]
+    fn facts_line_skips_elapsed_until_it_is_known() {
+        assert_eq!(facts_line("187.6 KB · 0:06", 0), "187.6 KB · 0:06");
+        let done = facts_line("187.6 KB · 0:06", 18_000);
+        assert!(done.starts_with("187.6 KB · 0:06 · "), "{done}");
+        assert!(done.contains("18"), "{done}");
+    }
 }

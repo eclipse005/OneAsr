@@ -155,12 +155,19 @@ pub fn spawn(
 pub fn parse_event(value: &serde_json::Value) -> Option<RunEvent> {
     match value.get("event").and_then(|v| v.as_str())? {
         "stage" => Some(RunEvent::Stage {
-            pct: value.get("pct").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
             label: value
                 .get("label")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_owned(),
+            // 分段进度只在这一阶段真分了段时才有（CLI 契约：`total > 1` 才带）。
+            chunk: match (
+                value.get("chunk").and_then(|v| v.as_u64()),
+                value.get("chunkTotal").and_then(|v| v.as_u64()),
+            ) {
+                (Some(cur), Some(total)) if total > 1 => Some((cur as usize, total as usize)),
+                _ => None,
+            },
         }),
         "timing" => Some(RunEvent::Timing {
             label: value
@@ -190,12 +197,25 @@ pub fn parse_event(value: &serde_json::Value) -> Option<RunEvent> {
     }
 }
 
+/// 阶段事件的显示文字：有分段就带 `3/12`，没有就只报阶段名。
+///
+/// 用**分段**而不是阶段计划里的百分比：前者是「这一趟真跑到第几块」，
+/// 后者只是阶段表上的位置（转录一开始就能报 50%，没有任何含义）。
+pub fn stage_text(label: &str, chunk: Option<(usize, usize)>) -> String {
+    match chunk {
+        Some((cur, total)) if total > 1 => format!("{label} {cur}/{total}"),
+        _ => label.to_owned(),
+    }
+}
+
 /// 一条任务的运行事件。
 #[derive(Debug, Clone)]
 pub enum RunEvent {
+    /// 阶段推进。`chunk` 是这一阶段内部的**分段进度**（转录 3/12、打轴 2/5），
+    /// 没有分段就是 `None`——阶段计划里的百分比不代表真实进度，界面不显示它。
     Stage {
-        pct: u32,
         label: String,
+        chunk: Option<(usize, usize)>,
     },
     Done {
         output: Option<PathBuf>,
@@ -310,18 +330,41 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--hotword-group", "g1"]));
     }
 
+    /// 阶段文字只有真分段时才带 `x/y`，单段的阶段不能写成「打轴 1/1」。
+    ///
+    /// 断骨：把 `total > 1` 这个守卫去掉，第二个断言会变红。
+    #[test]
+    fn stage_text_reports_chunk_only_when_it_has_more_than_one() {
+        assert_eq!(stage_text("转写", Some((3, 12))), "转写 3/12");
+        assert_eq!(stage_text("打轴", Some((1, 1))), "打轴");
+        assert_eq!(stage_text("准备中", None), "准备中");
+    }
+
     /// 事件解析：`timing` / `total` 不能当未知事件丢掉，否则行上永远没有耗时明细。
     /// 断骨：把 `parse_event` 里的 `"timing"` 分支删掉，第二个断言会变红。
     #[test]
     fn parses_stage_timing_and_total_events() {
         match parse_event(&serde_json::json!({
-            "event": "stage", "pct": 42, "label": "转写 2/5"
+            "event": "stage", "key": "transcribing", "label": "转写",
+            "chunk": 3, "chunkTotal": 12
         }))
         .expect("stage 事件没解出来")
         {
-            RunEvent::Stage { pct, label } => {
-                assert_eq!(pct, 42);
-                assert_eq!(label, "转写 2/5");
+            RunEvent::Stage { label, chunk } => {
+                assert_eq!(label, "转写");
+                assert_eq!(chunk, Some((3, 12)));
+            }
+            other => panic!("阶段事件被解成了别的：{other:?}"),
+        }
+        // 只有一段的时候 CLI 不带这两个字段：界面显示「转写」，不是「转写 1/1」。
+        match parse_event(&serde_json::json!({
+            "event": "stage", "key": "aligning", "label": "打轴"
+        }))
+        .expect("stage 事件没解出来")
+        {
+            RunEvent::Stage { label, chunk } => {
+                assert_eq!(label, "打轴");
+                assert_eq!(chunk, None);
             }
             other => panic!("阶段事件被解成了别的：{other:?}"),
         }

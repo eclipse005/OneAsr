@@ -355,7 +355,11 @@ pub(crate) struct OneAsrApp {
     /// `child` 属于哪一行。旧进程的 `Exited` 晚到时靠它识别并忽略。
     running_id: Option<String>,
     /// 当前进度：百分比 + 阶段标签。
-    pub(crate) progress: Option<(u32, String)>,
+    /// 正在跑的这一行该显示什么（`转写 3/12`、`打轴`、`准备中`）。
+    ///
+    /// 只存**现成的文字**：百分比是阶段计划里的位置，跟这一趟真正跑到哪
+    /// 没有关系，界面上不再出现。
+    pub(crate) progress: Option<String>,
     /// 最近一次成功落盘的那一份设置：放弃 = 回到它。
     ///
     /// 构造时直接取载入的那一份，保存成功后刷新；放弃只读取、不消费，
@@ -783,7 +787,7 @@ impl OneAsrApp {
                 // 托盘 tooltip 跟随当前阶段；内容没变时 tray 自己跳过。
                 let _ = this.update(cx, |this, _| {
                     let tooltip = match this.progress.as_ref() {
-                        Some((_, stage)) if !stage.is_empty() => format!("OneAsr · {stage}"),
+                        Some(stage) if !stage.is_empty() => format!("OneAsr · {stage}"),
                         _ => "OneAsr".to_owned(),
                     };
                     crate::tray::set_tooltip(&tooltip);
@@ -1855,7 +1859,7 @@ impl OneAsrApp {
                 self.running_id = Some(id.to_owned());
                 self.advanced = false;
                 self.run_started = Some(std::time::Instant::now());
-                self.progress = Some((0, crate::i18n::t(L::TASK_PREPARING).into()));
+                self.progress = Some(crate::i18n::t(L::TASK_PREPARING).to_owned());
                 self.tasks[index].status = TaskStatus::Processing;
                 self.tasks[index].error = None;
                 self.tasks[index].timing = None;
@@ -1925,8 +1929,8 @@ impl OneAsrApp {
             return;
         }
         match event {
-            RunEvent::Stage { pct, label } => {
-                self.progress = Some((pct, label));
+            RunEvent::Stage { label, chunk } => {
+                self.progress = Some(crate::app::runner::stage_text(&label, chunk));
             }
             // `timing` / `total` 在 `done` 之前到达：先累进任务，完成时行上就能
             // 直接显示总用时，悬停看每阶段（契约 #17）。

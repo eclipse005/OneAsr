@@ -201,11 +201,11 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
     // 消息按性质取色与图标：成功绿、待办琥珀、失败红、普通灰。
     // 颜色不是唯一通道——每类都配一个图标与文字，色盲用户也读得出。
     // 正在跑时状态栏先报进度（比"已加入"重要），跑完再让位给结果消息。
-    if let Some((pct, label)) = app.progress.as_ref() {
+    if let Some(label) = app.progress.as_ref() {
         return div()
             .id("status-bar-progress")
             .role(Role::Status)
-            .aria_label(crate::i18n::status_running(label, *pct))
+            .aria_label(crate::i18n::status_running(label))
             .accessibility_id("status-bar")
             .h(px(size::STATUS_BAR))
             .w_full()
@@ -230,7 +230,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
                             .small()
                             .text_color(ink.accent),
                     )
-                    .child(crate::i18n::status_running(label, *pct)),
+                    .child(crate::i18n::status_running(label)),
             );
     }
 

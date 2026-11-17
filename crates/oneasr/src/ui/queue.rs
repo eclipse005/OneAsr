@@ -332,10 +332,7 @@ fn row_facts(task: &Task, ink: &Ink) -> AnyElement {
     }
 
     let facts = format!("{} · {}", task.size_label(), task.duration.label());
-    let (stages, total_ms) = match task.timing.as_ref().filter(|t| !t.stages.is_empty()) {
-        Some(timing) => (timing.stages.clone(), timing.total_ms),
-        None => (Vec::new(), 0),
-    };
+    let (stages, total_ms) = timing_for_row(task.status, task.timing.as_ref());
     crate::ui::timing::facts_with_timing(
         ink,
         task.id.as_str(),
@@ -346,11 +343,28 @@ fn row_facts(task: &Task, ink: &Ink) -> AnyElement {
     )
 }
 
-/// 状态位显示什么：处理中直接给阶段 + 百分比，其余给固定状态词。
+/// 这一行该带出多少耗时明细。
+///
+/// 只有**跑完**的行才给：跑到一半 `total_ms` 还是 0，行上挂一个「用时 0 ms」
+/// 是在拿还没算出来的数当结论（用户 2026-11-17 在队列里撞到过）。
+fn timing_for_row(
+    status: TaskStatus,
+    timing: Option<&crate::app::task::TimingDetail>,
+) -> (Vec<(String, u64)>, u64) {
+    if status != TaskStatus::Done {
+        return (Vec::new(), 0);
+    }
+    match timing.filter(|t| !t.stages.is_empty()) {
+        Some(timing) => (timing.stages.clone(), timing.total_ms),
+        None => (Vec::new(), 0),
+    }
+}
+
+/// 状态位显示什么：处理中直接给阶段 + 分段进度（`打轴 2/5`），其余给固定状态词。
 fn status_text(task: &Task, app: &OneAsrApp) -> String {
     match task.status {
         TaskStatus::Processing => match app.progress.as_ref() {
-            Some((pct, label)) => format!("{label} {pct}%"),
+            Some(label) => label.clone(),
             None => t(L::TASK_RUNNING).to_owned(),
         },
         _ => status_label(task.status).to_owned(),
@@ -866,8 +880,28 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 #[cfg(test)]
 mod tests {
     // 显式导入：glob 会把 gpui 的宏带进来，#[test] 会撞递归上限。
-    use super::{QueuePrimary, queue_primary};
+    use super::{QueuePrimary, queue_primary, timing_for_row};
     use crate::app::task::TaskStatus;
+
+    /// 处理中的行不带耗时：`total_ms` 还没结算，挂个「用时 0 ms」是假数据。
+    ///
+    /// 断骨：把 `timing_for_row` 里的 `TaskStatus::Done` 守卫去掉，第一个断言变红。
+    #[test]
+    fn timing_is_only_reported_for_finished_rows() {
+        use crate::app::task::TimingDetail;
+        let mut timing = TimingDetail::default();
+        timing.push_stage("分段规划", 0);
+        assert_eq!(
+            timing_for_row(TaskStatus::Processing, Some(&timing))
+                .0
+                .len(),
+            0
+        );
+        assert_eq!(timing_for_row(TaskStatus::Processing, Some(&timing)).1, 0);
+        assert_eq!(timing_for_row(TaskStatus::Done, Some(&timing)).0.len(), 1);
+        // 没有明细的行照样不带这段。
+        assert_eq!(timing_for_row(TaskStatus::Done, None).0.len(), 0);
+    }
 
     #[test]
     fn queue_primary_stops_while_active_and_starts_when_idle() {
