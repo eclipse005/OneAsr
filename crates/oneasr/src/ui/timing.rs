@@ -63,32 +63,21 @@ pub(crate) fn facts_with_timing(
 
     let speed =
         crate::app::task::realtime_factor_label(media_sec, total_ms, oneasr_core::i18n::ui_lang());
-    HoverCard::new(ElementId::Name(format!("timing-{id}").into()))
+    let card = HoverCard::new(ElementId::Name(format!("timing-{id}").into()))
         // 贴着触发文字的**左下角**，向下展开：默认的 TopCenter 会往上顶，
         // 上方放不下时又翻到很远的地方（实测翻到窗口顶部）。
         .anchor(Anchor::TopLeft)
         // 600ms 太慢，像没反应。
         .open_delay(motion::DUR_MICRO)
+        // 触发区只有「用时」这一小段：体积和时长是事实，鼠标划过去不该弹东西。
         .trigger(
             div()
-                .flex()
-                .items_center()
-                .text_size(px(fs::META))
-                .font_features(crate::design::tabular())
-                .text_color(ink.faint)
-                .child(format!("{facts} · "))
-                // 「用时」常驻一条细下划线：它和左边的体积/时长不是一个东西
-                // ——那两段是事实，这一段能展开。只在悬停时才划线，用户根本
-                // 不会把鼠标放上来。
-                .child(
-                    div()
-                        .text_color(ink.muted)
-                        .underline()
-                        .text_decoration_1()
-                        .text_decoration_color(ink.faint)
-                        .hover(|style| style.text_color(ink.fg).text_decoration_color(ink.fg))
-                        .child(elapsed),
-                ),
+                .text_color(ink.muted)
+                .underline()
+                .text_decoration_1()
+                .text_decoration_color(ink.faint)
+                .hover(|style| style.text_color(ink.fg).text_decoration_color(ink.fg))
+                .child(elapsed),
         )
         .child(
             // 底色 / 描边 / 圆角 / 内边距都由浮层自己给（`appearance` 默认开）：
@@ -175,7 +164,17 @@ pub(crate) fn facts_with_timing(
                     motion::enter(motion::DUR_MICRO),
                     |card, p| card.opacity(p),
                 ),
-        )
+        );
+    // 一行 flex 撑住：HoverCard 的触发容器在 block 里会被拉成整行宽，鼠标
+    // 扫过体积/时长也会弹面板；放进 flex 行里它只占自己那段文字。
+    div()
+        .flex()
+        .items_center()
+        .text_size(px(fs::META))
+        .font_features(crate::design::tabular())
+        .text_color(ink.faint)
+        .child(format!("{facts} · "))
+        .child(card)
         .into_any_element()
 }
 
