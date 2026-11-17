@@ -18,8 +18,12 @@ use gpui_kit::ElementId;
 use gpui_kit::component::button::{Button, ButtonVariants};
 
 /// 区域的主行动。一个区域只该有一个。
+///
+/// 外观与 [`secondary`] 相同：**产品里没有实心填充的按钮**。主次靠位置（顶条
+/// 最右、空态正中）与文案承担，不靠一块青绿底色——同一屏里两个实心块会互相
+/// 抢注意力，也让人以为颜色是状态。
 pub(crate) fn primary(id: impl Into<ElementId>) -> Button {
-    Button::new(id).primary()
+    Button::new(id).secondary()
 }
 
 /// 主路径上的普通动作：有边界，但不是这一屏的主角。

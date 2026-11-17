@@ -46,7 +46,7 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
     let primary = if confirm.primary_danger {
         primary.danger()
     } else {
-        primary.primary()
+        primary.secondary()
     };
     footer = footer.child(primary.on_click(
         cx.listener(|this, _: &ClickEvent, window, cx| this.confirm_primary(window, cx)),

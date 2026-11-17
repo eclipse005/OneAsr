@@ -58,13 +58,11 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     })),
             );
     }
+    // 标签固定写「保存」：换成「没有未保存的更改」会让顶条忽长忽短，
+    // 而且把一个动作名换成了一句状态说明。状态在 tooltip 里说。
     let save = btn::primary("settings-save")
         .icon(IconName::Save)
-        .label(if dirty {
-            t(L::S_SAVE)
-        } else {
-            t(L::S_NO_CHANGES)
-        })
+        .label(t(L::S_SAVE))
         .tooltip(if dirty {
             t(L::SAVE_SHORTCUT)
         } else {
@@ -673,7 +671,7 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
 
     let mut button = Button::new("update-action").label(label).disabled(!enabled);
     button = if primary {
-        button.primary()
+        button.secondary()
     } else {
         button.ghost().icon(IconName::RefreshCw)
     };

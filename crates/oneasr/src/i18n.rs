@@ -215,7 +215,7 @@ pub mod L {
 
     // ---- 热词屏 ----
     pub const HW_NEW_GROUP: Str = Str::new("新建词组", "New group");
-    pub const HW_SAVE: Str = Str::new("保存热词", "Save hotwords");
+    pub const HW_SAVE: Str = Str::new("保存", "Save");
     pub const HW_ADD_WORD: Str = Str::new("添加", "Add");
     pub const HW_LANG_NOTE: Str = Str::new(
         "热词只对中文音频生效。",
