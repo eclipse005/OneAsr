@@ -181,6 +181,11 @@ pub struct TimelineWord {
     pub end: f64,
 }
 
+/// 秒 → 毫秒精度（1 ms）。f32 转 f64 的尾数展开在这里被抹平。
+fn round_ms(sec: f64) -> f64 {
+    (sec * 1000.0).round() / 1000.0
+}
+
 impl Timeline {
     pub const VERSION: u32 = 1;
 
@@ -196,13 +201,19 @@ impl Timeline {
             media: media.into(),
             lang: lang.into(),
             preset: preset.into(),
-            vad_speech_segments,
+            // VAD 的时间戳来自 f32，直接 `as f64` 会写出 `0.07000000029802322`
+            // 这种展开：数值没错，但文件读不出人味，diff 也是一片噪声。
+            // 按 1 ms 收敛——比 VAD 的 10 ms 帧和字幕的 10 ms 粒度都细。
+            vad_speech_segments: vad_speech_segments
+                .into_iter()
+                .map(|(start, end)| (round_ms(start), round_ms(end)))
+                .collect(),
             words: words
                 .into_iter()
                 .map(|w| TimelineWord {
                     text: w.word,
-                    start: w.start,
-                    end: w.end,
+                    start: round_ms(w.start),
+                    end: round_ms(w.end),
                 })
                 .collect(),
         }
@@ -359,6 +370,30 @@ pub fn read_timeline(path: &Path) -> Result<Timeline, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// VAD 的时间戳是 f32 秒，`as f64` 之后会写成 `0.07000000029802322`。
+    /// 序列化前按 1 ms 收敛：数值不变，文件可读、diff 不抖。
+    ///
+    /// 断骨：把 `round_ms` 去掉，第一条断言会拿到 f32 展开的尾巴变红。
+    #[test]
+    fn timeline_rounds_f32_noise_to_milliseconds() {
+        let noisy = f64::from(0.07_f32);
+        assert!((noisy - 0.07).abs() > 1e-11, "前提：f32 展开确实有尾巴");
+
+        let timeline = Timeline::from_words(
+            "a.wav",
+            "zh",
+            "standard",
+            vec![(noisy, f64::from(4.06_f32))],
+            vec![word("你好", noisy, f64::from(0.39_f32))],
+        );
+        assert_eq!(timeline.vad_speech_segments[0], (0.07, 4.06));
+        assert_eq!(timeline.words[0].start, 0.07);
+
+        // 序列化出来也不能再出现 17 位小数。
+        let json = serde_json::to_string(&timeline).unwrap();
+        assert!(!json.contains("0.07000000029802322"), "{json}");
+    }
 
     fn word(text: &str, start: f64, end: f64) -> WordToken {
         WordToken {
