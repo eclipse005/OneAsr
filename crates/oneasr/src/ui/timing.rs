@@ -7,7 +7,7 @@
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::*;
 
-use crate::design::tokens::{fs, space};
+use crate::design::tokens::{fs, radius, space};
 use crate::design::{Ink, motion};
 use crate::i18n::{L, t};
 
@@ -23,6 +23,20 @@ fn facts_line(facts: &str, total_ms: u64) -> String {
         "{facts} · {}",
         crate::i18n::elapsed(&oneasr_core::format_process_ms(total_ms))
     )
+}
+
+/// 最耗时的那一段：强调它，一眼就知道时间花在哪儿了。
+///
+/// 并列最长时取第一条（CLI 发的顺序就是阶段顺序），空表返回 `None`。
+fn busiest_stage(stages: &[(String, u64)]) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for (ix, (_, ms)) in stages.iter().enumerate() {
+        match best {
+            Some(b) if stages[b].1 >= *ms => {}
+            _ => best = Some(ix),
+        }
+    }
+    best
 }
 
 /// `48.19 MB · 3:59 · 用时 18 s`；有阶段明细时整段可悬停展开。
@@ -85,10 +99,12 @@ pub(crate) fn facts_with_timing(
                 .flex()
                 .flex_col()
                 .gap(px(space::S2))
+                // 第一行：标题 + 倍速 + 总耗时。倍速挨着总耗时放，读作
+                // 「一共这么久、折合几倍速」，两件事是一句话。
                 .child(
                     div()
                         .flex()
-                        .items_baseline()
+                        .items_center()
                         .justify_between()
                         .gap(px(space::S2))
                         .child(
@@ -100,46 +116,59 @@ pub(crate) fn facts_with_timing(
                         )
                         .child(
                             div()
-                                .text_size(px(fs::META))
-                                .font_weight(FontWeight(600.0))
-                                .font_features(crate::design::tabular())
-                                .text_color(ink.accent)
-                                .child(total),
-                        ),
-                )
-                .children(speed.map(|speed| {
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.muted)
-                        .child(speed)
-                }))
-                .child(div().h(px(1.0)).w_full().bg(ink.border))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .children(stages.iter().map(|(label, ms)| {
-                            div()
                                 .flex()
-                                .items_baseline()
-                                .justify_between()
-                                .gap(px(space::S3))
-                                .child(
+                                .items_center()
+                                .gap(px(space::S2))
+                                .children(speed.map(|speed| {
                                     div()
+                                        .px(px(space::S2))
+                                        .rounded(px(radius::CONTROL))
+                                        .bg(ink.hover)
                                         .text_size(px(fs::META))
                                         .text_color(ink.muted)
-                                        .child(label.clone()),
-                                )
+                                        .child(speed)
+                                }))
                                 .child(
                                     div()
                                         .text_size(px(fs::META))
+                                        .font_weight(FontWeight(600.0))
                                         .font_features(crate::design::tabular())
-                                        .text_color(ink.fg)
-                                        .child(oneasr_core::format_process_ms(*ms)),
-                                )
-                        })),
+                                        .text_color(ink.accent)
+                                        .child(total),
+                                ),
+                        ),
                 )
+                .child(div().flex().flex_col().gap(px(space::S1)).children(
+                    stages.iter().enumerate().map(|(ix, (label, ms))| {
+                        // 最耗时那一段：字重和颜色都提一档，其余保持安静。
+                        let busiest = Some(ix) == busiest_stage(stages);
+                        let weight = if busiest {
+                            FontWeight(600.0)
+                        } else {
+                            FontWeight(400.0)
+                        };
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .justify_between()
+                            .gap(px(space::S3))
+                            .child(
+                                div()
+                                    .text_size(px(fs::META))
+                                    .font_weight(weight)
+                                    .text_color(if busiest { ink.fg } else { ink.muted })
+                                    .child(label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(fs::META))
+                                    .font_weight(weight)
+                                    .font_features(crate::design::tabular())
+                                    .text_color(if busiest { ink.accent } else { ink.fg })
+                                    .child(oneasr_core::format_process_ms(*ms)),
+                            )
+                    }),
+                ))
                 // 展开的一瞬间淡入 120ms，不是硬切。
                 .with_animation(
                     ElementId::Name(format!("timing-in-{id}").into()),
@@ -152,7 +181,23 @@ pub(crate) fn facts_with_timing(
 
 #[cfg(test)]
 mod tests {
-    use super::facts_line;
+    use super::{busiest_stage, facts_line};
+
+    /// 最耗时那一段要挑得准：并列取第一条，空表没有。
+    ///
+    /// 断骨：把 `>=` 改成 `>` 后，并列那条用例会挑到最后一条而不是第一条。
+    #[test]
+    fn busiest_stage_picks_the_longest_first_on_ties() {
+        let stages = vec![
+            ("转码".to_owned(), 700),
+            ("转写".to_owned(), 110_000),
+            ("打轴".to_owned(), 84_000),
+        ];
+        assert_eq!(busiest_stage(&stages), Some(1));
+        let tied = vec![("转码".to_owned(), 900), ("打轴".to_owned(), 900)];
+        assert_eq!(busiest_stage(&tied), Some(0));
+        assert_eq!(busiest_stage(&[]), None);
+    }
 
     /// 没结算（总耗时 0）的行只有事实，不能挂「用时 0 ms」。
     ///
