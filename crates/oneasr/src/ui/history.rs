@@ -374,10 +374,8 @@ fn facts_line(entry: &HistoryEntry) -> String {
         parts.push(crate::app::task::format_bytes(entry.size_bytes));
     }
     parts.push(crate::app::task::format_duration(entry.media_sec).to_string());
-    parts.push(crate::i18n::elapsed(&crate::app::task::format_duration(
-        entry.process_sec,
-    )));
-    parts.push(short_stamp(&entry.created_at));
+    // 「用时」由 `ui::timing` 统一补上（有阶段明细时那一段还要能悬停展开），
+    // 日期时间只在行右侧出现一次（语言后面）。
     parts.join(" · ")
 }
 

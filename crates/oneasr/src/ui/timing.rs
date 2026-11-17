@@ -22,20 +22,19 @@ pub(crate) fn facts_with_timing(
     total_ms: u64,
     media_sec: Option<f64>,
 ) -> AnyElement {
+    let total = oneasr_core::format_process_ms(total_ms);
+    let trigger = format!("{facts} · {}", crate::i18n::elapsed(&total));
     if stages.is_empty() {
         return div()
             .text_size(px(fs::META))
             .font_features(crate::design::tabular())
             .text_color(ink.faint)
-            .child(facts.to_owned())
+            .child(trigger)
             .into_any_element();
     }
 
-    let total = oneasr_core::format_process_ms(total_ms);
     let speed =
         crate::app::task::realtime_factor_label(media_sec, total_ms, oneasr_core::i18n::ui_lang());
-    let trigger = format!("{facts} · {}", crate::i18n::elapsed(&total));
-
     HoverCard::new(ElementId::Name(format!("timing-{id}").into()))
         // 贴着触发文字的**左下角**，向下展开：默认的 TopCenter 会往上顶，
         // 上方放不下时又翻到很远的地方（实测翻到窗口顶部）。
