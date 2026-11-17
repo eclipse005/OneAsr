@@ -51,9 +51,9 @@ pub use media::{
 };
 pub use model::{
     DownloadHandle, DownloadOutcome, DownloadProgress, DownloadState, ModelId, ModelKind,
-    QWEN3_ASR_06B, QWEN3_ASR_17B, SENSEVOICE_SMALL, default_aligner_model_dir,
-    default_asr_model_dir, default_sensevoice_model_dir, download_model, probe_writable,
-    resolve_app_root_dir, resolve_models_root,
+    QWEN_ALIGN_LEGACY, QWEN_ALIGN_ULTRA, QWEN3_ASR_06B, QWEN3_ASR_17B, SENSEVOICE_SMALL,
+    default_aligner_model_dir, default_asr_model_dir, default_sensevoice_model_dir, download_model,
+    probe_writable, resolve_app_root_dir, resolve_models_root,
 };
 pub use paths::{
     DataEnv, DataRoot, DataRootError, DataRootSource, Platform, data_dir, data_root,

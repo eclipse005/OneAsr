@@ -120,20 +120,20 @@ const FIT_QWEN_ALIGN: [Str; 2] = [L::MODEL_QWEN_ALIGN_FIT_1, L::MODEL_QWEN_ALIGN
 const AVOID_QWEN_ALIGN: [Str; 1] = [L::MODEL_QWEN_ALIGN_AVOID_1];
 
 const CARD_QWEN_ALIGN: ModelCard = ModelCard {
-    id: ModelId::QwenAlign06B,
+    id: ModelId::QwenAlignUltra,
     family: "ForcedAligner",
     type_label: L::MODEL_TYPE_ALIGN,
-    params: "0.6B",
+    params: "Ultra",
     precision: "—",
     languages: L::MODEL_LANG_DASH,
     summary: L::MODEL_QWEN_ALIGN_SUMMARY,
     fit: &FIT_QWEN_ALIGN,
     avoid: &AVOID_QWEN_ALIGN,
-    arch: "Qwen3-ASR TokenClassification",
-    developer: "Qwen",
+    arch: "Qwen3-ASR TokenClassification + Local Head",
+    developer: "eclipse005",
     license: L::MODEL_LICENSE_SEE,
-    source: L::MODEL_SOURCE_QWEN,
-    watermark: "0.6B",
+    source: L::MODEL_SOURCE_QWEN_ULTRA,
+    watermark: "Ultra",
     quant: None,
 };
 
@@ -167,7 +167,7 @@ pub(super) fn model_card(id: ModelId) -> Option<&'static ModelCard> {
         ModelId::Qwen3Asr06B => &CARD_06B,
         ModelId::Qwen3Asr17B => &CARD_17B,
         ModelId::OmniAsrCtc300M => &CARD_CTC,
-        ModelId::QwenAlign06B => &CARD_QWEN_ALIGN,
+        ModelId::QwenAlignUltra => &CARD_QWEN_ALIGN,
         ModelId::SenseVoiceSmall => &CARD_SENSEVOICE,
         // int8 是同一张卡上的量化标签，不再单独建卡。
         ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 => return None,
@@ -179,7 +179,7 @@ pub(super) const LIBRARY_ORDER: [ModelId; 5] = [
     ModelId::Qwen3Asr06B,
     ModelId::Qwen3Asr17B,
     ModelId::OmniAsrCtc300M,
-    ModelId::QwenAlign06B,
+    ModelId::QwenAlignUltra,
     ModelId::SenseVoiceSmall,
 ];
 

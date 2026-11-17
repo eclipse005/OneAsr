@@ -700,7 +700,8 @@ transcribe options:
   --asr-model-dir <dir>    Override this run's ASR directory (per-model config
                            from settings.json wins when the flag is absent)
   --aligner <ctc|qwen>     Forced-aligner engine (settings.json selection when
-                           the flag is absent; no settings -> scan CTC first)
+                           the flag is absent; no settings -> scan the default
+                           aligner first)
   --aligner-model-dir <dir>
                            Override this run's aligner directory
   --preset <short|standard|loose>
@@ -955,7 +956,8 @@ transcribe 选项：
                            布局扫描已装目录
   --asr-model-dir <目录>   这一趟改用这个识别目录（不给时用 settings.json 里
                            该模型自己的目录）
-  --aligner <ctc|qwen>     对齐引擎（不给时用 settings.json 的选择；没有配置才扫描）
+  --aligner <ctc|qwen>     对齐引擎（不给时用 settings.json 的选择；没有配置才扫描，
+                           默认引擎优先）
   --aligner-model-dir <目录>
                            这一趟改用这个对齐目录
   --preset <short|standard|loose>
@@ -1202,6 +1204,24 @@ pub fn cli_align_needs_timed_output() -> &'static str {
         UiLang::En => {
             "align needs a timestamped output: enable SRT or ASS (--no-srt is only valid with --ass)"
         }
+    }
+}
+
+/// 文稿匹配只吃 CTC 对齐器目录。
+///
+/// 把 Qwen3-ForcedAligner 那种目录传给 `--aligner-model-dir` 时，CTC 引擎会去解析
+/// 它的 config，报 `missing field conv_dim`，再被包成「加载语音识别模型失败」——
+/// 三个词全都指向错误的方向（模型没坏、配置没坏、也不是识别模型）。
+pub fn cli_align_needs_ctc_dir(dir: &std::path::Path) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!(
+            "文稿匹配固定用 CTC 对齐器：{} 不是 CTC 模型目录（缺 vocab.json）。请去掉 --aligner-model-dir，或指向 omniASR-CTC-300M 那类目录。",
+            dir.display()
+        ),
+        UiLang::En => format!(
+            "align always uses the CTC aligner: {} is not a CTC model directory (no vocab.json). Drop --aligner-model-dir, or point it at an omniASR-CTC-300M style directory.",
+            dir.display()
+        ),
     }
 }
 

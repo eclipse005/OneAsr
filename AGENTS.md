@@ -2,7 +2,10 @@
 
 OneAsr —— 本地、离线的音视频转字幕桌面应用（Qwen3-ASR，Rust + gpui/wgpu），
 支持 Windows / Linux / macOS（Apple Silicon）。转写全程在本机跑，不依赖在线 API。
-对齐默认走 CTC（omniASR-CTC-300M-v2），Qwen3-ForcedAligner 仅作兼容老档保留。
+对齐器有两个，用户自己选：Qwen3-ForcedAligner-Ultra（eclipse005 转存，默认；
+安装目录与仓库同名 `Qwen3-ForcedAligner-Ultra`）与 CTC（omniASR-CTC-300M-v2）。
+两者是并列的可选项，不是「新/旧」或「兼容」关系——不要在文档或代码注释里把它们写成
+遗留兼容（那会把后来读的人带偏，也确实带偏过一次）。
 
 ## 常用命令
 
@@ -51,12 +54,14 @@ OneAsr —— 本地、离线的音视频转字幕桌面应用（Qwen3-ASR，Rus
 - `vendor/gpu-allocator/` —— crates.io 0.28.0 的拷贝，只把 `windows` 依赖钉到 0.62
   （配 wgpu-hal 30 的 DX12 类型）；改动登记在它的 `PATCHES.md`。服务的是 wgpu，不是 gpui
 - `installer/` —— Windows Inno Setup 脚本；`installer/macos/` 是 macOS 的安装说明与安装脚本源文件
-- `scripts/` —— 打包脚本与图标生成，外加四道校验与它们的自测：
+- `scripts/` —— 打包脚本与图标生成，外加五道校验与它们的自测：
   `verify-version.py`（版本一致性）、`verify-i18n.py`（界面文案双语）、
-  `verify-ffmpeg-manifest.py`（ffmpeg 哈希清单）、`ffmpeg-checksums.txt`（清单本体）；
-  以及 `test_verify_i18n.py`（双语门禁自己的单测）、
+  `verify-ffmpeg-manifest.py`（ffmpeg 哈希清单）、`ffmpeg-checksums.txt`（清单本体）、
+  `verify-dxc-manifest.py`（DX12 着色器编译器的哈希清单，含 `# extract` 成员哈希）
+  与 `dxc-checksums.txt`（清单本体）；
+  以及 `test_verify_i18n.py` / `test_verify_dxc_manifest.py`（门禁自己的单测）、
   `bonebreak-verify-i18n.py`（门禁的断骨验证）、`_verify_common.py`
-  （三个校验脚本共用的输出编码处理 —— 同一件事只写一份，改一次三处都跟着）、
+  （各校验脚本共用的输出编码处理 —— 同一件事只写一份，改一次几处都跟着）、
   `export-phrases.py`（热词短语词典资产 `phrases.bin` 的生成器：要一份装了 pypinyin
   的 Python，不进 CI；`--check` 只核对不写盘。改了资产要连 manifest 一起提交，
   单测会拿 sha256 对账）
@@ -181,6 +186,13 @@ CI 只在 `push: master` 与 PR 上跑，直接提交到 `master` 同样会拿�
   新脚本不再读它
 - 上面这套「来源声明 + 哈希」在 `scripts/ffmpeg-checksums.txt` 里是**单一出处**（`# base-url <URL>`
   一行机器可读），两个打包脚本与 CI 的 `verify-ffmpeg-manifest.py` 都从那里读
+- **DX12 的着色器编译器也随产物分发**：`dxcompiler.dll` + `dxil.dll`（微软官方 NuGet 包
+  `Microsoft.Direct3D.DXC`，现钉 1.9.2609.5），清单是 `scripts/dxc-checksums.txt`，校验脚本
+  `scripts/verify-dxc-manifest.py`（CI 供应链门禁会跑），打包脚本解出后还会逐枚比对 `# extract`
+  哈希。为什么必须带：D3D12 的着色器编译在应用侧，wgpu 找不到 `dxcompiler.dll` 就静默退 FXC，
+  首次装载实测 1051 s vs 4.7–5.6 s。两枚 DLL 必须与 exe **同层**。换版本只改清单的 `base-url`
+  （NuGet 版本号）并跑 `python3 scripts/verify-dxc-manifest.py --print-manifest` 更新哈希；
+  **别跟随 `-preview` 版本**
 - 已知待办：这批 ffmpeg 的 configure 行带 `--enable-nonfree`，FFmpeg 官方 LICENSE.md 写明这样的
   产物不可再分发。换 LGPL 构建**只动清单一个文件**（base-url + 哈希），不用改打包脚本
 - `scripts/pack-release.ps1` 必须带 UTF-8 BOM：Windows PowerShell 5.1 没有 BOM 时按 ANSI 代码页

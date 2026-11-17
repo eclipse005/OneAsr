@@ -1553,8 +1553,8 @@ fn apply_app_root_paths(
         }
     }
     // 对齐模型：与 ASR 同一套优先级 —— `--aligner` 显式指定只认那一个，
-    // 扫不到就指向那个不存在的目录报缺，而不是退回默认的 CTC；没指定才按
-    // ALIGNER_CHOICES 顺序（CTC 优先）扫描安装布局。
+    // 扫不到就指向那个不存在的目录报缺，而不是退回默认的 Qwen；没指定才按
+    // 默认引擎优先（Qwen，其余按 ALIGNER_CHOICES）扫描安装布局。
     if let Some(id) = aligner_override {
         settings.aligner_model = id.as_str().into();
         settings.aligner_model_dir = roots
@@ -1563,15 +1563,22 @@ fn apply_app_root_paths(
             .find(|dir| dir.is_dir())
             .unwrap_or_else(|| roots[0].join("models").join(id.as_str()));
     } else {
-        // 与 ASR 那支同一个形状：候选在外层，引擎优先级（CTC 先）才是全局规则，
+        // 与 ASR 那支同一个形状：候选在外层，默认引擎优先才是全局规则，
         // 不被 root 顺序截胡；同一个候选仍按 root 顺序取。
-        let found = ModelId::ALIGNER_CHOICES.iter().find_map(|id| {
-            roots
-                .iter()
-                .map(|root| root.join("models").join(id.as_str()))
-                .find(|dir| dir.is_dir())
-                .map(|dir| (dir, *id))
-        });
+        let default = ModelId::default_aligner();
+        let found = std::iter::once(default)
+            .chain(
+                ModelId::ALIGNER_CHOICES
+                    .into_iter()
+                    .filter(|id| *id != default),
+            )
+            .find_map(|id| {
+                roots
+                    .iter()
+                    .map(|root| root.join("models").join(id.as_str()))
+                    .find(|dir| dir.is_dir())
+                    .map(|dir| (dir, id))
+            });
         if let Some((dir, id)) = found {
             settings.aligner_model = id.as_str().into();
             settings.aligner_model_dir = dir;
@@ -1672,6 +1679,13 @@ fn resolve_cli_hotwords(
             }))
         }
     }
+}
+
+/// 文稿匹配认的「CTC 对齐器目录」：CTC 那份带 `vocab.json`，Qwen3-ForcedAligner
+/// 带 `tokenizer.json` 而没有 `vocab.json`。与
+/// `asr::model_check::check_aligner_model_dir` 里分两支用的是同一条判据。
+fn looks_like_ctc_aligner_dir(dir: &Path) -> bool {
+    dir.join("vocab.json").is_file()
 }
 
 /// `align` —— 音频 + 文稿 → 字幕，**整个识别阶段跳过**。
@@ -1790,6 +1804,14 @@ fn cmd_align(args: &[String]) -> Result<(), i32> {
         settings.sensevoice_model_dir = saved.resolved_sensevoice_model_dir();
     }
     if let Some(dir) = aligner_dir_flag {
+        // 文稿匹配固定 CTC，而 `--aligner-model-dir` 照样生效。把
+        // Qwen3-ForcedAligner 那类目录塞进来，要跑到引擎里解析 config 才炸，
+        // 报的还是「加载语音识别模型失败: missing field conv_dim」—— 模型没坏、
+        // 配置没坏、也不是识别模型，三个词全指错方向。参数层直接挡掉。
+        if dir.is_dir() && !looks_like_ctc_aligner_dir(&dir) {
+            eprintln!("{}", i18n::cli_align_needs_ctc_dir(&dir));
+            return Err(2);
+        }
         settings.aligner_model_dir = dir;
     }
     if let Err(e) = settings.can_start_transcript() {
@@ -2330,7 +2352,7 @@ fn parse_aligner_arg(raw: &str) -> Option<ModelId> {
     // `qwen-align` 是 download 那边的写法（`--aligner` 只写 `qwen` 也能用，
     // 两个别名指同一个引擎，别让用户猜哪个旗标认哪个写法）。
     if s.eq_ignore_ascii_case("qwen") || s.eq_ignore_ascii_case("qwen-align") {
-        return Some(ModelId::QwenAlign06B);
+        return Some(ModelId::QwenAlignUltra);
     }
     ModelId::try_parse_aligner(s)
 }
@@ -2699,12 +2721,48 @@ mod tests {
         std::fs::create_dir_all(root.join("models").join(ModelId::OmniAsrCtc300M.as_str()))
             .unwrap();
         let mut s = Settings::default();
-        apply_app_root_paths(&mut s, &root, &root, None, Some(ModelId::QwenAlign06B));
-        assert_eq!(s.aligner_model, ModelId::QwenAlign06B.as_str());
+        apply_app_root_paths(&mut s, &root, &root, None, Some(ModelId::QwenAlignUltra));
+        assert_eq!(s.aligner_model, ModelId::QwenAlignUltra.as_str());
         assert_eq!(
             s.aligner_model_dir,
-            root.join("models").join(ModelId::QwenAlign06B.as_str()),
+            root.join("models").join(ModelId::QwenAlignUltra.as_str()),
             "没装就该指向它自己并报缺，而不是退回已装的 CTC"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 不带 `--aligner` 的安装布局扫描：默认引擎（Qwen）先，装了两个也选 Qwen；
+    /// 只有 CTC 时才退 CTC。断骨锚点：把扫描改回 `ALIGNER_CHOICES` 顺序
+    /// （CTC 先），第一条断言立刻变红。
+    #[test]
+    fn aligner_scan_prefers_the_default_engine_then_falls_back() {
+        let root = env::temp_dir().join(format!("oneasr-align-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for id in [ModelId::QwenAlignUltra, ModelId::OmniAsrCtc300M] {
+            std::fs::create_dir_all(root.join("models").join(id.as_str())).unwrap();
+        }
+
+        let mut both = Settings::default();
+        apply_app_root_paths(&mut both, &root, &root, None, None);
+        assert_eq!(both.aligner_model, ModelId::QwenAlignUltra.as_str());
+        assert_eq!(
+            both.aligner_model_dir,
+            root.join("models").join(ModelId::QwenAlignUltra.as_str()),
+            "两个都装了就该用默认的 Qwen"
+        );
+
+        std::fs::remove_dir_all(root.join("models").join(ModelId::QwenAlignUltra.as_str()))
+            .unwrap();
+        let mut ctc_only = Settings::default();
+        apply_app_root_paths(&mut ctc_only, &root, &root, None, None);
+        assert_eq!(
+            ctc_only.aligner_model,
+            ModelId::OmniAsrCtc300M.as_str(),
+            "Qwen 没装时才退已装的 CTC"
+        );
+        assert_eq!(
+            ctc_only.aligner_model_dir,
+            root.join("models").join(ModelId::OmniAsrCtc300M.as_str())
         );
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2807,11 +2865,11 @@ mod tests {
         );
         assert_eq!(
             parse_download_arg("qwen").unwrap().target,
-            ModelId::QwenAlign06B
+            ModelId::QwenAlignUltra
         );
         assert_eq!(
             parse_download_arg("qwen-align").unwrap().target,
-            ModelId::QwenAlign06B
+            ModelId::QwenAlignUltra
         );
 
         // 没有转写旗标的可选模型：短别名与目录名都认。
@@ -3213,7 +3271,7 @@ mod tests {
 
         for (key, dir, id) in [
             ("asr", &asr, ModelId::Qwen3Asr06B),
-            ("aligner", &aligner, ModelId::OmniAsrCtc300M),
+            ("aligner", &aligner, ModelId::QwenAlignUltra),
             ("sensevoice", &sensevoice, ModelId::SenseVoiceSmall),
         ] {
             assert_eq!(value["models"][key]["id"], id.as_str(), "{key}");
@@ -4007,6 +4065,33 @@ mod tests {
         assert_eq!(
             probe_info(&no_ext).unwrap().kind,
             oneasr_core::MediaKind::Other
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 文稿匹配固定用 CTC。`--aligner-model-dir` 指向 Qwen3-ForcedAligner 那种
+    /// 目录时必须在这里被挡掉 —— 否则 CTC 引擎会去解析 Qwen 的 config，报
+    /// `missing field conv_dim`，再包成「加载语音识别模型失败」（三个词全指错）。
+    #[test]
+    fn align_rejects_a_dir_that_is_not_the_ctc_aligner() {
+        let root = env::temp_dir().join(format!("oneasr-align-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ctc = root.join("omniASR-CTC-300M-v2-hf");
+        let qwen = root.join("Qwen3-ForcedAligner-Ultra");
+        std::fs::create_dir_all(&ctc).unwrap();
+        std::fs::create_dir_all(&qwen).unwrap();
+        // CTC 那份：config.json + vocab.json（没有 tokenizer.json）。
+        std::fs::write(ctc.join("config.json"), "{}").unwrap();
+        std::fs::write(ctc.join("vocab.json"), "{}").unwrap();
+        // Qwen 那份：config.json + tokenizer.json/tokenizer_config.json（没有 vocab.json）。
+        for f in ["config.json", "tokenizer.json", "tokenizer_config.json"] {
+            std::fs::write(qwen.join(f), "{}").unwrap();
+        }
+
+        assert!(looks_like_ctc_aligner_dir(&ctc));
+        assert!(
+            !looks_like_ctc_aligner_dir(&qwen),
+            "Qwen3-ForcedAligner 目录不该被当作文稿匹配的 CTC 目录放行"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

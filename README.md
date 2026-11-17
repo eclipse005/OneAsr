@@ -18,7 +18,7 @@ Everything runs on your machine — no cloud, no account.
 
 | Mode | Input | Pipeline | Output |
 |---|---|---|---|
-| **Transcribe** | audio / video | VAD → Qwen3-ASR → CTC alignment → smart segmentation | SRT / ASS / TXT |
+| **Transcribe** | audio / video | VAD → Qwen3-ASR → word-level alignment (Qwen by default) → smart segmentation | SRT / ASS / TXT |
 | **Transcript matching** | audio / video + a checked .txt / .srt | CTC alignment (recognition is skipped) | SRT / ASS |
 
 ## Download
@@ -60,8 +60,8 @@ Four screens of this build (same window size):
 - **Reliable timing**: word-level alignment + smart sentence segmentation — not whole-segment guesses
 - **Transcript matching**: already have a verified script? Attach it and recognition is skipped — your lines keep their wording and get real timestamps
 - **ASS karaoke output**: CJK characters (words in spaced languages) each carry their own timing for player highlighting
-- **Local aligner (default)**: frame-synchronous and fully local, no language coverage limits
-- **Legacy aligner**: the Qwen forced aligner is still selectable in Settings if you prefer it
+- **Local alignment**: both aligners run on your machine; no cloud dependency
+- **Two aligners, your pick**: Qwen (default, word-level) or CTC (frame-synchronous) — switchable in Settings
 - **11 source languages**: 中文普通话, English, 粤语, 日本語, 한국어, Français, Deutsch, Italiano, Español, Português, Русский (set manually per task; no auto-detection)
 - **Two ASR sizes**: 0.6B (faster / less VRAM) · 1.7B (more accurate / more resources)
 - **Output options**: SRT / ASS / TXT, in any combination; saved next to the video by default
@@ -78,11 +78,11 @@ The installer ships **no** weights; models download from ModelScope on first use
 |------|--------|------|
 | Qwen3-ASR-0.6B-hf | ~1.6 GB | Default recommendation |
 | Qwen3-ASR-1.7B-hf | ~4.1 GB | Higher accuracy |
-| omniASR-CTC-300M-v2-hf | ~1.3 GB | Required, shared by all ASR sizes |
-| Qwen3-ForcedAligner-0.6B-hf | ~1.8 GB | Optional — only if you switch the aligner |
+| omniASR-CTC-300M-v2-hf | ~1.3 GB | Optional — transcript matching always uses it |
+| Qwen3-ForcedAligner-Ultra | ~1.8 GB | Default aligner — downloaded on first use |
 | SenseVoiceSmall (hotword model) | ~940 MB | Optional — only when you use hotwords |
 
-Common setups total about 2.9–5.4 GB. Only the model download needs network; transcription itself runs offline.
+Common setups total about 3.5–6.0 GB. Only the model download needs network; transcription itself runs offline.
 
 ## CLI
 

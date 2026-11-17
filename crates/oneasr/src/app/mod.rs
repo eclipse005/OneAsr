@@ -2355,7 +2355,7 @@ mod tests {
         assert_eq!(s.asr_model_dir, small_dir);
 
         // 对齐器是同一条规则（两处都修，不留一半）。
-        let align = oneasr_core::ModelId::QwenAlign06B;
+        let align = oneasr_core::ModelId::QwenAlignUltra;
         s.select_aligner_model(align);
         let align_dir = PathBuf::from("D:/models/align");
         apply_dir_pick(&mut s, DirTarget::Aligner, align_dir.clone());

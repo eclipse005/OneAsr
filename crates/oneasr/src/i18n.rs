@@ -637,6 +637,7 @@ pub mod L {
     pub const MODEL_LICENSE_SEE: Str = Str::new("见官方模型卡", "See official model card");
     pub const MODEL_LICENSE_APACHE: Str = Str::new("Apache-2.0", "Apache-2.0");
     pub const MODEL_SOURCE_QWEN: Str = Str::new("Qwen 官方模型卡", "Qwen official model card");
+    pub const MODEL_SOURCE_QWEN_ULTRA: Str = Str::new("eclipse005 模型卡", "eclipse005 model card");
     pub const MODEL_SOURCE_CTC: Str = Str::new("Meta Omnilingual ASR", "Meta Omnilingual ASR");
     pub const MODEL_SOURCE_SENSEVOICE: Str =
         Str::new("SenseVoice 官方模型卡", "SenseVoice official model card");
@@ -660,26 +661,25 @@ pub mod L {
     pub const MODEL_17B_AVOID_1: Str = Str::new("低显存机器", "Low-VRAM machines");
     pub const MODEL_17B_AVOID_2: Str = Str::new("只做快速草稿", "Quick drafts only");
     pub const MODEL_CTC_SUMMARY: Str = Str::new(
-        "整段文稿强制对齐；本应用的默认对齐引擎。",
-        "Whole-script forced alignment; the default aligner in this app.",
+        "整段文稿强制对齐；文稿匹配固定用它。",
+        "Whole-script forced alignment; transcript matching always uses it.",
     );
     pub const MODEL_CTC_FIT_1: Str = Str::new("整段文稿对齐", "Whole-script alignment");
     pub const MODEL_CTC_FIT_2: Str =
         Str::new("长句、连续语音", "Long sentences, continuous speech");
-    pub const MODEL_CTC_FIT_3: Str = Str::new("默认配置", "The default setup");
+    pub const MODEL_CTC_FIT_3: Str = Str::new("文稿匹配", "Transcript matching");
     pub const MODEL_CTC_AVOID_1: Str = Str::new(
         "需要其它对齐策略",
         "When another alignment strategy is required",
     );
     pub const MODEL_QWEN_ALIGN_SUMMARY: Str = Str::new(
-        "兼容旧档的强制对齐；新任务默认 CTC。",
-        "Forced alignment kept for older projects; new tasks default to CTC.",
+        "默认对齐器；Ultra 微调加 Local Head，把边界细化到 10 ms。",
+        "The default aligner; Ultra fine-tune with Local Head refines boundaries to 10 ms.",
     );
-    pub const MODEL_QWEN_ALIGN_FIT_1: Str = Str::new("兼容旧项目", "Older projects");
-    pub const MODEL_QWEN_ALIGN_FIT_2: Str =
-        Str::new("已有 Qwen 对齐档", "Existing Qwen alignment workflows");
+    pub const MODEL_QWEN_ALIGN_FIT_1: Str = Str::new("逐字时间轴", "Per-character timing");
+    pub const MODEL_QWEN_ALIGN_FIT_2: Str = Str::new("新任务（默认）", "New tasks (the default)");
     pub const MODEL_QWEN_ALIGN_AVOID_1: Str =
-        Str::new("新任务（默认 CTC）", "New tasks (CTC is the default)");
+        Str::new("整段文稿匹配", "Whole-script transcript matching");
     pub const MODEL_SENSEVOICE_SUMMARY: Str = Str::new(
         "轻量多语识别；热词的第一趟粗转。",
         "Light multilingual recognition; the first pass for hotwords.",
@@ -875,8 +875,8 @@ pub mod L {
         "Downloads into this model’s own folder",
     );
     pub const M_META_ALIGN_MODEL: Str = Str::new(
-        "默认：CTC 300M · Qwen 对齐器兼容旧档",
-        "Default: CTC 300M · the Qwen aligner supports older projects",
+        "默认：Qwen3-ForcedAligner-Ultra · CTC 仍可选",
+        "Default: Qwen3-ForcedAligner-Ultra · CTC still available",
     );
     pub const M_META_ALIGN_DIR: Str = Str::new(
         "默认：安装布局下的 models/…",

@@ -8,9 +8,9 @@ mod path;
 mod ready;
 
 pub use catalog::{
-    ModelDefinition, ModelDownloadFile, ModelId, ModelKind, OMNI_ASR_CTC_300M, QWEN_ALIGN_06B,
-    QWEN3_ASR_06B, QWEN3_ASR_06B_INT8, QWEN3_ASR_17B, QWEN3_ASR_17B_INT8, SENSEVOICE_SMALL,
-    model_definition,
+    ModelDefinition, ModelDownloadFile, ModelId, ModelKind, OMNI_ASR_CTC_300M, QWEN_ALIGN_LEGACY,
+    QWEN_ALIGN_ULTRA, QWEN3_ASR_06B, QWEN3_ASR_06B_INT8, QWEN3_ASR_17B, QWEN3_ASR_17B_INT8,
+    SENSEVOICE_SMALL, model_definition,
 };
 pub use download::{
     DownloadHandle, DownloadOutcome, DownloadProgress, DownloadState, download_model,

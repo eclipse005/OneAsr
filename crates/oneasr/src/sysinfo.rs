@@ -27,7 +27,14 @@ struct SystemFacts {
 
 /// The `system:` block written into the session context at startup.
 pub fn system_report() -> String {
-    format_report(&collect())
+    let mut report = format_report(&collect());
+    report.push('\n');
+    report.push_str(&vulkan_report());
+    if let Some(line) = dx12_compiler_report() {
+        report.push('\n');
+        report.push_str(&line);
+    }
+    report
 }
 
 /// Current process memory: working set, peak, private commit.
@@ -347,12 +354,14 @@ fn reg_dword(subkey: &str, value: &str) -> Option<u32> {
 }
 
 #[cfg(windows)]
-use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::Foundation::{ERROR_SUCCESS, FreeLibrary};
 #[cfg(windows)]
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
     IDXGIAdapter3, IDXGIFactory1,
 };
+#[cfg(windows)]
+use windows::Win32::System::LibraryLoader::LoadLibraryW;
 #[cfg(windows)]
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 #[cfg(windows)]
@@ -371,6 +380,120 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 #[cfg(windows)]
 use windows::core::{Interface as _, PCWSTR};
+
+// ── Vulkan / DX12 stack probes ────────────────────────────────────────
+//
+// `gpu_report()` 只说 wgpu 枚举到了哪些适配器。答案是"没有 Vulkan 适配器"时，
+// 那一个事实解释不了原因，而两种原因完全不是一回事：
+//
+//   loader 缺失（System32 里没有 vulkan-1.dll） → 显卡驱动没装好 / 精简版驱动
+//   loader 在、token 0 张卡                    → 驱动装了但没注册 Vulkan，或该卡被系统屏蔽
+//
+// 这两种原先长得一模一样，"为什么没走 Vulkan"只能靠猜。这里把系统层的事实与
+// wgpu 实际拿到的数量放在一行。不查 ICD 注册表：本机实测该键不存在但 Vulkan
+// 有 2 张可用适配器，拿它当判据会报假阴性。
+
+/// OS-level facts. Split from the formatter so the text is testable on every
+/// CI OS without touching the real stack.
+#[derive(Debug, Default)]
+struct VulkanFacts {
+    /// `vulkan-1.dll` 在 System32 里（驱动安装时放的）。
+    loader: bool,
+    /// wgpu 通过 Vulkan 枚举到的适配器数。
+    adapters: usize,
+}
+
+/// One journal line: the OS-level stack plus what wgpu actually got.
+pub(crate) fn vulkan_report() -> String {
+    format_vulkan(&collect_vulkan())
+}
+
+fn format_vulkan(facts: &VulkanFacts) -> String {
+    let loader = if facts.loader {
+        "loader ok"
+    } else {
+        "loader MISSING"
+    };
+    format!("vulkan: {loader} | wgpu adapters {}", facts.adapters)
+}
+
+#[cfg(windows)]
+fn collect_vulkan() -> VulkanFacts {
+    VulkanFacts {
+        loader: vulkan_loader_present(),
+        adapters: oneasr_core::engine::local::vulkan_adapter_count(),
+    }
+}
+
+/// `vulkan-1.dll` 能不能加载出来 —— 用 LoadLibrary 而不是查文件路径：
+/// 搜索顺序与 wgpu 拿到的是同一条（应用目录 → System32 → PATH）。本机就是
+/// 反例：System32 里没有 loader，Vulkan SDK 的 bin 在 PATH 上，按路径查会
+/// 报假阴性。
+#[cfg(windows)]
+fn vulkan_loader_present() -> bool {
+    let name = wide("vulkan-1.dll");
+    match unsafe { LoadLibraryW(PCWSTR(name.as_ptr())) } {
+        Ok(module) => {
+            let _ = unsafe { FreeLibrary(module) };
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn collect_vulkan() -> VulkanFacts {
+    // Linux 的 loader 是 libvulkan.so.1，由驱动或 mesa 提供。
+    const LOADERS: [&str; 4] = [
+        "/usr/lib/x86_64-linux-gnu/libvulkan.so.1",
+        "/usr/lib/aarch64-linux-gnu/libvulkan.so.1",
+        "/usr/lib/libvulkan.so.1",
+        "/usr/lib64/libvulkan.so.1",
+    ];
+    VulkanFacts {
+        loader: LOADERS.iter().any(|p| std::path::Path::new(p).exists()),
+        adapters: oneasr_core::engine::local::vulkan_adapter_count(),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn collect_vulkan() -> VulkanFacts {
+    // macOS 上 wgpu 只跑 Metal；这一行的价值只在"数量"。
+    VulkanFacts {
+        loader: false,
+        adapters: oneasr_core::engine::local::vulkan_adapter_count(),
+    }
+}
+
+/// DX12 用的是哪个 HLSL 编译器 —— 装载慢十几分钟时，这一行就是答案。
+///
+/// D3D12 的着色器编译在应用侧：找到 `dxcompiler.dll` 用 DXC（秒级），找不到就
+/// 静默退 Windows 自带的 FXC（同一批管线实测 1051 s vs 4.7 s）。wgpu 不做任何
+/// 提示，所以把结论写进日志。判据用 LoadLibrary，与 wgpu 的搜索顺序一致
+/// （应用目录 → System32 → PATH）。
+///
+/// 非 Windows 没有 DX12，直接返回 `None`（不占一行）。
+#[cfg(windows)]
+pub(crate) fn dx12_compiler_report() -> Option<String> {
+    let name = wide("dxcompiler.dll");
+    let found = match unsafe { LoadLibraryW(PCWSTR(name.as_ptr())) } {
+        Ok(module) => {
+            let _ = unsafe { FreeLibrary(module) };
+            true
+        }
+        Err(_) => false,
+    };
+    Some(if found {
+        "dx12 compiler: DXC".to_string()
+    } else {
+        "dx12 compiler: FXC (dxcompiler.dll not found; shader builds are ~100x slower)".to_string()
+    })
+}
+
+#[cfg(not(windows))]
+pub(crate) fn dx12_compiler_report() -> Option<String> {
+    None
+}
 
 #[cfg(test)]
 mod tests {
@@ -433,6 +556,60 @@ mod tests {
         assert!(!report.is_empty(), "the os/cpu lines are always present");
         let _ = process_memory();
         let _ = gpu_memory();
+    }
+
+    /// 两种"没有 Vulkan"必须打印成不同的句子 —— 否则日志里又是一行
+    /// 没有信息量的东西，还是得靠猜。
+    #[test]
+    fn missing_loader_and_empty_enumeration_read_differently() {
+        let no_loader = format_vulkan(&VulkanFacts {
+            loader: false,
+            adapters: 0,
+        });
+        assert_eq!(no_loader, "vulkan: loader MISSING | wgpu adapters 0");
+
+        let no_adapter = format_vulkan(&VulkanFacts {
+            loader: true,
+            adapters: 0,
+        });
+        assert_eq!(no_adapter, "vulkan: loader ok | wgpu adapters 0");
+        assert_ne!(no_loader, no_adapter);
+    }
+
+    /// 正常机器上这一行得能看出"栈没问题"。
+    #[test]
+    fn healthy_vulkan_stack_shows_the_count() {
+        let line = format_vulkan(&VulkanFacts {
+            loader: true,
+            adapters: 2,
+        });
+        assert_eq!(line, "vulkan: loader ok | wgpu adapters 2");
+    }
+
+    /// 日志的每一行都必须是单行。
+    #[test]
+    fn vulkan_report_line_is_single_line() {
+        let line = vulkan_report();
+        println!("{line}");
+        assert!(line.starts_with("vulkan: "), "{line}");
+        assert_eq!(line.lines().count(), 1, "{line}");
+    }
+
+    /// 只有 Windows 才有 DX12：这一行在别的平台不该出现。
+    #[test]
+    fn dx12_line_only_exists_on_windows() {
+        let line = dx12_compiler_report();
+        if cfg!(windows) {
+            let line = line.expect("Windows 上必须给出一行");
+            println!("{line}");
+            assert!(
+                line.starts_with("dx12 compiler: "),
+                "日志行前缀固定：{line}"
+            );
+            assert!(!line.contains('\n'), "{line}");
+        } else {
+            assert!(line.is_none(), "非 Windows 不该有 DX12 行");
+        }
     }
 
     #[cfg(windows)]

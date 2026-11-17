@@ -6230,7 +6230,7 @@ dependencies = [
 [[package]]
 name = "qwen3-aligner-wgpu"
 version = "0.1.0"
-source = "git+https://github.com/eclipse005/qwen3-aligner-wgpu.git?rev=f990f8e136687600a65d4f3477dcc6f7ee02d4f6#f990f8e136687600a65d4f3477dcc6f7ee02d4f6"
+source = "git+https://github.com/eclipse005/qwen3-aligner-wgpu.git?rev=b83033832767ec0bd7e6d84ad44948fb531fb47a#b83033832767ec0bd7e6d84ad44948fb531fb47a"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -6256,8 +6256,8 @@ dependencies = [
 
 [[package]]
 name = "qwen3-asr-wgpu"
-version = "0.2.0"
-source = "git+https://github.com/eclipse005/qwen3-asr-wgpu.git?rev=de3ccce482c5701731191e2d00578b5dd1fd2a56#de3ccce482c5701731191e2d00578b5dd1fd2a56"
+version = "0.2.3"
+source = "git+https://github.com/eclipse005/qwen3-asr-wgpu.git?rev=db80d2cd2d0c960fb4978ae04e8bab19b2754fe2#db80d2cd2d0c960fb4978ae04e8bab19b2754fe2"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -7200,7 +7200,7 @@ dependencies = [
 [[package]]
 name = "sensevoice-small-wgpu"
 version = "0.1.0"
-source = "git+https://github.com/eclipse005/sensevoice-small-wgpu.git?rev=5f5b5edb1956242cc312ced95510cf89f627b2d1#5f5b5edb1956242cc312ced95510cf89f627b2d1"
+source = "git+https://github.com/eclipse005/sensevoice-small-wgpu.git?rev=ac4175a89202cb67bca101de0f4f167180b123b7#ac4175a89202cb67bca101de0f4f167180b123b7"
 dependencies = [
  "anyhow",
  "bytemuck",
