@@ -455,18 +455,6 @@ fn word_entry(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         })),
                 ),
         )
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(t(L::HW_ADD_WORD_TIP)),
-        )
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(t(L::HW_LANG_NOTE)),
-        )
         .into_any_element()
 }
 

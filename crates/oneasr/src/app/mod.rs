@@ -3570,7 +3570,7 @@ impl OneAsrApp {
         } else if duplicate {
             Notice::warn(crate::i18n::t(L::HW_WORD_DUPLICATE))
         } else {
-            Notice::info(crate::i18n::t(L::HW_ADD_WORD_TIP))
+            Notice::info(crate::i18n::t(L::HW_ADD_WORD_PLACEHOLDER))
         });
         cx.notify();
     }

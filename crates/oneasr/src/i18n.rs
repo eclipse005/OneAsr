@@ -217,17 +217,9 @@ pub mod L {
     pub const HW_NEW_GROUP: Str = Str::new("新建词组", "New group");
     pub const HW_SAVE: Str = Str::new("保存", "Save");
     pub const HW_ADD_WORD: Str = Str::new("添加", "Add");
-    pub const HW_LANG_NOTE: Str = Str::new(
-        "热词只对中文音频生效。",
-        "Hotwords apply to Chinese audio only.",
-    );
-    pub const HW_ADD_WORD_TIP: Str = Str::new(
-        "中英文逗号或换行分隔，可一次粘贴一整列词",
-        "Separate with commas or newlines; paste a whole list at once",
-    );
     pub const HW_ADD_WORD_PLACEHOLDER: Str = Str::new(
-        "输入或粘贴词表，Enter 批量添加",
-        "Type or paste words, Enter to add",
+        "输入热词，Enter 添加；可粘贴多个，用逗号或换行分隔",
+        "Type a word, Enter to add; paste several, comma or newline separated",
     );
     pub const HW_WORD_ADDED: Str = Str::new("已加词（记得保存）", "Word added (save to apply)");
     pub const HW_WORD_DUPLICATE: Str =
@@ -680,7 +672,6 @@ pub mod L {
     pub const M_TAB_FEATURES: Str = Str::new("功能", "Features");
     pub const M_TAB_SETTINGS: Str = Str::new("参数", "Settings");
     pub const M_TAB_MODELS: Str = Str::new("模型", "Models");
-    pub const M_OPEN_SETTINGS: Str = Str::new("在设置中打开", "Open in Settings");
     pub const M_OPEN_MANUAL: Str = Str::new("打开说明书", "Open the manual");
 
     // ---- 说明书 · 目录与表头 ----

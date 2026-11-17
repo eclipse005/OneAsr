@@ -16,7 +16,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::Scrollbar;
 use gpui_kit::component::Icon;
 use gpui_kit::component::Selectable;
-use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::*;
 use oneasr_core::i18n::Str;
@@ -108,7 +107,6 @@ struct ManualField {
 struct ManualSection {
     title: Str,
     intro: Str,
-    settings_section: usize,
     fields: &'static [ManualField],
 }
 
@@ -116,7 +114,6 @@ const SECTIONS: &[ManualSection] = &[
     ManualSection {
         title: L::S_TAB_GENERAL,
         intro: L::S_GENERAL_DESC,
-        settings_section: 0,
         fields: &[
             ManualField {
                 label: L::S_UI_LANG,
@@ -148,7 +145,6 @@ const SECTIONS: &[ManualSection] = &[
     ManualSection {
         title: L::S_TAB_OUTPUT,
         intro: L::S_OUTPUT_DESC,
-        settings_section: 1,
         fields: &[
             ManualField {
                 label: L::S_ALONGSIDE,
@@ -185,7 +181,6 @@ const SECTIONS: &[ManualSection] = &[
     ManualSection {
         title: L::S_TAB_MODELS,
         intro: L::S_MODELS_DESC,
-        settings_section: 2,
         fields: &[
             ManualField {
                 label: L::S_ASR_MODEL,
@@ -232,7 +227,6 @@ const SECTIONS: &[ManualSection] = &[
     ManualSection {
         title: L::S_TAB_SYSTEM,
         intro: L::S_SYSTEM_DESC,
-        settings_section: 3,
         fields: &[
             ManualField {
                 label: L::S_UPDATE,
@@ -271,7 +265,7 @@ pub fn render(
 
     let body: AnyElement = match tab {
         ManualTab::Features => features(app, &ink),
-        ManualTab::Settings => settings(app, wide, &ink, cx),
+        ManualTab::Settings => settings(app, wide, &ink),
         // 模型章自己拥有滚动（卡片墙 + 缩放动画都在里面）；再套一层滚动容器
         // 就成了嵌套滚动，滚轮归属和布局都会被两边同时争。
         ManualTab::Models => super::guide_models::models(app, window, cx),
@@ -445,28 +439,15 @@ fn feature_card(feature: &Feature, ink: &Ink) -> Div {
     col
 }
 
-fn settings(app: &OneAsrApp, wide: bool, ink: &Ink, cx: &mut Context<OneAsrApp>) -> AnyElement {
+fn settings(app: &OneAsrApp, wide: bool, ink: &Ink) -> AnyElement {
     let mut col = div().w_full().flex().flex_col().gap(px(space::S6));
     for section in SECTIONS {
-        col = col.child(section_block(section, wide, ink, cx));
+        col = col.child(section_block(section, wide, ink));
     }
     scroll(app, "settings", col)
 }
 
-fn section_block(
-    section: &ManualSection,
-    wide: bool,
-    ink: &Ink,
-    cx: &mut Context<OneAsrApp>,
-) -> Div {
-    let ix = section.settings_section;
-    let open = btn::ghost(ElementId::Name(format!("manual-open-settings-{ix}").into()))
-        .small()
-        .icon(IconName::Settings)
-        .label(t(L::M_OPEN_SETTINGS))
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.open_settings_section(ix, window, cx);
-        }));
+fn section_block(section: &ManualSection, wide: bool, ink: &Ink) -> Div {
     let mut table = div()
         .w_full()
         .flex()
@@ -483,34 +464,25 @@ fn section_block(
         .flex_col()
         .gap(px(space::S3))
         .child(
-            div()
-                .flex()
-                .items_start()
-                .justify_between()
-                .gap(px(space::S4))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_basis(px(0.0))
-                        .flex_col()
-                        .gap(px(space::S1))
-                        .child(
-                            div()
-                                .text_size(px(fs::SECTION))
-                                .font_weight(FontWeight(600.0))
-                                .text_color(ink.fg)
-                                .child(t(section.title)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(fs::META))
-                                .text_color(ink.muted)
-                                .child(t(section.intro)),
-                        ),
-                )
-                .child(div().flex_shrink_0().child(open)),
+            div().flex().flex_col().gap(px(space::S1)).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::S1))
+                    .child(
+                        div()
+                            .text_size(px(fs::SECTION))
+                            .font_weight(FontWeight(600.0))
+                            .text_color(ink.fg)
+                            .child(t(section.title)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(fs::META))
+                            .text_color(ink.muted)
+                            .child(t(section.intro)),
+                    ),
+            ),
         )
         .child(table)
 }
@@ -648,8 +620,6 @@ mod tests {
     fn manual_covers_every_settings_section() {
         assert_eq!(ManualTab::ALL.len(), 3);
         assert_eq!(SECTIONS.len(), 4);
-        let sections: Vec<usize> = SECTIONS.iter().map(|s| s.settings_section).collect();
-        assert_eq!(sections, vec![0, 1, 2, 3]);
         assert_eq!(SECTIONS.iter().map(|s| s.fields.len()).sum::<usize>(), 23);
         for section in SECTIONS {
             assert!(!section.fields.is_empty());
