@@ -340,16 +340,22 @@ fn features(app: &OneAsrApp, ink: &Ink) -> AnyElement {
         .items_start()
         .gap(px(space::S4));
     for feature in FEATURES {
-        grid = grid.child(
-            div()
-                .flex_1()
-                .min_w(px(480.0))
-                // 两列时每张卡正好半宽；五张里的最后一张不再被拉成整行。
-                .max_w(px(536.0))
-                .child(feature_card(feature, ink)),
-        );
+        grid = grid.child(card_slot(feature, ink));
+    }
+    // 奇数张时补一个空位：靠 flex_wrap + flex_1，最后一张要么被拉成整行，
+    // 要么靠 max_w 停在固定像素——两者都不等于「和上面一样半宽」。
+    // 补一个同宽的槽，宽度由布局自己算，换窗口大小也不会跑。
+    if FEATURES.len() % 2 == 1 {
+        grid = grid.child(div().flex_1().min_w(px(480.0)));
     }
     scroll(app, "features", grid)
+}
+
+fn card_slot(feature: &Feature, ink: &Ink) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(480.0))
+        .child(feature_card(feature, ink))
 }
 
 fn feature_card(feature: &Feature, ink: &Ink) -> Div {
