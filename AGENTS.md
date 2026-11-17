@@ -9,8 +9,10 @@ OneAsr —— 本地、离线的音视频转字幕桌面应用（Qwen3-ASR，Rus
 
 ## 常用命令
 
-- 开发编译：`cargo build -p oneasr`
-- 发版编译：`cargo build -p oneasr --release`
+- 开发编译：`cargo build -p oneasr -p oneasr-core`（壳起 `oneasr-cli` 跑任务；
+  只编 `-p oneasr` 时没有 CLI，界面会报「缺少 CLI」。两个 profile 不混用：
+  release 壳只找同目录的 release CLI，找不到就报错，不退回 debug）
+- 发版编译：`cargo build -p oneasr -p oneasr-core --release`
 - 检查（三条都要干净，CI 会拦）：`cargo check --locked --workspace --all-targets` 目标 **0 警告**、
   `cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo fmt --all --check`
   （两条 cargo 命令都必须带 `--workspace --all-targets`：只写 `-p oneasr` 时，

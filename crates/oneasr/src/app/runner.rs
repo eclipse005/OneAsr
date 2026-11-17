@@ -15,22 +15,38 @@ use oneasr_core::settings::Settings;
 use crate::app::Msg;
 use crate::app::task::Task;
 
-/// CLI 可执行文件的位置：`bin/`（打包后）→ `target/debug` → `target/release`（开发）。
+/// CLI 可执行文件的位置。
+///
+/// **先找与界面 exe 同目录的那一个**：release 界面必须配 release CLI。
+/// 之前这里把 `target/debug` 排在前面，于是 `target/release/oneasr.exe` 会去跑
+/// 一个早就编好的 debug CLI ——VAD 与权重加载全在未优化代码里，分段规划从
+/// 0.7 s 变成 32 s，用户看到的是"移植之后慢了一大截"（2026-11-17 定位）。
 pub fn cli_path(app_root: &Path) -> Option<PathBuf> {
     let name = if cfg!(windows) {
         "oneasr-cli.exe"
     } else {
         "oneasr-cli"
     };
-    [
-        // 打包后：bin/ 下；开发运行：和界面 exe 同目录（target/debug）。
-        app_root.join("bin").join(name),
-        app_root.join(name),
-        app_root.join("target").join("debug").join(name),
-        app_root.join("target").join("release").join(name),
-    ]
-    .into_iter()
-    .find(|p| p.is_file())
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    cli_path_in(exe_dir.as_deref(), app_root, name)
+}
+
+/// [`cli_path`] 的纯函数形态（单测按目录树断言优先级）。
+fn cli_path_in(exe_dir: Option<&Path>, app_root: &Path, name: &str) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = exe_dir {
+        candidates.push(dir.join(name));
+    }
+    // 打包后：CLI 在 bin/ 下；老布局放在 app_root。
+    //
+    // 刻意**不**回退到另一个 profile：release 界面找不到 release CLI 时，宁可
+    // 报「缺少 CLI」，也不去跑一个 debug 版——那条路上每次任务都慢 30 秒，
+    // 而界面上看不出任何区别（2026-11-17 就是这么被坑了一晚上）。
+    candidates.push(app_root.join("bin").join(name));
+    candidates.push(app_root.join(name));
+    candidates.into_iter().find(|path| path.is_file())
 }
 
 /// 按设置与这一行的参数拼出 CLI 参数表（纯函数，单测直接断言）。
@@ -328,6 +344,43 @@ mod tests {
         t.hotword_group = Some("g1".into());
         let args = build_args(&settings(), &t, Path::new("C:/app"));
         assert!(args.windows(2).any(|w| w == ["--hotword-group", "g1"]));
+    }
+
+    /// release 界面不许去跑 debug CLI：同目录优先，其次才是 bin/ 与开发目录。
+    ///
+    /// 断骨：把 `cli_path_in` 里的 `exe_dir` 候选删掉（回到"先看 target/debug"），
+    /// 第一个断言会拿到 debug 那份而不是同目录那份。
+    #[test]
+    fn cli_path_prefers_the_sibling_binary() {
+        let root = std::env::temp_dir().join(format!("oneasr-cli-path-{}", std::process::id()));
+        let exe_dir = root.join("target").join("release");
+        let debug_dir = root.join("target").join("debug");
+        let bin_dir = root.join("bin");
+        for dir in [&exe_dir, &debug_dir, &bin_dir] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let name = "oneasr-cli.exe";
+        std::fs::write(exe_dir.join(name), b"").unwrap();
+        std::fs::write(debug_dir.join(name), b"").unwrap();
+        std::fs::write(bin_dir.join(name), b"").unwrap();
+
+        assert_eq!(
+            cli_path_in(Some(&exe_dir), &root, name),
+            Some(exe_dir.join(name))
+        );
+
+        // 同目录没有（打包后 CLI 在 bin/）→ 退到 bin/，不会去捡 debug 那份。
+        std::fs::remove_file(exe_dir.join(name)).unwrap();
+        assert_eq!(
+            cli_path_in(Some(&exe_dir), &root, name),
+            Some(bin_dir.join(name))
+        );
+
+        // 连 bin/ 也没有：宁可「找不到」，也不跨 profile 去跑 debug 版。
+        std::fs::remove_file(bin_dir.join(name)).unwrap();
+        assert_eq!(cli_path_in(Some(&exe_dir), &root, name), None);
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// 阶段文字只有真分段时才带 `x/y`，单段的阶段不能写成「打轴 1/1」。
