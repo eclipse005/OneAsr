@@ -324,6 +324,8 @@ pub(crate) struct OneAsrApp {
     pub(crate) queue_scroll: VirtualListScrollHandle,
     /// 文稿虚拟列表的滚动位置。
     pub(crate) transcript_scroll: VirtualListScrollHandle,
+    /// 历史列表的滚动位置：按天分组后行数可能上千，同样走虚拟列表。
+    pub(crate) history_scroll: VirtualListScrollHandle,
     pub(crate) screen: crate::ui::Screen,
     /// 指南内部：首页 / 说明书。
     pub(crate) guide_page: crate::ui::guide::Page,
@@ -685,6 +687,7 @@ impl OneAsrApp {
             confirm_return: None,
             queue_scroll: VirtualListScrollHandle::new(),
             transcript_scroll: VirtualListScrollHandle::new(),
+            history_scroll: VirtualListScrollHandle::new(),
             screen,
             guide_page: crate::ui::guide::Page::Home,
             tasks: Vec::new(),

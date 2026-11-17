@@ -7,11 +7,13 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 
+use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{Disableable, Icon, Sizable, Size};
+use gpui_kit::component::{Disableable, Icon, Sizable, Size as CompSize};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
@@ -133,7 +135,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
 
     content = content
         .child(summary_strip(&entries, &ink))
-        .child(history_list(app, entries, &ink, cx));
+        .child(history_list(app, entries, cx));
 
     let mut page = div()
         .relative()
@@ -150,65 +152,121 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
 ///
 /// 表格把每条压成六个字段，用户真正问的两件事（这条拿到了什么、我现在要它干
 /// 什么）都答不了。分组列表把这些放进行内，并让「今天 / 昨天」一眼可扫。
+/// 列表的一行：要么是日期分组头，要么是一条记录。
+///
+/// 分组头与记录进同一个扁平列表，虚拟列表才有稳定的下标可用；`Vec<Item>` 在
+/// 这里每次渲染重建（只 clone 记录结构，不读盘），行本身只为可见范围创建。
+#[derive(Clone)]
+enum Line {
+    Day {
+        label: String,
+        meta: String,
+        first: bool,
+    },
+    Entry(Box<HistoryEntry>),
+}
+
+const DAY_LINE_H: f32 = 40.0;
+const ENTRY_LINE_H: f32 = 56.0;
+
+fn build_lines(entries: &[&HistoryEntry]) -> Vec<Line> {
+    let mut lines = Vec::with_capacity(entries.len() + 4);
+    for (ix, (day, group)) in crate::history::group_by_day(entries)
+        .into_iter()
+        .enumerate()
+    {
+        let total: f64 = group.iter().map(|e| e.media_sec).sum();
+        lines.push(Line::Day {
+            label: crate::i18n::history_day_label(&day),
+            meta: crate::i18n::history_day_meta(group.len(), &crate::i18n::duration_human(total)),
+            first: ix > 0,
+        });
+        for entry in group {
+            lines.push(Line::Entry(Box::new(entry.clone())));
+        }
+    }
+    lines
+}
+
 fn history_list(
     app: &OneAsrApp,
     entries: Vec<&HistoryEntry>,
-    ink: &Ink,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
-    let mut list = div().w_full().flex().flex_col().gap(px(space::S5));
-    for (day, group) in crate::history::group_by_day(&entries) {
-        list = list.child(day_group(app, &day, &group, ink, cx));
-    }
+    let lines: Rc<Vec<Line>> = Rc::new(build_lines(&entries));
+    let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+        lines
+            .iter()
+            .map(|line| {
+                let height = match line {
+                    Line::Day { .. } => DAY_LINE_H,
+                    Line::Entry(_) => ENTRY_LINE_H,
+                };
+                size(px(0.0), px(height))
+            })
+            .collect(),
+    );
+    let for_rows = lines.clone();
+
     div()
-        .id("history-scroll")
+        .id("history-list-wrap")
         .flex_1()
         .min_h_0()
         .w_full()
-        .overflow_y_scroll()
-        .child(list)
+        .flex()
+        .flex_col()
+        .child(
+            v_virtual_list(
+                cx.entity(),
+                "history-list",
+                sizes,
+                move |app, range, _, cx| {
+                    let ink = ink(cx);
+                    let mut rows = Vec::with_capacity(range.len());
+                    for ix in range {
+                        if let Some(line) = for_rows.get(ix) {
+                            rows.push(match line {
+                                Line::Day { label, meta, first } => {
+                                    day_header(label, meta, *first, &ink).into_any_element()
+                                }
+                                Line::Entry(entry) => {
+                                    history_row(app, entry, &ink, cx).into_any_element()
+                                }
+                            });
+                        }
+                    }
+                    rows
+                },
+            )
+            .track_scroll(&app.history_scroll),
+        )
+        .child(Scrollbar::vertical(&app.history_scroll))
         .into_any_element()
 }
 
-fn day_group(
-    app: &OneAsrApp,
-    day: &str,
-    entries: &[&HistoryEntry],
-    ink: &Ink,
-    cx: &mut Context<OneAsrApp>,
-) -> Div {
-    let total: f64 = entries.iter().map(|e| e.media_sec).sum();
-    let mut rows = div().w_full().flex().flex_col();
-    for entry in entries {
-        rows = rows.child(history_row(app, entry, ink, cx));
-    }
+fn day_header(label: &str, meta: &str, first: bool, ink: &Ink) -> Div {
     div()
         .w_full()
+        .h(px(DAY_LINE_H))
+        .px(px(space::S3))
         .flex()
-        .flex_col()
-        .gap(px(space::S1))
+        .items_center()
+        .justify_between()
+        .gap(px(space::S3))
+        .when(first, |this| this.pt(px(space::S3)))
         .child(
             div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(space::S3))
-                .pb(px(space::S1))
-                .child(
-                    div()
-                        .text_size(px(fs::BODY))
-                        .font_weight(FontWeight(600.0))
-                        .text_color(ink.fg)
-                        .child(crate::i18n::history_day_label(day)),
-                )
-                .child(div().text_size(px(fs::META)).text_color(ink.faint).child(
-                    crate::i18n::history_day_meta(
-                        entries.len(),
-                        &crate::i18n::duration_human(total),
-                    ),
-                )),
+                .text_size(px(fs::BODY))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.fg)
+                .child(label.to_owned()),
         )
-        .child(rows)
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(meta.to_owned()),
+        )
 }
 
 fn history_row(
@@ -533,7 +591,7 @@ fn empty_body(ink: &crate::design::Ink, cx: &mut Context<OneAsrApp>) -> AnyEleme
         .gap(px(space::S3))
         .child(
             Icon::new(IconName::FolderClock)
-                .with_size(Size::Large)
+                .with_size(CompSize::Large)
                 .text_color(ink.faint),
         )
         .child(
@@ -578,7 +636,7 @@ fn no_match_body(ink: &crate::design::Ink, cx: &mut Context<OneAsrApp>) -> AnyEl
         .bg(ink.hover)
         .child(
             Icon::new(IconName::Search)
-                .with_size(Size::Large)
+                .with_size(CompSize::Large)
                 .text_color(ink.faint),
         )
         .child(
