@@ -327,10 +327,6 @@ pub(crate) struct OneAsrApp {
     pub(crate) screen: crate::ui::Screen,
     /// 指南内部：首页 / 说明书。
     pub(crate) guide_page: crate::ui::guide::Page,
-    /// 模型库当前悬停的卡；卡片弹簧只跟这一个值。
-    pub(crate) guide_hover: Option<oneasr_core::ModelId>,
-    /// 各自翻到背面的模型卡；每张卡独立，互不干扰。
-    pub(crate) flipped_cards: Vec<oneasr_core::ModelId>,
     pub(crate) tasks: Vec<Task>,
     pub(crate) settings: Settings,
     /// 右栏跟随的行。
@@ -691,8 +687,6 @@ impl OneAsrApp {
             transcript_scroll: VirtualListScrollHandle::new(),
             screen,
             guide_page: crate::ui::guide::Page::Home,
-            guide_hover: None,
-            flipped_cards: Vec::new(),
             tasks: Vec::new(),
             settings: settings.clone(),
             selected: None,
@@ -1261,35 +1255,11 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    /// 在模型库里把某张卡翻到背面/翻回正面；每张卡独立，不开新页面。
-    pub(crate) fn toggle_model_card(&mut self, id: oneasr_core::ModelId, cx: &mut Context<Self>) {
-        if let Some(index) = self.flipped_cards.iter().position(|card| *card == id) {
-            self.flipped_cards.remove(index);
-        } else {
-            self.flipped_cards.push(id);
-        }
-        cx.notify();
-    }
-
     /// 指南子页返回上一层；首页再返回就什么都不做。
     pub(crate) fn guide_back(&mut self, cx: &mut Context<Self>) {
         let parent = self.guide_page.parent();
         if parent != self.guide_page {
             self.guide_page = parent;
-            self.guide_hover = None;
-            self.flipped_cards.clear();
-            cx.notify();
-        }
-    }
-
-    /// 模型库的指针几何命中：只有真的换了牌才 notify。
-    pub(crate) fn set_guide_hover_at(
-        &mut self,
-        id: Option<oneasr_core::ModelId>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.guide_hover != id {
-            self.guide_hover = id;
             cx.notify();
         }
     }

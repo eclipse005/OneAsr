@@ -589,13 +589,50 @@ pub mod L {
     pub const TASK_START_ALIGN: Str = Str::new("开始打轴", "Start aligning");
     pub const TASK_STOP_ALIGN: Str = Str::new("停止打轴", "Stop aligning");
     // ---- 指南 · 模型库（样张） ----
-    pub const MODEL_STAGE_TITLE: Str = Str::new("五张模型卡", "Five model cards");
-    pub const MODEL_STAGE_HINT: Str =
-        Str::new("点击卡片翻到背面。", "Click a card to see the other side.");
-    pub const MODEL_STAGE_COUNT: Str = Str::new("5 张", "5 cards");
+    pub const MODEL_STAGE_TITLE: Str = Str::new("模型", "Models");
+    pub const MODEL_STAGE_HINT: Str = Str::new(
+        "五个模型，各管一件事；体积是下载大小，不是显存占用。",
+        "Five models, one job each; sizes are downloads, not VRAM.",
+    );
     pub const MODEL_TYPE_ASR: Str = Str::new("语音识别", "Speech recognition");
     pub const MODEL_TYPE_ALIGN: Str = Str::new("对齐", "Alignment");
     // 卡面只放能直接做决定的三件事；参数量 / 精度挪到背面「规格」。
+    pub const MODEL_COL_NAME: Str = Str::new("模型", "Model");
+    pub const MODEL_COL_TRAIT: Str = Str::new("特点", "What stands out");
+    pub const MODEL_LANGS: Str = Str::new("语言", "Languages");
+    pub const MODEL_LANGS_ASR: Str = Str::new(
+        "11 种：中英粤日韩法德意西葡俄",
+        "11: zh en yue ja ko fr de it es pt ru",
+    );
+    pub const MODEL_LANGS_CTC: Str = Str::new(
+        "同上 11 种，不需语言提示",
+        "Same 11, no language hint needed",
+    );
+    pub const MODEL_LANGS_ALIGN: Str = Str::new(
+        "同上 11 种，跟随识别语言",
+        "Same 11; follows the task language",
+    );
+    pub const MODEL_LANGS_SV: Str = Str::new("5 种：中粤英日韩", "5: zh yue en ja ko");
+    pub const MODEL_FIT_ASR_SMALL: Str = Str::new(
+        "适合：短音频、日常转写、低显存机器",
+        "Good for: short audio, everyday work, low VRAM",
+    );
+    pub const MODEL_FIT_ASR_LARGE: Str = Str::new(
+        "适合：长音频、会议、噪声环境",
+        "Good for: long audio, meetings, noisy rooms",
+    );
+    pub const MODEL_FIT_CTC: Str = Str::new(
+        "适合：已有校对文稿，整段对齐",
+        "Good for: a checked script, aligned in one pass",
+    );
+    pub const MODEL_FIT_ALIGN: Str = Str::new(
+        "适合：逐字时间轴、卡拉 OK 字幕",
+        "Good for: per-character timing, karaoke subtitles",
+    );
+    pub const MODEL_FIT_SV: Str = Str::new(
+        "适合：中文专有名词多的素材",
+        "Good for: footage full of Chinese proper nouns",
+    );
     pub const MODEL_SIZE: Str = Str::new("体积", "Size");
     pub const MODEL_USAGE: Str = Str::new("用途", "Use");
     pub const MODEL_WHEN: Str = Str::new("何时下载", "When");
@@ -607,64 +644,12 @@ pub mod L {
     pub const MODEL_WHEN_SCRIPT: Str = Str::new("挂文稿时", "For scripts");
     pub const MODEL_WHEN_SUBTITLE: Str = Str::new("出字幕时", "For subtitles");
     pub const MODEL_WHEN_HOTWORD: Str = Str::new("用热词时", "For hotwords");
-    pub const MODEL_PARAM: Str = Str::new("参数", "Parameters");
-    pub const MODEL_PRECISION: Str = Str::new("精度", "Precision");
-    pub const MODEL_QUANT: Str = Str::new("量化", "Quantization");
     pub const MODEL_QUANT_INT8: Str = Str::new("可量化 int8", "int8 available");
-    pub const MODEL_LANG: Str = Str::new("语言", "Languages");
-    pub const MODEL_LANG_MULTI: Str = Str::new("多语", "Multilingual");
-    pub const MODEL_LANG_FIVE: Str = Str::new("5 语", "5 languages");
-    pub const MODEL_LANG_DASH: Str = Str::new("—", "—");
-    pub const MODEL_READ: Str = Str::new("查看规格 →", "See specs →");
-    pub const MODEL_FLIP_BACK: Str = Str::new("翻回正面", "Flip back");
-    pub const MODEL_FIT: Str = Str::new("适合", "Good at");
-    pub const MODEL_AVOID: Str = Str::new("不适合", "Not ideal for");
-    pub const MODEL_SPECS: Str = Str::new("规格", "Specs");
-    pub const MODEL_TYPE: Str = Str::new("模型类型", "Model type");
-    pub const MODEL_ARCH: Str = Str::new("架构", "Architecture");
-    pub const MODEL_DEVELOPER: Str = Str::new("开发者", "Developer");
-    pub const MODEL_LICENSE: Str = Str::new("许可", "License");
-    pub const MODEL_SOURCE: Str = Str::new("来源", "Source");
-    pub const MODEL_LICENSE_SEE: Str = Str::new("见官方模型卡", "See official model card");
-    pub const MODEL_LICENSE_APACHE: Str = Str::new("Apache-2.0", "Apache-2.0");
-    pub const MODEL_SOURCE_QWEN: Str = Str::new("Qwen 官方模型卡", "Qwen official model card");
-    pub const MODEL_SOURCE_QWEN_ULTRA: Str = Str::new("eclipse005 模型卡", "eclipse005 model card");
-    pub const MODEL_SOURCE_CTC: Str = Str::new("Meta Omnilingual ASR", "Meta Omnilingual ASR");
-    pub const MODEL_SOURCE_SENSEVOICE: Str =
-        Str::new("SenseVoice 官方模型卡", "SenseVoice official model card");
     pub const MODEL_06B_SUMMARY: Str = Str::new("又快又省显存", "Fast, low VRAM");
-    pub const MODEL_06B_FIT_1: Str = Str::new("短音频、清晰人声", "Short audio, clear speech");
-    pub const MODEL_06B_FIT_2: Str = Str::new("低显存机器", "Low-VRAM machines");
-    pub const MODEL_06B_FIT_3: Str = Str::new("日常快速转写", "Everyday quick transcription");
-    pub const MODEL_06B_AVOID_1: Str = Str::new("强噪声、长会议", "Heavy noise, long meetings");
-    pub const MODEL_06B_AVOID_2: Str =
-        Str::new("需要最高精度的场景", "Cases that need maximum accuracy");
     pub const MODEL_17B_SUMMARY: Str = Str::new("更准，扛长音频", "Most accurate");
-    pub const MODEL_17B_FIT_1: Str = Str::new("长音频、会议", "Long audio, meetings");
-    pub const MODEL_17B_FIT_2: Str = Str::new("噪声环境", "Noisy recordings");
-    pub const MODEL_17B_FIT_3: Str = Str::new("更高精度优先", "Accuracy first");
-    pub const MODEL_17B_AVOID_1: Str = Str::new("低显存机器", "Low-VRAM machines");
-    pub const MODEL_17B_AVOID_2: Str = Str::new("只做快速草稿", "Quick drafts only");
     pub const MODEL_CTC_SUMMARY: Str = Str::new("整段一次对齐", "Whole-script alignment");
-    pub const MODEL_CTC_FIT_1: Str = Str::new("整段文稿对齐", "Whole-script alignment");
-    pub const MODEL_CTC_FIT_2: Str =
-        Str::new("长句、连续语音", "Long sentences, continuous speech");
-    pub const MODEL_CTC_FIT_3: Str = Str::new("文稿匹配", "Transcript matching");
-    pub const MODEL_CTC_AVOID_1: Str = Str::new(
-        "需要其它对齐策略",
-        "When another alignment strategy is required",
-    );
     pub const MODEL_QWEN_ALIGN_SUMMARY: Str = Str::new("边界细到 10 ms", "10 ms boundaries");
-    pub const MODEL_QWEN_ALIGN_FIT_1: Str = Str::new("逐字时间轴", "Per-character timing");
-    pub const MODEL_QWEN_ALIGN_FIT_2: Str = Str::new("新任务（默认）", "New tasks (the default)");
-    pub const MODEL_QWEN_ALIGN_AVOID_1: Str =
-        Str::new("整段文稿匹配", "Whole-script transcript matching");
     pub const MODEL_SENSEVOICE_SUMMARY: Str = Str::new("轻量，多语种", "Light and multilingual");
-    pub const MODEL_SENSEVOICE_FIT_1: Str = Str::new("热词粗转", "Hotword first pass");
-    pub const MODEL_SENSEVOICE_FIT_2: Str = Str::new("多语短句", "Short multilingual clips");
-    pub const MODEL_SENSEVOICE_FIT_3: Str = Str::new("低占用", "Low footprint");
-    pub const MODEL_SENSEVOICE_AVOID_1: Str = Str::new("最终转写", "Final transcription");
-    pub const MODEL_SENSEVOICE_AVOID_2: Str = Str::new("长音频", "Long audio");
     pub const GUIDE_STEP_SCRIPT: Str = Str::new("文稿对齐", "Align a script");
     pub const GUIDE_SCRIPT_HINT: Str = Str::new(
         "音视频 + 同名 TXT / SRT 一起拖入，自动打轴；也可以逐行改稿",

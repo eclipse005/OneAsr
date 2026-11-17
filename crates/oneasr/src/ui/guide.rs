@@ -33,146 +33,79 @@ impl Page {
     }
 }
 
-/// 一张模型卡的内容。事实字段先按已核实的写，未知不编。
+/// 模型库表格里的一行：名字、来源、类型、特点，以及三个能直接做决定的列。
+///
+/// 之前每张卡还要翻面看「规格」（参数量、精度、架构、许可、适合/不适合）——
+/// 那些是选型时才查的细节，五行数据却因此没法横向比较。现在只留能比较的。
 pub(super) struct ModelCard {
     pub(super) id: ModelId,
-    pub(super) family: &'static str,
     pub(super) type_label: Str,
-    pub(super) params: &'static str,
-    pub(super) precision: &'static str,
-    pub(super) languages: Str,
+    /// 一句话说清它和别的有什么不同。
     pub(super) summary: Str,
-    /// 卡面给用户看的三件事：这东西多大、干什么用、什么时候才需要下。
-    /// 参数量 / 精度那类词汇挪到背面「规格」，正面只留能直接做决定的。
+    /// 支持哪些语言。转写模型这是选型的第一条依据，不能省。
+    pub(super) langs: Str,
+    /// 什么时候该选它。一行写清典型场景。
+    pub(super) fit: Str,
+    /// 干什么用。
     pub(super) usage: Str,
+    /// 什么时候才需要下。
     pub(super) when: Str,
-    pub(super) fit: &'static [Str],
-    pub(super) avoid: &'static [Str],
-    pub(super) arch: &'static str,
-    pub(super) developer: &'static str,
-    pub(super) license: Str,
-    pub(super) source: Str,
-    pub(super) watermark: &'static str,
-    /// 是否支持 int8 量化；只作为卡上的标签，不再单独建卡。
+    /// 是否支持 int8 量化：只作为名字旁的小标签。
     pub(super) quant: Option<Str>,
 }
 
-const FIT_06B: [Str; 3] = [L::MODEL_06B_FIT_1, L::MODEL_06B_FIT_2, L::MODEL_06B_FIT_3];
-const AVOID_06B: [Str; 2] = [L::MODEL_06B_AVOID_1, L::MODEL_06B_AVOID_2];
-
 const CARD_06B: ModelCard = ModelCard {
     id: ModelId::Qwen3Asr06B,
-    family: "Qwen3-ASR",
     type_label: L::MODEL_TYPE_ASR,
-    params: "0.6B",
-    precision: "fp16",
-    languages: L::MODEL_LANG_MULTI,
     summary: L::MODEL_06B_SUMMARY,
+    langs: L::MODEL_LANGS_ASR,
+    fit: L::MODEL_FIT_ASR_SMALL,
     usage: L::MODEL_USE_TRANSCRIBE,
     when: L::MODEL_WHEN_REQUIRED,
-    fit: &FIT_06B,
-    avoid: &AVOID_06B,
-    arch: "Qwen3-ASR",
-    developer: "Qwen",
-    license: L::MODEL_LICENSE_SEE,
-    source: L::MODEL_SOURCE_QWEN,
-    watermark: "0.6B",
     quant: Some(L::MODEL_QUANT_INT8),
 };
-
-const FIT_17B: [Str; 3] = [L::MODEL_17B_FIT_1, L::MODEL_17B_FIT_2, L::MODEL_17B_FIT_3];
-const AVOID_17B: [Str; 2] = [L::MODEL_17B_AVOID_1, L::MODEL_17B_AVOID_2];
 
 const CARD_17B: ModelCard = ModelCard {
     id: ModelId::Qwen3Asr17B,
-    family: "Qwen3-ASR",
     type_label: L::MODEL_TYPE_ASR,
-    params: "1.7B",
-    precision: "fp16",
-    languages: L::MODEL_LANG_MULTI,
     summary: L::MODEL_17B_SUMMARY,
+    langs: L::MODEL_LANGS_ASR,
+    fit: L::MODEL_FIT_ASR_LARGE,
     usage: L::MODEL_USE_TRANSCRIBE,
     when: L::MODEL_WHEN_REQUIRED,
-    fit: &FIT_17B,
-    avoid: &AVOID_17B,
-    arch: "Qwen3-ASR",
-    developer: "Qwen",
-    license: L::MODEL_LICENSE_SEE,
-    source: L::MODEL_SOURCE_QWEN,
-    watermark: "1.7B",
     quant: Some(L::MODEL_QUANT_INT8),
 };
 
-const FIT_CTC: [Str; 3] = [L::MODEL_CTC_FIT_1, L::MODEL_CTC_FIT_2, L::MODEL_CTC_FIT_3];
-const AVOID_CTC: [Str; 1] = [L::MODEL_CTC_AVOID_1];
-
 const CARD_CTC: ModelCard = ModelCard {
     id: ModelId::OmniAsrCtc300M,
-    family: "omniASR-CTC",
     type_label: L::MODEL_TYPE_ALIGN,
-    params: "300M",
-    precision: "—",
-    languages: L::MODEL_LANG_DASH,
     summary: L::MODEL_CTC_SUMMARY,
+    langs: L::MODEL_LANGS_CTC,
+    fit: L::MODEL_FIT_CTC,
     usage: L::MODEL_USE_SCRIPT,
     when: L::MODEL_WHEN_SCRIPT,
-    fit: &FIT_CTC,
-    avoid: &AVOID_CTC,
-    arch: "Wav2Vec2-CTC",
-    developer: "Meta",
-    license: L::MODEL_LICENSE_APACHE,
-    source: L::MODEL_SOURCE_CTC,
-    watermark: "300M",
     quant: None,
 };
-
-const FIT_QWEN_ALIGN: [Str; 2] = [L::MODEL_QWEN_ALIGN_FIT_1, L::MODEL_QWEN_ALIGN_FIT_2];
-const AVOID_QWEN_ALIGN: [Str; 1] = [L::MODEL_QWEN_ALIGN_AVOID_1];
 
 const CARD_QWEN_ALIGN: ModelCard = ModelCard {
     id: ModelId::QwenAlignUltra,
-    family: "ForcedAligner",
     type_label: L::MODEL_TYPE_ALIGN,
-    params: "Ultra",
-    precision: "—",
-    languages: L::MODEL_LANG_DASH,
     summary: L::MODEL_QWEN_ALIGN_SUMMARY,
+    langs: L::MODEL_LANGS_ALIGN,
+    fit: L::MODEL_FIT_ALIGN,
     usage: L::MODEL_USE_ALIGN,
     when: L::MODEL_WHEN_SUBTITLE,
-    fit: &FIT_QWEN_ALIGN,
-    avoid: &AVOID_QWEN_ALIGN,
-    arch: "Qwen3-ASR TokenClassification + Local Head",
-    developer: "eclipse005",
-    license: L::MODEL_LICENSE_SEE,
-    source: L::MODEL_SOURCE_QWEN_ULTRA,
-    watermark: "Ultra",
     quant: None,
 };
 
-const FIT_SENSEVOICE: [Str; 3] = [
-    L::MODEL_SENSEVOICE_FIT_1,
-    L::MODEL_SENSEVOICE_FIT_2,
-    L::MODEL_SENSEVOICE_FIT_3,
-];
-const AVOID_SENSEVOICE: [Str; 2] = [L::MODEL_SENSEVOICE_AVOID_1, L::MODEL_SENSEVOICE_AVOID_2];
-
 const CARD_SENSEVOICE: ModelCard = ModelCard {
     id: ModelId::SenseVoiceSmall,
-    family: "SenseVoice",
     type_label: L::MODEL_TYPE_ASR,
-    params: "—",
-    precision: "—",
-    languages: L::MODEL_LANG_FIVE,
     summary: L::MODEL_SENSEVOICE_SUMMARY,
+    langs: L::MODEL_LANGS_SV,
+    fit: L::MODEL_FIT_SV,
     usage: L::MODEL_USE_HOTWORD,
     when: L::MODEL_WHEN_HOTWORD,
-    fit: &FIT_SENSEVOICE,
-    avoid: &AVOID_SENSEVOICE,
-    arch: "SenseVoice",
-    developer: "FunAudioLLM",
-    license: L::MODEL_LICENSE_SEE,
-    source: L::MODEL_SOURCE_SENSEVOICE,
-    watermark: "SV",
     quant: None,
 };
 
@@ -796,19 +729,12 @@ mod tests {
         for id in LIBRARY_ORDER {
             let card = model_card(id).expect("card");
             for (field, value) in [
-                ("family", card.family),
-                ("params", card.params),
-                ("precision", card.precision),
                 ("usage", card.usage.zh),
                 ("when", card.when.zh),
-                ("arch", card.arch),
-                ("developer", card.developer),
-                ("watermark", card.watermark),
+                ("summary", card.summary.zh),
             ] {
                 assert!(!value.trim().is_empty(), "{} 的 {field} 为空", id.as_str());
             }
-            assert!(!card.fit.is_empty());
-            assert!(!card.avoid.is_empty());
             let expect_quant = matches!(id, ModelId::Qwen3Asr06B | ModelId::Qwen3Asr17B);
             assert_eq!(
                 card.quant.is_some(),

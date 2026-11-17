@@ -56,16 +56,6 @@ fn cubic(p1: f32, p2: f32, u: f32) -> f32 {
     3.0 * v * v * u * p1 + 3.0 * v * u * u * p2 + u * u * u
 }
 
-// ── 弹簧（gpui 的 SpringConfig 参数三元组 stiffness / damping / mass）──
-
-/// 模型卡中轴翻转：阻尼比 0.922，感知落定 ~279ms（≤300ms）。
-pub const SPRING_FLIP: (f32, f32, f32) = (320.0, 33.0, 1.0);
-
-/// 把三元组变成 gpui 的 `SpringConfig`。
-pub fn spring(spec: (f32, f32, f32)) -> gpui_kit::SpringConfig {
-    gpui_kit::SpringConfig::new(spec.0, spec.1, spec.2)
-}
-
 /// 业务层唯一的进场动画入口：时长由调用方从上面的 `DUR_*` 里挑，曲线固定 `EASE_OUT`。
 ///
 /// `Animation::new` 默认是 linear（规范里 linear 只留给进度条这种持续运动），
@@ -139,34 +129,5 @@ mod tests {
             assert!(v >= prev - 1e-3, "在 t={} 处回退", i as f32 / 100.0);
             prev = v;
         }
-    }
-
-    /// 弹簧必须是"有重叠、不回弹"（ζ ∈ 0.7–0.95）且感知落定 ≤ 300ms。
-    ///
-    /// ε=1% 的落定估计 t ≈ ln(100)/ (ζ·ω₀)。断骨验证：把 SPRING_FLIP 的 damping
-    /// 改成 8（ζ≈0.22，明显回弹）跑一遍，必须红。
-    #[test]
-    fn springs_settle_fast_enough() {
-        let (name, (k, c, m)) = ("SPRING_FLIP", SPRING_FLIP);
-        let omega0 = (k / m).sqrt();
-        let zeta = c / (2.0 * (k * m).sqrt());
-        assert!(
-            (0.7..=0.95).contains(&zeta),
-            "{name} 阻尼比 ζ={zeta:.3} 不在 0.7–0.95（会回弹或发木）"
-        );
-        let settle_ms = 4.605 / (zeta * omega0) * 1000.0;
-        assert!(
-            settle_ms <= 300.0,
-            "{name} 落定 {settle_ms:.0}ms 超过 300ms"
-        );
-    }
-
-    /// 与 gpui 的 SpringConfig 对齐（参数顺序写错会静默变成一个很硬的弹簧）。
-    #[test]
-    fn spring_config_matches_spec() {
-        let cfg = spring(SPRING_FLIP);
-        assert!((cfg.stiffness - 320.0).abs() < f32::EPSILON);
-        assert!((cfg.damping - 33.0).abs() < f32::EPSILON);
-        assert!((cfg.mass - 1.0).abs() < f32::EPSILON);
     }
 }
