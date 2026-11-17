@@ -1,12 +1,19 @@
-//! 指南 → 说明书：功能与参数的文字说明。
+//! 指南 → 说明书：功能与参数的查阅页。
 //!
 //! **这里的内容是设置屏的第二行说明的归宿。**
-//! 设置行只留标签和控件；每条参数的“它改什么、默认值、范围、和谁联动”
-//! 都写在本文件的数据表里。新增/修改设置字段时，必须同时改这里。
+//! 设置行只留标签和控件；每条参数的“默认值、范围、和谁联动”都写在本文件的
+//! 数据表里。新增/修改设置字段时，必须同时改这里。
 //!
-//! 文案全部走 `i18n::L` 的双语表；正文尽量复用 `S_*_DESC`，避免两处维护。
+//! 版式按「查阅」设计，不按「阅读」：
+//! * 参数章是三列定义表（参数名 / 说明 / 默认·范围），行高一致、列对齐，
+//!   扫一列就能横向比较；不再是一条条堆三行文字。
+//! * 功能章是两列卡片，和模型章同一套卡片语言。
+//!
+//! 文案全部走 `i18n::L` 的双语表。说明只写设置屏看不到的东西（默认值、范围、
+//! 联动、副作用）：标签和一句话在设置屏已经有了，抄第二遍只会变成墙。
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
 use gpui_kit::component::Selectable;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants};
@@ -15,9 +22,18 @@ use gpui_kit::*;
 use oneasr_core::i18n::Str;
 
 use crate::app::OneAsrApp;
-use crate::design::tokens::{fs, space};
+use crate::design::tokens::{fs, radius, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
+
+/// 正文最大宽度：三列表在这个量宽之外会散成两端。
+const CONTENT_MAX: f32 = 1080.0;
+/// 两列参数表 / 两列卡片要的窗口宽度；再窄就把说明并到标签下面。
+const TWO_COLUMN_MIN_VIEWPORT: f32 = 1180.0;
+/// 参数表第一列（参数名）。
+const NAME_COL: f32 = 190.0;
+/// 参数表第三列（默认 / 范围）。
+const META_COL: f32 = 300.0;
 
 /// 说明书的三章。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -40,6 +56,7 @@ impl ManualTab {
 }
 
 struct Feature {
+    icon: IconName,
     title: Str,
     body: Str,
     points: &'static [Str],
@@ -47,6 +64,7 @@ struct Feature {
 
 const FEATURES: &[Feature] = &[
     Feature {
+        icon: IconName::ListChecks,
         title: L::NAV_QUEUE,
         body: L::M_F_QUEUE_BODY,
         points: &[
@@ -57,21 +75,25 @@ const FEATURES: &[Feature] = &[
         ],
     },
     Feature {
+        icon: IconName::FileText,
         title: L::NAV_TRANSCRIPT,
         body: L::M_F_TR_BODY,
         points: &[L::M_F_TR_1, L::M_F_TR_2, L::M_F_TR_3, L::M_F_TR_4],
     },
     Feature {
+        icon: IconName::Languages,
         title: L::NAV_HOTWORDS,
         body: L::M_F_HW_BODY,
         points: &[L::M_F_HW_1, L::M_F_HW_2, L::M_F_HW_3, L::M_F_HW_4],
     },
     Feature {
+        icon: IconName::FolderClock,
         title: L::NAV_HISTORY,
         body: L::M_F_HIST_BODY,
         points: &[L::M_F_HIST_1, L::M_F_HIST_2, L::M_F_HIST_3],
     },
     Feature {
+        icon: IconName::ChartColumn,
         title: L::NAV_STATS,
         body: L::M_F_STATS_BODY,
         points: &[L::M_F_STATS_1, L::M_F_STATS_2, L::M_F_STATS_3],
@@ -99,27 +121,27 @@ const SECTIONS: &[ManualSection] = &[
         fields: &[
             ManualField {
                 label: L::S_UI_LANG,
-                body: L::S_UI_LANG_DESC,
+                body: L::M_SET_UI_LANG,
                 meta: L::M_META_UI_LANG,
             },
             ManualField {
                 label: L::S_DEFAULT_LANG,
-                body: L::S_DEFAULT_LANG_DESC,
+                body: L::M_SET_DEFAULT_LANG,
                 meta: L::M_META_DEFAULT_LANG,
             },
             ManualField {
                 label: L::S_SOUND,
-                body: L::S_SOUND_DESC,
+                body: L::M_SET_SOUND,
                 meta: L::M_META_SOUND,
             },
             ManualField {
                 label: L::S_TRAY,
-                body: L::S_TRAY_DESC,
+                body: L::M_SET_TRAY,
                 meta: L::M_META_TRAY,
             },
             ManualField {
                 label: L::S_BACKEND,
-                body: L::S_BACKEND_DESC,
+                body: L::M_SET_BACKEND,
                 meta: L::M_META_BACKEND,
             },
         ],
@@ -131,7 +153,7 @@ const SECTIONS: &[ManualSection] = &[
         fields: &[
             ManualField {
                 label: L::S_ALONGSIDE,
-                body: L::S_ALONGSIDE_DESC,
+                body: L::M_SET_ALONGSIDE,
                 meta: L::M_META_ALONGSIDE,
             },
             ManualField {
@@ -146,17 +168,17 @@ const SECTIONS: &[ManualSection] = &[
             },
             ManualField {
                 label: L::S_POLISH,
-                body: L::S_POLISH_DESC,
+                body: L::M_SET_POLISH,
                 meta: L::M_META_POLISH,
             },
             ManualField {
                 label: L::S_HAN,
-                body: L::S_HAN_DESC,
+                body: L::M_SET_HAN,
                 meta: L::M_META_HAN,
             },
             ManualField {
                 label: L::S_SEGMENT,
-                body: L::S_SEGMENT_DESC,
+                body: L::M_SET_SEGMENT,
                 meta: L::M_META_SEGMENT,
             },
         ],
@@ -168,7 +190,7 @@ const SECTIONS: &[ManualSection] = &[
         fields: &[
             ManualField {
                 label: L::S_ASR_MODEL,
-                body: L::S_ASR_MODEL_DESC,
+                body: L::M_SET_ASR_MODEL,
                 meta: L::M_META_ASR_MODEL,
             },
             ManualField {
@@ -183,7 +205,7 @@ const SECTIONS: &[ManualSection] = &[
             },
             ManualField {
                 label: L::S_ALIGN_MODEL,
-                body: L::S_ALIGN_DESC,
+                body: L::M_SET_ALIGN_MODEL,
                 meta: L::M_META_ALIGN_MODEL,
             },
             ManualField {
@@ -215,22 +237,22 @@ const SECTIONS: &[ManualSection] = &[
         fields: &[
             ManualField {
                 label: L::S_UPDATE,
-                body: L::S_UPDATE_DESC,
+                body: L::M_SET_UPDATE,
                 meta: L::M_META_UPDATE,
             },
             ManualField {
                 label: L::S_CONFIG_FILE,
-                body: L::S_CONFIG_FILE_DESC,
+                body: L::M_SET_CONFIG,
                 meta: L::M_META_CONFIG,
             },
             ManualField {
                 label: L::S_TASK_LOG,
-                body: L::S_TASK_LOG_DESC,
+                body: L::M_SET_LOG,
                 meta: L::M_META_LOG,
             },
             ManualField {
                 label: L::S_RESET_LABEL,
-                body: L::S_RESET_DESC,
+                body: L::M_SET_RESET,
                 meta: L::M_META_RESET,
             },
         ],
@@ -245,11 +267,15 @@ pub fn render(
 ) -> AnyElement {
     let ink = ink(cx);
     let tabs = manual_tabs(tab, cx);
+    // 两列卡片要够宽才排得下；窄窗落成一列，参数表的说明列也并到标签下面。
+    let wide = window.viewport_size().width >= px(TWO_COLUMN_MIN_VIEWPORT);
+
     let body: AnyElement = match tab {
-        ManualTab::Features => scroll("features", features(&ink)),
-        ManualTab::Settings => scroll("settings", settings(&ink, cx)),
-        ManualTab::Models => super::guide_models::models(app, window, cx),
+        ManualTab::Features => features(app, &ink),
+        ManualTab::Settings => settings(app, wide, &ink, cx),
+        ManualTab::Models => scroll(app, "models", super::guide_models::models(app, window, cx)),
     };
+
     div()
         .flex_1()
         .min_h_0()
@@ -283,40 +309,78 @@ fn manual_tabs(current: ManualTab, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-fn scroll(id: &'static str, content: impl IntoElement) -> AnyElement {
+/// 滚动区：正文唯一拥有者（滚动条也归它，不另开一层）。
+fn scroll(app: &OneAsrApp, id: &'static str, content: impl IntoElement) -> AnyElement {
     div()
         .id(ElementId::Name(format!("manual-scroll-{id}").into()))
         .flex_1()
         .min_h_0()
         .w_full()
-        .overflow_y_scrollbar()
-        .child(div().w_full().max_w(px(980.0)).child(content))
+        .track_scroll(&app.manual_scroll)
+        .overflow_y_scroll()
+        .child(div().w_full().max_w(px(CONTENT_MAX)).child(content))
+        .vertical_scrollbar(&app.manual_scroll)
         .into_any_element()
 }
 
-fn features(ink: &Ink) -> Div {
-    let mut col = div().w_full().flex().flex_col().gap(px(space::S6));
+fn features(app: &OneAsrApp, ink: &Ink) -> AnyElement {
+    let mut grid = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap(px(space::S4));
     for feature in FEATURES {
-        col = col.child(feature_section(feature, ink));
+        grid = grid.child(
+            div()
+                .flex_1()
+                .min_w(px(480.0))
+                // 两列时每张卡正好半宽；五张里的最后一张不再被拉成整行。
+                .max_w(px(536.0))
+                .child(feature_card(feature, ink)),
+        );
     }
-    col
+    scroll(app, "features", grid)
 }
 
-fn feature_section(feature: &Feature, ink: &Ink) -> Div {
+fn feature_card(feature: &Feature, ink: &Ink) -> Div {
     let mut col = div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(space::S2))
-        .pb(px(space::S5))
-        .border_b_1()
+        .p(px(space::S4))
+        .bg(ink.surface)
+        .border_1()
         .border_color(ink.border)
+        .rounded(px(radius::CARD))
         .child(
             div()
-                .text_size(px(fs::SECTION))
-                .font_weight(FontWeight(600.0))
-                .text_color(ink.fg)
-                .child(t(feature.title)),
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(28.0))
+                        .flex_shrink_0()
+                        .rounded(px(radius::CONTROL))
+                        .bg(ink.accent_soft)
+                        .child(
+                            Icon::new(feature.icon)
+                                .size(px(16.0))
+                                .text_color(ink.accent),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::BODY))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(ink.fg)
+                        .child(t(feature.title)),
+                ),
         )
         .child(
             div()
@@ -333,15 +397,17 @@ fn feature_section(feature: &Feature, ink: &Ink) -> Div {
                 .gap(px(space::S2))
                 .child(
                     div()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.faint)
-                        .child("·"),
+                        .mt(px(7.0))
+                        .size(px(4.0))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(ink.faint),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(fs::BODY))
+                        .text_size(px(fs::META))
                         .text_color(ink.muted)
                         .whitespace_normal()
                         .child(t(*point)),
@@ -351,97 +417,175 @@ fn feature_section(feature: &Feature, ink: &Ink) -> Div {
     col
 }
 
-fn settings(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
+fn settings(app: &OneAsrApp, wide: bool, ink: &Ink, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let mut col = div().w_full().flex().flex_col().gap(px(space::S6));
     for section in SECTIONS {
-        let ix = section.settings_section;
-        let open = Button::new(ElementId::Name(format!("manual-open-settings-{ix}").into()))
-            .ghost()
-            .small()
-            .icon(IconName::Settings)
-            .label(t(L::M_OPEN_SETTINGS))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.open_settings_section(ix, window, cx);
-            }));
-        let mut fields = div().w_full().flex().flex_col();
-        for field in section.fields {
-            fields = fields.child(field_row(field, ink));
-        }
-        col = col.child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(space::S2))
-                .pb(px(space::S5))
-                .border_b_1()
-                .border_color(ink.border)
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_start()
-                        .justify_between()
-                        .gap(px(space::S4))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(space::S1))
-                                .child(
-                                    div()
-                                        .text_size(px(fs::SECTION))
-                                        .font_weight(FontWeight(600.0))
-                                        .text_color(ink.fg)
-                                        .child(t(section.title)),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(fs::BODY))
-                                        .text_color(ink.muted)
-                                        .child(t(section.intro)),
-                                ),
-                        )
-                        .child(div().flex_shrink_0().child(open)),
-                )
-                .child(fields),
-        );
+        col = col.child(section_block(section, wide, ink, cx));
     }
-    col
+    scroll(app, "settings", col)
 }
 
-fn field_row(field: &ManualField, ink: &Ink) -> Div {
+fn section_block(
+    section: &ManualSection,
+    wide: bool,
+    ink: &Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
+    let ix = section.settings_section;
+    let open = Button::new(ElementId::Name(format!("manual-open-settings-{ix}").into()))
+        .ghost()
+        .small()
+        .icon(IconName::Settings)
+        .label(t(L::M_OPEN_SETTINGS))
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.open_settings_section(ix, window, cx);
+        }));
+    let mut table = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .border_t_1()
+        .border_color(ink.border)
+        .child(table_header(wide, ink));
+    for field in section.fields {
+        table = table.child(field_row(field, wide, ink));
+    }
     div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(space::S1))
+        .gap(px(space::S3))
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(px(space::S4))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_basis(px(0.0))
+                        .flex_col()
+                        .gap(px(space::S1))
+                        .child(
+                            div()
+                                .text_size(px(fs::SECTION))
+                                .font_weight(FontWeight(600.0))
+                                .text_color(ink.fg)
+                                .child(t(section.title)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(fs::META))
+                                .text_color(ink.muted)
+                                .child(t(section.intro)),
+                        ),
+                )
+                .child(div().flex_shrink_0().child(open)),
+        )
+        .child(table)
+}
+
+fn table_header(wide: bool, ink: &Ink) -> Div {
+    let mut row = div()
+        .flex()
+        .items_center()
+        .gap(px(space::S4))
+        .py(px(space::S2))
+        .border_b_1()
+        .border_color(ink.border)
+        .child(cell(NAME_COL, t(L::M_COL_NAME), ink.faint));
+    if wide {
+        row = row
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(fs::META))
+                    .text_color(ink.faint)
+                    .child(t(L::M_COL_BODY)),
+            )
+            .child(cell(META_COL, t(L::M_COL_DEFAULT), ink.faint));
+    }
+    row
+}
+
+fn field_row(field: &ManualField, wide: bool, ink: &Ink) -> Div {
+    let mut row = div()
+        .flex()
+        .items_start()
+        .gap(px(space::S4))
         .py(px(space::S3))
         .border_b_1()
         .border_color(ink.border)
         .child(
             div()
+                .w(px(NAME_COL))
+                .flex_shrink_0()
                 .text_size(px(fs::BODY))
                 .font_weight(FontWeight(600.0))
                 .text_color(ink.fg)
                 .child(t(field.label)),
-        )
-        .child(
+        );
+    if wide {
+        row = row
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(fs::BODY))
+                    .text_color(ink.muted)
+                    .whitespace_normal()
+                    .child(t(field.body)),
+            )
+            .child(
+                div()
+                    .w(px(META_COL))
+                    .flex_shrink_0()
+                    .text_size(px(fs::META))
+                    .text_color(ink.faint)
+                    .font_features(crate::design::tabular())
+                    .whitespace_normal()
+                    .child(t(field.meta)),
+            );
+    } else {
+        // 窄窗没有列可言：说明和默认值排到标签下面，但仍是两段分明的内容。
+        row = row.child(
             div()
-                .text_size(px(fs::BODY))
-                .text_color(ink.muted)
-                .whitespace_normal()
-                .child(t(field.body)),
-        )
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .font_features(crate::design::tabular())
-                .child(t(field.meta)),
-        )
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(space::S1))
+                .child(
+                    div()
+                        .text_size(px(fs::BODY))
+                        .text_color(ink.muted)
+                        .whitespace_normal()
+                        .child(t(field.body)),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .font_features(crate::design::tabular())
+                        .whitespace_normal()
+                        .child(t(field.meta)),
+                ),
+        );
+    }
+    row
+}
+
+fn cell(width: f32, label: &'static str, color: gpui_kit::Hsla) -> Div {
+    div()
+        .w(px(width))
+        .flex_shrink_0()
+        .text_size(px(fs::META))
+        .text_color(color)
+        .child(label)
 }
 
 #[cfg(test)]
@@ -473,6 +617,42 @@ mod tests {
         for feature in FEATURES {
             assert!(!feature.body.zh.is_empty() && !feature.body.en.is_empty());
             assert!(feature.points.len() >= 3);
+        }
+    }
+
+    /// 说明书的说明是**一列里的句子**，不是段落：中文超过 34 字就该拆或删。
+    ///
+    /// 断骨：把任意一条 `M_SET_*` 改回原来的长句，这条测试立刻报出是哪一条。
+    #[test]
+    fn manual_copy_stays_scannable() {
+        const MAX_ZH: usize = 34;
+        for section in SECTIONS {
+            for field in section.fields {
+                assert!(
+                    field.body.zh.chars().count() <= MAX_ZH,
+                    "参数说明太长（{} 字）：{} — {}",
+                    field.body.zh.chars().count(),
+                    field.label.zh,
+                    field.body.zh
+                );
+            }
+        }
+        for feature in FEATURES {
+            assert!(
+                feature.body.zh.chars().count() <= MAX_ZH,
+                "功能说明太长（{} 字）：{} — {}",
+                feature.body.zh.chars().count(),
+                feature.title.zh,
+                feature.body.zh
+            );
+            for point in feature.points {
+                assert!(
+                    point.zh.chars().count() <= MAX_ZH,
+                    "功能要点太长（{} 字）：{}",
+                    point.zh.chars().count(),
+                    point.zh
+                );
+            }
         }
     }
 }

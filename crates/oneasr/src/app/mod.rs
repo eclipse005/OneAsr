@@ -361,6 +361,8 @@ pub(crate) struct OneAsrApp {
     pub(crate) settings_dirty: bool,
     /// 设置屏单页滚动的拥有者；指南/说明书跳到某个设置块时用。
     pub(crate) settings_scroll: ScrollHandle,
+    /// 说明书正文的滚动位置；左侧目录用它跳转。
+    pub(crate) manual_scroll: ScrollHandle,
     /// 说明书「在设置中打开」的目标块（0 通用 / 1 输出 / 2 模型 / 3 系统）。
     pub(crate) settings_section: usize,
     /// 热词库（热词屏编辑的就是它）。
@@ -676,6 +678,7 @@ impl OneAsrApp {
         };
         let (tx, rx) = mpsc::channel();
         let settings_scroll = ScrollHandle::new();
+        let manual_scroll = ScrollHandle::new();
 
         // 首启（且不是带文件启动）：直接落在指南屏，而不是一个空队列（契约 #78）。
         let screen = first_screen(settings.welcome_done, !initial.is_empty());
@@ -704,6 +707,7 @@ impl OneAsrApp {
             update: UpdateState::Idle,
             settings_dirty: false,
             settings_scroll,
+            manual_scroll,
             settings_section: 0,
             hotwords_saved: hotwords.clone(),
             hotwords,
@@ -2999,6 +3003,8 @@ impl OneAsrApp {
     ) {
         self.screen = crate::ui::Screen::Guide;
         self.guide_page = crate::ui::guide::Page::Manual(tab);
+        // 换章回到顶部：上一章的滚动位置对新一章没有意义。
+        self.manual_scroll.set_offset(point(px(0.0), px(0.0)));
         cx.notify();
     }
 
