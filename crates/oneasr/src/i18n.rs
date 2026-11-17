@@ -76,7 +76,6 @@ pub mod L {
     pub const TASK_STOP: Str = Str::new("停止转写", "Stop");
     pub const TASK_OPEN_DIR: Str = Str::new("打开所在文件夹", "Show in folder");
     pub const TASK_REMOVE: Str = Str::new("删除", "Remove");
-    pub const HISTORY_MORE: Str = Str::new("这一条的更多操作", "More actions for this entry");
     /// 语言菜单最后一项：把这一行的语言套到所有行。
     pub const TASK_LANGUAGE_ALL: Str = Str::new("应用到所有任务", "Apply to all tasks");
     pub const TASK_COPY_ERROR: Str = Str::new("复制错误原因", "Copy error");
@@ -939,14 +938,6 @@ pub fn history_summary(count: usize, duration: &str, speed: f64) -> String {
                 format!("{count} items · {duration}")
             }
         }
-    }
-}
-
-/// `24 条字幕`。
-pub fn history_cues(cues: usize) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("{cues} 条"),
-        UiLang::En => format!("{cues} cues"),
     }
 }
 

@@ -3652,24 +3652,6 @@ impl OneAsrApp {
             .collect()
     }
 
-    /// 行内「导出」：只选这一条，然后走同一条导出流程（格式与目录都不变）。
-    pub(crate) fn export_history_entry(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.history_checked.clear();
-        self.history_checked.insert(id.to_owned());
-        self.begin_history_export(cx);
-    }
-
-    /// 行内「打开位置」：在文件管理器里定位这条记录的副本目录。
-    pub(crate) fn reveal_history_entry(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(entry) = self.history.iter().find(|entry| entry.id == id) else {
-            return;
-        };
-        if let Err(err) = crate::shell::open_dir(&entry.dir) {
-            self.notice = Some(Notice::error(err));
-        }
-        cx.notify();
-    }
-
     /// 行内「删除」：同样走确认层，只是勾选被收敛到这一条。
     pub(crate) fn delete_history_entry(
         &mut self,

@@ -10,7 +10,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size as CompSize};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -291,14 +290,9 @@ fn history_row(
         (IconName::AudioLines, t(L::HISTORY_MODE_TRANSCRIBE))
     };
 
-    // 行内事实：格式 / 条数 / 语言 / 时长 / 倍速 —— 都是「我拿到了什么」。
+    // 行内只留能用来分辨的：语言、时长、倍速。格式和条数每条都差不多，
+    // 铺成 chip 只是噪音（真要格式，导出面板里会列）。
     let mut facts = div().flex().items_center().flex_wrap().gap(px(space::S2));
-    for format in &entry.formats {
-        facts = facts.child(chip(format.to_ascii_uppercase(), ink));
-    }
-    if let Some(cues) = entry.cues {
-        facts = facts.child(chip(crate::i18n::history_cues(cues), ink));
-    }
     facts = facts.child(chip(
         crate::i18n::source_language_short(&entry.language, oneasr_core::i18n::ui_lang()),
         ink,
@@ -311,53 +305,25 @@ fn history_row(
         ));
     }
 
-    // 菜单项的回调先建好再交进菜单：`dropdown_menu` 的闭包活得比这次渲染久，
-    // 直接把 `&mut Context` 借进去会逃出生命周期。
-    type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-    let on_export: ClickHandler = {
-        let target = id.clone();
-        std::rc::Rc::new(
-            cx.listener(move |this, _: &ClickEvent, _, cx| this.export_history_entry(&target, cx)),
-        )
-    };
-    let on_reveal: ClickHandler = {
-        let target = id.clone();
-        std::rc::Rc::new(
-            cx.listener(move |this, _: &ClickEvent, _, cx| this.reveal_history_entry(&target, cx)),
-        )
-    };
-    let on_delete: ClickHandler = {
-        let target = id.clone();
-        std::rc::Rc::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.delete_history_entry(&target, window, cx)
-        }))
-    };
-    let more = btn::ghost(ElementId::Name(format!("hist-more-{id}").into()))
+    // 打开目录 / 删除直接放在行尾，和队列行同一套：常用动作不藏进菜单。
+    let open_dir = entry.dir.clone();
+    let delete_id = id.clone();
+    let reveal = btn::ghost(ElementId::Name(format!("hist-reveal-{id}").into()))
         .small()
-        .icon(IconName::Ellipsis)
-        .accessibility_label(t(L::HISTORY_MORE))
-        .tooltip(t(L::HISTORY_MORE))
-        .dropdown_menu(move |menu, _, _| {
-            let export = on_export.clone();
-            let reveal = on_reveal.clone();
-            let delete = on_delete.clone();
-            menu.item(
-                PopupMenuItem::new(t(L::HISTORY_EXPORT))
-                    .icon(IconName::Download)
-                    .on_click(move |e, w, cx| (*export)(e, w, cx)),
-            )
-            .item(
-                PopupMenuItem::new(t(L::TASK_OPEN_OUTPUT_DIR))
-                    .icon(IconName::Folder)
-                    .on_click(move |e, w, cx| (*reveal)(e, w, cx)),
-            )
-            .separator()
-            .item(
-                PopupMenuItem::new(t(L::HISTORY_DELETE))
-                    .icon(IconName::Trash)
-                    .on_click(move |e, w, cx| (*delete)(e, w, cx)),
-            )
-        });
+        .icon(IconName::Folder)
+        .accessibility_label(t(L::TASK_OPEN_OUTPUT_DIR))
+        .tooltip(t(L::TASK_OPEN_OUTPUT_DIR))
+        .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
+            let _ = crate::shell::open_dir(&open_dir);
+        }));
+    let remove = btn::ghost(ElementId::Name(format!("hist-remove-{id}").into()))
+        .small()
+        .icon(IconName::Trash)
+        .accessibility_label(t(L::HISTORY_DELETE))
+        .tooltip(t(L::HISTORY_DELETE))
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.delete_history_entry(&delete_id, window, cx);
+        }));
 
     div()
         .w_full()
@@ -413,7 +379,8 @@ fn history_row(
                 .text_color(ink.faint)
                 .child(short_stamp(&entry.created_at)),
         )
-        .child(more)
+        .child(reveal)
+        .child(remove)
 }
 
 fn chip(text: String, ink: &Ink) -> Div {
