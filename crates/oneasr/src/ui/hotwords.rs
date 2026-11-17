@@ -9,7 +9,6 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Selectable;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::Progress;
@@ -23,6 +22,7 @@ use crate::app::{DownloadTarget, OneAsrApp};
 use crate::design::ink;
 use crate::design::tokens::{fs, radius, size, space};
 use crate::i18n::{self, L, t};
+use crate::ui::btn;
 
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
@@ -62,8 +62,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         tabs.push(tab);
     }
 
-    let add_group = Button::new("hotwords-add-group")
-        .ghost()
+    let add_group = btn::ghost("hotwords-add-group")
         .small()
         .icon(IconName::Plus)
         .accessibility_label(t(L::HW_NEW_GROUP))
@@ -262,8 +261,7 @@ fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Any
                     .w(px(140.0)),
             )
             .child(
-                Button::new("hotword-model-cancel")
-                    .ghost()
+                btn::ghost("hotword-model-cancel")
                     .small()
                     .icon(IconName::X)
                     .label(t(L::S_MODEL_CANCEL))
@@ -273,8 +271,7 @@ fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Any
             );
     } else {
         bar = bar.child(
-            Button::new("hotword-model-download")
-                .secondary()
+            btn::secondary("hotword-model-download")
                 .small()
                 .icon(IconName::Download)
                 .label(t(L::HW_MODEL_DOWNLOAD))
@@ -302,8 +299,7 @@ fn meta_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         .flex_wrap()
         .pb(px(space::S2))
         .child(
-            Button::new("hw-default")
-                .ghost()
+            btn::ghost("hw-default")
                 .small()
                 .icon(IconName::Star)
                 .label(if is_default {
@@ -374,8 +370,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .child(t(L::S_UNSAVED)),
         );
     }
-    let save = Button::new("hotwords-save")
-        .primary()
+    let save = btn::primary("hotwords-save")
         .icon(IconName::Save)
         .label(t(L::HW_SAVE))
         .tooltip(if app.hotword_dirty {
@@ -385,12 +380,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         })
         .disabled(!app.hotword_dirty)
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_hotwords(cx)));
-    row.child(if app.hotword_dirty {
-        save
-    } else {
-        crate::ui::quiet_disabled(save, &ink)
-    })
-    .into_any_element()
+    row.child(save).into_any_element()
 }
 
 /// 词条区第一行：常驻输入框。中英文逗号 / 换行都能批量分隔，Enter 或「添加」提交，
@@ -399,8 +389,7 @@ fn word_entry(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let ink = ink(cx);
     let Some(state) = app.hotword_new_word.as_ref() else {
         // 只有 `--screen hotwords` 这种绕过导航的入口会到这里：点一下再建框。
-        return Button::new("hotwords-add-word")
-            .ghost()
+        return btn::ghost("hotwords-add-word")
             .small()
             .icon(IconName::Plus)
             .label(t(L::HW_ADD_WORD))
@@ -444,8 +433,7 @@ fn word_entry(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         ),
                 )
                 .child(
-                    Button::new("hotwords-add-word-confirm")
-                        .ghost()
+                    btn::ghost("hotwords-add-word-confirm")
                         .small()
                         .icon(IconName::Plus)
                         .label(t(L::HW_ADD_WORD))
@@ -505,8 +493,7 @@ fn rename_popover(app: &OneAsrApp, id: &str, name: &str, cx: &mut Context<OneAsr
         }
     }));
     let tip = i18n::hotword_rename_tip(name);
-    let trigger = Button::new(ElementId::Name(format!("hw-rename-trigger-{id}").into()))
-        .ghost()
+    let trigger = btn::ghost(ElementId::Name(format!("hw-rename-trigger-{id}").into()))
         .small()
         .icon(IconName::PenLine)
         .accessibility_label(tip.clone())
@@ -538,8 +525,7 @@ fn rename_popover(app: &OneAsrApp, id: &str, name: &str, cx: &mut Context<OneAsr
                 let delete = delete.clone();
                 body = body.child(
                     div().flex().justify_end().child(
-                        Button::new("hw-delete-group")
-                            .danger()
+                        btn::danger("hw-delete-group")
                             .small()
                             .icon(IconName::Trash)
                             .label(t(L::HW_DELETE_GROUP))

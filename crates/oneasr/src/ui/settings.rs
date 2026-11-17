@@ -22,6 +22,7 @@ use crate::app::{DirTarget, DownloadTarget, OneAsrApp};
 use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
+use crate::ui::btn;
 
 /// 顶条右侧：保存入口常驻，但**没改动时不写「未保存/已保存」**。
 ///
@@ -32,8 +33,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let dirty = app.settings_dirty;
     let mut row = div().flex().items_center().gap(px(space::S2)).child(
-        Button::new("settings-manual")
-            .ghost()
+        btn::ghost("settings-manual")
             .small()
             .icon(IconName::CircleQuestionMark)
             .accessibility_label(t(L::M_OPEN_MANUAL))
@@ -51,16 +51,14 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     .child(t(L::S_UNSAVED)),
             )
             .child(
-                Button::new("settings-discard")
-                    .ghost()
+                btn::ghost("settings-discard")
                     .label(t(L::S_DISCARD))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.settings_discard(window, cx)
                     })),
             );
     }
-    let save = Button::new("settings-save")
-        .primary()
+    let save = btn::primary("settings-save")
         .icon(IconName::Save)
         .label(if dirty {
             t(L::S_SAVE)
@@ -74,12 +72,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         })
         .disabled(!dirty)
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.settings_save(cx)));
-    row.child(if dirty {
-        save
-    } else {
-        crate::ui::quiet_disabled(save, &ink)
-    })
-    .into_any_element()
+    row.child(save).into_any_element()
 }
 
 /// 顶条左侧：一句话说清这一屏怎么生效。
@@ -399,8 +392,7 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
                             .child(config_path.display().to_string()),
                     )
                     .child(
-                        Button::new("settings-copy-path")
-                            .ghost()
+                        btn::ghost("settings-copy-path")
                             .small()
                             .icon(IconName::Copy)
                             .accessibility_label(t(L::S_COPY_PATH))
@@ -427,8 +419,7 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
                             .child(crate::crashlog::log_path().display().to_string()),
                     )
                     .child(
-                        Button::new("log-open")
-                            .ghost()
+                        btn::ghost("log-open")
                             .small()
                             .icon(IconName::FileText)
                             .label(t(L::S_LOG_OPEN))
@@ -437,8 +428,7 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
                             })),
                     )
                     .child(
-                        Button::new("log-reveal")
-                            .ghost()
+                        btn::ghost("log-reveal")
                             .small()
                             .icon(IconName::Folder)
                             .accessibility_label(t(L::S_LOG_REVEAL))
@@ -448,8 +438,7 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
                             })),
                     )
                     .child(
-                        Button::new("log-clear")
-                            .ghost()
+                        btn::ghost("log-clear")
                             .small()
                             .icon(IconName::Trash)
                             .accessibility_label(t(L::S_LOG_CLEAR))
@@ -465,8 +454,7 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
                 &ink,
                 t(L::S_RESET_LABEL),
                 Some(t(L::S_RESET_DESC)),
-                Button::new("settings-reset")
-                    .ghost()
+                btn::ghost("settings-reset")
                     .label(t(L::S_RESET))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.request_reset_default(cx);
@@ -574,8 +562,7 @@ fn model_choice_row(
     let buttons: Vec<Button> = ids
         .iter()
         .map(|id| {
-            Button::new(ElementId::Name(format!("{group}-{}", id.as_str()).into()))
-                .secondary()
+            btn::secondary(ElementId::Name(format!("{group}-{}", id.as_str()).into()))
                 .label(id.short_label())
                 .tooltip(id.label(lang))
                 .selected(*id == current)
@@ -773,8 +760,7 @@ fn path_row_inner(
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     let ink = ink(cx);
-    let browse = Button::new(ElementId::Name(format!("pick-{label}").into()))
-        .secondary()
+    let browse = btn::secondary(ElementId::Name(format!("pick-{label}").into()))
         .small()
         .icon(IconName::FolderOpen)
         .label(t(L::S_BROWSE))
@@ -784,8 +770,7 @@ fn path_row_inner(
     let mut buttons = div().flex().items_center().gap(px(space::S2)).child(browse);
     if openable {
         buttons = buttons.child(
-            Button::new(ElementId::Name(format!("open-{label}").into()))
-                .ghost()
+            btn::ghost(ElementId::Name(format!("open-{label}").into()))
                 .small()
                 .icon(IconName::Folder)
                 .accessibility_label(t(L::S_OPEN_FOLDER))
@@ -847,8 +832,7 @@ fn seg3(
         .into_iter()
         .enumerate()
         .map(|(ix, label)| {
-            Button::new(ElementId::Name(format!("{id}-{ix}").into()))
-                .secondary()
+            btn::secondary(ElementId::Name(format!("{id}-{ix}").into()))
                 .label(label)
                 .selected(ix == selected)
         })
@@ -876,8 +860,7 @@ fn seg2(
         .into_iter()
         .enumerate()
         .map(|(ix, label)| {
-            Button::new(ElementId::Name(format!("{id}-{ix}").into()))
-                .secondary()
+            btn::secondary(ElementId::Name(format!("{id}-{ix}").into()))
                 .label(label)
                 .selected(ix == selected)
         })
@@ -940,8 +923,7 @@ fn default_language_menu(s: &Settings, cx: &mut Context<OneAsrApp>) -> impl Into
             )
         })
         .collect();
-    Button::new("settings-language")
-        .secondary()
+    btn::secondary("settings-language")
         .icon(IconName::Languages)
         .label(lang_label(&s.language))
         .dropdown_menu(move |menu, _, _| {
@@ -1010,10 +992,9 @@ fn download_row(
             );
         }
         row = row.child(
-            Button::new(ElementId::Name(
+            btn::ghost(ElementId::Name(
                 format!("dl-cancel-{}", status.label).into(),
             ))
-            .ghost()
             .small()
             .icon(IconName::X)
             .label(t(L::S_MODEL_CANCEL))
@@ -1023,8 +1004,7 @@ fn download_row(
         );
     } else if !status.ready && status.skipped.is_none() {
         row = row.child(
-            Button::new(ElementId::Name(format!("dl-{}", status.label).into()))
-                .secondary()
+            btn::secondary(ElementId::Name(format!("dl-{}", status.label).into()))
                 .small()
                 .icon(IconName::Download)
                 .label(t(L::S_MODEL_DOWNLOAD))

@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
@@ -19,6 +19,7 @@ use crate::app::OneAsrApp;
 use crate::design::ink;
 use crate::design::tokens::{fs, radius, size, space};
 use crate::i18n::{self, L, t};
+use crate::ui::btn;
 
 /// 顶条左侧：筛选后的记录数。
 pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
@@ -44,7 +45,6 @@ pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
 
 /// 顶条右侧：全选 / 导出 / 删除。删除连磁盘目录一起删，所以要第二声确认。
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let ink = ink(cx);
     let filtered = app.filtered_history();
     let all_checked = !filtered.is_empty()
         && filtered
@@ -66,9 +66,8 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 ),
         )
         .child(export_popover(app, selected, cx))
-        .child({
-            let delete = Button::new("history-delete")
-                .ghost()
+        .child(
+            btn::ghost("history-delete")
                 .icon(IconName::Trash)
                 .label(t(L::HISTORY_DELETE))
                 .disabled(selected == 0)
@@ -79,13 +78,8 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 })
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.confirm_delete_history(window, cx)
-                }));
-            if selected == 0 {
-                crate::ui::quiet_disabled(delete, &ink)
-            } else {
-                delete
-            }
-        })
+                })),
+        )
         .into_any_element()
 }
 
@@ -472,8 +466,7 @@ fn export_popover(app: &OneAsrApp, selected: usize, cx: &mut Context<OneAsrApp>)
         .open(open)
         .on_open_change(move |open, window, cx| on_open(open, window, cx))
         .trigger(
-            Button::new("history-export")
-                .secondary()
+            btn::secondary("history-export")
                 .icon(IconName::Download)
                 .label(t(L::HISTORY_EXPORT))
                 .disabled(selected == 0),
@@ -535,8 +528,7 @@ fn export_popover(app: &OneAsrApp, selected: usize, cx: &mut Context<OneAsrApp>)
                         .justify_end()
                         .gap(px(space::S2))
                         .child(
-                            Button::new("history-export-cancel")
-                                .ghost()
+                            btn::ghost("history-export-cancel")
                                 .small()
                                 .label(t(L::HISTORY_EXPORT_CANCEL))
                                 .on_click({
@@ -545,8 +537,7 @@ fn export_popover(app: &OneAsrApp, selected: usize, cx: &mut Context<OneAsrApp>)
                                 }),
                         )
                         .child(
-                            Button::new("history-export-confirm")
-                                .primary()
+                            btn::primary("history-export-confirm")
                                 .small()
                                 .label(t(L::HISTORY_EXPORT))
                                 .disabled(formats.is_empty())
@@ -590,8 +581,7 @@ fn empty_body(ink: &crate::design::Ink, cx: &mut Context<OneAsrApp>) -> AnyEleme
                 .child(t(L::HISTORY_EMPTY_HINT)),
         )
         .child(
-            Button::new("history-go-queue")
-                .secondary()
+            btn::secondary("history-go-queue")
                 .icon(IconName::ArrowLeft)
                 .label(t(L::GUIDE_GO_QUEUE))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -636,8 +626,7 @@ fn no_match_body(ink: &crate::design::Ink, cx: &mut Context<OneAsrApp>) -> AnyEl
                 .child(t(L::HISTORY_NO_MATCH_HINT)),
         )
         .child(
-            Button::new("history-clear-search")
-                .secondary()
+            btn::secondary("history-clear-search")
                 .icon(IconName::X)
                 .label(t(L::HISTORY_CLEAR_SEARCH))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {

@@ -13,6 +13,7 @@ use crate::app::OneAsrApp;
 use crate::design::ink;
 use crate::design::motion;
 use crate::design::tokens::{color, fs, radius, space};
+use crate::ui::btn;
 
 pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
@@ -26,8 +27,7 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
         .justify_end()
         .gap(px(space::S2))
         .child(
-            Button::new("confirm-cancel")
-                .ghost()
+            btn::ghost("confirm-cancel")
                 .label(confirm.cancel.clone())
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm_cancel(cx))),
         );
@@ -117,8 +117,7 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
 /// 不用下划线文字：它只是跳转到该保存的那一屏，不执行保存；
 /// Button 才有正确的 focus ring、键盘 Enter 与 disabled 语义。
 pub fn dirty_action(cx: &mut Context<OneAsrApp>) -> AnyElement {
-    Button::new("dirty-go")
-        .ghost()
+    btn::ghost("dirty-go")
         .xsmall()
         .label(crate::i18n::t(crate::i18n::L::DIRTY_GO_SAVE))
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.go_dirty_target(window, cx)))

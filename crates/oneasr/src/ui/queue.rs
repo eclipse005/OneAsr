@@ -17,6 +17,7 @@ use crate::app::task::{Task, TaskStatus};
 use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
+use crate::ui::btn;
 
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let ink = ink(cx);
@@ -89,8 +90,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
             )
             .child(div().flex_1().min_w_0().child(i18n::queue_blocked(&short)))
             .child(
-                Button::new("queue-blocked-settings")
-                    .ghost()
+                btn::ghost("queue-blocked-settings")
                     .small()
                     .label(t(L::GUIDE_GO_SETTINGS))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -159,8 +159,7 @@ fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
                         .items_center()
                         .gap(px(space::S2))
                         .child(
-                            Button::new("queue-empty-add")
-                                .primary()
+                            btn::primary("queue-empty-add")
                                 .icon(IconName::Plus)
                                 .label(t(L::QUEUE_ADD))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -168,8 +167,7 @@ fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
                                 })),
                         )
                         .child(
-                            Button::new("queue-empty-guide")
-                                .ghost()
+                            btn::ghost("queue-empty-guide")
                                 .icon(IconName::Compass)
                                 .label(t(L::NAV_GUIDE))
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -428,8 +426,7 @@ fn more_menu(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
         this.remove_task(&remove_id, cx);
     }));
 
-    Button::new(ElementId::Name(format!("more-{}", task.id).into()))
-        .ghost()
+    btn::ghost(ElementId::Name(format!("more-{}", task.id).into()))
         .small()
         .icon(IconName::Ellipsis)
         .accessibility_label(t(L::TASK_MORE))
@@ -535,8 +532,7 @@ fn run_button(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl
             } else {
                 t(L::TASK_STOP)
             };
-            Button::new(ElementId::Name(format!("stop-{}", task.id).into()))
-                .ghost()
+            btn::ghost(ElementId::Name(format!("stop-{}", task.id).into()))
                 .small()
                 .h(px(size::CONTROL_ROW))
                 .icon(Icon::default().data(STOP_GLYPH))
@@ -554,8 +550,7 @@ fn run_button(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl
             } else {
                 t(L::TASK_START)
             };
-            let mut button = Button::new(ElementId::Name(format!("run-{}", task.id).into()))
-                .ghost()
+            let mut button = btn::ghost(ElementId::Name(format!("run-{}", task.id).into()))
                 .small()
                 .h(px(size::CONTROL_ROW))
                 .icon(IconName::Play)
@@ -846,21 +841,18 @@ fn queue_primary(statuses: impl IntoIterator<Item = TaskStatus>) -> QueuePrimary
 /// 实心「全部开始」，有行在跑/排队时同一格换成「全部停止」。宽度固定，
 /// 切换不让右边那组动作横移；停止用 secondary，不与主按钮抢实心色。
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let ink = ink(cx);
     let has_tasks = !app.tasks.is_empty();
 
     // 工具栏常驻：空队列时按钮也在，只是不可按；顶栏不在“空 / 有任务”之间换脸。
     let primary = match queue_primary(app.tasks.iter().map(|t| t.status)) {
-        QueuePrimary::Stop => Button::new("stop-all")
-            .secondary()
+        QueuePrimary::Stop => btn::secondary("stop-all")
             .icon(Icon::default().data(STOP_GLYPH))
             .label(t(L::QUEUE_STOP_ALL))
             .min_w(px(104.0))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_all(cx))),
         QueuePrimary::Start { enabled } => {
             let blocked = app.start_blocker();
-            let mut button = Button::new("start-all")
-                .primary()
+            let mut button = btn::primary("start-all")
                 .icon(IconName::Play)
                 .label(t(L::QUEUE_START_ALL))
                 .min_w(px(104.0))
@@ -872,7 +864,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     } else {
                         reason
                     };
-                    crate::ui::quiet_disabled(button.disabled(true).tooltip(short), &ink)
+                    button.disabled(true).tooltip(short)
                 }
                 None if enabled => button,
                 None => {
@@ -881,7 +873,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     } else {
                         t(L::WHY_QUEUE_EMPTY)
                     };
-                    crate::ui::quiet_disabled(button.disabled(true).tooltip(why), &ink)
+                    button.disabled(true).tooltip(why)
                 }
             };
             button
@@ -895,8 +887,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .child(primary)
         .child({
             let armed = app.clear_armed();
-            let clear = Button::new("clear-all")
-                .ghost()
+            let clear = btn::ghost("clear-all")
                 .icon(IconName::Trash)
                 .label(if armed {
                     t(L::QUEUE_CLEAR_CONFIRM)
@@ -912,7 +903,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 })
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx)));
             if !has_tasks {
-                crate::ui::quiet_disabled(clear, &ink)
+                clear
             } else if armed {
                 clear.danger()
             } else {

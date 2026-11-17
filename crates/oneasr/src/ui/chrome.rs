@@ -7,13 +7,13 @@
 //! 侧栏与状态栏是本项目自己的：`None` 是通用组件库不提供的部分（信息架构属于应用）。
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Sizable, Size as CompSize, TitleBar};
 use gpui_kit::*;
 
 use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
+use crate::ui::btn;
 
 /// 每个目的地一个 Lucide 图标（gpui-kit 内置图标集，不自己画）。
 fn screen_icon(screen: Screen) -> IconName {
@@ -298,8 +298,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
             .text_color(ink.warn)
             .child(div().child(text.clone()))
             .child(
-                Button::new("undo-last")
-                    .ghost()
+                btn::ghost("undo-last")
                     .small()
                     .label(t(L::UNDO))
                     .accessibility_label(t(L::UNDO))
@@ -331,8 +330,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
         }
         if let Some(copy) = copy_text {
             row = row.child(
-                Button::new("status-copy")
-                    .ghost()
+                btn::ghost("status-copy")
                     .small()
                     .icon(IconName::Copy)
                     .accessibility_label(t(L::TIP_HINT_COPY))

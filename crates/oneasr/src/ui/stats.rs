@@ -14,7 +14,7 @@
 //! - 数字不做滚动计数；悬停只改颜色，不位移。
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable};
@@ -26,6 +26,7 @@ use crate::design::motion;
 use crate::design::tokens::{fs, radius, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
+use crate::ui::btn;
 
 /// 顶条左侧：只说**数据范围**，不重复 KPI 里的数字。
 pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
@@ -114,8 +115,7 @@ fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
                         .child(t(L::STATS_YEAR_EMPTY_HINT)),
                 )
                 .child(
-                    Button::new("stats-empty-queue")
-                        .secondary()
+                    btn::secondary("stats-empty-queue")
                         .icon(IconName::ListChecks)
                         .label(t(L::GUIDE_GO_QUEUE))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -964,8 +964,7 @@ fn recent_card(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
                     .child(t(L::STATS_RECENT_EMPTY)),
             )
             .child(
-                Button::new("stats-go-queue")
-                    .secondary()
+                btn::secondary("stats-go-queue")
                     .label(t(L::GUIDE_GO_QUEUE))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.go_screen(crate::ui::Screen::Queue, window, cx);

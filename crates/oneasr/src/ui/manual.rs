@@ -17,7 +17,7 @@ use gpui_kit::base::Scrollbar;
 use gpui_kit::component::Icon;
 use gpui_kit::component::Selectable;
 use gpui_kit::component::Sizable;
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::*;
 use oneasr_core::i18n::Str;
 
@@ -25,6 +25,7 @@ use crate::app::OneAsrApp;
 use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
+use crate::ui::btn;
 
 /// 两列参数表 / 两列卡片要的窗口宽度；再窄就把说明并到标签下面。
 const TWO_COLUMN_MIN_VIEWPORT: f32 = 1180.0;
@@ -302,8 +303,7 @@ fn manual_tabs(current: ManualTab, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let buttons: Vec<Button> = ManualTab::ALL
         .iter()
         .map(|tab| {
-            Button::new(ElementId::Name(format!("manual-tab-{tab:?}").into()))
-                .secondary()
+            btn::secondary(ElementId::Name(format!("manual-tab-{tab:?}").into()))
                 .label(tab.label())
                 .selected(*tab == current)
         })
@@ -460,8 +460,7 @@ fn section_block(
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     let ix = section.settings_section;
-    let open = Button::new(ElementId::Name(format!("manual-open-settings-{ix}").into()))
-        .ghost()
+    let open = btn::ghost(ElementId::Name(format!("manual-open-settings-{ix}").into()))
         .small()
         .icon(IconName::Settings)
         .label(t(L::M_OPEN_SETTINGS))

@@ -13,6 +13,7 @@ use crate::app::{DirTarget, DownloadTarget, OneAsrApp};
 use crate::design::ink;
 use crate::design::tokens::{fs, radius, size, space};
 use crate::i18n::{self, L, t};
+use crate::ui::btn;
 use crate::ui::manual::{self, ManualTab};
 use oneasr_core::ModelId;
 use oneasr_core::i18n::Str;
@@ -193,8 +194,7 @@ fn subpage_context(
         .items_center()
         .gap(px(space::S2))
         .child(
-            Button::new("guide-back")
-                .ghost()
+            btn::ghost("guide-back")
                 .small()
                 .icon(IconName::ArrowLeft)
                 .label(back)
@@ -224,8 +224,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     if app.guide_page != Page::Home {
         return div().into_any_element();
     }
-    let manual = Button::new("guide-manual")
-        .ghost()
+    let manual = btn::ghost("guide-manual")
         .icon(IconName::BookOpenText)
         .label(t(L::M_TITLE))
         .on_click(
@@ -233,16 +232,14 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         );
     let action: Option<Button> = if all_ready(app) {
         Some(
-            Button::new("guide-go-queue")
-                .primary()
+            btn::primary("guide-go-queue")
                 .icon(IconName::ListChecks)
                 .label(t(L::GUIDE_GO_QUEUE))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.finish_welcome(cx))),
         )
     } else if !app.settings.welcome_done {
         Some(
-            Button::new("guide-skip")
-                .ghost()
+            btn::ghost("guide-skip")
                 .label(t(L::GUIDE_SKIP))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.finish_welcome(cx))),
         )
@@ -298,8 +295,7 @@ fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> An
         .icon(IconName::FolderOpen)
         .label(t(L::GUIDE_PICK_MODEL))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_dir(missing_dir, cx)));
-    let settings_btn = Button::new("guide-open-settings")
-        .ghost()
+    let settings_btn = btn::ghost("guide-open-settings")
         .icon(IconName::Settings)
         .label(t(L::GUIDE_GO_SETTINGS))
         .on_click(

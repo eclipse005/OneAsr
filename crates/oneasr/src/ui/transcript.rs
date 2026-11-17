@@ -7,7 +7,6 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size as CompSize};
 use gpui_kit::*;
@@ -16,6 +15,7 @@ use crate::app::OneAsrApp;
 use crate::design::ink;
 use crate::design::tokens::{fs, space};
 use crate::i18n::{self, L, t};
+use crate::ui::btn;
 
 // ── 顶条 ────────────────────────────────────────────────────────
 
@@ -83,8 +83,7 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .items_center()
         .gap(px(space::S4))
         .child(
-            Button::new("tr-back")
-                .ghost()
+            btn::ghost("tr-back")
                 .small()
                 .icon(IconName::ArrowLeft)
                 .label(t(L::TR_BACK))
@@ -92,8 +91,7 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_to_queue(cx))),
         )
         .child(
-            Button::new("tr-prev")
-                .ghost()
+            btn::ghost("tr-prev")
                 .small()
                 .icon(IconName::ChevronLeft)
                 .accessibility_label(t(L::TR_PREV))
@@ -102,8 +100,7 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.select_prev_task(cx))),
         )
         .child(
-            Button::new("tr-next")
-                .ghost()
+            btn::ghost("tr-next")
                 .small()
                 .icon(IconName::ChevronRight)
                 .accessibility_label(t(L::TR_NEXT))
@@ -164,9 +161,8 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         );
     }
     row = row
-        .child({
-            let save = Button::new("tr-save")
-                .primary()
+        .child(
+            btn::primary("tr-save")
                 .icon(IconName::Save)
                 .label(t(L::TR_SAVE))
                 .tooltip(if can_save {
@@ -177,16 +173,10 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .disabled(!can_save)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.save_transcript(&save_id, cx);
-                }));
-            if can_save {
-                save
-            } else {
-                crate::ui::quiet_disabled(save, &ink)
-            }
-        })
+                })),
+        )
         .child(
-            Button::new("tr-smart")
-                .ghost()
+            btn::ghost("tr-smart")
                 .icon(IconName::Scissors)
                 .label(t(L::TR_SPLIT))
                 .tooltip(if can_edit {
@@ -200,8 +190,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 })),
         )
         .child(
-            Button::new("tr-polish")
-                .ghost()
+            btn::ghost("tr-polish")
                 .icon(IconName::WandSparkles)
                 .accessibility_label(t(L::TR_POLISH))
                 .tooltip(if can_edit {
@@ -215,8 +204,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 })),
         )
         .child(
-            Button::new("tr-reread")
-                .ghost()
+            btn::ghost("tr-reread")
                 .icon(IconName::RefreshCw)
                 .accessibility_label(t(L::TR_RELOAD))
                 .tooltip(if has_script {
@@ -230,8 +218,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 })),
         )
         .child(
-            Button::new("tr-remove")
-                .ghost()
+            btn::ghost("tr-remove")
                 .icon(IconName::Trash)
                 .accessibility_label(t(L::TR_REMOVE))
                 .tooltip(if has_input {
@@ -584,8 +571,7 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
     let mut actions = div().flex().items_center().gap(px(space::S2));
     if let Some(id) = task_id {
         actions = actions.child(
-            Button::new("tr-pick")
-                .secondary()
+            btn::secondary("tr-pick")
                 .icon(IconName::FileText)
                 .label(t(L::TR_PICK))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -594,8 +580,7 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
         );
     } else {
         actions = actions.child(
-            Button::new("tr-go-queue")
-                .secondary()
+            btn::secondary("tr-go-queue")
                 .icon(IconName::ArrowLeft)
                 .label(t(L::GUIDE_GO_QUEUE))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_to_queue(cx))),

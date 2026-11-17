@@ -4,15 +4,15 @@
 //! （`TitleBar` / `Button` / `Tag` / `Icon` / `Theme`），本文件不重画控件。
 //! 颜色一律取自当前主题（`crate::design::ink`），不再自带一套调色板。
 
-use gpui_kit::component::button::Button;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
+use crate::design::ink;
 use crate::design::tokens::space;
-use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 
+pub mod btn;
 pub mod chrome;
 pub mod confirm;
 pub mod guide;
@@ -27,15 +27,6 @@ pub mod transcript;
 
 /// 禁用按钮的统一外观：中性底 + faint 文字，不沿用主色的 15% 填充。
 ///
-/// gpui-component 的 disabled 样式会把主按钮画成淡薄荷胶囊，读起来像“选中”；
-/// 这里在调用点覆盖（`refine_style` 保证调用点样式最后生效）。
-pub(crate) fn quiet_disabled(button: Button, ink: &Ink) -> Button {
-    button
-        .bg(ink.raised)
-        .text_color(ink.muted)
-        .border_color(ink.border)
-}
-
 /// 侧栏的七个目的地。`nav_label` 同时是全应用的屏幕名与导航 id。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
