@@ -576,10 +576,6 @@ pub mod L {
     pub const RESET_SETTINGS_OK: Str = Str::new("恢复默认", "Restore defaults");
     pub const HW_DELETE_TITLE: Str = Str::new("删除这个词组？", "Delete this group?");
     pub const HW_DELETE_OK: Str = Str::new("删除词组", "Delete group");
-    pub const HISTORY_LOCAL_ONLY: Str = Str::new(
-        "仅列本机保留的记录；累计见统计",
-        "Only records kept on this device; totals are in Stats",
-    );
     pub const SPLIT_NO_CHANGE: Str =
         Str::new("当前正文无需断句", "This script needs no re-splitting");
     pub const TASK_START_ALIGN: Str = Str::new("开始打轴", "Start aligning");
@@ -911,31 +907,11 @@ pub fn history_day_label(day: &str) -> String {
     day.get(5..).unwrap_or(day).to_owned()
 }
 
-/// `3 条 · 24 分`。
-pub fn history_day_meta(count: usize, duration: &str) -> String {
+/// 分组头右侧的 `3 条`：只报条数，时长在统计屏看。
+pub fn history_day_count(count: usize) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("{count} 条 · {duration}"),
-        UiLang::En => format!("{count} items · {duration}"),
-    }
-}
-
-/// `24 条 · 8 小时 12 分 · 平均 5.1×`。
-pub fn history_summary(count: usize, duration: &str, speed: f64) -> String {
-    match ui_lang() {
-        UiLang::Zh => {
-            if speed > 0.0 {
-                format!("{count} 条 · {duration} · 平均 {speed:.1}×")
-            } else {
-                format!("{count} 条 · {duration}")
-            }
-        }
-        UiLang::En => {
-            if speed > 0.0 {
-                format!("{count} items · {duration} · {speed:.1}× average")
-            } else {
-                format!("{count} items · {duration}")
-            }
-        }
+        UiLang::Zh => format!("{count} 条"),
+        UiLang::En => format!("{count} items"),
     }
 }
 
@@ -1212,15 +1188,6 @@ pub fn half_commit_hotwords_failed(reason: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("设置已保存，但热词未保存：{reason}"),
         UiLang::En => format!("Settings saved, but hotwords were not: {reason}"),
-    }
-}
-
-/// `3 条记录` / `3 records`。
-pub fn history_count(n: usize) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("{n} 条记录"),
-        UiLang::En if n == 1 => "1 record".to_owned(),
-        UiLang::En => format!("{n} records"),
     }
 }
 
@@ -1555,21 +1522,6 @@ pub fn duration_m(m: u64) -> String {
         UiLang::Zh => format!("{m} 分"),
         UiLang::En => format!("{m} m"),
     }
-}
-
-/// 秒数 → `1 小时 33 分` / `48 分` / `40 秒`。历史概览与分组头用它：
-/// `1:33:00` 那种写法在"一共多久"的语境里要读两遍。
-pub fn duration_human(sec: f64) -> String {
-    let total = sec.max(0.0).round() as u64;
-    let h = total / 3600;
-    let m = (total % 3600) / 60;
-    if h > 0 {
-        return duration_hm(h, m);
-    }
-    if m > 0 {
-        return duration_m(m);
-    }
-    duration_s(total)
 }
 
 /// `7 秒` / `7 s`。

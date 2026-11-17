@@ -22,26 +22,10 @@ use crate::history::HistoryEntry;
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
-/// 顶条左侧：筛选后的记录数。
-pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
-    let ink = ink(cx);
-    div()
-        .text_size(px(fs::BODY))
-        .text_color(ink.muted)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::S2))
-                .child(i18n::history_count(app.filtered_history().len()))
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(t(L::HISTORY_LOCAL_ONLY)),
-                ),
-        )
-        .into_any_element()
+/// 顶条左侧：这一屏没有"当前对象"，也不放计数——
+/// 记录数在分组头里已经有了，再在顶条重复一遍没有信息量。
+pub fn context(_app: &OneAsrApp, _cx: &App) -> AnyElement {
+    div().into_any_element()
 }
 
 /// 顶条右侧：全选 / 导出 / 删除。删除连磁盘目录一起删，所以要第二声确认。
@@ -132,9 +116,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         return content.into_any_element();
     }
 
-    content = content
-        .child(summary_strip(&entries, &ink))
-        .child(history_list(app, entries, cx));
+    content = content.child(history_list(app, entries, cx));
 
     let mut page = div()
         .relative()
@@ -174,10 +156,9 @@ fn build_lines(entries: &[&HistoryEntry]) -> Vec<Line> {
         .into_iter()
         .enumerate()
     {
-        let total: f64 = group.iter().map(|e| e.media_sec).sum();
         lines.push(Line::Day {
             label: crate::i18n::history_day_label(&day),
-            meta: crate::i18n::history_day_meta(group.len(), &crate::i18n::duration_human(total)),
+            meta: crate::i18n::history_day_count(group.len()),
             first: ix > 0,
         });
         for entry in group {
@@ -381,24 +362,6 @@ fn chip(text: String, ink: &Ink) -> Div {
         .text_size(px(fs::META))
         .text_color(ink.muted)
         .child(text)
-}
-
-/// 概览条：进来先知道「一共跑了多少」，不用去统计屏。
-fn summary_strip(entries: &[&HistoryEntry], ink: &Ink) -> Div {
-    let total: f64 = entries.iter().map(|e| e.media_sec).sum();
-    let spent: f64 = entries.iter().map(|e| e.process_sec).sum();
-    let speed = if spent > 0.5 { total / spent } else { 0.0 };
-    div()
-        .w_full()
-        .flex()
-        .items_center()
-        .text_size(px(fs::META))
-        .text_color(ink.muted)
-        .child(crate::i18n::history_summary(
-            entries.len(),
-            &crate::i18n::duration_human(total),
-            speed,
-        ))
 }
 
 /// 导出菜单：官方 `Popover`，定位、Esc、点击外部关闭与焦点归还都由组件负责。
