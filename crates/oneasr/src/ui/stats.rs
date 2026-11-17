@@ -362,6 +362,7 @@ fn kpi_row(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
             },
         ],
         ink,
+        compact,
     );
     let output = metric_card(
         IconName::FileText,
@@ -389,6 +390,7 @@ fn kpi_row(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
             },
         ],
         ink,
+        compact,
     );
     let efficiency = metric_card(
         IconName::Gauge,
@@ -416,6 +418,7 @@ fn kpi_row(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
             },
         ],
         ink,
+        compact,
     );
 
     if compact {
@@ -439,7 +442,48 @@ fn kpi_row(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
     }
 }
 
-fn metric_card(icon: IconName, title: &'static str, metrics: Vec<Metric>, ink: &Ink) -> Div {
+fn metric_card(
+    icon: IconName,
+    title: &'static str,
+    metrics: Vec<Metric>,
+    ink: &Ink,
+    compact: bool,
+) -> Div {
+    let heading = div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .child(Icon::new(icon).small().text_color(ink.muted))
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.fg)
+                .child(title),
+        );
+
+    // 窄窗口：标题在左、四项在一行——三段卡竖着堆时每张都占半屏高，
+    // 一屏连两张都看不全，数字还散在整宽的两端。
+    if compact {
+        let mut row = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_end()
+            .gap(px(space::S4));
+        for metric in &metrics {
+            row = row.child(metric_cell(metric, ink));
+        }
+        return card(ink).w_full().gap(px(space::S4)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S5))
+                .child(div().min_w(px(96.0)).child(heading))
+                .child(row),
+        );
+    }
+
     let mut grid = div().flex().flex_col().gap(px(space::S3));
     for pair in metrics.chunks(2) {
         let mut row = div().flex().gap(px(space::S4));
@@ -453,20 +497,7 @@ fn metric_card(icon: IconName, title: &'static str, metrics: Vec<Metric>, ink: &
         .flex_1()
         .min_w_0()
         .gap(px(space::S4))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::S2))
-                .child(Icon::new(icon).small().text_color(ink.muted))
-                .child(
-                    div()
-                        .text_size(px(fs::BODY))
-                        .font_weight(FontWeight(600.0))
-                        .text_color(ink.fg)
-                        .child(title),
-                ),
-        )
+        .child(heading)
         .child(grid)
 }
 
