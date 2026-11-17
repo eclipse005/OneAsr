@@ -6,12 +6,12 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::Scrollbar;
 use gpui_kit::component::Selectable;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -479,7 +479,9 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
     //
     // 滚动与滚动条都归 `app.settings_scroll`：`overflow_y_scrollbar()` 会在内部
     // 自建一个 keyed 句柄，外部传进来的那个就跟踪不到，跳转也就失效。
+    // 滚动条是滚动容器的兄弟而不是子元素：挂在里面会跟着内容滚，拖起来不跟手。
     div()
+        .relative()
         .flex_1()
         .min_h_0()
         .w_full()
@@ -500,9 +502,9 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
                 .child(div().flex_1().min_w(px(700.0)).child(general))
                 .child(div().flex_1().min_w(px(700.0)).child(output))
                 .child(div().flex_1().min_w(px(700.0)).child(models))
-                .child(div().flex_1().min_w(px(700.0)).child(system))
-                .vertical_scrollbar(&app.settings_scroll),
+                .child(div().flex_1().min_w(px(700.0)).child(system)),
         )
+        .child(Scrollbar::vertical(&app.settings_scroll))
         .into_any_element()
 }
 

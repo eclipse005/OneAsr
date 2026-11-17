@@ -13,11 +13,11 @@
 //! 联动、副作用）：标签和一句话在设置屏已经有了，抄第二遍只会变成墙。
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::Scrollbar;
 use gpui_kit::component::Icon;
 use gpui_kit::component::Selectable;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::*;
 use oneasr_core::i18n::Str;
 
@@ -321,16 +321,27 @@ fn manual_tabs(current: ManualTab, cx: &mut Context<OneAsrApp>) -> AnyElement {
 
 /// 滚动区：正文唯一拥有者（滚动条也归它，不另开一层）。
 fn scroll(app: &OneAsrApp, id: &'static str, content: impl IntoElement) -> AnyElement {
+    // 滚动条必须是滚动容器的**兄弟**：挂在容器里会跟着内容一起滚，
+    // 拖动时既不跟手、位置也不对。与文稿屏同一条做法。
     div()
-        .id(ElementId::Name(format!("manual-scroll-{id}").into()))
+        .relative()
         .flex_1()
         .min_h_0()
         .w_full()
-        .px(px(space::S5))
-        .track_scroll(&app.manual_scroll)
-        .overflow_y_scroll()
-        .child(div().w_full().child(content))
-        .vertical_scrollbar(&app.manual_scroll)
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id(ElementId::Name(format!("manual-scroll-{id}").into()))
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .px(px(space::S5))
+                .track_scroll(&app.manual_scroll)
+                .overflow_y_scroll()
+                .child(div().w_full().child(content)),
+        )
+        .child(Scrollbar::vertical(&app.manual_scroll))
         .into_any_element()
 }
 
