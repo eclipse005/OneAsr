@@ -337,10 +337,21 @@ fn history_row(
                     div()
                         .text_size(px(fs::META))
                         .text_color(ink.faint)
-                        .font_features(crate::design::tabular())
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .child(facts_line(entry)),
+                        .child(crate::ui::timing::facts_with_timing(
+                            ink,
+                            entry.id.as_str(),
+                            &facts_line(entry),
+                            &entry.stages,
+                            entry
+                                .stages
+                                .iter()
+                                .map(|(_, ms)| *ms)
+                                .sum::<u64>()
+                                .max((entry.process_sec * 1000.0) as u64),
+                            Some(entry.media_sec),
+                        )),
                 ),
         )
         .child(facts)

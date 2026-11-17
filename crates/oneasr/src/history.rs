@@ -44,6 +44,8 @@ pub struct HistoryEntry {
     pub aligner_model: String,
     /// 源文件字节数（老记录没有，这里为 0）。
     pub size_bytes: u64,
+    /// 当次各阶段耗时 `(阶段名, 毫秒)`；老记录为空（不显示明细卡）。
+    pub stages: Vec<(String, u64)>,
 }
 
 impl HistoryEntry {
@@ -161,6 +163,20 @@ fn entry_from_meta(value: &Value, dir: &Path) -> Option<HistoryEntry> {
             .unwrap_or_default()
             .to_owned(),
         size_bytes: value.get("size_bytes").and_then(Value::as_u64).unwrap_or(0),
+        stages: value
+            .get("stages")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        let pair = row.as_array()?;
+                        let label = pair.first()?.as_str()?.to_owned();
+                        let ms = pair.get(1)?.as_u64()?;
+                        Some((label, ms))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 
@@ -237,6 +253,12 @@ pub fn record_success(
         "asr_model": settings.selected_asr_id().as_str(),
         "aligner_model": settings.selected_aligner_id().as_str(),
         "size_bytes": task.size_bytes,
+        // 阶段耗时：与队列行同一份数据，历史里也要能展开看。
+        "stages": task
+            .timing
+            .as_ref()
+            .map(|t| t.stages.clone())
+            .unwrap_or_default(),
     });
     std::fs::write(
         dir.join(META_FILE),
@@ -267,6 +289,11 @@ pub fn record_success(
         asr_model: settings.selected_asr_id().as_str().to_owned(),
         aligner_model: settings.selected_aligner_id().as_str().to_owned(),
         size_bytes: task.size_bytes,
+        stages: task
+            .timing
+            .as_ref()
+            .map(|t| t.stages.clone())
+            .unwrap_or_default(),
     })
 }
 

@@ -332,112 +332,18 @@ fn row_facts(task: &Task, ink: &Ink) -> AnyElement {
     }
 
     let facts = format!("{} · {}", task.size_label(), task.duration.label());
-    let Some(timing) = task.timing.as_ref().filter(|t| !t.stages.is_empty()) else {
-        return div()
-            .text_size(px(fs::META))
-            .font_features(crate::design::tabular())
-            .text_color(ink.faint)
-            .child(facts)
-            .into_any_element();
+    let (stages, total_ms) = match task.timing.as_ref().filter(|t| !t.stages.is_empty()) {
+        Some(timing) => (timing.stages.clone(), timing.total_ms),
+        None => (Vec::new(), 0),
     };
-
-    let total = timing.total_label();
-    let speed = crate::app::task::realtime_factor_label(
+    crate::ui::timing::facts_with_timing(
+        ink,
+        task.id.as_str(),
+        &facts,
+        &stages,
+        total_ms,
         task.duration_seconds(),
-        timing.total_ms,
-        oneasr_core::i18n::ui_lang(),
-    );
-    let trigger = format!("{facts} · {}", i18n::elapsed(&total));
-
-    // 明细按「阶段 → 用时」两列排：一列名字一列数字，扫的时候不用自己拆字符串。
-    let rows: Vec<(String, String)> = timing
-        .stages
-        .iter()
-        .map(|(label, ms)| (label.clone(), oneasr_core::format_process_ms(*ms)))
-        .collect();
-
-    HoverCard::new(ElementId::Name(format!("timing-{}", task.id).into()))
-        // 贴着触发这段文字的左上角落下来：默认 TopCenter 会把它顶到行上方，
-        // 上方放不下时又翻到很远的地方。
-        .anchor(Anchor::BottomLeft)
-        .open_delay(std::time::Duration::from_millis(120))
-        .trigger(
-            div()
-                .text_size(px(fs::META))
-                .font_features(crate::design::tabular())
-                .text_color(ink.faint)
-                .hover(|style| style.text_color(ink.fg).underline())
-                .child(trigger),
-        )
-        .child(
-            div()
-                .id(ElementId::Name(format!("timing-card-{}", task.id).into()))
-                .w(px(260.0))
-                .flex()
-                .flex_col()
-                .gap(px(space::S2))
-                .p(px(space::S4))
-                .rounded(px(radius::CARD))
-                .bg(ink.surface)
-                .border_1()
-                .border_color(ink.border)
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .justify_between()
-                        .gap(px(space::S2))
-                        .child(
-                            div()
-                                .text_size(px(fs::BODY))
-                                .font_weight(FontWeight(600.0))
-                                .text_color(ink.fg)
-                                .child(t(L::TASK_TIMING)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(fs::BODY))
-                                .font_weight(FontWeight(600.0))
-                                .font_features(crate::design::tabular())
-                                .text_color(ink.accent)
-                                .child(total),
-                        ),
-                )
-                .children(speed.clone().map(|speed| {
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.muted)
-                        .child(speed)
-                }))
-                .child(div().h(px(1.0)).w_full().bg(ink.border))
-                .children(rows.into_iter().map(|(label, value)| {
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .justify_between()
-                        .gap(px(space::S3))
-                        .child(
-                            div()
-                                .text_size(px(fs::META))
-                                .text_color(ink.muted)
-                                .child(label),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(fs::META))
-                                .font_features(crate::design::tabular())
-                                .text_color(ink.fg)
-                                .child(value),
-                        )
-                }))
-                // 淡入 120ms：展开的一瞬间有个"长出来"的过程，不是硬切。
-                .with_animation(
-                    ElementId::Name(format!("timing-in-{}", task.id).into()),
-                    crate::design::motion::enter(crate::design::motion::DUR_MICRO),
-                    |card, p| card.opacity(p),
-                ),
-        )
-        .into_any_element()
+    )
 }
 
 /// 状态位显示什么：处理中直接给阶段 + 百分比，其余给固定状态词。

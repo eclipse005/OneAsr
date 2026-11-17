@@ -23,6 +23,7 @@ pub(crate) mod manual;
 pub mod queue;
 pub mod settings;
 pub mod stats;
+pub mod timing;
 pub mod transcript;
 
 /// 禁用按钮的统一外观：中性底 + faint 文字，不沿用主色的 15% 填充。
