@@ -42,6 +42,8 @@ pub struct HistoryEntry {
     pub asr_model: String,
     /// 这次用的对齐器（`omniASR-CTC-300M-v2-hf` 等）；老记录为空。
     pub aligner_model: String,
+    /// 源文件字节数（老记录没有，这里为 0）。
+    pub size_bytes: u64,
 }
 
 impl HistoryEntry {
@@ -158,6 +160,7 @@ fn entry_from_meta(value: &Value, dir: &Path) -> Option<HistoryEntry> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
+        size_bytes: value.get("size_bytes").and_then(Value::as_u64).unwrap_or(0),
     })
 }
 
@@ -233,6 +236,7 @@ pub fn record_success(
         "alignment": task.transcript.is_some(),
         "asr_model": settings.selected_asr_id().as_str(),
         "aligner_model": settings.selected_aligner_id().as_str(),
+        "size_bytes": task.size_bytes,
     });
     std::fs::write(
         dir.join(META_FILE),
@@ -262,6 +266,7 @@ pub fn record_success(
         alignment: task.transcript.is_some(),
         asr_model: settings.selected_asr_id().as_str().to_owned(),
         aligner_model: settings.selected_aligner_id().as_str().to_owned(),
+        size_bytes: task.size_bytes,
     })
 }
 

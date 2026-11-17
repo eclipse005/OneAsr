@@ -337,9 +337,10 @@ fn history_row(
                     div()
                         .text_size(px(fs::META))
                         .text_color(ink.faint)
+                        .font_features(crate::design::tabular())
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .child(entry.source.display().to_string()),
+                        .child(facts_line(entry)),
                 ),
         )
         .child(facts)
@@ -351,6 +352,22 @@ fn history_row(
         )
         .child(reveal)
         .child(remove)
+}
+
+/// 第二行：文件大小 · 时长 · 转录时间 · 用时 —— 和队列行同一套事实。
+///
+/// 不再显示源路径：历史条目有自己的副本，路径既长又几乎没人读；文件名足够认人。
+fn facts_line(entry: &HistoryEntry) -> String {
+    let mut parts = Vec::new();
+    if entry.size_bytes > 0 {
+        parts.push(crate::app::task::format_bytes(entry.size_bytes));
+    }
+    parts.push(crate::app::task::format_duration(entry.media_sec).to_string());
+    parts.push(crate::i18n::elapsed(&crate::app::task::format_duration(
+        entry.process_sec,
+    )));
+    parts.push(short_stamp(&entry.created_at));
+    parts.join(" · ")
 }
 
 fn chip(text: String, ink: &Ink) -> Div {

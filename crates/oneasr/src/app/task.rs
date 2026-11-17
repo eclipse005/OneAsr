@@ -396,7 +396,7 @@ pub fn next_queue_seq() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-fn format_bytes(n: u64) -> String {
+pub(crate) fn format_bytes(n: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
     const GB: f64 = MB * 1024.0;
