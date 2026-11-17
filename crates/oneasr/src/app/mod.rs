@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::base::VirtualListScrollHandle;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_kit::*;
 use oneasr_core::settings::Settings;
 
@@ -360,12 +359,10 @@ pub(crate) struct OneAsrApp {
     pub(crate) update: UpdateState,
     /// 有未保存改动。
     pub(crate) settings_dirty: bool,
-    /// 设置 · 分块目标时长：官方 Slider 的持久状态（值是秒）。
-    pub(crate) chunk_slider: Entity<SliderState>,
-    /// 订阅句柄必须留在 owner 上，丢掉就等于取消 Slider 事件。
-    _chunk_slider_sub: Option<Subscription>,
-    /// 设置屏当前的分区（顶部分页）：0 通用 / 1 输出 / 2 模型 / 3 推理 / 4 系统。
-    pub(crate) settings_tab: usize,
+    /// 设置屏单页滚动的拥有者；指南/说明书跳到某个设置块时用。
+    pub(crate) settings_scroll: ScrollHandle,
+    /// 说明书「在设置中打开」的目标块（0 通用 / 1 输出 / 2 模型 / 3 系统）。
+    pub(crate) settings_section: usize,
     /// 热词库（热词屏编辑的就是它）。
     pub(crate) hotwords: oneasr_core::HotwordStore,
     /// 热词有未保存改动。
@@ -427,14 +424,6 @@ pub(crate) struct OneAsrApp {
     run_started: Option<std::time::Instant>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
-}
-
-/// 单块最大 token 的安全范围：0 会让模型没有输出，过大又可能吃光显存。
-pub(crate) const MAX_NEW_TOKENS_MIN: usize = 64;
-pub(crate) const MAX_NEW_TOKENS_MAX: usize = 8192;
-
-pub(crate) fn clamp_max_new_tokens(value: usize) -> usize {
-    value.clamp(MAX_NEW_TOKENS_MIN, MAX_NEW_TOKENS_MAX)
 }
 
 /// 把某一行的逐行参数套到其它行；**运行中的行跳过**（契约 #15）。
@@ -686,20 +675,7 @@ impl OneAsrApp {
             None
         };
         let (tx, rx) = mpsc::channel();
-        let chunk_slider = cx.new(|_| {
-            SliderState::new()
-                .min(oneasr_core::settings::CHUNK_TARGET_MIN_SEC as f32)
-                .max(oneasr_core::settings::CHUNK_TARGET_MAX_SEC as f32)
-                .step(5.0)
-                .default_value(settings.chunk_target_seconds as f32)
-        });
-        let chunk_slider_sub = cx.subscribe(&chunk_slider, |this, _, event: &SliderEvent, cx| {
-            if let SliderEvent::Release(SliderValue::Single(value)) = event {
-                let seconds =
-                    oneasr_core::settings::clamp_chunk_target_seconds(value.round() as u32);
-                this.update_settings(cx, |s| s.chunk_target_seconds = seconds);
-            }
-        });
+        let settings_scroll = ScrollHandle::new();
 
         // 首启（且不是带文件启动）：直接落在指南屏，而不是一个空队列（契约 #78）。
         let screen = first_screen(settings.welcome_done, !initial.is_empty());
@@ -727,9 +703,8 @@ impl OneAsrApp {
             settings_snapshot: settings,
             update: UpdateState::Idle,
             settings_dirty: false,
-            chunk_slider,
-            _chunk_slider_sub: Some(chunk_slider_sub),
-            settings_tab: 0,
+            settings_scroll,
+            settings_section: 0,
             hotwords_saved: hotwords.clone(),
             hotwords,
             hotword_dirty: false,
@@ -1466,15 +1441,6 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    /// 重置模型配置：四个角色的目录都回到安装布局，已选的尺寸 / 引擎不变（契约 #48）。
-    /// 只改内存，和其它设置一样要保存才落盘。
-    pub(crate) fn reset_model_config(&mut self, cx: &mut Context<Self>) {
-        reset_model_dirs(&mut self.settings);
-        self.settings_dirty = true;
-        self.notice = Some(Notice::info(crate::i18n::t(L::S_MODELS_RESET_DONE)));
-        cx.notify();
-    }
-
     /// 改某一行的语言（每行独立，之后新任务仍用设置里的默认值）。
     pub(crate) fn set_language(&mut self, id: &str, lang: &str, cx: &mut Context<Self>) {
         if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
@@ -2141,11 +2107,10 @@ mod tests {
     use super::settings_for_row;
     use super::{Notice, NoticeKind};
     use super::{
-        UNDO_WINDOW, UndoKind, apply_row_params, broken_text, clamp_max_new_tokens,
-        expand_dropped_dirs, first_screen, history_query_active, hotword_load_failed,
-        hotwords_need_save, is_current_run, jumps_to_queue, next_selection,
-        reconcile_hotword_group, reset_model_dirs, restore_saved_settings, script_target,
-        settings_load_failed, snapshot_before_destructive, split_dropped, stem_key,
+        UNDO_WINDOW, UndoKind, apply_row_params, broken_text, expand_dropped_dirs, first_screen,
+        history_query_active, hotword_load_failed, hotwords_need_save, is_current_run,
+        jumps_to_queue, next_selection, reconcile_hotword_group, restore_saved_settings,
+        script_target, settings_load_failed, snapshot_before_destructive, split_dropped, stem_key,
     };
     use crate::app::task::{Task, TaskStatus};
     use crate::ui::Screen;
@@ -2156,15 +2121,6 @@ mod tests {
         let mut task = Task::from_path(PathBuf::from(name), "zh");
         task.id = name.to_owned();
         task
-    }
-
-    /// 最大 token 只能落在安全范围：0 会让模型没有输出，过大可能吃光显存。
-    /// 断骨：把 clamp 的上下界去掉，两端断言必须红。
-    #[test]
-    fn max_new_tokens_is_clamped() {
-        assert_eq!(clamp_max_new_tokens(0), 64);
-        assert_eq!(clamp_max_new_tokens(1024), 1024);
-        assert_eq!(clamp_max_new_tokens(usize::MAX), 8192);
     }
 
     /// 在别的屏拖入文件必须跳回队列，否则用户看不见自己刚给的文件。
@@ -2428,30 +2384,6 @@ mod tests {
             Some("zh".into())
         );
         assert_eq!(reconcile_hotword_group(&store, "en", None), None);
-    }
-
-    /// 重置模型配置只清“按模型记的目录”，不改用户选的尺寸 / 引擎。
-    /// 断骨：删掉 `reset_model_dirs` 里的 `asr_dirs.clear()`，第一条断言变红。
-    #[test]
-    fn reset_model_config_clears_picks_but_keeps_the_choices() {
-        use crate::app::{DirTarget, apply_dir_pick};
-        use oneasr_core::settings::Settings;
-
-        let mut s = Settings::default();
-        let asr = oneasr_core::ModelId::Qwen3Asr17B;
-        s.select_asr_model(asr);
-        apply_dir_pick(&mut s, DirTarget::Asr, PathBuf::from("D:/models/custom"));
-        assert_eq!(s.asr_dir_for(asr), PathBuf::from("D:/models/custom"));
-
-        reset_model_dirs(&mut s);
-
-        assert!(s.asr_dirs.is_empty(), "按模型记的目录没清掉");
-        assert_eq!(s.asr_model, asr.as_str(), "重置配置不该改选中的尺寸");
-        assert_eq!(
-            s.asr_dir_for(asr),
-            oneasr_core::model::resolve_model_dir(asr.as_str()),
-            "目录没有回到安装布局"
-        );
     }
 
     /// 拖文件夹要递归展开，只留媒体与文稿；别的扩展名静静忽略（契约 #2 / #6）。
@@ -2785,18 +2717,6 @@ fn apply_dir_pick(settings: &mut Settings, target: DirTarget, path: PathBuf) {
     }
 }
 
-/// 重置模型配置的纯逻辑（单测直接走这条路径）：清掉按模型记的目录，
-/// 让每个角色回到安装布局，但**保留**用户选的模型尺寸 / 引擎。
-fn reset_model_dirs(settings: &mut Settings) {
-    settings.asr_dirs.clear();
-    settings.aligner_dirs.clear();
-    let asr = oneasr_core::ModelId::parse_asr(&settings.asr_model);
-    let align = oneasr_core::ModelId::parse_aligner(&settings.aligner_model);
-    settings.asr_model_dir = settings.asr_dir_for(asr);
-    settings.aligner_model_dir = settings.aligner_dir_for(align);
-    settings.sensevoice_model_dir = oneasr_core::model::default_sensevoice_model_dir();
-}
-
 /// 下载的幂等键 = **模型 id**，不是角色：不同模型可并行、同模型重复点无效（契约 #45）。
 fn model_download_key(settings: &Settings, which: DownloadTarget) -> String {
     match which {
@@ -3042,21 +2962,33 @@ impl OneAsrApp {
         }
         cx.notify();
     }
-    /// 从指南跳到设置屏的「模型」分区（0 通用 / 1 输出 / 2 模型 / 3 推理 / 4 系统）。
-    pub(crate) fn open_settings_models(&mut self, cx: &mut Context<Self>) {
-        self.open_settings_tab(2, cx);
+    /// 从指南跳到设置屏的「模型」块（0 通用 / 1 输出 / 2 模型 / 3 系统）。
+    pub(crate) fn open_settings_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_section(2, window, cx);
     }
 
-    /// 从指南跳到设置屏的「输出」分区。
-    pub(crate) fn open_settings_output(&mut self, cx: &mut Context<Self>) {
-        self.open_settings_tab(1, cx);
+    /// 从指南跳到设置屏的「输出」块。
+    pub(crate) fn open_settings_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_section(1, window, cx);
     }
 
-    /// 从说明书跳到设置屏的指定分区。
-    pub(crate) fn open_settings_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
+    /// 从说明书跳到设置屏的指定块并滚过去。
+    pub(crate) fn open_settings_section(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.screen = crate::ui::Screen::Settings;
-        self.settings_tab = tab.min(4);
+        self.settings_section = ix.min(3);
+        let scroll = self.settings_scroll.clone();
+        let section = self.settings_section;
         cx.notify();
+        // 设置块这一次才首次渲染；先等它画出，再等一帧让子元素位置进 ScrollHandle。
+        window.on_next_frame(move |window, _| {
+            let scroll = scroll.clone();
+            window.on_next_frame(move |_, _| scroll.scroll_to_top_of_item(section));
+        });
     }
 
     /// 从设置屏的「说明书」按钮或指南首页进入说明书。
@@ -3067,12 +2999,6 @@ impl OneAsrApp {
     ) {
         self.screen = crate::ui::Screen::Guide;
         self.guide_page = crate::ui::guide::Page::Manual(tab);
-        cx.notify();
-    }
-
-    /// 切换设置屏的分区。
-    pub(crate) fn set_settings_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
-        self.settings_tab = ix;
         cx.notify();
     }
 
@@ -3131,10 +3057,9 @@ impl OneAsrApp {
     /// 基线不消费，所以第二次、第三次放弃仍然有效；界面语言是即时生效的
     /// 全局状态，恢复设置后必须一并切回去，否则会出现「界面是中文、分段控件
     /// 显示 English」这种自相矛盾的状态。
-    pub(crate) fn settings_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn settings_discard(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         restore_saved_settings(&mut self.settings, &self.settings_snapshot);
         oneasr_core::i18n::set_ui_lang(self.settings.resolved_ui_language());
-        self.sync_chunk_slider(window, cx);
         self.settings_dirty = false;
         self.notice = Some(Notice::info(crate::i18n::t(L::SETTINGS_DISCARDED)));
         cx.notify();
@@ -3159,12 +3084,11 @@ impl OneAsrApp {
     }
 
     /// 恢复默认：只改内存，保存才落盘（与其它字段一致）。
-    pub(crate) fn settings_reset_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn settings_reset_default(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let keep_ui = self.settings.ui_language.clone();
         self.settings = Settings::default();
         self.settings.ui_language = keep_ui;
         self.settings.normalize();
-        self.sync_chunk_slider(window, cx);
         self.settings_dirty = true;
         self.notice = Some(Notice::info(crate::i18n::t(L::DEFAULTS_RESTORED)));
         cx.notify();
@@ -3405,14 +3329,6 @@ impl OneAsrApp {
             self.edit_sub = None;
             cx.notify();
         }
-    }
-
-    /// 把设置里的秒数同步回 Slider（放弃 / 恢复默认之后）。
-    pub(crate) fn sync_chunk_slider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let seconds = self.settings.chunk_target_seconds as f32;
-        self.chunk_slider.update(cx, |state, cx| {
-            state.set_value(SliderValue::Single(seconds), window, cx);
-        });
     }
 
     /// 选目录（后台线程开对话框）。

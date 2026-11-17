@@ -1,7 +1,7 @@
-//! 设置屏：两栏布局（标签列 + 面板），五个分区。
+//! 设置屏：单页四个设置块；宽屏两列、窄屏一列，滚动区只有一个拥有者。
 //!
 //! 规则来自 `docs/design/screens.md` §7：**一屏一保存**——否则用户不知道改到哪一步算生效。
-//! 保存 / 放弃在顶条右侧，落在磁盘上由 `Settings::save()`（core）负责 normalize。
+//! 保存 / 放弃在顶条右侧（滚动区外，始终可达），落盘由 `Settings::save()` normalize。
 
 use std::rc::Rc;
 
@@ -12,7 +12,6 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::slider::Slider;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -83,52 +82,27 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     .into_any_element()
 }
 
-/// 分页标签：顺序与 `settings_tab` 的下标一致。
-fn tab_labels() -> [&'static str; 5] {
-    [
-        t(L::S_TAB_GENERAL),
-        t(L::S_TAB_OUTPUT),
-        t(L::S_TAB_MODELS),
-        t(L::S_TAB_INFERENCE),
-        t(L::S_TAB_SYSTEM),
-    ]
-}
-
-/// 顶条左侧：设置分区（Tab）。设置屏没有“当前对象”，分区就是它的上下文。
-/// 与保存按钮同一排，内容区从分区标题开始，五个屏的顶栏读法一致。
-pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    // 官方 ButtonGroup：一个轮廓、中间不开口，选中态由组件统一。
-    let buttons: Vec<Button> = tab_labels()
-        .iter()
-        .enumerate()
-        .map(|(ix, label)| {
-            Button::new(ElementId::Name(format!("settings-tab-{ix}").into()))
-                .secondary()
-                .label(*label)
-                .selected(ix == app.settings_tab)
-        })
-        .collect();
-    ButtonGroup::new("settings-tabs")
-        .outline()
-        .children(buttons)
-        .on_click(cx.listener(|this, ixs: &Vec<usize>, _, cx| {
-            if let Some(ix) = ixs.first() {
-                this.set_settings_tab(*ix, cx);
-            }
-        }))
+/// 顶条左侧：一句话说清这一屏怎么生效。
+///
+/// 没有 Tab 之后，顶条不再承担分区导航；分区标题回到各自的块上。
+pub fn context(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
+    div()
+        .text_size(px(fs::META))
+        .text_color(ink.muted)
+        .child(t(L::S_PAGE_HINT))
         .into_any_element()
 }
 
-pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
+pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let s = &app.settings;
     let (asr_status, aligner_status) = app.engine_status();
     let sensevoice_status = app.sensevoice_status();
-    let wide = window.viewport_size().width >= px(1500.0);
-
     // ── 通用 ──────────────────────────────────────────────
     let general = section(
         &ink,
+        "general",
         t(L::S_TAB_GENERAL),
         t(L::S_GENERAL_DESC),
         div()
@@ -184,6 +158,29 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 s.close_to_tray,
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.close_to_tray = on),
+            ))
+            .child(field(
+                &ink,
+                t(L::S_BACKEND),
+                t(L::S_BACKEND_DESC),
+                seg3(
+                    "backend",
+                    [t(L::S_AUTO), "GPU", "CPU"],
+                    match s.backend.as_str() {
+                        "gpu" => 1,
+                        "cpu" => 2,
+                        _ => 0,
+                    },
+                    cx,
+                    |this, ix, cx| {
+                        let v = match ix {
+                            1 => "gpu",
+                            2 => "cpu",
+                            _ => "auto",
+                        };
+                        this.update_settings(cx, |s| s.backend = v.to_owned())
+                    },
+                ),
             )),
     );
 
@@ -197,6 +194,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     // ── 输出 ──────────────────────────────────────────────
     let output = section(
         &ink,
+        "output",
         t(L::S_TAB_OUTPUT),
         t(L::S_OUTPUT_DESC),
         div()
@@ -301,6 +299,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     // ── 模型 ──────────────────────────────────────────────
     let models = section(
         &ink,
+        "models",
         t(L::S_TAB_MODELS),
         t(L::S_MODELS_DESC),
         div()
@@ -369,88 +368,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 t(L::S_SENSEVOICE_STATE),
                 None,
                 download_row(app, DownloadTarget::SenseVoice, &sensevoice_status, cx),
-            ))
-            // 重置属于表单的一部分：和上面三个目录一样走同一条标签/控件轴线，
-            // 不再飘到分区的右下角（宽屏下离标签 900px）。
-            .child(form_row(
-                &ink,
-                t(L::S_MODELS_RESET),
-                Some(t(L::S_MODELS_RESET_DESC)),
-                Button::new("settings-models-reset")
-                    .ghost()
-                    .icon(IconName::RotateCcw)
-                    .label(t(L::S_RESET_ACTION))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.reset_model_config(cx);
-                    })),
-            )),
-    );
-
-    // ── 推理 ──────────────────────────────────────────────
-    let infer = section(
-        &ink,
-        t(L::S_TAB_INFERENCE),
-        t(L::S_INFERENCE_DESC),
-        div()
-            .flex()
-            .flex_col()
-            .child(field(
-                &ink,
-                t(L::S_BACKEND),
-                t(L::S_BACKEND_DESC),
-                seg3(
-                    "backend",
-                    [t(L::S_AUTO), "GPU", "CPU"],
-                    match s.backend.as_str() {
-                        "gpu" => 1,
-                        "cpu" => 2,
-                        _ => 0,
-                    },
-                    cx,
-                    |this, ix, cx| {
-                        let v = match ix {
-                            1 => "gpu",
-                            2 => "cpu",
-                            _ => "auto",
-                        };
-                        this.update_settings(cx, |s| s.backend = v.to_owned())
-                    },
-                ),
-            ))
-            .child(stepper_row(
-                t(L::S_MAX_TOKENS),
-                t(L::S_MAX_TOKENS_DESC),
-                s.max_new_tokens,
-                cx,
-                |this, delta, cx| {
-                    this.update_settings(cx, |s| {
-                        s.max_new_tokens = crate::app::clamp_max_new_tokens(
-                            s.max_new_tokens.saturating_add_signed(delta as isize),
-                        )
-                    })
-                },
-            ))
-            .child(field(
-                &ink,
-                t(L::S_CHUNK_SEC),
-                t(L::S_CHUNK_SEC_DESC),
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S4))
-                    .child(
-                        Slider::new(&app.chunk_slider)
-                            .flex_1()
-                            .accessibility_label(t(L::S_CHUNK_SEC)),
-                    )
-                    .child(
-                        div()
-                            .w(px(64.0))
-                            .text_size(px(fs::META))
-                            .text_color(ink.muted)
-                            .child(i18n::duration_s(s.chunk_target_seconds as u64)),
-                    ),
             )),
     );
 
@@ -458,6 +375,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let config_path = oneasr_core::paths::settings_path();
     let system = section(
         &ink,
+        "system",
         t(L::S_TAB_SYSTEM),
         t(L::S_SYSTEM_DESC),
         div()
@@ -556,155 +474,81 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             )),
     );
 
-    let active = match app.settings_tab {
-        1 => output.into_any_element(),
-        2 => models.into_any_element(),
-        3 => infer.into_any_element(),
-        4 => system.into_any_element(),
-        _ => general.into_any_element(),
-    };
-
-    // 分区内容移过来就能读，不再每次切页都等 240ms 淡入；高频切换保持即时。
-    let active = div().w_full().child(active).into_any_element();
-
-    let body = if wide {
-        div()
-            .w_full()
-            .flex()
-            .items_start()
-            .justify_between()
-            .gap(px(space::S6))
-            .child(div().flex_1().min_w_0().max_w(px(1120.0)).child(active))
-            .child(status_rail(
-                &ink,
-                &asr_status,
-                &aligner_status,
-                &sensevoice_status,
-            ))
-            .into_any_element()
-    } else {
-        div().w_full().child(active).into_any_element()
-    };
-
+    // 四个块是滚动容器的直接子元素：宽屏每行两块、窄屏一块，
+    // 且 scroll_to_top_of_item(section) 的下标与块顺序一一对应。
+    //
+    // 滚动与滚动条都归 `app.settings_scroll`：`overflow_y_scrollbar()` 会在内部
+    // 自建一个 keyed 句柄，外部传进来的那个就跟踪不到，跳转也就失效。
     div()
         .flex_1()
         .min_h_0()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(space::S4))
         .child(
             div()
-                // 每个分区自己的滚动位置：从长表单切到短分区不会停在半截。
-                .id(ElementId::Name(
-                    format!("settings-panel-{}", app.settings_tab).into(),
-                ))
+                .id(ElementId::Name("settings-scroll".into()))
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .overflow_y_scrollbar()
-                .child(body),
+                .flex()
+                .flex_wrap()
+                .items_start()
+                .gap(px(space::S4))
+                .track_scroll(&app.settings_scroll)
+                .overflow_y_scroll()
+                .child(div().flex_1().min_w(px(700.0)).child(general))
+                .child(div().flex_1().min_w(px(700.0)).child(output))
+                .child(div().flex_1().min_w(px(700.0)).child(models))
+                .child(div().flex_1().min_w(px(700.0)).child(system))
+                .vertical_scrollbar(&app.settings_scroll),
         )
         .into_any_element()
 }
 
-/// 宽窗口右栏：当前三个引擎的就绪状态与配置文件。给 1920 宽屏一个稳定的右沿，
-/// 表单本身限宽 1120，避免标签和控件被拉到两端。
-fn status_rail(
+// ── 区块积木 ────────────────────────────────────────────────────
+
+/// 一个设置块：一层表面 + 标题/说明 + 表单行。
+///
+/// 块本身带稳定 id：身份来自领域名而不是翻译后的标题。
+/// 块是滚动容器的直接子元素，指南/说明书按同一顺序滚到对应下标。
+fn section(
     ink: &Ink,
-    asr: &crate::app::EngineStatus,
-    aligner: &crate::app::EngineStatus,
-    sensevoice: &crate::app::EngineStatus,
-) -> Div {
-    let config = oneasr_core::paths::settings_path();
+    id: &'static str,
+    title: &'static str,
+    hint: &'static str,
+    panel: impl IntoElement,
+) -> Stateful<Div> {
     div()
-        .w(px(300.0))
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .gap(px(space::S4))
-        .pt(px(space::S2))
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .font_weight(FontWeight(600.0))
-                .text_color(ink.fg)
-                .child(t(L::S_STATUS)),
-        )
-        .child(rail_row(asr, ink))
-        .child(rail_row(aligner, ink))
-        .child(rail_row(sensevoice, ink))
+        .id(ElementId::Name(format!("settings-block-{id}").into()))
+        .role(Role::Section)
+        .aria_label(title)
+        .w_full()
+        .p(px(space::S4))
+        .bg(ink.surface)
+        .border_1()
+        .border_color(ink.border)
+        .rounded(px(radius::CARD))
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(space::S1))
-                .pt(px(space::S3))
-                .border_t_1()
-                .border_color(ink.border)
                 .child(
                     div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(t(L::S_CONFIG_FILE)),
+                        .text_size(px(fs::SECTION))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(ink.fg)
+                        .child(title),
                 )
                 .child(
                     div()
                         .text_size(px(fs::META))
                         .text_color(ink.muted)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .child(config.display().to_string()),
+                        .child(hint),
                 ),
         )
-}
-
-fn rail_row(status: &crate::app::EngineStatus, ink: &Ink) -> Div {
-    let (state, color) = if status.skipped.is_some() {
-        (t(L::ENGINE_SKIPPED), ink.muted)
-    } else if status.ready {
-        (t(L::S_MODEL_READY), ink.success)
-    } else {
-        (t(L::S_MODEL_MISSING), ink.warn)
-    };
-    div()
-        .flex()
-        .items_center()
-        .gap(px(space::S2))
-        .child(div().size(px(6.0)).rounded_full().bg(color))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_size(px(fs::META))
-                .text_color(ink.fg)
-                .child(status.label.clone()),
-        )
-        .child(div().text_size(px(fs::META)).text_color(color).child(state))
-}
-
-// ── 区块积木 ────────────────────────────────────────────────────
-
-/// 一个设置分区：Tab 已经是标题，内容只保留一条顶线与表单行。
-///
-/// `hint` 参数暂时保留给调用点，但**不渲染**：解释统一放在指南的说明书里。
-fn section(
-    ink: &Ink,
-    title: &'static str,
-    _hint: &'static str,
-    panel: impl IntoElement,
-) -> Stateful<Div> {
-    div()
-        .id(ElementId::Name(format!("sec-{title}").into()))
-        .role(Role::Section)
-        .aria_label(title)
-        .w_full()
-        .pt(px(space::S2))
-        .border_t_1()
-        .border_color(ink.border)
-        .child(panel)
+        .child(div().mt(px(space::S3)).child(panel))
 }
 
 /// 四档转写模型：两档尺寸 × fp16 / int8。量化不再是一个独立开关，
@@ -1070,48 +914,6 @@ fn format_toggle(
                 _ => s.output_ass = *on,
             });
         }))
-}
-
-/// 数字加减行；`hint` 同上，只供说明书使用。
-fn stepper_row(
-    label: &'static str,
-    hint: &'static str,
-    value: usize,
-    cx: &mut Context<OneAsrApp>,
-    on_step: impl Fn(&mut OneAsrApp, i64, &mut Context<OneAsrApp>) + Clone + 'static,
-) -> Div {
-    let ink = ink(cx);
-    let minus = on_step.clone();
-    let control = div()
-        .flex()
-        .items_center()
-        .gap(px(space::S2))
-        .child(
-            Button::new(ElementId::Name(format!("dec-{label}").into()))
-                .ghost()
-                .small()
-                .icon(IconName::Minus)
-                .accessibility_label(t(L::S_STEP_DOWN))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| minus(this, -1, cx))),
-        )
-        .child(
-            div()
-                .w(px(56.0))
-                .flex()
-                .justify_center()
-                .text_size(px(fs::BODY))
-                .text_color(ink.fg)
-                .child(value.to_string()),
-        )
-        .child(
-            Button::new(ElementId::Name(format!("inc-{label}").into()))
-                .ghost()
-                .small()
-                .icon(IconName::Plus)
-                .accessibility_label(t(L::S_STEP_UP))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_step(this, 1, cx))),
-        );
-    form_row(&ink, label, Some(hint), control)
 }
 
 /// 默认识别语言：一次拉开 11 项，当前项打勾；不再“点一次切一个”。

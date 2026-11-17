@@ -354,10 +354,13 @@ pub mod L {
     pub const S_SAVE: Str = Str::new("保存", "Save");
     pub const S_NO_CHANGES: Str = Str::new("没有未保存的更改", "No unsaved changes");
     pub const S_DISCARD: Str = Str::new("放弃", "Discard");
+    pub const S_PAGE_HINT: Str = Str::new(
+        "改完点右上角保存；设置一次保存全部生效",
+        "Click Save when done; one save applies every change",
+    );
     pub const S_TAB_GENERAL: Str = Str::new("通用", "General");
     pub const S_TAB_OUTPUT: Str = Str::new("输出", "Output");
     pub const S_TAB_MODELS: Str = Str::new("模型", "Models");
-    pub const S_TAB_INFERENCE: Str = Str::new("推理", "Inference");
     pub const S_TAB_SYSTEM: Str = Str::new("系统", "System");
 
     // ---- 设置屏：通用 ----
@@ -439,7 +442,6 @@ pub mod L {
     );
     pub const S_ALIGN_DIR: Str = Str::new("对齐模型目录", "Aligner folder");
     pub const S_SENSEVOICE_DIR: Str = Str::new("热词模型目录", "Hotword model folder");
-    pub const S_STATUS: Str = Str::new("当前状态", "Status");
     pub const S_ASR_STATE: Str = Str::new("转写状态", "Recognition status");
     pub const S_ALIGN_STATE: Str = Str::new("对齐状态", "Alignment status");
     pub const S_SENSEVOICE_STATE: Str = Str::new("热词状态", "Hotword status");
@@ -454,19 +456,8 @@ pub mod L {
     );
     pub const S_MODEL_CANCEL: Str = Str::new("取消下载", "Cancel download");
     pub const S_OPEN_FOLDER: Str = Str::new("打开文件夹", "Open folder");
-    pub const S_MODELS_RESET: Str = Str::new("重置模型配置", "Reset model folders");
-    pub const S_RESET_ACTION: Str = Str::new("重置", "Reset");
-    pub const S_MODELS_RESET_DESC: Str = Str::new(
-        "三个角色都回到安装布局，已选的模型不变",
-        "All three roles go back to the install layout; the chosen models stay",
-    );
-    pub const S_MODELS_RESET_DONE: Str = Str::new(
-        "模型目录已回到安装布局，保存后生效",
-        "Model folders are back to the install layout; save to apply",
-    );
 
-    // ---- 设置屏：推理 ----
-    pub const S_INFERENCE_DESC: Str = Str::new("后端与分块参数", "Backend and chunking");
+    // ---- 设置屏：通用（续）----
     pub const S_BACKEND: Str = Str::new("推理后端", "Backend");
     pub const S_BACKEND_DESC: Str = Str::new(
         "自动 = 有显卡用显卡，否则回落到 CPU",
@@ -475,18 +466,6 @@ pub mod L {
     pub const S_AUTO: Str = Str::new("自动", "Auto");
     /// 识别语言 id 查不到时的回退名。
     pub const S_LANG_FALLBACK: Str = Str::new("中文普通话", "Chinese Mandarin");
-    pub const S_MAX_TOKENS: Str = Str::new("单块最大 token", "Max tokens per chunk");
-    pub const S_STEP_DOWN: Str = Str::new("减少", "Decrease");
-    pub const S_STEP_UP: Str = Str::new("增加", "Increase");
-    pub const S_MAX_TOKENS_DESC: Str = Str::new(
-        "每个音频块的最大输出 token；太小会截断长句。",
-        "Maximum output tokens per audio chunk; too small truncates long sentences.",
-    );
-    pub const S_CHUNK_SEC: Str = Str::new("分块目标时长（秒）", "Chunk target (seconds)");
-    pub const S_CHUNK_SEC_DESC: Str = Str::new(
-        "VAD 之后每块的目标长度",
-        "Target length per chunk after VAD",
-    );
 
     // ---- 设置屏：系统 ----
     pub const S_SYSTEM_DESC: Str = Str::new(
@@ -891,17 +870,7 @@ pub mod L {
         "Default: models/SenseVoiceSmall in the install layout",
     );
     pub const M_META_HW_STATE: Str = Str::new("热词功能使用", "Used by hotwords");
-    pub const M_META_MODELS_RESET: Str = Str::new(
-        "只改路径，不删文件",
-        "Changes paths only; files are not deleted",
-    );
     pub const M_META_BACKEND: Str = Str::new("默认：自动", "Default: Auto");
-    pub const M_META_MAX_TOKENS: Str =
-        Str::new("默认：2048 · 范围 64–8192", "Default: 2048 · range 64–8192");
-    pub const M_META_CHUNK: Str = Str::new(
-        "默认：60 秒 · 范围 30–180 秒",
-        "Default: 60 s · range 30–180 s",
-    );
     pub const M_META_UPDATE: Str = Str::new(
         "当前版本显示在控件旁",
         "The current version is shown next to the control",

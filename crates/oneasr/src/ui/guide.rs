@@ -347,7 +347,9 @@ fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> An
         .ghost()
         .icon(IconName::Settings)
         .label(t(L::GUIDE_GO_SETTINGS))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_settings_models(cx)));
+        .on_click(
+            cx.listener(|this, _: &ClickEvent, window, cx| this.open_settings_models(window, cx)),
+        );
     let download_btn = Button::new("guide-download")
         .icon(IconName::Download)
         .label(t(L::GUIDE_DOWNLOAD))
@@ -393,7 +395,9 @@ fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> An
     let output_btn = Button::new("guide-output")
         .icon(IconName::FileText)
         .label(t(L::GUIDE_GO_OUTPUT))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_settings_output(cx)));
+        .on_click(
+            cx.listener(|this, _: &ClickEvent, window, cx| this.open_settings_output(window, cx)),
+        );
     steps = steps.child(step(
         "2",
         formats > 0,

@@ -87,7 +87,7 @@ struct ManualField {
 struct ManualSection {
     title: Str,
     intro: Str,
-    settings_tab: usize,
+    settings_section: usize,
     fields: &'static [ManualField],
 }
 
@@ -95,7 +95,7 @@ const SECTIONS: &[ManualSection] = &[
     ManualSection {
         title: L::S_TAB_GENERAL,
         intro: L::S_GENERAL_DESC,
-        settings_tab: 0,
+        settings_section: 0,
         fields: &[
             ManualField {
                 label: L::S_UI_LANG,
@@ -117,12 +117,17 @@ const SECTIONS: &[ManualSection] = &[
                 body: L::S_TRAY_DESC,
                 meta: L::M_META_TRAY,
             },
+            ManualField {
+                label: L::S_BACKEND,
+                body: L::S_BACKEND_DESC,
+                meta: L::M_META_BACKEND,
+            },
         ],
     },
     ManualSection {
         title: L::S_TAB_OUTPUT,
         intro: L::S_OUTPUT_DESC,
-        settings_tab: 1,
+        settings_section: 1,
         fields: &[
             ManualField {
                 label: L::S_ALONGSIDE,
@@ -159,7 +164,7 @@ const SECTIONS: &[ManualSection] = &[
     ManualSection {
         title: L::S_TAB_MODELS,
         intro: L::S_MODELS_DESC,
-        settings_tab: 2,
+        settings_section: 2,
         fields: &[
             ManualField {
                 label: L::S_ASR_MODEL,
@@ -201,39 +206,12 @@ const SECTIONS: &[ManualSection] = &[
                 body: L::M_SET_HW_STATE,
                 meta: L::M_META_HW_STATE,
             },
-            ManualField {
-                label: L::S_MODELS_RESET,
-                body: L::S_MODELS_RESET_DESC,
-                meta: L::M_META_MODELS_RESET,
-            },
-        ],
-    },
-    ManualSection {
-        title: L::S_TAB_INFERENCE,
-        intro: L::S_INFERENCE_DESC,
-        settings_tab: 3,
-        fields: &[
-            ManualField {
-                label: L::S_BACKEND,
-                body: L::S_BACKEND_DESC,
-                meta: L::M_META_BACKEND,
-            },
-            ManualField {
-                label: L::S_MAX_TOKENS,
-                body: L::S_MAX_TOKENS_DESC,
-                meta: L::M_META_MAX_TOKENS,
-            },
-            ManualField {
-                label: L::S_CHUNK_SEC,
-                body: L::S_CHUNK_SEC_DESC,
-                meta: L::M_META_CHUNK,
-            },
         ],
     },
     ManualSection {
         title: L::S_TAB_SYSTEM,
         intro: L::S_SYSTEM_DESC,
-        settings_tab: 4,
+        settings_section: 3,
         fields: &[
             ManualField {
                 label: L::S_UPDATE,
@@ -376,17 +354,15 @@ fn feature_section(feature: &Feature, ink: &Ink) -> Div {
 fn settings(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
     let mut col = div().w_full().flex().flex_col().gap(px(space::S6));
     for section in SECTIONS {
-        let tab = section.settings_tab;
-        let open = Button::new(ElementId::Name(
-            format!("manual-open-settings-{tab}").into(),
-        ))
-        .ghost()
-        .small()
-        .icon(IconName::Settings)
-        .label(t(L::M_OPEN_SETTINGS))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.open_settings_tab(tab, cx);
-        }));
+        let ix = section.settings_section;
+        let open = Button::new(ElementId::Name(format!("manual-open-settings-{ix}").into()))
+            .ghost()
+            .small()
+            .icon(IconName::Settings)
+            .label(t(L::M_OPEN_SETTINGS))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_settings_section(ix, window, cx);
+            }));
         let mut fields = div().w_full().flex().flex_col();
         for field in section.fields {
             fields = fields.child(field_row(field, ink));
@@ -472,14 +448,14 @@ fn field_row(field: &ManualField, ink: &Ink) -> Div {
 mod tests {
     use super::{FEATURES, ManualTab, SECTIONS};
 
-    /// 三个章节 + 五个设置分区都要有内容；设置字段总数与设置屏对齐。
+    /// 三个章节 + 四个设置块都要有内容；设置字段总数与设置屏对齐。
     #[test]
-    fn manual_covers_every_settings_tab() {
+    fn manual_covers_every_settings_section() {
         assert_eq!(ManualTab::ALL.len(), 3);
-        assert_eq!(SECTIONS.len(), 5);
-        let tabs: Vec<usize> = SECTIONS.iter().map(|s| s.settings_tab).collect();
-        assert_eq!(tabs, vec![0, 1, 2, 3, 4]);
-        assert_eq!(SECTIONS.iter().map(|s| s.fields.len()).sum::<usize>(), 26);
+        assert_eq!(SECTIONS.len(), 4);
+        let sections: Vec<usize> = SECTIONS.iter().map(|s| s.settings_section).collect();
+        assert_eq!(sections, vec![0, 1, 2, 3]);
+        assert_eq!(SECTIONS.iter().map(|s| s.fields.len()).sum::<usize>(), 23);
         for section in SECTIONS {
             assert!(!section.fields.is_empty());
             for field in section.fields {

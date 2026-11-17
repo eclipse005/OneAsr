@@ -93,8 +93,8 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
                     .ghost()
                     .small()
                     .label(t(L::GUIDE_GO_SETTINGS))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.open_settings_models(cx);
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.open_settings_models(window, cx);
                     })),
             )
     });
