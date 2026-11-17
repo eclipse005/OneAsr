@@ -253,6 +253,14 @@ fn subpage_context(
                 .label(back)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.guide_back(cx))),
         )
+        // 上一级与当前页之间的分隔：只有「← 指南 说明书」时，用户分不清
+        // 这两个词哪个是位置、哪个能点。
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child("/"),
+        )
         .child(
             div()
                 .text_size(px(fs::BODY))

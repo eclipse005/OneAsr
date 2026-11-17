@@ -26,8 +26,11 @@ use crate::design::tokens::{fs, radius, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 
-/// 正文最大宽度：三列表在这个量宽之外会散成两端。
-const CONTENT_MAX: f32 = 1080.0;
+/// 整页（tab 行 + 正文）的最大宽度。
+///
+/// 限宽是阅读需要；对齐方式决定全屏下**谁**在留白：贴在侧栏边上时右侧会空出
+/// 三分之一，看着像没排满。整块居中后两侧一起留白，重心回到中间。
+const PAGE_MAX: f32 = 1120.0;
 /// 两列参数表 / 两列卡片要的窗口宽度；再窄就把说明并到标签下面。
 const TWO_COLUMN_MIN_VIEWPORT: f32 = 1180.0;
 /// 参数表第一列（参数名）。
@@ -87,16 +90,16 @@ const FEATURES: &[Feature] = &[
         points: &[L::M_F_HW_1, L::M_F_HW_2, L::M_F_HW_3, L::M_F_HW_4],
     },
     Feature {
-        icon: IconName::FolderClock,
-        title: L::NAV_HISTORY,
-        body: L::M_F_HIST_BODY,
-        points: &[L::M_F_HIST_1, L::M_F_HIST_2, L::M_F_HIST_3],
-    },
-    Feature {
         icon: IconName::ChartColumn,
         title: L::NAV_STATS,
         body: L::M_F_STATS_BODY,
         points: &[L::M_F_STATS_1, L::M_F_STATS_2, L::M_F_STATS_3],
+    },
+    Feature {
+        icon: IconName::FolderClock,
+        title: L::NAV_HISTORY,
+        body: L::M_F_HIST_BODY,
+        points: &[L::M_F_HIST_1, L::M_F_HIST_2, L::M_F_HIST_3],
     },
 ];
 
@@ -282,9 +285,19 @@ pub fn render(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(space::S4))
-        .child(tabs)
-        .child(body)
+        .items_center()
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .max_w(px(PAGE_MAX))
+                .flex()
+                .flex_col()
+                .gap(px(space::S4))
+                .child(tabs)
+                .child(body),
+        )
         .into_any_element()
 }
 
@@ -316,9 +329,10 @@ fn scroll(app: &OneAsrApp, id: &'static str, content: impl IntoElement) -> AnyEl
         .flex_1()
         .min_h_0()
         .w_full()
+        .px(px(space::S5))
         .track_scroll(&app.manual_scroll)
         .overflow_y_scroll()
-        .child(div().w_full().max_w(px(CONTENT_MAX)).child(content))
+        .child(div().w_full().child(content))
         .vertical_scrollbar(&app.manual_scroll)
         .into_any_element()
 }
@@ -544,11 +558,9 @@ fn field_row(field: &ManualField, wide: bool, ink: &Ink) -> Div {
                 div()
                     .w(px(META_COL))
                     .flex_shrink_0()
-                    .text_size(px(fs::META))
-                    .text_color(ink.faint)
                     .font_features(crate::design::tabular())
                     .whitespace_normal()
-                    .child(t(field.meta)),
+                    .child(meta_value(t(field.meta), ink)),
             );
     } else {
         // 窄窗没有列可言：说明和默认值排到标签下面，但仍是两段分明的内容。
@@ -568,13 +580,39 @@ fn field_row(field: &ManualField, wide: bool, ink: &Ink) -> Div {
                 )
                 .child(
                     div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
                         .font_features(crate::design::tabular())
                         .whitespace_normal()
-                        .child(t(field.meta)),
+                        .child(meta_value(t(field.meta), ink)),
                 ),
         );
+    }
+    row
+}
+
+/// 默认 · 范围：前者是「这次的取值」，后者是「还能选什么」。
+///
+/// 两种信息同级同色时整列只能被逐字读完；默认值加粗、范围退成浅色，
+/// 扫一列就能先抓默认值，需要时再看范围。
+fn meta_value(text: &str, ink: &Ink) -> Div {
+    let (head, tail) = match text.split_once(" · ") {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (text, None),
+    };
+    let mut row = div()
+        .flex()
+        .items_baseline()
+        .gap(px(space::S1))
+        .text_size(px(fs::META))
+        .child(
+            div()
+                .text_color(ink.fg)
+                .font_weight(FontWeight(600.0))
+                .child(head.to_owned()),
+        );
+    if let Some(tail) = tail {
+        row = row
+            .child(div().text_color(ink.faint).child("·"))
+            .child(div().text_color(ink.faint).child(tail.to_owned()));
     }
     row
 }
