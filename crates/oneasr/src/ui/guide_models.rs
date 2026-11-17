@@ -210,7 +210,8 @@ fn front_face(card: &'static ModelCard, ink: &Ink, lang: UiLang) -> Vec<FaceLaye
     let name = card.id.label(lang);
     let type_label = t(card.type_label);
     let summary = t(card.summary);
-    let summary_lines = wrap_text(summary, 300.0, 12.0, 2);
+    // 卡面上的「特点」只有一行：超过一行就不是特点，是说明。
+    let summary_lines = wrap_text(summary, 300.0, 15.0, 1);
     let tag = card.quant.map(t);
     let align = type_label == t(L::MODEL_TYPE_ALIGN);
 
@@ -287,18 +288,19 @@ fn front_face(card: &'static ModelCard, ink: &Ink, lang: UiLang) -> Vec<FaceLaye
     };
 
     let mut text = String::new();
-    text.push_str(&svg_text(16.0, 238.0, 14.0, 600, 1.0, "start", name));
-    text.push_str(&svg_text(16.0, 258.0, 12.0, 400, 0.72, "start", type_label));
+    text.push_str(&svg_text(16.0, 238.0, 17.0, 600, 1.0, "start", name));
+    text.push_str(&svg_text(16.0, 259.0, 11.5, 400, 0.72, "start", type_label));
     if let Some(tag_text) = tag_text {
         text.push_str(&tag_text);
     }
+    let mut tagline = String::new();
     for (line_index, line) in summary_lines.iter().enumerate() {
-        text.push_str(&svg_text(
+        tagline.push_str(&svg_text(
             16.0,
-            280.0 + line_index as f32 * 18.0,
-            12.0,
-            400,
-            0.72,
+            292.0 + line_index as f32 * 20.0,
+            16.0,
+            600,
+            1.0,
             "start",
             line,
         ));
@@ -312,8 +314,8 @@ fn front_face(card: &'static ModelCard, ink: &Ink, lang: UiLang) -> Vec<FaceLaye
         (121.0, t(L::MODEL_USAGE), t(card.usage)),
         (226.0, t(L::MODEL_WHEN), t(card.when)),
     ] {
-        text.push_str(&svg_text(x, 366.0, 11.0, 400, 0.72, "start", label));
-        text.push_str(&svg_text(x, 388.0, 14.0, 500, 1.0, "start", value));
+        text.push_str(&svg_text(x, 366.0, 11.5, 400, 0.72, "start", label));
+        text.push_str(&svg_text(x, 390.0, 15.5, 500, 1.0, "start", value));
     }
     text.push_str(
         r##"<rect x="0.5" y="0.5" width="335" height="469" rx="9.5" fill="none" stroke="#000" stroke-width="1" stroke-opacity="0.14"/>"##,
@@ -335,6 +337,11 @@ fn front_face(card: &'static ModelCard, ink: &Ink, lang: UiLang) -> Vec<FaceLaye
         FaceLayer {
             data: svg_document(&tag_body),
             color: ink.accent_soft,
+        },
+        // 特点单独一层：强调色 + 16px，正面第一眼看到的是它，不是型号名。
+        FaceLayer {
+            data: svg_document(&tagline),
+            color: ink.accent,
         },
         FaceLayer {
             data: svg_document(&text),

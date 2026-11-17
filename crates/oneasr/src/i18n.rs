@@ -632,29 +632,20 @@ pub mod L {
     pub const MODEL_SOURCE_CTC: Str = Str::new("Meta Omnilingual ASR", "Meta Omnilingual ASR");
     pub const MODEL_SOURCE_SENSEVOICE: Str =
         Str::new("SenseVoice 官方模型卡", "SenseVoice official model card");
-    pub const MODEL_06B_SUMMARY: Str = Str::new(
-        "轻量、低显存；适合短音频与日常转写。",
-        "Light and low-VRAM; good for short audio and everyday transcription.",
-    );
+    pub const MODEL_06B_SUMMARY: Str = Str::new("又快又省显存", "Fast, low VRAM");
     pub const MODEL_06B_FIT_1: Str = Str::new("短音频、清晰人声", "Short audio, clear speech");
     pub const MODEL_06B_FIT_2: Str = Str::new("低显存机器", "Low-VRAM machines");
     pub const MODEL_06B_FIT_3: Str = Str::new("日常快速转写", "Everyday quick transcription");
     pub const MODEL_06B_AVOID_1: Str = Str::new("强噪声、长会议", "Heavy noise, long meetings");
     pub const MODEL_06B_AVOID_2: Str =
         Str::new("需要最高精度的场景", "Cases that need maximum accuracy");
-    pub const MODEL_17B_SUMMARY: Str = Str::new(
-        "更大的 Qwen3-ASR；长音频、噪声与更高精度的选择。",
-        "The larger Qwen3-ASR; for long audio, noise, and higher accuracy.",
-    );
+    pub const MODEL_17B_SUMMARY: Str = Str::new("更准，扛长音频", "Most accurate");
     pub const MODEL_17B_FIT_1: Str = Str::new("长音频、会议", "Long audio, meetings");
     pub const MODEL_17B_FIT_2: Str = Str::new("噪声环境", "Noisy recordings");
     pub const MODEL_17B_FIT_3: Str = Str::new("更高精度优先", "Accuracy first");
     pub const MODEL_17B_AVOID_1: Str = Str::new("低显存机器", "Low-VRAM machines");
     pub const MODEL_17B_AVOID_2: Str = Str::new("只做快速草稿", "Quick drafts only");
-    pub const MODEL_CTC_SUMMARY: Str = Str::new(
-        "整段文稿强制对齐；文稿匹配固定用它。",
-        "Whole-script forced alignment; transcript matching always uses it.",
-    );
+    pub const MODEL_CTC_SUMMARY: Str = Str::new("整段一次对齐", "Whole-script alignment");
     pub const MODEL_CTC_FIT_1: Str = Str::new("整段文稿对齐", "Whole-script alignment");
     pub const MODEL_CTC_FIT_2: Str =
         Str::new("长句、连续语音", "Long sentences, continuous speech");
@@ -663,18 +654,12 @@ pub mod L {
         "需要其它对齐策略",
         "When another alignment strategy is required",
     );
-    pub const MODEL_QWEN_ALIGN_SUMMARY: Str = Str::new(
-        "默认对齐器；Ultra 微调加 Local Head，把边界细化到 10 ms。",
-        "The default aligner; Ultra fine-tune with Local Head refines boundaries to 10 ms.",
-    );
+    pub const MODEL_QWEN_ALIGN_SUMMARY: Str = Str::new("边界细到 10 ms", "10 ms boundaries");
     pub const MODEL_QWEN_ALIGN_FIT_1: Str = Str::new("逐字时间轴", "Per-character timing");
     pub const MODEL_QWEN_ALIGN_FIT_2: Str = Str::new("新任务（默认）", "New tasks (the default)");
     pub const MODEL_QWEN_ALIGN_AVOID_1: Str =
         Str::new("整段文稿匹配", "Whole-script transcript matching");
-    pub const MODEL_SENSEVOICE_SUMMARY: Str = Str::new(
-        "轻量多语识别；热词的第一趟粗转。",
-        "Light multilingual recognition; the first pass for hotwords.",
-    );
+    pub const MODEL_SENSEVOICE_SUMMARY: Str = Str::new("轻量，多语种", "Light and multilingual");
     pub const MODEL_SENSEVOICE_FIT_1: Str = Str::new("热词粗转", "Hotword first pass");
     pub const MODEL_SENSEVOICE_FIT_2: Str = Str::new("多语短句", "Short multilingual clips");
     pub const MODEL_SENSEVOICE_FIT_3: Str = Str::new("低占用", "Low footprint");
