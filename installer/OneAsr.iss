@@ -1,4 +1,4 @@
-; OneAsr Windows installer (Inno Setup 6)
+﻿; OneAsr Windows installer (Inno Setup 6)
 ; Single product package — wgpu GPU + CPU in one binary.
 ; Stage payload: scripts/pack-release.ps1 → dist\OneAsr\
 ;
@@ -38,9 +38,13 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=commandline
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+; 不写这条时，卸载项显示的是 AppVerName（带版本号「OneAsr 2.0.0」）。
+UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\{#MyAppExeName}
 SetupIconFile=..\assets\icons\app-icon.ico
-DisableDirPage=no
+; auto：首次安装仍可选目录；覆盖安装（同一个 AppId 再跑一遍安装包，Inno 没有独立的
+; 「升级」路径）沿用上次目录，不再重复问一次。
+DisableDirPage=auto
 SetupLogging=yes
 
 [Languages]
@@ -69,5 +73,10 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-; Keep models/output/runs for the user; only remove settings.
+; 卸载只清理程序自产的设置与日志（Inno 默认不碰 [Files] 之外的文件，这里要显式列）。
+; models / output / history / hotword.json / stats.jsonl 是用户数据，留在原地：
+; 重装后模型（本机实测 7.5 GB）与热词库可直接复用，不必重新下载。
 Type: files; Name: "{app}\settings.json"
+Type: files; Name: "{app}\oneasr-error.log"
+Type: files; Name: "{app}\oneasr-error.log.old"
+Type: files; Name: "{app}\oneasr-task-*.log"
