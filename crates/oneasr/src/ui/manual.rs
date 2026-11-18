@@ -636,6 +636,34 @@ mod tests {
         }
     }
 
+    /// 「字幕长度」说明里写死的数字必须与管线一致（中文 16 / 22 / 28 字）。
+    ///
+    /// 断骨：把 `M_SET_SEGMENT` 里的 22 改成 20，这条会指出来缺哪个数字。
+    #[test]
+    fn segment_numbers_match_the_pipeline_budget() {
+        use crate::i18n::{L, t};
+        use oneasr_core::sentence_boundary::subtitle_line_budget;
+
+        let limits: Vec<u32> = ["short", "standard", "loose"]
+            .iter()
+            .map(|id| subtitle_line_budget(id, "zh").limit)
+            .collect();
+        assert_eq!(limits, vec![16, 22, 28]);
+
+        let body = t(L::M_SET_SEGMENT);
+        for limit in &limits {
+            assert!(
+                body.contains(&limit.to_string()),
+                "说明里缺 {limit}：{body}"
+            );
+        }
+        let meta = t(L::M_META_SEGMENT);
+        assert!(
+            meta.contains(&limits[1].to_string()),
+            "默认值不是标准档：{meta}"
+        );
+    }
+
     /// 功能章要覆盖五个功能，每项都要有说明和至少一条要点。
     #[test]
     fn manual_features_cover_the_product() {

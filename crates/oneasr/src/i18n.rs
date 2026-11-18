@@ -423,13 +423,13 @@ pub mod L {
 
     // ---- 设置屏：模型 ----
     pub const S_MODELS_DESC: Str = Str::new(
-        "转写、对齐、热词粗转各自的权重目录",
-        "Weight folders for recognition, alignment and hotword recall",
+        "转写、对齐、热词粗转各自的模型目录",
+        "Model folders for recognition, alignment and hotword recall",
     );
     pub const S_ASR_MODEL: Str = Str::new("转写模型", "Recognition model");
     pub const S_ASR_MODEL_DESC: Str = Str::new(
-        "尺寸与量化决定速度、精度与显存；每个变体各记一个目录",
-        "Size and quantization set speed, accuracy and VRAM; each variant keeps its own folder",
+        "尺寸与量化决定速度、精度与显存；每个模型各记一个目录",
+        "Size and quantization set speed, accuracy and VRAM; each model keeps its own folder",
     );
     pub const S_ASR_DIR: Str = Str::new("转写模型目录", "Recognition folder");
     pub const S_ALIGN_MODEL: Str = Str::new("对齐模型", "Aligner model");
@@ -443,7 +443,7 @@ pub mod L {
     pub const S_ALIGN_STATE: Str = Str::new("对齐状态", "Alignment status");
     pub const S_SENSEVOICE_STATE: Str = Str::new("热词状态", "Hotword status");
     pub const S_MODEL_READY: Str = Str::new("已就绪", "Ready");
-    pub const S_MODEL_MISSING: Str = Str::new("权重不在位", "Weights missing");
+    pub const S_MODEL_MISSING: Str = Str::new("模型文件缺失", "Model files missing");
     pub const S_MODEL_NOT_NEEDED: Str =
         Str::new("当前输出格式不需要它", "Not needed by the current formats");
     pub const S_MODEL_DOWNLOAD: Str = Str::new("下载模型", "Download model");
@@ -660,8 +660,8 @@ pub mod L {
     // ---- 指南 · 说明书 ----
     pub const M_TITLE: Str = Str::new("说明书", "Manual");
     pub const M_DESC: Str = Str::new(
-        "功能、参数与默认值，一页查清",
-        "Features, settings and defaults in one place",
+        "功能、参数与默认值，随时查",
+        "Features, settings and defaults, whenever you need them",
     );
     pub const M_TAB_FEATURES: Str = Str::new("功能", "Features");
     pub const M_TAB_SETTINGS: Str = Str::new("参数", "Settings");
@@ -688,7 +688,7 @@ pub mod L {
     );
     pub const M_F_QUEUE_3: Str = Str::new(
         "「全部开始」只跑待处理行；删行与清空可撤销。",
-        "Start all picks pending rows; removing rows can be undone.",
+        "\"Start all\" runs every pending row; removing rows can be undone.",
     );
     pub const M_F_QUEUE_4: Str = Str::new(
         "↑↓ 选行，Enter 开始或停止，Ctrl+O 添加。",
@@ -708,15 +708,15 @@ pub mod L {
     );
     pub const M_F_TR_3: Str = Str::new(
         "竖线是目标字幕长度，拖动按整字吸附，仅本次会话。",
-        "The guide marks target length; snapping lasts this session.",
+        "The vertical line marks the target line length; dragging snaps to whole characters (this session only).",
     );
     pub const M_F_TR_4: Str = Str::new(
         "写回 SRT 要求行数与时间码对得上。",
         "Writing SRT requires the line count to match the timecodes.",
     );
     pub const M_F_HW_BODY: Str = Str::new(
-        "用拼音召回同音词，提升中文专有名词识别。",
-        "Pinyin recall catches similar-sounding Chinese names.",
+        "用拼音召回同音词，提升中文专有名词识别（仅中文/粤语）。",
+        "Pinyin recall catches Chinese proper nouns that sound alike (Chinese/Cantonese only).",
     );
     pub const M_F_HW_1: Str = Str::new(
         "顶部 Tab 是词组；一组可设为新任务默认。",
@@ -731,8 +731,8 @@ pub mod L {
         "Only Save writes to disk; unsaved changes block quitting.",
     );
     pub const M_F_HW_4: Str = Str::new(
-        "粗转由 SenseVoiceSmall 跑，未就绪先下载。",
-        "SenseVoiceSmall runs the first pass; download it first.",
+        "先用 SenseVoiceSmall 听一遍找同音词；没装先下载。",
+        "A quick first pass with SenseVoiceSmall finds the sound-alikes; download it first.",
     );
     pub const M_F_HIST_BODY: Str = Str::new(
         "只留成功任务的本地副本，源文件移走也能再导出。",
@@ -763,8 +763,8 @@ pub mod L {
         "Distribution by month, weekday and language; a 30-day trend.",
     );
     pub const M_F_STATS_3: Str = Str::new(
-        "零显示 0，缺失显示 —；会话只列最近完成。",
-        "Zeros print 0, missing values print —; the session lists recent work.",
+        "没有数据显示 0；不适用显示 —；会话只列最近完成。",
+        "Missing data prints 0; not-applicable prints —; the session lists recent work.",
     );
 
     // ---- 说明书 · 参数（说明列：怎么变、什么时候生效）----
@@ -789,62 +789,62 @@ pub mod L {
         "Auto = use the GPU when there is one, otherwise CPU.",
     );
     pub const M_SET_ALONGSIDE: Str = Str::new(
-        "成品写在源文件旁边；关闭后写到指定目录。",
-        "Output lands next to the source; off writes to the folder below.",
+        "字幕写在源文件旁边；关闭后写到指定目录。",
+        "Subtitles land next to the source; off writes to the folder below.",
     );
     pub const M_SET_OUTPUT_DIR: Str = Str::new(
-        "不同源保存时，成品写到这里。",
-        "Where output goes when not saving next to the source.",
+        "不同源保存时，字幕写到这里。",
+        "Where subtitles go when not saving next to the source.",
     );
     pub const M_SET_FORMATS: Str = Str::new(
-        "可多选；SRT 与 ASS 需要对齐器，纯 TXT 不需要。",
-        "Any combination; SRT and ASS need the aligner, TXT does not.",
+        "可多选；SRT/ASS 要打轴，纯 TXT 不用。",
+        "Any combination; SRT/ASS need alignment, TXT does not.",
     );
     pub const M_SET_POLISH: Str = Str::new(
         "只改标点与空格，不动文字。",
         "Touches punctuation and spacing only, never the words.",
     );
     pub const M_SET_HAN: Str = Str::new(
-        "仅中文与粤语可选原文、简体或繁体。",
-        "Chinese and Cantonese can keep the original, Simplified or Traditional.",
+        "只对中文/粤语生效：保留原文、简体或繁体。",
+        "Applies to Chinese/Cantonese only: keep original, Simplified or Traditional.",
     );
     pub const M_SET_SEGMENT: Str = Str::new(
-        "按字数断长行，短行不动。",
-        "Breaks long lines by character count; short lines stay.",
+        "目标行长：中文 16 / 22 / 28 字，英文按词。",
+        "Target line length: 16 / 22 / 28 CJK chars, or words in English.",
     );
     pub const M_SET_ASR_MODEL: Str = Str::new(
         "尺寸与量化决定速度、精度与显存。",
         "Size and quantization set speed, accuracy and VRAM.",
     );
     pub const M_SET_ASR_DIR: Str = Str::new(
-        "该变体自己的目录，选完原样记住。",
-        "This variant's own folder; a pick is remembered as-is.",
+        "每个转写模型各记一个目录；选完原样记住。",
+        "Each recognition model keeps its own folder; picks are used as-is.",
     );
     pub const M_SET_ASR_STATE: Str = Str::new(
-        "权重不全时这里给下载入口。",
-        "Offers a download action when the weights are incomplete.",
+        "模型文件不全时，这里给下载入口。",
+        "Shows a download button when model files are missing.",
     );
     pub const M_SET_ALIGN_MODEL: Str = Str::new(
         "Qwen 逐字打轴；CTC 帧同步，文稿匹配固定用它。",
         "Qwen aligns per character; CTC is frame-synchronous and used for scripts.",
     );
     pub const M_SET_ALIGN_DIR: Str = Str::new(
-        "对齐模型的本地目录。",
-        "Local folder for the aligner model.",
+        "每个对齐模型各记一个目录；选完原样记住。",
+        "Each aligner keeps its own folder; picks are used as-is.",
     );
-    pub const M_SET_ALIGN_STATE: Str = Str::new(
-        "只出 TXT 时不需要对齐器。",
-        "Not needed when only TXT is written.",
-    );
+    pub const M_SET_ALIGN_STATE: Str =
+        Str::new("纯 TXT 输出用不到它。", "Not needed for TXT-only runs.");
     pub const M_SET_HW_DIR: Str = Str::new(
         "热词粗转用，只有中文任务需要。",
         "Used by the hotword first pass; Chinese tasks only.",
     );
-    pub const M_SET_HW_STATE: Str =
-        Str::new("权重不全时先下载。", "Download first when incomplete.");
+    pub const M_SET_HW_STATE: Str = Str::new(
+        "模型文件不全时先下载。",
+        "Download first when files are missing.",
+    );
     pub const M_SET_UPDATE: Str = Str::new(
         "只检查不下载；有新版本时打开发布页。",
-        "Checks only; a new version opens the release page.",
+        "Only checks; opens the release page when a newer version exists.",
     );
     pub const M_SET_CONFIG: Str = Str::new(
         "全部设置写在这一个文件里。",
@@ -895,9 +895,12 @@ pub mod L {
     pub const M_META_ALIGN_STATE: Str = Str::new("纯 TXT 可跳过", "Skipped for TXT-only");
     pub const M_META_HW_DIR: Str = Str::new("models/SenseVoiceSmall", "models/SenseVoiceSmall");
     pub const M_META_HW_STATE: Str = Str::new("缺文件 → 先下载", "Missing → download first");
-    pub const M_META_UPDATE: Str = Str::new("当前版本在控件旁", "Version shown inline");
-    pub const M_META_CONFIG: Str = Str::new("保存时写入", "Written on save");
-    pub const M_META_LOG: Str = Str::new("清空不可撤销", "Clearing is final");
+    pub const M_META_UPDATE: Str = Str::new("手动检查 · 不自动更新", "Manual · never auto-updates");
+    pub const M_META_CONFIG: Str = Str::new("JSON · 随保存写入", "JSON · written on save");
+    pub const M_META_LOG: Str = Str::new(
+        "oneasr-error.log · 保留 1 份 .old",
+        "oneasr-error.log · one .old kept",
+    );
     pub const M_META_RESET: Str = Str::new("界面语言保留", "Locale is kept");
 }
 
@@ -970,7 +973,7 @@ pub fn quit_body(parts: &[String], running: bool) -> String {
 /// 队列顶部的阻止横幅：短原因 + 下一步。
 pub fn queue_blocked(short: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("模型还没就绪（{short}）。先选择目录或下载权重，再开始。"),
+        UiLang::Zh => format!("模型还没就绪（{short}）。先选择目录或下载模型，再开始。"),
         UiLang::En => {
             format!("Models are not ready ({short}). Choose a folder or download weights first.")
         }
@@ -1392,8 +1395,8 @@ pub fn transcript_rate(rate: f64, cjk: bool) -> String {
 /// `已选 2 种（SRT / TXT / ASS 至少一种）` / `2 selected (at least one of SRT / TXT / ASS)`。
 pub fn guide_formats(n: usize) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("已选 {n} 种（SRT / TXT / ASS 至少一种）"),
-        UiLang::En => format!("{n} selected (at least one of SRT / TXT / ASS)"),
+        UiLang::Zh => format!("已选 {n} 种"),
+        UiLang::En => format!("{n} selected"),
     }
 }
 
