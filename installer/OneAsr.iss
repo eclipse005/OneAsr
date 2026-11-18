@@ -79,4 +79,5 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChang
 Type: files; Name: "{app}\settings.json"
 Type: files; Name: "{app}\oneasr-error.log"
 Type: files; Name: "{app}\oneasr-error.log.old"
+Type: files; Name: "{app}\oneasr-serve.log"
 Type: files; Name: "{app}\oneasr-task-*.log"

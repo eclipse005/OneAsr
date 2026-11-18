@@ -177,6 +177,15 @@ struct Manifest {
     aligner_model: String,
 }
 
+/// 某个源文件对应的 work 目录名（`<stem>-<hash8>`）。
+///
+/// 界面在启动 GC 时要算出"哪些断点是队列里还活着的"，用的是同一个函数，
+/// 不能各写一份哈希。
+pub fn work_dir_name(source: &Path) -> String {
+    let identity = source_identity(source);
+    format!("{}-{}", media_stem(source), identity.hash)
+}
+
 /// 一条任务的断点目录。`open` 之后目录一定存在、manifest 一定对应当前设置。
 #[derive(Debug)]
 pub struct WorkStore {
@@ -217,15 +226,20 @@ impl WorkStore {
             manifest,
             committed: BTreeMap::new(),
         };
-        if let Some(existing) = store.read_manifest()
-            && !existing.same_inputs(&store.manifest)
-        {
-            crate::diagnostics::trace_log(format!(
-                "task: inputs changed, discarding {}",
-                store.dir.display()
-            ));
-            store.wipe();
-            fs::create_dir_all(&store.dir)?;
+        if let Some(existing) = store.read_manifest() {
+            if existing.same_inputs(&store.manifest) {
+                // 转码时长不在初始化参数里，必须从旧 manifest 继承——否则每次
+                // 打开都把 `duration_secs` 抹成 null，`plan.json` 会被判成过期，
+                // 续跑等于白续（2026-11-18 实测）。
+                store.manifest.duration_secs = existing.duration_secs;
+            } else {
+                crate::diagnostics::trace_log(format!(
+                    "task: inputs changed, discarding {}",
+                    store.dir.display()
+                ));
+                store.wipe();
+                fs::create_dir_all(&store.dir)?;
+            }
         }
         store.write_manifest();
         store.committed = store.read_journal();
@@ -302,9 +316,13 @@ impl WorkStore {
     pub fn load_plan(&self) -> Option<PlanRecord> {
         let text = fs::read_to_string(self.path(PLAN)).ok()?;
         let plan: PlanRecord = serde_json::from_str(&text).ok()?;
-        if Some(plan.duration_secs) != self.manifest.duration_secs
-            || plan.chunk_sec != self.manifest.chunk_sec
-        {
+        // 时长没记下来（老断点 / 上次被旧版本抹掉）不该让规划作废：只要分段时长
+        // 一致，plan 里的块边界就仍然可用。时长一记为已知，就必须严格对上。
+        let duration_ok = self
+            .manifest
+            .duration_secs
+            .is_none_or(|known| known == plan.duration_secs);
+        if !duration_ok || plan.chunk_sec != self.manifest.chunk_sec {
             return None;
         }
         Some(plan)
@@ -586,6 +604,102 @@ pub struct PlanRecord {
     pub chunks: Vec<(f32, f32)>,
     pub speech_segments: Vec<(f64, f64)>,
     pub multi_chunk: bool,
+}
+
+// ── 队列持久化（tasks/index.json）───────────────────────────────
+
+/// 队列里一行（落盘形态）。
+///
+/// 只存**任务身份与用户设置**，不存运行期状态：`status` 只有
+/// `pending` / `queued` / `running` 三种会落盘，读回来一律归一到
+/// 「待处理」，被中断的那一行单独标记。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueueRecord {
+    pub id: String,
+    pub path: String,
+    pub name: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub duration_secs: Option<f64>,
+    #[serde(default = "default_language")]
+    pub language: String,
+    #[serde(default)]
+    pub hotword_group: Option<String>,
+    #[serde(default)]
+    pub transcript: Option<String>,
+    #[serde(default)]
+    pub output_file: Option<String>,
+    /// `pending` / `queued` / `running`。
+    #[serde(default = "default_status")]
+    pub status: String,
+    #[serde(default)]
+    pub queue_seq: Option<u64>,
+}
+
+fn default_language() -> String {
+    "zh".to_owned()
+}
+
+fn default_status() -> String {
+    "pending".to_owned()
+}
+
+/// 读回来的状态：是否被中断（上次在跑），以及归一到「待处理」后的状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestoredStatus {
+    /// 上次退出时它正在跑 → 行要显示「中断」，按钮显示「继续」。
+    pub interrupted: bool,
+}
+
+impl QueueRecord {
+    /// 恢复语义：`running` 是中断，`queued` 退回待处理，`pending` 不动。
+    ///
+    /// 为什么 `running` 一定是中断：单实例串行，程序在跑的时候写下的
+    /// `running` 只可能是上一次没善终留下的。
+    pub fn restored(&self) -> RestoredStatus {
+        RestoredStatus {
+            interrupted: self.status == "running",
+        }
+    }
+}
+
+/// `{data_root}/tasks/index.json` 里读出来的队列；文件坏了当空队列。
+pub fn load_index(data_root: &Path) -> Vec<QueueRecord> {
+    let path = index_path(data_root);
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let value: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(value) => value,
+        Err(error) => {
+            crate::diagnostics::trace_log(format!("queue index unreadable: {error}"));
+            return Vec::new();
+        }
+    };
+    value
+        .get("tasks")
+        .and_then(|tasks| serde_json::from_value::<Vec<QueueRecord>>(tasks.clone()).ok())
+        .unwrap_or_default()
+}
+
+/// 原子写队列；失败只写日志（下一次结构性变化会重写一遍）。
+pub fn save_index(data_root: &Path, records: &[QueueRecord]) {
+    let path = index_path(data_root);
+    if let Some(parent) = path.parent()
+        && fs::create_dir_all(parent).is_err()
+    {
+        return;
+    }
+    let Ok(bytes) = serde_json::to_vec_pretty(&serde_json::json!({
+        "v": 1,
+        "tasks": records,
+    })) else {
+        return;
+    };
+    if let Err(error) = write_atomic(&path, &bytes) {
+        crate::diagnostics::trace_log(format!("queue index write failed: {error}"));
+    }
 }
 
 // ── 历史落盘 ─────────────────────────────────────────────────────
@@ -962,6 +1076,80 @@ mod tests {
         let report = gc_work(&root, &keep, Duration::from_secs(7 * 24 * 3600), later);
         assert!(report.removed.iter().any(|p| p.ends_with(&stale_name)));
         assert!(kept.dir().exists(), "队列里还有的任务不能被 GC");
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 重开不能把转码时长抹掉（否则 plan 被判过期，续跑白续）。
+    ///
+    /// 断骨：把 `open` 里继承 `duration_secs` 的那行删掉，第二个断言变红。
+    #[test]
+    fn reopen_keeps_the_recorded_duration() {
+        let root = temp_dir("duration");
+        let source = source_file(&root);
+        let mut store =
+            WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
+        store.set_duration(12.0);
+        store.save_plan(&PlanRecord {
+            duration_secs: 12.0,
+            chunk_sec: store.manifest.chunk_sec,
+            chunks: vec![(0.0, 12.0)],
+            speech_segments: vec![(0.0, 12.0)],
+            multi_chunk: false,
+        });
+
+        let reopened =
+            WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
+        assert_eq!(reopened.manifest.duration_secs, Some(12.0), "时长要继承");
+        assert!(reopened.load_plan().is_some(), "规划必须仍然有效");
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 队列落盘/读回：running 是中断、queued 退回待处理。
+    ///
+    /// 断骨：把 `restored` 里的 `== "running"` 改成 `== "queued"`，
+    /// 第一条断言会看到 interrupted=false。
+    #[test]
+    fn queue_index_restores_running_as_interrupted() {
+        let root = temp_dir("index");
+        let records = vec![
+            QueueRecord {
+                id: "a".into(),
+                path: "C:/a.mp4".into(),
+                name: "a.mp4".into(),
+                size_bytes: 1,
+                duration_secs: Some(3.0),
+                language: "zh".into(),
+                hotword_group: None,
+                transcript: None,
+                output_file: None,
+                status: "running".into(),
+                queue_seq: None,
+            },
+            QueueRecord {
+                id: "b".into(),
+                path: "C:/b.mp4".into(),
+                name: "b.mp4".into(),
+                size_bytes: 2,
+                duration_secs: None,
+                language: "en".into(),
+                hotword_group: Some("g".into()),
+                transcript: Some("C:/b.txt".into()),
+                output_file: None,
+                status: "queued".into(),
+                queue_seq: Some(3),
+            },
+        ];
+        save_index(&root, &records);
+        let loaded = load_index(&root);
+        assert_eq!(loaded, records);
+        assert!(loaded[0].restored().interrupted, "running 必须识别成中断");
+        assert!(!loaded[1].restored().interrupted, "queued 不是中断");
+
+        // 坏文件当空队列，不 panic。
+        std::fs::write(index_path(&root), b"{oops").unwrap();
+        assert!(load_index(&root).is_empty());
 
         fs::remove_dir_all(&root).unwrap();
     }

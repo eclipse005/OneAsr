@@ -76,6 +76,10 @@ pub struct Task {
     /// 不会掉绑定；默认值来自 settings 的 `hotword_default_group`，可逐行覆盖。
     pub hotword_group: Option<String>,
     pub status: TaskStatus,
+    /// 上次退出时这条正在跑：状态位显示「中断」，按钮显示「继续」。
+    pub interrupted: bool,
+    /// 中断行的续跑点（`转写 2/28`）；`None` = 没有可显示的进度。
+    pub resume_hint: Option<String>,
     pub error: Option<String>,
     /// FIFO order when [`TaskStatus::Queued`] (lower runs first).
     pub queue_seq: Option<u64>,
@@ -353,6 +357,8 @@ impl Task {
             language: normalize_source_language(&language.into()),
             hotword_group: None,
             status: TaskStatus::Pending,
+            interrupted: false,
+            resume_hint: None,
             error: None,
             queue_seq: None,
             output_file: None,

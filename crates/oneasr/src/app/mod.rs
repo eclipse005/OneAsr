@@ -752,10 +752,141 @@ impl OneAsrApp {
             app.notice = Some(blocked_notice(reason));
         }
         app.start_pump(cx);
+        app.restore_queue(cx);
         if !initial.is_empty() {
             app.add_paths(initial, cx);
         }
         app
+    }
+
+    /// 中断行的续跑点：读断点里的账本，不启动任务。
+    fn resume_hint_for(task: &Task, settings: &Settings) -> Option<String> {
+        let kind = if task.transcript.is_some() {
+            oneasr_core::task::TaskKind::Transcript
+        } else {
+            oneasr_core::task::TaskKind::Transcribe
+        };
+        let store = oneasr_core::task::WorkStore::open(
+            &oneasr_core::paths::data_dir(),
+            &task.path,
+            kind,
+            settings,
+        )
+        .ok()?;
+        let progress = store.progress()?;
+        if progress.aligned > 0 && progress.segments > 0 {
+            return Some(crate::i18n::resume_hint(
+                oneasr_core::AsrStage::Aligning,
+                progress.aligned,
+                progress.segments,
+            ));
+        }
+        if progress.transcribed > 0 && progress.chunks > 0 {
+            return Some(crate::i18n::resume_hint(
+                oneasr_core::AsrStage::Transcribing,
+                progress.transcribed,
+                progress.chunks,
+            ));
+        }
+        if progress.has_wav {
+            // 只有母带：下一步是分段规划，报一个 0/0 没意义，就说"已转码"。
+            return Some(crate::i18n::t(L::TASK_RESUME_CONVERTED).to_owned());
+        }
+        None
+    }
+
+    /// 队列落盘：只存未完成的行（已完成的在历史里，不从队列恢复）。
+    fn queue_records(&self) -> Vec<oneasr_core::task::QueueRecord> {
+        self.tasks
+            .iter()
+            .filter(|task| task.status != TaskStatus::Done)
+            .map(|task| oneasr_core::task::QueueRecord {
+                id: task.id.clone(),
+                path: task.path.display().to_string(),
+                name: task.name.clone(),
+                size_bytes: task.size_bytes,
+                duration_secs: task.duration_seconds(),
+                language: task.language.clone(),
+                hotword_group: task.hotword_group.clone(),
+                transcript: task
+                    .transcript
+                    .as_ref()
+                    .and_then(|staged| staged.path.as_ref())
+                    .map(|path| path.display().to_string()),
+                output_file: task
+                    .output_file
+                    .as_ref()
+                    .map(|path| path.display().to_string()),
+                status: match task.status {
+                    TaskStatus::Processing => "running",
+                    TaskStatus::Queued => "queued",
+                    _ => "pending",
+                }
+                .to_owned(),
+                queue_seq: task.queue_seq,
+            })
+            .collect()
+    }
+
+    /// 队列有结构性变化（增删、改语言/热词）或状态变化时落盘。
+    fn save_queue(&self) {
+        oneasr_core::task::save_index(&oneasr_core::paths::data_dir(), &self.queue_records());
+    }
+
+    /// 启动恢复：`running` 的行标成「中断」（可续跑），`queued` 退回待处理。
+    ///
+    /// 不做迁移、不自动开跑：只把列表放回来，用户自己点「继续」。
+    fn restore_queue(&mut self, cx: &mut Context<Self>) {
+        let data_root = oneasr_core::paths::data_dir();
+        let records = oneasr_core::task::load_index(&data_root);
+        if records.is_empty() {
+            return;
+        }
+        let mut interrupted = 0usize;
+        for record in records {
+            let interrupted_row = record.restored().interrupted;
+            let path = std::path::PathBuf::from(&record.path);
+            let mut task = Task::from_path(path, record.language.clone());
+            task.id = record.id;
+            task.hotword_group = record.hotword_group;
+            if let Some(secs) = record.duration_secs {
+                task.duration = crate::app::task::DurationState::Known(secs);
+            }
+            if let Some(raw) = record.transcript.as_ref().map(std::path::PathBuf::from)
+                && let Ok(transcript) = oneasr_core::transcript::read_transcript(&raw)
+            {
+                task.transcript = Some(crate::app::task::StagedTranscript::from_core(
+                    &transcript,
+                    Some(raw),
+                ));
+            }
+            task.output_file = record.output_file.as_ref().map(std::path::PathBuf::from);
+            if interrupted_row {
+                interrupted += 1;
+                task.interrupted = true;
+                task.status = TaskStatus::Error;
+                // 不写 error：状态位已经写着「中断」，再往事实行塞一句就重复了。
+                task.error = None;
+                task.resume_hint = Self::resume_hint_for(&task, &self.settings);
+            }
+            self.tasks.push(task);
+        }
+        let keep: Vec<String> = self
+            .tasks
+            .iter()
+            .map(|task| oneasr_core::task::work_dir_name(&task.path))
+            .collect();
+        oneasr_core::task::gc_work(
+            &data_root,
+            &keep,
+            std::time::Duration::from_secs(7 * 24 * 3600),
+            std::time::SystemTime::now(),
+        );
+        self.notice = Some(Notice::info(crate::i18n::queue_restored(
+            self.tasks.len(),
+            interrupted,
+        )));
+        cx.notify();
     }
 
     /// 每 100ms 排空一次后台消息。
@@ -1070,6 +1201,7 @@ impl OneAsrApp {
             self.queue_scroll
                 .scroll_to_item(self.tasks.len().saturating_sub(1), ScrollStrategy::Bottom);
         }
+        self.save_queue();
         cx.notify();
     }
 
@@ -1095,6 +1227,7 @@ impl OneAsrApp {
         self.tasks = kept;
         self.selected = selected;
         self.undo = Some(snapshot);
+        self.save_queue();
         cx.notify();
     }
 
@@ -1132,6 +1265,7 @@ impl OneAsrApp {
         self.selected = selected;
         self.undo = Some(snapshot);
         self.batch = None;
+        self.save_queue();
         cx.notify();
     }
 
@@ -1460,6 +1594,7 @@ impl OneAsrApp {
             t.hotword_group =
                 reconcile_hotword_group(&self.hotwords, &t.language, t.hotword_group.clone());
         }
+        self.save_queue();
         cx.notify();
     }
 
@@ -1475,6 +1610,7 @@ impl OneAsrApp {
         {
             t.hotword_group = group;
         }
+        self.save_queue();
         cx.notify();
     }
 
@@ -1922,6 +2058,7 @@ impl OneAsrApp {
         self.tasks[index].timing = None;
         self.tasks[index].output_transcript = None;
         self.tasks[index].queue_seq = None;
+        self.save_queue();
         cx.notify();
     }
 
@@ -2147,6 +2284,7 @@ impl OneAsrApp {
         if self.running_id.is_none() && self.serve.is_some() {
             self.serve_idle.get_or_insert_with(std::time::Instant::now);
         }
+        self.save_queue();
     }
 }
 

@@ -181,8 +181,16 @@ pub fn spawn_serve(cli: &Path, tx: Sender<Msg>) -> std::io::Result<ServeChild> {
         .arg("serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        // stderr 丢掉：常驻进程没人读它，接成管道只会写满后卡死。
-        .stderr(Stdio::null())
+        // stderr 落文件：接成管道没人读会写满卡死；直接丢掉又会把 panic 吞了。
+        .stderr(
+            std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(oneasr_core::paths::data_dir().join("oneasr-serve.log"))
+                .map(Stdio::from)
+                .unwrap_or_else(|_| Stdio::null()),
+        )
         .spawn()?;
     let stdin = child.stdin.take();
     if let Some(stdout) = child.stdout.take() {

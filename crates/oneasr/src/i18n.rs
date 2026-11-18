@@ -67,6 +67,12 @@ pub mod L {
     pub const TASK_PENDING: Str = Str::new("待处理", "Pending");
     pub const TASK_QUEUED: Str = Str::new("排队中", "Queued");
     pub const TASK_RUNNING: Str = Str::new("进行中", "Running");
+    /// 上次退出时正在跑的那一行。
+    pub const TASK_INTERRUPTED: Str = Str::new("中断", "Interrupted");
+    /// 中断行的主按钮：接着断点跑。
+    pub const TASK_CONTINUE: Str = Str::new("继续", "Resume");
+    /// 中断行只有母带时的续跑点说明。
+    pub const TASK_RESUME_CONVERTED: Str = Str::new("已转码", "Converted");
     pub const TASK_DONE: Str = Str::new("完成", "Done");
     pub const TASK_FAILED: Str = Str::new("失败", "Failed");
     pub const TASK_CANCELLED: Str = Str::new("已取消", "Cancelled");
@@ -1397,6 +1403,28 @@ pub fn guide_formats(n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("已选 {n} 种"),
         UiLang::En => format!("{n} selected"),
+    }
+}
+
+/// 中断行的续跑点：`转写 2/28` / `transcribe 2/28`。
+pub fn resume_hint(stage: oneasr_core::AsrStage, done: usize, total: usize) -> String {
+    format!(
+        "{} {done}/{total}",
+        stage.label(oneasr_core::i18n::ui_lang())
+    )
+}
+
+/// `恢复了 4 个任务 · 1 个上次被中断` / `4 tasks restored · 1 was interrupted`。
+pub fn queue_restored(tasks: usize, interrupted: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh if interrupted > 0 => {
+            format!("恢复了 {tasks} 个任务 · {interrupted} 个上次被中断")
+        }
+        UiLang::En if interrupted > 0 => {
+            format!("{tasks} tasks restored · {interrupted} interrupted")
+        }
+        UiLang::Zh => format!("恢复了 {tasks} 个任务"),
+        UiLang::En => format!("{tasks} tasks restored"),
     }
 }
 

@@ -19,6 +19,11 @@ use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
+/// 状态位那一列固定多宽（`完成` / `中断 · 转写 2/28` + 复制图标都装得下）。
+const STATUS_COL: f32 = 156.0;
+/// 状态列与参数区之间的距离：约等于一个语言标签的宽度，留给错误复制图标。
+const STATUS_GAP: f32 = 72.0;
+
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let ink = ink(cx);
     if app.tasks.is_empty() {
@@ -245,36 +250,49 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                         .text_ellipsis()
                         .child(task.name.clone()),
                 )
-                // 第二行：状态 + 事实（大小/时长/进度）。
-                // 状态贴着文件名，宽屏下不再出现「名字在左、状态在 1.3k px 外」
-                // 的串行；右侧只留可点的参数与动作。
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(space::S2))
-                        .min_w_0()
-                        .child(status_tag(&status, task.status, &ink))
-                        .child(div().flex_1().min_w_0().child(row_facts(task, &ink))),
-                ),
+                // 第二行只放事实（大小/时长/进度）；状态位在右侧参数区开头，
+                // 和可点控件同一行，不再夹在文件名下面（用户 2026-11-18 指定）。
+                .child(div().min_w_0().child(row_facts(task, &ink))),
         )
         // 参数与文稿入口放在同一组：语言 / 热词 后移，与「加文稿」
         // 一起成为右侧可点的动作区；中间不再插分隔线。
+        // 状态位单独占一列固定宽度、左对齐：文字长短（完成 / 中断 · 转写 2/28）
+        // 不该把右边的参数与动作推来推去；与参数区之间留一个语言标签的宽度，
+        // 错误时那个复制图标就在这段空白里，不挤语言标签。
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(space::S1))
-                .child(language_chip(task, cx))
-                .child(hotword_chip(app, task, cx))
-                // 文稿入口自己占固定宽度（见 transcript_button），
-                // 标签只写「文稿 / 加文稿」，行数放 tooltip。
-                .child(transcript_button(app, task, cx))
-                // 运行 / 停止：整个产品最主要的一个动作，永远可见。
-                .child(run_button(app, task, cx))
-                // 打开目录、删除直接放在行尾：两个动作都不冷门，藏进「更多」
-                // 只会让人多点一次。失败行额外给一个「复制错误」。
-                .child(row_actions(task, cx)),
+                .gap(px(STATUS_GAP))
+                .child({
+                    let mut slot = div()
+                        .w(px(STATUS_COL))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S2))
+                        .child(status_tag(&status, task.status, &ink));
+                    if task.status == TaskStatus::Error && task.error.is_some() {
+                        slot = slot.child(copy_error_button(task, cx));
+                    }
+                    slot
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S1))
+                        .child(language_chip(task, cx))
+                        .child(hotword_chip(app, task, cx))
+                        // 文稿入口自己占固定宽度（见 transcript_button），
+                        // 标签只写「文稿 / 加文稿」，行数放 tooltip。
+                        .child(transcript_button(app, task, cx))
+                        // 运行 / 停止：整个产品最主要的一个动作，永远可见。
+                        .child(run_button(app, task, cx))
+                        // 打开目录、删除直接放在行尾：两个动作都不冷门，藏进「更多」
+                        // 只会让人多点一次。
+                        .child(row_actions(task, cx)),
+                ),
         );
 
     // 主题里 `raised` 与 `accent_soft` 恰好是同一个 secondary 值：悬停若也用它，
@@ -295,7 +313,8 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
 /// 由组件统一处理。没明细时就是一个普通文本，不包一层空浮层。
 fn row_facts(task: &Task, ink: &Ink) -> AnyElement {
     // 失败的行先说原因（契约 #27）：状态位只说“失败”，这里说为什么。
-    if task.status == TaskStatus::Error {
+    // 中断不是失败：事实行照常显示体积/时长，不弹错误面板。
+    if task.status == TaskStatus::Error && !task.interrupted {
         let reason = task
             .error
             .clone()
@@ -362,6 +381,12 @@ fn timing_for_row(
 
 /// 状态位显示什么：处理中直接给阶段 + 分段进度（`打轴 2/5`），其余给固定状态词。
 fn status_text(task: &Task, app: &OneAsrApp) -> String {
+    if task.interrupted {
+        return match task.resume_hint.as_deref() {
+            Some(hint) => format!("{} · {hint}", t(L::TASK_INTERRUPTED)),
+            None => t(L::TASK_INTERRUPTED).to_owned(),
+        };
+    }
     match task.status {
         TaskStatus::Processing => match app.progress.as_ref() {
             Some(label) => label.clone(),
@@ -371,15 +396,27 @@ fn status_text(task: &Task, app: &OneAsrApp) -> String {
     }
 }
 
+/// 失败行的「复制错误」：紧挨着状态位，不再挤在行尾动作里。
+fn copy_error_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+    let id = task.id.clone();
+    btn::ghost(ElementId::Name(format!("copy-err-{}", task.id).into()))
+        .small()
+        .icon(IconName::Copy)
+        .accessibility_label(t(L::TASK_COPY_ERROR))
+        .tooltip(t(L::TASK_COPY_ERROR))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.copy_task_error(&id, cx);
+        }))
+}
+
 /// 行尾常驻动作：打开所在目录 / 复制错误（仅失败行）/ 删除。
 fn row_actions(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let open_path = task.path.clone();
     let remove_id = task.id.clone();
-    let is_error = task.status == TaskStatus::Error;
-    let copy_err_id = task.id.clone();
+
     let locked = task.status.locks_row_actions();
 
-    let mut row = div().flex().items_center().gap(px(space::S1)).child(
+    let row = div().flex().items_center().gap(px(space::S1)).child(
         btn::ghost(ElementId::Name(format!("open-{}", task.id).into()))
             .small()
             .icon(IconName::Folder)
@@ -389,18 +426,7 @@ fn row_actions(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
                 let _ = crate::shell::open_containing_folder(&open_path);
             })),
     );
-    if is_error {
-        row = row.child(
-            btn::ghost(ElementId::Name(format!("copy-err-{}", task.id).into()))
-                .small()
-                .icon(IconName::Copy)
-                .accessibility_label(t(L::TASK_COPY_ERROR))
-                .tooltip(t(L::TASK_COPY_ERROR))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.copy_task_error(&copy_err_id, cx);
-                })),
-        );
-    }
+
     row.child(
         btn::ghost(ElementId::Name(format!("remove-{}", task.id).into()))
             .small()
@@ -485,7 +511,9 @@ fn run_button(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl
         }
         _ => {
             let id = task.id.clone();
-            let label = if aligning {
+            let label = if task.interrupted {
+                t(L::TASK_CONTINUE)
+            } else if aligning {
                 t(L::TASK_START_ALIGN)
             } else {
                 t(L::TASK_START)

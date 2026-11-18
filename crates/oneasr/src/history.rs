@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-pub const HISTORY_DIR: &str = "history";
 const META_FILE: &str = "meta.json";
 const FORMATS: [&str; 3] = ["srt", "txt", "ass"];
 
@@ -74,7 +73,8 @@ pub fn today() -> String {
 
 /// `{程序目录}/history`。
 pub fn root_dir() -> PathBuf {
-    oneasr_core::resolve_app_root_dir().join(HISTORY_DIR)
+    // `tasks/history`：和断点（tasks/work）、队列（tasks/index.json）同一棵树。
+    oneasr_core::task::history_root(&oneasr_core::paths::data_dir())
 }
 
 /// 扫描历史目录；坏掉的 `meta.json` 跳过，不让一条坏记录拖垮整屏。

@@ -74,8 +74,11 @@ OneAsr —— 本地、离线的音视频转字幕桌面应用（Qwen3-ASR，Rus
 - `docs/lessons.md` —— 从已合并的改动里学到的规则：每条带**为什么**与**证据**
   （哪次提交、哪个 issue、哪天），并记 Seen N×；第 3 次被撞上的才迁进本文，
   两边都要读。改代码前先读它——那是本文这些规矩的出处
-- 运行期布局：`bin/ffmpeg`、`models/`、`output/`、`runs/`、`history/` 都在 app_root 下
-  （`history/` 只存成功任务的本地副本；界面删条目时连目录一起删，已在 `.gitignore`）
+- 运行期布局：`bin/ffmpeg`、`models/`、`output/`、`tasks/` 都在 data_root（默认 app_root）下。
+  `tasks/` 是一棵树：`index.json`（队列）、`work/<源文件指纹>/`（断点续跑：母带、
+  分段规划、逐块转写、逐段对齐、账本、耗时）、`history/<时间戳>-<名字>/`
+  （成功任务的本地副本）。成功收尾删 `work/`，失败/取消保留，启动时按
+  「队列里还在 + 7 天」GC。
 
 ## 代码风格
 
