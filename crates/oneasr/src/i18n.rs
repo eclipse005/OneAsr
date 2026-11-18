@@ -1,26 +1,11 @@
-//! GUI 界面文案双语表（zh / en）。
-//!
-//! 机制（[`UiLang`](oneasr_core::i18n::UiLang) / [`Str`] / `t` / 系统语言探测）
-//! 在 `oneasr_core::i18n`；本文件只集中**界面标签**。管线自产的消息
-//! （错误、阶段名、下载进度、统计时长）的双语表在 core 的 `i18n`。
-//!
-//! 规则：
-//! - 新增文案 zh / en 必须成对书写（编译期保证同构）；
-//! - 带参数的句子写成接受参数的小函数，返回拼好的 `String`，两种语言的
-//!   语序差异在函数内消化；占位符两侧必须一致（`scripts/verify-i18n.py` 会查）；
-//! - 纯格式化函数显式接收 `UiLang` 参数，不读全局（单测不依赖运行环境）。
-
 use oneasr_core::i18n::{Str, UiLang, ui_lang};
 
-/// 取词函数（转发 core 机制，方便 `crate::i18n::t(...)` 全路径调用）。
 pub use oneasr_core::i18n::t;
 
-/// 界面标签表。调用方式：`t(L::NAV_QUEUE)`。
 #[allow(non_snake_case)]
 pub mod L {
     use super::Str;
 
-    // ---- 侧栏导航 ----
     pub const NAV_QUEUE: Str = Str::new("队列", "Queue");
     pub const NAV_TRANSCRIPT: Str = Str::new("文稿", "Transcript");
     pub const NAV_HOTWORDS: Str = Str::new("热词", "Hotwords");
@@ -29,11 +14,9 @@ pub mod L {
     pub const NAV_SETTINGS: Str = Str::new("设置", "Settings");
     pub const NAV_GUIDE: Str = Str::new("指南", "Guide");
 
-    // ---- 托盘菜单 ----
     pub const TRAY_SHOW: Str = Str::new("显示窗口", "Show window");
     pub const TRAY_QUIT: Str = Str::new("退出", "Quit");
 
-    // ---- 状态栏：引擎 chip / 未保存 ----
     pub const ENGINE_ASR: Str = Str::new("转写", "ASR");
     pub const ENGINE_ALIGN: Str = Str::new("时间轴", "Align");
     pub const ENGINE_SKIPPED: Str = Str::new("不参与", "not used");
@@ -41,7 +24,7 @@ pub mod L {
     pub const ENGINE_NO_MODEL: Str = Str::new("模型缺失", "model missing");
     pub const ENGINE_MODEL_PARTIAL: Str = Str::new("模型不完整", "model incomplete");
     pub const ENGINE_NOT_READY: Str = Str::new("未就绪", "not ready");
-    /// 状态栏提示的复制入口（路径、错误原因）。
+
     pub const SETTINGS_LOAD_FAILED: Str = Str::new(
         "设置读取失败，已用默认值启动；详情见日志",
         "Could not read settings; started with defaults (see the log)",
@@ -51,7 +34,6 @@ pub mod L {
         "Could not read the hotword library; started with what was readable (see the log)",
     );
 
-    // ---- 队列 ----
     pub const QUEUE_EMPTY: Str = Str::new("还没有任务", "No tasks yet");
     pub const QUEUE_EMPTY_HINT: Str = Str::new(
         "添加音视频或 TXT / SRT 文稿，也可以直接拖进窗口",
@@ -65,11 +47,11 @@ pub mod L {
     pub const TASK_PENDING: Str = Str::new("待处理", "Pending");
     pub const TASK_QUEUED: Str = Str::new("排队中", "Queued");
     pub const TASK_RUNNING: Str = Str::new("进行中", "Running");
-    /// 上次退出时正在跑的那一行。
+
     pub const TASK_INTERRUPTED: Str = Str::new("中断", "Interrupted");
-    /// 中断行的主按钮：接着断点跑。
+
     pub const TASK_CONTINUE: Str = Str::new("继续", "Resume");
-    /// 中断行只有母带时的续跑点说明。
+
     pub const TASK_RESUME_CONVERTED: Str = Str::new("已转码", "Converted");
     pub const TASK_DONE: Str = Str::new("完成", "Done");
     pub const TASK_FAILED: Str = Str::new("失败", "Failed");
@@ -80,9 +62,9 @@ pub mod L {
     pub const TASK_STOP: Str = Str::new("停止转写", "Stop");
     pub const TASK_OPEN_DIR: Str = Str::new("打开所在文件夹", "Show in folder");
     pub const TASK_REMOVE: Str = Str::new("删除", "Remove");
-    /// 语言菜单最后一项：把这一行的语言套到所有行。
+
     pub const TASK_LANGUAGE_ALL: Str = Str::new("应用到所有任务", "Apply to all tasks");
-    /// 耗时明细卡的标题（用时悬停展开）。
+
     pub const TASK_TIMING: Str = Str::new("耗时明细", "Time breakdown");
     pub const TASK_OPEN_OUTPUT_DIR: Str = Str::new("打开输出所在文件夹", "Show output in folder");
     pub const CLEAR_RUNNING_CONFIRM: Str = Str::new(
@@ -100,7 +82,6 @@ pub mod L {
     pub const HW_CHIP_NONE: Str = Str::new("无热词", "No hotwords");
     pub const SCRIPT_ATTACH: Str = Str::new("加文稿", "Add script");
 
-    // ---- 文稿屏 ----
     pub const TR_BACK: Str = Str::new("队列", "Queue");
     pub const TR_BACK_TIP: Str = Str::new("返回队列（选中行不变）", "Back to the queue");
     pub const TR_PREV: Str = Str::new("上一条任务", "Previous task");
@@ -175,7 +156,6 @@ pub mod L {
         "No timecodes found in this SRT; refusing to write it back",
     );
 
-    // ---- 历史屏 ----
     pub const HISTORY_EMPTY: Str = Str::new("还没有历史记录", "No history yet");
     pub const HISTORY_EMPTY_HINT: Str = Str::new(
         "转写成功后会留一份副本在这里；失败的记录不留",
@@ -204,7 +184,6 @@ pub mod L {
         "The selected records have no exportable format",
     );
 
-    // ---- 热词屏 ----
     pub const HW_NEW_GROUP: Str = Str::new("新建词组", "New group");
     pub const HW_SAVE: Str = Str::new("保存", "Save");
     pub const HW_ADD_WORD: Str = Str::new("添加", "Add");
@@ -248,7 +227,6 @@ pub mod L {
         "Group deleted (applies on save)",
     );
 
-    // ---- 统计屏 ----
     pub const STATS_EMPTY: Str = Str::new("还没有记录", "Nothing recorded yet");
     pub const STATS_YEAR_EMPTY: Str = Str::new("今年还没有任务", "No tasks this year yet");
     pub const STATS_YEAR_EMPTY_HINT: Str = Str::new(
@@ -300,7 +278,6 @@ pub mod L {
     pub const STATS_TREND_DESC: Str = Str::new("每天处理的媒体时长", "Media processed each day");
     pub const STATS_TREND_FULL: Str = Str::new("满格 ≥1 小时", "Full bar ≥ 1 h");
 
-    // ---- 指南屏 ----
     pub const GUIDE_TITLE: Str = Str::new("开始使用", "Get started");
     pub const GUIDE_HINT: Str = Str::new(
         "设好模型与格式，音视频就能变成字幕；带文稿还能自动打轴",
@@ -332,11 +309,10 @@ pub mod L {
     pub const GUIDE_NO_FORMAT: Str =
         Str::new("至少选一种输出格式", "Pick at least one output format");
 
-    // ---- 设置屏：骨架与分页 ----
     pub const S_UNSAVED: Str = Str::new("未保存", "Unsaved");
     pub const S_SAVE: Str = Str::new("保存", "Save");
     pub const S_NO_CHANGES: Str = Str::new("没有未保存的更改", "No unsaved changes");
-    // 禁用态的原因：写在 tooltip 里，而不是让人点一下再等右下角提示。
+
     pub const WHY_NO_TASK: Str = Str::new("先在队列里选一行", "Select a row in the queue first");
     pub const WHY_LOCKED: Str = Str::new(
         "这一行正在跑，先停下再改",
@@ -360,7 +336,6 @@ pub mod L {
     pub const S_TAB_MODELS: Str = Str::new("模型", "Models");
     pub const S_TAB_SYSTEM: Str = Str::new("系统", "System");
 
-    // ---- 设置屏：通用 ----
     pub const S_GENERAL_DESC: Str = Str::new(
         "界面语言、默认识别语言、提示音、关窗行为",
         "Interface language, default source language, sounds, closing behaviour",
@@ -385,7 +360,6 @@ pub mod L {
         "Closing sends the app to the tray and keeps tasks running; the tray menu brings it back (hidden on Windows, minimized elsewhere)",
     );
 
-    // ---- 设置屏：输出 ----
     pub const S_OUTPUT_DESC: Str = Str::new(
         "字幕格式、保存位置、排版规则",
         "Formats, destination and layout rules",
@@ -417,11 +391,9 @@ pub mod L {
     pub const S_SEG_LOOSE: Str = Str::new("宽松", "Loose");
     pub const S_BROWSE: Str = Str::new("选择", "Browse");
 
-    // ---- 添加文件 ----
     pub const ADD_FILE_TITLE: Str = Str::new("添加音视频或文稿", "Add media or script");
     pub const ADD_FILE_FILTER: Str = Str::new("音视频 / TXT / SRT", "Media / TXT / SRT");
 
-    // ---- 设置屏：模型 ----
     pub const S_MODELS_DESC: Str = Str::new(
         "转写、时间轴、热词粗转各自的模型目录",
         "Model folders for recognition, alignment and hotword recall",
@@ -454,17 +426,15 @@ pub mod L {
     pub const S_MODEL_CANCEL: Str = Str::new("取消下载", "Cancel download");
     pub const S_OPEN_FOLDER: Str = Str::new("打开文件夹", "Open folder");
 
-    // ---- 设置屏：通用（续）----
     pub const S_BACKEND: Str = Str::new("推理后端", "Backend");
     pub const S_BACKEND_DESC: Str = Str::new(
         "自动 = 有显卡用显卡，否则回落到 CPU",
         "Auto = use the GPU when there is one, otherwise fall back to CPU",
     );
     pub const S_AUTO: Str = Str::new("自动", "Auto");
-    /// 识别语言 id 查不到时的回退名。
+
     pub const S_LANG_FALLBACK: Str = Str::new("中文普通话", "Chinese Mandarin");
 
-    // ---- 设置屏：系统 ----
     pub const S_SYSTEM_DESC: Str = Str::new(
         "配置文件位置与恢复默认",
         "Config file location and factory defaults",
@@ -492,7 +462,6 @@ pub mod L {
         "Local failure and crash records will be deleted. This cannot be undone.",
     );
 
-    // ---- 设置 · 系统 · 检查更新（只检查，不下载：用户 2026-11-13 定的口径）----
     pub const S_UPDATE: Str = Str::new("版本与更新", "Version and updates");
     pub const S_UPDATE_DESC: Str = Str::new(
         "只检查有没有新版本；下载与安装仍在 GitHub 的发布页手动完成",
@@ -509,7 +478,6 @@ pub mod L {
     pub const UPDATE_FAILED: Str = Str::new("无法检查更新", "Could not check for updates");
     pub const LOG_CLEARED: Str = Str::new("日志已清空", "Log cleared");
 
-    // ---- 应用层消息（状态栏 / 提示） ----
     pub const PATH_COPIED: Str = Str::new("路径已复制", "Path copied");
     pub const NO_PENDING: Str = Str::new("没有待处理的任务", "No pending tasks");
     pub const SCRIPT_ATTACHED_OK: Str = Str::new("已挂上文稿", "Script attached");
@@ -524,15 +492,15 @@ pub mod L {
         "找不到 oneasr-cli（先 cargo build -p oneasr-cli）",
         "oneasr-cli not found (run cargo build -p oneasr-cli first)",
     );
-    /// 常驻引擎进程没了（崩溃 / 被杀）。
+
     pub const SERVE_DIED: Str = Str::new("引擎进程意外退出", "Engine process exited");
-    /// 常驻模式开关 + 说明。
+
     pub const SETTINGS_RESIDENT: Str = Str::new("常驻模型", "Keep models loaded");
     pub const SETTINGS_RESIDENT_HINT: Str = Str::new(
         "批量任务更快 · 需 8 GB 以上显存",
         "Faster batches · needs 8 GB VRAM",
     );
-    /// 状态栏：模型正留在显存里（两个字，和"就绪"互斥显示）。
+
     pub const ENGINE_RESIDENT: Str = Str::new("驻留", "Loaded");
     pub const DOWNLOAD_CANCELLED: Str = Str::new("下载已取消", "Download cancelled");
     pub const SETTINGS_SAVED_OK: Str = Str::new("设置已保存", "Settings saved");
@@ -546,7 +514,6 @@ pub mod L {
     pub const GROUP_NAME: Str = Str::new("组名", "Group name");
     pub const NOT_NEEDED_TXT: Str = Str::new("纯文本输出时不需要", "Not needed for TXT-only runs");
 
-    // ---- 未保存改动 / 退出守卫 ----
     pub const DIRTY_SETTINGS: Str = Str::new("设置有未保存的改动", "Settings have unsaved changes");
     pub const DIRTY_HOTWORDS: Str = Str::new("热词有未保存的改动", "Hotwords have unsaved changes");
     pub const DIRTY_SCRIPT: Str = Str::new("文稿有未保存的改动", "Script has unsaved changes");
@@ -588,7 +555,7 @@ pub mod L {
         Str::new("当前正文无需断句", "This script needs no re-splitting");
     pub const TASK_START_ALIGN: Str = Str::new("开始打轴", "Start aligning");
     pub const TASK_STOP_ALIGN: Str = Str::new("停止打轴", "Stop aligning");
-    // ---- 指南 · 模型库（样张） ----
+
     pub const MODEL_STAGE_TITLE: Str = Str::new("模型", "Models");
     pub const MODEL_STAGE_HINT: Str = Str::new(
         "五个模型，各管一件事；体积是下载大小，不是显存占用。",
@@ -596,7 +563,7 @@ pub mod L {
     );
     pub const MODEL_TYPE_ASR: Str = Str::new("语音识别", "Speech recognition");
     pub const MODEL_TYPE_ALIGN: Str = Str::new("时间轴", "Alignment");
-    // 卡面只放能直接做决定的三件事；参数量 / 精度挪到背面「规格」。
+
     pub const MODEL_COL_NAME: Str = Str::new("模型", "Model");
     pub const MODEL_COL_TRAIT: Str = Str::new("特点", "What stands out");
     pub const MODEL_LANGS: Str = Str::new("语言", "Languages");
@@ -657,7 +624,7 @@ pub mod L {
     );
     pub const GUIDE_STEP_FILE_MORE: Str = Str::new("继续转写或打轴", "Transcribe or align another");
     pub const GUIDE_GO_SCRIPT: Str = Str::new("去文稿", "Open script");
-    // ---- 指南 · 说明书 ----
+
     pub const M_TITLE: Str = Str::new("说明书", "Manual");
     pub const M_DESC: Str = Str::new(
         "功能、参数与默认值，随时查",
@@ -668,12 +635,10 @@ pub mod L {
     pub const M_TAB_MODELS: Str = Str::new("模型", "Models");
     pub const M_OPEN_MANUAL: Str = Str::new("打开说明书", "Open the manual");
 
-    // ---- 说明书 · 目录与表头 ----
     pub const M_COL_NAME: Str = Str::new("参数", "Setting");
     pub const M_COL_BODY: Str = Str::new("说明", "What it does");
     pub const M_COL_DEFAULT: Str = Str::new("默认 · 范围", "Default · Range");
 
-    // ---- 说明书 · 功能 ----
     pub const M_F_QUEUE_BODY: Str = Str::new(
         "每个音视频一行，同一时刻只跑一个任务。",
         "One row per file; one task runs at a time.",
@@ -767,7 +732,6 @@ pub mod L {
         "Missing data prints 0; not-applicable prints —; the session lists recent work.",
     );
 
-    // ---- 说明书 · 参数（说明列：怎么变、什么时候生效）----
     pub const M_SET_UI_LANG: Str = Str::new(
         "切换即时生效，其它设置仍要保存。",
         "Applies immediately; other settings still need Save.",
@@ -859,7 +823,6 @@ pub mod L {
         "Every setting returns to its factory value; the locale stays.",
     );
 
-    // ---- 说明书 · 参数（默认·范围列：只写事实）----
     pub const M_META_UI_LANG: Str = Str::new("跟随系统 · 三档", "System · 3 choices");
     pub const M_META_DEFAULT_LANG: Str =
         Str::new("中文普通话 · 11 种", "Mandarin Chinese · 11 options");
@@ -904,7 +867,6 @@ pub mod L {
     pub const M_META_RESET: Str = Str::new("界面语言保留", "Locale is kept");
 }
 
-/// 历史分组头：今天 / 昨天 / `MM-DD`。
 pub fn history_day_label(day: &str) -> String {
     let today = crate::history::today();
     if day == today {
@@ -923,7 +885,6 @@ pub fn history_day_label(day: &str) -> String {
     day.get(5..).unwrap_or(day).to_owned()
 }
 
-/// 分组头右侧的 `3 条`：只报条数，时长在统计屏看。
 pub fn history_day_count(count: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{count} 条"),
@@ -931,7 +892,6 @@ pub fn history_day_count(count: usize) -> String {
     }
 }
 
-/// `frankenstein.mp4 的文稿` / `script of frankenstein.mp4`。
 pub fn dirty_script_of(name: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{name}{}", t(L::DIRTY_SCRIPT_OF)),
@@ -939,7 +899,6 @@ pub fn dirty_script_of(name: &str) -> String {
     }
 }
 
-/// 状态栏「去保存」前的整句：`设置有未保存的改动` / `Settings have unsaved changes`。
 pub fn dirty_settings() -> String {
     t(L::DIRTY_SETTINGS).to_owned()
 }
@@ -953,7 +912,6 @@ pub fn dirty_script(name: &str) -> String {
     }
 }
 
-/// 退出确认的正文：未保存项列表 + 运行中提示。
 pub fn quit_body(parts: &[String], running: bool) -> String {
     let mut out = String::new();
     if !parts.is_empty() {
@@ -970,7 +928,6 @@ pub fn quit_body(parts: &[String], running: bool) -> String {
     out
 }
 
-/// 队列顶部的阻止横幅：短原因 + 下一步。
 pub fn queue_blocked(short: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("模型还没就绪（{short}）。先选择目录或下载模型，再开始。"),
@@ -980,7 +937,6 @@ pub fn queue_blocked(short: &str) -> String {
     }
 }
 
-/// 指南第一步的短原因：带模型名，不搬 core 的整句文件名清单。
 pub fn guide_model_short(label: &str, reason: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{label} 未就绪（{reason}）"),
@@ -988,7 +944,6 @@ pub fn guide_model_short(label: &str, reason: &str) -> String {
     }
 }
 
-/// `已保存 3 项` / `Saved 3 items`。
 pub fn saved_all(n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{} {n} 项", t(L::SAVED_ALL)),
@@ -997,7 +952,6 @@ pub fn saved_all(n: usize) -> String {
     }
 }
 
-/// 删除热词组前的正文：`词组「X」（4 个词）将被删除；保存热词后生效。`
 pub fn hotword_delete_body(name: &str, n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("词组「{name}」（{n} 个词）会被删除；保存热词后生效。"),
@@ -1007,7 +961,6 @@ pub fn hotword_delete_body(name: &str, n: usize) -> String {
     }
 }
 
-/// 状态栏/队列行稿件的脏标记：`243 行 · 未保存` / `243 lines · unsaved`。
 pub fn script_unsaved(lines: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{lines} 行 · {}", t(L::TR_UNSAVED)),
@@ -1015,13 +968,10 @@ pub fn script_unsaved(lines: usize) -> String {
     }
 }
 
-/// core 的模型错误（含“模型/权重”关键词）才需要收成短句；
-/// 热词组的「还没有词」不是模型问题，原文要保留。
 pub fn is_model_reason(reason: &str) -> bool {
     reason.contains("模型") || reason.contains("权重")
 }
 
-/// 状态栏引擎 chip 的尾词：为什么不行（两三个字），而不是整句错误。
 pub fn engine_reason(reason: &str) -> &'static str {
     if reason.contains("不存在") {
         t(L::ENGINE_NO_MODEL)
@@ -1032,7 +982,6 @@ pub fn engine_reason(reason: &str) -> &'static str {
     }
 }
 
-/// `转写中 · 0.6B · 42%` / `Transcribing · 0.6B · 42%`（状态栏进度）。
 pub fn status_running(label: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("进行中 · {label}"),
@@ -1040,10 +989,6 @@ pub fn status_running(label: &str) -> String {
     }
 }
 
-/// `文稿 · 4 行` / `Script · 4 lines`（队列行的文稿入口）。
-/// 还没查过时的灰字：`当前版本 v2.0.0` / `Current version v2.0.0`。
-///
-/// 不能在检查之前就写「已是最新」——那是结论，不是事实。
 pub fn update_current(version: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{} {version}", t(L::UPDATE_CURRENT)),
@@ -1051,7 +996,6 @@ pub fn update_current(version: &str) -> String {
     }
 }
 
-/// 更新检查的结果文本（灰色那行）：`已是最新 · v2.0.0` / `Up to date · v2.0.0`。
 pub fn update_latest(version: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{} · {}", t(L::UPDATE_LATEST), version),
@@ -1059,7 +1003,6 @@ pub fn update_latest(version: &str) -> String {
     }
 }
 
-/// `发现新版本 v2.0.4` / `Update available v2.0.4`。
 pub fn update_available(tag: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{} {}", t(L::UPDATE_AVAILABLE), tag),
@@ -1067,7 +1010,6 @@ pub fn update_available(tag: &str) -> String {
     }
 }
 
-/// 有新版本时那个主按钮：`下载 v2.0.4` / `Download v2.0.4`。
 pub fn update_download(tag: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("下载 {tag}"),
@@ -1075,9 +1017,6 @@ pub fn update_download(tag: &str) -> String {
     }
 }
 
-/// 检查失败时那句话：`无法检查更新：网络不可用或超时`。
-///
-/// 只接分类后的原因，不把 `reqwest` 的原始报错贴上来——那是日志的内容。
 pub fn update_failed(reason: &oneasr_core::update::UpdateError, lang: UiLang) -> String {
     use oneasr_core::update::UpdateError;
     let detail = match (lang, reason) {
@@ -1103,10 +1042,6 @@ pub fn script_lines(lines: usize) -> String {
     }
 }
 
-/// 源语言的界面名字：中文用产品原有的中文名，英文用引擎的英文名。
-///
-/// 不把 `lang.label` 直接搬到英文界面：那张表里「中文普通话」「粤语」
-/// 是中文标签，英文用户读不懂。
 pub fn source_language_label(id: &str, ui: UiLang) -> String {
     let Some(language) = oneasr_core::lang::source_language_by_id(id) else {
         return id.to_owned();
@@ -1120,7 +1055,6 @@ pub fn source_language_label(id: &str, ui: UiLang) -> String {
     }
 }
 
-/// 行内 chip 的短标签：中文用「中文/粤/EN」，英文用 `ZH/YUE/EN` 这种代码。
 pub fn source_language_short(id: &str, ui: UiLang) -> String {
     let Some(language) = oneasr_core::lang::source_language_by_id(id) else {
         return id.to_uppercase();
@@ -1131,7 +1065,6 @@ pub fn source_language_short(id: &str, ui: UiLang) -> String {
     }
 }
 
-/// `识别语言：中文普通话（点开选择）` / `Source language: Chinese Mandarin (open to choose)`。
 pub fn queue_language(label: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{}：{label}（点开选择）", t(L::QUEUE_LANG)),
@@ -1139,7 +1072,6 @@ pub fn queue_language(label: &str) -> String {
     }
 }
 
-/// `已套用到 3 行` / `Applied to 3 rows`（应用到全部的一次性反馈）。
 pub fn applied_to_all(n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("已套用到 {n} 行"),
@@ -1148,7 +1080,6 @@ pub fn applied_to_all(n: usize) -> String {
     }
 }
 
-/// `已清空 3 个任务` / `Cleared 3 tasks`（撤销条，只写事实）。
 pub fn cleared_undo(n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("已清空 {n} 个任务"),
@@ -1157,7 +1088,6 @@ pub fn cleared_undo(n: usize) -> String {
     }
 }
 
-/// `日志清空失败：…` / `Could not clear the log: …`。
 pub fn log_clear_failed(reason: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("日志清空失败：{reason}"),
@@ -1165,7 +1095,6 @@ pub fn log_clear_failed(reason: &str) -> String {
     }
 }
 
-/// `行数与时间轴对不上（{lines} 行 / {cues} 条）`，保存前就拒绝。
 pub fn transcript_cue_mismatch(lines: usize, cues: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("行数与时间轴对不上（{lines} 行 / {cues} 条），先重新读取再改"),
@@ -1175,8 +1104,6 @@ pub fn transcript_cue_mismatch(lines: usize, cues: usize) -> String {
     }
 }
 
-/// `文稿保存失败：…` / `Could not save the script: …`。
-/// 启动时间轴前发现文稿没保存、且写回失败：任务不开始，原因说清楚。
 pub fn script_save_blocked(reason: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("文稿保存失败，任务未开始：{reason}"),
@@ -1191,7 +1118,6 @@ pub fn transcript_save_failed(reason: &str) -> String {
     }
 }
 
-/// `热词已保存，但设置未保存：…`（契约 #40 的半提交）。
 pub fn half_commit_settings_failed(reason: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("热词已保存，但设置未保存：{reason}"),
@@ -1199,7 +1125,6 @@ pub fn half_commit_settings_failed(reason: &str) -> String {
     }
 }
 
-/// `设置已保存，但热词未保存：…`（另一半失败）。
 pub fn half_commit_hotwords_failed(reason: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("设置已保存，但热词未保存：{reason}"),
@@ -1207,7 +1132,6 @@ pub fn half_commit_hotwords_failed(reason: &str) -> String {
     }
 }
 
-/// `已选 2 条` / `2 selected`。
 pub fn history_selected(n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("已选 {n} 条"),
@@ -1215,7 +1139,6 @@ pub fn history_selected(n: usize) -> String {
     }
 }
 
-/// `已导出 2 个文件（跳过 1 个）` / `Exported 2 files (1 skipped)`。
 pub fn history_exported(written: usize, skipped: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("已导出 {written} 个文件（跳过 {skipped} 个）"),
@@ -1223,7 +1146,6 @@ pub fn history_exported(written: usize, skipped: usize) -> String {
     }
 }
 
-/// `删除 2 条历史？` / `Delete 2 history entries?`。
 pub fn history_delete_title(n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("删除 {n} 条历史？"),
@@ -1231,7 +1153,6 @@ pub fn history_delete_title(n: usize) -> String {
     }
 }
 
-/// `已删除 2 条历史` / `Removed 2 history entries`。
 pub fn history_deleted(n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("已删除 {n} 条历史"),
@@ -1239,7 +1160,6 @@ pub fn history_deleted(n: usize) -> String {
     }
 }
 
-/// `{name}（当前组，点一下改名）` / `{name} (current group — click the name to rename)`。
 pub fn hotword_rename_tip(name: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{name}（当前组，点一下改名）"),
@@ -1247,7 +1167,6 @@ pub fn hotword_rename_tip(name: &str) -> String {
     }
 }
 
-/// `{name} · 12 个词` / `{name} · 12 words`。
 pub fn hotword_group_words(name: &str, n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{name} · {n} 个词"),
@@ -1256,7 +1175,6 @@ pub fn hotword_group_words(name: &str, n: usize) -> String {
     }
 }
 
-/// `12 个词` / `12 words`。
 pub fn hotword_words(n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{n} 个词"),
@@ -1265,7 +1183,6 @@ pub fn hotword_words(n: usize) -> String {
     }
 }
 
-/// `删除热词 xxx` / `Delete hotword xxx`（每一行的删除按钮 label）。
 pub fn hotword_delete(word: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("删除热词 {word}"),
@@ -1273,7 +1190,6 @@ pub fn hotword_delete(word: &str) -> String {
     }
 }
 
-/// `组 3` / `Group 3`（新建词组时的默认名）。
 pub fn hotword_default_group(n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("组 {n}"),
@@ -1281,7 +1197,6 @@ pub fn hotword_default_group(n: usize) -> String {
     }
 }
 
-/// `已配对 2 份文稿` / `2 scripts paired`（同一次拖入里既有媒体又有文稿时）。
 pub fn script_paired(n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("已配对 {n} 份文稿"),
@@ -1290,7 +1205,6 @@ pub fn script_paired(n: usize) -> String {
     }
 }
 
-/// `已加入 2 个任务` / `2 tasks added`（英文单数：`1 task added`）。
 pub fn tasks_added(n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("已加入 {n} 个任务"),
@@ -1299,10 +1213,6 @@ pub fn tasks_added(n: usize) -> String {
     }
 }
 
-/// `3 个任务 · 1 待处理 · 1 进行中 · 1 完成` / `3 tasks · 1 pending · 1 running · 1 done`。
-///
-/// **只写非零的那几项**：一个待处理的任务不该读成"1 个任务 · 1 待处理 · 0 进行中 ·
-/// 0 完成"—— 后面两个 0 是拿模板填空，不是信息。总数与至少一项状态仍然保留。
 pub fn queue_summary(total: usize, pending: usize, running: usize, done: usize) -> String {
     let parts: Vec<String> = match ui_lang() {
         UiLang::Zh => {
@@ -1339,7 +1249,6 @@ pub fn queue_summary(total: usize, pending: usize, running: usize, done: usize) 
     parts.join(" · ")
 }
 
-/// `转写启动失败：{err}` / `Failed to start: {err}`。
 pub fn start_failed(err: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("启动失败：{err}"),
@@ -1347,7 +1256,6 @@ pub fn start_failed(err: &str) -> String {
     }
 }
 
-/// `0.6B 下载完成` / `0.6B downloaded`。
 pub fn model_download_done(label: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{label} 下载完成"),
@@ -1355,7 +1263,6 @@ pub fn model_download_done(label: &str) -> String {
     }
 }
 
-/// `开始下载 0.6B` / `Downloading 0.6B`。
 pub fn model_download_start(label: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("开始下载 {label}"),
@@ -1363,7 +1270,6 @@ pub fn model_download_start(label: &str) -> String {
     }
 }
 
-/// `下载中 · 42%` / `Downloading · 42%`。
 pub fn download_progress(pct: u32) -> String {
     match ui_lang() {
         UiLang::Zh => format!("下载中 · {pct}%"),
@@ -1371,7 +1277,6 @@ pub fn download_progress(pct: u32) -> String {
     }
 }
 
-/// `4 行 · 146 字` / `4 lines · 146 chars`。
 pub fn transcript_size(lines: usize, chars: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{lines} 行 · {chars} 字"),
@@ -1382,7 +1287,6 @@ pub fn transcript_size(lines: usize, chars: usize) -> String {
     }
 }
 
-/// `12.3 字/秒` / `12.3 chars/s`。
 pub fn transcript_rate(rate: f64, cjk: bool) -> String {
     match (ui_lang(), cjk) {
         (UiLang::Zh, true) => format!("{rate:.1} 字/秒"),
@@ -1392,7 +1296,6 @@ pub fn transcript_rate(rate: f64, cjk: bool) -> String {
     }
 }
 
-/// `已选 2 种（SRT / TXT / ASS 至少一种）` / `2 selected (at least one of SRT / TXT / ASS)`。
 pub fn guide_formats(n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("已选 {n} 种"),
@@ -1400,7 +1303,6 @@ pub fn guide_formats(n: usize) -> String {
     }
 }
 
-/// 中断行的续跑点：`转写 2/28` / `transcribe 2/28`。
 pub fn resume_hint(stage: oneasr_core::AsrStage, done: usize, total: usize) -> String {
     format!(
         "{} {done}/{total}",
@@ -1408,7 +1310,6 @@ pub fn resume_hint(stage: oneasr_core::AsrStage, done: usize, total: usize) -> S
     )
 }
 
-/// `恢复了 4 个任务 · 1 个上次被中断` / `4 tasks restored · 1 was interrupted`。
 pub fn queue_restored(tasks: usize, interrupted: usize) -> String {
     match ui_lang() {
         UiLang::Zh if interrupted > 0 => {
@@ -1422,7 +1323,6 @@ pub fn queue_restored(tasks: usize, interrupted: usize) -> String {
     }
 }
 
-/// `已经完成 3 个任务` / `3 tasks finished`。
 pub fn guide_done(n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("已经完成 {n} 个任务"),
@@ -1430,8 +1330,6 @@ pub fn guide_done(n: usize) -> String {
     }
 }
 
-/// `Qwen3-ASR-0.6B · omniASR-CTC-300M 已就绪`
-/// / `Qwen3-ASR-0.6B · omniASR-CTC-300M ready`（指南屏 ① 通过时）。
 pub fn guide_models_ready(asr: &str, aligner: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{asr} · {aligner} 已就绪"),
@@ -1439,8 +1337,6 @@ pub fn guide_models_ready(asr: &str, aligner: &str) -> String {
     }
 }
 
-/// `Qwen3-ASR-0.6B 未就绪` / `Qwen3-ASR-0.6B not ready`。
-/// `今年只有 2 天有记录` / `Only 2 active days this year`。
 pub fn stats_low_data(days: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("今年只有 {days} 天有记录"),
@@ -1448,7 +1344,6 @@ pub fn stats_low_data(days: usize) -> String {
     }
 }
 
-/// 整批结束后的那一句：`节省 3 分 · 4 个任务（3 成功 / 1 失败）`。
 pub fn batch_summary(saved: &str, total: usize, ok: usize, err: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("节省 {saved} · {total} 个任务（{ok} 成功 / {err} 失败）"),
@@ -1456,7 +1351,6 @@ pub fn batch_summary(saved: &str, total: usize, ok: usize, err: usize) -> String
     }
 }
 
-/// `11 月 6 日 · 3 个任务 · 2 分` / `Nov 6 · 3 tasks · 2 m`。
 pub fn stats_day(day: &str, tasks: usize, took: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{day} · {tasks} 个任务 · {took}"),
@@ -1464,7 +1358,6 @@ pub fn stats_day(day: &str, tasks: usize, took: &str) -> String {
     }
 }
 
-/// `11 月 6 日 · 无任务` / `Nov 6 · no tasks`。
 pub fn stats_day_empty(day: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{day} · 无任务"),
@@ -1472,15 +1365,10 @@ pub fn stats_day_empty(day: &str) -> String {
     }
 }
 
-/// 图表读数：`11-07 · 1 小时 15 分` / `Nov 7 · 1h 15m`。
-///
-/// 柱状图没有坐标轴刻度可读，鼠标落在某一根上时把「这一个桶是多少」报在这
-/// 一行里——比弹层省事，也不会盖住相邻的柱子。
 pub fn stats_point(label: &str, took: &str) -> String {
     format!("{label} · {took}")
 }
 
-/// `2026 年` / `2026`。
 pub fn stats_year(year: i32) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{year} 年"),
@@ -1488,7 +1376,6 @@ pub fn stats_year(year: i32) -> String {
     }
 }
 
-/// `3 天` / `3 days`。
 pub fn stats_days(n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{n} 天"),
@@ -1497,12 +1384,10 @@ pub fn stats_days(n: usize) -> String {
     }
 }
 
-/// `11-06 · 54 分` / `11-06 · 54m`（年度摘要里的“最忙一天”）。
 pub fn stats_best_day(day: &str, took: &str) -> String {
     format!("{day} · {took}")
 }
 
-/// `自 2026-11-06 起 · 活跃 3 天` / `Since 2026-11-06 · 3 active days`（顶条数据范围）。
 pub fn stats_range(first_day: &str, active: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("自 {first_day} 起 · 活跃 {active} 天"),
@@ -1510,7 +1395,6 @@ pub fn stats_range(first_day: &str, active: usize) -> String {
     }
 }
 
-/// 热力图上的月份刻度：`11 月` / `Nov`。
 pub fn stats_month_tick(month: usize) -> String {
     const ZH: [&str; 12] = [
         "1 月", "2 月", "3 月", "4 月", "5 月", "6 月", "7 月", "8 月", "9 月", "10 月", "11 月",
@@ -1526,7 +1410,6 @@ pub fn stats_month_tick(month: usize) -> String {
     }
 }
 
-/// 星期名（0 = 周一）：`周一` / `Mon`。
 pub fn stats_weekday(ix: usize) -> &'static str {
     const ZH: [&str; 7] = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
     const EN: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -1536,7 +1419,6 @@ pub fn stats_weekday(ix: usize) -> &'static str {
     }
 }
 
-/// 星期短刻度（热力图左侧）：`一` / `M`。
 pub fn stats_week_tick(ix: usize) -> &'static str {
     const ZH: [&str; 7] = ["一", "", "三", "", "五", "", ""];
     const EN: [&str; 7] = ["M", "", "W", "", "F", "", ""];
@@ -1546,7 +1428,6 @@ pub fn stats_week_tick(ix: usize) -> &'static str {
     }
 }
 
-/// `1 小时` / `1 h`（图表坐标轴用，不带 0 分）。
 pub fn duration_h(h: u64) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{h} 小时"),
@@ -1554,7 +1435,6 @@ pub fn duration_h(h: u64) -> String {
     }
 }
 
-/// `1 小时 5 分` / `1 h 5 m`；`5 分` / `5 m`；`7 秒` / `7 s`。
 pub fn duration_hm(h: u64, m: u64) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{h} 小时 {m} 分"),
@@ -1562,7 +1442,6 @@ pub fn duration_hm(h: u64, m: u64) -> String {
     }
 }
 
-/// `5 分` / `5 m`。
 pub fn duration_m(m: u64) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{m} 分"),
@@ -1570,7 +1449,6 @@ pub fn duration_m(m: u64) -> String {
     }
 }
 
-/// `7 秒` / `7 s`。
 pub fn duration_s(s: u64) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{s} 秒"),
@@ -1578,8 +1456,6 @@ pub fn duration_s(s: u64) -> String {
     }
 }
 
-/// 两个名字（热词组）在列表里的显示宽度有限：超过这个字符数就截断。
-/// 完整名字由悬停提示给出，不靠压缩字号。
 pub fn chip_truncate(name: &str, max: usize) -> String {
     let mut out = String::new();
     for (ix, ch) in name.chars().enumerate() {
@@ -1592,7 +1468,6 @@ pub fn chip_truncate(name: &str, max: usize) -> String {
     out
 }
 
-/// `用时 1:05` / `took 1:05`（队列行完成后的第二条事实）。
 pub fn elapsed(label: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("用时 {label}"),
@@ -1605,8 +1480,6 @@ mod tests {
     use super::*;
     use oneasr_core::update::UpdateError;
 
-    /// 失败文案只给人话，不贴 reqwest 原始报错；两种语言都要能读。
-    /// 断骨：把 `UpdateError::RateLimit` 那臂改回 `reason.to_string()`，第二条变红。
     #[test]
     fn update_failures_are_short_sentences() {
         let zh = update_failed(&UpdateError::Network, UiLang::Zh);
@@ -1615,12 +1488,11 @@ mod tests {
         assert!(en.contains("too many requests"), "{en}");
         let http = update_failed(&UpdateError::Http(503), UiLang::Zh);
         assert!(http.contains("503"), "{http}");
-        // 不能把内部英文短语（日志口径）漏到界面上。
+
         assert!(!zh.contains("network unavailable"), "{zh}");
         assert!(!http.contains("GitHub responded"), "{http}");
     }
 
-    /// 只有模型/权重类错误才收短句；空热词组的原因要原样留着。
     #[test]
     fn model_reason_is_scoped() {
         assert!(is_model_reason("语音识别模型文件不完整: 缺少 x"));
@@ -1628,8 +1500,6 @@ mod tests {
         assert!(!is_model_reason("热词组「组 2」还没有词"));
     }
 
-    /// 引擎原因的归类只看关键字，不看整句：core 的完整错误会带着
-    /// 「语音识别/时间轴」前缀，状态栏放不下，也不该重复 chip 标签。
     #[test]
     fn engine_reason_maps_keywords() {
         assert_eq!(
@@ -1643,7 +1513,6 @@ mod tests {
         assert_eq!(engine_reason("端口被占用"), t(L::ENGINE_NOT_READY));
     }
 
-    /// 显式传语言，不读全局 —— 两个分支都要过一遍，避免只有中文侧被验到。
     #[test]
     fn duration_helpers_pair_up() {
         assert_eq!(
@@ -1662,7 +1531,6 @@ mod tests {
         );
     }
 
-    /// 英文界面不能用中文标签，中文界面也不能被英文覆盖。
     #[test]
     fn source_language_labels_follow_the_ui_language() {
         assert_eq!(source_language_label("zh", UiLang::Zh), "中文普通话");

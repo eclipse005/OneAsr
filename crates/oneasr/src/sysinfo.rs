@@ -1,23 +1,11 @@
-//! Hardware / OS snapshot for the error log.
-//!
-//! Support only ever sees the log the user pastes, so the log has to say what
-//! kind of machine produced it. This module deliberately stops at "what kind":
-//! no hostname, user name, SID, MAC or IP. Home paths are redacted by
-//! [`crate::crashlog`]; media names stay (see its module docs).
-//!
-//! Everything here is best-effort: a failed probe omits the line, it never
-//! fails the app. The formatting half is pure so it is tested on every CI OS.
-
 use std::fmt::Write as _;
 
-/// Plain data collected by the platform probe. Keeping it separate from the
-/// formatter is what makes the report testable without a Windows API.
 #[derive(Debug, Default)]
 struct SystemFacts {
     os: String,
     cpu: String,
     cores: Option<usize>,
-    /// (total, available) physical memory, bytes.
+
     memory: Option<(u64, u64)>,
     session: Option<String>,
     power: Option<String>,
@@ -25,7 +13,6 @@ struct SystemFacts {
     display: Option<String>,
 }
 
-/// The `system:` block written into the session context at startup.
 pub fn system_report() -> String {
     let mut report = format_report(&collect());
     report.push('\n');
@@ -37,9 +24,6 @@ pub fn system_report() -> String {
     report
 }
 
-/// Current process memory: working set, peak, private commit.
-///
-/// Called at task start / failure; cheap enough to do on both sides.
 pub fn process_memory() -> Option<String> {
     #[cfg(windows)]
     {
@@ -62,10 +46,6 @@ pub fn process_memory() -> Option<String> {
     }
 }
 
-/// Per-adapter dedicated VRAM and this process's local usage / budget.
-///
-/// DXGI is the only cheap way to get the numbers Task Manager shows. A machine
-/// whose DXGI enumeration fails simply omits the block.
 pub fn gpu_memory() -> Option<String> {
     #[cfg(windows)]
     {
@@ -113,7 +93,6 @@ pub fn gpu_memory() -> Option<String> {
     }
 }
 
-/// `os: ...` etc., one line per fact; absent facts are omitted.
 fn format_report(facts: &SystemFacts) -> String {
     let mut lines = Vec::new();
     lines.push(format!("os: {}", facts.os));
@@ -186,7 +165,6 @@ fn os_label() -> String {
     os_label_from(build, revision, display.as_deref())
 }
 
-/// Pure formatter for the version facts, so the Win10/Win11 split is testable.
 #[cfg(windows)]
 fn os_label_from(build: Option<u32>, revision: Option<u32>, display: Option<&str>) -> String {
     let Some(build) = build else {
@@ -221,7 +199,6 @@ fn cpu_label() -> String {
     std::env::consts::ARCH.to_string()
 }
 
-/// CPUID leaves 0x8000_0002..4 carry the 48-byte brand string.
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn x86_cpu_brand() -> Option<String> {
     use std::arch::x86_64::__cpuid;
@@ -285,8 +262,6 @@ fn power_label() -> Option<String> {
 
 #[cfg(windows)]
 fn tdr_label() -> Option<String> {
-    // Absent keys mean the OS defaults; printing them makes "user raised the
-    // TDR delay" visible by comparison instead of by absence.
     let delay = reg_dword(TDR_KEY, "TdrDelay").unwrap_or(2);
     let ddi = reg_dword(TDR_KEY, "TdrDdiDelay").unwrap_or(5);
     let level = reg_dword(TDR_KEY, "TdrLevel").unwrap_or(3);
@@ -381,29 +356,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 #[cfg(windows)]
 use windows::core::{Interface as _, PCWSTR};
 
-// ── Vulkan / DX12 stack probes ────────────────────────────────────────
-//
-// `gpu_report()` 只说 wgpu 枚举到了哪些适配器。答案是"没有 Vulkan 适配器"时，
-// 那一个事实解释不了原因，而两种原因完全不是一回事：
-//
-//   loader 缺失（System32 里没有 vulkan-1.dll） → 显卡驱动没装好 / 精简版驱动
-//   loader 在、token 0 张卡                    → 驱动装了但没注册 Vulkan，或该卡被系统屏蔽
-//
-// 这两种原先长得一模一样，"为什么没走 Vulkan"只能靠猜。这里把系统层的事实与
-// wgpu 实际拿到的数量放在一行。不查 ICD 注册表：本机实测该键不存在但 Vulkan
-// 有 2 张可用适配器，拿它当判据会报假阴性。
-
-/// OS-level facts. Split from the formatter so the text is testable on every
-/// CI OS without touching the real stack.
 #[derive(Debug, Default)]
 struct VulkanFacts {
-    /// `vulkan-1.dll` 在 System32 里（驱动安装时放的）。
     loader: bool,
-    /// wgpu 通过 Vulkan 枚举到的适配器数。
+
     adapters: usize,
 }
 
-/// One journal line: the OS-level stack plus what wgpu actually got.
 pub(crate) fn vulkan_report() -> String {
     format_vulkan(&collect_vulkan())
 }
@@ -425,10 +384,6 @@ fn collect_vulkan() -> VulkanFacts {
     }
 }
 
-/// `vulkan-1.dll` 能不能加载出来 —— 用 LoadLibrary 而不是查文件路径：
-/// 搜索顺序与 wgpu 拿到的是同一条（应用目录 → System32 → PATH）。本机就是
-/// 反例：System32 里没有 loader，Vulkan SDK 的 bin 在 PATH 上，按路径查会
-/// 报假阴性。
 #[cfg(windows)]
 fn vulkan_loader_present() -> bool {
     let name = wide("vulkan-1.dll");
@@ -443,7 +398,6 @@ fn vulkan_loader_present() -> bool {
 
 #[cfg(target_os = "linux")]
 fn collect_vulkan() -> VulkanFacts {
-    // Linux 的 loader 是 libvulkan.so.1，由驱动或 mesa 提供。
     const LOADERS: [&str; 4] = [
         "/usr/lib/x86_64-linux-gnu/libvulkan.so.1",
         "/usr/lib/aarch64-linux-gnu/libvulkan.so.1",
@@ -458,21 +412,12 @@ fn collect_vulkan() -> VulkanFacts {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 fn collect_vulkan() -> VulkanFacts {
-    // macOS 上 wgpu 只跑 Metal；这一行的价值只在"数量"。
     VulkanFacts {
         loader: false,
         adapters: oneasr_core::engine::local::vulkan_adapter_count(),
     }
 }
 
-/// DX12 用的是哪个 HLSL 编译器 —— 装载慢十几分钟时，这一行就是答案。
-///
-/// D3D12 的着色器编译在应用侧：找到 `dxcompiler.dll` 用 DXC（秒级），找不到就
-/// 静默退 Windows 自带的 FXC（同一批管线实测 1051 s vs 4.7 s）。wgpu 不做任何
-/// 提示，所以把结论写进日志。判据用 LoadLibrary，与 wgpu 的搜索顺序一致
-/// （应用目录 → System32 → PATH）。
-///
-/// 非 Windows 没有 DX12，直接返回 `None`（不占一行）。
 #[cfg(windows)]
 pub(crate) fn dx12_compiler_report() -> Option<String> {
     let name = wide("dxcompiler.dll");
@@ -499,7 +444,6 @@ pub(crate) fn dx12_compiler_report() -> Option<String> {
 mod tests {
     use super::*;
 
-    /// All facts present: every line appears in a stable order.
     #[test]
     fn report_contains_every_collected_fact() {
         let facts = SystemFacts {
@@ -529,7 +473,6 @@ mod tests {
         }
     }
 
-    /// A probe that found nothing must not fabricate lines.
     #[test]
     fn report_omits_absent_facts() {
         let facts = SystemFacts {
@@ -548,8 +491,6 @@ mod tests {
         assert_eq!(mib(5 << 20), "5 MiB");
     }
 
-    /// Best-effort probes must never take the app down: a missing registry
-    /// value, a failed DXGI call or a headless CI box just omits the block.
     #[test]
     fn probes_do_not_panic() {
         let report = system_report();
@@ -558,8 +499,6 @@ mod tests {
         let _ = gpu_memory();
     }
 
-    /// 两种"没有 Vulkan"必须打印成不同的句子 —— 否则日志里又是一行
-    /// 没有信息量的东西，还是得靠猜。
     #[test]
     fn missing_loader_and_empty_enumeration_read_differently() {
         let no_loader = format_vulkan(&VulkanFacts {
@@ -576,7 +515,6 @@ mod tests {
         assert_ne!(no_loader, no_adapter);
     }
 
-    /// 正常机器上这一行得能看出"栈没问题"。
     #[test]
     fn healthy_vulkan_stack_shows_the_count() {
         let line = format_vulkan(&VulkanFacts {
@@ -586,7 +524,6 @@ mod tests {
         assert_eq!(line, "vulkan: loader ok | wgpu adapters 2");
     }
 
-    /// 日志的每一行都必须是单行。
     #[test]
     fn vulkan_report_line_is_single_line() {
         let line = vulkan_report();
@@ -595,7 +532,6 @@ mod tests {
         assert_eq!(line.lines().count(), 1, "{line}");
     }
 
-    /// 只有 Windows 才有 DX12：这一行在别的平台不该出现。
     #[test]
     fn dx12_line_only_exists_on_windows() {
         let line = dx12_compiler_report();

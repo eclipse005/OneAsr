@@ -1,13 +1,7 @@
-//! Sentence-boundary tests: the corpus of transcript shapes the pipeline has to
-//! survive.
-
 use super::WordTokenDto;
 use super::{BoundaryDecisionKind, build_micro_chunks, build_source_sentences_from_words};
 use crate::subtitle::text_rules::ends_with_terminal_punctuation;
 
-/// Deterministic spans for the span-shape tests: semantic pre-split only, with
-/// no DP layout. Test-only helper, deliberately kept out of the production
-/// module so `mod.rs` holds nothing `#[cfg(test)]`-gated.
 fn build_deterministic_sentence_spans(words: &[WordTokenDto]) -> Vec<(usize, usize)> {
     let split_points = super::semantic::build_deterministic_split_points(words);
     super::semantic::split_points_to_spans(words.len(), &split_points)
@@ -22,7 +16,6 @@ fn w(index: usize, text: &str) -> WordTokenDto {
     }
 }
 
-/// Mirrors the production `MIN_FRAGMENT_UNITS` floor (boundary_rules.rs).
 const MIN_FRAGMENT_WORDS: usize = 3;
 
 fn request(words: Vec<WordTokenDto>) -> super::SentenceBoundaryRequest {
@@ -165,9 +158,6 @@ fn terminal_punctuation_still_splits_long_runs() {
 
 #[test]
 fn broad_terminal_punctuation_splits_step2_sentences() {
-    // Both marks are honoured: the fullwidth period through the period
-    // fallback, the top-level interrobang because `Again` opens a new
-    // sentence and nothing proves the `⁉` sits inside a quotation.
     let words = vec![w(0, "你好．"), w(1, "Next⁉"), w(2, "Again")];
 
     let spans = build_deterministic_sentence_spans(&words);
@@ -186,10 +176,6 @@ fn abbreviation_terminal_punctuation_does_not_split_step2_sentence() {
 
 #[test]
 fn single_letter_enumeration_token_forces_step2_split() {
-    // Reproduces the "step one B. So ..." regression: a single-letter dotted
-    // token is NOT a name initial — it's a spoken enumeration end. The `.`
-    // must force a split, and the following capitalized sentence becomes its
-    // own span.
     let words = vec![
         w(0, "step"),
         w(1, "one"),
@@ -206,13 +192,6 @@ fn single_letter_enumeration_token_forces_step2_split() {
 
 #[test]
 fn consecutive_single_letter_initials_chain_only_protects_internal_pairs() {
-    // "J. K. Rowling" — the chain J.→K. is protected (both single-letter), so
-    // no split between them. But K.→Rowling is NOT protected (Rowling is a
-    // normal word), so K. is treated as an isolated terminal and splits.
-    // This is the intended design: single-letter protection is pairwise, so
-    // the *internal* bond of an initial chain holds, but a trailing isolated
-    // initial still acts as a sentence end. Real ASR rarely emits initial
-    // chains, so the common case ("step one B.") splits correctly.
     let words = vec![w(0, "J."), w(1, "K."), w(2, "Rowling")];
 
     let spans = build_deterministic_sentence_spans(&words);
@@ -231,10 +210,6 @@ fn short_unpunctuated_fragment_merges_into_next_punctuated_sentence() {
 
 #[test]
 fn hard_pause_does_not_split_short_sentence_without_punctuation() {
-    // VAD detects a silence gap, but the sentence is short (2 words, well under
-    // the length budget). After the DP rewrite, a sentence under budget is
-    // NEVER split even with a VAD pause — preventing the Orderblock-style
-    // mid-sentence fragmentation.
     let words = vec![
         WordTokenDto {
             start: 0.0,
@@ -248,7 +223,6 @@ fn hard_pause_does_not_split_short_sentence_without_punctuation() {
         },
     ];
 
-    // semantic.rs no longer hard-splits on VAD (only terminal punctuation).
     let split_points = super::semantic::build_deterministic_split_points(&words);
     assert!(
         split_points.is_empty(),
@@ -258,10 +232,8 @@ fn hard_pause_does_not_split_short_sentence_without_punctuation() {
     assert_eq!(spans, vec![(0, 1)]);
 }
 
-/// Force ranking: soft clause punct outranks ending on JA particles.
 #[test]
 fn japanese_force_prefers_clause_punct_over_particle_end() {
-    // Short cap 16 (= Force ceiling). Interior 、 must win over packing onto は/を.
     let tokens = [
         "第二次世界大戦当時、",
         "ナチスドイツは",
@@ -269,7 +241,7 @@ fn japanese_force_prefers_clause_punct_over_particle_end() {
         "改造で成功を",
         "収めました。",
     ];
-    // Char-level-ish tokens with an early comma in a long fused span:
+
     let chars: Vec<String> =
         "第二次世界大戦当時、ナチスドイツは大戦車自走砲とする改造でそこそこの成功作業を収めました"
             .chars()
@@ -293,7 +265,7 @@ fn japanese_force_prefers_clause_punct_over_particle_end() {
         texts.len() >= 2,
         "Force must split the overlong JA span: {texts:?}"
     );
-    // Prefer cutting at 、 rather than ending a non-final cue on a particle.
+
     let non_final = &texts[..texts.len() - 1];
     assert!(
         non_final
@@ -311,12 +283,11 @@ fn japanese_force_prefers_clause_punct_over_particle_end() {
             "Force must not end a cue on a JA particle when punct exists: {t:?}"
         );
     }
-    let _ = tokens; // keep sample wording nearby for readers
+    let _ = tokens;
 }
 
 #[test]
 fn force_cuts_over_budget_without_punct_stay_under_ceiling() {
-    // No clause punct: Force still hard-caps at the Short preset (not particle-ranked).
     let tokens = [
         "それ",
         "は",
@@ -358,7 +329,6 @@ fn force_cuts_over_budget_without_punct_stay_under_ceiling() {
             .collect::<Vec<_>>()
     );
     for s in &response.translation_sentences {
-        // Watchability may re-glue within quality grace; stay near Short ceiling.
         assert!(
             s.text.chars().count() <= 22,
             "cue over Force/watchability band: {:?}",
@@ -369,7 +339,6 @@ fn force_cuts_over_budget_without_punct_stay_under_ceiling() {
 
 #[test]
 fn chinese_force_prefers_comma_not_de_le_zhe_ending() {
-    // Over Short (16) with an early comma: must cut at ， not after 的/了/着.
     let text = "如果没有他们的存在，地球的温度就可能降到零下十五摄氏度左右了";
     let words = text
         .chars()
@@ -401,8 +370,6 @@ fn chinese_force_prefers_comma_not_de_le_zhe_ending() {
     }
 }
 
-/// の is a linker to the following head. Force-cut must not split
-/// `新世代の | 選手たち` even when the span is over the short cap.
 #[test]
 fn japanese_open_genitive_stays_with_head_noun() {
     let tokens = [
@@ -578,7 +545,6 @@ fn japanese_splits_after_desu_masu_instead_of_packing() {
 
 #[test]
 fn japanese_watchability_does_not_reglue_desu_into_next_clause() {
-    // Short です cue (orphan-sized) must not be glued onto the next sentence.
     let words = vec![
         WordTokenDto {
             start: 0.0,
@@ -778,7 +744,6 @@ fn japanese_node_stays_on_the_previous_line() {
 
 #[test]
 fn japanese_time_glue_does_not_hide_hai_turn() {
-    // 0ms between ぜひ and はい must not pack the new move onto the previous line.
     let tokens = [
         "今夜",
         "新情報",
@@ -1022,8 +987,6 @@ fn asr_split_digits_are_glued_before_layout() {
     assert!(!joined.contains("1 4"));
 }
 
-/// VAD quality cut inside the grace band: 13 words (≤ 12+2) with a real
-/// VAD pause → quality mode splits at the pause instead of keeping whole.
 #[test]
 fn vad_pause_is_a_quality_cut_in_grace_band() {
     let mut words: Vec<WordTokenDto> = (0..13)
@@ -1041,7 +1004,7 @@ fn vad_pause_is_a_quality_cut_in_grace_band() {
             }
         })
         .collect();
-    // Give the DP a non-function-word token list and a VAD silence [6.4, 8.5].
+
     for wd in words.iter_mut() {
         wd.word = "word".to_string();
     }
@@ -1066,12 +1029,8 @@ fn vad_pause_is_a_quality_cut_in_grace_band() {
     );
 }
 
-/// Grace band without any good cut keeps the whole (slightly over) line —
-/// readability over length precision (ported EggTranslate behavior).
 #[test]
 fn grace_band_keeps_whole_line_without_good_cut() {
-    // 13 words (≤ 12 + 2 grace), no punctuation/connectors/pauses → quality
-    // mode has no good cut → the whole line stays intact.
     let tokens = [
         "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa",
         "lambda", "mu", "nu",
@@ -1088,12 +1047,8 @@ fn grace_band_keeps_whole_line_without_good_cut() {
     assert_eq!(response.sentence_total, 1);
 }
 
-/// Force-mode cuts must never land right after a function word, even when the
-/// length budget demands a split ("I want to go to the market | and buy...").
 #[test]
 fn force_cuts_never_dangle_function_words() {
-    // 13 words within grace (14): quality mode; the connector "and" gives a
-    // good cut before it; cutting after "to"/"the"/"market" must NOT occur.
     let tokens = [
         "I",
         "want",
@@ -1147,8 +1102,6 @@ fn step2_builds_same_response_shape_without_llm_settings() {
     let response = build_source_sentences_from_words(request(words))
         .expect("step2 should not require llm settings");
 
-    // "Again." is a 0.3s orphan tail after "Hello world."; source-side
-    // watchability glues it so it does not flash on screen.
     assert_eq!(response.sentence_total, 1);
     assert_eq!(
         response.translation_sentences[0].text,
@@ -1184,14 +1137,11 @@ fn hard_pause_forces_micro_chunk_boundary() {
         },
     ];
 
-    // VAD detects two speech segments separated by silence [0.2, 2.4]; the
-    // cut midpoint (1.3) falls inside that gap, so hard_split_after fires.
     let vad_index = super::vad_align::SpeechSegmentIndex::new(vec![(0.0, 0.2), (2.4, 2.7)]);
     let chunks = build_micro_chunks(&words, &vad_index);
     assert_eq!(chunks.len(), 2);
     assert!(chunks[0].hard_split_after);
-    // gap_after_ms is the raw wall-clock gap between word.end (0.2s) and the
-    // next word.start (2.4s) = 2200ms, independent of any threshold constant.
+
     assert_eq!(chunks[0].gap_after_ms, 2_200);
 }
 
@@ -1214,9 +1164,6 @@ fn standalone_ascii_punctuation_keeps_following_space() {
 
 #[test]
 fn local_subtitle_layout_splits_long_semantic_sentence_near_punctuation() {
-    // Ported EggTranslate semantics: English lines carry a display-CHAR cap
-    // (words × 5.5) in addition to the word cap. Long-word sentences therefore
-    // split into tighter cues than the word count alone would allow.
     let text = "Today the local transcription pipeline keeps complete semantic sentences for accurate review, but it should split long subtitle lines near punctuation for comfortable offline viewing.";
     let words = text
         .split_whitespace()
@@ -1236,7 +1183,7 @@ fn local_subtitle_layout_splits_long_semantic_sentence_near_punctuation() {
         .collect::<Vec<_>>()
         .join(" ");
     assert_eq!(joined, text, "cues must join back to the original text");
-    // Every cue fits BOTH hard limits: ≤ 12 words and ≤ 66 display chars.
+
     for s in &response.translation_sentences {
         let words_in_cue = s.text.split_whitespace().count();
         assert!(words_in_cue <= 12, "cue too many words: {}", s.text);
@@ -1253,9 +1200,6 @@ fn local_subtitle_layout_splits_long_semantic_sentence_near_punctuation() {
 
 #[test]
 fn short_sentence_with_vad_pause_stays_intact() {
-    // 4 words with a VAD silence gap in the middle, under the length budget.
-    // Inside-budget VAD cuts require ≥4 units on each side, so a 2|2 split is
-    // refused and the short cue stays intact.
     let words = vec![
         WordTokenDto {
             start: 0.0,
@@ -1283,12 +1227,10 @@ fn short_sentence_with_vad_pause_stays_intact() {
         words,
         "en",
         "short",
-        // VAD detects a silence gap [0.5, 2.8] between "pause" and "after".
         vec![(0.0, 0.5), (2.8, 3.3)],
     ))
     .expect("step2 should build one sentence");
 
-    // Under budget → one sentence, not fragmented by the VAD pause.
     assert_eq!(response.sentence_total, 1);
     assert_eq!(
         response.translation_sentences[0].text,
@@ -1296,8 +1238,6 @@ fn short_sentence_with_vad_pause_stays_intact() {
     );
 }
 
-/// Under-budget span with a strong VAD silence and ≥4 units on each side
-/// splits at the pause (speaking-rhythm default).
 #[test]
 fn strong_vad_inside_budget_cuts_when_both_sides_long_enough() {
     fn word(start: f64, end: f64, text: &str) -> WordTokenDto {
@@ -1307,7 +1247,7 @@ fn strong_vad_inside_budget_cuts_when_both_sides_long_enough() {
             word: text.to_string(),
         }
     }
-    // 4 + 4 words, short preset limit 12 → within budget; silence in the middle.
+
     let left = ["These", "four", "solid", "words"];
     let right = ["continue", "after", "long", "silence"];
     let mut words = Vec::new();
@@ -1317,7 +1257,7 @@ fn strong_vad_inside_budget_cuts_when_both_sides_long_enough() {
         t += 0.25;
     }
     let silence_start = t;
-    t += 0.8; // ≥ 0.55s VAD silence
+    t += 0.8;
     let silence_end = t;
     for w in right {
         words.push(word(t, t + 0.2, w));
@@ -1352,10 +1292,6 @@ fn strong_vad_inside_budget_cuts_when_both_sides_long_enough() {
     );
 }
 
-/// Ablation: VAD sustains segmentation when terminal punctuation is absent,
-/// but ONLY for overlong spans that exceed the length budget. This proves VAD
-/// adds value (overlong unpunctuated speech gets split at silence) without
-/// fragmenting short sentences.
 #[test]
 fn vad_sustains_segmentation_when_punctuation_stripped() {
     fn word(start: f64, end: f64, text: &str) -> WordTokenDto {
@@ -1366,12 +1302,10 @@ fn vad_sustains_segmentation_when_punctuation_stripped() {
         }
     }
 
-    // An overlong unpunctuated span (20 words, English "short" preset limit=12).
-    // A silence gap sits in the middle (between word 9 and word 10).
     let words_stripped: Vec<WordTokenDto> = (0..20)
         .map(|i| {
             let t = i as f64;
-            // gap after word 9: word 9 ends at 9.0, word 10 starts at 10.5
+
             let (start, end) = if i < 10 {
                 (t, t + 0.4)
             } else {
@@ -1381,12 +1315,8 @@ fn vad_sustains_segmentation_when_punctuation_stripped() {
         })
         .collect();
 
-    let vad_segments = vec![
-        (0.0, 9.4),   // words 0-9
-        (10.5, 21.9), // words 10-19
-    ];
+    let vad_segments = vec![(0.0, 9.4), (10.5, 21.9)];
 
-    // semantic.rs: no terminal punctuation → no hard split (correct).
     let en_profile = super::profile::profile_for_lang("en");
     let splits_semantic =
         super::semantic::build_split_points_from_hard_boundaries(&words_stripped[..], &*en_profile);
@@ -1395,14 +1325,11 @@ fn vad_sustains_segmentation_when_punctuation_stripped() {
         "no punctuation → no semantic hard split"
     );
 
-    // Build semantic spans (one span: 0..19, since no hard split).
     let semantic_spans = super::split_points_to_spans(words_stripped.len(), &splits_semantic);
 
     let en_profile = super::profile::profile_for_lang("en");
     let short_preset = super::preset::subtitle_length_preset_from_id("short");
 
-    // DP with VAD: overlong span must be split, and the VAD silence gap
-    // (cost 2.0) should be chosen over plain word boundaries (cost 6.0).
     let idx_vad = super::vad_align::SpeechSegmentIndex::new(vad_segments);
     let splits_vad = super::subtitle_layout::build_subtitle_layout_split_points(
         &words_stripped,
@@ -1417,8 +1344,6 @@ fn vad_sustains_segmentation_when_punctuation_stripped() {
         splits_vad
     );
 
-    // DP WITHOUT VAD: still splits (overlong), but at a plain word boundary
-    // (cost 6.0) — proving VAD gives a *better* cut, not the only cut.
     let idx_empty = super::vad_align::SpeechSegmentIndex::new(Vec::new());
     let splits_no_vad = super::subtitle_layout::build_subtitle_layout_split_points(
         &words_stripped,
@@ -1433,14 +1358,8 @@ fn vad_sustains_segmentation_when_punctuation_stripped() {
     );
 }
 
-/// Regression: an overlong semantic span that *starts* with a short discourse
-/// marker + comma (e.g. "Now, the first step ...") must NOT have that marker
-/// isolated as its own subtitle line. Before the short-fragment absorption,
-/// the DP preferred the cheap comma cut (cost 1.5) and produced a lone "Now,"
-/// cue. After the fix the marker is absorbed into the following segment.
 #[test]
 fn dp_does_not_isolate_leading_discourse_marker() {
-    // "Now," + an 18-word body well past the "short" preset limit (12 words).
     let body = [
         "the",
         "first",
@@ -1470,7 +1389,6 @@ fn dp_does_not_isolate_leading_discourse_marker() {
         build_source_sentences_from_words(request_with_lang_and_preset(words, "en", "short"))
             .expect("step2 should build sentences");
 
-    // No cue may read exactly "Now," — it must have been absorbed.
     assert!(
         !response
             .translation_sentences
@@ -1483,8 +1401,7 @@ fn dp_does_not_isolate_leading_discourse_marker() {
             .map(|s| s.text.as_str())
             .collect::<Vec<_>>()
     );
-    // And the first cue must still begin with "Now," (the marker survived, just
-    // merged with the following body).
+
     assert!(
         response.translation_sentences[0].text.starts_with("Now,"),
         "marker text was lost during absorption: {:?}",
@@ -1492,9 +1409,6 @@ fn dp_does_not_isolate_leading_discourse_marker() {
     );
 }
 
-/// Fullwidth comma on a discourse marker must take the same path as ASCII
-/// "Now," — `，` is a comma, not soft punctuation, so grace-band DP will not
-/// isolate it as a flash line.
 #[test]
 fn dp_does_not_isolate_fullwidth_discourse_marker() {
     let body = [
@@ -1545,12 +1459,8 @@ fn dp_does_not_isolate_fullwidth_discourse_marker() {
     );
 }
 
-/// A trailing fragment (last DP segment below the floor) is absorbed into the
-/// preceding segment by dropping its left cut, not orphaned.
 #[test]
 fn dp_absorbs_trailing_short_fragment() {
-    // Body of ~14 words (over the short limit of 12) ending in a 1-word
-    // trailing fragment that DP would otherwise leave dangling.
     let tokens = [
         "this",
         "is",
@@ -1579,7 +1489,6 @@ fn dp_absorbs_trailing_short_fragment() {
         build_source_sentences_from_words(request_with_lang_and_preset(words, "en", "short"))
             .expect("step2 should build sentences");
 
-    // No cue may be a single short word ("now") left dangling at the end.
     let last = response
         .translation_sentences
         .last()
@@ -1591,8 +1500,6 @@ fn dp_absorbs_trailing_short_fragment() {
     );
 }
 
-/// Smoke test: the pre-existing overlong-split behavior still produces two
-/// reasonable cues (no regression from the absorption pass).
 #[test]
 fn overlong_split_survives_fragment_absorption() {
     let response = build_source_sentences_from_words(
@@ -1607,8 +1514,6 @@ fn overlong_split_survives_fragment_absorption() {
         ))
     .expect("step2 should split overlong sentence");
 
-    // Char-capped segmentation: every cue within word AND display-char limits,
-    // none of which is a ≤2-word fragment.
     assert!(response.sentence_total >= 2);
     for s in &response.translation_sentences {
         let wc = s.text.split_whitespace().count();
@@ -1628,9 +1533,6 @@ fn overlong_split_survives_fragment_absorption() {
 
 #[test]
 fn ja_sentence_final_particle_na_stays_with_its_clause() {
-    // 真实 ASR dump（LAST CALL #002）：句末助词 な / なあ 是 (だな / よな) 的
-    // 感叹尾巴，ASR 常把它切成独立的零时长 token（「な。」）。它必须留在前
-    // 一个从句里，既不能自成一行，也不能粘到下一句句首。
     let raw = [
         ("人気", 365.545, 365.945),
         ("な", 365.945, 366.105),
@@ -1670,9 +1572,6 @@ fn ja_sentence_final_particle_na_stays_with_its_clause() {
 
 #[test]
 fn quoted_question_title_does_not_split_from_following_head_noun() {
-    // `I post a "What Do You See?" post.` — the ? closes the title, not the
-    // outer sentence. Both tokenizations (closer attached or separate) must
-    // keep `post.` on the same span.
     let attached = vec![
         w(0, "I"),
         w(1, "post"),
@@ -1736,19 +1635,10 @@ fn quoted_question_still_splits_when_next_word_is_sentence_start() {
 
 #[test]
 fn lowercase_continuation_after_question_is_not_a_sentence_end() {
-    // `Really? she asked.` — the lowercase continuation proves the `?` is not
-    // a sentence end, so the two must stay in one span.
     let words = vec![w(0, "Really?"), w(1, "she"), w(2, "asked.")];
     assert_eq!(build_deterministic_sentence_spans(&words), vec![(0, 2)]);
 }
 
-// 手动回放工具，不是门禁：需要一份真实的 asr dump 才能跑。
-//
-// 标 #[ignore] 是有意的。之前这里兜底了一个写死的本机 %TEMP% 路径，
-// 读不到就 early-return——在 CI 上等于一个断言都没跑却报 "ok"。
-// 静默空测试比红测试更坏：它让人以为回放路径验过了。
-// 现在它在 test 结果里显示为 ignored，要跑就显式带上环境变量：
-//   VOXTRANS_REPLAY_ASR_JSON=<dump.json> cargo test -p oneasr-core -- --ignored
 #[test]
 #[ignore = "手动回放：需设置 VOXTRANS_REPLAY_ASR_JSON 指向一份 asr dump"]
 fn replay_saved_asr_applies_digit_glue_and_blocks_open_genitive() {
@@ -1818,9 +1708,7 @@ fn replay_saved_asr_applies_digit_glue_and_blocks_open_genitive() {
             }
         }
     }
-    // Last-resort kinsoku may still end a line on の (never start the next
-    // one with it). Copula/turn splits create more force-mode spans, so a
-    // small number of の|noun leftovers is expected.
+
     assert!(
         open_genitive_splits <= 20,
         "too many の|noun splits ({open_genitive_splits}): {leftovers:?}"
@@ -1847,11 +1735,6 @@ fn has_split_digit_counter(text: &str) -> bool {
     })
 }
 
-// ── 文稿分行：文稿的边界就是字幕的边界 ─────────────────────────────
-
-/// 对齐器给出的 token 列表：不带空格的书写系统逐字，带空格的按词，标点零时长
-/// 搭在前一单元上。这和两个对齐器实际交出来的东西是同一件事，所以这个夹具必须
-/// 照实构造——把一整句中文做成一个 token，会让「一行 = 一条」看起来对、其实没测。
 fn tokens_of(text: &str) -> Vec<WordTokenDto> {
     use super::is_no_space_script;
     let mut out: Vec<WordTokenDto> = Vec::new();
@@ -1869,8 +1752,6 @@ fn tokens_of(text: &str) -> Vec<WordTokenDto> {
             flush_latin(&mut out, &mut latin);
             out.push(w(out.len(), &ch.to_string()));
         } else if ch.is_ascii_punctuation() {
-            // 标点零时长搭在前一单元上。词还在缓冲里就跟着词走，否则会挂到上一个
-            // 已经落地的词上——`here.` 会变成 `line.`，测试就在骗自己。
             if latin.is_empty() {
                 if let Some(last) = out.last_mut() {
                     last.word.push(ch);
@@ -1894,7 +1775,7 @@ fn transcript_request(words: Vec<WordTokenDto>, lang: &str) -> super::SentenceBo
         source_lang: lang.into(),
         subtitle_length_preset: "standard".into(),
         words,
-        // 文稿模式不跑排版 DP，VAD 只用来填 micro chunk 的间隔字段。
+
         vad_speech_segments: vec![(0.0, 600.0)],
     }
 }
@@ -1926,7 +1807,6 @@ fn one_transcript_line_becomes_one_cue() {
 
 #[test]
 fn cue_text_keeps_every_character_the_user_typed() {
-    // 一个字都不能少或多——这条是这个功能存在的理由。
     let text = "最近看到一些关于AI与语音识别的负面评价。\n尤其是原版Whisper，表现并不像可靠。";
     let out =
         super::build_sentences_from_transcript(transcript_request(tokens_of(text), "zh"), text)
@@ -1939,20 +1819,14 @@ fn cue_text_keeps_every_character_the_user_typed() {
     assert_eq!(letters(&shown), letters(text));
 }
 
-/// 文稿模式的核心承诺：字幕那一行就是文稿那一行，**逐字**相同——包括用户自己
-/// 排的字距。对齐只往行上贴时间戳，不对文字做任何重拼。
-///
-/// 旧实现把每一条字幕用 `join_words` 从词拼回去，空格按书写系统猜（汉字之间不
-/// 插），所以「月亮 代表 我的 心」到 SRT 里变成「月亮代表我的心」；这一组用例
-/// 在旧代码上全红。
 #[test]
 fn a_transcript_line_is_itself_not_a_respelling_of_it() {
     for text in [
         "月亮 代表 我的 心",
-        "我在  这里",          // 连续空格
-        "月亮　代表　我的心",  // 全角空格
-        "我用 AI 做 字幕辅助", // 汉字与拉丁混排
-        "你好，Whisper在哪",   // 逗号后面不许多出一个空格
+        "我在  这里",
+        "月亮　代表　我的心",
+        "我用 AI 做 字幕辅助",
+        "你好，Whisper在哪",
         "Hello world, 这是 karaoke",
     ] {
         let out =
@@ -1966,8 +1840,6 @@ fn a_transcript_line_is_itself_not_a_respelling_of_it() {
     }
 }
 
-/// 多行一起验：条数、顺序、每条的原文全对得上。空行不是字幕（SRT 里一个空块
-/// 就是文件写坏了），其余每一行恰好一条。
 #[test]
 fn every_transcript_line_comes_out_exactly_as_written() {
     let lines = [
@@ -1990,7 +1862,6 @@ fn every_transcript_line_comes_out_exactly_as_written() {
 
 #[test]
 fn every_token_lands_in_exactly_one_cue_in_order() {
-    // 这条是整段的地基断言：词既不能重（同一个字出现两次）也不能漏（无声少字）。
     for text in [
         "第一行。\n第二行。\n第三行。",
         "用 Whisper 做对齐，\n第二行有 Cap V。",
@@ -2015,8 +1886,6 @@ fn every_token_lands_in_exactly_one_cue_in_order() {
 
 #[test]
 fn a_token_straddling_a_line_end_goes_to_the_earlier_line() {
-    // 一个词跨过了行尾预算，就整个算给前一行：劈成两半会得到两个半截时间戳。
-    // 「Whisper」有 7 个字符，前一行只剩 2 个字的预算 —— 整词跟过去，那一行变 9 字。
     let text = "甲甲Whisper在这里。\n乙乙乙。";
     let out =
         super::build_sentences_from_transcript(transcript_request(tokens_of(text), "zh"), text)
@@ -2032,8 +1901,6 @@ fn a_token_straddling_a_line_end_goes_to_the_earlier_line() {
 
 #[test]
 fn words_the_transcript_does_not_cover_are_not_dropped() {
-    // 文稿被改短、或标点被规范化掉时，多出来的词并进最后一条——丢掉不会报错，
-    // 只会让字幕无声少几个字。
     let words = tokens_of("第一行。第二行。第三行。");
     let out = super::build_sentences_from_transcript(
         transcript_request(words, "zh"),
@@ -2046,20 +1913,13 @@ fn words_the_transcript_does_not_cover_are_not_dropped() {
 
 #[test]
 fn cue_times_come_from_the_characters_at_each_end() {
-    // 契约的另一半：cue 的时间来自**首末字**，不是自己算的。
-    //
-    // 不能断言成「首末词的 start/end」：对齐器的 token 会把标点粘到前一个字上
-    // （真实数据里 `道：“` 是一个 token），而文稿的行边界落在字符上。按整词取时间
-    // 会在跨界时把一条字幕拖长整个 token（见
-    // `a_straddled_multi_character_token_does_not_delay_the_next_cue`）。
     let text = "甲甲甲。
 乙乙乙。";
     let words = tokens_of(text);
     let out = super::build_sentences_from_transcript(transcript_request(words.clone(), "zh"), text)
         .expect("sentences");
     assert_eq!(out.translation_sentences.len(), 2);
-    // 这个夹具里 `。` 自成一个 token（有自己的时间），所以第一行的末字就是它：
-    // 结束 = 该 token 的 end，起点是第一行首字的 token 起点。
+
     let first = &out.translation_sentences[0];
     assert_eq!(first.start_ms, 0);
     assert_eq!(first.end_ms, (words[3].end * 1000.0).round() as u64);
@@ -2082,13 +1942,6 @@ fn latin_transcript_lines_keep_their_word_spacing() {
     assert_eq!(cues, ["First line here.", "Second line there."]);
 }
 
-// ── 文稿分行的时间必须落在那一行首字真正被说出来的时刻 ──────────────
-
-/// 对齐器风格的 token 夹具：CJK 逐字，标点零时长粘在前一个字上。
-///
-/// 与 [`tokens_of`] 的区别只在时间：这里把每个 token 的起止**显式写出来**，
-/// 测试自己就能算「某个字真正被说出来」的时刻，不必依赖夹具的时间公式——
-/// 用同一套公式算期望值的话，实现算错时测试也跟着错，等于没测。
 fn timed_tokens(items: &[(&str, f64, f64)]) -> Vec<WordTokenDto> {
     items
         .iter()
@@ -2100,24 +1953,8 @@ fn timed_tokens(items: &[(&str, f64, f64)]) -> Vec<WordTokenDto> {
         .collect()
 }
 
-/// 用户的报告：文稿每一句都按原文断句了，但「文本落后于声音」，越往后越明显。
-///
-/// 根因是「文稿的行」与「对齐器的 token」边界不重合。对齐器的 token 会把标点粘
-/// 到前一个字上（真实数据里 `道：“` 是一个 token），而文稿的行常常正好切在这种
-/// token 中间。旧实现按**整词**分配：跨界那个 token 整块判给前一行，下一行的
-/// 首字就被推到它后面那个 token 的开头。一行推一点，攒到 12:40 附近已经晚了
-/// 1–2.7 秒。
-///
-/// 夹具把那个形状缩到最小：一个 token 里有两个发声的字（`车？”“` 这种真实
-/// 形状），文稿正好切在这两个字的中间。第一行只说到前一个字，就该在前一个字
-/// 说完时结束；整词口径会把第一行拖到整个 token 的结束。
 #[test]
 fn a_cue_ends_when_its_last_spoken_character_is_said() {
-    // token#1 `车？”“` 0.6–1.8 里有两个发声的字：`车` 0.6–1.2、`？` 零时长、
-    // `”` 零时长。等等——`车？”“` 里只有 `车` 一个字母数字，所以整 token 都算
-    // 给「车」。真正的多发声字形状是下面那条用例；这里用两字 token：
-    // token#1 `车雪` 0.6–1.8：`车` 0.6–1.2、`雪` 1.2–1.8（均匀插值）。
-    // 文稿把 `雪` 切到第二行——第一行只说到 `车`，就该在 1.2 s 结束。
     let words = timed_tokens(&[("橇", 0.0, 0.6), ("车雪", 0.6, 1.8), ("是", 1.8, 2.1)]);
     let text = "橇车
 雪是";
@@ -2134,19 +1971,14 @@ fn a_cue_ends_when_its_last_spoken_character_is_said() {
     );
 }
 
-/// 同一个形状，但跨界 token 里有**两个**发声的字：这才是真实数据里的普遍情况
-/// （`雪橇车？”“` 这类 token 把标点和字混在一起，前面还挂着别的字）。
-/// 整词取时间会把第一行拖到整个 token 的结束，第二行于是被推迟。
 #[test]
 fn a_straddled_multi_character_token_does_not_delay_the_next_cue() {
-    // token#1 `车？”“` 占 0.6–1.8，里面有发声的 `车`（0.6–1.2）；`？` `”` 零时长。
-    // 文稿把 `”` 切到下一行，下一行真正发声的 `是` 在 token#2（1.8 起）。
     let words = timed_tokens(&[("橇", 0.0, 0.6), ("车？”“", 0.6, 1.8), ("是", 1.8, 2.1)]);
     let text = "橇车？\n”“是";
     let out = super::build_sentences_from_transcript(transcript_request(words, "zh"), text)
         .expect("sentences");
     assert_eq!(out.translation_sentences.len(), 2);
-    // 第一行末字是「？」，零时长，跟着「车」一起结束 = 1.8（token 端点）。
+
     assert_eq!(out.translation_sentences[0].end_ms, 1800);
     assert_eq!(
         out.translation_sentences[1].start_ms, 1800,
@@ -2154,14 +1986,8 @@ fn a_straddled_multi_character_token_does_not_delay_the_next_cue() {
     );
 }
 
-/// 行首标点的那个坑：第二行以标点开头，而标点粘在前一行末字上。
-///
-/// 旧实现取「该 token 的 start」。标点所在的 token 起点就是上一行那个字开始被
-/// 说出来的时刻，于是这条字幕**提前**到上一行的字上——实测早 1–1.6 s。
 #[test]
 fn a_leading_punctuation_does_not_pull_the_cue_early() {
-    // token#1 `车？”“` 0.6–1.8：发声的只有 `车`（0.6–1.8 全部归它，标点零时长）。
-    // 文稿把 `”“` 切到第二行开头；第二行真正发声的首字是 `是`（token#2，1.8 起）。
     let words = timed_tokens(&[
         ("橇", 0.0, 0.6),
         ("车？”“", 0.6, 1.8),

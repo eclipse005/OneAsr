@@ -1,27 +1,3 @@
-//! ASR pipeline: prepare → VAD → transcribe → [align] → export.
-//!
-//! ```text
-//! → 16 kHz master
-//! load ASR once → all VAD chunks transcribed → unload ASR
-//! load Aligner once → all chunks aligned → unload Aligner      ← 只有需要时间轴时才走
-//! word normalize → sentence_boundary → SRT / ASS
-//! text → 句末标点断句 → TXT                                   ← 不吃时间轴
-//! ```
-//!
-//! 打轴只在 SRT / ASS（或 CLI 的词级 sidecar）真的要产出时才有消费者；只勾
-//! TXT 的任务连对齐模型都不校验。见 [`crate::txt`]。
-//!
-//! Never keeps ASR and Aligner in VRAM at the same time. Engines come from a
-//! [`crate::engine::EngineProvider`], so this module states the policy
-//! (staging, engine lifetime, export rules) and knows nothing about concrete
-//! model crates — see `crate::engine` for the ports and their adapters.
-//!
-//! **Scratch lifecycle**: `{data}/runs/{stem}_{ts}/` holds only the full 16 kHz
-//! WAV plus at most one temporary chunk file. Product output is
-//! `{settings.output_dir}/{stem}.srt` (default `{data}/output`, atomic write).
-//! The scratch dir is removed when `ConvertedAudio` drops — success, failure,
-//! or panic — unless `ONEASR_KEEP_SCRATCH=1` is set for debugging.
-
 use export::{
     MIN_ALIGN_SEC, attach_transcript_punctuation, has_alignable_word, write_export_file,
     write_words_json,
@@ -67,20 +43,18 @@ pub enum AsrError {
     Media(MediaError),
     EmptyTranscribe(usize),
     EmptyAlignment,
-    /// The transcript attached to the task is empty — nothing to align against.
+
     EmptyTranscript,
-    /// 用户取消（协作式检查点命中，或转码时 kill 了 ffmpeg）。
+
     Cancelled,
-    /// Transcript matching needs an output format that can store timecodes.
+
     TranscriptRequiresTimedOutput,
     EmptySentenceBoundary,
-    /// TXT-only export found no text to write. Unlike [`Self::EmptySentenceBoundary`]
-    /// this is not about subtitles: the TXT path has no sentence boundary or
-    /// timeline, so an empty body means the transcription itself was empty.
+
     EmptyTxtBody,
     LoadAsr(String),
     LoadAligner(String),
-    /// 热词粗转模型（SenseVoiceSmall）加载失败。
+
     LoadRoughAsr(String),
     TranscribeChunk(usize, String),
     AlignChunk(usize, String, String),
@@ -105,8 +79,6 @@ impl From<MediaError> for AsrError {
 }
 
 impl fmt::Display for AsrError {
-    /// 文案在**展示时**按进程当前语言取词（[`crate::i18n`]）；已在错误里
-    /// 定格的底层消息（io::Error、EngineError 等）保持原样。
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(e) => write!(f, "{}: {e}", t(i18n::ERR_IO)),
@@ -146,7 +118,6 @@ impl std::error::Error for AsrError {
 }
 
 impl AsrError {
-    /// Wrap an opaque error with context about which pipeline stage failed.
     pub fn with_stage(self, stage: &str) -> Self {
         match self {
             Self::Io(e) => Self::Other(i18n::stage_io_error(stage, &e)),
@@ -158,32 +129,22 @@ impl AsrError {
     }
 }
 
-/// Fine-grained pipeline stage for live UI status and timing breakdown.
-///
-/// Order in a successful run:
-/// `Converting` → `Planning` → [`AsrStage::RoughTranscribing`]（只在选了热词组时）
-/// → `LoadingAsr` → `Transcribing` → `LoadingAligner` → `Aligning` → `Exporting`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AsrStage {
-    /// ffmpeg → 16 kHz mono master WAV.
     Converting,
-    /// VAD + chunk plan (or single-chunk plan for short audio).
+
     Planning,
-    /// 热词第一趟：SenseVoice 粗转 + 逐块召回（只有选了热词组时出现）。
-    ///
-    /// 界面标签叫「热词提取」——这一步的产出就是**从音频里挑出要注入的热词**，
-    /// 「提取」说的正是这件事；「粗转」是内部机制名（引擎 trait 也叫
-    /// [`crate::engine::RoughAsr`]），别把它抄进界面文案。
+
     RoughTranscribing,
-    /// Load Qwen ASR weights.
+
     LoadingAsr,
-    /// ASR inference over planned chunks.
+
     Transcribing,
-    /// Load ForcedAligner weights.
+
     LoadingAligner,
-    /// Forced alignment over transcript chunks.
+
     Aligning,
-    /// Sentence boundary + SRT write.
+
     Exporting,
 }
 
@@ -209,11 +170,6 @@ impl AsrStage {
         }
     }
 
-    /// 机器可读的稳定标识（`--events=json` 的 `key` 字段）。
-    ///
-    /// 与 [`Self::label`] 分工：label 跟着界面语言变，key 永远是同一个英文蛇形名，
-    /// 上层按它做状态机 / 图标映射，不去解析人读文案。**改名等于改接口**——加阶段
-    /// 可以，别顺手改已有阶段的名字。
     pub fn key(self) -> &'static str {
         match self {
             Self::Converting => "converting",
@@ -232,8 +188,7 @@ impl AsrStage {
 pub struct StageUpdate {
     pub stage: AsrStage,
     pub chunk: Option<(usize, usize)>,
-    /// Non-fatal message for the user (e.g. a GPU fallback warning).
-    /// The GUI flashes it in the status bar; the CLI prints it once.
+
     pub warning: Option<String>,
 }
 
@@ -254,7 +209,6 @@ impl StageUpdate {
         }
     }
 
-    /// Attach a user-visible, non-fatal message to this update.
     pub fn with_warning(mut self, message: impl Into<String>) -> Self {
         self.warning = Some(message.into());
         self
@@ -270,10 +224,6 @@ impl StageUpdate {
     }
 }
 
-/// 协作式取消：只在阶段 / 分块 / 分段的边界检查，绝不打断一次 GPU 前向。
-///
-/// 粒度是按"一段音频"算的：一段 60 s 的分块推理约 4 s，用户按停止后最多等这么久。
-/// 转码阶段由 `media::convert_to_16k_mono_wav_cancellable` 直接 kill ffmpeg。
 #[derive(Clone, Debug, Default)]
 pub struct CancelToken(Arc<AtomicBool>);
 
@@ -290,7 +240,6 @@ impl CancelToken {
         self.0.load(Ordering::SeqCst)
     }
 
-    /// 检查点：取消过了就返回 [`AsrError::Cancelled`]。
     pub fn check(&self) -> Result<(), AsrError> {
         if self.is_cancelled() {
             Err(AsrError::Cancelled)
@@ -300,18 +249,16 @@ impl CancelToken {
     }
 }
 
-/// Wall time spent in one pipeline stage (same [`AsrStage`] across chunk updates).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StageTiming {
     pub stage: AsrStage,
     pub elapsed_ms: u64,
 }
 
-/// End-to-end processing timing for one task (UI hover breakdown).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TaskTiming {
     pub stages: Vec<StageTiming>,
-    /// Wall-clock from job start to finish (may exceed sum of stages slightly).
+
     pub total_ms: u64,
 }
 
@@ -320,20 +267,15 @@ impl TaskTiming {
         format_process_ms(self.total_ms)
     }
 
-    /// No stage rows (failures before the first `on_stage`).
-    ///
-    /// `total_ms` alone is not enough to show a chip — stages drive the UI.
     pub fn is_empty(&self) -> bool {
         self.stages.is_empty()
     }
 
-    /// Worth showing the 用时 chip + hover breakdown.
     pub fn has_breakdown(&self) -> bool {
         !self.is_empty()
     }
 }
 
-/// Human-readable process duration: `ms` / `s` / `m:ss` / `h:mm:ss`.
 pub fn format_process_ms(ms: u64) -> String {
     if ms < 1000 {
         format!("{ms} ms")
@@ -357,10 +299,6 @@ pub fn format_process_ms(ms: u64) -> String {
     }
 }
 
-/// Accumulates per-stage wall time from [`StageUpdate`]s on the ASR worker.
-///
-/// Same [`AsrStage`] across chunk progress stays one open interval; stage
-/// changes close the previous interval. Consecutive identical stages are merged.
 #[derive(Debug)]
 pub struct StageClock {
     wall_start: Instant,
@@ -430,8 +368,6 @@ fn clean_asr_text(raw: &str) -> String {
     text.trim_matches(['<', '>']).trim().to_string()
 }
 
-/// One non-empty ASR segment; times are on the global timeline (seconds).
-/// Audio is re-sliced from the master 16 kHz WAV on demand — no persistent chunk files.
 struct ChunkTranscript {
     start_sec: f64,
     end_sec: f64,
@@ -439,12 +375,10 @@ struct ChunkTranscript {
     language: String,
 }
 
-/// `Instant` 到现在过了多少毫秒（0 也算一次调用，只是不累加）。
 fn ms_of(started: std::time::Instant) -> u64 {
     started.elapsed().as_millis() as u64
 }
 
-/// 任务的块记录 → 管线内部的块转写。
 fn chunk_transcript(segment: ChunkSegment) -> ChunkTranscript {
     ChunkTranscript {
         start_sec: segment.start,
@@ -454,18 +388,10 @@ fn chunk_transcript(segment: ChunkSegment) -> ChunkTranscript {
     }
 }
 
-/// 复读兜底能切到多细（秒）。再细就失去上下文，不如留着告警。
 const MIN_SPLIT_SEC: f32 = 6.0;
-/// 对半递归的最大层数：60s 块 → 30s → 15s → 7.5s。
+
 const MAX_SPLIT_DEPTH: u32 = 3;
 
-/// 把一段“解码退化”的音频对半切开重解，必要时再切一层。
-///
-/// 为什么只能靠换窗口：同一窗口重解是**确定性**的（实测两次 md5 相同），
-/// 所以“去掉热词再解一次”对复读无效。而换窗口有效：同一段齐喊音频
-/// 整块 60s 只出 11 字，对半切出的两半各出 300–600 字。
-///
-/// 返回 `None` = 切到最细仍然退化，调用方保留原结果并告警。
 fn recover_by_splitting<F>(
     decode: &F,
     start: f32,
@@ -494,28 +420,13 @@ where
     Some(out)
 }
 
-/// Optional side exports from the pipeline (CLI / eval harness).
-///
-/// The product GUI writes the selected subtitle formats under
-/// `settings.output_dir`. CLI/eval harnesses may also request ForcedAligner
-/// word timestamps or a reusable measured-timeline sidecar.
 #[derive(Debug, Clone, Default)]
 pub struct ProcessExportOptions {
-    /// Write normalized aligner tokens as JSON (`words: [{text,start,end}, …]`).
-    /// Best-effort: errors are logged and do not fail the pipeline after SRT.
     pub words_json: Option<PathBuf>,
-    /// Write the measured timeline sidecar. GUI exports omit this; CLI exports
-    /// opt in so users can render alternate subtitle layouts later.
+
     pub timeline_json: bool,
 }
 
-/// Full pipeline: convert → VAD plan → ASR all → unload → [align all] → export.
-///
-/// The align stage runs only when something consumes the timeline — see
-/// [`needs_alignment`]. TXT is built from the text alone either way.
-///
-/// `data_root` 是**数据目录**（`crate::paths::data_dir()`）：本次运行的临时目录
-/// 开在它下面。调用方传入而不是在这里重新解析，测试才能塞一个 scratch 目录。
 pub fn process_media_file_with_progress<'a>(
     input: &Path,
     media_name: &str,
@@ -533,7 +444,6 @@ pub fn process_media_file_with_progress<'a>(
     )
 }
 
-/// Same as [`process_media_file_with_progress`] plus optional word-timestamp dump.
 pub fn process_media_file_with_export<'a>(
     input: &Path,
     media_name: &str,
@@ -542,8 +452,6 @@ pub fn process_media_file_with_export<'a>(
     mut on_stage: impl FnMut(StageUpdate) + Send + 'a,
     export: ProcessExportOptions,
 ) -> Result<PathBuf, AsrError> {
-    // 记录最后一个阶段：设备丢失可能落在两次进度更新之间，重跑告警要挂在
-    // 用户此刻正看到的阶段上，而不是凭空写一个。
     let last_stage = std::sync::Mutex::new(AsrStage::Converting);
     let mut forward = |update: StageUpdate| {
         *last_stage.lock().unwrap_or_else(|e| e.into_inner()) = update.stage;
@@ -564,17 +472,6 @@ pub fn process_media_file_with_export<'a>(
     })
 }
 
-/// 本地（真引擎）入口的抗震层：**GPU 设备丢失时，把整次任务改用 CPU 重跑一次**。
-///
-/// 设备丢失（驱动重置 / TDR / DXGI device removed）在 wgpu 里是 `Device::poll`
-/// 的致命错误——引擎内部直接 panic，而那颗设备已经不可恢复：同一进程里换回
-/// GPU 继续是做不到的。这里把 panic 接住，换 `backend = cpu` 的 settings 用同一
-/// 条管线再跑一遍，并把这件事作为 warning 播给用户：跑了 3/14 的任务不该变成
-/// 一条卡死的行。非设备丢失的 panic 原样 `resume_unwind`，交给外层（GUI worker）
-/// 既有的 panic 处理，行为不变。
-///
-/// 只包在**创建本地引擎**的两个入口上；`with_provider` 那条（测试 / 嵌入）不动
-/// ——测试替身不碰 GPU，也不该被重跑规则影响。
 fn run_local_with_device_loss_retry<T>(
     settings: &Settings,
     on_stage: &mut (dyn FnMut(StageUpdate) + Send),
@@ -603,7 +500,6 @@ fn run_local_with_device_loss_retry<T>(
     }
 }
 
-/// 设备丢失且当前不是 CPU——才值得重跑。已是 CPU 还报设备丢失就不是这颗雷。
 fn should_retry_on_cpu(message: &str, settings: &Settings) -> bool {
     crate::engine::is_device_lost(message) && !settings.backend.trim().eq_ignore_ascii_case("cpu")
 }
@@ -616,20 +512,12 @@ fn warn_device_lost_retry(
     on_stage(StageUpdate::new(stage).with_warning(crate::i18n::gpu_device_lost_retry_cpu()));
 }
 
-/// 重跑用的 settings 副本：只动后端，其余（模型、语言、热词、分块）原样。
 fn cpu_backend_settings(settings: &Settings) -> Settings {
     let mut cpu = settings.clone();
     cpu.backend = "cpu".into();
     cpu
 }
 
-/// [`process_media_file_with_export`] with an explicit
-/// `EngineProvider`.
-///
-/// Production calls go through the wrapper above (local Qwen
-/// engines); embedding and tests pass their own
-/// [`crate::engine::EngineProvider`] — the in-memory doubles live in the
-/// `engine::testing` module, which only debug builds ship.
 pub fn process_media_file_with_provider<'a>(
     input: &Path,
     media_name: &str,
@@ -642,10 +530,6 @@ pub fn process_media_file_with_provider<'a>(
     Pipeline::new(settings, provider, on_stage).run(input, media_name, data_root, export)
 }
 
-/// [`process_media_file_with_provider`] + 取消令牌（常驻引擎用）。
-///
-/// 单独一个入口而不是给原函数加参数：设备丢失重试那条路（见
-/// `run_local_with_device_loss_retry`）会自己造 provider，不该被取消语义牵连。
 #[allow(clippy::too_many_arguments)]
 pub fn process_media_file_with_provider_cancel<'a>(
     input: &Path,
@@ -662,7 +546,6 @@ pub fn process_media_file_with_provider_cancel<'a>(
         .run(input, media_name, data_root, export)
 }
 
-/// 文稿匹配 + 显式 provider + 取消令牌（常驻引擎的"只打轴"任务）。
 #[allow(clippy::too_many_arguments)]
 pub fn process_media_file_with_transcript_cancel<'a>(
     input: &Path,
@@ -680,26 +563,13 @@ pub fn process_media_file_with_transcript_cancel<'a>(
         .run_with_transcript(input, media_name, data_root, transcript, export)
 }
 
-/// 文稿匹配任务的输入：文字 + 它的来源文件。
-///
-/// 两者捆在一起而不是分成两个参数：来源路径只被**输出撞名保护**用到，而两个
-/// 平行参数里总有一个是 `None` 而另一个不是——那正是最容易把用户自己的原字幕
-/// 盖掉的时候。
 #[derive(Debug, Clone, Default)]
 pub struct TranscriptInput {
-    /// **一行 = 一条字幕**的文稿（见 [`crate::transcript`]）。
     pub text: String,
-    /// 原始文件路径。有它才知道输出会不会写到它头上。
+
     pub path: Option<PathBuf>,
 }
 
-/// 文稿匹配：音频 + 文稿 → 字幕，**整个 ASR 阶段被跳过**。
-///
-/// 与 [`process_media_file_with_export`] 的差别只有一句：文字从哪来。管线其余
-/// 部件（转码、模型加载、归一化、呈现、产物落盘）全部共用，所以这个
-/// 功能没有第二条管线，只是少了一段。
-///
-/// `RenderOptions.script` 在这条路径上被忽略——用户的字一个都不改。
 pub fn process_media_file_with_transcript_export<'a>(
     input: &Path,
     media_name: &str,
@@ -730,10 +600,6 @@ pub fn process_media_file_with_transcript_export<'a>(
     })
 }
 
-/// [`process_media_file_with_transcript_export`] with an explicit
-/// `EngineProvider` — the shape tests use. The extra argument is the whole point
-/// of the seam: the two entries stay drop-in comparable, differing only in where
-/// the text comes from.
 #[allow(clippy::too_many_arguments)]
 pub fn process_media_file_with_transcript<'a>(
     input: &Path,
@@ -749,10 +615,6 @@ pub fn process_media_file_with_transcript<'a>(
         .run_with_transcript(input, media_name, data_root, transcript, export)
 }
 
-/// [`media::quiet_point_near`] 的适配层：读不到就返回 `None`，分段退回盲切。
-///
-/// 读失败不该改变分段的可预测性：一次 seek 失败不应该让一条音轨的两个块
-/// 一次切在能量点上、一次切在目标点上。
 fn quiet_finder<'a>(
     wav: &'a Path,
     hits: &'a std::cell::Cell<usize>,
@@ -768,16 +630,12 @@ fn quiet_finder<'a>(
     }
 }
 
-/// Converted 16 kHz mono PCM WAV + the scratch dir that owns it.
-///
-/// The scratch dir is removed on drop (success, failure, or panic). Set
-/// `ONEASR_KEEP_SCRATCH=1` to keep it for post-mortem debugging.
 struct ConvertedAudio {
     work_dir: PathBuf,
     wav_path: PathBuf,
     duration: f32,
     chunk_sec: f32,
-    /// `true` = 本次运行新建的 scratch，Drop 时清掉；`false` = 断点目录，Drop 不碰。
+
     owns_scratch: bool,
 }
 
@@ -796,12 +654,10 @@ impl Drop for ConvertedAudio {
     }
 }
 
-/// Opt-in scratch retention (`ONEASR_KEEP_SCRATCH=1`); unset/empty/`0` disables.
 fn keep_scratch() -> bool {
     std::env::var_os("ONEASR_KEEP_SCRATCH").is_some_and(|v| !v.is_empty() && v != "0")
 }
 
-/// 视频转录使用原文件名；文稿匹配固定加 `.aligned`，与文稿路径无关。
 fn output_stem(media_stem: &str, transcript: Option<&TranscriptInput>) -> String {
     if transcript.is_some() {
         format!("{media_stem}.aligned")
@@ -815,14 +671,6 @@ struct VadPlan {
     multi_chunk: bool,
 }
 
-/// 打轴只在**时间轴真的要被写出去**时才跑。
-///
-/// TXT 不吃时间轴（见 [`crate::txt`]），所以只勾 TXT 的任务连对齐模型都不用校验：
-/// 打轴产物在这条路上没有任何消费者。CLI 的 words-json / timeline sidecar 是例外
-/// ——它们要的正是测量结果。
-///
-/// **公开**是因为它同时是「这一趟会不会有加载对齐模型 / 打轴两个阶段」的唯一判据：
-/// CLI 的 `--events=json` 阶段编号按它算，命令行不再重抄一遍条件。
 pub fn needs_alignment(settings: &Settings, export: &ProcessExportOptions) -> bool {
     settings.output_srt
         || settings.output_ass
@@ -830,38 +678,23 @@ pub fn needs_alignment(settings: &Settings, export: &ProcessExportOptions) -> bo
         || export.timeline_json
 }
 
-/// Completed ASR transcription result.
 struct AsrOutput {
     transcripts: Vec<ChunkTranscript>,
 }
 
-/// Completed ForcedAligner result.
 struct AlignOutput {
     words: Vec<WordToken>,
 }
 
-/// 呈现阶段需要的输入。与 [`AlignOutput`] 分开是因为**TXT 完全不看它**——
-/// 那部分输入在只勾 TXT 时甚至不需要生成。
 struct ExportInput<'a> {
     input: &'a Path,
     media_name: &'a str,
     speech_segments: Vec<(f64, f64)>,
     transcript: Option<&'a TranscriptInput>,
-    /// TXT 正文，已按句末标点断好句（见 [`crate::txt`]）。与字幕格式无关。
+
     txt_body: Option<String>,
 }
 
-/// 线程安全的进度出口。
-///
-/// 不是 `RefCell`：引擎**可能从它自己的线程**回调打轴进度（CTC 的编码线程 /
-/// DP worker 就是这样），所以出口必须是 `Send + Sync`，否则连"把进度转发出去"
-///这件事都做不到。
-///
-/// 有了它，打轴阶段的 sink 闭包只需要捕获 `&self.on_stage` 一个字段——那是
-/// `Sync` 的，于是闭包本身是 `Send`，可以被引擎从任何线程调用；`Pipeline`
-/// 其余部分（`provider` 是 `!Sync` 的 trait object）完全不必变成 `Sync`。
-///
-/// 锁中毒时把守卫取回来继续，而不是让别人的 panic 带走整次运行。
 struct ProgressSink<'a> {
     inner: std::sync::Mutex<Box<dyn FnMut(StageUpdate) + Send + 'a>>,
 }
@@ -879,7 +712,6 @@ impl<'a> ProgressSink<'a> {
     }
 }
 
-/// Convert → VAD → ASR → align → SRT. ASR is dropped before the aligner loads.
 struct Pipeline<'a> {
     settings: &'a Settings,
     provider: &'a dyn EngineProvider,
@@ -901,7 +733,6 @@ impl<'a> Pipeline<'a> {
         }
     }
 
-    /// 接上取消令牌（常驻模式 / GUI 的停止按钮用）。
     fn with_cancel(mut self, cancel: &CancelToken) -> Self {
         self.cancel = cancel.clone();
         self
@@ -921,7 +752,7 @@ impl<'a> Pipeline<'a> {
         let mut work = WorkStore::open(data_root, input, TaskKind::Transcribe, self.settings)?;
         let started = std::time::Instant::now();
         let outcome = self.run_inner(input, media_name, &mut work, export);
-        // 整条任务的墙钟：跨 attempt 累加（续跑前后加起来才是"这条任务用了多久"）。
+
         work.add_attempt_ms(started.elapsed().as_millis() as u64);
         outcome
     }
@@ -933,20 +764,10 @@ impl<'a> Pipeline<'a> {
         work: &mut WorkStore,
         export: ProcessExportOptions,
     ) -> Result<PathBuf, AsrError> {
-        // 需要对齐产物的运行先确认模型在：转码、VAD、ASR 都可能很贵，缺模型
-        // 不该等它们跑完才报。TXT-only（无字幕、无侧车）不经过这里，所以它
-        // 仍然可以不装对齐器。
         if needs_alignment(self.settings, &export) {
             check_aligner_model_dir(&self.settings.aligner_model_dir)?;
         }
-        // 热词粗转同样在昂贵阶段之前确认模型在位：缺模型不该等转码 / VAD 跑完才报。
-        //
-        // 判据是 `is_usable()` 而不是「有没有选组」：组已被删除时
-        // `resolve_run` 返回 `None`，这里直接跳过——那一行本来就显示「无热词」，
-        // 不该反过来拿一个用不到的粗转模型把任务挡在门外。
-        //
-        // 语言门禁同源：非中英的转录压根不接热词（见 `stage_rough_transcribe`），
-        // 选了组也不该被粗转模型挡住。
+
         if crate::lang::supports_hotwords(&self.settings.language)
             && self
                 .settings
@@ -964,8 +785,7 @@ impl<'a> Pipeline<'a> {
         let t = std::time::Instant::now();
         let vad = self.stage_vad_plan(&conv, work)?;
         work.add_stage_ms(AsrStage::Planning.key(), ms_of(t));
-        // 热词第一趟：SenseVoice 粗转 → 逐块召回 → 拼成 Qwen 的 context。
-        // 它在正式 ASR **之前**跑完并释放模型，两个模型不会同时占显存。
+
         self.cancel.check()?;
         let done = work.committed_count(StageName::Chunk);
         let hotword_contexts = self.stage_rough_transcribe(&conv, &vad, done)?;
@@ -996,7 +816,6 @@ impl<'a> Pipeline<'a> {
         output
     }
 
-    /// TXT 正文：**纯句末标点断句**，与打轴无关（见 [`crate::txt`]）。
     fn txt_body(&self, asr: &AsrOutput) -> Option<String> {
         if !self.settings.output_txt {
             return None;
@@ -1009,7 +828,6 @@ impl<'a> Pipeline<'a> {
         ))
     }
 
-    /// TXT-only 的出口：不加载对齐器、不建时间轴，只把断好句的正文落盘。
     fn stage_export_txt_only(
         &self,
         input: &Path,
@@ -1019,7 +837,6 @@ impl<'a> Pipeline<'a> {
         self.emit(StageUpdate::new(AsrStage::Exporting));
         let body = txt_body.ok_or_else(|| AsrError::Other(t(i18n::ERR_NO_OUTPUT_FORMAT).into()))?;
         if body.trim().is_empty() {
-            // 这里没有「断句」可怪：TXT 走的是纯文本路，空就是转写本身没有字。
             return Err(AsrError::EmptyTxtBody);
         }
         let fallback_dir = self.settings.resolved_output_dir();
@@ -1027,15 +844,7 @@ impl<'a> Pipeline<'a> {
         let stem = media_stem(Path::new(media_name));
         write_export_file(&target_dir, &fallback_dir, &stem, "txt", &body)
     }
-    /// 文稿匹配：转码 → **打轴整段文稿** → 呈现。
-    ///
-    /// 跳过 VAD 与 ASR，两条理由都不是为了快：VAD 的产物是「静音处硬切」和排版
-    /// DP 的间隔代价，而文稿已经给了边界，两个消费者都不需要；ASR 整个不需要
-    /// ——文字是用户给的。
-    ///
-    /// 所以这条路径是现有管线**唯一一处会让对齐器见到整段长音频**的地方：识别
-    /// 路径的对齐是逐 ASR 段调用、段长受分段时长约束在 30–180 s，从来没有超过三
-    /// 分钟。文稿没有 ASR 来定义段，段就只能是「整段」。
+
     fn run_with_transcript(
         &self,
         input: &Path,
@@ -1066,8 +875,7 @@ impl<'a> Pipeline<'a> {
         if transcript.text.trim().is_empty() {
             return Err(AsrError::EmptyTranscript);
         }
-        // 文稿路径永远要打轴，模型校验同样提前到转码之前；
-        // `stage_align_transcript` 里的原检查保留作防御。
+
         check_aligner_model_dir(&self.settings.aligner_model_dir)?;
         self.cancel.check()?;
         let t = std::time::Instant::now();
@@ -1075,14 +883,12 @@ impl<'a> Pipeline<'a> {
         work.add_stage_ms(AsrStage::Converting.key(), ms_of(t));
         self.cancel.check()?;
         let align = self.stage_align_transcript(&conv, &transcript.text, work)?;
-        // TXT 同样是纯标点断句。文稿是用户自己写的，所以不做简繁转换——
-        // 与 SRT/ASS 那条「机器不碰你的字」的口径一致。
+
         let txt_body = self
             .settings
             .output_txt
             .then(|| txt::body(&transcript.text));
-        // 文稿模式没有 VAD：speech segments 只喂给排版 DP 算间隔，而文稿分行
-        // 根本不跑那个 DP。
+
         self.stage_export(
             ExportInput {
                 input,
@@ -1096,15 +902,6 @@ impl<'a> Pipeline<'a> {
         )
     }
 
-    // ── Stage 1: 16 kHz mono master ─────────────────────────────────────
-
-    /// Build the master WAV the rest of the pipeline consumes.
-    ///
-    /// The input is transcoded directly to the 16 kHz master; exactly one full
-    /// decode feeds the run.
-    ///
-    /// The scratch dir is owned by [`ConvertedAudio`] from before the first
-    /// decode, so every early return (and panic) cleans up through `Drop`.
     fn stage_prepare(
         &self,
         input: &Path,
@@ -1119,7 +916,7 @@ impl<'a> Pipeline<'a> {
         };
 
         self.emit(StageUpdate::new(AsrStage::Converting));
-        // 转码可以续：上一趟已经转好的 16 kHz 母带直接复用。
+
         if let Some((wav, duration)) = work.completed_wav() {
             trace_log(format!(
                 "resume: reuse converted wav {:.3}s ({})",
@@ -1151,7 +948,6 @@ impl<'a> Pipeline<'a> {
         Ok(conv)
     }
 
-    /// Run FireRedVAD and derive silence-cut chunk boundaries.
     fn stage_vad_plan(
         &self,
         conv: &ConvertedAudio,
@@ -1175,8 +971,6 @@ impl<'a> Pipeline<'a> {
             });
         }
 
-        // VAD 找不到停顿时的最后一次机会：在目标点附近找能量最低的点。
-        // 计数只为了写一行 trace：「这一趟到底有几刀是靠能量点落的」。
         let energy_cuts = std::cell::Cell::new(0usize);
         let mut quiet = quiet_finder(&conv.wav_path, &energy_cuts);
 
@@ -1203,11 +997,6 @@ impl<'a> Pipeline<'a> {
                     (planned, pairs)
                 }
                 Err(e) => {
-                    // VAD improves cut placement but is not a hard requirement:
-                    // fall back to fixed-duration cuts so a VAD failure does
-                    // not abort the whole job (boundary scoring then degrades
-                    // to punctuation + length budget). 能量点兜底照旧生效——
-                    // 这条路上每一刀本来都是盲切。
                     trace_log(format!(
                         "VAD failed, falling back to {:.0}s fixed chunks: {e}",
                         conv.chunk_sec
@@ -1260,35 +1049,21 @@ impl<'a> Pipeline<'a> {
         })
     }
 
-    // ── Stage 3: load ASR + transcribe all chunks ───────────────────────
-
-    /// 热词第一趟：SenseVoice 粗转 + 逐块召回，返回**与 `vad.chunks` 一一对应**
-    /// 的 context 串；`None` = 本次不用热词。
-    ///
-    /// 两趟共用同一批分块，召回出来的词才不会跨块错位；粗转引擎用完即弃
-    /// （`drop`），所以它不会和 Qwen 同时驻留显存。召回是**召回**不是纠错：
-    /// 阈值与 `top_k` 都偏松，多给几条不致命，而漏掉一条就是白跑一趟。
     fn stage_rough_transcribe(
         &self,
         conv: &ConvertedAudio,
         vad: &VadPlan,
         from: usize,
     ) -> Result<Option<Vec<String>>, AsrError> {
-        // 已经续跑过一部分：粗转只服务**还没转写的块**，否则等于让用户为
-        // 已经完成的部分再付一次 SenseVoice 的加载与推理。
         let remaining: Vec<vad::Chunk> = vad.chunks.iter().skip(from).cloned().collect();
         if remaining.is_empty() {
             return Ok(None);
         }
-        // 语言门禁：热词只接中文（见 [`crate::lang::supports_hotwords`]）。
-        // 其他语言的任务**整趟不跑**——粗转模型不加载、context 不注入。
-        // 这道闸放在这里而不是只放 `can_start`：库调用方与测试都能绕过开跑检查
-        // 直接进管线，而「没有消费者」的粗转是纯浪费（日语素材实测白跑一趟）。
+
         if !crate::lang::supports_hotwords(&self.settings.language) {
             return Ok(None);
         }
-        // 只认**已经解析好**的运行参数：这里没有组 id 可查，也就没有「组被删了
-        // 却仍按热词去要求模型」的那类悬空状态。
+
         let Some(run) = self
             .settings
             .hotword_run
@@ -1299,7 +1074,6 @@ impl<'a> Pipeline<'a> {
         };
         let index = crate::hotword::HotwordIndex::new(&run.text, run.threshold);
         if index.is_empty() {
-            // 词表里一个能音素化的词都没有（全是标点之类）：没有可注入的提示。
             return Ok(None);
         }
         self.emit(StageUpdate::new(AsrStage::RoughTranscribing));
@@ -1340,8 +1114,7 @@ impl<'a> Pipeline<'a> {
     ) -> Result<AsrOutput, AsrError> {
         self.emit(StageUpdate::new(AsrStage::LoadingAsr));
         check_asr_model_dir(&self.settings.asr_model_dir)?;
-        // The provider owns backend resolution + the GPU→CPU *load* fallback;
-        // a failure in the middle of a run is never retried (see `engine`).
+
         let load_start = std::time::Instant::now();
         let asr = self
             .provider
@@ -1365,8 +1138,7 @@ impl<'a> Pipeline<'a> {
         };
         if done > 0 {
             trace_log(format!("resume: {done} chunk(s) already transcribed"));
-            // 界面要显示"续跑点"，不是从 0 开始重新数：先把已完成的位置播一条，
-            // 之后再从 done+1 接着报。
+
             self.emit(StageUpdate::with_chunk(
                 AsrStage::Transcribing,
                 done,
@@ -1384,9 +1156,7 @@ impl<'a> Pipeline<'a> {
             }
             let chunk_started = std::time::Instant::now();
             let mut chunk_segments: Vec<ChunkSegment> = Vec::new();
-            // Logged *before* the progress update: the worker drains this ring
-            // inside its on_stage callback, so the chunk span and WAV path hit
-            // the journal before any GPU work can hang the thread.
+
             let wav = if vad.multi_chunk {
                 chunk_tmp.as_path()
             } else {
@@ -1414,13 +1184,10 @@ impl<'a> Pipeline<'a> {
                 conv.wav_path.as_path()
             };
 
-            // 热词提示词逐块给：这一段的召回结果只对这一段有效（位置越靠前越有效，
-            // 所以顺序就是 `recall` 给的降序）。
             let context = hotword_contexts
                 .and_then(|all| all.get(i))
                 .map(String::as_str);
-            // 带 context 的**非空**提示才算「这一趟真的注入了热词」：空串在适配层
-            // 就被过滤掉（等于没给），去掉 context 重试不会有任何不同。
+
             let had_context = context.is_some_and(|c| !c.is_empty());
             let mut report = asr
                 .transcribe(TranscribeRequest {
@@ -1431,10 +1198,6 @@ impl<'a> Pipeline<'a> {
                 })
                 .map_err(|e| AsrError::TranscribeChunk(i + 1, e.message().to_string()))?;
 
-            // 自愈：带热词提示的解码退化（撞顶截断 / 复读被折叠）时，去掉 context
-            // 重试一次。提示词是**建议**，它引发的跑飞不该让这一段的内容静默丢失。
-            // 只重试一次、且只在重试干净时替换；救不回来就保留原结果——这个守卫
-            // 的最坏情况等价于今天的行为（多花一次解码）。
             if had_context && degenerate_transcript(&report) {
                 trace_log(format!(
                     "asr#{} degenerate with context (stop={:?} raw={} chars) → retry without it",
@@ -1465,10 +1228,6 @@ impl<'a> Pipeline<'a> {
             }
             let text = clean_asr_text(&report.text);
 
-            // 复读兜底：退化解码（撞顶 / 复读被折叠）就换窗口重解。
-            // 判据只管“是否退化了”，不与热词挂钩——日语从来没有热词 context，
-            // 以前那双重的 `had_context &&` 把它们全放过去了（一整块台词静默丢失）。
-            // 单块（短视频）同样走这条路：`slice_wav` 对它也成立。
             if degenerate_transcript(&report) {
                 let decode_span = |lo: f32, hi: f32| -> Result<Transcript, AsrError> {
                     slice_wav(&conv.wav_path, lo, hi, &chunk_tmp)?;
@@ -1525,7 +1284,6 @@ impl<'a> Pipeline<'a> {
                 );
             }
 
-            // 单块（短视频）也可能因为兜底切出临时文件，无条件删即可。
             let _ = std::fs::remove_file(&chunk_tmp);
 
             if text.is_empty() {
@@ -1582,8 +1340,6 @@ impl<'a> Pipeline<'a> {
 
         Ok(AsrOutput { transcripts })
     }
-
-    // ── Stage 4: load Aligner + align all transcripts ───────────────────
 
     fn stage_align_all(
         &self,
@@ -1681,8 +1437,6 @@ impl<'a> Pipeline<'a> {
                             text: &seg.text,
                             language: &seg.language,
                         },
-                        // 这里循环本身已经是分母：第 i 段 / 共 n 段。引擎内部再报
-                        // 一层窗口进度会和它重叠，所以传 `None`。
                         None,
                     )
                     .map_err(|e| {
@@ -1717,8 +1471,6 @@ impl<'a> Pipeline<'a> {
                 }
             }
 
-            // Qwen 对齐器剥离标点 —— 从 ASR 转写把标点贴回词上；CTC 对齐器的
-            // token 原生携带标点（零时长搭在前一字符上），直通即可。
             let restored = if self.settings.aligner_strips_punctuation() {
                 attach_transcript_punctuation(&seg.text, &segment_words)
             } else {
@@ -1746,11 +1498,6 @@ impl<'a> Pipeline<'a> {
         Ok(AlignOutput { words: all_words })
     }
 
-    /// 文稿路径的对齐阶段：一次调用，整段文稿对整段音频。
-    ///
-    /// 没有块偏移可言——对齐器拿到的就是文件本身，所以 `chunk_start` 是 0。
-    /// 阶段标签只发「加载对齐模型 / 对齐中」两个：**没有「转写」**，
-    /// 这就是用户在处理中判断「这次是文稿匹配」的全部依据。
     fn stage_align_transcript(
         &self,
         conv: &ConvertedAudio,
@@ -1768,15 +1515,7 @@ impl<'a> Pipeline<'a> {
 
         let t = std::time::Instant::now();
         self.emit(StageUpdate::new(AsrStage::Aligning));
-        // 进度是真的：分母由对齐器自己数——CTC 现在报的是**整条 run** 的刻度
-        // （编码窗口 + Viterbi + 回溯 + 分数回放 + 时间线），所以 100% 意味着
-        // 最后一步也做完了，而不是"窗口都提交上去了"（那会儿活还挂在设备上）。
-        // 用户给一份 21 分钟的文稿要对着一个不动的「打轴」等二十几秒，
-        // 那二十几秒里唯一能告诉他「还在动」的东西就是这条进度。
-        //
-        // 只捕获 `self.on_stage` 这一个字段：它是 `Sync` 的，所以这个闭包是
-        // `Send` 的，能被对齐器从它自己的线程调用；`Pipeline` 其余部分
-        // （`provider` 是 `!Sync` 的 trait object）因此不必变成 `Sync`。
+
         let progress = &self.on_stage;
         let mut sink = |done: usize, total: usize| {
             progress.send(StageUpdate::with_chunk(AsrStage::Aligning, done, total));
@@ -1816,16 +1555,6 @@ impl<'a> Pipeline<'a> {
         Ok(AlignOutput { words })
     }
 
-    // ── Stage 5: sentence boundary + SRT write + side exports ────────────
-
-    /// Normalize tokens, hand the measured timeline to the presentation phase,
-    /// and write the selected subtitle formats plus requested side exports.
-    ///
-    /// The two phases meet here and nowhere else: everything before this point
-    /// *measured* (two models, once), everything [`timeline::render`] does after
-    /// it *presents* (pure, re-runnable). Writing the timeline next to the
-    /// subtitle is what makes that split usable for CLI re-rendering; GUI runs
-    /// keep the timeline in memory and do not leave a sidecar behind.
     fn stage_export(
         &self,
         src: ExportInput<'_>,
@@ -1859,14 +1588,9 @@ impl<'a> Pipeline<'a> {
             &measured,
             &RenderOptions {
                 preset: None,
-                // A transcription run has no transcript: the models produced the
-                // text, so the layout DP owns the line breaks. With one, its
-                // lines are the cues and `script` is ignored — the transcript
-                // is the user's, and we do not rewrite it.
+
                 transcript: transcript.map(|t| t.text.clone()),
-                // Chinese output script (zh / yue only). Timing fields are
-                // untouched: conversion rewrites cue text only, after alignment
-                // and segmentation.
+
                 script: self
                     .settings
                     .text_script_for(&source_lang_key)
@@ -1884,19 +1608,16 @@ impl<'a> Pipeline<'a> {
         {
             return Err(AsrError::EmptySentenceBoundary);
         }
-        // TXT 不过断句-字幕那条链：「断句后字幕为空」对它是错的说法。
+
         if txt_body.as_deref().is_some_and(|b| b.trim().is_empty()) {
             return Err(AsrError::EmptyTxtBody);
         }
 
-        // Primary target: next to the source media when enabled; fall back to
-        // the configured output dir when that write fails (permissions, …).
         let fallback_dir = self.settings.resolved_output_dir();
         let target_dir = self.settings.srt_target_dir(input);
 
         let stem = output_stem(&stem, transcript);
 
-        // SRT first: it stays the primary output (task row “打开” target).
         let mut primary: Option<PathBuf> = None;
         if let Some(body) = srt_body.as_deref() {
             primary = Some(write_export_file(
@@ -1923,8 +1644,6 @@ impl<'a> Pipeline<'a> {
             primary.ok_or_else(|| AsrError::Other(t(i18n::ERR_NO_OUTPUT_FORMAT).into()))?;
 
         if export.timeline_json {
-            // Optional CLI sidecar for re-rendering measured timestamps with
-            // another presentation preset. It is never needed by GUI users.
             match serde_json::to_string_pretty(&measured) {
                 Ok(body) => {
                     match write_export_file(
@@ -1973,7 +1692,6 @@ mod tests {
     use crate::engine::StopReason;
     use crate::paths::output_srt_path;
 
-    /// 测试临时目录：断言 panic 时也要收。
     struct TmpDir(PathBuf);
     impl TmpDir {
         fn new(tag: &str) -> Self {
@@ -1989,13 +1707,6 @@ mod tests {
         }
     }
 
-    /// [`quiet_finder`] 的一亩地：读得到就返回并计数，读不到就 `None`。
-    ///
-    /// 这是管线里那层接线的全部——它一旦接错（路径不对 / 不计数），分段会静悄悄
-    /// 退回盲切，而单元测试仍然全绿。所以这里直接拿一份临时 WAV 打它。
-    /// 取消令牌：置位之后每个检查点都返回 Cancelled，克隆共享同一个标志。
-    ///
-    /// 断骨：把 `check` 里的 `is_cancelled` 判断去掉，第二个断言变红。
     #[test]
     fn cancel_token_is_shared_and_idempotent() {
         let token = super::CancelToken::new();
@@ -2004,7 +1715,7 @@ mod tests {
         clone.cancel();
         assert!(token.is_cancelled());
         assert!(matches!(token.check(), Err(super::AsrError::Cancelled)));
-        // 重复取消不改变语义。
+
         token.cancel();
         assert!(token.check().is_err());
     }
@@ -2032,17 +1743,12 @@ mod tests {
         assert!(finder(0.5).is_some(), "1 s 的素材里该找得到能量点");
         assert_eq!(hits.get(), 1);
 
-        // 不存在的文件：`None`，不 panic、不计数。
         let missing = dir.0.join("missing.wav");
         let mut finder = quiet_finder(&missing, &hits);
         assert_eq!(finder(0.5), None);
         assert_eq!(hits.get(), 1);
     }
 
-    /// 续跑：已提交的块不再进 ASR；块数按账本从 0 起连续。
-    ///
-    /// 断骨：把 `stage_transcribe_all` 里的 `if i < done` 跳过逻辑删掉，
-    /// 第二次运行的调用数会等于第一次（而不是少一块）。
     #[test]
     fn resume_skips_committed_chunks() {
         use crate::engine::testing::FakeProvider;
@@ -2058,7 +1764,7 @@ mod tests {
         };
         {
             let mut w = hound::WavWriter::create(&src, spec).unwrap();
-            // 70 s 静音：默认分段 60 s → 至少两块，才谈得上"跳过一块"。
+
             for _ in 0..(crate::media::TARGET_SAMPLE_RATE as u64 * 70) {
                 w.write_sample(0i16).unwrap();
             }
@@ -2100,7 +1806,7 @@ mod tests {
             .filter(|e| *e == "asr.transcribe")
             .count();
         assert!(first_calls >= 2, "需要多块才能验证续跑，实际 {first_calls}");
-        // 第一次运行的累计耗时（崩之前已落盘）。
+
         let first_timing = WorkStore::open(&data_root, &src, TaskKind::Transcribe, &settings)
             .unwrap()
             .timings();
@@ -2109,13 +1815,12 @@ mod tests {
             "转录耗时应该已经记账"
         );
 
-        // 模拟"上一次崩在第 1 块之后"：账本只留第一行，chunks/aligns 只留第 0 个。
         let work_dir = WorkStore::open(&data_root, &src, TaskKind::Transcribe, &settings)
             .unwrap()
             .dir()
             .to_path_buf();
         let journal = work_dir.join("journal.jsonl");
-        // 账本：块只留第 0 块，对齐只留第 0 段（模拟"转完第 1 块、对齐到第 1 段"时崩）。
+
         let kept: Vec<String> = {
             let text = std::fs::read_to_string(&journal).unwrap();
             let mut chunks = Vec::new();
@@ -2128,7 +1833,6 @@ mod tests {
                         aligns.push(line.to_owned());
                     }
                 } else if line.contains("\"stage\":\"chunk\"") {
-                    // 其余块丢弃
                 }
             }
             chunks.extend(aligns);
@@ -2157,7 +1861,6 @@ mod tests {
             }
         }
 
-        // 续跑时先把"已完成到哪"播出去：界面显示 1/2，而不是从 0 重新数。
         let updates = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let second = FakeProvider::new("你好。", tokens);
         process_media_file_with_provider(
@@ -2195,7 +1898,6 @@ mod tests {
             "已提交的段不该重新对齐"
         );
 
-        // 耗时是**累加**的：续跑只补了 1 块，但账上是两次运行的总和。
         let after = WorkStore::open(&data_root, &src, TaskKind::Transcribe, &settings)
             .unwrap()
             .timings();
@@ -2211,7 +1913,6 @@ mod tests {
             after.attempts_ms
         );
 
-        // 转写阶段的第一条事件 = 续跑点（1/2），不是 1/2 重新开始或 0/2。
         let first_transcribing = updates
             .lock()
             .unwrap()
@@ -2238,9 +1939,6 @@ mod tests {
         }
     }
 
-    /// 断骨验证：窗口宽于 25s 就退化，窄于就正常；复读兜底必须把它切成
-    /// <25s 的子窗口并把文字拼回来。把 `recover_by_splitting` 的递归去掉
-    /// （直接返回 None）后，这个测试会变红。
     #[test]
     fn degenerate_chunk_is_recovered_by_splitting() {
         let decode = |lo: f32, hi: f32| -> Result<Transcript, AsrError> {
@@ -2257,7 +1955,7 @@ mod tests {
             "60s → 15s 应为 4 片，实际 {}",
             parts.len()
         );
-        // 覆盖连续、不重不漏
+
         assert!((parts[0].0 - 0.0).abs() < 1e-3);
         assert!((parts.last().unwrap().1 - 60.0).abs() < 1e-3);
         for w in parts.windows(2) {
@@ -2268,29 +1966,25 @@ mod tests {
         }
     }
 
-    /// 切到最细仍然退化 → `None`，调用方保留原结果并发告警（不能假装成功、
-    /// 也不能把半截文字当成整块内容）。
     #[test]
     fn unrecoverable_chunk_returns_none() {
         let decode = |_: f32, _: f32| -> Result<Transcript, AsrError> { Ok(degenerate()) };
         assert!(recover_by_splitting(&decode, 0.0, 60.0, MAX_SPLIT_DEPTH).is_none());
     }
 
-    /// 深度用尽也别再切（避免为了救一块而无限切片，把耗时打穿）。
     #[test]
     fn depth_zero_never_splits() {
         let decode = |_: f32, _: f32| -> Result<Transcript, AsrError> { Ok(degenerate()) };
         assert!(recover_by_splitting(&decode, 0.0, 60.0, 0).is_none());
     }
 
-    /// 普通转录保留视频文件名，文稿匹配固定加 `.aligned`。
     #[test]
     fn subtitle_output_stem_distinguishes_transcription_from_matching() {
         let transcript = TranscriptInput::default();
         assert_eq!(output_stem("clip", None), "clip");
         assert_eq!(output_stem("clip", Some(&transcript)), "clip.aligned");
     }
-    /// TXT-only 的空结果有自己的成对文案，不冒充「断句后字幕为空」。
+
     #[test]
     fn empty_txt_body_message_is_bilingual_and_not_about_subtitles() {
         for (lang, expected) in [
@@ -2311,8 +2005,6 @@ mod tests {
         );
     }
 
-    /// TXT-only 的空正文在出口处返回 `EmptyTxtBody`，而不是伪装成字幕空。
-    /// 文案由上面那条双语测试盖；这条盖的是守卫 → 变体的映射。
     #[test]
     fn txt_only_empty_body_returns_empty_txt_body_error() {
         let settings = Settings::default();
@@ -2324,8 +2016,6 @@ mod tests {
         assert!(matches!(err, AsrError::EmptyTxtBody), "{err:?}");
     }
 
-    /// 混合导出里 TXT 为空的那支同样返回 `EmptyTxtBody`（只有字幕空才报
-    /// 「断句后字幕为空」）。
     #[test]
     fn mixed_export_empty_txt_body_returns_empty_txt_body_error() {
         let settings = Settings {
@@ -2417,8 +2107,7 @@ mod tests {
         ] {
             clock.note(&StageUpdate::new(stage));
         }
-        // Multi-chunk progress must not split Transcribing.
-        // (already closed above — re-open path via a fresh clock below)
+
         let timing = clock.finish();
         let stages: Vec<_> = timing.stages.iter().map(|s| s.stage).collect();
         assert_eq!(
@@ -2443,17 +2132,12 @@ mod tests {
             "热词提取",
             "这一步对外的名字是「热词提取」——「粗转」是内部机制名，不进界面"
         );
-        // 阶段名是一串名词短语（转码音频 / 分段规划 / …），不该混进「进行时」标记：
-        // 耗时卡片里的这些行是**做完的事**，不是「正在…中」。
+
         assert_eq!(AsrStage::Transcribing.label(UiLang::Zh), "转写");
         assert_eq!(AsrStage::Aligning.label(UiLang::Zh), "打轴");
         assert!(timing.has_breakdown());
     }
 
-    /// 机器可读 key：9 个阶段各一个、互不相同、全是小写蛇形。
-    ///
-    /// 断骨锚点：把 `key()` 里任意两个分支写成同一个字符串（或改掉一个已有的名字），
-    /// 本用例立刻变红 —— 上层按 key 做状态机，重名 / 改名都是接口破坏。
     #[test]
     fn every_stage_has_a_distinct_machine_key() {
         let keys: Vec<&str> = [
@@ -2496,7 +2180,6 @@ mod tests {
 
     #[test]
     fn push_or_merge_combines_adjacent_same_stage() {
-        // Unit-level: defensive merge used when consecutive closes land on the same stage.
         let mut stages = Vec::new();
         push_or_merge_stage(&mut stages, AsrStage::Transcribing, 10);
         push_or_merge_stage(&mut stages, AsrStage::Transcribing, 5);
@@ -2511,11 +2194,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("config.json"), b"{}").unwrap();
         std::fs::write(dir.join("tokenizer.json"), b"{}").unwrap();
-        // Single-file model: must be >= 1024 bytes to pass size check.
+
         let big = vec![0u8; 2048];
         std::fs::write(dir.join("model.safetensors"), &big).unwrap();
 
-        // Both calls should return Ok — second call hits the cache.
         let r1 = check_asr_model_dir(&dir);
         let r2 = check_asr_model_dir(&dir);
         assert!(r1.is_ok(), "first call failed: {r1:?}");
@@ -2586,7 +2268,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 设备丢失的 panic：恰好重跑一次，且重跑落在 CPU 上、挂了原阶段的 warning。
     #[test]
     fn device_loss_panic_retries_once_on_cpu() {
         let settings = Settings {
@@ -2601,7 +2282,7 @@ mod tests {
                 .push(update);
         };
         let calls = std::cell::Cell::new(0usize);
-        // 预期中的 panic 不往测试输出里刷栈。
+
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));
         let result = run_local_with_device_loss_retry::<()>(
@@ -2629,7 +2310,6 @@ mod tests {
         assert!(updates[0].warning.is_some(), "用户要被告知已改 CPU");
     }
 
-    /// 引擎把设备丢失当返回错误而不是 panic 时，同一条重跑规则也要生效。
     #[test]
     fn device_loss_error_also_retries_on_cpu() {
         let settings = Settings {
@@ -2655,7 +2335,6 @@ mod tests {
         assert_eq!(calls.get(), 2);
     }
 
-    /// 非设备丢失的 panic 原样还给外层（GUI worker 的既有 panic 处理），不许重跑。
     #[test]
     fn non_device_loss_panic_is_resumed_not_retried() {
         let settings = Settings {
@@ -2684,7 +2363,6 @@ mod tests {
         assert_eq!(calls.get(), 1, "非设备丢失不许重跑");
     }
 
-    /// 已经在 CPU 上还报设备丢失，就不是这颗雷——照旧失败，别原地重跑。
     #[test]
     fn device_loss_on_cpu_does_not_rerun() {
         let settings = Settings {
@@ -2706,7 +2384,6 @@ mod tests {
         assert_eq!(calls.get(), 1);
     }
 
-    /// 重跑告警是成对的用户可见文案。
     #[test]
     fn device_lost_retry_warning_is_bilingual() {
         let zh = i18n::with_ui_lang(UiLang::Zh, i18n::gpu_device_lost_retry_cpu);

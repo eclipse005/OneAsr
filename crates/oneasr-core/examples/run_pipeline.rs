@@ -1,18 +1,3 @@
-//! Headless full pipeline (same path as the GUI worker).
-//!
-//! Prefer the dedicated binary when possible:
-//! ```powershell
-//! cargo run -p oneasr-core --release --bin oneasr-cli -- `
-//!   transcribe --input "C:\path\to\video.mp4" --app-root "D:\OneAsr" `
-//!   --language zh --chunk-seconds 60 --backend auto
-//! ```
-//!
-//! This example remains for backward-compatible scripts:
-//! ```powershell
-//! cargo run -p oneasr-core --release --example run_pipeline -- `
-//!   --input "C:\path\to\video.mp4" --app-root "D:\OneAsr" --chunk-seconds 60 --backend auto
-//! ```
-
 use std::env;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -65,9 +50,6 @@ fn main() {
         std::process::exit(1);
     }
 
-    // This harness is a portable single-folder layout: the data directory
-    // (`models/`, `output/`, `runs/`, settings.json) is the app root itself.
-    // Pin it **before** `Settings::default()` resolves any path.
     oneasr_core::paths::set_data_root_override(&app_root_path);
 
     let mut settings = Settings {
@@ -89,7 +71,7 @@ fn main() {
     if align.is_dir() {
         settings.aligner_model_dir = align;
     }
-    // Headless runs keep the classic `{app_root}/output` SRT location.
+
     settings.save_next_to_source = false;
     settings.normalize();
 

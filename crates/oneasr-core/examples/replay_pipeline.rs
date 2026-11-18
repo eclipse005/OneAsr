@@ -1,14 +1,3 @@
-//! Replay the sentence-boundary pipeline from a saved `--words-json` dump,
-//! without re-running ASR. Trimmed port of voxtrans' `replay_pipeline.rs`
-//! (source-only: OneAsr has no translation/DB layer, and the CLI's words
-//! dump does not include VAD segments).
-//!
-//! Usage:
-//!   cargo run -p oneasr-core --example replay_pipeline -- <words.json> [short|standard|loose]
-//!
-//! `words.json` is what `oneasr-cli --words-json <path>` writes:
-//! `{ id, media, lang, words: [{text, start, end}, ...] }`.
-
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
@@ -86,8 +75,7 @@ fn run(words_path: &str, preset: &str) -> Result<(), String> {
         media_path: dump.media.clone(),
         source_lang: dump.lang,
         subtitle_length_preset: preset.to_string(),
-        // The CLI words dump does not save VAD speech segments; passes through
-        // the boundary rules without VAD-gap information.
+
         vad_speech_segments: Vec::new(),
         words,
     };

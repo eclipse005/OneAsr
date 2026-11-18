@@ -1,8 +1,3 @@
-//! 指南屏：回答"我还缺什么才能开始转写"。
-//!
-//! 四步全部给**真实状态**（不是勾选清单）：模型、输出格式、转过没有、文稿对齐。
-//! 每一步都配一个当场能做的动作，用户不需要先去别的屏找入口。
-
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -18,7 +13,6 @@ use crate::ui::manual::{self, ManualTab};
 use oneasr_core::ModelId;
 use oneasr_core::i18n::Str;
 
-/// 指南内部：首页 / 说明书。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Home,
@@ -26,7 +20,6 @@ pub enum Page {
 }
 
 impl Page {
-    /// 返回上一层；首页没有上一层。
     pub(crate) fn parent(self) -> Self {
         match self {
             Self::Manual(_) | Self::Home => Self::Home,
@@ -34,24 +27,20 @@ impl Page {
     }
 }
 
-/// 模型库表格里的一行：名字、来源、类型、特点，以及三个能直接做决定的列。
-///
-/// 之前每张卡还要翻面看「规格」（参数量、精度、架构、许可、适合/不适合）——
-/// 那些是选型时才查的细节，五行数据却因此没法横向比较。现在只留能比较的。
 pub(super) struct ModelCard {
     pub(super) id: ModelId,
     pub(super) type_label: Str,
-    /// 一句话说清它和别的有什么不同。
+
     pub(super) summary: Str,
-    /// 支持哪些语言。转写模型这是选型的第一条依据，不能省。
+
     pub(super) langs: Str,
-    /// 什么时候该选它。一行写清典型场景。
+
     pub(super) fit: Str,
-    /// 干什么用。
+
     pub(super) usage: Str,
-    /// 什么时候才需要下。
+
     pub(super) when: Str,
-    /// 是否支持 int8 量化：只作为名字旁的小标签。
+
     pub(super) quant: Option<Str>,
 }
 
@@ -117,12 +106,11 @@ pub(super) fn model_card(id: ModelId) -> Option<&'static ModelCard> {
         ModelId::OmniAsrCtc300M => &CARD_CTC,
         ModelId::QwenAlignUltra => &CARD_QWEN_ALIGN,
         ModelId::SenseVoiceSmall => &CARD_SENSEVOICE,
-        // int8 是同一张卡上的量化标签，不再单独建卡。
+
         ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 => return None,
     })
 }
 
-/// 模型库从左到右的顺序（5 张基础模型卡）。
 pub(super) const LIBRARY_ORDER: [ModelId; 5] = [
     ModelId::Qwen3Asr06B,
     ModelId::Qwen3Asr17B,
@@ -131,7 +119,6 @@ pub(super) const LIBRARY_ORDER: [ModelId; 5] = [
     ModelId::SenseVoiceSmall,
 ];
 
-/// 这一屏的“就绪”判据：模型 + 至少一种输出格式。
 fn all_ready(app: &OneAsrApp) -> bool {
     let (asr, aligner) = app.engine_status();
     let formats = [
@@ -145,7 +132,6 @@ fn all_ready(app: &OneAsrApp) -> bool {
     asr.ready && (aligner.ready || aligner.skipped.is_some()) && formats > 0
 }
 
-/// 顶条左侧：首页是就绪状态；说明书是返回 + 当前对象。
 pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     match app.guide_page {
         Page::Home => home_context(app, cx),
@@ -182,7 +168,6 @@ fn home_context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-/// 子页顶条：“← 上一层 + 当前对象”。返回是 Button，不是 Link。
 fn subpage_context(
     title: &'static str,
     back: &'static str,
@@ -200,8 +185,6 @@ fn subpage_context(
                 .label(back)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.guide_back(cx))),
         )
-        // 上一级与当前页之间的分隔：只有「← 指南 说明书」时，用户分不清
-        // 这两个词哪个是位置、哪个能点。
         .child(
             div()
                 .text_size(px(fs::META))
@@ -218,8 +201,6 @@ fn subpage_context(
         .into_any_element()
 }
 
-/// 顶条右侧：首页给「说明书」常驻入口 + 当前该做的那一个动作；
-/// 说明书的子页保持纯阅读，不放动作。
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     if app.guide_page != Page::Home {
         return div().into_any_element();
@@ -262,7 +243,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
 
 fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    // 窄窗把动作收到文字下方：320px 固定动作列在英文 880 宽下会压进说明列。
+
     let stacked = window.viewport_size().width < px(1000.0);
     let (asr, aligner) = app.engine_status();
     let formats = [
@@ -277,15 +258,12 @@ fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> An
     let models_ready = asr.ready && (aligner.ready || aligner.skipped.is_some());
     let all_ready = models_ready && formats > 0;
 
-    // 一条列表 + 行间 1px 分隔线，不再给每一步各套一张描边卡片。
     let mut steps = div()
         .flex()
         .flex_col()
         .border_t_1()
         .border_color(ink.border);
 
-    // ① 模型：两个动作都指向**缺的那一个**。只缺对齐器时把 ASR 目录
-    // 再选一遍是无效动作（走查 P2-1 的兄弟问题）。
     let (missing_dir, missing_download) = if !asr.ready {
         (DirTarget::Asr, DownloadTarget::Asr)
     } else {
@@ -316,7 +294,7 @@ fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> An
         } else {
             pick_model.secondary()
         });
-    // 模型不在位时把“下载”直接给出来，不用先去设置屏找（契约 #78）。
+
     if !models_ready {
         model_actions = model_actions.child(download_btn.secondary());
     } else {
@@ -335,7 +313,7 @@ fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> An
             i18n::guide_models_ready(&asr.label, &aligner.label)
         } else {
             let missing = if !asr.ready { &asr } else { &aligner };
-            // 状态栏放短句；core 的完整文件名清单留在日志/复制里。
+
             i18n::guide_model_short(
                 &missing.label,
                 i18n::engine_reason(missing.reason.as_deref().unwrap_or("")),
@@ -346,7 +324,6 @@ fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> An
         stacked,
     ));
 
-    // ② 输出格式
     let output_btn = Button::new("guide-output")
         .icon(IconName::FileText)
         .label(t(L::GUIDE_GO_OUTPUT))
@@ -375,7 +352,6 @@ fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> An
         stacked,
     ));
 
-    // ③ 转第一个文件：没就绪时它是唯一的主操作；已经就绪就把主操作让给顶部「去队列」。
     let add_btn = Button::new("guide-add")
         .icon(IconName::Plus)
         .label(t(L::GUIDE_ADD_FILE))
@@ -407,7 +383,6 @@ fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> An
         stacked,
     ));
 
-    // ④ 文稿对齐：产品的第二条核心路径；指南不能只讲“转写”。
     let script_btn = Button::new("guide-script")
         .icon(IconName::FileText)
         .label(t(L::GUIDE_GO_SCRIPT))
@@ -432,7 +407,6 @@ fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> An
         stacked,
     ));
 
-    // 与说明书用同一条整页宽度、同样居中：两页之间来回切时，正文左沿不会跳。
     div()
         .id("guide-home")
         .flex_1()
@@ -475,7 +449,6 @@ fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> An
         .into_any_element()
 }
 
-/// 首页的“说明书”入口。
 fn manual_entry(cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     div()
@@ -546,18 +519,12 @@ fn manual_entry(cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-/// 检查单每一步的状态。
-///
-/// 别用一个布尔糊过去：前两步是**前置条件**（满足就打勾），后两步是**动作**
-/// （能开始就是能开始，永远不算「已完成」）。混成一个 `ok` 会让「文稿对齐」
-/// 这种可选动作挂上勾，等于对用户撒谎。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StepState {
-    /// 前置条件已满足。
     Done,
-    /// 现在就能做（下一步该点这里）。
+
     Ready,
-    /// 还差东西。
+
     Pending,
 }
 
@@ -575,8 +542,6 @@ fn step(
         .flex()
         .items_center()
         .gap(px(space::S3))
-        // 前置条件打勾，动作保持数字：勾是「这件事已经不用管了」的意思，
-        // 给一个还能做的动作打勾，用户就不再去看它了。
         .child(match state {
             StepState::Done => div()
                 .size(px(24.0))
@@ -676,7 +641,6 @@ fn step(
             .items_center()
             .gap(px(space::S3))
             .child(head.flex_1())
-            // 固定动作列宽：第一行两个按钮、二三条一个，右沿仍然对齐。
             .child(
                 div()
                     .min_w(px(320.0))
@@ -693,7 +657,6 @@ mod tests {
     use super::{LIBRARY_ORDER, model_card};
     use oneasr_core::ModelId;
 
-    /// 模型库只收 5 张基础模型；int8 是标签，不是单独卡。
     #[test]
     fn library_has_five_base_cards_and_no_int8_cards() {
         assert_eq!(LIBRARY_ORDER.len(), 5);
@@ -704,7 +667,6 @@ mod tests {
         assert!(model_card(ModelId::Qwen3Asr17BInt8).is_none());
     }
 
-    /// 五张卡各一次，0.6B 排在第一个。
     #[test]
     fn library_order_is_complete_and_starts_with_06b() {
         for id in LIBRARY_ORDER {
@@ -718,8 +680,6 @@ mod tests {
         assert_eq!(LIBRARY_ORDER[0], ModelId::Qwen3Asr06B);
     }
 
-    /// 卡面必填事实不能是空串；未知一律写 "—"，不能留白。
-    /// int8 只出现在 0.6B / 1.7B 的量化标签上。
     #[test]
     fn card_facts_are_filled_and_quant_is_a_label() {
         for id in LIBRARY_ORDER {

@@ -1,18 +1,3 @@
-//! 统计屏：回答"今年我一共转了多少、省了多少时间、什么时候最常用"。
-//!
-//! 数据只有一个来源：core 的账本（`stats::load` + `stats::summarize`）。这一屏
-//! 不做第二种聚合，也不按当前最大值归一化热度——同一个颜色在任何时候都代表
-//! 同一段时长（见 `docs/design/visual.md` §1.5）。
-//!
-//! 2026-11-11 改版：从"十二项指标铺两行的表格"改成仪表盘——一张 hero 卡、
-//! 三张分组指标卡、年度热力图 + 当年摘要、30 天趋势 + 本次会话、三张分布卡。
-//! 所有卡片都只用 surface + 1px border，不加阴影、不加彩色图标圆底。
-//!
-//! 动效按 `docs/design/motion.md` §3.1 与 gpui-kit 官方动画指南：
-//! - 模块进场是一次性 `with_animation`（180ms + 最多 80ms 错开，总 ≤ 300ms）；
-//! - 图表柱子与热力图在进场时生长/淡入，reduce-motion 直接给终态；
-//! - 数字不做滚动计数；悬停只改颜色，不位移。
-
 use gpui_kit::assets::IconName;
 
 use gpui_kit::component::hover_card::HoverCard;
@@ -28,7 +13,6 @@ use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
-/// 顶条左侧：只说**数据范围**，不重复 KPI 里的数字。
 pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
     let ink = ink(cx);
     let s = &app.stats;
@@ -53,10 +37,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     }
 
     let width = window.viewport_size().width;
-    // 880–1100：三张卡并排会把每张压到 240 以下，改成单列。
-    // 1180 默认窗口仍是三列（每张约 330），2×2 指标读得下。
+
     let compact = width < px(1100.0);
-    // 年卡单独一档：并排时热力图只剩 2/3 宽，1500 以下 52 周会挤到 15px 以下。
+
     let heat_side = width >= px(1500.0);
     let year = year_of(stats);
 
@@ -126,9 +109,6 @@ fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
         )
 }
 
-// ── 进场：一次性、错开 20ms、reduce-motion 直接终态 ───────────────
-
-/// 给一个模块套上进场。`ix` 只用来错开，最多 4 步（80ms）。
 fn reveal(el: Div, key: &'static str, ix: u32) -> impl IntoElement {
     el.with_animation(
         ElementId::Name(format!("stats-enter-{key}").into()),
@@ -177,10 +157,6 @@ fn card_title(icon: Option<IconName>, title: &str, hint: &'static str, ink: &Ink
     )
 }
 
-/// 标题行 + 右上角读数：三张图表共用的头。
-///
-/// 读数固定在右端而不是跟着柱子跑：柱子挨得近时（近 30 天每根只有十几像素）
-/// 贴柱子上的读数会压到邻居。
 fn card_header(
     icon: Option<IconName>,
     title: &str,
@@ -197,8 +173,6 @@ fn card_header(
         .child(card_title(icon, title, hint, ink))
         .child(chart_readout(readout, "", ink))
 }
-
-// ── Hero：一屏里唯一的大数字 + 三项速览 ──────────────────────────
 
 fn hero(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
     let active = active_days(stats);
@@ -299,15 +273,12 @@ fn vdivider(ink: &Ink) -> Div {
     div().w(px(1.0)).h(px(32.0)).bg(ink.border)
 }
 
-// ── 三张分组指标卡：任务 / 产出 / 效率 ──────────────────────────
-
 struct Metric {
     label: &'static str,
     value: String,
     tone: Option<Hsla>,
 }
 
-/// 只有非零计数才染色：0 个成功 / 0 个失败是事实，不是状态。
 fn non_zero_tone(count: usize, color: Hsla) -> Option<Hsla> {
     (count > 0).then_some(color)
 }
@@ -462,8 +433,6 @@ fn metric_card(
                 .child(title),
         );
 
-    // 窄窗口：标题在左、四项在一行——三段卡竖着堆时每张都占半屏高，
-    // 一屏连两张都看不全，数字还散在整宽的两端。
     if compact {
         let mut row = div()
             .flex()
@@ -535,15 +504,11 @@ fn success_rate(stats: &StatsSummary) -> String {
     }
 }
 
-// ── 年度热力矩阵 + 当年摘要 ──────────────────────────────────────
-
 fn year_card(stats: &StatsSummary, year: i32, ink: &Ink, stacked: bool) -> Div {
     let overview = year_overview(stats, year);
     let heat = year_heatmap(year, stats, ink);
 
     let body = if stacked {
-        // 窄窗口把摘要放到热力图下面：并排时热力图只剩 2/3 宽，52 周挤成
-        // 11px 的小方格，一眼看不出哪天有量。
         div()
             .flex()
             .flex_col()
@@ -631,10 +596,6 @@ fn year_summary(overview: &YearOverview, ink: &Ink) -> Div {
         )
 }
 
-/// 窄窗口的年度摘要：热力图下面一条，标签在上、数字在下。
-///
-/// 宽版那套「标签靠左、数字靠右」在整卡宽度下会把数字甩到七八百像素之外，
-/// 一眼对不上号。
 fn year_summary_stacked(overview: &YearOverview, ink: &Ink) -> Div {
     let best = overview
         .best
@@ -734,8 +695,6 @@ fn fact_row(label: &'static str, value: &str, ink: &Ink) -> Div {
 fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink) -> Div {
     let grid = year_grid(year, stats);
 
-    // 月份刻度按“该月第一周”落位，而不是 12 个等距标签：
-    // 等距标签在非 1 月起始的年份会和格子错开一格以上。
     let mut month_row = div().w_full().pl(px(28.0)).flex().gap(px(2.0));
     let mut last_month = 0u32;
     for week in grid.iter() {
@@ -815,7 +774,7 @@ fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink) -> Div {
         }
         cells = cells.child(col);
     }
-    // 一次性淡入：热力格有 365 个，不逐格错开，避免一次排太多帧。
+
     let cells = cells.with_animation(
         ElementId::Name("stats-heatmap".into()),
         motion::enter(motion::DUR_LAYER),
@@ -893,8 +852,6 @@ fn year_overview(stats: &StatsSummary, year: i32) -> YearOverview {
     out
 }
 
-// ── 近 30 天趋势 + 本次会话 ─────────────────────────────────────
-
 fn trend_session_row(
     app: &OneAsrApp,
     stats: &StatsSummary,
@@ -918,8 +875,6 @@ fn trend_session_row(
             .flex()
             .items_stretch()
             .gap(px(space::S5))
-            // 两张卡都撑满这一行：右边「本次会话」内容少，不撑高就会在下方留出
-            // 一个缺口，下一行的起点也跟着参差。
             .child(
                 div()
                     .flex_1()
@@ -982,8 +937,7 @@ fn trend_card(
                     .bg(ink.border),
             );
         }
-        // 柱子高度一次成型，只对整张图做一次淡入；逐帧改高度会触发布局重排，
-        // 而且 reduce-motion 下没有任何额外收益。
+
         let plot = plot.child(trend_bars(&days, ink, cx).with_animation(
             ElementId::Name("stats-trend-bars".into()),
             motion::enter(motion::DUR_LAYER),
@@ -1058,7 +1012,7 @@ fn trend_bars(days: &[(String, f64)], ink: &Ink, cx: &mut Context<OneAsrApp>) ->
         } else {
             2.0
         };
-        // 这里没有单独的 per_day_tasks，柱子的无障碍名只报时长与日期。
+
         let label = i18n::stats_point(short_day(day), &human_secs(*secs));
         let bar = div()
             .id(ElementId::Name(format!("trend-{day}").into()))
@@ -1077,7 +1031,7 @@ fn trend_bars(days: &[(String, f64)], ink: &Ink, cx: &mut Context<OneAsrApp>) ->
         } else {
             bar
         };
-        // 槽位占满绘图区高度：柱子可能只有 2px 高，不这样鼠标根本放不上去。
+
         let slot = div()
             .id(ElementId::Name(format!("trend-slot-{day}").into()))
             .w_full()
@@ -1085,7 +1039,7 @@ fn trend_bars(days: &[(String, f64)], ink: &Ink, cx: &mut Context<OneAsrApp>) ->
             .flex()
             .items_end()
             .child(bar);
-        // 空格子不挂悬停：读数只会是「0 秒」，纯噪音。
+
         let slot = if *secs > 0.0 {
             slot.on_hover(hover_bar(cx, "trend", label))
         } else {
@@ -1096,9 +1050,6 @@ fn trend_bars(days: &[(String, f64)], ink: &Ink, cx: &mut Context<OneAsrApp>) ->
     bars
 }
 
-/// 卡片右上角的读数：没在悬停时显示 `hint`，悬停时换成那一根柱子的值。
-///
-/// 位置固定在标题行右端：三张图共用一处，读数不会跟相邻的柱子打架。
 fn chart_readout(hover: Option<&str>, hint: &'static str, ink: &Ink) -> Div {
     div()
         .whitespace_nowrap()
@@ -1108,12 +1059,10 @@ fn chart_readout(hover: Option<&str>, hint: &'static str, ink: &Ink) -> Div {
         .child(hover.unwrap_or(hint).to_owned())
 }
 
-/// 这张图要显示的读数：别的图上的悬停不显示。
 fn hover_text<'a>(hover: Option<&'a StatsHover>, chart: &str) -> Option<&'a str> {
     hover.filter(|h| h.chart == chart).map(|h| h.text.as_str())
 }
 
-/// 柱子悬停 → 把「哪张图、读什么」写进 `stats_hover`。
 fn hover_bar(
     cx: &mut Context<OneAsrApp>,
     chart: &'static str,
@@ -1139,7 +1088,6 @@ fn hover_bar(
 }
 
 fn trend_days(stats: &StatsSummary) -> Vec<(String, f64)> {
-    // 窗口跟着账本走：最后一条记录所在日往前 29 天，不用系统时间造空格子。
     let Some(last) = stats.per_day.keys().next_back().cloned() else {
         return Vec::new();
     };
@@ -1241,8 +1189,6 @@ fn recent_card(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
         ))
         .child(body)
 }
-
-// ── 三列分布：按月 / 按星期 / 按语言 ────────────────────────────
 
 fn distribution_row(
     stats: &StatsSummary,
@@ -1363,9 +1309,9 @@ fn column_chart(
         } else {
             2.0
         };
-        // 读数只报时长：是哪个桶，坐标轴上已经写着（1..12 / 周一..周日）。
+
         let took = human_secs(*secs);
-        // 无障碍名仍带桶名：读屏时听不到坐标轴。
+
         let label = i18n::stats_point(
             labels_for_row.get(ix).map(String::as_str).unwrap_or(""),
             &took,
@@ -1506,14 +1452,10 @@ fn language_color(ix: usize) -> Hsla {
     }
 }
 
-// ── 纯函数 ──────────────────────────────────────────────────────
-
-/// 有媒体时长的天数（失败但没有产出的那天不算"活跃"，per_day 里本来就是 0）。
 fn active_days(stats: &StatsSummary) -> usize {
     stats.per_day.values().filter(|secs| **secs > 0.0).count()
 }
 
-/// 一周七天的处理时长（0 = 周一）。用 core 的日历函数，不在 UI 里再写一份日期规则。
 fn weekday_buckets(stats: &StatsSummary) -> [f64; 7] {
     let mut buckets = [0.0_f64; 7];
     for (day, secs) in &stats.per_day {
@@ -1530,8 +1472,6 @@ fn weekday_buckets(stats: &StatsSummary) -> [f64; 7] {
     buckets
 }
 
-/// 某一年的 12 个月处理时长（0 = 1 月）。跨年账本按年份过滤，别让 2025-11
-/// 和 2026-11 挤进同一个“11 月”柱子。
 fn month_buckets(stats: &StatsSummary, year: i32) -> [f64; 12] {
     let prefix = format!("{year}-");
     let mut buckets = [0.0_f64; 12];
@@ -1549,7 +1489,6 @@ fn month_buckets(stats: &StatsSummary, year: i32) -> [f64; 12] {
     buckets
 }
 
-/// 今年的年度格子：外层按周，内层周一到周日。
 fn year_grid(year: i32, stats: &StatsSummary) -> Vec<Vec<(Option<String>, f64, usize)>> {
     let first = format!("{year}-01-01");
     let last = format!("{year}-12-31");
@@ -1585,22 +1524,19 @@ fn year_grid(year: i32, stats: &StatsSummary) -> Vec<Vec<(Option<String>, f64, u
     weeks
 }
 
-/// 热力四档 + 空档。阈值是绝对的：15 分钟 / 1 小时 / 3 小时。
-/// 用主题强调色（青绿）派生，而不是黑白灰——数据填充是品牌色该出现的地方。
 fn heat(minutes: f64) -> Hsla {
     use crate::design::tokens::color;
     match minutes {
         m if m >= 180.0 => color::STATS_4.into(),
         m if m >= 60.0 => color::STATS_3.into(),
         m if m >= 15.0 => color::STATS_2.into(),
-        // 有记录但不足 15 分钟也要给颜色，否则"有记录"和"没记录"看起来一样。
+
         m if m > 0.0 => color::STATS_1.into(),
-        // 窗口内零记录必须能看出是一个格子（visual.md §1.5）。
+
         _ => color::STATS_0.into(),
     }
 }
 
-/// 年度窗口的年份：账本里最近的一天所属的年。
 fn year_of(stats: &StatsSummary) -> i32 {
     stats
         .per_day
@@ -1611,10 +1547,6 @@ fn year_of(stats: &StatsSummary) -> i32 {
         .unwrap_or(2026)
 }
 
-/// `2026-11-07` → `11-07`：年份在卡片标题上，读数只报月-日。
-///
-/// 非 ASCII 的日键在 5 字节处不是字符边界时 `get` 返回 None，原样退回而不是
-/// panic（历史里的日期键来自文件名，什么都可能有）。
 fn short_day(day: &str) -> &str {
     day.get(5..).unwrap_or(day)
 }
@@ -1634,20 +1566,18 @@ fn human_secs(secs: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    // 显式导入：glob 会把 gpui 的一堆泛型/宏带进测试模块，#[test] 展开会撞递归上限。
+
     use super::{active_days, month_buckets, short_day, weekday_buckets, year_overview};
     use oneasr_core::stats::StatsSummary;
 
-    /// 柱子读数只报月-日；畸形 / 非 ASCII 日键原样返回，不能 panic。
     #[test]
     fn short_day_trims_year_and_survives_garbage() {
         assert_eq!(short_day("2026-11-07"), "11-07");
         assert_eq!(short_day("2026-11-07T08:00"), "11-07T08:00");
-        // 5 字节不是字符边界时 get 返回 None，退回原串。
+
         assert_eq!(short_day("二〇二六-11-07"), "二〇二六-11-07");
     }
 
-    /// 星期桶不能把同一天算进两天，也不能把 0 秒的那天算成"活跃"。
     #[test]
     fn weekday_buckets_only_count_each_day_once() {
         let mut stats = StatsSummary::default();
@@ -1659,7 +1589,6 @@ mod tests {
         assert_eq!(active_days(&stats), 2);
     }
 
-    /// 失败 / 零时长的那天不算活跃：热力图不给它上色，日均也不能把它算进分母。
     #[test]
     fn active_days_ignores_zero_days() {
         let mut stats = StatsSummary::default();
@@ -1669,7 +1598,6 @@ mod tests {
         assert_eq!(active_days(&stats), 1);
     }
 
-    /// 12 个月柱按年份过滤：2025 年和 2026 年的同一个月不能相加。
     #[test]
     fn month_buckets_filter_by_year() {
         let mut stats = StatsSummary::default();
@@ -1682,8 +1610,6 @@ mod tests {
         assert_eq!(buckets.iter().sum::<f64>(), 120.0);
     }
 
-    /// 当年摘要：活跃天数、总时长、最忙一天、最长连续都要对。
-    /// 断骨验证：把 11-07 的 0 改成 10 秒，最长连续应变成 3。
     #[test]
     fn year_overview_counts_streak_and_best_day() {
         let mut stats = StatsSummary::default();
@@ -1702,8 +1628,6 @@ mod tests {
         assert_eq!(overview.streak, 2);
     }
 
-    /// 0 个失败不该用危险色；1 个失败才该点亮。
-    /// 断骨：把 `non_zero_tone` 改成恒 `Some`，第一条断言变红。
     #[test]
     fn zero_counts_have_no_status_color() {
         use super::non_zero_tone;

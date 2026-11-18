@@ -1,15 +1,3 @@
-//! Dump ASR text for one time range (diagnose hallucination).
-//!
-//! Prefer: `oneasr-cli asr-chunk ...` (same options).
-//!
-//! ```powershell
-//! cargo run -p oneasr-core --release --bin oneasr-cli -- `
-//!   asr-chunk --wav "D:\OneAsr\runs\...\input_16k.wav" --start 722.75 --end 842.75 --language zh
-//!
-//! cargo run -p oneasr-core --release --example asr_dump_chunk -- `
-//!   --wav "D:\OneAsr\runs\...\input_16k.wav" --start 722.75 --end 842.75 --language zh
-//! ```
-
 use std::env;
 use std::path::PathBuf;
 

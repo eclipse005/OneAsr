@@ -1,48 +1,27 @@
-//! Grammar guards for the DP layer: function words that must never dangle a
-//! line, phrase-closing particles, discourse markers, "to"-binding, connector
-//! binding, and Japanese orthographic glue.
-
-/// A gap this long (seconds, from ASR word timestamps) is a real pause and
-/// counts as a "good" cut point even without VAD data.
 pub(super) const GOOD_SILENCE_SEC: f64 = 0.35;
 
-/// Gaps at or below this are time-glued (no audible break); cutting there is
-/// penalized above a plain word boundary.
 pub(super) const GLUE_GAP_SEC: f64 = 0.08;
 
-/// Cost of cutting at a time-glued word pair (interpolated down to the plain
-/// word-boundary cost as the gap grows to `GLUE_GAP_SEC`).
 pub(super) const GLUED_WORD_COST: f64 = 8.5;
 
-/// Extra DP cost for candidate segments of 1–2 units ("台" / "风" alone).
 pub(super) const SHORT_SEGMENT_PENALTY: f64 = 3.5;
 
-/// Units of slack above `limit` before a span must be force-cut; within the
-/// grace band only linguistically good cut points are allowed.
 pub(super) const LENGTH_GRACE_UNITS: f64 = 2.0;
 
-/// Char grace ≈ unit grace × 5.5 (the display-char budget per word).
 pub(super) const LENGTH_GRACE_CHARS: f64 = 11.0;
 
-/// Fragments at or below this many units are absorbed into a neighbor when
-/// the merged segment stays within the hard limits.
 pub(super) const MIN_FRAGMENT_UNITS: f64 = 3.0;
 
-/// Boundary base costs (lower = better cut).
 pub(super) const TERMINAL_COST: f64 = 0.5;
 pub(super) const SOFT_COST: f64 = 1.0;
 pub(super) const COMMA_COST: f64 = 1.5;
 pub(super) const CONNECTOR_COST: f64 = 2.5;
 pub(super) const WORD_COST: f64 = 6.0;
-/// Ending a cue on ZH 了/着/的, JA/KO particles, or a coordinator. Worse than
-/// a plain mid-content cut so Force prefers soft clause punct / connectors,
-/// and only keeps a particle end as a last-resort kinsoku fallback.
+
 pub(super) const WEAK_ENDING_COST: f64 = 10.0;
 pub(super) const FORBIDDEN_COST: f64 = f64::INFINITY;
 
 pub(super) fn strip_token(token: &str) -> &str {
-    // Keep letters, numbers, and combining marks (\p{L}\p{N}\p{M}). Hindi
-    // matras / Arabic harakat must stay so function-word tables still match.
     let start = token
         .char_indices()
         .find(|(_, c)| is_token_core(*c))
@@ -68,21 +47,19 @@ fn is_token_core(c: char) -> bool {
     is_unicode_mark(c)
 }
 
-/// Combining marks (Mn/Mc/Me) used by the scripts in the U3.5 function-word
-/// table. `char::is_alphanumeric` is false for these, so they must be listed.
 fn is_unicode_mark(c: char) -> bool {
     matches!(
         c as u32,
-        0x0300..=0x036F // combining diacritical
-            | 0x0591..=0x05C7 // Hebrew points
+        0x0300..=0x036F
+            | 0x0591..=0x05C7
             | 0x064B..=0x065F
             | 0x0670
-            | 0x06D6..=0x06ED // Arabic harakat
+            | 0x06D6..=0x06ED
             | 0x08E4..=0x08FF
             | 0x0900..=0x0903
             | 0x093A..=0x094D
             | 0x0951..=0x0957
-            | 0x0962..=0x0963 // Devanagari matras / virama
+            | 0x0962..=0x0963
             | 0x1AB0..=0x1AFF
             | 0x1DC0..=0x1DFF
             | 0x20D0..=0x20FF
@@ -91,8 +68,6 @@ fn is_unicode_mark(c: char) -> bool {
 }
 
 pub(super) fn is_soft_punctuation(c: char) -> bool {
-    // Semicolon / colon only. Fullwidth comma `，` is a comma so discourse
-    // markers like "Now，" can suppress the comma discount.
     matches!(c, ';' | ':' | '；' | '：')
 }
 
@@ -110,10 +85,6 @@ pub(super) fn is_closing_punctuation(c: char) -> bool {
     )
 }
 
-/// English function words: cutting AFTER any of these splits a phrase
-/// ("the | price", "in | the market", "need | to go"). Deliberately excludes
-/// "that" — it is both a demonstrative and a complement introducer
-/// ("see that | the..." is a good cut).
 const FUNCTION_WORDS_LEFT: &[&str] = &[
     "a",
     "an",
@@ -195,7 +166,6 @@ const FUNCTION_WORDS_LEFT: &[&str] = &[
     "off",
     "via",
     "per",
-    // Line-end dangling adverbs / hedges: "but basically | what" reads mid-phrase.
     "basically",
     "fundamentally",
     "actually",
@@ -211,13 +181,11 @@ const FUNCTION_WORDS_LEFT: &[&str] = &[
     "generally",
 ];
 
-/// Chinese function words: cutting after these splits "在|教育", "把|门".
 const CJK_FUNCTION_WORDS_LEFT: &[&str] = &[
     "和", "与", "及", "或", "在", "是", "把", "被", "将", "从", "对", "向", "往", "于", "给", "让",
     "使", "还", "也", "都", "就", "又", "而", "但", "会", "要", "能",
 ];
 
-/// Japanese adnominal demonstratives: cutting after その|リオ is "the | price".
 const JA_DEMONSTRATIVES: &[&str] = &[
     "この",
     "その",
@@ -231,12 +199,8 @@ const JA_DEMONSTRATIVES: &[&str] = &[
     "あんなに",
 ];
 
-/// Chinese phrase-closing particles: cutting AFTER these is a good cut when
-/// the following token is NOT the head of an open genitive NP (see
-/// [`is_open_genitive_link`]). Bare 了/着/过/吗/呢/吧/啊 stay cheap cuts.
 const CJK_PHRASE_CLOSE: &[&str] = &["的", "了", "着", "过", "吗", "呢", "吧", "啊"];
 
-/// Japanese (and Korean) phrase-closing particles / postpositions.
 const JA_PHRASE_CLOSE: &[&str] = &[
     "は",
     "が",
@@ -264,8 +228,6 @@ const KO_PHRASE_CLOSE: &[&str] = &[
     "은", "는", "이", "가", "을", "를", "의", "에", "와", "과", "도", "로", "으로",
 ];
 
-/// Discourse markers followed by a comma ("Okay," / "Now,"). Cutting after
-/// them isolates a flash line; the comma discount must not apply.
 const DISCOURSE_MARKERS: &[&str] = &[
     "okay",
     "ok",
@@ -289,8 +251,6 @@ const DISCOURSE_MARKERS: &[&str] = &[
     "essentially",
 ];
 
-/// Words that bind a following "to" ("need to", "going to", "want to"):
-/// cutting after them destroys the modal structure.
 const TO_BINDING_LEFT: &[&str] = &[
     "need",
     "needs",
@@ -331,8 +291,6 @@ const TO_BINDING_LEFT: &[&str] = &[
     "hoped",
 ];
 
-/// Chinese connectors that bind the previous character into a compound
-/// ("只因为", "并不是因为"): the connector is NOT a new clause start there.
 const CJK_CONNECTOR_BIND_LEFT: &[&str] = &[
     "只",
     "正",
@@ -352,8 +310,6 @@ const CJK_CONNECTOR_BIND_LEFT: &[&str] = &[
     "只是",
 ];
 
-/// Japanese small kana / lengthening / glottal stops that must stay glued to
-/// the previous syllable ("ニュース" ≠ "ニ | ュース").
 #[rustfmt::skip]
 pub(super) fn is_japanese_orthographic_bind(left: &str, right: &str) -> bool {
     let l = strip_token(left);
@@ -388,9 +344,6 @@ fn in_list(token: &str, list: &[&str]) -> bool {
     list.contains(&t.as_str())
 }
 
-/// True when `token` (stripped, lowercased) is an English or CJK function
-/// word that must not end a line. `extras` comes from the language profile
-/// (U3.5 spaced languages: articles/prepositions/clitics).
 pub(super) fn is_function_word_left(token: &str, extras: &[&str]) -> bool {
     let t = strip_token(token).to_lowercase();
     if t.is_empty() {
@@ -405,9 +358,6 @@ pub(super) fn is_function_word_left(token: &str, extras: &[&str]) -> bool {
     extras.contains(&t.as_str())
 }
 
-/// True when cutting after `token` closes a phrase (の/的/は/을...). Only
-/// standalone particle tokens count for JA/KO (a Korean 어절 "국방부가" is a
-/// whole word, not a dangling particle).
 pub(super) fn is_phrase_close_particle(token: &str) -> bool {
     let t = strip_token(token);
     if t.is_empty() {
@@ -430,34 +380,27 @@ pub(super) fn is_phrase_close_particle(token: &str) -> bool {
     if JA_PHRASE_CLOSE.contains(&t) || is_ja_single_particle_char(last) {
         return true;
     }
-    // 末字「的」：所有的 | 人 (NOT 「了」— 为了 is a connector, cutting
-    // after 了 would be wrong in 为了).
+
     last == '的'
 }
 
-/// Weak cue endings for Force ranking: never prefer cutting after these.
-///
-/// Profile-symmetric lists only — ZH aspect/genitive tails (`了`/`着`/`的`),
-/// bare JA/KO particles, and profile coordinators. Soft clause punctuation
-/// and true clause boundaries outrank mid-content; these endings are worse
-/// than a plain word cut so Force does not pack past a comma onto `は`/`的`.
 pub(super) fn is_weak_cue_ending(token: &str, connectors: &[&str]) -> bool {
     let t = strip_token(token);
     if t.is_empty() {
         return false;
     }
-    // Coordinators never end a cue (symmetric with function_words_left).
+
     if is_connector_like(token, connectors) {
         return true;
     }
-    // ZH: bare 了/着/的; multi-char …的 (所有的). 为了 is a connector above.
+
     if matches!(t, "了" | "着" | "的") {
         return true;
     }
     if t.chars().count() >= 2 && t.ends_with('的') {
         return true;
     }
-    // Bare JA / KO particles (어절 wholes are not bare particles).
+
     if JA_PHRASE_CLOSE.contains(&t) || KO_PHRASE_CLOSE.contains(&t) {
         return true;
     }
@@ -465,19 +408,14 @@ pub(super) fn is_weak_cue_ending(token: &str, connectors: &[&str]) -> bool {
 }
 
 fn is_ja_single_particle_char(c: char) -> bool {
-    // Only single-char particles can be a token's LAST char (より/まで/から
-    // are two-char particles matched whole by JA_PHRASE_CLOSE).
     matches!(
         c,
         'は' | 'が' | 'を' | 'に' | 'の' | 'と' | 'で' | 'も' | 'へ' | 'や'
     )
 }
 
-/// Grammatical forms where の is NOT an open genitive waiting for a noun
-/// (`ので` / `のに` / `のだ` / `のです` / `のか`).
 const JA_NOMINALIZER_TAILS: &[&str] = &["ので", "のに", "のだ", "のです", "のか", "のよ", "のね"];
 
-/// Bound particles that must not start a cue (kinsoku / 禁则).
 const JA_LINE_START_PARTICLES: &[&str] = &[
     "は",
     "が",
@@ -499,9 +437,6 @@ const JA_LINE_START_PARTICLES: &[&str] = &[
     "だ",
     "た",
     "し",
-    // Sentence-final particles: な / なあ are exclamatory tails (だな / よな)
-    // that ASR often emits as their own zero-duration token (な。). Without
-    // them here the だ-copula rule exiles the tail into a cue of its own.
     "な",
     "なあ",
     "よ",
@@ -513,7 +448,6 @@ const JA_LINE_START_PARTICLES: &[&str] = &[
     "かな",
     "かい",
     "かしら",
-    // Conjunctive particles belong on the previous clause, not a new cue.
     "ので",
     "のに",
     "なので",
@@ -528,7 +462,6 @@ const KO_LINE_START_PARTICLES: &[&str] = &[
 ];
 const ZH_LINE_START_PARTICLES: &[&str] = &["的", "了", "着", "过", "吗", "呢", "吧"];
 
-/// Cutting before this token would start the next cue with a bound particle.
 pub(super) fn is_line_start_bound_particle(token: &str) -> bool {
     let t = strip_token(token);
     if t.is_empty() {
@@ -540,22 +473,18 @@ pub(super) fn is_line_start_bound_particle(token: &str) -> bool {
     {
         return true;
     }
-    // Clitic の stuck on the following word as one ASR token (のラストコール).
-    // Do NOT treat とても / ところで as line-start と.
+
     t.starts_with('の') && t.chars().count() > 1
 }
 
-/// Consecutive katakana tokens are a name/loan run — do not split inside.
 pub(super) fn is_katakana_run_bind(left: &str, right: &str) -> bool {
     is_katakana_token(left) && is_katakana_token(right)
 }
 
-/// ASR often splits ました/でした/だった as まし|た.
 pub(super) fn is_split_copula_ta(prev: &str, left: &str) -> bool {
     strip_token(left) == "た" && matches!(strip_token(prev), "まし" | "でし" | "だっ")
 }
 
-/// ASR often splits はい as は + い/いじゃあ.
 pub(super) fn is_split_hai(left: &str, right: &str) -> bool {
     if strip_token(left) != "は" {
         return false;
@@ -564,7 +493,6 @@ pub(super) fn is_split_hai(left: &str, right: &str) -> bool {
     r == "い" || r.starts_with("いじゃあ") || r.starts_with("いえ") || r == "いはい"
 }
 
-/// 漢語+する (対する / 参加した).
 pub(super) fn is_suru_compound_bind(left: &str, right: &str) -> bool {
     let r = strip_ja_end_particles(strip_token(right));
     const SURU: &[&str] = &[
@@ -583,13 +511,11 @@ pub(super) fn is_suru_compound_bind(left: &str, right: &str) -> bool {
     strip_token(left).chars().any(is_kanji)
 }
 
-/// 皆さん / 木原さん / リサちゃん.
 pub(super) fn is_ja_name_suffix_bind(left: &str, right: &str) -> bool {
     let r = strip_token(right);
     matches!(r, "さん" | "ちゃん" | "くん" | "様" | "さま" | "氏" | "君") && ja_has_content(left)
 }
 
-/// て-form auxiliary (見てほしい / してください / している).
 pub(super) fn is_te_auxiliary_bind(left: &str, right: &str) -> bool {
     let l = strip_token(left);
     let r = strip_ja_end_particles(strip_token(right));
@@ -620,20 +546,13 @@ pub(super) fn is_te_auxiliary_bind(left: &str, right: &str) -> bool {
     )
 }
 
-/// Kanji/kana stem + following hiragana (盛りだくさん / 立|ち) is one lexical
-/// word. Particles, copula tails, and する are handled by more specific binds.
-///
-/// Char-level ASR emits 1-mora tokens, so okurigana after kanji must bind at
-/// length 1. A secondary hiragana|hiragana bind keeps conjugation chains
-/// (だ|ったら, て|いく) together when left is not a case/topic particle.
 pub(super) fn is_hiragana_continuation_bind(left: &str, right: &str) -> bool {
     let l = strip_token(left);
     let r = strip_token(right);
     if l.is_empty() || r.is_empty() {
         return false;
     }
-    // Never glue across clause/sentence punctuation still attached to left
-    // (な。|すごい must remain a legal hard-split boundary).
+
     if left.chars().any(|c| {
         matches!(
             c,
@@ -654,7 +573,7 @@ pub(super) fn is_hiragana_continuation_bind(left: &str, right: &str) -> bool {
     }) {
         return false;
     }
-    // Discourse/turn words are new moves, not okurigana.
+
     const TURN: &[&str] = &[
         "はい",
         "ええ",
@@ -675,19 +594,15 @@ pub(super) fn is_hiragana_continuation_bind(left: &str, right: &str) -> bool {
     if !r.chars().all(|c| is_hiragana(c) || c == 'ー' || c == 'ｰ') {
         return false;
     }
-    // Okurigana after kanji — including 1-mora (立|ち, 向|か).
-    // Case/topic after a noun stays cuttable (私|は); か after kanji is
-    // okurigana, not the question particle (です|か is handled elsewhere).
+
     if l.chars().any(is_kanji) {
         return !is_ja_case_topic_particle(r);
     }
-    // Pure-hiragana left: do not glue onto a particle / line-start form.
+
     if is_line_start_bound_particle(right) || is_ja_bare_particle(r) {
         return false;
     }
-    // Better bind for char-level ASR: keep non-case hiragana glued to a
-    // following hiragana run (だ|ったら, て|い, た|ら). Case/topic particles
-    // stay cuttable (を|し, が|ある); です/ます stay breakable before a new move.
+
     if l.chars().all(|c| is_hiragana(c) || c == 'ー' || c == 'ｰ')
         && !is_ja_case_topic_particle(l)
         && !matches!(l, "です" | "ます")
@@ -697,7 +612,6 @@ pub(super) fn is_hiragana_continuation_bind(left: &str, right: &str) -> bool {
     false
 }
 
-/// Case/topic particles that must remain legal cut points after them.
 fn is_ja_case_topic_particle(token: &str) -> bool {
     matches!(
         token,
@@ -719,8 +633,6 @@ fn is_ja_case_topic_particle(token: &str) -> bool {
     )
 }
 
-/// Spoken turn / new-move starters. Cutting BEFORE these is a hard
-/// sentence boundary, even inside the length target (same role as 。).
 pub(super) const JA_TURN_STARTERS: &[&str] = &[
     "はい",
     "じゃあ",
@@ -764,13 +676,11 @@ fn is_kanji(c: char) -> bool {
     matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF)
 }
 
-/// なる+ほど / 皆+さん when the concatenation is a known connector.
 pub(super) fn is_split_connector_pair(left: &str, right: &str, connectors: &[&str]) -> bool {
     let comb = format!("{}{}", strip_token(left), strip_token(right));
     connectors.contains(&comb.as_str())
 }
 
-/// Structural Japanese binds that must not be cut.
 pub(super) fn is_japanese_lexical_bind(left: &str, right: &str) -> bool {
     is_japanese_orthographic_bind(left, right)
         || is_katakana_run_bind(left, right)
@@ -783,7 +693,6 @@ pub(super) fn is_japanese_lexical_bind(left: &str, right: &str) -> bool {
         || is_split_copula_ta(left, right)
 }
 
-/// 皆さんこんにちは / おはようございます stay one greeting.
 pub(super) fn is_ja_address_greeting_bind(left: &str, right: &str) -> bool {
     let l = strip_token(left);
     let r = strip_token(right);
@@ -830,7 +739,6 @@ fn is_katakana_char(ch: char) -> bool {
     matches!(ch as u32, 0x30A0..=0x30FF | 0xFF66..=0xFF9D) && ch != '・' && ch != '゠'
 }
 
-/// Time-glued content words are one speaking unit (キャバ|嬢).
 pub(super) fn is_time_glued_content(left: &str, right: &str, gap_sec: Option<f64>) -> bool {
     let Some(g) = gap_sec else {
         return false;
@@ -852,17 +760,13 @@ fn ja_has_content(token: &str) -> bool {
     t.chars().any(|c| c.is_alphanumeric() || is_cjk_letter(c))
 }
 
-/// Cutting AFTER の / 的 would split a genitive NP (`Z世代の | 選手`,
-/// `地球的 | 温度`). The particle links to the following head — not a phrase
-/// closer — so DP must not treat it as a cheap / quality cut.
 pub(super) fn is_open_genitive_link(left: &str, right: &str) -> bool {
     let l = strip_token(left);
     let r = strip_token(right);
     if l.is_empty() || r.is_empty() {
         return false;
     }
-    // Clause-final 的/の already closed by trailing comma/period on the raw
-    // token (`发出的，` / `のだ。`) is not an open NP waiting for a head.
+
     if left.chars().any(|c| {
         matches!(
             c,
@@ -895,14 +799,13 @@ pub(super) fn is_open_genitive_link(left: &str, right: &str) -> bool {
         if JA_DEMONSTRATIVES.contains(&l) {
             return false;
         }
-        // 準体言/終助詞の (何してるの / 好きなの) is not a genitive linker.
+
         if is_explanatory_or_question_no(l) {
             return false;
         }
         return is_ja_content_start(r);
     }
-    // Chinese 的 + content head (`它的 | 厚度`). Connectors starting a new
-    // clause are not heads; bare particles are not heads either.
+
     if CJK_FUNCTION_WORDS_LEFT.contains(&r) || CJK_PHRASE_CLOSE.contains(&r) {
         return false;
     }
@@ -915,8 +818,6 @@ pub(super) fn is_open_genitive_link(left: &str, right: &str) -> bool {
     is_zh_content_start(r)
 }
 
-/// Multi-char Chinese connectors / clause starters that must not count as a
-/// genitive head after 的.
 const CHINESE_CONNECTOR_STARTS: &[&str] = &[
     "但是", "因为", "所以", "而且", "或者", "如果", "虽然", "因此", "不过", "然后", "可是", "然而",
     "另外", "并且", "为了", "以及", "还有", "及其", "否则", "此外", "总之", "于是",
@@ -929,14 +830,12 @@ fn is_zh_content_start(token: &str) -> bool {
     let Some(c) = token.chars().next() else {
         return false;
     };
-    // Han / kana / hangul / ASCII letter-digit (e.g. S波).
+
     is_cjk_letter(c)
         || matches!(c as u32, 0xAC00..=0xD7AF | 0x1100..=0x11FF)
         || c.is_ascii_alphanumeric()
 }
 
-/// の after a hiragana verb/adjective ending is a question/nominalizer
-/// (`あるの` / `好きなの`), not `東京の天気`.
 fn is_explanatory_or_question_no(token: &str) -> bool {
     let t = strip_token(token);
     let Some(stem) = t.strip_suffix('の') else {
@@ -951,8 +850,6 @@ fn is_explanatory_or_question_no(token: &str) -> bool {
     )
 }
 
-/// Spoken clause end: です/ます/ました/だ. Equivalent to a missing 。
-/// て-form is not treated as a sentence end (serial verbs / てください).
 #[allow(dead_code)]
 pub(super) fn is_japanese_clause_ending(left: &str, right: &str) -> bool {
     is_japanese_clause_ending_with_peek(left, right, "")
@@ -969,8 +866,6 @@ pub(super) fn is_japanese_spoken_end(prev: &str, left: &str, right: &str, right2
 }
 
 pub(super) fn is_japanese_clause_ending_with_peek(left: &str, right: &str, right2: &str) -> bool {
-    // です|が / です|けど stay one clause; kinsoku forbids the particle start.
-    // ます|は|い… is はい, not particle は.
     if is_line_start_bound_particle(right) && !is_split_hai(right, right2) {
         return false;
     }
@@ -1006,17 +901,15 @@ fn is_da_copula(token: &str) -> bool {
     if token == "だ" || token == "んだ" || token == "のだ" {
         return true;
     }
-    // Adverbs that happen to end in だ, not the copula.
+
     const NOT_COPULA: &[&str] = &["ただ", "まだ", "未だ"];
     if NOT_COPULA.contains(&token) {
         return false;
     }
-    // Hiragana だ only — 池田 is kanji and will not match.
+
     token.ends_with('だ') && token.chars().count() >= 2
 }
 
-/// Case particle (で/に/を/と) immediately before its predicate.
-/// Cheap "phrase-close" cuts are wrong here: the verb belongs on this line.
 pub(super) fn is_case_particle_before_predicate(left: &str, right: &str) -> bool {
     let l = strip_token(left);
     let r = strip_token(right);
@@ -1024,8 +917,7 @@ pub(super) fn is_case_particle_before_predicate(left: &str, right: &str) -> bool
         return false;
     }
     let last = l.chars().last().unwrap_or_default();
-    // 方がいい / 問題がない: は/が is the subject of a short predicate, not a
-    // topic-comment break.
+
     if matches!(last, 'は' | 'が') {
         return is_short_ja_predicate(r);
     }
@@ -1144,7 +1036,6 @@ fn strip_ja_end_particles(token: &str) -> &str {
     t
 }
 
-/// "Okay," / "Now," — comma discount suppressed so the marker stays glued.
 pub(super) fn is_discourse_marker_comma(token: &str) -> bool {
     let trimmed = token.trim_end();
     if !trimmed.ends_with(',') && !trimmed.ends_with('，') {
@@ -1153,7 +1044,6 @@ pub(super) fn is_discourse_marker_comma(token: &str) -> bool {
     in_list(trimmed, DISCOURSE_MARKERS)
 }
 
-/// Discourse marker after stripping sentence-edge punctuation ("Okay." / "Now,").
 pub(crate) fn is_discourse_marker_text(text: &str) -> bool {
     let core = text
         .trim()
@@ -1167,7 +1057,7 @@ pub(crate) fn is_discourse_marker_text(text: &str) -> bool {
     if in_list(core, DISCOURSE_MARKERS) {
         return true;
     }
-    // Multi-word lead-ins that read as flash orphans when isolated.
+
     let lower = core.to_lowercase();
     matches!(
         lower.as_str(),
@@ -1184,13 +1074,10 @@ pub(crate) fn is_discourse_marker_text(text: &str) -> bool {
     )
 }
 
-/// "need to" / "want to" — the following "to" is not an independent start.
 pub(super) fn is_to_binding_left(token: &str) -> bool {
     in_list(token, TO_BINDING_LEFT)
 }
 
-/// Connector-before bonus must be suppressed when the left token binds the
-/// connector into a compound ("正因为" / "只因为").
 pub(super) fn is_bound_connector(left: &str, right: &str, connectors: &[&str]) -> bool {
     let r = strip_token(right).to_lowercase();
     if !connectors.contains(&r.as_str()) {
@@ -1200,7 +1087,6 @@ pub(super) fn is_bound_connector(left: &str, right: &str, connectors: &[&str]) -
     CJK_CONNECTOR_BIND_LEFT.contains(&l)
 }
 
-/// Is `token` a connector (stripped + lowercased vs. the profile table)?
 pub(super) fn is_connector_like(token: &str, connectors: &[&str]) -> bool {
     let t = strip_token(token).to_lowercase();
     if t.is_empty() {
@@ -1209,7 +1095,7 @@ pub(super) fn is_connector_like(token: &str, connectors: &[&str]) -> bool {
     if connectors.contains(&t.as_str()) {
         return true;
     }
-    // ASR fusion: いじゃあ ≈ じゃあ (one extra mora stuck on the front).
+
     for connector in connectors {
         if connector.chars().count() < 2 || !t.ends_with(connector) {
             continue;
@@ -1223,9 +1109,6 @@ pub(super) fn is_connector_like(token: &str, connectors: &[&str]) -> bool {
     false
 }
 
-/// Time-based cost for a plain word boundary (no structure): glued pairs are
-/// the worst legal cut; the cost decays toward 3.2 as the gap approaches the
-/// GOOD_SILENCE threshold (silence handling lives in the caller).
 pub(super) fn lexical_cut_cost(gap_sec: Option<f64>) -> f64 {
     let Some(g) = gap_sec.map(|g| g.max(0.0)) else {
         return WORD_COST;
@@ -1243,7 +1126,6 @@ pub(super) fn lexical_cut_cost(gap_sec: Option<f64>) -> f64 {
     WORD_COST - t * (WORD_COST - 3.2)
 }
 
-/// Numeric continuation protection ("3.14", "$10", "2026-03", "1,000").
 pub(super) fn is_numeric_continuation(left: &str, right: &str) -> bool {
     let left_has_digit = left.chars().any(|c| c.is_ascii_digit());
     let right_has_digit = right.chars().any(|c| c.is_ascii_digit());
@@ -1270,7 +1152,7 @@ mod tests {
         assert!(is_function_word_left("在", &[]));
         assert!(is_function_word_left("把", &[]));
         assert!(!is_function_word_left("price", &[]));
-        assert!(!is_function_word_left("that", &[])); // deliberate
+        assert!(!is_function_word_left("that", &[]));
         assert!(is_function_word_left("その", &[]));
         assert!(is_function_word_left("この", &[]));
         assert!(!is_phrase_close_particle("その"));
@@ -1300,11 +1182,11 @@ mod tests {
         assert!(is_phrase_close_particle("は"));
         assert!(is_phrase_close_particle("を"));
         assert!(is_phrase_close_particle("을"));
-        // 末字「的」within a longer token.
+
         assert!(is_phrase_close_particle("所有的"));
-        // 为了 is a connector — NOT a close particle.
+
         assert!(!is_phrase_close_particle("为了"));
-        // Korean 어절 is a whole word, not a bare particle.
+
         assert!(!is_phrase_close_particle("국방부가"));
     }
 
@@ -1322,7 +1204,7 @@ mod tests {
         assert!(is_weak_cue_ending("を", ja));
         assert!(is_weak_cue_ending("の", ja));
         assert!(is_weak_cue_ending("을", &[]));
-        // Sentence-final 吗/呢 stay phrase-close but are not Force weak endings.
+
         assert!(!is_weak_cue_ending("吗", zh));
         assert!(!is_weak_cue_ending("呢", zh));
         assert!(!is_weak_cue_ending("厚度", zh));
@@ -1339,16 +1221,16 @@ mod tests {
         assert!(!is_open_genitive_link("は", "選手"));
         assert!(!is_open_genitive_link("の", "は"));
         assert!(!is_open_genitive_link("の", "を"));
-        // Chinese 的 + head noun (char-token or multi-char).
+
         assert!(is_open_genitive_link("的", "厚度"));
         assert!(is_open_genitive_link("的", "温度"));
         assert!(is_open_genitive_link("它的", "厚度"));
         assert!(is_open_genitive_link("地球的", "温度"));
         assert!(is_open_genitive_link("大的", "S波"));
-        // Clause-final 的 with comma is closed, not open.
+
         assert!(!is_open_genitive_link("的，", "因为"));
         assert!(!is_open_genitive_link("发出的，", "因为"));
-        // Connector after 的 is a new clause, not a head.
+
         assert!(!is_open_genitive_link("的", "因为"));
         assert!(!is_open_genitive_link("的", "但是"));
     }
@@ -1474,7 +1356,7 @@ mod tests {
         assert!(is_discourse_marker_comma("Okay,"));
         assert!(is_discourse_marker_comma("Now，"));
         assert!(!is_discourse_marker_comma("Okay"));
-        assert!(is_discourse_marker_comma("Ok,")); // case-insensitive via strip
+        assert!(is_discourse_marker_comma("Ok,"));
         assert!(!is_discourse_marker_comma("market,"));
         assert!(is_discourse_marker_text("Okay."));
         assert!(is_discourse_marker_text("Now,"));
@@ -1509,25 +1391,19 @@ mod tests {
 
     #[test]
     fn numeric_continuation_protects_numbers() {
-        // Both sides must contain a digit for the rule to apply at all —
-        // currency prefixes/unit suffixes are merged earlier by the token
-        // normalizer (voxtrans-core segmenter.rs), so "$"|"10" never reaches
-        // the DP as separate tokens in practice.
-        // Decimal: "3" | "." | "14" → the "."/digit pairs must not split.
         assert!(is_numeric_continuation("3.", "14"));
         assert!(is_numeric_continuation("3", ".14"));
         assert!(is_numeric_continuation("3.", ".14"));
-        // Percent: "12" | ".5%" (right side still contains digits).
+
         assert!(is_numeric_continuation("12", ".5%"));
-        assert!(!is_numeric_continuation("12.5", "%")); // no digit on the right
-        // Thousands separator: "1" | ",000".
+        assert!(!is_numeric_continuation("12.5", "%"));
+
         assert!(is_numeric_continuation("1", ",000"));
         assert!(is_numeric_continuation("1,", "000"));
-        // Symbol-only sides without digits are not continuations.
+
         assert!(!is_numeric_continuation("$", "10"));
         assert!(!is_numeric_continuation("10", "%"));
-        // Plain adjacent tokens with digits are NOT continuations ("3" "14"
-        // in speech is two numbers) — mirrors EggTranslate.
+
         assert!(!is_numeric_continuation("3", "14"));
         assert!(!is_numeric_continuation("hello", "world"));
     }
@@ -1538,7 +1414,7 @@ mod tests {
         assert!(lexical_cut_cost(Some(0.05)) > lexical_cut_cost(Some(0.2)));
         assert!(lexical_cut_cost(Some(0.2)) > lexical_cut_cost(Some(0.35)));
         assert!(lexical_cut_cost(Some(0.5)) < 2.0);
-        // No timestamps → plain word cost.
+
         assert_eq!(lexical_cut_cost(None), WORD_COST);
     }
 }

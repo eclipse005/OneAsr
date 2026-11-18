@@ -1,8 +1,3 @@
-//! 设置屏：单页四个设置块；宽屏两列、窄屏一列，滚动区只有一个拥有者。
-//!
-//! 规则来自 `docs/design/screens.md` §7：**一屏一保存**——否则用户不知道改到哪一步算生效。
-//! 保存 / 放弃在顶条右侧（滚动区外，始终可达），落盘由 `Settings::save()` normalize。
-
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -24,11 +19,6 @@ use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
-/// 顶条右侧：保存入口常驻，但**没改动时不写「未保存/已保存」**。
-///
-/// 以前整条隐藏，用户第一次进设置根本找不到保存按钮；改成常驻一个禁用态的
-/// 「保存」，有改动时才点亮并补上「未保存 · 放弃」。标签不描述发生过什么，
-/// 只描述这个按钮现在能不能按，避开用户明确不喜欢的"改动前就报状态"。
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let dirty = app.settings_dirty;
@@ -58,8 +48,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     })),
             );
     }
-    // 标签固定写「保存」：换成「没有未保存的更改」会让顶条忽长忽短，
-    // 而且把一个动作名换成了一句状态说明。状态在 tooltip 里说。
+
     let save = btn::primary("settings-save")
         .icon(IconName::Save)
         .label(t(L::S_SAVE))
@@ -73,9 +62,6 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     row.child(save).into_any_element()
 }
 
-/// 顶条左侧：一句话说清这一屏怎么生效。
-///
-/// 没有 Tab 之后，顶条不再承担分区导航；分区标题回到各自的块上。
 pub fn context(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     div()
@@ -90,7 +76,7 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
     let s = &app.settings;
     let (asr_status, aligner_status) = app.engine_status();
     let sensevoice_status = app.sensevoice_status();
-    // ── 通用 ──────────────────────────────────────────────
+
     let general = section(
         &ink,
         "general",
@@ -182,14 +168,11 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             )),
     );
 
-    // 输出格式至少要留一个：这里先把"当前启用了几个"算好传下去，
-    // 不能在渲染过程中再 read(cx)（同一实体正在 update，会 panic）。
     let enabled_formats = [s.output_srt, s.output_txt, s.output_ass]
         .into_iter()
         .filter(|v| *v)
         .count();
 
-    // ── 输出 ──────────────────────────────────────────────
     let output = section(
         &ink,
         "output",
@@ -294,7 +277,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             )),
     );
 
-    // ── 模型 ──────────────────────────────────────────────
     let models = section(
         &ink,
         "models",
@@ -369,7 +351,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             )),
     );
 
-    // ── 系统 ──────────────────────────────────────────────
     let config_path = oneasr_core::paths::settings_path();
     let system = section(
         &ink,
@@ -453,8 +434,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
                             })),
                     ),
             ))
-            // 和模型页的重置一样走表单轴线：标签在 120、按钮在 424，
-            // 不再把“恢复默认”单独甩到分区最右边。
             .child(form_row(
                 &ink,
                 t(L::S_RESET_LABEL),
@@ -467,12 +446,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             )),
     );
 
-    // 四个块是滚动容器的直接子元素：宽屏每行两块、窄屏一块，
-    // 且 scroll_to_top_of_item(section) 的下标与块顺序一一对应。
-    //
-    // 滚动与滚动条都归 `app.settings_scroll`：`overflow_y_scrollbar()` 会在内部
-    // 自建一个 keyed 句柄，外部传进来的那个就跟踪不到，跳转也就失效。
-    // 滚动条是滚动容器的兄弟而不是子元素：挂在里面会跟着内容滚，拖起来不跟手。
     div()
         .relative()
         .flex_1()
@@ -501,12 +474,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
         .into_any_element()
 }
 
-// ── 区块积木 ────────────────────────────────────────────────────
-
-/// 一个设置块：一层表面 + 标题/说明 + 表单行。
-///
-/// 块本身带稳定 id：身份来自领域名而不是翻译后的标题。
-/// 块是滚动容器的直接子元素，指南/说明书按同一顺序滚到对应下标。
 fn section(
     ink: &Ink,
     id: &'static str,
@@ -546,8 +513,6 @@ fn section(
         .child(div().mt(px(space::S3)).child(panel))
 }
 
-/// 四档转写模型：两档尺寸 × fp16 / int8。量化不再是一个独立开关，
-/// 它就是这两个 int8 选项；选哪档，目录 / 下载 / 就绪都跟着该档走。
 const ASR_MODEL_CHOICES: [oneasr_core::ModelId; 4] = [
     oneasr_core::ModelId::Qwen3Asr06B,
     oneasr_core::ModelId::Qwen3Asr06BInt8,
@@ -555,7 +520,6 @@ const ASR_MODEL_CHOICES: [oneasr_core::ModelId; 4] = [
     oneasr_core::ModelId::Qwen3Asr17BInt8,
 ];
 
-/// 模型选择：所有候选**平铺**成官方 ButtonGroup，不再点一下换一个。
 fn model_choice_row(
     group: &'static str,
     ids: &'static [oneasr_core::ModelId],
@@ -586,9 +550,6 @@ fn model_choice_row(
     )
 }
 
-/// 设置表单的一行：220px 标签列 + 控件列，单行、无第二行说明。
-///
-/// 说明文字已经移到 `ui/manual.rs`；这里只保留标签和控件，给控件更多宽度。
 fn form_row(
     ink: &Ink,
     label: &'static str,
@@ -621,18 +582,10 @@ fn form_row(
         )
 }
 
-/// 一行字段：标签在左，控件在右。
-///
-/// `hint` 不在设置屏渲染；真正的解释在 `ui/manual.rs`，两处共享同一个
-/// `L::S_*_DESC`，避免文案分叉。
 fn field(ink: &Ink, label: &'static str, hint: &'static str, control: impl IntoElement) -> Div {
     form_row(ink, label, Some(hint), control)
 }
 
-/// 版本与更新：**一个按钮**，按 [`crate::app::UpdateState`] 换文案与动作。
-///
-/// 产品口径：只检查，不下载。查到新版本时按钮变成「下载 vX」，点击只是用默认
-/// 浏览器打开 release 页，安装仍旧是用户自己下包。
 fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
     use crate::app::UpdateState;
     let ink = ink(cx);
@@ -716,7 +669,6 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
     )
 }
 
-/// 一行开关；`hint` 同上，只供说明书使用。
 fn switch_row(
     label: &'static str,
     hint: &'static str,
@@ -737,7 +689,6 @@ fn switch_row(
     )
 }
 
-/// 目录一行：路径 + 「选择」（模型行额外给一个「打开文件夹」）。
 fn path_row(
     label: &'static str,
     path: &str,
@@ -747,7 +698,6 @@ fn path_row(
     path_row_inner(label, path, target, false, cx)
 }
 
-/// 模型目录一行：「选择目录」旁再加一个直接打开系统文件管理器的入口（契约 #47）。
 fn path_row_open(
     label: &'static str,
     path: &str,
@@ -794,8 +744,6 @@ fn path_row_inner(
             .items_center()
             .gap(px(space::S2))
             .child(
-                // 字段宽有上限、但可以收缩：宽屏时三行「选择」仍落在同一条
-                // 竖轴上，880 最小窗口下按钮不会被挤出窗口。
                 div()
                     .flex_1()
                     .min_w(px(160.0))
@@ -825,7 +773,6 @@ fn path_row_inner(
     )
 }
 
-/// 三选一的分段控件（原版 Toggle 的 segmented 形态）。
 fn seg3(
     id: &'static str,
     labels: [&'static str; 3],
@@ -853,7 +800,6 @@ fn seg3(
         }))
 }
 
-/// 两选一的分段控件（同一套形态，少一格）。
 fn seg2(
     id: &'static str,
     labels: [&'static str; 2],
@@ -881,7 +827,6 @@ fn seg2(
         }))
 }
 
-/// 输出格式开关：至少留一个（关掉最后一个时按钮禁用）。
 fn format_toggle(
     id: &'static str,
     label: &'static str,
@@ -891,7 +836,6 @@ fn format_toggle(
 ) -> impl IntoElement {
     let only_one = checked && enabled == 1;
 
-    // 官方 Checkbox：独立多选就用它，不用 Toggle 冒充。
     Checkbox::new(ElementId::Name(format!("fmt-{id}").into()))
         .checked(checked)
         .disabled(only_one)
@@ -906,7 +850,6 @@ fn format_toggle(
         }))
 }
 
-/// 默认识别语言：一次拉开 11 项，当前项打勾；不再“点一次切一个”。
 fn default_language_menu(s: &Settings, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     type MenuHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
     let langs = oneasr_core::lang::SOURCE_LANGUAGES;
@@ -952,11 +895,9 @@ fn lang_label(id: &str) -> String {
     crate::i18n::source_language_label(id, oneasr_core::i18n::ui_lang())
 }
 
-/// 让 `Settings` 的类型在本模块内可见（避免 unused import 警告）。
 #[allow(dead_code)]
 fn _settings_ty(_: &Settings) {}
 
-/// 一个模型的下载状态行：已就绪 / 下载中（带百分比）/ 可下载。
 fn download_row(
     app: &OneAsrApp,
     which: DownloadTarget,
@@ -964,7 +905,7 @@ fn download_row(
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     let ink = ink(cx);
-    // 按模型 key 判忙：另一个模型在下载不该把这一行也锁住（契约 #45）。
+
     let key = app.download_key(which);
     let busy = app.downloading.contains_key(&key);
 
@@ -1024,7 +965,6 @@ fn download_row(
 
 fn color_of(status: &crate::app::EngineStatus, busy: bool, ink: &crate::design::Ink) -> Hsla {
     if busy {
-        // 下载中是“正在进行”，不是警告；琥珀只留给真的失败。
         ink.accent
     } else if status.ready {
         ink.success

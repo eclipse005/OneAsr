@@ -1,26 +1,13 @@
-//! `.srt` serialization.
-//!
-//! The cue type and every rule about a cue's time live in [`crate::timeline`] —
-//! this module is only the text cleanup an SRT block needs and the file's
-//! syntax.
-
 use crate::timeline::{Cue, enforce_monotonic};
 
 pub use crate::timeline::Cue as SrtCue;
 
-/// Tidy the text of each cue for an SRT block, then put the list in the order
-/// the file needs and make it monotonic.
-///
-/// Only the text is this module's business: line endings, blank lines (one
-/// would terminate the cue early), trimmed line ends, and a trimmed block. The
-/// times are sorted and then handed to [`enforce_monotonic`], which owns them.
 pub fn normalize_cues(cues: &[Cue]) -> Vec<Cue> {
     let mut normalized: Vec<Cue> = cues
         .iter()
         .map(|cue| {
             let text = cue.text.replace("\r\n", "\n");
-            // Blank lines would terminate the SRT cue early; drop them and
-            // trim line ends so multi-line text stays inside one block.
+
             let text = text
                 .lines()
                 .map(str::trim_end)
@@ -120,9 +107,6 @@ mod tests {
 
     #[test]
     fn normalize_leaves_a_collapsed_cue_collapsed() {
-        // No minimum-duration floor: 1 ms is not showable either, so padding a
-        // zero-length cue would only put a number in the file that the audio
-        // does not support.
         let out = normalize_cues(&[cue(1, 1000, 1000, "a")]);
         assert_eq!(out[0].end_ms, 1000);
     }
@@ -132,7 +116,7 @@ mod tests {
         let out = normalize_cues(&[cue(1, 0, 1000, "a\r\n\r\nb\r\n")]);
         assert_eq!(out[0].text, "a\nb");
         let srt = to_srt_from_cues(&out);
-        // Exactly one blank separator between cue text and end of string.
+
         assert!(srt.ends_with("a\nb\n\n"));
     }
 }

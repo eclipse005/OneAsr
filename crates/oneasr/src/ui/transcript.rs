@@ -1,8 +1,3 @@
-//! 文稿屏：逐行预览 + 断句 / 美化 / 重新读取 / 移除。
-//!
-//! 这一屏只负责"打磨文稿"。识别/打轴属于队列那一屏，两屏共用同一份选中状态：
-//! 队列行的「文稿 · N 行」点进来就是这里（见 `docs/design/screens.md` §0.1）。
-
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -17,11 +12,6 @@ use crate::design::tokens::{fs, space};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
-// ── 顶条 ────────────────────────────────────────────────────────
-
-/// 顶条左侧：返回队列 + 上一条/下一条 + 媒体名 + 文稿文件名 + 统计。
-///
-/// 屏幕名不在这里重复（侧栏已经说明了）；这里放的是"当前在处理哪个对象"。
 pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let task = app.selected_task();
@@ -112,7 +102,6 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-/// 顶条右侧：动作固定摆着，没有文稿 / 没选任务时按不可用处理。
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let task = app.selected_task();
@@ -125,7 +114,6 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let can_save =
         can_edit && script.is_some_and(|t| t.dirty()) && script.is_some_and(|t| t.path.is_some());
 
-    // 禁用就写清为什么：五个按钮共用这三种原因，别让用户点一下再等右下角提示。
     let why_no_edit = if task.is_none() {
         t(L::WHY_NO_TASK)
     } else if !has_script {
@@ -234,28 +222,15 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     row.into_any_element()
 }
 
-// ── 正文 ────────────────────────────────────────────────────────
-
-/// 正文列的左边距：列表 padding + 序号列宽 + 列间距（与 [`render`] 的行布局同一份）。
 const TEXT_COLUMN_LEFT: f32 = space::S4 + 32.0 + space::S4;
 
-/// 参考线的可拖点宽度：线只有 1px，可点区太窄就拖不住。
 const GUIDE_GRAB_PX: f32 = 6.0;
 
-/// 参考线默认位置：字幕长度预算换算成正文列内的像素偏移。
-///
-/// 中日韩按「字号 = 全角字宽」直接乘；以词计数的语言按每个显示字符半个字宽
-/// （`display_chars` 已经是词 × 5.5）。字体是比例字体，所以这是个度量近似，
-/// 但它与实际字幕排版用的是同一个预算，不会是另一套数字。
 pub(crate) fn guide_offset(limit_chars: f32, char_based: bool) -> f32 {
     let em = fs::BODY;
     limit_chars * if char_based { em } else { em * 0.5 }
 }
 
-/// 拖动中的新偏移：**按字符格吸附**。
-///
-/// 线只能停在字符边界上（不会落在字中间）：一个汉字、一个全角标点都是一个
-/// 字宽；比例字体的字母按半个字宽一格（见 [`guide_unit`]）。
 pub(crate) fn snapped_guide_offset(raw: f32, unit: f32) -> f32 {
     if unit.is_nan() || unit <= 0.0 {
         return raw.clamp(fs::BODY * 3.0, fs::BODY * 160.0);
@@ -273,7 +248,6 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         return empty_state(cx, Some(task.id.clone()));
     };
 
-    // 参考线位置：默认跟「字幕长度」设置走，拖动后只在本会话内覆盖。
     let budget = oneasr_core::sentence_boundary::subtitle_line_budget(
         &app.settings.subtitle_length_preset,
         &task.language,
@@ -324,12 +298,6 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     .track_scroll(&app.transcript_scroll)
     .bg(ink.surface);
 
-    // 参考线：1px 竖线盖在正文列上，超长行越过它就看得出来。
-    //
-    // 它带一个**只用来悬停**的命中框（`.occlude()` + `cursor_col_resize`），
-    // 宽度就是拖动的可拉带（`GUIDE_GRAB_PX`），静止时里面只有 1px 可见。
-    // 不挂任何 `on_mouse_*`：真正的事件处理在容器的 `on_mouse_down` 里按距离算——
-    // 滚动层的命中层压在它后面，自己挂监听收不到（实测只有外层容器收到）。
     let drag = app.transcript_guide_drag.is_some();
     let guide = div()
         .id("transcript-guide")
@@ -381,7 +349,6 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                         return;
                     };
                     if ev.pressed_button != Some(MouseButton::Left) {
-                        // 松手事件丢了（拖出窗口）也要能收尾，不能让线粘着鼠标。
                         this.transcript_guide_drag = None;
                         cx.notify();
                         return;
@@ -409,9 +376,6 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-/// 一行文稿：序号列 + 正文/行内输入框 + 字数。
-///
-/// 虚拟列表按固定高度收行：普通 38、编辑 42；行内不再让内容撑高。
 fn line_row(
     app: &OneAsrApp,
     task_id: &str,
@@ -455,8 +419,6 @@ fn line_row(
                 div()
                     .flex_1()
                     .min_w_0()
-                    // Esc 在输入框的 key context 里会被组件先接走；capture 阶段
-                    // 先一步取消编辑，才能做到“Esc 放弃这一行”而不是没反应。
                     .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                         if ev.keystroke.key.eq_ignore_ascii_case("escape") {
                             cx.stop_propagation();
@@ -519,15 +481,10 @@ fn line_row(
     row
 }
 
-/// 一个字符格有多宽：中日韩 1em（汉字与全角标点都是这个宽度），其余 0.5em。
-///
-/// 与 [`guide_offset`] 用的是同一个口径——默认位置按它算，拖动吸附也按它吸，
-/// 两处不会各自漂移。比例字体没有统一的字格，这里的「字」是排版意义上的格。
 pub(crate) fn guide_unit(char_based: bool) -> f32 {
     if char_based { fs::BODY } else { fs::BODY * 0.5 }
 }
 
-/// 列表表头：序号 / 正文 / 字数。
 fn header(ink: &crate::design::Ink) -> Div {
     let head = div()
         .flex()
@@ -564,7 +521,6 @@ fn header(ink: &crate::design::Ink) -> Div {
     )
 }
 
-/// 没挂文稿时：一句话 + 一个真动作（选文件）。
 fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyElement {
     let ink = ink(cx);
     let has_task = task_id.is_some();
@@ -595,8 +551,6 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
         .flex()
         .items_center()
         .justify_center()
-        // 与队列 / 统计空态同一套：居中图标 + 一句事实 + 一个真动作，不铺底色。
-        // h_full：非队列屏外面还套了一层普通 div，光靠 flex_1 只会得到一条灰横幅。
         .child(
             div()
                 .flex()
@@ -636,48 +590,40 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
 
 #[cfg(test)]
 mod tests {
-    // 不写 `use super::*`：`gpui_kit::*` 会把 gpui 的 `#[test]` 宏带进来，
-    // 盖掉 std 的 `#[test]`（报 recursion limit）。只取要测的三个纯函数。
+
     use super::{guide_offset, guide_unit, snapped_guide_offset};
     use crate::design::tokens::fs;
 
-    /// 断骨：把 `guide_offset` 里的 em 乘错（例如中日韩也用半个字宽），
-    /// 第一条断言变红。数字本身来自 core 的 `subtitle_line_budget`。
     #[test]
     fn guide_defaults_track_the_subtitle_length_budget() {
-        // 中文 standard = 22 字，全角字宽 = 字号。
         assert_eq!(guide_offset(22.0, true), 22.0 * fs::BODY);
         assert_eq!(guide_offset(16.0, true), 16.0 * fs::BODY);
-        // 法语 standard = 16 词 → 88 个显示字符，半个字宽一个。
+
         assert_eq!(guide_offset(88.0, false), 88.0 * fs::BODY * 0.5);
     }
 
-    /// 默认位置与拖动吸附必须是同一套字格，否则「没拖过的线」不落在网格上。
     #[test]
     fn guide_unit_matches_the_default_offsets_step() {
         assert_eq!(guide_unit(true), fs::BODY, "中日韩 1em");
         assert_eq!(guide_unit(false), fs::BODY * 0.5, "拉丁 0.5em");
-        // 一个字格的偏移就正好是一个步长。
+
         assert_eq!(guide_offset(1.0, true), guide_unit(true));
         assert_eq!(guide_offset(1.0, false), guide_unit(false));
-        // 22 个汉字 = 22 步，616 这种拉丁默认值也在网格上。
+
         assert_eq!(guide_offset(22.0, true), 22.0 * guide_unit(true));
         assert_eq!(guide_offset(88.0, false), 88.0 * guide_unit(false));
     }
 
-    /// 拖动只停在字符边界：半个字的位置会吸附到最近的字格上。
-    /// 断骨：把 `round` 换成 `floor`，第二条断言变红（落在字中间）。
     #[test]
     fn dragging_snaps_to_whole_characters() {
-        let unit = fs::BODY; // 中文全角 1em
+        let unit = fs::BODY;
         assert_eq!(snapped_guide_offset(308.0, unit), 308.0, "整格不动");
         assert_eq!(snapped_guide_offset(303.0, unit), 308.0, "差半个字吸到格上");
         assert_eq!(snapped_guide_offset(297.0, unit), 294.0, "往前吸一格");
-        // 半角字母的步长也按同一个规则吸附。
+
         assert_eq!(snapped_guide_offset(104.0, 7.0), 105.0);
     }
 
-    /// 吸附后的位置仍然不出正文列；量不出步长时退回字号夹取，不是 NaN。
     #[test]
     fn snapping_keeps_the_guide_inside_the_text_column() {
         let unit = fs::BODY;

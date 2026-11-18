@@ -1,12 +1,3 @@
-//! 热词屏：顶部是词组 Tab，下面是这一组的词条。
-//!
-//! 交互（`docs/design/screens.md` §5）：
-//! - **改名走官方 Popover**：选中 Tab 名字后面的铅笔一开一个浮层（输入框 +
-//!   删除），Esc / 点外即提交；没有"确定/取消"，**保存热词**才真正写盘。
-//! - **删除**：选中 Tab 上的那个 ✕。
-//! - 组多时 Tab 行横向滚动，"+" 跟在最后一个组后面。
-//! - 组名在 Tab；词数与「保存热词」在顶条（与其他屏同一条基线）。
-
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Selectable;
 use gpui_kit::component::input::Input;
@@ -28,9 +19,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let ink = ink(cx);
     let _ = window;
 
-    // ── 组：官方 TabBar ──
-    // 选中组的名字就是“当前上下文”；改名用一个挂在选中 Tab 铅笔上的
-    // 官方 Popover，不再把 Tab 原地换成输入框（那会把整排 Tab 的宽度带走）。
     let current_id = app.hotword_current();
     let current_ix = current_id
         .as_deref()
@@ -51,8 +39,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .label(name.clone())
             .aria_label(i18n::hotword_group_words(&name, words))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                // 点 Tab 只切换组；改名走旁边那颗铅笔，避免“再点一次就进编辑”
-                // 这种没有可见提示的手势。
                 this.commit_rename_hotword_group(cx);
                 this.select_hotword_group(&for_click, cx);
             }));
@@ -112,7 +98,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .filter(|w| !w.is_empty())
         .collect();
 
-    // ── 词条 ──
     let mut chips = div().flex().items_center().gap(px(space::S2)).flex_wrap();
     for word in &words {
         let word_owned = (*word).to_owned();
@@ -135,7 +120,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .text_color(ink.fg)
                 .child(word_owned.clone())
                 .child(
-                    // 只有这个小按钮删除；点词本身不再误删。
                     div()
                         .id(ElementId::Name(format!("word-del-{word_owned}").into()))
                         .role(Role::Button)
@@ -186,7 +170,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .min_h_0()
                 .w_full()
                 .overflow_y_scrollbar()
-                // 左右不缩进：词条与「N 个词」同一左沿；上下留白即可。
                 .py(px(space::S4))
                 .flex()
                 .flex_col()
@@ -207,7 +190,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     )
 }
 
-/// 整页居中：内容列限宽后贴在左侧时，全屏下会空出一条比内容还宽的空白。
 fn centered(view: Div) -> AnyElement {
     div()
         .flex_1()
@@ -220,8 +202,6 @@ fn centered(view: Div) -> AnyElement {
         .into_any_element()
 }
 
-/// 热词模型未就绪时的提示条：不挡住词表编辑，只把“为什么不会生效”和
-/// “去哪儿下载”说清楚。下载中显示真实进度与取消（契约 #41）。
 fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<AnyElement> {
     let status = app.sensevoice_status();
     if status.ready {
@@ -297,7 +277,6 @@ fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Any
     Some(bar.into_any_element())
 }
 
-/// 当前组的元信息：默认组、新任务默认。热词只服务中文，所以没有「适用语言」这一档了。
 fn meta_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
     let ink = ink(cx);
     let Some(current) = app.hotword_current() else {
@@ -326,8 +305,6 @@ fn meta_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
                 })),
         )
         .child(
-            // 第二个开关和「设为默认组」之间加一条竖线：两个开关挨着摆时，
-            // 用户会以为右边这个是在开关左边的按钮。
             div()
                 .flex()
                 .items_center()
@@ -358,7 +335,6 @@ fn meta_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         )
 }
 
-/// 顶条左侧：当前组有多少词。组名已经在 Tab 上，这里不重复。
 pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
     let ink = ink(cx);
     let count = app
@@ -371,7 +347,6 @@ pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// 顶条右侧：未保存标记 + 保存。与设置屏同一条规矩：有改动才出现。
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let mut row = div().flex().items_center().gap(px(space::S2));
@@ -396,12 +371,9 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     row.child(save).into_any_element()
 }
 
-/// 词条区第一行：常驻输入框。中英文逗号 / 换行都能批量分隔，Enter 或「添加」提交，
-/// 提交后清空但**不收起**——接着粘下一批就行。
 fn word_entry(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let Some(state) = app.hotword_new_word.as_ref() else {
-        // 只有 `--screen hotwords` 这种绕过导航的入口会到这里：点一下再建框。
         return btn::ghost("hotwords-add-word")
             .small()
             .icon(IconName::Plus)
@@ -458,13 +430,8 @@ fn word_entry(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .into_any_element()
 }
 
-/// 浮层里的点击回调（`Rc<dyn Fn>`，供 Button 的 `on_click` 直接取用）。
 type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// 选中 Tab 铅笔上的改名 Popover：Input + 删除。
-///
-/// 组名在 Tab 里保持稳定宽度；编辑面板浮在铅笔下方，Esc/点外即提交，
-/// 删除只在编辑面板里出现（和原交互一致）。
 fn rename_popover(app: &OneAsrApp, id: &str, name: &str, cx: &mut Context<OneAsrApp>) -> Popover {
     let input = app
         .hotword_rename
@@ -489,7 +456,6 @@ fn rename_popover(app: &OneAsrApp, id: &str, name: &str, cx: &mut Context<OneAsr
     }));
     let escape = std::rc::Rc::new(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
         if ev.keystroke.key.eq_ignore_ascii_case("escape") {
-            // Esc 是取消，不是提交；点外面才是提交。
             this.cancel_rename_hotword_group(cx);
         }
     }));
@@ -499,7 +465,6 @@ fn rename_popover(app: &OneAsrApp, id: &str, name: &str, cx: &mut Context<OneAsr
         .icon(IconName::PenLine)
         .accessibility_label(tip.clone())
         .tooltip(tip)
-        // 铅笔在 Tab 内部：别让点击再冒泡，把 Tab 的“点名字改名”重复触发一次。
         .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()));
     Popover::new(ElementId::Name(format!("hw-rename-popover-{id}").into()))
         .open(open)

@@ -1,15 +1,9 @@
-//! 音素编码器：把音素值映射为**稠密整数编码**。
-//!
-//! 对齐 Python `rag_fast.PhonemeEncoder`。稠密编码（0..num_symbols）不只是省内存——
-//! [`crate::hotword::partial_ratio`] 的位并行掩码表直接按编码索引，方码表查表是 O(1) 且无需哈希。
-
 use std::collections::HashMap;
 
 use crate::hotword::phoneme::Phoneme;
 
 pub type Code = u32;
 
-/// 构建期可变的编码器。
 #[derive(Debug, Default)]
 pub struct PhonemeEncoder {
     map: HashMap<Box<str>, Code>,
@@ -20,7 +14,6 @@ impl PhonemeEncoder {
         Self::default()
     }
 
-    /// 注册一个音素值，返回其编码。
     pub fn encode(&mut self, value: &str) -> Code {
         if let Some(&c) = self.map.get(value) {
             return c;
@@ -34,7 +27,6 @@ impl PhonemeEncoder {
         phonemes.iter().map(|p| self.encode(&p.value)).collect()
     }
 
-    /// 冻结为只读视图（热路径用，无需加锁）。
     pub fn freeze(&self) -> EncoderView {
         EncoderView {
             map: self.map.clone(),
@@ -51,12 +43,6 @@ impl PhonemeEncoder {
     }
 }
 
-/// 只读编码视图。
-///
-/// 搜索期输入文本可能出现构建期没见过的音素值（例如拼音表里缺字的整字兜底）。
-/// 这些值不在任何热词模式中，位并行掩码查表会返回 0，即「永不匹配」——
-/// 因此它们只需拿到一个 ≥ `num_symbols` 的、彼此可区分的编码即可，
-/// 既不会误匹配，也不需要在 `&self` 上做内部可变的字典插入。
 #[derive(Debug, Clone)]
 pub struct EncoderView {
     map: HashMap<Box<str>, Code>,
@@ -68,7 +54,6 @@ impl EncoderView {
         self.num_symbols
     }
 
-    /// 编码单个音素值。未知值写入 `extras` 以保证同一搜索内彼此可区分。
     pub fn encode(&self, value: &str, extras: &mut HashMap<Box<str>, Code>) -> Code {
         if let Some(&c) = self.map.get(value) {
             return c;

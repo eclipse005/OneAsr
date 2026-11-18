@@ -1,39 +1,21 @@
-//! 动效常量：时长、曲线、弹簧。与 `docs/design/motion.md` 逐项对应。
-//!
-//! 规矩（由单测与 `scripts/verify-motion.py` 守）：
-//! - 业务代码只能引用本文件的常量，不许内联毫秒数或曲线；
-//! - 任何 UI 动效 ≤ 300ms，`ease-in` 禁用；
-//! - 只保留真的被 UI 引用的 token；没有引用的常量不放在这里冒充规范。
-
 use std::time::Duration;
 
-// ── 时长 ────────────────────────────────────────────────────────
-
-/// 状态栏提示、chip 切换等高频反馈。
 pub const DUR_MICRO: Duration = Duration::from_millis(120);
-/// 统计模块与撤销条（原来的浮层面板；现在只用于这两处）。
+
 pub const DUR_POPOVER: Duration = Duration::from_millis(180);
-/// 切屏与图表进场。
+
 pub const DUR_LAYER: Duration = Duration::from_millis(240);
-/// 仅破坏性确认。
+
 pub const DUR_DIALOG: Duration = Duration::from_millis(260);
 
-/// 统计屏模块之间的错开步长。最多 4 步 = 80ms，叠在 180ms 进场之内，
-/// 总时长仍 ≤ 300ms（与 §3 的「任何 UI 动效 ≤ 300ms」一致）。
 pub const STAGGER_STATS: Duration = Duration::from_millis(20);
 
-// ── 曲线 ────────────────────────────────────────────────────────
-
-/// 进场与所有反馈：起步就动。
 pub const EASE_OUT: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);
 
-/// 三次贝塞尔缓动：给定控制点与进度 `t∈[0,1]`，返回缓动后的值。
-///
-/// 用牛顿迭代从 x 反解参数（浏览器 `cubic-bezier()` 的同一套做法）。
 pub fn bezier(p: (f32, f32, f32, f32), t: f32) -> f32 {
     let (x1, y1, x2, y2) = p;
     let t = t.clamp(0.0, 1.0);
-    // x(u) 单调，二分足够稳（牛顿在近线性段会抖）。
+
     let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
     let mut u = t;
     for _ in 0..24 {
@@ -56,19 +38,10 @@ fn cubic(p1: f32, p2: f32, u: f32) -> f32 {
     3.0 * v * v * u * p1 + 3.0 * v * u * u * p2 + u * u * u
 }
 
-/// 业务层唯一的进场动画入口：时长由调用方从上面的 `DUR_*` 里挑，曲线固定 `EASE_OUT`。
-///
-/// `Animation::new` 默认是 linear（规范里 linear 只留给进度条这种持续运动），
-/// 所以这里统一包一层；`with_animation` 自身会在系统开启"减少动态效果"时
-/// 直接渲染终态，不再排动画帧（gpui-pre 的行为，见 `AnimationExt` 文档）。
 pub fn enter(duration: Duration) -> gpui_kit::Animation {
     gpui_kit::Animation::new(duration).with_easing(move |t| bezier(EASE_OUT, t))
 }
 
-/// 迟到的进场：前 `delay` 保持 0，再用 `duration` 走完 `EASE_OUT`。
-///
-/// `with_animation` 本身没有 delay 参数；统计屏的几个模块用同一个一次性
-/// 进场、只错开 20ms，靠这个函数把等待压进曲线里，不多排一帧定时器。
 pub fn enter_after(duration: Duration, delay: Duration) -> gpui_kit::Animation {
     let total = duration + delay;
     let dur = duration.as_secs_f32().max(f32::EPSILON);
@@ -94,7 +67,6 @@ mod tests {
         ("DUR_DIALOG", DUR_DIALOG),
     ];
 
-    /// 上限 300ms。断骨验证：把 DUR_LAYER 改成 420 跑一遍，必须红。
     #[test]
     fn ui_durations_stay_under_300ms() {
         for (name, d) in UI_DURATIONS {
@@ -106,7 +78,6 @@ mod tests {
         }
     }
 
-    /// 迟到的进场：延迟段必须精确为 0，结束后落到 1；总时长仍受 300ms 上限约束。
     #[test]
     fn enter_after_holds_then_reaches_one() {
         let a = enter_after(DUR_POPOVER, STAGGER_STATS * 4);
@@ -117,7 +88,6 @@ mod tests {
         assert!(((a.easing)(1.0) - 1.0).abs() < 1e-3);
     }
 
-    /// 曲线端点必须精确：0 → 0，1 → 1，且单调不减。
     #[test]
     fn easing_curve_has_exact_endpoints() {
         let p = EASE_OUT;

@@ -1,8 +1,3 @@
-//! 历史屏：成功任务的本地副本 + 手动 / 批量导出。
-//!
-//! 不复制转写流程：这一屏只读 `{app_root}/history/*`；导出用记录里的 timeline
-//! 按当次设置重新渲染，旧记录没有 timeline 时才回退到复制已有文件。
-
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -22,13 +17,10 @@ use crate::history::HistoryEntry;
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
-/// 顶条左侧：这一屏没有"当前对象"，也不放计数——
-/// 记录数在分组头里已经有了，再在顶条重复一遍没有信息量。
 pub fn context(_app: &OneAsrApp, _cx: &App) -> AnyElement {
     div().into_any_element()
 }
 
-/// 顶条右侧：全选 / 导出 / 删除。删除连磁盘目录一起删，所以要第二声确认。
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let filtered = app.filtered_history();
     let all_checked = !filtered.is_empty()
@@ -36,7 +28,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .iter()
             .all(|entry| app.history_checked.contains(&entry.id));
     let selected = app.selected_history_entries().len();
-    // 按钮文字固定：不随选中数量变成「导出（2）」，宽度也不跳。
+
     div()
         .flex()
         .items_center()
@@ -80,7 +72,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex_col()
         .gap(px(space::S4));
 
-    // 搜索框常驻：空态也要能搜（用户可能只是搜索词没匹配）。
     let mut tools = div().flex().items_center().gap(px(space::S2));
     if let Some(state) = app.history_search.as_ref() {
         let focused = state.read(cx).focus_handle(cx).is_focused(window);
@@ -129,14 +120,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     page.into_any_element()
 }
 
-/// 按天分组的列表：历史是「按时间回忆」，不是「按字段比较」。
-///
-/// 表格把每条压成六个字段，用户真正问的两件事（这条拿到了什么、我现在要它干
-/// 什么）都答不了。分组列表把这些放进行内，并让「今天 / 昨天」一眼可扫。
-/// 列表的一行：要么是日期分组头，要么是一条记录。
-///
-/// 分组头与记录进同一个扁平列表，虚拟列表才有稳定的下标可用；`Vec<Item>` 在
-/// 这里每次渲染重建（只 clone 记录结构，不读盘），行本身只为可见范围创建。
 #[derive(Clone)]
 enum Line {
     Day {
@@ -264,21 +247,17 @@ fn history_row(
             this.toggle_history_checked(&check_id, *on, cx);
         }));
 
-    // 类型只用图标区分：文稿对齐用「文稿」那张图标，识别转写用波形。
-    // 每条都写一遍「识别转写」是废话——绝大多数任务都是它。
     let icon = if entry.alignment {
         IconName::FileText
     } else {
         IconName::AudioLines
     };
 
-    // 行内只留语言：时长、倍速、格式、条数每条都差不多，读起来只是噪音。
     let facts = div().flex().items_center().child(chip(
         crate::i18n::source_language_short(&entry.language, oneasr_core::i18n::ui_lang()),
         ink,
     ));
 
-    // 打开目录 / 删除直接放在行尾，和队列行同一套：常用动作不藏进菜单。
     let open_dir = entry.dir.clone();
     let delete_id = id.clone();
     let reveal = btn::ghost(ElementId::Name(format!("hist-reveal-{id}").into()))
@@ -308,7 +287,6 @@ fn history_row(
         .rounded(px(radius::CONTROL))
         .hover(|style| style.bg(ink.raised))
         .child(check)
-        // 固定宽度：两种图标宽度一致，文件名左沿不会跳。
         .child(
             div()
                 .w(px(18.0))
@@ -365,17 +343,13 @@ fn history_row(
         .child(remove)
 }
 
-/// 第二行：文件大小 · 时长 · 转录时间 · 用时 —— 和队列行同一套事实。
-///
-/// 不再显示源路径：历史条目有自己的副本，路径既长又几乎没人读；文件名足够认人。
 fn facts_line(entry: &HistoryEntry) -> String {
     let mut parts = Vec::new();
     if entry.size_bytes > 0 {
         parts.push(crate::app::task::format_bytes(entry.size_bytes));
     }
     parts.push(crate::app::task::format_duration(entry.media_sec).to_string());
-    // 「用时」由 `ui::timing` 统一补上（有阶段明细时那一段还要能悬停展开），
-    // 日期时间只在行右侧出现一次（语言后面）。
+
     parts.join(" · ")
 }
 
@@ -390,7 +364,6 @@ fn chip(text: String, ink: &Ink) -> Div {
         .child(text)
 }
 
-/// 导出菜单：官方 `Popover`，定位、Esc、点击外部关闭与焦点归还都由组件负责。
 fn export_popover(app: &OneAsrApp, selected: usize, cx: &mut Context<OneAsrApp>) -> Popover {
     type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
     type BoolHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
@@ -563,10 +536,6 @@ fn empty_body(ink: &crate::design::Ink, cx: &mut Context<OneAsrApp>) -> AnyEleme
         .into_any_element()
 }
 
-/// 搜索无匹配：和「一条记录都没有」分开说，并给一个清空搜索的出口。
-///
-/// 之前两者共用 `HISTORY_EMPTY`，搜不到时告诉用户「还没有历史记录」，
-/// 还会把「去队列」当成建议——但记录其实都在，只是被过滤掉了。
 fn no_match_body(ink: &crate::design::Ink, cx: &mut Context<OneAsrApp>) -> AnyElement {
     div()
         .flex_1()
@@ -608,7 +577,6 @@ fn no_match_body(ink: &crate::design::Ink, cx: &mut Context<OneAsrApp>) -> AnyEl
         .into_any_element()
 }
 
-/// `2026-11-07 15:23:43` → `11-07 15:23`；表头已经写了“时间”，年份不重复。
 fn short_stamp(stamp: &str) -> String {
     stamp
         .get(5..16)
@@ -620,7 +588,6 @@ fn short_stamp(stamp: &str) -> String {
 mod tests {
     use super::short_stamp;
 
-    /// 时间戳只留「月-日 时:分」：分组头已经有日期，行里再带年份是噪音。
     #[test]
     fn row_stamp_drops_the_year() {
         assert_eq!(short_stamp("2026-11-07 15:23:43"), "11-07 15:23");

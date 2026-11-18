@@ -1,19 +1,8 @@
-//! 音素处理：文本 → 带语言/边界/位置属性的音素序列。
-//!
-//! 对齐 Python 参考实现（上游 `asr-hotword`）的 `get_phoneme_info` 路径
-//! （生产链路）。`get_phoneme_seq` / `normalize_text` 等**非热路径**函数不在此
-//! 实现：热词表只写正确写法，纠错后处理那半边（模糊音权重编辑距离、黑名单、
-//! 文本替换）在这里没有消费者——取舍见 [`crate::hotword`] 的模块头。
-//!
-//! **索引语义**：本模块所有 `char_start` / `char_end` 均为 **字符（Unicode 码点）
-//! 索引**，与 Python `str` 的切片语义一致，而非 Rust `&str` 的字节偏移。
-
 use std::borrow::Cow;
 
 use pinyin::ToPinyin;
 use unicode_general_category::{GeneralCategory, get_general_category};
 
-/// 音素的语言类型，对应 Python 的 `Literal['zh', 'en', 'num', 'other']`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lang {
     Zh,
@@ -23,7 +12,6 @@ pub enum Lang {
 }
 
 impl Lang {
-    /// 对应 Python 中 `lang` 字段的字符串值。
     pub fn as_str(self) -> &'static str {
         match self {
             Lang::Zh => "zh",
@@ -34,19 +22,17 @@ impl Lang {
     }
 }
 
-/// 带语言属性的音素，对应 Python 的 `@dataclass(frozen=True) Phoneme`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Phoneme {
-    /// 音素值（如 `'b'`、`'ing'`、`'python'`、`'4'`）。
     pub value: String,
     pub lang: Lang,
-    /// 是否是字边界起始位置（声母 / 零声母）。
+
     pub is_word_start: bool,
-    /// 是否是字边界结束位置（声调）。
+
     pub is_word_end: bool,
-    /// 该音素在原文本中的起始 **字符** 索引。
+
     pub char_start: usize,
-    /// 该音素在原文本中的结束 **字符** 索引（不含）。
+
     pub char_end: usize,
 }
 
@@ -69,16 +55,10 @@ impl Phoneme {
         }
     }
 
-    /// 是否是声调，对应 Python 的 `is_tone` 属性。
-    ///
-    /// Python 用 `value.isdigit()`。本项目音素值中仅声调为数字，且 `is_tone`
-    /// 只在 `lang == zh` 的分支被消费，故 ASCII 判定与 Python 等价。
     pub fn is_tone(&self) -> bool {
         !self.value.is_empty() && self.value.bytes().all(|b| b.is_ascii_digit())
     }
 
-    /// 对应 Python `Phoneme.info` 的前 5 元组：
-    /// `(value, lang, is_word_start, is_word_end, is_tone)`。
     pub fn info5(&self) -> PhonemeInfo5<'_> {
         PhonemeInfo5 {
             value: &self.value,
@@ -90,7 +70,6 @@ impl Phoneme {
     }
 }
 
-/// `Phoneme.info` 的 5 元组视图（借用版，避免热路径反复分配）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhonemeInfo5<'a> {
     pub value: &'a str,
@@ -100,7 +79,6 @@ pub struct PhonemeInfo5<'a> {
     pub is_tone: bool,
 }
 
-/// `Phoneme.info` 的完整 7 元组视图。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhonemeInfo7<'a> {
     pub value: &'a str,
@@ -126,20 +104,11 @@ impl Phoneme {
     }
 }
 
-// ---------------------------------------------------------------- 拼音切分
-
-/// 声母表（**最长匹配优先**，故 zh/ch/sh 必须排在 z/c/s 之前）。
-///
-/// pypinyin 把 `y` `w` 也当作声母（`用` → ini=`y` fin=`ong`），零声母音节
-/// （`儿` `啊` `哦`）匹配不到任何声母，得到 `("", 完整音节)`。
 const INITIALS: &[&str] = &[
     "zh", "ch", "sh", "b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h", "j", "q", "x", "r",
     "z", "c", "s", "y", "w",
 ];
 
-/// pypinyin 非严格模式用 `v` 表示 `ü`，`pinyin` crate 用 `ü`。
-///
-/// `ü` 不会出现在声母里，所以先切分、后替换即可，且常见情况下零分配。
 fn replace_uv(s: &str) -> Cow<'_, str> {
     if s.contains('ü') {
         Cow::Owned(s.replace('ü', "v"))
@@ -148,12 +117,6 @@ fn replace_uv(s: &str) -> Cow<'_, str> {
     }
 }
 
-/// 将无调音节切分为 `(声母, 韵母)`。
-///
-/// 声母为 `&'static str`（取自 [`INITIALS`] 表），韵母在无 `ü` 时借用入参。
-///
-/// 实测：对 hot.txt 全部 1444 个汉字，与 pypinyin 的
-/// `Style.INITIALS(strict=False)` / `Style.FINALS(strict=False)` **零差异**。
 pub fn split_pinyin(plain: &str) -> (&'static str, Cow<'_, str>) {
     for ini in INITIALS {
         if let Some(rest) = plain.strip_prefix(ini) {
@@ -163,15 +126,10 @@ pub fn split_pinyin(plain: &str) -> (&'static str, Cow<'_, str>) {
     ("", replace_uv(plain))
 }
 
-/// 单个汉字的声母 / 韵母 / 声调三元组（中性声调为 `'5'`）。
-///
-/// 对应 pypinyin 的 `INITIALS(strict=False)`、`FINALS(strict=False)`、
-/// `TONE3(neutral_tone_with_five=True)`。无拼音时返回 `None`。
 pub fn char_to_phonemes(c: char) -> Option<(String, String, char)> {
     let p = c.to_pinyin()?;
     let (ini, fin) = split_pinyin(p.plain());
-    // `with_tone_num_end` 无数字表示轻声；pypinyin 在
-    // neutral_tone_with_five=True 时给 '5'，故此处映射为 '5'。
+
     let tone = p
         .with_tone_num_end()
         .chars()
@@ -181,11 +139,6 @@ pub fn char_to_phonemes(c: char) -> Option<(String, String, char)> {
     Some((ini.to_string(), fin.into_owned(), tone))
 }
 
-// ---------------------------------------------------------------- 带调音节解析
-
-/// 单码点的带调符号 → `(基准字母, 声调)`。对应 pypinyin `phonetic_symbol.py`。
-///
-/// `ḿ`(U+1E3F) 是单码点，而 `m̄`/`m̀`/`ê̄`/`ê̌` 等是两个码点，另见 [`TONE_TWO`]。
 const TONE_ONE: &[(char, &str, u8)] = &[
     ('ā', "a", 1),
     ('á', "a", 2),
@@ -207,7 +160,6 @@ const TONE_ONE: &[(char, &str, u8)] = &[
     ('ú', "u", 2),
     ('ǔ', "u", 3),
     ('ù', "u", 4),
-    // üe：pypinyin 非严格模式用 v 表示 ü
     ('ü', "v", 0),
     ('ǖ', "v", 1),
     ('ǘ', "v", 2),
@@ -219,27 +171,21 @@ const TONE_ONE: &[(char, &str, u8)] = &[
     ('ḿ', "m", 2),
 ];
 
-/// 两码点的带调符号 `(基字符, 组合符)` → `(基准字母, 声调)`。
 const TONE_TWO: &[((char, char), &str, u8)] = &[
-    (('m', '\u{304}'), "m", 1), // m̄
-    (('m', '\u{300}'), "m", 4), // m̀
-    (('ê', '\u{304}'), "ê", 1), // ê̄
-    (('ê', '\u{301}'), "ê", 2), // ế
-    (('ê', '\u{30c}'), "ê", 3), // ê̌
-    (('ê', '\u{300}'), "ê", 4), // ề
+    (('m', '\u{304}'), "m", 1),
+    (('m', '\u{300}'), "m", 4),
+    (('ê', '\u{304}'), "ê", 1),
+    (('ê', '\u{301}'), "ê", 2),
+    (('ê', '\u{30c}'), "ê", 3),
+    (('ê', '\u{300}'), "ê", 4),
 ];
 
-/// 把一个**带调**音节（如 `háng`）拆成 `(无声调音节, 声调字符)`。
-///
-/// 对应 pypinyin 的 `replace_symbol_to_number` + `RE_NUMBER.sub('')`，
-/// 声调取 `TONE3(neutral_tone_with_five=True)` 的末位数字；无调号即轻声 `'5'`。
 pub fn syllable_to_phonemes(s: &str) -> (String, char) {
     let mut plain = String::with_capacity(s.len());
     let mut tone = '5';
     let mut it = s.chars().peekable();
 
     while let Some(c) = it.next() {
-        // 先试两码点组合（`m̄` / `ê̌` 之类），单码点分支把它们拆开了
         if let Some(&next) = it.peek()
             && let Some(&(_, base, t)) =
                 TONE_TWO.iter().find(|((a, b), _, _)| *a == c && *b == next)
@@ -265,18 +211,11 @@ pub fn syllable_to_phonemes(s: &str) -> (String, char) {
     (plain, tone)
 }
 
-// ---------------------------------------------------------------- 字符分类
-
-/// 是否属于 CJK 统一表意文字（对应 Python 的 `'\u4e00' <= c <= '\u9fff'`）。
 #[inline]
 fn is_cjk(c: char) -> bool {
     ('\u{4e00}'..='\u{9fff}').contains(&c)
 }
 
-/// 复刻 Python `'a' <= c.lower() <= 'z'` 的判定。
-///
-/// 用完整的 Unicode 小写映射（而非 `to_ascii_lowercase`），以覆盖 U+212A
-/// KELVIN SIGN 等 `.lower()` 后落入 a-z 的字符。
 #[inline]
 fn is_ascii_alpha(c: char) -> bool {
     let mut it = c.to_lowercase();
@@ -286,7 +225,6 @@ fn is_ascii_alpha(c: char) -> bool {
     }
 }
 
-/// 对应 `unicodedata.category(c).startswith('L')`。
 #[inline]
 fn is_unicode_letter(c: char) -> bool {
     matches!(
@@ -299,11 +237,6 @@ fn is_unicode_letter(c: char) -> bool {
     )
 }
 
-// ---------------------------------------------------------------- 主流程
-
-/// 将文本转换为带位置信息的音素序列（生产链路入口）。
-///
-/// 对应 Python `get_phoneme_info(text, ascii_split_char=True)`。
 pub fn get_phoneme_info(text: &str, ascii_split_char: bool) -> Vec<Phoneme> {
     let chars: Vec<char> = text.chars().collect();
     let mut seq: Vec<Phoneme> = Vec::with_capacity(chars.len() * 2);
@@ -317,8 +250,6 @@ pub fn get_phoneme_info(text: &str, ascii_split_char: bool) -> Vec<Phoneme> {
         } else if is_ascii_alpha(c) || c.is_ascii_digit() {
             pos = process_en_num(&chars, pos, &mut seq, ascii_split_char);
         } else {
-            // 非中文、非 ASCII 的字母（希腊字母等）保留为独立音素；
-            // 标点 (P*)、分隔符 (Z*)、符号 (Sm/So) 等跳过。
             if is_unicode_letter(c) {
                 let lower: String = c.to_lowercase().collect();
                 seq.push(Phoneme::new(lower, Lang::Other, true, true, pos, pos + 1));
@@ -330,13 +261,6 @@ pub fn get_phoneme_info(text: &str, ascii_split_char: bool) -> Vec<Phoneme> {
     seq
 }
 
-/// 处理连续的中文片段，返回扫描后的新位置。
-///
-/// 每个汉字拆为 `[声母, 韵母, 声调]` 三元组（声母可缺省）。
-///
-/// 读音来源与 Python `_process_zh` 完全一致：它把整段中文交给
-/// `pypinyin.pinyin()`，后者先按 [`crate::hotword::phrases`] 做最大正向分词，
-/// 命中词条的字符用**词组读音**（多音字消歧就在这一步），未命中的退回逐字读音。
 fn process_zh(chars: &[char], pos: usize, seq: &mut Vec<Phoneme>) -> usize {
     let mut scan = pos + 1;
     while scan < chars.len() && is_cjk(chars[scan]) {
@@ -351,11 +275,10 @@ fn process_zh(chars: &[char], pos: usize, seq: &mut Vec<Phoneme>) -> usize {
 
         match phrase_syllables(&word) {
             Some(syllables) => {
-                // 词组读音：每个字都取词条里烘焙好的带调音节
                 for (k, syl) in syllables.iter().enumerate() {
                     let idx = idx0 + k;
                     if idx >= pos + we {
-                        break; // 资产异常时防御，不让索引越界
+                        break;
                     }
                     let (plain, tone) = syllable_to_phonemes(syl);
                     let (ini, fin) = split_pinyin(&plain);
@@ -368,7 +291,7 @@ fn process_zh(chars: &[char], pos: usize, seq: &mut Vec<Phoneme>) -> usize {
                         Some((ini, fin, tone)) => {
                             emit_zh(seq, idx0 + k, &ini, &fin, tone);
                         }
-                        // 拼音表中无此字：退化为整字音素（对应 Python 的 `if not items` 兜底）
+
                         None => seq.push(Phoneme::new(
                             c.to_string(),
                             Lang::Zh,
@@ -386,19 +309,16 @@ fn process_zh(chars: &[char], pos: usize, seq: &mut Vec<Phoneme>) -> usize {
     zh_end
 }
 
-/// 中文片段的最大正向分词（短语词典 + 最大正向匹配）。
 fn cut_zh(frag: &[char]) -> Vec<(usize, usize)> {
     crate::hotword::phrases::dict().cut(frag)
 }
 
-/// 词组读音查询：命中短语词典就用词条读音（多音字消歧），否则退回逐字。
 fn phrase_syllables(word: &str) -> Option<Vec<&'static str>> {
     crate::hotword::phrases::dict()
         .get(word)
         .map(|it| it.collect())
 }
 
-/// 把一个汉字的 `(声母, 韵母, 声调)` 展开成音素序列。
 #[inline]
 fn emit_zh(seq: &mut Vec<Phoneme>, idx: usize, ini: &str, fin: &str, tone: char) {
     let has_initial = !ini.is_empty();
@@ -406,8 +326,6 @@ fn emit_zh(seq: &mut Vec<Phoneme>, idx: usize, ini: &str, fin: &str, tone: char)
         seq.push(Phoneme::new(ini, Lang::Zh, true, false, idx, idx + 1));
     }
     if !fin.is_empty() {
-        // Python: is_word_start = not init —— 有声母时字首在声母上，
-        // 零声母时（儿/啊/哦）字首落到韵母上。
         seq.push(Phoneme::new(
             fin,
             Lang::Zh,
@@ -427,58 +345,41 @@ fn emit_zh(seq: &mut Vec<Phoneme>, idx: usize, ini: &str, fin: &str, tone: char)
     ));
 }
 
-// ---------------------------------------------------------------- 英文音素化
-
-/// 26 个英文字母的「字母名」音素（ARPAbet 风格），按下标 `a..=z` 索引。
-///
-/// 英文缩写的识别错误，本质是**字母名被听错**，而非词内音素混淆：
-/// ```text
-/// USB    说话人念 "U-S-B"          -> y uw eh s b iy
-/// USBB   ASR 听成 "U-S-B-B"        -> y uw eh s b iy b iy
-/// ```
-/// 这张表是英文字母的客观读音，不是从语料统计出来的「哪些字母会听错」。
-/// 因此换语料不需要重做，且不会向提示词注入任何东西。
 pub const EN_LETTER_TABLE: [&[&str]; 26] = [
-    &["ey"],                      // a
-    &["b", "iy"],                 // b
-    &["s", "iy"],                 // c
-    &["d", "iy"],                 // d
-    &["iy"],                      // e
-    &["eh", "f"],                 // f
-    &["jh", "iy"],                // g
-    &["ey", "ch"],                // h
-    &["ay"],                      // i
-    &["jh", "ey"],                // j
-    &["k", "ey"],                 // k
-    &["eh", "l"],                 // l
-    &["eh", "m"],                 // m
-    &["eh", "n"],                 // n
-    &["ow"],                      // o
-    &["p", "iy"],                 // p
-    &["k", "y", "uw"],            // q
-    &["aa", "r"],                 // r
-    &["eh", "s"],                 // s
-    &["t", "iy"],                 // t
-    &["y", "uw"],                 // u
-    &["v", "iy"],                 // v
-    &["d", "ah", "b", "y", "uw"], // w
-    &["eh", "k", "s"],            // x
-    &["w", "ay"],                 // y
-    &["z", "iy"],                 // z
+    &["ey"],
+    &["b", "iy"],
+    &["s", "iy"],
+    &["d", "iy"],
+    &["iy"],
+    &["eh", "f"],
+    &["jh", "iy"],
+    &["ey", "ch"],
+    &["ay"],
+    &["jh", "ey"],
+    &["k", "ey"],
+    &["eh", "l"],
+    &["eh", "m"],
+    &["eh", "n"],
+    &["ow"],
+    &["p", "iy"],
+    &["k", "y", "uw"],
+    &["aa", "r"],
+    &["eh", "s"],
+    &["t", "iy"],
+    &["y", "uw"],
+    &["v", "iy"],
+    &["d", "ah", "b", "y", "uw"],
+    &["eh", "k", "s"],
+    &["w", "ay"],
+    &["z", "iy"],
 ];
 
-/// 构词符号的读音。
-///
-/// 默认分词器会把 `P*` / `Sm` / `So` 等类别全部跳过，导致带符号的英文热词坍缩：
-/// `A+` 只剩一个音素 `a`，于是匹配英文里每一个独立冠词——实测在 4 段真实
-/// 转录上造成 261 处误伤。符号本身有标准英文读音，纳入音素序列即可。
 pub const EN_SYMBOL_PHONEMES: &[(char, &[&str])] = &[
-    ('+', &["p", "l", "ah", "s"]),  // plus
-    ('#', &["sh", "aa", "r", "p"]), // sharp
-    ('&', &["ae", "n", "d"]),       // and
+    ('+', &["p", "l", "ah", "s"]),
+    ('#', &["sh", "aa", "r", "p"]),
+    ('&', &["ae", "n", "d"]),
 ];
 
-/// 该字符是否为可吸收的构词符号。
 #[inline]
 fn en_symbol(c: char) -> Option<&'static [&'static str]> {
     EN_SYMBOL_PHONEMES
@@ -487,7 +388,6 @@ fn en_symbol(c: char) -> Option<&'static [&'static str]> {
         .map(|(_, v)| *v)
 }
 
-/// 单个字符展开出的音素数量。
 #[inline]
 fn en_char_phoneme_count(c: char) -> usize {
     let lower = c.to_ascii_lowercase();
@@ -500,7 +400,6 @@ fn en_char_phoneme_count(c: char) -> usize {
     }
 }
 
-/// 单个字符的音素序列展开；数字等无读音表的字符原样保留。
 fn emit_en_char(
     seq: &mut Vec<Phoneme>,
     c: char,
@@ -515,7 +414,6 @@ fn emit_en_char(
     } else if let Some(s) = en_symbol(c) {
         s
     } else {
-        // 数字等非字母字符保持原样
         seq.push(Phoneme::new(
             c.to_string(),
             lang,
@@ -540,7 +438,6 @@ fn emit_en_char(
     }
 }
 
-/// 处理英文/数字片段，支持驼峰与字母/数字边界拆分；英文按字母名展开为音素。
 fn process_en_num(chars: &[char], pos: usize, seq: &mut Vec<Phoneme>, split_char: bool) -> usize {
     let start_pos = pos;
     let mut p = pos;
@@ -552,7 +449,7 @@ fn process_en_num(chars: &[char], pos: usize, seq: &mut Vec<Phoneme>, split_char
             has_letter = has_letter || is_ascii_alpha(c);
             if p > start_pos {
                 let prev = chars[p - 1];
-                // 驼峰 aA / 字母数字 a1 / 数字字母 1a 三类边界
+
                 if (prev.is_lowercase() && c.is_uppercase())
                     || (prev.is_alphabetic() && c.is_ascii_digit())
                     || (prev.is_ascii_digit() && c.is_alphabetic())
@@ -562,8 +459,6 @@ fn process_en_num(chars: &[char], pos: usize, seq: &mut Vec<Phoneme>, split_char
             }
             p += 1;
         } else if en_symbol(c).is_some() && p > start_pos && has_letter {
-            // 仅吸收紧跟在**字母**后的构词符号。
-            // 要求已有字母，是为了不把 "1+1" 这类纯数字算式改成英文 token。
             p += 1;
         } else {
             break;
@@ -584,8 +479,6 @@ fn process_en_num(chars: &[char], pos: usize, seq: &mut Vec<Phoneme>, split_char
     if split_char {
         let t: Vec<char> = token.chars().collect();
         if lang == Lang::En {
-            // 展开出的多个音素共享同一来源字符；字边界只打在组首/组尾，
-            // 否则 DP 的边界约束会失效并产生跨词误命中。
             let total: usize = t.iter().map(|&c| en_char_phoneme_count(c)).sum();
             let mut i = 0usize;
             for (off, &c) in t.iter().enumerate() {
@@ -637,7 +530,6 @@ mod tests {
 
     #[test]
     fn zh_syllable_splits_into_three() {
-        // 撒 -> s + a + 1
         let r = dump("撒");
         assert_eq!(r.len(), 3);
         assert_eq!(r[0].0, "s");
@@ -649,11 +541,10 @@ mod tests {
 
     #[test]
     fn zero_initial_marks_word_start_on_final() {
-        // 用 -> y + ong + 4，y 作声母
         let r = dump("用");
         assert_eq!(r[0].0, "y");
         assert_eq!(r[1].0, "ong");
-        // 儿 -> 零声母，韵母即 "er"，承载 is_word_start
+
         let r = dump("儿");
         assert_eq!(r.len(), 2);
         assert_eq!(r[0].0, "er");
@@ -662,7 +553,6 @@ mod tests {
 
     #[test]
     fn neutral_tone_maps_to_five() {
-        // pypinyin neutral_tone_with_five=True: de5 / zi5
         let r = dump("的");
         assert_eq!(r.last().unwrap().0, "5");
         let r = dump("子");
@@ -671,18 +561,16 @@ mod tests {
 
     #[test]
     fn camel_case_and_digit_boundaries_split() {
-        // iPhone15Pro -> i | phone | 15 | pro，四段各自按字母名展开
         let r = dump("iPhone15Pro");
         let vals: Vec<&str> = r.iter().map(|x| x.0.as_str()).collect();
         assert_eq!(
             vals,
             vec![
-                "ay", "p", "iy", "ey", "ch", "ow", "eh", "n", "iy", // i  phone
-                "1", "5", // 15（数字不参与字母展开）
-                "p", "iy", "aa", "r", "ow", // pro
+                "ay", "p", "iy", "ey", "ch", "ow", "eh", "n", "iy", "1", "5", "p", "iy", "aa", "r",
+                "ow",
             ]
         );
-        // 数字段仍是 num 语言，其余是 en
+
         assert_eq!(r[9].1, Lang::Num);
         assert_eq!(r[10].1, Lang::Num);
         assert!(r[..9].iter().all(|x| x.1 == Lang::En));
@@ -692,19 +580,18 @@ mod tests {
     #[test]
     fn positions_are_char_indices() {
         let r = dump("中文abc");
-        // 中文 -> 6 个音素，每个 2 字符跨度；abc -> 5 个（a:1 b:2 c:2）
+
         assert_eq!(r.len(), 11);
         let en: Vec<_> = r.iter().filter(|x| x.1 == Lang::En).collect();
-        // a 展开 1 个、b 和 c 各展开 2 个，且共享各自的来源字符
+
         let pairs: Vec<(usize, usize)> = en.iter().map(|x| (x.5, x.6)).collect();
         assert_eq!(pairs, vec![(2, 3), (3, 4), (3, 4), (4, 5), (4, 5)]);
-        // 同一来源字符的所有音素跨度都恰好是 1
+
         assert!(en.iter().all(|x| x.6 - x.5 == 1));
     }
 
     #[test]
     fn en_letters_expand_to_letter_names() {
-        // USB -> U S B 的字母名
         let vals: Vec<String> = get_phoneme_info("USB", true)
             .into_iter()
             .map(|p| p.value)
@@ -714,7 +601,6 @@ mod tests {
 
     #[test]
     fn en_word_markers_sit_on_group_edges_only() {
-        // 展开出的多个音素共享来源字符，字边界只打在组首/组尾
         let seq = get_phoneme_info("USB", true);
         assert_eq!(seq.iter().filter(|p| p.is_word_start).count(), 1);
         assert_eq!(seq.iter().filter(|p| p.is_word_end).count(), 1);
@@ -727,7 +613,6 @@ mod tests {
 
     #[test]
     fn word_markers_do_not_bleed_across_tokens() {
-        // USB zone -> 两个词各自一套边界
         let seq = get_phoneme_info("USB zone", true);
         assert_eq!(seq.iter().filter(|p| p.is_word_start).count(), 2);
         assert_eq!(seq.iter().filter(|p| p.is_word_end).count(), 2);
@@ -735,7 +620,6 @@ mod tests {
 
     #[test]
     fn word_symbol_is_absorbed_after_letters() {
-        // A+ 曾坍缩成单字母 a，于是匹配英文里每一个独立冠词
         let vals: Vec<String> = get_phoneme_info("A+", true)
             .into_iter()
             .map(|p| p.value)
@@ -746,7 +630,6 @@ mod tests {
 
     #[test]
     fn digits_are_not_polluted_by_word_symbols() {
-        // 1+1 仍是数字 token
         let seq = get_phoneme_info("1+1", true);
         assert!(seq.iter().all(|p| p.lang == Lang::Num));
         assert_eq!(seq.len(), 2);
@@ -764,11 +647,11 @@ mod tests {
         let cases: &[(&str, &str, &str)] = &[
             ("zhong", "zh", "ong"),
             ("er", "", "er"),
-            ("lüe", "l", "ve"), // ü -> v
+            ("lüe", "l", "ve"),
             ("nü", "n", "v"),
             ("nv", "n", "v"),
             ("yue", "y", "ue"),
-            ("a", "", "a"), // 零声母
+            ("a", "", "a"),
         ];
         for (plain, exp_ini, exp_fin) in cases {
             let (ini, fin) = split_pinyin(plain);
@@ -788,7 +671,7 @@ mod tests {
     #[test]
     fn punctuation_skipped_greek_kept() {
         let r = dump("α，中");
-        // α 保留为 other，中 -> zh/ong/1
+
         assert_eq!(r[0].0, "α");
         assert_eq!(r[0].1, Lang::Other);
         assert_eq!(r[1].0, "zh");

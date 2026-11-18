@@ -1,9 +1,3 @@
-//! 指南 → 模型库：一张表，一行一个模型。
-//!
-//! 这里回答的是「我要不要下它、它有多大、什么时候才需要」。每个模型一张
-//! 大卡片、点一下翻面看规格，是把说明书做成了展示页：五行数据横向比较不了，
-//! 还得逐张点开。现在改成与参数章同一套表格语言——列固定，扫一遍就够。
-
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -14,11 +8,10 @@ use crate::i18n::{L, t};
 use crate::ui::guide::{LIBRARY_ORDER, ModelCard, model_card};
 use oneasr_core::i18n::{UiLang, ui_lang};
 
-/// 模型名列宽（含 family 小字）。
 const NAME_COL: f32 = 180.0;
-/// 特点列宽：一句话说清它和别的有什么不同。
+
 const TRAIT_COL: f32 = 210.0;
-/// 语言列宽：转写模型选型的第一条依据。
+
 const LANG_COL: f32 = 200.0;
 
 pub(super) fn models(
@@ -188,7 +181,6 @@ fn value_cell(width: f32, value: impl IntoElement, ink: &Ink) -> Div {
         .child(value)
 }
 
-/// 这张卡要下多少 —— 直接问 catalog 的文件清单，不手抄一份会过期的数字。
 fn model_size(id: oneasr_core::ModelId) -> String {
     let bytes: u64 = oneasr_core::model::model_definition(id)
         .download_files

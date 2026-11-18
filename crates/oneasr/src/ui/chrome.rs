@@ -1,11 +1,3 @@
-//! 窗口外壳：标题栏、侧栏、底部状态栏。
-//!
-//! 标题栏直接用 gpui-kit 原版的 `TitleBar`：窗口按钮是它的 SVG 图标，平台判定
-//! （macOS 用系统红绿灯、Linux 服务端装饰时不自绘、最大化/还原切换、双击最大化）
-//! 全在组件内部，本文件不再自己判断。我们只往里放产品标记。
-//!
-//! 侧栏与状态栏是本项目自己的：`None` 是通用组件库不提供的部分（信息架构属于应用）。
-
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable, Size as CompSize, TitleBar};
 use gpui_kit::*;
@@ -15,7 +7,6 @@ use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 use crate::ui::btn;
 
-/// 每个目的地一个 Lucide 图标（gpui-kit 内置图标集，不自己画）。
 fn screen_icon(screen: Screen) -> IconName {
     match screen {
         Screen::Queue => IconName::ListChecks,
@@ -30,22 +21,13 @@ fn screen_icon(screen: Screen) -> IconName {
 use crate::app::{Notice, NoticeKind, OneAsrApp, UndoKind};
 use crate::ui::Screen;
 
-/// 版本号唯一来源：`Cargo.toml`。别在这里手写。
 pub const APP_VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
-/// 标题栏：原版 `TitleBar` + 我们的产品标记。
-///
-/// 高度、内边距、拖拽区、窗口控制按钮全部由 `TitleBar` 决定（`TITLE_BAR_HEIGHT = 34`）；
-/// 想改外观走 `ui::init` 里的主题覆盖，不要在这一层重画。
 pub fn titlebar(cx: &App) -> impl IntoElement {
     let ink = ink(cx);
     TitleBar::new().child(product_mark(&ink))
 }
 
-/// 产品标记：accent 方块里三根声波竖条 + 名字 + 版本。
-///
-/// 这是"只有这个产品有"的元素之一（见 `docs/design/README.md` §2.2）：
-/// 它由应用的音频属性画出来，而不是一个字母方块。
 fn product_mark(ink: &Ink) -> Div {
     let bar = |h: f32| div().w(px(2.0)).h(px(h)).rounded(px(1.0)).bg(ink.surface);
 
@@ -84,7 +66,6 @@ fn product_mark(ink: &Ink) -> Div {
         )
 }
 
-/// 左侧导航：产品信息在标题栏，这里只有目的地。
 pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
     let ink = ink(cx);
     const TOP: &[Screen] = &[
@@ -96,8 +77,6 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
     ];
     const BOTTOM: &[Screen] = &[Screen::Settings, Screen::Guide];
 
-    // 侧栏不再写「工作台 / 偏好」两个分组标题：它们只是把同一列导航切成两段，
-    // 每段多一行灰字，反而让 7 个入口读起来更碎。分组间隔交给下面那条分隔线。
     let mut top_col = div().flex().flex_col().px(px(space::S2)).pt(px(space::S3));
     for screen in TOP {
         top_col = top_col.child(nav_item(app, *screen, cx));
@@ -115,9 +94,6 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         bottom_col = bottom_col.child(nav_item(app, *screen, cx));
     }
 
-    // 底部不是留白，而是这台机器的引擎状态：模型是谁、后端是什么、能不能开跑。
-    // 一列 230px 的侧栏如果只有 6 行字，剩下的高度读起来就是"没做完"。
-    // 侧栏宽度按当前语言的标签实算：中文两字是 96，英文长标签会再加宽。
     let labels: Vec<&str> = Screen::ALL.iter().map(|s| s.nav_label()).collect();
     div()
         .w(px(size::sidebar_width(&labels)))
@@ -125,7 +101,6 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         .flex()
         .flex_col()
         .bg(ink.bg)
-        // 侧栏与画布之间一条 1px 竖线：两者同底色，没有线时读起来是"融成一片"。
         .border_r_1()
         .border_color(ink.border)
         .pt(px(space::S3))
@@ -158,7 +133,6 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Sta
         .text_size(px(fs::BODY))
         .font_weight(weight)
         .text_color(fg)
-        // 无障碍：导航项要能被读屏与 computer-use 按名字找到（div + on_click 默认不出树）。
         .role(Role::Button)
         .aria_label(screen.nav_label())
         .accessibility_id(format!("nav-{}", screen.nav_label()))
@@ -193,14 +167,9 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Sta
     }
 }
 
-/// 底部状态栏：左产品版本，右界面语言与平台。
-///
-/// 引擎状态在切片 2 接上模型探针后放左边；现在不写假的"模型就绪"。
 pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div> {
     let ink = ink(cx);
-    // 消息按性质取色与图标：成功绿、待办琥珀、失败红、普通灰。
-    // 颜色不是唯一通道——每类都配一个图标与文字，色盲用户也读得出。
-    // 正在跑时状态栏先报进度（比"已加入"重要），跑完再让位给结果消息。
+
     if let Some(label) = app.progress.as_ref() {
         return div()
             .id("status-bar-progress")
@@ -234,17 +203,13 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
             );
     }
 
-    // 撤销优先于一切：刚清空 / 删行的这 5 秒里，用户最该看见的是「还能反悔」，
-    // 而不是那条「已保存」或者队列摘要。
     let undo = app.undo_live();
-    // 错误/警告优先于「未保存」：模型下载失败这类消息不能被一句
-    // “Settings have unsaved changes” 永久盖住。
+
     let urgent_notice = matches!(
         app.notice.as_ref().map(|n| n.kind),
         Some(NoticeKind::Warn | NoticeKind::Error)
     );
-    // 未保存提示只在“这一屏没有保存按钮”时出现，并带一个可点的去处：
-    // 队列/历史看到它时，用户能直接回到该保存的那一屏（走查 P1-5）。
+
     let dirty = if urgent_notice {
         None
     } else {
@@ -273,8 +238,6 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
             .as_ref()
             .map(|n: &Notice| n.text.clone())
             .unwrap_or_else(|| {
-                // 空态已经说过一次；队列屏的顶条也说了同一句摘要。
-                // 状态栏只在别的屏兜底，队列屏不再重复。
                 if app.tasks.is_empty() || app.screen == Screen::Queue {
                     String::new()
                 } else {
@@ -282,8 +245,6 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
                 }
             })
     };
-
-    // 提示文本本身可复制：路径、错误原因都能直接贴进 issue / 终端。
 
     let mut left = if undo.is_some() {
         div()
@@ -327,8 +288,6 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
     };
     left = left.flex_1().min_w_0().justify_end();
 
-    // 一次性提示 / 撤销条淡入：高频反馈 120ms，浮层性质的撤销条 180ms。
-    // id 带上 notice 的时间戳，内容换了才会重播（oneshot 结束后同 id 不会再动）。
     let (anim_id, duration) = if undo.is_some() {
         ("status-undo".to_owned(), crate::design::motion::DUR_POPOVER)
     } else {
@@ -361,14 +320,10 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
         .bg(ink.bg)
         .text_size(px(fs::META))
         .text_color(ink.faint)
-        // 左侧放引擎状态（常驻信息），右侧放这次操作的消息（按人习惯靠右）。
         .child(engines(app, &ink))
         .child(left)
 }
 
-/// 状态栏右侧：转写引擎与对齐引擎的当前状态。
-///
-/// 显示的是"这台机器现在到底能不能跑、用的是什么"，比原来那串 `windows · zh` 有用。
 fn engines(app: &OneAsrApp, ink: &Ink) -> Div {
     let (asr, align) = app.engine_status();
     let (asr_resident, align_resident) = app.resident;
@@ -386,8 +341,6 @@ fn engine_chip(
     resident: bool,
     ink: &Ink,
 ) -> Div {
-    // 三选一，不并列：跳过 / 驻留 / 就绪 / 原因。驻留本身就是最强的"可用"信号，
-    // 再叠一句"就绪"只是噪音（用户 2026-11-18 明确不要）。
     let (dot, fg, tail) = if status.skipped.is_some() {
         (ink.faint, ink.faint, t(L::ENGINE_SKIPPED).to_owned())
     } else if resident && status.ready {
@@ -395,8 +348,6 @@ fn engine_chip(
     } else if status.ready {
         (ink.success, ink.success, t(L::ENGINE_READY).to_owned())
     } else {
-        // 没就绪时要答的是"为什么"，但也不能把 core 那句完整错误搬上来：
-        // 它自带"语音识别/对齐"前缀，与左边 chip 的标签重复，一行也写不下。
         let reason = status.reason.as_deref().unwrap_or("");
         let short = crate::i18n::engine_reason(reason).to_owned();
         (ink.warn, ink.warn, short)

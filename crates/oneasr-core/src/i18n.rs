@@ -1,26 +1,11 @@
-//! 界面双语（zh / en）机制 + 本 crate 内产生文案的双语表。
-//!
-//! 设计约束：
-//! - **零依赖、无 key 查找**：每条文案是成对的 [`Str`]，编译期保证 zh/en 同时存在；
-//!   取词用 [`t`]，当前语言是进程级状态（[`set_ui_lang`] / [`ui_lang`]）。
-//! - **管线自产的文案（错误、阶段名、下载进度、统计时长）集中在本文件**；
-//!   界面标签（按钮、区块标题）属于 GUI crate，在其自己的 `i18n` 模块里建表，
-//!   复用本模块的 [`Str`] 与 [`t`]。
-//! - **纯格式化函数显式接收 [`UiLang`] 参数**（如统计时长），不在函数内读全局，
-//!   这样单测无共享状态；全局只在渲染/动作边界与 `Display` 实现里读取。
-//! - 语言设置持久化在 [`crate::settings::Settings::ui_language`]
-//!   （`system` | `zh` | `en`），`system` 表示跟随系统（[`detect_system_lang`]）。
-
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// `Settings::ui_language`：跟随系统。
 pub const UI_LANGUAGE_SYSTEM: &str = "system";
-/// `Settings::ui_language`：中文。
+
 pub const UI_LANGUAGE_ZH: &str = "zh";
-/// `Settings::ui_language`：English。
+
 pub const UI_LANGUAGE_EN: &str = "en";
 
-/// 界面语言。文案只有中英两份，其他系统语言一律落到英文。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UiLang {
     #[default]
@@ -29,8 +14,6 @@ pub enum UiLang {
 }
 
 impl UiLang {
-    /// 从 BCP-47 风格语言代码解析（`zh` / `zh-CN` / `en-US` / `C`…）。
-    /// 非 `zh*` 一律视为英文档。
     pub fn from_code(code: &str) -> UiLang {
         let lower = code.to_ascii_lowercase();
         if lower.starts_with("zh") {
@@ -40,7 +23,6 @@ impl UiLang {
         }
     }
 
-    /// 存进 `Settings::ui_language` 的稳定值。
     pub fn setting_value(self) -> &'static str {
         match self {
             UiLang::Zh => UI_LANGUAGE_ZH,
@@ -49,15 +31,12 @@ impl UiLang {
     }
 }
 
-/// 当前界面语言：`0` = zh，`1` = en（默认中文，启动时由设置覆盖）。
 static UI_LANG: AtomicU8 = AtomicU8::new(0);
 
-/// 设置进程级界面语言（启动时与设置保存成功后调用）。
 pub fn set_ui_lang(lang: UiLang) {
     UI_LANG.store(lang as u8, Ordering::Relaxed);
 }
 
-/// 读取进程级界面语言。渲染与文案构造边界使用；纯函数请改为显式传参。
 pub fn ui_lang() -> UiLang {
     if UI_LANG.load(Ordering::Relaxed) == UiLang::En as u8 {
         UiLang::En
@@ -66,7 +45,6 @@ pub fn ui_lang() -> UiLang {
     }
 }
 
-/// 一条双语文案。zh 与 en 必须成对书写，新增文案缺一不可。
 #[derive(Debug, Clone, Copy)]
 pub struct Str {
     pub zh: &'static str,
@@ -78,10 +56,6 @@ impl Str {
         Self { zh, en }
     }
 
-    /// 显式语言取词：给不读全局语言的纯函数用。
-    ///
-    /// [`t`] 读进程级语言（渲染与文案构造边界用）；被单测引用的格式化函数
-    /// 必须显式收 `UiLang`（这样两种语言都能断言），那一类走这里。
     pub fn get(self, lang: UiLang) -> &'static str {
         match lang {
             UiLang::Zh => self.zh,
@@ -90,7 +64,6 @@ impl Str {
     }
 }
 
-/// 按当前界面语言取词。
 pub fn t(s: Str) -> &'static str {
     match ui_lang() {
         UiLang::Zh => s.zh,
@@ -98,8 +71,6 @@ pub fn t(s: Str) -> &'static str {
     }
 }
 
-/// 归一化 `Settings::ui_language`：只允许 `system` / `zh` / `en`，
-/// 其余（含损坏值）回落 `system`。大小写与常见书写形式都能识别。
 pub fn normalize_ui_language(value: &str) -> String {
     match value.trim().to_ascii_lowercase().as_str() {
         "zh" | "zh-cn" | "zh-hans" => UI_LANGUAGE_ZH.into(),
@@ -108,8 +79,6 @@ pub fn normalize_ui_language(value: &str) -> String {
     }
 }
 
-/// 探测系统语言（首次启动 `ui_language = "system"` 时用）。
-/// 探测失败时保守回退中文。
 pub fn detect_system_lang() -> UiLang {
     match system_lang_code() {
         Some(code) => UiLang::from_code(&code),
@@ -117,21 +86,12 @@ pub fn detect_system_lang() -> UiLang {
     }
 }
 
-// ─── 管线自产文案的双语表 ────────────────────────────────────────────
-//
-// 这些消息在 core 内构造（错误 Display、阶段更新、下载进度、模型校验），
-// 构造时按进程当前语言定格。带参数的句子写成小函数；纯枚举标签在各自
-// 类型的 `label(UiLang)` 方法里。
-
-/// 模型角色名（模型校验 / 完整性错误共用）。
 pub const ROLE_ASR: Str = Str::new("语音识别", "ASR");
-/// 见 [`ROLE_ASR`]。
+
 pub const ROLE_ALIGNER: Str = Str::new("时间轴", "Aligner");
-/// 见 [`ROLE_ASR`]。热词这一路的模型（SenseVoiceSmall，负责第一趟转录 + 召回）。
+
 pub const ROLE_HOTWORD: Str = Str::new("热词模型", "Hotword model");
 
-/// `热词组「{name}」还没有词，先加词或换一个组` /
-/// `Hotword group "{name}" is empty — add words or pick another group`。
 pub fn hotword_group_empty(name: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("热词组「{name}」还没有词，先加词或换一个组"),
@@ -141,15 +101,10 @@ pub fn hotword_group_empty(name: &str) -> String {
     }
 }
 
-/// 保留的默认组（`id == "default"`）没起名时显示的占位名。
 pub const HOTWORD_GROUP_DEFAULT: Str = Str::new("默认", "Default");
-/// 用户新建、还没起名的组显示的占位名。
+
 pub const HOTWORD_GROUP_UNNAMED: Str = Str::new("未命名", "Untitled");
 
-/// 热词组没起名时的占位名（纯函数，显式收语言）。
-///
-/// **不用 `id` 兜底**：`default` / `g1` 是给任务绑定用的稳定标识，出现在 chip、
-/// 下拉和报错里，用户会以为「组名就叫 default」。
 pub fn hotword_group_placeholder(lang: UiLang, is_default: bool) -> &'static str {
     let s = if is_default {
         HOTWORD_GROUP_DEFAULT
@@ -162,21 +117,19 @@ pub fn hotword_group_placeholder(lang: UiLang, is_default: bool) -> &'static str
     }
 }
 
-// ---- AsrError ----
 pub const ERR_IO: Str = Str::new("I/O 错误", "I/O error");
 pub const ERR_MEDIA: Str = Str::new("音频处理错误", "Audio processing error");
 pub const ERR_CANCELLED: Str = Str::new("已取消", "Cancelled");
 
-/// `serve` 收到不认识的子命令 / 空参数。
 pub const CLI_ERR_SERVE_ARGS: Str = Str::new(
     "serve: 任务参数缺失，或子命令未知（只支持 transcribe / align）",
     "serve: missing job args, or unknown subcommand (transcribe / align only)",
 );
 pub const ERR_EMPTY_ALIGNMENT: Str =
     Str::new("打轴后词列表为空", "Word list is empty after alignment");
-/// 见 [`ERR_EMPTY_ALIGNMENT`]。
+
 pub const ERR_EMPTY_TRANSCRIPT: Str = Str::new("文稿是空的", "Transcript is empty");
-/// SRT 块全被剥成了空行——文件在，但没有一条能当字幕的文字。
+
 pub const ERR_TRANSCRIPT_NO_CUES: Str =
     Str::new("SRT 里没有可用的字幕行", "SRT has no usable subtitle lines");
 pub const ERR_TRANSCRIPT_REQUIRES_TIMED_OUTPUT: Str = Str::new(
@@ -187,7 +140,7 @@ pub const ERR_EMPTY_SENTENCE_BOUNDARY: Str = Str::new(
     "断句后字幕为空",
     "Subtitle is empty after sentence segmentation",
 );
-/// TXT 不走断句・字幕那条链，空结果只说转写为空。
+
 pub const ERR_EMPTY_TXT_BODY: Str = Str::new(
     "转写结果为空，没有可写出的文本",
     "Transcription is empty; there is no text to write",
@@ -198,8 +151,6 @@ pub const ERR_READ_DURATION: Str = Str::new(
 );
 pub const ERR_NO_OUTPUT_FORMAT: Str = Str::new("未启用任何输出格式", "No output format is enabled");
 
-/// `语音识别未产生任何有效文本（{n} 段全部为空）`
-/// / `Transcription produced no usable text ({n} segments, all empty)`。
 pub fn empty_transcribe(n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("语音识别未产生任何有效文本（{n} 段全部为空）"),
@@ -207,7 +158,6 @@ pub fn empty_transcribe(n: usize) -> String {
     }
 }
 
-/// `加载语音识别模型失败: {e}` / `Failed to load the ASR model: {e}`。
 pub fn load_asr_failed(e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("加载语音识别模型失败: {e}"),
@@ -215,7 +165,6 @@ pub fn load_asr_failed(e: &str) -> String {
     }
 }
 
-/// `加载时间轴模型失败: {e}` / `Failed to load the aligner model: {e}`。
 pub fn load_aligner_failed(e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("加载时间轴模型失败: {e}"),
@@ -223,7 +172,6 @@ pub fn load_aligner_failed(e: &str) -> String {
     }
 }
 
-/// `加载热词模型失败: {e}` / `Failed to load the hotword model: {e}`。
 pub fn load_rough_asr_failed(e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("加载热词模型失败: {e}"),
@@ -231,7 +179,6 @@ pub fn load_rough_asr_failed(e: &str) -> String {
     }
 }
 
-/// `转写失败 chunk {i}: {e}` / `Transcription failed for chunk {i}: {e}`。
 pub fn transcribe_chunk(i: usize, e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("转写失败 chunk {i}: {e}"),
@@ -239,8 +186,6 @@ pub fn transcribe_chunk(i: usize, e: &str) -> String {
     }
 }
 
-/// `时间轴失败 chunk {i}（{inner}）: {e}`
-/// / `Alignment failed for chunk {i} ({inner}): {e}`。
 pub fn align_chunk(i: usize, inner: &str, e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("打轴失败 chunk {i}（{inner}）: {e}"),
@@ -248,8 +193,6 @@ pub fn align_chunk(i: usize, inner: &str, e: &str) -> String {
     }
 }
 
-/// `{role}模型文件不完整（{missing}）: {dir}`
-/// / `{role} model files are incomplete ({missing}): {dir}`。
 pub fn model_incomplete(role: Str, missing: &str, dir: &str) -> String {
     let name = t(role);
     match ui_lang() {
@@ -258,7 +201,6 @@ pub fn model_incomplete(role: Str, missing: &str, dir: &str) -> String {
     }
 }
 
-/// `[{stage}] I/O 错误: {e}` / `[{stage}] I/O error: {e}`。
 pub fn stage_io_error(stage: &str, e: &std::io::Error) -> String {
     match ui_lang() {
         UiLang::Zh => format!("[{stage}] I/O 错误: {e}"),
@@ -266,11 +208,6 @@ pub fn stage_io_error(stage: &str, e: &std::io::Error) -> String {
     }
 }
 
-/// `{start}–{end}s 这段解码不完整（复读截断），切成小块也救不回来；该段字幕可能漏字`
-/// / `{start}–{end}s decoded incompletely (repetition cut-off); smaller windows did not
-/// recover it, so this span may be missing lines`。
-///
-/// 只在“撞顶/复读 + 切碎重试也没救回来”时出现——这时宁可告警，也不能静默丢掉几十秒台词。
 pub fn asr_span_incomplete(start: f64, end: f64) -> String {
     match ui_lang() {
         UiLang::Zh => format!(
@@ -283,9 +220,6 @@ pub fn asr_span_incomplete(start: f64, end: f64) -> String {
     }
 }
 
-// ---- 模型目录校验 ----
-
-/// `{role} 模型目录不存在: {dir}` / `{role} model folder not found: {dir}`。
 pub fn model_dir_missing(role: Str, dir: &std::path::Path) -> String {
     let name = t(role);
     match ui_lang() {
@@ -294,7 +228,6 @@ pub fn model_dir_missing(role: Str, dir: &std::path::Path) -> String {
     }
 }
 
-/// `{name}（不存在）` / `{name} (missing)`。
 pub fn file_missing(name: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{name}（不存在）"),
@@ -302,7 +235,6 @@ pub fn file_missing(name: &str) -> String {
     }
 }
 
-/// `{name}（{actual}/{expected} 字节）` / `{name} ({actual}/{expected} bytes)`。
 pub fn file_size_mismatch(name: &str, actual: u64, expected: u64) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{name}（{actual}/{expected} 字节）"),
@@ -310,7 +242,6 @@ pub fn file_size_mismatch(name: &str, actual: u64, expected: u64) -> String {
     }
 }
 
-/// `{name} (过小: {len} 字节)` / `{name} (too small: {len} bytes)`。
 pub fn file_too_small(name: &str, len: u64) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{name} (过小: {len} 字节)"),
@@ -318,7 +249,6 @@ pub fn file_too_small(name: &str, len: u64) -> String {
     }
 }
 
-/// `{name} (不存在)` / `{name} (not found)`。
 pub fn file_absent(name: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{name} (不存在)"),
@@ -326,7 +256,6 @@ pub fn file_absent(name: &str) -> String {
     }
 }
 
-/// `{names}… (共 {total} 项)` / `{names}… ({total} in total)`。
 pub fn missing_summary(names: &str, total: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{names}… (共 {total} 项)"),
@@ -334,7 +263,6 @@ pub fn missing_summary(names: &str, total: usize) -> String {
     }
 }
 
-/// weight_map 为空的提示（文件名前缀通用，无需翻译文件名本身）。
 pub fn weight_map_empty() -> String {
     match ui_lang() {
         UiLang::Zh => "model.safetensors.index.json (weight_map 为空)".into(),
@@ -342,10 +270,6 @@ pub fn weight_map_empty() -> String {
     }
 }
 
-// ---- 引擎 ----
-
-/// `显卡设备丢失（驱动已重置），已自动改用 CPU 重跑本次任务（速度明显变慢）`
-/// / `The GPU device was lost (the driver was reset); re-running this task on CPU (much slower)`。
 pub fn gpu_device_lost_retry_cpu() -> String {
     match ui_lang() {
         UiLang::Zh => "显卡设备丢失（驱动已重置），已自动改用 CPU 重跑本次任务（速度明显变慢）".into(),
@@ -356,8 +280,6 @@ pub fn gpu_device_lost_retry_cpu() -> String {
     }
 }
 
-/// `ONEASR_DEVICE 无效（{spec}）: {e}` / `Invalid ONEASR_DEVICE ({spec}): {e}`
-/// （设备选择 spec 解析失败——显式指定的卡名/runtime 拼错时直接报错，不静默回退）。
 pub fn device_spec_invalid(spec: &str, e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("ONEASR_DEVICE 无效（{spec}）: {e}"),
@@ -365,7 +287,6 @@ pub fn device_spec_invalid(spec: &str, e: &str) -> String {
     }
 }
 
-/// `音频路径非 UTF-8` / `Audio path is not valid UTF-8`。
 pub fn audio_path_not_utf8() -> &'static str {
     match ui_lang() {
         UiLang::Zh => "音频路径非 UTF-8",
@@ -373,7 +294,6 @@ pub fn audio_path_not_utf8() -> &'static str {
     }
 }
 
-/// `时间轴模型被占用` / `The aligner is busy`。
 pub fn aligner_busy() -> &'static str {
     match ui_lang() {
         UiLang::Zh => "时间轴模型被占用",
@@ -381,8 +301,6 @@ pub fn aligner_busy() -> &'static str {
     }
 }
 
-/// `未检测到可用 GPU（需要已安装的显卡驱动）`
-/// / `No usable GPU detected (an installed graphics driver is required)`。
 pub fn no_gpu_detected() -> String {
     match ui_lang() {
         UiLang::Zh => "未检测到可用 GPU（需要已安装的显卡驱动）".into(),
@@ -390,8 +308,6 @@ pub fn no_gpu_detected() -> String {
     }
 }
 
-/// `{e}。GPU 加速需要已安装的显卡驱动；或在设置中改用 CPU`
-/// / `{e}. GPU acceleration requires an installed graphics driver; or switch to CPU in Settings`。
 pub fn gpu_forced_but_unavailable(e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{e}。GPU 加速需要已安装的显卡驱动；或在设置中改用 CPU"),
@@ -401,7 +317,6 @@ pub fn gpu_forced_but_unavailable(e: &str) -> String {
     }
 }
 
-/// `加载语音识别模型失败: {e}{probe_hint}…`（GPU 装载失败的完整指引）。
 pub fn asr_gpu_load_failed(e: &str, probe_hint: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!(
@@ -417,7 +332,6 @@ pub fn asr_gpu_load_failed(e: &str, probe_hint: &str) -> String {
     }
 }
 
-/// `（{gpu}）` / ` ({gpu})`（GPU 装载失败信息里的探测提示括号）。
 pub fn gpu_probe_hint(gpu: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("（{gpu}）"),
@@ -425,11 +339,6 @@ pub fn gpu_probe_hint(gpu: &str) -> String {
     }
 }
 
-// ---- 文稿读取（编码） ----
-
-/// `读不了 {path}: {e}` / `Cannot read {path}: {e}`。
-///
-/// IO 错误的底层文本（系统给的）原样带上，只翻译外框。
 pub fn transcript_read_failed(path: &std::path::Path, e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("读不了 {}: {e}", path.display()),
@@ -437,7 +346,6 @@ pub fn transcript_read_failed(path: &std::path::Path, e: &str) -> String {
     }
 }
 
-/// `不是支持的文稿格式: {path}` / `Unsupported transcript format: {path}`。
 pub fn transcript_extension_unsupported(path: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!("不是支持的文稿格式: {}", path.display()),
@@ -445,12 +353,6 @@ pub fn transcript_extension_unsupported(path: &std::path::Path) -> String {
     }
 }
 
-/// `看不懂 {} 的编码：既不是 UTF-8，也不是 GBK/GB18030；内容也可能已损坏；请用 UTF-8 另存后重试`
-/// / `Cannot decode {}: it is neither UTF-8 nor GBK/GB18030, or the content is damaged; re-save it as UTF-8 and retry`。
-///
-/// 「另存为 UTF-8」是用户手上唯一有效的动作，所以必须写进文案，而不是只说
-/// 「解码失败」——那等于让用户自己猜下一步。「可能已损坏」半句是为带 BOM 的
-/// UTF-16 / UTF-8 准备的：它编码是判断出来了的，只是内容有半截。
 pub fn transcript_encoding_unknown(path: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!(
@@ -464,8 +366,6 @@ pub fn transcript_encoding_unknown(path: &std::path::Path) -> String {
     }
 }
 
-/// `{} 是 UTF-32 编码，不支持；请另存为 UTF-8`
-/// / `{} is UTF-32, which is not supported; re-save it as UTF-8`。
 pub fn transcript_utf32_unsupported(path: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{} 是 UTF-32 编码，不支持；请另存为 UTF-8", path.display()),
@@ -476,8 +376,6 @@ pub fn transcript_utf32_unsupported(path: &std::path::Path) -> String {
     }
 }
 
-/// `{} 不像文本文件（里面有 NUL 字节）`
-/// / `{} does not look like a text file (it contains NUL bytes)`。
 pub fn transcript_not_text(path: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{} 不像文本文件（里面有 NUL 字节）", path.display()),
@@ -488,10 +386,6 @@ pub fn transcript_not_text(path: &std::path::Path) -> String {
     }
 }
 
-// ---- 下载进度 ----
-
-/// `{file}: {msg}（已尝试 {n} 次，可再次点击下载续传）`
-/// / `{file}: {msg} (tried {n} times — click download again to resume)`。
 pub fn dl_file_retries_exhausted(file: &str, msg: &str, n: u32) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{file}: {msg}（已尝试 {n} 次，可再次点击下载续传）"),
@@ -499,12 +393,10 @@ pub fn dl_file_retries_exhausted(file: &str, msg: &str, n: u32) -> String {
     }
 }
 
-/// `{name}（{actual}/{expected} 字节）` / `{name} ({actual}/{expected} bytes)`（下载校验）。
 pub fn dl_size_mismatch(name: &str, actual: u64, expected: u64) -> String {
     file_size_mismatch(name, actual, expected)
 }
 
-/// `文件缺失或损坏: {list}` / `Missing or corrupted files: {list}`。
 pub fn dl_files_missing(list: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("文件缺失或损坏: {list}"),
@@ -512,8 +404,6 @@ pub fn dl_files_missing(list: &str) -> String {
     }
 }
 
-/// `服务器拒绝断点续传（HTTP 416），已重置`
-/// / `Server rejected resume (HTTP 416) — restarted`。
 pub fn dl_resume_rejected() -> String {
     match ui_lang() {
         UiLang::Zh => "服务器拒绝断点续传（HTTP 416），已重置".into(),
@@ -521,8 +411,6 @@ pub fn dl_resume_rejected() -> String {
     }
 }
 
-/// `服务器返回了错误的续传偏移，已重置`
-/// / `Server returned a wrong resume offset — restarted`。
 pub fn dl_resume_offset_invalid() -> String {
     match ui_lang() {
         UiLang::Zh => "服务器返回了错误的续传偏移，已重置".into(),
@@ -530,7 +418,6 @@ pub fn dl_resume_offset_invalid() -> String {
     }
 }
 
-/// `文件不完整（{have}/{expected} 字节）` / `File incomplete ({have}/{expected} bytes)`。
 pub fn dl_incomplete(have: u64, expected: u64) -> String {
     match ui_lang() {
         UiLang::Zh => format!("文件不完整（{have}/{expected} 字节）"),
@@ -538,8 +425,6 @@ pub fn dl_incomplete(have: u64, expected: u64) -> String {
     }
 }
 
-/// `SHA-256 校验失败，已删除并重新下载`
-/// / `SHA-256 mismatch — deleted and re-downloading`。
 pub fn dl_sha256_reset() -> String {
     match ui_lang() {
         UiLang::Zh => "SHA-256 校验失败，已删除并重新下载".into(),
@@ -547,8 +432,6 @@ pub fn dl_sha256_reset() -> String {
     }
 }
 
-/// `model.safetensors 或 model.safetensors.index.json`
-/// / `model.safetensors or model.safetensors.index.json`。
 pub fn weight_file_missing() -> String {
     match ui_lang() {
         UiLang::Zh => "model.safetensors 或 model.safetensors.index.json".into(),
@@ -556,11 +439,6 @@ pub fn weight_file_missing() -> String {
     }
 }
 
-/// `找不到可写的数据目录（…），设置未保存`
-/// / `Cannot find a writable data directory (…) — settings were not saved`。
-///
-/// `reason` 是 [`crate::paths::DataRootError::message`] 的英文技术原因（哪个
-/// 环境变量缺失），两种语言都原样带上，用户照着补环境变量即可。
 pub fn settings_no_writable_dir(reason: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("找不到可写的数据目录（{reason}），设置未保存"),
@@ -570,8 +448,6 @@ pub fn settings_no_writable_dir(reason: &str) -> String {
     }
 }
 
-/// `warning: --no-srt 需要配合 --txt；已保留 SRT 输出`
-/// / `warning: --no-srt requires --txt; SRT output stays enabled`。
 pub fn cli_no_srt_warning() -> &'static str {
     match ui_lang() {
         UiLang::Zh => "warning: --no-srt 需要配合 --txt；已保留 SRT 输出",
@@ -579,15 +455,6 @@ pub fn cli_no_srt_warning() -> &'static str {
     }
 }
 
-// ─── CLI（oneasr-cli）自产文案的双语表 ──────────────────────────────
-//
-// `oneasr-cli` 随安装包发货，是用户可见入口，所以 **CLI 的每一条输出（用法、
-// 参数校验错误、运行摘要、诊断行）都从这里取词**，bin 里不再出现硬编码文案。
-// 不一致的地方才是真正的例外：`lang=` / `wall=` / `chars=` 这类键值摘要的键名
-// 就是 flag 名，`--- ASR TEXT ---` 是定位标记，两种语言文本一致，但仍集中
-// 定义在这里，保证「所有 CLI 输出只有一个来源」。
-
-/// `--help` 全文；两种语言各一份，成对维护。
 pub fn cli_help() -> &'static str {
     match ui_lang() {
         UiLang::Zh => CLI_HELP_ZH,
@@ -1104,7 +971,6 @@ download 进度（每行都是一整行，这里为排版折行）：
   oneasr-cli asr-chunk --wav runs\\x\\input_16k.wav --start 722 --end 843 --language zh
   oneasr-cli render --timeline output\\clip.timeline.json --preset short --output output";
 
-/// `=== OneAsr CLI · 重渲染 ===` / `=== OneAsr CLI · render ===`。
 pub fn cli_render_banner() -> &'static str {
     match ui_lang() {
         UiLang::Zh => "=== OneAsr CLI · 重渲染 ===",
@@ -1112,12 +978,10 @@ pub fn cli_render_banner() -> &'static str {
     }
 }
 
-/// 见 [`CLI_KV_INPUT`]。
 pub const CLI_KV_TIMELINE: Str = Str::new("时间轴:  ", "timeline: ");
-/// 见 [`CLI_KV_INPUT`]。
+
 pub const CLI_KV_TRANSCRIPT: Str = Str::new("文稿:    ", "transcript:");
 
-/// `=== OneAsr CLI · 文稿匹配 ===` / `=== OneAsr CLI · align ===`。
 pub fn cli_align_banner() -> &'static str {
     match ui_lang() {
         UiLang::Zh => "=== OneAsr CLI · 文稿匹配 ===",
@@ -1125,7 +989,6 @@ pub fn cli_align_banner() -> &'static str {
     }
 }
 
-/// `— {lines} 行 · {chars} 字{ignored}`，括号里那句只在 SRT 出现：原时间轴被丢了。
 pub fn cli_transcript_loaded(lines: usize, chars: usize, ignored: bool) -> String {
     let dropped = match (ui_lang(), ignored) {
         (UiLang::Zh, true) => "（已忽略原时间轴，将重新打轴）",
@@ -1138,7 +1001,6 @@ pub fn cli_transcript_loaded(lines: usize, chars: usize, ignored: bool) -> Strin
     }
 }
 
-/// `重渲染失败: {e}` / `render failed: {e}`。
 pub fn cli_render_failed(e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("重渲染失败: {e}"),
@@ -1146,7 +1008,6 @@ pub fn cli_render_failed(e: &str) -> String {
     }
 }
 
-/// `.{ext} 是空的，没有写出` / `.{ext} came out empty; nothing written`。
 pub fn cli_render_empty(ext: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!(".{ext} 是空的，没有写出"),
@@ -1154,7 +1015,6 @@ pub fn cli_render_empty(ext: &str) -> String {
     }
 }
 
-/// `读不了时间轴: {e}` / `cannot read timeline: {e}`。
 pub fn cli_timeline_read_failed(e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("读不了时间轴: {e}"),
@@ -1162,8 +1022,6 @@ pub fn cli_timeline_read_failed(e: &str) -> String {
     }
 }
 
-/// `未知的分段时长：{raw}（可选 short | standard | loose）`
-/// / `Unknown segment length: {raw} (choose short | standard | loose)`。
 pub fn cli_preset_unknown(raw: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("未知的分段时长：{raw}（可选 short | standard | loose）"),
@@ -1171,8 +1029,6 @@ pub fn cli_preset_unknown(raw: &str) -> String {
     }
 }
 
-/// `未知的中文字形：{raw}（可选 original | simplified | traditional）`
-/// / `Unknown Chinese script: {raw} (choose original | simplified | traditional)`。
 pub fn cli_script_unknown(raw: &str) -> String {
     match ui_lang() {
         UiLang::Zh => {
@@ -1184,11 +1040,6 @@ pub fn cli_script_unknown(raw: &str) -> String {
     }
 }
 
-/// `文稿按 {name} 读取（不是 UTF-8；字不对就另存为 UTF-8）`
-/// / `transcript read as {name} (not UTF-8; re-save it as UTF-8 if the text looks wrong)`。
-///
-/// GB18030 / UTF-16 是**换过码**的：靠 BOM 猜、或靠 GB18030 兑下来，都有猜
-/// 错的可能（Shift_JIS 就是典型）。说一句比不说好——用户至少知道字是从哪来的。
 pub fn cli_transcript_encoding(name: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("文稿按 {name} 读取（不是 UTF-8；字不对就另存为 UTF-8）"),
@@ -1198,11 +1049,6 @@ pub fn cli_transcript_encoding(name: &str) -> String {
     }
 }
 
-/// `align 需要带时间轴的产物：SRT 或 ASS 至少启用一个（--no-srt 只能与 --ass 同用）`
-/// / `align needs a timestamped output: enable SRT or ASS (--no-srt is only valid with --ass)`。
-///
-/// 用法错（退出码 2），不是「模型没就绪」：文稿匹配的产物必须带时间轴，
-/// 判据在 [`crate::settings::timed_output_selected`]。
 pub fn cli_align_needs_timed_output() -> &'static str {
     match ui_lang() {
         UiLang::Zh => {
@@ -1214,11 +1060,6 @@ pub fn cli_align_needs_timed_output() -> &'static str {
     }
 }
 
-/// 文稿匹配只吃 CTC 时间轴模型目录。
-///
-/// 把 Qwen3-ForcedAligner 那种目录传给 `--aligner-model-dir` 时，CTC 引擎会去解析
-/// 它的 config，报 `missing field conv_dim`，再被包成「加载语音识别模型失败」——
-/// 三个词全都指向错误的方向（模型没坏、配置没坏、也不是识别模型）。
 pub fn cli_align_needs_ctc_dir(dir: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!(
@@ -1232,8 +1073,6 @@ pub fn cli_align_needs_ctc_dir(dir: &std::path::Path) -> String {
     }
 }
 
-/// `未知的时间轴引擎：{raw}（可选 ctc | qwen，或完整目录名）`
-/// / `Unknown aligner engine: {raw} (choose ctc | qwen, or an exact directory name)`。
 pub fn cli_aligner_unknown(raw: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("未知的时间轴引擎：{raw}（可选 ctc | qwen，或完整目录名）"),
@@ -1243,8 +1082,6 @@ pub fn cli_aligner_unknown(raw: &str) -> String {
     }
 }
 
-/// `未知的识别模型：{raw}（可选 0.6b | 1.7b，或完整目录名）`
-/// / `Unknown ASR model: {raw} (choose 0.6b | 1.7b, or an exact directory name)`。
 pub fn cli_asr_unknown(raw: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("未知的识别模型：{raw}（可选 0.6b | 1.7b，或完整目录名）"),
@@ -1254,28 +1091,18 @@ pub fn cli_asr_unknown(raw: &str) -> String {
     }
 }
 
-/// `--hotwords` 即席词表在 `HotwordRun.group_name` 里的名字（banner 不回显
-/// 组名，见 [`cli_hotword_run`]；这个只服务「空词表」那条报错文案）。
 pub const CLI_HOTWORD_INLINE: Str = Str::new("命令行", "inline");
 
-/// `align` 整个跳过识别阶段（文字来自文稿），热词旗标对它没有作用。
 pub const CLI_ALIGN_HOTWORDS_IGNORED: Str = Str::new(
     "align 不跑识别阶段，热词对它没有作用（已忽略）",
     "align skips recognition, so hotwords have no effect here (ignored)",
 );
 
-/// 文稿模式的字幕文字就是文稿本身，打轴之后不再改字，所以 `align --beautify`
-/// 没有作用。美化要提前到文稿上做（`transcript polish` / GUI 面板的「美化字幕」）。
 pub const CLI_ALIGN_BEAUTIFY_IGNORED: Str = Str::new(
     "align 不改文稿的字（字幕就是你的原文），--beautify 已忽略；要美化请先对文稿跑 transcript polish",
     "align never rewrites your transcript (the subtitle IS your text), so --beautify is ignored; run `transcript polish` on the transcript instead",
 );
 
-/// `--hotword-group` 找不到组：把**可用组全列出来**（id + 显示名），
-/// 用户照着改就行。
-///
-/// `options` 是 [`crate::hotword::HotwordStore::menu_options`] 的形状
-/// `(id, 显示名)`。分隔符与括号两种语言各一套。
 pub fn cli_hotword_group_unknown(query: &str, options: &[(String, String)]) -> String {
     let zh = matches!(ui_lang(), UiLang::Zh);
     let list = options
@@ -1296,11 +1123,6 @@ pub fn cli_hotword_group_unknown(query: &str, options: &[(String, String)]) -> S
     }
 }
 
-/// `热词组「{query}」不适用于 {source}`
-/// / `hotword group "{query}" does not apply to {source}`。
-///
-/// 组带语言标签（中文 / English）时，命令行点名一个不匹配的组要说清楚，
-/// 不能静默当作「没用热词」。
 pub fn cli_hotword_group_language_mismatch(query: &str, source: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("热词组「{query}」不适用于 {source}"),
@@ -1308,8 +1130,6 @@ pub fn cli_hotword_group_language_mismatch(query: &str, source: &str) -> String 
     }
 }
 
-/// `热词组「{query}」有重名，用 id 指名：{ids}`
-/// / `hotword group "{query}" is ambiguous — use an id: {ids}`。
 pub fn cli_hotword_group_ambiguous(query: &str, ids: &[&str]) -> String {
     let zh = matches!(ui_lang(), UiLang::Zh);
     let list = ids.join(if zh { "、" } else { ", " });
@@ -1320,8 +1140,6 @@ pub fn cli_hotword_group_ambiguous(query: &str, ids: &[&str]) -> String {
     }
 }
 
-/// `--hotword-group 与 --hotwords 只能给一个` /
-/// `pass only one of --hotword-group and --hotwords`。
 pub fn cli_hotwords_both_flags() -> &'static str {
     match ui_lang() {
         UiLang::Zh => "--hotword-group 与 --hotwords 只能给一个",
@@ -1329,8 +1147,6 @@ pub fn cli_hotwords_both_flags() -> &'static str {
     }
 }
 
-/// `--hotwords 解析后没有词条（按逗号或换行分隔）` /
-/// `--hotwords contains no words after parsing (comma or newline separated)`。
 pub fn cli_hotwords_empty() -> &'static str {
     match ui_lang() {
         UiLang::Zh => "--hotwords 解析后没有词条（按逗号或换行分隔）",
@@ -1338,12 +1154,6 @@ pub fn cli_hotwords_empty() -> &'static str {
     }
 }
 
-/// 运行摘要里的热词行：`热词:    64 条` / `hotwords: 64 words`。
-///
-/// **只报条数，不回显组名**：banner 是常规输出（会进日志、会被贴出去），
-/// 组名是用户内容（「客户A」「某某项目」都可能），不该在这里复读；用户自己
-/// 命令行上写了哪个组，自己知道。需要指名道姓的是**错误路径**——找不到组、
-/// 重名、空组——那些地方用户必须知道说的是谁。
 pub fn cli_hotword_run(words: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("热词:    {words} 条"),
@@ -1351,7 +1161,6 @@ pub fn cli_hotword_run(words: usize) -> String {
     }
 }
 
-/// 热词库读取异常（迁移 / 自愈 / 坏文件的原因摘要），配合 [`cli_warn`]。
 pub fn cli_hotword_store_issue(summary: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("热词库读取异常：{summary}"),
@@ -1359,7 +1168,6 @@ pub fn cli_hotword_store_issue(summary: &str) -> String {
     }
 }
 
-/// 语言不支持时的跳过提示（配合 [`cli_warn`]）：选了组也不会生效，必须说出来。
 pub fn cli_hotwords_language_skipped(language: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("热词已跳过：「{language}」不使用热词（只接中文）"),
@@ -1371,7 +1179,6 @@ pub fn cli_hotwords_language_skipped(language: &str) -> String {
     }
 }
 
-/// `未知命令: {other}` / `unknown command: {other}`。
 pub fn cli_unknown_command(other: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("未知命令: {other}"),
@@ -1379,7 +1186,6 @@ pub fn cli_unknown_command(other: &str) -> String {
     }
 }
 
-/// `缺少必需参数 {name}` / `missing required {name}`。
 pub fn cli_missing_required(name: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("缺少必需参数 {name}"),
@@ -1387,7 +1193,6 @@ pub fn cli_missing_required(name: &str) -> String {
     }
 }
 
-/// `{flag} 必须是数字（秒）` / `{flag} must be a number (seconds)`。
 pub fn cli_flag_not_number(flag: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{flag} 必须是数字（秒）"),
@@ -1395,7 +1200,6 @@ pub fn cli_flag_not_number(flag: &str) -> String {
     }
 }
 
-/// `--end 必须大于 --start` / `--end must be > --start`。
 pub fn cli_end_before_start() -> &'static str {
     match ui_lang() {
         UiLang::Zh => "--end 必须大于 --start",
@@ -1403,7 +1207,6 @@ pub fn cli_end_before_start() -> &'static str {
     }
 }
 
-/// `找不到输入文件: {path}` / `input not found: {path}`。
 pub fn cli_input_not_found(path: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!("找不到输入文件: {}", path.display()),
@@ -1411,7 +1214,6 @@ pub fn cli_input_not_found(path: &std::path::Path) -> String {
     }
 }
 
-/// `找不到 wav 文件: {path}` / `wav not found: {path}`。
 pub fn cli_wav_not_found(path: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!("找不到 wav 文件: {}", path.display()),
@@ -1419,7 +1221,6 @@ pub fn cli_wav_not_found(path: &std::path::Path) -> String {
     }
 }
 
-/// `--app-root 不是目录: {path}` / `--app-root not a directory: {path}`。
 pub fn cli_app_root_not_dir(path: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!("--app-root 不是目录: {}", path.display()),
@@ -1427,11 +1228,6 @@ pub fn cli_app_root_not_dir(path: &std::path::Path) -> String {
     }
 }
 
-/// `--data-root 已存在但不是目录: {path}`
-/// / `--data-root exists but is not a directory: {path}`。
-///
-/// 不存在的目录是合法的（第一次运行会在那里建 `models/`），只有"存在但不是
-/// 目录"才是参数错误。
 pub fn cli_data_root_not_dir(path: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!("--data-root 已存在但不是目录: {}", path.display()),
@@ -1442,7 +1238,6 @@ pub fn cli_data_root_not_dir(path: &std::path::Path) -> String {
     }
 }
 
-/// `=== OneAsr CLI · 下载模型 ===` / `=== OneAsr CLI · download ===`。
 pub fn cli_download_banner() -> &'static str {
     match ui_lang() {
         UiLang::Zh => "=== OneAsr CLI · 下载模型 ===",
@@ -1450,16 +1245,10 @@ pub fn cli_download_banner() -> &'static str {
     }
 }
 
-/// 摘要行里的模型 id（值是目录名，不是路径）。见 [`CLI_KV_INPUT`]。
 pub const CLI_KV_MODEL: Str = Str::new("模型:    ", "model:   ");
-/// 摘要行里新权重的落点目录。见 [`CLI_KV_INPUT`]。
+
 pub const CLI_KV_TARGET: Str = Str::new("落点:    ", "target:  ");
 
-/// `未知的模型：{raw}（可选 …，或完整目录名）`
-/// / `Unknown model: {raw} (choose …, or an exact directory name)`。
-///
-/// 列出的就是 `download --model` 认的全部友好写法；其余名字一律拒绝，**不猜默认
-/// 值**——`--asr` 猜错只是跑错型号，下载猜错是下错几个 GB。
 pub fn cli_download_unknown(raw: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!(
@@ -1471,7 +1260,6 @@ pub fn cli_download_unknown(raw: &str) -> String {
     }
 }
 
-/// `检查已装模型: {model}` / `checking the installed model: {model}`。
 pub fn cli_download_verifying(model: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("检查已装模型: {model}"),
@@ -1479,8 +1267,6 @@ pub fn cli_download_verifying(model: &str) -> String {
     }
 }
 
-/// `已存在且校验通过: {model} → {dir}（不重新下载）`
-/// / `already complete and verified: {model} → {dir} (not downloading again)`。
 pub fn cli_download_already(model: &str, dir: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!(
@@ -1494,10 +1280,6 @@ pub fn cli_download_already(model: &str, dir: &std::path::Path) -> String {
     }
 }
 
-/// 人读的进度行：`[下载] 名称 50% 1.00 GB / 2.00 GB（8.0 MB/s）`
-/// / `[download] name 50% 1.00 GB / 2.00 GB (8.0 MB/s)`。
-///
-/// 总量或速度未知（0）时对应片段整段不出现——不编造一个 0。
 pub fn cli_download_progress(model: &str, done: u64, total: u64, speed: u64) -> String {
     let mut body = model.to_string();
     if let Some(pct) = percent_of(done, total) {
@@ -1520,7 +1302,6 @@ pub fn cli_download_progress(model: &str, done: u64, total: u64, speed: u64) -> 
     }
 }
 
-/// `下载完成: {model} → {dir}` / `download complete: {model} → {dir}`。
 pub fn cli_download_done(model: &str, dir: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!("下载完成: {model} → {}", dir.display()),
@@ -1528,7 +1309,6 @@ pub fn cli_download_done(model: &str, dir: &std::path::Path) -> String {
     }
 }
 
-/// `下载失败: {model}：{e}` / `download failed: {model}: {e}`。
 pub fn cli_download_failed(model: &str, e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("下载失败: {model}：{e}"),
@@ -1536,8 +1316,6 @@ pub fn cli_download_failed(model: &str, e: &str) -> String {
     }
 }
 
-/// `模型目录不可写: {dir}（{e}）`
-/// / `model directory is not writable: {dir} ({e})`。
 pub fn cli_download_dir_not_writable(dir: &std::path::Path, e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("模型目录不可写: {}（{e}）", dir.display()),
@@ -1545,7 +1323,6 @@ pub fn cli_download_dir_not_writable(dir: &std::path::Path, e: &str) -> String {
     }
 }
 
-/// `下载已取消: {model}` / `download cancelled: {model}`。
 pub fn cli_download_cancelled(model: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("下载已取消: {model}"),
@@ -1553,14 +1330,6 @@ pub fn cli_download_cancelled(model: &str) -> String {
     }
 }
 
-/// 机器可读的进度行（`download` 的 stdout 契约，格式见 [`cli_help`]）：
-/// `[download] state=… model=… done=… total=… [pct=…] [speed=…] [dir="…"]`。
-///
-/// **键名与顺序是契约**：两种语言逐字相同，新增字段一律往后加。
-/// - `pct` 只在总量已知（total > 0）时出现，算法与
-///   [`DownloadProgress::percent`](crate::model::DownloadProgress::percent) 同一口径；
-/// - `speed` 只在 core 的进度回调给了非零速度时出现（单位 B/s）；
-/// - `dir` 只在终态（done / error）出现，加引号是因为路径里可能有空格。
 pub fn cli_download_event(
     state: &str,
     model: &str,
@@ -1581,8 +1350,6 @@ pub fn cli_download_event(
         line.push_str(&format!(" dir=\"{}\"", dir.display()));
     }
     if let Some(message) = message {
-        // 机器行必须始终是一行：换行、引号会把上层解析搞坏。错误原文里的
-        // 换行折成空格，引号换成单引号，长度上限 300 字符。
         let one_line: String = message
             .replace(['\r', '\n'], " ")
             .replace('"', "'")
@@ -1594,16 +1361,10 @@ pub fn cli_download_event(
     line
 }
 
-/// 进度百分比：0-100 夹紧，总量未知（0）时不报——与
-/// [`DownloadProgress::percent`](crate::model::DownloadProgress::percent) 同一条算法
-/// （那边服务界面，这边服务命令行，规则只有这一条）。
 fn percent_of(done: u64, total: u64) -> Option<f32> {
     (total > 0).then(|| ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0) as f32)
 }
 
-/// 人类可读的字节数：`1.00 GB` / `345.6 MB` / `12 KB` / `987 B`。
-///
-/// 单位（GB/MB/KB）是国际写法，两种语言相同；小数位与界面上的速度显示同一口径。
 fn human_bytes(n: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
@@ -1620,12 +1381,6 @@ fn human_bytes(n: u64) -> String {
     }
 }
 
-// ─── CLI：status / probe（机器可读优先，人读走 stderr） ──────────────
-//
-// 这两个子命令是给上层壳用的：它只解析 stdout 上的 JSON，人读摘要一律走 stderr
-// （与 download 同一约定）。所以下面的文案只服务「没有 --json 时」那一眼。
-
-/// `=== OneAsr CLI · 状态 ===` / `=== OneAsr CLI · status ===`。
 pub fn cli_status_banner() -> &'static str {
     match ui_lang() {
         UiLang::Zh => "=== OneAsr CLI · 状态 ===",
@@ -1633,22 +1388,20 @@ pub fn cli_status_banner() -> &'static str {
     }
 }
 
-/// 见 [`CLI_KV_INPUT`]：版本号（跟 Cargo.toml 的 workspace 版本走）。
 pub const CLI_KV_VERSION: Str = Str::new("版本:    ", "version: ");
-/// 见 [`CLI_KV_INPUT`]：模型根目录（`{data-root}/models`）。
+
 pub const CLI_KV_MODELS_ROOT: Str = Str::new("模型库:  ", "models:  ");
-/// 见 [`CLI_KV_INPUT`]：推理后端。
+
 pub const CLI_KV_BACKEND: Str = Str::new("后端:    ", "backend: ");
-/// 见 [`CLI_KV_INPUT`]：识别语言。
+
 pub const CLI_KV_LANGUAGE: Str = Str::new("语言:    ", "language:");
-/// 见 [`CLI_KV_INPUT`]：界面语言（已解析成 zh / en，不会是 system）。
+
 pub const CLI_KV_UI_LANGUAGE: Str = Str::new("界面语言:", "ui:      ");
-/// 见 [`CLI_KV_INPUT`]：支持的音视频扩展名（`status --json` 的 `media_exts`）。
+
 pub const CLI_KV_MEDIA_EXTS: Str = Str::new("媒体扩展:", "media:   ");
-/// 见 [`CLI_KV_INPUT`]：开跑门禁的结论。
+
 pub const CLI_KV_CAN_START: Str = Str::new("开跑:    ", "can_start:");
 
-/// `[模型]` / `[models]` —— status 人读输出的模型小节标题。
 pub fn cli_status_models_header() -> &'static str {
     match ui_lang() {
         UiLang::Zh => "[模型]",
@@ -1656,7 +1409,6 @@ pub fn cli_status_models_header() -> &'static str {
     }
 }
 
-/// `[可选模型]` / `[catalog]`。
 pub fn cli_status_catalog_header() -> &'static str {
     match ui_lang() {
         UiLang::Zh => "[可选模型]",
@@ -1664,7 +1416,6 @@ pub fn cli_status_catalog_header() -> &'static str {
     }
 }
 
-/// 就绪 / 未就绪标签（模型行与 catalog 行共用一份）。
 fn ready_tag(ready: bool) -> &'static str {
     match (ready, ui_lang()) {
         (true, UiLang::Zh) => "就绪  ",
@@ -1674,10 +1425,6 @@ fn ready_tag(ready: bool) -> &'static str {
     }
 }
 
-/// 一行模型槽位：`asr       就绪  Qwen3-ASR-0.6B-hf  D:\…`。
-///
-/// 未就绪时打印**原因**而不是目录 —— 那才是要修的东西；目录在 JSON 里，
-/// 上层要看随时能拿（人读这一眼只回答「缺什么」）。
 pub fn cli_model_row(
     role: &str,
     id: &str,
@@ -1691,12 +1438,10 @@ pub fn cli_model_row(
     }
 }
 
-/// catalog 的一行：`asr       就绪  Qwen3-ASR-0.6B-hf`。
 pub fn cli_catalog_row(kind: &str, id: &str, ready: bool) -> String {
     format!("{kind:<10} {} {id}", ready_tag(ready))
 }
 
-/// 门禁结论：`可以开跑` / `开不了跑：{reason}`。
 pub fn cli_can_start_line(ok: bool, reason: Option<&str>) -> String {
     match (ui_lang(), ok, reason) {
         (UiLang::Zh, true, _) => "可以开跑".to_string(),
@@ -1708,15 +1453,12 @@ pub fn cli_can_start_line(ok: bool, reason: Option<&str>) -> String {
     }
 }
 
-/// 见 [`CLI_KV_INPUT`]：文件大小。
 pub const CLI_KV_SIZE: Str = Str::new("大小:    ", "size:    ");
-/// 见 [`CLI_KV_INPUT`]：媒体时长。
+
 pub const CLI_KV_DURATION: Str = Str::new("时长:    ", "duration:");
-/// 见 [`CLI_KV_INPUT`]：媒体类型（音频 / 视频）。
+
 pub const CLI_KV_KIND: Str = Str::new("类型:    ", "kind:    ");
 
-/// 时长：`9.35 s`；探测不到时是「未知」/ `unknown`（不是 0）——「探不到」
-/// 与「真的是 0 秒」必须能分开。
 pub fn cli_probe_duration(secs: Option<f64>) -> String {
     match (secs, ui_lang()) {
         (Some(s), _) => format!("{s:.2} s"),
@@ -1725,7 +1467,6 @@ pub fn cli_probe_duration(secs: Option<f64>) -> String {
     }
 }
 
-/// 读不到文件信息（不存在 / 无权限）：非 0 退出，原因双语。
 pub fn cli_probe_failed(path: &std::path::Path, e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("读不到文件信息: {}（{e}）", path.display()),
@@ -1733,7 +1474,6 @@ pub fn cli_probe_failed(path: &std::path::Path, e: &str) -> String {
     }
 }
 
-/// `--events=<x>` 只认 `json`；别的值报用法错误，不猜默认。
 pub fn cli_events_unknown(raw: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("--events 只支持 json，收到: {raw}"),
@@ -1741,7 +1481,6 @@ pub fn cli_events_unknown(raw: &str) -> String {
     }
 }
 
-/// `=== OneAsr CLI · 转写 ===` / `=== OneAsr CLI · transcribe ===`。
 pub fn cli_transcribe_banner() -> &'static str {
     match ui_lang() {
         UiLang::Zh => "=== OneAsr CLI · 转写 ===",
@@ -1749,31 +1488,26 @@ pub fn cli_transcribe_banner() -> &'static str {
     }
 }
 
-/// 运行摘要的字段名（与 CLI flag 对应，两种语言各自排版）。
 pub const CLI_KV_INPUT: Str = Str::new("输入:    ", "input:   ");
-/// 见 [`CLI_KV_INPUT`]。
+
 pub const CLI_KV_APP: Str = Str::new("应用:    ", "app:     ");
-/// 见 [`CLI_KV_INPUT`]。
+
 pub const CLI_KV_DATA: Str = Str::new("数据:    ", "data:    ");
-/// 见 [`CLI_KV_INPUT`]。
+
 pub const CLI_KV_ASR: Str = Str::new("ASR 模型:", "asr:     ");
-/// 见 [`CLI_KV_INPUT`]。
+
 pub const CLI_KV_ALIGN: Str = Str::new("时间轴模型:", "align:   ");
-/// 见 [`CLI_KV_INPUT`]。
+
 pub const CLI_KV_OUTPUT: Str = Str::new("输出:    ", "output:  ");
 
-/// 运行摘要的一行：`{label}{path}`（label 取 [`CLI_KV_INPUT`] 等）。
 pub fn cli_kv(label: Str, path: &std::path::Path) -> String {
     cli_kv_str(label, &path.display().to_string())
 }
 
-/// 同 [`cli_kv`]，但值是任意字符串：模型 id 这类目录名不是路径，
-/// 别为了复用它硬塞一个 `Path`。
 pub fn cli_kv_str(label: Str, value: &str) -> String {
     format!("{}{}", t(label), value)
 }
 
-/// `lang={lang} chunk={chunk}s backend={backend} max_new_tokens={n}`（键名即 flag 名）。
 pub fn cli_run_flags_decode(
     lang: &str,
     chunk: u32,
@@ -1783,12 +1517,10 @@ pub fn cli_run_flags_decode(
     format!("lang={lang} chunk={chunk}s backend={backend} max_new_tokens={max_new_tokens}")
 }
 
-/// `srt={srt} txt={txt} script={script}`（键名即 flag 名）。
 pub fn cli_run_flags_output(srt: bool, txt: bool, script: &str) -> String {
     format!("srt={srt} txt={txt} script={script}")
 }
 
-/// `[阶段] {label}` / `[stage] {label}`。
 pub fn cli_stage(label: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("[阶段] {label}"),
@@ -1796,7 +1528,6 @@ pub fn cli_stage(label: &str) -> String {
     }
 }
 
-/// `[警告] {msg}` / `[warn] {msg}`。
 pub fn cli_warn(msg: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("[警告] {msg}"),
@@ -1804,7 +1535,6 @@ pub fn cli_warn(msg: &str) -> String {
     }
 }
 
-/// `完成 output={path}` / `OK output={path}`。
 pub fn cli_ok_output(path: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!("完成 output={}", path.display()),
@@ -1812,7 +1542,6 @@ pub fn cli_ok_output(path: &std::path::Path) -> String {
     }
 }
 
-/// `复制输出失败: {e}` / `copy output failed: {e}`。
 pub fn cli_copy_failed(e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("复制输出失败: {e}"),
@@ -1820,7 +1549,6 @@ pub fn cli_copy_failed(e: &str) -> String {
     }
 }
 
-/// `已复制 → {path}` / `copied → {path}`。
 pub fn cli_copied(path: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!("已复制 → {}", path.display()),
@@ -1828,7 +1556,6 @@ pub fn cli_copied(path: &std::path::Path) -> String {
     }
 }
 
-/// `词级时间轴 → {path}` / `words → {path}`。
 pub fn cli_words_written(path: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!("词级时间轴 → {}", path.display()),
@@ -1836,17 +1563,14 @@ pub fn cli_words_written(path: &std::path::Path) -> String {
     }
 }
 
-/// `wall={wall:.1}s total_ms={total_ms} stages={stages}`（机器可读摘要）。
 pub fn cli_timing(wall_secs: f64, total_ms: u64, stages: usize) -> String {
     format!("wall={wall_secs:.1}s total_ms={total_ms} stages={stages}")
 }
 
-/// 阶段耗时行：`  {label:<12} {dur:>8}`（列宽时间轴，两种语言一致）。
 pub fn cli_stage_row(label: &str, dur: &str) -> String {
     format!("  {label:<12} {dur:>8}")
 }
 
-/// `失败（耗时 {wall:.1}s）: {e}` / `FAIL after {wall:.1}s: {e}`。
 pub fn cli_failed(wall_secs: f64, e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("失败（耗时 {wall_secs:.1}s）: {e}"),
@@ -1854,7 +1578,6 @@ pub fn cli_failed(wall_secs: f64, e: &str) -> String {
     }
 }
 
-/// `切片 {start:.3}-{end:.3}（{len:.1}s）→ {path}` / `slice … ({len:.1}s) → {path}`。
 pub fn cli_slice_done(start: f32, end: f32, len_secs: f32, path: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!(
@@ -1868,7 +1591,6 @@ pub fn cli_slice_done(start: f32, end: f32, len_secs: f32, path: &std::path::Pat
     }
 }
 
-/// `切片失败: {e}` / `slice_wav: {e}`。
 pub fn cli_slice_failed(e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("切片失败: {e}"),
@@ -1876,7 +1598,6 @@ pub fn cli_slice_failed(e: &str) -> String {
     }
 }
 
-/// `转写失败: {e}` / `transcription failed: {e}`。
 pub fn cli_transcribe_failed(e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("转写失败: {e}"),
@@ -1884,17 +1605,14 @@ pub fn cli_transcribe_failed(e: &str) -> String {
     }
 }
 
-/// `chars={chars} raw_chars={raw} elapsed={secs:.1}s`（机器可读摘要）。
 pub fn cli_chars(chars: usize, raw_chars: usize, elapsed_secs: f64) -> String {
     format!("chars={chars} raw_chars={raw_chars} elapsed={elapsed_secs:.1}s")
 }
 
-/// `--- 识别文本开始 ---` / `--- ASR TEXT BEGIN ---`（定位标记）。
 pub const CLI_ASR_TEXT_BEGIN: Str = Str::new("--- 识别文本开始 ---", "--- ASR TEXT BEGIN ---");
-/// 见 [`CLI_ASR_TEXT_BEGIN`]。
+
 pub const CLI_ASR_TEXT_END: Str = Str::new("--- 识别文本结束 ---", "--- ASR TEXT END ---");
 
-/// `写入失败: {e}` / `write: {e}`。
 pub fn cli_write_failed(e: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("写入失败: {e}"),
@@ -1902,7 +1620,6 @@ pub fn cli_write_failed(e: &str) -> String {
     }
 }
 
-/// `已写入 {path}` / `wrote {path}`。
 pub fn cli_wrote(path: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!("已写入 {}", path.display()),
@@ -1910,8 +1627,6 @@ pub fn cli_wrote(path: &std::path::Path) -> String {
     }
 }
 
-/// `ffmpeg: {bin} 下没有 ffmpeg，改用 {source}`
-/// / `ffmpeg: no binary under {bin} — using {source}`。
 pub fn cli_ffmpeg_fallback(bin: &std::path::Path, source: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("ffmpeg: {} 下没有 ffmpeg，改用 {source}", bin.display()),
@@ -1919,8 +1634,6 @@ pub fn cli_ffmpeg_fallback(bin: &std::path::Path, source: &str) -> String {
     }
 }
 
-/// `找不到 ffmpeg：把二进制放进 {bin}，或把 ffmpeg 加进 PATH`
-/// / `ffmpeg not found: put a binary in {bin} or install ffmpeg on PATH`。
 pub fn cli_ffmpeg_not_found(bin: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!(
@@ -1936,12 +1649,10 @@ pub fn cli_ffmpeg_not_found(bin: &std::path::Path) -> String {
 
 #[cfg(windows)]
 fn system_lang_code() -> Option<String> {
-    // kernel32 的 GetUserDefaultUILanguage：不引新依赖，主语言 ID 直接映射。
     unsafe extern "system" {
         fn GetUserDefaultUILanguage() -> u16;
     }
-    // SAFETY: 无参数、无前置条件，只读系统 UI 语言设置；不返回指针、不转移所有权、
-    // 不会失败（未知时返回 0，下面的掩码映射已把它归到 en）。调用可重复、无副作用。
+
     let langid = unsafe { GetUserDefaultUILanguage() };
     Some(match langid & 0x3ff {
         0x0004 => "zh".to_string(),
@@ -2011,8 +1722,6 @@ mod tests {
 
     #[test]
     fn str_get_reads_the_explicit_language_without_the_global() {
-        // 不经过进程级语言：两种语言在同一个测试里都能断言，
-        // 这正是显式取词存在的理由（GUI 的纯函数靠它写单测）。
         let s = Str::new("设置", "Settings");
         assert_eq!(s.get(UiLang::Zh), "设置");
         assert_eq!(s.get(UiLang::En), "Settings");
@@ -2037,9 +1746,6 @@ mod tests {
 
     #[test]
     fn cli_help_states_the_txt_and_no_timeline_contract() {
-        // 整篇 `contains` 会被 transcribe / align 的同款文案满足，看不出 render
-        // 那行有没有改；先切出 render 小节（标题到下一个空行），断言只锚在
-        // 这一节里。
         fn section<'a>(help: &'a str, header: &str) -> &'a str {
             let start = help
                 .find(header)
@@ -2051,7 +1757,7 @@ mod tests {
 
         let zh = with_ui_lang(UiLang::Zh, cli_help);
         let en = with_ui_lang(UiLang::En, cli_help);
-        // render 的 `--txt` 与 transcribe / align 同一个口径：一行一句。
+
         let zh_render = section(zh, "render 选项：");
         assert!(
             zh_render.contains("--txt") && zh_render.contains("额外写出 {stem}.txt（一行一句）"),
@@ -2063,7 +1769,7 @@ mod tests {
                 && en_render.contains("Also write {stem}.txt (one sentence per line)"),
             "render options must say one sentence per line: {en_render}"
         );
-        // `--no-timeline` 不能说满：只有没有任何定时产物时才不加载时间轴模型。
+
         assert!(
             zh.contains("只有没有任何定时产物时"),
             "zh help must scope the aligner skip: {zh}"
@@ -2110,7 +1816,6 @@ mod tests {
         });
     }
 
-    /// `--help` 两种语言都要把热词旗标列全：stderr 的用法是用户发现它们的唯一入口。
     #[test]
     fn cli_help_documents_the_hotword_flags() {
         let zh = with_ui_lang(UiLang::Zh, cli_help);
@@ -2129,7 +1834,6 @@ mod tests {
         );
     }
 
-    /// 热词相关的 CLI 消息跟随界面语言（含 `--hotword-group` 的两种报错形态）。
     #[test]
     fn cli_hotword_messages_follow_the_ui_language() {
         let options = vec![
@@ -2192,8 +1896,6 @@ mod tests {
         });
     }
 
-    /// `--help` 必须写清 download 的取值与机器可读契约（stderr 给人、stdout 给上层）：
-    /// 用户与上层没有别的入口知道这套写法。
     #[test]
     fn cli_help_documents_the_download_command_and_its_progress_contract() {
         let zh = with_ui_lang(UiLang::Zh, cli_help);
@@ -2204,7 +1906,7 @@ mod tests {
                 "{lang} help 少了 download 子命令"
             );
             assert!(help.contains("--model"), "{lang} help 少了 --model");
-            // 机器行是契约：状态取值、键名与顺序两种语言都写死。
+
             assert!(
                 help.contains("state=<downloading|verifying|done|error>"),
                 "{lang} help 没写状态取值: {help}"
@@ -2213,7 +1915,7 @@ mod tests {
                 help.contains("model=<id> done=<bytes> total=<bytes> pct=<0-100>"),
                 "{lang} help 没写机器行格式"
             );
-            // 全部友好写法都要列出来。
+
             for id in [
                 "0.6b",
                 "0.6b-int8",
@@ -2228,8 +1930,6 @@ mod tests {
         }
     }
 
-    /// download 的人读行跟随界面语言；进度行的括号也按语言换形（语序差异兜在
-    /// helper 里，调用方不拼句子）。
     #[test]
     fn cli_download_messages_follow_the_ui_language() {
         let dir = std::path::Path::new("models").join("Qwen3-ASR-0.6B-hf");
@@ -2244,7 +1944,7 @@ mod tests {
                 cli_download_progress("Qwen3-ASR-0.6B-hf", 1_073_741_824, 2_147_483_648, 8_388_608),
                 "[下载] Qwen3-ASR-0.6B-hf 50% 1.00 GB / 2.00 GB（8.0 MB/s）"
             );
-            // 总量与速度未知时整段不出现——不编造一个 0。
+
             assert_eq!(
                 cli_download_progress("sensevoice", 5, 0, 0),
                 "[下载] sensevoice 5 B"
@@ -2270,11 +1970,6 @@ mod tests {
         });
     }
 
-    /// `download` 的机器可读行：键名与顺序是上层（Electron 壳）解析的依据，
-    /// 两种语言必须逐字相同。
-    ///
-    /// 断骨验证：把 `cli_download_event` 的字段顺序调换、或按语言给中文键名，
-    /// 本用例立刻变红。
     #[test]
     fn cli_download_event_stays_language_neutral() {
         let dir = std::path::Path::new("some dir");
@@ -2292,12 +1987,12 @@ mod tests {
                     ),
                     "[download] state=downloading model=Qwen3-ASR-0.6B-hf done=1073741824 total=2147483648 pct=50 speed=8388608"
                 );
-                // total 未知：pct 整段缺省（不是 pct=0）。
+
                 assert_eq!(
                     cli_download_event("verifying", "sensevoice", 0, 0, 0, None, None),
                     "[download] state=verifying model=sensevoice done=0 total=0"
                 );
-                // 终态带 dir；路径可能含空格，所以加引号。
+
                 assert_eq!(
                     cli_download_event("done", "sensevoice", 100, 100, 0, Some(dir), None),
                     format!(
@@ -2305,7 +2000,7 @@ mod tests {
                         dir.display()
                     )
                 );
-                // 失败：状态叫 error（不是 failed），速度缺省；error 行带 message。
+
                 assert_eq!(
                     cli_download_event(
                         "error",
@@ -2324,7 +2019,6 @@ mod tests {
 
     #[test]
     fn cli_machine_readable_lines_stay_language_neutral() {
-        // 键名就是 flag 名，两种语言必须逐字相同：贴日志的人和脚本都按它检索。
         for lang in [UiLang::Zh, UiLang::En] {
             with_ui_lang(lang, || {
                 assert_eq!(
@@ -2348,7 +2042,6 @@ mod tests {
         }
     }
 
-    /// status / probe 的人读文案：两种语言都成对存在，且键值行与现有 cli_kv 同款。
     #[test]
     fn cli_status_and_probe_helpers_follow_the_ui_language() {
         let path = std::path::Path::new("C:/tmp/x");

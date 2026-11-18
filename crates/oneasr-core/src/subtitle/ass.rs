@@ -1,55 +1,15 @@
-//! Karaoke ASS output: the same cues as the SRT, with a sweep per unit.
-//!
-//! # What a unit is here
-//!
-//! The unit is whatever the alignment already decided: a **character** for a
-//! script that writes without spaces, a **word** for one that does not. That is
-//! the granularity the timeline carries, so this renderer adds no decision of
-//! its own — and it is the practical karaoke convention (per-character for CJK,
-//! per-word for Latin; per-syllable would need phoneme boundaries nobody here
-//! has). Both aligners land in the same place, which is the point: this file
-//! knows nothing about CTC or Qwen, it reads `WordToken`s.
-//!
-//! Three details that are easy to get wrong, and what they cost when they are:
-//!
-//! * **A `\k` is the gap from this unit's onset to the next one**, not this
-//!   unit's own span. Written the other way, every sweep is off by one and the
-//!   highlight trails the voice.
-//! * **A real space is `\h`, not a space.** A plain space is a wrap point; a
-//!   hard space is not. Written as a space, the player breaks the line where the
-//!   transcript has a word gap.
-//! * **A zero sweep is no tag at all.** `{\k0}` is not a zero-length highlight —
-//!   mpv, libass and xy-VSFilter each draw it differently from a positive one,
-//!   and the character comes out in the unsung colour. Emitting nothing lets it
-//!   ride inside its neighbour's sweep, which every player agrees on.
-//!
-//! The line times are the same ones the SRT got, including the monotonic pass
-//! (see [`crate::timeline::enforce_monotonic`]): a karaoke file and an SRT
-//! beside it must not disagree about when a line is on screen.
-//!
-//! [Script Info], [V4+ Styles] and [Events] are written out in full because a
-//! partial ASS file is not a smaller ASS file. `WrapStyle: 0` is deliberate: the
-//! line breaking is the player's, exactly as it is for an SRT.
-
 use crate::sentence_boundary::{SourceSentences, WordTokenDto, spacing_pieces};
 use crate::timeline::{Cue, enforce_monotonic};
 
-/// Subtitle appearance for the karaoke output.
-///
-/// Exposed so a settings row can drive it later; the defaults are what the file
-/// gets today. ASS colours are `AABBGGRR`, and the sweep runs from
-/// `secondary` to `primary`: a unit sits in `secondary` until its `\k` has
-/// elapsed, then stays `primary`.
 #[derive(Debug, Clone)]
 pub struct KaraokeStyle {
     pub title: String,
-    /// Player-resolved. The default covers Simplified Chinese and Latin; other
-    /// scripts fall back per glyph, which is what libass and VSFilter both do.
+
     pub font: String,
     pub font_size: f64,
-    /// The colour a unit ends on, after its sweep.
+
     pub primary: u32,
-    /// The colour a unit sits in before its sweep.
+
     pub secondary: u32,
     pub outline: u32,
     pub back: u32,
@@ -58,7 +18,7 @@ pub struct KaraokeStyle {
     pub margin_l: i64,
     pub margin_r: i64,
     pub margin_v: i64,
-    /// The coordinate space ASS draws in; players scale it to the video.
+
     pub play_res_x: i64,
     pub play_res_y: i64,
 }
@@ -69,8 +29,8 @@ impl Default for KaraokeStyle {
             title: "OneAsr".to_string(),
             font: "Microsoft YaHei".to_string(),
             font_size: 64.0,
-            primary: 0x0000E5FF,   // BGR: amber
-            secondary: 0x00FFFFFF, // BGR: white
+            primary: 0x0000E5FF,
+            secondary: 0x00FFFFFF,
             outline: 0x00202020,
             back: 0x80000000,
             outline_width: 3.2,
@@ -84,24 +44,16 @@ impl Default for KaraokeStyle {
     }
 }
 
-/// The karaoke rendering of finished sentences, one `\k` per aligned unit.
 pub fn to_ass(sentences: &SourceSentences, style: &KaraokeStyle) -> String {
     to_ass_with(sentences, style, false, false)
 }
 
-/// [`to_ass`]，`polish` 为真时正文走字幕美化，扫光仍按原来的对齐单元。
-///
-/// `verbatim` 为真时（文稿匹配）正文**逐字取句子的文字**——那是用户写的原文，
-/// 扫光仍按 token 的时间走，见 [`cue_body_from_text`]。
 pub(crate) fn to_ass_with(
     sentences: &SourceSentences,
     style: &KaraokeStyle,
     polish: bool,
     verbatim: bool,
 ) -> String {
-    // The same times the SRT will carry, monotonicity included. Sentences come
-    // out of the assembler in time order, which is what `enforce_monotonic`
-    // assumes.
     let mut cues: Vec<Cue> = sentences
         .translation_sentences
         .iter()
@@ -145,12 +97,7 @@ pub(crate) fn to_ass_with(
     out
 }
 
-/// One Dialogue line's markup: a sweep per unit, a hard space where the cue
-/// text has a space.
 fn cue_body(cue: &Cue, tokens: &[WordTokenDto]) -> String {
-    // The pieces skip blank tokens, so the two lists line up only if this
-    // filter removes the same ones. It does: a token that is blank once trimmed
-    // is exactly the one `spacing_pieces` drops.
     let units: Vec<&WordTokenDto> = tokens
         .iter()
         .filter(|t| !t.word.trim().is_empty())
@@ -159,9 +106,7 @@ fn cue_body(cue: &Cue, tokens: &[WordTokenDto]) -> String {
     debug_assert_eq!(pieces.len(), units.len());
 
     let mut body = String::new();
-    // Where the previous sweep ended, in milliseconds. The first unit starts at
-    // the line's own start, so the line's opening silence falls into its first
-    // sweep rather than into nothing.
+
     let mut at = cue.start_ms as i64;
     let line_end_ms = cue.end_ms as i64;
     for (i, piece) in pieces.iter().enumerate() {
@@ -173,9 +118,7 @@ fn cue_body(cue: &Cue, tokens: &[WordTokenDto]) -> String {
         if piece.space_before {
             body.push_str("\\h");
         }
-        // The sweep is this unit's onset to the next one. A unit with no room of
-        // its own (an interpolated character, a mark that opened its own word)
-        // gets no tag at all and rides inside its neighbour's.
+
         let cs = (next_ms - at) / 10;
         if cs > 0 {
             body.push_str(&format!("{{\\k{cs}}}"));
@@ -183,8 +126,7 @@ fn cue_body(cue: &Cue, tokens: &[WordTokenDto]) -> String {
         at = at.max(next_ms);
         body.push_str(&piece.text);
     }
-    // Whatever is left of the line after the last unit: the tail of the final
-    // sweep, which the unit's own span would otherwise leave unsung.
+
     let tail = (line_end_ms - at) / 10;
     if tail > 0 {
         body.push_str(&format!("{{\\k{tail}}}"));
@@ -192,17 +134,7 @@ fn cue_body(cue: &Cue, tokens: &[WordTokenDto]) -> String {
     body
 }
 
-/// 文稿模式的 Dialogue 正文：**文字逐字取这一行原文**，扫光仍按对齐单元。
-///
-/// 为什么不能像 [`cue_body`] 那样从 token 拼：token 流里根本没有用户写的空格
-/// （对齐器把文稿的空白读成「边界」，不是文字），拼回去只剩 `spacing_pieces`
-/// 按书写系统猜出来的那一份——汉字之间一个都不插。文稿模式的字幕文字必须与
-/// 旁边那份 SRT 逐字一致，所以这里反着来：**走一遍原文**，非空白字符按顺序向
-/// token 取时间。token 是同一份文稿去掉空白之后的一串字符，所以两边本应逐字
-/// 对得上；对不上（对齐器插值、文本被改过）时仍然输出原文，只是那一段扫光会
-/// 井到相邻单元——文字永远比扫光重要。
 fn cue_body_from_text(cue: &Cue, tokens: &[WordTokenDto]) -> String {
-    // 非空白字符 → 它属于哪个对齐单元。
     let mut stream: Vec<(char, usize)> = Vec::new();
     for (unit, token) in tokens.iter().enumerate() {
         for ch in token.word.chars() {
@@ -214,26 +146,22 @@ fn cue_body_from_text(cue: &Cue, tokens: &[WordTokenDto]) -> String {
 
     let line_end_ms = cue.end_ms as i64;
     let mut body = String::new();
-    // 上一个扫光结束的位置；第一个单元从行首开始，行首的静音算在它自己身上。
+
     let mut at = cue.start_ms as i64;
     let mut cursor = 0usize;
     let mut shown: Option<usize> = None;
     for ch in cue.text.trim().chars() {
         if ch.is_whitespace() {
-            // 用户写的空格：写字幕时是硬空格（普通空格是换行点，会把已定好的
-            // 一条字幕拆开）。
             body.push_str("\\h");
             continue;
         }
-        // 优先拿下一个字符对得上的单元；对不上就从后面找同一个字（镜像了文本
-        // 与 token 发生偏差时，宁可跳过一个单元也不把字写错）。
+
         let Some(found) = stream[cursor..]
             .iter()
             .position(|(c, _)| *c == ch)
             .map(|offset| cursor + offset)
             .filter(|i| *i < stream.len())
         else {
-            // token 用完了：文字照写，不再有新扫光。
             body.push(ch);
             continue;
         };
@@ -261,8 +189,6 @@ fn cue_body_from_text(cue: &Cue, tokens: &[WordTokenDto]) -> String {
     body
 }
 
-/// 美化后的卡拉 OK。扫光仍按对齐单元，不按美化插进去的空格再切一刀。
-/// 空格一律写成 `\h`：普通空格是换行点，会把已经定好的一条字幕拆开。
 fn cue_body_polished(cue: &Cue, tokens: &[WordTokenDto]) -> String {
     let units: Vec<&WordTokenDto> = tokens
         .iter()
@@ -293,7 +219,7 @@ fn cue_body_polished(cue: &Cue, tokens: &[WordTokenDto]) -> String {
             .map(|u| (u.start * 1000.0).round() as i64)
             .unwrap_or(line_start)
     };
-    // 插进去的空格 src 指向它右边的字，所以和那个字同一个对齐单元。
+
     let owner = |src: usize| owners.get(src).copied().flatten();
 
     let mut i = 0;
@@ -335,7 +261,6 @@ fn cue_body_polished(cue: &Cue, tokens: &[WordTokenDto]) -> String {
     body
 }
 
-/// 空格写成硬空格，换行写成 `\N`。两者都不是播放器可以再折行的普通空格。
 fn push_ass_char(body: &mut String, ch: char) {
     match ch {
         ' ' => body.push_str("\\h"),
@@ -350,9 +275,7 @@ fn header(out: &mut String, st: &KaraokeStyle) {
     out.push_str("ScriptType: v4.00+\n");
     out.push_str(&format!("PlayResX: {}\n", st.play_res_x));
     out.push_str(&format!("PlayResY: {}\n", st.play_res_y));
-    // 0 = smart wrapping. An SRT carries no line breaks either and the player
-    // supplies them; `WrapStyle: 2` ("only \N breaks") would send a long line
-    // off the side of the frame.
+
     out.push_str("WrapStyle: 0\n");
     out.push_str("ScaledBorderAndShadow: yes\n");
     out.push_str("YCbCr Matrix: TV.709\n\n");
@@ -387,7 +310,6 @@ fn ass_colour(v: u32) -> String {
     format!("&H{v:08X}")
 }
 
-/// `H:MM:SS.cc` — ASS counts centiseconds, not milliseconds.
 fn fmt_ass_time(total_ms: u64) -> String {
     let cs = (total_ms / 10) as i64;
     let (cs, s) = (cs % 100, cs / 100);
@@ -403,10 +325,6 @@ mod tests {
         build_source_sentences_from_words, is_no_space_script,
     };
 
-    /// The tokens the aligners actually hand over: one per character where the
-    /// script writes without spaces, one per word where it does not. A fixture
-    /// that emitted a whole Chinese sentence as one token would be testing a
-    /// granularity nothing ever produces.
     fn aligner_tokens(text: &str) -> Vec<String> {
         let mut out = Vec::new();
         for raw in text.split_whitespace() {
@@ -422,8 +340,6 @@ mod tests {
         out
     }
 
-    /// The sentences the way the pipeline makes them, so these tests exercise
-    /// the real grouping rather than a convenient fixture.
     fn sentences_of(text: &str) -> SourceSentences {
         let words: Vec<WordTokenDto> = aligner_tokens(text)
             .into_iter()
@@ -448,9 +364,6 @@ mod tests {
         .expect("sentences")
     }
 
-    /// The ASS text of each Dialogue line with its markup taken out — what a
-    /// player would draw. `\h` is a space and a tag `{…}` is nothing; both are
-    /// removed rather than reinterpreted.
     fn plain_lines(ass: &str) -> Vec<String> {
         ass.lines()
             .filter(|l| l.starts_with("Dialogue:"))
@@ -481,8 +394,6 @@ mod tests {
             .collect()
     }
 
-    /// The text of each SRT block, so the karaoke file can be checked against
-    /// the file that ships beside it.
     fn srt_texts(srt: &str) -> Vec<String> {
         srt.split("\n\n")
             .filter_map(|block| {
@@ -509,10 +420,6 @@ mod tests {
         out
     }
 
-    /// 文稿模式：ASS 去掉标记后必须逐字等于文稿那一行，**包括用户写的空格**。
-    ///
-    /// 这条是 `cue_body_from_text` 的理由：从 token 拼（`cue_body`）在汉字之间
-    /// 一个空格都不插，稿子里的字距就没了，ASS 与旁边那份 SRT 也就不再一致。
     #[test]
     fn verbatim_karaoke_text_is_the_transcript_line() {
         for line in [
@@ -556,10 +463,6 @@ mod tests {
         }
     }
 
-    /// The whole point of a karaoke file: strip the markup and you must get
-    /// back the SRT's text, character for character. A `\h` in the wrong place
-    /// or a token dropped here would show up as a subtitle that no longer says
-    /// what the transcription said.
     #[test]
     fn the_karaoke_text_is_the_srt_text() {
         for text in [
@@ -581,7 +484,6 @@ mod tests {
         }
     }
 
-    /// 美化打开后，卡拉 OK 去掉标记仍要和美化过的 SRT 逐字相同。
     #[test]
     fn polished_karaoke_text_matches_polished_srt() {
         let mut sentences = sentences_of("使用Whisper模型，共123人。");
@@ -596,8 +498,6 @@ mod tests {
         assert_eq!(plain_lines(&ass), srt_texts(&srt));
     }
 
-    /// 数字和汉字被粘成一个对齐单元时，美化插进去的空格不能把扫光切碎，
-    /// 也不能变成播放器可以折行的普通空格。
     #[test]
     fn polished_space_inside_a_glued_token_stays_one_sweep() {
         for text in ["1500人", "8月29日"] {
@@ -644,8 +544,6 @@ mod tests {
         false
     }
 
-    /// A sweep per character in Chinese, per word in Latin — the granularity the
-    /// alignment already decided, so the count is the token count.
     #[test]
     fn cjk_sweeps_per_character_and_latin_per_word() {
         let cjk = to_ass(&sentences_of("你好世界"), &KaraokeStyle::default());
@@ -654,8 +552,6 @@ mod tests {
         assert_eq!(sweeps(&latin).len(), 2, "两个单词两次扫光");
     }
 
-    /// The sweeps have to add up to the line, or the highlight drifts and every
-    /// later mark is late by the difference.
     #[test]
     fn the_sweeps_add_up_to_the_line() {
         let sentences = sentences_of("这是第一句，测试扫光是否闭合。这是第二句。");
@@ -675,8 +571,6 @@ mod tests {
         }
     }
 
-    /// A word gap has to survive as a hard space, or the player wraps the line
-    /// where the transcript has a space.
     #[test]
     fn word_gaps_become_hard_spaces() {
         let ass = to_ass(&sentences_of("Hello world"), &KaraokeStyle::default());
@@ -699,19 +593,6 @@ mod tests {
         assert_eq!(ass.matches("Dialogue:").count(), 1);
     }
 
-    /// A unit with no room of its own — an interpolated character whose
-    /// neighbours share a frame, a mark that opened its own word — must not
-    /// become a `\k0`.
-    ///
-    /// It would be the obvious thing to write, and it is the one that breaks: a
-    /// zero sweep is not a zero-length highlight. mpv, libass and xy-VSFilter
-    /// each draw it differently from a positive one, and the character comes out
-    /// in the *unsung* colour, sometimes with its neighbours' metrics dropped —
-    /// a punctuation mark that never turns amber, or a gap in the line. Emitting
-    /// no tag lets it ride inside the sweep already running, which is the one
-    /// rendering every player agrees on. The cost is that it lights up with its
-    /// neighbour rather than on its own instant; the sweeps still add up, so
-    /// nothing downstream drifts.
     #[test]
     fn a_unit_with_no_room_of_its_own_carries_no_sweep() {
         let cue = Cue {
@@ -726,7 +607,6 @@ mod tests {
                 end: 0.5,
                 word: "A".into(),
             },
-            // Interpolated: its neighbours share a frame, so it has none of its own.
             WordTokenDto {
                 start: 0.5,
                 end: 0.5,
@@ -749,12 +629,6 @@ mod tests {
         );
     }
 
-    /// A cue with no duration at all is a different case, and it does not
-    /// reach the file as a lie about the audio: the writer no longer stretches
-    /// a collapsed cue to 1 ms, because 1 ms is not showable either. No unit
-    /// inherits anything from it — a unit's sweep comes from the units around
-    /// it — and an ASS line shows its text for the whole event regardless, so a
-    /// collapsed line simply never appears.
     #[test]
     fn a_cue_with_no_duration_stays_collapsed() {
         let sentences = sentences_of("测试");
@@ -764,7 +638,7 @@ mod tests {
             .map(|s| Cue {
                 index: s.sentence_id,
                 start_ms: s.start_ms,
-                end_ms: s.start_ms, // collapsed
+                end_ms: s.start_ms,
                 text: s.text.clone(),
             })
             .collect();

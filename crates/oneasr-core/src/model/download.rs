@@ -1,10 +1,3 @@
-//! ModelScope download into `{app}/models/{name}/`.
-//!
-//! **Contract (single authority for terminal state)**
-//! - `on_progress` is **only** for in-flight `Downloading` ticks (bytes/speed).
-//! - Terminal outcome is **only** the returned [`DownloadOutcome`] — never double-emitted.
-//! - Callers must not invent a second Failed/Completed event from `Err`.
-
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,15 +23,11 @@ pub enum DownloadState {
     Cancelled,
 }
 
-/// In-flight progress only. Terminal results use [`DownloadOutcome`].
 #[derive(Debug, Clone)]
 pub struct DownloadProgress {
     pub state: DownloadState,
     pub model_id: ModelId,
-    /// Directory the bytes actually land in: exactly the `model_dir` the caller
-    /// handed to [`DownloadHandle::new`] (the install layout when nothing was
-    /// picked, the user's own folder otherwise) — never a re-derived one, so
-    /// progress and the terminal outcome describe the same place.
+
     pub model_dir: PathBuf,
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
@@ -54,7 +43,6 @@ impl DownloadProgress {
         ((self.downloaded_bytes as f64 / self.total_bytes as f64) * 100.0).clamp(0.0, 100.0) as f32
     }
 
-    /// Build a UI snapshot for a terminal outcome (single place for Failed/Cancelled/Completed).
     pub fn from_outcome(id: ModelId, model_dir: PathBuf, outcome: &DownloadOutcome) -> Self {
         match outcome {
             DownloadOutcome::Completed { .. } => Self {
@@ -95,7 +83,6 @@ impl DownloadProgress {
     }
 }
 
-/// Sole terminal result of a download job.
 #[derive(Debug, Clone)]
 pub enum DownloadOutcome {
     Completed {
@@ -112,7 +99,6 @@ pub enum DownloadOutcome {
     },
 }
 
-/// Cancel handle for one download job (share with UI).
 #[derive(Clone)]
 pub struct DownloadHandle {
     pub model_id: ModelId,
@@ -121,12 +107,6 @@ pub struct DownloadHandle {
 }
 
 impl DownloadHandle {
-    /// A job for `model_id` landing in `model_dir`.
-    ///
-    /// The caller passes the directory the settings currently point at for
-    /// that component — the install layout when nothing was picked, or the
-    /// user's own folder otherwise — so a download always lands where the app
-    /// will look for the weights.
     pub fn new(model_id: ModelId, model_dir: PathBuf) -> Self {
         Self {
             model_id,
@@ -140,14 +120,6 @@ impl DownloadHandle {
     }
 }
 
-/// Download (or resume) into `handle.model_dir`.
-///
-/// The caller's directory is the contract (see [`DownloadHandle::new`]): the
-/// GUI passes whatever the settings point at for that component, so bytes must
-/// land there — re-deriving an install-layout path here is what once made the
-/// UI announce "download complete" while the weights sat somewhere else.
-///
-/// Progress callback receives **Downloading only**. Terminal state is `DownloadOutcome`.
 pub fn download_model(
     handle: &DownloadHandle,
     mut on_progress: impl FnMut(DownloadProgress),
@@ -199,8 +171,6 @@ pub fn download_model(
         let target = model_dir.join(&file.file_name);
         let part_path = model_dir.join(format!("{}.part", file.file_name.replace('/', "_")));
 
-        // A product file that does not match the pinned size is a truncated or
-        // stale leftover: drop it so `.part` is rebuilt from scratch.
         if target.is_file() {
             if file_meets_ready_threshold(&target, file.expected_size) {
                 continue;
@@ -271,7 +241,6 @@ pub fn download_model(
     DownloadOutcome::Completed { model_dir }
 }
 
-/// Shared mutable download state for the current file + progress emission.
 pub(super) struct FileDownloadCtx<'a> {
     client: &'a reqwest::blocking::Client,
     cancel: &'a AtomicBool,
@@ -316,10 +285,9 @@ impl FileDownloadCtx<'_> {
         });
     }
 
-    /// Account `n` bytes written and emit a throttled progress tick.
     fn add_written(&mut self, n: u64, file_name: &str) {
         self.downloaded_bytes = self.downloaded_bytes.saturating_add(n);
-        // Keep total ahead of downloaded so percent never exceeds 100.
+
         if self.downloaded_bytes > self.total_bytes {
             self.total_bytes = self.downloaded_bytes;
         }
@@ -334,13 +302,11 @@ impl FileDownloadCtx<'_> {
         }
     }
 
-    /// Discard bytes that no longer count (server ignored Range and restarted).
     pub(super) fn subtract(&mut self, n: u64) {
         self.downloaded_bytes = self.downloaded_bytes.saturating_sub(n);
         self.last_speed_bytes = self.last_speed_bytes.saturating_sub(n);
     }
 
-    /// Reconcile the UI total with the server-declared full size for this file.
     fn reconcile_total(&mut self, file: &ModelDownloadFile, remote_total: u64) {
         let other = self.total_bytes.saturating_sub(file.expected_size);
         self.total_bytes = other.saturating_add(remote_total.max(file.expected_size));
@@ -350,22 +316,16 @@ impl FileDownloadCtx<'_> {
 #[derive(Debug)]
 pub(super) enum FileDownloadError {
     Cancelled,
-    /// Worth retrying (network hiccup, timeout, short body, 5xx).
+
     Transient(String),
-    /// Retrying cannot help (4xx, disk error).
+
     Permanent(String),
 }
 
-/// Attempts per file before surfacing the failure (resume makes retries cheap).
 const MAX_FILE_ATTEMPTS: u32 = 3;
 
-/// Per-read idle timeout: each `Response::read` call gets a fresh window, so a
-/// stalled connection fails within a minute while large, flowing downloads run
-/// to completion.
 pub(super) const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// One HTTP attempt at downloading `file` into `part_path` (resume-aware),
-/// renaming to `target` only after both the exact size and SHA-256 match.
 fn download_one_file(
     ctx: &mut FileDownloadCtx<'_>,
     file: &ModelDownloadFile,
@@ -375,14 +335,11 @@ fn download_one_file(
     let expected = file.expected_size;
     let mut part_bytes = std::fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
 
-    // Stale oversized part (e.g. from a previous catalog revision): restart.
     if part_bytes > expected {
         discard_part(ctx, part_path, part_bytes, expected);
         part_bytes = 0;
     }
 
-    // A complete `.part` from a previous run needs no network round-trip, but
-    // it must pass SHA-256 before it may become the product file.
     if part_bytes == expected {
         match sha256_matches(part_path, file.sha256) {
             Ok(true) => return finish_part_file(part_path, target),
@@ -399,8 +356,6 @@ fn download_one_file(
         .map_err(|e| FileDownloadError::Transient(e.to_string()))?;
 
     if response.status() == reqwest::StatusCode::OK && part_bytes > 0 {
-        // Server ignored `Range` and served the whole file: discard the part
-        // (and its progress accounting) and request a clean copy.
         discard_part(ctx, part_path, part_bytes, expected);
         part_bytes = 0;
         response = modelscope_request(ctx.client, &file.url, 0)
@@ -409,8 +364,6 @@ fn download_one_file(
     }
 
     if response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-        // Resume offset past the remote end: the part cannot be trusted
-        // (a valid complete part was already finished above), so restart.
         discard_part(ctx, part_path, part_bytes, expected);
         return Err(FileDownloadError::Transient(
             crate::i18n::dl_resume_rejected(),
@@ -420,8 +373,7 @@ fn download_one_file(
     if !is_success(response.status()) {
         let status = response.status();
         let message = format!("HTTP {status}");
-        // 4xx usually means a bad URL/permission, but timeout/rate-limit
-        // responses are worth another attempt.
+
         let permanent = status.is_client_error()
             && status != reqwest::StatusCode::REQUEST_TIMEOUT
             && status != reqwest::StatusCode::TOO_MANY_REQUESTS;
@@ -433,8 +385,6 @@ fn download_one_file(
     }
 
     if part_bytes > 0 {
-        // Guard against a server that ignores Range: a resume must continue
-        // exactly where `.part` ends, otherwise two offsets would be spliced.
         match content_range_start(&response) {
             Some(start) if start == part_bytes => {}
             _ => {
@@ -456,17 +406,15 @@ fn download_one_file(
         .open(part_path)
         .map_err(|e| FileDownloadError::Permanent(e.to_string()))?;
 
-    // 堆上分配：Windows 的主线程栈只有 1 MiB，下载路径不该在栈上放几十 KiB 以上的缓冲
     let mut buf = vec![0_u8; 64 * 1024];
     loop {
         if ctx.cancelled() {
-            // Keep `.part` so the next download resumes.
             return Err(FileDownloadError::Cancelled);
         }
         let n = match response.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
-            // Keep `.part`: the retry resumes from the bytes already written.
+
             Err(e) => return Err(FileDownloadError::Transient(e.to_string())),
         };
         output
@@ -482,8 +430,7 @@ fn download_one_file(
             have, expected,
         )));
     }
-    // The pinned revision is immutable, so content is verified before rename;
-    // a mismatch is dropped and re-downloaded (retry budget applies).
+
     match sha256_matches(part_path, file.sha256) {
         Ok(true) => finish_part_file(part_path, target),
         Ok(false) => {
@@ -494,14 +441,11 @@ fn download_one_file(
     }
 }
 
-/// Compare `path`'s SHA-256 against `expected_hex` (case-insensitive).
 fn sha256_matches(path: &Path, expected_hex: &str) -> std::io::Result<bool> {
     use sha2::{Digest, Sha256};
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
-    // 堆上分配，**不要**写成 `[0_u8; 1024 * 1024]`：Windows 主线程默认栈就是 1 MiB，
-    // 那样会在校验大权重时直接 STATUS_STACK_OVERFLOW（本机实测退出码 0xC00000FD）；
-    // Linux 主线程 8 MiB、单测线程 2 MiB 都撞不到，所以只有 Windows 的 CLI 会暴露。
+
     let mut buf = vec![0_u8; 1024 * 1024];
     loop {
         let n = file.read(&mut buf)?;
@@ -558,7 +502,6 @@ mod tests {
         drop(f);
         assert!(file_meets_ready_threshold(&path, 1000));
 
-        // Oversized files are not "ready" either (pinned revision is exact).
         let mut f = std::fs::File::create(&path).unwrap();
         f.write_all(&[0u8; 1001]).unwrap();
         drop(f);
@@ -567,11 +510,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 跨缓冲区的分块读取：文件比内部缓冲还大，逐块喂进 hasher 也要和一次性 digest 一致。
-    ///
-    /// 旧实现只测过 3 字节的文件，分块循环从未被覆盖。**这条用例在 Linux 上照绿**，
-    /// 因为爆栈只在 Windows 的 1 MiB 主线程栈上发生——真正的断骨验证是实机跑一次
-    /// 完整下载（修前在 99% 处 0xC00000FD，修后 done）。
     #[test]
     fn sha256_matches_reads_files_larger_than_one_chunk() {
         use sha2::{Digest, Sha256};
@@ -580,7 +518,6 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("big.bin");
 
-        // 1 MiB + 1 字节：正好越过内部缓冲一块的边界
         let content: Vec<u8> = (0..(1024 * 1024 + 1)).map(|i| (i % 251) as u8).collect();
         std::fs::write(&path, &content).unwrap();
         let expected = format!("{:x}", Sha256::digest(&content));
@@ -628,7 +565,6 @@ mod tests {
         probe_writable(&dir).expect("fresh temp dir must be writable");
         assert!(dir.is_dir());
 
-        // The probe file must not linger after the check.
         let leftovers: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name())

@@ -1,39 +1,26 @@
-//! File lists + ModelScope URLs for the official Qwen `-hf` checkpoints.
-
 pub const QWEN3_ASR_06B: &str = "Qwen3-ASR-0.6B-hf";
 pub const QWEN3_ASR_17B: &str = "Qwen3-ASR-1.7B-hf";
-/// Int8-quantized checkpoints of the two ASR sizes, published by the same
-/// account as the int8 checkpoints. The wgpu loader auto-detects the quantized
-/// weights from the safetensors, so directory layout and load call are
-/// identical to the fp16 checkpoints.
+
 pub const QWEN3_ASR_06B_INT8: &str = "Qwen3-ASR-0.6B-int8";
 pub const QWEN3_ASR_17B_INT8: &str = "Qwen3-ASR-1.7B-int8";
-/// Qwen forced aligner (Ultra fine-tune of the official 0.6B checkpoint).
-/// The install-layout folder and the ModelScope repo share this name.
+
 pub const QWEN_ALIGN_ULTRA: &str = "Qwen3-ForcedAligner-Ultra";
-/// Pre-Ultra install-layout name. Kept only for `settings.json` and on-disk
-/// migration: old configs still carry this string, and an old custom pick may
-/// sit in a folder with this name. New downloads always use
-/// [`QWEN_ALIGN_ULTRA`].
+
 pub const QWEN_ALIGN_LEGACY: &str = "Qwen3-ForcedAligner-0.6B-hf";
-/// CTC forced-alignment checkpoint (Meta Omnilingual family, Apache-2.0
-/// upstream). The ModelScope repo name omits the `-hf` install-layout suffix.
+
 pub const OMNI_ASR_CTC_300M: &str = "omniASR-CTC-300M-v2-hf";
-/// 热词粗转用的 SenseVoiceSmall（可选阶段：只服务热词召回，不参与正式转写）。
+
 pub const SENSEVOICE_SMALL: &str = "SenseVoiceSmall";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelKind {
     Asr,
     Align,
-    /// 热词粗转（SenseVoiceSmall，可选阶段）。
+
     Hotword,
 }
 
 impl ModelKind {
-    /// 机器可读的稳定标识（`status --json` 的 catalog `kind` 字段）。
-    ///
-    /// 与枚举名分开写死：接口上的值不跟着 Rust 标识符改名漂。
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Asr => "asr",
@@ -51,7 +38,7 @@ pub enum ModelId {
     Qwen3Asr17BInt8,
     QwenAlignUltra,
     OmniAsrCtc300M,
-    /// SenseVoiceSmall —— 热词的第一趟粗转（可选）。
+
     SenseVoiceSmall,
 }
 
@@ -94,9 +81,6 @@ impl ModelId {
         }
     }
 
-    /// Short chip label for the model pickers. The aligner picker shows the
-    /// engine family (`CTC` / `Qwen`), not a size — the two aligners differ
-    /// in behavior, not in "size".
     pub fn short_label(self) -> &'static str {
         match self {
             Self::Qwen3Asr06B => "0.6B",
@@ -109,7 +93,6 @@ impl ModelId {
         }
     }
 
-    /// The fp16 size this ASR id belongs to; fp16 ids map to themselves.
     pub fn asr_base(self) -> ModelId {
         match self {
             Self::Qwen3Asr06BInt8 => Self::Qwen3Asr06B,
@@ -118,12 +101,10 @@ impl ModelId {
         }
     }
 
-    /// True when this id names an int8-quantized checkpoint.
     pub fn is_quantized(self) -> bool {
         matches!(self, Self::Qwen3Asr06BInt8 | Self::Qwen3Asr17BInt8)
     }
 
-    /// The same ASR size in fp16 or int8 form (no-op for non-ASR ids).
     pub fn with_quant(self, quantized: bool) -> ModelId {
         if !quantized {
             return self.asr_base();
@@ -135,11 +116,6 @@ impl ModelId {
         }
     }
 
-    /// 全部 7 个 catalog 条目 —— **唯一**的完整清单。
-    ///
-    /// 顺序 = `status --json` 的 catalog 顺序（同尺寸的 fp16 / int8 相邻，再对齐器、
-    /// 热词）。新增模型必须加在这里：清单只写一份，界面清单、status 与
-    /// 下载解析的完整性测试都从它枚举。
     pub const ALL: [ModelId; 7] = [
         Self::Qwen3Asr06B,
         Self::Qwen3Asr06BInt8,
@@ -152,25 +128,16 @@ impl ModelId {
 
     pub const ASR_CHOICES: [ModelId; 2] = [ModelId::Qwen3Asr06B, ModelId::Qwen3Asr17B];
 
-    /// Aligner picker order: CTC first (the order users already know), Qwen
-    /// second. **Picker order is not the default** — [`Self::default_aligner`]
-    /// is Qwen; the CTC chip stays first so the Settings drawer does not move.
     pub const ALIGNER_CHOICES: [ModelId; 2] = [ModelId::OmniAsrCtc300M, ModelId::QwenAlignUltra];
 
-    /// Default aligner for a fresh install / an unknown settings value.
-    /// Qwen (Ultra) is the default; CTC stays available in Settings and is
-    /// still what transcript matching uses.
     pub fn default_aligner() -> Self {
         Self::QwenAlignUltra
     }
 
-    /// Parse a catalog name / settings field into an aligner model id.
-    /// Unknown strings fall back to the default (Qwen).
     pub fn parse_aligner(raw: &str) -> Self {
         Self::try_parse_aligner(raw).unwrap_or(Self::default_aligner())
     }
 
-    /// Exact catalog-name match only (no substring heuristics).
     pub fn try_parse_aligner(raw: &str) -> Option<Self> {
         let s = raw.trim();
         if s.eq_ignore_ascii_case(OMNI_ASR_CTC_300M) {
@@ -184,21 +151,14 @@ impl ModelId {
         }
     }
 
-    /// True for the pre-Ultra install-layout name. Only configuration and
-    /// directory migration ask this; new selections always use the Ultra name.
     pub fn is_legacy_aligner_name(raw: &str) -> bool {
         raw.trim().eq_ignore_ascii_case(QWEN_ALIGN_LEGACY)
     }
 
-    /// Parse a catalog name / settings field into an ASR model id.
-    ///
-    /// Only the install-layout folder names match (`Qwen3-ASR-0.6B-hf` /
-    /// `1.7B-hf` and their `-int8` siblings). Unknown strings fall back to 0.6B.
     pub fn parse_asr(raw: &str) -> Self {
         Self::try_parse_asr(raw).unwrap_or(Self::Qwen3Asr06B)
     }
 
-    /// Exact catalog-name match only (no substring heuristics).
     pub fn try_parse_asr(raw: &str) -> Option<Self> {
         let s = raw.trim();
         if s.eq_ignore_ascii_case(QWEN3_ASR_17B) {
@@ -214,22 +174,16 @@ impl ModelId {
         }
     }
 
-    /// Infer ASR model from install-layout folder name, if recognized.
     pub fn try_from_asr_dir(path: &std::path::Path) -> Option<Self> {
         path.file_name()
             .and_then(|n| n.to_str())
             .and_then(Self::try_parse_asr)
     }
 
-    /// Infer ASR model from directory folder name (default 0.6B if not catalog).
     pub fn from_asr_dir(path: &std::path::Path) -> Self {
         Self::try_from_asr_dir(path).unwrap_or(Self::Qwen3Asr06B)
     }
 
-    /// Infer the aligner model from an install-layout folder name only
-    /// (`Qwen3-ForcedAligner-Ultra` / `omniASR-CTC-300M-v2-hf`). The pre-Ultra
-    /// folder name is accepted as a migration alias; custom dir names return
-    /// `None`.
     pub fn try_from_aligner_dir(path: &std::path::Path) -> Option<Self> {
         let name = path.file_name().and_then(|n| n.to_str())?;
         if name.eq_ignore_ascii_case(OMNI_ASR_CTC_300M) {
@@ -248,18 +202,12 @@ impl ModelId {
 pub struct ModelDownloadFile {
     pub file_name: String,
     pub url: String,
-    /// Byte-exact size at the pinned ModelScope revision.
+
     pub expected_size: u64,
-    /// Lowercase hex SHA-256 of the exact file content, verified after download.
+
     pub sha256: &'static str,
 }
 
-/// 一个模型"要下什么、要查什么"——**不含落点**。
-///
-/// 落点由调用方给出（[`super::DownloadHandle::new`] 的 `model_dir`，也就是设置
-/// 里为这个组件配的那个目录）；目录策略只在 `crate::paths` / `resolve_model_dir`
-/// 判定一次。这里不留第二份 `model_dir`，否则"定义自带的目录"和"调用方要的目录"
-/// 迟早会分叉——那正是下载落到别处却报"完成"的根因。
 #[derive(Debug, Clone)]
 pub struct ModelDefinition {
     pub id: ModelId,
@@ -267,8 +215,6 @@ pub struct ModelDefinition {
     pub download_files: Vec<ModelDownloadFile>,
 }
 
-/// One downloadable artifact pinned to the ModelScope revision (commit) that
-/// last changed the file; `size` + `sha256` come from the hub's file listing.
 struct CatalogFile {
     file_name: &'static str,
     size: u64,
@@ -280,8 +226,7 @@ pub fn model_definition(id: ModelId) -> ModelDefinition {
     match id {
         ModelId::Qwen3Asr06B => model_def(id, "Qwen", QWEN3_ASR_06B, qwen3_asr_06b_files()),
         ModelId::Qwen3Asr17B => model_def(id, "Qwen", QWEN3_ASR_17B, qwen3_asr_17b_files()),
-        // The int8 checkpoints are published by the same account as the fp16
-        // shard; loader treats them identically to the fp16 ones.
+
         ModelId::Qwen3Asr06BInt8 => model_def(
             id,
             "eclipse005",
@@ -303,11 +248,10 @@ pub fn model_definition(id: ModelId) -> ModelDefinition {
         ModelId::OmniAsrCtc300M => model_def(
             id,
             "eclipse005",
-            // ModelScope repo name (no `-hf` suffix).
             "omniASR-CTC-300M-v2",
             omni_asr_ctc_300m_files(),
         ),
-        // 官方仓库（iic/SenseVoiceSmall），不自己转存。
+
         ModelId::SenseVoiceSmall => {
             model_def(id, "iic", "SenseVoiceSmall", sensevoice_small_files())
         }
@@ -322,7 +266,7 @@ fn model_def(id: ModelId, owner: &str, repo: &str, files: Vec<CatalogFile>) -> M
             .iter()
             .map(|f| ModelDownloadFile {
                 file_name: f.file_name.to_string(),
-                // Revision-pinned: content cannot drift with the `master` branch.
+
                 url: format!(
                     "https://modelscope.cn/models/{owner}/{repo}/resolve/{}/{file}",
                     f.revision,
@@ -335,12 +279,6 @@ fn model_def(id: ModelId, owner: &str, repo: &str, files: Vec<CatalogFile>) -> M
     }
 }
 
-/// SenseVoiceSmall（热词粗转）。下面这四个文件合计 937,031,977 字节（≈ 937 MB /
-/// 0.94 GB），就是用户实际要下的量。官方 `iic/SenseVoiceSmall` 仓库，
-/// **只取加载器真正会打开的那 4 个文件**：仓库里还有 `model.safetensors`（同一份
-/// 权重的另一种格式）、示例音频与配图，那些不下载。
-///
-/// 逐文件钉 revision：`tokens.json` 与其余三个不在同一次提交上（后者更晚）。
 fn sensevoice_small_files() -> Vec<CatalogFile> {
     const WEIGHTS_REV: &str = "70514a3da51f1160f51d18449dab6128bbd4928b";
     const TOKENS_REV: &str = "43d0ed61231c41f8393fa347b838a1f6e2d264f6";
@@ -420,9 +358,6 @@ fn qwen3_asr_17b_files() -> Vec<CatalogFile> {
     ]
 }
 
-/// Int8-quantized 0.6B. The loader needs the same three files as fp16 — the
-/// quantized tensors are auto-detected from the safetensors content, so
-/// `quant_config.json` (informational) is not part of the ready contract.
 fn qwen3_asr_06b_int8_files() -> Vec<CatalogFile> {
     const REV: &str = "54da0afa3013767ac2b2f2ad69845510e5a099e2";
     vec![
@@ -447,7 +382,6 @@ fn qwen3_asr_06b_int8_files() -> Vec<CatalogFile> {
     ]
 }
 
-/// Int8-quantized 1.7B — same file contract as [`qwen3_asr_06b_int8_files`].
 fn qwen3_asr_17b_int8_files() -> Vec<CatalogFile> {
     const REV: &str = "333ad56f31ba89e158c083a61bfb51d1381c0848";
     vec![
@@ -472,9 +406,6 @@ fn qwen3_asr_17b_int8_files() -> Vec<CatalogFile> {
     ]
 }
 
-/// omniASR-CTC-300M-v2 (Meta Omnilingual family, Apache-2.0 upstream) — the
-/// CTC forced aligner. Sizes + hashes verified against the ModelScope file
-/// listing and the local copy of the weights; revision is the upload commit.
 fn omni_asr_ctc_300m_files() -> Vec<CatalogFile> {
     const REV: &str = "ecd67cd0a814c13b3a0e9314c4a12037f60bc052";
     vec![
@@ -517,13 +448,6 @@ fn omni_asr_ctc_300m_files() -> Vec<CatalogFile> {
     ]
 }
 
-/// Qwen3-ForcedAligner-Ultra (eclipse005's fine-tune of the official 0.6B
-/// aligner) plus its optional Local Head package.
-///
-/// The install-layout folder and the hub repo share the Ultra name. Seven
-/// files: the four the main checkpoint's loader opens, and the three
-/// `local_head/` files the crate auto-loads when the directory is present.
-/// Sizes + hashes are the ModelScope file listing at the upload commit.
 fn qwen_align_files() -> Vec<CatalogFile> {
     const REV: &str = "2088fd62a25efd6d0949ed1ffe08356596742f18";
     vec![
@@ -596,7 +520,7 @@ mod tests {
                 .iter()
                 .all(|f| f.url.contains("models/Qwen/Qwen3-ASR-1.7B-hf/"))
         );
-        // The int8 checkpoints ship from the same account as the fp16 ones.
+
         let asr06_int8 = model_definition(ModelId::Qwen3Asr06BInt8);
         assert!(
             asr06_int8
@@ -611,7 +535,7 @@ mod tests {
                 .iter()
                 .all(|f| f.url.contains("models/eclipse005/Qwen3-ASR-1.7B-int8/"))
         );
-        // int8 weights are smaller than their fp16 counterparts.
+
         let fp16 = model_definition(ModelId::Qwen3Asr06B);
         let int8_size = asr06_int8
             .download_files
@@ -630,7 +554,6 @@ mod tests {
 
     #[test]
     fn every_catalog_file_is_revision_pinned_and_hashed() {
-        // 遍历唯一清单：新增模型漏了哈希 / revision，这条测试直接变红。
         for id in ModelId::ALL {
             let def = model_definition(id);
             assert!(!def.download_files.is_empty(), "{id:?}");
@@ -671,7 +594,7 @@ mod tests {
                 "model.safetensors",
             ]
         );
-        // The ModelScope repo name omits the `-hf` install-layout suffix.
+
         assert!(
             def.download_files
                 .iter()
@@ -693,7 +616,6 @@ mod tests {
 
     #[test]
     fn parse_aligner_is_exact_catalog_name_only() {
-        // Picker order stays CTC-then-Qwen; the **default selection** is Qwen.
         assert_eq!(ModelId::ALIGNER_CHOICES[0], ModelId::OmniAsrCtc300M);
         assert_eq!(ModelId::default_aligner(), ModelId::QwenAlignUltra);
         assert_eq!(
@@ -704,7 +626,7 @@ mod tests {
             ModelId::parse_aligner(QWEN_ALIGN_ULTRA),
             ModelId::QwenAlignUltra
         );
-        // 旧版写进 settings.json / 目录名的名字仍然认，并归到 Ultra。
+
         assert_eq!(
             ModelId::parse_aligner(QWEN_ALIGN_LEGACY),
             ModelId::QwenAlignUltra
@@ -736,8 +658,6 @@ mod tests {
         );
     }
 
-    /// Ultra 的清单是「主检查点 4 个文件 + Local Head 3 个文件」，七份都在
-    /// 同一个上传提交上；少一份 `local_head/`，对齐器会退回 80 ms 网格。
     #[test]
     fn qwen_align_catalog_is_the_ultra_checkpoint() {
         let def = model_definition(ModelId::QwenAlignUltra);
@@ -753,7 +673,7 @@ mod tests {
                 "local_head/normalizer.json",
             ]
         );
-        // 安装目录与 hub 仓库同名，URL 必须指向 Ultra 仓库，而不是旧名。
+
         assert!(def.download_files.iter().all(|f| {
             f.url
                 .contains("models/eclipse005/Qwen3-ForcedAligner-Ultra/")
@@ -796,7 +716,7 @@ mod tests {
             ModelId::parse_asr(QWEN3_ASR_17B_INT8),
             ModelId::Qwen3Asr17BInt8
         );
-        // No substring heuristics — "1.7" alone is not a catalog id.
+
         assert_eq!(ModelId::try_parse_asr("1.7"), None);
         assert_eq!(
             ModelId::parse_asr("something-1.7-else"),
@@ -822,7 +742,7 @@ mod tests {
         assert!(ModelId::Qwen3Asr06BInt8.is_quantized());
         assert_eq!(ModelId::Qwen3Asr06BInt8.asr_base(), ModelId::Qwen3Asr06B);
         assert_eq!(ModelId::Qwen3Asr17BInt8.asr_base(), ModelId::Qwen3Asr17B);
-        // The size is preserved across the fp16/int8 round trip.
+
         assert_eq!(
             ModelId::Qwen3Asr17B.with_quant(true),
             ModelId::Qwen3Asr17BInt8
@@ -835,13 +755,13 @@ mod tests {
             ModelId::Qwen3Asr06B.with_quant(true),
             ModelId::Qwen3Asr06BInt8
         );
-        // Non-ASR ids are unaffected.
+
         assert_eq!(
             ModelId::QwenAlignUltra.with_quant(true),
             ModelId::QwenAlignUltra
         );
         assert_eq!(ModelId::QwenAlignUltra.asr_base(), ModelId::QwenAlignUltra);
-        // The four ASR ids carry their own size label.
+
         assert_eq!(ModelId::Qwen3Asr17BInt8.short_label(), "1.7B int8");
     }
 }

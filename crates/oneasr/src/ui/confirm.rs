@@ -1,9 +1,3 @@
-//! 应用级确认层：退出守卫 / 美化文稿 / 删除热词组。
-//!
-//! 统一的遮罩 + 居中卡片 + 三个槽位（取消 / 次动作 / 主动作）。
-//! 不用系统 AlertDialog：那里只有两个按钮，退出时「保存 / 放弃 / 继续编辑」
-//! 三选一摆不下；而且这套样式与产品自己的表面层级一致。
-
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -63,8 +57,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
         .bg(scrim.opacity(0.28))
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm_cancel(cx)))
         .child(
-            // 焦点陷阱挂在卡片外层：Tab 在按钮之间循环，不会跑到背景。
-            // 卡片本身做一次 260ms 淡入；减少动态效果时 with_animation 直接给终态。
             div()
                 .id("confirm-trap")
                 .track_focus(&app.confirm_focus)
@@ -112,10 +104,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
         .into_any_element()
 }
 
-/// 状态栏「去处理未保存改动」那一下：小号 ghost Button。
-///
-/// 不用下划线文字：它只是跳转到该保存的那一屏，不执行保存；
-/// Button 才有正确的 focus ring、键盘 Enter 与 disabled 语义。
 pub fn dirty_action(cx: &mut Context<OneAsrApp>) -> AnyElement {
     btn::ghost("dirty-go")
         .xsmall()

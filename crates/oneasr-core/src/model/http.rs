@@ -1,5 +1,3 @@
-//! ModelScope HTTP plumbing: client setup, Range resume, retry backoff.
-
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,8 +7,6 @@ use super::catalog::ModelDefinition;
 
 use super::download::{FileDownloadCtx, READ_IDLE_TIMEOUT};
 
-/// Delete an untrusted `.part` and remove its bytes from progress accounting
-/// (they were counted by `initial_bytes`/`add_written`).
 pub(super) fn discard_part(
     ctx: &mut FileDownloadCtx<'_>,
     part_path: &Path,
@@ -25,8 +21,6 @@ pub(super) fn retry_backoff(attempt: u32) -> Duration {
     Duration::from_secs(1 << attempt.saturating_sub(1).min(3))
 }
 
-/// Sleep in small slices so cancellation is honoured promptly.
-/// Returns `false` when cancelled.
 pub(super) fn sleep_cancellable(cancel: &AtomicBool, total: Duration) -> bool {
     let deadline = Instant::now() + total;
     while Instant::now() < deadline {
@@ -39,19 +33,11 @@ pub(super) fn sleep_cancellable(cancel: &AtomicBool, total: Duration) -> bool {
 }
 
 pub(super) fn trace_download(msg: &str) {
-    // Same switch as the pipeline trace (`crate::diagnostics::env_flag`): a
-    // variable read twice with two different rules is a bug waiting to happen.
     if crate::diagnostics::pipeline_trace() {
         eprintln!("[download] {msg}");
     }
 }
 
-/// `Mozilla/5.0 (<platform token>) OneAsr/<real version>`.
-///
-/// The version comes from `CARGO_PKG_VERSION` (跟踪 `Cargo.toml`，不再手写成
-/// 常量), and the platform token from `std::env::consts::OS`/`ARCH` — there are
-/// Windows, macOS (arm64) and Linux builds, and a hardcoded `Windows NT 10.0;
-/// Win64; x64` would misdescribe two of them to the hub.
 fn user_agent() -> String {
     let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", _) => "Windows NT 10.0; Win64; x64",
@@ -71,7 +57,6 @@ pub(super) fn content_length_total(
     response: &reqwest::blocking::Response,
     part_bytes: u64,
 ) -> Option<u64> {
-    // Content-Range: bytes start-end/total
     if let Some(cr) = response.headers().get(reqwest::header::CONTENT_RANGE)
         && let Ok(s) = cr.to_str()
         && let Some(total) = s.rsplit('/').next()
@@ -84,19 +69,14 @@ pub(super) fn content_length_total(
         .map(|len| part_bytes.saturating_add(len))
 }
 
-/// Start offset declared by a `Content-Range: bytes start-end/total` header.
 pub(super) fn content_range_start(response: &reqwest::blocking::Response) -> Option<u64> {
     let raw = response.headers().get(reqwest::header::CONTENT_RANGE)?;
     let text = raw.to_str().ok()?;
-    // Skip the unit token ("bytes " / "bytes="), then parse "start-end/total".
+
     let range = text.split_once(' ').map(|(_, rest)| rest).unwrap_or(text);
     range.split('-').next()?.trim().parse().ok()
 }
 
-/// Bytes already on disk for a resumable job.
-///
-/// `model_dir` is the caller's destination (never re-derived): a `.part` left
-/// in the old install layout must not count towards a job writing elsewhere.
 pub(super) fn initial_bytes(definition: &ModelDefinition, model_dir: &Path) -> (u64, u64) {
     let mut downloaded = 0_u64;
     let mut total = 0_u64;
@@ -104,14 +84,11 @@ pub(super) fn initial_bytes(definition: &ModelDefinition, model_dir: &Path) -> (
         let target = model_dir.join(&file.file_name);
         let part = model_dir.join(format!("{}.part", file.file_name.replace('/', "_")));
         let have = if target.is_file() {
-            // 只有正好是这次目录尺寸的成品才算已完成；旧版模型的成品（换模型时
-            // 最常见）会在 download_model 里被删掉重下，不能提前记成已下载。
             match std::fs::metadata(&target) {
                 Ok(meta) if meta.len() == file.expected_size => meta.len(),
                 _ => 0,
             }
         } else {
-            // 超长的 .part 会被丢弃，同样不算进度；短的可以续传。
             let part_len = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
             if part_len > file.expected_size {
                 0
@@ -125,16 +102,11 @@ pub(super) fn initial_bytes(definition: &ModelDefinition, model_dir: &Path) -> (
     (downloaded, total)
 }
 
-/// Process-wide reqwest client (connection reuse across sequential downloads).
-/// Build failure is sticky for the process and returned as [`DownloadOutcome::Failed`].
 pub(super) fn download_client() -> Result<&'static reqwest::blocking::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
     match CLIENT.get_or_init(|| {
         reqwest::blocking::Client::builder()
             .connect_timeout(Duration::from_secs(30))
-            // Blocking `Response::read` applies this timeout to each read call,
-            // giving stalled connections a bounded wait without capping the
-            // total duration of a large download.
             .timeout(READ_IDLE_TIMEOUT)
             .user_agent(user_agent())
             .build()
@@ -177,11 +149,7 @@ mod tests {
             ua.contains(concat!("OneAsr/", env!("CARGO_PKG_VERSION"))),
             "user agent must track Cargo.toml: {ua}"
         );
-        // 原来写 ua.contains(consts::OS)：consts::OS 是小写 "linux"，而 UA 里的
-        // 平台串是 "X11; Linux x86_64"（大写 L），contains 大小写敏感 -> Linux 必挂。
-        // Windows 恰好因为 UA 里有 "Windows NT" 而通过，属于运气。
-        // 这里改成小写比较，并给 macOS 一个别名：UA 写的是 "Mac OS X"，
-        // 与 consts::OS 的 "macos" 不是子串。
+
         let ua_lower = ua.to_ascii_lowercase();
         let os_hint = match std::env::consts::OS {
             "windows" => "windows",
@@ -198,9 +166,6 @@ mod tests {
         );
     }
 
-    /// The resume counter must describe the directory the job writes to and
-    /// nothing else — bytes left behind in another directory (the old install
-    /// layout, a user's previous folder) must not be counted into this job.
     #[test]
     fn initial_bytes_counts_only_the_given_directory() {
         let definition = crate::model::model_definition(crate::model::ModelId::QwenAlignUltra);
@@ -213,14 +178,13 @@ mod tests {
         std::fs::create_dir_all(&given).unwrap();
         std::fs::create_dir_all(&other).unwrap();
 
-        // 另一个目录里有一个"完整"的文件 + 一个大的 .part：都不该算进来。
         std::fs::write(other.join(&file.file_name), vec![0u8; 64]).unwrap();
         std::fs::write(
             other.join(format!("{}.part", file.file_name.replace('/', "_"))),
             vec![0u8; 64],
         )
         .unwrap();
-        // 给定目录里只有 8 字节的 .part：这才是"已下载"。
+
         std::fs::write(
             given.join(format!("{}.part", file.file_name.replace('/', "_"))),
             vec![0u8; 8],
@@ -238,8 +202,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// 换模型时旧成品尺寸对不上：它的字节会在下载前被删掉重下，不能提前记成
-    /// 「已下载」，否则进度条一开始就是 100%。
     #[test]
     fn initial_bytes_ignores_wrong_size_and_oversized_parts() {
         let definition = ModelDefinition {

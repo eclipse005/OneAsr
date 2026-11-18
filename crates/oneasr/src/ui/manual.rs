@@ -1,17 +1,3 @@
-//! 指南 → 说明书：功能与参数的查阅页。
-//!
-//! **这里的内容是设置屏的第二行说明的归宿。**
-//! 设置行只留标签和控件；每条参数的“默认值、范围、和谁联动”都写在本文件的
-//! 数据表里。新增/修改设置字段时，必须同时改这里。
-//!
-//! 版式按「查阅」设计，不按「阅读」：
-//! * 参数章是三列定义表（参数名 / 说明 / 默认·范围），行高一致、列对齐，
-//!   扫一列就能横向比较；不再是一条条堆三行文字。
-//! * 功能章是两列卡片，和模型章同一套卡片语言。
-//!
-//! 文案全部走 `i18n::L` 的双语表。说明只写设置屏看不到的东西（默认值、范围、
-//! 联动、副作用）：标签和一句话在设置屏已经有了，抄第二遍只会变成墙。
-
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Scrollbar;
 use gpui_kit::component::Icon;
@@ -26,14 +12,12 @@ use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 use crate::ui::btn;
 
-/// 两列参数表 / 两列卡片要的窗口宽度；再窄就把说明并到标签下面。
 const TWO_COLUMN_MIN_VIEWPORT: f32 = 1180.0;
-/// 参数表第一列（参数名）。
+
 const NAME_COL: f32 = 190.0;
-/// 参数表第三列（默认 / 范围）。
+
 const META_COL: f32 = 300.0;
 
-/// 说明书的三章。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ManualTab {
     Features,
@@ -265,14 +249,13 @@ pub fn render(
 ) -> AnyElement {
     let ink = ink(cx);
     let tabs = manual_tabs(tab, cx);
-    // 两列卡片要够宽才排得下；窄窗落成一列，参数表的说明列也并到标签下面。
+
     let wide = window.viewport_size().width >= px(TWO_COLUMN_MIN_VIEWPORT);
 
     let body: AnyElement = match tab {
         ManualTab::Features => features(app, &ink),
         ManualTab::Settings => settings(app, wide, &ink),
-        // 模型章自己拥有滚动（卡片墙 + 缩放动画都在里面）；再套一层滚动容器
-        // 就成了嵌套滚动，滚轮归属和布局都会被两边同时争。
+
         ManualTab::Models => super::guide_models::models(app, window, cx),
     };
 
@@ -318,10 +301,7 @@ fn manual_tabs(current: ManualTab, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-/// 滚动区：正文唯一拥有者（滚动条也归它，不另开一层）。
 fn scroll(app: &OneAsrApp, id: &'static str, content: impl IntoElement) -> AnyElement {
-    // 滚动条必须是滚动容器的**兄弟**：挂在容器里会跟着内容一起滚，
-    // 拖动时既不跟手、位置也不对。与文稿屏同一条做法。
     div()
         .relative()
         .flex_1()
@@ -354,9 +334,7 @@ fn features(app: &OneAsrApp, ink: &Ink) -> AnyElement {
     for feature in FEATURES {
         grid = grid.child(card_slot(feature, ink));
     }
-    // 奇数张时补一个空位：靠 flex_wrap + flex_1，最后一张要么被拉成整行，
-    // 要么靠 max_w 停在固定像素——两者都不等于「和上面一样半宽」。
-    // 补一个同宽的槽，宽度由布局自己算，换窗口大小也不会跑。
+
     if FEATURES.len() % 2 == 1 {
         grid = grid.child(div().flex_1().min_w(px(480.0)));
     }
@@ -553,7 +531,6 @@ fn field_row(field: &ManualField, wide: bool, ink: &Ink) -> Div {
                     .child(meta_value(t(field.meta), ink)),
             );
     } else {
-        // 窄窗没有列可言：说明和默认值排到标签下面，但仍是两段分明的内容。
         row = row.child(
             div()
                 .flex_1()
@@ -579,10 +556,6 @@ fn field_row(field: &ManualField, wide: bool, ink: &Ink) -> Div {
     row
 }
 
-/// 默认 · 范围：前者是「这次的取值」，后者是「还能选什么」。
-///
-/// 两种信息同级同色时整列只能被逐字读完；默认值加粗、范围退成浅色，
-/// 扫一列就能先抓默认值，需要时再看范围。
 fn meta_value(text: &str, ink: &Ink) -> Div {
     let (head, tail) = match text.split_once(" · ") {
         Some((head, tail)) => (head, Some(tail)),
@@ -620,7 +593,6 @@ fn cell(width: f32, label: &'static str, color: gpui_kit::Hsla) -> Div {
 mod tests {
     use super::{FEATURES, ManualTab, SECTIONS};
 
-    /// 三个章节 + 四个设置块都要有内容；设置字段总数与设置屏对齐。
     #[test]
     fn manual_covers_every_settings_section() {
         assert_eq!(ManualTab::ALL.len(), 3);
@@ -636,9 +608,6 @@ mod tests {
         }
     }
 
-    /// 「字幕长度」说明里写死的数字必须与管线一致（中文 16 / 22 / 28 字）。
-    ///
-    /// 断骨：把 `M_SET_SEGMENT` 里的 22 改成 20，这条会指出来缺哪个数字。
     #[test]
     fn segment_numbers_match_the_pipeline_budget() {
         use crate::i18n::{L, t};
@@ -664,7 +633,6 @@ mod tests {
         );
     }
 
-    /// 功能章要覆盖五个功能，每项都要有说明和至少一条要点。
     #[test]
     fn manual_features_cover_the_product() {
         assert_eq!(FEATURES.len(), 5);
@@ -674,9 +642,6 @@ mod tests {
         }
     }
 
-    /// 说明书的说明是**一列里的句子**，不是段落：中文超过 34 字就该拆或删。
-    ///
-    /// 断骨：把任意一条 `M_SET_*` 改回原来的长句，这条测试立刻报出是哪一条。
     #[test]
     fn manual_copy_stays_scannable() {
         const MAX_ZH: usize = 34;

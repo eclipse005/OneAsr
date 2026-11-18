@@ -1,6 +1,3 @@
-//! Model catalog + ModelScope download (VoxTrans-style) into the data
-//! directory's `models/` (`{data}/models`, see [`crate::paths`]).
-
 mod catalog;
 mod download;
 mod http;

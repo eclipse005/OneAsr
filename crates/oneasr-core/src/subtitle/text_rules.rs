@@ -1,6 +1,3 @@
-//! Terminal-punctuation rules: does this token end a sentence, or is it an
-//! abbreviation / ordinal / initial that must not be split after?
-
 pub fn should_split_after_terminal_token(current_token: &str, next_token: Option<&str>) -> bool {
     let normalized = strip_trailing_closers(current_token.trim());
     if normalized.is_empty() || !ends_with_terminal_punctuation(normalized) {
@@ -59,23 +56,7 @@ pub(crate) fn is_non_break_terminal_case(token: &str) -> bool {
         || looks_like_decimal_number(token)
 }
 
-/// Does `token` represent a sentence-ending terminal mark that should NOT cause
-/// a split — i.e. the mark is part of an abbreviation that continues into the
-/// next token?
-///
-/// Multi-letter abbreviations (`Mr.`, `p.m.`, `U.S.`) are language-specific and
-/// resolved purely from the token via [`is_common_abbreviation`] etc. They
-/// never break regardless of context.
-///
-/// A single-letter dotted token (`B.`, `A.`, `J.`) is ambiguous: it can be a
-/// spoken enumeration ("step one B."), a one-letter answer ("B."), or a name
-/// initial (`J. K. Rowling`). Single-letter initials almost never end a
-/// real sentence in transcription, but they are extremely common in speech
-/// for enumeration. We therefore resolve the ambiguity with `next_token`:
-/// only a *chain* of consecutive single-letter initials (`J. K.`) is treated
-/// as an abbreviation; an isolated single-letter token always splits.
 fn is_abbreviation_continuation(token: &str, next_token: Option<&str>) -> bool {
-    // Multi-letter / dotted / numeric abbreviations: context-independent.
     if is_common_abbreviation(token)
         || looks_like_dotted_abbreviation(token)
         || looks_like_decimal_number(token)
@@ -83,7 +64,6 @@ fn is_abbreviation_continuation(token: &str, next_token: Option<&str>) -> bool {
         return true;
     }
 
-    // Single-letter token (B. A. J.): only a continuing initial chain counts.
     if is_single_letter_initial(token) {
         return next_token
             .map(|next| {
@@ -329,11 +309,8 @@ mod tests {
         assert!(should_split_after_terminal_token("hello.", Some("world")));
     }
 
-    // ---- single-letter dotted token (`B.`, `A.`, `J.`) ambiguity ----
-
     #[test]
     fn single_letter_token_followed_by_non_initial_splits() {
-        // "step one B. So ..." — the . is a real sentence end, not a name initial.
         assert!(should_split_after_terminal_token("B.", Some("So")));
         assert!(should_split_after_terminal_token("A.", Some("And")));
         assert!(should_split_after_terminal_token("A.", Some("a")));
@@ -341,22 +318,18 @@ mod tests {
 
     #[test]
     fn single_letter_token_at_end_of_stream_splits() {
-        // "step one B." at the very end — no next token, must split.
         assert!(should_split_after_terminal_token("B.", None));
     }
 
     #[test]
     fn consecutive_single_letter_initials_do_not_split() {
-        // "J. K. Rowling" — a chain of initials is an abbreviation.
         assert!(!should_split_after_terminal_token("J.", Some("K.")));
-        // The second initial followed by a normal word still splits — only the
-        // chain itself is protected, not the token after it.
+
         assert!(should_split_after_terminal_token("K.", Some("Rowling")));
     }
 
     #[test]
     fn multi_letter_abbreviations_remain_non_break_regardless_of_next() {
-        // Mr./Dr./p.m./U.S. must not split no matter what follows.
         assert!(!should_split_after_terminal_token("Mr.", Some("Smith")));
         assert!(!should_split_after_terminal_token("Mr.", Some("smith")));
         assert!(!should_split_after_terminal_token("p.m.", Some("We")));
@@ -366,10 +339,6 @@ mod tests {
 
     #[test]
     fn single_letter_token_is_break_terminal_for_dp_cost() {
-        // has_break_terminal_punctuation (Layer 2 DP cost) has no next-token
-        // context; it treats an isolated single-letter token as a real terminal
-        // so the DP can prefer cutting there. The split is soft (cost 0.5),
-        // never forced.
         assert!(has_break_terminal_punctuation("B."));
         assert!(has_break_terminal_punctuation("A."));
     }

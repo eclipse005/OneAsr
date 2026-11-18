@@ -1,11 +1,3 @@
-//! 转写历史：成功任务的一份本地副本。
-//!
-//! 为什么复制产物而不是只记路径：源文件或输出目录可能被移动、删除；历史导出的
-//! 承诺是“以前跑过的东西还能再拿到”，所以副本放在 `{程序目录}/history/<条目>/`，
-//! 不依赖原路径仍然存在。
-//!
-//! 只记成功任务（用户明确要求）：失败的任务没有产物，留在历史里也没有可导出的东西。
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -14,7 +6,6 @@ use serde_json::{Value, json};
 const META_FILE: &str = "meta.json";
 const FORMATS: [&str; 3] = ["srt", "txt", "ass"];
 
-/// 一条历史记录（一个目录一份）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoryEntry {
     pub id: String,
@@ -29,32 +20,30 @@ pub struct HistoryEntry {
     pub formats: Vec<String>,
     pub dir: PathBuf,
     pub has_timeline: bool,
-    /// 当次输出的设置快照：手动导出用同一套 render 重新生成，不再复用旧文件。
+
     pub preset: String,
     pub script: String,
     pub beautify: bool,
-    /// 这条是文稿对齐：历史目录里有 `transcript.txt`，重新渲染时作为断行来源。
+
     pub has_transcript: bool,
-    /// 任务类型：`true` = 文稿对齐，`false` = 识别转写。
+
     pub alignment: bool,
-    /// 这次用的识别档位（`Qwen3-ASR-0.6B-hf` 等）；老记录为空。
+
     pub asr_model: String,
-    /// 这次用的对齐器（`omniASR-CTC-300M-v2-hf` 等）；老记录为空。
+
     pub aligner_model: String,
-    /// 源文件字节数（老记录没有，这里为 0）。
+
     pub size_bytes: u64,
-    /// 当次各阶段耗时 `(阶段名, 毫秒)`；老记录为空（不显示明细卡）。
+
     pub stages: Vec<(String, u64)>,
 }
 
 impl HistoryEntry {
-    /// 这条记录能导出的格式（存储时实际复制到的格式）。
     pub fn formats(&self) -> BTreeSet<String> {
         self.formats.iter().cloned().collect()
     }
 }
 
-/// 按天分组，天按新到旧。返回 `(day, 当天的条目)`，条目保持传入顺序。
 pub fn group_by_day<'a>(entries: &[&'a HistoryEntry]) -> Vec<(String, Vec<&'a HistoryEntry>)> {
     let mut groups: Vec<(String, Vec<&'a HistoryEntry>)> = Vec::new();
     for entry in entries {
@@ -66,18 +55,14 @@ pub fn group_by_day<'a>(entries: &[&'a HistoryEntry]) -> Vec<(String, Vec<&'a Hi
     groups
 }
 
-/// 今天的日期（`YYYY-MM-DD`），给「今天 / 昨天」的判断用。
 pub fn today() -> String {
     local_today()
 }
 
-/// `{程序目录}/history`。
 pub fn root_dir() -> PathBuf {
-    // `tasks/history`：和断点（tasks/work）、队列（tasks/index.json）同一棵树。
     oneasr_core::task::history_root(&oneasr_core::paths::data_dir())
 }
 
-/// 扫描历史目录；坏掉的 `meta.json` 跳过，不让一条坏记录拖垮整屏。
 pub fn load_all(root: &Path) -> Vec<HistoryEntry> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
@@ -180,7 +165,6 @@ fn entry_from_meta(value: &Value, dir: &Path) -> Option<HistoryEntry> {
     })
 }
 
-/// 跑完一条成功任务后留一份历史。返回新条目（写失败只影响历史，不影响转写本身）。
 pub fn record_success(
     task: &crate::app::task::Task,
     output: &Path,
@@ -202,7 +186,6 @@ pub fn record_success(
     let dir = unique_dir(root, &base);
     std::fs::create_dir_all(&dir).map_err(|e| format!("history dir: {e}"))?;
 
-    // 产物按扩展名复制：CLI 把启用的格式写在主产物旁边，这里只拿真实存在的。
     let mut formats = Vec::new();
     for ext in FORMATS {
         let src = output.with_extension(ext);
@@ -223,7 +206,7 @@ pub fn record_success(
         std::fs::copy(&timeline, dir.join(format!("{stem}.timeline.json")))
             .map_err(|e| format!("history timeline: {e}"))?;
     }
-    // 文稿对齐的原文：重新渲染时只有它能还原上次的断行。
+
     let input_text = task.transcript.as_ref().map(|s| s.text().to_owned());
     let has_transcript = input_text.is_some();
     if let Some(text) = &input_text {
@@ -231,7 +214,6 @@ pub fn record_success(
             .map_err(|e| format!("history transcript: {e}"))?;
     }
 
-    // 绝对路径，但不要 Windows 的扩展路径前缀（`canonicalize` 会带，显示很难看）。
     let source = std::path::absolute(&task.path).unwrap_or_else(|_| task.path.clone());
     let meta = json!({
         "v": 2,
@@ -253,7 +235,7 @@ pub fn record_success(
         "asr_model": settings.selected_asr_id().as_str(),
         "aligner_model": settings.selected_aligner_id().as_str(),
         "size_bytes": task.size_bytes,
-        // 阶段耗时：与队列行同一份数据，历史里也要能展开看。
+
         "stages": task
             .timing
             .as_ref()
@@ -297,15 +279,10 @@ pub fn record_success(
     })
 }
 
-/// 删除一条历史：界面删条目时连目录一起删（用户明确要求）。
 pub fn delete(entry: &HistoryEntry) -> Result<(), String> {
     std::fs::remove_dir_all(&entry.dir).map_err(|e| format!("history delete: {e}"))
 }
 
-/// 选中的记录能导出哪些格式（并集）。
-///
-/// 有 timeline 的记录可以重新渲染出全部三种格式，不再受当时输出选项限制；
-/// 没有 timeline 的旧记录才退回“存了什么给什么”。
 pub fn available_formats(entries: &[&HistoryEntry]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for entry in entries {
@@ -323,18 +300,12 @@ pub fn available_formats(entries: &[&HistoryEntry]) -> BTreeSet<String> {
     out
 }
 
-/// 导出结果：写成功几个、跳过几个（跳过的格式该条记录没有）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ExportReport {
     pub written: usize,
     pub skipped: usize,
 }
 
-/// 把选中的历史导出到 `dest`。
-///
-/// **统一一套逻辑**：有 timeline 就从 timeline 重新 render 请求的格式，和正常
-/// 转写收尾用的是同一个 `oneasr_core::render`；不再“有旧文件就复制旧文件、
-/// 没有就拿旧 SRT 当稿子”。只有没有 timeline 的旧记录才退回复制存量文件。
 pub fn export(
     entries: &[HistoryEntry],
     formats: &BTreeSet<String>,
@@ -356,7 +327,7 @@ pub fn export(
             }
             continue;
         }
-        // 旧的、没有时间轴的记录：存量格式照旧复制，缺 TXT 从字幕提取。
+
         for format in formats {
             let source = entry.dir.join(format!("{}.{}", entry.stem, format));
             if source.is_file() {
@@ -379,7 +350,6 @@ pub fn export(
     Ok(report)
 }
 
-/// 从历史里的 timeline 重新渲染一次（与正常转写收尾同一个 `render`）。
 fn render_formats(
     entry: &HistoryEntry,
     formats: &BTreeSet<String>,
@@ -399,7 +369,6 @@ fn render_formats(
     let rendered = oneasr_core::render(
         &timeline,
         &oneasr_core::RenderOptions {
-            // 设置快照优先；没有快照的旧记录用 timeline 自己的 preset。
             preset: (!entry.preset.is_empty()).then(|| entry.preset.clone()),
             script: oneasr_core::TextScript::from_id(&entry.script),
             transcript,
@@ -426,7 +395,6 @@ fn render_formats(
     Ok(out)
 }
 
-/// 从已存的 SRT / ASS 派生纯文本：格式缺失时也能导出 TXT。
 fn derived_text(entry: &HistoryEntry) -> Option<String> {
     let srt = entry.dir.join(format!("{}.srt", entry.stem));
     if let Ok(raw) = std::fs::read_to_string(&srt) {
@@ -439,7 +407,6 @@ fn derived_text(entry: &HistoryEntry) -> Option<String> {
     None
 }
 
-/// SRT → 每行一条字幕文本（去掉序号与时间码）。
 pub fn text_from_srt(raw: &str) -> String {
     let normalized = raw
         .trim_start_matches('\u{feff}')
@@ -470,7 +437,6 @@ pub fn text_from_srt(raw: &str) -> String {
     cues.join("\n")
 }
 
-/// ASS → 每行一条字幕文本（`Dialogue:` 的第 10 个字段，去掉样式标签）。
 pub fn text_from_ass(raw: &str) -> String {
     let mut cues = Vec::new();
     for line in raw.replace("\r\n", "\n").lines() {
@@ -504,7 +470,6 @@ fn strip_ass_tags(text: &str) -> String {
     out.trim().to_owned()
 }
 
-/// 导出目标重名时加序号：`名称.txt` → `名称 (2).txt`，绝不覆盖。
 fn unique_target(dest: &Path, stem: &str, ext: &str) -> PathBuf {
     let mut candidate = dest.join(format!("{stem}.{ext}"));
     let mut n = 2usize;
@@ -548,7 +513,7 @@ fn safe_stem(name: &str) -> String {
 fn local_now() -> (String, String) {
     use windows::Win32::Foundation::SYSTEMTIME;
     use windows::Win32::System::SystemInformation::GetLocalTime;
-    // SAFETY: same contract as crashlog's `stamp` — fills a fresh POD from the OS clock.
+
     let st: SYSTEMTIME = unsafe { GetLocalTime() };
     (
         format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay),
@@ -601,7 +566,6 @@ mod tests {
         oneasr_core::Settings::default()
     }
 
-    /// 一条最小但合法的 timeline：两个字，1.2 秒。
     fn timeline() -> oneasr_core::Timeline {
         oneasr_core::Timeline {
             version: oneasr_core::Timeline::VERSION,
@@ -632,7 +596,6 @@ mod tests {
         .unwrap();
     }
 
-    /// SRT / ASS 派生纯文本：去序号、时间码与样式标签，一条字幕一行。
     #[test]
     fn text_is_extracted_from_srt_and_ass() {
         let srt = "1\n00:00:00,020 --> 00:00:01,040\n嗯。\n\n2\n00:00:01,200 --> 00:00:02,500\n第二句。\n";
@@ -643,7 +606,6 @@ mod tests {
         assert_eq!(text_from_ass(ass), "嗯。\n第二句。");
     }
 
-    /// 产出一份历史副本，并能在重新扫描时读回来；删除时连目录一起删。
     #[test]
     fn a_successful_run_leaves_a_loadable_copy_that_delete_removes() {
         let root = temp_dir("record");
@@ -671,7 +633,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 导出统一走 timeline 重新 render：SRT / TXT / ASS 都是现生成的，不复制旧文件。
     #[test]
     fn export_regenerates_formats_from_the_timeline() {
         let root = temp_dir("export");
@@ -705,15 +666,12 @@ mod tests {
             "你好世界"
         );
 
-        // 再导一次：同名不能覆盖，自动加序号。
         let report = export(&[entry], &formats, &dest).unwrap();
         assert_eq!(report.written, 2);
         assert!(dest.join("sample (2).srt").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 文稿对齐的历史：原文要存下来，重新渲染 SRT 时按它的断行出 cue。
-    /// 断骨：不给 `render_formats` 传 transcript，输出会变成重新断句的一整条。
     #[test]
     fn aligned_history_regenerates_with_the_original_line_breaks() {
         let root = temp_dir("aligned");
@@ -739,7 +697,7 @@ mod tests {
             original: "你好
 世界"
                 .into(),
-            encoding: None, // 测试里自己造的文字，没有字节层
+            encoding: None,
         };
         let mut task = task("sample.wav");
         task.transcript = Some(crate::app::task::StagedTranscript::from_core(&core, None));
@@ -762,8 +720,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 有 timeline 就能把 ASS 现渲染出来：导出面板列出来，文件也要真的非空。
-    /// 断骨：把 `derived_subtitle` 的 ass 分支删掉，导出会变成 skipped。
     #[test]
     fn ass_is_derived_from_the_stored_timeline() {
         let root = temp_dir("ass");
@@ -792,7 +748,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 请求一个这条记录没有的格式：跳过并计数，不伪造时间轴。
     #[test]
     fn export_skips_formats_the_entry_does_not_have() {
         let root = temp_dir("skip");

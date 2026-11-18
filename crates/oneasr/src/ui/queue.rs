@@ -1,7 +1,3 @@
-//! 队列屏幕：行、空态、行内动作。
-//!
-//! 视觉来自 `docs/design/screens.md` §3；控件用 gpui-kit 原版（`Button` / `Tag` / `Icon`）。
-
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -19,17 +15,10 @@ use crate::design::{Ink, ink, motion};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
-/// 状态位那一列固定多宽（`完成` / `中断 · 转写 2/28` + 复制图标都装得下）。
-///
-/// 140 = 最长状态文字（约 105）+ 复制图标（22）+ 4 间距；列宽固定是为了
-/// 状态长短不推着右边的参数与动作走，但左沿不要离文件名太远。
 const STATUS_COL: f32 = 140.0;
-/// 状态列与参数区之间的距离：状态贴着参数区，只在中间留一小段呼吸。
+
 const STATUS_GAP: f32 = 24.0;
-/// 语言 / 热词两个标签的固定宽度。
-///
-/// 参数区整体右对齐；只有这两个 chip 的宽度会随文案变（中文/EN、有无热词组），
-/// 钉死它们的宽度，状态位的 x 才会在行与行之间一致。
+
 const LANG_CHIP_W: f32 = 84.0;
 const HOTWORD_CHIP_W: f32 = 112.0;
 
@@ -39,8 +28,6 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
         return empty_state(&ink, cx).into_any_element();
     }
 
-    // 队列是唯一可能上千行的列表：用虚拟列表，只为可见范围建行。
-    // 行高统一 56px，item_sizes 只填长度，不逐行量。
     let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
         (0..app.tasks.len())
             .map(|_| size(px(0.0), px(size::ROW_2)))
@@ -53,9 +40,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
         .w_full()
         .flex()
         .flex_col()
-        // 点列表空白处取消选中；行自己的点击会先 stop_propagation。
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_selection(cx)))
-        // 列表占满下方整块：与操作区之间只有一条分隔线，不再套一层带边距的卡片。
         .border_t_1()
         .border_color(ink.border)
         .bg(ink.surface)
@@ -127,10 +112,6 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
     list.into_any_element()
 }
 
-/// 空态：用一档底色把"这里还没有内容"说出来，不套虚线框。
-///
-/// 虚线框把空态读成一个"待填的容器"，用户明确不喜欢；现在是整块地面降一档
-/// （raised），中间只有一句大号事实与一句做法，字级用 SECTION / BODY 两档拉开。
 fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
     div()
         .flex_1()
@@ -219,7 +200,6 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         .border_b_1()
         .border_color(ink.border)
         .bg(bg)
-        // 无障碍：一行在 UIA 里就是一个可选中项，名字给出文件名与状态。
         .role(Role::ListItem)
         .aria_label(format!("{} · {status}", task.name))
         .accessibility_id(format!("task-{}", task.id))
@@ -228,7 +208,6 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
             cx.stop_propagation();
             this.select(&id, cx);
         }))
-        // 媒体类型方块：形状区分音频/视频，不用彩色图标底
         .child(
             div()
                 .w(px(40.0))
@@ -241,8 +220,6 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                 .bg(ink.raised)
                 .child(Icon::new(icon).small().text_color(ink.muted)),
         )
-        // 身份列：文件名 + 第二行事实。吃满剩余宽度，长名字在列内省略，
-        // 不会把右侧的「状态 + 参数 + 动作」推走。
         .child(
             div()
                 .flex_1()
@@ -260,15 +237,8 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                         .text_ellipsis()
                         .child(task.name.clone()),
                 )
-                // 第二行只放事实（大小/时长/进度）；状态位在右侧参数区开头，
-                // 和可点控件同一行，不再夹在文件名下面（用户 2026-11-18 指定）。
                 .child(div().min_w_0().child(row_facts(task, &ink))),
         )
-        // 参数与文稿入口放在同一组：语言 / 热词 后移，与「加文稿」
-        // 一起成为右侧可点的动作区；中间不再插分隔线。
-        // 状态位单独占一列固定宽度、左对齐：文字长短（完成 / 中断 · 转写 2/28）
-        // 不该把右边的参数与动作推来推去；与参数区之间留一个语言标签的宽度，
-        // 错误时那个复制图标就在这段空白里，不挤语言标签。
         .child(
             div()
                 .flex()
@@ -280,7 +250,6 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                         .flex_shrink_0()
                         .flex()
                         .items_center()
-                        // 右对齐：状态永远紧挨着参数区，文字长短只影响左沿。
                         .justify_end()
                         .gap(px(space::S1))
                         .child(status_tag(task, &status, cx)),
@@ -292,35 +261,20 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                         .gap(px(space::S1))
                         .child(language_chip(task, cx))
                         .child(hotword_chip(app, task, cx))
-                        // 文稿入口自己占固定宽度（见 transcript_button），
-                        // 标签只写「文稿 / 加文稿」，行数放 tooltip。
                         .child(transcript_button(app, task, cx))
-                        // 运行 / 停止：整个产品最主要的一个动作，永远可见。
                         .child(run_button(app, task, cx))
-                        // 打开目录、删除直接放在行尾：两个动作都不冷门，藏进「更多」
-                        // 只会让人多点一次。
                         .child(row_actions(task, cx)),
                 ),
         );
 
-    // 主题里 `raised` 与 `accent_soft` 恰好是同一个 secondary 值：悬停若也用它，
-    // 鼠标划过哪一行看起来都像"被选中"。非选中行悬停只降一档到页面地面色。
-    let row = if selected {
+    if selected {
         row
     } else {
         row.hover(|s| s.bg(ink.hover))
-    };
-    // 行本身不再做进场：虚拟列表滚动时行会反复挂载/卸载，重播会闪。
-    // 到达感由切屏那一次 240ms 淡入承担。
-    row
+    }
 }
 
-/// 行第二行：大小 / 时长 / 进度，完成后补总用时；有阶段明细时悬停展开。
-///
-/// 明细卡用原版 `HoverCard`，不自画浮层：位置、键盘可访问性与“减少动态效果”
-/// 由组件统一处理。没明细时就是一个普通文本，不包一层空浮层。
 fn row_facts(task: &Task, ink: &Ink) -> AnyElement {
-    // 失败原因不在这里重复：状态位悬挂停/点击就是了（体积/时长照常显示）。
     let facts = format!("{} · {}", task.size_label(), task.duration.label());
     let (stages, total_ms) = timing_for_row(task.status, task.timing.as_ref());
     crate::ui::timing::facts_with_timing(
@@ -333,10 +287,6 @@ fn row_facts(task: &Task, ink: &Ink) -> AnyElement {
     )
 }
 
-/// 这一行该带出多少耗时明细。
-///
-/// 只有**跑完**的行才给：跑到一半 `total_ms` 还是 0，行上挂一个「用时 0 ms」
-/// 是在拿还没算出来的数当结论（用户 2026-11-17 在队列里撞到过）。
 fn timing_for_row(
     status: TaskStatus,
     timing: Option<&crate::app::task::TimingDetail>,
@@ -350,7 +300,6 @@ fn timing_for_row(
     }
 }
 
-/// 状态位显示什么：处理中直接给阶段 + 分段进度（`打轴 2/5`），其余给固定状态词。
 fn status_text(task: &Task, app: &OneAsrApp) -> String {
     if task.interrupted {
         return match task.resume_hint.as_deref() {
@@ -367,7 +316,6 @@ fn status_text(task: &Task, app: &OneAsrApp) -> String {
     }
 }
 
-/// 行尾常驻动作：打开所在目录 / 删除。
 fn row_actions(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let open_path = task.path.clone();
     let remove_id = task.id.clone();
@@ -398,7 +346,6 @@ fn row_actions(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     )
 }
 
-/// 下拉菜单项的点击处理器（`cx.listener` 产出的闭包类型无法写全，统一别名）。
 type MenuHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 fn status_label(status: TaskStatus) -> &'static str {
@@ -411,15 +358,7 @@ fn status_label(status: TaskStatus) -> &'static str {
     }
 }
 
-/// 状态胶囊：各自浅底 + 一圈 1px `control` 描边。
-///
-/// 选中行的底色是 `accent_soft`，跟「待处理」（原 `Tag::secondary()`）和
-/// 「进行中」的胶囊底完全同色 —— 不加边就等于把它们擦掉了。描边比换底色
-/// 稳妥：状态语义（绿/红/青）保持不变，选中行也仍是设计文档里的浅青。
 fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    // 状态是**只读**的：不套胶囊、不加描边，就一个点 + 文字。
-    // 固定一个槽位并右对齐：完成 / 待处理 / 分段规划 29% 都落在同一条右沿，
-    // 后面的分隔线与动作列不会被文字长短顶着走。
     let ink = ink(cx);
     let state = task.status;
     let (dot, color) = match state {
@@ -441,8 +380,6 @@ fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElem
         .whitespace_nowrap()
         .child(status.to_owned());
     if failure.is_some() {
-        // 失败是**可交互**的：常驻下划线（跟「用时」同一套提示），鼠标放上去
-        // 看原因、点一下复制。行尾不再单独占一个复制按钮。
         label = label
             .underline()
             .text_decoration_1()
@@ -484,7 +421,6 @@ fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElem
         .into_any_element()
 }
 
-/// 行尾的运行 / 停止按钮。挂文稿的行说的是「打轴」，不是「转写」。
 fn run_button(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let id = task.id.clone();
     let aligning = task.transcript.is_some();
@@ -525,12 +461,9 @@ fn run_button(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl
                 }));
             if let Some(reason) = app.start_blocker_for(task) {
                 if i18n::is_model_reason(&reason) {
-                    // 模型问题由队列横幅解释；行按钮禁用并给短原因。
                     let short = i18n::engine_reason(&reason).to_owned();
                     button = button.disabled(true).tooltip(short);
                 } else {
-                    // 热词组为空这类「这一行」的问题：保留可点，点了在状态栏
-                    // 说清怎么改。禁用它会让原因藏进一个不显示的 tooltip。
                     button = button.tooltip(if aligning {
                         t(L::TASK_START_ALIGN)
                     } else {
@@ -549,10 +482,6 @@ fn run_button(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl
     }
 }
 
-/// 语言 chip：一次点开、一次选中 11 种语言之一。
-///
-/// 原来点一下轮换到下一个：选第 11 种最坏要点 10 次，而且看不到候选全貌。
-/// 现在用原版下拉，当前项打勾，键盘也能操作（菜单本身有焦点与方向键）。
 fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let langs = oneasr_core::lang::SOURCE_LANGUAGES;
     let locked = task.status.locks_row_actions();
@@ -562,7 +491,6 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
         oneasr_core::i18n::ui_lang(),
     ));
 
-    // builder 是 `Fn`（菜单每次关掉再开会重跑），handler 只能按引用反复取用。
     let handlers: Vec<MenuHandler> = langs
         .iter()
         .map(|l| {
@@ -613,7 +541,7 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
                         .on_click(move |e, w, cx| (*handler)(e, w, cx)),
                 );
             }
-            // 一批素材通常是同一种语言：选完顺手就能套到所有行。
+
             let apply = apply_handler.clone();
             menu.separator().item(
                 PopupMenuItem::new(t(L::TASK_LANGUAGE_ALL))
@@ -622,11 +550,6 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
         })
 }
 
-/// 每行热词组（契约 #10）：只在中文行出现（core 的 `supports_hotwords`
-/// 是唯一判据）。换到其它语言时 `set_language` 已把绑定清掉，这里不再自己判断一次。
-///
-/// 组名可长可短：chip 上截到 10 个字符，完整名字放悬停提示；列表本身由菜单
-/// 承担，不在行里再摆一个下拉框。
 fn hotword_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> AnyElement {
     if !oneasr_core::lang::supports_hotwords(&task.language) {
         return div().into_any_element();
@@ -634,8 +557,7 @@ fn hotword_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> An
     let lang = oneasr_core::i18n::ui_lang();
     let current = task.hotword_group.clone();
     let current_name = current.as_ref().and_then(|id| app.hotwords.label(id, lang));
-    // 中文 10 个字够用；英文单词更长，10 个字符会把 “No hotword group”
-    // 截成 “No hotword…”。按语言给上限，不按一种语言的宽度定控件。
+
     let limit = match oneasr_core::i18n::ui_lang() {
         oneasr_core::i18n::UiLang::Zh => 10,
         oneasr_core::i18n::UiLang::En => 16,
@@ -698,12 +620,6 @@ fn hotword_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> An
         .into_any_element()
 }
 
-/// 行内的文稿入口：把"这一行有没有文稿"变成看得见的状态。
-///
-/// 交互约定（两屏由此关联）：
-/// - 没文稿：灰色 + 图标，点击 = 选文件挂上；挂上后原地变 accent 浅底。
-/// - 有文稿：accent 浅底，点击 = 直接打开文稿屏并选中这一行（不是再弹一次选择器）。
-/// - 运行中：禁用（文稿是本次运行的输入，改不得）。
 fn transcript_button(
     app: &OneAsrApp,
     task: &Task,
@@ -714,7 +630,7 @@ fn transcript_button(
     let locked = task.status.locks_transcript_actions();
     let id = task.id.clone();
     let dirty = task.transcript.as_ref().is_some_and(|t| t.dirty());
-    // 挂上文稿用界面原来的浅青底 + 深青字；有未保存改动换成警示色。
+
     let (bg, fg) = if dirty {
         (Some(ink.accent_soft), Some(ink.warn))
     } else if attached {
@@ -732,7 +648,7 @@ fn transcript_button(
     } else {
         t(L::SCRIPT_ATTACH).to_owned()
     };
-    // 行数只进 tooltip / 读屏名，不再撑宽按钮。
+
     let detail = if dirty {
         format!("{} · {}", t(L::SCRIPT_LABEL), i18n::script_unsaved(lines))
     } else if attached {
@@ -740,15 +656,14 @@ fn transcript_button(
     } else {
         t(L::TR_PICK).to_owned()
     };
-    // 两种文案在中文下只差一个字，固定同一格宽；英文的 “Add script” 需要更宽。
+
     let slot = match oneasr_core::i18n::ui_lang() {
         oneasr_core::i18n::UiLang::Zh => 78.0,
         oneasr_core::i18n::UiLang::En => 104.0,
     };
 
     let _ = app;
-    // 与语言 / 热词两个 chip 同一套外观（outline）：默认三者看起来一样，
-    // 挂了文稿才用 selected 态区分；有未保存改动时文字转警示色。
+
     let button = Button::new(ElementId::Name(format!("tr-{}", task.id).into()))
         .outline()
         .small()
@@ -773,9 +688,7 @@ fn transcript_button(
     }
 }
 
-/// 队列顶条左侧：一句话事实（任务数 / 状态分布）。
 pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
-    // 空态画布中央已经说了「还没有任务」，顶条与状态栏不再重复第三遍。
     if app.tasks.is_empty() {
         return div().into_any_element();
     }
@@ -787,9 +700,6 @@ pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// 停止用实心方块：Lucide 的 `square` 是描边方框，16px 下会被读成复选框；
-/// `circle-stop` 是一圈套一点，也不够直接。这是组件图标之外唯一手绘的停止字形，
-/// 只为一个所有播放器都通用的“停止”符号；颜色仍走 `currentColor`。
 const STOP_GLYPH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>"#;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -798,8 +708,6 @@ enum QueuePrimary {
     Start { enabled: bool },
 }
 
-/// 顶条那一格现在该显示什么：有行在跑/排队就只给停止；否则给开始，
-/// 开始是否可按只看有没有待处理（全部完成时不能按）。
 fn queue_primary(statuses: impl IntoIterator<Item = TaskStatus>) -> QueuePrimary {
     let mut pending = false;
     let mut active = false;
@@ -817,15 +725,9 @@ fn queue_primary(statuses: impl IntoIterator<Item = TaskStatus>) -> QueuePrimary
     }
 }
 
-/// 队列顶条右侧：开始/停止（同一格）、清空、添加。
-///
-/// 开始与停止是**互斥**的两个状态，不该并排占两个按钮：空闲时只有一个
-/// 实心「全部开始」，有行在跑/排队时同一格换成「全部停止」。宽度固定，
-/// 切换不让右边那组动作横移；停止用 secondary，不与主按钮抢实心色。
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let has_tasks = !app.tasks.is_empty();
 
-    // 工具栏常驻：空队列时按钮也在，只是不可按；顶栏不在“空 / 有任务”之间换脸。
     let primary = match queue_primary(app.tasks.iter().map(|t| t.status)) {
         QueuePrimary::Stop => btn::secondary("stop-all")
             .icon(Icon::default().data(STOP_GLYPH))
@@ -897,8 +799,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .icon(IconName::Plus)
                 .label(t(L::QUEUE_ADD))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx)));
-            // 空队列的主操作在空态里（居中、唯一实心）；顶条只留一个低权入口。
-            // 有任务时主操作让给「全部开始」，顶条「添加」降为次级。
+
             if has_tasks {
                 add.secondary()
             } else {
@@ -910,13 +811,10 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    // 显式导入：glob 会把 gpui 的宏带进来，#[test] 会撞递归上限。
+
     use super::{QueuePrimary, queue_primary, timing_for_row};
     use crate::app::task::TaskStatus;
 
-    /// 处理中的行不带耗时：`total_ms` 还没结算，挂个「用时 0 ms」是假数据。
-    ///
-    /// 断骨：把 `timing_for_row` 里的 `TaskStatus::Done` 守卫去掉，第一个断言变红。
     #[test]
     fn timing_is_only_reported_for_finished_rows() {
         use crate::app::task::TimingDetail;
@@ -930,7 +828,7 @@ mod tests {
         );
         assert_eq!(timing_for_row(TaskStatus::Processing, Some(&timing)).1, 0);
         assert_eq!(timing_for_row(TaskStatus::Done, Some(&timing)).0.len(), 1);
-        // 没有明细的行照样不带这段。
+
         assert_eq!(timing_for_row(TaskStatus::Done, None).0.len(), 0);
     }
 

@@ -1,5 +1,3 @@
-//! The concrete [`EngineProvider`] the pipeline is handed.
-
 use super::aligner::QwenAlignerAdapter;
 use super::backend::{ComputeBackend, gpu_load_failure_msg, resolve_compute_backend};
 use super::ctc_aligner::CtcAlignerAdapter;
@@ -19,22 +17,17 @@ use crate::engine::{
 };
 use crate::settings::Settings;
 
-/// Real engines backed by local weights, with the product's backend policy.
-///
-/// The resolved backend is remembered after the ASR load: when a GPU load
-/// falls back to CPU, the aligner must follow (one policy per run).
 pub struct LocalEngineProvider {
     asr_model_dir: PathBuf,
     aligner_model_dir: PathBuf,
-    /// Which aligner engine the settings selected (`CTC` | `Qwen`).
+
     aligner: ModelId,
-    /// 热词粗转（SenseVoice）的目录。只有选了热词组的运行才会读它。
+
     rough_model_dir: PathBuf,
     resolved: Cell<ComputeBackend>,
 }
 
 impl LocalEngineProvider {
-    /// Resolve the compute backend for this run (cheap; no weights are read).
     pub fn from_settings(settings: &Settings) -> Result<Self, EngineError> {
         let resolved = resolve_compute_backend(&settings.backend)?;
         let gpu = match super::backend::probe_gpu_device() {
@@ -60,15 +53,12 @@ impl LocalEngineProvider {
         })
     }
 
-    /// Backend currently in use (after any fallback).
     pub fn resolved_backend(&self) -> &'static str {
         self.resolved.get().label()
     }
 }
 
 impl LocalEngineProvider {
-    /// A pinned `ONEASR_DEVICE` that does not parse is a user error. Check it
-    /// before any CPU retry, so a typo cannot land on another GPU or on CPU.
     fn reject_bad_device_pin(&self, check: Result<(), EngineError>) -> Result<(), EngineError> {
         if self.resolved.get() == ComputeBackend::Cpu || !super::device::device_pinned() {
             return Ok(());
@@ -119,7 +109,7 @@ impl EngineProvider for LocalEngineProvider {
                 trace_log(format!("asr device={}", engine.device_description()));
                 Ok(Box::new(engine))
             }
-            // Pinned auto: that card failed. Retry CPU, not a different GPU.
+
             Err(e) if first == ComputeBackend::Auto && super::device::device_pinned() => {
                 trace_log(format!("pinned gpu load failed, falling back to cpu: {e}"));
                 self.resolved.set(ComputeBackend::Cpu);
@@ -157,32 +147,19 @@ impl EngineProvider for LocalEngineProvider {
     }
 
     fn load_rough_asr(&self) -> Result<Box<dyn RoughAsr>, EngineError> {
-        // 粗转跑在正式 ASR 之前，所以这里看到的是本次运行「已定下」的后端：
-        // 若本机已定成 CPU（钉卡失败回落），这趟也走 CPU，与「一次运行一套后端
-        // 策略」一致。粗转不做 GPU/CPU 之间的二次回落——加载失败就报错。
         let engine = SenseVoiceRoughAdapter::load(&self.rough_model_dir, self.resolved.get())?;
         trace_log(format!("rough device={}", engine.device_description()));
         Ok(Box::new(engine))
     }
 }
 
-/// 常驻模式：模型第一次被用到时加载，之后一直留在显存里。
-///
-/// 与 [`LocalEngineProvider`] 的唯一差别是**缓存**。管线拿到的仍是
-/// `Box<dyn AsrEngine>`，但里面只是 `Rc` 的克隆——丢掉的只是句柄，权重还在。
-/// 这也是为什么不需要改上游：`AsrEngine::transcribe` / `Aligner::align` 都是
-/// `&self`，共享引用就够。
-/// 驻留状态变化时的回调：`(asr 已加载, aligner 已加载)`。
 type ResidentHook = Rc<dyn Fn(bool, bool)>;
 
 pub struct ResidentProvider {
     inner: LocalEngineProvider,
     asr: RefCell<Option<Rc<dyn AsrEngine>>>,
     aligner: RefCell<Option<Rc<dyn Aligner>>>,
-    /// 驻留状态一变就回调一次（`(asr, aligner)`）。
-    ///
-    /// 界面要在**加载完成的那一刻**就看到「驻留」，而不是等这条任务跑完；
-    /// 由 provider 自己通知，比在外面轮询或补事件可靠。
+
     on_change: RefCell<Option<ResidentHook>>,
 }
 
@@ -196,12 +173,10 @@ impl ResidentProvider {
         })
     }
 
-    /// 驻留状态变化的回调（`serve` 用它发 `resident` 事件）。
     pub fn set_on_change(&self, callback: ResidentHook) {
         self.on_change.borrow_mut().replace(callback);
     }
 
-    /// 释放全部常驻模型（幂等）。
     pub fn release(&self) {
         let had = self.resident();
         self.asr.borrow_mut().take();
@@ -218,7 +193,6 @@ impl ResidentProvider {
         }
     }
 
-    /// `(asr 已驻留, aligner 已驻留)`。
     pub fn resident(&self) -> (bool, bool) {
         (self.asr.borrow().is_some(), self.aligner.borrow().is_some())
     }
@@ -245,14 +219,11 @@ impl EngineProvider for ResidentProvider {
         Ok(Box::new(SharedAligner(engine)))
     }
 
-    /// 热词粗转不常驻：它一次吃整批分块、用完即弃（`drop(rough)` 就在管线里），
-    /// 留着只是白占 894 MB。
     fn load_rough_asr(&self) -> Result<Box<dyn crate::engine::RoughAsr>, EngineError> {
         self.inner.load_rough_asr()
     }
 }
 
-/// 已加载模型的一个句柄：drop 它只减引用计数。
 struct SharedAsr(Rc<dyn AsrEngine>);
 
 impl AsrEngine for SharedAsr {
@@ -273,9 +244,6 @@ impl Aligner for SharedAligner {
     }
 }
 
-/// 驻留指纹：这几项一变，已加载的模型就不再对应当前设置。
-///
-/// 只收"决定加载什么"的字段；语言、输出格式这些不影响模型本身的不进来。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResidentFingerprint {
     asr_dir: PathBuf,

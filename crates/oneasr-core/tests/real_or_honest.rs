@@ -1,5 +1,3 @@
-//! Settings defaults should point at real local Qwen model dirs when present.
-
 use std::path::PathBuf;
 
 use oneasr_core::{

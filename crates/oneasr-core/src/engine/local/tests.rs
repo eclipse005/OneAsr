@@ -1,5 +1,3 @@
-//! Adapter and backend-policy tests.
-
 use super::backend::{ComputeBackend, is_forced_gpu, resolve_compute_backend};
 use super::provider::LocalEngineProvider;
 use crate::settings::Settings;
@@ -38,8 +36,6 @@ fn provider_resolves_cpu_when_asked() {
     assert_eq!(provider.resolved_backend(), "cpu");
 }
 
-/// GPU smoke: exercise the real adapter probe used by backend resolution.
-/// Skips gracefully on machines without a wgpu device/driver.
 #[test]
 fn probe_gpu_device_smoke() {
     match super::backend::probe_gpu_device() {
