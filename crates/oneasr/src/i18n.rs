@@ -42,8 +42,6 @@ pub mod L {
     pub const ENGINE_MODEL_PARTIAL: Str = Str::new("模型不完整", "model incomplete");
     pub const ENGINE_NOT_READY: Str = Str::new("未就绪", "not ready");
     /// 状态栏提示的复制入口（路径、错误原因）。
-    pub const TIP_HINT_COPY: Str = Str::new("点击复制", "Click to copy");
-    pub const HINT_COPIED: Str = Str::new("已复制", "Copied");
     pub const SETTINGS_LOAD_FAILED: Str = Str::new(
         "设置读取失败，已用默认值启动；详情见日志",
         "Could not read settings; started with defaults (see the log)",
@@ -84,17 +82,13 @@ pub mod L {
     pub const TASK_REMOVE: Str = Str::new("删除", "Remove");
     /// 语言菜单最后一项：把这一行的语言套到所有行。
     pub const TASK_LANGUAGE_ALL: Str = Str::new("应用到所有任务", "Apply to all tasks");
-    pub const TASK_COPY_ERROR: Str = Str::new("复制错误原因", "Copy error");
-    pub const TASK_NO_ERROR: Str = Str::new("这一行没有错误原因", "No error on this row");
-    pub const ERROR_COPIED: Str = Str::new("错误原因已复制", "Error copied");
+    /// 耗时明细卡的标题（用时悬停展开）。
+    pub const TASK_TIMING: Str = Str::new("耗时明细", "Time breakdown");
     pub const TASK_OPEN_OUTPUT_DIR: Str = Str::new("打开输出所在文件夹", "Show output in folder");
     pub const CLEAR_RUNNING_CONFIRM: Str = Str::new(
         "有任务在运行：再点一次「清空」会先停止再清空",
         "A task is running: click Clear again to stop it, then clear",
     );
-    pub const TASK_TIMING: Str = Str::new("耗时明细", "Time breakdown");
-    pub const TASK_RETRY_HINT: Str =
-        Str::new("点右侧的开始按钮重试", "Use Start on the right to retry");
     pub const QUEUE_LANG: Str = Str::new("识别语言", "Source language");
     pub const UNDO: Str = Str::new("撤销", "Undo");
     pub const UNDONE: Str = Str::new("已撤销", "Undone");

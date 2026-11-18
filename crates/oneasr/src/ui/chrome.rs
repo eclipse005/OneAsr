@@ -284,11 +284,6 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
     };
 
     // 提示文本本身可复制：路径、错误原因都能直接贴进 issue / 终端。
-    let copy_text = if undo.is_none() && dirty.is_none() {
-        app.notice.as_ref().map(|n| n.copy_text().to_owned())
-    } else {
-        None
-    };
 
     let mut left = if undo.is_some() {
         div()
@@ -327,20 +322,6 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
         );
         if dirty.is_some() {
             row = row.child(crate::ui::confirm::dirty_action(cx));
-        }
-        if let Some(copy) = copy_text {
-            row = row.child(
-                btn::ghost("status-copy")
-                    .small()
-                    .icon(IconName::Copy)
-                    .accessibility_label(t(L::TIP_HINT_COPY))
-                    .tooltip(t(L::TIP_HINT_COPY))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                        this.notice = Some(Notice::info(crate::i18n::t(L::HINT_COPIED)));
-                        cx.notify();
-                    })),
-            );
         }
         row
     };

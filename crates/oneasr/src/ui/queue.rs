@@ -9,13 +9,13 @@ use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, Icon, Sizable, Size as CompSize};
+use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, Size as CompSize};
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::app::task::{Task, TaskStatus};
 use crate::design::tokens::{fs, radius, size, space};
-use crate::design::{Ink, ink};
+use crate::design::{Ink, ink, motion};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
@@ -24,8 +24,8 @@ use crate::ui::btn;
 /// 140 = 最长状态文字（约 105）+ 复制图标（22）+ 4 间距；列宽固定是为了
 /// 状态长短不推着右边的参数与动作走，但左沿不要离文件名太远。
 const STATUS_COL: f32 = 140.0;
-/// 状态列与参数区之间的距离：**一个语言标签的宽度**，留给错误复制图标。
-const STATUS_GAP: f32 = 72.0;
+/// 状态列与参数区之间的距离：状态贴着参数区，只在中间留一小段呼吸。
+const STATUS_GAP: f32 = 24.0;
 /// 语言 / 热词两个标签的固定宽度。
 ///
 /// 参数区整体右对齐；只有这两个 chip 的宽度会随文案变（中文/EN、有无热词组），
@@ -274,19 +274,17 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                 .flex()
                 .items_center()
                 .gap(px(STATUS_GAP))
-                .child({
-                    let mut slot = div()
+                .child(
+                    div()
                         .w(px(STATUS_COL))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
+                        // 右对齐：状态永远紧挨着参数区，文字长短只影响左沿。
+                        .justify_end()
                         .gap(px(space::S1))
-                        .child(status_tag(&status, task.status, &ink));
-                    if task.status == TaskStatus::Error && task.error.is_some() {
-                        slot = slot.child(copy_error_button(task, cx));
-                    }
-                    slot
-                })
+                        .child(status_tag(task, &status, cx)),
+                )
                 .child(
                     div()
                         .flex()
@@ -322,44 +320,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
 /// 明细卡用原版 `HoverCard`，不自画浮层：位置、键盘可访问性与“减少动态效果”
 /// 由组件统一处理。没明细时就是一个普通文本，不包一层空浮层。
 fn row_facts(task: &Task, ink: &Ink) -> AnyElement {
-    // 失败的行先说原因（契约 #27）：状态位只说“失败”，这里说为什么。
-    // 中断不是失败：事实行照常显示体积/时长，不弹错误面板。
-    if task.status == TaskStatus::Error && !task.interrupted {
-        let reason = task
-            .error
-            .clone()
-            .unwrap_or_else(|| t(L::TASK_FAILED).to_owned());
-        return HoverCard::new(ElementId::Name(format!("error-{}", task.id).into()))
-            .trigger(
-                div()
-                    .text_size(px(fs::META))
-                    .text_color(ink.danger)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(reason.clone()),
-            )
-            .child(
-                div()
-                    .max_w(px(360.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(space::S1))
-                    .child(
-                        div()
-                            .text_size(px(fs::META))
-                            .text_color(ink.fg)
-                            .child(reason),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(fs::META))
-                            .text_color(ink.muted)
-                            .child(t(L::TASK_RETRY_HINT)),
-                    ),
-            )
-            .into_any_element();
-    }
-
+    // 失败原因不在这里重复：状态位悬挂停/点击就是了（体积/时长照常显示）。
     let facts = format!("{} · {}", task.size_label(), task.duration.label());
     let (stages, total_ms) = timing_for_row(task.status, task.timing.as_ref());
     crate::ui::timing::facts_with_timing(
@@ -406,20 +367,7 @@ fn status_text(task: &Task, app: &OneAsrApp) -> String {
     }
 }
 
-/// 失败行的「复制错误」：紧挨着状态位，不再挤在行尾动作里。
-fn copy_error_button(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
-    let id = task.id.clone();
-    btn::ghost(ElementId::Name(format!("copy-err-{}", task.id).into()))
-        .small()
-        .icon(IconName::Copy)
-        .accessibility_label(t(L::TASK_COPY_ERROR))
-        .tooltip(t(L::TASK_COPY_ERROR))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.copy_task_error(&id, cx);
-        }))
-}
-
-/// 行尾常驻动作：打开所在目录 / 复制错误（仅失败行）/ 删除。
+/// 行尾常驻动作：打开所在目录 / 删除。
 fn row_actions(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let open_path = task.path.clone();
     let remove_id = task.id.clone();
@@ -468,10 +416,12 @@ fn status_label(status: TaskStatus) -> &'static str {
 /// 选中行的底色是 `accent_soft`，跟「待处理」（原 `Tag::secondary()`）和
 /// 「进行中」的胶囊底完全同色 —— 不加边就等于把它们擦掉了。描边比换底色
 /// 稳妥：状态语义（绿/红/青）保持不变，选中行也仍是设计文档里的浅青。
-fn status_tag(status: &str, state: TaskStatus, ink: &Ink) -> Div {
+fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElement {
     // 状态是**只读**的：不套胶囊、不加描边，就一个点 + 文字。
     // 固定一个槽位并右对齐：完成 / 待处理 / 分段规划 29% 都落在同一条右沿，
     // 后面的分隔线与动作列不会被文字长短顶着走。
+    let ink = ink(cx);
+    let state = task.status;
     let (dot, color) = match state {
         TaskStatus::Done => (ink.success, ink.success),
         TaskStatus::Error => (ink.danger, ink.danger),
@@ -479,22 +429,59 @@ fn status_tag(status: &str, state: TaskStatus, ink: &Ink) -> Div {
         TaskStatus::Queued => (ink.faint, ink.muted),
         TaskStatus::Pending => (ink.faint, ink.muted),
     };
-    div()
+    let failure = (state == TaskStatus::Error && !task.interrupted)
+        .then(|| task.error.clone())
+        .flatten();
+
+    let mut label = div()
+        .text_size(px(fs::META))
+        .font_weight(FontWeight(500.0))
+        .font_features(crate::design::tabular())
+        .text_color(color)
+        .whitespace_nowrap()
+        .child(status.to_owned());
+    if failure.is_some() {
+        // 失败是**可交互**的：常驻下划线（跟「用时」同一套提示），鼠标放上去
+        // 看原因、点一下复制。行尾不再单独占一个复制按钮。
+        label = label
+            .underline()
+            .text_decoration_1()
+            .text_decoration_color(ink.danger)
+            .hover(|style| style.text_color(ink.fg));
+    }
+
+    let content = div()
         .flex_shrink_0()
         .flex()
         .items_center()
         .gap(px(space::S1))
         .overflow_hidden()
         .child(div().size(px(6.0)).rounded_full().bg(dot))
+        .child(label)
+        .into_any_element();
+
+    let Some(message) = failure else {
+        return content;
+    };
+
+    HoverCard::new(ElementId::Name(format!("err-{}", task.id).into()))
+        .anchor(Anchor::TopLeft)
+        .open_delay(motion::DUR_MICRO)
+        .trigger(content)
         .child(
             div()
-                .text_size(px(fs::META))
-                .font_weight(FontWeight(500.0))
-                .font_features(crate::design::tabular())
-                .text_color(color)
-                .whitespace_nowrap()
-                .child(status.to_owned()),
+                .w(px(360.0))
+                .flex()
+                .flex_col()
+                .gap(px(space::S1))
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.fg)
+                        .child(message),
+                ),
         )
+        .into_any_element()
 }
 
 /// 行尾的运行 / 停止按钮。挂文稿的行说的是「打轴」，不是「转写」。
@@ -727,18 +714,7 @@ fn transcript_button(
     let locked = task.status.locks_transcript_actions();
     let id = task.id.clone();
     let dirty = task.transcript.as_ref().is_some_and(|t| t.dirty());
-    let bg = if dirty || attached {
-        ink.accent_soft
-    } else {
-        ink.surface
-    };
-    let fg = if dirty {
-        ink.warn
-    } else if attached {
-        ink.accent_fg
-    } else {
-        ink.muted
-    };
+    let fg = if dirty { Some(ink.warn) } else { None };
     let lines = task
         .transcript
         .as_ref()
@@ -764,22 +740,27 @@ fn transcript_button(
     };
 
     let _ = app;
-    Button::new(ElementId::Name(format!("tr-{}", task.id).into()))
+    // 与语言 / 热词两个 chip 同一套外观（outline）：默认三者看起来一样，
+    // 挂了文稿才用 selected 态区分；有未保存改动时文字转警示色。
+    let button = Button::new(ElementId::Name(format!("tr-{}", task.id).into()))
+        .outline()
         .small()
         .compact()
         .h(px(size::CONTROL_ROW))
         .w(px(slot))
-        .ghost()
         .icon(IconName::FileText)
         .label(label)
+        .selected(attached || dirty)
         .accessibility_label(detail.clone())
         .tooltip(detail)
         .disabled(locked)
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.open_transcript_for(&id, cx);
-        }))
-        .text_color(fg)
-        .bg(bg)
+        }));
+    match fg {
+        Some(color) => button.text_color(color),
+        None => button,
+    }
 }
 
 /// 队列顶条左侧：一句话事实（任务数 / 状态分布）。

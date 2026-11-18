@@ -112,10 +112,6 @@ impl Notice {
         self
     }
 
-    pub(crate) fn copy_text(&self) -> &str {
-        self.detail.as_deref().unwrap_or(&self.text)
-    }
-
     /// 会不会自己消失（规范：一次性提示 3 秒，警告与错误不自动消失）。
     fn transient(self_kind: NoticeKind, sticky: bool) -> bool {
         !sticky && matches!(self_kind, NoticeKind::Info | NoticeKind::Ok)
@@ -2756,15 +2752,6 @@ mod tests {
         assert!(!duplicate);
     }
 
-    /// 状态栏只放短句；“复制”要拿到完整原文（路径、缺了哪些文件）。
-    #[test]
-    fn notice_copy_uses_the_full_detail() {
-        let notice = Notice::warn("模型不完整").with_detail("语音识别模型文件不完整：D:/m");
-        assert_eq!(notice.copy_text(), "语音识别模型文件不完整：D:/m");
-        let plain = Notice::warn("热词组还没有词");
-        assert_eq!(plain.copy_text(), "热词组还没有词");
-    }
-
     /// 导出结果提示要常驻：3 秒就消失会让用户以为没导出成功。
     #[test]
     fn export_notice_stays_until_the_next_one() {
@@ -3080,23 +3067,6 @@ impl OneAsrApp {
                 )))
             }
         }
-        cx.notify();
-    }
-
-    /// 复制某一行的错误原因（契约 #75：路径之外的文本也要能复制）。
-    pub(crate) fn copy_task_error(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(error) = self
-            .tasks
-            .iter()
-            .find(|t| t.id == id)
-            .and_then(|t| t.error.clone())
-        else {
-            self.notice = Some(Notice::warn(crate::i18n::t(L::TASK_NO_ERROR)));
-            cx.notify();
-            return;
-        };
-        cx.write_to_clipboard(ClipboardItem::new_string(error));
-        self.notice = Some(Notice::ok(crate::i18n::t(L::ERROR_COPIED)));
         cx.notify();
     }
 
