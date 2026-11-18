@@ -1145,12 +1145,31 @@ impl OneAsrApp {
 
     /// 杀掉当前进程、把所有在跑/排队的行收回待处理。不动 notice：调用方
     /// （停止 / 删行 / 清空）各自决定要说哪句事实。
+    /// 有没有任务在跑。
+    ///
+    /// **只能看 `running_id`**：常驻模式下子进程是整批共用的，`child` 一直是
+    /// `None`；拿它当闸门会让第二条任务直接开跑（2026-11-18 用户撞到：点了
+    /// 开始，两条同时变成"处理中"）。
+    fn run_in_flight(&self) -> bool {
+        self.running_id.is_some()
+    }
+
     fn halt_run(&mut self) {
-        if let Some(mut child) = self.child.take() {
+        if self.serve.is_some() && self.running_id.is_some() {
+            // 常驻模式：发 cancel，**running_id 留着**。取消要等检查点，
+            // 这段窗口里如果马上点开始，新任务必须排队而不是抢跑（否则旧任务的
+            // 「已取消」事件会落到新任务头上）。等 cancelled 事件到了，
+            // `apply_run` 会走 `finish_child` 把排队的这条接上去。
+            if let Some(serve) = self.serve.as_mut() {
+                serve.cancel();
+            }
+        } else if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
+            self.running_id = None;
+        } else {
+            self.running_id = None;
         }
-        self.running_id = None;
         for t in &mut self.tasks {
             if matches!(t.status, TaskStatus::Processing | TaskStatus::Queued) {
                 t.status = TaskStatus::Pending;
@@ -1853,7 +1872,7 @@ impl OneAsrApp {
         }
         // 一批从第一条开始算；start_all 连续调用时只开一次。
         self.batch.get_or_insert(BatchState::default());
-        if self.child.is_some() {
+        if self.run_in_flight() {
             let seq = self
                 .tasks
                 .iter()
