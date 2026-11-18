@@ -172,7 +172,7 @@ impl ServeChild {
 }
 
 /// 起一个常驻引擎进程（stdout 的事件灌进 `tx`）。
-pub fn spawn_serve(cli: &Path, tx: Sender<Msg>) -> std::io::Result<ServeChild> {
+pub fn spawn_serve(cli: &Path, generation: u64, tx: Sender<Msg>) -> std::io::Result<ServeChild> {
     let mut child = Command::new(cli)
         .arg("serve")
         .stdin(Stdio::piped())
@@ -196,11 +196,16 @@ pub fn spawn_serve(cli: &Path, tx: Sender<Msg>) -> std::io::Result<ServeChild> {
                     continue;
                 };
                 if let Some(event) = parse_event(&value) {
-                    let _ = tx.send(Msg::Serve(event));
+                    // 带上代号：旧 serve 进程被停掉之后，它晚到的 Exited 事件
+                    // 不能算到刚接手的下一条任务头上（2026-11-18 实测踩过）。
+                    let _ = tx.send(Msg::Serve { generation, event });
                 }
             }
             // stdout 关了 = 常驻进程没了（崩溃 / 被杀）。界面据此收尾。
-            let _ = tx.send(Msg::Serve(RunEvent::ServeExited));
+            let _ = tx.send(Msg::Serve {
+                generation,
+                event: RunEvent::ServeExited,
+            });
         });
     }
     Ok(ServeChild { child, stdin })

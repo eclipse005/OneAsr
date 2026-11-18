@@ -262,7 +262,11 @@ pub enum Msg {
     },
     /// 常驻引擎的事件（`serve` 的 stdout）：不属于某一行的显式 id，
     /// 由界面按"当前在跑的那一行"认领。
-    Serve(crate::app::runner::RunEvent),
+    Serve {
+        /// 哪个 serve 进程：旧代号的事件一律忽略。
+        generation: u64,
+        event: crate::app::runner::RunEvent,
+    },
     /// 时长探针回来了。
     Duration { id: String, secs: Option<f64> },
     /// 智能断句在后台线程跑完，回来的整段文本。
@@ -354,6 +358,8 @@ pub(crate) struct OneAsrApp {
     /// 正在跑的转写进程（同一时刻只有一个）。
     /// 常驻模式（`serve`）：一条进程服务整个队列，模型留在显存里。
     serve: Option<crate::app::runner::ServeChild>,
+    /// serve 进程的代号：每次起新进程 +1。旧进程晚到的 `ServeExited` 靠它丢掉。
+    serve_gen: u64,
     /// 常驻进程里还驻留着哪些模型：`(asr, aligner)`（状态栏据此显示）。
     pub(crate) resident: (bool, bool),
     /// 队列跑空的时刻：满 [`RESIDENT_IDLE`] 就释放模型。
@@ -702,6 +708,7 @@ impl OneAsrApp {
             clear_confirm: None,
             running_id: None,
             serve: None,
+            serve_gen: 0,
             resident: (false, false),
             serve_idle: None,
             progress: None,
@@ -1010,7 +1017,7 @@ impl OneAsrApp {
                 };
                 cx.notify();
             }
-            Msg::Serve(event) => self.apply_serve(event, cx),
+            Msg::Serve { generation, event } => self.apply_serve(generation, event, cx),
             Msg::DownloadProgress {
                 key,
                 percent,
@@ -1283,6 +1290,7 @@ impl OneAsrApp {
     fn halt_run(&mut self) {
         // 立即停：杀掉引擎进程，当前分块丢弃（与单行「停止」同一语义）。
         if let Some(mut serve) = self.serve.take() {
+            self.serve_gen += 1;
             serve.kill();
         }
         self.running_id = None;
@@ -2046,7 +2054,8 @@ impl OneAsrApp {
             return;
         };
         if self.serve.is_none() {
-            match crate::app::runner::spawn_serve(&cli, self.tx.clone()) {
+            self.serve_gen += 1;
+            match crate::app::runner::spawn_serve(&cli, self.serve_gen, self.tx.clone()) {
                 Ok(serve) => self.serve = Some(serve),
                 Err(err) => {
                     self.running_id = None;
@@ -2116,6 +2125,7 @@ impl OneAsrApp {
                 //
                 // 代价说清楚：进程一死，常驻的模型也没了，下一条任务要重新加载。
                 if let Some(mut serve) = self.serve.take() {
+                    self.serve_gen += 1; // 作废旧进程：它晚到的 Exited 不算数
                     serve.kill();
                 }
                 self.running_id = None;
@@ -2245,8 +2255,17 @@ impl OneAsrApp {
     }
 
     /// 常驻引擎的事件：驻留状态自己留，其余转给"当前在跑的那一行"。
-    fn apply_serve(&mut self, event: crate::app::runner::RunEvent, cx: &mut Context<Self>) {
+    fn apply_serve(
+        &mut self,
+        generation: u64,
+        event: crate::app::runner::RunEvent,
+        cx: &mut Context<Self>,
+    ) {
         use crate::app::runner::RunEvent;
+        // 旧 serve 进程的"尾巴"：它已经被停止/替换，这些事件不属于当前任务。
+        if generation != self.serve_gen {
+            return;
+        }
         match event {
             RunEvent::Resident { asr, aligner } => {
                 self.resident = (asr, aligner);

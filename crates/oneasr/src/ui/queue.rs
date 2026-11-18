@@ -26,6 +26,11 @@ use crate::ui::btn;
 const STATUS_COL: f32 = 140.0;
 /// 状态列与参数区之间的距离：够放一个「复制错误」图标并留一圈空隙。
 const STATUS_GAP: f32 = 48.0;
+/// 右侧「状态 + 参数 + 动作」整块的固定宽度。
+///
+/// 参数个数会变（英文行没有热词 chip、失败行多一个复制图标）；整块固定
+/// 宽度 + 两端对齐后，状态位的 x 恒定、动作永远贴行尾。
+const CONTROLS_W: f32 = 600.0;
 
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let ink = ink(cx);
@@ -264,8 +269,13 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         // 错误时那个复制图标就在这段空白里，不挤语言标签。
         .child(
             div()
+                .w(px(CONTROLS_W))
+                .flex_shrink_0()
                 .flex()
                 .items_center()
+                // 两端对齐：状态位钉在左边，参数与动作贴右边；参数多少只影响
+                // 中间那段空白，状态位的 x 不再跟着飘。
+                .justify_between()
                 .gap(px(STATUS_GAP))
                 .child({
                     let mut slot = div()
