@@ -439,6 +439,11 @@ struct ChunkTranscript {
     language: String,
 }
 
+/// `Instant` 到现在过了多少毫秒（0 也算一次调用，只是不累加）。
+fn ms_of(started: std::time::Instant) -> u64 {
+    started.elapsed().as_millis() as u64
+}
+
 /// 任务的块记录 → 管线内部的块转写。
 fn chunk_transcript(segment: ChunkSegment) -> ChunkTranscript {
     ChunkTranscript {
@@ -913,6 +918,21 @@ impl<'a> Pipeline<'a> {
         data_root: &Path,
         export: ProcessExportOptions,
     ) -> Result<PathBuf, AsrError> {
+        let mut work = WorkStore::open(data_root, input, TaskKind::Transcribe, self.settings)?;
+        let started = std::time::Instant::now();
+        let outcome = self.run_inner(input, media_name, &mut work, export);
+        // 整条任务的墙钟：跨 attempt 累加（续跑前后加起来才是"这条任务用了多久"）。
+        work.add_attempt_ms(started.elapsed().as_millis() as u64);
+        outcome
+    }
+
+    fn run_inner(
+        &self,
+        input: &Path,
+        media_name: &str,
+        work: &mut WorkStore,
+        export: ProcessExportOptions,
+    ) -> Result<PathBuf, AsrError> {
         // 需要对齐产物的运行先确认模型在：转码、VAD、ASR 都可能很贵，缺模型
         // 不该等它们跑完才报。TXT-only（无字幕、无侧车）不经过这里，所以它
         // 仍然可以不装对齐器。
@@ -937,27 +957,30 @@ impl<'a> Pipeline<'a> {
             check_sensevoice_model_dir(&self.settings.resolved_sensevoice_model_dir())?;
         }
         self.cancel.check()?;
-        let mut work = WorkStore::open(data_root, input, TaskKind::Transcribe, self.settings)?;
-        let conv = self.stage_prepare(input, &mut work)?;
+        let t = std::time::Instant::now();
+        let conv = self.stage_prepare(input, work)?;
+        work.add_stage_ms(AsrStage::Converting.key(), ms_of(t));
         self.cancel.check()?;
-        let vad = self.stage_vad_plan(&conv, &mut work)?;
+        let t = std::time::Instant::now();
+        let vad = self.stage_vad_plan(&conv, work)?;
+        work.add_stage_ms(AsrStage::Planning.key(), ms_of(t));
         // 热词第一趟：SenseVoice 粗转 → 逐块召回 → 拼成 Qwen 的 context。
         // 它在正式 ASR **之前**跑完并释放模型，两个模型不会同时占显存。
         self.cancel.check()?;
         let done = work.committed_count(StageName::Chunk);
         let hotword_contexts = self.stage_rough_transcribe(&conv, &vad, done)?;
         self.cancel.check()?;
-        let asr = self.stage_transcribe_all(&conv, &vad, hotword_contexts.as_deref(), &mut work)?;
+        let asr = self.stage_transcribe_all(&conv, &vad, hotword_contexts.as_deref(), work)?;
         let txt_body = self.txt_body(&asr);
         if !needs_alignment(self.settings, &export) {
+            let t = std::time::Instant::now();
             let output = self.stage_export_txt_only(input, media_name, txt_body);
-            if output.is_ok() {
-                work.finish();
-            }
+            work.add_stage_ms(AsrStage::Exporting.key(), ms_of(t));
             return output;
         }
         self.cancel.check()?;
-        let align = self.stage_align_all(&conv, &vad, &asr, &mut work)?;
+        let align = self.stage_align_all(&conv, &vad, &asr, work)?;
+        let t = std::time::Instant::now();
         let output = self.stage_export(
             ExportInput {
                 input,
@@ -969,9 +992,7 @@ impl<'a> Pipeline<'a> {
             align,
             export,
         );
-        if output.is_ok() {
-            work.finish();
-        }
+        work.add_stage_ms(AsrStage::Exporting.key(), ms_of(t));
         output
     }
 
@@ -1023,6 +1044,22 @@ impl<'a> Pipeline<'a> {
         transcript: &TranscriptInput,
         export: ProcessExportOptions,
     ) -> Result<PathBuf, AsrError> {
+        let mut work = WorkStore::open(data_root, input, TaskKind::Transcript, self.settings)?;
+        let started = std::time::Instant::now();
+        let outcome =
+            self.run_with_transcript_inner(input, media_name, &mut work, transcript, export);
+        work.add_attempt_ms(started.elapsed().as_millis() as u64);
+        outcome
+    }
+
+    fn run_with_transcript_inner(
+        &self,
+        input: &Path,
+        media_name: &str,
+        work: &mut WorkStore,
+        transcript: &TranscriptInput,
+        export: ProcessExportOptions,
+    ) -> Result<PathBuf, AsrError> {
         if !self.settings.output_srt && !self.settings.output_ass {
             return Err(AsrError::TranscriptRequiresTimedOutput);
         }
@@ -1033,10 +1070,11 @@ impl<'a> Pipeline<'a> {
         // `stage_align_transcript` 里的原检查保留作防御。
         check_aligner_model_dir(&self.settings.aligner_model_dir)?;
         self.cancel.check()?;
-        let mut work = WorkStore::open(data_root, input, TaskKind::Transcript, self.settings)?;
-        let conv = self.stage_prepare(input, &mut work)?;
+        let t = std::time::Instant::now();
+        let conv = self.stage_prepare(input, work)?;
+        work.add_stage_ms(AsrStage::Converting.key(), ms_of(t));
         self.cancel.check()?;
-        let align = self.stage_align_transcript(&conv, &transcript.text)?;
+        let align = self.stage_align_transcript(&conv, &transcript.text, work)?;
         // TXT 同样是纯标点断句。文稿是用户自己写的，所以不做简繁转换——
         // 与 SRT/ASS 那条「机器不碰你的字」的口径一致。
         let txt_body = self
@@ -1313,6 +1351,7 @@ impl<'a> Pipeline<'a> {
             "asr model loaded in {} ms",
             load_start.elapsed().as_millis()
         ));
+        work.add_stage_ms(AsrStage::LoadingAsr.key(), ms_of(load_start));
         let force_lang = to_qwen_language_label(&self.settings.language);
         let chunk_tmp = conv.chunk_tmp();
 
@@ -1343,6 +1382,7 @@ impl<'a> Pipeline<'a> {
                 transcripts.extend(record.segments.into_iter().map(chunk_transcript));
                 continue;
             }
+            let chunk_started = std::time::Instant::now();
             let mut chunk_segments: Vec<ChunkSegment> = Vec::new();
             // Logged *before* the progress update: the worker drains this ring
             // inside its on_stage callback, so the chunk span and WAV path hit
@@ -1467,6 +1507,7 @@ impl<'a> Pipeline<'a> {
                         },
                         &producer,
                     );
+                    work.add_stage_ms(AsrStage::Transcribing.key(), ms_of(chunk_started));
                     continue;
                 }
                 trace_log(format!(
@@ -1497,6 +1538,7 @@ impl<'a> Pipeline<'a> {
                     },
                     &producer,
                 );
+                work.add_stage_ms(AsrStage::Transcribing.key(), ms_of(chunk_started));
                 continue;
             }
 
@@ -1524,6 +1566,7 @@ impl<'a> Pipeline<'a> {
                 },
                 &producer,
             );
+            work.add_stage_ms(AsrStage::Transcribing.key(), ms_of(chunk_started));
         }
 
         if transcripts.is_empty() {
@@ -1560,6 +1603,7 @@ impl<'a> Pipeline<'a> {
             "aligner model loaded in {} ms",
             load_start.elapsed().as_millis()
         ));
+        work.add_stage_ms(AsrStage::LoadingAligner.key(), ms_of(load_start));
 
         let mut all_words: Vec<WordToken> = Vec::new();
         let done = work.committed_count(StageName::Align);
@@ -1594,6 +1638,7 @@ impl<'a> Pipeline<'a> {
                 asr.transcripts.len(),
             ));
 
+            let seg_started = std::time::Instant::now();
             let seg_dur = (seg.end_sec - seg.start_sec) as f32;
             let seg_chars = seg.text.chars().count();
             trace_log(format!(
@@ -1695,6 +1740,7 @@ impl<'a> Pipeline<'a> {
                 &producer,
             );
             all_words.extend(restored);
+            work.add_stage_ms(AsrStage::Aligning.key(), ms_of(seg_started));
         }
 
         Ok(AlignOutput { words: all_words })
@@ -1709,14 +1755,18 @@ impl<'a> Pipeline<'a> {
         &self,
         conv: &ConvertedAudio,
         transcript: &str,
+        work: &mut WorkStore,
     ) -> Result<AlignOutput, AsrError> {
         self.emit(StageUpdate::new(AsrStage::LoadingAligner));
         check_aligner_model_dir(&self.settings.aligner_model_dir)?;
+        let t = std::time::Instant::now();
         let aligner = self
             .provider
             .load_aligner()
             .map_err(|e| AsrError::LoadAligner(e.message().to_string()))?;
+        work.add_stage_ms(AsrStage::LoadingAligner.key(), ms_of(t));
 
+        let t = std::time::Instant::now();
         self.emit(StageUpdate::new(AsrStage::Aligning));
         // 进度是真的：分母由对齐器自己数——CTC 现在报的是**整条 run** 的刻度
         // （编码窗口 + Viterbi + 回溯 + 分数回放 + 时间线），所以 100% 意味着
@@ -1762,6 +1812,7 @@ impl<'a> Pipeline<'a> {
         if words.is_empty() {
             return Err(AsrError::EmptyAlignment);
         }
+        work.add_stage_ms(AsrStage::Aligning.key(), ms_of(t));
         Ok(AlignOutput { words })
     }
 
@@ -1995,7 +2046,7 @@ mod tests {
     #[test]
     fn resume_skips_committed_chunks() {
         use crate::engine::testing::FakeProvider;
-        use crate::task::{ChunkRecord, ChunkSegment, Producer, StageKey, TaskKind, WorkStore};
+        use crate::task::{TaskKind, WorkStore};
 
         let dir = TmpDir::new("resume_chunks");
         let src = dir.0.join("tone.wav");
@@ -2049,37 +2100,62 @@ mod tests {
             .filter(|e| *e == "asr.transcribe")
             .count();
         assert!(first_calls >= 2, "需要多块才能验证续跑，实际 {first_calls}");
+        // 第一次运行的累计耗时（崩之前已落盘）。
+        let first_timing = WorkStore::open(&data_root, &src, TaskKind::Transcribe, &settings)
+            .unwrap()
+            .timings();
+        assert!(
+            first_timing.stage("transcribing") > 0,
+            "转录耗时应该已经记账"
+        );
 
-        // 模拟"上一次崩在第 1 块之后"：手工提交第 0 块。
-        let mut work = WorkStore::open(&data_root, &src, TaskKind::Transcribe, &settings).unwrap();
-        assert!(work.commit_bytes(
-            StageKey::chunk(0),
-            &ChunkRecord {
-                i: 0,
-                segments: vec![ChunkSegment {
-                    start: 0.0,
-                    end: 1.0,
-                    text: "旧块".into(),
-                    lang: "zh".into(),
-                }],
-            },
-            &Producer::default(),
-        ));
-
-        // 顺手把第 0 段的对齐也预置好：对齐同样按段续跑。
-        let mut work = WorkStore::open(&data_root, &src, TaskKind::Transcribe, &settings).unwrap();
-        assert!(work.commit_bytes(
-            StageKey::align(0),
-            &crate::task::AlignRecord {
-                i: 0,
-                tokens: vec![crate::task::AlignToken {
-                    t: "旧".into(),
-                    s: 0.0,
-                    e: 1.0,
-                }],
-            },
-            &Producer::default(),
-        ));
+        // 模拟"上一次崩在第 1 块之后"：账本只留第一行，chunks/aligns 只留第 0 个。
+        let work_dir = WorkStore::open(&data_root, &src, TaskKind::Transcribe, &settings)
+            .unwrap()
+            .dir()
+            .to_path_buf();
+        let journal = work_dir.join("journal.jsonl");
+        // 账本：块只留第 0 块，对齐只留第 0 段（模拟"转完第 1 块、对齐到第 1 段"时崩）。
+        let kept: Vec<String> = {
+            let text = std::fs::read_to_string(&journal).unwrap();
+            let mut chunks = Vec::new();
+            let mut aligns = Vec::new();
+            for line in text.lines() {
+                if line.contains("\"stage\":\"chunk\"") && line.contains("\"index\":0") {
+                    chunks.push(line.to_owned());
+                } else if line.contains("\"stage\":\"align\"") {
+                    if aligns.is_empty() {
+                        aligns.push(line.to_owned());
+                    }
+                } else if line.contains("\"stage\":\"chunk\"") {
+                    // 其余块丢弃
+                }
+            }
+            chunks.extend(aligns);
+            chunks
+        };
+        std::fs::write(
+            &journal,
+            format!(
+                "{}
+",
+                kept.join(
+                    "
+"
+                )
+            ),
+        )
+        .unwrap();
+        for dir in ["chunks", "aligns"] {
+            let path = work_dir.join(dir);
+            if let Ok(entries) = std::fs::read_dir(&path) {
+                for entry in entries.flatten() {
+                    if entry.file_name().to_string_lossy().as_ref() > "0000.json" {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
 
         // 续跑时先把"已完成到哪"播出去：界面显示 1/2，而不是从 0 重新数。
         let updates = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2117,6 +2193,22 @@ mod tests {
             count(&second, "aligner.align"),
             first_calls - 1,
             "已提交的段不该重新对齐"
+        );
+
+        // 耗时是**累加**的：续跑只补了 1 块，但账上是两次运行的总和。
+        let after = WorkStore::open(&data_root, &src, TaskKind::Transcribe, &settings)
+            .unwrap()
+            .timings();
+        assert!(
+            after.stage("transcribing") >= first_timing.stage("transcribing"),
+            "续跑后转录耗时只能增加：{} vs {}",
+            after.stage("transcribing"),
+            first_timing.stage("transcribing")
+        );
+        assert!(
+            after.attempts_ms > 0,
+            "总耗时应该跨 attempt 累加，实际 {}",
+            after.attempts_ms
         );
 
         // 转写阶段的第一条事件 = 续跑点（1/2），不是 1/2 重新开始或 0/2。

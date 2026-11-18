@@ -55,6 +55,7 @@ const WAV: &str = "input_16k.wav";
 const PLAN: &str = "plan.json";
 const CHUNKS_DIR: &str = "chunks";
 const ALIGNS_DIR: &str = "aligns";
+const TIMINGS: &str = "timings.json";
 
 /// `{data_root}/tasks`。
 pub fn tasks_root(data_root: &Path) -> PathBuf {
@@ -403,6 +404,40 @@ impl WorkStore {
             .collect()
     }
 
+    /// 累计某个阶段的耗时（跨 attempt）。写盘很小，按块调用也没问题。
+    pub fn add_stage_ms(&mut self, stage: &str, ms: u64) {
+        if ms == 0 {
+            return;
+        }
+        let mut timings = self.timings();
+        *timings.stages.entry(stage.to_owned()).or_insert(0) += ms;
+        self.save_timings(&timings);
+    }
+
+    /// 一次 attempt 收尾时累计整条任务的墙钟。
+    pub fn add_attempt_ms(&mut self, ms: u64) {
+        if ms == 0 {
+            return;
+        }
+        let mut timings = self.timings();
+        timings.attempts_ms = timings.attempts_ms.saturating_add(ms);
+        self.save_timings(&timings);
+    }
+
+    pub fn timings(&self) -> Timings {
+        fs::read_to_string(self.path(TIMINGS))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_timings(&self, timings: &Timings) {
+        let Ok(bytes) = serde_json::to_vec_pretty(timings) else {
+            return;
+        };
+        let _ = write_atomic(&self.path(TIMINGS), &bytes);
+    }
+
     /// 这条断点"跑到哪了"——给界面在续跑前显示 `转写 2/5`，不用真的开跑。
     ///
     /// 计划还没落盘（转码完但没规划）时只报转码与块数 0；什么都没做就返回 `None`。
@@ -463,6 +498,26 @@ impl Manifest {
             && self.mtime == other.mtime
             && self.chunk_sec == other.chunk_sec
             && self.language == other.language
+    }
+}
+
+/// 各阶段累计耗时（跨中断累加）。
+///
+/// 阶段名用 `AsrStage::key()` 的稳定英文名；值是该阶段**所有 attempt 加起来**
+/// 的毫秒。转录/对齐每完成一块/一段就 +1 次，所以崩在第 7 块也不会丢掉前 6 块
+/// 的耗时。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timings {
+    #[serde(default)]
+    pub stages: BTreeMap<String, u64>,
+    /// 整条任务的墙钟累计（每次 attempt 结束时加）。
+    #[serde(default)]
+    pub attempts_ms: u64,
+}
+
+impl Timings {
+    pub fn stage(&self, key: &str) -> u64 {
+        self.stages.get(key).copied().unwrap_or(0)
     }
 }
 

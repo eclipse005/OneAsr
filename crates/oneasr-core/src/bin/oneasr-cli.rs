@@ -42,6 +42,7 @@ use oneasr_core::engine::EngineError;
 use oneasr_core::engine::local::{ResidentFingerprint, ResidentProvider};
 use oneasr_core::i18n;
 use oneasr_core::media::slice_wav;
+use oneasr_core::task::{TaskKind, WorkStore};
 use oneasr_core::{
     AsrStage, DownloadHandle, DownloadOutcome, GroupLookup, HotwordRun, HotwordStore, ModelId,
     ModelKind, ProcessExportOptions, Settings, StageClock, StageUpdate, TaskTiming, download_model,
@@ -555,11 +556,20 @@ fn run_transcribe(args: &[String], shared: Option<&ServeState>) -> Result<(), i3
             export,
         ),
     };
-    let timing = clock.finish();
+    // 阶段耗时以**断点里的累计值**为准：续跑时第一次运行的耗时也算进去，
+    // 这才是"这条任务一共花了多久"。
+    let work = WorkStore::open(&data_root, &input_path, TaskKind::Transcribe, &settings).ok();
+    let timing = work
+        .as_ref()
+        .map(accumulated_timing)
+        .unwrap_or_else(|| clock.finish());
     let wall = t0.elapsed();
 
     match result {
         Ok(primary) => {
+            if let Some(w) = work.as_ref() {
+                w.finish();
+            }
             eprintln!("{}", i18n::cli_ok_output(&primary));
             if let Some(dst) = output_copy {
                 if let Some(parent) = dst.parent() {
@@ -596,6 +606,13 @@ fn run_transcribe(args: &[String], shared: Option<&ServeState>) -> Result<(), i3
             Ok(())
         }
         Err(e) => {
+            // 失败但断点里什么都没有（缺模型、文件读不了这类早退）：删掉空目录，
+            // 别让 `tasks/work/` 里堆一堆没用的壳。有产物就留着，那是续跑的原料。
+            if let Some(w) = work.as_ref()
+                && w.progress().is_none()
+            {
+                w.finish();
+            }
             eprintln!("{}", i18n::cli_failed(wall.as_secs_f64(), &e.to_string()));
             for s in &timing.stages {
                 eprintln!(
@@ -784,6 +801,37 @@ fn done_event(output: &Path) -> serde_json::Value {
 }
 
 /// 失败收尾：`message` 是双语原因。
+/// 把断点里累计的阶段耗时组装成 [`TaskTiming`]（按管线阶段顺序）。
+///
+/// 只报**真跑过**的阶段（>0 ms）：续跑时没再跑转码，就不该在明细里出现一行 0。
+fn accumulated_timing(work: &WorkStore) -> TaskTiming {
+    use oneasr_core::StageTiming;
+    let timings = work.timings();
+    let mut stages = Vec::new();
+    for stage in [
+        AsrStage::Converting,
+        AsrStage::Planning,
+        AsrStage::RoughTranscribing,
+        AsrStage::LoadingAsr,
+        AsrStage::Transcribing,
+        AsrStage::LoadingAligner,
+        AsrStage::Aligning,
+        AsrStage::Exporting,
+    ] {
+        let ms = timings.stage(stage.key());
+        if ms > 0 {
+            stages.push(StageTiming {
+                stage,
+                elapsed_ms: ms,
+            });
+        }
+    }
+    TaskTiming {
+        stages,
+        total_ms: timings.attempts_ms,
+    }
+}
+
 fn error_event(message: &str, cancelled: bool) -> serde_json::Value {
     // `cancelled` 让壳把"用户按了取消"和"真失败"分开：前者退回待处理，不打红叉。
     json!({ "event": "error", "message": message, "cancelled": cancelled })
@@ -2112,9 +2160,16 @@ fn run_align(args: &[String], shared: Option<&ServeState>) -> Result<(), i32> {
             export,
         ),
     };
-    let timing = clock.finish();
+    let work = WorkStore::open(&data_root, &audio, TaskKind::Transcript, &settings).ok();
+    let timing = work
+        .as_ref()
+        .map(accumulated_timing)
+        .unwrap_or_else(|| clock.finish());
     match result {
         Ok(primary) => {
+            if let Some(w) = work.as_ref() {
+                w.finish();
+            }
             eprintln!("{}", i18n::cli_ok_output(&primary));
             eprintln!(
                 "{}",
@@ -2129,6 +2184,11 @@ fn run_align(args: &[String], shared: Option<&ServeState>) -> Result<(), i32> {
             Ok(())
         }
         Err(e) => {
+            if let Some(w) = work.as_ref()
+                && w.progress().is_none()
+            {
+                w.finish();
+            }
             eprintln!("{e}");
             events.finish(&timing);
             events.error(
