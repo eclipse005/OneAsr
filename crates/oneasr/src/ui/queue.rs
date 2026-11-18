@@ -26,11 +26,12 @@ use crate::ui::btn;
 const STATUS_COL: f32 = 140.0;
 /// 状态列与参数区之间的距离：**一个语言标签的宽度**，留给错误复制图标。
 const STATUS_GAP: f32 = 72.0;
-/// 文件名那一列的宽度：到状态列左沿为止。
+/// 语言 / 热词两个标签的固定宽度。
 ///
-/// 固定宽度是为了让状态位**钉在同一个 x**：文件名再长也在这一列里省略号，
-/// 不许把状态位往右挤（用户 2026-11-18 指定）。窗口太窄时这一列可被压缩。
-const NAME_COL: f32 = 480.0;
+/// 参数区整体右对齐；只有这两个 chip 的宽度会随文案变（中文/EN、有无热词组），
+/// 钉死它们的宽度，状态位的 x 才会在行与行之间一致。
+const LANG_CHIP_W: f32 = 84.0;
+const HOTWORD_CHIP_W: f32 = 112.0;
 
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let ink = ink(cx);
@@ -240,10 +241,11 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                 .bg(ink.raised)
                 .child(Icon::new(icon).small().text_color(ink.muted)),
         )
-        // 身份列：文件名 + 第二行事实。宽度固定到状态列左沿，长名字省略。
+        // 身份列：文件名 + 第二行事实。吃满剩余宽度，长名字在列内省略，
+        // 不会把右侧的「状态 + 参数 + 动作」推走。
         .child(
             div()
-                .w(px(NAME_COL))
+                .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
@@ -606,6 +608,7 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
         .compact()
         .h(px(size::CONTROL_ROW))
         .icon(IconName::Languages)
+        .w(px(LANG_CHIP_W))
         .label(i18n::source_language_short(
             &task.language,
             oneasr_core::i18n::ui_lang(),
@@ -682,6 +685,7 @@ fn hotword_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> An
         .small()
         .compact()
         .h(px(size::CONTROL_ROW))
+        .w(px(HOTWORD_CHIP_W))
         .icon(IconName::Tags)
         .label(label)
         .accessibility_label(tooltip.clone())
