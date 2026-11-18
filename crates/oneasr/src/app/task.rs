@@ -80,8 +80,6 @@ pub struct Task {
     pub interrupted: bool,
     /// 中断行的续跑点（`转写 2/28`）；`None` = 没有可显示的进度。
     pub resume_hint: Option<String>,
-    /// 已经发了取消、正在等检查点：状态位显示「停止中」。
-    pub stopping: bool,
     pub error: Option<String>,
     /// FIFO order when [`TaskStatus::Queued`] (lower runs first).
     pub queue_seq: Option<u64>,
@@ -361,7 +359,6 @@ impl Task {
             status: TaskStatus::Pending,
             interrupted: false,
             resume_hint: None,
-            stopping: false,
             error: None,
             queue_seq: None,
             output_file: None,

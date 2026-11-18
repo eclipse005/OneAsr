@@ -1281,17 +1281,13 @@ impl OneAsrApp {
     }
 
     fn halt_run(&mut self) {
-        if self.serve.is_some() && self.running_id.is_some() {
-            // 发 cancel，**running_id 留着**。取消要等检查点，这段窗口里如果
-            // 马上点开始，新任务必须排队而不是抢跑（否则旧任务的「已取消」
-            // 事件会落到新任务头上）。等 cancelled 事件到了，`apply_run` 会走
-            // `finish_child` 把排队的这条接上去。
-            if let Some(serve) = self.serve.as_mut() {
-                serve.cancel();
-            }
-        } else {
-            self.running_id = None;
+        // 立即停：杀掉引擎进程，当前分块丢弃（与单行「停止」同一语义）。
+        if let Some(mut serve) = self.serve.take() {
+            serve.kill();
         }
+        self.running_id = None;
+        self.resident = (false, false);
+        self.serve_idle = None;
         for t in &mut self.tasks {
             if matches!(t.status, TaskStatus::Processing | TaskStatus::Queued) {
                 t.status = TaskStatus::Pending;
@@ -1302,6 +1298,7 @@ impl OneAsrApp {
         // 停下来的这一轮不再累计汇总：下一次开始是一批新的。
         self.batch = None;
         self.advanced = true;
+        self.save_queue();
     }
 
     /// 还处在窗口里的撤销快照（状态栏据此决定要不要显示「撤销」）。
@@ -2076,7 +2073,6 @@ impl OneAsrApp {
         // 「中断 · 转写 1/27」，而状态栏已经在 13/27）。
         self.tasks[index].interrupted = false;
         self.tasks[index].resume_hint = None;
-        self.tasks[index].stopping = false;
         self.tasks[index].error = None;
         self.tasks[index].timing = None;
         self.tasks[index].output_transcript = None;
@@ -2114,19 +2110,23 @@ impl OneAsrApp {
         let status = self.tasks.iter().find(|t| t.id == id).map(|t| t.status);
         match status {
             Some(TaskStatus::Processing) => {
-                // 发 cancel 而不是杀进程——模型要留在显存里。
-                // 行停在原状态，等 cancelled 事件回来再退回待处理。
-                if let Some(serve) = self.serve.as_mut() {
-                    serve.cancel();
-                } else {
-                    self.running_id = None;
-                    if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
-                        t.status = TaskStatus::Pending;
-                        t.queue_seq = None;
-                    }
-                    self.progress = None;
-                    self.finish_child(cx);
+                // 立即停：杀掉引擎进程，正在算的那一块直接丢弃（已提交的块留在
+                // 断点里，下次续跑从下一个缺口开始）。协作式取消要等当前分块
+                // 算完（4–5 s），用户点停止时不该等——2026-11-18 明确要求。
+                //
+                // 代价说清楚：进程一死，常驻的模型也没了，下一条任务要重新加载。
+                if let Some(mut serve) = self.serve.take() {
+                    serve.kill();
                 }
+                self.running_id = None;
+                self.progress = None;
+                self.resident = (false, false);
+                self.serve_idle = None;
+                if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                    t.status = TaskStatus::Pending;
+                    t.queue_seq = None;
+                }
+                self.finish_child(cx);
                 self.notice = Some(Notice::info(crate::i18n::t(L::TASK_CANCELLED)));
             }
             Some(TaskStatus::Queued) => {
@@ -2138,6 +2138,7 @@ impl OneAsrApp {
             }
             _ => {}
         }
+        self.save_queue();
         cx.notify();
     }
 
@@ -2280,9 +2281,6 @@ impl OneAsrApp {
         // 常驻进程不收：模型还在显存里，下一条任务直接复用。
         self.running_id = None;
         self.progress = None;
-        for task in self.tasks.iter_mut() {
-            task.stopping = false;
-        }
         let next = self
             .tasks
             .iter()

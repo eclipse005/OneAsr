@@ -145,11 +145,6 @@ impl ServeChild {
         let _ = self.write(&serde_json::json!({ "cmd": "run", "args": args }));
     }
 
-    /// 取消当前任务，**保留模型**。
-    pub fn cancel(&mut self) -> bool {
-        self.write(&serde_json::json!({ "cmd": "cancel" }))
-    }
-
     /// 卸载常驻模型（队列空 / 设置变更 / 用户手动释放）。
     pub fn release(&mut self) {
         let _ = self.write(&serde_json::json!({ "cmd": "release" }));
