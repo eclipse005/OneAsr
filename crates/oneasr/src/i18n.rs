@@ -524,6 +524,15 @@ pub mod L {
         "找不到 oneasr-cli（先 cargo build -p oneasr-cli）",
         "oneasr-cli not found (run cargo build -p oneasr-cli first)",
     );
+    /// 常驻引擎进程没了（崩溃 / 被杀）。
+    pub const SERVE_DIED: Str = Str::new("引擎进程意外退出", "Engine process exited");
+    /// 常驻模式开关 + 说明。
+    pub const SETTINGS_RESIDENT: Str = Str::new("常驻模型", "Keep models loaded");
+    pub const SETTINGS_RESIDENT_HINT: Str = Str::new(
+        "队列跑完并空闲 60 秒后释放，建议显存 8 GB 及以上",
+        "Released after the queue finishes and stays idle for 60 s; 8 GB VRAM or more",
+    );
+    pub const ENGINE_RESIDENT: Str = Str::new("驻留", "Loaded");
     pub const WORKER_EXITED: Str =
         Str::new("转写进程意外退出", "The transcriber exited unexpectedly");
     pub const DOWNLOAD_CANCELLED: Str = Str::new("下载已取消", "Download cancelled");

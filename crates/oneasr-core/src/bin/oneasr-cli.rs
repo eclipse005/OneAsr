@@ -28,11 +28,18 @@
 //!
 //! Env: `ONEASR_PIPELINE_TRACE=1` prints per-chunk ASR/align detail.
 
+use std::cell::RefCell;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::time::Instant;
 
+use oneasr_core::asr::{
+    CancelToken, process_media_file_with_provider_cancel, process_media_file_with_transcript_cancel,
+};
+use oneasr_core::engine::EngineError;
+use oneasr_core::engine::local::{ResidentFingerprint, ResidentProvider};
 use oneasr_core::i18n;
 use oneasr_core::media::slice_wav;
 use oneasr_core::{
@@ -86,6 +93,7 @@ fn main() -> ExitCode {
         "render" => cmd_render(rest),
         "download" => cmd_download(rest),
         "status" => cmd_status(rest),
+        "serve" => cmd_serve(rest),
         "probe" => cmd_probe(rest),
         "help" | "--help" | "-h" => {
             print_help();
@@ -109,9 +117,182 @@ fn print_help() {
     eprintln!("{}", i18n::cli_help());
 }
 
+// ─── 常驻引擎（serve） ─────────────────────────────────────────────
+
+/// 一条常驻任务的命令。
+enum ServeJob {
+    /// `args` 与命令行同形：`["transcribe"|"align", 其余参数…]`。
+    Run(Vec<String>),
+    Release,
+    Shutdown,
+}
+
+/// `serve` 进程里跨任务存活的东西：已加载的模型 + 当前任务的取消令牌。
+///
+/// 只活在这条 worker 线程上（`Rc` / `RefCell`），所以不需要加锁；跨线程的只有
+/// 取消令牌（`Arc<AtomicBool>`），那是唯一需要从 stdin 线程打到推理线程的信号。
+#[derive(Default)]
+struct ServeState {
+    provider: RefCell<Option<(ResidentFingerprint, Rc<ResidentProvider>)>>,
+    cancel: RefCell<CancelToken>,
+}
+
+impl ServeState {
+    /// 当前任务的取消令牌（同一任务内多次取到的是同一个）。
+    fn cancel(&self) -> CancelToken {
+        self.cancel.borrow().clone()
+    }
+
+    /// 开一条新任务：换一枚干净的令牌。
+    fn begin_job(&self) -> CancelToken {
+        let token = CancelToken::new();
+        self.cancel.borrow_mut().clone_from(&token);
+        token
+    }
+
+    /// 按当前设置取常驻 provider；指纹变了就换一套（幂等）。
+    fn provider_for(&self, settings: &Settings) -> Result<Rc<ResidentProvider>, EngineError> {
+        let fingerprint = ResidentFingerprint::of(settings);
+        if let Some((current, provider)) = self.provider.borrow().as_ref()
+            && *current == fingerprint
+        {
+            return Ok(provider.clone());
+        }
+        self.release();
+        let provider = Rc::new(ResidentProvider::new(settings)?);
+        self.provider
+            .borrow_mut()
+            .replace((fingerprint, provider.clone()));
+        Ok(provider)
+    }
+
+    fn release(&self) {
+        if let Some((_, provider)) = self.provider.borrow_mut().take() {
+            provider.release();
+        }
+    }
+
+    fn resident(&self) -> (bool, bool) {
+        self.provider
+            .borrow()
+            .as_ref()
+            .map(|(_, provider)| provider.resident())
+            .unwrap_or((false, false))
+    }
+}
+
+/// 常驻状态变了就播一条：界面据此显示「已驻留 / 未驻留」。
+fn emit_resident(state: &ServeState) {
+    let (asr, aligner) = state.resident();
+    println!(
+        "{}",
+        json!({"event": "resident", "asr": asr, "aligner": aligner})
+    );
+}
+
+/// `oneasr-cli serve`：常见驻进程，stdin 收任务（JSON 行），stdout 发原有事件。
+///
+/// 一个任务一条 `{"cmd":"run","args":["transcribe", …]}`；`{"cmd":"cancel"}` 打断
+/// 当前任务但**保留模型**；`{"cmd":"release"}` 卸载模型；`{"cmd":"shutdown"}` 退出。
+fn cmd_serve(_args: &[String]) -> Result<(), i32> {
+    use std::io::Write as _;
+    use std::sync::{Arc, Mutex, mpsc};
+
+    println!("{}", json!({"event": "ready"}));
+    let _ = std::io::stdout().flush();
+
+    let (tx, rx) = mpsc::channel::<ServeJob>();
+    let cancel_slot: Arc<Mutex<Option<CancelToken>>> = Arc::new(Mutex::new(None));
+    let worker_slot = cancel_slot.clone();
+
+    let worker = std::thread::Builder::new()
+        .name("oneasr-serve".into())
+        .spawn(move || {
+            let state = ServeState::default();
+            while let Ok(job) = rx.recv() {
+                match job {
+                    ServeJob::Run(args) => {
+                        let token = state.begin_job();
+                        *worker_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(token);
+                        let _ = match args.first().map(String::as_str) {
+                            Some("align") => run_align(&args[1..], Some(&state)),
+                            Some("transcribe") | Some("run") | Some("pipeline") => {
+                                run_transcribe(&args[1..], Some(&state))
+                            }
+                            _ => {
+                                let message = i18n::t(i18n::CLI_ERR_SERVE_ARGS).to_owned();
+                                eprintln!("{message}");
+                                println!("{}", json!({"event": "error", "message": message}));
+                                Err(2)
+                            }
+                        };
+                        *worker_slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        emit_resident(&state);
+                        let _ = std::io::stdout().flush();
+                    }
+                    ServeJob::Release => {
+                        state.release();
+                        emit_resident(&state);
+                        let _ = std::io::stdout().flush();
+                    }
+                    ServeJob::Shutdown => break,
+                }
+            }
+        })
+        .map_err(|_| 1)?;
+
+    let stdin = std::io::stdin();
+    for line in std::io::BufRead::lines(stdin.lock()) {
+        let Ok(line) = line else { break };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        match value.get("cmd").and_then(|v| v.as_str()).unwrap_or("") {
+            "run" => {
+                let args: Vec<String> = value
+                    .get("args")
+                    .and_then(|v| v.as_array())
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|v| v.as_str())
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if tx.send(ServeJob::Run(args)).is_err() {
+                    break;
+                }
+            }
+            "cancel" => {
+                if let Some(token) = cancel_slot
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                {
+                    token.cancel();
+                }
+            }
+            "release" => {
+                let _ = tx.send(ServeJob::Release);
+            }
+            "shutdown" => break,
+            _ => {}
+        }
+    }
+    let _ = tx.send(ServeJob::Shutdown);
+    let _ = worker.join();
+    Ok(())
+}
+
 // ─── transcribe ───────────────────────────────────────────────────
 
 fn cmd_transcribe(args: &[String]) -> Result<(), i32> {
+    run_transcribe(args, None)
+}
+
+/// `transcribe` 的实现；`shared` 是常驻引擎（`serve` 才有）。
+fn run_transcribe(args: &[String], shared: Option<&ServeState>) -> Result<(), i32> {
     if flag(args, "--help") || flag(args, "-h") {
         print_help();
         return Ok(());
@@ -334,21 +515,51 @@ fn cmd_transcribe(args: &[String]) -> Result<(), i32> {
     let mut events = StageEvents::new(events_json, transcribe_stage_plan(&settings, &export));
     let mut clock = StageClock::new();
     let t0 = Instant::now();
-    let result = process_media_file_with_export(
-        &input_path,
-        &media_name,
-        &settings,
-        &data_root,
-        |update: StageUpdate| {
-            clock.note(&update);
-            events.note(&update);
-            if let Some(w) = &update.warning {
-                eprintln!("{}", i18n::cli_warn(w));
+    let resident = match shared {
+        Some(state) => match state.provider_for(&settings) {
+            Ok(provider) => Some(provider),
+            Err(e) => {
+                let message = e.message().to_string();
+                eprintln!("{}", i18n::cli_failed(0.0, &message));
+                events.finish(&clock.finish());
+                events.error(&message, false);
+                return Err(1);
             }
-            eprintln!("{}", i18n::cli_stage(&update.label(i18n::ui_lang())));
         },
-        export,
-    );
+        None => None,
+    };
+    let cancel = match shared {
+        Some(state) => state.cancel(),
+        None => CancelToken::new(),
+    };
+    let mut sink = |update: StageUpdate| {
+        clock.note(&update);
+        events.note(&update);
+        if let Some(w) = &update.warning {
+            eprintln!("{}", i18n::cli_warn(w));
+        }
+        eprintln!("{}", i18n::cli_stage(&update.label(i18n::ui_lang())));
+    };
+    let result = match resident.as_ref() {
+        Some(provider) => process_media_file_with_provider_cancel(
+            &input_path,
+            &media_name,
+            &settings,
+            &data_root,
+            &**provider,
+            &mut sink,
+            export,
+            &cancel,
+        ),
+        None => process_media_file_with_export(
+            &input_path,
+            &media_name,
+            &settings,
+            &data_root,
+            &mut sink,
+            export,
+        ),
+    };
     let timing = clock.finish();
     let wall = t0.elapsed();
 
@@ -364,7 +575,7 @@ fn cmd_transcribe(args: &[String]) -> Result<(), i32> {
                     eprintln!("{}", i18n::cli_copy_failed(&message));
                     // 复制失败也是失败收尾：事件流最后一条必须是 done 或 error。
                     events.finish(&timing);
-                    events.error(&i18n::cli_copy_failed(&message));
+                    events.error(&i18n::cli_copy_failed(&message), false);
                     return Err(1);
                 }
                 eprintln!("{}", i18n::cli_copied(&dst));
@@ -401,7 +612,10 @@ fn cmd_transcribe(args: &[String]) -> Result<(), i32> {
                 );
             }
             events.finish(&timing);
-            events.error(&e.to_string());
+            events.error(
+                &e.to_string(),
+                matches!(e, oneasr_core::asr::AsrError::Cancelled),
+            );
             Err(1)
         }
     }
@@ -575,8 +789,9 @@ fn done_event(output: &Path) -> serde_json::Value {
 }
 
 /// 失败收尾：`message` 是双语原因。
-fn error_event(message: &str) -> serde_json::Value {
-    json!({ "event": "error", "message": message })
+fn error_event(message: &str, cancelled: bool) -> serde_json::Value {
+    // `cancelled` 让壳把"用户按了取消"和"真失败"分开：前者退回待处理，不打红叉。
+    json!({ "event": "error", "message": message, "cancelled": cancelled })
 }
 
 /// 上次发出的阶段，以及当时的分段（没有分段是 `None`）。
@@ -657,12 +872,12 @@ impl StageEvents {
         println!("{}", done_event(output));
     }
 
-    /// 失败收尾：`message` 是双语原因。
-    fn error(&self, message: &str) {
+    /// 失败收尾：`message` 是双语原因；`cancelled` = 用户主动取消。
+    fn error(&self, message: &str, cancelled: bool) {
         if !self.enabled {
             return;
         }
-        println!("{}", error_event(message));
+        println!("{}", error_event(message, cancelled));
     }
 }
 
@@ -1694,6 +1909,11 @@ fn looks_like_ctc_aligner_dir(dir: &Path) -> bool {
 /// 没有语言模型的加载，阶段列表里也就**没有「转写」这一项**——那就是用户判断
 /// 「这次是文稿匹配」的全部依据。
 fn cmd_align(args: &[String]) -> Result<(), i32> {
+    run_align(args, None)
+}
+
+/// `align` 的实现；`shared` 是常驻引擎（`serve` 才有）。
+fn run_align(args: &[String], shared: Option<&ServeState>) -> Result<(), i32> {
     if flag(args, "--help") || flag(args, "-h") {
         print_help();
         return Ok(());
@@ -1842,28 +2062,61 @@ fn cmd_align(args: &[String]) -> Result<(), i32> {
     let mut events = StageEvents::new(events_json, align_stage_plan(&settings));
     let mut clock = StageClock::new();
     let t0 = Instant::now();
-    let result = oneasr_core::process_media_file_with_transcript_export(
-        &audio,
-        &media_name,
-        &oneasr_core::asr::TranscriptInput {
-            text: transcript.text,
-            path: Some(text_path),
-        },
-        &settings,
-        &data_root,
-        |update: StageUpdate| {
-            clock.note(&update);
-            events.note(&update);
-            if let Some(w) = &update.warning {
-                eprintln!("{}", i18n::cli_warn(w));
+    let transcript_input = oneasr_core::asr::TranscriptInput {
+        text: transcript.text,
+        path: Some(text_path),
+    };
+    let export = ProcessExportOptions {
+        words_json: None,
+        timeline_json: !no_timeline,
+    };
+    let resident = match shared {
+        Some(state) => match state.provider_for(&settings) {
+            Ok(provider) => Some(provider),
+            Err(e) => {
+                let message = e.message().to_string();
+                eprintln!("{}", i18n::cli_failed(0.0, &message));
+                events.finish(&clock.finish());
+                events.error(&message, false);
+                return Err(1);
             }
-            eprintln!("{}", i18n::cli_stage(&update.label(i18n::ui_lang())));
         },
-        ProcessExportOptions {
-            words_json: None,
-            timeline_json: !no_timeline,
-        },
-    );
+        None => None,
+    };
+    let cancel = match shared {
+        Some(state) => state.cancel(),
+        None => CancelToken::new(),
+    };
+    let mut sink = |update: StageUpdate| {
+        clock.note(&update);
+        events.note(&update);
+        if let Some(w) = &update.warning {
+            eprintln!("{}", i18n::cli_warn(w));
+        }
+        eprintln!("{}", i18n::cli_stage(&update.label(i18n::ui_lang())));
+    };
+    let result = match resident.as_ref() {
+        Some(provider) => process_media_file_with_transcript_cancel(
+            &audio,
+            &media_name,
+            &transcript_input,
+            &settings,
+            &data_root,
+            &**provider,
+            &mut sink,
+            export,
+            &cancel,
+        ),
+        None => oneasr_core::process_media_file_with_transcript_export(
+            &audio,
+            &media_name,
+            &transcript_input,
+            &settings,
+            &data_root,
+            &mut sink,
+            export,
+        ),
+    };
     let timing = clock.finish();
     match result {
         Ok(primary) => {
@@ -1883,7 +2136,10 @@ fn cmd_align(args: &[String]) -> Result<(), i32> {
         Err(e) => {
             eprintln!("{e}");
             events.finish(&timing);
-            events.error(&e.to_string());
+            events.error(
+                &e.to_string(),
+                matches!(e, oneasr_core::asr::AsrError::Cancelled),
+            );
             Err(1)
         }
     }
@@ -3924,7 +4180,7 @@ mod tests {
         assert_eq!(done["event"], "done");
         assert_eq!(done["output"], output.display().to_string());
 
-        let error = error_event("模型未就绪：…");
+        let error = error_event("模型未就绪：…", false);
         assert_eq!(error["event"], "error");
         assert_eq!(error["message"], "模型未就绪：…");
     }

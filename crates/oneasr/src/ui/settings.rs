@@ -172,6 +172,13 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
                         this.update_settings(cx, |s| s.backend = v.to_owned())
                     },
                 ),
+            ))
+            .child(switch_row(
+                t(L::SETTINGS_RESIDENT),
+                t(L::SETTINGS_RESIDENT_HINT),
+                s.resident_models,
+                cx,
+                |this, on, cx| this.update_settings(cx, |s| s.resident_models = on),
             )),
     );
 

@@ -37,6 +37,8 @@ pub use model_check::{
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use crate::diagnostics::trace_log;
@@ -47,7 +49,7 @@ use crate::engine::{
 use crate::hotword::HotwordRun;
 use crate::i18n::{self, UiLang, t};
 use crate::lang::{to_lang_key, to_qwen_language_label};
-use crate::media::{MediaError, convert_to_16k_mono_wav, slice_wav, wav_duration_sec};
+use crate::media::{MediaError, convert_to_16k_mono_wav_cancellable, slice_wav, wav_duration_sec};
 use crate::paths::media_stem;
 use crate::settings::Settings;
 use crate::subtitle::segmenter::{WordToken, normalize_word_tokens};
@@ -63,6 +65,8 @@ pub enum AsrError {
     EmptyAlignment,
     /// The transcript attached to the task is empty — nothing to align against.
     EmptyTranscript,
+    /// 用户取消（协作式检查点命中，或转码时 kill 了 ffmpeg）。
+    Cancelled,
     /// Transcript matching needs an output format that can store timecodes.
     TranscriptRequiresTimedOutput,
     EmptySentenceBoundary,
@@ -106,6 +110,7 @@ impl fmt::Display for AsrError {
             Self::EmptyTranscribe(n) => write!(f, "{}", i18n::empty_transcribe(*n)),
             Self::EmptyAlignment => write!(f, "{}", t(i18n::ERR_EMPTY_ALIGNMENT)),
             Self::EmptyTranscript => write!(f, "{}", t(i18n::ERR_EMPTY_TRANSCRIPT)),
+            Self::Cancelled => write!(f, "{}", t(i18n::ERR_CANCELLED)),
             Self::TranscriptRequiresTimedOutput => {
                 write!(f, "{}", t(i18n::ERR_TRANSCRIPT_REQUIRES_TIMED_OUTPUT))
             }
@@ -257,6 +262,36 @@ impl StageUpdate {
                 format!("{} {cur}/{total}", self.stage.label(lang))
             }
             _ => self.stage.label(lang).to_string(),
+        }
+    }
+}
+
+/// 协作式取消：只在阶段 / 分块 / 分段的边界检查，绝不打断一次 GPU 前向。
+///
+/// 粒度是按"一段音频"算的：一段 60 s 的分块推理约 4 s，用户按停止后最多等这么久。
+/// 转码阶段由 `media::convert_to_16k_mono_wav_cancellable` 直接 kill ffmpeg。
+#[derive(Clone, Debug, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// 检查点：取消过了就返回 [`AsrError::Cancelled`]。
+    pub fn check(&self) -> Result<(), AsrError> {
+        if self.is_cancelled() {
+            Err(AsrError::Cancelled)
+        } else {
+            Ok(())
         }
     }
 }
@@ -588,6 +623,44 @@ pub fn process_media_file_with_provider<'a>(
     Pipeline::new(settings, provider, on_stage).run(input, media_name, data_root, export)
 }
 
+/// [`process_media_file_with_provider`] + 取消令牌（常驻引擎用）。
+///
+/// 单独一个入口而不是给原函数加参数：设备丢失重试那条路（见
+/// `run_local_with_device_loss_retry`）会自己造 provider，不该被取消语义牵连。
+#[allow(clippy::too_many_arguments)]
+pub fn process_media_file_with_provider_cancel<'a>(
+    input: &Path,
+    media_name: &str,
+    settings: &Settings,
+    data_root: &Path,
+    provider: &dyn crate::engine::EngineProvider,
+    on_stage: impl FnMut(StageUpdate) + Send + 'a,
+    export: ProcessExportOptions,
+    cancel: &CancelToken,
+) -> Result<PathBuf, AsrError> {
+    Pipeline::new(settings, provider, on_stage)
+        .with_cancel(cancel)
+        .run(input, media_name, data_root, export)
+}
+
+/// 文稿匹配 + 显式 provider + 取消令牌（常驻引擎的"只打轴"任务）。
+#[allow(clippy::too_many_arguments)]
+pub fn process_media_file_with_transcript_cancel<'a>(
+    input: &Path,
+    media_name: &str,
+    transcript: &TranscriptInput,
+    settings: &Settings,
+    data_root: &Path,
+    provider: &dyn crate::engine::EngineProvider,
+    on_stage: impl FnMut(StageUpdate) + Send + 'a,
+    export: ProcessExportOptions,
+    cancel: &CancelToken,
+) -> Result<PathBuf, AsrError> {
+    Pipeline::new(settings, provider, on_stage)
+        .with_cancel(cancel)
+        .run_with_transcript(input, media_name, data_root, transcript, export)
+}
+
 /// 文稿匹配任务的输入：文字 + 它的来源文件。
 ///
 /// 两者捆在一起而不是分成两个参数：来源路径只被**输出撞名保护**用到，而两个
@@ -790,6 +863,7 @@ struct Pipeline<'a> {
     settings: &'a Settings,
     provider: &'a dyn EngineProvider,
     on_stage: ProgressSink<'a>,
+    cancel: CancelToken,
 }
 
 impl<'a> Pipeline<'a> {
@@ -802,7 +876,14 @@ impl<'a> Pipeline<'a> {
             settings,
             provider,
             on_stage: ProgressSink::new(on_stage),
+            cancel: CancelToken::default(),
         }
+    }
+
+    /// 接上取消令牌（常驻模式 / GUI 的停止按钮用）。
+    fn with_cancel(mut self, cancel: &CancelToken) -> Self {
+        self.cancel = cancel.clone();
+        self
     }
 
     fn emit(&self, update: StageUpdate) {
@@ -839,16 +920,21 @@ impl<'a> Pipeline<'a> {
         {
             check_sensevoice_model_dir(&self.settings.resolved_sensevoice_model_dir())?;
         }
+        self.cancel.check()?;
         let conv = self.stage_prepare(input, data_root)?;
+        self.cancel.check()?;
         let vad = self.stage_vad_plan(&conv)?;
         // 热词第一趟：SenseVoice 粗转 → 逐块召回 → 拼成 Qwen 的 context。
         // 它在正式 ASR **之前**跑完并释放模型，两个模型不会同时占显存。
+        self.cancel.check()?;
         let hotword_contexts = self.stage_rough_transcribe(&conv, &vad)?;
+        self.cancel.check()?;
         let asr = self.stage_transcribe_all(&conv, &vad, hotword_contexts.as_deref())?;
         let txt_body = self.txt_body(&asr);
         if !needs_alignment(self.settings, &export) {
             return self.stage_export_txt_only(input, media_name, txt_body);
         }
+        self.cancel.check()?;
         let align = self.stage_align_all(&conv, &vad, &asr)?;
         self.stage_export(
             ExportInput {
@@ -920,7 +1006,9 @@ impl<'a> Pipeline<'a> {
         // 文稿路径永远要打轴，模型校验同样提前到转码之前；
         // `stage_align_transcript` 里的原检查保留作防御。
         check_aligner_model_dir(&self.settings.aligner_model_dir)?;
+        self.cancel.check()?;
         let conv = self.stage_prepare(input, data_root)?;
+        self.cancel.check()?;
         let align = self.stage_align_transcript(&conv, &transcript.text)?;
         // TXT 同样是纯标点断句。文稿是用户自己写的，所以不做简繁转换——
         // 与 SRT/ASS 那条「机器不碰你的字」的口径一致。
@@ -972,7 +1060,11 @@ impl<'a> Pipeline<'a> {
 
         self.emit(StageUpdate::new(AsrStage::Converting));
         let wav_path = conv.work_dir.join("input_16k.wav");
-        convert_to_16k_mono_wav(input, &wav_path)?;
+        convert_to_16k_mono_wav_cancellable(input, &wav_path, &|| self.cancel.is_cancelled())
+            .map_err(|e| match e {
+                MediaError::Cancelled => AsrError::Cancelled,
+                other => AsrError::Media(other),
+            })?;
         conv.duration = wav_duration_sec(&wav_path)
             .ok_or_else(|| AsrError::Other(t(i18n::ERR_READ_DURATION).into()))?
             as f32;
@@ -1159,6 +1251,7 @@ impl<'a> Pipeline<'a> {
         let mut empty_chunks = Vec::new();
 
         for (i, chunk) in vad.chunks.iter().enumerate() {
+            self.cancel.check()?;
             // Logged *before* the progress update: the worker drains this ring
             // inside its on_stage callback, so the chunk span and WAV path hit
             // the journal before any GPU work can hang the thread.
@@ -1351,6 +1444,7 @@ impl<'a> Pipeline<'a> {
 
         let mut all_words: Vec<WordToken> = Vec::new();
         for (i, seg) in asr.transcripts.iter().enumerate() {
+            self.cancel.check()?;
             self.emit(StageUpdate::with_chunk(
                 AsrStage::Aligning,
                 i + 1,
@@ -1690,6 +1784,22 @@ mod tests {
     ///
     /// 这是管线里那层接线的全部——它一旦接错（路径不对 / 不计数），分段会静悄悄
     /// 退回盲切，而单元测试仍然全绿。所以这里直接拿一份临时 WAV 打它。
+    /// 取消令牌：置位之后每个检查点都返回 Cancelled，克隆共享同一个标志。
+    ///
+    /// 断骨：把 `check` 里的 `is_cancelled` 判断去掉，第二个断言变红。
+    #[test]
+    fn cancel_token_is_shared_and_idempotent() {
+        let token = super::CancelToken::new();
+        let clone = token.clone();
+        assert!(token.check().is_ok());
+        clone.cancel();
+        assert!(token.is_cancelled());
+        assert!(matches!(token.check(), Err(super::AsrError::Cancelled)));
+        // 重复取消不改变语义。
+        token.cancel();
+        assert!(token.check().is_err());
+    }
+
     #[test]
     fn quiet_finder_reads_the_wav_and_counts_hits() {
         let dir = TmpDir::new("finder");

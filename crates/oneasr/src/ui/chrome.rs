@@ -390,17 +390,27 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
 /// 显示的是"这台机器现在到底能不能跑、用的是什么"，比原来那串 `windows · zh` 有用。
 fn engines(app: &OneAsrApp, ink: &Ink) -> Div {
     let (asr, align) = app.engine_status();
+    let (asr_resident, align_resident) = app.resident;
     div()
         .flex()
         .items_center()
         .gap(px(space::S4))
-        .child(engine_chip(t(L::ENGINE_ASR), &asr, ink))
-        .child(engine_chip(t(L::ENGINE_ALIGN), &align, ink))
+        .child(engine_chip(t(L::ENGINE_ASR), &asr, asr_resident, ink))
+        .child(engine_chip(t(L::ENGINE_ALIGN), &align, align_resident, ink))
 }
 
-fn engine_chip(kind: &'static str, status: &crate::app::EngineStatus, ink: &Ink) -> Div {
+fn engine_chip(
+    kind: &'static str,
+    status: &crate::app::EngineStatus,
+    resident: bool,
+    ink: &Ink,
+) -> Div {
+    // 三选一，不并列：跳过 / 驻留 / 就绪 / 原因。驻留本身就是最强的"可用"信号，
+    // 再叠一句"就绪"只是噪音（用户 2026-11-18 明确不要）。
     let (dot, fg, tail) = if status.skipped.is_some() {
         (ink.faint, ink.faint, t(L::ENGINE_SKIPPED).to_owned())
+    } else if resident && status.ready {
+        (ink.accent, ink.accent, t(L::ENGINE_RESIDENT).to_owned())
     } else if status.ready {
         (ink.success, ink.success, t(L::ENGINE_READY).to_owned())
     } else {

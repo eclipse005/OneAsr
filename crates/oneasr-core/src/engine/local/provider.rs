@@ -6,13 +6,17 @@ use super::ctc_aligner::CtcAlignerAdapter;
 use super::qwen_asr::QwenAsrAdapter;
 use super::sensevoice::SenseVoiceRoughAdapter;
 use crate::model::ModelId;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 #[cfg(debug_assertions)]
 use crate::diagnostics::pipeline_trace;
 use crate::diagnostics::trace_log;
-use crate::engine::{Aligner, AsrEngine, EngineError, EngineProvider, RoughAsr};
+use crate::engine::{
+    AlignProgress, AlignRequest, AlignedToken, Aligner, AsrEngine, EngineError, EngineProvider,
+    RoughAsr, TranscribeRequest, Transcript,
+};
 use crate::settings::Settings;
 
 /// Real engines backed by local weights, with the product's backend policy.
@@ -159,5 +163,107 @@ impl EngineProvider for LocalEngineProvider {
         let engine = SenseVoiceRoughAdapter::load(&self.rough_model_dir, self.resolved.get())?;
         trace_log(format!("rough device={}", engine.device_description()));
         Ok(Box::new(engine))
+    }
+}
+
+/// 常驻模式：模型第一次被用到时加载，之后一直留在显存里。
+///
+/// 与 [`LocalEngineProvider`] 的唯一差别是**缓存**。管线拿到的仍是
+/// `Box<dyn AsrEngine>`，但里面只是 `Rc` 的克隆——丢掉的只是句柄，权重还在。
+/// 这也是为什么不需要改上游：`AsrEngine::transcribe` / `Aligner::align` 都是
+/// `&self`，共享引用就够。
+pub struct ResidentProvider {
+    inner: LocalEngineProvider,
+    asr: RefCell<Option<Rc<dyn AsrEngine>>>,
+    aligner: RefCell<Option<Rc<dyn Aligner>>>,
+}
+
+impl ResidentProvider {
+    pub fn new(settings: &Settings) -> Result<Self, EngineError> {
+        Ok(Self {
+            inner: LocalEngineProvider::from_settings(settings)?,
+            asr: RefCell::new(None),
+            aligner: RefCell::new(None),
+        })
+    }
+
+    /// 释放全部常驻模型（幂等）。
+    pub fn release(&self) {
+        self.asr.borrow_mut().take();
+        self.aligner.borrow_mut().take();
+    }
+
+    /// `(asr 已驻留, aligner 已驻留)`。
+    pub fn resident(&self) -> (bool, bool) {
+        (self.asr.borrow().is_some(), self.aligner.borrow().is_some())
+    }
+}
+
+impl EngineProvider for ResidentProvider {
+    fn load_asr(&self) -> Result<Box<dyn AsrEngine>, EngineError> {
+        if let Some(engine) = self.asr.borrow().as_ref() {
+            return Ok(Box::new(SharedAsr(engine.clone())));
+        }
+        let engine: Rc<dyn AsrEngine> = Rc::from(self.inner.load_asr()?);
+        self.asr.borrow_mut().replace(engine.clone());
+        Ok(Box::new(SharedAsr(engine)))
+    }
+
+    fn load_aligner(&self) -> Result<Box<dyn Aligner>, EngineError> {
+        if let Some(engine) = self.aligner.borrow().as_ref() {
+            return Ok(Box::new(SharedAligner(engine.clone())));
+        }
+        let engine: Rc<dyn Aligner> = Rc::from(self.inner.load_aligner()?);
+        self.aligner.borrow_mut().replace(engine.clone());
+        Ok(Box::new(SharedAligner(engine)))
+    }
+
+    /// 热词粗转不常驻：它一次吃整批分块、用完即弃（`drop(rough)` 就在管线里），
+    /// 留着只是白占 894 MB。
+    fn load_rough_asr(&self) -> Result<Box<dyn crate::engine::RoughAsr>, EngineError> {
+        self.inner.load_rough_asr()
+    }
+}
+
+/// 已加载模型的一个句柄：drop 它只减引用计数。
+struct SharedAsr(Rc<dyn AsrEngine>);
+
+impl AsrEngine for SharedAsr {
+    fn transcribe(&self, req: TranscribeRequest<'_>) -> Result<Transcript, EngineError> {
+        self.0.transcribe(req)
+    }
+}
+
+struct SharedAligner(Rc<dyn Aligner>);
+
+impl Aligner for SharedAligner {
+    fn align(
+        &self,
+        req: AlignRequest<'_>,
+        on_progress: Option<AlignProgress<'_>>,
+    ) -> Result<Vec<AlignedToken>, EngineError> {
+        self.0.align(req, on_progress)
+    }
+}
+
+/// 驻留指纹：这几项一变，已加载的模型就不再对应当前设置。
+///
+/// 只收"决定加载什么"的字段；语言、输出格式这些不影响模型本身的不进来。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResidentFingerprint {
+    asr_dir: PathBuf,
+    aligner_dir: PathBuf,
+    aligner: String,
+    backend: String,
+}
+
+impl ResidentFingerprint {
+    pub fn of(settings: &Settings) -> Self {
+        Self {
+            asr_dir: settings.asr_model_dir.clone(),
+            aligner_dir: settings.aligner_model_dir.clone(),
+            aligner: settings.selected_aligner_id().as_str().to_owned(),
+            backend: settings.backend.clone(),
+        }
     }
 }

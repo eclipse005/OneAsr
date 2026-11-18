@@ -106,6 +106,12 @@ pub struct Settings {
     /// [`CHUNK_TARGET_DEFAULT_SEC`]).
     #[serde(default = "default_chunk_target_seconds")]
     pub chunk_target_seconds: u32,
+    /// 常驻模式：模型第一次用到就留在显存，队列跑完空闲 60 秒才释放。
+    ///
+    /// 默认关：在两个模型都驻留时峰值约 5.6 GB（ASR 1.7B + ForcedAligner-Ultra），
+    /// 8 GB 卡才够宽裕；打开与否由用户按自己的显存决定。
+    #[serde(default)]
+    pub resident_models: bool,
     /// Directory for finished `.srt` files. Default: `{data}/output`.
     #[serde(default = "default_output_dir")]
     pub output_dir: PathBuf,
@@ -269,6 +275,7 @@ impl Default for Settings {
             aligner_model_dir: default_aligner_model_dir(),
             aligner_dirs: BTreeMap::new(),
             backend: default_backend(),
+            resident_models: false,
             max_new_tokens: default_max_new_tokens(),
             language: default_source_language(),
             ui_language: default_ui_language(),

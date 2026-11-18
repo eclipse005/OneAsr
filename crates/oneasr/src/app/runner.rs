@@ -164,6 +164,87 @@ pub fn spawn(
     Ok(child)
 }
 
+/// 常驻引擎进程：`oneasr-cli serve`，stdin 送任务、stdout 收事件。
+///
+/// 一个进程服务整个队列，模型留在显存里；取消走 `cancel` 命令而不是 kill，
+/// 所以取消之后模型还在（见 `ServeJob`）。
+pub struct ServeChild {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+}
+
+impl ServeChild {
+    fn write(&mut self, value: &serde_json::Value) {
+        use std::io::Write as _;
+        if let Some(stdin) = self.stdin.as_mut() {
+            let _ = writeln!(stdin, "{value}");
+            let _ = stdin.flush();
+        }
+    }
+
+    /// 下发一条任务（`args` 与命令行同形，首项是 `transcribe` / `align`）。
+    pub fn run(&mut self, args: &[String]) {
+        self.write(&serde_json::json!({ "cmd": "run", "args": args }));
+    }
+
+    /// 取消当前任务，**保留模型**。
+    pub fn cancel(&mut self) {
+        self.write(&serde_json::json!({ "cmd": "cancel" }));
+    }
+
+    /// 卸载常驻模型（队列空 / 设置变更 / 用户手动释放）。
+    pub fn release(&mut self) {
+        self.write(&serde_json::json!({ "cmd": "release" }));
+    }
+
+    pub fn kill(&mut self) {
+        use std::io::Write as _;
+        if let Some(mut stdin) = self.stdin.take() {
+            let bytes: &[u8] = b"{\"cmd\":\"shutdown\"}
+";
+            let _ = stdin.write_all(bytes);
+            let _ = stdin.flush();
+        }
+        // 给进程 300ms 体面退出，超时就杀：shutdown 之后模型要 drop（几 GB）。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        while std::time::Instant::now() < deadline {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// 起一个常驻引擎进程（stdout 的事件灌进 `tx`）。
+pub fn spawn_serve(cli: &Path, tx: Sender<Msg>) -> std::io::Result<ServeChild> {
+    let mut child = Command::new(cli)
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        // stderr 丢掉：常驻进程没人读它，接成管道只会写满后卡死。
+        .stderr(Stdio::null())
+        .spawn()?;
+    let stdin = child.stdin.take();
+    if let Some(stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+                    continue;
+                };
+                if let Some(event) = parse_event(&value) {
+                    let _ = tx.send(Msg::Serve(event));
+                }
+            }
+            // stdout 关了 = 常驻进程没了（崩溃 / 被杀）。界面据此收尾。
+            let _ = tx.send(Msg::Serve(RunEvent::ServeExited));
+        });
+    }
+    Ok(ServeChild { child, stdin })
+}
+
 /// 把一行 `--events=json` 翻译成界面事件（纯函数，单测直接嗂事件体）。
 ///
 /// `timing` / `total` 在 `done` **之前**发出（见 CLI 的 `timing_events`），
@@ -208,7 +289,20 @@ pub fn parse_event(value: &serde_json::Value) -> Option<RunEvent> {
                 .and_then(|v| v.as_str())
                 .unwrap_or(crate::i18n::t(crate::i18n::L::TASK_FAILED))
                 .to_owned(),
+            // 取消不是失败：界面要把行退回「待处理」，而不是打红叉。
+            cancelled: value
+                .get("cancelled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
         }),
+        "resident" => Some(RunEvent::Resident {
+            asr: value.get("asr").and_then(|v| v.as_bool()).unwrap_or(false),
+            aligner: value
+                .get("aligner")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        }),
+        "ready" => Some(RunEvent::Ready),
         _ => None,
     }
 }
@@ -238,6 +332,8 @@ pub enum RunEvent {
     },
     Failed {
         message: String,
+        /// 用户主动取消（`serve` 的 cancel）：不是失败。
+        cancelled: bool,
     },
     /// 一个阶段的耗时（`timing` 事件）：展示用，按到达顺序聚合。
     Timing {
@@ -248,6 +344,15 @@ pub enum RunEvent {
     Total {
         ms: u64,
     },
+    /// 常驻引擎的驻留状态（`serve` 才有）：哪些模型还在显存里。
+    Resident {
+        asr: bool,
+        aligner: bool,
+    },
+    /// 常驻进程起来了（`serve` 收到第一条命令前发一次）。
+    Ready,
+    /// 常驻进程的 stdout 关了：进程没了。
+    ServeExited,
     /// stdout 关闭（正常或被杀）。界面用它推进队列。
     Exited,
 }
@@ -381,6 +486,40 @@ mod tests {
         assert_eq!(cli_path_in(Some(&exe_dir), &root, name), None);
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// `serve` 的三种事件要认得：驻留状态、就绪、以及"取消 ≠ 失败"。
+    ///
+    /// 断骨：把 `parse_event` 里 `cancelled` 的读取删掉（永远 false），
+    /// 第一个断言变红——界面会把用户主动取消的行打上红叉。
+    #[test]
+    fn parses_resident_ready_and_cancelled_events() {
+        match parse_event(&serde_json::json!({
+            "event": "error", "message": "已取消", "cancelled": true
+        }))
+        .expect("error 事件没解出来")
+        {
+            RunEvent::Failed { message, cancelled } => {
+                assert_eq!(message, "已取消");
+                assert!(cancelled);
+            }
+            other => panic!("error 事件被解成了别的：{other:?}"),
+        }
+        match parse_event(&serde_json::json!({
+            "event": "resident", "asr": true, "aligner": false
+        }))
+        .expect("resident 事件没解出来")
+        {
+            RunEvent::Resident { asr, aligner } => {
+                assert!(asr);
+                assert!(!aligner);
+            }
+            other => panic!("resident 事件被解成了别的：{other:?}"),
+        }
+        assert!(matches!(
+            parse_event(&serde_json::json!({ "event": "ready" })),
+            Some(RunEvent::Ready)
+        ));
     }
 
     /// 阶段文字只有真分段时才带 `x/y`，单段的阶段不能写成「打轴 1/1」。

@@ -58,6 +58,9 @@ pub enum MediaError {
     Wav(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    /// 用户取消：转码中途 kill 了 ffmpeg（不是失败，调用方要单独区分）。
+    #[error("cancelled")]
+    Cancelled,
 }
 
 /// Where the pipeline found ffmpeg.
@@ -449,6 +452,18 @@ fn parse_hms(s: &str) -> Option<f64> {
 ///
 /// Already-correct PCM is copied (or no-op when paths match) — no ffmpeg.
 pub fn convert_to_16k_mono_wav(input: &Path, out_wav: &Path) -> Result<PathBuf, MediaError> {
+    convert_to_16k_mono_wav_cancellable(input, out_wav, &|| false)
+}
+
+/// [`convert_to_16k_mono_wav`] + 取消：`cancelled()` 返回真时 kill ffmpeg。
+///
+/// 取消粒度只能是"整次转码"：ffmpeg 是黑盒进程，没法在采集中间停下。
+/// 上层据此报 [`MediaError::Cancelled`]，再由管线翻译成"已取消"。
+pub fn convert_to_16k_mono_wav_cancellable(
+    input: &Path,
+    out_wav: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<PathBuf, MediaError> {
     if let Some(parent) = out_wav.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -475,13 +490,44 @@ pub fn convert_to_16k_mono_wav(input: &Path, out_wav: &Path) -> Result<PathBuf, 
             "pcm_s16le",
         ])
         .arg(out_wav);
-    let output = cmd.output()?;
+    run_ffmpeg_cancellable(&mut cmd, cancelled)?;
+    Ok(out_wav.to_path_buf())
+}
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+/// 跑 ffmpeg：stderr 用线程抽干（不写满管道死锁），同时每 50 ms 看一眼取消。
+fn run_ffmpeg_cancellable(
+    cmd: &mut Command,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), MediaError> {
+    use std::process::Stdio;
+    cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let mut stderr_pipe = child.stderr.take();
+    let reader = thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(pipe) = stderr_pipe.as_mut() {
+            let _ = pipe.read_to_string(&mut buf);
+        }
+        buf
+    });
+
+    let status = loop {
+        if cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            return Err(MediaError::Cancelled);
+        }
+        match child.try_wait()? {
+            Some(status) => break status,
+            None => thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    let stderr = reader.join().unwrap_or_default();
+    if !status.success() {
         return Err(MediaError::FfmpegFailed(stderr.chars().take(500).collect()));
     }
-    Ok(out_wav.to_path_buf())
+    Ok(())
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {

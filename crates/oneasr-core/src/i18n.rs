@@ -165,6 +165,13 @@ pub fn hotword_group_placeholder(lang: UiLang, is_default: bool) -> &'static str
 // ---- AsrError ----
 pub const ERR_IO: Str = Str::new("I/O 错误", "I/O error");
 pub const ERR_MEDIA: Str = Str::new("音频处理错误", "Audio processing error");
+pub const ERR_CANCELLED: Str = Str::new("已取消", "Cancelled");
+
+/// `serve` 收到不认识的子命令 / 空参数。
+pub const CLI_ERR_SERVE_ARGS: Str = Str::new(
+    "serve: 任务参数缺失，或子命令未知（只支持 transcribe / align）",
+    "serve: missing job args, or unknown subcommand (transcribe / align only)",
+);
 pub const ERR_EMPTY_ALIGNMENT: Str =
     Str::new("对齐后词列表为空", "Word list is empty after alignment");
 /// 见 [`ERR_EMPTY_ALIGNMENT`]。
