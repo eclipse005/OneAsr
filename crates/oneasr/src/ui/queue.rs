@@ -9,7 +9,7 @@ use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, Size as CompSize};
+use gpui_kit::component::{Disableable, Icon, Sizable, Size as CompSize};
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
@@ -714,7 +714,14 @@ fn transcript_button(
     let locked = task.status.locks_transcript_actions();
     let id = task.id.clone();
     let dirty = task.transcript.as_ref().is_some_and(|t| t.dirty());
-    let fg = if dirty { Some(ink.warn) } else { None };
+    // 挂上文稿用界面原来的浅青底 + 深青字；有未保存改动换成警示色。
+    let (bg, fg) = if dirty {
+        (Some(ink.accent_soft), Some(ink.warn))
+    } else if attached {
+        (Some(ink.accent_soft), Some(ink.accent_fg))
+    } else {
+        (None, None)
+    };
     let lines = task
         .transcript
         .as_ref()
@@ -750,13 +757,16 @@ fn transcript_button(
         .w(px(slot))
         .icon(IconName::FileText)
         .label(label)
-        .selected(attached || dirty)
         .accessibility_label(detail.clone())
         .tooltip(detail)
         .disabled(locked)
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.open_transcript_for(&id, cx);
         }));
+    let button = match bg {
+        Some(color) => button.bg(color),
+        None => button,
+    };
     match fg {
         Some(color) => button.text_color(color),
         None => button,
