@@ -403,6 +403,30 @@ impl WorkStore {
             .collect()
     }
 
+    /// 这条断点"跑到哪了"——给界面在续跑前显示 `转写 2/5`，不用真的开跑。
+    ///
+    /// 计划还没落盘（转码完但没规划）时只报转码与块数 0；什么都没做就返回 `None`。
+    pub fn progress(&self) -> Option<Progress> {
+        let plan = self.load_plan();
+        let chunks = plan.as_ref().map(|p| p.chunks.len()).unwrap_or(0);
+        let transcribed = self.committed_count(StageName::Chunk);
+        let segments = (0..transcribed)
+            .filter_map(|i| self.read_committed::<ChunkRecord>(StageKey::chunk(i)))
+            .map(|record| record.segments.len())
+            .sum();
+        let aligned = self.committed_count(StageName::Align);
+        if chunks == 0 && transcribed == 0 && self.completed_wav().is_none() {
+            return None;
+        }
+        Some(Progress {
+            chunks,
+            transcribed,
+            segments,
+            aligned,
+            has_wav: self.completed_wav().is_some(),
+        })
+    }
+
     fn read_journal(&self) -> BTreeMap<StageKey, JournalEntry> {
         let Ok(file) = fs::File::open(self.path(JOURNAL)) else {
             return BTreeMap::new();
@@ -439,6 +463,28 @@ impl Manifest {
             && self.mtime == other.mtime
             && self.chunk_sec == other.chunk_sec
             && self.language == other.language
+    }
+}
+
+/// 断点跑到哪了（界面在续跑前显示用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    /// 计划里的块数（还没规划时为 0）。
+    pub chunks: usize,
+    /// 已完成的块数。
+    pub transcribed: usize,
+    /// 已完成的块一共产出多少段（对齐的分母）。
+    pub segments: usize,
+    /// 已完成的对齐段数。
+    pub aligned: usize,
+    /// 转码产物在不在。
+    pub has_wav: bool,
+}
+
+impl Progress {
+    /// 还没有任何可续的东西。
+    pub fn is_empty(&self) -> bool {
+        self.transcribed == 0 && self.aligned == 0 && !self.has_wav
     }
 }
 
@@ -861,6 +907,55 @@ mod tests {
         let report = gc_work(&root, &keep, Duration::from_secs(7 * 24 * 3600), later);
         assert!(report.removed.iter().any(|p| p.ends_with(&stale_name)));
         assert!(kept.dir().exists(), "队列里还有的任务不能被 GC");
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 续跑前的进度可以读出来（`转写 2/5`），不用真的开跑。
+    #[test]
+    fn progress_reports_the_resume_point() {
+        let root = temp_dir("progress");
+        let source = source_file(&root);
+        let mut store =
+            WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
+        assert!(store.progress().is_none(), "什么都没做时没有进度");
+
+        store.set_duration(300.0);
+        store.save_plan(&PlanRecord {
+            duration_secs: 300.0,
+            chunk_sec: store.manifest.chunk_sec,
+            chunks: vec![
+                (0.0, 60.0),
+                (60.0, 120.0),
+                (120.0, 180.0),
+                (180.0, 240.0),
+                (240.0, 300.0),
+            ],
+            speech_segments: vec![(0.0, 300.0)],
+            multi_chunk: true,
+        });
+        for i in 0..2 {
+            store.commit_bytes(StageKey::chunk(i), &chunk(i), &Producer::default());
+        }
+        store.commit_bytes(
+            StageKey::align(0),
+            &AlignRecord {
+                i: 0,
+                tokens: vec![AlignToken {
+                    t: "词".into(),
+                    s: 0.0,
+                    e: 1.0,
+                }],
+            },
+            &Producer::default(),
+        );
+
+        let progress = store.progress().expect("有断点就有进度");
+        assert_eq!(progress.chunks, 5);
+        assert_eq!(progress.transcribed, 2);
+        assert_eq!(progress.segments, 2);
+        assert_eq!(progress.aligned, 1);
+        assert!(!progress.is_empty());
 
         fs::remove_dir_all(&root).unwrap();
     }

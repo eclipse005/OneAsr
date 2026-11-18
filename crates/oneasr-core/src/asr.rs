@@ -1326,6 +1326,13 @@ impl<'a> Pipeline<'a> {
         };
         if done > 0 {
             trace_log(format!("resume: {done} chunk(s) already transcribed"));
+            // 界面要显示"续跑点"，不是从 0 开始重新数：先把已完成的位置播一条，
+            // 之后再从 done+1 接着报。
+            self.emit(StageUpdate::with_chunk(
+                AsrStage::Transcribing,
+                done,
+                vad.chunks.len().max(1),
+            ));
         }
 
         for (i, chunk) in vad.chunks.iter().enumerate() {
@@ -1563,6 +1570,11 @@ impl<'a> Pipeline<'a> {
         };
         if done > 0 {
             trace_log(format!("resume: {done} segment(s) already aligned"));
+            self.emit(StageUpdate::with_chunk(
+                AsrStage::Aligning,
+                done,
+                asr.transcripts.len().max(1),
+            ));
         }
         for (i, seg) in asr.transcripts.iter().enumerate() {
             self.cancel.check()?;
@@ -2069,8 +2081,24 @@ mod tests {
             &Producer::default(),
         ));
 
+        // 续跑时先把"已完成到哪"播出去：界面显示 1/2，而不是从 0 重新数。
+        let updates = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let second = FakeProvider::new("你好。", tokens);
-        run(&second).expect("续跑应成功");
+        process_media_file_with_provider(
+            &src,
+            "tone.wav",
+            &settings,
+            &data_root,
+            &second,
+            {
+                let updates = updates.clone();
+                move |update: StageUpdate| {
+                    updates.lock().unwrap().push(update);
+                }
+            },
+            ProcessExportOptions::default(),
+        )
+        .expect("续跑应成功");
         let count = |provider: &FakeProvider, event: &str| {
             provider
                 .log()
@@ -2090,6 +2118,16 @@ mod tests {
             first_calls - 1,
             "已提交的段不该重新对齐"
         );
+
+        // 转写阶段的第一条事件 = 续跑点（1/2），不是 1/2 重新开始或 0/2。
+        let first_transcribing = updates
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|u| u.stage == AsrStage::Transcribing)
+            .cloned()
+            .expect("续跑也要发转写进度");
+        assert_eq!(first_transcribing.chunk, Some((1, first_calls)));
     }
 
     fn ok_transcript(text: &str) -> Transcript {
