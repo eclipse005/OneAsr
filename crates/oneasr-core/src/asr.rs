@@ -53,6 +53,10 @@ use crate::media::{MediaError, convert_to_16k_mono_wav_cancellable, slice_wav, w
 use crate::paths::media_stem;
 use crate::settings::Settings;
 use crate::subtitle::segmenter::{WordToken, normalize_word_tokens};
+use crate::task::{
+    AlignRecord, AlignToken as TaskAlignToken, ChunkRecord, ChunkSegment, PlanRecord, Producer,
+    StageKey, StageName, TaskKind, WorkStore,
+};
 use crate::timeline::{self, RenderOptions, Timeline};
 use crate::txt;
 use crate::vad;
@@ -435,6 +439,16 @@ struct ChunkTranscript {
     language: String,
 }
 
+/// 任务的块记录 → 管线内部的块转写。
+fn chunk_transcript(segment: ChunkSegment) -> ChunkTranscript {
+    ChunkTranscript {
+        start_sec: segment.start,
+        end_sec: segment.end,
+        text: segment.text,
+        language: segment.lang,
+    }
+}
+
 /// 复读兜底能切到多细（秒）。再细就失去上下文，不如留着告警。
 const MIN_SPLIT_SEC: f32 = 6.0;
 /// 对半递归的最大层数：60s 块 → 30s → 15s → 7.5s。
@@ -758,6 +772,8 @@ struct ConvertedAudio {
     wav_path: PathBuf,
     duration: f32,
     chunk_sec: f32,
+    /// `true` = 本次运行新建的 scratch，Drop 时清掉；`false` = 断点目录，Drop 不碰。
+    owns_scratch: bool,
 }
 
 impl ConvertedAudio {
@@ -768,7 +784,7 @@ impl ConvertedAudio {
 
 impl Drop for ConvertedAudio {
     fn drop(&mut self) {
-        if keep_scratch() {
+        if !self.owns_scratch || keep_scratch() {
             return;
         }
         let _ = std::fs::remove_dir_all(&self.work_dir);
@@ -921,22 +937,28 @@ impl<'a> Pipeline<'a> {
             check_sensevoice_model_dir(&self.settings.resolved_sensevoice_model_dir())?;
         }
         self.cancel.check()?;
-        let conv = self.stage_prepare(input, data_root)?;
+        let mut work = WorkStore::open(data_root, input, TaskKind::Transcribe, self.settings)?;
+        let conv = self.stage_prepare(input, &mut work)?;
         self.cancel.check()?;
-        let vad = self.stage_vad_plan(&conv)?;
+        let vad = self.stage_vad_plan(&conv, &mut work)?;
         // 热词第一趟：SenseVoice 粗转 → 逐块召回 → 拼成 Qwen 的 context。
         // 它在正式 ASR **之前**跑完并释放模型，两个模型不会同时占显存。
         self.cancel.check()?;
-        let hotword_contexts = self.stage_rough_transcribe(&conv, &vad)?;
+        let done = work.committed_count(StageName::Chunk);
+        let hotword_contexts = self.stage_rough_transcribe(&conv, &vad, done)?;
         self.cancel.check()?;
-        let asr = self.stage_transcribe_all(&conv, &vad, hotword_contexts.as_deref())?;
+        let asr = self.stage_transcribe_all(&conv, &vad, hotword_contexts.as_deref(), &mut work)?;
         let txt_body = self.txt_body(&asr);
         if !needs_alignment(self.settings, &export) {
-            return self.stage_export_txt_only(input, media_name, txt_body);
+            let output = self.stage_export_txt_only(input, media_name, txt_body);
+            if output.is_ok() {
+                work.finish();
+            }
+            return output;
         }
         self.cancel.check()?;
-        let align = self.stage_align_all(&conv, &vad, &asr)?;
-        self.stage_export(
+        let align = self.stage_align_all(&conv, &vad, &asr, &mut work)?;
+        let output = self.stage_export(
             ExportInput {
                 input,
                 media_name,
@@ -946,7 +968,11 @@ impl<'a> Pipeline<'a> {
             },
             align,
             export,
-        )
+        );
+        if output.is_ok() {
+            work.finish();
+        }
+        output
     }
 
     /// TXT 正文：**纯句末标点断句**，与打轴无关（见 [`crate::txt`]）。
@@ -1007,7 +1033,8 @@ impl<'a> Pipeline<'a> {
         // `stage_align_transcript` 里的原检查保留作防御。
         check_aligner_model_dir(&self.settings.aligner_model_dir)?;
         self.cancel.check()?;
-        let conv = self.stage_prepare(input, data_root)?;
+        let mut work = WorkStore::open(data_root, input, TaskKind::Transcript, self.settings)?;
+        let conv = self.stage_prepare(input, &mut work)?;
         self.cancel.check()?;
         let align = self.stage_align_transcript(&conv, &transcript.text)?;
         // TXT 同样是纯标点断句。文稿是用户自己写的，所以不做简繁转换——
@@ -1040,26 +1067,33 @@ impl<'a> Pipeline<'a> {
     ///
     /// The scratch dir is owned by [`ConvertedAudio`] from before the first
     /// decode, so every early return (and panic) cleans up through `Drop`.
-    fn stage_prepare(&self, input: &Path, data_root: &Path) -> Result<ConvertedAudio, AsrError> {
-        let stem = media_stem(input);
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let work_dir = data_root
-            .join(crate::paths::RUNS_DIR)
-            .join(format!("{stem}_{stamp}"));
-        std::fs::create_dir_all(&work_dir)?;
-
+    fn stage_prepare(
+        &self,
+        input: &Path,
+        work: &mut WorkStore,
+    ) -> Result<ConvertedAudio, AsrError> {
         let mut conv = ConvertedAudio {
-            work_dir,
-            wav_path: PathBuf::new(),
+            work_dir: work.dir().to_path_buf(),
+            wav_path: work.wav(),
             duration: 0.0,
             chunk_sec: self.settings.chunk_target_seconds_clamped() as f32,
+            owns_scratch: false,
         };
 
         self.emit(StageUpdate::new(AsrStage::Converting));
-        let wav_path = conv.work_dir.join("input_16k.wav");
+        // 转码可以续：上一趟已经转好的 16 kHz 母带直接复用。
+        if let Some((wav, duration)) = work.completed_wav() {
+            trace_log(format!(
+                "resume: reuse converted wav {:.3}s ({})",
+                duration,
+                wav.display()
+            ));
+            conv.duration = duration as f32;
+            conv.wav_path = wav;
+            return Ok(conv);
+        }
+
+        let wav_path = conv.wav_path.clone();
         convert_to_16k_mono_wav_cancellable(input, &wav_path, &|| self.cancel.is_cancelled())
             .map_err(|e| match e {
                 MediaError::Cancelled => AsrError::Cancelled,
@@ -1069,6 +1103,7 @@ impl<'a> Pipeline<'a> {
             .ok_or_else(|| AsrError::Other(t(i18n::ERR_READ_DURATION).into()))?
             as f32;
         conv.wav_path = wav_path;
+        work.set_duration(conv.duration as f64);
         trace_log(format!(
             "converted: {:.3}s mono 16 kHz; work_dir={} keep_scratch={}",
             conv.duration,
@@ -1079,8 +1114,28 @@ impl<'a> Pipeline<'a> {
     }
 
     /// Run FireRedVAD and derive silence-cut chunk boundaries.
-    fn stage_vad_plan(&self, conv: &ConvertedAudio) -> Result<VadPlan, AsrError> {
+    fn stage_vad_plan(
+        &self,
+        conv: &ConvertedAudio,
+        work: &mut WorkStore,
+    ) -> Result<VadPlan, AsrError> {
         self.emit(StageUpdate::new(AsrStage::Planning));
+        if let Some(plan) = work.load_plan() {
+            trace_log(format!(
+                "resume: reuse plan ({} chunks) from {}",
+                plan.chunks.len(),
+                work.dir().display()
+            ));
+            return Ok(VadPlan {
+                chunks: plan
+                    .chunks
+                    .into_iter()
+                    .map(|(start, end)| vad::Chunk { start, end })
+                    .collect(),
+                speech_segments: plan.speech_segments,
+                multi_chunk: plan.multi_chunk,
+            });
+        }
 
         // VAD 找不到停顿时的最后一次机会：在目标点附近找能量最低的点。
         // 计数只为了写一行 trace：「这一趟到底有几刀是靠能量点落的」。
@@ -1153,6 +1208,13 @@ impl<'a> Pipeline<'a> {
             ));
         }
 
+        work.save_plan(&PlanRecord {
+            duration_secs: conv.duration as f64,
+            chunk_sec: self.settings.chunk_target_seconds_clamped(),
+            chunks: chunks.iter().map(|c| (c.start, c.end)).collect(),
+            speech_segments: speech_segments.clone(),
+            multi_chunk,
+        });
         Ok(VadPlan {
             chunks,
             speech_segments,
@@ -1172,7 +1234,14 @@ impl<'a> Pipeline<'a> {
         &self,
         conv: &ConvertedAudio,
         vad: &VadPlan,
+        from: usize,
     ) -> Result<Option<Vec<String>>, AsrError> {
+        // 已经续跑过一部分：粗转只服务**还没转写的块**，否则等于让用户为
+        // 已经完成的部分再付一次 SenseVoice 的加载与推理。
+        let remaining: Vec<vad::Chunk> = vad.chunks.iter().skip(from).cloned().collect();
+        if remaining.is_empty() {
+            return Ok(None);
+        }
         // 语言门禁：热词只接中文（见 [`crate::lang::supports_hotwords`]）。
         // 其他语言的任务**整趟不跑**——粗转模型不加载、context 不注入。
         // 这道闸放在这里而不是只放 `can_start`：库调用方与测试都能绕过开跑检查
@@ -1200,8 +1269,7 @@ impl<'a> Pipeline<'a> {
             .provider
             .load_rough_asr()
             .map_err(|e| AsrError::LoadRoughAsr(e.message().to_string()))?;
-        let chunks: Vec<(f32, f32)> = vad
-            .chunks
+        let chunks: Vec<(f32, f32)> = remaining
             .iter()
             .map(|chunk| (chunk.start, chunk.end))
             .collect();
@@ -1230,6 +1298,7 @@ impl<'a> Pipeline<'a> {
         conv: &ConvertedAudio,
         vad: &VadPlan,
         hotword_contexts: Option<&[String]>,
+        work: &mut WorkStore,
     ) -> Result<AsrOutput, AsrError> {
         self.emit(StageUpdate::new(AsrStage::LoadingAsr));
         check_asr_model_dir(&self.settings.asr_model_dir)?;
@@ -1249,9 +1318,25 @@ impl<'a> Pipeline<'a> {
 
         let mut transcripts = Vec::new();
         let mut empty_chunks = Vec::new();
+        let done = work.committed_count(StageName::Chunk);
+        let producer = Producer {
+            model: self.settings.selected_asr_id().as_str().to_owned(),
+            backend: self.settings.backend.clone(),
+            ms: 0,
+        };
+        if done > 0 {
+            trace_log(format!("resume: {done} chunk(s) already transcribed"));
+        }
 
         for (i, chunk) in vad.chunks.iter().enumerate() {
             self.cancel.check()?;
+            if i < done
+                && let Some(record) = work.read_committed::<ChunkRecord>(StageKey::chunk(i))
+            {
+                transcripts.extend(record.segments.into_iter().map(chunk_transcript));
+                continue;
+            }
+            let mut chunk_segments: Vec<ChunkSegment> = Vec::new();
             // Logged *before* the progress update: the worker drains this ring
             // inside its on_stage callback, so the chunk span and WAV path hit
             // the journal before any GPU work can hang the thread.
@@ -1359,13 +1444,22 @@ impl<'a> Pipeline<'a> {
                         parts.len(),
                     ));
                     for (lo, hi, piece) in parts {
-                        transcripts.push(ChunkTranscript {
-                            start_sec: lo as f64,
-                            end_sec: hi as f64,
+                        chunk_segments.push(ChunkSegment {
+                            start: lo as f64,
+                            end: hi as f64,
                             text: piece,
-                            language: force_lang.clone(),
+                            lang: force_lang.clone(),
                         });
                     }
+                    transcripts.extend(chunk_segments.iter().cloned().map(chunk_transcript));
+                    work.commit_bytes(
+                        StageKey::chunk(i),
+                        &ChunkRecord {
+                            i,
+                            segments: chunk_segments,
+                        },
+                        &producer,
+                    );
                     continue;
                 }
                 trace_log(format!(
@@ -1388,6 +1482,14 @@ impl<'a> Pipeline<'a> {
 
             if text.is_empty() {
                 empty_chunks.push(i);
+                work.commit_bytes(
+                    StageKey::chunk(i),
+                    &ChunkRecord {
+                        i,
+                        segments: Vec::new(),
+                    },
+                    &producer,
+                );
                 continue;
             }
 
@@ -1400,12 +1502,21 @@ impl<'a> Pipeline<'a> {
                 text.chars().count(),
                 report.stop_reason
             ));
-            transcripts.push(ChunkTranscript {
-                start_sec: chunk.start as f64,
-                end_sec: chunk.end as f64,
+            let segment = ChunkSegment {
+                start: chunk.start as f64,
+                end: chunk.end as f64,
                 text,
-                language: force_lang.clone(),
-            });
+                lang: force_lang.clone(),
+            };
+            transcripts.push(chunk_transcript(segment.clone()));
+            work.commit_bytes(
+                StageKey::chunk(i),
+                &ChunkRecord {
+                    i,
+                    segments: vec![segment],
+                },
+                &producer,
+            );
         }
 
         if transcripts.is_empty() {
@@ -1429,6 +1540,7 @@ impl<'a> Pipeline<'a> {
         conv: &ConvertedAudio,
         vad: &VadPlan,
         asr: &AsrOutput,
+        work: &mut WorkStore,
     ) -> Result<AlignOutput, AsrError> {
         self.emit(StageUpdate::new(AsrStage::LoadingAligner));
         check_aligner_model_dir(&self.settings.aligner_model_dir)?;
@@ -1443,8 +1555,27 @@ impl<'a> Pipeline<'a> {
         ));
 
         let mut all_words: Vec<WordToken> = Vec::new();
+        let done = work.committed_count(StageName::Align);
+        let producer = Producer {
+            model: self.settings.selected_aligner_id().as_str().to_owned(),
+            backend: self.settings.backend.clone(),
+            ms: 0,
+        };
+        if done > 0 {
+            trace_log(format!("resume: {done} segment(s) already aligned"));
+        }
         for (i, seg) in asr.transcripts.iter().enumerate() {
             self.cancel.check()?;
+            if i < done
+                && let Some(record) = work.read_committed::<AlignRecord>(StageKey::align(i))
+            {
+                all_words.extend(record.tokens.into_iter().map(|token| WordToken {
+                    word: token.t,
+                    start: token.s,
+                    end: token.e,
+                }));
+                continue;
+            }
             self.emit(StageUpdate::with_chunk(
                 AsrStage::Aligning,
                 i + 1,
@@ -1536,6 +1667,21 @@ impl<'a> Pipeline<'a> {
             } else {
                 segment_words
             };
+            work.commit_bytes(
+                StageKey::align(i),
+                &AlignRecord {
+                    i,
+                    tokens: restored
+                        .iter()
+                        .map(|word| TaskAlignToken {
+                            t: word.word.clone(),
+                            s: word.start,
+                            e: word.end,
+                        })
+                        .collect(),
+                },
+                &producer,
+            );
             all_words.extend(restored);
         }
 
@@ -1828,6 +1974,122 @@ mod tests {
         let mut finder = quiet_finder(&missing, &hits);
         assert_eq!(finder(0.5), None);
         assert_eq!(hits.get(), 1);
+    }
+
+    /// 续跑：已提交的块不再进 ASR；块数按账本从 0 起连续。
+    ///
+    /// 断骨：把 `stage_transcribe_all` 里的 `if i < done` 跳过逻辑删掉，
+    /// 第二次运行的调用数会等于第一次（而不是少一块）。
+    #[test]
+    fn resume_skips_committed_chunks() {
+        use crate::engine::testing::FakeProvider;
+        use crate::task::{ChunkRecord, ChunkSegment, Producer, StageKey, TaskKind, WorkStore};
+
+        let dir = TmpDir::new("resume_chunks");
+        let src = dir.0.join("tone.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: crate::media::TARGET_SAMPLE_RATE,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        {
+            let mut w = hound::WavWriter::create(&src, spec).unwrap();
+            // 70 s 静音：默认分段 60 s → 至少两块，才谈得上"跳过一块"。
+            for _ in 0..(crate::media::TARGET_SAMPLE_RATE as u64 * 70) {
+                w.write_sample(0i16).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+
+        let data_root = dir.0.join("data");
+        std::fs::create_dir_all(&data_root).unwrap();
+        let settings = Settings {
+            language: "zh".into(),
+            output_srt: true,
+            save_next_to_source: true,
+            ..Settings::default()
+        };
+
+        let tokens = vec![crate::engine::AlignedToken {
+            text: "你好".into(),
+            start_sec: 0.0,
+            end_sec: 1.0,
+        }];
+        let run = |provider: &FakeProvider| {
+            process_media_file_with_provider(
+                &src,
+                "tone.wav",
+                &settings,
+                &data_root,
+                provider,
+                |_: StageUpdate| {},
+                ProcessExportOptions::default(),
+            )
+        };
+
+        let first = FakeProvider::new("你好。", tokens.clone());
+        run(&first).expect("第一次运行应成功");
+        let first_calls = first
+            .log()
+            .entries()
+            .iter()
+            .filter(|e| *e == "asr.transcribe")
+            .count();
+        assert!(first_calls >= 2, "需要多块才能验证续跑，实际 {first_calls}");
+
+        // 模拟"上一次崩在第 1 块之后"：手工提交第 0 块。
+        let mut work = WorkStore::open(&data_root, &src, TaskKind::Transcribe, &settings).unwrap();
+        assert!(work.commit_bytes(
+            StageKey::chunk(0),
+            &ChunkRecord {
+                i: 0,
+                segments: vec![ChunkSegment {
+                    start: 0.0,
+                    end: 1.0,
+                    text: "旧块".into(),
+                    lang: "zh".into(),
+                }],
+            },
+            &Producer::default(),
+        ));
+
+        // 顺手把第 0 段的对齐也预置好：对齐同样按段续跑。
+        let mut work = WorkStore::open(&data_root, &src, TaskKind::Transcribe, &settings).unwrap();
+        assert!(work.commit_bytes(
+            StageKey::align(0),
+            &crate::task::AlignRecord {
+                i: 0,
+                tokens: vec![crate::task::AlignToken {
+                    t: "旧".into(),
+                    s: 0.0,
+                    e: 1.0,
+                }],
+            },
+            &Producer::default(),
+        ));
+
+        let second = FakeProvider::new("你好。", tokens);
+        run(&second).expect("续跑应成功");
+        let count = |provider: &FakeProvider, event: &str| {
+            provider
+                .log()
+                .entries()
+                .iter()
+                .filter(|e| *e == event)
+                .count()
+        };
+        assert_eq!(
+            count(&second, "asr.transcribe"),
+            first_calls - 1,
+            "已提交的块不该重算（第一次 {first_calls}，续跑 {}）",
+            count(&second, "asr.transcribe")
+        );
+        assert_eq!(
+            count(&second, "aligner.align"),
+            first_calls - 1,
+            "已提交的段不该重新对齐"
+        );
     }
 
     fn ok_transcript(text: &str) -> Transcript {

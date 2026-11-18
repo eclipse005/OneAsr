@@ -442,10 +442,21 @@ impl Manifest {
     }
 }
 
-/// 一条已完成的转写块（产物文件内容）。
+/// 一块音频的转写结果。
+///
+/// 一块**可能产出多段**：解码退化时会把这 60 秒对半切开重解（见
+/// `recover_by_splitting`），于是同一个块号下会有 2–4 段。所以账本的单位是
+/// **块**，产物里装的是这一块的若干段——续跑才不会因为"块里切过几刀"错位。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TranscriptRecord {
+pub struct ChunkRecord {
     pub i: usize,
+    #[serde(default)]
+    pub segments: Vec<ChunkSegment>,
+}
+
+/// 块里的一段（正常情况一块一段）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChunkSegment {
     pub start: f64,
     pub end: f64,
     pub text: String,
@@ -666,13 +677,15 @@ mod tests {
         path
     }
 
-    fn chunk(i: usize) -> TranscriptRecord {
-        TranscriptRecord {
+    fn chunk(i: usize) -> ChunkRecord {
+        ChunkRecord {
             i,
-            start: i as f64,
-            end: i as f64 + 1.0,
-            text: format!("块 {i}"),
-            lang: "zh".into(),
+            segments: vec![ChunkSegment {
+                start: i as f64,
+                end: i as f64 + 1.0,
+                text: format!("块 {i}"),
+                lang: "zh".into(),
+            }],
         }
     }
 
@@ -691,8 +704,8 @@ mod tests {
         let reopened =
             WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
         assert_eq!(reopened.committed_count(StageName::Chunk), 2);
-        let record: TranscriptRecord = reopened.read_committed(StageKey::chunk(1)).unwrap();
-        assert_eq!(record.text, "块 1");
+        let record: ChunkRecord = reopened.read_committed(StageKey::chunk(1)).unwrap();
+        assert_eq!(record.segments[0].text, "块 1");
 
         fs::remove_dir_all(&root).unwrap();
     }
