@@ -866,6 +866,11 @@ pub mod L {
         Str::new("中文普通话 · 11 种", "Mandarin Chinese · 11 options");
     pub const M_META_SOUND: Str = Str::new("开", "On");
     pub const M_META_TRAY: Str = Str::new("关", "Off");
+    pub const M_SET_RESIDENT: Str = Str::new(
+        "第一次用到才加载，空闲 60 秒释放（需 8 GB 显存）",
+        "Each model loads on first use and then stays in VRAM; released after the queue has been idle for 60 s. 8 GB VRAM or more",
+    );
+    pub const M_META_RESIDENT: Str = Str::new("关 · 开 / 关", "Off · On / Off");
     pub const M_META_BACKEND: Str = Str::new("自动 · 自动 / GPU / CPU", "Auto · Auto / GPU / CPU");
     pub const M_META_ALONGSIDE: Str = Str::new("开", "On");
     pub const M_META_OUTPUT_DIR: Str =
