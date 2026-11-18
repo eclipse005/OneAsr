@@ -20,9 +20,12 @@ use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
 /// 状态位那一列固定多宽（`完成` / `中断 · 转写 2/28` + 复制图标都装得下）。
-const STATUS_COL: f32 = 156.0;
-/// 状态列与参数区之间的距离：约等于一个语言标签的宽度，留给错误复制图标。
-const STATUS_GAP: f32 = 72.0;
+///
+/// 140 = 最长状态文字（约 105）+ 复制图标（22）+ 4 间距；列宽固定是为了
+/// 状态长短不推着右边的参数与动作走，但左沿不要离文件名太远。
+const STATUS_COL: f32 = 140.0;
+/// 状态列与参数区之间的距离：够放一个「复制错误」图标并留一圈空隙。
+const STATUS_GAP: f32 = 48.0;
 
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let ink = ink(cx);
@@ -270,7 +273,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                         .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .gap(px(space::S2))
+                        .gap(px(space::S1))
                         .child(status_tag(&status, task.status, &ink));
                     if task.status == TaskStatus::Error && task.error.is_some() {
                         slot = slot.child(copy_error_button(task, cx));

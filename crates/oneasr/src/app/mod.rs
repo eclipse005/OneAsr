@@ -1567,9 +1567,24 @@ impl OneAsrApp {
             cx.notify();
             return;
         }
-        for id in ids {
-            self.start_task(&id, cx);
+        // 「全部开始」的语义是**按列表顺序**跑：先把所有待处理 + 排队中的行
+        // 按列表顺序重新编号（之前手动排队的行也一起重排），再启动最上面那条。
+        // 「全部开始」= 把待处理行全部站进队列（按列表顺序编号），再开队头。
+        assign_queue_positions(&mut self.tasks, true);
+        if !self.run_in_flight()
+            && let Some(first) = self
+                .tasks
+                .iter()
+                .filter(|t| t.status == TaskStatus::Queued)
+                .min_by_key(|t| t.queue_seq.unwrap_or(u64::MAX))
+                .map(|t| t.id.clone())
+        {
+            // 直接开跑：跳过 `start_task` 的"有排队就排队"判断，否则队头
+            // 又会被塞回队尾（它此刻本身就是 Queued）。
+            self.spawn_task(&first, cx);
         }
+        self.save_queue();
+        cx.notify();
     }
 
     /// 在系统文件管理器里打开某个角色的模型目录（契约 #47）。
@@ -1996,7 +2011,10 @@ impl OneAsrApp {
         }
         // 一批从第一条开始算；start_all 连续调用时只开一次。
         self.batch.get_or_insert(BatchState::default());
-        if self.run_in_flight() {
+        // 已经有任务在跑、或已经有人在排队：新点的一律排到队尾，
+        // 不能因为"此刻没有运行"就插队到先前排好的行前面。
+        let has_queued = self.tasks.iter().any(|t| t.status == TaskStatus::Queued);
+        if self.run_in_flight() || has_queued {
             let seq = self
                 .tasks
                 .iter()
@@ -2297,6 +2315,25 @@ impl Drop for OneAsrApp {
     }
 }
 
+/// 按**列表顺序**重排待处理 / 排队中的行：`队列 0,1,2…`。
+///
+/// 「全部开始」按下时用它，保证跑的顺序和眼睛看到的顺序一致——否则先前
+/// 手动点过「开始」的行会带着旧序号排在前面，列表上却看着在后面。
+fn assign_queue_positions(tasks: &mut [crate::app::task::Task], mark_queued: bool) {
+    let mut next = 0u64;
+    for task in tasks.iter_mut() {
+        if matches!(task.status, TaskStatus::Pending | TaskStatus::Queued) {
+            task.queue_seq = Some(next);
+            if mark_queued {
+                // 已经有任务在跑：这些行先站进队列（`finish_child` 只挑 Queued），
+                // 否则它们会带着序号停在「待处理」，永远轮不到。
+                task.status = TaskStatus::Queued;
+            }
+            next += 1;
+        }
+    }
+}
+
 /// 智能断句的唯一实现：只拆过长的行，一个字都不动。
 ///
 /// 抽成纯函数是为了让单测走的是界面真正调用的那一条路（而不是另写一份）。
@@ -2320,6 +2357,25 @@ mod tests {
     use crate::ui::Screen;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
+
+    /// 「全部开始」按列表顺序重排：先前手动排队的行也跟着列表位置走。
+    #[test]
+    fn assign_queue_positions_follows_the_list_order() {
+        use super::assign_queue_positions;
+        let mut tasks = vec![task("a.wav"), task("b.wav"), task("c.wav")];
+        // 中间那行先前被手动排过队（旧序号最大），列表顺序仍是 a,b,c。
+        tasks[1].status = TaskStatus::Queued;
+        tasks[1].queue_seq = Some(9);
+        assign_queue_positions(&mut tasks, false);
+        assert_eq!(
+            tasks.iter().map(|t| t.queue_seq).collect::<Vec<_>>(),
+            vec![Some(0), Some(1), Some(2)]
+        );
+        // 运行中按「全部开始」：待处理的行必须一起站进队列，否则轮不到。
+        tasks[0].queue_seq = None;
+        assign_queue_positions(&mut tasks, true);
+        assert!(tasks.iter().all(|t| t.status == TaskStatus::Queued));
+    }
 
     fn task(name: &str) -> Task {
         let mut task = Task::from_path(PathBuf::from(name), "zh");
