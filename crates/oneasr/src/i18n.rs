@@ -532,9 +532,8 @@ pub mod L {
         "队列跑完并空闲 60 秒后释放，建议显存 8 GB 及以上",
         "Released after the queue finishes and stays idle for 60 s; 8 GB VRAM or more",
     );
+    /// 状态栏：模型正留在显存里（两个字，和"就绪"互斥显示）。
     pub const ENGINE_RESIDENT: Str = Str::new("驻留", "Loaded");
-    pub const WORKER_EXITED: Str =
-        Str::new("转写进程意外退出", "The transcriber exited unexpectedly");
     pub const DOWNLOAD_CANCELLED: Str = Str::new("下载已取消", "Download cancelled");
     pub const SETTINGS_SAVED_OK: Str = Str::new("设置已保存", "Settings saved");
     pub const SETTINGS_DISCARDED: Str = Str::new("已放弃未保存的改动", "Unsaved changes discarded");

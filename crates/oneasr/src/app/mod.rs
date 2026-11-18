@@ -271,11 +271,6 @@ pub enum Msg {
         input: String,
         text: String,
     },
-    /// 转写进程的事件。
-    Run {
-        id: String,
-        event: crate::app::runner::RunEvent,
-    },
     /// 更新检查回来了（`Result` 原样带回来，失败原因在 `Err` 里）。
     UpdateChecked(Result<oneasr_core::update::UpdateStatus, oneasr_core::update::UpdateError>),
 }
@@ -357,7 +352,6 @@ pub(crate) struct OneAsrApp {
     /// 最近一次点「清空」的时间：有任务在跑时第二次点才真的清（≤ 4 秒内）。
     clear_confirm: Option<Instant>,
     /// 正在跑的转写进程（同一时刻只有一个）。
-    child: Option<std::process::Child>,
     /// 常驻模式（`serve`）：一条进程服务整个队列，模型留在显存里。
     serve: Option<crate::app::runner::ServeChild>,
     /// 常驻进程里还驻留着哪些模型：`(asr, aligner)`（状态栏据此显示）。
@@ -706,7 +700,6 @@ impl OneAsrApp {
             notice: startup_notice,
             undo: None,
             clear_confirm: None,
-            child: None,
             running_id: None,
             serve: None,
             resident: (false, false),
@@ -886,7 +879,6 @@ impl OneAsrApp {
                 };
                 cx.notify();
             }
-            Msg::Run { id, event } => self.apply_run(id, event, cx),
             Msg::Serve(event) => self.apply_serve(event, cx),
             Msg::DownloadProgress {
                 key,
@@ -1156,17 +1148,13 @@ impl OneAsrApp {
 
     fn halt_run(&mut self) {
         if self.serve.is_some() && self.running_id.is_some() {
-            // 常驻模式：发 cancel，**running_id 留着**。取消要等检查点，
-            // 这段窗口里如果马上点开始，新任务必须排队而不是抢跑（否则旧任务的
-            // 「已取消」事件会落到新任务头上）。等 cancelled 事件到了，
-            // `apply_run` 会走 `finish_child` 把排队的这条接上去。
+            // 发 cancel，**running_id 留着**。取消要等检查点，这段窗口里如果
+            // 马上点开始，新任务必须排队而不是抢跑（否则旧任务的「已取消」
+            // 事件会落到新任务头上）。等 cancelled 事件到了，`apply_run` 会走
+            // `finish_child` 把排队的这条接上去。
             if let Some(serve) = self.serve.as_mut() {
                 serve.cancel();
             }
-        } else if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-            self.running_id = None;
         } else {
             self.running_id = None;
         }
@@ -1890,6 +1878,11 @@ impl OneAsrApp {
         self.spawn_task(id, cx);
     }
 
+    /// 把一行交给引擎：进程不在就起一个，在就直接下发任务。
+    ///
+    /// **模型生命周期与任务执行分开**：这里只负责"把任务送进去"，加载/复用
+    /// 由 `serve` 里的 provider 决定（有就用、没有就加载）；卸载由释放策略决定
+    /// （见 `release_after_task`），不写在任务流程里。
     fn spawn_task(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(index) = self.tasks.iter().position(|t| t.id == id) else {
             return;
@@ -1901,60 +1894,50 @@ impl OneAsrApp {
             cx.notify();
             return;
         };
-        // 常驻模式：进程已经在了就复用，模型不用重载。
-        if self.settings.resident_models {
-            if self.serve.is_none() {
-                match crate::app::runner::spawn_serve(&cli, self.tx.clone()) {
-                    Ok(serve) => self.serve = Some(serve),
-                    Err(err) => {
-                        self.running_id = None;
-                        self.tasks[index].status = TaskStatus::Error;
-                        self.tasks[index].error = Some(err.to_string());
-                        self.notice =
-                            Some(Notice::error(crate::i18n::start_failed(&err.to_string())));
-                        cx.notify();
-                        return;
-                    }
+        if self.serve.is_none() {
+            match crate::app::runner::spawn_serve(&cli, self.tx.clone()) {
+                Ok(serve) => self.serve = Some(serve),
+                Err(err) => {
+                    self.running_id = None;
+                    self.tasks[index].status = TaskStatus::Error;
+                    self.tasks[index].error = Some(err.to_string());
+                    self.notice = Some(Notice::error(crate::i18n::start_failed(&err.to_string())));
+                    cx.notify();
+                    return;
                 }
             }
-            if let Some(serve) = self.serve.as_mut() {
-                let args = crate::app::runner::build_args(&self.settings, &task, &app_root);
-                serve.run(&args);
-                self.running_id = Some(id.to_owned());
-                self.advanced = false;
-                self.run_started = Some(std::time::Instant::now());
-                self.progress = Some(crate::i18n::t(L::TASK_PREPARING).to_owned());
-                self.serve_idle = None;
-                self.tasks[index].status = TaskStatus::Processing;
-                self.tasks[index].error = None;
-                self.tasks[index].timing = None;
-                self.tasks[index].output_transcript = None;
-                self.tasks[index].queue_seq = None;
-                cx.notify();
-                return;
-            }
         }
-        match crate::app::runner::spawn(&cli, &self.settings, &task, &app_root, self.tx.clone()) {
-            Ok(child) => {
-                self.child = Some(child);
-                self.running_id = Some(id.to_owned());
-                self.advanced = false;
-                self.run_started = Some(std::time::Instant::now());
-                self.progress = Some(crate::i18n::t(L::TASK_PREPARING).to_owned());
-                self.tasks[index].status = TaskStatus::Processing;
-                self.tasks[index].error = None;
-                self.tasks[index].timing = None;
-                self.tasks[index].output_transcript = None;
-                self.tasks[index].queue_seq = None;
-            }
-            Err(err) => {
-                self.running_id = None;
-                self.tasks[index].status = TaskStatus::Error;
-                self.tasks[index].error = Some(err.to_string());
-                self.notice = Some(Notice::error(crate::i18n::start_failed(&err.to_string())));
-            }
-        }
+        let Some(serve) = self.serve.as_mut() else {
+            return;
+        };
+        let args = crate::app::runner::build_args(&self.settings, &task, &app_root);
+        serve.run(&args);
+        self.running_id = Some(id.to_owned());
+        self.advanced = false;
+        self.run_started = Some(std::time::Instant::now());
+        self.progress = Some(crate::i18n::t(L::TASK_PREPARING).to_owned());
+        self.serve_idle = None;
+        self.tasks[index].status = TaskStatus::Processing;
+        self.tasks[index].error = None;
+        self.tasks[index].timing = None;
+        self.tasks[index].output_transcript = None;
+        self.tasks[index].queue_seq = None;
         cx.notify();
+    }
+
+    /// 释放策略——**唯一**决定"什么时候卸载模型"的地方。
+    ///
+    /// - 常驻关：每跑完一条就释放（等价于以前的"一条任务一个进程"，但不再
+    ///   反复起进程）；
+    /// - 常驻开：什么都不做，交给队列空 + 60 秒的空闲计时。
+    fn release_after_task(&mut self) {
+        if self.settings.resident_models {
+            return;
+        }
+        if let Some(serve) = self.serve.as_mut() {
+            serve.release();
+        }
+        self.resident = (false, false);
     }
 
     /// 取消全部：把所有在跑/排队的行收回待处理，一句通知收尾（契约 #22）。
@@ -1971,26 +1954,19 @@ impl OneAsrApp {
         let status = self.tasks.iter().find(|t| t.id == id).map(|t| t.status);
         match status {
             Some(TaskStatus::Processing) => {
-                // 常驻模式：发 cancel 而不是杀进程——模型要留在显存里。
-                // 行停在「停止中」，等 Cancelled 事件回来再退回待处理。
+                // 发 cancel 而不是杀进程——模型要留在显存里。
+                // 行停在原状态，等 cancelled 事件回来再退回待处理。
                 if let Some(serve) = self.serve.as_mut() {
                     serve.cancel();
-                    self.notice = Some(Notice::info(crate::i18n::t(L::TASK_CANCELLED)));
-                    cx.notify();
-                    return;
+                } else {
+                    self.running_id = None;
+                    if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                        t.status = TaskStatus::Pending;
+                        t.queue_seq = None;
+                    }
+                    self.progress = None;
+                    self.finish_child(cx);
                 }
-                if let Some(mut child) = self.child.take() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-                self.running_id = None;
-                if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
-                    t.status = TaskStatus::Pending;
-                    t.queue_seq = None;
-                }
-                self.progress = None;
-                // 旧的 Exited 晚到会被 running_id 拦掉；这里主动推进下一个排队行。
-                self.finish_child(cx);
                 self.notice = Some(Notice::info(crate::i18n::t(L::TASK_CANCELLED)));
             }
             Some(TaskStatus::Queued) => {
@@ -2102,22 +2078,7 @@ impl OneAsrApp {
                 self.reload_stats();
                 self.finish_child(cx);
             }
-            // 这三个只在常驻进程上出现，`apply_serve` 已经处理掉；到这里说明是
-            // 非常驻进程，忽略即可。
             RunEvent::Resident { .. } | RunEvent::Ready | RunEvent::ServeExited => {}
-            RunEvent::Exited => {
-                // 没有 done / error 就退出 = 进程异常结束。
-                if let Some(t) = self
-                    .tasks
-                    .iter_mut()
-                    .find(|t| t.id == id && t.status == TaskStatus::Processing)
-                {
-                    t.status = TaskStatus::Error;
-                    t.error = Some(crate::i18n::t(L::WORKER_EXITED).into());
-                    self.notice = Some(Notice::error(crate::i18n::t(L::WORKER_EXITED)));
-                }
-                self.finish_child(cx);
-            }
         }
         cx.notify();
     }
@@ -2156,9 +2117,6 @@ impl OneAsrApp {
 
     /// 收尾：清进程、清进度，然后启动队列里的下一个。
     fn finish_child(&mut self, cx: &mut Context<Self>) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.wait();
-        }
         // 常驻进程不收：模型还在显存里，下一条任务直接复用。
         self.running_id = None;
         self.progress = None;
@@ -2168,6 +2126,9 @@ impl OneAsrApp {
             .filter(|t| t.status == TaskStatus::Queued)
             .min_by_key(|t| t.queue_seq.unwrap_or(u64::MAX))
             .map(|t| t.id.clone());
+        // 释放策略：非常驻模式在这里把模型放掉，下一条任务重新加载
+        // （与"一条任务一个进程"的旧行为等价，但不再反复起进程）。
+        self.release_after_task();
         if let Some(next) = next {
             self.spawn_task(&next, cx);
         } else if let Some(batch) = self.batch.take() {
@@ -2194,10 +2155,6 @@ impl Drop for OneAsrApp {
     fn drop(&mut self) {
         if let Some(serve) = self.serve.as_mut() {
             serve.kill();
-        }
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
         }
     }
 }
@@ -3341,7 +3298,7 @@ impl OneAsrApp {
     /// 关窗前的守卫：有未保存或还有任务在跑时，交给确认层。
     pub(crate) fn close_guard(&self) -> Option<Confirm> {
         let parts = self.unsaved_parts();
-        let running = self.child.is_some()
+        let running = self.run_in_flight()
             || self
                 .tasks
                 .iter()

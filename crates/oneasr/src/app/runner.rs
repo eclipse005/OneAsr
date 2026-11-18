@@ -7,7 +7,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
 
 use oneasr_core::settings::Settings;
@@ -119,49 +119,6 @@ pub fn build_args(settings: &Settings, task: &Task, app_root: &Path) -> Vec<Stri
         args.push(group.clone());
     }
     args
-}
-
-/// 起一个转写进程，把 stdout 的事件灌进 `tx`。
-///
-/// 返回的 `Child` 由调用方保存：取消就是 kill 它（进程树由 CLI 自己收尾）。
-pub fn spawn(
-    cli: &Path,
-    settings: &Settings,
-    task: &Task,
-    app_root: &Path,
-    tx: Sender<Msg>,
-) -> std::io::Result<Child> {
-    let mut child = Command::new(cli)
-        .args(build_args(settings, task, app_root))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .stdin(Stdio::null())
-        .spawn()?;
-
-    let id = task.id.clone();
-    if let Some(stdout) = child.stdout.take() {
-        let tx = tx.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
-                    continue;
-                };
-                if let Some(event) = parse_event(&value) {
-                    let _ = tx.send(Msg::Run {
-                        id: id.clone(),
-                        event,
-                    });
-                }
-            }
-            // stdout 关了：进程马上退出，这里只负责把"跑完了"这一拍叫醒界面。
-            let _ = tx.send(Msg::Run {
-                id: id.clone(),
-                event: RunEvent::Exited,
-            });
-        });
-    }
-
-    Ok(child)
 }
 
 /// 常驻引擎进程：`oneasr-cli serve`，stdin 送任务、stdout 收事件。
@@ -353,8 +310,6 @@ pub enum RunEvent {
     Ready,
     /// 常驻进程的 stdout 关了：进程没了。
     ServeExited,
-    /// stdout 关闭（正常或被杀）。界面用它推进队列。
-    Exited,
 }
 
 #[cfg(test)]
