@@ -38,7 +38,7 @@ pub(super) fn trace_download(msg: &str) {
     }
 }
 
-fn user_agent() -> String {
+pub(crate) fn user_agent() -> String {
     let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", _) => "Windows NT 10.0; Win64; x64",
         ("macos", "aarch64") => "Macintosh; Apple Silicon Mac OS X",

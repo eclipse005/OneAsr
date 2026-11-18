@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -91,10 +89,12 @@ impl TimingDetail {
         self.stages.push((label.into(), ms));
     }
 
+    #[cfg(test)]
     pub fn total_label(&self) -> String {
         oneasr_core::format_process_ms(self.total_ms)
     }
 
+    #[cfg(test)]
     pub fn stage_rows(&self) -> Vec<String> {
         self.stages
             .iter()
@@ -300,23 +300,8 @@ impl Task {
         }
     }
 
-    pub fn set_language(&mut self, language: impl AsRef<str>) {
-        self.language = normalize_source_language(language.as_ref());
-    }
-
-    pub fn set_hotword_group(&mut self, id: Option<String>) {
-        self.hotword_group = id;
-    }
-
     pub fn size_label(&self) -> String {
         format_bytes(self.size_bytes)
-    }
-
-    pub fn set_duration(&mut self, sec: Option<f64>) {
-        self.duration = match sec {
-            Some(s) if s.is_finite() && s >= 0.0 => DurationState::Known(s),
-            _ => DurationState::Unknown,
-        };
     }
 }
 
@@ -324,11 +309,6 @@ fn new_id() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     format!("t{n}")
-}
-
-pub fn next_queue_seq() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 pub(crate) fn format_bytes(n: u64) -> String {

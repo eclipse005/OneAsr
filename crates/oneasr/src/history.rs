@@ -521,13 +521,7 @@ fn local_now() -> (String, String) {
     )
 }
 
-#[cfg(windows)]
-fn local_today() -> String {
-    local_now().0
-}
-
-#[cfg(not(windows))]
-fn local_today() -> String {
+pub(crate) fn local_today() -> String {
     local_now().0
 }
 

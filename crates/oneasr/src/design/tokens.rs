@@ -1,6 +1,5 @@
 use gpui_kit::Rgba;
 
-#[allow(dead_code)]
 pub mod color {
     use super::Rgba;
 
@@ -21,9 +20,10 @@ pub mod color {
 
     pub const HOVER: Rgba = hex(0xE9EEED);
 
-    pub const BORDER: Rgba = hex(0xE4E8E7);
-
+    #[cfg(test)]
     pub const RULE: Rgba = hex(0xEFF2F2);
+
+    pub const BORDER: Rgba = hex(0xE4E8E7);
 
     pub const CONTROL: Rgba = hex(0xCDD4D3);
 
@@ -46,8 +46,7 @@ pub mod color {
     pub const NEGATIVE_SOFT: Rgba = hex(0xFEE9E7);
     pub const WARNING: Rgba = hex(0x92400E);
     pub const WARNING_SOFT: Rgba = hex(0xFFFBEB);
-    pub const WARNING_BORDER: Rgba = hex(0xFDE68A);
-
+    #[cfg(test)]
     pub const STATS_GHOST: Rgba = hex(0xF1F3F3);
     pub const STATS_0: Rgba = hex(0xE4E8E7);
     pub const STATS_1: Rgba = hex(0xC9E7E1);
@@ -76,7 +75,6 @@ pub mod space {
     pub const S6: f32 = 24.0;
 }
 
-#[allow(dead_code)]
 pub mod radius {
     pub const CARD: f32 = 10.0;
     pub const CONTROL: f32 = 6.0;

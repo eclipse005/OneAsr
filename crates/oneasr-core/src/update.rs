@@ -1,4 +1,6 @@
 use std::cmp::Ordering;
+
+use crate::model::http::user_agent;
 use std::time::Duration;
 
 const LATEST_RELEASE_API: &str = "https://api.github.com/repos/eclipse005/OneAsr/releases/latest";
@@ -136,21 +138,6 @@ fn classify_status(code: u16) -> UpdateError {
         403 | 429 => UpdateError::RateLimited,
         other => UpdateError::Http(other),
     }
-}
-
-fn user_agent() -> String {
-    let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("windows", _) => "Windows NT 10.0; Win64; x64",
-        ("macos", "aarch64") => "Macintosh; Apple Silicon Mac OS X",
-        ("macos", _) => "Macintosh; Intel Mac OS X",
-        ("linux", "aarch64") => "X11; Linux aarch64",
-        ("linux", _) => "X11; Linux x86_64",
-        (other, arch) => return format!("OneAsr/{} ({other} {arch})", env!("CARGO_PKG_VERSION")),
-    };
-    format!(
-        "Mozilla/5.0 ({platform}) OneAsr/{}",
-        env!("CARGO_PKG_VERSION")
-    )
 }
 
 #[cfg(test)]

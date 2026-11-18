@@ -42,45 +42,6 @@ impl DownloadProgress {
         }
         ((self.downloaded_bytes as f64 / self.total_bytes as f64) * 100.0).clamp(0.0, 100.0) as f32
     }
-
-    pub fn from_outcome(id: ModelId, model_dir: PathBuf, outcome: &DownloadOutcome) -> Self {
-        match outcome {
-            DownloadOutcome::Completed { .. } => Self {
-                state: DownloadState::Completed,
-                model_id: id,
-                model_dir,
-                downloaded_bytes: 0,
-                total_bytes: 0,
-                speed_bytes_per_sec: 0,
-                message: "done".into(),
-            },
-            DownloadOutcome::Cancelled {
-                downloaded_bytes,
-                total_bytes,
-            } => Self {
-                state: DownloadState::Cancelled,
-                model_id: id,
-                model_dir,
-                downloaded_bytes: *downloaded_bytes,
-                total_bytes: *total_bytes,
-                speed_bytes_per_sec: 0,
-                message: "cancelled".into(),
-            },
-            DownloadOutcome::Failed {
-                message,
-                downloaded_bytes,
-                total_bytes,
-            } => Self {
-                state: DownloadState::Failed,
-                model_id: id,
-                model_dir,
-                downloaded_bytes: *downloaded_bytes,
-                total_bytes: *total_bytes,
-                speed_bytes_per_sec: 0,
-                message: message.clone(),
-            },
-        }
-    }
 }
 
 #[derive(Debug, Clone)]

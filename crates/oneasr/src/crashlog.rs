@@ -1,5 +1,5 @@
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -8,15 +8,6 @@ use oneasr_core::model::resolve_app_root_dir;
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 
 const LOG_FILE_NAME: &str = "oneasr-error.log";
-const TASK_JOURNAL_PREFIX: &str = "oneasr-task-";
-const TASK_JOURNAL_SUFFIX: &str = ".pending";
-
-const LAST_JOURNAL_NAME: &str = "oneasr-task-last.log";
-
-fn keep_journal() -> bool {
-    std::env::var_os("ONEASR_KEEP_JOURNAL").is_some_and(|v| !v.is_empty() && v != "0")
-}
-
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 static SESSION_CONTEXT: OnceLock<Mutex<SessionContext>> = OnceLock::new();
 
@@ -60,167 +51,6 @@ fn append_problem(level: &str, msg: &str) -> std::io::Result<PathBuf> {
         session.included_bytes = session.text.len();
     }
     result
-}
-
-pub struct TaskJournal {
-    path: PathBuf,
-    file: Option<File>,
-}
-
-impl TaskJournal {
-    pub fn begin(task_id: &str, details: &str) -> std::io::Result<Self> {
-        let dir = oneasr_core::paths::data_dir();
-        let path = dir.join(format!(
-            "{TASK_JOURNAL_PREFIX}{}{TASK_JOURNAL_SUFFIX}",
-            std::process::id()
-        ));
-        Self::begin_at(path, task_id, details)
-    }
-
-    fn begin_at(path: PathBuf, task_id: &str, details: &str) -> std::io::Result<Self> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&path)?;
-
-        file.try_lock()
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        file.set_len(0)?;
-        file.seek(SeekFrom::Start(0))?;
-
-        let mut journal = Self {
-            path,
-            file: Some(file),
-        };
-        let header = format!(
-            "OneAsr {} task journal\n  pid: {}\n  task: {task_id}\n{details}",
-            env!("CARGO_PKG_VERSION"),
-            std::process::id()
-        );
-        if let Err(error) = journal.record(&header) {
-            journal.remove_file();
-            return Err(error);
-        }
-        Ok(journal)
-    }
-
-    pub fn record(&mut self, msg: impl AsRef<str>) -> std::io::Result<()> {
-        let file = self
-            .file
-            .as_mut()
-            .ok_or_else(|| std::io::Error::other("task journal is already closed"))?;
-        let msg = oneasr_core::paths::redact_home(msg.as_ref());
-        writeln!(file, "---- [{}] ----", stamp())?;
-        for line in msg.lines() {
-            writeln!(file, "{line}")?;
-        }
-        writeln!(file)?;
-        file.sync_data()
-    }
-
-    pub fn complete(self) {
-        let per_task = keep_journal();
-        match self.finish(per_task) {
-            Ok(path) => {
-                if per_task {
-                    log_info(format!("task journal kept: {}", path.display()));
-                }
-            }
-            Err(error) => log_warn(format!("task journal keep failed: {error}")),
-        }
-    }
-
-    fn finish(mut self, keep_per_task: bool) -> std::io::Result<PathBuf> {
-        let _ = self.record("task completed successfully");
-        let kept = if keep_per_task {
-            self.path.with_extension("log")
-        } else {
-            self.path.with_file_name(LAST_JOURNAL_NAME)
-        };
-        self.keep_as(kept)
-    }
-
-    fn keep_as(mut self, kept: PathBuf) -> std::io::Result<PathBuf> {
-        drop(self.file.take());
-        let _ = fs::remove_file(&kept);
-        fs::rename(&self.path, &kept)?;
-        Ok(kept)
-    }
-
-    pub fn promote_failure(mut self, summary: &str) -> std::io::Result<()> {
-        self.record(summary)?;
-        let mut contents = String::new();
-        if let Some(file) = self.file.as_mut() {
-            file.flush()?;
-            file.seek(SeekFrom::Start(0))?;
-            file.read_to_string(&mut contents)?;
-        }
-        let result = append_problem(
-            "ERROR",
-            &format!("task failed; promoted task journal:\n{contents}"),
-        );
-        match result {
-            Ok(_) => {
-                let kept = self.path.with_file_name(LAST_JOURNAL_NAME);
-                let _ = self.keep_as(kept);
-                Ok(())
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    fn remove_file(self) {
-        let Self { path, file } = self;
-        drop(file);
-        let _ = fs::remove_file(path);
-    }
-}
-
-pub fn recover_interrupted_task_journals() {
-    let dir = oneasr_core::paths::data_dir();
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if !name.starts_with(TASK_JOURNAL_PREFIX) || !name.ends_with(TASK_JOURNAL_SUFFIX) {
-            continue;
-        }
-        let Ok(mut file) = OpenOptions::new().read(true).write(true).open(&path) else {
-            continue;
-        };
-
-        if file.try_lock().is_err() {
-            continue;
-        }
-        let mut contents = String::new();
-        if file.read_to_string(&mut contents).is_err() {
-            continue;
-        }
-        let completed = contents.contains("task completed successfully");
-        let recorded = contents.trim().is_empty()
-            || completed
-            || append_problem(
-                "ERROR",
-                &format!(
-                    "previous process ended while an ASR task was active\n  journal: {}\n{contents}",
-                    path.display()
-                ),
-            )
-            .is_ok();
-        drop(file);
-        if recorded {
-            let _ = fs::remove_file(path);
-        }
-    }
 }
 
 pub fn log_path() -> PathBuf {
@@ -301,20 +131,8 @@ pub fn log_session_start() {
     );
 }
 
-pub fn log_font_plan(report: &str) {
-    set_session_context("font plan", report);
-}
-
-pub fn log_error(msg: impl AsRef<str>) {
-    let _ = append_problem("ERROR", msg.as_ref());
-}
-
 pub fn log_warn(msg: impl AsRef<str>) {
     let _ = append_problem("WARN", msg.as_ref());
-}
-
-pub fn log_info(msg: impl AsRef<str>) {
-    let _ = append_problem("INFO", msg.as_ref());
 }
 
 #[cfg(windows)]
@@ -336,25 +154,6 @@ fn stamp() -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     format!("{}.{:03}", d.as_secs(), d.subsec_millis())
-}
-
-#[cfg(windows)]
-pub fn local_day_ymd() -> String {
-    use windows::Win32::Foundation::SYSTEMTIME;
-    use windows::Win32::System::SystemInformation::GetLocalTime;
-
-    let st: SYSTEMTIME = unsafe { GetLocalTime() };
-    format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay)
-}
-
-#[cfg(not(windows))]
-pub fn local_day_ymd() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let days = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| (d.as_secs() / 86_400) as i64)
-        .unwrap_or(0);
-    oneasr_core::stats::shift_days("1970-01-01", days).unwrap_or_else(|| "1970-01-01".into())
 }
 
 fn append_raw(level: &str, msg: &str) -> std::io::Result<PathBuf> {
@@ -437,7 +236,7 @@ fn rotate_if_needed(path: &std::path::Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{TaskJournal, stamp, write_entry};
+    use super::{stamp, write_entry};
     use std::fs;
 
     #[cfg(windows)]
@@ -509,74 +308,6 @@ mod tests {
             super::primary_accepts_writes(&blocker.join("under-file.log")).is_err(),
             "a file cannot host a log directory"
         );
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn successful_task_journal_becomes_the_single_rolling_log() {
-        let dir =
-            std::env::temp_dir().join(format!("oneasr-task-journal-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let path = dir.join("oneasr-task-test.pending");
-        let mut journal = TaskJournal::begin_at(path.clone(), "task-test", "file: input.wav")
-            .expect("temporary task journal should open");
-        journal.record("plan: duration=2700.0s chunks=49").unwrap();
-
-        assert!(path.exists(), "journal should exist while the task runs");
-        let kept = journal.finish(false).expect("successful finish");
-
-        assert!(!path.exists(), ".pending name should be gone");
-        assert_eq!(
-            kept.file_name().and_then(|n| n.to_str()),
-            Some("oneasr-task-last.log"),
-            "成功任务滚到固定名字上"
-        );
-        let text = fs::read_to_string(&kept).unwrap();
-        assert!(text.contains("file: input.wav"), "{text}");
-        assert!(text.contains("chunks=49"), "{text}");
-        assert!(text.contains("task completed successfully"), "{text}");
-
-        let next = TaskJournal::begin_at(path.clone(), "task-test", "file: other.wav")
-            .expect("temp journal should open");
-        next.finish(false).expect("successful finish");
-        let logs = fs::read_dir(&dir)
-            .unwrap()
-            .flatten()
-            .filter(|e| {
-                let name = e.file_name();
-                let name = name.to_string_lossy();
-                name.starts_with("oneasr-task-") && name.ends_with(".log")
-            })
-            .count();
-        assert_eq!(logs, 1, "只该留一份滚动日志");
-        let text = fs::read_to_string(&kept).unwrap();
-        assert!(text.contains("other.wav"), "{text}");
-        assert!(!text.contains("input.wav"), "旧任务内容应被覆盖: {text}");
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn kept_task_journal_survives() {
-        let dir =
-            std::env::temp_dir().join(format!("oneasr-task-kept-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let path = dir.join("oneasr-task-test.pending");
-        let mut journal = TaskJournal::begin_at(path.clone(), "task-test", "file: input.wav")
-            .expect("temporary task journal should open");
-        journal.record("chunk 1/2").unwrap();
-
-        let kept = journal.finish(true).expect("keep should succeed");
-        assert!(!path.exists(), "pending name should be gone");
-        assert!(
-            kept.exists(),
-            "kept journal should exist at {}",
-            kept.display()
-        );
-        let text = fs::read_to_string(&kept).unwrap();
-        assert!(text.contains("chunk 1/2"), "{text}");
-        assert!(text.contains("task completed successfully"), "{text}");
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -895,7 +895,6 @@ fn lang_label(id: &str) -> String {
     crate::i18n::source_language_label(id, oneasr_core::i18n::ui_lang())
 }
 
-#[allow(dead_code)]
 fn _settings_ty(_: &Settings) {}
 
 fn download_row(

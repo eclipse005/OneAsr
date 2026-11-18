@@ -201,13 +201,6 @@ pub fn model_incomplete(role: Str, missing: &str, dir: &str) -> String {
     }
 }
 
-pub fn stage_io_error(stage: &str, e: &std::io::Error) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("[{stage}] I/O 错误: {e}"),
-        UiLang::En => format!("[{stage}] I/O error: {e}"),
-    }
-}
-
 pub fn asr_span_incomplete(start: f64, end: f64) -> String {
     match ui_lang() {
         UiLang::Zh => format!(

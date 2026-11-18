@@ -180,10 +180,6 @@ impl ModelId {
             .and_then(Self::try_parse_asr)
     }
 
-    pub fn from_asr_dir(path: &std::path::Path) -> Self {
-        Self::try_from_asr_dir(path).unwrap_or(Self::Qwen3Asr06B)
-    }
-
     pub fn try_from_aligner_dir(path: &std::path::Path) -> Option<Self> {
         let name = path.file_name().and_then(|n| n.to_str())?;
         if name.eq_ignore_ascii_case(OMNI_ASR_CTC_300M) {

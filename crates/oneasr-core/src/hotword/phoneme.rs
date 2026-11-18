@@ -58,50 +58,6 @@ impl Phoneme {
     pub fn is_tone(&self) -> bool {
         !self.value.is_empty() && self.value.bytes().all(|b| b.is_ascii_digit())
     }
-
-    pub fn info5(&self) -> PhonemeInfo5<'_> {
-        PhonemeInfo5 {
-            value: &self.value,
-            lang: self.lang,
-            is_word_start: self.is_word_start,
-            is_word_end: self.is_word_end,
-            is_tone: self.is_tone(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PhonemeInfo5<'a> {
-    pub value: &'a str,
-    pub lang: Lang,
-    pub is_word_start: bool,
-    pub is_word_end: bool,
-    pub is_tone: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PhonemeInfo7<'a> {
-    pub value: &'a str,
-    pub lang: Lang,
-    pub is_word_start: bool,
-    pub is_word_end: bool,
-    pub is_tone: bool,
-    pub char_start: usize,
-    pub char_end: usize,
-}
-
-impl Phoneme {
-    pub fn info7(&self) -> PhonemeInfo7<'_> {
-        PhonemeInfo7 {
-            value: &self.value,
-            lang: self.lang,
-            is_word_start: self.is_word_start,
-            is_word_end: self.is_word_end,
-            is_tone: self.is_tone(),
-            char_start: self.char_start,
-            char_end: self.char_end,
-        }
-    }
 }
 
 const INITIALS: &[&str] = &[

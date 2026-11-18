@@ -653,7 +653,7 @@ pub(super) const JA_TURN_STARTERS: &[&str] = &[
     "ちなみに",
 ];
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(super) fn is_ja_turn_start(token: &str, next: &str) -> bool {
     is_ja_turn_start_after("", token, next)
 }
@@ -850,11 +850,6 @@ fn is_explanatory_or_question_no(token: &str) -> bool {
     )
 }
 
-#[allow(dead_code)]
-pub(super) fn is_japanese_clause_ending(left: &str, right: &str) -> bool {
-    is_japanese_clause_ending_with_peek(left, right, "")
-}
-
 pub(super) fn is_japanese_spoken_end(prev: &str, left: &str, right: &str, right2: &str) -> bool {
     if is_line_start_bound_particle(right) && !is_split_hai(right, right2) {
         return false;
@@ -863,6 +858,11 @@ pub(super) fn is_japanese_spoken_end(prev: &str, left: &str, right: &str, right2
         return true;
     }
     is_japanese_clause_ending_with_peek(left, right, right2)
+}
+
+#[cfg(test)]
+pub(super) fn is_japanese_clause_ending(left: &str, right: &str) -> bool {
+    is_japanese_clause_ending_with_peek(left, right, "")
 }
 
 pub(super) fn is_japanese_clause_ending_with_peek(left: &str, right: &str, right2: &str) -> bool {

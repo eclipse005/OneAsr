@@ -161,10 +161,6 @@ impl FastRag {
         }
     }
 
-    pub fn entries_of(&self, hw: &str) -> &[usize] {
-        self.by_name.get(hw).map(|v| v.as_slice()).unwrap_or(&[])
-    }
-
     fn scan_group(
         &self,
         group: &[usize],

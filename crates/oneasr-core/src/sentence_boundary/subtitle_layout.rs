@@ -755,7 +755,7 @@ fn dp_split_span(
                 ))
     });
 
-    if mode.keep_whole_if_no_cut() && !all_cuts_quality(&cuts_rel, &quality_ok) {
+    if mode.quality_gated() && !all_cuts_quality(&cuts_rel, &quality_ok) {
         return Some(Vec::new());
     }
 
@@ -781,10 +781,6 @@ enum DpMode {
 
 impl DpMode {
     fn quality_gated(self) -> bool {
-        matches!(self, Self::Quality | Self::VadInsideBudget)
-    }
-
-    fn keep_whole_if_no_cut(self) -> bool {
         matches!(self, Self::Quality | Self::VadInsideBudget)
     }
 }

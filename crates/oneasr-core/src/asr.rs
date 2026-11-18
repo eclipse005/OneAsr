@@ -117,18 +117,6 @@ impl std::error::Error for AsrError {
     }
 }
 
-impl AsrError {
-    pub fn with_stage(self, stage: &str) -> Self {
-        match self {
-            Self::Io(e) => Self::Other(i18n::stage_io_error(stage, &e)),
-            Self::Media(e) => Self::Other(format!("[{stage}] {e}")),
-            Self::LoadAsr(e) => Self::LoadAsr(format!("[{stage}] {e}")),
-            Self::LoadAligner(e) => Self::LoadAligner(format!("[{stage}] {e}")),
-            _ => Self::Other(format!("[{stage}] {self}")),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AsrStage {
     Converting,
@@ -647,15 +635,11 @@ impl ConvertedAudio {
 
 impl Drop for ConvertedAudio {
     fn drop(&mut self) {
-        if !self.owns_scratch || keep_scratch() {
+        if !self.owns_scratch || crate::task::keep_scratch() {
             return;
         }
         let _ = std::fs::remove_dir_all(&self.work_dir);
     }
-}
-
-fn keep_scratch() -> bool {
-    std::env::var_os("ONEASR_KEEP_SCRATCH").is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 fn output_stem(media_stem: &str, transcript: Option<&TranscriptInput>) -> String {
@@ -943,7 +927,7 @@ impl<'a> Pipeline<'a> {
             "converted: {:.3}s mono 16 kHz; work_dir={} keep_scratch={}",
             conv.duration,
             conv.work_dir.display(),
-            keep_scratch(),
+            crate::task::keep_scratch(),
         ));
         Ok(conv)
     }

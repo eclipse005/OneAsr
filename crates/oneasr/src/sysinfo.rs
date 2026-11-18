@@ -24,75 +24,6 @@ pub fn system_report() -> String {
     report
 }
 
-pub fn process_memory() -> Option<String> {
-    #[cfg(windows)]
-    {
-        let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-        let mut counters = PROCESS_MEMORY_COUNTERS {
-            cb: size,
-            ..PROCESS_MEMORY_COUNTERS::default()
-        };
-        unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) }.ok()?;
-        Some(format!(
-            "working_set={} peak={} private={}",
-            mib(counters.WorkingSetSize as u64),
-            mib(counters.PeakWorkingSetSize as u64),
-            mib(counters.PagefileUsage as u64),
-        ))
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
-}
-
-pub fn gpu_memory() -> Option<String> {
-    #[cfg(windows)]
-    {
-        let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
-        let mut lines = Vec::new();
-        let mut index = 0u32;
-        loop {
-            let adapter = match unsafe { factory.EnumAdapters1(index) } {
-                Ok(adapter) => adapter,
-                Err(_) => break,
-            };
-            let desc = match unsafe { adapter.GetDesc1() } {
-                Ok(desc) => desc,
-                Err(_) => break,
-            };
-            let name = String::from_utf16_lossy(&desc.Description);
-            let name = name.trim_end_matches('\0').trim();
-            let mut line = format!(
-                "{name}: dedicated {}",
-                mib(desc.DedicatedVideoMemory as u64)
-            );
-            if let Ok(adapter3) = adapter.cast::<IDXGIAdapter3>() {
-                let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
-                if unsafe {
-                    adapter3.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info)
-                }
-                .is_ok()
-                {
-                    let _ = write!(
-                        line,
-                        ", process local {} / budget {}",
-                        mib(info.CurrentUsage),
-                        mib(info.Budget),
-                    );
-                }
-            }
-            lines.push(line);
-            index += 1;
-        }
-        (!lines.is_empty()).then(|| lines.join("\n"))
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
-}
-
 fn format_report(facts: &SystemFacts) -> String {
     let mut lines = Vec::new();
     lines.push(format!("os: {}", facts.os));
@@ -124,11 +55,6 @@ fn gib(bytes: u64) -> String {
 }
 
 #[cfg(any(windows, test))]
-fn mib(bytes: u64) -> String {
-    format!("{} MiB", bytes / (1u64 << 20))
-}
-
-#[cfg(windows)]
 fn collect() -> SystemFacts {
     SystemFacts {
         os: os_label(),
@@ -331,16 +257,9 @@ fn reg_dword(subkey: &str, value: &str) -> Option<u32> {
 #[cfg(windows)]
 use windows::Win32::Foundation::{ERROR_SUCCESS, FreeLibrary};
 #[cfg(windows)]
-use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
-    IDXGIAdapter3, IDXGIFactory1,
-};
-#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
 #[cfg(windows)]
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-#[cfg(windows)]
-use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 #[cfg(windows)]
 use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
@@ -348,13 +267,11 @@ use windows::Win32::System::Registry::{
 #[cfg(windows)]
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 #[cfg(windows)]
-use windows::Win32::System::Threading::GetCurrentProcess;
-#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SM_REMOTESESSION,
 };
 #[cfg(windows)]
-use windows::core::{Interface as _, PCWSTR};
+use windows::core::PCWSTR;
 
 #[derive(Debug, Default)]
 struct VulkanFacts {
@@ -487,16 +404,12 @@ mod tests {
     #[test]
     fn byte_units_are_human_readable() {
         assert_eq!(gib(32 << 30), "32.0 GiB");
-        assert_eq!(mib(12_288 << 20), "12288 MiB");
-        assert_eq!(mib(5 << 20), "5 MiB");
     }
 
     #[test]
     fn probes_do_not_panic() {
         let report = system_report();
         assert!(!report.is_empty(), "the os/cpu lines are always present");
-        let _ = process_memory();
-        let _ = gpu_memory();
     }
 
     #[test]

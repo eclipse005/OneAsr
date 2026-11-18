@@ -38,7 +38,6 @@ impl JiebaAdvisor {
 }
 
 pub(super) enum Advisor {
-    #[allow(dead_code)]
     Default(DefaultAdvisor),
     Jieba(JiebaAdvisor),
 }
@@ -53,7 +52,6 @@ impl Advisor {
     }
 }
 
-#[allow(dead_code)]
 pub(super) trait LanguageProfile {
     fn key(&self) -> &'static str;
 

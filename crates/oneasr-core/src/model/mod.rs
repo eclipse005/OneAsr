@@ -1,6 +1,6 @@
 mod catalog;
 mod download;
-mod http;
+pub(crate) mod http;
 mod path;
 mod ready;
 

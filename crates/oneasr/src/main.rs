@@ -1,7 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
-#[allow(dead_code)]
 mod crashlog;
 mod design;
 mod history;
@@ -10,7 +9,6 @@ mod sfx;
 mod shell;
 mod tray;
 
-#[allow(dead_code)]
 mod sysinfo;
 mod ui;
 
@@ -40,7 +38,6 @@ fn main() {
     crashlog::install_panic_hook();
     crashlog::log_session_start();
     crashlog::set_session_context("system", sysinfo::system_report());
-    crashlog::recover_interrupted_task_journals();
 
     application()
         .with_assets(gpui_kit::assets::AllAssets)

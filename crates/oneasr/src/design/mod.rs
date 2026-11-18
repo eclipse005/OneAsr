@@ -12,7 +12,6 @@ pub fn tabular() -> FontFeatures {
 }
 
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
 pub struct Ink {
     pub bg: Hsla,
 

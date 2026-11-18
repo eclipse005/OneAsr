@@ -215,7 +215,7 @@ impl WorkStore {
         let Ok(text) = serde_json::to_vec_pretty(&self.manifest) else {
             return;
         };
-        let _ = write_atomic(&self.path(MANIFEST), &text);
+        let _ = crate::media::write_atomic(&self.path(MANIFEST), &text);
     }
 
     fn wipe(&self) {
@@ -268,7 +268,7 @@ impl WorkStore {
         let Ok(text) = serde_json::to_vec_pretty(plan) else {
             return;
         };
-        let _ = write_atomic(&self.path(PLAN), &text);
+        let _ = crate::media::write_atomic(&self.path(PLAN), &text);
     }
 
     pub fn is_committed(&self, key: StageKey) -> bool {
@@ -311,7 +311,7 @@ impl WorkStore {
         {
             return false;
         }
-        if write_atomic(&path, &bytes).is_err() {
+        if crate::media::write_atomic(&path, &bytes).is_err() {
             return false;
         }
         let entry = JournalEntry {
@@ -338,13 +338,6 @@ impl WorkStore {
             count += 1;
         }
         count
-    }
-
-    pub fn producers(&self) -> Vec<(StageName, usize, Producer)> {
-        self.committed
-            .iter()
-            .map(|(key, entry)| (key.stage, key.index, entry.producer.clone()))
-            .collect()
     }
 
     pub fn add_stage_ms(&mut self, stage: &str, ms: u64) {
@@ -376,7 +369,7 @@ impl WorkStore {
         let Ok(bytes) = serde_json::to_vec_pretty(timings) else {
             return;
         };
-        let _ = write_atomic(&self.path(TIMINGS), &bytes);
+        let _ = crate::media::write_atomic(&self.path(TIMINGS), &bytes);
     }
 
     pub fn progress(&self) -> Option<Progress> {
@@ -585,7 +578,7 @@ pub fn save_index(data_root: &Path, records: &[QueueRecord]) {
     })) else {
         return;
     };
-    if let Err(error) = write_atomic(&path, &bytes) {
+    if let Err(error) = crate::media::write_atomic(&path, &bytes) {
         crate::diagnostics::trace_log(format!("queue index write failed: {error}"));
     }
 }
@@ -607,7 +600,7 @@ pub fn finalize_history(
     fs::create_dir_all(&export_dir)?;
     let manifest_bytes = serde_json::to_vec_pretty(manifest)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    write_atomic(&dir.join(MANIFEST), &manifest_bytes)?;
+    crate::media::write_atomic(&dir.join(MANIFEST), &manifest_bytes)?;
     for file in exports {
         if let Some(name) = file.file_name() {
             let target = export_dir.join(name);
@@ -698,7 +691,7 @@ fn source_identity(source: &Path) -> Identity {
     }
 }
 
-fn keep_scratch() -> bool {
+pub(crate) fn keep_scratch() -> bool {
     matches!(
         std::env::var_os("ONEASR_KEEP_SCRATCH"),
         Some(v) if !v.is_empty() && v != "0"
@@ -708,20 +701,6 @@ fn keep_scratch() -> bool {
 fn digest(bytes: &[u8]) -> String {
     let hash = Sha256::digest(bytes);
     hash.iter().take(8).map(|b| format!("{b:02x}")).collect()
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&tmp)?;
-        file.write_all(bytes)?;
-        file.flush()?;
-    }
-    fs::rename(&tmp, path)
 }
 
 fn append_jsonl<T: Serialize>(path: &Path, record: &T) -> bool {
