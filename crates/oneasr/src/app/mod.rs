@@ -2072,6 +2072,11 @@ impl OneAsrApp {
         self.progress = Some(crate::i18n::t(L::TASK_PREPARING).to_owned());
         self.serve_idle = None;
         self.tasks[index].status = TaskStatus::Processing;
+        // 一旦真的开跑，中断提示就该让位给真实进度（否则行上一直挂着
+        // 「中断 · 转写 1/27」，而状态栏已经在 13/27）。
+        self.tasks[index].interrupted = false;
+        self.tasks[index].resume_hint = None;
+        self.tasks[index].stopping = false;
         self.tasks[index].error = None;
         self.tasks[index].timing = None;
         self.tasks[index].output_transcript = None;
@@ -2275,6 +2280,9 @@ impl OneAsrApp {
         // 常驻进程不收：模型还在显存里，下一条任务直接复用。
         self.running_id = None;
         self.progress = None;
+        for task in self.tasks.iter_mut() {
+            task.stopping = false;
+        }
         let next = self
             .tasks
             .iter()

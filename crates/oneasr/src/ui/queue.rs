@@ -384,6 +384,9 @@ fn timing_for_row(
 
 /// 状态位显示什么：处理中直接给阶段 + 分段进度（`打轴 2/5`），其余给固定状态词。
 fn status_text(task: &Task, app: &OneAsrApp) -> String {
+    if task.stopping {
+        return t(L::TASK_STOPPING).to_owned();
+    }
     if task.interrupted {
         return match task.resume_hint.as_deref() {
             Some(hint) => format!("{} · {hint}", t(L::TASK_INTERRUPTED)),

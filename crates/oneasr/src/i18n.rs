@@ -71,6 +71,8 @@ pub mod L {
     pub const TASK_INTERRUPTED: Str = Str::new("中断", "Interrupted");
     /// 中断行的主按钮：接着断点跑。
     pub const TASK_CONTINUE: Str = Str::new("继续", "Resume");
+    /// 已发取消、等当前分段算完：给用户一个"它在停"的即时反馈。
+    pub const TASK_STOPPING: Str = Str::new("停止中", "Stopping");
     /// 中断行只有母带时的续跑点说明。
     pub const TASK_RESUME_CONVERTED: Str = Str::new("已转码", "Converted");
     pub const TASK_DONE: Str = Str::new("完成", "Done");

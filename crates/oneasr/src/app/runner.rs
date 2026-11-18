@@ -131,27 +131,28 @@ pub struct ServeChild {
 }
 
 impl ServeChild {
-    fn write(&mut self, value: &serde_json::Value) {
+    /// 写一行命令；`false` = 常驻进程的 stdin 已经写不进去了（进程死了）。
+    fn write(&mut self, value: &serde_json::Value) -> bool {
         use std::io::Write as _;
-        if let Some(stdin) = self.stdin.as_mut() {
-            let _ = writeln!(stdin, "{value}");
-            let _ = stdin.flush();
-        }
+        let Some(stdin) = self.stdin.as_mut() else {
+            return false;
+        };
+        writeln!(stdin, "{value}").is_ok() && stdin.flush().is_ok()
     }
 
     /// 下发一条任务（`args` 与命令行同形，首项是 `transcribe` / `align`）。
     pub fn run(&mut self, args: &[String]) {
-        self.write(&serde_json::json!({ "cmd": "run", "args": args }));
+        let _ = self.write(&serde_json::json!({ "cmd": "run", "args": args }));
     }
 
     /// 取消当前任务，**保留模型**。
-    pub fn cancel(&mut self) {
-        self.write(&serde_json::json!({ "cmd": "cancel" }));
+    pub fn cancel(&mut self) -> bool {
+        self.write(&serde_json::json!({ "cmd": "cancel" }))
     }
 
     /// 卸载常驻模型（队列空 / 设置变更 / 用户手动释放）。
     pub fn release(&mut self) {
-        self.write(&serde_json::json!({ "cmd": "release" }));
+        let _ = self.write(&serde_json::json!({ "cmd": "release" }));
     }
 
     pub fn kill(&mut self) {
