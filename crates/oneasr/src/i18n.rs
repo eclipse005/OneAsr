@@ -35,7 +35,7 @@ pub mod L {
 
     // ---- 状态栏：引擎 chip / 未保存 ----
     pub const ENGINE_ASR: Str = Str::new("转写", "ASR");
-    pub const ENGINE_ALIGN: Str = Str::new("对齐", "Align");
+    pub const ENGINE_ALIGN: Str = Str::new("时间轴", "Align");
     pub const ENGINE_SKIPPED: Str = Str::new("不参与", "not used");
     pub const ENGINE_READY: Str = Str::new("就绪", "ready");
     pub const ENGINE_NO_MODEL: Str = Str::new("模型缺失", "model missing");
@@ -423,7 +423,7 @@ pub mod L {
 
     // ---- 设置屏：模型 ----
     pub const S_MODELS_DESC: Str = Str::new(
-        "转写、对齐、热词粗转各自的模型目录",
+        "转写、时间轴、热词粗转各自的模型目录",
         "Model folders for recognition, alignment and hotword recall",
     );
     pub const S_ASR_MODEL: Str = Str::new("转写模型", "Recognition model");
@@ -432,15 +432,15 @@ pub mod L {
         "Size and quantization set speed, accuracy and VRAM; each model keeps its own folder",
     );
     pub const S_ASR_DIR: Str = Str::new("转写模型目录", "Recognition folder");
-    pub const S_ALIGN_MODEL: Str = Str::new("对齐模型", "Aligner model");
+    pub const S_ALIGN_MODEL: Str = Str::new("时间轴模型", "Aligner model");
     pub const S_ALIGN_DESC: Str = Str::new(
-        "只出 TXT 时不需要对齐",
+        "只出 TXT 时不需要时间轴",
         "Not needed when only TXT is written",
     );
-    pub const S_ALIGN_DIR: Str = Str::new("对齐模型目录", "Aligner folder");
+    pub const S_ALIGN_DIR: Str = Str::new("时间轴模型目录", "Aligner folder");
     pub const S_SENSEVOICE_DIR: Str = Str::new("热词模型目录", "Hotword model folder");
     pub const S_ASR_STATE: Str = Str::new("转写状态", "Recognition status");
-    pub const S_ALIGN_STATE: Str = Str::new("对齐状态", "Alignment status");
+    pub const S_ALIGN_STATE: Str = Str::new("时间轴状态", "Alignment status");
     pub const S_SENSEVOICE_STATE: Str = Str::new("热词状态", "Hotword status");
     pub const S_MODEL_READY: Str = Str::new("已就绪", "Ready");
     pub const S_MODEL_MISSING: Str = Str::new("模型文件缺失", "Model files missing");
@@ -595,7 +595,7 @@ pub mod L {
         "Five models, one job each; sizes are downloads, not VRAM.",
     );
     pub const MODEL_TYPE_ASR: Str = Str::new("语音识别", "Speech recognition");
-    pub const MODEL_TYPE_ALIGN: Str = Str::new("对齐", "Alignment");
+    pub const MODEL_TYPE_ALIGN: Str = Str::new("时间轴", "Alignment");
     // 卡面只放能直接做决定的三件事；参数量 / 精度挪到背面「规格」。
     pub const MODEL_COL_NAME: Str = Str::new("模型", "Model");
     pub const MODEL_COL_TRAIT: Str = Str::new("特点", "What stands out");
@@ -622,7 +622,7 @@ pub mod L {
         "Good for: long audio, meetings, noisy rooms",
     );
     pub const MODEL_FIT_CTC: Str = Str::new(
-        "适合：已有校对文稿，整段对齐",
+        "适合：已有校对文稿，整段生成时间轴",
         "Good for: a checked script, aligned in one pass",
     );
     pub const MODEL_FIT_ALIGN: Str = Str::new(
@@ -647,10 +647,10 @@ pub mod L {
     pub const MODEL_QUANT_INT8: Str = Str::new("可量化 int8", "int8 available");
     pub const MODEL_06B_SUMMARY: Str = Str::new("又快又省显存", "Fast, low VRAM");
     pub const MODEL_17B_SUMMARY: Str = Str::new("更准，扛长音频", "Most accurate");
-    pub const MODEL_CTC_SUMMARY: Str = Str::new("整段一次对齐", "Whole-script alignment");
+    pub const MODEL_CTC_SUMMARY: Str = Str::new("整段一次生成时间轴", "Whole-script alignment");
     pub const MODEL_QWEN_ALIGN_SUMMARY: Str = Str::new("边界细到 10 ms", "10 ms boundaries");
     pub const MODEL_SENSEVOICE_SUMMARY: Str = Str::new("轻量，多语种", "Light and multilingual");
-    pub const GUIDE_STEP_SCRIPT: Str = Str::new("文稿对齐", "Align a script");
+    pub const GUIDE_STEP_SCRIPT: Str = Str::new("文稿匹配", "Align a script");
     pub const GUIDE_SCRIPT_HINT: Str = Str::new(
         "音视频 + 同名 TXT / SRT 一起拖入，自动打轴；也可以逐行改稿",
         "Drop audio/video with a same-name TXT / SRT to auto-align; edit lines if needed",
@@ -829,7 +829,7 @@ pub mod L {
         "Qwen aligns per character; CTC is frame-synchronous and used for scripts.",
     );
     pub const M_SET_ALIGN_DIR: Str = Str::new(
-        "每个对齐模型各记一个目录；选完原样记住。",
+        "每个时间轴模型各记一个目录；选完原样记住。",
         "Each aligner keeps its own folder; picks are used as-is.",
     );
     pub const M_SET_ALIGN_STATE: Str =
@@ -1176,7 +1176,7 @@ pub fn transcript_cue_mismatch(lines: usize, cues: usize) -> String {
 }
 
 /// `文稿保存失败：…` / `Could not save the script: …`。
-/// 启动对齐前发现文稿没保存、且写回失败：任务不开始，原因说清楚。
+/// 启动时间轴前发现文稿没保存、且写回失败：任务不开始，原因说清楚。
 pub fn script_save_blocked(reason: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("文稿保存失败，任务未开始：{reason}"),
@@ -1624,12 +1624,12 @@ mod tests {
     #[test]
     fn model_reason_is_scoped() {
         assert!(is_model_reason("语音识别模型文件不完整: 缺少 x"));
-        assert!(is_model_reason("对齐 权重不在位"));
+        assert!(is_model_reason("时间轴 权重不在位"));
         assert!(!is_model_reason("热词组「组 2」还没有词"));
     }
 
     /// 引擎原因的归类只看关键字，不看整句：core 的完整错误会带着
-    /// 「语音识别/对齐」前缀，状态栏放不下，也不该重复 chip 标签。
+    /// 「语音识别/时间轴」前缀，状态栏放不下，也不该重复 chip 标签。
     #[test]
     fn engine_reason_maps_keywords() {
         assert_eq!(
@@ -1637,7 +1637,7 @@ mod tests {
             t(L::ENGINE_NO_MODEL)
         );
         assert_eq!(
-            engine_reason("对齐 权重不完整: 缺少 model.safetensors"),
+            engine_reason("时间轴 权重不完整: 缺少 model.safetensors"),
             t(L::ENGINE_MODEL_PARTIAL)
         );
         assert_eq!(engine_reason("端口被占用"), t(L::ENGINE_NOT_READY));

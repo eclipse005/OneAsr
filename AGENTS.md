@@ -118,7 +118,7 @@ OneAsr —— 本地、离线的音视频转字幕桌面应用（Qwen3-ASR，Rus
   带参数的句子写成按语言的 helper，两种语言的语序差异在 helper 内消化；
   纯格式化函数显式接收 `UiLang` 参数（单测不读全局），渲染/动作边界才用 `ui_lang()`
 - 术语表（zh → en）：任务 task · 队列 queue · 转写 transcribe · 断句 sentence segmentation ·
-  打轴/对齐 alignment · 字幕 subtitle · 分段时长 segment length ·
+  打轴 alignment（界面上「对齐」一律写作「时间轴」；模型叫「时间轴模型」） · 字幕 subtitle · 分段时长 segment length ·
   量化 quantization(int8) · 推理后端 inference backend
 
 ## 发布流程

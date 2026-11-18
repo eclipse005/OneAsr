@@ -200,7 +200,7 @@ impl AsrStage {
             (Self::LoadingAsr, UiLang::En) => "Loading ASR model",
             (Self::Transcribing, UiLang::Zh) => "转写",
             (Self::Transcribing, UiLang::En) => "Transcribing",
-            (Self::LoadingAligner, UiLang::Zh) => "加载对齐模型",
+            (Self::LoadingAligner, UiLang::Zh) => "加载时间轴模型",
             (Self::LoadingAligner, UiLang::En) => "Loading aligner model",
             (Self::Aligning, UiLang::Zh) => "打轴",
             (Self::Aligning, UiLang::En) => "Aligning",

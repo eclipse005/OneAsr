@@ -243,7 +243,7 @@ fn engines_are_used_one_at_a_time() {
         .collect();
     assert!(labels.iter().any(|l| l == "转码音频"));
     assert!(labels.iter().any(|l| l == "加载识别模型"));
-    assert!(labels.iter().any(|l| l == "加载对齐模型"));
+    assert!(labels.iter().any(|l| l == "加载时间轴模型"));
 }
 
 #[test]

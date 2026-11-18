@@ -126,7 +126,7 @@ pub fn detect_system_lang() -> UiLang {
 /// 模型角色名（模型校验 / 完整性错误共用）。
 pub const ROLE_ASR: Str = Str::new("语音识别", "ASR");
 /// 见 [`ROLE_ASR`]。
-pub const ROLE_ALIGNER: Str = Str::new("对齐", "Aligner");
+pub const ROLE_ALIGNER: Str = Str::new("时间轴", "Aligner");
 /// 见 [`ROLE_ASR`]。热词这一路的模型（SenseVoiceSmall，负责第一趟转录 + 召回）。
 pub const ROLE_HOTWORD: Str = Str::new("热词模型", "Hotword model");
 
@@ -173,7 +173,7 @@ pub const CLI_ERR_SERVE_ARGS: Str = Str::new(
     "serve: missing job args, or unknown subcommand (transcribe / align only)",
 );
 pub const ERR_EMPTY_ALIGNMENT: Str =
-    Str::new("对齐后词列表为空", "Word list is empty after alignment");
+    Str::new("打轴后词列表为空", "Word list is empty after alignment");
 /// 见 [`ERR_EMPTY_ALIGNMENT`]。
 pub const ERR_EMPTY_TRANSCRIPT: Str = Str::new("文稿是空的", "Transcript is empty");
 /// SRT 块全被剥成了空行——文件在，但没有一条能当字幕的文字。
@@ -215,10 +215,10 @@ pub fn load_asr_failed(e: &str) -> String {
     }
 }
 
-/// `加载对齐模型失败: {e}` / `Failed to load the aligner model: {e}`。
+/// `加载时间轴模型失败: {e}` / `Failed to load the aligner model: {e}`。
 pub fn load_aligner_failed(e: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("加载对齐模型失败: {e}"),
+        UiLang::Zh => format!("加载时间轴模型失败: {e}"),
         UiLang::En => format!("Failed to load the aligner model: {e}"),
     }
 }
@@ -239,11 +239,11 @@ pub fn transcribe_chunk(i: usize, e: &str) -> String {
     }
 }
 
-/// `对齐失败 chunk {i}（{inner}）: {e}`
+/// `时间轴失败 chunk {i}（{inner}）: {e}`
 /// / `Alignment failed for chunk {i} ({inner}): {e}`。
 pub fn align_chunk(i: usize, inner: &str, e: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("对齐失败 chunk {i}（{inner}）: {e}"),
+        UiLang::Zh => format!("打轴失败 chunk {i}（{inner}）: {e}"),
         UiLang::En => format!("Alignment failed for chunk {i} ({inner}): {e}"),
     }
 }
@@ -373,10 +373,10 @@ pub fn audio_path_not_utf8() -> &'static str {
     }
 }
 
-/// `对齐器被占用` / `The aligner is busy`。
+/// `时间轴模型被占用` / `The aligner is busy`。
 pub fn aligner_busy() -> &'static str {
     match ui_lang() {
-        UiLang::Zh => "对齐器被占用",
+        UiLang::Zh => "时间轴模型被占用",
         UiLang::En => "The aligner is busy",
     }
 }
@@ -888,12 +888,12 @@ oneasr-cli — 免界面的 Qwen ASR + ForcedAligner 流水线
   render       重新呈现已测好的时间轴。不加载模型、不用 ffmpeg、不碰音频
   align        音视频 + 你自己的文稿 → 字幕，整个识别阶段跳过。文稿自己的分行
                就是字幕的分行（一行 = 一条），文稿那一行就是字幕那一行（逐字，
-               含空格）。固定用 CTC 对齐器，它能整段一次对齐，长音频不必切块：
-               对齐之后不再有任何改字步骤
+               含空格）。固定用 CTC 时间轴模型，它能整段一次生成时间轴，长音频不必切块：
+               时间轴之后不再有任何改字步骤
   transcript   读 / 摘要 / 智能断句 / 美化一份文稿，不跑流水线；GUI 在打轴之前
                用它。美化只在这里做（改的是文稿本身），不会在后面再跑一遍：
                文稿模式的文字就是文稿，机器只加时间戳
-  download     下载一个模型（识别 / 对齐 / 热词）到 settings.json
+  download     下载一个模型（识别 / 时间轴 / 热词）到 settings.json
                里该模型自己的目录；没有配置时落到 {data-root}/models/<目录名>。
                已装好且校验通过的不重下
   status       这份安装 + 这份设置的机器可读快照：根目录、选中的模型、就绪
@@ -925,11 +925,11 @@ status 选项：
                            拼文件过滤器，别再养第二份
   --language <代码>        这一行按 <代码> 识别
   --asr <0.6b|1.7b|目录名> 问这个识别模型，而不是设置里选中的那个
-  --aligner <ctc|qwen>     问这个对齐器，而不是设置里选中的那个
+  --aligner <ctc|qwen>     问这个时间轴模型，而不是设置里选中的那个
   --asr-model-dir <目录>   按这个目录问当前选中的识别模型
   --aligner-model-dir <目录>
-                           按这个目录问当前选中的对齐模型
-  --transcript             这一行挂文稿：要求 SRT 或 ASS，并按 CTC 对齐器问门禁
+                           按这个目录问当前选中的时间轴模型
+  --transcript             这一行挂文稿：要求 SRT 或 ASS，并按 CTC 时间轴模型问门禁
   --hotword-group <id|组名>
                            这一行用这个热词组
   --hotwords <词表>        这一行用这份即席词表
@@ -963,10 +963,10 @@ transcribe 选项：
                            布局扫描已装目录
   --asr-model-dir <目录>   这一趟改用这个识别目录（不给时用 settings.json 里
                            该模型自己的目录）
-  --aligner <ctc|qwen>     对齐引擎（不给时用 settings.json 的选择；没有配置才扫描，
+  --aligner <ctc|qwen>     时间轴引擎（不给时用 settings.json 的选择；没有配置才扫描，
                            默认引擎优先）
   --aligner-model-dir <目录>
-                           这一趟改用这个对齐目录
+                           这一趟改用这个时间轴目录
   --preset <short|standard|loose>
                            字幕长度预设（默认 standard）
   --max-new-tokens <n>     转写解码上限（默认取设置 / 2048）
@@ -979,7 +979,7 @@ transcribe 选项：
   --ass                    额外写出 {stem}.ass（卡拉OK：逐词 / 中日韩逐字扫光）
   --no-srt                 不写 .srt 文件（需配合 --txt 或 --ass）
   --no-timeline            不写 .timeline.json 边车文件。只有没有任何定时产物时
-                           对齐器才不加载（--txt --no-srt --no-timeline = 纯转录）
+                           时间轴模型才不加载（--txt --no-srt --no-timeline = 纯转录）
   --script <original|simplified|traditional>
                            zh / yue 的中文字形（默认 original）
   --words-json <路径>      写出 ForcedAligner 的词/字级时间轴（JSON）
@@ -1011,7 +1011,7 @@ align 选项：
   --data-root <目录>       数据目录（放 models/、output/、runs/）
   --language <代码>        zh|en|yue|ja|ko|...（默认 zh）
   --backend <gpu|cpu|auto> 推理后端，默认 auto
-  --chunk-seconds <30-180> 与 transcribe 保持一致；对齐器自己会开窗
+  --chunk-seconds <30-180> 与 transcribe 保持一致；时间轴模型自己会开窗
   --txt                    额外写出 {stem}.txt（一行一句）
   --ass                    额外写出 {stem}.ass（卡拉OK）
   --no-srt                 不写 .srt 文件。文稿匹配需要带时间轴的产物，
@@ -1020,7 +1020,7 @@ align 选项：
   --script <original|simplified|traditional>
                            zh / yue 的中文字形（有 settings.json 时默认沿用，否则 original）
   --aligner-model-dir <目录>
-                           这一趟改用这个 CTC 对齐目录
+                           这一趟改用这个 CTC 时间轴目录
   --output-dir <目录>      所有启用格式的输出目录（默认 {data-root}/output）
   --save-next-to-source    输出写到源文件旁（GUI 默认）；--output-dir 此时只作兜底
   --beautify               成稿字幕美化（标点；汉字与英文、数字之间加空格，标点旁边不加）
@@ -1050,7 +1050,7 @@ download 选项：
                            0.6b | 1.7b | 0.6b-int8 | 1.7b-int8
                              识别模型；0.6b / 1.7b 下该尺寸的 fp16 权重，该尺寸的
                              int8 已经装好时也认它已装（不再下一份）
-                           ctc | qwen-align      对齐器（CTC / ForcedAligner）
+                           ctc | qwen-align      时间轴模型（CTC / ForcedAligner）
                            sensevoice            热词粗转（SenseVoiceSmall）
                            完整目录名同样可用，如 Qwen3-ASR-1.7B-int8、
                            omniASR-CTC-300M-v2-hf
@@ -1097,7 +1097,7 @@ download 进度（每行都是一整行，这里为排版折行）：
 环境变量：
   ONEASR_DATA_DIR=<目录>   覆盖数据目录（等价于 --data-root）
   ONEASR_UI_LANG=zh|en     强制 CLI 文案语言（Electron 壳会设成界面的 UI 语言）
-  ONEASR_PIPELINE_TRACE=1  打印每个分段的转写/对齐细节
+  ONEASR_PIPELINE_TRACE=1  打印每个分段的转写/时间轴细节
 
 示例：
   oneasr-cli transcribe --input video.mp4 --app-root D:\\OneAsr --chunk-seconds 120 --backend auto
@@ -1214,7 +1214,7 @@ pub fn cli_align_needs_timed_output() -> &'static str {
     }
 }
 
-/// 文稿匹配只吃 CTC 对齐器目录。
+/// 文稿匹配只吃 CTC 时间轴模型目录。
 ///
 /// 把 Qwen3-ForcedAligner 那种目录传给 `--aligner-model-dir` 时，CTC 引擎会去解析
 /// 它的 config，报 `missing field conv_dim`，再被包成「加载语音识别模型失败」——
@@ -1222,7 +1222,7 @@ pub fn cli_align_needs_timed_output() -> &'static str {
 pub fn cli_align_needs_ctc_dir(dir: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!(
-            "文稿匹配固定用 CTC 对齐器：{} 不是 CTC 模型目录（缺 vocab.json）。请去掉 --aligner-model-dir，或指向 omniASR-CTC-300M 那类目录。",
+            "文稿匹配固定用 CTC 时间轴模型：{} 不是 CTC 模型目录（缺 vocab.json）。请去掉 --aligner-model-dir，或指向 omniASR-CTC-300M 那类目录。",
             dir.display()
         ),
         UiLang::En => format!(
@@ -1232,11 +1232,11 @@ pub fn cli_align_needs_ctc_dir(dir: &std::path::Path) -> String {
     }
 }
 
-/// `未知的对齐引擎：{raw}（可选 ctc | qwen，或完整目录名）`
+/// `未知的时间轴引擎：{raw}（可选 ctc | qwen，或完整目录名）`
 /// / `Unknown aligner engine: {raw} (choose ctc | qwen, or an exact directory name)`。
 pub fn cli_aligner_unknown(raw: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("未知的对齐引擎：{raw}（可选 ctc | qwen，或完整目录名）"),
+        UiLang::Zh => format!("未知的时间轴引擎：{raw}（可选 ctc | qwen，或完整目录名）"),
         UiLang::En => {
             format!("Unknown aligner engine: {raw} (choose ctc | qwen, or an exact directory name)")
         }
@@ -1758,7 +1758,7 @@ pub const CLI_KV_DATA: Str = Str::new("数据:    ", "data:    ");
 /// 见 [`CLI_KV_INPUT`]。
 pub const CLI_KV_ASR: Str = Str::new("ASR 模型:", "asr:     ");
 /// 见 [`CLI_KV_INPUT`]。
-pub const CLI_KV_ALIGN: Str = Str::new("对齐模型:", "align:   ");
+pub const CLI_KV_ALIGN: Str = Str::new("时间轴模型:", "align:   ");
 /// 见 [`CLI_KV_INPUT`]。
 pub const CLI_KV_OUTPUT: Str = Str::new("输出:    ", "output:  ");
 
@@ -1841,7 +1841,7 @@ pub fn cli_timing(wall_secs: f64, total_ms: u64, stages: usize) -> String {
     format!("wall={wall_secs:.1}s total_ms={total_ms} stages={stages}")
 }
 
-/// 阶段耗时行：`  {label:<12} {dur:>8}`（列宽对齐，两种语言一致）。
+/// 阶段耗时行：`  {label:<12} {dur:>8}`（列宽时间轴，两种语言一致）。
 pub fn cli_stage_row(label: &str, dur: &str) -> String {
     format!("  {label:<12} {dur:>8}")
 }
@@ -2063,7 +2063,7 @@ mod tests {
                 && en_render.contains("Also write {stem}.txt (one sentence per line)"),
             "render options must say one sentence per line: {en_render}"
         );
-        // `--no-timeline` 不能说满：只有没有任何定时产物时才不加载对齐器。
+        // `--no-timeline` 不能说满：只有没有任何定时产物时才不加载时间轴模型。
         assert!(
             zh.contains("只有没有任何定时产物时"),
             "zh help must scope the aligner skip: {zh}"
