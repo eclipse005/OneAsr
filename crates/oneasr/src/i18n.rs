@@ -529,8 +529,8 @@ pub mod L {
     /// 常驻模式开关 + 说明。
     pub const SETTINGS_RESIDENT: Str = Str::new("常驻模型", "Keep models loaded");
     pub const SETTINGS_RESIDENT_HINT: Str = Str::new(
-        "队列跑完并空闲 60 秒后释放，建议显存 8 GB 及以上",
-        "Released after the queue finishes and stays idle for 60 s; 8 GB VRAM or more",
+        "批量任务更快 · 需 8 GB 以上显存",
+        "Faster batches · needs 8 GB VRAM",
     );
     /// 状态栏：模型正留在显存里（两个字，和"就绪"互斥显示）。
     pub const ENGINE_RESIDENT: Str = Str::new("驻留", "Loaded");
@@ -866,8 +866,8 @@ pub mod L {
     pub const M_META_SOUND: Str = Str::new("开", "On");
     pub const M_META_TRAY: Str = Str::new("关", "Off");
     pub const M_SET_RESIDENT: Str = Str::new(
-        "第一次用到才加载，空闲 60 秒释放（需 8 GB 显存）",
-        "Each model loads on first use and then stays in VRAM; released after the queue has been idle for 60 s. 8 GB VRAM or more",
+        "加速批量任务：模型留在显存，不反复加载。需 8 GB 显存",
+        "Speeds up batches: models stay in VRAM instead of reloading. Needs 8 GB VRAM",
     );
     pub const M_META_RESIDENT: Str = Str::new("关 · 开 / 关", "Off · On / Off");
     pub const M_META_BACKEND: Str = Str::new("自动 · 自动 / GPU / CPU", "Auto · Auto / GPU / CPU");
