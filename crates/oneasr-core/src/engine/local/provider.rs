@@ -172,10 +172,18 @@ impl EngineProvider for LocalEngineProvider {
 /// `Box<dyn AsrEngine>`，但里面只是 `Rc` 的克隆——丢掉的只是句柄，权重还在。
 /// 这也是为什么不需要改上游：`AsrEngine::transcribe` / `Aligner::align` 都是
 /// `&self`，共享引用就够。
+/// 驻留状态变化时的回调：`(asr 已加载, aligner 已加载)`。
+type ResidentHook = Rc<dyn Fn(bool, bool)>;
+
 pub struct ResidentProvider {
     inner: LocalEngineProvider,
     asr: RefCell<Option<Rc<dyn AsrEngine>>>,
     aligner: RefCell<Option<Rc<dyn Aligner>>>,
+    /// 驻留状态一变就回调一次（`(asr, aligner)`）。
+    ///
+    /// 界面要在**加载完成的那一刻**就看到「驻留」，而不是等这条任务跑完；
+    /// 由 provider 自己通知，比在外面轮询或补事件可靠。
+    on_change: RefCell<Option<ResidentHook>>,
 }
 
 impl ResidentProvider {
@@ -184,13 +192,30 @@ impl ResidentProvider {
             inner: LocalEngineProvider::from_settings(settings)?,
             asr: RefCell::new(None),
             aligner: RefCell::new(None),
+            on_change: RefCell::new(None),
         })
+    }
+
+    /// 驻留状态变化的回调（`serve` 用它发 `resident` 事件）。
+    pub fn set_on_change(&self, callback: ResidentHook) {
+        self.on_change.borrow_mut().replace(callback);
     }
 
     /// 释放全部常驻模型（幂等）。
     pub fn release(&self) {
+        let had = self.resident();
         self.asr.borrow_mut().take();
         self.aligner.borrow_mut().take();
+        if had != (false, false) {
+            self.notify();
+        }
+    }
+
+    fn notify(&self) {
+        let (asr, aligner) = self.resident();
+        if let Some(callback) = self.on_change.borrow().as_ref() {
+            callback(asr, aligner);
+        }
     }
 
     /// `(asr 已驻留, aligner 已驻留)`。
@@ -206,6 +231,7 @@ impl EngineProvider for ResidentProvider {
         }
         let engine: Rc<dyn AsrEngine> = Rc::from(self.inner.load_asr()?);
         self.asr.borrow_mut().replace(engine.clone());
+        self.notify();
         Ok(Box::new(SharedAsr(engine)))
     }
 
@@ -215,6 +241,7 @@ impl EngineProvider for ResidentProvider {
         }
         let engine: Rc<dyn Aligner> = Rc::from(self.inner.load_aligner()?);
         self.aligner.borrow_mut().replace(engine.clone());
+        self.notify();
         Ok(Box::new(SharedAligner(engine)))
     }
 

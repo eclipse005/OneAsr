@@ -240,7 +240,11 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// deadlock on a full pipe while we wait.
 fn run_capture_stderr(cmd: &mut Command, timeout: Duration) -> Option<(bool, String)> {
     use std::process::Stdio;
-    cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+    // stdin 一律断开：这些子进程可能跑在常驻引擎里，它的 stdin 是界面那条
+    // 长期开着的 JSON 管道，ffmpeg/ffprobe 一旦去读就会永远等不到东西。
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
     let mut child = cmd.spawn().ok()?;
     let mut stderr_pipe = child.stderr.take();
     let reader = thread::spawn(move || {
@@ -478,7 +482,7 @@ pub fn convert_to_16k_mono_wav_cancellable(
 
     let ffmpeg = resolve_ffmpeg()?;
     let mut cmd = ffmpeg_command(&ffmpeg);
-    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
         .arg(input)
         .args([
             "-vn",
@@ -500,7 +504,11 @@ fn run_ffmpeg_cancellable(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), MediaError> {
     use std::process::Stdio;
-    cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+    // stdin 必须断开：常驻进程的 stdin 是界面那条长期开着的 JSON 管道。
+    // `-nostdin` 是第一道保险，这条是第二道（实测只靠 `-nostdin` 不够稳）。
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
     let mut stderr_pipe = child.stderr.take();
     let reader = thread::spawn(move || {

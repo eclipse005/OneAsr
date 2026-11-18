@@ -160,6 +160,10 @@ impl ServeState {
         }
         self.release();
         let provider = Rc::new(ResidentProvider::new(settings)?);
+        // 模型一加载完就播一条：界面不必等任务结束才知道「驻留」。
+        provider.set_on_change(Rc::new(|asr, aligner| {
+            print_resident(asr, aligner);
+        }));
         self.provider
             .borrow_mut()
             .replace((fingerprint, provider.clone()));
@@ -171,23 +175,16 @@ impl ServeState {
             provider.release();
         }
     }
-
-    fn resident(&self) -> (bool, bool) {
-        self.provider
-            .borrow()
-            .as_ref()
-            .map(|(_, provider)| provider.resident())
-            .unwrap_or((false, false))
-    }
 }
 
-/// 常驻状态变了就播一条：界面据此显示「已驻留 / 未驻留」。
-fn emit_resident(state: &ServeState) {
-    let (asr, aligner) = state.resident();
+/// 驻留状态播一条：界面据此把状态栏切成「驻留 / 就绪」。
+fn print_resident(asr: bool, aligner: bool) {
+    use std::io::Write as _;
     println!(
         "{}",
         json!({"event": "resident", "asr": asr, "aligner": aligner})
     );
+    let _ = std::io::stdout().flush();
 }
 
 /// `oneasr-cli serve`：常见驻进程，stdin 收任务（JSON 行），stdout 发原有事件。
@@ -227,13 +224,11 @@ fn cmd_serve(_args: &[String]) -> Result<(), i32> {
                             }
                         };
                         *worker_slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                        emit_resident(&state);
                         let _ = std::io::stdout().flush();
                     }
                     ServeJob::Release => {
+                        // `release` 内部会回调 `print_resident(false, false)`。
                         state.release();
-                        emit_resident(&state);
-                        let _ = std::io::stdout().flush();
                     }
                     ServeJob::Shutdown => break,
                 }
