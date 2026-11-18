@@ -26,6 +26,11 @@ use crate::ui::btn;
 const STATUS_COL: f32 = 140.0;
 /// 状态列与参数区之间的距离：**一个语言标签的宽度**，留给错误复制图标。
 const STATUS_GAP: f32 = 72.0;
+/// 文件名那一列的宽度：到状态列左沿为止。
+///
+/// 固定宽度是为了让状态位**钉在同一个 x**：文件名再长也在这一列里省略号，
+/// 不许把状态位往右挤（用户 2026-11-18 指定）。窗口太窄时这一列可被压缩。
+const NAME_COL: f32 = 480.0;
 
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let ink = ink(cx);
@@ -235,10 +240,10 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                 .bg(ink.raised)
                 .child(Icon::new(icon).small().text_color(ink.muted)),
         )
-        // 身份列：文件名 + 第二行事实
+        // 身份列：文件名 + 第二行事实。宽度固定到状态列左沿，长名字省略。
         .child(
             div()
-                .flex_1()
+                .w(px(NAME_COL))
                 .min_w_0()
                 .flex()
                 .flex_col()
