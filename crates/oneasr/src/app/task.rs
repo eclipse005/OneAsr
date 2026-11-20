@@ -84,6 +84,18 @@ pub struct TimingDetail {
     pub total_ms: u64,
 }
 
+/// 一趟任务用了多久。
+///
+/// 以管线自己记的总时长为准——任务卡片上显示的就是它；只有那个数没送到
+/// （进程被杀、事件没来得及发）才退回外面量的墙钟，那里面多算了进程启动和
+/// 事件回传。历史、统计、批量汇总都走这一个入口，免得同一个任务出现两个用时。
+pub fn elapsed_ms(timing: Option<&TimingDetail>, fallback_ms: u64) -> u64 {
+    timing
+        .map(|t| t.total_ms)
+        .filter(|ms| *ms > 0)
+        .unwrap_or(fallback_ms)
+}
+
 impl TimingDetail {
     pub fn push_stage(&mut self, label: impl Into<String>, ms: u64) {
         self.stages.push((label.into(), ms));
@@ -358,6 +370,18 @@ pub fn accept_input_path(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pipeline_total_is_the_one_number_for_a_run() {
+        let mut timing = TimingDetail::default();
+        // 管线还没发 total（进程被杀/事件没送到）：退回外面量的墙钟
+        assert_eq!(elapsed_ms(Some(&timing), 77_000), 77_000);
+        assert_eq!(elapsed_ms(None, 77_000), 77_000);
+
+        // 有 total 就以它为准：历史、统计、卡片必须是同一个数
+        timing.total_ms = 75_000;
+        assert_eq!(elapsed_ms(Some(&timing), 77_000), 75_000);
+    }
     use std::path::Path;
 
     #[test]

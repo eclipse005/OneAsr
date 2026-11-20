@@ -2028,10 +2028,7 @@ impl OneAsrApp {
                     .find(|t| t.id == id)
                     .and_then(|t| t.duration_seconds())
                     .unwrap_or(0.0);
-                let elapsed = self
-                    .run_started
-                    .map(|t| t.elapsed().as_secs_f64())
-                    .unwrap_or(0.0);
+                let elapsed = self.run_ms(&id) as f64 / 1000.0;
                 if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
                     t.status = TaskStatus::Done;
                     t.output_file = output.clone();
@@ -2075,10 +2072,7 @@ impl OneAsrApp {
                 }
                 self.beep(crate::sfx::Sfx::Reminder);
                 self.notice = Some(Notice::error(message));
-                let elapsed = self
-                    .run_started
-                    .map(|t| t.elapsed().as_secs_f64())
-                    .unwrap_or(0.0);
+                let elapsed = self.run_ms(&id) as f64 / 1000.0;
                 if let Some(batch) = self.batch.as_mut() {
                     batch.err += 1;
                     batch.process_sec += elapsed;
@@ -2836,6 +2830,20 @@ impl OneAsrApp {
         cx.notify();
     }
 
+    /// 这一趟的用时，跟任务卡片、历史用的是同一个数。
+    fn run_ms(&self, id: &str) -> u64 {
+        let timing = self
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.timing.as_ref());
+        let fallback = self
+            .run_started
+            .map(|t| t.elapsed().as_millis() as u64)
+            .unwrap_or(0);
+        crate::app::task::elapsed_ms(timing, fallback)
+    }
+
     fn record_stats(&mut self, id: &str, ok: bool, output: Option<&std::path::Path>) {
         let Some(task) = self.tasks.iter().find(|t| t.id == id) else {
             return;
@@ -2852,10 +2860,7 @@ impl OneAsrApp {
             v: oneasr_core::stats::LEDGER_VERSION,
             day: crate::history::local_today(),
             media_sec: task.duration_seconds(),
-            process_ms: self
-                .run_started
-                .map(|t| t.elapsed().as_millis() as u64)
-                .unwrap_or(0),
+            process_ms: self.run_ms(id),
             lang: task.language.clone(),
             transcript: task.transcript.is_some(),
             ok,
