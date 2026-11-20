@@ -6255,8 +6255,8 @@ dependencies = [
 
 [[package]]
 name = "qwen3-asr-wgpu"
-version = "0.2.3"
-source = "git+https://github.com/eclipse005/qwen3-asr-wgpu.git?rev=100399dd497849ff257607259653f3674ef0938d#100399dd497849ff257607259653f3674ef0938d"
+version = "0.3.0"
+source = "git+https://github.com/eclipse005/qwen3-asr-wgpu.git?rev=bd237be2693b1757a61d6c850119aacdcd7e0dcd#bd237be2693b1757a61d6c850119aacdcd7e0dcd"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -9152,7 +9152,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

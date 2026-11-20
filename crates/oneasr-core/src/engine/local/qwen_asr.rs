@@ -2,11 +2,13 @@ use super::backend::ComputeBackend;
 use std::path::Path;
 
 use qwen3_asr_wgpu::{
-    AsrInference, AudioSpec, Backend as AsrBackend, TranscribeOptions, TranscribeResult,
+    AsrInference, AudioSpec, Backend as AsrBackend, BatchEvents, TranscribeOptions,
+    TranscribeResult,
 };
 
-use crate::diagnostics::trace_log;
-use crate::engine::{AsrEngine, EngineError, StopReason, TranscribeRequest, Transcript};
+use crate::engine::{
+    AsrEngine, BatchHooks, EngineError, StopReason, TranscribeRequest, Transcript,
+};
 
 pub(super) struct QwenAsrAdapter {
     inner: AsrInference,
@@ -55,9 +57,6 @@ fn options_for(req: TranscribeRequest<'_>) -> TranscribeOptions {
     opts
 }
 
-/// 引擎在 CPU 解码器上拒绝 batch>1，原文是这一句。命中就退回逐段，不把整趟任务打死。
-const GPU_BATCH_REQUIRED: &str = "batch decode needs the GPU decoder";
-
 impl AsrEngine for QwenAsrAdapter {
     fn transcribe(&self, req: TranscribeRequest<'_>) -> Result<Transcript, EngineError> {
         let path = req
@@ -70,44 +69,79 @@ impl AsrEngine for QwenAsrAdapter {
             .map_err(|e| EngineError::new(format!("{e:#}")))
     }
 
-    fn transcribe_batch(
+    fn transcribe_batch_with(
         &self,
         items: &[TranscribeRequest<'_>],
-    ) -> Result<Vec<Transcript>, EngineError> {
-        if items.len() < 2 {
-            return items
-                .iter()
-                .copied()
-                .map(|req| self.transcribe(req))
-                .collect();
+        hooks: BatchHooks<'_>,
+    ) -> Vec<Result<Transcript, EngineError>> {
+        let BatchHooks {
+            width,
+            on_item,
+            should_stop,
+        } = hooks;
+        if items.is_empty() {
+            return Vec::new();
         }
-        let specs: Vec<AudioSpec> = items
-            .iter()
-            .copied()
-            .map(|req| {
-                let opts = options_for(req);
-                AudioSpec {
-                    audio: req.wav.to_path_buf(),
-                    language: opts.language,
-                    context: opts.context,
-                    max_new_tokens: opts.max_new_tokens,
-                }
-            })
-            .collect();
-        match self
-            .inner
-            .transcribe_specs(&specs, &TranscribeOptions::default(), items.len())
-        {
-            Ok(reports) => Ok(reports.into_iter().map(transcript_from).collect()),
-            Err(e) if format!("{e:#}").contains(GPU_BATCH_REQUIRED) => {
-                trace_log("asr batch needs the GPU decoder; decoding one segment at a time");
-                items
-                    .iter()
-                    .copied()
-                    .map(|req| self.transcribe(req))
-                    .collect()
-            }
+        let specs: Vec<AudioSpec> = items.iter().copied().map(spec_for).collect();
+        let mut bridge = Bridge {
+            on_item,
+            should_stop,
+        };
+        self.inner
+            .transcribe_specs_with(
+                &specs,
+                &TranscribeOptions::default(),
+                width.max(1),
+                &mut bridge,
+            )
+            .into_iter()
+            .map(|outcome| outcome.result.map(transcript_from).map_err(engine_error))
+            .collect()
+    }
+}
+
+/// 库的逐条结果 → 本项目的 `Transcript`：拷贝三个字段（文本很短），不动原始 `Result`。
+fn transcript_from_ref(report: &TranscribeResult) -> Transcript {
+    Transcript {
+        text: report.text.clone(),
+        raw_output: report.raw_output.clone(),
+        stop_reason: match report.stop_reason {
+            qwen3_asr_wgpu::StopReason::Eos => StopReason::Eos,
+            qwen3_asr_wgpu::StopReason::MaxTokens => StopReason::MaxTokens,
+        },
+    }
+}
+
+fn engine_error(e: qwen3_asr_wgpu::AsrError) -> EngineError {
+    EngineError::new(format!("{e:#}"))
+}
+
+fn spec_for(req: TranscribeRequest<'_>) -> AudioSpec {
+    let opts = options_for(req);
+    AudioSpec {
+        audio: req.wav.to_path_buf(),
+        language: opts.language,
+        context: opts.context,
+        max_new_tokens: opts.max_new_tokens,
+    }
+}
+
+/// 库的 `BatchEvents` 桥：逐条回调换成项目的回调，取消问项目的标记。
+struct Bridge<'a> {
+    on_item: &'a mut (dyn FnMut(usize, &Result<Transcript, EngineError>) + 'a),
+    should_stop: &'a (dyn Fn() -> bool + 'a),
+}
+
+impl BatchEvents for Bridge<'_> {
+    fn on_item(&mut self, index: usize, result: &qwen3_asr_wgpu::Result<TranscribeResult>) {
+        let ours = match result {
+            Ok(report) => Ok(transcript_from_ref(report)),
             Err(e) => Err(EngineError::new(format!("{e:#}"))),
-        }
+        };
+        (self.on_item)(index, &ours);
+    }
+
+    fn should_stop(&mut self) -> bool {
+        (self.should_stop)()
     }
 }

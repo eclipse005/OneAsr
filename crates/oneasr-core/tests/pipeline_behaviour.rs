@@ -102,6 +102,26 @@ impl Run {
         self.run_with_export(provider, ProcessExportOptions::default())
     }
 
+    fn run_with_cancel(
+        &self,
+        provider: &FakeProvider,
+        cancel: &oneasr_core::asr::CancelToken,
+    ) -> (Vec<StageUpdate>, Result<PathBuf, String>) {
+        let mut stages = Vec::new();
+        let result = oneasr_core::asr::process_media_file_with_provider_cancel(
+            &self.input,
+            "sample.wav",
+            &self.settings,
+            &self.app_root,
+            provider,
+            |update: StageUpdate| stages.push(update),
+            ProcessExportOptions::default(),
+            cancel,
+        )
+        .map_err(|e| e.to_string());
+        (stages, result)
+    }
+
     fn run_with_export(
         &self,
         provider: &FakeProvider,
@@ -239,6 +259,84 @@ fn asr_batch_groups_pending_chunks_into_one_decode() {
     assert_eq!(
         transcribed, n,
         "each segment in the group is still decoded once: {log:?}"
+    );
+}
+
+fn batch_sizes(entries: &[String]) -> Vec<usize> {
+    entries
+        .iter()
+        .filter_map(|e| e.strip_prefix("asr.batch "))
+        .filter_map(|n| n.parse().ok())
+        .collect()
+}
+
+#[test]
+fn one_failing_chunk_does_not_lose_the_others() {
+    let mut run = Run::new("asr_partial_fail", false);
+    write_master_wav(&run.input, 70.0);
+    run.settings.chunk_target_seconds = 30;
+    run.settings.asr_batch = 4;
+
+    let failing = FakeProvider::new("你好世界。", tokens()).with_failing_chunk(1);
+    let (stages, first) = run.run(&failing);
+    let err = first.expect_err("one chunk failed, so the task fails");
+    assert!(
+        err.contains('2'),
+        "the error names the failing chunk: {err}"
+    );
+    let sent = batch_sizes(&failing.log().entries());
+    assert_eq!(sent.len(), 1, "one call per pending group: {sent:?}");
+    let n = sent[0];
+    assert!(n >= 3, "the whole group shares one decode: {n}");
+    assert!(
+        stages
+            .iter()
+            .any(|s| s.chunk == Some((n, n)) && s.stage == oneasr_core::AsrStage::Transcribing),
+        "the healthy chunks still report progress: {stages:?}"
+    );
+
+    // 第二次：只剩那条失败过的，同批那几条早就在回调里落盘了
+    let clean = FakeProvider::new("你好世界。", tokens());
+    let (_, second) = run.run(&clean);
+    second.expect("the retry only has the failed chunk left");
+    let again = clean.log().entries();
+    assert!(
+        batch_sizes(&again).is_empty(),
+        "nothing left to batch: {again:?}"
+    );
+    assert_eq!(
+        again.iter().filter(|e| *e == "asr.transcribe").count(),
+        1,
+        "only the chunk that never settled is decoded again: {again:?}"
+    );
+}
+
+#[test]
+fn stopping_keeps_the_chunks_already_settled() {
+    let mut run = Run::new("asr_stop", false);
+    write_master_wav(&run.input, 70.0);
+    run.settings.chunk_target_seconds = 30;
+    run.settings.asr_batch = 4;
+
+    let cancel = oneasr_core::asr::CancelToken::new();
+    let stopper = FakeProvider::new("你好世界。", tokens()).with_cancel_after(cancel.clone(), 1);
+    let (_, stopped) = run.run_with_cancel(&stopper, &cancel);
+    let err = stopped.expect_err("stopping ends the task");
+    assert!(
+        err.contains("取消"),
+        "a stop is reported as cancelled: {err}"
+    );
+    let n = batch_sizes(&stopper.log().entries())[0];
+
+    // 继续：只把没落盘的那几条送进去
+    let clean = FakeProvider::new("你好世界。", tokens());
+    let (_, second) = run.run(&clean);
+    second.expect("the resume finishes the task");
+    assert_eq!(
+        batch_sizes(&clean.log().entries()),
+        vec![n - 1],
+        "the settled chunk is not decoded again: {clean_log:?}",
+        clean_log = clean.log().entries()
     );
 }
 

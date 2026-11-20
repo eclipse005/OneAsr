@@ -112,20 +112,65 @@ pub struct AlignedToken {
     pub end_sec: f64,
 }
 
+/// 一次列表解码的逐段回调与取消。
+///
+/// `on_item` 在每段定稿时调用一次（完成序，不是输入序），失败也回调；它跑在引擎
+/// 的锁里，只适合记事件、落盘，不要回头再调同一个引擎实例。`should_stop` 在两次
+/// 解码步之间被问一次，`true` 表示放弃没跑完的段。
+pub struct BatchHooks<'a> {
+    /// 同时解码几段（`1` = 逐段）。
+    pub width: usize,
+    pub on_item: &'a mut (dyn FnMut(usize, &Result<Transcript, EngineError>) + 'a),
+    pub should_stop: &'a (dyn Fn() -> bool + 'a),
+}
+
+/// 被取消的段用这个错误回来；调用方通常靠自己的取消标记判断，不必看字符串。
+pub fn cancelled() -> EngineError {
+    EngineError::new("cancelled")
+}
+
 pub trait AsrEngine {
     fn transcribe(&self, req: TranscribeRequest<'_>) -> Result<Transcript, EngineError>;
 
-    /// 一次解码多段。默认逐段调用 [`Self::transcribe`]，结果顺序与 `items` 一致。
-    /// 真正一起上显卡的实现覆写它；段数不足 2 时没有东西可并。
+    /// 一次解码多段，逐段返回，顺序与 `items` 一致。
+    ///
+    /// 默认逐段调用 [`Self::transcribe`]；真正一起上显卡的实现覆写 [`Self::transcribe_batch_with`]。
     fn transcribe_batch(
         &self,
         items: &[TranscribeRequest<'_>],
-    ) -> Result<Vec<Transcript>, EngineError> {
-        items
-            .iter()
-            .copied()
-            .map(|req| self.transcribe(req))
-            .collect()
+        width: usize,
+    ) -> Vec<Result<Transcript, EngineError>> {
+        let mut ignore = |_: usize, _: &Result<Transcript, EngineError>| {};
+        let never = || false;
+        self.transcribe_batch_with(
+            items,
+            BatchHooks {
+                width,
+                on_item: &mut ignore,
+                should_stop: &never,
+            },
+        )
+    }
+
+    /// [`Self::transcribe_batch`] 加上逐段回调与取消。
+    ///
+    /// 默认实现逐段解码、每段回调一次；取消后没跑完的段返回 [`cancelled`]。
+    fn transcribe_batch_with(
+        &self,
+        items: &[TranscribeRequest<'_>],
+        hooks: BatchHooks<'_>,
+    ) -> Vec<Result<Transcript, EngineError>> {
+        let mut out = Vec::with_capacity(items.len());
+        for (i, req) in items.iter().copied().enumerate() {
+            let result = if (hooks.should_stop)() {
+                Err(cancelled())
+            } else {
+                self.transcribe(req)
+            };
+            (hooks.on_item)(i, &result);
+            out.push(result);
+        }
+        out
     }
 }
 

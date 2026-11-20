@@ -43,6 +43,8 @@ pub struct FakeProvider {
     asr_contexts: Arc<Mutex<Vec<Option<String>>>>,
 
     asr_degeneration: Option<FakeDegeneration>,
+    asr_fail_chunk: Option<usize>,
+    asr_cancel_after: Option<(crate::asr::CancelToken, usize)>,
 }
 
 impl FakeProvider {
@@ -56,11 +58,25 @@ impl FakeProvider {
             align_inputs: Arc::new(Mutex::new(Vec::new())),
             asr_contexts: Arc::new(Mutex::new(Vec::new())),
             asr_degeneration: None,
+            asr_fail_chunk: None,
+            asr_cancel_after: None,
         }
     }
 
     pub fn with_degenerate_asr(mut self, mode: FakeDegeneration) -> Self {
         self.asr_degeneration = Some(mode);
+        self
+    }
+
+    /// 让批里第 `index` 段（组内下标）解码失败，其它段照常。
+    pub fn with_failing_chunk(mut self, index: usize) -> Self {
+        self.asr_fail_chunk = Some(index);
+        self
+    }
+
+    /// 解到第 `after` 段时把 `token` 取消，模拟上游按停止。
+    pub fn with_cancel_after(mut self, token: crate::asr::CancelToken, after: usize) -> Self {
+        self.asr_cancel_after = Some((token, after));
         self
     }
 
@@ -95,6 +111,8 @@ impl EngineProvider for FakeProvider {
             text: self.transcript.clone(),
             contexts: self.asr_contexts.clone(),
             degeneration: self.asr_degeneration,
+            fail_chunk: self.asr_fail_chunk,
+            cancel_after: self.asr_cancel_after.clone(),
         }))
     }
 
@@ -138,6 +156,8 @@ struct FakeAsr {
     text: String,
     contexts: Arc<Mutex<Vec<Option<String>>>>,
     degeneration: Option<FakeDegeneration>,
+    fail_chunk: Option<usize>,
+    cancel_after: Option<(crate::asr::CancelToken, usize)>,
 }
 
 const FAKE_DEGENERATE_RAW: &str = "lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower ";
@@ -177,13 +197,52 @@ impl AsrEngine for FakeAsr {
     fn transcribe_batch(
         &self,
         items: &[TranscribeRequest<'_>],
-    ) -> Result<Vec<Transcript>, EngineError> {
-        self.log.push(format!("asr.batch {}", items.len()));
-        items
-            .iter()
-            .copied()
-            .map(|req| self.transcribe(req))
-            .collect()
+        width: usize,
+    ) -> Vec<Result<Transcript, EngineError>> {
+        let mut ignore = |_: usize, _: &Result<Transcript, EngineError>| {};
+        let never = || false;
+        self.transcribe_batch_with(
+            items,
+            crate::engine::BatchHooks {
+                width,
+                on_item: &mut ignore,
+                should_stop: &never,
+            },
+        )
+    }
+
+    fn transcribe_batch_with(
+        &self,
+        items: &[TranscribeRequest<'_>],
+        hooks: crate::engine::BatchHooks<'_>,
+    ) -> Vec<Result<Transcript, EngineError>> {
+        let crate::engine::BatchHooks {
+            width,
+            on_item,
+            should_stop,
+        } = hooks;
+        // 真正并起来解才算一次批：宽度 1 就是逐段，和没开批解码一样。
+        if items.len() > 1 && width > 1 {
+            self.log.push(format!("asr.batch {}", items.len()));
+        }
+        let mut out = Vec::with_capacity(items.len());
+        for (i, req) in items.iter().copied().enumerate() {
+            if let Some((token, after)) = &self.cancel_after
+                && i >= *after
+            {
+                token.cancel();
+            }
+            let result = if should_stop() {
+                Err(crate::engine::cancelled())
+            } else if self.fail_chunk == Some(i) {
+                Err(EngineError::new("fake asr failure"))
+            } else {
+                self.transcribe(req)
+            };
+            on_item(i, &result);
+            out.push(result);
+        }
+        out
     }
 }
 

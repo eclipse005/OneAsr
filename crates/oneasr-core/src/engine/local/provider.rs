@@ -234,9 +234,19 @@ impl AsrEngine for SharedAsr {
     fn transcribe_batch(
         &self,
         items: &[TranscribeRequest<'_>],
-    ) -> Result<Vec<Transcript>, EngineError> {
+        width: usize,
+    ) -> Vec<Result<Transcript, EngineError>> {
         // 不转发的话，trait 默认实现会在这层逐段调用 transcribe，驻留模型就用不上批解码。
-        self.0.transcribe_batch(items)
+        self.0.transcribe_batch(items, width)
+    }
+
+    fn transcribe_batch_with(
+        &self,
+        items: &[TranscribeRequest<'_>],
+        hooks: crate::engine::BatchHooks<'_>,
+    ) -> Vec<Result<Transcript, EngineError>> {
+        // 同上：逐段回调与取消也要穿过这一层，否则落到默认实现就丢了批解码。
+        self.0.transcribe_batch_with(items, hooks)
     }
 }
 

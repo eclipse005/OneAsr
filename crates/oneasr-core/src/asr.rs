@@ -19,8 +19,8 @@ use std::time::Instant;
 
 use crate::diagnostics::trace_log;
 use crate::engine::{
-    AlignRequest, AlignedToken, AsrEngine, EngineProvider, TranscribeRequest, Transcript,
-    degenerate_transcript,
+    AlignRequest, AlignedToken, AsrEngine, BatchHooks, EngineError, EngineProvider,
+    TranscribeRequest, Transcript, degenerate_transcript,
 };
 use crate::hotword::HotwordRun;
 use crate::i18n::{self, UiLang, t};
@@ -212,6 +212,13 @@ impl StageUpdate {
     }
 }
 
+/// 一段在一次批解码里的结局。解码回调只填它，接入顺序由组内下标决定。
+enum ChunkOutcome {
+    Settled(Vec<ChunkSegment>),
+    Repair(Transcript, bool),
+    Failed(EngineError),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CancelToken(Arc<AtomicBool>);
 
@@ -368,21 +375,6 @@ fn ms_of(started: std::time::Instant) -> u64 {
 }
 
 /// 从 `start` 起连续还没落账的段，最多 `limit` 段。不足 2 段时没有东西可并。
-fn pending_take(work: &WorkStore, done: usize, start: usize, total: usize, limit: usize) -> usize {
-    if limit < 2 {
-        return 1;
-    }
-    let mut take = 1;
-    while start + take < total && take < limit {
-        let next = start + take;
-        if next < done && work.is_committed(StageKey::chunk(next)) {
-            break;
-        }
-        take += 1;
-    }
-    take
-}
-
 fn remove_owned_wavs(paths: &[PathBuf], master: &Path) {
     for path in paths {
         if path != master {
@@ -1135,300 +1127,273 @@ impl<'a> Pipeline<'a> {
         work.add_stage_ms(AsrStage::LoadingAsr.key(), ms_of(load_start));
         let force_lang = to_qwen_language_label(&self.settings.language);
 
-        let mut transcripts = Vec::new();
-        let mut empty_chunks = Vec::new();
-        let done = work.committed_count(StageName::Chunk);
+        let total = vad.chunks.len().max(1);
         let producer = Producer {
             model: self.settings.selected_asr_id().as_str().to_owned(),
             backend: self.settings.backend.clone(),
             ms: 0,
         };
-        if done > 0 {
-            trace_log(format!("resume: {done} chunk(s) already transcribed"));
-
+        // 落过盘的段直接接回来，没落盘的排进这一趟——续跑就是"只把剩下的送进去"。
+        // 按段下标先摆好：停止之后落盘的段可能和没落盘的交错（库按完成序回调），
+        // 顺序靠这个数组恢复，而不是靠"谁先解完"。
+        let mut todo: Vec<usize> = Vec::new();
+        let mut by_chunk: Vec<Vec<ChunkSegment>> = vec![Vec::new(); vad.chunks.len()];
+        for (i, slot) in by_chunk.iter_mut().enumerate() {
+            match work.read_committed::<ChunkRecord>(StageKey::chunk(i)) {
+                Some(record) => *slot = record.segments,
+                None => todo.push(i),
+            }
+        }
+        let resumed = vad.chunks.len() - todo.len();
+        if resumed > 0 {
+            trace_log(format!("resume: {resumed} chunk(s) already transcribed"));
             self.emit(StageUpdate::with_chunk(
                 AsrStage::Transcribing,
-                done,
-                vad.chunks.len().max(1),
+                resumed,
+                total,
             ));
         }
 
         // CPU 解码器不能一次多段。1 仍走逐段路径，和没开批解码时一样。
-        let batch_limit = if self.settings.backend.eq_ignore_ascii_case("cpu") {
+        let width = if self.settings.backend.eq_ignore_ascii_case("cpu") {
             1
         } else {
             self.settings.asr_batch_clamped()
         };
-        let mut index = 0;
-        while index < vad.chunks.len() {
+        // 一次材料化多少段，和"同时解码几段"是两件事：槽位空了要能从后面补，
+        // 组太小就没有可补的；组太大则一次切太多 wav、白占一会儿磁盘。
+        let take = (width * 4).clamp(8, 32);
+        let mut empty_chunks: Vec<usize> = Vec::new();
+        let mut settled = resumed;
+
+        for group in todo.chunks(take) {
             self.cancel.check()?;
-            if index < done
-                && let Some(record) = work.read_committed::<ChunkRecord>(StageKey::chunk(index))
-            {
-                transcripts.extend(record.segments.into_iter().map(chunk_transcript));
-                index += 1;
-                continue;
+            let group_started = std::time::Instant::now();
+            let group_total = group.len();
+
+            let mut wavs: Vec<PathBuf> = Vec::with_capacity(group_total);
+            let mut contexts: Vec<Option<&str>> = Vec::with_capacity(group_total);
+            for &i in group {
+                let chunk = &vad.chunks[i];
+                let path = if vad.multi_chunk {
+                    conv.work_dir.join(format!("chunk_{i}.wav"))
+                } else {
+                    conv.wav_path.clone()
+                };
+                trace_log(format!(
+                    "asr chunk {}/{} span {:.3}-{:.3}s ({:.1}s) wav={}",
+                    i + 1,
+                    total,
+                    chunk.start,
+                    chunk.end,
+                    chunk.end - chunk.start,
+                    path.display(),
+                ));
+                if vad.multi_chunk
+                    && let Err(e) = slice_wav(&conv.wav_path, chunk.start, chunk.end, &path)
+                {
+                    let _ = std::fs::remove_file(&path);
+                    remove_owned_wavs(&wavs, &conv.wav_path);
+                    return Err(AsrError::from(e));
+                }
+                wavs.push(path);
+                contexts.push(
+                    hotword_contexts
+                        .and_then(|all| all.get(i))
+                        .map(String::as_str),
+                );
             }
-            let take = pending_take(work, done, index, vad.chunks.len(), batch_limit);
-            if take < 2 {
-                self.transcribe_one_chunk(
-                    asr.as_ref(),
-                    conv,
-                    vad,
-                    hotword_contexts,
-                    work,
-                    &producer,
-                    &mut transcripts,
-                    &mut empty_chunks,
-                    index,
-                    &force_lang,
-                )?;
-            } else {
-                self.transcribe_chunk_group(
-                    asr.as_ref(),
-                    conv,
-                    vad,
-                    hotword_contexts,
-                    work,
-                    &producer,
-                    &mut transcripts,
-                    &mut empty_chunks,
-                    index,
-                    take,
-                    &force_lang,
-                )?;
+
+            let reqs: Vec<TranscribeRequest<'_>> = (0..group_total)
+                .map(|at| TranscribeRequest {
+                    wav: &wavs[at],
+                    language: &force_lang,
+                    max_new_tokens: self.settings.max_new_tokens,
+                    context: contexts[at],
+                })
+                .collect();
+
+            // 每段的结局先放这里，按组内顺序接进 transcripts：库按完成序回调，
+            // 而下游打轴按段序落盘，顺序不能乱。
+            let mut slots: Vec<Option<ChunkOutcome>> = (0..group_total).map(|_| None).collect();
+            let mut on_item = |at: usize, result: &Result<Transcript, EngineError>| {
+                let i = group[at];
+                let chunk = &vad.chunks[i];
+                slots[at] = Some(match result {
+                    Ok(report) if degenerate_transcript(report) => {
+                        let had_context = contexts[at].is_some_and(|c| !c.is_empty());
+                        ChunkOutcome::Repair(report.clone(), had_context)
+                    }
+                    Ok(report) => {
+                        // 干净的段当场落盘：进程被杀也不丢已经解出来的东西。
+                        let segments =
+                            self.settle_chunk(work, &producer, i, chunk, &force_lang, report);
+                        if segments.is_empty() {
+                            empty_chunks.push(i);
+                        }
+                        ChunkOutcome::Settled(segments)
+                    }
+                    Err(e) => ChunkOutcome::Failed(e.clone()),
+                });
+                settled += 1;
+                self.emit(StageUpdate::with_chunk(
+                    AsrStage::Transcribing,
+                    settled,
+                    total,
+                ));
+            };
+            let results = {
+                let should_stop = || self.cancel.is_cancelled();
+                asr.transcribe_batch_with(
+                    &reqs,
+                    BatchHooks {
+                        width,
+                        on_item: &mut on_item,
+                        should_stop: &should_stop,
+                    },
+                )
+            };
+
+            // 取消之后不再修退化段，也不再报错：已经落盘的段都在，剩下的下次再来。
+            let cancelled = self.cancel.is_cancelled();
+            let mut failure: Option<AsrError> = None;
+            for (at, slot) in slots.into_iter().enumerate() {
+                let i = group[at];
+                match slot {
+                    Some(ChunkOutcome::Settled(segments)) => by_chunk[i] = segments,
+                    Some(ChunkOutcome::Repair(report, had_context)) if !cancelled => {
+                        let segments = self.repair_chunk(
+                            asr.as_ref(),
+                            conv,
+                            work,
+                            &producer,
+                            i,
+                            total,
+                            &vad.chunks[i],
+                            &force_lang,
+                            report,
+                            had_context,
+                            &wavs[at],
+                        )?;
+                        if segments.is_empty() {
+                            empty_chunks.push(i);
+                        }
+                        by_chunk[i] = segments;
+                    }
+                    Some(ChunkOutcome::Repair(..)) => {}
+                    Some(ChunkOutcome::Failed(e)) => {
+                        if !cancelled && failure.is_none() {
+                            failure =
+                                Some(AsrError::TranscribeChunk(i + 1, e.message().to_string()));
+                        }
+                    }
+                    None => {
+                        if !cancelled && failure.is_none() {
+                            failure = Some(AsrError::TranscribeChunk(
+                                i + 1,
+                                i18n::asr_batch_short(results.len(), group_total),
+                            ));
+                        }
+                    }
+                }
             }
-            index += take;
+
+            remove_owned_wavs(&wavs, &conv.wav_path);
+            work.add_stage_ms(AsrStage::Transcribing.key(), ms_of(group_started));
+            self.cancel.check()?;
+            if let Some(error) = failure {
+                return Err(error);
+            }
         }
 
+        let transcripts: Vec<ChunkTranscript> = by_chunk
+            .into_iter()
+            .flatten()
+            .map(chunk_transcript)
+            .collect();
         if transcripts.is_empty() {
-            return Err(AsrError::EmptyTranscribe(vad.chunks.len().max(1)));
+            return Err(AsrError::EmptyTranscribe(total));
         }
         if !empty_chunks.is_empty() {
+            empty_chunks.sort_unstable();
             trace_log(format!(
                 "asr skipped empty chunks: {}/{} indices={empty_chunks:?}",
                 empty_chunks.len(),
-                vad.chunks.len().max(1),
+                total,
             ));
         }
 
         Ok(AsrOutput { transcripts })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn transcribe_one_chunk(
+    /// 把一段干净的结果落盘，返回它贡献的段（空文本返回空）。
+    ///
+    /// 不含任何引擎调用：它跑在一次批解码的回调里，那时引擎的锁还握着。
+    fn settle_chunk(
         &self,
-        asr: &dyn AsrEngine,
-        conv: &ConvertedAudio,
-        vad: &VadPlan,
-        hotword_contexts: Option<&[String]>,
         work: &mut WorkStore,
         producer: &Producer,
-        transcripts: &mut Vec<ChunkTranscript>,
-        empty_chunks: &mut Vec<usize>,
         i: usize,
+        chunk: &vad::Chunk,
         force_lang: &str,
-    ) -> Result<(), AsrError> {
-        let chunk = &vad.chunks[i];
-        let total = vad.chunks.len().max(1);
-        let chunk_started = std::time::Instant::now();
-        let chunk_tmp = conv.chunk_tmp();
-        let wav = if vad.multi_chunk {
-            chunk_tmp.as_path()
-        } else {
-            conv.wav_path.as_path()
-        };
+        report: &Transcript,
+    ) -> Vec<ChunkSegment> {
+        let text = clean_asr_text(&report.text);
+        if text.is_empty() {
+            work.commit_bytes(
+                StageKey::chunk(i),
+                &ChunkRecord {
+                    i,
+                    segments: Vec::new(),
+                },
+                producer,
+            );
+            return Vec::new();
+        }
         trace_log(format!(
-            "asr chunk {}/{} span {:.3}-{:.3}s ({:.1}s) wav={}",
+            "asr#{} {:.3}-{:.3}s ({:.1}s) chars={} stop={:?}",
             i + 1,
-            total,
             chunk.start,
             chunk.end,
             chunk.end - chunk.start,
-            wav.display(),
+            text.chars().count(),
+            report.stop_reason
         ));
-        self.emit(StageUpdate::with_chunk(
-            AsrStage::Transcribing,
-            i + 1,
-            total,
-        ));
-
-        let chunk_path = if vad.multi_chunk {
-            slice_wav(&conv.wav_path, chunk.start, chunk.end, &chunk_tmp)?;
-            chunk_tmp.as_path()
-        } else {
-            conv.wav_path.as_path()
+        let segment = ChunkSegment {
+            start: chunk.start as f64,
+            end: chunk.end as f64,
+            text,
+            lang: force_lang.to_string(),
         };
-
-        let context = hotword_contexts
-            .and_then(|all| all.get(i))
-            .map(String::as_str);
-        let had_context = context.is_some_and(|c| !c.is_empty());
-        let report = asr
-            .transcribe(TranscribeRequest {
-                wav: chunk_path,
-                language: force_lang,
-                max_new_tokens: self.settings.max_new_tokens,
-                context,
-            })
-            .map_err(|e| AsrError::TranscribeChunk(i + 1, e.message().to_string()))?;
-        let leave_tmp = self.accept_transcript(
-            asr,
-            conv,
-            work,
-            producer,
-            transcripts,
-            empty_chunks,
-            i,
-            total,
-            chunk,
-            force_lang,
-            had_context,
-            report,
-            chunk_path,
-        );
-        if !leave_tmp {
-            let _ = std::fs::remove_file(&chunk_tmp);
-        }
-        work.add_stage_ms(AsrStage::Transcribing.key(), ms_of(chunk_started));
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn transcribe_chunk_group(
-        &self,
-        asr: &dyn AsrEngine,
-        conv: &ConvertedAudio,
-        vad: &VadPlan,
-        hotword_contexts: Option<&[String]>,
-        work: &mut WorkStore,
-        producer: &Producer,
-        transcripts: &mut Vec<ChunkTranscript>,
-        empty_chunks: &mut Vec<usize>,
-        start: usize,
-        take: usize,
-        force_lang: &str,
-    ) -> Result<(), AsrError> {
-        let total = vad.chunks.len().max(1);
-        let started = std::time::Instant::now();
-        self.emit(StageUpdate::with_chunk(
-            AsrStage::Transcribing,
-            start + 1,
-            total,
-        ));
-
-        let mut wavs: Vec<PathBuf> = Vec::with_capacity(take);
-        let mut contexts: Vec<Option<&str>> = Vec::with_capacity(take);
-        for offset in 0..take {
-            let i = start + offset;
-            let chunk = &vad.chunks[i];
-            let path = if vad.multi_chunk {
-                conv.work_dir.join(format!("chunk_{i}.wav"))
-            } else {
-                conv.wav_path.clone()
-            };
-            trace_log(format!(
-                "asr chunk {}/{} span {:.3}-{:.3}s ({:.1}s) wav={}",
-                i + 1,
-                total,
-                chunk.start,
-                chunk.end,
-                chunk.end - chunk.start,
-                path.display(),
-            ));
-            if vad.multi_chunk
-                && let Err(e) = slice_wav(&conv.wav_path, chunk.start, chunk.end, &path)
-            {
-                let _ = std::fs::remove_file(&path);
-                remove_owned_wavs(&wavs, &conv.wav_path);
-                return Err(AsrError::from(e));
-            }
-            let context = hotword_contexts
-                .and_then(|all| all.get(i))
-                .map(String::as_str);
-            wavs.push(path);
-            contexts.push(context);
-        }
-
-        let reqs: Vec<TranscribeRequest<'_>> = (0..take)
-            .map(|offset| TranscribeRequest {
-                wav: &wavs[offset],
-                language: force_lang,
-                max_new_tokens: self.settings.max_new_tokens,
-                context: contexts[offset],
-            })
-            .collect();
-        let reports = match asr.transcribe_batch(&reqs) {
-            Ok(reports) if reports.len() == take => reports,
-            Ok(reports) => {
-                remove_owned_wavs(&wavs, &conv.wav_path);
-                return Err(AsrError::TranscribeChunk(
-                    start + 1,
-                    i18n::asr_batch_short(reports.len(), take),
-                ));
-            }
-            Err(e) => {
-                remove_owned_wavs(&wavs, &conv.wav_path);
-                return Err(AsrError::TranscribeChunk(
-                    start + 1,
-                    e.message().to_string(),
-                ));
-            }
-        };
-
-        for (offset, report) in reports.into_iter().enumerate() {
-            let i = start + offset;
-            let chunk = &vad.chunks[i];
-            self.emit(StageUpdate::with_chunk(
-                AsrStage::Transcribing,
-                i + 1,
-                total,
-            ));
-            let had_context = contexts[offset].is_some_and(|c| !c.is_empty());
-            let leave_tmp = self.accept_transcript(
-                asr,
-                conv,
-                work,
-                producer,
-                transcripts,
-                empty_chunks,
+        work.commit_bytes(
+            StageKey::chunk(i),
+            &ChunkRecord {
                 i,
-                total,
-                chunk,
-                force_lang,
-                had_context,
-                report,
-                &wavs[offset],
-            );
-            if wavs[offset] != conv.wav_path {
-                let _ = std::fs::remove_file(&wavs[offset]);
-            }
-            if !leave_tmp {
-                let _ = std::fs::remove_file(conv.chunk_tmp());
-            }
-        }
-        work.add_stage_ms(AsrStage::Transcribing.key(), ms_of(started));
-        Ok(())
+                segments: vec![segment.clone()],
+            },
+            producer,
+        );
+        vec![segment]
     }
 
-    /// 收下一段结果。返回 true 表示切分恢复写过 `chunk_tmp`，调用方留着它。
+    /// 退化段的补救：先去 context 重解一次，再不行按切点拆开重解。
+    ///
+    /// 只在整批返回之后调用——这里要再用一次引擎，放进回调会死锁。
     #[allow(clippy::too_many_arguments)]
-    fn accept_transcript(
+    fn repair_chunk(
         &self,
         asr: &dyn AsrEngine,
         conv: &ConvertedAudio,
         work: &mut WorkStore,
         producer: &Producer,
-        transcripts: &mut Vec<ChunkTranscript>,
-        empty_chunks: &mut Vec<usize>,
         i: usize,
         total: usize,
         chunk: &vad::Chunk,
         force_lang: &str,
-        had_context: bool,
         mut report: Transcript,
+        had_context: bool,
         chunk_path: &Path,
-    ) -> bool {
+    ) -> Result<Vec<ChunkSegment>, AsrError> {
         if had_context && degenerate_transcript(&report) {
             trace_log(format!(
                 "asr#{} degenerate with context (stop={:?} raw={} chars) → retry without it",
@@ -1474,6 +1439,7 @@ impl<'a> Pipeline<'a> {
             if let Some(parts) =
                 recover_by_splitting(&decode_span, chunk.start, chunk.end, MAX_SPLIT_DEPTH)
             {
+                let _ = std::fs::remove_file(&chunk_tmp);
                 trace_log(format!(
                     "asr#{} degenerate (stop={:?}, {} chars) → recovered as {} piece(s)",
                     i + 1,
@@ -1481,26 +1447,26 @@ impl<'a> Pipeline<'a> {
                     text.chars().count(),
                     parts.len(),
                 ));
-                let mut chunk_segments = Vec::new();
-                for (lo, hi, piece) in parts {
-                    chunk_segments.push(ChunkSegment {
+                let segments: Vec<ChunkSegment> = parts
+                    .into_iter()
+                    .map(|(lo, hi, piece)| ChunkSegment {
                         start: lo as f64,
                         end: hi as f64,
                         text: piece,
                         lang: force_lang.to_string(),
-                    });
-                }
-                transcripts.extend(chunk_segments.iter().cloned().map(chunk_transcript));
+                    })
+                    .collect();
                 work.commit_bytes(
                     StageKey::chunk(i),
                     &ChunkRecord {
                         i,
-                        segments: chunk_segments,
+                        segments: segments.clone(),
                     },
                     producer,
                 );
-                return true;
+                return Ok(segments);
             }
+            let _ = std::fs::remove_file(&chunk_tmp);
             trace_log(format!(
                 "asr#{} degenerate and unrecoverable (stop={:?}, {} chars)",
                 i + 1,
@@ -1514,44 +1480,7 @@ impl<'a> Pipeline<'a> {
             );
         }
 
-        if text.is_empty() {
-            empty_chunks.push(i);
-            work.commit_bytes(
-                StageKey::chunk(i),
-                &ChunkRecord {
-                    i,
-                    segments: Vec::new(),
-                },
-                producer,
-            );
-            return false;
-        }
-
-        trace_log(format!(
-            "asr#{} {:.3}-{:.3}s ({:.1}s) chars={} stop={:?}",
-            i + 1,
-            chunk.start,
-            chunk.end,
-            chunk.end - chunk.start,
-            text.chars().count(),
-            report.stop_reason
-        ));
-        let segment = ChunkSegment {
-            start: chunk.start as f64,
-            end: chunk.end as f64,
-            text,
-            lang: force_lang.to_string(),
-        };
-        transcripts.push(chunk_transcript(segment.clone()));
-        work.commit_bytes(
-            StageKey::chunk(i),
-            &ChunkRecord {
-                i,
-                segments: vec![segment],
-            },
-            producer,
-        );
-        false
+        Ok(self.settle_chunk(work, producer, i, chunk, force_lang, &report))
     }
 
     fn stage_align_all(
