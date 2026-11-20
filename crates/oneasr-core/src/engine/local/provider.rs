@@ -230,6 +230,14 @@ impl AsrEngine for SharedAsr {
     fn transcribe(&self, req: TranscribeRequest<'_>) -> Result<Transcript, EngineError> {
         self.0.transcribe(req)
     }
+
+    fn transcribe_batch(
+        &self,
+        items: &[TranscribeRequest<'_>],
+    ) -> Result<Vec<Transcript>, EngineError> {
+        // 不转发的话，trait 默认实现会在这层逐段调用 transcribe，驻留模型就用不上批解码。
+        self.0.transcribe_batch(items)
+    }
 }
 
 struct SharedAligner(Rc<dyn Aligner>);

@@ -214,6 +214,58 @@ fn engines_are_used_one_at_a_time() {
 }
 
 #[test]
+fn asr_batch_groups_pending_chunks_into_one_decode() {
+    let mut run = Run::new("asr_batch", false);
+    write_master_wav(&run.input, 70.0);
+    run.settings.chunk_target_seconds = 30;
+    run.settings.asr_batch = 32;
+    let provider = FakeProvider::new("你好世界。", tokens());
+    let (_, result) = run.run(&provider);
+    result.expect("pipeline should succeed");
+
+    let log = provider.log().entries();
+    let batches: Vec<&String> = log.iter().filter(|e| e.starts_with("asr.batch ")).collect();
+    assert_eq!(
+        batches.len(),
+        1,
+        "pending chunks should share one decode: {log:?}"
+    );
+    let n: usize = batches[0]
+        .trim_start_matches("asr.batch ")
+        .parse()
+        .expect("batch size");
+    assert!(n >= 2, "a 70s file at 30s chunks must batch: {log:?}");
+    let transcribed = log.iter().filter(|e| *e == "asr.transcribe").count();
+    assert_eq!(
+        transcribed, n,
+        "each segment in the group is still decoded once: {log:?}"
+    );
+}
+
+#[test]
+fn cpu_backend_decodes_one_chunk_at_a_time() {
+    let mut run = Run::new("asr_batch_cpu", false);
+    write_master_wav(&run.input, 70.0);
+    run.settings.chunk_target_seconds = 30;
+    run.settings.asr_batch = 32;
+    run.settings.backend = "cpu".into();
+    let provider = FakeProvider::new("你好世界。", tokens());
+    let (_, result) = run.run(&provider);
+    result.expect("pipeline should succeed");
+
+    let log = provider.log().entries();
+    assert!(
+        log.iter().all(|e| !e.starts_with("asr.batch")),
+        "CPU stays on the single-segment path: {log:?}"
+    );
+    let transcribed = log.iter().filter(|e| *e == "asr.transcribe").count();
+    assert!(
+        transcribed >= 2,
+        "the file still has more than one chunk: {log:?}"
+    );
+}
+
+#[test]
 fn timeline_sidecar_is_written_only_when_explicitly_requested() {
     let run = Run::new("timeline_opt_in", false);
     let provider = FakeProvider::new("你好世界。", tokens());

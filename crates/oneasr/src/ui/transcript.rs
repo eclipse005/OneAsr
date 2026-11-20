@@ -187,8 +187,8 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     why_no_edit
                 })
                 .disabled(!can_edit)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.request_polish(&polish_id, cx);
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.request_polish(&polish_id, window, cx);
                 })),
         )
         .child(

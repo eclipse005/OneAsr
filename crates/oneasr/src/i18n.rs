@@ -341,51 +341,26 @@ pub mod L {
         "Interface language, default source language, sounds, closing behaviour",
     );
     pub const S_UI_LANG: Str = Str::new("界面语言", "Interface language");
-    pub const S_UI_LANG_DESC: Str = Str::new(
-        "切换后立即生效；其它设置仍要保存。",
-        "Takes effect right away; other settings still need Save.",
-    );
     pub const S_UI_LANG_SYSTEM: Str = Str::new("跟随系统", "System");
     pub const S_UI_LANG_ZH: Str = Str::new("中文", "中文");
     pub const S_DEFAULT_LANG: Str = Str::new("默认识别语言", "Default source language");
-    pub const S_DEFAULT_LANG_DESC: Str = Str::new(
-        "新加入的任务默认用它，行上还能单独改",
-        "New tasks start with it; each row can still override it",
-    );
     pub const S_SOUND: Str = Str::new("提示音", "Sounds");
-    pub const S_SOUND_DESC: Str = Str::new("点击音与完成提示音", "Click and completion cues");
     pub const S_TRAY: Str = Str::new("关闭时隐藏到托盘", "Hide to tray on close");
-    pub const S_TRAY_DESC: Str = Str::new(
-        "关闭窗口时收进托盘，任务继续跑，从托盘菜单唤回（Windows 隐藏窗口，其它平台最小化）",
-        "Closing sends the app to the tray and keeps tasks running; the tray menu brings it back (hidden on Windows, minimized elsewhere)",
-    );
 
     pub const S_OUTPUT_DESC: Str = Str::new(
         "字幕格式、保存位置、排版规则",
         "Formats, destination and layout rules",
     );
     pub const S_ALONGSIDE: Str = Str::new("保存到源文件旁边", "Save next to the source file");
-    pub const S_ALONGSIDE_DESC: Str = Str::new(
-        "关掉则写入下面这个输出目录",
-        "Turn it off to write into the output folder below",
-    );
     pub const S_OUTPUT_DIR: Str = Str::new("输出目录", "Output folder");
     pub const S_FORMATS: Str = Str::new("输出格式", "Formats");
-    pub const S_KEEP_ONE: Str = Str::new("至少保留一个", "Keep at least one");
     pub const S_ONE_FORMAT: Str =
         Str::new("至少保留一种输出格式", "Keep at least one output format");
     pub const S_POLISH: Str = Str::new("字幕美化", "Beautify subtitles");
-    pub const S_POLISH_DESC: Str = Str::new(
-        "标点、全半角、中英文之间加空格（不重新断行）",
-        "Punctuation, full/half width, CJK–Latin spacing (no re-wrapping)",
-    );
     pub const S_HAN: Str = Str::new("中文字形", "Chinese script");
-    pub const S_HAN_DESC: Str = Str::new("仅中文/粤语源生效", "Chinese and Cantonese sources only");
     pub const S_HAN_SIMPLIFIED: Str = Str::new("简体", "Simplified");
     pub const S_HAN_TRADITIONAL: Str = Str::new("繁体", "Traditional");
     pub const S_SEGMENT: Str = Str::new("字幕长度", "Segment length");
-    pub const S_SEGMENT_DESC: Str =
-        Str::new("断句时的目标行长", "Target line length when splitting");
     pub const S_SEG_SHORT: Str = Str::new("短", "Short");
     pub const S_SEG_NORMAL: Str = Str::new("标准", "Normal");
     pub const S_SEG_LOOSE: Str = Str::new("宽松", "Loose");
@@ -399,16 +374,8 @@ pub mod L {
         "Model folders for recognition, alignment and hotword recall",
     );
     pub const S_ASR_MODEL: Str = Str::new("转写模型", "Recognition model");
-    pub const S_ASR_MODEL_DESC: Str = Str::new(
-        "尺寸与量化决定速度、精度与显存；每个模型各记一个目录",
-        "Size and quantization set speed, accuracy and VRAM; each model keeps its own folder",
-    );
     pub const S_ASR_DIR: Str = Str::new("转写模型目录", "Recognition folder");
     pub const S_ALIGN_MODEL: Str = Str::new("时间轴模型", "Aligner model");
-    pub const S_ALIGN_DESC: Str = Str::new(
-        "只出 TXT 时不需要时间轴",
-        "Not needed when only TXT is written",
-    );
     pub const S_ALIGN_DIR: Str = Str::new("时间轴模型目录", "Aligner folder");
     pub const S_SENSEVOICE_DIR: Str = Str::new("热词模型目录", "Hotword model folder");
     pub const S_ASR_STATE: Str = Str::new("转写状态", "Recognition status");
@@ -427,10 +394,9 @@ pub mod L {
     pub const S_OPEN_FOLDER: Str = Str::new("打开文件夹", "Open folder");
 
     pub const S_BACKEND: Str = Str::new("推理后端", "Backend");
-    pub const S_BACKEND_DESC: Str = Str::new(
-        "自动 = 有显卡用显卡，否则回落到 CPU",
-        "Auto = use the GPU when there is one, otherwise fall back to CPU",
-    );
+    pub const S_BATCH: Str = Str::new("批大小", "Batch size");
+    pub const S_BATCH_LESS: Str = Str::new("减小", "Decrease");
+    pub const S_BATCH_MORE: Str = Str::new("加大", "Increase");
     pub const S_AUTO: Str = Str::new("自动", "Auto");
 
     pub const S_LANG_FALLBACK: Str = Str::new("中文普通话", "Chinese Mandarin");
@@ -440,19 +406,10 @@ pub mod L {
         "Config file location and factory defaults",
     );
     pub const S_CONFIG_FILE: Str = Str::new("配置文件", "Config file");
-    pub const S_CONFIG_FILE_DESC: Str = Str::new("保存后写入这里", "Written here on save");
     pub const S_COPY_PATH: Str = Str::new("复制路径", "Copy path");
     pub const S_RESET: Str = Str::new("恢复默认", "Restore defaults");
     pub const S_RESET_LABEL: Str = Str::new("重置所有设置", "Reset all settings");
-    pub const S_RESET_DESC: Str = Str::new(
-        "只改界面里的值，保存后才落盘",
-        "Only changes the values on screen; written on save",
-    );
     pub const S_TASK_LOG: Str = Str::new("任务日志", "Task log");
-    pub const S_TASK_LOG_DESC: Str = Str::new(
-        "任务失败与崩溃都记在同一份日志里",
-        "Task failures and crashes share one file",
-    );
     pub const S_LOG_OPEN: Str = Str::new("打开", "Open");
     pub const S_LOG_REVEAL: Str = Str::new("定位", "Show in folder");
     pub const S_LOG_CLEAR: Str = Str::new("清空", "Clear");
@@ -463,10 +420,6 @@ pub mod L {
     );
 
     pub const S_UPDATE: Str = Str::new("版本与更新", "Version and updates");
-    pub const S_UPDATE_DESC: Str = Str::new(
-        "只检查有没有新版本；下载与安装仍在 GitHub 的发布页手动完成",
-        "Only checks whether a newer release exists; download and install stay manual on GitHub",
-    );
     pub const UPDATE_CHECK: Str = Str::new("检查更新", "Check for updates");
     pub const UPDATE_CHECKING: Str = Str::new("检查中…", "Checking…");
     pub const UPDATE_RECHECK: Str = Str::new("重新检查", "Check again");
@@ -496,10 +449,6 @@ pub mod L {
     pub const SERVE_DIED: Str = Str::new("引擎进程意外退出", "Engine process exited");
 
     pub const SETTINGS_RESIDENT: Str = Str::new("常驻模型", "Keep models loaded");
-    pub const SETTINGS_RESIDENT_HINT: Str = Str::new(
-        "批量任务更快 · 需 8 GB 以上显存",
-        "Faster batches · needs 8 GB VRAM",
-    );
 
     pub const ENGINE_RESIDENT: Str = Str::new("驻留", "Loaded");
     pub const DOWNLOAD_CANCELLED: Str = Str::new("下载已取消", "Download cancelled");
@@ -752,6 +701,10 @@ pub mod L {
         "自动 = 有显卡用显卡，否则回落 CPU。",
         "Auto = use the GPU when there is one, otherwise CPU.",
     );
+    pub const M_SET_BATCH: Str = Str::new(
+        "按显卡加大。一次转更多段，利用率更高。默认 1。",
+        "Raise it for the GPU. More segments at once, higher utilization. Default 1.",
+    );
     pub const M_SET_ALONGSIDE: Str = Str::new(
         "字幕写在源文件旁边；关闭后写到指定目录。",
         "Subtitles land next to the source; off writes to the folder below.",
@@ -834,6 +787,7 @@ pub mod L {
     );
     pub const M_META_RESIDENT: Str = Str::new("关 · 开 / 关", "Off · On / Off");
     pub const M_META_BACKEND: Str = Str::new("自动 · 自动 / GPU / CPU", "Auto · Auto / GPU / CPU");
+    pub const M_META_BATCH: Str = Str::new("1 · 1–32", "1 · 1–32");
     pub const M_META_ALONGSIDE: Str = Str::new("开", "On");
     pub const M_META_OUTPUT_DIR: Str =
         Str::new("默认：<app_root>/output", "Default: <app_root>/output");

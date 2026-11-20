@@ -1,4 +1,6 @@
 use gpui_kit::assets::IconName;
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{Icon, Sizable, Size as CompSize, TitleBar};
 use gpui_kit::*;
 
@@ -167,40 +169,33 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Sta
     }
 }
 
-pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div> {
+pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let ink = ink(cx);
+    let bar = StatusBar::new().left(engines(app, &ink));
 
     if let Some(label) = app.progress.as_ref() {
-        return div()
-            .id("status-bar-progress")
-            .role(Role::Status)
-            .aria_label(crate::i18n::status_running(label))
-            .accessibility_id("status-bar")
-            .h(px(size::STATUS_BAR))
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .px(px(space::S4))
-            .border_t_1()
-            .border_color(ink.border)
-            .bg(ink.bg)
-            .text_size(px(fs::META))
-            .child(engines(app, &ink))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S2))
-                    .text_color(ink.accent_fg)
-                    .font_features(crate::design::tabular())
-                    .child(
-                        Icon::new(IconName::LoaderCircle)
-                            .small()
-                            .text_color(ink.accent),
-                    )
-                    .child(crate::i18n::status_running(label)),
-            );
+        let running = crate::i18n::status_running(label);
+        return bar.child(
+            div()
+                .id("status-run")
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .role(Role::Status)
+                .aria_label(running.clone())
+                .child(
+                    Progress::new("status-run")
+                        .loading(true)
+                        .w(px(96.))
+                        .accessibility_label(running.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.accent_fg)
+                        .child(running),
+                ),
+        );
     }
 
     let undo = app.undo_live();
@@ -246,7 +241,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
             })
     };
 
-    let mut left = if undo.is_some() {
+    let left = if undo.is_some() {
         div()
             .flex()
             .items_center()
@@ -255,7 +250,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
             .child(div().child(text.clone()))
             .child(
                 btn::ghost("undo-last")
-                    .small()
+                    .xsmall()
                     .label(t(L::UNDO))
                     .accessibility_label(t(L::UNDO))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.undo_last(cx))),
@@ -282,11 +277,18 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
                 .child(text.clone()),
         );
         if dirty.is_some() {
-            row = row.child(crate::ui::confirm::dirty_action(cx));
+            row = row.child(dirty_action(cx));
         }
         row
     };
-    left = left.flex_1().min_w_0().justify_end();
+    let left = left
+        .id("status-message")
+        .flex_1()
+        .min_w_0()
+        .justify_end()
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .accessibility_id("status-bar");
 
     let (anim_id, duration) = if undo.is_some() {
         ("status-undo".to_owned(), crate::design::motion::DUR_POPOVER)
@@ -304,24 +306,14 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Stateful<Div>
         |this, p| this.opacity(p),
     );
 
-    div()
-        .id("status-bar")
-        .role(Role::Status)
-        .aria_label(text.clone())
-        .accessibility_id("status-bar")
-        .h(px(size::STATUS_BAR))
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_between()
-        .px(px(space::S4))
-        .border_t_1()
-        .border_color(ink.border)
-        .bg(ink.bg)
-        .text_size(px(fs::META))
-        .text_color(ink.faint)
-        .child(engines(app, &ink))
-        .child(left)
+    bar.right(left)
+}
+
+fn dirty_action(cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+    btn::ghost("dirty-go")
+        .xsmall()
+        .label(t(L::DIRTY_GO_SAVE))
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.go_dirty_target(window, cx)))
 }
 
 fn engines(app: &OneAsrApp, ink: &Ink) -> Div {

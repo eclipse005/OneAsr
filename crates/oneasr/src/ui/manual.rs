@@ -125,6 +125,11 @@ const SECTIONS: &[ManualSection] = &[
                 meta: L::M_META_BACKEND,
             },
             ManualField {
+                label: L::S_BATCH,
+                body: L::M_SET_BATCH,
+                meta: L::M_META_BATCH,
+            },
+            ManualField {
                 label: L::SETTINGS_RESIDENT,
                 body: L::M_SET_RESIDENT,
                 meta: L::M_META_RESIDENT,
@@ -597,7 +602,7 @@ mod tests {
     fn manual_covers_every_settings_section() {
         assert_eq!(ManualTab::ALL.len(), 3);
         assert_eq!(SECTIONS.len(), 4);
-        assert_eq!(SECTIONS.iter().map(|s| s.fields.len()).sum::<usize>(), 24);
+        assert_eq!(SECTIONS.iter().map(|s| s.fields.len()).sum::<usize>(), 25);
         for section in SECTIONS {
             assert!(!section.fields.is_empty());
             for field in section.fields {

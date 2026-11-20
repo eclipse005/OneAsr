@@ -6,8 +6,6 @@ pub const DUR_POPOVER: Duration = Duration::from_millis(180);
 
 pub const DUR_LAYER: Duration = Duration::from_millis(240);
 
-pub const DUR_DIALOG: Duration = Duration::from_millis(260);
-
 pub const STAGGER_STATS: Duration = Duration::from_millis(20);
 
 pub const EASE_OUT: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);
@@ -64,7 +62,6 @@ mod tests {
         ("DUR_MICRO", DUR_MICRO),
         ("DUR_POPOVER", DUR_POPOVER),
         ("DUR_LAYER", DUR_LAYER),
-        ("DUR_DIALOG", DUR_DIALOG),
     ];
 
     #[test]

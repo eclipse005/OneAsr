@@ -290,10 +290,6 @@ pub(crate) struct OneAsrApp {
 
     pub(crate) queue_focus: FocusHandle,
 
-    pub(crate) confirm_focus: FocusHandle,
-
-    pub(crate) confirm_return: Option<FocusHandle>,
-
     pub(crate) queue_scroll: VirtualListScrollHandle,
 
     pub(crate) transcript_scroll: VirtualListScrollHandle,
@@ -387,13 +383,89 @@ pub(crate) struct OneAsrApp {
 
     batch: Option<BatchState>,
 
-    pub(crate) confirm: Option<Confirm>,
-
-    advanced: bool,
-
     run_started: Option<std::time::Instant>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
+}
+
+pub(crate) fn open_confirm_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    app: WeakEntity<OneAsrApp>,
+    confirm: Confirm,
+) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    let Confirm {
+        kind,
+        title,
+        body,
+        primary,
+        secondary,
+        cancel,
+        primary_danger,
+        secondary_danger,
+    } = confirm;
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+        use gpui_kit::component::dialog::{DialogEntrance, DialogFooter};
+
+        let alert = alert
+            .centered()
+            .entrance(DialogEntrance::Fade)
+            .width(px(460.))
+            .title(SharedString::from(title.clone()))
+            .description(SharedString::from(body.clone()));
+        if let Some(secondary_label) = secondary.clone() {
+            let discard_app = app.clone();
+            let commit_app = app.clone();
+            let commit_kind = kind.clone();
+            let mut commit = Button::new("confirm-commit").label(primary.clone());
+            commit = if primary_danger {
+                commit.danger()
+            } else {
+                commit.primary()
+            };
+            let mut discard = Button::new("confirm-discard").label(secondary_label);
+            discard = if secondary_danger {
+                discard.danger()
+            } else {
+                discard.secondary()
+            };
+            alert.close_button(true).footer(
+                DialogFooter::new()
+                    .child(discard.on_click(move |_, window, cx| {
+                        let _ = discard_app.update(cx, |this, cx| this.quit_discard(cx));
+                        window.close_dialog(cx);
+                    }))
+                    .child(commit.on_click(move |_, window, cx| {
+                        let kind = commit_kind.clone();
+                        let _ = commit_app.update(cx, |this, cx| {
+                            this.apply_confirm(window, cx, kind);
+                        });
+                        window.close_dialog(cx);
+                    })),
+            )
+        } else {
+            let app = app.clone();
+            let kind = kind.clone();
+            alert
+                .confirm()
+                .ok_text(primary.clone())
+                .ok_variant(if primary_danger {
+                    ButtonVariant::Danger
+                } else {
+                    ButtonVariant::Primary
+                })
+                .cancel_text(cancel.clone())
+                .on_ok(move |_, window, cx| {
+                    let kind = kind.clone();
+                    let _ = app.update(cx, |this, cx| this.apply_confirm(window, cx, kind));
+                    true
+                })
+        }
+    });
 }
 
 pub(crate) fn reconcile_hotword_group(
@@ -586,8 +658,6 @@ impl OneAsrApp {
         let mut app = Self {
             focus: cx.focus_handle(),
             queue_focus: cx.focus_handle(),
-            confirm_focus: cx.focus_handle(),
-            confirm_return: None,
             queue_scroll: VirtualListScrollHandle::new(),
             transcript_scroll: VirtualListScrollHandle::new(),
             history_scroll: VirtualListScrollHandle::new(),
@@ -638,8 +708,6 @@ impl OneAsrApp {
             history_query: String::new(),
             history_export: None,
             batch: None,
-            confirm: None,
-            advanced: false,
             run_started: None,
             tx,
             rx,
@@ -793,21 +861,27 @@ impl OneAsrApp {
                         let _ = this.update(cx, |_, cx| crate::tray::show_window(cx));
                     }
                     Some(crate::tray::TrayCommand::Quit) => {
-                        let quit_now = this.update(cx, |this, cx| match this.close_guard() {
-                            Some(confirm) => {
-                                this.confirm = Some(confirm);
-                                crate::tray::show_window(cx);
-                                cx.notify();
-                                false
-                            }
-                            None => {
-                                crate::tray::shutdown();
-                                cx.quit();
-                                true
-                            }
+                        let guard = this.update(cx, |this, cx| {
+                            crate::tray::show_window(cx);
+                            this.close_guard()
                         });
-                        if quit_now.unwrap_or(true) {
-                            break;
+                        match guard {
+                            Ok(Some(confirm)) => {
+                                let app = this.clone();
+                                if let Some(handle) = crate::tray::window_handle() {
+                                    let _ = handle.update(cx, move |_root, window, cx| {
+                                        open_confirm_dialog(window, cx, app.clone(), confirm);
+                                    });
+                                }
+                            }
+                            Ok(None) => {
+                                let _ = this.update(cx, |_, cx| {
+                                    crate::tray::shutdown();
+                                    cx.quit();
+                                });
+                                break;
+                            }
+                            Err(_) => break,
                         }
                     }
                     None => {}
@@ -1150,7 +1224,6 @@ impl OneAsrApp {
         self.progress = None;
 
         self.batch = None;
-        self.advanced = true;
         self.save_queue();
     }
 
@@ -1558,10 +1631,7 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    pub(crate) fn request_polish(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.confirm.is_some() {
-            return;
-        }
+    pub(crate) fn request_polish(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .tasks
             .iter()
@@ -1571,19 +1641,22 @@ impl OneAsrApp {
         {
             return;
         }
-        self.confirm = Some(Confirm {
-            kind: ConfirmKind::Polish {
-                task: id.to_owned(),
+        self.present_confirm(
+            window,
+            cx,
+            Confirm {
+                kind: ConfirmKind::Polish {
+                    task: id.to_owned(),
+                },
+                title: crate::i18n::t(L::POLISH_TITLE).to_owned(),
+                body: crate::i18n::t(L::POLISH_BODY).to_owned(),
+                primary: crate::i18n::t(L::POLISH_OK).to_owned(),
+                secondary: None,
+                cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
+                primary_danger: false,
+                secondary_danger: false,
             },
-            title: crate::i18n::t(L::POLISH_TITLE).to_owned(),
-            body: crate::i18n::t(L::POLISH_BODY).to_owned(),
-            primary: crate::i18n::t(L::POLISH_OK).to_owned(),
-            secondary: None,
-            cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
-            primary_danger: false,
-            secondary_danger: false,
-        });
-        cx.notify();
+        );
     }
 
     fn polish_now(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1853,7 +1926,6 @@ impl OneAsrApp {
         let args = crate::app::runner::build_args(&self.settings, &task, &app_root);
         serve.run(&args);
         self.running_id = Some(id.to_owned());
-        self.advanced = false;
         self.run_started = Some(std::time::Instant::now());
         self.progress = Some(crate::i18n::t(L::TASK_PREPARING).to_owned());
         self.serve_idle = None;
@@ -2953,21 +3025,21 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    pub(crate) fn request_reset_default(&mut self, cx: &mut Context<Self>) {
-        if self.confirm.is_some() {
-            return;
-        }
-        self.confirm = Some(Confirm {
-            kind: ConfirmKind::ResetSettings,
-            title: crate::i18n::t(L::RESET_SETTINGS_TITLE).to_owned(),
-            body: crate::i18n::t(L::RESET_SETTINGS_BODY).to_owned(),
-            primary: crate::i18n::t(L::RESET_SETTINGS_OK).to_owned(),
-            secondary: None,
-            cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
-            primary_danger: true,
-            secondary_danger: false,
-        });
-        cx.notify();
+    pub(crate) fn request_reset_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.present_confirm(
+            window,
+            cx,
+            Confirm {
+                kind: ConfirmKind::ResetSettings,
+                title: crate::i18n::t(L::RESET_SETTINGS_TITLE).to_owned(),
+                body: crate::i18n::t(L::RESET_SETTINGS_BODY).to_owned(),
+                primary: crate::i18n::t(L::RESET_SETTINGS_OK).to_owned(),
+                secondary: None,
+                cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
+                primary_danger: true,
+                secondary_danger: false,
+            },
+        );
     }
 
     pub(crate) fn settings_reset_default(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -3144,17 +3216,8 @@ impl OneAsrApp {
         })
     }
 
-    pub(crate) fn confirm_cancel(&mut self, cx: &mut Context<Self>) {
-        if self.confirm.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn confirm_primary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(confirm) = self.confirm.take() else {
-            return;
-        };
-        match confirm.kind {
+    fn apply_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>, kind: ConfirmKind) {
+        match kind {
             ConfirmKind::Quit { running } => {
                 if self.has_unsaved() {
                     match self.save_all_dirty(cx) {
@@ -3184,16 +3247,19 @@ impl OneAsrApp {
         }
     }
 
-    pub(crate) fn confirm_secondary(&mut self, cx: &mut Context<Self>) {
-        let Some(confirm) = self.confirm.take() else {
-            return;
-        };
-        if matches!(confirm.kind, ConfirmKind::Quit { .. }) {
-            self.halt_run();
-            cx.quit();
-        } else {
-            cx.notify();
-        }
+    fn quit_discard(&mut self, cx: &mut Context<Self>) {
+        self.halt_run();
+        cx.quit();
+    }
+
+    pub(crate) fn present_confirm(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        confirm: Confirm,
+    ) {
+        let weak = cx.entity().downgrade();
+        open_confirm_dialog(window, cx, weak, confirm);
     }
 
     pub(crate) fn cancel_transcript_line(&mut self, cx: &mut Context<Self>) {
@@ -3320,9 +3386,6 @@ impl OneAsrApp {
 
     pub(crate) fn dismiss_overlays(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let mut changed = false;
-        if self.confirm.take().is_some() {
-            changed = true;
-        }
         if self.history_export.is_some() {
             self.history_export = None;
             changed = true;
@@ -3349,10 +3412,12 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    pub(crate) fn request_remove_hotword_group_of(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.confirm.is_some() {
-            return;
-        }
+    pub(crate) fn request_remove_hotword_group_of(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(group) = self.hotwords.groups.iter().find(|g| g.id == id) else {
             return;
         };
@@ -3362,19 +3427,22 @@ impl OneAsrApp {
             group.name.clone()
         };
         let words = oneasr_core::hotword::count_group_words(&group.words);
-        self.confirm = Some(Confirm {
-            kind: ConfirmKind::DeleteHotword {
-                group: id.to_owned(),
+        self.present_confirm(
+            window,
+            cx,
+            Confirm {
+                kind: ConfirmKind::DeleteHotword {
+                    group: id.to_owned(),
+                },
+                title: crate::i18n::t(L::HW_DELETE_TITLE).to_owned(),
+                body: crate::i18n::hotword_delete_body(&name, words),
+                primary: crate::i18n::t(L::HW_DELETE_OK).to_owned(),
+                secondary: None,
+                cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
+                primary_danger: true,
+                secondary_danger: false,
             },
-            title: crate::i18n::t(L::HW_DELETE_TITLE).to_owned(),
-            body: crate::i18n::hotword_delete_body(&name, words),
-            primary: crate::i18n::t(L::HW_DELETE_OK).to_owned(),
-            secondary: None,
-            cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
-            primary_danger: true,
-            secondary_danger: false,
-        });
-        cx.notify();
+        );
     }
 
     fn remove_hotword_group_now(&mut self, id: &str, cx: &mut Context<Self>) {

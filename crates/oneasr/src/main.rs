@@ -171,10 +171,8 @@ fn main() {
                                 };
                                 let guard = app.read_with(cx, |app, _| app.close_guard());
                                 if let Some(confirm) = guard {
-                                    app.update(cx, |app, cx| {
-                                        app.confirm = Some(confirm);
-                                        cx.notify();
-                                    });
+                                    let weak_app = app.downgrade();
+                                    crate::app::open_confirm_dialog(window, cx, weak_app, confirm);
                                     false
                                 } else {
                                     cx.quit();

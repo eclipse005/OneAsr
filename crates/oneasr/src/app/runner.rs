@@ -70,6 +70,10 @@ pub fn build_args(settings: &Settings, task: &Task, app_root: &Path) -> Vec<Stri
         args.push("--max-new-tokens".into());
         args.push(settings.max_new_tokens.to_string());
     }
+    if script.is_none() {
+        args.push("--batch".into());
+        args.push(settings.asr_batch_clamped().to_string());
+    }
 
     if settings.output_txt {
         args.push("--txt".into());
@@ -296,6 +300,18 @@ mod tests {
         for needle in ["--input", "--app-root", "--language", "--events=json"] {
             assert!(args.iter().any(|a| a == needle), "缺少 {needle}");
         }
+        assert!(
+            args.windows(2).any(|w| w == ["--batch", "1"]),
+            "默认批大小要传给 CLI: {args:?}"
+        );
+    }
+
+    #[test]
+    fn transcribe_passes_a_raised_batch() {
+        let mut s = settings();
+        s.asr_batch = 4;
+        let args = build_args(&s, &task(), Path::new("C:/app"));
+        assert!(args.windows(2).any(|w| w == ["--batch", "4"]), "{args:?}");
     }
 
     #[test]
@@ -353,6 +369,10 @@ mod tests {
             "{args:?}"
         );
         assert!(!args.iter().any(|a| a == "--hotword-group"));
+        assert!(
+            !args.iter().any(|a| a == "--batch"),
+            "对齐不读转写批大小: {args:?}"
+        );
     }
 
     #[test]

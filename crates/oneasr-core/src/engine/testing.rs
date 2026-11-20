@@ -173,6 +173,18 @@ impl AsrEngine for FakeAsr {
             stop_reason: StopReason::Eos,
         })
     }
+
+    fn transcribe_batch(
+        &self,
+        items: &[TranscribeRequest<'_>],
+    ) -> Result<Vec<Transcript>, EngineError> {
+        self.log.push(format!("asr.batch {}", items.len()));
+        items
+            .iter()
+            .copied()
+            .map(|req| self.transcribe(req))
+            .collect()
+    }
 }
 
 impl Drop for FakeAsr {

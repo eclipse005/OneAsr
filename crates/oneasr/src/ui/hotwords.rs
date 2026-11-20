@@ -449,11 +449,12 @@ fn rename_popover(app: &OneAsrApp, id: &str, name: &str, cx: &mut Context<OneAsr
         }
     });
     let id_delete = id.to_owned();
-    let delete: ClickHandler = std::rc::Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        cx.stop_propagation();
-        this.hotword_rename = None;
-        this.request_remove_hotword_group_of(&id_delete, cx);
-    }));
+    let delete: ClickHandler =
+        std::rc::Rc::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            this.hotword_rename = None;
+            this.request_remove_hotword_group_of(&id_delete, window, cx);
+        }));
     let escape = std::rc::Rc::new(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
         if ev.keystroke.key.eq_ignore_ascii_case("escape") {
             this.cancel_rename_hotword_group(cx);

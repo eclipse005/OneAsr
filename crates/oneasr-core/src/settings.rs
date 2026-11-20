@@ -17,6 +17,14 @@ pub const CHUNK_TARGET_MAX_SEC: u32 = 180;
 
 pub const CHUNK_TARGET_DEFAULT_SEC: u32 = 60;
 
+/// 一次送进识别模型一起解码的段数。1 是逐段路径，也是默认值。
+/// 上限跟引擎的槽位数一致（再大只多占显存，不会更快）。
+pub const ASR_BATCH_MIN: usize = 1;
+
+pub const ASR_BATCH_MAX: usize = 32;
+
+pub const ASR_BATCH_DEFAULT: usize = 1;
+
 pub const CHUNK_TARGET_PRESETS: &[(u32, &str)] = &[
     (30, "30"),
     (60, "60"),
@@ -28,6 +36,11 @@ pub const CHUNK_TARGET_PRESETS: &[(u32, &str)] = &[
 #[inline]
 pub fn clamp_chunk_target_seconds(value: u32) -> u32 {
     value.clamp(CHUNK_TARGET_MIN_SEC, CHUNK_TARGET_MAX_SEC)
+}
+
+#[inline]
+pub fn clamp_asr_batch(value: usize) -> usize {
+    value.clamp(ASR_BATCH_MIN, ASR_BATCH_MAX)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +79,10 @@ pub struct Settings {
 
     #[serde(default = "default_chunk_target_seconds")]
     pub chunk_target_seconds: u32,
+
+    /// 一次一起解码的段数。旧配置没有这个字段时按 1 读回来。
+    #[serde(default = "default_asr_batch")]
+    pub asr_batch: usize,
 
     #[serde(default)]
     pub resident_models: bool,
@@ -141,6 +158,10 @@ fn default_chunk_target_seconds() -> u32 {
     CHUNK_TARGET_DEFAULT_SEC
 }
 
+fn default_asr_batch() -> usize {
+    ASR_BATCH_DEFAULT
+}
+
 fn default_output_dir() -> PathBuf {
     paths::default_output_dir()
 }
@@ -194,6 +215,7 @@ impl Default for Settings {
             ui_language: default_ui_language(),
             subtitle_length_preset: default_subtitle_length_preset(),
             chunk_target_seconds: default_chunk_target_seconds(),
+            asr_batch: default_asr_batch(),
             output_dir: default_output_dir(),
             save_next_to_source: default_save_next_to_source(),
             output_srt: default_output_srt(),
@@ -314,6 +336,7 @@ impl Settings {
             notes.push(format!("invalid ui_language -> {}", self.ui_language));
         }
         self.chunk_target_seconds = clamp_chunk_target_seconds(self.chunk_target_seconds);
+        self.asr_batch = clamp_asr_batch(self.asr_batch);
         self.normalize_output_dir();
 
         if self.sound
@@ -458,6 +481,10 @@ impl Settings {
     #[inline]
     pub fn chunk_target_seconds_clamped(&self) -> u32 {
         clamp_chunk_target_seconds(self.chunk_target_seconds)
+    }
+
+    pub fn asr_batch_clamped(&self) -> usize {
+        clamp_asr_batch(self.asr_batch)
     }
 
     #[inline]
@@ -1139,6 +1166,28 @@ mod tests {
         s.chunk_target_seconds = 90;
         s.normalize();
         assert_eq!(s.chunk_target_seconds, 90);
+    }
+
+    #[test]
+    fn default_asr_batch_is_one_and_normalize_clamps_it() {
+        assert_eq!(Settings::default().asr_batch, ASR_BATCH_DEFAULT);
+        assert_eq!(ASR_BATCH_DEFAULT, 1);
+
+        let bare: Settings = serde_json::from_str("{}").expect("empty object uses field defaults");
+        assert_eq!(bare.asr_batch, 1, "旧配置没有 asr_batch 时必须是 1");
+
+        let mut s = Settings {
+            asr_batch: 0,
+            ..Settings::default()
+        };
+        s.normalize();
+        assert_eq!(s.asr_batch, ASR_BATCH_MIN);
+        s.asr_batch = 100;
+        s.normalize();
+        assert_eq!(s.asr_batch, ASR_BATCH_MAX);
+        s.asr_batch = 4;
+        s.normalize();
+        assert_eq!(s.asr_batch, 4);
     }
 
     #[test]

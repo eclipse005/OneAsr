@@ -110,8 +110,6 @@ pub mod size {
 
     pub const NAV_ICON: f32 = 20.0;
 
-    pub const STATUS_BAR: f32 = 28.0;
-
     pub const BANNER: f32 = 48.0;
 
     pub const ROW_2: f32 = 56.0;

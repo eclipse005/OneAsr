@@ -201,6 +201,13 @@ pub fn model_incomplete(role: Str, missing: &str, dir: &str) -> String {
     }
 }
 
+pub fn asr_batch_short(got: usize, want: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("批转写返回 {got} 段，期望 {want} 段"),
+        UiLang::En => format!("batch transcription returned {got} segments, expected {want}"),
+    }
+}
+
 pub fn asr_span_incomplete(start: f64, end: f64) -> String {
     match ui_lang() {
         UiLang::Zh => format!(
@@ -574,6 +581,9 @@ transcribe options:
   --preset <short|standard|loose>
                            Subtitle length preset (default: standard)
   --max-new-tokens <n>     ASR decode ceiling (default: settings / 2048)
+  --batch <1-32>           Segments transcribed together (default: 1). Raise
+                           it for higher GPU utilization; VRAM grows with it.
+                           A CPU run stays at one segment
   --output <path>          Copy the primary result (SRT, else TXT) to this path
   --output-dir <dir>       Directory for all enabled outputs (default: {data-root}/output).
                            With --save-next-to-source this is only the fallback
@@ -830,6 +840,8 @@ transcribe 选项：
   --preset <short|standard|loose>
                            字幕长度预设（默认 standard）
   --max-new-tokens <n>     转写解码上限（默认取设置 / 2048）
+  --batch <1-32>           按显卡调整一次一起转写的段数（默认 1）。加大能
+                           提高显卡利用率，也更占显存。CPU 仍一段一段转
   --output <路径>          把主产物（SRT，没有则 TXT）复制到该路径
   --output-dir <目录>      所有启用格式的输出目录（默认 {data-root}/output）；
                            配合 --save-next-to-source 时只作兜底
@@ -1193,6 +1205,13 @@ pub fn cli_flag_not_number(flag: &str) -> String {
     }
 }
 
+pub fn cli_batch_invalid() -> String {
+    match ui_lang() {
+        UiLang::Zh => "--batch 必须是 1 到 32 的整数".to_string(),
+        UiLang::En => "--batch must be an integer from 1 to 32".to_string(),
+    }
+}
+
 pub fn cli_end_before_start() -> &'static str {
     match ui_lang() {
         UiLang::Zh => "--end 必须大于 --start",
@@ -1506,8 +1525,11 @@ pub fn cli_run_flags_decode(
     chunk: u32,
     backend: &str,
     max_new_tokens: usize,
+    batch: usize,
 ) -> String {
-    format!("lang={lang} chunk={chunk}s backend={backend} max_new_tokens={max_new_tokens}")
+    format!(
+        "lang={lang} chunk={chunk}s backend={backend} max_new_tokens={max_new_tokens} batch={batch}"
+    )
 }
 
 pub fn cli_run_flags_output(srt: bool, txt: bool, script: &str) -> String {
@@ -1718,6 +1740,29 @@ mod tests {
         let s = Str::new("设置", "Settings");
         assert_eq!(s.get(UiLang::Zh), "设置");
         assert_eq!(s.get(UiLang::En), "Settings");
+    }
+
+    #[test]
+    fn cli_help_documents_batch() {
+        let zh = with_ui_lang(UiLang::Zh, cli_help);
+        let en = with_ui_lang(UiLang::En, cli_help);
+        assert!(
+            zh.contains("--batch <1-32>") && zh.contains("显卡利用率"),
+            "{zh}"
+        );
+        assert!(
+            en.contains("--batch <1-32>") && en.contains("GPU utilization"),
+            "{en}"
+        );
+        with_ui_lang(UiLang::Zh, || {
+            assert_eq!(cli_batch_invalid(), "--batch 必须是 1 到 32 的整数");
+        });
+        with_ui_lang(UiLang::En, || {
+            assert_eq!(
+                cli_batch_invalid(),
+                "--batch must be an integer from 1 to 32"
+            );
+        });
     }
 
     #[test]
@@ -2015,8 +2060,8 @@ mod tests {
         for lang in [UiLang::Zh, UiLang::En] {
             with_ui_lang(lang, || {
                 assert_eq!(
-                    cli_run_flags_decode("zh", 60, "auto", 2048),
-                    "lang=zh chunk=60s backend=auto max_new_tokens=2048"
+                    cli_run_flags_decode("zh", 60, "auto", 2048, 1),
+                    "lang=zh chunk=60s backend=auto max_new_tokens=2048 batch=1"
                 );
                 assert_eq!(
                     cli_run_flags_output(true, false, "原文"),

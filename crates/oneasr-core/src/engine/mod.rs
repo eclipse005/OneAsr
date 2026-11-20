@@ -114,6 +114,19 @@ pub struct AlignedToken {
 
 pub trait AsrEngine {
     fn transcribe(&self, req: TranscribeRequest<'_>) -> Result<Transcript, EngineError>;
+
+    /// 一次解码多段。默认逐段调用 [`Self::transcribe`]，结果顺序与 `items` 一致。
+    /// 真正一起上显卡的实现覆写它；段数不足 2 时没有东西可并。
+    fn transcribe_batch(
+        &self,
+        items: &[TranscribeRequest<'_>],
+    ) -> Result<Vec<Transcript>, EngineError> {
+        items
+            .iter()
+            .copied()
+            .map(|req| self.transcribe(req))
+            .collect()
+    }
 }
 
 pub trait RoughAsr {

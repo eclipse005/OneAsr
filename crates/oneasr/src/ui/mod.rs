@@ -1,4 +1,3 @@
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
@@ -8,7 +7,6 @@ use crate::i18n::{L, t};
 
 pub mod btn;
 pub mod chrome;
-pub mod confirm;
 pub mod guide;
 mod guide_models;
 pub mod history;
@@ -172,19 +170,6 @@ impl Render for OneAsrApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
 
-        if self.confirm.is_some() {
-            if self.confirm_return.is_none() {
-                self.confirm_return = window.focused(cx);
-                self.confirm_focus.focus(window, cx);
-            }
-        } else if let Some(prev) = self.confirm_return.take() {
-            window.focus(&prev, cx);
-        }
-        let overlay = if self.confirm.is_some() {
-            Some(confirm::render(self, window, cx))
-        } else {
-            None
-        };
         div()
             .id("oneasr-root")
             .relative()
@@ -192,55 +177,26 @@ impl Render for OneAsrApp {
             .on_action(cx.listener(|this, _: &crate::DismissOverlays, window, cx| {
                 this.dismiss_overlays(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &crate::SelectPrevRow, _, cx| {
-                if this.confirm.is_none() {
-                    this.select_prev_row(cx)
-                }
-            }))
-            .on_action(cx.listener(|this, _: &crate::SelectNextRow, _, cx| {
-                if this.confirm.is_none() {
-                    this.select_next_row(cx)
-                }
-            }))
-            .on_action(cx.listener(|this, _: &crate::StartSelectedRow, _, cx| {
-                if this.confirm.is_none() {
-                    this.start_selected_row(cx)
-                }
-            }))
-            .on_action(cx.listener(|this, _: &crate::DeleteSelectedRow, _, cx| {
-                if this.confirm.is_none() {
+            .on_action(
+                cx.listener(|this, _: &crate::SelectPrevRow, _, cx| this.select_prev_row(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::SelectNextRow, _, cx| this.select_next_row(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::StartSelectedRow, _, cx| this.start_selected_row(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::DeleteSelectedRow, _, cx| {
                     this.delete_selected_row(cx)
-                }
-            }))
-            .on_action(cx.listener(|this, _: &crate::AddMedia, _, cx| {
-                if this.confirm.is_none() {
-                    this.pick_files(cx)
-                }
-            }))
-            .on_action(cx.listener(|this, _: &crate::StartAllRows, _, cx| {
-                if this.confirm.is_none() {
-                    this.start_all(cx)
-                }
-            }))
-            .on_action(cx.listener(|this, _: &crate::SaveDirty, _, cx| {
-                if this.confirm.is_none() {
-                    this.save_shortcut(cx)
-                }
-            }))
-            .on_action(cx.listener(|this, _: &crate::UndoLast, _, cx| {
-                if this.confirm.is_none() {
-                    this.undo_last(cx)
-                }
-            }))
+                }),
+            )
+            .on_action(cx.listener(|this, _: &crate::AddMedia, _, cx| this.pick_files(cx)))
+            .on_action(cx.listener(|this, _: &crate::StartAllRows, _, cx| this.start_all(cx)))
+            .on_action(cx.listener(|this, _: &crate::SaveDirty, _, cx| this.save_shortcut(cx)))
+            .on_action(cx.listener(|this, _: &crate::UndoLast, _, cx| this.undo_last(cx)))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let k = &ev.keystroke;
-                if this.confirm.is_some() {
-                    if k.key.eq_ignore_ascii_case("escape") {
-                        this.dismiss_overlays(window, cx);
-                    }
-                    cx.stop_propagation();
-                    return;
-                }
                 if k.modifiers.control
                     && !k.modifiers.shift
                     && !k.modifiers.alt
@@ -263,9 +219,7 @@ impl Render for OneAsrApp {
             .text_color(ink.fg)
             .can_drop(|drag, _, _| drag.is::<ExternalPaths>())
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                if this.confirm.is_none() {
-                    this.add_paths(paths.paths().to_vec(), cx);
-                }
+                this.add_paths(paths.paths().to_vec(), cx);
             }))
             .drag_over::<ExternalPaths>(move |style, _, _, _| {
                 style.border_2().border_color(ink.accent)
@@ -281,7 +235,6 @@ impl Render for OneAsrApp {
                     .child(self.canvas(window, cx)),
             )
             .child(chrome::status_bar(self, cx))
-            .when_some(overlay, |this, overlay| this.child(overlay))
     }
 }
 
@@ -325,11 +278,6 @@ impl OneAsrApp {
                     .flex()
                     .flex_col()
                     .child(content)
-                    .with_animation(
-                        ElementId::Name(format!("screen-enter-{:?}", self.screen).into()),
-                        crate::design::motion::enter(crate::design::motion::DUR_LAYER),
-                        |this, p| this.opacity(p),
-                    )
                     .into_any_element();
 
                 if matches!(self.screen, Screen::Queue) {

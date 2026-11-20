@@ -243,6 +243,18 @@ fn run_transcribe(args: &[String], shared: Option<&ServeState>) -> Result<(), i3
         .unwrap_or(60);
     let backend = arg(args, "--backend").unwrap_or_else(|| "auto".into());
     let max_new_tokens = arg(args, "--max-new-tokens").and_then(|s| s.parse().ok());
+    let asr_batch = match arg(args, "--batch") {
+        None => None,
+        Some(raw) => match raw.parse::<usize>() {
+            Ok(n) if (oneasr_core::ASR_BATCH_MIN..=oneasr_core::ASR_BATCH_MAX).contains(&n) => {
+                Some(n)
+            }
+            _ => {
+                eprintln!("{}", i18n::cli_batch_invalid());
+                return Err(2);
+            }
+        },
+    };
     let output_copy = arg(args, "--output").map(PathBuf::from);
     let words_json = arg(args, "--words-json").map(PathBuf::from);
     let want_txt = flag(args, "--txt");
@@ -284,6 +296,9 @@ fn run_transcribe(args: &[String], shared: Option<&ServeState>) -> Result<(), i3
     settings.backend = backend;
     if let Some(n) = max_new_tokens {
         settings.max_new_tokens = n;
+    }
+    if let Some(n) = asr_batch {
+        settings.asr_batch = n;
     }
     settings.output_txt = want_txt;
     settings.output_ass = want_ass;
@@ -411,6 +426,7 @@ fn run_transcribe(args: &[String], shared: Option<&ServeState>) -> Result<(), i3
             settings.chunk_target_seconds,
             &settings.backend,
             settings.max_new_tokens,
+            settings.asr_batch_clamped(),
         ),
         i18n::cli_run_flags_output(
             settings.output_srt,

@@ -88,7 +88,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             .child(field(
                 &ink,
                 t(L::S_UI_LANG),
-                t(L::S_UI_LANG_DESC),
                 seg3(
                     "ui-lang",
                     [t(L::S_UI_LANG_SYSTEM), t(L::S_UI_LANG_ZH), "English"],
@@ -116,22 +115,16 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             .child(field(
                 &ink,
                 t(L::S_DEFAULT_LANG),
-                t(L::S_DEFAULT_LANG_DESC),
                 div()
                     .flex()
                     .items_center()
                     .child(default_language_menu(s, cx)),
             ))
-            .child(switch_row(
-                t(L::S_SOUND),
-                t(L::S_SOUND_DESC),
-                s.sound,
-                cx,
-                |this, on, cx| this.update_settings(cx, |s| s.sound = on),
-            ))
+            .child(switch_row(t(L::S_SOUND), s.sound, cx, |this, on, cx| {
+                this.update_settings(cx, |s| s.sound = on)
+            }))
             .child(switch_row(
                 t(L::S_TRAY),
-                t(L::S_TRAY_DESC),
                 s.close_to_tray,
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.close_to_tray = on),
@@ -139,7 +132,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             .child(field(
                 &ink,
                 t(L::S_BACKEND),
-                t(L::S_BACKEND_DESC),
                 seg3(
                     "backend",
                     [t(L::S_AUTO), "GPU", "CPU"],
@@ -159,9 +151,9 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
                     },
                 ),
             ))
+            .child(field(&ink, t(L::S_BATCH), batch_stepper(s.asr_batch, cx)))
             .child(switch_row(
                 t(L::SETTINGS_RESIDENT),
-                t(L::SETTINGS_RESIDENT_HINT),
                 s.resident_models,
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.resident_models = on),
@@ -183,7 +175,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             .flex_col()
             .child(switch_row(
                 t(L::S_ALONGSIDE),
-                t(L::S_ALONGSIDE_DESC),
                 s.save_next_to_source,
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.save_next_to_source = on),
@@ -199,7 +190,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             .child(field(
                 &ink,
                 t(L::S_FORMATS),
-                t(L::S_KEEP_ONE),
                 div()
                     .flex()
                     .items_center()
@@ -228,7 +218,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             ))
             .child(switch_row(
                 t(L::S_POLISH),
-                t(L::S_POLISH_DESC),
                 s.subtitle_beautify,
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.subtitle_beautify = on),
@@ -237,7 +226,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
                 this.child(field(
                     &ink,
                     t(L::S_HAN),
-                    t(L::S_HAN_DESC),
                     seg2(
                         "text-script",
                         [t(L::S_HAN_SIMPLIFIED), t(L::S_HAN_TRADITIONAL)],
@@ -255,7 +243,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             .child(field(
                 &ink,
                 t(L::S_SEGMENT),
-                t(L::S_SEGMENT_DESC),
                 seg3(
                     "preset",
                     [t(L::S_SEG_SHORT), t(L::S_SEG_NORMAL), t(L::S_SEG_LOOSE)],
@@ -288,7 +275,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             .child(field(
                 &ink,
                 t(L::S_ASR_MODEL),
-                t(L::S_ASR_MODEL_DESC),
                 model_choice_row(
                     "settings-asr-model",
                     &ASR_MODEL_CHOICES,
@@ -308,13 +294,11 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             .child(form_row(
                 &ink,
                 t(L::S_ASR_STATE),
-                None,
                 download_row(app, DownloadTarget::Asr, &asr_status, cx),
             ))
             .child(field(
                 &ink,
                 t(L::S_ALIGN_MODEL),
-                t(L::S_ALIGN_DESC),
                 model_choice_row(
                     "settings-aligner",
                     &oneasr_core::ModelId::ALIGNER_CHOICES,
@@ -334,7 +318,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             .child(form_row(
                 &ink,
                 t(L::S_ALIGN_STATE),
-                None,
                 download_row(app, DownloadTarget::Aligner, &aligner_status, cx),
             ))
             .child(path_row_open(
@@ -346,7 +329,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             .child(form_row(
                 &ink,
                 t(L::S_SENSEVOICE_STATE),
-                None,
                 download_row(app, DownloadTarget::SenseVoice, &sensevoice_status, cx),
             )),
     );
@@ -364,7 +346,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             .child(field(
                 &ink,
                 t(L::S_CONFIG_FILE),
-                t(L::S_CONFIG_FILE_DESC),
                 div()
                     .flex()
                     .items_center()
@@ -391,7 +372,6 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             .child(field(
                 &ink,
                 t(L::S_TASK_LOG),
-                t(L::S_TASK_LOG_DESC),
                 div()
                     .flex()
                     .items_center()
@@ -437,11 +417,10 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             .child(form_row(
                 &ink,
                 t(L::S_RESET_LABEL),
-                Some(t(L::S_RESET_DESC)),
                 btn::ghost("settings-reset")
                     .label(t(L::S_RESET))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.request_reset_default(cx);
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.request_reset_default(window, cx);
                     })),
             )),
     );
@@ -465,10 +444,28 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
                 .gap(px(space::S4))
                 .track_scroll(&app.settings_scroll)
                 .overflow_y_scroll()
-                .child(div().flex_1().min_w(px(700.0)).child(general))
-                .child(div().flex_1().min_w(px(700.0)).child(output))
-                .child(div().flex_1().min_w(px(700.0)).child(models))
-                .child(div().flex_1().min_w(px(700.0)).child(system)),
+                // 宽窗口两列。模型比通用高，按行对调会在通用底下空出一块，
+                // 所以左列是通用、输出，右列是模型、系统。窄窗口仍自上而下单列。
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(700.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(space::S4))
+                        .child(general)
+                        .child(output),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(700.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(space::S4))
+                        .child(models)
+                        .child(system),
+                ),
         )
         .child(Scrollbar::vertical(&app.settings_scroll))
         .into_any_element()
@@ -550,12 +547,7 @@ fn model_choice_row(
     )
 }
 
-fn form_row(
-    ink: &Ink,
-    label: &'static str,
-    _hint: Option<&'static str>,
-    control: impl IntoElement,
-) -> Div {
+fn form_row(ink: &Ink, label: &'static str, control: impl IntoElement) -> Div {
     div()
         .flex()
         .items_center()
@@ -582,8 +574,56 @@ fn form_row(
         )
 }
 
-fn field(ink: &Ink, label: &'static str, hint: &'static str, control: impl IntoElement) -> Div {
-    form_row(ink, label, Some(hint), control)
+fn field(ink: &Ink, label: &'static str, control: impl IntoElement) -> Div {
+    form_row(ink, label, control)
+}
+
+fn batch_stepper(value: usize, cx: &mut Context<OneAsrApp>) -> Div {
+    let shown = oneasr_core::clamp_asr_batch(value);
+    let at_min = shown <= oneasr_core::ASR_BATCH_MIN;
+    let at_max = shown >= oneasr_core::ASR_BATCH_MAX;
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(space::S2))
+        .child(
+            btn::ghost("asr-batch-less")
+                .small()
+                .label("−")
+                .disabled(at_min)
+                .accessibility_label(t(L::S_BATCH_LESS))
+                .tooltip(t(L::S_BATCH_LESS))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.update_settings(cx, |s| {
+                        let current = oneasr_core::clamp_asr_batch(s.asr_batch);
+                        s.asr_batch = current.saturating_sub(1).max(oneasr_core::ASR_BATCH_MIN);
+                    });
+                })),
+        )
+        .child(
+            div()
+                .w(px(size::CONTROL_FIELD_INNER))
+                .flex_shrink_0()
+                .text_center()
+                .text_size(px(fs::BODY))
+                .font_features(crate::design::tabular())
+                .child(shown.to_string()),
+        )
+        .child(
+            btn::ghost("asr-batch-more")
+                .small()
+                .label("+")
+                .disabled(at_max)
+                .accessibility_label(t(L::S_BATCH_MORE))
+                .tooltip(t(L::S_BATCH_MORE))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.update_settings(cx, |s| {
+                        let current = oneasr_core::clamp_asr_batch(s.asr_batch);
+                        s.asr_batch = (current + 1).min(oneasr_core::ASR_BATCH_MAX);
+                    });
+                })),
+        )
 }
 
 fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
@@ -652,7 +692,6 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
     field(
         &ink,
         t(L::S_UPDATE),
-        t(L::S_UPDATE_DESC),
         div()
             .flex()
             .items_center()
@@ -671,7 +710,6 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
 
 fn switch_row(
     label: &'static str,
-    hint: &'static str,
     checked: bool,
     cx: &mut Context<OneAsrApp>,
     on_change: impl Fn(&mut OneAsrApp, bool, &mut Context<OneAsrApp>) + 'static,
@@ -681,12 +719,7 @@ fn switch_row(
         .checked(checked)
         .accessibility_label(label)
         .on_click(cx.listener(move |this, on: &bool, _, cx| on_change(this, *on, cx)));
-    form_row(
-        &ink,
-        label,
-        Some(hint),
-        div().flex().items_center().child(switch),
-    )
+    form_row(&ink, label, div().flex().items_center().child(switch))
 }
 
 fn path_row(
@@ -738,7 +771,6 @@ fn path_row_inner(
     form_row(
         &ink,
         label,
-        None,
         div()
             .flex()
             .items_center()

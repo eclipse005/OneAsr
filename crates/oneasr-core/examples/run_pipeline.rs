@@ -9,7 +9,7 @@ use oneasr_core::{
 fn usage() -> ! {
     eprintln!(
         "Usage: run_pipeline --input <media> [--app-root <dir>] [--language zh] \
-         [--chunk-seconds 60] [--backend gpu|cpu|auto] [--max-new-tokens N] [--output <srt>]\n\
+         [--chunk-seconds 60] [--backend gpu|cpu|auto] [--max-new-tokens N] [--batch 1] [--output <srt>]\n\
          Prefer: cargo run -p oneasr-core --release --bin oneasr-cli -- transcribe ..."
     );
     std::process::exit(2);
@@ -35,6 +35,7 @@ fn main() {
         .unwrap_or(60);
     let backend = arg_value(&args, "--backend").unwrap_or_else(|| "auto".into());
     let max_new_tokens = arg_value(&args, "--max-new-tokens").and_then(|s| s.parse().ok());
+    let asr_batch = arg_value(&args, "--batch").and_then(|s| s.parse().ok());
     let output_copy = arg_value(&args, "--output").map(PathBuf::from);
 
     let input_path = PathBuf::from(&input);
@@ -61,6 +62,9 @@ fn main() {
     if let Some(n) = max_new_tokens {
         settings.max_new_tokens = n;
     }
+    if let Some(n) = asr_batch {
+        settings.asr_batch = oneasr_core::clamp_asr_batch(n);
+    }
     let asr_06 = app_root_path.join("models").join("Qwen3-ASR-0.6B-hf");
     let align = app_root_path
         .join("models")
@@ -81,8 +85,12 @@ fn main() {
     eprintln!("asr:     {}", settings.asr_model_dir.display());
     eprintln!("align:   {}", settings.aligner_model_dir.display());
     eprintln!(
-        "lang={} chunk={}s backend={} max_new_tokens={}",
-        settings.language, settings.chunk_target_seconds, settings.backend, settings.max_new_tokens
+        "lang={} chunk={}s backend={} max_new_tokens={} batch={}",
+        settings.language,
+        settings.chunk_target_seconds,
+        settings.backend,
+        settings.max_new_tokens,
+        settings.asr_batch_clamped()
     );
 
     let media_name = input_path

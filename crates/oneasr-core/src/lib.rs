@@ -55,8 +55,9 @@ pub use paths::{
 };
 pub use runtime::{demote_current_thread, init_runtime};
 pub use settings::{
-    CHUNK_TARGET_DEFAULT_SEC, CHUNK_TARGET_MAX_SEC, CHUNK_TARGET_MIN_SEC, CHUNK_TARGET_PRESETS,
-    Settings, SettingsLoadReport, clamp_chunk_target_seconds,
+    ASR_BATCH_DEFAULT, ASR_BATCH_MAX, ASR_BATCH_MIN, CHUNK_TARGET_DEFAULT_SEC,
+    CHUNK_TARGET_MAX_SEC, CHUNK_TARGET_MIN_SEC, CHUNK_TARGET_PRESETS, Settings, SettingsLoadReport,
+    clamp_asr_batch, clamp_chunk_target_seconds,
 };
 pub use text_script::{TextScript, applies_to_language as script_applies_to_language};
 pub use timeline::{Cue, RenderOptions, Rendered, Timeline, TimelineWord, read_timeline, render};

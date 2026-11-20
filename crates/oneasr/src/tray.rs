@@ -108,6 +108,10 @@ pub fn set_window_handle(handle: gpui_kit::AnyWindowHandle) {
     let _ = WINDOW.set(handle);
 }
 
+pub fn window_handle() -> Option<gpui_kit::AnyWindowHandle> {
+    WINDOW.get().copied()
+}
+
 pub fn show_window(cx: &mut gpui_kit::App) {
     let Some(handle) = WINDOW.get() else {
         return;
