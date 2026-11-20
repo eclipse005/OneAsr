@@ -199,13 +199,12 @@ pub mod L {
         "No groups yet — use + in the top right",
     );
     pub const HW_GROUP_EMPTY: Str = Str::new("这一组还没有词", "This group has no words yet");
-    pub const HW_SET_DEFAULT: Str = Str::new("设为默认组", "Set as default");
-    pub const HW_DEFAULT_BADGE: Str = Str::new("默认组", "Default group");
-    pub const HW_DEFAULT_ENABLED: Str = Str::new("新任务默认用热词", "Bind new tasks by default");
-    pub const HW_DEFAULT_HINT: Str = Str::new(
-        "只影响新加入的任务；每行仍可单独改",
-        "Only new tasks; each row can still override",
+    pub const HW_SET_DEFAULT: Str = Str::new(
+        "设为默认组：新加入的任务自动用这组热词",
+        "Set as default; new tasks use this group",
     );
+    pub const HW_DEFAULT_CLEAR: Str = Str::new("取消默认组", "Unset as default group");
+    pub const HW_DEFAULT_BADGE: Str = Str::new("默认组", "Default group");
     pub const HW_MODEL_MISSING: Str = Str::new(
         "热词模型未就绪：SenseVoiceSmall",
         "Hotword model missing: SenseVoiceSmall",
@@ -633,8 +632,8 @@ pub mod L {
         "Pinyin recall catches Chinese proper nouns that sound alike (Chinese/Cantonese only).",
     );
     pub const M_F_HW_1: Str = Str::new(
-        "顶部 Tab 是词组；一组可设为新任务默认。",
-        "Tabs are groups; one can be the default for new tasks.",
+        "组名旁的星标设默认组；新加入的任务自动用它。",
+        "The star beside a group name marks the default that new tasks use.",
     );
     pub const M_F_HW_2: Str = Str::new(
         "逗号或换行可批量粘贴；× 删单个词。",

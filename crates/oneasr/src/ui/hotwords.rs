@@ -1,15 +1,13 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::component::Selectable;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
-use crate::app::{DownloadTarget, OneAsrApp};
+use crate::app::{DownloadTarget, OneAsrApp, hotword_group_is_default};
 use crate::design::ink;
 use crate::design::tokens::{fs, radius, size, space};
 use crate::i18n::{self, L, t};
@@ -34,18 +32,24 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         };
         let words = oneasr_core::hotword::count_group_words(&group.words);
         let group_id = group.id.clone();
+        let is_default = hotword_group_is_default(&app.hotwords, &group_id);
         let for_click = group_id.clone();
-        let mut tab = Tab::new()
+        let tab = Tab::new()
             .label(name.clone())
             .aria_label(i18n::hotword_group_words(&name, words))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.commit_rename_hotword_group(cx);
                 this.select_hotword_group(&for_click, cx);
             }));
+        let mut suffix = div()
+            .flex()
+            .items_center()
+            .gap(px(space::S1))
+            .child(default_star(&group_id, is_default, cx));
         if selected {
-            tab = tab.suffix(rename_popover(app, &group_id, &name, cx));
+            suffix = suffix.child(rename_popover(app, &group_id, &name, cx));
         }
-        tabs.push(tab);
+        tabs.push(tab.suffix(suffix));
     }
 
     let add_group = btn::ghost("hotwords-add-group")
@@ -161,7 +165,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     if let Some(banner) = banner {
         view = view.child(banner);
     }
-    view = view.child(tabs).child(meta_row(app, cx));
+    view = view.child(tabs);
     centered(
         view.child(
             div()
@@ -188,6 +192,32 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 }),
         ),
     )
+}
+
+fn default_star(group_id: &str, is_default: bool, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
+    let icon = if is_default {
+        Icon::new(IconName::StarFill).text_color(ink.accent)
+    } else {
+        Icon::new(IconName::Star)
+    };
+    let tip = if is_default {
+        t(L::HW_DEFAULT_CLEAR)
+    } else {
+        t(L::HW_SET_DEFAULT)
+    };
+    let id = group_id.to_owned();
+    btn::ghost(ElementId::Name(format!("hw-default-{group_id}").into()))
+        .small()
+        .icon(icon)
+        .toggled(is_default)
+        .accessibility_label(t(L::HW_DEFAULT_BADGE))
+        .tooltip(tip)
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            this.toggle_default_hotword_group_of(&id, cx);
+        }))
+        .into_any_element()
 }
 
 fn centered(view: Div) -> AnyElement {
@@ -275,64 +305,6 @@ fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Any
     }
 
     Some(bar.into_any_element())
-}
-
-fn meta_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
-    let ink = ink(cx);
-    let Some(current) = app.hotword_current() else {
-        return div();
-    };
-    let is_default = app.hotwords.default_group_id().as_deref() == Some(current.as_str());
-    let enabled = app.hotwords.default_group_enabled;
-    div()
-        .flex()
-        .items_center()
-        .gap(px(space::S2))
-        .flex_wrap()
-        .pb(px(space::S2))
-        .child(
-            btn::ghost("hw-default")
-                .small()
-                .icon(IconName::Star)
-                .label(if is_default {
-                    t(L::HW_DEFAULT_BADGE)
-                } else {
-                    t(L::HW_SET_DEFAULT)
-                })
-                .selected(is_default)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.toggle_default_hotword_group(cx);
-                })),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::S2))
-                .pl(px(space::S3))
-                .border_l_1()
-                .border_color(ink.border)
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(t(L::HW_DEFAULT_ENABLED)),
-                )
-                .child(
-                    Switch::new(ElementId::Name("hw-default-enabled".into()))
-                        .checked(enabled)
-                        .accessibility_label(t(L::HW_DEFAULT_ENABLED))
-                        .on_click(cx.listener(|this, on: &bool, _, cx| {
-                            this.set_default_hotword_enabled(*on, cx);
-                        })),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(t(L::HW_DEFAULT_HINT)),
-        )
 }
 
 pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {

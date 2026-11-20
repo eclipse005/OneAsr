@@ -480,6 +480,10 @@ pub(crate) fn reconcile_hotword_group(
     bound.filter(|id| hotwords.group_matches_language(id, language))
 }
 
+pub(crate) fn hotword_group_is_default(hotwords: &oneasr_core::HotwordStore, id: &str) -> bool {
+    hotwords.default_group_enabled && hotwords.default_group.as_deref() == Some(id)
+}
+
 pub(crate) fn next_selection(current: Option<usize>, len: usize, delta: isize) -> Option<usize> {
     if len == 0 {
         return None;
@@ -2193,9 +2197,10 @@ mod tests {
     use super::{Notice, NoticeKind};
     use super::{
         UNDO_WINDOW, UndoKind, broken_text, expand_dropped_dirs, first_screen,
-        history_query_active, hotword_load_failed, hotwords_need_save, is_current_run,
-        jumps_to_queue, next_selection, reconcile_hotword_group, restore_saved_settings,
-        script_target, settings_load_failed, snapshot_before_destructive, split_dropped, stem_key,
+        history_query_active, hotword_group_is_default, hotword_load_failed, hotwords_need_save,
+        is_current_run, jumps_to_queue, next_selection, reconcile_hotword_group,
+        restore_saved_settings, script_target, settings_load_failed, snapshot_before_destructive,
+        split_dropped, stem_key,
     };
     use crate::app::task::{Task, TaskStatus};
     use crate::ui::Screen;
@@ -2397,6 +2402,29 @@ mod tests {
         assert!(clear_needs_confirm(&rows), "排队中的行也会被清掉，必须确认");
         rows[0].status = TaskStatus::Processing;
         assert!(clear_needs_confirm(&rows));
+    }
+
+    #[test]
+    fn a_starred_group_only_counts_while_new_tasks_still_bind_it() {
+        use oneasr_core::HotwordGroup;
+        let mut store = oneasr_core::HotwordStore {
+            groups: vec![HotwordGroup {
+                id: "g1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(!hotword_group_is_default(&store, "g1"));
+
+        store.set_default_group(Some("g1"));
+        assert!(
+            !hotword_group_is_default(&store, "g1"),
+            "开关是关的老配置：新任务不绑，星标就不能显示成已点亮"
+        );
+
+        store.set_default_group_enabled(true, Some("g1"));
+        assert!(hotword_group_is_default(&store, "g1"));
+        assert!(!hotword_group_is_default(&store, "nope"));
     }
 
     #[test]
@@ -3363,23 +3391,13 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    pub(crate) fn toggle_default_hotword_group(&mut self, cx: &mut Context<Self>) {
-        let current = self.hotword_current();
-        let is_default = self.hotwords.default_group_id() == current;
-        let next = if is_default { None } else { current.as_deref() };
-        self.hotwords.set_default_group(next);
-
-        if next.is_some() {
-            self.hotwords.set_default_group_enabled(true, next);
+    pub(crate) fn toggle_default_hotword_group_of(&mut self, id: &str, cx: &mut Context<Self>) {
+        if hotword_group_is_default(&self.hotwords, id) {
+            self.hotwords.set_default_group(None);
+        } else {
+            self.hotwords.set_default_group(Some(id));
+            self.hotwords.set_default_group_enabled(true, Some(id));
         }
-        self.refresh_hotword_dirty();
-        cx.notify();
-    }
-
-    pub(crate) fn set_default_hotword_enabled(&mut self, on: bool, cx: &mut Context<Self>) {
-        let current = self.hotword_current();
-        self.hotwords
-            .set_default_group_enabled(on, current.as_deref());
         self.refresh_hotword_dirty();
         cx.notify();
     }
