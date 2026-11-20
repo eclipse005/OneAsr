@@ -124,14 +124,8 @@ impl ServeChild {
         let _ = self.write(&serde_json::json!({ "cmd": "release" }));
     }
 
-    /// 停：先让在跑的任务自己收尾，再让 serve 退出。
-    ///
-    /// `cancel` 把取消标记置上，任务在下一个解码步就返回，`shutdown` 之后的
-    /// `worker.join()` 才不会被整趟任务拖住；300 ms 内没退（比如正卡在打轴那一段）
-    /// 才强杀——已经落过的分块不受影响。
     pub fn kill(&mut self) {
         use std::io::Write as _;
-        let _ = self.write(&serde_json::json!({ "cmd": "cancel" }));
         if let Some(mut stdin) = self.stdin.take() {
             let bytes: &[u8] = b"{\"cmd\":\"shutdown\"}
 ";
