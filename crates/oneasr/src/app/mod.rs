@@ -568,7 +568,7 @@ fn settings_for_row(
     row.hotword_run = hotwords.resolve_run(task.hotword_group.as_deref(), &task.language, lang);
     // 挂文稿的任务一律走 CTC：指南、`start_blocker_for` 和 CLI 的 `align` 子命令
     // 都是这个口径，不能门禁查 CTC、真跑却用设置里选的那个。
-    if task.has_input_script() {
+    if task.has_script() {
         row.select_aligner_model(oneasr_core::ModelId::OmniAsrCtc300M);
     }
     row
@@ -746,7 +746,7 @@ impl OneAsrApp {
     }
 
     fn resume_hint_for(task: &Task, settings: &Settings) -> Option<String> {
-        let kind = if task.has_input_script() {
+        let kind = if task.has_script() {
             oneasr_core::task::TaskKind::Transcript
         } else {
             oneasr_core::task::TaskKind::Transcribe
@@ -1032,10 +1032,8 @@ impl OneAsrApp {
                 if let Some(st) = self
                     .tasks
                     .iter_mut()
-                    .find(|t| {
-                        t.id == id && t.view_script().map(|s| s.text()) == Some(input.as_str())
-                    })
-                    .and_then(|t| t.view_script_mut())
+                    .find(|t| t.id == id && t.script().map(|s| s.text()) == Some(input.as_str()))
+                    .and_then(|t| t.script_mut())
                 {
                     let changed = text != input;
                     st.set_text(text);
@@ -1312,7 +1310,7 @@ impl OneAsrApp {
             .tasks
             .iter()
             .find(|t| t.id == id)
-            .map(|t| t.view_script().is_some())
+            .map(|t| t.script().is_some())
             .unwrap_or(false);
         self.selected = Some(id.to_owned());
         if attached {
@@ -1620,7 +1618,7 @@ impl OneAsrApp {
 
     pub(crate) fn smart_break(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some((input, lang)) = self.tasks.iter().find(|t| t.id == id).and_then(|t| {
-            t.view_script()
+            t.script()
                 .map(|s| (s.text().to_owned(), t.language.clone()))
         }) else {
             return;
@@ -1647,7 +1645,7 @@ impl OneAsrApp {
             .tasks
             .iter()
             .find(|t| t.id == id)
-            .and_then(|t| t.view_script())
+            .and_then(|t| t.script())
             .is_none()
         {
             return;
@@ -1675,7 +1673,7 @@ impl OneAsrApp {
             .tasks
             .iter_mut()
             .find(|t| t.id == id)
-            .and_then(|t| t.view_script_mut())
+            .and_then(|t| t.script_mut())
         {
             let out = oneasr_core::subtitle::polish::polish_text(st.text());
             st.set_text(out);
@@ -1694,7 +1692,7 @@ impl OneAsrApp {
             .tasks
             .iter()
             .find(|t| t.id == id)
-            .and_then(|t| t.view_script())
+            .and_then(|t| t.script())
             .is_some_and(|s| s.dirty());
         if !dirty {
             self.reread_transcript_now(id, cx);
@@ -1720,24 +1718,19 @@ impl OneAsrApp {
     }
 
     fn reread_transcript_now(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some((path, is_output)) = self.tasks.iter().find(|t| t.id == id).and_then(|t| {
-            let path = t.view_script()?.path.clone()?;
-            Some((
-                path.clone(),
-                t.output_file.as_deref() == Some(path.as_path()),
-            ))
-        }) else {
+        let Some(path) = self
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.script()?.path.clone())
+        else {
             return;
         };
         match oneasr_core::transcript::read_transcript(&path) {
             Ok(parsed) => {
                 let staged = crate::app::task::StagedTranscript::from_core(&parsed, Some(path));
                 if let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) {
-                    if is_output {
-                        task.output_transcript = Some(staged);
-                    } else {
-                        task.transcript = Some(staged);
-                    }
+                    task.transcript = Some(staged);
                 }
             }
             Err(err) => self.notice = Some(Notice::error(err.to_string())),
@@ -1756,7 +1749,7 @@ impl OneAsrApp {
             self.commit_transcript_line(cx);
         }
         let Some((locked, line)) = self.tasks.iter().find(|t| t.id == id).and_then(|t| {
-            t.view_script().map(|st| {
+            t.script().map(|st| {
                 (
                     t.status.locks_transcript_actions(),
                     st.text().lines().nth(index).unwrap_or("").to_owned(),
@@ -1793,7 +1786,7 @@ impl OneAsrApp {
             .tasks
             .iter_mut()
             .find(|t| t.id == id)
-            .and_then(|t| t.view_script_mut())
+            .and_then(|t| t.script_mut())
         {
             st.set_line(index, value);
         }
@@ -1815,7 +1808,7 @@ impl OneAsrApp {
             .tasks
             .iter_mut()
             .find(|t| t.id == id)
-            .and_then(|t| t.view_script_mut())
+            .and_then(|t| t.script_mut())
             .map(|st| st.save());
         match outcome {
             Some(Ok(())) => {
@@ -1847,7 +1840,7 @@ impl OneAsrApp {
             task,
             oneasr_core::i18n::ui_lang(),
         );
-        if task.has_input_script() {
+        if task.has_script() {
             row.can_start_transcript().err()
         } else {
             row.can_start().err()
@@ -1945,7 +1938,6 @@ impl OneAsrApp {
         self.tasks[index].resume_hint = None;
         self.tasks[index].error = None;
         self.tasks[index].timing = None;
-        self.tasks[index].output_transcript = None;
         self.tasks[index].queue_seq = None;
         self.save_queue();
         cx.notify();
@@ -2026,15 +2018,6 @@ impl OneAsrApp {
                     t.output_file = output.clone();
                 }
 
-                if let Some(path) = output.as_deref()
-                    && let Ok(parsed) = oneasr_core::transcript::read_transcript(path)
-                    && let Some(task) = self.tasks.iter_mut().find(|t| t.id == id)
-                {
-                    task.output_transcript = Some(crate::app::task::StagedTranscript::from_core(
-                        &parsed,
-                        Some(path.to_path_buf()),
-                    ));
-                }
                 self.beep(crate::sfx::Sfx::Reminder);
                 self.notice = Some(Notice::ok(crate::i18n::t(L::TASK_DONE)));
                 if let Some(batch) = self.batch.as_mut() {
@@ -3150,7 +3133,7 @@ impl OneAsrApp {
             parts.push(crate::i18n::t(L::NAV_HOTWORDS).to_owned());
         }
         for task in &self.tasks {
-            if task.view_script().is_some_and(|s| s.dirty()) {
+            if task.script().is_some_and(|s| s.dirty()) {
                 parts.push(crate::i18n::dirty_script_of(&task.name));
             }
         }
@@ -3163,7 +3146,7 @@ impl OneAsrApp {
             || self
                 .tasks
                 .iter()
-                .any(|t| t.view_script().is_some_and(|s| s.dirty()))
+                .any(|t| t.script().is_some_and(|s| s.dirty()))
     }
 
     pub(crate) fn dirty_hint_text(&self) -> Option<String> {
@@ -3172,7 +3155,7 @@ impl OneAsrApp {
             crate::ui::Screen::Hotwords => self.hotword_dirty,
             crate::ui::Screen::Transcript => self
                 .selected_task()
-                .and_then(|t| t.view_script())
+                .and_then(|t| t.script())
                 .is_some_and(|s| s.dirty()),
             _ => false,
         };
@@ -3187,7 +3170,7 @@ impl OneAsrApp {
         }
         self.tasks
             .iter()
-            .find(|t| t.view_script().is_some_and(|s| s.dirty()))
+            .find(|t| t.script().is_some_and(|s| s.dirty()))
             .map(|t| crate::i18n::dirty_script(&t.name))
     }
 
@@ -3199,7 +3182,7 @@ impl OneAsrApp {
         } else if let Some(id) = self
             .tasks
             .iter()
-            .find(|t| t.view_script().is_some_and(|s| s.dirty()))
+            .find(|t| t.script().is_some_and(|s| s.dirty()))
             .map(|t| t.id.clone())
         {
             self.selected = Some(id);
@@ -3234,7 +3217,7 @@ impl OneAsrApp {
         let dirty_scripts: Vec<(String, String)> = self
             .tasks
             .iter()
-            .filter(|t| t.view_script().is_some_and(|s| s.dirty()))
+            .filter(|t| t.script().is_some_and(|s| s.dirty()))
             .map(|t| (t.id.clone(), t.name.clone()))
             .collect();
         for (id, name) in dirty_scripts {
@@ -3242,7 +3225,7 @@ impl OneAsrApp {
                 .tasks
                 .iter_mut()
                 .find(|t| t.id == id)
-                .and_then(|t| t.view_script_mut())
+                .and_then(|t| t.script_mut())
                 .map(|st| st.save());
             match outcome {
                 Some(Ok(())) => saved += 1,

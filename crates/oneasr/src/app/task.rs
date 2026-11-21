@@ -73,8 +73,6 @@ pub struct Task {
     pub timing: Option<TimingDetail>,
 
     pub transcript: Option<StagedTranscript>,
-
-    pub output_transcript: Option<StagedTranscript>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -261,30 +259,20 @@ pub fn rewrite_srt(original: &str, text: &str) -> Result<String, String> {
 }
 
 impl Task {
-    /// 用户挂上去的文稿。
+    /// 用户挂上去的文稿——唯一的文稿。
     ///
-    /// 对轴、门禁、任务类型判断只看这个。`output_transcript` 是上一趟跑出来的
-    /// 成品，把它当输入会把「再跑一次」变成「拿自己上一版字幕去打轴」。
-    pub fn input_script(&self) -> Option<&StagedTranscript> {
+    /// 管线走转写还是打轴、门禁查哪个模型、文稿屏显示什么，全看这一个字段。
+    /// 跑出来的成品只落在磁盘上，不进这个字段：内存里留一份副本会让状态和文件不同步。
+    pub fn script(&self) -> Option<&StagedTranscript> {
         self.transcript.as_ref()
     }
 
-    pub fn has_input_script(&self) -> bool {
+    pub fn has_script(&self) -> bool {
         self.transcript.is_some()
     }
 
-    /// 文稿屏显示与编辑的那一份：挂过文稿就是它，否则回落到上一趟的成品。
-    /// 只给界面用；判断走哪条管线请用 `input_script()`。
-    pub fn view_script(&self) -> Option<&StagedTranscript> {
-        self.transcript.as_ref().or(self.output_transcript.as_ref())
-    }
-
-    pub fn view_script_mut(&mut self) -> Option<&mut StagedTranscript> {
-        if self.transcript.is_some() {
-            self.transcript.as_mut()
-        } else {
-            self.output_transcript.as_mut()
-        }
+    pub fn script_mut(&mut self) -> Option<&mut StagedTranscript> {
+        self.transcript.as_mut()
     }
 
     pub fn duration_seconds(&self) -> Option<f64> {
@@ -322,7 +310,6 @@ impl Task {
             output_file: None,
             timing: None,
             transcript: None,
-            output_transcript: None,
         }
     }
 
@@ -384,55 +371,6 @@ pub fn accept_input_path(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn staged(text: &str, path: &str) -> StagedTranscript {
-        StagedTranscript::from_core(
-            &oneasr_core::transcript::Transcript {
-                text: text.to_owned(),
-                kind: oneasr_core::transcript::TranscriptKind::Plain,
-                original: text.to_owned(),
-                encoding: None,
-            },
-            Some(PathBuf::from(path)),
-        )
-    }
-
-    #[test]
-    fn an_output_transcript_never_counts_as_the_attached_script() {
-        let mut task = Task::from_path(PathBuf::from("a.wav"), "zh");
-        task.output_transcript = Some(staged("上一趟的成品", "a.srt"));
-
-        assert!(
-            task.input_script().is_none(),
-            "成品字幕不是用户挂的文稿，再跑一次必须是重新转写"
-        );
-        assert!(!task.has_input_script());
-        assert!(
-            task.view_script().is_some(),
-            "文稿屏仍然要能看到上一趟的结果"
-        );
-    }
-
-    #[test]
-    fn the_view_falls_back_from_input_script_to_the_output() {
-        let mut task = Task::from_path(PathBuf::from("a.wav"), "zh");
-        assert!(task.view_script().is_none());
-
-        task.output_transcript = Some(staged("跑出来的", "a.srt"));
-        assert_eq!(
-            task.view_script().map(|s| s.text()),
-            Some("跑出来的"),
-            "没挂文稿时，文稿屏要显示上一趟的成品"
-        );
-
-        task.transcript = Some(staged("用户挂的", "a.txt"));
-        assert_eq!(
-            task.view_script().map(|s| s.text()),
-            Some("用户挂的"),
-            "挂过文稿就以它为准"
-        );
-        assert_eq!(task.input_script().map(|s| s.text()), Some("用户挂的"));
-    }
 
     #[test]
     fn the_pipeline_total_is_the_one_number_for_a_run() {

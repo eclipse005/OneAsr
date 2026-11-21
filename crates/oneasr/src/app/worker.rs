@@ -44,7 +44,7 @@ impl JobSpec {
     pub fn from_task(job_id: u64, task: &Task, settings: &Settings, cancel: CancelToken) -> Self {
         // 只认用户挂上去的文稿：`view_script()` 会回落到上一趟的成品，
         // 拿它当输入就会把「再跑一次」变成「拿自己的字幕去打轴」。
-        let kind = match task.input_script() {
+        let kind = match task.script() {
             Some(script) => JobKind::Align {
                 audio: task.path.clone(),
                 text: script.text().to_owned(),
@@ -689,26 +689,17 @@ mod tests {
 
     #[test]
     fn a_finished_row_is_transcribed_again_not_aligned() {
-        use oneasr_core::transcript::{Transcript, TranscriptKind};
+        use crate::app::task::TaskStatus;
 
         let mut done = Task::from_path(std::path::PathBuf::from("a.wav"), "zh");
         done.id = "a".into();
-        // 上一趟跑完留下的成品：`Task::script()` 会把它当文稿，
-        // 于是「再跑一次」会变成「拿自己的字幕去对轴」。
-        done.output_transcript = Some(crate::app::task::StagedTranscript::from_core(
-            &Transcript {
-                text: "上一次的结果".into(),
-                kind: TranscriptKind::Plain,
-                original: "上一次的结果".into(),
-                encoding: None,
-            },
-            Some(std::path::PathBuf::from("a.srt")),
-        ));
+        done.status = TaskStatus::Done;
+        done.output_file = Some(std::path::PathBuf::from("a.srt"));
 
         let spec = JobSpec::from_task(1, &done, &Settings::default(), CancelToken::new());
         assert!(
             matches!(spec.kind, JobKind::Transcribe { .. }),
-            "跑完的行再点开始必须是重新转写"
+            "跑完的行再点开始必须是重新转写：成品只是磁盘上的文件，不是文稿"
         );
     }
 

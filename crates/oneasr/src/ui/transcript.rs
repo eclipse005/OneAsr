@@ -24,11 +24,11 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         ),
         Some(task) => {
             let transcript_name = task
-                .view_script()
+                .script()
                 .and_then(|t| t.path.as_ref())
                 .and_then(|p| p.file_name())
                 .map(|n| n.to_string_lossy().into_owned());
-            let stats = match task.view_script() {
+            let stats = match task.script() {
                 Some(st) => {
                     let mut s = i18n::transcript_size(st.line_count(), st.char_count());
                     if let Some(rate) = task
@@ -106,9 +106,8 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let task = app.selected_task();
     let id = task.map(|t| t.id.clone()).unwrap_or_default();
-    let script = task.and_then(|t| t.view_script());
+    let script = task.and_then(|t| t.script());
     let has_script = script.is_some();
-    let has_input = task.is_some_and(|t| t.transcript.is_some());
     let locked = task.is_some_and(|t| t.status.locks_transcript_actions());
     let can_edit = has_script && !locked;
     let can_save =
@@ -209,12 +208,12 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             btn::ghost("tr-remove")
                 .icon(IconName::Trash)
                 .accessibility_label(t(L::TR_REMOVE))
-                .tooltip(if has_input {
+                .tooltip(if has_script {
                     t(L::TR_REMOVE_TIP)
                 } else {
                     t(L::WHY_NO_INPUT)
                 })
-                .disabled(!has_input)
+                .disabled(!has_script)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.remove_transcript(&remove_id, cx);
                 })),
@@ -244,7 +243,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let Some(task) = app.selected_task() else {
         return empty_state(cx, None);
     };
-    let Some(staged) = task.view_script() else {
+    let Some(staged) = task.script() else {
         return empty_state(cx, Some(task.id.clone()));
     };
 
