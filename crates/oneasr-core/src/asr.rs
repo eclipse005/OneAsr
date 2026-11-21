@@ -271,6 +271,35 @@ impl TaskTiming {
     }
 }
 
+/// 从断点续跑账本累计各阶段用时：任务断过也报完整开销。
+/// GUI 与 CLI 共用这一个口径，不要在两处各写一份。
+pub fn accumulated_timing(work: &crate::task::WorkStore) -> TaskTiming {
+    let timings = work.timings();
+    let mut stages = Vec::new();
+    for stage in [
+        AsrStage::Converting,
+        AsrStage::Planning,
+        AsrStage::RoughTranscribing,
+        AsrStage::LoadingAsr,
+        AsrStage::Transcribing,
+        AsrStage::LoadingAligner,
+        AsrStage::Aligning,
+        AsrStage::Exporting,
+    ] {
+        let ms = timings.stage(stage.key());
+        if ms > 0 {
+            stages.push(StageTiming {
+                stage,
+                elapsed_ms: ms,
+            });
+        }
+    }
+    TaskTiming {
+        stages,
+        total_ms: timings.attempts_ms,
+    }
+}
+
 pub fn format_process_ms(ms: u64) -> String {
     if ms < 1000 {
         format!("{ms} ms")

@@ -57,6 +57,8 @@ pub mod L {
     pub const TASK_FAILED: Str = Str::new("失败", "Failed");
     pub const TASK_CANCELLED: Str = Str::new("已取消", "Cancelled");
     pub const TASK_PREPARING: Str = Str::new("准备中", "Preparing");
+
+    pub const TASK_STOPPING: Str = Str::new("停止中", "Stopping");
     pub const TASK_START: Str = Str::new("开始转写", "Start");
     pub const TASK_START_THIS: Str = Str::new("开始转写", "Start transcribing");
     pub const TASK_STOP: Str = Str::new("停止转写", "Stop");
@@ -440,12 +442,7 @@ pub mod L {
     pub const SPLITTING: Str = Str::new("正在断句…", "Splitting…");
     pub const SPLIT_DONE: Str = Str::new("已按长度断句", "Long lines split");
     pub const POLISHED: Str = Str::new("已美化", "Beautified");
-    pub const CLI_MISSING: Str = Str::new(
-        "找不到 oneasr-cli（先 cargo build -p oneasr-cli）",
-        "oneasr-cli not found (run cargo build -p oneasr-cli first)",
-    );
-
-    pub const SERVE_DIED: Str = Str::new("引擎进程意外退出", "Engine process exited");
+    pub const SERVE_DIED: Str = Str::new("引擎线程意外退出", "Engine thread exited");
 
     pub const SETTINGS_RESIDENT: Str = Str::new("常驻模型", "Keep models loaded");
 

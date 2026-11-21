@@ -11,8 +11,9 @@ use crate::app::task::{Task, TaskStatus, accept_input_path};
 use crate::i18n::L;
 
 pub mod confirm;
-pub mod runner;
+pub mod session;
 pub mod task;
+pub mod worker;
 
 use confirm::{Confirm, ConfirmKind};
 
@@ -163,6 +164,19 @@ fn snapshot_before_destructive(
         Some(id) => tasks.iter().filter(|t| t.id != id).cloned().collect(),
         None => Vec::new(),
     };
+    // 撤销快照里不能留 `Processing`：取消是异步收尾的，恢复出一行「处理中」之后
+    // 没有任何任务在跑，点开始只会命中 `session.request_cancel()` 的空操作。
+    let snapshot: Vec<Task> = tasks
+        .iter()
+        .cloned()
+        .map(|mut task| {
+            if task.status == TaskStatus::Processing {
+                task.status = TaskStatus::Pending;
+                task.queue_seq = None;
+            }
+            task
+        })
+        .collect();
     let next_selected = if remove.is_none() {
         None
     } else if selected.as_deref() == remove {
@@ -175,7 +189,7 @@ fn snapshot_before_destructive(
         kept,
         next_selected,
         UndoState {
-            tasks,
+            tasks: snapshot,
             selected,
             removed,
             kind,
@@ -196,8 +210,6 @@ pub(crate) enum UpdateState {
 
     Failed(oneasr_core::update::UpdateError),
 }
-
-const RESIDENT_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub enum Msg {
     Picked(Vec<PathBuf>),
@@ -229,10 +241,7 @@ pub enum Msg {
         formats: std::collections::BTreeSet<String>,
     },
 
-    Serve {
-        generation: u64,
-        event: crate::app::runner::RunEvent,
-    },
+    Worker(crate::app::worker::WorkerMsg),
 
     Duration {
         id: String,
@@ -311,13 +320,14 @@ pub(crate) struct OneAsrApp {
 
     clear_confirm: Option<Instant>,
 
-    serve: Option<crate::app::runner::ServeChild>,
+    worker: Option<crate::app::worker::WorkerHandle>,
 
-    serve_gen: u64,
+    session: crate::app::session::JobSession,
 
     pub(crate) resident: (bool, bool),
 
-    serve_idle: Option<std::time::Instant>,
+    /// 「全部停止」也要把显存还回去，但得等正在跑的那条真正收尾——不能边跑边抽。
+    halt_release: bool,
 
     running_id: Option<String>,
 
@@ -556,6 +566,11 @@ fn settings_for_row(
 
     row.language = task.language.clone();
     row.hotword_run = hotwords.resolve_run(task.hotword_group.as_deref(), &task.language, lang);
+    // 挂文稿的任务一律走 CTC：指南、`start_blocker_for` 和 CLI 的 `align` 子命令
+    // 都是这个口径，不能门禁查 CTC、真跑却用设置里选的那个。
+    if task.transcript.is_some() {
+        row.select_aligner_model(oneasr_core::ModelId::OmniAsrCtc300M);
+    }
     row
 }
 
@@ -675,10 +690,10 @@ impl OneAsrApp {
             undo: None,
             clear_confirm: None,
             running_id: None,
-            serve: None,
-            serve_gen: 0,
+            worker: None,
+            session: crate::app::session::JobSession::new(),
             resident: (false, false),
-            serve_idle: None,
+            halt_release: false,
             progress: None,
             settings_snapshot: settings,
             update: UpdateState::Idle,
@@ -926,18 +941,6 @@ impl OneAsrApp {
                         changed = true;
                     }
 
-                    if this.serve.is_some()
-                        && this.running_id.is_none()
-                        && this
-                            .serve_idle
-                            .is_some_and(|at| at.elapsed() >= RESIDENT_IDLE)
-                    {
-                        if let Some(serve) = this.serve.as_mut() {
-                            serve.release();
-                        }
-                        this.serve_idle = None;
-                        changed = true;
-                    }
                     if changed {
                         cx.notify();
                     }
@@ -976,7 +979,7 @@ impl OneAsrApp {
                 };
                 cx.notify();
             }
-            Msg::Serve { generation, event } => self.apply_serve(generation, event, cx),
+            Msg::Worker(msg) => self.apply_worker(msg, cx),
             Msg::DownloadProgress {
                 key,
                 percent,
@@ -1212,20 +1215,22 @@ impl OneAsrApp {
     }
 
     fn halt_run(&mut self) {
-        if let Some(mut serve) = self.serve.take() {
-            self.serve_gen += 1;
-            serve.kill();
+        if self.session.is_idle() {
+            if let Some(worker) = self.worker.as_ref() {
+                worker.release();
+            }
+            self.resident = (false, false);
+        } else {
+            self.session.request_cancel();
+            self.halt_release = true;
+            self.progress = Some(crate::i18n::t(L::TASK_STOPPING).to_owned());
         }
-        self.running_id = None;
-        self.resident = (false, false);
-        self.serve_idle = None;
         for t in &mut self.tasks {
-            if matches!(t.status, TaskStatus::Processing | TaskStatus::Queued) {
+            if t.status == TaskStatus::Queued {
                 t.status = TaskStatus::Pending;
                 t.queue_seq = None;
             }
         }
-        self.progress = None;
 
         self.batch = None;
         self.save_queue();
@@ -1834,14 +1839,13 @@ impl OneAsrApp {
     }
 
     pub(crate) fn start_blocker_for(&self, task: &Task) -> Option<String> {
-        let mut row = settings_for_row(
+        let row = settings_for_row(
             &self.settings,
             &self.hotwords,
             task,
             oneasr_core::i18n::ui_lang(),
         );
         if task.transcript.is_some() {
-            row.select_aligner_model(oneasr_core::ModelId::OmniAsrCtc300M);
             row.can_start_transcript().err()
         } else {
             row.can_start().err()
@@ -1904,18 +1908,10 @@ impl OneAsrApp {
             return;
         };
         let task = self.tasks[index].clone();
-        let app_root = oneasr_core::resolve_app_root_dir();
-        let Some(cli) = crate::app::runner::cli_path(&app_root) else {
-            self.notice = Some(Notice::error(crate::i18n::t(L::CLI_MISSING)));
-            cx.notify();
-            return;
-        };
-        if self.serve.is_none() {
-            self.serve_gen += 1;
-            match crate::app::runner::spawn_serve(&cli, self.serve_gen, self.tx.clone()) {
-                Ok(serve) => self.serve = Some(serve),
+        if self.worker.is_none() {
+            match crate::app::worker::WorkerHandle::spawn(self.tx.clone()) {
+                Ok(worker) => self.worker = Some(worker),
                 Err(err) => {
-                    self.running_id = None;
                     self.tasks[index].status = TaskStatus::Error;
                     self.tasks[index].error = Some(err.to_string());
                     self.notice = Some(Notice::error(crate::i18n::start_failed(&err.to_string())));
@@ -1924,15 +1920,23 @@ impl OneAsrApp {
                 }
             }
         }
-        let Some(serve) = self.serve.as_mut() else {
+        let row = settings_for_row(
+            &self.settings,
+            &self.hotwords,
+            &task,
+            oneasr_core::i18n::ui_lang(),
+        );
+        let Some(started) = self.session.try_start(task.id.clone()) else {
             return;
         };
-        let args = crate::app::runner::build_args(&self.settings, &task, &app_root);
-        serve.run(&args);
+        let job =
+            crate::app::worker::JobSpec::from_task(started.job_id, &task, &row, started.cancel);
+        if let Some(worker) = self.worker.as_ref() {
+            worker.run(job);
+        }
         self.running_id = Some(id.to_owned());
         self.run_started = Some(std::time::Instant::now());
         self.progress = Some(crate::i18n::t(L::TASK_PREPARING).to_owned());
-        self.serve_idle = None;
         self.tasks[index].status = TaskStatus::Processing;
 
         self.tasks[index].interrupted = false;
@@ -1949,8 +1953,8 @@ impl OneAsrApp {
         if self.settings.resident_models {
             return;
         }
-        if let Some(serve) = self.serve.as_mut() {
-            serve.release();
+        if let Some(worker) = self.worker.as_ref() {
+            worker.release();
         }
         self.resident = (false, false);
     }
@@ -1965,20 +1969,9 @@ impl OneAsrApp {
         let status = self.tasks.iter().find(|t| t.id == id).map(|t| t.status);
         match status {
             Some(TaskStatus::Processing) => {
-                if let Some(mut serve) = self.serve.take() {
-                    self.serve_gen += 1;
-                    serve.kill();
+                if self.session.request_cancel() {
+                    self.progress = Some(crate::i18n::t(L::TASK_STOPPING).to_owned());
                 }
-                self.running_id = None;
-                self.progress = None;
-                self.resident = (false, false);
-                self.serve_idle = None;
-                if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
-                    t.status = TaskStatus::Pending;
-                    t.queue_seq = None;
-                }
-                self.finish_child(cx);
-                self.notice = Some(Notice::info(crate::i18n::t(L::TASK_CANCELLED)));
             }
             Some(TaskStatus::Queued) => {
                 if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
@@ -1996,17 +1989,14 @@ impl OneAsrApp {
     fn apply_run(
         &mut self,
         id: String,
-        event: crate::app::runner::RunEvent,
+        event: crate::app::worker::RunEvent,
         cx: &mut Context<Self>,
     ) {
-        use crate::app::runner::RunEvent;
+        use crate::app::worker::RunEvent;
 
-        if !is_current_run(self.running_id.as_deref(), &id) {
-            return;
-        }
         match event {
             RunEvent::Stage { label, chunk } => {
-                self.progress = Some(crate::app::runner::stage_text(&label, chunk));
+                self.progress = Some(crate::app::worker::stage_text(&label, chunk));
             }
 
             RunEvent::Timing { label, ms } => {
@@ -2064,6 +2054,8 @@ impl OneAsrApp {
                     }
                     self.notice = Some(Notice::info(crate::i18n::t(L::TASK_CANCELLED)));
                     self.finish_child(cx);
+                    // 状态是在这条事件里改的，不走这条 notify 的话行会一直显示「处理中」。
+                    cx.notify();
                     return;
                 }
                 if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
@@ -2081,33 +2073,24 @@ impl OneAsrApp {
                 self.reload_stats();
                 self.finish_child(cx);
             }
-            RunEvent::Resident { .. } | RunEvent::Ready | RunEvent::ServeExited => {}
         }
         cx.notify();
     }
 
-    fn apply_serve(
-        &mut self,
-        generation: u64,
-        event: crate::app::runner::RunEvent,
-        cx: &mut Context<Self>,
-    ) {
-        use crate::app::runner::RunEvent;
+    fn apply_worker(&mut self, msg: crate::app::worker::WorkerMsg, cx: &mut Context<Self>) {
+        use crate::app::worker::WorkerMsg;
 
-        if generation != self.serve_gen {
-            return;
-        }
-        match event {
-            RunEvent::Resident { asr, aligner } => {
+        match msg {
+            WorkerMsg::Resident { asr, aligner } => {
                 self.resident = (asr, aligner);
                 cx.notify();
             }
-            RunEvent::Ready => {}
-            RunEvent::ServeExited => {
+            WorkerMsg::Exited => {
                 let was_running = self.running_id.clone();
-                self.serve = None;
+                self.worker = None;
+                self.session.reset();
+                self.halt_release = false;
                 self.resident = (false, false);
-                self.serve_idle = None;
                 if let Some(id) = was_running {
                     if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
                         t.status = TaskStatus::Error;
@@ -2118,9 +2101,13 @@ impl OneAsrApp {
                 }
                 cx.notify();
             }
-            other => {
-                if let Some(id) = self.running_id.clone() {
-                    self.apply_run(id, other, cx);
+            WorkerMsg::Job { job_id, event } => {
+                use crate::app::session::EventDecision;
+
+                match self.session.on_job_event(job_id, &event) {
+                    EventDecision::Ignore => {}
+                    EventDecision::Progress { task_id } => self.apply_run(task_id, event, cx),
+                    EventDecision::Finished { task_id } => self.apply_run(task_id, event, cx),
                 }
             }
         }
@@ -2129,6 +2116,12 @@ impl OneAsrApp {
     fn finish_child(&mut self, cx: &mut Context<Self>) {
         self.running_id = None;
         self.progress = None;
+        if std::mem::take(&mut self.halt_release) {
+            if let Some(worker) = self.worker.as_ref() {
+                worker.release();
+            }
+            self.resident = (false, false);
+        }
         let next = self
             .tasks
             .iter()
@@ -2151,17 +2144,15 @@ impl OneAsrApp {
             )));
         }
 
-        if self.running_id.is_none() && self.serve.is_some() {
-            self.serve_idle.get_or_insert_with(std::time::Instant::now);
-        }
         self.save_queue();
     }
 }
 
 impl Drop for OneAsrApp {
     fn drop(&mut self) {
-        if let Some(serve) = self.serve.as_mut() {
-            serve.kill();
+        self.session.request_cancel();
+        if let Some(worker) = self.worker.take() {
+            worker.shutdown(Duration::from_millis(500));
         }
     }
 }
@@ -2192,9 +2183,8 @@ mod tests {
     use super::{
         UNDO_WINDOW, UndoKind, broken_text, expand_dropped_dirs, first_screen,
         history_query_active, hotword_group_is_default, hotword_load_failed, hotwords_need_save,
-        is_current_run, jumps_to_queue, next_selection, reconcile_hotword_group,
-        restore_saved_settings, script_target, settings_load_failed, snapshot_before_destructive,
-        split_dropped, stem_key,
+        jumps_to_queue, next_selection, reconcile_hotword_group, restore_saved_settings,
+        script_target, settings_load_failed, snapshot_before_destructive, split_dropped, stem_key,
     };
     use crate::app::task::{Task, TaskStatus};
     use crate::ui::Screen;
@@ -2500,6 +2490,39 @@ mod tests {
     }
 
     #[test]
+    fn a_row_with_a_script_pins_the_ctc_aligner() {
+        use oneasr_core::HotwordStore;
+        use oneasr_core::i18n::UiLang;
+        use oneasr_core::settings::Settings;
+        use oneasr_core::transcript::{Transcript, TranscriptKind};
+
+        let store = HotwordStore::default();
+        let mut row = task("a.wav");
+        let plain = settings_for_row(&Settings::default(), &store, &row, UiLang::Zh);
+        assert_eq!(
+            plain.selected_aligner_id(),
+            oneasr_core::ModelId::default_aligner(),
+            "没挂文稿时不该改用户选的时间轴模型"
+        );
+
+        row.transcript = Some(crate::app::task::StagedTranscript::from_core(
+            &Transcript {
+                text: "x".into(),
+                kind: TranscriptKind::Plain,
+                original: "x".into(),
+                encoding: None,
+            },
+            Some(PathBuf::from("a.txt")),
+        ));
+        let with_script = settings_for_row(&Settings::default(), &store, &row, UiLang::Zh);
+        assert_eq!(
+            with_script.selected_aligner_id(),
+            oneasr_core::ModelId::OmniAsrCtc300M,
+            "挂了文稿必须走 CTC，否则门禁查的和真跑的不是一个模型"
+        );
+    }
+
+    #[test]
     fn row_gate_feeds_the_bound_hotword_group_to_core() {
         use oneasr_core::HotwordStore;
         use oneasr_core::hotword::HotwordGroup;
@@ -2566,13 +2589,49 @@ mod tests {
     }
 
     #[test]
-    fn stale_run_events_are_ignored() {
-        assert!(!is_current_run(None, "t1"));
-        assert!(
-            !is_current_run(Some("t2"), "t1"),
-            "旧进程的事件不能推进新任务"
+    fn an_undo_snapshot_never_restores_a_running_row() {
+        let mut running = task("a.wav");
+        running.status = TaskStatus::Processing;
+        running.queue_seq = Some(3);
+
+        let (_, _, undo) =
+            snapshot_before_destructive(vec![running], None, None, Instant::now(), UndoKind::Clear);
+        assert_eq!(undo.tasks.len(), 1);
+        assert_eq!(
+            undo.tasks[0].status,
+            TaskStatus::Pending,
+            "撤销不能复原出一行「处理中」——那时已经没有任务在跑了"
         );
-        assert!(is_current_run(Some("t1"), "t1"));
+        assert_eq!(undo.tasks[0].queue_seq, None);
+    }
+
+    #[test]
+    fn stale_job_events_are_dropped_by_the_session() {
+        use crate::app::session::{EventDecision, JobSession};
+        use crate::app::worker::RunEvent;
+
+        let mut session = JobSession::new();
+        let first = session.try_start("t1").expect("start");
+        session.on_job_event(
+            first.job_id,
+            &RunEvent::Failed {
+                message: "x".into(),
+                cancelled: true,
+            },
+        );
+        let second = session.try_start("t2").expect("start");
+        assert_eq!(
+            session.on_job_event(
+                first.job_id,
+                &RunEvent::Stage {
+                    label: "x".into(),
+                    chunk: None,
+                }
+            ),
+            EventDecision::Ignore,
+            "旧任务的事件不能推进新任务"
+        );
+        assert_eq!(second.job_id, first.job_id + 1);
     }
 
     #[test]
@@ -2692,10 +2751,6 @@ mod tests {
         assert!(!history_query_active("   	"));
         assert!(history_query_active("sample"));
     }
-}
-
-fn is_current_run(running: Option<&str>, id: &str) -> bool {
-    running == Some(id)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3025,10 +3080,9 @@ impl OneAsrApp {
             self.settings_snapshot = self.settings.clone();
             self.settings_dirty = false;
 
-            if let Some(serve) = self.serve.as_mut() {
-                serve.release();
+            if let Some(worker) = self.worker.as_ref() {
+                worker.sync_settings(&self.settings);
             }
-            self.resident = (false, false);
         }
         if hotwords_dirty && hotwords_ok {
             self.hotwords_saved = self.hotwords.clone();
@@ -3820,11 +3874,17 @@ impl OneAsrApp {
         ) else {
             return;
         };
+        let row = settings_for_row(
+            &self.settings,
+            &self.hotwords,
+            &task,
+            oneasr_core::i18n::ui_lang(),
+        );
         match crate::history::record_success(
             &task,
             output,
             process_sec,
-            &self.settings,
+            &row,
             &crate::history::root_dir(),
         ) {
             Ok(entry) => self.history.insert(0, entry),

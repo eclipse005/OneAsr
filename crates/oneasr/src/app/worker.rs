@@ -1,0 +1,791 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use oneasr_core::asr::{
+    AsrError, CancelToken, ProcessExportOptions, StageClock, StageUpdate, TaskTiming,
+    TranscriptInput,
+};
+use oneasr_core::engine::local::{ResidentFingerprint, ResidentProvider};
+use oneasr_core::settings::Settings;
+use oneasr_core::task::{TaskKind, WorkStore};
+
+use crate::app::Msg;
+use crate::app::task::Task;
+
+/// 队列空多久把显存还回去。以前由界面侧计时，现在归 worker 自己管：
+/// 计时器和「有没有任务」在同一根线程上，天然没有「第 60 秒刚好撞上新任务」的竞态。
+pub const RESIDENT_IDLE: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone)]
+pub enum JobKind {
+    Transcribe {
+        input: PathBuf,
+    },
+    Align {
+        audio: PathBuf,
+        text: String,
+        text_path: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct JobSpec {
+    pub job_id: u64,
+    pub settings: Settings,
+    pub kind: JobKind,
+    pub cancel: CancelToken,
+}
+
+impl JobSpec {
+    pub fn from_task(job_id: u64, task: &Task, settings: &Settings, cancel: CancelToken) -> Self {
+        // 只认用户挂上去的文稿。`script()` 会回落到 `output_transcript`（上一次的成品），
+        // 拿它当输入就会把「再跑一次」变成「拿自己的字幕去打轴」。
+        let kind = match task.transcript.as_ref() {
+            Some(script) => JobKind::Align {
+                audio: task.path.clone(),
+                text: script.text().to_owned(),
+                text_path: script.path.clone(),
+            },
+            None => JobKind::Transcribe {
+                input: task.path.clone(),
+            },
+        };
+        Self {
+            job_id,
+            settings: settings.clone(),
+            kind,
+            cancel,
+        }
+    }
+
+    fn source(&self) -> &Path {
+        match &self.kind {
+            JobKind::Transcribe { input } => input,
+            JobKind::Align { audio, .. } => audio,
+        }
+    }
+
+    fn task_kind(&self) -> TaskKind {
+        match self.kind {
+            JobKind::Transcribe { .. } => TaskKind::Transcribe,
+            JobKind::Align { .. } => TaskKind::Transcript,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum RunEvent {
+    Stage {
+        label: String,
+        chunk: Option<(usize, usize)>,
+    },
+    Timing {
+        label: String,
+        ms: u64,
+    },
+    Total {
+        ms: u64,
+    },
+    Done {
+        output: Option<PathBuf>,
+    },
+    Failed {
+        message: String,
+        cancelled: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum WorkerMsg {
+    Job {
+        job_id: u64,
+        event: RunEvent,
+    },
+    Resident {
+        asr: bool,
+        aligner: bool,
+    },
+    /// 引擎线程没了。以前是 `ServeExited`，现在只有线程意外死掉才会来。
+    Exited,
+}
+
+pub fn stage_text(label: &str, chunk: Option<(usize, usize)>) -> String {
+    match chunk {
+        Some((current, total)) if total > 1 => format!("{label} {current}/{total}"),
+        _ => label.to_owned(),
+    }
+}
+
+enum WorkerCmd {
+    Run(Box<JobSpec>),
+    Release,
+    SyncSettings(Box<Settings>),
+    Shutdown,
+}
+
+/// 引擎执行器。
+///
+/// 故意不要求 `Send`：`ResidentProvider` 是 `Rc` + `RefCell`，它从创建到释放
+/// 全程只活在 `oneasr-worker` 那根线程的栈里，永远不跨线程。
+pub(crate) trait JobExecutor {
+    fn run_job(&mut self, job: JobSpec, emit: &mut (dyn FnMut(RunEvent) + Send));
+    fn release(&mut self);
+    fn sync_settings(&mut self, settings: &Settings);
+    fn is_resident(&self) -> bool;
+}
+
+struct CoreExecutor {
+    tx: Sender<Msg>,
+    resident: Option<(ResidentFingerprint, Rc<ResidentProvider>)>,
+}
+
+impl CoreExecutor {
+    fn new(tx: Sender<Msg>) -> Self {
+        Self { tx, resident: None }
+    }
+
+    fn provider_for(&mut self, settings: &Settings) -> Result<Rc<ResidentProvider>, String> {
+        let fingerprint = ResidentFingerprint::of(settings);
+        if let Some((current, provider)) = &self.resident
+            && *current == fingerprint
+        {
+            return Ok(provider.clone());
+        }
+        self.release();
+        let provider =
+            Rc::new(ResidentProvider::new(settings).map_err(|e| e.message().to_string())?);
+        let tx = self.tx.clone();
+        provider.set_on_change(Rc::new(move |asr, aligner| {
+            let _ = tx.send(Msg::Worker(WorkerMsg::Resident { asr, aligner }));
+        }));
+        self.resident = Some((fingerprint, provider.clone()));
+        Ok(provider)
+    }
+}
+
+impl JobExecutor for CoreExecutor {
+    fn run_job(&mut self, job: JobSpec, emit: &mut (dyn FnMut(RunEvent) + Send)) {
+        let data_root = match oneasr_core::paths::data_root() {
+            Ok(root) => root.path.clone(),
+            Err(e) => {
+                emit(RunEvent::Failed {
+                    message: e.message().to_string(),
+                    cancelled: false,
+                });
+                return;
+            }
+        };
+        let provider = match self.provider_for(&job.settings) {
+            Ok(provider) => provider,
+            Err(message) => {
+                emit(RunEvent::Failed {
+                    message,
+                    cancelled: false,
+                });
+                return;
+            }
+        };
+
+        let export = ProcessExportOptions {
+            words_json: None,
+            timeline_json: true,
+        };
+        let source = job.source().to_path_buf();
+        let media_name = file_name(&source);
+        let settings = &job.settings;
+        let mut clock = StageClock::new();
+        let result = {
+            let mut last: Option<(oneasr_core::AsrStage, Option<(usize, usize)>)> = None;
+            let mut sink = |update: StageUpdate| {
+                clock.note(&update);
+                let mark = update.chunk;
+                let changed = match last {
+                    Some((stage, previous)) => {
+                        stage != update.stage || (mark.is_some() && mark != previous)
+                    }
+                    None => true,
+                };
+                if changed {
+                    last = Some((update.stage, mark));
+                    emit(RunEvent::Stage {
+                        label: update.stage.label(oneasr_core::i18n::ui_lang()).to_owned(),
+                        chunk: mark,
+                    });
+                }
+            };
+
+            match &job.kind {
+                JobKind::Transcribe { input } => {
+                    oneasr_core::asr::process_media_file_with_provider_cancel(
+                        input,
+                        &media_name,
+                        settings,
+                        &data_root,
+                        &*provider,
+                        &mut sink,
+                        export,
+                        &job.cancel,
+                    )
+                }
+                JobKind::Align {
+                    audio,
+                    text,
+                    text_path,
+                } => {
+                    let transcript = TranscriptInput {
+                        text: text.clone(),
+                        path: text_path.clone(),
+                    };
+                    oneasr_core::asr::process_media_file_with_transcript_cancel(
+                        audio,
+                        &media_name,
+                        &transcript,
+                        settings,
+                        &data_root,
+                        &*provider,
+                        &mut sink,
+                        export,
+                        &job.cancel,
+                    )
+                }
+            }
+        };
+
+        let work = WorkStore::open(&data_root, &source, job.task_kind(), settings).ok();
+        let timing = work
+            .as_ref()
+            .map(oneasr_core::accumulated_timing)
+            .unwrap_or_else(|| clock.finish());
+
+        match result {
+            Ok(primary) => {
+                if let Some(w) = work.as_ref() {
+                    w.finish();
+                }
+                for event in timing_events(&timing) {
+                    emit(event);
+                }
+                emit(RunEvent::Done {
+                    output: Some(primary),
+                });
+            }
+            Err(e) => {
+                if let Some(w) = work.as_ref()
+                    && w.progress().is_none()
+                {
+                    w.finish();
+                }
+                for event in timing_events(&timing) {
+                    emit(event);
+                }
+                emit(RunEvent::Failed {
+                    message: e.to_string(),
+                    cancelled: matches!(e, AsrError::Cancelled),
+                });
+            }
+        }
+
+        if !job.settings.resident_models {
+            self.release();
+        }
+    }
+
+    fn release(&mut self) {
+        if let Some((_, provider)) = self.resident.take() {
+            provider.release();
+            drop(provider);
+            let _ = self.tx.send(Msg::Worker(WorkerMsg::Resident {
+                asr: false,
+                aligner: false,
+            }));
+        }
+    }
+
+    fn sync_settings(&mut self, settings: &Settings) {
+        let fingerprint = ResidentFingerprint::of(settings);
+        let stale = match &self.resident {
+            None => false,
+            Some((current, _)) => !settings.resident_models || *current != fingerprint,
+        };
+        if stale {
+            self.release();
+        }
+    }
+
+    fn is_resident(&self) -> bool {
+        self.resident
+            .as_ref()
+            .map(|(_, provider)| {
+                let (asr, aligner) = provider.resident();
+                asr || aligner
+            })
+            .unwrap_or(false)
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn timing_events(timing: &TaskTiming) -> Vec<RunEvent> {
+    let mut events: Vec<RunEvent> = timing
+        .stages
+        .iter()
+        .map(|s| RunEvent::Timing {
+            label: s.stage.label(oneasr_core::i18n::ui_lang()).to_owned(),
+            ms: s.elapsed_ms,
+        })
+        .collect();
+    events.push(RunEvent::Total {
+        ms: timing.total_ms,
+    });
+    events
+}
+
+/// macOS 上常驻线程要自己兜 autorelease pool：Metal 每帧产生的对象只有池子弹栈才回收，
+/// 短命 CLI 进程无所谓，常驻 GUI 里连跑几十个文件会静默涨到 OOM。CI 查不出来。
+#[cfg(target_os = "macos")]
+fn with_autorelease_pool<R>(f: impl FnOnce() -> R) -> R {
+    unsafe extern "C" {
+        fn objc_autoreleasePoolPush() -> *mut std::ffi::c_void;
+        fn objc_autoreleasePoolPop(pool: *mut std::ffi::c_void);
+    }
+
+    struct Pool(*mut std::ffi::c_void);
+
+    impl Drop for Pool {
+        fn drop(&mut self) {
+            unsafe { objc_autoreleasePoolPop(self.0) };
+        }
+    }
+
+    let _pool = Pool(unsafe { objc_autoreleasePoolPush() });
+    f()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn with_autorelease_pool<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+
+pub struct WorkerHandle {
+    cmd_tx: Option<Sender<WorkerCmd>>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl WorkerHandle {
+    pub fn spawn(tx: Sender<Msg>) -> std::io::Result<Self> {
+        let executor_tx = tx.clone();
+        Self::spawn_with(tx, RESIDENT_IDLE, move || CoreExecutor::new(executor_tx))
+    }
+
+    fn spawn_with<E, F>(tx: Sender<Msg>, idle: Duration, make: F) -> std::io::Result<Self>
+    where
+        E: JobExecutor + 'static,
+        F: FnOnce() -> E + Send + 'static,
+    {
+        let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
+        let join = thread::Builder::new()
+            .name("oneasr-worker".into())
+            .spawn(move || {
+                // 先建哨兵：`make()` 自己 panic 时也得告诉界面，否则队列会永远停在「进行中」。
+                let _guard = ExitGuard(tx.clone());
+                let mut executor = make();
+                worker_loop(&cmd_rx, &tx, idle, &mut executor);
+            })?;
+        Ok(Self {
+            cmd_tx: Some(cmd_tx),
+            join: Some(join),
+        })
+    }
+
+    pub fn run(&self, job: JobSpec) {
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(WorkerCmd::Run(Box::new(job)));
+        }
+    }
+
+    pub fn release(&self) {
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(WorkerCmd::Release);
+        }
+    }
+
+    pub fn sync_settings(&self, settings: &Settings) {
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(WorkerCmd::SyncSettings(Box::new(settings.clone())));
+        }
+    }
+
+    pub fn shutdown(mut self, timeout: Duration) {
+        if let Some(tx) = self.cmd_tx.take() {
+            let _ = tx.send(WorkerCmd::Shutdown);
+        }
+        if let Some(handle) = self.join.take() {
+            let deadline = Instant::now() + timeout;
+            while !handle.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(15));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+/// 线程无论正常退出还是 panic 展开，都要告诉界面一声，否则界面会永远停在「进行中」。
+struct ExitGuard(Sender<Msg>);
+
+impl Drop for ExitGuard {
+    fn drop(&mut self) {
+        let _ = self.0.send(Msg::Worker(WorkerMsg::Exited));
+    }
+}
+
+fn worker_loop(
+    cmd_rx: &mpsc::Receiver<WorkerCmd>,
+    gui_tx: &Sender<Msg>,
+    idle: Duration,
+    executor: &mut dyn JobExecutor,
+) {
+    loop {
+        let cmd = if executor.is_resident() {
+            match cmd_rx.recv_timeout(idle) {
+                Ok(cmd) => cmd,
+                Err(RecvTimeoutError::Timeout) => {
+                    with_autorelease_pool(|| executor.release());
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match cmd_rx.recv() {
+                Ok(cmd) => cmd,
+                Err(_) => break,
+            }
+        };
+
+        match cmd {
+            WorkerCmd::Run(job) => {
+                let job = *job;
+                let job_id = job.job_id;
+                let tx = gui_tx.clone();
+                let mut terminal = false;
+                let outcome = catch_unwind(AssertUnwindSafe(|| {
+                    let mut emit = |event: RunEvent| {
+                        if matches!(event, RunEvent::Done { .. } | RunEvent::Failed { .. }) {
+                            terminal = true;
+                        }
+                        let _ = tx.send(Msg::Worker(WorkerMsg::Job { job_id, event }));
+                    };
+                    with_autorelease_pool(|| executor.run_job(job, &mut emit));
+                }));
+                if let Err(payload) = outcome {
+                    if !terminal {
+                        let message = oneasr_core::engine::panic_message(&*payload);
+                        let _ = gui_tx.send(Msg::Worker(WorkerMsg::Job {
+                            job_id,
+                            event: RunEvent::Failed {
+                                message,
+                                cancelled: false,
+                            },
+                        }));
+                    }
+                    with_autorelease_pool(|| executor.release());
+                }
+            }
+            WorkerCmd::Release => with_autorelease_pool(|| executor.release()),
+            WorkerCmd::SyncSettings(settings) => {
+                with_autorelease_pool(|| executor.sync_settings(&settings))
+            }
+            WorkerCmd::Shutdown => {
+                with_autorelease_pool(|| executor.release());
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc::{self, Sender};
+    use std::time::{Duration, Instant};
+
+    use oneasr_core::asr::CancelToken;
+    use oneasr_core::settings::Settings;
+
+    use super::{JobExecutor, JobKind, JobSpec, RunEvent, WorkerHandle, WorkerMsg};
+    use crate::app::Msg;
+    use crate::app::task::Task;
+
+    struct FakeExecutor {
+        released: Arc<AtomicUsize>,
+        resident: Arc<AtomicBool>,
+        work: Duration,
+        panic_first: bool,
+        jobs: RefCell<Vec<JobKind>>,
+    }
+
+    impl JobExecutor for FakeExecutor {
+        fn run_job(&mut self, job: JobSpec, emit: &mut (dyn FnMut(RunEvent) + Send)) {
+            self.jobs.borrow_mut().push(job.kind.clone());
+            let deadline = Instant::now() + self.work;
+            while Instant::now() < deadline {
+                if job.cancel.is_cancelled() {
+                    emit(RunEvent::Failed {
+                        message: "cancelled".into(),
+                        cancelled: true,
+                    });
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if self.panic_first {
+                self.panic_first = false;
+                panic!("boom");
+            }
+            self.resident.store(true, Ordering::SeqCst);
+            emit(RunEvent::Done { output: None });
+        }
+
+        fn release(&mut self) {
+            self.released.fetch_add(1, Ordering::SeqCst);
+            self.resident.store(false, Ordering::SeqCst);
+        }
+
+        fn sync_settings(&mut self, _settings: &Settings) {}
+
+        fn is_resident(&self) -> bool {
+            self.resident.load(Ordering::SeqCst)
+        }
+    }
+
+    fn executor(
+        released: Arc<AtomicUsize>,
+        resident: Arc<AtomicBool>,
+        work_ms: u64,
+    ) -> FakeExecutor {
+        FakeExecutor {
+            released,
+            resident,
+            work: Duration::from_millis(work_ms),
+            panic_first: false,
+            jobs: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn handle(tx: Sender<Msg>, idle_ms: u64, exec: FakeExecutor) -> WorkerHandle {
+        WorkerHandle::spawn_with(tx, Duration::from_millis(idle_ms), move || exec).expect("spawn")
+    }
+
+    fn job(id: u64) -> JobSpec {
+        JobSpec {
+            job_id: id,
+            settings: Settings::default(),
+            kind: JobKind::Transcribe {
+                input: std::path::PathBuf::from("a.wav"),
+            },
+            cancel: CancelToken::new(),
+        }
+    }
+
+    fn terminal(rx: &mpsc::Receiver<Msg>) -> Option<(u64, bool)> {
+        while let Ok(msg) = rx.recv_timeout(Duration::from_secs(5)) {
+            let Msg::Worker(WorkerMsg::Job { job_id, event }) = msg else {
+                continue;
+            };
+            match event {
+                RunEvent::Done { .. } => return Some((job_id, false)),
+                RunEvent::Failed { cancelled, .. } => return Some((job_id, cancelled)),
+                RunEvent::Stage { .. } | RunEvent::Timing { .. } | RunEvent::Total { .. } => {}
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn idle_timeout_releases_models_only_after_the_job_returns() {
+        let (tx, rx) = mpsc::channel();
+        let released = Arc::new(AtomicUsize::new(0));
+        let resident = Arc::new(AtomicBool::new(false));
+        let worker = handle(tx, 400, executor(released.clone(), resident, 120));
+
+        worker.run(job(1));
+        let first = terminal(&rx).expect("done");
+        assert_eq!(first.0, 1);
+        assert_eq!(
+            released.load(Ordering::SeqCst),
+            0,
+            "任务刚结束、还没到空闲时限，不许释放"
+        );
+
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(
+            released.load(Ordering::SeqCst) >= 1,
+            "空闲超过时限必须把显存还回去，实际 {}",
+            released.load(Ordering::SeqCst)
+        );
+        worker.shutdown(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn cancel_stops_the_job_without_blocking_the_caller() {
+        let (tx, rx) = mpsc::channel();
+        let released = Arc::new(AtomicUsize::new(0));
+        let resident = Arc::new(AtomicBool::new(false));
+        let worker = handle(tx, 5_000, executor(released, resident, 10_000));
+
+        let started = Instant::now();
+        let spec = job(7);
+        let cancel = spec.cancel.clone();
+        worker.run(spec.clone());
+        cancel.cancel();
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "点取消不许阻塞界面线程"
+        );
+
+        let (id, cancelled) = terminal(&rx).expect("cancelled");
+        assert_eq!(id, 7);
+        assert!(cancelled, "取消要回 cancelled=true，别当成失败");
+        worker.shutdown(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_panicking_job_does_not_kill_the_worker() {
+        let (tx, rx) = mpsc::channel();
+        let released = Arc::new(AtomicUsize::new(0));
+        let resident = Arc::new(AtomicBool::new(false));
+        let mut exec = executor(released, resident, 1);
+        exec.panic_first = true;
+        let worker = handle(tx, 5_000, exec);
+
+        worker.run(job(1));
+        let (id, cancelled) = terminal(&rx).expect("failed");
+        assert_eq!(id, 1);
+        assert!(!cancelled);
+
+        worker.run(job(2));
+        let (id, _) = terminal(&rx).expect("second job runs");
+        assert_eq!(id, 2, "第一条任务 panic 之后第二根还得能跑");
+        worker.shutdown(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn stage_text_reports_chunk_only_when_it_has_more_than_one() {
+        assert_eq!(super::stage_text("x", None), "x");
+        assert_eq!(super::stage_text("x", Some((1, 1))), "x");
+        assert_eq!(super::stage_text("x", Some((2, 3))), "x 2/3");
+    }
+
+    #[test]
+    fn a_finished_row_is_transcribed_again_not_aligned() {
+        use oneasr_core::transcript::{Transcript, TranscriptKind};
+
+        let mut done = Task::from_path(std::path::PathBuf::from("a.wav"), "zh");
+        done.id = "a".into();
+        // 上一趟跑完留下的成品：`Task::script()` 会把它当文稿，
+        // 于是「再跑一次」会变成「拿自己的字幕去对轴」。
+        done.output_transcript = Some(crate::app::task::StagedTranscript::from_core(
+            &Transcript {
+                text: "上一次的结果".into(),
+                kind: TranscriptKind::Plain,
+                original: "上一次的结果".into(),
+                encoding: None,
+            },
+            Some(std::path::PathBuf::from("a.srt")),
+        ));
+
+        let spec = JobSpec::from_task(1, &done, &Settings::default(), CancelToken::new());
+        assert!(
+            matches!(spec.kind, JobKind::Transcribe { .. }),
+            "跑完的行再点开始必须是重新转写"
+        );
+    }
+
+    #[test]
+    fn a_panicking_factory_still_reports_the_worker_as_exited() {
+        let (tx, rx) = mpsc::channel();
+        let worker =
+            WorkerHandle::spawn_with::<FakeExecutor, _>(tx, Duration::from_millis(50), || {
+                panic!("engine ctor blew up")
+            })
+            .expect("spawn");
+
+        let mut exited = false;
+        for _ in 0..20 {
+            match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(Msg::Worker(WorkerMsg::Exited)) => {
+                    exited = true;
+                    break;
+                }
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
+        assert!(
+            exited,
+            "引擎线程构造失败也必须告诉界面，否则队列永远卡在「进行中」"
+        );
+        worker.shutdown(Duration::from_secs(1));
+    }
+
+    #[test]
+    fn shutdown_while_a_job_runs_does_not_hang_the_ui() {
+        let (tx, rx) = mpsc::channel();
+        let released = Arc::new(AtomicUsize::new(0));
+        let resident = Arc::new(AtomicBool::new(false));
+        let worker = handle(tx, 5_000, executor(released, resident, 4_000));
+
+        worker.run(job(1));
+        std::thread::sleep(Duration::from_millis(80));
+        let started = Instant::now();
+        worker.shutdown(Duration::from_millis(200));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "退出时不许等任务跑完，实际 {:?}",
+            started.elapsed()
+        );
+        drop(rx);
+    }
+
+    #[test]
+    fn job_spec_follows_the_presence_of_a_script() {
+        let settings = Settings::default();
+        let mut media = Task::from_path(std::path::PathBuf::from("a.wav"), "zh");
+        media.id = "a".into();
+        let spec = JobSpec::from_task(1, &media, &settings, CancelToken::new());
+        assert!(matches!(spec.kind, JobKind::Transcribe { .. }));
+
+        let mut with_script = Task::from_path(std::path::PathBuf::from("a.wav"), "zh");
+        with_script.id = "b".into();
+        with_script.transcript = Some(crate::app::task::StagedTranscript::from_core(
+            &oneasr_core::transcript::Transcript {
+                text: "第一行".into(),
+                kind: oneasr_core::transcript::TranscriptKind::Plain,
+                original: "第一行".into(),
+                encoding: None,
+            },
+            Some(std::path::PathBuf::from("a.txt")),
+        ));
+        let spec = JobSpec::from_task(2, &with_script, &settings, CancelToken::new());
+        match spec.kind {
+            JobKind::Align {
+                text, text_path, ..
+            } => {
+                assert_eq!(text, "第一行");
+                assert_eq!(text_path, Some(std::path::PathBuf::from("a.txt")));
+            }
+            JobKind::Transcribe { .. } => panic!("挂了文稿应走打轴"),
+        }
+    }
+}
