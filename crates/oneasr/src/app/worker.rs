@@ -42,9 +42,9 @@ pub struct JobSpec {
 
 impl JobSpec {
     pub fn from_task(job_id: u64, task: &Task, settings: &Settings, cancel: CancelToken) -> Self {
-        // 只认用户挂上去的文稿。`script()` 会回落到 `output_transcript`（上一次的成品），
+        // 只认用户挂上去的文稿：`view_script()` 会回落到上一趟的成品，
         // 拿它当输入就会把「再跑一次」变成「拿自己的字幕去打轴」。
-        let kind = match task.transcript.as_ref() {
+        let kind = match task.input_script() {
             Some(script) => JobKind::Align {
                 audio: task.path.clone(),
                 text: script.text().to_owned(),
