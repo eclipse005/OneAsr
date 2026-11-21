@@ -1,15 +1,8 @@
-use std::cell::RefCell;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::rc::Rc;
 use std::time::Instant;
 
-use oneasr_core::asr::{
-    CancelToken, process_media_file_with_provider_cancel, process_media_file_with_transcript_cancel,
-};
-use oneasr_core::engine::EngineError;
-use oneasr_core::engine::local::{ResidentFingerprint, ResidentProvider};
 use oneasr_core::i18n;
 use oneasr_core::media::slice_wav;
 use oneasr_core::task::{TaskKind, WorkStore};
@@ -54,7 +47,6 @@ fn main() -> ExitCode {
         "render" => cmd_render(rest),
         "download" => cmd_download(rest),
         "status" => cmd_status(rest),
-        "serve" => cmd_serve(rest),
         "probe" => cmd_probe(rest),
         "help" | "--help" | "-h" => {
             print_help();
@@ -77,157 +69,11 @@ fn print_help() {
     eprintln!("{}", i18n::cli_help());
 }
 
-enum ServeJob {
-    Run(Vec<String>),
-    Release,
-    Shutdown,
-}
-
-#[derive(Default)]
-struct ServeState {
-    provider: RefCell<Option<(ResidentFingerprint, Rc<ResidentProvider>)>>,
-    cancel: RefCell<CancelToken>,
-}
-
-impl ServeState {
-    fn cancel(&self) -> CancelToken {
-        self.cancel.borrow().clone()
-    }
-
-    fn begin_job(&self) -> CancelToken {
-        let token = CancelToken::new();
-        self.cancel.borrow_mut().clone_from(&token);
-        token
-    }
-
-    fn provider_for(&self, settings: &Settings) -> Result<Rc<ResidentProvider>, EngineError> {
-        let fingerprint = ResidentFingerprint::of(settings);
-        if let Some((current, provider)) = self.provider.borrow().as_ref()
-            && *current == fingerprint
-        {
-            return Ok(provider.clone());
-        }
-        self.release();
-        let provider = Rc::new(ResidentProvider::new(settings)?);
-
-        provider.set_on_change(Rc::new(|asr, aligner| {
-            print_resident(asr, aligner);
-        }));
-        self.provider
-            .borrow_mut()
-            .replace((fingerprint, provider.clone()));
-        Ok(provider)
-    }
-
-    fn release(&self) {
-        if let Some((_, provider)) = self.provider.borrow_mut().take() {
-            provider.release();
-        }
-    }
-}
-
-fn print_resident(asr: bool, aligner: bool) {
-    use std::io::Write as _;
-    println!(
-        "{}",
-        json!({"event": "resident", "asr": asr, "aligner": aligner})
-    );
-    let _ = std::io::stdout().flush();
-}
-
-fn cmd_serve(_args: &[String]) -> Result<(), i32> {
-    use std::io::Write as _;
-    use std::sync::{Arc, Mutex, mpsc};
-
-    println!("{}", json!({"event": "ready"}));
-    let _ = std::io::stdout().flush();
-
-    let (tx, rx) = mpsc::channel::<ServeJob>();
-    let cancel_slot: Arc<Mutex<Option<CancelToken>>> = Arc::new(Mutex::new(None));
-    let worker_slot = cancel_slot.clone();
-
-    let worker = std::thread::Builder::new()
-        .name("oneasr-serve".into())
-        .spawn(move || {
-            let state = ServeState::default();
-            while let Ok(job) = rx.recv() {
-                match job {
-                    ServeJob::Run(args) => {
-                        let token = state.begin_job();
-                        *worker_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(token);
-                        let _ = match args.first().map(String::as_str) {
-                            Some("align") => run_align(&args[1..], Some(&state)),
-                            Some("transcribe") | Some("run") | Some("pipeline") => {
-                                run_transcribe(&args[1..], Some(&state))
-                            }
-                            _ => {
-                                let message = i18n::t(i18n::CLI_ERR_SERVE_ARGS).to_owned();
-                                eprintln!("{message}");
-                                println!("{}", json!({"event": "error", "message": message}));
-                                Err(2)
-                            }
-                        };
-                        *worker_slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                        let _ = std::io::stdout().flush();
-                    }
-                    ServeJob::Release => {
-                        state.release();
-                    }
-                    ServeJob::Shutdown => break,
-                }
-            }
-        })
-        .map_err(|_| 1)?;
-
-    let stdin = std::io::stdin();
-    for line in std::io::BufRead::lines(stdin.lock()) {
-        let Ok(line) = line else { break };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
-            continue;
-        };
-        match value.get("cmd").and_then(|v| v.as_str()).unwrap_or("") {
-            "run" => {
-                let args: Vec<String> = value
-                    .get("args")
-                    .and_then(|v| v.as_array())
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|v| v.as_str())
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if tx.send(ServeJob::Run(args)).is_err() {
-                    break;
-                }
-            }
-            "cancel" => {
-                if let Some(token) = cancel_slot
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_ref()
-                {
-                    token.cancel();
-                }
-            }
-            "release" => {
-                let _ = tx.send(ServeJob::Release);
-            }
-            "shutdown" => break,
-            _ => {}
-        }
-    }
-    let _ = tx.send(ServeJob::Shutdown);
-    let _ = worker.join();
-    Ok(())
-}
-
 fn cmd_transcribe(args: &[String]) -> Result<(), i32> {
-    run_transcribe(args, None)
+    run_transcribe(args)
 }
 
-fn run_transcribe(args: &[String], shared: Option<&ServeState>) -> Result<(), i32> {
+fn run_transcribe(args: &[String]) -> Result<(), i32> {
     if flag(args, "--help") || flag(args, "-h") {
         print_help();
         return Ok(());
@@ -449,23 +295,6 @@ fn run_transcribe(args: &[String], shared: Option<&ServeState>) -> Result<(), i3
     let mut events = StageEvents::new(events_json, transcribe_stage_plan(&settings, &export));
     let mut clock = StageClock::new();
     let t0 = Instant::now();
-    let resident = match shared {
-        Some(state) => match state.provider_for(&settings) {
-            Ok(provider) => Some(provider),
-            Err(e) => {
-                let message = e.message().to_string();
-                eprintln!("{}", i18n::cli_failed(0.0, &message));
-                events.finish(&clock.finish());
-                events.error(&message, false);
-                return Err(1);
-            }
-        },
-        None => None,
-    };
-    let cancel = match shared {
-        Some(state) => state.cancel(),
-        None => CancelToken::new(),
-    };
     let mut sink = |update: StageUpdate| {
         clock.note(&update);
         events.note(&update);
@@ -474,31 +303,19 @@ fn run_transcribe(args: &[String], shared: Option<&ServeState>) -> Result<(), i3
         }
         eprintln!("{}", i18n::cli_stage(&update.label(i18n::ui_lang())));
     };
-    let result = match resident.as_ref() {
-        Some(provider) => process_media_file_with_provider_cancel(
-            &input_path,
-            &media_name,
-            &settings,
-            &data_root,
-            &**provider,
-            &mut sink,
-            export,
-            &cancel,
-        ),
-        None => process_media_file_with_export(
-            &input_path,
-            &media_name,
-            &settings,
-            &data_root,
-            &mut sink,
-            export,
-        ),
-    };
+    let result = process_media_file_with_export(
+        &input_path,
+        &media_name,
+        &settings,
+        &data_root,
+        &mut sink,
+        export,
+    );
 
     let work = WorkStore::open(&data_root, &input_path, TaskKind::Transcribe, &settings).ok();
     let timing = work
         .as_ref()
-        .map(accumulated_timing)
+        .map(oneasr_core::accumulated_timing)
         .unwrap_or_else(|| clock.finish());
     let wall = t0.elapsed();
 
@@ -698,34 +515,6 @@ fn timing_events(timing: &TaskTiming) -> Vec<serde_json::Value> {
 
 fn done_event(output: &Path) -> serde_json::Value {
     json!({ "event": "done", "output": output.display().to_string() })
-}
-
-fn accumulated_timing(work: &WorkStore) -> TaskTiming {
-    use oneasr_core::StageTiming;
-    let timings = work.timings();
-    let mut stages = Vec::new();
-    for stage in [
-        AsrStage::Converting,
-        AsrStage::Planning,
-        AsrStage::RoughTranscribing,
-        AsrStage::LoadingAsr,
-        AsrStage::Transcribing,
-        AsrStage::LoadingAligner,
-        AsrStage::Aligning,
-        AsrStage::Exporting,
-    ] {
-        let ms = timings.stage(stage.key());
-        if ms > 0 {
-            stages.push(StageTiming {
-                stage,
-                elapsed_ms: ms,
-            });
-        }
-    }
-    TaskTiming {
-        stages,
-        total_ms: timings.attempts_ms,
-    }
 }
 
 fn error_event(message: &str, cancelled: bool) -> serde_json::Value {
@@ -1659,10 +1448,10 @@ fn looks_like_ctc_aligner_dir(dir: &Path) -> bool {
 }
 
 fn cmd_align(args: &[String]) -> Result<(), i32> {
-    run_align(args, None)
+    run_align(args)
 }
 
-fn run_align(args: &[String], shared: Option<&ServeState>) -> Result<(), i32> {
+fn run_align(args: &[String]) -> Result<(), i32> {
     if flag(args, "--help") || flag(args, "-h") {
         print_help();
         return Ok(());
@@ -1801,23 +1590,6 @@ fn run_align(args: &[String], shared: Option<&ServeState>) -> Result<(), i32> {
         words_json: None,
         timeline_json: !no_timeline,
     };
-    let resident = match shared {
-        Some(state) => match state.provider_for(&settings) {
-            Ok(provider) => Some(provider),
-            Err(e) => {
-                let message = e.message().to_string();
-                eprintln!("{}", i18n::cli_failed(0.0, &message));
-                events.finish(&clock.finish());
-                events.error(&message, false);
-                return Err(1);
-            }
-        },
-        None => None,
-    };
-    let cancel = match shared {
-        Some(state) => state.cancel(),
-        None => CancelToken::new(),
-    };
     let mut sink = |update: StageUpdate| {
         clock.note(&update);
         events.note(&update);
@@ -1826,32 +1598,19 @@ fn run_align(args: &[String], shared: Option<&ServeState>) -> Result<(), i32> {
         }
         eprintln!("{}", i18n::cli_stage(&update.label(i18n::ui_lang())));
     };
-    let result = match resident.as_ref() {
-        Some(provider) => process_media_file_with_transcript_cancel(
-            &audio,
-            &media_name,
-            &transcript_input,
-            &settings,
-            &data_root,
-            &**provider,
-            &mut sink,
-            export,
-            &cancel,
-        ),
-        None => oneasr_core::process_media_file_with_transcript_export(
-            &audio,
-            &media_name,
-            &transcript_input,
-            &settings,
-            &data_root,
-            &mut sink,
-            export,
-        ),
-    };
+    let result = oneasr_core::process_media_file_with_transcript_export(
+        &audio,
+        &media_name,
+        &transcript_input,
+        &settings,
+        &data_root,
+        &mut sink,
+        export,
+    );
     let work = WorkStore::open(&data_root, &audio, TaskKind::Transcript, &settings).ok();
     let timing = work
         .as_ref()
-        .map(accumulated_timing)
+        .map(oneasr_core::accumulated_timing)
         .unwrap_or_else(|| clock.finish());
     match result {
         Ok(primary) => {
