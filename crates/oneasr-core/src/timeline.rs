@@ -464,10 +464,15 @@ mod tests {
             .lines()
             .find(|l| l.starts_with("Dialogue:"))
             .expect("dialogue");
+        let payload = dialogue.splitn(10, ',').nth(9).unwrap_or("");
         assert_eq!(
-            dialogue.matches("\\h").count(),
+            payload.matches(' ').count(),
             4,
-            "文稿里的每个空格都该写成硬空格（从 token 拼就一个也不会剩）：{dialogue}"
+            "文稿里的每个空格都该原样保留（词间空格是可折行的普通空格）：{dialogue}"
+        );
+        assert!(
+            !payload.contains("\\h"),
+            "词间不该用硬空格：硬空格会锁死自动换行：{dialogue}"
         );
     }
 

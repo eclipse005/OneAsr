@@ -116,7 +116,8 @@ fn cue_body(cue: &Cue, tokens: &[WordTokenDto]) -> String {
             .unwrap_or(line_end_ms)
             .max(at);
         if piece.space_before {
-            body.push_str("\\h");
+            // 词与词之间用普通空格：`\h` 是硬空格，会锁死自动换行，长句只能冲出画面被裁掉
+            body.push(' ');
         }
 
         let cs = (next_ms - at) / 10;
@@ -150,9 +151,28 @@ fn cue_body_from_text(cue: &Cue, tokens: &[WordTokenDto]) -> String {
     let mut at = cue.start_ms as i64;
     let mut cursor = 0usize;
     let mut shown: Option<usize> = None;
-    for ch in cue.text.trim().chars() {
+    let text: Vec<char> = cue.text.trim().chars().collect();
+    let mut index = 0;
+    while index < text.len() {
+        let ch = text[index];
+        index += 1;
         if ch.is_whitespace() {
-            body.push_str("\\h");
+            // 同一个扫光单元内部的空格仍用 `\h`：断行会把一次扫光拆成两段；
+            // 两个词之间的空格交给渲染器折行
+            let next_unit = text[index..]
+                .iter()
+                .find(|c| !c.is_whitespace())
+                .and_then(|next| {
+                    stream[cursor..]
+                        .iter()
+                        .position(|(c, _)| c == next)
+                        .map(|offset| stream[cursor + offset].1)
+                });
+            if shown.is_some() && next_unit == shown {
+                body.push_str("\\h");
+            } else {
+                body.push(' ');
+            }
             continue;
         }
 
@@ -226,7 +246,7 @@ fn cue_body_polished(cue: &Cue, tokens: &[WordTokenDto]) -> String {
     while i < mapped.len() {
         let piece = owner(mapped[i].src);
         if piece.is_none() {
-            push_ass_char(&mut body, mapped[i].ch);
+            push_separator_char(&mut body, mapped[i].ch);
             i += 1;
             continue;
         }
@@ -263,9 +283,18 @@ fn cue_body_polished(cue: &Cue, tokens: &[WordTokenDto]) -> String {
 
 fn push_ass_char(body: &mut String, ch: char) {
     match ch {
+        // 只有扫光单元内部的空格才锁死换行（见 cue_body_from_text）
         ' ' => body.push_str("\\h"),
         '\n' => body.push_str("\\N"),
         _ => body.push(ch),
+    }
+}
+
+/// 扫光单元之间的分隔位：空格必须是可折行的普通空格，否则长句整行无法换行
+fn push_separator_char(body: &mut String, ch: char) {
+    match ch {
+        ' ' => body.push(' '),
+        _ => push_ass_char(body, ch),
     }
 }
 
@@ -572,11 +601,30 @@ mod tests {
     }
 
     #[test]
-    fn word_gaps_become_hard_spaces() {
-        let ass = to_ass(&sentences_of("Hello world"), &KaraokeStyle::default());
-        let body = ass.lines().find(|l| l.starts_with("Dialogue:")).unwrap();
-        assert_eq!(body.matches("\\h").count(), 1, "恰好一个词间空格");
-        assert!(!body.contains("} "), "不能有普通空格：普通空格是换行点");
+    fn word_gaps_stay_breakable_in_every_body_builder() {
+        let sentences = sentences_of("Hello world");
+        let style = KaraokeStyle::default();
+        let cases = [
+            ("逐词", to_ass(&sentences, &style)),
+            ("美化", to_ass_with(&sentences, &style, true, false)),
+            ("文稿", to_ass_with(&sentences, &style, false, true)),
+        ];
+        for (name, ass) in cases {
+            let body = ass
+                .lines()
+                .find(|l| l.starts_with("Dialogue:"))
+                .unwrap_or_else(|| panic!("{name}：no dialogue"));
+            let payload = body.splitn(10, ',').nth(9).unwrap_or("");
+            assert_eq!(
+                payload.matches(' ').count(),
+                1,
+                "{name}：恰好一个词间空格：{payload}"
+            );
+            assert!(
+                !payload.contains("\\h"),
+                "{name}：词间要用可折行的普通空格，硬空格会锁死自动换行：{payload}"
+            );
+        }
     }
 
     #[test]
