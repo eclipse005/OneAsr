@@ -2835,7 +2835,9 @@ impl OneAsrApp {
 
     pub(crate) fn reveal_task_log(&mut self, cx: &mut Context<Self>) {
         let path = crate::crashlog::log_path();
-        let _ = crate::shell::open_containing_folder(&path);
+        if let Err(err) = crate::shell::open_containing_folder(&path) {
+            self.notice = Some(Notice::error(err));
+        }
         cx.notify();
     }
 

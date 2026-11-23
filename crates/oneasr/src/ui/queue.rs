@@ -8,8 +8,8 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, Sizable, Size as CompSize};
 use gpui_kit::*;
 
-use crate::app::OneAsrApp;
 use crate::app::task::{Task, TaskStatus};
+use crate::app::{Notice, OneAsrApp};
 use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{Ink, ink, motion};
 use crate::i18n::{self, L, t};
@@ -328,8 +328,11 @@ fn row_actions(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
             .icon(IconName::Folder)
             .accessibility_label(t(L::TASK_OPEN_DIR))
             .tooltip(t(L::TASK_OPEN_DIR))
-            .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
-                let _ = crate::shell::open_containing_folder(&open_path);
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if let Err(err) = crate::shell::open_containing_folder(&open_path) {
+                    this.notice = Some(Notice::error(err));
+                }
+                cx.notify();
             })),
     );
 

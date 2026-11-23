@@ -1,7 +1,8 @@
 use oneasr_core::i18n::{UiLang, ui_lang};
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 
 fn parent_dir(file: &Path) -> Option<PathBuf> {
     file.parent()
@@ -11,93 +12,189 @@ fn parent_dir(file: &Path) -> Option<PathBuf> {
 
 pub fn open_containing_folder(file: &Path) -> Result<(), String> {
     if !file.exists() {
-        if let Some(parent) = parent_dir(file) {
-            return open_folder(&parent);
-        }
-        return Err(file_not_found(&file.display().to_string()));
+        return match parent_dir(file) {
+            Some(parent) => open_dir(&parent),
+            None => Err(file_not_found(&file.display().to_string())),
+        };
     }
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let path = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
-        let arg = format!("/select,\"{}\"", path.display());
-        Command::new("explorer")
-            .raw_arg(arg)
-            .spawn()
-            .map_err(|e| explorer_failed(&e))?;
-        Ok(())
-    }
-
-    #[cfg(not(windows))]
-    {
-        if let Some(parent) = parent_dir(file) {
-            return open_folder(&parent);
-        }
-        Err(resolve_output_failed())
-    }
+    let target = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+    launch(reveal_plan(host(), &target), open_folder_failed)
 }
 
 pub fn open_path(path: &Path) -> Result<(), String> {
     if !path.exists() {
         return Err(file_not_found(&path.display().to_string()));
     }
-
-    #[cfg(windows)]
-    {
-        Command::new("explorer")
-            .arg(path.as_os_str())
-            .spawn()
-            .map_err(|e| open_failed(&e))?;
-        Ok(())
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open")
-            .arg(path.as_os_str())
-            .spawn()
-            .map_err(|e| open_failed(&e))?;
-        Ok(())
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        Command::new("xdg-open")
-            .arg(path.as_os_str())
-            .spawn()
-            .map_err(|e| open_failed(&e))?;
-        Ok(())
-    }
+    launch(open_target_plan(host(), path.as_os_str()), open_failed)
 }
 
-fn open_failed(e: &std::io::Error) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("无法打开文件: {e}"),
-        UiLang::En => format!("Failed to open the file: {e}"),
-    }
-}
-
-fn open_folder(dir: &Path) -> Result<(), String> {
+pub fn open_dir(dir: &Path) -> Result<(), String> {
     if !dir.exists() {
         return Err(folder_not_found(&dir.display().to_string()));
     }
+    launch(open_dir_plan(host(), dir), open_folder_failed)
+}
+
+pub fn open_url(url: &str) -> Result<(), String> {
+    launch(open_target_plan(host(), OsStr::new(url)), open_failed)
+}
+
+enum Platform {
+    Windows,
+    MacOs,
+    Linux,
+}
+
+// cfg! 是编译期常量，三个变体都真的被构造过，`-D warnings` 下不会报 dead_code。
+fn host() -> Platform {
+    if cfg!(windows) {
+        Platform::Windows
+    } else if cfg!(target_os = "macos") {
+        Platform::MacOs
+    } else {
+        Platform::Linux
+    }
+}
+
+fn reveal_plan(platform: Platform, file: &Path) -> Vec<Vec<OsString>> {
+    match platform {
+        Platform::Windows => vec![command(
+            "explorer",
+            [format!("/select,\"{}\"", file.display()).into()],
+        )],
+        // `open -R` 选中文件本身；Finder 不认就退回打开所在目录。
+        Platform::MacOs => {
+            let mut plan = vec![command(
+                "/usr/bin/open",
+                ["-R".into(), file.as_os_str().to_owned()],
+            )];
+            if let Some(parent) = parent_dir(file) {
+                plan.push(command("/usr/bin/open", [parent.into_os_string()]));
+            }
+            plan
+        }
+        // Linux 没有可移植的「选中」，打开目录即可。
+        Platform::Linux => match parent_dir(file) {
+            Some(parent) => open_dir_plan(Platform::Linux, &parent),
+            None => Vec::new(),
+        },
+    }
+}
+
+fn open_dir_plan(platform: Platform, dir: &Path) -> Vec<Vec<OsString>> {
+    let dir = dir.as_os_str().to_owned();
+    match platform {
+        Platform::Windows => vec![command(
+            "explorer",
+            [format!("\"{}\"", dir.to_string_lossy()).into()],
+        )],
+        Platform::MacOs => vec![command("/usr/bin/open", [dir])],
+        Platform::Linux => vec![
+            command("xdg-open", [dir.clone()]),
+            command("gio", [OsString::from("open"), dir]),
+        ],
+    }
+}
+
+fn open_target_plan(platform: Platform, target: &OsStr) -> Vec<Vec<OsString>> {
+    let target = target.to_owned();
+    match platform {
+        Platform::Windows => vec![command(
+            "explorer",
+            [format!("\"{}\"", target.to_string_lossy()).into()],
+        )],
+        Platform::MacOs => vec![command("/usr/bin/open", [target])],
+        Platform::Linux => vec![
+            command("xdg-open", [target.clone()]),
+            command("gio", [OsString::from("open"), target]),
+        ],
+    }
+}
+
+fn command(program: &str, args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    std::iter::once(OsString::from(program))
+        .chain(args)
+        .collect()
+}
+
+fn launch(mut plan: Vec<Vec<OsString>>, fail: fn(&std::io::Error) -> String) -> Result<(), String> {
+    if plan.is_empty() {
+        return Err(resolve_output_failed());
+    }
+    let first = plan.remove(0);
+    match spawn(&first) {
+        Ok(child) => {
+            watch(child, first, plan, fail);
+            Ok(())
+        }
+        // 只有「没这个命令」值得换下一个候选。
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if plan.is_empty() {
+                Err(fail(&e))
+            } else {
+                launch(plan, fail)
+            }
+        }
+        Err(e) => Err(fail(&e)),
+    }
+}
+
+fn spawn(argv: &[OsString]) -> std::io::Result<Child> {
+    let mut command = Command::new(&argv[0]);
     #[cfg(windows)]
     {
-        Command::new("explorer")
-            .arg(dir.as_os_str())
-            .spawn()
-            .map_err(|e| open_folder_failed(&e))?;
-        Ok(())
+        use std::os::windows::process::CommandExt;
+        let line = describe(&argv[1..]);
+        if !line.is_empty() {
+            command.raw_arg(line);
+        }
     }
     #[cfg(not(windows))]
-    {
-        Command::new("xdg-open")
-            .arg(dir.as_os_str())
-            .spawn()
-            .map_err(|e| open_folder_failed(&e))?;
-        Ok(())
-    }
+    command.args(&argv[1..]);
+    command.spawn()
+}
+
+#[cfg(windows)]
+fn watch(
+    child: Child,
+    _argv: Vec<OsString>,
+    _rest: Vec<Vec<OsString>>,
+    _fail: fn(&std::io::Error) -> String,
+) {
+    // explorer.exe 成功也返回 1，退出码在这里没有含义。
+    drop(child);
+}
+
+#[cfg(not(windows))]
+fn watch(
+    mut child: Child,
+    argv: Vec<OsString>,
+    rest: Vec<Vec<OsString>>,
+    fail: fn(&std::io::Error) -> String,
+) {
+    std::thread::spawn(move || {
+        let line = describe(&argv);
+        match child.wait() {
+            Ok(status) if status.success() => {}
+            Ok(status) => {
+                crate::crashlog::log_warn(format!("{line} exited with {status}"));
+                if rest.is_empty() {
+                    return;
+                }
+                if let Err(e) = launch(rest, fail) {
+                    crate::crashlog::log_warn(format!("{line} fallback failed: {e}"));
+                }
+            }
+            Err(e) => crate::crashlog::log_warn(format!("{line}: wait failed: {e}")),
+        }
+    });
+}
+
+fn describe(argv: &[OsString]) -> String {
+    argv.iter()
+        .map(|a| a.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn file_not_found(path: &str) -> String {
@@ -107,15 +204,13 @@ fn file_not_found(path: &str) -> String {
     }
 }
 
-#[cfg(windows)]
-fn explorer_failed(e: &std::io::Error) -> String {
+fn folder_not_found(path: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("无法打开资源管理器: {e}"),
-        UiLang::En => format!("Failed to launch Explorer: {e}"),
+        UiLang::Zh => format!("文件夹不存在: {path}"),
+        UiLang::En => format!("Folder not found: {path}"),
     }
 }
 
-#[cfg(not(windows))]
 fn resolve_output_failed() -> String {
     match ui_lang() {
         UiLang::Zh => "无法解析输出目录".into(),
@@ -123,43 +218,10 @@ fn resolve_output_failed() -> String {
     }
 }
 
-pub fn open_dir(dir: &Path) -> Result<(), String> {
-    open_folder(dir)
-}
-
-pub fn open_url(url: &str) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        Command::new("explorer")
-            .arg(url)
-            .spawn()
-            .map_err(|e| open_failed(&e))?;
-        Ok(())
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open")
-            .arg(url)
-            .spawn()
-            .map_err(|e| open_failed(&e))?;
-        Ok(())
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        Command::new("xdg-open")
-            .arg(url)
-            .spawn()
-            .map_err(|e| open_failed(&e))?;
-        Ok(())
-    }
-}
-
-fn folder_not_found(path: &str) -> String {
+fn open_failed(e: &std::io::Error) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("文件夹不存在: {path}"),
-        UiLang::En => format!("Folder not found: {path}"),
+        UiLang::Zh => format!("无法打开文件: {e}"),
+        UiLang::En => format!("Failed to open the file: {e}"),
     }
 }
 
@@ -243,5 +305,77 @@ mod tests {
     fn close_to_tray_keeps_running_instead_of_quitting() {
         assert_eq!(close_action(true), CloseAction::ToTray);
         assert_eq!(close_action(false), CloseAction::Quit);
+    }
+
+    #[test]
+    fn macos_reveals_in_finder_and_opens_natively() {
+        let file = sample();
+        let shown = file.display().to_string();
+        let parent = file.parent().unwrap().display().to_string();
+        let plan = render(&reveal_plan(Platform::MacOs, &file));
+        assert_eq!(plan[0], ["/usr/bin/open", "-R", shown.as_str()]);
+        assert_eq!(plan[1], ["/usr/bin/open", parent.as_str()]);
+        assert!(plan.iter().flatten().all(|arg| arg != "xdg-open"));
+        let opened = render(&open_target_plan(Platform::MacOs, file.as_os_str()));
+        assert_eq!(opened[0], ["/usr/bin/open", shown.as_str()]);
+    }
+
+    #[test]
+    fn linux_falls_back_from_xdg_open_to_gio() {
+        let file = sample();
+        let parent = file.parent().unwrap().display().to_string();
+        let plan = render(&reveal_plan(Platform::Linux, &file));
+        assert_eq!(plan[0], ["xdg-open", parent.as_str()]);
+        assert_eq!(plan[1], ["gio", "open", parent.as_str()]);
+        let opened = render(&open_target_plan(Platform::Linux, file.as_os_str()));
+        assert_eq!(
+            opened[1],
+            ["gio", "open", file.display().to_string().as_str()]
+        );
+    }
+
+    #[test]
+    fn windows_selects_the_file_in_explorer() {
+        let file = sample();
+        let plan = render(&reveal_plan(Platform::Windows, &file));
+        assert_eq!(plan.len(), 1);
+        assert_eq!(
+            plan[0],
+            [
+                "explorer",
+                format!("/select,\"{}\"", file.display()).as_str()
+            ]
+        );
+    }
+
+    #[test]
+    fn open_dir_uses_the_platform_opener() {
+        let dir = sample();
+        assert_eq!(
+            render(&open_dir_plan(Platform::MacOs, &dir))[0][0],
+            "/usr/bin/open"
+        );
+        assert_eq!(
+            render(&open_dir_plan(Platform::Windows, &dir))[0][0],
+            "explorer"
+        );
+        assert_eq!(
+            render(&open_dir_plan(Platform::Linux, &dir))[0][0],
+            "xdg-open"
+        );
+    }
+
+    fn sample() -> PathBuf {
+        std::env::temp_dir().join("oneasr-shell").join("clip.srt")
+    }
+
+    fn render(plan: &[Vec<OsString>]) -> Vec<Vec<String>> {
+        plan.iter()
+            .map(|argv| {
+                argv.iter()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect()
+            })
+            .collect()
     }
 }
