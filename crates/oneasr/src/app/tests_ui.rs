@@ -180,6 +180,63 @@ mod tests {
         });
     }
 
+    /// 向导第 2 步的三张格式卡片：整张卡都是点击目标，不只有复选框。
+    ///
+    /// 命中点落在卡片底部留白（说明文字附近），与顶部复选框隔开一整行，
+    /// 所以卡片若不接管点击，这条用例就会红。
+    #[gpui_kit::test]
+    fn setup_format_card_toggles_from_the_blank_area_of_the_card(cx: &mut TestAppContext) {
+        use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+        use gpui_kit::{MouseButton, point, px};
+
+        let app = fresh_app(cx);
+        let handle = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                let app = app.clone();
+                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
+            })
+            .expect("open test window")
+            .0
+        });
+
+        // 进第 2 步，并把草稿钉到「SRT 开、TXT 关」：TXT 从关切到开，且不影响
+        // setup_set_format 里「不能关掉最后一种」的保护，来回切换都是确定行为。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.enter_setup_for_test();
+                let setup = app.setup.as_mut().expect("向导应在打开状态");
+                setup.step = crate::ui::setup::SetupStep::Formats;
+                setup.output_srt = true;
+                setup.output_txt = false;
+                setup.output_ass = false;
+                cx.notify();
+            });
+        });
+
+        // 命中点取在复选框下一行：仍在卡片里，但在复选框自己的命中区外。
+        fn click_below_checkbox(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+            let row = window.find("setup-fmt-txt").bounds();
+            let at = point(
+                row.origin.x + px(4.0),
+                row.origin.y + row.size.height + px(6.0),
+            );
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        }
+
+        cx.update_window(handle, |_, window, cx| click_below_checkbox(window, cx))
+            .expect("点击卡片");
+        let txt = cx.update(|cx| app.read(cx).setup.as_ref().map(|s| s.output_txt));
+        assert_eq!(txt, Some(true), "点卡片但避开复选框也要勾上 TXT");
+
+        // 再点一次：回到未勾选，证明是切换，而不是单向置位。
+        cx.update_window(handle, |_, window, cx| click_below_checkbox(window, cx))
+            .expect("再次点击卡片");
+        let txt = cx.update(|cx| app.read(cx).setup.as_ref().map(|s| s.output_txt));
+        assert_eq!(txt, Some(false), "再点一次卡片应取消勾选 TXT");
+    }
+
     #[gpui_kit::test]
     fn history_search_filters_and_blank_query_is_not_active(cx: &mut TestAppContext) {
         let app = fresh_app(cx);

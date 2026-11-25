@@ -795,12 +795,14 @@ fn format_card(
     checked: bool,
     ink: &Ink,
     handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
-) -> Div {
+) -> Stateful<Div> {
+    // 整张卡片是点击目标：复选框只负责画状态，命中区域由卡片统一接管，
+    // 点标题、说明或留白都能切换。键盘仍只有复选框一个 Tab 停靠点。
     let check = Checkbox::new(ElementId::Name(format!("setup-fmt-{id}").into()))
         .checked(checked)
-        .label(title)
-        .on_change(handler);
+        .label(title);
     div()
+        .id(ElementId::Name(format!("setup-fmt-card-{id}").into()))
         .w(px(220.0))
         .flex()
         .flex_col()
@@ -814,6 +816,8 @@ fn format_card(
         } else {
             ink.surface
         })
+        .hover(|style| style.bg(if checked { ink.accent_soft } else { ink.hover }))
+        .on_click(move |_, window, cx| handler(&!checked, window, cx))
         .child(check)
         .child(
             div()
