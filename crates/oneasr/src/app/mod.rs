@@ -2361,6 +2361,9 @@ pub(crate) fn broken_text(input: &str, lang: &str, preset: &str) -> String {
 }
 
 #[cfg(test)]
+mod tests_ui;
+
+#[cfg(test)]
 mod tests {
     use super::OneAsrApp;
     use super::model_download_key;

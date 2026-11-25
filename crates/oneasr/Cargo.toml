@@ -28,6 +28,11 @@ tray-icon = { version = "0.26", default-features = false, features = ["ksni"] }
 # image 全家桶；Linux/macOS 上与 tray-icon 自带的同版本去重）。
 png = "0.18"
 
+# 测试专用：同一来源+版本，开 test-support 才能用 #[gpui_kit::test] 与 window.find/click。
+# 放 dev-dependencies，普通构建不启用观察层。
+[dev-dependencies]
+gpui-kit = { version = "=0.11.0", features = ["gpui-fast", "test-support"] }
+
 [target.'cfg(windows)'.dependencies]
 # 关窗到托盘要真隐藏窗口：从 gpui-kit 原版 `Window: HasWindowHandle` 取 HWND，
 # 再交给 Win32。不 fork gpui-kit、不改 vendor；版本与 gpui-pre 用的是同一个。
