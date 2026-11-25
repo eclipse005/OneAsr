@@ -7,8 +7,8 @@ mod export;
 mod model_check;
 
 pub use model_check::{
-    check_aligner_model_dir, check_asr_model_dir, check_sensevoice_model_dir,
-    invalidate_all_model_checks, invalidate_model_check, is_model_ready,
+    ModelDirStatus, check_aligner_model_dir, check_asr_model_dir, check_sensevoice_model_dir,
+    invalidate_all_model_checks, invalidate_model_check, is_model_ready, model_dir_status,
 };
 
 use std::fmt;

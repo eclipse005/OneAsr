@@ -89,12 +89,10 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
             )
             .child(div().flex_1().min_w_0().child(i18n::queue_blocked(&short)))
             .child(
-                btn::ghost("queue-blocked-settings")
+                btn::ghost("queue-blocked-models")
                     .small()
-                    .label(t(L::GUIDE_GO_SETTINGS))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.open_settings_models(window, cx);
-                    })),
+                    .label(t(L::GUIDE_GO_MODELS))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_models(cx))),
             )
     });
 

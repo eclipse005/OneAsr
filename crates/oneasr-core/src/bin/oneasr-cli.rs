@@ -839,14 +839,13 @@ fn status_report(
             ModelId::SenseVoiceSmall,
             &settings.resolved_sensevoice_model_dir(),
         ),
-        catalog: ModelId::ALL
-            .iter()
+        catalog: ModelId::all()
             .map(|id| {
                 let dir = models_root.join(id.as_str());
                 CatalogEntry {
                     id: id.as_str(),
                     kind: id.kind().as_str(),
-                    ready: check_model_dir(*id, &dir).is_ok(),
+                    ready: check_model_dir(id, &dir).is_ok(),
                     dir,
                 }
             })
@@ -2443,8 +2442,8 @@ mod tests {
 
     #[test]
     fn download_arg_resolves_every_catalog_directory_name() {
-        assert_eq!(ModelId::ALL.len(), 7, "catalog 清单只有一处");
-        for id in ModelId::ALL {
+        assert_eq!(ModelId::all().count(), 7, "catalog 清单只有一处");
+        for id in ModelId::all() {
             let pick = parse_download_arg(id.as_str())
                 .unwrap_or_else(|| panic!("目录名 {} 必须认得", id.as_str()));
             assert_eq!(pick.target, id, "目录名 {} 必须落到它自己", id.as_str());
@@ -2558,16 +2557,19 @@ mod tests {
     fn download_gate_uses_each_models_configured_dir() {
         let (root, asr, aligner, sensevoice) = fake_model_dirs("download-dirs");
         let saved = Settings {
-            asr_dirs: [(ModelId::Qwen3Asr06B.as_str().to_string(), asr.clone())]
-                .into_iter()
-                .collect(),
-            aligner_dirs: [(
-                ModelId::OmniAsrCtc300M.as_str().to_string(),
-                aligner.clone(),
-            )]
+            model_dirs: [
+                (ModelId::Qwen3Asr06B.as_str().to_string(), asr.clone()),
+                (
+                    ModelId::OmniAsrCtc300M.as_str().to_string(),
+                    aligner.clone(),
+                ),
+                (
+                    ModelId::SenseVoiceSmall.as_str().to_string(),
+                    sensevoice.clone(),
+                ),
+            ]
             .into_iter()
             .collect(),
-            sensevoice_model_dir: sensevoice.clone(),
             ..Settings::default()
         };
         assert_eq!(
@@ -2815,7 +2817,7 @@ mod tests {
         let settings = settings_with_all_models(&asr, &aligner, &sensevoice);
         let models_root = root.join("models");
 
-        for id in ModelId::ALL {
+        for id in ModelId::all() {
             std::fs::create_dir_all(models_root.join(id.as_str())).unwrap();
         }
         let report = status_report(&settings, &root, &root, &models_root);
@@ -2854,7 +2856,7 @@ mod tests {
 
         let catalog = value["catalog"].as_array().expect("catalog 必须是数组");
         assert_eq!(catalog.len(), 7);
-        assert_eq!(ModelId::ALL.len(), 7, "catalog 清单只有一处");
+        assert_eq!(ModelId::all().count(), 7, "catalog 清单只有一处");
         let kinds: Vec<&str> = catalog
             .iter()
             .map(|entry| entry["kind"].as_str().unwrap_or_default())
@@ -2871,7 +2873,7 @@ mod tests {
                 "sensevoice"
             ]
         );
-        for (entry, id) in catalog.iter().zip(ModelId::ALL) {
+        for (entry, id) in catalog.iter().zip(ModelId::all()) {
             assert_eq!(entry["id"], id.as_str());
             assert_eq!(
                 entry["dir"],
@@ -3202,7 +3204,7 @@ mod tests {
         let int8 = root.join("int8-present");
         std::fs::create_dir_all(&int8).unwrap();
         let saved = Settings {
-            asr_dirs: [
+            model_dirs: [
                 (ModelId::Qwen3Asr06B.as_str().to_string(), fp16),
                 (ModelId::Qwen3Asr06BInt8.as_str().to_string(), int8),
             ]

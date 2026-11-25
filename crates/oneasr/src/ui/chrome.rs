@@ -12,10 +12,11 @@ use crate::ui::btn;
 fn screen_icon(screen: Screen) -> IconName {
     match screen {
         Screen::Queue => IconName::ListChecks,
-        Screen::Transcript => IconName::FileText,
+        Screen::Transcript => IconName::Captions,
         Screen::Hotwords => IconName::Languages,
         Screen::Stats => IconName::ChartColumn,
         Screen::History => IconName::FolderClock,
+        Screen::Models => IconName::Boxes,
         Screen::Settings => IconName::Settings,
         Screen::Guide => IconName::Compass,
     }
@@ -77,7 +78,7 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         Screen::Stats,
         Screen::History,
     ];
-    const BOTTOM: &[Screen] = &[Screen::Settings, Screen::Guide];
+    const BOTTOM: &[Screen] = &[Screen::Models, Screen::Settings, Screen::Guide];
 
     let mut top_col = div().flex().flex_col().px(px(space::S2)).pt(px(space::S3));
     for screen in TOP {
@@ -96,7 +97,12 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         bottom_col = bottom_col.child(nav_item(app, *screen, cx));
     }
 
-    let labels: Vec<&str> = Screen::ALL.iter().map(|s| s.nav_label()).collect();
+    // 只按真正显示的导航项算宽度，隐藏的页面不该撑宽侧栏。
+    let labels: Vec<&str> = TOP
+        .iter()
+        .chain(BOTTOM.iter())
+        .map(|s| s.nav_label())
+        .collect();
     div()
         .w(px(size::sidebar_width(&labels)))
         .h_full()

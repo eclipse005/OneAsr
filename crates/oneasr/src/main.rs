@@ -58,6 +58,7 @@ fn main() {
             let mut background = false;
             let mut auto_run = false;
             let mut screen: Option<ui::Screen> = None;
+            let mut force_setup = false;
             let mut take_screen = false;
             let mut initial: Vec<std::path::PathBuf> = Vec::new();
             for arg in std::env::args_os().skip(1) {
@@ -76,12 +77,17 @@ fn main() {
                 }
                 if take_screen {
                     screen = Some(match arg.to_string_lossy().as_ref() {
-                        "transcript" => ui::Screen::Transcript,
+                        "transcript" | "subtitle" => ui::Screen::Transcript,
                         "hotwords" => ui::Screen::Hotwords,
                         "stats" => ui::Screen::Stats,
                         "history" => ui::Screen::History,
+                        "models" => ui::Screen::Models,
                         "settings" => ui::Screen::Settings,
                         "guide" => ui::Screen::Guide,
+                        "setup" => {
+                            force_setup = true;
+                            ui::Screen::Queue
+                        }
                         _ => ui::Screen::Queue,
                     });
                     take_screen = false;
@@ -125,6 +131,10 @@ fn main() {
             let (handle, _view) = gpui_kit::open_window(options, cx, move |window, cx| {
                 let app = cx.new(|cx| {
                     let mut app = OneAsrApp::new(cx, initial);
+                    if force_setup {
+                        app.setup =
+                            Some(crate::ui::setup::SetupState::from_settings(&app.settings));
+                    }
                     if let Some(screen) = screen {
                         app.screen = screen;
                     }
@@ -138,7 +148,7 @@ fn main() {
                         app.run_first(cx);
                     }
                     app.focus.focus(window, cx);
-                    if app.screen == ui::Screen::Queue {
+                    if app.setup.is_none() && app.screen == ui::Screen::Queue {
                         app.queue_focus.focus(window, cx);
                     }
                     app

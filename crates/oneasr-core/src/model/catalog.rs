@@ -30,6 +30,15 @@ impl ModelKind {
     }
 }
 
+/// 推理侧的分派单位：同架构多一个尺寸只多一行注册表。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdapterKind {
+    QwenAsr,
+    QwenAligner,
+    CtcAligner,
+    SenseVoiceRough,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ModelId {
     Qwen3Asr06B,
@@ -44,6 +53,7 @@ pub enum ModelId {
 
 impl ModelId {
     pub fn as_str(self) -> &'static str {
+        // 完全穷尽的 match：新增变体不在这里出现就编不过，这是「加模型不会漏登记」的编译期保险。
         match self {
             Self::Qwen3Asr06B => QWEN3_ASR_06B,
             Self::Qwen3Asr17B => QWEN3_ASR_17B,
@@ -55,77 +65,59 @@ impl ModelId {
         }
     }
 
+    /// 推理侧按适配器分派，不按具体模型分派：同架构多一个尺寸只多一行注册表。
+    pub fn adapter(self) -> AdapterKind {
+        spec(self).adapter
+    }
+
+    /// 时间轴模型是否在出字幕前剥标点（Qwen 强制对齐需要，CTC 不需要）。
+    pub fn strips_punctuation(self) -> bool {
+        spec(self).strips_punctuation
+    }
+
     pub fn kind(self) -> ModelKind {
-        match self {
-            Self::Qwen3Asr06B
-            | Self::Qwen3Asr17B
-            | Self::Qwen3Asr06BInt8
-            | Self::Qwen3Asr17BInt8 => ModelKind::Asr,
-            Self::QwenAlignUltra | Self::OmniAsrCtc300M => ModelKind::Align,
-            Self::SenseVoiceSmall => ModelKind::Hotword,
-        }
+        spec(self).kind
     }
 
     pub fn label(self, lang: crate::i18n::UiLang) -> &'static str {
-        match self {
-            Self::Qwen3Asr06B => "Qwen3-ASR 0.6B",
-            Self::Qwen3Asr17B => "Qwen3-ASR 1.7B",
-            Self::Qwen3Asr06BInt8 => "Qwen3-ASR 0.6B int8",
-            Self::Qwen3Asr17BInt8 => "Qwen3-ASR 1.7B int8",
-            Self::QwenAlignUltra => "ForcedAligner Ultra",
-            Self::OmniAsrCtc300M => "omniASR-CTC 300M",
-            Self::SenseVoiceSmall => match lang {
-                crate::i18n::UiLang::Zh => "热词模型 SenseVoice",
-                crate::i18n::UiLang::En => "Hotword model (SenseVoice)",
-            },
-        }
+        spec(self).label.get(lang)
     }
 
     pub fn short_label(self) -> &'static str {
-        match self {
-            Self::Qwen3Asr06B => "0.6B",
-            Self::Qwen3Asr06BInt8 => "0.6B int8",
-            Self::Qwen3Asr17B => "1.7B",
-            Self::Qwen3Asr17BInt8 => "1.7B int8",
-            Self::QwenAlignUltra => "Qwen",
-            Self::OmniAsrCtc300M => "CTC",
-            Self::SenseVoiceSmall => "SenseVoice",
-        }
+        spec(self).short_label
     }
 
     pub fn asr_base(self) -> ModelId {
-        match self {
-            Self::Qwen3Asr06BInt8 => Self::Qwen3Asr06B,
-            Self::Qwen3Asr17BInt8 => Self::Qwen3Asr17B,
-            other => other,
-        }
+        spec(self).base.unwrap_or(self)
     }
 
     pub fn is_quantized(self) -> bool {
-        matches!(self, Self::Qwen3Asr06BInt8 | Self::Qwen3Asr17BInt8)
+        spec(self).base.is_some()
     }
 
     pub fn with_quant(self, quantized: bool) -> ModelId {
+        let base = self.asr_base();
         if !quantized {
-            return self.asr_base();
+            return base;
         }
-        match self.asr_base() {
-            Self::Qwen3Asr06B => Self::Qwen3Asr06BInt8,
-            Self::Qwen3Asr17B => Self::Qwen3Asr17BInt8,
-            other => other,
-        }
+        MODELS
+            .iter()
+            .find(|spec| spec.base == Some(base))
+            .map(|spec| spec.id)
+            .unwrap_or(base)
     }
 
-    pub const ALL: [ModelId; 7] = [
-        Self::Qwen3Asr06B,
-        Self::Qwen3Asr06BInt8,
-        Self::Qwen3Asr17B,
-        Self::Qwen3Asr17BInt8,
-        Self::QwenAlignUltra,
-        Self::OmniAsrCtc300M,
-        Self::SenseVoiceSmall,
-    ];
+    /// 注册表就是清单：加模型只改 `MODELS`，清单跟着走。
+    pub fn all() -> impl Iterator<Item = ModelId> {
+        MODELS.iter().map(|spec| spec.id)
+    }
 
+    pub fn of_kind(kind: ModelKind) -> impl Iterator<Item = ModelId> {
+        ModelId::all().filter(move |id| id.kind() == kind)
+    }
+
+    /// 设置屏的尺寸选择器只列原版（量化是同一尺寸的开关）。顺序是产品顺序，
+    /// 和注册表顺序解耦；单测保证两边同集合。
     pub const ASR_CHOICES: [ModelId; 2] = [ModelId::Qwen3Asr06B, ModelId::Qwen3Asr17B];
 
     pub const ALIGNER_CHOICES: [ModelId; 2] = [ModelId::OmniAsrCtc300M, ModelId::QwenAlignUltra];
@@ -139,20 +131,28 @@ impl ModelId {
     }
 
     pub fn try_parse_aligner(raw: &str) -> Option<Self> {
-        let s = raw.trim();
-        if s.eq_ignore_ascii_case(OMNI_ASR_CTC_300M) {
-            Some(Self::OmniAsrCtc300M)
-        } else if s.eq_ignore_ascii_case(QWEN_ALIGN_ULTRA)
-            || s.eq_ignore_ascii_case(QWEN_ALIGN_LEGACY)
-        {
-            Some(Self::QwenAlignUltra)
-        } else {
-            None
-        }
+        Self::try_parse_of_kind(raw, ModelKind::Align)
     }
 
     pub fn is_legacy_aligner_name(raw: &str) -> bool {
-        raw.trim().eq_ignore_ascii_case(QWEN_ALIGN_LEGACY)
+        let name = raw.trim();
+        spec(Self::QwenAlignUltra)
+            .legacy_names
+            .iter()
+            .any(|legacy| name.eq_ignore_ascii_case(legacy))
+    }
+
+    /// 按注册表解析：规范名与 `legacy_names` 都算，大小写不敏感。
+    pub fn try_parse_of_kind(raw: &str, kind: ModelKind) -> Option<Self> {
+        let name = raw.trim();
+        Self::of_kind(kind).find(|id| {
+            let spec = spec(*id);
+            spec.canonical.eq_ignore_ascii_case(name)
+                || spec
+                    .legacy_names
+                    .iter()
+                    .any(|legacy| legacy.eq_ignore_ascii_case(name))
+        })
     }
 
     pub fn parse_asr(raw: &str) -> Self {
@@ -160,18 +160,7 @@ impl ModelId {
     }
 
     pub fn try_parse_asr(raw: &str) -> Option<Self> {
-        let s = raw.trim();
-        if s.eq_ignore_ascii_case(QWEN3_ASR_17B) {
-            Some(Self::Qwen3Asr17B)
-        } else if s.eq_ignore_ascii_case(QWEN3_ASR_06B) {
-            Some(Self::Qwen3Asr06B)
-        } else if s.eq_ignore_ascii_case(QWEN3_ASR_17B_INT8) {
-            Some(Self::Qwen3Asr17BInt8)
-        } else if s.eq_ignore_ascii_case(QWEN3_ASR_06B_INT8) {
-            Some(Self::Qwen3Asr06BInt8)
-        } else {
-            None
-        }
+        Self::try_parse_of_kind(raw, ModelKind::Asr)
     }
 
     pub fn try_from_asr_dir(path: &std::path::Path) -> Option<Self> {
@@ -181,16 +170,9 @@ impl ModelId {
     }
 
     pub fn try_from_aligner_dir(path: &std::path::Path) -> Option<Self> {
-        let name = path.file_name().and_then(|n| n.to_str())?;
-        if name.eq_ignore_ascii_case(OMNI_ASR_CTC_300M) {
-            Some(Self::OmniAsrCtc300M)
-        } else if name.eq_ignore_ascii_case(QWEN_ALIGN_ULTRA)
-            || name.eq_ignore_ascii_case(QWEN_ALIGN_LEGACY)
-        {
-            Some(Self::QwenAlignUltra)
-        } else {
-            None
-        }
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .and_then(Self::try_parse_aligner)
     }
 }
 
@@ -218,43 +200,148 @@ struct CatalogFile {
     revision: &'static str,
 }
 
-pub fn model_definition(id: ModelId) -> ModelDefinition {
-    match id {
-        ModelId::Qwen3Asr06B => model_def(id, "Qwen", QWEN3_ASR_06B, qwen3_asr_06b_files()),
-        ModelId::Qwen3Asr17B => model_def(id, "Qwen", QWEN3_ASR_17B, qwen3_asr_17b_files()),
-
-        ModelId::Qwen3Asr06BInt8 => model_def(
-            id,
-            "eclipse005",
-            QWEN3_ASR_06B_INT8,
-            qwen3_asr_06b_int8_files(),
-        ),
-        ModelId::Qwen3Asr17BInt8 => model_def(
-            id,
-            "eclipse005",
-            QWEN3_ASR_17B_INT8,
-            qwen3_asr_17b_int8_files(),
-        ),
-        ModelId::QwenAlignUltra => model_def(
-            id,
-            "eclipse005",
-            "Qwen3-ForcedAligner-Ultra",
-            qwen_align_files(),
-        ),
-        ModelId::OmniAsrCtc300M => model_def(
-            id,
-            "eclipse005",
-            "omniASR-CTC-300M-v2",
-            omni_asr_ctc_300m_files(),
-        ),
-
-        ModelId::SenseVoiceSmall => {
-            model_def(id, "iic", "SenseVoiceSmall", sensevoice_small_files())
-        }
-    }
+/// 一个模型的全部静态事实。加模型 = 加一个 `ModelId` 变体 + 这里一行。
+pub struct ModelSpec {
+    pub id: ModelId,
+    /// 落盘与 CLI 用的规范名，也是默认子目录名。
+    pub canonical: &'static str,
+    /// 旧名字，读旧配置 / 认旧目录时归一到 `canonical`。
+    pub legacy_names: &'static [&'static str],
+    pub kind: ModelKind,
+    pub adapter: AdapterKind,
+    /// 量化版指回原版；原版为 `None`。
+    pub base: Option<ModelId>,
+    pub owner: &'static str,
+    pub repo: &'static str,
+    pub label: crate::i18n::Str,
+    pub short_label: &'static str,
+    /// 时间轴模型出字幕前是否剥标点。
+    pub strips_punctuation: bool,
+    files: fn() -> Vec<CatalogFile>,
 }
 
-fn model_def(id: ModelId, owner: &str, repo: &str, files: Vec<CatalogFile>) -> ModelDefinition {
+const fn label(zh: &'static str, en: &'static str) -> crate::i18n::Str {
+    crate::i18n::Str::new(zh, en)
+}
+
+/// 唯一的模型清单。顺序就是对外展示顺序。
+pub const MODELS: &[ModelSpec] = &[
+    ModelSpec {
+        id: ModelId::Qwen3Asr06B,
+        canonical: QWEN3_ASR_06B,
+        legacy_names: &[],
+        kind: ModelKind::Asr,
+        adapter: AdapterKind::QwenAsr,
+        base: None,
+        owner: "Qwen",
+        repo: QWEN3_ASR_06B,
+        label: label("Qwen3-ASR 0.6B", "Qwen3-ASR 0.6B"),
+        short_label: "0.6B",
+        strips_punctuation: false,
+        files: qwen3_asr_06b_files,
+    },
+    ModelSpec {
+        id: ModelId::Qwen3Asr06BInt8,
+        canonical: QWEN3_ASR_06B_INT8,
+        legacy_names: &[],
+        kind: ModelKind::Asr,
+        adapter: AdapterKind::QwenAsr,
+        base: Some(ModelId::Qwen3Asr06B),
+        owner: "eclipse005",
+        repo: QWEN3_ASR_06B_INT8,
+        label: label("Qwen3-ASR 0.6B int8", "Qwen3-ASR 0.6B int8"),
+        short_label: "0.6B int8",
+        strips_punctuation: false,
+        files: qwen3_asr_06b_int8_files,
+    },
+    ModelSpec {
+        id: ModelId::Qwen3Asr17B,
+        canonical: QWEN3_ASR_17B,
+        legacy_names: &[],
+        kind: ModelKind::Asr,
+        adapter: AdapterKind::QwenAsr,
+        base: None,
+        owner: "Qwen",
+        repo: QWEN3_ASR_17B,
+        label: label("Qwen3-ASR 1.7B", "Qwen3-ASR 1.7B"),
+        short_label: "1.7B",
+        strips_punctuation: false,
+        files: qwen3_asr_17b_files,
+    },
+    ModelSpec {
+        id: ModelId::Qwen3Asr17BInt8,
+        canonical: QWEN3_ASR_17B_INT8,
+        legacy_names: &[],
+        kind: ModelKind::Asr,
+        adapter: AdapterKind::QwenAsr,
+        base: Some(ModelId::Qwen3Asr17B),
+        owner: "eclipse005",
+        repo: QWEN3_ASR_17B_INT8,
+        label: label("Qwen3-ASR 1.7B int8", "Qwen3-ASR 1.7B int8"),
+        short_label: "1.7B int8",
+        strips_punctuation: false,
+        files: qwen3_asr_17b_int8_files,
+    },
+    ModelSpec {
+        id: ModelId::QwenAlignUltra,
+        canonical: QWEN_ALIGN_ULTRA,
+        legacy_names: &[QWEN_ALIGN_LEGACY],
+        kind: ModelKind::Align,
+        adapter: AdapterKind::QwenAligner,
+        base: None,
+        owner: "eclipse005",
+        repo: QWEN_ALIGN_ULTRA,
+        label: label("ForcedAligner Ultra", "ForcedAligner Ultra"),
+        short_label: "Qwen",
+        strips_punctuation: true,
+        files: qwen_align_files,
+    },
+    ModelSpec {
+        id: ModelId::OmniAsrCtc300M,
+        canonical: OMNI_ASR_CTC_300M,
+        legacy_names: &[],
+        kind: ModelKind::Align,
+        adapter: AdapterKind::CtcAligner,
+        base: None,
+        owner: "eclipse005",
+        repo: "omniASR-CTC-300M-v2",
+        label: label("omniASR-CTC 300M", "omniASR-CTC 300M"),
+        short_label: "CTC",
+        strips_punctuation: false,
+        files: omni_asr_ctc_300m_files,
+    },
+    ModelSpec {
+        id: ModelId::SenseVoiceSmall,
+        canonical: SENSEVOICE_SMALL,
+        legacy_names: &[],
+        kind: ModelKind::Hotword,
+        adapter: AdapterKind::SenseVoiceRough,
+        base: None,
+        owner: "iic",
+        repo: SENSEVOICE_SMALL,
+        label: label("SenseVoice", "SenseVoice"),
+        short_label: "SenseVoice",
+        strips_punctuation: false,
+        files: sensevoice_small_files,
+    },
+];
+
+pub fn spec(id: ModelId) -> &'static ModelSpec {
+    let canonical = id.as_str();
+    MODELS
+        .iter()
+        .find(|spec| spec.canonical == canonical)
+        .expect("MODELS 必须登记每个 ModelId：as_str 的对侧必须有一行")
+}
+
+/// 这个模型下载下来一共多大（字节）。UI 的体积列只读这里，不再自己求和。
+pub fn model_total_bytes(id: ModelId) -> u64 {
+    (spec(id).files)().iter().map(|file| file.size).sum()
+}
+
+pub fn model_definition(id: ModelId) -> ModelDefinition {
+    let spec = spec(id);
+    let files = (spec.files)();
     ModelDefinition {
         id,
         required_files: files.iter().map(|f| f.file_name.to_string()).collect(),
@@ -262,10 +349,11 @@ fn model_def(id: ModelId, owner: &str, repo: &str, files: Vec<CatalogFile>) -> M
             .iter()
             .map(|f| ModelDownloadFile {
                 file_name: f.file_name.to_string(),
-
                 url: format!(
-                    "https://modelscope.cn/models/{owner}/{repo}/resolve/{}/{file}",
-                    f.revision,
+                    "https://modelscope.cn/models/{owner}/{repo}/resolve/{revision}/{file}",
+                    owner = spec.owner,
+                    repo = spec.repo,
+                    revision = f.revision,
                     file = f.file_name
                 ),
                 expected_size: f.size,
@@ -550,7 +638,7 @@ mod tests {
 
     #[test]
     fn every_catalog_file_is_revision_pinned_and_hashed() {
-        for id in ModelId::ALL {
+        for id in ModelId::all() {
             let def = model_definition(id);
             assert!(!def.download_files.is_empty(), "{id:?}");
             for file in &def.download_files {
@@ -759,5 +847,142 @@ mod tests {
         assert_eq!(ModelId::QwenAlignUltra.asr_base(), ModelId::QwenAlignUltra);
 
         assert_eq!(ModelId::Qwen3Asr17BInt8.short_label(), "1.7B int8");
+    }
+
+    #[test]
+    fn registry_has_one_row_per_model() {
+        let mut seen = std::collections::HashSet::new();
+        for row in MODELS {
+            assert!(
+                seen.insert(row.id.as_str()),
+                "{} 在 MODELS 里登记了两次",
+                row.id.as_str()
+            );
+            assert_eq!(
+                row.id.as_str(),
+                row.canonical,
+                "as_str 与 canonical 必须一致"
+            );
+            assert_eq!(spec(row.id).id, row.id, "{} 的行指错了模型", row.canonical);
+            assert!(
+                !row.legacy_names
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(row.canonical)),
+                "{} 的旧名与规范名重复",
+                row.canonical
+            );
+        }
+        // as_str 的穷尽 match 保证每个变体都有人认领；这里保证数量对得上。
+        assert_eq!(MODELS.len(), 7);
+    }
+
+    #[test]
+    fn registry_rows_are_internally_consistent() {
+        for row in MODELS {
+            assert!(
+                !row.label.zh.is_empty() && !row.label.en.is_empty(),
+                "{}",
+                row.canonical
+            );
+            assert!(!row.short_label.is_empty(), "{}", row.canonical);
+            assert!(
+                !row.owner.is_empty() && !row.repo.is_empty(),
+                "{}",
+                row.canonical
+            );
+            match row.kind {
+                ModelKind::Asr => assert_eq!(row.adapter, AdapterKind::QwenAsr),
+                ModelKind::Hotword => assert_eq!(row.adapter, AdapterKind::SenseVoiceRough),
+                ModelKind::Align => assert!(matches!(
+                    row.adapter,
+                    AdapterKind::QwenAligner | AdapterKind::CtcAligner
+                )),
+            }
+            // 剥标点是 Qwen 强制对齐的专属行为，别的模型一律不剥。
+            assert_eq!(
+                row.strips_punctuation,
+                row.adapter == AdapterKind::QwenAligner,
+                "{}",
+                row.canonical
+            );
+            if let Some(base) = row.base {
+                assert_eq!(row.kind, ModelKind::Asr, "只允许 ASR 有量化版");
+                assert_eq!(base.kind(), row.kind, "{}", row.canonical);
+                assert!(spec(base).base.is_none(), "量化只有一层");
+            }
+        }
+    }
+
+    #[test]
+    fn names_round_trip_through_parse_and_dir() {
+        for id in ModelId::all() {
+            assert_eq!(
+                ModelId::try_parse_of_kind(id.as_str(), id.kind()),
+                Some(id),
+                "{} 解析不回自己",
+                id.as_str()
+            );
+            for legacy in spec(id).legacy_names {
+                assert_eq!(
+                    ModelId::try_parse_of_kind(legacy, id.kind()),
+                    Some(id),
+                    "旧名 {legacy} 没归一到 {}",
+                    id.as_str()
+                );
+            }
+            let dir = std::path::Path::new("m").join(id.as_str());
+            // 热词模型没有反推函数：只有一个条目，按 id 直接寻址就够了。
+            let parsed = match id.kind() {
+                ModelKind::Asr => ModelId::try_from_asr_dir(&dir),
+                ModelKind::Align => ModelId::try_from_aligner_dir(&dir),
+                ModelKind::Hotword => continue,
+            };
+            assert_eq!(parsed, Some(id), "{} 的目录名反推不回自己", id.as_str());
+        }
+    }
+
+    #[test]
+    fn quant_toggle_round_trips() {
+        for id in ModelId::all() {
+            let base = id.asr_base();
+            assert_eq!(base.with_quant(false), base, "{}", id.as_str());
+            if id.kind() != ModelKind::Asr {
+                assert_eq!(base, id, "非 ASR 模型没有量化版");
+                continue;
+            }
+            if id.is_quantized() {
+                assert_eq!(id.with_quant(true), id);
+            }
+            assert_eq!(base.with_quant(true).asr_base(), base);
+        }
+    }
+
+    #[test]
+    fn list_constants_stay_in_sync_with_the_registry() {
+        let asr: std::collections::HashSet<_> = ModelId::of_kind(ModelKind::Asr).collect();
+        let base_only: std::collections::HashSet<_> = asr
+            .iter()
+            .copied()
+            .filter(|id| !id.is_quantized())
+            .collect();
+        assert_eq!(
+            ModelId::ASR_CHOICES
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>(),
+            base_only,
+            "ASR_CHOICES 必须与注册表同集合：加尺寸后忘记更新它，设置屏就选不到"
+        );
+        assert_eq!(
+            ModelId::ALIGNER_CHOICES
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>(),
+            ModelId::of_kind(ModelKind::Align).collect::<std::collections::HashSet<_>>(),
+            "ALIGNER_CHOICES 必须与注册表同集合"
+        );
+        assert_eq!(
+            ModelId::of_kind(ModelKind::Hotword).collect::<Vec<_>>(),
+            vec![ModelId::SenseVoiceSmall]
+        );
+        assert_eq!(ModelId::all().count(), MODELS.len());
     }
 }

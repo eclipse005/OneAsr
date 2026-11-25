@@ -3,7 +3,7 @@ use super::backend::{ComputeBackend, gpu_load_failure_msg, resolve_compute_backe
 use super::ctc_aligner::CtcAlignerAdapter;
 use super::qwen_asr::QwenAsrAdapter;
 use super::sensevoice::SenseVoiceRoughAdapter;
-use crate::model::ModelId;
+use crate::model::{AdapterKind, ModelId};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -67,8 +67,8 @@ impl LocalEngineProvider {
     }
 
     fn open_aligner(&self, backend: ComputeBackend) -> Result<Box<dyn Aligner>, EngineError> {
-        match self.aligner {
-            ModelId::OmniAsrCtc300M => CtcAlignerAdapter::load(&self.aligner_model_dir, backend)
+        match self.aligner.adapter() {
+            AdapterKind::CtcAligner => CtcAlignerAdapter::load(&self.aligner_model_dir, backend)
                 .map(|engine| {
                     let summary = format!(
                         "aligner backend={} device={}",
@@ -125,8 +125,8 @@ impl EngineProvider for LocalEngineProvider {
 
     fn load_aligner(&self) -> Result<Box<dyn Aligner>, EngineError> {
         let backend = self.resolved.get();
-        let pin_ok = match self.aligner {
-            ModelId::OmniAsrCtc300M => super::device::ctc_selector_from_env().map(|_| ()),
+        let pin_ok = match self.aligner.adapter() {
+            AdapterKind::CtcAligner => super::device::ctc_selector_from_env().map(|_| ()),
             _ => super::device::aligner_selector_from_env().map(|_| ()),
         };
         self.reject_bad_device_pin(pin_ok)?;

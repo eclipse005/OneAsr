@@ -52,10 +52,29 @@ pub fn invalidate_all_model_checks() {
 
 pub fn is_model_ready(id: ModelId) -> bool {
     let dir = resolve_model_dir(id.as_str());
-    match id.kind() {
-        ModelKind::Asr => check_asr_model_dir(&dir).is_ok(),
-        ModelKind::Align => check_aligner_model_dir(&dir).is_ok(),
-        ModelKind::Hotword => check_sensevoice_model_dir(&dir).is_ok(),
+    model_dir_status(id, &dir) == ModelDirStatus::Ready
+}
+
+/// 模型目录的结构化状态。UI 靠它画状态列，不解析校验器返回的本地化文案。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelDirStatus {
+    Ready,
+    /// 目录在，但文件缺失或字节数不对。
+    Incomplete,
+    /// 目录不存在（或者根本没下载过）。
+    Absent,
+}
+
+pub fn model_dir_status(id: ModelId, dir: &Path) -> ModelDirStatus {
+    let checked = match id.kind() {
+        ModelKind::Asr => check_asr_model_dir(dir),
+        ModelKind::Align => check_aligner_model_dir(dir),
+        ModelKind::Hotword => check_sensevoice_model_dir(dir),
+    };
+    match checked {
+        Ok(()) => ModelDirStatus::Ready,
+        Err(_) if dir.is_dir() => ModelDirStatus::Incomplete,
+        Err(_) => ModelDirStatus::Absent,
     }
 }
 

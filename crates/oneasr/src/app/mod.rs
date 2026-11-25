@@ -6,6 +6,7 @@ use gpui_kit::base::VirtualListScrollHandle;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use oneasr_core::settings::Settings;
+use oneasr_core::{ModelId, ModelKind};
 
 use crate::app::task::{Task, TaskStatus, accept_input_path};
 use crate::i18n::L;
@@ -223,6 +224,8 @@ pub enum Msg {
     DownloadDone {
         key: String,
         ok: bool,
+        /// 用户主动取消：不算失败，不写入 Setup 的错误态。
+        cancelled: bool,
         message: String,
     },
 
@@ -255,6 +258,18 @@ pub enum Msg {
     },
 
     UpdateChecked(Result<oneasr_core::update::UpdateStatus, oneasr_core::update::UpdateError>),
+}
+
+/// 一行的浮起状态。`epoch` 一变，渲染侧的动画元素就重挂，动画从头播。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ModelRowLift {
+    /// 视觉上该不该浮着。
+    pub(crate) lifted: bool,
+    pub(crate) epoch: u32,
+    /// 本次悬停的开始时刻。
+    pub(crate) since: Instant,
+    /// 这次切换的起始进度：离开时快照当时的上升进度，落下从它接续。
+    pub(crate) from: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -306,7 +321,11 @@ pub(crate) struct OneAsrApp {
     pub(crate) history_scroll: VirtualListScrollHandle,
     pub(crate) screen: crate::ui::Screen,
 
-    pub(crate) guide_page: crate::ui::guide::Page,
+    /// 首启向导处于激活态时持有草稿；None 表示在工作台。
+    pub(crate) setup: Option<crate::ui::setup::SetupState>,
+
+    /// 说明书当前 tab（指南页只展示说明书）。
+    pub(crate) manual_tab: crate::ui::manual::ManualTab,
     pub(crate) tasks: Vec<Task>,
     pub(crate) settings: Settings,
 
@@ -341,9 +360,12 @@ pub(crate) struct OneAsrApp {
 
     pub(crate) settings_scroll: ScrollHandle,
 
-    pub(crate) manual_scroll: ScrollHandle,
+    pub(crate) models_scroll: ScrollHandle,
 
-    pub(crate) settings_section: usize,
+    /// 模型行的悬停状态与世代：世代一换，动画 id 就换，离开时也能把淡出播完。
+    pub(crate) models_hover: std::collections::BTreeMap<String, ModelRowLift>,
+
+    pub(crate) manual_scroll: ScrollHandle,
 
     pub(crate) hotwords: oneasr_core::HotwordStore,
 
@@ -548,12 +570,8 @@ fn jumps_to_queue(screen: crate::ui::Screen, added: usize) -> bool {
     added > 0 && screen != crate::ui::Screen::Queue
 }
 
-fn first_screen(welcome_done: bool, opening_with_media: bool) -> crate::ui::Screen {
-    if !welcome_done && !opening_with_media {
-        crate::ui::Screen::Guide
-    } else {
-        crate::ui::Screen::Queue
-    }
+fn first_setup(welcome_done: bool, opening_with_media: bool) -> bool {
+    !welcome_done && !opening_with_media
 }
 
 fn settings_for_row(
@@ -671,17 +689,20 @@ impl OneAsrApp {
         };
         let (tx, rx) = mpsc::channel();
         let settings_scroll = ScrollHandle::new();
+        let models_scroll = ScrollHandle::new();
+        let models_hover = std::collections::BTreeMap::new();
         let manual_scroll = ScrollHandle::new();
 
-        let screen = first_screen(settings.welcome_done, !initial.is_empty());
+        let in_setup = first_setup(settings.welcome_done, !initial.is_empty());
         let mut app = Self {
             focus: cx.focus_handle(),
             queue_focus: cx.focus_handle(),
             queue_scroll: VirtualListScrollHandle::new(),
             transcript_scroll: VirtualListScrollHandle::new(),
             history_scroll: VirtualListScrollHandle::new(),
-            screen,
-            guide_page: crate::ui::guide::Page::Home,
+            screen: crate::ui::Screen::Queue,
+            setup: in_setup.then(|| crate::ui::setup::SetupState::from_settings(&settings)),
+            manual_tab: crate::ui::manual::ManualTab::Features,
             tasks: Vec::new(),
             settings: settings.clone(),
             selected: None,
@@ -699,8 +720,9 @@ impl OneAsrApp {
             update: UpdateState::Idle,
             settings_dirty: false,
             settings_scroll,
+            models_scroll,
+            models_hover,
             manual_scroll,
-            settings_section: 0,
             hotwords_saved: hotwords.clone(),
             hotwords,
             hotword_dirty: false,
@@ -991,11 +1013,26 @@ impl OneAsrApp {
                 self.notice = Some(Notice::info(message));
                 cx.notify();
             }
-            Msg::DownloadDone { key, ok, message } => {
+            Msg::DownloadDone {
+                key,
+                ok,
+                cancelled,
+                message,
+            } => {
                 self.downloading.remove(&key);
                 self.download_cancel.remove(&key);
+                // 取消不该标红，也不该留在 Setup 的错误表里。
+                if let Some(setup) = self.setup.as_mut() {
+                    if ok || cancelled {
+                        setup.errors.remove(&key);
+                    } else {
+                        setup.errors.insert(key.clone(), message.clone());
+                    }
+                }
                 self.notice = Some(if ok {
                     Notice::ok(message)
+                } else if cancelled {
+                    Notice::info(message)
                 } else {
                     Notice::error(message)
                 });
@@ -1008,9 +1045,23 @@ impl OneAsrApp {
                     return;
                 };
 
+                let per_model = matches!(target, DirTarget::Model(_));
                 apply_dir_pick(&mut self.settings, target, path);
-                self.settings_dirty = true;
-                self.notice = Some(Notice::info(crate::i18n::t(L::PATH_UPDATED)));
+                if per_model {
+                    self.notice = Some(match self.settings.save() {
+                        Ok(_) => {
+                            self.settings_snapshot = self.settings.clone();
+                            if let Some(worker) = self.worker.as_ref() {
+                                worker.sync_settings(&self.settings);
+                            }
+                            Notice::ok(crate::i18n::t(L::PATH_UPDATED))
+                        }
+                        Err(err) => Notice::error(err),
+                    });
+                } else {
+                    self.settings_dirty = true;
+                    self.notice = Some(Notice::info(crate::i18n::t(L::PATH_UPDATED)));
+                }
                 cx.notify();
             }
             Msg::HistoryDirPicked { path, formats } => {
@@ -1348,14 +1399,6 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    pub(crate) fn guide_back(&mut self, cx: &mut Context<Self>) {
-        let parent = self.guide_page.parent();
-        if parent != self.guide_page {
-            self.guide_page = parent;
-            cx.notify();
-        }
-    }
-
     fn move_queue_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         if self.screen != crate::ui::Screen::Queue || self.tasks.is_empty() {
             return;
@@ -1402,15 +1445,173 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    pub(crate) fn finish_welcome(&mut self, cx: &mut Context<Self>) {
+    // ---- 首启向导 -------------------------------------------------------
+
+    /// 按模型 id 查真实就绪态（不依赖当前选中的角色）。
+    pub(crate) fn model_ready(&self, id: ModelId) -> bool {
+        let dir = self.model_home_dir(id);
+        match id.kind() {
+            ModelKind::Asr => oneasr_core::asr::check_asr_model_dir(&dir).is_ok(),
+            ModelKind::Align => oneasr_core::asr::check_aligner_model_dir(&dir).is_ok(),
+            ModelKind::Hotword => oneasr_core::asr::check_sensevoice_model_dir(&dir).is_ok(),
+        }
+    }
+
+    fn setup_state_mut(&mut self) -> Option<&mut crate::ui::setup::SetupState> {
+        self.setup.as_mut()
+    }
+
+    pub(crate) fn setup_go(
+        &mut self,
+        step: crate::ui::setup::SetupStep,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(s) = self.setup_state_mut() {
+            s.step = step;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn setup_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self
+            .setup
+            .as_ref()
+            .and_then(|s| s.step.next())
+            .unwrap_or(crate::ui::setup::SetupStep::Formats);
+        self.setup_go(next, window, cx);
+    }
+
+    pub(crate) fn setup_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prev = self.setup.as_ref().and_then(|s| s.step.prev());
+        if let Some(prev) = prev {
+            self.setup_go(prev, window, cx);
+        }
+        // 第一步不响应 Escape，避免误触跳过首启。
+    }
+
+    pub(crate) fn setup_set_language(&mut self, lang: &str, cx: &mut Context<Self>) {
+        if let Some(s) = self.setup_state_mut() {
+            s.language = lang.to_owned();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn setup_set_format(
+        &mut self,
+        which: &'static str,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(s) = self.setup_state_mut() {
+            // Checkbox 关掉最后一种时后端会拦；这里只接受变 true 或还有其它格式时的 false。
+            let count = [s.output_srt, s.output_txt, s.output_ass]
+                .into_iter()
+                .filter(|v| *v)
+                .count();
+            let can_off = count > 1;
+            match which {
+                "srt" => s.output_srt = on || (s.output_srt && !can_off),
+                "ass" => s.output_ass = on || (s.output_ass && !can_off),
+                "txt" => s.output_txt = on || (s.output_txt && !can_off),
+                _ => {}
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn setup_set_asr(&mut self, base: ModelId, cx: &mut Context<Self>) {
+        if let Some(s) = self.setup_state_mut() {
+            s.asr_base = base.asr_base();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn setup_set_quant(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Some(s) = self.setup_state_mut() {
+            s.asr_quantized = on;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn setup_set_aligner(&mut self, id: ModelId, cx: &mut Context<Self>) {
+        if let Some(s) = self.setup_state_mut() {
+            s.aligner = id;
+        }
+        cx.notify();
+    }
+
+    /// 第 4 步 → 第 5 步：把草稿统一落盘。失败则停在原步并就地报错。
+    pub(crate) fn setup_commit_then_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.setup.as_ref().cloned();
+        let Some(draft) = draft else {
+            return;
+        };
+        self.settings.language = oneasr_core::lang::normalize_source_language(&draft.language);
+        self.settings.output_srt = draft.output_srt;
+        self.settings.output_txt = draft.output_txt;
+        self.settings.output_ass = draft.output_ass;
+        self.settings.select_asr_model(draft.effective_asr());
+        self.settings.select_aligner_model(draft.aligner);
+        match self.settings.save() {
+            Ok(_) => {
+                self.settings_snapshot = self.settings.clone();
+                self.settings_dirty = false;
+                if let Some(worker) = self.worker.as_ref() {
+                    worker.sync_settings(&self.settings);
+                }
+                self.setup_go(crate::ui::setup::SetupStep::Download, window, cx);
+            }
+            Err(err) => {
+                self.notice = Some(Notice::error(err));
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn setup_download_required(&mut self, cx: &mut Context<Self>) {
+        let required = self
+            .setup
+            .as_ref()
+            .map(|s| s.required_models())
+            .unwrap_or_default();
+        for id in required {
+            if !self.model_ready(id) && !self.downloading.contains_key(id.as_str()) {
+                self.download_model_id(id, cx);
+            }
+        }
+    }
+
+    pub(crate) fn setup_cancel_download_by_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(handle) = self.download_cancel.get(key).cloned() {
+            handle.cancel();
+        }
+        // 取消走 DownloadDone(cancelled)，那里统一清 downloading / errors。
+        cx.notify();
+    }
+
+    /// 完成向导：写 welcome_done，关掉向导，切到目标屏并交接焦点。
+    pub(crate) fn setup_finish_to(
+        &mut self,
+        target: Option<crate::ui::Screen>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.settings.welcome_done = true;
         match self.settings.save() {
             Ok(_) => {
-                self.screen = crate::ui::Screen::Queue;
+                self.settings_snapshot = self.settings.clone();
+                self.settings_dirty = false;
+                self.setup = None;
+                if let Some(screen) = target {
+                    self.screen = screen;
+                    if screen == crate::ui::Screen::Queue {
+                        self.queue_focus.focus(window, cx);
+                    }
+                }
                 self.notice = Some(Notice::ok(crate::i18n::t(L::WELCOME_DONE)));
             }
             Err(err) => {
-                self.settings.welcome_done = false;
                 self.notice = Some(Notice::error(err));
             }
         }
@@ -1500,8 +1701,8 @@ impl OneAsrApp {
         let dir = match target {
             DirTarget::Asr => self.settings.asr_model_dir.clone(),
             DirTarget::Aligner => self.settings.aligner_model_dir.clone(),
-            DirTarget::SenseVoice => self.settings.resolved_sensevoice_model_dir(),
             DirTarget::Output => self.settings.resolved_output_dir(),
+            DirTarget::Model(id) => self.settings.model_dir(id),
         };
         if let Err(err) = crate::shell::open_dir(&dir) {
             self.notice = Some(Notice::error(err));
@@ -2166,10 +2367,10 @@ mod tests {
     use super::settings_for_row;
     use super::{Notice, NoticeKind};
     use super::{
-        UNDO_WINDOW, UndoKind, broken_text, expand_dropped_dirs, first_screen,
-        history_query_active, hotword_group_is_default, hotword_load_failed, hotwords_need_save,
-        jumps_to_queue, next_selection, reconcile_hotword_group, restore_saved_settings,
-        script_target, settings_load_failed, snapshot_before_destructive, split_dropped, stem_key,
+        UNDO_WINDOW, UndoKind, broken_text, expand_dropped_dirs, first_setup, history_query_active,
+        hotword_group_is_default, hotword_load_failed, hotwords_need_save, jumps_to_queue,
+        next_selection, reconcile_hotword_group, restore_saved_settings, script_target,
+        settings_load_failed, snapshot_before_destructive, split_dropped, stem_key,
     };
     use crate::app::task::{Task, TaskStatus};
     use crate::ui::Screen;
@@ -2463,15 +2664,10 @@ mod tests {
     }
 
     #[test]
-    fn first_launch_opens_the_guide_once() {
-        use crate::ui::Screen;
-        assert_eq!(first_screen(false, false), Screen::Guide);
-        assert_eq!(first_screen(true, false), Screen::Queue);
-        assert_eq!(
-            first_screen(false, true),
-            Screen::Queue,
-            "带文件启动不该被引导挡住"
-        );
+    fn first_launch_opens_the_setup_once() {
+        assert!(first_setup(false, false));
+        assert!(!first_setup(true, false));
+        assert!(!first_setup(false, true), "带文件启动不该被引导挡住");
     }
 
     #[test]
@@ -2738,6 +2934,8 @@ mod tests {
     }
 }
 
+// Asr / Aligner 变体生产路径已由 download_model_id(ModelId) 取代，单测仍覆盖其 key 规则。
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DownloadTarget {
     Asr,
@@ -2751,12 +2949,15 @@ pub(crate) struct HistoryExport {
     pub(crate) available: std::collections::BTreeSet<String>,
 }
 
+// Asr / Aligner 变体由设置页/单测使用，生产路径优先用 DirTarget::Model。
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirTarget {
     Asr,
     Aligner,
-    SenseVoice,
     Output,
+    /// 模型屏的「选择目录…」：指定给具体某个模型，不要求它是当前默认。
+    Model(ModelId),
 }
 
 impl DirTarget {
@@ -2764,7 +2965,7 @@ impl DirTarget {
         match self {
             DirTarget::Asr => crate::i18n::t(L::S_ASR_DIR),
             DirTarget::Aligner => crate::i18n::t(L::S_ALIGN_DIR),
-            DirTarget::SenseVoice => crate::i18n::t(L::S_SENSEVOICE_DIR),
+            DirTarget::Model(id) => id.label(oneasr_core::i18n::ui_lang()),
             DirTarget::Output => crate::i18n::t(L::S_OUTPUT_DIR),
         }
     }
@@ -2778,19 +2979,23 @@ fn apply_dir_pick(settings: &mut Settings, target: DirTarget, path: PathBuf) {
         DirTarget::Aligner => {
             settings.set_aligner_dir(path);
         }
-        DirTarget::SenseVoice => settings.sensevoice_model_dir = path,
         DirTarget::Output => {
             settings.output_dir = path;
             settings.save_next_to_source = false;
         }
+        DirTarget::Model(id) => settings.set_model_dir(id, path),
     }
 }
 
 fn model_download_key(settings: &Settings, which: DownloadTarget) -> String {
+    model_download_id(settings, which).as_str().to_owned()
+}
+
+fn model_download_id(settings: &Settings, which: DownloadTarget) -> ModelId {
     match which {
-        DownloadTarget::Asr => settings.asr_model.clone(),
-        DownloadTarget::Aligner => settings.aligner_model.clone(),
-        DownloadTarget::SenseVoice => oneasr_core::ModelId::SenseVoiceSmall.as_str().to_owned(),
+        DownloadTarget::Asr => settings.selected_asr_id(),
+        DownloadTarget::Aligner => settings.selected_aligner_id(),
+        DownloadTarget::SenseVoice => ModelId::SenseVoiceSmall,
     }
 }
 
@@ -2933,32 +3138,98 @@ impl OneAsrApp {
         model_download_key(&self.settings, which)
     }
 
-    pub(crate) fn download_model(
+    /// 这个模型当前该用哪个目录：自定义过就用自定义的，否则是安装目录下的同名子目录。
+    pub(crate) fn model_home_dir(&self, id: ModelId) -> PathBuf {
+        self.settings.model_dir(id)
+    }
+
+    /// 模型屏的「选择目录…」：立即生效的路径，先拒绝设置屏里的未保存草稿。
+    pub(crate) fn pick_model_dir(&mut self, id: ModelId, cx: &mut Context<Self>) {
+        if self.settings_dirty {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST)));
+            cx.notify();
+            return;
+        }
+        self.pick_dir(DirTarget::Model(id), cx);
+    }
+
+    pub(crate) fn reset_model_dir(&mut self, id: ModelId, cx: &mut Context<Self>) {
+        if self.settings_dirty {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST)));
+            cx.notify();
+            return;
+        }
+        self.settings.reset_model_dir(id);
+        self.notice = Some(match self.settings.save() {
+            Ok(_) => {
+                self.settings_snapshot = self.settings.clone();
+                if let Some(worker) = self.worker.as_ref() {
+                    worker.sync_settings(&self.settings);
+                }
+                Notice::ok(crate::i18n::t(L::MODELS_DIR_RESET))
+            }
+            Err(err) => Notice::error(err),
+        });
+        cx.notify();
+    }
+
+    /// 模型行的悬停：只记状态与世代，渲染侧据此播一次淡入或淡出。
+    pub(crate) fn set_model_row_hover(
         &mut self,
-        which: crate::app::DownloadTarget,
+        id: ModelId,
+        hovered: bool,
         cx: &mut Context<Self>,
     ) {
-        let key = self.download_key(which);
+        let key = id.as_str().to_string();
+        let entry = self
+            .models_hover
+            .entry(key.clone())
+            .or_insert(ModelRowLift {
+                lifted: false,
+                epoch: 0,
+                since: Instant::now(),
+                from: 0.0,
+            });
+        if hovered {
+            // 重复的 enter 事件不要重播动画，否则鼠标每动一下都会从头升。
+            if entry.lifted {
+                return;
+            }
+            entry.lifted = true;
+            entry.from = 0.0;
+            entry.epoch = entry.epoch.wrapping_add(1);
+            entry.since = Instant::now();
+            cx.notify();
+            return;
+        }
+
+        // 离开立刻落回，但从**当前进度**接续：不会先跳到顶点再降。
+        if !entry.lifted {
+            return;
+        }
+        entry.lifted = false;
+        entry.from = crate::design::motion::lift_progress(entry.since.elapsed());
+        entry.epoch = entry.epoch.wrapping_add(1);
+        cx.notify();
+    }
+
+    pub(crate) fn open_models(&mut self, cx: &mut Context<Self>) {
+        self.screen = crate::ui::Screen::Models;
+        cx.notify();
+    }
+
+    /// 下载哪一行由模型自己决定，不再由“当前选中的角色”推出来。
+    pub(crate) fn download_model_id(&mut self, id: ModelId, cx: &mut Context<Self>) {
+        let dir = self.model_home_dir(id);
+        self.start_download(id, dir, cx);
+    }
+
+    fn start_download(&mut self, model_id: ModelId, dir: PathBuf, cx: &mut Context<Self>) {
+        let key = model_id.as_str().to_owned();
         if self.downloading.contains_key(&key) {
             return;
         }
-        let (model_id, dir, label) = match which {
-            DownloadTarget::Asr => (
-                oneasr_core::ModelId::parse_asr(&self.settings.asr_model),
-                self.settings.asr_model_dir.clone(),
-                self.settings.asr_model.clone(),
-            ),
-            DownloadTarget::Aligner => (
-                oneasr_core::ModelId::parse_aligner(&self.settings.aligner_model),
-                self.settings.aligner_model_dir.clone(),
-                self.settings.aligner_model.clone(),
-            ),
-            DownloadTarget::SenseVoice => (
-                oneasr_core::ModelId::SenseVoiceSmall,
-                self.settings.resolved_sensevoice_model_dir(),
-                oneasr_core::ModelId::SenseVoiceSmall.as_str().to_owned(),
-            ),
-        };
+        let label = model_id.label(oneasr_core::i18n::ui_lang()).to_owned();
         let handle = oneasr_core::DownloadHandle::new(model_id, dir);
         self.download_cancel.insert(key.clone(), handle.clone());
         self.downloading.insert(key.clone(), 0);
@@ -2979,16 +3250,25 @@ impl OneAsrApp {
                         message: format!("{label_for_task} · {percent}%"),
                     });
                 });
-                let (ok, message) = match outcome {
-                    oneasr_core::DownloadOutcome::Completed { .. } => {
-                        (true, crate::i18n::model_download_done(&label_for_task))
-                    }
-                    oneasr_core::DownloadOutcome::Cancelled { .. } => {
-                        (false, crate::i18n::t(L::DOWNLOAD_CANCELLED).to_owned())
-                    }
-                    oneasr_core::DownloadOutcome::Failed { message, .. } => (false, message),
+                let (ok, cancelled, message) = match outcome {
+                    oneasr_core::DownloadOutcome::Completed { .. } => (
+                        true,
+                        false,
+                        crate::i18n::model_download_done(&label_for_task),
+                    ),
+                    oneasr_core::DownloadOutcome::Cancelled { .. } => (
+                        false,
+                        true,
+                        crate::i18n::t(L::DOWNLOAD_CANCELLED).to_owned(),
+                    ),
+                    oneasr_core::DownloadOutcome::Failed { message, .. } => (false, false, message),
                 };
-                let _ = tx.send(Msg::DownloadDone { key, ok, message });
+                let _ = tx.send(Msg::DownloadDone {
+                    key,
+                    ok,
+                    cancelled,
+                    message,
+                });
             })
             .detach();
         self.beep(crate::sfx::Sfx::Click);
@@ -2996,38 +3276,68 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    pub(crate) fn cancel_download(&mut self, which: DownloadTarget, cx: &mut Context<Self>) {
-        let key = self.download_key(which);
-        if let Some(handle) = self.download_cancel.remove(&key) {
+    pub(crate) fn download_model(&mut self, which: DownloadTarget, cx: &mut Context<Self>) {
+        let id = model_download_id(&self.settings, which);
+        self.download_model_id(id, cx);
+    }
+
+    /// 切默认模型：立即落盘。设置屏还有未保存的改动时不动盘，先让人保存。
+    pub(crate) fn set_default_model(&mut self, id: ModelId, cx: &mut Context<Self>) {
+        if id.kind() == ModelKind::Hotword {
+            return;
+        }
+        if self.settings_dirty {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST)));
+            cx.notify();
+            return;
+        }
+        match id.kind() {
+            ModelKind::Asr => self.settings.select_asr_model(id),
+            ModelKind::Align => self.settings.select_aligner_model(id),
+            ModelKind::Hotword => return,
+        }
+        self.notice = Some(match self.settings.save() {
+            Ok(_) => {
+                self.settings_snapshot = self.settings.clone();
+                if let Some(worker) = self.worker.as_ref() {
+                    worker.sync_settings(&self.settings);
+                }
+                self.beep(crate::sfx::Sfx::Click);
+                Notice::ok(crate::i18n::models_default_set(
+                    id.label(oneasr_core::i18n::ui_lang()),
+                ))
+            }
+            Err(err) => Notice::error(err),
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_model_dir(&mut self, id: ModelId, cx: &mut Context<Self>) {
+        let dir = self.model_home_dir(id);
+        if let Err(err) = crate::shell::open_dir(&dir) {
+            self.notice = Some(Notice::error(err));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_models_root(&mut self, cx: &mut Context<Self>) {
+        let dir = oneasr_core::model::resolve_models_root();
+        if let Err(err) = crate::shell::open_dir(&dir) {
+            self.notice = Some(Notice::error(err));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_download_id(&mut self, id: ModelId, cx: &mut Context<Self>) {
+        if let Some(handle) = self.download_cancel.remove(id.as_str()) {
             handle.cancel();
         }
         cx.notify();
     }
 
-    pub(crate) fn open_settings_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_settings_section(2, window, cx);
-    }
-
-    pub(crate) fn open_settings_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_settings_section(1, window, cx);
-    }
-
-    pub(crate) fn open_settings_section(
-        &mut self,
-        ix: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.screen = crate::ui::Screen::Settings;
-        self.settings_section = ix.min(3);
-        let scroll = self.settings_scroll.clone();
-        let section = self.settings_section;
-        cx.notify();
-
-        window.on_next_frame(move |window, _| {
-            let scroll = scroll.clone();
-            window.on_next_frame(move |_, _| scroll.scroll_to_top_of_item(section));
-        });
+    pub(crate) fn cancel_download(&mut self, which: DownloadTarget, cx: &mut Context<Self>) {
+        let id = model_download_id(&self.settings, which);
+        self.cancel_download_id(id, cx);
     }
 
     pub(crate) fn open_manual(
@@ -3036,9 +3346,16 @@ impl OneAsrApp {
         cx: &mut Context<Self>,
     ) {
         self.screen = crate::ui::Screen::Guide;
-        self.guide_page = crate::ui::guide::Page::Manual(tab);
+        self.manual_tab = tab;
 
         self.manual_scroll.set_offset(point(px(0.0), px(0.0)));
+        cx.notify();
+    }
+
+    /// 从说明书/任意页面重新打开设置向导：用当前配置重建草稿，保留已保存设置。
+    pub(crate) fn restart_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.setup = Some(crate::ui::setup::SetupState::from_settings(&self.settings));
+        self.focus.focus(window, cx);
         cx.notify();
     }
 

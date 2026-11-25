@@ -1,31 +1,17 @@
+//! 指南页：只展示说明书。首启引导已由 `ui/setup.rs` 的 6 步 Setup 接管。
+//! 这里保留模型卡数据，供模型说明书与 Setup 复用。
+
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::*;
 
-use crate::app::{DirTarget, DownloadTarget, OneAsrApp};
+use crate::app::OneAsrApp;
 use crate::design::ink;
-use crate::design::tokens::{fs, radius, size, space};
-use crate::i18n::{self, L, t};
+use crate::design::tokens::fs;
+use crate::i18n::{L, t};
 use crate::ui::btn;
-use crate::ui::manual::{self, ManualTab};
+use crate::ui::manual;
 use oneasr_core::ModelId;
 use oneasr_core::i18n::Str;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Page {
-    Home,
-    Manual(ManualTab),
-}
-
-impl Page {
-    pub(crate) fn parent(self) -> Self {
-        match self {
-            Self::Manual(_) | Self::Home => Self::Home,
-        }
-    }
-}
 
 pub(super) struct ModelCard {
     pub(super) id: ModelId,
@@ -111,556 +97,50 @@ pub(super) fn model_card(id: ModelId) -> Option<&'static ModelCard> {
     })
 }
 
-pub(super) const LIBRARY_ORDER: [ModelId; 5] = [
-    ModelId::Qwen3Asr06B,
-    ModelId::Qwen3Asr17B,
-    ModelId::OmniAsrCtc300M,
-    ModelId::QwenAlignUltra,
-    ModelId::SenseVoiceSmall,
-];
-
-fn all_ready(app: &OneAsrApp) -> bool {
-    let (asr, aligner) = app.engine_status();
-    let formats = [
-        app.settings.output_srt,
-        app.settings.output_txt,
-        app.settings.output_ass,
-    ]
-    .into_iter()
-    .filter(|v| *v)
-    .count();
-    asr.ready && (aligner.ready || aligner.skipped.is_some()) && formats > 0
+/// 悬停信息面板用：量化版借它 base 的文案（`model_card` 对量化版返回 None）。
+pub(super) fn base_card(id: ModelId) -> &'static ModelCard {
+    model_card(id.asr_base()).unwrap_or(&CARD_06B)
 }
 
-pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    match app.guide_page {
-        Page::Home => home_context(app, cx),
-        Page::Manual(_) => subpage_context(t(L::M_TITLE), t(L::NAV_GUIDE), cx),
-    }
+/// 模型清单：顺序跟着注册表走，量化版与它的 base 共卡、不单独占一行。
+pub(super) fn library_ids() -> impl Iterator<Item = ModelId> {
+    ModelId::all().filter(|id| model_card(*id).is_some())
 }
 
-fn home_context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+// ---------------------------------------------------------------------------
+// 指南页 = 说明书
+// ---------------------------------------------------------------------------
+
+pub fn context(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    let ready = all_ready(app);
     div()
-        .flex()
-        .items_center()
-        .gap(px(space::S2))
-        .child(
-            Icon::new(if ready {
-                IconName::CircleCheck
-            } else {
-                IconName::TriangleAlert
-            })
-            .with_size(Size::Size(px(18.0)))
-            .text_color(if ready { ink.success } else { ink.warn }),
-        )
-        .child(
-            div()
-                .text_size(px(fs::BODY))
-                .text_color(ink.fg)
-                .child(if ready {
-                    t(L::GUIDE_ALL_READY)
-                } else {
-                    t(L::GUIDE_STEPS_LEFT)
-                }),
-        )
+        .text_size(px(fs::META))
+        .text_color(ink.muted)
+        .child(t(L::M_DESC))
         .into_any_element()
 }
 
-fn subpage_context(
-    title: &'static str,
-    back: &'static str,
-    cx: &mut Context<OneAsrApp>,
-) -> AnyElement {
-    let ink = ink(cx);
-    div()
-        .flex()
-        .items_center()
-        .gap(px(space::S2))
-        .child(
-            btn::ghost("guide-back")
-                .small()
-                .icon(IconName::ArrowLeft)
-                .label(back)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.guide_back(cx))),
-        )
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child("/"),
-        )
-        .child(
-            div()
-                .text_size(px(fs::BODY))
-                .font_weight(FontWeight(500.0))
-                .text_color(ink.fg)
-                .child(title),
-        )
+pub fn actions(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    btn::secondary("guide-restart-setup")
+        .icon(IconName::WandSparkles)
+        .label(t(L::GUIDE_RESTART_SETUP))
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.restart_setup(window, cx)))
         .into_any_element()
-}
-
-pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    if app.guide_page != Page::Home {
-        return div().into_any_element();
-    }
-    let manual = btn::ghost("guide-manual")
-        .icon(IconName::BookOpenText)
-        .label(t(L::M_TITLE))
-        .on_click(
-            cx.listener(|this, _: &ClickEvent, _, cx| this.open_manual(ManualTab::Features, cx)),
-        );
-    let action: Option<Button> = if all_ready(app) {
-        Some(
-            btn::primary("guide-go-queue")
-                .icon(IconName::ListChecks)
-                .label(t(L::GUIDE_GO_QUEUE))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.finish_welcome(cx))),
-        )
-    } else if !app.settings.welcome_done {
-        Some(
-            btn::ghost("guide-skip")
-                .label(t(L::GUIDE_SKIP))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.finish_welcome(cx))),
-        )
-    } else {
-        None
-    };
-    let mut row = div().flex().items_center().gap(px(space::S2)).child(manual);
-    if let Some(action) = action {
-        row = row.child(action);
-    }
-    row.into_any_element()
 }
 
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    match app.guide_page {
-        Page::Home => home(app, window, cx),
-        Page::Manual(tab) => manual::render(app, tab, window, cx),
-    }
-}
-
-fn home(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let ink = ink(cx);
-
-    let stacked = window.viewport_size().width < px(1000.0);
-    let (asr, aligner) = app.engine_status();
-    let formats = [
-        app.settings.output_srt,
-        app.settings.output_txt,
-        app.settings.output_ass,
-    ]
-    .into_iter()
-    .filter(|v| *v)
-    .count();
-    let done = app.stats.tasks_ok;
-    let models_ready = asr.ready && (aligner.ready || aligner.skipped.is_some());
-    let all_ready = models_ready && formats > 0;
-
-    let mut steps = div()
-        .flex()
-        .flex_col()
-        .border_t_1()
-        .border_color(ink.border);
-
-    let (missing_dir, missing_download) = if !asr.ready {
-        (DirTarget::Asr, DownloadTarget::Asr)
-    } else {
-        (DirTarget::Aligner, DownloadTarget::Aligner)
-    };
-    let pick_model = Button::new("guide-pick-model")
-        .icon(IconName::FolderOpen)
-        .label(t(L::GUIDE_PICK_MODEL))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_dir(missing_dir, cx)));
-    let settings_btn = btn::ghost("guide-open-settings")
-        .icon(IconName::Settings)
-        .label(t(L::GUIDE_GO_SETTINGS))
-        .on_click(
-            cx.listener(|this, _: &ClickEvent, window, cx| this.open_settings_models(window, cx)),
-        );
-    let download_btn = Button::new("guide-download")
-        .icon(IconName::Download)
-        .label(t(L::GUIDE_DOWNLOAD))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.download_model(missing_download, cx)
-        }));
-    let mut model_actions = div()
-        .flex()
-        .items_center()
-        .gap(px(space::S2))
-        .child(if all_ready {
-            pick_model.ghost()
-        } else {
-            pick_model.secondary()
-        });
-
-    if !models_ready {
-        model_actions = model_actions.child(download_btn.secondary());
-    } else {
-        model_actions = model_actions.child(download_btn.ghost());
-    }
-    model_actions = model_actions.child(settings_btn);
-    steps = steps.child(step(
-        "1",
-        if models_ready {
-            StepState::Done
-        } else {
-            StepState::Pending
-        },
-        t(L::GUIDE_STEP_MODEL).to_owned(),
-        if models_ready {
-            i18n::guide_models_ready(&asr.label, &aligner.label)
-        } else {
-            let missing = if !asr.ready { &asr } else { &aligner };
-
-            i18n::guide_model_short(
-                &missing.label,
-                i18n::engine_reason(missing.reason.as_deref().unwrap_or("")),
-            )
-        },
-        model_actions,
-        &ink,
-        stacked,
-    ));
-
-    let output_btn = Button::new("guide-output")
-        .icon(IconName::FileText)
-        .label(t(L::GUIDE_GO_OUTPUT))
-        .on_click(
-            cx.listener(|this, _: &ClickEvent, window, cx| this.open_settings_output(window, cx)),
-        );
-    steps = steps.child(step(
-        "2",
-        if formats > 0 {
-            StepState::Done
-        } else {
-            StepState::Pending
-        },
-        t(L::GUIDE_STEP_OUTPUT).to_owned(),
-        if formats > 0 {
-            i18n::guide_formats(formats)
-        } else {
-            t(L::GUIDE_NO_FORMAT).to_owned()
-        },
-        if all_ready {
-            output_btn.ghost()
-        } else {
-            output_btn.secondary()
-        },
-        &ink,
-        stacked,
-    ));
-
-    let add_btn = Button::new("guide-add")
-        .icon(IconName::Plus)
-        .label(t(L::GUIDE_ADD_FILE))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx)));
-    let file_title = if done > 0 {
-        t(L::GUIDE_STEP_FILE_MORE)
-    } else {
-        t(L::GUIDE_STEP_FILE)
-    };
-    steps = steps.child(step(
-        "3",
-        if all_ready {
-            StepState::Ready
-        } else {
-            StepState::Pending
-        },
-        file_title.to_owned(),
-        if done > 0 {
-            i18n::guide_done(done)
-        } else {
-            t(L::GUIDE_DRAG_HINT).to_owned()
-        },
-        if all_ready {
-            add_btn.ghost()
-        } else {
-            add_btn.secondary()
-        },
-        &ink,
-        stacked,
-    ));
-
-    let script_btn = Button::new("guide-script")
-        .icon(IconName::FileText)
-        .label(t(L::GUIDE_GO_SCRIPT))
-        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.go_screen(crate::ui::Screen::Transcript, window, cx);
-        }));
-    steps = steps.child(step(
-        "4",
-        if all_ready {
-            StepState::Ready
-        } else {
-            StepState::Pending
-        },
-        t(L::GUIDE_STEP_SCRIPT).to_owned(),
-        t(L::GUIDE_SCRIPT_HINT).to_owned(),
-        if all_ready {
-            script_btn.ghost()
-        } else {
-            script_btn.secondary()
-        },
-        &ink,
-        stacked,
-    ));
-
-    div()
-        .id("guide-home")
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .px(px(space::S5))
-        .overflow_y_scrollbar()
-        .flex()
-        .flex_col()
-        .items_center()
-        .child(
-            div()
-                .w_full()
-                .max_w(px(size::PAGE_MAX))
-                .flex()
-                .flex_col()
-                .gap(px(space::S5))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(space::S1))
-                        .child(
-                            div()
-                                .text_size(px(fs::SECTION))
-                                .font_weight(FontWeight(600.0))
-                                .text_color(ink.fg)
-                                .child(t(L::GUIDE_TITLE)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(fs::META))
-                                .text_color(ink.faint)
-                                .child(t(L::GUIDE_HINT)),
-                        ),
-                )
-                .child(steps)
-                .child(manual_entry(cx)),
-        )
-        .into_any_element()
-}
-
-fn manual_entry(cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let ink = ink(cx);
-    div()
-        .id("guide-manual-entry")
-        .role(Role::Button)
-        .aria_label(t(L::M_TITLE))
-        .tab_index(0)
-        .focus_visible(|style| style.border_2().border_color(ink.accent))
-        .on_click(
-            cx.listener(|this, _: &ClickEvent, _, cx| this.open_manual(ManualTab::Features, cx)),
-        )
-        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-            if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
-                this.open_manual(ManualTab::Features, cx);
-                cx.stop_propagation();
-            }
-        }))
-        .w_full()
-        .flex()
-        .items_center()
-        .gap(px(space::S3))
-        .p(px(space::S3))
-        .rounded(px(radius::CARD))
-        .border_1()
-        .border_color(ink.border)
-        .bg(ink.surface)
-        .hover(|style| style.bg(ink.hover))
-        .child(
-            div()
-                .size(px(36.0))
-                .rounded(px(radius::CONTROL))
-                .bg(ink.raised)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    Icon::new(IconName::BookOpenText)
-                        .small()
-                        .text_color(ink.muted),
-                ),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(fs::BODY))
-                        .font_weight(FontWeight(500.0))
-                        .text_color(ink.fg)
-                        .child(t(L::M_TITLE)),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(t(L::M_DESC)),
-                ),
-        )
-        .child(
-            Icon::new(IconName::ChevronRight)
-                .small()
-                .text_color(ink.faint),
-        )
-        .into_any_element()
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StepState {
-    Done,
-
-    Ready,
-
-    Pending,
-}
-
-fn step(
-    index: &'static str,
-    state: StepState,
-    title: String,
-    detail: String,
-    action: impl IntoElement,
-    ink: &crate::design::Ink,
-    stacked: bool,
-) -> Div {
-    let head = div()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .gap(px(space::S3))
-        .child(match state {
-            StepState::Done => div()
-                .size(px(24.0))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(ink.success_soft)
-                .child(
-                    Icon::new(IconName::Check)
-                        .size(px(14.0))
-                        .text_color(ink.success),
-                )
-                .into_any_element(),
-            StepState::Ready => div()
-                .size(px(24.0))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .border_1()
-                .border_color(ink.accent)
-                .bg(ink.accent_soft)
-                .text_size(px(fs::META))
-                .font_weight(FontWeight(600.0))
-                .text_color(ink.accent)
-                .child(index)
-                .into_any_element(),
-            StepState::Pending => div()
-                .size(px(24.0))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .border_1()
-                .border_color(ink.control)
-                .text_size(px(fs::META))
-                .font_weight(FontWeight(600.0))
-                .text_color(ink.muted)
-                .child(index)
-                .into_any_element(),
-        })
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(fs::BODY))
-                        .font_weight(if state == StepState::Ready {
-                            FontWeight(600.0)
-                        } else {
-                            FontWeight(500.0)
-                        })
-                        .text_color(ink.fg)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(if state == StepState::Pending {
-                            ink.warn
-                        } else {
-                            ink.muted
-                        })
-                        .child(detail),
-                ),
-        );
-    let actions = div()
-        .flex()
-        .flex_wrap()
-        .justify_end()
-        .gap(px(space::S2))
-        .child(action);
-
-    let row = div()
-        .w_full()
-        .min_h(px(72.0))
-        .border_b_1()
-        .border_color(ink.border);
-    if stacked {
-        row.py(px(space::S2))
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap(px(space::S2))
-            .child(head)
-            .child(div().w_full().flex().justify_start().child(actions))
-    } else {
-        row.flex()
-            .items_center()
-            .gap(px(space::S3))
-            .child(head.flex_1())
-            .child(
-                div()
-                    .min_w(px(320.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .child(actions),
-            )
-    }
+    manual::render(app, app.manual_tab, window, cx)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{LIBRARY_ORDER, model_card};
+    use super::{library_ids, model_card};
     use oneasr_core::ModelId;
 
     #[test]
     fn library_has_five_base_cards_and_no_int8_cards() {
-        assert_eq!(LIBRARY_ORDER.len(), 5);
-        for id in LIBRARY_ORDER {
+        assert_eq!(library_ids().count(), 5, "清单只有一处：注册表");
+        for id in library_ids() {
             assert!(model_card(id).is_some(), "{} 没有模型卡", id.as_str());
         }
         assert!(model_card(ModelId::Qwen3Asr06BInt8).is_none());
@@ -669,20 +149,20 @@ mod tests {
 
     #[test]
     fn library_order_is_complete_and_starts_with_06b() {
-        for id in LIBRARY_ORDER {
+        for id in library_ids() {
             assert_eq!(
-                LIBRARY_ORDER.iter().filter(|&&other| other == id).count(),
+                library_ids().filter(|other| *other == id).count(),
                 1,
                 "{} 在模型库里出现了不止一次",
                 id.as_str()
             );
         }
-        assert_eq!(LIBRARY_ORDER[0], ModelId::Qwen3Asr06B);
+        assert_eq!(library_ids().next(), Some(ModelId::Qwen3Asr06B));
     }
 
     #[test]
     fn card_facts_are_filled_and_quant_is_a_label() {
-        for id in LIBRARY_ORDER {
+        for id in library_ids() {
             let card = model_card(id).expect("card");
             for (field, value) in [
                 ("usage", card.usage.zh),

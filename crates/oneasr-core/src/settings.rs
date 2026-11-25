@@ -48,19 +48,25 @@ pub struct Settings {
     #[serde(default = "default_asr_model")]
     pub asr_model: String,
 
-    #[serde(default = "default_asr_model_dir")]
+    /// 运行期视图：当前转写模型解析出的目录，由 `model_dirs` 派生，不落盘。
+    #[serde(skip)]
     pub asr_model_dir: PathBuf,
 
-    #[serde(default)]
+    /// 运行期视图：转写模型的自定义目录，由 `model_dirs` 派生，不落盘。
+    #[serde(skip)]
     pub asr_dirs: BTreeMap<String, PathBuf>,
+
+    /// 唯一持久化的目录表：只记非默认路径，key 是模型规范名。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_dirs: BTreeMap<String, PathBuf>,
 
     #[serde(default)]
     pub aligner_model: String,
 
-    #[serde(default = "default_aligner_model_dir")]
+    #[serde(skip)]
     pub aligner_model_dir: PathBuf,
 
-    #[serde(default)]
+    #[serde(skip)]
     pub aligner_dirs: BTreeMap<String, PathBuf>,
 
     #[serde(default = "default_backend")]
@@ -111,7 +117,7 @@ pub struct Settings {
     #[serde(skip)]
     pub hotword_run: Option<crate::hotword::HotwordRun>,
 
-    #[serde(default = "default_sensevoice_model_dir")]
+    #[serde(skip)]
     pub sensevoice_model_dir: PathBuf,
 
     #[serde(default = "default_sound")]
@@ -204,6 +210,7 @@ impl Default for Settings {
             asr_model: default_asr_model(),
             asr_model_dir: default_asr_model_dir(),
             asr_dirs: BTreeMap::new(),
+            model_dirs: BTreeMap::new(),
 
             aligner_model: ModelId::default_aligner().as_str().to_string(),
             aligner_model_dir: default_aligner_model_dir(),
@@ -292,7 +299,7 @@ impl Settings {
                 Ok(text) => {
                     report.config_path = Some(path.clone());
                     report.found = true;
-                    return Some(match serde_json::from_str::<Settings>(&text) {
+                    return Some(match Self::parse(&text) {
                         Ok(mut s) => {
                             s.normalize_with_notes(&mut report.repairs);
                             s
@@ -320,6 +327,44 @@ impl Settings {
             Some(primary) if primary != legacy => vec![primary.clone(), legacy.to_path_buf()],
             Some(primary) => vec![primary.clone()],
             None => vec![legacy.to_path_buf()],
+        }
+    }
+
+    /// 读配置：旧格式（≤2.0.0）的目录字段先折进 `model_dirs`，再交给 normalize 派生视图。
+    fn parse(text: &str) -> Result<Self, serde_json::Error> {
+        let mut value: serde_json::Value = serde_json::from_str(text)?;
+        let mut s: Self = serde_json::from_value(value.clone())?;
+        s.fold_legacy_dirs(&mut value);
+        Ok(s)
+    }
+
+    fn fold_legacy_dirs(&mut self, value: &mut serde_json::Value) {
+        let Some(obj) = value.as_object_mut() else {
+            return;
+        };
+        let mut notes = Vec::new();
+        let asr_dir = take_legacy_path(obj, "asr_model_dir");
+        let asr_dirs = take_legacy_dirs(obj, "asr_dirs");
+        let aligner_dir = take_legacy_path(obj, "aligner_model_dir");
+        let aligner_dirs = take_legacy_dirs(obj, "aligner_dirs");
+        let sv_dir = take_legacy_path(obj, "sensevoice_model_dir");
+
+        if let Some(dir) = asr_dir {
+            let id = ModelId::parse_asr(&self.asr_model);
+            self.merge_model_dir(id, dir, &mut notes);
+        }
+        for (key, dir) in asr_dirs {
+            self.merge_legacy_dir(&key, dir, &mut notes);
+        }
+        if let Some(dir) = aligner_dir {
+            let id = ModelId::parse_aligner(&self.aligner_model);
+            self.merge_model_dir(id, dir, &mut notes);
+        }
+        for (key, dir) in aligner_dirs {
+            self.merge_legacy_dir(&key, dir, &mut notes);
+        }
+        if let Some(dir) = sv_dir {
+            self.merge_model_dir(ModelId::SenseVoiceSmall, dir, &mut notes);
         }
     }
 
@@ -359,52 +404,20 @@ impl Settings {
             self.text_script = script.into();
         }
 
-        let active = ModelId::parse_asr(&self.asr_model);
-        if let Some(pick) = self.asr_dirs.get(active.as_str()).cloned()
-            && self.asr_model_dir.parent() == Some(pick.as_path())
-            && ModelId::try_from_asr_dir(&self.asr_model_dir) == Some(active)
+        // 名字先归一：目录派生要用到它们，顺序不能反。
+        let mut asr_id = ModelId::parse_asr(&self.asr_model);
+        // 旧格式只有一个当前目录时，目录名能认出是哪个模型就跟着切过去。
+        if self.model_dirs.is_empty()
+            && self.asr_dirs.is_empty()
+            && let Some(named) = ModelId::try_from_asr_dir(&self.asr_model_dir)
+            && self.asr_model_dir != resolve_model_dir(named.as_str())
         {
-            self.asr_dirs
-                .insert(active.as_str().to_string(), self.asr_model_dir.clone());
+            asr_id = named;
         }
+        self.asr_model = asr_id.as_str().into();
 
-        if self.asr_dirs.is_empty() {
-            let mut id = ModelId::parse_asr(&self.asr_model);
-            if let Some(named) = ModelId::try_from_asr_dir(&self.asr_model_dir)
-                && self.asr_model_dir != resolve_model_dir(named.as_str())
-            {
-                self.asr_model = named.as_str().into();
-                id = named;
-            }
-            let dir = self.asr_model_dir.clone();
-
-            if dir != resolve_model_dir(id.as_str())
-                && ModelId::try_from_asr_dir(&dir)
-                    .is_none_or(|named| dir != resolve_model_dir(named.as_str()))
-            {
-                self.remember_asr_dir(id, &dir);
-            }
-        }
-        let id = ModelId::parse_asr(&self.asr_model);
-        self.asr_model = id.as_str().into();
-
-        self.asr_model_dir = self.asr_dir_for(id);
-        repair_stale_model_dir(
-            &mut self.asr_model_dir,
-            resolve_model_dir(id.as_str()),
-            notes,
-        );
-
-        if let Some(dir) = self.aligner_dirs.remove(QWEN_ALIGN_LEGACY)
-            && dir != resolve_model_dir(QWEN_ALIGN_LEGACY)
-        {
-            self.aligner_dirs
-                .entry(ModelId::QwenAlignUltra.as_str().to_string())
-                .or_insert(dir);
-        }
-        let legacy_name = ModelId::is_legacy_aligner_name(&self.aligner_model);
-        let parsed = ModelId::try_parse_aligner(&self.aligner_model);
-        let align_id = match parsed {
+        let parsed_aligner = ModelId::try_parse_aligner(&self.aligner_model);
+        let align_id = match parsed_aligner {
             Some(id) => id,
             None => {
                 let ctc = resolve_model_dir(OMNI_ASR_CTC_300M).is_dir();
@@ -414,30 +427,78 @@ impl Settings {
                 id
             }
         };
-
-        let is_layout_default = ModelId::ALIGNER_CHOICES
-            .iter()
-            .any(|m| self.aligner_model_dir == resolve_model_dir(m.as_str()))
-            || self.aligner_model_dir == resolve_model_dir(QWEN_ALIGN_LEGACY);
-        if (parsed.is_none() || legacy_name)
-            && self.aligner_dirs.is_empty()
-            && !self.aligner_model_dir.as_os_str().is_empty()
-            && !is_layout_default
-        {
-            let picked = self.aligner_model_dir.clone();
-            self.remember_aligner_dir(
-                ModelId::try_from_aligner_dir(&picked).unwrap_or(align_id),
-                &picked,
-            );
-        }
         self.aligner_model = align_id.as_str().into();
 
+        self.normalize_model_dirs(notes);
+    }
+
+    /// 目录只有一个持久化真相 `model_dirs`：旧字段先折进来，其它字段都是它的视图。
+    fn normalize_model_dirs(&mut self, notes: &mut Vec<String>) {
+        // 1) 运行期视图并入：直接写字段的老写法仍然生效，但只在保存这一刻被采集一次
+        let asr_id = ModelId::parse_asr(&self.asr_model);
+        let asr_dir = std::mem::take(&mut self.asr_model_dir);
+        self.merge_model_dir(asr_id, asr_dir, notes);
+        for (key, dir) in std::mem::take(&mut self.asr_dirs) {
+            self.merge_legacy_dir(&key, dir, notes);
+        }
+        let align_id = ModelId::parse_aligner(&self.aligner_model);
+        let aligner_dir = std::mem::take(&mut self.aligner_model_dir);
+        self.merge_model_dir(align_id, aligner_dir, notes);
+        for (key, dir) in std::mem::take(&mut self.aligner_dirs) {
+            self.merge_legacy_dir(&key, dir, notes);
+        }
+        let sv_dir = std::mem::take(&mut self.sensevoice_model_dir);
+        self.merge_model_dir(ModelId::SenseVoiceSmall, sv_dir, notes);
+
+        // 2) 从 model_dirs 重建视图
+        self.asr_dirs = self.dirs_of_kind(ModelKind::Asr);
+        self.aligner_dirs = self.dirs_of_kind(ModelKind::Align);
+        self.asr_model_dir = self.asr_dir_for(asr_id);
         self.aligner_model_dir = self.aligner_dir_for(align_id);
-        repair_stale_model_dir(
-            &mut self.aligner_model_dir,
-            resolve_model_dir(align_id.as_str()),
-            notes,
-        );
+        self.sensevoice_model_dir = self
+            .model_dirs
+            .get(ModelId::SenseVoiceSmall.as_str())
+            .cloned()
+            .unwrap_or_else(default_sensevoice_model_dir);
+    }
+
+    fn dirs_of_kind(&self, kind: ModelKind) -> BTreeMap<String, PathBuf> {
+        self.model_dirs
+            .iter()
+            .filter(|(key, _)| {
+                ModelId::try_parse_of_kind(key, kind).is_some()
+                    || (kind == ModelKind::Hotword
+                        && key.as_str() == ModelId::SenseVoiceSmall.as_str())
+            })
+            .map(|(key, dir)| (key.clone(), dir.clone()))
+            .collect()
+    }
+
+    fn merge_legacy_dir(&mut self, key: &str, dir: PathBuf, notes: &mut Vec<String>) {
+        match ModelId::try_parse_of_kind(key, ModelKind::Asr)
+            .or_else(|| ModelId::try_parse_of_kind(key, ModelKind::Align))
+            .or_else(|| {
+                (key == ModelId::SenseVoiceSmall.as_str()).then_some(ModelId::SenseVoiceSmall)
+            }) {
+            Some(id) => self.merge_model_dir(id, dir, notes),
+            // 认不出的键原样保留：历史配置里可能有手写的目录名，读回来不改写
+            None => {
+                self.model_dirs.insert(key.to_string(), dir);
+                let _ = notes;
+            }
+        }
+    }
+
+    fn merge_model_dir(&mut self, id: ModelId, dir: PathBuf, _notes: &mut Vec<String>) {
+        if dir.as_os_str().is_empty() {
+            return;
+        }
+        // 布局自带的默认目录（含旧名的默认目录）不算自定义，别录成覆盖项。
+        if is_layout_default_model_dir(&dir) {
+            self.model_dirs.remove(id.as_str());
+            return;
+        }
+        self.remember_model_dir(id, &dir);
     }
 
     fn normalize_output_dir(&mut self) {
@@ -497,6 +558,9 @@ impl Settings {
     }
 
     pub fn resolved_sensevoice_model_dir(&self) -> PathBuf {
+        if let Some(dir) = self.model_dirs.get(ModelId::SenseVoiceSmall.as_str()) {
+            return dir.clone();
+        }
         if self.sensevoice_model_dir.as_os_str().is_empty() {
             return crate::model::default_sensevoice_model_dir();
         }
@@ -518,8 +582,9 @@ impl Settings {
         }
     }
 
+    /// 这个模型的目录：自定义过就用自定义的，否则是安装目录下的同名子目录。
     pub fn asr_dir_for(&self, id: ModelId) -> PathBuf {
-        self.asr_dirs
+        self.model_dirs
             .get(id.as_str())
             .cloned()
             .unwrap_or_else(|| resolve_model_dir(id.as_str()))
@@ -533,11 +598,29 @@ impl Settings {
     }
 
     fn remember_asr_dir(&mut self, id: ModelId, dir: &Path) {
+        self.remember_model_dir(id, dir);
+    }
+
+    /// 唯一写入点：等于默认路径就不记，保持配置文件精简。视图同步更新，读端不必等 normalize。
+    fn remember_model_dir(&mut self, id: ModelId, dir: &Path) {
         if dir == resolve_model_dir(id.as_str()).as_path() {
-            self.asr_dirs.remove(id.as_str());
+            self.model_dirs.remove(id.as_str());
         } else {
-            self.asr_dirs
+            self.model_dirs
                 .insert(id.as_str().to_string(), dir.to_path_buf());
+        }
+        let view = match id.kind() {
+            ModelKind::Asr => &mut self.asr_dirs,
+            ModelKind::Align => &mut self.aligner_dirs,
+            ModelKind::Hotword => return,
+        };
+        match self.model_dirs.get(id.as_str()) {
+            Some(dir) => {
+                view.insert(id.as_str().to_string(), dir.clone());
+            }
+            None => {
+                view.remove(id.as_str());
+            }
         }
     }
 
@@ -555,7 +638,7 @@ impl Settings {
     }
 
     pub fn aligner_dir_for(&self, id: ModelId) -> PathBuf {
-        self.aligner_dirs
+        self.model_dirs
             .get(id.as_str())
             .cloned()
             .unwrap_or_else(|| resolve_model_dir(id.as_str()))
@@ -577,16 +660,71 @@ impl Settings {
     }
 
     fn remember_aligner_dir(&mut self, id: ModelId, dir: &Path) {
-        if dir == resolve_model_dir(id.as_str()).as_path() {
-            self.aligner_dirs.remove(id.as_str());
-        } else {
-            self.aligner_dirs
-                .insert(id.as_str().to_string(), dir.to_path_buf());
+        self.remember_model_dir(id, dir);
+    }
+
+    /// 任意模型当前用哪个目录：模型屏与下载都从这里取，不再按角色猜。
+    pub fn model_dir(&self, id: ModelId) -> PathBuf {
+        match id.kind() {
+            ModelKind::Asr => self.asr_dir_for(id),
+            ModelKind::Align => self.aligner_dir_for(id),
+            ModelKind::Hotword => self.resolved_sensevoice_model_dir(),
+        }
+    }
+
+    /// 这个模型是否被指定了非默认目录（菜单据此决定要不要给「恢复默认目录」）。
+    pub fn model_dir_is_custom(&self, id: ModelId) -> bool {
+        match id.kind() {
+            ModelKind::Asr | ModelKind::Align => self.model_dirs.contains_key(id.as_str()),
+            ModelKind::Hotword => {
+                let dir = &self.sensevoice_model_dir;
+                !dir.as_os_str().is_empty() && dir != &crate::model::default_sensevoice_model_dir()
+            }
+        }
+    }
+
+    /// 给指定模型指定目录，不要求它是当前默认。目录原样存回（WYSIWYG）。
+    pub fn set_model_dir(&mut self, id: ModelId, dir: PathBuf) {
+        match id.kind() {
+            ModelKind::Asr => {
+                self.remember_asr_dir(id, &dir);
+                if self.selected_asr_id() == id {
+                    self.asr_model_dir = dir;
+                }
+            }
+            ModelKind::Align => {
+                self.remember_aligner_dir(id, &dir);
+                if self.selected_aligner_id() == id {
+                    self.aligner_model_dir = dir;
+                }
+            }
+            ModelKind::Hotword => self.sensevoice_model_dir = dir,
+        }
+    }
+
+    /// 解绑自定义目录：只删配置，不碰磁盘。
+    pub fn reset_model_dir(&mut self, id: ModelId) {
+        match id.kind() {
+            ModelKind::Asr => {
+                self.remember_model_dir(id, &resolve_model_dir(id.as_str()));
+                if self.selected_asr_id() == id {
+                    self.asr_model_dir = resolve_model_dir(id.as_str());
+                }
+            }
+            ModelKind::Align => {
+                self.remember_model_dir(id, &resolve_model_dir(id.as_str()));
+                if self.selected_aligner_id() == id {
+                    self.aligner_model_dir = resolve_model_dir(id.as_str());
+                }
+            }
+            ModelKind::Hotword => {
+                self.sensevoice_model_dir = crate::model::default_sensevoice_model_dir();
+            }
         }
     }
 
     pub fn aligner_strips_punctuation(&self) -> bool {
-        self.selected_aligner_id() == ModelId::QwenAlignUltra
+        self.selected_aligner_id().strips_punctuation()
     }
 
     pub fn save(&mut self) -> Result<PathBuf, String> {
@@ -680,21 +818,104 @@ fn decide_default_aligner(ctc_present: bool, qwen_present: bool) -> ModelId {
     }
 }
 
-fn repair_stale_model_dir(current: &mut PathBuf, default: PathBuf, notes: &mut Vec<String>) {
-    if !current.is_dir() && default.is_dir() {
-        notes.push(format!(
-            "model dir reset (missing): {} → {}",
-            current.display(),
-            default.display()
-        ));
-        *current = default;
-    }
+fn take_legacy_path(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<PathBuf> {
+    obj.remove(key)
+        .and_then(|value| serde_json::from_value(value).ok())
+}
+
+fn take_legacy_dirs(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> BTreeMap<String, PathBuf> {
+    obj.remove(key)
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
+}
+
+/// 布局自带的模型目录（含历史名字的默认目录）：这类路径不该被记成「自定义」。
+fn is_layout_default_model_dir(dir: &Path) -> bool {
+    dir == resolve_model_dir(QWEN_ALIGN_LEGACY)
+        || ModelId::all().any(|id| dir == resolve_model_dir(id.as_str()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::QWEN3_ASR_17B;
+    use crate::model::{QWEN_ALIGN_LEGACY, QWEN3_ASR_17B};
+
+    #[test]
+    fn model_dir_is_recorded_per_model_not_per_role() {
+        let mut s = Settings::default();
+        let other = ModelId::Qwen3Asr17B;
+        let custom = std::path::Path::new("x").join("custom-17b");
+
+        s.set_model_dir(other, custom.clone());
+        assert_eq!(s.model_dir(other), custom);
+        assert!(s.model_dir_is_custom(other));
+        // 不是当前默认，就不该动当前默认的目录
+        assert_ne!(s.asr_model_dir, custom);
+        assert_eq!(s.model_dir(s.selected_asr_id()), s.asr_model_dir);
+
+        s.reset_model_dir(other);
+        assert!(!s.model_dir_is_custom(other));
+        assert_eq!(s.model_dir(other), resolve_model_dir(other.as_str()));
+    }
+
+    #[test]
+    fn legacy_dir_fields_fold_into_one_model_dirs_table() {
+        let asr_dir = std::path::Path::new("legacy-root").join("asr");
+        let small_dir = std::path::Path::new("legacy-root").join("small");
+        let text = serde_json::json!({
+            "asr_model": QWEN3_ASR_17B,
+            "asr_model_dir": asr_dir.display().to_string(),
+            "asr_dirs": { QWEN3_ASR_06B: small_dir.display().to_string() },
+        })
+        .to_string();
+
+        let mut s = Settings::parse(&text).expect("旧配置必须还能读");
+        s.normalize();
+        assert_eq!(s.model_dir(ModelId::Qwen3Asr17B), asr_dir);
+        assert_eq!(s.model_dir(ModelId::Qwen3Asr06B), small_dir);
+
+        let out = serde_json::to_string(&s).expect("serialize");
+        assert!(out.contains("model_dirs"), "{out}");
+        assert!(
+            !out.contains("asr_model_dir") && !out.contains("asr_dirs"),
+            "旧键不该再写回磁盘：{out}"
+        );
+    }
+
+    #[test]
+    fn missing_custom_dir_is_not_silently_rewritten() {
+        let mut s = Settings::default();
+        let missing = std::path::Path::new("no-such-drive")
+            .join("models")
+            .join(QWEN3_ASR_17B);
+        s.select_asr_model(ModelId::Qwen3Asr17B);
+        s.set_model_dir(ModelId::Qwen3Asr17B, missing.clone());
+
+        let mut notes = Vec::new();
+        s.normalize_with_notes(&mut notes);
+        assert_eq!(
+            s.asr_model_dir, missing,
+            "目录失联要原样保留（状态里报不可用），不能悄悄换回默认目录"
+        );
+        assert_eq!(s.model_dirs.get(QWEN3_ASR_17B), Some(&missing));
+    }
+
+    #[test]
+    fn default_dir_is_not_persisted() {
+        let mut s = Settings::default();
+        s.set_model_dir(ModelId::Qwen3Asr06B, default_asr_model_dir());
+        assert!(
+            s.model_dirs.is_empty(),
+            "等于默认路径就不该写进 model_dirs: {:?}",
+            s.model_dirs
+        );
+    }
 
     #[test]
     fn ui_language_defaults_to_system() {
@@ -1421,47 +1642,13 @@ mod tests {
     }
 
     #[test]
-    fn repair_stale_model_dir_switches_when_default_exists() {
-        let tmp = std::env::temp_dir();
-
-        let mut current = PathBuf::from(r"D:\__no_such_dir_for_test__");
-        let mut notes = Vec::new();
-        repair_stale_model_dir(&mut current, tmp.clone(), &mut notes);
-        assert_eq!(current, tmp, "stale path should switch to existing default");
-        assert_eq!(notes.len(), 1, "switch must be recorded: {notes:?}");
-    }
-
-    #[test]
-    fn repair_stale_model_dir_keeps_custom_path_when_neither_exists() {
-        let mut current = PathBuf::from(r"D:\__custom_model_path__");
-        let default = PathBuf::from(r"D:\__also_missing__");
-        let original = current.clone();
-        let mut notes = Vec::new();
-        repair_stale_model_dir(&mut current, default, &mut notes);
-        assert_eq!(
-            current, original,
-            "custom path should be preserved when neither exists"
-        );
-        assert!(notes.is_empty(), "no-op repair must not record: {notes:?}");
-    }
-
-    #[test]
-    fn repair_stale_model_dir_keeps_existing_path() {
-        let tmp = std::env::temp_dir();
-        let mut current = tmp.clone();
-        let default = PathBuf::from(r"D:\__no_such_dir__");
-        let mut notes = Vec::new();
-        repair_stale_model_dir(&mut current, default, &mut notes);
-        assert_eq!(current, tmp, "existing path should not be changed");
-        assert!(notes.is_empty(), "no-op repair must not record: {notes:?}");
-    }
-
-    #[test]
     fn a_stored_pick_is_returned_verbatim() {
         let mine = std::env::temp_dir().join("oneasr-my-weights");
         let s = Settings {
-            aligner_dirs: BTreeMap::from([(QWEN_ALIGN_ULTRA.to_string(), mine.clone())]),
-            asr_dirs: BTreeMap::from([(QWEN3_ASR_06B.to_string(), mine.clone())]),
+            model_dirs: BTreeMap::from([
+                (QWEN_ALIGN_ULTRA.to_string(), mine.clone()),
+                (QWEN3_ASR_06B.to_string(), mine.clone()),
+            ]),
             ..Settings::default()
         };
         assert_eq!(s.aligner_dir_for(ModelId::QwenAlignUltra), mine);

@@ -2,7 +2,7 @@ use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::design::ink;
-use crate::design::tokens::space;
+use crate::design::tokens::{fs, space};
 use crate::i18n::{L, t};
 
 pub mod btn;
@@ -11,9 +11,11 @@ pub mod guide;
 mod guide_models;
 pub mod history;
 pub mod hotwords;
-pub(crate) mod manual;
+pub mod manual;
+pub mod models;
 pub mod queue;
 pub mod settings;
+pub(crate) mod setup;
 pub mod stats;
 pub mod timing;
 pub mod transcript;
@@ -25,17 +27,20 @@ pub enum Screen {
     Hotwords,
     Stats,
     History,
+    Models,
     Settings,
     Guide,
 }
 
 impl Screen {
-    pub const ALL: [Screen; 7] = [
+    #[allow(dead_code)]
+    pub const ALL: [Screen; 8] = [
         Screen::Queue,
         Screen::Transcript,
         Screen::Hotwords,
         Screen::Stats,
         Screen::History,
+        Screen::Models,
         Screen::Settings,
         Screen::Guide,
     ];
@@ -47,6 +52,7 @@ impl Screen {
             Screen::Hotwords => t(L::NAV_HOTWORDS),
             Screen::Stats => t(L::NAV_STATS),
             Screen::History => t(L::NAV_HISTORY),
+            Screen::Models => t(L::NAV_MODELS),
             Screen::Settings => t(L::NAV_SETTINGS),
             Screen::Guide => t(L::NAV_GUIDE),
         }
@@ -170,6 +176,22 @@ impl Render for OneAsrApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
 
+        // 首启向导：保留共享 TitleBar，仅内容区替换成全页 Setup。
+        if self.setup.is_some() {
+            return div()
+                .id("oneasr-root")
+                .relative()
+                .track_focus(&self.focus)
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(ink.bg)
+                .text_color(ink.fg)
+                .child(chrome::titlebar(cx))
+                .child(setup::render(self, window, cx))
+                .into_any_element();
+        }
+
         div()
             .id("oneasr-root")
             .relative()
@@ -235,11 +257,13 @@ impl Render for OneAsrApp {
                     .child(self.canvas(window, cx)),
             )
             .child(chrome::status_bar(self, cx))
+            .into_any_element()
     }
 }
 
 impl OneAsrApp {
     fn canvas(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ink = ink(cx);
         div()
             .flex_1()
             .min_w_0()
@@ -250,6 +274,20 @@ impl OneAsrApp {
             .role(Role::Group)
             .aria_label(self.screen.nav_label())
             .accessibility_id("canvas")
+            .child(
+                div()
+                    .w_full()
+                    .px(px(space::S7))
+                    .pt(px(space::S7))
+                    .pb(px(space::S4))
+                    .child(
+                        div()
+                            .text_size(px(fs::PAGE))
+                            .font_weight(FontWeight(650.0))
+                            .text_color(ink.fg)
+                            .child(self.screen.nav_label()),
+                    ),
+            )
             .child(self.context_bar(cx))
             .child({
                 let content: AnyElement = match self.screen {
@@ -268,6 +306,7 @@ impl OneAsrApp {
                     Screen::Hotwords => hotwords::render(self, window, cx),
                     Screen::Stats => stats::render(self, window, cx),
                     Screen::History => history::render(self, window, cx),
+                    Screen::Models => models::render(self, window, cx),
                     Screen::Guide => guide::render(self, window, cx),
                 };
 
@@ -313,6 +352,7 @@ impl OneAsrApp {
                 Screen::Hotwords => hotwords::context(self, cx).into_any_element(),
                 Screen::Stats => stats::context(self, cx),
                 Screen::History => history::context(self, cx).into_any_element(),
+                Screen::Models => models::context(self, cx),
                 Screen::Guide => guide::context(self, cx).into_any_element(),
 
                 Screen::Settings => settings::context(self, cx),
@@ -322,6 +362,7 @@ impl OneAsrApp {
                 Screen::Transcript => transcript::actions(self, cx).into_any_element(),
                 Screen::Settings => settings::actions(self, cx),
                 Screen::Hotwords => hotwords::actions(self, cx).into_any_element(),
+                Screen::Models => models::actions(self, cx),
                 Screen::History => history::actions(self, cx).into_any_element(),
                 Screen::Guide => guide::actions(self, cx).into_any_element(),
                 _ => div().into_any_element(),

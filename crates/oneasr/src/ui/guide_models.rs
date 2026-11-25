@@ -5,7 +5,7 @@ use crate::app::OneAsrApp;
 use crate::design::tokens::{fs, radius, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
-use crate::ui::guide::{LIBRARY_ORDER, ModelCard, model_card};
+use crate::ui::guide::{ModelCard, library_ids, model_card};
 use oneasr_core::i18n::{UiLang, ui_lang};
 
 const NAME_COL: f32 = 180.0;
@@ -30,7 +30,7 @@ pub(super) fn models(
         .border_color(ink.border)
         .child(header(&ink));
 
-    for id in LIBRARY_ORDER {
+    for id in library_ids() {
         if let Some(card) = model_card(id) {
             table = table.child(row(card, lang, &ink));
         }
@@ -182,14 +182,5 @@ fn value_cell(width: f32, value: impl IntoElement, ink: &Ink) -> Div {
 }
 
 fn model_size(id: oneasr_core::ModelId) -> String {
-    let bytes: u64 = oneasr_core::model::model_definition(id)
-        .download_files
-        .iter()
-        .map(|file| file.expected_size)
-        .sum();
-    if bytes >= 1 << 30 {
-        format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
-    } else {
-        format!("{} MB", bytes / (1 << 20))
-    }
+    crate::i18n::format_size(oneasr_core::model::model_total_bytes(id))
 }

@@ -6,6 +6,10 @@ pub const DUR_POPOVER: Duration = Duration::from_millis(180);
 
 pub const DUR_LAYER: Duration = Duration::from_millis(240);
 
+/// 行悬浮/浮起的位移过渡。500ms 是唯一超过 300ms 上限的例外：
+/// 位移比描边/底色更容易被察觉，快了反而像"跳"一下。
+pub const DUR_LIFT: Duration = Duration::from_millis(500);
+
 pub const STAGGER_STATS: Duration = Duration::from_millis(20);
 
 pub const EASE_OUT: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);
@@ -36,6 +40,30 @@ fn cubic(p1: f32, p2: f32, u: f32) -> f32 {
     3.0 * v * v * u * p1 + 3.0 * v * u * u * p2 + u * u * u
 }
 
+/// 行浮起的接续动画：从 `from` 的进度接着走向 1（上升）或 0（落回）。
+/// 这样鼠标一离开就从**当前位置**落下，不会先跳回顶点再降。
+pub fn lift_animation(from: f32, up: bool) -> gpui_kit::Animation {
+    let from = from.clamp(0.0, 1.0);
+    let span = if up { 1.0 - from } else { from };
+    let full = DUR_LIFT.as_secs_f32();
+    // 刚落下一丁点就离开时，别让动画短到看不清。
+    let dur = Duration::from_secs_f32((full * span).max(DUR_MICRO.as_secs_f32()));
+    gpui_kit::Animation::new(dur).with_easing(move |t| {
+        let eased = bezier(EASE_OUT, t);
+        if up {
+            from + (1.0 - from) * eased
+        } else {
+            from * (1.0 - eased)
+        }
+    })
+}
+
+/// 某个时刻的上升进度（0 静止，1 抬到最高）。事件发生时用它快照当前位置。
+pub fn lift_progress(elapsed: Duration) -> f32 {
+    let r = (elapsed.as_secs_f32() / DUR_LIFT.as_secs_f32()).clamp(0.0, 1.0);
+    bezier(EASE_OUT, r)
+}
+
 pub fn enter(duration: Duration) -> gpui_kit::Animation {
     gpui_kit::Animation::new(duration).with_easing(move |t| bezier(EASE_OUT, t))
 }
@@ -62,14 +90,17 @@ mod tests {
         ("DUR_MICRO", DUR_MICRO),
         ("DUR_POPOVER", DUR_POPOVER),
         ("DUR_LAYER", DUR_LAYER),
+        ("DUR_LIFT", DUR_LIFT),
     ];
 
     #[test]
-    fn ui_durations_stay_under_300ms() {
+    fn ui_durations_stay_under_the_cap() {
+        // 行悬浮位移是唯一的例外，见 DUR_LIFT 的注释。
         for (name, d) in UI_DURATIONS {
+            let cap = if *name == "DUR_LIFT" { 500 } else { 300 };
             assert!(
-                *d <= Duration::from_millis(300),
-                "{name} = {:?} 超过 300ms 上限",
+                d.as_millis() as u64 <= cap,
+                "{name} = {:?} 超过 {cap}ms 上限",
                 d
             );
         }

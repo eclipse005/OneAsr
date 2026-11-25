@@ -28,10 +28,11 @@ pub struct Ink {
     pub faint: Hsla,
     pub accent: Hsla,
     pub accent_fg: Hsla,
+    /// 放在 `accent` 实底上的前景色（白），与深墨色的 `accent_fg` 区分。
+    pub on_accent: Hsla,
 
     pub accent_soft: Hsla,
     pub success: Hsla,
-    pub success_soft: Hsla,
     pub danger: Hsla,
     pub danger_soft: Hsla,
     pub warn: Hsla,
@@ -52,9 +53,9 @@ pub fn ink(_cx: &App) -> Ink {
         faint: color::FAINT.into(),
         accent: color::ACCENT.into(),
         accent_fg: color::ACCENT_INK.into(),
+        on_accent: color::SURFACE.into(),
         accent_soft: color::ACCENT_SOFT.into(),
         success: color::POSITIVE.into(),
-        success_soft: color::POSITIVE_SOFT.into(),
         danger: color::NEGATIVE.into(),
         danger_soft: color::NEGATIVE_SOFT.into(),
         warn: color::WARNING.into(),

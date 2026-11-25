@@ -41,6 +41,7 @@ pub mod color {
     pub const ACCENT_TRACK: Rgba = hex(0xC9E7E1);
 
     pub const POSITIVE: Rgba = hex(0x166534);
+    #[cfg(test)]
     pub const POSITIVE_SOFT: Rgba = hex(0xDCFCE7);
     pub const NEGATIVE: Rgba = hex(0xA11A1A);
     pub const NEGATIVE_SOFT: Rgba = hex(0xFEE9E7);
@@ -56,6 +57,11 @@ pub mod color {
 }
 
 pub mod fs {
+
+    pub const PAGE: f32 = 30.0;
+
+    /// 卡片标题：模型名 / 格式名用，区别于统计页大数字 `FIGURE`。
+    pub const CARD_TITLE: f32 = 16.0;
 
     pub const SECTION: f32 = 20.0;
 
@@ -73,9 +79,13 @@ pub mod space {
     pub const S4: f32 = 16.0;
     pub const S5: f32 = 20.0;
     pub const S6: f32 = 24.0;
+
+    pub const S7: f32 = 32.0;
 }
 
 pub mod radius {
+    pub const PANEL: f32 = 12.0;
+
     pub const CARD: f32 = 10.0;
     pub const CONTROL: f32 = 6.0;
     pub const PILL: f32 = 4.0;
@@ -169,6 +179,9 @@ mod tests {
 
         let r = ratio(c::ACCENT_INK, c::ACCENT_SOFT);
         assert!(r >= 4.5, "ACCENT_INK on ACCENT_SOFT = {r:.2}:1 < 4.5:1");
+        // 选中角标是 `ACCENT` 实底 + 白字，必须独立过 AA（不能用深墨的 ACCENT_INK）。
+        let r = ratio(c::SURFACE, c::ACCENT);
+        assert!(r >= 4.5, "SURFACE on ACCENT = {r:.2}:1 < 4.5:1");
 
         for (name, ink, bg) in [
             ("POSITIVE", c::POSITIVE, c::POSITIVE_SOFT),

@@ -38,7 +38,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .checked(all_checked)
                 .label(t(L::HISTORY_SELECT_ALL))
                 .disabled(filtered.is_empty())
-                .on_click(
+                .on_change(
                     cx.listener(move |this, on: &bool, _, cx| this.toggle_all_history(*on, cx)),
                 ),
         )
@@ -243,7 +243,7 @@ fn history_row(
     let check_id = id.clone();
     let check = Checkbox::new(ElementId::Name(format!("hist-check-{id}").into()))
         .checked(checked)
-        .on_click(cx.listener(move |this, on: &bool, _, cx| {
+        .on_change(cx.listener(move |this, on: &bool, _, cx| {
             this.toggle_history_checked(&check_id, *on, cx);
         }));
 
@@ -427,7 +427,7 @@ fn export_popover(app: &OneAsrApp, selected: usize, cx: &mut Context<OneAsrApp>)
                     Checkbox::new(ElementId::Name(format!("history-fmt-{format}").into()))
                         .checked(*checked)
                         .label(name)
-                        .on_click(move |on, window, cx| handler(on, window, cx)),
+                        .on_change(move |on, window, cx| handler(on, window, cx)),
                 );
             }
             div()

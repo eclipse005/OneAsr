@@ -7,12 +7,13 @@ pub mod L {
     use super::Str;
 
     pub const NAV_QUEUE: Str = Str::new("队列", "Queue");
-    pub const NAV_TRANSCRIPT: Str = Str::new("文稿", "Transcript");
+    pub const NAV_TRANSCRIPT: Str = Str::new("字幕", "Subtitles");
     pub const NAV_HOTWORDS: Str = Str::new("热词", "Hotwords");
     pub const NAV_STATS: Str = Str::new("统计", "Stats");
     pub const NAV_HISTORY: Str = Str::new("历史", "History");
+    pub const NAV_MODELS: Str = Str::new("模型", "Models");
     pub const NAV_SETTINGS: Str = Str::new("设置", "Settings");
-    pub const NAV_GUIDE: Str = Str::new("指南", "Guide");
+    pub const NAV_GUIDE: Str = Str::new("说明", "Manual");
 
     pub const TRAY_SHOW: Str = Str::new("显示窗口", "Show window");
     pub const TRAY_QUIT: Str = Str::new("退出", "Quit");
@@ -279,36 +280,11 @@ pub mod L {
     pub const STATS_TREND_DESC: Str = Str::new("每天处理的媒体时长", "Media processed each day");
     pub const STATS_TREND_FULL: Str = Str::new("满格 ≥1 小时", "Full bar ≥ 1 h");
 
-    pub const GUIDE_TITLE: Str = Str::new("开始使用", "Get started");
-    pub const GUIDE_HINT: Str = Str::new(
-        "设好模型与格式，音视频就能变成字幕；带文稿还能自动打轴",
-        "Set up models and formats, then audio becomes subtitles; add a script to auto-align",
-    );
-    pub const GUIDE_STEP_MODEL: Str = Str::new("模型", "Models");
-    pub const GUIDE_STEP_OUTPUT: Str = Str::new("输出格式", "Output format");
-    pub const GUIDE_STEP_FILE: Str = Str::new("转一个文件", "Transcribe a file");
-    pub const GUIDE_GO_SETTINGS: Str = Str::new("去设置", "Open Settings");
     pub const GUIDE_GO_QUEUE: Str = Str::new("去队列", "Go to queue");
-    pub const GUIDE_GO_OUTPUT: Str = Str::new("设置输出", "Set output");
-    pub const GUIDE_SKIP: Str = Str::new("跳过引导", "Skip the guide");
-    pub const GUIDE_DOWNLOAD: Str = Str::new("下载模型", "Download model");
     pub const WELCOME_DONE: Str = Str::new(
         "引导已完成，下次不再自动打开",
         "Guide finished; it will not open automatically again",
     );
-    pub const GUIDE_ADD_FILE: Str = Str::new("添加文件", "Add files");
-    pub const GUIDE_ALL_READY: Str = Str::new(
-        "全部就绪，可以开始转写或打轴了",
-        "All set — transcribe or align",
-    );
-    pub const GUIDE_STEPS_LEFT: Str = Str::new("还差几步就能开始", "A few steps to go");
-    pub const GUIDE_PICK_MODEL: Str = Str::new("选择模型目录", "Choose model folder");
-    pub const GUIDE_DRAG_HINT: Str = Str::new(
-        "把音视频拖进窗口，或在队列里点「添加」",
-        "Drop audio or video into the window, or use Add in the queue",
-    );
-    pub const GUIDE_NO_FORMAT: Str =
-        Str::new("至少选一种输出格式", "Pick at least one output format");
 
     pub const S_UNSAVED: Str = Str::new("未保存", "Unsaved");
     pub const S_SAVE: Str = Str::new("保存", "Save");
@@ -367,6 +343,55 @@ pub mod L {
     pub const S_SEG_LOOSE: Str = Str::new("宽松", "Loose");
     pub const S_BROWSE: Str = Str::new("选择", "Browse");
 
+    pub const MODELS_HINT: Str = Str::new(
+        "本机模型库：装了什么、默认用哪套",
+        "Local model library: what is installed and which one is the default",
+    );
+    pub const MODELS_OPEN_ROOT: Str = Str::new("打开模型目录", "Open models folder");
+    pub const MODELS_GROUP_ASR: Str = Str::new("转写模型", "Transcription models");
+    pub const MODELS_GROUP_ASR_HINT: Str =
+        Str::new("语音转文字，全局默认选 1 个", "Speech to text, one default");
+    pub const MODELS_GROUP_ALIGN: Str = Str::new("时间轴模型", "Alignment models");
+    pub const MODELS_GROUP_ALIGN_HINT: Str = Str::new(
+        "字幕打轴与文稿匹配，全局默认选 1 个",
+        "Subtitle timing and transcript matching, one default",
+    );
+    pub const MODELS_GROUP_HOTWORD: Str = Str::new("热词模型", "Hotword model");
+    pub const MODELS_GROUP_HOTWORD_HINT: Str =
+        Str::new("启用热词时自动使用", "Used automatically with hotwords");
+    pub const MODELS_ACTIVE: Str = Str::new("当前", "Active");
+    pub const MODELS_BADGE_INT8: Str = Str::new("int8", "int8");
+    pub const MODELS_STATE_READY: Str = Str::new("已就绪", "Ready");
+    pub const MODELS_STATE_INCOMPLETE: Str = Str::new("文件不完整", "Incomplete");
+    pub const MODELS_STATE_ABSENT: Str = Str::new("未下载", "Not downloaded");
+    pub const MODELS_ACT_DOWNLOAD: Str = Str::new("下载", "Download");
+    pub const MODELS_ACT_CANCEL: Str = Str::new("取消", "Cancel");
+    pub const MODELS_ACT_SET_DEFAULT: Str = Str::new("设为默认", "Set default");
+    pub const MODELS_ACT_OPEN_DIR: Str = Str::new("打开所在文件夹", "Open folder");
+    pub const MODELS_SAVE_FIRST: Str = Str::new(
+        "设置里还有未保存的改动，先保存再切默认模型",
+        "Save your pending settings changes before switching the default model",
+    );
+    pub const MODELS_ACT_MORE: Str = Str::new("更多", "More");
+    pub const MODELS_MENU_PICK_DIR: Str = Str::new("选择目录…", "Choose folder…");
+    pub const MODELS_MENU_RESET: Str = Str::new("恢复默认目录", "Reset to default folder");
+    pub const MODELS_DIR_RESET: Str = Str::new("已恢复默认目录", "Default folder restored");
+    pub const GUIDE_GO_MODELS: Str = Str::new("打开模型库", "Open models");
+    pub const MODELS_DEFAULT_CURRENT: Str = Str::new("当前默认", "Current default");
+    pub const MODELS_INFO_LANGS: Str = Str::new("语言", "Languages");
+    pub const MODELS_INFO_FIT: Str = Str::new("特点", "Strong at");
+    pub const MODELS_INFO_FOR: Str = Str::new("适合", "Good for");
+    pub const MODELS_INFO_USE: Str = Str::new("用途", "Use");
+    pub const MODELS_INFO_SIZE: Str = Str::new("体积", "Size");
+    pub const MODELS_INFO_TIMING: Str = Str::new("时间戳", "Timestamps");
+    pub const MODELS_INFO_QUANT: Str = Str::new("量化版", "Quantized");
+    pub const MODELS_TIMING_FROM_ALIGNER: Str =
+        Str::new("由时间轴模型产出", "Produced by the alignment model");
+    pub const MODELS_TIMING_PER_CHAR: Str =
+        Str::new("逐字边界，细到 10 ms", "Per character, down to 10 ms");
+    pub const MODELS_TIMING_WHOLE: Str = Str::new("整段一次对齐", "Whole script in one pass");
+    pub const MODELS_TIMING_NONE: Str = Str::new("不产出时间轴", "No timestamps");
+
     pub const ADD_FILE_TITLE: Str = Str::new("添加音视频或文稿", "Add media or script");
     pub const ADD_FILE_FILTER: Str = Str::new("音视频 / TXT / SRT", "Media / TXT / SRT");
 
@@ -382,15 +407,6 @@ pub mod L {
     pub const S_ASR_STATE: Str = Str::new("转写状态", "Recognition status");
     pub const S_ALIGN_STATE: Str = Str::new("时间轴状态", "Alignment status");
     pub const S_SENSEVOICE_STATE: Str = Str::new("热词状态", "Hotword status");
-    pub const S_MODEL_READY: Str = Str::new("已就绪", "Ready");
-    pub const S_MODEL_MISSING: Str = Str::new("模型文件缺失", "Model files missing");
-    pub const S_MODEL_NOT_NEEDED: Str =
-        Str::new("当前输出格式不需要它", "Not needed by the current formats");
-    pub const S_MODEL_DOWNLOAD: Str = Str::new("下载模型", "Download model");
-    pub const S_MODEL_DOWNLOAD_TIP: Str = Str::new(
-        "下载到这个模型自己的目录",
-        "Downloads into this model's own folder",
-    );
     pub const S_MODEL_CANCEL: Str = Str::new("取消下载", "Cancel download");
     pub const S_OPEN_FOLDER: Str = Str::new("打开文件夹", "Open folder");
 
@@ -526,24 +542,24 @@ pub mod L {
     );
     pub const MODEL_LANGS_SV: Str = Str::new("5 种：中粤英日韩", "5: zh yue en ja ko");
     pub const MODEL_FIT_ASR_SMALL: Str = Str::new(
-        "适合：短音频、日常转写、低显存机器",
-        "Good for: short audio, everyday work, low VRAM",
+        "短音频、日常转写、低显存机器",
+        "Short audio, everyday work, low VRAM",
     );
     pub const MODEL_FIT_ASR_LARGE: Str = Str::new(
-        "适合：长音频、会议、噪声环境",
-        "Good for: long audio, meetings, noisy rooms",
+        "长音频、会议、噪声环境",
+        "Long audio, meetings, noisy rooms",
     );
     pub const MODEL_FIT_CTC: Str = Str::new(
-        "适合：已有校对文稿，整段生成时间轴",
-        "Good for: a checked script, aligned in one pass",
+        "已有校对文稿，整段生成时间轴",
+        "A checked script, aligned in one pass",
     );
     pub const MODEL_FIT_ALIGN: Str = Str::new(
-        "适合：逐字时间轴、卡拉 OK 字幕",
-        "Good for: per-character timing, karaoke subtitles",
+        "逐字时间轴、精细字幕排版",
+        "Per-character timing, fine subtitle layout",
     );
     pub const MODEL_FIT_SV: Str = Str::new(
-        "适合：中文专有名词多的素材",
-        "Good for: footage full of Chinese proper nouns",
+        "中文专有名词多的素材",
+        "Footage full of Chinese proper nouns",
     );
     pub const MODEL_SIZE: Str = Str::new("体积", "Size");
     pub const MODEL_USAGE: Str = Str::new("用途", "Use");
@@ -562,15 +578,8 @@ pub mod L {
     pub const MODEL_CTC_SUMMARY: Str = Str::new("整段一次生成时间轴", "Whole-script alignment");
     pub const MODEL_QWEN_ALIGN_SUMMARY: Str = Str::new("边界细到 10 ms", "10 ms boundaries");
     pub const MODEL_SENSEVOICE_SUMMARY: Str = Str::new("轻量，多语种", "Light and multilingual");
-    pub const GUIDE_STEP_SCRIPT: Str = Str::new("文稿匹配", "Align a script");
-    pub const GUIDE_SCRIPT_HINT: Str = Str::new(
-        "音视频 + 同名 TXT / SRT 一起拖入，自动打轴；也可以逐行改稿",
-        "Drop audio/video with a same-name TXT / SRT to auto-align; edit lines if needed",
-    );
-    pub const GUIDE_STEP_FILE_MORE: Str = Str::new("继续转写或打轴", "Transcribe or align another");
-    pub const GUIDE_GO_SCRIPT: Str = Str::new("去文稿", "Open script");
+    pub const GUIDE_RESTART_SETUP: Str = Str::new("重新设置引导", "Run setup again");
 
-    pub const M_TITLE: Str = Str::new("说明书", "Manual");
     pub const M_DESC: Str = Str::new(
         "功能、参数与默认值，随时查",
         "Features, settings and defaults, whenever you need them",
@@ -815,6 +824,123 @@ pub mod L {
         "oneasr-error.log · one .old kept",
     );
     pub const M_META_RESET: Str = Str::new("界面语言保留", "Locale is kept");
+
+    pub const SETUP_STEP_LANGUAGE: Str =
+        Str::new("第 1 步，共 6 步 · 识别语言", "Step 1 of 6 · Language");
+    pub const SETUP_STEP_FORMATS: Str = Str::new(
+        "第 2 步，共 6 步 · 字幕格式",
+        "Step 2 of 6 · Output formats",
+    );
+    pub const SETUP_STEP_ASR: Str =
+        Str::new("第 3 步，共 6 步 · 转写模型", "Step 3 of 6 · Speech model");
+    pub const SETUP_STEP_ALIGNER: Str = Str::new(
+        "第 4 步，共 6 步 · 时间轴模型",
+        "Step 4 of 6 · Alignment model",
+    );
+    pub const SETUP_STEP_DOWNLOAD: Str = Str::new(
+        "第 5 步，共 6 步 · 下载模型",
+        "Step 5 of 6 · Download models",
+    );
+    pub const SETUP_STEP_DONE: Str = Str::new("第 6 步，共 6 步 · 完成", "Step 6 of 6 · All set");
+
+    pub const SETUP_SKIP: Str = Str::new("暂时跳过", "Skip for now");
+    pub const SETUP_BACK: Str = Str::new("返回", "Back");
+    pub const SETUP_NEXT: Str = Str::new("下一步", "Next");
+    pub const SETUP_RECOMMENDED: Str = Str::new("推荐", "Recommended");
+    pub const SETUP_SELECTED: Str = Str::new("已选择", "Selected");
+    pub const SETUP_READY: Str = Str::new("已就绪", "Ready");
+    pub const SETUP_NOT_DOWNLOADED: Str = Str::new("未下载", "Not downloaded");
+    pub const SETUP_NOT_NEEDED: Str = Str::new("本次无需下载", "Not needed this time");
+    pub const SETUP_ROLE_ASR: Str = Str::new("转写模型", "Speech model");
+    pub const SETUP_ROLE_ALIGN: Str = Str::new("时间轴模型", "Alignment model");
+    pub const SETUP_DOWNLOAD: Str = Str::new("下载", "Download");
+    pub const SETUP_RETRY: Str = Str::new("重试", "Retry");
+    pub const SETUP_CANCEL: Str = Str::new("取消", "Cancel");
+    pub const SETUP_LATER: Str = Str::new("稍后再下", "Download later");
+    pub const SETUP_DOWNLOADING: Str = Str::new("下载中…", "Downloading…");
+    pub const SETUP_BACKGROUND: Str = Str::new("后台下载，先进入工作台", "Continue in background");
+    pub const SETUP_GO_MODELS: Str = Str::new("去模型库", "Open Models");
+    pub const SETUP_ENTER: Str = Str::new("进入工作台", "Open workspace");
+
+    pub const SETUP_LANG_TITLE: Str = Str::new(
+        "平时主要转写什么语言？",
+        "What language do you transcribe most?",
+    );
+    pub const SETUP_LANG_HINT: Str = Str::new(
+        "设为新任务的默认识别语言；之后在队列里可按文件单独修改。",
+        "Sets the default source language for new tasks. You can override it per file in the queue.",
+    );
+    pub const SETUP_FMT_TITLE: Str = Str::new(
+        "需要输出哪些字幕格式？",
+        "Which output formats do you need?",
+    );
+    pub const SETUP_FMT_HINT: Str = Str::new(
+        "可多选，至少保留一种；仅选 TXT 时无需下载时间轴模型。",
+        "Select one or more. Choosing TXT only skips downloading an alignment model.",
+    );
+    pub const SETUP_FMT_SRT: Str = Str::new("SRT · 通用字幕", "SRT · Standard subtitles");
+    pub const SETUP_FMT_SRT_DESC: Str = Str::new(
+        "带时间轴，绝大多数播放器与剪辑软件直接支持",
+        "Timed subtitles supported by most players and editors",
+    );
+    pub const SETUP_FMT_ASS: Str = Str::new("ASS · 样式字幕", "ASS · Styled subtitles");
+    pub const SETUP_FMT_ASS_DESC: Str = Str::new(
+        "带时间轴与样式定义，适合后续排版与压制硬字幕",
+        "Timed and styled, ready for layout tweaks and hard-sub burning",
+    );
+    pub const SETUP_FMT_TXT: Str = Str::new("TXT · 纯文本稿", "TXT · Plain text");
+    pub const SETUP_FMT_TXT_DESC: Str = Str::new(
+        "不含时间轴，适合整理文字记录与文稿",
+        "Text only without timestamps, ideal for notes and drafts",
+    );
+    pub const SETUP_ASR_TITLE: Str =
+        Str::new("选择语音转写模型", "Choose a speech recognition model");
+    pub const SETUP_ASR_HINT: Str = Str::new(
+        "决定转写速度、准确度与显存占用，之后随时可在模型页切换。",
+        "Balances speed, accuracy, and VRAM. You can switch anytime in Models.",
+    );
+    pub const SETUP_QUANT: Str = Str::new("使用 int8 量化版", "Use int8 quantized weights");
+    pub const SETUP_ALIGN_TITLE: Str =
+        Str::new("选择时间轴对齐模型", "Choose a timestamp alignment model");
+    pub const SETUP_ALIGN_QWEN_DESC: Str = Str::new(
+        "精度高，逐字打轴适合字幕排版；出 SRT / ASS 时推荐",
+        "High precision, word-level timing for subtitles; recommended for SRT / ASS",
+    );
+    pub const SETUP_ALIGN_CTC_DESC: Str = Str::new(
+        "速度快，需先有校对好的文稿再把时间轴对上",
+        "Fast; needs a proofread script to align timestamps against",
+    );
+    pub const SETUP_ASR_06B_DESC: Str = Str::new(
+        "又快又省显存，适合短音频与日常转写",
+        "Fast and low-VRAM, for short audio and everyday work",
+    );
+    pub const SETUP_ASR_17B_DESC: Str = Str::new(
+        "更准，适合长音频、会议与嘈杂环境",
+        "More accurate, for long audio, meetings and noisy rooms",
+    );
+    pub const SETUP_ALIGN_HINT: Str = Str::new(
+        "用于为字幕生成精确时间轴；两个模型定位不同，可按使用习惯二选一。",
+        "Generates subtitle timestamps. Both models are active options—pick what fits your workflow.",
+    );
+    pub const SETUP_ALIGN_HINT_TXT_ONLY: Str = Str::new(
+        "当前仅选了纯 TXT 输出，下一步不会下载时间轴模型；这里仅预设未来出 SRT / ASS 时的默认项。",
+        "With TXT-only selected, no alignment model will be downloaded next. Your choice is saved for future SRT/ASS exports.",
+    );
+    pub const SETUP_DOWNLOAD_TITLE: Str = Str::new("下载所需模型", "Download required models");
+    pub const SETUP_DOWNLOAD_HINT: Str = Str::new(
+        "权重保存在本机，下载完成后即可完全离线使用。",
+        "Weights are stored locally so OneAsr works completely offline.",
+    );
+    pub const SETUP_DONE_READY_TITLE: Str = Str::new("全部就绪，可以开始了", "You're all set");
+    pub const SETUP_DONE_READY_HINT: Str = Str::new(
+        "你的偏好与本机模型均已就绪，现在就能转写音视频。",
+        "Your preferences and local models are ready for offline transcription.",
+    );
+    pub const SETUP_DONE_SAVED_TITLE: Str = Str::new("偏好已保存", "Preferences saved");
+    pub const SETUP_DONE_SAVED_HINT: Str = Str::new(
+        "所需模型尚未下载，可随时在「模型」页一键下载或指定已有目录。",
+        "Required models aren't downloaded yet. You can download them or pick existing folders anytime in Models.",
+    );
 }
 
 pub fn history_day_label(day: &str) -> String {
@@ -884,13 +1010,6 @@ pub fn queue_blocked(short: &str) -> String {
         UiLang::En => {
             format!("Models are not ready ({short}). Choose a folder or download weights first.")
         }
-    }
-}
-
-pub fn guide_model_short(label: &str, reason: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("{label} 未就绪（{reason}）"),
-        UiLang::En => format!("{label} is not ready ({reason})"),
     }
 }
 
@@ -1213,6 +1332,59 @@ pub fn model_download_done(label: &str) -> String {
     }
 }
 
+pub fn models_default_set(label: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("默认模型已切到 {label}"),
+        UiLang::En => format!("Default model switched to {label}"),
+    }
+}
+
+pub fn models_downloading(percent: u32) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("下载中 {percent}%"),
+        UiLang::En => format!("Downloading {percent}%"),
+    }
+}
+
+pub fn models_ready_summary(ready: usize, total: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("已就绪 {ready} / {total}"),
+        UiLang::En => format!("{ready} of {total} ready"),
+    }
+}
+
+pub fn models_download_tip(size: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("下载 · {size}"),
+        UiLang::En => format!("Download · {size}"),
+    }
+}
+
+/// Setup 下载按钮：带总大小。
+pub fn setup_download_models(size: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("下载模型（共 {size}）"),
+        UiLang::En => format!("Download models ({size})"),
+    }
+}
+
+/// Setup 量化开关副文案：体积从 fp16 降到 int8。
+pub fn setup_quant_hint(fp16: &str, int8: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("体积从 {fp16} 降到 {int8}，更省显存"),
+        UiLang::En => format!("Reduces download from {fp16} to {int8} and lowers VRAM usage"),
+    }
+}
+
+/// 体积显示只有一份：模型屏与说明书都用它，免得两处精度不一样。
+pub fn format_size(bytes: u64) -> String {
+    if bytes >= 1 << 30 {
+        format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
+    } else {
+        format!("{} MB", bytes / (1 << 20))
+    }
+}
+
 pub fn model_download_start(label: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("开始下载 {label}"),
@@ -1220,6 +1392,7 @@ pub fn model_download_start(label: &str) -> String {
     }
 }
 
+#[allow(dead_code)]
 pub fn download_progress(pct: u32) -> String {
     match ui_lang() {
         UiLang::Zh => format!("下载中 · {pct}%"),
@@ -1246,13 +1419,6 @@ pub fn transcript_rate(rate: f64, cjk: bool) -> String {
     }
 }
 
-pub fn guide_formats(n: usize) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("已选 {n} 种"),
-        UiLang::En => format!("{n} selected"),
-    }
-}
-
 pub fn resume_hint(stage: oneasr_core::AsrStage, done: usize, total: usize) -> String {
     format!(
         "{} {done}/{total}",
@@ -1270,20 +1436,6 @@ pub fn queue_restored(tasks: usize, interrupted: usize) -> String {
         }
         UiLang::Zh => format!("恢复了 {tasks} 个任务"),
         UiLang::En => format!("{tasks} tasks restored"),
-    }
-}
-
-pub fn guide_done(n: usize) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("已经完成 {n} 个任务"),
-        UiLang::En => format!("{n} tasks finished"),
-    }
-}
-
-pub fn guide_models_ready(asr: &str, aligner: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("{asr} · {aligner} 已就绪"),
-        UiLang::En => format!("{asr} · {aligner} ready"),
     }
 }
 
