@@ -15,7 +15,7 @@ use crate::ui::btn;
 
 pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
     let ink = ink(cx);
-    let s = &app.stats;
+    let s = app.stats_summary();
     let text = if s.is_empty() {
         t(L::STATS_EMPTY).to_owned()
     } else {
@@ -30,7 +30,7 @@ pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
 
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    let stats = &app.stats;
+    let stats = app.stats_summary();
 
     if stats.is_empty() {
         return empty_state(&ink, cx).into_any_element();
@@ -61,7 +61,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             3,
         ))
         .child(reveal(
-            distribution_row(stats, year, &ink, compact, app.stats_hover.as_ref(), cx),
+            distribution_row(stats, year, &ink, compact, app.stats_hover(), cx),
             "dist",
             4,
         ));
@@ -859,7 +859,7 @@ fn trend_session_row(
     compact: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    let trend = trend_card(stats, ink, app.stats_hover.as_ref(), cx);
+    let trend = trend_card(stats, ink, app.stats_hover(), cx);
     let recent = recent_card(app, ink, cx);
     if compact {
         div()
@@ -1069,21 +1069,7 @@ fn hover_bar(
     text: String,
 ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
     cx.listener(move |this, hovered: &bool, _window, cx| {
-        if *hovered {
-            this.stats_hover = Some(StatsHover {
-                chart,
-                text: text.clone(),
-            });
-        } else if this
-            .stats_hover
-            .as_ref()
-            .is_some_and(|h| h.chart == chart && h.text == text)
-        {
-            this.stats_hover = None;
-        } else {
-            return;
-        }
-        cx.notify();
+        this.set_stats_bar_hover(*hovered, chart, text.clone(), cx);
     })
 }
 
@@ -1110,7 +1096,8 @@ fn trend_days(stats: &StatsSummary) -> Vec<(String, f64)> {
 }
 
 fn recent_card(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
-    let body = if app.recent.is_empty() {
+    let recent = app.recent_tasks();
+    let body = if recent.is_empty() {
         div()
             .flex_1()
             .min_h(px(120.0))
@@ -1134,7 +1121,7 @@ fn recent_card(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
             )
     } else {
         let mut list = div().flex().flex_col();
-        for item in &app.recent {
+        for item in recent {
             list = list.child(
                 div()
                     .flex()
@@ -1229,6 +1216,9 @@ fn month_card(
     hover: Option<&StatsHover>,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
+    const MONTH_KEYS: [&str; 12] = [
+        "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12",
+    ];
     let values = month_buckets(stats, year);
     let max = values.iter().copied().fold(0.0_f64, f64::max).max(1.0);
     let labels = (1..=12).map(|m| m.to_string()).collect::<Vec<_>>();
@@ -1246,6 +1236,7 @@ fn month_card(
         ))
         .child(column_chart(
             "stats-month",
+            &MONTH_KEYS,
             labels,
             (1..=12).map(i18n::stats_month_tick).collect(),
             values.to_vec(),
@@ -1261,6 +1252,7 @@ fn weekday_card(
     hover: Option<&StatsHover>,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
+    const WEEKDAY_KEYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
     let values = weekday_buckets(stats);
     let max = values.iter().copied().fold(0.0_f64, f64::max).max(1.0);
     let labels: Vec<String> = (0..7).map(i18n::stats_weekday).map(str::to_owned).collect();
@@ -1277,6 +1269,7 @@ fn weekday_card(
         ))
         .child(column_chart(
             "stats-weekday",
+            &WEEKDAY_KEYS,
             labels.clone(),
             labels,
             values.to_vec(),
@@ -1286,8 +1279,10 @@ fn weekday_card(
         ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn column_chart(
     id: &'static str,
+    keys: &[&'static str],
     labels: Vec<String>,
     hover_labels: Vec<String>,
     values: Vec<f64>,
@@ -1303,7 +1298,7 @@ fn column_chart(
         .flex()
         .items_end()
         .gap(px(space::S1));
-    for (ix, secs) in values.iter().enumerate() {
+    for ((ix, key), secs) in keys.iter().enumerate().zip(values.iter()) {
         let height = if *secs > 0.0 {
             ((*secs / max).clamp(0.0, 1.0) * 64.0) as f32 + 6.0
         } else {
@@ -1317,7 +1312,7 @@ fn column_chart(
             &took,
         );
         let bar = div()
-            .id(ElementId::Name(format!("{id}-{ix}").into()))
+            .id(ElementId::Name(format!("{id}-{key}").into()))
             .w_full()
             .h(px(height))
             .rounded(px(radius::PILL))
@@ -1334,7 +1329,7 @@ fn column_chart(
             bar
         };
         let slot = div()
-            .id(ElementId::Name(format!("{id}-slot-{ix}").into()))
+            .id(ElementId::Name(format!("{id}-slot-{key}").into()))
             .w_full()
             .h(px(PLOT_H))
             .flex()

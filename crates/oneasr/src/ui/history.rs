@@ -1,7 +1,6 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-
 use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
@@ -10,7 +9,7 @@ use gpui_kit::component::{Disableable, Icon, Sizable, Size as CompSize};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::OneAsrApp;
+use crate::app::{HistoryView, OneAsrApp};
 use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::history::HistoryEntry;
@@ -22,12 +21,25 @@ pub fn context(_app: &OneAsrApp, _cx: &App) -> AnyElement {
 }
 
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let filtered = app.filtered_history();
-    let all_checked = !filtered.is_empty()
-        && filtered
-            .iter()
-            .all(|entry| app.history_checked.contains(&entry.id));
-    let selected = app.selected_history_entries().len();
+    let (filtered_empty, all_checked, selected, export_open, current_formats, available) = {
+        let view = app.history_view().read(cx);
+        let state = view.state();
+        let filtered = state.filtered();
+        let all_checked = !filtered.is_empty()
+            && filtered
+                .iter()
+                .all(|entry| state.checked().contains(&entry.id));
+        let selected_entries = state.selected_entries();
+        let available = crate::history::available_formats(&selected_entries);
+        (
+            filtered.is_empty(),
+            all_checked,
+            selected_entries.len(),
+            state.export().is_some(),
+            state.export().map(|e| e.formats.clone()),
+            available,
+        )
+    };
 
     div()
         .flex()
@@ -37,12 +49,18 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             Checkbox::new("history-select-all")
                 .checked(all_checked)
                 .label(t(L::HISTORY_SELECT_ALL))
-                .disabled(filtered.is_empty())
+                .disabled(filtered_empty)
                 .on_change(
                     cx.listener(move |this, on: &bool, _, cx| this.toggle_all_history(*on, cx)),
                 ),
         )
-        .child(export_popover(app, selected, cx))
+        .child(export_popover(
+            export_open,
+            current_formats,
+            available,
+            selected,
+            cx,
+        ))
         .child(
             btn::ghost("history-delete")
                 .icon(IconName::Trash)
@@ -60,9 +78,14 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
+pub(crate) fn render_view(
+    view: &HistoryView,
+    window: &mut Window,
+    cx: &mut Context<HistoryView>,
+) -> AnyElement {
     let ink = ink(cx);
-    let entries = app.filtered_history();
+    let state = view.state();
+    let entries = state.filtered();
 
     let mut content = div()
         .flex_1()
@@ -72,10 +95,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex_col()
         .gap(px(space::S4));
 
-    let mut tools = div().flex().items_center().gap(px(space::S2));
-    if let Some(state) = app.history_search.as_ref() {
-        let focused = state.read(cx).focus_handle(cx).is_focused(window);
-        tools = tools.child(
+    if let Some(input_state) = view.search_input() {
+        let focused = input_state.read(cx).focus_handle(cx).is_focused(window);
+        let tools = div().flex().items_center().gap(px(space::S2)).child(
             div()
                 .w(px(360.0))
                 .h(px(size::CONTROL_FIELD))
@@ -87,37 +109,40 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .border_color(if focused { ink.accent } else { ink.border })
                 .bg(ink.surface)
                 .child(
-                    Input::new(state)
+                    Input::new(input_state)
                         .appearance(false)
                         .focus_bordered(false)
                         .h(px(size::CONTROL_FIELD_INNER)),
                 ),
         );
-    }
-    if app.history_search.is_some() {
         content = content.child(tools);
     }
 
     if entries.is_empty() {
-        content = content.child(if app.history_search_active() {
+        content = content.child(if state.search_active() {
             no_match_body(&ink, cx)
         } else {
             empty_body(&ink, cx)
         });
-        return content.into_any_element();
+        return div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(content)
+            .into_any_element();
     }
 
-    content = content.child(history_list(app, entries, cx));
+    content = content.child(history_list(view, entries, cx));
 
-    let mut page = div()
+    div()
         .relative()
-        .flex_1()
+        .size_full()
         .min_h_0()
-        .w_full()
         .flex()
-        .flex_col();
-    page = page.child(content);
-    page.into_any_element()
+        .flex_col()
+        .child(content)
+        .into_any_element()
 }
 
 #[derive(Clone)]
@@ -152,9 +177,9 @@ fn build_lines(entries: &[&HistoryEntry]) -> Vec<Line> {
 }
 
 fn history_list(
-    app: &OneAsrApp,
+    view: &HistoryView,
     entries: Vec<&HistoryEntry>,
-    cx: &mut Context<OneAsrApp>,
+    cx: &mut Context<HistoryView>,
 ) -> AnyElement {
     let lines: Rc<Vec<Line>> = Rc::new(build_lines(&entries));
     let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
@@ -183,7 +208,7 @@ fn history_list(
                 cx.entity(),
                 "history-list",
                 sizes,
-                move |app, range, _, cx| {
+                move |view, range, _, cx| {
                     let ink = ink(cx);
                     let mut rows = Vec::with_capacity(range.len());
                     for ix in range {
@@ -193,7 +218,7 @@ fn history_list(
                                     day_header(label, meta, *first, &ink).into_any_element()
                                 }
                                 Line::Entry(entry) => {
-                                    history_row(app, entry, &ink, cx).into_any_element()
+                                    history_row(view, entry, &ink, cx).into_any_element()
                                 }
                             });
                         }
@@ -201,9 +226,9 @@ fn history_list(
                     rows
                 },
             )
-            .track_scroll(&app.history_scroll),
+            .track_scroll(view.scroll()),
         )
-        .child(Scrollbar::vertical(&app.history_scroll))
+        .child(Scrollbar::vertical(view.scroll()))
         .into_any_element()
 }
 
@@ -233,18 +258,18 @@ fn day_header(label: &str, meta: &str, first: bool, ink: &Ink) -> Div {
 }
 
 fn history_row(
-    app: &OneAsrApp,
+    view: &HistoryView,
     entry: &HistoryEntry,
     ink: &Ink,
-    cx: &mut Context<OneAsrApp>,
+    cx: &mut Context<HistoryView>,
 ) -> Div {
     let id = entry.id.clone();
-    let checked = app.history_checked.contains(&entry.id);
+    let checked = view.state().checked().contains(&entry.id);
     let check_id = id.clone();
     let check = Checkbox::new(ElementId::Name(format!("hist-check-{id}").into()))
         .checked(checked)
         .on_change(cx.listener(move |this, on: &bool, _, cx| {
-            this.toggle_history_checked(&check_id, *on, cx);
+            this.on_toggle_row_checked(&check_id, *on, cx);
         }));
 
     let icon = if entry.alignment {
@@ -265,8 +290,8 @@ fn history_row(
         .icon(IconName::Folder)
         .accessibility_label(t(L::TASK_OPEN_OUTPUT_DIR))
         .tooltip(t(L::TASK_OPEN_OUTPUT_DIR))
-        .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
-            let _ = crate::shell::open_dir(&open_dir);
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.on_open_dir(&open_dir, cx);
         }));
     let remove = btn::ghost(ElementId::Name(format!("hist-remove-{id}").into()))
         .small()
@@ -274,7 +299,7 @@ fn history_row(
         .accessibility_label(t(L::HISTORY_DELETE))
         .tooltip(t(L::HISTORY_DELETE))
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.delete_history_entry(&delete_id, window, cx);
+            this.on_delete_entry(&delete_id, window, cx);
         }));
 
     div()
@@ -364,17 +389,17 @@ fn chip(text: String, ink: &Ink) -> Div {
         .child(text)
 }
 
-fn export_popover(app: &OneAsrApp, selected: usize, cx: &mut Context<OneAsrApp>) -> Popover {
+fn export_popover(
+    open: bool,
+    current_formats: Option<std::collections::BTreeSet<String>>,
+    available: std::collections::BTreeSet<String>,
+    selected: usize,
+    cx: &mut Context<OneAsrApp>,
+) -> Popover {
     type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
     type BoolHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
     type OpenHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
-    let open = app.history_export.is_some();
-    let available = crate::history::available_formats(&app.selected_history_entries());
-    let formats = app
-        .history_export
-        .as_ref()
-        .map(|e| e.formats.clone())
-        .unwrap_or_else(|| available.clone());
+    let formats = current_formats.unwrap_or_else(|| available.clone());
     let items: Vec<(String, bool, BoolHandler)> = ["srt", "txt", "ass"]
         .into_iter()
         .filter(|f| available.contains(*f))
@@ -391,21 +416,17 @@ fn export_popover(app: &OneAsrApp, selected: usize, cx: &mut Context<OneAsrApp>)
         if *open {
             this.begin_history_export(cx);
         } else {
-            this.history_export = None;
-            cx.notify();
+            this.dismiss_history_export(cx);
         }
     }));
-    let cancel: ClickHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-        this.history_export = None;
-        cx.notify();
-    }));
+    let cancel: ClickHandler =
+        Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss_history_export(cx)));
     let confirm: ClickHandler =
         Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_history_export_dir(cx)));
 
     let escape = std::rc::Rc::new(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
         if ev.keystroke.key.eq_ignore_ascii_case("escape") {
-            this.history_export = None;
-            cx.notify();
+            this.dismiss_history_export(cx);
         }
     }));
     Popover::new("history-export-popover")
@@ -496,7 +517,7 @@ fn export_popover(app: &OneAsrApp, selected: usize, cx: &mut Context<OneAsrApp>)
         })
 }
 
-fn empty_body(ink: &crate::design::Ink, cx: &mut Context<OneAsrApp>) -> AnyElement {
+fn empty_body(ink: &crate::design::Ink, cx: &mut Context<HistoryView>) -> AnyElement {
     div()
         .flex_1()
         .h_full()
@@ -529,14 +550,14 @@ fn empty_body(ink: &crate::design::Ink, cx: &mut Context<OneAsrApp>) -> AnyEleme
             btn::secondary("history-go-queue")
                 .icon(IconName::ArrowLeft)
                 .label(t(L::GUIDE_GO_QUEUE))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.go_screen(crate::ui::Screen::Queue, window, cx);
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.on_go_queue(cx);
                 })),
         )
         .into_any_element()
 }
 
-fn no_match_body(ink: &crate::design::Ink, cx: &mut Context<OneAsrApp>) -> AnyElement {
+fn no_match_body(ink: &crate::design::Ink, cx: &mut Context<HistoryView>) -> AnyElement {
     div()
         .flex_1()
         .h_full()
@@ -571,7 +592,7 @@ fn no_match_body(ink: &crate::design::Ink, cx: &mut Context<OneAsrApp>) -> AnyEl
                 .icon(IconName::X)
                 .label(t(L::HISTORY_CLEAR_SEARCH))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.clear_history_search(window, cx);
+                    this.on_clear_search(window, cx);
                 })),
         )
         .into_any_element()

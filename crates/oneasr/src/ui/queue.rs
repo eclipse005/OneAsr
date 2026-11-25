@@ -8,8 +8,8 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, Sizable, Size as CompSize};
 use gpui_kit::*;
 
+use crate::app::OneAsrApp;
 use crate::app::task::{Task, TaskStatus};
-use crate::app::{Notice, OneAsrApp};
 use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{Ink, ink, motion};
 use crate::i18n::{self, L, t};
@@ -24,12 +24,12 @@ const HOTWORD_CHIP_W: f32 = 112.0;
 
 pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let ink = ink(cx);
-    if app.tasks.is_empty() {
+    if app.tasks().is_empty() {
         return empty_state(&ink, cx).into_any_element();
     }
 
     let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
-        (0..app.tasks.len())
+        (0..app.tasks().len())
             .map(|_| size(px(0.0), px(size::ROW_2)))
             .collect(),
     );
@@ -52,7 +52,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
                 |app, range, _window, cx| {
                     let mut rows = Vec::with_capacity(range.len());
                     for ix in range {
-                        if let Some(task) = app.tasks.get(ix) {
+                        if let Some(task) = app.tasks().get(ix) {
                             rows.push(row(app, task, cx).into_any_element());
                         }
                     }
@@ -172,7 +172,7 @@ fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
 
 fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let ink = ink(cx);
-    let selected = app.selected.as_deref() == Some(task.id.as_str());
+    let selected = app.selected_id() == Some(task.id.as_str());
     let bg = if selected {
         ink.accent_soft
     } else {
@@ -306,8 +306,8 @@ fn status_text(task: &Task, app: &OneAsrApp) -> String {
         };
     }
     match task.status {
-        TaskStatus::Processing => match app.progress.as_ref() {
-            Some(label) => label.clone(),
+        TaskStatus::Processing => match app.progress() {
+            Some(label) => label.to_owned(),
             None => t(L::TASK_RUNNING).to_owned(),
         },
         _ => status_label(task.status).to_owned(),
@@ -327,10 +327,7 @@ fn row_actions(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
             .accessibility_label(t(L::TASK_OPEN_DIR))
             .tooltip(t(L::TASK_OPEN_DIR))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if let Err(err) = crate::shell::open_containing_folder(&open_path) {
-                    this.notice = Some(Notice::error(err));
-                }
-                cx.notify();
+                this.open_task_folder(&open_path, cx);
             })),
     );
 
@@ -557,7 +554,9 @@ fn hotword_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> An
     }
     let lang = oneasr_core::i18n::ui_lang();
     let current = task.hotword_group.clone();
-    let current_name = current.as_ref().and_then(|id| app.hotwords.label(id, lang));
+    let current_name = current
+        .as_ref()
+        .and_then(|id| app.hotword_store().label(id, lang));
 
     let limit = match oneasr_core::i18n::ui_lang() {
         oneasr_core::i18n::UiLang::Zh => 10,
@@ -568,7 +567,9 @@ fn hotword_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> An
         Some(name) => format!("{} · {name}", t(L::HW_CHIP_TOOLTIP)),
         None => t(L::HW_CHIP_TOOLTIP).to_owned(),
     };
-    let options = app.hotwords.menu_options_for_source(&task.language, lang);
+    let options = app
+        .hotword_store()
+        .menu_options_for_source(&task.language, lang);
     let items: Vec<(String, bool)> = options
         .iter()
         .map(|(id, name)| (name.clone(), current.as_deref() == Some(id.as_str())))
@@ -690,7 +691,7 @@ fn transcript_button(
 }
 
 pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
-    if app.tasks.is_empty() {
+    if app.tasks().is_empty() {
         return div().into_any_element();
     }
     let ink = ink(cx);
@@ -727,9 +728,9 @@ fn queue_primary(statuses: impl IntoIterator<Item = TaskStatus>) -> QueuePrimary
 }
 
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let has_tasks = !app.tasks.is_empty();
+    let has_tasks = !app.tasks().is_empty();
 
-    let primary = match queue_primary(app.tasks.iter().map(|t| t.status)) {
+    let primary = match queue_primary(app.tasks().iter().map(|t| t.status)) {
         QueuePrimary::Stop => btn::secondary("stop-all")
             .icon(Icon::default().data(STOP_GLYPH))
             .label(t(L::QUEUE_STOP_ALL))

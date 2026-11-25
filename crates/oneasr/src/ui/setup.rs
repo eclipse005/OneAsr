@@ -325,9 +325,7 @@ fn download_footer_action(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyEl
         return div().into_any_element();
     };
     let required = setup.required_models();
-    let any_downloading = required
-        .iter()
-        .any(|id| app.downloading.contains_key(id.as_str()));
+    let any_downloading = required.iter().any(|id| app.is_downloading(id.as_str()));
     let miss: Vec<ModelId> = required
         .iter()
         .copied()
@@ -961,7 +959,7 @@ fn download_row(
     let label = id.label(oneasr_core::i18n::ui_lang());
     let size = i18n::format_size(oneasr_core::model::model_total_bytes(id));
     let ready = app.model_ready(id);
-    let pct = app.downloading.get(&key).copied();
+    let pct = app.download_percent(&key);
     let error = app.setup.as_ref().and_then(|s| s.errors.get(&key)).cloned();
 
     let role = t(if kind == ModelKind::Asr {

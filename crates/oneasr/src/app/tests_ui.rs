@@ -47,8 +47,7 @@ mod tests {
     fn clear_rows(cx: &mut TestAppContext, app: &gpui_kit::Entity<OneAsrApp>) {
         cx.update(|cx| {
             app.update(cx, |app, _| {
-                app.tasks.clear();
-                app.selected = None;
+                app.clear_queue_for_test();
             });
         });
     }
@@ -58,7 +57,7 @@ mod tests {
         let app = fresh_app(cx);
 
         // 起点：未改动。
-        let dirty = cx.update(|cx| app.read(cx).settings_dirty);
+        let dirty = cx.update(|cx| app.read(cx).settings_dirty());
         assert!(!dirty, "新启动不该有未保存改动");
 
         // 改一个开关：脏态必须立刻反映。
@@ -67,19 +66,20 @@ mod tests {
                 app.update_settings(cx, |s| s.sound = !s.sound);
             });
         });
-        let dirty = cx.update(|cx| app.read(cx).settings_dirty);
+        let dirty = cx.update(|cx| app.read(cx).settings_dirty());
         assert!(dirty, "改过设置后必须标记未保存");
 
         // 保存：脏态清空，快照跟上当前值（这样「放弃」才能回到保存点）。
-        let sound_before = cx.update(|cx| app.read(cx).settings.sound);
+        let sound_before = cx.update(|cx| app.read(cx).settings().sound);
         cx.update(|cx| {
             app.update(cx, |app, cx| app.settings_save(cx));
         });
         cx.update(|cx| {
             let app = app.read(cx);
-            assert!(!app.settings_dirty, "保存后不该还是脏的");
+            assert!(!app.settings_dirty(), "保存后不该还是脏的");
             assert_eq!(
-                app.settings_snapshot.sound, sound_before,
+                app.settings_snapshot().sound,
+                sound_before,
                 "保存后快照必须等于当前值，否则放弃会跳回旧状态"
             );
         });
@@ -95,8 +95,8 @@ mod tests {
         });
         cx.update(|cx| {
             let app = app.read(cx);
-            assert!(app.hotword_dirty, "新建词组后必须标记未保存");
-            assert!(app.hotword_group.is_some(), "新建后应选中该组");
+            assert!(app.hotword_dirty(), "新建词组后必须标记未保存");
+            assert!(app.hotword_current().is_some(), "新建后应选中该组");
         });
 
         // 保存：脏态清空，快照跟上。
@@ -105,7 +105,7 @@ mod tests {
         });
         cx.update(|cx| {
             let app = app.read(cx);
-            assert!(!app.hotword_dirty, "保存后不该还脏");
+            assert!(!app.hotword_dirty(), "保存后不该还脏");
         });
     }
 
@@ -123,20 +123,24 @@ mod tests {
         });
         let id = cx.update(|cx| {
             let app = app.read(cx);
-            assert_eq!(app.tasks.len(), 1, "拖入一个文件应产生一行");
-            app.tasks[0].id.clone()
+            assert_eq!(app.tasks().len(), 1, "拖入一个文件应产生一行");
+            app.tasks()[0].id.clone()
         });
 
         // 删除后应能用撤销恢复。
         cx.update(|cx| {
             app.update(cx, |app, cx| app.remove_task(&id, cx));
         });
-        assert_eq!(cx.update(|cx| app.read(cx).tasks.len()), 0, "删除后应为空");
+        assert_eq!(
+            cx.update(|cx| app.read(cx).tasks().len()),
+            0,
+            "删除后应为空"
+        );
 
         cx.update(|cx| {
             app.update(cx, |app, cx| app.undo_last(cx));
         });
-        let restored = cx.update(|cx| app.read(cx).tasks.len());
+        let restored = cx.update(|cx| app.read(cx).tasks().len());
         assert_eq!(restored, 1, "撤销应恢复被删的那一行");
     }
 
@@ -157,8 +161,7 @@ mod tests {
         // 首启判定（first_setup）已有纯函数单测覆盖；这里只验证完成动作本身。
         cx.update(|cx| {
             app.update(cx, |app, _| {
-                app.settings.welcome_done = false;
-                app.setup = Some(crate::ui::setup::SetupState::from_settings(&app.settings));
+                app.enter_setup_for_test();
             });
         });
 
@@ -171,8 +174,8 @@ mod tests {
 
         cx.update(|cx| {
             let app = app.read(cx);
-            assert!(app.setup.is_none(), "完成后必须关闭向导");
-            assert!(app.settings.welcome_done, "完成后必须落盘 welcome_done");
+            assert!(!app.in_setup(), "完成后必须关闭向导");
+            assert!(app.settings().welcome_done, "完成后必须落盘 welcome_done");
             assert_eq!(app.screen, crate::ui::Screen::Queue, "完成后应回到队列");
         });
     }
@@ -180,26 +183,129 @@ mod tests {
     #[gpui_kit::test]
     fn history_search_filters_and_blank_query_is_not_active(cx: &mut TestAppContext) {
         let app = fresh_app(cx);
+        let history = cx.update(|cx| app.read(cx).history_view().clone());
 
         // 没有查询时不算「搜索中」，全部条目都算命中。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
-                app.history_query = String::new();
-                assert!(!app.history_search_active(), "空查询不该算搜索中");
-                let all = app.filtered_history().len();
-                assert_eq!(all, app.history.len(), "空查询应返回全部条目");
+                app.set_history_query_for_test("", cx);
+            });
+            let view = history.read(cx);
+            assert!(!view.state().search_active(), "空查询不该算搜索中");
+            let all = view.state().filtered().len();
+            assert_eq!(all, view.state().entries().len(), "空查询应返回全部条目");
 
-                // 输入一个必然不存在的关键词：过滤结果必须为空，且搜索态成立。
-                app.history_query = "zzz-no-such-entry-zzz".to_owned();
-                assert!(app.history_search_active(), "有查询时必须算搜索中");
-                assert!(app.filtered_history().is_empty(), "无匹配时应过滤为空");
+            // 输入一个必然不存在的关键词：过滤结果必须为空，且搜索态成立。
+            app.update(cx, |app, cx| {
+                app.set_history_query_for_test("zzz-no-such-entry-zzz", cx);
+            });
+            let view = history.read(cx);
+            assert!(view.state().search_active(), "有查询时必须算搜索中");
+            assert!(view.state().filtered().is_empty(), "无匹配时应过滤为空");
 
-                // 清空后恢复。
-                app.history_query.clear();
-                assert!(!app.history_search_active());
-                assert_eq!(app.filtered_history().len(), all);
+            // 清空后恢复。
+            app.update(cx, |app, cx| {
+                app.set_history_query_for_test("", cx);
+            });
+            let view = history.read(cx);
+            assert!(!view.state().search_active());
+            assert_eq!(view.state().filtered().len(), all);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn history_view_renders_and_routes_events_without_reentrancy(cx: &mut TestAppContext) {
+        let app = fresh_app(cx);
+        let history = cx.update(|cx| app.read(cx).history_view().clone());
+        let handle = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                let app = app.clone();
+                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
+            })
+            .expect("open test window")
+            .0
+        });
+
+        let entry = crate::history::HistoryEntry {
+            id: "phase3-sample".into(),
+            created_at: "2026-11-25 12:00:00".into(),
+            day: "2026-11-25".into(),
+            name: "测试访谈".into(),
+            stem: "测试访谈".into(),
+            source: PathBuf::from("phase3-sample.wav"),
+            language: "zh".into(),
+            media_sec: 12.0,
+            process_sec: 2.0,
+            formats: ["srt".to_owned()].into_iter().collect(),
+            dir: pin_data_root().join("history").join("phase3-sample"),
+            has_timeline: false,
+            preset: "standard".into(),
+            script: String::new(),
+            beautify: false,
+            has_transcript: false,
+            alignment: false,
+            asr_model: "0.6b".into(),
+            aligner_model: "ultra".into(),
+            size_bytes: 512,
+            stages: Vec::new(),
+        };
+
+        // 切到历史页并触发渲染与下行调用：验证 HistoryView 正常挂进窗口且无重入 panic。
+        cx.update_window(handle, |_, window, cx| {
+            app.update(cx, |app, cx| {
+                app.screen = crate::ui::Screen::History;
+                app.ensure_history_search(window, cx);
                 cx.notify();
             });
+            history.update(cx, |view, cx| {
+                view.push_entry(entry, cx);
+                view.on_toggle_row_checked("phase3-sample", true, cx);
+            });
+            app.update(cx, |app, cx| {
+                app.begin_history_export(cx);
+            });
+        })
+        .expect("render and open export");
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            assert!(
+                history.read(cx).state().export().is_some(),
+                "勾选含 srt 的条目后应打开导出弹层"
+            );
+            assert!(
+                history.read(cx).state().checked().contains("phase3-sample"),
+                "行勾选回调应更新选中集合"
+            );
+        });
+
+        // 父壳关闭弹层只走返回值，不发射 HistoryEvent；接着子视图主动触发清空搜索与返回队列。
+        cx.update_window(handle, |_, window, cx| {
+            app.update(cx, |app, cx| {
+                app.set_history_query_for_test("访谈", cx);
+                app.dismiss_overlays(window, cx);
+            });
+            history.update(cx, |view, cx| {
+                view.on_clear_search(window, cx);
+                view.on_go_queue(cx);
+            });
+        })
+        .expect("dismiss and emit child events");
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            let app_ref = app.read(cx);
+            let hist_ref = history.read(cx);
+            assert!(hist_ref.state().export().is_none(), "Esc 应关闭导出弹层");
+            assert!(
+                !hist_ref.state().search_active(),
+                "清空搜索后应恢复非搜索态"
+            );
+            assert_eq!(
+                app_ref.screen,
+                crate::ui::Screen::Queue,
+                "HistoryEvent::GoToQueue 应切回队列页"
+            );
         });
     }
 
@@ -216,7 +322,7 @@ mod tests {
         cx.update(|cx| {
             app.update(cx, |app, cx| app.add_paths(vec![media.clone()], cx));
         });
-        let id = cx.update(|cx| app.read(cx).tasks[0].id.clone());
+        let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
 
         cx.update(|cx| {
             app.update(cx, |app, cx| app.attach_transcript(&id, script.clone(), cx));
@@ -224,7 +330,7 @@ mod tests {
 
         cx.update(|cx| {
             let app = app.read(cx);
-            let task = app.tasks.iter().find(|t| t.id == id).expect("row");
+            let task = app.tasks().iter().find(|t| t.id == id).expect("row");
             let st = task.script().expect("挂上的文稿");
             assert_eq!(st.line_count(), 2, "挂载后应有两行");
         });

@@ -1,0 +1,755 @@
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+
+use gpui_kit::*;
+use oneasr_core::HotwordStore;
+use oneasr_core::settings::Settings;
+
+use crate::app::effects::AppEffects;
+use crate::app::queue::QueueState;
+use crate::app::session::{EventDecision, JobSession};
+use crate::app::task::{Task, TaskStatus};
+use crate::app::worker::{RunEvent, WorkerHandle, WorkerMsg};
+use crate::app::{Msg, Notice, OneAsrApp, blocked_notice};
+use crate::i18n::L;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct BatchState {
+    pub(super) ok: usize,
+    pub(super) err: usize,
+    pub(super) media_sec: f64,
+    pub(super) process_sec: f64,
+}
+
+fn batch_saved_sec(media_sec: f64, process_sec: f64) -> f64 {
+    (media_sec - process_sec).max(0.0)
+}
+
+pub(super) fn settings_for_row(
+    settings: &Settings,
+    hotwords: &HotwordStore,
+    task: &Task,
+    lang: oneasr_core::i18n::UiLang,
+) -> Settings {
+    let mut row = settings.clone();
+
+    row.language = task.language.clone();
+    row.hotword_run = hotwords.resolve_run(task.hotword_group.as_deref(), &task.language, lang);
+    // 挂文稿的任务一律走 CTC：指南、`start_blocker_for` 和 CLI 的 `align` 子命令
+    // 都是这个口径，不能门禁查 CTC、真跑却用设置里选的那个。
+    if task.has_script() {
+        row.select_aligner_model(oneasr_core::ModelId::OmniAsrCtc300M);
+    }
+    row
+}
+
+pub(crate) enum RunCompletion {
+    Done {
+        id: String,
+        output: Option<PathBuf>,
+        run_ms: u64,
+        elapsed_sec: f64,
+    },
+    Failed {
+        id: String,
+        run_ms: u64,
+    },
+}
+
+impl Default for RunnerState {
+    fn default() -> Self {
+        Self {
+            worker: None,
+            session: JobSession::new(),
+            resident: (false, false),
+            halt_release: false,
+            running_id: None,
+            progress: None,
+            batch: None,
+            run_started: None,
+        }
+    }
+}
+
+pub(crate) struct RunnerState {
+    worker: Option<WorkerHandle>,
+    session: JobSession,
+    resident: (bool, bool),
+    /// 「全部停止」也要把显存还回去，但得等正在跑的那条真正收尾——不能边跑边抽。
+    halt_release: bool,
+    running_id: Option<String>,
+    progress: Option<String>,
+    batch: Option<BatchState>,
+    run_started: Option<Instant>,
+}
+
+impl Drop for RunnerState {
+    fn drop(&mut self) {
+        self.session.request_cancel();
+        if let Some(worker) = self.worker.take() {
+            worker.shutdown(Duration::from_millis(500));
+        }
+    }
+}
+
+impl RunnerState {
+    pub(crate) fn resume_hint_for(task: &Task, settings: &Settings) -> Option<String> {
+        let kind = if task.has_script() {
+            oneasr_core::task::TaskKind::Transcript
+        } else {
+            oneasr_core::task::TaskKind::Transcribe
+        };
+        let store = oneasr_core::task::WorkStore::open(
+            &oneasr_core::paths::data_dir(),
+            &task.path,
+            kind,
+            settings,
+        )
+        .ok()?;
+        let progress = store.progress()?;
+        if progress.aligned > 0 && progress.segments > 0 {
+            return Some(crate::i18n::resume_hint(
+                oneasr_core::AsrStage::Aligning,
+                progress.aligned,
+                progress.segments,
+            ));
+        }
+        if progress.transcribed > 0 && progress.chunks > 0 {
+            return Some(crate::i18n::resume_hint(
+                oneasr_core::AsrStage::Transcribing,
+                progress.transcribed,
+                progress.chunks,
+            ));
+        }
+        if progress.has_wav {
+            return Some(crate::i18n::t(L::TASK_RESUME_CONVERTED).to_owned());
+        }
+        None
+    }
+
+    pub(crate) fn in_flight(&self) -> bool {
+        self.running_id.is_some()
+    }
+
+    pub(crate) fn resident(&self) -> (bool, bool) {
+        self.resident
+    }
+
+    pub(crate) fn progress(&self) -> Option<&str> {
+        self.progress.as_deref()
+    }
+
+    pub(crate) fn clear_batch(&mut self) {
+        self.batch = None;
+    }
+
+    pub(crate) fn sync_settings(&self, settings: &Settings) {
+        if let Some(worker) = self.worker.as_ref() {
+            worker.sync_settings(settings);
+        }
+    }
+
+    /// 这一趟的用时，跟任务卡片、历史用的是同一个数。
+    pub(crate) fn run_ms(&self, queue: &QueueState, id: &str) -> u64 {
+        let timing = queue.find_task(id).and_then(|t| t.timing.as_ref());
+        let fallback = self
+            .run_started
+            .map(|t| t.elapsed().as_millis() as u64)
+            .unwrap_or(0);
+        crate::app::task::elapsed_ms(timing, fallback)
+    }
+
+    pub(crate) fn halt_run(&mut self, queue: &mut QueueState) {
+        if self.session.is_idle() {
+            if let Some(worker) = self.worker.as_ref() {
+                worker.release();
+            }
+            self.resident = (false, false);
+        } else {
+            self.session.request_cancel();
+            self.halt_release = true;
+            self.progress = Some(crate::i18n::t(L::TASK_STOPPING).to_owned());
+        }
+        queue.reset_queued_to_pending();
+        self.batch = None;
+    }
+
+    pub(crate) fn start_blocker(settings: &Settings) -> Option<String> {
+        settings.can_start().err()
+    }
+
+    pub(crate) fn start_blocker_for(
+        settings: &Settings,
+        hotwords: &HotwordStore,
+        task: &Task,
+    ) -> Option<String> {
+        let row = settings_for_row(settings, hotwords, task, oneasr_core::i18n::ui_lang());
+        if task.has_script() {
+            row.can_start_transcript().err()
+        } else {
+            row.can_start().err()
+        }
+    }
+
+    pub(crate) fn start_all(
+        &mut self,
+        queue: &mut QueueState,
+        settings: &Settings,
+        hotwords: &HotwordStore,
+        tx: &Sender<Msg>,
+    ) -> AppEffects {
+        if let Some(reason) = Self::start_blocker(settings) {
+            return AppEffects::notice(Notice::warn(reason));
+        }
+        let has_pending = queue
+            .tasks()
+            .iter()
+            .any(|t| t.status == TaskStatus::Pending);
+        if !has_pending {
+            return AppEffects::notice(Notice::info(crate::i18n::t(L::NO_PENDING)));
+        }
+
+        queue.assign_positions(true);
+        let mut effects = AppEffects::notify().with_save_queue();
+        if !self.in_flight()
+            && let Some(first) = queue.next_queued_id()
+        {
+            effects.merge(self.spawn_task(queue, &first, settings, hotwords, tx));
+        }
+        effects
+    }
+
+    pub(crate) fn start_task(
+        &mut self,
+        queue: &mut QueueState,
+        id: &str,
+        settings: &Settings,
+        hotwords: &HotwordStore,
+        tx: &Sender<Msg>,
+    ) -> AppEffects {
+        let Some(row) = queue.find_task(id).cloned() else {
+            return AppEffects::default();
+        };
+        let needs_save = row.transcript.as_ref().is_some_and(|s| s.dirty());
+        if needs_save
+            && let Some(Err(err)) = queue
+                .find_task_mut(id)
+                .and_then(|t| t.transcript.as_mut())
+                .map(|s| s.save())
+        {
+            return AppEffects::notice(Notice::error(crate::i18n::script_save_blocked(&err)));
+        }
+        if let Some(reason) = Self::start_blocker_for(settings, hotwords, &row) {
+            return AppEffects::notice(blocked_notice(reason));
+        }
+
+        self.batch.get_or_insert(BatchState::default());
+
+        if self.in_flight() || queue.has_queued() {
+            queue.enqueue(id);
+            return AppEffects::notify();
+        }
+        self.spawn_task(queue, id, settings, hotwords, tx)
+    }
+
+    fn spawn_task(
+        &mut self,
+        queue: &mut QueueState,
+        id: &str,
+        settings: &Settings,
+        hotwords: &HotwordStore,
+        tx: &Sender<Msg>,
+    ) -> AppEffects {
+        let Some(task) = queue.find_task(id).cloned() else {
+            return AppEffects::default();
+        };
+        if self.worker.is_none() {
+            match WorkerHandle::spawn(tx.clone()) {
+                Ok(worker) => self.worker = Some(worker),
+                Err(err) => {
+                    if let Some(t) = queue.find_task_mut(id) {
+                        t.status = TaskStatus::Error;
+                        t.error = Some(err.to_string());
+                    }
+                    return AppEffects::notice(Notice::error(crate::i18n::start_failed(
+                        &err.to_string(),
+                    )));
+                }
+            }
+        }
+        let row = settings_for_row(settings, hotwords, &task, oneasr_core::i18n::ui_lang());
+        let Some(started) = self.session.try_start(task.id.clone()) else {
+            return AppEffects::default();
+        };
+        let job =
+            crate::app::worker::JobSpec::from_task(started.job_id, &task, &row, started.cancel);
+        if let Some(worker) = self.worker.as_ref() {
+            worker.run(job);
+        }
+        self.running_id = Some(id.to_owned());
+        self.run_started = Some(Instant::now());
+        self.progress = Some(crate::i18n::t(L::TASK_PREPARING).to_owned());
+        if let Some(t) = queue.find_task_mut(id) {
+            t.status = TaskStatus::Processing;
+            t.interrupted = false;
+            t.resume_hint = None;
+            t.error = None;
+            t.timing = None;
+            t.queue_seq = None;
+        }
+        AppEffects::notify().with_save_queue()
+    }
+
+    fn release_after_task(&mut self, settings: &Settings) {
+        if settings.resident_models {
+            return;
+        }
+        if let Some(worker) = self.worker.as_ref() {
+            worker.release();
+        }
+        self.resident = (false, false);
+    }
+
+    pub(crate) fn stop_all(&mut self, queue: &mut QueueState) -> AppEffects {
+        self.halt_run(queue);
+        AppEffects::notice(Notice::info(crate::i18n::t(L::TASK_CANCELLED))).with_save_queue()
+    }
+
+    pub(crate) fn stop_task(&mut self, queue: &mut QueueState, id: &str) -> AppEffects {
+        let status = queue.find_task(id).map(|t| t.status);
+        let mut effects = AppEffects::notify().with_save_queue();
+        if self.running_id.as_deref() == Some(id) || status == Some(TaskStatus::Processing) {
+            if self.session.request_cancel() {
+                self.progress = Some(crate::i18n::t(L::TASK_STOPPING).to_owned());
+            }
+        } else if status == Some(TaskStatus::Queued) {
+            if let Some(t) = queue.find_task_mut(id) {
+                t.status = TaskStatus::Pending;
+                t.queue_seq = None;
+            }
+            effects.notice = Some(Notice::info(crate::i18n::t(L::TASK_CANCELLED)));
+        }
+        effects
+    }
+
+    pub(crate) fn on_worker_msg(
+        &mut self,
+        msg: WorkerMsg,
+        queue: &mut QueueState,
+        settings: &Settings,
+        hotwords: &HotwordStore,
+        tx: &Sender<Msg>,
+    ) -> (Option<RunCompletion>, AppEffects) {
+        match msg {
+            WorkerMsg::Resident { asr, aligner } => {
+                self.resident = (asr, aligner);
+                (None, AppEffects::notify())
+            }
+            WorkerMsg::Exited => {
+                let was_running = self.running_id.clone();
+                self.worker = None;
+                self.session.reset();
+                self.halt_release = false;
+                self.resident = (false, false);
+                let mut effects = AppEffects::notify();
+                if let Some(id) = was_running {
+                    if let Some(t) = queue.find_task_mut(&id) {
+                        t.status = TaskStatus::Error;
+                        t.error = Some(crate::i18n::t(L::SERVE_DIED).to_owned());
+                    }
+                    effects.notice = Some(Notice::error(crate::i18n::t(L::SERVE_DIED)));
+                    effects.merge(self.finish_child(queue, settings, hotwords, tx));
+                }
+                (None, effects)
+            }
+            WorkerMsg::Job { job_id, event } => match self.session.on_job_event(job_id, &event) {
+                EventDecision::Ignore => (None, AppEffects::default()),
+                EventDecision::Progress { task_id } | EventDecision::Finished { task_id } => {
+                    self.apply_run(task_id, event, queue, settings, hotwords, tx)
+                }
+            },
+        }
+    }
+
+    fn apply_run(
+        &mut self,
+        id: String,
+        event: RunEvent,
+        queue: &mut QueueState,
+        settings: &Settings,
+        hotwords: &HotwordStore,
+        tx: &Sender<Msg>,
+    ) -> (Option<RunCompletion>, AppEffects) {
+        match event {
+            RunEvent::Stage { label, chunk } => {
+                self.progress = Some(crate::app::worker::stage_text(&label, chunk));
+                (None, AppEffects::notify())
+            }
+            RunEvent::Timing { label, ms } => {
+                if let Some(t) = queue.find_task_mut(&id) {
+                    t.timing
+                        .get_or_insert_with(Default::default)
+                        .push_stage(label, ms);
+                }
+                (None, AppEffects::notify())
+            }
+            RunEvent::Total { ms } => {
+                if let Some(t) = queue.find_task_mut(&id) {
+                    t.timing.get_or_insert_with(Default::default).total_ms = ms;
+                }
+                (None, AppEffects::notify())
+            }
+            RunEvent::Done { output } => {
+                let media_sec = queue
+                    .find_task(&id)
+                    .and_then(|t| t.duration_seconds())
+                    .unwrap_or(0.0);
+                let run_ms = self.run_ms(queue, &id);
+                let elapsed = run_ms as f64 / 1000.0;
+                if let Some(t) = queue.find_task_mut(&id) {
+                    t.status = TaskStatus::Done;
+                    t.output_file = output.clone();
+                }
+
+                if let Some(batch) = self.batch.as_mut() {
+                    batch.ok += 1;
+                    batch.media_sec += media_sec;
+                    batch.process_sec += elapsed;
+                }
+
+                let mut effects = AppEffects::notice(Notice::ok(crate::i18n::t(L::TASK_DONE)))
+                    .with_beep(crate::sfx::Sfx::Reminder);
+                let finish_fx = self.finish_child(queue, settings, hotwords, tx);
+                effects.merge(finish_fx);
+                (
+                    Some(RunCompletion::Done {
+                        id,
+                        output,
+                        run_ms,
+                        elapsed_sec: elapsed,
+                    }),
+                    effects,
+                )
+            }
+            RunEvent::Failed { message, cancelled } => {
+                if cancelled {
+                    if let Some(t) = queue.find_task_mut(&id) {
+                        t.status = TaskStatus::Pending;
+                        t.queue_seq = None;
+                        t.error = None;
+                    }
+                    let mut effects =
+                        AppEffects::notice(Notice::info(crate::i18n::t(L::TASK_CANCELLED)));
+                    let finish_fx = self.finish_child(queue, settings, hotwords, tx);
+                    effects.merge(finish_fx);
+                    return (None, effects);
+                }
+                if let Some(t) = queue.find_task_mut(&id) {
+                    t.status = TaskStatus::Error;
+                    t.error = Some(message.clone());
+                }
+                let run_ms = self.run_ms(queue, &id);
+                let elapsed = run_ms as f64 / 1000.0;
+                if let Some(batch) = self.batch.as_mut() {
+                    batch.err += 1;
+                    batch.process_sec += elapsed;
+                }
+                let mut effects =
+                    AppEffects::notice(Notice::error(message)).with_beep(crate::sfx::Sfx::Reminder);
+                let finish_fx = self.finish_child(queue, settings, hotwords, tx);
+                effects.merge(finish_fx);
+                (Some(RunCompletion::Failed { id, run_ms }), effects)
+            }
+        }
+    }
+
+    fn finish_child(
+        &mut self,
+        queue: &mut QueueState,
+        settings: &Settings,
+        hotwords: &HotwordStore,
+        tx: &Sender<Msg>,
+    ) -> AppEffects {
+        self.running_id = None;
+        self.progress = None;
+        if std::mem::take(&mut self.halt_release) {
+            if let Some(worker) = self.worker.as_ref() {
+                worker.release();
+            }
+            self.resident = (false, false);
+        }
+        let next = queue.next_queued_id();
+
+        self.release_after_task(settings);
+        let mut effects = AppEffects::notify().with_save_queue();
+        if let Some(next) = next {
+            effects.merge(self.spawn_task(queue, &next, settings, hotwords, tx));
+        } else if let Some(batch) = self.batch.take()
+            && batch.ok + batch.err > 0
+        {
+            let saved = batch_saved_sec(batch.media_sec, batch.process_sec);
+            effects.notice = Some(Notice::ok(crate::i18n::batch_summary(
+                &crate::i18n::duration_s(saved.round() as u64),
+                batch.ok + batch.err,
+                batch.ok,
+                batch.err,
+            )));
+        }
+        effects
+    }
+}
+
+impl OneAsrApp {
+    pub(crate) fn resident(&self) -> (bool, bool) {
+        self.runner.resident()
+    }
+
+    pub(crate) fn progress(&self) -> Option<&str> {
+        self.runner.progress()
+    }
+
+    pub(crate) fn start_all(&mut self, cx: &mut Context<Self>) {
+        let effects = self.runner.start_all(
+            &mut self.queue,
+            self.settings.current(),
+            self.hotwords.store(),
+            &self.tx,
+        );
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn run_first(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.queue.tasks().first().map(|t| t.id.clone()) {
+            self.start_task(&id, cx);
+        }
+    }
+
+    pub(crate) fn start_blocker(&self) -> Option<String> {
+        RunnerState::start_blocker(self.settings.current())
+    }
+
+    pub(crate) fn start_blocker_for(&self, task: &Task) -> Option<String> {
+        RunnerState::start_blocker_for(self.settings.current(), self.hotwords.store(), task)
+    }
+
+    pub(crate) fn start_task(&mut self, id: &str, cx: &mut Context<Self>) {
+        let effects = self.runner.start_task(
+            &mut self.queue,
+            id,
+            self.settings.current(),
+            self.hotwords.store(),
+            &self.tx,
+        );
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn stop_all(&mut self, cx: &mut Context<Self>) {
+        let effects = self.runner.stop_all(&mut self.queue);
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn stop_task(&mut self, id: &str, cx: &mut Context<Self>) {
+        let effects = self.runner.stop_task(&mut self.queue, id);
+        self.apply_effects(effects, cx);
+    }
+
+    pub(super) fn apply_worker(&mut self, msg: WorkerMsg, cx: &mut Context<Self>) {
+        let (completion, effects) = self.runner.on_worker_msg(
+            msg,
+            &mut self.queue,
+            self.settings.current(),
+            self.hotwords.store(),
+            &self.tx,
+        );
+        match completion {
+            Some(RunCompletion::Done {
+                id,
+                output,
+                run_ms,
+                elapsed_sec,
+            }) => {
+                self.stats
+                    .record(&self.queue, &id, run_ms, true, output.as_deref());
+                self.record_history(&id, output.as_deref(), elapsed_sec, cx);
+                self.stats.reload();
+            }
+            Some(RunCompletion::Failed { id, run_ms }) => {
+                self.stats.record(&self.queue, &id, run_ms, false, None);
+                self.stats.reload();
+            }
+            None => {}
+        }
+        self.apply_effects(effects, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RunnerState, settings_for_row};
+    use crate::app::NoticeKind;
+    use crate::app::queue::QueueState;
+    use crate::app::session::{EventDecision, JobSession};
+    use crate::app::task::{Task, TaskStatus};
+    use crate::app::worker::RunEvent;
+    use std::path::PathBuf;
+
+    fn task(name: &str) -> Task {
+        let mut task = Task::from_path(PathBuf::from(name), "zh");
+        task.id = name.to_owned();
+        task
+    }
+
+    #[test]
+    fn a_row_with_a_script_pins_the_ctc_aligner() {
+        use oneasr_core::HotwordStore;
+        use oneasr_core::i18n::UiLang;
+        use oneasr_core::settings::Settings;
+        use oneasr_core::transcript::{Transcript, TranscriptKind};
+
+        let store = HotwordStore::default();
+        let mut row = task("a.wav");
+        let plain = settings_for_row(&Settings::default(), &store, &row, UiLang::Zh);
+        assert_eq!(
+            plain.selected_aligner_id(),
+            oneasr_core::ModelId::default_aligner(),
+            "没挂文稿时不该改用户选的时间轴模型"
+        );
+
+        row.transcript = Some(crate::app::task::StagedTranscript::from_core(
+            &Transcript {
+                text: "x".into(),
+                kind: TranscriptKind::Plain,
+                original: "x".into(),
+                encoding: None,
+            },
+            Some(PathBuf::from("a.txt")),
+        ));
+        let with_script = settings_for_row(&Settings::default(), &store, &row, UiLang::Zh);
+        assert_eq!(
+            with_script.selected_aligner_id(),
+            oneasr_core::ModelId::OmniAsrCtc300M,
+            "挂了文稿必须走 CTC，否则门禁查的和真跑的不是一个模型"
+        );
+    }
+
+    #[test]
+    fn row_gate_feeds_the_bound_hotword_group_to_core() {
+        use oneasr_core::HotwordStore;
+        use oneasr_core::hotword::HotwordGroup;
+        use oneasr_core::i18n::UiLang;
+        use oneasr_core::settings::Settings;
+
+        let store = HotwordStore {
+            groups: vec![HotwordGroup {
+                id: "g1".into(),
+                name: "组".into(),
+                words: String::new(),
+                language: String::new(),
+            }],
+            ..Default::default()
+        };
+        let mut row = task("a.wav");
+        row.language = "zh".into();
+        row.hotword_group = Some("g1".into());
+
+        let s = settings_for_row(&Settings::default(), &store, &row, UiLang::Zh);
+        assert!(s.hotword_run.is_some(), "行绑定没进到门禁输入里");
+        assert!(s.hotword_blocks_start(), "空词组的绑定必须挡开始");
+
+        row.language = "ja".into();
+        let s = settings_for_row(&Settings::default(), &store, &row, UiLang::Zh);
+        assert!(!s.hotword_blocks_start(), "日文行不该被热词挡");
+    }
+
+    #[test]
+    fn stale_job_events_are_dropped_by_the_session() {
+        let mut session = JobSession::new();
+        let first = session.try_start("t1").expect("start");
+        session.on_job_event(
+            first.job_id,
+            &RunEvent::Failed {
+                message: "x".into(),
+                cancelled: true,
+            },
+        );
+        let second = session.try_start("t2").expect("start");
+        assert_eq!(
+            session.on_job_event(
+                first.job_id,
+                &RunEvent::Stage {
+                    label: "x".into(),
+                    chunk: None,
+                }
+            ),
+            EventDecision::Ignore,
+            "旧任务的事件不能推进新任务"
+        );
+        assert_eq!(second.job_id, first.job_id + 1);
+    }
+
+    #[test]
+    fn stop_task_on_queued_row_returns_it_to_pending() {
+        let mut runner = RunnerState::default();
+        let mut queue = QueueState::default();
+        let mut row = task("q1.wav");
+        row.status = TaskStatus::Queued;
+        row.queue_seq = Some(2);
+        queue.tasks.push(row);
+
+        let fx = runner.stop_task(&mut queue, "q1.wav");
+        assert_eq!(queue.tasks()[0].status, TaskStatus::Pending);
+        assert_eq!(queue.tasks()[0].queue_seq, None);
+        assert!(fx.save_queue);
+        assert_eq!(fx.notice.as_ref().map(|n| n.kind), Some(NoticeKind::Info));
+    }
+
+    #[test]
+    fn halt_run_cancels_active_session_and_resets_queued_rows() {
+        let mut runner = RunnerState::default();
+        let mut queue = QueueState::default();
+        let mut active = task("a.wav");
+        active.status = TaskStatus::Processing;
+        let mut queued = task("b.wav");
+        queued.status = TaskStatus::Queued;
+        queued.queue_seq = Some(1);
+        queue.tasks.push(active);
+        queue.tasks.push(queued);
+
+        let _started = runner.session.try_start("a.wav").expect("start");
+        runner.running_id = Some("a.wav".into());
+
+        runner.halt_run(&mut queue);
+        assert!(runner.halt_release);
+        assert!(runner.progress().is_some());
+        assert_eq!(queue.tasks()[1].status, TaskStatus::Pending);
+        assert_eq!(queue.tasks()[1].queue_seq, None);
+    }
+
+    #[test]
+    fn stop_task_cancels_active_session_even_after_row_removed() {
+        let mut runner = RunnerState::default();
+        let mut queue = QueueState::default();
+        let mut active = task("a.wav");
+        active.status = TaskStatus::Processing;
+        queue.tasks.push(active);
+
+        let started = runner.session.try_start("a.wav").expect("start");
+        runner.running_id = Some("a.wav".into());
+
+        // 模拟 remove_task 先从队列删掉运行中的行，再执行 AppCommand::StopTask。
+        let fx = queue.remove_task("a.wav", std::time::Instant::now());
+        assert!(queue.tasks().is_empty());
+        assert!(matches!(
+            fx.commands.as_slice(),
+            [crate::app::effects::AppCommand::StopTask(id)] if id == "a.wav"
+        ));
+
+        runner.stop_task(&mut queue, "a.wav");
+        assert!(
+            started.cancel.is_cancelled(),
+            "删掉运行中的行后必须真正取消正在执行的 worker 会话"
+        );
+        assert!(runner.progress().is_some());
+    }
+}

@@ -1,12 +1,12 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ConfirmKind {
     Quit { running: bool },
-
     Polish { task: String },
-
+    RereadTranscript { task: String },
     DeleteHotword { group: String },
-
     ResetSettings,
+    ClearTaskLog,
+    DeleteHistory,
 }
 
 #[derive(Clone, Debug)]
@@ -15,7 +15,6 @@ pub(crate) struct Confirm {
     pub(crate) title: String,
     pub(crate) body: String,
     pub(crate) primary: String,
-
     pub(crate) secondary: Option<String>,
     pub(crate) cancel: String,
     pub(crate) primary_danger: bool,

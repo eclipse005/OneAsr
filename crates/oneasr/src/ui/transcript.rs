@@ -15,7 +15,7 @@ use crate::ui::btn;
 pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let task = app.selected_task();
-    let can_step = app.tasks.len() > 1;
+    let can_step = app.tasks().len() > 1;
 
     let (title, second) = match task {
         None => (
@@ -248,11 +248,11 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     };
 
     let budget = oneasr_core::sentence_boundary::subtitle_line_budget(
-        &app.settings.subtitle_length_preset,
+        &app.settings().subtitle_length_preset,
         &task.language,
     );
     let guide_x = app
-        .transcript_guide
+        .transcript_guide()
         .unwrap_or_else(|| guide_offset(budget.display_chars as f32, budget.char_based));
     let lines: Rc<Vec<String>> = Rc::new(staged.text().lines().map(ToOwned::to_owned).collect());
     let editing_ix = app
@@ -297,7 +297,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     .track_scroll(&app.transcript_scroll)
     .bg(ink.surface);
 
-    let drag = app.transcript_guide_drag.is_some();
+    let drag = app.is_dragging_guide();
     let guide = div()
         .id("transcript-guide")
         .occlude()
@@ -312,12 +312,12 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                this.transcript_guide_drag = Some(crate::app::GuideDrag {
-                    start_offset: guide_x,
-                    start_x: f32::from(ev.position.x),
-                    unit: guide_unit(budget.char_based),
-                });
-                cx.notify();
+                this.start_guide_drag(
+                    guide_x,
+                    f32::from(ev.position.x),
+                    guide_unit(budget.char_based),
+                    cx,
+                );
             }),
         )
         .child(
@@ -344,28 +344,17 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .min_h_0()
                 .w_full()
                 .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                    let Some(drag) = this.transcript_guide_drag.as_mut() else {
-                        return;
-                    };
-                    if ev.pressed_button != Some(MouseButton::Left) {
-                        this.transcript_guide_drag = None;
-                        cx.notify();
-                        return;
-                    }
-                    let now = f32::from(ev.position.x);
-                    let snapped =
-                        snapped_guide_offset(drag.start_offset + (now - drag.start_x), drag.unit);
-                    if this.transcript_guide != Some(snapped) {
-                        this.transcript_guide = Some(snapped);
-                        cx.notify();
-                    }
+                    this.move_guide_drag(
+                        ev.pressed_button == Some(MouseButton::Left),
+                        f32::from(ev.position.x),
+                        snapped_guide_offset,
+                        cx,
+                    );
                 }))
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                        if this.transcript_guide_drag.take().is_some() {
-                            cx.notify();
-                        }
+                        this.end_guide_drag(cx);
                     }),
                 )
                 .child(list)
@@ -394,7 +383,7 @@ fn line_row(
         .as_ref()
         .is_some_and(|state| state.read(cx).focus_handle(cx).is_focused(window));
     let mut row = div()
-        .id(ElementId::Name(format!("line-{ix}").into()))
+        .id(ElementId::Name(format!("line-{task_id}-{ix}").into()))
         .w_full()
         .h(px(height))
         .flex()
@@ -447,7 +436,7 @@ fn line_row(
         row = row
             .role(Role::Button)
             .aria_label(format!("{} · {}", line, t(L::TR_EDIT_TIP)))
-            .accessibility_id(format!("line-{ix}"))
+            .accessibility_id(format!("line-{task_id}-{ix}"))
             .tab_index(0)
             .focus_visible(|style| style.border_b_2().border_color(ink.accent))
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {

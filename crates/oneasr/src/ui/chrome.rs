@@ -179,7 +179,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElem
     let ink = ink(cx);
     let bar = StatusBar::new().left(engines(app, &ink));
 
-    if let Some(label) = app.progress.as_ref() {
+    if let Some(label) = app.progress() {
         let running = crate::i18n::status_running(label);
         return bar.child(
             div()
@@ -239,7 +239,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElem
             .as_ref()
             .map(|n: &Notice| n.text.clone())
             .unwrap_or_else(|| {
-                if app.tasks.is_empty() || app.screen == Screen::Queue {
+                if app.tasks().is_empty() || app.screen == Screen::Queue {
                     String::new()
                 } else {
                     app.queue_summary()
@@ -324,7 +324,7 @@ fn dirty_action(cx: &mut Context<OneAsrApp>) -> impl IntoElement {
 
 fn engines(app: &OneAsrApp, ink: &Ink) -> Div {
     let (asr, align) = app.engine_status();
-    let (asr_resident, align_resident) = app.resident;
+    let (asr_resident, align_resident) = app.resident();
     div()
         .flex()
         .items_center()

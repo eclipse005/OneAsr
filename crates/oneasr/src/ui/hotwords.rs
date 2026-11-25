@@ -17,13 +17,14 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let ink = ink(cx);
     let _ = window;
 
+    let store = app.hotword_store();
     let current_id = app.hotword_current();
     let current_ix = current_id
         .as_deref()
-        .and_then(|id| app.hotwords.groups.iter().position(|g| g.id == id))
+        .and_then(|id| store.groups.iter().position(|g| g.id == id))
         .unwrap_or(0);
     let mut tabs: Vec<Tab> = Vec::new();
-    for (ix, group) in app.hotwords.groups.iter().enumerate() {
+    for (ix, group) in store.groups.iter().enumerate() {
         let selected = ix == current_ix;
         let name = if group.name.is_empty() {
             t(L::HW_UNNAMED).to_owned()
@@ -32,7 +33,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         };
         let words = oneasr_core::hotword::count_group_words(&group.words);
         let group_id = group.id.clone();
-        let is_default = hotword_group_is_default(&app.hotwords, &group_id);
+        let is_default = hotword_group_is_default(store, &group_id);
         let for_click = group_id.clone();
         let tab = Tab::new()
             .label(name.clone())
@@ -61,7 +62,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let tabs = div().id("hotword-tabs").w_full().pb(px(space::S2)).child(
         TabBar::new("hotword-tab-bar")
             .underline()
-            .menu(app.hotwords.groups.len() > 1)
+            .menu(store.groups.len() > 1)
             .max_width(px(220.0))
             .selected_index(current_ix)
             .children(tabs)
@@ -239,7 +240,7 @@ fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Any
     }
     let ink = ink(cx);
     let key = app.download_key(DownloadTarget::SenseVoice);
-    let busy = app.downloading.get(&key).copied();
+    let busy = app.download_percent(&key);
 
     let mut bar = div()
         .id("hotword-model-banner")
@@ -321,8 +322,9 @@ pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
 
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
+    let dirty = app.hotword_dirty();
     let mut row = div().flex().items_center().gap(px(space::S2));
-    if app.hotword_dirty {
+    if dirty {
         row = row.child(
             div()
                 .text_size(px(fs::META))
@@ -333,12 +335,12 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let save = btn::primary("hotwords-save")
         .icon(IconName::Save)
         .label(t(L::HW_SAVE))
-        .tooltip(if app.hotword_dirty {
+        .tooltip(if dirty {
             t(L::SAVE_SHORTCUT)
         } else {
             t(L::S_NO_CHANGES)
         })
-        .disabled(!app.hotword_dirty)
+        .disabled(!dirty)
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_hotwords(cx)));
     row.child(save).into_any_element()
 }
@@ -411,7 +413,7 @@ fn rename_popover(app: &OneAsrApp, id: &str, name: &str, cx: &mut Context<OneAsr
         .filter(|(group_id, _)| group_id == id)
         .map(|(_, state)| state.clone());
     let open = input.is_some();
-    let can_delete = app.hotwords.groups.len() > 1;
+    let can_delete = app.hotword_store().groups.len() > 1;
     let id_open = id.to_owned();
     let on_open = cx.listener(move |this, open: &bool, window, cx| {
         if *open {
@@ -424,7 +426,6 @@ fn rename_popover(app: &OneAsrApp, id: &str, name: &str, cx: &mut Context<OneAsr
     let delete: ClickHandler =
         std::rc::Rc::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
-            this.hotword_rename = None;
             this.request_remove_hotword_group_of(&id_delete, window, cx);
         }));
     let escape = std::rc::Rc::new(cx.listener(|this, ev: &KeyDownEvent, _, cx| {

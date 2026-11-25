@@ -165,12 +165,12 @@ fn row(
 ) -> AnyElement {
     let lang = oneasr_core::i18n::ui_lang();
     let active = match id.kind() {
-        ModelKind::Asr => app.settings.selected_asr_id() == id,
-        ModelKind::Align => app.settings.selected_aligner_id() == id,
+        ModelKind::Asr => app.settings().selected_asr_id() == id,
+        ModelKind::Align => app.settings().selected_aligner_id() == id,
         ModelKind::Hotword => false,
     };
     let dir = app.model_home_dir(id);
-    let percent = app.downloading.get(id.as_str()).copied();
+    let percent = app.download_percent(id.as_str());
     let status = oneasr_core::asr::model_dir_status(id, &dir);
 
     let (state_text, state_fg) = match percent {
@@ -299,7 +299,7 @@ fn row(
 
     // 低频动作收进「…」：行内只留星标、下载、打开目录这三下最常用的。
     type MenuHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-    let custom_dir = app.settings.model_dir_is_custom(id);
+    let custom_dir = app.settings().model_dir_is_custom(id);
     let pick: MenuHandler =
         Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_model_dir(id, cx)));
     let reset: MenuHandler =
@@ -329,16 +329,7 @@ fn row(
         }),
     );
 
-    let lift = app
-        .models_hover
-        .get(id.as_str())
-        .copied()
-        .unwrap_or(crate::app::ModelRowLift {
-            lifted: false,
-            epoch: 0,
-            since: std::time::Instant::now(),
-            from: 0.0,
-        });
+    let lift = app.model_row_lift(id);
     let (lifted, epoch) = (lift.lifted, lift.epoch);
     let aria = format!("{} · {state_text}", name);
 

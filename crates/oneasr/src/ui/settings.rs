@@ -20,7 +20,7 @@ use crate::ui::btn;
 
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    let dirty = app.settings_dirty;
+    let dirty = app.settings_dirty();
     let mut row = div().flex().items_center().gap(px(space::S2)).child(
         btn::ghost("settings-manual")
             .small()
@@ -72,7 +72,7 @@ pub fn context(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 
 pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    let s = &app.settings;
+    let s = app.settings();
 
     let general = section(
         &ink,
@@ -521,7 +521,8 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
     let ink = ink(cx);
     let version = crate::ui::chrome::APP_VERSION;
 
-    let (label, primary, enabled, hint) = match &app.update {
+    let update = app.update_state();
+    let (label, primary, enabled, hint) = match update {
         UpdateState::Idle => (
             t(L::UPDATE_CHECK).to_owned(),
             false,
@@ -553,8 +554,8 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
             crate::i18n::update_failed(reason, oneasr_core::i18n::ui_lang()),
         ),
     };
-    let available = matches!(app.update, UpdateState::Available { .. });
-    let url = match &app.update {
+    let available = matches!(update, UpdateState::Available { .. });
+    let url = match update {
         UpdateState::Available { url, .. } => url.clone(),
         _ => String::new(),
     };
@@ -573,7 +574,7 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         }
     }));
 
-    let hue = if matches!(app.update, UpdateState::Failed(_)) {
+    let hue = if matches!(update, UpdateState::Failed(_)) {
         ink.warn
     } else {
         ink.muted

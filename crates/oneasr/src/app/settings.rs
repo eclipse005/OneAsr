@@ -1,0 +1,563 @@
+use std::path::PathBuf;
+
+use gpui_kit::*;
+use oneasr_core::ModelId;
+use oneasr_core::settings::Settings;
+
+use crate::app::confirm::{Confirm, ConfirmKind};
+use crate::app::effects::{AppCommand, AppEffects};
+use crate::app::hotwords::HotwordState;
+use crate::app::{Notice, OneAsrApp};
+use crate::i18n::L;
+use crate::ui::setup::SetupState;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UpdateState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available { tag: String, url: String },
+    Failed(oneasr_core::update::UpdateError),
+}
+
+// Asr / Aligner 变体由设置页/单测使用，生产路径优先用 DirTarget::Model。
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirTarget {
+    Asr,
+    Aligner,
+    Output,
+    /// 模型屏的「选择目录…」：指定给具体某个模型，不要求它是当前默认。
+    Model(ModelId),
+}
+
+impl DirTarget {
+    pub fn label(self) -> &'static str {
+        match self {
+            DirTarget::Asr => crate::i18n::t(L::S_ASR_DIR),
+            DirTarget::Aligner => crate::i18n::t(L::S_ALIGN_DIR),
+            DirTarget::Model(id) => id.label(oneasr_core::i18n::ui_lang()),
+            DirTarget::Output => crate::i18n::t(L::S_OUTPUT_DIR),
+        }
+    }
+}
+
+pub(super) fn apply_dir_pick(settings: &mut Settings, target: DirTarget, path: PathBuf) {
+    match target {
+        DirTarget::Asr => {
+            settings.set_asr_dir(path);
+        }
+        DirTarget::Aligner => {
+            settings.set_aligner_dir(path);
+        }
+        DirTarget::Output => {
+            settings.output_dir = path;
+            settings.save_next_to_source = false;
+        }
+        DirTarget::Model(id) => settings.set_model_dir(id, path),
+    }
+}
+
+pub(super) fn settings_load_failed(report: &oneasr_core::SettingsLoadReport) -> bool {
+    report.read_error.is_some() || report.parse_error.is_some()
+}
+
+pub(super) fn log_settings_report(report: &oneasr_core::SettingsLoadReport) {
+    if !report.is_notable() {
+        return;
+    }
+    let path = report
+        .config_path
+        .as_ref()
+        .map_or_else(|| "<none>".to_string(), |p| p.display().to_string());
+    let mut line = format!("settings load report: path={path} found={}", report.found);
+    if let Some(e) = &report.read_error {
+        line.push_str(&format!(" read_error={e}"));
+    }
+    if let Some(e) = &report.parse_error {
+        line.push_str(&format!(" parse_error={e}"));
+    }
+    if !report.repairs.is_empty() {
+        line.push_str(&format!(" repairs={:?}", report.repairs));
+    }
+    crate::crashlog::log_warn(line);
+}
+
+fn restore_saved_settings(current: &mut Settings, saved: &Settings) {
+    *current = saved.clone();
+}
+
+pub(crate) struct SettingsState {
+    current: Settings,
+    snapshot: Settings,
+    dirty: bool,
+    update: UpdateState,
+}
+
+impl SettingsState {
+    pub(crate) fn load() -> (Self, Option<Notice>) {
+        let (settings, report) = Settings::load_with_report();
+        log_settings_report(&report);
+        oneasr_core::i18n::set_ui_lang(settings.resolved_ui_language());
+        let notice = settings_load_failed(&report)
+            .then(|| Notice::warn(crate::i18n::t(L::SETTINGS_LOAD_FAILED)));
+        (Self::from_settings(settings), notice)
+    }
+
+    pub(crate) fn from_settings(settings: Settings) -> Self {
+        Self {
+            snapshot: settings.clone(),
+            current: settings,
+            dirty: false,
+            update: UpdateState::Idle,
+        }
+    }
+
+    pub(crate) fn current(&self) -> &Settings {
+        &self.current
+    }
+
+    #[cfg(test)]
+    pub(crate) fn snapshot(&self) -> &Settings {
+        &self.snapshot
+    }
+
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub(crate) fn update_state(&self) -> &UpdateState {
+        &self.update
+    }
+
+    pub(crate) fn mutate(&mut self, f: impl FnOnce(&mut Settings)) {
+        f(&mut self.current);
+        self.dirty = true;
+    }
+
+    pub(crate) fn save_raw(&mut self) -> Result<(), String> {
+        self.current.save()?;
+        oneasr_core::i18n::set_ui_lang(self.current.resolved_ui_language());
+        self.snapshot = self.current.clone();
+        self.dirty = false;
+        Ok(())
+    }
+
+    pub(crate) fn save_with_hotwords(&mut self, hotwords: &mut HotwordState) -> AppEffects {
+        let hotwords_dirty = hotwords.is_dirty();
+        let settings_result = self.current.save();
+        let hotwords_result = if hotwords_dirty {
+            Some(hotwords.save_raw())
+        } else {
+            None
+        };
+        let settings_ok = settings_result.is_ok();
+        let mut effects = AppEffects::notify();
+        if settings_ok {
+            self.snapshot = self.current.clone();
+            self.dirty = false;
+            effects.sync_ui_lang = true;
+            effects.sync_worker = true;
+        }
+        let notice = match (settings_result, hotwords_result) {
+            (Ok(_), Some(Err(err))) => {
+                Notice::error(crate::i18n::half_commit_hotwords_failed(&err))
+            }
+            (Err(err), Some(Ok(_))) => {
+                Notice::error(crate::i18n::half_commit_settings_failed(&err))
+            }
+            (Err(err), _) => Notice::error(err),
+            (Ok(_), _) => {
+                effects.beep = Some(crate::sfx::Sfx::Click);
+                Notice::ok(crate::i18n::t(L::SETTINGS_SAVED_OK))
+            }
+        };
+        effects.with_notice(notice)
+    }
+
+    pub(crate) fn discard(&mut self) -> AppEffects {
+        restore_saved_settings(&mut self.current, &self.snapshot);
+        self.dirty = false;
+        let mut effects = AppEffects::notice(Notice::info(crate::i18n::t(L::SETTINGS_DISCARDED)));
+        effects.sync_ui_lang = true;
+        effects
+    }
+
+    pub(crate) fn request_reset_default(&self) -> Confirm {
+        Confirm {
+            kind: ConfirmKind::ResetSettings,
+            title: crate::i18n::t(L::RESET_SETTINGS_TITLE).to_owned(),
+            body: crate::i18n::t(L::RESET_SETTINGS_BODY).to_owned(),
+            primary: crate::i18n::t(L::RESET_SETTINGS_OK).to_owned(),
+            secondary: None,
+            cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
+            primary_danger: true,
+            secondary_danger: false,
+        }
+    }
+
+    pub(crate) fn reset_default(&mut self) -> AppEffects {
+        let keep_ui = self.current.ui_language.clone();
+        self.current = Settings::default();
+        self.current.ui_language = keep_ui;
+        self.current.normalize();
+        self.dirty = true;
+        AppEffects::notice(Notice::info(crate::i18n::t(L::DEFAULTS_RESTORED)))
+    }
+
+    pub(crate) fn apply_dir_pick(&mut self, target: DirTarget, path: PathBuf) -> AppEffects {
+        let per_model = matches!(target, DirTarget::Model(_));
+        apply_dir_pick(&mut self.current, target, path);
+        if per_model {
+            let mut effects = AppEffects::notify();
+            match self.current.save() {
+                Ok(_) => {
+                    self.snapshot = self.current.clone();
+                    effects.sync_worker = true;
+                    effects.notice = Some(Notice::ok(crate::i18n::t(L::PATH_UPDATED)));
+                }
+                Err(err) => {
+                    effects.notice = Some(Notice::error(err));
+                }
+            }
+            effects
+        } else {
+            self.dirty = true;
+            AppEffects::notice(Notice::info(crate::i18n::t(L::PATH_UPDATED)))
+        }
+    }
+
+    pub(crate) fn reset_model_dir(&mut self, id: ModelId) -> AppEffects {
+        if self.dirty {
+            return AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST)));
+        }
+        self.current.reset_model_dir(id);
+        let mut effects = AppEffects::notify();
+        match self.current.save() {
+            Ok(_) => {
+                self.snapshot = self.current.clone();
+                effects.sync_worker = true;
+                effects.notice = Some(Notice::ok(crate::i18n::t(L::MODELS_DIR_RESET)));
+            }
+            Err(err) => {
+                effects.notice = Some(Notice::error(err));
+            }
+        }
+        effects
+    }
+
+    pub(crate) fn set_default_model(&mut self, id: ModelId) -> AppEffects {
+        if id.kind() == oneasr_core::ModelKind::Hotword {
+            return AppEffects::default();
+        }
+        if self.dirty {
+            return AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST)));
+        }
+        match id.kind() {
+            oneasr_core::ModelKind::Asr => self.current.select_asr_model(id),
+            oneasr_core::ModelKind::Align => self.current.select_aligner_model(id),
+            oneasr_core::ModelKind::Hotword => return AppEffects::default(),
+        }
+        let mut effects = AppEffects::notify();
+        match self.current.save() {
+            Ok(_) => {
+                self.snapshot = self.current.clone();
+                effects.sync_worker = true;
+                effects.beep = Some(crate::sfx::Sfx::Click);
+                effects.notice = Some(Notice::ok(crate::i18n::models_default_set(
+                    id.label(oneasr_core::i18n::ui_lang()),
+                )));
+            }
+            Err(err) => {
+                effects.notice = Some(Notice::error(err));
+            }
+        }
+        effects
+    }
+
+    pub(crate) fn apply_setup_draft(&mut self, draft: &SetupState) -> Result<AppEffects, Notice> {
+        self.current.language = oneasr_core::lang::normalize_source_language(&draft.language);
+        self.current.output_srt = draft.output_srt;
+        self.current.output_txt = draft.output_txt;
+        self.current.output_ass = draft.output_ass;
+        self.current.select_asr_model(draft.effective_asr());
+        self.current.select_aligner_model(draft.aligner);
+        match self.current.save() {
+            Ok(_) => {
+                self.snapshot = self.current.clone();
+                self.dirty = false;
+                let mut effects = AppEffects::notify();
+                effects.sync_worker = true;
+                Ok(effects)
+            }
+            Err(err) => Err(Notice::error(err)),
+        }
+    }
+
+    pub(crate) fn finish_setup(&mut self) -> Result<AppEffects, Notice> {
+        self.current.welcome_done = true;
+        match self.current.save() {
+            Ok(_) => {
+                self.snapshot = self.current.clone();
+                self.dirty = false;
+                Ok(AppEffects::notice(Notice::ok(crate::i18n::t(
+                    L::WELCOME_DONE,
+                ))))
+            }
+            Err(err) => Err(Notice::error(err)),
+        }
+    }
+
+    pub(crate) fn begin_check_update(&mut self) -> AppEffects {
+        if self.update == UpdateState::Checking {
+            return AppEffects::default();
+        }
+        self.update = UpdateState::Checking;
+        AppEffects::command(AppCommand::CheckUpdate)
+    }
+
+    pub(crate) fn apply_update_result(
+        &mut self,
+        result: Result<oneasr_core::update::UpdateStatus, oneasr_core::update::UpdateError>,
+    ) {
+        self.update = match result {
+            Ok(oneasr_core::update::UpdateStatus::UpToDate(_)) => UpdateState::UpToDate,
+            Ok(oneasr_core::update::UpdateStatus::Newer { tag, url }) => {
+                UpdateState::Available { tag, url }
+            }
+            Err(reason) => UpdateState::Failed(reason),
+        };
+    }
+
+    pub(crate) fn request_clear_task_log() -> Confirm {
+        Confirm {
+            kind: ConfirmKind::ClearTaskLog,
+            title: crate::i18n::t(L::LOG_CLEAR_TITLE).to_owned(),
+            body: crate::i18n::t(L::LOG_CLEAR_DESC).to_owned(),
+            primary: crate::i18n::t(L::S_LOG_CLEAR).to_owned(),
+            secondary: None,
+            cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
+            primary_danger: true,
+            secondary_danger: false,
+        }
+    }
+}
+
+impl OneAsrApp {
+    pub(crate) fn settings(&self) -> &Settings {
+        self.settings.current()
+    }
+
+    pub(crate) fn settings_dirty(&self) -> bool {
+        self.settings.is_dirty()
+    }
+
+    pub(crate) fn update_state(&self) -> &UpdateState {
+        self.settings.update_state()
+    }
+
+    pub(crate) fn copy_config_path(&mut self, cx: &mut Context<Self>) {
+        let path = oneasr_core::paths::settings_path().display().to_string();
+        let effects = AppEffects::notice(Notice::ok(crate::i18n::t(L::PATH_COPIED)))
+            .with_command(AppCommand::CopyClipboard(path));
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn check_update(&mut self, cx: &mut Context<Self>) {
+        let effects = self.settings.begin_check_update();
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn open_release_page(&mut self, url: &str, cx: &mut Context<Self>) {
+        self.apply_effects(AppEffects::command(AppCommand::OpenUrl(url.to_owned())), cx);
+    }
+
+    pub(crate) fn open_task_log(&mut self, cx: &mut Context<Self>) {
+        let path = crate::crashlog::log_path();
+        self.apply_effects(AppEffects::command(AppCommand::OpenPath(path)), cx);
+    }
+
+    pub(crate) fn reveal_task_log(&mut self, cx: &mut Context<Self>) {
+        let path = crate::crashlog::log_path();
+        self.apply_effects(AppEffects::command(AppCommand::RevealPath(path)), cx);
+    }
+
+    pub(crate) fn request_clear_task_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.present_confirm(window, cx, SettingsState::request_clear_task_log());
+    }
+
+    pub(crate) fn clear_task_log(&mut self, cx: &mut Context<Self>) {
+        let path = crate::crashlog::log_path();
+        let notice = match std::fs::write(&path, "") {
+            Ok(()) => Notice::ok(crate::i18n::t(L::LOG_CLEARED)),
+            Err(err) => Notice::error(crate::i18n::log_clear_failed(&err.to_string())),
+        };
+        self.apply_effects(AppEffects::notice(notice), cx);
+    }
+
+    pub(crate) fn update_settings(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Settings),
+    ) {
+        self.settings.mutate(f);
+        cx.notify();
+    }
+
+    pub(crate) fn settings_save(&mut self, cx: &mut Context<Self>) {
+        let effects = self.settings.save_with_hotwords(&mut self.hotwords);
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn settings_discard(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let effects = self.settings.discard();
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn request_reset_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let confirm = self.settings.request_reset_default();
+        self.present_confirm(window, cx, confirm);
+    }
+
+    pub(crate) fn settings_reset_default(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let effects = self.settings.reset_default();
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn pick_dir(&mut self, target: DirTarget, cx: &mut Context<Self>) {
+        if self.picking {
+            return;
+        }
+        self.picking = true;
+        self.apply_effects(AppEffects::command(AppCommand::PickDir(target)), cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DirTarget, SettingsState, UpdateState, apply_dir_pick, restore_saved_settings,
+        settings_load_failed,
+    };
+    use crate::app::NoticeKind;
+    use oneasr_core::ModelId;
+    use oneasr_core::settings::Settings;
+    use std::path::PathBuf;
+
+    #[test]
+    fn picking_a_model_folder_remembers_it_per_model() {
+        let mut s = Settings::default();
+        let small = ModelId::Qwen3Asr06B;
+        let large = ModelId::Qwen3Asr17B;
+        s.select_asr_model(small);
+        let small_dir = PathBuf::from("D:/models/asr-0.6b");
+        apply_dir_pick(&mut s, DirTarget::Asr, small_dir.clone());
+        assert_eq!(s.asr_dir_for(small), small_dir);
+
+        s.select_asr_model(large);
+        let large_dir = PathBuf::from("D:/models/asr-1.7b");
+        apply_dir_pick(&mut s, DirTarget::Asr, large_dir.clone());
+        assert_eq!(
+            s.asr_dir_for(small),
+            small_dir,
+            "换尺寸后上一个尺寸的目录丢了"
+        );
+        assert_eq!(s.asr_dir_for(large), large_dir);
+
+        s.select_asr_model(small);
+        assert_eq!(s.asr_model_dir, small_dir);
+
+        let align = ModelId::QwenAlignUltra;
+        s.select_aligner_model(align);
+        let align_dir = PathBuf::from("D:/models/align");
+        apply_dir_pick(&mut s, DirTarget::Aligner, align_dir.clone());
+        assert_eq!(s.aligner_dir_for(align), align_dir);
+    }
+
+    #[test]
+    fn settings_load_failures_are_distinct_from_repairs() {
+        let mut settings = oneasr_core::SettingsLoadReport::default();
+        settings.repairs.push("old -> new".into());
+        assert!(!settings_load_failed(&settings));
+        settings.parse_error = Some("bad json".into());
+        assert!(settings_load_failed(&settings));
+    }
+
+    #[test]
+    fn settings_discard_restores_the_saved_baseline_more_than_once() {
+        let saved = Settings {
+            sound: true,
+            ui_language: "en".into(),
+            ..Default::default()
+        };
+        let mut current = saved.clone();
+        current.sound = false;
+        current.ui_language = "zh".into();
+
+        restore_saved_settings(&mut current, &saved);
+        assert!(current.sound, "第一次放弃没有恢复提示音");
+        assert_eq!(current.ui_language, "en");
+
+        current.sound = false;
+        current.ui_language = "zh".into();
+        restore_saved_settings(&mut current, &saved);
+        assert!(current.sound, "第二次放弃没有恢复提示音");
+        assert_eq!(current.ui_language, "en");
+    }
+
+    #[test]
+    fn settings_state_blocks_default_model_switch_while_dirty() {
+        let mut st = SettingsState::from_settings(Settings::default());
+        st.mutate(|s| s.sound = !s.sound);
+        assert!(st.is_dirty());
+
+        let fx = st.set_default_model(ModelId::Qwen3Asr17B);
+        assert_eq!(fx.notice.as_ref().map(|n| n.kind), Some(NoticeKind::Warn));
+        assert_eq!(
+            st.current().selected_asr_id(),
+            Settings::default().selected_asr_id(),
+            "设置脏态下切换默认模型不该改内存选择"
+        );
+    }
+
+    #[test]
+    fn settings_state_reset_preserves_ui_language_and_marks_dirty() {
+        let initial = Settings {
+            ui_language: "en".into(),
+            asr_batch: 8,
+            ..Default::default()
+        };
+        let mut st = SettingsState::from_settings(initial);
+
+        let fx = st.reset_default();
+        assert!(st.is_dirty());
+        assert_eq!(st.current().ui_language, "en");
+        assert_eq!(st.current().asr_batch, Settings::default().asr_batch);
+        assert_eq!(fx.notice.as_ref().map(|n| n.kind), Some(NoticeKind::Info));
+
+        let fx_discard = st.discard();
+        assert!(!st.is_dirty());
+        assert!(fx_discard.sync_ui_lang);
+        assert_eq!(st.current().asr_batch, 8);
+    }
+
+    #[test]
+    fn update_state_transitions_only_once_while_checking() {
+        let mut st = SettingsState::from_settings(Settings::default());
+        let fx = st.begin_check_update();
+        assert_eq!(*st.update_state(), UpdateState::Checking);
+        assert_eq!(fx.commands.len(), 1);
+
+        let dup = st.begin_check_update();
+        assert!(dup.commands.is_empty(), "检查进行中不能重复发请求");
+
+        st.apply_update_result(Ok(oneasr_core::update::UpdateStatus::Newer {
+            tag: "v9.9.9".into(),
+            url: "https://example.com".into(),
+        }));
+        assert!(matches!(
+            st.update_state(),
+            UpdateState::Available { tag, .. } if tag == "v9.9.9"
+        ));
+    }
+}

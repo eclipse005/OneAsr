@@ -305,7 +305,7 @@ impl OneAsrApp {
                     Screen::Settings => settings::render(self, window, cx),
                     Screen::Hotwords => hotwords::render(self, window, cx),
                     Screen::Stats => stats::render(self, window, cx),
-                    Screen::History => history::render(self, window, cx),
+                    Screen::History => self.history_view().clone().into_any_element(),
                     Screen::Models => models::render(self, window, cx),
                     Screen::Guide => guide::render(self, window, cx),
                 };

@@ -131,13 +131,7 @@ fn main() {
             let (handle, _view) = gpui_kit::open_window(options, cx, move |window, cx| {
                 let app = cx.new(|cx| {
                     let mut app = OneAsrApp::new(cx, initial);
-                    if force_setup {
-                        app.setup =
-                            Some(crate::ui::setup::SetupState::from_settings(&app.settings));
-                    }
-                    if let Some(screen) = screen {
-                        app.screen = screen;
-                    }
+                    app.init_cli_overrides(force_setup, screen);
                     if app.screen == ui::Screen::Hotwords {
                         app.ensure_hotword_input(window, cx);
                     }
@@ -148,7 +142,7 @@ fn main() {
                         app.run_first(cx);
                     }
                     app.focus.focus(window, cx);
-                    if app.setup.is_none() && app.screen == ui::Screen::Queue {
+                    if !app.in_setup() && app.screen == ui::Screen::Queue {
                         app.queue_focus.focus(window, cx);
                     }
                     app
@@ -167,7 +161,7 @@ fn main() {
                     window.on_window_should_close(cx, move |window, cx| {
                         let to_tray = weak
                             .upgrade()
-                            .map(|app| app.read_with(cx, |app, _| app.settings.close_to_tray))
+                            .map(|app| app.read_with(cx, |app, _| app.settings().close_to_tray))
                             .unwrap_or(false);
                         match crate::shell::close_action(to_tray) {
                             crate::shell::CloseAction::ToTray => {
