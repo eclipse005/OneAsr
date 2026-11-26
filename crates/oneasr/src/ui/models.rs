@@ -694,7 +694,14 @@ fn hotword_strip_card(
                         .items_center()
                         .gap(px(space::S2))
                         .child(title_with_info(id.label(lang), id, false, ink))
-                        .child(fact_badge(t(L::MODELS_BADGE_ZH_ONLY), ink)),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(space::S1))
+                                .child(fact_badge(t(L::MODELS_BADGE_ZH), ink))
+                                .child(fact_badge(t(L::MODELS_BADGE_HOTWORD_USE), ink)),
+                        ),
                 )
                 .child(
                     div()

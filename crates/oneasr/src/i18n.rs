@@ -382,7 +382,8 @@ pub mod L {
     pub const MODELS_BADGE_ACCURATE: Str = Str::new("高精度", "High accuracy");
     pub const MODELS_BADGE_SCRIPT_ALIGN: Str = Str::new("文稿匹配", "Script align");
     pub const MODELS_BADGE_WHOLE_SCRIPT: Str = Str::new("整段文稿", "Whole script");
-    pub const MODELS_BADGE_ZH_ONLY: Str = Str::new("仅中文 · Qwen", "Chinese · Qwen");
+    pub const MODELS_BADGE_ZH: Str = Str::new("中文", "Chinese");
+    pub const MODELS_BADGE_HOTWORD_USE: Str = Str::new("热词", "Hotwords");
     pub const MODELS_FLUID_NATIVE_TS: Str = Str::new("时间轴", "Timestamps");
     pub const MODELS_FLUID_NATIVE_TS_HINT: Str = Str::new(
         "开启后直接输出词级时间轴，无需外挂时间轴模型",
