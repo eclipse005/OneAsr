@@ -114,7 +114,11 @@ fn active_stack_bar(app: &OneAsrApp, ink: &Ink) -> Div {
     let sv_ready = app.model_ready(ModelId::SenseVoiceSmall);
 
     let (align_dot, align_text) = if s.uses_native_timestamps() {
-        (ink.accent, t(L::ENGINE_NATIVE_TIMING).to_owned())
+        // 时间轴由 ASR 自己出：写「模型自带」等于没说，直接报真正产时间轴的模型。
+        (
+            if asr_ready { ink.success } else { ink.warn },
+            asr.label(lang).to_owned(),
+        )
     } else {
         (
             if align_ready { ink.success } else { ink.warn },
@@ -273,13 +277,13 @@ fn asr_family_card(
     match base {
         ModelId::Qwen3Asr06B => {
             badges = badges
-                .child(fact_badge(t(L::MODELS_BADGE_11_LANGS), ink))
+                .child(fact_badge(t(L::MODELS_BADGE_30_LANGS), ink))
                 .child(fact_badge(t(L::MODELS_BADGE_HOTWORD), ink))
                 .child(fact_badge(t(L::MODELS_BADGE_LIGHT), ink));
         }
         ModelId::Qwen3Asr17B => {
             badges = badges
-                .child(fact_badge(t(L::MODELS_BADGE_11_LANGS), ink))
+                .child(fact_badge(t(L::MODELS_BADGE_30_LANGS), ink))
                 .child(fact_badge(t(L::MODELS_BADGE_HOTWORD), ink))
                 .child(fact_badge(t(L::MODELS_BADGE_ACCURATE), ink));
         }
@@ -555,7 +559,8 @@ fn align_card(
         }
         ModelId::OmniAsrCtc300M => {
             badges = badges
-                .child(fact_badge(t(L::MODELS_BADGE_MULTI_LANG), ink))
+                .child(fact_badge(t(L::MODELS_BADGE_1600_LANGS), ink))
+                .child(fact_badge(t(L::MODELS_BADGE_SCRIPT_ALIGN), ink))
                 .child(fact_badge(t(L::MODELS_BADGE_WHOLE_SCRIPT), ink));
         }
         _ => {}

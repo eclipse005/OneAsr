@@ -107,6 +107,9 @@ fn transcript_from(out: fluid_speech_pro::api::Transcript) -> Transcript {
         raw_output: out.text,
         stop_reason: StopReason::Eos,
         words: Some(words),
+        // Fluid 不回报检测到的语种：`reports_language` 就是 false，
+        // 搭 ForcedAligner Ultra 时拿不到逐段语种提示。
+        detected_language: None,
     }
 }
 

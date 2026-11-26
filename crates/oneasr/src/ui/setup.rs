@@ -96,12 +96,15 @@ pub(crate) fn recommended_asr_for_language(lang: &str) -> ModelId {
     }
 }
 
-/// Fluid 关闭自带时间轴后若遇到 Qwen 时间轴模型不认的欧语或 auto，默认推荐 CTC。
-pub(crate) fn recommended_aligner_for(asr_base: ModelId, lang: &str) -> ModelId {
-    if asr_base == ModelId::FluidSpeechPro && !ModelId::QwenAlignUltra.supports_language(lang) {
-        ModelId::OmniAsrCtc300M
-    } else {
+/// 对齐模型的推荐：只要当前语种不在 ForcedAligner Ultra 的 11 种里，就推 CTC。
+///
+/// 这与 ASR 是谁无关：选泰语 / 越南语 / 阿拉伯语 / 印尼语时，光换 ASR 选不到能用
+/// 的对齐模型，而 CTC 的 1600+ 语种不需要语言提示，能直接接住。
+pub(crate) fn recommended_aligner_for(_asr_base: ModelId, lang: &str) -> ModelId {
+    if ModelId::QwenAlignUltra.supports_language(lang) {
         ModelId::default_aligner()
+    } else {
+        ModelId::OmniAsrCtc300M
     }
 }
 
@@ -536,6 +539,10 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .gap(px(space::S2))
         .max_w(px(760.0));
 
+    // 折叠区的数量从注册表算：写死过的 `(+18)` 在语种表变长后就过期了。
+    let extra_count =
+        oneasr_core::lang::ALL_LANGUAGES.len() - oneasr_core::lang::SOURCE_LANGUAGES.len();
+
     for lang in oneasr_core::lang::SOURCE_LANGUAGES {
         let active = lang.id == selected;
         let id = lang.id;
@@ -561,9 +568,9 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             btn::ghost("setup-more-langs")
                 .small()
                 .label(if show_all_eu {
-                    t(L::SETUP_LESS_LANGS)
+                    t(L::SETUP_LESS_LANGS).to_owned()
                 } else {
-                    t(L::SETUP_MORE_LANGS)
+                    i18n::setup_more_langs(extra_count)
                 })
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.setup_toggle_more_eu_languages(cx)
@@ -923,7 +930,11 @@ fn done_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let align_text = if setup.needs_aligner() {
         setup.aligner.label(oneasr_core::i18n::ui_lang()).to_owned()
     } else if setup.uses_native_timestamps() {
-        t(L::ENGINE_NATIVE_TIMING).to_owned()
+        // 时间轴由这个 ASR 自己出，摘要里就该写它，不写「模型自带」。
+        setup
+            .effective_asr()
+            .label(oneasr_core::i18n::ui_lang())
+            .to_owned()
     } else {
         t(L::SETUP_NOT_NEEDED).to_owned()
     };
@@ -1397,6 +1408,72 @@ mod tests {
                 "{lang} 应推荐 Qwen3-ASR 0.6B"
             );
         }
+    }
+
+    #[test]
+    fn languages_outside_the_aligner_eleven_recommend_qwen_plus_ctc() {
+        // 泰语 / 越南语 / 阿拉伯语 / 印尼语 / 印地语都不在 ForcedAligner Ultra 的
+        // 11 种里，也都不是 Fluid 的语种：第一步选它们就该推「Qwen3-ASR + CTC」。
+        for lang in ["th", "vi", "ar", "id", "hi"] {
+            assert_eq!(
+                super::recommended_asr_for_language(lang),
+                ModelId::Qwen3Asr06B,
+                "{lang} 应推荐 Qwen3-ASR 0.6B"
+            );
+            assert_eq!(
+                super::recommended_aligner_for(ModelId::Qwen3Asr06B, lang),
+                ModelId::OmniAsrCtc300M,
+                "{lang} 应推荐 omniASR-CTC 300M"
+            );
+        }
+
+        // 11 种之内的语种仍然推 ForcedAligner Ultra。
+        for lang in ["zh", "en", "ja", "ko", "fr", "ru"] {
+            assert_eq!(
+                super::recommended_aligner_for(ModelId::Qwen3Asr06B, lang),
+                ModelId::QwenAlignUltra,
+                "{lang} 仍用 ForcedAligner Ultra"
+            );
+        }
+
+        // 推荐只看「对齐模型认不认」，不看 ASR 是谁：Fluid 那一批欧语同理。
+        assert_eq!(
+            super::recommended_aligner_for(ModelId::FluidSpeechPro, "nl"),
+            ModelId::OmniAsrCtc300M
+        );
+        assert_eq!(
+            super::recommended_aligner_for(ModelId::FluidSpeechPro, "de"),
+            ModelId::QwenAlignUltra
+        );
+
+        // 第一步选泰语后，整条向导自己就能走到「Qwen3-ASR 0.6B + CTC」。
+        let mut s = state();
+        s.language = "th".into();
+        s.asr_base = super::recommended_asr_for_language(&s.language);
+        assert_eq!(s.recommended_asr(), ModelId::Qwen3Asr06B);
+        assert_eq!(s.recommended_aligner(), ModelId::OmniAsrCtc300M);
+        assert!(s.needs_aligner(), "出字幕就要一个时间轴模型");
+    }
+
+    #[test]
+    fn the_more_languages_label_counts_the_registry() {
+        let extra =
+            oneasr_core::lang::ALL_LANGUAGES.len() - oneasr_core::lang::SOURCE_LANGUAGES.len();
+        assert_eq!(extra, 28, "39 条注册表减去前 11 条主语言");
+
+        // 两种语言的标签都只差动词，`(+N)` 那段是共通的，所以不用切界面语言。
+        let label = crate::i18n::setup_more_langs(extra);
+        assert!(label.contains("(+28)"), "{label}");
+        assert!(
+            !label.contains("(+18)"),
+            "展开区数量必须从注册表算，不能再写死：{label}"
+        );
+
+        // 展开的正是主语言之后的那一段：数量与标签必须对得上。
+        assert_eq!(
+            oneasr_core::lang::ALL_LANGUAGES[oneasr_core::lang::SOURCE_LANGUAGES.len()..].len(),
+            extra
+        );
     }
 
     #[test]

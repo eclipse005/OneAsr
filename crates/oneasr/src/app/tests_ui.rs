@@ -684,4 +684,107 @@ mod tests {
             "展开后浮层应保持打开态"
         );
     }
+
+    /// 底栏第二格（时间轴）必须报「这一趟真正出时间轴的那一方」。
+    ///
+    /// 自带时间轴的模型（Fluid Speech Pro）以前显示「模型自带」，用户看不出到底是
+    /// 谁在产时间轴；现在直接报那个转写模型本身，驻留 / 就绪 / 缺失理由全都跟着它。
+    #[gpui_kit::test]
+    fn status_bar_timing_slot_reports_the_real_provider(cx: &mut TestAppContext) {
+        use crate::i18n::{L, t};
+        use gpui_kit::Context;
+        use oneasr_core::ModelId;
+        use oneasr_core::i18n::ui_lang;
+
+        let app = fresh_app(cx);
+        let lang = ui_lang();
+        let fluid_dir = cx.update(|cx| app.read(cx).model_home_dir(ModelId::FluidSpeechPro));
+        let align_dir = cx.update(|cx| app.read(cx).model_home_dir(ModelId::QwenAlignUltra));
+
+        // 直接改当前设置：`set_fluid_native_timestamps` 在草稿脏的时候会拒绝，
+        // 这里要连着 `output_*` 一起摆出三个现场。
+        let set = |app: &mut OneAsrApp, cx: &mut Context<OneAsrApp>, fluid_on: bool, srt: bool| {
+            app.update_settings(cx, |s| {
+                s.asr_model = ModelId::FluidSpeechPro.as_str().into();
+                s.asr_model_dir = fluid_dir.clone();
+                s.aligner_model = ModelId::QwenAlignUltra.as_str().into();
+                s.aligner_model_dir = align_dir.clone();
+                s.fluid_native_timestamps = fluid_on;
+                s.output_srt = srt;
+                s.output_ass = false;
+                s.output_txt = !srt;
+            });
+        };
+
+        // Fluid + 自带时间轴 + 要 SRT：第二格就是 Fluid 自己。
+        cx.update(|cx| app.update(cx, |app, cx| set(app, cx, true, true)));
+        let (asr, align) = cx.update(|cx| app.read(cx).engine_status());
+        assert_eq!(align.label, ModelId::FluidSpeechPro.label(lang));
+        assert_eq!(align.label, asr.label, "第二格报的就是这个转写模型本身");
+        assert!(
+            align.skipped.is_none(),
+            "自带时间轴不是「不参与」：时间轴有人在做"
+        );
+        assert_eq!(align.ready, asr.ready, "就绪与否跟着 ASR 自己");
+        assert_eq!(
+            align.reason, asr.reason,
+            "缺模型时给 ASR 的理由，不是对齐模型的"
+        );
+
+        // 关掉开关：回到外挂对齐模型。
+        cx.update(|cx| app.update(cx, |app, cx| set(app, cx, false, true)));
+        let (_, align) = cx.update(|cx| app.read(cx).engine_status());
+        assert_eq!(align.label, ModelId::QwenAlignUltra.label(lang));
+        assert!(
+            align.skipped.is_none(),
+            "关掉自带时间轴后由对齐模型出时间轴"
+        );
+
+        // 纯 TXT：这一趟根本没有时间轴可出。
+        cx.update(|cx| app.update(cx, |app, cx| set(app, cx, true, false)));
+        let (_, align) = cx.update(|cx| app.read(cx).engine_status());
+        assert_eq!(
+            align.skipped.as_deref(),
+            Some(t(L::ENGINE_SKIPPED)),
+            "纯 TXT 时第二格是「不参与」"
+        );
+        assert_eq!(
+            align.label,
+            ModelId::QwenAlignUltra.label(lang),
+            "不参与时仍报对齐模型名"
+        );
+        assert!(!align.ready);
+    }
+
+    /// Qwen3-ASR + ForcedAligner Ultra：11 种语言，但 auto 在（逐段交接语种）。
+    #[gpui_kit::test]
+    fn language_picker_offers_auto_for_qwen_with_the_forced_aligner(cx: &mut TestAppContext) {
+        use oneasr_core::ModelId;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.set_default_model(ModelId::Qwen3Asr06B, cx);
+                app.set_default_model(ModelId::QwenAlignUltra, cx);
+            });
+        });
+        let avail = cx.update(|cx| app.read(cx).settings().available_languages());
+        assert_eq!(avail.ids, oneasr_core::lang::QWEN_ALIGN_LANGUAGE_IDS);
+        assert!(avail.supports_auto, "Qwen 自己会检测，并交给对齐模型");
+
+        // 切成纯 TXT：不再外挂对齐，30 种都还在。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.update_settings(cx, |s| {
+                    s.output_srt = false;
+                    s.output_ass = false;
+                    s.output_txt = true;
+                });
+            });
+        });
+        let avail = cx.update(|cx| app.read(cx).settings().available_languages());
+        assert_eq!(avail.ids, oneasr_core::lang::QWEN_ASR_LANGUAGE_IDS);
+        assert!(avail.supports_auto);
+    }
 }

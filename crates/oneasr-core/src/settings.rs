@@ -2036,12 +2036,15 @@ mod tests {
     fn available_languages_follow_the_selected_models() {
         let s = Settings::default();
         let langs = s.available_languages();
-        assert_eq!(langs.ids, crate::lang::QWEN_LANGUAGE_IDS);
-        assert!(!langs.supports_auto);
+        assert_eq!(langs.ids, crate::lang::QWEN_ALIGN_LANGUAGE_IDS);
+        assert!(
+            langs.supports_auto,
+            "Qwen3-ASR 自己会检测，并把语种交给 ForcedAligner Ultra"
+        );
         assert!(langs.contains("zh"));
-        assert!(!langs.contains("nl"), "Qwen 不认识荷兰语");
+        assert!(!langs.contains("nl"), "Qwen 对齐模型不认识荷兰语");
 
-        // 文稿匹配只过对齐模型：CTC 打轴时 29 种 + auto 都在。
+        // 文稿匹配只过对齐模型：CTC 打轴时 39 种 + auto 都在。
         let mut s = s;
         s.select_aligner_model(ModelId::OmniAsrCtc300M);
         let transcript = s.available_languages_for_transcript();
@@ -2058,17 +2061,54 @@ mod tests {
     }
 
     #[test]
+    fn fluid_pairing_bounds_the_language_set_by_the_timestamps_switch() {
+        let mut s = Settings {
+            asr_model: crate::model::FLUID_SPEECH_PRO.into(),
+            language: "en".into(),
+            ..Settings::default()
+        };
+        // 自带时间轴：只看 Fluid 自己，25 种 + auto。
+        assert!(s.uses_native_timestamps(), "Fluid 默认开着自带时间轴");
+        assert_eq!(s.available_languages().ids, crate::lang::FLUID_LANGUAGE_IDS);
+        assert!(s.available_languages().supports_auto);
+
+        // 关掉开关 + 外挂 Qwen 对齐：只剩双方都认的 7 种，auto 也收回。
+        s.fluid_native_timestamps = false;
+        s.select_aligner_model(ModelId::QwenAlignUltra);
+        let paired = s.available_languages();
+        assert_eq!(
+            paired.ids,
+            ["en", "fr", "de", "it", "es", "pt", "ru"],
+            "Fluid 搭 ForcedAligner Ultra 只剩 7 种"
+        );
+        assert!(
+            !paired.supports_auto,
+            "Fluid 交不出检测到的语种，auto 必须收回"
+        );
+
+        // 换成 CTC 对齐：25 种还在，auto 也回来（CTC 自己认 auto）。
+        s.select_aligner_model(ModelId::OmniAsrCtc300M);
+        let ctc = s.available_languages();
+        assert_eq!(ctc.ids, crate::lang::FLUID_LANGUAGE_IDS);
+        assert!(ctc.supports_auto);
+        assert!(
+            s.needs_external_aligner(None),
+            "关掉自带时间轴就得外挂对齐模型"
+        );
+    }
+
+    #[test]
     fn reconcile_language_falls_back_when_the_models_cannot_take_it() {
         let mut s = Settings {
-            language: "nl".into(),
+            language: "uk".into(),
             ..Settings::default()
         };
         assert_eq!(
             s.reconcile_language_for_models(),
-            Some("zh".to_string()),
-            "荷兰语不在 Qwen 的 11 种里，要落到默认语种"
+            Some("auto".to_string()),
+            "乌克兰语不在 Qwen 的 30 种里，就落到可用集合的默认语种（Qwen 能自动识别）"
         );
-        assert_eq!(s.language, "zh");
+        assert_eq!(s.language, "auto");
         assert_eq!(
             s.reconcile_language_for_models(),
             None,
@@ -2082,14 +2122,30 @@ mod tests {
         assert_eq!(ok.reconcile_language_for_models(), None);
         assert_eq!(ok.language, "ja", "合法的语种不得被动");
 
+        // 对齐模型不认、但 ASR 认的语种也不算合法：交集才是界。
+        let mut nl = Settings {
+            language: "nl".into(),
+            ..Settings::default()
+        };
+        assert_eq!(nl.reconcile_language_for_models(), Some("auto".to_string()));
+
+        // 换成 CTC 当对齐模型时荷兰语合法，不需要再改。
+        let mut nl_ctc = Settings {
+            language: "nl".into(),
+            ..Settings::default()
+        };
+        nl_ctc.select_aligner_model(ModelId::OmniAsrCtc300M);
+        assert_eq!(nl_ctc.reconcile_language_for_models(), None);
+        assert_eq!(nl_ctc.language, "nl");
+
         // normalize 也会走这一步，并且留一条 note。
         let mut noisy = Settings {
-            language: "nl".into(),
+            language: "uk".into(),
             ..Settings::default()
         };
         let mut notes = Vec::new();
         noisy.normalize_with_notes(&mut notes);
-        assert_eq!(noisy.language, "zh");
+        assert_eq!(noisy.language, "auto");
         assert!(
             notes.iter().any(|n| n.contains("language unsupported")),
             "{notes:?}"
@@ -2136,26 +2192,36 @@ mod tests {
         assert!(s.can_start_for("zh").is_ok(), "{:?}", s.can_start_for("zh"));
         assert!(s.can_start_for("ja").is_ok(), "Qwen 认日语");
 
+        // `uk` 不在 Qwen3-ASR 的 30 种里：这一步就得算到转写模型头上。
         let err = crate::i18n::with_ui_lang(crate::i18n::UiLang::Zh, || {
-            s.can_start_for("nl").unwrap_err()
+            s.can_start_for("uk").unwrap_err()
         });
-        assert!(err.contains("nl"), "报错要点名是哪个语种：{err}");
+        assert!(err.contains("uk"), "报错要点名是哪个语种：{err}");
         assert!(
             err.contains("Qwen3-ASR 0.6B"),
             "报错要点名是哪个模型：{err}"
         );
 
         let err_en = crate::i18n::with_ui_lang(crate::i18n::UiLang::En, || {
-            s.can_start_for("nl").unwrap_err()
+            s.can_start_for("uk").unwrap_err()
         });
         assert!(
             err_en.contains("not supported") && err_en.contains("Qwen3-ASR 0.6B"),
             "{err_en}"
         );
 
+        // `nl` 则反过来：Qwen3-ASR 认荷兰语，拦住它的是 ForcedAligner Ultra。
+        let err_aligner = crate::i18n::with_ui_lang(crate::i18n::UiLang::Zh, || {
+            s.can_start_for("nl").unwrap_err()
+        });
+        assert!(
+            err_aligner.contains("ForcedAligner Ultra"),
+            "锅要算到只会 11 种的对齐模型头上：{err_aligner}"
+        );
+
         // can_start 只是拿设置里的语种调它：同一个语种在两边同样被拒。
         let mut s = s.clone();
-        s.language = "nl".into();
+        s.language = "uk".into();
         assert!(s.can_start().is_err());
         s.language = "zh".into();
         assert!(s.can_start().is_ok(), "{:?}", s.can_start());

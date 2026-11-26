@@ -408,6 +408,24 @@ fn ms_of(started: std::time::Instant) -> u64 {
     started.elapsed().as_millis() as u64
 }
 
+/// 一段定稿时要记哪个语种。
+///
+/// auto 模式（`force_lang == "auto"`）下强制语种不是一种语言，不能原样落盘：
+/// 模型自报了就直接用它的（换成 Qwen 的英文名，下游对齐模型与 CTC 的日文切词
+/// 都吃这个），模型没报则保留 `auto`，由对齐层退到它自己的默认切分。
+fn segment_lang(force_lang: &str, report: &Transcript) -> String {
+    if !crate::lang::is_auto_language(force_lang) {
+        return force_lang.to_string();
+    }
+    report
+        .detected_language
+        .as_deref()
+        .map(str::trim)
+        .filter(|detected| !detected.is_empty())
+        .map(to_qwen_language_label)
+        .unwrap_or_else(|| force_lang.to_string())
+}
+
 /// 从 `start` 起连续还没落账的段，最多 `limit` 段。不足 2 段时没有东西可并。
 fn remove_owned_wavs(paths: &[PathBuf], master: &Path) {
     for path in paths {
@@ -1209,8 +1227,13 @@ impl<'a> Pipeline<'a> {
         ));
         work.add_stage_ms(AsrStage::LoadingAsr.key(), ms_of(load_start));
         // 语种提示的格式跟架构走：Qwen 只认它那套英文名（`Chinese`），
-        // Fluid 收的是语言 key（`zh`）。
+        // Fluid 收的是语言 key（`zh`）。auto 模式不编一个具体语种：Qwen 拿
+        // `auto` 时 `options_for` 根本不会带语种（走它自己的检测），而逐段定稿时
+        // 用的是模型自报的那个语种（见 `segment_lang`）。
         let force_lang = match self.settings.selected_asr_id().adapter() {
+            AdapterKind::QwenAsr if crate::lang::is_auto_language(&self.settings.language) => {
+                crate::lang::LANG_AUTO.to_string()
+            }
             AdapterKind::QwenAsr => to_qwen_language_label(&self.settings.language),
             AdapterKind::FluidSpeech
             | AdapterKind::QwenAligner
@@ -1479,7 +1502,7 @@ impl<'a> Pipeline<'a> {
             start: chunk.start as f64,
             end: chunk.end as f64,
             text,
-            lang: force_lang.to_string(),
+            lang: segment_lang(force_lang, report),
             words,
         };
         work.commit_bytes(
@@ -1570,7 +1593,7 @@ impl<'a> Pipeline<'a> {
                         start: lo as f64,
                         end: hi as f64,
                         text: piece,
-                        lang: force_lang.to_string(),
+                        lang: segment_lang(force_lang, &report),
                         // 拆开重解的那几段没有词级时间轴：出口退到整段一个词。
                         words: None,
                     })
@@ -2197,6 +2220,7 @@ mod tests {
             raw_output: text.to_string(),
             stop_reason: StopReason::Eos,
             words: None,
+            detected_language: None,
         }
     }
 
@@ -2206,7 +2230,37 @@ mod tests {
             raw_output: "ああ".to_string(),
             stop_reason: StopReason::MaxTokens,
             words: None,
+            detected_language: None,
         }
+    }
+
+    #[test]
+    fn segment_lang_hands_the_detected_language_downstream() {
+        // 非 auto：照抄强制语种（已经是 Qwen 的英文名）。
+        let forced = ok_transcript("x");
+        assert_eq!(segment_lang("Japanese", &forced), "Japanese");
+
+        // auto + 模型自报了日语：落盘的就是英文名，对齐模型才认得。
+        let detected = Transcript {
+            detected_language: Some("ja".into()),
+            ..ok_transcript("x")
+        };
+        assert_eq!(segment_lang(crate::lang::LANG_AUTO, &detected), "Japanese");
+
+        // 模型报的是名字而不是 key，同样归一。
+        let by_name = Transcript {
+            detected_language: Some(" Thai ".into()),
+            ..ok_transcript("x")
+        };
+        assert_eq!(segment_lang("auto", &by_name), "Thai");
+
+        // auto 但模型没报：保留 auto，交给对齐层自己退到默认切分。
+        assert_eq!(segment_lang(crate::lang::LANG_AUTO, &forced), "auto");
+        let blank = Transcript {
+            detected_language: Some("  ".into()),
+            ..ok_transcript("x")
+        };
+        assert_eq!(segment_lang(crate::lang::LANG_AUTO, &blank), "auto");
     }
 
     #[test]

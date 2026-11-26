@@ -40,6 +40,7 @@ pub struct FakeProvider {
     tokens: Vec<AlignedToken>,
     align_progress_total: usize,
     align_inputs: Arc<Mutex<Vec<String>>>,
+    align_languages: Arc<Mutex<Vec<String>>>,
 
     asr_contexts: Arc<Mutex<Vec<Option<String>>>>,
 
@@ -50,6 +51,9 @@ pub struct FakeProvider {
     /// 自带时间轴的 ASR（Fluid Speech Pro）每次解码交回的词级时间轴：
     /// 相对本段音频起点的秒数，跟真实引擎的 `Transcript::words` 同形状。
     native_words: Option<Vec<AlignedToken>>,
+
+    /// 假 ASR 自报的检测语种（Qwen3-ASR 的 auto 路径），归一后的 key。
+    detected_language: Option<String>,
 }
 
 impl FakeProvider {
@@ -61,17 +65,26 @@ impl FakeProvider {
             tokens,
             align_progress_total: 0,
             align_inputs: Arc::new(Mutex::new(Vec::new())),
+            align_languages: Arc::new(Mutex::new(Vec::new())),
             asr_contexts: Arc::new(Mutex::new(Vec::new())),
             asr_degeneration: None,
             asr_fail_chunk: None,
             asr_cancel_after: None,
             native_words: None,
+            detected_language: None,
         }
     }
 
     /// 让假 ASR 像自带时间轴的模型那样交回词级时间轴。
     pub fn with_native_words(mut self, words: Vec<AlignedToken>) -> Self {
         self.native_words = Some(words);
+        self
+    }
+
+    /// 让假 ASR 像 Qwen3-ASR 那样自报检测到的语种（`auto` 模式下管线会把它
+    /// 交给下游对齐模型）。
+    pub fn with_detected_language(mut self, lang: impl Into<String>) -> Self {
+        self.detected_language = Some(lang.into());
         self
     }
 
@@ -105,6 +118,11 @@ impl FakeProvider {
         self.align_inputs.lock().unwrap().clone()
     }
 
+    /// 每次 `align` 收到的语种提示，按调用顺序。
+    pub fn align_languages(&self) -> Vec<String> {
+        self.align_languages.lock().unwrap().clone()
+    }
+
     pub fn asr_contexts(&self) -> Vec<Option<String>> {
         self.asr_contexts.lock().unwrap().clone()
     }
@@ -126,6 +144,7 @@ impl EngineProvider for FakeProvider {
             fail_chunk: self.asr_fail_chunk,
             cancel_after: self.asr_cancel_after.clone(),
             native_words: self.native_words.clone(),
+            detected_language: self.detected_language.clone(),
             seen: AtomicUsize::new(0),
         }))
     }
@@ -136,6 +155,7 @@ impl EngineProvider for FakeProvider {
             log: self.log.clone(),
             tokens: self.tokens.clone(),
             inputs: self.align_inputs.clone(),
+            languages: self.align_languages.clone(),
             progress_total: self.align_progress_total,
         }))
     }
@@ -173,6 +193,7 @@ struct FakeAsr {
     fail_chunk: Option<usize>,
     cancel_after: Option<(crate::asr::CancelToken, usize)>,
     native_words: Option<Vec<AlignedToken>>,
+    detected_language: Option<String>,
     seen: AtomicUsize,
 }
 
@@ -202,6 +223,7 @@ impl AsrEngine for FakeAsr {
                 raw_output: FAKE_DEGENERATE_RAW.into(),
                 stop_reason: StopReason::MaxTokens,
                 words: None,
+                detected_language: self.detected_language.clone(),
             });
         }
         Ok(Transcript {
@@ -209,6 +231,7 @@ impl AsrEngine for FakeAsr {
             raw_output: self.text.clone(),
             stop_reason: StopReason::Eos,
             words: self.native_words.clone(),
+            detected_language: self.detected_language.clone(),
         })
     }
 
@@ -275,6 +298,7 @@ struct FakeAligner {
     log: EngineLog,
     tokens: Vec<AlignedToken>,
     inputs: Arc<Mutex<Vec<String>>>,
+    languages: Arc<Mutex<Vec<String>>>,
 
     progress_total: usize,
 }
@@ -287,6 +311,10 @@ impl Aligner for FakeAligner {
     ) -> Result<Vec<AlignedToken>, EngineError> {
         self.log.push("aligner.align");
         self.inputs.lock().unwrap().push(req.text.to_string());
+        self.languages
+            .lock()
+            .unwrap()
+            .push(req.language.to_string());
         if let Some(sink) = on_progress {
             for done in 1..=self.progress_total {
                 sink(done, self.progress_total);

@@ -1110,7 +1110,13 @@ fn cmd_asr_chunk(args: &[String]) -> Result<(), i32> {
         eprintln!("{}", i18n::load_asr_failed(&e.to_string()));
         1
     })?;
+    // `auto` 不能交给 Qwen 当语种名字（它只认 30 个具体名字），也不能被换成
+    // 默认语种：把 `LANG_AUTO` 原样传下去，`options_for` 就不带语种提示，
+    // 这才是库的原生自动检测路径。
     let force_lang = match settings.selected_asr_id().adapter() {
+        AdapterKind::QwenAsr if oneasr_core::lang::is_auto_language(&settings.language) => {
+            oneasr_core::lang::LANG_AUTO.to_string()
+        }
         AdapterKind::QwenAsr => oneasr_core::lang::to_qwen_language_label(&settings.language),
         AdapterKind::FluidSpeech
         | AdapterKind::QwenAligner

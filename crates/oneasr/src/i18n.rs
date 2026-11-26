@@ -21,7 +21,6 @@ pub mod L {
     pub const ENGINE_ASR: Str = Str::new("转写", "ASR");
     pub const ENGINE_ALIGN: Str = Str::new("时间轴", "Align");
     pub const ENGINE_SKIPPED: Str = Str::new("不参与", "not used");
-    pub const ENGINE_NATIVE_TIMING: Str = Str::new("模型自带", "built-in");
     pub const ENGINE_READY: Str = Str::new("就绪", "ready");
     pub const ENGINE_NO_MODEL: Str = Str::new("模型缺失", "model missing");
     pub const ENGINE_MODEL_PARTIAL: Str = Str::new("模型不完整", "model incomplete");
@@ -358,8 +357,8 @@ pub mod L {
         "Subtitle timing and transcript matching, one default",
     );
     pub const MODELS_GROUP_ALIGN_HINT_NATIVE: Str = Str::new(
-        "当前转写模型自带时间轴；以下模型仅在关闭自带时间轴或文稿匹配时使用",
-        "Active ASR includes word timings; used only when built-in timings are off or for transcript matching",
+        "当前转写模型已开启时间轴输出；以下模型仅在关闭该开关或文稿匹配时使用",
+        "Active ASR outputs timestamps directly; used only when disabled or for transcript matching",
     );
     pub const MODELS_GROUP_HOTWORD: Str = Str::new("热词模型", "Hotword model");
     pub const MODELS_GROUP_HOTWORD_HINT: Str = Str::new(
@@ -373,20 +372,22 @@ pub mod L {
     pub const MODELS_VARIANT_FP16: Str = Str::new("FP16", "FP16");
     pub const MODELS_BADGE_11_LANGS: Str = Str::new("11 语", "11 langs");
     pub const MODELS_BADGE_25_LANGS: Str = Str::new("25 语", "25 langs");
-    pub const MODELS_BADGE_MULTI_LANG: Str = Str::new("多语种", "Multilingual");
+    pub const MODELS_BADGE_30_LANGS: Str = Str::new("30 语", "30 langs");
+    pub const MODELS_BADGE_1600_LANGS: Str = Str::new("1600+ 语", "1,600+ langs");
     pub const MODELS_BADGE_HOTWORD: Str = Str::new("支持热词", "Hotwords");
-    pub const MODELS_BADGE_NATIVE_TIMING: Str = Str::new("自带时间轴", "Built-in timing");
+    pub const MODELS_BADGE_NATIVE_TIMING: Str = Str::new("内置时间轴", "Built-in timing");
     pub const MODELS_BADGE_LIGHT: Str = Str::new("轻量", "Light");
     pub const MODELS_BADGE_ACCURATE: Str = Str::new("高精度", "High accuracy");
     pub const MODELS_BADGE_PER_CHAR: Str = Str::new("10 ms 逐字", "10 ms per word");
+    pub const MODELS_BADGE_SCRIPT_ALIGN: Str = Str::new("文稿匹配", "Script align");
     pub const MODELS_BADGE_WHOLE_SCRIPT: Str = Str::new("整段文稿", "Whole script");
     pub const MODELS_BADGE_ZH_ONLY: Str = Str::new("仅中文 · Qwen", "Chinese · Qwen");
-    pub const MODELS_FLUID_NATIVE_TS: Str = Str::new("自带时间轴", "Built-in timestamps");
+    pub const MODELS_FLUID_NATIVE_TS: Str = Str::new("时间轴", "Timestamps");
     pub const MODELS_FLUID_NATIVE_TS_HINT: Str = Str::new(
-        "开启后直接使用模型词级时间轴，无需外挂时间轴模型",
-        "Use Fluid's built-in word timings and skip the external aligner",
+        "开启后直接输出词级时间轴，无需外挂时间轴模型",
+        "Output word-level timestamps directly without an external aligner",
     );
-    pub const MODELS_FLUID_CLEAN: Str = Str::new("精简口语 (Clean)", "Clean speech");
+    pub const MODELS_FLUID_CLEAN: Str = Str::new("口语净化", "Clean speech");
     pub const MODELS_FLUID_CLEAN_HINT: Str = Str::new(
         "自动去除口头禅与重复词，输出更整洁的字幕文本",
         "Remove filler words and repetitions for cleaner transcripts",
@@ -418,7 +419,7 @@ pub mod L {
     pub const MODELS_INFO_TIMING: Str = Str::new("时间戳", "Timestamps");
     pub const MODELS_INFO_QUANT: Str = Str::new("量化版", "Quantized");
     pub const MODELS_TIMING_NATIVE: Str = Str::new(
-        "模型自带词级时间轴（可切换为外挂时间轴模型）",
+        "内置词级时间轴（可切换为外挂时间轴模型）",
         "Built-in word timings (or switch to an external aligner)",
     );
     pub const MODELS_TIMING_FROM_ALIGNER: Str =
@@ -571,16 +572,16 @@ pub mod L {
     pub const MODEL_COL_TRAIT: Str = Str::new("特点", "What stands out");
     pub const MODEL_LANGS: Str = Str::new("语言", "Languages");
     pub const MODEL_LANGS_ASR: Str = Str::new(
-        "11 种：中英粤日韩法德意西葡俄",
-        "11: zh en yue ja ko fr de it es pt ru",
+        "30 种语言（中英粤日韩及欧亚多语种）",
+        "30 languages (zh en yue ja ko & Eurasian)",
     );
     pub const MODEL_LANGS_CTC: Str = Str::new(
-        "同上 11 种，不需语言提示",
-        "Same 11, no language hint needed",
+        "1600+ 种语言，无需语言提示",
+        "1,600+ languages, no language hint needed",
     );
     pub const MODEL_LANGS_ALIGN: Str = Str::new(
-        "同上 11 种，跟随识别语言",
-        "Same 11; follows the task language",
+        "11 种：中英粤日韩法德意西葡俄",
+        "11: zh en yue ja ko fr de it es pt ru",
     );
     pub const MODEL_LANGS_SV: Str = Str::new("5 种：中粤英日韩", "5: zh yue en ja ko");
     pub const MODEL_LANGS_FLUID: Str = Str::new(
@@ -608,8 +609,8 @@ pub mod L {
         "Footage full of Chinese proper nouns",
     );
     pub const MODEL_FIT_FLUID: Str = Str::new(
-        "自带词级时间轴，无需外挂时间轴模型 · CC BY 4.0",
-        "Native word timings, no separate aligner · CC BY 4.0",
+        "内置词级时间轴，无需外挂时间轴模型 · CC BY 4.0",
+        "Built-in word timings, no separate aligner · CC BY 4.0",
     );
     pub const MODEL_SIZE: Str = Str::new("体积", "Size");
     pub const MODEL_USAGE: Str = Str::new("用途", "Use");
@@ -629,7 +630,7 @@ pub mod L {
     pub const MODEL_QWEN_ALIGN_SUMMARY: Str = Str::new("边界细到 10 ms", "10 ms boundaries");
     pub const MODEL_SENSEVOICE_SUMMARY: Str = Str::new("轻量，多语种", "Light and multilingual");
     pub const MODEL_FLUID_SUMMARY: Str = Str::new(
-        "多语种，自带词级时间轴",
+        "多语种，内置词级时间轴",
         "Multilingual, built-in word timing",
     );
     pub const GUIDE_RESTART_SETUP: Str = Str::new("重新引导", "Rerun setup");
@@ -907,7 +908,7 @@ pub mod L {
         "设为新任务的默认识别语言；之后在队列里可按文件单独修改。",
         "Sets the default source language for new tasks. You can override it per file in the queue.",
     );
-    pub const SETUP_MORE_LANGS: Str = Str::new("更多语言 (+18)", "More languages (+18)");
+    pub const SETUP_MORE_LANGS: Str = Str::new("更多语言", "More languages");
     pub const SETUP_LESS_LANGS: Str = Str::new("收起更多语言", "Show fewer languages");
     pub const SETUP_STEP_NAME_LANGUAGE: Str = Str::new("识别语言", "Language");
     pub const SETUP_STEP_NAME_FORMATS: Str = Str::new("字幕格式", "Output formats");
@@ -965,8 +966,8 @@ pub mod L {
         "More accurate, for long audio, meetings and noisy rooms",
     );
     pub const SETUP_ASR_FLUID_DESC: Str = Str::new(
-        "支持 25 种语言，自带时间轴，不用另装时间轴模型",
-        "25 languages; timings come from the model itself, no aligner needed",
+        "25 种语言，内置词级时间轴，不用另装时间轴模型",
+        "25 languages, built-in word timings, no separate aligner needed",
     );
     pub const SETUP_ALIGN_HINT: Str = Str::new(
         "用于为字幕生成精确时间轴；两个模型定位不同，可按使用习惯二选一。",
@@ -1061,6 +1062,13 @@ pub fn queue_blocked(short: &str) -> String {
             format!("Models are not ready ({short}). Choose a folder or download weights first.")
         }
     }
+}
+
+/// Setup 第一步「更多语言 (+N)」的标签：额外语种数由注册表算出，不手写。
+/// 手写过的 `(+18)` 在注册表从 29 长到 39 时就过期了。
+/// 两种语言的括号段一样，语序不需要分支。
+pub fn setup_more_langs(extra: usize) -> String {
+    format!("{} (+{extra})", t(L::SETUP_MORE_LANGS))
 }
 
 pub fn saved_all(n: usize) -> String {

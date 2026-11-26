@@ -35,9 +35,18 @@ const fn lang(
     }
 }
 
-/// Qwen3-ASR 的 11 种语言（`SOURCE_LANGUAGES` 的同一批）。
-pub const QWEN_LANGUAGE_IDS: &[&str] = &[
+/// Qwen3 强制对齐（ForcedAligner Ultra）的 11 种语言，与 `SOURCE_LANGUAGES` 同一批。
+/// 别把它和下面的 ASR 名单混用：对齐模型只认这 11 种，喂表外语言它会直接报错。
+pub const QWEN_ALIGN_LANGUAGE_IDS: &[&str] = &[
     "zh", "en", "yue", "ja", "ko", "fr", "de", "it", "es", "pt", "ru",
+];
+
+/// Qwen3-ASR 的 30 种语言：上面 11 种，加上 Fluid 那批里的 9 种欧洲语言，
+/// 再加 `ar/id/th/vi/tr/hi/ms/fil/fa/mk`。顺序与
+/// `qwen3-asr-wgpu/src/prompt.rs` 的 `SUPPORTED_LANGUAGES` 同集合（单测对账）。
+pub const QWEN_ASR_LANGUAGE_IDS: &[&str] = &[
+    "zh", "en", "yue", "ja", "ko", "fr", "de", "it", "es", "pt", "ru", "nl", "pl", "cs", "sv",
+    "da", "fi", "el", "hu", "ro", "ar", "id", "th", "vi", "tr", "hi", "ms", "fil", "fa", "mk",
 ];
 
 /// 即将接入的 Fluid Speech Pro 的 25 种欧洲语言：`en/fr/de/it/es/pt/ru` 再加 18 种。
@@ -49,7 +58,7 @@ pub const FLUID_LANGUAGE_IDS: &[&str] = &[
 /// SenseVoice 粗转写（热词召回）认识的语言。
 pub const SENSEVOICE_LANGUAGE_IDS: &[&str] = &["zh", "yue", "en", "ja", "ko"];
 
-const ALL_LANGUAGES_TABLE: [SourceLanguage; 29] = [
+const ALL_LANGUAGES_TABLE: [SourceLanguage; 39] = [
     lang(
         "zh",
         "中文",
@@ -85,9 +94,20 @@ const ALL_LANGUAGES_TABLE: [SourceLanguage; 29] = [
     lang("mt", "MT", "Malti", "马耳他语", "Maltese"),
     lang("sk", "SK", "Slovenčina", "斯洛伐克语", "Slovak"),
     lang("sl", "SL", "Slovenščina", "斯洛文尼亚语", "Slovenian"),
+    lang("ar", "AR", "العربية", "阿拉伯语", "Arabic"),
+    lang("id", "ID", "Bahasa Indonesia", "印尼语", "Indonesian"),
+    lang("th", "TH", "ไทย", "泰语", "Thai"),
+    lang("vi", "VI", "Tiếng Việt", "越南语", "Vietnamese"),
+    lang("tr", "TR", "Türkçe", "土耳其语", "Turkish"),
+    lang("hi", "HI", "हिन्दी", "印地语", "Hindi"),
+    lang("ms", "MS", "Bahasa Melayu", "马来语", "Malay"),
+    lang("fil", "FIL", "Filipino", "菲律宾语", "Filipino"),
+    lang("fa", "FA", "فارسی", "波斯语", "Persian"),
+    lang("mk", "MK", "Македонски", "马其顿语", "Macedonian"),
 ];
 
-/// 语言注册表全表（29 种），顺序就是界面上的展示顺序。
+/// 语言注册表全表（39 种），顺序就是界面上的展示顺序。
+/// 前 11 条是 `SOURCE_LANGUAGES`（对齐模型那 11 种），其余折叠在「更多语言」里。
 pub const ALL_LANGUAGES: &[SourceLanguage] = &ALL_LANGUAGES_TABLE;
 
 /// 常量的切片下标还不是 const 操作，用一个 const fn 取前 N 条。
@@ -98,7 +118,7 @@ const fn head_languages<const N: usize>(
     head
 }
 
-/// 设置页与任务行下拉框当前的 11 种语言（Qwen3-ASR 的语种集）。
+/// 设置页与任务行下拉框的 11 种主语言（Qwen3 强制对齐的语种集）。
 /// 保留它只为兼容现有界面；改成按模型动态取用 `available_languages()`。
 pub const SOURCE_LANGUAGES: &[SourceLanguage] = head_languages::<11>(ALL_LANGUAGES);
 
@@ -158,13 +178,23 @@ pub fn to_lang_key(raw: &str) -> String {
         "sk" | "slovak" => "sk".into(),
         "sl" | "slovenian" => "sl".into(),
         "ar" | "arabic" => "ar".into(),
+        "id" | "indonesian" => "id".into(),
         "th" | "thai" => "th".into(),
+        "vi" | "vietnamese" => "vi".into(),
+        "tr" | "turkish" => "tr".into(),
+        "hi" | "hindi" => "hi".into(),
+        "ms" | "malay" => "ms".into(),
+        "fil" | "tl" | "filipino" | "tagalog" => "fil".into(),
+        "fa" | "persian" | "farsi" => "fa".into(),
+        "mk" | "macedonian" => "mk".into(),
         other => other.to_string(),
     }
 }
 
-/// Qwen3-ASR 的 prompt 只认这几个英文名。它和 `display.en` 不是一回事
-/// （中文是 `Chinese` 而不是 `Chinese (Mandarin)`），所以单独成表。
+/// Qwen3-ASR 的 prompt 只认这几个英文名（`QWEN_ASR_LANGUAGE_IDS` 的 30 条一一对应）。
+/// 它和 `display.en` 不是一回事（中文是 `Chinese` 而不是 `Chinese (Mandarin)`），
+/// 所以单独成表。`qwen3-asr-wgpu` 的 `SUPPORTED_LANGUAGES` 少一个名字就报错，
+/// 单测拿它的公开清单对账。
 fn qwen_prompt_label(key: &str) -> Option<&'static str> {
     Some(match key {
         "zh" => "Chinese",
@@ -178,6 +208,25 @@ fn qwen_prompt_label(key: &str) -> Option<&'static str> {
         "es" => "Spanish",
         "pt" => "Portuguese",
         "ru" => "Russian",
+        "nl" => "Dutch",
+        "pl" => "Polish",
+        "cs" => "Czech",
+        "sv" => "Swedish",
+        "da" => "Danish",
+        "fi" => "Finnish",
+        "el" => "Greek",
+        "hu" => "Hungarian",
+        "ro" => "Romanian",
+        "ar" => "Arabic",
+        "id" => "Indonesian",
+        "th" => "Thai",
+        "vi" => "Vietnamese",
+        "tr" => "Turkish",
+        "hi" => "Hindi",
+        "ms" => "Malay",
+        "fil" => "Filipino",
+        "fa" => "Persian",
+        "mk" => "Macedonian",
         _ => return None,
     })
 }
@@ -217,7 +266,7 @@ mod tests {
 
     #[test]
     fn registry_has_every_language_once_and_in_order() {
-        assert_eq!(ALL_LANGUAGES.len(), 29);
+        assert_eq!(ALL_LANGUAGES.len(), 39);
 
         let mut seen = std::collections::HashSet::new();
         for row in ALL_LANGUAGES {
@@ -232,27 +281,30 @@ mod tests {
         let ids: Vec<&str> = ALL_LANGUAGES.iter().map(|l| l.id).collect();
         assert_eq!(
             &ids[..11],
-            QWEN_LANGUAGE_IDS,
-            "前 11 条必须与 QWEN_LANGUAGE_IDS 同序（界面上的既有顺序）"
+            QWEN_ALIGN_LANGUAGE_IDS,
+            "前 11 条必须与 QWEN_ALIGN_LANGUAGE_IDS 同序（界面上的既有顺序）"
         );
         assert_eq!(
             ids[11..],
             [
                 "nl", "pl", "uk", "cs", "sv", "da", "fi", "el", "hu", "ro", "bg", "hr", "et", "lv",
-                "lt", "mt", "sk", "sl"
+                "lt", "mt", "sk", "sl", "ar", "id", "th", "vi", "tr", "hi", "ms", "fil", "fa",
+                "mk"
             ],
-            "后 18 条是欧洲语言，顺序跟着产品清单"
+            "后 28 条是欧亚语言，顺序跟着产品清单"
         );
     }
 
     #[test]
     fn language_sets_are_subsets_of_the_registry() {
-        assert_eq!(QWEN_LANGUAGE_IDS.len(), 11);
+        assert_eq!(QWEN_ALIGN_LANGUAGE_IDS.len(), 11);
+        assert_eq!(QWEN_ASR_LANGUAGE_IDS.len(), 30);
         assert_eq!(SENSEVOICE_LANGUAGE_IDS.len(), 5);
         assert_eq!(FLUID_LANGUAGE_IDS.len(), 25);
 
         for id in [
-            QWEN_LANGUAGE_IDS,
+            QWEN_ALIGN_LANGUAGE_IDS,
+            QWEN_ASR_LANGUAGE_IDS,
             SENSEVOICE_LANGUAGE_IDS,
             FLUID_LANGUAGE_IDS,
         ]
@@ -262,6 +314,52 @@ mod tests {
             assert!(
                 ALL_LANGUAGES.iter().any(|l| l.id == *id),
                 "{id} 不在 ALL_LANGUAGES 里"
+            );
+        }
+    }
+
+    #[test]
+    fn qwen_asr_list_is_the_aligner_eleven_plus_nineteen() {
+        // 前 11 条必须与对齐模型那 11 种同序：两边是两层关系，不是同一份名单。
+        assert_eq!(&QWEN_ASR_LANGUAGE_IDS[..11], QWEN_ALIGN_LANGUAGE_IDS);
+
+        for id in QWEN_ALIGN_LANGUAGE_IDS {
+            assert!(QWEN_ASR_LANGUAGE_IDS.contains(id), "{id} 该在 ASR 名单里");
+        }
+        for id in ["ar", "id", "th", "vi", "tr", "hi", "ms", "fil", "fa", "mk"] {
+            assert!(QWEN_ASR_LANGUAGE_IDS.contains(&id), "{id} 该在 ASR 名单里");
+            assert!(
+                !QWEN_ALIGN_LANGUAGE_IDS.contains(&id),
+                "{id} 不在对齐模型的 11 种里，别把两份名单混用"
+            );
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        for id in QWEN_ASR_LANGUAGE_IDS {
+            assert!(seen.insert(*id), "{id} 在 Qwen ASR 名单里重复");
+            assert!(!is_auto_language(id), "auto 不是一种语言");
+        }
+    }
+
+    #[test]
+    fn qwen_prompt_names_are_exactly_the_libraries_own_list() {
+        // 真正的骨头：`qwen3-asr-wgpu` 只收它自己那 30 个英文名，
+        // 我们映射错一个名字，带语种的转写就会在运行时报错。
+        let supported = qwen3_asr_wgpu::supported_languages();
+        assert_eq!(QWEN_ASR_LANGUAGE_IDS.len(), supported.len());
+        for id in QWEN_ASR_LANGUAGE_IDS {
+            let label = to_qwen_language_label(id);
+            assert!(
+                supported.contains(&label.as_str()),
+                "{id} 映射成了 {label:?}，不在库支持的清单里：{supported:?}"
+            );
+        }
+        // 反过来也成立：库里的每个名字都该有来源。
+        for name in supported {
+            assert_eq!(
+                qwen_prompt_label(&to_lang_key(name)),
+                Some(*name),
+                "{name} 没有对应回来"
             );
         }
     }
@@ -315,8 +413,8 @@ mod tests {
             source_language_by_id(LANG_AUTO).is_none(),
             "auto 不是注册表里的语言"
         );
-        // Qwen 没有 auto 模式：这里只是把未知键首字母大写（管线不会把 auto 喂给它，
-        // `Settings::reconcile_language_for_models` 会先把它换回一个具体语种）。
+        // `to_qwen_language_label` 只认具体语种：喂它 auto 就把未知键首字母大写。
+        // 管线根本不会把 auto 喂给它——auto 模式下 `options_for` 干脆不带语种提示。
         assert_eq!(to_qwen_language_label("auto"), "Auto");
         for row in ALL_LANGUAGES {
             assert_ne!(row.id, LANG_AUTO);
@@ -369,6 +467,43 @@ mod tests {
             assert_eq!(normalize_source_language(english), id);
             let row = source_language_by_id(id).unwrap_or_else(|| panic!("{id} 不在注册表里"));
             assert_eq!(row.display.en, display_en);
+        }
+    }
+
+    #[test]
+    fn maps_the_new_ten_names_and_codes() {
+        let pairs = [
+            ("ar", "arabic", "Arabic"),
+            ("id", "indonesian", "Indonesian"),
+            ("th", "thai", "Thai"),
+            ("vi", "vietnamese", "Vietnamese"),
+            ("tr", "turkish", "Turkish"),
+            ("hi", "hindi", "Hindi"),
+            ("ms", "malay", "Malay"),
+            ("fil", "filipino", "Filipino"),
+            ("fa", "persian", "Persian"),
+            ("mk", "macedonian", "Macedonian"),
+        ];
+        for (id, english, display_en) in pairs {
+            assert_eq!(to_lang_key(id), id);
+            assert_eq!(to_lang_key(english), id, "{english} 没归到 {id}");
+            assert_eq!(
+                to_lang_key(&format!("{id}-XX")),
+                id,
+                "带地区后缀要按主语言归"
+            );
+            assert_eq!(normalize_source_language(english), id);
+            let row = source_language_by_id(id).unwrap_or_else(|| panic!("{id} 不在注册表里"));
+            assert_eq!(row.display.en, display_en);
+            assert_eq!(to_qwen_language_label(id), display_en);
+        }
+        // 菲律宾语的两种别名都归到同一个 key。
+        for alias in ["tl", "tagalog", "TL-PH"] {
+            assert_eq!(to_lang_key(alias), "fil", "{alias}");
+        }
+        // 波斯语的本地写法 / 别名。
+        for alias in ["farsi", "Farsi"] {
+            assert_eq!(to_lang_key(alias), "fa", "{alias}");
         }
     }
 

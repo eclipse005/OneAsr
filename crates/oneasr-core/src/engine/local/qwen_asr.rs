@@ -38,6 +38,7 @@ impl QwenAsrAdapter {
 
 fn transcript_from(report: TranscribeResult) -> Transcript {
     Transcript {
+        detected_language: detected_language(&report.language),
         text: report.text,
         raw_output: report.raw_output,
         stop_reason: match report.stop_reason {
@@ -49,10 +50,27 @@ fn transcript_from(report: TranscribeResult) -> Transcript {
     }
 }
 
+/// 库交回的语种名（`"Japanese"` / `"Chinese"`）→ 归一后的 key（`"ja"` / `"zh"`）。
+///
+/// 存 key 而不是名字：管线只拿它当「要不要给它配的语种提示」的证据，下游
+/// 真要用名字时会自己经 `to_qwen_language_label` 转一次。空串（模型没报）→ `None`，
+/// 不在这里编一个默认语种。
+fn detected_language(reported: &str) -> Option<String> {
+    let trimmed = reported.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(crate::lang::to_lang_key(trimmed))
+}
+
 fn options_for(req: TranscribeRequest<'_>) -> TranscribeOptions {
-    let mut opts = TranscribeOptions::default()
-        .with_max_new_tokens(req.max_new_tokens)
-        .with_language(req.language.to_string());
+    let mut opts = TranscribeOptions::default().with_max_new_tokens(req.max_new_tokens);
+    // `auto` / 空串一律**不**调 `with_language`：那才是库的原生自动检测路径
+    // （它会把检测到的语种写进 `TranscribeResult::language`，管线靠它给下游
+    // 对齐模型补提示）。写成 `with_language("auto")` 会直接报 unsupported language。
+    if !req.language.trim().is_empty() && !crate::lang::is_auto_language(req.language) {
+        opts = opts.with_language(req.language.to_string());
+    }
     if let Some(context) = req.context.filter(|c| !c.is_empty()) {
         opts = opts.with_context(context.to_string());
     }
@@ -102,9 +120,10 @@ impl AsrEngine for QwenAsrAdapter {
     }
 }
 
-/// 库的逐条结果 → 本项目的 `Transcript`：拷贝三个字段（文本很短），不动原始 `Result`。
+/// 库的逐条结果 → 本项目的 `Transcript`：拷贝四个字段（文本很短），不动原始 `Result`。
 fn transcript_from_ref(report: &TranscribeResult) -> Transcript {
     Transcript {
+        detected_language: detected_language(&report.language),
         text: report.text.clone(),
         raw_output: report.raw_output.clone(),
         stop_reason: match report.stop_reason {
@@ -147,5 +166,54 @@ impl BatchEvents for Bridge<'_> {
 
     fn should_stop(&mut self) -> bool {
         (self.should_stop)()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{detected_language, options_for};
+    use crate::engine::TranscribeRequest;
+    use std::path::Path;
+
+    fn opts(language: &str) -> qwen3_asr_wgpu::TranscribeOptions {
+        options_for(TranscribeRequest {
+            wav: Path::new("chunk.wav"),
+            language,
+            max_new_tokens: 128,
+            context: Some("窦神归来"),
+        })
+    }
+
+    #[test]
+    fn auto_and_blank_leave_the_language_unset() {
+        // 不带语种才是库的原生自动检测路径：检测到的语种会写进
+        // `TranscribeResult::language`，管线靠它给下游对齐模型补提示。
+        assert_eq!(opts("auto").language, None);
+        assert_eq!(opts(" AUTO ").language, None);
+        assert_eq!(opts("").language, None);
+        assert_eq!(opts("   ").language, None);
+    }
+
+    #[test]
+    fn concrete_languages_are_forced_through_untouched() {
+        assert_eq!(opts("Chinese").language.as_deref(), Some("Chinese"));
+        assert_eq!(opts("Thai").language.as_deref(), Some("Thai"));
+        // 库自己会把 code 归一成名字，这里不替它做。
+        assert_eq!(opts("ja").language.as_deref(), Some("ja"));
+
+        // 语种开关不该顺手动到别的东西。
+        let forced = opts("Thai");
+        assert_eq!(forced.max_new_tokens, 128);
+        assert_eq!(forced.context, "窦神归来");
+    }
+
+    #[test]
+    fn detected_language_is_normalised_to_a_key() {
+        assert_eq!(detected_language("Chinese").as_deref(), Some("zh"));
+        assert_eq!(detected_language("Japanese").as_deref(), Some("ja"));
+        assert_eq!(detected_language(" Thai ").as_deref(), Some("th"));
+        // 模型没报就留空：不在这里编一个默认语种。
+        assert_eq!(detected_language(""), None);
+        assert_eq!(detected_language("   "), None);
     }
 }

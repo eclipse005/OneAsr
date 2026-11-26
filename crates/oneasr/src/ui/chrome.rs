@@ -333,6 +333,13 @@ fn dirty_action(cx: &mut Context<OneAsrApp>) -> impl IntoElement {
 fn engines(app: &OneAsrApp, ink: &Ink) -> Div {
     let (asr, align) = app.engine_status();
     let (asr_resident, align_resident) = app.resident();
+    // 自带时间轴的路线里出时间轴的是 ASR 自己，驻留状态也跟着它读：
+    // 否则 Fluid 明明在显存里，底栏却报「ForcedAligner Ultra 就绪」。
+    let align_resident = if app.settings().uses_native_timestamps() {
+        asr_resident
+    } else {
+        align_resident
+    };
     div()
         .flex()
         .items_center()

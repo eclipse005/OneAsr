@@ -36,9 +36,9 @@ pub use engine::{
 };
 pub use hotword::{DEFAULT_HOTWORD_GROUP_ID, GroupLookup, HotwordGroup, HotwordRun, HotwordStore};
 pub use lang::{
-    ALL_LANGUAGES, FLUID_LANGUAGE_IDS, LANG_AUTO, QWEN_LANGUAGE_IDS, SENSEVOICE_LANGUAGE_IDS,
-    SOURCE_LANGUAGES, SourceLanguage, is_auto_language, normalize_source_language,
-    source_language_by_id,
+    ALL_LANGUAGES, FLUID_LANGUAGE_IDS, LANG_AUTO, QWEN_ALIGN_LANGUAGE_IDS, QWEN_ASR_LANGUAGE_IDS,
+    SENSEVOICE_LANGUAGE_IDS, SOURCE_LANGUAGES, SourceLanguage, is_auto_language,
+    normalize_source_language, source_language_by_id,
 };
 pub use media::{
     AUDIO_EXTS, FfmpegSource, MediaKind, VIDEO_EXTS, ffmpeg_source, is_audio_ext, is_video_ext,

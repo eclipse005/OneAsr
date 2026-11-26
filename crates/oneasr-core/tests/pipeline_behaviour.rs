@@ -1174,3 +1174,54 @@ fn resuming_a_native_timestamps_task_keeps_the_native_words() {
         clean.log().entries()
     );
 }
+
+// ---------------------------------------------------------------------------
+// Qwen3-ASR 的自动识别：检测到的语种必须交给下游对齐模型
+// ---------------------------------------------------------------------------
+
+#[test]
+fn auto_detection_hands_the_detected_language_to_the_aligner() {
+    let mut run = Run::new("auto_handoff", false);
+    run.settings.language = "auto".into();
+
+    let provider = FakeProvider::new("日本語のテスト。", tokens()).with_detected_language("ja");
+    let (_stages, result) = run.run(&provider);
+    result.expect("pipeline should succeed");
+
+    assert_eq!(
+        provider.align_languages(),
+        vec!["Japanese".to_string()],
+        "auto 模式下必须把模型自报的语种换成对齐模型认的英文名，而不是把 \"auto\" 交给它"
+    );
+}
+
+#[test]
+fn auto_without_a_detected_language_stays_auto_for_the_aligner() {
+    // 模型这一段没报语种（静音 / 退化重解）：保留 auto，由对齐适配器退到默认切分，
+    // 这一层不该编一个具体语种出来。
+    let mut run = Run::new("auto_no_detect", false);
+    run.settings.language = "auto".into();
+
+    let provider = FakeProvider::new("hello world", tokens());
+    let (_stages, result) = run.run(&provider);
+    result.expect("pipeline should succeed");
+
+    assert_eq!(provider.align_languages(), vec!["auto".to_string()]);
+}
+
+#[test]
+fn a_concrete_language_is_passed_through_without_detection() {
+    // 对照组：明确指定中文时，模型自报什么都不会改变落盘的语种。
+    let mut run = Run::new("forced_language", false);
+    run.settings.language = "zh".into();
+
+    let provider = FakeProvider::new("你好世界。", tokens()).with_detected_language("ja");
+    let (_stages, result) = run.run(&provider);
+    result.expect("pipeline should succeed");
+
+    assert_eq!(
+        provider.align_languages(),
+        vec!["Chinese".to_string()],
+        "指名语种时以用户的选择为准"
+    );
+}

@@ -179,18 +179,35 @@ impl OneAsrApp {
         let asr_id = s.selected_asr_id();
         let align_id = s.selected_aligner_id();
         let asr_err = oneasr_core::asr::check_asr_model_dir(&s.asr_model_dir).err();
+        let wants_timed = oneasr_core::settings::timed_output_selected(s.output_srt, s.output_ass);
         let needs_aligner = s.needs_external_aligner(None);
-        let align_err = if needs_aligner {
-            oneasr_core::asr::check_aligner_model_dir(&s.aligner_model_dir).err()
+
+        // 时间轴由转写模型自己产出时，第二格报的就是那个 ASR 本身：用户看到的
+        // 「时间轴 Fluid Speech Pro 驻留」才是这一趟真正出时间轴的那一方，
+        // 写「ForcedAligner Ultra 不参与」会让人以为时间轴没人做。
+        let align = if wants_timed && s.uses_native_timestamps() {
+            EngineStatus {
+                label: asr_id.label(lang).to_owned(),
+                ready: asr_err.is_none(),
+                skipped: None,
+                reason: asr_err.as_ref().map(|e| e.to_string()),
+            }
+        } else if needs_aligner {
+            let align_err = oneasr_core::asr::check_aligner_model_dir(&s.aligner_model_dir).err();
+            EngineStatus {
+                label: align_id.label(lang).to_owned(),
+                ready: align_err.is_none(),
+                skipped: None,
+                reason: align_err.map(|e| e.to_string()),
+            }
         } else {
-            None
-        };
-        let align_skipped = if needs_aligner {
-            None
-        } else if s.uses_native_timestamps() {
-            Some(crate::i18n::t(L::ENGINE_NATIVE_TIMING).to_owned())
-        } else {
-            Some(crate::i18n::t(L::ENGINE_SKIPPED).to_owned())
+            // 纯 TXT：这一趟根本没有时间轴可出。
+            EngineStatus {
+                label: align_id.label(lang).to_owned(),
+                ready: false,
+                skipped: Some(crate::i18n::t(L::ENGINE_SKIPPED).to_owned()),
+                reason: None,
+            }
         };
         (
             EngineStatus {
@@ -199,12 +216,7 @@ impl OneAsrApp {
                 skipped: None,
                 reason: asr_err.map(|e| e.to_string()),
             },
-            EngineStatus {
-                label: align_id.label(lang).to_owned(),
-                ready: needs_aligner && align_err.is_none(),
-                skipped: align_skipped,
-                reason: align_err.map(|e| e.to_string()),
-            },
+            align,
         )
     }
 

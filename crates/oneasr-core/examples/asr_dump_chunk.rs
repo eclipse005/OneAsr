@@ -40,10 +40,16 @@ fn main() {
     );
 
     let asr = AsrInference::load(&settings.asr_model_dir, AsrBackend::Auto).expect("load ASR");
-    let lang = oneasr_core::lang::to_qwen_language_label(&settings.language);
-    let opts = TranscribeOptions::default()
-        .with_max_new_tokens(settings.max_new_tokens)
-        .with_language(lang);
+    // `auto` / 空串不带语种提示：那才是库的原生自动检测路径（与项目里的适配器
+    // 一致）。写成 `with_language("Auto")` 会直接报 unsupported language。
+    let mut opts = TranscribeOptions::default().with_max_new_tokens(settings.max_new_tokens);
+    if !settings.language.trim().is_empty()
+        && !oneasr_core::lang::is_auto_language(&settings.language)
+    {
+        opts = opts.with_language(oneasr_core::lang::to_qwen_language_label(
+            &settings.language,
+        ));
+    }
     let path_str = tmp.to_str().expect("utf8 path");
     let report = asr.transcribe(path_str, opts).expect("transcribe");
     let text = report.text.trim();

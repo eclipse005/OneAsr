@@ -1,6 +1,6 @@
 use crate::lang::{
-    ALL_LANGUAGES, FLUID_LANGUAGE_IDS, LANG_AUTO, QWEN_LANGUAGE_IDS, SENSEVOICE_LANGUAGE_IDS,
-    is_auto_language, to_lang_key,
+    ALL_LANGUAGES, FLUID_LANGUAGE_IDS, LANG_AUTO, QWEN_ALIGN_LANGUAGE_IDS, QWEN_ASR_LANGUAGE_IDS,
+    SENSEVOICE_LANGUAGE_IDS, is_auto_language, to_lang_key,
 };
 
 pub const QWEN3_ASR_06B: &str = "Qwen3-ASR-0.6B-hf";
@@ -41,7 +41,13 @@ impl LanguageSet {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LanguageCapability {
     pub supported: LanguageSet,
+
     pub auto_detect: bool,
+
+    /// 这个模型会不会在每段结果里自报检测到的语种。下游对齐模型要一个语种提示
+    /// 才能把中日文切对（`Qwen3-ForcedAligner-Ultra`），只有自报的模型才能替它补上。
+    /// 与 `auto_detect` 是两件事：Fluid 能自动识别但不回报语言名。
+    pub reports_language: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +102,11 @@ impl LanguageCapability {
         }
     }
 
-    /// 严格交集：两边都认的语种才算数，auto 要两边都声明才保留。
+    /// 严格交集：两边都认的语种才算数。
+    ///
+    /// `auto` 不是「两边都声明」那么一刀切：ASR 自己会检测、并且能把检到的语种
+    /// 交给下游（`reports_language`）时，对齐模型不认 auto 也不影响。
+    /// 所以这个函数**不对称**：`asr.intersect(&aligner)` 才是调用方式。
     pub fn intersect(&self, other: &LanguageCapability) -> AvailableLanguages {
         AvailableLanguages {
             ids: ALL_LANGUAGES
@@ -104,7 +114,7 @@ impl LanguageCapability {
                 .map(|l| l.id)
                 .filter(|id| self.supported.contains(id) && other.supported.contains(id))
                 .collect(),
-            supports_auto: self.auto_detect && other.auto_detect,
+            supports_auto: self.auto_detect && (other.auto_detect || self.reports_language),
         }
     }
 }
@@ -390,10 +400,13 @@ const fn label(zh: &'static str, en: &'static str) -> crate::i18n::Str {
 }
 
 // Qwen3-ASR 的四个尺寸（两个规模 × 原版/量化）能力完全相同，只是权重不同。
+// 30 种语种，开着原生自动识别：不给 `language` 时它自己检测，并把检到的语种
+// 写进 `TranscribeResult::language`——下游对齐模型靠这一点拿到逐段语种提示。
 const QWEN_ASR_CAPS: ModelCapabilities = ModelCapabilities {
     languages: LanguageCapability {
-        supported: LanguageSet::Listed(QWEN_LANGUAGE_IDS),
-        auto_detect: false,
+        supported: LanguageSet::Listed(QWEN_ASR_LANGUAGE_IDS),
+        auto_detect: true,
+        reports_language: true,
     },
     native_timestamps: false,
     hotwords: HotwordCapability::SenseVoicePrompt(&["zh"]),
@@ -404,8 +417,9 @@ const QWEN_ASR_CAPS: ModelCapabilities = ModelCapabilities {
 
 const QWEN_ALIGN_CAPS: ModelCapabilities = ModelCapabilities {
     languages: LanguageCapability {
-        supported: LanguageSet::Listed(QWEN_LANGUAGE_IDS),
+        supported: LanguageSet::Listed(QWEN_ALIGN_LANGUAGE_IDS),
         auto_detect: false,
+        reports_language: false,
     },
     native_timestamps: false,
     hotwords: HotwordCapability::None,
@@ -418,6 +432,7 @@ const CTC_CAPS: ModelCapabilities = ModelCapabilities {
     languages: LanguageCapability {
         supported: LanguageSet::AllKnown,
         auto_detect: true,
+        reports_language: false,
     },
     native_timestamps: false,
     hotwords: HotwordCapability::None,
@@ -430,6 +445,7 @@ const SENSEVOICE_CAPS: ModelCapabilities = ModelCapabilities {
     languages: LanguageCapability {
         supported: LanguageSet::Listed(SENSEVOICE_LANGUAGE_IDS),
         auto_detect: false,
+        reports_language: false,
     },
     native_timestamps: false,
     hotwords: HotwordCapability::None,
@@ -440,10 +456,13 @@ const SENSEVOICE_CAPS: ModelCapabilities = ModelCapabilities {
 
 /// Fluid Speech Pro 认识 25 种欧洲语言并能自报时间轴；它没有量化版、
 /// 不能批解码，也没有热词召回（热词只服务 Qwen 的中文提示）。
+/// 它自己会检测语种，但**不回报**语言名，所以搭 ForcedAligner Ultra 时
+/// 只能退到那 11 种里的欧洲部分，也拿不到 auto。
 const FLUID_SPEECH_CAPS: ModelCapabilities = ModelCapabilities {
     languages: LanguageCapability {
         supported: LanguageSet::Listed(FLUID_LANGUAGE_IDS),
         auto_detect: true,
+        reports_language: false,
     },
     native_timestamps: true,
     hotwords: HotwordCapability::None,
@@ -1289,18 +1308,20 @@ mod tests {
         let shared = qwen_asr().intersect(&sensevoice());
         // QWEN 里 zh/en/yue/ja/ko 都在 SenseVoice 名单里，顺序跟 ALL_LANGUAGES 走。
         assert_eq!(shared.ids, ["zh", "en", "yue", "ja", "ko"]);
-        assert!(!shared.supports_auto, "两边都没声明 auto");
-
-        // 自觉交换也一样：交集必须对交换律不敏感。
-        assert_eq!(shared, sensevoice().intersect(&qwen_asr()));
+        assert!(
+            shared.supports_auto,
+            "Qwen ASR 自报检测语种，下游认不认 auto 都不影响"
+        );
 
         let none = LanguageCapability {
             supported: LanguageSet::Listed(&["zh"]),
             auto_detect: false,
+            reports_language: false,
         }
         .intersect(&LanguageCapability {
             supported: LanguageSet::Listed(&["ja"]),
             auto_detect: false,
+            reports_language: false,
         });
         assert!(none.ids.is_empty(), "没有交集就是空的，不得退回全集");
         assert_eq!(none.default_language(), "zh", "空集的兵底语种仍是中文");
@@ -1312,18 +1333,20 @@ mod tests {
         let listed = LanguageCapability {
             supported: LanguageSet::Listed(&["nl", "ja"]),
             auto_detect: false,
+            reports_language: false,
         };
         let all = LanguageCapability {
             supported: LanguageSet::AllKnown,
             auto_detect: true,
+            reports_language: false,
         };
 
         let both = listed.intersect(&all);
         assert_eq!(both.ids, ["ja", "nl"], "结果按注册表顺序（ja 在 nl 前）");
-        assert_eq!(both, all.intersect(&listed), "交集要对称");
+        assert_eq!(both, all.intersect(&listed), "两边都不自报时，交集对称");
         assert!(
             !both.supports_auto,
-            "auto 是 AND：只有一边声明就不算（ja 区没有 auto）"
+            "auto 要 ASR 自己声明（这里 ASR 没声明）"
         );
 
         // AllKnown 必须真的追随注册表：表外语言不算数。
@@ -1334,25 +1357,35 @@ mod tests {
     }
 
     #[test]
-    fn intersect_keeps_auto_only_when_both_sides_have_it() {
-        let with_auto = LanguageCapability {
+    fn intersect_derives_auto_from_the_asr_side() {
+        let reports = LanguageCapability {
             supported: LanguageSet::Listed(&["en"]),
             auto_detect: true,
+            reports_language: true,
         };
-        let without_auto = LanguageCapability {
+        let silent = LanguageCapability {
             supported: LanguageSet::AllKnown,
+            auto_detect: true,
+            reports_language: false,
+        };
+        let deaf = LanguageCapability {
+            supported: LanguageSet::Listed(&["en"]),
             auto_detect: false,
+            reports_language: false,
         };
 
-        assert!(with_auto.intersect(&with_auto).supports_auto);
-        assert!(!with_auto.intersect(&without_auto).supports_auto);
-        assert!(!without_auto.intersect(&with_auto).supports_auto);
-        assert!(!without_auto.intersect(&without_auto).supports_auto);
+        // 下游自己认 auto，留着。
+        assert!(silent.intersect(&silent).supports_auto);
+        // 下游不认 auto，但 ASR 自报语种，仍然留着。
+        assert!(reports.intersect(&deaf).supports_auto);
+        // ASR 自己不认 auto：一律没有。
+        assert!(!deaf.intersect(&silent).supports_auto);
+        assert!(!deaf.intersect(&reports).supports_auto);
 
         let qwen = qwen_asr().available();
-        assert_eq!(qwen.ids, crate::lang::QWEN_LANGUAGE_IDS);
-        assert!(!qwen.contains("auto"), "Qwen 不支持自动识别");
-        assert_eq!(qwen.default_language(), "zh");
+        assert_eq!(qwen.ids, crate::lang::QWEN_ASR_LANGUAGE_IDS);
+        assert!(qwen.contains("auto"), "Qwen3-ASR 自己会检测语种");
+        assert_eq!(qwen.default_language(), crate::lang::LANG_AUTO);
 
         let everything = ctc().available();
         assert_eq!(everything.ids.len(), crate::lang::ALL_LANGUAGES.len());
@@ -1366,13 +1399,12 @@ mod tests {
         assert!(qwen.contains("zh"));
         assert!(qwen.contains("Chinese"));
         assert!(qwen.contains("ja-JP"));
-        assert!(!qwen.contains("nl"));
 
         let ctc = ctc().available();
         assert!(ctc.contains("nl"));
         assert!(ctc.contains("Dutch"));
         assert!(ctc.contains("auto"));
-        assert!(!ctc.contains("arabic"), "ar 不在注册表里");
+        assert!(ctc.contains("arabic"), "ar 现在在注册表里");
     }
 
     #[test]
@@ -1422,18 +1454,25 @@ mod tests {
     #[test]
     fn available_languages_for_follows_whether_an_aligner_is_involved() {
         let pair = available_languages_for(ModelId::Qwen3Asr06B, ModelId::QwenAlignUltra, true);
-        assert_eq!(pair.ids, crate::lang::QWEN_LANGUAGE_IDS);
-        assert!(!pair.supports_auto);
+        assert_eq!(pair.ids, crate::lang::QWEN_ALIGN_LANGUAGE_IDS);
+        assert!(
+            pair.supports_auto,
+            "Qwen ASR 会自报检测到的语种，交给 ForcedAligner Ultra"
+        );
 
         // 不需要外挂对齐时只剩 ASR 自己的边界。
         let alone = available_languages_for(ModelId::Qwen3Asr06B, ModelId::OmniAsrCtc300M, false);
-        assert_eq!(alone, pair, "不需要对齐模型时，对齐模型的语种不该参与交集");
+        assert_eq!(alone.ids, crate::lang::QWEN_ASR_LANGUAGE_IDS);
+        assert!(alone.supports_auto);
 
         // CTC 作 ASR（将来会用到）：AllKnown + auto。
         let ctc_asr =
             available_languages_for(ModelId::OmniAsrCtc300M, ModelId::QwenAlignUltra, true);
-        assert_eq!(ctc_asr.ids, crate::lang::QWEN_LANGUAGE_IDS);
-        assert!(!ctc_asr.supports_auto, "交给 Qwen 打轴就没有 auto 了");
+        assert_eq!(ctc_asr.ids, crate::lang::QWEN_ALIGN_LANGUAGE_IDS);
+        assert!(
+            !ctc_asr.supports_auto,
+            "CTC 不回报检测语种，交给 Qwen 打轴就没有 auto 了"
+        );
 
         let ctc_only =
             available_languages_for(ModelId::OmniAsrCtc300M, ModelId::OmniAsrCtc300M, false);
@@ -1443,9 +1482,59 @@ mod tests {
         let transcript = available_languages_for_transcript(ModelId::OmniAsrCtc300M);
         assert!(transcript.supports_auto);
         assert_eq!(
-            available_languages_for_transcript(ModelId::QwenAlignUltra).ids,
-            crate::lang::QWEN_LANGUAGE_IDS
+            transcript.ids.len(),
+            crate::lang::ALL_LANGUAGES.len(),
+            "CTC 打轴时日文稿匹配可选的语种就是注册表全表"
         );
+        assert_eq!(
+            available_languages_for_transcript(ModelId::QwenAlignUltra).ids,
+            crate::lang::QWEN_ALIGN_LANGUAGE_IDS
+        );
+        assert!(
+            !available_languages_for_transcript(ModelId::QwenAlignUltra).supports_auto,
+            "文稿匹配不跑 ASR，没人给它检测语种"
+        );
+    }
+
+    /// 五种组合是用户能直接感到差异的那几条，全部从能力声明推出，没有一条
+    /// `if model == …` 的特例。任何一条变了就说明能力表或交集规则被改坏了。
+    #[test]
+    fn every_asr_aligner_pair_derives_its_language_boundary() {
+        // Qwen3-ASR + ForcedAligner Ultra：11 种，但 auto 在（逐段交接语种）。
+        let qwen_align =
+            available_languages_for(ModelId::Qwen3Asr06B, ModelId::QwenAlignUltra, true);
+        assert_eq!(qwen_align.ids, crate::lang::QWEN_ALIGN_LANGUAGE_IDS);
+        assert!(qwen_align.supports_auto);
+
+        // Qwen3-ASR + omniASR-CTC：30 种 + auto。
+        let qwen_ctc = available_languages_for(ModelId::Qwen3Asr06B, ModelId::OmniAsrCtc300M, true);
+        assert_eq!(qwen_ctc.ids, crate::lang::QWEN_ASR_LANGUAGE_IDS);
+        assert!(qwen_ctc.supports_auto);
+
+        // Qwen3-ASR + 纯 TXT：同上，只是不经对齐模型。
+        let qwen_txt =
+            available_languages_for(ModelId::Qwen3Asr06B, ModelId::QwenAlignUltra, false);
+        assert_eq!(qwen_txt.ids, crate::lang::QWEN_ASR_LANGUAGE_IDS);
+        assert!(qwen_txt.supports_auto);
+
+        // Fluid 自带时间轴：25 种 + auto。
+        let fluid_native =
+            available_languages_for(ModelId::FluidSpeechPro, ModelId::QwenAlignUltra, false);
+        assert_eq!(fluid_native.ids, crate::lang::FLUID_LANGUAGE_IDS);
+        assert!(fluid_native.supports_auto);
+
+        // Fluid 关掉自带时间轴 + CTC：25 种 + auto（CTC 自己认 auto）。
+        let fluid_ctc =
+            available_languages_for(ModelId::FluidSpeechPro, ModelId::OmniAsrCtc300M, true);
+        assert_eq!(fluid_ctc.ids, crate::lang::FLUID_LANGUAGE_IDS);
+        assert!(fluid_ctc.supports_auto);
+
+        // Fluid 关掉自带时间轴 + ForcedAligner Ultra：只剩 7 种欧语，**没有** auto。
+        // Fluid 拿不出检测到的语言名，不能替对齐模型补语种提示。
+        let fluid_align =
+            available_languages_for(ModelId::FluidSpeechPro, ModelId::QwenAlignUltra, true);
+        assert_eq!(fluid_align.ids, ["en", "fr", "de", "it", "es", "pt", "ru"]);
+        assert!(!fluid_align.supports_auto);
     }
 
     #[test]

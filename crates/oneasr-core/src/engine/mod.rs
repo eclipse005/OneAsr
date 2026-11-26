@@ -87,6 +87,13 @@ pub struct Transcript {
     /// 只有自带时间轴的模型（Fluid Speech Pro）会填；Qwen 这类没有原生时间轴的
     /// 模型始终是 `None`，时间轴仍由外挂对齐模型产出。
     pub words: Option<Vec<AlignedToken>>,
+
+    /// 模型在本段检测到的语种（归一后的 key，如 `"ja"`）。
+    ///
+    /// 仅当模型具备 `LanguageCapability::reports_language` 时才有值：Qwen3-ASR
+    /// 不给 `language` 时会自己检测并回报，管线靠它给下游对齐模型补语种提示；
+    /// Fluid 不回报，所以它恒为 `None`。
+    pub detected_language: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -216,6 +223,7 @@ mod tests {
             raw_output: raw.into(),
             stop_reason,
             words: None,
+            detected_language: None,
         }
     }
 
