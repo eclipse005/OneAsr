@@ -154,6 +154,26 @@ impl RunnerState {
         self.progress.as_deref()
     }
 
+    /// 本轮队列任务的整体进度 `(current, total)`（1-based：`1/10`、`2/10`…）。
+    ///
+    /// 底栏展示的是列表级批处理进度，而不是单条任务内部的阶段名（阶段名留在任务行里）：
+    /// - `completed` = 本轮已结束的条数（成功 + 失败）
+    /// - `current` = 正在跑的这一条（`completed + 1`）
+    /// - `total` = 本轮总数（`current + 排队中的条数`），中途追加或取消排队行时即时联动。
+    pub(crate) fn batch_progress(&self, queue: &QueueState) -> Option<(usize, usize)> {
+        if !self.in_flight() {
+            return None;
+        }
+        let completed = self.batch.map(|b| b.ok + b.err).unwrap_or(0);
+        let queued = queue
+            .tasks()
+            .iter()
+            .filter(|t| t.status == TaskStatus::Queued)
+            .count();
+        let current = completed + 1;
+        Some((current, current + queued))
+    }
+
     pub(crate) fn clear_batch(&mut self) {
         self.batch = None;
     }
@@ -224,6 +244,7 @@ impl RunnerState {
             return AppEffects::notice(Notice::info(crate::i18n::t(L::NO_PENDING)));
         }
 
+        self.batch.get_or_insert(BatchState::default());
         queue.assign_positions(true);
         let mut effects = AppEffects::notify().with_save_queue();
         if !self.in_flight()
@@ -521,6 +542,10 @@ impl OneAsrApp {
 
     pub(crate) fn progress(&self) -> Option<&str> {
         self.runner.progress()
+    }
+
+    pub(crate) fn batch_progress(&self) -> Option<(usize, usize)> {
+        self.runner.batch_progress(&self.queue)
     }
 
     pub(crate) fn start_all(&mut self, cx: &mut Context<Self>) {
@@ -846,5 +871,44 @@ mod tests {
             sentinel.is_file(),
             "模型不一致时读恢复提示绝不能清空既有工作目录"
         );
+    }
+
+    #[test]
+    fn batch_progress_tracks_queue_position_across_completions_and_failures() {
+        let mut runner = RunnerState::default();
+        let mut queue = QueueState::default();
+        assert_eq!(runner.batch_progress(&queue), None, "空闲时不显示进度");
+
+        // 10 条任务排进本轮：1 条运行中 + 9 条排队。
+        for i in 0..10 {
+            let mut row = task(&format!("t{i}.wav"));
+            row.status = if i == 0 {
+                TaskStatus::Processing
+            } else {
+                TaskStatus::Queued
+            };
+            queue.tasks.push(row);
+        }
+        runner.running_id = Some("t0.wav".into());
+        runner.batch = Some(super::BatchState::default());
+        assert_eq!(runner.batch_progress(&queue), Some((1, 10)));
+
+        // 第 1 条成功、第 2 条开始跑（还剩 8 条排队）→ 2/10。
+        queue.tasks[0].status = TaskStatus::Done;
+        queue.tasks[1].status = TaskStatus::Processing;
+        runner.running_id = Some("t1.wav".into());
+        runner.batch.as_mut().unwrap().ok = 1;
+        assert_eq!(runner.batch_progress(&queue), Some((2, 10)));
+
+        // 第 2 条失败、第 3 条开始跑（还剩 7 条排队）→ 3/10（失败也算已处理，总数保持 10）。
+        queue.tasks[1].status = TaskStatus::Error;
+        queue.tasks[2].status = TaskStatus::Processing;
+        runner.running_id = Some("t2.wav".into());
+        runner.batch.as_mut().unwrap().err = 1;
+        assert_eq!(runner.batch_progress(&queue), Some((3, 10)));
+
+        // 中途取消一条排队行：总数随之减 1，变成 3/9。
+        queue.tasks[9].status = TaskStatus::Pending;
+        assert_eq!(runner.batch_progress(&queue), Some((3, 9)));
     }
 }

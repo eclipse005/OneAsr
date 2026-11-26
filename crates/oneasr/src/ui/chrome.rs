@@ -179,8 +179,8 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElem
     let ink = ink(cx);
     let bar = StatusBar::new().left(engines(app, &ink));
 
-    if let Some(label) = app.progress() {
-        let running = crate::i18n::status_running(label);
+    if let Some((current, total)) = app.batch_progress() {
+        let running = crate::i18n::status_running(current, total);
         return bar.child(
             div()
                 .id("status-run")
@@ -199,6 +199,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElem
                     div()
                         .text_size(px(fs::META))
                         .text_color(ink.accent_fg)
+                        .font_features(crate::design::tabular())
                         .child(running),
                 ),
         );
@@ -407,5 +408,18 @@ mod tests {
         let done = Notice::ok("Fluid Speech Pro 下载完成");
         let (id_done, _) = status_anim_spec(false, Some(&done));
         assert_ne!(id_done, id_a, "下载完成后的新通知应当有独立动画 ID");
+    }
+
+    #[test]
+    fn status_running_formats_queue_fraction_bilingually() {
+        use oneasr_core::i18n::UiLang;
+        assert_eq!(
+            crate::i18n::status_running_in(UiLang::Zh, 2, 10),
+            "进行中 2/10"
+        );
+        assert_eq!(
+            crate::i18n::status_running_in(UiLang::En, 2, 10),
+            "Working 2/10"
+        );
     }
 }

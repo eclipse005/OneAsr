@@ -1113,11 +1113,15 @@ pub fn engine_reason(reason: &str) -> &'static str {
     }
 }
 
-pub fn status_running(label: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("进行中 · {label}"),
-        UiLang::En => format!("Working · {label}"),
+pub fn status_running_in(lang: UiLang, current: usize, total: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("进行中 {current}/{total}"),
+        UiLang::En => format!("Working {current}/{total}"),
     }
+}
+
+pub fn status_running(current: usize, total: usize) -> String {
+    status_running_in(ui_lang(), current, total)
 }
 
 pub fn update_current(version: &str) -> String {
