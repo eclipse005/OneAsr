@@ -11,6 +11,7 @@ pub mod guide;
 mod guide_models;
 pub mod history;
 pub mod hotwords;
+pub(crate) mod lang_picker;
 pub mod manual;
 pub mod models;
 pub mod queue;

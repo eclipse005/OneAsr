@@ -1,11 +1,8 @@
-use std::rc::Rc;
-
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Scrollbar;
 use gpui_kit::component::Selectable;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -115,7 +112,7 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
                 div()
                     .flex()
                     .items_center()
-                    .child(default_language_menu(s, cx)),
+                    .child(default_language_menu(app, s, cx)),
             ))
             .child(switch_row(t(L::S_SOUND), s.sound, cx, |this, on, cx| {
                 this.update_settings(cx, |s| s.sound = on)
@@ -766,43 +763,27 @@ fn format_toggle(
         }))
 }
 
-fn default_language_menu(s: &Settings, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
-    type MenuHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-    let avail = s.available_languages();
-    let ui = oneasr_core::i18n::ui_lang();
-    let mut ids: Vec<&'static str> = Vec::with_capacity(avail.ids.len() + 1);
-    if avail.supports_auto {
-        ids.push(oneasr_core::lang::LANG_AUTO);
-    }
-    ids.extend(avail.ids.iter().copied());
-
-    let handlers: Vec<MenuHandler> = ids
-        .iter()
-        .map(|&id| {
-            Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.update_settings(cx, |s| s.language = id.to_owned());
-            })) as MenuHandler
-        })
-        .collect();
-    let items: Vec<(String, bool)> = ids
-        .iter()
-        .map(|&id| (crate::i18n::source_language_label(id, ui), id == s.language))
-        .collect();
-    btn::secondary("settings-language")
+fn default_language_menu(
+    app: &OneAsrApp,
+    s: &Settings,
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
+    let trigger = btn::secondary("settings-language")
         .icon(IconName::Languages)
-        .label(lang_label(&s.language))
-        .dropdown_menu(move |menu, _, _| {
-            let mut menu = menu;
-            for (ix, (label, checked)) in items.iter().enumerate() {
-                let handler = handlers[ix].clone();
-                menu = menu.item(
-                    PopupMenuItem::new(label.clone())
-                        .checked(*checked)
-                        .on_click(move |e, w, cx| (*handler)(e, w, cx)),
-                );
-            }
-            menu
-        })
+        .label(lang_label(&s.language));
+    crate::ui::lang_picker::language_popover(
+        app,
+        "settings".to_owned(),
+        s.available_languages(),
+        &s.language,
+        false,
+        trigger,
+        |this, id, cx| {
+            this.update_settings(cx, |s| s.language = id.to_owned());
+        },
+        None,
+        cx,
+    )
 }
 
 fn lang_label(id: &str) -> String {

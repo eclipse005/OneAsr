@@ -489,12 +489,6 @@ fn language_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> i
         app.settings().available_languages()
     };
     let supported = avail.contains(&task.language);
-    let mut lang_ids: Vec<&'static str> = Vec::with_capacity(avail.ids.len() + 1);
-    if avail.supports_auto {
-        lang_ids.push(oneasr_core::lang::LANG_AUTO);
-    }
-    lang_ids.extend(avail.ids.iter().copied());
-
     let locked = task.status.locks_row_actions();
     let id = task.id.clone();
     let lang_display = i18n::source_language_label(&task.language, ui);
@@ -504,27 +498,7 @@ fn language_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> i
         i18n::queue_language_unsupported(&lang_display)
     };
 
-    let handlers: Vec<MenuHandler> = lang_ids
-        .iter()
-        .map(|&lang| {
-            let task_id = id.clone();
-            Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.set_language(&task_id, lang, cx);
-            })) as MenuHandler
-        })
-        .collect();
-    let items: Vec<(String, bool)> = lang_ids
-        .iter()
-        .map(|&lang| (i18n::source_language_label(lang, ui), lang == task.language))
-        .collect();
-    let apply_handler: MenuHandler = {
-        let task_id = id.clone();
-        Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.apply_language_to_all(&task_id, cx);
-        }))
-    };
-
-    let mut chip = Button::new(ElementId::Name(format!("lang-{}", task.id).into()))
+    let mut trigger = Button::new(ElementId::Name(format!("lang-{}", task.id).into()))
         .outline()
         .small()
         .compact()
@@ -540,28 +514,39 @@ fn language_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> i
         .tooltip(tip)
         .disabled(locked);
     if !supported {
-        chip = chip
+        trigger = trigger
             .border_color(ink.warn)
             .bg(ink.warn_soft)
             .text_color(ink.warn);
     }
-    chip.dropdown_menu(move |menu, _, _| {
-        let mut menu = menu;
-        for (ix, (label, checked)) in items.iter().enumerate() {
-            let handler = handlers[ix].clone();
-            menu = menu.item(
-                PopupMenuItem::new(label.clone())
-                    .checked(*checked)
-                    .on_click(move |e, w, cx| (*handler)(e, w, cx)),
-            );
-        }
 
-        let apply = apply_handler.clone();
-        menu.separator().item(
-            PopupMenuItem::new(t(L::TASK_LANGUAGE_ALL))
-                .on_click(move |e, w, cx| (*apply)(e, w, cx)),
-        )
-    })
+    let key = format!("queue-{}", task.id);
+    let apply_id = id.clone();
+    let footer = crate::ui::lang_picker::LangPickerFooter {
+        label: t(L::TASK_LANGUAGE_ALL),
+        on_click: Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.apply_language_to_all(&apply_id, cx);
+            this.close_lang_picker(cx);
+        })),
+    };
+    // 借 `key` 把 task_id 传给回调：闭包保持 Copy，不需要捕获 String。
+    crate::ui::lang_picker::language_popover(
+        app,
+        key,
+        avail,
+        &task.language,
+        locked,
+        trigger,
+        move |this, lang, cx| {
+            if let Some((active_key, _)) = this.lang_picker.as_ref()
+                && let Some(task_id) = active_key.strip_prefix("queue-").map(str::to_owned)
+            {
+                this.set_language(&task_id, lang, cx);
+            }
+        },
+        Some(footer),
+        cx,
+    )
 }
 
 fn hotword_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> AnyElement {

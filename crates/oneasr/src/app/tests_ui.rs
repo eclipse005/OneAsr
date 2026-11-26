@@ -633,4 +633,66 @@ mod tests {
             );
         });
     }
+
+    #[gpui_kit::test]
+    fn lang_picker_opens_collapsed_then_expands_in_place(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use oneasr_core::ModelId;
+
+        let app = fresh_app(cx);
+        let handle = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                let app = app.clone();
+                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
+            })
+            .expect("open test window")
+            .0
+        });
+
+        // 在设置页切到 Fluid Speech Pro（25 语），打开默认语言浮层：
+        // 初始折叠态只渲染前 5 语（含 en），不渲染第 6 语之后的 nl，且显示「更多」按钮。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Settings;
+                app.set_default_model(ModelId::FluidSpeechPro, cx);
+                app.set_fluid_native_timestamps(true, cx);
+                app.set_lang_picker_open("settings".into(), true, cx);
+            });
+        });
+
+        let (has_en, has_nl, has_toggle) = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                (
+                    window.try_find("lang-opt-settings-en").is_some(),
+                    window.try_find("lang-opt-settings-nl").is_some(),
+                    window.try_find("lang-picker-toggle").is_some(),
+                )
+            })
+            .expect("render collapsed lang picker");
+        assert!(has_en, "折叠态应渲染前 5 种主语言中的 en");
+        assert!(!has_nl, "折叠态不该提前渲染 5 项之外的 nl");
+        assert!(has_toggle, "超出 5 项时必须显示展开按钮");
+
+        // 点击「更多」就地展开：浮层保持打开，且 nl 出现。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.toggle_lang_picker_expanded("settings", cx);
+            });
+        });
+
+        let nl_visible = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("lang-opt-settings-nl").is_some()
+            })
+            .expect("render expanded lang picker");
+        assert!(nl_visible, "点击更多后必须就地展开完整语言列表（含 nl）");
+        assert_eq!(
+            cx.update(|cx| app.read(cx).lang_picker_open("settings")),
+            (true, true),
+            "展开后浮层应保持打开态"
+        );
+    }
 }

@@ -429,6 +429,7 @@ pub mod L {
     pub const MODELS_TIMING_NONE: Str = Str::new("不产出时间轴", "No timestamps");
     pub const LANG_AUTO_LABEL: Str = Str::new("自动检测", "Auto-detect");
     pub const LANG_AUTO_SHORT: Str = Str::new("自动", "AUTO");
+    pub const LANG_PICKER_LESS: Str = Str::new("收起", "Show less");
     pub const QUEUE_LANG_UNSUPPORTED: Str = Str::new(
         "当前模型不支持此语言，请点开切换语言或在模型页更换模型",
         "Unsupported by the active models; pick another language or switch models",
@@ -1194,6 +1195,13 @@ pub fn queue_language_unsupported(label: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{label} · {}", t(L::QUEUE_LANG_UNSUPPORTED)),
         UiLang::En => format!("{label} · {}", t(L::QUEUE_LANG_UNSUPPORTED)),
+    }
+}
+
+pub fn lang_picker_more(count: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("更多 (+{count})"),
+        UiLang::En => format!("More (+{count})"),
     }
 }
 

@@ -1,0 +1,298 @@
+//! 可展开的语言选择浮层：默认只展示前 5 种主语言（若支持自动检测则置顶），
+//! 其余语言折叠在「更多 (+N)」里，点开后就地展开并在固定高度内滚动，不会撑出窗口。
+
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use oneasr_core::AvailableLanguages;
+
+use crate::app::OneAsrApp;
+use crate::design::tokens::{fs, radius, space};
+use crate::design::{Ink, ink};
+use crate::i18n::{self, L, t};
+
+/// 折叠态默认展示的主语言数量：既覆盖高频语种，又保持浮层克制紧凑。
+pub(crate) const PRIMARY_LANG_LIMIT: usize = 5;
+
+pub(crate) type LangClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// 将当前模型支持的语种拆成「默认展示的前 5 项」与「收进更多的其余项」。
+pub(crate) fn partition_languages(
+    avail: &AvailableLanguages,
+) -> (Vec<&'static str>, Vec<&'static str>) {
+    let split = avail.ids.len().min(PRIMARY_LANG_LIMIT);
+    (avail.ids[..split].to_vec(), avail.ids[split..].to_vec())
+}
+
+pub(crate) struct LangPickerFooter {
+    pub label: &'static str,
+    pub on_click: LangClickHandler,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn language_popover(
+    app: &OneAsrApp,
+    key: String,
+    avail: AvailableLanguages,
+    current: &str,
+    locked: bool,
+    trigger: impl gpui_kit::component::Selectable + IntoElement + 'static,
+    on_select: impl Fn(&mut OneAsrApp, &'static str, &mut Context<OneAsrApp>) + Copy + 'static,
+    footer: Option<LangPickerFooter>,
+    cx: &mut Context<OneAsrApp>,
+) -> Popover {
+    let ui = oneasr_core::i18n::ui_lang();
+    let (open, expanded) = app.lang_picker_open(&key);
+    let (primary, rest) = partition_languages(&avail);
+    let current_in_rest = rest.contains(&current);
+    let rest_count = rest.len();
+
+    let mut visible_ids: Vec<&'static str> = Vec::with_capacity(
+        usize::from(avail.supports_auto) + primary.len() + if expanded { rest.len() } else { 0 },
+    );
+    if avail.supports_auto {
+        visible_ids.push(oneasr_core::lang::LANG_AUTO);
+    }
+    visible_ids.extend(primary);
+    if expanded {
+        visible_ids.extend(rest);
+    }
+
+    let items: Vec<(&'static str, String, bool, LangClickHandler)> = visible_ids
+        .into_iter()
+        .map(|lang_id| {
+            let label = i18n::source_language_label(lang_id, ui);
+            let checked = lang_id == current;
+            let handler: LangClickHandler =
+                Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    on_select(this, lang_id, cx);
+                    this.close_lang_picker(cx);
+                }));
+            (lang_id, label, checked, handler)
+        })
+        .collect();
+
+    let key_open = key.clone();
+    let on_open = cx.listener(move |this, next_open: &bool, _, cx| {
+        if locked && *next_open {
+            return;
+        }
+        this.set_lang_picker_open(key_open.clone(), *next_open, cx);
+    });
+
+    let key_toggle = key.clone();
+    let on_toggle: LangClickHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.toggle_lang_picker_expanded(&key_toggle, cx);
+    }));
+
+    let on_escape = Rc::new(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+        if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+            this.close_lang_picker(cx);
+        }
+    }));
+
+    let key_popover = key.clone();
+    Popover::new(ElementId::Name(
+        format!("lang-popover-{key_popover}").into(),
+    ))
+    .open(open)
+    .on_open_change(move |next_open, window, cx| on_open(next_open, window, cx))
+    .trigger(trigger)
+    .content(move |_, _, cx| {
+        let ink = ink(cx);
+        let mut list = div().flex().flex_col().gap(px(2.0));
+        for (lang_id, label, checked, handler) in &items {
+            list = list.child(lang_option_row(
+                &key,
+                lang_id,
+                label,
+                *checked,
+                handler.clone(),
+                &ink,
+            ));
+        }
+
+        let list_container: AnyElement = if expanded {
+            div()
+                .id(ElementId::Name(format!("lang-scroll-{key}").into()))
+                .max_h(px(300.0))
+                .overflow_y_scrollbar()
+                .child(list)
+                .into_any_element()
+        } else {
+            list.into_any_element()
+        };
+
+        let mut panel = div()
+            .id(ElementId::Name(format!("lang-panel-{key}").into()))
+            .test_support()
+            .w(px(212.0))
+            .p(px(space::S1))
+            .flex()
+            .flex_col()
+            .gap(px(space::S1))
+            .on_key_down({
+                let on_escape = on_escape.clone();
+                move |ev: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                    on_escape(ev, window, cx)
+                }
+            })
+            .child(list_container);
+
+        if rest_count > 0 {
+            let toggle = on_toggle.clone();
+            let label = if expanded {
+                t(L::LANG_PICKER_LESS).to_owned()
+            } else {
+                i18n::lang_picker_more(rest_count)
+            };
+            let highlight_more = !expanded && current_in_rest;
+            panel = panel.child(
+                div()
+                    .pt(px(space::S1))
+                    .border_t_1()
+                    .border_color(ink.border)
+                    .child(
+                        div()
+                            .id("lang-picker-toggle")
+                            .test_support()
+                            .h(px(30.0))
+                            .px(px(space::S2))
+                            .rounded(px(radius::CONTROL))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(space::S2))
+                            .text_size(px(fs::META))
+                            .text_color(if highlight_more {
+                                ink.accent_fg
+                            } else {
+                                ink.muted
+                            })
+                            .cursor_pointer()
+                            .hover(|style| style.bg(ink.hover))
+                            .on_click(move |ev, window, cx| toggle(ev, window, cx))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(space::S1))
+                                    .when(highlight_more, |this| {
+                                        this.child(
+                                            div().size(px(5.0)).rounded_full().bg(ink.accent),
+                                        )
+                                    })
+                                    .child(label),
+                            )
+                            .child(
+                                Icon::new(if expanded {
+                                    IconName::ChevronUp
+                                } else {
+                                    IconName::ChevronDown
+                                })
+                                .xsmall()
+                                .text_color(ink.faint),
+                            ),
+                    ),
+            );
+        }
+
+        if let Some(footer) = footer.as_ref() {
+            let handler = footer.on_click.clone();
+            panel = panel.child(
+                div()
+                    .pt(px(space::S1))
+                    .border_t_1()
+                    .border_color(ink.border)
+                    .child(
+                        div()
+                            .id(ElementId::Name(format!("lang-footer-{key}").into()))
+                            .h(px(30.0))
+                            .px(px(space::S2))
+                            .rounded(px(radius::CONTROL))
+                            .flex()
+                            .items_center()
+                            .text_size(px(fs::META))
+                            .text_color(ink.muted)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(ink.hover).text_color(ink.fg))
+                            .on_click(move |ev, window, cx| handler(ev, window, cx))
+                            .child(footer.label),
+                    ),
+            );
+        }
+
+        panel
+    })
+}
+
+fn lang_option_row(
+    key: &str,
+    lang_id: &'static str,
+    label: &str,
+    checked: bool,
+    on_click: LangClickHandler,
+    ink: &Ink,
+) -> impl IntoElement {
+    div()
+        .id(ElementId::Name(format!("lang-opt-{key}-{lang_id}").into()))
+        .test_support()
+        .h(px(30.0))
+        .px(px(space::S2))
+        .rounded(px(radius::CONTROL))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(space::S2))
+        .bg(if checked {
+            ink.accent_soft
+        } else {
+            gpui_kit::transparent_black()
+        })
+        .text_size(px(fs::BODY))
+        .font_weight(FontWeight(if checked { 600.0 } else { 400.0 }))
+        .text_color(if checked { ink.accent_fg } else { ink.fg })
+        .cursor_pointer()
+        .hover(|style| style.bg(if checked { ink.accent_soft } else { ink.hover }))
+        .on_click(move |ev, window, cx| on_click(ev, window, cx))
+        .child(label.to_owned())
+        .when(checked, |this| {
+            this.child(Icon::new(IconName::Check).xsmall().text_color(ink.accent))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PRIMARY_LANG_LIMIT, partition_languages};
+    use oneasr_core::{ModelId, available_languages_for};
+
+    #[test]
+    fn partition_languages_shows_five_primary_and_folds_the_rest() {
+        let qwen = available_languages_for(ModelId::Qwen3Asr06B, ModelId::QwenAlignUltra, true);
+        let (primary, rest) = partition_languages(&qwen);
+        assert_eq!(primary.len(), PRIMARY_LANG_LIMIT);
+        assert_eq!(primary, ["zh", "en", "yue", "ja", "ko"]);
+        assert_eq!(rest.len(), 6);
+
+        let fluid =
+            available_languages_for(ModelId::FluidSpeechPro, ModelId::QwenAlignUltra, false);
+        let (primary, rest) = partition_languages(&fluid);
+        assert_eq!(primary.len(), PRIMARY_LANG_LIMIT);
+        assert_eq!(primary, ["en", "fr", "de", "it", "es"]);
+        assert_eq!(rest.len(), 20);
+        assert!(rest.contains(&"nl"));
+
+        let small = oneasr_core::AvailableLanguages {
+            ids: vec!["zh", "en", "ja"],
+            supports_auto: false,
+        };
+        let (primary, rest) = partition_languages(&small);
+        assert_eq!(primary, ["zh", "en", "ja"]);
+        assert!(rest.is_empty(), "不超过 5 个语种时不需要更多分组");
+    }
+}

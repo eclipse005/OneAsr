@@ -208,6 +208,8 @@ pub(crate) struct OneAsrApp {
     edit_sub: Option<Subscription>,
     transcript_guide: Option<f32>,
     transcript_guide_drag: Option<GuideDrag>,
+    /// 当前打开的语言选择浮层：`(key, expanded)`，关闭后自动复位回前 5 项折叠态。
+    pub(crate) lang_picker: Option<(String, bool)>,
 
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -339,6 +341,7 @@ impl OneAsrApp {
             edit_sub: None,
             transcript_guide: None,
             transcript_guide_drag: None,
+            lang_picker: None,
             tx,
             rx,
         };
@@ -373,6 +376,41 @@ impl OneAsrApp {
 
     pub(crate) fn in_setup(&self) -> bool {
         self.setup.is_some()
+    }
+
+    pub(crate) fn lang_picker_open(&self, key: &str) -> (bool, bool) {
+        match self.lang_picker.as_ref() {
+            Some((active, expanded)) if active == key => (true, *expanded),
+            _ => (false, false),
+        }
+    }
+
+    pub(crate) fn set_lang_picker_open(&mut self, key: String, open: bool, cx: &mut Context<Self>) {
+        if open {
+            self.lang_picker = Some((key, false));
+        } else if self
+            .lang_picker
+            .as_ref()
+            .is_some_and(|(active, _)| active == &key)
+        {
+            self.lang_picker = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_lang_picker_expanded(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some((active, expanded)) = self.lang_picker.as_mut()
+            && active == key
+        {
+            *expanded = !*expanded;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn close_lang_picker(&mut self, cx: &mut Context<Self>) {
+        if self.lang_picker.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub(crate) fn apply_effects(&mut self, effects: AppEffects, cx: &mut Context<Self>) {
