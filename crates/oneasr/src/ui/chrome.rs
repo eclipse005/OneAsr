@@ -339,8 +339,8 @@ fn engine_chip(
     resident: bool,
     ink: &Ink,
 ) -> Div {
-    let (dot, fg, tail) = if status.skipped.is_some() {
-        (ink.faint, ink.faint, t(L::ENGINE_SKIPPED).to_owned())
+    let (dot, fg, tail) = if let Some(skipped) = status.skipped.as_deref() {
+        (ink.faint, ink.faint, skipped.to_owned())
     } else if resident && status.ready {
         (ink.accent, ink.accent, t(L::ENGINE_RESIDENT).to_owned())
     } else if status.ready {

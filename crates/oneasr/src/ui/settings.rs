@@ -148,7 +148,9 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
                     },
                 ),
             ))
-            .child(field(&ink, t(L::S_BATCH), batch_stepper(s.asr_batch, cx)))
+            .when(s.asr_supports_batch(), |this| {
+                this.child(field(&ink, t(L::S_BATCH), batch_stepper(s.asr_batch, cx)))
+            })
             .child(switch_row(
                 t(L::SETTINGS_RESIDENT),
                 s.resident_models,
@@ -766,24 +768,25 @@ fn format_toggle(
 
 fn default_language_menu(s: &Settings, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     type MenuHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-    let langs = oneasr_core::lang::SOURCE_LANGUAGES;
-    let handlers: Vec<MenuHandler> = langs
+    let avail = s.available_languages();
+    let ui = oneasr_core::i18n::ui_lang();
+    let mut ids: Vec<&'static str> = Vec::with_capacity(avail.ids.len() + 1);
+    if avail.supports_auto {
+        ids.push(oneasr_core::lang::LANG_AUTO);
+    }
+    ids.extend(avail.ids.iter().copied());
+
+    let handlers: Vec<MenuHandler> = ids
         .iter()
-        .map(|lang| {
-            let id = lang.id;
+        .map(|&id| {
             Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.update_settings(cx, |s| s.language = id.to_owned());
             })) as MenuHandler
         })
         .collect();
-    let items: Vec<(String, bool)> = langs
+    let items: Vec<(String, bool)> = ids
         .iter()
-        .map(|lang| {
-            (
-                crate::i18n::source_language_label(lang.id, oneasr_core::i18n::ui_lang()),
-                lang.id == s.language,
-            )
-        })
+        .map(|&id| (crate::i18n::source_language_label(id, ui), id == s.language))
         .collect();
     btn::secondary("settings-language")
         .icon(IconName::Languages)
@@ -803,6 +806,12 @@ fn default_language_menu(s: &Settings, cx: &mut Context<OneAsrApp>) -> impl Into
 }
 
 fn lang_label(id: &str) -> String {
+    if oneasr_core::lang::is_auto_language(id) {
+        return crate::i18n::source_language_label(
+            oneasr_core::lang::LANG_AUTO,
+            oneasr_core::i18n::ui_lang(),
+        );
+    }
     if oneasr_core::lang::source_language_by_id(id).is_none() {
         return t(L::S_LANG_FALLBACK).to_owned();
     }

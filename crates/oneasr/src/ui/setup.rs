@@ -39,48 +39,69 @@ pub(crate) enum SetupStep {
 }
 
 impl SetupStep {
-    fn index(self) -> usize {
-        match self {
-            SetupStep::Language => 0,
-            SetupStep::Formats => 1,
-            SetupStep::AsrModel => 2,
-            SetupStep::AlignerModel => 3,
-            SetupStep::Download => 4,
-            SetupStep::Done => 5,
-        }
-    }
-
-    pub(crate) fn next(self) -> Option<Self> {
+    pub(crate) fn next_for(self, needs_aligner: bool) -> Option<Self> {
         match self {
             SetupStep::Language => Some(SetupStep::Formats),
             SetupStep::Formats => Some(SetupStep::AsrModel),
-            SetupStep::AsrModel => Some(SetupStep::AlignerModel),
+            SetupStep::AsrModel if needs_aligner => Some(SetupStep::AlignerModel),
+            SetupStep::AsrModel => Some(SetupStep::Download),
             SetupStep::AlignerModel => Some(SetupStep::Download),
             SetupStep::Download => Some(SetupStep::Done),
             SetupStep::Done => None,
         }
     }
 
-    pub(crate) fn prev(self) -> Option<Self> {
+    pub(crate) fn prev_for(self, needs_aligner: bool) -> Option<Self> {
         match self {
             SetupStep::Language => None,
             SetupStep::Formats => Some(SetupStep::Language),
             SetupStep::AsrModel => Some(SetupStep::Formats),
             SetupStep::AlignerModel => Some(SetupStep::AsrModel),
-            SetupStep::Download => Some(SetupStep::AlignerModel),
+            SetupStep::Download if needs_aligner => Some(SetupStep::AlignerModel),
+            SetupStep::Download => Some(SetupStep::AsrModel),
             SetupStep::Done => Some(SetupStep::Download),
         }
     }
 
-    fn eyebrow(self) -> Str {
+    #[cfg(test)]
+    pub(crate) fn next(self) -> Option<Self> {
+        self.next_for(true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prev(self) -> Option<Self> {
+        self.prev_for(true)
+    }
+
+    fn name(self) -> Str {
         match self {
-            SetupStep::Language => L::SETUP_STEP_LANGUAGE,
-            SetupStep::Formats => L::SETUP_STEP_FORMATS,
-            SetupStep::AsrModel => L::SETUP_STEP_ASR,
-            SetupStep::AlignerModel => L::SETUP_STEP_ALIGNER,
-            SetupStep::Download => L::SETUP_STEP_DOWNLOAD,
-            SetupStep::Done => L::SETUP_STEP_DONE,
+            SetupStep::Language => L::SETUP_STEP_NAME_LANGUAGE,
+            SetupStep::Formats => L::SETUP_STEP_NAME_FORMATS,
+            SetupStep::AsrModel => L::SETUP_STEP_NAME_ASR,
+            SetupStep::AlignerModel => L::SETUP_STEP_NAME_ALIGNER,
+            SetupStep::Download => L::SETUP_STEP_NAME_DOWNLOAD,
+            SetupStep::Done => L::SETUP_STEP_NAME_DONE,
         }
+    }
+}
+
+/// 欧洲语言（含自动检测）默认推荐 Fluid Speech Pro；中日韩粤默认推荐 Qwen3-ASR 0.6B。
+pub(crate) fn recommended_asr_for_language(lang: &str) -> ModelId {
+    if oneasr_core::lang::is_auto_language(lang)
+        || oneasr_core::lang::FLUID_LANGUAGE_IDS.contains(&lang)
+    {
+        ModelId::FluidSpeechPro
+    } else {
+        ModelId::Qwen3Asr06B
+    }
+}
+
+/// Fluid 关闭自带时间轴后若遇到 Qwen 时间轴模型不认的欧语或 auto，默认推荐 CTC。
+pub(crate) fn recommended_aligner_for(asr_base: ModelId, lang: &str) -> ModelId {
+    if asr_base == ModelId::FluidSpeechPro && !ModelId::QwenAlignUltra.supports_language(lang) {
+        ModelId::OmniAsrCtc300M
+    } else {
+        ModelId::default_aligner()
     }
 }
 
@@ -91,9 +112,12 @@ pub(crate) struct SetupState {
     pub(crate) output_srt: bool,
     pub(crate) output_txt: bool,
     pub(crate) output_ass: bool,
-    /// 始终是 base（0.6B / 1.7B），量化单独记在 `asr_quantized`。
+    /// 始终是 base（0.6B / 1.7B / Fluid），量化单独记在 `asr_quantized`。
     pub(crate) asr_base: ModelId,
     pub(crate) asr_quantized: bool,
+    pub(crate) fluid_native_timestamps: bool,
+    pub(crate) fluid_clean_mode: bool,
+    pub(crate) show_all_eu_languages: bool,
     pub(crate) aligner: ModelId,
     /// key = model_id.as_str()；只放真正的失败，取消不进这里。
     pub(crate) errors: BTreeMap<String, String>,
@@ -102,6 +126,9 @@ pub(crate) struct SetupState {
 impl SetupState {
     pub(crate) fn from_settings(s: &Settings) -> Self {
         let asr = s.selected_asr_id();
+        let extra_eu = oneasr_core::lang::ALL_LANGUAGES[11..]
+            .iter()
+            .any(|l| l.id == s.language);
         Self {
             step: SetupStep::Language,
             language: s.language.clone(),
@@ -110,6 +137,9 @@ impl SetupState {
             output_ass: s.output_ass,
             asr_base: asr.asr_base(),
             asr_quantized: asr.is_quantized(),
+            fluid_native_timestamps: s.fluid_native_timestamps,
+            fluid_clean_mode: s.fluid_clean_mode,
+            show_all_eu_languages: extra_eu,
             aligner: s.selected_aligner_id(),
             errors: BTreeMap::new(),
         }
@@ -119,9 +149,32 @@ impl SetupState {
         self.asr_base.with_quant(self.asr_quantized)
     }
 
-    /// 只有纯 TXT 输出才不需要时间轴模型。
+    pub(crate) fn uses_native_timestamps(&self) -> bool {
+        self.effective_asr().has_native_timestamps() && self.fluid_native_timestamps
+    }
+
+    /// 纯 TXT 或 ASR 开启自带时间轴时，不需要外挂时间轴模型。
     pub(crate) fn needs_aligner(&self) -> bool {
         oneasr_core::settings::timed_output_selected(self.output_srt, self.output_ass)
+            && !self.uses_native_timestamps()
+    }
+
+    pub(crate) fn recommended_asr(&self) -> ModelId {
+        recommended_asr_for_language(&self.language)
+    }
+
+    pub(crate) fn recommended_aligner(&self) -> ModelId {
+        recommended_aligner_for(self.asr_base, &self.language)
+    }
+
+    pub(crate) fn visible_steps(&self) -> Vec<SetupStep> {
+        let mut steps = vec![SetupStep::Language, SetupStep::Formats, SetupStep::AsrModel];
+        if self.needs_aligner() {
+            steps.push(SetupStep::AlignerModel);
+        }
+        steps.push(SetupStep::Download);
+        steps.push(SetupStep::Done);
+        steps
     }
 
     pub(crate) fn required_models(&self) -> Vec<ModelId> {
@@ -148,6 +201,14 @@ pub(crate) fn render(
     };
     let step = setup.step;
 
+    let visible = setup.visible_steps();
+    let step_pos = visible
+        .iter()
+        .position(|&s| s == step)
+        .map(|ix| ix + 1)
+        .unwrap_or(1);
+    let eyebrow = i18n::setup_step_eyebrow(step_pos, visible.len(), step.name());
+
     let body = div()
         .flex_1()
         .min_h_0()
@@ -167,7 +228,7 @@ pub(crate) fn render(
                 .child(
                     div()
                         .w_full()
-                        .max_w(px(680.0))
+                        .max_w(px(820.0))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -175,7 +236,7 @@ pub(crate) fn render(
                             div()
                                 .text_size(px(fs::META))
                                 .text_color(ink.muted)
-                                .child(t(step.eyebrow())),
+                                .child(eyebrow),
                         )
                         .child(
                             btn::ghost("setup-skip")
@@ -256,8 +317,16 @@ fn notice_bar(notice: &Notice, ink: &Ink) -> Div {
 }
 
 fn footer(app: &OneAsrApp, step: SetupStep, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
+    let needs_aligner = app.setup.as_ref().is_none_or(SetupState::needs_aligner);
+    let visible = app
+        .setup
+        .as_ref()
+        .map(SetupState::visible_steps)
+        .unwrap_or_else(|| vec![step]);
+    let current_ix = visible.iter().position(|&s| s == step).unwrap_or(0);
+
     let back =
-        if let Some(prev) = step.prev() {
+        if let Some(prev) = step.prev_for(needs_aligner) {
             btn::ghost("setup-back")
                 .label(t(L::SETUP_BACK))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -272,12 +341,12 @@ fn footer(app: &OneAsrApp, step: SetupStep, ink: &Ink, cx: &mut Context<OneAsrAp
         .flex()
         .items_center()
         .gap(px(space::S2))
-        .children((0..6).map(|ix| {
+        .children((0..visible.len()).map(|ix| {
             div()
-                .w(px(if ix == step.index() { 20.0 } else { 6.0 }))
+                .w(px(if ix == current_ix { 20.0 } else { 6.0 }))
                 .h(px(6.0))
                 .rounded(px(3.0))
-                .bg(if ix == step.index() {
+                .bg(if ix == current_ix {
                     ink.accent
                 } else {
                     ink.border
@@ -285,15 +354,15 @@ fn footer(app: &OneAsrApp, step: SetupStep, ink: &Ink, cx: &mut Context<OneAsrAp
         }));
 
     let right = match step {
-        SetupStep::Language | SetupStep::Formats | SetupStep::AsrModel => {
-            btn::primary("setup-next")
-                .label(t(L::SETUP_NEXT))
-                .on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| this.setup_next(window, cx)),
-                )
-                .into_any_element()
-        }
-        SetupStep::AlignerModel => btn::primary("setup-next")
+        SetupStep::Language | SetupStep::Formats => btn::primary("setup-next")
+            .label(t(L::SETUP_NEXT))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.setup_next(window, cx)))
+            .into_any_element(),
+        SetupStep::AsrModel if needs_aligner => btn::primary("setup-next")
+            .label(t(L::SETUP_NEXT))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.setup_next(window, cx)))
+            .into_any_element(),
+        SetupStep::AsrModel | SetupStep::AlignerModel => btn::primary("setup-next")
             .label(t(L::SETUP_NEXT))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.setup_commit_then_next(window, cx)
@@ -454,38 +523,84 @@ fn step_head(title: &'static str, hint: &'static str, ink: &Ink) -> Div {
 
 fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    let selected = app
+    let ui = oneasr_core::i18n::ui_lang();
+    let (selected, show_all_eu) = app
         .setup
         .as_ref()
-        .map(|s| s.language.as_str())
-        .unwrap_or("zh");
+        .map(|s| (s.language.as_str(), s.show_all_eu_languages))
+        .unwrap_or(("zh", false));
     let mut grid = div()
         .flex()
         .flex_wrap()
         .justify_center()
         .gap(px(space::S2))
-        .max_w(px(720.0));
+        .max_w(px(760.0));
+
+    let auto_id = oneasr_core::lang::LANG_AUTO;
+    let auto_label = i18n::source_language_label(auto_id, ui);
+    grid = grid.child(
+        choice_pill(
+            &auto_label,
+            oneasr_core::lang::is_auto_language(selected),
+            &ink,
+        )
+        .on_click(
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.setup_set_language(auto_id, cx)),
+        ),
+    );
     for lang in oneasr_core::lang::SOURCE_LANGUAGES {
         let active = lang.id == selected;
         let id = lang.id;
-        let label = i18n::source_language_label(lang.id, oneasr_core::i18n::ui_lang());
+        let label = i18n::source_language_label(lang.id, ui);
         grid = grid.child(choice_pill(&label, active, &ink).on_click(
             cx.listener(move |this, _: &ClickEvent, _, cx| this.setup_set_language(id, cx)),
         ));
     }
-    div()
+
+    let mut content = div()
         .w_full()
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(space::S6))
+        .gap(px(space::S5))
         .child(step_head(
             t(L::SETUP_LANG_TITLE),
             t(L::SETUP_LANG_HINT),
             &ink,
         ))
         .child(grid)
-        .into_any_element()
+        .child(
+            btn::ghost("setup-more-eu-langs")
+                .small()
+                .label(if show_all_eu {
+                    t(L::SETUP_LESS_EU_LANGS)
+                } else {
+                    t(L::SETUP_MORE_EU_LANGS)
+                })
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.setup_toggle_more_eu_languages(cx)
+                })),
+        );
+
+    if show_all_eu {
+        let mut extra = div()
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .gap(px(space::S2))
+            .max_w(px(760.0));
+        for lang in &oneasr_core::lang::ALL_LANGUAGES[11..] {
+            let active = lang.id == selected;
+            let id = lang.id;
+            let label = i18n::source_language_label(lang.id, ui);
+            extra = extra.child(choice_pill(&label, active, &ink).on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.setup_set_language(id, cx)),
+            ));
+        }
+        content = content.child(extra);
+    }
+
+    content.into_any_element()
 }
 
 fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
@@ -540,7 +655,14 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let Some(setup) = app.setup.as_ref() else {
         return div().into_any_element();
     };
-    let mut cards = div().flex().flex_wrap().justify_center().gap(px(space::S4));
+    let recommended = setup.recommended_asr();
+    let mut cards = div()
+        .w_full()
+        .max_w(px(820.0))
+        .flex()
+        .flex_wrap()
+        .justify_center()
+        .gap(px(space::S3));
     for base in ModelId::ASR_CHOICES {
         let effective = base.with_quant(setup.asr_quantized);
         let selected = setup.asr_base == base;
@@ -560,7 +682,7 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             base,
             effective,
             selected,
-            base == ModelId::Qwen3Asr06B,
+            base == recommended,
             app.model_ready(effective),
             desc,
             &ink,
@@ -569,13 +691,131 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         ));
     }
 
-    let fp16 = oneasr_core::model::model_total_bytes(setup.asr_base);
-    let int8 = oneasr_core::model::model_total_bytes(setup.asr_base.with_quant(true));
-    let hint = i18n::setup_quant_hint(&i18n::format_size(fp16), &i18n::format_size(int8));
-    let switch = Switch::new("setup-quant")
-        .checked(setup.asr_quantized)
-        .accessibility_label(t(L::SETUP_QUANT))
-        .on_change(cx.listener(|this, on: &bool, _, cx| this.setup_set_quant(*on, cx)));
+    let options_panel: AnyElement = if setup.asr_base.has_quantized() {
+        let fp16 = oneasr_core::model::model_total_bytes(setup.asr_base);
+        let int8 = oneasr_core::model::model_total_bytes(setup.asr_base.with_quant(true));
+        let hint = i18n::setup_quant_hint(&i18n::format_size(fp16), &i18n::format_size(int8));
+        let switch = Switch::new("setup-quant")
+            .checked(setup.asr_quantized)
+            .accessibility_label(t(L::SETUP_QUANT))
+            .on_change(cx.listener(|this, on: &bool, _, cx| this.setup_set_quant(*on, cx)));
+        div()
+            .w_full()
+            .max_w(px(820.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(space::S4))
+            .p(px(space::S4))
+            .rounded(px(radius::CARD))
+            .border_1()
+            .border_color(ink.border)
+            .bg(ink.surface)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::S1))
+                    .child(
+                        div()
+                            .text_size(px(fs::BODY))
+                            .text_color(ink.fg)
+                            .child(t(L::SETUP_QUANT)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(fs::META))
+                            .text_color(ink.muted)
+                            .child(hint),
+                    ),
+            )
+            .child(switch)
+            .into_any_element()
+    } else if setup.asr_base.has_native_timestamps() {
+        div()
+            .w_full()
+            .max_w(px(820.0))
+            .flex()
+            .flex_col()
+            .gap(px(space::S3))
+            .p(px(space::S4))
+            .rounded(px(radius::CARD))
+            .border_1()
+            .border_color(ink.border)
+            .bg(ink.surface)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(space::S4))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(space::S1))
+                            .child(
+                                div()
+                                    .text_size(px(fs::BODY))
+                                    .text_color(ink.fg)
+                                    .child(t(L::MODELS_FLUID_NATIVE_TS)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(fs::META))
+                                    .text_color(ink.muted)
+                                    .child(t(L::MODELS_FLUID_NATIVE_TS_HINT)),
+                            ),
+                    )
+                    .child(
+                        Switch::new("setup-fluid-native-ts")
+                            .checked(setup.fluid_native_timestamps)
+                            .accessibility_label(t(L::MODELS_FLUID_NATIVE_TS))
+                            .on_change(cx.listener(|this, on: &bool, _, cx| {
+                                this.setup_set_fluid_native_timestamps(*on, cx)
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(space::S4))
+                    .pt(px(space::S3))
+                    .border_t_1()
+                    .border_color(ink.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(space::S1))
+                            .child(
+                                div()
+                                    .text_size(px(fs::BODY))
+                                    .text_color(ink.fg)
+                                    .child(t(L::MODELS_FLUID_CLEAN)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(fs::META))
+                                    .text_color(ink.muted)
+                                    .child(t(L::MODELS_FLUID_CLEAN_HINT)),
+                            ),
+                    )
+                    .child(
+                        Switch::new("setup-fluid-clean")
+                            .checked(setup.fluid_clean_mode)
+                            .accessibility_label(t(L::MODELS_FLUID_CLEAN))
+                            .on_change(cx.listener(|this, on: &bool, _, cx| {
+                                this.setup_set_fluid_clean_mode(*on, cx)
+                            })),
+                    ),
+            )
+            .into_any_element()
+    } else {
+        div().into_any_element()
+    };
 
     div()
         .w_full()
@@ -585,39 +825,7 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .gap(px(space::S6))
         .child(step_head(t(L::SETUP_ASR_TITLE), t(L::SETUP_ASR_HINT), &ink))
         .child(cards)
-        .child(
-            div()
-                .w_full()
-                .max_w(px(680.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(space::S4))
-                .p(px(space::S4))
-                .rounded(px(radius::CARD))
-                .border_1()
-                .border_color(ink.border)
-                .bg(ink.surface)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(space::S1))
-                        .child(
-                            div()
-                                .text_size(px(fs::BODY))
-                                .text_color(ink.fg)
-                                .child(t(L::SETUP_QUANT)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(fs::META))
-                                .text_color(ink.muted)
-                                .child(hint),
-                        ),
-                )
-                .child(switch),
-        )
+        .child(options_panel)
         .into_any_element()
 }
 
@@ -626,9 +834,16 @@ fn aligner_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let Some(setup) = app.setup.as_ref() else {
         return div().into_any_element();
     };
-    // 产品顺序：推荐在前。ALIGNER_CHOICES 是 CTC / Ultra，这里显式排成 Ultra / CTC。
+    let recommended = setup.recommended_aligner();
+    // 产品顺序：ForcedAligner Ultra 与 omniASR-CTC 300M 并列。
     let order = [ModelId::QwenAlignUltra, ModelId::OmniAsrCtc300M];
-    let mut cards = div().flex().flex_wrap().justify_center().gap(px(space::S4));
+    let mut cards = div()
+        .w_full()
+        .max_w(px(660.0))
+        .flex()
+        .flex_wrap()
+        .justify_center()
+        .gap(px(space::S4));
     for id in order {
         let desc = if id == ModelId::QwenAlignUltra {
             t(L::SETUP_ALIGN_QWEN_DESC)
@@ -639,7 +854,7 @@ fn aligner_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             id,
             id,
             setup.aligner == id,
-            id == ModelId::default_aligner(),
+            id == recommended,
             app.model_ready(id),
             desc,
             &ink,
@@ -677,14 +892,16 @@ fn download_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex_col()
         .gap(px(space::S3));
     rows = rows.child(download_row(asr, ModelKind::Asr, true, app, &ink, cx));
-    rows = rows.child(download_row(
-        setup.aligner,
-        ModelKind::Align,
-        needs,
-        app,
-        &ink,
-        cx,
-    ));
+    if needs {
+        rows = rows.child(download_row(
+            setup.aligner,
+            ModelKind::Align,
+            true,
+            app,
+            &ink,
+            cx,
+        ));
+    }
 
     div()
         .w_full()
@@ -717,6 +934,8 @@ fn done_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     };
     let align_text = if setup.needs_aligner() {
         setup.aligner.label(oneasr_core::i18n::ui_lang()).to_owned()
+    } else if setup.uses_native_timestamps() {
+        t(L::ENGINE_NATIVE_TIMING).to_owned()
     } else {
         t(L::SETUP_NOT_NEEDED).to_owned()
     };
@@ -897,7 +1116,8 @@ fn model_choice_card(
 
     div()
         .id(id)
-        .w(px(300.0))
+        .flex_1()
+        .min_w(px(235.0))
         .min_h(px(150.0))
         .flex()
         .flex_col()
@@ -1035,7 +1255,10 @@ fn download_row(
         div().into_any_element()
     } else if pct.is_some() {
         btn::ghost(ElementId::Name(format!("setup-cancel-{key}").into()))
-            .label(t(L::SETUP_CANCEL))
+            .small()
+            .icon(IconName::X)
+            .accessibility_label(t(L::SETUP_CANCEL))
+            .tooltip(t(L::SETUP_CANCEL))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.setup_cancel_download_by_key(&key, cx)
             }))
@@ -1047,24 +1270,31 @@ fn download_row(
             .setup
             .as_ref()
             .is_some_and(|s| s.errors.contains_key(&key));
+        let dl_tip = if retry {
+            t(L::SETUP_RETRY)
+        } else {
+            t(L::SETUP_DOWNLOAD)
+        };
         div()
             .flex()
             .items_center()
-            .gap(px(space::S2))
+            .gap(px(space::S1))
             .child(
                 btn::ghost(ElementId::Name(format!("setup-dir-{key}").into()))
+                    .small()
                     .icon(IconName::FolderOpen)
+                    .accessibility_label(t(L::SETUP_PICK_DIR_TIP))
+                    .tooltip(t(L::SETUP_PICK_DIR_TIP))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.pick_dir(DirTarget::Model(id), cx)
                     })),
             )
             .child(
-                btn::secondary(ElementId::Name(format!("setup-dl-{key}").into()))
-                    .label(if retry {
-                        t(L::SETUP_RETRY)
-                    } else {
-                        t(L::SETUP_DOWNLOAD)
-                    })
+                btn::ghost(ElementId::Name(format!("setup-dl-{key}").into()))
+                    .small()
+                    .icon(IconName::Download)
+                    .accessibility_label(dl_tip)
+                    .tooltip(dl_tip)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.download_model_id(id, cx)
                     })),
@@ -1161,5 +1391,54 @@ mod tests {
         assert_eq!(SetupStep::Done.next(), None);
         assert_eq!(SetupStep::Language.prev(), None);
         assert_eq!(SetupStep::Done.prev(), Some(SetupStep::Download));
+    }
+
+    #[test]
+    fn european_languages_and_auto_recommend_fluid_speech_pro() {
+        for lang in ["en", "fr", "de", "nl", "pl", "uk", "auto"] {
+            assert_eq!(
+                super::recommended_asr_for_language(lang),
+                ModelId::FluidSpeechPro,
+                "{lang} 应推荐 Fluid Speech Pro"
+            );
+        }
+        for lang in ["zh", "yue", "ja", "ko"] {
+            assert_eq!(
+                super::recommended_asr_for_language(lang),
+                ModelId::Qwen3Asr06B,
+                "{lang} 应推荐 Qwen3-ASR 0.6B"
+            );
+        }
+    }
+
+    #[test]
+    fn fluid_native_timestamps_skips_aligner_step_symmetrically() {
+        let mut s = state();
+        s.asr_base = ModelId::FluidSpeechPro;
+        s.output_srt = true;
+        s.fluid_native_timestamps = true;
+        assert!(!s.needs_aligner(), "Fluid 开自带时间轴时不需要时间轴模型");
+        assert_eq!(s.required_models(), vec![ModelId::FluidSpeechPro]);
+        assert_eq!(
+            SetupStep::AsrModel.next_for(s.needs_aligner()),
+            Some(SetupStep::Download)
+        );
+        assert_eq!(
+            SetupStep::Download.prev_for(s.needs_aligner()),
+            Some(SetupStep::AsrModel)
+        );
+        assert_eq!(s.visible_steps().len(), 5);
+
+        s.fluid_native_timestamps = false;
+        assert!(s.needs_aligner(), "Fluid 关自带时间轴后必须进时间轴步骤");
+        assert_eq!(
+            SetupStep::AsrModel.next_for(s.needs_aligner()),
+            Some(SetupStep::AlignerModel)
+        );
+        assert_eq!(
+            SetupStep::Download.prev_for(s.needs_aligner()),
+            Some(SetupStep::AlignerModel)
+        );
+        assert_eq!(s.visible_steps().len(), 6);
     }
 }

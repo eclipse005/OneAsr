@@ -21,6 +21,7 @@ pub mod L {
     pub const ENGINE_ASR: Str = Str::new("转写", "ASR");
     pub const ENGINE_ALIGN: Str = Str::new("时间轴", "Align");
     pub const ENGINE_SKIPPED: Str = Str::new("不参与", "not used");
+    pub const ENGINE_NATIVE_TIMING: Str = Str::new("模型自带", "built-in");
     pub const ENGINE_READY: Str = Str::new("就绪", "ready");
     pub const ENGINE_NO_MODEL: Str = Str::new("模型缺失", "model missing");
     pub const ENGINE_MODEL_PARTIAL: Str = Str::new("模型不完整", "model incomplete");
@@ -356,9 +357,39 @@ pub mod L {
         "字幕打轴与文稿匹配，全局默认选 1 个",
         "Subtitle timing and transcript matching, one default",
     );
+    pub const MODELS_GROUP_ALIGN_HINT_NATIVE: Str = Str::new(
+        "当前转写模型自带时间轴；以下模型仅在关闭自带时间轴或文稿匹配时使用",
+        "Active ASR includes word timings; used only when built-in timings are off or for transcript matching",
+    );
     pub const MODELS_GROUP_HOTWORD: Str = Str::new("热词模型", "Hotword model");
-    pub const MODELS_GROUP_HOTWORD_HINT: Str =
-        Str::new("启用热词时自动使用", "Used automatically with hotwords");
+    pub const MODELS_GROUP_HOTWORD_HINT: Str = Str::new(
+        "仅 Qwen 中文任务启用热词时自动使用",
+        "Used automatically for Chinese hotword tasks on Qwen",
+    );
+    pub const MODELS_SUMMARY_ASR: Str = Str::new("语音识别", "ASR");
+    pub const MODELS_SUMMARY_ALIGN: Str = Str::new("时间轴", "Timing");
+    pub const MODELS_SUMMARY_HOTWORD: Str = Str::new("热词", "Hotwords");
+    pub const MODELS_HOTWORD_UNUSED: Str = Str::new("当前模型不使用", "Not used by active ASR");
+    pub const MODELS_VARIANT_FP16: Str = Str::new("FP16", "FP16");
+    pub const MODELS_BADGE_11_LANGS: Str = Str::new("11 语", "11 langs");
+    pub const MODELS_BADGE_25_EU: Str = Str::new("25 欧语", "25 EU langs");
+    pub const MODELS_BADGE_HOTWORD: Str = Str::new("支持热词", "Hotwords");
+    pub const MODELS_BADGE_NATIVE_TIMING: Str = Str::new("自带时间轴", "Built-in timing");
+    pub const MODELS_BADGE_LIGHT: Str = Str::new("轻量", "Light");
+    pub const MODELS_BADGE_ACCURATE: Str = Str::new("高精度", "High accuracy");
+    pub const MODELS_BADGE_PER_CHAR: Str = Str::new("10 ms 逐字", "10 ms per word");
+    pub const MODELS_BADGE_WHOLE_SCRIPT: Str = Str::new("整段文稿", "Whole script");
+    pub const MODELS_BADGE_ZH_ONLY: Str = Str::new("仅中文 · Qwen", "Chinese · Qwen");
+    pub const MODELS_FLUID_NATIVE_TS: Str = Str::new("自带时间轴", "Built-in timestamps");
+    pub const MODELS_FLUID_NATIVE_TS_HINT: Str = Str::new(
+        "开启后直接使用模型词级时间轴，无需外挂时间轴模型",
+        "Use Fluid's built-in word timings and skip the external aligner",
+    );
+    pub const MODELS_FLUID_CLEAN: Str = Str::new("精简口语 (Clean)", "Clean speech");
+    pub const MODELS_FLUID_CLEAN_HINT: Str = Str::new(
+        "自动去除口头禅与重复词，输出更整洁的字幕文本",
+        "Remove filler words and repetitions for cleaner transcripts",
+    );
     pub const MODELS_ACTIVE: Str = Str::new("当前", "Active");
     pub const MODELS_BADGE_INT8: Str = Str::new("int8", "int8");
     pub const MODELS_STATE_READY: Str = Str::new("已就绪", "Ready");
@@ -369,8 +400,8 @@ pub mod L {
     pub const MODELS_ACT_SET_DEFAULT: Str = Str::new("设为默认", "Set default");
     pub const MODELS_ACT_OPEN_DIR: Str = Str::new("打开所在文件夹", "Open folder");
     pub const MODELS_SAVE_FIRST: Str = Str::new(
-        "设置里还有未保存的改动，先保存再切默认模型",
-        "Save your pending settings changes before switching the default model",
+        "设置里还有未保存的改动，先保存再调整模型选项",
+        "Save your pending settings changes before changing model options",
     );
     pub const MODELS_ACT_MORE: Str = Str::new("更多", "More");
     pub const MODELS_MENU_PICK_DIR: Str = Str::new("选择目录…", "Choose folder…");
@@ -385,12 +416,22 @@ pub mod L {
     pub const MODELS_INFO_SIZE: Str = Str::new("体积", "Size");
     pub const MODELS_INFO_TIMING: Str = Str::new("时间戳", "Timestamps");
     pub const MODELS_INFO_QUANT: Str = Str::new("量化版", "Quantized");
+    pub const MODELS_TIMING_NATIVE: Str = Str::new(
+        "模型自带词级时间轴（可切换为外挂时间轴模型）",
+        "Built-in word timings (or switch to an external aligner)",
+    );
     pub const MODELS_TIMING_FROM_ALIGNER: Str =
         Str::new("由时间轴模型产出", "Produced by the alignment model");
     pub const MODELS_TIMING_PER_CHAR: Str =
         Str::new("逐字边界，细到 10 ms", "Per character, down to 10 ms");
-    pub const MODELS_TIMING_WHOLE: Str = Str::new("整段一次对齐", "Whole script in one pass");
+    pub const MODELS_TIMING_WHOLE: Str = Str::new("整段一次打轴", "Whole script in one pass");
     pub const MODELS_TIMING_NONE: Str = Str::new("不产出时间轴", "No timestamps");
+    pub const LANG_AUTO_LABEL: Str = Str::new("自动检测（欧洲语言）", "Auto-detect (European)");
+    pub const LANG_AUTO_SHORT: Str = Str::new("自动", "AUTO");
+    pub const QUEUE_LANG_UNSUPPORTED: Str = Str::new(
+        "当前模型不支持此语言，请点开切换语言或在模型页更换模型",
+        "Unsupported by the active models; pick another language or switch models",
+    );
 
     pub const ADD_FILE_TITLE: Str = Str::new("添加音视频或文稿", "Add media or script");
     pub const ADD_FILE_FILTER: Str = Str::new("音视频 / TXT / SRT", "Media / TXT / SRT");
@@ -473,7 +514,6 @@ pub mod L {
     pub const PATH_UPDATED: Str =
         Str::new("已更新路径（记得保存）", "Folder updated (save to apply)");
     pub const GROUP_NAME: Str = Str::new("组名", "Group name");
-    pub const NOT_NEEDED_TXT: Str = Str::new("纯文本输出时不需要", "Not needed for TXT-only runs");
 
     pub const DIRTY_SETTINGS: Str = Str::new("设置有未保存的改动", "Settings have unsaved changes");
     pub const DIRTY_HOTWORDS: Str = Str::new("热词有未保存的改动", "Hotwords have unsaved changes");
@@ -815,7 +855,8 @@ pub mod L {
         "Recognizer output · zh / yue only",
     );
     pub const M_META_SEGMENT: Str = Str::new("标准 · 中文 22 字", "Normal · 22 CJK characters");
-    pub const M_META_ASR_MODEL: Str = Str::new("0.6B fp16 · 四档", "0.6B fp16 · four variants");
+    pub const M_META_ASR_MODEL: Str =
+        Str::new("0.6B / 1.7B / Fluid Pro", "0.6B / 1.7B / Fluid Pro");
     pub const M_META_ASR_DIR: Str = Str::new("models/Qwen3-ASR-…", "models/Qwen3-ASR-…");
     pub const M_META_ASR_STATE: Str = Str::new("缺文件 → 可下载", "Missing → download");
     pub const M_META_ALIGN_MODEL: Str = Str::new(
@@ -836,24 +877,6 @@ pub mod L {
         "oneasr-error.log · one .old kept",
     );
     pub const M_META_RESET: Str = Str::new("界面语言保留", "Locale is kept");
-
-    pub const SETUP_STEP_LANGUAGE: Str =
-        Str::new("第 1 步，共 6 步 · 识别语言", "Step 1 of 6 · Language");
-    pub const SETUP_STEP_FORMATS: Str = Str::new(
-        "第 2 步，共 6 步 · 字幕格式",
-        "Step 2 of 6 · Output formats",
-    );
-    pub const SETUP_STEP_ASR: Str =
-        Str::new("第 3 步，共 6 步 · 转写模型", "Step 3 of 6 · Speech model");
-    pub const SETUP_STEP_ALIGNER: Str = Str::new(
-        "第 4 步，共 6 步 · 时间轴模型",
-        "Step 4 of 6 · Alignment model",
-    );
-    pub const SETUP_STEP_DOWNLOAD: Str = Str::new(
-        "第 5 步，共 6 步 · 下载模型",
-        "Step 5 of 6 · Download models",
-    );
-    pub const SETUP_STEP_DONE: Str = Str::new("第 6 步，共 6 步 · 完成", "Step 6 of 6 · All set");
 
     pub const SETUP_SKIP: Str = Str::new("暂时跳过", "Skip for now");
     pub const SETUP_BACK: Str = Str::new("返回", "Back");
@@ -879,9 +902,19 @@ pub mod L {
         "What language do you transcribe most?",
     );
     pub const SETUP_LANG_HINT: Str = Str::new(
-        "设为新任务的默认识别语言；之后在队列里可按文件单独修改。",
-        "Sets the default source language for new tasks. You can override it per file in the queue.",
+        "设为新任务的默认识别语言；选欧洲语言时会自动推荐 Fluid Speech Pro。",
+        "Sets the default source language for new tasks; European languages automatically recommend Fluid Speech Pro.",
     );
+    pub const SETUP_MORE_EU_LANGS: Str =
+        Str::new("更多欧洲语言 (+18)", "More European languages (+18)");
+    pub const SETUP_LESS_EU_LANGS: Str = Str::new("收起更多欧洲语言", "Show fewer languages");
+    pub const SETUP_STEP_NAME_LANGUAGE: Str = Str::new("识别语言", "Language");
+    pub const SETUP_STEP_NAME_FORMATS: Str = Str::new("字幕格式", "Output formats");
+    pub const SETUP_STEP_NAME_ASR: Str = Str::new("转写模型", "Speech model");
+    pub const SETUP_STEP_NAME_ALIGNER: Str = Str::new("时间轴模型", "Alignment model");
+    pub const SETUP_STEP_NAME_DOWNLOAD: Str = Str::new("下载模型", "Download models");
+    pub const SETUP_STEP_NAME_DONE: Str = Str::new("完成", "All set");
+    pub const SETUP_PICK_DIR_TIP: Str = Str::new("选择已有目录", "Choose existing folder");
     pub const SETUP_FMT_TITLE: Str = Str::new(
         "需要输出哪些字幕格式？",
         "Which output formats do you need?",
@@ -913,7 +946,7 @@ pub mod L {
     );
     pub const SETUP_QUANT: Str = Str::new("使用 int8 量化版", "Use int8 quantized weights");
     pub const SETUP_ALIGN_TITLE: Str =
-        Str::new("选择时间轴对齐模型", "Choose a timestamp alignment model");
+        Str::new("选择时间轴模型", "Choose a timestamp alignment model");
     pub const SETUP_ALIGN_QWEN_DESC: Str = Str::new(
         "精度高，逐字打轴适合字幕排版；出 SRT / ASS 时推荐",
         "High precision, word-level timing for subtitles; recommended for SRT / ASS",
@@ -1128,6 +1161,9 @@ pub fn script_lines(lines: usize) -> String {
 }
 
 pub fn source_language_label(id: &str, ui: UiLang) -> String {
+    if oneasr_core::lang::is_auto_language(id) {
+        return L::LANG_AUTO_LABEL.get(ui).to_owned();
+    }
     let Some(language) = oneasr_core::lang::source_language_by_id(id) else {
         return id.to_owned();
     };
@@ -1135,6 +1171,9 @@ pub fn source_language_label(id: &str, ui: UiLang) -> String {
 }
 
 pub fn source_language_short(id: &str, ui: UiLang) -> String {
+    if oneasr_core::lang::is_auto_language(id) {
+        return L::LANG_AUTO_SHORT.get(ui).to_owned();
+    }
     let Some(language) = oneasr_core::lang::source_language_by_id(id) else {
         return id.to_uppercase();
     };
@@ -1148,6 +1187,13 @@ pub fn queue_language(label: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{}：{label}（点开选择）", t(L::QUEUE_LANG)),
         UiLang::En => format!("{}: {label} (open to choose)", t(L::QUEUE_LANG)),
+    }
+}
+
+pub fn queue_language_unsupported(label: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{label} · {}", t(L::QUEUE_LANG_UNSUPPORTED)),
+        UiLang::En => format!("{label} · {}", t(L::QUEUE_LANG_UNSUPPORTED)),
     }
 }
 
@@ -1346,6 +1392,29 @@ pub fn models_default_set(label: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("默认模型已切到 {label}"),
         UiLang::En => format!("Default model switched to {label}"),
+    }
+}
+
+pub fn models_default_set_with_lang(label: &str, lang_label: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("默认模型已切到 {label}，默认语言已同步为 {lang_label}"),
+        UiLang::En => {
+            format!("Default model switched to {label}; default language adjusted to {lang_label}")
+        }
+    }
+}
+
+pub fn models_lang_adjusted(lang_label: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("当前模型组合不支持原默认语言，已同步为 {lang_label}"),
+        UiLang::En => format!("Default language adjusted to {lang_label} for the active models"),
+    }
+}
+
+pub fn setup_step_eyebrow(pos: usize, total: usize, name: Str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("第 {pos} 步，共 {total} 步 · {}", name.get(UiLang::Zh)),
+        UiLang::En => format!("Step {pos} of {total} · {}", name.get(UiLang::En)),
     }
 }
 

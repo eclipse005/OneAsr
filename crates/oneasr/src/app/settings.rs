@@ -258,15 +258,75 @@ impl SettingsState {
             oneasr_core::ModelKind::Align => self.current.select_aligner_model(id),
             oneasr_core::ModelKind::Hotword => return AppEffects::default(),
         }
+        // 新模型组合不再认得旧默认语言时同步回落到第一个受支持的语种，避免新任务一建就被门禁拦。
+        let adjusted = self.current.reconcile_language_for_models();
         let mut effects = AppEffects::notify();
         match self.current.save() {
             Ok(_) => {
                 self.snapshot = self.current.clone();
                 effects.sync_worker = true;
                 effects.beep = Some(crate::sfx::Sfx::Click);
-                effects.notice = Some(Notice::ok(crate::i18n::models_default_set(
-                    id.label(oneasr_core::i18n::ui_lang()),
-                )));
+                let ui = oneasr_core::i18n::ui_lang();
+                let label = id.label(ui);
+                let msg = match adjusted {
+                    Some(lang_id) => crate::i18n::models_default_set_with_lang(
+                        label,
+                        &crate::i18n::source_language_label(&lang_id, ui),
+                    ),
+                    None => crate::i18n::models_default_set(label),
+                };
+                effects.notice = Some(Notice::ok(msg));
+            }
+            Err(err) => {
+                effects.notice = Some(Notice::error(err));
+            }
+        }
+        effects
+    }
+
+    pub(crate) fn set_fluid_native_timestamps(&mut self, on: bool) -> AppEffects {
+        if self.dirty {
+            return AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST)));
+        }
+        if self.current.fluid_native_timestamps == on {
+            return AppEffects::default();
+        }
+        self.current.fluid_native_timestamps = on;
+        let adjusted = self.current.reconcile_language_for_models();
+        let mut effects = AppEffects::notify();
+        match self.current.save() {
+            Ok(_) => {
+                self.snapshot = self.current.clone();
+                effects.sync_worker = true;
+                effects.beep = Some(crate::sfx::Sfx::Click);
+                if let Some(lang_id) = adjusted {
+                    let ui = oneasr_core::i18n::ui_lang();
+                    effects.notice = Some(Notice::info(crate::i18n::models_lang_adjusted(
+                        &crate::i18n::source_language_label(&lang_id, ui),
+                    )));
+                }
+            }
+            Err(err) => {
+                effects.notice = Some(Notice::error(err));
+            }
+        }
+        effects
+    }
+
+    pub(crate) fn set_fluid_clean_mode(&mut self, on: bool) -> AppEffects {
+        if self.dirty {
+            return AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST)));
+        }
+        if self.current.fluid_clean_mode == on {
+            return AppEffects::default();
+        }
+        self.current.fluid_clean_mode = on;
+        let mut effects = AppEffects::notify();
+        match self.current.save() {
+            Ok(_) => {
+                self.snapshot = self.current.clone();
+                effects.sync_worker = true;
+                effects.beep = Some(crate::sfx::Sfx::Click);
             }
             Err(err) => {
                 effects.notice = Some(Notice::error(err));
@@ -280,8 +340,11 @@ impl SettingsState {
         self.current.output_srt = draft.output_srt;
         self.current.output_txt = draft.output_txt;
         self.current.output_ass = draft.output_ass;
+        self.current.fluid_native_timestamps = draft.fluid_native_timestamps;
+        self.current.fluid_clean_mode = draft.fluid_clean_mode;
         self.current.select_asr_model(draft.effective_asr());
         self.current.select_aligner_model(draft.aligner);
+        self.current.reconcile_language_for_models();
         match self.current.save() {
             Ok(_) => {
                 self.snapshot = self.current.clone();
@@ -424,6 +487,16 @@ impl OneAsrApp {
         self.apply_effects(effects, cx);
     }
 
+    pub(crate) fn set_fluid_native_timestamps(&mut self, on: bool, cx: &mut Context<Self>) {
+        let effects = self.settings.set_fluid_native_timestamps(on);
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn set_fluid_clean_mode(&mut self, on: bool, cx: &mut Context<Self>) {
+        let effects = self.settings.set_fluid_clean_mode(on);
+        self.apply_effects(effects, cx);
+    }
+
     pub(crate) fn pick_dir(&mut self, target: DirTarget, cx: &mut Context<Self>) {
         if self.picking {
             return;
@@ -559,5 +632,51 @@ mod tests {
             st.update_state(),
             UpdateState::Available { tag, .. } if tag == "v9.9.9"
         ));
+    }
+
+    #[test]
+    fn switching_to_fluid_and_toggling_native_timestamps_reconciles_language() {
+        let mut st = SettingsState::from_settings(Settings {
+            language: "zh".into(),
+            ..Settings::default()
+        });
+        let fx = st.set_default_model(ModelId::FluidSpeechPro);
+        assert_eq!(st.current().selected_asr_id(), ModelId::FluidSpeechPro);
+        assert_eq!(
+            st.current().language,
+            oneasr_core::lang::LANG_AUTO,
+            "切到支持自动检测的 Fluid 时，不受支持的 zh 必须自动回落到 auto"
+        );
+        let auto_label = crate::i18n::source_language_label(
+            oneasr_core::lang::LANG_AUTO,
+            oneasr_core::i18n::ui_lang(),
+        );
+        let msg = fx.notice.as_ref().map(|n| n.text.as_str()).unwrap_or("");
+        assert!(
+            msg.contains(&auto_label),
+            "语言被自动同步时必须在提示条明确告诉用户（含 {auto_label}），不能静默改掉：{msg}"
+        );
+
+        st.current.language = "nl".into();
+        st.current.aligner_model = oneasr_core::model::QWEN_ALIGN_ULTRA.into();
+        let fx2 = st.set_fluid_native_timestamps(false);
+        assert!(!st.current().fluid_native_timestamps);
+        assert_eq!(
+            st.current().language,
+            "en",
+            "关闭自带时间轴并配 Qwen 时间轴模型时，不受支持的 nl 必须回落到 en"
+        );
+        assert_eq!(
+            fx2.notice.as_ref().map(|n| n.kind),
+            Some(NoticeKind::Info),
+            "关闭自带时间轴触发语言同步时必须给出 Info 提示"
+        );
+        assert!(
+            fx2.notice
+                .as_ref()
+                .is_some_and(|n| n.text.contains("English")),
+            "提示文案必须点名同步后的新语言：{:?}",
+            fx2.notice
+        );
     }
 }

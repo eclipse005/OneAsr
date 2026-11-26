@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::Instant;
 
 use gpui_kit::*;
 use oneasr_core::settings::Settings;
@@ -10,29 +9,6 @@ use crate::app::effects::{AppCommand, AppEffects};
 use crate::app::settings::DirTarget;
 use crate::app::{Notice, OneAsrApp};
 use crate::i18n::L;
-
-/// 一行的浮起状态。`epoch` 一变，渲染侧的动画元素就重挂，动画从头播。
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ModelRowLift {
-    /// 视觉上该不该浮着。
-    pub(crate) lifted: bool,
-    pub(crate) epoch: u32,
-    /// 本次悬停的开始时刻。
-    pub(crate) since: Instant,
-    /// 这次切换的起始进度：离开时快照当时的上升进度，落下从它接续。
-    pub(crate) from: f32,
-}
-
-impl Default for ModelRowLift {
-    fn default() -> Self {
-        Self {
-            lifted: false,
-            epoch: 0,
-            since: Instant::now(),
-            from: 0.0,
-        }
-    }
-}
 
 pub struct EngineStatus {
     pub label: String,
@@ -54,7 +30,9 @@ pub enum DownloadTarget {
 pub(crate) struct DownloadState {
     active: BTreeMap<String, u32>,
     cancel: BTreeMap<String, oneasr_core::DownloadHandle>,
-    row_hover: BTreeMap<String, ModelRowLift>,
+    /// 模型页家族卡片（如 Qwen 0.6B / 1.7B）的变体预览开关：true=int8，false=fp16。
+    /// 没手动切过时优先跟随当前默认模型，免得切进来先看到未启用的那一档。
+    preview_int8: BTreeMap<String, bool>,
 }
 
 impl DownloadState {
@@ -66,8 +44,12 @@ impl DownloadState {
         self.active.get(key).copied()
     }
 
-    pub(crate) fn hover_lift(&self, id: ModelId) -> ModelRowLift {
-        self.row_hover.get(id.as_str()).copied().unwrap_or_default()
+    pub(crate) fn preview_quant(&self, base: ModelId) -> Option<bool> {
+        self.preview_int8.get(base.as_str()).copied()
+    }
+
+    pub(crate) fn set_preview_quant(&mut self, base: ModelId, int8: bool) {
+        self.preview_int8.insert(base.as_str().to_owned(), int8);
     }
 
     pub(crate) fn start(&mut self, model_id: ModelId, dir: PathBuf) -> AppEffects {
@@ -128,37 +110,6 @@ impl DownloadState {
         };
         AppEffects::notice(notice)
     }
-
-    pub(crate) fn set_hover(&mut self, id: ModelId, hovered: bool, now: Instant) -> bool {
-        let key = id.as_str().to_string();
-        let entry = self.row_hover.entry(key).or_insert(ModelRowLift {
-            lifted: false,
-            epoch: 0,
-            since: now,
-            from: 0.0,
-        });
-        if hovered {
-            // 重复的 enter 事件不要重播动画，否则鼠标每动一下都会从头升。
-            if entry.lifted {
-                return false;
-            }
-            entry.lifted = true;
-            entry.from = 0.0;
-            entry.epoch = entry.epoch.wrapping_add(1);
-            entry.since = now;
-            return true;
-        }
-
-        // 离开立刻落回，但从**当前进度**接续：不会先跳到顶点再降。
-        if !entry.lifted {
-            return false;
-        }
-        entry.lifted = false;
-        entry.from =
-            crate::design::motion::lift_progress(now.saturating_duration_since(entry.since));
-        entry.epoch = entry.epoch.wrapping_add(1);
-        true
-    }
 }
 
 pub(crate) fn model_ready_in(settings: &Settings, id: ModelId) -> bool {
@@ -191,30 +142,64 @@ impl OneAsrApp {
         self.downloads.is_active(key)
     }
 
-    pub(crate) fn model_row_lift(&self, id: ModelId) -> ModelRowLift {
-        self.downloads.hover_lift(id)
+    pub(crate) fn model_card_variant(&self, base: ModelId) -> ModelId {
+        if !base.has_quantized() {
+            return base;
+        }
+        if let Some(int8) = self.downloads.preview_quant(base) {
+            return base.with_quant(int8);
+        }
+        let active = self.settings.current().selected_asr_id();
+        if active.asr_base() == base {
+            active
+        } else {
+            base
+        }
+    }
+
+    pub(crate) fn set_model_card_quant(
+        &mut self,
+        base: ModelId,
+        int8: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !base.has_quantized() {
+            return;
+        }
+        self.downloads.set_preview_quant(base, int8);
+        cx.notify();
     }
 
     pub fn engine_status(&self) -> (EngineStatus, EngineStatus) {
         let s = self.settings.current();
+        let lang = oneasr_core::i18n::ui_lang();
+        let asr_id = s.selected_asr_id();
+        let align_id = s.selected_aligner_id();
         let asr_err = oneasr_core::asr::check_asr_model_dir(&s.asr_model_dir).err();
-        let timed_output = s.output_srt || s.output_ass;
-        let align_err = if timed_output {
+        let needs_aligner = s.needs_external_aligner(None);
+        let align_err = if needs_aligner {
             oneasr_core::asr::check_aligner_model_dir(&s.aligner_model_dir).err()
         } else {
             None
         };
+        let align_skipped = if needs_aligner {
+            None
+        } else if s.uses_native_timestamps() {
+            Some(crate::i18n::t(L::ENGINE_NATIVE_TIMING).to_owned())
+        } else {
+            Some(crate::i18n::t(L::ENGINE_SKIPPED).to_owned())
+        };
         (
             EngineStatus {
-                label: s.asr_model.replace("-hf", ""),
+                label: asr_id.label(lang).to_owned(),
                 ready: asr_err.is_none(),
                 skipped: None,
                 reason: asr_err.map(|e| e.to_string()),
             },
             EngineStatus {
-                label: s.aligner_model.replace("-hf", ""),
-                ready: timed_output && align_err.is_none(),
-                skipped: (!timed_output).then(|| crate::i18n::t(L::NOT_NEEDED_TXT).to_owned()),
+                label: align_id.label(lang).to_owned(),
+                ready: needs_aligner && align_err.is_none(),
+                skipped: align_skipped,
                 reason: align_err.map(|e| e.to_string()),
             },
         )
@@ -275,18 +260,6 @@ impl OneAsrApp {
         self.apply_effects(effects, cx);
     }
 
-    /// 模型行的悬停：只记状态与世代，渲染侧据此播一次淡入或淡出。
-    pub(crate) fn set_model_row_hover(
-        &mut self,
-        id: ModelId,
-        hovered: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self.downloads.set_hover(id, hovered, Instant::now()) {
-            cx.notify();
-        }
-    }
-
     pub(crate) fn open_models(&mut self, cx: &mut Context<Self>) {
         self.screen = crate::ui::Screen::Models;
         cx.notify();
@@ -307,6 +280,13 @@ impl OneAsrApp {
     /// 切默认模型：立即落盘。设置屏还有未保存的改动时不动盘，先让人保存。
     pub(crate) fn set_default_model(&mut self, id: ModelId, cx: &mut Context<Self>) {
         let effects = self.settings.set_default_model(id);
+        if id.kind() == ModelKind::Asr
+            && self.settings.current().selected_asr_id() == id
+            && id.asr_base().has_quantized()
+        {
+            self.downloads
+                .set_preview_quant(id.asr_base(), id.is_quantized());
+        }
         self.apply_effects(effects, cx);
     }
 
@@ -339,7 +319,6 @@ mod tests {
     use oneasr_core::ModelId;
     use oneasr_core::settings::Settings;
     use std::path::PathBuf;
-    use std::time::{Duration, Instant};
 
     #[test]
     fn download_keys_are_per_model_not_per_role() {
@@ -382,21 +361,5 @@ mod tests {
             Some(NoticeKind::Info),
             "主动取消不能标成 Error"
         );
-    }
-
-    #[test]
-    fn model_row_hover_bumps_epoch_only_on_real_transitions() {
-        let mut dl = DownloadState::default();
-        let id = ModelId::Qwen3Asr06B;
-        let t0 = Instant::now();
-
-        assert!(dl.set_hover(id, true, t0));
-        assert!(!dl.set_hover(id, true, t0 + Duration::from_millis(10)));
-        assert_eq!(dl.hover_lift(id).epoch, 1);
-
-        assert!(dl.set_hover(id, false, t0 + Duration::from_millis(40)));
-        assert!(!dl.set_hover(id, false, t0 + Duration::from_millis(50)));
-        assert_eq!(dl.hover_lift(id).epoch, 2);
-        assert!(!dl.hover_lift(id).lifted);
     }
 }

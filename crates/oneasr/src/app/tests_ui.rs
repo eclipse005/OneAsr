@@ -448,4 +448,189 @@ mod tests {
             assert_eq!(st.line_count(), 2, "挂载后应有两行");
         });
     }
+
+    #[gpui_kit::test]
+    fn setup_eu_language_picks_fluid_and_skips_aligner_step(cx: &mut TestAppContext) {
+        use oneasr_core::ModelId;
+
+        let app = fresh_app(cx);
+        let handle = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                let app = app.clone();
+                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
+            })
+            .expect("open test window")
+            .0
+        });
+
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.enter_setup_for_test();
+                // 共用进程临时数据目录：显式设好本用例起点，不依赖上一条用例落盘的值。
+                app.setup_set_fluid_native_timestamps(true, cx);
+                app.setup_set_fluid_clean_mode(false, cx);
+                app.setup_set_language("nl", cx);
+            });
+        });
+
+        cx.update(|cx| {
+            let setup = app.read(cx).setup.as_ref().expect("向导应打开");
+            assert_eq!(setup.asr_base, ModelId::FluidSpeechPro);
+            assert!(setup.fluid_native_timestamps);
+            assert!(!setup.needs_aligner());
+        });
+
+        // 从第 3 步（ASR）点下一步，应跳过时间轴模型页直达下载页，同时落盘 Fluid 选项。
+        cx.update_window(handle, |_, window, cx| {
+            app.update(cx, |app, cx| {
+                app.setup_go(crate::ui::setup::SetupStep::AsrModel, window, cx);
+                app.setup_set_fluid_clean_mode(true, cx);
+                app.setup_next(window, cx);
+            });
+        })
+        .expect("advance from asr");
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            let setup = app.setup.as_ref().expect("向导仍在下载页");
+            assert_eq!(setup.step, crate::ui::setup::SetupStep::Download);
+            assert_eq!(app.settings().selected_asr_id(), ModelId::FluidSpeechPro);
+            assert!(app.settings().fluid_clean_mode);
+            assert!(app.settings().fluid_native_timestamps);
+        });
+
+        // 在下载页按 Escape 应退回 ASR 页而不是跳进被跳过的时间轴页。
+        cx.update_window(handle, |_, window, cx| {
+            app.update(cx, |app, cx| {
+                app.setup_escape(window, cx);
+            });
+        })
+        .expect("escape from download");
+
+        cx.update(|cx| {
+            let setup = app.read(cx).setup.as_ref().expect("向导仍在");
+            assert_eq!(setup.step, crate::ui::setup::SetupStep::AsrModel);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn models_screen_shows_fluid_switches_only_when_fluid_is_active(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use oneasr_core::ModelId;
+
+        let app = fresh_app(cx);
+        let handle = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                let app = app.clone();
+                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
+            })
+            .expect("open test window")
+            .0
+        });
+
+        // 切到模型屏，先将默认模型设为 Qwen 0.6B：Fluid 双开关面板不应挂载。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.open_models(cx);
+                app.set_default_model(ModelId::Qwen3Asr06B, cx);
+            });
+        });
+
+        let absent_when_qwen = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("models-fluid-options").is_none()
+            })
+            .expect("render models with qwen");
+        assert!(
+            absent_when_qwen,
+            "Qwen 为默认模型时，Fluid 专属开关面板必须收起不挂载"
+        );
+
+        // 切到 Fluid Speech Pro 为默认：双开关面板应就地展开。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.set_default_model(ModelId::FluidSpeechPro, cx);
+            });
+        });
+
+        let present_when_fluid = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("models-fluid-options").is_some()
+            })
+            .expect("render models with fluid");
+        assert!(
+            present_when_fluid,
+            "Fluid 为默认模型时，双开关面板必须在卡片底部展开"
+        );
+
+        // 切换 Clean 与自带时间轴开关，设置立即落盘生效。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.set_fluid_clean_mode(true, cx);
+                app.set_fluid_native_timestamps(false, cx);
+            });
+        });
+        cx.update(|cx| {
+            let s = app.read(cx).settings();
+            assert!(s.fluid_clean_mode);
+            assert!(!s.fluid_native_timestamps);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn queue_keeps_incompatible_task_language_and_blocks_start(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use oneasr_core::ModelId;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("zh-under-fluid.wav");
+        std::fs::write(&media, b"stub").ok();
+        clear_rows(cx, &app);
+
+        let handle = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                let app = app.clone();
+                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
+            })
+            .expect("open test window")
+            .0
+        });
+
+        // 在 Qwen + zh 下加入一条任务，再把默认模型切到 Fluid：不能悄悄篡改行内语言，
+        // 渲染不能崩溃，且 start_blocker_for 必须拦住该行。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                app.set_default_model(ModelId::Qwen3Asr06B, cx);
+                app.add_paths(vec![media.clone()], cx);
+            });
+        });
+        let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.set_language(&id, "zh", cx);
+                app.set_default_model(ModelId::FluidSpeechPro, cx);
+            });
+        });
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("render queue with incompatible language");
+
+        cx.update(|cx| {
+            let app = app.read(cx);
+            let task = app.tasks().iter().find(|t| t.id == id).expect("task");
+            assert_eq!(task.language, "zh", "切换模型时不能悄悄改写已有任务的语言");
+            assert!(
+                app.start_blocker_for(task).is_some(),
+                "当前 Fluid 模型不支持 zh，开跑门禁必须拦下"
+            );
+        });
+    }
 }

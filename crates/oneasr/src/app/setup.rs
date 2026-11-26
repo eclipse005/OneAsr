@@ -25,16 +25,27 @@ impl OneAsrApp {
     }
 
     pub(crate) fn setup_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = self
-            .setup
-            .as_ref()
-            .and_then(|s| s.step.next())
+        let Some((step, needs_aligner)) = self.setup.as_ref().map(|s| (s.step, s.needs_aligner()))
+        else {
+            return;
+        };
+        if matches!(step, crate::ui::setup::SetupStep::AlignerModel)
+            || (step == crate::ui::setup::SetupStep::AsrModel && !needs_aligner)
+        {
+            self.setup_commit_then_next(window, cx);
+            return;
+        }
+        let next = step
+            .next_for(needs_aligner)
             .unwrap_or(crate::ui::setup::SetupStep::Formats);
         self.setup_go(next, window, cx);
     }
 
     pub(crate) fn setup_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prev = self.setup.as_ref().and_then(|s| s.step.prev());
+        let prev = self
+            .setup
+            .as_ref()
+            .and_then(|s| s.step.prev_for(s.needs_aligner()));
         if let Some(prev) = prev {
             self.setup_go(prev, window, cx);
         }
@@ -44,6 +55,15 @@ impl OneAsrApp {
     pub(crate) fn setup_set_language(&mut self, lang: &str, cx: &mut Context<Self>) {
         if let Some(s) = self.setup_state_mut() {
             s.language = lang.to_owned();
+            s.asr_base = crate::ui::setup::recommended_asr_for_language(lang);
+            s.aligner = crate::ui::setup::recommended_aligner_for(s.asr_base, lang);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn setup_toggle_more_eu_languages(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = self.setup_state_mut() {
+            s.show_all_eu_languages = !s.show_all_eu_languages;
         }
         cx.notify();
     }
@@ -74,6 +94,7 @@ impl OneAsrApp {
     pub(crate) fn setup_set_asr(&mut self, base: ModelId, cx: &mut Context<Self>) {
         if let Some(s) = self.setup_state_mut() {
             s.asr_base = base.asr_base();
+            s.aligner = crate::ui::setup::recommended_aligner_for(s.asr_base, &s.language);
         }
         cx.notify();
     }
@@ -81,6 +102,20 @@ impl OneAsrApp {
     pub(crate) fn setup_set_quant(&mut self, on: bool, cx: &mut Context<Self>) {
         if let Some(s) = self.setup_state_mut() {
             s.asr_quantized = on;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn setup_set_fluid_native_timestamps(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Some(s) = self.setup_state_mut() {
+            s.fluid_native_timestamps = on;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn setup_set_fluid_clean_mode(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Some(s) = self.setup_state_mut() {
+            s.fluid_clean_mode = on;
         }
         cx.notify();
     }
