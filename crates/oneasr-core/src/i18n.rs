@@ -568,6 +568,8 @@ status options:
                            to stderr. Shape (key order is not part of the contract):
                              version, app_root, data_root, models_root, output_dir,
                              backend, language, ui_language,
+                             uses_native_timestamps,
+                             available_languages: {ids, supports_auto},
                              media_exts: [\"wav\", \"mp3\", ...]  (lowercase, no
                                       dot; the same table probe's kind comes from),
                              transcript_exts: [\"txt\", \"srt\"]
@@ -586,11 +588,14 @@ status options:
                            Exits 0 even when can_start.ok is false: the verdict is
                            the field, not the exit code
   --language <code>        This row recognizes as <code>
-  --asr <0.6b|1.7b|dir>    Ask about this ASR model instead of the selected one
+  --asr <0.6b|1.7b|fluid|dir>
+                           Ask about this ASR model instead of the selected one
   --aligner <ctc|qwen>     Ask about this aligner instead of the selected one
   --asr-model-dir <dir>    Ask about this ASR directory for the selected model
   --aligner-model-dir <dir>
                            Ask about this aligner directory for the selected model
+  --clean-mode             Ask with Fluid clean speech mode enabled
+  --no-native-timestamps   Ask with Fluid built-in timestamps disabled (require aligner)
   --transcript             This row matches a transcript: require SRT or ASS
                            and ask about the CTC aligner
   --hotword-group <id|name>
@@ -626,13 +631,18 @@ transcribe options:
   --language <code>        zh|en|yue|ja|ko|...  (default: zh)
   --chunk-seconds <30-180> VAD chunk target (default: 60)
   --backend <gpu|cpu|auto> Default: auto (GPU if a driver is present, else CPU)
-  --asr <0.6b|1.7b|dir>    Recognition model. A size (0.6b / 1.7b) takes that
-                           size's fp16 or int8 form, fp16 first; an exact
-                           directory name takes only that one. Without the flag,
-                           settings.json's selection wins; with no settings file,
-                           installed dirs are scanned (fp16 before int8)
+  --asr <0.6b|1.7b|fluid|dir>
+                           Recognition model. A Qwen size (0.6b / 1.7b) takes that
+                           size's fp16 or int8 form, fp16 first; fluid / fsp picks
+                           Fluid Speech Pro (.nemo, 25 European languages, built-in
+                           word timings); an exact directory name takes only that one.
+                           Without the flag, settings.json's selection wins; with no
+                           settings file, installed dirs are scanned (fp16 before int8)
   --asr-model-dir <dir>    Override this run's ASR directory (per-model config
                            from settings.json wins when the flag is absent)
+  --clean-mode             Fluid only: enable clean speech mode (removes fillers)
+  --no-native-timestamps   Fluid only: disable built-in word timings and run the
+                           external aligner instead
   --aligner <ctc|qwen>     Forced-aligner engine (settings.json selection when
                            the flag is absent; no settings -> scan the default
                            aligner first)
@@ -675,8 +685,9 @@ asr-chunk options:
   --language <code>
   --app-root <dir>
   --data-root <dir>
-  --asr <0.6b|1.7b>         Recognition model (same flag, same size/variant rules
+  --asr <0.6b|1.7b|fluid>  Recognition model (same flag, same size/variant rules
                            as transcribe)
+  --clean-mode             Fluid only: enable clean speech mode
   --max-new-tokens <n>
   --out <path>             Write ASR text to file
   --backend <gpu|cpu|auto>
@@ -733,13 +744,14 @@ render options:
 
 download options:
   --model <id>             Model to download (required). Friendly ids:
-                           0.6b | 1.7b | 0.6b-int8 | 1.7b-int8
+                           0.6b | 1.7b | 0.6b-int8 | 1.7b-int8 | fluid
                              ASR; 0.6b / 1.7b take that size's fp16 checkpoint, or
-                             the same size's int8 one when that is already installed
+                             the same size's int8 one when that is already installed;
+                             fluid (or fsp) downloads Fluid Speech Pro (.nemo)
                            ctc | qwen-align      aligner (CTC / ForcedAligner)
                            sensevoice            hotword rough pass (SenseVoiceSmall)
                            Exact install-layout folder names work too, e.g.
-                           Qwen3-ASR-1.7B-int8, omniASR-CTC-300M-v2-hf
+                           Qwen3-ASR-1.7B-int8, fluid-speech-pro, omniASR-CTC-300M-v2-hf
   --app-root <dir>         App root; a model already complete under its models/ counts
                            as downloaded (default: this exe's install dir)
   --data-root <dir>        Data directory; new weights land in {data-root}/models/
@@ -827,7 +839,7 @@ oneasr-cli — 免界面的 Qwen ASR + ForcedAligner 流水线
                里该模型自己的目录；没有配置时落到 {data-root}/models/<目录名>。
                已装好且校验通过的不重下
   status       这份安装 + 这份设置的机器可读快照：根目录、选中的模型、就绪
-               （与管线同一套 check_*_model_dir）、7 条可选模型、支持的音视频
+               （与管线同一套 check_*_model_dir）、8 条可选模型、支持的音视频
                扩展名、能不能开跑
   probe        一个媒体文件的尺寸 + 时长 + 类型（音频/视频/其他）
 
@@ -838,13 +850,15 @@ status 选项：
                            （键名是契约，顺序不保证）：
                              version、app_root、data_root、models_root、output_dir、
                              backend、language、ui_language、
+                             uses_native_timestamps、
+                             available_languages: {ids, supports_auto}、
                              media_exts: [\"wav\", \"mp3\", ...]（全小写、不带点；
                                       与 probe 的 kind 是同一张表），
                              transcript_exts: [\"txt\", \"srt\"]
                                       （文稿读取 / 配对用的同一张表），
                              models: {asr, aligner, sensevoice}
                                      各是 {id, dir, ready, error}，
-                             catalog: [{id, kind, dir, ready}]（7 条全列；
+                             catalog: [{id, kind, dir, ready}]（8 条全列；
                                       kind = asr | aligner | sensevoice），
                              can_start: {ok, reason}
                            ready 用管线那唯一一条判据；dir 与 transcribe 解析出来的
@@ -854,11 +868,14 @@ status 选项：
                            音视频扩展名表（音频在前、视频在后，已去重）：壳拿它
                            拼文件过滤器，别再养第二份
   --language <代码>        这一行按 <代码> 识别
-  --asr <0.6b|1.7b|目录名> 问这个识别模型，而不是设置里选中的那个
+  --asr <0.6b|1.7b|fluid|目录名>
+                           问这个识别模型，而不是设置里选中的那个
   --aligner <ctc|qwen>     问这个时间轴模型，而不是设置里选中的那个
   --asr-model-dir <目录>   按这个目录问当前选中的识别模型
   --aligner-model-dir <目录>
                            按这个目录问当前选中的时间轴模型
+  --clean-mode             按 Fluid 精简口语（Clean）开启的状态问门禁
+  --no-native-timestamps   按关闭 Fluid 自带时间轴（需要时间轴模型）的状态问门禁
   --transcript             这一行挂文稿：要求 SRT 或 ASS，并按 CTC 时间轴模型问门禁
   --hotword-group <id|组名>
                            这一行用这个热词组
@@ -887,12 +904,16 @@ transcribe 选项：
   --language <代码>        zh|en|yue|ja|ko|...（默认 zh）
   --chunk-seconds <30-180> VAD 分段目标时长（默认 60）
   --backend <gpu|cpu|auto> 推理后端，默认 auto（有显卡驱动走 GPU，否则 CPU）
-  --asr <0.6b|1.7b|目录名> 识别模型。给尺寸（0.6b / 1.7b）就用该尺寸的 fp16 或 int8 变体，
-                           fp16 优先；给完整目录名则只认它自己。不给这个旗标时，
-                           以 settings.json 的选择为准；完全没有配置文件才按安装
-                           布局扫描已装目录
+  --asr <0.6b|1.7b|fluid|目录名>
+                           识别模型。给 Qwen 尺寸（0.6b / 1.7b）就用该尺寸的 fp16 或 int8
+                           变体（fp16 优先）；给 fluid / fsp 用 Fluid Speech Pro（.nemo，
+                           25 种欧洲语言，自带词级时间轴）；给完整目录名则只认它自己。不给
+                           这个旗标时，以 settings.json 的选择为准；完全没有配置文件才按
+                           安装布局扫描已装目录
   --asr-model-dir <目录>   这一趟改用这个识别目录（不给时用 settings.json 里
                            该模型自己的目录）
+  --clean-mode             仅 Fluid：开启精简口语模式（去除口头禅与重复词）
+  --no-native-timestamps   仅 Fluid：关闭自带词级时间轴，改走外挂时间轴模型
   --aligner <ctc|qwen>     时间轴引擎（不给时用 settings.json 的选择；没有配置才扫描，
                            默认引擎优先）
   --aligner-model-dir <目录>
@@ -930,7 +951,8 @@ asr-chunk 选项：
   --language <代码>
   --app-root <目录>
   --data-root <目录>
-  --asr <0.6b|1.7b>         识别模型（与 transcribe 同一个旗标，同一套尺寸/变体规则）
+  --asr <0.6b|1.7b|fluid>  识别模型（与 transcribe 同一个旗标，同一套尺寸/变体规则）
+  --clean-mode             仅 Fluid：开启精简口语模式
   --max-new-tokens <n>
   --out <路径>             把转写文本写入文件
   --backend <gpu|cpu|auto>
@@ -979,12 +1001,13 @@ render 选项：
 
 download 选项：
   --model <id>             要下载的模型（必填）。友好写法：
-                           0.6b | 1.7b | 0.6b-int8 | 1.7b-int8
+                           0.6b | 1.7b | 0.6b-int8 | 1.7b-int8 | fluid
                              识别模型；0.6b / 1.7b 下该尺寸的 fp16 权重，该尺寸的
-                             int8 已经装好时也认它已装（不再下一份）
+                             int8 已经装好时也认它已装（不再下一份）；fluid（或 fsp）
+                             下 Fluid Speech Pro（.nemo 单文件）
                            ctc | qwen-align      时间轴模型（CTC / ForcedAligner）
                            sensevoice            热词粗转（SenseVoiceSmall）
-                           完整目录名同样可用，如 Qwen3-ASR-1.7B-int8、
+                           完整目录名同样可用，如 Qwen3-ASR-1.7B-int8、fluid-speech-pro、
                            omniASR-CTC-300M-v2-hf
   --app-root <目录>        应用目录；它 models/ 下已装好且校验通过的模型算「已下好」
                            （默认取本程序安装目录）
@@ -1149,10 +1172,23 @@ pub fn cli_aligner_unknown(raw: &str) -> String {
 
 pub fn cli_asr_unknown(raw: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("未知的识别模型：{raw}（可选 0.6b | 1.7b，或完整目录名）"),
+        UiLang::Zh => format!("未知的识别模型：{raw}（可选 0.6b | 1.7b | fluid，或完整目录名）"),
         UiLang::En => {
-            format!("Unknown ASR model: {raw} (choose 0.6b | 1.7b, or an exact directory name)")
+            format!(
+                "Unknown ASR model: {raw} (choose 0.6b | 1.7b | fluid, or an exact directory name)"
+            )
         }
+    }
+}
+
+pub const CLI_KV_TIMESTAMPS: Str = Str::new("时间轴:  ", "timing:  ");
+
+pub fn cli_timestamps_source(native: bool) -> &'static str {
+    match (ui_lang(), native) {
+        (UiLang::Zh, true) => "识别模型自带（无需时间轴模型）",
+        (UiLang::Zh, false) => "外挂时间轴模型",
+        (UiLang::En, true) => "built-in ASR word timestamps (aligner optional)",
+        (UiLang::En, false) => "external alignment model",
     }
 }
 
@@ -1324,10 +1360,10 @@ pub const CLI_KV_TARGET: Str = Str::new("落点:    ", "target:  ");
 pub fn cli_download_unknown(raw: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!(
-            "未知的模型：{raw}（可选 0.6b | 0.6b-int8 | 1.7b | 1.7b-int8 | ctc | qwen-align | sensevoice，或完整目录名）"
+            "未知的模型：{raw}（可选 0.6b | 0.6b-int8 | 1.7b | 1.7b-int8 | fluid | ctc | qwen-align | sensevoice，或完整目录名）"
         ),
         UiLang::En => format!(
-            "Unknown model: {raw} (choose 0.6b | 0.6b-int8 | 1.7b | 1.7b-int8 | ctc | qwen-align | sensevoice, or an exact directory name)"
+            "Unknown model: {raw} (choose 0.6b | 0.6b-int8 | 1.7b | 1.7b-int8 | fluid | ctc | qwen-align | sensevoice, or an exact directory name)"
         ),
     }
 }
@@ -2019,12 +2055,20 @@ mod tests {
                 "0.6b-int8",
                 "1.7b",
                 "1.7b-int8",
+                "fluid",
                 "ctc",
                 "qwen-align",
                 "sensevoice",
             ] {
                 assert!(help.contains(id), "{lang} help 少了 id {id}");
             }
+            for flag in ["--clean-mode", "--no-native-timestamps"] {
+                assert!(help.contains(flag), "{lang} help 少了 {flag}");
+            }
+            assert!(
+                !help.contains("7 条") && !help.contains("all 7"),
+                "{lang} help 仍残留旧的 7 条模型数量：{help}"
+            );
         }
     }
 
@@ -2036,7 +2080,7 @@ mod tests {
             assert_eq!(t(CLI_KV_TARGET), "落点:    ");
             assert_eq!(
                 cli_download_unknown("nope"),
-                "未知的模型：nope（可选 0.6b | 0.6b-int8 | 1.7b | 1.7b-int8 | ctc | qwen-align | sensevoice，或完整目录名）"
+                "未知的模型：nope（可选 0.6b | 0.6b-int8 | 1.7b | 1.7b-int8 | fluid | ctc | qwen-align | sensevoice，或完整目录名）"
             );
             assert_eq!(
                 cli_download_progress("Qwen3-ASR-0.6B-hf", 1_073_741_824, 2_147_483_648, 8_388_608),

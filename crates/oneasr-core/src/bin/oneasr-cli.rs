@@ -3,15 +3,17 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
+use oneasr_core::engine::local::LocalEngineProvider;
+use oneasr_core::engine::{EngineProvider, TranscribeRequest};
 use oneasr_core::i18n;
 use oneasr_core::media::slice_wav;
+use oneasr_core::model::AdapterKind;
 use oneasr_core::task::{TaskKind, WorkStore};
 use oneasr_core::{
-    AsrStage, DownloadHandle, DownloadOutcome, GroupLookup, HotwordRun, HotwordStore, ModelId,
-    ModelKind, ProcessExportOptions, Settings, StageClock, StageUpdate, TaskTiming, download_model,
-    ffmpeg_source, process_media_file_with_export, resolve_app_root,
+    AsrStage, AvailableLanguages, DownloadHandle, DownloadOutcome, GroupLookup, HotwordRun,
+    HotwordStore, ModelId, ModelKind, ProcessExportOptions, Settings, StageClock, StageUpdate,
+    TaskTiming, download_model, ffmpeg_source, process_media_file_with_export, resolve_app_root,
 };
-use qwen3_asr_wgpu::{AsrInference, Backend as AsrBackend, TranscribeOptions};
 use serde_json::json;
 
 fn main() -> ExitCode {
@@ -115,6 +117,8 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
     let sensevoice_model_dir = arg(args, "--sensevoice-model-dir").map(PathBuf::from);
     let output_dir = arg(args, "--output-dir").map(PathBuf::from);
     let save_next_to_source = flag(args, "--save-next-to-source");
+    let clean_mode = flag(args, "--clean-mode");
+    let no_native_timestamps = flag(args, "--no-native-timestamps");
     let subtitle_preset = match arg(args, "--preset") {
         None => None,
         Some(raw) if matches!(raw.as_str(), "short" | "standard" | "loose") => Some(raw),
@@ -200,6 +204,12 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
             asr_override,
             aligner_override,
         );
+    }
+    if clean_mode {
+        settings.fluid_clean_mode = true;
+    }
+    if no_native_timestamps {
+        settings.fluid_native_timestamps = false;
     }
     apply_output_flags(&mut settings, output_dir, save_next_to_source);
 
@@ -619,12 +629,18 @@ fn cmd_status(args: &[String]) -> Result<(), i32> {
     let (mut settings, report) = Settings::load_with_report();
 
     i18n::set_ui_lang(settings.resolved_ui_language());
+    // 先把 `--asr` 落到 settings 上，后面的热词语言/模型校验才知道问的是哪套 ASR。
+    if let Some(pick) = asr_pick {
+        let id = if report.found {
+            choose_saved_asr(&settings, pick)
+        } else {
+            pick.primary()
+        };
+        settings.asr_model = id.as_str().into();
+    }
     apply_status_overrides(&mut settings, args)?;
 
     if report.found {
-        if let Some(pick) = asr_pick {
-            settings.asr_model = choose_saved_asr(&settings, pick).as_str().into();
-        }
         settings.normalize();
 
         pin_saved_active_dirs(&mut settings);
@@ -687,6 +703,12 @@ fn apply_status_overrides(settings: &mut Settings, args: &[String]) -> Result<()
     }
     if flag(args, "--no-srt") {
         settings.output_srt = false;
+    }
+    if flag(args, "--clean-mode") {
+        settings.fluid_clean_mode = true;
+    }
+    if flag(args, "--no-native-timestamps") {
+        settings.fluid_native_timestamps = false;
     }
 
     if flag(args, "--transcript") {
@@ -756,6 +778,8 @@ struct StatusReport {
     aligner: ModelSlot,
     sensevoice: ModelSlot,
     catalog: Vec<CatalogEntry>,
+    uses_native_timestamps: bool,
+    available_languages: AvailableLanguages,
 
     can_start_reason: Option<String>,
 }
@@ -783,6 +807,11 @@ impl StatusReport {
             "backend": self.backend,
             "language": self.language,
             "ui_language": self.ui_language,
+            "uses_native_timestamps": self.uses_native_timestamps,
+            "available_languages": {
+                "ids": self.available_languages.ids,
+                "supports_auto": self.available_languages.supports_auto,
+            },
             "media_exts": self.media_exts,
             "transcript_exts": self.transcript_exts,
             "models": {
@@ -852,6 +881,8 @@ fn status_report(
                 }
             })
             .collect(),
+        uses_native_timestamps: settings.uses_native_timestamps(),
+        available_languages: settings.available_languages(),
         can_start_reason: settings.can_start().err(),
     }
 }
@@ -884,6 +915,13 @@ fn print_status_human(report: &StatusReport) {
     println!(
         "{}",
         i18n::cli_kv_str(i18n::CLI_KV_UI_LANGUAGE, report.ui_language)
+    );
+    println!(
+        "{}",
+        i18n::cli_kv_str(
+            i18n::CLI_KV_TIMESTAMPS,
+            i18n::cli_timestamps_source(report.uses_native_timestamps),
+        )
     );
     println!(
         "{}",
@@ -1030,6 +1068,7 @@ fn cmd_asr_chunk(args: &[String]) -> Result<(), i32> {
         },
     };
 
+    let clean_mode = flag(args, "--clean-mode");
     let (saved, settings_found) = load_model_settings();
     if settings_found {
         apply_saved_model_config(&mut settings, &saved);
@@ -1038,6 +1077,9 @@ fn cmd_asr_chunk(args: &[String]) -> Result<(), i32> {
         }
     } else {
         apply_app_root_paths(&mut settings, &app_root, &data_root, asr_override, None);
+    }
+    if clean_mode {
+        settings.fluid_clean_mode = true;
     }
     settings.normalize();
     if settings_found {
@@ -1060,28 +1102,33 @@ fn cmd_asr_chunk(args: &[String]) -> Result<(), i32> {
         i18n::cli_slice_done(start, end, end - start, tmp.path())
     );
 
-    let backend = match settings.backend.to_ascii_lowercase().as_str() {
-        "cpu" => AsrBackend::Cpu,
-        "gpu" => AsrBackend::Gpu,
-        _ => AsrBackend::Auto,
-    };
-    let asr = AsrInference::load(&settings.asr_model_dir, backend).map_err(|e| {
+    let provider = LocalEngineProvider::from_settings(&settings).map_err(|e| {
         eprintln!("{}", i18n::load_asr_failed(&e.to_string()));
         1
     })?;
-    let lang = oneasr_core::lang::to_qwen_language_label(&settings.language);
-    let opts = TranscribeOptions::default()
-        .with_max_new_tokens(settings.max_new_tokens)
-        .with_language(lang);
-    let path_str = tmp.path().to_str().ok_or_else(|| {
-        eprintln!("{}", i18n::audio_path_not_utf8());
+    let asr = provider.load_asr().map_err(|e| {
+        eprintln!("{}", i18n::load_asr_failed(&e.to_string()));
         1
     })?;
+    let force_lang = match settings.selected_asr_id().adapter() {
+        AdapterKind::QwenAsr => oneasr_core::lang::to_qwen_language_label(&settings.language),
+        AdapterKind::FluidSpeech
+        | AdapterKind::QwenAligner
+        | AdapterKind::CtcAligner
+        | AdapterKind::SenseVoiceRough => oneasr_core::lang::to_lang_key(&settings.language),
+    };
     let t0 = Instant::now();
-    let report = asr.transcribe(path_str, opts).map_err(|e| {
-        eprintln!("{}", i18n::cli_transcribe_failed(&e.to_string()));
-        1
-    })?;
+    let report = asr
+        .transcribe(TranscribeRequest {
+            wav: tmp.path(),
+            language: &force_lang,
+            max_new_tokens: settings.max_new_tokens,
+            context: None,
+        })
+        .map_err(|e| {
+            eprintln!("{}", i18n::cli_transcribe_failed(&e.to_string()));
+            1
+        })?;
     let text = report.text.trim();
     let chars = text.chars().count();
     eprintln!(
@@ -1257,6 +1304,8 @@ fn apply_saved_model_config(settings: &mut Settings, saved: &Settings) {
     settings.aligner_model = saved.aligner_model.clone();
     settings.aligner_dirs = saved.aligner_dirs.clone();
     settings.sensevoice_model_dir = saved.sensevoice_model_dir.clone();
+    settings.fluid_native_timestamps = saved.fluid_native_timestamps;
+    settings.fluid_clean_mode = saved.fluid_clean_mode;
 }
 
 fn pin_saved_active_dirs(settings: &mut Settings) {
@@ -1323,9 +1372,11 @@ fn apply_app_root_paths(
             }
         }
     } else {
+        // 先扫原版主推顺序（fp16 / 原生模型优先），再补 catalog 里其余 ASR 变体（如 int8），
+        // 新增模型时不用再改这里的列表。
         let candidates: Vec<ModelId> = ModelId::ASR_CHOICES
             .into_iter()
-            .chain([ModelId::Qwen3Asr06BInt8, ModelId::Qwen3Asr17BInt8])
+            .chain(ModelId::of_kind(ModelKind::Asr).filter(|id| !ModelId::ASR_CHOICES.contains(id)))
             .collect();
         let found = candidates.iter().find_map(|id| {
             roots
@@ -2075,6 +2126,12 @@ fn parse_asr_arg(raw: &str) -> Option<AsrPick> {
     }
     if s.eq_ignore_ascii_case("1.7b-int8") {
         return Some(AsrPick::Exact(ModelId::Qwen3Asr17BInt8));
+    }
+    if s.eq_ignore_ascii_case("fluid")
+        || s.eq_ignore_ascii_case("fsp")
+        || s.eq_ignore_ascii_case(oneasr_core::model::FLUID_SPEECH_PRO)
+    {
+        return Some(AsrPick::Exact(ModelId::FluidSpeechPro));
     }
     ModelId::try_parse_asr(s).map(AsrPick::Exact)
 }
@@ -3633,5 +3690,155 @@ mod tests {
             "Qwen3-ForcedAligner 目录不该被当作文稿匹配的 CTC 目录放行"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_asr_and_download_accept_fluid_aliases() {
+        for raw in ["fluid", "FLUID", "fsp", "FSP", "fluid-speech-pro"] {
+            assert_eq!(
+                parse_asr_arg(raw),
+                Some(AsrPick::Exact(ModelId::FluidSpeechPro)),
+                "parse_asr_arg 必须认得 {raw}"
+            );
+            let dl = parse_download_arg(raw).unwrap_or_else(|| panic!("download 必须认得 {raw}"));
+            assert_eq!(dl.target, ModelId::FluidSpeechPro, "{raw}");
+            assert_eq!(dl.candidates, vec![ModelId::FluidSpeechPro], "{raw}");
+        }
+    }
+
+    #[test]
+    fn stage_plan_skips_aligner_stages_under_fluid_native_timestamps() {
+        let mut fluid = Settings {
+            asr_model: oneasr_core::model::FLUID_SPEECH_PRO.into(),
+            language: "en".into(),
+            output_srt: true,
+            fluid_native_timestamps: true,
+            ..Settings::default()
+        };
+        let native_plan = transcribe_stage_plan(&fluid, &ProcessExportOptions::default());
+        assert!(
+            !native_plan.contains(&AsrStage::LoadingAligner)
+                && !native_plan.contains(&AsrStage::Aligning),
+            "Fluid 开自带时间轴时阶段计划不能含外挂时间轴阶段：{native_plan:?}"
+        );
+
+        fluid.fluid_native_timestamps = false;
+        let aligned_plan = transcribe_stage_plan(&fluid, &ProcessExportOptions::default());
+        assert!(
+            aligned_plan.contains(&AsrStage::LoadingAligner)
+                && aligned_plan.contains(&AsrStage::Aligning),
+            "Fluid 关自带时间轴时阶段计划必须含外挂时间轴阶段：{aligned_plan:?}"
+        );
+    }
+
+    #[test]
+    fn saved_model_config_and_status_overrides_carry_fluid_flags() {
+        let saved = Settings {
+            asr_model: oneasr_core::model::FLUID_SPEECH_PRO.into(),
+            fluid_native_timestamps: false,
+            fluid_clean_mode: true,
+            ..Settings::default()
+        };
+        let mut target = Settings::default();
+        apply_saved_model_config(&mut target, &saved);
+        assert!(
+            !target.fluid_native_timestamps,
+            "保存的自报时间轴开关要沿用"
+        );
+        assert!(target.fluid_clean_mode, "保存的清洗开关要沿用");
+
+        let mut from_flags = Settings {
+            asr_model: oneasr_core::model::FLUID_SPEECH_PRO.into(),
+            language: "nl".into(),
+            ..Settings::default()
+        };
+        assert!(from_flags.uses_native_timestamps());
+        apply_status_overrides(
+            &mut from_flags,
+            &[
+                "--clean-mode".to_string(),
+                "--no-native-timestamps".to_string(),
+            ],
+        )
+        .unwrap();
+        assert!(from_flags.fluid_clean_mode);
+        assert!(!from_flags.fluid_native_timestamps);
+        assert!(!from_flags.uses_native_timestamps());
+    }
+
+    #[test]
+    fn app_root_scan_discovers_fluid_when_it_is_the_only_installed_asr() {
+        struct Guard(PathBuf);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let guard =
+            Guard(env::temp_dir().join(format!("oneasr-cli-scan-fluid-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&guard.0);
+        let fluid_dir = guard
+            .0
+            .join("models")
+            .join(oneasr_core::model::FLUID_SPEECH_PRO);
+        std::fs::create_dir_all(&fluid_dir).unwrap();
+
+        let mut settings = Settings::default();
+        apply_app_root_paths(&mut settings, &guard.0, &guard.0, None, None);
+        assert_eq!(settings.selected_asr_id(), ModelId::FluidSpeechPro);
+        assert_eq!(settings.asr_model_dir, fluid_dir);
+    }
+
+    #[test]
+    fn status_json_reports_native_timestamps_and_available_languages() {
+        struct Guard(PathBuf);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let guard =
+            Guard(env::temp_dir().join(format!("oneasr-cli-status-fluid-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&guard.0);
+        let asr = guard.0.join("models").join("custom-fluid");
+        std::fs::create_dir_all(&asr).unwrap();
+        std::fs::write(asr.join("fluid-speech-pro.nemo"), vec![0u8; 4096]).unwrap();
+
+        let mut settings = Settings {
+            asr_model: oneasr_core::model::FLUID_SPEECH_PRO.into(),
+            asr_model_dir: asr,
+            aligner_model: oneasr_core::model::QWEN_ALIGN_ULTRA.into(),
+            aligner_model_dir: guard.0.join("models").join("no-aligner"),
+            language: "nl".into(),
+            output_srt: true,
+            fluid_native_timestamps: true,
+            ..Settings::default()
+        };
+        let native_json =
+            status_report(&settings, &guard.0, &guard.0, &guard.0.join("models")).to_json();
+        assert_eq!(native_json["uses_native_timestamps"], true);
+        assert_eq!(native_json["available_languages"]["supports_auto"], true);
+        assert_eq!(
+            native_json["available_languages"]["ids"]
+                .as_array()
+                .unwrap()
+                .len(),
+            25
+        );
+        assert_eq!(native_json["can_start"]["ok"], true);
+
+        settings.fluid_native_timestamps = false;
+        let external_json =
+            status_report(&settings, &guard.0, &guard.0, &guard.0.join("models")).to_json();
+        assert_eq!(external_json["uses_native_timestamps"], false);
+        assert_eq!(external_json["available_languages"]["supports_auto"], false);
+        assert_eq!(
+            external_json["available_languages"]["ids"]
+                .as_array()
+                .unwrap()
+                .len(),
+            7
+        );
+        assert_eq!(external_json["can_start"]["ok"], false);
     }
 }
