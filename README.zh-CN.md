@@ -1,7 +1,7 @@
 <div align="center">
   <h1>OneAsr</h1>
   <p>本地 · 离线 · 批量音视频 → SRT / ASS / TXT 字幕</p>
-  <p>Windows / Linux / macOS · 基于 Qwen3-ASR · 不上传云端</p>
+  <p>Windows / Linux / macOS · 基于 Qwen3-ASR 与 Fluid Speech Pro · 不上传云端</p>
 
   [![GitHub stars](https://img.shields.io/github/stars/eclipse005/OneAsr?style=flat-square&logo=github&color=f59e0b)](https://github.com/eclipse005/OneAsr/stargazers) [![GitHub forks](https://img.shields.io/github/forks/eclipse005/OneAsr?style=flat-square&logo=github)](https://github.com/eclipse005/OneAsr/network/members) [![CI](https://img.shields.io/github/actions/workflow/status/eclipse005/OneAsr/ci.yml?branch=master&style=flat-square&label=ci)](https://github.com/eclipse005/OneAsr/actions/workflows/ci.yml) [![License](https://img.shields.io/github/license/eclipse005/OneAsr?style=flat-square&color=16a34a)](LICENSE)
 
@@ -18,7 +18,7 @@
 
 | 模式 | 输入 | 管线 | 输出 |
 |---|---|---|---|
-| **转写** | 音视频 | VAD 分段 → Qwen3-ASR 转写 → 词级打轴（默认 Qwen）→ 智能断句 | SRT / ASS / TXT |
+| **转写** | 音视频 | VAD 分段 → Qwen3-ASR / Fluid Speech Pro 转写 → 词级时间轴（Fluid 自带或外挂时间轴模型）→ 智能断句 | SRT / ASS / TXT |
 | **文稿匹配** | 音视频 + 校对好的 .txt / .srt | CTC 打轴（跳过识别） | SRT / ASS |
 
 ## 下载安装
@@ -34,7 +34,7 @@
 ## 快速上手
 
 1. 运行主程序（Windows `oneasr.exe`，Linux / macOS `oneasr`）
-2. **设置** → 下载 **ASR**（建议先 0.6B）+ **时间轴模型**（出 SRT / ASS 必需；只出 TXT 不需要）
+2. **模型**页（或首启引导）→ 下载 **ASR** 模型（中文与综合场景推荐 Qwen3-ASR 0.6B，欧洲语言推荐 **Fluid Speech Pro**，自带词级时间轴）+ 按需下载**时间轴模型**（纯 TXT 或 Fluid 开启自带时间轴时不需要）
 3. 选好源语言 → 添加音视频 → 开始
 4. 输出目录拿同名 `.srt`
 5. 已有校对好的文稿？添加文件时把它和视频一起选中再点开始——跳过识别直接打轴（输出 `视频名.aligned.srt`；先在设置里勾选 SRT 或 ASS）
@@ -62,12 +62,12 @@
 - **ASS 卡拉OK输出**：中日韩逐字（空格语言逐词）各带时间戳，播放器可做逐字高亮
 - **本地打轴**：两种时间轴模型都在本机跑，不依赖云端
 - **两个时间轴模型可选**：Qwen（默认，词级）与 CTC（帧同步），在设置里随时切换
-- **11 种语言**：中文普通话、English、粤语、日本語、한국어、Français、Deutsch、Italiano、Español、Português、Русский（需手动指定，不自动检测）
-- **双规格 ASR**：0.6B（更快 / 省显存）· 1.7B（更准 / 更吃资源）
+- **按模型动态筛选语言（29 种语言 + 自动检测）**：Qwen3-ASR 支持 11 种语言（中文普通话、English、粤语、日本語、한국어、Français、Deutsch、Italiano、Español、Português、Русский）；**Fluid Speech Pro** 支持 25 种欧洲语言与自动语种检测。界面语言菜单会随当前模型组合动态更新
+- **双家族 ASR**：Qwen3-ASR（`0.6B` / `1.7B`，提供 FP16 与 int8）与 **Fluid Speech Pro**（25 种欧洲语言，自带词级时间轴，可选精简口语 Clean 模式）
 - **输出可选**：SRT / ASS / TXT 任意组合，默认与视频同目录
 - **仅转录**：只勾 TXT、不勾 SRT / ASS 时，任务转到转写为止——一行一句、按句末标点断句；完全不需要时间轴模型
 - **简繁可选**：原文 / 简体 / 繁体（仅中文、粤语生效，不影响时间轴）
-- **热词（可选）**：把总被听错的词（人名、品牌、术语）放进词表，转写就按你写的出；仅中文与英文（热词模型另下，约 940 MB）
+- **热词（可选）**：把总被听错的词（人名、品牌、术语）放进词表，转写就按你写的出；适用于 Qwen3-ASR 中文任务（热词模型另下，约 940 MB）
 - **GPU 加速**：NVIDIA / AMD / Intel / Mac M 芯片；无独显自动走 CPU
 
 ## 模型与体积
@@ -76,11 +76,12 @@
 
 | 组件 | 约体积 | 说明 |
 |------|--------|------|
-| Qwen3-ASR-0.6B-hf | ~1.6 GB | 默认推荐 |
-| Qwen3-ASR-1.7B-hf | ~4.1 GB | 更高精度 |
+| Qwen3-ASR-0.6B-hf | ~1.6 GB | 中文与常规默认推荐（可选 int8） |
+| Qwen3-ASR-1.7B-hf | ~4.1 GB | 更高精度（可选 int8） |
+| fluid-speech-pro（`fluid-speech-pro.nemo`） | ~2.45 GB | 25 种欧洲语言 · 自带词级时间轴 · 可选 Clean 模式（CC BY 4.0） |
 | omniASR-CTC-300M-v2-hf | ~1.3 GB | 可选 —— 文稿匹配固定用它 |
-| Qwen3-ForcedAligner-Ultra | ~1.8 GB | 默认时间轴模型 —— 首次使用时下载 |
-| SenseVoiceSmall（热词模型） | ~940 MB | 可选 —— 用热词时才需要 |
+| Qwen3-ForcedAligner-Ultra | ~1.8 GB | 默认外挂时间轴模型 —— 按需下载 |
+| SenseVoiceSmall（热词模型） | ~940 MB | 可选 —— Qwen3-ASR 用热词时才需要 |
 
 常用组合约 3.5～6.0 GB。仅下模型需要联网，转写过程可离线。
 
@@ -92,7 +93,7 @@
 oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --output "out.srt"
 ```
 
-`align` 挂文稿（`--text 文稿.txt`）打轴、不跑识别；`render` 从落盘的 `timeline.json` 免加载模型重渲染其它预设。`transcript inspect|split|polish` 在打轴之前读文稿 / 智能断句 / 美化；`status` 报模型就绪、`probe` 报文件的时长与类型；`--events=json` 输出逐行 JSON 进度。`--txt` 额外出 txt、`--script original|simplified|traditional` 切中文字形、`--hotword-group <组名>` 用保存的热词组、`--hotwords <词表>` 直接给词表（仅中文 / 英文任务）。`--help` 看完整参数。
+`align` 挂文稿（`--text 文稿.txt`）打轴、不跑识别；`render` 从落盘的 `timeline.json` 免加载模型重渲染其它预设。`transcript inspect|split|polish` 在打轴之前读文稿 / 智能断句 / 美化；`status` 报模型就绪、`probe` 报文件的时长与类型；`--events=json` 输出逐行 JSON 进度。`--asr 0.6b|1.7b|fluid` 选择识别模型（Fluid 支持 `--clean-mode` 与 `--no-native-timestamps`），`--txt` 额外出 txt、`--script original|simplified|traditional` 切中文字形、`--hotword-group <组名>` 用保存的热词组、`--hotwords <词表>` 直接给词表。`--help` 看完整参数。
 
 ## 配置要求
 
@@ -118,13 +119,14 @@ oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --out
 ## 许可
 
 - 本项目代码：**MIT**
-- 模型权重与协议以 [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) 及对应托管方为准
-- 引擎：[qwen3-asr-wgpu](https://github.com/eclipse005/qwen3-asr-wgpu) · [ctc-forced-aligner-wgpu](https://github.com/eclipse005/ctc-forced-aligner-wgpu) · [qwen3-aligner-wgpu](https://github.com/eclipse005/qwen3-aligner-wgpu)
+- 模型权重与协议以 [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR)、[Fluid Speech Pro](https://modelscope.cn/models/FluidVoice-Labs/fluid-speech-pro/files)（**CC BY 4.0**）及对应托管方为准
+- Fluid Speech Pro 署名（CC BY 4.0）：*Fluid Speech Pro by FluidVoice. Built on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra.*
+- 引擎：[qwen3-asr-wgpu](https://github.com/eclipse005/qwen3-asr-wgpu) · [fluid-speech-pro-wgpu](https://github.com/eclipse005/fluid-speech-pro-wgpu) · [ctc-forced-aligner-wgpu](https://github.com/eclipse005/ctc-forced-aligner-wgpu) · [qwen3-aligner-wgpu](https://github.com/eclipse005/qwen3-aligner-wgpu)
 
 ## 星标历史
 
 [![Star History Chart](https://api.star-history.com/svg?repos=eclipse005/OneAsr&type=Date)](https://star-history.com/#eclipse005/OneAsr&Date)
 
 <p align="center">
-  <sub>问题反馈请附系统版本、显卡与显存、所用模型（0.6B / 1.7B）与报错信息</sub>
+  <sub>问题反馈请附系统版本、显卡与显存、所用模型（0.6B / 1.7B / Fluid Pro）与报错信息</sub>
 </p>
