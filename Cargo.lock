@@ -2300,6 +2300,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "fluid-speech-pro-wgpu"
+version = "0.1.0"
+source = "git+https://github.com/eclipse005/fluid-speech-pro-wgpu.git?rev=bebab7350daaa6fe13d5dab1d8c01ac5dbf9de2d#bebab7350daaa6fe13d5dab1d8c01ac5dbf9de2d"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "gemm",
+ "hound",
+ "libm",
+ "memmap2",
+ "pollster 0.4.0",
+ "rayon",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "unicode-general-category",
+ "wgpu",
+ "zip",
+]
+
+[[package]]
 name = "flume"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6036,6 +6057,7 @@ dependencies = [
  "encoding_rs",
  "ferrous-opencc",
  "fireredvad",
+ "fluid-speech-pro-wgpu",
  "hound",
  "jieba-rs",
  "pinyin",

@@ -51,6 +51,19 @@ pub(super) fn ctc_selector_from_env() -> Result<ctc_forced_aligner_wgpu::DeviceS
     Ok(selector)
 }
 
+pub(super) fn fluid_selector_from_env() -> Result<fluid_speech_pro::api::DeviceSelector, EngineError>
+{
+    let Some(spec) = oneasr_device_spec() else {
+        return Ok(fluid_speech_pro::api::DeviceSelector::Auto);
+    };
+    let selector = fluid_speech_pro::api::DeviceSelector::parse(&spec)
+        .map_err(|e| EngineError::new(crate::i18n::device_spec_invalid(&spec, &e.to_string())))?;
+    trace_log(format!(
+        "ONEASR_DEVICE={spec} → Fluid Speech Pro wgpu selector"
+    ));
+    Ok(selector)
+}
+
 pub(super) fn sensevoice_device_from_env() -> String {
     match oneasr_device_spec() {
         Some(spec) => {

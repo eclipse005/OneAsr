@@ -71,13 +71,22 @@ pub struct TranscribeRequest<'a> {
     pub context: Option<&'a str>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 一次转写的结果。
+///
+/// 只管 `PartialEq`，不管 `Eq`：词级时间轴是 `f64` 秒数，浮点没有全序等式。
+#[derive(Debug, Clone, PartialEq)]
 pub struct Transcript {
     pub text: String,
 
     pub raw_output: String,
 
     pub stop_reason: StopReason,
+
+    /// 模型自己交出的词级时间轴（相对本段音频起点的秒数）。
+    ///
+    /// 只有自带时间轴的模型（Fluid Speech Pro）会填；Qwen 这类没有原生时间轴的
+    /// 模型始终是 `None`，时间轴仍由外挂对齐模型产出。
+    pub words: Option<Vec<AlignedToken>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -206,6 +215,7 @@ mod tests {
             text: text.into(),
             raw_output: raw.into(),
             stop_reason,
+            words: None,
         }
     }
 

@@ -2,6 +2,7 @@ mod aligner;
 mod backend;
 mod ctc_aligner;
 mod device;
+mod fluid_asr;
 mod ja_units;
 mod provider;
 mod qwen_asr;

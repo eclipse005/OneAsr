@@ -82,9 +82,76 @@ pub fn check_asr_model_dir(model_dir: &Path) -> Result<(), AsrError> {
     run_cached_model_check(ModelRole::Asr, model_dir, || {
         match crate::model::ModelId::try_from_asr_dir(model_dir) {
             Some(id) => check_model_dir_against_catalog(ROLE_ASR, model_dir, id),
+            // 自定义目录名（如 `D:\models\MyFluid`）：里面是 `.nemo` 单文件权重就
+            // 按权重查，否则按 safetensors。判据是目录里有没有 `.nemo`，不是猜模型名。
+            None if !nemo_files_in(model_dir).is_empty() => {
+                check_nemo_model_dir(ROLE_ASR, model_dir)
+            }
             None => check_model_dir_inner(ROLE_ASR, model_dir, &["config.json", "tokenizer.json"]),
         }
     })
+}
+
+/// 目录里那个 `.nemo` 权重文件的规范文件名。
+const NEMO_DEFAULT_FILE: &str = "fluid-speech-pro.nemo";
+
+/// 找出 `model_dir` 里要用的 `.nemo` 权重（Fluid Speech Pro 的单文件模型）。
+///
+/// 先认规范文件名；否则按扩展名扫（大小写不敏感），必须**恰好一个** ——
+/// 两个以上就说明用户把不同模型的权重摆在了一层，猜哪个都会误导。
+pub fn resolve_nemo_file(model_dir: &Path) -> Result<PathBuf, String> {
+    let canonical = model_dir.join(NEMO_DEFAULT_FILE);
+    if canonical.is_file() {
+        return Ok(canonical);
+    }
+    let mut found = nemo_files_in(model_dir);
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => Err(i18n::nemo_weight_missing(model_dir)),
+        _ => Err(i18n::nemo_weight_ambiguous(model_dir, &found)),
+    }
+}
+
+/// 目录里所有 `.nemo` 文件，排序后返回（错误文案要稳定，不能靠 readdir 顺序）。
+fn nemo_files_in(model_dir: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(model_dir) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_nemo = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("nemo"));
+        if is_nemo && path.is_file() {
+            found.push(path);
+        }
+    }
+    found.sort();
+    found
+}
+
+fn check_nemo_model_dir(role: i18n::Str, model_dir: &Path) -> Result<(), AsrError> {
+    if !model_dir.is_dir() {
+        return Err(AsrError::Other(i18n::model_dir_missing(role, model_dir)));
+    }
+    let path = resolve_nemo_file(model_dir).map_err(AsrError::Other)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut missing = Vec::new();
+    check_weight_file(model_dir, &name, &mut missing);
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(AsrError::ModelIncomplete {
+            role,
+            missing: join_missing(&missing),
+            dir: model_dir.display().to_string(),
+        })
+    }
 }
 
 pub fn check_aligner_model_dir(model_dir: &Path) -> Result<(), AsrError> {
@@ -275,5 +342,141 @@ fn join_missing(names: &[String]) -> String {
         names.join(", ")
     } else {
         i18n::missing_summary(&names[..SHOW].join(", "), names.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 临时目录加 Drop 兜底：断言失败也要把树删掉。
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "oneasr_model_check_{}_{}_{tag}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+
+        /// 建一个子目录并写一个指定字节数的文件。
+        fn with_file(&self, dir_name: &str, file_name: &str, bytes: usize) -> PathBuf {
+            let dir = self.0.join(dir_name);
+            std::fs::create_dir_all(&dir).expect("create model dir");
+            std::fs::write(dir.join(file_name), vec![0u8; bytes]).expect("write file");
+            dir
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn weights_size() -> u64 {
+        crate::model::model_definition(ModelId::FluidSpeechPro).download_files[0].expected_size
+    }
+
+    #[test]
+    fn canonical_nemo_dir_is_checked_against_the_catalog_size() {
+        // 目录叫规范名就走注册表：它比的是 `fluid-speech-pro.nemo` 的精确字节数，
+        // 不是"有没有 config.json / model.safetensors"。
+        let tmp = TempDir::new("canonical_nemo");
+        let dir = tmp.with_file(
+            crate::model::FLUID_SPEECH_PRO,
+            "fluid-speech-pro.nemo",
+            4096,
+        );
+        let err = check_asr_model_dir(&dir).expect_err("块大小不对必须报错");
+        match err {
+            AsrError::ModelIncomplete { missing, .. } => {
+                assert!(
+                    missing.contains("fluid-speech-pro.nemo"),
+                    "报错要点名缺的是哪个文件：{missing}"
+                );
+                assert!(
+                    missing.contains(&weights_size().to_string()),
+                    "报错里要出现注册表的精确字节数 {}，说明走的是目录清单：{missing}",
+                    weights_size()
+                );
+            }
+            other => panic!("应当是 ModelIncomplete，实际 {other:?}"),
+        }
+
+        // safetensors 那套文件齐了也没用：规范名目录只认注册表里的文件。
+        std::fs::write(dir.join("config.json"), vec![0u8; 4096]).unwrap();
+        std::fs::write(dir.join("tokenizer.json"), vec![0u8; 4096]).unwrap();
+        std::fs::write(dir.join("model.safetensors"), vec![0u8; 4096]).unwrap();
+        invalidate_model_check(&dir);
+        assert!(
+            check_asr_model_dir(&dir).is_err(),
+            "规范名目录不能退到 safetensors 检查"
+        );
+    }
+
+    #[test]
+    fn a_custom_dir_with_one_nemo_file_passes() {
+        // 自定义目录名（`D:\models\MyFluid` 这种）从来反推不出模型，旧实现会去
+        // 找 config.json + tokenizer.json + model.safetensors 而必然失败。
+        let tmp = TempDir::new("custom_nemo_ok");
+        let dir = tmp.with_file("my-custom-fluid", "fluid-speech-pro.nemo", 4096);
+        check_asr_model_dir(&dir).expect("自定义目录里的 .nemo 应当直接通过");
+        assert_eq!(
+            resolve_nemo_file(&dir).unwrap(),
+            dir.join("fluid-speech-pro.nemo")
+        );
+
+        // 扩展名大小写不敏感，文件名也不用叫规范名。
+        let tmp = TempDir::new("custom_nemo_case");
+        let dir = tmp.with_file("my-custom-fluid", "My-Nemo-Export.NEMO", 4096);
+        assert_eq!(
+            resolve_nemo_file(&dir).unwrap(),
+            dir.join("My-Nemo-Export.NEMO")
+        );
+        check_asr_model_dir(&dir).expect("大写扩展名同样认");
+    }
+
+    #[test]
+    fn a_custom_dir_with_a_tiny_nemo_file_fails() {
+        let tmp = TempDir::new("custom_nemo_small");
+        let dir = tmp.with_file("my-custom-fluid", "fluid-speech-pro.nemo", 512);
+        let err = check_asr_model_dir(&dir).expect_err("小于 1024 字节的权重不算就位");
+        match err {
+            AsrError::ModelIncomplete { missing, .. } => {
+                assert!(missing.contains("fluid-speech-pro.nemo"), "{missing}");
+            }
+            other => panic!("应当是 ModelIncomplete，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_custom_dir_with_two_nemo_files_is_ambiguous() {
+        let tmp = TempDir::new("custom_nemo_two");
+        let dir = tmp.with_file("my-custom-fluid", "a.nemo", 4096);
+        std::fs::write(dir.join("b.nemo"), vec![0u8; 4096]).unwrap();
+        let err = resolve_nemo_file(&dir).expect_err("两个 .nemo 不能猜");
+        assert!(err.contains("a.nemo"), "{err}");
+        assert!(err.contains("b.nemo"), "{err}");
+        assert!(check_asr_model_dir(&dir).is_err());
+    }
+
+    #[test]
+    fn a_custom_dir_without_nemo_keeps_the_safetensors_check() {
+        // 回归护栏：没有 .nemo 的自定义目录不能掉进 `.nemo` 分支。
+        let tmp = TempDir::new("custom_safetensors");
+        let dir = tmp.with_file("my-custom-qwen", "config.json", 4096);
+        std::fs::write(dir.join("tokenizer.json"), vec![0u8; 4096]).unwrap();
+        std::fs::write(dir.join("model.safetensors"), vec![0u8; 4096]).unwrap();
+        check_asr_model_dir(&dir).expect("safetensors 布局照旧通过");
+        assert!(resolve_nemo_file(&dir).is_err(), "没有 .nemo 就该报错");
     }
 }

@@ -2170,6 +2170,7 @@ fn is_help(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oneasr_core::model::MODELS;
     use oneasr_core::sentence_boundary::SourceSentence;
 
     fn root_with_all_asr_variants(tag: &str) -> std::path::PathBuf {
@@ -2445,7 +2446,7 @@ mod tests {
 
     #[test]
     fn download_arg_resolves_every_catalog_directory_name() {
-        assert_eq!(ModelId::all().count(), 7, "catalog 清单只有一处");
+        assert_eq!(ModelId::all().count(), MODELS.len(), "catalog 清单只有一处");
         for id in ModelId::all() {
             let pick = parse_download_arg(id.as_str())
                 .unwrap_or_else(|| panic!("目录名 {} 必须认得", id.as_str()));
@@ -2877,7 +2878,7 @@ mod tests {
     }
 
     #[test]
-    fn status_json_lists_the_three_slots_and_all_seven_catalog_entries() {
+    fn status_json_lists_the_three_slots_and_all_catalog_entries() {
         let (root, asr, aligner, sensevoice) = fake_model_dirs("json");
         let settings = settings_with_all_models(&asr, &aligner, &sensevoice);
         let models_root = root.join("models");
@@ -2920,8 +2921,8 @@ mod tests {
         assert_eq!(value["can_start"]["reason"], serde_json::Value::Null);
 
         let catalog = value["catalog"].as_array().expect("catalog 必须是数组");
-        assert_eq!(catalog.len(), 7);
-        assert_eq!(ModelId::all().count(), 7, "catalog 清单只有一处");
+        assert_eq!(catalog.len(), MODELS.len());
+        assert_eq!(ModelId::all().count(), MODELS.len(), "catalog 清单只有一处");
         let kinds: Vec<&str> = catalog
             .iter()
             .map(|entry| entry["kind"].as_str().unwrap_or_default())
@@ -2929,6 +2930,7 @@ mod tests {
         assert_eq!(
             kinds,
             [
+                "asr",
                 "asr",
                 "asr",
                 "asr",

@@ -42,6 +42,9 @@ fireredvad = { git = "https://github.com/eclipse005/FireRedVad.git", tag = "v1.0
 # 热词的第一趟粗转（SenseVoiceSmall，wgpu）。只服务「先粗转再召回」，不参与
 # 正式转写；钉 rev 不跟默认分支漂。
 sensevoice-small-wgpu = { git = "https://github.com/eclipse005/sensevoice-small-wgpu.git", rev = "ac4175a89202cb67bca101de0f4f167180b123b7" }
+# Fluid Speech Pro（NeMo `.nemo` 单文件权重，25 种欧洲语言，自带词级时间轴）。
+# 与 Qwen 并列的另一种 ASR 架构，不是它的替代：由 `AdapterKind::FluidSpeech` 分派。
+fluid-speech-pro-wgpu = { git = "https://github.com/eclipse005/fluid-speech-pro-wgpu.git", rev = "bebab7350daaa6fe13d5dab1d8c01ac5dbf9de2d" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "system-proxy"] }
 
 [[bin]]

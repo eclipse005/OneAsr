@@ -85,10 +85,25 @@ const CARD_SENSEVOICE: ModelCard = ModelCard {
     quant: None,
 };
 
+/// Fluid Speech Pro：与 Qwen 并列的第二种 ASR 架构（`.nemo` 单文件权重，
+/// 25 种欧洲语言，自带词级时间轴）。权重的许可证是 CC BY 4.0，署名写在
+/// `fit` 那一行，卡片表格里会直接显示。
+const CARD_FLUID: ModelCard = ModelCard {
+    id: ModelId::FluidSpeechPro,
+    type_label: L::MODEL_TYPE_ASR,
+    summary: L::MODEL_FLUID_SUMMARY,
+    langs: L::MODEL_LANGS_FLUID,
+    fit: L::MODEL_FIT_FLUID,
+    usage: L::MODEL_USE_TRANSCRIBE,
+    when: L::MODEL_WHEN_REQUIRED,
+    quant: None,
+};
+
 pub(super) fn model_card(id: ModelId) -> Option<&'static ModelCard> {
     Some(match id {
         ModelId::Qwen3Asr06B => &CARD_06B,
         ModelId::Qwen3Asr17B => &CARD_17B,
+        ModelId::FluidSpeechPro => &CARD_FLUID,
         ModelId::OmniAsrCtc300M => &CARD_CTC,
         ModelId::QwenAlignUltra => &CARD_QWEN_ALIGN,
         ModelId::SenseVoiceSmall => &CARD_SENSEVOICE,
@@ -138,8 +153,8 @@ mod tests {
     use oneasr_core::ModelId;
 
     #[test]
-    fn library_has_five_base_cards_and_no_int8_cards() {
-        assert_eq!(library_ids().count(), 5, "清单只有一处：注册表");
+    fn library_has_one_base_card_per_model_and_no_int8_cards() {
+        assert_eq!(library_ids().count(), 6, "清单只有一处：注册表");
         for id in library_ids() {
             assert!(model_card(id).is_some(), "{} 没有模型卡", id.as_str());
         }

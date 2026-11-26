@@ -541,6 +541,10 @@ pub mod L {
         "Same 11; follows the task language",
     );
     pub const MODEL_LANGS_SV: Str = Str::new("5 种：中粤英日韩", "5: zh yue en ja ko");
+    pub const MODEL_LANGS_FLUID: Str = Str::new(
+        "25 种欧洲语言，含荷波乌捷等",
+        "25 European languages, incl. nl pl uk cs",
+    );
     pub const MODEL_FIT_ASR_SMALL: Str = Str::new(
         "短音频、日常转写、低显存机器",
         "Short audio, everyday work, low VRAM",
@@ -561,6 +565,10 @@ pub mod L {
         "中文专有名词多的素材",
         "Footage full of Chinese proper nouns",
     );
+    pub const MODEL_FIT_FLUID: Str = Str::new(
+        "自带词级时间轴，无需外挂时间轴模型 · CC BY 4.0",
+        "Native word timings, no separate aligner · CC BY 4.0",
+    );
     pub const MODEL_SIZE: Str = Str::new("体积", "Size");
     pub const MODEL_USAGE: Str = Str::new("用途", "Use");
     pub const MODEL_WHEN: Str = Str::new("何时下载", "When");
@@ -578,6 +586,10 @@ pub mod L {
     pub const MODEL_CTC_SUMMARY: Str = Str::new("整段一次生成时间轴", "Whole-script alignment");
     pub const MODEL_QWEN_ALIGN_SUMMARY: Str = Str::new("边界细到 10 ms", "10 ms boundaries");
     pub const MODEL_SENSEVOICE_SUMMARY: Str = Str::new("轻量，多语种", "Light and multilingual");
+    pub const MODEL_FLUID_SUMMARY: Str = Str::new(
+        "欧洲语种广，时间轴自带",
+        "Broad European coverage, timings included",
+    );
     pub const GUIDE_RESTART_SETUP: Str = Str::new("重新引导", "Rerun setup");
 
     pub const M_DESC: Str = Str::new(
@@ -917,6 +929,10 @@ pub mod L {
     pub const SETUP_ASR_17B_DESC: Str = Str::new(
         "更准，适合长音频、会议与嘈杂环境",
         "More accurate, for long audio, meetings and noisy rooms",
+    );
+    pub const SETUP_ASR_FLUID_DESC: Str = Str::new(
+        "25 种欧洲语言，时间轴自带，不用另装时间轴模型",
+        "25 European languages; timings come from the model itself, no aligner needed",
     );
     pub const SETUP_ALIGN_HINT: Str = Str::new(
         "用于为字幕生成精确时间轴；两个模型定位不同，可按使用习惯二选一。",

@@ -1,6 +1,6 @@
 use crate::lang::{
-    ALL_LANGUAGES, LANG_AUTO, QWEN_LANGUAGE_IDS, SENSEVOICE_LANGUAGE_IDS, is_auto_language,
-    to_lang_key,
+    ALL_LANGUAGES, FLUID_LANGUAGE_IDS, LANG_AUTO, QWEN_LANGUAGE_IDS, SENSEVOICE_LANGUAGE_IDS,
+    is_auto_language, to_lang_key,
 };
 
 pub const QWEN3_ASR_06B: &str = "Qwen3-ASR-0.6B-hf";
@@ -16,6 +16,9 @@ pub const QWEN_ALIGN_LEGACY: &str = "Qwen3-ForcedAligner-0.6B-hf";
 pub const OMNI_ASR_CTC_300M: &str = "omniASR-CTC-300M-v2-hf";
 
 pub const SENSEVOICE_SMALL: &str = "SenseVoiceSmall";
+
+/// Fluid Speech Pro：ModelScope 上的单文件 `.nemo` 权重（24 层 Conformer + TDT）。
+pub const FLUID_SPEECH_PRO: &str = "fluid-speech-pro";
 
 /// 一个模型认识的语种集合：要么逐条列（也拦住表外语言），要么追随注册表全表。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +149,7 @@ impl ModelKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdapterKind {
     QwenAsr,
+    FluidSpeech,
     QwenAligner,
     CtcAligner,
     SenseVoiceRough,
@@ -157,6 +161,7 @@ pub enum ModelId {
     Qwen3Asr17B,
     Qwen3Asr06BInt8,
     Qwen3Asr17BInt8,
+    FluidSpeechPro,
     QwenAlignUltra,
     OmniAsrCtc300M,
 
@@ -171,6 +176,7 @@ impl ModelId {
             Self::Qwen3Asr17B => QWEN3_ASR_17B,
             Self::Qwen3Asr06BInt8 => QWEN3_ASR_06B_INT8,
             Self::Qwen3Asr17BInt8 => QWEN3_ASR_17B_INT8,
+            Self::FluidSpeechPro => FLUID_SPEECH_PRO,
             Self::QwenAlignUltra => QWEN_ALIGN_ULTRA,
             Self::OmniAsrCtc300M => OMNI_ASR_CTC_300M,
             Self::SenseVoiceSmall => SENSEVOICE_SMALL,
@@ -273,7 +279,11 @@ impl ModelId {
 
     /// 设置屏的尺寸选择器只列原版（量化是同一尺寸的开关）。顺序是产品顺序，
     /// 和注册表顺序解耦；单测保证两边同集合。
-    pub const ASR_CHOICES: [ModelId; 2] = [ModelId::Qwen3Asr06B, ModelId::Qwen3Asr17B];
+    pub const ASR_CHOICES: [ModelId; 3] = [
+        ModelId::Qwen3Asr06B,
+        ModelId::Qwen3Asr17B,
+        ModelId::FluidSpeechPro,
+    ];
 
     pub const ALIGNER_CHOICES: [ModelId; 2] = [ModelId::OmniAsrCtc300M, ModelId::QwenAlignUltra];
 
@@ -428,6 +438,20 @@ const SENSEVOICE_CAPS: ModelCapabilities = ModelCapabilities {
     strips_punctuation: false,
 };
 
+/// Fluid Speech Pro 认识 25 种欧洲语言并能自报时间轴；它没有量化版、
+/// 不能批解码，也没有热词召回（热词只服务 Qwen 的中文提示）。
+const FLUID_SPEECH_CAPS: ModelCapabilities = ModelCapabilities {
+    languages: LanguageCapability {
+        supported: LanguageSet::Listed(FLUID_LANGUAGE_IDS),
+        auto_detect: true,
+    },
+    native_timestamps: true,
+    hotwords: HotwordCapability::None,
+    clean_mode: true,
+    batch_decode: false,
+    strips_punctuation: false,
+};
+
 /// 唯一的模型清单。顺序就是对外展示顺序。
 pub const MODELS: &[ModelSpec] = &[
     ModelSpec {
@@ -485,6 +509,20 @@ pub const MODELS: &[ModelSpec] = &[
         short_label: "1.7B int8",
         capabilities: QWEN_ASR_CAPS,
         files: qwen3_asr_17b_int8_files,
+    },
+    ModelSpec {
+        id: ModelId::FluidSpeechPro,
+        canonical: FLUID_SPEECH_PRO,
+        legacy_names: &[],
+        kind: ModelKind::Asr,
+        adapter: AdapterKind::FluidSpeech,
+        base: None,
+        owner: "FluidVoice-Labs",
+        repo: "fluid-speech-pro",
+        label: label("Fluid Speech Pro", "Fluid Speech Pro"),
+        short_label: "Fluid Pro",
+        capabilities: FLUID_SPEECH_CAPS,
+        files: fluid_speech_pro_files,
     },
     ModelSpec {
         id: ModelId::QwenAlignUltra,
@@ -711,6 +749,17 @@ fn qwen3_asr_17b_int8_files() -> Vec<CatalogFile> {
             revision: REV,
         },
     ]
+}
+
+fn fluid_speech_pro_files() -> Vec<CatalogFile> {
+    // 单文件权重：NeMo 把模型、tokenizer、词表、流体清洗适配器都装在这一个 zip 里。
+    const REV: &str = "9d3932d2d6c980c9fc915eea5659910d74950b82";
+    vec![CatalogFile {
+        file_name: "fluid-speech-pro.nemo",
+        size: 2_628_075_520,
+        sha256: "f3e377b792ae5a52a3c071adb7eba5504306f2f4bdcf933ae9da2cbcab6f0449",
+        revision: REV,
+    }]
 }
 
 fn omni_asr_ctc_300m_files() -> Vec<CatalogFile> {
@@ -1096,7 +1145,18 @@ mod tests {
             );
         }
         // as_str 的穷尽 match 保证每个变体都有人认领；这里保证数量对得上。
-        assert_eq!(MODELS.len(), 7);
+        assert_eq!(MODELS.len(), 8);
+        let kinds: Vec<ModelKind> = MODELS.iter().map(|row| row.kind).collect();
+        assert_eq!(
+            kinds.iter().filter(|k| **k == ModelKind::Asr).count(),
+            5,
+            "四个 Qwen 尺寸 + Fluid Speech Pro"
+        );
+        assert_eq!(kinds.iter().filter(|k| **k == ModelKind::Align).count(), 2);
+        assert_eq!(
+            kinds.iter().filter(|k| **k == ModelKind::Hotword).count(),
+            1
+        );
     }
 
     #[test]
@@ -1114,7 +1174,10 @@ mod tests {
                 row.canonical
             );
             match row.kind {
-                ModelKind::Asr => assert_eq!(row.adapter, AdapterKind::QwenAsr),
+                ModelKind::Asr => assert!(matches!(
+                    row.adapter,
+                    AdapterKind::QwenAsr | AdapterKind::FluidSpeech
+                )),
                 ModelKind::Hotword => assert_eq!(row.adapter, AdapterKind::SenseVoiceRough),
                 ModelKind::Align => assert!(matches!(
                     row.adapter,
@@ -1328,6 +1391,7 @@ mod tests {
             ModelId::QwenAlignUltra,
             ModelId::OmniAsrCtc300M,
             ModelId::SenseVoiceSmall,
+            ModelId::FluidSpeechPro,
         ] {
             let caps = id.capabilities().hotwords;
             assert_eq!(caps, HotwordCapability::None);
@@ -1385,6 +1449,67 @@ mod tests {
     }
 
     #[test]
+    fn fluid_speech_pro_row_pins_modelscope_facts() {
+        let def = model_definition(ModelId::FluidSpeechPro);
+        assert_eq!(def.required_files, ["fluid-speech-pro.nemo"]);
+        assert_eq!(def.download_files.len(), 1, "单文件权重，不多不少");
+        let file = &def.download_files[0];
+        assert_eq!(
+            file.url,
+            concat!(
+                "https://modelscope.cn/models/FluidVoice-Labs/fluid-speech-pro/resolve/",
+                "9d3932d2d6c980c9fc915eea5659910d74950b82/fluid-speech-pro.nemo"
+            )
+        );
+        assert_eq!(file.expected_size, 2_628_075_520);
+        assert_eq!(
+            file.sha256,
+            "f3e377b792ae5a52a3c071adb7eba5504306f2f4bdcf933ae9da2cbcab6f0449"
+        );
+        assert_eq!(model_total_bytes(ModelId::FluidSpeechPro), 2_628_075_520);
+    }
+
+    #[test]
+    fn fluid_speech_pro_declares_native_timestamps_and_clean_mode() {
+        let id = ModelId::FluidSpeechPro;
+        assert_eq!(id.kind(), ModelKind::Asr);
+        assert_eq!(id.adapter(), AdapterKind::FluidSpeech);
+        assert!(id.has_native_timestamps(), "自带词级时间轴");
+        assert!(id.supports_clean_mode(), "带清洗适配器");
+        assert!(!id.supports_batch_decode(), "一次只能解一段");
+        assert!(!id.has_quantized(), "没有 int8 版");
+        assert_eq!(id.with_quant(true), id);
+        assert!(!id.strips_punctuation(), "ASR 交出的文本要保留标点");
+        for lang in ["zh", "en", "nl", "auto"] {
+            assert!(!id.supports_hotwords(lang), "{lang}");
+            assert!(!id.needs_sensevoice(lang), "{lang}");
+        }
+        assert_eq!(id.short_label(), "Fluid Pro");
+    }
+
+    #[test]
+    fn fluid_speech_pro_available_languages_follow_the_aligner_pairing() {
+        // 用原生时间轴：只看 ASR 自己，25 种欧洲语言 + auto。
+        let native =
+            available_languages_for(ModelId::FluidSpeechPro, ModelId::QwenAlignUltra, false);
+        assert_eq!(native.ids, crate::lang::FLUID_LANGUAGE_IDS);
+        assert_eq!(native.ids.len(), 25);
+        assert!(native.supports_auto, "Fluid 能自动识别语种");
+
+        // 外挂 Qwen 对齐器：只剩双方都认的 7 种，auto 也不保。
+        let paired =
+            available_languages_for(ModelId::FluidSpeechPro, ModelId::QwenAlignUltra, true);
+        assert_eq!(paired.ids, ["en", "fr", "de", "it", "es", "pt", "ru"]);
+        assert!(!paired.supports_auto, "Qwen 对齐器不认 auto");
+
+        // 生 CTC 对齐器：AllKnown，交集就是 Fluid 自己的 25 种，auto 保留。
+        let ctc_paired =
+            available_languages_for(ModelId::FluidSpeechPro, ModelId::OmniAsrCtc300M, true);
+        assert_eq!(ctc_paired, native);
+        assert!(ctc_paired.supports_auto);
+    }
+
+    #[test]
     fn every_registered_model_publishes_a_complete_capability_row() {
         for id in ModelId::all() {
             let caps = id.capabilities();
@@ -1396,11 +1521,12 @@ mod tests {
                 "{id:?}"
             );
             assert_eq!(id.strips_punctuation(), caps.strips_punctuation);
-            // 热词只给 ASR；粗转写模型自己不该再要一个热词模型。
+            // 热词通道只挂在 Qwen ASR 上（它靠 SenseVoice 粗转写召回）；Fluid
+            // Speech Pro 的 TDT 解码器不收提示，热词同样是 None。
             assert_eq!(
                 caps.hotwords != HotwordCapability::None,
-                id.kind() == ModelKind::Asr,
-                "{id:?}"
+                id.adapter() == AdapterKind::QwenAsr,
+                "{id:?} 的热词声明不对"
             );
             assert_eq!(id.has_native_timestamps(), caps.native_timestamps);
             assert_eq!(id.supports_batch_decode(), caps.batch_decode);

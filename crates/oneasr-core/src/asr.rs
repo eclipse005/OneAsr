@@ -9,6 +9,7 @@ mod model_check;
 pub use model_check::{
     ModelDirStatus, check_aligner_model_dir, check_asr_model_dir, check_sensevoice_model_dir,
     invalidate_all_model_checks, invalidate_model_check, is_model_ready, model_dir_status,
+    resolve_nemo_file,
 };
 
 use std::fmt;
@@ -26,6 +27,7 @@ use crate::hotword::HotwordRun;
 use crate::i18n::{self, UiLang, t};
 use crate::lang::{to_lang_key, to_qwen_language_label};
 use crate::media::{MediaError, convert_to_16k_mono_wav_cancellable, slice_wav, wav_duration_sec};
+use crate::model::AdapterKind;
 use crate::paths::media_stem;
 use crate::settings::Settings;
 use crate::subtitle::segmenter::{WordToken, normalize_word_tokens};
@@ -397,6 +399,9 @@ struct ChunkTranscript {
     end_sec: f64,
     text: String,
     language: String,
+
+    /// 自带时间轴的 ASR 段内的词级时间轴；外挂对齐的路线里是 `None`。
+    words: Option<Vec<TaskAlignToken>>,
 }
 
 fn ms_of(started: std::time::Instant) -> u64 {
@@ -418,6 +423,7 @@ fn chunk_transcript(segment: ChunkSegment) -> ChunkTranscript {
         end_sec: segment.end,
         text: segment.text,
         language: segment.lang,
+        words: segment.words,
     }
 }
 
@@ -704,6 +710,17 @@ pub fn needs_alignment(settings: &Settings, export: &ProcessExportOptions) -> bo
     settings.needs_external_aligner(Some(export))
 }
 
+/// 这一趟要不要带时间轴的输出（SRT / ASS / 词级 JSON / 内部时间轴）。
+///
+/// 与 [`needs_alignment`] 的区别是它**不**看谁来产时间轴：自带时间轴的模型
+/// 也算「要」，只是不用外挂对齐模型。两者都只看同一个出口列表，不各写一份。
+fn wants_timed_output(settings: &Settings, export: &ProcessExportOptions) -> bool {
+    settings.output_srt
+        || settings.output_ass
+        || export.words_json.is_some()
+        || export.timeline_json
+}
+
 struct AsrOutput {
     transcripts: Vec<ChunkTranscript>,
 }
@@ -818,14 +835,20 @@ impl<'a> Pipeline<'a> {
         self.cancel.check()?;
         let asr = self.stage_transcribe_all(&conv, &vad, hotword_contexts.as_deref(), work)?;
         let txt_body = self.txt_body(&asr);
-        if !needs_alignment(self.settings, &export) {
+        if !wants_timed_output(self.settings, &export) {
             let t = std::time::Instant::now();
             let output = self.stage_export_txt_only(input, media_name, txt_body);
             work.add_stage_ms(AsrStage::Exporting.key(), ms_of(t));
             return output;
         }
         self.cancel.check()?;
-        let align = self.stage_align_all(&conv, &vad, &asr, work)?;
+        // 自带时间轴的模型（Fluid Speech Pro）不需要外挂对齐：整条
+        // `stage_align_all` 连同对齐模型的加载、目录校验与阶段耗时都跳过。
+        let align = if self.settings.uses_native_timestamps() {
+            self.native_timeline(&asr)
+        } else {
+            self.stage_align_all(&conv, &vad, &asr, work)?
+        };
         let t = std::time::Instant::now();
         let output = self.stage_export(
             ExportInput {
@@ -840,6 +863,32 @@ impl<'a> Pipeline<'a> {
         );
         work.add_stage_ms(AsrStage::Exporting.key(), ms_of(t));
         output
+    }
+
+    /// 把 ASR 自报的词级时间轴直接拼成 `AlignOutput`：不加载任何对齐模型。
+    ///
+    /// 某段非空却没有词级时间轴（例如退化段拆开重解之后）就退到
+    /// `place_whole`：整段一个词，总比把整条任务弄失败好。
+    fn native_timeline(&self, asr: &AsrOutput) -> AlignOutput {
+        let mut words: Vec<WordToken> = Vec::new();
+        for seg in &asr.transcripts {
+            match seg.words.as_deref() {
+                Some(tokens) if !tokens.is_empty() => {
+                    words.extend(tokens.iter().map(|token| WordToken {
+                        word: token.t.clone(),
+                        start: token.s,
+                        end: token.e,
+                    }));
+                }
+                _ => {
+                    let text = seg.text.trim();
+                    if !text.is_empty() {
+                        words.push(timeline::place_whole(text, seg.start_sec, seg.end_sec));
+                    }
+                }
+            }
+        }
+        AlignOutput { words }
     }
 
     fn txt_body(&self, asr: &AsrOutput) -> Option<String> {
@@ -1151,7 +1200,15 @@ impl<'a> Pipeline<'a> {
             load_start.elapsed().as_millis()
         ));
         work.add_stage_ms(AsrStage::LoadingAsr.key(), ms_of(load_start));
-        let force_lang = to_qwen_language_label(&self.settings.language);
+        // 语种提示的格式跟架构走：Qwen 只认它那套英文名（`Chinese`），
+        // Fluid 收的是语言 key（`zh`）。
+        let force_lang = match self.settings.selected_asr_id().adapter() {
+            AdapterKind::QwenAsr => to_qwen_language_label(&self.settings.language),
+            AdapterKind::FluidSpeech
+            | AdapterKind::QwenAligner
+            | AdapterKind::CtcAligner
+            | AdapterKind::SenseVoiceRough => to_lang_key(&self.settings.language),
+        };
 
         let total = vad.chunks.len().max(1);
         let producer = Producer {
@@ -1180,8 +1237,11 @@ impl<'a> Pipeline<'a> {
             ));
         }
 
-        // CPU 解码器不能一次多段。1 仍走逐段路径，和没开批解码时一样。
-        let width = if self.settings.backend.eq_ignore_ascii_case("cpu") {
+        // CPU 解码器不能一次多段；模型自己声明不支持批解码（Fluid）也一样。
+        // 1 仍走逐段路径，和没开批解码时一样。
+        let width = if self.settings.backend.eq_ignore_ascii_case("cpu")
+            || !self.settings.asr_supports_batch()
+        {
             1
         } else {
             self.settings.asr_batch_clamped()
@@ -1385,11 +1445,32 @@ impl<'a> Pipeline<'a> {
             text.chars().count(),
             report.stop_reason
         ));
+        // 模型自报的词级时间轴是相对本段音频起点的：换成绝对秒数再落盘，
+        // 续跑时不用再知道当时切在哪儿。
+        let words: Option<Vec<TaskAlignToken>> = report.words.as_ref().map(|tokens| {
+            tokens
+                .iter()
+                .map(|token| {
+                    let placed = timeline::place_aligned(
+                        &token.text,
+                        chunk.start as f64,
+                        token.start_sec,
+                        token.end_sec,
+                    );
+                    TaskAlignToken {
+                        t: placed.word,
+                        s: placed.start,
+                        e: placed.end,
+                    }
+                })
+                .collect()
+        });
         let segment = ChunkSegment {
             start: chunk.start as f64,
             end: chunk.end as f64,
             text,
             lang: force_lang.to_string(),
+            words,
         };
         work.commit_bytes(
             StageKey::chunk(i),
@@ -1480,6 +1561,8 @@ impl<'a> Pipeline<'a> {
                         end: hi as f64,
                         text: piece,
                         lang: force_lang.to_string(),
+                        // 拆开重解的那几段没有词级时间轴：出口退到整段一个词。
+                        words: None,
                     })
                     .collect();
                 work.commit_bytes(
@@ -1835,7 +1918,14 @@ impl<'a> Pipeline<'a> {
         }
 
         if let Some(words_path) = export.words_json.as_ref() {
-            match write_words_json(words_path, &stem, media_name, &source_lang_key, &words) {
+            match write_words_json(
+                words_path,
+                &stem,
+                media_name,
+                &source_lang_key,
+                &words,
+                self.settings.uses_native_timestamps(),
+            ) {
                 Ok(()) => trace_log(format!("words_json={}", words_path.display())),
                 Err(e) => {
                     eprintln!(
@@ -2096,6 +2186,7 @@ mod tests {
             text: text.to_string(),
             raw_output: text.to_string(),
             stop_reason: StopReason::Eos,
+            words: None,
         }
     }
 
@@ -2104,6 +2195,7 @@ mod tests {
             text: "ああ".to_string(),
             raw_output: "ああ".to_string(),
             stop_reason: StopReason::MaxTokens,
+            words: None,
         }
     }
 

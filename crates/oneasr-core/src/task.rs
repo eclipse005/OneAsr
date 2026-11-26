@@ -131,6 +131,14 @@ struct Manifest {
     language: String,
     asr_model: String,
     aligner_model: String,
+
+    /// Fluid 的清洗开关：它改变输出文本本身，换设定就得重新转。
+    #[serde(default)]
+    fluid_clean_mode: bool,
+
+    /// 本次是否用 ASR 自带的时间轴：决定断点里存的到底有没有词级时间轴。
+    #[serde(default)]
+    uses_native_timestamps: bool,
 }
 
 pub fn work_dir_name(source: &Path) -> String {
@@ -164,6 +172,8 @@ impl WorkStore {
             language: settings.language.clone(),
             asr_model: settings.selected_asr_id().as_str().to_owned(),
             aligner_model: settings.selected_aligner_id().as_str().to_owned(),
+            fluid_clean_mode: settings.fluid_clean_mode && settings.asr_supports_clean_mode(),
+            uses_native_timestamps: settings.uses_native_timestamps(),
         };
         let dir = work_root(data_root).join(format!("{}-{}", media_stem(source), identity.hash));
         fs::create_dir_all(&dir)?;
@@ -428,6 +438,12 @@ impl Manifest {
             && self.mtime == other.mtime
             && self.chunk_sec == other.chunk_sec
             && self.language == other.language
+            // 换 ASR 就是换了一套转写结果：旧的断点一条都不能接。
+            && self.asr_model == other.asr_model
+            && self.fluid_clean_mode == other.fluid_clean_mode
+            && self.uses_native_timestamps == other.uses_native_timestamps
+            // 走原生时间轴时根本不用对齐模型，换它不该作废断点。
+            && (self.uses_native_timestamps || self.aligner_model == other.aligner_model)
     }
 }
 
@@ -478,6 +494,11 @@ pub struct ChunkSegment {
     pub end: f64,
     pub text: String,
     pub lang: String,
+
+    /// 自带时间轴的 ASR 段内的词级时间轴（相对 `start` 的已换算绝对秒数）。
+    /// 没有原生时间轴（Qwen）时是 `None`，这些段的时间轴仍由外挂对齐模型产出。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<Vec<AlignToken>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -745,6 +766,7 @@ mod tests {
                 end: i as f64 + 1.0,
                 text: format!("块 {i}"),
                 lang: "zh".into(),
+                words: None,
             }],
         }
     }
@@ -784,20 +806,144 @@ mod tests {
     }
 
     #[test]
-    fn language_invalidates_but_model_change_does_not() {
+    fn language_invalidates_the_work_store() {
         let root = temp_dir("fingerprint");
         let source = source_file(&root);
         let mut first = Settings::default();
         let mut store = WorkStore::open(&root, &source, TaskKind::Transcribe, &first).unwrap();
         store.commit_bytes(StageKey::chunk(0), &chunk(0), &Producer::default());
 
-        first.asr_model = "Qwen3-ASR-1.7B-hf".into();
-        let same = WorkStore::open(&root, &source, TaskKind::Transcribe, &first).unwrap();
-        assert_eq!(same.committed_count(StageName::Chunk), 1, "换模型不该作废");
-
         first.language = "en".into();
         let wiped = WorkStore::open(&root, &source, TaskKind::Transcribe, &first).unwrap();
         assert_eq!(wiped.committed_count(StageName::Chunk), 0, "换语言必须作废");
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn asr_model_clean_mode_and_timestamps_invalidate_the_work_store() {
+        // 断点里存的是「哪个模型、怎么解出来的」东西：换 ASR 就是换了一套转写，
+        // 换了清洗开关就换了文本，换了时间轴来源就换了段里的 words。
+        // 三者任一不同都不能接旧断点，否则会拿着 Qwen 的文本配 Fluid 的时间轴。
+        let root = temp_dir("fingerprint_asr");
+        let base_qwen = Settings::default();
+        let base_fluid = Settings {
+            asr_model: crate::model::FLUID_SPEECH_PRO.into(),
+            fluid_native_timestamps: true,
+            ..Settings::default()
+        };
+
+        type MutateCase<'a> = (&'static str, &'a Settings, fn(&mut Settings));
+        // 三种变化各跑一次，每次都从干净的断点目录重新开始。
+        let cases: [MutateCase<'_>; 3] = [
+            ("asr_model", &base_qwen, |s| {
+                s.asr_model = "Qwen3-ASR-1.7B-hf".into();
+            }),
+            ("fluid_clean_mode", &base_fluid, |s| {
+                s.fluid_clean_mode = true
+            }),
+            ("uses_native_timestamps", &base_qwen, |s| {
+                s.asr_model = crate::model::FLUID_SPEECH_PRO.into();
+            }),
+        ];
+
+        for (label, base, mutate) in cases {
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            let source = source_file(&root);
+            let mut store = WorkStore::open(&root, &source, TaskKind::Transcribe, base).unwrap();
+            store.commit_bytes(StageKey::chunk(0), &chunk(0), &Producer::default());
+            assert_eq!(store.committed_count(StageName::Chunk), 1);
+
+            let mut changed = base.clone();
+            mutate(&mut changed);
+            let reopened = WorkStore::open(&root, &source, TaskKind::Transcribe, &changed).unwrap();
+            assert_eq!(
+                reopened.committed_count(StageName::Chunk),
+                0,
+                "改动 {label} 必须作废断点"
+            );
+        }
+
+        // 不支持清洗开关的模型（Qwen）上动 `fluid_clean_mode` 不该白白作废断点。
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let source = source_file(&root);
+        let mut store = WorkStore::open(&root, &source, TaskKind::Transcribe, &base_qwen).unwrap();
+        store.commit_bytes(StageKey::chunk(0), &chunk(0), &Producer::default());
+        let mut qwen_clean = base_qwen.clone();
+        qwen_clean.fluid_clean_mode = true;
+        let kept = WorkStore::open(&root, &source, TaskKind::Transcribe, &qwen_clean).unwrap();
+        assert_eq!(
+            kept.committed_count(StageName::Chunk),
+            1,
+            "Qwen 不用清洗开关，改它不该作废断点"
+        );
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn toggling_native_timestamps_invalidates_the_work_store() {
+        // 同一行只改时间轴开关：Fluid 的段里从一个带 words 变成一个不带，
+        // 断点不能混用。
+        let root = temp_dir("fingerprint_native_ts");
+        let source = source_file(&root);
+        let mut native = Settings {
+            asr_model: crate::model::FLUID_SPEECH_PRO.into(),
+            fluid_native_timestamps: true,
+            ..Settings::default()
+        };
+
+        let mut store = WorkStore::open(&root, &source, TaskKind::Transcribe, &native).unwrap();
+        store.commit_bytes(StageKey::chunk(0), &chunk(0), &Producer::default());
+
+        native.fluid_native_timestamps = false;
+        let wiped = WorkStore::open(&root, &source, TaskKind::Transcribe, &native).unwrap();
+        assert_eq!(
+            wiped.committed_count(StageName::Chunk),
+            0,
+            "换时间轴来源必须作废"
+        );
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn aligner_change_is_ignored_when_the_asr_owns_the_timeline() {
+        // 走原生时间轴时对齐模型根本不参与：换它不该白白作废断点。
+        let root = temp_dir("fingerprint_aligner_ignored");
+        let source = source_file(&root);
+        let mut native = Settings {
+            asr_model: crate::model::FLUID_SPEECH_PRO.into(),
+            fluid_native_timestamps: true,
+            ..Settings::default()
+        };
+        assert!(native.uses_native_timestamps());
+
+        let mut store = WorkStore::open(&root, &source, TaskKind::Transcribe, &native).unwrap();
+        store.commit_bytes(StageKey::chunk(0), &chunk(0), &Producer::default());
+
+        native.aligner_model = crate::model::OMNI_ASR_CTC_300M.into();
+        let kept = WorkStore::open(&root, &source, TaskKind::Transcribe, &native).unwrap();
+        assert_eq!(
+            kept.committed_count(StageName::Chunk),
+            1,
+            "原生时间轴下换对齐模型不该作废"
+        );
+
+        // 反过来：不靠原生时间轴时，换对齐模型就是换了一套时间轴。
+        native.fluid_native_timestamps = false;
+        native.asr_model = crate::model::QWEN3_ASR_06B.into();
+        let mut relabel = WorkStore::open(&root, &source, TaskKind::Transcribe, &native).unwrap();
+        relabel.commit_bytes(StageKey::chunk(0), &chunk(0), &Producer::default());
+        native.aligner_model = crate::model::QWEN_ALIGN_ULTRA.into();
+        let wiped = WorkStore::open(&root, &source, TaskKind::Transcribe, &native).unwrap();
+        assert_eq!(
+            wiped.committed_count(StageName::Chunk),
+            0,
+            "外挂对齐时换对齐模型必须作废"
+        );
 
         fs::remove_dir_all(&root).unwrap();
     }

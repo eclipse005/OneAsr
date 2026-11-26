@@ -264,6 +264,43 @@ pub fn file_absent(name: &str) -> String {
     }
 }
 
+/// 目录里一个 `.nemo` 权重都没有：Fluid Speech Pro 的单文件模型没放进来。
+pub fn nemo_weight_missing(dir: &std::path::Path) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!(
+            "找不到 .nemo 权重文件: {}（Fluid Speech Pro 只有 fluid-speech-pro.nemo 一个文件）",
+            dir.display()
+        ),
+        UiLang::En => format!(
+            "no .nemo weights found in {} (Fluid Speech Pro is a single fluid-speech-pro.nemo)",
+            dir.display()
+        ),
+    }
+}
+
+/// 同一个目录里放了多个 `.nemo`：猜哪个都是错的，让人自己选。
+pub fn nemo_weight_ambiguous(dir: &std::path::Path, names: &[std::path::PathBuf]) -> String {
+    let listed: Vec<String> = names
+        .iter()
+        .map(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| p.display().to_string())
+        })
+        .collect();
+    let joined = listed.join(", ");
+    match ui_lang() {
+        UiLang::Zh => format!(
+            "{} 里有多个 .nemo 权重（{joined}），只放一个才能确定用哪个",
+            dir.display()
+        ),
+        UiLang::En => format!(
+            "{} holds several .nemo weights ({joined}); keep exactly one so the model is unambiguous",
+            dir.display()
+        ),
+    }
+}
+
 pub fn missing_summary(names: &str, total: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{names}… (共 {total} 项)"),
@@ -437,6 +474,21 @@ pub fn dl_sha256_reset() -> String {
     match ui_lang() {
         UiLang::Zh => "SHA-256 校验失败，已删除并重新下载".into(),
         UiLang::En => "SHA-256 mismatch — deleted and re-downloading".into(),
+    }
+}
+
+/// 内部错误：把一个非对齐模型配成了对齐器。正常流程碰不到，碰到就说明分派错了。
+pub fn not_an_asr_model(name: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("「{name}」不是语音识别模型"),
+        UiLang::En => format!("\"{name}\" is not a speech recognition model"),
+    }
+}
+
+pub fn not_an_aligner_model(name: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("「{name}」不是时间轴模型"),
+        UiLang::En => format!("\"{name}\" is not an alignment model"),
     }
 }
 

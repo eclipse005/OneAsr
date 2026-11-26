@@ -44,6 +44,8 @@ fn transcript_from(report: TranscribeResult) -> Transcript {
             qwen3_asr_wgpu::StopReason::Eos => StopReason::Eos,
             qwen3_asr_wgpu::StopReason::MaxTokens => StopReason::MaxTokens,
         },
+        // Qwen3-ASR 不自报时间轴：仍由外挂对齐模型产出。
+        words: None,
     }
 }
 
@@ -109,6 +111,8 @@ fn transcript_from_ref(report: &TranscribeResult) -> Transcript {
             qwen3_asr_wgpu::StopReason::Eos => StopReason::Eos,
             qwen3_asr_wgpu::StopReason::MaxTokens => StopReason::MaxTokens,
         },
+        // Qwen3-ASR 不自报时间轴：仍由外挂对齐模型产出。
+        words: None,
     }
 }
 

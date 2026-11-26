@@ -41,6 +41,7 @@ pub(super) fn write_words_json(
     media_name: &str,
     lang: &str,
     words: &[WordToken],
+    native_asr_timestamps: bool,
 ) -> Result<(), AsrError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -55,12 +56,25 @@ pub(super) fn write_words_json(
             })
         })
         .collect();
+    // `unit` / `note` 说明这批时间轴是谁产的：模型自己报的词边界，还是外挂
+    // 对齐器的 token 边界。两者的粒度不同，下游拿它决定怎么切字幕。
+    let (unit, note) = if native_asr_timestamps {
+        (
+            "asr_word",
+            "Native ASR word timestamps after normalize_word_tokens; not sentence cues",
+        )
+    } else {
+        (
+            "aligner_token",
+            "ForcedAligner tokens after punctuation restore + normalize_word_tokens; not sentence cues",
+        )
+    };
     let body = serde_json::json!({
         "id": stem,
         "media": media_name,
         "lang": lang,
-        "unit": "aligner_token",
-        "note": "ForcedAligner tokens after punctuation restore + normalize_word_tokens; not sentence cues",
+        "unit": unit,
+        "note": note,
         "word_count": items.len(),
         "words": items,
     });

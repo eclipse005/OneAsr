@@ -45,6 +45,10 @@ pub struct FakeProvider {
     asr_degeneration: Option<FakeDegeneration>,
     asr_fail_chunk: Option<usize>,
     asr_cancel_after: Option<(crate::asr::CancelToken, usize)>,
+
+    /// 自带时间轴的 ASR（Fluid Speech Pro）每次解码交回的词级时间轴：
+    /// 相对本段音频起点的秒数，跟真实引擎的 `Transcript::words` 同形状。
+    native_words: Option<Vec<AlignedToken>>,
 }
 
 impl FakeProvider {
@@ -60,7 +64,14 @@ impl FakeProvider {
             asr_degeneration: None,
             asr_fail_chunk: None,
             asr_cancel_after: None,
+            native_words: None,
         }
+    }
+
+    /// 让假 ASR 像自带时间轴的模型那样交回词级时间轴。
+    pub fn with_native_words(mut self, words: Vec<AlignedToken>) -> Self {
+        self.native_words = Some(words);
+        self
     }
 
     pub fn with_degenerate_asr(mut self, mode: FakeDegeneration) -> Self {
@@ -113,6 +124,7 @@ impl EngineProvider for FakeProvider {
             degeneration: self.asr_degeneration,
             fail_chunk: self.asr_fail_chunk,
             cancel_after: self.asr_cancel_after.clone(),
+            native_words: self.native_words.clone(),
         }))
     }
 
@@ -158,6 +170,7 @@ struct FakeAsr {
     degeneration: Option<FakeDegeneration>,
     fail_chunk: Option<usize>,
     cancel_after: Option<(crate::asr::CancelToken, usize)>,
+    native_words: Option<Vec<AlignedToken>>,
 }
 
 const FAKE_DEGENERATE_RAW: &str = "lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower ";
@@ -185,12 +198,14 @@ impl AsrEngine for FakeAsr {
                 text: text.into(),
                 raw_output: FAKE_DEGENERATE_RAW.into(),
                 stop_reason: StopReason::MaxTokens,
+                words: None,
             });
         }
         Ok(Transcript {
             text: self.text.clone(),
             raw_output: self.text.clone(),
             stop_reason: StopReason::Eos,
+            words: self.native_words.clone(),
         })
     }
 

@@ -939,3 +939,238 @@ fn a_hotword_row_without_usable_words_runs_as_if_there_were_none() {
 fn missing_sensevoice_dir(app_root: &Path) -> std::path::PathBuf {
     app_root.join("models").join("sensevoice-absent")
 }
+
+// ---------------------------------------------------------------------------
+// Fluid Speech Pro：自带时间轴的 ASR 与原生词级时间轴
+// ---------------------------------------------------------------------------
+
+/// 装一个假 Fluid 模型目录：自定义目录名 + 一个 `.nemo` 权重文件。
+/// `check_asr_model_dir` 认得这种布局（按 `.nemo` 查，不找 safetensors）。
+fn install_fake_fluid_asr(root: &Path) -> PathBuf {
+    let dir = root.join("models").join("fluid-fake");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("fluid-speech-pro.nemo"), vec![0u8; 4096]).unwrap();
+    dir
+}
+
+fn english_tokens() -> Vec<AlignedToken> {
+    vec![
+        AlignedToken {
+            text: "Hello".into(),
+            start_sec: 0.20,
+            end_sec: 1.10,
+        },
+        AlignedToken {
+            text: "world.".into(),
+            start_sec: 1.20,
+            end_sec: 2.40,
+        },
+    ]
+}
+
+/// Fluid 那一行的夹具：ASR 换成 Fluid，语种换成它认的 `en`。
+/// 对齐模型目录**不动**（仍是 `install_fake_models` 建的那份有效目录），
+/// 需要证明"没用到它"的用例自己把它换成无效目录。
+fn fluid_run(label: &str) -> Run {
+    let mut run = Run::new(label, false);
+    run.settings.asr_model = oneasr_core::model::FLUID_SPEECH_PRO.into();
+    run.settings.asr_model_dir = install_fake_fluid_asr(&run.app_root);
+    run.settings.language = "en".into();
+    run.settings.fluid_native_timestamps = true;
+    run
+}
+
+/// 一个绝对不成立的模型目录：用它证明这条路线没有校验过对齐模型。
+fn absent_aligner_dir(root: &Path) -> PathBuf {
+    let dir = root.join("models").join("aligner-absent");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn native_timestamps_write_subtitles_without_the_aligner() {
+    let mut run = fluid_run("fluid_native");
+    // 对齐模型目录故意不成立：走原生时间轴就不该碰它。
+    run.settings.aligner_model_dir = absent_aligner_dir(&run.app_root);
+    let words_path = run.app_root.join("output").join("sample.words.json");
+
+    let provider =
+        FakeProvider::new("Hello world.", english_tokens()).with_native_words(english_tokens());
+    let (stages, result) = run.run_with_export(
+        &provider,
+        ProcessExportOptions {
+            words_json: Some(words_path.clone()),
+            timeline_json: false,
+        },
+    );
+    let srt = result.expect("自带时间轴不该需要对齐模型");
+
+    assert_eq!(
+        provider.log().entries(),
+        vec!["asr.load", "asr.transcribe", "asr.drop"],
+        "全程不许加载或运行对齐模型"
+    );
+    for stage in [
+        oneasr_core::AsrStage::LoadingAligner,
+        oneasr_core::AsrStage::Aligning,
+    ] {
+        assert!(
+            !stages.iter().any(|s| s.stage == stage),
+            "{stage:?} 不该出现在原生时间轴的运行里"
+        );
+    }
+
+    let body = std::fs::read_to_string(&srt).expect("SRT 必须写出来");
+    assert!(body.contains("Hello"), "{body}");
+    assert!(
+        body.contains("00:00:00,200"),
+        "时间轴必须来自 ASR 自报的词边界：{body}"
+    );
+    assert!(
+        body.contains("00:00:02,400"),
+        "词边界要一路走到导出：{body}"
+    );
+
+    let words: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&words_path).unwrap()).unwrap();
+    assert_eq!(words["unit"], "asr_word", "{words}");
+    assert_eq!(
+        words["note"],
+        "Native ASR word timestamps after normalize_word_tokens; not sentence cues"
+    );
+
+    // 开跑门禁也不该要求对齐模型目录。
+    run.settings
+        .can_start()
+        .expect("原生时间轴下 aligner_model_dir 不应参与门禁");
+}
+
+#[test]
+fn native_timestamps_off_falls_back_to_the_external_aligner() {
+    let mut run = fluid_run("fluid_aligner");
+    run.settings.fluid_native_timestamps = false;
+    let words_path = run.app_root.join("output").join("sample.words.json");
+
+    let provider = FakeProvider::new("Hello world.", tokens());
+    let (stages, result) = run.run_with_export(
+        &provider,
+        ProcessExportOptions {
+            words_json: Some(words_path.clone()),
+            timeline_json: false,
+        },
+    );
+    result.expect("关掉原生时间轴就得靠对齐模型");
+
+    let log = provider.log().entries();
+    assert!(
+        log.contains(&"aligner.load".to_string()) && log.contains(&"aligner.align".to_string()),
+        "关掉原生时间轴必须回到外挂对齐：{log:?}"
+    );
+    assert!(
+        stages
+            .iter()
+            .any(|s| s.stage == oneasr_core::AsrStage::LoadingAligner),
+        "阶段列表里要有「加载时间轴模型」：{stages:?}"
+    );
+
+    let words: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&words_path).unwrap()).unwrap();
+    assert_eq!(words["unit"], "aligner_token", "{words}");
+}
+
+#[test]
+fn a_missing_aligner_model_blocks_the_native_timestamps_off_path() {
+    // 对照组：同一个夹具，只把开关关掉，缺对齐模型就必须当场失败
+    // （证明上一个用例的成功真的是因为走了原生时间轴，而不是门禁漏了）。
+    let mut run = fluid_run("fluid_aligner_absent");
+    run.settings.fluid_native_timestamps = false;
+    run.settings.aligner_model_dir = absent_aligner_dir(&run.app_root);
+
+    let provider = FakeProvider::new("Hello world.", tokens());
+    let (stages, result) = run.run(&provider);
+    assert!(result.is_err(), "缺对齐模型必须失败");
+    assert!(
+        provider.log().entries().is_empty(),
+        "失败要发生在任何引擎加载之前：{:?}",
+        provider.log().entries()
+    );
+    assert!(stages.is_empty(), "{stages:?}");
+}
+
+#[test]
+fn resuming_a_native_timestamps_task_keeps_the_native_words() {
+    let mut run = fluid_run("fluid_resume");
+    write_master_wav(&run.input, 70.0);
+    run.settings.chunk_target_seconds = 30;
+
+    // 第一趟：只解完第 1 段就停，第 1 段（下标 0）必须带着原生时间轴落盘。
+    let cancel = oneasr_core::asr::CancelToken::new();
+    let stopper = FakeProvider::new("Hello world.", english_tokens())
+        .with_native_words(english_tokens())
+        .with_cancel_after(cancel.clone(), 1);
+    let (_, stopped) = run.run_with_cancel(&stopper, &cancel);
+    assert!(stopped.is_err(), "取消要中止任务");
+    assert_eq!(
+        stopper
+            .log()
+            .entries()
+            .iter()
+            .filter(|e| *e == "asr.transcribe")
+            .count(),
+        1,
+        "只有一段解完：{:?}",
+        stopper.log().entries()
+    );
+
+    let store = oneasr_core::task::WorkStore::open(
+        &run.app_root,
+        &run.input,
+        oneasr_core::task::TaskKind::Transcribe,
+        &run.settings,
+    )
+    .expect("断点目录应该还在");
+    let record: oneasr_core::task::ChunkRecord = store
+        .read_committed(oneasr_core::task::StageKey::chunk(0))
+        .expect("第 1 段必须已落盘");
+    let words = record.segments[0]
+        .words
+        .as_ref()
+        .expect("原生时间轴必须随段落一起落盘");
+    assert_eq!(words.len(), 2, "{words:?}");
+    assert_eq!(words[0].t, "Hello");
+    assert!((words[0].s - 0.20).abs() < 1e-6, "{:?}", words[0]);
+    assert!((words[0].e - 1.10).abs() < 1e-6, "{:?}", words[0]);
+    assert_eq!(words[1].t, "world.");
+    assert!((words[1].s - 1.20).abs() < 1e-6, "{:?}", words[1]);
+
+    // 续跑：第 1 段不再解，直接用断点里的 words 出字幕。
+    let clean =
+        FakeProvider::new("Hello world.", english_tokens()).with_native_words(english_tokens());
+    let (_, second) = run.run(&clean);
+    let srt = second.expect("续跑要把整条任务跑完");
+    assert!(
+        !clean.log().entries().iter().any(|e| e == "aligner.load"),
+        "续跑同样不该碰对齐模型：{:?}",
+        clean.log().entries()
+    );
+
+    let body = std::fs::read_to_string(&srt).unwrap();
+    assert!(
+        body.starts_with("1\n00:00:00,200 --> 00:00:02,400\nHello world.\n"),
+        "第 1 段的字幕必须直接用断点里的词级时间轴：{body}"
+    );
+    // 第 1 段没被重解：续跑只解剩下的那几段。
+    let cues = body.matches(" --> ").count();
+    assert!(cues >= 2, "样本应当被切成多段：{body}");
+    assert_eq!(
+        clean
+            .log()
+            .entries()
+            .iter()
+            .filter(|e| *e == "asr.transcribe")
+            .count(),
+        cues - 1,
+        "续跑只该解还没落盘的段：{:?}",
+        clean.log().entries()
+    );
+}

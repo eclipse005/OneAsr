@@ -841,9 +841,17 @@ impl Settings {
                 .map_err(|e| e.to_string())?;
         }
         if !self.available_languages().contains(task_language) {
+            // 交集里没有这个语种时，得说是哪一边拒绝的：ASR 自己不认，就怨 ASR；
+            // ASR 认但外挂对齐模型不认（比如 Fluid + Qwen 对齐器下的中文），
+            // 报错就得到对齐模型头上，否则用户会去换一个已经支持它的 ASR。
+            let id = if self.selected_asr_id().supports_language(task_language) {
+                self.selected_aligner_id()
+            } else {
+                self.selected_asr_id()
+            };
             return Err(crate::i18n::language_not_supported_by_model(
                 task_language,
-                self.selected_asr_id().label(i18n::ui_lang()),
+                id.label(i18n::ui_lang()),
             ));
         }
         self.check_hotword_ready_for(task_language)
@@ -2153,5 +2161,66 @@ mod tests {
         assert!(s.can_start().is_ok(), "{:?}", s.can_start());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn can_start_for_blames_the_aligner_when_only_the_aligner_rejects() {
+        // Fluid Speech Pro 自己认 25 种欧洲语言，但它配上 Qwen 对齐器出字幕时
+        // 只剩双方都认的 7 种。这时拒掉 `nl` 的是对齐器，报错就必须写对齐器 ——
+        // 把锅算到 ASR 头上会让用户去换一个已经支持荷兰语的识别模型。
+        struct Guard(PathBuf);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let guard = Guard(std::env::temp_dir().join(format!(
+            "oneasr_lang_gate_fluid_{}_{}",
+            std::process::id(),
+            "nl"
+        )));
+        let asr = guard.0.join("my-custom-fluid");
+        let align = guard.0.join("align-test");
+        let _ = std::fs::remove_dir_all(&guard.0);
+        std::fs::create_dir_all(&asr).unwrap();
+        std::fs::create_dir_all(&align).unwrap();
+        let blob = vec![0u8; 4096];
+        std::fs::write(asr.join("fluid-speech-pro.nemo"), &blob).unwrap();
+        for name in [
+            "config.json",
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "model.safetensors",
+        ] {
+            std::fs::write(align.join(name), &blob).unwrap();
+        }
+
+        let mut s = Settings {
+            asr_model: crate::model::FLUID_SPEECH_PRO.into(),
+            asr_model_dir: asr,
+            aligner_model: crate::model::QWEN_ALIGN_ULTRA.into(),
+            aligner_model_dir: align,
+            output_srt: true,
+            fluid_native_timestamps: false,
+            ..Settings::default()
+        };
+
+        assert!(s.can_start_for("en").is_ok(), "7 种共用语种都该能跑");
+        let err = crate::i18n::with_ui_lang(crate::i18n::UiLang::Zh, || {
+            s.can_start_for("nl").unwrap_err()
+        });
+        assert!(err.contains("nl"), "报错要点名是哪个语种：{err}");
+        assert!(
+            err.contains("ForcedAligner Ultra"),
+            "拒绝的是对齐模型，报错就该写它：{err}"
+        );
+        assert!(
+            !err.contains("Fluid Speech Pro"),
+            "不要拿已经支持荷兰语的 ASR 顶罪：{err}"
+        );
+
+        // 用原生时间轴就不需要对交集，`nl` 回到可用列表里。
+        s.fluid_native_timestamps = true;
+        assert!(s.can_start_for("nl").is_ok(), "{:?}", s.can_start_for("nl"));
     }
 }
