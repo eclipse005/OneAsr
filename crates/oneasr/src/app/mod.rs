@@ -50,6 +50,9 @@ pub(crate) struct Notice {
     pub(crate) text: String,
     pub(crate) at: Instant,
     sticky: bool,
+    /// 持续刷新类通知（例如下载进度）的稳定频道名：
+    /// 状态栏动画用它作 `ElementId`，每次刷新百分比时不再重新触发淡入（防止一闪一闪）。
+    pub(crate) channel: Option<&'static str>,
     pub(crate) detail: Option<String>,
 }
 
@@ -60,6 +63,19 @@ impl Notice {
             text: text.into(),
             at: Instant::now(),
             sticky: false,
+            channel: None,
+            detail: None,
+        }
+    }
+
+    /// 持续刷新的进度通知：常驻不因 3 秒超时消失，并用稳定频道避免每次更新闪烁。
+    pub(crate) fn live(channel: &'static str, text: impl Into<String>) -> Self {
+        Self {
+            kind: NoticeKind::Info,
+            text: text.into(),
+            at: Instant::now(),
+            sticky: true,
+            channel: Some(channel),
             detail: None,
         }
     }
@@ -70,6 +86,7 @@ impl Notice {
             text: text.into(),
             at: Instant::now(),
             sticky: false,
+            channel: None,
             detail: None,
         }
     }
@@ -80,6 +97,7 @@ impl Notice {
             text: text.into(),
             at: Instant::now(),
             sticky: true,
+            channel: None,
             detail: None,
         }
     }
@@ -90,6 +108,7 @@ impl Notice {
             text: text.into(),
             at: Instant::now(),
             sticky: false,
+            channel: None,
             detail: None,
         }
     }
@@ -100,6 +119,7 @@ impl Notice {
             text: text.into(),
             at: Instant::now(),
             sticky: false,
+            channel: None,
             detail: None,
         }
     }

@@ -280,6 +280,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElem
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .text_color(fg)
+                .font_features(crate::design::tabular())
                 .child(text.clone()),
         );
         if dirty.is_some() {
@@ -296,16 +297,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElem
         .aria_label(text.clone())
         .accessibility_id("status-bar");
 
-    let (anim_id, duration) = if undo.is_some() {
-        ("status-undo".to_owned(), crate::design::motion::DUR_POPOVER)
-    } else {
-        let stamp = app
-            .notice
-            .as_ref()
-            .map(|n| format!("status-notice-{:?}", n.at))
-            .unwrap_or_else(|| "status-idle".to_owned());
-        (stamp, crate::design::motion::DUR_MICRO)
-    };
+    let (anim_id, duration) = status_anim_spec(undo.is_some(), app.notice.as_ref());
     let left = left.with_animation(
         ElementId::Name(anim_id.into()),
         crate::design::motion::enter(duration),
@@ -313,6 +305,22 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElem
     );
 
     bar.right(left)
+}
+
+/// 状态栏右侧通知的动画标识：持续刷新频道（如模型下载进度）复用稳定 ID，
+/// 避免每次百分比变化就重新从透明度 0 淡入导致一闪一闪。
+fn status_anim_spec(undo: bool, notice: Option<&Notice>) -> (String, std::time::Duration) {
+    if undo {
+        return ("status-undo".to_owned(), crate::design::motion::DUR_POPOVER);
+    }
+    let id = match notice {
+        Some(n) if n.channel.is_some() => {
+            format!("status-channel-{}", n.channel.unwrap_or_default())
+        }
+        Some(n) => format!("status-notice-{:?}", n.at),
+        None => "status-idle".to_owned(),
+    };
+    (id, crate::design::motion::DUR_MICRO)
 }
 
 fn dirty_action(cx: &mut Context<OneAsrApp>) -> impl IntoElement {
@@ -369,4 +377,28 @@ fn engine_chip(
                 .child(status.label.clone()),
         )
         .child(div().text_size(px(fs::META)).text_color(fg).child(tail))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::status_anim_spec;
+    use crate::app::Notice;
+
+    #[test]
+    fn live_download_notices_keep_a_stable_animation_id() {
+        let a = Notice::live("download", "Fluid Speech Pro · 58%");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let b = Notice::live("download", "Fluid Speech Pro · 59%");
+
+        let (id_a, _) = status_anim_spec(false, Some(&a));
+        let (id_b, _) = status_anim_spec(false, Some(&b));
+        assert_eq!(
+            id_a, id_b,
+            "同一频道的下载进度更新必须复用稳定动画 ID，否则每次百分比跳动都会闪烁"
+        );
+
+        let done = Notice::ok("Fluid Speech Pro 下载完成");
+        let (id_done, _) = status_anim_spec(false, Some(&done));
+        assert_ne!(id_done, id_a, "下载完成后的新通知应当有独立动画 ID");
+    }
 }

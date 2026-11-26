@@ -1213,7 +1213,7 @@ fn download_row(
             .gap(px(space::S2))
             .child(
                 Progress::new(ElementId::Name(format!("setup-prog-{key}").into()))
-                    .value(pct as f32 / 100.0)
+                    .value(crate::ui::progress_percent(pct))
                     .w(px(160.0)),
             )
             .child(

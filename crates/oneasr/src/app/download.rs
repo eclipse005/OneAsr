@@ -61,13 +61,16 @@ impl DownloadState {
         let handle = oneasr_core::DownloadHandle::new(model_id, dir);
         self.cancel.insert(key.clone(), handle.clone());
         self.active.insert(key, 0);
-        AppEffects::notice(Notice::info(crate::i18n::model_download_start(&label)))
-            .with_beep(crate::sfx::Sfx::Click)
-            .with_command(AppCommand::StartDownload {
-                model_id,
-                label,
-                handle,
-            })
+        AppEffects::notice(Notice::live(
+            "download",
+            crate::i18n::model_download_start(&label),
+        ))
+        .with_beep(crate::sfx::Sfx::Click)
+        .with_command(AppCommand::StartDownload {
+            model_id,
+            label,
+            handle,
+        })
     }
 
     pub(crate) fn cancel_id(&mut self, id: ModelId) -> AppEffects {
@@ -89,7 +92,7 @@ impl DownloadState {
         if let Some(pct) = self.active.get_mut(key) {
             *pct = percent;
         }
-        AppEffects::notice(Notice::info(message))
+        AppEffects::notice(Notice::live("download", message))
     }
 
     pub(crate) fn on_done(

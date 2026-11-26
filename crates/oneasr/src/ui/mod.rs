@@ -21,6 +21,12 @@ pub mod stats;
 pub mod timing;
 pub mod transcript;
 
+/// `gpui_kit::component::progress::Progress::value` 的取值范围是 `0.0..=100.0`
+/// （百分比，不是 `0.0..=1.0`）。所有下载进度条统一经这里换算，防止再写错量纲。
+pub(crate) fn progress_percent(pct: u32) -> f32 {
+    pct.min(100) as f32
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
     Queue,
@@ -368,5 +374,19 @@ impl OneAsrApp {
                 Screen::Guide => guide::actions(self, cx).into_any_element(),
                 _ => div().into_any_element(),
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::progress_percent;
+
+    #[test]
+    fn progress_percent_matches_gpui_kit_hundred_scale() {
+        assert_eq!(progress_percent(0), 0.0);
+        assert_eq!(progress_percent(59), 59.0);
+        assert_eq!(progress_percent(97), 97.0);
+        assert_eq!(progress_percent(100), 100.0);
+        assert_eq!(progress_percent(140), 100.0, "超过 100 时封顶在 100");
     }
 }

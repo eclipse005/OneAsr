@@ -356,7 +356,7 @@ fn asr_family_card(
                         Progress::new(ElementId::Name(
                             format!("models-prog-{}", effective.as_str()).into(),
                         ))
-                        .value(pct as f32 / 100.0)
+                        .value(crate::ui::progress_percent(pct))
                         .w_full(),
                     )
                 }),
@@ -598,7 +598,7 @@ fn align_card(
                         Progress::new(ElementId::Name(
                             format!("models-prog-{}", id.as_str()).into(),
                         ))
-                        .value(pct as f32 / 100.0)
+                        .value(crate::ui::progress_percent(pct))
                         .w_full(),
                     )
                 }),
@@ -700,7 +700,7 @@ fn hotword_strip_card(
                 Progress::new(ElementId::Name(
                     format!("models-prog-{}", id.as_str()).into(),
                 ))
-                .value(pct as f32 / 100.0)
+                .value(crate::ui::progress_percent(pct))
                 .w_full(),
             )
         })

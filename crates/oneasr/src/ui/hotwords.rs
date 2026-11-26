@@ -281,7 +281,7 @@ fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Any
         bar = bar
             .child(
                 Progress::new(ElementId::Name("hotword-model-progress".into()))
-                    .value(pct as f32 / 100.0)
+                    .value(crate::ui::progress_percent(pct))
                     .w(px(140.0)),
             )
             .child(
