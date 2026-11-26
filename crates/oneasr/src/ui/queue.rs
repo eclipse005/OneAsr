@@ -549,7 +549,8 @@ fn language_chip(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
 }
 
 fn hotword_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    if !oneasr_core::lang::supports_hotwords(&task.language) {
+    let asr = app.settings().selected_asr_id();
+    if !asr.supports_hotwords(&task.language) {
         return div().into_any_element();
     }
     let lang = oneasr_core::i18n::ui_lang();
@@ -569,7 +570,7 @@ fn hotword_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> An
     };
     let options = app
         .hotword_store()
-        .menu_options_for_source(&task.language, lang);
+        .menu_options_for_model(asr, &task.language, lang);
     let items: Vec<(String, bool)> = options
         .iter()
         .map(|(id, name)| (name.clone(), current.as_deref() == Some(id.as_str())))

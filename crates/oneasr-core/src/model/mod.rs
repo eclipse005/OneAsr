@@ -5,9 +5,11 @@ mod path;
 mod ready;
 
 pub use catalog::{
-    AdapterKind, MODELS, ModelDefinition, ModelDownloadFile, ModelId, ModelKind, ModelSpec,
+    AdapterKind, AvailableLanguages, HotwordCapability, LanguageCapability, LanguageSet, MODELS,
+    ModelCapabilities, ModelDefinition, ModelDownloadFile, ModelId, ModelKind, ModelSpec,
     OMNI_ASR_CTC_300M, QWEN_ALIGN_LEGACY, QWEN_ALIGN_ULTRA, QWEN3_ASR_06B, QWEN3_ASR_06B_INT8,
-    QWEN3_ASR_17B, QWEN3_ASR_17B_INT8, SENSEVOICE_SMALL, model_definition, model_total_bytes, spec,
+    QWEN3_ASR_17B, QWEN3_ASR_17B_INT8, SENSEVOICE_SMALL, available_languages_for,
+    available_languages_for_transcript, model_definition, model_total_bytes, spec,
 };
 pub use download::{
     DownloadHandle, DownloadOutcome, DownloadProgress, DownloadState, download_model,

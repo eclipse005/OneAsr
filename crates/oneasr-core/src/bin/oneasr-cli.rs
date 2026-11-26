@@ -207,6 +207,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
         let store = load_hotwords_or_warn();
         settings.hotword_run = resolve_cli_hotwords(
             &store,
+            settings.selected_asr_id(),
             hotword_group.as_deref(),
             hotword_words.as_deref(),
             &settings.language,
@@ -258,7 +259,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
     if let Some(run) = &settings.hotword_run {
         eprintln!("{}", i18n::cli_hotword_run(run.word_count()));
 
-        if !oneasr_core::lang::supports_hotwords(&settings.language) {
+        if !settings.supports_hotwords_for(&settings.language) {
             eprintln!(
                 "{}",
                 i18n::cli_warn(&i18n::cli_hotwords_language_skipped(&settings.language))
@@ -460,7 +461,7 @@ fn align_stage_plan(settings: &Settings) -> Vec<AsrStage> {
 }
 
 fn hotword_rough_will_run(settings: &Settings) -> bool {
-    if !oneasr_core::lang::supports_hotwords(&settings.language) {
+    if !settings.needs_sensevoice_for(&settings.language) {
         return false;
     }
     let Some(run) = settings.hotword_run.as_ref().filter(|run| run.is_usable()) else {
@@ -697,6 +698,7 @@ fn apply_status_overrides(settings: &mut Settings, args: &[String]) -> Result<()
         let store = load_hotwords_or_warn();
         settings.hotword_run = resolve_cli_hotwords(
             &store,
+            settings.selected_asr_id(),
             hotword_group.as_deref(),
             hotword_words.as_deref(),
             &settings.language,
@@ -1391,6 +1393,7 @@ fn load_hotwords_or_warn() -> HotwordStore {
 
 fn resolve_cli_hotwords(
     store: &HotwordStore,
+    asr: ModelId,
     group: Option<&str>,
     words: Option<&str>,
     source_lang: &str,
@@ -1411,7 +1414,7 @@ fn resolve_cli_hotwords(
                     );
                     return Err(2);
                 }
-                Ok(store.resolve_run(Some(&g.id), source_lang, lang))
+                Ok(store.resolve_run_for_model(asr, Some(&g.id), source_lang, lang))
             }
             GroupLookup::Ambiguous(ids) => {
                 eprintln!("{}", i18n::cli_hotword_group_ambiguous(query, &ids));
@@ -2616,9 +2619,16 @@ mod tests {
             hotword_group("default", "", ""),
             hotword_group("terms", "术语表", "甲词, 乙词"),
         ]);
-        let run = resolve_cli_hotwords(&store, Some("terms"), None, "zh", i18n::UiLang::Zh)
-            .expect("按 id 必须命中")
-            .expect("给了组旗标就该有 run");
+        let run = resolve_cli_hotwords(
+            &store,
+            ModelId::Qwen3Asr06B,
+            Some("terms"),
+            None,
+            "zh",
+            i18n::UiLang::Zh,
+        )
+        .expect("按 id 必须命中")
+        .expect("给了组旗标就该有 run");
         assert_eq!(run.group_id, "terms");
         assert_eq!(run.text, "甲词, 乙词");
         assert_eq!(run.top_k, 7, "调参要沿用库里存的");
@@ -2634,7 +2644,15 @@ mod tests {
         ]);
         store.groups[1].language = "zh".into();
         assert_eq!(
-            resolve_cli_hotwords(&store, Some("zhg"), None, "en", i18n::UiLang::Zh).unwrap_err(),
+            resolve_cli_hotwords(
+                &store,
+                ModelId::Qwen3Asr06B,
+                Some("zhg"),
+                None,
+                "en",
+                i18n::UiLang::Zh
+            )
+            .unwrap_err(),
             2
         );
     }
@@ -2646,9 +2664,16 @@ mod tests {
             hotword_group("g1", "Glossary", "alpha"),
         ]);
         for query in ["Glossary", "glossary", "GLOSSARY"] {
-            let run = resolve_cli_hotwords(&store, Some(query), None, "zh", i18n::UiLang::Zh)
-                .expect("组名必须命中")
-                .expect("run");
+            let run = resolve_cli_hotwords(
+                &store,
+                ModelId::Qwen3Asr06B,
+                Some(query),
+                None,
+                "zh",
+                i18n::UiLang::Zh,
+            )
+            .expect("组名必须命中")
+            .expect("run");
             assert_eq!(run.group_id, "g1", "query={query}");
         }
     }
@@ -2661,7 +2686,15 @@ mod tests {
             hotword_group("g2", "甲", "b"),
         ]);
         assert_eq!(
-            resolve_cli_hotwords(&store, Some("甲"), None, "zh", i18n::UiLang::Zh).unwrap_err(),
+            resolve_cli_hotwords(
+                &store,
+                ModelId::Qwen3Asr06B,
+                Some("甲"),
+                None,
+                "zh",
+                i18n::UiLang::Zh
+            )
+            .unwrap_err(),
             2
         );
     }
@@ -2670,7 +2703,15 @@ mod tests {
     fn cli_hotword_group_unknown_is_refused() {
         let store = hotword_store(vec![hotword_group("default", "", "")]);
         assert_eq!(
-            resolve_cli_hotwords(&store, Some("nope"), None, "zh", i18n::UiLang::Zh).unwrap_err(),
+            resolve_cli_hotwords(
+                &store,
+                ModelId::Qwen3Asr06B,
+                Some("nope"),
+                None,
+                "zh",
+                i18n::UiLang::Zh
+            )
+            .unwrap_err(),
             2
         );
     }
@@ -2679,8 +2720,15 @@ mod tests {
     fn cli_hotword_flags_are_mutually_exclusive() {
         let store = hotword_store(vec![hotword_group("default", "", "")]);
         assert_eq!(
-            resolve_cli_hotwords(&store, Some("default"), Some("甲"), "zh", i18n::UiLang::Zh)
-                .unwrap_err(),
+            resolve_cli_hotwords(
+                &store,
+                ModelId::Qwen3Asr06B,
+                Some("default"),
+                Some("甲"),
+                "zh",
+                i18n::UiLang::Zh
+            )
+            .unwrap_err(),
             2
         );
     }
@@ -2689,7 +2737,15 @@ mod tests {
     fn cli_without_hotword_flags_resolves_to_none() {
         let store = hotword_store(vec![hotword_group("default", "", "")]);
         assert_eq!(
-            resolve_cli_hotwords(&store, None, None, "zh", i18n::UiLang::Zh).unwrap(),
+            resolve_cli_hotwords(
+                &store,
+                ModelId::Qwen3Asr06B,
+                None,
+                None,
+                "zh",
+                i18n::UiLang::Zh
+            )
+            .unwrap(),
             None
         );
     }
@@ -2699,6 +2755,7 @@ mod tests {
         let store = hotword_store(vec![hotword_group("default", "", "")]);
         let run = resolve_cli_hotwords(
             &store,
+            ModelId::Qwen3Asr06B,
             None,
             Some("窦神归来, 柳宗元"),
             "zh",
@@ -2722,7 +2779,15 @@ mod tests {
         let store = hotword_store(vec![hotword_group("default", "", "")]);
         for raw in ["", "   ", ",,,", "，", " , \n , "] {
             assert_eq!(
-                resolve_cli_hotwords(&store, None, Some(raw), "zh", i18n::UiLang::Zh).unwrap_err(),
+                resolve_cli_hotwords(
+                    &store,
+                    ModelId::Qwen3Asr06B,
+                    None,
+                    Some(raw),
+                    "zh",
+                    i18n::UiLang::Zh
+                )
+                .unwrap_err(),
                 2,
                 "raw={raw:?}"
             );

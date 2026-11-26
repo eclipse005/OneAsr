@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use gpui_kit::*;
 use oneasr_core::HotwordStore;
+use oneasr_core::ModelId;
 use oneasr_core::settings::Settings;
 
 use crate::app::effects::{AppCommand, AppEffects};
@@ -431,11 +432,13 @@ impl QueueState {
             if self.tasks.iter().any(|t| t.path == path) {
                 continue;
             }
+            let asr = settings.selected_asr_id();
             let mut task = Task::from_path(path, settings.language.clone());
             task.hotword_group = reconcile_hotword_group(
                 hotwords,
+                asr,
                 &task.language,
-                hotwords.new_task_group(&task.language),
+                hotwords.new_task_group_for_model(asr, &task.language),
             );
             let id = task.id.clone();
             let probe_path = task.path.clone();
@@ -613,19 +616,25 @@ impl QueueState {
         &mut self,
         id: &str,
         lang: &str,
+        asr: ModelId,
         hotwords: &HotwordStore,
     ) -> AppEffects {
         if let Some(t) = self.find_task_mut(id) {
             t.language = lang.to_owned();
             t.hotword_group =
-                reconcile_hotword_group(hotwords, &t.language, t.hotword_group.clone());
+                reconcile_hotword_group(hotwords, asr, &t.language, t.hotword_group.clone());
         }
         AppEffects::notify().with_save_queue()
     }
 
-    pub(crate) fn set_hotword_group(&mut self, id: &str, group: Option<String>) -> AppEffects {
+    pub(crate) fn set_hotword_group(
+        &mut self,
+        id: &str,
+        group: Option<String>,
+        asr: ModelId,
+    ) -> AppEffects {
         if let Some(t) = self.find_task_mut(id)
-            && oneasr_core::lang::supports_hotwords(&t.language)
+            && asr.supports_hotwords(&t.language)
         {
             t.hotword_group = group;
         }
@@ -635,6 +644,7 @@ impl QueueState {
     pub(crate) fn apply_language_to_all(
         &mut self,
         id: &str,
+        asr: ModelId,
         hotwords: &HotwordStore,
     ) -> AppEffects {
         let Some(language) = self.find_task(id).map(|t| t.language.clone()) else {
@@ -647,7 +657,7 @@ impl QueueState {
             }
             row.language = language.clone();
             row.hotword_group =
-                reconcile_hotword_group(hotwords, &row.language, row.hotword_group.take());
+                reconcile_hotword_group(hotwords, asr, &row.language, row.hotword_group.take());
             changed += 1;
         }
         AppEffects::notice(Notice::info(crate::i18n::applied_to_all(changed)))
@@ -817,7 +827,10 @@ impl OneAsrApp {
     }
 
     pub(crate) fn set_language(&mut self, id: &str, lang: &str, cx: &mut Context<Self>) {
-        let effects = self.queue.set_language(id, lang, self.hotwords.store());
+        let asr = self.settings.current().selected_asr_id();
+        let effects = self
+            .queue
+            .set_language(id, lang, asr, self.hotwords.store());
         self.apply_effects(effects, cx);
     }
 
@@ -827,12 +840,16 @@ impl OneAsrApp {
         group: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let effects = self.queue.set_hotword_group(id, group);
+        let asr = self.settings.current().selected_asr_id();
+        let effects = self.queue.set_hotword_group(id, group, asr);
         self.apply_effects(effects, cx);
     }
 
     pub(crate) fn apply_language_to_all(&mut self, id: &str, cx: &mut Context<Self>) {
-        let effects = self.queue.apply_language_to_all(id, self.hotwords.store());
+        let asr = self.settings.current().selected_asr_id();
+        let effects = self
+            .queue
+            .apply_language_to_all(id, asr, self.hotwords.store());
         self.apply_effects(effects, cx);
     }
 }
@@ -1101,7 +1118,7 @@ mod tests {
         row.hotword_group = Some("zh-only".into());
         q.tasks.push(row);
 
-        q.set_language("a.wav", "en", &store);
+        q.set_language("a.wav", "en", oneasr_core::ModelId::Qwen3Asr06B, &store);
         assert_eq!(q.tasks()[0].hotword_group, None);
     }
 

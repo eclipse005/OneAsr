@@ -36,17 +36,21 @@ pub use engine::{
 };
 pub use hotword::{DEFAULT_HOTWORD_GROUP_ID, GroupLookup, HotwordGroup, HotwordRun, HotwordStore};
 pub use lang::{
-    SOURCE_LANGUAGES, SourceLanguage, normalize_source_language, source_language_by_id,
+    ALL_LANGUAGES, FLUID_LANGUAGE_IDS, LANG_AUTO, QWEN_LANGUAGE_IDS, SENSEVOICE_LANGUAGE_IDS,
+    SOURCE_LANGUAGES, SourceLanguage, is_auto_language, normalize_source_language,
+    source_language_by_id,
 };
 pub use media::{
     AUDIO_EXTS, FfmpegSource, MediaKind, VIDEO_EXTS, ffmpeg_source, is_audio_ext, is_video_ext,
     media_kind, probe_duration_async, probe_duration_sec, resolve_app_root, supported_exts,
 };
 pub use model::{
-    DownloadHandle, DownloadOutcome, DownloadProgress, DownloadState, ModelId, ModelKind,
+    AvailableLanguages, DownloadHandle, DownloadOutcome, DownloadProgress, DownloadState,
+    HotwordCapability, LanguageCapability, LanguageSet, ModelCapabilities, ModelId, ModelKind,
     QWEN_ALIGN_LEGACY, QWEN_ALIGN_ULTRA, QWEN3_ASR_06B, QWEN3_ASR_17B, SENSEVOICE_SMALL,
-    default_aligner_model_dir, default_asr_model_dir, default_sensevoice_model_dir, download_model,
-    probe_writable, resolve_app_root_dir, resolve_models_root,
+    available_languages_for, available_languages_for_transcript, default_aligner_model_dir,
+    default_asr_model_dir, default_sensevoice_model_dir, download_model, probe_writable,
+    resolve_app_root_dir, resolve_models_root,
 };
 pub use paths::{
     DataEnv, DataRoot, DataRootError, DataRootSource, Platform, data_dir, data_root,

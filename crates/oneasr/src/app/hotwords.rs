@@ -7,10 +7,11 @@ use crate::i18n::L;
 
 pub(crate) fn reconcile_hotword_group(
     hotwords: &oneasr_core::HotwordStore,
+    asr: oneasr_core::ModelId,
     language: &str,
     bound: Option<String>,
 ) -> Option<String> {
-    if !oneasr_core::lang::supports_hotwords(language) {
+    if !asr.supports_hotwords(language) {
         return None;
     }
 
@@ -427,29 +428,57 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            reconcile_hotword_group(&store, "ja", Some("g1".into())),
+            reconcile_hotword_group(
+                &store,
+                oneasr_core::ModelId::Qwen3Asr06B,
+                "ja",
+                Some("g1".into())
+            ),
             None
         );
         assert_eq!(
-            reconcile_hotword_group(&store, "zh", Some("g1".into())),
+            reconcile_hotword_group(
+                &store,
+                oneasr_core::ModelId::Qwen3Asr06B,
+                "zh",
+                Some("g1".into())
+            ),
             Some("g1".into())
         );
 
         assert_eq!(
-            reconcile_hotword_group(&store, "en", Some("g1".into())),
+            reconcile_hotword_group(
+                &store,
+                oneasr_core::ModelId::Qwen3Asr06B,
+                "en",
+                Some("g1".into())
+            ),
             None,
             "英文行不该保留任何热词绑定"
         );
         assert_eq!(
-            reconcile_hotword_group(&store, "en", Some("zh".into())),
+            reconcile_hotword_group(
+                &store,
+                oneasr_core::ModelId::Qwen3Asr06B,
+                "en",
+                Some("zh".into())
+            ),
             None,
             "zh 组也不能挂到英文行"
         );
         assert_eq!(
-            reconcile_hotword_group(&store, "zh", Some("zh".into())),
+            reconcile_hotword_group(
+                &store,
+                oneasr_core::ModelId::Qwen3Asr06B,
+                "zh",
+                Some("zh".into())
+            ),
             Some("zh".into())
         );
-        assert_eq!(reconcile_hotword_group(&store, "en", None), None);
+        assert_eq!(
+            reconcile_hotword_group(&store, oneasr_core::ModelId::Qwen3Asr06B, "en", None),
+            None
+        );
     }
 
     #[test]

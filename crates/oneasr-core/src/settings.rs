@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use crate::i18n;
 use crate::lang::{default_source_language, normalize_source_language};
 use crate::model::{
-    ModelId, ModelKind, OMNI_ASR_CTC_300M, QWEN_ALIGN_LEGACY, QWEN_ALIGN_ULTRA, QWEN3_ASR_06B,
-    default_aligner_model_dir, default_asr_model_dir, resolve_model_dir,
+    AvailableLanguages, ModelId, ModelKind, OMNI_ASR_CTC_300M, QWEN_ALIGN_LEGACY, QWEN_ALIGN_ULTRA,
+    QWEN3_ASR_06B, default_aligner_model_dir, default_asr_model_dir, resolve_model_dir,
 };
 use crate::paths;
 use crate::text_script::{self, TextScript};
@@ -111,6 +111,14 @@ pub struct Settings {
     #[serde(default)]
     pub subtitle_beautify: bool,
 
+    /// 支持自带时间轴的模型（Fluid）是否用它的原生时间轴。旧配置没有这个字段时按开启读回。
+    #[serde(default = "default_fluid_native_timestamps")]
+    pub fluid_native_timestamps: bool,
+
+    /// 自带清洗能力的模型是否开启清洗。旧配置没有这个字段时按关闭读回。
+    #[serde(default)]
+    pub fluid_clean_mode: bool,
+
     #[serde(default = "default_text_script")]
     pub text_script: String,
 
@@ -180,6 +188,10 @@ fn default_output_srt() -> bool {
     true
 }
 
+fn default_fluid_native_timestamps() -> bool {
+    true
+}
+
 fn default_text_script() -> String {
     TextScript::ORIGINAL_ID.into()
 }
@@ -229,6 +241,8 @@ impl Default for Settings {
             output_txt: false,
             output_ass: false,
             subtitle_beautify: false,
+            fluid_native_timestamps: default_fluid_native_timestamps(),
+            fluid_clean_mode: false,
             text_script: default_text_script(),
             sensevoice_model_dir: default_sensevoice_model_dir(),
 
@@ -430,6 +444,14 @@ impl Settings {
         self.aligner_model = align_id.as_str().into();
 
         self.normalize_model_dirs(notes);
+
+        // 模型定下来之后才能算语种边界：旧配置里存着当前模型不支持的语种时，
+        // 落到默认语种（不静默留着，否则行上选的语言开到一半才报错）。
+        if let Some(lang) = self.reconcile_language_for_models() {
+            notes.push(format!(
+                "language unsupported by the selected models -> {lang}"
+            ));
+        }
     }
 
     /// 目录只有一个持久化真相 `model_dirs`：旧字段先折进来，其它字段都是它的视图。
@@ -727,6 +749,65 @@ impl Settings {
         self.selected_aligner_id().strips_punctuation()
     }
 
+    /// 这次任务会不会用模型自带的时间轴（不再外挂对齐模型）。
+    pub fn uses_native_timestamps(&self) -> bool {
+        self.selected_asr_id().has_native_timestamps() && self.fluid_native_timestamps
+    }
+
+    /// 要不要外挂对齐模型。带时间轴的输出（SRT / ASS / 词级 JSON / 时间轴）只有
+    /// 在 ASR 不提供原生时间轴时才需要它。以前散在 `timed_output_selected` 与
+    /// 调用点里的两条判断，现在只在这里算一次。
+    pub fn needs_external_aligner(
+        &self,
+        export: Option<&crate::asr::ProcessExportOptions>,
+    ) -> bool {
+        let wants_timed = timed_output_selected(self.output_srt, self.output_ass)
+            || export.is_some_and(|e| e.words_json.is_some() || e.timeline_json);
+        wants_timed && !self.uses_native_timestamps()
+    }
+
+    /// 当前模型组合下可选的语种（ASR 与需要时的对齐模型的交集）。
+    pub fn available_languages(&self) -> AvailableLanguages {
+        crate::model::available_languages_for(
+            self.selected_asr_id(),
+            self.selected_aligner_id(),
+            self.needs_external_aligner(None),
+        )
+    }
+
+    /// 文稿匹配只经过对齐模型，语种边界跟着它。
+    pub fn available_languages_for_transcript(&self) -> AvailableLanguages {
+        crate::model::available_languages_for_transcript(self.selected_aligner_id())
+    }
+
+    pub fn supports_hotwords_for(&self, lang: &str) -> bool {
+        self.selected_asr_id().supports_hotwords(lang)
+    }
+
+    pub fn needs_sensevoice_for(&self, lang: &str) -> bool {
+        self.selected_asr_id().needs_sensevoice(lang)
+    }
+
+    pub fn asr_supports_batch(&self) -> bool {
+        self.selected_asr_id().supports_batch_decode()
+    }
+
+    /// 当前 ASR 是否有清洗能力（开关本身是 `fluid_clean_mode`，两者都要才生效）。
+    pub fn asr_supports_clean_mode(&self) -> bool {
+        self.selected_asr_id().supports_clean_mode()
+    }
+
+    /// 换模型后回查语种：可用集合里没有当前语种就落到默认语种，返回改成了什么。
+    pub fn reconcile_language_for_models(&mut self) -> Option<String> {
+        let available = self.available_languages();
+        if available.contains(&self.language) {
+            return None;
+        }
+        let next = available.default_language().to_string();
+        self.language = next.clone();
+        Some(next)
+    }
+
     pub fn save(&mut self) -> Result<PathBuf, String> {
         self.normalize();
         let path = match Self::config_path() {
@@ -749,12 +830,23 @@ impl Settings {
     }
 
     pub fn can_start(&self) -> Result<(), String> {
+        self.can_start_for(&self.language)
+    }
+
+    /// 具体某一行的开跑门禁：模型目录、语种、热词逐个查。
+    pub fn can_start_for(&self, task_language: &str) -> Result<(), String> {
         crate::asr::check_asr_model_dir(&self.asr_model_dir).map_err(|e| e.to_string())?;
-        if timed_output_selected(self.output_srt, self.output_ass) {
+        if self.needs_external_aligner(None) {
             crate::asr::check_aligner_model_dir(&self.aligner_model_dir)
                 .map_err(|e| e.to_string())?;
         }
-        self.check_hotword_ready()
+        if !self.available_languages().contains(task_language) {
+            return Err(crate::i18n::language_not_supported_by_model(
+                task_language,
+                self.selected_asr_id().label(i18n::ui_lang()),
+            ));
+        }
+        self.check_hotword_ready_for(task_language)
     }
 
     pub fn can_start_transcript(&self) -> Result<(), String> {
@@ -767,8 +859,8 @@ impl Settings {
         Ok(())
     }
 
-    fn check_hotword_ready(&self) -> Result<(), String> {
-        if !crate::lang::supports_hotwords(&self.language) {
+    fn check_hotword_ready_for(&self, lang: &str) -> Result<(), String> {
+        if !self.supports_hotwords_for(lang) {
             return Ok(());
         }
         let Some(run) = &self.hotword_run else {
@@ -777,8 +869,15 @@ impl Settings {
         if !run.is_usable() {
             return Err(crate::i18n::hotword_group_empty(&run.group_name));
         }
+        if !self.needs_sensevoice_for(lang) {
+            return Ok(());
+        }
         crate::asr::check_sensevoice_model_dir(&self.resolved_sensevoice_model_dir())
             .map_err(|e| e.to_string())
+    }
+
+    fn check_hotword_ready(&self) -> Result<(), String> {
+        self.check_hotword_ready_for(&self.language)
     }
 
     pub fn hotword_blocks_start(&self) -> bool {
@@ -1864,5 +1963,195 @@ mod tests {
         let mut kept = back;
         kept.normalize();
         assert!(kept.welcome_done);
+    }
+
+    #[test]
+    fn native_timestamp_and_clean_mode_defaults_are_stable() {
+        let s = Settings::default();
+        assert!(s.fluid_native_timestamps, "新字段默认开着原生时间轴");
+        assert!(!s.fluid_clean_mode, "清洗默认关着");
+
+        let parsed: Settings =
+            serde_json::from_str(r#"{"language":"zh"}"#).expect("legacy config parses");
+        assert!(parsed.fluid_native_timestamps, "旧配置没有这个字段时要当开");
+        assert!(!parsed.fluid_clean_mode, "旧配置没有这个字段时要当关");
+
+        let text = serde_json::to_string(&Settings::default()).unwrap();
+        assert!(text.contains("fluid_native_timestamps"), "{text}");
+        assert!(text.contains("fluid_clean_mode"), "{text}");
+    }
+
+    #[test]
+    fn native_timestamps_decide_whether_an_aligner_is_needed() {
+        let s = Settings::default();
+        assert!(!s.uses_native_timestamps(), "现有 7 个模型都没有原生时间轴");
+        assert!(s.needs_external_aligner(None), "默认要 SRT，就要打轴");
+
+        // 纯 TXT 不需要时间轴，也就不需要对齐模型。
+        let txt_only = Settings {
+            output_srt: false,
+            output_ass: false,
+            output_txt: true,
+            ..Settings::default()
+        };
+        assert!(!txt_only.needs_external_aligner(None));
+
+        // 词级 JSON / 时间轴与 SRT 同理。
+        let export_words = crate::asr::ProcessExportOptions {
+            words_json: Some(PathBuf::from("aligned.json")),
+            timeline_json: false,
+        };
+        let export_timeline = crate::asr::ProcessExportOptions {
+            words_json: None,
+            timeline_json: true,
+        };
+        let plain = crate::asr::ProcessExportOptions {
+            words_json: None,
+            timeline_json: false,
+        };
+        assert!(txt_only.needs_external_aligner(Some(&export_words)));
+        assert!(txt_only.needs_external_aligner(Some(&export_timeline)));
+        assert!(!txt_only.needs_external_aligner(Some(&plain)));
+
+        // 只有 ASR 真带着原生时间轴、并且用户没关它，才省掉外挂对齐。
+        let native_off = Settings {
+            fluid_native_timestamps: false,
+            ..Settings::default()
+        };
+        assert!(
+            native_off.needs_external_aligner(None),
+            "关不关原生时间轴，对没有原生时间轴的模型都一样要打轴"
+        );
+    }
+
+    #[test]
+    fn available_languages_follow_the_selected_models() {
+        let s = Settings::default();
+        let langs = s.available_languages();
+        assert_eq!(langs.ids, crate::lang::QWEN_LANGUAGE_IDS);
+        assert!(!langs.supports_auto);
+        assert!(langs.contains("zh"));
+        assert!(!langs.contains("nl"), "Qwen 不认识荷兰语");
+
+        // 文稿匹配只过对齐模型：CTC 打轴时 29 种 + auto 都在。
+        let mut s = s;
+        s.select_aligner_model(ModelId::OmniAsrCtc300M);
+        let transcript = s.available_languages_for_transcript();
+        assert_eq!(transcript.ids.len(), crate::lang::ALL_LANGUAGES.len());
+        assert!(transcript.supports_auto);
+        assert_eq!(transcript.default_language(), crate::lang::LANG_AUTO);
+
+        assert!(s.asr_supports_batch());
+        assert!(!s.asr_supports_clean_mode());
+        assert!(s.supports_hotwords_for("zh"));
+        assert!(!s.supports_hotwords_for("ja"));
+        assert!(s.needs_sensevoice_for("zh"));
+        assert!(!s.needs_sensevoice_for("ja"));
+    }
+
+    #[test]
+    fn reconcile_language_falls_back_when_the_models_cannot_take_it() {
+        let mut s = Settings {
+            language: "nl".into(),
+            ..Settings::default()
+        };
+        assert_eq!(
+            s.reconcile_language_for_models(),
+            Some("zh".to_string()),
+            "荷兰语不在 Qwen 的 11 种里，要落到默认语种"
+        );
+        assert_eq!(s.language, "zh");
+        assert_eq!(
+            s.reconcile_language_for_models(),
+            None,
+            "已经合法了，第二次不该再改"
+        );
+
+        let mut ok = Settings {
+            language: "ja".into(),
+            ..Settings::default()
+        };
+        assert_eq!(ok.reconcile_language_for_models(), None);
+        assert_eq!(ok.language, "ja", "合法的语种不得被动");
+
+        // normalize 也会走这一步，并且留一条 note。
+        let mut noisy = Settings {
+            language: "nl".into(),
+            ..Settings::default()
+        };
+        let mut notes = Vec::new();
+        noisy.normalize_with_notes(&mut notes);
+        assert_eq!(noisy.language, "zh");
+        assert!(
+            notes.iter().any(|n| n.contains("language unsupported")),
+            "{notes:?}"
+        );
+
+        // 有中文的配置完全不受影响。
+        let mut zh = Settings::default();
+        let mut notes = Vec::new();
+        zh.normalize_with_notes(&mut notes);
+        assert_eq!(zh.language, "zh");
+        assert!(!notes.iter().any(|n| n.contains("language unsupported")));
+    }
+
+    #[test]
+    fn can_start_for_refuses_a_language_the_models_do_not_take() {
+        let root =
+            std::env::temp_dir().join(format!("oneasr_lang_gate_{}_{}", std::process::id(), "nl"));
+        let asr = root.join("asr-test");
+        let align = root.join("align-test");
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in [&asr, &align] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let blob = vec![0u8; 4096];
+        for name in ["config.json", "tokenizer.json", "model.safetensors"] {
+            std::fs::write(asr.join(name), &blob).unwrap();
+        }
+        for name in [
+            "config.json",
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "model.safetensors",
+        ] {
+            std::fs::write(align.join(name), &blob).unwrap();
+        }
+
+        let s = Settings {
+            asr_model_dir: asr,
+            aligner_model_dir: align,
+            output_srt: true,
+            ..Settings::default()
+        };
+
+        assert!(s.can_start_for("zh").is_ok(), "{:?}", s.can_start_for("zh"));
+        assert!(s.can_start_for("ja").is_ok(), "Qwen 认日语");
+
+        let err = crate::i18n::with_ui_lang(crate::i18n::UiLang::Zh, || {
+            s.can_start_for("nl").unwrap_err()
+        });
+        assert!(err.contains("nl"), "报错要点名是哪个语种：{err}");
+        assert!(
+            err.contains("Qwen3-ASR 0.6B"),
+            "报错要点名是哪个模型：{err}"
+        );
+
+        let err_en = crate::i18n::with_ui_lang(crate::i18n::UiLang::En, || {
+            s.can_start_for("nl").unwrap_err()
+        });
+        assert!(
+            err_en.contains("not supported") && err_en.contains("Qwen3-ASR 0.6B"),
+            "{err_en}"
+        );
+
+        // can_start 只是拿设置里的语种调它：同一个语种在两边同样被拒。
+        let mut s = s.clone();
+        s.language = "nl".into();
+        assert!(s.can_start().is_err());
+        s.language = "zh".into();
+        assert!(s.can_start().is_ok(), "{:?}", s.can_start());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

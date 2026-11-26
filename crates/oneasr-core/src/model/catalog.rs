@@ -1,3 +1,8 @@
+use crate::lang::{
+    ALL_LANGUAGES, LANG_AUTO, QWEN_LANGUAGE_IDS, SENSEVOICE_LANGUAGE_IDS, is_auto_language,
+    to_lang_key,
+};
+
 pub const QWEN3_ASR_06B: &str = "Qwen3-ASR-0.6B-hf";
 pub const QWEN3_ASR_17B: &str = "Qwen3-ASR-1.7B-hf";
 
@@ -11,6 +16,113 @@ pub const QWEN_ALIGN_LEGACY: &str = "Qwen3-ForcedAligner-0.6B-hf";
 pub const OMNI_ASR_CTC_300M: &str = "omniASR-CTC-300M-v2-hf";
 
 pub const SENSEVOICE_SMALL: &str = "SenseVoiceSmall";
+
+/// 一个模型认识的语种集合：要么逐条列（也拦住表外语言），要么追随注册表全表。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanguageSet {
+    Listed(&'static [&'static str]),
+    AllKnown,
+}
+
+impl LanguageSet {
+    /// 单看语种集合（不含 auto）。`auto` 由 `LanguageCapability::auto_detect` 决定。
+    pub fn contains(&self, lang_id: &str) -> bool {
+        let key = to_lang_key(lang_id);
+        match self {
+            Self::Listed(ids) => ids.contains(&key.as_str()),
+            Self::AllKnown => ALL_LANGUAGES.iter().any(|l| l.id == key),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LanguageCapability {
+    pub supported: LanguageSet,
+    pub auto_detect: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotwordCapability {
+    None,
+    /// 热词靠 SenseVoice 粗转写召回，只覆盖列出的这些语言。
+    SenseVoicePrompt(&'static [&'static str]),
+}
+
+impl HotwordCapability {
+    /// 这个模型在这种语言下能接热词吗。
+    pub fn supports(&self, raw: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::SenseVoicePrompt(langs) => langs.contains(&to_lang_key(raw).as_str()),
+        }
+    }
+
+    /// 要跑热词，得先有 SenseVoice 权重吗（原生支持热词的模型不需要）。
+    pub fn needs_sensevoice(&self, raw: &str) -> bool {
+        matches!(self, Self::SenseVoicePrompt(_)) && self.supports(raw)
+    }
+}
+
+/// 模型的能力声明。判断「能不能出时间轴 / 能不能接热词 / 要哪种语种」只读这里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelCapabilities {
+    pub languages: LanguageCapability,
+    pub native_timestamps: bool,
+    pub hotwords: HotwordCapability,
+    pub clean_mode: bool,
+    pub batch_decode: bool,
+    pub strips_punctuation: bool,
+}
+
+/// 某对模型（或单个模型）实际可用的语种。顺序永远是 `ALL_LANGUAGES` 的顺序。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvailableLanguages {
+    pub ids: Vec<&'static str>,
+    pub supports_auto: bool,
+}
+
+impl LanguageCapability {
+    pub fn available(&self) -> AvailableLanguages {
+        AvailableLanguages {
+            ids: ALL_LANGUAGES
+                .iter()
+                .map(|l| l.id)
+                .filter(|id| self.supported.contains(id))
+                .collect(),
+            supports_auto: self.auto_detect,
+        }
+    }
+
+    /// 严格交集：两边都认的语种才算数，auto 要两边都声明才保留。
+    pub fn intersect(&self, other: &LanguageCapability) -> AvailableLanguages {
+        AvailableLanguages {
+            ids: ALL_LANGUAGES
+                .iter()
+                .map(|l| l.id)
+                .filter(|id| self.supported.contains(id) && other.supported.contains(id))
+                .collect(),
+            supports_auto: self.auto_detect && other.auto_detect,
+        }
+    }
+}
+
+impl AvailableLanguages {
+    pub fn contains(&self, raw: &str) -> bool {
+        if is_auto_language(raw) {
+            return self.supports_auto;
+        }
+        let key = to_lang_key(raw);
+        self.ids.contains(&key.as_str())
+    }
+
+    /// 该落到哪个语种：支持 auto 就先 auto，否则第一个语种，再不行按中文。
+    pub fn default_language(&self) -> &'static str {
+        if self.supports_auto {
+            return LANG_AUTO;
+        }
+        self.ids.first().copied().unwrap_or("zh")
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelKind {
@@ -72,7 +184,50 @@ impl ModelId {
 
     /// 时间轴模型是否在出字幕前剥标点（Qwen 强制对齐需要，CTC 不需要）。
     pub fn strips_punctuation(self) -> bool {
-        spec(self).strips_punctuation
+        self.capabilities().strips_punctuation
+    }
+
+    /// 能力声明：所有能力判断的唯一出处。
+    pub fn capabilities(self) -> &'static ModelCapabilities {
+        &spec(self).capabilities
+    }
+
+    /// 这个尺寸有量化版可切（量化版自身也算：它指回同一个尺寸）。
+    pub fn has_quantized(self) -> bool {
+        let base = self.asr_base();
+        MODELS.iter().any(|spec| spec.base == Some(base))
+    }
+
+    /// 模型自带时间轴（不再需要外挂对齐模型）。
+    pub fn has_native_timestamps(self) -> bool {
+        self.capabilities().native_timestamps
+    }
+
+    pub fn supports_hotwords(self, lang: &str) -> bool {
+        self.capabilities().hotwords.supports(lang)
+    }
+
+    /// 跑热词是否得先有 SenseVoice 权重。
+    pub fn needs_sensevoice(self, lang: &str) -> bool {
+        self.capabilities().hotwords.needs_sensevoice(lang)
+    }
+
+    pub fn supports_clean_mode(self) -> bool {
+        self.capabilities().clean_mode
+    }
+
+    pub fn supports_batch_decode(self) -> bool {
+        self.capabilities().batch_decode
+    }
+
+    /// 认这种语言吗：`auto` 看 `auto_detect`，其它看语种集合。
+    pub fn supports_language(self, lang: &str) -> bool {
+        let cap = self.capabilities().languages;
+        if is_auto_language(lang) {
+            cap.auto_detect
+        } else {
+            cap.supported.contains(lang)
+        }
     }
 
     pub fn kind(self) -> ModelKind {
@@ -215,14 +370,63 @@ pub struct ModelSpec {
     pub repo: &'static str,
     pub label: crate::i18n::Str,
     pub short_label: &'static str,
-    /// 时间轴模型出字幕前是否剥标点。
-    pub strips_punctuation: bool,
+    /// 能力声明：语种 / 时间轴 / 热词 / 清洗 / 批解码 / 剥标点。
+    pub capabilities: ModelCapabilities,
     files: fn() -> Vec<CatalogFile>,
 }
 
 const fn label(zh: &'static str, en: &'static str) -> crate::i18n::Str {
     crate::i18n::Str::new(zh, en)
 }
+
+// Qwen3-ASR 的四个尺寸（两个规模 × 原版/量化）能力完全相同，只是权重不同。
+const QWEN_ASR_CAPS: ModelCapabilities = ModelCapabilities {
+    languages: LanguageCapability {
+        supported: LanguageSet::Listed(QWEN_LANGUAGE_IDS),
+        auto_detect: false,
+    },
+    native_timestamps: false,
+    hotwords: HotwordCapability::SenseVoicePrompt(&["zh"]),
+    clean_mode: false,
+    batch_decode: true,
+    strips_punctuation: false,
+};
+
+const QWEN_ALIGN_CAPS: ModelCapabilities = ModelCapabilities {
+    languages: LanguageCapability {
+        supported: LanguageSet::Listed(QWEN_LANGUAGE_IDS),
+        auto_detect: false,
+    },
+    native_timestamps: false,
+    hotwords: HotwordCapability::None,
+    clean_mode: false,
+    batch_decode: false,
+    strips_punctuation: true,
+};
+
+const CTC_CAPS: ModelCapabilities = ModelCapabilities {
+    languages: LanguageCapability {
+        supported: LanguageSet::AllKnown,
+        auto_detect: true,
+    },
+    native_timestamps: false,
+    hotwords: HotwordCapability::None,
+    clean_mode: false,
+    batch_decode: false,
+    strips_punctuation: false,
+};
+
+const SENSEVOICE_CAPS: ModelCapabilities = ModelCapabilities {
+    languages: LanguageCapability {
+        supported: LanguageSet::Listed(SENSEVOICE_LANGUAGE_IDS),
+        auto_detect: false,
+    },
+    native_timestamps: false,
+    hotwords: HotwordCapability::None,
+    clean_mode: false,
+    batch_decode: false,
+    strips_punctuation: false,
+};
 
 /// 唯一的模型清单。顺序就是对外展示顺序。
 pub const MODELS: &[ModelSpec] = &[
@@ -237,7 +441,7 @@ pub const MODELS: &[ModelSpec] = &[
         repo: QWEN3_ASR_06B,
         label: label("Qwen3-ASR 0.6B", "Qwen3-ASR 0.6B"),
         short_label: "0.6B",
-        strips_punctuation: false,
+        capabilities: QWEN_ASR_CAPS,
         files: qwen3_asr_06b_files,
     },
     ModelSpec {
@@ -251,7 +455,7 @@ pub const MODELS: &[ModelSpec] = &[
         repo: QWEN3_ASR_06B_INT8,
         label: label("Qwen3-ASR 0.6B int8", "Qwen3-ASR 0.6B int8"),
         short_label: "0.6B int8",
-        strips_punctuation: false,
+        capabilities: QWEN_ASR_CAPS,
         files: qwen3_asr_06b_int8_files,
     },
     ModelSpec {
@@ -265,7 +469,7 @@ pub const MODELS: &[ModelSpec] = &[
         repo: QWEN3_ASR_17B,
         label: label("Qwen3-ASR 1.7B", "Qwen3-ASR 1.7B"),
         short_label: "1.7B",
-        strips_punctuation: false,
+        capabilities: QWEN_ASR_CAPS,
         files: qwen3_asr_17b_files,
     },
     ModelSpec {
@@ -279,7 +483,7 @@ pub const MODELS: &[ModelSpec] = &[
         repo: QWEN3_ASR_17B_INT8,
         label: label("Qwen3-ASR 1.7B int8", "Qwen3-ASR 1.7B int8"),
         short_label: "1.7B int8",
-        strips_punctuation: false,
+        capabilities: QWEN_ASR_CAPS,
         files: qwen3_asr_17b_int8_files,
     },
     ModelSpec {
@@ -293,7 +497,7 @@ pub const MODELS: &[ModelSpec] = &[
         repo: QWEN_ALIGN_ULTRA,
         label: label("ForcedAligner Ultra", "ForcedAligner Ultra"),
         short_label: "Qwen",
-        strips_punctuation: true,
+        capabilities: QWEN_ALIGN_CAPS,
         files: qwen_align_files,
     },
     ModelSpec {
@@ -307,7 +511,7 @@ pub const MODELS: &[ModelSpec] = &[
         repo: "omniASR-CTC-300M-v2",
         label: label("omniASR-CTC 300M", "omniASR-CTC 300M"),
         short_label: "CTC",
-        strips_punctuation: false,
+        capabilities: CTC_CAPS,
         files: omni_asr_ctc_300m_files,
     },
     ModelSpec {
@@ -321,7 +525,7 @@ pub const MODELS: &[ModelSpec] = &[
         repo: SENSEVOICE_SMALL,
         label: label("SenseVoice", "SenseVoice"),
         short_label: "SenseVoice",
-        strips_punctuation: false,
+        capabilities: SENSEVOICE_CAPS,
         files: sensevoice_small_files,
     },
 ];
@@ -332,6 +536,25 @@ pub fn spec(id: ModelId) -> &'static ModelSpec {
         .iter()
         .find(|spec| spec.canonical == canonical)
         .expect("MODELS 必须登记每个 ModelId：as_str 的对侧必须有一行")
+}
+
+/// 一次任务实际可选的语种：ASR 与（需要时）外挂对齐模型的交集。
+pub fn available_languages_for(
+    asr: ModelId,
+    aligner: ModelId,
+    needs_external_aligner: bool,
+) -> AvailableLanguages {
+    let asr_langs = asr.capabilities().languages;
+    if needs_external_aligner {
+        asr_langs.intersect(&aligner.capabilities().languages)
+    } else {
+        asr_langs.available()
+    }
+}
+
+/// 文稿匹配只经过对齐模型，语种边界也跟着它。
+pub fn available_languages_for_transcript(aligner: ModelId) -> AvailableLanguages {
+    aligner.capabilities().languages.available()
 }
 
 /// 这个模型下载下来一共多大（字节）。UI 的体积列只读这里，不再自己求和。
@@ -900,7 +1123,7 @@ mod tests {
             }
             // 剥标点是 Qwen 强制对齐的专属行为，别的模型一律不剥。
             assert_eq!(
-                row.strips_punctuation,
+                row.capabilities.strips_punctuation,
                 row.adapter == AdapterKind::QwenAligner,
                 "{}",
                 row.canonical
@@ -984,5 +1207,204 @@ mod tests {
             vec![ModelId::SenseVoiceSmall]
         );
         assert_eq!(ModelId::all().count(), MODELS.len());
+    }
+
+    fn qwen_asr() -> LanguageCapability {
+        ModelId::Qwen3Asr06B.capabilities().languages
+    }
+
+    fn sensevoice() -> LanguageCapability {
+        ModelId::SenseVoiceSmall.capabilities().languages
+    }
+
+    fn ctc() -> LanguageCapability {
+        ModelId::OmniAsrCtc300M.capabilities().languages
+    }
+
+    #[test]
+    fn listed_intersect_listed_keeps_only_the_shared_ids_in_registry_order() {
+        let shared = qwen_asr().intersect(&sensevoice());
+        // QWEN 里 zh/en/yue/ja/ko 都在 SenseVoice 名单里，顺序跟 ALL_LANGUAGES 走。
+        assert_eq!(shared.ids, ["zh", "en", "yue", "ja", "ko"]);
+        assert!(!shared.supports_auto, "两边都没声明 auto");
+
+        // 自觉交换也一样：交集必须对交换律不敏感。
+        assert_eq!(shared, sensevoice().intersect(&qwen_asr()));
+
+        let none = LanguageCapability {
+            supported: LanguageSet::Listed(&["zh"]),
+            auto_detect: false,
+        }
+        .intersect(&LanguageCapability {
+            supported: LanguageSet::Listed(&["ja"]),
+            auto_detect: false,
+        });
+        assert!(none.ids.is_empty(), "没有交集就是空的，不得退回全集");
+        assert_eq!(none.default_language(), "zh", "空集的兵底语种仍是中文");
+        assert!(!none.contains("zh"));
+    }
+
+    #[test]
+    fn listed_intersect_all_known_is_the_listed_set() {
+        let listed = LanguageCapability {
+            supported: LanguageSet::Listed(&["nl", "ja"]),
+            auto_detect: false,
+        };
+        let all = LanguageCapability {
+            supported: LanguageSet::AllKnown,
+            auto_detect: true,
+        };
+
+        let both = listed.intersect(&all);
+        assert_eq!(both.ids, ["ja", "nl"], "结果按注册表顺序（ja 在 nl 前）");
+        assert_eq!(both, all.intersect(&listed), "交集要对称");
+        assert!(
+            !both.supports_auto,
+            "auto 是 AND：只有一边声明就不算（ja 区没有 auto）"
+        );
+
+        // AllKnown 必须真的追随注册表：表外语言不算数。
+        assert!(all.supported.contains("ja"));
+        assert!(all.supported.contains("sl"));
+        assert!(!all.supported.contains("xx"));
+        assert!(!all.supported.contains(crate::lang::LANG_AUTO));
+    }
+
+    #[test]
+    fn intersect_keeps_auto_only_when_both_sides_have_it() {
+        let with_auto = LanguageCapability {
+            supported: LanguageSet::Listed(&["en"]),
+            auto_detect: true,
+        };
+        let without_auto = LanguageCapability {
+            supported: LanguageSet::AllKnown,
+            auto_detect: false,
+        };
+
+        assert!(with_auto.intersect(&with_auto).supports_auto);
+        assert!(!with_auto.intersect(&without_auto).supports_auto);
+        assert!(!without_auto.intersect(&with_auto).supports_auto);
+        assert!(!without_auto.intersect(&without_auto).supports_auto);
+
+        let qwen = qwen_asr().available();
+        assert_eq!(qwen.ids, crate::lang::QWEN_LANGUAGE_IDS);
+        assert!(!qwen.contains("auto"), "Qwen 不支持自动识别");
+        assert_eq!(qwen.default_language(), "zh");
+
+        let everything = ctc().available();
+        assert_eq!(everything.ids.len(), crate::lang::ALL_LANGUAGES.len());
+        assert!(everything.contains("auto"));
+        assert_eq!(everything.default_language(), crate::lang::LANG_AUTO);
+    }
+
+    #[test]
+    fn available_languages_accepts_names_codes_and_auto() {
+        let qwen = qwen_asr().available();
+        assert!(qwen.contains("zh"));
+        assert!(qwen.contains("Chinese"));
+        assert!(qwen.contains("ja-JP"));
+        assert!(!qwen.contains("nl"));
+
+        let ctc = ctc().available();
+        assert!(ctc.contains("nl"));
+        assert!(ctc.contains("Dutch"));
+        assert!(ctc.contains("auto"));
+        assert!(!ctc.contains("arabic"), "ar 不在注册表里");
+    }
+
+    #[test]
+    fn hotword_capability_says_who_pays_for_the_rough_model() {
+        let qwen = ModelId::Qwen3Asr06B.capabilities().hotwords;
+        assert!(qwen.supports("zh"));
+        assert!(qwen.supports("Chinese"));
+        assert!(qwen.supports("zh-CN"));
+        assert!(qwen.needs_sensevoice("zh"), "中文热词靠 SenseVoice 粗转写");
+        for lang in ["en", "ja", "nl", "auto"] {
+            assert!(!qwen.supports(lang), "{lang}");
+            assert!(!qwen.needs_sensevoice(lang), "{lang}");
+        }
+
+        for id in [
+            ModelId::QwenAlignUltra,
+            ModelId::OmniAsrCtc300M,
+            ModelId::SenseVoiceSmall,
+        ] {
+            let caps = id.capabilities().hotwords;
+            assert_eq!(caps, HotwordCapability::None);
+            assert!(!caps.supports("zh"), "{id:?}");
+            assert!(!caps.needs_sensevoice("zh"), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn has_quantized_points_at_the_sizes_with_an_int8_variant() {
+        assert!(ModelId::Qwen3Asr06B.has_quantized());
+        assert!(ModelId::Qwen3Asr17B.has_quantized());
+        assert!(
+            ModelId::Qwen3Asr06BInt8.has_quantized(),
+            "量化版跟随同一尺寸"
+        );
+        assert!(!ModelId::QwenAlignUltra.has_quantized());
+        assert!(!ModelId::OmniAsrCtc300M.has_quantized());
+        assert!(!ModelId::SenseVoiceSmall.has_quantized());
+
+        // 与 `with_quant` 的落地一致：声明有量化版就必须真能切过去。
+        for id in ModelId::of_kind(ModelKind::Asr) {
+            let base = id.asr_base();
+            assert_eq!(base.has_quantized(), base.with_quant(true) != base);
+        }
+    }
+
+    #[test]
+    fn available_languages_for_follows_whether_an_aligner_is_involved() {
+        let pair = available_languages_for(ModelId::Qwen3Asr06B, ModelId::QwenAlignUltra, true);
+        assert_eq!(pair.ids, crate::lang::QWEN_LANGUAGE_IDS);
+        assert!(!pair.supports_auto);
+
+        // 不需要外挂对齐时只剩 ASR 自己的边界。
+        let alone = available_languages_for(ModelId::Qwen3Asr06B, ModelId::OmniAsrCtc300M, false);
+        assert_eq!(alone, pair, "不需要对齐模型时，对齐模型的语种不该参与交集");
+
+        // CTC 作 ASR（将来会用到）：AllKnown + auto。
+        let ctc_asr =
+            available_languages_for(ModelId::OmniAsrCtc300M, ModelId::QwenAlignUltra, true);
+        assert_eq!(ctc_asr.ids, crate::lang::QWEN_LANGUAGE_IDS);
+        assert!(!ctc_asr.supports_auto, "交给 Qwen 打轴就没有 auto 了");
+
+        let ctc_only =
+            available_languages_for(ModelId::OmniAsrCtc300M, ModelId::OmniAsrCtc300M, false);
+        assert_eq!(ctc_only.ids.len(), crate::lang::ALL_LANGUAGES.len());
+        assert!(ctc_only.supports_auto);
+
+        let transcript = available_languages_for_transcript(ModelId::OmniAsrCtc300M);
+        assert!(transcript.supports_auto);
+        assert_eq!(
+            available_languages_for_transcript(ModelId::QwenAlignUltra).ids,
+            crate::lang::QWEN_LANGUAGE_IDS
+        );
+    }
+
+    #[test]
+    fn every_registered_model_publishes_a_complete_capability_row() {
+        for id in ModelId::all() {
+            let caps = id.capabilities();
+            assert!(!caps.languages.available().ids.is_empty(), "{id:?}");
+            // 剥标点只应出现在对齐模型上；ASR 交出的文本要保留标点。
+            assert_eq!(
+                caps.strips_punctuation,
+                id.kind() == ModelKind::Align && id.adapter() == AdapterKind::QwenAligner,
+                "{id:?}"
+            );
+            assert_eq!(id.strips_punctuation(), caps.strips_punctuation);
+            // 热词只给 ASR；粗转写模型自己不该再要一个热词模型。
+            assert_eq!(
+                caps.hotwords != HotwordCapability::None,
+                id.kind() == ModelKind::Asr,
+                "{id:?}"
+            );
+            assert_eq!(id.has_native_timestamps(), caps.native_timestamps);
+            assert_eq!(id.supports_batch_decode(), caps.batch_decode);
+            assert_eq!(id.supports_clean_mode(), caps.clean_mode);
+        }
     }
 }

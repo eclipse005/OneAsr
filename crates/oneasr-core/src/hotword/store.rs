@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::count_words;
 use crate::i18n::UiLang;
 use crate::lang::to_lang_key;
+use crate::model::ModelId;
 
 pub const DEFAULT_HOTWORD_GROUP_ID: &str = "default";
 
@@ -351,12 +352,13 @@ impl HotwordStore {
             .collect()
     }
 
-    pub fn menu_options_for_source(
+    pub fn menu_options_for_model(
         &self,
+        asr: ModelId,
         source_lang: &str,
         ui_lang: UiLang,
     ) -> Vec<(String, String)> {
-        if !crate::lang::supports_hotwords(source_lang) {
+        if !asr.supports_hotwords(source_lang) {
             return Vec::new();
         }
         let key = to_lang_key(source_lang);
@@ -392,8 +394,8 @@ impl HotwordStore {
         self.default_group.clone()
     }
 
-    pub fn new_task_group(&self, source_lang: &str) -> Option<String> {
-        if !crate::lang::supports_hotwords(source_lang) {
+    pub fn new_task_group_for_model(&self, asr: ModelId, source_lang: &str) -> Option<String> {
+        if !asr.supports_hotwords(source_lang) {
             return None;
         }
         self.default_group_enabled
@@ -402,13 +404,14 @@ impl HotwordStore {
             .filter(|id| self.group_matches_language(id, source_lang))
     }
 
-    pub fn resolve_run(
+    pub fn resolve_run_for_model(
         &self,
+        asr: ModelId,
         group_id: Option<&str>,
         source_lang: &str,
         lang: UiLang,
     ) -> Option<HotwordRun> {
-        if !crate::lang::supports_hotwords(source_lang) {
+        if !asr.supports_hotwords(source_lang) {
             return None;
         }
         let group = self.group(group_id?)?;
@@ -843,7 +846,7 @@ mod tests {
         s.top_k = 7;
         s.threshold = 0.42;
         let run = s
-            .resolve_run(Some(&id), "zh", UiLang::Zh)
+            .resolve_run_for_model(ModelId::Qwen3Asr06B, Some(&id), "zh", UiLang::Zh)
             .expect("选中的组必须解析出参数");
         assert_eq!(run.group_id, id);
         assert_eq!(run.group_name, "甲");
@@ -860,7 +863,10 @@ mod tests {
         let id = s.add_group("甲");
         s.set_group_words(&id, "甲词");
         s.remove_group(&id);
-        assert_eq!(s.resolve_run(Some(&id), "zh", UiLang::Zh), None);
+        assert_eq!(
+            s.resolve_run_for_model(ModelId::Qwen3Asr06B, Some(&id), "zh", UiLang::Zh),
+            None
+        );
     }
 
     #[test]
@@ -868,13 +874,13 @@ mod tests {
         let mut s = HotwordStore::default();
         let id = s.add_group("空组");
         let run = s
-            .resolve_run(Some(&id), "zh", UiLang::Zh)
+            .resolve_run_for_model(ModelId::Qwen3Asr06B, Some(&id), "zh", UiLang::Zh)
             .expect("选中的组要解析出来");
         assert!(!run.is_usable(), "空组不能被当成「可用」");
         assert_eq!(run.group_name, "空组");
         assert_eq!(run.word_count(), 0);
         assert_eq!(
-            s.resolve_run(None, "zh", UiLang::Zh),
+            s.resolve_run_for_model(ModelId::Qwen3Asr06B, None, "zh", UiLang::Zh),
             None,
             "没选组才是 None"
         );
@@ -971,14 +977,18 @@ mod tests {
         s.set_group_words(&id, "甲词");
 
         assert!(!s.default_group_enabled);
-        assert_eq!(s.new_task_group("zh"), None);
+        assert_eq!(s.new_task_group_for_model(ModelId::Qwen3Asr06B, "zh"), None);
 
         s.set_default_group_enabled(true, Some(&id));
         assert_eq!(s.default_group.as_deref(), Some(id.as_str()));
-        assert_eq!(s.new_task_group("zh").as_deref(), Some(id.as_str()));
+        assert_eq!(
+            s.new_task_group_for_model(ModelId::Qwen3Asr06B, "zh")
+                .as_deref(),
+            Some(id.as_str())
+        );
 
         s.set_default_group_enabled(false, None);
-        assert_eq!(s.new_task_group("zh"), None);
+        assert_eq!(s.new_task_group_for_model(ModelId::Qwen3Asr06B, "zh"), None);
         assert_eq!(
             s.default_group.as_deref(),
             Some(id.as_str()),
@@ -986,7 +996,11 @@ mod tests {
         );
 
         s.set_default_group_enabled(true, None);
-        assert_eq!(s.new_task_group("zh").as_deref(), Some(id.as_str()));
+        assert_eq!(
+            s.new_task_group_for_model(ModelId::Qwen3Asr06B, "zh")
+                .as_deref(),
+            Some(id.as_str())
+        );
     }
 
     #[test]
@@ -997,13 +1011,13 @@ mod tests {
 
         s.remove_group(&id);
         assert!(!s.default_group_enabled, "默认组被删，开关必须跟着关");
-        assert_eq!(s.new_task_group("zh"), None);
+        assert_eq!(s.new_task_group_for_model(ModelId::Qwen3Asr06B, "zh"), None);
 
         let other = s.add_group("乙");
         s.set_default_group_enabled(true, Some(&other));
         s.set_default_group(None);
         assert!(!s.default_group_enabled);
-        assert_eq!(s.new_task_group("zh"), None);
+        assert_eq!(s.new_task_group_for_model(ModelId::Qwen3Asr06B, "zh"), None);
     }
 
     #[test]
@@ -1012,7 +1026,7 @@ mod tests {
         s.set_default_group_enabled(true, Some("nope"));
         assert_eq!(s.default_group, None);
         assert!(!s.default_group_enabled);
-        assert_eq!(s.new_task_group("zh"), None);
+        assert_eq!(s.new_task_group_for_model(ModelId::Qwen3Asr06B, "zh"), None);
     }
 
     #[test]
@@ -1022,25 +1036,80 @@ mod tests {
         let zh = s.add_group("中文组");
         s.set_group_words(&zh, "北京");
         s.set_group_language(&zh, "zh");
-        assert!(s.resolve_run(Some(&zh), "zh", UiLang::Zh).is_some());
         assert!(
-            s.resolve_run(Some(&zh), "en", UiLang::Zh).is_none(),
+            s.resolve_run_for_model(ModelId::Qwen3Asr06B, Some(&zh), "zh", UiLang::Zh)
+                .is_some()
+        );
+        assert!(
+            s.resolve_run_for_model(ModelId::Qwen3Asr06B, Some(&zh), "en", UiLang::Zh)
+                .is_none(),
             "英文任务不跑热词"
         );
 
         let any = s.add_group("不限组");
         s.set_group_words(&any, "上海");
-        assert!(s.resolve_run(Some(&any), "zh", UiLang::Zh).is_some());
+        assert!(
+            s.resolve_run_for_model(ModelId::Qwen3Asr06B, Some(&any), "zh", UiLang::Zh)
+                .is_some()
+        );
         assert_eq!(
-            s.new_task_group("zh").as_deref(),
+            s.new_task_group_for_model(ModelId::Qwen3Asr06B, "zh")
+                .as_deref(),
             None,
             "没标默认组时不自动绑"
         );
 
         s.set_default_group(Some(&any));
         s.set_default_group_enabled(true, Some(&any));
-        assert_eq!(s.new_task_group("zh").as_deref(), Some(any.as_str()));
-        assert_eq!(s.new_task_group("en"), None, "英文新任务不该绑热词");
+        assert_eq!(
+            s.new_task_group_for_model(ModelId::Qwen3Asr06B, "zh")
+                .as_deref(),
+            Some(any.as_str())
+        );
+        assert_eq!(
+            s.new_task_group_for_model(ModelId::Qwen3Asr06B, "en"),
+            None,
+            "英文新任务不该绑热词"
+        );
+    }
+
+    #[test]
+    fn a_model_without_hotword_capability_gets_nothing() {
+        let mut s = HotwordStore::default();
+        let id = s.add_group("甲");
+        s.set_group_words(&id, "北京");
+        s.set_default_group(Some(&id));
+        s.set_default_group_enabled(true, Some(&id));
+
+        // 纯对齐模型与 CTC 都不接热词：语种明明是中文也不能给。
+        for asr in [ModelId::QwenAlignUltra, ModelId::OmniAsrCtc300M] {
+            assert!(!asr.supports_hotwords("zh"), "{asr:?}");
+            assert_eq!(
+                s.resolve_run_for_model(asr, Some(&id), "zh", UiLang::Zh),
+                None,
+                "{asr:?}"
+            );
+            assert_eq!(s.new_task_group_for_model(asr, "zh"), None, "{asr:?}");
+            assert!(
+                s.menu_options_for_model(asr, "zh", UiLang::Zh).is_empty(),
+                "{asr:?} 的热词菜单必须是空的"
+            );
+        }
+
+        let qwen = ModelId::Qwen3Asr06B;
+        assert_eq!(
+            s.resolve_run_for_model(qwen, Some(&id), "zh", UiLang::Zh)
+                .map(|run| run.group_id),
+            Some(id)
+        );
+        assert_eq!(
+            s.menu_options_for_model(qwen, "zh", UiLang::Zh).len(),
+            s.menu_options(UiLang::Zh).len()
+        );
+        assert!(
+            s.menu_options_for_model(qwen, "ja", UiLang::Zh).is_empty(),
+            "日语档没有热词菜单"
+        );
     }
 
     #[test]

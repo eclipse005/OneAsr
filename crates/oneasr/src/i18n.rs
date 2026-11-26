@@ -1115,13 +1115,7 @@ pub fn source_language_label(id: &str, ui: UiLang) -> String {
     let Some(language) = oneasr_core::lang::source_language_by_id(id) else {
         return id.to_owned();
     };
-    match ui {
-        UiLang::Zh => language.label.to_owned(),
-        UiLang::En => match id {
-            "zh" => "Chinese (Mandarin)".to_owned(),
-            _ => language.qwen.to_owned(),
-        },
-    }
+    language.display.get(ui).to_owned()
 }
 
 pub fn source_language_short(id: &str, ui: UiLang) -> String {

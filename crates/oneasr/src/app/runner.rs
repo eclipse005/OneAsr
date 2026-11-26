@@ -35,7 +35,12 @@ pub(super) fn settings_for_row(
     let mut row = settings.clone();
 
     row.language = task.language.clone();
-    row.hotword_run = hotwords.resolve_run(task.hotword_group.as_deref(), &task.language, lang);
+    row.hotword_run = hotwords.resolve_run_for_model(
+        settings.selected_asr_id(),
+        task.hotword_group.as_deref(),
+        &task.language,
+        lang,
+    );
     // 挂文稿的任务一律走 CTC：指南、`start_blocker_for` 和 CLI 的 `align` 子命令
     // 都是这个口径，不能门禁查 CTC、真跑却用设置里选的那个。
     if task.has_script() {

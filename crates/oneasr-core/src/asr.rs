@@ -701,10 +701,7 @@ struct VadPlan {
 }
 
 pub fn needs_alignment(settings: &Settings, export: &ProcessExportOptions) -> bool {
-    settings.output_srt
-        || settings.output_ass
-        || export.words_json.is_some()
-        || export.timeline_json
+    settings.needs_external_aligner(Some(export))
 }
 
 struct AsrOutput {
@@ -797,7 +794,7 @@ impl<'a> Pipeline<'a> {
             check_aligner_model_dir(&self.settings.aligner_model_dir)?;
         }
 
-        if crate::lang::supports_hotwords(&self.settings.language)
+        if self.settings.needs_sensevoice_for(&self.settings.language)
             && self
                 .settings
                 .hotword_run
@@ -1089,7 +1086,7 @@ impl<'a> Pipeline<'a> {
             return Ok(None);
         }
 
-        if !crate::lang::supports_hotwords(&self.settings.language) {
+        if !self.settings.needs_sensevoice_for(&self.settings.language) {
             return Ok(None);
         }
 

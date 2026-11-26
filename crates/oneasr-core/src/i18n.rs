@@ -197,6 +197,18 @@ pub fn model_incomplete(role: Str, missing: &str, dir: &str) -> String {
     }
 }
 
+/// 当前模型组合不支持这一行的语种（开跑前的门禁说清是哪个模型）。
+pub fn language_not_supported_by_model(language: &str, model: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => {
+            format!("「{language}」不在 {model} 支持的语种里：换一个语言，或在设置里换模型")
+        }
+        UiLang::En => format!(
+            "\"{language}\" is not supported by {model} — pick another language or switch models in settings"
+        ),
+    }
+}
+
 pub fn asr_batch_short(got: usize, want: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("批转写返回 {got} 段，期望 {want} 段"),
