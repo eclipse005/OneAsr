@@ -300,7 +300,7 @@ fn asr_family_card(
 
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(effective));
     let can_activate = !variant_active;
-    let show_fluid_opts = base == ModelId::FluidSpeechPro && active_asr == ModelId::FluidSpeechPro;
+    let is_fluid = base == ModelId::FluidSpeechPro;
     div()
         .id(ElementId::Name(
             format!("models-card-{}", base.as_str()).into(),
@@ -367,8 +367,9 @@ fn asr_family_card(
                         cx,
                     ))
                 })
-                // Fluid 专属的两个开关放在底部栏之上，让所有卡片底部统一为「大小 + 图标按钮」。
-                .when(show_fluid_opts, |this| {
+                // Fluid 专属的两个开关常驻在和「原版 / 量化」同高的单行控制条里，
+                // 切换默认模型时整排卡片高度零跳变、三张卡底栏始终齐平。
+                .when(is_fluid, |this| {
                     this.child(fluid_options_panel(app, ink, cx))
                 })
                 .when_some(percent, |this, pct| {
@@ -421,6 +422,7 @@ fn variant_segmented(
 
     div()
         .mt(px(space::S2))
+        .h(px(30.0))
         .flex()
         .items_center()
         .gap(px(2.0))
@@ -464,11 +466,11 @@ fn variant_option(
             format!("models-var-{}-{suffix}", base.as_str()).into(),
         ))
         .flex_1()
+        .h_full()
         .flex()
         .items_center()
         .justify_center()
         .gap(px(space::S1))
-        .py(px(3.0))
         .px(px(space::S2))
         .rounded(px(radius::CONTROL - 2.0))
         .bg(if selected {
@@ -491,6 +493,8 @@ fn variant_option(
         .child(label)
 }
 
+/// Fluid 专属单行控制条：与 Qwen 的「原版 / 量化」分段条等高（30px）常驻，
+/// 保证同一排三张转写卡在任意选中状态下完全等高、不抖动。
 fn fluid_options_panel(
     app: &OneAsrApp,
     ink: &Ink,
@@ -501,28 +505,35 @@ fn fluid_options_panel(
         .id("models-fluid-options")
         .test_support()
         .mt(px(space::S2))
-        .pt(px(space::S2))
-        .border_t_1()
+        .h(px(30.0))
+        .px(px(space::S2))
+        .rounded(px(radius::CONTROL))
+        .border_1()
         .border_color(ink.border)
+        .bg(ink.raised)
         .flex()
-        .flex_col()
+        .items_center()
         .gap(px(space::S2))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .items_center()
-                .justify_between()
+                .justify_center()
                 .gap(px(space::S2))
                 .child(
                     div()
                         .text_size(px(fs::META))
                         .text_color(ink.fg)
+                        .whitespace_nowrap()
                         .child(t(L::MODELS_FLUID_NATIVE_TS)),
                 )
                 .child(
                     Switch::new("models-fluid-native-ts")
+                        .small()
                         .checked(s.fluid_native_timestamps)
                         .accessibility_label(t(L::MODELS_FLUID_NATIVE_TS))
                         .on_change(cx.listener(|this, on: &bool, _, cx| {
@@ -530,20 +541,25 @@ fn fluid_options_panel(
                         })),
                 ),
         )
+        .child(div().w(px(1.0)).h(px(14.0)).bg(ink.border))
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .items_center()
-                .justify_between()
+                .justify_center()
                 .gap(px(space::S2))
                 .child(
                     div()
                         .text_size(px(fs::META))
                         .text_color(ink.fg)
+                        .whitespace_nowrap()
                         .child(t(L::MODELS_FLUID_CLEAN)),
                 )
                 .child(
                     Switch::new("models-fluid-clean")
+                        .small()
                         .checked(s.fluid_clean_mode)
                         .accessibility_label(t(L::MODELS_FLUID_CLEAN))
                         .on_change(cx.listener(|this, on: &bool, _, cx| {

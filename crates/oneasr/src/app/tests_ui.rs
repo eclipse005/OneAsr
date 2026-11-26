@@ -503,7 +503,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn models_screen_shows_fluid_switches_only_when_fluid_is_active(cx: &mut TestAppContext) {
+    fn models_asr_cards_keep_uniform_height_when_switching_to_fluid(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
         use oneasr_core::ModelId;
 
@@ -517,7 +517,7 @@ mod tests {
             .0
         });
 
-        // 切到模型屏，先将默认模型设为 Qwen 0.6B：Fluid 双开关面板不应挂载。
+        // 切到模型屏，先将默认模型设为 Qwen 0.6B：Fluid 单行双开关条常驻可见，且与 Qwen 卡等高。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.setup = None;
@@ -526,36 +526,67 @@ mod tests {
             });
         });
 
-        let absent_when_qwen = cx
+        let (opts_under_qwen, qwen_h_before, fluid_h_before) = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
-                window.try_find("models-fluid-options").is_none()
+                (
+                    window.try_find("models-fluid-options").is_some(),
+                    window
+                        .find("models-card-Qwen3-ASR-0.6B-hf")
+                        .bounds()
+                        .size
+                        .height,
+                    window
+                        .find("models-card-fluid-speech-pro")
+                        .bounds()
+                        .size
+                        .height,
+                )
             })
             .expect("render models with qwen");
         assert!(
-            absent_when_qwen,
-            "Qwen 为默认模型时，Fluid 专属开关面板必须收起不挂载"
+            opts_under_qwen,
+            "Fluid 单行开关条应常驻在卡片里，不需要点击后才跳出"
+        );
+        assert_eq!(
+            qwen_h_before, fluid_h_before,
+            "Fluid 与 Qwen 转写卡必须等高"
         );
 
-        // 切到 Fluid Speech Pro 为默认：双开关面板应就地展开。
+        // 切到 Fluid Speech Pro 为默认：整排卡片高度不得跳变。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.set_default_model(ModelId::FluidSpeechPro, cx);
             });
         });
 
-        let present_when_fluid = cx
+        let (qwen_h_after, fluid_h_after) = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
-                window.try_find("models-fluid-options").is_some()
+                (
+                    window
+                        .find("models-card-Qwen3-ASR-0.6B-hf")
+                        .bounds()
+                        .size
+                        .height,
+                    window
+                        .find("models-card-fluid-speech-pro")
+                        .bounds()
+                        .size
+                        .height,
+                )
             })
             .expect("render models with fluid");
-        assert!(
-            present_when_fluid,
-            "Fluid 为默认模型时，双开关面板必须在卡片底部展开"
+        assert_eq!(
+            qwen_h_before, qwen_h_after,
+            "点击切到 Fluid 时 Qwen 卡片高度不能跳变"
+        );
+        assert_eq!(
+            fluid_h_before, fluid_h_after,
+            "点击切到 Fluid 时 Fluid 卡片高度不能跳变"
         );
 
-        // 切换 Clean 与自带时间轴开关，设置立即落盘生效。
+        // 切换口语净化与时间轴开关，设置立即落盘生效。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.set_fluid_clean_mode(true, cx);
