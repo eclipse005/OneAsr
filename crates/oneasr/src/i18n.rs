@@ -597,8 +597,8 @@ pub mod L {
         "Long audio, meetings, noisy rooms",
     );
     pub const MODEL_FIT_CTC: Str = Str::new(
-        "已有校对文稿，整段生成时间轴",
-        "A checked script, aligned in one pass",
+        "多语种时间轴、文稿匹配、低显存机器",
+        "Multilingual timing, script matching, low VRAM",
     );
     pub const MODEL_FIT_ALIGN: Str = Str::new(
         "逐字时间轴、精细字幕排版",
@@ -616,17 +616,21 @@ pub mod L {
     pub const MODEL_USAGE: Str = Str::new("用途", "Use");
     pub const MODEL_WHEN: Str = Str::new("何时下载", "When");
     pub const MODEL_USE_TRANSCRIBE: Str = Str::new("转写", "Transcribe");
-    pub const MODEL_USE_SCRIPT: Str = Str::new("文稿匹配", "Scripts");
+    pub const MODEL_USE_SCRIPT: Str =
+        Str::new("多语种时间轴 / 文稿匹配", "Multilingual timing / Scripts");
     pub const MODEL_USE_ALIGN: Str = Str::new("逐字打轴", "Subtitles");
     pub const MODEL_USE_HOTWORD: Str = Str::new("热词粗转", "Hotwords");
     pub const MODEL_WHEN_REQUIRED: Str = Str::new("必装一个", "Required");
-    pub const MODEL_WHEN_SCRIPT: Str = Str::new("挂文稿时", "For scripts");
+    pub const MODEL_WHEN_SCRIPT: Str = Str::new("出字幕或挂文稿时", "For subtitles or scripts");
     pub const MODEL_WHEN_SUBTITLE: Str = Str::new("出字幕时", "For subtitles");
     pub const MODEL_WHEN_HOTWORD: Str = Str::new("用热词时", "For hotwords");
     pub const MODEL_QUANT_INT8: Str = Str::new("可量化 int8", "int8 available");
     pub const MODEL_06B_SUMMARY: Str = Str::new("又快又省显存", "Fast, low VRAM");
     pub const MODEL_17B_SUMMARY: Str = Str::new("更准，扛长音频", "Most accurate");
-    pub const MODEL_CTC_SUMMARY: Str = Str::new("整段一次生成时间轴", "Whole-script alignment");
+    pub const MODEL_CTC_SUMMARY: Str = Str::new(
+        "1600+ 语快速时间轴，兼顾文稿匹配",
+        "Fast 1,600+ language timing & script matching",
+    );
     pub const MODEL_QWEN_ALIGN_SUMMARY: Str = Str::new("边界细到 10 ms", "10 ms boundaries");
     pub const MODEL_SENSEVOICE_SUMMARY: Str = Str::new("轻量，多语种", "Light and multilingual");
     pub const MODEL_FLUID_SUMMARY: Str = Str::new(
@@ -950,12 +954,12 @@ pub mod L {
     pub const SETUP_ALIGN_TITLE: Str =
         Str::new("选择时间轴模型", "Choose a timestamp alignment model");
     pub const SETUP_ALIGN_QWEN_DESC: Str = Str::new(
-        "精度高，逐字打轴适合字幕排版；出 SRT / ASS 时推荐",
-        "High precision, word-level timing for subtitles; recommended for SRT / ASS",
+        "精度高（11 语），逐字时间轴适合字幕排版；出 SRT / ASS 时推荐",
+        "High precision (11 langs), word-level timing for subtitles; recommended for SRT / ASS",
     );
     pub const SETUP_ALIGN_CTC_DESC: Str = Str::new(
-        "速度快，需先有校对好的文稿再把时间轴对上",
-        "Fast; needs a proofread script to align timestamps against",
+        "支持 1600+ 语言、速度快显存省；同时用于文稿匹配",
+        "1,600+ languages, fast and low VRAM; also used for script matching",
     );
     pub const SETUP_ASR_06B_DESC: Str = Str::new(
         "又快又省显存，适合短音频与日常转写",
