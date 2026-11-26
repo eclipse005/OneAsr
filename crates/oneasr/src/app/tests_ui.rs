@@ -787,4 +787,54 @@ mod tests {
         assert_eq!(avail.ids, oneasr_core::lang::QWEN_ASR_LANGUAGE_IDS);
         assert!(avail.supports_auto);
     }
+
+    #[gpui_kit::test]
+    fn models_card_shows_quant_badge_only_on_quantized_variant(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use oneasr_core::ModelId;
+
+        let app = fresh_app(cx);
+        let handle = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                let app = app.clone();
+                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
+            })
+            .expect("open test window")
+            .0
+        });
+
+        // 原版预览下不应显示「量化」标签。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.open_models(cx);
+                app.set_model_card_quant(ModelId::Qwen3Asr06B, false, cx);
+            });
+        });
+        let absent_on_standard = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .try_find("models-quant-badge-Qwen3-ASR-0.6B-hf")
+                    .is_none()
+            })
+            .expect("render models standard variant");
+        assert!(absent_on_standard, "原版卡片不应挂「量化」标签");
+
+        // 切到量化后，卡片标签行必须出现「量化」标签。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.set_model_card_quant(ModelId::Qwen3Asr06B, true, cx);
+            });
+        });
+        let present_on_quant = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .try_find("models-quant-badge-Qwen3-ASR-0.6B-hf")
+                    .is_some()
+            })
+            .expect("render models quantized variant");
+        assert!(present_on_quant, "切到量化后卡片标签行必须出现「量化」标签");
+    }
 }

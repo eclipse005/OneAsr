@@ -369,7 +369,7 @@ pub mod L {
     pub const MODELS_SUMMARY_ALIGN: Str = Str::new("时间轴", "Timing");
     pub const MODELS_SUMMARY_HOTWORD: Str = Str::new("热词", "Hotwords");
     pub const MODELS_HOTWORD_UNUSED: Str = Str::new("当前模型不使用", "Not used by active ASR");
-    pub const MODELS_VARIANT_FP16: Str = Str::new("FP16", "FP16");
+    pub const MODELS_VARIANT_STANDARD: Str = Str::new("原版", "Standard");
     pub const MODELS_BADGE_11_LANGS: Str = Str::new("11 语", "11 langs");
     pub const MODELS_BADGE_25_LANGS: Str = Str::new("25 语", "25 langs");
     pub const MODELS_BADGE_30_LANGS: Str = Str::new("30 语", "30 langs");
@@ -378,7 +378,6 @@ pub mod L {
     pub const MODELS_BADGE_NATIVE_TIMING: Str = Str::new("内置时间轴", "Built-in timing");
     pub const MODELS_BADGE_LIGHT: Str = Str::new("轻量", "Light");
     pub const MODELS_BADGE_ACCURATE: Str = Str::new("高精度", "High accuracy");
-    pub const MODELS_BADGE_PER_CHAR: Str = Str::new("10 ms 逐字", "10 ms per word");
     pub const MODELS_BADGE_SCRIPT_ALIGN: Str = Str::new("文稿匹配", "Script align");
     pub const MODELS_BADGE_WHOLE_SCRIPT: Str = Str::new("整段文稿", "Whole script");
     pub const MODELS_BADGE_ZH_ONLY: Str = Str::new("仅中文 · Qwen", "Chinese · Qwen");
@@ -393,7 +392,7 @@ pub mod L {
         "Remove filler words and repetitions for cleaner transcripts",
     );
     pub const MODELS_ACTIVE: Str = Str::new("当前", "Active");
-    pub const MODELS_BADGE_INT8: Str = Str::new("int8", "int8");
+    pub const MODELS_BADGE_QUANT: Str = Str::new("量化", "Quantized");
     pub const MODELS_STATE_READY: Str = Str::new("已就绪", "Ready");
     pub const MODELS_STATE_INCOMPLETE: Str = Str::new("文件不完整", "Incomplete");
     pub const MODELS_STATE_ABSENT: Str = Str::new("未下载", "Not downloaded");

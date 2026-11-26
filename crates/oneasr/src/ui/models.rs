@@ -294,6 +294,15 @@ fn asr_family_card(
         }
         _ => {}
     }
+    if effective.is_quantized() {
+        badges = badges.child(
+            fact_badge(t(L::MODELS_BADGE_QUANT), ink)
+                .id(ElementId::Name(
+                    format!("models-quant-badge-{}", base.as_str()).into(),
+                ))
+                .test_support(),
+        );
+    }
 
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(effective));
     let mut card = div()
@@ -410,6 +419,7 @@ fn variant_segmented(
     let int8_ready = app.model_ready(int8_id);
 
     div()
+        .mt(px(space::S2))
         .flex()
         .items_center()
         .gap(px(2.0))
@@ -421,7 +431,7 @@ fn variant_segmented(
         .child(variant_option(
             base,
             false,
-            t(L::MODELS_VARIANT_FP16),
+            t(L::MODELS_VARIANT_STANDARD),
             !selected_int8,
             fp16_ready,
             ink,
@@ -430,7 +440,7 @@ fn variant_segmented(
         .child(variant_option(
             base,
             true,
-            t(L::MODELS_BADGE_INT8),
+            t(L::MODELS_BADGE_QUANT),
             selected_int8,
             int8_ready,
             ink,
@@ -555,7 +565,7 @@ fn align_card(
         ModelId::QwenAlignUltra => {
             badges = badges
                 .child(fact_badge(t(L::MODELS_BADGE_11_LANGS), ink))
-                .child(fact_badge(t(L::MODELS_BADGE_PER_CHAR), ink));
+                .child(fact_badge(t(L::MODELS_BADGE_ACCURATE), ink));
         }
         ModelId::OmniAsrCtc300M => {
             badges = badges
@@ -899,7 +909,7 @@ fn info_card(id: ModelId, active: bool, ink: &Ink) -> Div {
                         .child(id.asr_base().label(lang)),
                 )
                 .when(id.is_quantized(), |this| {
-                    this.child(fact_badge(t(L::MODELS_BADGE_INT8), ink))
+                    this.child(fact_badge(t(L::MODELS_BADGE_QUANT), ink))
                 })
                 .when(active, |this| {
                     this.child(active_badge(t(L::MODELS_ACTIVE), ink))
