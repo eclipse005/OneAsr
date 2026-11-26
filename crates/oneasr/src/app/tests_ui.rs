@@ -180,6 +180,62 @@ mod tests {
         });
     }
 
+    /// 模型卡片的头部行（角色标签 + 推荐/已选择徽章）高度必须与选中与否无关。
+    ///
+    /// 徽章只在「已选中」或「推荐」时出现。若没徽章时不留占位，点选后徽章
+    /// 会把标题、说明、就绪状态整体往下推 8px——看起来就是整张卡的文字往下跳一下。
+    #[gpui_kit::test]
+    fn model_card_head_keeps_its_height_when_the_badge_appears(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use oneasr_core::ModelId;
+
+        let app = fresh_app(cx);
+        let handle = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                let app = app.clone();
+                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
+            })
+            .expect("open test window")
+            .0
+        });
+
+        // 选中推荐的 0.6B：1.7B 既未选中、也不推荐，是「没有徽章」的那种卡片。
+        let set_base = |cx: &mut TestAppContext, base: ModelId| {
+            cx.update(|cx| {
+                app.update(cx, |app, cx| {
+                    app.enter_setup_for_test();
+                    let setup = app.setup.as_mut().expect("向导应在打开状态");
+                    setup.step = crate::ui::setup::SetupStep::AsrModel;
+                    setup.asr_base = base;
+                    cx.notify();
+                });
+            });
+        };
+        let head_of = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(
+                handle,
+                |_, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+                    window.render_frame(cx);
+                    let bounds = window.find(id).bounds();
+                    (bounds.origin.y, bounds.size.height)
+                },
+            )
+            .expect("量头部行")
+        };
+
+        let no_badge = "setup-model-head-Qwen3-ASR-1.7B-hf";
+        set_base(cx, ModelId::Qwen3Asr06B);
+        let without = head_of(cx, no_badge);
+
+        set_base(cx, ModelId::Qwen3Asr17B);
+        let with = head_of(cx, no_badge);
+
+        assert_eq!(
+            without, with,
+            "同一张卡片，徽章出现前后头部行的位置与高度必须一致（否则下面内容会跳）"
+        );
+    }
+
     /// 向导第 2 步的三张格式卡片：整张卡都是点击目标，不只有复选框。
     ///
     /// 命中点落在卡片底部留白（说明文字附近），与顶部复选框隔开一整行，

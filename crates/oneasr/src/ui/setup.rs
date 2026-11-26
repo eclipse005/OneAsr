@@ -858,10 +858,14 @@ fn model_choice_card(
     let aria = format!("{label} · {size}");
 
     let mut head = div()
+        .id(ElementId::Name(
+            format!("setup-model-head-{}", base.as_str()).into(),
+        ))
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(space::S2));
+        .gap(px(space::S2))
+        .test_support();
     head = head.child(div().text_size(px(fs::META)).text_color(ink.muted).child(t(
         if effective.kind() == ModelKind::Asr {
             L::SETUP_ROLE_ASR
@@ -869,18 +873,20 @@ fn model_choice_card(
             L::SETUP_ROLE_ALIGN
         },
     )));
-    if let Some(text) = badge {
-        head = head.child(
-            div()
-                .px(px(space::S2))
-                .py(px(space::S1))
-                .rounded(px(radius::PILL))
-                .bg(if selected { ink.accent } else { ink.hover })
-                .text_color(if selected { ink.on_accent } else { ink.muted })
-                .text_size(px(fs::META))
-                .child(text),
-        );
-    }
+    // 徽章位永远占位：既没选中、也不是推荐的卡片也要把胶囊的高度算进头部行高。
+    // 少了这块占位，点选后徽章出现会把标题、说明、就绪状态整体往下推 8px；
+    // 用空格撑出行高（而不是只留 padding），字号或缩放变了也不会跳。
+    let pill = div()
+        .px(px(space::S2))
+        .py(px(space::S1))
+        .rounded(px(radius::PILL))
+        .bg(if selected { ink.accent } else { ink.hover })
+        .text_color(if selected { ink.on_accent } else { ink.muted })
+        .text_size(px(fs::META));
+    head = head.child(match badge {
+        Some(text) => pill.child(text),
+        None => pill.child(" ").invisible(),
+    });
 
     div()
         .id(id)

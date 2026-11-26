@@ -578,7 +578,7 @@ pub mod L {
     pub const MODEL_CTC_SUMMARY: Str = Str::new("整段一次生成时间轴", "Whole-script alignment");
     pub const MODEL_QWEN_ALIGN_SUMMARY: Str = Str::new("边界细到 10 ms", "10 ms boundaries");
     pub const MODEL_SENSEVOICE_SUMMARY: Str = Str::new("轻量，多语种", "Light and multilingual");
-    pub const GUIDE_RESTART_SETUP: Str = Str::new("重新设置引导", "Run setup again");
+    pub const GUIDE_RESTART_SETUP: Str = Str::new("重新引导", "Rerun setup");
 
     pub const M_DESC: Str = Str::new(
         "功能、参数与默认值，随时查",
