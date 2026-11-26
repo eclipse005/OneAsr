@@ -350,13 +350,13 @@ pub mod L {
     pub const MODELS_OPEN_ROOT: Str = Str::new("打开模型目录", "Open models folder");
     pub const MODELS_GROUP_ASR: Str = Str::new("转写模型", "Transcription models");
     pub const MODELS_GROUP_ASR_HINT: Str = Str::new(
-        "语音转文字，点击已就绪卡片设为默认",
-        "Speech to text — click a ready card to set default",
+        "语音转文字，点击卡片设为默认",
+        "Speech to text — click a card to set default",
     );
     pub const MODELS_GROUP_ALIGN: Str = Str::new("时间轴模型", "Alignment models");
     pub const MODELS_GROUP_ALIGN_HINT: Str = Str::new(
-        "字幕时间轴与文稿匹配，点击已就绪卡片设为默认",
-        "Subtitle timing and script matching — click a ready card to set default",
+        "字幕时间轴与文稿匹配，点击卡片设为默认",
+        "Subtitle timing and script matching — click a card to set default",
     );
     pub const MODELS_GROUP_ALIGN_HINT_NATIVE: Str = Str::new(
         "当前转写模型已开启时间轴输出；以下模型仅在关闭该开关或文稿匹配时使用",

@@ -839,7 +839,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn models_fluid_switches_sit_above_footer_and_clicking_ready_card_activates_it(
+    fn models_fluid_switches_sit_above_footer_and_clicking_card_activates_even_if_absent(
         cx: &mut TestAppContext,
     ) {
         use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
@@ -856,30 +856,11 @@ mod tests {
             .0
         });
 
-        // 在测试临时目录准备一个真实满足体积阈值的稀疏 `.nemo` 占位文件（不占实际磁盘），
-        // 测试退出时由 Drop 守卫清理。
-        struct RemoveFile(PathBuf);
-        impl Drop for RemoveFile {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
-            }
-        }
-        let fluid_dir = cx.update(|cx| app.read(cx).model_home_dir(ModelId::FluidSpeechPro));
-        std::fs::create_dir_all(&fluid_dir).unwrap();
-        let nemo = fluid_dir.join("fluid-speech-pro.nemo");
-        let expected = oneasr_core::model::model_definition(ModelId::FluidSpeechPro).download_files
-            [0]
-        .expected_size;
-        let f = std::fs::File::create(&nemo).unwrap();
-        f.set_len(expected).unwrap();
-        drop(f);
-        let _guard = RemoveFile(nemo);
+        // 即使 Fluid 尚未下载，点击卡片也必须直接设为默认（不限制必须已下载）。
         assert!(
-            cx.update(|cx| app.read(cx).model_ready(ModelId::FluidSpeechPro)),
-            "Fluid 占位权重必须被判定为 Ready"
+            !cx.update(|cx| app.read(cx).model_ready(ModelId::FluidSpeechPro)),
+            "本用例专门验证未下载状态的卡片同样可直接点击设为默认"
         );
-
-        // 先设 Qwen 0.6B 为默认，切到模型页并直接点击 Fluid 卡片空白处：应直接设为默认。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.setup = None;
@@ -911,7 +892,7 @@ mod tests {
         assert_eq!(
             cx.update(|cx| app.read(cx).settings().selected_asr_id()),
             ModelId::FluidSpeechPro,
-            "直接点击已就绪的模型卡必须将其设为默认"
+            "未下载的模型卡直接点击也必须能设为默认"
         );
 
         // Fluid 设为默认后，双开关面板必须在底部栏（大小 + 图标按钮）之上。

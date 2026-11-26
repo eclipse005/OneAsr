@@ -299,7 +299,7 @@ fn asr_family_card(
     }
 
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(effective));
-    let can_activate = status == ModelDirStatus::Ready && !variant_active;
+    let can_activate = !variant_active;
     let show_fluid_opts = base == ModelId::FluidSpeechPro && active_asr == ModelId::FluidSpeechPro;
     div()
         .id(ElementId::Name(
@@ -583,7 +583,7 @@ fn align_card(
     }
 
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(id));
-    let can_activate = status == ModelDirStatus::Ready && !active;
+    let can_activate = !active;
     div()
         .id(ElementId::Name(
             format!("models-card-{}", id.as_str()).into(),
