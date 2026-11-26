@@ -349,12 +349,14 @@ pub mod L {
     );
     pub const MODELS_OPEN_ROOT: Str = Str::new("打开模型目录", "Open models folder");
     pub const MODELS_GROUP_ASR: Str = Str::new("转写模型", "Transcription models");
-    pub const MODELS_GROUP_ASR_HINT: Str =
-        Str::new("语音转文字，全局默认选 1 个", "Speech to text, one default");
+    pub const MODELS_GROUP_ASR_HINT: Str = Str::new(
+        "语音转文字，点击已就绪卡片设为默认",
+        "Speech to text — click a ready card to set default",
+    );
     pub const MODELS_GROUP_ALIGN: Str = Str::new("时间轴模型", "Alignment models");
     pub const MODELS_GROUP_ALIGN_HINT: Str = Str::new(
-        "字幕打轴与文稿匹配，全局默认选 1 个",
-        "Subtitle timing and transcript matching, one default",
+        "字幕时间轴与文稿匹配，点击已就绪卡片设为默认",
+        "Subtitle timing and script matching — click a ready card to set default",
     );
     pub const MODELS_GROUP_ALIGN_HINT_NATIVE: Str = Str::new(
         "当前转写模型已开启时间轴输出；以下模型仅在关闭该开关或文稿匹配时使用",
@@ -398,18 +400,15 @@ pub mod L {
     pub const MODELS_STATE_ABSENT: Str = Str::new("未下载", "Not downloaded");
     pub const MODELS_ACT_DOWNLOAD: Str = Str::new("下载", "Download");
     pub const MODELS_ACT_CANCEL: Str = Str::new("取消", "Cancel");
-    pub const MODELS_ACT_SET_DEFAULT: Str = Str::new("设为默认", "Set default");
     pub const MODELS_ACT_OPEN_DIR: Str = Str::new("打开所在文件夹", "Open folder");
     pub const MODELS_SAVE_FIRST: Str = Str::new(
         "设置里还有未保存的改动，先保存再调整模型选项",
         "Save your pending settings changes before changing model options",
     );
-    pub const MODELS_ACT_MORE: Str = Str::new("更多", "More");
-    pub const MODELS_MENU_PICK_DIR: Str = Str::new("选择目录…", "Choose folder…");
-    pub const MODELS_MENU_RESET: Str = Str::new("恢复默认目录", "Reset to default folder");
+    pub const MODELS_ACT_PICK_DIR: Str = Str::new("选择目录", "Choose folder");
+    pub const MODELS_ACT_RESET_DIR: Str = Str::new("恢复默认目录", "Reset to default folder");
     pub const MODELS_DIR_RESET: Str = Str::new("已恢复默认目录", "Default folder restored");
     pub const GUIDE_GO_MODELS: Str = Str::new("打开模型库", "Open models");
-    pub const MODELS_DEFAULT_CURRENT: Str = Str::new("当前默认", "Current default");
     pub const MODELS_INFO_LANGS: Str = Str::new("语言", "Languages");
     pub const MODELS_INFO_FIT: Str = Str::new("特点", "Strong at");
     pub const MODELS_INFO_FOR: Str = Str::new("适合", "Good for");

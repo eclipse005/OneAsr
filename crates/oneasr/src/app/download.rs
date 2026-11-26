@@ -170,6 +170,16 @@ impl OneAsrApp {
             return;
         }
         self.downloads.set_preview_quant(base, int8);
+        // 若这张家族卡本身已是当前默认转写模型，且切过去的变体也已就绪，
+        // 直接把默认模型同步切到该变体（卡片已去掉星标按钮，点分段条即刻生效）。
+        let target = base.with_quant(int8);
+        if self.settings.current().selected_asr_id().asr_base() == base
+            && self.settings.current().selected_asr_id() != target
+            && self.model_ready(target)
+        {
+            self.set_default_model(target, cx);
+            return;
+        }
         cx.notify();
     }
 

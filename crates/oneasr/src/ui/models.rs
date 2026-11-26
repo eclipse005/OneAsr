@@ -1,14 +1,11 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Scrollbar;
+use gpui_kit::component::Sizable;
 use gpui_kit::component::hover_card::HoverCard;
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-
-use std::rc::Rc;
 
 use crate::app::OneAsrApp;
 use crate::design::tokens::{fs, radius, space};
@@ -21,9 +18,6 @@ use oneasr_core::{HotwordCapability, ModelId, ModelKind};
 
 /// 内容区上限：宽屏下保持卡片呼吸感，不把动作栏拉到屏幕边缘。
 const PAGE_MAX: f32 = 980.0;
-
-/// 星标槽位：静态实心星与图标按钮同宽，默认项切换时按钮不跳位。
-const DEFAULT_SLOT: f32 = 26.0;
 
 pub fn context(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
@@ -262,7 +256,7 @@ fn asr_family_card(
     base: ModelId,
     ink: &Ink,
     cx: &mut Context<OneAsrApp>,
-) -> Stateful<Div> {
+) -> impl IntoElement {
     let lang = oneasr_core::i18n::ui_lang();
     let effective = app.model_card_variant(base);
     let active_asr = app.settings().selected_asr_id();
@@ -305,10 +299,13 @@ fn asr_family_card(
     }
 
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(effective));
-    let mut card = div()
+    let can_activate = status == ModelDirStatus::Ready && !variant_active;
+    let show_fluid_opts = base == ModelId::FluidSpeechPro && active_asr == ModelId::FluidSpeechPro;
+    div()
         .id(ElementId::Name(
             format!("models-card-{}", base.as_str()).into(),
         ))
+        .test_support()
         .flex_1()
         .min_w(px(250.0))
         .flex()
@@ -334,6 +331,12 @@ fn asr_family_card(
             } else {
                 ink.hover
             })
+        })
+        .when(can_activate, |this| {
+            this.cursor_pointer()
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_default_model(effective, cx);
+                }))
         })
         .child(
             div()
@@ -364,6 +367,10 @@ fn asr_family_card(
                         cx,
                     ))
                 })
+                // Fluid 专属的两个开关放在底部栏之上，让所有卡片底部统一为「大小 + 图标按钮」。
+                .when(show_fluid_opts, |this| {
+                    this.child(fluid_options_panel(app, ink, cx))
+                })
                 .when_some(percent, |this, pct| {
                     this.child(
                         Progress::new(ElementId::Name(
@@ -376,6 +383,10 @@ fn asr_family_card(
         )
         .child(
             div()
+                .id(ElementId::Name(
+                    format!("models-footer-{}", base.as_str()).into(),
+                ))
+                .test_support()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -390,21 +401,11 @@ fn asr_family_card(
                 .child(card_icon_actions(
                     app,
                     effective,
-                    variant_active,
                     status,
                     percent.is_some(),
-                    ink,
                     cx,
                 )),
-        );
-
-    // Fluid 专属的两个开关：只在 Fluid 被设为当前默认转写模型时就地展开，
-    // 其它模型保持安静，避免未启用模型的设置常驻占视线。
-    if base == ModelId::FluidSpeechPro && active_asr == ModelId::FluidSpeechPro {
-        card = card.child(fluid_options_panel(app, ink, cx));
-    }
-
-    card
+        )
 }
 
 fn variant_segmented(
@@ -479,7 +480,9 @@ fn variant_option(
         .font_weight(FontWeight(if selected { 600.0 } else { 400.0 }))
         .text_color(if selected { ink.fg } else { ink.muted })
         .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
             this.set_model_card_quant(base, is_int8, cx);
         }))
         .when(ready, |this| {
@@ -497,12 +500,15 @@ fn fluid_options_panel(
     div()
         .id("models-fluid-options")
         .test_support()
+        .mt(px(space::S2))
+        .pt(px(space::S2))
+        .border_t_1()
+        .border_color(ink.border)
         .flex()
         .flex_col()
         .gap(px(space::S2))
-        .pt(px(space::S3))
-        .border_t_1()
-        .border_color(ink.border)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .flex()
@@ -552,7 +558,7 @@ fn align_card(
     id: ModelId,
     ink: &Ink,
     cx: &mut Context<OneAsrApp>,
-) -> Stateful<Div> {
+) -> impl IntoElement {
     let lang = oneasr_core::i18n::ui_lang();
     let active = app.settings().selected_aligner_id() == id;
     let dir = app.model_home_dir(id);
@@ -577,10 +583,12 @@ fn align_card(
     }
 
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(id));
+    let can_activate = status == ModelDirStatus::Ready && !active;
     div()
         .id(ElementId::Name(
             format!("models-card-{}", id.as_str()).into(),
         ))
+        .test_support()
         .flex_1()
         .min_w(px(280.0))
         .flex()
@@ -593,6 +601,12 @@ fn align_card(
         .border_color(if active { ink.accent } else { ink.border })
         .bg(if active { ink.accent_soft } else { ink.surface })
         .hover(|style| style.bg(if active { ink.accent_soft } else { ink.hover }))
+        .when(can_activate, |this| {
+            this.cursor_pointer()
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_default_model(id, cx);
+                }))
+        })
         .child(
             div()
                 .flex()
@@ -620,6 +634,10 @@ fn align_card(
         )
         .child(
             div()
+                .id(ElementId::Name(
+                    format!("models-footer-{}", id.as_str()).into(),
+                ))
+                .test_support()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -631,15 +649,7 @@ fn align_card(
                         .font_features(crate::design::tabular())
                         .child(size_text),
                 )
-                .child(card_icon_actions(
-                    app,
-                    id,
-                    active,
-                    status,
-                    percent.is_some(),
-                    ink,
-                    cx,
-                )),
+                .child(card_icon_actions(app, id, status, percent.is_some(), cx)),
         )
 }
 
@@ -699,15 +709,7 @@ fn hotword_strip_card(
                                 .font_features(crate::design::tabular())
                                 .child(size_text),
                         )
-                        .child(card_icon_actions(
-                            app,
-                            id,
-                            false,
-                            status,
-                            percent.is_some(),
-                            ink,
-                            cx,
-                        )),
+                        .child(card_icon_actions(app, id, status, percent.is_some(), cx)),
                 ),
         )
         .when_some(percent, |this, pct| {
@@ -765,17 +767,24 @@ fn status_pill(text: String, fg: Hsla) -> Div {
         )
 }
 
-/// 卡片动作栏：一律使用图标按钮 + tooltip，保持克制精致。
+/// 卡片动作栏：一律使用直接图标按钮 + tooltip（下载/取消、打开目录、选择目录、恢复默认）。
+/// 拦截点击冒泡，避免点图标按钮时误触发整张卡片的「设为默认」。
 fn card_icon_actions(
     app: &OneAsrApp,
     id: ModelId,
-    active: bool,
     status: ModelDirStatus,
     downloading: bool,
-    ink: &Ink,
     cx: &mut Context<OneAsrApp>,
-) -> Div {
-    let mut actions = div().flex().items_center().gap(px(space::S1));
+) -> Stateful<Div> {
+    let mut actions = div()
+        .id(ElementId::Name(
+            format!("models-actions-{}", id.as_str()).into(),
+        ))
+        .flex()
+        .items_center()
+        .gap(px(space::S1))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation());
 
     if downloading {
         actions = actions.child(
@@ -802,74 +811,42 @@ fn card_icon_actions(
         );
     }
 
-    if status == ModelDirStatus::Ready && id.kind() != ModelKind::Hotword {
-        actions = actions.child(if active {
-            div()
-                .id(ElementId::Name(
-                    format!("models-current-{}", id.as_str()).into(),
-                ))
-                .w(px(DEFAULT_SLOT))
-                .flex()
-                .items_center()
-                .justify_center()
-                .role(Role::Image)
-                .aria_label(t(L::MODELS_DEFAULT_CURRENT))
-                .child(Icon::new(IconName::StarFill).text_color(ink.accent))
-                .into_any_element()
-        } else {
-            btn::ghost(ElementId::Name(
-                format!("models-default-{}", id.as_str()).into(),
-            ))
-            .small()
-            .icon(Icon::new(IconName::Star))
-            .accessibility_label(t(L::MODELS_ACT_SET_DEFAULT))
-            .tooltip(t(L::MODELS_ACT_SET_DEFAULT))
-            .on_click(
-                cx.listener(move |this, _: &ClickEvent, _, cx| this.set_default_model(id, cx)),
-            )
-            .into_any_element()
-        });
+    actions = actions
+        .child(
+            btn::ghost(format!("models-open-{}", id.as_str()))
+                .small()
+                .icon(IconName::FolderOpen)
+                .accessibility_label(t(L::MODELS_ACT_OPEN_DIR))
+                .tooltip(t(L::MODELS_ACT_OPEN_DIR))
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.open_model_dir(id, cx)),
+                ),
+        )
+        .child(
+            btn::ghost(format!("models-pick-{}", id.as_str()))
+                .small()
+                .icon(IconName::FolderInput)
+                .accessibility_label(t(L::MODELS_ACT_PICK_DIR))
+                .tooltip(t(L::MODELS_ACT_PICK_DIR))
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_model_dir(id, cx)),
+                ),
+        );
+
+    if app.settings().model_dir_is_custom(id) {
+        actions = actions.child(
+            btn::ghost(format!("models-reset-{}", id.as_str()))
+                .small()
+                .icon(IconName::RotateCcw)
+                .accessibility_label(t(L::MODELS_ACT_RESET_DIR))
+                .tooltip(t(L::MODELS_ACT_RESET_DIR))
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.reset_model_dir(id, cx)),
+                ),
+        );
     }
 
-    actions = actions.child(
-        btn::ghost(format!("models-open-{}", id.as_str()))
-            .small()
-            .icon(IconName::FolderOpen)
-            .accessibility_label(t(L::MODELS_ACT_OPEN_DIR))
-            .tooltip(t(L::MODELS_ACT_OPEN_DIR))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_model_dir(id, cx))),
-    );
-
-    type MenuHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-    let custom_dir = app.settings().model_dir_is_custom(id);
-    let pick: MenuHandler =
-        Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_model_dir(id, cx)));
-    let reset: MenuHandler =
-        Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| this.reset_model_dir(id, cx)));
-    actions.child(
-        btn::ghost(ElementId::Name(
-            format!("models-more-{}", id.as_str()).into(),
-        ))
-        .small()
-        .icon(IconName::Ellipsis)
-        .accessibility_label(t(L::MODELS_ACT_MORE))
-        .tooltip(t(L::MODELS_ACT_MORE))
-        .dropdown_menu(move |menu, _, _| {
-            let pick = pick.clone();
-            let reset = reset.clone();
-            let mut menu = menu.item(
-                PopupMenuItem::new(t(L::MODELS_MENU_PICK_DIR))
-                    .on_click(move |e, w, cx| pick(e, w, cx)),
-            );
-            if custom_dir {
-                menu = menu.item(
-                    PopupMenuItem::new(t(L::MODELS_MENU_RESET))
-                        .on_click(move |e, w, cx| reset(e, w, cx)),
-                );
-            }
-            menu
-        }),
-    )
+    actions
 }
 
 /// 悬停信息面板：只放真实事实（语言 / 特点 / 适合 / 用途 / 体积 / 时间戳 / 量化）。

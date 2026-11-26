@@ -837,4 +837,95 @@ mod tests {
             .expect("render models quantized variant");
         assert!(present_on_quant, "切到量化后卡片标签行必须出现「量化」标签");
     }
+
+    #[gpui_kit::test]
+    fn models_fluid_switches_sit_above_footer_and_clicking_ready_card_activates_it(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+        use gpui_kit::{MouseButton, point, px};
+        use oneasr_core::ModelId;
+
+        let app = fresh_app(cx);
+        let handle = cx.update(|cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
+                let app = app.clone();
+                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
+            })
+            .expect("open test window")
+            .0
+        });
+
+        // 在测试临时目录准备一个真实满足体积阈值的稀疏 `.nemo` 占位文件（不占实际磁盘），
+        // 测试退出时由 Drop 守卫清理。
+        struct RemoveFile(PathBuf);
+        impl Drop for RemoveFile {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let fluid_dir = cx.update(|cx| app.read(cx).model_home_dir(ModelId::FluidSpeechPro));
+        std::fs::create_dir_all(&fluid_dir).unwrap();
+        let nemo = fluid_dir.join("fluid-speech-pro.nemo");
+        let expected = oneasr_core::model::model_definition(ModelId::FluidSpeechPro).download_files
+            [0]
+        .expected_size;
+        let f = std::fs::File::create(&nemo).unwrap();
+        f.set_len(expected).unwrap();
+        drop(f);
+        let _guard = RemoveFile(nemo);
+        assert!(
+            cx.update(|cx| app.read(cx).model_ready(ModelId::FluidSpeechPro)),
+            "Fluid 占位权重必须被判定为 Ready"
+        );
+
+        // 先设 Qwen 0.6B 为默认，切到模型页并直接点击 Fluid 卡片空白处：应直接设为默认。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.open_models(cx);
+                app.set_default_model(ModelId::Qwen3Asr06B, cx);
+            });
+        });
+
+        let (no_star, no_more, has_pick) = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let bounds = window.find("models-card-fluid-speech-pro").bounds();
+                let at = point(bounds.origin.x + px(16.0), bounds.origin.y + px(16.0));
+                window.pointer_move(at, None, cx);
+                window.pointer_down(at, MouseButton::Left, cx);
+                window.pointer_up(at, MouseButton::Left, cx);
+                window.render_frame(cx);
+                (
+                    window.try_find("models-default-fluid-speech-pro").is_none(),
+                    window.try_find("models-more-fluid-speech-pro").is_none(),
+                    window.try_find("models-pick-fluid-speech-pro").is_some(),
+                )
+            })
+            .expect("click fluid card");
+
+        assert!(no_star, "模型卡已去掉收藏/星标按钮");
+        assert!(no_more, "选择目录改为直接图标按钮，不再藏在更多菜单里");
+        assert!(has_pick, "模型卡底部必须有直接选择目录图标按钮");
+        assert_eq!(
+            cx.update(|cx| app.read(cx).settings().selected_asr_id()),
+            ModelId::FluidSpeechPro,
+            "直接点击已就绪的模型卡必须将其设为默认"
+        );
+
+        // Fluid 设为默认后，双开关面板必须在底部栏（大小 + 图标按钮）之上。
+        let (opts_y, footer_y) = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let opts = window.find("models-fluid-options").bounds();
+                let footer = window.find("models-footer-fluid-speech-pro").bounds();
+                (opts.origin.y, footer.origin.y)
+            })
+            .expect("measure fluid options and footer");
+        assert!(
+            opts_y < footer_y,
+            "Fluid 的时间轴/口语净化开关必须在底部大小与操作栏之上（opts_y={opts_y:?}, footer_y={footer_y:?}）"
+        );
+    }
 }
