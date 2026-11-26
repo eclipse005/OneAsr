@@ -372,7 +372,8 @@ pub mod L {
     pub const MODELS_HOTWORD_UNUSED: Str = Str::new("当前模型不使用", "Not used by active ASR");
     pub const MODELS_VARIANT_FP16: Str = Str::new("FP16", "FP16");
     pub const MODELS_BADGE_11_LANGS: Str = Str::new("11 语", "11 langs");
-    pub const MODELS_BADGE_25_EU: Str = Str::new("25 欧语", "25 EU langs");
+    pub const MODELS_BADGE_25_LANGS: Str = Str::new("25 语", "25 langs");
+    pub const MODELS_BADGE_MULTI_LANG: Str = Str::new("多语种", "Multilingual");
     pub const MODELS_BADGE_HOTWORD: Str = Str::new("支持热词", "Hotwords");
     pub const MODELS_BADGE_NATIVE_TIMING: Str = Str::new("自带时间轴", "Built-in timing");
     pub const MODELS_BADGE_LIGHT: Str = Str::new("轻量", "Light");
@@ -426,7 +427,7 @@ pub mod L {
         Str::new("逐字边界，细到 10 ms", "Per character, down to 10 ms");
     pub const MODELS_TIMING_WHOLE: Str = Str::new("整段一次打轴", "Whole script in one pass");
     pub const MODELS_TIMING_NONE: Str = Str::new("不产出时间轴", "No timestamps");
-    pub const LANG_AUTO_LABEL: Str = Str::new("自动检测（欧洲语言）", "Auto-detect (European)");
+    pub const LANG_AUTO_LABEL: Str = Str::new("自动检测", "Auto-detect");
     pub const LANG_AUTO_SHORT: Str = Str::new("自动", "AUTO");
     pub const QUEUE_LANG_UNSUPPORTED: Str = Str::new(
         "当前模型不支持此语言，请点开切换语言或在模型页更换模型",
@@ -582,8 +583,8 @@ pub mod L {
     );
     pub const MODEL_LANGS_SV: Str = Str::new("5 种：中粤英日韩", "5: zh yue en ja ko");
     pub const MODEL_LANGS_FLUID: Str = Str::new(
-        "25 种欧洲语言，含荷波乌捷等",
-        "25 European languages, incl. nl pl uk cs",
+        "25 种语言（英法德西意葡俄等）",
+        "25 languages (en fr de es it pt ru…)",
     );
     pub const MODEL_FIT_ASR_SMALL: Str = Str::new(
         "短音频、日常转写、低显存机器",
@@ -627,8 +628,8 @@ pub mod L {
     pub const MODEL_QWEN_ALIGN_SUMMARY: Str = Str::new("边界细到 10 ms", "10 ms boundaries");
     pub const MODEL_SENSEVOICE_SUMMARY: Str = Str::new("轻量，多语种", "Light and multilingual");
     pub const MODEL_FLUID_SUMMARY: Str = Str::new(
-        "欧洲语种广，时间轴自带",
-        "Broad European coverage, timings included",
+        "多语种，自带词级时间轴",
+        "Multilingual, built-in word timing",
     );
     pub const GUIDE_RESTART_SETUP: Str = Str::new("重新引导", "Rerun setup");
 
@@ -902,12 +903,11 @@ pub mod L {
         "What language do you transcribe most?",
     );
     pub const SETUP_LANG_HINT: Str = Str::new(
-        "设为新任务的默认识别语言；选欧洲语言时会自动推荐 Fluid Speech Pro。",
-        "Sets the default source language for new tasks; European languages automatically recommend Fluid Speech Pro.",
+        "设为新任务的默认识别语言；之后在队列里可按文件单独修改。",
+        "Sets the default source language for new tasks. You can override it per file in the queue.",
     );
-    pub const SETUP_MORE_EU_LANGS: Str =
-        Str::new("更多欧洲语言 (+18)", "More European languages (+18)");
-    pub const SETUP_LESS_EU_LANGS: Str = Str::new("收起更多欧洲语言", "Show fewer languages");
+    pub const SETUP_MORE_LANGS: Str = Str::new("更多语言 (+18)", "More languages (+18)");
+    pub const SETUP_LESS_LANGS: Str = Str::new("收起更多语言", "Show fewer languages");
     pub const SETUP_STEP_NAME_LANGUAGE: Str = Str::new("识别语言", "Language");
     pub const SETUP_STEP_NAME_FORMATS: Str = Str::new("字幕格式", "Output formats");
     pub const SETUP_STEP_NAME_ASR: Str = Str::new("转写模型", "Speech model");
@@ -964,8 +964,8 @@ pub mod L {
         "More accurate, for long audio, meetings and noisy rooms",
     );
     pub const SETUP_ASR_FLUID_DESC: Str = Str::new(
-        "25 种欧洲语言，时间轴自带，不用另装时间轴模型",
-        "25 European languages; timings come from the model itself, no aligner needed",
+        "支持 25 种语言，自带时间轴，不用另装时间轴模型",
+        "25 languages; timings come from the model itself, no aligner needed",
     );
     pub const SETUP_ALIGN_HINT: Str = Str::new(
         "用于为字幕生成精确时间轴；两个模型定位不同，可按使用习惯二选一。",

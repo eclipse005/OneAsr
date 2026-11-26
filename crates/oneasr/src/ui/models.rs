@@ -285,7 +285,7 @@ fn asr_family_card(
         }
         ModelId::FluidSpeechPro => {
             badges = badges
-                .child(fact_badge(t(L::MODELS_BADGE_25_EU), ink))
+                .child(fact_badge(t(L::MODELS_BADGE_25_LANGS), ink))
                 .child(fact_badge(t(L::MODELS_BADGE_NATIVE_TIMING), ink));
         }
         _ => {}
@@ -555,7 +555,7 @@ fn align_card(
         }
         ModelId::OmniAsrCtc300M => {
             badges = badges
-                .child(fact_badge(t(L::MODELS_BADGE_25_EU), ink))
+                .child(fact_badge(t(L::MODELS_BADGE_MULTI_LANG), ink))
                 .child(fact_badge(t(L::MODELS_BADGE_WHOLE_SCRIPT), ink));
         }
         _ => {}

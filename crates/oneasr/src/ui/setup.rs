@@ -536,18 +536,6 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .gap(px(space::S2))
         .max_w(px(760.0));
 
-    let auto_id = oneasr_core::lang::LANG_AUTO;
-    let auto_label = i18n::source_language_label(auto_id, ui);
-    grid = grid.child(
-        choice_pill(
-            &auto_label,
-            oneasr_core::lang::is_auto_language(selected),
-            &ink,
-        )
-        .on_click(
-            cx.listener(move |this, _: &ClickEvent, _, cx| this.setup_set_language(auto_id, cx)),
-        ),
-    );
     for lang in oneasr_core::lang::SOURCE_LANGUAGES {
         let active = lang.id == selected;
         let id = lang.id;
@@ -570,12 +558,12 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         ))
         .child(grid)
         .child(
-            btn::ghost("setup-more-eu-langs")
+            btn::ghost("setup-more-langs")
                 .small()
                 .label(if show_all_eu {
-                    t(L::SETUP_LESS_EU_LANGS)
+                    t(L::SETUP_LESS_LANGS)
                 } else {
-                    t(L::SETUP_MORE_EU_LANGS)
+                    t(L::SETUP_MORE_LANGS)
                 })
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.setup_toggle_more_eu_languages(cx)
