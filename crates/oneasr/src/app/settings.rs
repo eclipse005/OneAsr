@@ -105,6 +105,8 @@ impl SettingsState {
     }
 
     pub(crate) fn from_settings(settings: Settings) -> Self {
+        #[cfg(test)]
+        crate::app::pin_test_data_root();
         Self {
             snapshot: settings.clone(),
             current: settings,

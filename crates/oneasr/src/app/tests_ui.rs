@@ -10,26 +10,15 @@
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::Once;
 
     use gpui_kit::AppContext as _;
     use gpui_kit::TestAppContext;
 
-    use crate::app::OneAsrApp;
-
-    static DATA_ROOT: Once = Once::new();
+    use crate::app::{OneAsrApp, pin_test_data_root};
 
     /// 把所有测试固定到同一个临时数据目录。
-    ///
-    /// `set_data_root_override` 与 `data_root()` 都是进程级一次性设置，因此只能设一次；
-    /// 同进程内所有 UI 测试共享这个目录，互不干扰本机环境。
     fn pin_data_root() -> PathBuf {
-        let dir = std::env::temp_dir().join("oneasr-ui-tests");
-        DATA_ROOT.call_once(|| {
-            std::fs::create_dir_all(&dir).ok();
-            oneasr_core::set_data_root_override(dir.clone());
-        });
-        dir
+        pin_test_data_root()
     }
 
     /// 每个测试各自构造一个 App。

@@ -100,18 +100,27 @@ impl Drop for RunnerState {
 
 impl RunnerState {
     pub(crate) fn resume_hint_for(task: &Task, settings: &Settings) -> Option<String> {
+        Self::resume_hint_in(&oneasr_core::paths::data_dir(), task, settings)
+    }
+
+    fn resume_hint_in(
+        data_root: &std::path::Path,
+        task: &Task,
+        settings: &Settings,
+    ) -> Option<String> {
         let kind = if task.has_script() {
             oneasr_core::task::TaskKind::Transcript
         } else {
             oneasr_core::task::TaskKind::Transcribe
         };
-        let store = oneasr_core::task::WorkStore::open(
-            &oneasr_core::paths::data_dir(),
-            &task.path,
-            kind,
-            settings,
-        )
-        .ok()?;
+        // 按这一行真正开跑时的有效配置去匹配断点（行语言、挂文稿强制 CTC），
+        // 且走只读 `inspect`，绝不能在启动读提示时创建或清空任何工作目录。
+        let mut row = settings.clone();
+        row.language = task.language.clone();
+        if task.has_script() {
+            row.select_aligner_model(oneasr_core::ModelId::OmniAsrCtc300M);
+        }
+        let store = oneasr_core::task::WorkStore::inspect(data_root, &task.path, kind, &row)?;
         let progress = store.progress()?;
         if progress.aligned > 0 && progress.segments > 0 {
             return Some(crate::i18n::resume_hint(
@@ -756,5 +765,86 @@ mod tests {
             "删掉运行中的行后必须真正取消正在执行的 worker 会话"
         );
         assert!(runner.progress().is_some());
+    }
+
+    #[test]
+    fn resume_hint_uses_row_settings_and_never_wipes_on_mismatch() {
+        use oneasr_core::settings::Settings;
+        use oneasr_core::task::{
+            ChunkRecord, ChunkSegment, PlanRecord, Producer, StageKey, TaskKind, WorkStore,
+        };
+
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let root = TempDir(std::env::temp_dir().join(format!(
+            "oneasr-resume-hint-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        let _ = std::fs::remove_dir_all(&root.0);
+        std::fs::create_dir_all(&root.0).unwrap();
+        let source = root.0.join("sample.mp4");
+        std::fs::write(&source, b"media").unwrap();
+
+        let mut row_settings = Settings {
+            language: "en".into(),
+            ..Settings::default()
+        };
+        row_settings.select_asr_model(oneasr_core::ModelId::FluidSpeechPro);
+        let mut store = WorkStore::open(&root.0, &source, TaskKind::Transcribe, &row_settings)
+            .expect("open work");
+        store.save_plan(&PlanRecord {
+            duration_secs: 120.0,
+            chunk_sec: row_settings.chunk_target_seconds_clamped(),
+            chunks: vec![(0.0, 60.0), (60.0, 120.0)],
+            speech_segments: vec![(0.0, 120.0)],
+            multi_chunk: true,
+        });
+        assert!(store.commit_bytes(
+            StageKey::chunk(0),
+            &ChunkRecord {
+                i: 0,
+                segments: vec![ChunkSegment {
+                    start: 0.0,
+                    end: 60.0,
+                    text: "hello".into(),
+                    lang: "en".into(),
+                    words: None,
+                }],
+            },
+            &Producer::default(),
+        ));
+        let sentinel = store.dir().join("chunk_1.wav");
+        std::fs::write(&sentinel, b"in-flight").unwrap();
+
+        let row_task = Task::from_path(source.clone(), "en");
+
+        // 全局语言是 zh、而这一行本身是 en：读取恢复提示必须命中这一行的断点，
+        // 不能拿全局语言去比并把断点清掉。
+        let mut global_zh = row_settings.clone();
+        global_zh.language = "zh".into();
+        let hint = RunnerState::resume_hint_in(&root.0, &row_task, &global_zh);
+        assert!(
+            hint.is_some(),
+            "按行语言读恢复提示必须命中已有进度，不该被全局语言误杀"
+        );
+        assert!(sentinel.is_file(), "读恢复提示绝不能删掉工作目录里的文件");
+
+        // 即使当前模型与断点不一致，只读提示也只能返回 None，绝不能清空断点目录。
+        let mut different_model = row_settings.clone();
+        different_model.select_asr_model(oneasr_core::ModelId::Qwen3Asr06B);
+        assert!(
+            RunnerState::resume_hint_in(&root.0, &row_task, &different_model).is_none(),
+            "模型不一致时不应显示旧断点提示"
+        );
+        assert!(
+            sentinel.is_file(),
+            "模型不一致时读恢复提示绝不能清空既有工作目录"
+        );
     }
 }

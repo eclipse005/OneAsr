@@ -1058,6 +1058,26 @@ impl OneAsrApp {
 }
 
 #[cfg(test)]
+pub(crate) fn pin_test_data_root() -> PathBuf {
+    static DATA_ROOT: std::sync::Once = std::sync::Once::new();
+    let dir = std::env::temp_dir().join("oneasr-ui-tests");
+    DATA_ROOT.call_once(|| {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).ok();
+        // 放一份空 settings.json，阻止 Settings::load_with_report 退回读取
+        // 仓库根目录（install_settings_path）里的真实用户配置。
+        let _ = std::fs::write(dir.join("settings.json"), b"{}");
+        oneasr_core::set_data_root_override(dir.clone());
+    });
+    assert_eq!(
+        oneasr_core::paths::data_dir(),
+        dir,
+        "测试必须固定在临时数据目录，绝不能落到仓库根目录"
+    );
+    dir
+}
+
+#[cfg(test)]
 mod tests_ui;
 
 #[cfg(test)]

@@ -323,7 +323,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
         export,
     );
 
-    let work = WorkStore::open(&data_root, &input_path, TaskKind::Transcribe, &settings).ok();
+    let work = WorkStore::inspect(&data_root, &input_path, TaskKind::Transcribe, &settings);
     let timing = work
         .as_ref()
         .map(oneasr_core::accumulated_timing)
@@ -1660,7 +1660,7 @@ fn run_align(args: &[String]) -> Result<(), i32> {
         &mut sink,
         export,
     );
-    let work = WorkStore::open(&data_root, &audio, TaskKind::Transcript, &settings).ok();
+    let work = WorkStore::inspect(&data_root, &audio, TaskKind::Transcript, &settings);
     let timing = work
         .as_ref()
         .map(oneasr_core::accumulated_timing)

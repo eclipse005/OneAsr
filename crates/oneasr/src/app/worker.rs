@@ -255,7 +255,7 @@ impl JobExecutor for CoreExecutor {
             }
         };
 
-        let work = WorkStore::open(&data_root, &source, job.task_kind(), settings).ok();
+        let work = WorkStore::inspect(&data_root, &source, job.task_kind(), settings);
         let timing = work
             .as_ref()
             .map(oneasr_core::accumulated_timing)

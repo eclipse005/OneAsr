@@ -227,17 +227,23 @@ fn nonempty(value: &Option<OsString>) -> Option<&OsString> {
 }
 
 pub fn set_data_root_override(dir: impl Into<PathBuf>) {
-    let _ = DATA_ROOT_OVERRIDE.set(dir.into());
+    let _ = DATA_ROOT_OVERRIDE.set(Ok(DataRoot {
+        path: dir.into(),
+        source: DataRootSource::Explicit,
+    }));
 }
 
 fn explicit_data_dir() -> Option<PathBuf> {
-    DATA_ROOT_OVERRIDE
-        .get()
-        .cloned()
-        .or_else(|| env_var(DATA_ROOT_ENV).map(PathBuf::from))
+    env_var(DATA_ROOT_ENV).map(PathBuf::from)
 }
 
 pub fn data_root() -> &'static Result<DataRoot, DataRootError> {
+    // 显式覆写始终优先于延迟探测的默认根：即使其它并行单测更早调用了
+    // `Settings::default()` 初始化 `ROOT`，测试入口调用 `set_data_root_override`
+    // 后仍必须立刻接管，绝不能静默落回仓库根目录污染真实配置与队列。
+    if let Some(root) = DATA_ROOT_OVERRIDE.get() {
+        return root;
+    }
     static ROOT: OnceLock<Result<DataRoot, DataRootError>> = OnceLock::new();
     ROOT.get_or_init(|| {
         let install = crate::model::resolve_app_root_dir();
@@ -309,7 +315,7 @@ pub fn redact_home(text: &str) -> String {
     }
 }
 
-static DATA_ROOT_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+static DATA_ROOT_OVERRIDE: OnceLock<Result<DataRoot, DataRootError>> = OnceLock::new();
 
 #[cfg(test)]
 mod tests {

@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::engine::{
@@ -125,6 +126,7 @@ impl EngineProvider for FakeProvider {
             fail_chunk: self.asr_fail_chunk,
             cancel_after: self.asr_cancel_after.clone(),
             native_words: self.native_words.clone(),
+            seen: AtomicUsize::new(0),
         }))
     }
 
@@ -171,6 +173,7 @@ struct FakeAsr {
     fail_chunk: Option<usize>,
     cancel_after: Option<(crate::asr::CancelToken, usize)>,
     native_words: Option<Vec<AlignedToken>>,
+    seen: AtomicUsize,
 }
 
 const FAKE_DEGENERATE_RAW: &str = "lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower lower ";
@@ -242,14 +245,15 @@ impl AsrEngine for FakeAsr {
         }
         let mut out = Vec::with_capacity(items.len());
         for (i, req) in items.iter().copied().enumerate() {
+            let ordinal = self.seen.fetch_add(1, Ordering::Relaxed);
             if let Some((token, after)) = &self.cancel_after
-                && i >= *after
+                && ordinal >= *after
             {
                 token.cancel();
             }
             let result = if should_stop() {
                 Err(crate::engine::cancelled())
-            } else if self.fail_chunk == Some(i) {
+            } else if self.fail_chunk == Some(ordinal) {
                 Err(EngineError::new("fake asr failure"))
             } else {
                 self.transcribe(req)

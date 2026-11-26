@@ -417,6 +417,14 @@ fn remove_owned_wavs(paths: &[PathBuf], master: &Path) {
     }
 }
 
+fn materialize_group_size(width: usize) -> usize {
+    if width <= 1 {
+        1
+    } else {
+        (width * 4).clamp(8, 32)
+    }
+}
+
 fn chunk_transcript(segment: ChunkSegment) -> ChunkTranscript {
     ChunkTranscript {
         start_sec: segment.start,
@@ -1248,7 +1256,9 @@ impl<'a> Pipeline<'a> {
         };
         // 一次材料化多少段，和"同时解码几段"是两件事：槽位空了要能从后面补，
         // 组太小就没有可补的；组太大则一次切太多 wav、白占一会儿磁盘。
-        let take = (width * 4).clamp(8, 32);
+        // 宽度为 1（Fluid、CPU 或批大小=1）时本来就是逐段顺序解码，不存在空槽补位，
+        // 一次只切当前这一段，避免 8 份临时 wav 悬在盘上，取消时也不白切后面的段。
+        let take = materialize_group_size(width);
         let mut empty_chunks: Vec<usize> = Vec::new();
         let mut settled = resumed;
 
@@ -2651,5 +2661,14 @@ mod tests {
         assert!(zh.contains("CPU"), "{zh}");
         assert!(en.contains("CPU"), "{en}");
         assert_ne!(zh, en);
+    }
+
+    #[test]
+    fn single_width_decode_materializes_one_chunk_at_a_time() {
+        assert_eq!(materialize_group_size(0), 1);
+        assert_eq!(materialize_group_size(1), 1);
+        assert_eq!(materialize_group_size(2), 8);
+        assert_eq!(materialize_group_size(4), 16);
+        assert_eq!(materialize_group_size(16), 32);
     }
 }

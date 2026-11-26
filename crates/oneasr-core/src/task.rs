@@ -153,6 +153,31 @@ pub struct WorkStore {
     committed: BTreeMap<StageKey, JournalEntry>,
 }
 
+fn build_manifest(
+    data_root: &Path,
+    source: &Path,
+    kind: TaskKind,
+    settings: &Settings,
+) -> (PathBuf, Manifest) {
+    let identity = source_identity(source);
+    let manifest = Manifest {
+        v: 1,
+        kind,
+        source: identity.source.clone(),
+        size: identity.size,
+        mtime: identity.mtime,
+        duration_secs: None,
+        chunk_sec: settings.chunk_target_seconds_clamped(),
+        language: settings.language.clone(),
+        asr_model: settings.selected_asr_id().as_str().to_owned(),
+        aligner_model: settings.selected_aligner_id().as_str().to_owned(),
+        fluid_clean_mode: settings.fluid_clean_mode && settings.asr_supports_clean_mode(),
+        uses_native_timestamps: settings.uses_native_timestamps(),
+    };
+    let dir = work_root(data_root).join(format!("{}-{}", media_stem(source), identity.hash));
+    (dir, manifest)
+}
+
 impl WorkStore {
     pub fn open(
         data_root: &Path,
@@ -160,22 +185,7 @@ impl WorkStore {
         kind: TaskKind,
         settings: &Settings,
     ) -> Result<Self, AsrError> {
-        let identity = source_identity(source);
-        let manifest = Manifest {
-            v: 1,
-            kind,
-            source: identity.source.clone(),
-            size: identity.size,
-            mtime: identity.mtime,
-            duration_secs: None,
-            chunk_sec: settings.chunk_target_seconds_clamped(),
-            language: settings.language.clone(),
-            asr_model: settings.selected_asr_id().as_str().to_owned(),
-            aligner_model: settings.selected_aligner_id().as_str().to_owned(),
-            fluid_clean_mode: settings.fluid_clean_mode && settings.asr_supports_clean_mode(),
-            uses_native_timestamps: settings.uses_native_timestamps(),
-        };
-        let dir = work_root(data_root).join(format!("{}-{}", media_stem(source), identity.hash));
+        let (dir, manifest) = build_manifest(data_root, source, kind, settings);
         fs::create_dir_all(&dir)?;
 
         let mut store = Self {
@@ -198,6 +208,40 @@ impl WorkStore {
         store.write_manifest();
         store.committed = store.read_journal();
         Ok(store)
+    }
+
+    /// 只读检查现有断点目录：绝不创建目录、绝不改写 `manifest.json`、绝不清空旧断点。
+    ///
+    /// 启动恢复提示和任务收尾读累计耗时必须走这里而不是 `open`：
+    /// 一旦输入指纹不匹配（或目录尚不存在），只返回 `None`，绝不会把另一组设置或
+    /// 正在执行的任务目录直接 `remove_dir_all` 掉。
+    pub fn inspect(
+        data_root: &Path,
+        source: &Path,
+        kind: TaskKind,
+        settings: &Settings,
+    ) -> Option<Self> {
+        let (dir, mut manifest) = build_manifest(data_root, source, kind, settings);
+        if !dir.is_dir() {
+            return None;
+        }
+        let probe = Self {
+            dir,
+            manifest: manifest.clone(),
+            committed: BTreeMap::new(),
+        };
+        let existing = probe.read_manifest()?;
+        if !existing.same_inputs(&manifest) {
+            return None;
+        }
+        manifest.duration_secs = existing.duration_secs;
+        let mut store = Self {
+            dir: probe.dir,
+            manifest,
+            committed: BTreeMap::new(),
+        };
+        store.committed = store.read_journal();
+        Some(store)
     }
 
     pub fn dir(&self) -> &Path {
@@ -944,6 +988,53 @@ mod tests {
             0,
             "外挂对齐时换对齐模型必须作废"
         );
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn inspect_is_read_only_and_never_wipes_mismatched_work_dir() {
+        let root = temp_dir("inspect_read_only");
+        let source = source_file(&root);
+        let native = Settings {
+            asr_model: crate::model::FLUID_SPEECH_PRO.into(),
+            fluid_native_timestamps: true,
+            language: "en".into(),
+            ..Settings::default()
+        };
+
+        // 目录还不存在时，只读检查返回 None 且不能悄悄建出目录。
+        assert!(
+            WorkStore::inspect(&root, &source, TaskKind::Transcribe, &native).is_none(),
+            "没有断点目录时 inspect 必须返回 None"
+        );
+        assert!(
+            !work_root(&root).exists(),
+            "inspect 绝不能为不存在的断点创建 work 目录"
+        );
+
+        let mut store = WorkStore::open(&root, &source, TaskKind::Transcribe, &native).unwrap();
+        store.commit_bytes(StageKey::chunk(0), &chunk(0), &Producer::default());
+        let sentinel = store.dir().join("chunk_5.wav");
+        fs::write(&sentinel, b"active-chunk").unwrap();
+
+        // 指纹不匹配时（例如另一组设置切了开关），inspect 只能返回 None，
+        // 绝不能删掉正在运行或旧设置留下的工作目录。
+        let mut mismatched = native.clone();
+        mismatched.fluid_native_timestamps = false;
+        assert!(
+            WorkStore::inspect(&root, &source, TaskKind::Transcribe, &mismatched).is_none(),
+            "指纹不一致时 inspect 必须返回 None"
+        );
+        assert!(
+            sentinel.is_file(),
+            "inspect 绝不能清空不匹配的断点目录或里面的临时 chunk wav"
+        );
+
+        // 指纹一致时，原有断点完好无损并能正常读回。
+        let intact = WorkStore::inspect(&root, &source, TaskKind::Transcribe, &native)
+            .expect("匹配设置应读回完好断点");
+        assert_eq!(intact.committed_count(StageName::Chunk), 1);
 
         fs::remove_dir_all(&root).unwrap();
     }
