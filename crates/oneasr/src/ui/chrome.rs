@@ -32,7 +32,21 @@ pub fn titlebar(cx: &App) -> impl IntoElement {
 }
 
 fn product_mark(ink: &Ink) -> Div {
-    let bar = |h: f32| div().w(px(2.0)).h(px(h)).rounded(px(1.0)).bg(ink.surface);
+    // 标题栏是浅底，不再套色块。1 用正文色，比例跟 app icon 一致。
+    const TILE: f32 = 20.0;
+    const K: f32 = TILE / 256.0 * 0.853;
+    const OX: f32 = 21.38 * TILE / 256.0;
+    const OY: f32 = 18.81 * TILE / 256.0;
+    let part = |x0: f32, y0: f32, x1: f32, y1: f32, r: f32| {
+        div()
+            .absolute()
+            .left(px(OX + x0 * K))
+            .top(px(OY + y0 * K))
+            .w(px((x1 - x0) * K))
+            .h(px((y1 - y0) * K))
+            .rounded(px(r * K))
+            .bg(ink.fg)
+    };
 
     div()
         .flex()
@@ -40,17 +54,12 @@ fn product_mark(ink: &Ink) -> Div {
         .gap(px(space::S1))
         .child(
             div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(2.0))
-                .w(px(20.0))
-                .h(px(20.0))
-                .rounded(px(radius::CONTROL))
-                .bg(ink.accent)
-                .child(bar(5.0))
-                .child(bar(10.0))
-                .child(bar(7.0)),
+                .relative()
+                .w(px(TILE))
+                .h(px(TILE))
+                .child(part(82.0, 40.0, 128.0, 204.0, 8.0))
+                .child(part(38.0, 40.0, 128.0, 80.0, 14.0))
+                .child(part(38.0, 176.0, 212.0, 204.0, 14.0)),
         )
         .child(
             div()

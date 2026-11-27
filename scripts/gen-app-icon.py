@@ -1,4 +1,7 @@
-"""OneAsr app icon — 3 thick bars on teal squircle (taskbar-safe).
+"""OneAsr app icon — ink Caption 1 on a white squircle (taskbar-safe).
+
+The 1 is a stem, a top flag, and a foot that runs out as the caption line.
+Coordinates are a 256 canvas, placed with a small upward nudge.
 
 Run: python scripts/gen-app-icon.py
 """
@@ -14,44 +17,40 @@ from PIL import Image, ImageDraw
 OUT = Path(__file__).resolve().parents[1] / "assets" / "icons"
 OUT.mkdir(parents=True, exist_ok=True)
 
-TEAL = (15, 118, 110, 255)  # #0f766e
+INK = (17, 17, 17, 255)  # #111111
 WHITE = (255, 255, 255, 255)
 SIZES = [16, 24, 32, 48, 64, 128, 256]
 
 
+# symbol.svg lives on a 256 canvas. This is how that canvas sits on the tile:
+# scale 0.853, then a small upward nudge (optical centre).
+PLACE_X = 21.38
+PLACE_Y = 18.81
+PLACE_SCALE = 0.853
+
+
 def draw_logo(size: int) -> Image.Image:
-    """Three thick rounded bars on a solid teal rounded square."""
+    """Caption 1 in ink on a solid white rounded square."""
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
 
     corner = max(2, round(size * 0.22))
-    d.rounded_rectangle((0, 0, size - 1, size - 1), radius=corner, fill=TEAL)
+    d.rounded_rectangle((0, 0, size - 1, size - 1), radius=corner, fill=WHITE)
 
-    inset = size * 0.22
-    area_l, area_t = inset, inset
-    area_r, area_b = size - inset, size - inset
-    area_w = area_r - area_l
-    area_h = area_b - area_t
+    def at(v: float, origin: float) -> float:
+        return (origin + v * PLACE_SCALE) * size / 256
 
-    n = 3
-    heights = (0.48, 1.0, 0.62)
-    bar_w = area_w * 0.22
-    gap = (area_w - n * bar_w) / (n - 1)
-    mid_y = (area_t + area_b) / 2
+    def bar(x0: float, y0: float, x1: float, y1: float, r: float) -> None:
+        left, top = at(x0, PLACE_X), at(y0, PLACE_Y)
+        right, bot = at(x1, PLACE_X), at(y1, PLACE_Y)
+        rad = min(r * PLACE_SCALE * size / 256, (right - left) / 2, (bot - top) / 2)
+        d.rounded_rectangle((left, top, right, bot), radius=max(0.0, rad), fill=INK)
 
-    for i, h_ratio in enumerate(heights):
-        bh = area_h * h_ratio
-        if size <= 24:
-            bh = max(bh, size * 0.28)
-        x0 = area_l + i * (bar_w + gap)
-        y0 = mid_y - bh / 2
-        y1 = mid_y + bh / 2
-        d.rounded_rectangle(
-            (x0, y0, x0 + bar_w, y1),
-            radius=bar_w / 2,
-            fill=WHITE,
-        )
-
+    # Stem, then the flag and the foot. Overlap hides the rounded corners
+    # where the three parts join, so the silhouette stays one piece.
+    bar(82, 40, 128, 204, 8)
+    bar(38, 40, 128, 80, 14)
+    bar(38, 176, 212, 204, 14)
     return img
 
 
