@@ -1349,6 +1349,7 @@ fn cmd_render(args: &[String]) -> Result<(), i32> {
             srt: want_srt,
             ass: want_ass,
             beautify: false,
+            min_cue_duration_ms: None,
         },
     )
     .map_err(|e| {

@@ -36,6 +36,7 @@ pub(super) fn merge_watchability_spans(
     spans: &[(usize, usize)],
     profile: &dyn LanguageProfile,
     preset: SubtitleLengthPreset,
+    hard_boundaries: &std::collections::HashSet<usize>,
 ) -> Vec<(usize, usize)> {
     if spans.len() < 2 || words.is_empty() {
         return spans.to_vec();
@@ -53,6 +54,38 @@ pub(super) fn merge_watchability_spans(
     let hard_limit = f64::from(profile.source_limit(preset));
     let char_limit = profile.source_char_limit(preset);
 
+    // 先按硬边界切成物理独立的段；Pass1 与 Pass2 都只在段内工作。
+    // 不能只在合并处判断 left.end：flash 三段连吸会把一个短句吞进再前一个
+    // cue，中间任何一段硬界都必须让这种连吸断开。
+    let mut out: Vec<Cue> = Vec::with_capacity(cues.len());
+    let mut segment: Vec<Cue> = Vec::new();
+    for cue in cues {
+        segment.push(cue);
+        if hard_boundaries.contains(&cue.end) {
+            out.extend(merge_segment(
+                words,
+                std::mem::take(&mut segment),
+                hard_limit,
+                char_limit,
+                profile,
+            ));
+        }
+    }
+    if !segment.is_empty() {
+        out.extend(merge_segment(
+            words, segment, hard_limit, char_limit, profile,
+        ));
+    }
+    out.into_iter().map(|c| (c.start, c.end)).collect()
+}
+
+fn merge_segment(
+    words: &[WordTokenDto],
+    cues: Vec<Cue>,
+    hard_limit: f64,
+    char_limit: f64,
+    profile: &dyn LanguageProfile,
+) -> Vec<Cue> {
     let mut pass1: Vec<Cue> = Vec::with_capacity(cues.len());
     let mut i = 0usize;
     while i < cues.len() {
@@ -70,9 +103,7 @@ pub(super) fn merge_watchability_spans(
             i += 1;
         }
     }
-
-    let absorbed = absorb_flash(words, pass1, hard_limit, char_limit, profile);
-    absorbed.into_iter().map(|c| (c.start, c.end)).collect()
+    absorb_flash(words, pass1, hard_limit, char_limit, profile)
 }
 
 fn merge_pair(left: Cue, right: Cue) -> Cue {
@@ -162,11 +193,6 @@ fn can_merge(
     if pair_dur > ORPHAN_MERGE_BUDGET_SEC {
         return false;
     }
-    let left_text = cue_text(words, left);
-    if is_closed_sentence_pair(words, left, right, profile, &left_text) {
-        return false;
-    }
-
     let right_orphan =
         is_orphan_tail(words, right, profile) && !is_orphan_tail(words, left, profile);
     if right_orphan {
@@ -301,10 +327,6 @@ fn can_flash_merge(
     if cue_end(words, right) - cue_start(words, left) > MERGE_BUDGET_SEC {
         return false;
     }
-    let left_text = cue_text(words, left);
-    if is_closed_sentence_pair(words, left, right, profile, &left_text) {
-        return false;
-    }
     let last_word = words[left.end].word.as_str();
     let first_right = words[right.start].word.as_str();
     let next2 = words
@@ -403,49 +425,6 @@ fn absorb_flash(
         i += 1;
     }
     out
-}
-
-fn is_closed_sentence_pair(
-    words: &[WordTokenDto],
-    left: Cue,
-    right: Cue,
-    profile: &dyn LanguageProfile,
-    left_text: &str,
-) -> bool {
-    let Some(last) = left_text.chars().last() else {
-        return false;
-    };
-    if !is_sentence_close_char(last) {
-        return false;
-    }
-    // Comma-ended discourse / dangling lead-ins (`The truth is,` /
-    // `Well, like other foods,`) are not finished sentences — allow merge.
-    if matches!(last, ',' | '，' | '、')
-        && (is_discourse_marker_text(left_text)
-            || text_looks_like_dangling_leadin(left_text, profile))
-    {
-        return false;
-    }
-    if is_short_interjection(words, left, profile) {
-        return false;
-    }
-    let right_units = cue_units(words, right, profile);
-    let afterthought =
-        right_units > 0.0 && right_units <= if profile.is_char_based() { 4.0 } else { 2.0 };
-    if afterthought || is_short_interjection(words, right, profile) {
-        return false;
-    }
-    true
-}
-
-fn is_short_interjection(words: &[WordTokenDto], cue: Cue, profile: &dyn LanguageProfile) -> bool {
-    let units = cue_units(words, cue, profile);
-    let max = if profile.is_char_based() { 6.0 } else { 2.0 };
-    if units <= 0.0 || units > max {
-        return false;
-    }
-    let text = cue_text(words, cue);
-    is_discourse_marker_text(&text) || text.chars().last().is_some_and(is_sentence_close_char)
 }
 
 fn is_orphan_tail(words: &[WordTokenDto], cue: Cue, profile: &dyn LanguageProfile) -> bool {
@@ -561,13 +540,6 @@ fn pair_exceeds_caps(
     false
 }
 
-fn is_sentence_close_char(ch: char) -> bool {
-    matches!(
-        ch,
-        '.' | '!' | '?' | ';' | '。' | '！' | '？' | '；' | '，' | '、' | ','
-    )
-}
-
 fn cue_text(words: &[WordTokenDto], cue: Cue) -> String {
     join_words(words[cue.start..=cue.end].iter().map(|w| w.word.as_str()))
 }
@@ -624,13 +596,18 @@ mod tests {
         ]);
         let spans = vec![(0usize, 15), (16, 18)];
         let profile = super::super::profile::profile_for_lang("en");
-        let merged =
-            merge_watchability_spans(&words, &spans, &*profile, SubtitleLengthPreset::Standard);
+        let merged = merge_watchability_spans(
+            &words,
+            &spans,
+            &*profile,
+            SubtitleLengthPreset::Standard,
+            &std::collections::HashSet::new(),
+        );
         assert_eq!(merged, vec![(0, 18)]);
     }
 
     #[test]
-    fn period_blocks_orphan_merge_unless_afterthought() {
+    fn period_blocks_orphan_merge() {
         let mut words: Vec<WordTokenDto> = (0..7)
             .map(|i| timed("word", i as f64 * 0.25, i as f64 * 0.25 + 0.2))
             .collect();
@@ -642,13 +619,19 @@ mod tests {
         ]);
         let spans = vec![(0usize, 7), (8, 10)];
         let profile = super::super::profile::profile_for_lang("en");
-        let merged =
-            merge_watchability_spans(&words, &spans, &*profile, SubtitleLengthPreset::Standard);
+        let hard = std::collections::HashSet::from([7usize]);
+        let merged = merge_watchability_spans(
+            &words,
+            &spans,
+            &*profile,
+            SubtitleLengthPreset::Standard,
+            &hard,
+        );
         assert_eq!(merged.len(), 2);
     }
 
     #[test]
-    fn okay_interjection_glues_to_next_line() {
+    fn okay_period_is_a_hard_boundary_but_okay_comma_glues_forward() {
         let words = vec![
             timed("Okay.", 0.0, 0.2),
             timed("You", 0.28, 0.5),
@@ -658,9 +641,80 @@ mod tests {
         ];
         let spans = vec![(0usize, 0), (1, 4)];
         let profile = super::super::profile::profile_for_lang("en");
-        let merged =
-            merge_watchability_spans(&words, &spans, &*profile, SubtitleLengthPreset::Standard);
-        assert_eq!(merged, vec![(0, 4)]);
+        let hard = std::collections::HashSet::from([0usize]);
+        let merged = merge_watchability_spans(
+            &words,
+            &spans,
+            &*profile,
+            SubtitleLengthPreset::Standard,
+            &hard,
+        );
+        assert_eq!(merged, spans, "句号结尾的 Okay. 必须独立成句");
+
+        // 逗号引导语不是完整句，仍然允许向后吸附。
+        let mut comma_words = words.clone();
+        comma_words[0].word = "Okay,".to_string();
+        let merged_comma = merge_watchability_spans(
+            &comma_words,
+            &spans,
+            &*profile,
+            SubtitleLengthPreset::Standard,
+            &std::collections::HashSet::new(),
+        );
+        assert_eq!(merged_comma, vec![(0, 4)], "Okay, 应保留向后吸附");
+    }
+
+    /// 无句末标点的硬边界也必须物理隔离，不能依赖字符级判断。
+    #[test]
+    fn hard_boundary_without_terminal_punctuation_is_respected() {
+        let words = vec![
+            timed("他", 0.0, 0.2),
+            timed("说”", 0.25, 0.45),
+            timed("对", 0.5, 0.7),
+        ];
+        let spans = vec![(0usize, 1), (2, 2)];
+        let profile = super::super::profile::profile_for_lang("zh");
+        let hard = std::collections::HashSet::from([1usize]);
+        let merged = merge_watchability_spans(
+            &words,
+            &spans,
+            &*profile,
+            SubtitleLengthPreset::Standard,
+            &hard,
+        );
+        assert_eq!(merged, spans, "硬边界不靠标点也要挡住回粘");
+    }
+
+    /// 三段连吸（prev + 两个短句）不能跨硬边界吞掉中间两段。
+    #[test]
+    fn flash_chain_does_not_cross_hard_boundary() {
+        let words = vec![
+            timed("prev", 0.0, 0.3),
+            timed("短一", 0.32, 0.52),
+            timed("短二", 0.54, 0.74),
+        ];
+        let spans = vec![(0usize, 0), (1, 1), (2, 2)];
+        let profile = super::super::profile::profile_for_lang("zh");
+        // prev 与短一之间、短一与短二之间都是硬边界：三段连吸必须逐段断开。
+        let hard = std::collections::HashSet::from([0usize, 1usize]);
+        let merged = merge_watchability_spans(
+            &words,
+            &spans,
+            &*profile,
+            SubtitleLengthPreset::Standard,
+            &hard,
+        );
+        assert_eq!(merged, spans, "flash 三段连吸不得跨硬边界");
+
+        // 对照：没有硬边界时确实会三段连吸成一条，证明测试不是假绿。
+        let soft = merge_watchability_spans(
+            &words,
+            &spans,
+            &*profile,
+            SubtitleLengthPreset::Standard,
+            &std::collections::HashSet::new(),
+        );
+        assert_eq!(soft, vec![(0, 2)], "无硬界时三段应连吸");
     }
 
     #[test]
@@ -675,8 +729,13 @@ mod tests {
         ];
         let spans = vec![(0usize, 1), (2, 5)];
         let profile = super::super::profile::profile_for_lang("ja");
-        let merged =
-            merge_watchability_spans(&words, &spans, &*profile, SubtitleLengthPreset::Standard);
+        let merged = merge_watchability_spans(
+            &words,
+            &spans,
+            &*profile,
+            SubtitleLengthPreset::Standard,
+            &std::collections::HashSet::new(),
+        );
         assert_eq!(merged.len(), 2, "です must not reglue: {merged:?}");
     }
 
@@ -692,8 +751,13 @@ mod tests {
         ];
         let spans = vec![(0usize, 1), (2, 5)];
         let profile = super::super::profile::profile_for_lang("ja");
-        let merged =
-            merge_watchability_spans(&words, &spans, &*profile, SubtitleLengthPreset::Standard);
+        let merged = merge_watchability_spans(
+            &words,
+            &spans,
+            &*profile,
+            SubtitleLengthPreset::Standard,
+            &std::collections::HashSet::new(),
+        );
         assert_eq!(merged.len(), 2, "はい turn must not reglue: {merged:?}");
     }
 
@@ -732,6 +796,7 @@ mod tests {
             &[(0, 2), (3, words.len() - 1)],
             profile.as_ref(),
             SubtitleLengthPreset::Standard,
+            &std::collections::HashSet::new(),
         );
         assert_eq!(
             spans.len(),
@@ -746,8 +811,13 @@ mod tests {
         // w(8) starts at 4.0s, w(1) ends at 0.8 — gap >> 0.8s
         let spans = vec![(0usize, 1), (2, 2)];
         let profile = super::super::profile::profile_for_lang("en");
-        let merged =
-            merge_watchability_spans(&words, &spans, &*profile, SubtitleLengthPreset::Standard);
+        let merged = merge_watchability_spans(
+            &words,
+            &spans,
+            &*profile,
+            SubtitleLengthPreset::Standard,
+            &std::collections::HashSet::new(),
+        );
         assert_eq!(merged.len(), 2);
     }
 }

@@ -1626,6 +1626,7 @@ impl<'a> Pipeline<'a> {
                 srt: self.settings.output_srt,
                 ass: self.settings.output_ass,
                 beautify: self.settings.subtitle_beautify,
+                min_cue_duration_ms: None,
             },
         )
         .map_err(AsrError::Other)?;
