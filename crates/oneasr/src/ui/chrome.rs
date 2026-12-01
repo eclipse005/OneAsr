@@ -404,7 +404,7 @@ mod tests {
     #[test]
     fn live_download_notices_keep_a_stable_animation_id() {
         let a = Notice::live("download", "Fluid Speech Pro · 58%");
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        std::thread::sleep(std::time::Duration::from_micros(2_000));
         let b = Notice::live("download", "Fluid Speech Pro · 59%");
 
         let (id_a, _) = status_anim_spec(false, Some(&a));
