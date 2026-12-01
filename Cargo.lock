@@ -5780,8 +5780,8 @@ dependencies = [
 
 [[package]]
 name = "qwen3-aligner-wgpu"
-version = "0.1.0"
-source = "git+https://github.com/eclipse005/qwen3-aligner-wgpu.git?rev=fa347397dbf4d9f3030215510be826134a3a50c6#fa347397dbf4d9f3030215510be826134a3a50c6"
+version = "0.1.1"
+source = "git+https://github.com/eclipse005/qwen3-aligner-wgpu.git?rev=cc7260a72823e7f1c41afc5dddbb092a0ac811cc#cc7260a72823e7f1c41afc5dddbb092a0ac811cc"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -5807,8 +5807,8 @@ dependencies = [
 
 [[package]]
 name = "qwen3-asr-wgpu"
-version = "0.3.0"
-source = "git+https://github.com/eclipse005/qwen3-asr-wgpu.git?rev=e776415137ca7ba18c6425c6b7b59f645a9b055e#e776415137ca7ba18c6425c6b7b59f645a9b055e"
+version = "0.3.1"
+source = "git+https://github.com/eclipse005/qwen3-asr-wgpu.git?rev=f09b844bf04c51cd94ad9044f22ea1d7e0aa18b3#f09b844bf04c51cd94ad9044f22ea1d7e0aa18b3"
 dependencies = [
  "anyhow",
  "bytemuck",
