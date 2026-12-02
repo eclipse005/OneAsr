@@ -2,7 +2,7 @@ use gpui_kit::ElementId;
 use gpui_kit::component::button::{Button, ButtonVariants};
 
 pub(crate) fn primary(id: impl Into<ElementId>) -> Button {
-    Button::new(id).secondary()
+    Button::new(id).primary()
 }
 
 pub(crate) fn secondary(id: impl Into<ElementId>) -> Button {

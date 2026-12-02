@@ -5,7 +5,7 @@ use gpui_kit::component::{Icon, Sizable, Size as CompSize, TitleBar};
 use gpui_kit::*;
 
 use crate::design::tokens::{fs, radius, size, space};
-use crate::design::{Ink, ink};
+use crate::design::{Ink, ink, motion};
 use crate::i18n::{L, t};
 use crate::ui::btn;
 
@@ -127,32 +127,47 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         .child(div().h(px(space::S3)))
 }
 
-fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Stateful<Div> {
+fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let ink = ink(cx);
     let active = app.screen == screen;
-    let bg = if active { ink.accent_soft } else { ink.bg };
     let fg = if active { ink.accent_fg } else { ink.muted };
     let weight = if active {
         FontWeight(500.0)
     } else {
         FontWeight(400.0)
     };
+    let queue_count = (screen == Screen::Queue)
+        .then_some(app.tasks().len())
+        .filter(|count| *count > 0)
+        .unwrap_or(0);
+    let missing_model = screen == Screen::Models
+        && app
+            .start_blocker()
+            .is_some_and(|reason| crate::i18n::is_model_reason(&reason));
+    let aria_label = if missing_model {
+        format!("{} · {}", screen.nav_label(), t(L::ENGINE_NO_MODEL))
+    } else {
+        screen.nav_label().to_owned()
+    };
+    let anim_id = ElementId::Name(format!("nav-{}", screen.nav_id()).into());
+    let from_bg = if active { ink.bg } else { ink.accent_soft };
+    let to_bg = if active { ink.accent_soft } else { ink.bg };
 
     let item = div()
-        .id(screen.nav_label())
+        .id(ElementId::Name(format!("nav-{}", screen.nav_id()).into()))
+        .relative()
         .h(px(size::NAV_ROW))
         .mb(px(2.0))
         .px(px(space::S2))
         .flex()
         .items_center()
         .rounded(px(radius::CONTROL))
-        .bg(bg)
         .text_size(px(fs::BODY))
         .font_weight(weight)
         .text_color(fg)
         .role(Role::Button)
-        .aria_label(screen.nav_label())
-        .accessibility_id(format!("nav-{}", screen.nav_label()))
+        .aria_label(aria_label)
+        .accessibility_id(format!("nav-{}", screen.nav_id()))
         .aria_selected(active)
         .tab_index(0)
         .focus_visible(|style| {
@@ -177,11 +192,51 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> Sta
         }))
         .child(screen.nav_label());
 
-    if active {
+    let item = if active {
         item
     } else {
         item.hover(|s| s.bg(ink.hover))
-    }
+    };
+
+    let item = if queue_count > 0 {
+        item.child(
+            div()
+                .absolute()
+                .top(px(space::S1))
+                .right(px(space::S1))
+                .min_w(px(18.0))
+                .h(px(18.0))
+                .px(px(space::S1))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(ink.surface)
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .font_features(crate::design::tabular())
+                .child(queue_count.to_string()),
+        )
+    } else {
+        item
+    };
+
+    let item = if missing_model {
+        item.child(
+            div()
+                .absolute()
+                .right(px(space::S2))
+                .size(px(6.0))
+                .rounded_full()
+                .bg(ink.warn),
+        )
+    } else {
+        item
+    };
+
+    item.with_animation(anim_id, motion::enter(motion::DUR_MICRO), move |this, p| {
+        this.bg(from_bg.blend(to_bg.alpha(p)))
+    })
 }
 
 pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
@@ -340,7 +395,7 @@ fn dirty_action(cx: &mut Context<OneAsrApp>) -> impl IntoElement {
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.go_dirty_target(window, cx)))
 }
 
-fn engines(app: &OneAsrApp, ink: &Ink) -> Div {
+pub(crate) fn engines(app: &OneAsrApp, ink: &Ink) -> Div {
     let (asr, align) = app.engine_status();
     let (asr_resident, align_resident) = app.resident();
     // 自带时间轴的路线里出时间轴的是 ASR 自己，驻留状态也跟着它读：

@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use crate::app::{DownloadTarget, OneAsrApp, hotword_group_is_default};
 use crate::design::ink;
-use crate::design::tokens::{fs, radius, size, space};
+use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
@@ -75,7 +75,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         let mut view = div()
             .flex_1()
             .w_full()
-            .max_w(px(size::PAGE_MAX))
+            .max_w(px(layout::SETTINGS_PAGE_MAX))
+            .self_center()
             .flex()
             .flex_col()
             .gap(px(space::S4));
@@ -89,6 +90,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .flex()
                     .items_center()
                     .justify_center()
+                    .border_2()
+                    .border_dashed()
+                    .border_color(ink.control)
+                    .rounded(px(radius::CARD))
+                    .p(px(space::S6))
                     .text_size(px(fs::BODY))
                     .text_color(ink.muted)
                     .child(t(L::HW_EMPTY)),
@@ -159,7 +165,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex_1()
         .min_h_0()
         .w_full()
-        .max_w(px(size::PAGE_MAX))
+        .max_w(px(layout::SETTINGS_PAGE_MAX))
+        .self_center()
         .flex()
         .flex_col()
         .gap(px(space::S4));

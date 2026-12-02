@@ -8,17 +8,15 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
-use crate::design::tokens::{fs, radius, space};
+use crate::design::tokens::{fs, layout, radius, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 use crate::ui::btn;
 use crate::ui::guide::base_card;
 use oneasr_core::asr::ModelDirStatus;
-use oneasr_core::{HotwordCapability, ModelId, ModelKind};
+use oneasr_core::{ModelId, ModelKind};
 
-/// 内容区上限：宽屏下保持卡片呼吸感，不把动作栏拉到屏幕边缘。
-const PAGE_MAX: f32 = 980.0;
-
+/// 模型屏只回答三件事：当前激活哪套组合、各家族有哪些版本已就绪、缺的怎么下。
 pub fn context(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     div()
@@ -58,13 +56,15 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-/// 模型屏只回答三件事：当前激活哪套组合、各家族有哪些版本已就绪、缺的怎么下。
 pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
 
     let body = div()
+        .id("models-body")
+        .test_support()
         .w_full()
-        .max_w(px(PAGE_MAX))
+        .max_w(px(layout::PAGE_MAX))
+        .self_center()
         .flex()
         .flex_col()
         .gap(px(space::S5))
@@ -76,6 +76,7 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
         .child(hotword_group(app, &ink, cx));
 
     div()
+        .relative()
         .flex_1()
         .min_h_0()
         .w_full()
@@ -97,7 +98,7 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
         .into_any_element()
 }
 
-/// 顶部一行安静的激活组合摘要：一眼看清当前转写 / 时间轴 / 热词的真实组合。
+/// 顶部三列状态摘要：VAD 内置、ASR 与时间轴方案按真实分支显示。
 fn active_stack_bar(app: &OneAsrApp, ink: &Ink) -> Div {
     let s = app.settings();
     let lang = oneasr_core::i18n::ui_lang();
@@ -105,81 +106,117 @@ fn active_stack_bar(app: &OneAsrApp, ink: &Ink) -> Div {
     let align = s.selected_aligner_id();
     let asr_ready = app.model_ready(asr);
     let align_ready = app.model_ready(align);
-    let sv_ready = app.model_ready(ModelId::SenseVoiceSmall);
+    let native_timing = s.uses_native_timestamps();
+    let needs_aligner = s.needs_external_aligner(None);
 
-    let (align_dot, align_text) = if s.uses_native_timestamps() {
-        // 时间轴由 ASR 自己出：写「模型自带」等于没说，直接报真正产时间轴的模型。
+    let (timing_dot, timing_text, timing_status) = if native_timing {
         (
             if asr_ready { ink.success } else { ink.warn },
-            asr.label(lang).to_owned(),
+            format!("{} · {}", asr.label(lang), t(L::MODELS_BADGE_NATIVE_TIMING)),
+            if asr_ready {
+                t(L::ENGINE_READY).to_owned()
+            } else {
+                t(L::ENGINE_NO_MODEL).to_owned()
+            },
         )
-    } else {
+    } else if needs_aligner {
         (
             if align_ready { ink.success } else { ink.warn },
             align.label(lang).to_owned(),
-        )
-    };
-
-    let (hw_dot, hw_text) = if asr.capabilities().hotwords != HotwordCapability::None {
-        (
-            if sv_ready { ink.success } else { ink.muted },
-            ModelId::SenseVoiceSmall.label(lang).to_owned(),
+            if align_ready {
+                t(L::ENGINE_READY).to_owned()
+            } else {
+                t(L::ENGINE_NO_MODEL).to_owned()
+            },
         )
     } else {
-        (ink.faint, t(L::MODELS_HOTWORD_UNUSED).to_owned())
+        (
+            ink.faint,
+            t(L::ENGINE_SKIPPED).to_owned(),
+            t(L::ENGINE_SKIPPED).to_owned(),
+        )
     };
 
     div()
         .w_full()
         .flex()
         .flex_wrap()
-        .items_center()
-        .gap(px(space::S5))
-        .px(px(space::S4))
-        .py(px(space::S2))
-        .rounded(px(radius::CARD))
-        .border_1()
-        .border_color(ink.border)
-        .bg(ink.raised)
+        .gap(px(space::S3))
         .child(summary_item(
+            "vad",
+            t(L::MODELS_SUMMARY_VAD),
+            ink.success,
+            t(L::MODELS_VAD_BUILTIN).to_owned(),
+            t(L::ENGINE_READY).to_owned(),
+            ink,
+        ))
+        .child(summary_item(
+            "asr",
             t(L::MODELS_SUMMARY_ASR),
             if asr_ready { ink.success } else { ink.warn },
             asr.label(lang).to_owned(),
+            if asr_ready {
+                t(L::ENGINE_READY).to_owned()
+            } else {
+                t(L::ENGINE_NO_MODEL).to_owned()
+            },
             ink,
         ))
         .child(summary_item(
+            "timing",
             t(L::MODELS_SUMMARY_ALIGN),
-            align_dot,
-            align_text,
-            ink,
-        ))
-        .child(summary_item(
-            t(L::MODELS_SUMMARY_HOTWORD),
-            hw_dot,
-            hw_text,
+            timing_dot,
+            timing_text,
+            timing_status,
             ink,
         ))
 }
 
-fn summary_item(role: &'static str, dot: Hsla, value: String, ink: &Ink) -> Div {
+fn summary_item(
+    key: &'static str,
+    role: &'static str,
+    dot: Hsla,
+    value: String,
+    status: String,
+    ink: &Ink,
+) -> impl IntoElement {
     div()
+        .id(ElementId::Name(format!("models-stack-{key}").into()))
+        .test_support()
+        .flex_1()
+        .min_w(px(180.0))
         .flex()
-        .items_center()
-        .gap(px(space::S2))
+        .flex_col()
+        .items_start()
+        .gap(px(space::S1))
+        .p(px(space::S3))
+        .rounded(px(radius::CONTROL))
+        .border_1()
+        .border_color(ink.border)
+        .bg(ink.surface)
         .child(
             div()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(role),
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(space::S2))
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .child(role),
+                )
+                .child(div().size(px(6.0)).rounded_full().bg(dot)),
         )
-        .child(div().size(px(6.0)).rounded_full().bg(dot))
         .child(
             div()
-                .text_size(px(fs::META))
+                .text_size(px(fs::BODY))
                 .font_weight(FontWeight(500.0))
                 .text_color(ink.fg)
                 .child(value),
         )
+        .child(div().text_size(px(fs::META)).text_color(dot).child(status))
 }
 
 fn group_header(title: &'static str, hint: &'static str, ink: &Ink) -> Div {

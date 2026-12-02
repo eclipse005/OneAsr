@@ -45,6 +45,19 @@ pub mod L {
     pub const QUEUE_CLEAR_CONFIRM: Str = Str::new("确认清空", "Confirm clear");
     pub const QUEUE_STOP_ALL: Str = Str::new("全部停止", "Stop all");
     pub const QUEUE_ADD: Str = Str::new("添加", "Add");
+    pub const QUEUE_DETAIL_TITLE: Str = Str::new("当前任务", "Current task");
+    pub const QUEUE_DETAIL_EMPTY: Str = Str::new(
+        "选择一项任务查看详情",
+        "Select a task to inspect its details",
+    );
+    pub const QUEUE_READY_TITLE: Str = Str::new("开始前检查", "Before you start");
+    pub const QUEUE_READY_HINT: Str = Str::new(
+        "模型就绪后即可开始转写，也可以先添加文件",
+        "Download the required models to start, or add files first",
+    );
+    pub const QUEUE_MODEL_STACK: Str = Str::new("模型组合", "Model stack");
+    pub const QUEUE_PROGRESS: Str = Str::new("进度", "Progress");
+    pub const QUEUE_OUTPUT: Str = Str::new("输出", "Output");
     pub const TASK_PENDING: Str = Str::new("待处理", "Pending");
     pub const TASK_QUEUED: Str = Str::new("排队中", "Queued");
     pub const TASK_RUNNING: Str = Str::new("进行中", "Running");
@@ -109,6 +122,10 @@ pub mod L {
         "移除文稿：只解除绑定，不改动文件",
         "Remove: unbinds the script, the file itself is untouched",
     );
+    pub const TR_DETAIL_TITLE: Str = Str::new("校对与导出", "Review and export");
+    pub const TR_LINE_BUDGET: Str = Str::new("每行预算", "Line budget");
+    pub const TR_WORDS: Str = Str::new("词", "words");
+    pub const TR_OVER_BUDGET: Str = Str::new("超出字幕预算", "Over subtitle budget");
     pub const TR_PICK: Str = Str::new("选择文稿", "Choose a script");
     pub const TR_COL_INDEX: Str = Str::new("序号", "No.");
     pub const TR_COL_TEXT: Str = Str::new("正文", "Text");
@@ -369,8 +386,8 @@ pub mod L {
     );
     pub const MODELS_SUMMARY_ASR: Str = Str::new("语音识别", "ASR");
     pub const MODELS_SUMMARY_ALIGN: Str = Str::new("时间轴", "Timing");
-    pub const MODELS_SUMMARY_HOTWORD: Str = Str::new("热词", "Hotwords");
-    pub const MODELS_HOTWORD_UNUSED: Str = Str::new("当前模型不使用", "Not used by active ASR");
+    pub const MODELS_SUMMARY_VAD: Str = Str::new("VAD", "VAD");
+    pub const MODELS_VAD_BUILTIN: Str = Str::new("内置", "Built-in");
     pub const MODELS_VARIANT_STANDARD: Str = Str::new("原版", "Standard");
     pub const MODELS_BADGE_11_LANGS: Str = Str::new("11 语", "11 langs");
     pub const MODELS_BADGE_25_LANGS: Str = Str::new("25 语", "25 langs");
@@ -1518,6 +1535,14 @@ pub fn transcript_rate(rate: f64, cjk: bool) -> String {
         (UiLang::Zh, false) => format!("{rate:.1} 词/秒"),
         (UiLang::En, true) => format!("{rate:.1} chars/s"),
         (UiLang::En, false) => format!("{rate:.1} words/s"),
+    }
+}
+
+pub fn transcript_over_budget(lines: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{lines} 行超出字幕预算"),
+        UiLang::En if lines == 1 => "1 line over subtitle budget".to_owned(),
+        UiLang::En => format!("{lines} lines over subtitle budget"),
     }
 }
 

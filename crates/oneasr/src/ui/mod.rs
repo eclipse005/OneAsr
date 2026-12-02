@@ -2,7 +2,7 @@ use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::design::ink;
-use crate::design::tokens::{fs, space};
+use crate::design::tokens::{fs, layout, space};
 use crate::i18n::{L, t};
 
 pub mod btn;
@@ -62,6 +62,30 @@ impl Screen {
             Screen::Models => t(L::NAV_MODELS),
             Screen::Settings => t(L::NAV_SETTINGS),
             Screen::Guide => t(L::NAV_GUIDE),
+        }
+    }
+
+    /// 与界面语言无关的导航身份，避免切语言时重建选中态与动画。
+    pub fn nav_id(self) -> &'static str {
+        match self {
+            Screen::Queue => "queue",
+            Screen::Transcript => "transcript",
+            Screen::Hotwords => "hotwords",
+            Screen::Stats => "stats",
+            Screen::History => "history",
+            Screen::Models => "models",
+            Screen::Settings => "settings",
+            Screen::Guide => "guide",
+        }
+    }
+
+    pub fn page_max(self) -> f32 {
+        match self {
+            Screen::Queue => layout::QUEUE_PAGE_MAX,
+            Screen::Transcript => layout::DOCUMENT_PAGE_MAX,
+            Screen::Models | Screen::Stats | Screen::History => layout::PAGE_MAX,
+            Screen::Settings | Screen::Hotwords => layout::SETTINGS_PAGE_MAX,
+            Screen::Guide => layout::GUIDE_PAGE_MAX,
         }
     }
 }
@@ -271,6 +295,9 @@ impl Render for OneAsrApp {
 impl OneAsrApp {
     fn canvas(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
+        let width = layout::Width::from_px(f32::from(window.viewport_size().width));
+        let gutter = width.gutter();
+        let page_max = self.screen.page_max();
         div()
             .flex_1()
             .min_w_0()
@@ -284,9 +311,11 @@ impl OneAsrApp {
             .child(
                 div()
                     .w_full()
-                    .px(px(space::S7))
-                    .pt(px(space::S7))
-                    .pb(px(space::S4))
+                    .max_w(px(page_max))
+                    .self_center()
+                    .px(px(gutter))
+                    .pt(px(gutter))
+                    .pb(px(space::S3))
                     .child(
                         div()
                             .text_size(px(fs::PAGE))
@@ -295,7 +324,7 @@ impl OneAsrApp {
                             .child(self.screen.nav_label()),
                     ),
             )
-            .child(self.context_bar(cx))
+            .child(self.context_bar(cx, gutter, page_max, width))
             .child({
                 let content: AnyElement = match self.screen {
                     Screen::Queue => div()
@@ -306,9 +335,9 @@ impl OneAsrApp {
                         .flex_col()
                         .track_focus(&self.queue_focus)
                         .key_context("Queue")
-                        .child(queue::render(self, cx))
+                        .child(queue::render(self, window, cx))
                         .into_any_element(),
-                    Screen::Transcript => transcript::render(self, cx),
+                    Screen::Transcript => transcript::render(self, window, cx),
                     Screen::Settings => settings::render(self, window, cx),
                     Screen::Hotwords => hotwords::render(self, window, cx),
                     Screen::Stats => stats::render(self, window, cx),
@@ -321,38 +350,37 @@ impl OneAsrApp {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .max_w(px(page_max))
+                    .self_center()
                     .flex()
                     .flex_col()
-                    .child(content)
-                    .into_any_element();
+                    .child(content);
 
                 if matches!(self.screen, Screen::Queue) {
-                    content
+                    content.into_any_element()
                 } else {
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .px(px(space::S6))
-                        .pb(px(space::S6))
-                        .child(content)
-                        .into_any_element()
+                    content.px(px(gutter)).pb(px(gutter)).into_any_element()
                 }
             })
     }
 
-    fn context_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn context_bar(
+        &self,
+        cx: &mut Context<Self>,
+        gutter: f32,
+        page_max: f32,
+        width: layout::Width,
+    ) -> impl IntoElement {
         div()
             .w_full()
-            .px(px(space::S6))
-            .pt(px(space::S4))
+            .max_w(px(page_max))
+            .self_center()
+            .px(px(gutter))
+            .pb(px(space::S4))
             .flex()
             .items_center()
             .justify_between()
             .gap(px(space::S4))
-            .pb(px(space::S4))
             .child(match self.screen {
                 Screen::Queue => queue::context(self, cx),
                 Screen::Transcript => transcript::context(self, cx),
@@ -366,7 +394,10 @@ impl OneAsrApp {
             })
             .child(match self.screen {
                 Screen::Queue => queue::actions(self, cx).into_any_element(),
-                Screen::Transcript => transcript::actions(self, cx).into_any_element(),
+                Screen::Transcript if !width.is_wide() => {
+                    transcript::actions(self, cx).into_any_element()
+                }
+                Screen::Transcript => div().into_any_element(),
                 Screen::Settings => settings::actions(self, cx),
                 Screen::Hotwords => hotwords::actions(self, cx).into_any_element(),
                 Screen::Models => models::actions(self, cx),
@@ -379,7 +410,7 @@ impl OneAsrApp {
 
 #[cfg(test)]
 mod tests {
-    use super::progress_percent;
+    use super::{Screen, progress_percent};
 
     #[test]
     fn progress_percent_matches_gpui_kit_hundred_scale() {
@@ -388,5 +419,23 @@ mod tests {
         assert_eq!(progress_percent(97), 97.0);
         assert_eq!(progress_percent(100), 100.0);
         assert_eq!(progress_percent(140), 100.0, "超过 100 时封顶在 100");
+    }
+
+    #[test]
+    fn navigation_ids_are_unique_and_language_independent() {
+        let mut ids = std::collections::HashSet::new();
+        for screen in Screen::ALL {
+            assert!(
+                screen
+                    .nav_id()
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            );
+            assert!(
+                ids.insert(screen.nav_id()),
+                "重复导航 ID: {}",
+                screen.nav_id()
+            );
+        }
     }
 }

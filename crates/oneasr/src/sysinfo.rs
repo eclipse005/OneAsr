@@ -54,7 +54,7 @@ fn gib(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn collect() -> SystemFacts {
     SystemFacts {
         os: os_label(),

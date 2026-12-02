@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{HistoryView, OneAsrApp};
-use crate::design::tokens::{fs, radius, size, space};
+use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::history::HistoryEntry;
 use crate::i18n::{self, L, t};
@@ -84,8 +84,93 @@ pub(crate) fn render_view(
     cx: &mut Context<HistoryView>,
 ) -> AnyElement {
     let ink = ink(cx);
+    let width = layout::Width::from_px(f32::from(window.viewport_size().width));
     let state = view.state();
     let entries = state.filtered();
+    let visible_count = entries.len();
+    let selected = state.selected_entries().len();
+
+    let search = view.search_input().map(|input_state| {
+        let focused = input_state.read(cx).focus_handle(cx).is_focused(window);
+        div()
+            .w_full()
+            .h(px(size::CONTROL_FIELD))
+            .px(px(space::S3))
+            .flex()
+            .items_center()
+            .rounded(px(radius::CONTROL))
+            .border_1()
+            .border_color(if focused { ink.accent } else { ink.border })
+            .bg(ink.surface)
+            .child(
+                Input::new(input_state)
+                    .appearance(false)
+                    .focus_bordered(false)
+                    .h(px(size::CONTROL_FIELD_INNER)),
+            )
+    });
+
+    let body: AnyElement = if entries.is_empty() {
+        if state.search_active() {
+            no_match_body(&ink, cx)
+        } else {
+            empty_body(&ink, cx)
+        }
+    } else {
+        history_list(view, entries, cx)
+    };
+
+    if width.is_wide() {
+        let mut rail = div()
+            .id("history-rail")
+            .test_support()
+            .w(px(280.0))
+            .flex_shrink_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(space::S4))
+            .p(px(space::S4))
+            .bg(ink.raised)
+            .border_1()
+            .border_color(ink.border)
+            .rounded(px(radius::CARD))
+            .child(
+                div()
+                    .text_size(px(fs::CARD_TITLE))
+                    .font_weight(FontWeight(600.0))
+                    .text_color(ink.fg)
+                    .child(i18n::history_day_count(visible_count)),
+            )
+            .child(
+                div()
+                    .text_size(px(fs::META))
+                    .text_color(ink.muted)
+                    .child(i18n::history_selected(selected)),
+            );
+        if let Some(search) = search {
+            rail = rail.child(search);
+        }
+
+        return div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .gap(px(space::S4))
+            .p(px(space::S4))
+            .bg(ink.bg)
+            .child(rail)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            )
+            .into_any_element();
+    }
 
     let mut content = div()
         .flex_1()
@@ -94,46 +179,10 @@ pub(crate) fn render_view(
         .flex()
         .flex_col()
         .gap(px(space::S4));
-
-    if let Some(input_state) = view.search_input() {
-        let focused = input_state.read(cx).focus_handle(cx).is_focused(window);
-        let tools = div().flex().items_center().gap(px(space::S2)).child(
-            div()
-                .w(px(360.0))
-                .h(px(size::CONTROL_FIELD))
-                .px(px(space::S3))
-                .flex()
-                .items_center()
-                .rounded(px(radius::CONTROL))
-                .border_1()
-                .border_color(if focused { ink.accent } else { ink.border })
-                .bg(ink.surface)
-                .child(
-                    Input::new(input_state)
-                        .appearance(false)
-                        .focus_bordered(false)
-                        .h(px(size::CONTROL_FIELD_INNER)),
-                ),
-        );
-        content = content.child(tools);
+    if let Some(search) = search {
+        content = content.child(search);
     }
-
-    if entries.is_empty() {
-        content = content.child(if state.search_active() {
-            no_match_body(&ink, cx)
-        } else {
-            empty_body(&ink, cx)
-        });
-        return div()
-            .size_full()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(content)
-            .into_any_element();
-    }
-
-    content = content.child(history_list(view, entries, cx));
+    content = content.child(body);
 
     div()
         .relative()

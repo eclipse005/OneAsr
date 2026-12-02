@@ -130,6 +130,58 @@ pub mod size {
     pub const WINDOW_MIN_H: f32 = 560.0;
 }
 
+/// 连续窗口宽度档位与页面骨架尺寸。
+///
+/// 不引入 fullscreen 布尔态：最大化、半屏和超宽屏都按同一个宽度轴处理。
+pub mod layout {
+    pub const COMPACT_MAX: f32 = 1100.0;
+    pub const WIDE_MIN: f32 = 1440.0;
+    pub const EXTRA_WIDE_MIN: f32 = 1800.0;
+
+    pub const PAGE_MAX: f32 = 1320.0;
+    pub const QUEUE_PAGE_MAX: f32 = 1520.0;
+    pub const DOCUMENT_PAGE_MAX: f32 = 1440.0;
+    pub const SETTINGS_PAGE_MAX: f32 = 1280.0;
+    pub const GUIDE_PAGE_MAX: f32 = 1120.0;
+
+    pub const QUEUE_LIST_MIN_W: f32 = 520.0;
+    pub const DETAIL_PANEL_W: f32 = 360.0;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Width {
+        Compact,
+        Medium,
+        Wide,
+        ExtraWide,
+    }
+
+    impl Width {
+        pub fn from_px(width: f32) -> Self {
+            if width >= EXTRA_WIDE_MIN {
+                Self::ExtraWide
+            } else if width >= WIDE_MIN {
+                Self::Wide
+            } else if width > COMPACT_MAX {
+                Self::Medium
+            } else {
+                Self::Compact
+            }
+        }
+
+        pub fn is_wide(self) -> bool {
+            matches!(self, Self::Wide | Self::ExtraWide)
+        }
+
+        pub fn gutter(self) -> f32 {
+            match self {
+                Self::Compact => super::space::S4,
+                Self::Medium => super::space::S5,
+                Self::Wide | Self::ExtraWide => super::space::S6,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::color as c;
@@ -140,6 +192,22 @@ mod tests {
         assert_eq!(size::sidebar_width(&["队列", "文稿", "设置"]), 96.0);
         assert!(size::sidebar_width(&["Queue", "Hotwords", "Settings"]) > 96.0);
         assert!(size::sidebar_width(&["Hotwords"]) >= 8.0 + 8.0 + 20.0 + 8.0 + 8.0 + 8.0 * 7.3);
+    }
+
+    #[test]
+    fn width_breakpoints_cover_compact_default_and_wide_windows() {
+        use super::layout::Width;
+
+        assert_eq!(Width::from_px(880.0), Width::Compact);
+        assert_eq!(Width::from_px(1100.0), Width::Compact);
+        assert_eq!(Width::from_px(1101.0), Width::Medium);
+        assert_eq!(Width::from_px(1180.0), Width::Medium);
+        assert_eq!(Width::from_px(1440.0), Width::Wide);
+        assert_eq!(Width::from_px(1920.0), Width::ExtraWide);
+        assert!(!Width::Compact.is_wide());
+        assert!(Width::Wide.is_wide());
+        assert_eq!(Width::Compact.gutter(), super::space::S4);
+        assert_eq!(Width::Wide.gutter(), super::space::S6);
     }
 
     fn luminance(rgba: gpui_kit::Rgba) -> f32 {

@@ -7,8 +7,9 @@ use gpui_kit::component::{Disableable, Icon, Sizable, Size as CompSize};
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
+use crate::app::task::{StagedTranscript, Task};
 use crate::design::ink;
-use crate::design::tokens::{fs, space};
+use crate::design::tokens::{fs, layout, radius, space};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
@@ -103,6 +104,24 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 }
 
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .children(action_buttons(app, cx))
+        .into_any_element()
+}
+
+fn inspector_actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(space::S2))
+        .children(action_buttons(app, cx))
+        .into_any_element()
+}
+
+fn action_buttons(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Vec<AnyElement> {
     let ink = ink(cx);
     let task = app.selected_task();
     let id = task.map(|t| t.id.clone()).unwrap_or_default();
@@ -137,88 +156,93 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let polish_id = id.clone();
     let reread_id = id.clone();
     let remove_id = id.clone();
+    let mut buttons = Vec::new();
 
-    let mut row = div().flex().items_center().gap(px(space::S2));
     if can_save {
-        row = row.child(
+        buttons.push(
             div()
                 .text_size(px(fs::META))
                 .text_color(ink.warn)
-                .child(t(L::TR_UNSAVED)),
+                .child(t(L::TR_UNSAVED))
+                .into_any_element(),
         );
     }
-    row = row
-        .child(
-            btn::primary("tr-save")
-                .icon(IconName::Save)
-                .label(t(L::TR_SAVE))
-                .tooltip(if can_save {
-                    format!("{} · {}", t(L::TR_SAVE_TIP), t(L::SAVE_SHORTCUT))
-                } else {
-                    why_no_save.to_owned()
-                })
-                .disabled(!can_save)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.save_transcript(&save_id, cx);
-                })),
-        )
-        .child(
-            btn::ghost("tr-smart")
-                .icon(IconName::Scissors)
-                .label(t(L::TR_SPLIT))
-                .tooltip(if can_edit {
-                    t(L::TR_SPLIT_TIP)
-                } else {
-                    why_no_edit
-                })
-                .disabled(!can_edit)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.smart_break(&smart_id, cx);
-                })),
-        )
-        .child(
-            btn::ghost("tr-polish")
-                .icon(IconName::WandSparkles)
-                .accessibility_label(t(L::TR_POLISH))
-                .tooltip(if can_edit {
-                    t(L::TR_POLISH_TIP)
-                } else {
-                    why_no_edit
-                })
-                .disabled(!can_edit)
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.request_polish(&polish_id, window, cx);
-                })),
-        )
-        .child(
-            btn::ghost("tr-reread")
-                .icon(IconName::RefreshCw)
-                .accessibility_label(t(L::TR_RELOAD))
-                .tooltip(if has_script {
-                    t(L::TR_RELOAD_TIP)
-                } else {
-                    why_no_edit
-                })
-                .disabled(!has_script)
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.reread_transcript(&reread_id, window, cx);
-                })),
-        )
-        .child(
-            btn::ghost("tr-remove")
-                .icon(IconName::Trash)
-                .accessibility_label(t(L::TR_REMOVE))
-                .tooltip(if has_script {
-                    t(L::TR_REMOVE_TIP)
-                } else {
-                    t(L::WHY_NO_INPUT)
-                })
-                .disabled(!has_script)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.remove_transcript(&remove_id, cx);
-                })),
-        );
-    row.into_any_element()
+    buttons.push(
+        btn::primary("tr-save")
+            .icon(IconName::Save)
+            .label(t(L::TR_SAVE))
+            .tooltip(if can_save {
+                format!("{} · {}", t(L::TR_SAVE_TIP), t(L::SAVE_SHORTCUT))
+            } else {
+                why_no_save.to_owned()
+            })
+            .disabled(!can_save)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.save_transcript(&save_id, cx);
+            }))
+            .into_any_element(),
+    );
+    buttons.push(
+        btn::ghost("tr-smart")
+            .icon(IconName::Scissors)
+            .label(t(L::TR_SPLIT))
+            .tooltip(if can_edit {
+                t(L::TR_SPLIT_TIP)
+            } else {
+                why_no_edit
+            })
+            .disabled(!can_edit)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.smart_break(&smart_id, cx);
+            }))
+            .into_any_element(),
+    );
+    buttons.push(
+        btn::ghost("tr-polish")
+            .icon(IconName::WandSparkles)
+            .accessibility_label(t(L::TR_POLISH))
+            .tooltip(if can_edit {
+                t(L::TR_POLISH_TIP)
+            } else {
+                why_no_edit
+            })
+            .disabled(!can_edit)
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.request_polish(&polish_id, window, cx);
+            }))
+            .into_any_element(),
+    );
+    buttons.push(
+        btn::ghost("tr-reread")
+            .icon(IconName::RefreshCw)
+            .accessibility_label(t(L::TR_RELOAD))
+            .tooltip(if has_script {
+                t(L::TR_RELOAD_TIP)
+            } else {
+                why_no_edit
+            })
+            .disabled(!has_script)
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.reread_transcript(&reread_id, window, cx);
+            }))
+            .into_any_element(),
+    );
+    buttons.push(
+        btn::ghost("tr-remove")
+            .icon(IconName::Trash)
+            .accessibility_label(t(L::TR_REMOVE))
+            .tooltip(if has_script {
+                t(L::TR_REMOVE_TIP)
+            } else {
+                t(L::WHY_NO_INPUT)
+            })
+            .disabled(!has_script)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.remove_transcript(&remove_id, cx);
+            }))
+            .into_any_element(),
+    );
+    buttons
 }
 
 const TEXT_COLUMN_LEFT: f32 = space::S4 + 32.0 + space::S4;
@@ -238,8 +262,9 @@ pub(crate) fn snapped_guide_offset(raw: f32, unit: f32) -> f32 {
     (clamped / unit).round() * unit
 }
 
-pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
+    let width = layout::Width::from_px(f32::from(window.viewport_size().width));
     let Some(task) = app.selected_task() else {
         return empty_state(cx, None);
     };
@@ -255,6 +280,10 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .transcript_guide()
         .unwrap_or_else(|| guide_offset(budget.display_chars as f32, budget.char_based));
     let lines: Rc<Vec<String>> = Rc::new(staged.text().lines().map(ToOwned::to_owned).collect());
+    let over_budget_count = lines
+        .iter()
+        .filter(|line| line_exceeds_budget(line, budget))
+        .count();
     let editing_ix = app
         .transcript_edit
         .as_ref()
@@ -277,13 +306,17 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             let mut rows = Vec::with_capacity(range.len());
             for ix in range {
                 if let Some(line) = lines.get(ix) {
+                    let over_budget = line_exceeds_budget(line, budget);
                     rows.push(
                         line_row(
                             app,
                             &task_id,
                             ix,
                             line,
-                            if Some(ix) == editing_ix { 42.0 } else { 38.0 },
+                            LineRowStyle {
+                                height: if Some(ix) == editing_ix { 42.0 } else { 38.0 },
+                                over_budget,
+                            },
                             window,
                             cx,
                         )
@@ -300,6 +333,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let drag = app.is_dragging_guide();
     let guide = div()
         .id("transcript-guide")
+        .test_support()
         .occlude()
         .cursor_col_resize()
         .absolute()
@@ -327,7 +361,9 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .bg(if drag { ink.accent } else { ink.control }),
         );
 
-    div()
+    let document = div()
+        .id("transcript-document")
+        .test_support()
         .flex()
         .flex_col()
         .relative()
@@ -360,8 +396,44 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .child(list)
                 .child(Scrollbar::vertical(&app.transcript_scroll))
                 .child(guide),
-        )
-        .into_any_element()
+        );
+
+    if width.is_wide() {
+        return div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .gap(px(space::S4))
+            .p(px(space::S4))
+            .bg(ink.bg)
+            .child(
+                document
+                    .flex_1()
+                    .min_w_0()
+                    .border_1()
+                    .border_color(ink.border)
+                    .rounded(px(radius::CARD))
+                    .bg(ink.surface),
+            )
+            .child(inspector_panel(
+                app,
+                task,
+                staged,
+                budget,
+                over_budget_count,
+                &ink,
+                cx,
+            ))
+            .into_any_element();
+    }
+
+    document.into_any_element()
+}
+
+struct LineRowStyle {
+    height: f32,
+    over_budget: bool,
 }
 
 fn line_row(
@@ -369,10 +441,14 @@ fn line_row(
     task_id: &str,
     ix: usize,
     line: &str,
-    height: f32,
+    style: LineRowStyle,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
+    let LineRowStyle {
+        height,
+        over_budget,
+    } = style;
     let ink = ink(cx);
     let editing = app
         .transcript_edit
@@ -382,6 +458,13 @@ fn line_row(
     let focused = editing
         .as_ref()
         .is_some_and(|state| state.read(cx).focus_handle(cx).is_focused(window));
+    let bg = if focused {
+        ink.accent_soft
+    } else if over_budget {
+        ink.warn_soft
+    } else {
+        ink.surface
+    };
     let mut row = div()
         .id(ElementId::Name(format!("line-{task_id}-{ix}").into()))
         .w_full()
@@ -390,6 +473,7 @@ fn line_row(
         .items_center()
         .gap(px(space::S4))
         .px(px(space::S4))
+        .bg(bg)
         .border_b_1()
         .border_color(if focused { ink.accent } else { ink.border })
         .child(
@@ -433,9 +517,19 @@ fn line_row(
     } else {
         let task_id = task_id.to_owned();
         let key_task = task_id.clone();
+        let aria_label = if over_budget {
+            format!(
+                "{} · {} · {}",
+                line,
+                t(L::TR_EDIT_TIP),
+                t(L::TR_OVER_BUDGET)
+            )
+        } else {
+            format!("{} · {}", line, t(L::TR_EDIT_TIP))
+        };
         row = row
             .role(Role::Button)
-            .aria_label(format!("{} · {}", line, t(L::TR_EDIT_TIP)))
+            .aria_label(aria_label)
             .accessibility_id(format!("line-{task_id}-{ix}"))
             .tab_index(0)
             .focus_visible(|style| style.border_b_2().border_color(ink.accent))
@@ -467,6 +561,125 @@ fn line_row(
             );
     }
     row
+}
+
+fn line_exceeds_budget(
+    line: &str,
+    budget: oneasr_core::sentence_boundary::SubtitleLineBudget,
+) -> bool {
+    let units = if budget.char_based {
+        line.chars().count()
+    } else {
+        line.split_whitespace().count()
+    };
+    units > budget.limit as usize
+}
+
+fn inspector_panel(
+    app: &OneAsrApp,
+    task: &Task,
+    staged: &StagedTranscript,
+    budget: oneasr_core::sentence_boundary::SubtitleLineBudget,
+    over_budget_count: usize,
+    ink: &crate::design::Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
+    let settings = app.settings();
+    let formats = [
+        (settings.output_srt, "SRT"),
+        (settings.output_txt, "TXT"),
+        (settings.output_ass, "ASS"),
+    ]
+    .into_iter()
+    .filter_map(|(enabled, name)| enabled.then_some(name))
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let budget_value = format!(
+        "{} {}",
+        budget.limit,
+        if budget.char_based {
+            t(L::TR_COL_CHARS)
+        } else {
+            t(L::TR_WORDS)
+        }
+    );
+    let stats = i18n::transcript_size(staged.line_count(), staged.char_count());
+
+    let mut panel = div()
+        .id("transcript-inspector")
+        .test_support()
+        .w(px(layout::DETAIL_PANEL_W))
+        .flex_shrink_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .gap(px(space::S4))
+        .p(px(space::S5))
+        .bg(ink.raised)
+        .border_1()
+        .border_color(ink.border)
+        .rounded(px(radius::CARD))
+        .overflow_y_scroll()
+        .child(
+            div()
+                .text_size(px(fs::CARD_TITLE))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.fg)
+                .child(t(L::TR_DETAIL_TITLE)),
+        )
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .font_weight(FontWeight(500.0))
+                .text_color(ink.fg)
+                .child(task.name.clone()),
+        )
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .child(stats),
+        )
+        .child(inspector_section(t(L::TR_LINE_BUDGET), budget_value, ink))
+        .child(inspector_section(t(L::S_FORMATS), formats, ink));
+
+    if over_budget_count > 0 {
+        panel = panel.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .px(px(space::S3))
+                .py(px(space::S2))
+                .rounded(px(radius::CONTROL))
+                .bg(ink.warn_soft)
+                .text_size(px(fs::META))
+                .text_color(ink.warn)
+                .child(Icon::new(IconName::TriangleAlert).small())
+                .child(i18n::transcript_over_budget(over_budget_count)),
+        );
+    }
+
+    panel.child(inspector_actions(app, cx))
+}
+
+fn inspector_section(label: &str, value: String, ink: &crate::design::Ink) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(space::S1))
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(label.to_owned()),
+        )
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .text_color(ink.fg)
+                .child(value),
+        )
 }
 
 pub(crate) fn guide_unit(char_based: bool) -> f32 {
@@ -579,8 +792,31 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
 #[cfg(test)]
 mod tests {
 
-    use super::{guide_offset, guide_unit, snapped_guide_offset};
+    use super::{guide_offset, guide_unit, line_exceeds_budget, snapped_guide_offset};
     use crate::design::tokens::fs;
+
+    #[test]
+    fn over_budget_uses_characters_for_cjk_and_words_for_latin() {
+        let zh = oneasr_core::sentence_boundary::subtitle_line_budget("standard", "zh");
+        let en = oneasr_core::sentence_boundary::subtitle_line_budget("standard", "en");
+
+        assert!(!line_exceeds_budget(
+            "一二三四五六七八九十一二三四五六七八九十一",
+            zh
+        ));
+        assert!(line_exceeds_budget(
+            "一二三四五六七八九十一二三四五六七八九十一二三",
+            zh
+        ));
+        assert!(!line_exceeds_budget(
+            "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen",
+            en
+        ));
+        assert!(line_exceeds_budget(
+            "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen",
+            en
+        ));
+    }
 
     #[test]
     fn guide_defaults_track_the_subtitle_length_budget() {

@@ -5,12 +5,14 @@ use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size as CompSize};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::app::task::{Task, TaskStatus};
-use crate::design::tokens::{fs, radius, size, space};
+use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink, motion};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
@@ -22,10 +24,11 @@ const STATUS_GAP: f32 = 24.0;
 const LANG_CHIP_W: f32 = 84.0;
 const HOTWORD_CHIP_W: f32 = 112.0;
 
-pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
+    let width = layout::Width::from_px(f32::from(window.viewport_size().width));
     if app.tasks().is_empty() {
-        return empty_state(&ink, cx).into_any_element();
+        return empty_state(app, &ink, cx, width.is_wide());
     }
 
     let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
@@ -35,6 +38,7 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
     );
     let list = div()
         .id("queue-list-wrap")
+        .test_support()
         .flex_1()
         .min_h_0()
         .w_full()
@@ -96,77 +100,311 @@ pub fn render(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement 
             )
     });
 
+    let mut list_column = div()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .when(width.is_wide(), |this| {
+            this.min_w(px(layout::QUEUE_LIST_MIN_W))
+        });
     if let Some(banner) = banner {
+        list_column = list_column.child(banner);
+    }
+    let list_column = list_column.child(list);
+
+    if width.is_wide() {
         return div()
             .flex_1()
             .min_h_0()
             .w_full()
             .flex()
-            .flex_col()
-            .child(banner)
-            .child(list)
+            .gap(px(space::S4))
+            .p(px(space::S4))
+            .bg(ink.bg)
+            .child(
+                list_column
+                    .border_1()
+                    .border_color(ink.border)
+                    .rounded(px(radius::CARD))
+                    .bg(ink.surface),
+            )
+            .child(detail_panel(app, &ink, cx))
             .into_any_element();
     }
-    list.into_any_element()
+
+    list_column.into_any_element()
 }
 
-fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
+fn empty_state(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>, wide: bool) -> AnyElement {
+    let content = empty_content(ink, cx)
+        .w_full()
+        .border_2()
+        .border_dashed()
+        .border_color(ink.control)
+        .rounded(px(radius::CARD))
+        .bg(ink.surface)
+        .p(px(space::S6));
+
+    if wide {
+        return div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .gap(px(space::S4))
+            .p(px(space::S4))
+            .bg(ink.bg)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(content),
+            )
+            .child(readiness_panel(app, ink, cx))
+            .into_any_element();
+    }
+
     div()
         .flex_1()
-        .h_full()
         .min_h_0()
         .w_full()
         .flex()
         .items_center()
         .justify_center()
+        .p(px(space::S4))
+        .child(content.max_w(px(560.0)))
+        .into_any_element()
+}
+
+fn empty_content(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(space::S3))
+        .child(
+            Icon::new(IconName::AudioLines)
+                .with_size(CompSize::Large)
+                .text_color(ink.faint),
+        )
         .child(
             div()
-                .w_full()
-                .max_w(px(560.0))
+                .text_size(px(fs::SECTION))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.fg)
+                .child(t(L::QUEUE_EMPTY)),
+        )
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .text_color(ink.muted)
+                .child(t(L::QUEUE_EMPTY_HINT)),
+        )
+        .child(
+            div()
                 .flex()
-                .flex_col()
                 .items_center()
-                .gap(px(space::S3))
+                .gap(px(space::S2))
                 .child(
-                    Icon::new(IconName::AudioLines)
-                        .with_size(CompSize::Large)
-                        .text_color(ink.faint),
+                    btn::primary("queue-empty-add")
+                        .icon(IconName::Plus)
+                        .label(t(L::QUEUE_ADD))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.pick_files(cx);
+                        })),
                 )
                 .child(
+                    btn::ghost("queue-empty-guide")
+                        .icon(IconName::Compass)
+                        .label(t(L::NAV_GUIDE))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.go_screen(crate::ui::Screen::Guide, window, cx);
+                        })),
+                ),
+        )
+}
+
+fn readiness_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+    div()
+        .id("queue-readiness")
+        .test_support()
+        .w(px(layout::DETAIL_PANEL_W))
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(px(space::S4))
+        .p(px(space::S5))
+        .bg(ink.raised)
+        .border_1()
+        .border_color(ink.border)
+        .rounded(px(radius::CARD))
+        .child(
+            div()
+                .text_size(px(fs::CARD_TITLE))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.fg)
+                .child(t(L::QUEUE_READY_TITLE)),
+        )
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .text_color(ink.muted)
+                .child(t(L::QUEUE_READY_HINT)),
+        )
+        .child(crate::ui::chrome::engines(app, ink))
+        .child(
+            btn::ghost("queue-ready-models")
+                .icon(IconName::Boxes)
+                .label(t(L::GUIDE_GO_MODELS))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_models(cx))),
+        )
+}
+
+fn detail_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+    let panel = div()
+        .id("queue-detail")
+        .test_support()
+        .w(px(layout::DETAIL_PANEL_W))
+        .flex_shrink_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .gap(px(space::S4))
+        .p(px(space::S5))
+        .bg(ink.raised)
+        .border_1()
+        .border_color(ink.border)
+        .rounded(px(radius::CARD))
+        .overflow_y_scroll();
+
+    let Some(task) = app.selected_task() else {
+        return panel
+            .child(
+                div()
+                    .text_size(px(fs::CARD_TITLE))
+                    .font_weight(FontWeight(600.0))
+                    .text_color(ink.fg)
+                    .child(t(L::QUEUE_DETAIL_TITLE)),
+            )
+            .child(
+                div()
+                    .text_size(px(fs::BODY))
+                    .text_color(ink.muted)
+                    .child(t(L::QUEUE_DETAIL_EMPTY)),
+            );
+    };
+
+    let status = status_text(task, app);
+    let lang = oneasr_core::i18n::ui_lang();
+    let settings = app.settings();
+    let asr = settings.selected_asr_id();
+    let align = settings.selected_aligner_id();
+    let align_text = if settings.needs_external_aligner(None) {
+        align.label(lang).to_owned()
+    } else if settings.uses_native_timestamps() {
+        format!("{} · {}", asr.label(lang), t(L::MODELS_BADGE_NATIVE_TIMING))
+    } else {
+        t(L::ENGINE_SKIPPED).to_owned()
+    };
+    let formats = [
+        (settings.output_srt, "SRT"),
+        (settings.output_txt, "TXT"),
+        (settings.output_ass, "ASS"),
+    ]
+    .into_iter()
+    .filter_map(|(enabled, name)| enabled.then_some(name))
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let facts = format!(
+        "{} · {} · {}",
+        task.size_label(),
+        task.duration.label(),
+        i18n::source_language_label(&task.language, lang),
+    );
+
+    let mut panel = panel
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(px(space::S2))
+                .child(
                     div()
-                        .text_size(px(fs::SECTION))
+                        .text_size(px(fs::CARD_TITLE))
                         .font_weight(FontWeight(600.0))
                         .text_color(ink.fg)
-                        .child(t(L::QUEUE_EMPTY)),
+                        .child(t(L::QUEUE_DETAIL_TITLE)),
                 )
-                .child(
-                    div()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.muted)
-                        .child(t(L::QUEUE_EMPTY_HINT)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(space::S2))
-                        .child(
-                            btn::primary("queue-empty-add")
-                                .icon(IconName::Plus)
-                                .label(t(L::QUEUE_ADD))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.pick_files(cx);
-                                })),
-                        )
-                        .child(
-                            btn::ghost("queue-empty-guide")
-                                .icon(IconName::Compass)
-                                .label(t(L::NAV_GUIDE))
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.go_screen(crate::ui::Screen::Guide, window, cx);
-                                })),
-                        ),
-                ),
+                .child(status_tag(task, &status, cx)),
+        )
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .font_weight(FontWeight(500.0))
+                .text_color(ink.fg)
+                .child(task.name.clone()),
+        )
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .child(facts),
+        )
+        .child(detail_section(
+            t(L::QUEUE_MODEL_STACK),
+            format!("{} · {}", asr.label(lang), align_text),
+            ink,
+        ))
+        .child(detail_section(t(L::QUEUE_OUTPUT), formats, ink));
+
+    if task.status == TaskStatus::Processing {
+        let label = app
+            .progress()
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| t(L::TASK_RUNNING).to_owned());
+        panel = panel
+            .child(detail_section(t(L::QUEUE_PROGRESS), label.clone(), ink))
+            .child(
+                Progress::new("queue-detail-progress")
+                    .loading(true)
+                    .w_full()
+                    .accessibility_label(label),
+            );
+    }
+
+    panel.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(space::S2))
+            .child(run_button(app, task, cx))
+            .child(transcript_button(app, task, cx))
+            .child(row_actions(task, cx)),
+    )
+}
+
+fn detail_section(label: &str, value: String, ink: &Ink) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(space::S1))
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(label.to_owned()),
+        )
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .text_color(ink.fg)
+                .child(value),
         )
 }
 

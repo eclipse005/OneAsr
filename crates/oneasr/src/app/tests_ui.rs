@@ -31,6 +31,34 @@ mod tests {
         cx.update(|cx| cx.new(|cx| OneAsrApp::new(cx, Vec::new())))
     }
 
+    fn open_sized_window(
+        cx: &mut TestAppContext,
+        app: &gpui_kit::Entity<OneAsrApp>,
+        width: f32,
+        height: f32,
+    ) -> gpui_kit::AnyWindowHandle {
+        cx.update(|cx| {
+            gpui_kit::open_window(
+                gpui_kit::WindowOptions {
+                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds {
+                        origin: Default::default(),
+                        size: gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
+                    })),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    let app = app.clone();
+                    cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
+                },
+            )
+            .expect("open sized test window")
+            .0
+        })
+    }
+
     /// 其它 UI 测试共用同一个数据目录，队列会持久化到磁盘并被 `restore_queue` 恢复。
     /// 需要「本测试新增的行」的用例先归零内存队列，避免断言被他人的残留行污染。
     fn clear_rows(cx: &mut TestAppContext, app: &gpui_kit::Entity<OneAsrApp>) {
@@ -131,6 +159,95 @@ mod tests {
         });
         let restored = cx.update(|cx| app.read(cx).tasks().len());
         assert_eq!(restored, 1, "撤销应恢复被删的那一行");
+    }
+
+    #[gpui_kit::test]
+    fn queue_wide_empty_state_exposes_readiness_panel(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(900.0)));
+            window.render_frame(cx);
+            assert!(
+                window.try_find("queue-readiness").is_some(),
+                "宽屏空状态应同时给出拖拽区与模型就绪检查"
+            );
+            assert!(window.try_find("queue-empty-add").is_some());
+        })
+        .expect("render wide empty queue");
+    }
+
+    #[gpui_kit::test]
+    fn queue_compact_empty_state_keeps_single_column(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 880.0, 560.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(880.0), gpui_kit::px(560.0)));
+            window.render_frame(cx);
+            assert!(
+                window.try_find("queue-readiness").is_none(),
+                "紧凑窗口不应硬塞右侧检查面板"
+            );
+            assert!(window.try_find("queue-empty-add").is_some());
+        })
+        .expect("render compact empty queue");
+    }
+
+    #[gpui_kit::test]
+    fn queue_wide_layout_pairs_list_with_selected_task_details(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("wide-queue.wav");
+        std::fs::write(&media, b"stub").ok();
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        let id = cx.update(|cx| {
+            let app = app.read(cx);
+            app.tasks()[0].id.clone()
+        });
+        cx.update(|cx| app.update(cx, |app, cx| app.select(&id, cx)));
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(900.0)));
+            window.render_frame(cx);
+            let list = window.find("queue-list-wrap").bounds();
+            let detail = window.find("queue-detail").bounds();
+            assert!(f32::from(list.size.width) >= 520.0);
+            assert!(f32::from(detail.size.width) >= 360.0);
+            assert!(detail.origin.x > list.origin.x + list.size.width);
+        })
+        .expect("render wide queue detail");
     }
 
     #[gpui_kit::test]
@@ -436,6 +553,141 @@ mod tests {
             let st = task.script().expect("挂上的文稿");
             assert_eq!(st.line_count(), 2, "挂载后应有两行");
         });
+    }
+
+    #[gpui_kit::test]
+    fn transcript_wide_layout_shows_inspector_and_keeps_guide_in_document(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("wide-transcript.wav");
+        std::fs::write(&media, b"stub").ok();
+        let script = dir.join("wide-transcript.txt");
+        std::fs::write(&script, "第一行\n第二行\n").ok();
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.attach_transcript(&id, script, cx);
+                app.screen = crate::ui::Screen::Transcript;
+                app.select(&id, cx);
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(900.0)));
+            window.render_frame(cx);
+            let document = window.find("transcript-document").bounds();
+            let inspector = window.find("transcript-inspector").bounds();
+            let guide = window.find("transcript-guide").bounds();
+            assert!(f32::from(inspector.size.width) >= 360.0);
+            assert!(f32::from(document.size.width) >= 600.0);
+            assert!(guide.origin.x >= document.origin.x);
+            assert!(guide.origin.x < document.origin.x + document.size.width);
+            assert_eq!(window.find_all("tr-save").len(), 1);
+        })
+        .expect("render wide transcript");
+    }
+
+    #[gpui_kit::test]
+    fn transcript_compact_layout_keeps_actions_in_top_bar(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("compact-transcript.wav");
+        std::fs::write(&media, b"stub").ok();
+        let script = dir.join("compact-transcript.txt");
+        std::fs::write(&script, "第一行\n第二行\n").ok();
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.attach_transcript(&id, script, cx);
+                app.screen = crate::ui::Screen::Transcript;
+                app.select(&id, cx);
+            });
+        });
+        let handle = open_sized_window(cx, &app, 880.0, 560.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(880.0), gpui_kit::px(560.0)));
+            window.render_frame(cx);
+            assert!(window.try_find("transcript-inspector").is_none());
+            assert_eq!(window.find_all("tr-save").len(), 1);
+            let document = window.find("transcript-document").bounds();
+            let guide = window.find("transcript-guide").bounds();
+            assert!(guide.origin.x >= document.origin.x);
+            assert!(guide.origin.x < document.origin.x + document.size.width);
+        })
+        .expect("render compact transcript");
+    }
+
+    #[gpui_kit::test]
+    fn models_wide_layout_centers_body_and_shows_three_stage_stack(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Models;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(900.0)));
+            window.render_frame(cx);
+            for id in [
+                "models-stack-vad",
+                "models-stack-asr",
+                "models-stack-timing",
+            ] {
+                assert!(window.try_find(id).is_some(), "缺少 {id}");
+            }
+            let body = window.find("models-body").bounds();
+            assert!(f32::from(body.size.width) <= 1320.0, "模型页应有最大宽度");
+        })
+        .expect("render wide models");
+    }
+
+    #[gpui_kit::test]
+    fn settings_compact_layout_stacks_single_column(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Settings;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 880.0, 560.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(880.0), gpui_kit::px(560.0)));
+            window.render_frame(cx);
+            assert!(window.try_find("settings-scroll").is_some());
+            assert!(window.try_find("settings-save").is_some());
+        })
+        .expect("render compact settings");
     }
 
     #[gpui_kit::test]

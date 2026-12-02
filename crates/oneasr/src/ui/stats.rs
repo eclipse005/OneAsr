@@ -8,7 +8,7 @@ use oneasr_core::stats::StatsSummary;
 
 use crate::app::{OneAsrApp, StatsHover};
 use crate::design::motion;
-use crate::design::tokens::{fs, radius, space};
+use crate::design::tokens::{fs, layout, radius, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
@@ -36,11 +36,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         return empty_state(&ink, cx).into_any_element();
     }
 
-    let width = window.viewport_size().width;
-
-    let compact = width < px(1100.0);
-
-    let heat_side = width >= px(1500.0);
+    let width = layout::Width::from_px(f32::from(window.viewport_size().width));
+    let compact = matches!(width, layout::Width::Compact);
+    let heat_side = width.is_wide();
     let year = year_of(stats);
 
     let body = div()
@@ -48,6 +46,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex_1()
         .min_h_0()
         .w_full()
+        .max_w(px(layout::PAGE_MAX))
+        .self_center()
         .overflow_y_scrollbar()
         .flex()
         .flex_col()
@@ -75,10 +75,16 @@ fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
         .h_full()
         .min_h_0()
         .w_full()
+        .max_w(px(560.0))
+        .self_center()
         .flex()
         .items_center()
         .justify_center()
+        .border_2()
+        .border_dashed()
+        .border_color(ink.control)
         .rounded(px(radius::CARD))
+        .p(px(space::S6))
         .child(
             div()
                 .flex()

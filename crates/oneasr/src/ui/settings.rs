@@ -10,7 +10,7 @@ use gpui_kit::*;
 use oneasr_core::settings::Settings;
 
 use crate::app::{DirTarget, OneAsrApp};
-use crate::design::tokens::{fs, radius, size, space};
+use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 use crate::ui::btn;
@@ -67,8 +67,9 @@ pub fn context(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
+pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
+    let width = layout::Width::from_px(f32::from(window.viewport_size().width));
     let s = app.settings();
 
     let general = section(
@@ -352,6 +353,53 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
             )),
     );
 
+    let scroll = div()
+        .id(ElementId::Name("settings-scroll".into()))
+        .test_support()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap(px(space::S4))
+        .track_scroll(&app.settings_scroll)
+        .overflow_y_scroll();
+
+    let scroll = if width.is_wide() {
+        scroll
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::S4))
+                    .child(general),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::S4))
+                    .child(output)
+                    .child(system),
+            )
+    } else {
+        scroll.child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(space::S4))
+                .child(general)
+                .child(output)
+                .child(system),
+        )
+    };
+
     div()
         .relative()
         .flex_1()
@@ -359,40 +407,7 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
         .w_full()
         .flex()
         .flex_col()
-        .child(
-            div()
-                .id(ElementId::Name("settings-scroll".into()))
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_start()
-                .gap(px(space::S4))
-                .track_scroll(&app.settings_scroll)
-                .overflow_y_scroll()
-                // 宽窗口两列。模型比通用高，按行对调会在通用底下空出一块，
-                // 所以左列是通用、输出，右列是模型、系统。窄窗口仍自上而下单列。
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(700.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(space::S4))
-                        .child(general)
-                        .child(output),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(700.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(space::S4))
-                        .child(system),
-                ),
-        )
+        .child(scroll)
         .child(Scrollbar::vertical(&app.settings_scroll))
         .into_any_element()
 }
