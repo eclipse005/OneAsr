@@ -530,6 +530,8 @@ pub mod L {
     pub const SETTINGS_RESIDENT: Str = Str::new("常驻模型", "Keep models loaded");
 
     pub const ENGINE_RESIDENT: Str = Str::new("驻留", "Loaded");
+    pub const ENGINE_SWITCH: Str = Str::new("点击切换模型", "Click to switch model");
+    pub const ENGINE_OPEN_MODELS: Str = Str::new("打开模型页…", "Open models…");
     pub const DOWNLOAD_CANCELLED: Str = Str::new("下载已取消", "Download cancelled");
     pub const SETTINGS_SAVED_OK: Str = Str::new("设置已保存", "Settings saved");
     pub const SETTINGS_DISCARDED: Str = Str::new("已放弃未保存的改动", "Unsaved changes discarded");

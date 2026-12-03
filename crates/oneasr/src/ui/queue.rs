@@ -256,7 +256,7 @@ fn readiness_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> i
                 .text_color(ink.muted)
                 .child(t(L::QUEUE_READY_HINT)),
         )
-        .child(crate::ui::chrome::engines(app, ink))
+        .child(crate::ui::chrome::engines(app, ink, cx))
         .child(
             btn::ghost("queue-ready-models")
                 .icon(IconName::Boxes)

@@ -1,13 +1,19 @@
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{Icon, Sizable, Size as CompSize, TitleBar};
 use gpui_kit::*;
+use oneasr_core::ModelId;
 
 use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{Ink, ink, motion};
 use crate::i18n::{L, t};
 use crate::ui::btn;
+
+type EngineMenuHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 fn screen_icon(screen: Screen) -> IconName {
     match screen {
@@ -214,7 +220,7 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> imp
 
 pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let ink = ink(cx);
-    let bar = StatusBar::new().left(engines(app, &ink));
+    let bar = StatusBar::new().left(engines(app, &ink, cx));
 
     if let Some((current, total)) = app.batch_progress() {
         let running = crate::i18n::status_running(current, total);
@@ -369,7 +375,7 @@ fn dirty_action(cx: &mut Context<OneAsrApp>) -> impl IntoElement {
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.go_dirty_target(window, cx)))
 }
 
-pub(crate) fn engines(app: &OneAsrApp, ink: &Ink) -> Div {
+pub(crate) fn engines(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
     let (asr, align) = app.engine_status();
     let (asr_resident, align_resident) = app.resident();
     // 自带时间轴的路线里出时间轴的是 ASR 自己，驻留状态也跟着它读：
@@ -379,20 +385,87 @@ pub(crate) fn engines(app: &OneAsrApp, ink: &Ink) -> Div {
     } else {
         align_resident
     };
+    let settings = app.settings();
+    let asr_current = settings.selected_asr_id();
+    let align_current = settings.selected_aligner_id();
+
+    let align_menu = align_menu_entries(app, align_current);
+    let asr_menu = asr_menu_entries(app, asr_current);
+
     div()
         .flex()
         .items_center()
-        .gap(px(space::S4))
-        .child(engine_chip(t(L::ENGINE_ASR), &asr, asr_resident, ink))
-        .child(engine_chip(t(L::ENGINE_ALIGN), &align, align_resident, ink))
+        .gap(px(space::S2))
+        .child(engine_chip(
+            t(L::ENGINE_ASR),
+            &asr,
+            asr_resident,
+            asr_current,
+            asr_menu,
+            ink,
+            cx,
+        ))
+        .child(engine_chip(
+            t(L::ENGINE_ALIGN),
+            &align,
+            align_resident,
+            align_current,
+            align_menu,
+            ink,
+            cx,
+        ))
+}
+
+/// 每个菜单项：要选的模型、勾选态、显示名。
+struct EngineMenuEntry {
+    id: ModelId,
+    checked: bool,
+    label: String,
+}
+
+// 快捷切换只列已就绪的模型：未下载的选项切过去也开不了工，
+// 只会把「模型缺失」从一处挪到另一处；下载归模型页。
+fn asr_menu_entries(app: &OneAsrApp, current: ModelId) -> Vec<EngineMenuEntry> {
+    let lang = oneasr_core::i18n::ui_lang();
+    ModelId::ASR_CHOICES
+        .iter()
+        // 量化是同一尺寸的开关：当前是 int8 就在菜单里保留 int8，
+        // 否则切过去会悄悄把那档变回 fp16，用户得再去模型页改一次。
+        .map(|base| {
+            let keep_quant = current.is_quantized() && current.asr_base() == *base;
+            base.with_quant(keep_quant)
+        })
+        .filter(|id| app.model_ready(*id))
+        .map(|id| EngineMenuEntry {
+            id,
+            checked: id == current,
+            label: id.label(lang).to_owned(),
+        })
+        .collect()
+}
+
+fn align_menu_entries(app: &OneAsrApp, current: ModelId) -> Vec<EngineMenuEntry> {
+    let lang = oneasr_core::i18n::ui_lang();
+    ModelId::ALIGNER_CHOICES
+        .iter()
+        .filter(|id| app.model_ready(**id))
+        .map(|id| EngineMenuEntry {
+            id: *id,
+            checked: *id == current,
+            label: id.label(lang).to_owned(),
+        })
+        .collect()
 }
 
 fn engine_chip(
     kind: &'static str,
     status: &crate::app::EngineStatus,
     resident: bool,
+    current: ModelId,
+    entries: Vec<EngineMenuEntry>,
     ink: &Ink,
-) -> Div {
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
     let (dot, fg, tail) = if let Some(skipped) = status.skipped.as_deref() {
         (ink.faint, ink.faint, skipped.to_owned())
     } else if resident && status.ready {
@@ -405,24 +478,78 @@ fn engine_chip(
         (ink.warn, ink.warn, short)
     };
 
-    div()
-        .flex()
-        .items_center()
-        .gap(px(space::S1))
-        .child(div().size(px(6.0)).rounded_full().bg(dot))
+    let handlers: Vec<EngineMenuHandler> = entries
+        .iter()
+        .map(|entry| {
+            let id = entry.id;
+            Rc::new(
+                cx.listener(move |this: &mut OneAsrApp, _: &ClickEvent, _, cx| {
+                    this.set_default_model(id, cx);
+                }),
+            ) as EngineMenuHandler
+        })
+        .collect();
+
+    let open_models: EngineMenuHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+        this.open_models(cx);
+    }));
+
+    let trigger_id = ElementId::Name(format!("engine-{}", current.as_str()).into());
+    let hint = format!("{}：{}", t(L::ENGINE_SWITCH), status.label);
+
+    // 切换后给一个短促的淡入：动画 key 里带模型 ID，只有真正换了模型才重播；
+    // 连续点两次同一条时键不变，不会闪烁。
+    let pulse_id = ElementId::Name(format!("engine-pulse-{}", current.as_str()).into());
+
+    btn::ghost(trigger_id)
+        .xsmall()
+        .compact()
+        .accessibility_label(hint.clone())
+        .tooltip(hint)
         .child(
             div()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(kind),
+                .flex()
+                .items_center()
+                .gap(px(space::S1))
+                .with_animation(pulse_id, motion::enter(motion::DUR_MICRO), |this, p| {
+                    this.opacity(0.62 + 0.38 * p)
+                })
+                .child(div().size(px(6.0)).rounded_full().bg(dot))
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .child(kind),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.muted)
+                        .child(status.label.clone()),
+                )
+                .child(div().text_size(px(fs::META)).text_color(fg).child(tail))
+                .child(
+                    Icon::new(IconName::ChevronsUpDown)
+                        .size(px(12.0))
+                        .text_color(ink.faint),
+                ),
         )
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.muted)
-                .child(status.label.clone()),
-        )
-        .child(div().text_size(px(fs::META)).text_color(fg).child(tail))
+        .dropdown_menu(move |menu, _, _| {
+            let mut menu = menu;
+            for (entry, handler) in entries.iter().zip(handlers.iter()) {
+                let handler = handler.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(entry.label.clone())
+                        .checked(entry.checked)
+                        .on_click(move |e, w, cx| (*handler)(e, w, cx)),
+                );
+            }
+            menu.separator()
+                .item(PopupMenuItem::new(t(L::ENGINE_OPEN_MODELS)).on_click({
+                    let open = open_models.clone();
+                    move |e, w, cx| (*open)(e, w, cx)
+                }))
+        })
 }
 
 #[cfg(test)]
