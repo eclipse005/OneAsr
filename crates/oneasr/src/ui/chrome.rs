@@ -136,10 +136,6 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> imp
     } else {
         FontWeight(400.0)
     };
-    let queue_count = (screen == Screen::Queue)
-        .then_some(app.tasks().len())
-        .filter(|count| *count > 0)
-        .unwrap_or(0);
     let missing_model = screen == Screen::Models
         && app
             .start_blocker()
@@ -196,29 +192,6 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> imp
         item
     } else {
         item.hover(|s| s.bg(ink.hover))
-    };
-
-    let item = if queue_count > 0 {
-        item.child(
-            div()
-                .absolute()
-                .top(px(space::S1))
-                .right(px(space::S1))
-                .min_w(px(18.0))
-                .h(px(18.0))
-                .px(px(space::S1))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(ink.surface)
-                .text_size(px(fs::META))
-                .text_color(ink.muted)
-                .font_features(crate::design::tabular())
-                .child(queue_count.to_string()),
-        )
-    } else {
-        item
     };
 
     let item = if missing_model {
@@ -304,7 +277,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElem
             .as_ref()
             .map(|n: &Notice| n.text.clone())
             .unwrap_or_else(|| {
-                if app.tasks().is_empty() || app.screen == Screen::Queue {
+                if app.tasks().is_empty() {
                     String::new()
                 } else {
                     app.queue_summary()
@@ -355,6 +328,7 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElem
     };
     let left = left
         .id("status-message")
+        .test_support()
         .flex_1()
         .min_w_0()
         .justify_end()

@@ -930,16 +930,9 @@ fn transcript_button(
     }
 }
 
-pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
-    if app.tasks().is_empty() {
-        return div().into_any_element();
-    }
-    let ink = ink(cx);
-    div()
-        .text_size(px(fs::BODY))
-        .text_color(ink.muted)
-        .child(app.queue_summary())
-        .into_any_element()
+pub fn context(_app: &OneAsrApp, _cx: &App) -> AnyElement {
+    // 队列汇总统一在右下角状态栏显示；这里保留空槽，维持 context_bar 的左右布局。
+    div().into_any_element()
 }
 
 const STOP_GLYPH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>"#;

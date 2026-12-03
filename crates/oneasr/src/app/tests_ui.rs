@@ -1192,4 +1192,45 @@ mod tests {
             "Fluid 的时间轴/口语净化开关必须在底部大小与操作栏之上（opts_y={opts_y:?}, footer_y={footer_y:?}）"
         );
     }
+
+    /// 队列汇总统一在右下角状态栏显示：队列页空闲时也必须报「N 个任务 · N 待处理」，
+    /// 不再因为当前页就是队列而把状态栏留空。通知优先的原有逻辑不变。
+    #[gpui_kit::test]
+    fn status_bar_shows_queue_summary_on_queue_screen(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("status-bar-queue.wav");
+        std::fs::write(&media, b"stub").ok();
+
+        // 摆出一行待处理任务，再清掉 add_paths 产生的通知，让状态栏落到空闲汇总分支。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.clear_queue_for_test();
+                app.notice = None;
+                app.add_paths(vec![media.clone()], cx);
+                app.notice = None;
+                app.screen = crate::ui::Screen::Queue;
+            });
+        });
+        assert_eq!(cx.update(|cx| app.read(cx).tasks().len()), 1);
+        let expected = cx.update(|cx| app.read(cx).queue_summary());
+        assert!(expected.contains("1") && !expected.is_empty(), "汇总非空");
+
+        let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+        let label = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let status = window.find("status-message");
+                status.label().map(|s| s.to_owned())
+            })
+            .expect("render status bar");
+        assert_eq!(
+            label.as_deref(),
+            Some(expected.as_str()),
+            "队列页右下角必须显示队列汇总，而不是空白"
+        );
+    }
 }
