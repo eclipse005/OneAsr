@@ -23,6 +23,9 @@ pub fn normalize_cues(cues: &[Cue]) -> Vec<Cue> {
                 text: text.trim().to_string(),
             }
         })
+        // 空文本不是 cue：SRT 里会变成一条只有时间码的块，VTT 里是非法 cue
+        // （规范要求至少一行正文）。句子切分与美化都可能把一句话清空。
+        .filter(|cue| !cue.text.is_empty())
         .collect();
 
     normalized.sort_by_key(|cue| (cue.start_ms, cue.end_ms));
@@ -87,6 +90,24 @@ mod tests {
         }]);
         assert!(srt.contains("00:00:01,000 --> 00:00:02,500"));
         assert!(srt.contains("Hello\nWorld"));
+    }
+
+    #[test]
+    fn normalize_drops_a_cue_with_no_text() {
+        let out = normalize_cues(&[cue(1, 0, 400, "  \n\t "), cue(2, 500, 900, "first")]);
+        assert_eq!(out.len(), 1, "空的意见不是字幕：{out:?}");
+        assert_eq!(out[0].index, 1, "丢掉之后要重新编号");
+        assert_eq!(out[0].text, "first");
+    }
+
+    #[test]
+    fn an_all_blank_cue_list_renders_nothing() {
+        let blank = cue(1, 0, 400, "   ");
+        assert_eq!(to_srt_from_cues(std::slice::from_ref(&blank)), "");
+        assert_eq!(
+            crate::subtitle::vtt::to_vtt_from_cues(&[blank]),
+            "WEBVTT\n\n"
+        );
     }
 
     #[test]

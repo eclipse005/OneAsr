@@ -55,4 +55,11 @@ mod tests {
     fn an_empty_list_still_yields_the_header() {
         assert_eq!(to_vtt_from_cues(&[]), "WEBVTT\n\n");
     }
+
+    #[test]
+    fn a_cue_without_text_is_not_emitted() {
+        // WebVTT 规范要求每条 cue 至少一行正文；空 cue 是解析错误，浏览器会整条丢掉。
+        let vtt = to_vtt_from_cues(&[cue(1_000, 2_500, " \r\n ")]);
+        assert_eq!(vtt, "WEBVTT\n\n", "空 cue 不该落盘：{vtt:?}");
+    }
 }
