@@ -589,6 +589,14 @@ pub struct QueueRecord {
     pub status: String,
     #[serde(default)]
     pub queue_seq: Option<u64>,
+
+    /// 启动这一趟时用的模型组合，用于任务详情与重启后的展示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asr_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aligner_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_timestamps: Option<bool>,
 }
 
 fn default_language() -> String {
@@ -1184,6 +1192,9 @@ mod tests {
                 output_file: None,
                 status: "running".into(),
                 queue_seq: None,
+                asr_model: Some("Qwen3-ASR-0.6B-hf".into()),
+                aligner_model: Some("Qwen3-ForcedAligner-Ultra".into()),
+                native_timestamps: Some(false),
             },
             QueueRecord {
                 id: "b".into(),
@@ -1197,6 +1208,9 @@ mod tests {
                 output_file: None,
                 status: "queued".into(),
                 queue_seq: Some(3),
+                asr_model: None,
+                aligner_model: None,
+                native_timestamps: None,
             },
         ];
         save_index(&root, &records);

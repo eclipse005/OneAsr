@@ -314,6 +314,12 @@ impl RunnerState {
             }
         }
         let row = settings_for_row(settings, hotwords, &task, oneasr_core::i18n::ui_lang());
+        // 这一趟用哪套模型，就在这一刻定下来：之后再切默认模型，任务详情仍显示
+        // 它实际用过的组合；报错后换模型重跑，则由下一次启动覆盖。
+        let models = crate::app::task::TaskModels::from_settings(&row);
+        if let Some(t) = queue.find_task_mut(id) {
+            t.models = Some(models);
+        }
         let Some(started) = self.session.try_start(task.id.clone()) else {
             return AppEffects::default();
         };

@@ -46,6 +46,25 @@ impl DurationState {
     }
 }
 
+/// 这一趟任务实际使用的模型组合。启动时定下，之后切默认模型不再改变它；
+/// 报错后用别的模型重跑，会在下一次启动时被覆盖。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskModels {
+    pub asr: oneasr_core::ModelId,
+    pub aligner: oneasr_core::ModelId,
+    pub native_timestamps: bool,
+}
+
+impl TaskModels {
+    pub fn from_settings(settings: &oneasr_core::settings::Settings) -> Self {
+        Self {
+            asr: settings.selected_asr_id(),
+            aligner: settings.selected_aligner_id(),
+            native_timestamps: settings.uses_native_timestamps(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Task {
     pub id: String,
@@ -71,6 +90,9 @@ pub struct Task {
     pub output_file: Option<PathBuf>,
 
     pub timing: Option<TimingDetail>,
+
+    /// 启动那一刻的模型组合；从未跑过的任务为 `None`。
+    pub models: Option<TaskModels>,
 
     pub transcript: Option<StagedTranscript>,
 }
@@ -309,12 +331,40 @@ impl Task {
             queue_seq: None,
             output_file: None,
             timing: None,
+            models: None,
             transcript: None,
         }
     }
 
     pub fn size_label(&self) -> String {
         format_bytes(self.size_bytes)
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::TaskModels;
+    use oneasr_core::ModelId;
+    use oneasr_core::settings::Settings;
+
+    #[test]
+    fn a_task_snapshot_does_not_follow_later_model_switches() {
+        let mut settings = Settings {
+            backend: "cpu".into(),
+            ..Settings::default()
+        };
+        settings.select_asr_model(ModelId::Qwen3Asr06B);
+        let snapshot = TaskModels::from_settings(&settings);
+
+        settings.select_asr_model(ModelId::FluidSpeechPro);
+        settings.select_aligner_model(ModelId::OmniAsrCtc300M);
+
+        assert_eq!(snapshot.asr, ModelId::Qwen3Asr06B);
+        assert_eq!(
+            snapshot.aligner,
+            ModelId::default_aligner(),
+            "切默认对齐模型不该改写已经启动的任务"
+        );
     }
 }
 

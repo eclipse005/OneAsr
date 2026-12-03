@@ -57,6 +57,9 @@ pub mod L {
     );
     pub const QUEUE_MODEL_STACK: Str = Str::new("模型组合", "Model stack");
     pub const QUEUE_PROGRESS: Str = Str::new("进度", "Progress");
+    pub const QUEUE_TIME: Str = Str::new("用时", "Time taken");
+    pub const QUEUE_HOTWORDS: Str = Str::new("热词组", "Hotword group");
+    pub const QUEUE_OUTPUT_FILE: Str = Str::new("输出文件", "Output file");
     pub const QUEUE_OUTPUT: Str = Str::new("输出", "Output");
     pub const TASK_PENDING: Str = Str::new("待处理", "Pending");
     pub const TASK_QUEUED: Str = Str::new("排队中", "Queued");

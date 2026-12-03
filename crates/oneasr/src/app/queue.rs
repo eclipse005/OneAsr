@@ -352,6 +352,9 @@ impl QueueState {
                 }
                 .to_owned(),
                 queue_seq: task.queue_seq,
+                asr_model: task.models.as_ref().map(|m| m.asr.as_str().to_owned()),
+                aligner_model: task.models.as_ref().map(|m| m.aligner.as_str().to_owned()),
+                native_timestamps: task.models.as_ref().map(|m| m.native_timestamps),
             })
             .collect()
     }
@@ -385,6 +388,15 @@ impl QueueState {
                 ));
             }
             task.output_file = record.output_file.as_ref().map(PathBuf::from);
+            if let (Some(asr), Some(aligner)) =
+                (record.asr_model.as_deref(), record.aligner_model.as_deref())
+            {
+                task.models = Some(crate::app::task::TaskModels {
+                    asr: ModelId::parse_asr(asr),
+                    aligner: ModelId::parse_aligner(aligner),
+                    native_timestamps: record.native_timestamps.unwrap_or(false),
+                });
+            }
             if interrupted_row {
                 interrupted += 1;
                 task.interrupted = true;
@@ -863,9 +875,9 @@ mod tests {
     };
     use crate::app::NoticeKind;
     use crate::app::effects::AppCommand;
-    use crate::app::task::{Task, TaskStatus};
+    use crate::app::task::{Task, TaskModels, TaskStatus};
     use crate::ui::Screen;
-    use oneasr_core::{HotwordGroup, HotwordStore, settings::Settings};
+    use oneasr_core::{HotwordGroup, HotwordStore, ModelId, settings::Settings};
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
@@ -873,6 +885,29 @@ mod tests {
         let mut task = Task::from_path(PathBuf::from(name), "zh");
         task.id = name.to_owned();
         task
+    }
+
+    #[test]
+    fn queue_records_carry_the_models_the_task_started_with() {
+        let mut queue = QueueState::default();
+        let mut started = task("a.wav");
+        started.models = Some(TaskModels {
+            asr: ModelId::Qwen3Asr17B,
+            aligner: ModelId::OmniAsrCtc300M,
+            native_timestamps: false,
+        });
+        queue.tasks.push(started);
+
+        let record = queue.records().pop().expect("one record");
+        assert_eq!(
+            record.asr_model.as_deref(),
+            Some(ModelId::Qwen3Asr17B.as_str())
+        );
+        assert_eq!(
+            record.aligner_model.as_deref(),
+            Some(ModelId::OmniAsrCtc300M.as_str())
+        );
+        assert_eq!(record.native_timestamps, Some(false));
     }
 
     #[test]

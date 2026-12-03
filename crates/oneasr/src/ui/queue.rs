@@ -302,14 +302,20 @@ fn detail_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl
     let status = status_text(task, app);
     let lang = oneasr_core::i18n::ui_lang();
     let settings = app.settings();
-    let asr = settings.selected_asr_id();
-    let align = settings.selected_aligner_id();
-    let align_text = if settings.needs_external_aligner(None) {
-        align.label(lang).to_owned()
-    } else if settings.uses_native_timestamps() {
+    // 模型组合读任务启动时定下的快照，不再跟当前设置走：用户中途切默认模型，
+    // 已完成/已失败的任务仍显示它当时实际用的那一套。从未跑过的行才回落到当前设置。
+    let (asr, align, native_timestamps) = match task.models.as_ref() {
+        Some(models) => (models.asr, models.aligner, models.native_timestamps),
+        None => (
+            settings.selected_asr_id(),
+            settings.selected_aligner_id(),
+            settings.uses_native_timestamps(),
+        ),
+    };
+    let align_text = if native_timestamps {
         format!("{} · {}", asr.label(lang), t(L::MODELS_BADGE_NATIVE_TIMING))
     } else {
-        t(L::ENGINE_SKIPPED).to_owned()
+        align.label(lang).to_owned()
     };
     let formats = [
         (settings.output_srt, "SRT"),
@@ -326,6 +332,25 @@ fn detail_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl
         task.duration.label(),
         i18n::source_language_label(&task.language, lang),
     );
+    let total_ms = task
+        .timing
+        .as_ref()
+        .map(|timing| timing.total_ms)
+        .unwrap_or(0);
+    let (speed, time_value) = if total_ms > 0 {
+        let total = oneasr_core::format_process_ms(total_ms);
+        match crate::app::task::realtime_factor_label(task.duration_seconds(), total_ms, lang) {
+            Some(speed) => (Some(speed), total),
+            None => (None, total),
+        }
+    } else {
+        (None, String::new())
+    };
+    let output_file = task
+        .output_file
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned());
 
     let mut panel = panel
         .child(
@@ -360,8 +385,41 @@ fn detail_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl
             t(L::QUEUE_MODEL_STACK),
             format!("{} · {}", asr.label(lang), align_text),
             ink,
-        ))
-        .child(detail_section(t(L::QUEUE_OUTPUT), formats, ink));
+        ));
+
+    if let Some(group) = task.hotword_group.as_ref() {
+        panel = panel.child(detail_section(t(L::QUEUE_HOTWORDS), group.clone(), ink));
+    }
+
+    panel = panel.child(detail_section(t(L::QUEUE_OUTPUT), formats, ink));
+
+    if let Some(file) = output_file {
+        panel = panel.child(detail_section(t(L::QUEUE_OUTPUT_FILE), file, ink));
+    }
+
+    if total_ms > 0 {
+        panel = panel.child(detail_section_custom(
+            t(L::QUEUE_TIME),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .text_size(px(fs::BODY))
+                .text_color(ink.fg)
+                .font_features(crate::design::tabular())
+                .child(time_value)
+                .children(speed.map(|speed| {
+                    div()
+                        .px(px(space::S1))
+                        .rounded(px(radius::PILL))
+                        .bg(ink.hover)
+                        .text_size(px(fs::META))
+                        .text_color(ink.muted)
+                        .child(speed)
+                })),
+            ink,
+        ));
+    }
 
     if task.status == TaskStatus::Processing {
         let label = app
@@ -390,6 +448,17 @@ fn detail_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl
 }
 
 fn detail_section(label: &str, value: String, ink: &Ink) -> Div {
+    detail_section_custom(
+        label,
+        div()
+            .text_size(px(fs::BODY))
+            .text_color(ink.fg)
+            .child(value),
+        ink,
+    )
+}
+
+fn detail_section_custom(label: &str, value: impl IntoElement, ink: &Ink) -> Div {
     div()
         .flex()
         .flex_col()
@@ -400,12 +469,7 @@ fn detail_section(label: &str, value: String, ink: &Ink) -> Div {
                 .text_color(ink.faint)
                 .child(label.to_owned()),
         )
-        .child(
-            div()
-                .text_size(px(fs::BODY))
-                .text_color(ink.fg)
-                .child(value),
-        )
+        .child(value)
 }
 
 fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
