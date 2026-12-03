@@ -574,15 +574,15 @@ fn engine_chip(
         .trigger(trigger)
         .content(move |_, _, _| {
             div()
-                .w(px(248.0))
-                .p(px(space::S1))
+                .w(px(196.0))
+                .p(px(3.0))
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(px(1.0))
                 .child(
                     div()
-                        .px(px(space::S2))
-                        .py(px(space::S1))
+                        .px(px(6.0))
+                        .py(px(3.0))
                         .text_size(px(fs::META))
                         .text_color(panel_ink.faint)
                         .child(title),
@@ -590,8 +590,8 @@ fn engine_chip(
                 .when(panel_entries.is_empty(), |this| {
                     this.child(
                         div()
-                            .px(px(space::S2))
-                            .py(px(space::S2))
+                            .px(px(6.0))
+                            .py(px(space::S1))
                             .text_size(px(fs::META))
                             .text_color(panel_ink.muted)
                             .child(t(L::ENGINE_NO_READY)),
@@ -613,13 +613,13 @@ fn engine_chip(
                         .id(ElementId::Name(
                             format!("engine-open-models-{role_key}").into(),
                         ))
-                        .h(px(30.0))
-                        .px(px(space::S2))
+                        .h(px(26.0))
+                        .px(px(6.0))
                         .rounded(px(radius::CONTROL))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(space::S2))
+                        .gap(px(6.0))
                         .text_size(px(fs::META))
                         .text_color(panel_ink.muted)
                         .cursor_pointer()
@@ -649,13 +649,13 @@ fn engine_row(
         .id(ElementId::Name(
             format!("engine-opt-{}-{}", role_key, entry.id.as_str()).into(),
         ))
-        .h(px(30.0))
-        .px(px(space::S2))
+        .h(px(26.0))
+        .px(px(6.0))
         .rounded(px(radius::CONTROL))
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(space::S2))
+        .gap(px(6.0))
         .cursor_pointer()
         .bg(if checked {
             ink.accent_soft
