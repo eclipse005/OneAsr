@@ -1496,7 +1496,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
- "windows 0.62.2",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -1647,7 +1647,7 @@ dependencies = [
 [[package]]
 name = "ctc-forced-aligner-wgpu"
 version = "0.1.0"
-source = "git+https://github.com/eclipse005/ctc-forced-aligner-wgpu.git?rev=1915e577c63f74cfe1c2194e05fa01b332a13ce6#1915e577c63f74cfe1c2194e05fa01b332a13ce6"
+source = "git+https://github.com/eclipse005/ctc-forced-aligner-wgpu.git?rev=db8b76927c1b1428e62e9991d57578672c9d7f24#db8b76927c1b1428e62e9991d57578672c9d7f24"
 dependencies = [
  "anyhow",
  "ash",
@@ -2101,7 +2101,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4118,7 +4118,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.57.0",
 ]
 
 [[package]]
@@ -6933,7 +6933,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6947,8 +6947,8 @@ dependencies = [
 
 [[package]]
 name = "qwen3-aligner-wgpu"
-version = "0.1.0"
-source = "git+https://github.com/eclipse005/qwen3-aligner-wgpu.git?rev=b83033832767ec0bd7e6d84ad44948fb531fb47a#b83033832767ec0bd7e6d84ad44948fb531fb47a"
+version = "0.1.1"
+source = "git+https://github.com/eclipse005/qwen3-aligner-wgpu.git?rev=cc7260a72823e7f1c41afc5dddbb092a0ac811cc#cc7260a72823e7f1c41afc5dddbb092a0ac811cc"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -6974,8 +6974,8 @@ dependencies = [
 
 [[package]]
 name = "qwen3-asr-wgpu"
-version = "0.3.0"
-source = "git+https://github.com/eclipse005/qwen3-asr-wgpu.git?rev=bd237be2693b1757a61d6c850119aacdcd7e0dcd#bd237be2693b1757a61d6c850119aacdcd7e0dcd"
+version = "0.3.1"
+source = "git+https://github.com/eclipse005/qwen3-asr-wgpu.git?rev=f09b844bf04c51cd94ad9044f22ea1d7e0aa18b3#f09b844bf04c51cd94ad9044f22ea1d7e0aa18b3"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -7701,7 +7701,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7939,7 +7939,7 @@ dependencies = [
 [[package]]
 name = "sensevoice-small-wgpu"
 version = "0.1.0"
-source = "git+https://github.com/eclipse005/sensevoice-small-wgpu.git?rev=ac4175a89202cb67bca101de0f4f167180b123b7#ac4175a89202cb67bca101de0f4f167180b123b7"
+source = "git+https://github.com/eclipse005/sensevoice-small-wgpu.git?rev=4e0704026f70091284af5dacf5f757ab84e916da#4e0704026f70091284af5dacf5f757ab84e916da"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -8688,7 +8688,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -9917,7 +9917,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -10608,7 +10608,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

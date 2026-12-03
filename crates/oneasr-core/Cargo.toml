@@ -32,16 +32,16 @@ punkt = { git = "https://github.com/eclipse005/rust-punkt.git", rev = "ca9187276
 # 需要重新解析锁文件的时候（新 clone、CI 缓存未命中、`cargo update -p ...`）
 # 取默认分支当时的最新提交 —— 同样一份源码能构建出两套不同的引擎代码，
 # 出了问题也无法复现。rev 钉死在一次提交上，不跟默认分支漂。
-qwen3-asr-wgpu = { git = "https://github.com/eclipse005/qwen3-asr-wgpu.git", rev = "bd237be2693b1757a61d6c850119aacdcd7e0dcd" }
-qwen3-aligner-wgpu = { git = "https://github.com/eclipse005/qwen3-aligner-wgpu.git", rev = "b83033832767ec0bd7e6d84ad44948fb531fb47a" }
+qwen3-asr-wgpu = { git = "https://github.com/eclipse005/qwen3-asr-wgpu.git", rev = "f09b844bf04c51cd94ad9044f22ea1d7e0aa18b3" }
+qwen3-aligner-wgpu = { git = "https://github.com/eclipse005/qwen3-aligner-wgpu.git", rev = "cc7260a72823e7f1c41afc5dddbb092a0ac811cc" }
 # CTC 强制对齐（omniASR-CTC-300M-v2），与 Qwen 对齐器并存可选。
 # `AlignOutput::words` 已是成品对齐单元
 # （CJK 逐字、空格语言逐词），上层不再自己做分组。
-ctc-forced-aligner-wgpu = { git = "https://github.com/eclipse005/ctc-forced-aligner-wgpu.git", rev = "1915e577c63f74cfe1c2194e05fa01b332a13ce6" }
+ctc-forced-aligner-wgpu = { git = "https://github.com/eclipse005/ctc-forced-aligner-wgpu.git", rev = "db8b76927c1b1428e62e9991d57578672c9d7f24" }
 fireredvad = { git = "https://github.com/eclipse005/FireRedVad.git", tag = "v1.0.0" }
 # 热词的第一趟粗转（SenseVoiceSmall，wgpu）。只服务「先粗转再召回」，不参与
 # 正式转写；钉 rev 不跟默认分支漂。
-sensevoice-small-wgpu = { git = "https://github.com/eclipse005/sensevoice-small-wgpu.git", rev = "ac4175a89202cb67bca101de0f4f167180b123b7" }
+sensevoice-small-wgpu = { git = "https://github.com/eclipse005/sensevoice-small-wgpu.git", rev = "4e0704026f70091284af5dacf5f757ab84e916da" }
 # Fluid Speech Pro（NeMo `.nemo` 单文件权重，25 种欧洲语言，自带词级时间轴）。
 # 与 Qwen 并列的另一种 ASR 架构，不是它的替代：由 `AdapterKind::FluidSpeech` 分派。
 fluid-speech-pro-wgpu = { git = "https://github.com/eclipse005/fluid-speech-pro-wgpu.git", rev = "bebab7350daaa6fe13d5dab1d8c01ac5dbf9de2d" }
