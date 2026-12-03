@@ -9,7 +9,8 @@ use oneasr_core::asr::{
     AsrError, CancelToken, ProcessExportOptions, StageClock, StageUpdate, TaskTiming,
     TranscriptInput,
 };
-use oneasr_core::engine::local::{ResidentFingerprint, ResidentProvider};
+use oneasr_core::engine::EngineProvider;
+use oneasr_core::engine::local::{LocalEngineProvider, ResidentFingerprint, ResidentProvider};
 use oneasr_core::settings::Settings;
 use oneasr_core::task::{TaskKind, WorkStore};
 
@@ -140,30 +141,54 @@ pub(crate) trait JobExecutor {
 
 struct CoreExecutor {
     tx: Sender<Msg>,
+    /// 「常驻模型」开启时的 provider：模型留在显存里跨任务复用，并上报驻留状态。
     resident: Option<(ResidentFingerprint, Rc<ResidentProvider>)>,
+    /// 「常驻模型」关闭时的 provider：不持有模型，装载的引擎在各自阶段结束时就释放。
+    transient: Option<(ResidentFingerprint, Rc<LocalEngineProvider>)>,
 }
 
 impl CoreExecutor {
     fn new(tx: Sender<Msg>) -> Self {
-        Self { tx, resident: None }
+        Self {
+            tx,
+            resident: None,
+            transient: None,
+        }
     }
 
-    fn provider_for(&mut self, settings: &Settings) -> Result<Rc<ResidentProvider>, String> {
+    fn provider_for(&mut self, settings: &Settings) -> Result<Rc<dyn EngineProvider>, String> {
         let fingerprint = ResidentFingerprint::of(settings);
-        if let Some((current, provider)) = &self.resident
-            && *current == fingerprint
-        {
-            return Ok(provider.clone());
+        if settings.resident_models {
+            if let Some((current, provider)) = &self.resident
+                && *current == fingerprint
+                && self.transient.is_none()
+            {
+                return Ok(provider.clone());
+            }
+            self.release();
+            let provider =
+                Rc::new(ResidentProvider::new(settings).map_err(|e| e.message().to_string())?);
+            let tx = self.tx.clone();
+            provider.set_on_change(Rc::new(move |asr, aligner| {
+                let _ = tx.send(Msg::Worker(WorkerMsg::Resident { asr, aligner }));
+            }));
+            self.resident = Some((fingerprint, provider.clone()));
+            Ok(provider)
+        } else {
+            if let Some((current, provider)) = &self.transient
+                && *current == fingerprint
+                && self.resident.is_none()
+            {
+                return Ok(provider.clone());
+            }
+            self.release();
+            let provider = Rc::new(
+                LocalEngineProvider::from_settings(settings)
+                    .map_err(|e| e.message().to_string())?,
+            );
+            self.transient = Some((fingerprint, provider.clone()));
+            Ok(provider)
         }
-        self.release();
-        let provider =
-            Rc::new(ResidentProvider::new(settings).map_err(|e| e.message().to_string())?);
-        let tx = self.tx.clone();
-        provider.set_on_change(Rc::new(move |asr, aligner| {
-            let _ = tx.send(Msg::Worker(WorkerMsg::Resident { asr, aligner }));
-        }));
-        self.resident = Some((fingerprint, provider.clone()));
-        Ok(provider)
     }
 }
 
@@ -303,13 +328,17 @@ impl JobExecutor for CoreExecutor {
                 aligner: false,
             }));
         }
+        self.transient = None;
     }
 
     fn sync_settings(&mut self, settings: &Settings) {
         let fingerprint = ResidentFingerprint::of(settings);
-        let stale = match &self.resident {
-            None => false,
-            Some((current, _)) => !settings.resident_models || *current != fingerprint,
+        let stale = match (&self.resident, &self.transient) {
+            (Some((current, _)), None) => !settings.resident_models || *current != fingerprint,
+            (None, Some((current, _))) => settings.resident_models || *current != fingerprint,
+            (None, None) => false,
+            // 两个缓存不该同时存在；出现就重建，回到单一状态。
+            _ => true,
         };
         if stale {
             self.release();
@@ -523,7 +552,7 @@ mod tests {
     use oneasr_core::asr::CancelToken;
     use oneasr_core::settings::Settings;
 
-    use super::{JobExecutor, JobKind, JobSpec, RunEvent, WorkerHandle, WorkerMsg};
+    use super::{CoreExecutor, JobExecutor, JobKind, JobSpec, RunEvent, WorkerHandle, WorkerMsg};
     use crate::app::Msg;
     use crate::app::task::Task;
 
@@ -610,6 +639,34 @@ mod tests {
             }
         }
         None
+    }
+
+    /// 关掉「常驻模型」时，执行器不能留下会跨任务复用的 provider：
+    /// 否则任务中途装载的引擎会被当成就绪状态上报，底栏出现并不存在的「驻留」。
+    #[test]
+    fn resident_switch_off_keeps_no_cached_provider() {
+        let (tx, _rx) = mpsc::channel();
+        let mut exec = CoreExecutor::new(tx);
+        let settings = Settings {
+            backend: "cpu".into(),
+            resident_models: false,
+            ..Settings::default()
+        };
+
+        let _provider = exec.provider_for(&settings).expect("build provider");
+        assert!(
+            exec.resident.is_none(),
+            "常驻关闭时不该建常驻缓存，实际仍留有 ResidentProvider"
+        );
+        assert!(
+            exec.transient.is_some(),
+            "常驻关闭时应使用不缓存的 provider"
+        );
+        assert!(!exec.is_resident(), "常驻关闭时任何时刻都不算驻留");
+
+        exec.release();
+        assert!(!exec.is_resident());
+        assert!(exec.transient.is_none(), "释放后不留缓存");
     }
 
     #[test]
