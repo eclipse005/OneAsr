@@ -1888,12 +1888,14 @@ impl<'a> Pipeline<'a> {
                     .unwrap_or(crate::text_script::TextScript::Original),
                 srt: self.settings.output_srt,
                 ass: self.settings.output_ass,
+                json: self.settings.output_json,
                 beautify: self.settings.subtitle_beautify,
             },
         )
         .map_err(AsrError::Other)?;
         let srt_body = rendered.srt;
         let ass_body = rendered.ass;
+        let json_body = rendered.json;
         if srt_body.as_deref().is_some_and(|b| b.trim().is_empty())
             || ass_body.as_deref().is_some_and(|b| b.trim().is_empty())
         {
@@ -1927,6 +1929,12 @@ impl<'a> Pipeline<'a> {
         }
         if let Some(body) = ass_body.as_deref() {
             let path = write_export_file(&target_dir, &fallback_dir, &stem, "ass", body)?;
+            if primary.is_none() {
+                primary = Some(path);
+            }
+        }
+        if let Some(body) = json_body.as_deref() {
+            let path = write_export_file(&target_dir, &fallback_dir, &stem, "json", body)?;
             if primary.is_none() {
                 primary = Some(path);
             }

@@ -321,33 +321,17 @@ pub fn export(
     let mut report = ExportReport::default();
     for entry in entries {
         if entry.has_timeline {
-            if formats.contains("json") {
-                let source = entry.dir.join(format!("{}.timeline.json", entry.stem));
-                if source.is_file() {
-                    let target = unique_target(dest, &entry.stem, "json");
-                    std::fs::copy(&source, &target).map_err(|e| format!("export copy: {e}"))?;
-                    report.written += 1;
-                } else {
-                    report.skipped += 1;
-                }
-            }
-            let rendered_formats: BTreeSet<String> = formats
-                .iter()
-                .filter(|format| format.as_str() != "json")
-                .cloned()
-                .collect();
-            if !rendered_formats.is_empty() {
-                match render_formats(entry, &rendered_formats) {
-                    Ok(outputs) => {
-                        for (ext, text) in outputs {
-                            let target = unique_target(dest, &entry.stem, &ext);
-                            std::fs::write(&target, text)
-                                .map_err(|e| format!("export write: {e}"))?;
-                            report.written += 1;
-                        }
+            // 所有格式（含 JSON）都从存档时间轴现渲染，JSON 带的是切好的句子，
+            // 不是内部时间轴文件的拷贝。
+            match render_formats(entry, formats) {
+                Ok(outputs) => {
+                    for (ext, text) in outputs {
+                        let target = unique_target(dest, &entry.stem, &ext);
+                        std::fs::write(&target, text).map_err(|e| format!("export write: {e}"))?;
+                        report.written += 1;
                     }
-                    Err(_) => report.skipped += rendered_formats.len(),
                 }
+                Err(_) => report.skipped += formats.len(),
             }
             continue;
         }
@@ -409,6 +393,7 @@ fn render_formats(
             transcript,
             srt: want_srt,
             ass: want_ass,
+            json: formats.contains("json"),
             beautify: entry.beautify,
         },
     )?;
@@ -418,6 +403,9 @@ fn render_formats(
     }
     if let Some(ass) = rendered.ass {
         out.push(("ass".to_owned(), ass));
+    }
+    if let Some(json) = rendered.json {
+        out.push(("json".to_owned(), json));
     }
     if formats.contains("txt") {
         let parts = rendered
@@ -664,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn json_export_is_the_stored_timeline() {
+    fn json_export_renders_sentences_from_the_timeline() {
         let root = temp_dir("export-json");
         let source_dir = root.join("src");
         std::fs::create_dir_all(&source_dir).unwrap();
@@ -689,7 +677,16 @@ mod tests {
         let exported = dest.join("sample.json");
         let raw = std::fs::read_to_string(&exported).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        assert!(parsed.get("words").is_some(), "导出的 JSON 应是时间轴本体");
+        assert!(
+            parsed["segments"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty()),
+            "导出的 JSON 必须带切好的句子: {raw}"
+        );
+        assert!(
+            parsed.get("words").is_some(),
+            "词级时间轴仍保留在导出 JSON 里"
+        );
     }
 
     #[test]

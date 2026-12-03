@@ -154,6 +154,10 @@ pub struct RenderOptions {
 
     pub ass: bool,
 
+    /// 导出面向用户的字幕 JSON：按句切好的 `segments` + 词级时间轴。
+    /// 与内部的 `Timeline` 文件不是同一个东西：内部只存词，所有字幕格式都由它渲染。
+    pub json: bool,
+
     pub beautify: bool,
 }
 
@@ -161,6 +165,8 @@ pub struct Rendered {
     pub sentences: SourceSentences,
     pub srt: Option<String>,
     pub ass: Option<String>,
+    /// 面向用户的字幕 JSON；`None` 表示这次没有请求导出 JSON。
+    pub json: Option<String>,
 }
 
 pub fn render(timeline: &Timeline, opts: &RenderOptions) -> Result<Rendered, String> {
@@ -207,7 +213,17 @@ pub fn render(timeline: &Timeline, opts: &RenderOptions) -> Result<Rendered, Str
         sentences.sentence_total = sentences.translation_sentences.len();
     }
 
+    let json = if opts.json {
+        Some(
+            serde_json::to_string_pretty(&SubtitleJson::new(timeline, &sentences))
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
+
     Ok(Rendered {
+        json,
         srt: opts.srt.then(|| source_sentences_to_srt(&sentences)),
         ass: opts.ass.then(|| {
             crate::subtitle::ass::to_ass_with(
@@ -219,6 +235,52 @@ pub fn render(timeline: &Timeline, opts: &RenderOptions) -> Result<Rendered, Str
         }),
         sentences,
     })
+}
+
+/// 面向用户导出的字幕 JSON。
+///
+/// 内部的 `Timeline` 只存词，是唯一真相；SRT / ASS / TXT / JSON 全部由它渲染。
+/// 这份 JSON 因此带的是渲染后的句子，而不是内部文件的另一份拷贝。
+#[derive(Serialize)]
+struct SubtitleJson<'a> {
+    version: u32,
+    media: &'a str,
+    lang: &'a str,
+    preset: &'a str,
+    vad_speech_segments: &'a [(f64, f64)],
+    segments: Vec<SubtitleJsonSegment<'a>>,
+    words: &'a [TimelineWord],
+}
+
+#[derive(Serialize)]
+struct SubtitleJsonSegment<'a> {
+    id: usize,
+    start: f64,
+    end: f64,
+    text: &'a str,
+}
+
+impl<'a> SubtitleJson<'a> {
+    fn new(timeline: &'a Timeline, sentences: &'a SourceSentences) -> Self {
+        Self {
+            version: Timeline::VERSION,
+            media: &timeline.media,
+            lang: &timeline.lang,
+            preset: &timeline.preset,
+            vad_speech_segments: &timeline.vad_speech_segments,
+            segments: sentences
+                .translation_sentences
+                .iter()
+                .map(|sentence| SubtitleJsonSegment {
+                    id: sentence.sentence_id,
+                    start: round_ms(sentence.start_ms as f64 / 1000.0),
+                    end: round_ms(sentence.end_ms as f64 / 1000.0),
+                    text: sentence.text.as_str(),
+                })
+                .collect(),
+            words: &timeline.words,
+        }
+    }
 }
 
 pub fn read_timeline(path: &Path) -> Result<Timeline, String> {
@@ -271,8 +333,36 @@ mod tests {
             script: TextScript::Original,
             srt: true,
             ass: false,
+            json: false,
             beautify: false,
         }
+    }
+
+    #[test]
+    fn json_export_contains_rendered_segments_not_raw_words_only() {
+        let timeline = timeline_of(vec![word("你好", 0.0, 0.4), word("世界", 0.5, 0.9)]);
+        let rendered = render(
+            &timeline,
+            &RenderOptions {
+                json: true,
+                ..all_options()
+            },
+        )
+        .expect("render json");
+        let body = rendered.json.expect("json requested");
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            parsed["segments"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty()),
+            "导出 JSON 要有 segments: {body}"
+        );
+        assert_eq!(parsed["segments"][0]["text"], "你好世界");
+        assert!(
+            parsed["words"]
+                .as_array()
+                .is_some_and(|rows| rows.len() == 2)
+        );
     }
 
     #[test]

@@ -1235,6 +1235,7 @@ fn cmd_render(args: &[String]) -> Result<(), i32> {
             script,
             srt: want_srt,
             ass: want_ass,
+            json: false,
             beautify: false,
         },
     )

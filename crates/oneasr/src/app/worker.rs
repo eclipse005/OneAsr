@@ -224,7 +224,7 @@ impl JobExecutor for CoreExecutor {
             .join(format!("{}.json", job.job_id));
         let export = ProcessExportOptions {
             words_json: None,
-            timeline_json: job.settings.output_json,
+            timeline_json: false,
             timeline_cache: Some(timeline_cache.clone()),
         };
         let source = job.source().to_path_buf();
