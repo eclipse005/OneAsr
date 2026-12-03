@@ -168,7 +168,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             )),
     );
 
-    let enabled_formats = [s.output_srt, s.output_txt, s.output_ass]
+    let enabled_formats = [s.output_srt, s.output_txt, s.output_vtt, s.output_ass]
         .into_iter()
         .filter(|v| *v)
         .count();
@@ -213,6 +213,13 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         "txt",
                         "TXT",
                         s.output_txt,
+                        enabled_formats,
+                        cx,
+                    ))
+                    .child(format_toggle(
+                        "vtt",
+                        "VTT",
+                        s.output_vtt,
                         enabled_formats,
                         cx,
                     ))
@@ -791,6 +798,7 @@ fn format_toggle(
             this.update_settings(cx, |s| match id {
                 "srt" => s.output_srt = *on,
                 "txt" => s.output_txt = *on,
+                "vtt" => s.output_vtt = *on,
                 "json" => s.output_json = *on,
                 _ => s.output_ass = *on,
             });

@@ -345,6 +345,7 @@ impl SettingsState {
         self.current.language = oneasr_core::lang::normalize_source_language(&draft.language);
         self.current.output_srt = draft.output_srt;
         self.current.output_txt = draft.output_txt;
+        self.current.output_vtt = draft.output_vtt;
         self.current.output_ass = draft.output_ass;
         self.current.output_json = draft.output_json;
         self.current.fluid_native_timestamps = draft.fluid_native_timestamps;

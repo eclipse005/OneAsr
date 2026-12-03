@@ -601,8 +601,9 @@ status options:
   --hotword-group <id|name>
                            This row uses that saved hotword group
   --hotwords <list>        This row uses this inline word list
-  --txt / --ass / --no-srt Same flags with the SAME meaning as transcribe: turn
-                           TXT / ASS on, turn SRT off. Nothing is implied about the
+  --txt / --vtt / --ass / --no-srt
+                           Same flags with the SAME meaning as transcribe: turn
+                           TXT / VTT / ASS on, turn SRT off. Nothing is implied about the
                            other formats — SRT stays on unless --no-srt says
                            otherwise. Without any override the verdict is the global
                            settings.json one; with them it answers \"can THIS row
@@ -660,6 +661,7 @@ transcribe options:
   --save-next-to-source    Write outputs next to the source media (GUI default)
   --txt                    Also write {stem}.txt (one sentence per line; split on
                            sentence punctuation, never on the subtitle timeline)
+  --vtt                    Also write {stem}.vtt (WebVTT; web players and HLS)
   --ass                    Also write {stem}.ass (karaoke: a sweep per word / CJK char)
   --no-srt                 Suppress the .srt file (requires --txt or --ass)
   --no-timeline            Suppress the .timeline.json sidecar. With no timed output
@@ -703,6 +705,7 @@ align options:
   --chunk-seconds <30-180> Kept for parity with transcribe; the aligner windows
                            the audio itself
   --txt                    Also write {stem}.txt (one sentence per line)
+  --vtt                    Also write {stem}.vtt (WebVTT)
   --ass                    Also write {stem}.ass (karaoke)
   --no-srt                 Suppress the .srt file. Transcript matching needs a
                            timestamped output, so this is only valid with --ass
@@ -739,6 +742,7 @@ render options:
   --script <original|simplified|traditional>
                            Chinese output script, as in transcribe
   --txt                    Also write {stem}.txt (one sentence per line)
+  --vtt                    Also write {stem}.vtt (WebVTT)
   --ass                    Also write {stem}.ass (karaoke)
   --no-srt                 Suppress the .srt file (requires --txt or --ass)
 
@@ -880,7 +884,8 @@ status 选项：
   --hotword-group <id|组名>
                            这一行用这个热词组
   --hotwords <词表>        这一行用这份即席词表
-  --txt / --ass / --no-srt 与 transcribe `同义` 的同名旗标：打开 TXT / ASS、关掉
+  --txt / --vtt / --ass / --no-srt
+                           与 transcribe `同义` 的同名旗标：打开 TXT / VTT / ASS、关掉
                            SRT，其余格式不受影响（不给 --no-srt，SRT 就还开着）。
                            一个开关都不给 → 全局 settings.json 的结论；给了 → 回答
                            「这一行能不能起」，逐行门禁问的正是这个
@@ -929,6 +934,7 @@ transcribe 选项：
   --save-next-to-source    输出写到源文件旁（GUI 默认）
   --txt                    额外写出 {stem}.txt（一行一句；按句末标点断句，
                            不看字幕时间轴）
+  --vtt                    额外写出 {stem}.vtt（WebVTT；网页播放器与 HLS 通用）
   --ass                    额外写出 {stem}.ass（卡拉OK：逐词 / 中日韩逐字扫光）
   --no-srt                 不写 .srt 文件（需配合 --txt 或 --ass）
   --no-timeline            不写 .timeline.json 边车文件。只有没有任何定时产物时
@@ -967,6 +973,7 @@ align 选项：
   --backend <gpu|cpu|auto> 推理后端，默认 auto
   --chunk-seconds <30-180> 与 transcribe 保持一致；时间轴模型自己会开窗
   --txt                    额外写出 {stem}.txt（一行一句）
+  --vtt                    额外写出 {stem}.vtt（WebVTT）
   --ass                    额外写出 {stem}.ass（卡拉OK）
   --no-srt                 不写 .srt 文件。文稿匹配需要带时间轴的产物，
                            所以它只能与 --ass 同用

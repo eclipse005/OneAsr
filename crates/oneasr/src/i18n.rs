@@ -963,6 +963,11 @@ pub mod L {
         "带时间轴，绝大多数播放器与剪辑软件直接支持",
         "Timed subtitles supported by most players and editors",
     );
+    pub const SETUP_FMT_VTT: Str = Str::new("VTT · 网页字幕", "VTT · Web subtitles");
+    pub const SETUP_FMT_VTT_DESC: Str = Str::new(
+        "网页播放器与 HLS 流媒体通用",
+        "For web players and HLS streaming",
+    );
     pub const SETUP_FMT_ASS: Str = Str::new("ASS · 样式字幕", "ASS · Styled subtitles");
     pub const SETUP_FMT_ASS_DESC: Str = Str::new(
         "带时间轴与样式定义，适合后续排版与压制硬字幕",

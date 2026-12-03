@@ -106,6 +106,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
     let output_copy = arg(args, "--output").map(PathBuf::from);
     let words_json = arg(args, "--words-json").map(PathBuf::from);
     let want_txt = flag(args, "--txt");
+    let want_vtt = flag(args, "--vtt");
     let want_ass = flag(args, "--ass");
     let no_srt = flag(args, "--no-srt");
     let no_timeline = flag(args, "--no-timeline");
@@ -151,12 +152,13 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
         settings.asr_batch = n;
     }
     settings.output_txt = want_txt;
+    settings.output_vtt = want_vtt;
     settings.output_ass = want_ass;
     settings.output_srt = !no_srt;
     if let Some(preset) = subtitle_preset {
         settings.subtitle_length_preset = preset;
     }
-    if no_srt && !want_txt && !want_ass {
+    if no_srt && !want_txt && !want_vtt && !want_ass {
         eprintln!("{}", i18n::cli_no_srt_warning());
     }
     if let Some(s) = script {
@@ -700,6 +702,9 @@ fn apply_status_overrides(settings: &mut Settings, args: &[String]) -> Result<()
     if flag(args, "--txt") {
         settings.output_txt = true;
     }
+    if flag(args, "--vtt") {
+        settings.output_vtt = true;
+    }
     if flag(args, "--ass") {
         settings.output_ass = true;
     }
@@ -1202,9 +1207,10 @@ fn cmd_render(args: &[String]) -> Result<(), i32> {
     };
 
     let want_txt = flag(args, "--txt");
+    let want_vtt = flag(args, "--vtt");
     let want_ass = flag(args, "--ass");
     let want_srt = !flag(args, "--no-srt");
-    if !want_srt && !want_txt && !want_ass {
+    if !want_srt && !want_txt && !want_vtt && !want_ass {
         eprintln!("{}", i18n::cli_no_srt_warning());
     }
 
@@ -1234,6 +1240,7 @@ fn cmd_render(args: &[String]) -> Result<(), i32> {
             transcript,
             script,
             srt: want_srt,
+            vtt: want_vtt,
             ass: want_ass,
             json: false,
             beautify: false,
@@ -1256,6 +1263,7 @@ fn cmd_render(args: &[String]) -> Result<(), i32> {
     let txt_body = want_txt.then(|| rendered_txt_body(&rendered.sentences.translation_sentences));
     for (body, ext) in [
         (&rendered.srt, "srt"),
+        (&rendered.vtt, "vtt"),
         (&txt_body, "txt"),
         (&rendered.ass, "ass"),
     ] {
@@ -1537,10 +1545,11 @@ fn run_align(args: &[String]) -> Result<(), i32> {
     let transcript = read_transcript_or_exit(&text_path)?;
 
     let want_txt = flag(args, "--txt");
+    let want_vtt = flag(args, "--vtt");
     let want_ass = flag(args, "--ass");
     let no_srt = flag(args, "--no-srt");
     let no_timeline = flag(args, "--no-timeline");
-    if let Err(msg) = check_align_outputs(no_srt, want_ass) {
+    if let Err(msg) = check_align_outputs(no_srt, want_vtt, want_ass) {
         eprintln!("{msg}");
         return Err(2);
     }
@@ -1585,6 +1594,7 @@ fn run_align(args: &[String]) -> Result<(), i32> {
     settings.chunk_target_seconds = chunk_seconds;
     settings.output_srt = !no_srt;
     settings.output_txt = want_txt;
+    settings.output_vtt = want_vtt;
     settings.output_ass = want_ass;
 
     if let Some(script) = script_flag {
@@ -1854,8 +1864,8 @@ fn cmd_transcript_polish(args: &[String]) -> Result<(), i32> {
     Ok(())
 }
 
-fn check_align_outputs(no_srt: bool, want_ass: bool) -> Result<(), &'static str> {
-    if oneasr_core::settings::timed_output_selected(!no_srt, want_ass) {
+fn check_align_outputs(no_srt: bool, want_vtt: bool, want_ass: bool) -> Result<(), &'static str> {
+    if oneasr_core::settings::timed_output_selected(!no_srt, want_vtt, want_ass) {
         Ok(())
     } else {
         Err(i18n::cli_align_needs_timed_output())
@@ -3188,15 +3198,16 @@ mod tests {
 
     #[test]
     fn align_needs_a_timestamped_output() {
-        assert!(check_align_outputs(false, false).is_ok());
+        assert!(check_align_outputs(false, false, false).is_ok());
+        assert!(check_align_outputs(true, false, true).is_ok());
+        assert!(
+            check_align_outputs(false, true, false).is_ok(),
+            "VTT 也带时间轴"
+        );
 
-        assert!(check_align_outputs(true, true).is_ok());
+        assert!(check_align_outputs(true, false, false).is_err());
 
-        assert!(check_align_outputs(true, false).is_err());
-
-        assert!(check_align_outputs(true, false).is_err());
-
-        let err = check_align_outputs(true, false).unwrap_err();
+        let err = check_align_outputs(true, false, false).unwrap_err();
         assert!(err.contains("SRT") && err.contains("ASS"), "{err}");
     }
 

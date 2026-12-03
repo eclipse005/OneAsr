@@ -478,7 +478,7 @@ fn export_popover(
     type BoolHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
     type OpenHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
     let formats = current_formats.unwrap_or_else(|| available.clone());
-    let items: Vec<(String, bool, BoolHandler)> = ["srt", "txt", "ass", "json"]
+    let items: Vec<(String, bool, BoolHandler)> = ["srt", "vtt", "txt", "ass", "json"]
         .into_iter()
         .filter(|f| available.contains(*f))
         .map(|format| {

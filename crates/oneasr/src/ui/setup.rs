@@ -114,6 +114,7 @@ pub(crate) struct SetupState {
     pub(crate) language: String,
     pub(crate) output_srt: bool,
     pub(crate) output_txt: bool,
+    pub(crate) output_vtt: bool,
     pub(crate) output_ass: bool,
     pub(crate) output_json: bool,
     /// 始终是 base（0.6B / 1.7B / Fluid），量化单独记在 `asr_quantized`。
@@ -138,6 +139,7 @@ impl SetupState {
             language: s.language.clone(),
             output_srt: s.output_srt,
             output_txt: s.output_txt,
+            output_vtt: s.output_vtt,
             output_ass: s.output_ass,
             output_json: s.output_json,
             asr_base: asr.asr_base(),
@@ -160,8 +162,11 @@ impl SetupState {
 
     /// 纯 TXT 或 ASR 开启自带时间轴时，不需要外挂时间轴模型。
     pub(crate) fn needs_aligner(&self) -> bool {
-        oneasr_core::settings::timed_output_selected(self.output_srt, self.output_ass)
-            && !self.uses_native_timestamps()
+        oneasr_core::settings::timed_output_selected(
+            self.output_srt,
+            self.output_vtt,
+            self.output_ass,
+        ) && !self.uses_native_timestamps()
     }
 
     pub(crate) fn recommended_asr(&self) -> ModelId {
@@ -602,11 +607,11 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 
 fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    let (srt, txt, ass) = app
+    let (srt, txt, vtt, ass) = app
         .setup
         .as_ref()
-        .map(|s| (s.output_srt, s.output_txt, s.output_ass))
-        .unwrap_or((true, false, false));
+        .map(|s| (s.output_srt, s.output_txt, s.output_vtt, s.output_ass))
+        .unwrap_or((true, false, false, false));
     let cards = div()
         .flex()
         .flex_wrap()
@@ -619,6 +624,14 @@ fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             srt,
             &ink,
             cx.listener(|this, on: &bool, _, cx| this.setup_set_format("srt", *on, cx)),
+        ))
+        .child(format_card(
+            "vtt",
+            t(L::SETUP_FMT_VTT),
+            t(L::SETUP_FMT_VTT_DESC),
+            vtt,
+            &ink,
+            cx.listener(|this, on: &bool, _, cx| this.setup_set_format("vtt", *on, cx)),
         ))
         .child(format_card(
             "ass",
@@ -946,6 +959,7 @@ fn done_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_iter()
         .chain(setup.output_ass.then_some("ASS"))
         .chain(setup.output_txt.then_some("TXT"))
+        .chain(setup.output_vtt.then_some("VTT"))
         .chain(setup.output_json.then_some("JSON"))
         .collect::<Vec<_>>()
         .join("/");

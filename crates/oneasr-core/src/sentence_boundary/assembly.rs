@@ -24,6 +24,20 @@ pub fn source_sentences_to_srt(step2: &SourceSentenceStep2) -> String {
     to_srt_from_cues(&cues)
 }
 
+pub fn source_sentences_to_vtt(step2: &SourceSentenceStep2) -> String {
+    let cues = step2
+        .translation_sentences
+        .iter()
+        .map(|sentence| Cue {
+            index: sentence.sentence_id,
+            start_ms: sentence.start_ms,
+            end_ms: sentence.end_ms,
+            text: sentence.text.clone(),
+        })
+        .collect::<Vec<_>>();
+    crate::subtitle::vtt::to_vtt_from_cues(&cues)
+}
+
 pub(super) fn build_micro_chunks(
     words: &[WordTokenDto],
     vad_index: &SpeechSegmentIndex,

@@ -112,6 +112,9 @@ pub struct Settings {
     pub output_txt: bool,
 
     #[serde(default)]
+    pub output_vtt: bool,
+
+    #[serde(default)]
     pub output_ass: bool,
 
     /// 把词级时间轴作为 JSON 一并导出（`<stem>.json`）。默认关闭：
@@ -227,8 +230,8 @@ fn default_welcome_done() -> bool {
     true
 }
 
-pub fn timed_output_selected(output_srt: bool, output_ass: bool) -> bool {
-    output_srt || output_ass
+pub fn timed_output_selected(output_srt: bool, output_vtt: bool, output_ass: bool) -> bool {
+    output_srt || output_vtt || output_ass
 }
 
 impl Default for Settings {
@@ -255,6 +258,7 @@ impl Default for Settings {
             save_next_to_source: default_save_next_to_source(),
             output_srt: default_output_srt(),
             output_txt: false,
+            output_vtt: false,
             output_ass: false,
             output_json: false,
             subtitle_beautify: false,
@@ -426,7 +430,7 @@ impl Settings {
             self.legacy_task_notify = None;
         }
 
-        if !self.output_srt && !self.output_txt && !self.output_ass {
+        if !self.output_srt && !self.output_txt && !self.output_vtt && !self.output_ass {
             self.output_srt = true;
             notes.push("all output formats were off -> SRT restored".into());
         }
@@ -778,7 +782,7 @@ impl Settings {
         &self,
         export: Option<&crate::asr::ProcessExportOptions>,
     ) -> bool {
-        let wants_timed = timed_output_selected(self.output_srt, self.output_ass)
+        let wants_timed = timed_output_selected(self.output_srt, self.output_vtt, self.output_ass)
             || export.is_some_and(|e| e.words_json.is_some() || e.timeline_json);
         wants_timed && !self.uses_native_timestamps()
     }
@@ -876,7 +880,7 @@ impl Settings {
     }
 
     pub fn can_start_transcript(&self) -> Result<(), String> {
-        if !timed_output_selected(self.output_srt, self.output_ass) {
+        if !timed_output_selected(self.output_srt, self.output_vtt, self.output_ass) {
             return Err(
                 crate::i18n::t(crate::i18n::ERR_TRANSCRIPT_REQUIRES_TIMED_OUTPUT).to_string(),
             );
@@ -1132,6 +1136,12 @@ mod tests {
     }
 
     #[test]
+    fn output_vtt_missing_key_defaults_off() {
+        let s: Settings = serde_json::from_str("{}").expect("empty settings object");
+        assert!(!s.output_vtt, "VTT 必须显式勾选才导出");
+    }
+
+    #[test]
     fn output_json_missing_key_defaults_off() {
         let s: Settings = serde_json::from_str("{}").expect("empty settings object");
         assert!(!s.output_json, "JSON 时间轴必须显式勾选才导出");
@@ -1240,10 +1250,23 @@ mod tests {
 
     #[test]
     fn the_timed_output_rule_has_one_home() {
-        assert!(timed_output_selected(true, false), "SRT 是带时间轴的");
-        assert!(timed_output_selected(false, true), "ASS 也是带时间轴的");
-        assert!(timed_output_selected(true, true), "两个都要时当然算");
-        assert!(!timed_output_selected(false, false), "纯 TXT 没有时间轴");
+        assert!(
+            timed_output_selected(true, false, false),
+            "SRT 是带时间轴的"
+        );
+        assert!(
+            timed_output_selected(false, false, true),
+            "ASS 也是带时间轴的"
+        );
+        assert!(timed_output_selected(true, false, true), "两个都要时当然算");
+        assert!(
+            !timed_output_selected(false, false, false),
+            "纯 TXT 没有时间轴"
+        );
+        assert!(
+            timed_output_selected(false, true, false),
+            "VTT 也是带时间轴的"
+        );
 
         let mut s = Settings {
             output_srt: false,
@@ -1253,7 +1276,7 @@ mod tests {
         };
         s.normalize();
         assert!(
-            !timed_output_selected(s.output_srt, s.output_ass),
+            !timed_output_selected(s.output_srt, s.output_vtt, s.output_ass),
             "normalize 不得把 TXT-only 变成有时间轴"
         );
         assert!(

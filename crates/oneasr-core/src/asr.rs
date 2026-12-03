@@ -1887,6 +1887,7 @@ impl<'a> Pipeline<'a> {
                     .text_script_for(&source_lang_key)
                     .unwrap_or(crate::text_script::TextScript::Original),
                 srt: self.settings.output_srt,
+                vtt: self.settings.output_vtt,
                 ass: self.settings.output_ass,
                 json: self.settings.output_json,
                 beautify: self.settings.subtitle_beautify,
@@ -1894,6 +1895,7 @@ impl<'a> Pipeline<'a> {
         )
         .map_err(AsrError::Other)?;
         let srt_body = rendered.srt;
+        let vtt_body = rendered.vtt;
         let ass_body = rendered.ass;
         let json_body = rendered.json;
         if srt_body.as_deref().is_some_and(|b| b.trim().is_empty())
@@ -1920,6 +1922,12 @@ impl<'a> Pipeline<'a> {
                 "srt",
                 body,
             )?);
+        }
+        if let Some(body) = vtt_body.as_deref() {
+            let path = write_export_file(&target_dir, &fallback_dir, &stem, "vtt", body)?;
+            if primary.is_none() {
+                primary = Some(path);
+            }
         }
         if let Some(body) = txt_body.as_deref() {
             let path = write_export_file(&target_dir, &fallback_dir, &stem, "txt", body)?;

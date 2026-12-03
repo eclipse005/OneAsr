@@ -188,7 +188,8 @@ impl OneAsrApp {
         let asr_id = s.selected_asr_id();
         let align_id = s.selected_aligner_id();
         let asr_err = oneasr_core::asr::check_asr_model_dir(&s.asr_model_dir).err();
-        let wants_timed = oneasr_core::settings::timed_output_selected(s.output_srt, s.output_ass);
+        let wants_timed =
+            oneasr_core::settings::timed_output_selected(s.output_srt, s.output_vtt, s.output_ass);
         let needs_aligner = s.needs_external_aligner(None);
 
         // 时间轴由转写模型自己产出时，第二格报的就是那个 ASR 本身：用户看到的

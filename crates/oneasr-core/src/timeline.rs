@@ -152,6 +152,8 @@ pub struct RenderOptions {
 
     pub srt: bool,
 
+    pub vtt: bool,
+
     pub ass: bool,
 
     /// 导出面向用户的字幕 JSON：按句切好的 `segments` + 词级时间轴。
@@ -164,6 +166,7 @@ pub struct RenderOptions {
 pub struct Rendered {
     pub sentences: SourceSentences,
     pub srt: Option<String>,
+    pub vtt: Option<String>,
     pub ass: Option<String>,
     /// 面向用户的字幕 JSON；`None` 表示这次没有请求导出 JSON。
     pub json: Option<String>,
@@ -225,6 +228,9 @@ pub fn render(timeline: &Timeline, opts: &RenderOptions) -> Result<Rendered, Str
     Ok(Rendered {
         json,
         srt: opts.srt.then(|| source_sentences_to_srt(&sentences)),
+        vtt: opts
+            .vtt
+            .then(|| crate::sentence_boundary::source_sentences_to_vtt(&sentences)),
         ass: opts.ass.then(|| {
             crate::subtitle::ass::to_ass_with(
                 &sentences,
@@ -373,6 +379,7 @@ mod tests {
             transcript: None,
             script: TextScript::Original,
             srt: true,
+            vtt: false,
             ass: false,
             json: false,
             beautify: false,

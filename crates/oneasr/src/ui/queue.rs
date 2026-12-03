@@ -320,6 +320,7 @@ fn detail_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl
     let formats = [
         (settings.output_srt, "SRT"),
         (settings.output_txt, "TXT"),
+        (settings.output_vtt, "VTT"),
         (settings.output_ass, "ASS"),
         (settings.output_json, "JSON"),
     ]

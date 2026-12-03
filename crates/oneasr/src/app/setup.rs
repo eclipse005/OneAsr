@@ -76,13 +76,14 @@ impl OneAsrApp {
     ) {
         if let Some(s) = self.setup_state_mut() {
             // Checkbox 关掉最后一种时后端会拦；这里只接受变 true 或还有其它格式时的 false。
-            let count = [s.output_srt, s.output_txt, s.output_ass]
+            let count = [s.output_srt, s.output_txt, s.output_vtt, s.output_ass]
                 .into_iter()
                 .filter(|v| *v)
                 .count();
             let can_off = count > 1;
             match which {
                 "srt" => s.output_srt = on || (s.output_srt && !can_off),
+                "vtt" => s.output_vtt = on || (s.output_vtt && !can_off),
                 "ass" => s.output_ass = on || (s.output_ass && !can_off),
                 "txt" => s.output_txt = on || (s.output_txt && !can_off),
                 _ => {}

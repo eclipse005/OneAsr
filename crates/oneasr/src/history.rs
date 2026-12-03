@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 const META_FILE: &str = "meta.json";
-const FORMATS: [&str; 3] = ["srt", "txt", "ass"];
+const FORMATS: [&str; 4] = ["srt", "vtt", "txt", "ass"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoryEntry {
@@ -294,11 +294,16 @@ pub fn available_formats(entries: &[&HistoryEntry]) -> BTreeSet<String> {
         if entry.has_timeline {
             out.insert("json".to_owned());
             out.insert("srt".to_owned());
+            out.insert("vtt".to_owned());
             out.insert("txt".to_owned());
             out.insert("ass".to_owned());
         } else {
             out.extend(entry.formats());
-            if entry.formats.iter().any(|f| f == "srt" || f == "ass") {
+            if entry
+                .formats
+                .iter()
+                .any(|f| f == "srt" || f == "vtt" || f == "ass")
+            {
                 out.insert("txt".to_owned());
             }
         }
@@ -392,6 +397,7 @@ fn render_formats(
             script: oneasr_core::TextScript::from_id(&entry.script),
             transcript,
             srt: want_srt,
+            vtt: formats.contains("vtt"),
             ass: want_ass,
             json: formats.contains("json"),
             beautify: entry.beautify,
@@ -400,6 +406,9 @@ fn render_formats(
     let mut out = Vec::new();
     if let Some(srt) = rendered.srt {
         out.push(("srt".to_owned(), srt));
+    }
+    if let Some(vtt) = rendered.vtt {
+        out.push(("vtt".to_owned(), vtt));
     }
     if let Some(ass) = rendered.ass {
         out.push(("ass".to_owned(), ass));
@@ -649,6 +658,42 @@ mod tests {
         delete(&entry).unwrap();
         assert!(load_all(&root).is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn vtt_export_has_webvtt_header_and_dot_timestamps() {
+        let root = temp_dir("export-vtt");
+        let source_dir = root.join("src");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        let output = source_dir.join("sample.srt");
+        std::fs::write(
+            &output,
+            "1
+00:00:00,000 --> 00:00:01,200
+你好世界
+",
+        )
+        .unwrap();
+        write_timeline(&source_dir);
+        let entry =
+            record_success(&task("sample.wav"), &output, None, 1.0, &settings(), &root).unwrap();
+
+        assert!(available_formats(&[&entry]).contains("vtt"));
+        let dest = root.join("dest");
+        let formats = BTreeSet::from(["vtt".to_string()]);
+        let report = export(std::slice::from_ref(&entry), &formats, &dest).unwrap();
+        assert_eq!(report.written, 1);
+        let raw = std::fs::read_to_string(dest.join("sample.vtt")).unwrap();
+        assert!(
+            raw.starts_with(
+                "WEBVTT
+
+"
+            ),
+            "{raw}"
+        );
+        assert!(raw.contains("00:00:00.000 --> 00:00:01.200"), "{raw}");
+        assert!(!raw.contains("00:00:00,000"), "VTT 用点号: {raw}");
     }
 
     #[test]
