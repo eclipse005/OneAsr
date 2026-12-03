@@ -245,11 +245,12 @@ pub fn render(timeline: &Timeline, opts: &RenderOptions) -> Result<Rendered, Str
 struct SubtitleJson<'a> {
     version: u32,
     media: &'a str,
-    lang: &'a str,
-    preset: &'a str,
-    vad_speech_segments: &'a [(f64, f64)],
+    language: &'a str,
+    /// 整段文本，方便直接拿去用；逐句内容仍在 `segments`。
+    text: String,
+    /// 最后一句的结束时间（秒）。
+    duration: f64,
     segments: Vec<SubtitleJsonSegment<'a>>,
-    words: &'a [TimelineWord],
 }
 
 #[derive(Serialize)]
@@ -258,27 +259,67 @@ struct SubtitleJsonSegment<'a> {
     start: f64,
     end: f64,
     text: &'a str,
+    /// 这一句自己的词级时间；没有对齐结果时为空数组。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    words: Vec<SubtitleJsonWord<'a>>,
+}
+
+#[derive(Serialize)]
+struct SubtitleJsonWord<'a> {
+    text: &'a str,
+    start: f64,
+    end: f64,
 }
 
 impl<'a> SubtitleJson<'a> {
     fn new(timeline: &'a Timeline, sentences: &'a SourceSentences) -> Self {
+        let text = sentences
+            .translation_sentences
+            .iter()
+            .map(|sentence| sentence.text.as_str())
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            );
+        let duration = sentences
+            .translation_sentences
+            .last()
+            .map(|sentence| round_ms(sentence.end_ms as f64 / 1000.0))
+            .unwrap_or(0.0);
         Self {
             version: Timeline::VERSION,
             media: &timeline.media,
-            lang: &timeline.lang,
-            preset: &timeline.preset,
-            vad_speech_segments: &timeline.vad_speech_segments,
+            language: &timeline.lang,
+            text,
+            duration,
             segments: sentences
                 .translation_sentences
                 .iter()
-                .map(|sentence| SubtitleJsonSegment {
-                    id: sentence.sentence_id,
-                    start: round_ms(sentence.start_ms as f64 / 1000.0),
-                    end: round_ms(sentence.end_ms as f64 / 1000.0),
-                    text: sentence.text.as_str(),
+                .map(|sentence| {
+                    let words = sentences
+                        .words
+                        .get(sentence.word_start..=sentence.word_end)
+                        .map(|slice| {
+                            slice
+                                .iter()
+                                .map(|word| SubtitleJsonWord {
+                                    text: word.word.as_str(),
+                                    start: round_ms(word.start),
+                                    end: round_ms(word.end),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    SubtitleJsonSegment {
+                        id: sentence.sentence_id,
+                        start: round_ms(sentence.start_ms as f64 / 1000.0),
+                        end: round_ms(sentence.end_ms as f64 / 1000.0),
+                        text: sentence.text.as_str(),
+                        words,
+                    }
                 })
                 .collect(),
-            words: &timeline.words,
         }
     }
 }
@@ -358,10 +399,16 @@ mod tests {
             "导出 JSON 要有 segments: {body}"
         );
         assert_eq!(parsed["segments"][0]["text"], "你好世界");
+        assert_eq!(parsed["text"], "你好世界");
         assert!(
-            parsed["words"]
+            parsed["segments"][0]["words"]
                 .as_array()
-                .is_some_and(|rows| rows.len() == 2)
+                .is_some_and(|rows| rows.len() == 2),
+            "词级时间应挂在对应句子下面: {body}"
+        );
+        assert!(
+            parsed.get("vad_speech_segments").is_none(),
+            "内部字段不该出现在导出 JSON 里"
         );
     }
 

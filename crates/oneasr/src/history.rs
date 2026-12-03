@@ -684,9 +684,10 @@ mod tests {
             "导出的 JSON 必须带切好的句子: {raw}"
         );
         assert!(
-            parsed.get("words").is_some(),
-            "词级时间轴仍保留在导出 JSON 里"
+            parsed["segments"][0]["words"].as_array().is_some(),
+            "词级时间挂在每句下面"
         );
+        assert!(parsed["text"].is_string(), "整段文本在顶层");
     }
 
     #[test]
