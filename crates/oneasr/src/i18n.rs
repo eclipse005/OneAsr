@@ -193,6 +193,7 @@ pub mod L {
     pub const HISTORY_SEARCH: Str = Str::new("搜索文件名或日期", "Search name or date");
     pub const HISTORY_SELECT_ALL: Str = Str::new("全选", "Select all");
     pub const HISTORY_EXPORT: Str = Str::new("导出", "Export");
+    pub const HISTORY_EXPORT_ONE: Str = Str::new("导出这一条", "Export this one");
     pub const HISTORY_DELETE: Str = Str::new("删除", "Delete");
     pub const HISTORY_DELETE_DESC: Str = Str::new(
         "会同时删除磁盘上的历史文件，无法撤销。",

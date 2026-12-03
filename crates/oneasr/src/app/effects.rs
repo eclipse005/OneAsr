@@ -35,6 +35,8 @@ pub(crate) enum AppCommand {
     },
     PickHistoryExportDir {
         formats: BTreeSet<String>,
+        ids: Vec<String>,
+        clear_selection: bool,
     },
     CopyClipboard(String),
     OpenUrl(String),

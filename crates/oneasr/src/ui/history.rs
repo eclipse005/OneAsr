@@ -333,6 +333,15 @@ fn history_row(
     ));
 
     let open_dir = entry.dir.clone();
+    let export_id = id.clone();
+    let export = btn::ghost(ElementId::Name(format!("hist-export-{id}").into()))
+        .small()
+        .icon(IconName::Download)
+        .accessibility_label(t(L::HISTORY_EXPORT_ONE))
+        .tooltip(t(L::HISTORY_EXPORT_ONE))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.on_export_entry(&export_id, cx);
+        }));
     let delete_id = id.clone();
     let reveal = btn::ghost(ElementId::Name(format!("hist-reveal-{id}").into()))
         .small()
@@ -413,6 +422,7 @@ fn history_row(
                 .text_color(ink.faint)
                 .child(short_stamp(&entry.created_at)),
         )
+        .child(export)
         .child(reveal)
         .child(remove)
 }

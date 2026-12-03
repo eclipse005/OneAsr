@@ -173,6 +173,8 @@ pub enum Msg {
     HistoryDirPicked {
         path: Option<PathBuf>,
         formats: std::collections::BTreeSet<String>,
+        ids: Vec<String>,
+        clear_selection: bool,
     },
 
     Worker(crate::app::worker::WorkerMsg),
@@ -620,14 +622,23 @@ impl OneAsrApp {
                     })
                     .detach();
             }
-            AppCommand::PickHistoryExportDir { formats } => {
+            AppCommand::PickHistoryExportDir {
+                formats,
+                ids,
+                clear_selection,
+            } => {
                 let tx = self.tx.clone();
                 cx.background_executor()
                     .spawn(async move {
                         let path = rfd::FileDialog::new()
                             .set_title(crate::i18n::t(L::HISTORY_EXPORT_PICK))
                             .pick_folder();
-                        let _ = tx.send(Msg::HistoryDirPicked { path, formats });
+                        let _ = tx.send(Msg::HistoryDirPicked {
+                            path,
+                            formats,
+                            ids,
+                            clear_selection,
+                        });
                     })
                     .detach();
             }
@@ -788,10 +799,15 @@ impl OneAsrApp {
                 let fx = self.settings.apply_dir_pick(target, path);
                 self.apply_effects(fx, cx);
             }
-            Msg::HistoryDirPicked { path, formats } => {
+            Msg::HistoryDirPicked {
+                path,
+                formats,
+                ids,
+                clear_selection,
+            } => {
                 self.picking = false;
                 if let Some(dest) = path {
-                    self.export_history_to(&dest, formats, cx);
+                    self.export_history_to(&dest, formats, &ids, clear_selection, cx);
                 } else {
                     cx.notify();
                 }
