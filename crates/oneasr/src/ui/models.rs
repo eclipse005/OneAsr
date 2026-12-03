@@ -323,6 +323,11 @@ fn asr_family_card(
                 .child(fact_badge(t(L::MODELS_BADGE_25_LANGS), ink))
                 .child(fact_badge(t(L::MODELS_BADGE_NATIVE_TIMING), ink));
         }
+        ModelId::SenseVoiceSmall => {
+            badges = badges
+                .child(fact_badge(t(L::MODELS_BADGE_5_LANGS), ink))
+                .child(fact_badge(t(L::MODELS_BADGE_LIGHT), ink));
+        }
         _ => {}
     }
     if effective.is_quantized() {
@@ -721,7 +726,7 @@ fn hotword_strip_card(
 
     div()
         .id(ElementId::Name(
-            format!("models-card-{}", id.as_str()).into(),
+            format!("models-hotword-card-{}", id.as_str()).into(),
         ))
         .w_full()
         .flex()
@@ -746,7 +751,13 @@ fn hotword_strip_card(
                         .flex()
                         .items_center()
                         .gap(px(space::S2))
-                        .child(title_with_info(id.label(lang), id, false, ink))
+                        .child(title_with_info_key(
+                            id.label(lang),
+                            id,
+                            false,
+                            ink,
+                            format!("models-hotword-info-{}", id.as_str()),
+                        ))
                         .child(
                             div()
                                 .flex()
@@ -784,20 +795,34 @@ fn hotword_strip_card(
 }
 
 fn title_with_info(name: &'static str, id: ModelId, active: bool, ink: &Ink) -> HoverCard {
-    let info_ink = *ink;
-    HoverCard::new(ElementId::Name(
-        format!("models-info-{}", id.as_str()).into(),
-    ))
-    .open_delay(crate::design::motion::DUR_POPOVER)
-    .anchor(Anchor::TopLeft)
-    .trigger(
-        div()
-            .text_size(px(fs::BODY))
-            .font_weight(FontWeight(600.0))
-            .text_color(ink.fg)
-            .child(name),
+    title_with_info_key(
+        name,
+        id,
+        active,
+        ink,
+        format!("models-info-{}", id.as_str()),
     )
-    .content(move |_, _, _| info_card(id, active, &info_ink))
+}
+
+fn title_with_info_key(
+    name: &'static str,
+    id: ModelId,
+    active: bool,
+    ink: &Ink,
+    key: String,
+) -> HoverCard {
+    let info_ink = *ink;
+    HoverCard::new(ElementId::Name(key.into()))
+        .open_delay(crate::design::motion::DUR_POPOVER)
+        .anchor(Anchor::TopLeft)
+        .trigger(
+            div()
+                .text_size(px(fs::BODY))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.fg)
+                .child(name),
+        )
+        .content(move |_, _, _| info_card(id, active, &info_ink))
 }
 
 fn status_display(percent: Option<u32>, status: ModelDirStatus, ink: &Ink) -> (String, Hsla) {

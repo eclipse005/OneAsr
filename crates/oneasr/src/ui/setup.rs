@@ -666,12 +666,12 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             ModelId::Qwen3Asr06B => t(L::SETUP_ASR_06B_DESC),
             ModelId::Qwen3Asr17B => t(L::SETUP_ASR_17B_DESC),
             ModelId::FluidSpeechPro => t(L::SETUP_ASR_FLUID_DESC),
+            ModelId::SenseVoiceSmall => t(L::SETUP_ASR_SENSEVOICE_DESC),
             // `ASR_CHOICES` 里不会出现这些（单测保证两边同集合），但分支必须写满。
             ModelId::Qwen3Asr06BInt8
             | ModelId::Qwen3Asr17BInt8
             | ModelId::QwenAlignUltra
-            | ModelId::OmniAsrCtc300M
-            | ModelId::SenseVoiceSmall => t(L::SETUP_ASR_17B_DESC),
+            | ModelId::OmniAsrCtc300M => t(L::SETUP_ASR_17B_DESC),
         };
         cards = cards.child(model_choice_card(
             base,

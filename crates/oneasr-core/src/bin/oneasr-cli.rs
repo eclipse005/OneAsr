@@ -894,6 +894,18 @@ fn ready_and_error(id: ModelId, dir: &Path) -> (bool, Option<String>) {
     }
 }
 
+/// 人读的模型行：SenseVoiceSmall 既是可选的 ASR，也是 Qwen 中文热词的粗转模型。
+/// 选中它的时候同一个模型只报一行（同一目录、同一就绪状态，重复那一行没有信息）。
+/// JSON 里 `models.asr` / `models.sensevoice` 两个键都留着：那是稳定的字段名，
+/// 消费方按名取值，不能因为换了模型就少一个。
+fn status_model_rows(report: &StatusReport) -> Vec<(&'static str, &ModelSlot)> {
+    let mut rows = vec![("asr", &report.asr), ("aligner", &report.aligner)];
+    if report.sensevoice.id != report.asr.id {
+        rows.push(("sensevoice", &report.sensevoice));
+    }
+    rows
+}
+
 fn print_status_human(report: &StatusReport) {
     println!("{}", i18n::cli_status_banner());
     println!("{}", i18n::cli_kv_str(i18n::CLI_KV_VERSION, report.version));
@@ -928,11 +940,7 @@ fn print_status_human(report: &StatusReport) {
         i18n::cli_kv_str(i18n::CLI_KV_MEDIA_EXTS, &report.media_exts.join(", "))
     );
     println!("{}", i18n::cli_status_models_header());
-    for (role, slot) in [
-        ("asr", &report.asr),
-        ("aligner", &report.aligner),
-        ("sensevoice", &report.sensevoice),
-    ] {
+    for (role, slot) in status_model_rows(report) {
         println!(
             "{}",
             i18n::cli_model_row(role, &slot.id, &slot.dir, slot.ready, slot.error.as_deref())
@@ -1121,6 +1129,7 @@ fn cmd_asr_chunk(args: &[String]) -> Result<(), i32> {
         AdapterKind::FluidSpeech
         | AdapterKind::QwenAligner
         | AdapterKind::CtcAligner
+        | AdapterKind::SenseVoiceAsr
         | AdapterKind::SenseVoiceRough => oneasr_core::lang::to_lang_key(&settings.language),
     };
     let t0 = Instant::now();
@@ -2075,12 +2084,7 @@ fn first_ready(
 }
 
 fn check_model_dir(id: ModelId, dir: &Path) -> Result<(), String> {
-    let checked = match id.kind() {
-        ModelKind::Asr => oneasr_core::check_asr_model_dir(dir),
-        ModelKind::Align => oneasr_core::check_aligner_model_dir(dir),
-        ModelKind::Hotword => oneasr_core::check_sensevoice_model_dir(dir),
-    };
-    checked.map_err(|e| e.to_string())
+    oneasr_core::check_model_dir(id, dir).map_err(|e| e.to_string())
 }
 
 fn parse_aligner_arg(raw: &str) -> Option<ModelId> {
@@ -2136,6 +2140,11 @@ fn parse_asr_arg(raw: &str) -> Option<AsrPick> {
         || s.eq_ignore_ascii_case(oneasr_core::model::FLUID_SPEECH_PRO)
     {
         return Some(AsrPick::Exact(ModelId::FluidSpeechPro));
+    }
+    if s.eq_ignore_ascii_case("sensevoice")
+        || s.eq_ignore_ascii_case(ModelId::SenseVoiceSmall.as_str())
+    {
+        return Some(AsrPick::Exact(ModelId::SenseVoiceSmall));
     }
     ModelId::try_parse_asr(s).map(AsrPick::Exact)
 }
@@ -2500,6 +2509,15 @@ mod tests {
         assert_eq!(
             parse_asr_arg("1.7B-INT8"),
             Some(AsrPick::Exact(ModelId::Qwen3Asr17BInt8))
+        );
+        assert_eq!(
+            parse_asr_arg("sensevoice"),
+            Some(AsrPick::Exact(ModelId::SenseVoiceSmall))
+        );
+        assert_eq!(
+            parse_asr_arg(" SenseVoiceSmall "),
+            Some(AsrPick::Exact(ModelId::SenseVoiceSmall)),
+            "安装目录名也能直接当 --asr 的值"
         );
         assert_eq!(parse_asr_arg("ctc"), None, "对齐器的别名不该被认成识别模型");
         assert_eq!(parse_asr_arg("nope"), None);
@@ -2991,15 +3009,9 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                "asr",
-                "asr",
-                "asr",
-                "asr",
-                "asr",
-                "aligner",
-                "aligner",
-                "sensevoice"
-            ]
+                "asr", "asr", "asr", "asr", "asr", "aligner", "aligner", "asr"
+            ],
+            "SenseVoiceSmall 是最后一项，已经当 ASR 就不再按热词模型计"
         );
         for (entry, id) in catalog.iter().zip(ModelId::all()) {
             assert_eq!(entry["id"], id.as_str());
@@ -3010,6 +3022,53 @@ mod tests {
 
             assert_eq!(entry["ready"], false, "{} 不该就绪", id.as_str());
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn status_lists_sensevoice_once_when_it_is_the_asr() {
+        let (root, asr, aligner, sensevoice) = fake_model_dirs("sv-asr");
+        let _ = (&asr, &aligner);
+
+        // 直接写运行期字段（CLI 的 `--asr sensevoice` 也走这条路），再归一：
+        // 转写目录与热词目录必须落到同一个 `model_dirs` 键上。
+        let mut settings = Settings {
+            asr_model: ModelId::SenseVoiceSmall.as_str().into(),
+            asr_model_dir: sensevoice.clone(),
+            sensevoice_model_dir: sensevoice.clone(),
+            ui_language: "zh".into(),
+            ..Settings::default()
+        };
+        settings.normalize();
+        assert_eq!(
+            settings.model_dirs.get(ModelId::SenseVoiceSmall.as_str()),
+            Some(&sensevoice),
+            "两处目录收敛到同一个键"
+        );
+
+        let report = status_report(&settings, &root, &root, &root.join("models"));
+        let rows = status_model_rows(&report);
+        let sensevoice_rows: Vec<&str> = rows
+            .iter()
+            .filter(|(_, slot)| slot.id == ModelId::SenseVoiceSmall.as_str())
+            .map(|(role, _)| *role)
+            .collect();
+        assert_eq!(sensevoice_rows, ["asr"], "同一个模型不该在状态里出现两次");
+        assert!(
+            rows.iter().all(|(role, _)| *role != "sensevoice"),
+            "选中它当 ASR 时不再单独报热词行"
+        );
+
+        // JSON 字段名不变：两个键都在，消费方按名取值不会突然少一个。
+        let value = report.to_json();
+        assert_eq!(
+            value["models"]["asr"]["id"],
+            ModelId::SenseVoiceSmall.as_str()
+        );
+        assert_eq!(
+            value["models"]["sensevoice"]["id"],
+            ModelId::SenseVoiceSmall.as_str()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

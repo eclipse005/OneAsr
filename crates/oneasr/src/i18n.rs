@@ -396,6 +396,7 @@ pub mod L {
     pub const MODELS_VAD_BUILTIN: Str = Str::new("内置", "Built-in");
     pub const MODELS_VARIANT_STANDARD: Str = Str::new("原版", "Standard");
     pub const MODELS_BADGE_11_LANGS: Str = Str::new("11 语", "11 langs");
+    pub const MODELS_BADGE_5_LANGS: Str = Str::new("5 语", "5 langs");
     pub const MODELS_BADGE_25_LANGS: Str = Str::new("25 语", "25 langs");
     pub const MODELS_BADGE_30_LANGS: Str = Str::new("30 语", "30 langs");
     pub const MODELS_BADGE_1600_LANGS: Str = Str::new("1600+ 语", "1,600+ langs");
@@ -994,6 +995,10 @@ pub mod L {
     pub const SETUP_ASR_FLUID_DESC: Str = Str::new(
         "25 种语言，内置词级时间轴，不用另装时间轴模型",
         "25 languages, built-in word timings, no separate aligner needed",
+    );
+    pub const SETUP_ASR_SENSEVOICE_DESC: Str = Str::new(
+        "中英日韩粤五种语言，权重不到 1 GB，轻量快速",
+        "Chinese, English, Japanese, Korean, Cantonese; under 1 GB, light and fast",
     );
     pub const SETUP_ALIGN_HINT: Str = Str::new(
         "用于为字幕生成精确时间轴；两个模型定位不同，可按使用习惯二选一。",

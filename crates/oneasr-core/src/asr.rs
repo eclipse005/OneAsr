@@ -7,9 +7,9 @@ mod export;
 mod model_check;
 
 pub use model_check::{
-    ModelDirStatus, check_aligner_model_dir, check_asr_model_dir, check_sensevoice_model_dir,
-    invalidate_all_model_checks, invalidate_model_check, is_model_ready, model_dir_status,
-    resolve_nemo_file,
+    ModelDirStatus, check_aligner_model_dir, check_asr_model_dir, check_model_dir,
+    check_sensevoice_model_dir, invalidate_all_model_checks, invalidate_model_check,
+    is_model_ready, model_dir_status, resolve_nemo_file,
 };
 
 use std::fmt;
@@ -1214,7 +1214,10 @@ impl<'a> Pipeline<'a> {
         work: &mut WorkStore,
     ) -> Result<AsrOutput, AsrError> {
         self.emit(StageUpdate::new(AsrStage::LoadingAsr));
-        check_asr_model_dir(&self.settings.asr_model_dir)?;
+        check_model_dir(
+            self.settings.selected_asr_id(),
+            &self.settings.asr_model_dir,
+        )?;
 
         let load_start = std::time::Instant::now();
         let asr = self
@@ -1238,6 +1241,7 @@ impl<'a> Pipeline<'a> {
             AdapterKind::FluidSpeech
             | AdapterKind::QwenAligner
             | AdapterKind::CtcAligner
+            | AdapterKind::SenseVoiceAsr
             | AdapterKind::SenseVoiceRough => to_lang_key(&self.settings.language),
         };
 

@@ -1,9 +1,10 @@
 use std::path::Path;
+use std::sync::Mutex;
 
 use sensevoice_small_wgpu::{Model, Options as SenseOptions, VadSegment};
 
 use super::backend::ComputeBackend;
-use crate::engine::{EngineError, RoughAsr};
+use crate::engine::{AsrEngine, EngineError, RoughAsr, StopReason, TranscribeRequest, Transcript};
 
 const SAMPLES_PER_MS: f64 = 16.0;
 
@@ -16,6 +17,74 @@ pub const REQUIRED_FILES: [&str; 4] = [
 
 pub(super) struct SenseVoiceRoughAdapter {
     inner: Model,
+}
+
+/// SenseVoiceSmall 当正式 ASR 用：一段音频进去，一整段文本出来。
+///
+/// `AsrEngine::transcribe` 收的是 `&self`，而库的推理要 `&mut Model`：用 `Mutex`
+/// 把 `&self` 这一层接住。管线对不支持批解码的模型按段顺序调用，不存在并发争用。
+pub(super) struct SenseVoiceAsrAdapter {
+    inner: Mutex<Model>,
+    /// 装载时就定下的设备串：锁定一次就能拿到，不必为了一行日志再抢锁。
+    device: String,
+}
+
+impl SenseVoiceAsrAdapter {
+    pub(super) fn load(model_dir: &Path, backend: ComputeBackend) -> Result<Self, EngineError> {
+        let device = match backend {
+            ComputeBackend::Cpu => "cpu".to_string(),
+            _ => super::device::sensevoice_device_from_env(),
+        };
+        Model::load(model_dir, &device)
+            .map(|inner| Self {
+                device: inner.device().to_string(),
+                inner: Mutex::new(inner),
+            })
+            .map_err(|e| EngineError::new(format!("{e:#}")))
+    }
+
+    pub(super) fn device_description(&self) -> String {
+        self.device.clone()
+    }
+}
+
+impl AsrEngine for SenseVoiceAsrAdapter {
+    fn transcribe(&self, req: TranscribeRequest<'_>) -> Result<Transcript, EngineError> {
+        let samples = sensevoice_small_wgpu::load_audio(req.wav)
+            .map_err(|e| EngineError::new(format!("{e:#}")))?;
+        // 锁中毒（别的线程在持锁时 panic）不该让转写永远报错：拿回里面的模型继续用。
+        let mut model = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        model
+            .reserve_samples(samples.len())
+            .map_err(|e| EngineError::new(format!("{e:#}")))?;
+        let report = model
+            .transcribe(
+                &samples,
+                &SenseOptions {
+                    // 库只认 auto|zh|en|yue|ja|ko：传 key，不传界面上的语言名。
+                    language: crate::lang::to_lang_key(req.language),
+                    use_itn: true,
+                    ban_emo_unk: false,
+                    // 整段就是一段：不切段、不合并。
+                    segments: Vec::new(),
+                    merge_ms: 0.0,
+                },
+            )
+            .map_err(|e| EngineError::new(format!("{e:#}")))?;
+        Ok(Transcript {
+            // 库交出的 `text` 已经去过标签（`rich_post`）；`raw` 是带标签的原串。
+            text: report.text,
+            raw_output: report.raw,
+            stop_reason: StopReason::Eos,
+            // SenseVoice 不自报词级时间轴，也不在能力表里声明自报语种：
+            // 时间轴仍由外挂对齐模型出。
+            words: None,
+            detected_language: None,
+        })
+    }
 }
 
 impl SenseVoiceRoughAdapter {

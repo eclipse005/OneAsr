@@ -749,7 +749,7 @@ download options:
                              the same size's int8 one when that is already installed;
                              fluid (or fsp) downloads Fluid Speech Pro (.nemo)
                            ctc | qwen-align      aligner (CTC / ForcedAligner)
-                           sensevoice            hotword rough pass (SenseVoiceSmall)
+                           sensevoice            ASR / hotword rough pass (SenseVoiceSmall)
                            Exact install-layout folder names work too, e.g.
                            Qwen3-ASR-1.7B-int8, fluid-speech-pro, omniASR-CTC-300M-v2-hf
   --app-root <dir>         App root; a model already complete under its models/ counts
@@ -1006,7 +1006,7 @@ download 选项：
                              int8 已经装好时也认它已装（不再下一份）；fluid（或 fsp）
                              下 Fluid Speech Pro（.nemo 单文件）
                            ctc | qwen-align      时间轴模型（CTC / ForcedAligner）
-                           sensevoice            热词粗转（SenseVoiceSmall）
+                           sensevoice            识别 / 热词粗转（SenseVoiceSmall）
                            完整目录名同样可用，如 Qwen3-ASR-1.7B-int8、fluid-speech-pro、
                            omniASR-CTC-300M-v2-hf
   --app-root <目录>        应用目录；它 models/ 下已装好且校验通过的模型算「已下好」

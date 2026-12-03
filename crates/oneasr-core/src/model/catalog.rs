@@ -162,6 +162,11 @@ pub enum AdapterKind {
     FluidSpeech,
     QwenAligner,
     CtcAligner,
+
+    /// SenseVoiceSmall 当正式 ASR 用（逐段整段转写，替代 `SenseVoiceRough`）。
+    SenseVoiceAsr,
+
+    /// 热词粗转：同一个 SenseVoice 权重，只当热词召回的第一遍用。
     SenseVoiceRough,
 }
 
@@ -289,10 +294,11 @@ impl ModelId {
 
     /// 设置屏的尺寸选择器只列原版（量化是同一尺寸的开关）。顺序是产品顺序，
     /// 和注册表顺序解耦；单测保证两边同集合。
-    pub const ASR_CHOICES: [ModelId; 3] = [
+    pub const ASR_CHOICES: [ModelId; 4] = [
         ModelId::Qwen3Asr06B,
         ModelId::Qwen3Asr17B,
         ModelId::FluidSpeechPro,
+        ModelId::SenseVoiceSmall,
     ];
 
     pub const ALIGNER_CHOICES: [ModelId; 2] = [ModelId::OmniAsrCtc300M, ModelId::QwenAlignUltra];
@@ -575,8 +581,10 @@ pub const MODELS: &[ModelSpec] = &[
         id: ModelId::SenseVoiceSmall,
         canonical: SENSEVOICE_SMALL,
         legacy_names: &[],
-        kind: ModelKind::Hotword,
-        adapter: AdapterKind::SenseVoiceRough,
+        // 同一个权重两用：既能当正式 ASR 逐段转写，也是 Qwen 中文热词的粗转模型
+        // （粗转走 `AdapterKind::SenseVoiceRough`，按 id 直接引用，不看这里的 kind）。
+        kind: ModelKind::Asr,
+        adapter: AdapterKind::SenseVoiceAsr,
         base: None,
         owner: "iic",
         repo: SENSEVOICE_SMALL,
@@ -1112,6 +1120,39 @@ mod tests {
     }
 
     #[test]
+    fn sensevoice_small_is_a_selectable_asr() {
+        let id = ModelId::SenseVoiceSmall;
+        assert_eq!(id.kind(), ModelKind::Asr);
+        assert_eq!(id.adapter(), AdapterKind::SenseVoiceAsr);
+        assert_eq!(ModelId::try_parse_asr(SENSEVOICE_SMALL), Some(id));
+        assert!(
+            ModelId::ASR_CHOICES.contains(&id),
+            "转正后必须能在设置屏选中"
+        );
+        assert_eq!(
+            ModelId::try_from_asr_dir(&std::path::Path::new("m").join(SENSEVOICE_SMALL)),
+            Some(id),
+            "安装目录名（models/SenseVoiceSmall）要能反推回自己"
+        );
+        // 两用同一份权重：目录清单就是热词粗转用到的那四件件，不另存一份。
+        assert_eq!(
+            model_definition(id).required_files,
+            [
+                "model.pt",
+                "chn_jpn_yue_eng_ko_spectok.bpe.model",
+                "am.mvn",
+                "tokens.json"
+            ]
+        );
+        assert!(id.supports_language("zh") && id.supports_language("yue"));
+        assert!(
+            !id.supports_language("auto"),
+            "SenseVoice 不做语种自动检测，语种由设置里选"
+        );
+        assert!(!id.has_native_timestamps(), "时间轴仍由外挂对齐模型出");
+    }
+
+    #[test]
     fn quant_helpers_map_between_fp16_and_int8() {
         assert!(!ModelId::Qwen3Asr06B.is_quantized());
         assert!(ModelId::Qwen3Asr06BInt8.is_quantized());
@@ -1168,13 +1209,14 @@ mod tests {
         let kinds: Vec<ModelKind> = MODELS.iter().map(|row| row.kind).collect();
         assert_eq!(
             kinds.iter().filter(|k| **k == ModelKind::Asr).count(),
-            5,
-            "四个 Qwen 尺寸 + Fluid Speech Pro"
+            6,
+            "四个 Qwen 尺寸 + Fluid Speech Pro + SenseVoiceSmall"
         );
         assert_eq!(kinds.iter().filter(|k| **k == ModelKind::Align).count(), 2);
         assert_eq!(
             kinds.iter().filter(|k| **k == ModelKind::Hotword).count(),
-            1
+            0,
+            "SenseVoiceSmall 转做 ASR 后，没有模型再挂在 Hotword 这个 kind 下"
         );
     }
 
@@ -1195,9 +1237,11 @@ mod tests {
             match row.kind {
                 ModelKind::Asr => assert!(matches!(
                     row.adapter,
-                    AdapterKind::QwenAsr | AdapterKind::FluidSpeech
+                    AdapterKind::QwenAsr | AdapterKind::FluidSpeech | AdapterKind::SenseVoiceAsr
                 )),
-                ModelKind::Hotword => assert_eq!(row.adapter, AdapterKind::SenseVoiceRough),
+                // 没有模型再挂 Hotword：SenseVoice 的粗转是同一个权重的第二种用法，
+                // 按 `ModelId::SenseVoiceSmall` 直接引用（见注册表那一行的注释）。
+                ModelKind::Hotword => {}
                 ModelKind::Align => assert!(matches!(
                     row.adapter,
                     AdapterKind::QwenAligner | AdapterKind::CtcAligner
@@ -1236,7 +1280,7 @@ mod tests {
                 );
             }
             let dir = std::path::Path::new("m").join(id.as_str());
-            // 热词模型没有反推函数：只有一个条目，按 id 直接寻址就够了。
+            // 每个 kind 都有自己的反推函数；Hotword 不再挂模型，分支留着只为穷尽。
             let parsed = match id.kind() {
                 ModelKind::Asr => ModelId::try_from_asr_dir(&dir),
                 ModelKind::Align => ModelId::try_from_aligner_dir(&dir),
@@ -1285,8 +1329,13 @@ mod tests {
             "ALIGNER_CHOICES 必须与注册表同集合"
         );
         assert_eq!(
-            ModelId::of_kind(ModelKind::Hotword).collect::<Vec<_>>(),
-            vec![ModelId::SenseVoiceSmall]
+            ModelId::of_kind(ModelKind::Hotword).count(),
+            0,
+            "SenseVoiceSmall 当 ASR 之后，Hotword 不再挂任何模型"
+        );
+        assert!(
+            ModelId::ASR_CHOICES.contains(&ModelId::SenseVoiceSmall),
+            "SenseVoiceSmall 必须在设置屏可选，否则它只存在在注册表里"
         );
         assert_eq!(ModelId::all().count(), MODELS.len());
     }

@@ -3,7 +3,7 @@ use super::backend::{ComputeBackend, gpu_load_failure_msg, resolve_compute_backe
 use super::ctc_aligner::CtcAlignerAdapter;
 use super::fluid_asr::FluidAsrAdapter;
 use super::qwen_asr::QwenAsrAdapter;
-use super::sensevoice::SenseVoiceRoughAdapter;
+use super::sensevoice::{SenseVoiceAsrAdapter, SenseVoiceRoughAdapter};
 use crate::model::{AdapterKind, ModelId};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -106,9 +106,12 @@ impl LocalEngineProvider {
                     }
                     Box::new(engine) as Box<dyn Aligner>
                 }),
-            AdapterKind::QwenAsr | AdapterKind::FluidSpeech | AdapterKind::SenseVoiceRough => Err(
-                EngineError::new(crate::i18n::not_an_aligner_model(self.aligner.as_str())),
-            ),
+            AdapterKind::QwenAsr
+            | AdapterKind::FluidSpeech
+            | AdapterKind::SenseVoiceAsr
+            | AdapterKind::SenseVoiceRough => Err(EngineError::new(
+                crate::i18n::not_an_aligner_model(self.aligner.as_str()),
+            )),
         }
     }
 
@@ -117,6 +120,9 @@ impl LocalEngineProvider {
         match self.asr.adapter() {
             AdapterKind::QwenAsr => super::device::asr_selector_from_env().map(|_| ()),
             AdapterKind::FluidSpeech => super::device::fluid_selector_from_env().map(|_| ()),
+            // `sensevoice_device_from_env` 只把 `ONEASR_DEVICE` 原样交给库（返回 String，
+            // 不解析、不报错），设备串是否能用要到加载时才知道：这里没有可提前校验的失败点。
+            AdapterKind::SenseVoiceAsr => Ok(()),
             // 不是 ASR：让 `load_asr` 报「不是识别模型」，不在这里先报设备错。
             AdapterKind::QwenAligner | AdapterKind::CtcAligner | AdapterKind::SenseVoiceRough => {
                 Ok(())
@@ -139,6 +145,12 @@ impl EngineProvider for LocalEngineProvider {
                 }),
                 AdapterKind::FluidSpeech => {
                     FluidAsrAdapter::load(dir, backend, self.fluid_clean_mode).map(|engine| {
+                        trace_log(format!("asr device={}", engine.device_description()));
+                        Box::new(engine) as Box<dyn AsrEngine>
+                    })
+                }
+                AdapterKind::SenseVoiceAsr => {
+                    SenseVoiceAsrAdapter::load(dir, backend).map(|engine| {
                         trace_log(format!("asr device={}", engine.device_description()));
                         Box::new(engine) as Box<dyn AsrEngine>
                     })
@@ -172,9 +184,10 @@ impl EngineProvider for LocalEngineProvider {
             AdapterKind::QwenAligner => super::device::aligner_selector_from_env().map(|_| ()),
             AdapterKind::CtcAligner => super::device::ctc_selector_from_env().map(|_| ()),
             // 不是对齐模型：让 `open_aligner` 报那个错，不在这里先报设备错。
-            AdapterKind::QwenAsr | AdapterKind::FluidSpeech | AdapterKind::SenseVoiceRough => {
-                Ok(())
-            }
+            AdapterKind::QwenAsr
+            | AdapterKind::FluidSpeech
+            | AdapterKind::SenseVoiceAsr
+            | AdapterKind::SenseVoiceRough => Ok(()),
         };
         self.reject_bad_device_pin(pin_ok)?;
         match self.open_aligner(backend) {

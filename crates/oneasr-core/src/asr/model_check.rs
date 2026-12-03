@@ -66,15 +66,27 @@ pub enum ModelDirStatus {
 }
 
 pub fn model_dir_status(id: ModelId, dir: &Path) -> ModelDirStatus {
-    let checked = match id.kind() {
-        ModelKind::Asr => check_asr_model_dir(dir),
-        ModelKind::Align => check_aligner_model_dir(dir),
-        ModelKind::Hotword => check_sensevoice_model_dir(dir),
-    };
+    let checked = check_model_dir(id, dir);
     match checked {
         Ok(()) => ModelDirStatus::Ready,
         Err(_) if dir.is_dir() => ModelDirStatus::Incomplete,
         Err(_) => ModelDirStatus::Absent,
+    }
+}
+
+/// 这个模型的目录检查器：先认按 `ModelId` 标出的特例，其余按 `kind` 分派。
+///
+/// 单看 `kind` 不够：SenseVoiceSmall 既当 ASR 也当热词粗转模型，它的四件套
+/// （`model.pt` / `*.bpe.model` / `tokens.json` / `am.mvn`）跟 safetensors 那套不同，
+/// 落到 `check_asr_model_dir` 的通用分支会把一个完好的自定义目录判成就绪失败。
+pub fn check_model_dir(id: ModelId, dir: &Path) -> Result<(), AsrError> {
+    match id {
+        ModelId::SenseVoiceSmall => check_sensevoice_model_dir_with_role(dir, ROLE_ASR),
+        _ => match id.kind() {
+            ModelKind::Asr => check_asr_model_dir(dir),
+            ModelKind::Align => check_aligner_model_dir(dir),
+            ModelKind::Hotword => check_sensevoice_model_dir(dir),
+        },
     }
 }
 
@@ -174,6 +186,15 @@ pub fn check_aligner_model_dir(model_dir: &Path) -> Result<(), AsrError> {
 }
 
 pub fn check_sensevoice_model_dir(model_dir: &Path) -> Result<(), AsrError> {
+    check_sensevoice_model_dir_with_role(model_dir, ROLE_HOTWORD)
+}
+
+/// 同一个四件套检查，报错角色按使用方传：当 ASR 时说「识别模型」，跑热词时说「热词模型」。
+/// 校验内容与缓存键不变，只有错误文案里的 role 随调用方变化。
+pub fn check_sensevoice_model_dir_with_role(
+    model_dir: &Path,
+    role: i18n::Str,
+) -> Result<(), AsrError> {
     run_cached_model_check(ModelRole::Rough, model_dir, || {
         let is_install_layout = model_dir
             .file_name()
@@ -181,16 +202,13 @@ pub fn check_sensevoice_model_dir(model_dir: &Path) -> Result<(), AsrError> {
             .is_some_and(|n| n.eq_ignore_ascii_case(crate::model::SENSEVOICE_SMALL));
         if is_install_layout {
             return check_model_dir_against_catalog(
-                ROLE_HOTWORD,
+                role,
                 model_dir,
                 crate::model::ModelId::SenseVoiceSmall,
             );
         }
         if !model_dir.is_dir() {
-            return Err(AsrError::Other(i18n::model_dir_missing(
-                ROLE_HOTWORD,
-                model_dir,
-            )));
+            return Err(AsrError::Other(i18n::model_dir_missing(role, model_dir)));
         }
         let mut missing = Vec::new();
         for file in crate::engine::local::SENSEVOICE_REQUIRED_FILES {
@@ -200,7 +218,7 @@ pub fn check_sensevoice_model_dir(model_dir: &Path) -> Result<(), AsrError> {
             Ok(())
         } else {
             Err(AsrError::ModelIncomplete {
-                role: ROLE_HOTWORD,
+                role,
                 missing: join_missing(&missing),
                 dir: model_dir.display().to_string(),
             })
@@ -443,6 +461,22 @@ mod tests {
             dir.join("My-Nemo-Export.NEMO")
         );
         check_asr_model_dir(&dir).expect("大写扩展名同样认");
+    }
+
+    #[test]
+    fn sensevoice_asr_missing_dir_reports_the_asr_role() {
+        let tmp = TempDir::new("sensevoice_asr_role");
+        let dir = tmp.0.join("missing-sensevoice");
+        let err = check_model_dir(ModelId::SenseVoiceSmall, &dir).expect_err("缺目录必须失败");
+        let message = err.to_string();
+        assert!(
+            message.contains(ROLE_ASR.get(crate::i18n::ui_lang())),
+            "当 ASR 用时报错要说识别模型: {message}"
+        );
+        assert!(
+            !message.contains(ROLE_HOTWORD.get(crate::i18n::ui_lang())),
+            "不该再说热词模型: {message}"
+        );
     }
 
     #[test]

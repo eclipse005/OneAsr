@@ -846,7 +846,8 @@ impl Settings {
 
     /// 具体某一行的开跑门禁：模型目录、语种、热词逐个查。
     pub fn can_start_for(&self, task_language: &str) -> Result<(), String> {
-        crate::asr::check_asr_model_dir(&self.asr_model_dir).map_err(|e| e.to_string())?;
+        crate::asr::check_model_dir(self.selected_asr_id(), &self.asr_model_dir)
+            .map_err(|e| e.to_string())?;
         if self.needs_external_aligner(None) {
             crate::asr::check_aligner_model_dir(&self.aligner_model_dir)
                 .map_err(|e| e.to_string())?;
@@ -962,7 +963,7 @@ fn is_layout_default_model_dir(dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{QWEN_ALIGN_LEGACY, QWEN3_ASR_17B};
+    use crate::model::{QWEN_ALIGN_LEGACY, QWEN3_ASR_17B, SENSEVOICE_SMALL};
 
     #[test]
     fn model_dir_is_recorded_per_model_not_per_role() {
@@ -980,6 +981,65 @@ mod tests {
         s.reset_model_dir(other);
         assert!(!s.model_dir_is_custom(other));
         assert_eq!(s.model_dir(other), resolve_model_dir(other.as_str()));
+    }
+
+    #[test]
+    fn sensevoice_selection_reads_the_same_model_dirs_entry_as_the_hotword_pass() {
+        let mut s = Settings::default();
+        let custom = std::path::Path::new("x").join("custom-sensevoice");
+        s.set_model_dir(ModelId::SenseVoiceSmall, custom.clone());
+
+        s.select_asr_model(ModelId::SenseVoiceSmall);
+        assert_eq!(s.selected_asr_id(), ModelId::SenseVoiceSmall);
+        assert_eq!(
+            s.asr_model_dir, custom,
+            "选中后 ASR 目录必须指向那一个 model_dirs 键"
+        );
+        assert_eq!(s.model_dirs.get(SENSEVOICE_SMALL), Some(&custom));
+        assert_eq!(
+            s.resolved_sensevoice_model_dir(),
+            custom,
+            "同一个键：热词粗转与正式转写用同一份权重，不能各记一个目录"
+        );
+        assert_eq!(s.model_dir(ModelId::SenseVoiceSmall), custom);
+        assert!(s.model_dir_is_custom(ModelId::SenseVoiceSmall));
+
+        // 改回默认目录只删配置，不碰磁盘。
+        s.reset_model_dir(ModelId::SenseVoiceSmall);
+        assert!(!s.model_dirs.contains_key(SENSEVOICE_SMALL));
+        assert_eq!(
+            s.model_dir(ModelId::SenseVoiceSmall),
+            resolve_model_dir(SENSEVOICE_SMALL)
+        );
+    }
+
+    #[test]
+    fn sensevoice_asr_passes_the_start_gate_with_its_own_file_layout() {
+        let root =
+            std::env::temp_dir().join(format!("oneasr_sensevoice_gate_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // 自定义目录名：反推不出模型，检查器只能看目录里的东西。
+        let sv = root.join("my-sensevoice");
+        std::fs::create_dir_all(&sv).unwrap();
+        for name in crate::engine::local::SENSEVOICE_REQUIRED_FILES {
+            std::fs::write(sv.join(name), vec![0u8; 4096]).unwrap();
+        }
+
+        let mut s = Settings {
+            // 纯 TXT：不把对齐模型拉进这道门禁
+            output_srt: false,
+            output_ass: false,
+            output_txt: true,
+            ..Settings::default()
+        };
+        s.select_asr_model(ModelId::SenseVoiceSmall);
+        s.set_asr_dir(sv);
+        assert!(
+            s.can_start().is_ok(),
+            "SenseVoice 当 ASR 时该按它自己的四件套查目录：{:?}",
+            s.can_start()
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

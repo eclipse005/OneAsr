@@ -24,7 +24,7 @@ pub mod vad;
 pub use asr::{
     AsrStage, ProcessExportOptions, StageClock, StageTiming, StageUpdate, TaskTiming,
     TranscriptInput, accumulated_timing, check_aligner_model_dir, check_asr_model_dir,
-    check_sensevoice_model_dir, format_process_ms, invalidate_all_model_checks,
+    check_model_dir, check_sensevoice_model_dir, format_process_ms, invalidate_all_model_checks,
     invalidate_model_check, is_model_ready, needs_alignment, process_media_file_with_export,
     process_media_file_with_progress, process_media_file_with_provider,
     process_media_file_with_transcript, process_media_file_with_transcript_export,
