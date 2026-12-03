@@ -13,9 +13,20 @@ use crate::history::HistoryEntry;
 use crate::i18n::L;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// 导出确认时要交给目录选择器的那份快照。
+pub(crate) struct HistoryExportPick {
+    pub formats: BTreeSet<String>,
+    pub ids: Vec<String>,
+    pub clear_selection: bool,
+}
+
 pub(crate) struct HistoryExport {
     pub(crate) formats: BTreeSet<String>,
     pub(crate) available: BTreeSet<String>,
+    /// 这次导出作用于哪些记录：顶部多选导出是勾选集合，单行导出只有该行。
+    pub(crate) ids: Vec<String>,
+    /// 来自勾选集合时，导出成功才清空勾选；单行导出不动用户的多选。
+    pub(crate) from_selection: bool,
 }
 
 pub(crate) fn history_query_active(query: &str) -> bool {
@@ -110,14 +121,6 @@ impl HistoryState {
         }
     }
 
-    pub(crate) fn available_formats_for(&self, id: &str) -> BTreeSet<String> {
-        self.entries
-            .iter()
-            .find(|entry| entry.id == id)
-            .map(|entry| crate::history::available_formats(&[entry]))
-            .unwrap_or_default()
-    }
-
     pub(crate) fn selected_entries(&self) -> Vec<&HistoryEntry> {
         self.entries
             .iter()
@@ -171,13 +174,36 @@ impl HistoryState {
     }
 
     pub(crate) fn begin_export(&mut self) -> AppEffects {
-        let available = crate::history::available_formats(&self.selected_entries());
+        let ids = self
+            .selected_entries()
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect();
+        self.begin_export_for_ids(ids, true)
+    }
+
+    /// 单行导出：先弹格式浮层，选完再选目录。
+    pub(crate) fn begin_export_one(&mut self, id: &str) -> AppEffects {
+        self.begin_export_for_ids(vec![id.to_owned()], false)
+    }
+
+    fn begin_export_for_ids(&mut self, ids: Vec<String>, from_selection: bool) -> AppEffects {
+        // 每次打开都换掉上一次的范围：单行导出不能残留之前的勾选导出状态。
+        self.export = None;
+        let entries: Vec<&HistoryEntry> = self
+            .entries
+            .iter()
+            .filter(|entry| ids.contains(&entry.id))
+            .collect();
+        let available = crate::history::available_formats(&entries);
         if available.is_empty() {
             return AppEffects::notice(Notice::warn(crate::i18n::t(L::HISTORY_NO_FORMATS)));
         }
         self.export = Some(HistoryExport {
             formats: available.clone(),
             available,
+            ids,
+            from_selection,
         });
         AppEffects::notify()
     }
@@ -196,11 +222,15 @@ impl HistoryState {
         }
     }
 
-    pub(crate) fn prepare_pick_export_dir(&self) -> Result<BTreeSet<String>, Notice> {
+    pub(crate) fn prepare_pick_export_dir(&self) -> Result<HistoryExportPick, Notice> {
         let Some(export) = self.export.as_ref().filter(|e| !e.formats.is_empty()) else {
             return Err(Notice::warn(crate::i18n::t(L::HISTORY_NO_FORMATS)));
         };
-        Ok(export.formats.clone())
+        Ok(HistoryExportPick {
+            formats: export.formats.clone(),
+            ids: export.ids.clone(),
+            clear_selection: export.from_selection,
+        })
     }
 
     pub(crate) fn export_to(
@@ -246,11 +276,6 @@ pub(crate) enum HistoryEvent {
     Notice(Notice),
     GoToQueue,
     SyncChrome,
-    /// 单行导出：只导出这一条，交给父壳去选目录。
-    ExportOne {
-        id: String,
-        formats: BTreeSet<String>,
-    },
 }
 
 impl EventEmitter<HistoryEvent> for HistoryView {}
@@ -340,7 +365,7 @@ impl HistoryView {
         cx.notify();
     }
 
-    pub(crate) fn prepare_pick_export_dir(&self) -> Result<BTreeSet<String>, Notice> {
+    pub(crate) fn prepare_pick_export_dir(&self) -> Result<HistoryExportPick, Notice> {
         self.state.prepare_pick_export_dir()
     }
 
@@ -358,8 +383,11 @@ impl HistoryView {
     }
 
     /// 单行导出：只导出这一条，不动用户已有的多选。
-    pub(crate) fn export_entry_formats(&self, id: &str) -> BTreeSet<String> {
-        self.state.available_formats_for(id)
+    pub(crate) fn begin_export_one(&mut self, id: &str, cx: &mut Context<Self>) -> AppEffects {
+        let fx = self.state.begin_export_one(id);
+        cx.notify();
+        cx.emit(HistoryEvent::SyncChrome);
+        fx
     }
 
     pub(crate) fn prepare_delete_checked(&self) -> Option<Confirm> {
@@ -393,14 +421,6 @@ impl HistoryView {
         self.state.toggle_checked(id, on);
         cx.emit(HistoryEvent::SyncChrome);
         cx.notify();
-    }
-
-    pub(crate) fn on_export_entry(&mut self, id: &str, cx: &mut Context<Self>) {
-        let formats = self.export_entry_formats(id);
-        cx.emit(HistoryEvent::ExportOne {
-            id: id.to_owned(),
-            formats,
-        });
     }
 
     pub(crate) fn on_open_dir(&mut self, dir: &Path, cx: &mut Context<Self>) {
@@ -476,10 +496,6 @@ impl OneAsrApp {
             HistoryEvent::SyncChrome => {
                 cx.notify();
             }
-            HistoryEvent::ExportOne { id, formats } => {
-                let (id, formats) = (id.clone(), formats.clone());
-                self.pick_history_export_entry(&id, formats, cx);
-            }
         }
     }
 
@@ -517,29 +533,14 @@ impl OneAsrApp {
     }
 
     pub(crate) fn pick_history_export_dir(&mut self, cx: &mut Context<Self>) {
-        let (formats, ids) = {
-            let view = self.history.read(cx);
-            let formats = match view.prepare_pick_export_dir() {
-                Ok(formats) => formats,
-                Err(notice) => {
-                    self.apply_effects(AppEffects::notice(notice), cx);
-                    return;
-                }
-            };
-            let ids = view.state().checked().iter().cloned().collect::<Vec<_>>();
-            (formats, ids)
+        let pick = match self.history.read(cx).prepare_pick_export_dir() {
+            Ok(pick) => pick,
+            Err(notice) => {
+                self.apply_effects(AppEffects::notice(notice), cx);
+                return;
+            }
         };
-        self.pick_history_export(formats, ids, true, cx);
-    }
-
-    /// 单行导出：不经过顶部格式浮层，直接按这一条可用的格式选目录。
-    pub(crate) fn pick_history_export_entry(
-        &mut self,
-        id: &str,
-        formats: BTreeSet<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.pick_history_export(formats, vec![id.to_owned()], false, cx);
+        self.pick_history_export(pick.formats, pick.ids, pick.clear_selection, cx);
     }
 
     fn pick_history_export(
@@ -603,6 +604,7 @@ impl OneAsrApp {
         &mut self,
         id: &str,
         output: Option<&Path>,
+        timeline: Option<&Path>,
         process_sec: f64,
         cx: &mut Context<Self>,
     ) {
@@ -618,6 +620,7 @@ impl OneAsrApp {
         match crate::history::record_success(
             &task,
             output,
+            timeline,
             process_sec,
             &row,
             &crate::history::root_dir(),
@@ -627,6 +630,10 @@ impl OneAsrApp {
                     .update(cx, |view, cx| view.push_entry(entry, cx));
             }
             Err(err) => crate::crashlog::log_warn(format!("history: {err}")),
+        }
+        // 内部缓存只服务历史归档，复制完就删，别在 data 目录里堆积。
+        if let Some(cache) = timeline {
+            let _ = std::fs::remove_file(cache);
         }
     }
 }
@@ -687,15 +694,35 @@ mod tests {
     }
 
     #[test]
-    fn a_single_row_export_uses_only_that_rows_formats() {
-        let st = HistoryState::from_entries(vec![
+    fn a_single_row_export_scopes_the_popover_to_that_row() {
+        let mut st = HistoryState::from_entries(vec![
             entry("1", "会议一", &["srt"]),
             entry("2", "访谈二", &["txt"]),
         ]);
-        let formats = st.available_formats_for("1");
+        st.toggle_checked("2", true);
+
+        let fx = st.begin_export_one("1");
+        assert!(fx.notify);
+        let export = st.export().expect("single-row export opened");
+        assert_eq!(export.ids, vec!["1".to_owned()]);
+        assert!(!export.from_selection, "单行导出不该清空用户勾选");
+        assert!(export.available.contains("srt"));
+        assert_eq!(st.checked().len(), 1, "打开单行导出不该改勾选");
+    }
+
+    #[test]
+    fn a_single_row_export_uses_only_that_rows_formats() {
+        let mut st = HistoryState::from_entries(vec![
+            entry("1", "会议一", &["srt"]),
+            entry("2", "访谈二", &["txt"]),
+        ]);
+        st.begin_export_one("1");
+        let formats = &st.export().expect("export open").available;
         assert!(formats.contains("srt"), "{formats:?}");
         assert!(formats.contains("txt"), "出字幕的记录也能导出纯文本");
-        assert!(!st.available_formats_for("missing").contains("srt"));
+
+        st.begin_export_one("missing");
+        assert!(st.export().is_none(), "不存在的记录不该打开导出");
     }
 
     #[test]

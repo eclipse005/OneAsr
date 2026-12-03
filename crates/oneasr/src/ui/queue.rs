@@ -321,6 +321,7 @@ fn detail_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl
         (settings.output_srt, "SRT"),
         (settings.output_txt, "TXT"),
         (settings.output_ass, "ASS"),
+        (settings.output_json, "JSON"),
     ]
     .into_iter()
     .filter_map(|(enabled, name)| enabled.then_some(name))

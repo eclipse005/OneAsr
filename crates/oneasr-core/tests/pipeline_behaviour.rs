@@ -372,6 +372,7 @@ fn timeline_sidecar_is_written_only_when_explicitly_requested() {
         ProcessExportOptions {
             words_json: None,
             timeline_json: true,
+            timeline_cache: None,
         },
     );
     result.expect("pipeline should succeed");
@@ -488,6 +489,7 @@ fn txt_with_timeline_checks_the_aligner_before_any_stage() {
         ProcessExportOptions {
             words_json: None,
             timeline_json: true,
+            timeline_cache: None,
         },
     );
 
@@ -1001,6 +1003,7 @@ fn native_timestamps_write_subtitles_without_the_aligner() {
         ProcessExportOptions {
             words_json: Some(words_path.clone()),
             timeline_json: false,
+            timeline_cache: None,
         },
     );
     let srt = result.expect("自带时间轴不该需要对齐模型");
@@ -1057,6 +1060,7 @@ fn native_timestamps_off_falls_back_to_the_external_aligner() {
         ProcessExportOptions {
             words_json: Some(words_path.clone()),
             timeline_json: false,
+            timeline_cache: None,
         },
     );
     result.expect("关掉原生时间轴就得靠对齐模型");

@@ -346,6 +346,7 @@ impl SettingsState {
         self.current.output_srt = draft.output_srt;
         self.current.output_txt = draft.output_txt;
         self.current.output_ass = draft.output_ass;
+        self.current.output_json = draft.output_json;
         self.current.fluid_native_timestamps = draft.fluid_native_timestamps;
         self.current.fluid_clean_mode = draft.fluid_clean_mode;
         self.current.select_asr_model(draft.effective_asr());

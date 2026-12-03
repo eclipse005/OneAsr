@@ -115,6 +115,7 @@ pub(crate) struct SetupState {
     pub(crate) output_srt: bool,
     pub(crate) output_txt: bool,
     pub(crate) output_ass: bool,
+    pub(crate) output_json: bool,
     /// 始终是 base（0.6B / 1.7B / Fluid），量化单独记在 `asr_quantized`。
     pub(crate) asr_base: ModelId,
     pub(crate) asr_quantized: bool,
@@ -138,6 +139,7 @@ impl SetupState {
             output_srt: s.output_srt,
             output_txt: s.output_txt,
             output_ass: s.output_ass,
+            output_json: s.output_json,
             asr_base: asr.asr_base(),
             asr_quantized: asr.is_quantized(),
             fluid_native_timestamps: s.fluid_native_timestamps,
@@ -944,6 +946,7 @@ fn done_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_iter()
         .chain(setup.output_ass.then_some("ASS"))
         .chain(setup.output_txt.then_some("TXT"))
+        .chain(setup.output_json.then_some("JSON"))
         .collect::<Vec<_>>()
         .join("/");
     let summary = format!(

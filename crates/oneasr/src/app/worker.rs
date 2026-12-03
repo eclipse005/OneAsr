@@ -93,6 +93,8 @@ pub enum RunEvent {
     },
     Done {
         output: Option<PathBuf>,
+        /// 内部时间轴缓存：历史会把它收进历史目录，用户输出目录不写。
+        timeline: Option<PathBuf>,
     },
     Failed {
         message: String,
@@ -215,9 +217,15 @@ impl JobExecutor for CoreExecutor {
             }
         };
 
+        // 用户勾了 JSON 才在输出目录写 timeline；内部缓存始终写一份给历史用。
+        let timeline_cache = data_root
+            .join("tasks")
+            .join(".timeline")
+            .join(format!("{}.json", job.job_id));
         let export = ProcessExportOptions {
             words_json: None,
-            timeline_json: true,
+            timeline_json: job.settings.output_json,
+            timeline_cache: Some(timeline_cache.clone()),
         };
         let source = job.source().to_path_buf();
         let media_name = file_name(&source);
@@ -296,6 +304,7 @@ impl JobExecutor for CoreExecutor {
                 }
                 emit(RunEvent::Done {
                     output: Some(primary),
+                    timeline: Some(timeline_cache),
                 });
             }
             Err(e) => {
@@ -583,7 +592,10 @@ mod tests {
                 panic!("boom");
             }
             self.resident.store(true, Ordering::SeqCst);
-            emit(RunEvent::Done { output: None });
+            emit(RunEvent::Done {
+                output: None,
+                timeline: None,
+            });
         }
 
         fn release(&mut self) {

@@ -53,6 +53,7 @@ pub(crate) enum RunCompletion {
     Done {
         id: String,
         output: Option<PathBuf>,
+        timeline: Option<PathBuf>,
         run_ms: u64,
         elapsed_sec: f64,
     },
@@ -441,7 +442,7 @@ impl RunnerState {
                 }
                 (None, AppEffects::notify())
             }
-            RunEvent::Done { output } => {
+            RunEvent::Done { output, timeline } => {
                 let media_sec = queue
                     .find_task(&id)
                     .and_then(|t| t.duration_seconds())
@@ -467,6 +468,7 @@ impl RunnerState {
                     Some(RunCompletion::Done {
                         id,
                         output,
+                        timeline,
                         run_ms,
                         elapsed_sec: elapsed,
                     }),
@@ -611,12 +613,13 @@ impl OneAsrApp {
             Some(RunCompletion::Done {
                 id,
                 output,
+                timeline,
                 run_ms,
                 elapsed_sec,
             }) => {
                 self.stats
                     .record(&self.queue, &id, run_ms, true, output.as_deref());
-                self.record_history(&id, output.as_deref(), elapsed_sec, cx);
+                self.record_history(&id, output.as_deref(), timeline.as_deref(), elapsed_sec, cx);
                 self.stats.reload();
             }
             Some(RunCompletion::Failed { id, run_ms }) => {

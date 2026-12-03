@@ -301,6 +301,8 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
         words_json: words_json.clone(),
 
         timeline_json: !no_timeline,
+
+        timeline_cache: None,
     };
 
     let mut events = StageEvents::new(events_json, transcribe_stage_plan(&settings, &export));
@@ -1657,6 +1659,7 @@ fn run_align(args: &[String]) -> Result<(), i32> {
     let export = ProcessExportOptions {
         words_json: None,
         timeline_json: !no_timeline,
+        timeline_cache: None,
     };
     let mut sink = |update: StageUpdate| {
         clock.note(&update);
@@ -3515,6 +3518,7 @@ mod tests {
         let export = ProcessExportOptions {
             words_json: None,
             timeline_json: false,
+            timeline_cache: None,
         };
         let plan = transcribe_stage_plan(&txt_only, &export);
         assert!(!plan.contains(&AsrStage::LoadingAligner));

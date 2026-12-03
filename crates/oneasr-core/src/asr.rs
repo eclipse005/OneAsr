@@ -490,6 +490,9 @@ pub struct ProcessExportOptions {
     pub words_json: Option<PathBuf>,
 
     pub timeline_json: bool,
+
+    /// 内部时间轴缓存路径：无论用户是否导出 JSON，都写一份给历史记录用。
+    pub timeline_cache: Option<PathBuf>,
 }
 
 pub fn process_media_file_with_progress<'a>(
@@ -1931,20 +1934,36 @@ impl<'a> Pipeline<'a> {
         let primary =
             primary.ok_or_else(|| AsrError::Other(t(i18n::ERR_NO_OUTPUT_FORMAT).into()))?;
 
-        if export.timeline_json {
+        if export.timeline_json || export.timeline_cache.is_some() {
             match serde_json::to_string_pretty(&measured) {
                 Ok(body) => {
-                    match write_export_file(
-                        &target_dir,
-                        &fallback_dir,
-                        &stem,
-                        "timeline.json",
-                        &body,
-                    ) {
-                        Ok(path) => trace_log(format!("timeline={}", path.display())),
-                        Err(e) => {
-                            eprintln!("warning: timeline write failed (subtitle still OK): {e}");
-                            trace_log(format!("timeline write failed (non-fatal): {e}"));
+                    if let Some(cache) = export.timeline_cache.as_ref() {
+                        if let Some(parent) = cache.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        if let Err(e) = std::fs::write(cache, &body) {
+                            trace_log(format!(
+                                "timeline cache write failed: {} — {e}",
+                                cache.display()
+                            ));
+                        }
+                    }
+                    // 用户勾了 JSON 才在输出目录留一份；否则只写内部缓存。
+                    if export.timeline_json {
+                        match write_export_file(
+                            &target_dir,
+                            &fallback_dir,
+                            &stem,
+                            "timeline.json",
+                            &body,
+                        ) {
+                            Ok(path) => trace_log(format!("timeline={}", path.display())),
+                            Err(e) => {
+                                eprintln!(
+                                    "warning: timeline write failed (subtitle still OK): {e}"
+                                );
+                                trace_log(format!("timeline write failed (non-fatal): {e}"));
+                            }
                         }
                     }
                 }

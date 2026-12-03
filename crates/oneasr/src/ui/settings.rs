@@ -222,6 +222,13 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         s.output_ass,
                         enabled_formats,
                         cx,
+                    ))
+                    .child(format_toggle(
+                        "json",
+                        "JSON",
+                        s.output_json,
+                        enabled_formats,
+                        cx,
                     )),
             ))
             .child(switch_row(
@@ -784,6 +791,7 @@ fn format_toggle(
             this.update_settings(cx, |s| match id {
                 "srt" => s.output_srt = *on,
                 "txt" => s.output_txt = *on,
+                "json" => s.output_json = *on,
                 _ => s.output_ass = *on,
             });
         }))

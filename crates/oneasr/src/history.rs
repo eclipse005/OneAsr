@@ -168,6 +168,7 @@ fn entry_from_meta(value: &Value, dir: &Path) -> Option<HistoryEntry> {
 pub fn record_success(
     task: &crate::app::task::Task,
     output: &Path,
+    timeline_cache: Option<&Path>,
     process_sec: f64,
     settings: &oneasr_core::Settings,
     root: &Path,
@@ -200,10 +201,14 @@ pub fn record_success(
         return Err("history: no deliverable found next to the output".into());
     }
 
-    let timeline = output.with_extension("timeline.json");
-    let has_timeline = timeline.is_file();
-    if has_timeline {
-        std::fs::copy(&timeline, dir.join(format!("{stem}.timeline.json")))
+    // 时间轴优先取 worker 的临时缓存；旧版本任务没有缓存时回落到输出目录旁边。
+    let fallback = output.with_extension("timeline.json");
+    let timeline = timeline_cache
+        .filter(|path| path.is_file())
+        .or_else(|| fallback.is_file().then_some(fallback.as_path()));
+    let has_timeline = timeline.is_some();
+    if let Some(timeline) = timeline {
+        std::fs::copy(timeline, dir.join(format!("{stem}.timeline.json")))
             .map_err(|e| format!("history timeline: {e}"))?;
     }
 
@@ -287,6 +292,7 @@ pub fn available_formats(entries: &[&HistoryEntry]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for entry in entries {
         if entry.has_timeline {
+            out.insert("json".to_owned());
             out.insert("srt".to_owned());
             out.insert("txt".to_owned());
             out.insert("ass".to_owned());
@@ -315,20 +321,49 @@ pub fn export(
     let mut report = ExportReport::default();
     for entry in entries {
         if entry.has_timeline {
-            match render_formats(entry, formats) {
-                Ok(outputs) => {
-                    for (ext, text) in outputs {
-                        let target = unique_target(dest, &entry.stem, &ext);
-                        std::fs::write(&target, text).map_err(|e| format!("export write: {e}"))?;
-                        report.written += 1;
-                    }
+            if formats.contains("json") {
+                let source = entry.dir.join(format!("{}.timeline.json", entry.stem));
+                if source.is_file() {
+                    let target = unique_target(dest, &entry.stem, "json");
+                    std::fs::copy(&source, &target).map_err(|e| format!("export copy: {e}"))?;
+                    report.written += 1;
+                } else {
+                    report.skipped += 1;
                 }
-                Err(_) => report.skipped += formats.len(),
+            }
+            let rendered_formats: BTreeSet<String> = formats
+                .iter()
+                .filter(|format| format.as_str() != "json")
+                .cloned()
+                .collect();
+            if !rendered_formats.is_empty() {
+                match render_formats(entry, &rendered_formats) {
+                    Ok(outputs) => {
+                        for (ext, text) in outputs {
+                            let target = unique_target(dest, &entry.stem, &ext);
+                            std::fs::write(&target, text)
+                                .map_err(|e| format!("export write: {e}"))?;
+                            report.written += 1;
+                        }
+                    }
+                    Err(_) => report.skipped += rendered_formats.len(),
+                }
             }
             continue;
         }
 
         for format in formats {
+            if format == "json" {
+                let source = entry.dir.join(format!("{}.timeline.json", entry.stem));
+                if source.is_file() {
+                    let target = unique_target(dest, &entry.stem, "json");
+                    std::fs::copy(&source, &target).map_err(|e| format!("export copy: {e}"))?;
+                    report.written += 1;
+                } else {
+                    report.skipped += 1;
+                }
+                continue;
+            }
             let source = entry.dir.join(format!("{}.{}", entry.stem, format));
             if source.is_file() {
                 let target = unique_target(dest, &entry.stem, format);
@@ -610,7 +645,8 @@ mod tests {
         std::fs::write(source_dir.join("sample.txt"), "嗯。\n").unwrap();
         std::fs::write(source_dir.join("sample.timeline.json"), "{\"words\":[]}").unwrap();
 
-        let entry = record_success(&task("sample.wav"), &output, 1.5, &settings(), &root).unwrap();
+        let entry =
+            record_success(&task("sample.wav"), &output, None, 1.5, &settings(), &root).unwrap();
         assert!(entry.dir.join("sample.srt").is_file());
         assert!(entry.dir.join("sample.txt").is_file());
         assert!(entry.dir.join("sample.timeline.json").is_file());
@@ -628,6 +664,35 @@ mod tests {
     }
 
     #[test]
+    fn json_export_is_the_stored_timeline() {
+        let root = temp_dir("export-json");
+        let source_dir = root.join("src");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        let output = source_dir.join("sample.srt");
+        std::fs::write(
+            &output,
+            "1
+00:00:00,000 --> 00:00:01,200
+你好世界
+",
+        )
+        .unwrap();
+        write_timeline(&source_dir);
+        let entry =
+            record_success(&task("sample.wav"), &output, None, 1.0, &settings(), &root).unwrap();
+
+        assert!(available_formats(&[&entry]).contains("json"));
+        let dest = root.join("dest");
+        let formats = BTreeSet::from(["json".to_string()]);
+        let report = export(std::slice::from_ref(&entry), &formats, &dest).unwrap();
+        assert_eq!(report.written, 1);
+        let exported = dest.join("sample.json");
+        let raw = std::fs::read_to_string(&exported).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!(parsed.get("words").is_some(), "导出的 JSON 应是时间轴本体");
+    }
+
+    #[test]
     fn export_regenerates_formats_from_the_timeline() {
         let root = temp_dir("export");
         let source_dir = root.join("src");
@@ -635,7 +700,8 @@ mod tests {
         let output = source_dir.join("sample.srt");
         std::fs::write(&output, "1\n00:00:00,000 --> 00:00:01,200\n你好世界\n").unwrap();
         write_timeline(&source_dir);
-        let entry = record_success(&task("sample.wav"), &output, 1.0, &settings(), &root).unwrap();
+        let entry =
+            record_success(&task("sample.wav"), &output, None, 1.0, &settings(), &root).unwrap();
 
         let available = available_formats(&[&entry]);
         assert!(available.contains("srt"));
@@ -695,7 +761,7 @@ mod tests {
         };
         let mut task = task("sample.wav");
         task.transcript = Some(crate::app::task::StagedTranscript::from_core(&core, None));
-        let entry = record_success(&task, &output, 1.0, &settings(), &root).unwrap();
+        let entry = record_success(&task, &output, None, 1.0, &settings(), &root).unwrap();
         assert!(entry.has_transcript);
         assert_eq!(
             std::fs::read_to_string(entry.dir.join("transcript.txt")).unwrap(),
@@ -729,7 +795,8 @@ mod tests {
         )
         .unwrap();
         write_timeline(&source_dir);
-        let entry = record_success(&task("sample.wav"), &output, 1.0, &settings(), &root).unwrap();
+        let entry =
+            record_success(&task("sample.wav"), &output, None, 1.0, &settings(), &root).unwrap();
         assert!(available_formats(&[&entry]).contains("ass"));
 
         let formats = BTreeSet::from(["ass".to_string()]);
@@ -749,7 +816,8 @@ mod tests {
         std::fs::create_dir_all(&source_dir).unwrap();
         let output = source_dir.join("sample.txt");
         std::fs::write(&output, "嗯。\n").unwrap();
-        let entry = record_success(&task("sample.wav"), &output, 1.0, &settings(), &root).unwrap();
+        let entry =
+            record_success(&task("sample.wav"), &output, None, 1.0, &settings(), &root).unwrap();
         let formats = BTreeSet::from(["srt".to_string()]);
         let report = export(&[entry], &formats, &root.join("dest")).unwrap();
         assert_eq!(report.written, 0);

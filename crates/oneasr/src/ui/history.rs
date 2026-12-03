@@ -21,7 +21,15 @@ pub fn context(_app: &OneAsrApp, _cx: &App) -> AnyElement {
 }
 
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let (filtered_empty, all_checked, selected, export_open, current_formats, available) = {
+    let (
+        filtered_empty,
+        all_checked,
+        selected,
+        export_count,
+        export_open,
+        current_formats,
+        available,
+    ) = {
         let view = app.history_view().read(cx);
         let state = view.state();
         let filtered = state.filtered();
@@ -30,11 +38,21 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .iter()
                 .all(|entry| state.checked().contains(&entry.id));
         let selected_entries = state.selected_entries();
-        let available = crate::history::available_formats(&selected_entries);
+        // 单行导出时浮层只列这一条可用的格式；顶部多选按勾选集合算。
+        let available = match state.export() {
+            Some(export) => export.available.clone(),
+            None => crate::history::available_formats(&selected_entries),
+        };
+        // 单行导出时浮层里显示这一条，而不是顶部勾选数。
+        let export_count = state
+            .export()
+            .map(|export| export.ids.len())
+            .unwrap_or(selected_entries.len());
         (
             filtered.is_empty(),
             all_checked,
             selected_entries.len(),
+            export_count,
             state.export().is_some(),
             state.export().map(|e| e.formats.clone()),
             available,
@@ -58,7 +76,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             export_open,
             current_formats,
             available,
-            selected,
+            export_count,
             cx,
         ))
         .child(
@@ -340,7 +358,8 @@ fn history_row(
         .accessibility_label(t(L::HISTORY_EXPORT_ONE))
         .tooltip(t(L::HISTORY_EXPORT_ONE))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.on_export_entry(&export_id, cx);
+            // 先弹格式浮层，选完格式再选目录。
+            let _ = this.begin_export_one(&export_id, cx);
         }));
     let delete_id = id.clone();
     let reveal = btn::ghost(ElementId::Name(format!("hist-reveal-{id}").into()))
@@ -459,7 +478,7 @@ fn export_popover(
     type BoolHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
     type OpenHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
     let formats = current_formats.unwrap_or_else(|| available.clone());
-    let items: Vec<(String, bool, BoolHandler)> = ["srt", "txt", "ass"]
+    let items: Vec<(String, bool, BoolHandler)> = ["srt", "txt", "ass", "json"]
         .into_iter()
         .filter(|f| available.contains(*f))
         .map(|format| {
@@ -473,7 +492,11 @@ fn export_popover(
         .collect();
     let on_open: OpenHandler = Rc::new(cx.listener(|this, open: &bool, _, cx| {
         if *open {
-            this.begin_history_export(cx);
+            // 行内导出已经把范围写进 state；受控浮层打开时不能再按勾选重算一遍，
+            // 否则单行范围会被空勾选覆盖并立刻关掉。
+            if this.history_view().read(cx).state().export().is_none() {
+                this.begin_history_export(cx);
+            }
         } else {
             this.dismiss_history_export(cx);
         }
@@ -495,7 +518,8 @@ fn export_popover(
             btn::secondary("history-export")
                 .icon(IconName::Download)
                 .label(t(L::HISTORY_EXPORT))
-                .disabled(selected == 0),
+                // 单行导出由行内按钮发起：勾选为空也要让这个受控浮层能显示出来。
+                .disabled(selected == 0 && !open),
         )
         .content(move |_, _, cx| {
             let ink = ink(cx);

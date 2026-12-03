@@ -114,6 +114,11 @@ pub struct Settings {
     #[serde(default)]
     pub output_ass: bool,
 
+    /// 把词级时间轴作为 JSON 一并导出（`<stem>.json`）。默认关闭：
+    /// 内部断点仍会在任务缓存里保留时间轴，历史导出不依赖它出现在输出目录。
+    #[serde(default)]
+    pub output_json: bool,
+
     #[serde(default)]
     pub subtitle_beautify: bool,
 
@@ -251,6 +256,7 @@ impl Default for Settings {
             output_srt: default_output_srt(),
             output_txt: false,
             output_ass: false,
+            output_json: false,
             subtitle_beautify: false,
             fluid_native_timestamps: default_fluid_native_timestamps(),
             fluid_clean_mode: false,
@@ -1123,6 +1129,12 @@ mod tests {
         let text = serde_json::to_string(&s).expect("serialize settings");
         let back: Settings = serde_json::from_str(&text).expect("deserialize settings");
         assert_eq!(back.selected_theme, "pine-soot");
+    }
+
+    #[test]
+    fn output_json_missing_key_defaults_off() {
+        let s: Settings = serde_json::from_str("{}").expect("empty settings object");
+        assert!(!s.output_json, "JSON 时间轴必须显式勾选才导出");
     }
 
     #[test]
@@ -2094,14 +2106,17 @@ mod tests {
         let export_words = crate::asr::ProcessExportOptions {
             words_json: Some(PathBuf::from("aligned.json")),
             timeline_json: false,
+            timeline_cache: None,
         };
         let export_timeline = crate::asr::ProcessExportOptions {
             words_json: None,
             timeline_json: true,
+            timeline_cache: None,
         };
         let plain = crate::asr::ProcessExportOptions {
             words_json: None,
             timeline_json: false,
+            timeline_cache: None,
         };
         assert!(txt_only.needs_external_aligner(Some(&export_words)));
         assert!(txt_only.needs_external_aligner(Some(&export_timeline)));
