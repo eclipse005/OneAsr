@@ -48,7 +48,10 @@ OneAsr —— 本地、离线的音视频转字幕桌面应用（Qwen3-ASR，Rus
 ## 项目结构
 
 - `crates/oneasr-core/` —— 引擎：模型目录解析、VAD、转写管线、字幕切分、设置模型、统计、
-  热词召回（`hotword/`：文本→音素、粗筛、`hotword.json` 存储；含短语词典资产）
+  热词召回（`hotword/`：文本→音素、粗筛、`hotword.json` 存储；含短语词典资产）。
+  GPU 出错的回落（设备丢失、显存不足 → CPU）只在 `asr::retry_on_cpu` 里判一次，
+  **且只在 `backend = auto` 下生效**；显式选 `gpu` 就如实报错，不替用户改主意。
+  两个前端都走它——GUI 曾经自己传 provider 绕过了这条回落，结果唯独它没有降级路径。
 - `crates/oneasr/` —— GUI：gpui 界面、任务列表、设置抽屉、耗时弹卡与动画
 - `crates/oneasr-core/src/i18n.rs` —— 双语机制（`UiLang` / `Str` / `t` / 系统语言探测）
   + 管线自产文案（错误、阶段名、下载进度）的双语表

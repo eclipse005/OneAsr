@@ -540,18 +540,27 @@ pub fn process_media_file_with_export<'a>(
     })
 }
 
-fn run_local_with_device_loss_retry<T>(
+/// 跑一趟管线；若这一趟因为显卡出错失败（且后端是 `auto`），整趟改用 CPU 再跑一次。
+///
+/// 两种表现形式都要接住：返回错误，或者在引擎线程里 panic 展开。只接住其中一种，
+/// 任务就会停在半路（2026-10-17 用户报告的就是后者）。所以判定与重试只在这里写
+/// 一份，CLI 与 GUI 都走它；持有自己的 provider 的前端（GUI 的常驻模型）也能用，
+/// 因为这里只管「换一套 settings 再调一次 `run`」。
+///
+/// **只在 `backend = auto` 下重跑。** 显式选了 `gpu` 的用户要的是「出问题就报错」，
+/// 悄悄换成 CPU 会把一次明确的配置失败变成一条跑了半小时才发现的慢任务。
+///
+/// 重跑时 backend 被换掉，调用方的 provider 工厂据此换一套 provider：后端进了
+/// 指纹，工厂会自然重建，不需要额外的 release 协议。
+pub fn retry_on_cpu<T>(
     settings: &Settings,
-    on_stage: &mut (dyn FnMut(StageUpdate) + Send),
-    last_stage: &std::sync::Mutex<AsrStage>,
-    run: impl Fn(&Settings, &mut (dyn FnMut(StageUpdate) + Send)) -> Result<T, AsrError>,
+    mut run: impl FnMut(&Settings) -> Result<T, AsrError>,
 ) -> Result<T, AsrError> {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(settings, on_stage))) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(settings))) {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => {
             if should_retry_on_cpu(&error.to_string(), settings) {
-                warn_device_lost_retry(on_stage, last_stage);
-                run(&cpu_backend_settings(settings), on_stage)
+                run(&cpu_backend_settings(settings))
             } else {
                 Err(error)
             }
@@ -559,8 +568,7 @@ fn run_local_with_device_loss_retry<T>(
         Err(payload) => {
             let message = crate::engine::panic_message(&*payload);
             if should_retry_on_cpu(&message, settings) {
-                warn_device_lost_retry(on_stage, last_stage);
-                run(&cpu_backend_settings(settings), on_stage)
+                run(&cpu_backend_settings(settings))
             } else {
                 std::panic::resume_unwind(payload)
             }
@@ -568,8 +576,30 @@ fn run_local_with_device_loss_retry<T>(
     }
 }
 
+fn run_local_with_device_loss_retry<T>(
+    settings: &Settings,
+    on_stage: &mut (dyn FnMut(StageUpdate) + Send),
+    last_stage: &std::sync::Mutex<AsrStage>,
+    run: impl Fn(&Settings, &mut (dyn FnMut(StageUpdate) + Send)) -> Result<T, AsrError>,
+) -> Result<T, AsrError> {
+    let mut first = true;
+    retry_on_cpu(settings, |settings| {
+        if !first {
+            warn_device_lost_retry(on_stage, last_stage);
+        }
+        first = false;
+        run(settings, &mut *on_stage)
+    })
+}
+
+/// 这一次失败值不值得整趟改用 CPU 重跑。
+///
+/// `auto` 的含义是「能 GPU 就 GPU，出问题降级」；`cpu` 本来就在 CPU 上，没有
+/// 再降级的余地；`gpu` 是用户的显式选择，不替他改主意。
 fn should_retry_on_cpu(message: &str, settings: &Settings) -> bool {
-    crate::engine::is_device_lost(message) && !settings.backend.trim().eq_ignore_ascii_case("cpu")
+    settings.backend.trim().eq_ignore_ascii_case("auto")
+        && (crate::engine::is_device_lost(message)
+            || crate::engine::is_out_of_device_memory(message))
 }
 
 fn warn_device_lost_retry(
@@ -577,7 +607,7 @@ fn warn_device_lost_retry(
     last_stage: &std::sync::Mutex<AsrStage>,
 ) {
     let stage = *last_stage.lock().unwrap_or_else(|e| e.into_inner());
-    on_stage(StageUpdate::new(stage).with_warning(crate::i18n::gpu_device_lost_retry_cpu()));
+    on_stage(StageUpdate::new(stage).with_warning(crate::i18n::gpu_failed_retry_cpu()));
 }
 
 fn cpu_backend_settings(settings: &Settings) -> Settings {
@@ -2634,7 +2664,7 @@ mod tests {
     #[test]
     fn device_loss_panic_retries_once_on_cpu() {
         let settings = Settings {
-            backend: "gpu".into(),
+            backend: "auto".into(),
             ..Settings::default()
         };
         let updates = std::sync::Mutex::new(Vec::new());
@@ -2699,6 +2729,65 @@ mod tests {
     }
 
     #[test]
+    fn an_explicit_gpu_backend_surfaces_the_failure_instead_of_falling_back() {
+        // 选了 GPU 就是要 GPU：出错就报错，别悄悄换成 CPU 跑完再让人以为一切正常。
+        let settings = Settings {
+            backend: "gpu".into(),
+            ..Settings::default()
+        };
+        let updates = std::sync::Mutex::new(Vec::new());
+        let mut on_stage = |update: StageUpdate| {
+            updates
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(update);
+        };
+        let calls = std::cell::Cell::new(0usize);
+        let result = run_local_with_device_loss_retry::<()>(
+            &settings,
+            &mut on_stage,
+            &std::sync::Mutex::new(AsrStage::Transcribing),
+            |_, _| {
+                calls.set(calls.get() + 1);
+                Err(AsrError::Other("Parent device is lost".into()))
+            },
+        );
+
+        assert!(result.is_err(), "显式 GPU 要如实报错");
+        assert_eq!(calls.get(), 1, "显式 GPU 不该重跑");
+        assert!(
+            updates.lock().unwrap_or_else(|e| e.into_inner()).is_empty(),
+            "也不该报「已改用 CPU」"
+        );
+    }
+
+    #[test]
+    fn vram_exhaustion_also_falls_back_in_auto() {
+        // 显存不够与设备丢失是两种故障，但动作一样：auto 下降级到 CPU。
+        let settings = Settings {
+            backend: "auto".into(),
+            ..Settings::default()
+        };
+        let mut on_stage = |_: StageUpdate| {};
+        let calls = std::cell::Cell::new(0usize);
+        let result = run_local_with_device_loss_retry::<()>(
+            &settings,
+            &mut on_stage,
+            &std::sync::Mutex::new(AsrStage::Transcribing),
+            |settings, _| {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    return Err(AsrError::Other("CUDA_ERROR_OUT_OF_MEMORY".into()));
+                }
+                assert_eq!(settings.backend, "cpu");
+                Ok(())
+            },
+        );
+        assert!(result.is_ok());
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
     fn non_device_loss_panic_is_resumed_not_retried() {
         let settings = Settings {
             backend: "gpu".into(),
@@ -2749,8 +2838,8 @@ mod tests {
 
     #[test]
     fn device_lost_retry_warning_is_bilingual() {
-        let zh = i18n::with_ui_lang(UiLang::Zh, i18n::gpu_device_lost_retry_cpu);
-        let en = i18n::with_ui_lang(UiLang::En, i18n::gpu_device_lost_retry_cpu);
+        let zh = i18n::with_ui_lang(UiLang::Zh, i18n::gpu_failed_retry_cpu);
+        let en = i18n::with_ui_lang(UiLang::En, i18n::gpu_failed_retry_cpu);
         assert!(zh.contains("CPU"), "{zh}");
         assert!(en.contains("CPU"), "{en}");
         assert_ne!(zh, en);

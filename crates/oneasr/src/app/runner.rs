@@ -428,6 +428,10 @@ impl RunnerState {
                 self.progress = Some(crate::app::worker::stage_text(&label, chunk));
                 (None, AppEffects::notify())
             }
+            RunEvent::Notice { text } => {
+                self.progress = Some(text.clone());
+                (None, AppEffects::notice(Notice::info(text)))
+            }
             RunEvent::Timing { label, ms } => {
                 if let Some(t) = queue.find_task_mut(&id) {
                     t.timing

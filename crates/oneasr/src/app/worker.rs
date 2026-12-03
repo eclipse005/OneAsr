@@ -100,6 +100,10 @@ pub enum RunEvent {
         message: String,
         cancelled: bool,
     },
+    /// 不影响任务成败的一条状态提示（例如显卡出错后改用 CPU 重跑）。
+    Notice {
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -206,17 +210,6 @@ impl JobExecutor for CoreExecutor {
                 return;
             }
         };
-        let provider = match self.provider_for(&job.settings) {
-            Ok(provider) => provider,
-            Err(message) => {
-                emit(RunEvent::Failed {
-                    message,
-                    cancelled: false,
-                });
-                return;
-            }
-        };
-
         // 用户勾了 JSON 才在输出目录写 timeline；内部缓存始终写一份给历史用。
         let timeline_cache = data_root
             .join("tasks")
@@ -231,7 +224,10 @@ impl JobExecutor for CoreExecutor {
         let media_name = file_name(&source);
         let settings = &job.settings;
         let mut clock = StageClock::new();
-        let result = {
+        let result = run_with_cpu_fallback(settings, emit, |settings, emit| {
+            let provider = self
+                .provider_for(settings)
+                .map_err(oneasr_core::AsrError::Other)?;
             let mut last: Option<(oneasr_core::AsrStage, Option<(usize, usize)>)> = None;
             let mut sink = |update: StageUpdate| {
                 clock.note(&update);
@@ -260,7 +256,7 @@ impl JobExecutor for CoreExecutor {
                         &data_root,
                         &*provider,
                         &mut sink,
-                        export,
+                        export.clone(),
                         &job.cancel,
                     )
                 }
@@ -281,12 +277,12 @@ impl JobExecutor for CoreExecutor {
                         &data_root,
                         &*provider,
                         &mut sink,
-                        export,
+                        export.clone(),
                         &job.cancel,
                     )
                 }
             }
-        };
+        });
 
         let work = WorkStore::inspect(&data_root, &source, job.task_kind(), settings);
         let timing = work
@@ -363,6 +359,30 @@ impl JobExecutor for CoreExecutor {
             })
             .unwrap_or(false)
     }
+}
+
+/// 显卡出错（设备丢失或显存不足，返回错误或引擎线程 panic）时整趟改用 CPU 重跑一次。
+///
+/// 以前这条路只有 CLI 走：GUI 把 provider 自己传进来，于是绕开了 core 的重试，
+/// GPU 真的掉设备时任务直接判失败——而 GUI 才是用户实际在用的那个前端。
+/// 重跑之前必须说一声，否则用户只会看到任务忽然变慢一倍。
+///
+/// 只在 `backend = auto` 时才会真的重跑，判定在 `oneasr_core::retry_on_cpu` 里。
+fn run_with_cpu_fallback<T>(
+    settings: &Settings,
+    emit: &mut (dyn FnMut(RunEvent) + Send),
+    mut run: impl FnMut(&Settings, &mut (dyn FnMut(RunEvent) + Send)) -> Result<T, AsrError>,
+) -> Result<T, AsrError> {
+    let mut attempt = 0u32;
+    oneasr_core::retry_on_cpu(settings, |settings| {
+        attempt += 1;
+        if attempt > 1 {
+            emit(RunEvent::Notice {
+                text: oneasr_core::i18n::gpu_failed_retry_cpu(),
+            });
+        }
+        run(settings, &mut *emit)
+    })
 }
 
 fn file_name(path: &Path) -> String {
@@ -561,7 +581,10 @@ mod tests {
     use oneasr_core::asr::CancelToken;
     use oneasr_core::settings::Settings;
 
-    use super::{CoreExecutor, JobExecutor, JobKind, JobSpec, RunEvent, WorkerHandle, WorkerMsg};
+    use super::{
+        CoreExecutor, JobExecutor, JobKind, JobSpec, RunEvent, WorkerHandle, WorkerMsg,
+        run_with_cpu_fallback,
+    };
     use crate::app::Msg;
     use crate::app::task::Task;
 
@@ -648,9 +671,82 @@ mod tests {
                 RunEvent::Done { .. } => return Some((job_id, false)),
                 RunEvent::Failed { cancelled, .. } => return Some((job_id, cancelled)),
                 RunEvent::Stage { .. } | RunEvent::Timing { .. } | RunEvent::Total { .. } => {}
+                RunEvent::Notice { .. } => {}
             }
         }
         None
+    }
+
+    #[test]
+    fn an_auto_backend_reruns_on_cpu_with_a_notice() {
+        let settings = Settings {
+            backend: "auto".into(),
+            ..Settings::default()
+        };
+        let mut events: Vec<RunEvent> = Vec::new();
+        let mut emit = |event: RunEvent| events.push(event);
+        let mut backends: Vec<String> = Vec::new();
+        let outcome = run_with_cpu_fallback(&settings, &mut emit, |attempted, _emit| {
+            backends.push(attempted.backend.clone());
+            if backends.len() == 1 {
+                return Err(oneasr_core::AsrError::Other("Parent device is lost".into()));
+            }
+            Ok(())
+        });
+        drop(emit);
+
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(
+            backends,
+            ["auto".to_string(), "cpu".to_string()],
+            "丢设备要整趟改用 CPU 重跑"
+        );
+        assert!(
+            matches!(events.as_slice(), [RunEvent::Notice { .. }]),
+            "重跑前要给用户一条提示，实际事件：{events:?}"
+        );
+    }
+
+    #[test]
+    fn an_ordinary_failure_is_not_retried_and_says_nothing() {
+        let settings = Settings {
+            backend: "gpu".into(),
+            ..Settings::default()
+        };
+        let mut events: Vec<RunEvent> = Vec::new();
+        let mut emit = |event: RunEvent| events.push(event);
+        let mut calls = 0usize;
+        let outcome: Result<(), _> = run_with_cpu_fallback(&settings, &mut emit, |_, _| {
+            calls += 1;
+            Err(oneasr_core::AsrError::Other("model file missing".into()))
+        });
+        drop(emit);
+
+        assert!(outcome.is_err());
+        assert_eq!(calls, 1, "普通失败不该重跑");
+        assert!(events.is_empty(), "不该报「改用 CPU」，实际：{events:?}");
+    }
+
+    #[test]
+    fn an_explicit_gpu_backend_is_not_rerun_on_cpu() {
+        // 显式选了 GPU 就是要 GPU。悄悄改成 CPU 会把一次明确的配置失败
+        // 变成一条跑了半小时才发现的慢任务。
+        let settings = Settings {
+            backend: "gpu".into(),
+            ..Settings::default()
+        };
+        let mut events: Vec<RunEvent> = Vec::new();
+        let mut emit = |event: RunEvent| events.push(event);
+        let mut calls = 0usize;
+        let outcome: Result<(), _> = run_with_cpu_fallback(&settings, &mut emit, |_, _| {
+            calls += 1;
+            Err(oneasr_core::AsrError::Other("Parent device is lost".into()))
+        });
+        drop(emit);
+
+        assert!(outcome.is_err(), "显式 GPU 要如实报错");
+        assert_eq!(calls, 1, "显式 GPU 不该重跑");
+        assert!(events.is_empty(), "也不该报「改用 CPU」，实际：{events:?}");
     }
 
     /// 关掉「常驻模型」时，执行器不能留下会跨任务复用的 provider：

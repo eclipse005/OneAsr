@@ -62,6 +62,27 @@ pub fn is_device_lost(message: &str) -> bool {
     NEEDLES.iter().any(|needle| lower.contains(needle))
 }
 
+/// 显存不够（或驱动在分配时失败）的报错。
+///
+/// 与 [`is_device_lost`] 分开：两者的用户含义不同——设备丢失是驱动被重置，显存
+/// 不够是这张卡装不下当前模型。降级动作一样，但判定各留一份，别把两种故障揉成
+/// 一个模糊的“GPU 出错”。
+pub fn is_out_of_device_memory(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    const NEEDLES: [&str; 9] = [
+        "out of memory",
+        "out_of_memory",
+        "outofmemory",
+        "cuda_error_out_of_memory",
+        "vk_error_out_of_device_memory",
+        "dxgi_error_outofmemory",
+        "not enough memory",
+        "insufficient memory",
+        "failed to allocate",
+    ];
+    NEEDLES.iter().any(|needle| lower.contains(needle))
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct TranscribeRequest<'a> {
     pub wav: &'a Path,
@@ -282,6 +303,35 @@ mod tests {
         ] {
             assert!(is_device_lost(message), "not recognized: {message}");
         }
+    }
+
+    #[test]
+    fn vram_exhaustion_messages_are_recognized() {
+        for message in [
+            "CUDA_ERROR_OUT_OF_MEMORY",
+            "vk_error_out_of_device_memory",
+            "DXGI_ERROR_OUTOFMEMORY",
+            "cuDNN error: out of memory while allocating 2 GiB",
+            "Failed to allocate memory for tensor",
+            "not enough memory to load the model",
+        ] {
+            assert!(
+                is_out_of_device_memory(message),
+                "not recognized: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn device_loss_and_vram_exhaustion_stay_distinct() {
+        // 两者动作一样、含义不同；不要把一种报错当成另一种，否则日志会误导排查方向。
+        assert!(!is_out_of_device_memory("Parent device is lost"));
+        assert!(!is_device_lost("CUDA_ERROR_OUT_OF_MEMORY"));
+        assert!(
+            !is_out_of_device_memory("broom closet"),
+            "子串 oom 不是词边界的 oom"
+        );
+        assert!(!is_out_of_device_memory("audio path is not valid UTF-8"));
     }
 
     #[test]
