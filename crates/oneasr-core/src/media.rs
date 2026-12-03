@@ -151,22 +151,26 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
+#[cfg(unix)]
 fn ensure_executable(path: &Path) -> bool {
     if is_executable_file(path) {
         return true;
     }
-    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::metadata(path)
+        && meta.is_file()
     {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(path)
-            && meta.is_file()
-        {
-            let mut perms = meta.permissions();
-            perms.set_mode(perms.mode() | 0o755);
-            return std::fs::set_permissions(path, perms).is_ok();
-        }
+        let mut perms = meta.permissions();
+        perms.set_mode(perms.mode() | 0o755);
+        std::fs::set_permissions(path, perms).is_ok()
+    } else {
+        false
     }
-    false
+}
+
+#[cfg(not(unix))]
+fn ensure_executable(path: &Path) -> bool {
+    is_executable_file(path)
 }
 
 fn ffmpeg_command(ffmpeg: &Path) -> Command {
@@ -497,8 +501,8 @@ pub fn slice_wav(
         .into_inner()
         .read_exact(&mut buf)
         .map_err(|e| MediaError::Wav(format!("read samples: {e}")))?;
-    for chunk in buf.chunks_exact(2) {
-        let sample = i16::from_le_bytes([chunk[0], chunk[1]]);
+    for chunk in buf.as_chunks::<2>().0 {
+        let sample = i16::from_le_bytes(*chunk);
         writer
             .write_sample(sample)
             .map_err(|e| MediaError::Wav(format!("write sample: {e}")))?;

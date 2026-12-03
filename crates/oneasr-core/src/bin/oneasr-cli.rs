@@ -1880,11 +1880,9 @@ fn parse_download_arg(raw: &str) -> Option<DownloadPick> {
     if let Some(id) = parse_aligner_arg(s) {
         return Some(DownloadPick::one(id));
     }
-    for (id, aliases) in [(ModelId::SenseVoiceSmall, &["sensevoice"][..])] {
-        if s.eq_ignore_ascii_case(id.as_str()) || aliases.iter().any(|a| s.eq_ignore_ascii_case(a))
-        {
-            return Some(DownloadPick::one(id));
-        }
+    let id = ModelId::SenseVoiceSmall;
+    if s.eq_ignore_ascii_case(id.as_str()) || s.eq_ignore_ascii_case("sensevoice") {
+        return Some(DownloadPick::one(id));
     }
     None
 }

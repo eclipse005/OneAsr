@@ -422,10 +422,7 @@ fn is_closed_sentence_pair(
     let right_units = cue_units(words, right, profile);
     let afterthought =
         right_units > 0.0 && right_units <= if profile.is_char_based() { 4.0 } else { 2.0 };
-    if afterthought || is_short_interjection(words, right, profile) {
-        return false;
-    }
-    true
+    !(afterthought || is_short_interjection(words, right, profile))
 }
 
 fn is_short_interjection(words: &[WordTokenDto], cue: Cue, profile: &dyn LanguageProfile) -> bool {

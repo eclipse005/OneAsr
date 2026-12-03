@@ -14,8 +14,8 @@ path = "src/main.rs"
 [dependencies]
 oneasr-core = { workspace = true }
 # 整条 UI 栈来自 GPUI Kit：gpui-pre（Zed 快照）+ 平台后端 + 组件。跟随官方最新版。
-# gpui-fast 是 0.11 的新一代保留渲染/布局后端，统一切换 GPUI/平台/wgpu。
-gpui-kit = { version = "=0.11.0", features = ["gpui-fast"] }
+# gpui-fast 是保留渲染/布局后端，统一切换 GPUI/平台/wgpu。
+gpui-kit = { version = "=0.12.0", features = ["gpui-fast"] }
 serde_json = { workspace = true }
 rfd = "0.15"
 # Cross-platform native audio output; WAV assets stay embedded in the binary.
@@ -31,7 +31,7 @@ png = "0.18"
 # 测试专用：同一来源+版本，开 test-support 才能用 #[gpui_kit::test] 与 window.find/click。
 # 放 dev-dependencies，普通构建不启用观察层。
 [dev-dependencies]
-gpui-kit = { version = "=0.11.0", features = ["gpui-fast", "test-support"] }
+gpui-kit = { version = "=0.12.0", features = ["gpui-fast", "test-support"] }
 
 [target.'cfg(windows)'.dependencies]
 # 关窗到托盘要真隐藏窗口：从 gpui-kit 原版 `Window: HasWindowHandle` 取 HWND，
