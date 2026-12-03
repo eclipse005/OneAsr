@@ -25,6 +25,9 @@ pub const ASR_BATCH_MAX: usize = 32;
 
 pub const ASR_BATCH_DEFAULT: usize = 1;
 
+/// 默认主题 ID，与 GUI 的 `design::theme::DEFAULT_THEME_ID` 保持一致。
+pub const DEFAULT_THEME_ID: &str = "celadon";
+
 pub const CHUNK_TARGET_PRESETS: &[(u32, &str)] = &[
     (30, "30"),
     (60, "60"),
@@ -79,6 +82,9 @@ pub struct Settings {
 
     #[serde(default = "default_ui_language")]
     pub ui_language: String,
+
+    #[serde(default = "default_theme_id")]
+    pub selected_theme: String,
 
     #[serde(default = "default_subtitle_length_preset")]
     pub subtitle_length_preset: String,
@@ -164,6 +170,10 @@ fn default_ui_language() -> String {
     i18n::UI_LANGUAGE_SYSTEM.into()
 }
 
+fn default_theme_id() -> String {
+    DEFAULT_THEME_ID.into()
+}
+
 fn default_subtitle_length_preset() -> String {
     "standard".into()
 }
@@ -232,6 +242,7 @@ impl Default for Settings {
             max_new_tokens: default_max_new_tokens(),
             language: default_source_language(),
             ui_language: default_ui_language(),
+            selected_theme: default_theme_id(),
             subtitle_length_preset: default_subtitle_length_preset(),
             chunk_target_seconds: default_chunk_target_seconds(),
             asr_batch: default_asr_batch(),
@@ -1037,6 +1048,21 @@ mod tests {
             s.resolved_ui_language(),
             i18n::UiLang::Zh | i18n::UiLang::En
         ));
+    }
+
+    #[test]
+    fn selected_theme_missing_key_defaults_to_celadon() {
+        let s: Settings = serde_json::from_str("{}").expect("empty settings object");
+        assert_eq!(s.selected_theme, DEFAULT_THEME_ID);
+    }
+
+    #[test]
+    fn selected_theme_round_trips_through_json() {
+        let s: Settings = serde_json::from_str(r#"{"selected_theme":"pine-soot"}"#)
+            .expect("settings with selected_theme");
+        let text = serde_json::to_string(&s).expect("serialize settings");
+        let back: Settings = serde_json::from_str(&text).expect("deserialize settings");
+        assert_eq!(back.selected_theme, "pine-soot");
     }
 
     #[test]

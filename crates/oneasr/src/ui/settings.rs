@@ -3,6 +3,7 @@ use gpui_kit::base::Scrollbar;
 use gpui_kit::component::Selectable;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -10,10 +11,15 @@ use gpui_kit::*;
 use oneasr_core::settings::Settings;
 
 use crate::app::{DirTarget, OneAsrApp};
+use crate::design::theme::{self, AppTheme};
 use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 use crate::ui::btn;
+
+use std::rc::Rc;
+
+type ThemeMenuHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
@@ -106,6 +112,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         });
                     },
                 ),
+            ))
+            .child(field(
+                &ink,
+                t(L::S_THEME),
+                div().flex().items_center().child(theme_menu(app, s, cx)),
             ))
             .child(field(
                 &ink,
@@ -799,6 +810,53 @@ fn default_language_menu(
         None,
         cx,
     )
+}
+
+fn theme_menu(_app: &OneAsrApp, s: &Settings, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+    let current = AppTheme::from_id(&s.selected_theme);
+    let trigger = btn::secondary("settings-theme")
+        .icon(IconName::Palette)
+        .label(theme_label(current.id))
+        .accessibility_label(t(L::S_THEME));
+
+    let handlers: Vec<ThemeMenuHandler> = theme::ALL
+        .iter()
+        .map(|item| {
+            let id = item.id;
+            Rc::new(
+                cx.listener(move |this: &mut OneAsrApp, _: &ClickEvent, _, cx| {
+                    this.update_settings(cx, |s| s.selected_theme = id.to_owned());
+                    theme::apply_by_id(id, cx);
+                }),
+            ) as ThemeMenuHandler
+        })
+        .collect();
+
+    trigger
+        .dropdown_menu(move |menu, _, _| {
+            let mut menu = menu;
+            for (ix, item) in theme::ALL.iter().enumerate() {
+                let handler = handlers[ix].clone();
+                menu = menu.item(
+                    PopupMenuItem::new(theme_label(item.id).to_owned())
+                        .checked(item.id == current.id)
+                        .on_click(move |e, w, cx| (*handler)(e, w, cx)),
+                );
+            }
+            menu
+        })
+        .into_any_element()
+}
+
+fn theme_label(id: &str) -> &'static str {
+    match id {
+        theme::ID_CELADON => t(L::THEME_CELADON),
+        theme::ID_PAPER => t(L::THEME_PAPER),
+        theme::ID_MOONLIGHT => t(L::THEME_MOONLIGHT),
+        theme::ID_PINE_SOOT => t(L::THEME_PINE_SOOT),
+        theme::ID_DUSK_HILL => t(L::THEME_DUSK_HILL),
+        _ => t(L::THEME_CELADON),
+    }
 }
 
 fn lang_label(id: &str) -> String {

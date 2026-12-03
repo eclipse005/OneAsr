@@ -70,6 +70,26 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn selecting_a_theme_updates_settings_and_active_theme(cx: &mut TestAppContext) {
+        use gpui_kit::component::Theme;
+
+        let app = fresh_app(cx);
+        let initial = cx.update(|cx| app.read(cx).settings().selected_theme.clone());
+        assert_eq!(initial, "celadon");
+
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.update_settings(cx, |s| s.selected_theme = "pine-soot".to_owned());
+                crate::design::theme::apply_by_id("pine-soot", cx);
+            });
+        });
+
+        let selected = cx.update(|cx| app.read(cx).settings().selected_theme.clone());
+        assert_eq!(selected, "pine-soot");
+        cx.update(|cx| assert!(Theme::global(cx).is_dark()));
+    }
+
+    #[gpui_kit::test]
     fn settings_dirty_tracks_edit_and_save_updates_snapshot(cx: &mut TestAppContext) {
         let app = fresh_app(cx);
 
@@ -686,6 +706,7 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("settings-scroll").is_some());
             assert!(window.try_find("settings-save").is_some());
+            assert!(window.try_find("settings-theme").is_some());
         })
         .expect("render compact settings");
     }

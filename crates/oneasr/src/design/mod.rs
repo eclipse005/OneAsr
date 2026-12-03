@@ -1,5 +1,8 @@
 pub mod motion;
+pub mod theme;
 pub mod tokens;
+
+use gpui_kit::Global;
 
 use std::sync::Arc;
 
@@ -10,6 +13,15 @@ use gpui_kit::Hsla;
 pub fn tabular() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
+
+#[derive(Clone, Copy)]
+struct AppColors {
+    faint: Hsla,
+    danger_soft: Hsla,
+    warn_soft: Hsla,
+}
+
+impl Global for AppColors {}
 
 #[derive(Clone, Copy)]
 pub struct Ink {
@@ -39,26 +51,37 @@ pub struct Ink {
     pub warn_soft: Hsla,
 }
 
-pub fn ink(_cx: &App) -> Ink {
-    use tokens::color;
+pub fn ink(cx: &App) -> Ink {
+    use gpui_kit::component::ActiveTheme as _;
+
+    let theme = cx.theme();
     Ink {
-        bg: color::GROUND.into(),
-        surface: color::SURFACE.into(),
-        raised: color::RAISED.into(),
-        hover: color::HOVER.into(),
-        border: color::BORDER.into(),
-        control: color::CONTROL.into(),
-        fg: color::TEXT.into(),
-        muted: color::MUTED.into(),
-        faint: color::FAINT.into(),
-        accent: color::ACCENT.into(),
-        accent_fg: color::ACCENT_INK.into(),
-        on_accent: color::SURFACE.into(),
-        accent_soft: color::ACCENT_SOFT.into(),
-        success: color::POSITIVE.into(),
-        danger: color::NEGATIVE.into(),
-        danger_soft: color::NEGATIVE_SOFT.into(),
-        warn: color::WARNING.into(),
-        warn_soft: color::WARNING_SOFT.into(),
+        bg: theme.background,
+        surface: theme.popover,
+        raised: theme.muted,
+        hover: theme.secondary_hover,
+        border: theme.border,
+        control: theme.input,
+        fg: theme.foreground,
+        muted: theme.muted_foreground,
+        faint: cx
+            .try_global::<AppColors>()
+            .map(|c| c.faint)
+            .unwrap_or_else(|| tokens::color::FAINT.into()),
+        accent: theme.primary,
+        accent_fg: theme.accent_foreground,
+        on_accent: theme.primary_foreground,
+        accent_soft: theme.accent,
+        success: theme.success,
+        danger: theme.danger,
+        danger_soft: cx
+            .try_global::<AppColors>()
+            .map(|c| c.danger_soft)
+            .unwrap_or_else(|| tokens::color::NEGATIVE_SOFT.into()),
+        warn: theme.warning,
+        warn_soft: cx
+            .try_global::<AppColors>()
+            .map(|c| c.warn_soft)
+            .unwrap_or_else(|| tokens::color::WARNING_SOFT.into()),
     }
 }

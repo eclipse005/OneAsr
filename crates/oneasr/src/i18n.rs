@@ -335,6 +335,12 @@ pub mod L {
         "Interface language, default source language, sounds, closing behaviour",
     );
     pub const S_UI_LANG: Str = Str::new("界面语言", "Interface language");
+    pub const S_THEME: Str = Str::new("主题风格", "Theme");
+    pub const THEME_CELADON: Str = Str::new("青瓷", "Celadon");
+    pub const THEME_PAPER: Str = Str::new("宣纸", "Paper");
+    pub const THEME_MOONLIGHT: Str = Str::new("月白", "Moonlight");
+    pub const THEME_PINE_SOOT: Str = Str::new("松烟", "Pine Soot");
+    pub const THEME_DUSK_HILL: Str = Str::new("暮山", "Dusk Hill");
     pub const S_UI_LANG_SYSTEM: Str = Str::new("跟随系统", "System");
     pub const S_UI_LANG_ZH: Str = Str::new("中文", "中文");
     pub const S_DEFAULT_LANG: Str = Str::new("默认识别语言", "Default source language");

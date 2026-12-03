@@ -50,6 +50,7 @@ pub(crate) struct AppEffects {
     pub(crate) save_queue: bool,
     pub(crate) sync_worker: bool,
     pub(crate) sync_ui_lang: bool,
+    pub(crate) sync_theme: Option<String>,
     pub(crate) jump_to_queue: bool,
     pub(crate) scroll_queue_to: Option<(usize, ScrollStrategy)>,
     pub(crate) quit: bool,
@@ -112,6 +113,9 @@ impl AppEffects {
         self.save_queue |= other.save_queue;
         self.sync_worker |= other.sync_worker;
         self.sync_ui_lang |= other.sync_ui_lang;
+        if other.sync_theme.is_some() {
+            self.sync_theme = other.sync_theme;
+        }
         self.jump_to_queue |= other.jump_to_queue;
         if other.scroll_queue_to.is_some() {
             self.scroll_queue_to = other.scroll_queue_to;

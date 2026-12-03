@@ -159,6 +159,7 @@ impl SettingsState {
             self.snapshot = self.current.clone();
             self.dirty = false;
             effects.sync_ui_lang = true;
+            effects.sync_theme = Some(self.current.selected_theme.clone());
             effects.sync_worker = true;
         }
         let notice = match (settings_result, hotwords_result) {
@@ -182,6 +183,7 @@ impl SettingsState {
         self.dirty = false;
         let mut effects = AppEffects::notice(Notice::info(crate::i18n::t(L::SETTINGS_DISCARDED)));
         effects.sync_ui_lang = true;
+        effects.sync_theme = Some(self.current.selected_theme.clone());
         effects
     }
 
@@ -204,7 +206,9 @@ impl SettingsState {
         self.current.ui_language = keep_ui;
         self.current.normalize();
         self.dirty = true;
-        AppEffects::notice(Notice::info(crate::i18n::t(L::DEFAULTS_RESTORED)))
+        let mut effects = AppEffects::notice(Notice::info(crate::i18n::t(L::DEFAULTS_RESTORED)));
+        effects.sync_theme = Some(self.current.selected_theme.clone());
+        effects
     }
 
     pub(crate) fn apply_dir_pick(&mut self, target: DirTarget, path: PathBuf) -> AppEffects {
@@ -613,6 +617,7 @@ mod tests {
         let fx_discard = st.discard();
         assert!(!st.is_dirty());
         assert!(fx_discard.sync_ui_lang);
+        assert_eq!(fx_discard.sync_theme.as_deref(), Some("celadon"));
         assert_eq!(st.current().asr_batch, 8);
     }
 

@@ -318,6 +318,7 @@ pub(crate) fn open_confirm_dialog(
 impl OneAsrApp {
     pub(crate) fn new(cx: &mut Context<Self>, initial: Vec<PathBuf>) -> Self {
         let (settings, settings_notice) = SettingsState::load();
+        crate::design::theme::apply_by_id(&settings.current().selected_theme, cx);
         let (hotwords, hotword_notice) = HotwordState::load();
         let startup_notice = settings_notice.or(hotword_notice);
         let (tx, rx) = mpsc::channel();
@@ -436,6 +437,9 @@ impl OneAsrApp {
     pub(crate) fn apply_effects(&mut self, effects: AppEffects, cx: &mut Context<Self>) {
         if effects.sync_ui_lang {
             oneasr_core::i18n::set_ui_lang(self.settings.current().resolved_ui_language());
+        }
+        if let Some(id) = &effects.sync_theme {
+            crate::design::theme::apply_by_id(id, cx);
         }
         if effects.sync_worker {
             self.runner.sync_settings(self.settings.current());
