@@ -271,10 +271,6 @@ pub fn models_root() -> PathBuf {
     data_dir().join(MODELS_DIR)
 }
 
-pub fn runs_dir() -> PathBuf {
-    data_dir().join(RUNS_DIR)
-}
-
 pub fn default_output_dir() -> PathBuf {
     data_dir().join(OUTPUT_DIR)
 }

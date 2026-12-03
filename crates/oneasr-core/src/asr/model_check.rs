@@ -6,7 +6,7 @@ use std::sync::{Mutex, OnceLock};
 
 use serde::Deserialize;
 
-use crate::model::{ModelId, ModelKind, resolve_model_dir};
+use crate::model::{ModelId, ModelKind};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ModelRole {
@@ -42,17 +42,6 @@ pub fn invalidate_model_check(model_dir: &Path) {
     if let Ok(mut guard) = model_dir_ready_cache().lock() {
         guard.retain(|(_, dir)| dir != &canonical);
     }
-}
-
-pub fn invalidate_all_model_checks() {
-    if let Ok(mut guard) = model_dir_ready_cache().lock() {
-        guard.clear();
-    }
-}
-
-pub fn is_model_ready(id: ModelId) -> bool {
-    let dir = resolve_model_dir(id.as_str());
-    model_dir_status(id, &dir) == ModelDirStatus::Ready
 }
 
 /// 模型目录的结构化状态。UI 靠它画状态列，不解析校验器返回的本地化文案。

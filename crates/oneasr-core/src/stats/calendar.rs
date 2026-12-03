@@ -51,10 +51,6 @@ pub fn shift_days(day: &str, delta: i64) -> Option<String> {
     Some(format_ymd(y2, m2, d2))
 }
 
-pub fn month_of(day: &str) -> Option<u32> {
-    parse_ymd(day).map(|(_, m, _)| m as u32)
-}
-
 pub fn days_in_month(year: i64, month: u32) -> u32 {
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,

@@ -169,27 +169,7 @@ pub fn cancelled() -> EngineError {
 pub trait AsrEngine {
     fn transcribe(&self, req: TranscribeRequest<'_>) -> Result<Transcript, EngineError>;
 
-    /// 一次解码多段，逐段返回，顺序与 `items` 一致。
-    ///
-    /// 默认逐段调用 [`Self::transcribe`]；真正一起上显卡的实现覆写 [`Self::transcribe_batch_with`]。
-    fn transcribe_batch(
-        &self,
-        items: &[TranscribeRequest<'_>],
-        width: usize,
-    ) -> Vec<Result<Transcript, EngineError>> {
-        let mut ignore = |_: usize, _: &Result<Transcript, EngineError>| {};
-        let never = || false;
-        self.transcribe_batch_with(
-            items,
-            BatchHooks {
-                width,
-                on_item: &mut ignore,
-                should_stop: &never,
-            },
-        )
-    }
-
-    /// [`Self::transcribe_batch`] 加上逐段回调与取消。
+    /// 一次解码多段，逐段返回，顺序与 `items` 一致；带逐段回调与取消。
     ///
     /// 默认实现逐段解码、每段回调一次；取消后没跑完的段返回 [`cancelled`]。
     fn transcribe_batch_with(

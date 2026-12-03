@@ -8,8 +8,7 @@ mod model_check;
 
 pub use model_check::{
     ModelDirStatus, check_aligner_model_dir, check_asr_model_dir, check_model_dir,
-    check_sensevoice_model_dir, invalidate_all_model_checks, invalidate_model_check,
-    is_model_ready, model_dir_status, resolve_nemo_file,
+    check_sensevoice_model_dir, invalidate_model_check, model_dir_status, resolve_nemo_file,
 };
 
 use std::fmt;

@@ -33,13 +33,6 @@ pub(crate) fn trace_log(msg: impl AsRef<str>) {
     }
 }
 
-pub fn take_trace() -> Vec<String> {
-    match TRACE.lock() {
-        Ok(mut lines) => std::mem::take(&mut *lines),
-        Err(error) => std::mem::take(&mut *error.into_inner()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -24,12 +24,11 @@ pub mod vad;
 pub use asr::{
     AsrError, AsrStage, ProcessExportOptions, StageClock, StageTiming, StageUpdate, TaskTiming,
     TranscriptInput, accumulated_timing, check_aligner_model_dir, check_asr_model_dir,
-    check_model_dir, check_sensevoice_model_dir, format_process_ms, invalidate_all_model_checks,
-    invalidate_model_check, is_model_ready, needs_alignment, process_media_file_with_export,
-    process_media_file_with_progress, process_media_file_with_provider,
-    process_media_file_with_transcript, process_media_file_with_transcript_export, retry_on_cpu,
+    check_model_dir, check_sensevoice_model_dir, format_process_ms, invalidate_model_check,
+    needs_alignment, process_media_file_with_export, process_media_file_with_progress,
+    process_media_file_with_provider, process_media_file_with_transcript,
+    process_media_file_with_transcript_export, retry_on_cpu,
 };
-pub use diagnostics::take_trace;
 pub use engine::{
     AlignRequest, AlignedToken, Aligner, AsrEngine, EngineError, EngineProvider, TranscribeRequest,
     Transcript,
@@ -55,9 +54,9 @@ pub use model::{
 pub use paths::{
     DataEnv, DataRoot, DataRootError, DataRootSource, Platform, data_dir, data_root,
     data_root_log_line, default_output_dir, hotwords_path, install_settings_path, redact_home,
-    resolve_data_root, runs_dir, set_data_root_override, settings_path, user_data_base,
+    resolve_data_root, set_data_root_override, settings_path, user_data_base,
 };
-pub use runtime::{demote_current_thread, init_runtime};
+pub use runtime::init_runtime;
 pub use settings::{
     ASR_BATCH_DEFAULT, ASR_BATCH_MAX, ASR_BATCH_MIN, CHUNK_TARGET_DEFAULT_SEC,
     CHUNK_TARGET_MAX_SEC, CHUNK_TARGET_MIN_SEC, CHUNK_TARGET_PRESETS, Settings, SettingsLoadReport,

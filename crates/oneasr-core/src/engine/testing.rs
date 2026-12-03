@@ -235,23 +235,6 @@ impl AsrEngine for FakeAsr {
         })
     }
 
-    fn transcribe_batch(
-        &self,
-        items: &[TranscribeRequest<'_>],
-        width: usize,
-    ) -> Vec<Result<Transcript, EngineError>> {
-        let mut ignore = |_: usize, _: &Result<Transcript, EngineError>| {};
-        let never = || false;
-        self.transcribe_batch_with(
-            items,
-            crate::engine::BatchHooks {
-                width,
-                on_item: &mut ignore,
-                should_stop: &never,
-            },
-        )
-    }
-
     fn transcribe_batch_with(
         &self,
         items: &[TranscribeRequest<'_>],

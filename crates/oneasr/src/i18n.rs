@@ -1533,14 +1533,6 @@ pub fn model_download_start(label: &str) -> String {
     }
 }
 
-#[allow(dead_code)]
-pub fn download_progress(pct: u32) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("下载中 · {pct}%"),
-        UiLang::En => format!("Downloading · {pct}%"),
-    }
-}
-
 pub fn transcript_size(lines: usize, chars: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{lines} 行 · {chars} 字"),

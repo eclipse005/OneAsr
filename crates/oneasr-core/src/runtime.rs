@@ -10,17 +10,3 @@ pub fn init_runtime() {
         .thread_name(|i| format!("oneasr-compute-{i}"))
         .build_global();
 }
-
-pub fn demote_current_thread() {
-    #[cfg(windows)]
-    {
-        unsafe extern "system" {
-            fn GetCurrentThread() -> *mut core::ffi::c_void;
-            fn SetThreadPriority(thread: *mut core::ffi::c_void, priority: i32) -> i32;
-        }
-
-        unsafe {
-            let _ = SetThreadPriority(GetCurrentThread(), -1);
-        }
-    }
-}
