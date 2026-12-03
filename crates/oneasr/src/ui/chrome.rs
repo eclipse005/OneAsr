@@ -1,10 +1,11 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{Icon, Sizable, Size as CompSize, TitleBar};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use oneasr_core::ModelId;
 
@@ -395,28 +396,33 @@ pub(crate) fn engines(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -
     div()
         .flex()
         .items_center()
-        .gap(px(space::S2))
+        .gap(px(space::S3))
         .child(engine_chip(
+            "asr",
             t(L::ENGINE_ASR),
             &asr,
             asr_resident,
             asr_current,
             asr_menu,
+            app,
             ink,
             cx,
         ))
         .child(engine_chip(
+            "align",
             t(L::ENGINE_ALIGN),
             &align,
             align_resident,
             align_current,
             align_menu,
+            app,
             ink,
             cx,
         ))
 }
 
 /// 每个菜单项：要选的模型、勾选态、显示名。
+#[derive(Clone)]
 struct EngineMenuEntry {
     id: ModelId,
     checked: bool,
@@ -457,25 +463,33 @@ fn align_menu_entries(app: &OneAsrApp, current: ModelId) -> Vec<EngineMenuEntry>
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn engine_chip(
+    role_key: &'static str,
     kind: &'static str,
     status: &crate::app::EngineStatus,
     resident: bool,
     current: ModelId,
     entries: Vec<EngineMenuEntry>,
+    app: &OneAsrApp,
     ink: &Ink,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
-    let (dot, fg, tail) = if let Some(skipped) = status.skipped.as_deref() {
-        (ink.faint, ink.faint, skipped.to_owned())
+    // 正常就绪不写文字：底栏本来就窄，一个绿点已经说完了；
+    // 只有驻留、不参与、未就绪这三种「需要注意」的状态才占字位。
+    let (dot, tail) = if let Some(skipped) = status.skipped.as_deref() {
+        (ink.faint, Some((skipped.to_owned(), ink.faint)))
     } else if resident && status.ready {
-        (ink.accent, ink.accent, t(L::ENGINE_RESIDENT).to_owned())
+        (
+            ink.accent,
+            Some((t(L::ENGINE_RESIDENT).to_owned(), ink.accent)),
+        )
     } else if status.ready {
-        (ink.success, ink.success, t(L::ENGINE_READY).to_owned())
+        (ink.success, None)
     } else {
         let reason = status.reason.as_deref().unwrap_or("");
         let short = crate::i18n::engine_reason(reason).to_owned();
-        (ink.warn, ink.warn, short)
+        (ink.warn, Some((short, ink.warn)))
     };
 
     let handlers: Vec<EngineMenuHandler> = entries
@@ -485,6 +499,7 @@ fn engine_chip(
             Rc::new(
                 cx.listener(move |this: &mut OneAsrApp, _: &ClickEvent, _, cx| {
                     this.set_default_model(id, cx);
+                    this.close_engine_menu(cx);
                 }),
             ) as EngineMenuHandler
         })
@@ -492,25 +507,30 @@ fn engine_chip(
 
     let open_models: EngineMenuHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
         this.open_models(cx);
+        this.close_engine_menu(cx);
     }));
 
-    let trigger_id = ElementId::Name(format!("engine-{}", current.as_str()).into());
+    let is_open = app.engine_menu_open(role_key);
+    let trigger_id = ElementId::Name(format!("engine-{}-{}", role_key, current.as_str()).into());
     let hint = format!("{}：{}", t(L::ENGINE_SWITCH), status.label);
 
     // 切换后给一个短促的淡入：动画 key 里带模型 ID，只有真正换了模型才重播；
     // 连续点两次同一条时键不变，不会闪烁。
-    let pulse_id = ElementId::Name(format!("engine-pulse-{}", current.as_str()).into());
+    let pulse_id =
+        ElementId::Name(format!("engine-pulse-{}-{}", role_key, current.as_str()).into());
+    let trigger_ink = *ink;
 
-    btn::ghost(trigger_id)
+    let trigger = btn::ghost(trigger_id)
         .xsmall()
         .compact()
+        .rounded(px(radius::CONTROL))
         .accessibility_label(hint.clone())
         .tooltip(hint)
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(space::S1))
+                .gap(px(6.0))
                 .with_animation(pulse_id, motion::enter(motion::DUR_MICRO), |this, p| {
                     this.opacity(0.62 + 0.38 * p)
                 })
@@ -518,37 +538,142 @@ fn engine_chip(
                 .child(
                     div()
                         .text_size(px(fs::META))
-                        .text_color(ink.faint)
+                        .text_color(trigger_ink.faint)
                         .child(kind),
                 )
                 .child(
                     div()
                         .text_size(px(fs::META))
-                        .text_color(ink.muted)
+                        .font_weight(FontWeight(500.0))
+                        .text_color(trigger_ink.fg)
                         .child(status.label.clone()),
                 )
-                .child(div().text_size(px(fs::META)).text_color(fg).child(tail))
+                .when_some(tail, |this, (text, fg)| {
+                    this.child(div().text_size(px(fs::META)).text_color(fg).child(text))
+                })
                 .child(
                     Icon::new(IconName::ChevronsUpDown)
-                        .size(px(12.0))
-                        .text_color(ink.faint),
+                        .size(px(11.0))
+                        .text_color(trigger_ink.faint),
                 ),
+        );
+
+    let panel_ink = *ink;
+    let title = kind;
+    let open_models_row = open_models.clone();
+    let panel_entries = entries.clone();
+    let panel_handlers = handlers.clone();
+
+    Popover::new(ElementId::Name(format!("engine-popover-{role_key}").into()))
+        .anchor(Anchor::TopLeft)
+        .offset(px(space::S2))
+        .open(is_open)
+        .on_open_change(
+            cx.listener(move |this, open: &bool, _, cx| this.set_engine_menu(role_key, *open, cx)),
         )
-        .dropdown_menu(move |menu, _, _| {
-            let mut menu = menu;
-            for (entry, handler) in entries.iter().zip(handlers.iter()) {
-                let handler = handler.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(entry.label.clone())
-                        .checked(entry.checked)
-                        .on_click(move |e, w, cx| (*handler)(e, w, cx)),
-                );
-            }
-            menu.separator()
-                .item(PopupMenuItem::new(t(L::ENGINE_OPEN_MODELS)).on_click({
-                    let open = open_models.clone();
-                    move |e, w, cx| (*open)(e, w, cx)
+        .trigger(trigger)
+        .content(move |_, _, _| {
+            div()
+                .w(px(248.0))
+                .p(px(space::S1))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .px(px(space::S2))
+                        .py(px(space::S1))
+                        .text_size(px(fs::META))
+                        .text_color(panel_ink.faint)
+                        .child(title),
+                )
+                .when(panel_entries.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .px(px(space::S2))
+                            .py(px(space::S2))
+                            .text_size(px(fs::META))
+                            .text_color(panel_ink.muted)
+                            .child(t(L::ENGINE_NO_READY)),
+                    )
+                })
+                .children(panel_entries.iter().enumerate().map(|(ix, entry)| {
+                    let handler = panel_handlers[ix].clone();
+                    engine_row(role_key, entry, handler, &panel_ink)
                 }))
+                .child(
+                    div()
+                        .h(px(1.0))
+                        .mx(px(4.0))
+                        .my(px(4.0))
+                        .bg(panel_ink.border),
+                )
+                .child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("engine-open-models-{role_key}").into(),
+                        ))
+                        .h(px(30.0))
+                        .px(px(space::S2))
+                        .rounded(px(radius::CONTROL))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(space::S2))
+                        .text_size(px(fs::META))
+                        .text_color(panel_ink.muted)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(panel_ink.accent_soft).text_color(panel_ink.fg))
+                        .on_click({
+                            let open = open_models_row.clone();
+                            move |e, w, cx| (*open)(e, w, cx)
+                        })
+                        .child(t(L::ENGINE_OPEN_MODELS))
+                        .child(
+                            Icon::new(IconName::ArrowUpRight)
+                                .size(px(12.0))
+                                .text_color(panel_ink.faint),
+                        ),
+                )
+        })
+}
+
+fn engine_row(
+    role_key: &'static str,
+    entry: &EngineMenuEntry,
+    handler: EngineMenuHandler,
+    ink: &Ink,
+) -> impl IntoElement {
+    let checked = entry.checked;
+    div()
+        .id(ElementId::Name(
+            format!("engine-opt-{}-{}", role_key, entry.id.as_str()).into(),
+        ))
+        .h(px(30.0))
+        .px(px(space::S2))
+        .rounded(px(radius::CONTROL))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(space::S2))
+        .cursor_pointer()
+        .bg(if checked {
+            ink.accent_soft
+        } else {
+            gpui_kit::transparent_black()
+        })
+        .hover(|style| style.bg(ink.accent_soft))
+        .text_size(px(fs::META))
+        .font_weight(FontWeight(if checked { 600.0 } else { 400.0 }))
+        .text_color(if checked { ink.accent_fg } else { ink.fg })
+        .on_click(move |e, w, cx| (*handler)(e, w, cx))
+        .child(entry.label.clone())
+        .when(checked, |this| {
+            this.child(
+                Icon::new(IconName::Check)
+                    .xsmall()
+                    .text_color(ink.accent_fg),
+            )
         })
 }
 

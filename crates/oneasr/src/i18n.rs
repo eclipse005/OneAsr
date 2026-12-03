@@ -366,10 +366,6 @@ pub mod L {
     pub const S_SEG_LOOSE: Str = Str::new("宽松", "Loose");
     pub const S_BROWSE: Str = Str::new("选择", "Browse");
 
-    pub const MODELS_HINT: Str = Str::new(
-        "本机模型库：装了什么、默认用哪套",
-        "Local model library: what is installed and which one is the default",
-    );
     pub const MODELS_OPEN_ROOT: Str = Str::new("打开模型目录", "Open models folder");
     pub const MODELS_GROUP_ASR: Str = Str::new("转写模型", "Transcription models");
     pub const MODELS_GROUP_ASR_HINT: Str = Str::new(
@@ -531,6 +527,10 @@ pub mod L {
 
     pub const ENGINE_RESIDENT: Str = Str::new("驻留", "Loaded");
     pub const ENGINE_SWITCH: Str = Str::new("点击切换模型", "Click to switch model");
+    pub const ENGINE_NO_READY: Str = Str::new(
+        "还没有可用模型，先去模型页下载",
+        "No models ready yet — download one first",
+    );
     pub const ENGINE_OPEN_MODELS: Str = Str::new("打开模型页…", "Open models…");
     pub const DOWNLOAD_CANCELLED: Str = Str::new("下载已取消", "Download cancelled");
     pub const SETTINGS_SAVED_OK: Str = Str::new("设置已保存", "Settings saved");

@@ -278,7 +278,7 @@ impl OneAsrApp {
                 Screen::Hotwords => hotwords::context(self, cx).into_any_element(),
                 Screen::Stats => stats::context(self, cx),
                 Screen::History => history::context(self, cx).into_any_element(),
-                Screen::Models => models::context(self, cx),
+                Screen::Models => div().into_any_element(),
                 Screen::Guide => guide::context(self, cx).into_any_element(),
 
                 Screen::Settings => settings::context(self, cx),

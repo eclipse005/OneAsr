@@ -16,16 +16,6 @@ use crate::ui::guide::base_card;
 use oneasr_core::asr::ModelDirStatus;
 use oneasr_core::{ModelId, ModelKind};
 
-/// 模型屏只回答三件事：当前激活哪套组合、各家族有哪些版本已就绪、缺的怎么下。
-pub fn context(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let ink = ink(cx);
-    div()
-        .text_size(px(fs::META))
-        .text_color(ink.muted)
-        .child(t(L::MODELS_HINT))
-        .into_any_element()
-}
-
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let total = ModelId::all().count();
     let ready = ModelId::all()

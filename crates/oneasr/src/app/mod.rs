@@ -231,6 +231,9 @@ pub(crate) struct OneAsrApp {
     /// 当前打开的语言选择浮层：`(key, expanded)`，关闭后自动复位回前 5 项折叠态。
     pub(crate) lang_picker: Option<(String, bool)>,
 
+    /// 底栏当前打开的模型切换浮层："asr" / "align"。
+    pub(crate) engine_menu: Option<String>,
+
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
 }
@@ -363,6 +366,7 @@ impl OneAsrApp {
             transcript_guide: None,
             transcript_guide_drag: None,
             lang_picker: None,
+            engine_menu: None,
             tx,
             rx,
         };
@@ -397,6 +401,25 @@ impl OneAsrApp {
 
     pub(crate) fn in_setup(&self) -> bool {
         self.setup.is_some()
+    }
+
+    pub(crate) fn engine_menu_open(&self, key: &str) -> bool {
+        self.engine_menu.as_deref() == Some(key)
+    }
+
+    pub(crate) fn set_engine_menu(&mut self, key: &str, open: bool, cx: &mut Context<Self>) {
+        if open {
+            self.engine_menu = Some(key.to_owned());
+        } else if self.engine_menu_open(key) {
+            self.engine_menu = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn close_engine_menu(&mut self, cx: &mut Context<Self>) {
+        if self.engine_menu.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub(crate) fn lang_picker_open(&self, key: &str) -> (bool, bool) {
