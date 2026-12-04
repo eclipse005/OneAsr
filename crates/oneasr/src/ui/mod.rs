@@ -1,8 +1,8 @@
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
-use crate::design::ink;
-use crate::design::tokens::{fs, layout, space};
+use crate::design::tokens::{fs, layout, radius, space};
+use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 
 pub mod btn;
@@ -193,13 +193,29 @@ impl Render for OneAsrApp {
             .can_drop(|drag, _, _| drag.is::<ExternalPaths>())
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.add_paths(paths.paths().to_vec(), cx);
+                this.external_drag_over = false;
             }))
-            .drag_over::<ExternalPaths>(move |style, _, _, _| {
-                style.border_2().border_color(ink.accent)
-            })
+            .on_drag_move::<ExternalPaths>(cx.listener(
+                |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    let inside = ev.bounds.contains(&ev.event.position);
+                    if this.external_drag_over != inside {
+                        this.external_drag_over = inside;
+                        cx.notify();
+                    }
+                },
+            ))
+            .on_file_drop_exit(cx.listener(|this, _: &FileDropEvent, _, cx| {
+                if this.external_drag_over {
+                    this.external_drag_over = false;
+                    cx.notify();
+                }
+            }))
+            .group("oneasr-drop-target")
             .child(chrome::titlebar(cx))
             .child(
                 div()
+                    .id("canvas-wrap")
+                    .test_support()
                     .flex_1()
                     .min_h_0()
                     .w_full()
@@ -208,7 +224,55 @@ impl Render for OneAsrApp {
                     .child(self.canvas(window, cx)),
             )
             .child(chrome::status_bar(self, cx))
+            .child(drop_overlay(&ink, self.external_drag_over))
             .into_any_element()
+    }
+}
+
+/// 拖放提示层：绝对定位，拖入时只改颜色与透明度，不给根节点加边框
+/// （那会把整个界面内缩 2px）。可见性由 `external_drag_over` 驱动，
+/// `on_file_drop_exit` 负责拖离窗口后清掉高亮。
+fn drop_overlay(ink: &Ink, external_drag_over: bool) -> AnyElement {
+    let label = t(L::DROP_TO_ADD);
+    let overlay = div()
+        .id("drop-overlay")
+        .test_support()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .opacity(if external_drag_over { 1.0 } else { 0.0 })
+        .child(
+            div()
+                .border_2()
+                .border_dashed()
+                .border_color(ink.accent)
+                .bg(ink.accent_soft)
+                .rounded(px(radius::CARD))
+                .px(px(space::S6))
+                .py(px(space::S5))
+                .text_size(px(fs::SECTION))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.accent_fg)
+                .child(
+                    div()
+                        .id("drop-overlay-label")
+                        .test_support()
+                        .aria_label(label)
+                        .child(label),
+                ),
+        );
+    if external_drag_over {
+        overlay
+            .with_animation(
+                ElementId::Name("drop-overlay-fade".into()),
+                crate::design::motion::enter(crate::design::motion::DUR_MICRO),
+                |this, p| this.opacity(p),
+            )
+            .into_any_element()
+    } else {
+        overlay.into_any_element()
     }
 }
 

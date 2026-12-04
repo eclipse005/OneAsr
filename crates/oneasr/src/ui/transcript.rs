@@ -247,6 +247,9 @@ fn action_buttons(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Vec<AnyElemen
 
 const TEXT_COLUMN_LEFT: f32 = space::S4 + 32.0 + space::S4;
 
+/// 文稿行高：编辑态与非编辑态共用，进入编辑时不改变后续行的位置。
+pub(crate) const TRANSCRIPT_ROW_H: f32 = 40.0;
+
 const GUIDE_GRAB_PX: f32 = 6.0;
 
 pub(crate) fn guide_offset(limit_chars: f32, char_based: bool) -> f32 {
@@ -284,17 +287,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .iter()
         .filter(|line| line_exceeds_budget(line, budget))
         .count();
-    let editing_ix = app
-        .transcript_edit
-        .as_ref()
-        .filter(|(task_id, _, _)| task_id == &task.id)
-        .map(|(_, at, _)| *at);
     let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
         (0..lines.len())
-            .map(|ix| {
-                let height = if Some(ix) == editing_ix { 42.0 } else { 38.0 };
-                size(px(0.0), px(height))
-            })
+            .map(|_| size(px(0.0), px(TRANSCRIPT_ROW_H)))
             .collect(),
     );
     let task_id = task.id.clone();
@@ -314,7 +309,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             ix,
                             line,
                             LineRowStyle {
-                                height: if Some(ix) == editing_ix { 42.0 } else { 38.0 },
+                                height: TRANSCRIPT_ROW_H,
                                 over_budget,
                             },
                             window,
@@ -467,6 +462,7 @@ fn line_row(
     };
     let mut row = div()
         .id(ElementId::Name(format!("line-{task_id}-{ix}").into()))
+        .test_support()
         .w_full()
         .h(px(height))
         .flex()
@@ -474,7 +470,7 @@ fn line_row(
         .gap(px(space::S4))
         .px(px(space::S4))
         .bg(bg)
-        .border_b_1()
+        .border_b_2()
         .border_color(if focused { ink.accent } else { ink.border })
         .child(
             div()
@@ -501,7 +497,7 @@ fn line_row(
                         Input::new(&state)
                             .appearance(false)
                             .focus_bordered(false)
-                            .h(px(26.0)),
+                            .h(px(24.0)),
                     ),
             )
             .child(
@@ -532,7 +528,7 @@ fn line_row(
             .aria_label(aria_label)
             .accessibility_id(format!("line-{task_id}-{ix}"))
             .tab_index(0)
-            .focus_visible(|style| style.border_b_2().border_color(ink.accent))
+            .focus_visible(|style| style.border_color(ink.accent))
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
                     this.begin_edit_transcript_line(&key_task, ix, window, cx);

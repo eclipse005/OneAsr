@@ -45,6 +45,7 @@ pub mod L {
     pub const QUEUE_CLEAR_CONFIRM: Str = Str::new("确认清空", "Confirm clear");
     pub const QUEUE_STOP_ALL: Str = Str::new("全部停止", "Stop all");
     pub const QUEUE_ADD: Str = Str::new("添加", "Add");
+    pub const DROP_TO_ADD: Str = Str::new("松开以添加文件", "Drop to add files");
     pub const QUEUE_DETAIL_TITLE: Str = Str::new("当前任务", "Current task");
     pub const QUEUE_DETAIL_EMPTY: Str = Str::new(
         "选择一项任务查看详情",

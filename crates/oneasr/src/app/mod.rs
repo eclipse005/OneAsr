@@ -228,6 +228,8 @@ pub(crate) struct OneAsrApp {
         usize,
         Entity<gpui_kit::component::input::InputState>,
     )>,
+    /// 外部文件拖进窗口时遮罩是否出现；只驱动颜色与透明度，不参与布局。
+    pub(crate) external_drag_over: bool,
     edit_sub: Option<Subscription>,
     transcript_guide: Option<f32>,
     transcript_guide_drag: Option<GuideDrag>,
@@ -370,6 +372,7 @@ impl OneAsrApp {
             hotword_new_word: None,
             word_sub: None,
             transcript_edit: None,
+            external_drag_over: false,
             edit_sub: None,
             transcript_guide: None,
             transcript_guide_drag: None,

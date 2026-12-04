@@ -145,7 +145,12 @@ fn empty_state(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>, wide: bo
         .border_color(ink.control)
         .rounded(px(radius::CARD))
         .bg(ink.surface)
-        .p(px(space::S6));
+        .p(px(space::S6))
+        // 拖入时只换颜色；边框宽度常驻 2px，虚线框不会把内容挤动。
+        .drag_over::<ExternalPaths>({
+            let ink = *ink;
+            move |style, _, _, _| style.border_color(ink.accent).bg(ink.accent_soft)
+        });
 
     if wide {
         return div()

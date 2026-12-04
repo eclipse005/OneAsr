@@ -173,12 +173,9 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> imp
         .accessibility_id(format!("nav-{}", screen.nav_id()))
         .aria_selected(active)
         .tab_index(0)
-        .focus_visible(|style| {
-            style
-                .bg(ink.accent_soft)
-                .border_1()
-                .border_color(ink.accent)
-        })
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
+        .focus_visible(|style| style.bg(ink.accent_soft).border_color(ink.accent))
         .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
             if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
                 this.go_screen(screen, window, cx);

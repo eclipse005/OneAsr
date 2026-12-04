@@ -1140,7 +1140,7 @@ fn model_choice_card(
         .gap(px(space::S3))
         .p(px(space::S5))
         .rounded(px(radius::PANEL))
-        .border_1()
+        .border_2()
         .border_color(border)
         .bg(bg)
         .hover(|style| style.bg(if selected { ink.accent_soft } else { ink.hover }))
@@ -1148,7 +1148,7 @@ fn model_choice_card(
         .aria_label(aria)
         .aria_selected(selected)
         .tab_index(0)
-        .focus_visible(|style| style.border_2().border_color(ink.accent))
+        .focus_visible(|style| style.border_color(ink.accent))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_pick(this, base, cx)))
         .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
             if ev.keystroke.key == "enter" || ev.keystroke.key == " " {

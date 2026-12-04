@@ -141,8 +141,10 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         .items_center()
                         .justify_center()
                         .rounded(px(radius::PILL))
+                        .border_1()
+                        .border_color(gpui_kit::transparent_black())
                         .tab_index(0)
-                        .focus_visible(|style| style.border_1().border_color(ink.accent))
+                        .focus_visible(|style| style.border_color(ink.accent))
                         .hover(|s| s.bg(ink.danger_soft))
                         .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
                             if ev.keystroke.key == "enter" || ev.keystroke.key == " " {

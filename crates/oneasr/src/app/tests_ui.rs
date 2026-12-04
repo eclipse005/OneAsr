@@ -21,6 +21,127 @@ mod tests {
         pin_test_data_root()
     }
 
+    /// 喂入一次平台文件拖拽进入，让根节点收到真实的 `ExternalPaths` drag 事件。
+    fn start_external_file_drag(
+        cx: &mut TestAppContext,
+        window: gpui_kit::AnyWindowHandle,
+        at: gpui_kit::Point<gpui_kit::Pixels>,
+    ) {
+        use gpui_kit::InputEvent as _;
+        let paths = gpui_kit::ExternalPaths(vec![std::path::PathBuf::from("drag.wav")].into());
+        cx.update_window(window, move |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                gpui_kit::FileDropEvent::Entered {
+                    position: at,
+                    paths,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .expect("dispatch external file drag");
+    }
+
+    fn overlay_label(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) -> Option<String> {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.find("drop-overlay-label").label().map(str::to_owned)
+        })
+        .expect("read drop overlay label")
+    }
+
+    /// 文稿行几何：进入编辑态不应该让这一行或后续行位移。
+    fn transcript_line_bounds(
+        cx: &mut TestAppContext,
+        window: gpui_kit::AnyWindowHandle,
+        id: &'static str,
+    ) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.find(id).bounds()
+        })
+        .expect("measure transcript line bounds")
+    }
+
+    /// 量取当前窗口里已注册元素的位置。
+    fn app_bounds(
+        window: &mut gpui_kit::Window,
+        id: &'static str,
+    ) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+        use gpui_kit::test::TestWindowExt as _;
+        let scoped = window.within("oneasr-root");
+        scoped.find(id).bounds()
+    }
+
+    /// 外部文件拖入时只出现遮罩，根节点与内容区的布局不能位移。
+    #[gpui_kit::test]
+    fn external_drag_overlay_never_shifts_root_layout(cx: &mut TestAppContext) {
+        use crate::i18n::t;
+        use crate::ui::Screen;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{FileDropEvent, InputEvent as _, point, px};
+
+        let app = fresh_app(cx);
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = Screen::Queue;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+
+        let before = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let canvas = app_bounds(window, "canvas-wrap");
+                let empty = app_bounds(window, "queue-empty-add");
+                (canvas, empty)
+            })
+            .expect("measure idle layout");
+        assert!(cx.update(|cx| !app.read(cx).external_drag_over));
+
+        start_external_file_drag(cx, handle, point(px(300.0), px(240.0)));
+        let (dragging, during) = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                (
+                    app.read(cx).external_drag_over,
+                    (
+                        app_bounds(window, "canvas-wrap"),
+                        app_bounds(window, "queue-empty-add"),
+                    ),
+                )
+            })
+            .expect("measure drag layout");
+        assert!(dragging, "外部文件进入窗口必须点亮拖放遮罩");
+        assert_eq!(before, during, "拖入遮罩只改透明度，根节点与内容区不能位移");
+        assert_eq!(
+            overlay_label(cx, handle),
+            Some(t(crate::i18n::L::DROP_TO_ADD).to_owned()),
+        );
+
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(FileDropEvent::Exited.to_platform_input(), cx);
+        })
+        .expect("leave drag");
+        let after = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                (
+                    app_bounds(window, "canvas-wrap"),
+                    app_bounds(window, "queue-empty-add"),
+                )
+            })
+            .expect("measure restored layout");
+        assert!(!cx.update(|cx| app.read(cx).external_drag_over));
+        assert_eq!(before, after, "拖离后布局必须回到原处");
+    }
+
     /// 每个测试各自构造一个 App。
     ///
     /// 数据目录在进程内只能设一次，所以不在这里删目录——测试并行运行时删目录会互相
@@ -546,6 +667,63 @@ mod tests {
                 "HistoryEvent::GoToQueue 应切回队列页"
             );
         });
+    }
+
+    #[gpui_kit::test]
+    fn transcript_row_geometry_is_stable_when_editing(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("row-geometry.wav");
+        let script = dir.join("row-geometry.txt");
+        std::fs::write(&media, b"stub").ok();
+        std::fs::write(&script, "第一行\n第二行\n").ok();
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.add_paths(vec![media.clone()], cx);
+            });
+        });
+        let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.notice = None;
+                app.attach_transcript(&id, script, cx);
+                app.select(&id, cx);
+                app.screen = crate::ui::Screen::Transcript;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+
+        let task_id = id.clone();
+        let first: &'static str = Box::leak(format!("line-{task_id}-0").into_boxed_str());
+        let second: &'static str = Box::leak(format!("line-{task_id}-1").into_boxed_str());
+        let before_first = transcript_line_bounds(cx, handle, first);
+        let before_second = transcript_line_bounds(cx, handle, second);
+
+        cx.update_window(handle, |_, window, cx| {
+            app.update(cx, |app, cx| {
+                app.begin_edit_transcript_line(&task_id, 0, window, cx);
+            });
+            window.render_frame(cx);
+        })
+        .expect("enter transcript edit");
+
+        let after_first = transcript_line_bounds(cx, handle, first);
+        let after_second = transcript_line_bounds(cx, handle, second);
+        assert_eq!(before_first, after_first, "编辑行自身的边界不能位移");
+        assert_eq!(
+            before_second, after_second,
+            "后续行不能因为进入编辑态而位移"
+        );
+        assert_eq!(
+            after_first.size.height,
+            before_second.origin.y - before_first.origin.y,
+            "行高必须与虚拟列表项高一致"
+        );
     }
 
     #[gpui_kit::test]
