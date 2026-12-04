@@ -47,6 +47,9 @@ pub mod L {
     pub const QUEUE_ADD: Str = Str::new("添加", "Add");
     pub const DROP_TO_ADD: Str = Str::new("松开以添加文件", "Drop to add files");
     pub const QUEUE_DETAIL_TITLE: Str = Str::new("当前任务", "Current task");
+    pub const QUEUE_ERROR_TITLE: Str = Str::new("失败原因", "Why it failed");
+    pub const QUEUE_ERROR_COPY: Str = Str::new("复制", "Copy");
+    pub const QUEUE_ERROR_RETRY: Str = Str::new("重试", "Retry");
     pub const QUEUE_DETAIL_EMPTY: Str = Str::new(
         "选择一项任务查看详情",
         "Select a task to inspect its details",
@@ -82,6 +85,7 @@ pub mod L {
     pub const TASK_STOP: Str = Str::new("停止转写", "Stop");
     pub const TASK_OPEN_DIR: Str = Str::new("打开所在文件夹", "Show in folder");
     pub const TASK_REMOVE: Str = Str::new("删除", "Remove");
+    pub const TASK_MORE: Str = Str::new("更多操作", "More actions");
 
     pub const TASK_LANGUAGE_ALL: Str = Str::new("应用到所有任务", "Apply to all tasks");
 
@@ -98,7 +102,6 @@ pub mod L {
         Str::new("已删除这一行，可以撤销", "Row removed, undo is available");
     pub const SCRIPT_REMOVED_UNDO: Str =
         Str::new("已移除文稿，可以撤销", "Script removed, undo is available");
-    pub const HW_CHIP_TOOLTIP: Str = Str::new("这一行用哪个热词组", "Hotword group for this row");
     pub const HW_CHIP_NONE: Str = Str::new("无热词", "No hotwords");
     pub const SCRIPT_ATTACH: Str = Str::new("加文稿", "Add script");
 
@@ -1608,6 +1611,27 @@ pub fn transcript_over_budget(lines: usize) -> String {
     }
 }
 
+/// 参考线拖动时的读数：这条线现在允许多少字/词，其中还有多少行超长。
+///
+/// `units` 是参考线位置换算出的预算（中日韩按字、拉丁按词，跟
+/// `transcript::guide_unit` 的 `char_based` 同源），`over` 是按这个预算
+/// 仍然超长的行数。纯函数，界面语言由参数给，单测不读全局。
+pub fn guide_readout(units: usize, over: usize, char_based: bool, lang: UiLang) -> String {
+    let unit = match (lang, char_based, units) {
+        (UiLang::Zh, true, _) => "字",
+        (UiLang::Zh, false, _) => "词",
+        (UiLang::En, true, 1) => "char",
+        (UiLang::En, true, _) => "chars",
+        (UiLang::En, false, 1) => "word",
+        (UiLang::En, false, _) => "words",
+    };
+    match (lang, over) {
+        (UiLang::Zh, _) => format!("{units} {unit} · {over} 行超长"),
+        (UiLang::En, 1) => format!("{units} {unit} · 1 line over"),
+        (UiLang::En, _) => format!("{units} {unit} · {over} lines over"),
+    }
+}
+
 pub fn resume_hint(stage: oneasr_core::AsrStage, done: usize, total: usize) -> String {
     format!(
         "{} {done}/{total}",
@@ -1747,18 +1771,6 @@ pub fn duration_s(s: u64) -> String {
     }
 }
 
-pub fn chip_truncate(name: &str, max: usize) -> String {
-    let mut out = String::new();
-    for (ix, ch) in name.chars().enumerate() {
-        if ix == max {
-            out.push('…');
-            break;
-        }
-        out.push(ch);
-    }
-    out
-}
-
 pub fn elapsed(label: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("用时 {label}"),
@@ -1782,6 +1794,35 @@ mod tests {
 
         assert!(!zh.contains("network unavailable"), "{zh}");
         assert!(!http.contains("GitHub responded"), "{http}");
+    }
+
+    #[test]
+    fn guide_readout_names_the_unit_and_counts_overlong_lines() {
+        assert_eq!(guide_readout(18, 7, true, UiLang::Zh), "18 字 · 7 行超长");
+        assert_eq!(guide_readout(88, 0, false, UiLang::Zh), "88 词 · 0 行超长");
+        assert_eq!(
+            guide_readout(18, 7, true, UiLang::En),
+            "18 chars · 7 lines over"
+        );
+        assert_eq!(
+            guide_readout(88, 0, false, UiLang::En),
+            "88 words · 0 lines over"
+        );
+        // 英语单复数：1 不能写成 1 chars / 1 lines。
+        assert_eq!(
+            guide_readout(1, 1, true, UiLang::En),
+            "1 char · 1 line over"
+        );
+        assert_eq!(
+            guide_readout(1, 1, false, UiLang::En),
+            "1 word · 1 line over"
+        );
+        // 中文不随数量变形，但两种单位要分开。
+        assert_eq!(guide_readout(1, 1, true, UiLang::Zh), "1 字 · 1 行超长");
+        assert_eq!(guide_readout(1, 1, false, UiLang::Zh), "1 词 · 1 行超长");
+        // 中文读数里不能漏出英文单位（两种语言的单位词必须各自成词）。
+        assert!(!guide_readout(18, 7, true, UiLang::Zh).contains("char"));
+        assert!(!guide_readout(18, 7, true, UiLang::En).contains('字'));
     }
 
     #[test]

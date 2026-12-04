@@ -276,6 +276,33 @@ fn drop_overlay(ink: &Ink, external_drag_over: bool) -> AnyElement {
     }
 }
 
+/// 页面标题行。
+///
+/// 紧凑视口下整行不渲染：侧栏的选中项已经说明了在哪一页，这里再写一遍只是
+/// 重复占地方（最小窗口 560 px 高时它约占 15% 的竖向空间）。其余档位降到
+/// `SECTION`——标题只负责定位，不该抢内容的分量。
+fn title_row(ink: &Ink, screen: Screen, width: layout::Width, gutter: f32, page_max: f32) -> Div {
+    if matches!(width, layout::Width::Compact) {
+        return div();
+    }
+    div()
+        .w_full()
+        .max_w(px(page_max))
+        .self_center()
+        .px(px(gutter))
+        .pt(px(gutter))
+        .pb(px(space::S3))
+        .child(
+            div()
+                .id("page-title")
+                .test_support()
+                .text_size(px(fs::SECTION))
+                .font_weight(FontWeight(650.0))
+                .text_color(ink.fg)
+                .child(screen.nav_label()),
+        )
+}
+
 impl OneAsrApp {
     fn canvas(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
@@ -292,22 +319,7 @@ impl OneAsrApp {
             .role(Role::Group)
             .aria_label(self.screen.nav_label())
             .accessibility_id("canvas")
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(page_max))
-                    .self_center()
-                    .px(px(gutter))
-                    .pt(px(gutter))
-                    .pb(px(space::S3))
-                    .child(
-                        div()
-                            .text_size(px(fs::PAGE))
-                            .font_weight(FontWeight(650.0))
-                            .text_color(ink.fg)
-                            .child(self.screen.nav_label()),
-                    ),
-            )
+            .child(title_row(&ink, self.screen, width, gutter, page_max))
             .child(self.context_bar(cx, gutter, page_max, width))
             .child({
                 let content: AnyElement = match self.screen {

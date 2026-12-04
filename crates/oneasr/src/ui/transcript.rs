@@ -9,6 +9,7 @@ use gpui_kit::*;
 use crate::app::OneAsrApp;
 use crate::app::task::{StagedTranscript, Task};
 use crate::design::ink;
+use crate::design::motion;
 use crate::design::tokens::{fs, layout, radius, space};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
@@ -287,6 +288,16 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .iter()
         .filter(|line| line_exceeds_budget(line, budget))
         .count();
+    let drag = app.is_dragging_guide();
+    // 拖动时参考线本身就是「这一行允许多长」，读数随吸附后的位置实时变。
+    let readout = drag.then(|| {
+        let units = (guide_x / guide_unit(budget.char_based)).round().max(0.0) as usize;
+        let over = lines
+            .iter()
+            .filter(|line| line_units(line, budget.char_based) > units)
+            .count();
+        i18n::guide_readout(units, over, budget.char_based, oneasr_core::i18n::ui_lang())
+    });
     let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
         (0..lines.len())
             .map(|_| size(px(0.0), px(TRANSCRIPT_ROW_H)))
@@ -325,7 +336,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     .track_scroll(&app.transcript_scroll)
     .bg(ink.surface);
 
-    let drag = app.is_dragging_guide();
     let guide = div()
         .id("transcript-guide")
         .test_support()
@@ -354,7 +364,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .w(px(1.0))
                 .h_full()
                 .bg(if drag { ink.accent } else { ink.control }),
-        );
+        )
+        .children(readout.map(|text| guide_readout_label(text, &ink)));
 
     let document = div()
         .id("transcript-document")
@@ -513,6 +524,14 @@ fn line_row(
     } else {
         let task_id = task_id.to_owned();
         let key_task = task_id.clone();
+        // 可点的行必须有悬停反馈；超长行常驻 `warn_soft`，悬停时在同一族
+        // 颜色上叠一层 warn（不是新的硬编码颜色），既不丢掉“这行超长”
+        // 的提示，又能看出它可以点。只改颜色，不改几何。
+        let hover_bg = if over_budget {
+            ink.warn_soft.blend(ink.warn.opacity(0.10))
+        } else {
+            ink.hover
+        };
         let aria_label = if over_budget {
             format!(
                 "{} · {} · {}",
@@ -529,6 +548,7 @@ fn line_row(
             .accessibility_id(format!("line-{task_id}-{ix}"))
             .tab_index(0)
             .focus_visible(|style| style.border_color(ink.accent))
+            .hover(|style| style.bg(hover_bg))
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
                     this.begin_edit_transcript_line(&key_task, ix, window, cx);
@@ -559,16 +579,19 @@ fn line_row(
     row
 }
 
+fn line_units(line: &str, char_based: bool) -> usize {
+    if char_based {
+        line.chars().count()
+    } else {
+        line.split_whitespace().count()
+    }
+}
+
 fn line_exceeds_budget(
     line: &str,
     budget: oneasr_core::sentence_boundary::SubtitleLineBudget,
 ) -> bool {
-    let units = if budget.char_based {
-        line.chars().count()
-    } else {
-        line.split_whitespace().count()
-    };
-    units > budget.limit as usize
+    line_units(line, budget.char_based) > budget.limit as usize
 }
 
 fn inspector_panel(
@@ -680,6 +703,35 @@ fn inspector_section(label: &str, value: String, ink: &crate::design::Ink) -> Di
 
 pub(crate) fn guide_unit(char_based: bool) -> f32 {
     if char_based { fs::BODY } else { fs::BODY * 0.5 }
+}
+
+/// 拖动参考线时钉在它顶端的读数：挂在线的右侧，不占布局层（绝对定位）。
+fn guide_readout_label(text: String, ink: &crate::design::Ink) -> impl IntoElement {
+    div()
+        .id("transcript-guide-readout")
+        .test_support()
+        .absolute()
+        .top(px(space::S2))
+        .left(px(GUIDE_GRAB_PX * 2.0 + space::S1))
+        .whitespace_nowrap()
+        .px(px(space::S2))
+        .py(px(space::S1))
+        .rounded(px(radius::PILL))
+        .bg(ink.raised)
+        .border_1()
+        .border_color(ink.border)
+        .text_size(px(fs::META))
+        .text_color(ink.fg)
+        .font_features(crate::design::tabular())
+        // 一个可读节点：读屏读到的是“18 字 · 7 行超长”，
+        // 而不是被拆开的数字与单位。
+        .aria_label(text.clone())
+        .child(text)
+        .with_animation(
+            ElementId::Name("guide-readout-in".into()),
+            motion::enter(motion::DUR_MICRO),
+            |this, p| this.opacity(p),
+        )
 }
 
 fn header(ink: &crate::design::Ink) -> Div {

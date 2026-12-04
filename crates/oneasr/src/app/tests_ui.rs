@@ -190,6 +190,23 @@ mod tests {
         });
     }
 
+    /// 把「源语言 + ASR 模型 + 字幕预设」钉回默认值。
+    ///
+    /// 设置和队列一样落在共用的数据目录里，且 UI 测试是并行跑的：不钉住的话，
+    /// 另一个用例改了语言或模型，本用例的行菜单/行预算就会跟着变 —— 本机单跑
+    /// 绿、全量跑红。只改本实例的内存值，不写盘，不影响别人。
+    fn pin_row_controls_settings(cx: &mut TestAppContext, app: &gpui_kit::Entity<OneAsrApp>) {
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.update_settings(cx, |s| {
+                    s.language = "zh".to_owned();
+                    s.subtitle_length_preset = "standard".to_owned();
+                    s.select_asr_model(oneasr_core::ModelId::Qwen3Asr06B);
+                });
+            });
+        });
+    }
+
     #[gpui_kit::test]
     fn selecting_a_theme_updates_settings_and_active_theme(cx: &mut TestAppContext) {
         use gpui_kit::component::Theme;
@@ -1605,5 +1622,305 @@ mod tests {
             Some("已保存"),
             "退场结束后不该还把那条通知留在状态栏里"
         );
+    }
+
+    /// 页面标题降到章节级，且紧凑视口下整行不渲染。
+    ///
+    /// 高度用同一帧里的空态标题做参照（两者都是 `fs::SECTION`）：这样断言的是
+    /// “标题与章节同级”这条不变式，而不是某个平台上字体的行盒高度。
+    #[gpui_kit::test]
+    fn page_title_is_section_sized_and_hidden_when_compact(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let title = window.find("page-title").bounds();
+            let section = window.find("queue-empty-title").bounds();
+            assert_eq!(
+                title.size.height, section.size.height,
+                "页面标题必须与章节标题同级（fs::SECTION），不能是大标题 fs::PAGE"
+            );
+        })
+        .expect("measure the page title");
+
+        // 1100 px 及以下算紧凑视口：标题整行不渲染，竖向空间全给内容。
+        let compact = open_sized_window(cx, &app, 1000.0, 700.0);
+        cx.update_window(compact, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("page-title").is_none(),
+                "紧凑视口下不该再渲染页面标题"
+            );
+            assert!(
+                window.try_find("queue-empty-title").is_some(),
+                "内容本身还在：隐藏的只是重复的页面标题"
+            );
+        })
+        .expect("render compact page title");
+    }
+
+    /// 行上只留主操作；其余命令进唯一的「…」菜单（同时挂在右键菜单上）。
+    ///
+    /// 防的是回退：热词组 / 文稿 / 打开目录 / 删除又各自变回一个常驻控件，
+    /// 最小窗宽下文件名就又被挤成一截。
+    #[gpui_kit::test]
+    fn queue_row_keeps_only_primary_controls_and_one_more_menu(cx: &mut TestAppContext) {
+        use crate::i18n::{L, t};
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("row-controls.wav");
+        std::fs::write(&media, b"stub").ok();
+        clear_rows(cx, &app);
+        // 所有 UI 测试共用一个数据目录、并行跑：语言、模型、预设都可能被别的
+        // 用例改过。热词组子菜单只在「Qwen3 + 中文」下才出，所以这里显式钉住。
+        pin_row_controls_settings(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.queue.find_task_mut(&id).expect("row").language = "zh".to_owned();
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(900.0)));
+            window.render_frame(cx);
+
+            assert_eq!(
+                window.find_all(format!("run-{id}")).len(),
+                1,
+                "开始/停止要常驻"
+            );
+            assert_eq!(window.find_all(format!("lang-{id}")).len(), 1, "语言要常驻");
+            let more = window.find(format!("more-{id}"));
+            assert_eq!(more.label(), Some(t(L::TASK_MORE)), "「…」必须有可读的名字");
+
+            // 右键菜单带着同一组命令：热词组（子菜单）、文稿、打开目录、删除。
+            window.right_click(format!("row-{id}"), cx);
+        })
+        .expect("right click the row");
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("popup-menu").is_some(), "右键应该打开菜单");
+            for label in [
+                t(L::QUEUE_HOTWORDS),
+                t(L::SCRIPT_ATTACH),
+                t(L::TASK_OPEN_DIR),
+                t(L::TASK_REMOVE),
+            ] {
+                assert!(
+                    window
+                        .within("popup-menu")
+                        .try_find_by_label(label)
+                        .is_some(),
+                    "右键菜单里缺少 {label}"
+                );
+            }
+            window.within("popup-menu").press("escape", cx);
+        })
+        .expect("inspect the context menu");
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("popup-menu").is_none(),
+                "Esc 要能关掉右键菜单"
+            );
+
+            // 「…」打开的是同一份内容。
+            window.click(format!("more-{id}"), cx);
+        })
+        .expect("open the more menu");
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            for label in [
+                t(L::QUEUE_HOTWORDS),
+                t(L::SCRIPT_ATTACH),
+                t(L::TASK_OPEN_DIR),
+                t(L::TASK_REMOVE),
+            ] {
+                assert!(
+                    window
+                        .within("popup-menu")
+                        .try_find_by_label(label)
+                        .is_some(),
+                    "「…」菜单里缺少 {label}"
+                );
+            }
+            window.within("popup-menu").press("escape", cx);
+        })
+        .expect("inspect the more menu");
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            // 未选中任何行时详情面板不列任务，这些 id 只可能来自行本身。
+            for gone in [
+                format!("hw-{id}"),
+                format!("tr-{id}"),
+                format!("open-{id}"),
+                format!("remove-{id}"),
+            ] {
+                assert!(
+                    window.try_find(gone.clone()).is_none(),
+                    "{gone} 不该再常驻在行上"
+                );
+            }
+        })
+        .expect("check the row controls");
+    }
+
+    /// 失败原因直接写在详情面板里，带「复制」与「重试」；中断不算失败。
+    #[gpui_kit::test]
+    fn failed_row_shows_the_full_error_with_copy_and_retry(cx: &mut TestAppContext) {
+        use crate::app::task::TaskStatus;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("failed-row.wav");
+        std::fs::write(&media, b"stub").ok();
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+        let message = "解码失败：ffmpeg 退出码 1（D:/tmp/broken.wav）".to_owned();
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                let task = app.queue.find_task_mut(&id).expect("row");
+                task.status = TaskStatus::Error;
+                task.error = Some(message.clone());
+                app.select(&id, cx);
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+        let read = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                window.resize(gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(900.0)));
+                window.render_frame(cx);
+                (
+                    window
+                        .try_find(format!("err-text-{id}"))
+                        .and_then(|snapshot| snapshot.label().map(str::to_owned)),
+                    window.try_find(format!("err-copy-{id}")).is_some(),
+                    window.try_find(format!("err-retry-{id}")).is_some(),
+                )
+            })
+            .expect("render detail panel")
+        };
+
+        let (text, copy, retry) = read(cx);
+        assert_eq!(text.as_deref(), Some(message.as_str()), "原文要完整展示");
+        assert!(copy, "失败块要有复制按钮");
+        assert!(retry, "失败块要有重试按钮");
+
+        // 中断是“还能继续”，不是失败：行上已有恢复提示，不该再弹错误块。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.queue.find_task_mut(&id).expect("row").interrupted = true;
+                cx.notify();
+            });
+        });
+        let (text, copy, retry) = read(cx);
+        assert_eq!(text, None, "中断的任务不该显示错误块");
+        assert!(!copy && !retry);
+    }
+
+    /// 参考线读数随吸附后的位置实时变，松手就消失。
+    #[gpui_kit::test]
+    fn guide_drag_readout_follows_the_snapped_position(cx: &mut TestAppContext) {
+        use crate::ui::transcript::{guide_unit, snapped_guide_offset};
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("guide-readout.wav");
+        std::fs::write(&media, b"stub").ok();
+        let script = dir.join("guide-readout.txt");
+        // 1 / 12 / 20 字：参考线停在 10 字时后两行超长。
+        std::fs::write(
+            &script,
+            "短\n一二三四五六七八九十一二\n一二三四五六七八九十一二三四五六七八\n",
+        )
+        .ok();
+        clear_rows(cx, &app);
+        // 读数用的是任务语言对应的行预算（中日韩按字、拉丁按词），而设置
+        // 是全测试共用的：不钉住的话别的用例改了语言，这里的单位就变了。
+        pin_row_controls_settings(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.queue.find_task_mut(&id).expect("row").language = "zh".to_owned();
+                app.attach_transcript(&id, script, cx);
+                app.screen = crate::ui::Screen::Transcript;
+                app.select(&id, cx);
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+
+        let read = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .try_find("transcript-guide-readout")
+                    .and_then(|snapshot| snapshot.label().map(str::to_owned))
+            })
+            .expect("render transcript")
+        };
+
+        assert_eq!(read(cx), None, "没拖动时不该有读数");
+
+        let unit = guide_unit(true);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.start_guide_drag(0.0, 100.0, unit, cx);
+                // 拖到 10 格：起点偏移 0，指针从 100 走到 100 + 10 格。
+                app.move_guide_drag(true, 100.0 + 10.0 * unit, snapped_guide_offset, cx);
+            });
+        });
+
+        let expected = crate::i18n::guide_readout(10, 2, true, oneasr_core::i18n::ui_lang());
+        assert_eq!(read(cx), Some(expected), "读数要跟着吸附后的参考线位置算");
+
+        cx.update(|cx| app.update(cx, |app, cx| app.end_guide_drag(cx)));
+        assert_eq!(read(cx), None, "松手后读数要收回去");
     }
 }
