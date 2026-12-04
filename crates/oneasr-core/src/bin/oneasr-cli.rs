@@ -1243,6 +1243,7 @@ fn cmd_render(args: &[String]) -> Result<(), i32> {
             vtt: want_vtt,
             ass: want_ass,
             json: false,
+            min_cue_duration_ms: None,
             beautify: false,
         },
     )

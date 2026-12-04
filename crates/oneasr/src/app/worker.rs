@@ -224,6 +224,9 @@ impl JobExecutor for CoreExecutor {
         let media_name = file_name(&source);
         let settings = &job.settings;
         let mut clock = StageClock::new();
+        // 上一趟的 trace 尾巴不能漏进这一份任务日志。
+        let _ = oneasr_core::take_trace();
+        let mut journal = begin_task_journal(&job);
         let result = run_with_cpu_fallback(settings, emit, |settings, emit| {
             let provider = self
                 .provider_for(settings)
@@ -283,6 +286,9 @@ impl JobExecutor for CoreExecutor {
                 }
             }
         });
+        // 管线自己的记录（分块计划、每块 span）：发布版 GUI 没有 stderr，
+        // 「完成了但内容缺失」时这是唯一能看的现场。
+        record_pipeline_trace(&mut journal);
 
         let work = WorkStore::inspect(&data_root, &source, job.task_kind(), settings);
         let timing = work
@@ -298,6 +304,9 @@ impl JobExecutor for CoreExecutor {
                 for event in timing_events(&timing) {
                     emit(event);
                 }
+                if let Some(journal) = journal.take() {
+                    journal.complete();
+                }
                 emit(RunEvent::Done {
                     output: Some(primary),
                     timeline: Some(timeline_cache),
@@ -311,6 +320,12 @@ impl JobExecutor for CoreExecutor {
                 }
                 for event in timing_events(&timing) {
                     emit(event);
+                }
+                if let Some(journal) = journal.take()
+                    && let Err(error) =
+                        journal.promote_failure(&failure_summary(job.job_id, &e, &timing))
+                {
+                    crate::crashlog::log_warn(format!("task journal promotion failed: {error}"));
                 }
                 emit(RunEvent::Failed {
                     message: e.to_string(),
@@ -389,6 +404,74 @@ fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
+}
+
+/// 任务日志的短上下文：出了事先看这几行（来源文件、模型、后端）。
+///
+/// 不放媒体目录与模型目录：这份日志会被用户贴进公开 issue。
+fn begin_task_journal(job: &JobSpec) -> Option<crate::crashlog::TaskJournal> {
+    let settings = &job.settings;
+    let kind = match job.kind {
+        JobKind::Transcribe { .. } => "transcribe",
+        JobKind::Align { .. } => "align",
+    };
+    let context = format!(
+        "  file: {}\n  kind: {kind}\n  asr_model: {}\n  aligner: {}\n  backend: {}\n  language: {}\n  chunk_target: {}s",
+        file_name(job.source()),
+        settings.selected_asr_id().as_str(),
+        settings.selected_aligner_id().as_str(),
+        settings.backend,
+        settings.language,
+        settings.chunk_target_seconds_clamped(),
+    );
+    match crate::crashlog::TaskJournal::begin(&job.job_id.to_string(), &context) {
+        Ok(journal) => Some(journal),
+        Err(error) => {
+            crate::crashlog::log_warn(format!(
+                "task journal unavailable: {}\n  error: {error}",
+                job.job_id
+            ));
+            None
+        }
+    }
+}
+
+/// 把管线自己记下的行写进任务日志。
+fn record_pipeline_trace(journal: &mut Option<crate::crashlog::TaskJournal>) {
+    let lines = oneasr_core::take_trace();
+    if lines.is_empty() {
+        return;
+    }
+    let Some(journal) = journal.as_mut() else {
+        return;
+    };
+    let mut block = String::from("pipeline trace:");
+    for line in lines {
+        block.push_str("\n  ");
+        block.push_str(&line);
+    }
+    if let Err(error) = journal.record(&block) {
+        crate::crashlog::log_warn(format!("task journal write failed: {error}"));
+    }
+}
+
+/// 失败时并入错误日志的摘要：阶段耗时加最后一条错误。
+fn failure_summary(job_id: u64, error: &AsrError, timing: &TaskTiming) -> String {
+    let stages = timing
+        .stages
+        .iter()
+        .map(|stage| format!("{:?}={}ms", stage.stage, stage.elapsed_ms))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "task failed: {job_id}\n  total_ms: {}\n  stages: {}\n  error: {error}",
+        timing.total_ms,
+        if stages.is_empty() {
+            "<no stage reported>"
+        } else {
+            stages.as_str()
+        }
+    )
 }
 
 fn timing_events(timing: &TaskTiming) -> Vec<RunEvent> {

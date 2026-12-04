@@ -246,9 +246,9 @@ pub(super) fn build_boundaries_from_split_points(
             let (rule_decision, llm_decision, final_decision, confidence, reason_tag) =
                 match split_reason {
                     Some(SplitReason::TerminalPunctuation) => (
-                        BoundaryDecisionKind::Split,
+                        BoundaryDecisionKind::HardSplit,
                         BoundaryDecisionKind::Unknown,
-                        BoundaryDecisionKind::Split,
+                        BoundaryDecisionKind::HardSplit,
                         1.0,
                         "terminal_punctuation",
                     ),

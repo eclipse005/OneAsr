@@ -400,6 +400,7 @@ fn render_formats(
             vtt: formats.contains("vtt"),
             ass: want_ass,
             json: formats.contains("json"),
+            min_cue_duration_ms: None,
             beautify: entry.beautify,
         },
     )?;

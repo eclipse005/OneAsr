@@ -11,6 +11,7 @@ use crate::i18n::L;
 pub mod confirm;
 mod download;
 pub(crate) mod effects;
+mod feedback;
 mod history;
 mod hotwords;
 mod queue;

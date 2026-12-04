@@ -1102,22 +1102,21 @@ fn step2_builds_same_response_shape_without_llm_settings() {
     let response = build_source_sentences_from_words(request(words))
         .expect("step2 should not require llm settings");
 
-    assert_eq!(response.sentence_total, 1);
-    assert_eq!(
-        response.translation_sentences[0].text,
-        "Hello world. Again."
-    );
+    assert_eq!(response.sentence_total, 2);
+    assert_eq!(response.translation_sentences[0].text, "Hello world.");
+    assert_eq!(response.translation_sentences[1].text, "Again.");
     assert_eq!(response.boundary_total, 2);
     assert!(
         response
             .boundaries
             .iter()
-            .all(|b| b.final_decision == BoundaryDecisionKind::Merge),
-        "merged orphan tail should not keep a split boundary: {:?}",
+            .any(|b| b.final_decision == BoundaryDecisionKind::HardSplit
+                && b.reason_tag == "terminal_punctuation"),
+        "句末硬边界必须在最终 decision 中保留: {:?}",
         response
             .boundaries
             .iter()
-            .map(|b| &b.reason_tag)
+            .map(|b| (&b.reason_tag, b.final_decision))
             .collect::<Vec<_>>()
     );
 }
@@ -2002,5 +2001,85 @@ fn a_leading_punctuation_does_not_pull_the_cue_early() {
     assert_eq!(
         out.translation_sentences[1].start_ms, 1800,
         "第二行以标点开头，起点要落到真正发声的「是」上，不能回到「车」的 0.6 s"
+    );
+}
+
+/// issue #25 的实际形状：中文访谈里「？」后的短回答已经是独立句界。
+/// 即使回答只有 1–6 字，也不能被可读性合并粘回提问。
+#[test]
+fn chinese_short_answer_after_question_stays_a_separate_cue() {
+    let words = vec![
+        w(0, "你"),
+        w(1, "们"),
+        w(2, "凌"),
+        w(3, "晨"),
+        w(4, "三"),
+        w(5, "点"),
+        w(6, "一"),
+        w(7, "起"),
+        w(8, "吃"),
+        w(9, "早"),
+        w(10, "饭？"),
+        w(11, "对。"),
+    ];
+    let response =
+        build_source_sentences_from_words(request_with_lang_and_preset(words, "zh", "standard"))
+            .expect("step2 should build sentences");
+
+    assert_eq!(response.sentence_total, 2, "问句和短回答必须分开");
+    assert_eq!(
+        response.translation_sentences[0].text,
+        "你们凌晨三点一起吃早饭？"
+    );
+    assert_eq!(response.translation_sentences[1].text, "对。");
+    let hard = response
+        .boundaries
+        .iter()
+        .find(|b| b.reason_tag == "terminal_punctuation")
+        .expect("句末硬边界要保留原因");
+    assert_eq!(hard.final_decision, BoundaryDecisionKind::HardSplit);
+}
+
+/// 反向同样成立：短问句也不能粘到后面长回答的开头。
+#[test]
+fn chinese_short_question_does_not_glue_to_long_answer() {
+    let words = vec![
+        w(0, "为"),
+        w(1, "什"),
+        w(2, "么？"),
+        w(3, "因"),
+        w(4, "为"),
+        w(5, "凌"),
+        w(6, "晨"),
+        w(7, "三"),
+        w(8, "点"),
+        w(9, "一"),
+        w(10, "定"),
+        w(11, "要"),
+        w(12, "出"),
+        w(13, "现"),
+        w(14, "。"),
+    ];
+    let response =
+        build_source_sentences_from_words(request_with_lang_and_preset(words, "zh", "standard"))
+            .expect("step2 should build sentences");
+    assert_eq!(response.sentence_total, 2, "短问句应独立成句");
+    assert_eq!(response.translation_sentences[0].text, "为什么？");
+    assert_eq!(
+        response.translation_sentences[1].text,
+        "因为凌晨三点一定要出现。"
+    );
+    assert!(
+        response
+            .boundaries
+            .iter()
+            .any(|b| b.reason_tag == "terminal_punctuation"
+                && b.final_decision == BoundaryDecisionKind::HardSplit),
+        "短问句后的硬边界不能被合并: {:?}",
+        response
+            .boundaries
+            .iter()
+            .map(|b| &b.reason_tag)
+            .collect::<Vec<_>>()
     );
 }

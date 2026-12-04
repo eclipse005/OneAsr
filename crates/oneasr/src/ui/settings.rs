@@ -369,6 +369,28 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             ))
             .child(form_row(
                 &ink,
+                t(L::FEEDBACK),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::S1))
+                    .child(
+                        btn::secondary("settings-feedback")
+                            .label(t(L::FEEDBACK_BUTTON))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.open_feedback(cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(420.0))
+                            .text_size(px(fs::META))
+                            .text_color(ink.muted)
+                            .child(t(L::TIP_FEEDBACK)),
+                    ),
+            ))
+            .child(form_row(
+                &ink,
                 t(L::S_RESET_LABEL),
                 btn::ghost("settings-reset")
                     .label(t(L::S_RESET))

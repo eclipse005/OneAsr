@@ -3,6 +3,7 @@
 mod app;
 mod crashlog;
 mod design;
+mod feedback;
 mod history;
 mod i18n;
 mod sfx;
@@ -37,6 +38,8 @@ fn main() {
     oneasr_core::init_runtime();
     crashlog::install_panic_hook();
     crashlog::log_session_start();
+    // 上一次进程如果在任务中途被杀，留下的 `.pending` 只能在这里并入错误日志。
+    crashlog::recover_interrupted_task_journals();
     crashlog::set_session_context("system", sysinfo::system_report());
 
     application()

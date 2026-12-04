@@ -28,6 +28,26 @@ pub fn enforce_monotonic(cues: &mut [Cue]) {
     }
 }
 
+/// 短句借后方空隙补到 `min_ms`，不移动下一句。
+///
+/// 只延长 `end_ms`：`start_ms` 与下一句都不动，上界就是下一句的 `start_ms`，
+/// 所以不会产生重叠。零时长（等价于不显示）和最后一句（没有后方空隙）跳过。
+/// 这是展示策略，与 `beautify`（只改字形）正交，也不参与断句。
+pub(crate) fn apply_min_cue_duration(sentences: &mut SourceSentences, min_ms: u64) {
+    if min_ms == 0 || sentences.translation_sentences.len() < 2 {
+        return;
+    }
+    let cues = &mut sentences.translation_sentences;
+    for i in 0..cues.len() - 1 {
+        let duration = cues[i].end_ms.saturating_sub(cues[i].start_ms);
+        if duration == 0 || duration >= min_ms {
+            continue;
+        }
+        let target = cues[i].start_ms.saturating_add(min_ms);
+        cues[i].end_ms = target.min(cues[i + 1].start_ms).max(cues[i].end_ms);
+    }
+}
+
 pub fn round_millis(value: f64) -> f64 {
     (value * 1000.0).round() / 1000.0
 }
@@ -160,6 +180,10 @@ pub struct RenderOptions {
     /// 与内部的 `Timeline` 文件不是同一个东西：内部只存词，所有字幕格式都由它渲染。
     pub json: bool,
 
+    /// 可选的最小展示时长（毫秒）。只借当前 cue 后方的空隙，不移动下一句、
+    /// 不作用于零时长或最后一句。与 `beautify` 正交：它改时间，不改字形。
+    pub min_cue_duration_ms: Option<u64>,
+
     pub beautify: bool,
 }
 
@@ -214,6 +238,9 @@ pub fn render(timeline: &Timeline, opts: &RenderOptions) -> Result<Rendered, Str
             .translation_sentences
             .retain(|sentence| !sentence.text.trim().is_empty());
         sentences.sentence_total = sentences.translation_sentences.len();
+    }
+    if let Some(min_ms) = opts.min_cue_duration_ms {
+        apply_min_cue_duration(&mut sentences, min_ms);
     }
 
     let json = if opts.json {
@@ -383,6 +410,7 @@ mod tests {
             ass: false,
             json: false,
             beautify: false,
+            min_cue_duration_ms: None,
         }
     }
 
@@ -726,5 +754,183 @@ mod tests {
             .join(" ");
         assert!(text.contains("Hello,"), "{text}");
         assert!(text.contains("world."), "{text}");
+    }
+
+    /// 最小展示时长：只借当前 cue 后方的空隙，不移动下一句。
+    #[test]
+    fn min_cue_duration_extends_into_the_following_gap() {
+        let tl = timeline_of(vec![word("对。", 0.0, 0.2), word("下一句", 1.0, 1.6)]);
+        let on = render(
+            &tl,
+            &RenderOptions {
+                srt: true,
+                ass: true,
+                min_cue_duration_ms: Some(500),
+                ..all_options()
+            },
+        )
+        .unwrap();
+        assert_eq!(on.sentences.translation_sentences[0].start_ms, 0);
+        assert_eq!(on.sentences.translation_sentences[0].end_ms, 500);
+        // 下一句一动不动。
+        assert_eq!(on.sentences.translation_sentences[1].start_ms, 1000);
+        assert_eq!(on.sentences.translation_sentences[1].end_ms, 1600);
+        let srt = on.srt.expect("srt");
+        assert!(
+            srt.contains("00:00:00,000 --> 00:00:00,500"),
+            "SRT 时间码应使用补长后的 end: {srt}"
+        );
+        let ass = on.ass.expect("ass");
+        assert!(
+            ass.lines()
+                .any(|l| l.starts_with("Dialogue:") && l.contains("0:00:00.00,0:00:00.50")),
+            "ASS Dialogue 时间应同步延长: {ass}"
+        );
+    }
+
+    /// 空隙不够时封顶到下一句开头，绝不制造重叠。
+    #[test]
+    fn min_cue_duration_is_capped_by_the_next_cue_start() {
+        let tl = timeline_of(vec![word("对。", 0.0, 0.2), word("下一句", 0.3, 0.8)]);
+        let on = render(
+            &tl,
+            &RenderOptions {
+                srt: true,
+                min_cue_duration_ms: Some(500),
+                ..all_options()
+            },
+        )
+        .unwrap();
+        assert_eq!(on.sentences.translation_sentences[0].end_ms, 300);
+        assert_eq!(on.sentences.translation_sentences[1].start_ms, 300);
+        let srt = on.srt.expect("srt");
+        assert!(
+            srt.contains("00:00:00,000 --> 00:00:00,300"),
+            "空隙不足时封顶到下一句开头: {srt}"
+        );
+    }
+
+    /// 零时长 cue 等价于不显示，保持原不变量；最后一句没有后方空隙也不补。
+    #[test]
+    fn min_cue_duration_skips_zero_length_and_last_cue() {
+        let tl = timeline_of(vec![
+            word("对。", 0.0, 0.2),
+            word("中", 1.0, 1.2),
+            word("间。", 1.2, 1.4),
+            word("最后。", 2.0, 2.1),
+        ]);
+        let on = render(
+            &tl,
+            &RenderOptions {
+                min_cue_duration_ms: Some(500),
+                ..all_options()
+            },
+        )
+        .unwrap();
+        let cues = &on.sentences.translation_sentences;
+        // 最后一句没有后方空隙，不补。
+        assert_eq!(cues.last().unwrap().end_ms, 2100);
+        // 中间句有空隙，按规则补。
+        assert!(cues[..cues.len() - 1].iter().any(|c| c.end_ms == 1500));
+        // 直接测纯函数：零时长 cue 被显式跳过。
+        let mut sentences = on.sentences.clone();
+        sentences.translation_sentences[0].end_ms = sentences.translation_sentences[0].start_ms;
+        let zero_start = sentences.translation_sentences[0].start_ms;
+        apply_min_cue_duration(&mut sentences, 500);
+        assert_eq!(sentences.translation_sentences[0].end_ms, zero_start);
+    }
+
+    /// 真实零时长词进 render：等价于不显示，最小展示时长不能把它救回来。
+    #[test]
+    fn min_cue_duration_does_not_resurrect_a_zero_length_cue() {
+        let tl = timeline_of(vec![word("对。", 0.0, 0.0), word("下一句", 1.0, 1.6)]);
+        let on = render(
+            &tl,
+            &RenderOptions {
+                srt: true,
+                min_cue_duration_ms: Some(500),
+                ..all_options()
+            },
+        )
+        .unwrap();
+        let cues = &on.sentences.translation_sentences;
+        assert!(
+            cues.iter().any(|c| c.start_ms == 0 && c.end_ms == 0),
+            "零时长 cue 应保持 collapsed: {cues:?}"
+        );
+        let srt = on.srt.expect("srt");
+        assert!(
+            srt.contains("00:00:00,000 --> 00:00:00,000"),
+            "SRT 不应把零时长 cue 补长: {srt}"
+        );
+    }
+
+    /// None / 0 时逐字节无变化；与 beautify 组合也互不干扰。
+    #[test]
+    fn min_cue_duration_none_is_a_noop_and_is_independent_of_beautify() {
+        let tl = timeline_of(vec![word("对。", 0.0, 0.2), word("下一句", 1.0, 1.6)]);
+        let with_outputs = RenderOptions {
+            srt: true,
+            ass: true,
+            ..all_options()
+        };
+        let base = render(&tl, &with_outputs).unwrap();
+        assert!(
+            base.srt.is_some() && base.ass.is_some(),
+            "假绿防护：两条输出都必须真实生成"
+        );
+        let off = render(
+            &tl,
+            &RenderOptions {
+                min_cue_duration_ms: Some(0),
+                ..with_outputs
+            },
+        )
+        .unwrap();
+        assert_eq!(base.srt, off.srt);
+        assert_eq!(base.ass, off.ass);
+
+        let both = render(
+            &tl,
+            &RenderOptions {
+                beautify: true,
+                min_cue_duration_ms: Some(500),
+                ..all_options()
+            },
+        )
+        .unwrap();
+        // beautify 改字形：`。` 收成空格；时长补齐独立生效。
+        assert_eq!(both.sentences.translation_sentences[0].text, "对");
+        assert_eq!(both.sentences.translation_sentences[0].end_ms, 500);
+    }
+
+    /// 文稿模式只动时间不动字：用户的原文逐字保留。
+    #[test]
+    fn min_cue_duration_applies_in_transcript_mode_without_touching_text() {
+        let tl = timeline_of(vec![
+            word("甲", 0.0, 0.2),
+            word("。", 0.2, 0.2),
+            word("乙", 1.0, 1.6),
+            word("。", 1.6, 1.6),
+        ]);
+        let on = render(
+            &tl,
+            &RenderOptions {
+                transcript: Some(
+                    "甲。
+乙。"
+                        .into(),
+                ),
+                min_cue_duration_ms: Some(500),
+                ..all_options()
+            },
+        )
+        .unwrap();
+        let cues = &on.sentences.translation_sentences;
+        assert_eq!(cues.len(), 2, "文稿两行 = 两条字幕");
+        assert_eq!(cues[0].text, "甲。");
+        assert_eq!(cues[1].text, "乙。");
+        // 文稿文字逐字不变；时间仍按规则补齐，上限是下一句开头。
+        assert_eq!(cues[0].end_ms, 500);
     }
 }

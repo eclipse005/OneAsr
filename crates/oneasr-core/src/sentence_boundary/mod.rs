@@ -86,9 +86,11 @@ pub fn build_source_sentences_from_words(
 
     let hard_split_points =
         build_split_points_from_hard_boundaries(&normalized_words[..], &*profile);
+    let hard_indices: std::collections::HashSet<usize> =
+        hard_split_points.iter().map(|(index, _)| *index).collect();
     let semantic_spans = split_points_to_spans(normalized_words.len(), &hard_split_points);
     let split_points = merge_split_points(
-        hard_split_points,
+        hard_split_points.clone(),
         build_subtitle_layout_split_points(
             &normalized_words,
             &semantic_spans,
@@ -101,8 +103,9 @@ pub fn build_source_sentences_from_words(
     if spans.is_empty() {
         return Err("failed to build sentence spans".to_string());
     }
-    let spans = merge_watchability_spans(&normalized_words, &spans, &*profile, preset);
-    let split_points = split_points_from_spans(&spans, &split_points);
+    let spans =
+        merge_watchability_spans(&normalized_words, &spans, &*profile, preset, &hard_indices);
+    let split_points = split_points_from_spans(&spans, &split_points, &hard_indices);
 
     let translation_sentences = build_sentences_from_word_spans(&normalized_words, &spans);
     let boundaries = build_boundaries_from_split_points(&micro_chunks, &split_points);
@@ -207,9 +210,14 @@ fn split_reason_priority(reason: types::SplitReason) -> u8 {
     }
 }
 
+/// 从合并后的 spans 反推最终切点。
+///
+/// 语义硬边界在合并前单独记下：只要这个 index 仍是最终切点，原因就仍然是
+/// `TerminalPunctuation`，绝不因为可读性合并而在反推中被降级成排版切点。
 fn split_points_from_spans(
     spans: &[(usize, usize)],
     original: &[(usize, types::SplitReason)],
+    hard_indices: &std::collections::HashSet<usize>,
 ) -> Vec<(usize, types::SplitReason)> {
     if spans.len() < 2 {
         return Vec::new();
@@ -222,13 +230,15 @@ fn split_points_from_spans(
         .iter()
         .take(spans.len() - 1)
         .map(|(_, end)| {
-            (
-                *end,
+            let reason = if hard_indices.contains(end) {
+                types::SplitReason::TerminalPunctuation
+            } else {
                 original_by_end
                     .get(end)
                     .copied()
-                    .unwrap_or(types::SplitReason::SubtitleLayout),
-            )
+                    .unwrap_or(types::SplitReason::SubtitleLayout)
+            };
+            (*end, reason)
         })
         .collect()
 }

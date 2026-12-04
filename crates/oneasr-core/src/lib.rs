@@ -29,6 +29,7 @@ pub use asr::{
     process_media_file_with_provider, process_media_file_with_transcript,
     process_media_file_with_transcript_export, retry_on_cpu,
 };
+pub use diagnostics::take_trace;
 pub use engine::{
     AlignRequest, AlignedToken, Aligner, AsrEngine, EngineError, EngineProvider, TranscribeRequest,
     Transcript,

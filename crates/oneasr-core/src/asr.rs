@@ -1919,6 +1919,7 @@ impl<'a> Pipeline<'a> {
                 vtt: self.settings.output_vtt,
                 ass: self.settings.output_ass,
                 json: self.settings.output_json,
+                min_cue_duration_ms: None,
                 beautify: self.settings.subtitle_beautify,
             },
         )

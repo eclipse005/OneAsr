@@ -497,6 +497,21 @@ pub mod L {
     pub const S_LOG_OPEN: Str = Str::new("打开", "Open");
     pub const S_LOG_REVEAL: Str = Str::new("定位", "Show in folder");
     pub const S_LOG_CLEAR: Str = Str::new("清空", "Clear");
+
+    pub const FEEDBACK: Str = Str::new("反馈问题", "Report a problem");
+    pub const TIP_FEEDBACK: Str = Str::new(
+        "打开一个已填好诊断摘要的 GitHub issue，并把完整日志复制到剪贴板（正文里按 Ctrl+V 粘贴即可）",
+        "Opens a GitHub issue prefilled with the diagnostics, and copies the full log to the clipboard (paste it with Ctrl+V)",
+    );
+    pub const FEEDBACK_BUTTON: Str = Str::new("打开 issue 页", "Open the issue page");
+    pub const FEEDBACK_OPENED: Str = Str::new(
+        "已复制日志并打开 issue 页",
+        "Log copied; the issue page is open",
+    );
+    pub const FEEDBACK_NO_LOG: Str = Str::new(
+        "已打开 issue 页（暂无任务日志，诊断摘要已在正文中）",
+        "The issue page is open (no task log yet; diagnostics are in the body)",
+    );
     pub const LOG_CLEAR_TITLE: Str = Str::new("清空任务日志?", "Clear the task log?");
     pub const LOG_CLEAR_DESC: Str = Str::new(
         "失败与崩溃的本地记录会被删除，无法撤销。",
