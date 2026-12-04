@@ -225,6 +225,25 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElem
 
     if let Some((current, total)) = app.batch_progress() {
         let running = crate::i18n::status_running(current, total);
+        // 批次比例 = (已完成条数 + 当前条比例) / 总数。
+        let fraction = app.displayed_fraction(cx).map(|part| {
+            let completed = current.saturating_sub(1);
+            let safe_total = total.max(1) as f32;
+            ((completed as f32 + part) / safe_total).clamp(0.0, 1.0)
+        });
+        let text = match app.remaining_estimate() {
+            Some(remaining) => crate::i18n::remaining(remaining)
+                .map(|estimate| format!("{running} · {estimate}"))
+                .unwrap_or_else(|| running.clone()),
+            None => running.clone(),
+        };
+        let mut progress = Progress::new("status-run")
+            .w(px(96.))
+            .accessibility_label(running.clone());
+        progress = match fraction {
+            Some(value) => progress.value(crate::design::motion::fraction_percent(value)),
+            None => progress.loading(true),
+        };
         return bar.child(
             div()
                 .id("status-run")
@@ -232,19 +251,14 @@ pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElem
                 .items_center()
                 .gap(px(space::S2))
                 .role(Role::Status)
-                .aria_label(running.clone())
-                .child(
-                    Progress::new("status-run")
-                        .loading(true)
-                        .w(px(96.))
-                        .accessibility_label(running.clone()),
-                )
+                .aria_label(running)
+                .child(progress)
                 .child(
                     div()
                         .text_size(px(fs::META))
                         .text_color(ink.accent_fg)
                         .font_features(crate::design::tabular())
-                        .child(running),
+                        .child(text),
                 ),
         );
     }

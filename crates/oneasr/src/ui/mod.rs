@@ -94,8 +94,37 @@ pub fn init(cx: &mut App) {
     crate::design::theme::init(cx);
 }
 
+impl OneAsrApp {
+    /// 渲染时采样进度补间：目标变了就从当前显示值重新起步，
+    /// 只有还在补间时才请求下一帧，避免空闲时空转。
+    fn update_progress_tween(&mut self, window: &Window, cx: &App) {
+        use crate::design::motion::Tween;
+        let target = self.progress_fraction();
+        if target != self.progress_target {
+            let now = cx.background_executor().now();
+            if let Some(tween) = self.progress_tween.as_mut() {
+                if let Some(target) = target {
+                    tween.retarget(target, now);
+                } else {
+                    self.progress_tween = None;
+                }
+            } else if let Some(target) = target {
+                self.progress_tween = Some(Tween::new(target, now));
+            }
+            self.progress_target = target;
+        }
+        let now = cx.background_executor().now();
+        if let Some(tween) = self.progress_tween.as_ref()
+            && tween.is_running(now)
+        {
+            window.request_animation_frame();
+        }
+    }
+}
+
 impl Render for OneAsrApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.update_progress_tween(window, cx);
         let ink = ink(cx);
 
         // 首启向导：保留共享 TitleBar，仅内容区替换成全页 Setup。

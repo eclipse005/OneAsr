@@ -14,6 +14,94 @@ use crate::app::worker::{RunEvent, WorkerHandle, WorkerMsg};
 use crate::app::{Msg, Notice, OneAsrApp, blocked_notice};
 use crate::i18n::L;
 
+/// 一条任务的结构化进度：文字仍走 `stage_text`，这里只多留算比例需要的数据。
+#[derive(Debug, Clone)]
+pub(crate) struct RunProgress {
+    label: String,
+    stage: &'static str,
+    chunk: Option<(usize, usize)>,
+    /// 当前阶段的起点，供阶段间单调性检查。
+    stage_started: Instant,
+    /// 这一趟第一条进度事件的时刻，供剩余时间估算使用。
+    run_started: Instant,
+}
+
+impl RunProgress {
+    /// 阶段与整趟的起点都记在进度里；剩余时间只从起点和比例算，
+    /// 不读全局时钟，便于单测。
+    fn remaining(&self, fraction: f32, now: Instant) -> Option<Duration> {
+        if !(0.15..1.0).contains(&fraction) || self.stage == "unknown" {
+            return None;
+        }
+        let started = self.run_started.min(self.stage_started);
+        let elapsed = now.saturating_duration_since(started);
+        Some(elapsed.mul_f64(((1.0 - fraction) / fraction) as f64))
+    }
+
+    fn new(
+        label: String,
+        stage: &'static str,
+        chunk: Option<(usize, usize)>,
+        run_started: Instant,
+    ) -> Self {
+        Self {
+            label,
+            stage,
+            chunk,
+            stage_started: Instant::now(),
+            run_started,
+        }
+    }
+
+    pub(crate) fn text(&self) -> String {
+        crate::app::worker::stage_text(&self.label, self.chunk)
+    }
+}
+
+/// 每个阶段在总进度里的权重（百分点，起点、跨度）。
+///
+/// 解码（含规划 / 热词 / 加载识别模型）共 5%，转写 70%，时间轴（含加载模型）20%，
+/// 写出 5%。权重来自固定表，不从语言标签猜；没有 chunk 的阶段只占住起点。
+const STAGE_WEIGHTS: &[(&str, f32, f32)] = &[
+    ("converting", 0.0, 1.0),
+    ("planning", 1.0, 1.0),
+    ("rough_transcribing", 2.0, 1.0),
+    ("loading_asr", 3.0, 2.0),
+    ("transcribing", 5.0, 70.0),
+    ("loading_aligner", 75.0, 2.0),
+    ("aligning", 77.0, 18.0),
+    ("exporting", 95.0, 5.0),
+];
+
+fn stage_band(stage: &str) -> Option<(f32, f32)> {
+    STAGE_WEIGHTS
+        .iter()
+        .find(|(key, _, _)| *key == stage)
+        .map(|(_, base, span)| (*base, *span))
+}
+
+/// 阶段键与 chunk → 这一帧的比例（0..=1）。未知阶段没有可靠信息，返回 None。
+fn fraction_for(stage: &str, chunk: Option<(usize, usize)>) -> Option<f32> {
+    let (base, span) = stage_band(stage)?;
+    let within = match chunk {
+        Some((done, total)) if total > 0 => (done.min(total) as f32 / total as f32).clamp(0.0, 1.0),
+        _ => 0.0,
+    };
+    Some(((base + span * within) / 100.0).clamp(0.0, 1.0))
+}
+
+/// 单调推进的整体比例：未知阶段不提供新信息，保留上一次的值。
+fn progress_fraction(
+    current: Option<f32>,
+    stage: &str,
+    chunk: Option<(usize, usize)>,
+) -> Option<f32> {
+    let Some(next) = fraction_for(stage, chunk) else {
+        return current;
+    };
+    Some(current.unwrap_or(0.0).max(next))
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct BatchState {
     pub(super) ok: usize,
@@ -72,6 +160,7 @@ impl Default for RunnerState {
             halt_release: false,
             running_id: None,
             progress: None,
+            fraction: None,
             batch: None,
             run_started: None,
         }
@@ -85,7 +174,9 @@ pub(crate) struct RunnerState {
     /// 「全部停止」也要把显存还回去，但得等正在跑的那条真正收尾——不能边跑边抽。
     halt_release: bool,
     running_id: Option<String>,
-    progress: Option<String>,
+    progress: Option<RunProgress>,
+    /// 这一趟已经确认的最高比例，只升不降。
+    fraction: Option<f32>,
     batch: Option<BatchState>,
     run_started: Option<Instant>,
 }
@@ -151,8 +242,22 @@ impl RunnerState {
         self.resident
     }
 
-    pub(crate) fn progress(&self) -> Option<&str> {
-        self.progress.as_deref()
+    pub(crate) fn progress(&self) -> Option<String> {
+        self.progress.as_ref().map(RunProgress::text)
+    }
+
+    pub(crate) fn fraction(&self) -> Option<f32> {
+        self.fraction
+    }
+
+    /// 剩余时间按整趟已用时间算，和任务卡片/历史的口径一致。
+    pub(crate) fn remaining(&self) -> Option<Duration> {
+        let fraction = self.fraction?;
+        if !(0.15..1.0).contains(&fraction) {
+            return None;
+        }
+        let progress = self.progress.as_ref()?;
+        progress.remaining(fraction, Instant::now())
     }
 
     /// 本轮队列任务的整体进度 `(current, total)`（1-based：`1/10`、`2/10`…）。
@@ -204,7 +309,12 @@ impl RunnerState {
         } else {
             self.session.request_cancel();
             self.halt_release = true;
-            self.progress = Some(crate::i18n::t(L::TASK_STOPPING).to_owned());
+            self.progress = Some(RunProgress::new(
+                crate::i18n::t(L::TASK_STOPPING).to_owned(),
+                "unknown",
+                None,
+                self.run_started.unwrap_or_else(Instant::now),
+            ));
         }
         queue.reset_queued_to_pending();
         self.batch = None;
@@ -331,7 +441,13 @@ impl RunnerState {
         }
         self.running_id = Some(id.to_owned());
         self.run_started = Some(Instant::now());
-        self.progress = Some(crate::i18n::t(L::TASK_PREPARING).to_owned());
+        self.progress = Some(RunProgress::new(
+            crate::i18n::t(L::TASK_PREPARING).to_owned(),
+            "unknown",
+            None,
+            self.run_started.unwrap_or_else(Instant::now),
+        ));
+        self.fraction = None;
         if let Some(t) = queue.find_task_mut(id) {
             t.status = TaskStatus::Processing;
             t.interrupted = false;
@@ -363,7 +479,12 @@ impl RunnerState {
         let mut effects = AppEffects::notify().with_save_queue();
         if self.running_id.as_deref() == Some(id) || status == Some(TaskStatus::Processing) {
             if self.session.request_cancel() {
-                self.progress = Some(crate::i18n::t(L::TASK_STOPPING).to_owned());
+                self.progress = Some(RunProgress::new(
+                    crate::i18n::t(L::TASK_STOPPING).to_owned(),
+                    "unknown",
+                    None,
+                    self.run_started.unwrap_or_else(Instant::now),
+                ));
             }
         } else if status == Some(TaskStatus::Queued) {
             if let Some(t) = queue.find_task_mut(id) {
@@ -424,12 +545,30 @@ impl RunnerState {
         tx: &Sender<Msg>,
     ) -> (Option<RunCompletion>, AppEffects) {
         match event {
-            RunEvent::Stage { label, chunk } => {
-                self.progress = Some(crate::app::worker::stage_text(&label, chunk));
+            RunEvent::Stage {
+                stage,
+                label,
+                chunk,
+            } => {
+                let next = RunProgress::new(
+                    label,
+                    stage,
+                    chunk,
+                    self.run_started.unwrap_or_else(Instant::now),
+                );
+                self.fraction = progress_fraction(self.fraction, stage, chunk);
+                self.progress = Some(next);
                 (None, AppEffects::notify())
             }
             RunEvent::Notice { text } => {
-                self.progress = Some(text.clone());
+                let mut progress = self.progress.take().unwrap_or(RunProgress::new(
+                    text.clone(),
+                    "unknown",
+                    None,
+                    self.run_started.unwrap_or_else(Instant::now),
+                ));
+                progress.label = text.clone();
+                self.progress = Some(progress);
                 (None, AppEffects::notice(Notice::info(text)))
             }
             RunEvent::Timing { label, ms } => {
@@ -520,6 +659,7 @@ impl RunnerState {
     ) -> AppEffects {
         self.running_id = None;
         self.progress = None;
+        self.fraction = None;
         if std::mem::take(&mut self.halt_release) {
             if let Some(worker) = self.worker.as_ref() {
                 worker.release();
@@ -552,8 +692,22 @@ impl OneAsrApp {
         self.runner.resident()
     }
 
-    pub(crate) fn progress(&self) -> Option<&str> {
+    pub(crate) fn progress(&self) -> Option<String> {
         self.runner.progress()
+    }
+
+    pub(crate) fn progress_fraction(&self) -> Option<f32> {
+        self.runner.fraction()
+    }
+
+    pub(crate) fn remaining_estimate(&self) -> Option<Duration> {
+        self.runner.remaining()
+    }
+
+    /// 当前显示的（已平滑的）进度比例，供进度条与批次汇总共用。
+    pub(crate) fn displayed_fraction(&self, cx: &App) -> Option<f32> {
+        let tween = self.progress_tween.as_ref()?;
+        Some(tween.value(cx.background_executor().now()).clamp(0.0, 1.0))
     }
 
     pub(crate) fn batch_progress(&self) -> Option<(usize, usize)> {
@@ -715,6 +869,75 @@ mod tests {
     }
 
     #[test]
+    fn stage_fraction_uses_stable_keys_and_is_monotonic() {
+        let mut fraction = None;
+        let sequence = [
+            ("converting", Some((1, 2)), 0.005),
+            ("planning", None, 0.01),
+            ("transcribing", Some((1, 4)), 0.225),
+            ("transcribing", Some((3, 4)), 0.575),
+            // 阶段内 chunk 回退时也要守住已展示过的最高值。
+            ("transcribing", Some((1, 4)), 0.575),
+            ("aligning", Some((1, 2)), 0.86),
+            ("exporting", None, 0.95),
+        ];
+        let mut previous = -1.0;
+        for (stage, chunk, expected) in sequence {
+            let next = super::progress_fraction(fraction, stage, chunk);
+            assert!(next.is_some(), "已知阶段必须给出比例：{stage}");
+            let value = next.unwrap();
+            assert!(
+                value >= previous,
+                "比例不能回退：{stage} {previous} → {value}"
+            );
+            assert!(
+                (value - expected).abs() < 1e-4,
+                "{stage} 期望 {expected}，实际 {value}"
+            );
+            previous = value;
+            fraction = next;
+        }
+        assert_eq!(fraction, Some(0.95));
+    }
+
+    #[test]
+    fn unknown_stage_keeps_the_last_known_fraction() {
+        let known = super::progress_fraction(None, "transcribing", Some((1, 2)));
+        assert_eq!(known, Some(0.4));
+        assert_eq!(
+            super::progress_fraction(known, "brand_new_stage", Some((9, 10))),
+            known,
+            "未知阶段不该覆盖已知比例"
+        );
+        assert_eq!(
+            super::progress_fraction(None, "brand_new_stage", Some((9, 10))),
+            None,
+            "还没任何已知阶段时，未知阶段不能凭空造出比例"
+        );
+    }
+
+    #[test]
+    fn stage_text_keeps_the_existing_display_format() {
+        let progress = super::RunProgress::new(
+            "转写".into(),
+            "transcribing",
+            Some((2, 5)),
+            std::time::Instant::now(),
+        );
+        assert_eq!(progress.text(), "转写 2/5");
+        let now = std::time::Instant::now();
+        let elapsed = std::time::Duration::from_secs(10);
+        let progress = super::RunProgress {
+            stage_started: now - elapsed,
+            run_started: now - elapsed,
+            ..progress
+        };
+        let remaining = progress.remaining(0.25, now).expect("25% 应给出估计");
+        assert_eq!(remaining, elapsed * 3);
+        assert!(progress.remaining(0.14, now).is_none());
+    }
+
+    #[test]
     fn stale_job_events_are_dropped_by_the_session() {
         let mut session = JobSession::new();
         let first = session.try_start("t1").expect("start");
@@ -730,6 +953,7 @@ mod tests {
             session.on_job_event(
                 first.job_id,
                 &RunEvent::Stage {
+                    stage: oneasr_core::AsrStage::Transcribing.key(),
                     label: "x".into(),
                     chunk: None,
                 }

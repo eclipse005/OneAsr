@@ -81,6 +81,8 @@ impl JobSpec {
 #[derive(Debug, Clone)]
 pub enum RunEvent {
     Stage {
+        /// 与界面语言无关的阶段键，来自 `AsrStage::key()`；进度条按它算权重。
+        stage: &'static str,
         label: String,
         chunk: Option<(usize, usize)>,
     },
@@ -244,6 +246,7 @@ impl JobExecutor for CoreExecutor {
                 if changed {
                     last = Some((update.stage, mark));
                     emit(RunEvent::Stage {
+                        stage: update.stage.key(),
                         label: update.stage.label(oneasr_core::i18n::ui_lang()).to_owned(),
                         chunk: mark,
                     });

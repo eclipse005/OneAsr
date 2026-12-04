@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const DUR_MICRO: Duration = Duration::from_millis(120);
 
@@ -38,6 +38,52 @@ fn cubic(p1: f32, p2: f32, u: f32) -> f32 {
 
 pub fn enter(duration: Duration) -> gpui_kit::Animation {
     gpui_kit::Animation::new(duration).with_easing(move |t| bezier(EASE_OUT, t))
+}
+
+/// 可打断的数值补间：进度条每次收到新目标都从当前采样值继续，
+/// 时长和曲线统一取这里的 token，业务层不写裸字面量。
+#[derive(Debug, Clone)]
+pub struct Tween {
+    from: f32,
+    to: f32,
+    started: Instant,
+}
+
+impl Tween {
+    /// `now` 由调用方传入：渲染侧用 GPUI executor 的时钟（测试时可注入假时钟），
+    /// 不在内部直接读 `Instant::now()`，否则两端时钟不一致会把补间卡在起点。
+    pub fn new(value: f32, now: Instant) -> Self {
+        Self {
+            from: value,
+            to: value,
+            started: now,
+        }
+    }
+
+    /// 目标变化时从当前值重新起步，避免进度条回退或重头补间。
+    pub fn retarget(&mut self, to: f32, now: Instant) {
+        let from = self.value(now);
+        self.from = from;
+        self.to = to;
+        self.started = now;
+    }
+
+    pub fn value(&self, now: Instant) -> f32 {
+        let elapsed = now.saturating_duration_since(self.started);
+        let t = elapsed.as_secs_f32() / DUR_LAYER.as_secs_f32();
+        let t = t.clamp(0.0, 1.0);
+        self.from + (self.to - self.from) * bezier(EASE_OUT, t)
+    }
+
+    pub fn is_running(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.started) < DUR_LAYER
+    }
+}
+
+/// gpui-kit 的 `Progress::value` 走 0..=100；这里只做 0..=1 → 百分数的换算。
+/// 与 `ui::progress_percent`（下载进度的 u32 → f32）量纲不同，故另起名字。
+pub fn fraction_percent(fraction: f32) -> f32 {
+    fraction.clamp(0.0, 1.0) * 100.0
 }
 
 pub fn enter_after(duration: Duration, delay: Duration) -> gpui_kit::Animation {
@@ -83,6 +129,46 @@ mod tests {
         assert_eq!((a.easing)(0.0), 0.0);
         assert_eq!((a.easing)(0.1), 0.0);
         assert!(((a.easing)(1.0) - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn tween_is_monotonic_and_can_be_retargeted_midflight() {
+        let start = Instant::now();
+        let mut tween = Tween::new(0.0, start);
+        tween.retarget(1.0, start);
+        let mut previous = tween.value(start);
+        for i in 1..=10 {
+            let now = start + DUR_LAYER * i / 10;
+            let value = tween.value(now);
+            assert!(value >= previous, "补间不能回退：{previous} → {value}");
+            if i == 3 {
+                // EASE_OUT 在前段明显快于线性；常量退化成线性时这里必须变红。
+                assert!(
+                    value > 0.55,
+                    "补间必须走 motion::EASE_OUT，实际 t=0.3 时仅 {value}"
+                );
+            }
+            previous = value;
+        }
+        assert!((tween.value(start + DUR_LAYER) - 1.0).abs() < 1e-3);
+        assert!(!tween.is_running(start + DUR_LAYER));
+
+        // 半途改目标：新曲线从当前采样值出发，不从 0 重来。
+        let halfway = start + DUR_LAYER / 2;
+        let mut tween = Tween::new(0.0, start);
+        tween.retarget(1.0, start);
+        let sampled = tween.value(halfway);
+        tween.retarget(0.6, halfway);
+        assert!((tween.value(halfway) - sampled).abs() < 1e-4);
+        assert!((tween.value(halfway + DUR_LAYER) - 0.6).abs() < 1e-3);
+    }
+
+    #[test]
+    fn fraction_percent_maps_fraction_to_gpui_kit_scale() {
+        assert_eq!(fraction_percent(0.0), 0.0);
+        assert_eq!(fraction_percent(0.4), 40.0);
+        assert_eq!(fraction_percent(1.0), 100.0);
+        assert_eq!(fraction_percent(1.5), 100.0);
     }
 
     #[test]

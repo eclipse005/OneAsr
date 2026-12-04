@@ -1177,6 +1177,34 @@ pub fn status_running(current: usize, total: usize) -> String {
     status_running_in(ui_lang(), current, total)
 }
 
+/// 剩余时间的粗粒度文案：只取整分钟，避免每秒跳数字。
+/// `None` 表示还没到 15% 或已经完成，调用方不该显示任何估计。
+pub fn remaining_in(lang: UiLang, remaining: std::time::Duration) -> Option<String> {
+    let secs = remaining.as_secs();
+    match lang {
+        UiLang::Zh => {
+            if secs < 60 {
+                Some("剩余不到 1 分钟".to_owned())
+            } else {
+                let mins = (secs + 30) / 60;
+                Some(format!("约 {mins} 分钟"))
+            }
+        }
+        UiLang::En => {
+            if secs < 60 {
+                Some("under 1 min left".to_owned())
+            } else {
+                let mins = (secs + 30) / 60;
+                Some(format!("about {mins} min left"))
+            }
+        }
+    }
+}
+
+pub fn remaining(remaining: std::time::Duration) -> Option<String> {
+    remaining_in(ui_lang(), remaining)
+}
+
 pub fn update_current(version: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{} {version}", t(L::UPDATE_CURRENT)),
@@ -1786,6 +1814,31 @@ mod tests {
                 UiLang::En => unreachable!(),
             },
             "7 秒"
+        );
+    }
+
+    #[test]
+    fn remaining_time_formatter_is_bilingual_and_coarse() {
+        use std::time::Duration;
+        assert_eq!(
+            remaining_in(UiLang::Zh, Duration::from_secs(35)),
+            Some("剩余不到 1 分钟".to_owned())
+        );
+        assert_eq!(
+            remaining_in(UiLang::En, Duration::from_secs(35)),
+            Some("under 1 min left".to_owned())
+        );
+        assert_eq!(
+            remaining_in(UiLang::Zh, Duration::from_secs(96)),
+            Some("约 2 分钟".to_owned())
+        );
+        assert_eq!(
+            remaining_in(UiLang::En, Duration::from_secs(96)),
+            Some("about 2 min left".to_owned())
+        );
+        assert_eq!(
+            remaining_in(UiLang::En, Duration::from_secs(60)),
+            Some("about 1 min left".to_owned())
         );
     }
 

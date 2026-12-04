@@ -426,16 +426,49 @@ fn detail_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl
     if task.status == TaskStatus::Processing {
         let label = app
             .progress()
-            .map(ToOwned::to_owned)
             .unwrap_or_else(|| t(L::TASK_RUNNING).to_owned());
-        panel = panel
-            .child(detail_section(t(L::QUEUE_PROGRESS), label.clone(), ink))
-            .child(
-                Progress::new("queue-detail-progress")
-                    .loading(true)
-                    .w_full()
-                    .accessibility_label(label),
-            );
+        let fraction = app.displayed_fraction(cx);
+        // 状态文字沿用原有 stage_text 口径，不在这里插入百分比。
+        let progress_label = label.clone();
+        panel = panel.child(detail_section_custom(
+            t(L::QUEUE_PROGRESS),
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(space::S2))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(fs::BODY))
+                        .text_color(ink.fg)
+                        .child(progress_label),
+                )
+                .children(
+                    app.remaining_estimate()
+                        .and_then(crate::i18n::remaining)
+                        .map(|text| {
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(fs::META))
+                                .text_color(ink.muted)
+                                .font_features(crate::design::tabular())
+                                .child(text)
+                        }),
+                ),
+            ink,
+        ));
+        let mut bar = Progress::new("queue-detail-progress")
+            .w_full()
+            .accessibility_label(label);
+        bar = match fraction {
+            Some(value) => bar.value(crate::design::motion::fraction_percent(value)),
+            None => bar.loading(true),
+        };
+        panel = panel.child(bar);
     }
 
     panel.child(
@@ -495,6 +528,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         .id(ElementId::Name(format!("row-{}", task.id).into()))
         .h(px(size::ROW_2))
         .w_full()
+        .relative()
         .flex()
         .items_center()
         .gap(px(space::S3))
@@ -506,6 +540,21 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         .aria_label(format!("{} · {status}", task.name))
         .accessibility_id(format!("task-{}", task.id))
         .aria_selected(selected)
+        .when(task.status == TaskStatus::Processing, |this| {
+            let fraction = app
+                .displayed_fraction(cx)
+                .map(crate::design::motion::fraction_percent)
+                .unwrap_or(0.0);
+            this.child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .h(px(2.0))
+                    .w(relative(fraction / 100.0))
+                    .bg(ink.accent),
+            )
+        })
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             cx.stop_propagation();
             this.select(&id, cx);

@@ -237,6 +237,11 @@ pub(crate) struct OneAsrApp {
     /// 底栏当前打开的模型切换浮层："asr" / "align"。
     pub(crate) engine_menu: Option<String>,
 
+    /// 进度条显示值：目标来自 runner，实际值由 Tween 平滑跟随。
+    pub(crate) progress_tween: Option<crate::design::motion::Tween>,
+    /// 该补间所跟随的目标比例，None 表示这一趟还没有已知进度。
+    pub(crate) progress_target: Option<f32>,
+
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
 }
@@ -370,6 +375,8 @@ impl OneAsrApp {
             transcript_guide_drag: None,
             lang_picker: None,
             engine_menu: None,
+            progress_tween: None,
+            progress_target: None,
             tx,
             rx,
         };
