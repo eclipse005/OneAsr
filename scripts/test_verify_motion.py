@@ -20,12 +20,14 @@ SCRIPTS = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 from _verify_common import utf8_when_redirected  # noqa: E402
 _spec = importlib.util.spec_from_file_location("verify_motion_under_test", SCRIPTS / "verify-motion.py")
+assert _spec is not None and _spec.loader is not None, "读不到 verify-motion.py"
 v = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(v)
 
 RS = """pub const DUR_KEYBOARD: Duration = Duration::from_millis(0);
 pub const DUR_MICRO: Duration = Duration::from_millis(120);
 pub const DUR_ROW_ENTER: Duration = Duration::from_millis(140);
+pub const DELAY_HOVER_OPEN: Duration = Duration::from_millis(400);
 pub const EASE_OUT: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);
 pub const SPRING_NAV: (f32, f32, f32) = (520.0, 34.0, 1.0);
 """
@@ -33,6 +35,7 @@ pub const SPRING_NAV: (f32, f32, f32) = (520.0, 34.0, 1.0);
 MD = """| `DUR_KEYBOARD` | **0 ms** | 键盘 |
 | `DUR_MICRO` | 120 ms | 悬停 |
 | `DUR_ROW_ENTER` | 140 ms | 行到达 |
+| `DELAY_HOVER_OPEN` | 400 ms | 悬停卡打开 |
 | `EASE_OUT` | 曲线 | 进场 |
 | `SPRING_NAV` | (520, 34, 1.0) | 指示器 |
 """
@@ -80,6 +83,13 @@ def main() -> int:
         md=MD.replace("| `DUR_MICRO` | 120 ms | 悬停 |\n", ""),
     )
     case("文档值写错 → 红", "代码 120ms，文档 200ms", md=MD.replace("120 ms", "200 ms"))
+    # 延迟是第二张表（§2.2），同样要逐行对上：漏一行就等于新 token 没人对账。
+    case(
+        "延迟 token 少一行文档 → 红",
+        "DELAY_HOVER_OPEN 在 motion.md",
+        md=MD.replace("| `DELAY_HOVER_OPEN` | 400 ms | 悬停卡打开 |\n", ""),
+    )
+    case("延迟 token 值写错 → 红", "代码 400ms，文档 300ms", md=MD.replace("400 ms", "300 ms"))
     case("文档整个读不到 → 红（不静默放行）", "读不到 motion.md", missing_md=True)
     case(
         "业务层裸写毫秒 → 红",
@@ -108,7 +118,7 @@ def main() -> int:
         "没有 motion::enter",
         ui_a=UI_A.replace("crate::design::motion::enter(crate::design::motion::DUR_ROW_ENTER)", "make_animation()"),
     )
-    print("verify-motion 自测全绿（9 条，含断骨验证）")
+    print("verify-motion 自测全绿（11 条，含断骨验证）")
     return 0
 
 

@@ -49,7 +49,8 @@ pub(crate) fn facts_with_timing(
         crate::app::task::realtime_factor_label(media_sec, total_ms, oneasr_core::i18n::ui_lang());
     let card = HoverCard::new(ElementId::Name(format!("timing-{id}").into()))
         .anchor(Anchor::TopLeft)
-        .open_delay(motion::DUR_MICRO)
+        .open_delay(motion::DELAY_HOVER_OPEN)
+        .close_delay(motion::DELAY_HOVER_CLOSE)
         .trigger(
             div()
                 .text_color(ink.muted)

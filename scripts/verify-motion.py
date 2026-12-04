@@ -8,7 +8,7 @@
 规范成了纸面文章。单测守的是"常量自身合法"，守不住"有没有被用"。
 
 三道检查：
-  1. motion.rs 的 DUR_* 与 docs/design/motion.md §2.1 表格逐行同名同值；
+  1. motion.rs 的 DUR_* / DELAY_* 与 docs/design/motion.md §2.1 / §2.2 表格逐行同名同值；
   2. UI 层不许裸写 Duration::from_millis / ease_in( / cubic_bezier( 字面量
      （时长与曲线只能来自 motion.rs，否则两处真相迟早分叉）；
   3. UI 层必须至少两个文件引用 motion::，且真的出现 with_animation / motion::enter
@@ -35,10 +35,10 @@ MOTION_RS = ROOT / "crates" / "oneasr" / "src" / "design" / "motion.rs"
 MOTION_MD = ROOT / "docs" / "design" / "motion.md"
 UI_DIR = ROOT / "crates" / "oneasr" / "src" / "ui"
 
-DUR_RE = re.compile(r"pub const (DUR_\w+): Duration = Duration::from_millis\((\d+)\);")
+DUR_RE = re.compile(r"pub const ((?:DUR|DELAY)_\w+): Duration = Duration::from_millis\((\d+)\);")
 EASE_RE = re.compile(r"pub const (EASE_\w+): \(f32, f32, f32, f32\) = \(([^)]+)\);")
 SPRING_RE = re.compile(r"pub const (SPRING_\w+): \(f32, f32, f32\) = \(([^)]+)\);")
-MD_DUR_RE = re.compile(r"\|\s*`(DUR_\w+)`\s*\|\s*\*{0,2}(\d+)\s*ms\*{0,2}\s*\|")
+MD_DUR_RE = re.compile(r"\|\s*`((?:DUR|DELAY)_\w+)`\s*\|\s*\*{0,2}(\d+)\s*ms\*{0,2}\s*\|")
 BARE_MS_RE = re.compile(r"Duration::from_millis\(")
 BARE_CURVE_RE = re.compile(r"\b(?:ease_in|cubic_bezier)\(")
 
@@ -58,17 +58,20 @@ def scan(motion_rs: pathlib.Path, motion_md: pathlib.Path, ui_dir: pathlib.Path)
     md = _read(motion_md, problems)
 
     # 1. 常量 ↔ 文档：双向都要对得上（多一个常量、少一行文档都算失败）。
-    code_dur = dict((name, int(ms)) for name, ms in DUR_RE.findall(rs))
-    doc_dur = dict((name, int(ms)) for name, ms in MD_DUR_RE.findall(md))
+    # 时长与延迟是两类 token，但都是 Duration::from_millis 常量、都要在文档表里
+    # 有同名同值的一行，所以共用一套正则；上限（≤300 ms）只对 DUR_* 成立，
+    # 那条断言在 motion.rs 的单测里，不在这个门禁里。
+    code_dur = {name: int(ms) for name, ms in DUR_RE.findall(rs)}
+    doc_dur = {name: int(ms) for name, ms in MD_DUR_RE.findall(md)}
     for name, ms in sorted(code_dur.items()):
         if name not in doc_dur:
-            problems.append(f"{name} 在 motion.md §2.1 里没有对应行")
+            problems.append(f"{name} 在 motion.md 的常量表里没有对应行")
         elif doc_dur[name] != ms:
             problems.append(f"{name}：代码 {ms}ms，文档 {doc_dur[name]}ms")
     for name in sorted(set(doc_dur) - set(code_dur)):
-        problems.append(f"motion.md §2.1 写了 {name}，代码里没有")
+        problems.append(f"motion.md 的常量表里写了 {name}，代码里没有")
     if not code_dur:
-        problems.append("motion.rs 里没解析到任何 DUR_* 常量（正则或文件结构变了？）")
+        problems.append("motion.rs 里没解析到任何 DUR_* / DELAY_* 常量（正则或文件结构变了？）")
 
     # 曲线与弹簧：文档里至少要有同名条目，值由 motion.rs 的单测守。
     md_names = set(re.findall(r"`((?:EASE|SPRING)_\w+)`", md))

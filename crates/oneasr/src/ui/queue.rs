@@ -759,7 +759,8 @@ fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElem
 
     HoverCard::new(ElementId::Name(format!("err-{}", task.id).into()))
         .anchor(Anchor::TopLeft)
-        .open_delay(motion::DUR_MICRO)
+        .open_delay(motion::DELAY_HOVER_OPEN)
+        .close_delay(motion::DELAY_HOVER_CLOSE)
         .trigger(content)
         .child(
             div()

@@ -152,11 +152,8 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> imp
     } else {
         screen.nav_label().to_owned()
     };
-    let anim_id = ElementId::Name(format!("nav-{}", screen.nav_id()).into());
-    let from_bg = if active { ink.bg } else { ink.accent_soft };
-    let to_bg = if active { ink.accent_soft } else { ink.bg };
 
-    let item = div()
+    let mut item = div()
         .id(ElementId::Name(format!("nav-{}", screen.nav_id()).into()))
         .relative()
         .h(px(size::NAV_ROW))
@@ -173,7 +170,7 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> imp
         .accessibility_id(format!("nav-{}", screen.nav_id()))
         .aria_selected(active)
         .tab_index(0)
-        .border_1()
+        .border(px(NAV_ROW_BORDER))
         .border_color(gpui_kit::transparent_black())
         .focus_visible(|style| style.bg(ink.accent_soft).border_color(ink.accent))
         .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
@@ -181,7 +178,30 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> imp
                 this.go_screen(screen, window, cx);
             }
         }))
-        .gap(px(space::S2))
+        .gap(px(space::S2));
+
+    // 选中底色是行内单独一层：只有新选中的那一项挂 `with_animation`（未选中项
+    // 不挂，启动时不会整列从 accent_soft 淡回底色），而且它每次切回来都重新挂载、
+    // 从 0 再播一遍。层是绝对定位的叶子，不进全局元素 ID 路径 —— 把动画包在整项
+    // 外面的话，切页换动画 ID 会连带换掉这一项的元素路径，焦点跟着丢。
+    if let Some(anim_id) = nav_anim_spec(active, screen.nav_id()) {
+        item = item.child(
+            div()
+                .absolute()
+                .left(px(-NAV_ROW_BORDER))
+                .top(px(-NAV_ROW_BORDER))
+                .right(px(-NAV_ROW_BORDER))
+                .bottom(px(-NAV_ROW_BORDER))
+                .rounded(px(radius::CONTROL))
+                .with_animation(
+                    ElementId::Name(anim_id.into()),
+                    motion::enter(motion::DUR_MICRO),
+                    move |this, p| this.bg(ink.accent_soft.alpha(p)),
+                ),
+        );
+    }
+
+    let item = item
         .child(
             Icon::new(screen_icon(screen))
                 .with_size(CompSize::Size(px(size::NAV_ICON)))
@@ -198,7 +218,7 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> imp
         item.hover(|s| s.bg(ink.hover))
     };
 
-    let item = if missing_model {
+    if missing_model {
         item.child(
             div()
                 .absolute()
@@ -209,11 +229,23 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> imp
         )
     } else {
         item
-    };
+    }
+}
 
-    item.with_animation(anim_id, motion::enter(motion::DUR_MICRO), move |this, p| {
-        this.bg(from_bg.blend(to_bg.alpha(p)))
-    })
+/// 导航行的常驻边框宽度（`border(px(NAV_ROW_BORDER))`）。选中底色层是绝对定位的，
+/// 它的包含块是行的内边距盒（边框以内），所以要把这个宽度反向外扩出去，
+/// 底色才和整行同尺寸（也就是改动前 `bg` 直接画在整行上的样子）。
+const NAV_ROW_BORDER: f32 = 1.0;
+
+/// 导航项选中底色的动画 ID：只有选中项返回 `Some`，未选中项返回 `None` ——
+/// 调用方据此决定挂不挂 `with_animation`。
+///
+/// 动画 ID 必须带上选中态（`-on`）：gpui 的 `AnimationElement` 用元素 ID 记起始
+/// 时间（`gpui-pre/src/elements/animation.rs` 的 `AnimationState::start`），同一个 ID
+/// 只在挂载时播一次。未选中时不挂、选中时换到 `-on`，它就会在每次激活时重新挂载，
+/// 从 0 播一遍。
+fn nav_anim_spec(active: bool, nav_id: &str) -> Option<String> {
+    active.then(|| format!("nav-{nav_id}-on"))
 }
 
 pub fn status_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
@@ -690,8 +722,33 @@ fn engine_row(
 
 #[cfg(test)]
 mod tests {
-    use super::status_anim_spec;
+    use super::{nav_anim_spec, status_anim_spec};
     use crate::app::Notice;
+
+    #[test]
+    fn only_the_active_nav_item_carries_an_animation() {
+        assert_eq!(
+            nav_anim_spec(false, "stats"),
+            None,
+            "未选中项不能挂动画：gpui 会从挂载时开始播，启动时整列导航从 accent_soft 淡回底色"
+        );
+
+        let active = nav_anim_spec(true, "stats").expect("选中项必须播动画");
+        // 未选中项用的就是元素自己的 ID（`nav-{id}`）且不挂动画；选中项的动画 ID
+        // 不能与任何一项的这个 ID 相同 —— 撞了就会被当成同一个元素，不再重播。
+        for screen in crate::ui::Screen::ALL {
+            assert_ne!(
+                active,
+                format!("nav-{}", screen.nav_id()),
+                "动画 ID 与元素 ID 撞了就只在挂载时播一次"
+            );
+        }
+        assert_ne!(
+            active,
+            nav_anim_spec(true, "queue").expect("选中项必须播动画"),
+            "不同页面各自一个动画 ID"
+        );
+    }
 
     #[test]
     fn live_download_notices_keep_a_stable_animation_id() {

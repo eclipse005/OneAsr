@@ -8,6 +8,14 @@ pub const DUR_LAYER: Duration = Duration::from_millis(240);
 
 pub const STAGGER_STATS: Duration = Duration::from_millis(20);
 
+/// 悬停卡的打开延迟。它不归 300 ms 的动画上限管：它要明显**长于**任何进场时长，
+/// 鼠标纵向扫过一列触发点时卡片才不会一个接一个弹出来（复用 `DUR_MICRO` 时
+/// 120 ms 几乎等于没有延迟）。
+pub const DELAY_HOVER_OPEN: Duration = Duration::from_millis(400);
+
+/// 悬停卡的关闭延迟。留出指针从触发点移到卡片上的时间，又不能让卡片黏着鼠标。
+pub const DELAY_HOVER_CLOSE: Duration = Duration::from_millis(100);
+
 pub const EASE_OUT: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);
 
 pub fn bezier(p: (f32, f32, f32, f32), t: f32) -> f32 {
@@ -119,6 +127,20 @@ mod tests {
                 d
             );
         }
+    }
+
+    #[test]
+    fn hover_delays_outlast_every_animation() {
+        for (name, d) in UI_DURATIONS {
+            assert!(
+                DELAY_HOVER_OPEN > *d,
+                "DELAY_HOVER_OPEN = {DELAY_HOVER_OPEN:?} 不长于 {name} = {d:?}：那样卡片会在鼠标扫过时照样弹出来",
+            );
+        }
+        assert!(
+            DELAY_HOVER_OPEN > DELAY_HOVER_CLOSE,
+            "打开延迟必须比关闭延迟长，否则卡片会自己闪一下"
+        );
     }
 
     #[test]

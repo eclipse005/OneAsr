@@ -803,7 +803,8 @@ fn title_with_info_key(
 ) -> HoverCard {
     let info_ink = *ink;
     HoverCard::new(ElementId::Name(key.into()))
-        .open_delay(crate::design::motion::DUR_POPOVER)
+        .open_delay(crate::design::motion::DELAY_HOVER_OPEN)
+        .close_delay(crate::design::motion::DELAY_HOVER_CLOSE)
         .anchor(Anchor::TopLeft)
         .trigger(
             div()

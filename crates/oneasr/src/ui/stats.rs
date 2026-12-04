@@ -757,6 +757,8 @@ fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink) -> Div {
             };
             col = col.child(
                 HoverCard::new(ElementId::Name(format!("heat-hover-{cell_key}").into()))
+                    .open_delay(motion::DELAY_HOVER_OPEN)
+                    .close_delay(motion::DELAY_HOVER_CLOSE)
                     .trigger(
                         div()
                             .id(ElementId::Name(format!("heat-{cell_key}").into()))
