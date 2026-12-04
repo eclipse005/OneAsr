@@ -28,6 +28,20 @@ pub const ASR_BATCH_DEFAULT: usize = 1;
 /// 默认主题 ID，与 GUI 的 `design::theme::DEFAULT_THEME_ID` 保持一致。
 pub const DEFAULT_THEME_ID: &str = "celadon";
 
+/// 动态效果的三态。默认是 `system`：跟随系统辅助功能设置，
+pub const MOTION_SYSTEM: &str = "system";
+pub const MOTION_ON: &str = "on";
+pub const MOTION_OFF: &str = "off";
+
+/// 白名单归一：认不出的值一律回 `system`（与 `ui_language` 同一套写法）。
+pub fn normalize_motion(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "always" => MOTION_ON.into(),
+        "off" | "false" | "never" | "reduce" => MOTION_OFF.into(),
+        _ => MOTION_SYSTEM.into(),
+    }
+}
+
 pub const CHUNK_TARGET_PRESETS: &[(u32, &str)] = &[
     (30, "30"),
     (60, "60"),
@@ -148,6 +162,11 @@ pub struct Settings {
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
 
+    /// 动态效果三态：`system`（跟随系统）/ `on` / `off`。旧配置没有这个字段时
+    /// 按 `system` 读回——不替用户做决定，也不把已有用户的系统偏好顶掉。
+    #[serde(default = "default_motion_preference")]
+    pub motion: String,
+
     #[serde(default = "default_welcome_done")]
     pub welcome_done: bool,
 
@@ -176,6 +195,10 @@ fn default_max_new_tokens() -> usize {
 
 fn default_ui_language() -> String {
     i18n::UI_LANGUAGE_SYSTEM.into()
+}
+
+fn default_motion_preference() -> String {
+    MOTION_SYSTEM.into()
 }
 
 fn default_theme_id() -> String {
@@ -270,6 +293,7 @@ impl Default for Settings {
             hotword_run: None,
             sound: default_sound(),
             close_to_tray: default_close_to_tray(),
+            motion: default_motion_preference(),
 
             welcome_done: false,
             legacy_ui_sound: None,
@@ -414,6 +438,11 @@ impl Settings {
         if ui_lang != self.ui_language {
             self.ui_language = ui_lang;
             notes.push(format!("invalid ui_language -> {}", self.ui_language));
+        }
+        let motion = normalize_motion(&self.motion);
+        if motion != self.motion {
+            self.motion = motion;
+            notes.push(format!("invalid motion -> {}", self.motion));
         }
         self.chunk_target_seconds = clamp_chunk_target_seconds(self.chunk_target_seconds);
         self.asr_batch = clamp_asr_batch(self.asr_batch);
@@ -579,6 +608,19 @@ impl Settings {
             i18n::UI_LANGUAGE_ZH => i18n::UiLang::Zh,
             i18n::UI_LANGUAGE_EN => i18n::UiLang::En,
             _ => i18n::detect_system_lang(),
+        }
+    }
+
+    /// 生效的动态效果开关。
+    ///
+    /// `system_allows_animations` 是系统“减少动态效果”的反面：刚刚能读到系统偏好
+    /// 就是 `Some`，读不到是 `None`。读不到时按“动”处理（`None` 不能等价于关，
+    /// 那样大多数没动过设置的 Linux 用户会突然拿不到任何动效）。
+    pub fn motion_enabled(&self, system_allows_animations: Option<bool>) -> bool {
+        match normalize_motion(&self.motion).as_str() {
+            MOTION_ON => true,
+            MOTION_OFF => false,
+            _ => system_allows_animations.unwrap_or(true),
         }
     }
 
@@ -1188,6 +1230,63 @@ mod tests {
         let s: Settings = serde_json::from_str("{}").expect("empty settings object");
         assert!(!s.close_to_tray);
         assert!(!Settings::default().close_to_tray);
+    }
+
+    #[test]
+    fn motion_missing_key_defaults_to_system() {
+        // 旧配置里根本没这个字段：读回来必须是「跟随系统」，不能默默改成 on/off。
+        let s: Settings = serde_json::from_str("{}").expect("empty settings object");
+        assert_eq!(s.motion, MOTION_SYSTEM);
+        assert_eq!(Settings::default().motion, MOTION_SYSTEM);
+    }
+
+    #[test]
+    fn motion_round_trips_through_json() {
+        let s: Settings =
+            serde_json::from_str(r#"{"motion":"off"}"#).expect("settings with motion");
+        assert_eq!(s.motion, MOTION_OFF);
+        let text = serde_json::to_string(&s).expect("serialize settings");
+        let back: Settings = serde_json::from_str(&text).expect("deserialize settings");
+        assert_eq!(back.motion, MOTION_OFF);
+    }
+
+    #[test]
+    fn normalize_repairs_bad_motion_preference() {
+        let mut s = Settings {
+            motion: "sometimes".into(),
+            ..Settings::default()
+        };
+        let mut notes = Vec::new();
+        s.normalize_with_notes(&mut notes);
+        assert_eq!(s.motion, MOTION_SYSTEM);
+        assert!(notes.iter().any(|n| n.contains("motion")));
+    }
+
+    #[test]
+    fn normalize_keeps_valid_motion_preference() {
+        let mut s = Settings {
+            motion: MOTION_OFF.into(),
+            ..Settings::default()
+        };
+        let mut notes = Vec::new();
+        s.normalize_with_notes(&mut notes);
+        assert_eq!(s.motion, MOTION_OFF);
+        assert!(!notes.iter().any(|n| n.contains("motion")));
+    }
+
+    #[test]
+    fn motion_policy_follows_system_unless_overridden() {
+        // system：完全听系统的（读不到系统偏好时按「开」，不能让 Linux 上大多数人失移动效）。
+        let mut s = Settings::default();
+        assert!(s.motion_enabled(Some(true)));
+        assert!(!s.motion_enabled(Some(false)));
+        assert!(s.motion_enabled(None), "读不到系统偏好时默认开着");
+
+        // on / off：压过系统。
+        s.motion = MOTION_ON.into();
+        assert!(s.motion_enabled(Some(false)));
+        s.motion = MOTION_OFF.into();
+        assert!(!s.motion_enabled(Some(true)));
     }
 
     #[test]

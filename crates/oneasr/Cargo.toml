@@ -56,3 +56,12 @@ windows = { version = "0.62", default-features = false, features = [
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# 读系统「减弱动态效果」开关要 NSWorkspace。objc2-app-kit 本来就在依赖树里
+# （gpui 与 rfd 都在用 0.3.2），这里只是直接引用并单独开 NSWorkspace 这一个 feature，
+# 不下载任何新 crate；默认 feature 交给别的依赖去开，不在这里重复要一遍。
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSWorkspace",
+] }

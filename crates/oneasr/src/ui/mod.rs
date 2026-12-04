@@ -223,7 +223,7 @@ impl Render for OneAsrApp {
                     .child(chrome::sidebar(self, cx))
                     .child(self.canvas(window, cx)),
             )
-            .child(chrome::status_bar(self, cx))
+            .child(chrome::status_bar(window, self, cx))
             .child(drop_overlay(&ink, self.external_drag_over))
             .into_any_element()
     }

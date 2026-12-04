@@ -351,6 +351,10 @@ pub mod L {
     pub const S_DEFAULT_LANG: Str = Str::new("默认识别语言", "Default source language");
     pub const S_SOUND: Str = Str::new("提示音", "Sounds");
     pub const S_TRAY: Str = Str::new("关闭时隐藏到托盘", "Hide to tray on close");
+    pub const S_MOTION: Str = Str::new("动态效果", "Motion");
+    pub const S_MOTION_SYSTEM: Str = Str::new("跟随系统", "Follow system");
+    pub const S_MOTION_ON: Str = Str::new("开", "On");
+    pub const S_MOTION_OFF: Str = Str::new("关", "Off");
 
     pub const S_OUTPUT_DESC: Str = Str::new(
         "字幕格式、保存位置、排版规则",

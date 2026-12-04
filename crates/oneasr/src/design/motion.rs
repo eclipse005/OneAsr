@@ -1,10 +1,17 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+use gpui_kit::App;
 
 pub const DUR_MICRO: Duration = Duration::from_millis(120);
 
 pub const DUR_POPOVER: Duration = Duration::from_millis(180);
 
 pub const DUR_LAYER: Duration = Duration::from_millis(240);
+
+/// 退场时长。比进场最短的一档还短：进场是"东西出现了，值得看一眼"，
+/// 退场是"它走了"，拖长只会挡住下面该出现的内容。
+pub const DUR_EXIT: Duration = Duration::from_millis(100);
 
 pub const STAGGER_STATS: Duration = Duration::from_millis(20);
 
@@ -17,6 +24,43 @@ pub const DELAY_HOVER_OPEN: Duration = Duration::from_millis(400);
 pub const DELAY_HOVER_CLOSE: Duration = Duration::from_millis(100);
 
 pub const EASE_OUT: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);
+
+/// 退场曲线。进场用 ease-out（先快后慢，像"落地"），退场反过来：先慢后快，
+/// 让人读完最后一眼再消失。
+pub const EASE_IN: (f32, f32, f32, f32) = (0.32, 0.0, 0.67, 0.0);
+
+/// 生效中的「减少动态效果」。
+///
+/// 存静态量而不是 gpui Global：`enter` / `enter_after` / `Tween` / `Presence`
+/// 这些纯助手在渲染路径之外也要读它，手上没有 `App`。App 级的那一份由
+/// `App::set_reduce_motion` 承担（gpui 自己的 `with_animation` 认它），
+/// 两个值只由 `set_reduce_motion` 一处同时写入，不会各走各的。
+static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+
+pub fn reduce_motion() -> bool {
+    REDUCE_MOTION.load(Ordering::Relaxed)
+}
+
+/// 关掉/打开动效的唯一写入点：静态量（纯助手读）与 gpui 的 `App::reduce_motion`
+/// （`with_animation` 读）一起更新。
+pub fn set_reduce_motion(cx: &mut App, reduce: bool) {
+    REDUCE_MOTION.store(reduce, Ordering::Relaxed);
+    cx.set_reduce_motion(reduce);
+}
+
+/// 减少动态效果时的时长一律是 0。
+///
+/// 用到它的地方分两种收尾：`enter` 会把它抬到 1 ms（gpui 拿时长做除数，
+/// 0 会算出 NaN），`Tween` 则直接把采样值短路到终值。
+pub fn effective_duration(dur: Duration, reduce: bool) -> Duration {
+    if reduce { Duration::ZERO } else { dur }
+}
+
+/// 进场动画的真实时长：至少 1 ms。`Animation::new(ZERO)` 在 gpui 里要拿时长做
+/// 除数，所以"关掉动效"不能表达成 0。
+fn animation_duration(dur: Duration, reduce: bool) -> Duration {
+    effective_duration(dur, reduce).max(Duration::from_millis(1))
+}
 
 pub fn bezier(p: (f32, f32, f32, f32), t: f32) -> f32 {
     let (x1, y1, x2, y2) = p;
@@ -45,47 +89,157 @@ fn cubic(p1: f32, p2: f32, u: f32) -> f32 {
 }
 
 pub fn enter(duration: Duration) -> gpui_kit::Animation {
-    gpui_kit::Animation::new(duration).with_easing(move |t| bezier(EASE_OUT, t))
+    gpui_kit::Animation::new(animation_duration(duration, reduce_motion()))
+        .with_easing(move |t| bezier(EASE_OUT, t))
 }
 
-/// 可打断的数值补间：进度条每次收到新目标都从当前采样值继续，
-/// 时长和曲线统一取这里的 token，业务层不写裸字面量。
-#[derive(Debug, Clone)]
+/// 可打断的数值补间：每次收到新目标都从当前采样值继续，时长和曲线统一取这里的
+/// token，业务层不写裸字面量。
+///
+/// 适用场景是"位置/比例这类连续量"：进度条数值、分段控件的选中块。
+/// 一次性的淡入淡出用 `enter` / `Presence`，它们按元素 ID 计起始时刻。
+#[derive(Debug, Clone, Copy)]
 pub struct Tween {
     from: f32,
     to: f32,
-    started: Instant,
+    start: Instant,
+    dur: Duration,
 }
 
 impl Tween {
     /// `now` 由调用方传入：渲染侧用 GPUI executor 的时钟（测试时可注入假时钟），
     /// 不在内部直接读 `Instant::now()`，否则两端时钟不一致会把补间卡在起点。
     pub fn new(value: f32, now: Instant) -> Self {
+        Self::with_duration(value, now, DUR_LAYER)
+    }
+
+    /// `dur` 是**请求**时长：是否真的动由 `reduce_motion()` 在采样那一刻决定，
+    /// 这样用户在动画播到一半把动效关掉，它也会立刻落到终值，而不是把这一趟走完。
+    pub fn with_duration(value: f32, now: Instant, dur: Duration) -> Self {
         Self {
             from: value,
             to: value,
-            started: now,
+            start: now,
+            dur,
         }
     }
 
-    /// 目标变化时从当前值重新起步，避免进度条回退或重头补间。
+    /// 目标变化时从当前值重新起步，避免进度条回退或选中块从旧端点滑回来。
     pub fn retarget(&mut self, to: f32, now: Instant) {
         let from = self.value(now);
         self.from = from;
         self.to = to;
-        self.started = now;
+        self.start = now;
     }
 
     pub fn value(&self, now: Instant) -> f32 {
-        let elapsed = now.saturating_duration_since(self.started);
-        let t = elapsed.as_secs_f32() / DUR_LAYER.as_secs_f32();
-        let t = t.clamp(0.0, 1.0);
-        self.from + (self.to - self.from) * bezier(EASE_OUT, t)
+        let dur = self.effective_duration();
+        // 减少动态效果：直接到终值，不做插值（时长被压成 0，没法做除数）。
+        if dur.is_zero() {
+            return self.to;
+        }
+        let elapsed = now.saturating_duration_since(self.start);
+        let t = elapsed.as_secs_f32() / dur.as_secs_f32();
+        self.from + (self.to - self.from) * bezier(EASE_OUT, t.clamp(0.0, 1.0))
     }
 
     pub fn is_running(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.started) < DUR_LAYER
+        let dur = self.effective_duration();
+        !dur.is_zero() && now.saturating_duration_since(self.start) < dur
     }
+
+    fn effective_duration(&self) -> Duration {
+        effective_duration(self.dur, reduce_motion())
+    }
+}
+
+/// 退场用的"最后一眼"：值被清掉之后再留 `hold` 这么久，这段时间里透明度 1→0。
+///
+/// gpui 的元素没有卸载动画——元素一从树里拿掉就直接没了。所以退场只能由调用方
+/// 把上一帧的值留着，自己按时间采样透明度；`hold` 传 `exit_hold()`（关掉动效时
+/// 它等于 0，于是什么也不留）。
+#[derive(Debug, Clone)]
+pub struct Presence<T> {
+    current: Option<T>,
+    /// 退场中的旧值：`(值, 开始淡出的时刻)`。
+    exiting: Option<(T, Instant)>,
+    hold: Duration,
+}
+
+impl<T: Clone> Default for Presence<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: Clone> Presence<T> {
+    pub fn new() -> Self {
+        Self {
+            current: None,
+            exiting: None,
+            hold: Duration::ZERO,
+        }
+    }
+
+    /// 每帧喂一次当前值。`Some` 覆盖旧值并结束退场；`None` 把上一帧的值转入退场。
+    pub fn update(&mut self, next: Option<T>, now: Instant, hold: Duration) {
+        self.hold = hold;
+        if hold.is_zero() {
+            // 动效被关掉（或本来就关着）时不留旧值：留了也只有 0 透明度，
+            // 还会挡住下一条该显示的内容。
+            self.exiting = None;
+        }
+        match next {
+            Some(value) => {
+                self.current = Some(value);
+                self.exiting = None;
+            }
+            None => {
+                if self.exiting.is_none()
+                    && let Some(value) = self.current.take()
+                    && !self.hold.is_zero()
+                {
+                    self.exiting = Some((value, now));
+                }
+            }
+        }
+    }
+
+    /// 当前该显示的值：在场时是当前值，退场中是那条旧值，退场结束后是 `None`。
+    pub fn visible(&self, now: Instant) -> Option<&T> {
+        if let Some(value) = self.current.as_ref() {
+            return Some(value);
+        }
+        let (value, at) = self.exiting.as_ref()?;
+        (now.saturating_duration_since(*at) < self.hold).then_some(value)
+    }
+
+    /// 透明度：在场 1.0，退场中按 `EASE_IN` 从 1 落到 0。
+    pub fn opacity(&self, now: Instant) -> f32 {
+        if self.current.is_some() {
+            return 1.0;
+        }
+        let Some((_, at)) = self.exiting.as_ref() else {
+            return 0.0;
+        };
+        if self.hold.is_zero() {
+            return 0.0;
+        }
+        let t = now.saturating_duration_since(*at).as_secs_f32() / self.hold.as_secs_f32();
+        1.0 - bezier(EASE_IN, t.clamp(0.0, 1.0))
+    }
+
+    /// 还在淡出：调用方每帧据此决定要不要 `request_animation_frame`。
+    pub fn is_exiting(&self, now: Instant) -> bool {
+        self.exiting
+            .as_ref()
+            .is_some_and(|(_, at)| now.saturating_duration_since(*at) < self.hold)
+    }
+}
+
+/// 退场保留时长：关掉动效时为 0（不留旧值，也就不播那段淡出）。
+pub fn exit_hold() -> Duration {
+    effective_duration(DUR_EXIT, reduce_motion())
 }
 
 /// gpui-kit 的 `Progress::value` 走 0..=100；这里只做 0..=1 → 百分数的换算。
@@ -95,6 +249,11 @@ pub fn fraction_percent(fraction: f32) -> f32 {
 }
 
 pub fn enter_after(duration: Duration, delay: Duration) -> gpui_kit::Animation {
+    // 关掉动效时没有"错开进场"这回事：两个时长都被压成 0，`total` 会当除数，
+    // 直接退回一次普通进场（那里会把时长抬到 1 ms）。
+    if reduce_motion() {
+        return enter(duration);
+    }
     let total = duration + delay;
     let dur = duration.as_secs_f32().max(f32::EPSILON);
     let wait = delay.as_secs_f32();
@@ -112,10 +271,22 @@ pub fn enter_after(duration: Duration, delay: Duration) -> gpui_kit::Animation {
 mod tests {
     use super::*;
 
+    /// 这一组断言里有的会读/写进程级的动效开关，跟并行跑的用例互相干扰，
+    /// 所以凡是碰时间线或开关的用例都先拿这把锁。
+    fn motion_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    fn force_reduce_motion(reduce: bool) {
+        REDUCE_MOTION.store(reduce, Ordering::Relaxed);
+    }
+
     const UI_DURATIONS: &[(&str, Duration)] = &[
         ("DUR_MICRO", DUR_MICRO),
         ("DUR_POPOVER", DUR_POPOVER),
         ("DUR_LAYER", DUR_LAYER),
+        ("DUR_EXIT", DUR_EXIT),
     ];
 
     #[test]
@@ -125,6 +296,19 @@ mod tests {
                 d.as_millis() as u64 <= 300,
                 "{name} = {:?} 超过 300ms 上限",
                 d
+            );
+        }
+    }
+
+    #[test]
+    fn exit_is_the_shortest_step() {
+        for (name, d) in UI_DURATIONS {
+            if *name == "DUR_EXIT" {
+                continue;
+            }
+            assert!(
+                DUR_EXIT < *d,
+                "DUR_EXIT = {DUR_EXIT:?} 不短于 {name} = {d:?}：退场不该比进场久",
             );
         }
     }
@@ -145,6 +329,8 @@ mod tests {
 
     #[test]
     fn enter_after_holds_then_reaches_one() {
+        let _guard = motion_test_guard();
+        force_reduce_motion(false);
         let a = enter_after(DUR_POPOVER, STAGGER_STATS * 4);
         assert_eq!(a.duration, DUR_POPOVER + STAGGER_STATS * 4);
         assert!(a.duration <= Duration::from_millis(300));
@@ -155,6 +341,8 @@ mod tests {
 
     #[test]
     fn tween_is_monotonic_and_can_be_retargeted_midflight() {
+        let _guard = motion_test_guard();
+        force_reduce_motion(false);
         let start = Instant::now();
         let mut tween = Tween::new(0.0, start);
         tween.retarget(1.0, start);
@@ -186,6 +374,121 @@ mod tests {
     }
 
     #[test]
+    fn tween_takes_its_duration_from_the_caller() {
+        let _guard = motion_test_guard();
+        force_reduce_motion(false);
+        let start = Instant::now();
+        let mut tween = Tween::with_duration(0.0, start, DUR_POPOVER);
+        tween.retarget(2.0, start);
+        // 用 DUR_LAYER（Tween::new 的默认时长）才能到的位置，这里还没到：
+        // 时长只有真按参数走才通得过。
+        assert!(tween.value(start + DUR_POPOVER / 2) < 2.0);
+        assert!((tween.value(start + DUR_POPOVER) - 2.0).abs() < 1e-3);
+        assert!(tween.is_running(start + DUR_POPOVER / 2));
+        assert!(!tween.is_running(start + DUR_POPOVER));
+    }
+
+    #[test]
+    fn zero_duration_tween_jumps_to_the_target() {
+        let start = Instant::now();
+        let mut tween = Tween {
+            from: 0.0,
+            to: 0.0,
+            start,
+            dur: Duration::ZERO,
+        };
+        tween.retarget(3.0, start);
+        assert_eq!(tween.value(start), 3.0, "0 时长必须直接落在终值");
+        assert!(!tween.is_running(start));
+    }
+
+    #[test]
+    fn reduced_motion_collapses_durations() {
+        // 纯函数：不碰进程级开关，所以不用拿锁。
+        assert_eq!(effective_duration(DUR_LAYER, true), Duration::ZERO);
+        assert_eq!(effective_duration(DUR_LAYER, false), DUR_LAYER);
+        assert_eq!(
+            animation_duration(DUR_MICRO, true),
+            Duration::from_millis(1)
+        );
+        assert_eq!(animation_duration(DUR_MICRO, false), DUR_MICRO);
+    }
+
+    #[test]
+    fn reduce_motion_switch_makes_entering_instant() {
+        let _guard = motion_test_guard();
+        force_reduce_motion(true);
+        let start = Instant::now();
+        let animation = enter(DUR_MICRO);
+        assert_eq!(
+            animation.duration,
+            Duration::from_millis(1),
+            "关掉动效后进场必须压到 1 ms（不是 0，gpui 拿时长做除数）"
+        );
+        let mut tween = Tween::with_duration(0.0, start, DUR_POPOVER);
+        tween.retarget(1.0, start);
+        assert_eq!(tween.value(start), 1.0, "关掉动效后补间不再插值");
+        assert!(!tween.is_running(start));
+        assert_eq!(
+            enter_after(DUR_POPOVER, STAGGER_STATS * 4).duration,
+            Duration::from_millis(1)
+        );
+        assert_eq!(exit_hold(), Duration::ZERO);
+        force_reduce_motion(false);
+    }
+
+    #[test]
+    fn presence_keeps_the_last_value_then_fades_out() {
+        let start = Instant::now();
+        let mut presence: Presence<&'static str> = Presence::new();
+        presence.update(Some("done"), start, DUR_EXIT);
+        assert_eq!(presence.visible(start), Some(&"done"));
+        assert_eq!(presence.opacity(start), 1.0);
+        assert!(!presence.is_exiting(start));
+
+        // 值被清掉：旧值留下，还在淡出，透明度从 1 往下走。
+        presence.update(None, start, DUR_EXIT);
+        assert_eq!(presence.visible(start), Some(&"done"));
+        assert!(presence.is_exiting(start));
+        assert!((presence.opacity(start) - 1.0).abs() < 1e-3);
+        let mid = start + DUR_EXIT / 2;
+        let mid_opacity = presence.opacity(mid);
+        assert!(
+            (0.0..0.9).contains(&mid_opacity),
+            "退场中段透明度应当明显下降，实际 {mid_opacity}"
+        );
+        assert!(presence.opacity(mid) <= presence.opacity(start));
+
+        // 到点收走。
+        let end = start + DUR_EXIT;
+        assert_eq!(presence.visible(end), None);
+        assert!(!presence.is_exiting(end));
+        assert_eq!(presence.opacity(end), 0.0);
+    }
+
+    #[test]
+    fn presence_swaps_without_a_gap_when_a_new_value_arrives() {
+        let start = Instant::now();
+        let mut presence: Presence<u8> = Presence::new();
+        presence.update(Some(1), start, DUR_EXIT);
+        presence.update(None, start, DUR_EXIT);
+        presence.update(Some(2), start + DUR_EXIT / 2, DUR_EXIT);
+        assert_eq!(presence.visible(start + DUR_EXIT / 2), Some(&2));
+        assert_eq!(presence.opacity(start + DUR_EXIT / 2), 1.0);
+    }
+
+    #[test]
+    fn presence_holds_nothing_when_motion_is_off() {
+        let start = Instant::now();
+        let mut presence: Presence<&'static str> = Presence::new();
+        presence.update(Some("done"), start, DUR_EXIT);
+        presence.update(None, start, Duration::ZERO);
+        assert_eq!(presence.visible(start), None, "关掉动效时不该留旧值");
+        assert!(!presence.is_exiting(start));
+        assert_eq!(presence.opacity(start), 0.0);
+    }
+
+    #[test]
     fn fraction_percent_maps_fraction_to_gpui_kit_scale() {
         assert_eq!(fraction_percent(0.0), 0.0);
         assert_eq!(fraction_percent(0.4), 40.0);
@@ -202,6 +505,17 @@ mod tests {
         for i in 1..=100 {
             let v = bezier(p, i as f32 / 100.0);
             assert!(v >= prev - 1e-3, "在 t={} 处回退", i as f32 / 100.0);
+            prev = v;
+        }
+
+        // EASE_IN 用在退场上，实际画的是 `1 - bezier(EASE_IN, t)`：
+        // 这条必须从 1 单调落到 0（起点满、终点空）。
+        assert!(bezier(EASE_IN, 0.0).abs() < 1e-3);
+        assert!((bezier(EASE_IN, 1.0) - 1.0).abs() < 1e-3);
+        let mut prev = 1.0 - bezier(EASE_IN, 0.0);
+        for i in 1..=100 {
+            let v = 1.0 - bezier(EASE_IN, i as f32 / 100.0);
+            assert!(v <= prev + 1e-3, "退场在 t={} 处回弹", i as f32 / 100.0);
             prev = v;
         }
     }

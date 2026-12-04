@@ -6114,6 +6114,7 @@ name = "oneasr"
 version = "2.0.0"
 dependencies = [
  "gpui-kit",
+ "objc2-app-kit 0.3.2",
  "oneasr-core",
  "png",
  "raw-window-handle",

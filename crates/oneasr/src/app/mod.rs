@@ -391,6 +391,7 @@ impl OneAsrApp {
         }
         app.start_pump(cx);
         app.apply_effects(restore_fx, cx);
+        app.apply_motion_preference(cx);
         if !initial.is_empty() {
             app.add_paths(initial, cx);
         }
@@ -471,6 +472,9 @@ impl OneAsrApp {
     }
 
     pub(crate) fn apply_effects(&mut self, effects: AppEffects, cx: &mut Context<Self>) {
+        // 动的开关很便宜（静态写入 + `App::reduce_motion`），而且保存、放弃改动、
+        // 重设为默认值都可能改到它，所以不做成 `AppEffects` 的一个位，每次统一对齐。
+        self.apply_motion_preference(cx);
         if effects.sync_ui_lang {
             oneasr_core::i18n::set_ui_lang(self.settings.current().resolved_ui_language());
         }
@@ -504,6 +508,16 @@ impl OneAsrApp {
         if effects.notify {
             cx.notify();
         }
+    }
+
+    /// 把三态偏好 + 系统偏好算成生效值，写进 `motion`（以及 gpui 自己的
+    /// `reduce_motion`）。读系统偏好在 `motion_pref` 里只探一次，可以随时调。
+    pub(crate) fn apply_motion_preference(&self, cx: &mut App) {
+        let enabled = self
+            .settings
+            .current()
+            .motion_enabled(crate::design::motion_pref::system_animations_enabled());
+        crate::design::motion::set_reduce_motion(cx, !enabled);
     }
 
     fn execute_command(&mut self, cmd: AppCommand, cx: &mut Context<Self>) {

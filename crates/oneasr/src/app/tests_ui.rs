@@ -866,6 +866,134 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn settings_segmented_controls_slide_and_write_the_motion_preference(cx: &mut TestAppContext) {
+        use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+        use gpui_kit::{MouseButton, point, px};
+        use oneasr_core::settings::{MOTION_OFF, MOTION_SYSTEM};
+
+        /// 在窗口里把某个格子点一下。
+        fn click_cell(
+            handle: gpui_kit::AnyWindowHandle,
+            cx: &mut TestAppContext,
+            id: &'static str,
+        ) {
+            cx.update_window(handle, move |_, window, cx| {
+                let bounds = window.find(id).bounds();
+                let at = point(bounds.origin.x + px(8.0), bounds.origin.y + px(8.0));
+                window.pointer_move(at, None, cx);
+                window.pointer_down(at, MouseButton::Left, cx);
+                window.pointer_up(at, MouseButton::Left, cx);
+            })
+            .expect("click a segmented cell");
+        }
+
+        /// 选中块相对某格的偏差：`(x, 宽度)`。
+        fn thumb_offset(
+            window: &mut gpui_kit::Window,
+            cell: &'static str,
+            thumb: &'static str,
+        ) -> (f32, f32) {
+            let cell = window.find(cell).bounds();
+            let thumb = window.find(thumb).bounds();
+            (
+                f32::from(thumb.origin.x) - f32::from(cell.origin.x),
+                f32::from(thumb.size.width) - f32::from(cell.size.width),
+            )
+        }
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Settings;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1280.0, 720.0);
+        let executor = cx.executor();
+
+        // 第一帧把格子量出来（量到之后自己补一帧），第二帧选中块才落到位。
+        let settled = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                thumb_offset(window, "motion-0", "seg-thumb-motion")
+            })
+            .expect("render settings");
+        assert!(
+            settled.0.abs() <= 0.5 && settled.1.abs() <= 0.5,
+            "静止时选中块必须正好盖住选中的那一格，偏差 {settled:?}"
+        );
+
+        // ① 滑动：点「后端」的 CPU。取很早的一段（t = 1/40），任何 ease-out 在这个
+        // 位置都还没走到第二格，所以「严格落在第一格与第二格之间」只可能来自插值。
+        click_cell(handle, cx, "backend-2");
+        executor.advance_clock(crate::design::motion::DUR_POPOVER / 40);
+        let mid = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let first = f32::from(window.find("backend-0").bounds().origin.x);
+                let second = f32::from(window.find("backend-1").bounds().origin.x);
+                let thumb = f32::from(window.find("seg-thumb-backend").bounds().origin.x);
+                (first, second, thumb)
+            })
+            .expect("render mid-slide");
+        assert!(
+            mid.2 > mid.0 + 0.5 && mid.2 < mid.1 - 0.5,
+            "补间半途选中块必须落在第一格与第二格之间，实际 (格0, 格1, 块) = {mid:?}"
+        );
+
+        // 补间走完（`DUR_POPOVER`）之后必须停在新那一格上。时钟只能在窗口之外推进：
+        // 应用自己有一个 100 ms 的泵任务，推进时钟会同步跑到它，
+        // 那时再借 `App` 会撞上 `update_window` 已经持有的可变借用。
+        executor.advance_clock(crate::design::motion::DUR_POPOVER * 2);
+        let moved = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                thumb_offset(window, "backend-2", "seg-thumb-backend")
+            })
+            .expect("render after the slide");
+        assert!(
+            moved.0.abs() <= 0.5 && moved.1.abs() <= 0.5,
+            "补间结束后选中块必须移到「CPU」格上，偏差 {moved:?}"
+        );
+
+        // ② 三态：点「动态效果」的「关」，设置要立刻写进去并立刻生效。
+        click_cell(handle, cx, "motion-2");
+        cx.update(|cx| {
+            assert_eq!(
+                app.read(cx).settings().motion,
+                MOTION_OFF,
+                "点第三格必须把三态写成 off"
+            );
+        });
+        assert!(
+            crate::design::motion::reduce_motion(),
+            "选完必须立刻生效，不用先保存"
+        );
+        // 关掉动效之后不再有补间：下一帧就该落在「关」那一格上。
+        let snapped = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                thumb_offset(window, "motion-2", "seg-thumb-motion")
+            })
+            .expect("render with motion off");
+        assert!(
+            snapped.0.abs() <= 0.5 && snapped.1.abs() <= 0.5,
+            "关掉动效后选中块必须直接落到目标格，偏差 {snapped:?}"
+        );
+
+        // 还原：动效开关是进程级的，同一个进程里还有别的用例在跑。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.update_settings(cx, |s| s.motion = MOTION_SYSTEM.to_owned());
+                app.apply_motion_preference(cx);
+            });
+        });
+        assert!(!crate::design::motion::reduce_motion());
+    }
+
+    #[gpui_kit::test]
     fn settings_compact_layout_stacks_single_column(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
 
@@ -1430,6 +1558,52 @@ mod tests {
             label.as_deref(),
             Some(expected.as_str()),
             "队列页右下角必须显示队列汇总，而不是空白"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn status_bar_notice_fades_out_instead_of_vanishing(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                app.notice = Some(crate::app::Notice::info("已保存"));
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+        let executor = cx.executor();
+
+        let show = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.find("status-message").label().map(|s| s.to_owned())
+            })
+            .expect("render status bar")
+        };
+
+        assert_eq!(show(cx).as_deref(), Some("已保存"));
+
+        // 通知被清掉：这一帧还得画它（否则就是"淡入后瞬间消失"的老毛病），
+        // 留 `DUR_EXIT` 那么久慢慢淡出。
+        cx.update(|cx| {
+            app.update(cx, |app, _| app.notice = None);
+        });
+        assert_eq!(
+            show(cx).as_deref(),
+            Some("已保存"),
+            "清掉通知的那一帧必须还在画它"
+        );
+
+        // 退场结束之后才真的让位给队列汇总。
+        executor.advance_clock(crate::design::motion::DUR_EXIT * 2);
+        let after = show(cx);
+        assert_ne!(
+            after.as_deref(),
+            Some("已保存"),
+            "退场结束后不该还把那条通知留在状态栏里"
         );
     }
 }

@@ -1,6 +1,6 @@
 # 动效常量
 
-界面怎么动，以 `crates/oneasr/src/ui/` 为准。本文只锁 `crates/oneasr/src/design/motion.rs` 里的常量。`scripts/verify-motion.py` 核对下面 §2.1 的时长、§2.2 的延迟与代码同名同值，并要求 `EASE_OUT` 在本文出现。
+界面怎么动，以 `crates/oneasr/src/ui/` 为准。本文只锁 `crates/oneasr/src/design/motion.rs` 里的常量。`scripts/verify-motion.py` 核对下面 §2.1 的时长、§2.2 的延迟与代码同名同值，并要求 `EASE_OUT` / `EASE_IN` 在本文出现。
 
 颜色、字号、间距在 `design/tokens.rs`，不在这里。
 
@@ -11,10 +11,11 @@
 | token | 值 | 现在用在 |
 | --- | --- | --- |
 | `DUR_MICRO` | 120 ms | 状态栏普通通知淡入；导航选中底色淡入；耗时卡淡入 |
-| `DUR_POPOVER` | 180 ms | 状态栏撤销条淡入；统计卡片进场 |
-| `DUR_LAYER` | 240 ms | 统计柱、趋势、热力图一次性淡入 |
+| `DUR_EXIT` | 100 ms | 状态栏通知与撤销条的淡出（`Presence`） |
+| `DUR_POPOVER` | 180 ms | 状态栏撤销条淡入；统计卡片进场；设置页分段控件的选中块滑动 |
+| `DUR_LAYER` | 240 ms | 统计柱、趋势、热力图一次性淡入；进度条数值补间的默认时长 |
 
-统计卡片的错开是 `STAGGER_STATS` = 20 ms，叠在 `DUR_POPOVER` 上，最多 4 步。三条 `DUR_*` 各自不超过 300 ms。
+统计卡片的错开是 `STAGGER_STATS` = 20 ms，叠在 `DUR_POPOVER` 上，最多 4 步。三条进场 `DUR_*` 各自不超过 300 ms，退场比进场最短的一档还短（`DUR_EXIT` < 其余三档）：进场值得看一眼，退场拖长只会挡住后面该出现的内容。
 
 ### 2.2 延迟
 
@@ -33,13 +34,67 @@
 
 | token | 值 | 用途 |
 | --- | --- | --- |
-| `EASE_OUT` | `cubic-bezier(0.23, 1, 0.32, 1)` | `motion::enter` 与 `motion::enter_after` 的唯一曲线 |
+| `EASE_OUT` | `cubic-bezier(0.23, 1, 0.32, 1)` | `motion::enter`、`motion::enter_after` 与 `Tween` 的唯一曲线 |
+| `EASE_IN` | `cubic-bezier(0.32, 0, 0.67, 0)` | `Presence` 的退场：画的是 `1 - bezier(EASE_IN, t)`，从满到空 |
 
-没有弹簧常量。
+进场用 ease-out（先快后慢，像"落地"），退场用 ease-in（先慢后快，读完最后一眼才消失）。没有弹簧常量。
+
+## 3. 三种动效形态
+
+常量之外，`motion.rs` 还提供三个助手。**UI 层只许用这三个入口**，不要在渲染代码里自己算时间差或写曲线。
+
+### 3.1 `enter(duration)` / `enter_after(duration, delay)`
+
+一次性进场，交给 gpui 的 `with_animation`。元素按 **ElementId** 记起始时刻，所以：
+
+- 同一个 ID 只播一次。想让动画重播，就得让元素换 ID（导航选中项的 `nav-{id}-on`、下载频道的 `status-channel-{name}` 都是这个道理）。
+- 持续刷新的内容（下载百分比）必须复用稳定 ID，否则每次刷新都会从 0 淡入，看起来一闪一闪。
+
+### 3.2 `Tween`
+
+连续量的插值，可打断：
+
+```rust
+let mut tween = Tween::with_duration(current, now, DUR_POPOVER);
+tween.retarget(target, now);      // 从当前采样值继续，不从旧端点重来
+if tween.is_running(now) { window.request_animation_frame(); }
+```
+
+- 目标变了就从**当前采样值**重新起步，进度条不会回退，选中块不会先跳回起点。
+- 默认时长 `DUR_LAYER`（进度数值），分段控件的选中块显式传 `DUR_POPOVER`。
+- `dur` 是**请求**时长：真正动不动、走多久，由采样那一刻的动效开关决定。所以用户在滑块滑到一半把动效关掉，它会立刻落到终值，而不是把这一趋走完。
+- `value(now)` 的 `now` 由调用方传（渲染侧用 `cx.background_executor().now()`）：测试可以注入假时钟，不与内部时钟打架。
+- **只有还在补间时才请求下一帧**，静止或空闲时一帧都不排。
+
+### 3.3 `Presence<T>`
+
+退场。gpui 的元素没有卸载动画——元素一从树里拿掉就没了，`with_animation` 也不会为"消失"补帧。所以退场只能由调用方把上一帧的值留着：
+
+```rust
+presence.update(next_value, now, motion::exit_hold());   // 每帧喂一次
+let shown = presence.visible(now);                        // 含退场中的旧值
+let alpha = presence.opacity(now);                        // 在场 1，退场 1→0
+if presence.is_exiting(now) { window.request_animation_frame(); }
+```
+
+`exit_hold()` 就是 `DUR_EXIT`（关掉动效时是 0：什么也不留）。退场中的那一条不要再画按钮——点下去已经没有对应动作了。
+
+## 4. 减少动态效果
+
+三态设置 `motion`（`system` / `on` / `off`，见 `oneasr-core/src/settings.rs`）加上系统偏好，算出一个布尔值，由 `motion::set_reduce_motion` 一处写进静态量与 gpui 的 `App::reduce_motion`。
+
+关掉之后：
+
+- `enter` / `enter_after` 返回 **1 ms** 的动画，不是 0——gpui 拿时长做除数，0 会算出 NaN，也不该在这里留一个"除零"的坑。
+- `Tween` 直接把采样值短路到终值（时长是 0，不做插值）。
+- `exit_hold()` 是 0，`Presence` 不保留旧值，退场那一段根本不播。
+
+系统偏好的读法在 `design/motion_pref.rs`：Windows 用 `SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION)`，macOS 用 `NSWorkspace.accessibilityDisplayShouldReduceMotion`，Linux 调 `gsettings get org.gnome.desktop.interface enable-animations`。**读不到一律返回 `None`，按"动效开着"处理**：猜错的方向不能是让人忽然失去所有动效。
 
 ## 接到界面上的地方
 
-- 状态栏通知淡入。同一下载频道复用稳定动画 ID，百分比更新不重新从 0 淡入。
+- 状态栏通知淡入、退场淡出。同一下载频道复用稳定动画 ID，百分比更新不重新从 0 淡入；撤销条与通知被清掉时按 `Presence` 再留 `DUR_EXIT` 淡出。
+- 设置页分段控件（`seg2` / `seg3`）：容器 + 绝对定位的选中块 + 上面的文字格子，选中块的位置在格子之间用 `Tween` 滑动（`DUR_POPOVER`）。格子宽度由文案决定，所以位置和宽度是 **换算不出来的**，只能由 `on_children_prepainted` 量出来；量到变化时补一帧。内外圆角按设计指南取 `inner = outer − gap`，选中块与容器同一个轮廓。
 - 统计卡片按组错开淡入；柱状图、趋势、热力图整张淡入。
 - 耗时卡淡入。队列行和模型卡只用悬停延迟，没有位移动画。
 - 导航只有**新选中**的那一项播一次底色淡入（`bg` → `accent_soft`），未选中项不挂动画；切屏、设置分区、说明书换章直接换内容，不播切屏动画。
