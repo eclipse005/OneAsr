@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use gpui_kit::App;
@@ -29,22 +29,28 @@ pub const EASE_OUT: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);
 /// 让人读完最后一眼再消失。
 pub const EASE_IN: (f32, f32, f32, f32) = (0.32, 0.0, 0.67, 0.0);
 
-/// 生效中的「减少动态效果」。
-///
-/// 存静态量而不是 gpui Global：`enter` / `enter_after` / `Tween` / `Presence`
-/// 这些纯助手在渲染路径之外也要读它，手上没有 `App`。App 级的那一份由
-/// `App::set_reduce_motion` 承担（gpui 自己的 `with_animation` 认它），
-/// 两个值只由 `set_reduce_motion` 一处同时写入，不会各走各的。
-static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+// 生效中的「减少动态效果」。
+//
+// 存线程局部状态而不是 gpui Global：`enter` / `enter_after` / `Tween` / `Presence`
+// 这些纯助手在渲染路径之外也要读它，手上没有 `App`。App 级的那一份由
+// `App::set_reduce_motion` 承担（gpui 自己的 `with_animation` 认它），
+// 两个值只由 `set_reduce_motion` 一处同时写入，不会各走各的。
+//
+// 线程局部而不是进程级：读写它的都是 gpui 的前台线程（渲染与设置动作都在那里），
+// 而 `cargo test` 让每个 `#[gpui_kit::test]` 在自己的线程上跑一个独立的 App。
+// 进程级的开关会被并行用例里新建的 App 互相覆盖，断言随调度时序时红时绿。
+thread_local! {
+    static REDUCE_MOTION: Cell<bool> = const { Cell::new(false) };
+}
 
 pub fn reduce_motion() -> bool {
-    REDUCE_MOTION.load(Ordering::Relaxed)
+    REDUCE_MOTION.with(Cell::get)
 }
 
 /// 关掉/打开动效的唯一写入点：静态量（纯助手读）与 gpui 的 `App::reduce_motion`
 /// （`with_animation` 读）一起更新。
 pub fn set_reduce_motion(cx: &mut App, reduce: bool) {
-    REDUCE_MOTION.store(reduce, Ordering::Relaxed);
+    REDUCE_MOTION.with(|flag| flag.set(reduce));
     cx.set_reduce_motion(reduce);
 }
 
@@ -271,15 +277,15 @@ pub fn enter_after(duration: Duration, delay: Duration) -> gpui_kit::Animation {
 mod tests {
     use super::*;
 
-    /// 这一组断言里有的会读/写进程级的动效开关，跟并行跑的用例互相干扰，
-    /// 所以凡是碰时间线或开关的用例都先拿这把锁。
+    /// 动效开关已是线程局部，并行用例不会再互相覆盖；这把锁留着，
+    /// 让碰时间线或开关的用例在同一时刻只有一个在跑，失败时更好读。
     fn motion_test_guard() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         LOCK.lock().unwrap_or_else(|err| err.into_inner())
     }
 
     fn force_reduce_motion(reduce: bool) {
-        REDUCE_MOTION.store(reduce, Ordering::Relaxed);
+        REDUCE_MOTION.with(|flag| flag.set(reduce));
     }
 
     const UI_DURATIONS: &[(&str, Duration)] = &[
