@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use oneasr_core::i18n::UiLang;
 use oneasr_core::normalize_source_language;
@@ -79,6 +80,18 @@ pub struct Task {
 
     pub hotword_group: Option<String>,
     pub status: TaskStatus,
+
+    /// 状态最近一次变化的时刻。队列行据此只给「刚刚变了」的那一行播一次反馈。
+    /// 不持久化（`Task` 不进 `index.json`，写盘走 `QueueRecord`），重启后是 None。
+    ///
+    /// 为什么要时间戳而不是「元素第一次挂载」：队列是虚拟列表，行滚出视口就
+    /// 卸载，滚回来重新挂载时 `with_animation` 会从 0 重播——那会在跟完成毫无
+    /// 关系的时刻闪一下。
+    pub status_changed_at: Option<Instant>,
+
+    /// 加进队列的时刻，语义同 `status_changed_at`：新行只在高亮还是新鲜的这段
+    /// 时间里淡入一次，之后（包括从 `index.json` 恢复出来的旧行）都不再闪。
+    pub added_at: Option<Instant>,
 
     pub interrupted: bool,
 
@@ -325,6 +338,8 @@ impl Task {
             language: normalize_source_language(&language.into()),
             hotword_group: None,
             status: TaskStatus::Pending,
+            status_changed_at: None,
+            added_at: None,
             interrupted: false,
             resume_hint: None,
             error: None,
@@ -338,6 +353,16 @@ impl Task {
 
     pub fn size_label(&self) -> String {
         format_bytes(self.size_bytes)
+    }
+
+    /// 改状态的唯一入口：顺手记下这一刻，界面才有「刚刚变了」可依据。
+    /// 状态没变就不动时间戳，重复通知不会把高亮一直续命。
+    pub fn set_status(&mut self, status: TaskStatus) {
+        if self.status == status {
+            return;
+        }
+        self.status = status;
+        self.status_changed_at = Some(Instant::now());
     }
 }
 

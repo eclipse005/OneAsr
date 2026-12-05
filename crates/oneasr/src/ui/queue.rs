@@ -1,4 +1,5 @@
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
@@ -618,6 +619,12 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         IconName::AudioLines
     };
 
+    let highlight = row_highlight(
+        cx.background_executor().now(),
+        task.status,
+        task.status_changed_at,
+        task.added_at,
+    );
     let row = div()
         .id(ElementId::Name(format!("row-{}", task.id).into()))
         .test_support()
@@ -635,6 +642,17 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         .aria_label(format!("{} · {status}", task.name))
         .accessibility_id(format!("task-{}", task.id))
         .aria_selected(selected)
+        // 完成/新加入的那一下高亮：行内单独一层，绝对定位不占布局，也不改行的
+        // 元素路径（行本身挂着点击、右键菜单和焦点）。只有「刚刚变了」的行才
+        // 挂它——调度依据是 `Task` 上的时间戳，不是「元素第一次挂载」，所以行
+        // 滚出视口再滚回来不会重播。
+        .when(highlight, |this| {
+            this.child(div().absolute().inset_0().with_animation(
+                ElementId::Name(format!("row-flash-{}", task.id).into()),
+                motion::enter(motion::DUR_LAYER),
+                move |this, p| this.bg(ink.accent_soft.alpha(1.0 - p)),
+            ))
+        })
         .when(task.status == TaskStatus::Processing, |this| {
             let fraction = app
                 .displayed_fraction(cx)
@@ -719,6 +737,23 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         row.hover(|s| s.bg(ink.hover))
     };
     row.context_menu(move |menu, window, cx| row_menu_items(&context, menu, window, cx))
+}
+
+/// 行要不要播一次「刚刚变了」的高亮：状态刚变成完成，或者刚被加进队列。
+///
+/// 判定只看时间戳，不看「元素第一次挂载」。队列是虚拟列表：行滚出视口就卸载，
+/// 滚回来会重新挂载，而 gpui 的元素状态在卸载后就被丢掉，`with_animation` 会
+/// 从 0 再播一遍。所以「新鲜度」必须由渲染之外的时间戳回答。
+fn row_highlight(
+    now: Instant,
+    status: TaskStatus,
+    status_changed_at: Option<Instant>,
+    added_at: Option<Instant>,
+) -> bool {
+    let fresh = |at: Option<Instant>| {
+        at.is_some_and(|at| now.saturating_duration_since(at) < motion::DUR_LAYER)
+    };
+    (status == TaskStatus::Done && fresh(status_changed_at)) || fresh(added_at)
 }
 
 fn row_facts(task: &Task, ink: &Ink) -> AnyElement {
@@ -1370,8 +1405,76 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 #[cfg(test)]
 mod tests {
 
-    use super::{QueuePrimary, queue_primary, timing_for_row};
+    use super::{QueuePrimary, queue_primary, row_highlight, timing_for_row};
     use crate::app::task::TaskStatus;
+    use crate::design::motion;
+    use std::time::Instant;
+
+    #[test]
+    fn a_finished_row_highlights_only_while_the_change_is_fresh() {
+        let changed = Instant::now();
+        assert!(row_highlight(
+            changed,
+            TaskStatus::Done,
+            Some(changed),
+            None
+        ));
+        assert!(row_highlight(
+            changed + motion::DUR_LAYER / 2,
+            TaskStatus::Done,
+            Some(changed),
+            None
+        ));
+        // 行滚出视口再滚回来（重新挂载）时，高亮已经过期：不能再闪一下。
+        assert!(
+            !row_highlight(
+                changed + motion::DUR_LAYER,
+                TaskStatus::Done,
+                Some(changed),
+                None
+            ),
+            "过期的高亮不能重播：判定不许只看元素是不是刚挂载"
+        );
+        assert!(!row_highlight(
+            changed + std::time::Duration::from_secs(60),
+            TaskStatus::Done,
+            Some(changed),
+            None
+        ));
+    }
+
+    #[test]
+    fn a_new_row_highlights_once_then_stops() {
+        let added = Instant::now();
+        assert!(row_highlight(added, TaskStatus::Pending, None, Some(added)));
+        assert!(
+            !row_highlight(
+                added + motion::DUR_LAYER,
+                TaskStatus::Pending,
+                None,
+                Some(added)
+            ),
+            "启动时从 index.json 恢复的行没有 added_at，本来就不闪；活下来的行也不能一直闪"
+        );
+        // 从来没有时间戳（恢复出来的行、测试构造的行）：不播。
+        assert!(!row_highlight(added, TaskStatus::Pending, None, None));
+    }
+
+    #[test]
+    fn only_completion_counts_as_a_status_highlight() {
+        let changed = Instant::now();
+        for status in [
+            TaskStatus::Pending,
+            TaskStatus::Queued,
+            TaskStatus::Processing,
+            TaskStatus::Error,
+        ] {
+            assert!(
+                !row_highlight(changed, status, Some(changed), None),
+                "{status:?} 的变化不该播完成高亮"
+            );
+        }
+    }
 
     #[test]
     fn timing_is_only_reported_for_finished_rows() {

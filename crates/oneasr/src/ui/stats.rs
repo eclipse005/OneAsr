@@ -40,6 +40,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let compact = matches!(width, layout::Width::Compact);
     let heat_side = width.is_wide();
     let year = year_of(stats);
+    // 进场只在“显示的数字变了”之后的那一次挂载里播：
+    // 元素状态不跨挂载保留，光把指纹写进动画 ID 拦不住切页重播。
+    let animate = app.stats_entrance(cx.background_executor().now(), entrance_span());
 
     let body = div()
         .id("stats-body")
@@ -52,21 +55,34 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex()
         .flex_col()
         .gap(px(space::S5))
-        .child(reveal(hero(stats, &ink, compact), "hero", 0))
-        .child(reveal(kpi_row(stats, &ink, compact), "kpi", 1))
-        .child(reveal(year_card(stats, year, &ink, !heat_side), "year", 2))
+        .child(reveal(hero(stats, &ink, compact), "hero", 0, animate))
+        .child(reveal(kpi_row(stats, &ink, compact), "kpi", 1, animate))
         .child(reveal(
-            trend_session_row(app, stats, &ink, compact, cx),
-            "trend",
-            3,
+            year_card(stats, year, &ink, !heat_side, animate),
+            "year",
+            2,
+            animate,
         ))
         .child(reveal(
-            distribution_row(stats, year, &ink, compact, app.stats_hover(), cx),
+            trend_session_row(app, stats, &ink, compact, animate, cx),
+            "trend",
+            3,
+            animate,
+        ))
+        .child(reveal(
+            distribution_row(stats, year, &ink, compact, animate, app.stats_hover(), cx),
             "dist",
             4,
+            animate,
         ));
 
     body.into_any_element()
+}
+
+/// 统计页一次进场的总时长：五组卡片按 `STAGGER_STATS` 错开（0..=4），
+/// 最后一组在最后一步才开始。图表自己用 `DUR_LAYER`，比这个短。
+fn entrance_span() -> std::time::Duration {
+    motion::DUR_POPOVER + motion::STAGGER_STATS * 4
 }
 
 fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
@@ -115,12 +131,24 @@ fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
         )
 }
 
-fn reveal(el: Div, key: &'static str, ix: u32) -> impl IntoElement {
-    el.with_animation(
+/// 一次性进场。`animate` 为假时直接返回元素本身（也就是终态：不透明度 1），
+/// 不挂 `with_animation`：元素状态不跨挂载保留，挂上就会在每次切回这一页时重播。
+fn reveal(el: Div, key: &'static str, ix: u32, animate: bool) -> AnyElement {
+    once_in(
+        el,
         ElementId::Name(format!("stats-enter-{key}").into()),
         motion::enter_after(motion::DUR_POPOVER, motion::STAGGER_STATS * ix),
-        |this, p| this.opacity(p),
+        animate,
     )
+}
+
+/// 图表那一层的一次性进场（`DUR_LAYER`）；`animate` 为假时原样返回。
+fn once_in(el: Div, id: ElementId, animation: Animation, animate: bool) -> AnyElement {
+    if !animate {
+        return el.into_any_element();
+    }
+    el.with_animation(id, animation, |this, p| this.opacity(p))
+        .into_any_element()
 }
 
 fn card(ink: &Ink) -> Div {
@@ -510,9 +538,9 @@ fn success_rate(stats: &StatsSummary) -> String {
     }
 }
 
-fn year_card(stats: &StatsSummary, year: i32, ink: &Ink, stacked: bool) -> Div {
+fn year_card(stats: &StatsSummary, year: i32, ink: &Ink, stacked: bool, animate: bool) -> Div {
     let overview = year_overview(stats, year);
-    let heat = year_heatmap(year, stats, ink);
+    let heat = year_heatmap(year, stats, ink, animate);
 
     let body = if stacked {
         div()
@@ -698,7 +726,7 @@ fn fact_row(label: &'static str, value: &str, ink: &Ink) -> Div {
         )
 }
 
-fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink) -> Div {
+fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink, animate: bool) -> Div {
     let grid = year_grid(year, stats);
 
     let mut month_row = div().w_full().pl(px(28.0)).flex().gap(px(2.0));
@@ -783,10 +811,11 @@ fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink) -> Div {
         cells = cells.child(col);
     }
 
-    let cells = cells.with_animation(
+    let cells = once_in(
+        cells,
         ElementId::Name("stats-heatmap".into()),
         motion::enter(motion::DUR_LAYER),
-        |this, p| this.opacity(p),
+        animate,
     );
 
     let mut legend = div()
@@ -865,9 +894,10 @@ fn trend_session_row(
     stats: &StatsSummary,
     ink: &Ink,
     compact: bool,
+    animate: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    let trend = trend_card(stats, ink, app.stats_hover(), cx);
+    let trend = trend_card(stats, ink, app.stats_hover(), animate, cx);
     let recent = recent_card(app, ink, cx);
     if compact {
         div()
@@ -898,6 +928,7 @@ fn trend_card(
     stats: &StatsSummary,
     ink: &Ink,
     hover: Option<&StatsHover>,
+    animate: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     let days = trend_days(stats);
@@ -946,10 +977,11 @@ fn trend_card(
             );
         }
 
-        let plot = plot.child(trend_bars(&days, ink, cx).with_animation(
+        let plot = plot.child(once_in(
+            trend_bars(&days, ink, cx),
             ElementId::Name("stats-trend-bars".into()),
             motion::enter(motion::DUR_LAYER),
-            |this, p| this.opacity(p),
+            animate,
         ));
 
         let labels = [0usize, 7, 14, 21, 29]
@@ -1190,11 +1222,12 @@ fn distribution_row(
     year: i32,
     ink: &Ink,
     compact: bool,
+    animate: bool,
     hover: Option<&StatsHover>,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    let month = month_card(stats, year, ink, hover, cx);
-    let weekday = weekday_card(stats, ink, hover, cx);
+    let month = month_card(stats, year, ink, animate, hover, cx);
+    let weekday = weekday_card(stats, ink, animate, hover, cx);
     let lang = lang_card(stats, ink);
     if compact {
         div()
@@ -1221,6 +1254,7 @@ fn month_card(
     stats: &StatsSummary,
     year: i32,
     ink: &Ink,
+    animate: bool,
     hover: Option<&StatsHover>,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
@@ -1250,6 +1284,7 @@ fn month_card(
             values.to_vec(),
             max,
             ink,
+            animate,
             cx,
         ))
 }
@@ -1257,6 +1292,7 @@ fn month_card(
 fn weekday_card(
     stats: &StatsSummary,
     ink: &Ink,
+    animate: bool,
     hover: Option<&StatsHover>,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
@@ -1283,6 +1319,7 @@ fn weekday_card(
             values.to_vec(),
             max,
             ink,
+            animate,
             cx,
         ))
 }
@@ -1296,6 +1333,7 @@ fn column_chart(
     values: Vec<f64>,
     max: f64,
     ink: &Ink,
+    animate: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     let labels_for_row = hover_labels.clone();
@@ -1350,10 +1388,11 @@ fn column_chart(
         };
         plot = plot.child(slot);
     }
-    let plot = plot.with_animation(
+    let plot = once_in(
+        plot,
         ElementId::Name(format!("{id}-bars").into()),
         motion::enter(motion::DUR_LAYER),
-        |this, p| this.opacity(p),
+        animate,
     );
 
     let mut row = div()

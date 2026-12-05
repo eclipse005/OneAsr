@@ -70,7 +70,7 @@ pub(super) fn snapshot_before_destructive(
             if task.status == TaskStatus::Processing
                 || (remove.is_none() && task.status == TaskStatus::Queued)
             {
-                task.status = TaskStatus::Pending;
+                task.set_status(TaskStatus::Pending);
                 task.queue_seq = None;
             }
             task
@@ -181,7 +181,7 @@ pub(super) fn assign_queue_positions(tasks: &mut [Task], mark_queued: bool) {
         if matches!(task.status, TaskStatus::Pending | TaskStatus::Queued) {
             task.queue_seq = Some(next);
             if mark_queued {
-                task.status = TaskStatus::Queued;
+                task.set_status(TaskStatus::Queued);
             }
             next += 1;
         }
@@ -262,7 +262,7 @@ impl QueueState {
             .unwrap_or(0)
             + 1;
         if let Some(t) = self.find_task_mut(id) {
-            t.status = TaskStatus::Queued;
+            t.set_status(TaskStatus::Queued);
             t.queue_seq = Some(seq);
         }
     }
@@ -274,7 +274,7 @@ impl QueueState {
     pub(crate) fn reset_queued_to_pending(&mut self) {
         for t in &mut self.tasks {
             if t.status == TaskStatus::Queued {
-                t.status = TaskStatus::Pending;
+                t.set_status(TaskStatus::Pending);
                 t.queue_seq = None;
             }
         }
@@ -400,7 +400,7 @@ impl QueueState {
             if interrupted_row {
                 interrupted += 1;
                 task.interrupted = true;
-                task.status = TaskStatus::Error;
+                task.set_status(TaskStatus::Error);
                 task.error = None;
                 task.resume_hint =
                     crate::app::runner::RunnerState::resume_hint_for(&task, settings);
@@ -458,6 +458,9 @@ impl QueueState {
                 id,
                 path: probe_path,
             });
+            // 新行只在刚加进来的一小段时间里淡入一次（见 `Task::added_at`）。
+            // 从 `index.json` 恢复的行不走这里，所以启动时不会整列闪一下。
+            task.added_at = Some(std::time::Instant::now());
             self.tasks.push(task);
             added += 1;
         }

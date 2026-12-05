@@ -415,7 +415,7 @@ impl RunnerState {
                 Ok(worker) => self.worker = Some(worker),
                 Err(err) => {
                     if let Some(t) = queue.find_task_mut(id) {
-                        t.status = TaskStatus::Error;
+                        t.set_status(TaskStatus::Error);
                         t.error = Some(err.to_string());
                     }
                     return AppEffects::notice(Notice::error(crate::i18n::start_failed(
@@ -449,7 +449,7 @@ impl RunnerState {
         ));
         self.fraction = None;
         if let Some(t) = queue.find_task_mut(id) {
-            t.status = TaskStatus::Processing;
+            t.set_status(TaskStatus::Processing);
             t.interrupted = false;
             t.resume_hint = None;
             t.error = None;
@@ -488,7 +488,7 @@ impl RunnerState {
             }
         } else if status == Some(TaskStatus::Queued) {
             if let Some(t) = queue.find_task_mut(id) {
-                t.status = TaskStatus::Pending;
+                t.set_status(TaskStatus::Pending);
                 t.queue_seq = None;
             }
             effects.notice = Some(Notice::info(crate::i18n::t(L::TASK_CANCELLED)));
@@ -518,7 +518,7 @@ impl RunnerState {
                 let mut effects = AppEffects::notify();
                 if let Some(id) = was_running {
                     if let Some(t) = queue.find_task_mut(&id) {
-                        t.status = TaskStatus::Error;
+                        t.set_status(TaskStatus::Error);
                         t.error = Some(crate::i18n::t(L::SERVE_DIED).to_owned());
                     }
                     effects.notice = Some(Notice::error(crate::i18n::t(L::SERVE_DIED)));
@@ -593,7 +593,7 @@ impl RunnerState {
                 let run_ms = self.run_ms(queue, &id);
                 let elapsed = run_ms as f64 / 1000.0;
                 if let Some(t) = queue.find_task_mut(&id) {
-                    t.status = TaskStatus::Done;
+                    t.set_status(TaskStatus::Done);
                     t.output_file = output.clone();
                 }
 
@@ -621,7 +621,7 @@ impl RunnerState {
             RunEvent::Failed { message, cancelled } => {
                 if cancelled {
                     if let Some(t) = queue.find_task_mut(&id) {
-                        t.status = TaskStatus::Pending;
+                        t.set_status(TaskStatus::Pending);
                         t.queue_seq = None;
                         t.error = None;
                     }
@@ -632,7 +632,7 @@ impl RunnerState {
                     return (None, effects);
                 }
                 if let Some(t) = queue.find_task_mut(&id) {
-                    t.status = TaskStatus::Error;
+                    t.set_status(TaskStatus::Error);
                     t.error = Some(message.clone());
                 }
                 let run_ms = self.run_ms(queue, &id);
