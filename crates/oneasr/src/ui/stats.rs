@@ -40,8 +40,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let compact = matches!(width, layout::Width::Compact);
     let heat_side = width.is_wide();
     let year = year_of(stats);
-    // 进场只在“显示的数字变了”之后的那一次挂载里播：
-    // 元素状态不跨挂载保留，光把指纹写进动画 ID 拦不住切页重播。
+    // 进场只在“显示的数字变了”之后的那一次挂载里播：元素状态不跨挂载保留，
+    // 光把指纹写进动画 ID 拦不住切页重播。`animate` 只决定这一帧的时长，
+    // 不决定挂不挂 —— 元素一直挂着，起始时刻才不被数据变化重置。
     let animate = app.stats_entrance(cx.background_executor().now(), entrance_span());
 
     let body = div()
@@ -131,22 +132,20 @@ fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
         )
 }
 
-/// 一次性进场。`animate` 为假时直接返回元素本身（也就是终态：不透明度 1），
-/// 不挂 `with_animation`：元素状态不跨挂载保留，挂上就会在每次切回这一页时重播。
+/// 一次性进场。**总是**包着 `with_animation`：元素状态跨帧保留，起始时刻才不会
+/// 被重置 —— 正看着这一页时数据变了（`animate` 从假变真），只要元素没重新挂载，
+/// 起始时刻就还是旧的，不会从 0 再淡入一遍。不播的那几帧由 `animate` 换成 1 ms
+/// 的瞬时动画（`motion::enter_after_when`），而不是不挂。
 fn reveal(el: Div, key: &'static str, ix: u32, animate: bool) -> AnyElement {
     once_in(
         el,
         ElementId::Name(format!("stats-enter-{key}").into()),
-        motion::enter_after(motion::DUR_POPOVER, motion::STAGGER_STATS * ix),
-        animate,
+        motion::enter_after_when(motion::DUR_POPOVER, motion::STAGGER_STATS * ix, animate),
     )
 }
 
-/// 图表那一层的一次性进场（`DUR_LAYER`）；`animate` 为假时原样返回。
-fn once_in(el: Div, id: ElementId, animation: Animation, animate: bool) -> AnyElement {
-    if !animate {
-        return el.into_any_element();
-    }
+/// 图表那一层的一次性进场（时长由调用方给）。
+fn once_in(el: Div, id: ElementId, animation: Animation) -> AnyElement {
     el.with_animation(id, animation, |this, p| this.opacity(p))
         .into_any_element()
 }
@@ -814,8 +813,7 @@ fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink, animate: bool) -> Di
     let cells = once_in(
         cells,
         ElementId::Name("stats-heatmap".into()),
-        motion::enter(motion::DUR_LAYER),
-        animate,
+        motion::enter_when(motion::DUR_LAYER, animate),
     );
 
     let mut legend = div()
@@ -980,8 +978,7 @@ fn trend_card(
         let plot = plot.child(once_in(
             trend_bars(&days, ink, cx),
             ElementId::Name("stats-trend-bars".into()),
-            motion::enter(motion::DUR_LAYER),
-            animate,
+            motion::enter_when(motion::DUR_LAYER, animate),
         ));
 
         let labels = [0usize, 7, 14, 21, 29]
@@ -1391,8 +1388,7 @@ fn column_chart(
     let plot = once_in(
         plot,
         ElementId::Name(format!("{id}-bars").into()),
-        motion::enter(motion::DUR_LAYER),
-        animate,
+        motion::enter_when(motion::DUR_LAYER, animate),
     );
 
     let mut row = div()

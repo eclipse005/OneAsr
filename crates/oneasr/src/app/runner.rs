@@ -14,43 +14,92 @@ use crate::app::worker::{RunEvent, WorkerHandle, WorkerMsg};
 use crate::app::{Msg, Notice, OneAsrApp, blocked_notice};
 use crate::i18n::L;
 
-/// 一条任务的结构化进度：文字仍走 `stage_text`，这里只多留算比例需要的数据。
+/// 一条任务的结构化进度：文字仍走 `stage_text`，这里只多留算比例与剩余时间需要的数据。
 #[derive(Debug, Clone)]
 pub(crate) struct RunProgress {
     label: String,
     stage: &'static str,
     chunk: Option<(usize, usize)>,
-    /// 当前阶段的起点，供阶段间单调性检查。
+    /// 当前阶段的起点。**只有阶段键真的变了才更新**：同一阶段里每块都重置它，
+    /// 剩余时间就永远按「这一块刚开始」算（已用时间恒为 0）。
     stage_started: Instant,
-    /// 这一趟第一条进度事件的时刻，供剩余时间估算使用。
-    run_started: Instant,
+    /// 最近一次阶段内进度被**观测到**的时刻（chunk 变了，或阶段换了）。
+    ///
+    /// 剩余时间只按这一段已用的时间外推，不读渲染时钟：进度在两次观测之间
+    /// 不动，拿「现在」去减起点会让余量随等待时间一起涨，一次卡住的分块就能
+    /// 把一分钟的活儿说成半小时。
+    stage_seen: Instant,
 }
 
-impl RunProgress {
-    /// 阶段与整趟的起点都记在进度里；剩余时间只从起点和比例算，
-    /// 不读全局时钟，便于单测。
-    fn remaining(&self, fraction: f32, now: Instant) -> Option<Duration> {
-        if !(0.15..1.0).contains(&fraction) || self.stage == "unknown" {
-            return None;
-        }
-        let started = self.run_started.min(self.stage_started);
-        let elapsed = now.saturating_duration_since(started);
-        Some(elapsed.mul_f64(((1.0 - fraction) / fraction) as f64))
-    }
+/// 阶段内至少走完这么多才给剩余时间估计：第一块里通常还压着加载模型这类
+/// 一次性开销，拿它外推会把整趟估成好几倍。
+const MIN_STAGE_WITHIN: f32 = 0.15;
 
+impl RunProgress {
     fn new(
         label: String,
         stage: &'static str,
         chunk: Option<(usize, usize)>,
-        run_started: Instant,
+        now: Instant,
     ) -> Self {
         Self {
             label,
             stage,
             chunk,
-            stage_started: Instant::now(),
-            run_started,
+            stage_started: now,
+            stage_seen: now,
         }
+    }
+
+    /// 吃进一条新的阶段事件：阶段键没变就原地更新，阶段起点保持不动；
+    /// 阶段键变了才重算起点（同一阶段里的 chunk 推进不算「重新开始」）。
+    fn advance(
+        &mut self,
+        label: String,
+        stage: &'static str,
+        chunk: Option<(usize, usize)>,
+        now: Instant,
+    ) {
+        if self.stage != stage {
+            self.stage = stage;
+            self.stage_started = now;
+            self.stage_seen = now;
+        } else if chunk != self.chunk {
+            self.stage_seen = now;
+        }
+        self.label = label;
+        self.chunk = chunk;
+    }
+
+    /// 分块阶段内已走完的比例。只在「多块推进」时可信：`1/1` 是唯一那一块
+    /// 已经做完，没有速度可外推；没有 chunk 的阶段（解码 / 加载 / 写出）也不给。
+    fn chunk_ratio(&self) -> Option<f32> {
+        match self.chunk {
+            Some((done, total)) if total > 1 && done > 0 => {
+                Some((done.min(total) as f32 / total as f32).clamp(0.0, 1.0))
+            }
+            _ => None,
+        }
+    }
+
+    /// 剩余时间：只从**当前阶段**自己的速度外推。
+    ///
+    /// 为什么不用整趟比例：`fraction` 是加权值，前面的解码 / 加载阶段可能又慢又
+    /// 几乎不涨比例（`converting` 只占 1%），拿整趟已用时间去除它，一分钟的活儿
+    /// 能被说成半小时。这里只看当前阶段：阶段内走完 `within` 用了多久，剩下的就
+    /// 按同一速度外推；阶段之后的收尾按剩余权重补一小份，换阶段时余量不会先跌后涨。
+    fn remaining(&self) -> Option<Duration> {
+        let (base, span) = stage_band(self.stage)?;
+        let within = self.chunk_ratio()?;
+        if within < MIN_STAGE_WITHIN {
+            return None;
+        }
+        let used = self
+            .stage_seen
+            .saturating_duration_since(self.stage_started);
+        let stage_left = used.mul_f64(((1.0 - within) / within) as f64);
+        let tail = ((100.0 - base - span) / span).max(0.0);
+        Some(stage_left.mul_f64(1.0 + tail as f64))
     }
 
     pub(crate) fn text(&self) -> String {
@@ -250,14 +299,9 @@ impl RunnerState {
         self.fraction
     }
 
-    /// 剩余时间按整趟已用时间算，和任务卡片/历史的口径一致。
+    /// 剩余时间按当前阶段自己的速度外推（见 `RunProgress::remaining`）。
     pub(crate) fn remaining(&self) -> Option<Duration> {
-        let fraction = self.fraction?;
-        if !(0.15..1.0).contains(&fraction) {
-            return None;
-        }
-        let progress = self.progress.as_ref()?;
-        progress.remaining(fraction, Instant::now())
+        self.progress.as_ref()?.remaining()
     }
 
     /// 本轮队列任务的整体进度 `(current, total)`（1-based：`1/10`、`2/10`…）。
@@ -313,7 +357,7 @@ impl RunnerState {
                 crate::i18n::t(L::TASK_STOPPING).to_owned(),
                 "unknown",
                 None,
-                self.run_started.unwrap_or_else(Instant::now),
+                Instant::now(),
             ));
         }
         queue.reset_queued_to_pending();
@@ -445,7 +489,7 @@ impl RunnerState {
             crate::i18n::t(L::TASK_PREPARING).to_owned(),
             "unknown",
             None,
-            self.run_started.unwrap_or_else(Instant::now),
+            Instant::now(),
         ));
         self.fraction = None;
         if let Some(t) = queue.find_task_mut(id) {
@@ -483,7 +527,7 @@ impl RunnerState {
                     crate::i18n::t(L::TASK_STOPPING).to_owned(),
                     "unknown",
                     None,
-                    self.run_started.unwrap_or_else(Instant::now),
+                    Instant::now(),
                 ));
             }
         } else if status == Some(TaskStatus::Queued) {
@@ -550,25 +594,11 @@ impl RunnerState {
                 label,
                 chunk,
             } => {
-                let next = RunProgress::new(
-                    label,
-                    stage,
-                    chunk,
-                    self.run_started.unwrap_or_else(Instant::now),
-                );
-                self.fraction = progress_fraction(self.fraction, stage, chunk);
-                self.progress = Some(next);
+                self.note_stage(stage, label, chunk);
                 (None, AppEffects::notify())
             }
             RunEvent::Notice { text } => {
-                let mut progress = self.progress.take().unwrap_or(RunProgress::new(
-                    text.clone(),
-                    "unknown",
-                    None,
-                    self.run_started.unwrap_or_else(Instant::now),
-                ));
-                progress.label = text.clone();
-                self.progress = Some(progress);
+                self.note_notice(&text);
                 (None, AppEffects::notice(Notice::info(text)))
             }
             RunEvent::Timing { label, ms } => {
@@ -648,6 +678,32 @@ impl RunnerState {
                 (Some(RunCompletion::Failed { id, run_ms }), effects)
             }
         }
+    }
+
+    /// 一条阶段事件：同一阶段里只换文案与 chunk，阶段起点保持不动，
+    /// 比例按权重单调推进。
+    fn note_stage(&mut self, stage: &'static str, label: String, chunk: Option<(usize, usize)>) {
+        let now = Instant::now();
+        match self.progress.as_mut() {
+            Some(progress) => progress.advance(label, stage, chunk, now),
+            None => self.progress = Some(RunProgress::new(label, stage, chunk, now)),
+        }
+        self.fraction = progress_fraction(self.fraction, stage, chunk);
+    }
+
+    /// 一条整体提示（例如显卡出错后改用 CPU 重跑）：只换文案。
+    ///
+    /// 提示说的是「这一趟整体怎么了」，不是某一块的进度：留着上一阶段的 chunk
+    /// 会拼出「GPU 加速失败，已改用 CPU 5/20」这种假消息。阶段起点不动，
+    /// 剩余时间的计时继续接着走。
+    fn note_notice(&mut self, text: &str) {
+        let mut progress = self
+            .progress
+            .take()
+            .unwrap_or_else(|| RunProgress::new(text.to_owned(), "unknown", None, Instant::now()));
+        progress.label = text.to_owned();
+        progress.chunk = None;
+        self.progress = Some(progress);
     }
 
     fn finish_child(
@@ -798,7 +854,10 @@ mod tests {
     use crate::app::session::{EventDecision, JobSession};
     use crate::app::task::{Task, TaskStatus};
     use crate::app::worker::RunEvent;
+    use oneasr_core::HotwordStore;
+    use oneasr_core::settings::Settings;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     fn task(name: &str) -> Task {
         let mut task = Task::from_path(PathBuf::from(name), "zh");
@@ -925,16 +984,138 @@ mod tests {
             std::time::Instant::now(),
         );
         assert_eq!(progress.text(), "转写 2/5");
-        let now = std::time::Instant::now();
-        let elapsed = std::time::Duration::from_secs(10);
+    }
+
+    #[test]
+    fn a_notice_drops_the_stale_chunk_from_the_progress_line() {
+        let mut runner = RunnerState::default();
+        let mut queue = QueueState::default();
+        let settings = Settings::default();
+        let hotwords = HotwordStore::default();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let id = "a.wav".to_owned();
+
+        runner.apply_run(
+            id.clone(),
+            RunEvent::Stage {
+                stage: "transcribing",
+                label: "转写".into(),
+                chunk: Some((5, 20)),
+            },
+            &mut queue,
+            &settings,
+            &hotwords,
+            &tx,
+        );
+        assert_eq!(runner.progress().as_deref(), Some("转写 5/20"));
+
+        runner.apply_run(
+            id,
+            RunEvent::Notice {
+                text: "GPU 加速失败，已改用 CPU".into(),
+            },
+            &mut queue,
+            &settings,
+            &hotwords,
+            &tx,
+        );
+        let line = runner.progress().expect("提示之后仍要有进度文案");
+        assert_eq!(line, "GPU 加速失败，已改用 CPU");
+        assert!(
+            !line.contains("5/20"),
+            "整体提示不能带着上一阶段的分块读数：{line}"
+        );
+    }
+
+    #[test]
+    fn the_stage_timer_only_resets_when_the_stage_changes() {
+        let start = std::time::Instant::now();
+        let mut progress =
+            super::RunProgress::new("转写".into(), "transcribing", Some((1, 10)), start);
+        // 同一阶段里推进一块：阶段起点必须保持，否则剩余时间永远按「刚开一块」算。
+        progress.advance(
+            "转写".into(),
+            "transcribing",
+            Some((2, 10)),
+            start + Duration::from_secs(60),
+        );
+        assert_eq!(
+            progress.stage_started, start,
+            "同一阶段内 chunk 推进不能重置阶段起点"
+        );
+
+        progress.advance(
+            "对齐".into(),
+            "aligning",
+            Some((1, 10)),
+            start + Duration::from_secs(90),
+        );
+        assert_eq!(
+            progress.stage_started,
+            start + Duration::from_secs(90),
+            "真的换阶段才重算起点"
+        );
+    }
+
+    #[test]
+    fn a_slow_convert_does_not_inflate_the_transcription_estimate() {
+        let start = std::time::Instant::now();
+        // 解码又慢又几乎不涨比例：它只占 1% 权重，却花了 5 分钟。
+        // 转写阶段自己：2/10 用了 60 秒。
         let progress = super::RunProgress {
-            stage_started: now - elapsed,
-            run_started: now - elapsed,
-            ..progress
+            stage_started: start + Duration::from_secs(300),
+            stage_seen: start + Duration::from_secs(360),
+            ..super::RunProgress::new("转写".into(), "transcribing", Some((2, 10)), start)
         };
-        let remaining = progress.remaining(0.25, now).expect("25% 应给出估计");
-        assert_eq!(remaining, elapsed * 3);
-        assert!(progress.remaining(0.14, now).is_none());
+
+        let remaining = progress.remaining().expect("2/10 已经能给出估计");
+        // 阶段内 20% 用了 60 秒 → 本阶段剩 240 秒，按权重补上后面的收尾≈1.36 倍。
+        assert!(
+            (Duration::from_secs(300)..Duration::from_secs(360)).contains(&remaining),
+            "按阶段外推应落在 5–6 分钟，实际 {remaining:?}"
+        );
+        assert!(
+            remaining < Duration::from_secs(15 * 60),
+            "前面耗时 5 分钟的解码不能把转写估成 30 分钟：{remaining:?}"
+        );
+    }
+
+    #[test]
+    fn remaining_time_needs_multi_chunk_progress_in_the_current_stage() {
+        let start = std::time::Instant::now();
+        let at = |stage: &'static str, chunk: Option<(usize, usize)>, used_secs: u64| {
+            super::RunProgress {
+                stage_started: start,
+                stage_seen: start + Duration::from_secs(used_secs),
+                ..super::RunProgress::new(stage.to_owned(), stage, chunk, start)
+            }
+        };
+
+        assert!(
+            at("transcribing", Some((1, 10)), 30).remaining().is_none(),
+            "10% 还没到门槛：第一块里常含着加载开销，不能拿它外推"
+        );
+        assert!(
+            at("converting", None, 300).remaining().is_none(),
+            "没有分块的阶段不给估计"
+        );
+        assert!(
+            at("transcribing", Some((1, 1)), 60).remaining().is_none(),
+            "1/1 没有速度可外推"
+        );
+        assert!(
+            at("unknown", Some((2, 10)), 60).remaining().is_none(),
+            "未知阶段没有权重表"
+        );
+
+        let aligning = at("aligning", Some((5, 20)), 120)
+            .remaining()
+            .expect("对齐 25% 应给出估计");
+        // 本阶段剩 120 × 0.75 / 0.25 = 360 秒，加上写出阶段。
+        assert!(
+            aligning >= Duration::from_secs(360),
+            "对齐阶段剩余不能少于本阶段投影：{aligning:?}"
+        );
     }
 
     #[test]

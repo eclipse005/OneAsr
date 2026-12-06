@@ -789,6 +789,16 @@ impl OneAsrApp {
         );
     }
 
+    /// 把失败原因原样复制进剪贴板，并给一条确认提示。
+    ///
+    /// 菜单里的「复制错误信息」用它：原文允许换行，不截断，读屏 / 键盘用户
+    /// 也不必先去点开详情面板。
+    pub(crate) fn copy_error(&mut self, message: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(message.to_owned()));
+        self.notice = Some(Notice::ok(crate::i18n::t(L::ERROR_COPIED).to_owned()));
+        cx.notify();
+    }
+
     fn move_queue_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         if self.screen != Screen::Queue {
             return;

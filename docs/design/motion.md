@@ -50,6 +50,8 @@
 - 同一个 ID 只播一次。想让动画重播，就得让元素换 ID（导航选中项的 `nav-{id}-on`、下载频道的 `status-channel-{name}` 都是这个道理）。
 - 持续刷新的内容（下载百分比）必须复用稳定 ID，否则每次刷新都会从 0 淡入，看起来一闪一闪。
 
+`enter_when(duration, animate)` / `enter_after_when(duration, delay, animate)` 是同一件事的“按需”版本：`animate` 为假时换成 `instant()`（1 ms），元素照样包在 `with_animation` 里。统计页靠它在“这一次不播”时保留元素状态，而不是把元素卸下来——卸下再挂就是一个全新的起始时刻，下一帧会从 0 淡入。
+
 ### 3.2 `Tween`
 
 连续量的插值，可打断：
@@ -85,7 +87,7 @@ if presence.is_exiting(now) { window.request_animation_frame(); }
 
 关掉之后：
 
-- `enter` / `enter_after` 返回 **1 ms** 的动画，不是 0——gpui 拿时长做除数，0 会算出 NaN，也不该在这里留一个"除零"的坑。
+- `enter` / `enter_after` 返回 **1 ms** 的动画，不是 0——gpui 拿时长做除数，0 会算出 NaN，也不该在这里留一个"除零"的坑。`enter_when` / `enter_after_when` 的“这一次不播”档也是这同一个 1 ms（`motion::instant()`），并且丢掉错开的延迟：留延迟的话元素会先隐身几十毫秒再出现。
 - `Tween` 直接把采样值短路到终值（时长是 0，不做插值）。
 - `exit_hold()` 是 0，`Presence` 不保留旧值，退场那一段根本不播。
 
@@ -95,7 +97,7 @@ if presence.is_exiting(now) { window.request_animation_frame(); }
 
 - 状态栏通知淡入、退场淡出。同一下载频道复用稳定动画 ID，百分比更新不重新从 0 淡入；撤销条与通知被清掉时按 `Presence` 再留 `DUR_EXIT` 淡出。
 - 设置页分段控件（`seg2` / `seg3`）：容器 + 绝对定位的选中块 + 上面的文字格子，选中块的位置在格子之间用 `Tween` 滑动（`DUR_POPOVER`）。格子宽度由文案决定，所以位置和宽度是 **换算不出来的**，只能由 `on_children_prepainted` 量出来；量到变化时补一帧。内外圆角按设计指南取 `inner = outer − gap`，选中块与容器同一个轮廓。
-- 统计卡片按组错开淡入（`DUR_POPOVER` + `STAGGER_STATS`），柱状图、趋势、热力图整张淡入（`DUR_LAYER`）。**只在数据变了之后重新挂载（切回这一页）时播一次**：gpui 的元素状态不跨挂载保留（每帧结束 `Frame::finish` 只把这一帧访问过的状态交给下一帧，`next_frame.clear()` 随后清掉其余），切到别的页再回来必然是一次全新挂载——把数据指纹写进动画 ID 拦不住重播，得由挂载之外的应用状态记住「上次给哪份指纹播过」（`app/stats.rs` 的 `EntranceMemo`），同一份指纹直接不挂 `with_animation`。正看着这一页时数据变了不会重播（元素一直挂着，起始时刻没变），也就不会整页闪一下；指纹变了之后的 `DUR_POPOVER + STAGGER_STATS × 4` 之内仍然算「在播」，否则期间任何一次重渲染（进度补间、悬停图表、改窗口尺寸）都会把淡入截断。
+- 统计卡片按组错开淡入（`DUR_POPOVER` + `STAGGER_STATS`），柱状图、趋势、热力图整张淡入（`DUR_LAYER`）。**只在数据变了之后重新挂载（切回这一页）时播一次**：gpui 的元素状态不跨挂载保留（每帧结束 `Frame::finish` 只把这一帧访问过的状态交给下一帧，`next_frame.clear()` 随后清掉其余），切到别的页再回来必然是一次全新挂载——把数据指纹写进动画 ID 拦不住重播，得由挂载之外的应用状态记住「上次给哪份指纹播过」（`app/stats.rs` 的 `EntranceMemo`）。元素自身**永远**包在 `with_animation` 里（`motion::enter_after_when`：不播的那几帧只把时长换成 1 ms，不换 ID、也不卸载），`AnimationState::start` 因此一直保留：正看着这一页时数据变了不会重播（起始时刻还是旧的），也就不会整页闪一下。指纹变了之后的 `DUR_POPOVER + STAGGER_STATS × 4` 之内仍然按完整时长算，否则期间任何一次重渲染（进度补间、悬停图表、改窗口尺寸）都会把时长掉到 1 ms，已经过的时长立刻超过它，淡入会在一帧内跳到终值。
 - 队列行在**刚完成**或**刚加进来**时高亮一次：行内绝对定位的一层 `accent_soft` 用 `DUR_LAYER` 淡出，不占布局、不改行的元素路径（行上挂着点击、右键菜单与焦点）。判定看 `Task::status_changed_at` / `added_at` 两个时间戳（`ui/queue.rs` 的 `row_highlight`），**不许只靠元素 ID**：队列是虚拟列表，行滚出视口就卸载，滚回来重新挂载时 `with_animation` 会从 0 重播。启动时从 `index.json` 恢复的行没有这两个时间戳，所以不会整列闪一下。
 - 耗时卡淡入。队列行与模型卡都没有位移动画（队列行只有上面那条完成 / 加入高亮），行上其余反馈只用悬停延迟。
 - 导航只有**新选中**的那一项播一次底色淡入（`bg` → `accent_soft`），未选中项不挂动画；切屏、设置分区、说明书换章直接换内容，不播切屏动画。

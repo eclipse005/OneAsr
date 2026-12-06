@@ -273,13 +273,15 @@ mod tests {
         assert!(d.clipboard.is_empty());
     }
 
-    /// 预填 issue 固定英文：界面是中文时，标题与正文也不能跟着变成中文。
+    /// 预填 issue 固定英文：标题与正文不能跟着界面语言变。
     /// 公开仓库默认用英文交流，ASCII 正文也不会被 percent-encode 撑成三倍。
+    ///
+    /// 这里**不碰进程级的 `ui_lang`**：`issue_draft` 压根不读它（语言由
+    /// `DEFAULT_ISSUE_LANG` 定），而同一个测试二进制里还有别的用例在并行跑，
+    /// 改全局会在它们中间制造一场与时序有关的红。断言的是“不跟随”，那就拿
+    /// 中文草稿对照，而不是把全局改成中文。
     #[test]
-    fn the_issue_draft_is_english_even_when_the_ui_is_chinese() {
-        let previous = oneasr_core::i18n::ui_lang();
-        oneasr_core::i18n::set_ui_lang(UiLang::Zh);
-
+    fn the_issue_draft_is_english_whatever_the_ui_language_is() {
         let sample = facts();
         let d = issue_draft(&sample, Some("some log"));
         let title = format!(
@@ -307,8 +309,6 @@ mod tests {
             draft(UiLang::Zh, &sample, Some("some log")).url,
             "不能回退成跟随界面语言"
         );
-
-        oneasr_core::i18n::set_ui_lang(previous);
     }
 
     /// 超长正文被截断，且截断点不会切碎 `%XX`、也不会切在多字节字符中间。

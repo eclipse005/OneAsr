@@ -37,6 +37,12 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .map(|_| size(px(0.0), px(size::ROW_2)))
             .collect(),
     );
+    // 「开始」这一组（动词 + 禁用态）每帧每行只解析一次：解析要为这一行克隆一份
+    // 设置，而行按钮、右键菜单、详情面板与那里的错误块都要它。选中行先算好，
+    // 列表闭包里直接用，详情面板也拿同一份。
+    let selected_start = app
+        .selected_task()
+        .map(|task| StartAction::resolve(app, task));
     let list = div()
         .id("queue-list-wrap")
         .test_support()
@@ -50,20 +56,24 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .border_color(ink.border)
         .bg(ink.surface)
         .child(
-            v_virtual_list(
-                cx.entity(),
-                "queue-list",
-                item_sizes,
-                |app, range, _window, cx| {
+            v_virtual_list(cx.entity(), "queue-list", item_sizes, {
+                let selected_start = selected_start.clone();
+                move |app, range, _window, cx| {
                     let mut rows = Vec::with_capacity(range.len());
                     for ix in range {
                         if let Some(task) = app.tasks().get(ix) {
-                            rows.push(row(app, task, cx).into_any_element());
+                            let start = match &selected_start {
+                                Some(start) if Some(task.id.as_str()) == app.selected_id() => {
+                                    start.clone()
+                                }
+                                _ => StartAction::resolve(app, task),
+                            };
+                            rows.push(row(app, task, start, cx).into_any_element());
                         }
                     }
                     rows
-                },
-            )
+                }
+            })
             .track_scroll(&app.queue_scroll),
         )
         .child(Scrollbar::vertical(&app.queue_scroll));
@@ -131,7 +141,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .rounded(px(radius::CARD))
                     .bg(ink.surface),
             )
-            .child(detail_panel(app, &ink, cx))
+            .child(detail_panel(app, &ink, selected_start.as_ref(), cx))
             .into_any_element();
     }
 
@@ -273,7 +283,12 @@ fn readiness_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> i
         )
 }
 
-fn detail_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+fn detail_panel(
+    app: &OneAsrApp,
+    ink: &Ink,
+    start: Option<&StartAction>,
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
     let panel = div()
         .id("queue-detail")
         .test_support()
@@ -308,6 +323,10 @@ fn detail_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl
     };
 
     let status = status_text(task, app);
+    // 面板里的按钮、错误块与行上用同一份动词与禁用态（选中行由 `render` 算好）。
+    let start = start
+        .cloned()
+        .unwrap_or_else(|| StartAction::resolve(app, task));
     let lang = oneasr_core::i18n::ui_lang();
     let settings = app.settings();
     // 模型组合读任务启动时定下的快照，不再跟当前设置走：用户中途切默认模型，
@@ -400,7 +419,7 @@ fn detail_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl
     // 失败原因直接落在面板里：行上的悬停卡只能算快捷方式，键盘和读屏拿不到，
     // 而“为什么失败”正是用户点开详情要找的东西。
     if let Some(message) = failure_message(task) {
-        panel = panel.child(error_detail(app, task, message, ink, cx));
+        panel = panel.child(error_detail(task, message, &start, ink, cx));
     }
 
     if let Some(group) = task.hotword_group.as_ref() {
@@ -463,7 +482,7 @@ fn detail_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl
                 )
                 .children(
                     app.remaining_estimate()
-                        .and_then(crate::i18n::remaining)
+                        .map(crate::i18n::remaining)
                         .map(|text| {
                             div()
                                 .flex_shrink_0()
@@ -490,7 +509,7 @@ fn detail_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl
             .flex()
             .flex_wrap()
             .gap(px(space::S2))
-            .child(run_button(app, task, cx))
+            .child(run_button(task, &start, StartButtonPlace::Detail, cx))
             .child(transcript_button(app, task, cx))
             .child(row_actions(task, cx)),
     )
@@ -529,19 +548,66 @@ fn failure_message(task: &Task) -> Option<&str> {
         .flatten()
 }
 
+/// 开始按钮 / 菜单项上的动词：失败（非中断）是「重试」，中断是「继续」，
+/// 挂文稿是「对齐」，其余是「开始」。详情面板、行按钮与右键菜单共用这一份，
+/// 同一个动作不该在三个地方三个叫法。
+fn start_verb(task: &Task) -> &'static str {
+    if task.interrupted {
+        t(L::TASK_CONTINUE)
+    } else if failure_message(task).is_some() {
+        t(L::QUEUE_ERROR_RETRY)
+    } else if task.transcript.is_some() {
+        t(L::TASK_START_ALIGN)
+    } else {
+        t(L::TASK_START)
+    }
+}
+
+/// 这一行为什么不能开始：只有「模型没下载 / 不完整」这类原因才把按钮灰掉并给出
+/// 原因；别的阻塞留给点击后的提示，免得按钮看起来坏了却没人说为什么。
+fn start_block(app: &OneAsrApp, task: &Task) -> Option<String> {
+    app.start_blocker_for(task)
+        .filter(|reason| i18n::is_model_reason(reason))
+        .map(|reason| i18n::engine_reason(&reason).to_owned())
+}
+
+/// 一行的「开始」动作：动词、能不能点、悬停时说什么。
+///
+/// 同一个动作出现在三处（行上的按钮、右键 / 「…」菜单、详情面板与那里的错误块），
+/// 三处必须同文案同禁用态；而解析一次就要为这一行克隆一份设置，所以一次渲染
+/// 只解析一次（见 `render`）。
+#[derive(Clone)]
+struct StartAction {
+    verb: &'static str,
+    blocked: bool,
+    why: String,
+}
+
+impl StartAction {
+    fn resolve(app: &OneAsrApp, task: &Task) -> Self {
+        let verb = start_verb(task);
+        let blocked = start_block(app, task);
+        Self {
+            blocked: blocked.is_some(),
+            // 没被挡住时，悬停提示就是动词本身（“重试”“继续”……）。
+            why: blocked.unwrap_or_else(|| verb.to_owned()),
+            verb,
+        }
+    }
+}
+
 /// 详情面板里的错误块：原文 + 复制 + 重试。
 ///
 /// 原文允许换行，不截断：失败信息里常带路径与阶段名，截掉尾部正好丢掉
 /// 最有用的一截。选中复制由按钮承担——当前 GPUI 没有文本选中能力。
 fn error_detail(
-    app: &OneAsrApp,
     task: &Task,
     message: &str,
+    start: &StartAction,
     ink: &Ink,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
     let retry_id = task.id.clone();
-    let (blocked, why) = start_affordance(app, task, task.transcript.is_some());
 
     div()
         .id(ElementId::Name(format!("err-detail-{}", task.id).into()))
@@ -589,10 +655,10 @@ fn error_detail(
                     btn::ghost(ElementId::Name(format!("err-retry-{}", task.id).into()))
                         .small()
                         .icon(IconName::Play)
-                        .label(t(L::QUEUE_ERROR_RETRY))
-                        .accessibility_label(t(L::QUEUE_ERROR_RETRY))
-                        .disabled(blocked)
-                        .tooltip(why)
+                        .label(start.verb)
+                        .accessibility_label(start.verb)
+                        .disabled(start.blocked)
+                        .tooltip(start.why.clone())
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.start_task(&retry_id, cx);
                         })),
@@ -600,7 +666,12 @@ fn error_detail(
         )
 }
 
-fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+fn row(
+    app: &OneAsrApp,
+    task: &Task,
+    start: StartAction,
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
     let ink = ink(cx);
     let selected = app.selected_id() == Some(task.id.as_str());
     let bg = if selected {
@@ -609,8 +680,9 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
         ink.surface
     };
     let id = task.id.clone();
+    let right_click_id = task.id.clone();
     let status = status_text(task, app);
-    let menu = row_menu_spec(app, task, cx);
+    let menu = row_menu_spec(app, task, &start, cx);
     let context = menu.clone();
 
     let icon = if oneasr_core::media::is_video_ext(&task.format) {
@@ -672,6 +744,16 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
             cx.stop_propagation();
             this.select(&id, cx);
         }))
+        // 右键先选中这一行，再让 `context_menu` 打开菜单：菜单里的命令（删除、
+        // 热词组、重试…）作用的是「当前选中的行」，不同步选中就会对着上一行下手。
+        // 这里**不能** `stop_propagation`：`context_menu` 的打开逻辑注册在同一条
+        // 冒泡链的外层，挡住它菜单就再也打不开了。
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                this.select(&right_click_id, cx);
+            }),
+        )
         .child(
             div()
                 .w(px(40.0))
@@ -701,7 +783,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                         .text_ellipsis()
                         .child(task.name.clone()),
                 )
-                .child(div().min_w_0().child(row_facts(task, &ink))),
+                .child(div().min_w_0().child(row_facts(app, task, &ink))),
         )
         .child(
             div()
@@ -724,7 +806,7 @@ fn row(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoEl
                         .items_center()
                         .gap(px(space::S1))
                         .child(language_chip(app, task, cx))
-                        .child(run_button(app, task, cx))
+                        .child(run_button(task, &start, StartButtonPlace::Row, cx))
                         .child(more_menu(task, &menu)),
                 ),
         );
@@ -756,16 +838,63 @@ fn row_highlight(
     (status == TaskStatus::Done && fresh(status_changed_at)) || fresh(added_at)
 }
 
-fn row_facts(task: &Task, ink: &Ink) -> AnyElement {
+fn row_facts(app: &OneAsrApp, task: &Task, ink: &Ink) -> AnyElement {
     let facts = format!("{} · {}", task.size_label(), task.duration.label());
     let (stages, total_ms) = timing_for_row(task.status, task.timing.as_ref());
-    crate::ui::timing::facts_with_timing(
+    let timing = crate::ui::timing::facts_with_timing(
         ink,
         task.id.as_str(),
         &facts,
         &stages,
         total_ms,
         task.duration_seconds(),
+    );
+    match hotword_tag(app, task, ink) {
+        // 没绑热词组的行保持原样：两段事实，不许多出一块。
+        None => timing,
+        Some(tag) => div()
+            .flex()
+            .items_center()
+            .gap(px(space::S2))
+            .min_w_0()
+            .child(div().min_w_0().overflow_hidden().child(timing))
+            .child(tag)
+            .into_any_element(),
+    }
+}
+
+/// 行上的热词组标记：只在该行真的绑了组时出现，安静地跟在事实后面。
+///
+/// 只做提示，不做交互：绑定仍在「…」/ 右键菜单里改，行上不许多出一个控件。
+/// 名字有宽度上限、超出截断，窄窗口里被挤掉的是它自己，而不是文件名或状态。
+fn hotword_tag(app: &OneAsrApp, task: &Task, ink: &Ink) -> Option<AnyElement> {
+    let group = app.hotword_store().group(task.hotword_group.as_deref()?)?;
+    let name = oneasr_core::hotword::display_name(group, oneasr_core::i18n::ui_lang());
+    Some(
+        div()
+            .id(ElementId::Name(format!("hw-tag-{}", task.id).into()))
+            .test_support()
+            .flex_shrink_0()
+            .max_w(px(120.0))
+            .flex()
+            .items_center()
+            .gap(px(space::S1))
+            .px(px(space::S1))
+            .rounded(px(radius::PILL))
+            .bg(ink.hover)
+            .text_size(px(fs::META))
+            .text_color(ink.muted)
+            .aria_label(format!("{} · {name}", t(L::QUEUE_HOTWORDS)))
+            .child(Icon::new(IconName::Tags).small().text_color(ink.faint))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(name),
+            )
+            .into_any_element(),
     )
 }
 
@@ -902,22 +1031,31 @@ fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElem
         .into_any_element()
 }
 
-fn start_affordance(app: &OneAsrApp, task: &Task, aligning: bool) -> (bool, String) {
-    let tooltip = if aligning {
-        t(L::TASK_START_ALIGN)
-    } else {
-        t(L::TASK_START_THIS)
-    };
-    match app.start_blocker_for(task) {
-        Some(reason) if i18n::is_model_reason(&reason) => {
-            (true, i18n::engine_reason(&reason).to_owned())
+/// 开始 / 停止按钮画在哪：行上还是详情面板里。两处都可能同时画出同一个任务，
+/// ElementId 必须带位置，否则 gpui 把它们当成同一个 stateful 节点。
+#[derive(Clone, Copy)]
+enum StartButtonPlace {
+    Row,
+    Detail,
+}
+
+impl StartButtonPlace {
+    fn key(self) -> &'static str {
+        match self {
+            StartButtonPlace::Row => "row",
+            StartButtonPlace::Detail => "detail",
         }
-        _ => (false, tooltip.to_owned()),
     }
 }
 
-fn run_button(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+fn run_button(
+    task: &Task,
+    start: &StartAction,
+    place: StartButtonPlace,
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
     let id = task.id.clone();
+    let place = place.key();
     let aligning = task.transcript.is_some();
     match task.status {
         TaskStatus::Processing | TaskStatus::Queued => {
@@ -926,7 +1064,7 @@ fn run_button(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl
             } else {
                 t(L::TASK_STOP)
             };
-            btn::ghost(ElementId::Name(format!("stop-{}", task.id).into()))
+            btn::ghost(ElementId::Name(format!("stop-{place}-{}", task.id).into()))
                 .small()
                 .h(px(size::CONTROL_ROW))
                 .icon(Icon::default().data(STOP_GLYPH))
@@ -937,28 +1075,17 @@ fn run_button(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl
                 }))
                 .into_any_element()
         }
-        _ => {
-            let id = task.id.clone();
-            let label = if task.interrupted {
-                t(L::TASK_CONTINUE)
-            } else if aligning {
-                t(L::TASK_START_ALIGN)
-            } else {
-                t(L::TASK_START)
-            };
-            let (blocked, why) = start_affordance(app, task, aligning);
-            btn::ghost(ElementId::Name(format!("run-{}", task.id).into()))
-                .small()
-                .h(px(size::CONTROL_ROW))
-                .icon(IconName::Play)
-                .accessibility_label(label)
-                .disabled(blocked)
-                .tooltip(why)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.start_task(&id, cx);
-                }))
-                .into_any_element()
-        }
+        _ => btn::ghost(ElementId::Name(format!("run-{place}-{}", task.id).into()))
+            .small()
+            .h(px(size::CONTROL_ROW))
+            .icon(IconName::Play)
+            .accessibility_label(start.verb)
+            .disabled(start.blocked)
+            .tooltip(start.why.clone())
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.start_task(&id, cx);
+            }))
+            .into_any_element(),
     }
 }
 
@@ -1036,9 +1163,15 @@ fn language_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> i
 /// `PopupMenuItem` 不可 `Clone`，所以 handler 只在这里建一次，两个菜单各自
 /// clone 一份 `Rc` 现搭条目——两处才能保证同样的文案、图标、禁用态与结果。
 struct RowMenuSpec {
+    /// 开始 / 继续 / 重试。跑着或排队的行没有这一项（那一条是「停止」，在行上）。
+    start: Option<RowMenuItem>,
     hotwords: Option<Rc<RowHotwords>>,
     transcript: RowMenuItem,
+    /// 失败（非中断）的行才有：把错误原文再复制一次。
+    copy_error: Option<RowMenuItem>,
     open: MenuHandler,
+    /// 已完成且写出了文件：在文件管理器里定位它。
+    open_output: Option<MenuHandler>,
     remove: RowMenuItem,
 }
 
@@ -1052,18 +1185,52 @@ struct RowMenuItem {
 struct RowHotwords {
     disabled: bool,
     none_checked: bool,
-    items: Vec<(String, bool)>,
+    /// 每一项都是「名字 · 是否选中 · 选中它的 handler」，不用两条长度必须
+    /// 对齐的平行 Vec —— 下标一旦错位，点「医疗」会套上别的组。
+    entries: Vec<(String, bool, MenuHandler)>,
     clear: MenuHandler,
-    picks: Vec<MenuHandler>,
 }
 
-fn row_menu_spec(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> Rc<RowMenuSpec> {
+fn row_menu_spec(
+    app: &OneAsrApp,
+    task: &Task,
+    start: &StartAction,
+    cx: &mut Context<OneAsrApp>,
+) -> Rc<RowMenuSpec> {
     let locked = task.status.locks_row_actions();
+
+    let start_item = (!locked).then(|| RowMenuItem {
+        label: start.verb.to_owned(),
+        disabled: start.blocked,
+        handler: Rc::new(cx.listener({
+            let id = task.id.clone();
+            move |this, _: &ClickEvent, _, cx| this.start_task(&id, cx)
+        })),
+    });
 
     let open_path = task.path.clone();
     let open: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
         this.open_task_folder(&open_path, cx);
     }));
+
+    let open_output = (task.status == TaskStatus::Done)
+        .then(|| task.output_file.clone())
+        .flatten()
+        .map(|path| {
+            Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open_task_folder(&path, cx);
+            })) as MenuHandler
+        });
+
+    // 错误原文已经在行上的悬停卡和详情面板里，这里给它一个键盘/读屏也能用的复制入口。
+    let copy_error = failure_message(task).map(|message| RowMenuItem {
+        label: t(L::COPY_ERROR).to_owned(),
+        disabled: false,
+        handler: Rc::new(cx.listener({
+            let message = message.to_owned();
+            move |this, _: &ClickEvent, _, cx| this.copy_error(&message, cx)
+        })),
+    });
 
     let remove_id = task.id.clone();
     let remove = RowMenuItem {
@@ -1088,9 +1255,12 @@ fn row_menu_spec(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> R
     };
 
     Rc::new(RowMenuSpec {
+        start: start_item,
         hotwords: row_hotwords(app, task, locked, cx),
         transcript,
+        copy_error,
         open,
+        open_output,
         remove,
     })
 }
@@ -1110,19 +1280,16 @@ fn row_hotwords(
     let options = app
         .hotword_store()
         .menu_options_for_model(asr, &task.language, lang);
-    let items: Vec<(String, bool)> = options
-        .iter()
-        .map(|(id, name)| (name.clone(), current.as_deref() == Some(id.as_str())))
-        .collect();
     let id = task.id.clone();
-    let picks: Vec<MenuHandler> = options
-        .iter()
-        .map(|(gid, _)| {
-            let gid = gid.clone();
+    let entries: Vec<(String, bool, MenuHandler)> = options
+        .into_iter()
+        .map(|(group_id, name)| {
+            let checked = current.as_deref() == Some(group_id.as_str());
             let task_id = id.clone();
-            Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.set_hotword_group(&task_id, Some(gid.clone()), cx);
-            })) as MenuHandler
+            let pick: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.set_hotword_group(&task_id, Some(group_id.clone()), cx);
+            }));
+            (name, checked, pick)
         })
         .collect();
     let clear_id = task.id.clone();
@@ -1132,13 +1299,13 @@ fn row_hotwords(
     Some(Rc::new(RowHotwords {
         disabled: locked,
         none_checked: current.is_none(),
-        items,
+        entries,
         clear,
-        picks,
     }))
 }
 
-/// 一行任务的命令清单：热词组（子菜单）、文稿、打开目录、删除。
+/// 一行任务的命令清单：开始 / 重试、热词组（子菜单）、文稿、复制错误、
+/// 打开所在目录、打开输出所在文件夹、删除。
 fn row_menu_items(
     spec: &Rc<RowMenuSpec>,
     menu: PopupMenu,
@@ -1146,6 +1313,16 @@ fn row_menu_items(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let mut menu = menu;
+    if let Some(start) = &spec.start {
+        let handler = start.handler.clone();
+        menu = menu.item(
+            PopupMenuItem::new(start.label.clone())
+                .icon(IconName::Play)
+                .disabled(start.disabled)
+                .on_click(move |e, w, cx| (*handler)(e, w, cx)),
+        );
+    }
+
     if let Some(hotwords) = spec.hotwords.clone() {
         menu = menu.submenu_with_icon(
             Some(IconName::Tags.into()),
@@ -1162,14 +1339,14 @@ fn row_menu_items(
                             move |e, w, cx| (*clear)(e, w, cx)
                         }),
                 );
-                for (ix, (name, checked)) in hotwords.items.iter().enumerate() {
+                for (name, checked, pick) in &hotwords.entries {
                     sub = sub.item(
                         PopupMenuItem::new(name.clone())
                             .checked(*checked)
                             .disabled(hotwords.disabled)
                             .on_click({
-                                let handler = hotwords.picks[ix].clone();
-                                move |e, w, cx| (*handler)(e, w, cx)
+                                let pick = pick.clone();
+                                move |e, w, cx| (*pick)(e, w, cx)
                             }),
                     );
                 }
@@ -1186,14 +1363,32 @@ fn row_menu_items(
             .on_click(move |e, w, cx| (*transcript)(e, w, cx)),
     );
 
+    if let Some(copy_error) = &spec.copy_error {
+        let handler = copy_error.handler.clone();
+        menu = menu.item(
+            PopupMenuItem::new(copy_error.label.clone())
+                .icon(IconName::Clipboard)
+                .disabled(copy_error.disabled)
+                .on_click(move |e, w, cx| (*handler)(e, w, cx)),
+        );
+    }
+
     let open = spec.open.clone();
-    menu = menu
-        .item(
-            PopupMenuItem::new(t(L::TASK_OPEN_DIR))
-                .icon(IconName::Folder)
-                .on_click(move |e, w, cx| (*open)(e, w, cx)),
-        )
-        .item(PopupMenuItem::separator());
+    menu = menu.item(
+        PopupMenuItem::new(t(L::TASK_OPEN_DIR))
+            .icon(IconName::Folder)
+            .on_click(move |e, w, cx| (*open)(e, w, cx)),
+    );
+
+    if let Some(open_output) = spec.open_output.clone() {
+        menu = menu.item(
+            PopupMenuItem::new(t(L::TASK_OPEN_OUTPUT_DIR))
+                .icon(IconName::FolderOpen)
+                .on_click(move |e, w, cx| (*open_output)(e, w, cx)),
+        );
+    }
+
+    menu = menu.item(PopupMenuItem::separator());
 
     let remove = spec.remove.handler.clone();
     menu.item(

@@ -62,10 +62,19 @@ pub fn effective_duration(dur: Duration, reduce: bool) -> Duration {
     if reduce { Duration::ZERO } else { dur }
 }
 
+/// 关掉动效时的进场时长：不是 0。gpui 拿时长做除数，0 会算出 NaN；
+/// 1 ms 在下一帧就落在终值上，看起来就是“立刻出现”。
+///
+/// 另一个用法是“这一帧不该播进场”：统计页的元素必须一直挂着 `with_animation`
+/// （元素状态要跨帧保留，起始时刻才不会重置），靠换时长把这一次退化成瞬时。
+pub fn instant() -> Duration {
+    Duration::from_millis(1)
+}
+
 /// 进场动画的真实时长：至少 1 ms。`Animation::new(ZERO)` 在 gpui 里要拿时长做
 /// 除数，所以"关掉动效"不能表达成 0。
 fn animation_duration(dur: Duration, reduce: bool) -> Duration {
-    effective_duration(dur, reduce).max(Duration::from_millis(1))
+    effective_duration(dur, reduce).max(instant())
 }
 
 pub fn bezier(p: (f32, f32, f32, f32), t: f32) -> f32 {
@@ -273,6 +282,28 @@ pub fn enter_after(duration: Duration, delay: Duration) -> gpui_kit::Animation {
     })
 }
 
+/// 按需进场：`animate` 为假时用 `instant()`（瞬时到终值），为真时等价于 `enter`。
+///
+/// 用在“只在数据变了时播一次”的地方（统计页）：元素**永远**包在
+/// `with_animation` 里，只是不播时把时长换成 1 ms，起始时刻因此一直保留。
+/// 保留的是 gpui 的 `AnimationState::start`（`gpui-pre/src/elements/animation.rs`）：
+/// 只要同一个 ElementId 的元素一直在树里，它每帧都带着上一帧的 `start`，
+/// 换时长、换数据都不会把它重置成“现在”。
+pub fn enter_when(duration: Duration, animate: bool) -> gpui_kit::Animation {
+    enter(if animate { duration } else { instant() })
+}
+
+/// `enter_after` 的按需版本：不播时没有错开这回事，直接一次瞬时进场。
+pub fn enter_after_when(duration: Duration, delay: Duration, animate: bool) -> gpui_kit::Animation {
+    if animate {
+        enter_after(duration, delay)
+    } else {
+        // 错开的延迟在“不播”这一档要一并丢掉：留着它，元素会先隐身几十毫秒
+        // 再出现，那正是要避免的闪一下。
+        enter(instant())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,6 +471,27 @@ mod tests {
             Duration::from_millis(1)
         );
         assert_eq!(exit_hold(), Duration::ZERO);
+        force_reduce_motion(false);
+    }
+
+    #[test]
+    fn enter_when_collapses_to_instant_without_dropping_the_wrapper() {
+        let _guard = motion_test_guard();
+        force_reduce_motion(false);
+        // 要播：完整时长，错开的延迟也算进去。
+        assert_eq!(enter_when(DUR_POPOVER, true).duration, DUR_POPOVER);
+        assert_eq!(
+            enter_after_when(DUR_POPOVER, STAGGER_STATS * 4, true).duration,
+            DUR_POPOVER + STAGGER_STATS * 4
+        );
+        // 不播：换成 1 ms，但仍然是一个真的 `Animation`（元素不会被卸下），
+        // 也不带原来的延迟 —— 否则元素会先隐身几十毫秒再出现。
+        assert_eq!(enter_when(DUR_POPOVER, false).duration, instant());
+        assert_eq!(
+            enter_after_when(DUR_POPOVER, STAGGER_STATS * 4, false).duration,
+            instant()
+        );
+        assert_eq!(instant(), Duration::from_millis(1));
         force_reduce_motion(false);
     }
 

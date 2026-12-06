@@ -50,6 +50,9 @@ pub mod L {
     pub const QUEUE_ERROR_TITLE: Str = Str::new("失败原因", "Why it failed");
     pub const QUEUE_ERROR_COPY: Str = Str::new("复制", "Copy");
     pub const QUEUE_ERROR_RETRY: Str = Str::new("重试", "Retry");
+    /// 行菜单里的复制入口：复制的是失败原文。
+    pub const COPY_ERROR: Str = Str::new("复制错误信息", "Copy error");
+    pub const ERROR_COPIED: Str = Str::new("错误信息已复制", "Error copied");
     pub const QUEUE_DETAIL_EMPTY: Str = Str::new(
         "选择一项任务查看详情",
         "Select a task to inspect its details",
@@ -81,7 +84,6 @@ pub mod L {
 
     pub const TASK_STOPPING: Str = Str::new("停止中", "Stopping");
     pub const TASK_START: Str = Str::new("开始转写", "Start");
-    pub const TASK_START_THIS: Str = Str::new("开始转写", "Start transcribing");
     pub const TASK_STOP: Str = Str::new("停止转写", "Stop");
     pub const TASK_OPEN_DIR: Str = Str::new("打开所在文件夹", "Show in folder");
     pub const TASK_REMOVE: Str = Str::new("删除", "Remove");
@@ -1182,30 +1184,32 @@ pub fn status_running(current: usize, total: usize) -> String {
 }
 
 /// 剩余时间的粗粒度文案：只取整分钟，避免每秒跳数字。
-/// `None` 表示还没到 15% 或已经完成，调用方不该显示任何估计。
-pub fn remaining_in(lang: UiLang, remaining: std::time::Duration) -> Option<String> {
+///
+/// 这里**总是**给出一句文案：什么时候该显示估计由调用方决定
+/// （`RunnerState::remaining` 只在当前阶段走出 15% 之后才返回 `Some`）。
+pub fn remaining_in(lang: UiLang, remaining: std::time::Duration) -> String {
     let secs = remaining.as_secs();
     match lang {
         UiLang::Zh => {
             if secs < 60 {
-                Some("剩余不到 1 分钟".to_owned())
+                "剩余不到 1 分钟".to_owned()
             } else {
                 let mins = (secs + 30) / 60;
-                Some(format!("约 {mins} 分钟"))
+                format!("约 {mins} 分钟")
             }
         }
         UiLang::En => {
             if secs < 60 {
-                Some("under 1 min left".to_owned())
+                "under 1 min left".to_owned()
             } else {
                 let mins = (secs + 30) / 60;
-                Some(format!("about {mins} min left"))
+                format!("about {mins} min left")
             }
         }
     }
 }
 
-pub fn remaining(remaining: std::time::Duration) -> Option<String> {
+pub fn remaining(remaining: std::time::Duration) -> String {
     remaining_in(ui_lang(), remaining)
 }
 
@@ -1864,23 +1868,23 @@ mod tests {
         use std::time::Duration;
         assert_eq!(
             remaining_in(UiLang::Zh, Duration::from_secs(35)),
-            Some("剩余不到 1 分钟".to_owned())
+            "剩余不到 1 分钟"
         );
         assert_eq!(
             remaining_in(UiLang::En, Duration::from_secs(35)),
-            Some("under 1 min left".to_owned())
+            "under 1 min left"
         );
         assert_eq!(
             remaining_in(UiLang::Zh, Duration::from_secs(96)),
-            Some("约 2 分钟".to_owned())
+            "约 2 分钟"
         );
         assert_eq!(
             remaining_in(UiLang::En, Duration::from_secs(96)),
-            Some("about 2 min left".to_owned())
+            "about 2 min left"
         );
         assert_eq!(
             remaining_in(UiLang::En, Duration::from_secs(60)),
-            Some("about 1 min left".to_owned())
+            "about 1 min left"
         );
     }
 

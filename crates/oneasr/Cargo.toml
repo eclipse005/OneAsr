@@ -62,9 +62,14 @@ winresource = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # 读系统「减弱动态效果」开关要 NSWorkspace。objc2-app-kit 本来就在依赖树里
-# （gpui 与 rfd 都在用 0.3.2），这里只是直接引用并单独开 NSWorkspace 这一个 feature，
+# （gpui 与 rfd 都在用 0.3.2），这里只是直接引用并单独开需要的 feature，
 # 不下载任何新 crate；默认 feature 交给别的依赖去开，不在这里重复要一遍。
+#
+# 两个 feature 缺一不可：`NSWorkspace` 给出 `sharedWorkspace()`，而
+# `accessibilityDisplayShouldReduceMotion` 定义在 `NSAccessibility` 那个模块里
+# （objc2-app-kit 的 `src/generated/NSAccessibility.rs`）。只开前者会报“没有这个方法”。
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSWorkspace",
+    "NSAccessibility",
 ] }

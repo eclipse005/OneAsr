@@ -253,6 +253,9 @@ pub(crate) const TRANSCRIPT_ROW_H: f32 = 40.0;
 
 const GUIDE_GRAB_PX: f32 = 6.0;
 
+/// 参考线读数的最大宽度：它只是一句「18 字 · 7 行超长」，比这更长的是题外话。
+const READOUT_MAX_W: f32 = 220.0;
+
 pub(crate) fn guide_offset(limit_chars: f32, char_based: bool) -> f32 {
     let em = fs::BODY;
     limit_chars * if char_based { em } else { em * 0.5 }
@@ -264,6 +267,30 @@ pub(crate) fn snapped_guide_offset(raw: f32, unit: f32) -> f32 {
     }
     let clamped = raw.clamp(unit * 3.0, unit * 160.0);
     (clamped / unit).round() * unit
+}
+
+/// 读数挂在哪一侧（已换算成相对正文层的定位）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ReadoutAnchor {
+    /// 挂在线右侧：`left` 像素，从正文左边缘量起。
+    After(f32),
+    /// 翻到线左侧：`right` 像素，从正文右边缘量起（贴边时是 0）。
+    Before(f32),
+}
+
+/// 参考线读数按哪一侧摆。
+///
+/// 默认挂在线右侧；右侧放不下（按 `READOUT_MAX_W` 预留）就翻到左侧，并且用**右边缘**
+/// 贴住线——翻过去以后还按左侧定位的话，读数会离线的左侧老远，看着像跟错了行。
+/// 线被拖到文稿边缘之外时贴住右边界（`Before(0.0)`），不越出卡片。
+pub(crate) fn readout_anchor(guide_x: f32, content_w: f32) -> ReadoutAnchor {
+    let gap = GUIDE_GRAB_PX * 2.0 + space::S1;
+    let line = TEXT_COLUMN_LEFT + guide_x;
+    if line + gap + READOUT_MAX_W <= content_w {
+        ReadoutAnchor::After(line + gap)
+    } else {
+        ReadoutAnchor::Before((content_w - (line - gap)).max(0.0))
+    }
 }
 
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
@@ -298,6 +325,16 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .count();
         i18n::guide_readout(units, over, budget.char_based, oneasr_core::i18n::ui_lang())
     });
+    // 读数的位置靠正文的实际宽度算。测而不算：内边距、检查器面板宽度这些布局
+    // 常量一改，从视口宽度减出来的数字就会跟实际错位，读数会提前或延后越界。
+    let body_width = window
+        .use_keyed_state(
+            ElementId::Name("transcript-body-width".into()),
+            cx,
+            |_, _| Rc::new(std::cell::Cell::new(0.0_f32)),
+        )
+        .read(cx)
+        .clone();
     let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
         (0..lines.len())
             .map(|_| size(px(0.0), px(TRANSCRIPT_ROW_H)))
@@ -364,8 +401,12 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .w(px(1.0))
                 .h_full()
                 .bg(if drag { ink.accent } else { ink.control }),
-        )
-        .children(readout.map(|text| guide_readout_label(text, &ink)));
+        );
+
+    // 读数挂在正文层上，不挂在线上：线拖到文稿右边缘时，它要能翻到线的左侧，
+    // 而不是跟着线一起跑出卡片。
+    let readout = readout
+        .map(|text| guide_readout_label(text, readout_anchor(guide_x, body_width.get()), &ink));
 
     let document = div()
         .id("transcript-document")
@@ -385,6 +426,21 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .flex_1()
                 .min_h_0()
                 .w_full()
+                .on_children_prepainted({
+                    let body_width = body_width.clone();
+                    move |bounds: Vec<Bounds<Pixels>>, window, _| {
+                        // 第一个孩子是文稿列表（`w_full`），它的宽度就是正文宽度。
+                        let Some(first) = bounds.first() else {
+                            return;
+                        };
+                        let width = f32::from(first.size.width);
+                        if (body_width.get() - width).abs() > 0.5 {
+                            body_width.set(width);
+                            // 本帧的读数已经拿旧宽度画完了，量到变化必须再要一帧。
+                            window.request_animation_frame();
+                        }
+                    }
+                })
                 .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                     this.move_guide_drag(
                         ev.pressed_button == Some(MouseButton::Left),
@@ -401,7 +457,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 )
                 .child(list)
                 .child(Scrollbar::vertical(&app.transcript_scroll))
-                .child(guide),
+                .child(guide)
+                .children(readout),
         );
 
     if width.is_wide() {
@@ -705,14 +762,21 @@ pub(crate) fn guide_unit(char_based: bool) -> f32 {
     if char_based { fs::BODY } else { fs::BODY * 0.5 }
 }
 
-/// 拖动参考线时钉在它顶端的读数：挂在线的右侧，不占布局层（绝对定位）。
-fn guide_readout_label(text: String, ink: &crate::design::Ink) -> impl IntoElement {
-    div()
+/// 拖动参考线时钉在它顶端附近的读数：绝对定位，不占布局层。
+///
+/// `anchor` 由 `readout_anchor` 给出，决定挂在线右侧还是翻到左侧贴住线。
+fn guide_readout_label(
+    text: String,
+    anchor: ReadoutAnchor,
+    ink: &crate::design::Ink,
+) -> impl IntoElement {
+    let label = div()
         .id("transcript-guide-readout")
         .test_support()
         .absolute()
         .top(px(space::S2))
-        .left(px(GUIDE_GRAB_PX * 2.0 + space::S1))
+        .max_w(px(READOUT_MAX_W))
+        .overflow_hidden()
         .whitespace_nowrap()
         .px(px(space::S2))
         .py(px(space::S1))
@@ -722,7 +786,12 @@ fn guide_readout_label(text: String, ink: &crate::design::Ink) -> impl IntoEleme
         .border_color(ink.border)
         .text_size(px(fs::META))
         .text_color(ink.fg)
-        .font_features(crate::design::tabular())
+        .font_features(crate::design::tabular());
+    let label = match anchor {
+        ReadoutAnchor::After(left) => label.left(px(left)),
+        ReadoutAnchor::Before(right) => label.right(px(right)),
+    };
+    label
         // 一个可读节点：读屏读到的是“18 字 · 7 行超长”，
         // 而不是被拆开的数字与单位。
         .aria_label(text.clone())
@@ -840,8 +909,11 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
 #[cfg(test)]
 mod tests {
 
-    use super::{guide_offset, guide_unit, line_exceeds_budget, snapped_guide_offset};
-    use crate::design::tokens::fs;
+    use super::{
+        ReadoutAnchor, guide_offset, guide_unit, line_exceeds_budget, readout_anchor,
+        snapped_guide_offset,
+    };
+    use crate::design::tokens::{fs, space};
 
     #[test]
     fn over_budget_uses_characters_for_cjk_and_words_for_latin() {
@@ -902,5 +974,45 @@ mod tests {
         assert_eq!(snapped_guide_offset(-10_000.0, unit), unit * 3.0);
         assert_eq!(snapped_guide_offset(10_000.0, unit), unit * 160.0);
         assert_eq!(snapped_guide_offset(-10_000.0, 0.0), fs::BODY * 3.0);
+    }
+
+    #[test]
+    fn the_readout_flips_left_and_hugs_the_line() {
+        let content = 900.0;
+        let gap = super::GUIDE_GRAB_PX * 2.0 + space::S1;
+        let line = super::TEXT_COLUMN_LEFT + 100.0;
+
+        // 线靠左：读数照旧挂在线的右侧，左边缘留出 gap。
+        assert_eq!(
+            readout_anchor(100.0, content),
+            ReadoutAnchor::After(line + gap)
+        );
+
+        // 线靠右：右侧放不下预留宽度 → 翻到线左侧，**右边缘**贴着线。
+        match readout_anchor(700.0, content) {
+            ReadoutAnchor::Before(right) => {
+                let readout_right = content - right;
+                assert!(
+                    (readout_right - (super::TEXT_COLUMN_LEFT + 700.0 - gap)).abs() < 1e-3,
+                    "翻边后读数的右边缘必须贴着线：{readout_right}"
+                );
+            }
+            other => panic!("靠右时必须翻到线的左侧，实际 {other:?}"),
+        }
+
+        // 线被拖到文稿之外（吸附上限远大于卡片宽度）：贴住右边界。
+        assert_eq!(readout_anchor(9_000.0, content), ReadoutAnchor::Before(0.0));
+
+        // 不变式：任何位置、任何宽度，读数都不会被推到右边界之外。
+        for guide in [-50.0, 0.0, 100.0, 700.0, 9_000.0] {
+            for content in [400.0, 800.0] {
+                if let ReadoutAnchor::Before(right) = readout_anchor(guide, content) {
+                    assert!(
+                        right >= 0.0,
+                        "guide={guide} content={content} → right={right}"
+                    );
+                }
+            }
+        }
     }
 }

@@ -5,19 +5,77 @@
 //!
 //! 三态设置（`Settings::motion`）在这里之上：`system` 用这个值，`on` / `off` 直接
 //! 覆盖它。所以参数化的是"系统让不让动"，不是"要不要动"。
+//!
+//! **读它不能阻塞界面线程**：Windows / macOS 的探针是进程内的系统调用，第一次读
+//! 就当场取值；Linux 那条要起 `gsettings` 子进程（几十毫秒起步），所以那里只读
+//! 缓存，没采到就返回 `None`，由 `claim_background_probe` +
+//! `probe_in_background` 在后台补一次。
 
 use std::sync::OnceLock;
 
-/// 系统当前允许动效吗？`None` = 读不到（未知）。
+/// 采样结果。`OnceLock` 里没有值 = 还没采到（Linux 等后台任务）；有值但里面是
+/// `None` = 采过了，这台机器上读不到（不是 GNOME、没有 `gsettings`…）。
+static CACHE: OnceLock<Option<bool>> = OnceLock::new();
+
+/// Linux 的后台采样已经有人认领了吗？保证 `gsettings` 只起一次。
+#[cfg(all(unix, not(target_os = "macos")))]
+static PROBE_CLAIMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 系统当前允许动效吗？`None` = 未知（还没采到，或这台机器上读不到）。
 ///
-/// 进程内只探一次：Linux 那条要起 `gsettings` 子进程，而保存设置、
-/// 重设为默认值都会走到这个函数。
+/// 不阻塞：保存设置、重设为默认值都会走到这里，而 Linux 的探针是子进程。
+/// 没采到时先返回 `None`（调用方按"动效开着"处理），答案由后台任务补上。
 pub fn system_animations_enabled() -> Option<bool> {
-    static CACHED: OnceLock<Option<bool>> = OnceLock::new();
-    *CACHED.get_or_init(probe)
+    cached_or_sample()
 }
 
-fn probe() -> Option<bool> {
+/// Windows / macOS：第一次读就当场采（进程内系统调用），之后只读缓存。
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn cached_or_sample() -> Option<bool> {
+    *CACHE.get_or_init(probe_now)
+}
+
+/// Linux：只读缓存。没采到就是 `None`，子进程留给后台任务。
+#[cfg(all(unix, not(target_os = "macos")))]
+fn cached_or_sample() -> Option<bool> {
+    CACHE.get().copied().flatten()
+}
+
+/// 这次要不要去后台采一次？只放行一次，且只有 Linux 需要：Windows / macOS 是
+/// 进程内查询，`system_animations_enabled` 当场就把缓存填好了。
+pub fn claim_background_probe() -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        CACHE.get().is_none() && !PROBE_CLAIMED.swap(true, std::sync::atomic::Ordering::AcqRel)
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        false
+    }
+}
+
+/// 后台采一次系统偏好并写进缓存，返回采到的值。
+///
+/// Linux 上它会起 `gsettings` 子进程，**必须由调用方放到 `background_executor`
+/// 上跑**。答案只认第一次：缓存已经有人写过就保持原样（进程内只探一次）。
+pub fn probe_in_background() -> Option<bool> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let value = linux_probe();
+        let _ = CACHE.set(value);
+        value
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        // 这些平台是进程内查询，不会有后台任务调到这里；保留同一个入口，
+        // 调用方（`app/mod.rs`）就不必按平台分叉。
+        system_animations_enabled()
+    }
+}
+
+/// 进程内的系统查询。Windows / macOS 用它；Linux 是子进程，不走这里。
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn probe_now() -> Option<bool> {
     #[cfg(windows)]
     {
         windows_probe()
@@ -26,11 +84,7 @@ fn probe() -> Option<bool> {
     {
         macos_probe()
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        linux_probe()
-    }
-    #[cfg(not(any(windows, unix)))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         None
     }
@@ -58,7 +112,7 @@ fn windows_probe() -> Option<bool> {
 }
 
 /// `NSWorkspace.accessibilityDisplayShouldReduceMotion` 是系统"减弱动态效果"开关。
-/// 走 objc2-app-kit（本来就在依赖树里，gpui 与 rfd 都用它），只多引一个 feature。
+/// 走 objc2-app-kit（本来就在依赖树里，gpui 与 rfd 都用它），只多引 feature。
 #[cfg(target_os = "macos")]
 fn macos_probe() -> Option<bool> {
     use objc2_app_kit::NSWorkspace;

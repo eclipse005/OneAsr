@@ -829,6 +829,13 @@ struct SegThumbState {
     selected: usize,
 }
 
+/// 一组单选的焦点句柄：整组共用一个 Tab 停靠点，方向键靠它们在格子之间移动焦点。
+/// 句柄必须跨帧稳定，才能记住“焦点现在在哪一格”；格子数是静态的（`seg2` / `seg3`
+/// 传的是定长数组），所以只在第一次挂载时按格数建一次。
+struct SegFocus {
+    handles: Vec<FocusHandle>,
+}
+
 /// 选中块在两个格子之间插值：`pos` 是小数下标。
 fn thumb_rect(cells: &[SegCell], pos: f32) -> Option<(f32, f32)> {
     let last = cells.len().checked_sub(1)?;
@@ -843,8 +850,13 @@ fn thumb_rect(cells: &[SegCell], pos: f32) -> Option<(f32, f32)> {
 /// 分段控件：容器 + 绝对定位的选中块 + 上面的文字格子。
 ///
 /// 不直接用 `ButtonGroup`：它把选中填充画在每个按钮自己身上，块就没法从一个格子
-/// 滑到另一个格子。行为（点击、Tab 停靠、Enter/Space 激活）在格子上逐条补齐，
-/// 视觉只跟设计 token 走。
+/// 滑到另一个格子。但键盘语义仍按单选组（ARIA radio group）来：
+///
+/// - **整组一个 Tab 停靠点**：只有选中的那一格是 `tab_stop`，其余格子进不了 Tab 序；
+/// - **方向键（左/右/上/下）换选项**：选中跟随焦点，到头绕回第一格；
+/// - Enter / Space 激活当前格：gpui 为“聚焦且可点击”的元素在这两个键的 key-up 上
+///   合成一次 `ClickEvent::Keyboard`（`gpui-pre/src/elements/div.rs`），所以这里不
+///   再手写一份，手写会跟内置的各触发一遍。
 fn segmented(
     id: &'static str,
     labels: &[&'static str],
@@ -856,6 +868,19 @@ fn segmented(
     let ink = ink(cx);
     let now = cx.background_executor().now();
     let selected = selected.min(labels.len().saturating_sub(1));
+    let focus: Rc<Vec<FocusHandle>> = Rc::new(
+        window
+            .use_keyed_state(
+                ElementId::Name(format!("seg-focus-{id}").into()),
+                cx,
+                |_, cx| SegFocus {
+                    handles: (0..labels.len()).map(|_| cx.focus_handle()).collect(),
+                },
+            )
+            .read(cx)
+            .handles
+            .clone(),
+    );
 
     let state = window.use_keyed_state(
         ElementId::Name(format!("seg-state-{id}").into()),
@@ -925,16 +950,26 @@ fn segmented(
         },
     );
 
+    let cell_count = labels.len() as isize;
     for (ix, label) in labels.iter().enumerate() {
         let is_selected = ix == selected;
+        let Some(handle) = focus.get(ix).cloned() else {
+            continue;
+        };
+        // 单一 Tab 停靠点：只有选中的那一格能 Tab 到，其余格子仍按 0 号序排，
+        // 但 `tab_stop(false)` 让它们进不了 Tab 序。停靠点必须写在句柄上：
+        // 显式 `track_focus` 的元素会忽略元素级的 `tab_index` / `tab_stop`。
+        let handle = handle.tab_index(0).tab_stop(is_selected);
         let on_click = on_pick.clone();
         let on_key = on_pick.clone();
+        let peers = focus.clone();
         cells_row = cells_row.child(
             div()
                 .id(ElementId::Name(format!("{id}-{ix}").into()))
                 // 纯 div 的 id 不进测试观察表（组件是在自己的 base 上挂
                 // `.test_support()` 才被看见的），这里显式挂上，UI 用例才找得到格子。
                 .test_support()
+                .track_focus(&handle)
                 .h_full()
                 .px(px(space::S3))
                 .flex()
@@ -950,14 +985,26 @@ fn segmented(
                 .role(Role::RadioButton)
                 .aria_label((*label).to_owned())
                 .aria_selected(is_selected)
-                .tab_index(0)
                 .focus_visible(|s| s.border_color(ink.accent))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_click(this, ix, cx)))
-                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
-                    if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
-                        on_key(this, ix, cx);
-                        cx.stop_propagation();
+                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                    let step = match ev.keystroke.key.as_str() {
+                        "right" | "down" => 1isize,
+                        "left" | "up" => -1,
+                        // Enter / Space 交给 gpui 的“聚焦元素键盘激活”，这里不碰。
+                        _ => return,
+                    };
+                    if ev.keystroke.modifiers.modified() {
+                        return;
                     }
+                    let next = (ix as isize + step).rem_euclid(cell_count) as usize;
+                    // 单选组：选中跟随焦点，到头绕回第一格。
+                    if let Some(handle) = peers.get(next) {
+                        window.focus(handle, cx);
+                    }
+                    on_key(this, next, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
                 }))
                 .child(*label),
         );
@@ -966,6 +1013,8 @@ fn segmented(
     div()
         .id(ElementId::Name(format!("seg-{id}").into()))
         .test_support()
+        .role(Role::RadioGroup)
+        .aria_orientation(Orientation::Horizontal)
         .flex()
         .items_center()
         .h(px(size::CONTROL_FIELD))

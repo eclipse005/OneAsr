@@ -266,12 +266,12 @@ pub fn status_bar(
             ((completed as f32 + part) / safe_total).clamp(0.0, 1.0)
         });
         let text = match app.remaining_estimate() {
-            Some(remaining) => crate::i18n::remaining(remaining)
-                .map(|estimate| format!("{running} · {estimate}"))
-                .unwrap_or_else(|| running.clone()),
+            Some(remaining) => format!("{running} · {}", crate::i18n::remaining(remaining)),
             None => running.clone(),
         };
-        let mut progress = Progress::new("status-run")
+        // 进度条与它外面那一行是两个相邻的元素，ElementId 不能重名：
+        // 重名时 gpui 把它们当成同一个 stateful 节点，子树的焦点/悬停状态会串。
+        let mut progress = Progress::new("status-run-progress")
             .w(px(96.))
             .accessibility_label(running.clone());
         progress = match fraction {

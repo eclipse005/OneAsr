@@ -33,12 +33,37 @@ pub const MOTION_SYSTEM: &str = "system";
 pub const MOTION_ON: &str = "on";
 pub const MOTION_OFF: &str = "off";
 
+/// 三态偏好的归一结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotionPolicy {
+    /// 跟随系统辅助功能设置。
+    System,
+    On,
+    Off,
+}
+
+/// 三态偏好的白名单归一：认不出的值算 `system`。
+///
+/// 首尾空白与大小写都不敏感，而且**不分配**：`apply_effects` 每一轮都会问一次
+/// 生效值（见 `Settings::motion_enabled`），这里不该每次都攒一个临时 `String`。
+pub fn motion_policy(value: &str) -> MotionPolicy {
+    let value = value.trim();
+    let any = |words: &[&str]| words.iter().any(|word| value.eq_ignore_ascii_case(word));
+    if any(&["on", "true", "always"]) {
+        MotionPolicy::On
+    } else if any(&["off", "false", "never", "reduce"]) {
+        MotionPolicy::Off
+    } else {
+        MotionPolicy::System
+    }
+}
+
 /// 白名单归一：认不出的值一律回 `system`（与 `ui_language` 同一套写法）。
 pub fn normalize_motion(value: &str) -> String {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "on" | "true" | "always" => MOTION_ON.into(),
-        "off" | "false" | "never" | "reduce" => MOTION_OFF.into(),
-        _ => MOTION_SYSTEM.into(),
+    match motion_policy(value) {
+        MotionPolicy::On => MOTION_ON.into(),
+        MotionPolicy::Off => MOTION_OFF.into(),
+        MotionPolicy::System => MOTION_SYSTEM.into(),
     }
 }
 
@@ -617,10 +642,10 @@ impl Settings {
     /// 就是 `Some`，读不到是 `None`。读不到时按“动”处理（`None` 不能等价于关，
     /// 那样大多数没动过设置的 Linux 用户会突然拿不到任何动效）。
     pub fn motion_enabled(&self, system_allows_animations: Option<bool>) -> bool {
-        match normalize_motion(&self.motion).as_str() {
-            MOTION_ON => true,
-            MOTION_OFF => false,
-            _ => system_allows_animations.unwrap_or(true),
+        match motion_policy(&self.motion) {
+            MotionPolicy::On => true,
+            MotionPolicy::Off => false,
+            MotionPolicy::System => system_allows_animations.unwrap_or(true),
         }
     }
 
@@ -1260,6 +1285,25 @@ mod tests {
         s.normalize_with_notes(&mut notes);
         assert_eq!(s.motion, MOTION_SYSTEM);
         assert!(notes.iter().any(|n| n.contains("motion")));
+    }
+
+    #[test]
+    fn motion_policy_matches_ignoring_case_and_padding() {
+        for (value, expected) in [
+            ("on", MotionPolicy::On),
+            (" TRUE ", MotionPolicy::On),
+            ("Always", MotionPolicy::On),
+            ("OFF", MotionPolicy::Off),
+            (" reduce\n", MotionPolicy::Off),
+            ("sometimes", MotionPolicy::System),
+            ("", MotionPolicy::System),
+            ("跟随系统", MotionPolicy::System),
+        ] {
+            assert_eq!(motion_policy(value), expected, "归一结果不对：{value:?}");
+        }
+        // `normalize_motion` 回写的是规范值，不是原样的输入。
+        assert_eq!(normalize_motion(" Never "), MOTION_OFF);
+        assert_eq!(normalize_motion("  "), MOTION_SYSTEM);
     }
 
     #[test]

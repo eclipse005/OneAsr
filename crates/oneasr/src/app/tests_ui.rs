@@ -1792,7 +1792,7 @@ mod tests {
             window.render_frame(cx);
 
             assert_eq!(
-                window.find_all(format!("run-{id}")).len(),
+                window.find_all(format!("run-row-{id}")).len(),
                 1,
                 "开始/停止要常驻"
             );
@@ -1864,7 +1864,9 @@ mod tests {
 
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            // 未选中任何行时详情面板不列任务，这些 id 只可能来自行本身。
+            // 只查行自己的子树：右键会先选中这一行（P0），详情面板此时是在的，
+            // 而面板里的那些同名控件本来就应该存在。
+            let row = window.within(format!("row-{id}"));
             for gone in [
                 format!("hw-{id}"),
                 format!("tr-{id}"),
@@ -1872,7 +1874,7 @@ mod tests {
                 format!("remove-{id}"),
             ] {
                 assert!(
-                    window.try_find(gone.clone()).is_none(),
+                    row.try_find(gone.clone()).is_none(),
                     "{gone} 不该再常驻在行上"
                 );
             }
@@ -1884,6 +1886,7 @@ mod tests {
     #[gpui_kit::test]
     fn failed_row_shows_the_full_error_with_copy_and_retry(cx: &mut TestAppContext) {
         use crate::app::task::TaskStatus;
+        use crate::i18n::{L, t};
         use gpui_kit::test::TestWindowExt as _;
 
         let app = fresh_app(cx);
@@ -1929,6 +1932,22 @@ mod tests {
         assert_eq!(text.as_deref(), Some(message.as_str()), "原文要完整展示");
         assert!(copy, "失败块要有复制按钮");
         assert!(retry, "失败块要有重试按钮");
+        cx.update_window(handle, |_, window, _| {
+            assert_eq!(
+                window.find(format!("err-retry-{id}")).label(),
+                Some(t(L::QUEUE_ERROR_RETRY)),
+                "失败（非中断）的行的动作叫「重试」，不是「开始」"
+            );
+            assert_eq!(
+                window
+                    .within(format!("row-{id}"))
+                    .find(format!("run-row-{id}"))
+                    .label(),
+                Some(t(L::QUEUE_ERROR_RETRY)),
+                "行上的按钮与详情面板必须同一个动词"
+            );
+        })
+        .expect("read the retry verbs");
 
         // 中断是“还能继续”，不是失败：行上已有恢复提示，不该再弹错误块。
         cx.update(|cx| {
@@ -2006,5 +2025,452 @@ mod tests {
 
         cx.update(|cx| app.update(cx, |app, cx| app.end_guide_drag(cx)));
         assert_eq!(read(cx), None, "松手后读数要收回去");
+    }
+
+    /// 参考线贴到文稿右边缘时，读数翻到线的左侧，整个落在卡片内。
+    #[gpui_kit::test]
+    fn guide_readout_stays_inside_the_document_at_the_right_edge(cx: &mut TestAppContext) {
+        use crate::ui::transcript::{guide_unit, snapped_guide_offset};
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("guide-edge.wav");
+        std::fs::write(&media, b"stub").ok();
+        let script = dir.join("guide-edge.txt");
+        std::fs::write(&script, "短\n一二三四五六七八九十一二\n").ok();
+        clear_rows(cx, &app);
+        pin_row_controls_settings(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.attach_transcript(&id, script, cx);
+                app.screen = crate::ui::Screen::Transcript;
+                app.select(&id, cx);
+            });
+        });
+        let handle = open_sized_window(cx, &app, 880.0, 560.0);
+
+        // 先画一帧：正文宽度是测量出来的，读数位置靠它算。
+        let document = cx
+            .update_window(handle, |_, window, cx| {
+                window.resize(gpui_kit::size(gpui_kit::px(880.0), gpui_kit::px(560.0)));
+                window.render_frame(cx);
+                window.render_frame(cx);
+                window.find("transcript-document").bounds()
+            })
+            .expect("render transcript");
+
+        // 把线拖到贴近正文右内边缘：右侧已经放不下读数了。
+        let unit = guide_unit(true);
+        let target = f32::from(document.size.width) - 120.0;
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.start_guide_drag(0.0, 0.0, unit, cx);
+                app.move_guide_drag(true, target, snapped_guide_offset, cx);
+            });
+        });
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let document = window.find("transcript-document").bounds();
+            let guide = window.find("transcript-guide").bounds();
+            let readout = window.find("transcript-guide-readout").bounds();
+            let left = f32::from(document.origin.x);
+            let right = left + f32::from(document.size.width);
+            let readout_right = f32::from(readout.origin.x) + f32::from(readout.size.width);
+            assert!(
+                f32::from(readout.origin.x) >= left - 0.5 && readout_right <= right + 0.5,
+                "读数越出了文稿卡片：readout={readout:?} document={document:?}"
+            );
+            assert!(
+                readout_right <= f32::from(guide.origin.x) + 0.5,
+                "靠右时读数必须整个翻到线的左侧：readout={readout:?} guide={guide:?}"
+            );
+            assert!(
+                f32::from(guide.origin.x) - readout_right <= 40.0,
+                "翻边后读数要贴着线，不能跑到卡片另一头：gap={}",
+                f32::from(guide.origin.x) - readout_right
+            );
+        })
+        .expect("measure the flipped readout");
+    }
+
+    /// 右键点另一行：先选中它，再开菜单。菜单里的命令都作用在「当前选中的行」上，
+    /// 不同步选中就会对着上一行下手（删除、热词组、重试都是）。
+    #[gpui_kit::test]
+    fn right_clicking_a_row_selects_it_before_the_menu_opens(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let first = dir.join("right-click-a.wav");
+        let second = dir.join("right-click-b.wav");
+        std::fs::write(&first, b"stub").ok();
+        std::fs::write(&second, b"stub").ok();
+        clear_rows(cx, &app);
+        pin_row_controls_settings(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                app.add_paths(vec![first, second], cx);
+            });
+        });
+        let ids: Vec<String> = cx.update(|cx| {
+            app.read(cx)
+                .tasks()
+                .iter()
+                .map(|task| task.id.clone())
+                .collect()
+        });
+        assert_eq!(ids.len(), 2, "两行才看得出「点哪行选哪行」");
+        cx.update(|cx| app.update(cx, |app, cx| app.select(&ids[0], cx)));
+
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(900.0)));
+            window.render_frame(cx);
+        })
+        .expect("render the queue");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.right_click(format!("row-{}", ids[1]), cx);
+        })
+        .expect("right click the second row");
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            assert_eq!(
+                app.read(cx).selected_id(),
+                Some(ids[1].as_str()),
+                "右键必须先选中被点的那一行，再开菜单"
+            );
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("popup-menu").is_some(),
+                "右键仍要能打开菜单（选中不能把事件吞掉）"
+            );
+            window.within("popup-menu").press("escape", cx);
+        })
+        .expect("inspect the context menu");
+    }
+
+    /// 失败行的命令清单里有「复制错误信息」与「重试」；已完成的行有「打开输出
+    /// 所在文件夹」。同一个动作在行/菜单/详情面板用同一个动词。
+    #[gpui_kit::test]
+    fn row_menu_carries_retry_copy_error_and_the_output_folder(cx: &mut TestAppContext) {
+        use crate::app::task::TaskStatus;
+        use crate::i18n::{L, t};
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("menu-items.wav");
+        std::fs::write(&media, b"stub").ok();
+        clear_rows(cx, &app);
+        pin_row_controls_settings(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+        let message = "解码失败：ffmpeg 退出码 1".to_owned();
+        let output = dir.join("menu-items.srt");
+        std::fs::write(&output, b"1\n").ok();
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                let task = app.queue.find_task_mut(&id).expect("row");
+                task.status = TaskStatus::Error;
+                task.error = Some(message.clone());
+                cx.notify();
+            });
+        });
+
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+        let open_menu = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                window.resize(gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(900.0)));
+                window.render_frame(cx);
+                window.click(format!("more-{id}"), cx);
+            })
+            .expect("open the more menu");
+            cx.run_until_parked();
+        };
+
+        // 菜单项的 id 由菜单自己生成，用例按可读名字量出它再点。
+        fn click_menu_label(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, label: &str) {
+            use gpui_kit::test::TestEventExt as _;
+            use gpui_kit::{MouseButton, point, px};
+            let bounds = window.within("popup-menu").find_by_label(label).bounds();
+            let at = point(bounds.origin.x + px(8.0), bounds.origin.y + px(8.0));
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        }
+
+        open_menu(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            for label in [
+                t(L::QUEUE_ERROR_RETRY),
+                t(L::COPY_ERROR),
+                t(L::TASK_OPEN_DIR),
+            ] {
+                assert!(
+                    window
+                        .within("popup-menu")
+                        .try_find_by_label(label)
+                        .is_some(),
+                    "失败行菜单里缺少 {label}"
+                );
+            }
+            assert!(
+                window
+                    .within("popup-menu")
+                    .try_find_by_label(t(L::TASK_OPEN_OUTPUT_DIR))
+                    .is_none(),
+                "还没有输出文件，不该出现「打开输出所在文件夹」"
+            );
+            window.within("popup-menu").press("escape", cx);
+        })
+        .expect("inspect the failed row menu");
+        cx.run_until_parked();
+
+        // 复制错误：剪贴板里的就是错误原文，并给一条确认提示。
+        open_menu(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            click_menu_label(window, cx, t(L::COPY_ERROR));
+        })
+        .expect("click copy error");
+        cx.run_until_parked();
+        let (copied, notice) = cx.update(|cx| {
+            (
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                app.read(cx).notice.as_ref().map(|n| n.text.clone()),
+            )
+        });
+        assert_eq!(
+            copied.as_deref(),
+            Some(message.as_str()),
+            "菜单里的复制必须给出错误原文"
+        );
+        assert_eq!(
+            notice.as_deref(),
+            Some(t(L::ERROR_COPIED)),
+            "复制之后要给一条确认"
+        );
+
+        // 有输出文件且已完成：菜单里多一条「打开输出所在文件夹」。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                let task = app.queue.find_task_mut(&id).expect("row");
+                task.status = TaskStatus::Done;
+                task.error = None;
+                task.output_file = Some(output);
+                cx.notify();
+            });
+        });
+        open_menu(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .within("popup-menu")
+                    .try_find_by_label(t(L::TASK_OPEN_OUTPUT_DIR))
+                    .is_some(),
+                "已完成且有输出文件时必须能定位它"
+            );
+            assert!(
+                window
+                    .within("popup-menu")
+                    .try_find_by_label(t(L::COPY_ERROR))
+                    .is_none(),
+                "已完成的行不再有「复制错误信息」"
+            );
+            window.within("popup-menu").press("escape", cx);
+        })
+        .expect("inspect the done row menu");
+    }
+
+    /// 行上只在该行真的绑了热词组时多一个安静的标记；没绑的行保持原样。
+    #[gpui_kit::test]
+    fn the_row_shows_a_quiet_hotword_tag_only_when_a_group_is_bound(cx: &mut TestAppContext) {
+        use crate::i18n::{L, t};
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("hotword-tag.wav");
+        std::fs::write(&media, b"stub").ok();
+        clear_rows(cx, &app);
+        pin_row_controls_settings(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+        let group_id = cx.update(|cx| {
+            app.read(cx)
+                .hotword_store()
+                .groups
+                .first()
+                .map(|group| group.id.clone())
+                .expect("至少有一个热词组")
+        });
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.queue.find_task_mut(&id).expect("row").language = "zh".to_owned();
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+        let read_tag = |cx: &mut TestAppContext, width: f32, height: f32| {
+            cx.update_window(handle, |_, window, cx| {
+                window.resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)));
+                window.render_frame(cx);
+                window
+                    .try_find(format!("hw-tag-{id}"))
+                    .and_then(|tag| tag.label().map(str::to_owned))
+            })
+            .expect("render the queue row")
+        };
+
+        assert_eq!(
+            read_tag(cx, 1600.0, 900.0),
+            None,
+            "没绑热词组的行不许乱加东西"
+        );
+
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.queue.find_task_mut(&id).expect("row").hotword_group = Some(group_id.clone());
+                cx.notify();
+            });
+        });
+        let label = read_tag(cx, 1600.0, 900.0).expect("绑了热词组就要在行上看得到");
+        assert!(
+            label.starts_with(t(L::QUEUE_HOTWORDS)),
+            "标记要说清自己是热词组：{label}"
+        );
+
+        // 最小窗宽：标记不许把行撑破，也不许挤出行外。
+        read_tag(cx, 880.0, 560.0);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let row = window.find(format!("row-{id}")).bounds();
+            let tag = window.find(format!("hw-tag-{id}")).bounds();
+            let left = f32::from(row.origin.x);
+            let right = left + f32::from(row.size.width);
+            assert!(
+                f32::from(tag.origin.x) >= left - 0.5
+                    && f32::from(tag.origin.x) + f32::from(tag.size.width) <= right + 0.5,
+                "880px 下行里的热词组标记越界：tag={tag:?} row={row:?}"
+            );
+        })
+        .expect("measure the tag on a narrow row");
+    }
+
+    /// 分段控件整组只有一个 Tab 停靠点，方向键换选项（选中跟随焦点）。
+    #[gpui_kit::test]
+    fn segmented_controls_use_arrows_and_a_single_tab_stop(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use oneasr_core::settings::{MOTION_ON, MOTION_SYSTEM};
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Settings;
+                app.update_settings(cx, |s| s.motion = MOTION_SYSTEM.to_owned());
+                app.apply_motion_preference(cx);
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1280.0, 720.0);
+        let executor = cx.executor();
+
+        // 点第一格：鼠标按下就会把焦点交给它（radio group 的焦点入口）。
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("motion-0", cx);
+        })
+        .expect("click the first motion cell");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("motion-0").focused(),
+                Some(true),
+                "鼠标点中的那一格要拿到焦点"
+            );
+        })
+        .expect("check focus after click");
+
+        // 右方向键：选中跟随焦点，落到第二格「开」，焦点也跟着过去。
+        cx.update_window(handle, |_, window, cx| window.press("right", cx))
+            .expect("press right");
+        cx.update(|cx| {
+            assert_eq!(
+                app.read(cx).settings().motion,
+                MOTION_ON,
+                "右方向键必须把选中项移到下一格"
+            );
+        });
+        executor.advance_clock(crate::design::motion::DUR_POPOVER * 2);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("motion-1").focused(),
+                Some(true),
+                "焦点跟随选中"
+            );
+            assert_eq!(window.find("motion-0").focused(), Some(false));
+            let cell = window.find("motion-1").bounds();
+            let thumb = window.find("seg-thumb-motion").bounds();
+            assert!(
+                (f32::from(thumb.origin.x) - f32::from(cell.origin.x)).abs() <= 0.5,
+                "选中块必须停在第二格上"
+            );
+        })
+        .expect("render after the arrow key");
+
+        // 整组只有一个 Tab 停靠点：从选中的那一格按 Tab 会离开这一组。
+        cx.update_window(handle, |_, window, cx| window.press("tab", cx))
+            .expect("press tab");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            for id in ["motion-0", "motion-1", "motion-2"] {
+                assert_ne!(
+                    window.find(id).focused(),
+                    Some(true),
+                    "Tab 不该停在组里的 {id} 上：整组只有一个停靠点"
+                );
+            }
+        })
+        .expect("check tab stop after leaving the group");
+
+        // 还原动效开关（进程内共享）。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.update_settings(cx, |s| s.motion = MOTION_SYSTEM.to_owned());
+                app.apply_motion_preference(cx);
+            });
+        });
     }
 }

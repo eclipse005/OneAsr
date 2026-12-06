@@ -244,6 +244,11 @@ pub(crate) struct OneAsrApp {
     /// 该补间所跟随的目标比例，None 表示这一趟还没有已知进度。
     pub(crate) progress_target: Option<f32>,
 
+    /// 上一次算给 `motion::set_reduce_motion` 的输入 `(settings.motion, 系统偏好)`。
+    /// `apply_effects` 每轮都会调 `apply_motion_preference`，设置没变就不必再归一、
+    /// 也不必再写一遍 gpui 的开关。
+    motion_applied: Option<(String, Option<bool>)>,
+
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
 }
@@ -380,6 +385,7 @@ impl OneAsrApp {
             engine_menu: None,
             progress_tween: None,
             progress_target: None,
+            motion_applied: None,
             tx,
             rx,
         };
@@ -392,6 +398,7 @@ impl OneAsrApp {
         app.start_pump(cx);
         app.apply_effects(restore_fx, cx);
         app.apply_motion_preference(cx);
+        app.sample_system_motion_preference(cx);
         if !initial.is_empty() {
             app.add_paths(initial, cx);
         }
@@ -511,13 +518,47 @@ impl OneAsrApp {
     }
 
     /// 把三态偏好 + 系统偏好算成生效值，写进 `motion`（以及 gpui 自己的
-    /// `reduce_motion`）。读系统偏好在 `motion_pref` 里只探一次，可以随时调。
-    pub(crate) fn apply_motion_preference(&self, cx: &mut App) {
-        let enabled = self
-            .settings
-            .current()
-            .motion_enabled(crate::design::motion_pref::system_animations_enabled());
+    /// `reduce_motion`）。
+    ///
+    /// 每轮 `apply_effects` 都会调到这里，而设置大多数时候没变：输入跟上次一样
+    /// 就直接返回，不重算也不重写（只比一个 `&str` 和一个 `Option<bool>`）。
+    pub(crate) fn apply_motion_preference(&mut self, cx: &mut App) {
+        let system = crate::design::motion_pref::system_animations_enabled();
+        let settings = self.settings.current();
+        if self
+            .motion_applied
+            .as_ref()
+            .is_some_and(|(applied, seen)| applied == &settings.motion && *seen == system)
+        {
+            return;
+        }
+        let enabled = settings.motion_enabled(system);
+        self.motion_applied = Some((settings.motion.clone(), system));
         crate::design::motion::set_reduce_motion(cx, !enabled);
+    }
+
+    /// 系统偏好的后台采样（只有 Linux 会真的起任务）。
+    ///
+    /// Linux 上读它要起 `gsettings` 子进程，不能拦着启动那一帧：先按「未知」
+    /// 跑起来，采到之后把结果应用一次。Windows / macOS 是进程内查询，
+    /// 上面的 `apply_motion_preference` 当场就有值，这里什么也不做。
+    fn sample_system_motion_preference(&mut self, cx: &mut Context<Self>) {
+        if !crate::design::motion_pref::claim_background_probe() {
+            return;
+        }
+        let app = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let sampled = cx
+                .background_executor()
+                .spawn(async { crate::design::motion_pref::probe_in_background() })
+                .await;
+            // 读不到（没有 GNOME / `gsettings`）就保持“动效开着”，不必再算一遍。
+            if sampled.is_some() {
+                app.update(cx, |app, cx| app.apply_motion_preference(cx))
+                    .ok();
+            }
+        })
+        .detach();
     }
 
     fn execute_command(&mut self, cmd: AppCommand, cx: &mut Context<Self>) {
