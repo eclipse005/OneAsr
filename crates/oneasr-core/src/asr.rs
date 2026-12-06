@@ -152,7 +152,7 @@ impl AsrStage {
             (Self::Transcribing, UiLang::En) => "Transcribing",
             (Self::LoadingAligner, UiLang::Zh) => "加载时间轴模型",
             (Self::LoadingAligner, UiLang::En) => "Loading aligner model",
-            (Self::Aligning, UiLang::Zh) => "打轴",
+            (Self::Aligning, UiLang::Zh) => "生成时间轴",
             (Self::Aligning, UiLang::En) => "Aligning",
             (Self::Exporting, UiLang::Zh) => "导出字幕",
             (Self::Exporting, UiLang::En) => "Exporting subtitles",
@@ -2527,7 +2527,7 @@ mod tests {
         );
 
         assert_eq!(AsrStage::Transcribing.label(UiLang::Zh), "转写");
-        assert_eq!(AsrStage::Aligning.label(UiLang::Zh), "打轴");
+        assert_eq!(AsrStage::Aligning.label(UiLang::Zh), "生成时间轴");
         assert!(timing.has_breakdown());
     }
 

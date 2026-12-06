@@ -1,5 +1,8 @@
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -41,7 +44,22 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.commit_rename_hotword_group(cx);
                 this.select_hotword_group(&for_click, cx);
-            }));
+            }))
+            // `Tab` 本身接不了 ElementId 与菜单（它只从文案构造），而菜单要盖住
+            // 整个标签页：这里在标签页的盒子里叠一层绝对定位的子节点，不占布局、
+            // 不改格子尺寸，右键点名字就拿到这一组的菜单。星标与改名按钮在它上面
+            // （后绘制），点它们仍是原来的动作。
+            .child({
+                let spec = hotword_tab_menu(app, &group_id, cx);
+                div()
+                    .id(ElementId::Name(format!("hw-tab-{group_id}").into()))
+                    .test_support()
+                    .absolute()
+                    .inset_0()
+                    .context_menu(move |menu, window, cx| {
+                        hotword_tab_menu_items(&spec, menu, window, cx)
+                    })
+            });
         let mut suffix = div()
             .flex()
             .items_center()
@@ -117,9 +135,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         let word_owned = (*word).to_owned();
         let for_click = word_owned.clone();
         let for_key = word_owned.clone();
+        let spec = hotword_word_menu(&word_owned, cx);
         chips = chips.child(
             div()
                 .id(ElementId::Name(format!("word-{word_owned}").into()))
+                .test_support()
                 .h(px(26.0))
                 .pl(px(space::S2))
                 .pr(px(space::S1))
@@ -132,6 +152,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .bg(ink.surface)
                 .text_size(px(fs::META))
                 .text_color(ink.fg)
+                // 词芯片的菜单：复制（不改动任何东西）在前，删除（即时暂存移除，
+                // 与 × 同一个动作）在分隔线后面、`.danger()`。
+                .context_menu(move |menu, window, cx| {
+                    hotword_word_menu_items(&spec, menu, window, cx)
+                })
                 .child(word_owned.clone())
                 .child(
                     div()
@@ -204,6 +229,124 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     chips.into_any_element()
                 }),
         ),
+    )
+}
+
+/// 词芯片右键菜单的一份内容：与芯片上的 × 同一个动词与结果（即时暂存移除），
+/// 另加一个不改任何东西的「复制这个词」。
+struct HotwordWordMenu {
+    copy: crate::ui::MenuHandler,
+    remove: crate::ui::MenuHandler,
+}
+
+fn hotword_word_menu(word: &str, cx: &mut Context<OneAsrApp>) -> Rc<HotwordWordMenu> {
+    let copy_text = word.to_owned();
+    let copy = Rc::new(cx.listener(move |this, _, _, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_text.clone()));
+        this.notice = Some(crate::app::Notice::ok(t(L::HW_WORD_COPIED).to_owned()));
+        cx.notify();
+    }));
+    let remove_word = word.to_owned();
+    let remove = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.remove_hotword(&remove_word, cx);
+    }));
+    Rc::new(HotwordWordMenu { copy, remove })
+}
+
+fn hotword_word_menu_items(
+    spec: &Rc<HotwordWordMenu>,
+    menu: PopupMenu,
+    _window: &mut Window,
+    _cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let copy = spec.copy.clone();
+    let remove = spec.remove.clone();
+    menu.item(
+        PopupMenuItem::new(t(L::HW_COPY_WORD))
+            .icon(IconName::Copy)
+            .on_click(move |e, w, cx| (*copy)(e, w, cx)),
+    )
+    .item(PopupMenuItem::separator())
+    .item(
+        PopupMenuItem::new(t(L::HW_REMOVE_WORD))
+            .icon(IconName::X)
+            .danger()
+            .on_click(move |e, w, cx| (*remove)(e, w, cx)),
+    )
+}
+
+/// 词组标签页的右键菜单：改名 / 设为默认（勾选态与星标一致）/ 删组。
+///
+/// 删组走 `AlertDialog`（`request_remove_hotword_group_of`），与标签页里的
+/// 弹层按钮同一条路；只剩最后一组时禁用 —— 热词至少得有一组。
+struct HotwordTabMenu {
+    is_default: bool,
+    can_delete: bool,
+    rename: crate::ui::MenuHandler,
+    toggle_default: crate::ui::MenuHandler,
+    delete: crate::ui::MenuHandler,
+}
+
+fn hotword_tab_menu(
+    app: &OneAsrApp,
+    group_id: &str,
+    cx: &mut Context<OneAsrApp>,
+) -> Rc<HotwordTabMenu> {
+    // 改名弹层只长在**选中**的那一页上，所以先选中它再开始改名。
+    let rename_id = group_id.to_owned();
+    let rename = Rc::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        this.select_hotword_group(&rename_id, cx);
+        this.begin_rename_hotword_group(&rename_id, window, cx);
+    }));
+    let default_id = group_id.to_owned();
+    let toggle_default = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.toggle_default_hotword_group_of(&default_id, cx);
+    }));
+    let delete_id = group_id.to_owned();
+    let delete = Rc::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        this.request_remove_hotword_group_of(&delete_id, window, cx);
+    }));
+    Rc::new(HotwordTabMenu {
+        is_default: hotword_group_is_default(app.hotword_store(), group_id),
+        can_delete: app.hotword_store().groups.len() > 1,
+        rename,
+        toggle_default,
+        delete,
+    })
+}
+
+fn hotword_tab_menu_items(
+    spec: &Rc<HotwordTabMenu>,
+    menu: PopupMenu,
+    _window: &mut Window,
+    _cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let rename = spec.rename.clone();
+    let toggle_default = spec.toggle_default.clone();
+    let delete = spec.delete.clone();
+    let default_label = if spec.is_default {
+        t(L::HW_DEFAULT_CLEAR)
+    } else {
+        t(L::HW_DEFAULT_SET)
+    };
+    menu.item(
+        PopupMenuItem::new(t(L::HW_RENAME))
+            .icon(IconName::PenLine)
+            .on_click(move |e, w, cx| (*rename)(e, w, cx)),
+    )
+    .item(
+        PopupMenuItem::new(default_label)
+            .icon(IconName::Star)
+            .checked(spec.is_default)
+            .on_click(move |e, w, cx| (*toggle_default)(e, w, cx)),
+    )
+    .item(PopupMenuItem::separator())
+    .item(
+        PopupMenuItem::new(t(L::HW_DELETE_GROUP))
+            .icon(IconName::Trash)
+            .danger()
+            .disabled(!spec.can_delete)
+            .on_click(move |e, w, cx| (*delete)(e, w, cx)),
     )
 }
 

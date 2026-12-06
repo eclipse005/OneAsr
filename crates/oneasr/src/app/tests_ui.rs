@@ -214,6 +214,36 @@ mod tests {
         });
     }
 
+    /// 菜单项的 id 是菜单自己生成的，用例按可读名字量出它再点。
+    fn click_menu_label(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, label: &str) {
+        use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+        use gpui_kit::{MouseButton, point, px};
+        let bounds = window.within("popup-menu").find_by_label(label).bounds();
+        let at = point(bounds.origin.x + px(8.0), bounds.origin.y + px(8.0));
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    }
+
+    /// 只在某个格子内部偏移处右键。
+    ///
+    /// `right_click` 只点中心：队列列表的中心常常正好落在某一行上（那会开到行菜单
+    /// 而不是空白区菜单），所以空白区的用例必须自己给坐标。
+    fn right_click_at(
+        window: &mut gpui_kit::Window,
+        id: impl Into<gpui_kit::ElementId>,
+        offset: gpui_kit::Point<gpui_kit::Pixels>,
+        cx: &mut gpui_kit::App,
+    ) {
+        use gpui_kit::MouseButton;
+        use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+        let bounds = window.within("oneasr-root").find(id).bounds();
+        let at = bounds.origin + offset;
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Right, cx);
+        window.pointer_up(at, MouseButton::Right, cx);
+    }
+
     #[gpui_kit::test]
     fn selecting_a_theme_updates_settings_and_active_theme(cx: &mut TestAppContext) {
         use gpui_kit::component::Theme;
@@ -2542,17 +2572,7 @@ mod tests {
             cx.run_until_parked();
         };
 
-        // 菜单项的 id 由菜单自己生成，用例按可读名字量出它再点。
-        fn click_menu_label(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, label: &str) {
-            use gpui_kit::test::TestEventExt as _;
-            use gpui_kit::{MouseButton, point, px};
-            let bounds = window.within("popup-menu").find_by_label(label).bounds();
-            let at = point(bounds.origin.x + px(8.0), bounds.origin.y + px(8.0));
-            window.pointer_move(at, None, cx);
-            window.pointer_down(at, MouseButton::Left, cx);
-            window.pointer_up(at, MouseButton::Left, cx);
-        }
-
+        // 菜单项的 id 由菜单自己生成，用例按可读名字量出它再点（共享 helper）。
         open_menu(cx);
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -2805,5 +2825,549 @@ mod tests {
                 app.apply_motion_preference(cx);
             });
         });
+    }
+    /// 队列空白处的右键菜单作用于**整个队列**（加媒体 / 全部开始 / 清空）；
+    /// 行自己接住右键，空白区的菜单不会盖到行上。
+    #[gpui_kit::test]
+    fn queue_blank_area_menu_acts_on_the_whole_queue(cx: &mut TestAppContext) {
+        use crate::i18n::{L, t};
+        use crate::ui::Screen;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{point, px};
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("blank-area.wav");
+        std::fs::write(&media, b"stub").ok();
+        clear_rows(cx, &app);
+        pin_row_controls_settings(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = Screen::Queue;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+        // 行只占列表顶部；右键点列表底部 12px 处，那里是空白区。
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let wrap = window.find("queue-list-wrap").bounds();
+            let offset = point(wrap.size.width / 2.0, wrap.size.height - px(12.0));
+            right_click_at(window, "queue-list-wrap", offset, cx);
+        })
+        .expect("right click the blank area");
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("popup-menu").is_some(),
+                "列表空白处右键要能打开菜单"
+            );
+            for label in [
+                t(L::QUEUE_ADD_MEDIA),
+                t(L::QUEUE_START_ALL),
+                t(L::QUEUE_CLEAR),
+            ] {
+                assert!(
+                    window
+                        .within("popup-menu")
+                        .try_find_by_label(label)
+                        .is_some(),
+                    "空白区菜单里缺少 {label}"
+                );
+            }
+            // 「全部开始」的禁用态与工具栏那枚同名按钮一致：本机没模型时
+            // 两边都是禁用的，不许菜单里还能点。
+            assert_eq!(
+                window
+                    .within("popup-menu")
+                    .find_by_label(t(L::QUEUE_START_ALL))
+                    .disabled(),
+                window.within("oneasr-root").find("start-all").disabled(),
+                "空白区菜单的「全部开始」与工具栏按钮必须同一套禁用条件"
+            );
+            window.within("popup-menu").press("escape", cx);
+        })
+        .expect("inspect the blank area menu");
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("popup-menu").is_none(),
+                "Esc 要能关掉空白区菜单"
+            );
+            // 行的右键仍旧由行接住：菜单里是行命令，没有空白区那三条。
+            window.right_click(format!("row-{id}"), cx);
+        })
+        .expect("right click the row");
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .within("popup-menu")
+                    .try_find_by_label(t(L::SCRIPT_ATTACH))
+                    .is_some(),
+                "行的右键菜单必须仍然是行命令"
+            );
+            assert!(
+                window
+                    .within("popup-menu")
+                    .try_find_by_label(t(L::QUEUE_ADD_MEDIA))
+                    .is_none(),
+                "行的右键不能落到空白区菜单上（最近的那一层先开）"
+            );
+            window.within("popup-menu").press("escape", cx);
+        })
+        .expect("inspect the row menu");
+    }
+
+    /// 只读文稿行的右键菜单：编辑 / 复制。进了编辑态之后同一行不再挂菜单 ——
+    /// 那里的右键归输入框自己（选区、复制、粘贴）。
+    #[gpui_kit::test]
+    fn transcript_line_menu_edits_or_copies_and_steps_aside_while_editing(cx: &mut TestAppContext) {
+        use crate::i18n::{L, t};
+        use crate::ui::Screen;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("line-menu.wav");
+        std::fs::write(&media, b"stub").ok();
+        let script = dir.join("line-menu.txt");
+        std::fs::write(&script, "第一行文字\n第二行文字\n").ok();
+        clear_rows(cx, &app);
+        pin_row_controls_settings(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.queue.find_task_mut(&id).expect("row").language = "zh".to_owned();
+                app.attach_transcript(&id, script, cx);
+                app.screen = Screen::Transcript;
+                app.select(&id, cx);
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+        let first = format!("line-{id}-0");
+        let second = format!("line-{id}-1");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click(first.clone(), cx);
+        })
+        .expect("right click the first line");
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("popup-menu").is_some(),
+                "只读行右键应开菜单"
+            );
+            for label in [t(L::TR_EDIT_LINE), t(L::TR_COPY_LINE)] {
+                assert!(
+                    window
+                        .within("popup-menu")
+                        .try_find_by_label(label)
+                        .is_some(),
+                    "行菜单里缺少 {label}"
+                );
+            }
+            click_menu_label(window, cx, t(L::TR_COPY_LINE));
+        })
+        .expect("click copy line");
+        cx.run_until_parked();
+
+        let (copied, notice) = cx.update(|cx| {
+            (
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                app.read(cx).notice.as_ref().map(|n| n.text.clone()),
+            )
+        });
+        assert_eq!(
+            copied.as_deref(),
+            Some("第一行文字"),
+            "复制的是右键那一行的原文"
+        );
+        assert_eq!(
+            notice.as_deref(),
+            Some(t(L::TR_LINE_COPIED)),
+            "复制之后要给一条确认"
+        );
+
+        // 第二条行：从菜单进入编辑，之后同一行不再有菜单。
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click(second.clone(), cx);
+        })
+        .expect("right click the second line");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            click_menu_label(window, cx, t(L::TR_EDIT_LINE));
+        })
+        .expect("click edit line");
+        cx.run_until_parked();
+
+        let editing = cx.update(|cx| {
+            app.read(cx)
+                .transcript_edit
+                .as_ref()
+                .map(|(task, at, _)| (task.clone(), *at))
+        });
+        assert_eq!(
+            editing,
+            Some((id.clone(), 1)),
+            "菜单里的「编辑这一行」要改的就是这一行"
+        );
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click(second.clone(), cx);
+        })
+        .expect("right click while editing");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("popup-menu").is_none(),
+                "编辑中的行不挂右键菜单：那一层的右键是输入框自己的"
+            );
+        })
+        .expect("inspect the editing row");
+    }
+
+    /// 历史行的右键菜单绑在**被点的那一行**上：导出只导出它，勾选集合不动。
+    #[gpui_kit::test]
+    fn history_row_menu_targets_the_row_it_was_opened_on(cx: &mut TestAppContext) {
+        use crate::i18n::{L, t};
+        use crate::ui::Screen;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let history = cx.update(|cx| app.read(cx).history_view().clone());
+        let dir = pin_data_root();
+        let entry = |id: &str| crate::history::HistoryEntry {
+            id: id.to_owned(),
+            created_at: "2026-11-25 12:00:00".to_owned(),
+            day: "2026-11-25".to_owned(),
+            name: format!("{id}.wav"),
+            stem: id.to_owned(),
+            source: PathBuf::from(format!("{id}.wav")),
+            language: "zh".to_owned(),
+            media_sec: 12.0,
+            process_sec: 2.0,
+            formats: ["srt".to_owned()].into_iter().collect(),
+            dir: dir.join("history").join(id),
+            has_timeline: false,
+            preset: "standard".to_owned(),
+            script: String::new(),
+            beautify: false,
+            has_transcript: false,
+            alignment: false,
+            asr_model: "0.6b".to_owned(),
+            aligner_model: "ultra".to_owned(),
+            size_bytes: 512,
+            stages: Vec::new(),
+        };
+        let (first, second) = ("menu-target-a", "menu-target-b");
+        cx.update(|cx| {
+            history.update(cx, |view, cx| {
+                view.push_entry(entry(first), cx);
+                view.push_entry(entry(second), cx);
+                // 勾选第一条：右键第二条的菜单不能把范围扩大到勾选集合。
+                view.on_toggle_row_checked(first, true, cx);
+            });
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = Screen::History;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click(format!("hist-row-{second}"), cx);
+        })
+        .expect("right click the second history row");
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("popup-menu").is_some(),
+                "历史行右键应开菜单"
+            );
+            for label in [
+                t(L::HISTORY_EXPORT_ONE),
+                t(L::TASK_OPEN_OUTPUT_DIR),
+                t(L::S_COPY_PATH),
+                t(L::HISTORY_DELETE),
+            ] {
+                assert!(
+                    window
+                        .within("popup-menu")
+                        .try_find_by_label(label)
+                        .is_some(),
+                    "历史行菜单里缺少 {label}"
+                );
+            }
+            click_menu_label(window, cx, t(L::HISTORY_EXPORT_ONE));
+        })
+        .expect("click export this one");
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            let view = history.read(cx);
+            let export = view.state().export().expect("导出浮层应打开");
+            assert_eq!(
+                export.ids,
+                vec![second.to_owned()],
+                "导出必须只作用于右键那一行"
+            );
+            assert!(
+                view.state().checked().contains(first),
+                "右键不能改动勾选集合"
+            );
+            assert!(
+                !view.state().checked().contains(second),
+                "被右键的那一行也不该被勾上：菜单自带目标"
+            );
+        });
+    }
+
+    /// 词芯片与词组标签页各有一份右键菜单：删词只删这一词，删组要先确认。
+    #[gpui_kit::test]
+    fn hotword_chip_and_tab_menus_keep_their_own_target(cx: &mut TestAppContext) {
+        use crate::i18n::{L, t};
+        use crate::ui::Screen;
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let keep = "菜单保留词";
+        let drop = "菜单删除词";
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                // 至少两组，删组才是可用的（只剩一组时那一条禁用）。
+                if app.hotword_store().groups.len() < 2 {
+                    app.add_hotword_group(cx);
+                }
+                let effects = app.hotwords.add_words(&format!("{keep},{drop}"));
+                app.apply_effects(effects, cx);
+                app.screen = Screen::Hotwords;
+                cx.notify();
+            });
+        });
+        let group = cx.update(|cx| app.read(cx).hotword_current().expect("a current group"));
+        let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click(format!("word-{drop}"), cx);
+        })
+        .expect("right click the word chip");
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            for label in [t(L::HW_COPY_WORD), t(L::HW_REMOVE_WORD)] {
+                assert!(
+                    window
+                        .within("popup-menu")
+                        .try_find_by_label(label)
+                        .is_some(),
+                    "词芯片菜单里缺少 {label}"
+                );
+            }
+            click_menu_label(window, cx, t(L::HW_REMOVE_WORD));
+        })
+        .expect("click remove word");
+        cx.run_until_parked();
+
+        let words = cx.update(|cx| {
+            app.read(cx)
+                .hotword_current_group()
+                .map(|group| group.words.clone())
+                .unwrap_or_default()
+        });
+        assert!(
+            words.contains(keep) && !words.contains(drop),
+            "删词只该删被右键的那一个词：{words}"
+        );
+
+        // 标签页：改名的第一步是选中这一组，删组要先弹确认。
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click(format!("hw-tab-{group}"), cx);
+        })
+        .expect("right click the group tab");
+        cx.run_until_parked();
+
+        let is_default = cx.update(|cx| {
+            app.read(cx).hotword_store().default_group.as_deref() == Some(group.as_str())
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            for label in [t(L::HW_RENAME), t(L::HW_DELETE_GROUP)] {
+                assert!(
+                    window
+                        .within("popup-menu")
+                        .try_find_by_label(label)
+                        .is_some(),
+                    "词组标签页菜单里缺少 {label}"
+                );
+            }
+            let default_item = if is_default {
+                t(L::HW_DEFAULT_CLEAR)
+            } else {
+                t(L::HW_DEFAULT_SET)
+            };
+            assert!(
+                window
+                    .within("popup-menu")
+                    .try_find_by_label(default_item)
+                    .is_some(),
+                "默认组那一条的动词要跟着当前状态变：{default_item}"
+            );
+            click_menu_label(window, cx, t(L::HW_DELETE_GROUP));
+        })
+        .expect("click delete group");
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx), "删组必须先弹确认，不能直接删");
+            window.close_dialog(cx);
+        })
+        .expect("close the confirm dialog");
+        cx.run_until_parked();
+
+        assert!(
+            cx.update(|cx| app.read(cx).hotword_store().groups.len()) >= 2,
+            "取消确认之后词组还在"
+        );
+    }
+
+    /// 模型卡的右键菜单与「…」是同一份内容（同一条目、同一个动词），
+    /// Esc 关得掉；卡片对读屏是一个按钮。
+    #[gpui_kit::test]
+    fn model_card_menu_matches_the_more_menu_and_closes_on_escape(cx: &mut TestAppContext) {
+        use crate::i18n::{L, t};
+        use gpui_kit::Role;
+        use gpui_kit::test::TestWindowExt as _;
+        use oneasr_core::ModelId;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.open_models(cx);
+                app.set_default_model(ModelId::Qwen3Asr06B, cx);
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+        let card = "models-card-Qwen3-ASR-1.7B-hf";
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let snapshot = window.find(card);
+            assert_eq!(snapshot.role(), Some(Role::Button), "整张卡是可点的按钮");
+            assert_eq!(
+                snapshot.label(),
+                Some(
+                    crate::i18n::models_card_action(
+                        oneasr_core::i18n::ui_lang(),
+                        ModelId::Qwen3Asr17B.label(oneasr_core::i18n::ui_lang()),
+                        false,
+                    )
+                    .as_str()
+                ),
+                "读屏名字要说清动词与对象"
+            );
+            window.right_click(card, cx);
+        })
+        .expect("right click the model card");
+        cx.run_until_parked();
+
+        let expected = [
+            t(L::MODELS_ACT_SET_DEFAULT),
+            t(L::MODELS_ACT_OPEN_DIR),
+            t(L::MODELS_ACT_PICK_DIR),
+        ];
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("popup-menu").is_some(),
+                "模型卡右键应开菜单"
+            );
+            for label in expected {
+                assert!(
+                    window
+                        .within("popup-menu")
+                        .try_find_by_label(label)
+                        .is_some(),
+                    "模型卡菜单里缺少 {label}"
+                );
+            }
+            assert!(
+                window
+                    .within("popup-menu")
+                    .try_find_by_label(t(L::MODELS_ACT_RESET_DIR))
+                    .is_none(),
+                "目录没改过就不该有「恢复默认目录」"
+            );
+            window.within("popup-menu").press("escape", cx);
+        })
+        .expect("inspect the card menu");
+        cx.run_until_parked();
+
+        // Esc 之后菜单真的没了；同一份内容也能从「…」打开。
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("popup-menu").is_none(),
+                "Esc 要能关掉模型卡菜单"
+            );
+            window.click(format!("models-more-{}", ModelId::Qwen3Asr17B.as_str()), cx);
+        })
+        .expect("open the more menu");
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("popup-menu").is_some(), "「…」应开菜单");
+            for label in expected {
+                assert!(
+                    window
+                        .within("popup-menu")
+                        .try_find_by_label(label)
+                        .is_some(),
+                    "「…」与右键菜单必须是同一份内容，缺了 {label}"
+                );
+            }
+            let rows = window
+                .within("popup-menu")
+                .elements()
+                .into_iter()
+                .filter(|element| element.label() == Some(t(L::MODELS_ACT_OPEN_DIR)))
+                .count();
+            assert_eq!(rows, 1, "同一个命令只出现一次");
+        })
+        .expect("inspect the more menu");
     }
 }

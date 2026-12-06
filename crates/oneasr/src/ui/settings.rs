@@ -317,8 +317,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         btn::ghost("settings-reveal-config")
                             .small()
                             .icon(IconName::Folder)
-                            .accessibility_label(t(L::S_OPEN_FOLDER))
-                            .tooltip(t(L::S_OPEN_FOLDER))
+                            .accessibility_label(t(L::S_REVEAL_PATH))
+                            .tooltip(t(L::S_REVEAL_PATH))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.reveal_config_path(cx);
                             })),

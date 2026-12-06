@@ -5,7 +5,8 @@ param(
   [string]$Keys = "",
   [int]$Wait = 600,
   [string]$Out = "",
-  [switch]$List
+  [switch]$List,
+  [switch]$Right
 )
 
 # Post messages to the OneAsr window without touching the real mouse/keyboard and
@@ -60,9 +61,15 @@ if ($Name -ne "") {
 if ($X -ge 0 -and $Y -ge 0) {
   $lp = [IntPtr]((($Y -band 0xffff) -shl 16) -bor ($X -band 0xffff))
   [void][PM]::PostMessage($h, 0x0200, [IntPtr]::Zero, $lp)   # WM_MOUSEMOVE
-  [void][PM]::PostMessage($h, 0x0201, [IntPtr]1, $lp)        # WM_LBUTTONDOWN
-  [void][PM]::PostMessage($h, 0x0202, [IntPtr]::Zero, $lp)   # WM_LBUTTONUP
-  "posted click at client $X,$Y"
+  if ($Right) {
+    [void][PM]::PostMessage($h, 0x0204, [IntPtr]2, $lp)      # WM_RBUTTONDOWN (MK_RBUTTON)
+    [void][PM]::PostMessage($h, 0x0205, [IntPtr]::Zero, $lp) # WM_RBUTTONUP
+    "posted right click at client $X,$Y"
+  } else {
+    [void][PM]::PostMessage($h, 0x0201, [IntPtr]1, $lp)      # WM_LBUTTONDOWN
+    [void][PM]::PostMessage($h, 0x0202, [IntPtr]::Zero, $lp) # WM_LBUTTONUP
+    "posted click at client $X,$Y"
+  }
 } elseif ($Name -eq "" -and $Keys -eq "") {
   "NO COORDS"; exit 4
 }

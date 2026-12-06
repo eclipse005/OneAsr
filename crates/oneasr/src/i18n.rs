@@ -45,6 +45,8 @@ pub mod L {
     pub const QUEUE_CLEAR_CONFIRM: Str = Str::new("确认清空", "Confirm clear");
     pub const QUEUE_STOP_ALL: Str = Str::new("全部停止", "Stop all");
     pub const QUEUE_ADD: Str = Str::new("添加", "Add");
+    /// 队列空白区的右键菜单用它：菜单里只说加媒体，不比工具栏按钮多出「文稿」那层。
+    pub const QUEUE_ADD_MEDIA: Str = Str::new("添加音视频", "Add media");
     pub const DROP_TO_ADD: Str = Str::new("松开以添加文件", "Drop to add files");
     pub const QUEUE_DETAIL_TITLE: Str = Str::new("当前任务", "Current task");
     pub const QUEUE_ERROR_TITLE: Str = Str::new("失败原因", "Why it failed");
@@ -89,6 +91,8 @@ pub mod L {
 
     pub const TASK_TIMING: Str = Str::new("耗时明细", "Time breakdown");
     pub const TASK_OPEN_OUTPUT_DIR: Str = Str::new("打开输出所在文件夹", "Show output in folder");
+    /// 与 `TASK_OPEN_DIR` 同一族：打开的是**包含**目标文件的文件夹，不是目标本身。
+    pub const S_REVEAL_PATH: Str = Str::new("打开所在文件夹", "Show in folder");
     pub const CLEAR_RUNNING_CONFIRM: Str = Str::new(
         "有任务在运行：再点一次「清空」会先停止再清空",
         "A task is running: click Clear again to stop it, then clear",
@@ -128,8 +132,13 @@ pub mod L {
         "Remove: unbinds the script, the file itself is untouched",
     );
     pub const TR_DETAIL_TITLE: Str = Str::new("校对与导出", "Review and export");
-    pub const TR_LINE_BUDGET: Str = Str::new("每行预算", "Line budget");
+    /// 与数值拼成「每行最多 22 字」：标签只说到「最多」，单位交给数值那一侧。
+    pub const TR_LINE_BUDGET: Str = Str::new("每行最多", "Max per line");
+    pub const TR_UNIT_CHARS: Str = Str::new("字", "chars");
     pub const TR_WORDS: Str = Str::new("词", "words");
+    pub const TR_EDIT_LINE: Str = Str::new("编辑这一行", "Edit line");
+    pub const TR_COPY_LINE: Str = Str::new("复制这一行", "Copy line");
+    pub const TR_LINE_COPIED: Str = Str::new("已复制这一行", "Line copied");
     pub const TR_OVER_BUDGET: Str = Str::new("超出字幕预算", "Over subtitle budget");
     /// 参考线顶端的抓取柄：告诉用户这条细线可以拖。
     pub const TR_GUIDE_HANDLE: Str = Str::new("拖动调整每行长度", "Drag to set the line length");
@@ -140,7 +149,7 @@ pub mod L {
     pub const TR_NONE_ROW: Str = Str::new("这一行还没有挂文稿", "This row has no script yet");
     pub const TR_NO_TASK_EMPTY: Str = Str::new("还没有可编辑的文稿", "Nothing to edit yet");
     pub const TR_NO_TASK_EMPTY_HINT: Str = Str::new(
-        "这里编辑的文本会用于打轴；也可以把 txt / srt 拖进来",
+        "这里编辑的文本会用于生成时间轴；也可以把 txt / srt 拖进来",
         "Text edited here is used for alignment; you can also drop a txt / srt",
     );
     pub const TR_NO_TASK_TITLE: Str = Str::new("未选择任务", "No task selected");
@@ -224,14 +233,21 @@ pub mod L {
         Str::new("这个词已经在组里了", "That word is already in this group");
     pub const HW_EMPTY: Str = Str::new(
         "还没有词组，点右上角的 + 新建一个",
-        "No groups yet — use + in the top right",
+        "No groups yet; use + in the top right",
     );
     pub const HW_GROUP_EMPTY: Str = Str::new("这一组还没有词", "This group has no words yet");
     pub const HW_SET_DEFAULT: Str = Str::new(
         "设为默认组：新加入的任务自动用这组热词",
         "Set as default; new tasks use this group",
     );
-    pub const HW_DEFAULT_CLEAR: Str = Str::new("取消默认组", "Unset as default group");
+    /// 菜单项：与星标按钮同一个动作，但菜单里只留动词。
+    pub const HW_DEFAULT_SET: Str = Str::new("设为默认组", "Set as default");
+    pub const HW_DEFAULT_CLEAR: Str = Str::new("取消默认组", "Unset as default");
+    pub const HW_RENAME: Str = Str::new("重命名", "Rename");
+    pub const HW_COPY_WORD: Str = Str::new("复制这个词", "Copy word");
+    pub const HW_WORD_COPIED: Str = Str::new("已复制这个词", "Word copied");
+    /// 与 × 同一个动作：菜单里说清删的是「这一个词」，不是整组。
+    pub const HW_REMOVE_WORD: Str = Str::new("删除这个词", "Remove word");
     pub const HW_DEFAULT_BADGE: Str = Str::new("默认组", "Default group");
     pub const HW_MODEL_MISSING: Str = Str::new(
         "热词模型未就绪：SenseVoiceSmall",
@@ -303,7 +319,7 @@ pub mod L {
     pub const STATS_TOOK: Str = Str::new("耗时", "took");
     pub const STATS_TREND: Str = Str::new("近 30 天", "Last 30 days");
     pub const STATS_TREND_DESC: Str = Str::new("每天处理的媒体时长", "Media processed each day");
-    pub const STATS_TREND_FULL: Str = Str::new("满格 ≥1 小时", "Full bar ≥ 1 h");
+    pub const STATS_TREND_FULL: Str = Str::new("满格 ≥1 小时", "Full bar ≥ 1h");
 
     pub const GUIDE_GO_QUEUE: Str = Str::new("去队列", "Go to queue");
     pub const WELCOME_DONE: Str = Str::new(
@@ -377,13 +393,15 @@ pub mod L {
     pub const MODELS_OPEN_ROOT: Str = Str::new("打开模型目录", "Open models folder");
     pub const MODELS_GROUP_ASR: Str = Str::new("转写模型", "Transcription models");
     pub const MODELS_GROUP_ASR_HINT: Str = Str::new(
-        "语音转文字，点击卡片设为默认",
-        "Speech to text — click a card to set default",
+        "语音转文字；点卡片设为默认",
+        "Speech to text; click a card to set default",
     );
     pub const MODELS_GROUP_ALIGN: Str = Str::new("时间轴模型", "Alignment models");
+    // 两个相邻分组都说一遍「点击卡片设为默认」是重复的：这句话留在上面那组，
+    // 第二组只说自己是干什么的。
     pub const MODELS_GROUP_ALIGN_HINT: Str = Str::new(
-        "字幕时间轴与文稿匹配，点击卡片设为默认",
-        "Subtitle timing and script matching — click a card to set default",
+        "字幕时间轴与文稿匹配",
+        "Subtitle timing and script matching",
     );
     pub const MODELS_GROUP_ALIGN_HINT_NATIVE: Str = Str::new(
         "当前转写模型已开启时间轴输出；以下模型仅在关闭该开关或文稿匹配时使用",
@@ -429,12 +447,15 @@ pub mod L {
     pub const MODELS_STATE_ABSENT: Str = Str::new("未下载", "Not downloaded");
     pub const MODELS_ACT_DOWNLOAD: Str = Str::new("下载", "Download");
     pub const MODELS_ACT_CANCEL: Str = Str::new("取消", "Cancel");
-    pub const MODELS_ACT_OPEN_DIR: Str = Str::new("打开所在文件夹", "Open folder");
+    // 三个目录动作各说各的：打开 = 打开这个目录本身（`OpenDir`），
+    // 与「打开所在文件夹」（`RevealPath`，见 `S_REVEAL_PATH`）不是一回事。
+    pub const MODELS_ACT_SET_DEFAULT: Str = Str::new("设为默认", "Set as default");
+    pub const MODELS_ACT_OPEN_DIR: Str = Str::new("打开文件夹", "Open folder");
     pub const MODELS_SAVE_FIRST: Str = Str::new(
         "设置里还有未保存的改动，先保存再调整模型选项",
         "Save your pending settings changes before changing model options",
     );
-    pub const MODELS_ACT_PICK_DIR: Str = Str::new("选择目录", "Choose folder");
+    pub const MODELS_ACT_PICK_DIR: Str = Str::new("选择目录…", "Choose folder…");
     pub const MODELS_ACT_RESET_DIR: Str = Str::new("恢复默认目录", "Reset to default folder");
     /// 模型卡尾部的「…」：打开目录 / 选择目录 / 恢复默认目录。
     pub const MODELS_ACT_MORE: Str = Str::new("模型目录操作", "Model folder actions");
@@ -455,7 +476,7 @@ pub mod L {
         Str::new("由时间轴模型产出", "Produced by the alignment model");
     pub const MODELS_TIMING_PER_CHAR: Str =
         Str::new("逐字边界，细到 10 ms", "Per character, down to 10 ms");
-    pub const MODELS_TIMING_WHOLE: Str = Str::new("整段一次打轴", "Whole script in one pass");
+    pub const MODELS_TIMING_WHOLE: Str = Str::new("整段一次生成时间轴", "Whole script in one pass");
     pub const MODELS_TIMING_NONE: Str = Str::new("不产出时间轴", "No timestamps");
     pub const LANG_AUTO_LABEL: Str = Str::new("自动检测", "Auto-detect");
     pub const LANG_AUTO_SHORT: Str = Str::new("自动", "AUTO");
@@ -551,7 +572,7 @@ pub mod L {
     pub const ENGINE_SWITCH: Str = Str::new("点击切换模型", "Click to switch model");
     pub const ENGINE_NO_READY: Str = Str::new(
         "还没有可用模型，先去模型页下载",
-        "No models ready yet — download one first",
+        "No models ready yet; download one first",
     );
     pub const ENGINE_OPEN_MODELS: Str = Str::new("打开模型页…", "Open models…");
     pub const DOWNLOAD_CANCELLED: Str = Str::new("下载已取消", "Download cancelled");
@@ -604,8 +625,9 @@ pub mod L {
     pub const HW_DELETE_OK: Str = Str::new("删除词组", "Delete group");
     pub const SPLIT_NO_CHANGE: Str =
         Str::new("已是当前断句，无需调整", "Already segmented cleanly");
-    pub const TASK_START_ALIGN: Str = Str::new("开始打轴", "Start aligning");
-    pub const TASK_STOP_ALIGN: Str = Str::new("停止打轴", "Stop aligning");
+    // 术语表：界面上「对齐」一律写作「时间轴」（AGENTS.md「代码风格」）。
+    pub const TASK_START_ALIGN: Str = Str::new("开始时间轴", "Start aligning");
+    pub const TASK_STOP_ALIGN: Str = Str::new("停止时间轴", "Stop aligning");
 
     pub const MODEL_STAGE_TITLE: Str = Str::new("模型", "Models");
     pub const MODEL_STAGE_HINT: Str = Str::new(
@@ -665,7 +687,7 @@ pub mod L {
     pub const MODEL_USE_TRANSCRIBE: Str = Str::new("转写", "Transcribe");
     pub const MODEL_USE_SCRIPT: Str =
         Str::new("多语种时间轴 / 文稿匹配", "Multilingual timing / Scripts");
-    pub const MODEL_USE_ALIGN: Str = Str::new("逐字打轴", "Subtitles");
+    pub const MODEL_USE_ALIGN: Str = Str::new("逐字时间轴", "Per-character timing");
     pub const MODEL_USE_HOTWORD: Str = Str::new("热词粗转", "Hotwords");
     pub const MODEL_WHEN_REQUIRED: Str = Str::new("必装一个", "Required");
     pub const MODEL_WHEN_SCRIPT: Str = Str::new("出字幕或挂文稿时", "For subtitles or scripts");
@@ -825,7 +847,7 @@ pub mod L {
         "Where subtitles go when not saving next to the source.",
     );
     pub const M_SET_FORMATS: Str = Str::new(
-        "可多选；SRT/ASS 要打轴，纯 TXT 不用。",
+        "可多选；SRT/ASS 要时间轴，纯 TXT 不用。",
         "Any combination; SRT/ASS need alignment, TXT does not.",
     );
     pub const M_SET_POLISH: Str = Str::new(
@@ -853,7 +875,7 @@ pub mod L {
         "Shows a download button when model files are missing.",
     );
     pub const M_SET_ALIGN_MODEL: Str = Str::new(
-        "Qwen 逐字打轴；CTC 帧同步，文稿匹配固定用它。",
+        "Qwen 逐字生成时间轴；CTC 帧同步，文稿匹配固定用它。",
         "Qwen aligns per character; CTC is frame-synchronous and used for scripts.",
     );
     pub const M_SET_ALIGN_DIR: Str = Str::new(
@@ -1029,7 +1051,7 @@ pub mod L {
     );
     pub const SETUP_ALIGN_HINT: Str = Str::new(
         "用于为字幕生成精确时间轴；两个模型定位不同，可按使用习惯二选一。",
-        "Generates subtitle timestamps. Both models are active options—pick what fits your workflow.",
+        "Generates subtitle timestamps. Both models are active options; pick what fits your workflow.",
     );
     pub const SETUP_ALIGN_HINT_TXT_ONLY: Str = Str::new(
         "当前仅选了纯 TXT 输出，下一步不会下载时间轴模型；这里仅预设未来出 SRT / ASS 时的默认项。",
@@ -1047,7 +1069,7 @@ pub mod L {
     );
     pub const SETUP_DONE_SAVED_TITLE: Str = Str::new("偏好已保存", "Preferences saved");
     pub const SETUP_DONE_SAVED_HINT: Str = Str::new(
-        "所需模型尚未下载，可随时在「模型」页一键下载或指定已有目录。",
+        "所需模型尚未下载，可随时在「模型」页下载或指定已有目录。",
         "Required models aren't downloaded yet. You can download them or pick existing folders anytime in Models.",
     );
 }
@@ -1429,7 +1451,7 @@ pub fn history_deleted(n: usize) -> String {
 pub fn hotword_rename_tip(name: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{name}（当前组，点一下改名）"),
-        UiLang::En => format!("{name} (current group — click the name to rename)"),
+        UiLang::En => format!("{name} (current group; click the name to rename)"),
     }
 }
 
@@ -1578,6 +1600,18 @@ pub fn models_download_tip(size: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("下载 · {size}"),
         UiLang::En => format!("Download · {size}"),
+    }
+}
+
+/// 模型卡的读屏名字：可点的那张念动词与对象，当前默认的那张念身份。
+///
+/// 语言由调用方给（`UiLang` 显式传参）；两种语言的语序在这里消化。
+pub fn models_card_action(lang: UiLang, name: &str, active: bool) -> String {
+    match (lang, active) {
+        (UiLang::Zh, false) => format!("设为默认：{name}"),
+        (UiLang::Zh, true) => format!("{name}（当前默认）"),
+        (UiLang::En, false) => format!("Set as default: {name}"),
+        (UiLang::En, true) => format!("{name} (current default)"),
     }
 }
 
@@ -1773,30 +1807,71 @@ pub fn stats_week_tick(ix: usize) -> &'static str {
 }
 
 pub fn duration_h(h: u64) -> String {
-    match ui_lang() {
+    duration_h_in(ui_lang(), h)
+}
+
+pub fn duration_h_in(lang: UiLang, h: u64) -> String {
+    match lang {
         UiLang::Zh => format!("{h} 小时"),
-        UiLang::En => format!("{h} h"),
+        // 英文的数量与单位之间不留空格：同一个时长在通知、状态栏、统计里
+        // 都是「29s / 5m / 2h」这一种写法，中文则是「29 秒」。
+        UiLang::En => format!("{h}h"),
     }
 }
 
 pub fn duration_hm(h: u64, m: u64) -> String {
-    match ui_lang() {
+    duration_hm_in(ui_lang(), h, m)
+}
+
+pub fn duration_hm_in(lang: UiLang, h: u64, m: u64) -> String {
+    match lang {
         UiLang::Zh => format!("{h} 小时 {m} 分"),
-        UiLang::En => format!("{h} h {m} m"),
+        UiLang::En => format!("{h}h {m}m"),
     }
 }
 
 pub fn duration_m(m: u64) -> String {
-    match ui_lang() {
+    duration_m_in(ui_lang(), m)
+}
+
+pub fn duration_m_in(lang: UiLang, m: u64) -> String {
+    match lang {
         UiLang::Zh => format!("{m} 分"),
-        UiLang::En => format!("{m} m"),
+        UiLang::En => format!("{m}m"),
     }
 }
 
 pub fn duration_s(s: u64) -> String {
-    match ui_lang() {
+    duration_s_in(ui_lang(), s)
+}
+
+pub fn duration_s_in(lang: UiLang, s: u64) -> String {
+    match lang {
         UiLang::Zh => format!("{s} 秒"),
-        UiLang::En => format!("{s} s"),
+        UiLang::En => format!("{s}s"),
+    }
+}
+
+/// 一段处理耗时的界面写法（毫秒）。
+///
+/// `oneasr_core::format_process_ms` 是给日志、CLI 与报告用的：它固定输出英文
+/// 单位（`12 s`），直接搬到中文界面上就是「用时 12 s」。这个版本只换单位，
+/// 分段与精度完全一致；跨分钟以上两种语言都是 `1:08`，本来就没有单位可译。
+pub fn process_ms(ms: u64) -> String {
+    process_ms_in(ui_lang(), ms)
+}
+
+/// `process_ms` 的纯函数形式：语言由调用方给，单测不碰全局。
+pub fn process_ms_in(lang: UiLang, ms: u64) -> String {
+    if ms >= 60_000 || lang == UiLang::En {
+        return oneasr_core::format_process_ms(ms);
+    }
+    if ms < 1000 {
+        format!("{ms} 毫秒")
+    } else if ms < 10_000 {
+        format!("{:.1} 秒", ms as f64 / 1000.0)
+    } else {
+        format!("{} 秒", (ms + 500) / 1000)
     }
 }
 
@@ -1876,20 +1951,51 @@ mod tests {
 
     #[test]
     fn duration_helpers_pair_up() {
+        // 两种语言的单位写法各只有一种：中文「29 秒」、英文「29s」。
+        // 多一个空格就是第二种写法，通知与统计里会对不上。
+        for (lang, want) in [(UiLang::Zh, "29 秒"), (UiLang::En, "29s")] {
+            assert_eq!(duration_s_in(lang, 29), want, "{lang:?}");
+        }
+        for (lang, want) in [(UiLang::Zh, "5 分"), (UiLang::En, "5m")] {
+            assert_eq!(duration_m_in(lang, 5), want, "{lang:?}");
+        }
+        for (lang, want) in [(UiLang::Zh, "2 小时"), (UiLang::En, "2h")] {
+            assert_eq!(duration_h_in(lang, 2), want, "{lang:?}");
+        }
+        for (lang, want) in [(UiLang::Zh, "1 小时 5 分"), (UiLang::En, "1h 5m")] {
+            assert_eq!(duration_hm_in(lang, 1, 5), want, "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn models_card_action_names_the_object_and_the_state() {
         assert_eq!(
-            match UiLang::En {
-                UiLang::Zh => duration_hm(1, 5),
-                UiLang::En => format!("{h} h {m} m", h = 1, m = 5),
-            },
-            "1 h 5 m"
+            models_card_action(UiLang::Zh, "Qwen3-ASR 0.6B", false),
+            "设为默认：Qwen3-ASR 0.6B"
         );
         assert_eq!(
-            match UiLang::Zh {
-                UiLang::Zh => duration_s(7),
-                UiLang::En => unreachable!(),
-            },
-            "7 秒"
+            models_card_action(UiLang::Zh, "Qwen3-ASR 0.6B", true),
+            "Qwen3-ASR 0.6B（当前默认）"
         );
+        assert_eq!(
+            models_card_action(UiLang::En, "Qwen3-ASR 0.6B", false),
+            "Set as default: Qwen3-ASR 0.6B"
+        );
+    }
+
+    /// 中文界面不得直接显示 `format_process_ms` 的英文单位（「用时 12 s」）。
+    #[test]
+    fn process_time_keeps_the_language_of_the_ui() {
+        for (lang, ms, want) in [
+            (UiLang::Zh, 420, "420 毫秒"),
+            (UiLang::Zh, 1_500, "1.5 秒"),
+            (UiLang::Zh, 12_400, "12 秒"),
+            (UiLang::Zh, 68_000, "1:08"),
+            (UiLang::En, 1_500, "1.5 s"),
+            (UiLang::En, 12_400, "12 s"),
+        ] {
+            assert_eq!(process_ms_in(lang, ms), want, "{lang:?} / {ms} ms");
+        }
     }
 
     #[test]

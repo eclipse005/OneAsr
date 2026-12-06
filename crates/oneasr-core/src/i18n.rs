@@ -122,7 +122,7 @@ pub const ERR_MEDIA: Str = Str::new("音频处理错误", "Audio processing erro
 pub const ERR_CANCELLED: Str = Str::new("已取消", "Cancelled");
 
 pub const ERR_EMPTY_ALIGNMENT: Str =
-    Str::new("打轴后词列表为空", "Word list is empty after alignment");
+    Str::new("时间轴结果为空", "Word list is empty after alignment");
 
 pub const ERR_EMPTY_TRANSCRIPT: Str = Str::new("文稿是空的", "Transcript is empty");
 
@@ -184,7 +184,7 @@ pub fn transcribe_chunk(i: usize, e: &str) -> String {
 
 pub fn align_chunk(i: usize, inner: &str, e: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("打轴失败 chunk {i}（{inner}）: {e}"),
+        UiLang::Zh => format!("生成时间轴失败 chunk {i}（{inner}）: {e}"),
         UiLang::En => format!("Alignment failed for chunk {i} ({inner}): {e}"),
     }
 }
@@ -1088,7 +1088,7 @@ pub fn cli_align_banner() -> &'static str {
 
 pub fn cli_transcript_loaded(lines: usize, chars: usize, ignored: bool) -> String {
     let dropped = match (ui_lang(), ignored) {
-        (UiLang::Zh, true) => "（已忽略原时间轴，将重新打轴）",
+        (UiLang::Zh, true) => "（已忽略原时间轴，将重新生成）",
         (UiLang::En, true) => " (original timings ignored; re-aligning)",
         _ => "",
     };

@@ -4,7 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -685,7 +685,7 @@ fn line_row(
     style: LineRowStyle,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
-) -> impl IntoElement {
+) -> AnyElement {
     let LineRowStyle {
         height,
         over_budget,
@@ -771,6 +771,7 @@ fn line_row(
     } else {
         let task_id = task_id.to_owned();
         let key_task = task_id.clone();
+        let click_task = task_id.clone();
         // 可点的行必须有悬停反馈；超长行常驻 `warn_soft`，悬停时在同一族
         // 颜色上叠一层 warn（不是新的硬编码颜色），既不丢掉“这行超长”
         // 的提示，又能看出它可以点。只改颜色，不改几何。
@@ -802,7 +803,7 @@ fn line_row(
                 }
             }))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.begin_edit_transcript_line(&task_id, ix, window, cx);
+                this.begin_edit_transcript_line(&click_task, ix, window, cx);
             }))
             .child(
                 div()
@@ -822,8 +823,40 @@ fn line_row(
                     .font_features(crate::design::tabular())
                     .child(line.chars().count().to_string()),
             );
+        // 右键菜单包一层 `ContextMenu`（类型与编辑分支的 `Stateful<Div>` 不同，
+        // 所以两条分支各自交给 `AnyElement`）。只读行的菜单：与单击、回车是同一个
+        // 动作（进入编辑），再加一个不进入编辑就能取走原文的「复制这一行」。
+        // 编辑中的行**不挂**菜单：那里右键归 `Input` 自己（选区 / 复制 / 粘贴）。
+        let edit: crate::ui::MenuHandler = Rc::new(cx.listener({
+            let edit_id = task_id.clone();
+            move |this, _: &ClickEvent, window, cx| {
+                this.begin_edit_transcript_line(&edit_id, ix, window, cx);
+            }
+        }));
+        let copy: crate::ui::MenuHandler = {
+            let copy_text = line.to_owned();
+            Rc::new(cx.listener(move |this, _, _, cx| {
+                this.copy_transcript_line(&copy_text, cx);
+            }))
+        };
+        return row
+            .context_menu(move |menu, _, _| {
+                let edit = edit.clone();
+                let copy = copy.clone();
+                menu.item(
+                    PopupMenuItem::new(t(L::TR_EDIT_LINE))
+                        .icon(IconName::PenLine)
+                        .on_click(move |e, w, cx| (*edit)(e, w, cx)),
+                )
+                .item(
+                    PopupMenuItem::new(t(L::TR_COPY_LINE))
+                        .icon(IconName::Copy)
+                        .on_click(move |e, w, cx| (*copy)(e, w, cx)),
+                )
+            })
+            .into_any_element();
     }
-    row
+    row.into_any_element()
 }
 
 fn line_units(line: &str, char_based: bool) -> usize {
@@ -864,7 +897,7 @@ fn inspector_panel(
         "{} {}",
         budget.limit,
         if budget.char_based {
-            t(L::TR_COL_CHARS)
+            t(L::TR_UNIT_CHARS)
         } else {
             t(L::TR_WORDS)
         }

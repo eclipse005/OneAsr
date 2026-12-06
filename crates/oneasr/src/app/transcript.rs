@@ -321,6 +321,15 @@ impl OneAsrApp {
         }
     }
 
+    /// 行菜单里的「复制这一行」：整行原文进剪贴板，并给一条确认提示。
+    ///
+    /// 不进入编辑态就能取走原文：读屏 / 键盘用户不必先去点开输入框再全选。
+    pub(crate) fn copy_transcript_line(&mut self, text: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        self.notice = Some(Notice::ok(crate::i18n::t(L::TR_LINE_COPIED).to_owned()));
+        cx.notify();
+    }
+
     pub(crate) fn save_transcript(&mut self, id: &str, cx: &mut Context<Self>) {
         let (clear_edit, effects) = self.queue.save_transcript(id);
         if clear_edit {

@@ -11,7 +11,7 @@ fn facts_line(facts: &str, total_ms: u64) -> String {
     }
     format!(
         "{facts} · {}",
-        crate::i18n::elapsed(&oneasr_core::format_process_ms(total_ms))
+        crate::i18n::elapsed(&crate::i18n::process_ms(total_ms))
     )
 }
 
@@ -34,7 +34,7 @@ pub(crate) fn facts_with_timing(
     total_ms: u64,
     media_sec: Option<f64>,
 ) -> AnyElement {
-    let total = oneasr_core::format_process_ms(total_ms);
+    let total = crate::i18n::process_ms(total_ms);
     let elapsed = crate::i18n::elapsed(&total);
     if stages.is_empty() {
         return div()
@@ -130,7 +130,7 @@ pub(crate) fn facts_with_timing(
                                     .font_weight(weight)
                                     .font_features(crate::design::tabular())
                                     .text_color(if busiest { ink.accent } else { ink.fg })
-                                    .child(oneasr_core::format_process_ms(*ms)),
+                                    .child(crate::i18n::process_ms(*ms)),
                             )
                     }),
                 ))

@@ -2,7 +2,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::Scrollbar;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::hover_card::HoverCard;
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -17,8 +17,6 @@ use crate::ui::guide::base_card;
 use oneasr_core::asr::ModelDirStatus;
 use oneasr_core::{ModelId, ModelKind};
 use std::rc::Rc;
-
-type MenuHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let total = ModelId::all().count();
@@ -308,7 +306,7 @@ fn asr_family_card(
     ink: &Ink,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
-) -> impl IntoElement {
+) -> AnyElement {
     let lang = oneasr_core::i18n::ui_lang();
     let effective = app.model_card_variant(base);
     let active_asr = app.settings().selected_asr_id();
@@ -345,6 +343,16 @@ fn asr_family_card(
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(effective));
     let can_activate = !variant_active;
     let is_fluid = base == ModelId::FluidSpeechPro;
+    let card_menu = model_card_menu_spec(
+        app,
+        effective,
+        status,
+        percent.is_some(),
+        variant_active,
+        true,
+        cx,
+    );
+    let context_menu = card_menu.clone();
     div()
         .id(ElementId::Name(
             format!("models-card-{}", base.as_str()).into(),
@@ -376,6 +384,15 @@ fn asr_family_card(
                 ink.hover
             })
         })
+        // 整张卡就是一个控件：读屏念的是「设为默认：<模型>」，当前默认那张
+        // 报为已选中。链接式的书写在这里不对：它不离开应用。
+        .role(Role::Button)
+        .aria_label(crate::i18n::models_card_action(
+            lang,
+            effective.label(lang),
+            variant_active,
+        ))
+        .aria_selected(variant_active)
         .when(can_activate, |this| {
             // 默认箭头光标：整张卡是可点的桌面控件，不是网页链接
             // （见 gpui-kit design guides 的 pointer conventions）。
@@ -445,13 +462,19 @@ fn asr_family_card(
                         .child(size_text),
                 )
                 .child(card_icon_actions(
-                    app,
                     effective,
                     status,
                     percent.is_some(),
+                    &card_menu,
                     cx,
                 )),
         )
+        // 右键菜单必须挂在最后：`ContextMenu` 只实现 `ParentElement + Styled`，
+        // 包上去之后不再有 `when` / `child` / `aria_*` 可用。
+        .context_menu(move |menu, window, cx| {
+            model_card_menu_items(&context_menu, menu, window, cx)
+        })
+        .into_any_element()
 }
 
 fn variant_segmented(
@@ -561,12 +584,7 @@ fn fluid_options_panel(
         )
 }
 
-fn align_card(
-    app: &OneAsrApp,
-    id: ModelId,
-    ink: &Ink,
-    cx: &mut Context<OneAsrApp>,
-) -> impl IntoElement {
+fn align_card(app: &OneAsrApp, id: ModelId, ink: &Ink, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let lang = oneasr_core::i18n::ui_lang();
     let active = app.settings().selected_aligner_id() == id;
     let dir = app.model_home_dir(id);
@@ -587,6 +605,8 @@ fn align_card(
 
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(id));
     let can_activate = !active;
+    let card_menu = model_card_menu_spec(app, id, status, percent.is_some(), active, true, cx);
+    let context_menu = card_menu.clone();
     div()
         .id(ElementId::Name(
             format!("models-card-{}", id.as_str()).into(),
@@ -604,6 +624,13 @@ fn align_card(
         .border_color(if active { ink.accent } else { ink.border })
         .bg(if active { ink.accent_soft } else { ink.surface })
         .hover(|style| style.bg(if active { ink.accent_soft } else { ink.hover }))
+        .role(Role::Button)
+        .aria_label(crate::i18n::models_card_action(
+            lang,
+            id.label(lang),
+            active,
+        ))
+        .aria_selected(active)
         .when(can_activate, |this| {
             this.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.set_default_model(id, cx);
@@ -651,8 +678,18 @@ fn align_card(
                         .font_features(crate::design::tabular())
                         .child(size_text),
                 )
-                .child(card_icon_actions(app, id, status, percent.is_some(), cx)),
+                .child(card_icon_actions(
+                    id,
+                    status,
+                    percent.is_some(),
+                    &card_menu,
+                    cx,
+                )),
         )
+        .context_menu(move |menu, window, cx| {
+            model_card_menu_items(&context_menu, menu, window, cx)
+        })
+        .into_any_element()
 }
 
 fn hotword_strip_card(
@@ -660,18 +697,22 @@ fn hotword_strip_card(
     id: ModelId,
     ink: &Ink,
     cx: &mut Context<OneAsrApp>,
-) -> Stateful<Div> {
+) -> AnyElement {
     let lang = oneasr_core::i18n::ui_lang();
     let dir = app.model_home_dir(id);
     let percent = app.download_percent(id.as_str());
     let status = oneasr_core::asr::model_dir_status(id, &dir);
     let (state_text, state_fg) = status_display(percent, status, ink);
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(id));
+    // 热词横条不是转写 / 时间轴的角色：菜单里有下载与目录，但没有「设为默认」。
+    let card_menu = model_card_menu_spec(app, id, status, percent.is_some(), false, false, cx);
+    let context_menu = card_menu.clone();
 
     div()
         .id(ElementId::Name(
             format!("models-hotword-card-{}", id.as_str()).into(),
         ))
+        .test_support()
         .w_full()
         // 只有一个模型的横条不该拉满整页：右半边的空白会被读成「缺了东西」。
         .max_w(px(760.0))
@@ -723,7 +764,13 @@ fn hotword_strip_card(
                                 .font_features(crate::design::tabular())
                                 .child(size_text),
                         )
-                        .child(card_icon_actions(app, id, status, percent.is_some(), cx)),
+                        .child(card_icon_actions(
+                            id,
+                            status,
+                            percent.is_some(),
+                            &card_menu,
+                            cx,
+                        )),
                 ),
         )
         .when_some(percent, |this, pct| {
@@ -735,6 +782,12 @@ fn hotword_strip_card(
                 .w_full(),
             )
         })
+        // 右键菜单必须挂在最后（见 `asr_family_card` 的说明）；这张卡本身不可点
+        // （热词模型不是“默认模型”那个概念），所以不报 Button 角色。
+        .context_menu(move |menu, window, cx| {
+            model_card_menu_items(&context_menu, menu, window, cx)
+        })
+        .into_any_element()
 }
 
 fn title_with_info(name: &'static str, id: ModelId, active: bool, ink: &Ink) -> HoverCard {
@@ -796,16 +849,135 @@ fn status_pill(text: String, fg: Hsla) -> Div {
         )
 }
 
-/// 卡片动作栏：下载 / 取消留在外面，「打开目录 / 选择目录 / 恢复默认」收进一个「…」。
+/// 模型卡的命令清单：卡片尾部的「…」与整张卡的右键菜单共用这一份。
 ///
-/// 四个直接图标按钮并排时，卡片尾部像一排工具栏，而它们都只作用于这一张卡；
-/// 主操作（下载）常驻，目录类次级命令进 `DropdownMenu` —— 菜单的高度、勾选、
-/// 键盘导航与关闭行为都还是组件系统的那一套。
-fn card_icon_actions(
+/// `PopupMenuItem` 不可 `Clone`，所以动作与文案都存在这里，两个入口各自现搭
+/// 条目（同 `ui/queue.rs` 的 `RowMenuSpec`）：同一个动词、图标、禁用态与结果。
+struct ModelCardMenuSpec {
+    /// 热词横条不是转写 / 时间轴的角色，因此没有「设为默认」。
+    can_default: bool,
+    /// 已经是当前默认：条目仍然出现，但是勾选 + 禁用（看得出自己现在是哪个）。
+    active: bool,
+    /// 这一行能不能下载（已就绪或正在下载时没有「下载」）。
+    downloadable: bool,
+    downloading: bool,
+    can_reset: bool,
+    set_default: crate::ui::MenuHandler,
+    download: crate::ui::MenuHandler,
+    cancel: crate::ui::MenuHandler,
+    open: crate::ui::MenuHandler,
+    pick: crate::ui::MenuHandler,
+    reset: crate::ui::MenuHandler,
+}
+
+fn model_card_menu_spec(
     app: &OneAsrApp,
     id: ModelId,
     status: ModelDirStatus,
     downloading: bool,
+    active: bool,
+    can_default: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> Rc<ModelCardMenuSpec> {
+    let set_default = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.set_default_model(id, cx);
+    }));
+    let download = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.download_model_id(id, cx);
+    }));
+    let cancel = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.cancel_download_id(id, cx);
+    }));
+    let open = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.open_model_dir(id, cx);
+    }));
+    let pick = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.pick_model_dir(id, cx);
+    }));
+    let reset = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.reset_model_dir(id, cx);
+    }));
+    Rc::new(ModelCardMenuSpec {
+        can_default,
+        active,
+        downloadable: !downloading && status != ModelDirStatus::Ready,
+        downloading,
+        can_reset: app.settings().model_dir_is_custom(id),
+        set_default,
+        download,
+        cancel,
+        open,
+        pick,
+        reset,
+    })
+}
+
+fn model_card_menu_items(
+    spec: &Rc<ModelCardMenuSpec>,
+    menu: PopupMenu,
+    _window: &mut Window,
+    _cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let mut menu = menu;
+    if spec.can_default {
+        let set_default = spec.set_default.clone();
+        menu = menu.item(
+            PopupMenuItem::new(t(L::MODELS_ACT_SET_DEFAULT))
+                .icon(IconName::Check)
+                .checked(spec.active)
+                .disabled(spec.active)
+                .on_click(move |e, w, cx| (*set_default)(e, w, cx)),
+        );
+    }
+    if spec.downloading {
+        let cancel = spec.cancel.clone();
+        menu = menu.item(
+            PopupMenuItem::new(t(L::S_MODEL_CANCEL))
+                .icon(IconName::X)
+                .on_click(move |e, w, cx| (*cancel)(e, w, cx)),
+        );
+    } else if spec.downloadable {
+        let download = spec.download.clone();
+        menu = menu.item(
+            PopupMenuItem::new(t(L::MODELS_ACT_DOWNLOAD))
+                .icon(IconName::Download)
+                .on_click(move |e, w, cx| (*download)(e, w, cx)),
+        );
+    }
+    let open = spec.open.clone();
+    let pick = spec.pick.clone();
+    menu = menu
+        .item(
+            PopupMenuItem::new(t(L::MODELS_ACT_OPEN_DIR))
+                .icon(IconName::FolderOpen)
+                .on_click(move |e, w, cx| (*open)(e, w, cx)),
+        )
+        .item(
+            PopupMenuItem::new(t(L::MODELS_ACT_PICK_DIR))
+                .icon(IconName::FolderInput)
+                .on_click(move |e, w, cx| (*pick)(e, w, cx)),
+        );
+    if spec.can_reset {
+        let reset = spec.reset.clone();
+        menu = menu.item(PopupMenuItem::separator()).item(
+            PopupMenuItem::new(t(L::MODELS_ACT_RESET_DIR))
+                .icon(IconName::RotateCcw)
+                .on_click(move |e, w, cx| (*reset)(e, w, cx)),
+        );
+    }
+    menu
+}
+
+/// 卡片动作栏：下载 / 取消留在外面，其余命令收进一个「…」。
+///
+/// 四个直接图标按钮并排时，卡片尾部像一排工具栏，而它们都只作用于这一张卡；
+/// 主操作（下载）常驻，次级命令进 `DropdownMenu` —— 菜单的高度、勾选、键盘导航
+/// 与关闭行为都还是组件系统的那一套。菜单内容与卡上的右键菜单同一份 spec。
+fn card_icon_actions(
+    id: ModelId,
+    status: ModelDirStatus,
+    downloading: bool,
+    spec: &Rc<ModelCardMenuSpec>,
     cx: &mut Context<OneAsrApp>,
 ) -> Stateful<Div> {
     let mut actions = div()
@@ -843,52 +1015,16 @@ fn card_icon_actions(
         );
     }
 
-    let open: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        this.open_model_dir(id, cx);
-    }));
-    let pick: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        this.pick_model_dir(id, cx);
-    }));
-    let reset: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        this.reset_model_dir(id, cx);
-    }));
-    let can_reset = app.settings().model_dir_is_custom(id);
     let label = t(L::MODELS_ACT_MORE);
-
+    let menu_spec = spec.clone();
     actions.child(
         btn::ghost(format!("models-more-{}", id.as_str()))
             .small()
             .icon(IconName::Ellipsis)
             .accessibility_label(label)
             .tooltip(label)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let menu = menu
-                    .item(
-                        PopupMenuItem::new(t(L::MODELS_ACT_OPEN_DIR))
-                            .icon(IconName::FolderOpen)
-                            .on_click({
-                                let open = open.clone();
-                                move |e, w, cx| (*open)(e, w, cx)
-                            }),
-                    )
-                    .item(
-                        PopupMenuItem::new(t(L::MODELS_ACT_PICK_DIR))
-                            .icon(IconName::FolderInput)
-                            .on_click({
-                                let pick = pick.clone();
-                                move |e, w, cx| (*pick)(e, w, cx)
-                            }),
-                    );
-                if can_reset {
-                    let reset = reset.clone();
-                    menu.item(PopupMenuItem::separator()).item(
-                        PopupMenuItem::new(t(L::MODELS_ACT_RESET_DIR))
-                            .icon(IconName::RotateCcw)
-                            .on_click(move |e, w, cx| (*reset)(e, w, cx)),
-                    )
-                } else {
-                    menu
-                }
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                model_card_menu_items(&menu_spec, menu, window, cx)
             }),
     )
 }

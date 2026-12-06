@@ -17,6 +17,7 @@ use crate::app::task::{Task, TaskStatus};
 use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink, motion};
 use crate::i18n::{self, L, t};
+use crate::ui::MenuHandler;
 use crate::ui::btn;
 
 const STATUS_COL: f32 = 140.0;
@@ -43,6 +44,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let selected_start = app
         .selected_task()
         .map(|task| StartAction::resolve(app, task));
+    // 空白区的右键菜单：作用于「整个队列」的三个命令，不属于任何一行。
+    let area_menu = queue_area_menu(app, cx);
     let list = div()
         .id("queue-list-wrap")
         .test_support()
@@ -55,6 +58,10 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .border_t_1()
         .border_color(ink.border)
         .bg(ink.surface)
+        // 行的右键菜单挂在行上（更内层，按 `stop_propagation` 自己先拿到事件）；
+        // 这里接住的是行的**外面**——列表的空白处。触发器的 ElementId 来自
+        // `queue-list-wrap`，不是源码位置，所以空白处只有一份稳定状态。
+        .context_menu(move |menu, window, cx| queue_area_menu_items(&area_menu, menu, window, cx))
         .child(
             v_virtual_list(cx.entity(), "queue-list", item_sizes, {
                 let selected_start = selected_start.clone();
@@ -467,7 +474,7 @@ fn detail_body(
         .map(|timing| timing.total_ms)
         .unwrap_or(0);
     let (speed, time_value) = if total_ms > 0 {
-        let total = oneasr_core::format_process_ms(total_ms);
+        let total = i18n::process_ms(total_ms);
         match crate::app::task::realtime_factor_label(task.duration_seconds(), total_ms, lang) {
             Some(speed) => (Some(speed), total),
             None => (None, total),
@@ -1073,8 +1080,6 @@ fn row_actions(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     )
 }
 
-type MenuHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-
 fn status_label(status: TaskStatus) -> &'static str {
     match status {
         TaskStatus::Pending => t(L::TASK_PENDING),
@@ -1285,6 +1290,73 @@ fn language_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> i
         },
         Some(footer),
         cx,
+    )
+}
+
+/// 队列空白区的命令清单：「添加音视频 / 全部开始 / 清空」。
+///
+/// 这三个命令作用于**整个队列**，不属于任何一行，所以不挂在行菜单上；它们的
+/// 禁用条件与工具栏上同名按钮完全一致（同一个 `start_blocker`、同样两段式的
+/// 清空确认）。
+struct QueueAreaMenu {
+    /// 工具栏上「全部开始」的分支一样算：有任务在跑/排队时那一格是「全部停止」，
+    /// 菜单里没有对应项，于是「全部开始」禁用；模型没就绪或没有待处理的行同理。
+    start_disabled: bool,
+    clear_armed: bool,
+    add: MenuHandler,
+    start: MenuHandler,
+    clear: MenuHandler,
+}
+
+fn queue_area_menu(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Rc<QueueAreaMenu> {
+    let no_pending = match queue_primary(app.tasks().iter().map(|t| t.status)) {
+        QueuePrimary::Stop => true,
+        QueuePrimary::Start { enabled } => !enabled,
+    };
+    let start = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.start_all(cx)));
+    let add = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx)));
+    let clear = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx)));
+    Rc::new(QueueAreaMenu {
+        start_disabled: no_pending || app.start_blocker().is_some(),
+        clear_armed: app.clear_armed(),
+        add,
+        start,
+        clear,
+    })
+}
+
+/// 空白区菜单的条目：与工具栏同一套动词、图标与禁用态，破坏性命令在最后。
+fn queue_area_menu_items(
+    spec: &Rc<QueueAreaMenu>,
+    menu: PopupMenu,
+    _window: &mut Window,
+    _cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let add = spec.add.clone();
+    let start = spec.start.clone();
+    let clear = spec.clear.clone();
+    let start_disabled = spec.start_disabled;
+    menu.item(
+        PopupMenuItem::new(t(L::QUEUE_ADD_MEDIA))
+            .icon(IconName::Plus)
+            .on_click(move |e, w, cx| (*add)(e, w, cx)),
+    )
+    .item(
+        PopupMenuItem::new(t(L::QUEUE_START_ALL))
+            .icon(IconName::Play)
+            .disabled(start_disabled)
+            .on_click(move |e, w, cx| (*start)(e, w, cx)),
+    )
+    .item(PopupMenuItem::separator())
+    .item(
+        PopupMenuItem::new(if spec.clear_armed {
+            t(L::QUEUE_CLEAR_CONFIRM)
+        } else {
+            t(L::QUEUE_CLEAR)
+        })
+        .icon(IconName::Trash)
+        .danger()
+        .on_click(move |e, w, cx| (*clear)(e, w, cx)),
     )
 }
 

@@ -4,6 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -315,9 +316,7 @@ fn history_list(
                                 Line::Day { label, meta, first } => {
                                     day_header(label, meta, *first, &ink).into_any_element()
                                 }
-                                Line::Entry(entry) => {
-                                    history_row(view, entry, &ink, cx).into_any_element()
-                                }
+                                Line::Entry(entry) => history_row(view, entry, &ink, cx),
                             });
                         }
                     }
@@ -360,7 +359,7 @@ fn history_row(
     entry: &HistoryEntry,
     ink: &Ink,
     cx: &mut Context<HistoryView>,
-) -> Div {
+) -> AnyElement {
     let id = entry.id.clone();
     let checked = view.state().checked().contains(&entry.id);
     let check_id = id.clone();
@@ -398,8 +397,11 @@ fn history_row(
         .icon(IconName::Folder)
         .accessibility_label(t(L::TASK_OPEN_OUTPUT_DIR))
         .tooltip(t(L::TASK_OPEN_OUTPUT_DIR))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.on_open_dir(&open_dir, cx);
+        .on_click(cx.listener({
+            let open_dir = open_dir.clone();
+            move |this, _: &ClickEvent, _, cx| {
+                this.on_open_dir(&open_dir, cx);
+            }
         }));
     let remove = btn::ghost(ElementId::Name(format!("hist-remove-{id}").into()))
         .small()
@@ -411,6 +413,8 @@ fn history_row(
         }));
 
     div()
+        .id(ElementId::Name(format!("hist-row-{id}").into()))
+        .test_support()
         .w_full()
         .flex()
         .items_center()
@@ -419,6 +423,58 @@ fn history_row(
         .py(px(space::S3))
         .rounded(px(radius::CONTROL))
         .hover(|style| style.bg(ink.raised))
+        // 右键菜单里的每一条都绑在这一行自己的 `id` / `dir` 上（不是“先勾选再
+        // 操作”那套）：右键不改勾选集合，所以菜单项永远不会把范围偷偷放大。
+        // 行的 ElementId 也从记录 id 来，两行不共用一份菜单状态。
+        .context_menu({
+            let export: crate::ui::MenuHandler = Rc::new(cx.listener({
+                let id = id.clone();
+                move |this, _: &ClickEvent, _, cx| {
+                    // 先弹格式浮层，选完格式再选目录（与行上按钮同一条路）。
+                    let _ = this.begin_export_one(&id, cx);
+                }
+            }));
+            let reveal: crate::ui::MenuHandler = Rc::new(cx.listener({
+                let dir = open_dir.clone();
+                move |this, _: &ClickEvent, _, cx| this.on_open_dir(&dir, cx)
+            }));
+            let copy: crate::ui::MenuHandler = Rc::new(cx.listener({
+                let dir = open_dir.clone();
+                move |this, _: &ClickEvent, _, cx| this.on_copy_path(&dir, cx)
+            }));
+            let remove: crate::ui::MenuHandler = Rc::new(cx.listener({
+                let id = id.clone();
+                move |this, _: &ClickEvent, window, cx| this.on_delete_entry(&id, window, cx)
+            }));
+            move |menu, _, _| {
+                let export = export.clone();
+                let reveal = reveal.clone();
+                let copy = copy.clone();
+                let remove = remove.clone();
+                menu.item(
+                    PopupMenuItem::new(t(L::HISTORY_EXPORT_ONE))
+                        .icon(IconName::Download)
+                        .on_click(move |e, w, cx| (*export)(e, w, cx)),
+                )
+                .item(
+                    PopupMenuItem::new(t(L::TASK_OPEN_OUTPUT_DIR))
+                        .icon(IconName::Folder)
+                        .on_click(move |e, w, cx| (*reveal)(e, w, cx)),
+                )
+                .item(
+                    PopupMenuItem::new(t(L::S_COPY_PATH))
+                        .icon(IconName::Copy)
+                        .on_click(move |e, w, cx| (*copy)(e, w, cx)),
+                )
+                .item(PopupMenuItem::separator())
+                .item(
+                    PopupMenuItem::new(t(L::HISTORY_DELETE))
+                        .icon(IconName::Trash)
+                        .danger()
+                        .on_click(move |e, w, cx| (*remove)(e, w, cx)),
+                )
+            }
+        })
         .child(check)
         .child(
             div()
@@ -475,6 +531,7 @@ fn history_row(
         .child(export)
         .child(reveal)
         .child(remove)
+        .into_any_element()
 }
 
 fn facts_line(entry: &HistoryEntry) -> String {

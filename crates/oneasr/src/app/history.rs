@@ -429,6 +429,17 @@ impl HistoryView {
         }
     }
 
+    /// 行菜单里的「复制路径」：整条输出目录进剪贴板，并给一条确认提示。
+    ///
+    /// 复制的是**目录**（与行上的「打开输出所在文件夹」同一个目标），不是
+    /// 单个文件：历史条目可能有多种格式的输出。
+    pub(crate) fn on_copy_path(&mut self, dir: &Path, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(dir.display().to_string()));
+        cx.emit(HistoryEvent::Notice(Notice::ok(crate::i18n::t(
+            L::PATH_COPIED,
+        ))));
+    }
+
     pub(crate) fn on_go_queue(&mut self, cx: &mut Context<Self>) {
         cx.emit(HistoryEvent::GoToQueue);
     }

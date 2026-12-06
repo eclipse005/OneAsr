@@ -25,10 +25,17 @@ pub mod timing;
 pub mod transcript;
 
 /// `gpui_kit::component::progress::Progress::value` 的取值范围是 `0.0..=100.0`
-/// （百分比，不是 `0.0..=1.0`）。所有下载进度条统一经这里换算，防止再写错量纲。
+///（百分比，不是 `0.0..=1.0`）。所有下载进度条统一经这里换算，防止再写错量纲。
 pub(crate) fn progress_percent(pct: u32) -> f32 {
     pct.min(100) as f32
 }
+
+/// 菜单项动作：`PopupMenuItem` 不可 `Clone`，所以同一份内容要让「…」按钮与
+/// 右键菜单各自现搭条目时，动作只能存成这种可共享的回调。
+///
+/// 两个入口共用一份 spec（文案 / 图标 / 禁用态 / 结果都在 spec 里），是
+/// 「同一个动词在每个入口都一致」在结构上的保证，而不是靠人记住两处同步改。
+pub(crate) type MenuHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// 空状态的**内容**：图标 / 标题 / 说明 / 主操作，居中一列。
 ///
