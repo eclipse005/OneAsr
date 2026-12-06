@@ -475,6 +475,17 @@ impl OneAsrApp {
         cx.notify();
     }
 
+    /// 切换界面语言：草稿与全局 `ui_lang` 一次对齐。
+    ///
+    /// 设置页的分段控件以前自己改草稿、自己调 `set_ui_lang`，于是任何新增的
+    /// 语言入口都得再把这两步抄一遍；漏掉后一步时界面立刻自相矛盾（下半截
+    /// 还是旧语言）。现在只有这一个入口。
+    pub(crate) fn set_ui_language(&mut self, value: &str, cx: &mut Context<Self>) {
+        self.update_settings(cx, |s| s.ui_language = value.to_owned());
+        oneasr_core::i18n::set_ui_lang(self.settings.current().resolved_ui_language());
+        cx.notify();
+    }
+
     pub(crate) fn settings_save(&mut self, cx: &mut Context<Self>) {
         let effects = self.settings.save_with_hotwords(&mut self.hotwords);
         self.apply_effects(effects, cx);

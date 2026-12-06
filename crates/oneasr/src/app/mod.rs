@@ -55,6 +55,11 @@ pub(crate) struct Notice {
     /// 状态栏动画用它作 `ElementId`，每次刷新百分比时不再重新触发淡入（防止一闪一闪）。
     pub(crate) channel: Option<&'static str>,
     pub(crate) detail: Option<String>,
+    /// 门禁类通知（模型缺失 / 未就绪）存的是**原因原文**，短句在显示时现算。
+    ///
+    /// 之前这里存的是渲染好的短句：中文下点「全部开始」→ 底栏提示「模型缺失」→
+    /// 切成英文，那条通知还是中文（Warn 不超时），底栏就成了双语现场。
+    reason: Option<String>,
 }
 
 impl Notice {
@@ -66,6 +71,7 @@ impl Notice {
             sticky: false,
             channel: None,
             detail: None,
+            reason: None,
         }
     }
 
@@ -78,6 +84,7 @@ impl Notice {
             sticky: true,
             channel: Some(channel),
             detail: None,
+            reason: None,
         }
     }
 
@@ -89,6 +96,7 @@ impl Notice {
             sticky: false,
             channel: None,
             detail: None,
+            reason: None,
         }
     }
 
@@ -100,6 +108,7 @@ impl Notice {
             sticky: true,
             channel: None,
             detail: None,
+            reason: None,
         }
     }
 
@@ -111,6 +120,7 @@ impl Notice {
             sticky: false,
             channel: None,
             detail: None,
+            reason: None,
         }
     }
 
@@ -122,6 +132,7 @@ impl Notice {
             sticky: false,
             channel: None,
             detail: None,
+            reason: None,
         }
     }
 
@@ -130,18 +141,40 @@ impl Notice {
         self
     }
 
+    /// 门禁通知：文案由原因现算，切界面语言后重画就是新语言，不存在快照。
+    pub(crate) fn blocked(reason: impl Into<String>) -> Self {
+        let reason = reason.into();
+        Self {
+            kind: NoticeKind::Warn,
+            text: String::new(),
+            at: Instant::now(),
+            sticky: false,
+            channel: None,
+            detail: Some(reason.clone()),
+            reason: Some(reason),
+        }
+    }
+
+    /// 要显示的那一句。门禁通知每次按**调用方给的界面语言**重算，其余通知是
+    /// 创建时的快照。
+    ///
+    /// 语言由界面层传进来（App 自己的设置），不在这里查全局：渲染路径读全局是
+    /// 「切了语言但底栏还是旧语言」的经典来源。
+    pub(crate) fn message(&self, lang: oneasr_core::i18n::UiLang) -> String {
+        match self.reason.as_deref() {
+            Some(reason) => crate::i18n::short_reason_in(lang, reason),
+            None => self.text.clone(),
+        }
+    }
+
     fn transient(self_kind: NoticeKind, sticky: bool) -> bool {
         !sticky && matches!(self_kind, NoticeKind::Info | NoticeKind::Ok)
     }
 }
 
+/// 就绪门禁的通知：只存原因，短句与详情在显示时现算（见 `Notice::message`）。
 pub(crate) fn blocked_notice(reason: String) -> Notice {
-    let short = if crate::i18n::is_model_reason(&reason) {
-        crate::i18n::engine_reason(&reason).to_owned()
-    } else {
-        reason.clone()
-    };
-    Notice::warn(short).with_detail(reason)
+    Notice::blocked(reason)
 }
 
 pub enum Msg {
@@ -971,7 +1004,14 @@ impl OneAsrApp {
         self.settings.is_dirty() || self.hotwords.is_dirty() || self.queue.has_dirty_script()
     }
 
-    pub(crate) fn dirty_hint_text(&self) -> Option<String> {
+    /// 底栏「未保存」胶囊要说的那一句。
+    ///
+    /// 两条不变量：
+    /// - **不被另一处脏态吞掉**：当前页自己的改动在它自己的工具条上已经写着了，
+    ///   但那不代表别处也干净；只有「脏的就只有当前页那一处」才不重复报。
+    /// - **只报数量**：一处时给名字（设置 / 热词 / 文稿名），多处时给条数，
+    ///   不再「取第一条就算结论」。
+    pub(crate) fn dirty_hint_text(&self, lang: oneasr_core::i18n::UiLang) -> Option<String> {
         let owned_here = match self.screen {
             crate::ui::Screen::Settings => self.settings.is_dirty(),
             crate::ui::Screen::Hotwords => self.hotwords.is_dirty(),
@@ -982,18 +1022,34 @@ impl OneAsrApp {
                 .is_some_and(|s| s.dirty()),
             _ => false,
         };
-        if owned_here {
+        if owned_here && self.unsaved_parts().len() <= 1 {
             return None;
         }
         if self.settings.is_dirty() {
-            return Some(crate::i18n::dirty_settings());
+            return Some(crate::i18n::dirty_settings_in(lang));
         }
         if self.hotwords.is_dirty() {
-            return Some(crate::i18n::dirty_hotwords());
+            return Some(crate::i18n::dirty_hotwords_in(lang));
         }
-        self.queue
-            .first_dirty_script()
-            .map(|(_, name)| crate::i18n::dirty_script(name))
+        let scripts = self.queue.dirty_script_names();
+        if scripts.len() > 1 {
+            return Some(crate::i18n::dirty_count_in(
+                lang,
+                self.unsaved_parts().len(),
+            ));
+        }
+        scripts
+            .first()
+            .map(|name| crate::i18n::dirty_script_in(lang, name))
+    }
+
+    /// App 自己的界面语言：设置是唯一来源。
+    ///
+    /// 底栏这类**派生**文案走它，而不是渲染时去读全局 `ui_lang()`：全局是
+    /// 「已经生效的语言」，设置是「现在该用哪种语言」，两者在同一帧里不一致
+    /// 时，读全局的那部分就会留在旧语言里。
+    pub(crate) fn ui_lang(&self) -> oneasr_core::i18n::UiLang {
+        self.settings.current().resolved_ui_language()
     }
 
     pub(crate) fn go_dirty_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -8,7 +8,7 @@ use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::{Disableable, Icon, Sizable, Size as CompSize};
+use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -79,11 +79,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .child(Scrollbar::vertical(&app.queue_scroll));
 
     let banner = app.start_blocker().map(|reason| {
-        let short = if crate::i18n::is_model_reason(&reason) {
-            i18n::engine_reason(&reason).to_owned()
-        } else {
-            reason.clone()
-        };
+        let short = i18n::short_reason_in(app.ui_lang(), &reason);
         div()
             .id("queue-blocked")
             .w_full()
@@ -145,12 +141,63 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .into_any_element();
     }
 
-    list_column.into_any_element()
+    // 非宽屏（< 1280 px）没有右侧详情面板：选中的行要在底部展开一条详情带，
+    // 否则点行除了底色变一下没有任何反馈，看不到模型组合、格式、失败原因。
+    let mut column = div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(list_column);
+    if let Some(strip) = narrow_detail_strip(app, &ink, selected_start.as_ref(), cx) {
+        column = column.child(strip);
+    }
+    column.into_any_element()
 }
 
+/// 窄窗口的底部详情带。没选中行时完全不占位（不画空壳、不留白）。
+///
+/// 进场只淡入，不改几何：`motion::enter` 按元素 ID 记起始时刻，换行重选
+/// 不会重播，列表也不会因为动画而抖动。
+fn narrow_detail_strip(
+    app: &OneAsrApp,
+    ink: &Ink,
+    start: Option<&StartAction>,
+    cx: &mut Context<OneAsrApp>,
+) -> Option<AnyElement> {
+    app.selected_task()?;
+    Some(
+        div()
+            .id("queue-detail-strip")
+            .test_support()
+            .w_full()
+            .max_h(px(NARROW_DETAIL_H))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .p(px(space::S4))
+            .bg(ink.bg)
+            .child(detail_body(app, ink, start, "queue-detail-strip-body", cx))
+            .with_animation(
+                ElementId::Name("queue-detail-strip-in".into()),
+                motion::enter(motion::DUR_POPOVER),
+                |this, p| this.opacity(p),
+            )
+            .into_any_element(),
+    )
+}
+
+/// 底部详情带的最大高度：半屏不到，列表仍能显示三行以上。
+const NARROW_DETAIL_H: f32 = 260.0;
+
 fn empty_state(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>, wide: bool) -> AnyElement {
-    let content = empty_content(ink, cx)
+    // 队列的空状态同时是**拖放区**，所以只有它用虚线框；其余页面走
+    // `ui::empty_state`（中性描边 + 白底）。宽度一律封在 560 px：
+    // 1920 px 下铺满整行会变成一条 1108 px 的巨型虚线框。
+    let zone = div()
         .w_full()
+        .max_w(px(560.0))
         .border_2()
         .border_dashed()
         .border_color(ink.control)
@@ -161,7 +208,15 @@ fn empty_state(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>, wide: bo
         .drag_over::<ExternalPaths>({
             let ink = *ink;
             move |style, _, _, _| style.border_color(ink.accent).bg(ink.accent_soft)
-        });
+        })
+        .child(crate::ui::empty_content(
+            ink,
+            "queue-empty-title",
+            IconName::AudioLines,
+            t(L::QUEUE_EMPTY),
+            t(L::QUEUE_EMPTY_HINT),
+            empty_actions(cx),
+        ));
 
     if wide {
         return div()
@@ -179,7 +234,7 @@ fn empty_state(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>, wide: bo
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(content),
+                    .child(zone),
             )
             .child(readiness_panel(app, ink, cx))
             .into_any_element();
@@ -193,69 +248,60 @@ fn empty_state(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>, wide: bo
         .items_center()
         .justify_center()
         .p(px(space::S4))
-        .child(content.max_w(px(560.0)))
+        .child(zone)
         .into_any_element()
 }
 
-fn empty_content(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
+/// 空状态上的主操作：添加文件，或先看说明书。
+fn empty_actions(cx: &mut Context<OneAsrApp>) -> AnyElement {
     div()
         .flex()
-        .flex_col()
         .items_center()
-        .gap(px(space::S3))
+        .gap(px(space::S2))
         .child(
-            Icon::new(IconName::AudioLines)
-                .with_size(CompSize::Large)
-                .text_color(ink.faint),
+            btn::primary("queue-empty-add")
+                .icon(IconName::Plus)
+                .label(t(L::QUEUE_ADD))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.pick_files(cx);
+                })),
         )
         .child(
-            div()
-                .id("queue-empty-title")
-                .test_support()
-                .text_size(px(fs::SECTION))
-                .font_weight(FontWeight(600.0))
-                .text_color(ink.fg)
-                .child(t(L::QUEUE_EMPTY)),
+            btn::ghost("queue-empty-guide")
+                .icon(IconName::Compass)
+                .label(t(L::NAV_GUIDE))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.go_screen(crate::ui::Screen::Guide, window, cx);
+                })),
         )
-        .child(
-            div()
-                .text_size(px(fs::BODY))
-                .text_color(ink.muted)
-                .child(t(L::QUEUE_EMPTY_HINT)),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::S2))
-                .child(
-                    btn::primary("queue-empty-add")
-                        .icon(IconName::Plus)
-                        .label(t(L::QUEUE_ADD))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.pick_files(cx);
-                        })),
-                )
-                .child(
-                    btn::ghost("queue-empty-guide")
-                        .icon(IconName::Compass)
-                        .label(t(L::NAV_GUIDE))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.go_screen(crate::ui::Screen::Guide, window, cx);
-                        })),
-                ),
-        )
+        .into_any_element()
 }
 
+/// 宽屏空状态右侧的就绪检查。
+///
+/// 这里**不再**画 `chrome::engines` 的那两颗模型芯片：它们本来就常驻在底栏，
+/// 抄一份到 360 px 宽的卡片里既重复又放不下（`1920×1080` 下直接把卡片撑破）。
+/// 一行「几个模型已就绪」说清结论，剩下的事交给「去模型库」。
 fn readiness_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+    let (asr, align) = app.engine_status();
+    let total = if align.skipped.is_some() { 1 } else { 2 };
+    let ready = [asr.ready, align.ready]
+        .iter()
+        .filter(|ready| **ready)
+        .count();
+    let all_ready = ready == total;
+
     div()
         .id("queue-readiness")
         .test_support()
         .w(px(layout::DETAIL_PANEL_W))
         .flex_shrink_0()
+        // 卡片自己也会被窄容器压：模型名再长也只能截断，不许把卡片撑破。
+        .min_w_0()
+        .overflow_hidden()
         .flex()
         .flex_col()
-        .gap(px(space::S4))
+        .gap(px(space::S3))
         .p(px(space::S5))
         .bg(ink.raised)
         .border_1()
@@ -263,6 +309,7 @@ fn readiness_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> i
         .rounded(px(radius::CARD))
         .child(
             div()
+                .flex_shrink_0()
                 .text_size(px(fs::CARD_TITLE))
                 .font_weight(FontWeight(600.0))
                 .text_color(ink.fg)
@@ -270,30 +317,70 @@ fn readiness_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> i
         )
         .child(
             div()
+                .min_w_0()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
                 .text_size(px(fs::BODY))
-                .text_color(ink.muted)
-                .child(t(L::QUEUE_READY_HINT)),
+                .text_color(if all_ready { ink.success } else { ink.warn })
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .size(px(6.0))
+                        .rounded_full()
+                        .bg(if all_ready { ink.success } else { ink.warn }),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(crate::i18n::models_ready_summary(ready, total)),
+                ),
         )
-        .child(crate::ui::chrome::engines(app, ink, cx))
         .child(
-            btn::ghost("queue-ready-models")
-                .icon(IconName::Boxes)
-                .label(t(L::GUIDE_GO_MODELS))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_models(cx))),
+            // `flex` 而不是裸 div：裸 div 会被列布局拉满整宽，按钮自身的居中
+            // 就把文字摆到了卡片正中，与上面对齐的「0 of 2 ready」错开一截。
+            div().flex().flex_shrink_0().child(
+                btn::ghost("queue-ready-models")
+                    .icon(IconName::Boxes)
+                    .label(t(L::GUIDE_GO_MODELS))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_models(cx))),
+            ),
         )
 }
 
+/// 宽屏右侧的详情面板：固定宽度的卡片。
 fn detail_panel(
     app: &OneAsrApp,
     ink: &Ink,
     start: Option<&StartAction>,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
-    let panel = div()
-        .id("queue-detail")
-        .test_support()
+    div()
         .w(px(layout::DETAIL_PANEL_W))
         .flex_shrink_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(detail_body(app, ink, start, "queue-detail", cx))
+}
+
+/// 详情内容本体。宽屏画在右栏、窄屏画在底部详情带里，内容只写一份。
+fn detail_body(
+    app: &OneAsrApp,
+    ink: &Ink,
+    start: Option<&StartAction>,
+    id: &'static str,
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
+    let panel = div()
+        .id(id)
+        .test_support()
+        .w_full()
+        .flex_1()
         .min_h_0()
         .flex()
         .flex_col()
@@ -1531,11 +1618,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_all(cx)));
             button = match blocked {
                 Some(reason) => {
-                    let short = if crate::i18n::is_model_reason(&reason) {
-                        i18n::engine_reason(&reason).to_owned()
-                    } else {
-                        reason
-                    };
+                    let short = i18n::short_reason_in(app.ui_lang(), &reason);
                     button.disabled(true).tooltip(short)
                 }
                 None if enabled => button,

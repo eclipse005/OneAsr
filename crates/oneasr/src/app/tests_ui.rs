@@ -15,6 +15,13 @@ mod tests {
     use gpui_kit::TestAppContext;
 
     use crate::app::{OneAsrApp, pin_test_data_root};
+    use oneasr_core::ModelId;
+
+    /// 是否中日韩字符（含全角标点）：界面切成英文后底栏不该出现任何一个。
+    fn is_cjk(c: char) -> bool {
+        matches!(c as u32,
+            0x3000..=0x303F | 0x4E00..=0x9FFF | 0xFF00..=0xFFEF)
+    }
 
     /// 把所有测试固定到同一个临时数据目录。
     fn pin_data_root() -> PathBuf {
@@ -497,6 +504,269 @@ mod tests {
         assert_eq!(
             without, with,
             "同一张卡片，徽章出现前后头部行的位置与高度必须一致（否则下面内容会跳）"
+        );
+    }
+
+    /// 向导第 3 步：底栏的「下一步」必须留在窗口内。
+    ///
+    /// 曾经的形状是 `setup-root` 用 `size_full()` 挂在 titlebar 下面：它按父容器的
+    /// 整高取 100%，于是「整页 + 标题栏」比窗口高一截，1180×760 下「下一步」
+    /// 落在 y=746..778 —— 一半在窗口外，点不到也看不见。
+    #[gpui_kit::test]
+    fn setup_third_step_keeps_next_inside_the_default_window(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.enter_setup_for_test();
+                let setup = app.setup.as_mut().expect("向导应在打开状态");
+                setup.step = crate::ui::setup::SetupStep::AsrModel;
+                setup.language = "zh".to_owned();
+                // 选一个带 int8 的 Qwen 尺寸：量化开关应当长在**这张卡**里。
+                setup.asr_base = ModelId::Qwen3Asr06B;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1180.0, 760.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(1180.0), gpui_kit::px(760.0)));
+            window.render_frame(cx);
+
+            let next = window.find("setup-next").bounds();
+            let bottom = f32::from(next.origin.y) + f32::from(next.size.height);
+            assert!(
+                bottom <= 760.0,
+                "「下一步」被顶出窗口：bottom={bottom}，bounds={next:?}"
+            );
+            assert!(
+                f32::from(next.origin.y) >= 0.0,
+                "「下一步」跑到窗口上方了：{next:?}"
+            );
+
+            // 四张转写模型卡同宽：`flex_1` 时代 3 + 1 折行时两行宽度不一样。
+            let widths: Vec<f32> = ModelId::ASR_CHOICES
+                .iter()
+                .map(|id| {
+                    let bounds = window.find(format!("setup-model-{}", id.as_str())).bounds();
+                    f32::from(bounds.size.width)
+                })
+                .collect();
+            assert!(
+                widths
+                    .windows(2)
+                    .all(|pair| (pair[0] - pair[1]).abs() < 0.5),
+                "卡片宽度不一致：{widths:?}"
+            );
+
+            // int8 开关在选中的那张卡内部，而不是屏幕下方另起一块。
+            let card = window
+                .find(format!("setup-model-{}", ModelId::Qwen3Asr06B.as_str()))
+                .bounds();
+            let quant = window.find("setup-quant").bounds();
+            assert!(
+                f32::from(quant.origin.y) >= f32::from(card.origin.y)
+                    && f32::from(quant.origin.y) + f32::from(quant.size.height)
+                        <= f32::from(card.origin.y) + f32::from(card.size.height) + 0.5,
+                "量化开关必须落在 Qwen 卡片里：quant={quant:?} card={card:?}"
+            );
+        })
+        .expect("render setup step 3");
+    }
+
+    /// 文稿工具条在最小窗宽下不能把最右边的控件推出窗口。
+    #[gpui_kit::test]
+    fn transcript_context_bar_stays_inside_the_minimum_window(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media =
+            dir.join("2026-春季产品发布会-第三场全程录音-带中英双语字幕-后补录版本-最终确认稿.wav");
+        std::fs::write(&media, b"stub").ok();
+        let script = dir.join("bar-overflow.txt");
+        std::fs::write(&script, "第一行\n第二行\n").ok();
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.attach_transcript(&id, script, cx);
+                app.screen = crate::ui::Screen::Transcript;
+                app.select(&id, cx);
+            });
+        });
+        let handle = open_sized_window(cx, &app, 880.0, 560.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(880.0), gpui_kit::px(560.0)));
+            window.render_frame(cx);
+
+            // 先把 P0 不变式钉住：工具条上的每一个控件都在窗口内。
+            let controls = window.within("context-bar").elements();
+            assert!(!controls.is_empty(), "工具条里应当有控件");
+            for control in &controls {
+                let bounds = control.bounds();
+                let right = f32::from(bounds.origin.x) + f32::from(bounds.size.width);
+                assert!(
+                    right <= 880.0 + 0.5,
+                    "工具条控件越过窗口右边界：right={right} path={:?}",
+                    control.path()
+                );
+            }
+
+            // 常驻的两个动作还在；次级动作折进「…」。
+            assert_eq!(window.find_all("tr-save").len(), 1, "保存文稿要常驻");
+            assert_eq!(window.find_all("tr-smart").len(), 1, "智能断句要常驻");
+            assert!(window.try_find("tr-more").is_some(), "次级动作要折进「…」");
+            assert!(
+                window.try_find("tr-remove").is_none(),
+                "移除文稿不该再常驻在紧凑工具条上"
+            );
+        })
+        .expect("render compact transcript toolbar");
+    }
+
+    /// 非宽屏（< 1280 px）选中一行时，底部详情带给出行点击的反馈。
+    #[gpui_kit::test]
+    fn queue_narrow_layout_opens_a_detail_strip_for_the_selected_row(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("narrow-detail.wav");
+        std::fs::write(&media, b"stub").ok();
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+        let handle = open_sized_window(cx, &app, 1000.0, 700.0);
+
+        // 没选中：不该有条带占位。
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(1000.0), gpui_kit::px(700.0)));
+            window.render_frame(cx);
+            assert!(
+                window.try_find("queue-detail-strip").is_none(),
+                "没选中行时底部不该留一条空详情带"
+            );
+        })
+        .expect("render narrow queue before selecting");
+
+        cx.update(|cx| app.update(cx, |app, cx| app.select(&id, cx)));
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let strip = window.find("queue-detail-strip").bounds();
+            assert!(
+                f32::from(strip.size.height) > 0.0,
+                "选中行后底部详情带必须出现：{strip:?}"
+            );
+            let bottom = f32::from(strip.origin.y) + f32::from(strip.size.height);
+            assert!(
+                bottom <= 700.0 + 0.5,
+                "详情带越出窗口：bottom={bottom} strip={strip:?}"
+            );
+            assert!(
+                window.try_find("queue-detail-strip-body").is_some(),
+                "详情带里要有真内容（复用右栏那份）"
+            );
+        })
+        .expect("render narrow queue after selecting");
+    }
+
+    /// 界面语言切成英文后，底栏不能残留中文（模型缺失这类门禁文案尤其容易留）。
+    ///
+    /// 底栏的派生文案（未保存胶囊、门禁通知）按 **App 自己的语言**（设置）算，
+    /// 不在渲染时读进程级 `ui_lang()`。所以这里只改设置草稿、不动全局：全局一动，
+    /// 并行跑的其它用例会量到英文标签的宽度（侧栏 / 分段控件 / 卡片都会跟着变），
+    /// 那是整片用例互相打架。
+    #[gpui_kit::test]
+    fn switching_the_ui_language_leaves_no_chinese_in_the_status_bar(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("status-lang.wav");
+        std::fs::write(&media, b"stub").ok();
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                // 模型目录指向不存在的路径：门禁原因只可能是模型缺失那一条。
+                app.update_settings(cx, |s| {
+                    s.ui_language = "zh".to_owned();
+                    s.language = "zh".to_owned();
+                    s.asr_model_dir = dir.join("__no_such_asr__");
+                });
+                app.add_paths(vec![media], cx);
+            });
+        });
+
+        let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+        let chinese_in_status = |cx: &mut TestAppContext| -> Vec<String> {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .within("status-right")
+                    .elements()
+                    .into_iter()
+                    .filter_map(|element| {
+                        element
+                            .label()
+                            .map(str::to_owned)
+                            .or_else(|| element.value().map(str::to_owned))
+                    })
+                    .filter(|text| text.chars().any(is_cjk))
+                    .collect::<Vec<_>>()
+            })
+            .expect("read status bar labels")
+        };
+
+        // 中文态先制造一条「模型缺失」的门禁通知：它是 Warn，不会自己超时，
+        // 正是报告里那条切了语言还赖着不走的中文。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                let reason = app.start_blocker().expect("模型目录不存在时必须能拦住启动");
+                app.notice = Some(crate::app::blocked_notice(reason));
+                cx.notify();
+            });
+        });
+        let before = chinese_in_status(cx);
+        assert!(
+            !before.is_empty(),
+            "前提：中文态下底栏本来就有中文，否则这条用例证明不了任何事（实际 {before:?}）"
+        );
+
+        // 切到英文（与设置页那条分段控件同一份草稿）：底栏派生文案要立刻跟上。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.update_settings(cx, |s| s.ui_language = "en".to_owned())
+            });
+        });
+        assert_eq!(
+            cx.update(|cx| app.read(cx).ui_lang()),
+            oneasr_core::i18n::UiLang::En,
+            "设置切到英文后 App 的语言必须立刻是英文"
+        );
+
+        let leftovers = chinese_in_status(cx);
+        assert!(
+            leftovers.is_empty(),
+            "切成英文后底栏仍有中文：{leftovers:?}"
         );
     }
 

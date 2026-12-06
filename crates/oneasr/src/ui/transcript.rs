@@ -2,15 +2,17 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{Disableable, Icon, Sizable, Size as CompSize};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::app::task::{StagedTranscript, Task};
 use crate::design::ink;
 use crate::design::motion;
-use crate::design::tokens::{fs, layout, radius, space};
+use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
@@ -52,12 +54,19 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         }
     };
 
+    // 两行都必须可压缩：文件名 + 统计在 880 px 下比工具条本身还长，
+    // 不可截断的话被挤出去的是右侧的按钮。
     let lines = div()
         .flex()
         .flex_col()
+        .min_w_0()
         .gap(px(2.0))
         .child(
             div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .text_size(px(fs::BODY))
                 .font_weight(FontWeight(500.0))
                 .text_color(ink.fg)
@@ -65,6 +74,10 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         )
         .child(
             div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .text_size(px(fs::META))
                 .text_color(ink.faint)
                 .child(second),
@@ -104,13 +117,42 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(space::S2))
-        .children(action_buttons(app, cx))
-        .into_any_element()
+/// 文稿工具条右侧的操作组。
+///
+/// 紧凑视口（≤1100 px）只留「保存文稿」「智能断句」，其余三个图标操作折进
+/// 「…」菜单：五个按钮并排时，最右边的「移除文稿」在 880 px 下会被推出窗口。
+pub fn actions(app: &OneAsrApp, width: layout::Width, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let specs = script_action_specs(app, cx);
+    let compact = matches!(width, layout::Width::Compact);
+
+    let mut row = div().flex().items_center().gap(px(space::S2));
+    let unsaved = specs
+        .iter()
+        .any(|spec| spec.action == ScriptAction::Save && spec.enabled);
+    if !compact && unsaved {
+        row = row.child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink(cx).warn)
+                .child(t(L::TR_UNSAVED)),
+        );
+    }
+    for spec in specs
+        .iter()
+        .filter(|spec| !compact || spec.action.is_primary())
+    {
+        row = row.child(spec_button(spec));
+    }
+    if compact {
+        let folded: Vec<&ScriptActionSpec> = specs
+            .iter()
+            .filter(|spec| !spec.action.is_primary())
+            .collect();
+        if !folded.is_empty() {
+            row = row.child(overflow_menu(folded));
+        }
+    }
+    row.into_any_element()
 }
 
 fn inspector_actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
@@ -118,20 +160,62 @@ fn inspector_actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement
         .flex()
         .flex_col()
         .gap(px(space::S2))
-        .children(action_buttons(app, cx))
+        .children(script_action_specs(app, cx).iter().map(spec_button))
         .into_any_element()
 }
 
-fn action_buttons(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Vec<AnyElement> {
-    let ink = ink(cx);
+type ActionHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// 文稿操作的身份：只用来分派 handler 与决定「常驻还是折叠」。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScriptAction {
+    Save,
+    Split,
+    Polish,
+    Reread,
+    Remove,
+}
+
+impl ScriptAction {
+    /// 紧凑工具条上常驻的两个；其余进「…」。
+    fn is_primary(self) -> bool {
+        matches!(self, Self::Save | Self::Split)
+    }
+
+    fn element_id(self) -> &'static str {
+        match self {
+            Self::Save => "tr-save",
+            Self::Split => "tr-smart",
+            Self::Polish => "tr-polish",
+            Self::Reread => "tr-reread",
+            Self::Remove => "tr-remove",
+        }
+    }
+}
+
+/// 一个操作的全 部事实：标签、图标、可用态、禁用原因、handler。
+///
+/// 工具条、检查器与紧凑视口的「…」菜单都从这里取，所以同一个动作在三处
+/// 不会出现三种叫法、两套禁用条件、两份 handler。
+struct ScriptActionSpec {
+    action: ScriptAction,
+    label: &'static str,
+    icon: IconName,
+    enabled: bool,
+    /// 禁用原因（也是 tooltip）。
+    why: String,
+    handler: ActionHandler,
+}
+
+fn script_action_specs(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Vec<ScriptActionSpec> {
     let task = app.selected_task();
-    let id = task.map(|t| t.id.clone()).unwrap_or_default();
     let script = task.and_then(|t| t.script());
     let has_script = script.is_some();
     let locked = task.is_some_and(|t| t.status.locks_transcript_actions());
     let can_edit = has_script && !locked;
     let can_save =
         can_edit && script.is_some_and(|t| t.dirty()) && script.is_some_and(|t| t.path.is_some());
+    let task_id = task.map(|t| t.id.clone()).unwrap_or_default();
 
     let why_no_edit = if task.is_none() {
         t(L::WHY_NO_TASK)
@@ -152,98 +236,142 @@ fn action_buttons(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Vec<AnyElemen
         t(L::S_NO_CHANGES)
     };
 
-    let save_id = id.clone();
-    let smart_id = id.clone();
-    let polish_id = id.clone();
-    let reread_id = id.clone();
-    let remove_id = id.clone();
-    let mut buttons = Vec::new();
+    let spec =
+        |action: ScriptAction, label: &'static str, icon: IconName, enabled: bool, why: String| {
+            let id = task_id.clone();
+            let handler: ActionHandler = Rc::new(cx.listener(
+                move |this: &mut OneAsrApp, _: &ClickEvent, window, cx| match action {
+                    ScriptAction::Save => this.save_transcript(&id, cx),
+                    ScriptAction::Split => this.smart_break(&id, cx),
+                    ScriptAction::Polish => this.request_polish(&id, window, cx),
+                    ScriptAction::Reread => this.reread_transcript(&id, window, cx),
+                    ScriptAction::Remove => this.remove_transcript(&id, cx),
+                },
+            ));
+            ScriptActionSpec {
+                action,
+                label,
+                icon,
+                enabled,
+                why,
+                handler,
+            }
+        };
 
-    if can_save {
-        buttons.push(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.warn)
-                .child(t(L::TR_UNSAVED))
-                .into_any_element(),
-        );
-    }
-    buttons.push(
-        btn::primary("tr-save")
-            .icon(IconName::Save)
-            .label(t(L::TR_SAVE))
-            .tooltip(if can_save {
+    vec![
+        spec(
+            ScriptAction::Save,
+            t(L::TR_SAVE),
+            IconName::Save,
+            can_save,
+            if can_save {
                 format!("{} · {}", t(L::TR_SAVE_TIP), t(L::SAVE_SHORTCUT))
             } else {
                 why_no_save.to_owned()
-            })
-            .disabled(!can_save)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.save_transcript(&save_id, cx);
-            }))
-            .into_any_element(),
-    );
-    buttons.push(
-        btn::ghost("tr-smart")
-            .icon(IconName::Scissors)
-            .label(t(L::TR_SPLIT))
-            .tooltip(if can_edit {
-                t(L::TR_SPLIT_TIP)
+            },
+        ),
+        spec(
+            ScriptAction::Split,
+            t(L::TR_SPLIT),
+            IconName::Scissors,
+            can_edit,
+            if can_edit {
+                t(L::TR_SPLIT_TIP).to_owned()
             } else {
-                why_no_edit
-            })
-            .disabled(!can_edit)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.smart_break(&smart_id, cx);
-            }))
-            .into_any_element(),
-    );
-    buttons.push(
-        btn::ghost("tr-polish")
-            .icon(IconName::WandSparkles)
-            .accessibility_label(t(L::TR_POLISH))
-            .tooltip(if can_edit {
-                t(L::TR_POLISH_TIP)
+                why_no_edit.to_owned()
+            },
+        ),
+        spec(
+            ScriptAction::Polish,
+            t(L::TR_POLISH),
+            IconName::WandSparkles,
+            can_edit,
+            if can_edit {
+                t(L::TR_POLISH_TIP).to_owned()
             } else {
-                why_no_edit
-            })
-            .disabled(!can_edit)
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.request_polish(&polish_id, window, cx);
-            }))
-            .into_any_element(),
-    );
-    buttons.push(
-        btn::ghost("tr-reread")
-            .icon(IconName::RefreshCw)
-            .accessibility_label(t(L::TR_RELOAD))
-            .tooltip(if has_script {
-                t(L::TR_RELOAD_TIP)
+                why_no_edit.to_owned()
+            },
+        ),
+        spec(
+            ScriptAction::Reread,
+            t(L::TR_RELOAD),
+            IconName::RefreshCw,
+            has_script,
+            if has_script {
+                t(L::TR_RELOAD_TIP).to_owned()
             } else {
-                why_no_edit
-            })
-            .disabled(!has_script)
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.reread_transcript(&reread_id, window, cx);
-            }))
-            .into_any_element(),
-    );
-    buttons.push(
-        btn::ghost("tr-remove")
-            .icon(IconName::Trash)
-            .accessibility_label(t(L::TR_REMOVE))
-            .tooltip(if has_script {
-                t(L::TR_REMOVE_TIP)
+                why_no_edit.to_owned()
+            },
+        ),
+        spec(
+            ScriptAction::Remove,
+            t(L::TR_REMOVE),
+            IconName::Trash,
+            has_script,
+            if has_script {
+                t(L::TR_REMOVE_TIP).to_owned()
             } else {
-                t(L::WHY_NO_INPUT)
-            })
-            .disabled(!has_script)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.remove_transcript(&remove_id, cx);
-            }))
-            .into_any_element(),
-    );
-    buttons
+                if task.is_none() {
+                    t(L::WHY_NO_TASK)
+                } else {
+                    t(L::WHY_NO_INPUT)
+                }
+                .to_owned()
+            },
+        ),
+    ]
+}
+
+fn spec_button(spec: &ScriptActionSpec) -> AnyElement {
+    let handler = spec.handler.clone();
+    let mut button = btn::ghost(spec.action.element_id())
+        .icon(spec.icon)
+        .accessibility_label(spec.label)
+        .tooltip(spec.why.clone())
+        .disabled(!spec.enabled)
+        .on_click(move |e, w, cx| (*handler)(e, w, cx));
+    // 保存是这一步的默认提交（带文字），其余是图标动作，标签由 tooltip 与读屏名承担。
+    button = if spec.action == ScriptAction::Save {
+        button.primary().label(spec.label)
+    } else {
+        button
+    };
+    button.into_any_element()
+}
+
+/// 紧凑视口下的「…」：折叠掉的次级动作。内容与按钮组同源，只是换个容器。
+fn overflow_menu(specs: Vec<&ScriptActionSpec>) -> impl IntoElement {
+    let label = t(L::TASK_MORE);
+    let rows: Vec<(String, IconName, bool, ActionHandler)> = specs
+        .iter()
+        .map(|spec| {
+            (
+                spec.label.to_owned(),
+                spec.icon,
+                spec.enabled,
+                spec.handler.clone(),
+            )
+        })
+        .collect();
+    btn::ghost("tr-more")
+        .small()
+        .h(px(size::CONTROL_ROW))
+        .icon(IconName::Ellipsis)
+        .accessibility_label(label)
+        .tooltip(label)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            let mut menu = menu;
+            for (label, icon, enabled, handler) in &rows {
+                let handler = handler.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(label.clone())
+                        .icon(*icon)
+                        .disabled(!enabled)
+                        .on_click(move |e, w, cx| (*handler)(e, w, cx)),
+                );
+            }
+            menu
+        })
 }
 
 const TEXT_COLUMN_LEFT: f32 = space::S4 + 32.0 + space::S4;
@@ -861,49 +989,23 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
         );
     }
 
-    div()
-        .flex_1()
-        .h_full()
-        .min_h_0()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(space::S3))
-                .child(
-                    Icon::new(IconName::FileText)
-                        .with_size(CompSize::Large)
-                        .text_color(ink.faint),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::SECTION))
-                        .font_weight(FontWeight(600.0))
-                        .text_color(ink.fg)
-                        .child(if has_task {
-                            t(L::TR_NONE_ROW)
-                        } else {
-                            t(L::TR_NO_TASK_EMPTY)
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.muted)
-                        .child(if has_task {
-                            t(L::TR_PAIR_HINT)
-                        } else {
-                            t(L::TR_NO_TASK_EMPTY_HINT)
-                        }),
-                )
-                .child(actions),
-        )
-        .into_any_element()
+    crate::ui::empty_state(
+        &ink,
+        "tr-empty-title",
+        IconName::FileText,
+        if has_task {
+            t(L::TR_NONE_ROW)
+        } else {
+            t(L::TR_NO_TASK_EMPTY)
+        },
+        if has_task {
+            t(L::TR_PAIR_HINT)
+        } else {
+            t(L::TR_NO_TASK_EMPTY_HINT)
+        },
+        actions.into_any_element(),
+    )
+    .into_any_element()
 }
 
 #[cfg(test)]

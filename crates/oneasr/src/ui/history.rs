@@ -5,7 +5,7 @@ use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{Disableable, Icon, Sizable, Size as CompSize};
+use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -128,7 +128,8 @@ pub(crate) fn render_view(
             )
     });
 
-    let body: AnyElement = if entries.is_empty() {
+    let empty = entries.is_empty();
+    let body: AnyElement = if empty {
         if state.search_active() {
             no_match_body(&ink, cx)
         } else {
@@ -137,6 +138,36 @@ pub(crate) fn render_view(
     } else {
         history_list(view, entries, cx)
     };
+
+    // 空历史：既没有日期分组也没有条目数，留着那条 272 px 的左栏就只剩一块
+    // 空背景板（1920 px 下 272×838 孤立在左侧）。改为顶部一行（搜索框）+
+    // 居中的空状态卡，整页一条阅读线。
+    if empty {
+        let mut column = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(space::S4));
+        if let Some(search) = search {
+            column = column.child(
+                div()
+                    .w_full()
+                    .max_w(px(420.0))
+                    .flex_shrink_0()
+                    .child(search),
+            );
+        }
+        return div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .p(px(space::S4))
+            .child(column.child(body))
+            .into_any_element();
+    }
 
     if width.is_wide() {
         let mut rail = div()
@@ -601,84 +632,42 @@ fn export_popover(
 }
 
 fn empty_body(ink: &crate::design::Ink, cx: &mut Context<HistoryView>) -> AnyElement {
-    div()
-        .flex_1()
-        .h_full()
-        .min_h_0()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(space::S3))
-        .child(
-            Icon::new(IconName::FolderClock)
-                .with_size(CompSize::Large)
-                .text_color(ink.faint),
-        )
-        .child(
-            div()
-                .text_size(px(fs::SECTION))
-                .font_weight(FontWeight(600.0))
-                .text_color(ink.fg)
-                .child(t(L::HISTORY_EMPTY)),
-        )
-        .child(
-            div()
-                .text_size(px(fs::BODY))
-                .text_color(ink.muted)
-                .child(t(L::HISTORY_EMPTY_HINT)),
-        )
-        .child(
-            btn::secondary("history-go-queue")
-                .icon(IconName::ArrowLeft)
-                .label(t(L::GUIDE_GO_QUEUE))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.on_go_queue(cx);
-                })),
-        )
-        .into_any_element()
+    crate::ui::empty_state(
+        ink,
+        "history-empty-title",
+        IconName::FolderClock,
+        t(L::HISTORY_EMPTY),
+        t(L::HISTORY_EMPTY_HINT),
+        btn::primary("history-go-queue")
+            .icon(IconName::ArrowLeft)
+            .label(t(L::GUIDE_GO_QUEUE))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.on_go_queue(cx);
+            }))
+            .into_any_element(),
+    )
+    .into_any_element()
 }
 
+/// 搜索无结果：安静的次级空状态。原来这里铺了一层整块 `ink.hover` 当背景，
+/// 在浅色主题下像一块被选中的大白板；现在与其它空状态同一个中性卡，
+/// 唯一的动作就是清掉搜索。
 fn no_match_body(ink: &crate::design::Ink, cx: &mut Context<HistoryView>) -> AnyElement {
-    div()
-        .flex_1()
-        .h_full()
-        .min_h_0()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(space::S3))
-        .bg(ink.hover)
-        .child(
-            Icon::new(IconName::Search)
-                .with_size(CompSize::Large)
-                .text_color(ink.faint),
-        )
-        .child(
-            div()
-                .text_size(px(fs::SECTION))
-                .font_weight(FontWeight(600.0))
-                .text_color(ink.fg)
-                .child(t(L::HISTORY_NO_MATCH)),
-        )
-        .child(
-            div()
-                .text_size(px(fs::BODY))
-                .text_color(ink.muted)
-                .child(t(L::HISTORY_NO_MATCH_HINT)),
-        )
-        .child(
-            btn::secondary("history-clear-search")
-                .icon(IconName::X)
-                .label(t(L::HISTORY_CLEAR_SEARCH))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.on_clear_search(window, cx);
-                })),
-        )
-        .into_any_element()
+    crate::ui::empty_state(
+        ink,
+        "history-no-match-title",
+        IconName::Search,
+        t(L::HISTORY_NO_MATCH),
+        t(L::HISTORY_NO_MATCH_HINT),
+        btn::secondary("history-clear-search")
+            .icon(IconName::X)
+            .label(t(L::HISTORY_CLEAR_SEARCH))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.on_clear_search(window, cx);
+            }))
+            .into_any_element(),
+    )
+    .into_any_element()
 }
 
 fn short_stamp(stamp: &str) -> String {

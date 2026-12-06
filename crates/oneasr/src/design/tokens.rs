@@ -124,7 +124,7 @@ pub mod size {
 
     pub const ROW_2: f32 = 56.0;
 
-    pub const WINDOW_W: f32 = 1180.0;
+    pub const WINDOW_W: f32 = 1360.0;
     pub const WINDOW_H: f32 = 760.0;
     pub const WINDOW_MIN_W: f32 = 880.0;
     pub const WINDOW_MIN_H: f32 = 560.0;
@@ -135,7 +135,12 @@ pub mod size {
 /// 不引入 fullscreen 布尔态：最大化、半屏和超宽屏都按同一个宽度轴处理。
 pub mod layout {
     pub const COMPACT_MAX: f32 = 1100.0;
-    pub const WIDE_MIN: f32 = 1440.0;
+    /// 双栏（列表 + 详情 / 文稿 + 检查器）的起点。
+    ///
+    /// 1440 会在默认窗宽（`size::WINDOW_W`）与这里之间留一段死区：窗口已经
+    /// 足够宽、却既没有详情面板也没有折叠入口，点行等于没有任何反馈。
+    /// 1280 = 列表 520 + 间距 + 详情 360 + 两侧留白，是双栏真正放得下的下限。
+    pub const WIDE_MIN: f32 = 1280.0;
     pub const EXTRA_WIDE_MIN: f32 = 1800.0;
 
     pub const PAGE_MAX: f32 = 1320.0;
@@ -202,7 +207,17 @@ mod tests {
         assert_eq!(Width::from_px(1100.0), Width::Compact);
         assert_eq!(Width::from_px(1101.0), Width::Medium);
         assert_eq!(Width::from_px(1180.0), Width::Medium);
-        assert_eq!(Width::from_px(1440.0), Width::Wide);
+        assert_eq!(
+            Width::from_px(super::layout::WIDE_MIN - 1.0),
+            Width::Medium,
+            "双栏起点前一个像素仍是中档"
+        );
+        assert_eq!(Width::from_px(super::layout::WIDE_MIN), Width::Wide);
+        assert_eq!(
+            Width::from_px(size::WINDOW_W),
+            Width::Wide,
+            "默认窗宽必须落在双栏档，否则默认窗口就是死区"
+        );
         assert_eq!(Width::from_px(1920.0), Width::ExtraWide);
         assert!(!Width::Compact.is_wide());
         assert!(Width::Wide.is_wide());

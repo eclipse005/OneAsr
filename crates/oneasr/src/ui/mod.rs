@@ -1,3 +1,5 @@
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
@@ -25,6 +27,90 @@ pub mod transcript;
 /// （百分比，不是 `0.0..=1.0`）。所有下载进度条统一经这里换算，防止再写错量纲。
 pub(crate) fn progress_percent(pct: u32) -> f32 {
     pct.min(100) as f32
+}
+
+/// 空状态的**内容**：图标 / 标题 / 说明 / 主操作，居中一列。
+///
+/// 只画内容，不画边框与底色：队列的拖放区要换成虚线框，其余页面用
+/// [`empty_state`] 的白底卡。标题带 `title_id`，测试与读屏都靠它定位。
+pub(crate) fn empty_content(
+    ink: &Ink,
+    title_id: &'static str,
+    icon: IconName,
+    title: &str,
+    hint: &str,
+    actions: AnyElement,
+) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(space::S3))
+        .child(
+            Icon::new(icon)
+                .with_size(gpui_kit::component::Size::Large)
+                .text_color(ink.faint),
+        )
+        .child(
+            div()
+                .id(ElementId::Name(title_id.into()))
+                .test_support()
+                .text_size(px(fs::SECTION))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.fg)
+                .child(title.to_owned()),
+        )
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .text_color(ink.muted)
+                .child(hint.to_owned()),
+        )
+        .child(actions)
+}
+
+/// 空状态卡：中性描边 + 白底，宽屏下封在 560 px，**不是**拖放区就不用虚线。
+///
+/// 各页原来各写一份：有的铺满整页（1920 px 下一条空状态横穿 1108 px），
+/// 有的用 `ink.hover` 当整块底色，还有的把虚线框带到了不该拖放的屏幕上。
+pub(crate) fn empty_card(
+    ink: &Ink,
+    title_id: &'static str,
+    icon: IconName,
+    title: &str,
+    hint: &str,
+    actions: AnyElement,
+) -> Div {
+    div()
+        .w_full()
+        .max_w(px(560.0))
+        .p(px(space::S6))
+        .rounded(px(radius::CARD))
+        .border_1()
+        .border_color(ink.border)
+        .bg(ink.surface)
+        .child(empty_content(ink, title_id, icon, title, hint, actions))
+}
+
+/// 把空状态卡放在剩余空间正中（页面级空状态都用它，别各写一份居中容器）。
+pub(crate) fn empty_state(
+    ink: &Ink,
+    title_id: &'static str,
+    icon: IconName,
+    title: &str,
+    hint: &str,
+    actions: AnyElement,
+) -> Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(space::S4))
+        .child(empty_card(ink, title_id, icon, title, hint, actions))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -367,7 +453,10 @@ impl OneAsrApp {
         page_max: f32,
         width: layout::Width,
     ) -> impl IntoElement {
-        div()
+        let ink = ink(cx);
+        // 统计页与模型页的正文是**贴着工具条滚**的：没有这条分隔线时，
+        // 卡片往上滚会直接切进工具条文字里，看起来像被裁了一半。
+        let mut bar = div()
             .w_full()
             .max_w(px(page_max))
             .self_center()
@@ -376,7 +465,12 @@ impl OneAsrApp {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(space::S4))
+            .gap(px(space::S4));
+        if matches!(self.screen, Screen::Stats | Screen::Models) {
+            bar = bar.border_b_1().border_color(ink.border);
+        }
+        bar.id("context-bar")
+            .test_support()
             .child(match self.screen {
                 Screen::Queue => queue::context(self, cx),
                 Screen::Transcript => transcript::context(self, cx),
@@ -391,7 +485,7 @@ impl OneAsrApp {
             .child(match self.screen {
                 Screen::Queue => queue::actions(self, cx).into_any_element(),
                 Screen::Transcript if !width.is_wide() => {
-                    transcript::actions(self, cx).into_any_element()
+                    transcript::actions(self, width, cx).into_any_element()
                 }
                 Screen::Transcript => div().into_any_element(),
                 Screen::Settings => settings::actions(self, cx),

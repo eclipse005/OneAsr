@@ -106,12 +106,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             2 => "en",
                             _ => "system",
                         };
-                        this.update_settings(cx, |s| s.ui_language = value.to_owned());
-                        oneasr_core::i18n::set_ui_lang(match value {
-                            "zh" => oneasr_core::i18n::UiLang::Zh,
-                            "en" => oneasr_core::i18n::UiLang::En,
-                            _ => oneasr_core::i18n::UiLang::Zh,
-                        });
+                        this.set_ui_language(value, cx);
                     },
                 ),
             ))

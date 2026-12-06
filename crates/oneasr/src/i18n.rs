@@ -58,10 +58,6 @@ pub mod L {
         "Select a task to inspect its details",
     );
     pub const QUEUE_READY_TITLE: Str = Str::new("开始前检查", "Before you start");
-    pub const QUEUE_READY_HINT: Str = Str::new(
-        "模型就绪后即可开始转写，也可以先添加文件",
-        "Download the required models to start, or add files first",
-    );
     pub const QUEUE_MODEL_STACK: Str = Str::new("模型组合", "Model stack");
     pub const QUEUE_PROGRESS: Str = Str::new("进度", "Progress");
     pub const QUEUE_TIME: Str = Str::new("用时", "Time taken");
@@ -962,8 +958,6 @@ pub mod L {
         "设为新任务的默认识别语言；之后在队列里可按文件单独修改。",
         "Sets the default source language for new tasks. You can override it per file in the queue.",
     );
-    pub const SETUP_MORE_LANGS: Str = Str::new("更多语言", "More languages");
-    pub const SETUP_LESS_LANGS: Str = Str::new("收起更多语言", "Show fewer languages");
     pub const SETUP_STEP_NAME_LANGUAGE: Str = Str::new("识别语言", "Language");
     pub const SETUP_STEP_NAME_FORMATS: Str = Str::new("字幕格式", "Output formats");
     pub const SETUP_STEP_NAME_ASR: Str = Str::new("转写模型", "Speech model");
@@ -1089,16 +1083,28 @@ pub fn dirty_script_of(name: &str) -> String {
     }
 }
 
-pub fn dirty_settings() -> String {
-    t(L::DIRTY_SETTINGS).to_owned()
+pub fn dirty_settings_in(lang: UiLang) -> String {
+    L::DIRTY_SETTINGS.get(lang).to_owned()
 }
-pub fn dirty_hotwords() -> String {
-    t(L::DIRTY_HOTWORDS).to_owned()
+pub fn dirty_hotwords_in(lang: UiLang) -> String {
+    L::DIRTY_HOTWORDS.get(lang).to_owned()
 }
-pub fn dirty_script(name: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("{name} {}", t(L::DIRTY_SCRIPT)),
-        UiLang::En => format!("{name}: {}", t(L::DIRTY_SCRIPT)),
+pub fn dirty_script_in(lang: UiLang, name: &str) -> String {
+    match lang {
+        UiLang::Zh => format!("{name} {}", L::DIRTY_SCRIPT.get(UiLang::Zh)),
+        UiLang::En => format!("{name}: {}", L::DIRTY_SCRIPT.get(UiLang::En)),
+    }
+}
+
+/// 多处同时脏时的提示：单条槽里只写得下一个名字，索性只报数量。
+///
+/// 之前这里按「设置 > 热词 > 文稿」取第一条就收工，第二处脏态被第一处吞掉，
+/// 用户存完设置才发现还有一份文稿没存。
+pub fn dirty_count_in(lang: UiLang, n: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("{n} 处有未保存的改动"),
+        UiLang::En if n == 1 => "1 unsaved change".to_owned(),
+        UiLang::En => format!("{n} unsaved changes"),
     }
 }
 
@@ -1125,13 +1131,6 @@ pub fn queue_blocked(short: &str) -> String {
             format!("Models are not ready ({short}). Choose a folder or download weights first.")
         }
     }
-}
-
-/// Setup 第一步「更多语言 (+N)」的标签：额外语种数由注册表算出，不手写。
-/// 手写过的 `(+18)` 在注册表从 29 长到 39 时就过期了。
-/// 两种语言的括号段一样，语序不需要分支。
-pub fn setup_more_langs(extra: usize) -> String {
-    format!("{} (+{extra})", t(L::SETUP_MORE_LANGS))
 }
 
 pub fn saved_all(n: usize) -> String {
@@ -1163,12 +1162,40 @@ pub fn is_model_reason(reason: &str) -> bool {
 }
 
 pub fn engine_reason(reason: &str) -> &'static str {
+    engine_reason_in(ui_lang(), reason)
+}
+
+/// 指定语言的版本。底栏这类**派生**文案由界面层传入 App 自己的语言
+/// （`Settings::resolved_ui_language`），不再去全局表里查一次——省掉一次
+/// 可能已经过期的全局读取。
+pub fn engine_reason_in(lang: UiLang, reason: &str) -> &'static str {
     if reason.contains("不存在") {
-        t(L::ENGINE_NO_MODEL)
+        L::ENGINE_NO_MODEL.get(lang)
     } else if reason.contains("不完整") || reason.contains("缺少") {
-        t(L::ENGINE_MODEL_PARTIAL)
+        L::ENGINE_MODEL_PARTIAL.get(lang)
     } else {
-        t(L::ENGINE_NOT_READY)
+        L::ENGINE_NOT_READY.get(lang)
+    }
+}
+
+/// 把一条门禁原因折成一句能塞进底栏 / 工具条的短话。
+///
+/// 三处（状态栏通知、队列横幅、开始按钮的 tooltip）各自抄过一遍同一个判断，
+/// 抄歪一处就会出现「横幅是短句、按钮是长原文」。而且它**每次现算**：
+/// 模型缺失这类原因的短句因此永远跟着当前界面语言走，不会留在旧语言里。
+pub fn short_reason_in(lang: UiLang, reason: &str) -> String {
+    if is_model_reason(reason) {
+        engine_reason_in(lang, reason).to_owned()
+    } else {
+        reason.to_owned()
+    }
+}
+
+/// 引擎芯片的悬停提示。分隔符按语言取：英文界面里不能出现全角冒号。
+pub fn engine_switch_hint(lang: UiLang, label: &str) -> String {
+    match lang {
+        UiLang::Zh => format!("{}：{label}", L::ENGINE_SWITCH.get(UiLang::Zh)),
+        UiLang::En => format!("{}: {label}", L::ENGINE_SWITCH.get(UiLang::En)),
     }
 }
 
@@ -1318,8 +1345,8 @@ pub fn applied_to_all(n: usize) -> String {
     }
 }
 
-pub fn cleared_undo(n: usize) -> String {
-    match ui_lang() {
+pub fn cleared_undo_in(lang: UiLang, n: usize) -> String {
+    match lang {
         UiLang::Zh => format!("已清空 {n} 个任务"),
         UiLang::En if n == 1 => "Cleared 1 task".to_owned(),
         UiLang::En => format!("Cleared {n} tasks"),
@@ -1521,13 +1548,6 @@ pub fn models_lang_adjusted(lang_label: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("当前模型组合不支持原默认语言，已同步为 {lang_label}"),
         UiLang::En => format!("Default language adjusted to {lang_label} for the active models"),
-    }
-}
-
-pub fn setup_step_eyebrow(pos: usize, total: usize, name: Str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("第 {pos} 步，共 {total} 步 · {}", name.get(UiLang::Zh)),
-        UiLang::En => format!("Step {pos} of {total} · {}", name.get(UiLang::En)),
     }
 }
 

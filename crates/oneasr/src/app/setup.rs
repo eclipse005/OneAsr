@@ -61,13 +61,6 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    pub(crate) fn setup_toggle_more_eu_languages(&mut self, cx: &mut Context<Self>) {
-        if let Some(s) = self.setup_state_mut() {
-            s.show_all_eu_languages = !s.show_all_eu_languages;
-        }
-        cx.notify();
-    }
-
     pub(crate) fn setup_set_format(
         &mut self,
         which: &'static str,

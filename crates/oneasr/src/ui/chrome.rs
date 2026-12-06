@@ -299,42 +299,29 @@ pub fn status_bar(
 
     let undo = app.undo_live();
 
-    let urgent_notice = matches!(
-        app.notice.as_ref().map(|n| n.kind),
-        Some(NoticeKind::Warn | NoticeKind::Error)
-    );
+    // 右侧是**两个槽**，谁都不许把谁挤掉：
+    //   A. 未保存：只要还有脏的页面/文稿就常驻，配一个「去处理」；
+    //   B. 撤销 / 通知：瞬时的，带退场。
+    //
+    // 以前它们抢同一个槽，优先级压成「撤销 > 未保存 > 通知」，于是一条告警
+    // 通知就能把未保存提示顶掉 —— 用户眼睁睁看着脏态消失，其实哪儿也没存。
+    let lang = app.ui_lang();
+    let dirty = app.dirty_hint_text(lang);
 
-    let dirty = if urgent_notice {
-        None
-    } else {
-        app.dirty_hint_text()
-    };
-
-    // 右侧这一条消息：撤销 > 未保存提示 > 通知。三者都没有时回落到队列摘要，
-    // 那份摘要不走 `Presence`（它没有退场，只是没东西可报）。
     let message = if let Some(state) = undo {
         Some(StatusMessage {
             tone: ink.warn,
             icon: None,
             undo: true,
-            dirty: false,
             text: match state.kind {
-                UndoKind::Clear => crate::i18n::cleared_undo(state.removed),
-                UndoKind::Remove => t(L::ROW_REMOVED).to_owned(),
-                UndoKind::Script => t(L::SCRIPT_REMOVED_UNDO).to_owned(),
+                UndoKind::Clear => crate::i18n::cleared_undo_in(lang, state.removed),
+                UndoKind::Remove => L::ROW_REMOVED.get(lang).to_owned(),
+                UndoKind::Script => L::SCRIPT_REMOVED_UNDO.get(lang).to_owned(),
             },
-        })
-    } else if let Some(hint) = dirty {
-        Some(StatusMessage {
-            text: hint,
-            tone: ink.warn,
-            icon: Some(IconName::TriangleAlert),
-            undo: false,
-            dirty: true,
         })
     } else {
         app.notice.as_ref().map(|notice| StatusMessage {
-            text: notice.text.clone(),
+            text: notice.message(app.ui_lang()),
             tone: match notice.kind {
                 NoticeKind::Ok => ink.success,
                 NoticeKind::Warn => ink.warn,
@@ -348,7 +335,6 @@ pub fn status_bar(
                 NoticeKind::Info => None,
             },
             undo: false,
-            dirty: false,
         })
     };
 
@@ -372,22 +358,48 @@ pub fn status_bar(
         window.request_animation_frame();
     }
 
+    // 槽 A：未保存胶囊。它不参与「谁显示」的竞争，所以不走 `Presence`。
+    let dirty_slot: Option<AnyElement> = dirty.map(|hint| dirty_pill(hint, lang, &ink, cx));
+
+    // 槽 B：撤销 / 通知。两条都没有时空闲回落队列摘要 —— 那份摘要不是通知，
+    // 没有退场，也不该被 `Presence` 留成一条正在消失的旧消息。
+    let idle = shown.is_none();
     let text = match &shown {
         Some(message) => message.text.clone(),
         None if app.tasks().is_empty() => String::new(),
         None => app.queue_summary(),
     };
 
-    let left = match &shown {
-        Some(message) => status_message_row(message, exiting, &ink, cx),
+    let message_slot: AnyElement = match &shown {
+        Some(message) => {
+            let row = status_message_row(message, exiting, lang, &ink, cx)
+                .id("status-message")
+                .test_support()
+                .min_w_0()
+                .role(Role::Status)
+                .aria_label(message.text.clone())
+                .accessibility_id("status-bar");
+            if exiting {
+                // 退场不能交给 `with_animation`：它按元素 ID 记起始时刻，而消息
+                // 清掉时这一段已经换了身份。透明度按 `Presence` 的时间采样给。
+                row.opacity(opacity).into_any_element()
+            } else {
+                let (anim_id, duration) = status_anim_spec(undo.is_some(), app.notice.as_ref());
+                row.with_animation(
+                    ElementId::Name(anim_id.into()),
+                    crate::design::motion::enter(duration),
+                    |this, p| this.opacity(p),
+                )
+                .into_any_element()
+            }
+        }
         None => div()
-            .flex()
-            .flex_1()
+            .id("status-message")
+            .test_support()
             .min_w_0()
-            .justify_end()
-            .items_center()
-            .gap(px(space::S2))
-            .text_color(ink.muted)
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .accessibility_id("status-bar")
             .child(
                 div()
                     .min_w_0()
@@ -397,33 +409,86 @@ pub fn status_bar(
                     .text_color(ink.muted)
                     .font_features(crate::design::tabular())
                     .child(text.clone()),
-            ),
+            )
+            .into_any_element(),
     };
-    let left = left
-        .id("status-message")
-        .test_support()
-        .flex_1()
-        .min_w_0()
-        .justify_end()
-        .role(Role::Status)
-        .aria_label(text)
-        .accessibility_id("status-bar");
 
-    let left = if exiting {
-        // 退场不能交给 `with_animation`：它按元素 ID 记起始时刻，而消息清掉时
-        // 这一段已经换了身份。透明度按 `Presence` 的时间采样给。
-        left.opacity(opacity).into_any_element()
+    // 消息宽度封顶：不让一条长错误把左边的未保存胶囊挤出可见区（右区本身
+    // 是内容宽度、由状态栏统一裁剪）。
+    let message_slot = if idle && dirty_slot.is_some() {
+        // 两个槽都空着也是空；此刻只画胶囊，摘要先让位，避免一行两处挤在一起。
+        div().into_any_element()
     } else {
-        let (anim_id, duration) = status_anim_spec(undo.is_some(), app.notice.as_ref());
-        left.with_animation(
-            ElementId::Name(anim_id.into()),
-            crate::design::motion::enter(duration),
-            |this, p| this.opacity(p),
+        div()
+            .max_w(px(360.0))
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_end()
+            .child(message_slot)
+            .into_any_element()
+    };
+
+    bar.right(
+        div()
+            .id("status-right")
+            .test_support()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(space::S3))
+            .min_w_0()
+            .children(dirty_slot)
+            .child(message_slot),
+    )
+}
+
+/// 未保存胶囊：常驻在底栏右侧，通知与撤销都盖不掉它。
+fn dirty_pill(
+    hint: String,
+    lang: oneasr_core::i18n::UiLang,
+    ink: &Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let label = L::DIRTY_GO_SAVE.get(lang);
+    div()
+        .id("status-dirty")
+        .test_support()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(space::S1))
+        .pl(px(space::S2))
+        .rounded(px(radius::PILL))
+        .bg(ink.warn_soft)
+        .aria_label(format!("{hint} · {label}"))
+        .child(
+            Icon::new(IconName::TriangleAlert)
+                .xsmall()
+                .text_color(ink.warn),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(fs::META))
+                .text_color(ink.warn)
+                .child(hint),
+        )
+        .child(
+            btn::ghost("status-dirty-go")
+                .xsmall()
+                .label(label)
+                .accessibility_label(label)
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.go_dirty_target(window, cx)
+                    }),
+                ),
         )
         .into_any_element()
-    };
-
-    bar.right(left)
 }
 
 /// 状态栏右侧这一条消息的快照。值被清掉之后已经没有东西可画了，
@@ -435,8 +500,6 @@ struct StatusMessage {
     icon: Option<IconName>,
     /// 撤销条：带一个「撤销」按钮。
     undo: bool,
-    /// 未保存提示：带一个「去保存」按钮。
-    dirty: bool,
 }
 
 /// 画一条状态消息。退场中的那条只画文字与图标，不再画按钮：
@@ -444,6 +507,7 @@ struct StatusMessage {
 fn status_message_row(
     message: &StatusMessage,
     exiting: bool,
+    lang: oneasr_core::i18n::UiLang,
     ink: &Ink,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
@@ -458,8 +522,8 @@ fn status_message_row(
             row = row.child(
                 btn::ghost("undo-last")
                     .xsmall()
-                    .label(t(L::UNDO))
-                    .accessibility_label(t(L::UNDO))
+                    .label(L::UNDO.get(lang))
+                    .accessibility_label(L::UNDO.get(lang))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.undo_last(cx))),
             );
         }
@@ -487,9 +551,6 @@ fn status_message_row(
             .font_features(crate::design::tabular())
             .child(message.text.clone()),
     );
-    if message.dirty && !exiting {
-        row = row.child(dirty_action(cx));
-    }
     row
 }
 
@@ -507,13 +568,6 @@ fn status_anim_spec(undo: bool, notice: Option<&Notice>) -> (String, std::time::
         None => "status-idle".to_owned(),
     };
     (id, crate::design::motion::DUR_MICRO)
-}
-
-fn dirty_action(cx: &mut Context<OneAsrApp>) -> impl IntoElement {
-    btn::ghost("dirty-go")
-        .xsmall()
-        .label(t(L::DIRTY_GO_SAVE))
-        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.go_dirty_target(window, cx)))
 }
 
 pub(crate) fn engines(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
@@ -628,7 +682,7 @@ fn engine_chip(
         (ink.success, None)
     } else {
         let reason = status.reason.as_deref().unwrap_or("");
-        let short = crate::i18n::engine_reason(reason).to_owned();
+        let short = crate::i18n::engine_reason_in(app.ui_lang(), reason).to_owned();
         (ink.warn, Some((short, ink.warn)))
     };
 
@@ -652,7 +706,7 @@ fn engine_chip(
 
     let is_open = app.engine_menu_open(role_key);
     let trigger_id = ElementId::Name(format!("engine-{}-{}", role_key, current.as_str()).into());
-    let hint = format!("{}：{}", t(L::ENGINE_SWITCH), status.label);
+    let hint = crate::i18n::engine_switch_hint(app.ui_lang(), &status.label);
 
     // 切换后给一个短促的淡入：动画 key 里带模型 ID，只有真正换了模型才重播；
     // 连续点两次同一条时键不变，不会闪烁。
@@ -663,6 +717,8 @@ fn engine_chip(
     let trigger = btn::ghost(trigger_id)
         .xsmall()
         .compact()
+        // 底栏芯片原来只有 20 px 高，点起来像在戳一条缝；统一到控制行高度。
+        .h(px(size::CONTROL_ROW))
         .rounded(px(radius::CONTROL))
         .accessibility_label(hint.clone())
         .tooltip(hint)
