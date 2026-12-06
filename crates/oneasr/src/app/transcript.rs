@@ -27,6 +27,12 @@ pub(crate) enum RereadOutcome {
 
 impl QueueState {
     pub(crate) fn attach_transcript(&mut self, id: &str, path: PathBuf) -> AppEffects {
+        if self
+            .find_task(id)
+            .is_some_and(|t| t.status.locks_transcript_actions())
+        {
+            return AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED)));
+        }
         match oneasr_core::transcript::read_transcript(&path) {
             Ok(t) => {
                 let staged = crate::app::task::StagedTranscript::from_core(&t, Some(path));
@@ -34,26 +40,48 @@ impl QueueState {
                     task.transcript = Some(staged);
                 }
                 AppEffects::notice(Notice::ok(crate::i18n::t(L::SCRIPT_ATTACHED_OK)))
+                    .with_save_queue()
             }
             Err(err) => AppEffects::notice(Notice::error(err.to_string())),
         }
     }
 
     pub(crate) fn remove_transcript(&mut self, id: &str, now: Instant) -> AppEffects {
+        if self
+            .find_task(id)
+            .is_some_and(|t| t.status.locks_transcript_actions())
+        {
+            return AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED)));
+        }
         let before = std::mem::take(&mut self.tasks);
         let mut after = before.clone();
         if let Some(t) = after.iter_mut().find(|t| t.id == id) {
             t.transcript = None;
         }
+        // 快照里绝不能保留运行/排队态，否则撤销后会复活出无 worker 的僵尸 Processing 行
+        // （TLA+ `QueueRunnerSession::InvNoZombieProcessing`）。
+        let snapshot: Vec<crate::app::task::Task> = before
+            .into_iter()
+            .map(|mut task| {
+                if matches!(
+                    task.status,
+                    crate::app::task::TaskStatus::Processing | crate::app::task::TaskStatus::Queued
+                ) {
+                    task.set_status(crate::app::task::TaskStatus::Pending);
+                    task.queue_seq = None;
+                }
+                task
+            })
+            .collect();
         self.tasks = after;
         self.undo = Some(UndoState {
-            tasks: before,
+            tasks: snapshot,
             selected: self.selected.clone(),
             removed: 0,
             kind: UndoKind::Script,
             at: now,
         });
-        AppEffects::notify()
+        AppEffects::notify().with_save_queue()
     }
 
     pub(crate) fn prepare_smart_break(&self, id: &str, preset: &str) -> AppEffects {
@@ -83,7 +111,11 @@ impl QueueState {
         if let Some(st) = self
             .tasks
             .iter_mut()
-            .find(|t| t.id == id && t.script().map(|s| s.text()) == Some(input))
+            .find(|t| {
+                t.id == id
+                    && !t.status.locks_transcript_actions()
+                    && t.script().map(|s| s.text()) == Some(input)
+            })
             .and_then(|t| t.script_mut())
         {
             let changed = text != input;
@@ -114,6 +146,12 @@ impl QueueState {
     }
 
     pub(crate) fn polish_now(&mut self, id: &str) -> AppEffects {
+        if self
+            .find_task(id)
+            .is_some_and(|t| t.status.locks_transcript_actions())
+        {
+            return AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED)));
+        }
         if let Some(st) = self.find_task_mut(id).and_then(|t| t.script_mut()) {
             let out = oneasr_core::subtitle::polish::polish_text(st.text());
             st.set_text(out);
@@ -143,6 +181,12 @@ impl QueueState {
     }
 
     pub(crate) fn reread_transcript_now(&mut self, id: &str) -> AppEffects {
+        if self
+            .find_task(id)
+            .is_some_and(|t| t.status.locks_transcript_actions())
+        {
+            return AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED)));
+        }
         let Some(path) = self.find_task(id).and_then(|t| t.script()?.path.clone()) else {
             return AppEffects::default();
         };
@@ -159,7 +203,10 @@ impl QueueState {
     }
 
     pub(crate) fn commit_transcript_line(&mut self, id: &str, index: usize, value: String) {
-        if let Some(st) = self.find_task_mut(id).and_then(|t| t.script_mut()) {
+        if let Some(task) = self.find_task_mut(id)
+            && !task.status.locks_transcript_actions()
+            && let Some(st) = task.script_mut()
+        {
             st.set_line(index, value);
         }
     }
@@ -230,6 +277,9 @@ impl OneAsrApp {
     }
 
     pub(crate) fn smart_break(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.is_editing_task(id) {
+            self.commit_transcript_line(cx);
+        }
         let preset = self.settings.current().subtitle_length_preset.clone();
         let effects = self.queue.prepare_smart_break(id, &preset);
         self.apply_effects(effects, cx);
@@ -242,6 +292,9 @@ impl OneAsrApp {
     }
 
     pub(super) fn polish_now(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.is_editing_task(id) {
+            self.cancel_transcript_line(cx);
+        }
         let effects = self.queue.polish_now(id);
         self.apply_effects(effects, cx);
     }
@@ -260,6 +313,9 @@ impl OneAsrApp {
     }
 
     pub(super) fn reread_transcript_now(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.is_editing_task(id) {
+            self.cancel_transcript_line(cx);
+        }
         let effects = self.queue.reread_transcript_now(id);
         self.apply_effects(effects, cx);
     }
@@ -331,6 +387,10 @@ impl OneAsrApp {
     }
 
     pub(crate) fn save_transcript(&mut self, id: &str, cx: &mut Context<Self>) {
+        // 先把当前正在输入的行落到文稿草稿再写盘，避免按保存丢掉最后一行修改。
+        if self.is_editing_task(id) {
+            self.commit_transcript_line(cx);
+        }
         let (clear_edit, effects) = self.queue.save_transcript(id);
         if clear_edit {
             self.transcript_edit = None;

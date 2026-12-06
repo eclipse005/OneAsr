@@ -287,6 +287,10 @@ impl RunnerState {
         self.running_id.is_some()
     }
 
+    pub(crate) fn running_id(&self) -> Option<&str> {
+        self.running_id.as_deref()
+    }
+
     pub(crate) fn resident(&self) -> (bool, bool) {
         self.resident
     }
@@ -421,6 +425,13 @@ impl RunnerState {
         let Some(row) = queue.find_task(id).cloned() else {
             return AppEffects::default();
         };
+        // 已经在运行或排队的行不得再次入队，否则会把 Processing 覆盖成 Queued
+        // （TLA+ `QueueRunnerSession::InvRunningTaskStaysProcessing`）。
+        if matches!(row.status, TaskStatus::Processing | TaskStatus::Queued)
+            || self.running_id.as_deref() == Some(id)
+        {
+            return AppEffects::default();
+        }
         let needs_save = row.transcript.as_ref().is_some_and(|s| s.dirty());
         if needs_save
             && let Some(Err(err)) = queue
@@ -436,9 +447,9 @@ impl RunnerState {
 
         self.batch.get_or_insert(BatchState::default());
 
-        if self.in_flight() || queue.has_queued() {
+        if self.in_flight() {
             queue.enqueue(id);
-            return AppEffects::notify();
+            return AppEffects::notify().with_save_queue();
         }
         self.spawn_task(queue, id, settings, hotwords, tx)
     }
@@ -616,6 +627,18 @@ impl RunnerState {
                 (None, AppEffects::notify())
             }
             RunEvent::Done { output, timeline } => {
+                // 如果该行在收尾前已被用户移除或被撤销重排，不再发绿色完成提示、不记入批次，
+                // 并立即清理孤立的内部时间轴缓存文件（TLA+ `QueueRunnerSession` 6-步反例）。
+                let still_running = queue
+                    .find_task(&id)
+                    .is_some_and(|t| t.status == TaskStatus::Processing);
+                if !still_running {
+                    if let Some(cache) = timeline.as_deref() {
+                        let _ = std::fs::remove_file(cache);
+                    }
+                    let finish_fx = self.finish_child(queue, settings, hotwords, tx);
+                    return (None, finish_fx);
+                }
                 let media_sec = queue
                     .find_task(&id)
                     .and_then(|t| t.duration_seconds())
@@ -650,7 +673,10 @@ impl RunnerState {
             }
             RunEvent::Failed { message, cancelled } => {
                 if cancelled {
-                    if let Some(t) = queue.find_task_mut(&id) {
+                    // 仅当任务仍是 Processing 时退回 Pending，绝不覆盖用户删除→撤销→重新入队的 Queued 状态。
+                    if let Some(t) = queue.find_task_mut(&id)
+                        && t.status == TaskStatus::Processing
+                    {
                         t.set_status(TaskStatus::Pending);
                         t.queue_seq = None;
                         t.error = None;
@@ -661,7 +687,9 @@ impl RunnerState {
                     effects.merge(finish_fx);
                     return (None, effects);
                 }
-                if let Some(t) = queue.find_task_mut(&id) {
+                if let Some(t) = queue.find_task_mut(&id)
+                    && t.status == TaskStatus::Processing
+                {
                     t.set_status(TaskStatus::Error);
                     t.error = Some(message.clone());
                 }
@@ -716,13 +744,14 @@ impl RunnerState {
         self.running_id = None;
         self.progress = None;
         self.fraction = None;
-        if std::mem::take(&mut self.halt_release) {
+        let next = queue.next_queued_id();
+        // 如果马上还有新排队的任务要跑，不要白白卸载再重装常驻显存。
+        if std::mem::take(&mut self.halt_release) && next.is_none() {
             if let Some(worker) = self.worker.as_ref() {
                 worker.release();
             }
             self.resident = (false, false);
         }
-        let next = queue.next_queued_id();
 
         self.release_after_task(settings);
         let mut effects = AppEffects::notify().with_save_queue();
@@ -731,13 +760,22 @@ impl RunnerState {
         } else if let Some(batch) = self.batch.take()
             && batch.ok + batch.err > 0
         {
-            let saved = batch_saved_sec(batch.media_sec, batch.process_sec);
-            effects.notice = Some(Notice::ok(crate::i18n::batch_summary(
-                &crate::i18n::duration_s(saved.round() as u64),
-                batch.ok + batch.err,
-                batch.ok,
-                batch.err,
-            )));
+            // 全部失败（ok == 0）时保留调用方设好的红色错误提示，绝不用绿色汇总覆盖
+            // （TLA+ `QueueRunnerSession::InvFailureNeverShowsGreenOk`）。
+            if batch.ok > 0 {
+                let saved = batch_saved_sec(batch.media_sec, batch.process_sec);
+                let summary = crate::i18n::batch_summary(
+                    &crate::i18n::duration_s(saved.round() as u64),
+                    batch.ok + batch.err,
+                    batch.ok,
+                    batch.err,
+                );
+                effects.notice = Some(if batch.err > 0 {
+                    Notice::warn(summary)
+                } else {
+                    Notice::ok(summary)
+                });
+            }
         }
         effects
     }
@@ -770,7 +808,14 @@ impl OneAsrApp {
         self.runner.batch_progress(&self.queue)
     }
 
+    pub(crate) fn running_task_id(&self) -> Option<&str> {
+        self.runner.running_id()
+    }
+
     pub(crate) fn start_all(&mut self, cx: &mut Context<Self>) {
+        // 开始排队前先把正在行内编辑的文稿提交收口，避免被锁住后编辑器悬空
+        // （TLA+ `QueueRunnerSession::InvNoDanglingTranscriptEdit`）。
+        self.commit_transcript_line(cx);
         let effects = self.runner.start_all(
             &mut self.queue,
             self.settings.current(),
@@ -795,6 +840,9 @@ impl OneAsrApp {
     }
 
     pub(crate) fn start_task(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.is_editing_task(id) {
+            self.commit_transcript_line(cx);
+        }
         let effects = self.runner.start_task(
             &mut self.queue,
             id,
@@ -1328,5 +1376,107 @@ mod tests {
         // 中途取消一条排队行：总数随之减 1，变成 3/9。
         queue.tasks[9].status = TaskStatus::Pending;
         assert_eq!(runner.batch_progress(&queue), Some((3, 9)));
+    }
+
+    /// 单条任务（或整批全败）失败时必须保留红色 Error 提示，绝不能被绿色批次汇总覆盖
+    /// （TLA+ `QueueRunnerSession::InvFailureNeverShowsGreenOk`）。
+    #[test]
+    fn solo_task_failure_keeps_error_notice_instead_of_green_batch_ok() {
+        let mut runner = RunnerState::default();
+        let mut queue = QueueState::default();
+        let mut row = task("fail.wav");
+        row.status = TaskStatus::Processing;
+        queue.tasks.push(row);
+
+        let started = runner.session.try_start("fail.wav").expect("start");
+        runner.running_id = Some("fail.wav".into());
+        runner.batch = Some(super::BatchState::default());
+
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (completion, fx) = runner.on_worker_msg(
+            crate::app::worker::WorkerMsg::Job {
+                job_id: started.job_id,
+                event: RunEvent::Failed {
+                    message: "decoder boom".into(),
+                    cancelled: false,
+                },
+            },
+            &mut queue,
+            &Settings::default(),
+            &HotwordStore::default(),
+            &tx,
+        );
+        assert!(matches!(
+            completion,
+            Some(super::RunCompletion::Failed { .. })
+        ));
+        assert_eq!(
+            fx.notice.as_ref().map(|n| n.kind),
+            Some(NoticeKind::Error),
+            "失败通知绝不能被绿色 Ok 汇总覆盖"
+        );
+    }
+
+    /// 对已经在运行或排队的行再次调用 `start_task` 必须是无操作，不能把 `Processing` 覆写成 `Queued`
+    /// （TLA+ `QueueRunnerSession::InvRunningTaskStaysProcessing`）。
+    #[test]
+    fn start_task_ignores_already_processing_or_queued_rows() {
+        let mut runner = RunnerState::default();
+        let mut queue = QueueState::default();
+        let mut row = task("run.wav");
+        row.status = TaskStatus::Processing;
+        queue.tasks.push(row);
+        runner.running_id = Some("run.wav".into());
+
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let _ = runner.start_task(
+            &mut queue,
+            "run.wav",
+            &Settings::default(),
+            &HotwordStore::default(),
+            &tx,
+        );
+        assert_eq!(
+            queue.find_task("run.wav").map(|t| t.status),
+            Some(TaskStatus::Processing),
+            "正在跑的任务再次点开始绝不能降级成 Queued"
+        );
+    }
+
+    /// 已被用户删除的行若在取消生效前发来 `Done`，既不能发绿色完成通知，也要清理孤立时间轴文件
+    /// （TLC 在 `QueueRunnerSession` 第 6 步发现的反例）。
+    #[test]
+    fn done_for_removed_task_skips_ok_notice_and_cleans_orphan_timeline() {
+        let mut runner = RunnerState::default();
+        let mut queue = QueueState::default();
+        let started = runner.session.try_start("gone.wav").expect("start");
+        runner.running_id = Some("gone.wav".into());
+        runner.batch = Some(super::BatchState::default());
+
+        let timeline =
+            std::env::temp_dir().join(format!("oneasr-orphan-{}.json", std::process::id()));
+        std::fs::write(&timeline, b"{}").unwrap();
+
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (completion, fx) = runner.on_worker_msg(
+            crate::app::worker::WorkerMsg::Job {
+                job_id: started.job_id,
+                event: RunEvent::Done {
+                    output: None,
+                    timeline: Some(timeline.clone()),
+                },
+            },
+            &mut queue,
+            &Settings::default(),
+            &HotwordStore::default(),
+            &tx,
+        );
+        assert!(completion.is_none());
+        assert_ne!(
+            fx.notice.as_ref().map(|n| n.kind),
+            Some(NoticeKind::Ok),
+            "已删除任务的迟到 Done 不能发绿色完成通知"
+        );
+        assert!(!timeline.exists(), "已删除任务的孤立时间轴缓存必须被清理");
     }
 }

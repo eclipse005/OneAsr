@@ -1401,7 +1401,7 @@ fn row_menu_spec(
 ) -> Rc<RowMenuSpec> {
     let locked = task.status.locks_row_actions();
 
-    let start_item = (!locked).then(|| RowMenuItem {
+    let start_item = (!locked && task.status != TaskStatus::Queued).then(|| RowMenuItem {
         label: start.verb.to_owned(),
         disabled: start.blocked,
         handler: Rc::new(cx.listener({

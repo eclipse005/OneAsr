@@ -199,6 +199,7 @@ pub fn download_model(
         };
     }
 
+    crate::asr::invalidate_model_check(&model_dir);
     DownloadOutcome::Completed { model_dir }
 }
 
@@ -297,7 +298,8 @@ fn download_one_file(
     let mut part_bytes = std::fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
 
     if part_bytes > expected {
-        discard_part(ctx, part_path, part_bytes, expected);
+        // 超过预期大小的旧 .part 在 initial_bytes 中计为 0，这里只删文件不扣减进度字节。
+        let _ = std::fs::remove_file(part_path);
         part_bytes = 0;
     }
 
@@ -387,6 +389,10 @@ fn download_one_file(
 
     let have = std::fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
     if have != expected {
+        if have > expected {
+            let _ = std::fs::remove_file(part_path);
+            ctx.subtract(have);
+        }
         return Err(FileDownloadError::Transient(crate::i18n::dl_incomplete(
             have, expected,
         )));

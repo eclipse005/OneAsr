@@ -40,6 +40,12 @@ impl DownloadState {
         self.active.contains_key(key)
     }
 
+    pub(crate) fn cancel_all(&mut self) {
+        for (_, handle) in std::mem::take(&mut self.cancel) {
+            handle.cancel();
+        }
+    }
+
     pub(crate) fn percent(&self, key: &str) -> Option<u32> {
         self.active.get(key).copied()
     }
@@ -89,9 +95,10 @@ impl DownloadState {
     }
 
     pub(crate) fn on_progress(&mut self, key: &str, percent: u32, message: String) -> AppEffects {
-        if let Some(pct) = self.active.get_mut(key) {
-            *pct = percent;
-        }
+        let Some(pct) = self.active.get_mut(key) else {
+            return AppEffects::default();
+        };
+        *pct = percent;
         AppEffects::notice(Notice::live("download", message))
     }
 
@@ -169,16 +176,22 @@ impl OneAsrApp {
         if !base.has_quantized() {
             return;
         }
-        self.downloads.set_preview_quant(base, int8);
-        // 若这张家族卡本身已是当前默认转写模型，直接把默认模型同步切到所选变体
-        // （无论是否已下载，用户都可以先选中再下载或指定目录）。
         let target = base.with_quant(int8);
         if self.settings.current().selected_asr_id().asr_base() == base
             && self.settings.current().selected_asr_id() != target
         {
+            if self.settings.is_dirty() {
+                self.apply_effects(
+                    AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST))),
+                    cx,
+                );
+                return;
+            }
+            self.downloads.set_preview_quant(base, int8);
             self.set_default_model(target, cx);
             return;
         }
+        self.downloads.set_preview_quant(base, int8);
         cx.notify();
     }
 
@@ -268,8 +281,11 @@ impl OneAsrApp {
         self.settings.current().model_dir(id)
     }
 
-    /// 模型屏的「选择目录…」：立即生效的路径，先拒绝设置屏里的未保存草稿。
+    /// 模型屏的「选择目录…」：立即生效的路径，先拒绝设置屏里的未保存草稿与正在下载的模型。
     pub(crate) fn pick_model_dir(&mut self, id: ModelId, cx: &mut Context<Self>) {
+        if self.downloads.is_active(id.as_str()) {
+            return;
+        }
         if self.settings.is_dirty() {
             self.apply_effects(
                 AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST))),
@@ -281,6 +297,9 @@ impl OneAsrApp {
     }
 
     pub(crate) fn reset_model_dir(&mut self, id: ModelId, cx: &mut Context<Self>) {
+        if self.downloads.is_active(id.as_str()) {
+            return;
+        }
         let effects = self.settings.reset_model_dir(id);
         self.apply_effects(effects, cx);
     }
@@ -292,6 +311,9 @@ impl OneAsrApp {
 
     /// 下载哪一行由模型自己决定，不再由“当前选中的角色”推出来。
     pub(crate) fn download_model_id(&mut self, id: ModelId, cx: &mut Context<Self>) {
+        if let Some(setup) = self.setup.as_mut() {
+            setup.errors.remove(id.as_str());
+        }
         let dir = self.model_home_dir(id);
         let effects = self.downloads.start(id, dir);
         self.apply_effects(effects, cx);

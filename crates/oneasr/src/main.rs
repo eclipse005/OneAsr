@@ -165,7 +165,8 @@ fn main() {
                         let to_tray = weak
                             .upgrade()
                             .map(|app| app.read_with(cx, |app, _| app.settings().close_to_tray))
-                            .unwrap_or(false);
+                            .unwrap_or(false)
+                            && crate::tray::is_installed();
                         match crate::shell::close_action(to_tray) {
                             crate::shell::CloseAction::ToTray => {
                                 crate::shell::hide_window(window);
@@ -173,6 +174,7 @@ fn main() {
                             }
                             crate::shell::CloseAction::Quit => {
                                 let Some(app) = weak.upgrade() else {
+                                    crate::tray::shutdown();
                                     cx.quit();
                                     return true;
                                 };
@@ -182,6 +184,8 @@ fn main() {
                                     crate::app::open_confirm_dialog(window, cx, weak_app, confirm);
                                     false
                                 } else {
+                                    app.update(cx, |app, _| app.cancel_downloads_on_quit());
+                                    crate::tray::shutdown();
                                     cx.quit();
                                     true
                                 }

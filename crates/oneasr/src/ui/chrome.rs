@@ -260,7 +260,16 @@ pub fn status_bar(
     let now = cx.background_executor().now();
     let bar = StatusBar::new().left(engines(app, &ink, cx));
 
+    // 先取得退场状态：进入批次进度条前清空旧通知的 Presence，
+    // 防止跑完退出批次时把跑前早已过期的旧通知闪出来淡出（TLA+ `InvNoStalePresenceFlash`）。
+    let presence = window.use_keyed_state(ElementId::Name("status-presence".into()), cx, |_, _| {
+        crate::design::motion::Presence::<StatusMessage>::new()
+    });
+
     if let Some((current, total)) = app.batch_progress() {
+        presence.update(cx, |presence, _| {
+            presence.update(None, now, std::time::Duration::ZERO)
+        });
         let running = crate::i18n::status_running(current, total);
         // 批次比例 = (已完成条数 + 当前条比例) / 总数。
         let fraction = app.displayed_fraction(cx).map(|part| {
@@ -342,9 +351,6 @@ pub fn status_bar(
     };
 
     // 退场：消息被清掉之后还要再画 DUR_EXIT 那么久，所以上一帧的那条存在窗口里。
-    let presence = window.use_keyed_state(ElementId::Name("status-presence".into()), cx, |_, _| {
-        crate::design::motion::Presence::<StatusMessage>::new()
-    });
     presence.update(cx, |presence, _| {
         presence.update(message, now, motion::exit_hold())
     });

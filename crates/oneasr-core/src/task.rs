@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -204,9 +204,17 @@ impl WorkStore {
                 store.wipe();
                 fs::create_dir_all(&store.dir)?;
             }
+        } else if store.has_stale_artifacts() {
+            // manifest 缺失或损坏但目录里留着旧产物：不能把不明来源的 plan/journal 当成匹配输入复用。
+            crate::diagnostics::trace_log(format!(
+                "task: manifest missing/corrupt, discarding stale {}",
+                store.dir.display()
+            ));
+            store.wipe();
+            fs::create_dir_all(&store.dir)?;
         }
         store.write_manifest();
-        store.committed = store.read_journal();
+        store.committed = store.read_and_repair_journal();
         Ok(store)
     }
 
@@ -287,12 +295,24 @@ impl WorkStore {
         self.path(WAV)
     }
 
+    fn has_stale_artifacts(&self) -> bool {
+        self.path(JOURNAL).exists()
+            || self.path(PLAN).exists()
+            || self.path(WAV).exists()
+            || self.path("chunks").exists()
+            || self.path("aligns").exists()
+    }
+
     pub fn completed_wav(&self) -> Option<(PathBuf, f64)> {
         let wav = self.wav();
         if !wav.is_file() {
             return None;
         }
+        // 只复用时长有效（> 0）的 WAV；空文件或未落盘完的头部直接作废。
         let duration = crate::media::wav_duration_sec(&wav)?;
+        if !duration.is_finite() || duration <= 0.0 {
+            return None;
+        }
         Some((wav, duration))
     }
 
@@ -448,17 +468,39 @@ impl WorkStore {
     }
 
     fn read_journal(&self) -> BTreeMap<StageKey, JournalEntry> {
-        let Ok(file) = fs::File::open(self.path(JOURNAL)) else {
-            return BTreeMap::new();
+        self.parse_journal().0
+    }
+
+    /// 读回账本，若尾部存在崩溃留下的半截行或缺少末尾换行，先原子重写干净，
+    /// 避免下一次 `append_jsonl` 直接拼在坏行末尾把后续全部提交一并破坏。
+    fn read_and_repair_journal(&self) -> BTreeMap<StageKey, JournalEntry> {
+        let (entries, needs_repair) = self.parse_journal();
+        if needs_repair {
+            let mut clean = String::new();
+            for entry in entries.values() {
+                if let Ok(line) = serde_json::to_string(entry) {
+                    clean.push_str(&line);
+                    clean.push('\n');
+                }
+            }
+            let _ = crate::media::write_atomic(&self.path(JOURNAL), clean.as_bytes());
+        }
+        entries
+    }
+
+    fn parse_journal(&self) -> (BTreeMap<StageKey, JournalEntry>, bool) {
+        let Ok(raw) = fs::read_to_string(self.path(JOURNAL)) else {
+            return (BTreeMap::new(), false);
         };
         let mut out = BTreeMap::new();
-        for line in BufReader::new(file).lines().map_while(Result::ok) {
+        let mut needs_repair = !raw.is_empty() && !raw.ends_with('\n');
+        for line in raw.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
-
             let Ok(entry) = serde_json::from_str::<JournalEntry>(trimmed) else {
+                needs_repair = true;
                 break;
             };
             out.insert(
@@ -469,7 +511,7 @@ impl WorkStore {
                 entry,
             );
         }
-        out
+        (out, needs_repair)
     }
 }
 
@@ -1292,6 +1334,61 @@ mod tests {
         let reopened =
             WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
         assert_eq!(reopened.committed_count(StageName::Chunk), 1);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 崩溃留下的半截账本行在重开时必须被截断修复，否则后续新提交会直接拼在坏行末尾、
+    /// 下次重开时全部丢失（TLA+ `WorkStorePipeline::InvNoJournalDataLoss`）。
+    #[test]
+    fn journal_repairs_truncated_tail_so_subsequent_commits_survive_reopen() {
+        let root = temp_dir("journal-repair");
+        let source = source_file(&root);
+        let mut store =
+            WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
+        store.commit_bytes(StageKey::chunk(0), &chunk(0), &Producer::default());
+        {
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(store.dir().join(JOURNAL))
+                .unwrap();
+            file.write_all(b"{\"stage\":\"chunk\",\"index\":1").unwrap();
+        }
+
+        let mut run2 =
+            WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
+        assert_eq!(run2.committed_count(StageName::Chunk), 1);
+        assert!(run2.commit_bytes(StageKey::chunk(1), &chunk(1), &Producer::default()));
+
+        let run3 =
+            WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
+        assert_eq!(
+            run3.committed_count(StageName::Chunk),
+            2,
+            "修剪损坏尾行后再次提交的块在下次重开时必须完整保留"
+        );
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// manifest.json 损坏或缺失时绝不能复用目录里残留的旧 plan/journal（TLA+ `InvNoStaleReuseWithoutManifest`）。
+    #[test]
+    fn corrupt_manifest_wipes_stale_artifacts_on_open() {
+        let root = temp_dir("corrupt-manifest");
+        let source = source_file(&root);
+        let mut store =
+            WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
+        store.commit_bytes(StageKey::chunk(0), &chunk(0), &Producer::default());
+        fs::write(store.dir().join(MANIFEST), b"{not valid json").unwrap();
+
+        let reopened =
+            WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
+        assert_eq!(
+            reopened.committed_count(StageName::Chunk),
+            0,
+            "manifest 损坏时必须清空旧断点而不是静默复用"
+        );
 
         fs::remove_dir_all(&root).unwrap();
     }

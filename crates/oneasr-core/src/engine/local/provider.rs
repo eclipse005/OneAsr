@@ -317,6 +317,8 @@ impl Aligner for SharedAligner {
 pub struct ResidentFingerprint {
     asr_dir: PathBuf,
     aligner_dir: PathBuf,
+    /// 热词粗筛模型（SenseVoice）的目录：改目录后必须重建 provider，避免仍读旧目录。
+    rough_dir: PathBuf,
 
     /// 选中的 ASR：同一目录里换了模型（或换到另一种架构）必须重装。
     asr_model: String,
@@ -335,6 +337,7 @@ impl ResidentFingerprint {
         Self {
             asr_dir: settings.asr_model_dir.clone(),
             aligner_dir: settings.aligner_model_dir.clone(),
+            rough_dir: settings.resolved_sensevoice_model_dir(),
             asr_model: settings.selected_asr_id().as_str().to_owned(),
             fluid_clean_mode: settings.fluid_clean_mode && settings.asr_supports_clean_mode(),
             aligner: settings.selected_aligner_id().as_str().to_owned(),

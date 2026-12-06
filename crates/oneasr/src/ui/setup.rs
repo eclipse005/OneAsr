@@ -1280,15 +1280,6 @@ fn download_row(
             .text_size(px(fs::META))
             .text_color(ink.faint)
             .child(t(L::SETUP_NOT_NEEDED))
-    } else if let Some(error) = error {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(space::S1))
-            .text_size(px(fs::META))
-            .text_color(ink.danger)
-            .child(Icon::new(IconName::CircleX).xsmall())
-            .child(error)
     } else if let Some(pct) = pct {
         div()
             .flex()
@@ -1315,6 +1306,15 @@ fn download_row(
             .text_color(ink.success)
             .child(Icon::new(IconName::CircleCheck).xsmall())
             .child(t(L::SETUP_READY))
+    } else if let Some(error) = error {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(space::S1))
+            .text_size(px(fs::META))
+            .text_color(ink.danger)
+            .child(Icon::new(IconName::CircleX).xsmall())
+            .child(error)
     } else {
         div()
             .text_size(px(fs::META))

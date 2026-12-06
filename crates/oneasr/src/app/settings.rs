@@ -213,8 +213,12 @@ impl SettingsState {
 
     pub(crate) fn apply_dir_pick(&mut self, target: DirTarget, path: PathBuf) -> AppEffects {
         let per_model = matches!(target, DirTarget::Model(_));
-        apply_dir_pick(&mut self.current, target, path);
         if per_model {
+            if self.dirty {
+                return AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST)));
+            }
+            let backup = self.current.clone();
+            apply_dir_pick(&mut self.current, target, path);
             let mut effects = AppEffects::notify();
             match self.current.save() {
                 Ok(_) => {
@@ -223,11 +227,15 @@ impl SettingsState {
                     effects.notice = Some(Notice::ok(crate::i18n::t(L::PATH_UPDATED)));
                 }
                 Err(err) => {
+                    // 立即落盘失败必须回滚内存态，防止 current 与磁盘分叉且 dirty==false
+                    // （TLA+ `DownloadSettingsSetup::InvFailedSaveNeverDiverges`）。
+                    self.current = backup;
                     effects.notice = Some(Notice::error(err));
                 }
             }
             effects
         } else {
+            apply_dir_pick(&mut self.current, target, path);
             self.dirty = true;
             AppEffects::notice(Notice::info(crate::i18n::t(L::PATH_UPDATED)))
         }
@@ -237,6 +245,7 @@ impl SettingsState {
         if self.dirty {
             return AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST)));
         }
+        let backup = self.current.clone();
         self.current.reset_model_dir(id);
         let mut effects = AppEffects::notify();
         match self.current.save() {
@@ -246,6 +255,7 @@ impl SettingsState {
                 effects.notice = Some(Notice::ok(crate::i18n::t(L::MODELS_DIR_RESET)));
             }
             Err(err) => {
+                self.current = backup;
                 effects.notice = Some(Notice::error(err));
             }
         }
@@ -259,6 +269,7 @@ impl SettingsState {
         if self.dirty {
             return AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST)));
         }
+        let backup = self.current.clone();
         match id.kind() {
             oneasr_core::ModelKind::Asr => self.current.select_asr_model(id),
             oneasr_core::ModelKind::Align => self.current.select_aligner_model(id),
@@ -284,6 +295,7 @@ impl SettingsState {
                 effects.notice = Some(Notice::ok(msg));
             }
             Err(err) => {
+                self.current = backup;
                 effects.notice = Some(Notice::error(err));
             }
         }
@@ -297,6 +309,7 @@ impl SettingsState {
         if self.current.fluid_native_timestamps == on {
             return AppEffects::default();
         }
+        let backup = self.current.clone();
         self.current.fluid_native_timestamps = on;
         let adjusted = self.current.reconcile_language_for_models();
         let mut effects = AppEffects::notify();
@@ -313,6 +326,7 @@ impl SettingsState {
                 }
             }
             Err(err) => {
+                self.current = backup;
                 effects.notice = Some(Notice::error(err));
             }
         }
@@ -326,6 +340,7 @@ impl SettingsState {
         if self.current.fluid_clean_mode == on {
             return AppEffects::default();
         }
+        let backup = self.current.clone();
         self.current.fluid_clean_mode = on;
         let mut effects = AppEffects::notify();
         match self.current.save() {
@@ -335,6 +350,7 @@ impl SettingsState {
                 effects.beep = Some(crate::sfx::Sfx::Click);
             }
             Err(err) => {
+                self.current = backup;
                 effects.notice = Some(Notice::error(err));
             }
         }
@@ -342,21 +358,35 @@ impl SettingsState {
     }
 
     pub(crate) fn apply_setup_draft(&mut self, draft: &SetupState) -> Result<AppEffects, Notice> {
-        self.current.language = oneasr_core::lang::normalize_source_language(&draft.language);
-        self.current.output_srt = draft.output_srt;
-        self.current.output_txt = draft.output_txt;
-        self.current.output_vtt = draft.output_vtt;
-        self.current.output_ass = draft.output_ass;
-        self.current.output_json = draft.output_json;
-        self.current.fluid_native_timestamps = draft.fluid_native_timestamps;
-        self.current.fluid_clean_mode = draft.fluid_clean_mode;
-        self.current.select_asr_model(draft.effective_asr());
-        self.current.select_aligner_model(draft.aligner);
-        self.current.reconcile_language_for_models();
-        match self.current.save() {
+        let apply = |s: &mut Settings| {
+            s.language = oneasr_core::lang::normalize_source_language(&draft.language);
+            s.output_srt = draft.output_srt;
+            s.output_txt = draft.output_txt;
+            s.output_vtt = draft.output_vtt;
+            s.output_ass = draft.output_ass;
+            s.output_json = draft.output_json;
+            s.fluid_native_timestamps = draft.fluid_native_timestamps;
+            s.fluid_clean_mode = draft.fluid_clean_mode;
+            s.select_asr_model(draft.effective_asr());
+            s.select_aligner_model(draft.aligner);
+            s.reconcile_language_for_models();
+        };
+        // 如果设置页有无关的未保存草稿，只把向导字段叠到 snapshot 上写盘，
+        // 绝不借向导悄悄把设置页未保存改动提交掉（TLA+ `InvSetupNeverCommitsUnrelatedDirty`）。
+        let mut to_save = if self.dirty {
+            self.snapshot.clone()
+        } else {
+            self.current.clone()
+        };
+        apply(&mut to_save);
+        match to_save.save() {
             Ok(_) => {
-                self.snapshot = self.current.clone();
-                self.dirty = false;
+                self.snapshot = to_save.clone();
+                if self.dirty {
+                    apply(&mut self.current);
+                } else {
+                    self.current = to_save;
+                }
                 let mut effects = AppEffects::notify();
                 effects.sync_worker = true;
                 Ok(effects)
@@ -366,11 +396,20 @@ impl SettingsState {
     }
 
     pub(crate) fn finish_setup(&mut self) -> Result<AppEffects, Notice> {
-        self.current.welcome_done = true;
-        match self.current.save() {
+        let mut to_save = if self.dirty {
+            self.snapshot.clone()
+        } else {
+            self.current.clone()
+        };
+        to_save.welcome_done = true;
+        match to_save.save() {
             Ok(_) => {
-                self.snapshot = self.current.clone();
-                self.dirty = false;
+                self.snapshot = to_save.clone();
+                if self.dirty {
+                    self.current.welcome_done = true;
+                } else {
+                    self.current = to_save;
+                }
                 Ok(AppEffects::notice(Notice::ok(crate::i18n::t(
                     L::WELCOME_DONE,
                 ))))

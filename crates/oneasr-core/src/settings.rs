@@ -795,6 +795,14 @@ impl Settings {
 
     /// 给指定模型指定目录，不要求它是当前默认。目录原样存回（WYSIWYG）。
     pub fn set_model_dir(&mut self, id: ModelId, dir: PathBuf) {
+        if id == ModelId::SenseVoiceSmall {
+            self.remember_model_dir(id, &dir);
+            self.sensevoice_model_dir = dir;
+            if self.selected_asr_id() == id {
+                self.asr_model_dir = self.sensevoice_model_dir.clone();
+            }
+            return;
+        }
         match id.kind() {
             ModelKind::Asr => {
                 self.remember_asr_dir(id, &dir);
@@ -814,6 +822,16 @@ impl Settings {
 
     /// 解绑自定义目录：只删配置，不碰磁盘。
     pub fn reset_model_dir(&mut self, id: ModelId) {
+        if id == ModelId::SenseVoiceSmall {
+            let default = crate::model::default_sensevoice_model_dir();
+            self.model_dirs.remove(id.as_str());
+            self.asr_dirs.remove(id.as_str());
+            self.sensevoice_model_dir = default.clone();
+            if self.selected_asr_id() == id {
+                self.asr_model_dir = default;
+            }
+            return;
+        }
         match id.kind() {
             ModelKind::Asr => {
                 self.remember_model_dir(id, &resolve_model_dir(id.as_str()));
@@ -2555,5 +2573,30 @@ mod tests {
         // 用原生时间轴就不需要对交集，`nl` 回到可用列表里。
         s.fluid_native_timestamps = true;
         assert!(s.can_start_for("nl").is_ok(), "{:?}", s.can_start_for("nl"));
+    }
+
+    /// SenseVoice 自定义目录设置与重置在 `normalize()` 后不得被旧视图字段反向覆盖
+    /// （TLA+ `DownloadSettingsSetup::InvSenseVoiceDirPreserved`）。
+    #[test]
+    fn sensevoice_custom_dir_and_reset_survive_normalize() {
+        let custom = std::env::temp_dir().join("oneasr-custom-sensevoice-dir");
+        let mut s = Settings::default();
+        s.set_model_dir(ModelId::SenseVoiceSmall, custom.clone());
+        s.normalize();
+        assert_eq!(
+            s.model_dir(ModelId::SenseVoiceSmall),
+            custom,
+            "设置自定义 SenseVoice 目录后 normalize 不能把它清回默认"
+        );
+        assert_eq!(s.resolved_sensevoice_model_dir(), custom);
+
+        s.reset_model_dir(ModelId::SenseVoiceSmall);
+        s.normalize();
+        assert_ne!(
+            s.model_dir(ModelId::SenseVoiceSmall),
+            custom,
+            "重置 SenseVoice 目录后 normalize 不能把旧自定义路径复活"
+        );
+        assert!(!s.model_dir_is_custom(ModelId::SenseVoiceSmall));
     }
 }

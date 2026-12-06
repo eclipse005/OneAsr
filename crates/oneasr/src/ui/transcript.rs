@@ -340,8 +340,8 @@ fn script_action_specs(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Vec<Scri
             ScriptAction::Reread,
             t(L::TR_RELOAD),
             IconName::RefreshCw,
-            has_script,
-            if has_script {
+            can_edit,
+            if can_edit {
                 t(L::TR_RELOAD_TIP).to_owned()
             } else {
                 why_no_edit.to_owned()
@@ -351,9 +351,11 @@ fn script_action_specs(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Vec<Scri
             ScriptAction::Remove,
             t(L::TR_REMOVE),
             IconName::Trash,
-            has_script,
-            if has_script {
+            can_edit,
+            if can_edit {
                 t(L::TR_REMOVE_TIP).to_owned()
+            } else if locked {
+                t(L::WHY_LOCKED).to_owned()
             } else {
                 if task.is_none() {
                     t(L::WHY_NO_TASK)

@@ -128,10 +128,43 @@ impl HistoryState {
             .collect()
     }
 
-    pub(crate) fn prepare_delete_single(&mut self, id: &str) -> Option<Confirm> {
-        self.checked.clear();
-        self.checked.insert(id.to_owned());
-        self.prepare_delete_checked()
+    /// 单行删除确认：绝不预先清空用户的多选集合，点取消时原勾选状态原封不动
+    /// （TLA+ `HistoryMotionLifecycle::InvCancelDeletePreservesSelection`）。
+    pub(crate) fn prepare_delete_single(&self, id: &str) -> Option<Confirm> {
+        if !self.entries.iter().any(|entry| entry.id == id) {
+            return None;
+        }
+        Some(Confirm {
+            kind: ConfirmKind::DeleteHistory,
+            title: crate::i18n::history_delete_title(1),
+            body: crate::i18n::t(L::HISTORY_DELETE_DESC).to_owned(),
+            primary: crate::i18n::t(L::HISTORY_DELETE).to_owned(),
+            secondary: None,
+            cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
+            primary_danger: true,
+            secondary_danger: false,
+        })
+    }
+
+    pub(crate) fn delete_single_now(&mut self, id: &str) -> AppEffects {
+        let mut kept = Vec::new();
+        let mut removed = 0usize;
+        for entry in std::mem::take(&mut self.entries) {
+            if entry.id == id {
+                match crate::history::delete(&entry) {
+                    Ok(()) => removed += 1,
+                    Err(err) => {
+                        crate::crashlog::log_warn(format!("history delete: {err}"));
+                        kept.push(entry);
+                    }
+                }
+            } else {
+                kept.push(entry);
+            }
+        }
+        self.entries = kept;
+        self.checked.remove(id);
+        AppEffects::notice(Notice::info(crate::i18n::history_deleted(removed)))
     }
 
     pub(crate) fn prepare_delete_checked(&self) -> Option<Confirm> {
@@ -453,14 +486,14 @@ impl HistoryView {
         let Some(confirm) = self.state.prepare_delete_single(id) else {
             return;
         };
-        cx.emit(HistoryEvent::SyncChrome);
-        cx.notify();
         if window.has_active_dialog(cx) {
             return;
         }
+        let target_id = id.to_owned();
         let weak = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let weak = weak.clone();
+            let target_id = target_id.clone();
             alert
                 .confirm()
                 .title(confirm.title.clone())
@@ -469,8 +502,9 @@ impl HistoryView {
                 .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                 .cancel_text(confirm.cancel.clone())
                 .on_ok(move |_, _, cx| {
+                    let target_id = target_id.clone();
                     let _ = weak.update(cx, |this, cx| {
-                        let fx = this.state.delete_checked_now();
+                        let fx = this.state.delete_single_now(&target_id);
                         if let Some(notice) = fx.notice {
                             cx.emit(HistoryEvent::Notice(notice));
                         }
@@ -743,5 +777,27 @@ mod tests {
         let fx = st.begin_export();
         assert!(st.export().is_none());
         assert_eq!(fx.notice.as_ref().map(|n| n.kind), Some(NoticeKind::Warn));
+    }
+
+    /// 打开单行删除确认框时绝不能清空用户已有的多选勾选集合（TLA+ `InvCancelDeletePreservesSelection`）。
+    #[test]
+    fn single_delete_confirm_preserves_existing_multi_selection() {
+        let dir2 = std::env::temp_dir().join(format!("oneasr-hist-del-{}", std::process::id()));
+        std::fs::create_dir_all(&dir2).unwrap();
+        let mut e2 = entry("2", "访谈二", &["txt"]);
+        e2.dir = dir2.clone();
+        let mut st = HistoryState::from_entries(vec![entry("1", "会议一", &["srt"]), e2]);
+        st.toggle_checked("1", true);
+
+        assert!(st.prepare_delete_single("2").is_some());
+        assert!(
+            st.checked().contains("1") && !st.checked().contains("2"),
+            "仅仅打开单行删除弹窗绝不能破坏原有勾选"
+        );
+
+        let _ = st.delete_single_now("2");
+        assert!(st.checked().contains("1"), "确认删第 2 条后第 1 条勾选仍在");
+        assert_eq!(st.entries().len(), 1);
+        assert!(!dir2.exists(), "确认删除的目录应被真实删掉");
     }
 }

@@ -54,6 +54,10 @@ pub fn install() {
     }
 }
 
+pub fn is_installed() -> bool {
+    TRAY.with(|t| t.borrow().is_some())
+}
+
 pub fn set_tooltip(text: &str) {
     TRAY.with(|t| {
         let borrow = t.borrow();

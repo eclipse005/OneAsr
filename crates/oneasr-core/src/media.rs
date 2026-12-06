@@ -372,11 +372,23 @@ pub fn convert_to_16k_mono_wav_cancellable(
         std::fs::create_dir_all(parent)?;
     }
 
+    // 先写临时文件再原子改名：转换中途被取消或进程崩溃时，绝不在目标位置留下半截 WAV
+    // 导致下次断点续跑误判为已转码完成。
+    let tmp_wav = out_wav.with_extension("converting.wav");
+    let _ = std::fs::remove_file(&tmp_wav);
+
     if is_target_pcm_wav(input) {
         if same_file(input, out_wav) {
             return Ok(out_wav.to_path_buf());
         }
-        std::fs::copy(input, out_wav)?;
+        if let Err(err) = std::fs::copy(input, &tmp_wav) {
+            let _ = std::fs::remove_file(&tmp_wav);
+            return Err(err.into());
+        }
+        if let Err(err) = replace_file(&tmp_wav, out_wav) {
+            let _ = std::fs::remove_file(&tmp_wav);
+            return Err(err.into());
+        }
         return Ok(out_wav.to_path_buf());
     }
 
@@ -393,8 +405,15 @@ pub fn convert_to_16k_mono_wav_cancellable(
             "-c:a",
             "pcm_s16le",
         ])
-        .arg(out_wav);
-    run_ffmpeg_cancellable(&mut cmd, cancelled)?;
+        .arg(&tmp_wav);
+    if let Err(err) = run_ffmpeg_cancellable(&mut cmd, cancelled) {
+        let _ = std::fs::remove_file(&tmp_wav);
+        return Err(err);
+    }
+    if let Err(err) = replace_file(&tmp_wav, out_wav) {
+        let _ = std::fs::remove_file(&tmp_wav);
+        return Err(err.into());
+    }
     Ok(out_wav.to_path_buf())
 }
 
@@ -434,6 +453,17 @@ fn run_ffmpeg_cancellable(
         return Err(MediaError::FfmpegFailed(stderr.chars().take(500).collect()));
     }
     Ok(())
+}
+
+fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(_) if to.exists() => {
+            std::fs::remove_file(to)?;
+            std::fs::rename(from, to)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {

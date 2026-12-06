@@ -397,10 +397,22 @@ mod snapshot_tests {
     }
 }
 
+static NEXT_TASK_ID: AtomicU64 = AtomicU64::new(1);
+
 fn new_id() -> String {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let n = NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed);
     format!("t{n}")
+}
+
+/// 从 `index.json` 恢复历史行时把自增计数器推到最大已用编号之上，
+/// 防止重启后新增行拿到与已恢复行相同的 `tN` 造成 ID 冲突（TLA+ `InvNoIdCollision`）。
+pub(crate) fn bump_task_id_counter(restored_id: &str) {
+    if let Some(n) = restored_id
+        .strip_prefix('t')
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        NEXT_TASK_ID.fetch_max(n.saturating_add(1), Ordering::Relaxed);
+    }
 }
 
 pub(crate) fn format_bytes(n: u64) -> String {

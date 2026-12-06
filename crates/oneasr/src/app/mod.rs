@@ -278,6 +278,9 @@ pub(crate) struct OneAsrApp {
     pub(crate) progress_tween: Option<crate::design::motion::Tween>,
     /// 该补间所跟随的目标比例，None 表示这一趟还没有已知进度。
     pub(crate) progress_target: Option<f32>,
+    /// 该补间归属的任务 ID：换到下一条任务时直接清零重起，绝不倒退动画
+    /// （TLA+ `HistoryMotionLifecycle::InvNoBackwardsProgressOnNewJob`）。
+    pub(crate) progress_task_id: Option<String>,
 
     /// 上一次算给 `motion::set_reduce_motion` 的输入 `(settings.motion, 系统偏好)`。
     /// `apply_effects` 每轮都会调 `apply_motion_preference`，设置没变就不必再归一、
@@ -421,6 +424,7 @@ impl OneAsrApp {
             engine_menu: None,
             progress_tween: None,
             progress_target: None,
+            progress_task_id: None,
             motion_applied: None,
             tx,
             rx,
@@ -821,7 +825,11 @@ impl OneAsrApp {
                 };
 
                 let _ = this.update(cx, |this, cx| {
-                    let mut changed = this.queue.expire_undo(Instant::now());
+                    let now = Instant::now();
+                    let mut changed = this.queue.expire_undo(now);
+                    if this.queue.expire_clear_confirm(now) {
+                        changed = true;
+                    }
                     let transient = this
                         .notice
                         .as_ref()
@@ -898,6 +906,11 @@ impl OneAsrApp {
                     cx.notify();
                     return;
                 };
+                if let DirTarget::Model(id) = target
+                    && let Some(setup) = self.setup.as_mut()
+                {
+                    setup.errors.remove(id.as_str());
+                }
                 let fx = self.settings.apply_dir_pick(target, path);
                 self.apply_effects(fx, cx);
             }
@@ -1015,6 +1028,10 @@ impl OneAsrApp {
     /// - **只报数量**：一处时给名字（设置 / 热词 / 文稿名），多处时给条数，
     ///   不再「取第一条就算结论」。
     pub(crate) fn dirty_hint_text(&self, lang: oneasr_core::i18n::UiLang) -> Option<String> {
+        let parts = self.unsaved_parts();
+        if parts.is_empty() {
+            return None;
+        }
         let owned_here = match self.screen {
             crate::ui::Screen::Settings => self.settings.is_dirty(),
             crate::ui::Screen::Hotwords => self.hotwords.is_dirty(),
@@ -1025,8 +1042,11 @@ impl OneAsrApp {
                 .is_some_and(|s| s.dirty()),
             _ => false,
         };
-        if owned_here && self.unsaved_parts().len() <= 1 {
+        if owned_here && parts.len() <= 1 {
             return None;
+        }
+        if parts.len() > 1 {
+            return Some(crate::i18n::dirty_count_in(lang, parts.len()));
         }
         if self.settings.is_dirty() {
             return Some(crate::i18n::dirty_settings_in(lang));
@@ -1034,14 +1054,8 @@ impl OneAsrApp {
         if self.hotwords.is_dirty() {
             return Some(crate::i18n::dirty_hotwords_in(lang));
         }
-        let scripts = self.queue.dirty_script_names();
-        if scripts.len() > 1 {
-            return Some(crate::i18n::dirty_count_in(
-                lang,
-                self.unsaved_parts().len(),
-            ));
-        }
-        scripts
+        self.queue
+            .dirty_script_names()
             .first()
             .map(|name| crate::i18n::dirty_script_in(lang, name))
     }
@@ -1056,17 +1070,32 @@ impl OneAsrApp {
     }
 
     pub(crate) fn go_dirty_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_dirty() {
+        // 优先跳往「不是当前所在页」的脏目标，避免用户在设置页且热词也未保存时点「去处理」原地空转
+        // （TLA+ `DownloadSettingsSetup::InvGoDirtyTargetAlwaysNavigates`）。
+        if self.settings.is_dirty() && self.screen != crate::ui::Screen::Settings {
+            self.go_screen(crate::ui::Screen::Settings, window, cx);
+        } else if self.hotwords.is_dirty() && self.screen != crate::ui::Screen::Hotwords {
+            self.go_screen(crate::ui::Screen::Hotwords, window, cx);
+        } else if let Some((id, _)) = self.queue.first_dirty_script()
+            && (self.screen != crate::ui::Screen::Transcript
+                || self.queue.selected_id() != Some(id))
+        {
+            let id = id.to_owned();
+            self.queue.set_selected(Some(id));
+            self.go_screen(crate::ui::Screen::Transcript, window, cx);
+        } else if self.settings.is_dirty() {
             self.go_screen(crate::ui::Screen::Settings, window, cx);
         } else if self.hotwords.is_dirty() {
             self.go_screen(crate::ui::Screen::Hotwords, window, cx);
         } else if let Some((id, _)) = self.queue.first_dirty_script() {
-            self.queue.set_selected(Some(id.to_owned()));
+            let id = id.to_owned();
+            self.queue.set_selected(Some(id));
             self.go_screen(crate::ui::Screen::Transcript, window, cx);
         }
     }
 
     pub(crate) fn save_all_dirty(&mut self, cx: &mut Context<Self>) -> Result<usize, String> {
+        self.commit_transcript_line(cx);
         let mut saved = 0usize;
         let mut errors: Vec<String> = Vec::new();
         let mut sync_worker = false;
@@ -1142,16 +1171,25 @@ impl OneAsrApp {
         })
     }
 
+    pub(crate) fn cancel_downloads_on_quit(&mut self) {
+        self.downloads.cancel_all();
+    }
+
     fn apply_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>, kind: ConfirmKind) {
         match kind {
-            ConfirmKind::Quit { running } => {
+            ConfirmKind::Quit { running: _ } => {
+                // 确认时重查当前运行态，不信弹窗打开时的旧快照，并统一清理下载与托盘图标
+                // （TLA+ `DownloadSettingsSetup::InvQuitCleansTrayAndDownloads`）。
+                let running_now = self.runner.in_flight() || self.queue.has_running_or_queued();
                 if self.has_unsaved() {
                     match self.save_all_dirty(cx) {
                         Ok(_) => {
-                            if running {
+                            if running_now {
                                 self.runner.halt_run(&mut self.queue);
                                 self.queue.save_index();
                             }
+                            self.downloads.cancel_all();
+                            crate::tray::shutdown();
                             cx.quit();
                         }
                         Err(err) => {
@@ -1162,10 +1200,12 @@ impl OneAsrApp {
                         }
                     }
                 } else {
-                    if running {
+                    if running_now {
                         self.runner.halt_run(&mut self.queue);
                         self.queue.save_index();
                     }
+                    self.downloads.cancel_all();
+                    crate::tray::shutdown();
                     cx.quit();
                 }
             }
@@ -1181,6 +1221,8 @@ impl OneAsrApp {
     fn quit_discard(&mut self, cx: &mut Context<Self>) {
         self.runner.halt_run(&mut self.queue);
         self.queue.save_index();
+        self.downloads.cancel_all();
+        crate::tray::shutdown();
         cx.quit();
     }
 

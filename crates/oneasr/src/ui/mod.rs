@@ -193,6 +193,14 @@ impl OneAsrApp {
     /// 只有还在补间时才请求下一帧，避免空闲时空转。
     fn update_progress_tween(&mut self, window: &Window, cx: &App) {
         use crate::design::motion::Tween;
+        let current_task = self.running_task_id().map(str::to_owned);
+        if current_task != self.progress_task_id {
+            // 切换到另一条任务时直接丢弃旧补间，防止从上一条的 95% 倒退回新任务的 0%
+            // （TLA+ `HistoryMotionLifecycle::InvNoBackwardsProgressOnNewJob`）。
+            self.progress_tween = None;
+            self.progress_target = None;
+            self.progress_task_id = current_task;
+        }
         let target = self.progress_fraction();
         if target != self.progress_target {
             let now = cx.background_executor().now();

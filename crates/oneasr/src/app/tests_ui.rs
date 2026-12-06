@@ -3452,4 +3452,37 @@ mod tests {
             "中文文稿拖到最左应显示 0 字 · 1 行超长"
         );
     }
+
+    /// 设置与热词同时未保存且当前就在设置页时，底栏应报总条数，点「去处理」必须跳到另一处脏页
+    /// （TLA+ `DownloadSettingsSetup::InvGoDirtyTargetAlwaysNavigates`）。
+    #[gpui_kit::test]
+    fn go_dirty_target_navigates_away_from_current_dirty_screen(cx: &mut TestAppContext) {
+        use crate::ui::Screen;
+        use oneasr_core::i18n::UiLang;
+
+        let app = fresh_app(cx);
+        let handle = open_sized_window(cx, &app, 1280.0, 800.0);
+        cx.update_window(handle, |_, window, cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.go_screen(Screen::Settings, window, cx);
+                app.settings.mutate(|s| s.sound = !s.sound);
+                app.hotwords.add_group("测试组");
+
+                let hint = app.dirty_hint_text(UiLang::Zh);
+                assert_eq!(
+                    hint,
+                    Some(crate::i18n::dirty_count_in(UiLang::Zh, 2)),
+                    "两处未保存时底栏必须报条数而不是单报设置"
+                );
+                app.go_dirty_target(window, cx);
+                assert_eq!(
+                    app.screen,
+                    Screen::Hotwords,
+                    "已在设置页时点「去处理」必须跳到另一处未保存的热词页，不能原地空转"
+                );
+            });
+        })
+        .expect("check dirty target navigation");
+    }
 }

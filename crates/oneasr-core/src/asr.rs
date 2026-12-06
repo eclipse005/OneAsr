@@ -774,7 +774,9 @@ pub fn needs_alignment(settings: &Settings, export: &ProcessExportOptions) -> bo
 /// 也算「要」，只是不用外挂对齐模型。两者都只看同一个出口列表，不各写一份。
 fn wants_timed_output(settings: &Settings, export: &ProcessExportOptions) -> bool {
     settings.output_srt
+        || settings.output_vtt
         || settings.output_ass
+        || settings.output_json
         || export.words_json.is_some()
         || export.timeline_json
 }
@@ -888,10 +890,16 @@ impl<'a> Pipeline<'a> {
         work.add_stage_ms(AsrStage::Planning.key(), ms_of(t));
 
         self.cancel.check()?;
-        let done = work.committed_count(StageName::Chunk);
-        let hotword_contexts = self.stage_rough_transcribe(&conv, &vad, done)?;
+        let t = std::time::Instant::now();
+        let pending_chunks: Vec<usize> = (0..vad.chunks.len())
+            .filter(|&i| !work.is_committed(StageKey::chunk(i)))
+            .collect();
+        let hotword_contexts = self.stage_rough_transcribe(&conv, &vad, &pending_chunks)?;
+        if hotword_contexts.is_some() {
+            work.add_stage_ms(AsrStage::RoughTranscribing.key(), ms_of(t));
+        }
         self.cancel.check()?;
-        let asr = self.stage_transcribe_all(&conv, &vad, hotword_contexts.as_deref(), work)?;
+        let asr = self.stage_transcribe_all(&conv, &vad, hotword_contexts.as_ref(), work)?;
         let txt_body = self.txt_body(&asr);
         if !wants_timed_output(self.settings, &export) {
             let t = std::time::Instant::now();
@@ -1002,7 +1010,11 @@ impl<'a> Pipeline<'a> {
         transcript: &TranscriptInput,
         export: ProcessExportOptions,
     ) -> Result<PathBuf, AsrError> {
-        if !self.settings.output_srt && !self.settings.output_ass {
+        if !crate::settings::timed_output_selected(
+            self.settings.output_srt,
+            self.settings.output_vtt,
+            self.settings.output_ass,
+        ) {
             return Err(AsrError::TranscriptRequiresTimedOutput);
         }
         if transcript.text.trim().is_empty() {
@@ -1186,10 +1198,9 @@ impl<'a> Pipeline<'a> {
         &self,
         conv: &ConvertedAudio,
         vad: &VadPlan,
-        from: usize,
-    ) -> Result<Option<Vec<String>>, AsrError> {
-        let remaining: Vec<vad::Chunk> = vad.chunks.iter().skip(from).cloned().collect();
-        if remaining.is_empty() {
+        pending_indices: &[usize],
+    ) -> Result<Option<std::collections::HashMap<usize, String>>, AsrError> {
+        if pending_indices.is_empty() {
             return Ok(None);
         }
 
@@ -1214,9 +1225,12 @@ impl<'a> Pipeline<'a> {
             .provider
             .load_rough_asr()
             .map_err(|e| AsrError::LoadRoughAsr(e.message().to_string()))?;
-        let chunks: Vec<(f32, f32)> = remaining
+        let chunks: Vec<(f32, f32)> = pending_indices
             .iter()
-            .map(|chunk| (chunk.start, chunk.end))
+            .map(|&i| {
+                let chunk = &vad.chunks[i];
+                (chunk.start, chunk.end)
+            })
             .collect();
         let texts = rough
             .transcribe_chunks(&conv.wav_path, &chunks)
@@ -1224,15 +1238,19 @@ impl<'a> Pipeline<'a> {
         drop(rough);
 
         let top_k = run.top_k;
-        let contexts: Vec<String> = texts
+        // 按绝对 chunk 下标建表：即使续跑跳过前面已提交的分块，或批次乱序提交，
+        // 每块拿到的仍然是自己的热词上下文，不会整体错位。
+        let contexts: std::collections::HashMap<usize, String> = pending_indices
             .iter()
-            .map(|text| {
+            .copied()
+            .zip(texts.iter())
+            .map(|(chunk_idx, text)| {
                 let words: Vec<String> = index
                     .recall(text, top_k)
                     .into_iter()
                     .map(|(word, _score)| word)
                     .collect();
-                crate::hotword::context_line(&words)
+                (chunk_idx, crate::hotword::context_line(&words))
             })
             .collect();
         Ok(Some(contexts))
@@ -1242,7 +1260,7 @@ impl<'a> Pipeline<'a> {
         &self,
         conv: &ConvertedAudio,
         vad: &VadPlan,
-        hotword_contexts: Option<&[String]>,
+        hotword_contexts: Option<&std::collections::HashMap<usize, String>>,
         work: &mut WorkStore,
     ) -> Result<AsrOutput, AsrError> {
         self.emit(StageUpdate::new(AsrStage::LoadingAsr));
@@ -1354,7 +1372,7 @@ impl<'a> Pipeline<'a> {
                 wavs.push(path);
                 contexts.push(
                     hotword_contexts
-                        .and_then(|all| all.get(i))
+                        .and_then(|all| all.get(&i))
                         .map(String::as_str),
                 );
             }
@@ -2852,5 +2870,31 @@ mod tests {
         assert_eq!(materialize_group_size(2), 8);
         assert_eq!(materialize_group_size(4), 16);
         assert_eq!(materialize_group_size(16), 32);
+    }
+
+    /// VTT 与 JSON 输出都必须走带时间轴的管线出口，避免 `can_start()` 放行后运行期误报无输出格式
+    /// （TLA+ `WorkStorePipeline::InvFormatGateConsistent`）。
+    #[test]
+    fn vtt_and_json_require_timed_output_path() {
+        let export = ProcessExportOptions::default();
+        let vtt_only = Settings {
+            output_srt: false,
+            output_txt: false,
+            output_vtt: true,
+            output_ass: false,
+            output_json: false,
+            ..Settings::default()
+        };
+        assert!(wants_timed_output(&vtt_only, &export));
+
+        let json_and_txt = Settings {
+            output_srt: false,
+            output_txt: true,
+            output_vtt: false,
+            output_ass: false,
+            output_json: true,
+            ..Settings::default()
+        };
+        assert!(wants_timed_output(&json_and_txt, &export));
     }
 }

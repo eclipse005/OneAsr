@@ -23,6 +23,10 @@ fn model_dir_ready_cache() -> &'static Mutex<HashSet<(ModelRole, PathBuf)>> {
 }
 
 fn cached_ready_hit(role: ModelRole, canonical: &Path) -> bool {
+    if !canonical.is_dir() {
+        invalidate_model_check(canonical);
+        return false;
+    }
     match model_dir_ready_cache().lock() {
         Ok(guard) => guard.contains(&(role, canonical.to_path_buf())),
         Err(_) => false,
@@ -36,11 +40,21 @@ fn cached_ready_store(role: ModelRole, canonical: PathBuf) {
 }
 
 pub fn invalidate_model_check(model_dir: &Path) {
-    let Ok(canonical) = std::fs::canonicalize(model_dir) else {
-        return;
-    };
+    // 目录已经被删除时 canonicalize 会失败：仍须按原路径与「不存在即失效」清掉缓存，
+    // 防止删目录→重建空目录后继续命中旧的 Ready 缓存。
+    let canonical = std::fs::canonicalize(model_dir).ok();
     if let Ok(mut guard) = model_dir_ready_cache().lock() {
-        guard.retain(|(_, dir)| dir != &canonical);
+        guard.retain(|(_, dir)| {
+            if !dir.is_dir() {
+                return false;
+            }
+            if let Some(canon) = canonical.as_ref()
+                && dir == canon
+            {
+                return false;
+            }
+            dir != model_dir
+        });
     }
 }
 
@@ -501,5 +515,25 @@ mod tests {
         std::fs::write(dir.join("model.safetensors"), vec![0u8; 4096]).unwrap();
         check_asr_model_dir(&dir).expect("safetensors 布局照旧通过");
         assert!(resolve_nemo_file(&dir).is_err(), "没有 .nemo 就该报错");
+    }
+
+    /// 目录删除后调用 invalidate 再重建空目录，不能继续命中旧的 Ready 缓存
+    /// （TLA+ `WorkStorePipeline::InvModelCacheSound`）。
+    #[test]
+    fn invalidate_after_dir_deletion_prevents_false_ready_on_recreated_empty_dir() {
+        let tmp = TempDir::new("cache_delete_recreate");
+        let dir = tmp.with_file("my-qwen", "config.json", 4096);
+        std::fs::write(dir.join("tokenizer.json"), vec![0u8; 4096]).unwrap();
+        std::fs::write(dir.join("model.safetensors"), vec![0u8; 4096]).unwrap();
+        check_asr_model_dir(&dir).expect("首次校验应通过并写入缓存");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        invalidate_model_check(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert!(
+            check_asr_model_dir(&dir).is_err(),
+            "删掉并重建空目录后绝不能返回 Ready"
+        );
     }
 }
