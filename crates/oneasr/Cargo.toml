@@ -50,6 +50,9 @@ windows = { version = "0.62", default-features = false, features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
+    # shell::open_url: ShellExecuteW。URL 不能走 explorer 的命令行——它按
+    # MAX_PATH 截断，percent-encoded 的 issue URL 会被切在 `%XX` 中间。
+    "Win32_UI_Shell",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
 ] }

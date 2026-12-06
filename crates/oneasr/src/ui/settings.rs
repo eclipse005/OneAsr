@@ -332,12 +332,16 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 t(L::S_CONFIG_FILE),
                 div()
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .gap(px(space::S2))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_size(px(fs::META))
                             .text_color(ink.muted)
                             .child(config_path.display().to_string()),
@@ -358,12 +362,16 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 t(L::S_TASK_LOG),
                 div()
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .gap(px(space::S2))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_size(px(fs::META))
                             .text_color(ink.muted)
                             .child(crate::crashlog::log_path().display().to_string()),
@@ -401,24 +409,15 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .child(form_row(
                 &ink,
                 t(L::FEEDBACK),
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(space::S1))
-                    .child(
-                        btn::secondary("settings-feedback")
-                            .label(t(L::FEEDBACK_BUTTON))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.open_feedback(cx);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(420.0))
-                            .text_size(px(fs::META))
-                            .text_color(ink.muted)
-                            .child(t(L::TIP_FEEDBACK)),
-                    ),
+                // 只要一个按钮：说明文字不再堆在下面（会把控件撑出卡片右边界，
+                // 也把一行设置变成两块）。`form_row` 的控件列本来就左对齐、
+                // 不拉伸，按钮按自己的内容宽排。
+                btn::secondary("settings-feedback")
+                    .icon(IconName::ExternalLink)
+                    .label(t(L::FEEDBACK_BUTTON))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.open_feedback(cx);
+                    })),
             ))
             .child(form_row(
                 &ink,
@@ -496,12 +495,15 @@ fn section(
     title: &'static str,
     hint: &'static str,
     panel: impl IntoElement,
-) -> Stateful<Div> {
+) -> impl IntoElement {
     div()
         .id(ElementId::Name(format!("settings-block-{id}").into()))
         .role(Role::Section)
         .aria_label(title)
+        // UI 用例按 id 量卡片边界：任何一行控件都不许越过它。
+        .test_support()
         .w_full()
+        .min_w_0()
         .p(px(space::S4))
         .bg(ink.surface)
         .border_1()
@@ -526,12 +528,13 @@ fn section(
                         .child(hint),
                 ),
         )
-        .child(div().mt(px(space::S3)).child(panel))
+        .child(div().mt(px(space::S3)).min_w_0().child(panel))
 }
 
 fn form_row(ink: &Ink, label: &'static str, control: impl IntoElement) -> Div {
     div()
         .flex()
+        .min_w_0()
         .items_center()
         .gap(px(space::S6))
         .py(px(10.0))
@@ -677,6 +680,7 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         t(L::S_UPDATE),
         div()
             .flex()
+            .min_w_0()
             .items_center()
             .gap(px(space::S3))
             .child(
@@ -747,6 +751,7 @@ fn path_row_inner(
         label,
         div()
             .flex()
+            .min_w_0()
             .items_center()
             .gap(px(space::S2))
             .child(

@@ -2,7 +2,7 @@
 //!
 //! 只做两件事：写剪贴板、打开 URL（都走 [`AppEffects`]，不直接碰窗口）。不联网、
 //! 不带凭证 —— 项目本身没有后端也没有遥测，用户提交之前能看到（也能改）即将
-//! 发出去的每一个字。
+//! 发出去的每一个字。正文固定英文（`feedback::DEFAULT_ISSUE_LANG`），不跟随界面语言。
 
 use gpui_kit::Context;
 
@@ -25,8 +25,10 @@ impl OneAsrApp {
             .unwrap_or("")
             .trim_start_matches("cpu: ")
             .to_string();
-        let lang = oneasr_core::i18n::ui_lang();
-        let log = crate::feedback::latest_task_log(lang, &oneasr_core::paths::data_dir());
+        let log = crate::feedback::latest_task_log(
+            crate::feedback::DEFAULT_ISSUE_LANG,
+            &oneasr_core::paths::data_dir(),
+        );
         let settings = self.settings.current();
         let facts = crate::feedback::Facts {
             version: env!("CARGO_PKG_VERSION"),
@@ -38,7 +40,7 @@ impl OneAsrApp {
             os: &os,
             cpu: &cpu,
         };
-        let draft = crate::feedback::draft(lang, &facts, log.as_deref());
+        let draft = crate::feedback::issue_draft(&facts, log.as_deref());
         let mut effects = AppEffects::default();
         if draft.clipboard.is_empty() {
             effects = effects.with_notice(Notice::warn(t(L::FEEDBACK_NO_LOG)));

@@ -36,9 +36,72 @@ pub fn open_dir(dir: &Path) -> Result<(), String> {
 }
 
 pub fn open_url(url: &str) -> Result<(), String> {
+    match url_open_plan(host(), url) {
+        UrlPlan::Shell(target) => shell_execute(&target),
+        UrlPlan::Command(plan) => launch(plan, open_failed),
+    }
+}
+
+/// URL 的打开方式。
+///
+/// Windows 不能走 `explorer "<url>"` 这条命令行：explorer.exe 解析参数时按
+/// MAX_PATH（259）截断，而 issue URL 是 percent-encoded 的长串（预算 1800），
+/// 截断点常落在 `%XX` 的 `%` 后面，GitHub 收到畸形查询串直接回 400。
+/// 其余平台把 URL 作为**独立的进程参数**交给 `open` / `xdg-open`，不经 shell
+/// 解释，`&` `=` `?` 与 `%XX` 都原样到达。
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UrlPlan {
+    /// 交给 Shell（Windows 上是 `ShellExecuteW`），URL 不经过命令行。
+    Shell(String),
+    /// 依次尝试的命令行，每个元素是一整个 argv。
+    Command(Vec<Vec<OsString>>),
+}
+
+fn url_open_plan(platform: Platform, url: &str) -> UrlPlan {
+    match platform {
+        Platform::Windows => UrlPlan::Shell(url.to_owned()),
+        Platform::MacOs | Platform::Linux => {
+            UrlPlan::Command(open_target_plan(platform, OsStr::new(url)))
+        }
+    }
+}
+
+/// Windows：把 URL 原样交给 Shell。`ShellExecuteW` 直接收宽字符指针，
+/// 不经过 `CreateProcess` 的命令行解析（gpui 平台后端的 `open_target` 也是这一个
+/// 调用）；`INTERNET_MAX_URL_LENGTH`（2083）也在 [`crate::feedback`] 的
+/// `URL_BUDGET`（1800）之上。
+#[cfg(windows)]
+fn shell_execute(url: &str) -> Result<(), String> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{HSTRING, w};
+
+    let opened = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(url),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    // 返回值 <= 32 才是错误码，成功时是大于 32 的 HINSTANCE。
+    if opened.0 as isize <= 32 {
+        Err(open_failed(&std::io::Error::last_os_error()))
+    } else {
+        Ok(())
+    }
+}
+
+/// 非 Windows 不会走到这里（[`url_open_plan`] 只在 Windows 上给 `Shell`）。
+/// 保留一个真实实现而不是 `unreachable!()`：万一被走到，按平台惯例打开比崩掉有用。
+#[cfg(not(windows))]
+fn shell_execute(url: &str) -> Result<(), String> {
     launch(open_target_plan(host(), OsStr::new(url)), open_failed)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Platform {
     Windows,
     MacOs,
@@ -346,6 +409,58 @@ mod tests {
                 format!("/select,\"{}\"", file.display()).as_str()
             ]
         );
+    }
+
+    /// Windows 上的 URL 不能走 `explorer` 的命令行：explorer.exe 在 MAX_PATH
+    /// （259）处截断参数，percent-encoded 的 issue URL 会被切在 `%XX` 中间
+    /// （GitHub 回 400）。这里断言 Windows 的计划里**根本没有命令行**。
+    #[test]
+    fn windows_hands_long_urls_to_the_shell_not_to_explorer() {
+        let url = long_url();
+        assert!(
+            url.len() > 259,
+            "样本必须超过 explorer 的截断点：{}",
+            url.len()
+        );
+        assert_eq!(
+            url_open_plan(Platform::Windows, &url),
+            UrlPlan::Shell(url.clone()),
+            "Windows 必须把 URL 原样交给 ShellExecuteW"
+        );
+    }
+
+    /// macOS / Linux 把 URL 当成**一个**进程参数传下去：不经 shell 解释，
+    /// `&`、`=`、`?` 和 `%XX` 都原样到达，也不会被命令行截断。
+    #[test]
+    fn macos_and_linux_pass_the_whole_url_as_a_single_argument() {
+        let url = long_url();
+        for (platform, program) in [
+            (Platform::MacOs, "/usr/bin/open"),
+            (Platform::Linux, "xdg-open"),
+        ] {
+            let UrlPlan::Command(plan) = url_open_plan(platform, &url) else {
+                panic!("{platform:?} 应该走命令行");
+            };
+            assert_eq!(plan[0][0], program, "{platform:?} 的第一个候选");
+            assert_eq!(
+                plan[0].last(),
+                Some(&OsString::from(url.clone())),
+                "{platform:?} 必须收到完整 URL"
+            );
+            assert!(
+                plan.iter().flatten().all(|arg| arg != "explorer"),
+                "{platform:?} 不该调用 explorer"
+            );
+        }
+    }
+
+    /// 1800 字符的 issue 风格 URL：尾部是 `%XX` 转义，专门用来抓「切在 `%` 后」。
+    fn long_url() -> String {
+        let mut url = String::from("https://github.com/eclipse005/OneAsr/issues/new?title=t&body=");
+        while url.len() < 1800 {
+            url.push_str("%E4%B8%AD");
+        }
+        url
     }
 
     #[test]

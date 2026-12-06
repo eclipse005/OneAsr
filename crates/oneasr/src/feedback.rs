@@ -7,6 +7,9 @@
 //! 为什么日志不进 URL：Windows 用 `ShellExecute` 打开长 URL，部分环境会截断，
 //! 所以按 [`URL_BUDGET`] 设计；而真实任务日志有十几 KB，放不进去。于是拆成
 //! 「摘要进正文 + 完整日志进剪贴板」，正文末尾留一行提示让用户 Ctrl+V。
+//!
+//! 预填正文固定英文（[`DEFAULT_ISSUE_LANG`]），不跟随界面语言：公开仓库默认用
+//! 英文交流，而且 ASCII 正文 percent-encode 后不会膨胀成中文那样每个字 9 个字符。
 
 use oneasr_core::i18n::UiLang;
 
@@ -15,6 +18,12 @@ const ISSUE_NEW: &str = "https://github.com/eclipse005/OneAsr/issues/new";
 
 /// URL 预算（字符）。留出余量给不同浏览器/外壳的截断行为；构造时断言。
 const URL_BUDGET: usize = 1800;
+
+/// 预填 issue 的语言：**固定英文，不跟随界面语言**。
+///
+/// 公开仓库默认用英文交流；正文几乎全是 ASCII，percent-encode 后不会像中文那样
+/// 每个字膨胀成 9 个字符（`%E4%B8%AD`），整条 URL 更容易原样送进浏览器。
+pub(crate) const DEFAULT_ISSUE_LANG: UiLang = UiLang::En;
 
 /// 拼一条 issue 需要的全部事实。都是短字符串，不含路径（调用方负责只用 id/名字）。
 pub(crate) struct Facts<'a> {
@@ -57,6 +66,12 @@ pub(crate) fn draft(lang: UiLang, facts: &Facts<'_>, log: Option<&str>) -> Draft
         body,
         clipboard: log.unwrap_or_default().to_string(),
     }
+}
+
+/// [`crate::app::OneAsrApp::open_feedback`] 用的草稿：语言固定为 [`DEFAULT_ISSUE_LANG`]。
+/// [`draft`] 保留显式语言参数，想按界面语言或别的语言出稿时仍可直接调用它。
+pub(crate) fn issue_draft(facts: &Facts<'_>, log: Option<&str>) -> Draft {
+    draft(DEFAULT_ISSUE_LANG, facts, log)
 }
 
 fn body_text(lang: UiLang, facts: &Facts<'_>, has_log: bool) -> String {
@@ -256,6 +271,44 @@ mod tests {
         let d = draft(UiLang::Zh, &facts(), None);
         assert!(d.body.contains("oneasr-task-"), "{}", d.body);
         assert!(d.clipboard.is_empty());
+    }
+
+    /// 预填 issue 固定英文：界面是中文时，标题与正文也不能跟着变成中文。
+    /// 公开仓库默认用英文交流，ASCII 正文也不会被 percent-encode 撑成三倍。
+    #[test]
+    fn the_issue_draft_is_english_even_when_the_ui_is_chinese() {
+        let previous = oneasr_core::i18n::ui_lang();
+        oneasr_core::i18n::set_ui_lang(UiLang::Zh);
+
+        let sample = facts();
+        let d = issue_draft(&sample, Some("some log"));
+        let title = format!(
+            "{} / {} / (one line: what went wrong)",
+            sample.version, sample.backend
+        );
+        assert!(d.url.contains(&encode(&title)), "标题必须是英文：{}", d.url);
+        for marker in [
+            "**Version**",
+            "**Backend**",
+            "**Steps to reproduce**",
+            "**Logs**",
+        ] {
+            assert!(d.body.contains(marker), "缺 {marker}：{}", d.body);
+        }
+        assert!(
+            !d.body
+                .chars()
+                .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "正文不该有中文：{}",
+            d.body
+        );
+        assert_ne!(
+            d.url,
+            draft(UiLang::Zh, &sample, Some("some log")).url,
+            "不能回退成跟随界面语言"
+        );
+
+        oneasr_core::i18n::set_ui_lang(previous);
     }
 
     /// 超长正文被截断，且截断点不会切碎 `%XX`、也不会切在多字节字符中间。

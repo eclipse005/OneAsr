@@ -1034,6 +1034,90 @@ mod tests {
         .expect("render compact settings");
     }
 
+    /// Wide 两列时每张卡片只有约 600 px：220 px 标签 + 间距 + 内边距之后，控件列
+    /// 只剩 330 px 左右。反馈行曾经在按钮下面垫一段 `max_w(420)` 的说明文字，把
+    /// 「打开 issue 页」撑到 420 px 并越过卡片右边界（1920×1080 实测）；同一类
+    /// 问题也藏在带长路径的行里（`flex_1` 的子项没有 `min_w_0` 就不肯缩）。
+    ///
+    /// 一次守三件事：三张卡片里的每个已观测控件都落在卡片边界内；卡片本身落在
+    /// 滚动区内；反馈行只有一个按钮（下面不再有说明文字）。Wide 与 Compact
+    /// 两个视口都跑，同一个不变式两端都要成立。
+    #[gpui_kit::test]
+    fn settings_cards_keep_every_row_inside_the_border(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Settings;
+                cx.notify();
+            });
+        });
+
+        // 1920×1080 是用户报告溢出时的视口（两列），1180×760 是默认窗宽
+        // （单列，用户说的「正常宽度」），880×560 是最小窗宽。
+        for (width, height) in [(1920.0, 1080.0), (1180.0, 760.0), (880.0, 560.0)] {
+            let handle = open_sized_window(cx, &app, width, height);
+            cx.update_window(handle, |_, window, cx| {
+                window.resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)));
+                window.render_frame(cx);
+                assert_settings_cards_inside_the_border(window);
+            })
+            .expect("render settings");
+        }
+    }
+
+    /// 设置页三张卡片的边界断言（Wide / Compact 共用）。
+    fn assert_settings_cards_inside_the_border(window: &mut gpui_kit::Window) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let right_of = |bounds: gpui_kit::Bounds<gpui_kit::Pixels>| {
+            f32::from(bounds.origin.x) + f32::from(bounds.size.width)
+        };
+        let scroll = window.find("settings-scroll").bounds();
+        for id in [
+            "settings-block-general",
+            "settings-block-output",
+            "settings-block-system",
+        ] {
+            let card = window.find(id).bounds();
+            assert!(
+                f32::from(card.origin.x) >= f32::from(scroll.origin.x) - 0.5
+                    && right_of(card) <= right_of(scroll) + 0.5,
+                "{id} 自己越过了滚动区边界：{card:?} / {scroll:?}"
+            );
+            let card_left = f32::from(card.origin.x);
+            let card_right = right_of(card);
+            for element in window.within(id).elements() {
+                let bounds = element.bounds();
+                assert!(
+                    f32::from(bounds.origin.x) >= card_left - 0.5
+                        && right_of(bounds) <= card_right + 0.5,
+                    "{id} 里的控件越过卡片边界：{:?} at {bounds:?}",
+                    element.path()
+                );
+            }
+        }
+
+        // 反馈按钮按自己的文案排，不是整列宽的一条。
+        let feedback = window.find("settings-feedback").bounds();
+        assert!(
+            f32::from(feedback.size.width) <= 260.0,
+            "「打开 issue 页」必须贴合文案，不能拉伸成整列：{feedback:?}"
+        );
+
+        // 按钮下面不再有说明文字：反馈行只能是单行，与下一行之间只有
+        // 两行的 10 px 纵向内边距 + 1 px 分隔线（约 21 px）。
+        let reset = window.find("settings-reset").bounds();
+        let gap = f32::from(reset.origin.y)
+            - (f32::from(feedback.origin.y) + f32::from(feedback.size.height));
+        assert!(
+            gap <= 30.0,
+            "反馈行下面多了内容（说明文字又回来了？）：与下一行相距 {gap} px"
+        );
+    }
+
     #[gpui_kit::test]
     fn setup_eu_language_picks_fluid_and_skips_aligner_step(cx: &mut TestAppContext) {
         use oneasr_core::ModelId;
