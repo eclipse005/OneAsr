@@ -249,6 +249,10 @@ impl StagedTranscript {
         self.stats.lines
     }
 
+    pub fn is_spaced(&self) -> bool {
+        self.stats.spaced
+    }
+
     pub fn speech_rate(&self, audio_seconds: f64) -> Option<oneasr_core::transcript::SpeechRate> {
         self.stats.rate(audio_seconds)
     }

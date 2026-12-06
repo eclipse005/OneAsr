@@ -3370,4 +3370,86 @@ mod tests {
         })
         .expect("inspect the more menu");
     }
+
+    /// 宽屏右侧检查器的四个次级按钮必须并排在同一行，且中文文稿在 `en`/`auto` 任务语言下
+    /// 仍按字步进并允许拖到最左边缘（0 字）。
+    #[gpui_kit::test]
+    fn transcript_inspector_tools_share_one_row_and_guide_reaches_zero(cx: &mut TestAppContext) {
+        use crate::ui::transcript::{guide_unit, snapped_guide_offset};
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("inspector-tools.wav");
+        std::fs::write(&media, b"stub").ok();
+        let script = dir.join("inspector-tools.txt");
+        std::fs::write(&script, "预计投资总额达到375亿。\n").ok();
+        clear_rows(cx, &app);
+        pin_row_controls_settings(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                // 故意留成 English：中文文稿依然要按「字」计，不能按「词」算成 0 行超长。
+                app.queue.find_task_mut(&id).expect("row").language = "en".to_owned();
+                app.attach_transcript(&id, script, cx);
+                app.screen = crate::ui::Screen::Transcript;
+                app.select(&id, cx);
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let ids = ["tr-smart", "tr-polish", "tr-reread", "tr-remove"];
+            let rects: Vec<_> = ids
+                .iter()
+                .map(|btn_id| window.within("transcript-inspector").find(*btn_id).bounds())
+                .collect();
+            let first_y = f32::from(rects[0].origin.y);
+            for (idx, rect) in rects.iter().enumerate() {
+                assert!(
+                    (f32::from(rect.origin.y) - first_y).abs() <= 1.0,
+                    "检查器四个按钮必须并排在同一行：第 {idx} 个 y={:?} vs 第 0 个 y={first_y}",
+                    rect.origin.y
+                );
+                if idx > 0 {
+                    assert!(
+                        rect.origin.x > rects[idx - 1].origin.x,
+                        "四个按钮必须从左到右排列"
+                    );
+                }
+            }
+        })
+        .expect("check inspector tool row");
+
+        // 参考线往最左拖：能到 0 字，不再卡在 3。
+        let unit = guide_unit(true);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.start_guide_drag(10.0 * unit, 200.0, unit, cx);
+                app.move_guide_drag(true, 0.0, snapped_guide_offset, cx);
+            });
+        });
+        let readout = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .find("transcript-guide-readout")
+                    .label()
+                    .map(str::to_owned)
+            })
+            .expect("read zero readout");
+        let expected = crate::i18n::guide_readout(0, 1, true, oneasr_core::i18n::ui_lang());
+        assert_eq!(
+            readout,
+            Some(expected),
+            "中文文稿拖到最左应显示 0 字 · 1 行超长"
+        );
+    }
 }

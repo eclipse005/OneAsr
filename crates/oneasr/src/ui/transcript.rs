@@ -157,11 +157,54 @@ pub fn actions(app: &OneAsrApp, width: layout::Width, cx: &mut Context<OneAsrApp
 }
 
 fn inspector_actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let specs = script_action_specs(app, cx);
+    let save = specs.iter().find(|spec| spec.action == ScriptAction::Save);
+    let secondary: Vec<&ScriptActionSpec> = specs
+        .iter()
+        .filter(|spec| spec.action != ScriptAction::Save)
+        .collect();
+
     div()
         .flex()
         .flex_col()
         .gap(px(space::S2))
-        .children(script_action_specs(app, cx).iter().map(spec_button))
+        .children(save.map(inspector_save_button))
+        .child(
+            // 四个次级动作并排成一行（与上方「保存文稿」等宽），不再一排一个图标竖着挂在左边。
+            div()
+                .id("transcript-inspector-tools")
+                .test_support()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .children(secondary.into_iter().map(inspector_tool_button)),
+        )
+        .into_any_element()
+}
+
+fn inspector_save_button(spec: &ScriptActionSpec) -> AnyElement {
+    let handler = spec.handler.clone();
+    btn::primary(spec.action.element_id())
+        .w_full()
+        .icon(spec.icon)
+        .label(spec.label)
+        .accessibility_label(spec.label)
+        .tooltip(spec.why.clone())
+        .disabled(!spec.enabled)
+        .on_click(move |e, w, cx| (*handler)(e, w, cx))
+        .into_any_element()
+}
+
+fn inspector_tool_button(spec: &ScriptActionSpec) -> AnyElement {
+    let handler = spec.handler.clone();
+    btn::secondary(spec.action.element_id())
+        .flex_1()
+        .icon(spec.icon)
+        .accessibility_label(spec.label)
+        .tooltip(spec.why.clone())
+        .disabled(!spec.enabled)
+        .on_click(move |e, w, cx| (*handler)(e, w, cx))
         .into_any_element()
 }
 
@@ -385,6 +428,30 @@ const GUIDE_GRAB_PX: f32 = 6.0;
 /// 参考线读数的最大宽度：它只是一句「18 字 · 7 行超长」，比这更长的是题外话。
 const READOUT_MAX_W: f32 = 220.0;
 
+/// 英文/拉丁语系每个词的平均半角字符数（与 `sentence_boundary::profile::latin_char_limit_for` 同源）。
+const LATIN_CHARS_PER_WORD: f32 = 5.5;
+
+/// 按文稿实际文字体系校准行长预算：
+/// 任务语言设成 `auto`（或默认英文却挂了中文文稿）时，不能把中文按空格分「词」算——
+/// 那样既会把整句中文算成 1 词（0 行超长），也会让参考线步进落到汉字中间。
+pub(crate) fn budget_for_transcript(
+    preset: &str,
+    task_language: &str,
+    staged: &StagedTranscript,
+) -> oneasr_core::sentence_boundary::SubtitleLineBudget {
+    let budget = oneasr_core::sentence_boundary::subtitle_line_budget(preset, task_language);
+    if staged.char_count() == 0 {
+        return budget;
+    }
+    if !budget.char_based && !staged.is_spaced() {
+        oneasr_core::sentence_boundary::subtitle_line_budget(preset, "zh")
+    } else if budget.char_based && staged.is_spaced() {
+        oneasr_core::sentence_boundary::subtitle_line_budget(preset, "en")
+    } else {
+        budget
+    }
+}
+
 pub(crate) fn guide_offset(limit_chars: f32, char_based: bool) -> f32 {
     let em = fs::BODY;
     limit_chars * if char_based { em } else { em * 0.5 }
@@ -394,26 +461,21 @@ pub(crate) fn guide_offset(limit_chars: f32, char_based: bool) -> f32 {
 ///
 /// 窗口变窄（或从宽屏拖过来）时，之前拖到的位置可能已经在卡片右边之外：线整根
 /// 消失，读数也翻到左边看不见，用户既看不到当前长度，也没有东西可以拖回来。
+/// 左端允许一直拖到正文起点（`0.0`），不加人为下限。
 /// 宽度还没测到（首帧 `content_w == 0`）时不猜，保留原值。
-pub(crate) fn clamped_guide_offset(raw: f32, unit: f32, content_w: f32) -> f32 {
-    let unit = if unit.is_finite() && unit > 0.0 {
-        unit
-    } else {
-        fs::BODY
-    };
-    let min = unit * 3.0;
+pub(crate) fn clamped_guide_offset(raw: f32, _unit: f32, content_w: f32) -> f32 {
     if content_w <= 0.0 {
-        return raw.max(min);
+        return raw.max(0.0);
     }
-    let max = (content_w - TEXT_COLUMN_LEFT - space::S4).max(min);
-    raw.clamp(min, max)
+    let max = (content_w - TEXT_COLUMN_LEFT - space::S4).max(0.0);
+    raw.clamp(0.0, max)
 }
 
 pub(crate) fn snapped_guide_offset(raw: f32, unit: f32) -> f32 {
     if unit.is_nan() || unit <= 0.0 {
-        return raw.clamp(fs::BODY * 3.0, fs::BODY * 160.0);
+        return raw.clamp(0.0, fs::BODY * 160.0);
     }
-    let clamped = raw.clamp(unit * 3.0, unit * 160.0);
+    let clamped = raw.clamp(0.0, unit * 160.0);
     (clamped / unit).round() * unit
 }
 
@@ -451,9 +513,10 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         return empty_state(cx, Some(task.id.clone()));
     };
 
-    let budget = oneasr_core::sentence_boundary::subtitle_line_budget(
+    let budget = budget_for_transcript(
         &app.settings().subtitle_length_preset,
         &task.language,
+        staged,
     );
     let guide_x = app
         .transcript_guide()
@@ -981,8 +1044,15 @@ fn inspector_section(label: &str, value: String, ink: &crate::design::Ink) -> Di
         )
 }
 
+/// 参考线每一格的像素步长：
+/// 中日韩按 1 个全角汉字（`1em`），拉丁语系按 1 个词（`5.5 × 0.5em`），
+/// 保证拖动步进与表头读数（N 字 / N 词）一一对应，不会把线卡在汉字中间。
 pub(crate) fn guide_unit(char_based: bool) -> f32 {
-    if char_based { fs::BODY } else { fs::BODY * 0.5 }
+    if char_based {
+        fs::BODY
+    } else {
+        fs::BODY * 0.5 * LATIN_CHARS_PER_WORD
+    }
 }
 
 /// 拖动参考线时钉在它顶端附近的读数：绝对定位，不占布局层。
@@ -1149,14 +1219,52 @@ mod tests {
 
     #[test]
     fn guide_unit_matches_the_default_offsets_step() {
-        assert_eq!(guide_unit(true), fs::BODY, "中日韩 1em");
-        assert_eq!(guide_unit(false), fs::BODY * 0.5, "拉丁 0.5em");
+        assert_eq!(guide_unit(true), fs::BODY, "中日韩 1em（1 字）");
+        assert_eq!(
+            guide_unit(false),
+            fs::BODY * 0.5 * super::LATIN_CHARS_PER_WORD,
+            "拉丁 1 词（5.5 × 0.5em）"
+        );
 
         assert_eq!(guide_offset(1.0, true), guide_unit(true));
-        assert_eq!(guide_offset(1.0, false), guide_unit(false));
-
         assert_eq!(guide_offset(22.0, true), 22.0 * guide_unit(true));
-        assert_eq!(guide_offset(88.0, false), 88.0 * guide_unit(false));
+        // 英文标准预设 16 词 = 88 半角字符，除以 1 词步长正好还原成 16 词。
+        assert_eq!(guide_offset(88.0, false), 16.0 * guide_unit(false));
+    }
+
+    #[test]
+    fn budget_follows_actual_script_when_task_language_mismatches() {
+        use crate::app::task::StagedTranscript;
+        use oneasr_core::transcript::{Transcript, TranscriptKind};
+
+        let zh_staged = StagedTranscript::from_core(
+            &Transcript {
+                text: "预计投资总额达到375亿。\n自2011年转型以来，华谊".into(),
+                kind: TranscriptKind::Plain,
+                original: String::new(),
+                encoding: None,
+            },
+            None,
+        );
+        // 任务语言为 auto 或 en 但实际文稿是中文时，必须按字计，不能按词算成 0 行超长。
+        for lang in ["auto", "en"] {
+            let b = super::budget_for_transcript("standard", lang, &zh_staged);
+            assert!(b.char_based, "lang={lang} 下中文文稿必须按字计");
+            assert_eq!(b.limit, 22);
+        }
+
+        let en_staged = StagedTranscript::from_core(
+            &Transcript {
+                text: "This is an English subtitle line with enough words.".into(),
+                kind: TranscriptKind::Plain,
+                original: String::new(),
+                encoding: None,
+            },
+            None,
+        );
+        let b = super::budget_for_transcript("standard", "zh", &en_staged);
+        assert!(!b.char_based, "英文文稿应按词计");
+        assert_eq!(b.limit, 16);
     }
 
     #[test]
@@ -1172,9 +1280,12 @@ mod tests {
     #[test]
     fn snapping_keeps_the_guide_inside_the_text_column() {
         let unit = fs::BODY;
-        assert_eq!(snapped_guide_offset(-10_000.0, unit), unit * 3.0);
+        // 允许一直拖到最左边缘（0 字 / 0 词），不再卡在 3 格。
+        assert_eq!(snapped_guide_offset(-10_000.0, unit), 0.0);
+        assert_eq!(snapped_guide_offset(0.0, unit), 0.0);
+        assert_eq!(snapped_guide_offset(unit, unit), unit);
         assert_eq!(snapped_guide_offset(10_000.0, unit), unit * 160.0);
-        assert_eq!(snapped_guide_offset(-10_000.0, 0.0), fs::BODY * 3.0);
+        assert_eq!(snapped_guide_offset(-10_000.0, 0.0), 0.0);
     }
 
     #[test]
@@ -1186,8 +1297,9 @@ mod tests {
         let pulled = clamped_guide_offset(700.0, unit, 400.0);
         assert_eq!(pulled, 400.0 - super::TEXT_COLUMN_LEFT - space::S4);
         assert!(pulled < 700.0);
-        // 再窄也不能把线推到正文左边之外：下限仍是 3 个字宽。
-        assert_eq!(clamped_guide_offset(0.0, unit, 10.0), unit * 3.0);
+        // 左端允许贴到 0，不会强推到 3 格。
+        assert_eq!(clamped_guide_offset(0.0, unit, 10.0), 0.0);
+        assert_eq!(clamped_guide_offset(-20.0, unit, 900.0), 0.0);
         // 宽度还没测到：不猜，保留原值（首帧不能把线突然拽回起点）。
         assert_eq!(clamped_guide_offset(700.0, unit, 0.0), 700.0);
     }
