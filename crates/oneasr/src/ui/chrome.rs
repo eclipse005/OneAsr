@@ -39,16 +39,20 @@ pub fn titlebar(cx: &App) -> impl IntoElement {
 }
 
 fn product_mark(ink: &Ink) -> Div {
-    // 标题栏是浅底，不再套色块。1 用正文色，比例跟 app icon 一致。
-    const TILE: f32 = 20.0;
-    const K: f32 = TILE / 256.0 * 0.853;
-    const OX: f32 = 21.38 * TILE / 256.0;
-    const OY: f32 = 18.81 * TILE / 256.0;
+    // 与 `scripts/gen-app-icon.py` 同一个字形：竖笔 + 顶部旗 + 底部横线
+    // （256 canvas 上的 x 38..212 / y 40..204）。
+    //
+    // 容器取**字形自己的包围盒**，不留 256 canvas 的空白：以前容器是 20×20、
+    // 图形只占 14×13.6 且偏左上，在标题栏里看着像一枚没读完的小角标。
+    // 现在高 18px、宽约 19px，与 14px 字重 600 的「OneAsr」同一条光学中线。
+    const H: f32 = 18.0;
+    const K: f32 = H / 164.0;
+    const W: f32 = 174.0 * K;
     let part = |x0: f32, y0: f32, x1: f32, y1: f32, r: f32| {
         div()
             .absolute()
-            .left(px(OX + x0 * K))
-            .top(px(OY + y0 * K))
+            .left(px((x0 - 38.0) * K))
+            .top(px((y0 - 40.0) * K))
             .w(px((x1 - x0) * K))
             .h(px((y1 - y0) * K))
             .rounded(px(r * K))
@@ -58,19 +62,18 @@ fn product_mark(ink: &Ink) -> Div {
     div()
         .flex()
         .items_center()
-        .gap(px(space::S1))
+        .gap(px(space::S2))
         .child(
             div()
                 .relative()
-                .w(px(TILE))
-                .h(px(TILE))
+                .w(px(W))
+                .h(px(H))
                 .child(part(82.0, 40.0, 128.0, 204.0, 8.0))
                 .child(part(38.0, 40.0, 128.0, 80.0, 14.0))
                 .child(part(38.0, 176.0, 212.0, 204.0, 14.0)),
         )
         .child(
             div()
-                .pl(px(space::S2))
                 .text_size(px(fs::BODY))
                 .font_weight(FontWeight(600.0))
                 .text_color(ink.fg)

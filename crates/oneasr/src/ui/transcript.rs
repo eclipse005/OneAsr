@@ -6,6 +6,7 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, Sizable};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
@@ -389,6 +390,25 @@ pub(crate) fn guide_offset(limit_chars: f32, char_based: bool) -> f32 {
     limit_chars * if char_based { em } else { em * 0.5 }
 }
 
+/// 把参考线夹回正文卡片里。
+///
+/// 窗口变窄（或从宽屏拖过来）时，之前拖到的位置可能已经在卡片右边之外：线整根
+/// 消失，读数也翻到左边看不见，用户既看不到当前长度，也没有东西可以拖回来。
+/// 宽度还没测到（首帧 `content_w == 0`）时不猜，保留原值。
+pub(crate) fn clamped_guide_offset(raw: f32, unit: f32, content_w: f32) -> f32 {
+    let unit = if unit.is_finite() && unit > 0.0 {
+        unit
+    } else {
+        fs::BODY
+    };
+    let min = unit * 3.0;
+    if content_w <= 0.0 {
+        return raw.max(min);
+    }
+    let max = (content_w - TEXT_COLUMN_LEFT - space::S4).max(min);
+    raw.clamp(min, max)
+}
+
 pub(crate) fn snapped_guide_offset(raw: f32, unit: f32) -> f32 {
     if unit.is_nan() || unit <= 0.0 {
         return raw.clamp(fs::BODY * 3.0, fs::BODY * 160.0);
@@ -443,16 +463,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .iter()
         .filter(|line| line_exceeds_budget(line, budget))
         .count();
-    let drag = app.is_dragging_guide();
-    // 拖动时参考线本身就是「这一行允许多长」，读数随吸附后的位置实时变。
-    let readout = drag.then(|| {
-        let units = (guide_x / guide_unit(budget.char_based)).round().max(0.0) as usize;
-        let over = lines
-            .iter()
-            .filter(|line| line_units(line, budget.char_based) > units)
-            .count();
-        i18n::guide_readout(units, over, budget.char_based, oneasr_core::i18n::ui_lang())
-    });
     // 读数的位置靠正文的实际宽度算。测而不算：内边距、检查器面板宽度这些布局
     // 常量一改，从视口宽度减出来的数字就会跟实际错位，读数会提前或延后越界。
     let body_width = window
@@ -463,6 +473,19 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         )
         .read(cx)
         .clone();
+    // 窗口变窄后，上次拖到的位置可能已经落在卡片外面：线会整根消失，
+    // 既看不见当前长度，也没有东西可以再拖回来。
+    let guide_x = clamped_guide_offset(guide_x, guide_unit(budget.char_based), body_width.get());
+    let drag = app.is_dragging_guide();
+    // 拖动与悬停时参考线本身就是「这一行允许多长」，读数随吸附后的位置实时变。
+    let readout = (drag || app.is_hovering_guide()).then(|| {
+        let units = (guide_x / guide_unit(budget.char_based)).round().max(0.0) as usize;
+        let over = lines
+            .iter()
+            .filter(|line| line_units(line, budget.char_based) > units)
+            .count();
+        i18n::guide_readout(units, over, budget.char_based, oneasr_core::i18n::ui_lang())
+    });
     let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
         (0..lines.len())
             .map(|_| size(px(0.0), px(TRANSCRIPT_ROW_H)))
@@ -506,6 +529,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .test_support()
         .occlude()
         .cursor_col_resize()
+        // 参考线是鼠标拖拽的把手，没有键盘等价动作；用悬停提示说明它是什么，
+        // 而不是挂一个读屏里会被过滤掉的空角色。
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(t(L::TR_GUIDE_HANDLE)).build(window, cx)
+        })
         .absolute()
         .top_0()
         .bottom_0()
@@ -513,6 +541,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .w(px(GUIDE_GRAB_PX * 2.0 + 1.0))
         .flex()
         .justify_center()
+        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            this.set_guide_hover(*hovered, cx);
+        }))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -528,7 +559,27 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             div()
                 .w(px(1.0))
                 .h_full()
-                .bg(if drag { ink.accent } else { ink.control }),
+                .bg(if drag || app.is_hovering_guide() {
+                    ink.accent
+                } else {
+                    ink.control
+                }),
+        )
+        // 顶端常驻的抓取柄：一根 1px 的竖线看起来只是分隔线，加一枚 6×12 的
+        // 圆角块，它才读成「可以拖的东西」。绝对定位，不占布局、不改线宽。
+        .child(
+            div()
+                .absolute()
+                .top(px(space::S1))
+                .left(px(GUIDE_GRAB_PX - 3.0))
+                .w(px(6.0))
+                .h(px(12.0))
+                .rounded(px(radius::PILL))
+                .bg(if drag || app.is_hovering_guide() {
+                    ink.accent
+                } else {
+                    ink.control
+                }),
         );
 
     // 读数挂在正文层上，不挂在线上：线拖到文稿右边缘时，它要能翻到线的左侧，
@@ -547,7 +598,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .w_full()
         .border_t_1()
         .border_color(ink.border)
-        .child(header(&ink))
+        .child(header(&ink, readout))
         .child(
             div()
                 .relative()
@@ -585,8 +636,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 )
                 .child(list)
                 .child(Scrollbar::vertical(&app.transcript_scroll))
-                .child(guide)
-                .children(readout),
+                .child(guide),
         );
 
     if width.is_wide() {
@@ -649,8 +699,10 @@ fn line_row(
     let focused = editing
         .as_ref()
         .is_some_and(|state| state.read(cx).focus_handle(cx).is_focused(window));
-    let bg = if focused {
-        ink.accent_soft
+    // 编辑中的行整行变成 raised 底 + 1px accent 描边（描边是绝对定位的一层，
+    // 不改几何）：bx 里的输入框与行内文字才读成「这一行正在改」。
+    let bg = if editing.is_some() {
+        ink.raised
     } else if over_budget {
         ink.warn_soft
     } else {
@@ -705,7 +757,17 @@ fn line_row(
                     .text_color(ink.faint)
                     .font_features(crate::design::tabular())
                     .child(line.chars().count().to_string()),
-            );
+            )
+            // 常驻 1px、只换颜色：焦点进出不改行的尺寸（见 docs/lessons.md §1）。
+            .when(focused, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_1()
+                        .border_color(ink.accent),
+                )
+            });
     } else {
         let task_id = task_id.to_owned();
         let key_task = task_id.clone();
@@ -902,7 +964,8 @@ fn guide_readout_label(
         .id("transcript-guide-readout")
         .test_support()
         .absolute()
-        .top(px(space::S2))
+        // 表头高约 33px，读数 20px：贴住表头中线，整条都留在表头带内。
+        .top(px(space::S1))
         .max_w(px(READOUT_MAX_W))
         .overflow_hidden()
         .whitespace_nowrap()
@@ -931,8 +994,9 @@ fn guide_readout_label(
         )
 }
 
-fn header(ink: &crate::design::Ink) -> Div {
+fn header(ink: &crate::design::Ink, readout: Option<impl IntoElement>) -> Div {
     let head = div()
+        .relative()
         .flex()
         .items_center()
         .gap(px(space::S4))
@@ -965,6 +1029,8 @@ fn header(ink: &crate::design::Ink) -> Div {
             .text_color(ink.faint)
             .child(t(L::TR_COL_CHARS)),
     )
+    // 读数画在表头带里：它永远在行 1 之上，不会盖住正文。
+    .children(readout)
 }
 
 fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyElement {
@@ -1012,8 +1078,8 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
 mod tests {
 
     use super::{
-        ReadoutAnchor, guide_offset, guide_unit, line_exceeds_budget, readout_anchor,
-        snapped_guide_offset,
+        ReadoutAnchor, clamped_guide_offset, guide_offset, guide_unit, line_exceeds_budget,
+        readout_anchor, snapped_guide_offset,
     };
     use crate::design::tokens::{fs, space};
 
@@ -1076,6 +1142,21 @@ mod tests {
         assert_eq!(snapped_guide_offset(-10_000.0, unit), unit * 3.0);
         assert_eq!(snapped_guide_offset(10_000.0, unit), unit * 160.0);
         assert_eq!(snapped_guide_offset(-10_000.0, 0.0), fs::BODY * 3.0);
+    }
+
+    #[test]
+    fn a_narrower_card_pulls_the_guide_back_inside() {
+        let unit = fs::BODY;
+        // 900 px 的正文放得下 700 px 的偏移（700 + 64 + 16 < 900）。
+        assert_eq!(clamped_guide_offset(700.0, unit, 900.0), 700.0);
+        // 窗口变窄到 400 px：必须收回到正文右边缘以内。
+        let pulled = clamped_guide_offset(700.0, unit, 400.0);
+        assert_eq!(pulled, 400.0 - super::TEXT_COLUMN_LEFT - space::S4);
+        assert!(pulled < 700.0);
+        // 再窄也不能把线推到正文左边之外：下限仍是 3 个字宽。
+        assert_eq!(clamped_guide_offset(0.0, unit, 10.0), unit * 3.0);
+        // 宽度还没测到：不猜，保留原值（首帧不能把线突然拽回起点）。
+        assert_eq!(clamped_guide_offset(700.0, unit, 0.0), 700.0);
     }
 
     #[test]

@@ -138,6 +138,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .bg(ink.surface),
             )
             .child(detail_panel(app, &ink, selected_start.as_ref(), cx))
+            .with_animation(
+                ElementId::Name("queue-list-in".into()),
+                motion::enter(motion::DUR_MICRO),
+                |this, p| this.opacity(p),
+            )
             .into_any_element();
     }
 
@@ -153,7 +158,15 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     if let Some(strip) = narrow_detail_strip(app, &ink, selected_start.as_ref(), cx) {
         column = column.child(strip);
     }
-    column.into_any_element()
+    // 空态 → 有任务：整块内容淡入一次（`DUR_MICRO`）。元素从空态分支换到
+    // 列表分支，是一个新的挂载点，所以只播这一次。
+    column
+        .with_animation(
+            ElementId::Name("queue-list-in".into()),
+            motion::enter(motion::DUR_MICRO),
+            |this, p| this.opacity(p),
+        )
+        .into_any_element()
 }
 
 /// 窄窗口的底部详情带。没选中行时完全不占位（不画空壳、不留白）。
@@ -721,6 +734,7 @@ fn error_detail(
                 .w_full()
                 .min_w_0()
                 .text_size(px(fs::META))
+                .line_height(crate::design::line_meta())
                 .text_color(ink.fg)
                 // 整块一个可读节点：读屏读到的是完整的失败原因，
                 // 而不是一堆被换行切碎的片段。
@@ -812,6 +826,17 @@ fn row(
                 move |this, p| this.bg(ink.accent_soft.alpha(1.0 - p)),
             ))
         })
+        // 选中只用整行底色 + 1px 描边。左边竖条是网页模板的习惯，会切掉圆角，
+        // 也给本来就靠文字对齐的列加了第二条边（design guides 明令禁止）。
+        .when(selected, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_color(ink.accent.alpha(0.45)),
+            )
+        })
         .when(task.status == TaskStatus::Processing, |this| {
             let fraction = app
                 .displayed_fraction(cx)
@@ -891,9 +916,13 @@ fn row(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(space::S1))
+                        // 行尾三个控件的命中区是 32×32（视觉上仍是安静的 ghost 图标），
+                        // 间距 8px：指针扫到行尾时不至于点到隔壁。
+                        .gap(px(space::S2))
                         .child(language_chip(app, task, cx))
                         .child(run_button(task, &start, StartButtonPlace::Row, cx))
+                        // 主操作与次级命令之间一条 1px 分隔：右边是菜单，不是又一个动作。
+                        .child(div().w(px(1.0)).h(px(16.0)).bg(ink.border))
                         .child(more_menu(task, &menu)),
                 ),
         );
@@ -1134,6 +1163,14 @@ impl StartButtonPlace {
         }
     }
 }
+/// 行上的开始 / 停止是三十二像素见方的命中区（视觉上仍是小图标按钮）；
+/// 详情面板里与旁边的文稿按钮同高，保持那一排控件齐平。
+fn hit_height(place: StartButtonPlace) -> f32 {
+    match place {
+        StartButtonPlace::Row => 32.0,
+        StartButtonPlace::Detail => size::CONTROL_ROW,
+    }
+}
 
 fn run_button(
     task: &Task,
@@ -1142,7 +1179,7 @@ fn run_button(
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
     let id = task.id.clone();
-    let place = place.key();
+    let place_key = place.key();
     let aligning = task.transcript.is_some();
     match task.status {
         TaskStatus::Processing | TaskStatus::Queued => {
@@ -1151,28 +1188,34 @@ fn run_button(
             } else {
                 t(L::TASK_STOP)
             };
-            btn::ghost(ElementId::Name(format!("stop-{place}-{}", task.id).into()))
-                .small()
-                .h(px(size::CONTROL_ROW))
-                .icon(Icon::default().data(STOP_GLYPH))
-                .accessibility_label(label)
-                .tooltip(label)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.stop_task(&id, cx);
-                }))
-                .into_any_element()
-        }
-        _ => btn::ghost(ElementId::Name(format!("run-{place}-{}", task.id).into()))
+            btn::ghost(ElementId::Name(
+                format!("stop-{place_key}-{}", task.id).into(),
+            ))
             .small()
-            .h(px(size::CONTROL_ROW))
-            .icon(IconName::Play)
-            .accessibility_label(start.verb)
-            .disabled(start.blocked)
-            .tooltip(start.why.clone())
+            .h(px(hit_height(place)))
+            .w(px(hit_height(place)))
+            .icon(Icon::default().data(STOP_GLYPH))
+            .accessibility_label(label)
+            .tooltip(label)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.start_task(&id, cx);
+                this.stop_task(&id, cx);
             }))
-            .into_any_element(),
+            .into_any_element()
+        }
+        _ => btn::ghost(ElementId::Name(
+            format!("run-{place_key}-{}", task.id).into(),
+        ))
+        .small()
+        .h(px(hit_height(place)))
+        .w(px(hit_height(place)))
+        .icon(IconName::Play)
+        .accessibility_label(start.verb)
+        .disabled(start.blocked)
+        .tooltip(start.why.clone())
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.start_task(&id, cx);
+        }))
+        .into_any_element(),
     }
 }
 
@@ -1493,7 +1536,8 @@ fn more_menu(task: &Task, spec: &Rc<RowMenuSpec>) -> impl IntoElement {
     let spec = spec.clone();
     btn::ghost(ElementId::Name(format!("more-{}", task.id).into()))
         .small()
-        .h(px(size::CONTROL_ROW))
+        .h(px(32.0))
+        .w(px(32.0))
         .icon(IconName::Ellipsis)
         .accessibility_label(label)
         .tooltip(label)

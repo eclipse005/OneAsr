@@ -2,19 +2,23 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::Scrollbar;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::hover_card::HoverCard;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
-use crate::design::tokens::{fs, layout, radius, space};
+use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 use crate::ui::btn;
 use crate::ui::guide::base_card;
 use oneasr_core::asr::ModelDirStatus;
 use oneasr_core::{ModelId, ModelKind};
+use std::rc::Rc;
+
+type MenuHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let total = ModelId::all().count();
@@ -46,7 +50,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
+pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
 
     let body = div()
@@ -61,7 +65,7 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
         .pt(px(space::S1))
         .pb(px(space::S4))
         .child(active_stack_bar(app, &ink))
-        .child(asr_group(app, &ink, cx))
+        .child(asr_group(app, &ink, window, cx))
         .child(align_group(app, &ink, cx))
         .child(hotword_group(app, &ink, cx));
 
@@ -88,8 +92,11 @@ pub fn render(app: &OneAsrApp, _window: &mut Window, cx: &mut Context<OneAsrApp>
         .into_any_element()
 }
 
-/// 顶部三列状态摘要：VAD 内置、ASR 与时间轴方案按真实分支显示。
-fn active_stack_bar(app: &OneAsrApp, ink: &Ink) -> Div {
+/// 顶部一行状态摘要：VAD、转写、时间轴各占一段。
+///
+/// 原来是三张 100px 高的卡，把首屏最好的位置让给了重复信息（每张模型卡自己
+/// 还有状态）。收成一条 40px 的条：一行读完，下面的模型列表整体上移约 60px。
+fn active_stack_bar(app: &OneAsrApp, ink: &Ink) -> impl IntoElement {
     let s = app.settings();
     let lang = oneasr_core::i18n::ui_lang();
     let asr = s.selected_asr_id();
@@ -99,114 +106,130 @@ fn active_stack_bar(app: &OneAsrApp, ink: &Ink) -> Div {
     let native_timing = s.uses_native_timestamps();
     let needs_aligner = s.needs_external_aligner(None);
 
-    let (timing_dot, timing_text, timing_status) = if native_timing {
+    let (timing_dot, timing_value, timing_status) = if native_timing {
         (
             if asr_ready { ink.success } else { ink.warn },
             format!("{} · {}", asr.label(lang), t(L::MODELS_BADGE_NATIVE_TIMING)),
-            if asr_ready {
-                t(L::ENGINE_READY).to_owned()
-            } else {
-                t(L::ENGINE_NO_MODEL).to_owned()
-            },
+            Some(
+                if asr_ready {
+                    t(L::ENGINE_READY)
+                } else {
+                    t(L::ENGINE_NO_MODEL)
+                }
+                .to_owned(),
+            ),
         )
     } else if needs_aligner {
         (
             if align_ready { ink.success } else { ink.warn },
             align.label(lang).to_owned(),
-            if align_ready {
-                t(L::ENGINE_READY).to_owned()
-            } else {
-                t(L::ENGINE_NO_MODEL).to_owned()
-            },
+            Some(
+                if align_ready {
+                    t(L::ENGINE_READY)
+                } else {
+                    t(L::ENGINE_NO_MODEL)
+                }
+                .to_owned(),
+            ),
         )
     } else {
-        (
-            ink.faint,
-            t(L::ENGINE_SKIPPED).to_owned(),
-            t(L::ENGINE_SKIPPED).to_owned(),
-        )
+        (ink.faint, t(L::ENGINE_SKIPPED).to_owned(), None)
     };
 
     div()
+        .id("models-stack")
+        .test_support()
         .w_full()
+        .h(px(40.0))
         .flex()
-        .flex_wrap()
+        .items_center()
         .gap(px(space::S3))
-        .child(summary_item(
+        .px(px(space::S4))
+        .rounded(px(radius::CONTROL))
+        .border_1()
+        .border_color(ink.border)
+        .bg(ink.surface)
+        .child(stack_segment(
             "vad",
-            t(L::MODELS_SUMMARY_VAD),
             ink.success,
+            t(L::MODELS_SUMMARY_VAD),
             t(L::MODELS_VAD_BUILTIN).to_owned(),
-            t(L::ENGINE_READY).to_owned(),
+            None,
             ink,
         ))
-        .child(summary_item(
+        .child(stack_divider(ink))
+        .child(stack_segment(
             "asr",
-            t(L::MODELS_SUMMARY_ASR),
             if asr_ready { ink.success } else { ink.warn },
+            t(L::MODELS_SUMMARY_ASR),
             asr.label(lang).to_owned(),
-            if asr_ready {
-                t(L::ENGINE_READY).to_owned()
-            } else {
-                t(L::ENGINE_NO_MODEL).to_owned()
-            },
+            Some(
+                if asr_ready {
+                    t(L::ENGINE_READY)
+                } else {
+                    t(L::ENGINE_NO_MODEL)
+                }
+                .to_owned(),
+            ),
             ink,
         ))
-        .child(summary_item(
+        .child(stack_divider(ink))
+        .child(stack_segment(
             "timing",
-            t(L::MODELS_SUMMARY_ALIGN),
             timing_dot,
-            timing_text,
+            t(L::MODELS_SUMMARY_ALIGN),
+            timing_value,
             timing_status,
             ink,
         ))
 }
 
-fn summary_item(
+/// 状态条里的一段：圆点 + 角色 + 值（+ 状态）。窄窗里让模型名先截断，
+/// 圆点、角色与状态都 `flex_shrink_0`，不被挤成一条模糊的字。
+fn stack_segment(
     key: &'static str,
-    role: &'static str,
     dot: Hsla,
+    role: &'static str,
     value: String,
-    status: String,
+    status: Option<String>,
     ink: &Ink,
 ) -> impl IntoElement {
     div()
         .id(ElementId::Name(format!("models-stack-{key}").into()))
         .test_support()
-        .flex_1()
-        .min_w(px(180.0))
+        .min_w_0()
         .flex()
-        .flex_col()
-        .items_start()
-        .gap(px(space::S1))
-        .p(px(space::S3))
-        .rounded(px(radius::CONTROL))
-        .border_1()
-        .border_color(ink.border)
-        .bg(ink.surface)
+        .items_center()
+        .gap(px(space::S2))
+        .child(div().flex_shrink_0().size(px(6.0)).rounded_full().bg(dot))
         .child(
             div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(space::S2))
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(role),
-                )
-                .child(div().size(px(6.0)).rounded_full().bg(dot)),
+                .flex_shrink_0()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(role),
         )
         .child(
             div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .text_size(px(fs::BODY))
-                .font_weight(FontWeight(500.0))
                 .text_color(ink.fg)
                 .child(value),
         )
-        .child(div().text_size(px(fs::META)).text_color(dot).child(status))
+        .children(status.map(|text| {
+            div()
+                .flex_shrink_0()
+                .text_size(px(fs::META))
+                .text_color(dot)
+                .child(text)
+        }))
+}
+
+fn stack_divider(ink: &Ink) -> Div {
+    div().flex_shrink_0().w(px(1.0)).h(px(16.0)).bg(ink.border)
 }
 
 fn group_header(title: &'static str, hint: &'static str, ink: &Ink) -> Div {
@@ -215,10 +238,11 @@ fn group_header(title: &'static str, hint: &'static str, ink: &Ink) -> Div {
         .flex_wrap()
         .items_baseline()
         .gap(px(space::S2))
+        .pt(px(space::S3))
         .pb(px(space::S2))
         .child(
             div()
-                .text_size(px(fs::BODY))
+                .text_size(px(fs::CARD_TITLE))
                 .font_weight(FontWeight(600.0))
                 .text_color(ink.fg)
                 .child(title),
@@ -231,10 +255,10 @@ fn group_header(title: &'static str, hint: &'static str, ink: &Ink) -> Div {
         )
 }
 
-fn asr_group(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
+fn asr_group(app: &OneAsrApp, ink: &Ink, window: &mut Window, cx: &mut Context<OneAsrApp>) -> Div {
     let mut grid = div().w_full().flex().flex_wrap().gap(px(space::S3));
     for base in ModelId::ASR_CHOICES {
-        grid = grid.child(asr_family_card(app, base, ink, cx));
+        grid = grid.child(asr_family_card(app, base, ink, window, cx));
     }
     div()
         .flex()
@@ -282,6 +306,7 @@ fn asr_family_card(
     app: &OneAsrApp,
     base: ModelId,
     ink: &Ink,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
     let lang = oneasr_core::i18n::ui_lang();
@@ -294,41 +319,28 @@ fn asr_family_card(
     let status = oneasr_core::asr::model_dir_status(effective, &dir);
     let (state_text, state_fg) = status_display(percent, status, ink);
 
-    let mut badges = div().flex().flex_wrap().items_center().gap(px(space::S1));
-    match base {
-        ModelId::Qwen3Asr06B => {
-            badges = badges
-                .child(fact_badge(t(L::MODELS_BADGE_30_LANGS), ink))
-                .child(fact_badge(t(L::MODELS_BADGE_HOTWORD), ink))
-                .child(fact_badge(t(L::MODELS_BADGE_LIGHT), ink));
-        }
-        ModelId::Qwen3Asr17B => {
-            badges = badges
-                .child(fact_badge(t(L::MODELS_BADGE_30_LANGS), ink))
-                .child(fact_badge(t(L::MODELS_BADGE_HOTWORD), ink))
-                .child(fact_badge(t(L::MODELS_BADGE_ACCURATE), ink));
-        }
-        ModelId::FluidSpeechPro => {
-            badges = badges
-                .child(fact_badge(t(L::MODELS_BADGE_25_LANGS), ink))
-                .child(fact_badge(t(L::MODELS_BADGE_NATIVE_TIMING), ink));
-        }
-        ModelId::SenseVoiceSmall => {
-            badges = badges
-                .child(fact_badge(t(L::MODELS_BADGE_5_LANGS), ink))
-                .child(fact_badge(t(L::MODELS_BADGE_LIGHT), ink));
-        }
-        _ => {}
-    }
-    if effective.is_quantized() {
-        badges = badges.child(
-            fact_badge(t(L::MODELS_BADGE_QUANT), ink)
-                .id(ElementId::Name(
-                    format!("models-quant-badge-{}", base.as_str()).into(),
-                ))
-                .test_support(),
-        );
-    }
+    // 特点是一行 12px 的次要文字，不是一排药丸：三个描边小盒子跟状态标签
+    // 抢同一层的注意力，而它们只是「这个模型是什么」。
+    let facts: &[&'static str] = match base {
+        ModelId::Qwen3Asr06B => &[
+            t(L::MODELS_BADGE_30_LANGS),
+            t(L::MODELS_BADGE_HOTWORD),
+            t(L::MODELS_BADGE_LIGHT),
+        ],
+        ModelId::Qwen3Asr17B => &[
+            t(L::MODELS_BADGE_30_LANGS),
+            t(L::MODELS_BADGE_HOTWORD),
+            t(L::MODELS_BADGE_ACCURATE),
+        ],
+        ModelId::FluidSpeechPro => &[
+            t(L::MODELS_BADGE_25_LANGS),
+            t(L::MODELS_BADGE_NATIVE_TIMING),
+        ],
+        ModelId::SenseVoiceSmall => &[t(L::MODELS_BADGE_5_LANGS), t(L::MODELS_BADGE_LIGHT)],
+        _ => &[],
+    };
+    let quant_key = effective.is_quantized().then(|| base.as_str().to_owned());
+    let facts = fact_line(facts, quant_key, ink);
 
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(effective));
     let can_activate = !variant_active;
@@ -365,10 +377,11 @@ fn asr_family_card(
             })
         })
         .when(can_activate, |this| {
-            this.cursor_pointer()
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.set_default_model(effective, cx);
-                }))
+            // 默认箭头光标：整张卡是可点的桌面控件，不是网页链接
+            // （见 gpui-kit design guides 的 pointer conventions）。
+            this.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.set_default_model(effective, cx);
+            }))
         })
         .child(
             div()
@@ -389,13 +402,13 @@ fn asr_family_card(
                         ))
                         .child(status_pill(state_text, state_fg)),
                 )
-                .child(badges)
+                .child(facts)
                 .when(base.has_quantized(), |this| {
                     this.child(variant_segmented(
                         app,
                         base,
                         effective.is_quantized(),
-                        ink,
+                        window,
                         cx,
                     ))
                 })
@@ -445,87 +458,34 @@ fn variant_segmented(
     app: &OneAsrApp,
     base: ModelId,
     selected_int8: bool,
-    ink: &Ink,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
-) -> Div {
-    let fp16_ready = app.model_ready(base);
-    let int8_id = base.with_quant(true);
-    let int8_ready = app.model_ready(int8_id);
-
+) -> AnyElement {
+    let ready = [
+        app.model_ready(base),
+        app.model_ready(base.with_quant(true)),
+    ];
+    let labels: [&'static str; 2] = [t(L::MODELS_VARIANT_STANDARD), t(L::MODELS_BADGE_QUANT)];
     div()
         .mt(px(space::S2))
-        .h(px(30.0))
-        .flex()
-        .items_center()
-        .gap(px(2.0))
-        .p(px(2.0))
-        .rounded(px(radius::CONTROL))
-        .border_1()
-        .border_color(ink.border)
-        .bg(ink.raised)
-        .child(variant_option(
-            base,
-            false,
-            t(L::MODELS_VARIANT_STANDARD),
-            !selected_int8,
-            fp16_ready,
-            ink,
+        // 分段条自己的格子会在 on_pick 里 stop_propagation：点「量化」只是换
+        // 预览变体，不会顺带把这张卡设成默认。
+        .child(crate::ui::segmented::segmented(
+            &format!("models-var-{}", base.as_str()),
+            &labels,
+            &ready,
+            usize::from(selected_int8),
+            window,
             cx,
+            move |this, ix, cx| {
+                cx.stop_propagation();
+                this.set_model_card_quant(base, ix == 1, cx);
+            },
         ))
-        .child(variant_option(
-            base,
-            true,
-            t(L::MODELS_BADGE_QUANT),
-            selected_int8,
-            int8_ready,
-            ink,
-            cx,
-        ))
+        .into_any_element()
 }
 
-fn variant_option(
-    base: ModelId,
-    is_int8: bool,
-    label: &'static str,
-    selected: bool,
-    ready: bool,
-    ink: &Ink,
-    cx: &mut Context<OneAsrApp>,
-) -> Stateful<Div> {
-    let suffix = if is_int8 { "int8" } else { "fp16" };
-    div()
-        .id(ElementId::Name(
-            format!("models-var-{}-{suffix}", base.as_str()).into(),
-        ))
-        .flex_1()
-        .h_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(space::S1))
-        .px(px(space::S2))
-        .rounded(px(radius::CONTROL - 2.0))
-        .bg(if selected {
-            ink.surface
-        } else {
-            gpui_kit::transparent_black()
-        })
-        .text_size(px(fs::META))
-        .font_weight(FontWeight(if selected { 600.0 } else { 400.0 }))
-        .text_color(if selected { ink.fg } else { ink.muted })
-        .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            cx.stop_propagation();
-            this.set_model_card_quant(base, is_int8, cx);
-        }))
-        .when(ready, |this| {
-            this.child(div().size(px(5.0)).rounded_full().bg(ink.success))
-        })
-        .child(label)
-}
-
-/// Fluid 专属单行控制条：与 Qwen 的「原版 / 量化」分段条等高（30px）常驻，
+/// Fluid 专属单行控制条：与 Qwen 的「原版 / 量化」分段条等高（32px）常驻，
 /// 保证同一排三张转写卡在任意选中状态下完全等高、不抖动。
 fn fluid_options_panel(
     app: &OneAsrApp,
@@ -537,7 +497,7 @@ fn fluid_options_panel(
         .id("models-fluid-options")
         .test_support()
         .mt(px(space::S2))
-        .h(px(30.0))
+        .h(px(size::CONTROL_FIELD))
         .px(px(space::S2))
         .rounded(px(radius::CONTROL))
         .border_1()
@@ -614,21 +574,16 @@ fn align_card(
     let status = oneasr_core::asr::model_dir_status(id, &dir);
     let (state_text, state_fg) = status_display(percent, status, ink);
 
-    let mut badges = div().flex().flex_wrap().items_center().gap(px(space::S1));
-    match id {
-        ModelId::QwenAlignUltra => {
-            badges = badges
-                .child(fact_badge(t(L::MODELS_BADGE_11_LANGS), ink))
-                .child(fact_badge(t(L::MODELS_BADGE_ACCURATE), ink));
-        }
-        ModelId::OmniAsrCtc300M => {
-            badges = badges
-                .child(fact_badge(t(L::MODELS_BADGE_1600_LANGS), ink))
-                .child(fact_badge(t(L::MODELS_BADGE_SCRIPT_ALIGN), ink))
-                .child(fact_badge(t(L::MODELS_BADGE_WHOLE_SCRIPT), ink));
-        }
-        _ => {}
-    }
+    let facts: &[&'static str] = match id {
+        ModelId::QwenAlignUltra => &[t(L::MODELS_BADGE_11_LANGS), t(L::MODELS_BADGE_ACCURATE)],
+        ModelId::OmniAsrCtc300M => &[
+            t(L::MODELS_BADGE_1600_LANGS),
+            t(L::MODELS_BADGE_SCRIPT_ALIGN),
+            t(L::MODELS_BADGE_WHOLE_SCRIPT),
+        ],
+        _ => &[],
+    };
+    let facts = fact_line(facts, None, ink);
 
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(id));
     let can_activate = !active;
@@ -650,10 +605,9 @@ fn align_card(
         .bg(if active { ink.accent_soft } else { ink.surface })
         .hover(|style| style.bg(if active { ink.accent_soft } else { ink.hover }))
         .when(can_activate, |this| {
-            this.cursor_pointer()
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.set_default_model(id, cx);
-                }))
+            this.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.set_default_model(id, cx);
+            }))
         })
         .child(
             div()
@@ -669,7 +623,7 @@ fn align_card(
                         .child(title_with_info(id.label(lang), id, active, ink))
                         .child(status_pill(state_text, state_fg)),
                 )
-                .child(badges)
+                .child(facts)
                 .when_some(percent, |this, pct| {
                     this.child(
                         Progress::new(ElementId::Name(
@@ -719,6 +673,8 @@ fn hotword_strip_card(
             format!("models-hotword-card-{}", id.as_str()).into(),
         ))
         .w_full()
+        // 只有一个模型的横条不该拉满整页：右半边的空白会被读成「缺了东西」。
+        .max_w(px(760.0))
         .flex()
         .flex_col()
         .gap(px(space::S2))
@@ -748,14 +704,11 @@ fn hotword_strip_card(
                             ink,
                             format!("models-hotword-info-{}", id.as_str()),
                         ))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(space::S1))
-                                .child(fact_badge(t(L::MODELS_BADGE_ZH), ink))
-                                .child(fact_badge(t(L::MODELS_BADGE_HOTWORD_USE), ink)),
-                        ),
+                        .child(fact_line(
+                            &[t(L::MODELS_BADGE_ZH), t(L::MODELS_BADGE_HOTWORD_USE)],
+                            None,
+                            ink,
+                        )),
                 )
                 .child(
                     div()
@@ -843,8 +796,11 @@ fn status_pill(text: String, fg: Hsla) -> Div {
         )
 }
 
-/// 卡片动作栏：一律使用直接图标按钮 + tooltip（下载/取消、打开目录、选择目录、恢复默认）。
-/// 拦截点击冒泡，避免点图标按钮时误触发整张卡片的「设为默认」。
+/// 卡片动作栏：下载 / 取消留在外面，「打开目录 / 选择目录 / 恢复默认」收进一个「…」。
+///
+/// 四个直接图标按钮并排时，卡片尾部像一排工具栏，而它们都只作用于这一张卡；
+/// 主操作（下载）常驻，目录类次级命令进 `DropdownMenu` —— 菜单的高度、勾选、
+/// 键盘导航与关闭行为都还是组件系统的那一套。
 fn card_icon_actions(
     app: &OneAsrApp,
     id: ModelId,
@@ -887,42 +843,54 @@ fn card_icon_actions(
         );
     }
 
-    actions = actions
-        .child(
-            btn::ghost(format!("models-open-{}", id.as_str()))
-                .small()
-                .icon(IconName::FolderOpen)
-                .accessibility_label(t(L::MODELS_ACT_OPEN_DIR))
-                .tooltip(t(L::MODELS_ACT_OPEN_DIR))
-                .on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| this.open_model_dir(id, cx)),
-                ),
-        )
-        .child(
-            btn::ghost(format!("models-pick-{}", id.as_str()))
-                .small()
-                .icon(IconName::FolderInput)
-                .accessibility_label(t(L::MODELS_ACT_PICK_DIR))
-                .tooltip(t(L::MODELS_ACT_PICK_DIR))
-                .on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_model_dir(id, cx)),
-                ),
-        );
+    let open: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.open_model_dir(id, cx);
+    }));
+    let pick: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.pick_model_dir(id, cx);
+    }));
+    let reset: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.reset_model_dir(id, cx);
+    }));
+    let can_reset = app.settings().model_dir_is_custom(id);
+    let label = t(L::MODELS_ACT_MORE);
 
-    if app.settings().model_dir_is_custom(id) {
-        actions = actions.child(
-            btn::ghost(format!("models-reset-{}", id.as_str()))
-                .small()
-                .icon(IconName::RotateCcw)
-                .accessibility_label(t(L::MODELS_ACT_RESET_DIR))
-                .tooltip(t(L::MODELS_ACT_RESET_DIR))
-                .on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| this.reset_model_dir(id, cx)),
-                ),
-        );
-    }
-
-    actions
+    actions.child(
+        btn::ghost(format!("models-more-{}", id.as_str()))
+            .small()
+            .icon(IconName::Ellipsis)
+            .accessibility_label(label)
+            .tooltip(label)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let menu = menu
+                    .item(
+                        PopupMenuItem::new(t(L::MODELS_ACT_OPEN_DIR))
+                            .icon(IconName::FolderOpen)
+                            .on_click({
+                                let open = open.clone();
+                                move |e, w, cx| (*open)(e, w, cx)
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(t(L::MODELS_ACT_PICK_DIR))
+                            .icon(IconName::FolderInput)
+                            .on_click({
+                                let pick = pick.clone();
+                                move |e, w, cx| (*pick)(e, w, cx)
+                            }),
+                    );
+                if can_reset {
+                    let reset = reset.clone();
+                    menu.item(PopupMenuItem::separator()).item(
+                        PopupMenuItem::new(t(L::MODELS_ACT_RESET_DIR))
+                            .icon(IconName::RotateCcw)
+                            .on_click(move |e, w, cx| (*reset)(e, w, cx)),
+                    )
+                } else {
+                    menu
+                }
+            }),
+    )
 }
 
 /// 悬停信息面板：只放真实事实（语言 / 特点 / 适合 / 用途 / 体积 / 时间戳 / 量化）。
@@ -962,10 +930,17 @@ fn info_card(id: ModelId, active: bool, ink: &Ink) -> Div {
                         .child(id.asr_base().label(lang)),
                 )
                 .when(id.is_quantized(), |this| {
-                    this.child(fact_badge(t(L::MODELS_BADGE_QUANT), ink))
+                    this.child(
+                        div()
+                            .text_size(px(fs::META))
+                            .text_color(ink.muted)
+                            .child(t(L::MODELS_BADGE_QUANT)),
+                    )
                 })
                 .when(active, |this| {
-                    this.child(active_badge(t(L::MODELS_ACTIVE), ink))
+                    // 与卡片上的状态标记同一种语言（圆点 + 文字），
+                    // 不再另造一种更小、更重的实底角标。
+                    this.child(status_pill(t(L::MODELS_ACTIVE).to_owned(), ink.accent))
                 }),
         )
         .child(info_line(t(L::MODELS_INFO_LANGS), t(card.langs), ink))
@@ -1022,27 +997,32 @@ fn info_line(label: &'static str, value: impl IntoElement, ink: &Ink) -> Div {
         )
 }
 
-fn active_badge(label: &'static str, ink: &Ink) -> Div {
-    div()
-        .px(px(6.0))
-        .py(px(1.0))
-        .rounded(px(radius::PILL))
-        .bg(ink.accent)
-        .text_size(px(10.5))
-        .font_weight(FontWeight(600.0))
-        .text_color(ink.surface)
-        .child(label)
-}
-
-fn fact_badge(label: &'static str, ink: &Ink) -> Div {
-    div()
-        .px(px(6.0))
-        .py(px(1.0))
-        .rounded(px(radius::PILL))
-        .bg(ink.raised)
-        .border_1()
-        .border_color(ink.border)
-        .text_size(px(10.5))
-        .text_color(ink.muted)
-        .child(label)
+/// 模型卡的事实行：一行 12px 次要文字（「30 语 · 支持热词 · 轻量」）。
+///
+/// 以前是一排 10.5px 的描边药丸：比正文小两档、还套一层框，既读不清，
+/// 又和右边真正的状态标签抢同一层注意力。量化标记仍带自己的 id，
+/// UI 用例靠它断言「切到量化后标签出现」。
+fn fact_line(items: &[&'static str], quant_key: Option<String>, ink: &Ink) -> Div {
+    let mut text = items.join(" · ");
+    if quant_key.is_some() && !text.is_empty() {
+        text.push_str(" · ");
+    }
+    let mut row = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .text_size(px(fs::META))
+        .text_color(ink.muted);
+    if !text.is_empty() {
+        row = row.child(text);
+    }
+    if let Some(key) = quant_key {
+        row = row.child(
+            div()
+                .id(ElementId::Name(format!("models-quant-badge-{key}").into()))
+                .test_support()
+                .child(t(L::MODELS_BADGE_QUANT)),
+        );
+    }
+    row
 }

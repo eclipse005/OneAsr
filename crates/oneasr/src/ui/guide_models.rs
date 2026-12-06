@@ -122,7 +122,7 @@ fn row(card: &'static ModelCard, lang: UiLang, ink: &Ink) -> Div {
                                     .px(px(5.0))
                                     .rounded(px(radius::PILL))
                                     .bg(ink.accent_soft)
-                                    .text_size(px(10.5))
+                                    .text_size(px(fs::META))
                                     .text_color(ink.accent)
                                     .child(tag),
                             )

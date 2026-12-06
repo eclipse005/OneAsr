@@ -453,6 +453,21 @@ impl OneAsrApp {
         self.apply_effects(AppEffects::command(AppCommand::RevealPath(path)), cx);
     }
 
+    /// 复制任务日志路径。设置页同时有「打开」和「在文件夹里显示」，但用户常常
+    /// 是要把路径贴进别处（issue、聊天），所以给它一个自己的入口。
+    pub(crate) fn copy_task_log_path(&mut self, cx: &mut Context<Self>) {
+        let path = crate::crashlog::log_path().display().to_string();
+        let effects = AppEffects::notice(Notice::ok(crate::i18n::t(L::PATH_COPIED)))
+            .with_command(AppCommand::CopyClipboard(path));
+        self.apply_effects(effects, cx);
+    }
+
+    /// 在文件管理器里定位配置文件：路径可复制，也要能直接看到它在哪。
+    pub(crate) fn reveal_config_path(&mut self, cx: &mut Context<Self>) {
+        let path = oneasr_core::paths::settings_path();
+        self.apply_effects(AppEffects::command(AppCommand::RevealPath(path)), cx);
+    }
+
     pub(crate) fn request_clear_task_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.present_confirm(window, cx, SettingsState::request_clear_task_log());
     }

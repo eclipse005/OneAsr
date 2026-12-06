@@ -11,8 +11,23 @@ use gpui_kit::App;
 use gpui_kit::FontFeatures;
 use gpui_kit::Hsla;
 
+use crate::design::tokens::fs;
+
 pub fn tabular() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+}
+
+/// 正文行高（`BODY × LINE_BODY`）。长篇中文正文必须用它。
+///
+/// gpui 的默认行高按字号算得很紧，中日韩没有词间空白，十几行叠在一起
+/// 会读成一片灰；这两个助手是唯一出处，别在 UI 里现算倍数。
+pub fn line_body() -> gpui_kit::DefiniteLength {
+    gpui_kit::px(fs::BODY * fs::LINE_BODY).into()
+}
+
+/// 元信息 / 提示文字行高（`META × LINE_META`）。
+pub fn line_meta() -> gpui_kit::DefiniteLength {
+    gpui_kit::px(fs::META * fs::LINE_META).into()
 }
 
 #[derive(Clone, Copy)]

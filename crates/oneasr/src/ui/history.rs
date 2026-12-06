@@ -487,12 +487,10 @@ fn facts_line(entry: &HistoryEntry) -> String {
     parts.join(" · ")
 }
 
+/// 识别语言在历史行里只是元信息：一行 12px 的次要文字就够了，
+/// 不必再给它一个带底色的框（框会被读成可点的筛选标签）。
 fn chip(text: String, ink: &Ink) -> Div {
     div()
-        .px(px(6.0))
-        .py(px(1.0))
-        .rounded(px(radius::PILL))
-        .bg(ink.raised)
         .text_size(px(fs::META))
         .text_color(ink.muted)
         .child(text)

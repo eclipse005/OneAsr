@@ -172,8 +172,10 @@ fn card_title(icon: Option<IconName>, title: &str, hint: &'static str, ink: &Ink
         row = row.child(Icon::new(icon).small().text_color(ink.muted));
     }
     row.child(
+        // 卡内标题是 `CARD_TITLE`：页面标题（`SECTION`）只有页面级那一处，
+        // 每张卡片都在 20px 上抢分量，页面就没有主次了。
         div()
-            .text_size(px(fs::SECTION))
+            .text_size(px(fs::CARD_TITLE))
             .font_weight(FontWeight(600.0))
             .text_color(ink.fg)
             .child(title.to_owned()),

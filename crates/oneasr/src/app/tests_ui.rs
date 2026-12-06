@@ -1123,7 +1123,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn models_wide_layout_centers_body_and_shows_three_stage_stack(cx: &mut TestAppContext) {
+    fn models_wide_layout_centers_body_and_shows_the_status_strip(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
 
         let app = fresh_app(cx);
@@ -1146,6 +1146,13 @@ mod tests {
             ] {
                 assert!(window.try_find(id).is_some(), "缺少 {id}");
             }
+            // 三个模型角色现在是一条 40 px 的状态条，不再是三张 100 px 的卡。
+            let strip = window.find("models-stack").bounds();
+            assert!(
+                f32::from(strip.size.height) <= 40.0,
+                "状态条必须是单行 40px，实际 {}",
+                strip.size.height
+            );
             let body = window.find("models-body").bounds();
             assert!(f32::from(body.size.width) <= 1320.0, "模型页应有最大宽度");
         })
@@ -1356,6 +1363,13 @@ mod tests {
                 f32::from(card.origin.x) >= f32::from(scroll.origin.x) - 0.5
                     && right_of(card) <= right_of(scroll) + 0.5,
                 "{id} 自己越过了滚动区边界：{card:?} / {scroll:?}"
+            );
+            // 单栏时卡片封在 880 px 并居中：整页 1280 而每行只有「标签 + 一个控件」
+            // 时，右半边的空白会被读成「缺了东西」。
+            assert!(
+                f32::from(card.size.width) <= 880.5,
+                "{id} 单栏宽度 {} 超过 880 px",
+                card.size.width
             );
             let card_left = f32::from(card.origin.x);
             let card_right = right_of(card);
@@ -1850,7 +1864,7 @@ mod tests {
             });
         });
 
-        let (no_star, no_more, has_pick) = cx
+        let (no_star, has_more, no_direct_pick) = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 let bounds = window.find("models-card-fluid-speech-pro").bounds();
@@ -1861,15 +1875,21 @@ mod tests {
                 window.render_frame(cx);
                 (
                     window.try_find("models-default-fluid-speech-pro").is_none(),
-                    window.try_find("models-more-fluid-speech-pro").is_none(),
-                    window.try_find("models-pick-fluid-speech-pro").is_some(),
+                    window.try_find("models-more-fluid-speech-pro").is_some(),
+                    window.try_find("models-pick-fluid-speech-pro").is_none(),
                 )
             })
             .expect("click fluid card");
 
         assert!(no_star, "模型卡已去掉收藏/星标按钮");
-        assert!(no_more, "选择目录改为直接图标按钮，不再藏在更多菜单里");
-        assert!(has_pick, "模型卡底部必须有直接选择目录图标按钮");
+        assert!(
+            has_more,
+            "目录类次级命令（打开 / 选择 / 恢复默认）应由卡片尾部的「…」承载"
+        );
+        assert!(
+            no_direct_pick,
+            "选择目录不再是常驻图标：四个图标并排时卡片尾部像一排工具栏"
+        );
         assert_eq!(
             cx.update(|cx| app.read(cx).settings().selected_asr_id()),
             ModelId::FluidSpeechPro,
@@ -2281,6 +2301,34 @@ mod tests {
 
         assert_eq!(read(cx), None, "没拖动时不该有读数");
 
+        // 悬停也要显示读数：指针停在参考线上、不按键，也要出现（走过 `on_hover`
+        // 的整条接线，而不是直接改状态）。
+        cx.update_window(handle, |_, window, cx| {
+            use gpui_kit::test::TestEventExt as _;
+            use gpui_kit::{point, px};
+            window.render_frame(cx);
+            let guide = window.find("transcript-guide").bounds();
+            let at = point(
+                guide.origin.x + guide.size.width / 2.0,
+                guide.origin.y + px(160.0),
+            );
+            window.pointer_move(at, None, cx);
+            window.render_frame(cx);
+        })
+        .expect("hover the guide");
+        assert!(
+            read(cx).is_some(),
+            "指针停在参考线上时也要显示读数（不是只有拖动才显示）"
+        );
+        cx.update_window(handle, |_, window, cx| {
+            use gpui_kit::test::TestEventExt as _;
+            use gpui_kit::{point, px};
+            window.pointer_move(point(px(8.0), px(8.0)), None, cx);
+            window.render_frame(cx);
+        })
+        .expect("leave the guide");
+        assert_eq!(read(cx), None, "指针离开后读数要收回去");
+
         let unit = guide_unit(true);
         cx.update(|cx| {
             app.update(cx, |app, cx| {
@@ -2292,6 +2340,21 @@ mod tests {
 
         let expected = crate::i18n::guide_readout(10, 2, true, oneasr_core::i18n::ui_lang());
         assert_eq!(read(cx), Some(expected), "读数要跟着吸附后的参考线位置算");
+
+        // 读数画在表头带里：它的下边缘必须在第 1 行之上，永远不盖住正文。
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let readout = window.find("transcript-guide-readout").bounds();
+            let first_row = window
+                .find(gpui_kit::ElementId::Name(format!("line-{id}-0").into()))
+                .bounds();
+            assert!(
+                f32::from(readout.origin.y) + f32::from(readout.size.height)
+                    <= f32::from(first_row.origin.y) + 0.5,
+                "读数不能盖住第 1 行：读数 {readout:?} / 第 1 行 {first_row:?}"
+            );
+        })
+        .expect("measure the readout");
 
         cx.update(|cx| app.update(cx, |app, cx| app.end_guide_drag(cx)));
         assert_eq!(read(cx), None, "松手后读数要收回去");

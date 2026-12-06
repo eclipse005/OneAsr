@@ -10,17 +10,19 @@ use gpui_kit::*;
 use oneasr_core::settings::{MOTION_OFF, MOTION_ON, MOTION_SYSTEM, Settings};
 
 use crate::app::{DirTarget, OneAsrApp};
-use crate::design::motion;
 use crate::design::theme::{self, AppTheme};
 use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 use crate::ui::btn;
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
 type ThemeMenuHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// 单栏设置页里卡片的宽度上限。整页 1280 而每行只有「标签 + 一个控件」时，
+/// 右边会空掉一大半；封住上限再居中，表单的左右两段看起来才像同一张表。
+const SINGLE_COL_MAX: f32 = 880.0;
 
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
@@ -65,13 +67,11 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     row.child(save).into_any_element()
 }
 
-pub fn context(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let ink = ink(cx);
-    div()
-        .text_size(px(fs::META))
-        .text_color(ink.muted)
-        .child(t(L::S_PAGE_HINT))
-        .into_any_element()
+pub fn context(_app: &OneAsrApp, _cx: &mut Context<OneAsrApp>) -> AnyElement {
+    // 页头不再常驻「改完点右上角保存」：没改东西时它是一句废话，占了
+    // 页头最显眼的一行。没保存的状态由状态栏的常驻槽与保存按钮的禁用态说，
+    // 只在真的有脏设置时出现。
+    div().into_any_element()
 }
 
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
@@ -222,45 +222,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .child(field(
                 &ink,
                 t(L::S_FORMATS),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S2))
-                    .child(format_toggle(
-                        "srt",
-                        "SRT",
-                        s.output_srt,
-                        enabled_formats,
-                        cx,
-                    ))
-                    .child(format_toggle(
-                        "txt",
-                        "TXT",
-                        s.output_txt,
-                        enabled_formats,
-                        cx,
-                    ))
-                    .child(format_toggle(
-                        "vtt",
-                        "VTT",
-                        s.output_vtt,
-                        enabled_formats,
-                        cx,
-                    ))
-                    .child(format_toggle(
-                        "ass",
-                        "ASS",
-                        s.output_ass,
-                        enabled_formats,
-                        cx,
-                    ))
-                    .child(format_toggle(
-                        "json",
-                        "JSON",
-                        s.output_json,
-                        enabled_formats,
-                        cx,
-                    )),
+                formats_control(&ink, s, enabled_formats, cx),
             ))
             .child(switch_row(
                 t(L::S_POLISH),
@@ -347,8 +309,18 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             .icon(IconName::Copy)
                             .accessibility_label(t(L::S_COPY_PATH))
                             .tooltip(t(L::S_COPY_PATH))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.copy_config_path(cx);
+                            })),
+                    )
+                    .child(
+                        btn::ghost("settings-reveal-config")
+                            .small()
+                            .icon(IconName::Folder)
+                            .accessibility_label(t(L::S_OPEN_FOLDER))
+                            .tooltip(t(L::S_OPEN_FOLDER))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.reveal_config_path(cx);
                             })),
                     ),
             ))
@@ -370,6 +342,16 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             .text_size(px(fs::META))
                             .text_color(ink.muted)
                             .child(crate::crashlog::log_path().display().to_string()),
+                    )
+                    .child(
+                        btn::ghost("log-copy")
+                            .small()
+                            .icon(IconName::Copy)
+                            .accessibility_label(t(L::S_LOG_COPY))
+                            .tooltip(t(L::S_LOG_COPY))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.copy_task_log_path(cx);
+                            })),
                     )
                     .child(
                         btn::ghost("log-open")
@@ -417,7 +399,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .child(form_row(
                 &ink,
                 t(L::S_RESET_LABEL),
-                btn::ghost("settings-reset")
+                btn::secondary("settings-reset")
                     .label(t(L::S_RESET))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.request_reset_default(window, cx);
@@ -465,10 +447,19 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .w_full()
                 .flex()
                 .flex_col()
+                .items_center()
                 .gap(px(space::S4))
-                .child(general)
-                .child(output)
-                .child(system),
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(SINGLE_COL_MAX))
+                        .flex()
+                        .flex_col()
+                        .gap(px(space::S4))
+                        .child(general)
+                        .child(output)
+                        .child(system),
+                ),
         )
     };
 
@@ -511,7 +502,7 @@ fn section(
                 .gap(px(space::S1))
                 .child(
                     div()
-                        .text_size(px(fs::SECTION))
+                        .text_size(px(fs::CARD_TITLE))
                         .font_weight(FontWeight(600.0))
                         .text_color(ink.fg)
                         .child(title),
@@ -537,7 +528,7 @@ fn form_row(ink: &Ink, label: &'static str, control: impl IntoElement) -> Div {
         .border_color(ink.border)
         .child(
             div()
-                .w(px(220.0))
+                .w(px(196.0))
                 .flex_shrink_0()
                 .text_size(px(fs::BODY))
                 .font_weight(FontWeight(500.0))
@@ -569,7 +560,6 @@ fn batch_stepper(value: usize, cx: &mut Context<OneAsrApp>) -> Div {
         .gap(px(space::S2))
         .child(
             btn::ghost("asr-batch-less")
-                .small()
                 .label("−")
                 .disabled(at_min)
                 .accessibility_label(t(L::S_BATCH_LESS))
@@ -592,7 +582,6 @@ fn batch_stepper(value: usize, cx: &mut Context<OneAsrApp>) -> Div {
         )
         .child(
             btn::ghost("asr-batch-more")
-                .small()
                 .label("+")
                 .disabled(at_max)
                 .accessibility_label(t(L::S_BATCH_MORE))
@@ -787,7 +776,7 @@ fn seg3(
     cx: &mut Context<OneAsrApp>,
     on_pick: impl Fn(&mut OneAsrApp, usize, &mut Context<OneAsrApp>) + Clone + 'static,
 ) -> AnyElement {
-    segmented(id, &labels, selected, window, cx, on_pick)
+    crate::ui::segmented::segmented(id, &labels, &[], selected, window, cx, on_pick)
 }
 
 fn seg2(
@@ -798,236 +787,7 @@ fn seg2(
     cx: &mut Context<OneAsrApp>,
     on_pick: impl Fn(&mut OneAsrApp, usize, &mut Context<OneAsrApp>) + Clone + 'static,
 ) -> AnyElement {
-    segmented(id, &labels, selected, window, cx, on_pick)
-}
-
-/// 分段控件里一格的几何：相对第一格左边缘的 `x` 与自身宽度。
-/// 格子宽度由文案决定、彼此不等，所以选中块的位置只能量、不能算。
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct SegCell {
-    x: f32,
-    w: f32,
-}
-
-/// 分段控件容器的内缩：边框 1px + 内边距 2px。内外圆角按设计指南的
-/// `inner = outer - gap` 取，选中块才和容器同一个轮廓（不把端部的角切成方的）。
-const SEG_INSET: f32 = 2.0;
-const SEG_BORDER: f32 = 1.0;
-const SEG_INNER_RADIUS: f32 = radius::CONTROL - SEG_INSET - SEG_BORDER;
-
-/// 选中块的位置状态。它要跨帧活着，但不属于设置模型（不落盘）。
-struct SegThumbState {
-    /// prepaint 量出来的格子几何。第一帧还是空的，量到之后补一帧才画得对。
-    cells: Rc<RefCell<Vec<SegCell>>>,
-    /// 选中块的下标位置，可以是小数：目标变了就从当前采样值继续，不从旧端点重来。
-    pos: motion::Tween,
-    selected: usize,
-}
-
-/// 一组单选的焦点句柄：整组共用一个 Tab 停靠点，方向键靠它们在格子之间移动焦点。
-/// 句柄必须跨帧稳定，才能记住“焦点现在在哪一格”；格子数是静态的（`seg2` / `seg3`
-/// 传的是定长数组），所以只在第一次挂载时按格数建一次。
-struct SegFocus {
-    handles: Vec<FocusHandle>,
-}
-
-/// 选中块在两个格子之间插值：`pos` 是小数下标。
-fn thumb_rect(cells: &[SegCell], pos: f32) -> Option<(f32, f32)> {
-    let last = cells.len().checked_sub(1)?;
-    let pos = pos.clamp(0.0, last as f32);
-    let ix = pos.floor() as usize;
-    let t = pos - ix as f32;
-    let from = cells[ix];
-    let to = cells.get(ix + 1).copied().unwrap_or(from);
-    Some((from.x + (to.x - from.x) * t, from.w + (to.w - from.w) * t))
-}
-
-/// 分段控件：容器 + 绝对定位的选中块 + 上面的文字格子。
-///
-/// 不直接用 `ButtonGroup`：它把选中填充画在每个按钮自己身上，块就没法从一个格子
-/// 滑到另一个格子。但键盘语义仍按单选组（ARIA radio group）来：
-///
-/// - **整组一个 Tab 停靠点**：只有选中的那一格是 `tab_stop`，其余格子进不了 Tab 序；
-/// - **方向键（左/右/上/下）换选项**：选中跟随焦点，到头绕回第一格；
-/// - Enter / Space 激活当前格：gpui 为“聚焦且可点击”的元素在这两个键的 key-up 上
-///   合成一次 `ClickEvent::Keyboard`（`gpui-pre/src/elements/div.rs`），所以这里不
-///   再手写一份，手写会跟内置的各触发一遍。
-fn segmented(
-    id: &'static str,
-    labels: &[&'static str],
-    selected: usize,
-    window: &mut Window,
-    cx: &mut Context<OneAsrApp>,
-    on_pick: impl Fn(&mut OneAsrApp, usize, &mut Context<OneAsrApp>) + Clone + 'static,
-) -> AnyElement {
-    let ink = ink(cx);
-    let now = cx.background_executor().now();
-    let selected = selected.min(labels.len().saturating_sub(1));
-    let focus: Rc<Vec<FocusHandle>> = Rc::new(
-        window
-            .use_keyed_state(
-                ElementId::Name(format!("seg-focus-{id}").into()),
-                cx,
-                |_, cx| SegFocus {
-                    handles: (0..labels.len()).map(|_| cx.focus_handle()).collect(),
-                },
-            )
-            .read(cx)
-            .handles
-            .clone(),
-    );
-
-    let state = window.use_keyed_state(
-        ElementId::Name(format!("seg-state-{id}").into()),
-        cx,
-        |_, _| SegThumbState {
-            cells: Rc::new(RefCell::new(Vec::new())),
-            pos: motion::Tween::with_duration(selected as f32, now, motion::DUR_POPOVER),
-            selected,
-        },
-    );
-    if state.read(cx).selected != selected {
-        state.update(cx, |state, _| {
-            state.pos.retarget(selected as f32, now);
-            state.selected = selected;
-        });
-    }
-    let (cells, pos, running) = {
-        let state = state.read(cx);
-        (
-            state.cells.clone(),
-            state.pos.value(now),
-            state.pos.is_running(now),
-        )
-    };
-    // 只有还在滑的时候才补下一帧，静止时分段控件不占帧。
-    if running {
-        window.request_animation_frame();
-    }
-
-    let thumb = thumb_rect(&cells.borrow(), pos).map(|(x, w)| {
-        div()
-            // UI 用例按 id 读它的几何，断言选中块真的落在选中的那一格上。
-            .id(ElementId::Name(format!("seg-thumb-{id}").into()))
-            .test_support()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(px(x))
-            .w(px(w))
-            .rounded(px(SEG_INNER_RADIUS))
-            .bg(ink.surface)
-    });
-
-    // 只量格子：`on_children_prepainted` 的顺序与子元素顺序一致。
-    let measured = cells.clone();
-    let mut cells_row = div().flex().items_center().h_full().on_children_prepainted(
-        move |bounds: Vec<Bounds<Pixels>>, window, _| {
-            let Some((first, rest)) = bounds.split_first() else {
-                return;
-            };
-            let mut next = Vec::with_capacity(bounds.len());
-            next.push(SegCell {
-                x: 0.0,
-                w: f32::from(first.size.width),
-            });
-            for bound in rest {
-                next.push(SegCell {
-                    x: f32::from(bound.origin.x - first.origin.x),
-                    w: f32::from(bound.size.width),
-                });
-            }
-            if *measured.borrow() != next {
-                *measured.borrow_mut() = next;
-                // 本帧的选中块已经拿旧几何画完了，量到变化必须再要一帧。
-                window.request_animation_frame();
-            }
-        },
-    );
-
-    let cell_count = labels.len() as isize;
-    for (ix, label) in labels.iter().enumerate() {
-        let is_selected = ix == selected;
-        let Some(handle) = focus.get(ix).cloned() else {
-            continue;
-        };
-        // 单一 Tab 停靠点：只有选中的那一格能 Tab 到，其余格子仍按 0 号序排，
-        // 但 `tab_stop(false)` 让它们进不了 Tab 序。停靠点必须写在句柄上：
-        // 显式 `track_focus` 的元素会忽略元素级的 `tab_index` / `tab_stop`。
-        let handle = handle.tab_index(0).tab_stop(is_selected);
-        let on_click = on_pick.clone();
-        let on_key = on_pick.clone();
-        let peers = focus.clone();
-        cells_row = cells_row.child(
-            div()
-                .id(ElementId::Name(format!("{id}-{ix}").into()))
-                // 纯 div 的 id 不进测试观察表（组件是在自己的 base 上挂
-                // `.test_support()` 才被看见的），这里显式挂上，UI 用例才找得到格子。
-                .test_support()
-                .track_focus(&handle)
-                .h_full()
-                .px(px(space::S3))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(SEG_INNER_RADIUS))
-                // 焦点框用常驻透明边框只换颜色：状态不改几何（见 docs/lessons.md §1）。
-                .border_1()
-                .border_color(gpui_kit::transparent_black())
-                .text_size(px(fs::META))
-                .text_color(if is_selected { ink.fg } else { ink.muted })
-                .when(!is_selected, |this| this.hover(|s| s.bg(ink.hover)))
-                .role(Role::RadioButton)
-                .aria_label((*label).to_owned())
-                .aria_selected(is_selected)
-                .focus_visible(|s| s.border_color(ink.accent))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_click(this, ix, cx)))
-                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
-                    let step = match ev.keystroke.key.as_str() {
-                        "right" | "down" => 1isize,
-                        "left" | "up" => -1,
-                        // Enter / Space 交给 gpui 的“聚焦元素键盘激活”，这里不碰。
-                        _ => return,
-                    };
-                    if ev.keystroke.modifiers.modified() {
-                        return;
-                    }
-                    let next = (ix as isize + step).rem_euclid(cell_count) as usize;
-                    // 单选组：选中跟随焦点，到头绕回第一格。
-                    if let Some(handle) = peers.get(next) {
-                        window.focus(handle, cx);
-                    }
-                    on_key(this, next, cx);
-                    window.prevent_default();
-                    cx.stop_propagation();
-                }))
-                .child(*label),
-        );
-    }
-
-    div()
-        .id(ElementId::Name(format!("seg-{id}").into()))
-        .test_support()
-        .role(Role::RadioGroup)
-        .aria_orientation(Orientation::Horizontal)
-        .flex()
-        .items_center()
-        .h(px(size::CONTROL_FIELD))
-        .p(px(SEG_INSET))
-        .rounded(px(radius::CONTROL))
-        .border_1()
-        .border_color(ink.border)
-        .bg(ink.control)
-        .child(
-            div()
-                .relative()
-                .flex()
-                .items_center()
-                .h_full()
-                .children(thumb)
-                .child(cells_row),
-        )
-        .into_any_element()
+    crate::ui::segmented::segmented(id, &labels, &[], selected, window, cx, on_pick)
 }
 
 fn format_toggle(
@@ -1053,6 +813,38 @@ fn format_toggle(
                 _ => s.output_ass = *on,
             });
         }))
+}
+
+/// 输出格式复选框 + 「最后一种格式不能关」的原因。
+///
+/// 原因单独占一行：挤在复选框同一行的末尾时，卡片右边缘会把它截成
+/// 「至少保留一」——用户看不到结论，只看到一条被裁掉的句子。
+fn formats_control(ink: &Ink, s: &Settings, enabled: usize, cx: &mut Context<OneAsrApp>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(space::S1))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(space::S2))
+                .child(format_toggle("srt", "SRT", s.output_srt, enabled, cx))
+                .child(format_toggle("txt", "TXT", s.output_txt, enabled, cx))
+                .child(format_toggle("vtt", "VTT", s.output_vtt, enabled, cx))
+                .child(format_toggle("ass", "ASS", s.output_ass, enabled, cx))
+                .child(format_toggle("json", "JSON", s.output_json, enabled, cx)),
+        )
+        .when(enabled == 1, |this| {
+            this.child(
+                div()
+                    .text_size(px(fs::META))
+                    .line_height(crate::design::line_meta())
+                    .text_color(ink.muted)
+                    .child(t(L::S_ONE_FORMAT)),
+            )
+        })
 }
 
 fn default_language_menu(
@@ -1103,15 +895,61 @@ fn theme_menu(_app: &OneAsrApp, s: &Settings, cx: &mut Context<OneAsrApp>) -> im
             let mut menu = menu;
             for (ix, item) in theme::ALL.iter().enumerate() {
                 let handler = handlers[ix].clone();
+                let id = item.id;
                 menu = menu.item(
-                    PopupMenuItem::new(theme_label(item.id).to_owned())
-                        .checked(item.id == current.id)
+                    PopupMenuItem::element(move |_, cx| theme_menu_row(id, cx))
+                        .checked(id == current.id)
+                        .accessibility_label(theme_label(id))
                         .on_click(move |e, w, cx| (*handler)(e, w, cx)),
                 );
             }
             menu
         })
         .into_any_element()
+}
+
+/// 主题菜单的一行：三枚色块（底色 / 卡面 / 强调）+ 名字。
+///
+/// 只写「松烟」「暮山」，用户得先选一遍才知道它长什么样；色块让选择变成
+/// 「看得到的结果」。用 `PopupMenuItem::element` 而不是自己搭一行：菜单项
+/// 的高度、内边距、悬停、勾选与键盘导航都仍由组件系统负责。
+fn theme_menu_row(id: &'static str, cx: &mut App) -> Div {
+    let ink = ink(cx);
+    let preview = theme::preview(id);
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .child(swatch(preview.ground, &ink))
+                .child(swatch(preview.surface, &ink))
+                .child(swatch(preview.accent, &ink)),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(fs::BODY))
+                .child(theme_label(id)),
+        )
+}
+
+fn swatch(color: Hsla, ink: &Ink) -> Div {
+    div()
+        .size(px(10.0))
+        .rounded(px(radius::PILL))
+        .border_1()
+        .border_color(ink.border)
+        .bg(color)
 }
 
 fn theme_label(id: &str) -> &'static str {
@@ -1139,44 +977,3 @@ fn lang_label(id: &str) -> String {
 }
 
 fn _settings_ty(_: &Settings) {}
-
-#[cfg(test)]
-mod tests {
-    // 只引被测的两个符号：`super::*` 会把整个 UI 模块的大型泛型拖进 `#[test]`
-    // 的宏展开，撞上 crate 默认的 recursion_limit。
-    use super::{SegCell, thumb_rect};
-
-    /// 三格宽度故意不一样：位置只能量、不能按 `1/n` 算，插值必须吃实测几何。
-    fn cells() -> Vec<SegCell> {
-        vec![
-            SegCell { x: 0.0, w: 40.0 },
-            SegCell { x: 40.0, w: 64.0 },
-            SegCell { x: 104.0, w: 48.0 },
-        ]
-    }
-
-    #[test]
-    fn thumb_rect_sits_exactly_on_a_cell_when_settled() {
-        let cells = cells();
-        assert_eq!(thumb_rect(&cells, 0.0), Some((0.0, 40.0)));
-        assert_eq!(thumb_rect(&cells, 1.0), Some((40.0, 64.0)));
-        assert_eq!(thumb_rect(&cells, 2.0), Some((104.0, 48.0)));
-    }
-
-    #[test]
-    fn thumb_rect_interpolates_between_uneven_cells() {
-        let cells = cells();
-        let (x, w) = thumb_rect(&cells, 0.5).expect("半路应有位置");
-        assert!((x - 20.0).abs() < 1e-3, "x = {x}");
-        assert!((w - 52.0).abs() < 1e-3, "宽度也要插值，实际 {w}");
-    }
-
-    #[test]
-    fn thumb_rect_clamps_and_tolerates_unmeasured_cells() {
-        let cells = cells();
-        assert_eq!(thumb_rect(&cells, -3.0), Some((0.0, 40.0)));
-        assert_eq!(thumb_rect(&cells, 99.0), Some((104.0, 48.0)));
-        // 第一帧还没量到：没有选中块可画，调用方据此不画。
-        assert_eq!(thumb_rect(&[], 1.0), None);
-    }
-}

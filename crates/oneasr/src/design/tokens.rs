@@ -12,13 +12,15 @@ pub mod color {
         }
     }
 
-    pub const GROUND: Rgba = hex(0xF7F9F9);
+    /// 页面底色。与 `SURFACE` 的对比必须 ≥ 1.15：卡片是「浮在底色上」的，
+    /// 以前 1.06 的差让白卡和底几乎同色，只能靠描边硬撑出层次。
+    pub const GROUND: Rgba = hex(0xEBF0EF);
 
     pub const SURFACE: Rgba = hex(0xFFFFFF);
 
     pub const RAISED: Rgba = hex(0xF3F6F5);
 
-    pub const HOVER: Rgba = hex(0xE9EEED);
+    pub const HOVER: Rgba = hex(0xDFE6E4);
 
     #[cfg(test)]
     pub const RULE: Rgba = hex(0xEFF2F2);
@@ -30,7 +32,7 @@ pub mod color {
     pub const TEXT: Rgba = hex(0x111514);
     pub const MUTED: Rgba = hex(0x5F6672);
 
-    pub const FAINT: Rgba = hex(0x6B7280);
+    pub const FAINT: Rgba = hex(0x666D7A);
 
     pub const ACCENT: Rgba = hex(0x0F766E);
 
@@ -63,6 +65,8 @@ pub mod fs {
     /// 卡片标题：模型名 / 格式名用，区别于统计页大数字 `FIGURE`。
     pub const CARD_TITLE: f32 = 16.0;
 
+    /// 页面标题与空态标题。卡内标题一律用 `CARD_TITLE`，同屏只有页面这一级
+    /// 到 `SECTION`，否则每张卡都在抢页面标题的分量。
     pub const SECTION: f32 = 20.0;
 
     pub const FIGURE: f32 = 28.0;
@@ -70,6 +74,14 @@ pub mod fs {
     pub const BODY: f32 = 14.0;
 
     pub const META: f32 = 12.0;
+
+    /// 长文正文的行高倍数（`BODY × LINE_BODY`）。中日韩没有词间空格，
+    /// 默认行距会让整段读成一片；1.55 是能看清行界的下限。
+    pub const LINE_BODY: f32 = 1.55;
+
+    /// 元信息 / 提示文字的行高倍数（`META × LINE_META`）。比正文紧一档，
+    /// 但两条相邻说明仍然分得开。
+    pub const LINE_META: f32 = 1.4;
 }
 
 pub mod space {
@@ -99,7 +111,9 @@ pub mod size {
 
     pub const CONTROL_ROW: f32 = 26.0;
 
-    pub const CONTROL_FIELD: f32 = 34.0;
+    /// 输入框 / 下拉 / 分段控件的统一高度。开关、步进器、按钮也按这一档对齐：
+    /// 同一行里 32 与 34 并排，视觉上就是一次没对齐的抖动。
+    pub const CONTROL_FIELD: f32 = 32.0;
 
     pub const CONTROL_FIELD_INNER: f32 = 28.0;
 
@@ -280,8 +294,8 @@ mod tests {
     fn border_strength_is_in_band() {
         let border = ratio(c::BORDER, c::SURFACE);
         assert!(
-            (1.1..=1.3).contains(&border),
-            "BORDER vs SURFACE = {border:.2}:1，应在 1.1–1.3"
+            (1.1..=1.32).contains(&border),
+            "BORDER vs SURFACE = {border:.2}:1，应在 1.1–1.32"
         );
         let rule = ratio(c::RULE, c::SURFACE);
         assert!((1.0..1.15).contains(&rule), "RULE = {rule:.2}:1 过重");

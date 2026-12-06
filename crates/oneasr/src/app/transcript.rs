@@ -338,6 +338,18 @@ impl OneAsrApp {
         self.transcript_guide_drag.is_some()
     }
 
+    pub(crate) fn is_hovering_guide(&self) -> bool {
+        self.transcript_guide_hover
+    }
+
+    /// 悬停也要给读数：拖之前就能看见「这一行允许多长」，不用先按住鼠标。
+    pub(crate) fn set_guide_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.transcript_guide_hover != hovered {
+            self.transcript_guide_hover = hovered;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn start_guide_drag(
         &mut self,
         start_offset: f32,

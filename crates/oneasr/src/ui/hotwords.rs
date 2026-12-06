@@ -53,17 +53,20 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         tabs.push(tab.suffix(suffix));
     }
 
-    let add_group = btn::ghost("hotwords-add-group")
+    // 与页面上的「添加任务」同一档视觉重量：带文字的 secondary，而不是一枚
+    // 只靠提示才认得出的 plus 图标。
+    let add_group = btn::secondary("hotwords-add-group")
         .small()
         .icon(IconName::Plus)
-        .accessibility_label(t(L::HW_NEW_GROUP))
-        .tooltip(t(L::HW_NEW_GROUP))
+        .label(t(L::HW_NEW_GROUP))
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add_hotword_group(cx)));
+    // 词组多起来时横向滚动，而不是把 14 个标签连同星标一起压成一条：
+    // 窄标签读不清，也点不准。`TabBar` 自己的 tabs 行就是横向滚动容器，
+    // 所以这里只给它整行宽度，不再用 `max_width` 逼出溢出菜单。
     let tabs = div().id("hotword-tabs").w_full().pb(px(space::S2)).child(
         TabBar::new("hotword-tab-bar")
             .underline()
-            .menu(store.groups.len() > 1)
-            .max_width(px(220.0))
+            .w_full()
             .selected_index(current_ix)
             .children(tabs)
             .suffix(add_group),
@@ -319,13 +322,16 @@ fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Any
 
 pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
     let ink = ink(cx);
-    let count = app
-        .hotword_current_group()
-        .map_or(0, |g| oneasr_core::hotword::count_group_words(&g.words));
+    let Some(group) = app.hotword_current_group() else {
+        return div().into_any_element();
+    };
+    let count = oneasr_core::hotword::count_group_words(&group.words);
+    let name = oneasr_core::hotword::display_name(group, oneasr_core::i18n::ui_lang());
+    let ready = app.sensevoice_status().ready;
     div()
-        .text_size(px(fs::BODY))
+        .text_size(px(fs::META))
         .text_color(ink.muted)
-        .child(i18n::hotword_words(count))
+        .child(i18n::hotword_context(&name, count, ready))
         .into_any_element()
 }
 
@@ -357,7 +363,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 fn word_entry(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let Some(state) = app.hotword_new_word.as_ref() else {
-        return btn::ghost("hotwords-add-word")
+        return btn::secondary("hotwords-add-word")
             .small()
             .icon(IconName::Plus)
             .label(t(L::HW_ADD_WORD))
@@ -401,7 +407,7 @@ fn word_entry(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         ),
                 )
                 .child(
-                    btn::ghost("hotwords-add-word-confirm")
+                    btn::secondary("hotwords-add-word-confirm")
                         .small()
                         .icon(IconName::Plus)
                         .label(t(L::HW_ADD_WORD))

@@ -531,7 +531,10 @@ fn step_head(title: &'static str, hint: &'static str, ink: &Ink) -> Div {
         )
         .child(
             div()
+                .max_w(px(640.0))
+                .text_center()
                 .text_size(px(fs::BODY))
+                .line_height(crate::design::line_body())
                 .text_color(ink.muted)
                 .child(hint),
         )
@@ -840,7 +843,9 @@ fn quant_switch(setup: &SetupState, ink: &Ink, cx: &mut Context<OneAsrApp>) -> A
                 )
                 .child(
                     div()
+                        .max_w(px(520.0))
                         .text_size(px(fs::META))
+                        .line_height(crate::design::line_meta())
                         .text_color(ink.muted)
                         .child(hint),
                 ),
@@ -1107,6 +1112,7 @@ fn format_card(
         .child(
             div()
                 .text_size(px(fs::META))
+                .line_height(crate::design::line_meta())
                 .text_color(ink.muted)
                 .child(desc),
         )
@@ -1215,6 +1221,7 @@ fn model_choice_card(
         .child(
             div()
                 .text_size(px(fs::META))
+                .line_height(crate::design::line_meta())
                 .text_color(ink.muted)
                 .child(desc),
         )

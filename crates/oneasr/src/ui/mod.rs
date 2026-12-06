@@ -17,6 +17,7 @@ pub(crate) mod lang_picker;
 pub mod manual;
 pub mod models;
 pub mod queue;
+pub(crate) mod segmented;
 pub mod settings;
 pub(crate) mod setup;
 pub mod stats;

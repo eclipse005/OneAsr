@@ -131,6 +131,8 @@ pub mod L {
     pub const TR_LINE_BUDGET: Str = Str::new("每行预算", "Line budget");
     pub const TR_WORDS: Str = Str::new("词", "words");
     pub const TR_OVER_BUDGET: Str = Str::new("超出字幕预算", "Over subtitle budget");
+    /// 参考线顶端的抓取柄：告诉用户这条细线可以拖。
+    pub const TR_GUIDE_HANDLE: Str = Str::new("拖动调整每行长度", "Drag to set the line length");
     pub const TR_PICK: Str = Str::new("选择文稿", "Choose a script");
     pub const TR_COL_INDEX: Str = Str::new("序号", "No.");
     pub const TR_COL_TEXT: Str = Str::new("正文", "Text");
@@ -327,10 +329,6 @@ pub mod L {
     pub const WHY_NO_PENDING: Str = Str::new("没有待处理的任务", "Nothing pending to start");
     pub const WHY_NO_SELECTION: Str = Str::new("先勾选条目", "Select some entries first");
     pub const S_DISCARD: Str = Str::new("放弃", "Discard");
-    pub const S_PAGE_HINT: Str = Str::new(
-        "改完点右上角保存；设置一次保存全部生效",
-        "Click Save when done; one save applies every change",
-    );
     pub const S_TAB_GENERAL: Str = Str::new("通用", "General");
     pub const S_TAB_OUTPUT: Str = Str::new("输出", "Output");
     pub const S_TAB_MODELS: Str = Str::new("模型", "Models");
@@ -396,7 +394,7 @@ pub mod L {
         "仅 Qwen 中文任务启用热词时自动使用",
         "Used automatically for Chinese hotword tasks on Qwen",
     );
-    pub const MODELS_SUMMARY_ASR: Str = Str::new("语音识别", "ASR");
+    pub const MODELS_SUMMARY_ASR: Str = Str::new("识别", "ASR");
     pub const MODELS_SUMMARY_ALIGN: Str = Str::new("时间轴", "Timing");
     pub const MODELS_SUMMARY_VAD: Str = Str::new("VAD", "VAD");
     pub const MODELS_VAD_BUILTIN: Str = Str::new("内置", "Built-in");
@@ -438,6 +436,8 @@ pub mod L {
     );
     pub const MODELS_ACT_PICK_DIR: Str = Str::new("选择目录", "Choose folder");
     pub const MODELS_ACT_RESET_DIR: Str = Str::new("恢复默认目录", "Reset to default folder");
+    /// 模型卡尾部的「…」：打开目录 / 选择目录 / 恢复默认目录。
+    pub const MODELS_ACT_MORE: Str = Str::new("模型目录操作", "Model folder actions");
     pub const MODELS_DIR_RESET: Str = Str::new("已恢复默认目录", "Default folder restored");
     pub const GUIDE_GO_MODELS: Str = Str::new("打开模型库", "Open models");
     pub const MODELS_INFO_LANGS: Str = Str::new("语言", "Languages");
@@ -502,6 +502,7 @@ pub mod L {
     pub const S_TASK_LOG: Str = Str::new("任务日志", "Task log");
     pub const S_LOG_OPEN: Str = Str::new("打开", "Open");
     pub const S_LOG_REVEAL: Str = Str::new("定位", "Show in folder");
+    pub const S_LOG_COPY: Str = Str::new("复制日志路径", "Copy log path");
     pub const S_LOG_CLEAR: Str = Str::new("清空", "Clear");
 
     pub const FEEDBACK: Str = Str::new("反馈问题", "Report a problem");
@@ -602,7 +603,7 @@ pub mod L {
     pub const HW_DELETE_TITLE: Str = Str::new("删除这个词组？", "Delete this group?");
     pub const HW_DELETE_OK: Str = Str::new("删除词组", "Delete group");
     pub const SPLIT_NO_CHANGE: Str =
-        Str::new("当前正文无需断句", "This script needs no re-splitting");
+        Str::new("已是当前断句，无需调整", "Already segmented cleanly");
     pub const TASK_START_ALIGN: Str = Str::new("开始打轴", "Start aligning");
     pub const TASK_STOP_ALIGN: Str = Str::new("停止打轴", "Stop aligning");
 
@@ -1432,19 +1433,27 @@ pub fn hotword_rename_tip(name: &str) -> String {
     }
 }
 
+/// 热词页的上下文副标题：当前词组 + 词数 + 热词模型是否就绪。
+///
+/// 三种信息一句话说完；两种语言的语序不同，顺序在 helper 里各自排好。
+pub fn hotword_context(name: &str, words: usize, ready: bool) -> String {
+    match (ui_lang(), ready) {
+        (UiLang::Zh, true) => format!("{name} · {words} 个词 · 热词模型就绪"),
+        (UiLang::Zh, false) => format!("{name} · {words} 个词 · 热词模型未就绪"),
+        (UiLang::En, true) if words == 1 => format!("{name} · 1 word · hotword model ready"),
+        (UiLang::En, true) => format!("{name} · {words} words · hotword model ready"),
+        (UiLang::En, false) if words == 1 => {
+            format!("{name} · 1 word · hotword model not ready")
+        }
+        (UiLang::En, false) => format!("{name} · {words} words · hotword model not ready"),
+    }
+}
+
 pub fn hotword_group_words(name: &str, n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{name} · {n} 个词"),
         UiLang::En if n == 1 => format!("{name} · 1 word"),
         UiLang::En => format!("{name} · {n} words"),
-    }
-}
-
-pub fn hotword_words(n: usize) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("{n} 个词"),
-        UiLang::En if n == 1 => "1 word".to_owned(),
-        UiLang::En => format!("{n} words"),
     }
 }
 

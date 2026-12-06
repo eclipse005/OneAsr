@@ -18,6 +18,10 @@ const NAME_COL: f32 = 190.0;
 
 const META_COL: f32 = 300.0;
 
+/// 说明书的正文栏宽上限。整页 1120 px 时一段中文能排到一百多字一行，
+/// 读起来要来回摆头；640 正好是两三个停顿一行的宽度。
+const PROSE_MAX_W: f32 = 640.0;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ManualTab {
     Features,
@@ -394,7 +398,9 @@ fn feature_card(feature: &Feature, ink: &Ink) -> Div {
         )
         .child(
             div()
+                .max_w(px(PROSE_MAX_W))
                 .text_size(px(fs::BODY))
+                .line_height(crate::design::line_body())
                 .text_color(ink.muted)
                 .whitespace_normal()
                 .child(t(feature.body)),
@@ -417,7 +423,9 @@ fn feature_card(feature: &Feature, ink: &Ink) -> Div {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(fs::META))
+                        .max_w(px(PROSE_MAX_W))
+                        .text_size(px(fs::BODY))
+                        .line_height(crate::design::line_body())
                         .text_color(ink.muted)
                         .whitespace_normal()
                         .child(t(*point)),
@@ -466,7 +474,9 @@ fn section_block(section: &ManualSection, wide: bool, ink: &Ink) -> Div {
                     )
                     .child(
                         div()
+                            .max_w(px(PROSE_MAX_W))
                             .text_size(px(fs::META))
+                            .line_height(crate::design::line_meta())
                             .text_color(ink.muted)
                             .child(t(section.intro)),
                     ),
@@ -522,7 +532,9 @@ fn field_row(field: &ManualField, wide: bool, ink: &Ink) -> Div {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .max_w(px(PROSE_MAX_W))
                     .text_size(px(fs::BODY))
+                    .line_height(crate::design::line_body())
                     .text_color(ink.muted)
                     .whitespace_normal()
                     .child(t(field.body)),
@@ -545,7 +557,9 @@ fn field_row(field: &ManualField, wide: bool, ink: &Ink) -> Div {
                 .gap(px(space::S1))
                 .child(
                     div()
+                        .max_w(px(PROSE_MAX_W))
                         .text_size(px(fs::BODY))
+                        .line_height(crate::design::line_body())
                         .text_color(ink.muted)
                         .whitespace_normal()
                         .child(t(field.body)),

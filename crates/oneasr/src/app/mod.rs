@@ -265,6 +265,8 @@ pub(crate) struct OneAsrApp {
     pub(crate) external_drag_over: bool,
     edit_sub: Option<Subscription>,
     transcript_guide: Option<f32>,
+    /// 指针停在参考线的抓取区上：与拖动一样显示读数（悬停就能看到当前长度）。
+    transcript_guide_hover: bool,
     transcript_guide_drag: Option<GuideDrag>,
     /// 当前打开的语言选择浮层：`(key, expanded)`，关闭后自动复位回前 5 项折叠态。
     pub(crate) lang_picker: Option<(String, bool)>,
@@ -413,6 +415,7 @@ impl OneAsrApp {
             external_drag_over: false,
             edit_sub: None,
             transcript_guide: None,
+            transcript_guide_hover: false,
             transcript_guide_drag: None,
             lang_picker: None,
             engine_menu: None,
