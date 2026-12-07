@@ -1,704 +1,2012 @@
-//! GUI 界面文案双语表（zh / en）。
-//!
-//! 机制（[`UiLang`](oneasr_core::i18n::UiLang) / [`Str`] / `t` / 系统语言探测）
-//! 在 `oneasr_core::i18n`；本文件只集中**界面标签**。管线自产的消息
-//! （错误、阶段名、下载进度、统计时长）的双语表在 core 的 `i18n`。
-//!
-//! 规则：
-//! - 新增文案 zh / en 必须成对书写（编译期保证同构）；
-//! - 带参数的句子写成接受参数的小函数，返回拼好的 `String`，两种语言的
-//!   语序差异在函数内消化；
-//! - 纯格式化函数（被单测引用的）显式接收 `UiLang` 参数，不读全局。
-
 use oneasr_core::i18n::{Str, UiLang, ui_lang};
 
-/// 取词函数（转发 core 机制，方便 `crate::i18n::t(...)` 全路径调用）。
 pub use oneasr_core::i18n::t;
 
-/// 界面标签表。调用方式：`t(L::SETTINGS)`。
 #[allow(non_snake_case)]
 pub mod L {
     use super::Str;
 
-    // ---- 设置抽屉骨架 ----
-    pub const SETTINGS: Str = Str::new("设置", "Settings");
-    pub const UNSAVED: Str = Str::new("未保存", "Unsaved");
-    pub const RESET: Str = Str::new("重置", "Reset");
-    pub const SAVE_SETTINGS: Str = Str::new("保存设置", "Save settings");
-    pub const SAVED: Str = Str::new("已保存", "Saved");
+    pub const NAV_QUEUE: Str = Str::new("队列", "Queue");
+    pub const NAV_TRANSCRIPT: Str = Str::new("字幕", "Subtitles");
+    pub const NAV_HOTWORDS: Str = Str::new("热词", "Hotwords");
+    pub const NAV_STATS: Str = Str::new("统计", "Stats");
+    pub const NAV_HISTORY: Str = Str::new("历史", "History");
+    pub const NAV_MODELS: Str = Str::new("模型", "Models");
+    pub const NAV_SETTINGS: Str = Str::new("设置", "Settings");
+    pub const NAV_GUIDE: Str = Str::new("说明", "Manual");
 
-    // ---- 界面语言（标题行图标按钮：tooltip + 暂存提示） ----
-    pub const UI_LANGUAGE_APPLY_ON_SAVE: Str = Str::new(
-        "界面语言将在保存设置后生效",
-        "Interface language applies when settings are saved",
-    );
-    pub const UI_LANG_SYSTEM: Str = Str::new("跟随系统", "System");
-    /// 语言名一律用本名（endonym），两种界面语言下都显示「中文 / English」。
-    pub const UI_LANG_ZH: Str = Str::new("中文", "中文");
-    pub const UI_LANG_EN: Str = Str::new("English", "English");
-    /// 语言按钮上直接渲染的字形（endonym，两种界面语言相同）。
-    pub const UI_LANG_ZH_GLYPH: Str = Str::new("中", "中");
-    pub const UI_LANG_EN_GLYPH: Str = Str::new("En", "En");
+    pub const TRAY_SHOW: Str = Str::new("显示窗口", "Show window");
+    pub const TRAY_QUIT: Str = Str::new("退出", "Quit");
 
-    // ---- 设置已保存提示 ----
-    pub const SETTINGS_SAVED_READY: Str =
-        Str::new("设置已保存 · 模型就绪", "Settings saved · models ready");
-    pub const SETTINGS_SAVED_NOT_READY: Str = Str::new(
-        "设置已保存 · 模型未就绪",
-        "Settings saved · models incomplete",
-    );
+    pub const ENGINE_ASR: Str = Str::new("转写", "ASR");
+    pub const ENGINE_ALIGN: Str = Str::new("时间轴", "Align");
+    pub const ENGINE_SKIPPED: Str = Str::new("不参与", "not used");
+    pub const ENGINE_READY: Str = Str::new("就绪", "ready");
+    pub const ENGINE_NO_MODEL: Str = Str::new("模型缺失", "model missing");
+    pub const ENGINE_MODEL_PARTIAL: Str = Str::new("模型不完整", "model incomplete");
+    pub const ENGINE_NOT_READY: Str = Str::new("未就绪", "not ready");
 
-    // ---- 文件对话框标题 ----
-    pub const DLG_ADD_MEDIA: Str = Str::new("添加音视频", "Add audio / video");
-    pub const DLG_ASR_DIR: Str = Str::new("选择语音识别模型目录", "Choose ASR model folder");
-    pub const DLG_ALIGNER_DIR: Str = Str::new("选择对齐模型目录", "Choose aligner model folder");
-    pub const DLG_DEMUCS_DIR: Str = Str::new(
-        "选择人声分离模型目录",
-        "Choose vocal-separation model folder",
+    pub const SETTINGS_LOAD_FAILED: Str = Str::new(
+        "设置读取失败，已用默认值启动；详情见日志",
+        "Could not read settings; started with defaults (see the log)",
     );
-    pub const DLG_OUTPUT_DIR: Str = Str::new("选择字幕输出目录", "Choose subtitle output folder");
-
-    // ---- 顶部工具栏 ----
-    pub const SELECTING: Str = Str::new("选择中…", "Selecting…");
-    pub const ADD: Str = Str::new("添加", "Add");
-    pub const START_ALL: Str = Str::new("全部开始", "Start all");
-    pub const START_ALL_BLOCKED: Str = Str::new(
-        "模型未就绪，请先在设置中选择完整模型目录",
-        "Models not ready — pick complete model folders in Settings first",
-    );
-    pub const CLEAR: Str = Str::new("清空", "Clear");
-
-    // ---- 状态栏 ----
-    pub const STATS: Str = Str::new("统计", "Stats");
-    pub const MODEL_READY: Str = Str::new("模型就绪", "Models ready");
-    pub const MODEL_NOT_READY: Str = Str::new("模型未就绪", "Models not ready");
-    /// 提示 chip 的悬停尾行：显示行是截断的，悬停出完整文案 + 这一行。
-    pub const TIP_HINT_COPY: Str = Str::new("点击复制", "Click to copy");
-    /// 点击提示 chip 复制成功后的回执（与 `PATH_COPIED` 同源：点击没有可见
-    /// 后果，用户要么不敢点第二次，要么回头去别处核对）。
-    pub const HINT_COPIED: Str = Str::new("已复制", "Copied");
-
-    // ---- 任务列表空态 ----
-    pub const ADD_FILES: Str = Str::new("添加文件", "Add files");
-    pub const OPEN_SETTINGS: Str = Str::new("打开设置", "Open settings");
-
-    // ---- 下载 ----
-    pub const DOWNLOAD_KIND_BUSY: Str = Str::new(
-        "已有同类下载任务进行中",
-        "A download of this kind is already running",
-    );
-    pub const MODEL_FILES_COMPLETE: Str = Str::new(
-        "模型文件完整，无需重新下载",
-        "Model files are complete — no need to re-download",
-    );
-    pub const CANCELLING_DOWNLOAD: Str = Str::new("正在取消下载…", "Cancelling download…");
-    /// 点路径复制后的回执。没有它用户只能靠猜——点击没有可见后果的控件，
-    /// 要么没人敢点第二次，要么每次都回头去别处核对一遍路径。
-    pub const PATH_COPIED: Str = Str::new("路径已复制", "Path copied");
-    pub const PREPARING: Str = Str::new("准备中…", "Preparing…");
-    pub const TIP_CANCEL_DOWNLOAD: Str = Str::new("点击取消下载", "Click to cancel the download");
-    pub const TIP_REDOWNLOAD: Str = Str::new("重新下载", "Re-download");
-    pub const TIP_DOWNLOAD_MODEL: Str = Str::new("下载模型", "Download model");
-
-    // ---- 任务行 ----
-    pub const TIP_OPEN_OUTPUT: Str = Str::new("打开输出位置", "Open output location");
-    pub const OPEN_OUTPUT_FAILED: Str = Str::new(
-        "打不开输出位置，详情见 oneasr-error.log",
-        "Can't open the output location — see oneasr-error.log",
-    );
-    pub const TIP_START: Str = Str::new("开始", "Start");
-    pub const TIP_DELETE: Str = Str::new("删除", "Delete");
-    pub const TIMING_TITLE: Str = Str::new("处理耗时", "Processing time");
-    pub const SEP_CHIP: Str = Str::new("分离", "Sep");
-    pub const TIP_SEP_ON: Str = Str::new(
-        "人声分离：开启（转录前分离人声，点击关闭）",
-        "Vocal separation: on (isolates vocals before transcribing — click to turn off)",
-    );
-    pub const TIP_SEP_OFF: Str = Str::new(
-        "人声分离：关闭（点击开启）",
-        "Vocal separation: off (click to turn on)",
+    pub const HOTWORDS_LOAD_FAILED: Str = Str::new(
+        "热词库读取失败，已用可用部分启动；详情见日志",
+        "Could not read the hotword library; started with what was readable (see the log)",
     );
 
-    // ---- 任务状态锁提示 ----
-    pub const LOCKED_LANG: Str = Str::new(
-        "处理中的任务不能改语言",
-        "Can't change language while the task is processing",
+    pub const QUEUE_EMPTY: Str = Str::new("还没有任务", "No tasks yet");
+    pub const QUEUE_EMPTY_HINT: Str = Str::new(
+        "添加音视频或 TXT / SRT 文稿，也可以直接拖进窗口",
+        "Add media with an optional TXT / SRT script, or drop files into the window",
     );
-    pub const LOCKED_SEPARATION: Str = Str::new(
-        "处理中的任务不能修改人声分离",
-        "Can't change vocal separation while the task is processing",
+    pub const QUEUE_START_ALL: Str = Str::new("全部开始", "Start all");
+    pub const QUEUE_CLEAR: Str = Str::new("清空", "Clear");
+    pub const QUEUE_CLEAR_CONFIRM: Str = Str::new("确认清空", "Confirm clear");
+    pub const QUEUE_STOP_ALL: Str = Str::new("全部停止", "Stop all");
+    pub const QUEUE_ADD: Str = Str::new("添加", "Add");
+    pub const QUEUE_ADD_MEDIA: Str = Str::new("添加音视频", "Add media");
+    pub const DROP_TO_ADD: Str = Str::new("松开以添加文件", "Drop to add files");
+    pub const QUEUE_DROP_FOOTER: Str = Str::new(
+        "拖入音视频或同名文稿，或点击添加",
+        "Drop audio, video or script here, or click to add",
     );
-    pub const LOCKED_DELETE: Str = Str::new(
-        "处理中的任务不能删除",
-        "Can't delete a task while it's processing",
+    pub const QUEUE_DETAIL_TITLE: Str = Str::new("当前任务", "Current task");
+    pub const CLOSE: Str = Str::new("关闭", "Close");
+    pub const QUEUE_ERROR_TITLE: Str = Str::new("失败原因", "Why it failed");
+    pub const QUEUE_ERROR_COPY: Str = Str::new("复制", "Copy");
+    pub const QUEUE_ERROR_RETRY: Str = Str::new("重试", "Retry");
+    pub const COPY_ERROR: Str = Str::new("复制错误信息", "Copy error");
+    pub const ERROR_COPIED: Str = Str::new("错误信息已复制", "Error copied");
+    pub const QUEUE_DETAIL_EMPTY: Str = Str::new(
+        "选择一项任务查看详情",
+        "Select a task to inspect its details",
     );
-    pub const SEPARATION_NEEDS_MODEL: Str = Str::new(
-        "请先在设置中下载人声分离模型",
-        "Download the vocal-separation model in Settings first",
+    pub const QUEUE_BATCH_SUMMARY: Str = Str::new("队列概况", "Queue overview");
+    pub const QUEUE_READY_TITLE: Str = Str::new("开始前检查", "Before you start");
+    pub const QUEUE_MODEL_STACK: Str = Str::new("模型组合", "Model stack");
+    pub const QUEUE_PROGRESS: Str = Str::new("进度", "Progress");
+    pub const QUEUE_TIME: Str = Str::new("用时", "Time taken");
+    pub const QUEUE_HOTWORDS: Str = Str::new("热词组", "Hotword group");
+    pub const QUEUE_OUTPUT_FILE: Str = Str::new("输出文件", "Output file");
+    pub const QUEUE_OUTPUT: Str = Str::new("输出", "Output");
+    pub const TASK_PENDING: Str = Str::new("待处理", "Pending");
+    pub const TASK_QUEUED: Str = Str::new("排队中", "Queued");
+    pub const TASK_RUNNING: Str = Str::new("进行中", "Running");
+
+    pub const TASK_INTERRUPTED: Str = Str::new("中断", "Interrupted");
+
+    pub const TASK_CONTINUE: Str = Str::new("继续", "Resume");
+
+    pub const TASK_RESUME_CONVERTED: Str = Str::new("已转码", "Converted");
+    pub const TASK_DONE: Str = Str::new("完成", "Done");
+    pub const TASK_FAILED: Str = Str::new("失败", "Failed");
+    pub const TASK_CANCELLED: Str = Str::new("已取消", "Cancelled");
+    pub const TASK_PREPARING: Str = Str::new("准备中", "Preparing");
+
+    pub const TASK_STOPPING: Str = Str::new("停止中", "Stopping");
+    pub const TASK_START: Str = Str::new("开始转写", "Start");
+    pub const TASK_STOP: Str = Str::new("停止转写", "Stop");
+    pub const TASK_OPEN_DIR: Str = Str::new("打开所在文件夹", "Show in folder");
+    pub const TASK_REMOVE: Str = Str::new("删除", "Remove");
+    pub const TASK_MORE: Str = Str::new("更多操作", "More actions");
+
+    pub const TASK_LANGUAGE_ALL: Str = Str::new("应用到所有任务", "Apply to all tasks");
+
+    pub const TASK_TIMING: Str = Str::new("耗时明细", "Time breakdown");
+    pub const TASK_OPEN_OUTPUT_DIR: Str = Str::new("打开输出所在文件夹", "Show output in folder");
+    pub const S_REVEAL_PATH: Str = Str::new("打开所在文件夹", "Show in folder");
+    pub const CLEAR_RUNNING_CONFIRM: Str = Str::new(
+        "有任务在运行：再点一次「清空」会先停止再清空",
+        "A task is running: click Clear again to stop it, then clear",
     );
-    pub const SEPARATION_ON: Str = Str::new(
-        "本任务已开启人声分离",
-        "Vocal separation is on for this task",
+    pub const QUEUE_LANG: Str = Str::new("识别语言", "Source language");
+    pub const UNDO: Str = Str::new("撤销", "Undo");
+    pub const UNDONE: Str = Str::new("已撤销", "Undone");
+    pub const ROW_REMOVED: Str =
+        Str::new("已删除这一行，可以撤销", "Row removed, undo is available");
+    pub const SCRIPT_REMOVED_UNDO: Str =
+        Str::new("已移除文稿，可以撤销", "Script removed, undo is available");
+    pub const HW_CHIP_NONE: Str = Str::new("无热词", "No hotwords");
+    pub const SCRIPT_ATTACH: Str = Str::new("加文稿", "Add script");
+
+    pub const TR_BACK: Str = Str::new("队列", "Queue");
+    pub const TR_BACK_TIP: Str = Str::new("返回队列（选中行不变）", "Back to the queue");
+    pub const TR_PREV: Str = Str::new("上一条任务", "Previous task");
+    pub const TR_NEXT: Str = Str::new("下一条任务", "Next task");
+    pub const TR_SPLIT: Str = Str::new("智能断句", "Split long lines");
+    pub const TR_SPLIT_TIP: Str = Str::new(
+        "智能断句：只拆过长的行，一个字都不动",
+        "Split: only breaks over-long lines, the wording stays untouched",
     );
-    pub const SEPARATION_OFF: Str = Str::new(
-        "本任务已关闭人声分离",
-        "Vocal separation is off for this task",
+    pub const TR_POLISH: Str = Str::new("美化", "Beautify");
+    pub const TR_POLISH_TIP: Str = Str::new(
+        "美化：标点、全半角、中英文之间加空格（不改行）",
+        "Beautify: punctuation, full/half width, spacing between CJK and Latin (lines stay as they are)",
+    );
+    pub const TR_RELOAD: Str = Str::new("重新读取", "Reload");
+    pub const TR_RELOAD_TIP: Str = Str::new(
+        "重新读取：丢掉暂存改动，回到文件里的内容",
+        "Reload: drops the staged edits and goes back to the file",
+    );
+    pub const TR_REMOVE: Str = Str::new("移除文稿", "Remove script");
+    pub const TR_REMOVE_TIP: Str = Str::new(
+        "移除文稿：只解除绑定，不改动文件",
+        "Remove: unbinds the script, the file itself is untouched",
+    );
+    pub const TR_DETAIL_TITLE: Str = Str::new("校对与导出", "Review and export");
+    pub const TR_LINE_BUDGET: Str = Str::new("每行最多", "Max per line");
+    pub const TR_UNIT_CHARS: Str = Str::new("字", "chars");
+    pub const TR_WORDS: Str = Str::new("词", "words");
+    pub const TR_EDIT_LINE: Str = Str::new("编辑这一行", "Edit line");
+    pub const TR_COPY_LINE: Str = Str::new("复制这一行", "Copy line");
+    pub const TR_LINE_COPIED: Str = Str::new("已复制这一行", "Line copied");
+    pub const TR_OVER_BUDGET: Str = Str::new("超出字幕预算", "Over subtitle budget");
+    pub const TR_GUIDE_HANDLE: Str = Str::new("拖动调整每行长度", "Drag to set the line length");
+    pub const TR_PICK: Str = Str::new("选择文稿", "Choose a script");
+    pub const TR_COL_INDEX: Str = Str::new("序号", "No.");
+    pub const TR_COL_TEXT: Str = Str::new("正文", "Text");
+    pub const TR_COL_CHARS: Str = Str::new("字数", "Chars");
+    pub const TR_NONE_ROW: Str = Str::new("这一行还没有挂文稿", "This row has no script yet");
+    pub const TR_NO_TASK_EMPTY: Str = Str::new("还没有可编辑的文稿", "Nothing to edit yet");
+    pub const TR_NO_TASK_EMPTY_HINT: Str = Str::new(
+        "这里编辑的文本会用于生成时间轴；也可以把 txt / srt 拖进来",
+        "Text edited here is used for alignment; you can also drop a txt / srt",
+    );
+    pub const TR_NO_TASK_TITLE: Str = Str::new("未选择任务", "No task selected");
+    pub const TR_NO_TASK_HINT: Str = Str::new(
+        "在队列里选一行就能编辑它的文稿",
+        "Pick a queue row to edit its script",
+    );
+    pub const TR_PAIR_HINT: Str = Str::new(
+        "点「选择文稿」挑一份，或把它和音视频一起拖进窗口",
+        "Use Choose a script, or drop it together with the audio/video",
+    );
+    pub const SCRIPT_LABEL: Str = Str::new("文稿", "Script");
+    pub const TR_SAVE: Str = Str::new("保存文稿", "Save script");
+    pub const TR_UNSAVED: Str = Str::new("未保存", "Unsaved");
+    pub const TR_REREAD_TITLE: Str = Str::new("放弃未保存的修改？", "Discard unsaved changes?");
+    pub const TR_REREAD_DESC: Str = Str::new(
+        "重新读取会丢掉这次编辑，回到文件里的内容。",
+        "Re-reading will discard your edits and reload the file.",
+    );
+    pub const TR_REREAD_OK: Str = Str::new("放弃并重读", "Discard and re-read");
+    pub const TR_SAVE_TIP: Str = Str::new(
+        "写回源文件；SRT 保留原时间码，只换字幕正文",
+        "Write back to the source file; SRT keeps its timings and only swaps the cue text",
+    );
+    pub const TR_SAVED: Str = Str::new("文稿已保存", "Script saved");
+    pub const TR_SAVE_NO_PATH: Str = Str::new(
+        "这份文稿没有源文件，没法保存回去",
+        "This script has no source file to save back to",
+    );
+    pub const TR_EDIT_TIP: Str = Str::new(
+        "点一下改这一行（Enter 提交）",
+        "Click to edit this line (Enter commits)",
+    );
+    pub const TR_EDIT_LOCKED: Str = Str::new(
+        "排队 / 运行中的文稿不能改",
+        "A queued or running script is locked",
+    );
+    pub const TR_BAD_SRT: Str = Str::new(
+        "这份 SRT 里找不到时间码，没法安全回写",
+        "No timecodes found in this SRT; refusing to write it back",
     );
 
-    // ---- 开始 / 清空 ----
-    pub const LIST_EMPTY: Str = Str::new("列表已空", "List is already empty");
-    pub const CLEARED_KEEP_RUNNING: Str = Str::new(
-        "已清空队列，当前任务继续处理",
-        "Queue cleared — the current task keeps running",
+    pub const HISTORY_EMPTY: Str = Str::new("还没有历史记录", "No history yet");
+    pub const HISTORY_EMPTY_HINT: Str = Str::new(
+        "转写成功后会留一份副本在这里；失败的记录不留",
+        "Successful runs keep a copy here; failed ones are not kept",
     );
-    pub const WORKER_EXITED: Str =
-        Str::new("识别工作线程已退出", "The transcription worker exited");
-
-    // ---- 设置：默认语言 / 字幕长度 ----
-    pub const DEFAULT_LANGUAGE: Str = Str::new("默认语言", "Default language");
-    pub const TIP_DEFAULT_LANGUAGE: Str = Str::new(
-        "新建任务的默认识别语言。各任务可单独更改",
-        "Default recognition language for new tasks. Each task can be set separately",
+    pub const HISTORY_NO_MATCH: Str = Str::new("没有匹配的记录", "No matching records");
+    pub const HISTORY_NO_MATCH_HINT: Str = Str::new(
+        "换个关键词，或清除搜索查看全部",
+        "Try another keyword, or clear the search to see everything",
     );
-    /// 语言 id 非法（settings.json 被手改坏）时下拉框显示的兜底标签——
-    /// 未知语言没有对应的 [`oneasr_core::lang::SourceLanguage`]，不能退回某项的
-    /// 固定 endonym（那会把中文标签塞进英文界面）。
-    pub const LANGUAGE_FALLBACK: Str = Str::new("中文普通话", "Mandarin Chinese");
-    pub const SUBTITLE_LENGTH: Str = Str::new("字幕长度", "Subtitle length");
-    pub const TIP_SUBTITLE_LENGTH: Str = Str::new(
-        "单条字幕的长度上限。中文为短 16 字、标准 22 字、宽松 28 字",
-        "Maximum length of one subtitle. Chinese: 16, 22, or 28 characters",
+    pub const HISTORY_CLEAR_SEARCH: Str = Str::new("清除搜索", "Clear search");
+    pub const HISTORY_SEARCH: Str = Str::new("搜索文件名或日期", "Search name or date");
+    pub const HISTORY_SELECT_ALL: Str = Str::new("全选", "Select all");
+    pub const HISTORY_EXPORT: Str = Str::new("导出", "Export");
+    pub const HISTORY_EXPORT_ONE: Str = Str::new("导出这一条", "Export this one");
+    pub const HISTORY_DELETE: Str = Str::new("删除", "Delete");
+    pub const HISTORY_DELETE_DESC: Str = Str::new(
+        "会同时删除磁盘上的历史文件，无法撤销。",
+        "The history files on disk are deleted too. This cannot be undone.",
     );
-    pub const LEN_SHORT: Str = Str::new("短", "Short");
-    pub const LEN_STANDARD: Str = Str::new("标准", "Standard");
-    pub const LEN_LOOSE: Str = Str::new("宽松", "Loose");
-
-    // ---- 设置：分段时长 ----
-    pub const CHUNK_DURATION: Str = Str::new("分段时长", "Segment length");
-    pub const TIP_CHUNK_DURATION: Str = Str::new(
-        "转写时单段音频的目标时长，与字幕长度无关",
-        "Target duration of each audio segment during transcription, not the subtitle length",
-    );
-    pub const CHUNK_4GB_HINT: Str = Str::new(
-        "建议 4GB 显存使用 60 秒分段时长",
-        "60-second segments recommended for 4 GB of VRAM",
+    pub const HISTORY_EXPORT_TITLE: Str = Str::new("导出历史", "Export history");
+    pub const HISTORY_EXPORT_FORMATS: Str = Str::new("选择格式", "Formats");
+    pub const HISTORY_EXPORT_PICK: Str = Str::new("选择导出目录", "Choose export folder");
+    pub const HISTORY_EXPORT_CANCEL: Str = Str::new("取消", "Cancel");
+    pub const HISTORY_NO_FORMATS: Str = Str::new(
+        "选中的记录没有可导出的格式",
+        "The selected records have no exportable format",
     );
 
-    // ---- 设置：输出 ----
-    pub const OUTPUT_FORMAT: Str = Str::new("输出格式", "Output format");
-    pub const TIP_OUTPUT_FORMAT: Str = Str::new(
-        "SRT 为字幕，TXT 为纯文本，ASS 为带逐字扫光的字幕",
-        "SRT is subtitles, TXT is plain text, ASS is karaoke",
+    pub const HW_NEW_GROUP: Str = Str::new("新建词组", "New group");
+    pub const HW_SAVE: Str = Str::new("保存", "Save");
+    pub const HW_ADD_WORD: Str = Str::new("添加", "Add");
+    pub const HW_ADD_WORD_PLACEHOLDER: Str = Str::new(
+        "输入热词，Enter 添加；可粘贴多个，用逗号或换行分隔",
+        "Type a word, Enter to add; paste several, comma or newline separated",
     );
-    pub const KEEP_ONE_FORMAT: Str =
+    pub const HW_WORD_ADDED: Str = Str::new("已加词（记得保存）", "Word added (save to apply)");
+    pub const HW_WORD_DUPLICATE: Str =
+        Str::new("这个词已经在组里了", "That word is already in this group");
+    pub const HW_EMPTY: Str = Str::new(
+        "还没有词组，点右上角的 + 新建一个",
+        "No groups yet; use + in the top right",
+    );
+    pub const HW_GROUP_EMPTY: Str = Str::new("这一组还没有词", "This group has no words yet");
+    pub const HW_SET_DEFAULT: Str = Str::new(
+        "设为默认组：新加入的任务自动用这组热词",
+        "Set as default; new tasks use this group",
+    );
+    pub const HW_DEFAULT_SET: Str = Str::new("设为默认组", "Set as default");
+    pub const HW_DEFAULT_CLEAR: Str = Str::new("取消默认组", "Unset as default");
+    pub const HW_RENAME: Str = Str::new("重命名", "Rename");
+    pub const HW_COPY_WORD: Str = Str::new("复制这个词", "Copy word");
+    pub const HW_WORD_COPIED: Str = Str::new("已复制这个词", "Word copied");
+    pub const HW_REMOVE_WORD: Str = Str::new("删除这个词", "Remove word");
+    pub const HW_DEFAULT_BADGE: Str = Str::new("默认组", "Default group");
+    pub const HW_MODEL_MISSING: Str = Str::new(
+        "热词模型未就绪：SenseVoiceSmall",
+        "Hotword model missing: SenseVoiceSmall",
+    );
+    pub const HW_MODEL_HINT: Str = Str::new(
+        "下载后才能用热词，约 940 MB",
+        "Download it to use hotwords, about 940 MB",
+    );
+    pub const HW_MODEL_DOWNLOAD: Str = Str::new("下载 940 MB", "Download 940 MB");
+    pub const HW_UNNAMED: Str = Str::new("未命名", "Untitled");
+    pub const HW_DELETE_GROUP: Str = Str::new("删除这个词组", "Delete this group");
+    pub const HW_DELETE_GROUP_TIP: Str = Str::new(
+        "删除这个词组（保存后生效）",
+        "Delete this group (applies on save)",
+    );
+    pub const HW_SAVED: Str = Str::new("热词已保存", "Hotwords saved");
+    pub const HW_GROUP_DELETED: Str = Str::new(
+        "已删除词组（保存后生效）",
+        "Group deleted (applies on save)",
+    );
+
+    pub const STATS_EMPTY: Str = Str::new("还没有记录", "Nothing recorded yet");
+    pub const STATS_YEAR_EMPTY: Str = Str::new("今年还没有任务", "No tasks this year yet");
+    pub const STATS_YEAR_EMPTY_HINT: Str = Str::new(
+        "跑完第一个任务后，这里会出现年度热力图",
+        "Finish your first task and the year heatmap shows up here",
+    );
+    pub const STATS_TASKS: Str = Str::new("任务", "Tasks");
+    pub const STATS_TASKS_TOTAL: Str = Str::new("任务数", "Total tasks");
+    pub const STATS_OUTPUT: Str = Str::new("产出", "Output");
+    pub const STATS_EFFICIENCY: Str = Str::new("效率", "Efficiency");
+    pub const STATS_ACTIVE_DAYS: Str = Str::new("活跃天数", "Active days");
+    pub const STATS_STREAK: Str = Str::new("最长连续", "Longest streak");
+    pub const STATS_BEST_DAY: Str = Str::new("最忙一天", "Busiest day");
+    pub const STATS_YEAR_TOTAL: Str = Str::new("今年累计", "This year");
+    pub const STATS_NO_DATA: Str = Str::new("暂无数据", "No data");
+    pub const STATS_SUCCESS: Str = Str::new("成功率", "Success");
+    pub const STATS_SPEED: Str = Str::new("平均倍速", "Avg speed");
+    pub const STATS_SAVED: Str = Str::new("节省时间", "Saved");
+    pub const STATS_CUES: Str = Str::new("输出句数", "Lines");
+    pub const STATS_HEATMAP_TITLE: Str =
+        Str::new("每天处理了多少", "How much you processed each day");
+    pub const STATS_LESS: Str = Str::new("少", "Less");
+    pub const STATS_MORE: Str = Str::new("多", "More");
+    pub const STATS_BY_MONTH: Str = Str::new("按月", "By month");
+    pub const STATS_BY_MONTH_DESC: Str =
+        Str::new("今年每月的处理时长", "Processed time each month this year");
+    pub const STATS_LANGS: Str = Str::new("语言", "Languages");
+    pub const STATS_LANGS_DESC: Str =
+        Str::new("成功任务按源语言", "Successful tasks by source language");
+    pub const STATS_NOT_THIS_YEAR: Str = Str::new("不在今年", "not this year");
+    pub const STATS_HERO_LABEL: Str = Str::new("累计处理媒体", "Media processed");
+    pub const STATS_DAILY_AVG: Str = Str::new("日均处理", "Daily average");
+    pub const STATS_PROCESS_TIME: Str = Str::new("处理耗时", "Processing time");
+    pub const STATS_FAILED: Str = Str::new("失败", "Failed");
+    pub const STATS_OK: Str = Str::new("成功", "Succeeded");
+    pub const STATS_TRANSCRIPT_TASKS: Str = Str::new("文稿匹配", "Script matched");
+    pub const STATS_LONGEST: Str = Str::new("最长单条", "Longest media");
+    pub const STATS_FASTEST: Str = Str::new("最快倍速", "Best speed");
+    pub const STATS_BY_WEEKDAY: Str = Str::new("按星期", "By weekday");
+    pub const STATS_BY_WEEKDAY_DESC: Str =
+        Str::new("一周里哪天处理得最多", "Which weekday you process the most");
+    pub const STATS_RECENT: Str = Str::new("本次会话", "This session");
+    pub const STATS_RECENT_DESC: Str =
+        Str::new("本次启动以来完成的任务", "Tasks finished since launch");
+    pub const STATS_RECENT_EMPTY: Str =
+        Str::new("这次还没跑过任务", "Nothing has run in this session");
+    pub const STATS_TOOK: Str = Str::new("耗时", "took");
+    pub const STATS_TREND: Str = Str::new("近 30 天", "Last 30 days");
+    pub const STATS_TREND_DESC: Str = Str::new("每天处理的媒体时长", "Media processed each day");
+    pub const STATS_TREND_FULL: Str = Str::new("满格 ≥1 小时", "Full bar ≥ 1h");
+
+    pub const GUIDE_GO_QUEUE: Str = Str::new("去队列", "Go to queue");
+    pub const WELCOME_DONE: Str = Str::new(
+        "引导已完成，下次不再自动打开",
+        "Guide finished; it will not open automatically again",
+    );
+
+    pub const S_UNSAVED: Str = Str::new("未保存", "Unsaved");
+    pub const S_SAVE: Str = Str::new("保存", "Save");
+    pub const S_NO_CHANGES: Str = Str::new("没有未保存的更改", "No unsaved changes");
+
+    pub const WHY_NO_TASK: Str = Str::new("先在队列里选一行", "Select a row in the queue first");
+    pub const WHY_LOCKED: Str = Str::new(
+        "这一行正在跑，先停下再改",
+        "This row is running; stop it first",
+    );
+    pub const WHY_NO_SCRIPT: Str = Str::new("这一行还没有文稿", "This row has no script yet");
+    pub const WHY_NO_INPUT: Str = Str::new(
+        "这一行没有挂文稿或文稿输入",
+        "No script or text input on this row",
+    );
+    pub const WHY_QUEUE_EMPTY: Str = Str::new("队列里还没有任务", "The queue is empty");
+    pub const WHY_NO_PENDING: Str = Str::new("没有待处理的任务", "Nothing pending to start");
+    pub const WHY_NO_SELECTION: Str = Str::new("先勾选条目", "Select some entries first");
+    pub const S_DISCARD: Str = Str::new("放弃", "Discard");
+    pub const S_TAB_GENERAL: Str = Str::new("通用", "General");
+    pub const S_TAB_OUTPUT: Str = Str::new("输出", "Output");
+    pub const S_TAB_MODELS: Str = Str::new("模型", "Models");
+    pub const S_TAB_SYSTEM: Str = Str::new("系统", "System");
+
+    pub const S_GENERAL_DESC: Str = Str::new(
+        "界面外观、语言、提示音与关窗行为",
+        "Appearance, language, sounds and closing behaviour",
+    );
+    pub const S_TAB_ENGINE: Str = Str::new("推理引擎", "Inference");
+    pub const S_ENGINE_DESC: Str = Str::new(
+        "推理后端、批大小与常驻模型",
+        "Inference backend, batch size and resident model",
+    );
+    pub const S_UI_LANG: Str = Str::new("界面语言", "Interface language");
+    pub const S_THEME: Str = Str::new("主题风格", "Theme");
+    pub const THEME_CELADON: Str = Str::new("青瓷", "Celadon");
+    pub const THEME_PAPER: Str = Str::new("宣纸", "Paper");
+    pub const THEME_MOONLIGHT: Str = Str::new("月白", "Moonlight");
+    pub const THEME_PINE_SOOT: Str = Str::new("松烟", "Pine Soot");
+    pub const THEME_DUSK_HILL: Str = Str::new("暮山", "Dusk Hill");
+    pub const S_UI_LANG_SYSTEM: Str = Str::new("跟随系统", "System");
+    pub const S_UI_LANG_ZH: Str = Str::new("中文", "中文");
+    pub const S_DEFAULT_LANG: Str = Str::new("默认识别语言", "Default source language");
+    pub const S_SOUND: Str = Str::new("提示音", "Sounds");
+    pub const S_TRAY: Str = Str::new("关闭时隐藏到托盘", "Hide to tray on close");
+    pub const S_MOTION: Str = Str::new("动态效果", "Motion");
+    pub const S_MOTION_SYSTEM: Str = Str::new("跟随系统", "Follow system");
+    pub const S_MOTION_ON: Str = Str::new("开", "On");
+    pub const S_MOTION_OFF: Str = Str::new("关", "Off");
+
+    pub const S_OUTPUT_DESC: Str = Str::new(
+        "字幕格式、保存位置、排版规则",
+        "Formats, destination and layout rules",
+    );
+    pub const S_ALONGSIDE: Str = Str::new("保存到源文件旁边", "Save next to the source file");
+    pub const S_OUTPUT_DIR: Str = Str::new("输出目录", "Output folder");
+    pub const S_FORMATS: Str = Str::new("输出格式", "Formats");
+    pub const S_ONE_FORMAT: Str =
         Str::new("至少保留一种输出格式", "Keep at least one output format");
-    pub const CHINESE_OUTPUT: Str = Str::new("中文输出", "Chinese script");
-    pub const TIP_CHINESE_OUTPUT: Str = Str::new(
-        "仅将中文与粤语转为简体或繁体，其余语言保持原文",
-        "Converts Chinese and Cantonese to simplified or traditional. Other languages stay unchanged",
-    );
-    pub const SUBTITLE_BEAUTIFY: Str = Str::new("字幕美化", "Subtitle polish");
-    pub const TIP_SUBTITLE_BEAUTIFY: Str = Str::new(
-        "将句号、逗号替换为空格，并在汉字与英文、数字之间加入空格",
-        "Replaces periods and commas with spaces, and spaces Han from English and digits",
-    );
-    pub const OUTPUT_LOCATION: Str = Str::new("字幕输出位置", "Subtitle output location");
-    pub const TIP_OUTPUT_LOCATION: Str = Str::new(
-        "保存至视频所在目录，或保存至指定目录",
-        "Save beside the video, or to a chosen folder",
-    );
-    pub const NEXT_TO_VIDEO: Str = Str::new("视频同目录", "Next to video");
-    pub const CUSTOM_DIR: Str = Str::new("指定目录", "Custom folder");
+    pub const S_POLISH: Str = Str::new("字幕美化", "Beautify subtitles");
+    pub const S_HAN: Str = Str::new("中文字形", "Chinese script");
+    pub const S_HAN_SIMPLIFIED: Str = Str::new("简体", "Simplified");
+    pub const S_HAN_TRADITIONAL: Str = Str::new("繁体", "Traditional");
+    pub const S_SEGMENT: Str = Str::new("字幕长度", "Segment length");
+    pub const S_SEG_SHORT: Str = Str::new("短", "Short");
+    pub const S_SEG_NORMAL: Str = Str::new("标准", "Normal");
+    pub const S_SEG_LOOSE: Str = Str::new("宽松", "Loose");
+    pub const S_BROWSE: Str = Str::new("选择", "Browse");
 
-    // ---- 设置：模型与后端 ----
-    pub const ASR_MODEL: Str = Str::new("语音识别模型", "ASR model");
-    pub const TIP_ASR_MODEL: Str = Str::new(
-        "选择用于将语音转为文字的模型尺寸",
-        "Selects the model size used for transcription",
+    pub const MODELS_OPEN_ROOT: Str = Str::new("打开模型目录", "Open models folder");
+    pub const MODELS_GROUP_ASR: Str = Str::new("转写模型", "Transcription models");
+    pub const MODELS_GROUP_ASR_HINT: Str = Str::new(
+        "语音转文字；点卡片设为默认",
+        "Speech to text; click a card to set default",
     );
-    pub const ASR_DL_BUSY_RESIZE: Str = Str::new(
-        "ASR 下载进行中，请稍后再切换尺寸",
-        "ASR download in progress — try switching size later",
+    pub const MODELS_GROUP_ALIGN: Str = Str::new("时间轴模型", "Alignment models");
+    pub const MODELS_GROUP_ALIGN_HINT: Str = Str::new(
+        "字幕时间轴与文稿匹配",
+        "Subtitle timing and script matching",
     );
-    pub const ASR_DL_BUSY: Str = Str::new(
-        "ASR 下载进行中，请稍后再切换",
-        "ASR download in progress — try again later",
+    pub const MODELS_GROUP_ALIGN_HINT_NATIVE: Str = Str::new(
+        "当前转写模型已开启时间轴输出；以下模型仅在关闭该开关或文稿匹配时使用",
+        "Active ASR outputs timestamps directly; used only when disabled or for transcript matching",
     );
-    pub const ALIGN_DL_BUSY: Str = Str::new(
-        "对齐模型下载进行中，请稍后再切换",
-        "Aligner download in progress — try again later",
+    pub const MODELS_GROUP_HOTWORD: Str = Str::new("热词模型", "Hotword model");
+    pub const MODELS_GROUP_HOTWORD_HINT: Str = Str::new(
+        "仅 Qwen 中文任务启用热词时自动使用",
+        "Used automatically for Chinese hotword tasks on Qwen",
     );
-    /// 芯片：还没挂文稿时的样子。**词，不用图标**——图标要解码，词不用。
-    pub const TRANSCRIPT_ADD: Str = Str::new("+ 文稿", "+ transcript");
-    /// 芯片：挂上之后的量级写法，后面跟一个数字。
-    pub const TRANSCRIPT_CHIP: Str = Str::new("文稿", "text");
-    pub const TRANSCRIPT_TIP_NONE: Str = Str::new(
-        "挂一份文稿，跳过识别直接打轴；文稿的一行 = 一条字幕",
-        "Attach a transcript: skips recognition and aligns your own text — one line = one subtitle",
+    pub const MODELS_SUMMARY_ASR: Str = Str::new("转写", "Transcription");
+    pub const MODELS_SUMMARY_ALIGN: Str = Str::new("时间轴", "Timing");
+    pub const MODELS_SUMMARY_VAD: Str = Str::new("VAD", "VAD");
+    pub const MODELS_VAD_BUILTIN: Str = Str::new("内置", "Built-in");
+    pub const MODELS_VARIANT_STANDARD: Str = Str::new("原版", "Standard");
+    pub const MODELS_BADGE_11_LANGS: Str = Str::new("11 语", "11 langs");
+    pub const MODELS_BADGE_5_LANGS: Str = Str::new("5 语", "5 langs");
+    pub const MODELS_BADGE_25_LANGS: Str = Str::new("25 语", "25 langs");
+    pub const MODELS_BADGE_30_LANGS: Str = Str::new("30 语", "30 langs");
+    pub const MODELS_BADGE_1600_LANGS: Str = Str::new("1600+ 语", "1,600+ langs");
+    pub const MODELS_BADGE_HOTWORD: Str = Str::new("支持热词", "Hotwords");
+    pub const MODELS_BADGE_NATIVE_TIMING: Str = Str::new("内置时间轴", "Built-in timing");
+    pub const MODELS_BADGE_LIGHT: Str = Str::new("轻量", "Light");
+    pub const MODELS_BADGE_ACCURATE: Str = Str::new("高精度", "High accuracy");
+    pub const MODELS_BADGE_SCRIPT_ALIGN: Str = Str::new("文稿匹配", "Script align");
+    pub const MODELS_BADGE_WHOLE_SCRIPT: Str = Str::new("整段文稿", "Whole script");
+    pub const MODELS_BADGE_ZH: Str = Str::new("中文", "Chinese");
+    pub const MODELS_BADGE_HOTWORD_USE: Str = Str::new("热词", "Hotwords");
+    pub const MODELS_FLUID_NATIVE_TS: Str = Str::new("时间轴", "Timestamps");
+    pub const MODELS_FLUID_NATIVE_TS_HINT: Str = Str::new(
+        "开启后直接输出词级时间轴，无需外挂时间轴模型",
+        "Output word-level timestamps directly without an external aligner",
     );
-    /// 卡片：`{lines} 行 · {chars} 字`
-    pub const TRANSCRIPT_SUMMARY: Str =
-        Str::new("{lines} 行 · {chars} 字", "{lines} lines · {chars} chars");
-    /// 挂 SRT 时的一句：原时间轴被丢了。程序唯一一次对「你文件的内容」动了手脚，
-    /// 所以必须说。
-    pub const TRANSCRIPT_TIMINGS_DROPPED: Str = Str::new(
-        "已忽略原时间轴，将重新打轴",
-        "original timings ignored — re-aligning from scratch",
+    pub const MODELS_FLUID_CLEAN: Str = Str::new("口语净化", "Clean speech");
+    pub const MODELS_FLUID_CLEAN_HINT: Str = Str::new(
+        "自动去除口头禅与重复词，输出更整洁的字幕文本",
+        "Remove filler words and repetitions for cleaner transcripts",
     );
-    /// 语速行。文案按**单位**分两组（字/秒 · 词/秒）——单位是文稿自己的书写系统
-    /// 决定的，一句话里不能同时出现两个单位。`{rate}` 是数值，`{len}` 是音频时长。
-    pub const TRANSCRIPT_RATE_CHARS_OK: Str = Str::new(
-        "约 {rate} 字/秒 ✓  音频 {len}",
-        "{rate} chars/s ✓  audio {len}",
+    pub const MODELS_ACTIVE: Str = Str::new("当前", "Active");
+    pub const MODELS_BADGE_QUANT: Str = Str::new("量化", "Quantized");
+    pub const MODELS_STATE_READY: Str = Str::new("已就绪", "Ready");
+    pub const MODELS_STATE_INCOMPLETE: Str = Str::new("文件不完整", "Incomplete");
+    pub const MODELS_STATE_ABSENT: Str = Str::new("未下载", "Not downloaded");
+    pub const MODELS_ACT_DOWNLOAD: Str = Str::new("下载", "Download");
+    pub const MODELS_DOWNLOAD: Str = Str::new("下载", "Download");
+    pub const MODELS_ACT_CANCEL: Str = Str::new("取消", "Cancel");
+    pub const MODELS_ACT_SET_DEFAULT: Str = Str::new("设为默认", "Set as default");
+    pub const MODELS_ACT_OPEN_DIR: Str = Str::new("打开文件夹", "Open folder");
+    pub const MODELS_SAVE_FIRST: Str = Str::new(
+        "设置里还有未保存的改动，先保存再调整模型选项",
+        "Save your pending settings changes before changing model options",
     );
-    pub const TRANSCRIPT_RATE_CHARS_WARN: Str = Str::new(
-        "约 {rate} 字/秒 ⚠ 文稿可能与音频不匹配",
-        "{rate} chars/s ⚠ transcript may not match the audio",
+    pub const MODELS_ACT_PICK_DIR: Str = Str::new("选择目录…", "Choose folder…");
+    pub const MODELS_ACT_RESET_DIR: Str = Str::new("恢复默认目录", "Reset to default folder");
+    pub const MODELS_ACT_MORE: Str = Str::new("模型目录操作", "Model folder actions");
+    pub const MODELS_DIR_RESET: Str = Str::new("已恢复默认目录", "Default folder restored");
+    pub const GUIDE_GO_MODELS: Str = Str::new("打开模型库", "Open models");
+    pub const MODELS_INFO_LANGS: Str = Str::new("语言", "Languages");
+    pub const MODELS_INFO_FIT: Str = Str::new("特点", "Strong at");
+    pub const MODELS_INFO_FOR: Str = Str::new("适合", "Good for");
+    pub const MODELS_INFO_USE: Str = Str::new("用途", "Use");
+    pub const MODELS_INFO_SIZE: Str = Str::new("体积", "Size");
+    pub const MODELS_INFO_TIMING: Str = Str::new("时间戳", "Timestamps");
+    pub const MODELS_INFO_QUANT: Str = Str::new("量化版", "Quantized");
+    pub const MODELS_TIMING_NATIVE: Str = Str::new(
+        "内置词级时间轴（可切换为外挂时间轴模型）",
+        "Built-in word timings (or switch to an external aligner)",
     );
-    pub const TRANSCRIPT_RATE_WORDS_OK: Str = Str::new(
-        "约 {rate} 词/秒 ✓  音频 {len}",
-        "{rate} words/s ✓  audio {len}",
-    );
-    pub const TRANSCRIPT_RATE_WORDS_WARN: Str = Str::new(
-        "约 {rate} 词/秒 ⚠ 文稿可能与音频不匹配",
-        "{rate} words/s ⚠ transcript may not match the audio",
-    );
-    pub const TRANSCRIPT_BTN_BREAK: Str = Str::new("智能断句", "Smart break");
-    pub const TRANSCRIPT_BTN_REREAD: Str = Str::new("重新读取", "Re-read");
-    pub const TRANSCRIPT_BTN_REMOVE: Str = Str::new("移除", "Remove");
-    pub const TRANSCRIPT_ACTIONS_LOCKED: Str = Str::new(
-        "任务已排队或正在处理中，文稿操作暂不可用",
-        "Transcript actions are unavailable while this task is queued or processing",
-    );
-    pub const TRANSCRIPT_BREAK_TIP: Str = Str::new(
-        "只拆过长的行、不动一个字；原文件不会被改动",
-        "Splits only over-long lines, changes no character; your file is never written",
-    );
-    pub const TRANSCRIPT_REREAD_TIP: Str = Str::new(
-        "丢掉暂存上的改动，重新读一遍文件",
-        "Discard staged changes, read the file again",
-    );
-    pub const TRANSCRIPT_REMOVE_TIP: Str = Str::new(
-        "这条任务回到转录模式；已写出的产物不删",
-        "Back to transcription for this row; existing output is kept",
-    );
-    /// `{n} 行` —— 智能断句之后说的，行数当场可见。
-    pub const TRANSCRIPT_BROKE: Str = Str::new("已断为 {n} 行", "now {n} lines");
-    pub const TRANSCRIPT_REREAD: Str = Str::new("已重新读取", "re-read from file");
-    pub const TRANSCRIPT_REMOVED: Str = Str::new(
-        "已移除文稿，这条任务回到转录模式",
-        "transcript removed — back to transcription",
-    );
-    pub const TRANSCRIPT_NO_FILE: Str = Str::new(
-        "这份文稿不是来自文件，没有可重新读取的来源",
-        "not from a file — nothing to re-read",
-    );
-    pub const TRANSCRIPT_UNREADABLE: Str =
-        Str::new("读不了文稿: {e}", "cannot read transcript: {e}");
-    /// 配对结果提示，成对说。
-    pub const TRANSCRIPT_PAIRED: Str = Str::new("已配对 {n} 份文稿", "{n} transcript(s) attached");
-    pub const TRANSCRIPT_UNPAIRED: Str = Str::new(
-        "{n} 份文稿没有同名音视频：{files}",
-        "{n} transcript(s) had no matching media: {files}",
-    );
-    pub const DLG_PICK_TRANSCRIPT: Str = Str::new("选择文稿", "Pick a transcript");
-    /// 没有文件来源时（粘贴/手打）在卡片上显示的名字。
-    pub const TRANSCRIPT_PASTED: Str = Str::new("粘贴的文稿", "pasted transcript");
-    /// 英文侧跟术语表（`量化 quantization(int8)`）对齐，不再只写 `int8`。
-    pub const QUANT: Str = Str::new("量化", "Quantization");
-    pub const TIP_QUANT: Str = Str::new(
-        "使用同尺寸的 int8 模型，占用更小",
-        "Uses the int8 model of the same size. Smaller on disk",
-    );
-    pub const ALIGNER_MODEL: Str = Str::new("对齐模型", "Aligner model");
-    pub const TIP_ALIGNER_MODEL: Str = Str::new(
-        "为文字标注起止时间。默认 Qwen，亦可选用 CTC。灰点=只导出 TXT 时用不到",
-        "Assigns start and end times to the text. Qwen is the default; CTC is the alternative. Gray dot: not needed when only TXT is exported",
-    );
-    pub const VOCAL_SEPARATION: Str = Str::new("人声分离", "Vocal separation");
-    pub const TIP_VOCAL_SEPARATION: Str = Str::new(
-        "转写前去除背景音乐，仅保留人声",
-        "Removes background music before transcription and keeps the vocals",
-    );
-    pub const SEP_DEFAULT_ON: Str = Str::new("默认启用", "On by default");
-    pub const TIP_SEP_DEFAULT_ON: Str = Str::new(
-        "新建任务默认启用人声分离。单个任务仍可关闭",
-        "Vocal separation is enabled for new tasks. Each task can turn it off",
-    );
-    pub const SEP_NEEDS_MODEL: Str = Str::new(
-        "请先下载人声分离模型",
-        "Download the vocal-separation model first",
-    );
-    pub const BACKEND: Str = Str::new("推理后端", "Inference backend");
-    pub const TIP_BACKEND: Str = Str::new(
-        "自动优先使用显卡，不可用时改用 CPU。指定 GPU 或 CPU 后固定该设备",
-        "Auto uses the GPU when available, otherwise the CPU. GPU or CPU stays on the selected device",
-    );
-    pub const BACKEND_AUTO: Str = Str::new("自动", "Auto");
-    pub const SOUND: Str = Str::new("提示音", "Sounds");
-    pub const TIP_SOUND: Str = Str::new(
-        "操作时播放点击音，任务结束时播放提示音",
-        "Plays a click for actions, and a chime when a run finishes",
+    pub const MODELS_TIMING_FROM_ALIGNER: Str =
+        Str::new("由时间轴模型产出", "Produced by the alignment model");
+    pub const MODELS_TIMING_PER_CHAR: Str =
+        Str::new("逐字边界，细到 10 ms", "Per character, down to 10 ms");
+    pub const MODELS_TIMING_WHOLE: Str = Str::new("整段一次生成时间轴", "Whole script in one pass");
+    pub const MODELS_TIMING_NONE: Str = Str::new("不产出时间轴", "No timestamps");
+    pub const LANG_AUTO_LABEL: Str = Str::new("自动检测", "Auto-detect");
+    pub const LANG_AUTO_SHORT: Str = Str::new("自动", "AUTO");
+    pub const LANG_PICKER_LESS: Str = Str::new("收起", "Show less");
+    pub const QUEUE_LANG_UNSUPPORTED: Str = Str::new(
+        "当前模型不支持此语言，请点开切换语言或在模型页更换模型",
+        "Unsupported by the active models; pick another language or switch models",
     );
 
-    // ---- 反馈 ----
+    pub const ADD_FILE_TITLE: Str = Str::new("添加音视频或文稿", "Add media or script");
+    pub const ADD_FILE_FILTER: Str = Str::new("音视频 / TXT / SRT", "Media / TXT / SRT");
+
+    pub const S_MODELS_DESC: Str = Str::new(
+        "转写、时间轴、热词粗转各自的模型目录",
+        "Model folders for recognition, alignment and hotword recall",
+    );
+    pub const S_ASR_MODEL: Str = Str::new("转写模型", "Recognition model");
+    pub const S_ASR_DIR: Str = Str::new("转写模型目录", "Recognition folder");
+    pub const S_ALIGN_MODEL: Str = Str::new("时间轴模型", "Aligner model");
+    pub const S_ALIGN_DIR: Str = Str::new("时间轴模型目录", "Aligner folder");
+    pub const S_SENSEVOICE_DIR: Str = Str::new("热词模型目录", "Hotword model folder");
+    pub const S_ASR_STATE: Str = Str::new("转写状态", "Recognition status");
+    pub const S_ALIGN_STATE: Str = Str::new("时间轴状态", "Alignment status");
+    pub const S_SENSEVOICE_STATE: Str = Str::new("热词状态", "Hotword status");
+    pub const S_MODEL_CANCEL: Str = Str::new("取消下载", "Cancel download");
+
+    pub const S_BACKEND: Str = Str::new("推理后端", "Backend");
+    pub const S_BATCH: Str = Str::new("批大小", "Batch size");
+    pub const S_BATCH_LESS: Str = Str::new("减小", "Decrease");
+    pub const S_BATCH_MORE: Str = Str::new("加大", "Increase");
+    pub const S_AUTO: Str = Str::new("自动", "Auto");
+
+    pub const S_LANG_FALLBACK: Str = Str::new("中文普通话", "Chinese Mandarin");
+
+    pub const S_SYSTEM_DESC: Str = Str::new(
+        "配置文件位置与恢复默认",
+        "Config file location and factory defaults",
+    );
+    pub const S_CONFIG_FILE: Str = Str::new("配置文件", "Config file");
+    pub const S_COPY_PATH: Str = Str::new("复制路径", "Copy path");
+    pub const S_RESET: Str = Str::new("恢复默认", "Restore defaults");
+    pub const S_RESET_LABEL: Str = Str::new("重置所有设置", "Reset all settings");
+    pub const S_TASK_LOG: Str = Str::new("任务日志", "Task log");
+    pub const S_LOG_OPEN: Str = Str::new("打开", "Open");
+    pub const S_LOG_REVEAL: Str = Str::new("定位", "Show in folder");
+    pub const S_LOG_COPY: Str = Str::new("复制日志路径", "Copy log path");
+    pub const S_LOG_CLEAR: Str = Str::new("清空", "Clear");
+
     pub const FEEDBACK: Str = Str::new("反馈问题", "Report a problem");
-    pub const TIP_FEEDBACK: Str = Str::new(
-        "打开一个已填好诊断摘要的 GitHub issue，并把完整日志复制到剪贴板（正文里按 Ctrl+V 粘贴即可）",
-        "Opens a GitHub issue prefilled with the diagnostics, and copies the full log to the clipboard (paste it with Ctrl+V)",
-    );
     pub const FEEDBACK_BUTTON: Str = Str::new("打开 issue 页", "Open the issue page");
     pub const FEEDBACK_OPENED: Str = Str::new(
         "已复制日志并打开 issue 页",
         "Log copied; the issue page is open",
     );
     pub const FEEDBACK_NO_LOG: Str = Str::new(
-        "已复制诊断并打开 issue 页（暂无任务日志）",
-        "Diagnostics copied; the issue page is open (no task log yet)",
+        "已打开 issue 页（暂无任务日志，诊断摘要已在正文中）",
+        "The issue page is open (no task log yet; diagnostics are in the body)",
+    );
+    pub const LOG_CLEAR_TITLE: Str = Str::new("清空任务日志?", "Clear the task log?");
+    pub const LOG_CLEAR_DESC: Str = Str::new(
+        "失败与崩溃的本地记录会被删除，无法撤销。",
+        "Local failure and crash records will be deleted. This cannot be undone.",
     );
 
-    // ---- 热词（独立面板 + 任务行下拉） ----
-    pub const HOTWORD: Str = Str::new("热词", "Hotwords");
-    pub const TIP_HOTWORD: Str = Str::new(
-        "先用轻量模型转一遍、召回其中的热词，再交给识别模型；热词用逗号分隔",
-        "Runs a lightweight first pass, recalls the hotwords it hears, then hands them to the ASR model. Separate hotwords with commas",
-    );
-    /// 不支持的语言上，任务行热词 chip 显示的字样（灰的、不可点）。
-    ///
-    /// 语言限制**不用常驻说明文**：语言不是中/英的任务，chip 就地灰掉并显示
-    /// 这个词、tooltip 解释原因（见 [`Self::TIP_HOTWORD_LANG_UNSUPPORTED`]）——
-    /// 被挡住的控件自己说明白，热词页不再重复一遍「仅支持中文与英文」。
-    pub const HOTWORD_NOT_APPLICABLE: Str = Str::new("不适用", "N/A");
-    /// 不支持的语言上，任务行热词 chip 的 tooltip：说清为什么不可点。
-    pub const TIP_HOTWORD_LANG_UNSUPPORTED: Str = Str::new(
-        "热词仅接入中文与英文的转录（中文按拼音、英文按拼写匹配），其他语言的任务不使用热词",
-        "Hotwords apply to Chinese and English transcription only (Chinese by pinyin, English by spelling); tasks in other languages do not use hotwords",
-    );
-    pub const HOTWORD_NONE: Str = Str::new("无", "None");
-    /// 空状态下 chip 的 tooltip：点它会发生什么。
-    pub const TIP_HOTWORD_UNBOUND: Str = Str::new(
-        "未使用热词（点击挑选一组）",
-        "No hotword group yet — click to pick one",
-    );
-    pub const HOTWORD_GROUPS: Str = Str::new("热词组", "Hotword groups");
-    pub const HOTWORD_NEW_GROUP: Str = Str::new("新建组", "New group");
-    /// 「新任务默认用热词」开关（热词页）。它**只**决定新加入的任务默认绑哪一组。
-    pub const HOTWORD_NEW_TASK_DEFAULT: Str =
-        Str::new("新任务默认用热词", "New tasks use hotwords");
-    pub const TIP_HOTWORD_NEW_TASK_DEFAULT: Str = Str::new(
-        "只决定新加入的任务默认绑哪一组（默认组）；已有任务不受影响，每个任务仍可在任务行里单独改",
-        "Only decides which group (the default one) newly added tasks bind. Existing tasks are untouched, and each task can still change it in its row",
-    );
-    pub const HOTWORD_SET_DEFAULT: Str = Str::new("设为默认组", "Set as default");
-    pub const HOTWORD_DELETE_GROUP: Str = Str::new("删除此组", "Delete this group");
-    pub const HOTWORD_DEFAULT_BADGE: Str = Str::new("默认", "Default");
-    pub const TIP_HOTWORD_SET_DEFAULT: Str = Str::new(
-        "新任务默认绑定这一组；任务行里仍可单独更改",
-        "New tasks bind this group by default. Each task can still change it",
-    );
-    /// 词表框的占位符：**一个词**就够。占位只画第一行，所以别在这里演示换行。
-    pub const HOTWORD_WORDS_PLACEHOLDER: Str = Str::new("热词", "Hotword");
-    pub const HOTWORD_GROUP_NAME_PLACEHOLDER: Str = Str::new("组名", "Group name");
-    pub const HOTWORD_NO_SELECTION: Str = Str::new(
-        "选一个组来编辑它的词表",
-        "Pick a group to edit its word list",
-    );
-    pub const HOTWORD_DEFAULT_GROUP_DELETED: Str = Str::new(
-        "已删除默认组，默认组现在为空",
-        "Deleted the default group — no group is default now",
-    );
-    pub const LOCKED_HOTWORD: Str = Str::new(
-        "处理中的任务不能改热词组",
-        "Can't change the hotword group while the task is processing",
-    );
-    /// 热词模型（SenseVoice）卡。
-    pub const SENSEVOICE_MODEL: Str = Str::new("热词模型", "Hotword model");
-    pub const TIP_SENSEVOICE_MODEL: Str = Str::new(
-        "SenseVoiceSmall：轻量、跨语言；先转一遍，用来从音频里召回热词",
-        "SenseVoiceSmall: lightweight and multilingual; runs the first pass used for hotword recall",
-    );
-    pub const DLG_SENSEVOICE_DIR: Str = Str::new("选择热词模型目录", "Choose hotword model folder");
+    pub const S_UPDATE: Str = Str::new("版本与更新", "Version and updates");
+    pub const UPDATE_CHECK: Str = Str::new("检查更新", "Check for updates");
+    pub const UPDATE_CHECKING: Str = Str::new("检查中…", "Checking…");
+    pub const UPDATE_RECHECK: Str = Str::new("重新检查", "Check again");
+    pub const UPDATE_RETRY: Str = Str::new("重试", "Retry");
+    pub const UPDATE_AVAILABLE: Str = Str::new("发现新版本", "Update available");
 
-    // ---- 托盘菜单 ----
-    pub const TRAY_OPEN: Str = Str::new("打开 OneAsr", "Open OneAsr");
-    pub const TRAY_QUIT: Str = Str::new("退出 OneAsr", "Quit OneAsr");
+    pub const UPDATE_LATEST: Str = Str::new("已是最新", "Up to date");
+    pub const UPDATE_CURRENT: Str = Str::new("当前版本", "Current version");
+    pub const UPDATE_FAILED: Str = Str::new("无法检查更新", "Could not check for updates");
+    pub const LOG_CLEARED: Str = Str::new("日志已清空", "Log cleared");
 
-    // ---- 设置：关窗到托盘（与提示音同卡） ----
-    pub const CLOSE_TO_TRAY: Str = Str::new("关闭时隐藏到托盘", "Hide to tray on close");
-    pub const TIP_CLOSE_TO_TRAY: Str = Str::new(
-        "开启：点窗口关闭按钮收进托盘，任务继续，从托盘或任务栏唤回；关闭：直接退出",
-        "On: the close button hides OneAsr to the tray and tasks keep running — reopen from the tray or taskbar. Off: closing quits",
+    pub const PATH_COPIED: Str = Str::new("路径已复制", "Path copied");
+    pub const NO_PENDING: Str = Str::new("没有待处理的任务", "No pending tasks");
+    pub const SCRIPT_ATTACHED_OK: Str = Str::new("已挂上文稿", "Script attached");
+    pub const SCRIPT_NO_MEDIA: Str = Str::new(
+        "没有可配对的媒体：把它和同名音视频一起拖进来，或在某一行上点「加文稿」",
+        "No matching media: drop it together with the same-named audio/video, or use Add script on a row",
+    );
+    pub const SPLITTING: Str = Str::new("正在断句…", "Splitting…");
+    pub const SPLIT_DONE: Str = Str::new("已按长度断句", "Long lines split");
+    pub const POLISHED: Str = Str::new("已美化", "Beautified");
+    pub const SERVE_DIED: Str = Str::new("引擎线程意外退出", "Engine thread exited");
+
+    pub const SETTINGS_RESIDENT: Str = Str::new("常驻模型", "Keep models loaded");
+
+    pub const ENGINE_RESIDENT: Str = Str::new("驻留", "Loaded");
+    pub const ENGINE_SWITCH: Str = Str::new("点击切换模型", "Click to switch model");
+    pub const ENGINE_NO_READY: Str = Str::new(
+        "还没有可用模型，先去模型页下载",
+        "No models ready yet; download one first",
+    );
+    pub const ENGINE_OPEN_MODELS: Str = Str::new("打开模型页…", "Open models…");
+    pub const DOWNLOAD_CANCELLED: Str = Str::new("下载已取消", "Download cancelled");
+    pub const SETTINGS_SAVED_OK: Str = Str::new("设置已保存", "Settings saved");
+    pub const SETTINGS_DISCARDED: Str = Str::new("已放弃未保存的改动", "Unsaved changes discarded");
+    pub const DEFAULTS_RESTORED: Str = Str::new(
+        "已恢复默认值（保存后生效）",
+        "Defaults restored (applies on save)",
+    );
+    pub const PATH_UPDATED: Str =
+        Str::new("已更新路径（记得保存）", "Folder updated (save to apply)");
+    pub const GROUP_NAME: Str = Str::new("组名", "Group name");
+
+    pub const DIRTY_SETTINGS: Str = Str::new("设置有未保存的改动", "Settings have unsaved changes");
+    pub const DIRTY_HOTWORDS: Str = Str::new("热词有未保存的改动", "Hotwords have unsaved changes");
+    pub const DIRTY_SCRIPT: Str = Str::new("文稿有未保存的改动", "Script has unsaved changes");
+    pub const DIRTY_SCRIPT_OF: Str = Str::new("的文稿", "'s script");
+    pub const DIRTY_GO_SAVE: Str = Str::new("去处理未保存的改动", "Review unsaved");
+    pub const SAVE_SHORTCUT: Str = Str::new("保存（Ctrl+S）", "Save (Ctrl+S)");
+    pub const SAVED_ALL: Str = Str::new("已保存", "Saved");
+    pub const QUIT_UNSAVED_TITLE: Str =
+        Str::new("退出前还有未保存的改动", "Unsaved changes before quitting");
+    pub const QUIT_RUNNING_TITLE: Str = Str::new("任务还在运行", "A task is still running");
+    pub const QUIT_SAVE_EXIT: Str = Str::new("保存并退出", "Save and quit");
+    pub const QUIT_DISCARD_EXIT: Str = Str::new("放弃并退出", "Discard and quit");
+    pub const QUIT_STOP_EXIT: Str = Str::new("停止并退出", "Stop and quit");
+    pub const QUIT_KEEP_EDITING: Str = Str::new("继续编辑", "Keep editing");
+    pub const QUIT_SAVE_FAILED: Str =
+        Str::new("保存失败，已取消退出", "Save failed; quit cancelled");
+    pub const QUIT_RUNNING_BODY: Str = Str::new(
+        "还有任务在运行，退出会先停止它。",
+        "A task is running; quitting will stop it first.",
+    );
+    pub const QUIT_UNSAVED_BODY: Str = Str::new("未保存：", "Unsaved: ");
+    pub const POLISH_TITLE: Str =
+        Str::new("把文稿收成字幕体？", "Polish the script for subtitles?");
+    pub const POLISH_BODY: Str = Str::new(
+        "会把逗号、句号收成空格，并统一全半角；点「保存文稿」后才写入源文件。",
+        "This turns commas and periods into spaces and normalizes width; the source file changes only after you save.",
+    );
+    pub const POLISH_OK: Str = Str::new("美化", "Polish");
+    pub const RESET_SETTINGS_TITLE: Str =
+        Str::new("恢复全部默认设置？", "Restore all default settings?");
+    pub const RESET_SETTINGS_BODY: Str = Str::new(
+        "所有设置会回到默认值；界面语言保持不变，保存后才落盘。",
+        "All settings return to their defaults; the UI language is kept and nothing is written until you save.",
+    );
+    pub const RESET_SETTINGS_OK: Str = Str::new("恢复默认", "Restore defaults");
+    pub const HW_DELETE_TITLE: Str = Str::new("删除这个词组？", "Delete this group?");
+    pub const HW_DELETE_OK: Str = Str::new("删除词组", "Delete group");
+    pub const SPLIT_NO_CHANGE: Str =
+        Str::new("已是当前断句，无需调整", "Already segmented cleanly");
+    pub const TASK_START_ALIGN: Str = Str::new("开始时间轴", "Start aligning");
+    pub const TASK_STOP_ALIGN: Str = Str::new("停止时间轴", "Stop aligning");
+
+    pub const MODEL_STAGE_TITLE: Str = Str::new("模型", "Models");
+    pub const MODEL_STAGE_HINT: Str = Str::new(
+        "五个模型，各管一件事；体积是下载大小，不是显存占用。",
+        "Five models, one job each; sizes are downloads, not VRAM.",
+    );
+    pub const MODEL_TYPE_ASR: Str = Str::new("语音识别", "Speech recognition");
+    pub const MODEL_TYPE_ALIGN: Str = Str::new("时间轴", "Alignment");
+
+    pub const MODEL_COL_NAME: Str = Str::new("模型", "Model");
+    pub const MODEL_COL_TRAIT: Str = Str::new("特点", "What stands out");
+    pub const MODEL_LANGS: Str = Str::new("语言", "Languages");
+    pub const MODEL_LANGS_ASR: Str = Str::new(
+        "30 种语言（中英粤日韩及欧亚多语种）",
+        "30 languages (zh en yue ja ko & Eurasian)",
+    );
+    pub const MODEL_LANGS_CTC: Str = Str::new(
+        "1600+ 种语言，无需语言提示",
+        "1,600+ languages, no language hint needed",
+    );
+    pub const MODEL_LANGS_ALIGN: Str = Str::new(
+        "11 种：中英粤日韩法德意西葡俄",
+        "11: zh en yue ja ko fr de it es pt ru",
+    );
+    pub const MODEL_LANGS_SV: Str = Str::new("5 种：中粤英日韩", "5: zh yue en ja ko");
+    pub const MODEL_LANGS_FLUID: Str = Str::new(
+        "25 种语言（英法德西意葡俄等）",
+        "25 languages (en fr de es it pt ru…)",
+    );
+    pub const MODEL_FIT_ASR_SMALL: Str = Str::new(
+        "短音频、日常转写、低显存机器",
+        "Short audio, everyday work, low VRAM",
+    );
+    pub const MODEL_FIT_ASR_LARGE: Str = Str::new(
+        "长音频、会议、噪声环境",
+        "Long audio, meetings, noisy rooms",
+    );
+    pub const MODEL_FIT_CTC: Str = Str::new(
+        "多语种时间轴、文稿匹配、低显存机器",
+        "Multilingual timing, script matching, low VRAM",
+    );
+    pub const MODEL_FIT_ALIGN: Str = Str::new(
+        "逐字时间轴、精细字幕排版",
+        "Per-character timing, fine subtitle layout",
+    );
+    pub const MODEL_FIT_SV: Str = Str::new(
+        "中文专有名词多的素材",
+        "Footage full of Chinese proper nouns",
+    );
+    pub const MODEL_FIT_FLUID: Str = Str::new(
+        "内置词级时间轴，无需外挂时间轴模型 · CC BY 4.0",
+        "Built-in word timings, no separate aligner · CC BY 4.0",
+    );
+    pub const MODEL_SIZE: Str = Str::new("体积", "Size");
+    pub const MODEL_USAGE: Str = Str::new("用途", "Use");
+    pub const MODEL_WHEN: Str = Str::new("何时下载", "When");
+    pub const MODEL_USE_TRANSCRIBE: Str = Str::new("转写", "Transcribe");
+    pub const MODEL_USE_SCRIPT: Str =
+        Str::new("多语种时间轴 / 文稿匹配", "Multilingual timing / Scripts");
+    pub const MODEL_USE_ALIGN: Str = Str::new("逐字时间轴", "Per-character timing");
+    pub const MODEL_USE_HOTWORD: Str = Str::new("热词粗转", "Hotwords");
+    pub const MODEL_WHEN_REQUIRED: Str = Str::new("必装一个", "Required");
+    pub const MODEL_WHEN_SCRIPT: Str = Str::new("出字幕或挂文稿时", "For subtitles or scripts");
+    pub const MODEL_WHEN_SUBTITLE: Str = Str::new("出字幕时", "For subtitles");
+    pub const MODEL_WHEN_HOTWORD: Str = Str::new("用热词时", "For hotwords");
+    pub const MODEL_QUANT_INT8: Str = Str::new("可量化 int8", "int8 available");
+    pub const MODEL_06B_SUMMARY: Str = Str::new("又快又省显存", "Fast, low VRAM");
+    pub const MODEL_17B_SUMMARY: Str = Str::new("更准，扛长音频", "Most accurate");
+    pub const MODEL_CTC_SUMMARY: Str = Str::new(
+        "1600+ 语快速时间轴，兼顾文稿匹配",
+        "Fast 1,600+ language timing & script matching",
+    );
+    pub const MODEL_QWEN_ALIGN_SUMMARY: Str = Str::new("边界细到 10 ms", "10 ms boundaries");
+    pub const MODEL_SENSEVOICE_SUMMARY: Str = Str::new("轻量，多语种", "Light and multilingual");
+    pub const MODEL_FLUID_SUMMARY: Str = Str::new(
+        "多语种，内置词级时间轴",
+        "Multilingual, built-in word timing",
+    );
+    pub const GUIDE_RESTART_SETUP: Str = Str::new("重新引导", "Rerun setup");
+
+    pub const M_DESC: Str = Str::new(
+        "功能、参数与默认值，随时查",
+        "Features, settings and defaults, whenever you need them",
+    );
+    pub const M_TAB_FEATURES: Str = Str::new("功能", "Features");
+    pub const M_TAB_SETTINGS: Str = Str::new("参数", "Settings");
+    pub const M_TAB_MODELS: Str = Str::new("模型", "Models");
+    pub const M_TAB_SHORTCUTS: Str = Str::new("快捷键", "Shortcuts");
+    pub const M_OPEN_MANUAL: Str = Str::new("打开说明书", "Open the manual");
+
+    pub const M_COL_NAME: Str = Str::new("参数", "Setting");
+    pub const M_COL_BODY: Str = Str::new("说明", "What it does");
+    pub const M_COL_DEFAULT: Str = Str::new("默认 · 范围", "Default · Range");
+
+    pub const M_F_QUEUE_BODY: Str = Str::new(
+        "每个音视频一行，同一时刻只跑一个任务。",
+        "One row per file; one task runs at a time.",
+    );
+    pub const M_F_QUEUE_1: Str = Str::new(
+        "拖入音视频、文件夹、TXT 或 SRT；同名文稿自动配对。",
+        "Drop media, folders, TXT or SRT; same-name scripts pair up.",
+    );
+    pub const M_F_QUEUE_2: Str = Str::new(
+        "每行可改语言与热词组；运行中锁定。",
+        "Each row sets language and hotwords; locked while running.",
+    );
+    pub const M_F_QUEUE_3: Str = Str::new(
+        "「全部开始」只跑待处理行；删行与清空可撤销。",
+        "\"Start all\" runs every pending row; removing rows can be undone.",
+    );
+    pub const M_F_QUEUE_4: Str = Str::new(
+        "↑↓ 选行，Enter 开始或停止，Ctrl+O 添加。",
+        "↑↓ selects, Enter starts or stops, Ctrl+O adds.",
+    );
+    pub const M_F_TR_BODY: Str = Str::new(
+        "打磨字幕文本：预览、编辑、断句、美化，存回源文件。",
+        "Polish subtitle text: preview, edit, split, tidy, save back.",
+    );
+    pub const M_F_TR_1: Str = Str::new(
+        "从队列行的「文稿」进入；没有就先选 TXT 或 SRT。",
+        "Open it from a row's Script button; pick a TXT or SRT first.",
+    );
+    pub const M_F_TR_2: Str = Str::new(
+        "点行编辑，Enter 提交，Esc 取消。",
+        "Click a line to edit; Enter commits, Esc cancels.",
+    );
+    pub const M_F_TR_3: Str = Str::new(
+        "竖线是目标字幕长度，拖动按整字吸附，仅本次会话。",
+        "The vertical line marks the target line length; dragging snaps to whole characters (this session only).",
+    );
+    pub const M_F_TR_4: Str = Str::new(
+        "写回 SRT 要求行数与时间码对得上。",
+        "Writing SRT requires the line count to match the timecodes.",
+    );
+    pub const M_F_HW_BODY: Str = Str::new(
+        "用拼音召回同音词，提升中文专有名词识别（仅中文/粤语）。",
+        "Pinyin recall catches Chinese proper nouns that sound alike (Chinese/Cantonese only).",
+    );
+    pub const M_F_HW_1: Str = Str::new(
+        "组名旁的星标设默认组；新加入的任务自动用它。",
+        "The star beside a group name marks the default that new tasks use.",
+    );
+    pub const M_F_HW_2: Str = Str::new(
+        "逗号或换行可批量粘贴；× 删单个词。",
+        "Paste comma or newline lists; × deletes one word.",
+    );
+    pub const M_F_HW_3: Str = Str::new(
+        "保存才写盘；未保存会阻止退出。",
+        "Only Save writes to disk; unsaved changes block quitting.",
+    );
+    pub const M_F_HW_4: Str = Str::new(
+        "先用 SenseVoice 听一遍找同音词；没装先下载。",
+        "A quick first pass with SenseVoice finds the sound-alikes; download it first.",
+    );
+    pub const M_F_KEYS_BODY: Str = Str::new(
+        "键盘走完常用操作，少在队列与文稿之间来回切。",
+        "Keyboard shortcuts cover the common moves between queue and subtitles.",
+    );
+    pub const M_F_KEYS_1: Str = Str::new(
+        "↑↓ 选行；Enter 开始或停止；Delete 删除。",
+        "↑↓ selects a row; Enter starts or stops; Delete removes it.",
+    );
+    pub const M_F_KEYS_2: Str = Str::new(
+        "Ctrl+O 添加文件；Ctrl+Shift+A 全部开始。",
+        "Ctrl+O adds files; Ctrl+Shift+A starts all.",
+    );
+    pub const M_F_KEYS_3: Str = Str::new(
+        "Ctrl+S 保存；Ctrl+Z 撤销；Esc 取消编辑。",
+        "Ctrl+S saves; Ctrl+Z undoes; Esc cancels editing.",
+    );
+    pub const M_F_HIST_BODY: Str = Str::new(
+        "只留成功任务的本地副本，源文件移走也能再导出。",
+        "Only successful tasks are copied locally, so export survives moves.",
+    );
+    pub const M_F_HIST_1: Str = Str::new(
+        "可搜文件名、路径或日期；全选后批量导出或删除。",
+        "Search name, path or date; select all to export or delete.",
+    );
+    pub const M_F_HIST_2: Str = Str::new(
+        "只列真实存在或能派生的格式；重名加 (2)。",
+        "Only formats that exist or can be derived; duplicates get (2).",
+    );
+    pub const M_F_HIST_3: Str = Str::new(
+        "删除会连磁盘副本一起删，不可撤销。",
+        "Delete removes the local copies too; it cannot be undone.",
+    );
+    pub const M_F_STATS_BODY: Str = Str::new(
+        "来自本地账本，成功与失败都记；产出统计只算成功。",
+        "From the local ledger; output figures count successes only.",
+    );
+    pub const M_F_STATS_1: Str = Str::new(
+        "热力图按绝对时长分档，不按当前最大值归一。",
+        "The heatmap uses absolute bands, not a moving maximum.",
+    );
+    pub const M_F_STATS_2: Str = Str::new(
+        "按月、星期与语言分布，另有 30 天趋势。",
+        "Distribution by month, weekday and language; a 30-day trend.",
+    );
+    pub const M_F_STATS_3: Str = Str::new(
+        "没有数据显示 0；不适用显示 —；会话只列最近完成。",
+        "Missing data prints 0; not-applicable prints —; the session lists recent work.",
     );
 
-    // ---- 统计面板 ----
-    pub const STATS_EMPTY: Str = Str::new(
-        "完成第一个任务后，这里开始记账。",
-        "Stats start once the first task is done.",
+    pub const M_SET_UI_LANG: Str = Str::new(
+        "切换即时生效，其它设置仍要保存。",
+        "Applies immediately; other settings still need Save.",
     );
-    pub const STATS_SAVED_TOTAL: Str = Str::new("累计省下", "Time saved");
-    pub const STATS_MEDIA_TOTAL: Str = Str::new("素材总时长", "Total media");
-    pub const STATS_PROCESS_TOTAL: Str = Str::new("机器耗时", "Processing time");
-    pub const STATS_AVG_SPEED: Str = Str::new("平均速度", "Average speed");
-    pub const STATS_DAILY: Str = Str::new("每天处理的素材时长", "Media duration per day");
-    pub const STATS_TASKS: Str = Str::new("完成任务", "Tasks");
-    pub const STATS_OUTPUT: Str = Str::new("输出文本", "Output text");
-    pub const STATS_LANGS: Str = Str::new("语种", "Languages");
-    pub const STATS_SEPARATION: Str = Str::new("人声分离", "Vocal separation");
-    pub const STATS_TRANSCRIPT_MATCH: Str = Str::new("文稿匹配", "Transcript matches");
-    pub const TRANSCRIPT_REQUIRES_TIMED_OUTPUT: Str = Str::new(
-        "文稿匹配需要至少启用 SRT 或 ASS 输出",
-        "Transcript matching requires SRT or ASS output",
+    pub const M_SET_DEFAULT_LANG: Str = Str::new(
+        "新任务默认用它，行上仍可单独改。",
+        "New tasks start with it; each row can still override.",
     );
-    pub const STATS_LONGEST: Str = Str::new("最长一次", "Longest run");
-    pub const STATS_FASTEST: Str = Str::new("最快一次", "Fastest run");
-    pub const LEGEND_LESS: Str = Str::new("少", "Less");
-    pub const LEGEND_MORE: Str = Str::new("多", "More");
+    pub const M_SET_SOUND: Str = Str::new(
+        "点击音与完成提示音一起开关。",
+        "Turns click and completion cues on or off together.",
+    );
+    pub const M_SET_TRAY: Str = Str::new(
+        "关闭窗口时收进托盘，任务继续跑。",
+        "Closing hides to the tray and keeps tasks running.",
+    );
+    pub const M_SET_BACKEND: Str = Str::new(
+        "自动 = 有显卡用显卡，否则回落 CPU。",
+        "Auto = use the GPU when there is one, otherwise CPU.",
+    );
+    pub const M_SET_BATCH: Str = Str::new(
+        "按显卡加大。一次转更多段，利用率更高。默认 1。",
+        "Raise it for the GPU. More segments at once, higher utilization. Default 1.",
+    );
+    pub const M_SET_ALONGSIDE: Str = Str::new(
+        "字幕写在源文件旁边；关闭后写到指定目录。",
+        "Subtitles land next to the source; off writes to the folder below.",
+    );
+    pub const M_SET_OUTPUT_DIR: Str = Str::new(
+        "不同源保存时，字幕写到这里。",
+        "Where subtitles go when not saving next to the source.",
+    );
+    pub const M_SET_FORMATS: Str = Str::new(
+        "可多选；SRT/ASS 要时间轴，纯 TXT 不用。",
+        "Any combination; SRT/ASS need alignment, TXT does not.",
+    );
+    pub const M_SET_POLISH: Str = Str::new(
+        "只改标点与空格，不动文字。",
+        "Touches punctuation and spacing only, never the words.",
+    );
+    pub const M_SET_HAN: Str = Str::new(
+        "只对中文/粤语生效：保留原文、简体或繁体。",
+        "Applies to Chinese/Cantonese only: keep original, Simplified or Traditional.",
+    );
+    pub const M_SET_SEGMENT: Str = Str::new(
+        "目标行长：中文 16 / 22 / 28 字，英文按词。",
+        "Target line length: 16 / 22 / 28 CJK chars, or words in English.",
+    );
+    pub const M_SET_ASR_MODEL: Str = Str::new(
+        "尺寸与量化决定速度、精度与显存。",
+        "Size and quantization set speed, accuracy and VRAM.",
+    );
+    pub const M_SET_ASR_DIR: Str = Str::new(
+        "每个转写模型各记一个目录；选完原样记住。",
+        "Each recognition model keeps its own folder; picks are used as-is.",
+    );
+    pub const M_SET_ASR_STATE: Str = Str::new(
+        "模型文件不全时，这里给下载入口。",
+        "Shows a download button when model files are missing.",
+    );
+    pub const M_SET_ALIGN_MODEL: Str = Str::new(
+        "Qwen 逐字生成时间轴；CTC 帧同步，文稿匹配固定用它。",
+        "Qwen aligns per character; CTC is frame-synchronous and used for scripts.",
+    );
+    pub const M_SET_ALIGN_DIR: Str = Str::new(
+        "每个时间轴模型各记一个目录；选完原样记住。",
+        "Each aligner keeps its own folder; picks are used as-is.",
+    );
+    pub const M_SET_ALIGN_STATE: Str =
+        Str::new("纯 TXT 输出用不到它。", "Not needed for TXT-only runs.");
+    pub const M_SET_HW_DIR: Str = Str::new(
+        "热词粗转用，只有中文任务需要。",
+        "Used by the hotword first pass; Chinese tasks only.",
+    );
+    pub const M_SET_HW_STATE: Str = Str::new(
+        "模型文件不全时先下载。",
+        "Download first when files are missing.",
+    );
+    pub const M_SET_UPDATE: Str = Str::new(
+        "只检查不下载；有新版本时打开发布页。",
+        "Only checks; opens the release page when a newer version exists.",
+    );
+    pub const M_SET_CONFIG: Str = Str::new(
+        "全部设置写在这一个文件里。",
+        "Every setting lives in this one file.",
+    );
+    pub const M_SET_LOG: Str = Str::new(
+        "错误日志；可打开、定位或清空。",
+        "The error log: open, reveal or clear it.",
+    );
+    pub const M_SET_RESET: Str = Str::new(
+        "全部设置回到出厂值，界面语言保留。",
+        "Every setting returns to its factory value; the locale stays.",
+    );
 
-    // ---- 首次启动欢迎卡 / 指南 ----
-    /// 状态栏 chip：欢迎卡的常驻入口（首启自动弹过一次，之后随时从这里重看）。
-    pub const GUIDE: Str = Str::new("指南", "Guide");
-    pub const WELCOME_TITLE: Str = Str::new("欢迎使用 OneAsr", "Welcome to OneAsr");
-    pub const WELCOME_SUBTITLE: Str =
-        Str::new("三步跑出第一份字幕", "Three steps to your first subtitles");
-    pub const WELCOME_STEP1: Str = Str::new(
-        "在设置中下载「语音识别」和「对齐」两个模型",
-        "Download the ASR and aligner models in Settings",
+    pub const M_META_UI_LANG: Str = Str::new("跟随系统 · 三档", "System · 3 choices");
+    pub const M_META_DEFAULT_LANG: Str =
+        Str::new("中文普通话 · 11 种", "Mandarin Chinese · 11 options");
+    pub const M_META_SOUND: Str = Str::new("开", "On");
+    pub const M_META_TRAY: Str = Str::new("关", "Off");
+    pub const M_SET_RESIDENT: Str = Str::new(
+        "加速批量任务：模型留在显存，不反复加载。需 8 GB 显存",
+        "Speeds up batches: models stay in VRAM instead of reloading. Needs 8 GB VRAM",
     );
-    pub const WELCOME_STEP2: Str = Str::new(
-        "把音视频拖进窗口，或点「添加」",
-        "Drop audio or video into the window, or click Add",
+    pub const M_META_RESIDENT: Str = Str::new("关 · 开 / 关", "Off · On / Off");
+    pub const M_META_BACKEND: Str = Str::new("自动 · 自动 / GPU / CPU", "Auto · Auto / GPU / CPU");
+    pub const M_META_BATCH: Str = Str::new("1 · 1–32", "1 · 1–32");
+    pub const M_META_ALONGSIDE: Str = Str::new("开", "On");
+    pub const M_META_OUTPUT_DIR: Str =
+        Str::new("默认：<app_root>/output", "Default: <app_root>/output");
+    pub const M_META_FORMATS: Str = Str::new("SRT · 至少保留一种", "SRT · keep at least one");
+    pub const M_META_POLISH: Str = Str::new("关", "Off");
+    pub const M_META_HAN: Str = Str::new(
+        "跟随识别器 · 仅中文 / 粤语",
+        "Recognizer output · zh / yue only",
     );
-    pub const WELCOME_STEP3: Str = Str::new(
-        "完成后字幕自动保存到视频同目录",
-        "Subtitles are saved next to your video when done",
+    pub const M_META_SEGMENT: Str = Str::new("标准 · 中文 22 字", "Normal · 22 CJK characters");
+    pub const M_META_ASR_MODEL: Str =
+        Str::new("0.6B / 1.7B / Fluid Pro", "0.6B / 1.7B / Fluid Pro");
+    pub const M_META_ASR_DIR: Str = Str::new("models/Qwen3-ASR-…", "models/Qwen3-ASR-…");
+    pub const M_META_ASR_STATE: Str = Str::new("缺文件 → 可下载", "Missing → download");
+    pub const M_META_ALIGN_MODEL: Str = Str::new(
+        "Qwen3-ForcedAligner-Ultra · CTC 可选",
+        "Qwen3-ForcedAligner-Ultra · CTC available",
     );
-    pub const WELCOME_LOCAL: Str = Str::new(
-        "识别全程在本机完成，文件不会离开你的电脑",
-        "Everything runs locally — your files never leave this machine",
+    pub const M_META_ALIGN_DIR: Str = Str::new(
+        "models/Qwen3-ForcedAligner-Ultra",
+        "models/Qwen3-ForcedAligner-Ultra",
     );
-    /// 面板收起按钮。
-    pub const WELCOME_OK: Str = Str::new("知道了", "Got it");
-    /// 面板底部「进阶」小节：只挑不看不会知道的功能，控件名即功能的不进面板。
-    pub const WELCOME_EXTRAS: Str = Str::new("进阶", "Good to know");
-    pub const WELCOME_FEAT_TRANSCRIPT: Str = Str::new("文稿匹配", "Transcript");
-    pub const WELCOME_FEAT_TRANSCRIPT_DESC: Str = Str::new(
-        "任务行点「+ 文稿」挂上 txt / srt：跳过识别，按文稿直接打轴",
-        "Click “+ transcript” on a task: skip recognition, align your own text",
+    pub const M_META_ALIGN_STATE: Str = Str::new("纯 TXT 可跳过", "Skipped for TXT-only");
+    pub const M_META_HW_DIR: Str = Str::new("models/SenseVoiceSmall", "models/SenseVoiceSmall");
+    pub const M_META_HW_STATE: Str = Str::new("缺文件 → 先下载", "Missing → download first");
+    pub const M_META_UPDATE: Str = Str::new("手动检查 · 不自动更新", "Manual · never auto-updates");
+    pub const M_META_CONFIG: Str = Str::new("JSON · 随保存写入", "JSON · written on save");
+    pub const M_META_LOG: Str = Str::new(
+        "oneasr-error.log · 保留 1 份 .old",
+        "oneasr-error.log · one .old kept",
     );
-    pub const WELCOME_FEAT_SEPARATION: Str = Str::new("人声分离", "Separation");
-    pub const WELCOME_FEAT_SEPARATION_DESC: Str = Str::new(
-        "任务行可开「分离」：嘈杂环境更准；模型需在设置里另下",
-        "Toggle “Sep” on a task: better on noisy audio; download its model in Settings",
+    pub const M_META_RESET: Str = Str::new("界面语言保留", "Locale is kept");
+
+    pub const SETUP_SKIP: Str = Str::new("暂时跳过", "Skip for now");
+    pub const SETUP_BACK: Str = Str::new("返回", "Back");
+    pub const SETUP_NEXT: Str = Str::new("下一步", "Next");
+    pub const SETUP_RECOMMENDED: Str = Str::new("推荐", "Recommended");
+    pub const SETUP_SELECTED: Str = Str::new("已选择", "Selected");
+    pub const SETUP_READY: Str = Str::new("已就绪", "Ready");
+    pub const SETUP_NOT_DOWNLOADED: Str = Str::new("未下载", "Not downloaded");
+    pub const SETUP_NOT_NEEDED: Str = Str::new("本次无需下载", "Not needed this time");
+    pub const SETUP_ROLE_ASR: Str = Str::new("转写模型", "Speech model");
+    pub const SETUP_ROLE_ALIGN: Str = Str::new("时间轴模型", "Alignment model");
+    pub const SETUP_DOWNLOAD: Str = Str::new("下载", "Download");
+    pub const SETUP_RETRY: Str = Str::new("重试", "Retry");
+    pub const SETUP_CANCEL: Str = Str::new("取消", "Cancel");
+    pub const SETUP_LATER: Str = Str::new("稍后再下", "Download later");
+    pub const SETUP_DOWNLOADING: Str = Str::new("下载中…", "Downloading…");
+    pub const SETUP_BACKGROUND: Str = Str::new("后台下载，先进入工作台", "Continue in background");
+    pub const SETUP_GO_MODELS: Str = Str::new("去模型库", "Open Models");
+    pub const SETUP_ENTER: Str = Str::new("进入工作台", "Open workspace");
+
+    pub const SETUP_LANG_TITLE: Str = Str::new(
+        "平时主要转写什么语言？",
+        "What language do you transcribe most?",
     );
-    pub const WELCOME_FEAT_MODEL_SIZE: Str = Str::new("模型大小", "Model size");
-    pub const WELCOME_FEAT_MODEL_SIZE_DESC: Str = Str::new(
-        "1.7B 更准、量化更省显存，设置里随时切换",
-        "1.7B is more accurate; quantized uses less VRAM — switch in Settings",
+    pub const SETUP_LANG_HINT: Str = Str::new(
+        "设为新任务的默认识别语言；之后在队列里可按文件单独修改。",
+        "Sets the default source language for new tasks. You can override it per file in the queue.",
+    );
+    pub const SETUP_LANG_MORE: Str = Str::new("更多语言", "More languages");
+    pub const SETUP_LANG_AUTO_HINT: Str =
+        Str::new("按音频内容自动判断", "Detect from audio automatically");
+    pub const SETUP_LANG_QUICK_HINT: Str = Str::new("一键选择", "Quick pick");
+    pub const SETUP_STEP_NAME_LANGUAGE: Str = Str::new("识别语言", "Language");
+    pub const SETUP_STEP_NAME_FORMATS: Str = Str::new("字幕格式", "Output formats");
+    pub const SETUP_STEP_NAME_ASR: Str = Str::new("转写模型", "Speech model");
+    pub const SETUP_STEP_NAME_ALIGNER: Str = Str::new("时间轴模型", "Alignment model");
+    pub const SETUP_STEP_NAME_DOWNLOAD: Str = Str::new("下载模型", "Download models");
+    pub const SETUP_STEP_NAME_DONE: Str = Str::new("完成", "All set");
+    pub const SETUP_PICK_DIR_TIP: Str = Str::new("选择已有目录", "Choose existing folder");
+    pub const SETUP_FMT_TITLE: Str = Str::new(
+        "需要输出哪些字幕格式？",
+        "Which output formats do you need?",
+    );
+    pub const SETUP_FMT_HINT: Str = Str::new(
+        "可多选，至少保留一种；仅选 TXT 时无需下载时间轴模型。",
+        "Select one or more. Choosing TXT only skips downloading an alignment model.",
+    );
+    pub const SETUP_FMT_SRT: Str = Str::new("SRT · 通用字幕", "SRT · Standard subtitles");
+    pub const SETUP_FMT_SRT_DESC: Str = Str::new(
+        "带时间轴，绝大多数播放器与剪辑软件直接支持",
+        "Timed subtitles supported by most players and editors",
+    );
+    pub const SETUP_FMT_VTT: Str = Str::new("VTT · 网页字幕", "VTT · Web subtitles");
+    pub const SETUP_FMT_VTT_DESC: Str = Str::new(
+        "网页播放器与 HLS 流媒体通用",
+        "For web players and HLS streaming",
+    );
+    pub const SETUP_FMT_ASS: Str = Str::new("ASS · 样式字幕", "ASS · Styled subtitles");
+    pub const SETUP_FMT_ASS_DESC: Str = Str::new(
+        "带时间轴与样式定义，适合后续排版与压制硬字幕",
+        "Timed and styled, ready for layout tweaks and hard-sub burning",
+    );
+    pub const SETUP_FMT_TXT: Str = Str::new("TXT · 纯文本稿", "TXT · Plain text");
+    pub const SETUP_FMT_TXT_DESC: Str = Str::new(
+        "不含时间轴，适合整理文字记录与文稿",
+        "Text only without timestamps, ideal for notes and drafts",
+    );
+    pub const SETUP_ASR_TITLE: Str =
+        Str::new("选择语音转写模型", "Choose a speech recognition model");
+    pub const SETUP_ASR_HINT: Str = Str::new(
+        "决定转写速度、准确度与显存占用，之后随时可在模型页切换。",
+        "Balances speed, accuracy, and VRAM. You can switch anytime in Models.",
+    );
+    pub const SETUP_QUANT: Str = Str::new("使用 int8 量化版", "Use int8 quantized weights");
+    pub const SETUP_ALIGN_TITLE: Str =
+        Str::new("选择时间轴模型", "Choose a timestamp alignment model");
+    pub const SETUP_ALIGN_QWEN_DESC: Str = Str::new(
+        "精度高（11 语），逐字时间轴适合字幕排版；出 SRT / ASS 时推荐",
+        "High precision (11 langs), word-level timing for subtitles; recommended for SRT / ASS",
+    );
+    pub const SETUP_ALIGN_CTC_DESC: Str = Str::new(
+        "支持 1600+ 语言、速度快显存省；同时用于文稿匹配",
+        "1,600+ languages, fast and low VRAM; also used for script matching",
+    );
+    pub const SETUP_ASR_06B_DESC: Str = Str::new(
+        "又快又省显存，适合短音频与日常转写",
+        "Fast and low-VRAM, for short audio and everyday work",
+    );
+    pub const SETUP_ASR_17B_DESC: Str = Str::new(
+        "更准，适合长音频、会议与嘈杂环境",
+        "More accurate, for long audio, meetings and noisy rooms",
+    );
+    pub const SETUP_ASR_FLUID_DESC: Str = Str::new(
+        "25 种语言，内置词级时间轴，不用另装时间轴模型",
+        "25 languages, built-in word timings, no separate aligner needed",
+    );
+    pub const SETUP_ASR_SENSEVOICE_DESC: Str = Str::new(
+        "中英日韩粤五种语言，权重不到 1 GB，轻量快速",
+        "Chinese, English, Japanese, Korean, Cantonese; under 1 GB, light and fast",
+    );
+    pub const SETUP_ALIGN_HINT: Str = Str::new(
+        "用于为字幕生成精确时间轴；两个模型定位不同，可按使用习惯二选一。",
+        "Generates subtitle timestamps. Both models are active options; pick what fits your workflow.",
+    );
+    pub const SETUP_ALIGN_HINT_TXT_ONLY: Str = Str::new(
+        "当前仅选了纯 TXT 输出，下一步不会下载时间轴模型；这里仅预设未来出 SRT / ASS 时的默认项。",
+        "With TXT-only selected, no alignment model will be downloaded next. Your choice is saved for future SRT/ASS exports.",
+    );
+    pub const SETUP_DOWNLOAD_TITLE: Str = Str::new("下载所需模型", "Download required models");
+    pub const SETUP_DOWNLOAD_HINT: Str = Str::new(
+        "权重保存在本机，下载完成后即可完全离线使用。",
+        "Weights are stored locally so OneAsr works completely offline.",
+    );
+    pub const SETUP_DONE_READY_TITLE: Str = Str::new("全部就绪，可以开始了", "You're all set");
+    pub const SETUP_DONE_READY_HINT: Str = Str::new(
+        "你的偏好与本机模型均已就绪，现在就能转写音视频。",
+        "Your preferences and local models are ready for offline transcription.",
+    );
+    pub const SETUP_DONE_SAVED_TITLE: Str = Str::new("偏好已保存", "Preferences saved");
+    pub const SETUP_DONE_SAVED_HINT: Str = Str::new(
+        "所需模型尚未下载，可随时在「模型」页下载或指定已有目录。",
+        "Required models aren't downloaded yet. You can download them or pick existing folders anytime in Models.",
     );
 }
 
-/// `{sec} 秒 · {min}–{max}` / `{sec} s · {min}–{max}`（分段时长档位说明）。
-pub fn chunk_target_label(sec: u32, min: u32, max: u32) -> String {
+pub fn history_day_label(day: &str) -> String {
+    let today = crate::history::today();
+    if day == today {
+        return match ui_lang() {
+            UiLang::Zh => "今天".into(),
+            UiLang::En => "Today".into(),
+        };
+    }
+    let yesterday = oneasr_core::stats::shift_days(&today, -1).unwrap_or_default();
+    if day == yesterday {
+        return match ui_lang() {
+            UiLang::Zh => "昨天".into(),
+            UiLang::En => "Yesterday".into(),
+        };
+    }
+    day.get(5..).unwrap_or(day).to_owned()
+}
+
+pub fn history_day_count(count: usize) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("{sec} 秒 · {min}–{max}"),
-        UiLang::En => format!("{sec} s · {min}–{max}"),
+        UiLang::Zh => format!("{count} 条"),
+        UiLang::En => format!("{count} items"),
     }
 }
 
-/// 界面语言按钮的 tooltip：`界面语言：{mode}（点击切换，保存后生效）`
-/// / `Interface language: {mode} (click to cycle; applies on save)`。
-pub fn ui_language_tooltip(mode: &str) -> String {
+pub fn dirty_script_of(name: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("界面语言：{mode}（点击切换，保存后生效）"),
-        UiLang::En => format!("Interface language: {mode} (click to cycle; applies on save)"),
+        UiLang::Zh => format!("{name}{}", t(L::DIRTY_SCRIPT_OF)),
+        UiLang::En => format!("script of {name}"),
     }
 }
 
-/// `保存失败: {e}`
-pub fn save_failed(e: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("保存失败: {e}"),
-        UiLang::En => format!("Save failed: {e}"),
+pub fn dirty_settings_in(lang: UiLang) -> String {
+    L::DIRTY_SETTINGS.get(lang).to_owned()
+}
+pub fn dirty_hotwords_in(lang: UiLang) -> String {
+    L::DIRTY_HOTWORDS.get(lang).to_owned()
+}
+pub fn dirty_script_in(lang: UiLang, name: &str) -> String {
+    match lang {
+        UiLang::Zh => format!("{name} {}", L::DIRTY_SCRIPT.get(UiLang::Zh)),
+        UiLang::En => format!("{name}: {}", L::DIRTY_SCRIPT.get(UiLang::En)),
     }
 }
 
-/// `热词已保存，但设置未保存: {e}` / `Hotwords were saved, but settings were not: {e}`
-///
-/// 一次提交要写两份文件（`hotword.json` + `settings.json`），先写的那份可能已经
-/// 成功。这种半提交必须**说出来**：只报「保存失败」会让用户以为整次保存作废，
-/// 而他的词表其实已经在磁盘上了。
-pub fn settings_save_failed_hotwords_saved(e: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("热词已保存，但设置未保存: {e}"),
-        UiLang::En => format!("Hotwords were saved, but settings were not: {e}"),
+pub fn dirty_count_in(lang: UiLang, n: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("{n} 处有未保存的改动"),
+        UiLang::En if n == 1 => "1 unsaved change".to_owned(),
+        UiLang::En => format!("{n} unsaved changes"),
     }
 }
 
-/// `已省 {span}`（状态栏统计 chip）。
-pub fn saved_prefix(span: &str) -> String {
+pub fn quit_body(parts: &[String], running: bool) -> String {
+    let mut out = String::new();
+    if !parts.is_empty() {
+        out.push_str(t(L::QUIT_UNSAVED_BODY));
+        out.push_str(&parts.join(match ui_lang() {
+            UiLang::Zh => "、",
+            UiLang::En => ", ",
+        }));
+        out.push('\n');
+    }
+    if running {
+        out.push_str(t(L::QUIT_RUNNING_BODY));
+    }
+    out
+}
+
+pub fn queue_blocked(short: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("已省 {span}"),
-        UiLang::En => format!("Saved {span}"),
+        UiLang::Zh => format!("模型还没就绪（{short}）。先选择目录或下载模型，再开始。"),
+        UiLang::En => {
+            format!("Models are not ready ({short}). Choose a folder or download weights first.")
+        }
     }
 }
 
-/// `{factor} 倍速` / `{factor}×`（平均速度、最快一次）。
-pub fn rtfx(factor: f64) -> String {
+pub fn saved_all(n: usize) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("{factor:.1} 倍速"),
-        UiLang::En => format!("{factor:.1}×"),
+        UiLang::Zh => format!("{} {n} 项", t(L::SAVED_ALL)),
+        UiLang::En if n == 1 => format!("{} 1 item", t(L::SAVED_ALL)),
+        UiLang::En => format!("{} {n} items", t(L::SAVED_ALL)),
     }
 }
 
-/// 月份标签：zh `3 月`，en `Mar`。
-pub fn month_label(m: u32) -> String {
-    let name = |i: usize| {
-        [
-            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-        ][i]
+pub fn hotword_delete_body(name: &str, n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("词组「{name}」（{n} 个词）会被删除；保存热词后生效。"),
+        UiLang::En => {
+            format!("Group \"{name}\" ({n} words) will be deleted; save hotwords to apply.")
+        }
+    }
+}
+
+pub fn script_unsaved(lines: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{lines} 行 · {}", t(L::TR_UNSAVED)),
+        UiLang::En => format!("{lines} lines · {}", t(L::TR_UNSAVED)),
+    }
+}
+
+pub fn is_model_reason(reason: &str) -> bool {
+    reason.contains("模型") || reason.contains("权重")
+}
+
+pub fn engine_reason(reason: &str) -> &'static str {
+    engine_reason_in(ui_lang(), reason)
+}
+
+pub fn engine_reason_in(lang: UiLang, reason: &str) -> &'static str {
+    if reason.contains("不存在") {
+        L::ENGINE_NO_MODEL.get(lang)
+    } else if reason.contains("不完整") || reason.contains("缺少") {
+        L::ENGINE_MODEL_PARTIAL.get(lang)
+    } else {
+        L::ENGINE_NOT_READY.get(lang)
+    }
+}
+
+pub fn short_reason_in(lang: UiLang, reason: &str) -> String {
+    if is_model_reason(reason) {
+        engine_reason_in(lang, reason).to_owned()
+    } else {
+        reason.to_owned()
+    }
+}
+
+pub fn engine_switch_hint(lang: UiLang, label: &str) -> String {
+    match lang {
+        UiLang::Zh => format!("{}：{label}", L::ENGINE_SWITCH.get(UiLang::Zh)),
+        UiLang::En => format!("{}: {label}", L::ENGINE_SWITCH.get(UiLang::En)),
+    }
+}
+
+pub fn status_running_in(lang: UiLang, current: usize, total: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("进行中 {current}/{total}"),
+        UiLang::En => format!("Working {current}/{total}"),
+    }
+}
+
+pub fn status_running(current: usize, total: usize) -> String {
+    status_running_in(ui_lang(), current, total)
+}
+
+pub fn remaining_in(lang: UiLang, remaining: std::time::Duration) -> String {
+    let secs = remaining.as_secs();
+    match lang {
+        UiLang::Zh => {
+            if secs < 60 {
+                "剩余不到 1 分钟".to_owned()
+            } else {
+                let mins = (secs + 30) / 60;
+                format!("约 {mins} 分钟")
+            }
+        }
+        UiLang::En => {
+            if secs < 60 {
+                "under 1 min left".to_owned()
+            } else {
+                let mins = (secs + 30) / 60;
+                format!("about {mins} min left")
+            }
+        }
+    }
+}
+
+pub fn remaining(remaining: std::time::Duration) -> String {
+    remaining_in(ui_lang(), remaining)
+}
+
+pub fn update_current(version: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{} {version}", t(L::UPDATE_CURRENT)),
+        UiLang::En => format!("{} {version}", t(L::UPDATE_CURRENT)),
+    }
+}
+
+pub fn update_latest(version: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{} · {}", t(L::UPDATE_LATEST), version),
+        UiLang::En => format!("{} · {}", t(L::UPDATE_LATEST), version),
+    }
+}
+
+pub fn update_available(tag: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{} {}", t(L::UPDATE_AVAILABLE), tag),
+        UiLang::En => format!("{} {}", t(L::UPDATE_AVAILABLE), tag),
+    }
+}
+
+pub fn update_download(tag: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("下载 {tag}"),
+        UiLang::En => format!("Download {tag}"),
+    }
+}
+
+pub fn update_failed(reason: &oneasr_core::update::UpdateError, lang: UiLang) -> String {
+    use oneasr_core::update::UpdateError;
+    let detail = match (lang, reason) {
+        (UiLang::Zh, UpdateError::Network) => "网络不可用或超时",
+        (UiLang::Zh, UpdateError::RateLimited) => "请求过于频繁，稍后再试",
+        (UiLang::Zh, UpdateError::Http(code)) => &format!("GitHub 返回 {code}"),
+        (UiLang::Zh, UpdateError::BadResponse) => "GitHub 的响应格式不对",
+        (UiLang::En, UpdateError::Network) => "network unavailable or timed out",
+        (UiLang::En, UpdateError::RateLimited) => "too many requests, try again later",
+        (UiLang::En, UpdateError::Http(code)) => &format!("GitHub returned {code}"),
+        (UiLang::En, UpdateError::BadResponse) => "unexpected response from GitHub",
     };
-    match ui_lang() {
-        UiLang::Zh => format!("{m} 月"),
-        UiLang::En => name(m.clamp(1, 12) as usize - 1).to_string(),
-    }
-}
-
-/// `{n} 个任务` / `{n} task(s)`（英文按个数取复数）。
-pub fn n_tasks(lang: UiLang, n: usize) -> String {
     match lang {
-        UiLang::Zh => format!("{n} 个任务"),
-        UiLang::En if n == 1 => "1 task".into(),
-        UiLang::En => format!("{n} tasks"),
+        UiLang::Zh => format!("{}：{detail}", t(L::UPDATE_FAILED)),
+        UiLang::En => format!("{}: {detail}", t(L::UPDATE_FAILED)),
     }
 }
 
-/// `{n} 行` / `{n} lines`。
-pub fn n_lines(n: u64) -> String {
+pub fn script_lines(lines: usize) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("{} 行", crate::app::ui::util::format_thousands(n)),
-        UiLang::En => format!("{} lines", crate::app::ui::util::format_thousands(n)),
+        UiLang::Zh => format!("文稿 · {lines} 行"),
+        UiLang::En => format!("Script · {lines} lines"),
     }
 }
 
-/// `{n} 个 · 全部成功` / `{n} · all successful`。
-pub fn tasks_all_ok(lang: UiLang, n: usize) -> String {
+pub fn source_language_label(id: &str, ui: UiLang) -> String {
+    if oneasr_core::lang::is_auto_language(id) {
+        return L::LANG_AUTO_LABEL.get(ui).to_owned();
+    }
+    let Some(language) = oneasr_core::lang::source_language_by_id(id) else {
+        return id.to_owned();
+    };
+    language.display.get(ui).to_owned()
+}
+
+pub fn source_language_short(id: &str, ui: UiLang) -> String {
+    if oneasr_core::lang::is_auto_language(id) {
+        return L::LANG_AUTO_SHORT.get(ui).to_owned();
+    }
+    let Some(language) = oneasr_core::lang::source_language_by_id(id) else {
+        return id.to_uppercase();
+    };
+    match ui {
+        UiLang::Zh => language.short.to_owned(),
+        UiLang::En => language.id.to_uppercase(),
+    }
+}
+
+pub fn queue_language(label: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{}：{label}（点开选择）", t(L::QUEUE_LANG)),
+        UiLang::En => format!("{}: {label} (open to choose)", t(L::QUEUE_LANG)),
+    }
+}
+
+pub fn queue_language_unsupported(label: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{label} · {}", t(L::QUEUE_LANG_UNSUPPORTED)),
+        UiLang::En => format!("{label} · {}", t(L::QUEUE_LANG_UNSUPPORTED)),
+    }
+}
+
+pub fn lang_picker_more(count: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("更多 (+{count})"),
+        UiLang::En => format!("More (+{count})"),
+    }
+}
+
+pub fn applied_to_all(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("已套用到 {n} 行"),
+        UiLang::En if n == 1 => "Applied to 1 row".to_owned(),
+        UiLang::En => format!("Applied to {n} rows"),
+    }
+}
+
+pub fn cleared_undo_in(lang: UiLang, n: usize) -> String {
     match lang {
-        UiLang::Zh => format!("{n} 个 · 全部成功"),
-        UiLang::En => format!("{} · all successful", n_tasks(lang, n)),
+        UiLang::Zh => format!("已清空 {n} 个任务"),
+        UiLang::En if n == 1 => "Cleared 1 task".to_owned(),
+        UiLang::En => format!("Cleared {n} tasks"),
     }
 }
 
-/// `{n} 个 · 成功 {ok} · 失败 {err}` / `{n} · {ok} ok · {err} failed`。
-pub fn tasks_split(total: usize, ok: usize, err: usize) -> String {
+pub fn log_clear_failed(reason: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("{total} 个 · 成功 {ok} · 失败 {err}"),
-        UiLang::En => format!("{total} · {ok} ok · {err} failed"),
+        UiLang::Zh => format!("日志清空失败：{reason}"),
+        UiLang::En => format!("Could not clear the log: {reason}"),
     }
 }
 
-/// ` · 等 {n} 种` / ` · +{n} more`（语种行超过两个时）。
-pub fn langs_more(n: usize) -> String {
+pub fn transcript_cue_mismatch(lines: usize, cues: usize) -> String {
     match ui_lang() {
-        UiLang::Zh => format!(" · 等 {n} 种"),
-        UiLang::En => format!(" · +{n} more"),
+        UiLang::Zh => format!("行数与时间轴对不上（{lines} 行 / {cues} 条），先重新读取再改"),
+        UiLang::En => format!(
+            "Line count no longer matches the timings ({lines} lines / {cues} cues); reload first"
+        ),
     }
 }
 
-/// `用时 {total}` / `Took {total}`（任务行用时 chip）。
-pub fn took_time(total: &str) -> String {
+pub fn script_save_blocked(reason: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("用时 {total}"),
-        UiLang::En => format!("Took {total}"),
+        UiLang::Zh => format!("文稿保存失败，任务未开始：{reason}"),
+        UiLang::En => format!("Could not save the script, so the task did not start: {reason}"),
     }
 }
 
-/// `{n} 条` / `{n} words`（词表条目数；英文按个数取复数）。
-pub fn hotword_word_count(n: usize) -> String {
+pub fn transcript_save_failed(reason: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("{n} 条"),
-        UiLang::En if n == 1 => "1 word".into(),
-        UiLang::En => format!("{n} words"),
+        UiLang::Zh => format!("文稿保存失败：{reason}"),
+        UiLang::En => format!("Could not save the script: {reason}"),
     }
 }
 
-/// `下载启动失败: {e}`
-pub fn download_start_failed(e: &std::io::Error) -> String {
+pub fn half_commit_settings_failed(reason: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("下载启动失败: {e}"),
-        UiLang::En => format!("Failed to start download: {e}"),
+        UiLang::Zh => format!("热词已保存，但设置未保存：{reason}"),
+        UiLang::En => format!("Hotwords saved, but settings were not: {reason}"),
     }
 }
 
-/// `{label} 已就绪` / `{label} is ready`。
-pub fn model_ready(label: &str) -> String {
+pub fn half_commit_hotwords_failed(reason: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("{label} 已就绪"),
-        UiLang::En => format!("{label} is ready"),
+        UiLang::Zh => format!("设置已保存，但热词未保存：{reason}"),
+        UiLang::En => format!("Settings saved, but hotwords were not: {reason}"),
     }
 }
 
-/// `{label} 下载完成` / `{label} download complete`。
+pub fn history_selected(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("已选 {n} 条"),
+        UiLang::En => format!("{n} selected"),
+    }
+}
+
+pub fn history_exported(written: usize, skipped: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("已导出 {written} 个文件（跳过 {skipped} 个）"),
+        UiLang::En => format!("Exported {written} files ({skipped} skipped)"),
+    }
+}
+
+pub fn history_delete_title(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("删除 {n} 条历史？"),
+        UiLang::En => format!("Delete {n} history entries?"),
+    }
+}
+
+pub fn history_deleted(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("已删除 {n} 条历史"),
+        UiLang::En => format!("Removed {n} history entries"),
+    }
+}
+
+pub fn hotword_rename_tip(name: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{name}（当前组，点一下改名）"),
+        UiLang::En => format!("{name} (current group; click the name to rename)"),
+    }
+}
+
+pub fn hotword_context(name: &str, words: usize, ready: bool) -> String {
+    match (ui_lang(), ready) {
+        (UiLang::Zh, true) => format!("{name} · {words} 个词 · 热词模型就绪"),
+        (UiLang::Zh, false) => format!("{name} · {words} 个词 · 热词模型未就绪"),
+        (UiLang::En, true) if words == 1 => format!("{name} · 1 word · hotword model ready"),
+        (UiLang::En, true) => format!("{name} · {words} words · hotword model ready"),
+        (UiLang::En, false) if words == 1 => {
+            format!("{name} · 1 word · hotword model not ready")
+        }
+        (UiLang::En, false) => format!("{name} · {words} words · hotword model not ready"),
+    }
+}
+
+pub fn hotword_group_words(name: &str, n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{name} · {n} 个词"),
+        UiLang::En if n == 1 => format!("{name} · 1 word"),
+        UiLang::En => format!("{name} · {n} words"),
+    }
+}
+
+pub fn hotword_delete(word: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("删除热词 {word}"),
+        UiLang::En => format!("Delete hotword {word}"),
+    }
+}
+
+pub fn hotword_default_group(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("组 {n}"),
+        UiLang::En => format!("Group {n}"),
+    }
+}
+
+pub fn script_paired(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("已配对 {n} 份文稿"),
+        UiLang::En if n == 1 => "1 script paired".to_owned(),
+        UiLang::En => format!("{n} scripts paired"),
+    }
+}
+
+pub fn tasks_added(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("已加入 {n} 个任务"),
+        UiLang::En if n == 1 => "1 task added".to_owned(),
+        UiLang::En => format!("{n} tasks added"),
+    }
+}
+
+pub fn queue_summary(total: usize, pending: usize, running: usize, done: usize) -> String {
+    let parts: Vec<String> = match ui_lang() {
+        UiLang::Zh => {
+            let mut v = vec![format!("{total} 个任务")];
+            if pending > 0 {
+                v.push(format!("{pending} 待处理"));
+            }
+            if running > 0 {
+                v.push(format!("{running} 进行中"));
+            }
+            if done > 0 {
+                v.push(format!("{done} 完成"));
+            }
+            v
+        }
+        UiLang::En => {
+            let mut v = vec![if total == 1 {
+                "1 task".to_owned()
+            } else {
+                format!("{total} tasks")
+            }];
+            if pending > 0 {
+                v.push(format!("{pending} pending"));
+            }
+            if running > 0 {
+                v.push(format!("{running} running"));
+            }
+            if done > 0 {
+                v.push(format!("{done} done"));
+            }
+            v
+        }
+    };
+    parts.join(" · ")
+}
+
+pub fn start_failed(err: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("启动失败：{err}"),
+        UiLang::En => format!("Failed to start: {err}"),
+    }
+}
+
 pub fn model_download_done(label: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{label} 下载完成"),
-        UiLang::En => format!("{label} download complete"),
+        UiLang::En => format!("{label} downloaded"),
     }
 }
 
-/// `{label} 已就绪，可在设置中切换使用` / `{label} is ready — switch to it in Settings`。
-pub fn model_ready_switchable(label: &str) -> String {
+pub fn models_default_set(label: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("{label} 已就绪，可在设置中切换使用"),
-        UiLang::En => format!("{label} is ready — switch to it in Settings"),
+        UiLang::Zh => format!("默认模型已切到 {label}"),
+        UiLang::En => format!("Default model switched to {label}"),
     }
 }
 
-/// `{label} 下载失败: {msg}` / `{label} download failed: {msg}`。
-pub fn model_download_failed(label: &str, msg: &str) -> String {
+pub fn models_default_set_with_lang(label: &str, lang_label: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("{label} 下载失败: {msg}"),
-        UiLang::En => format!("{label} download failed: {msg}"),
+        UiLang::Zh => format!("默认模型已切到 {label}，默认语言已同步为 {lang_label}"),
+        UiLang::En => {
+            format!("Default model switched to {label}; default language adjusted to {lang_label}")
+        }
     }
 }
 
-/// `{label} 已取消` / `{label} cancelled`。
-pub fn model_cancelled(label: &str) -> String {
+pub fn models_lang_adjusted(lang_label: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("{label} 已取消"),
-        UiLang::En => format!("{label} cancelled"),
+        UiLang::Zh => format!("当前模型组合不支持原默认语言，已同步为 {lang_label}"),
+        UiLang::En => format!("Default language adjusted to {lang_label} for the active models"),
     }
 }
 
-/// `处理线程异常: {msg}` / `Task thread panicked: {msg}`。
-pub fn task_thread_panic(msg: &str) -> String {
+pub fn models_downloading(percent: u32) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("处理线程异常: {msg}"),
-        UiLang::En => format!("Task thread panicked: {msg}"),
+        UiLang::Zh => format!("下载中 {percent}%"),
+        UiLang::En => format!("Downloading {percent}%"),
     }
 }
 
-/// 未知 panic 载荷的兜底文案。
-pub fn unknown_panic() -> &'static str {
+pub fn models_ready_summary(ready: usize, total: usize) -> String {
     match ui_lang() {
-        UiLang::Zh => "未知 panic",
-        UiLang::En => "Unknown panic",
+        UiLang::Zh => format!("已就绪 {ready} / {total}"),
+        UiLang::En => format!("{ready} of {total} ready"),
     }
 }
 
-/// `{msg} · 已省 {saved} · 左下角看统计`
-/// / `{msg} · {saved} saved · see Stats at the bottom left`。
-pub fn run_complete_with_saved(msg: &str, saved: &str) -> String {
+pub fn models_download_tip(size: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("{msg} · 已省 {saved} · 左下角看统计"),
-        UiLang::En => format!("{msg} · {saved} saved · see Stats at the bottom left"),
+        UiLang::Zh => format!("下载 · {size}"),
+        UiLang::En => format!("Download · {size}"),
     }
 }
 
-/// 托盘 tooltip：`OneAsr · {stage}`（stage 由管线按界面语言出词，两种语言
-/// 同构）。空闲时传 `None`，只显示程序名。
-pub fn tray_tooltip(stage: Option<&str>) -> String {
-    match stage {
-        Some(stage) => format!("OneAsr · {stage}"),
-        None => "OneAsr".into(),
+pub fn models_card_action(lang: UiLang, name: &str, active: bool) -> String {
+    match (lang, active) {
+        (UiLang::Zh, false) => format!("设为默认：{name}"),
+        (UiLang::Zh, true) => format!("{name}（当前默认）"),
+        (UiLang::En, false) => format!("Set as default: {name}"),
+        (UiLang::En, true) => format!("{name} (current default)"),
+    }
+}
+
+pub fn setup_download_models(size: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("下载模型（共 {size}）"),
+        UiLang::En => format!("Download models ({size})"),
+    }
+}
+
+pub fn setup_quant_hint(fp16: &str, int8: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("体积从 {fp16} 降到 {int8}，更省显存"),
+        UiLang::En => format!("Reduces download from {fp16} to {int8} and lowers VRAM usage"),
+    }
+}
+
+pub fn format_size(bytes: u64) -> String {
+    if bytes >= 1 << 30 {
+        format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
+    } else {
+        format!("{} MB", bytes / (1 << 20))
+    }
+}
+
+pub fn model_download_start(label: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("开始下载 {label}"),
+        UiLang::En => format!("Downloading {label}"),
+    }
+}
+
+pub fn transcript_size(lines: usize, chars: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{lines} 行 · {chars} 字"),
+        UiLang::En if lines == 1 && chars == 1 => "1 line · 1 char".to_owned(),
+        UiLang::En if lines == 1 => format!("1 line · {chars} chars"),
+        UiLang::En if chars == 1 => format!("{lines} lines · 1 char"),
+        UiLang::En => format!("{lines} lines · {chars} chars"),
+    }
+}
+
+pub fn transcript_rate(rate: f64, cjk: bool) -> String {
+    match (ui_lang(), cjk) {
+        (UiLang::Zh, true) => format!("{rate:.1} 字/秒"),
+        (UiLang::Zh, false) => format!("{rate:.1} 词/秒"),
+        (UiLang::En, true) => format!("{rate:.1} chars/s"),
+        (UiLang::En, false) => format!("{rate:.1} words/s"),
+    }
+}
+
+pub fn transcript_over_budget(lines: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{lines} 行超出字幕预算"),
+        UiLang::En if lines == 1 => "1 line over subtitle budget".to_owned(),
+        UiLang::En => format!("{lines} lines over subtitle budget"),
+    }
+}
+
+pub fn guide_readout(units: usize, over: usize, char_based: bool, lang: UiLang) -> String {
+    let unit = match (lang, char_based, units) {
+        (UiLang::Zh, true, _) => "字",
+        (UiLang::Zh, false, _) => "词",
+        (UiLang::En, true, 1) => "char",
+        (UiLang::En, true, _) => "chars",
+        (UiLang::En, false, 1) => "word",
+        (UiLang::En, false, _) => "words",
+    };
+    match (lang, over) {
+        (UiLang::Zh, _) => format!("{units} {unit} · {over} 行超长"),
+        (UiLang::En, 1) => format!("{units} {unit} · 1 line over"),
+        (UiLang::En, _) => format!("{units} {unit} · {over} lines over"),
+    }
+}
+
+pub fn resume_hint(stage: oneasr_core::AsrStage, done: usize, total: usize) -> String {
+    format!(
+        "{} {done}/{total}",
+        stage.label(oneasr_core::i18n::ui_lang())
+    )
+}
+
+pub fn queue_restored(tasks: usize, interrupted: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh if interrupted > 0 => {
+            format!("恢复了 {tasks} 个任务 · {interrupted} 个上次被中断")
+        }
+        UiLang::En if interrupted > 0 => {
+            format!("{tasks} tasks restored · {interrupted} interrupted")
+        }
+        UiLang::Zh => format!("恢复了 {tasks} 个任务"),
+        UiLang::En => format!("{tasks} tasks restored"),
+    }
+}
+
+pub fn stats_low_data(days: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("今年只有 {days} 天有记录"),
+        UiLang::En => format!("Only {days} active days this year"),
+    }
+}
+
+pub fn batch_summary(saved: &str, total: usize, ok: usize, err: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("节省 {saved} · {total} 个任务（{ok} 成功 / {err} 失败）"),
+        UiLang::En => format!("Saved {saved} · {total} tasks ({ok} ok / {err} failed)"),
+    }
+}
+
+pub fn stats_day(day: &str, tasks: usize, took: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{day} · {tasks} 个任务 · {took}"),
+        UiLang::En => format!("{day} · {tasks} tasks · {took}"),
+    }
+}
+
+pub fn stats_day_empty(day: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{day} · 无任务"),
+        UiLang::En => format!("{day} · no tasks"),
+    }
+}
+
+pub fn stats_point(label: &str, took: &str) -> String {
+    format!("{label} · {took}")
+}
+
+pub fn stats_year(year: i32) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{year} 年"),
+        UiLang::En => format!("{year}"),
+    }
+}
+
+pub fn stats_days(n: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{n} 天"),
+        UiLang::En if n == 1 => "1 day".to_owned(),
+        UiLang::En => format!("{n} days"),
+    }
+}
+
+pub fn stats_best_day(day: &str, took: &str) -> String {
+    format!("{day} · {took}")
+}
+
+pub fn stats_range(first_day: &str, active: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("自 {first_day} 起 · 活跃 {active} 天"),
+        UiLang::En => format!("Since {first_day} · {active} active days"),
+    }
+}
+
+pub fn stats_month_tick(month: usize) -> String {
+    const ZH: [&str; 12] = [
+        "1 月", "2 月", "3 月", "4 月", "5 月", "6 月", "7 月", "8 月", "9 月", "10 月", "11 月",
+        "12 月",
+    ];
+    const EN: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let ix = month.clamp(1, 12) - 1;
+    match ui_lang() {
+        UiLang::Zh => ZH[ix].to_owned(),
+        UiLang::En => EN[ix].to_owned(),
+    }
+}
+
+pub fn stats_weekday(ix: usize) -> &'static str {
+    const ZH: [&str; 7] = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+    const EN: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    match ui_lang() {
+        UiLang::Zh => ZH[ix.min(6)],
+        UiLang::En => EN[ix.min(6)],
+    }
+}
+
+pub fn stats_week_tick(ix: usize) -> &'static str {
+    const ZH: [&str; 7] = ["一", "", "三", "", "五", "", ""];
+    const EN: [&str; 7] = ["M", "", "W", "", "F", "", ""];
+    match ui_lang() {
+        UiLang::Zh => ZH[ix.min(6)],
+        UiLang::En => EN[ix.min(6)],
+    }
+}
+
+pub fn duration_h(h: u64) -> String {
+    duration_h_in(ui_lang(), h)
+}
+
+pub fn duration_h_in(lang: UiLang, h: u64) -> String {
+    match lang {
+        UiLang::Zh => format!("{h} 小时"),
+        UiLang::En => format!("{h}h"),
+    }
+}
+
+pub fn duration_hm(h: u64, m: u64) -> String {
+    duration_hm_in(ui_lang(), h, m)
+}
+
+pub fn duration_hm_in(lang: UiLang, h: u64, m: u64) -> String {
+    match lang {
+        UiLang::Zh => format!("{h} 小时 {m} 分"),
+        UiLang::En => format!("{h}h {m}m"),
+    }
+}
+
+pub fn duration_m(m: u64) -> String {
+    duration_m_in(ui_lang(), m)
+}
+
+pub fn duration_m_in(lang: UiLang, m: u64) -> String {
+    match lang {
+        UiLang::Zh => format!("{m} 分"),
+        UiLang::En => format!("{m}m"),
+    }
+}
+
+pub fn duration_s(s: u64) -> String {
+    duration_s_in(ui_lang(), s)
+}
+
+pub fn duration_s_in(lang: UiLang, s: u64) -> String {
+    match lang {
+        UiLang::Zh => format!("{s} 秒"),
+        UiLang::En => format!("{s}s"),
+    }
+}
+
+pub fn process_ms(ms: u64) -> String {
+    process_ms_in(ui_lang(), ms)
+}
+
+pub fn process_ms_in(lang: UiLang, ms: u64) -> String {
+    if ms >= 60_000 || lang == UiLang::En {
+        return oneasr_core::format_process_ms(ms);
+    }
+    if ms < 1000 {
+        format!("{ms} 毫秒")
+    } else if ms < 10_000 {
+        format!("{:.1} 秒", ms as f64 / 1000.0)
+    } else {
+        format!("{} 秒", (ms + 500) / 1000)
+    }
+}
+
+pub fn elapsed(label: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("用时 {label}"),
+        UiLang::En => format!("took {label}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oneasr_core::update::UpdateError;
+
+    #[test]
+    fn update_failures_are_short_sentences() {
+        let zh = update_failed(&UpdateError::Network, UiLang::Zh);
+        let en = update_failed(&UpdateError::RateLimited, UiLang::En);
+        assert!(zh.contains("网络不可用"), "{zh}");
+        assert!(en.contains("too many requests"), "{en}");
+        let http = update_failed(&UpdateError::Http(503), UiLang::Zh);
+        assert!(http.contains("503"), "{http}");
+
+        assert!(!zh.contains("network unavailable"), "{zh}");
+        assert!(!http.contains("GitHub responded"), "{http}");
+    }
+
+    #[test]
+    fn guide_readout_names_the_unit_and_counts_overlong_lines() {
+        assert_eq!(guide_readout(18, 7, true, UiLang::Zh), "18 字 · 7 行超长");
+        assert_eq!(guide_readout(88, 0, false, UiLang::Zh), "88 词 · 0 行超长");
+        assert_eq!(
+            guide_readout(18, 7, true, UiLang::En),
+            "18 chars · 7 lines over"
+        );
+        assert_eq!(
+            guide_readout(88, 0, false, UiLang::En),
+            "88 words · 0 lines over"
+        );
+        assert_eq!(
+            guide_readout(1, 1, true, UiLang::En),
+            "1 char · 1 line over"
+        );
+        assert_eq!(
+            guide_readout(1, 1, false, UiLang::En),
+            "1 word · 1 line over"
+        );
+        assert_eq!(guide_readout(1, 1, true, UiLang::Zh), "1 字 · 1 行超长");
+        assert_eq!(guide_readout(1, 1, false, UiLang::Zh), "1 词 · 1 行超长");
+        assert!(!guide_readout(18, 7, true, UiLang::Zh).contains("char"));
+        assert!(!guide_readout(18, 7, true, UiLang::En).contains('字'));
+    }
+
+    #[test]
+    fn model_reason_is_scoped() {
+        assert!(is_model_reason("语音识别模型文件不完整: 缺少 x"));
+        assert!(is_model_reason("时间轴 权重不在位"));
+        assert!(!is_model_reason("热词组「组 2」还没有词"));
+    }
+
+    #[test]
+    fn engine_reason_maps_keywords() {
+        assert_eq!(
+            engine_reason("语音识别 模型目录不存在: D:/models"),
+            t(L::ENGINE_NO_MODEL)
+        );
+        assert_eq!(
+            engine_reason("时间轴 权重不完整: 缺少 model.safetensors"),
+            t(L::ENGINE_MODEL_PARTIAL)
+        );
+        assert_eq!(engine_reason("端口被占用"), t(L::ENGINE_NOT_READY));
+    }
+
+    #[test]
+    fn duration_helpers_pair_up() {
+        for (lang, want) in [(UiLang::Zh, "29 秒"), (UiLang::En, "29s")] {
+            assert_eq!(duration_s_in(lang, 29), want, "{lang:?}");
+        }
+        for (lang, want) in [(UiLang::Zh, "5 分"), (UiLang::En, "5m")] {
+            assert_eq!(duration_m_in(lang, 5), want, "{lang:?}");
+        }
+        for (lang, want) in [(UiLang::Zh, "2 小时"), (UiLang::En, "2h")] {
+            assert_eq!(duration_h_in(lang, 2), want, "{lang:?}");
+        }
+        for (lang, want) in [(UiLang::Zh, "1 小时 5 分"), (UiLang::En, "1h 5m")] {
+            assert_eq!(duration_hm_in(lang, 1, 5), want, "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn models_card_action_names_the_object_and_the_state() {
+        assert_eq!(
+            models_card_action(UiLang::Zh, "Qwen3-ASR 0.6B", false),
+            "设为默认：Qwen3-ASR 0.6B"
+        );
+        assert_eq!(
+            models_card_action(UiLang::Zh, "Qwen3-ASR 0.6B", true),
+            "Qwen3-ASR 0.6B（当前默认）"
+        );
+        assert_eq!(
+            models_card_action(UiLang::En, "Qwen3-ASR 0.6B", false),
+            "Set as default: Qwen3-ASR 0.6B"
+        );
+    }
+
+    #[test]
+    fn process_time_keeps_the_language_of_the_ui() {
+        for (lang, ms, want) in [
+            (UiLang::Zh, 420, "420 毫秒"),
+            (UiLang::Zh, 1_500, "1.5 秒"),
+            (UiLang::Zh, 12_400, "12 秒"),
+            (UiLang::Zh, 68_000, "1:08"),
+            (UiLang::En, 1_500, "1.5 s"),
+            (UiLang::En, 12_400, "12 s"),
+        ] {
+            assert_eq!(process_ms_in(lang, ms), want, "{lang:?} / {ms} ms");
+        }
+    }
+
+    #[test]
+    fn remaining_time_formatter_is_bilingual_and_coarse() {
+        use std::time::Duration;
+        assert_eq!(
+            remaining_in(UiLang::Zh, Duration::from_secs(35)),
+            "剩余不到 1 分钟"
+        );
+        assert_eq!(
+            remaining_in(UiLang::En, Duration::from_secs(35)),
+            "under 1 min left"
+        );
+        assert_eq!(
+            remaining_in(UiLang::Zh, Duration::from_secs(96)),
+            "约 2 分钟"
+        );
+        assert_eq!(
+            remaining_in(UiLang::En, Duration::from_secs(96)),
+            "about 2 min left"
+        );
+        assert_eq!(
+            remaining_in(UiLang::En, Duration::from_secs(60)),
+            "about 1 min left"
+        );
+    }
+
+    #[test]
+    fn source_language_labels_follow_the_ui_language() {
+        assert_eq!(source_language_label("zh", UiLang::Zh), "中文普通话");
+        assert_eq!(
+            source_language_label("zh", UiLang::En),
+            "Chinese (Mandarin)"
+        );
+        assert_eq!(source_language_label("yue", UiLang::En), "Cantonese");
+        assert_eq!(source_language_short("zh", UiLang::Zh), "中文");
+        assert_eq!(source_language_short("zh", UiLang::En), "ZH");
+        assert_eq!(source_language_short("yue", UiLang::En), "YUE");
     }
 }

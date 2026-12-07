@@ -1,25 +1,3 @@
-//! Language-aware segmentation data + word-boundary advice.
-//!
-//! The segmentation pipeline operates on ASR-produced tokens. All language-
-//! specific knowledge is centralized here behind the [`LanguageProfile`] trait,
-//! so the segmentation skeleton (semantic.rs hard-split + subtitle_layout.rs
-//! DP) never branches on `if lang == "zh"`: it queries the profile for:
-//!
-//! - **abbreviations** — dotted tokens that must NOT split (Mr., p.m., U.S.)
-//! - **connectors** — coordinator/subordinator words that mark a good DP cut
-//!   (and/but/so …, 但是/因为/所以 …, しかし/だから …)
-//! - **length units** — CJK/Thai count characters, Latin/Germanic count words
-//! - **word-boundary advice** — jieba for Chinese (char-level ASR), None
-//!   everywhere else
-//!
-//! `profile_for_lang` dispatches to one struct per supported language; an
-//! unknown language falls back to [`DefaultProfile`] (empty tables, word
-//! counting, no advisor). Adding a language = adding one struct + one match
-//! arm, with zero changes to the segmentation skeleton.
-//!
-//! **Token data is never modified** — jieba only informs the cost, it does
-//! not merge or split tokens. Token ↔ timestamp alignment stays sacred.
-
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
@@ -27,13 +5,6 @@ use jieba_rs::{Jieba, TokenizeMode};
 
 use super::preset::SubtitleLengthPreset;
 
-// ============================================================================
-// Word-boundary advisors (used by Chinese profile)
-// ============================================================================
-
-/// Default advisor for languages where ASR token boundaries align with word
-/// boundaries (English, Japanese, Korean, etc.). Returns `None` everywhere —
-/// no extra cost penalty.
 pub(super) struct DefaultAdvisor;
 
 impl DefaultAdvisor {
@@ -43,14 +14,7 @@ impl DefaultAdvisor {
     }
 }
 
-/// Chinese advisor using jieba word segmentation.
-///
-/// Constructed from the concatenated text of a semantic span. jieba tokenizes
-/// it once; we record the byte offsets where words end (= word boundaries).
-/// A gap at a word-boundary offset returns `Some(true)`; a gap inside a word
-/// returns `Some(false)`.
 pub(super) struct JiebaAdvisor {
-    /// Byte offsets (into the span text) that are word boundaries.
     boundaries: HashSet<usize>,
 }
 
@@ -59,8 +23,7 @@ impl JiebaAdvisor {
         static JIEBA: OnceLock<Jieba> = OnceLock::new();
         let jieba = JIEBA.get_or_init(Jieba::new);
         let tokens = jieba.tokenize(span_text, TokenizeMode::Default, true);
-        // Record BYTE offsets of word boundaries — the DP queries this set with
-        // byte offsets (see subtitle_layout.rs `byte_offset[k]`).
+
         let boundaries: HashSet<usize> = tokens.iter().map(|t| t.byte_end).collect();
         Self { boundaries }
     }
@@ -69,16 +32,12 @@ impl JiebaAdvisor {
         if self.boundaries.contains(&byte_offset) {
             Some(true)
         } else {
-            // Not a jieba word boundary → it's inside a word.
             Some(false)
         }
     }
 }
 
-/// Boxed advisor enum. Constructed once per span, queried O(1) per candidate
-/// cut. Enum dispatch avoids vtable overhead in the DP hot loop.
 pub(super) enum Advisor {
-    #[allow(dead_code)]
     Default(DefaultAdvisor),
     Jieba(JiebaAdvisor),
 }
@@ -93,87 +52,40 @@ impl Advisor {
     }
 }
 
-// ============================================================================
-// LanguageProfile trait + per-language data
-// ============================================================================
-
-/// All language-specific segmentation knowledge, queried uniformly by the
-/// segmentation skeleton. One struct per supported language.
-///
-/// Methods are grouped by consumer:
-/// - Layer 1 (semantic.rs): [`Self::abbreviations`]
-/// - Layer 2 (subtitle_layout.rs DP): [`Self::connectors`],
-///   [`Self::word_boundary_advisor`], [`Self::token_units`]
-/// - Length budget: [`Self::source_limit`]
-///
-/// `key` and `is_char_based` are part of the trait's introspection surface
-/// (used by tests and useful for debugging); they aren't queried by the
-/// current segmentation skeleton, hence the allow.
-#[allow(dead_code)]
 pub(super) trait LanguageProfile {
     fn key(&self) -> &'static str;
 
-    /// Dotted tokens (lowercased) that must NOT cause a split — abbreviations
-    /// and titles where the `.` is part of the token, not a sentence end
-    /// (e.g. "mr.", "p.m.", "u.s."). Empty for languages without a relevant
-    /// Latin-dot convention.
     fn abbreviations(&self) -> &'static [&'static str];
 
-    /// Lowercased coordinator/subordinator words whose *start* marks a good
-    /// DP cut point inside an overlong span (e.g. "and", "but", "但是",
-    /// "しかし"). The DP prefers cutting just before these.
     fn connectors(&self) -> &'static [&'static str];
 
-    /// Word-boundary advisor for the concatenated span text. Chinese/jieba
-    /// returns [`Advisor::Jieba`]; all others return [`Advisor::Default`].
     fn word_boundary_advisor(&self, span_text: &str) -> Advisor;
 
-    /// Language-aware length units of a single token (word count or character
-    /// count depending on the writing system). Used by the DP prefix sums.
     fn token_units(&self, token: &str) -> f64;
 
-    /// Per-preset source-side subtitle length limit (words or chars).
     fn source_limit(&self, preset: SubtitleLengthPreset) -> u32;
 
-    /// Per-preset display-CHARACTER limit (width budget). Latin languages use
-    /// word limit × 5.5 so long words can't overflow the subtitle line; CJK
-    /// languages already count by character and leave this unbounded.
     fn source_char_limit(&self, preset: SubtitleLengthPreset) -> f64;
 
-    /// Additional function words (articles/prepositions/clitics) for this
-    /// language beyond the global EN/CJK tables. Spaced Universal-3.5
-    /// languages (es/fr/de/pt/it...) get the shared table; others default to
-    /// none.
     fn function_words_left(&self) -> &'static [&'static str] {
         &[]
     }
 
-    /// Whether this language uses Punkt sentence boundary detection
-    /// (statistical abbreviation detection) instead of the hardcoded
-    /// abbreviation table. Currently only English; adding a language
-    /// here requires its TrainingData to be available.
     fn uses_punkt_sentence_boundary(&self) -> bool {
         false
     }
 
-    /// Whether this language counts characters (not words) as length units.
     fn is_char_based(&self) -> bool;
 
-    /// Extra units allowed above [`Self::source_limit`] in quality mode.
-    /// Japanese/Korean keep a bunsetsu together (助词/属格) instead of
-    /// slicing at the raw cap.
     fn length_grace_units(&self) -> f64 {
         super::boundary_rules::LENGTH_GRACE_UNITS
     }
 
-    /// Force-mode ceiling = the user preset limit only. No parallel inflated
-    /// threshold: short / standard / loose are the sole Force hard caps.
     fn force_unit_ceiling(&self, limit: f64) -> f64 {
         limit
     }
 }
 
-/// Resolve a BCP-47-ish language tag to a profile.
 pub(super) fn profile_for_lang(lang: &str) -> Box<dyn LanguageProfile> {
     match language_key(lang).as_str() {
         "zh" | "yue" => Box::new(ChineseProfile),
@@ -197,8 +109,6 @@ fn language_key(lang: &str) -> String {
     trimmed[..end].to_ascii_lowercase()
 }
 
-/// Shared function-word guards for spaced EU/misc languages (articles,
-/// prepositions, clitics).
 const U35_SPACED_CONNECTORS: &[&str] = &[
     "y",
     "o",
@@ -307,7 +217,6 @@ const U35_SPACED_CONNECTORS: &[&str] = &[
 ];
 
 const U35_SPACED_FUNCTION_WORDS: &[&str] = &[
-    // Coordinators — never end a cue (symmetric with EN and/but/or).
     "und",
     "oder",
     "aber",
@@ -342,7 +251,6 @@ const U35_SPACED_FUNCTION_WORDS: &[&str] = &[
     "и",
     "или",
     "но",
-    // articles / prep / clitic (es/fr/de/pt/it/nl)
     "el",
     "la",
     "los",
@@ -477,7 +385,6 @@ const U35_SPACED_FUNCTION_WORDS: &[&str] = &[
     "op",
     "aan",
     "zijn",
-    // Vietnamese / Hindi / Arabic / Hebrew / Turkish
     "của",
     "là",
     "các",
@@ -536,17 +443,10 @@ const U35_SPACED_FUNCTION_WORDS: &[&str] = &[
     "için",
 ];
 
-/// Latin display-character cap ≈ word limit × 5.5 (rounded), matching
-/// EggTranslate's CHARS_PER_WORD_BUDGET (short 66 / standard 88 / loose 110).
 fn latin_char_limit_for(word_limit: u32) -> f64 {
     (f64::from(word_limit) * 5.5).round()
 }
 
-// ---- char-unit counting (shared, single source of truth) ----
-
-/// Character-based unit count: each CJK/alphabetic char is 1 unit; a run of
-/// ASCII alphanumeric chars (e.g. "GDP") counts as 1 unit so Latin words
-/// embedded in CJK text don't inflate the count.
 fn count_char_units(text: &str) -> usize {
     let mut total = 0usize;
     let mut in_ascii_group = false;
@@ -583,14 +483,8 @@ pub(super) fn is_cjk_char(ch: char) -> bool {
     )
 }
 
-// ============================================================================
-// English
-// ============================================================================
-
 struct EnglishProfile;
 
-/// 英文缩写表已清空：Punkt 统计学习负责识别缩写（Mr./Dr./p.m./U.S. 等）。
-/// 保留空数组只是为了让 `abbreviations()` 的返回类型与其他 profile 一致。
 const ENGLISH_ABBREVIATIONS: &[&str] = &[];
 
 const ENGLISH_CONNECTORS: &[&str] = &[
@@ -657,10 +551,6 @@ impl LanguageProfile for EnglishProfile {
     }
 }
 
-// ============================================================================
-// Chinese (zh / yue) — char-based, jieba advisor
-// ============================================================================
-
 struct ChineseProfile;
 
 const CHINESE_CONNECTORS: &[&str] = &[
@@ -692,22 +582,16 @@ impl LanguageProfile for ChineseProfile {
         }
     }
     fn source_char_limit(&self, _preset: SubtitleLengthPreset) -> f64 {
-        f64::INFINITY // char-based: units already are chars
+        f64::INFINITY
     }
     fn is_char_based(&self) -> bool {
         true
     }
-    /// Wider quality band so DP prefers commas / connectors over mid-NP
-    /// force cuts (`地球的 | 温度`). Force still hard-splits at the preset
-    /// limit only (no parallel ceiling).
+
     fn length_grace_units(&self) -> f64 {
         6.0
     }
 }
-
-// ============================================================================
-// Japanese — char-based, no jieba (whitespace tokenization)
-// ============================================================================
 
 struct JapaneseProfile;
 
@@ -723,7 +607,6 @@ const JAPANESE_CONNECTORS: &[&str] = &[
     "さらに",
     "それで",
     "それから",
-    // Spoken turn-takers / new-move starters: cutting BEFORE them is good.
     "はい",
     "じゃあ",
     "それでは",
@@ -778,10 +661,6 @@ impl LanguageProfile for JapaneseProfile {
     }
 }
 
-// ============================================================================
-// Korean — char-based
-// ============================================================================
-
 struct KoreanProfile;
 
 const KOREAN_CONNECTORS: &[&str] = &[
@@ -834,10 +713,6 @@ impl LanguageProfile for KoreanProfile {
     }
 }
 
-// ============================================================================
-// Thai — char-based (no inter-word spaces)
-// ============================================================================
-
 struct ThaiProfile;
 
 impl LanguageProfile for ThaiProfile {
@@ -871,10 +746,6 @@ impl LanguageProfile for ThaiProfile {
     }
 }
 
-// ============================================================================
-// Latin/Germanic European languages — word-based
-// ============================================================================
-
 struct FrenchProfile;
 const FRENCH_CONNECTORS: &[&str] = &[
     "donc",
@@ -892,8 +763,6 @@ impl LanguageProfile for FrenchProfile {
         "fr"
     }
     fn abbreviations(&self) -> &'static [&'static str] {
-        // French keeps the Mr./Dr. convention but lowercased variants only;
-        // multi-letter Latin abbreviations like "etc." are shared.
         &[
             "m.", "mme.", "mlle.", "dr.", "prof.", "etc.", "p.m.", "a.m.",
         ]
@@ -907,7 +776,7 @@ impl LanguageProfile for FrenchProfile {
     fn token_units(&self, token: &str) -> f64 {
         latin_token_units(token)
     }
-    // French has long compound words; uses the long-word source limit.
+
     fn source_limit(&self, preset: SubtitleLengthPreset) -> u32 {
         match preset {
             SubtitleLengthPreset::Short => 11,
@@ -1124,8 +993,6 @@ impl LanguageProfile for ArabicProfile {
     }
 }
 
-/// Fallback for unrecognized spaced languages: U3.5 connector/function-word
-/// tables, word counting, no advisor.
 struct DefaultProfile;
 impl LanguageProfile for DefaultProfile {
     fn key(&self) -> &'static str {
@@ -1161,14 +1028,7 @@ impl LanguageProfile for DefaultProfile {
     }
 }
 
-// ============================================================================
-// token_units helpers — single source of truth shared by all profiles
-// ============================================================================
-
 fn latin_token_units(token: &str) -> f64 {
-    // A Latin-language token that nonetheless contains CJK chars (rare mixed
-    // ASR output like "GDP增长率") falls back to character counting so its
-    // length isn't undercounted as a single word.
     if token.chars().any(is_cjk_char) {
         let units = count_char_units(token);
         return if units == 0 { 0.0 } else { units as f64 };
@@ -1181,8 +1041,6 @@ fn latin_token_units(token: &str) -> f64 {
 }
 
 fn cjk_token_units(token: &str) -> f64 {
-    // Char-based languages count characters; a single token may contain
-    // multiple CJK chars (zh ASR emits per-char tokens but mixed tokens exist).
     let units = count_char_units(token);
     if units == 0 { 0.0 } else { units as f64 }
 }
@@ -1195,7 +1053,7 @@ mod tests {
     fn english_profile_has_abbreviations_and_connectors() {
         let p = EnglishProfile;
         assert_eq!(p.key(), "en");
-        // 英文缩写表已清空，由 Punkt 统计学习负责识别
+
         assert!(p.abbreviations().is_empty());
         assert!(p.uses_punkt_sentence_boundary());
         assert!(p.connectors().contains(&"and"));
@@ -1213,7 +1071,7 @@ mod tests {
         ));
         assert!(p.connectors().contains(&"但是"));
         assert!(p.is_char_based());
-        // Each CJK char = 1 unit
+
         assert_eq!(p.token_units("你"), 1.0);
         assert_eq!(p.token_units("你好"), 2.0);
     }
@@ -1255,17 +1113,15 @@ mod tests {
 
     #[test]
     fn char_units_handle_mixed_scripts() {
-        // Pure-ASCII Latin token under English profile: counts as 1 word.
         let en = EnglishProfile;
         assert_eq!(en.token_units("GDP"), 1.0);
-        // A Latin-language token that contains CJK chars falls back to
-        // character counting so its length isn't undercounted.
-        assert_eq!(en.token_units("GDP增长率"), 4.0); // GDP=1 + 3 CJK
-        // Pure CJK tokens under a CJK profile: char counting.
+
+        assert_eq!(en.token_units("GDP增长率"), 4.0);
+
         let zh = ChineseProfile;
         assert_eq!(zh.token_units("你"), 1.0);
         assert_eq!(zh.token_units("你好"), 2.0);
-        // count_char_units shared helper: ASCII group = 1, each CJK = 1.
+
         assert_eq!(count_char_units("GDP"), 1);
         assert_eq!(count_char_units("你好"), 2);
         assert_eq!(count_char_units("GDP增长率"), 4);
@@ -1273,17 +1129,16 @@ mod tests {
 
     #[test]
     fn profile_source_limits_match_existing_presets() {
-        // English standard = 16 (unchanged from subtitle_length.rs)
         assert_eq!(
             profile_for_lang("en").source_limit(SubtitleLengthPreset::Standard),
             16
         );
-        // Chinese standard = 22 (CJK char limit)
+
         assert_eq!(
             profile_for_lang("zh").source_limit(SubtitleLengthPreset::Standard),
             22
         );
-        // Korean standard = 20
+
         assert_eq!(
             profile_for_lang("ko").source_limit(SubtitleLengthPreset::Standard),
             20

@@ -1,23 +1,11 @@
-//! Hardware / OS snapshot for the error log.
-//!
-//! Support only ever sees the log the user pastes, so the log has to say what
-//! kind of machine produced it. This module deliberately stops at "what kind":
-//! no hostname, user name, SID, MAC or IP. Home paths are redacted by
-//! [`crate::crashlog`]; media names stay (see its module docs).
-//!
-//! Everything here is best-effort: a failed probe omits the line, it never
-//! fails the app. The formatting half is pure so it is tested on every CI OS.
-
 use std::fmt::Write as _;
 
-/// Plain data collected by the platform probe. Keeping it separate from the
-/// formatter is what makes the report testable without a Windows API.
 #[derive(Debug, Default)]
 struct SystemFacts {
     os: String,
     cpu: String,
     cores: Option<usize>,
-    /// (total, available) physical memory, bytes.
+
     memory: Option<(u64, u64)>,
     session: Option<String>,
     power: Option<String>,
@@ -25,88 +13,17 @@ struct SystemFacts {
     display: Option<String>,
 }
 
-/// The `system:` block written into the session context at startup.
 pub fn system_report() -> String {
-    format_report(&collect())
+    let mut report = format_report(&collect());
+    report.push('\n');
+    report.push_str(&vulkan_report());
+    if let Some(line) = dx12_compiler_report() {
+        report.push('\n');
+        report.push_str(&line);
+    }
+    report
 }
 
-/// Current process memory: working set, peak, private commit.
-///
-/// Called at task start / failure; cheap enough to do on both sides.
-pub fn process_memory() -> Option<String> {
-    #[cfg(windows)]
-    {
-        let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-        let mut counters = PROCESS_MEMORY_COUNTERS {
-            cb: size,
-            ..PROCESS_MEMORY_COUNTERS::default()
-        };
-        unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) }.ok()?;
-        Some(format!(
-            "working_set={} peak={} private={}",
-            mib(counters.WorkingSetSize as u64),
-            mib(counters.PeakWorkingSetSize as u64),
-            mib(counters.PagefileUsage as u64),
-        ))
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
-}
-
-/// Per-adapter dedicated VRAM and this process's local usage / budget.
-///
-/// DXGI is the only cheap way to get the numbers Task Manager shows. A machine
-/// whose DXGI enumeration fails simply omits the block.
-pub fn gpu_memory() -> Option<String> {
-    #[cfg(windows)]
-    {
-        let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
-        let mut lines = Vec::new();
-        let mut index = 0u32;
-        loop {
-            let adapter = match unsafe { factory.EnumAdapters1(index) } {
-                Ok(adapter) => adapter,
-                Err(_) => break,
-            };
-            let desc = match unsafe { adapter.GetDesc1() } {
-                Ok(desc) => desc,
-                Err(_) => break,
-            };
-            let name = String::from_utf16_lossy(&desc.Description);
-            let name = name.trim_end_matches('\0').trim();
-            let mut line = format!(
-                "{name}: dedicated {}",
-                mib(desc.DedicatedVideoMemory as u64)
-            );
-            if let Ok(adapter3) = adapter.cast::<IDXGIAdapter3>() {
-                let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
-                if unsafe {
-                    adapter3.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info)
-                }
-                .is_ok()
-                {
-                    let _ = write!(
-                        line,
-                        ", process local {} / budget {}",
-                        mib(info.CurrentUsage),
-                        mib(info.Budget),
-                    );
-                }
-            }
-            lines.push(line);
-            index += 1;
-        }
-        (!lines.is_empty()).then(|| lines.join("\n"))
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
-}
-
-/// `os: ...` etc., one line per fact; absent facts are omitted.
 fn format_report(facts: &SystemFacts) -> String {
     let mut lines = Vec::new();
     lines.push(format!("os: {}", facts.os));
@@ -135,11 +52,6 @@ fn format_report(facts: &SystemFacts) -> String {
 
 fn gib(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
-}
-
-#[cfg(any(windows, test))]
-fn mib(bytes: u64) -> String {
-    format!("{} MiB", bytes / (1u64 << 20))
 }
 
 #[cfg(windows)]
@@ -179,7 +91,6 @@ fn os_label() -> String {
     os_label_from(build, revision, display.as_deref())
 }
 
-/// Pure formatter for the version facts, so the Win10/Win11 split is testable.
 #[cfg(windows)]
 fn os_label_from(build: Option<u32>, revision: Option<u32>, display: Option<&str>) -> String {
     let Some(build) = build else {
@@ -214,7 +125,6 @@ fn cpu_label() -> String {
     std::env::consts::ARCH.to_string()
 }
 
-/// CPUID leaves 0x8000_0002..4 carry the 48-byte brand string.
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn x86_cpu_brand() -> Option<String> {
     use std::arch::x86_64::__cpuid;
@@ -278,8 +188,6 @@ fn power_label() -> Option<String> {
 
 #[cfg(windows)]
 fn tdr_label() -> Option<String> {
-    // Absent keys mean the OS defaults; printing them makes "user raised the
-    // TDR delay" visible by comparison instead of by absence.
     let delay = reg_dword(TDR_KEY, "TdrDelay").unwrap_or(2);
     let ddi = reg_dword(TDR_KEY, "TdrDdiDelay").unwrap_or(5);
     let level = reg_dword(TDR_KEY, "TdrLevel").unwrap_or(3);
@@ -349,16 +257,9 @@ fn reg_dword(subkey: &str, value: &str) -> Option<u32> {
 #[cfg(windows)]
 use windows::Win32::Foundation::{ERROR_SUCCESS, FreeLibrary};
 #[cfg(windows)]
-use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
-    IDXGIAdapter3, IDXGIFactory1,
-};
-#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
 #[cfg(windows)]
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-#[cfg(windows)]
-use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 #[cfg(windows)]
 use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
@@ -366,19 +267,100 @@ use windows::Win32::System::Registry::{
 #[cfg(windows)]
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 #[cfg(windows)]
-use windows::Win32::System::Threading::GetCurrentProcess;
-#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SM_REMOTESESSION,
 };
 #[cfg(windows)]
-use windows::core::{Interface as _, PCWSTR};
+use windows::core::PCWSTR;
+
+#[derive(Debug, Default)]
+struct VulkanFacts {
+    loader: bool,
+
+    adapters: usize,
+}
+
+pub(crate) fn vulkan_report() -> String {
+    format_vulkan(&collect_vulkan())
+}
+
+fn format_vulkan(facts: &VulkanFacts) -> String {
+    let loader = if facts.loader {
+        "loader ok"
+    } else {
+        "loader MISSING"
+    };
+    format!("vulkan: {loader} | wgpu adapters {}", facts.adapters)
+}
+
+#[cfg(windows)]
+fn collect_vulkan() -> VulkanFacts {
+    VulkanFacts {
+        loader: vulkan_loader_present(),
+        adapters: oneasr_core::engine::local::vulkan_adapter_count(),
+    }
+}
+
+#[cfg(windows)]
+fn vulkan_loader_present() -> bool {
+    let name = wide("vulkan-1.dll");
+    match unsafe { LoadLibraryW(PCWSTR(name.as_ptr())) } {
+        Ok(module) => {
+            let _ = unsafe { FreeLibrary(module) };
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn collect_vulkan() -> VulkanFacts {
+    const LOADERS: [&str; 4] = [
+        "/usr/lib/x86_64-linux-gnu/libvulkan.so.1",
+        "/usr/lib/aarch64-linux-gnu/libvulkan.so.1",
+        "/usr/lib/libvulkan.so.1",
+        "/usr/lib64/libvulkan.so.1",
+    ];
+    VulkanFacts {
+        loader: LOADERS.iter().any(|p| std::path::Path::new(p).exists()),
+        adapters: oneasr_core::engine::local::vulkan_adapter_count(),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn collect_vulkan() -> VulkanFacts {
+    VulkanFacts {
+        loader: false,
+        adapters: oneasr_core::engine::local::vulkan_adapter_count(),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn dx12_compiler_report() -> Option<String> {
+    let name = wide("dxcompiler.dll");
+    let found = match unsafe { LoadLibraryW(PCWSTR(name.as_ptr())) } {
+        Ok(module) => {
+            let _ = unsafe { FreeLibrary(module) };
+            true
+        }
+        Err(_) => false,
+    };
+    Some(if found {
+        "dx12 compiler: DXC".to_string()
+    } else {
+        "dx12 compiler: FXC (dxcompiler.dll not found; shader builds are ~100x slower)".to_string()
+    })
+}
+
+#[cfg(not(windows))]
+pub(crate) fn dx12_compiler_report() -> Option<String> {
+    None
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// All facts present: every line appears in a stable order.
     #[test]
     fn report_contains_every_collected_fact() {
         let facts = SystemFacts {
@@ -408,7 +390,6 @@ mod tests {
         }
     }
 
-    /// A probe that found nothing must not fabricate lines.
     #[test]
     fn report_omits_absent_facts() {
         let facts = SystemFacts {
@@ -423,158 +404,14 @@ mod tests {
     #[test]
     fn byte_units_are_human_readable() {
         assert_eq!(gib(32 << 30), "32.0 GiB");
-        assert_eq!(mib(12_288 << 20), "12288 MiB");
-        assert_eq!(mib(5 << 20), "5 MiB");
     }
 
-    /// Best-effort probes must never take the app down: a missing registry
-    /// value, a failed DXGI call or a headless CI box just omits the block.
     #[test]
     fn probes_do_not_panic() {
         let report = system_report();
         assert!(!report.is_empty(), "the os/cpu lines are always present");
-        let _ = process_memory();
-        let _ = gpu_memory();
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn windows_build_number_picks_the_family() {
-        let win11 = os_label_from(Some(22631), Some(4317), Some("23H2"));
-        assert_eq!(win11, "Windows 11 23H2 (build 22631.4317)");
-        let win10 = os_label_from(Some(19045), None, Some("22H2"));
-        assert_eq!(win10, "Windows 10 22H2 (build 19045)");
-        let unknown = os_label_from(None, None, None);
-        assert!(unknown.contains(std::env::consts::OS), "{unknown}");
-    }
-}
-
-// ── Vulkan stack probe ────────────────────────────────────────────────
-//
-// `gpu_report()` 只说 wgpu 枚举到了哪些适配器。答案是"没有 Vulkan 适配器"时，
-// 那一个事实解释不了原因，而两种原因完全不是一回事：
-//
-//   loader 缺失（System32 里没有 vulkan-1.dll） → 显卡驱动没装好 / 精简版驱动
-//   loader 在、token 0 张卡                    → 驱动装了但没注册 Vulkan，或该卡被系统屏蔽
-//
-// 这两种在 journal 里原先长得一模一样（只有 dx12 那几行），"为什么没走 Vulkan"
-// 只能靠猜。这里把系统层的事实与 wgpu 实际拿到的数量放在一行。
-//
-// 不查 ICD 注册表：本机实测 `HKLM\SOFTWARE\Khronos\Vulkan\Drivers` 不存在，
-// 但 Vulkan 有 2 张可用适配器（驱动注册在别处或该键 ACL 不可读），拿它当判据会
-// 报假阴性 —— 宁可少一行，也不能给一个会误导人的结论。
-//
-// **只写进 journal，不上界面**：用户无感。
-
-/// OS-level Vulkan facts. Split from the formatter so the text is testable on
-/// every CI OS without touching the real stack.
-#[derive(Debug, Default)]
-struct VulkanFacts {
-    /// `vulkan-1.dll` 在 System32 里（驱动安装时放的）。
-    loader: bool,
-    /// wgpu 通过 Vulkan 枚举到的适配器数。
-    adapters: usize,
-}
-
-/// One journal line: the OS-level stack plus what wgpu actually got.
-pub(crate) fn vulkan_report() -> String {
-    format_vulkan(&collect_vulkan())
-}
-
-fn format_vulkan(facts: &VulkanFacts) -> String {
-    let loader = if facts.loader {
-        "loader ok"
-    } else {
-        "loader MISSING"
-    };
-    format!("vulkan: {loader} | wgpu adapters {}", facts.adapters)
-}
-
-#[cfg(windows)]
-fn collect_vulkan() -> VulkanFacts {
-    VulkanFacts {
-        loader: vulkan_loader_present(),
-        adapters: oneasr_core::engine::local::vulkan_adapter_count(),
-    }
-}
-
-/// `vulkan-1.dll` 能不能加载出来 —— 用 LoadLibrary 而不是查文件路径：
-/// 搜索顺序与 wgpu 拿到的是同一条（应用目录 → System32 → PATH）。本机就是
-/// 反例：System32 里没有 loader，Vulkan SDK 的 bin 在 PATH 上，按路径查会
-/// 报假阴性（把"正常"写成"缺失"）。
-#[cfg(windows)]
-fn vulkan_loader_present() -> bool {
-    let name = wide("vulkan-1.dll");
-    match unsafe { LoadLibraryW(PCWSTR(name.as_ptr())) } {
-        Ok(module) => {
-            let _ = unsafe { FreeLibrary(module) };
-            true
-        }
-        Err(_) => false,
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn collect_vulkan() -> VulkanFacts {
-    // Linux 的 loader 是 libvulkan.so.1，由驱动或 mesa 提供。
-    const LOADERS: [&str; 4] = [
-        "/usr/lib/x86_64-linux-gnu/libvulkan.so.1",
-        "/usr/lib/aarch64-linux-gnu/libvulkan.so.1",
-        "/usr/lib/libvulkan.so.1",
-        "/usr/lib64/libvulkan.so.1",
-    ];
-    VulkanFacts {
-        loader: LOADERS.iter().any(|p| std::path::Path::new(p).exists()),
-        adapters: oneasr_core::engine::local::vulkan_adapter_count(),
-    }
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-fn collect_vulkan() -> VulkanFacts {
-    // macOS 上 wgpu 只跑 Metal；这一行的价值只在"数量"。
-    VulkanFacts {
-        loader: false,
-        adapters: oneasr_core::engine::local::vulkan_adapter_count(),
-    }
-}
-
-/// DX12 用的是哪个 HLSL 编译器 —— 装载慢十几分钟时，这一行就是答案。
-///
-/// D3D12 的着色器编译在应用侧：找到 `dxcompiler.dll` 用 DXC（秒级），找不到就
-/// 静默退 Windows 自带的 FXC（同一批管线实测 1051 s vs 4.7 s）。wgpu 不做任何
-/// 提示，所以把结论写进 journal。判据用 LoadLibrary，与 wgpu 的搜索顺序一致
-/// （应用目录 → System32 → PATH）；产物里随包带了一份，正常机器上永远是 DXC，
-/// 这一行没出现 DXC 就说明那份 DLL 丢了或被安全软件拦了。
-///
-/// 非 Windows 没有 DX12，直接返回 `None`（不占一行）。
-#[cfg(windows)]
-pub(crate) fn dx12_compiler_report() -> Option<String> {
-    let name = wide("dxcompiler.dll");
-    let found = match unsafe { LoadLibraryW(PCWSTR(name.as_ptr())) } {
-        Ok(module) => {
-            let _ = unsafe { FreeLibrary(module) };
-            true
-        }
-        Err(_) => false,
-    };
-    Some(if found {
-        "dx12 compiler: DXC".to_string()
-    } else {
-        "dx12 compiler: FXC (dxcompiler.dll not found; shader builds are ~100x slower)".to_string()
-    })
-}
-
-#[cfg(not(windows))]
-pub(crate) fn dx12_compiler_report() -> Option<String> {
-    None
-}
-
-#[cfg(test)]
-mod vulkan_tests {
-    use super::*;
-
-    /// 两种"没有 Vulkan"必须打印成不同的句子 —— 否则 journal 里又是一行
-    /// 没有信息量的东西，还是得靠猜。
     #[test]
     fn missing_loader_and_empty_enumeration_read_differently() {
         let no_loader = format_vulkan(&VulkanFacts {
@@ -591,9 +428,8 @@ mod vulkan_tests {
         assert_ne!(no_loader, no_adapter);
     }
 
-    /// 正常机器上这一行得能看出"栈没问题"。
     #[test]
-    fn healthy_stack_shows_the_count() {
+    fn healthy_vulkan_stack_shows_the_count() {
         let line = format_vulkan(&VulkanFacts {
             loader: true,
             adapters: 2,
@@ -601,21 +437,14 @@ mod vulkan_tests {
         assert_eq!(line, "vulkan: loader ok | wgpu adapters 2");
     }
 
-    /// journal 的每一行都必须是单行；顺便打出来，本地 `--nocapture` 可见。
     #[test]
-    fn report_line_is_single_line() {
+    fn vulkan_report_line_is_single_line() {
         let line = vulkan_report();
         println!("{line}");
         assert!(line.starts_with("vulkan: "), "{line}");
         assert_eq!(line.lines().count(), 1, "{line}");
     }
-}
 
-#[cfg(test)]
-mod dx12_tests {
-    use super::*;
-
-    /// 只有 Windows 才有 DX12：这一行在别的平台不该出现。
     #[test]
     fn dx12_line_only_exists_on_windows() {
         let line = dx12_compiler_report();
@@ -624,11 +453,22 @@ mod dx12_tests {
             println!("{line}");
             assert!(
                 line.starts_with("dx12 compiler: "),
-                "journal 行前缀固定：{line}"
+                "日志行前缀固定：{line}"
             );
             assert!(!line.contains('\n'), "{line}");
         } else {
             assert!(line.is_none(), "非 Windows 不该有 DX12 行");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_build_number_picks_the_family() {
+        let win11 = os_label_from(Some(22631), Some(4317), Some("23H2"));
+        assert_eq!(win11, "Windows 11 23H2 (build 22631.4317)");
+        let win10 = os_label_from(Some(19045), None, Some("22H2"));
+        assert_eq!(win10, "Windows 10 22H2 (build 19045)");
+        let unknown = os_label_from(None, None, None);
+        assert!(unknown.contains(std::env::consts::OS), "{unknown}");
     }
 }

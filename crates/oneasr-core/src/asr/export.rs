@@ -1,5 +1,3 @@
-//! Writing the product output (SRT / TXT / words JSON) and the small text helpers the export stage needs.
-
 use super::AsrError;
 use std::path::{Path, PathBuf};
 
@@ -9,8 +7,6 @@ use crate::paths::output_path;
 use crate::subtitle::alignment::align_text_to_timestamps;
 use crate::subtitle::segmenter::WordToken;
 
-/// Write one export file into `target_dir`; on failure fall back to the
-/// configured output dir (same policy as the original SRT-only write).
 pub(super) fn write_export_file(
     target_dir: &Path,
     fallback_dir: &Path,
@@ -39,13 +35,13 @@ pub(super) fn write_export_file(
     Ok(path)
 }
 
-/// Word/char tokens after ForcedAligner + punct restore + normalize (pre-sentence-boundary).
 pub(super) fn write_words_json(
     path: &Path,
     stem: &str,
     media_name: &str,
     lang: &str,
     words: &[WordToken],
+    native_asr_timestamps: bool,
 ) -> Result<(), AsrError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -60,12 +56,23 @@ pub(super) fn write_words_json(
             })
         })
         .collect();
+    let (unit, note) = if native_asr_timestamps {
+        (
+            "asr_word",
+            "Native ASR word timestamps after normalize_word_tokens; not sentence cues",
+        )
+    } else {
+        (
+            "aligner_token",
+            "ForcedAligner tokens after punctuation restore + normalize_word_tokens; not sentence cues",
+        )
+    };
     let body = serde_json::json!({
         "id": stem,
         "media": media_name,
         "lang": lang,
-        "unit": "aligner_token",
-        "note": "ForcedAligner tokens after punctuation restore + normalize_word_tokens; not sentence cues",
+        "unit": unit,
+        "note": note,
         "word_count": items.len(),
         "words": items,
     });
@@ -74,13 +81,8 @@ pub(super) fn write_words_json(
     write_atomic(path, &text).map_err(AsrError::Io)
 }
 
-/// Chunks shorter than this have no usable mel frames to align against.
 pub(super) const MIN_ALIGN_SEC: f32 = 0.1;
 
-/// The Qwen aligner strips punctuation before tokenizing, so a chunk whose
-/// text is punctuation-only yields zero words → zero `<timestamp>` slots →
-/// the timestamp gather would run on an empty set of slots. Detect such
-/// chunks and skip the model call.
 pub(super) fn has_alignable_word(text: &str) -> bool {
     text.chars().any(char::is_alphanumeric)
 }

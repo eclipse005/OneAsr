@@ -1,0 +1,1038 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::{Icon, Sizable, Size as CompSize, TitleBar};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use oneasr_core::ModelId;
+
+use crate::design::tokens::{fs, layout, radius, size, space};
+use crate::design::{Ink, ink, motion};
+use crate::i18n::{L, t};
+use crate::ui::btn;
+
+type EngineMenuHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+fn screen_icon(screen: Screen) -> IconName {
+    match screen {
+        Screen::Queue => IconName::ListChecks,
+        Screen::Transcript => IconName::Captions,
+        Screen::Hotwords => IconName::Languages,
+        Screen::Stats => IconName::ChartColumn,
+        Screen::History => IconName::FolderClock,
+        Screen::Models => IconName::Boxes,
+        Screen::Settings => IconName::Settings,
+        Screen::Guide => IconName::Compass,
+    }
+}
+use crate::app::{Notice, NoticeKind, OneAsrApp, UndoKind};
+use crate::ui::Screen;
+
+pub const APP_VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+
+pub fn titlebar(cx: &App) -> impl IntoElement {
+    let ink = ink(cx);
+    TitleBar::new().child(product_mark(&ink))
+}
+
+fn product_mark(ink: &Ink) -> Div {
+    const H: f32 = 18.0;
+    const K: f32 = H / 164.0;
+    const W: f32 = 174.0 * K;
+    let part = |x0: f32, y0: f32, x1: f32, y1: f32, r: f32| {
+        div()
+            .absolute()
+            .left(px((x0 - 38.0) * K))
+            .top(px((y0 - 40.0) * K))
+            .w(px((x1 - x0) * K))
+            .h(px((y1 - y0) * K))
+            .rounded(px(r * K))
+            .bg(ink.fg)
+    };
+
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .child(
+            div()
+                .relative()
+                .w(px(W))
+                .h(px(H))
+                .child(part(82.0, 40.0, 128.0, 204.0, 8.0))
+                .child(part(38.0, 40.0, 128.0, 80.0, 14.0))
+                .child(part(38.0, 176.0, 212.0, 204.0, 14.0)),
+        )
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.fg)
+                .child("OneAsr"),
+        )
+        .child(
+            div()
+                .pl(px(space::S1))
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(APP_VERSION),
+        )
+}
+
+pub fn sidebar(
+    app: &OneAsrApp,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
+    let ink = ink(cx);
+    let compact = matches!(
+        layout::Width::from_px(f32::from(window.viewport_size().width)),
+        layout::Width::Compact
+    );
+    const TOP: &[Screen] = &[
+        Screen::Queue,
+        Screen::Transcript,
+        Screen::Hotwords,
+        Screen::Stats,
+        Screen::History,
+    ];
+    const BOTTOM: &[Screen] = &[Screen::Models, Screen::Settings, Screen::Guide];
+    let top_active = TOP.iter().position(|s| *s == app.screen);
+    let bottom_active = BOTTOM.iter().position(|s| *s == app.screen);
+    let top_col = nav_group("top", TOP, top_active, compact, app, window, cx)
+        .px(px(space::S2))
+        .pt(px(space::S3));
+    let bottom_col = nav_group("bottom", BOTTOM, bottom_active, compact, app, window, cx)
+        .px(px(space::S2))
+        .pt(px(space::S3))
+        .mt(px(space::S2))
+        .border_t_1()
+        .border_color(ink.border);
+
+    let labels: Vec<&str> = TOP
+        .iter()
+        .chain(BOTTOM.iter())
+        .map(|s| s.nav_label())
+        .collect();
+    let sidebar_w = if compact {
+        size::SIDEBAR_COMPACT
+    } else {
+        size::sidebar_width(&labels)
+    };
+    div()
+        .id("sidebar")
+        .test_support()
+        .w(px(sidebar_w))
+        .flex_shrink_0()
+        .h_full()
+        .flex()
+        .flex_col()
+        .bg(ink.bg)
+        .border_r_1()
+        .border_color(ink.border)
+        .pt(px(space::S3))
+        .child(top_col)
+        .child(div().flex_1())
+        .child(bottom_col)
+        .child(div().h(px(space::S3)))
+}
+
+type NavRow = (f32, f32);
+
+struct NavGroupState {
+    rows: Rc<RefCell<Vec<NavRow>>>,
+    pos: motion::Spring,
+    selected: Option<usize>,
+}
+
+pub(crate) fn nav_pill_rect(rows: &[(f32, f32)], origin_y: f32, pos: f32) -> Option<(f32, f32)> {
+    let last = rows.len().checked_sub(1)?;
+    let pos = pos.clamp(0.0, last as f32);
+    let ix = pos.floor() as usize;
+    let t = pos - ix as f32;
+    let (from_y, from_h) = *rows.get(ix)?;
+    let (to_y, to_h) = *rows.get(ix + 1).unwrap_or(&(from_y, from_h));
+    let y = from_y - origin_y;
+    let h = from_h;
+    let to_y = to_y - origin_y;
+    Some((y + (to_y - y) * t, h + (to_h - h) * t))
+}
+
+fn nav_group(
+    key: &'static str,
+    screens: &[Screen],
+    active: Option<usize>,
+    compact: bool,
+    app: &OneAsrApp,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
+    let now = cx.background_executor().now();
+    let ink = ink(cx);
+    let state = window.use_keyed_state(
+        ElementId::Name(format!("nav-group-state-{key}").into()),
+        cx,
+        |_, _| NavGroupState {
+            rows: Rc::new(RefCell::new(Vec::new())),
+            pos: motion::Spring::new(active.unwrap_or(0) as f32, now, motion::SPRING_SNAPPY),
+            selected: active,
+        },
+    );
+
+    if state.read(cx).selected != active {
+        state.update(cx, |state, _| {
+            match (state.selected, active) {
+                (Some(_), Some(next)) => state.pos.retarget(next as f32, now),
+                (None, Some(next)) => {
+                    state.pos = motion::Spring::new(next as f32, now, motion::SPRING_SNAPPY);
+                }
+                (_, None) => {}
+            }
+            state.selected = active;
+        });
+    }
+
+    let (rows_rc, pos, running) = {
+        let state = state.read(cx);
+        (
+            state.rows.clone(),
+            state.pos.value(now),
+            active.is_some() && state.pos.is_running(now),
+        )
+    };
+    if running {
+        window.request_animation_frame();
+    }
+
+    let pill: Option<AnyElement> = active.and_then(|_| {
+        let rows = rows_rc.borrow();
+        let origin_y = rows.first().map(|r| r.0).unwrap_or(0.0);
+        let (y, height) = nav_pill_rect(&rows, origin_y, pos)?;
+        let anim_id = nav_anim_spec(true, key)?;
+        Some(
+            div()
+                .id(ElementId::Name(format!("nav-magic-pill-{key}").into()))
+                .test_support()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(y))
+                .h(px(height))
+                .rounded(px(radius::CONTROL))
+                .border_1()
+                .border_color(ink.accent.alpha(0.30))
+                .bg(ink.accent_soft)
+                .with_animation(
+                    ElementId::Name(anim_id.into()),
+                    motion::enter(motion::DUR_MICRO),
+                    |this, p| this.opacity(p),
+                )
+                .into_any_element(),
+        )
+    });
+
+    let measured = rows_rc.clone();
+    let mut rows_col = div().flex().flex_col().on_children_prepainted(
+        move |bounds: Vec<Bounds<Pixels>>, window, _| {
+            let next: Vec<NavRow> = bounds
+                .iter()
+                .map(|b| (f32::from(b.origin.y), f32::from(b.size.height)))
+                .collect();
+            if *measured.borrow() != next {
+                *measured.borrow_mut() = next;
+                window.request_animation_frame();
+            }
+        },
+    );
+    for screen in screens {
+        rows_col = rows_col.child(nav_item(app, *screen, compact, cx));
+    }
+
+    div()
+        .flex()
+        .flex_col()
+        .child(div().relative().w_full().children(pill).child(rows_col))
+}
+
+fn nav_item(
+    app: &OneAsrApp,
+    screen: Screen,
+    compact: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
+    let ink = ink(cx);
+    let active = app.screen == screen;
+    let fg = if active { ink.accent_fg } else { ink.muted };
+    let weight = if active {
+        FontWeight(500.0)
+    } else {
+        FontWeight(400.0)
+    };
+    let missing_model = screen == Screen::Models
+        && app
+            .start_blocker()
+            .is_some_and(|reason| crate::i18n::is_model_reason(&reason));
+    let aria_label = if missing_model {
+        format!("{} · {}", screen.nav_label(), t(L::ENGINE_NO_MODEL))
+    } else {
+        screen.nav_label().to_owned()
+    };
+    let tooltip_label = aria_label.clone();
+
+    let item = div()
+        .id(ElementId::Name(format!("nav-{}", screen.nav_id()).into()))
+        .relative()
+        .h(px(size::NAV_ROW))
+        .mb(px(2.0))
+        .flex()
+        .items_center()
+        .when(compact, |this| this.justify_center())
+        .when(!compact, |this| this.px(px(space::S2)).gap(px(space::S2)))
+        .rounded(px(radius::CONTROL))
+        .text_size(px(fs::BODY))
+        .font_weight(weight)
+        .text_color(fg)
+        .role(Role::Button)
+        .aria_label(aria_label)
+        .accessibility_id(format!("nav-{}", screen.nav_id()))
+        .aria_selected(active)
+        .tab_index(0)
+        .border(px(NAV_ROW_BORDER))
+        .border_color(gpui_kit::transparent_black())
+        .focus_visible(|style| style.bg(ink.accent_soft).border_color(ink.accent))
+        .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+            if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
+                this.go_screen(screen, window, cx);
+            }
+        }));
+
+    let item = item
+        .child(
+            Icon::new(screen_icon(screen))
+                .with_size(CompSize::Size(px(size::NAV_ICON)))
+                .text_color(fg),
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.go_screen(screen, window, cx);
+        }))
+        .when(!compact, |this| this.child(screen.nav_label()))
+        .when(compact, |this| {
+            this.tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tooltip_label.clone()).build(window, cx)
+            })
+        });
+
+    let item = if active {
+        item
+    } else {
+        item.hover(|s| s.bg(ink.hover))
+    };
+
+    if missing_model {
+        item.child(
+            div()
+                .absolute()
+                .when(compact, |this| this.top(px(8.0)).right(px(8.0)))
+                .when(!compact, |this| this.right(px(space::S2)))
+                .size(px(6.0))
+                .rounded_full()
+                .bg(ink.warn),
+        )
+    } else {
+        item
+    }
+}
+
+const NAV_ROW_BORDER: f32 = 1.0;
+
+fn nav_anim_spec(active: bool, nav_id: &str) -> Option<String> {
+    active.then(|| format!("nav-{nav_id}-on"))
+}
+
+pub fn status_bar(
+    window: &mut Window,
+    app: &OneAsrApp,
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
+    let ink = ink(cx);
+    let now = cx.background_executor().now();
+    let compact = matches!(
+        layout::Width::from_px(f32::from(window.viewport_size().width)),
+        layout::Width::Compact
+    );
+    let bar = StatusBar::new().left(engines(app, &ink, compact, cx));
+
+    let presence = window.use_keyed_state(ElementId::Name("status-presence".into()), cx, |_, _| {
+        crate::design::motion::Presence::<StatusMessage>::new()
+    });
+
+    if let Some((current, total)) = app.batch_progress() {
+        presence.update(cx, |presence, _| {
+            presence.update(None, now, std::time::Duration::ZERO)
+        });
+        let running = crate::i18n::status_running(current, total);
+        let fraction = app.displayed_fraction(cx).map(|part| {
+            let completed = current.saturating_sub(1);
+            let safe_total = total.max(1) as f32;
+            ((completed as f32 + part) / safe_total).clamp(0.0, 1.0)
+        });
+        let text = match app.remaining_estimate() {
+            Some(remaining) => format!("{running} · {}", crate::i18n::remaining(remaining)),
+            None => running.clone(),
+        };
+        let mut progress = Progress::new("status-run-progress")
+            .w(px(96.))
+            .accessibility_label(running.clone());
+        progress = match fraction {
+            Some(value) => progress.value(crate::design::motion::fraction_percent(value)),
+            None => progress.loading(true),
+        };
+        return bar.child(
+            div()
+                .id("status-run")
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .role(Role::Status)
+                .aria_label(running)
+                .child(progress)
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.accent_fg)
+                        .font_features(crate::design::tabular())
+                        .child(text),
+                ),
+        );
+    }
+
+    let undo = app.undo_live();
+
+    let lang = app.ui_lang();
+    let dirty = app.dirty_hint_text(lang);
+
+    let message = if let Some(state) = undo {
+        Some(StatusMessage {
+            tone: ink.warn,
+            icon: None,
+            undo: true,
+            text: match state.kind {
+                UndoKind::Clear => crate::i18n::cleared_undo_in(lang, state.removed),
+                UndoKind::Remove => L::ROW_REMOVED.get(lang).to_owned(),
+                UndoKind::Script => L::SCRIPT_REMOVED_UNDO.get(lang).to_owned(),
+            },
+        })
+    } else {
+        app.notice.as_ref().map(|notice| StatusMessage {
+            text: notice.message(app.ui_lang()),
+            tone: match notice.kind {
+                NoticeKind::Ok => ink.success,
+                NoticeKind::Warn => ink.warn,
+                NoticeKind::Error => ink.danger,
+                NoticeKind::Info => ink.muted,
+            },
+            icon: match notice.kind {
+                NoticeKind::Ok => Some(IconName::CircleCheck),
+                NoticeKind::Warn => Some(IconName::TriangleAlert),
+                NoticeKind::Error => Some(IconName::CircleX),
+                NoticeKind::Info => None,
+            },
+            undo: false,
+        })
+    };
+
+    presence.update(cx, |presence, _| {
+        presence.update(message, now, motion::exit_hold())
+    });
+    let (shown, exiting, opacity) = {
+        let presence = presence.read(cx);
+        (
+            presence.visible(now).cloned(),
+            presence.is_exiting(now),
+            presence.opacity(now),
+        )
+    };
+    if exiting {
+        window.request_animation_frame();
+    }
+
+    let dirty_slot: Option<AnyElement> = dirty.map(|hint| dirty_pill(hint, lang, &ink, cx));
+
+    let idle = shown.is_none();
+    let text = match &shown {
+        Some(message) => message.text.clone(),
+        None if app.tasks().is_empty() => String::new(),
+        None => app.queue_summary(),
+    };
+
+    let message_slot: AnyElement = match &shown {
+        Some(message) => {
+            let row = status_message_row(message, exiting, lang, &ink, cx)
+                .id("status-message")
+                .test_support()
+                .min_w_0()
+                .role(Role::Status)
+                .aria_label(message.text.clone())
+                .accessibility_id("status-bar");
+            if exiting {
+                row.opacity(opacity).into_any_element()
+            } else {
+                let (anim_id, duration) = status_anim_spec(undo.is_some(), app.notice.as_ref());
+                row.with_animation(
+                    ElementId::Name(anim_id.into()),
+                    crate::design::motion::enter(duration),
+                    |this, p| this.opacity(p),
+                )
+                .into_any_element()
+            }
+        }
+        None => div()
+            .id("status-message")
+            .test_support()
+            .min_w_0()
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .accessibility_id("status-bar")
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(ink.muted)
+                    .font_features(crate::design::tabular())
+                    .child(text.clone()),
+            )
+            .into_any_element(),
+    };
+
+    let message_slot = if idle && dirty_slot.is_some() {
+        div().into_any_element()
+    } else {
+        div()
+            .max_w(px(360.0))
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_end()
+            .child(message_slot)
+            .into_any_element()
+    };
+
+    bar.right(
+        div()
+            .id("status-right")
+            .test_support()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(space::S3))
+            .min_w_0()
+            .children(dirty_slot)
+            .child(message_slot),
+    )
+}
+
+fn dirty_pill(
+    hint: String,
+    lang: oneasr_core::i18n::UiLang,
+    ink: &Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let label = L::DIRTY_GO_SAVE.get(lang);
+    div()
+        .id("status-dirty")
+        .test_support()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(space::S1))
+        .pl(px(space::S2))
+        .rounded(px(radius::PILL))
+        .bg(ink.warn_soft)
+        .aria_label(format!("{hint} · {label}"))
+        .child(
+            Icon::new(IconName::TriangleAlert)
+                .xsmall()
+                .text_color(ink.warn),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(fs::META))
+                .text_color(ink.warn)
+                .child(hint),
+        )
+        .child(
+            btn::ghost("status-dirty-go")
+                .xsmall()
+                .label(label)
+                .accessibility_label(label)
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.go_dirty_target(window, cx)
+                    }),
+                ),
+        )
+        .into_any_element()
+}
+
+#[derive(Clone)]
+struct StatusMessage {
+    text: String,
+    tone: Hsla,
+    icon: Option<IconName>,
+    undo: bool,
+}
+
+fn status_message_row(
+    message: &StatusMessage,
+    exiting: bool,
+    lang: oneasr_core::i18n::UiLang,
+    ink: &Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
+    if message.undo {
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(px(space::S2))
+            .text_color(ink.warn)
+            .child(div().child(message.text.clone()));
+        if !exiting {
+            row = row.child(
+                btn::ghost("undo-last")
+                    .xsmall()
+                    .label(L::UNDO.get(lang))
+                    .accessibility_label(L::UNDO.get(lang))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.undo_last(cx))),
+            );
+        }
+        return row;
+    }
+
+    let mut row = div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .justify_end()
+        .items_center()
+        .gap(px(space::S2))
+        .text_color(message.tone);
+    if let Some(icon) = message.icon {
+        row = row.child(Icon::new(icon).small().text_color(message.tone));
+    }
+    row = row.child(
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_color(message.tone)
+            .font_features(crate::design::tabular())
+            .child(message.text.clone()),
+    );
+    row
+}
+
+fn status_anim_spec(undo: bool, notice: Option<&Notice>) -> (String, std::time::Duration) {
+    if undo {
+        return ("status-undo".to_owned(), crate::design::motion::DUR_POPOVER);
+    }
+    let id = match notice {
+        Some(n) if n.channel.is_some() => {
+            format!("status-channel-{}", n.channel.unwrap_or_default())
+        }
+        Some(n) => format!("status-notice-{:?}", n.at),
+        None => "status-idle".to_owned(),
+    };
+    (id, crate::design::motion::DUR_MICRO)
+}
+
+pub(crate) fn engines(
+    app: &OneAsrApp,
+    ink: &Ink,
+    compact: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
+    let (asr, align) = app.engine_status();
+    let (asr_resident, align_resident) = app.resident();
+    let align_resident = if app.settings().uses_native_timestamps() {
+        asr_resident
+    } else {
+        align_resident
+    };
+    let settings = app.settings();
+    let asr_current = settings.selected_asr_id();
+    let align_current = settings.selected_aligner_id();
+
+    let align_menu = align_menu_entries(app, align_current);
+    let asr_menu = asr_menu_entries(app, asr_current);
+
+    div()
+        .flex()
+        .items_center()
+        .gap(px(if compact { space::S2 } else { space::S3 }))
+        .child(engine_chip(
+            "asr",
+            t(L::ENGINE_ASR),
+            &asr,
+            asr_resident,
+            asr_current,
+            asr_menu,
+            compact,
+            app,
+            ink,
+            cx,
+        ))
+        .child(engine_chip(
+            "align",
+            t(L::ENGINE_ALIGN),
+            &align,
+            align_resident,
+            align_current,
+            align_menu,
+            compact,
+            app,
+            ink,
+            cx,
+        ))
+}
+
+#[derive(Clone)]
+struct EngineMenuEntry {
+    id: ModelId,
+    checked: bool,
+    label: String,
+}
+
+fn asr_menu_entries(app: &OneAsrApp, current: ModelId) -> Vec<EngineMenuEntry> {
+    let lang = oneasr_core::i18n::ui_lang();
+    ModelId::ASR_CHOICES
+        .iter()
+        .map(|base| {
+            let keep_quant = current.is_quantized() && current.asr_base() == *base;
+            base.with_quant(keep_quant)
+        })
+        .filter(|id| app.model_ready(*id))
+        .map(|id| EngineMenuEntry {
+            id,
+            checked: id == current,
+            label: id.label(lang).to_owned(),
+        })
+        .collect()
+}
+
+fn align_menu_entries(app: &OneAsrApp, current: ModelId) -> Vec<EngineMenuEntry> {
+    let lang = oneasr_core::i18n::ui_lang();
+    ModelId::ALIGNER_CHOICES
+        .iter()
+        .filter(|id| app.model_ready(**id))
+        .map(|id| EngineMenuEntry {
+            id: *id,
+            checked: *id == current,
+            label: id.label(lang).to_owned(),
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn engine_chip(
+    role_key: &'static str,
+    kind: &'static str,
+    status: &crate::app::EngineStatus,
+    resident: bool,
+    current: ModelId,
+    entries: Vec<EngineMenuEntry>,
+    compact: bool,
+    app: &OneAsrApp,
+    ink: &Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
+    let (dot, tail) = if let Some(skipped) = status.skipped.as_deref() {
+        (ink.faint, Some((skipped.to_owned(), ink.faint)))
+    } else if resident && status.ready {
+        (
+            ink.accent,
+            Some((t(L::ENGINE_RESIDENT).to_owned(), ink.accent)),
+        )
+    } else if status.ready {
+        (ink.success, None)
+    } else {
+        let reason = status.reason.as_deref().unwrap_or("");
+        let short = crate::i18n::engine_reason_in(app.ui_lang(), reason).to_owned();
+        (ink.warn, Some((short, ink.warn)))
+    };
+
+    let handlers: Vec<EngineMenuHandler> = entries
+        .iter()
+        .map(|entry| {
+            let id = entry.id;
+            Rc::new(
+                cx.listener(move |this: &mut OneAsrApp, _: &ClickEvent, _, cx| {
+                    this.set_default_model(id, cx);
+                    this.close_engine_menu(cx);
+                }),
+            ) as EngineMenuHandler
+        })
+        .collect();
+
+    let open_models: EngineMenuHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+        this.open_models(cx);
+        this.close_engine_menu(cx);
+    }));
+
+    let is_open = app.engine_menu_open(role_key);
+    let trigger_id = ElementId::Name(format!("engine-{}-{}", role_key, current.as_str()).into());
+    let hint = {
+        let base = crate::i18n::engine_switch_hint(app.ui_lang(), &status.label);
+        if compact {
+            format!("{kind} · {base}")
+        } else {
+            base
+        }
+    };
+
+    let pulse_id =
+        ElementId::Name(format!("engine-pulse-{}-{}", role_key, current.as_str()).into());
+    let trigger_ink = *ink;
+
+    let trigger = btn::ghost(trigger_id)
+        .xsmall()
+        .compact()
+        .h(px(size::CONTROL_ROW))
+        .rounded(px(radius::CONTROL))
+        .accessibility_label(hint.clone())
+        .tooltip(hint)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .with_animation(pulse_id, motion::enter(motion::DUR_MICRO), |this, p| {
+                    this.opacity(0.62 + 0.38 * p)
+                })
+                .child(div().size(px(6.0)).rounded_full().bg(dot))
+                .when(!compact, |this| {
+                    this.child(
+                        div()
+                            .text_size(px(fs::META))
+                            .text_color(trigger_ink.faint)
+                            .child(kind),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .font_weight(FontWeight(500.0))
+                        .text_color(trigger_ink.fg)
+                        .child(status.label.clone()),
+                )
+                .when_some(tail, |this, (text, fg)| {
+                    this.child(div().text_size(px(fs::META)).text_color(fg).child(text))
+                })
+                .child(
+                    Icon::new(IconName::ChevronsUpDown)
+                        .size(px(11.0))
+                        .text_color(trigger_ink.faint),
+                ),
+        );
+
+    let panel_ink = *ink;
+    let title = kind;
+    let open_models_row = open_models.clone();
+    let panel_entries = entries.clone();
+    let panel_handlers = handlers.clone();
+
+    Popover::new(ElementId::Name(format!("engine-popover-{role_key}").into()))
+        .anchor(Anchor::TopLeft)
+        .offset(px(space::S2))
+        .open(is_open)
+        .on_open_change(
+            cx.listener(move |this, open: &bool, _, cx| this.set_engine_menu(role_key, *open, cx)),
+        )
+        .trigger(trigger)
+        .content(move |_, _, _| {
+            div()
+                .w(px(196.0))
+                .p(px(3.0))
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(3.0))
+                        .text_size(px(fs::META))
+                        .text_color(panel_ink.faint)
+                        .child(title),
+                )
+                .when(panel_entries.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(space::S1))
+                            .text_size(px(fs::META))
+                            .text_color(panel_ink.muted)
+                            .child(t(L::ENGINE_NO_READY)),
+                    )
+                })
+                .children(panel_entries.iter().enumerate().map(|(ix, entry)| {
+                    let handler = panel_handlers[ix].clone();
+                    engine_row(role_key, entry, handler, &panel_ink)
+                }))
+                .child(
+                    div()
+                        .h(px(1.0))
+                        .mx(px(4.0))
+                        .my(px(4.0))
+                        .bg(panel_ink.border),
+                )
+                .child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("engine-open-models-{role_key}").into(),
+                        ))
+                        .h(px(26.0))
+                        .px(px(6.0))
+                        .rounded(px(radius::CONTROL))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .text_size(px(fs::META))
+                        .text_color(panel_ink.muted)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(panel_ink.accent_soft).text_color(panel_ink.fg))
+                        .on_click({
+                            let open = open_models_row.clone();
+                            move |e, w, cx| (*open)(e, w, cx)
+                        })
+                        .child(t(L::ENGINE_OPEN_MODELS))
+                        .child(
+                            Icon::new(IconName::ArrowUpRight)
+                                .size(px(12.0))
+                                .text_color(panel_ink.faint),
+                        ),
+                )
+        })
+}
+
+fn engine_row(
+    role_key: &'static str,
+    entry: &EngineMenuEntry,
+    handler: EngineMenuHandler,
+    ink: &Ink,
+) -> impl IntoElement {
+    let checked = entry.checked;
+    div()
+        .id(ElementId::Name(
+            format!("engine-opt-{}-{}", role_key, entry.id.as_str()).into(),
+        ))
+        .h(px(26.0))
+        .px(px(6.0))
+        .rounded(px(radius::CONTROL))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(6.0))
+        .cursor_pointer()
+        .bg(if checked {
+            ink.accent_soft
+        } else {
+            gpui_kit::transparent_black()
+        })
+        .hover(|style| style.bg(ink.accent_soft))
+        .text_size(px(fs::META))
+        .font_weight(FontWeight(if checked { 600.0 } else { 400.0 }))
+        .text_color(if checked { ink.accent_fg } else { ink.fg })
+        .on_click(move |e, w, cx| (*handler)(e, w, cx))
+        .child(entry.label.clone())
+        .when(checked, |this| {
+            this.child(
+                Icon::new(IconName::Check)
+                    .xsmall()
+                    .text_color(ink.accent_fg),
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{nav_anim_spec, nav_pill_rect, status_anim_spec};
+    use crate::app::Notice;
+
+    #[test]
+    fn only_the_active_nav_item_carries_an_animation() {
+        assert_eq!(
+            nav_anim_spec(false, "stats"),
+            None,
+            "未选中项不能挂动画：gpui 会从挂载时开始播，启动时整列导航从 accent_soft 淡回底色"
+        );
+
+        let active = nav_anim_spec(true, "stats").expect("选中项必须播动画");
+        for screen in crate::ui::Screen::ALL {
+            assert_ne!(
+                active,
+                format!("nav-{}", screen.nav_id()),
+                "动画 ID 与元素 ID 撞了就只在挂载时播一次"
+            );
+        }
+        assert_ne!(
+            active,
+            nav_anim_spec(true, "queue").expect("选中项必须播动画"),
+            "不同页面各自一个动画 ID"
+        );
+    }
+
+    #[test]
+    fn nav_pill_rect_interpolates_down_the_sidebar() {
+        let rows = [(52.0, 36.0), (94.0, 40.0), (136.0, 36.0)];
+        assert_eq!(nav_pill_rect(&rows, 0.0, 0.0), Some((52.0, 36.0)));
+        assert_eq!(nav_pill_rect(&rows, 0.0, 2.0), Some((136.0, 36.0)));
+        let (y, h) = nav_pill_rect(&rows, 0.0, 0.5).expect("半路应有药丸");
+        assert!((y - 73.0).abs() < 1e-3, "y = {y}");
+        assert!((h - 38.0).abs() < 1e-3, "行高也参与插值，实际 {h}");
+        assert_eq!(nav_pill_rect(&[], 0.0, 1.0), None);
+        assert_eq!(nav_pill_rect(&rows, 50.0, 1.0), Some((44.0, 40.0)));
+        assert_eq!(nav_pill_rect(&rows, 10.0, 2.0), Some((126.0, 36.0)));
+    }
+
+    #[test]
+    fn live_download_notices_keep_a_stable_animation_id() {
+        let a = Notice::live("download", "Fluid Speech Pro · 58%");
+        std::thread::sleep(std::time::Duration::from_micros(2_000));
+        let b = Notice::live("download", "Fluid Speech Pro · 59%");
+
+        let (id_a, _) = status_anim_spec(false, Some(&a));
+        let (id_b, _) = status_anim_spec(false, Some(&b));
+        assert_eq!(
+            id_a, id_b,
+            "同一频道的下载进度更新必须复用稳定动画 ID，否则每次百分比跳动都会闪烁"
+        );
+
+        let done = Notice::ok("Fluid Speech Pro 下载完成");
+        let (id_done, _) = status_anim_spec(false, Some(&done));
+        assert_ne!(id_done, id_a, "下载完成后的新通知应当有独立动画 ID");
+    }
+
+    #[test]
+    fn status_running_formats_queue_fraction_bilingually() {
+        use oneasr_core::i18n::UiLang;
+        assert_eq!(
+            crate::i18n::status_running_in(UiLang::Zh, 2, 10),
+            "进行中 2/10"
+        );
+        assert_eq!(
+            crate::i18n::status_running_in(UiLang::En, 2, 10),
+            "Working 2/10"
+        );
+    }
+}

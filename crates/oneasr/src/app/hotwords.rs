@@ -1,0 +1,569 @@
+use gpui_kit::*;
+
+use crate::app::confirm::{Confirm, ConfirmKind};
+use crate::app::effects::AppEffects;
+use crate::app::{Notice, OneAsrApp};
+use crate::i18n::L;
+
+pub(crate) fn reconcile_hotword_group(
+    hotwords: &oneasr_core::HotwordStore,
+    asr: oneasr_core::ModelId,
+    language: &str,
+    bound: Option<String>,
+) -> Option<String> {
+    if !asr.supports_hotwords(language) {
+        return None;
+    }
+
+    bound.filter(|id| hotwords.group_matches_language(id, language))
+}
+
+pub(crate) fn hotword_group_is_default(hotwords: &oneasr_core::HotwordStore, id: &str) -> bool {
+    hotwords.default_group_enabled && hotwords.default_group.as_deref() == Some(id)
+}
+
+pub(super) fn hotword_load_failed(report: &oneasr_core::hotword::HotwordLoadReport) -> bool {
+    report.read_error.is_some() || report.parse_error.is_some()
+}
+
+pub(super) fn log_hotword_report(report: &oneasr_core::hotword::HotwordLoadReport) {
+    if report.is_notable() {
+        crate::crashlog::log_warn(format!("hotword load report: {}", report.summary()));
+    }
+}
+
+pub(crate) fn hotwords_need_save(
+    saved: &oneasr_core::HotwordStore,
+    current: &oneasr_core::HotwordStore,
+) -> bool {
+    saved != current
+}
+
+pub(crate) struct HotwordState {
+    store: oneasr_core::HotwordStore,
+    saved: oneasr_core::HotwordStore,
+    dirty: bool,
+    current_group: Option<String>,
+}
+
+impl HotwordState {
+    pub(crate) fn load() -> (Self, Option<Notice>) {
+        let (store, report) = oneasr_core::HotwordStore::load();
+        log_hotword_report(&report);
+        let notice = hotword_load_failed(&report)
+            .then(|| Notice::warn(crate::i18n::t(L::HOTWORDS_LOAD_FAILED)));
+        (Self::from_store(store), notice)
+    }
+
+    pub(crate) fn from_store(store: oneasr_core::HotwordStore) -> Self {
+        Self {
+            saved: store.clone(),
+            store,
+            dirty: false,
+            current_group: None,
+        }
+    }
+
+    pub(crate) fn store(&self) -> &oneasr_core::HotwordStore {
+        &self.store
+    }
+
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub(crate) fn current_id(&self) -> Option<String> {
+        self.current_group
+            .clone()
+            .or_else(|| self.store.default_group_id())
+            .or_else(|| self.store.groups.first().map(|g| g.id.clone()))
+    }
+
+    pub(crate) fn current_group(&self) -> Option<&oneasr_core::HotwordGroup> {
+        let id = self.current_id()?;
+        self.store.groups.iter().find(|g| g.id == id)
+    }
+
+    pub(crate) fn ensure_selected_group(&mut self) {
+        if self.current_group.is_none() {
+            self.current_group = self.current_id();
+        }
+    }
+
+    pub(crate) fn rename_seed(&self, id: &str) -> String {
+        self.store
+            .groups
+            .iter()
+            .find(|g| g.id == id)
+            .map(|g| g.name.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn commit_rename(&mut self, id: &str, raw_name: &str) -> bool {
+        let name = raw_name.trim().to_owned();
+        let mut changed = false;
+        if let Some(group) = self.store.groups.iter_mut().find(|g| g.id == id)
+            && group.name != name
+        {
+            group.name = name;
+            changed = true;
+        }
+        if changed {
+            self.refresh_dirty();
+        }
+        changed
+    }
+
+    pub(crate) fn select_group(&mut self, id: &str) {
+        self.current_group = Some(id.to_owned());
+    }
+
+    pub(crate) fn toggle_default(&mut self, id: &str) {
+        if hotword_group_is_default(&self.store, id) {
+            self.store.set_default_group(None);
+        } else {
+            self.store.set_default_group(Some(id));
+            self.store.set_default_group_enabled(true, Some(id));
+        }
+        self.refresh_dirty();
+    }
+
+    pub(crate) fn add_group(&mut self, name: &str) {
+        let id = self.store.add_group(name);
+        self.current_group = Some(id);
+        self.refresh_dirty();
+    }
+
+    pub(crate) fn request_remove_group(&self, id: &str) -> Option<Confirm> {
+        let group = self.store.groups.iter().find(|g| g.id == id)?;
+        let name = if group.name.is_empty() {
+            crate::i18n::t(L::HW_UNNAMED).to_owned()
+        } else {
+            group.name.clone()
+        };
+        let words = oneasr_core::hotword::count_group_words(&group.words);
+        Some(Confirm {
+            kind: ConfirmKind::DeleteHotword {
+                group: id.to_owned(),
+            },
+            title: crate::i18n::t(L::HW_DELETE_TITLE).to_owned(),
+            body: crate::i18n::hotword_delete_body(&name, words),
+            primary: crate::i18n::t(L::HW_DELETE_OK).to_owned(),
+            secondary: None,
+            cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
+            primary_danger: true,
+            secondary_danger: false,
+        })
+    }
+
+    pub(crate) fn remove_group_now(&mut self, id: &str) -> AppEffects {
+        self.store.remove_group(id);
+        self.current_group = self.store.groups.first().map(|g| g.id.clone());
+        self.refresh_dirty();
+        AppEffects::notice(Notice::info(crate::i18n::t(L::HW_GROUP_DELETED)))
+    }
+
+    fn merge_hotwords(existing: &str, raw: &str) -> (String, usize, bool) {
+        let mut words: Vec<String> = existing
+            .split([',', '，', '\n'])
+            .map(str::trim)
+            .filter(|w| !w.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let mut added = 0usize;
+        let mut duplicate = false;
+        for word in raw
+            .split([',', '，', '\n'])
+            .map(str::trim)
+            .filter(|w| !w.is_empty())
+        {
+            if words.iter().any(|w| w == word) {
+                duplicate = true;
+                continue;
+            }
+            words.push(word.to_owned());
+            added += 1;
+        }
+        (words.join("\n"), added, duplicate)
+    }
+
+    pub(crate) fn add_words(&mut self, raw: &str) -> AppEffects {
+        let Some(id) = self.current_id() else {
+            return AppEffects::default();
+        };
+        let Some(group) = self.store.groups.iter_mut().find(|g| g.id == id) else {
+            return AppEffects::default();
+        };
+        let (merged, added, duplicate) = Self::merge_hotwords(&group.words, raw);
+        group.words = merged;
+        if added > 0 {
+            self.refresh_dirty();
+        }
+        AppEffects::notice(if added > 0 {
+            Notice::info(crate::i18n::t(L::HW_WORD_ADDED))
+        } else if duplicate {
+            Notice::warn(crate::i18n::t(L::HW_WORD_DUPLICATE))
+        } else {
+            Notice::info(crate::i18n::t(L::HW_ADD_WORD_PLACEHOLDER))
+        })
+    }
+
+    pub(crate) fn remove_word(&mut self, word: &str) {
+        let Some(id) = self.current_id() else {
+            return;
+        };
+        if let Some(group) = self.store.groups.iter_mut().find(|g| g.id == id) {
+            let kept: Vec<&str> = group
+                .words
+                .split([',', '，', '\n'])
+                .map(|w| w.trim())
+                .filter(|w| !w.is_empty() && *w != word)
+                .collect();
+            group.words = kept.join("\n");
+        }
+        self.refresh_dirty();
+    }
+
+    fn refresh_dirty(&mut self) {
+        self.dirty = hotwords_need_save(&self.saved, &self.store);
+    }
+
+    pub(crate) fn save_raw(&mut self) -> Result<(), String> {
+        self.store.save().map(|_| {
+            self.saved = self.store.clone();
+            self.dirty = false;
+        })
+    }
+
+    pub(crate) fn save(&mut self) -> AppEffects {
+        match self.save_raw() {
+            Ok(()) => AppEffects::notice(Notice::ok(crate::i18n::t(L::HW_SAVED)))
+                .with_beep(crate::sfx::Sfx::Click),
+            Err(err) => AppEffects::notice(Notice::error(err)),
+        }
+    }
+}
+
+impl OneAsrApp {
+    pub(crate) fn hotword_store(&self) -> &oneasr_core::HotwordStore {
+        self.hotwords.store()
+    }
+
+    pub(crate) fn hotword_dirty(&self) -> bool {
+        self.hotwords.is_dirty()
+    }
+
+    pub fn hotword_current(&self) -> Option<String> {
+        self.hotwords.current_id()
+    }
+
+    pub fn hotword_current_group(&self) -> Option<&oneasr_core::HotwordGroup> {
+        self.hotwords.current_group()
+    }
+
+    pub(crate) fn begin_rename_hotword_group(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.hotwords.rename_seed(id);
+        let state = cx.new(|cx| {
+            let s = gpui_kit::component::input::InputState::new(window, cx);
+            if current.is_empty() {
+                s.placeholder(crate::i18n::t(L::GROUP_NAME))
+            } else {
+                s.default_value(current.clone())
+            }
+        });
+
+        let sub = cx.subscribe_in(&state, window, |this, _, event, _, cx| {
+            use gpui_kit::component::input::InputEvent;
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.commit_rename_hotword_group(cx);
+            }
+        });
+        self.rename_sub = Some(sub);
+        self.hotword_rename = Some((id.to_owned(), state));
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_rename_hotword_group(&mut self, cx: &mut Context<Self>) {
+        self.hotword_rename = None;
+        self.rename_sub = None;
+        cx.notify();
+    }
+
+    pub(crate) fn commit_rename_hotword_group(&mut self, cx: &mut Context<Self>) {
+        let Some((id, state)) = self.hotword_rename.take() else {
+            return;
+        };
+        self.rename_sub = None;
+        let name = state.read(cx).value().to_string();
+        let _ = self.hotwords.commit_rename(&id, &name);
+        cx.notify();
+    }
+
+    pub(crate) fn select_hotword_group(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.hotwords.select_group(id);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_default_hotword_group_of(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.hotwords.toggle_default(id);
+        cx.notify();
+    }
+
+    pub(crate) fn add_hotword_group(&mut self, cx: &mut Context<Self>) {
+        let name = crate::i18n::hotword_default_group(self.hotwords.store().groups.len() + 1);
+        self.hotwords.add_group(&name);
+        cx.notify();
+    }
+
+    pub(crate) fn request_remove_hotword_group_of(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.hotword_rename = None;
+        self.rename_sub = None;
+        if let Some(confirm) = self.hotwords.request_remove_group(id) {
+            self.present_confirm(window, cx, confirm);
+        }
+    }
+
+    pub(super) fn remove_hotword_group_now(&mut self, id: &str, cx: &mut Context<Self>) {
+        let effects = self.hotwords.remove_group_now(id);
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn ensure_hotword_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hotword_new_word.is_some() {
+            return;
+        }
+        let state = cx.new(|cx| {
+            gpui_kit::component::input::InputState::new(window, cx)
+                .placeholder(crate::i18n::t(L::HW_ADD_WORD_PLACEHOLDER))
+        });
+        let sub = cx.subscribe_in(&state, window, |this, _, event, window, cx| {
+            use gpui_kit::component::input::InputEvent;
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.commit_new_hotword_word(window, cx);
+            }
+        });
+        self.word_sub = Some(sub);
+        self.hotword_new_word = Some(state);
+        cx.notify();
+    }
+
+    pub(crate) fn commit_new_hotword_word(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.hotword_new_word.clone() else {
+            return;
+        };
+        let raw = state.read(cx).value().to_string();
+        let effects = self.hotwords.add_words(&raw);
+        state.update(cx, |input, cx| input.set_value("", window, cx));
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn remove_hotword(&mut self, word: &str, cx: &mut Context<Self>) {
+        self.hotwords.remove_word(word);
+        cx.notify();
+    }
+
+    pub(crate) fn save_hotwords(&mut self, cx: &mut Context<Self>) {
+        let effects = self.hotwords.save();
+        self.apply_effects(effects, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        HotwordState, hotword_group_is_default, hotword_load_failed, hotwords_need_save,
+        reconcile_hotword_group,
+    };
+    use oneasr_core::{HotwordGroup, HotwordStore};
+
+    #[test]
+    fn a_starred_group_only_counts_while_new_tasks_still_bind_it() {
+        let mut store = HotwordStore {
+            groups: vec![HotwordGroup {
+                id: "g1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(!hotword_group_is_default(&store, "g1"));
+
+        store.set_default_group(Some("g1"));
+        assert!(
+            !hotword_group_is_default(&store, "g1"),
+            "开关是关的老配置：新任务不绑，星标就不能显示成已点亮"
+        );
+
+        store.set_default_group_enabled(true, Some("g1"));
+        assert!(hotword_group_is_default(&store, "g1"));
+        assert!(!hotword_group_is_default(&store, "nope"));
+    }
+
+    #[test]
+    fn switching_language_drops_a_hotword_binding_it_cannot_use() {
+        let store = HotwordStore {
+            groups: vec![
+                HotwordGroup {
+                    id: "g1".into(),
+                    name: String::new(),
+                    words: String::new(),
+                    language: String::new(),
+                },
+                HotwordGroup {
+                    id: "zh".into(),
+                    name: String::new(),
+                    words: String::new(),
+                    language: "zh".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            reconcile_hotword_group(
+                &store,
+                oneasr_core::ModelId::Qwen3Asr06B,
+                "ja",
+                Some("g1".into())
+            ),
+            None
+        );
+        assert_eq!(
+            reconcile_hotword_group(
+                &store,
+                oneasr_core::ModelId::Qwen3Asr06B,
+                "zh",
+                Some("g1".into())
+            ),
+            Some("g1".into())
+        );
+
+        assert_eq!(
+            reconcile_hotword_group(
+                &store,
+                oneasr_core::ModelId::Qwen3Asr06B,
+                "en",
+                Some("g1".into())
+            ),
+            None,
+            "英文行不该保留任何热词绑定"
+        );
+        assert_eq!(
+            reconcile_hotword_group(
+                &store,
+                oneasr_core::ModelId::Qwen3Asr06B,
+                "en",
+                Some("zh".into())
+            ),
+            None,
+            "zh 组也不能挂到英文行"
+        );
+        assert_eq!(
+            reconcile_hotword_group(
+                &store,
+                oneasr_core::ModelId::Qwen3Asr06B,
+                "zh",
+                Some("zh".into())
+            ),
+            Some("zh".into())
+        );
+        assert_eq!(
+            reconcile_hotword_group(&store, oneasr_core::ModelId::Qwen3Asr06B, "en", None),
+            None
+        );
+    }
+
+    #[test]
+    fn pasting_a_list_adds_all_words_and_skips_duplicates() {
+        let (merged, added, duplicate) = HotwordState::merge_hotwords("甲", "乙,丙，丁\n甲\n");
+        assert_eq!(merged, "甲\n乙\n丙\n丁");
+        assert_eq!(added, 3);
+        assert!(duplicate, "重复词要被指出来");
+
+        let (same, added, duplicate) = HotwordState::merge_hotwords("甲", " , ，\n");
+        assert_eq!(same, "甲");
+        assert_eq!(added, 0);
+        assert!(!duplicate);
+    }
+
+    #[test]
+    fn hotword_load_failures_are_distinct_from_repairs() {
+        let mut hotwords = oneasr_core::hotword::HotwordLoadReport::default();
+        hotwords.repairs.push("renumbered g1".into());
+        assert!(!hotword_load_failed(&hotwords));
+        hotwords.read_error = Some("permission denied".into());
+        assert!(hotword_load_failed(&hotwords));
+    }
+
+    #[test]
+    fn hotword_dirty_follows_content_not_history() {
+        let saved = HotwordStore::default();
+
+        let mut added = saved.clone();
+        added.groups[0].words = "北京".to_string();
+        assert!(hotwords_need_save(&saved, &added), "加了词就该提示保存");
+
+        let mut round_trip = saved.clone();
+        round_trip.groups[0].words = "北京".to_string();
+        round_trip.groups[0].words = String::new();
+        assert!(
+            !hotwords_need_save(&saved, &round_trip),
+            "只加又删，内容没变，不该提示保存"
+        );
+
+        let mut renamed = saved.clone();
+        renamed.groups[0].name = "临时".to_string();
+        renamed.groups[0].name = String::new();
+        assert!(
+            !hotwords_need_save(&saved, &renamed),
+            "改名又改回，不该提示保存"
+        );
+
+        let mut toggled = saved.clone();
+        toggled.groups[0].language = "zh".to_string();
+        toggled.groups[0].language = String::new();
+        toggled.default_group_enabled = true;
+        toggled.default_group_enabled = false;
+        assert!(
+            !hotwords_need_save(&saved, &toggled),
+            "开关来回切回原样，不该提示保存"
+        );
+
+        let mut real = saved.clone();
+        real.groups[0].words = "上海".to_string();
+        assert!(hotwords_need_save(&saved, &real));
+    }
+
+    #[test]
+    fn hotword_state_tracks_rename_add_and_remove_cleanly() {
+        let mut hw = HotwordState::from_store(HotwordStore::default());
+        assert!(!hw.is_dirty());
+
+        hw.add_group("术语");
+        assert!(hw.is_dirty());
+        let id = hw.current_id().expect("selected");
+
+        assert!(hw.commit_rename(&id, "  医疗术语  "));
+        assert_eq!(
+            hw.current_group().map(|g| g.name.as_str()),
+            Some("医疗术语")
+        );
+
+        hw.add_words("阿司匹林, 布洛芬");
+        assert_eq!(
+            hw.current_group().map(|g| g.words.as_str()),
+            Some("阿司匹林\n布洛芬")
+        );
+
+        hw.remove_word("阿司匹林");
+        assert_eq!(hw.current_group().map(|g| g.words.as_str()), Some("布洛芬"));
+    }
+}

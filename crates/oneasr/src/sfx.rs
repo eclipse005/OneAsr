@@ -1,16 +1,3 @@
-//! UI feedback sounds with one cross-platform audio backend.
-//!
-//! The application owns the sound policy (which interaction earns a sound and
-//! how long a reminder reserves the channel). The backend only decodes the
-//! embedded WAV and hands it to the operating system's native audio output:
-//! WASAPI on Windows, CoreAudio on macOS, and ALSA on Linux (PipeWire desktop
-//! systems expose it through their ALSA compatibility layer). No temporary files
-//! or external player processes are needed.
-//!
-//! 日志语言：本文件只写英文。崩溃日志是用户贴进 issue 的素材（受众是国际社区），
-//! 而且同一条日志里已经带着英文前缀（`app/mod.rs` 的 `settings repaired:`），
-//! 中英混排更难读。面向界面的文案才走双语表（`crate::i18n`）。
-
 use std::io::Cursor;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -19,7 +6,7 @@ use rodio::cpal::traits::HostTrait;
 use rodio::stream::MixerDeviceSink;
 use rodio::{Decoder, DeviceSinkBuilder, DeviceTrait, Player};
 
-use crate::{assets::asset_bytes, crashlog};
+use crate::crashlog;
 
 const IDLE_OUTPUT_TIMEOUT: Duration = Duration::from_secs(30);
 const OUTPUT_RETRY_DELAY: Duration = Duration::from_secs(5);
@@ -27,9 +14,8 @@ const REMINDER_TAIL: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sfx {
-    /// Interaction tap: buttons, list actions, and the settings drawer.
     Click,
-    /// The run finished — one chime for the whole batch, success or failure.
+
     Reminder,
 }
 
@@ -62,7 +48,6 @@ impl Inbox {
         }
     }
 
-    /// Latest-wins mailbox: rapid clicks collapse, and a reminder always wins.
     fn submit(&self, next: Sfx) {
         let (lock, wake) = &*self.inner;
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -74,8 +59,6 @@ impl Inbox {
         wake.notify_one();
     }
 
-    /// Called by the native audio callback; keep this path allocation-light and
-    /// never do logging or filesystem I/O here.
     fn report_stream_fault(&self, message: String) {
         let (lock, wake) = &*self.inner;
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -131,12 +114,6 @@ pub fn play(kind: Sfx) {
     }
 }
 
-/// Length of an embedded PCM WAV in milliseconds, read straight from the RIFF
-/// chunks.
-///
-/// A hardcoded duration would silently rot the day the clip is re-cut; the
-/// header already knows. Returns 0 when the header is not recognised, which
-/// simply means "do not hold the channel" — never a panic, never a wrong mute.
 fn wav_duration_ms(bytes: &[u8]) -> u64 {
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return 0;
@@ -154,7 +131,6 @@ fn wav_duration_ms(bytes: &[u8]) -> u64 {
             && size >= 16
             && body.checked_add(12).is_some_and(|end| end <= bytes.len())
         {
-            // fmt layout: format(0..2) channels(2..4) sample_rate(4..8) byte_rate(8..12)
             byte_rate = u32_at(body + 8);
         } else if &bytes[pos..pos + 4] == b"data" {
             if byte_rate == 0 {
@@ -163,8 +139,7 @@ fn wav_duration_ms(bytes: &[u8]) -> u64 {
             let payload = size.min(bytes.len().saturating_sub(body));
             return payload as u64 * 1000 / byte_rate as u64;
         }
-        // Chunks are word-aligned; an odd size carries one pad byte. Checked
-        // arithmetic keeps a malformed embedded header from wrapping around.
+
         let Some(next) = body
             .checked_add(size)
             .and_then(|value| value.checked_add(size & 1))
@@ -193,13 +168,10 @@ fn asset_for(kind: Sfx) -> Option<&'static [u8]> {
         Sfx::Click => "sounds/click.wav",
         Sfx::Reminder => "sounds/reminder.wav",
     };
-    asset_bytes(path)
+    embedded_wav(path)
 }
 
-/// Owns the native output stream for the lifetime of the worker. The sink must
-/// outlive the current player; dropping it stops playback immediately.
 struct AudioOutput {
-    // Fields drop in declaration order: stop the player before the sink.
     current: Option<Player>,
     sink: MixerDeviceSink,
     device_id: rodio::cpal::DeviceId,
@@ -222,8 +194,7 @@ impl AudioOutput {
             })
             .open_sink_or_fallback()
             .map_err(|error| error.to_string())?;
-        // A normal worker shutdown is not an application error; do not print
-        // rodio's diagnostic drop message into the GUI's stderr.
+
         sink.log_on_drop(false);
         Ok(Self {
             current: None,
@@ -331,8 +302,6 @@ impl AudioWorker {
                     crashlog::log_warn(format!("sfx output device unavailable: {error}"));
                     self.outage_reported = true;
                 }
-                // A reminder is important enough to retry immediately after a
-                // normal click backoff; the worker still remains non-blocking.
             }
         }
     }
@@ -396,6 +365,14 @@ fn run_audio_worker(inbox: Inbox) {
     }
 }
 
+fn embedded_wav(path: &str) -> Option<&'static [u8]> {
+    match path {
+        "sounds/click.wav" => Some(include_bytes!("../../../assets/sounds/click.wav")),
+        "sounds/reminder.wav" => Some(include_bytes!("../../../assets/sounds/reminder.wav")),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
@@ -406,7 +383,6 @@ mod tests {
         should_suppress_click, wav_duration_ms,
     };
 
-    /// A minimal 16-bit mono PCM WAV: `frames` frames at `rate` Hz.
     fn wav(frames: u32, rate: u32) -> Vec<u8> {
         let block_align = 2u32;
         let byte_rate = rate * block_align;
@@ -417,8 +393,8 @@ mod tests {
         v.extend_from_slice(b"WAVE");
         v.extend_from_slice(b"fmt ");
         v.extend_from_slice(&16u32.to_le_bytes());
-        v.extend_from_slice(&1u16.to_le_bytes()); // PCM
-        v.extend_from_slice(&1u16.to_le_bytes()); // mono
+        v.extend_from_slice(&1u16.to_le_bytes());
+        v.extend_from_slice(&1u16.to_le_bytes());
         v.extend_from_slice(&rate.to_le_bytes());
         v.extend_from_slice(&byte_rate.to_le_bytes());
         v.extend_from_slice(&(block_align as u16).to_le_bytes());
@@ -432,7 +408,7 @@ mod tests {
     #[test]
     fn reads_duration_from_a_well_formed_header() {
         assert_eq!(wav_duration_ms(&wav(44_100, 44_100)), 1_000);
-        // The shipped reminder: 3.748 s at 44.1 kHz stereo 16-bit.
+
         assert_eq!(wav_duration_ms(&wav(165_288, 44_100)), 3_748);
     }
 
@@ -440,9 +416,9 @@ mod tests {
     fn an_unrecognised_header_never_panics_and_never_mutes() {
         assert_eq!(wav_duration_ms(&[]), 0);
         assert_eq!(wav_duration_ms(b"not a wave file at all"), 0);
-        // Truncated mid-header: stop, do not index past its end.
+
         assert_eq!(wav_duration_ms(&wav(1_000, 22_050)[..20]), 0);
-        // A data chunk whose payload was clipped still reports what is there.
+
         let full = wav(44_100, 44_100);
         let clipped = wav_duration_ms(&full[..full.len() - 20_000]);
         assert!(
@@ -460,8 +436,6 @@ mod tests {
 
     #[test]
     fn odd_sized_chunks_are_word_aligned() {
-        // A 5-byte LIST chunk sits between WAVE and fmt, padded to 6 bytes.
-        // Reading past its real size would misparse `fmt ` and return 0.
         let base = wav(22_050, 22_050);
         let mut v = Vec::new();
         v.extend_from_slice(&base[..12]);

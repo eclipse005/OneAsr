@@ -8,7 +8,13 @@
 #
 # 用法（幂等，跑几次都一样）：
 #   pwsh -File scripts/ensure-python3.ps1
-# 撤销：删掉脚本最后打印的那个 python3.cmd 即可，不改 PATH、不动注册表。
+# 撤销：删掉脚本最后打印的两个转发文件即可，不改 PATH、不动注册表。
+#
+# 为什么要两个转发（`python3.cmd` 与无扩展名的 `python3`）：cmd / PowerShell 按
+# PATHEXT 找 `.cmd`，而 git bash 不试 `.cmd` —— 它只认同名可执行脚本。只写前者时，
+# `python3 scripts/verify-i18n.py` 在 bash 里仍然落到商店别名：打印 "Python was not
+# found" 并以 9009 退出，可要是后面接了 `| tail`，退出码就被 tail 覆盖成 0，看
+# 起来像通过。那正是本仓库最忌讳的假绿。
 #
 # 选解释器的规则：按 python → py -3 的顺序试，必须能 `import tomllib`（3.11+，
 # scripts/verify-version.py 需要）。转发写成 `python %*` 这种按名字转的形式，
@@ -31,17 +37,6 @@ function Get-Python3Info([string]$exe, [string[]]$pre) {
     $ver = ($out | Where-Object { $_ -is [string] } | Select-Object -Last 1)
     if (-not $ver) { return $null }
     return $ver.Trim()
-}
-
-# 0. 已经能用就别动它（含上一次跑本脚本留下的转发）。
-$existing = Get-Command python3 -ErrorAction SilentlyContinue
-if ($existing) {
-    $ver = Get-Python3Info 'python3' @()
-    if ($ver) {
-        Write-Output "python3 已可用：$ver（$($existing.Source)），不需要处理。"
-        exit 0
-    }
-    Write-Output "python3 指向 $($existing.Source)，但它跑不起来（多半是商店别名），继续找真正的解释器。"
 }
 
 # 1. 找一个 3.11+ 的解释器。tomllib 从 3.11 才有，缺了它版本门禁会直接失败。
@@ -70,28 +65,47 @@ foreach ($cmd in @('python', 'py')) {
     if ($found -and $found.Source) { $dir = Split-Path -Parent $found.Source; break }
 }
 if (-not $dir) { $dir = Split-Path -Parent ((Get-Command python).Source) }
-$shim = Join-Path $dir 'python3.cmd'
-$content = "@echo off`r`n$($candidate.Forward) %*`r`n"
 
-if (Test-Path $shim) {
-    $old = [IO.File]::ReadAllText($shim)
-    if ($old -eq $content) {
-        Write-Output "转发已存在且内容一致：$shim"
-    } else {
-        $bak = "$shim.bak-$([DateTime]::Now.ToString('yyyyMMddHHmmss'))"
-        Move-Item $shim $bak
-        [IO.File]::WriteAllText($shim, $content, (New-Object Text.UTF8Encoding($false)))
-        Write-Output "已覆盖原有 $shim（旧文件备份到 $bak）"
+function Write-Shim([string]$path, [string]$content) {
+    if (Test-Path $path) {
+        $old = [IO.File]::ReadAllText($path)
+        if ($old -eq $content) {
+            Write-Output "转发已存在且内容一致：$path"
+            return
+        }
+        $bak = "$path.bak-$([DateTime]::Now.ToString('yyyyMMddHHmmss'))"
+        Move-Item $path $bak
+        [IO.File]::WriteAllText($path, $content, (New-Object Text.UTF8Encoding($false)))
+        Write-Output "已覆盖原有 $path（旧文件备份到 $bak）"
+        return
     }
-} else {
-    [IO.File]::WriteAllText($shim, $content, (New-Object Text.UTF8Encoding($false)))
-    Write-Output "已写入转发：$shim"
+    [IO.File]::WriteAllText($path, $content, (New-Object Text.UTF8Encoding($false)))
+    Write-Output "已写入转发：$path"
 }
 
-# 3. 用一个新进程验证（当前进程可能缓存了"python3 不存在"）。
+$shim = Join-Path $dir 'python3.cmd'
+Write-Shim $shim "@echo off`r`n$($candidate.Forward) %*`r`n"
+
+# git bash 不试 .cmd，得另放一个带 shebang、无扩展名的脚本；LF 行尾，不带 BOM。
+$shimSh = Join-Path $dir 'python3'
+Write-Shim $shimSh "#!/bin/sh`nexec $($candidate.Forward) `"`$@`"`n"
+
+# 3. 各用一个新进程验证（当前进程可能缓存了"python3 不存在"）。
 $check = & cmd.exe /c 'python3 --version' 2>&1
 if ($LASTEXITCODE -ne 0) {
-    throw "转发写好了但 python3 仍然跑不通，检查 $shim 的内容：$check"
+    throw "转发写好了但 cmd 里 python3 仍然跑不通，检查 $shim 的内容：$check"
 }
-Write-Output "python3 现在可用：$check"
-Write-Output "撤销：Remove-Item '$shim'"
+Write-Output "cmd / PowerShell 里的 python3：$check"
+
+$bash = Get-Command bash -ErrorAction SilentlyContinue
+if ($bash) {
+    $checkSh = & $bash.Source -c 'python3 --version' 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "转发写好了但 bash 里 python3 仍然跑不通，检查 $shimSh 的内容：$checkSh"
+    }
+    Write-Output "bash 里的 python3：$checkSh"
+} else {
+    Write-Output '本机没有 bash，跳过 git bash 那一侧的验证。'
+}
+
+Write-Output "现在可用。撤销：Remove-Item '$shim'; Remove-Item '$shimSh'"

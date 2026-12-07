@@ -1,8 +1,6 @@
-//! OS shell helpers: show a file in the system file manager.
-
 use oneasr_core::i18n::{UiLang, ui_lang};
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
@@ -13,23 +11,87 @@ fn parent_dir(file: &Path) -> Option<PathBuf> {
 }
 
 pub fn open_containing_folder(file: &Path) -> Result<(), String> {
-    if file.exists() {
-        let target = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
-        return launch(reveal_plan(host(), &target));
+    if !file.exists() {
+        return match parent_dir(file) {
+            Some(parent) => open_dir(&parent),
+            None => Err(file_not_found(&file.display().to_string())),
+        };
     }
-    match parent_dir(file) {
-        Some(parent) => launch(open_dir_plan(host(), &parent)),
-        None => Err(file_not_found(&file.display().to_string())),
+    let target = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+    launch(reveal_plan(host(), &target), open_folder_failed)
+}
+
+pub fn open_path(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err(file_not_found(&path.display().to_string()));
+    }
+    launch(open_target_plan(host(), path.as_os_str()), open_failed)
+}
+
+pub fn open_dir(dir: &Path) -> Result<(), String> {
+    if !dir.exists() {
+        return Err(folder_not_found(&dir.display().to_string()));
+    }
+    launch(open_dir_plan(host(), dir), open_folder_failed)
+}
+
+pub fn open_url(url: &str) -> Result<(), String> {
+    match url_open_plan(host(), url) {
+        UrlPlan::Shell(target) => shell_execute(&target),
+        UrlPlan::Command(plan) => launch(plan, open_failed),
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UrlPlan {
+    Shell(String),
+    Command(Vec<Vec<OsString>>),
+}
+
+fn url_open_plan(platform: Platform, url: &str) -> UrlPlan {
+    match platform {
+        Platform::Windows => UrlPlan::Shell(url.to_owned()),
+        Platform::MacOs | Platform::Linux => {
+            UrlPlan::Command(open_target_plan(platform, OsStr::new(url)))
+        }
+    }
+}
+
+#[cfg(windows)]
+fn shell_execute(url: &str) -> Result<(), String> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{HSTRING, w};
+
+    let opened = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(url),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    if opened.0 as isize <= 32 {
+        Err(open_failed(&std::io::Error::last_os_error()))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn shell_execute(url: &str) -> Result<(), String> {
+    launch(open_target_plan(host(), OsStr::new(url)), open_failed)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Platform {
     Windows,
     MacOs,
     Linux,
 }
 
-// cfg! 是编译期常量，三个变体都真的被构造过，`-D warnings` 下不会报 dead_code。
 fn host() -> Platform {
     if cfg!(windows) {
         Platform::Windows
@@ -46,7 +108,6 @@ fn reveal_plan(platform: Platform, file: &Path) -> Vec<Vec<OsString>> {
             "explorer",
             [format!("/select,\"{}\"", file.display()).into()],
         )],
-        // `open -R` 选中文件本身；Finder 不认就退回打开所在目录。
         Platform::MacOs => {
             let mut plan = vec![command(
                 "/usr/bin/open",
@@ -57,7 +118,6 @@ fn reveal_plan(platform: Platform, file: &Path) -> Vec<Vec<OsString>> {
             }
             plan
         }
-        // Linux 没有可移植的「选中」，打开目录即可。
         Platform::Linux => match parent_dir(file) {
             Some(parent) => open_dir_plan(Platform::Linux, &parent),
             None => Vec::new(),
@@ -80,31 +140,45 @@ fn open_dir_plan(platform: Platform, dir: &Path) -> Vec<Vec<OsString>> {
     }
 }
 
+fn open_target_plan(platform: Platform, target: &OsStr) -> Vec<Vec<OsString>> {
+    let target = target.to_owned();
+    match platform {
+        Platform::Windows => vec![command(
+            "explorer",
+            [format!("\"{}\"", target.to_string_lossy()).into()],
+        )],
+        Platform::MacOs => vec![command("/usr/bin/open", [target])],
+        Platform::Linux => vec![
+            command("xdg-open", [target.clone()]),
+            command("gio", [OsString::from("open"), target]),
+        ],
+    }
+}
+
 fn command(program: &str, args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
     std::iter::once(OsString::from(program))
         .chain(args)
         .collect()
 }
 
-fn launch(mut plan: Vec<Vec<OsString>>) -> Result<(), String> {
+fn launch(mut plan: Vec<Vec<OsString>>, fail: fn(&std::io::Error) -> String) -> Result<(), String> {
     if plan.is_empty() {
         return Err(resolve_output_failed());
     }
     let first = plan.remove(0);
     match spawn(&first) {
         Ok(child) => {
-            watch(child, first, plan);
+            watch(child, first, plan, fail);
             Ok(())
         }
-        // 只有「没这个命令」值得换下一个候选。
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if plan.is_empty() {
-                Err(open_folder_failed(&e))
+                Err(fail(&e))
             } else {
-                launch(plan)
+                launch(plan, fail)
             }
         }
-        Err(e) => Err(open_folder_failed(&e)),
+        Err(e) => Err(fail(&e)),
     }
 }
 
@@ -124,13 +198,22 @@ fn spawn(argv: &[OsString]) -> std::io::Result<Child> {
 }
 
 #[cfg(windows)]
-fn watch(child: Child, _argv: Vec<OsString>, _rest: Vec<Vec<OsString>>) {
-    // explorer.exe 成功也返回 1，退出码在这里没有含义。
+fn watch(
+    child: Child,
+    _argv: Vec<OsString>,
+    _rest: Vec<Vec<OsString>>,
+    _fail: fn(&std::io::Error) -> String,
+) {
     drop(child);
 }
 
 #[cfg(not(windows))]
-fn watch(mut child: Child, argv: Vec<OsString>, rest: Vec<Vec<OsString>>) {
+fn watch(
+    mut child: Child,
+    argv: Vec<OsString>,
+    rest: Vec<Vec<OsString>>,
+    fail: fn(&std::io::Error) -> String,
+) {
     std::thread::spawn(move || {
         let line = describe(&argv);
         match child.wait() {
@@ -140,7 +223,7 @@ fn watch(mut child: Child, argv: Vec<OsString>, rest: Vec<Vec<OsString>>) {
                 if rest.is_empty() {
                     return;
                 }
-                if let Err(e) = launch(rest) {
+                if let Err(e) = launch(rest, fail) {
                     crate::crashlog::log_warn(format!("{line} fallback failed: {e}"));
                 }
             }
@@ -163,10 +246,24 @@ fn file_not_found(path: &str) -> String {
     }
 }
 
+fn folder_not_found(path: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("文件夹不存在: {path}"),
+        UiLang::En => format!("Folder not found: {path}"),
+    }
+}
+
 fn resolve_output_failed() -> String {
     match ui_lang() {
         UiLang::Zh => "无法解析输出目录".into(),
         UiLang::En => "Cannot resolve the output folder".into(),
+    }
+}
+
+fn open_failed(e: &std::io::Error) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("无法打开文件: {e}"),
+        UiLang::En => format!("Failed to open the file: {e}"),
     }
 }
 
@@ -177,44 +274,106 @@ fn open_folder_failed(e: &std::io::Error) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloseAction {
+    ToTray,
+
+    Quit,
+}
+
+pub(crate) fn close_action(close_to_tray: bool) -> CloseAction {
+    if close_to_tray {
+        CloseAction::ToTray
+    } else {
+        CloseAction::Quit
+    }
+}
+
+#[cfg(windows)]
+pub fn hide_window(window: &gpui_kit::Window) {
+    let Some(hwnd) = win32_hwnd(window) else {
+        crate::crashlog::log_warn("hide_window: no Win32 handle; minimized instead");
+        window.minimize_window();
+        return;
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindowAsync};
+    let _ = unsafe { ShowWindowAsync(hwnd, SW_HIDE) };
+}
+
+#[cfg(windows)]
+pub fn restore_window(window: &gpui_kit::Window) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW, ShowWindowAsync,
+    };
+    let Some(hwnd) = win32_hwnd(window) else {
+        window.activate_window();
+        return;
+    };
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        let _ = unsafe { ShowWindowAsync(hwnd, SW_SHOW) };
+    } else if unsafe { IsIconic(hwnd) }.as_bool() {
+        let _ = unsafe { ShowWindowAsync(hwnd, SW_RESTORE) };
+    }
+    window.activate_window();
+}
+
+#[cfg(windows)]
+fn win32_hwnd(window: &gpui_kit::Window) -> Option<windows::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(win32) => Some(HWND(win32.hwnd.get() as *mut core::ffi::c_void)),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+pub fn hide_window(window: &gpui_kit::Window) {
+    window.minimize_window();
+}
+
+#[cfg(not(windows))]
+pub fn restore_window(window: &gpui_kit::Window) {
+    window.activate_window();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample() -> PathBuf {
-        std::env::temp_dir().join("oneasr-shell").join("clip.srt")
-    }
-
-    fn render(plan: &[Vec<OsString>]) -> Vec<Vec<String>> {
-        plan.iter()
-            .map(|argv| {
-                argv.iter()
-                    .map(|arg| arg.to_string_lossy().into_owned())
-                    .collect()
-            })
-            .collect()
+    #[test]
+    fn close_to_tray_keeps_running_instead_of_quitting() {
+        assert_eq!(close_action(true), CloseAction::ToTray);
+        assert_eq!(close_action(false), CloseAction::Quit);
     }
 
     #[test]
-    fn macos_reveals_the_file_in_finder() {
+    fn macos_reveals_in_finder_and_opens_natively() {
         let file = sample();
+        let shown = file.display().to_string();
         let parent = file.parent().unwrap().display().to_string();
         let plan = render(&reveal_plan(Platform::MacOs, &file));
-        assert_eq!(
-            plan[0],
-            ["/usr/bin/open", "-R", file.display().to_string().as_str()]
-        );
+        assert_eq!(plan[0], ["/usr/bin/open", "-R", shown.as_str()]);
         assert_eq!(plan[1], ["/usr/bin/open", parent.as_str()]);
         assert!(plan.iter().flatten().all(|arg| arg != "xdg-open"));
+        let opened = render(&open_target_plan(Platform::MacOs, file.as_os_str()));
+        assert_eq!(opened[0], ["/usr/bin/open", shown.as_str()]);
     }
 
     #[test]
-    fn linux_reveal_opens_the_containing_folder_with_a_fallback() {
+    fn linux_falls_back_from_xdg_open_to_gio() {
         let file = sample();
         let parent = file.parent().unwrap().display().to_string();
         let plan = render(&reveal_plan(Platform::Linux, &file));
         assert_eq!(plan[0], ["xdg-open", parent.as_str()]);
         assert_eq!(plan[1], ["gio", "open", parent.as_str()]);
+        let opened = render(&open_target_plan(Platform::Linux, file.as_os_str()));
+        assert_eq!(
+            opened[1],
+            ["gio", "open", file.display().to_string().as_str()]
+        );
     }
 
     #[test]
@@ -232,6 +391,52 @@ mod tests {
     }
 
     #[test]
+    fn windows_hands_long_urls_to_the_shell_not_to_explorer() {
+        let url = long_url();
+        assert!(
+            url.len() > 259,
+            "样本必须超过 explorer 的截断点：{}",
+            url.len()
+        );
+        assert_eq!(
+            url_open_plan(Platform::Windows, &url),
+            UrlPlan::Shell(url.clone()),
+            "Windows 必须把 URL 原样交给 ShellExecuteW"
+        );
+    }
+
+    #[test]
+    fn macos_and_linux_pass_the_whole_url_as_a_single_argument() {
+        let url = long_url();
+        for (platform, program) in [
+            (Platform::MacOs, "/usr/bin/open"),
+            (Platform::Linux, "xdg-open"),
+        ] {
+            let UrlPlan::Command(plan) = url_open_plan(platform, &url) else {
+                panic!("{platform:?} 应该走命令行");
+            };
+            assert_eq!(plan[0][0], program, "{platform:?} 的第一个候选");
+            assert_eq!(
+                plan[0].last(),
+                Some(&OsString::from(url.clone())),
+                "{platform:?} 必须收到完整 URL"
+            );
+            assert!(
+                plan.iter().flatten().all(|arg| arg != "explorer"),
+                "{platform:?} 不该调用 explorer"
+            );
+        }
+    }
+
+    fn long_url() -> String {
+        let mut url = String::from("https://github.com/eclipse005/OneAsr/issues/new?title=t&body=");
+        while url.len() < 1800 {
+            url.push_str("%E4%B8%AD");
+        }
+        url
+    }
+
+    #[test]
     fn open_dir_uses_the_platform_opener() {
         let dir = sample();
         assert_eq!(
@@ -246,5 +451,19 @@ mod tests {
             render(&open_dir_plan(Platform::Linux, &dir))[0][0],
             "xdg-open"
         );
+    }
+
+    fn sample() -> PathBuf {
+        std::env::temp_dir().join("oneasr-shell").join("clip.srt")
+    }
+
+    fn render(plan: &[Vec<OsString>]) -> Vec<Vec<String>> {
+        plan.iter()
+            .map(|argv| {
+                argv.iter()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect()
+            })
+            .collect()
     }
 }

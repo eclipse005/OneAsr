@@ -1,19 +1,5 @@
-//! Aligning corrected text back onto ASR word timestamps.
-//!
-//! The text may have been edited (LLM correction), so this walks both sides and
-//! re-attaches the original timings wherever the words still match.
-
 use super::segmenter::WordToken;
 
-/// Align full text (possibly corrected by LLM) back onto ASR word timestamps.
-///
-/// Strategy:
-/// - Character-level matching on alphanumeric-only cleaned strings.
-/// - For each matched word, attach trailing punctuation from the original full text.
-/// - If source text between two matched words contains skipped words, attach their
-///   punctuation to the previous matched word instead of dropping it.
-/// - Keep original word timestamp for the attached punctuation.
-/// - If matching quality is too low (< 50%), fallback to original timestamps.
 pub fn align_text_to_timestamps(full_text: &str, word_timestamps: &[WordToken]) -> Vec<WordToken> {
     if full_text.is_empty() || word_timestamps.is_empty() {
         return Vec::new();
@@ -51,9 +37,6 @@ pub fn align_text_to_timestamps(full_text: &str, word_timestamps: &[WordToken]) 
     let mut last_attached_original_end = 0usize;
 
     while word_idx < word_timestamps.len() && clean_pos < clean_chars.len() {
-        // The match-quality floor (<50%) is known up front: if the best
-        // possible outcome can no longer clear it, stop before spending
-        // another O(text) scan per remaining word.
         if (matched + (total - word_idx)) * 2 < total {
             return word_timestamps.to_vec();
         }
@@ -295,7 +278,6 @@ mod tests {
 
     #[test]
     fn ignore_case_does_not_truncate_case_folding() {
-        // Turkish İ lowercases to i + combining dot; ASCII I lowercases to i.
         assert!(!eq_ignore_case_chars(&['I'], &['İ']));
         assert!(eq_ignore_case_chars(&['A'], &['a']));
     }

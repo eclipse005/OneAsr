@@ -1,27 +1,3 @@
-//! User-visible error log under the install / portable root.
-//!
-//! Path: `{app_root}/oneasr-error.log` (same folder as `oneasr.exe` layout root —
-//! the directory that contains `bin/ffmpeg`, else the exe directory).
-//!
-//! If that directory is not writable (e.g. installed to `/opt/OneAsr` or
-//! `C:\Program Files`, where model downloads fail with `拒绝访问 (os error 5)`
-//! too), entries fall back to the **data directory** — the same single resolver
-//! the models and settings use (`oneasr_core::paths`) — and, when that is the
-//! app root itself (portable layout) or cannot be located at all, to the OS temp
-//! dir. A log is never worth rejecting, unlike the multi-GB weights the
-//! data-directory policy refuses to put in `%TEMP%`.
-//!
-//! **Privacy**: the user's home prefix is rewritten to `~` before writing
-//! (users paste this file into public issues); media file names are kept.
-//! 正常启动与成功任务的过程信息不会写入错误日志。
-//!
-//! Captures:
-//! - Rust panics (process may still exit; user can open the log after restart)
-//! - Explicit app errors via [`log_error`] / [`log_warn`]
-//! - 任务临时记录只会在失败或进程中断后并入错误日志
-//!
-//! GPU driver hard-crashes may leave no Rust stack — Event Viewer still needed then.
-
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -29,29 +5,17 @@ use std::sync::{Mutex, OnceLock};
 
 use oneasr_core::model::resolve_app_root_dir;
 
-/// Max size before rotating to `oneasr-error.log.old`.
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 
-/// File name in both the primary and the fallback location.
 const LOG_FILE_NAME: &str = "oneasr-error.log";
 const TASK_JOURNAL_PREFIX: &str = "oneasr-task-";
 const TASK_JOURNAL_SUFFIX: &str = ".pending";
 
-/// 成功任务留下的**唯一一份**过程记录，每次滚动覆盖。
-///
-/// 成功与失败的区别是「报没报出来」，而不是「有没有问题」：识别只覆盖了半条
-/// 音轨、后半段全部返回空文本，这类事故是**静默完成**的——错误日志里一个字都
-/// 没有（见文件顶部）。于是「完成后内容缺失」的报告只剩这里能拿证据：
-/// `converted:` 的实际时长、`plan:` 的分块、每块的 span 与字数都在里面。
-/// 固定名字、下次任务覆盖：留证据，但不像按任务命名那样越积越多。
 const LAST_JOURNAL_NAME: &str = "oneasr-task-last.log";
 
-/// `ONEASR_KEEP_JOURNAL=1` 给**这一趟**成功任务另存一份 `.log`（按任务留档）。
-/// 默认 off：成功任务只滚动覆盖 [`LAST_JOURNAL_NAME`]，不按任务累积。
 fn keep_journal() -> bool {
     std::env::var_os("ONEASR_KEEP_JOURNAL").is_some_and(|v| !v.is_empty() && v != "0")
 }
-
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 static SESSION_CONTEXT: OnceLock<Mutex<SessionContext>> = OnceLock::new();
 
@@ -71,7 +35,6 @@ fn lock_session_context() -> std::sync::MutexGuard<'static, SessionContext> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
-/// 先把上下文留在内存里，等出现问题时再写入错误日志。
 pub fn set_session_context(section: &str, details: impl AsRef<str>) {
     let mut context = lock_session_context();
     if !context.text.is_empty() {
@@ -98,9 +61,6 @@ fn append_problem(level: &str, msg: &str) -> std::io::Result<PathBuf> {
     result
 }
 
-/// 当前 ASR 任务的临时记录。成功时滚成一份日志（默认 [`LAST_JOURNAL_NAME`]，
-/// `ONEASR_KEEP_JOURNAL=1` 时按任务另存）；失败/进程中断时先并入错误日志，
-/// 同一个「最近一份」也照样滚过去，所以它总是**最近一次**任务的过程记录。
 pub struct TaskJournal {
     path: PathBuf,
     file: Option<File>,
@@ -126,7 +86,6 @@ impl TaskJournal {
             .read(true)
             .write(true)
             .open(&path)?;
-        // PID 文件名避免进程间重名；文件锁可区分已退出的旧任务和仍在运行的实例。
         file.try_lock()
             .map_err(|error| std::io::Error::other(error.to_string()))?;
         file.set_len(0)?;
@@ -166,7 +125,6 @@ impl TaskJournal {
         let per_task = keep_journal();
         match self.finish(per_task) {
             Ok(path) => {
-                // 滚动的那一份不写 INFO：成功任务不该往错误日志里加字。
                 if per_task {
                     log_info(format!("task journal kept: {}", path.display()));
                 }
@@ -175,28 +133,25 @@ impl TaskJournal {
         }
     }
 
-    /// 成功收尾：`keep_per_task` 为真时按任务另存 `.log`，否则滚动覆盖
-    /// [`LAST_JOURNAL_NAME`]。写成功标记失败不改变结局。
     fn finish(mut self, keep_per_task: bool) -> std::io::Result<PathBuf> {
-        // 若写入成功标记后清理被中断，恢复时只删除记录，不报成任务崩溃。
         let _ = self.record("task completed successfully");
         let kept = if keep_per_task {
             self.path.with_extension("log")
         } else {
-            self.path.with_file_name(LAST_JOURNAL_NAME)
+            rolling_path(&self.path)
         };
         self.keep_as(kept)
     }
 
-    /// 关闭文件句柄后把 `.pending` 改名成 `kept`；同名旧文件先删掉。
-    fn keep_as(mut self, kept: PathBuf) -> std::io::Result<PathBuf> {
-        drop(self.file.take());
-        let _ = fs::remove_file(&kept);
-        fs::rename(&self.path, &kept)?;
-        Ok(kept)
+    pub fn promote_failure(self, summary: &str) -> std::io::Result<()> {
+        self.promote_failure_with(summary, |body| append_problem("ERROR", body))
     }
 
-    pub fn promote_failure(mut self, summary: &str) -> std::io::Result<()> {
+    fn promote_failure_with(
+        mut self,
+        summary: &str,
+        append: impl FnOnce(&str) -> std::io::Result<PathBuf>,
+    ) -> std::io::Result<()> {
         self.record(summary)?;
         let mut contents = String::new();
         if let Some(file) = self.file.as_mut() {
@@ -204,16 +159,10 @@ impl TaskJournal {
             file.seek(SeekFrom::Start(0))?;
             file.read_to_string(&mut contents)?;
         }
-        let result = append_problem(
-            "ERROR",
-            &format!("task failed; promoted task journal:\n{contents}"),
-        );
+        let result = append(&format!("task failed; promoted task journal:\n{contents}"));
         match result {
             Ok(_) => {
-                // 失败的那份也滚到同一个「最近一份」上：错误日志里已经有全文，
-                // 但「反馈问题」读的是这个文件——留着一份旧的成功任务在那里，
-                // 会让报障自带的日志和问题对不上。
-                let kept = self.path.with_file_name(LAST_JOURNAL_NAME);
+                let kept = rolling_path(&self.path);
                 let _ = self.keep_as(kept);
                 Ok(())
             }
@@ -221,11 +170,22 @@ impl TaskJournal {
         }
     }
 
+    fn keep_as(mut self, kept: PathBuf) -> std::io::Result<PathBuf> {
+        drop(self.file.take());
+        let _ = fs::remove_file(&kept);
+        fs::rename(&self.path, &kept)?;
+        Ok(kept)
+    }
+
     fn remove_file(self) {
         let Self { path, file } = self;
         drop(file);
         let _ = fs::remove_file(path);
     }
+}
+
+fn rolling_path(journal_path: &Path) -> PathBuf {
+    journal_path.with_file_name(LAST_JOURNAL_NAME)
 }
 
 pub fn recover_interrupted_task_journals() {
@@ -244,7 +204,6 @@ pub fn recover_interrupted_task_journals() {
         let Ok(mut file) = OpenOptions::new().read(true).write(true).open(&path) else {
             continue;
         };
-        // 仍在运行的 OneAsr 会持有文件锁；只有已解锁的记录才按中断任务处理。
         if file.try_lock().is_err() {
             continue;
         }
@@ -270,22 +229,12 @@ pub fn recover_interrupted_task_journals() {
     }
 }
 
-/// `{app_root}/oneasr-error.log`.
-///
-/// Resolved once per process: `resolve_app_root_dir` walks the filesystem
-/// (up to ~16 stat calls) and would otherwise run on every log line.
 pub fn log_path() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
     PATH.get_or_init(|| resolve_app_root_dir().join(LOG_FILE_NAME))
         .clone()
 }
 
-/// Fallback when `{app_root}` is not writable: the data directory
-/// (`%LOCALAPPDATA%\OneAsr` / `$XDG_DATA_HOME/oneasr` / …) — the **one** place
-/// that decides where user data lives — and, when that is the app root itself
-/// (portable layout: its failure is the app root's failure) or cannot be
-/// located at all, the OS temp dir. A log is never worth rejecting, unlike the
-/// multi-GB weights the data-directory policy refuses to put in `%TEMP%`.
 fn fallback_log_path() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
     PATH.get_or_init(|| {
@@ -300,11 +249,6 @@ fn fallback_log_path() -> PathBuf {
     .clone()
 }
 
-/// 安装目录那份日志此刻是否真的写得进去。
-///
-/// 探测的正是 [`write_entry`] 需要的那几件事（父目录建得出来、文件能以追加
-/// 方式打开），所以"横幅里写的路径"与"条目实际落到的路径"用的是**同一个判据**，
-/// 不另写一套。探测会顺手创建空文件——`write_entry` 本来也会。
 fn primary_accepts_writes(path: &Path) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -313,7 +257,6 @@ fn primary_accepts_writes(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Install panic hook early in `main`. Chains the previous hook (debug console).
 pub fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -330,8 +273,7 @@ pub fn install_panic_hook() {
         };
         let thread = std::thread::current();
         let name = thread.name().unwrap_or("<unnamed>");
-        // 强制抓取回溯，Release 下即使没有设置 `RUST_BACKTRACE` 也尽量保留调用栈。
-        // 只在 panic 时执行，额外开销不会进入正常任务路径。
+
         let backtrace = std::backtrace::Backtrace::force_capture();
         let body = format!(
             "PANIC thread={name}\n  location: {location}\n  message: {payload}\n  backtrace:\n{backtrace}"
@@ -341,7 +283,6 @@ pub fn install_panic_hook() {
     }));
 }
 
-/// 会话信息先保存在内存中，只有出现问题时才写入日志。
 pub fn log_session_start() {
     let ver = env!("CARGO_PKG_VERSION");
     let exe = std::env::current_exe()
@@ -366,37 +307,19 @@ pub fn log_session_start() {
     );
 }
 
-/// Font probe result (after GPUI text system is up).
-pub fn log_font_plan(report: &str) {
-    set_session_context("font plan", report);
-}
-
-pub fn log_error(msg: impl AsRef<str>) {
-    let _ = append_problem("ERROR", msg.as_ref());
-}
-
 pub fn log_warn(msg: impl AsRef<str>) {
     let _ = append_problem("WARN", msg.as_ref());
 }
 
-/// Opt-in diagnostic only. Normal success paths never call this: the error log
-/// is for problems, and a kept task journal is the one exception the user
-/// explicitly asked for with `ONEASR_KEEP_JOURNAL=1`.
 pub fn log_info(msg: impl AsRef<str>) {
     let _ = append_problem("INFO", msg.as_ref());
 }
 
-/// Local wall-clock stamp formatted as `YYYY-MM-DD HH:MM:SS.mmm`.
-///
-/// Uses the OS local time so log timestamps line up with what the user sees in
-/// Explorer mtime / Event Viewer. `GetLocalTime` is always available on the
-/// Win10+ targets OneAsr supports.
 #[cfg(windows)]
 fn stamp() -> String {
     use windows::Win32::Foundation::SYSTEMTIME;
     use windows::Win32::System::SystemInformation::GetLocalTime;
-    // SAFETY: `GetLocalTime` reads the OS clock into a fresh `SYSTEMTIME` (POD).
-    // No preconditions, no out-params held across the call.
+
     let st: SYSTEMTIME = unsafe { GetLocalTime() };
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
@@ -406,7 +329,6 @@ fn stamp() -> String {
 
 #[cfg(not(windows))]
 fn stamp() -> String {
-    // Non-Windows builds are dev-only; UTC epoch seconds is fine.
     use std::time::{SystemTime, UNIX_EPOCH};
     let d = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -414,47 +336,7 @@ fn stamp() -> String {
     format!("{}.{:03}", d.as_secs(), d.subsec_millis())
 }
 
-/// Local calendar day as `YYYY-MM-DD`, for the stats ledger.
-///
-/// The ledger records the day, not the clock — but it must be the *local* day
-/// the user is living in, resolved **at append time** so records stay correct
-/// across DST changes (recomputing later from a UTC stamp would need the offset
-/// history). Kept beside [`stamp`] so both read the same OS clock.
-#[cfg(windows)]
-pub fn local_day_ymd() -> String {
-    use windows::Win32::Foundation::SYSTEMTIME;
-    use windows::Win32::System::SystemInformation::GetLocalTime;
-    // SAFETY: same contract as `stamp` — writes the OS clock into a fresh POD.
-    let st: SYSTEMTIME = unsafe { GetLocalTime() };
-    format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay)
-}
-
-#[cfg(not(windows))]
-pub fn local_day_ymd() -> String {
-    // Dev-only path: the UTC day, derived through the ledger's own calendar
-    // helpers so no extra dependency is pulled in.
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let days = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| (d.as_secs() / 86_400) as i64)
-        .unwrap_or(0);
-    oneasr_core::stats::shift_days("1970-01-01", days).unwrap_or_else(|| "1970-01-01".into())
-}
-
-/// Write one entry; returns the path it actually landed on.
-///
-/// Primary path first — probed with [`primary_accepts_writes`], the same check
-/// the session banner uses, so the banner's `log:` line and this write agree —
-/// then on failure the data-directory fallback, with a WARN marker prepended
-/// there naming the primary path + error, so the fallback file is
-/// self-explanatory when support asks for it.
-///
-/// Every entry is redacted first (home prefix → `~`): the log is local and
-/// never uploaded, but users paste it into public issues.
 fn append_raw(level: &str, msg: &str) -> std::io::Result<PathBuf> {
-    // Poison only happens if a writer panicked mid-line; keep logging through it
-    // (a crash log that goes silent is worse than a slightly racy one) but warn
-    // once on stderr so it isn't completely invisible.
     let _guard = match WRITE_LOCK.lock() {
         Ok(g) => g,
         Err(e) => {
@@ -468,8 +350,7 @@ fn append_raw(level: &str, msg: &str) -> std::io::Result<PathBuf> {
 
     let msg = oneasr_core::paths::redact_home(msg);
     let primary = log_path();
-    // 落点判定只此一处（`primary_accepts_writes` 也是会话横幅用的那个判据）：
-    // 探测不过就直接写兜底；探测过了仍写失败（磁盘满、权限恰好被改）也还是退兜底。
+
     match primary_accepts_writes(&primary) {
         Ok(()) => match write_entry(&primary, level, &msg) {
             Ok(()) => Ok(primary),
@@ -479,8 +360,6 @@ fn append_raw(level: &str, msg: &str) -> std::io::Result<PathBuf> {
     }
 }
 
-/// 安装目录写不了时把条目落进 [`fallback_log_path`]：每个会话先写一条 WARN
-/// 标记说明退到这里的原委，兜底文件因此自己解释得清，support 拿到它不必再猜。
 fn write_fallback(
     primary: PathBuf,
     primary_err: std::io::Error,
@@ -488,13 +367,11 @@ fn write_fallback(
     msg: &str,
 ) -> std::io::Result<PathBuf> {
     let fallback = fallback_log_path();
-    // Same place twice: retrying cannot succeed, and the WARN marker
-    // would be written into the file it is complaining about.
+
     if fallback == primary {
         return Err(primary_err);
     }
-    // One marker per session, not one per entry — the fallback file
-    // would otherwise drown in repeated WARN headers.
+
     static MARKED: std::sync::Once = std::sync::Once::new();
     MARKED.call_once(|| {
         let marker = format!(
@@ -542,7 +419,6 @@ mod tests {
     use super::{TaskJournal, stamp, write_entry};
     use std::fs;
 
-    /// Windows uses a local calendar timestamp with millisecond precision.
     #[cfg(windows)]
     #[test]
     fn stamp_matches_log_format() {
@@ -560,7 +436,6 @@ mod tests {
         }
     }
 
-    /// Non-Windows builds use the documented Unix-seconds timestamp format.
     #[cfg(not(windows))]
     #[test]
     fn epoch_stamp_matches_log_format() {
@@ -578,8 +453,6 @@ mod tests {
         );
     }
 
-    /// Entries append (headers accumulate) and missing parents are created —
-    /// the fallback path relies on both.
     #[test]
     fn write_entry_appends_and_creates_parents() {
         let dir = std::env::temp_dir().join(format!("oneasr-crashlog-test-{}", std::process::id()));
@@ -597,21 +470,18 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// 探测判据必须与真正写日志一致：父目录可建 → 通过且真写得进去；
-    /// 父路径是个文件（不是目录）→ 必须判为不可写，别把横幅指向一个假文件。
     #[test]
     fn primary_probe_matches_write_entry() {
         let dir =
             std::env::temp_dir().join(format!("oneasr-crashlog-probe-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("nested").join("probe.log");
-        // 父目录还不存在：探测顺手建出来，并判定可写。
+
         super::primary_accepts_writes(&path).expect("nested parent must be creatable");
-        // 探测说行，"落点判定"就该真的写得进去（横幅与实际写入不分家）。
+
         super::write_entry(&path, "INFO", "probe").unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains("probe"));
 
-        // 父路径是个普通文件：连父目录都建不出来，必须失败。
         let blocker = dir.join("blocker");
         fs::write(&blocker, b"x").unwrap();
         assert!(
@@ -622,9 +492,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// 成功任务的临时过程记录必须变成**唯一一份**滚动日志：
-    /// 「完成但内容缺失」这类事故只在它里面留下线索（错误日志一片空白），
-    /// 而它自身不能越积越多。
     #[test]
     fn successful_task_journal_becomes_the_single_rolling_log() {
         let dir =
@@ -649,7 +516,6 @@ mod tests {
         assert!(text.contains("chunks=49"), "{text}");
         assert!(text.contains("task completed successfully"), "{text}");
 
-        // 第二次成功任务覆盖它，而不是再留一份。
         let next = TaskJournal::begin_at(path.clone(), "task-test", "file: other.wav")
             .expect("temp journal should open");
         next.finish(false).expect("successful finish");
@@ -670,11 +536,10 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// `ONEASR_KEEP_JOURNAL` path: a successful journal survives as `.log`.
     #[test]
-    fn kept_task_journal_survives() {
+    fn keep_journal_flag_saves_one_file_per_task() {
         let dir =
-            std::env::temp_dir().join(format!("oneasr-task-kept-test-{}", std::process::id()));
+            std::env::temp_dir().join(format!("oneasr-task-journal-keep-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("oneasr-task-test.pending");
         let mut journal = TaskJournal::begin_at(path.clone(), "task-test", "file: input.wav")
@@ -688,9 +553,44 @@ mod tests {
             "kept journal should exist at {}",
             kept.display()
         );
-        let text = fs::read_to_string(&kept).unwrap();
-        assert!(text.contains("chunk 1/2"), "{text}");
-        assert!(text.contains("task completed successfully"), "{text}");
+        assert_eq!(
+            kept.file_name().and_then(|n| n.to_str()),
+            Some("oneasr-task-test.log"),
+            "按任务留档时名字跟着任务走"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_task_journal_promotes_and_rolls_to_the_last_log() {
+        let dir = std::env::temp_dir().join(format!(
+            "oneasr-task-journal-failure-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("oneasr-task-test.pending");
+        let mut journal = TaskJournal::begin_at(path.clone(), "task-test", "file: input.wav")
+            .expect("temporary task journal should open");
+        journal.record("plan: chunks=3").unwrap();
+
+        let error_log = dir.join("fake-error.log");
+        journal
+            .promote_failure_with("task failed: task-test\n  error: boom\n", |body| {
+                write_entry(&error_log, "ERROR", body)?;
+                Ok(error_log.clone())
+            })
+            .expect("promotion should succeed");
+
+        assert!(!path.exists(), ".pending 应已滚走");
+        let rolled = dir.join("oneasr-task-last.log");
+        assert!(rolled.exists(), "失败任务也要滚到固定名字上");
+        let text = fs::read_to_string(&rolled).unwrap();
+        assert!(text.contains("file: input.wav"), "{text}");
+        assert!(text.contains("error: boom"), "{text}");
+        let logged = fs::read_to_string(&error_log).unwrap();
+        assert!(logged.contains("promoted task journal"), "{logged}");
+        assert!(logged.contains("plan: chunks=3"), "{logged}");
 
         let _ = fs::remove_dir_all(&dir);
     }

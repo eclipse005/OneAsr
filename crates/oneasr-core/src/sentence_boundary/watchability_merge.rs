@@ -1,6 +1,3 @@
-//! Source-side watchability merge. Runs after DP, before translation, so the
-//! translator never sees flash/orphan cues.
-
 use super::preset::SubtitleLengthPreset;
 use crate::sentence_boundary::WordTokenDto;
 
@@ -17,8 +14,7 @@ const FLASH_SEC: f64 = 0.8;
 const ORPHAN_TAIL_MAX_SEC: f64 = 1.5;
 const WATCHABILITY_GAP_SEC: f64 = 0.8;
 const MERGE_BUDGET_SEC: f64 = 6.0;
-/// Orphan / open-genitive reglue may slightly exceed the normal watchability
-/// duration budget so `The truth is,` + a 5s clause can reunite.
+
 const ORPHAN_MERGE_BUDGET_SEC: f64 = 7.5;
 const ORPHAN_TAIL_LATIN_UNITS: f64 = 4.0;
 const ORPHAN_TAIL_CJK_UNITS: f64 = 8.0;
@@ -54,9 +50,6 @@ pub(super) fn merge_watchability_spans(
     let hard_limit = f64::from(profile.source_limit(preset));
     let char_limit = profile.source_char_limit(preset);
 
-    // 先按硬边界切成物理独立的段；Pass1 与 Pass2 都只在段内工作。
-    // 不能只在合并处判断 left.end：flash 三段连吸会把一个短句吞进再前一个
-    // cue，中间任何一段硬界都必须让这种连吸断开。
     let mut out: Vec<Cue> = Vec::with_capacity(cues.len());
     let mut segment: Vec<Cue> = Vec::new();
     for cue in cues {
@@ -131,9 +124,7 @@ fn can_merge(
         .get(right.start + 1)
         .map(|w| w.word.as_str())
         .unwrap_or("");
-    // Clitic の / bound particle starting the next cue: glue back even if the
-    // left cue already has terminal punctuation (ドラクエ。の進みか).
-    // ます|は|い… is はい, not a particle that should glue backward.
+
     if is_line_start_bound_particle(first_right) && !is_split_hai(first_right, next2) {
         if gap > ORPHAN_TAIL_MAX_SEC {
             return false;
@@ -168,8 +159,7 @@ fn can_merge(
             profile.length_grace_units(),
         );
     }
-    // Spoken です/ます is a sentence end even without 。. A Japanese
-    // turn-taker starting the next cue is a new move. Do not reglue either.
+
     let prev = if left.end == 0 {
         ""
     } else {
@@ -193,6 +183,7 @@ fn can_merge(
     if pair_dur > ORPHAN_MERGE_BUDGET_SEC {
         return false;
     }
+
     let right_orphan =
         is_orphan_tail(words, right, profile) && !is_orphan_tail(words, left, profile);
     if right_orphan {
@@ -223,7 +214,6 @@ fn can_merge(
         return !pair_exceeds_caps(words, left, right, profile, unit_cap, char_cap, grace);
     }
 
-    // Non-orphan merges stay on the tighter duration budget.
     if pair_dur > MERGE_BUDGET_SEC {
         return false;
     }
@@ -233,8 +223,7 @@ fn can_merge(
         || is_function_word_left(last_word, profile.function_words_left())
     {
         let right_units = cue_units(words, right, profile);
-        // Near-zero acoustic gap: allow a longer right head so `地球的 | 温度…`
-        // can reglue even when the head clause is a full cue.
+
         let gap = cue_start(words, right) - cue_end(words, left);
         let right_cap = if profile.is_char_based() {
             if gap < 0.12 { 22.0 } else { 14.0 }
@@ -433,8 +422,7 @@ fn is_orphan_tail(words: &[WordTokenDto], cue: Cue, profile: &dyn LanguageProfil
         return false;
     }
     let text = cue_text(words, cue);
-    // Discourse lead-ins (`The truth is,` / `But fundamentally, with farmers,`)
-    // glue forward even when a bit over the usual orphan duration/unit caps.
+
     let discourse =
         is_discourse_marker_text(&text) || text_looks_like_dangling_leadin(&text, profile);
     let max_dur = if discourse { 2.5 } else { ORPHAN_TAIL_MAX_SEC };
@@ -458,10 +446,7 @@ fn text_looks_like_dangling_leadin(text: &str, profile: &dyn LanguageProfile) ->
     if t.is_empty() {
         return false;
     }
-    // Short comma-ended cue that *opens* like a discourse lead-in
-    // ("Well, like other foods," / "But fundamentally, with farmers,").
-    // Do NOT treat every short comma cue as an orphan — Romance subtitles
-    // often end mid-clause on a comma and must stay split.
+
     let ends_comma = t.ends_with(',') || t.ends_with('，');
     if !ends_comma {
         return false;
@@ -651,7 +636,6 @@ mod tests {
         );
         assert_eq!(merged, spans, "句号结尾的 Okay. 必须独立成句");
 
-        // 逗号引导语不是完整句，仍然允许向后吸附。
         let mut comma_words = words.clone();
         comma_words[0].word = "Okay,".to_string();
         let merged_comma = merge_watchability_spans(
@@ -664,7 +648,6 @@ mod tests {
         assert_eq!(merged_comma, vec![(0, 4)], "Okay, 应保留向后吸附");
     }
 
-    /// 无句末标点的硬边界也必须物理隔离，不能依赖字符级判断。
     #[test]
     fn hard_boundary_without_terminal_punctuation_is_respected() {
         let words = vec![
@@ -685,7 +668,6 @@ mod tests {
         assert_eq!(merged, spans, "硬边界不靠标点也要挡住回粘");
     }
 
-    /// 三段连吸（prev + 两个短句）不能跨硬边界吞掉中间两段。
     #[test]
     fn flash_chain_does_not_cross_hard_boundary() {
         let words = vec![
@@ -695,7 +677,6 @@ mod tests {
         ];
         let spans = vec![(0usize, 0), (1, 1), (2, 2)];
         let profile = super::super::profile::profile_for_lang("zh");
-        // prev 与短一之间、短一与短二之间都是硬边界：三段连吸必须逐段断开。
         let hard = std::collections::HashSet::from([0usize, 1usize]);
         let merged = merge_watchability_spans(
             &words,
@@ -706,7 +687,6 @@ mod tests {
         );
         assert_eq!(merged, spans, "flash 三段连吸不得跨硬边界");
 
-        // 对照：没有硬边界时确实会三段连吸成一条，证明测试不是假绿。
         let soft = merge_watchability_spans(
             &words,
             &spans,
@@ -808,7 +788,7 @@ mod tests {
     #[test]
     fn wide_gap_does_not_merge() {
         let words = vec![w(0, "hello"), w(1, "there"), w(8, "later")];
-        // w(8) starts at 4.0s, w(1) ends at 0.8 — gap >> 0.8s
+
         let spans = vec![(0usize, 1), (2, 2)];
         let profile = super::super::profile::profile_for_lang("en");
         let merged = merge_watchability_spans(

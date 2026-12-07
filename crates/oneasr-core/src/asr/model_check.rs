@@ -1,29 +1,18 @@
-//! Model-directory validation: does this folder hold a complete, loadable set of weights? Cached, because the settings drawer probes on every repaint.
-//!
-//! **唯一的就绪判定**：设置抽屉、状态栏、下载前置校验、环境快照都走这里的
-//! `check_*_model_dir` / [`is_model_ready`]，不再有第二套判据对同一个问题给出
-//! 相反答案。缓存只存成功，并有明确的失效入口（[`invalidate_model_check`] /
-//! [`invalidate_all_model_checks`]）：下载完成、模型目录变更时失效。
-
 use super::AsrError;
-use crate::i18n::{self, ROLE_ALIGNER, ROLE_ASR, ROLE_DEMUCS, ROLE_HOTWORD};
+use crate::i18n::{self, ROLE_ALIGNER, ROLE_ASR, ROLE_HOTWORD};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use serde::Deserialize;
 
-use crate::model::{ModelId, ModelKind, resolve_model_dir};
+use crate::model::{ModelId, ModelKind};
 
-// Ready-dir cache: sequential jobs hit the same model path; a poisoned lock
-// is a miss (re-stat) rather than a worker panic. Failures are not cached —
-// a download may complete between probes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ModelRole {
     Asr,
     Aligner,
-    Demucs,
-    /// 热词粗转（SenseVoiceSmall）。
+
     Rough,
 }
 
@@ -34,6 +23,10 @@ fn model_dir_ready_cache() -> &'static Mutex<HashSet<(ModelRole, PathBuf)>> {
 }
 
 fn cached_ready_hit(role: ModelRole, canonical: &Path) -> bool {
+    if !canonical.is_dir() {
+        invalidate_model_check(canonical);
+        return false;
+    }
     match model_dir_ready_cache().lock() {
         Ok(guard) => guard.contains(&(role, canonical.to_path_buf())),
         Err(_) => false,
@@ -46,73 +39,123 @@ fn cached_ready_store(role: ModelRole, canonical: PathBuf) {
     }
 }
 
-/// 丢掉某个目录的"就绪"缓存。
-///
-/// **失效策略**：`(role, canonical)` 只在被写入的目录上内存活；下载完成、
-/// 模型目录被换掉 / 重新选择、目录里的文件被删改之后必须调用，否则同一个目录
-/// 会因为一次成功而永远算"就绪"。两个入口：
-/// - 下载开始前（让重下载闸门看到磁盘真实状态）；
-/// - 下载完成后、以及设置里换目录之后。
 pub fn invalidate_model_check(model_dir: &Path) {
-    let Ok(canonical) = std::fs::canonicalize(model_dir) else {
-        // 目录不存在 → 缓存键它本来就不在（`run_cached_model_check` 只在
-        // canonicalize 成功时才写缓存），无需清理。
-        return;
-    };
+    let canonical = std::fs::canonicalize(model_dir).ok();
     if let Ok(mut guard) = model_dir_ready_cache().lock() {
-        guard.retain(|(_, dir)| dir != &canonical);
+        guard.retain(|(_, dir)| {
+            if !dir.is_dir() {
+                return false;
+            }
+            if let Some(canon) = canonical.as_ref()
+                && dir == canon
+            {
+                return false;
+            }
+            dir != model_dir
+        });
     }
 }
 
-/// 清空全部缓存（换根、以及测试用）。
-pub fn invalidate_all_model_checks() {
-    if let Ok(mut guard) = model_dir_ready_cache().lock() {
-        guard.clear();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelDirStatus {
+    Ready,
+    Incomplete,
+    Absent,
+}
+
+pub fn model_dir_status(id: ModelId, dir: &Path) -> ModelDirStatus {
+    let checked = check_model_dir(id, dir);
+    match checked {
+        Ok(()) => ModelDirStatus::Ready,
+        Err(_) if dir.is_dir() => ModelDirStatus::Incomplete,
+        Err(_) => ModelDirStatus::Absent,
     }
 }
 
-/// 安装布局里那个目录（按 id）算不算就绪 —— 与 `check_*_model_dir` **同一判据**。
-///
-/// 供环境快照这类"按 id 报一行状态"的场景使用：它问的就是
-/// `{models}/{id}` 这个安装布局目录。
-pub fn is_model_ready(id: ModelId) -> bool {
-    let dir = resolve_model_dir(id.as_str());
-    match id.kind() {
-        ModelKind::Asr => check_asr_model_dir(&dir).is_ok(),
-        ModelKind::Align => check_aligner_model_dir(&dir).is_ok(),
-        ModelKind::Demucs => check_demucs_model_dir(&dir).is_ok(),
-        ModelKind::Hotword => check_sensevoice_model_dir(&dir).is_ok(),
+pub fn check_model_dir(id: ModelId, dir: &Path) -> Result<(), AsrError> {
+    match id {
+        ModelId::SenseVoiceSmall => check_sensevoice_model_dir_with_role(dir, ROLE_ASR),
+        _ => match id.kind() {
+            ModelKind::Asr => check_asr_model_dir(dir),
+            ModelKind::Align => check_aligner_model_dir(dir),
+            ModelKind::Hotword => check_sensevoice_model_dir(dir),
+        },
     }
 }
 
-/// Check ASR model directory with success-path caching.
-///
-/// Catalog-named install-layout dirs are validated against the catalog's exact
-/// file sizes (same criterion used after download); custom user-picked dirs
-/// fall back to an existence + non-trivial-size check so alternate copies of
-/// the same model still work.
 pub fn check_asr_model_dir(model_dir: &Path) -> Result<(), AsrError> {
     run_cached_model_check(ModelRole::Asr, model_dir, || {
         match crate::model::ModelId::try_from_asr_dir(model_dir) {
             Some(id) => check_model_dir_against_catalog(ROLE_ASR, model_dir, id),
+            None if !nemo_files_in(model_dir).is_empty() => {
+                check_nemo_model_dir(ROLE_ASR, model_dir)
+            }
             None => check_model_dir_inner(ROLE_ASR, model_dir, &["config.json", "tokenizer.json"]),
         }
     })
 }
 
-/// Check Aligner model directory with success-path caching.
-///
-/// Install-layout dirs (`omniASR-CTC-300M-v2-hf` / `Qwen3-ForcedAligner-Ultra`;
-/// the pre-Ultra `Qwen3-ForcedAligner-0.6B-hf` name is accepted as a migration
-/// alias) are validated against the catalog's exact sizes; custom user-picked dirs
-/// fall back to an existence + non-trivial-size check, accepting either
-/// aligner's file contract.
+const NEMO_DEFAULT_FILE: &str = "fluid-speech-pro.nemo";
+
+pub fn resolve_nemo_file(model_dir: &Path) -> Result<PathBuf, String> {
+    let canonical = model_dir.join(NEMO_DEFAULT_FILE);
+    if canonical.is_file() {
+        return Ok(canonical);
+    }
+    let mut found = nemo_files_in(model_dir);
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => Err(i18n::nemo_weight_missing(model_dir)),
+        _ => Err(i18n::nemo_weight_ambiguous(model_dir, &found)),
+    }
+}
+
+fn nemo_files_in(model_dir: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(model_dir) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_nemo = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("nemo"));
+        if is_nemo && path.is_file() {
+            found.push(path);
+        }
+    }
+    found.sort();
+    found
+}
+
+fn check_nemo_model_dir(role: i18n::Str, model_dir: &Path) -> Result<(), AsrError> {
+    if !model_dir.is_dir() {
+        return Err(AsrError::Other(i18n::model_dir_missing(role, model_dir)));
+    }
+    let path = resolve_nemo_file(model_dir).map_err(AsrError::Other)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut missing = Vec::new();
+    check_weight_file(model_dir, &name, &mut missing);
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(AsrError::ModelIncomplete {
+            role,
+            missing: join_missing(&missing),
+            dir: model_dir.display().to_string(),
+        })
+    }
+}
+
 pub fn check_aligner_model_dir(model_dir: &Path) -> Result<(), AsrError> {
     run_cached_model_check(ModelRole::Aligner, model_dir, || {
         match crate::model::ModelId::try_from_aligner_dir(model_dir) {
             Some(id) => check_model_dir_against_catalog(ROLE_ALIGNER, model_dir, id),
             None => {
-                // The CTC checkpoint carries vocab.json and no tokenizer.json.
                 if model_dir.join("vocab.json").is_file() {
                     check_model_dir_inner(ROLE_ALIGNER, model_dir, &["config.json", "vocab.json"])
                 } else {
@@ -127,74 +170,28 @@ pub fn check_aligner_model_dir(model_dir: &Path) -> Result<(), AsrError> {
     })
 }
 
-/// Check the optional HTDemucs weights directory (vocal separation).
-///
-/// Same rule as the ASR / aligner dirs: the install-layout folder is validated
-/// against the catalog's exact size; a custom user-picked folder only has to
-/// hold the one weights file the loader expects.
-pub fn check_demucs_model_dir(model_dir: &Path) -> Result<(), AsrError> {
-    run_cached_model_check(ModelRole::Demucs, model_dir, || {
-        let is_install_layout = model_dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case(crate::model::HTDEMUCS_FT));
-        if is_install_layout {
-            return check_model_dir_against_catalog(
-                ROLE_DEMUCS,
-                model_dir,
-                crate::model::ModelId::HtdemucsFt,
-            );
-        }
-        if !model_dir.is_dir() {
-            return Err(AsrError::Other(i18n::model_dir_missing(
-                ROLE_DEMUCS,
-                model_dir,
-            )));
-        }
-        let mut missing = Vec::new();
-        check_weight_file(
-            model_dir,
-            crate::engine::local::DEMUCS_WEIGHTS_FILE,
-            &mut missing,
-        );
-        if missing.is_empty() {
-            Ok(())
-        } else {
-            Err(AsrError::ModelIncomplete {
-                role: ROLE_DEMUCS,
-                missing: join_missing(&missing),
-                dir: model_dir.display().to_string(),
-            })
-        }
-    })
+pub fn check_sensevoice_model_dir(model_dir: &Path) -> Result<(), AsrError> {
+    check_sensevoice_model_dir_with_role(model_dir, ROLE_HOTWORD)
 }
 
-/// Check the optional SenseVoiceSmall directory (hotword rough transcription).
-///
-/// 判据就是 `Model::load` 真正会打开的那 4 个文件（见
-/// [`crate::engine::local::SENSEVOICE_REQUIRED_FILES`）：权重、BPE 分词、
-/// tokens、前端 CMVN。与其它模型同一条规则——自定义目录只看这些文件在不在，
-/// 不让同一个模型换个存放位置就报缺。
-pub fn check_sensevoice_model_dir(model_dir: &Path) -> Result<(), AsrError> {
+pub fn check_sensevoice_model_dir_with_role(
+    model_dir: &Path,
+    role: i18n::Str,
+) -> Result<(), AsrError> {
     run_cached_model_check(ModelRole::Rough, model_dir, || {
-        // 安装布局目录按目录清单精确校验（尺寸 + sha256），与 ASR / 对齐器 /
-        // 人声分离同一条规则；用户自选目录只看那 4 个文件在不在。
         let is_install_layout = model_dir
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.eq_ignore_ascii_case(crate::model::SENSEVOICE_SMALL));
         if is_install_layout {
             return check_model_dir_against_catalog(
-                ROLE_HOTWORD,
+                role,
                 model_dir,
                 crate::model::ModelId::SenseVoiceSmall,
             );
         }
         if !model_dir.is_dir() {
-            return Err(AsrError::Other(i18n::model_dir_missing(
-                ROLE_HOTWORD,
-                model_dir,
-            )));
+            return Err(AsrError::Other(i18n::model_dir_missing(role, model_dir)));
         }
         let mut missing = Vec::new();
         for file in crate::engine::local::SENSEVOICE_REQUIRED_FILES {
@@ -204,7 +201,7 @@ pub fn check_sensevoice_model_dir(model_dir: &Path) -> Result<(), AsrError> {
             Ok(())
         } else {
             Err(AsrError::ModelIncomplete {
-                role: ROLE_HOTWORD,
+                role,
                 missing: join_missing(&missing),
                 dir: model_dir.display().to_string(),
             })
@@ -228,7 +225,6 @@ fn run_cached_model_check(
     check()
 }
 
-/// Validate a directory against a catalog definition (present + size contract).
 fn check_model_dir_against_catalog(
     role: i18n::Str,
     model_dir: &Path,
@@ -298,14 +294,11 @@ fn check_model_dir_inner(
     }
 }
 
-/// Hugging Face `weight_map` is tensor-name → shard filename.
 #[derive(Deserialize)]
 struct SafetensorsIndex {
     weight_map: HashMap<String, String>,
 }
 
-/// Filenames that must exist as weight payloads (unique shard names, or the
-/// single `model.safetensors`).
 fn weight_filenames(model_dir: &Path) -> Result<Vec<String>, String> {
     let index = model_dir.join("model.safetensors.index.json");
     let single = model_dir.join("model.safetensors");
@@ -333,7 +326,6 @@ fn shard_names_from_index(index: &Path) -> Result<Vec<String>, String> {
     }
 }
 
-/// Truncated / placeholder downloads are typically a few hundred bytes.
 const MIN_WEIGHT_FILE_BYTES: u64 = 1024;
 
 fn check_weight_file(dir: &Path, name: &str, missing: &mut Vec<String>) {
@@ -351,5 +343,166 @@ fn join_missing(names: &[String]) -> String {
         names.join(", ")
     } else {
         i18n::missing_summary(&names[..SHOW].join(", "), names.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "oneasr_model_check_{}_{}_{tag}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+
+        fn with_file(&self, dir_name: &str, file_name: &str, bytes: usize) -> PathBuf {
+            let dir = self.0.join(dir_name);
+            std::fs::create_dir_all(&dir).expect("create model dir");
+            std::fs::write(dir.join(file_name), vec![0u8; bytes]).expect("write file");
+            dir
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn weights_size() -> u64 {
+        crate::model::model_definition(ModelId::FluidSpeechPro).download_files[0].expected_size
+    }
+
+    #[test]
+    fn canonical_nemo_dir_is_checked_against_the_catalog_size() {
+        let tmp = TempDir::new("canonical_nemo");
+        let dir = tmp.with_file(
+            crate::model::FLUID_SPEECH_PRO,
+            "fluid-speech-pro.nemo",
+            4096,
+        );
+        let err = check_asr_model_dir(&dir).expect_err("块大小不对必须报错");
+        match err {
+            AsrError::ModelIncomplete { missing, .. } => {
+                assert!(
+                    missing.contains("fluid-speech-pro.nemo"),
+                    "报错要点名缺的是哪个文件：{missing}"
+                );
+                assert!(
+                    missing.contains(&weights_size().to_string()),
+                    "报错里要出现注册表的精确字节数 {}，说明走的是目录清单：{missing}",
+                    weights_size()
+                );
+            }
+            other => panic!("应当是 ModelIncomplete，实际 {other:?}"),
+        }
+
+        std::fs::write(dir.join("config.json"), vec![0u8; 4096]).unwrap();
+        std::fs::write(dir.join("tokenizer.json"), vec![0u8; 4096]).unwrap();
+        std::fs::write(dir.join("model.safetensors"), vec![0u8; 4096]).unwrap();
+        invalidate_model_check(&dir);
+        assert!(
+            check_asr_model_dir(&dir).is_err(),
+            "规范名目录不能退到 safetensors 检查"
+        );
+    }
+
+    #[test]
+    fn a_custom_dir_with_one_nemo_file_passes() {
+        let tmp = TempDir::new("custom_nemo_ok");
+        let dir = tmp.with_file("my-custom-fluid", "fluid-speech-pro.nemo", 4096);
+        check_asr_model_dir(&dir).expect("自定义目录里的 .nemo 应当直接通过");
+        assert_eq!(
+            resolve_nemo_file(&dir).unwrap(),
+            dir.join("fluid-speech-pro.nemo")
+        );
+
+        let tmp = TempDir::new("custom_nemo_case");
+        let dir = tmp.with_file("my-custom-fluid", "My-Nemo-Export.NEMO", 4096);
+        assert_eq!(
+            resolve_nemo_file(&dir).unwrap(),
+            dir.join("My-Nemo-Export.NEMO")
+        );
+        check_asr_model_dir(&dir).expect("大写扩展名同样认");
+    }
+
+    #[test]
+    fn sensevoice_asr_missing_dir_reports_the_asr_role() {
+        let tmp = TempDir::new("sensevoice_asr_role");
+        let dir = tmp.0.join("missing-sensevoice");
+        let err = check_model_dir(ModelId::SenseVoiceSmall, &dir).expect_err("缺目录必须失败");
+        let message = err.to_string();
+        assert!(
+            message.contains(ROLE_ASR.get(crate::i18n::ui_lang())),
+            "当 ASR 用时报错要说识别模型: {message}"
+        );
+        assert!(
+            !message.contains(ROLE_HOTWORD.get(crate::i18n::ui_lang())),
+            "不该再说热词模型: {message}"
+        );
+    }
+
+    #[test]
+    fn a_custom_dir_with_a_tiny_nemo_file_fails() {
+        let tmp = TempDir::new("custom_nemo_small");
+        let dir = tmp.with_file("my-custom-fluid", "fluid-speech-pro.nemo", 512);
+        let err = check_asr_model_dir(&dir).expect_err("小于 1024 字节的权重不算就位");
+        match err {
+            AsrError::ModelIncomplete { missing, .. } => {
+                assert!(missing.contains("fluid-speech-pro.nemo"), "{missing}");
+            }
+            other => panic!("应当是 ModelIncomplete，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_custom_dir_with_two_nemo_files_is_ambiguous() {
+        let tmp = TempDir::new("custom_nemo_two");
+        let dir = tmp.with_file("my-custom-fluid", "a.nemo", 4096);
+        std::fs::write(dir.join("b.nemo"), vec![0u8; 4096]).unwrap();
+        let err = resolve_nemo_file(&dir).expect_err("两个 .nemo 不能猜");
+        assert!(err.contains("a.nemo"), "{err}");
+        assert!(err.contains("b.nemo"), "{err}");
+        assert!(check_asr_model_dir(&dir).is_err());
+    }
+
+    #[test]
+    fn a_custom_dir_without_nemo_keeps_the_safetensors_check() {
+        let tmp = TempDir::new("custom_safetensors");
+        let dir = tmp.with_file("my-custom-qwen", "config.json", 4096);
+        std::fs::write(dir.join("tokenizer.json"), vec![0u8; 4096]).unwrap();
+        std::fs::write(dir.join("model.safetensors"), vec![0u8; 4096]).unwrap();
+        check_asr_model_dir(&dir).expect("safetensors 布局照旧通过");
+        assert!(resolve_nemo_file(&dir).is_err(), "没有 .nemo 就该报错");
+    }
+
+    #[test]
+    fn invalidate_after_dir_deletion_prevents_false_ready_on_recreated_empty_dir() {
+        let tmp = TempDir::new("cache_delete_recreate");
+        let dir = tmp.with_file("my-qwen", "config.json", 4096);
+        std::fs::write(dir.join("tokenizer.json"), vec![0u8; 4096]).unwrap();
+        std::fs::write(dir.join("model.safetensors"), vec![0u8; 4096]).unwrap();
+        check_asr_model_dir(&dir).expect("首次校验应通过并写入缓存");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        invalidate_model_check(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert!(
+            check_asr_model_dir(&dir).is_err(),
+            "删掉并重建空目录后绝不能返回 Ready"
+        );
     }
 }

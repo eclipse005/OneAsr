@@ -1,37 +1,17 @@
-//! Ledger storage (append-only JSON Lines) and the fold that produces the
-//! panel's numbers.
-
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use super::{StatsRecord, StatsSummary};
 
-/// Ledger filename, next to `settings.json`.
 pub const LEDGER_FILE: &str = "stats.jsonl";
 
-/// Schema version written by this build. Readers must keep tolerating records
-/// that predate the field (they parse as `0`), and writers must bump this only
-/// when a change cannot be expressed as an optional field.
 pub const LEDGER_VERSION: u32 = 1;
 
-/// `{root}/stats.jsonl`.
 pub fn ledger_path(root: &Path) -> PathBuf {
     root.join(LEDGER_FILE)
 }
 
-/// Fallback home when `{root}` is not writable — a portable copy dropped in a
-/// read-only directory would otherwise accrue nothing, and a stats panel that
-/// silently stays at zero is worse than no panel.
-///
-/// The base is the **data directory** (`oneasr_core::paths`): the one place that
-/// decides where user data lives, so the ledger cannot drift to a second
-/// `%LOCALAPPDATA%` guess. When that resolves to `primary` itself (portable
-/// layout) or cannot be located at all, the OS temp dir is the last resort — a
-/// stats file is one of the few things that may live there.
-///
-/// `None` only when no distinct path exists, so a record is never read back
-/// twice.
 fn fallback_ledger_path(primary: &Path) -> Option<PathBuf> {
     let base = crate::paths::log_fallback_base().unwrap_or_else(std::env::temp_dir);
     for base in [base, std::env::temp_dir()] {
@@ -43,12 +23,6 @@ fn fallback_ledger_path(primary: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Append one record. Creates the directory if needed, and falls back to the
-/// data-directory `stats.jsonl` when the given folder is read-only.
-///
-/// A single `write_all` of one line keeps records atomic against concurrent
-/// readers; the caller is expected to treat failure as non-fatal (a stats
-/// ledger must never break a transcription run).
 pub fn append(root: &Path, rec: &StatsRecord) -> std::io::Result<()> {
     let mut line = serde_json::to_string(rec).map_err(std::io::Error::other)?;
     line.push('\n');
@@ -70,13 +44,6 @@ fn append_at(path: &Path, line: &str) -> std::io::Result<()> {
     file.write_all(line.as_bytes())
 }
 
-/// Read every record, from the given folder and from the data-directory
-/// fallback.
-///
-/// Both are read (not just the first that exists): an install that started
-/// read-only and later became writable — or the reverse — has real records in
-/// each, and a ledger that forgets half of them would be lying. When the
-/// fallback resolves to the same file (portable layout), it is read once.
 pub fn load(root: &Path) -> Vec<StatsRecord> {
     let primary = ledger_path(root);
     let mut paths = vec![primary.clone()];
@@ -84,8 +51,6 @@ pub fn load(root: &Path) -> Vec<StatsRecord> {
     load_from(&paths)
 }
 
-/// Read and concatenate ledger files in order. Unreadable or malformed lines
-/// are skipped, not fatal: one bad line must not cost the user their history.
 fn load_from(paths: &[PathBuf]) -> Vec<StatsRecord> {
     let mut out = Vec::new();
     for path in paths {
@@ -104,14 +69,11 @@ fn read_ledger(path: &Path) -> Vec<StatsRecord> {
         .collect()
 }
 
-/// Fold records into the panel's numbers.
 pub fn summarize(records: &[StatsRecord]) -> StatsSummary {
     let mut s = StatsSummary::default();
     let mut lang_counts: BTreeMap<String, usize> = BTreeMap::new();
 
     for r in records {
-        // Day span covers every record, failures included: the grid must know
-        // when the ledger began even if that first task failed.
         if s.first_day.as_ref().is_none_or(|d| &r.day < d) {
             s.first_day = Some(r.day.clone());
         }
@@ -122,13 +84,9 @@ pub fn summarize(records: &[StatsRecord]) -> StatsSummary {
             *s.per_day_err.entry(r.day.clone()).or_insert(0) += 1;
             continue;
         }
-        // Everything below is success-only: failures contributed no deliverable,
-        // so counting their runtime as "spent" would understate what was saved.
+
         s.process_ms = s.process_ms.saturating_add(r.process_ms);
         s.cues += r.cues as u64;
-        if r.sep {
-            s.sep_tasks += 1;
-        }
         if r.transcript {
             s.transcript_tasks += 1;
         }
@@ -153,7 +111,6 @@ pub fn summarize(records: &[StatsRecord]) -> StatsSummary {
         }
     }
 
-    // Most used first; ties broken by language id so the order is stable.
     let mut langs: Vec<(String, usize)> = lang_counts.into_iter().collect();
     langs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     s.langs = langs;
@@ -171,7 +128,6 @@ mod tests {
             media_sec: media,
             process_ms: ms,
             lang: "zh".into(),
-            sep: false,
             transcript: false,
             ok,
             cues: 0,
@@ -187,7 +143,7 @@ mod tests {
         assert_eq!(s.tasks_ok, 1);
         assert_eq!(s.tasks_err, 1);
         assert_eq!(s.tasks_total(), 2);
-        // 600s of media, 60s of machine time — the failure is invisible here.
+
         assert_eq!(s.media_sec, 600.0);
         assert_eq!(s.process_ms, 60_000);
         assert!((s.saved_sec().unwrap() - 540.0).abs() < 1e-6);
@@ -207,8 +163,7 @@ mod tests {
     fn cues_count_once_per_task_and_first_day_spans_failures() {
         let mut a = rec("2026-09-12", Some(600.0), 60_000, true);
         a.cues = 120;
-        // A failed task that ran earlier still marks where the ledger began,
-        // but contributes no lines.
+
         let mut b = rec("2026-09-10", Some(600.0), 60_000, false);
         b.cues = 999;
         let s = summarize(&[a, b]);
@@ -245,8 +200,6 @@ mod tests {
 
     #[test]
     fn saved_time_is_one_to_one_with_no_fudge_factor() {
-        // 2 h of media in 10 min of machine time → 1 h 50 m saved, not a
-        // multiple of anything.
         let s = summarize(&[rec("2026-09-13", Some(7200.0), 600_000, true)]);
         assert!((s.saved_sec().unwrap() - 6600.0).abs() < 1e-6);
         assert!((s.avg_speed().unwrap() - 12.0).abs() < 1e-6);
@@ -290,12 +243,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
 
         let a = rec("2026-09-12", Some(600.0), 60_000, true);
-        let mut b = rec("2026-09-13", None, 5000, false);
-        b.sep = true;
+        let b = rec("2026-09-13", None, 5000, false);
         append(&dir, &a).unwrap();
         append(&dir, &b).unwrap();
 
-        // Simulate a torn write / hand-edited junk.
         {
             use std::io::Write as _;
             let mut f = std::fs::OpenOptions::new()
@@ -305,9 +256,6 @@ mod tests {
             writeln!(f, "{{ not json").unwrap();
         }
 
-        // Read the app-folder ledger on its own: `load` also merges the
-        // per-machine fallback, which is real user data and not ours to assert
-        // about in a test.
         let loaded = read_ledger(&ledger_path(&dir));
         assert_eq!(loaded.len(), 2, "corrupt line must be skipped, not fatal");
         assert_eq!(loaded[0], a);
@@ -315,7 +263,6 @@ mod tests {
 
         let s = summarize(&loaded);
         assert_eq!(s.tasks_total(), 2);
-        assert_eq!(s.sep_tasks, 0, "the sep flag belonged to a failed task");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -339,13 +286,11 @@ mod tests {
 
     #[test]
     fn records_from_before_the_version_field_still_parse() {
-        // Written by the first shipped ledger: no `v`, and no optional fields.
         let legacy = r#"{"day":"2026-09-10","process_ms":60000,"lang":"zh","ok":true}"#;
         let parsed: StatsRecord = serde_json::from_str(legacy).expect("legacy line still parses");
         assert_eq!(parsed.v, 0);
         assert_eq!(parsed.day, "2026-09-10");
         assert_eq!(parsed.media_sec, None);
-        assert!(!parsed.sep);
         assert_eq!(parsed.cues, 0);
     }
 }

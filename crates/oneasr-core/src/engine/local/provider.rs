@@ -1,41 +1,38 @@
-//! The concrete [`EngineProvider`] the pipeline is handed.
-
 use super::aligner::QwenAlignerAdapter;
-use super::backend::{
-    ComputeBackend, gpu_load_failure_msg, is_forced_gpu, resolve_compute_backend,
-};
+use super::backend::{ComputeBackend, gpu_load_failure_msg, resolve_compute_backend};
 use super::ctc_aligner::CtcAlignerAdapter;
-use super::demucs::DemucsSeparatorAdapter;
+use super::fluid_asr::FluidAsrAdapter;
 use super::qwen_asr::QwenAsrAdapter;
-use super::sensevoice::SenseVoiceRoughAdapter;
-use crate::model::ModelId;
-use std::cell::Cell;
+use super::sensevoice::{SenseVoiceAsrAdapter, SenseVoiceRoughAdapter};
+use crate::model::{AdapterKind, ModelId};
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 #[cfg(debug_assertions)]
 use crate::diagnostics::pipeline_trace;
 use crate::diagnostics::trace_log;
-use crate::engine::{Aligner, AsrEngine, EngineError, EngineProvider, RoughAsr, Separator};
+use crate::engine::{
+    AlignProgress, AlignRequest, AlignedToken, Aligner, AsrEngine, EngineError, EngineProvider,
+    RoughAsr, TranscribeRequest, Transcript,
+};
 use crate::settings::Settings;
 
-/// Real engines backed by local weights, with the product's backend policy.
-///
-/// The resolved backend is remembered after the ASR load: when a GPU load
-/// falls back to CPU, the aligner must follow (one policy per run).
 pub struct LocalEngineProvider {
     asr_model_dir: PathBuf,
     aligner_model_dir: PathBuf,
-    /// Which aligner engine the settings selected (`CTC` | `Qwen`).
+
+    asr: ModelId,
+
+    fluid_clean_mode: bool,
+
     aligner: ModelId,
-    demucs_model_dir: PathBuf,
-    /// 热词粗转（SenseVoice）的目录。只有选了热词组的运行才会读它。
+
     rough_model_dir: PathBuf,
-    backend_pref: String,
     resolved: Cell<ComputeBackend>,
 }
 
 impl LocalEngineProvider {
-    /// Resolve the compute backend for this run (cheap; no weights are read).
     pub fn from_settings(settings: &Settings) -> Result<Self, EngineError> {
         let resolved = resolve_compute_backend(&settings.backend)?;
         let gpu = match super::backend::probe_gpu_device() {
@@ -55,27 +52,20 @@ impl LocalEngineProvider {
         Ok(Self {
             asr_model_dir: settings.asr_model_dir.clone(),
             aligner_model_dir: settings.aligner_model_dir.clone(),
+            asr: settings.selected_asr_id(),
+            fluid_clean_mode: settings.fluid_clean_mode && settings.asr_supports_clean_mode(),
             aligner: settings.selected_aligner_id(),
-            demucs_model_dir: settings.resolved_demucs_model_dir(),
             rough_model_dir: settings.resolved_sensevoice_model_dir(),
-            backend_pref: settings.backend.clone(),
             resolved: Cell::new(resolved),
         })
     }
 
-    /// Backend currently in use (after any fallback).
     pub fn resolved_backend(&self) -> &'static str {
         self.resolved.get().label()
-    }
-
-    fn forced_gpu(&self) -> bool {
-        is_forced_gpu(&self.backend_pref)
     }
 }
 
 impl LocalEngineProvider {
-    /// A pinned `ONEASR_DEVICE` that does not parse is a user error. Check it
-    /// before any CPU retry, so a typo cannot land on another GPU or on CPU.
     fn reject_bad_device_pin(&self, check: Result<(), EngineError>) -> Result<(), EngineError> {
         if self.resolved.get() == ComputeBackend::Cpu || !super::device::device_pinned() {
             return Ok(());
@@ -84,8 +74,8 @@ impl LocalEngineProvider {
     }
 
     fn open_aligner(&self, backend: ComputeBackend) -> Result<Box<dyn Aligner>, EngineError> {
-        match self.aligner {
-            ModelId::OmniAsrCtc300M => CtcAlignerAdapter::load(&self.aligner_model_dir, backend)
+        match self.aligner.adapter() {
+            AdapterKind::QwenAligner => QwenAlignerAdapter::load(&self.aligner_model_dir, backend)
                 .map(|engine| {
                     let summary = format!(
                         "aligner backend={} device={}",
@@ -99,19 +89,37 @@ impl LocalEngineProvider {
                     }
                     Box::new(engine) as Box<dyn Aligner>
                 }),
-            _ => QwenAlignerAdapter::load(&self.aligner_model_dir, backend).map(|engine| {
-                let summary = format!(
-                    "aligner backend={} device={}",
-                    engine.backend_name(),
-                    engine.device_desc()
-                );
-                trace_log(summary.clone());
-                #[cfg(debug_assertions)]
-                if !pipeline_trace() {
-                    eprintln!("[{summary}]");
-                }
-                Box::new(engine) as Box<dyn Aligner>
-            }),
+            AdapterKind::CtcAligner => CtcAlignerAdapter::load(&self.aligner_model_dir, backend)
+                .map(|engine| {
+                    let summary = format!(
+                        "aligner backend={} device={}",
+                        engine.backend_name(),
+                        engine.device_desc()
+                    );
+                    trace_log(summary.clone());
+                    #[cfg(debug_assertions)]
+                    if !pipeline_trace() {
+                        eprintln!("[{summary}]");
+                    }
+                    Box::new(engine) as Box<dyn Aligner>
+                }),
+            AdapterKind::QwenAsr
+            | AdapterKind::FluidSpeech
+            | AdapterKind::SenseVoiceAsr
+            | AdapterKind::SenseVoiceRough => Err(EngineError::new(
+                crate::i18n::not_an_aligner_model(self.aligner.as_str()),
+            )),
+        }
+    }
+
+    fn asr_pin_check(&self) -> Result<(), EngineError> {
+        match self.asr.adapter() {
+            AdapterKind::QwenAsr => super::device::asr_selector_from_env().map(|_| ()),
+            AdapterKind::FluidSpeech => super::device::fluid_selector_from_env().map(|_| ()),
+            AdapterKind::SenseVoiceAsr => Ok(()),
+            AdapterKind::QwenAligner | AdapterKind::CtcAligner | AdapterKind::SenseVoiceRough => {
+                Ok(())
+            }
         }
     }
 }
@@ -120,18 +128,39 @@ impl EngineProvider for LocalEngineProvider {
     fn load_asr(&self) -> Result<Box<dyn AsrEngine>, EngineError> {
         let dir = &self.asr_model_dir;
         let first = self.resolved.get();
-        self.reject_bad_device_pin(super::device::asr_selector_from_env().map(|_| ()))?;
-        match QwenAsrAdapter::load(dir, first) {
-            Ok(engine) => {
-                trace_log(format!("asr device={}", engine.device_description()));
-                Ok(Box::new(engine))
+        let open = |backend: ComputeBackend| -> Result<Box<dyn AsrEngine>, EngineError> {
+            match self.asr.adapter() {
+                AdapterKind::QwenAsr => QwenAsrAdapter::load(dir, backend).map(|engine| {
+                    trace_log(format!("asr device={}", engine.device_description()));
+                    Box::new(engine) as Box<dyn AsrEngine>
+                }),
+                AdapterKind::FluidSpeech => {
+                    FluidAsrAdapter::load(dir, backend, self.fluid_clean_mode).map(|engine| {
+                        trace_log(format!("asr device={}", engine.device_description()));
+                        Box::new(engine) as Box<dyn AsrEngine>
+                    })
+                }
+                AdapterKind::SenseVoiceAsr => {
+                    SenseVoiceAsrAdapter::load(dir, backend).map(|engine| {
+                        trace_log(format!("asr device={}", engine.device_description()));
+                        Box::new(engine) as Box<dyn AsrEngine>
+                    })
+                }
+                AdapterKind::QwenAligner
+                | AdapterKind::CtcAligner
+                | AdapterKind::SenseVoiceRough => Err(EngineError::new(
+                    crate::i18n::not_an_asr_model(self.asr.as_str()),
+                )),
             }
-            // Pinned auto: that card failed. Retry CPU, not a different GPU.
+        };
+        self.reject_bad_device_pin(self.asr_pin_check())?;
+        match open(first) {
+            Ok(engine) => Ok(engine),
+
             Err(e) if first == ComputeBackend::Auto && super::device::device_pinned() => {
                 trace_log(format!("pinned gpu load failed, falling back to cpu: {e}"));
                 self.resolved.set(ComputeBackend::Cpu);
-                QwenAsrAdapter::load(dir, ComputeBackend::Cpu)
-                    .map(|engine| Box::new(engine) as Box<dyn AsrEngine>)
+                open(ComputeBackend::Cpu)
             }
             Err(e) if first == ComputeBackend::Gpu => {
                 Err(EngineError::new(gpu_load_failure_msg(&e)))
@@ -142,9 +171,13 @@ impl EngineProvider for LocalEngineProvider {
 
     fn load_aligner(&self) -> Result<Box<dyn Aligner>, EngineError> {
         let backend = self.resolved.get();
-        let pin_ok = match self.aligner {
-            ModelId::OmniAsrCtc300M => super::device::ctc_selector_from_env().map(|_| ()),
-            _ => super::device::aligner_selector_from_env().map(|_| ()),
+        let pin_ok = match self.aligner.adapter() {
+            AdapterKind::QwenAligner => super::device::aligner_selector_from_env().map(|_| ()),
+            AdapterKind::CtcAligner => super::device::ctc_selector_from_env().map(|_| ()),
+            AdapterKind::QwenAsr
+            | AdapterKind::FluidSpeech
+            | AdapterKind::SenseVoiceAsr
+            | AdapterKind::SenseVoiceRough => Ok(()),
         };
         self.reject_bad_device_pin(pin_ok)?;
         match self.open_aligner(backend) {
@@ -163,22 +196,136 @@ impl EngineProvider for LocalEngineProvider {
         }
     }
 
-    fn load_separator(&self) -> Result<Box<dyn Separator>, EngineError> {
-        DemucsSeparatorAdapter::load(
-            &self.demucs_model_dir,
-            self.resolved.get(),
-            self.forced_gpu(),
-            trace_log,
-        )
-        .map(|engine| Box::new(engine) as Box<dyn Separator>)
-    }
-
     fn load_rough_asr(&self) -> Result<Box<dyn RoughAsr>, EngineError> {
-        // 粗转跑在正式 ASR 之前，所以这里看到的是本次运行「已定下」的后端：
-        // 若本机已定成 CPU（钉卡失败回落），这趟也走 CPU，与「一次运行一套后端
-        // 策略」一致。粗转不做 GPU/CPU 之间的二次回落——加载失败就报错。
         let engine = SenseVoiceRoughAdapter::load(&self.rough_model_dir, self.resolved.get())?;
         trace_log(format!("rough device={}", engine.device_description()));
         Ok(Box::new(engine))
+    }
+}
+
+type ResidentHook = Rc<dyn Fn(bool, bool)>;
+
+pub struct ResidentProvider {
+    inner: LocalEngineProvider,
+    asr: RefCell<Option<Rc<dyn AsrEngine>>>,
+    aligner: RefCell<Option<Rc<dyn Aligner>>>,
+
+    on_change: RefCell<Option<ResidentHook>>,
+}
+
+impl ResidentProvider {
+    pub fn new(settings: &Settings) -> Result<Self, EngineError> {
+        Ok(Self {
+            inner: LocalEngineProvider::from_settings(settings)?,
+            asr: RefCell::new(None),
+            aligner: RefCell::new(None),
+            on_change: RefCell::new(None),
+        })
+    }
+
+    pub fn set_on_change(&self, callback: ResidentHook) {
+        self.on_change.borrow_mut().replace(callback);
+    }
+
+    pub fn release(&self) {
+        let had = self.resident();
+        self.asr.borrow_mut().take();
+        self.aligner.borrow_mut().take();
+        if had != (false, false) {
+            self.notify();
+        }
+    }
+
+    fn notify(&self) {
+        let (asr, aligner) = self.resident();
+        if let Some(callback) = self.on_change.borrow().as_ref() {
+            callback(asr, aligner);
+        }
+    }
+
+    pub fn resident(&self) -> (bool, bool) {
+        (self.asr.borrow().is_some(), self.aligner.borrow().is_some())
+    }
+}
+
+impl EngineProvider for ResidentProvider {
+    fn load_asr(&self) -> Result<Box<dyn AsrEngine>, EngineError> {
+        if let Some(engine) = self.asr.borrow().as_ref() {
+            return Ok(Box::new(SharedAsr(engine.clone())));
+        }
+        let engine: Rc<dyn AsrEngine> = Rc::from(self.inner.load_asr()?);
+        self.asr.borrow_mut().replace(engine.clone());
+        self.notify();
+        Ok(Box::new(SharedAsr(engine)))
+    }
+
+    fn load_aligner(&self) -> Result<Box<dyn Aligner>, EngineError> {
+        if let Some(engine) = self.aligner.borrow().as_ref() {
+            return Ok(Box::new(SharedAligner(engine.clone())));
+        }
+        let engine: Rc<dyn Aligner> = Rc::from(self.inner.load_aligner()?);
+        self.aligner.borrow_mut().replace(engine.clone());
+        self.notify();
+        Ok(Box::new(SharedAligner(engine)))
+    }
+
+    fn load_rough_asr(&self) -> Result<Box<dyn crate::engine::RoughAsr>, EngineError> {
+        self.inner.load_rough_asr()
+    }
+}
+
+struct SharedAsr(Rc<dyn AsrEngine>);
+
+impl AsrEngine for SharedAsr {
+    fn transcribe(&self, req: TranscribeRequest<'_>) -> Result<Transcript, EngineError> {
+        self.0.transcribe(req)
+    }
+
+    fn transcribe_batch_with(
+        &self,
+        items: &[TranscribeRequest<'_>],
+        hooks: crate::engine::BatchHooks<'_>,
+    ) -> Vec<Result<Transcript, EngineError>> {
+        self.0.transcribe_batch_with(items, hooks)
+    }
+}
+
+struct SharedAligner(Rc<dyn Aligner>);
+
+impl Aligner for SharedAligner {
+    fn align(
+        &self,
+        req: AlignRequest<'_>,
+        on_progress: Option<AlignProgress<'_>>,
+    ) -> Result<Vec<AlignedToken>, EngineError> {
+        self.0.align(req, on_progress)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResidentFingerprint {
+    asr_dir: PathBuf,
+    aligner_dir: PathBuf,
+    rough_dir: PathBuf,
+
+    asr_model: String,
+
+    fluid_clean_mode: bool,
+
+    aligner: String,
+    backend: String,
+}
+
+impl ResidentFingerprint {
+    pub fn of(settings: &Settings) -> Self {
+        Self {
+            asr_dir: settings.asr_model_dir.clone(),
+            aligner_dir: settings.aligner_model_dir.clone(),
+            rough_dir: settings.resolved_sensevoice_model_dir(),
+            asr_model: settings.selected_asr_id().as_str().to_owned(),
+            fluid_clean_mode: settings.fluid_clean_mode && settings.asr_supports_clean_mode(),
+            aligner: settings.selected_aligner_id().as_str().to_owned(),
+            backend: settings.backend.clone(),
+        }
     }
 }

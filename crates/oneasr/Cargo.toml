@@ -3,7 +3,7 @@ name = "oneasr"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "OneAsr desktop app — pure GPUI shell"
+description = "OneAsr desktop app — pure Rust UI on GPUI Kit"
 # 只通过 GitHub Release 分发，不进 crates.io；显式声明免得误发。
 publish = false
 
@@ -13,8 +13,10 @@ path = "src/main.rs"
 
 [dependencies]
 oneasr-core = { workspace = true }
-gpui = "0.2.2"
-anyhow = { workspace = true }
+# 整条 UI 栈来自 GPUI Kit：gpui-pre（Zed 快照）+ 平台后端 + 组件。跟随官方最新版。
+# gpui-fast 是保留渲染/布局后端，统一切换 GPUI/平台/wgpu。
+gpui-kit = { version = "=0.12.0", features = ["gpui-fast"] }
+serde_json = { workspace = true }
 rfd = "0.15"
 # Cross-platform native audio output; WAV assets stay embedded in the binary.
 rodio = { version = "0.22.2", default-features = false, features = ["playback", "hound"] }
@@ -26,22 +28,48 @@ tray-icon = { version = "0.26", default-features = false, features = ["ksni"] }
 # image 全家桶；Linux/macOS 上与 tray-icon 自带的同版本去重）。
 png = "0.18"
 
+# 测试专用：同一来源+版本，开 test-support 才能用 #[gpui_kit::test] 与 window.find/click。
+# 放 dev-dependencies，普通构建不启用观察层。
+[dev-dependencies]
+gpui-kit = { version = "=0.12.0", features = ["gpui-fast", "test-support"] }
+
 [target.'cfg(windows)'.dependencies]
+# 关窗到托盘要真隐藏窗口：从 gpui-kit 原版 `Window: HasWindowHandle` 取 HWND，
+# 再交给 Win32。不 fork gpui-kit、不改 vendor；版本与 gpui-pre 用的是同一个。
+raw-window-handle = "0.6"
 # Used by `crashlog` for human-readable local timestamps in `oneasr-error.log`.
 windows = { version = "0.62", default-features = false, features = [
     "Win32_Foundation",
     "Win32_System_SystemInformation",
     # sysinfo: OS build/TDR (registry), RAM, RDP/power, process memory,
     # DXGI adapter + VRAM. All read-only probes; no new crate.
+    # Vulkan/DX12 栈探测用 LoadLibraryW（sysinfo）。
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_System_Power",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
+    # shell::open_url: ShellExecuteW。URL 不能走 explorer 的命令行——它按
+    # MAX_PATH 截断，percent-encoded 的 issue URL 会被切在 `%XX` 中间。
+    "Win32_UI_Shell",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
 ] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# 读系统「减弱动态效果」开关要 NSWorkspace。objc2-app-kit 本来就在依赖树里
+# （gpui 与 rfd 都在用 0.3.2），这里只是直接引用并单独开需要的 feature，
+# 不下载任何新 crate；默认 feature 交给别的依赖去开，不在这里重复要一遍。
+#
+# 两个 feature 缺一不可：`NSWorkspace` 给出 `sharedWorkspace()`，而
+# `accessibilityDisplayShouldReduceMotion` 定义在 `NSAccessibility` 那个模块里
+# （objc2-app-kit 的 `src/generated/NSAccessibility.rs`）。只开前者会报“没有这个方法”。
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSWorkspace",
+    "NSAccessibility",
+] }

@@ -1,13 +1,3 @@
-//! Glue ASR-split digits in the word stream.
-//!
-//! Aligners often emit a multi-digit number as one-digit tokens
-//! (`"1" "4歳"` → `"14歳"`, `"1 5 0 0人"` → `"1500人"`). Downstream
-//! DP, SRT, and translation all see the glued form. This is a stream
-//! rewrite, not a language-specific exception list.
-//!
-//! Decimal / thousand separators (`1.` `4`, `1,` `000`) are left alone;
-//! those are numeric continuation, not split digits.
-
 use super::WordTokenDto;
 
 pub(super) fn glue_asr_split_digits(words: Vec<WordTokenDto>) -> Vec<WordTokenDto> {
@@ -55,7 +45,6 @@ fn has_internal_decimal(token: &str) -> bool {
 }
 
 fn trailing_singleton_digit(token: &str) -> bool {
-    // Left side of a decimal (`1.` `1,`) must not start a glue run.
     if has_internal_decimal(token) {
         return false;
     }
@@ -68,7 +57,6 @@ fn trailing_singleton_digit(token: &str) -> bool {
 }
 
 fn leading_singleton_digit(token: &str) -> bool {
-    // Right side of a decimal (`.14`) must not continue a glue run.
     if has_internal_decimal(token) {
         return false;
     }
@@ -134,7 +122,6 @@ fn is_decimal_digit(ch: char) -> bool {
     ch.is_ascii_digit() || ('０'..='９').contains(&ch)
 }
 
-/// ASR sometimes fuses ます+まず / です+だから into one token.
 pub(super) fn unglue_fused_ja_copula(words: Vec<WordTokenDto>) -> Vec<WordTokenDto> {
     const COPULA: &[&str] = &["ました", "でした", "ません", "です", "ます"];
     const REST: &[&str] = &[

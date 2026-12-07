@@ -1,188 +1,547 @@
-//! 挑出来的文件怎么变成「媒体 + 挂好的文稿」。
-//!
-//! 添加对话框和拖拽共用这一份配对规则：只选一个媒体和一个文稿时直接配对；
-//! 多文件时文本按**文件名**找同名媒体。配不上的**不静默忽略**——用户挑了一堆
-//! 文件，最后靠数行数才知道哪份稿子没生效，那是最容易出岔子的地方。
-//!
-//! 纯函数，好测；不碰文件系统，所以「某个路径存不存在」不在它的判断里。
+use std::path::PathBuf;
+use std::time::Instant;
 
-use std::path::{Path, PathBuf};
+use gpui_kit::*;
 
-/// 选完文件之后的配对结果。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Pairing {
-    /// 按选中顺序排的媒体，每个建一条任务（无文稿的任务也在内）。
-    pub media: Vec<PathBuf>,
-    /// `(文稿, 它挂到的那条媒体)`，按文稿的选中顺序。
-    pub transcripts: Vec<(PathBuf, PathBuf)>,
-    /// 没找到同名媒体的文稿。
-    pub unpaired_texts: Vec<PathBuf>,
+use crate::app::confirm::{Confirm, ConfirmKind};
+use crate::app::effects::{AppCommand, AppEffects};
+use crate::app::queue::{QueueState, UndoKind};
+use crate::app::{Notice, OneAsrApp, UndoState};
+use crate::i18n::L;
+
+pub(crate) struct GuideDrag {
+    pub start_offset: f32,
+    pub start_x: f32,
+    pub unit: f32,
 }
 
-/// 文件名去掉扩展名。用 `file_stem` 而不是自己切——`a.tar.gz`、`a.b.mp4` 这类
-/// 名字只有它切得对。
-fn stem_of(path: &Path) -> String {
-    path.file_stem()
-        .map(|s| s.to_string_lossy().to_lowercase())
-        .unwrap_or_default()
+pub(crate) fn broken_text(input: &str, lang: &str, preset: &str) -> String {
+    oneasr_core::sentence_boundary::break_long_lines(input, lang, preset)
 }
 
-/// 是不是媒体，由 core 那张唯一的表回答（[`oneasr_core::media::media_kind`]）：
-/// 界面层不再留第二份扩展名清单——这里决定「什么建任务」，添加对话框的过滤器
-/// 决定「什么能被选到」，同一个问题不允许有两个答案。
-///
-/// 纯扩展名判断：本模块不碰文件系统，「这个路径存不存在」不在判断里。
-pub fn is_media(path: &Path) -> bool {
-    oneasr_core::media::media_kind(path) != oneasr_core::media::MediaKind::Other
+pub(crate) enum RereadOutcome {
+    Confirm(Confirm),
+    Effects(AppEffects),
+    Noop,
 }
 
-pub fn is_transcript(path: &Path) -> bool {
-    oneasr_core::transcript::TranscriptKind::from_path(path).is_some()
-}
-
-/// 配对。三条规则，都是为了「用户看得懂」：
-///
-/// * stem 比较**不区分大小写**——`杂谈分享.MP4` 与 `杂谈分享.txt` 是一对。
-/// * 一条媒体只接**第一份**同名文稿（选择顺序在前的那份）。两份文稿同时出现时
-///   第二份不是「也挂上」，那是无法解释的状态；放进 `unpaired_texts` 报出去。
-/// * 媒体之间的先后、同一媒体被重复选中的次数都原样保留：前者是队列顺序，后者
-///   是用户自己添了两条任务，不该在这里替他合并。
-pub fn pair_picked(picked: &[PathBuf]) -> Pairing {
-    let mut out = Pairing::default();
-    // 先按选中顺序收集媒体：文稿要在**全部**媒体都登记之后才能配，
-    // 否则「先选文稿后选视频」会配不上。
-    for path in picked {
-        if is_media(path) {
-            out.media.push(path.clone());
-        }
-    }
-    let texts: Vec<&PathBuf> = picked.iter().filter(|p| is_transcript(p)).collect();
-    if out.media.len() == 1 && texts.len() == 1 {
-        out.transcripts
-            .push((texts[0].clone(), out.media[0].clone()));
-        return out;
-    }
-    // 记录**哪条媒体**已经被接走了，而不是哪个 stem——两个同 stem 的媒体
-    // (a.mp4 / a.wav) 各自该有自己的文稿，按 stem 去重会把第二份挤成「没配上」。
-    let mut claimed: Vec<usize> = Vec::new();
-    for text in texts {
-        let key = stem_of(text);
-        match out
-            .media
-            .iter()
-            .enumerate()
-            .find(|(i, m)| stem_of(m) == key && !claimed.contains(i))
-            .map(|(_, m)| m.clone())
+impl QueueState {
+    pub(crate) fn attach_transcript(&mut self, id: &str, path: PathBuf) -> AppEffects {
+        if self
+            .find_task(id)
+            .is_some_and(|t| t.status.locks_transcript_actions())
         {
-            Some(media) => {
-                claimed.push(out.media.iter().position(|m| m == &media).unwrap_or(0));
-                out.transcripts.push((text.clone(), media));
+            return AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED)));
+        }
+        match oneasr_core::transcript::read_transcript(&path) {
+            Ok(t) => {
+                let staged = crate::app::task::StagedTranscript::from_core(&t, Some(path));
+                if let Some(task) = self.find_task_mut(id) {
+                    task.transcript = Some(staged);
+                }
+                AppEffects::notice(Notice::ok(crate::i18n::t(L::SCRIPT_ATTACHED_OK)))
+                    .with_save_queue()
             }
-            None => out.unpaired_texts.push(text.clone()),
+            Err(err) => AppEffects::notice(Notice::error(err.to_string())),
         }
     }
-    out
+
+    pub(crate) fn remove_transcript(&mut self, id: &str, now: Instant) -> AppEffects {
+        if self
+            .find_task(id)
+            .is_some_and(|t| t.status.locks_transcript_actions())
+        {
+            return AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED)));
+        }
+        let before = std::mem::take(&mut self.tasks);
+        let mut after = before.clone();
+        if let Some(t) = after.iter_mut().find(|t| t.id == id) {
+            t.transcript = None;
+        }
+        let snapshot: Vec<crate::app::task::Task> = before
+            .into_iter()
+            .map(|mut task| {
+                if matches!(
+                    task.status,
+                    crate::app::task::TaskStatus::Processing | crate::app::task::TaskStatus::Queued
+                ) {
+                    task.set_status(crate::app::task::TaskStatus::Pending);
+                    task.queue_seq = None;
+                }
+                task
+            })
+            .collect();
+        self.tasks = after;
+        self.undo = Some(UndoState {
+            tasks: snapshot,
+            selected: self.selected.clone(),
+            removed: 0,
+            kind: UndoKind::Script,
+            at: now,
+        });
+        AppEffects::notify().with_save_queue()
+    }
+
+    pub(crate) fn prepare_smart_break(&self, id: &str, preset: &str) -> AppEffects {
+        let Some((input, lang)) = self.find_task(id).and_then(|t| {
+            t.script()
+                .map(|s| (s.text().to_owned(), t.language.clone()))
+        }) else {
+            return AppEffects::default();
+        };
+        AppEffects::notice(Notice::info(crate::i18n::t(L::SPLITTING))).with_command(
+            AppCommand::SmartBreak {
+                id: id.to_owned(),
+                input,
+                lang,
+                preset: preset.to_owned(),
+            },
+        )
+    }
+
+    pub(crate) fn apply_broken_transcript(
+        &mut self,
+        id: &str,
+        input: &str,
+        text: String,
+    ) -> AppEffects {
+        let mut effects = AppEffects::notify();
+        if let Some(st) = self
+            .tasks
+            .iter_mut()
+            .find(|t| {
+                t.id == id
+                    && !t.status.locks_transcript_actions()
+                    && t.script().map(|s| s.text()) == Some(input)
+            })
+            .and_then(|t| t.script_mut())
+        {
+            let changed = text != input;
+            st.set_text(text);
+            effects.notice = Some(if changed {
+                Notice::ok(crate::i18n::t(L::SPLIT_DONE))
+            } else {
+                Notice::info(crate::i18n::t(L::SPLIT_NO_CHANGE))
+            });
+        }
+        effects
+    }
+
+    pub(crate) fn request_polish(&self, id: &str) -> Option<Confirm> {
+        self.find_task(id)?.script()?;
+        Some(Confirm {
+            kind: ConfirmKind::Polish {
+                task: id.to_owned(),
+            },
+            title: crate::i18n::t(L::POLISH_TITLE).to_owned(),
+            body: crate::i18n::t(L::POLISH_BODY).to_owned(),
+            primary: crate::i18n::t(L::POLISH_OK).to_owned(),
+            secondary: None,
+            cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
+            primary_danger: false,
+            secondary_danger: false,
+        })
+    }
+
+    pub(crate) fn polish_now(&mut self, id: &str) -> AppEffects {
+        if self
+            .find_task(id)
+            .is_some_and(|t| t.status.locks_transcript_actions())
+        {
+            return AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED)));
+        }
+        if let Some(st) = self.find_task_mut(id).and_then(|t| t.script_mut()) {
+            let out = oneasr_core::subtitle::polish::polish_text(st.text());
+            st.set_text(out);
+        }
+        AppEffects::notice(Notice::ok(crate::i18n::t(L::POLISHED)))
+    }
+
+    pub(crate) fn reread_transcript(&mut self, id: &str) -> RereadOutcome {
+        let Some(script) = self.find_task(id).and_then(|t| t.script()) else {
+            return RereadOutcome::Noop;
+        };
+        if !script.dirty() {
+            return RereadOutcome::Effects(self.reread_transcript_now(id));
+        }
+        RereadOutcome::Confirm(Confirm {
+            kind: ConfirmKind::RereadTranscript {
+                task: id.to_owned(),
+            },
+            title: crate::i18n::t(L::TR_REREAD_TITLE).to_owned(),
+            body: crate::i18n::t(L::TR_REREAD_DESC).to_owned(),
+            primary: crate::i18n::t(L::TR_REREAD_OK).to_owned(),
+            secondary: None,
+            cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
+            primary_danger: true,
+            secondary_danger: false,
+        })
+    }
+
+    pub(crate) fn reread_transcript_now(&mut self, id: &str) -> AppEffects {
+        if self
+            .find_task(id)
+            .is_some_and(|t| t.status.locks_transcript_actions())
+        {
+            return AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED)));
+        }
+        let Some(path) = self.find_task(id).and_then(|t| t.script()?.path.clone()) else {
+            return AppEffects::default();
+        };
+        match oneasr_core::transcript::read_transcript(&path) {
+            Ok(parsed) => {
+                let staged = crate::app::task::StagedTranscript::from_core(&parsed, Some(path));
+                if let Some(task) = self.find_task_mut(id) {
+                    task.transcript = Some(staged);
+                }
+                AppEffects::notify()
+            }
+            Err(err) => AppEffects::notice(Notice::error(err.to_string())),
+        }
+    }
+
+    pub(crate) fn commit_transcript_line(&mut self, id: &str, index: usize, value: String) {
+        if let Some(task) = self.find_task_mut(id)
+            && !task.status.locks_transcript_actions()
+            && let Some(st) = task.script_mut()
+        {
+            st.set_line(index, value);
+        }
+    }
+
+    pub(crate) fn save_transcript(&mut self, id: &str) -> (bool, AppEffects) {
+        let locked = self
+            .find_task(id)
+            .is_none_or(|t| t.status.locks_transcript_actions());
+        if locked {
+            return (
+                false,
+                AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED))),
+            );
+        }
+        let outcome = self
+            .find_task_mut(id)
+            .and_then(|t| t.script_mut())
+            .map(|st| st.save());
+        match outcome {
+            Some(Ok(())) => (
+                true,
+                AppEffects::notice(Notice::ok(crate::i18n::t(L::TR_SAVED)))
+                    .with_beep(crate::sfx::Sfx::Click),
+            ),
+            Some(Err(err)) => (false, AppEffects::notice(Notice::error(err))),
+            None => (
+                false,
+                AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_SAVE_NO_PATH))),
+            ),
+        }
+    }
+}
+
+impl OneAsrApp {
+    pub(super) fn is_editing_task(&self, id: &str) -> bool {
+        self.transcript_edit
+            .as_ref()
+            .is_some_and(|(task_id, _, _)| task_id == id)
+    }
+
+    pub(crate) fn attach_transcript(&mut self, id: &str, path: PathBuf, cx: &mut Context<Self>) {
+        if self.is_editing_task(id) {
+            self.transcript_edit = None;
+            self.edit_sub = None;
+        }
+        let effects = self.queue.attach_transcript(id, path);
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn pick_transcript(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.picking {
+            return;
+        }
+        self.picking = true;
+        self.apply_effects(
+            AppEffects::command(AppCommand::PickTranscript { id: id.to_owned() }),
+            cx,
+        );
+    }
+
+    pub(crate) fn remove_transcript(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.is_editing_task(id) {
+            self.transcript_edit = None;
+            self.edit_sub = None;
+        }
+        let effects = self.queue.remove_transcript(id, Instant::now());
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn smart_break(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.is_editing_task(id) {
+            self.commit_transcript_line(cx);
+        }
+        let preset = self.settings.current().subtitle_length_preset.clone();
+        let effects = self.queue.prepare_smart_break(id, &preset);
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn request_polish(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(confirm) = self.queue.request_polish(id) {
+            self.present_confirm(window, cx, confirm);
+        }
+    }
+
+    pub(super) fn polish_now(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.is_editing_task(id) {
+            self.cancel_transcript_line(cx);
+        }
+        let effects = self.queue.polish_now(id);
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn reread_transcript(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.queue.reread_transcript(id) {
+            RereadOutcome::Confirm(confirm) => self.present_confirm(window, cx, confirm),
+            RereadOutcome::Effects(effects) => self.apply_effects(effects, cx),
+            RereadOutcome::Noop => {}
+        }
+    }
+
+    pub(super) fn reread_transcript_now(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.is_editing_task(id) {
+            self.cancel_transcript_line(cx);
+        }
+        let effects = self.queue.reread_transcript_now(id);
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn begin_edit_transcript_line(
+        &mut self,
+        id: &str,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.transcript_edit.is_some() {
+            self.commit_transcript_line(cx);
+        }
+        let Some((locked, line)) = self.queue.find_task(id).and_then(|t| {
+            t.script().map(|st| {
+                (
+                    t.status.locks_transcript_actions(),
+                    st.text().lines().nth(index).unwrap_or("").to_owned(),
+                )
+            })
+        }) else {
+            return;
+        };
+        if locked {
+            self.apply_effects(
+                AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED))),
+                cx,
+            );
+            return;
+        }
+        let state = cx
+            .new(|cx| gpui_kit::component::input::InputState::new(window, cx).default_value(line));
+        let sub = cx.subscribe_in(&state, window, |this, _, event, _, cx| {
+            use gpui_kit::component::input::InputEvent;
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.commit_transcript_line(cx);
+            }
+        });
+        self.edit_sub = Some(sub);
+        self.transcript_edit = Some((id.to_owned(), index, state));
+        cx.notify();
+    }
+
+    pub(crate) fn commit_transcript_line(&mut self, cx: &mut Context<Self>) {
+        let Some((id, index, state)) = self.transcript_edit.take() else {
+            return;
+        };
+        self.edit_sub = None;
+        let value = state.read(cx).value().trim().to_owned();
+        self.queue.commit_transcript_line(&id, index, value);
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_transcript_line(&mut self, cx: &mut Context<Self>) {
+        if self.transcript_edit.take().is_some() {
+            self.edit_sub = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn copy_transcript_line(&mut self, text: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        self.notice = Some(Notice::ok(crate::i18n::t(L::TR_LINE_COPIED).to_owned()));
+        cx.notify();
+    }
+
+    pub(crate) fn save_transcript(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.is_editing_task(id) {
+            self.commit_transcript_line(cx);
+        }
+        let (clear_edit, effects) = self.queue.save_transcript(id);
+        if clear_edit {
+            self.transcript_edit = None;
+            self.edit_sub = None;
+        }
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn transcript_guide(&self) -> Option<f32> {
+        self.transcript_guide
+    }
+
+    pub(crate) fn is_dragging_guide(&self) -> bool {
+        self.transcript_guide_drag.is_some()
+    }
+
+    pub(crate) fn is_hovering_guide(&self) -> bool {
+        self.transcript_guide_hover
+    }
+
+    pub(crate) fn set_guide_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.transcript_guide_hover != hovered {
+            self.transcript_guide_hover = hovered;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn start_guide_drag(
+        &mut self,
+        start_offset: f32,
+        start_x: f32,
+        unit: f32,
+        cx: &mut Context<Self>,
+    ) {
+        self.transcript_guide_drag = Some(GuideDrag {
+            start_offset,
+            start_x,
+            unit,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn move_guide_drag(
+        &mut self,
+        pressed_left: bool,
+        now_x: f32,
+        snap: impl FnOnce(f32, f32) -> f32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.transcript_guide_drag.as_mut() else {
+            return;
+        };
+        if !pressed_left {
+            self.transcript_guide_drag = None;
+            cx.notify();
+            return;
+        }
+        let snapped = snap(drag.start_offset + (now_x - drag.start_x), drag.unit);
+        if self.transcript_guide != Some(snapped) {
+            self.transcript_guide = Some(snapped);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn end_guide_drag(&mut self, cx: &mut Context<Self>) {
+        if self.transcript_guide_drag.take().is_some() {
+            cx.notify();
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{RereadOutcome, broken_text};
+    use crate::app::NoticeKind;
+    use crate::app::confirm::ConfirmKind;
+    use crate::app::queue::QueueState;
+    use crate::app::task::{StagedTranscript, Task, TaskStatus};
+    use oneasr_core::transcript::{Transcript, TranscriptKind};
+    use std::path::PathBuf;
 
-    fn p(name: &str) -> PathBuf {
-        // 用 join 拼、不写死分隔符：三端都能跑。
-        Path::new("/videos").join(name)
+    fn task_with_script(id: &str, path: PathBuf, text: &str) -> Task {
+        let mut task = Task::from_path(PathBuf::from(format!("{id}.wav")), "zh");
+        task.id = id.to_owned();
+        task.transcript = Some(StagedTranscript::from_core(
+            &Transcript {
+                text: text.into(),
+                kind: TranscriptKind::Plain,
+                original: text.into(),
+                encoding: None,
+            },
+            Some(path),
+        ));
+        task
     }
 
     #[test]
-    fn a_matching_name_pairs_the_transcript_to_the_media() {
-        let got = pair_picked(&[p("a.mp4"), p("a.txt")]);
-        assert_eq!(got.media, vec![p("a.mp4")]);
-        assert_eq!(got.transcripts, vec![(p("a.txt"), p("a.mp4"))]);
-        assert!(got.unpaired_texts.is_empty());
-    }
-
-    /// 顺序无关：先选文稿后选视频也得配上，否则「先挑稿子再挑视频」是死路。
-    #[test]
-    fn pairing_does_not_depend_on_selection_order() {
-        let got = pair_picked(&[p("a.txt"), p("a.mp4")]);
-        assert_eq!(got.transcripts, vec![(p("a.txt"), p("a.mp4"))]);
-    }
-
-    #[test]
-    fn one_media_and_one_transcript_pair_even_when_their_names_differ() {
-        let got = pair_picked(&[p("meeting.mp4"), p("notes.txt")]);
-        assert_eq!(got.media, vec![p("meeting.mp4")]);
-        assert_eq!(got.transcripts, vec![(p("notes.txt"), p("meeting.mp4"))]);
-        assert!(got.unpaired_texts.is_empty());
-    }
-
-    /// 大小写与扩展名：用户在 Windows 上双击得到 `A.MP4`，文稿是 `a.txt`。
-    #[test]
-    fn stem_comparison_ignores_case_and_extension_case() {
-        let got = pair_picked(&[p("A.MP4"), p("a.TXT")]);
-        assert_eq!(got.transcripts, vec![(p("a.TXT"), p("A.MP4"))]);
-    }
-
-    /// 真正的坑：`a.b.mp4` 的 stem 是 `a.b`，不是 `a`。自己切字符串会错。
-    #[test]
-    fn a_dotted_name_matches_on_its_full_stem() {
-        let got = pair_picked(&[p("a.b.mp4"), p("a.b.srt")]);
-        assert_eq!(got.transcripts, vec![(p("a.b.srt"), p("a.b.mp4"))]);
-        // With multiple media files, a different stem must stay unmatched.
-        let other = pair_picked(&[p("a.b.mp4"), p("extra.wav"), p("a.txt")]);
-        assert!(other.unpaired_texts.contains(&p("a.txt")));
-    }
-
-    /// 一份媒体只接第一份同名文稿；第二份报出去，不静默丢弃。
-    #[test]
-    fn a_second_transcript_for_one_media_is_reported_not_taken() {
-        let got = pair_picked(&[p("a.mp4"), p("a.txt"), p("a.srt")]);
-        assert_eq!(got.transcripts, vec![(p("a.txt"), p("a.mp4"))]);
-        assert_eq!(got.unpaired_texts, vec![p("a.srt")]);
-    }
-
-    #[test]
-    fn unpaired_texts_are_named_so_the_hint_can_list_them() {
-        let got = pair_picked(&[p("a.mp4"), p("b.txt"), p("c.srt"), p("d.webm")]);
-        assert_eq!(got.media, vec![p("a.mp4"), p("d.webm")]);
-        assert_eq!(got.unpaired_texts, vec![p("b.txt"), p("c.srt")]);
-        assert!(got.transcripts.is_empty());
-    }
-
-    /// 只有文稿、没有媒体：一条任务都建不出来，所以必须报出来而不是建空任务。
-    #[test]
-    fn text_without_media_makes_no_task() {
-        let got = pair_picked(&[p("a.txt")]);
-        assert!(got.media.is_empty());
-        assert_eq!(got.unpaired_texts, vec![p("a.txt")]);
-    }
-
-    /// .flv（以及 ts / 3gp 这类曾经的短表缺口）算媒体：它和同名文稿是一对，
-    /// 不是「配不上的文稿」。
-    ///
-    /// 断骨锚点：把 `is_media` 改回写死的 14 项短表（缺 flv/ts/mpeg/mpg/wmv/3gp），
-    /// 本用例立刻变红——.flv 会掉进 `unpaired_texts`，用户被告知文稿没配上媒体。
-    #[test]
-    fn a_media_extension_outside_the_old_short_table_still_pairs() {
-        assert!(is_media(&p("talk.flv")));
-        assert!(is_media(&p("talk.ts")));
-        assert!(is_media(&p("talk.3gp")));
-        assert!(!is_media(&p("talk.txt")));
-
-        let got = pair_picked(&[p("talk.flv"), p("talk.txt")]);
-        assert_eq!(got.media, vec![p("talk.flv")]);
-        assert_eq!(got.transcripts, vec![(p("talk.txt"), p("talk.flv"))]);
-        assert!(got.unpaired_texts.is_empty(), "不该被当成配不上的文稿");
-    }
-
-    /// 两个同 stem 的媒体各接一份文稿——不替用户合并任务。
-    #[test]
-    fn two_media_with_the_same_stem_each_get_their_own_transcript() {
-        let got = pair_picked(&[p("a.mp4"), p("a.wav"), p("a.txt"), p("a.srt")]);
-        assert_eq!(got.media, vec![p("a.mp4"), p("a.wav")]);
-        assert_eq!(
-            got.transcripts,
-            vec![(p("a.txt"), p("a.mp4")), (p("a.srt"), p("a.wav"))]
+    fn smart_break_splits_only_long_lines() {
+        let input = "大家好，今天我想聊聊我们团队最近在做的一个事情，就是把整个音频转写流程从原来的方案迁移到全新的架构上，中间踩了不少坑\n第三行：短句。";
+        let out = broken_text(input, "zh", "standard");
+        assert!(
+            out.lines().count() > input.lines().count(),
+            "长行没有被拆开: {out}"
         );
+        assert!(out.contains("第三行：短句。"), "短行被改动了: {out}");
+
+        let strip = |s: &str| s.chars().filter(|c| *c != '\n').collect::<String>();
+        assert_eq!(strip(&out), strip(input), "断句改动了正文内容");
+    }
+
+    #[test]
+    fn smart_break_is_idempotent() {
+        let input = "第一句很短。\n第二句也很短。";
+        let once = broken_text(input, "zh", "standard");
+        assert_eq!(once, input);
+        assert_eq!(broken_text(&once, "zh", "standard"), once);
+    }
+
+    #[test]
+    fn reread_asks_confirm_only_when_script_is_dirty() {
+        let dir = std::env::temp_dir().join(format!("oneasr-reread-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("script.txt");
+        std::fs::write(&path, "磁盘内容\n").expect("write");
+
+        let mut q = QueueState::default();
+        q.tasks.push(task_with_script("t1", path.clone(), "旧内存"));
+
+        match q.reread_transcript("t1") {
+            RereadOutcome::Effects(_) => {
+                assert_eq!(q.tasks()[0].script().map(|s| s.text()), Some("磁盘内容"));
+            }
+            _ => panic!("未改动的文稿应直接重读"),
+        }
+
+        q.commit_transcript_line("t1", 0, "已修改".into());
+        match q.reread_transcript("t1") {
+            RereadOutcome::Confirm(confirm) => {
+                assert_eq!(
+                    confirm.kind,
+                    ConfirmKind::RereadTranscript { task: "t1".into() }
+                );
+            }
+            _ => panic!("有未保存改动时重读必须弹确认"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_transcript_refuses_locked_rows() {
+        let mut q = QueueState::default();
+        let mut t = task_with_script("t1", PathBuf::from("a.txt"), "第一行");
+        t.status = TaskStatus::Queued;
+        q.tasks.push(t);
+
+        let (clear, fx) = q.save_transcript("t1");
+        assert!(!clear);
+        assert_eq!(fx.notice.as_ref().map(|n| n.kind), Some(NoticeKind::Warn));
     }
 }

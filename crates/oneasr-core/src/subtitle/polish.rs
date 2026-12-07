@@ -1,27 +1,9 @@
-//! 成稿字幕美化。开关打开之后，在写出 SRT / ASS 之前改每一条字幕的文字。
-//!
-//! TXT **不过这一步**，这是有意的产品口径：TXT 是纯转录的句子列表，不吃打轴
-//! 也不吃排版，美化只服务成稿字幕（TXT 那条路见 [`crate::txt`]）。
-//!
-//! 不看任务语言。文稿对齐不必选语言，识别选了语言也不能代表这一句是中文，
-//! 所以每一句自己判断：
-//!
-//! * 句里没有汉字、假名、中文标点、全角字母数字时，原样返回。纯英文的
-//!   `Hello, world.` 不会被改成没有句号逗号的样子。
-//! * 有这些字时，才做 Netflix 简体那套标点（句号逗号改成一个空格、问叹号
-//!   收成全角且不叠用、省略号收成 `…`、引号收成全角）和全角半角折叠。
-//! * 汉字（以及假名）和英文单词、阿拉伯数字贴在一起时，中间补一个空格。
-//!   旁边如果是标点（冒号、问号、书名号）就不补，已经有的也去掉。
-//!   字母和数字自己贴在一起（`MP3`、`3.14`、`4:12`）不拆开。行首行尾不补空格。
-//!
-//! 不插入换行，也不合并、拆开字幕条。断句仍由现有的字幕长度和文稿分行决定。
-
 use crate::sentence_boundary::is_no_space_script;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MappedChar {
     pub ch: char,
-    /// 这个输出字符来自输入的第几个字符（按 `chars()` 计，不含被丢掉的 `\r`）。
+
     pub src: usize,
 }
 
@@ -29,14 +11,6 @@ pub(crate) fn polish_cue_text(text: &str) -> String {
     polish_mapped(text).into_iter().map(|m| m.ch).collect()
 }
 
-/// 整份文稿的美化：**逐行**套用同一条成稿规则，换行一条不动。
-///
-/// 给文稿编辑面板的「美化字幕」用。它和字幕那条路的规则是同一份
-/// （[`polish_cue_text`]）——因为文稿对齐后的字幕就是这份文稿本身，人在面板里
-/// 看到什么，字幕里就是什么。
-///
-/// 这是**显式动作**：不勾就不跑。对齐之后不再有自动美化，文稿模式的文字
-/// 默认逐字就是用户写的那一行。
 pub fn polish_text(text: &str) -> String {
     polish_cue_text(text)
 }
@@ -81,14 +55,13 @@ fn polish_line(line: &[(usize, char)]) -> Vec<MappedChar> {
     let punct = apply_punct(&folded);
     let spaced = insert_cjk_gaps(&punct);
     let collapsed = collapse_spaces(spaced);
-    // 数字、英文旁边已经是标点时，不再留空格。`话题：2026` 的冒号不是「内容」。
+
     let stuck = drop_spaces_beside_punct(collapsed);
     let trimmed = trim_spaces(stuck);
     let tight = tighten_quotes(trimmed);
     strip_trailing_enumeration(tight)
 }
 
-/// 这一句要不要走中文成稿规则。纯拉丁文本返回 false。
 fn needs_polish(chars: impl Iterator<Item = char>) -> bool {
     chars.into_iter().any(|ch| {
         is_no_space_script(ch)
@@ -141,7 +114,6 @@ fn fold_width(ch: char) -> char {
     }
 }
 
-/// 全角 ASCII 与半角一一对应。对不齐时留下原字符，不在成稿路径上 panic。
 fn fold_fullwidth(ch: char, wide_zero: char, ascii_zero: char) -> char {
     char::from_u32(u32::from(ascii_zero) + (u32::from(ch) - u32::from(wide_zero))).unwrap_or(ch)
 }
@@ -163,7 +135,6 @@ fn apply_punct(input: &[MappedChar]) -> Vec<MappedChar> {
             continue;
         }
         if is_sentence_mark(ch) {
-            // 网址查询串里的 `?` 必须保持半角，否则 `a.co?x=1` 就不再是链接。
             if matches!(ch, '?' | '？') && is_url_query(input, i) {
                 out.push(MappedChar {
                     ch: '?',
@@ -186,15 +157,12 @@ fn apply_punct(input: &[MappedChar]) -> Vec<MappedChar> {
         }
         let src = input[i].src;
         let mapped = match ch {
-            // 千分位不论全角半角都留下，并收成半角逗号。句中的逗号才换成空格。
             '，' | ',' if both_neighbors_digits(input, i) => Some(','),
             '，' | ',' => Some(' '),
-            // 分号与逗号同档：都是句内停顿，简体字幕里统一收成一个空格。
-            // 以前它落在 `is_sticky_punct`（粘着前一个字、不插空格），于是
-            // "美化过"和"没美化"在分号这一段读起来完全一样（#22）。
+
+            '；' | ';' if inside_url(input, i) => Some(ch),
             '；' | ';' => Some(' '),
-            // 时刻保持半角冒号。网址、盘符（一边是字母或 `/`）也不改成全角，
-            // 否则 `https://` 会被拆开。其余冒号按简体字幕收成全角。
+
             ':' | '：' if keep_colon(input, i) => Some(':'),
             ':' | '：' => Some('：'),
             '"' => {
@@ -249,7 +217,7 @@ fn map_dot_run(input: &[MappedChar], start: usize, end: usize) -> MappedChar {
         if both_neighbors_digits(input, start) {
             return MappedChar { ch: '.', src };
         }
-        // `U.S.` / `Mr.` / `café.`：点的左边是拉丁字母就留下，后面若紧挨汉字再由空格规则补空格。
+
         if matches!(ch, '.' | '．') && neighbor_char(input, start, -1).is_some_and(is_latin_letter)
         {
             return MappedChar { ch: '.', src };
@@ -264,7 +232,6 @@ fn both_neighbors_digits(input: &[MappedChar], index: usize) -> bool {
         && neighbor_char(input, index, 1).is_some_and(|c| c.is_ascii_digit())
 }
 
-/// 时刻，或者冒号贴着字母、斜杠、另一个冒号（网址、盘符）。
 fn keep_colon(input: &[MappedChar], index: usize) -> bool {
     if both_neighbors_digits(input, index) {
         return true;
@@ -286,18 +253,18 @@ fn is_sentence_mark(ch: char) -> bool {
     matches!(ch, '?' | '!' | '？' | '！')
 }
 
-/// `a.co?x=1`：问号前的同一段里有 `.` 或 `/`，后面接着字母、数字或 `=`。
 fn is_url_query(input: &[MappedChar], index: usize) -> bool {
     let next_ok = neighbor_char(input, index, 1)
         .is_some_and(|ch| is_latin_letter(ch) || ch.is_ascii_digit() || ch == '=');
-    if !next_ok {
-        return false;
-    }
+    next_ok && inside_url(input, index)
+}
+
+fn inside_url(input: &[MappedChar], index: usize) -> bool {
     let mut j = index;
     while j > 0 {
         let ch = input[j - 1].ch;
         if ch.is_whitespace() || is_no_space_script(ch) {
-            break;
+            return false;
         }
         if ch == '.' || ch == '/' {
             return true;
@@ -307,7 +274,6 @@ fn is_url_query(input: &[MappedChar], index: usize) -> bool {
     false
 }
 
-/// 拉丁字母，含重音。不用 `is_alphabetic`：汉字在 Unicode 里也是字母。
 fn is_latin_letter(ch: char) -> bool {
     if is_no_space_script(ch) {
         return false;
@@ -329,18 +295,17 @@ fn is_apostrophe(input: &[MappedChar], index: usize) -> bool {
     let next_letter = next.is_some_and(is_latin_letter);
     let prev_digit = prev.is_some_and(|ch| ch.is_ascii_digit());
     let next_digit = next.is_some_and(|ch| ch.is_ascii_digit());
-    // `it's`、`café's`、`90's`：两侧都是字母或数字，且至少有一个字母。
+
     if (prev_letter || prev_digit) && (next_letter || next_digit) && (prev_letter || next_letter) {
         return true;
     }
-    // 词尾所有格 `students'`，以及年份省略 `'99`。
+
     if prev_letter && next.is_none_or(|ch| ch.is_whitespace() || is_no_space_script(ch)) {
         return true;
     }
     next_digit && prev.is_none_or(|ch| !is_latin_letter(ch))
 }
 
-/// 汉字 / 假名和英文单词、阿拉伯数字之间补一个空格。字母与数字之间不补。
 fn insert_cjk_gaps(input: &[MappedChar]) -> Vec<MappedChar> {
     let mut out = Vec::new();
     for (i, item) in input.iter().enumerate() {
@@ -374,8 +339,6 @@ fn is_western(ch: char) -> bool {
     is_latin_letter(ch) || ch.is_ascii_digit() || ch == '%'
 }
 
-/// 空格的一侧是标点、另一侧是英文或数字时，这个空格不该出现。
-/// 汉字和数字之间的空格两侧都是内容，留着。
 fn drop_spaces_beside_punct(input: Vec<MappedChar>) -> Vec<MappedChar> {
     let mut out = Vec::new();
     for (i, item) in input.iter().enumerate() {
@@ -503,8 +466,6 @@ mod tests {
         polish_cue_text(text)
     }
 
-    /// `polish_text` 是面板上那个「美化字幕」的入口：它吃整份文稿，所以
-    /// **行数必须一条不变**——一条文稿行就是一条字幕，美化只能改字不能改分行。
     #[test]
     fn polishing_a_transcript_keeps_every_line_break() {
         let text = "使用Whisper模型，共123人。\n第二行 没有 英文\n第三行！\n";
@@ -535,14 +496,23 @@ mod tests {
         assert_eq!(polish("第一行。\n第二行，还行"), "第一行\n第二行 还行");
     }
 
-    /// 分号与逗号同档：句内停顿收成一个空格（#22）。纯英文那条路整体短路，
-    /// 所以 `a; b` 不该被改。
     #[test]
-    fn semicolons_become_one_space_like_commas() {
-        assert_eq!(polish("甲，乙；丙。丁"), "甲 乙 丙 丁");
-        assert_eq!(polish("甲;乙"), "甲 乙");
-        assert_eq!(polish("其一；其二；其三"), "其一 其二 其三");
-        assert_eq!(polish("a; b"), "a; b");
+    fn semicolons_collapse_to_one_space_in_chinese_lines() {
+        assert_eq!(polish("第一句；第二句"), "第一句 第二句");
+        assert_eq!(polish("第一句;第二句"), "第一句 第二句");
+        assert_eq!(polish("结尾还有分号；"), "结尾还有分号");
+        assert_eq!(polish("中文；Mixed; 分隔"), "中文 Mixed 分隔");
+    }
+
+    #[test]
+    fn semicolons_inside_urls_survive() {
+        assert_eq!(polish("见https://a.co/x;y=1。"), "见 https://a.co/x;y=1");
+        assert_eq!(
+            polish("链接http://a.cn/p;jsessionid=7，后面。"),
+            "链接 http://a.cn/p;jsessionid=7 后面"
+        );
+
+        assert_eq!(polish("第一句；第二句"), "第一句 第二句");
     }
 
     #[test]
@@ -555,7 +525,7 @@ mod tests {
         assert_eq!(polish("见https://a.co。"), "见 https://a.co");
         assert_eq!(polish("见https://a.co?x=1。"), "见 https://a.co?x=1");
         assert_eq!(polish("日期:1976年"), "日期：1976 年");
-        // 冒号、问号是标点，不给后面的数字或英文补空格。汉字那边仍然补。
+
         assert_eq!(polish("话题：2026年刚刚开始"), "话题：2026 年刚刚开始");
         assert_eq!(polish("话题： 2026年"), "话题：2026 年");
         assert_eq!(polish("大家好 2026 年"), "大家好 2026 年");
@@ -569,7 +539,7 @@ mod tests {
         assert_eq!(polish("第3章"), "第 3 章");
         assert_eq!(polish("123人"), "123 人");
         assert_eq!(polish("共123"), "共 123");
-        // 字母和数字贴在一起时不拆开，空格加在整段和汉字之间。
+
         assert_eq!(polish("MP3播放"), "MP3 播放");
         assert_eq!(polish("已经是Whisper 模型"), "已经是 Whisper 模型");
         assert_eq!(polish("café模型"), "café 模型");
@@ -616,7 +586,7 @@ mod tests {
         let text: String = mapped.iter().map(|m| m.ch).collect();
         assert_eq!(text, "共 123 人");
         let space = mapped.iter().find(|m| m.ch == ' ').expect("space");
-        // 「共123人」里空格插在「1」前面，src 指向「1」，扫光才不会被切开。
+
         assert_eq!(space.src, 1);
     }
 }

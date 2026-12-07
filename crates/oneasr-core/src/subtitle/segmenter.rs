@@ -1,8 +1,3 @@
-//! Token normalization: splitting, merging and gluing the fragments ASR emits.
-//!
-//! The numeric / abbreviation merges here run **before** sentence splitting.
-//! The post-split gluing of digits lives in `crate::sentence_boundary::digit_glue`.
-
 #[derive(Debug, Clone)]
 pub struct WordToken {
     pub start: f64,
@@ -32,13 +27,9 @@ pub fn normalize_word_tokens(raw_words: Vec<WordToken>) -> Vec<WordToken> {
         });
     }
     let out = merge_compound_abbreviation_tokens(out);
-    // Pass 1: merge numeric compounds (e.g. "3" + "D" -> "3D") that ASR
-    // sometimes splits between digit and letter runs.
+
     let out = merge_compound_numeric_tokens(out);
-    // merge_prefixed_numeric_tokens may surface new prefix+digit
-    // adjacencies that were previously blocked by an intervening token
-    // (now merged). Pass 2 catches those — without it, "U" + "3" left
-    // over after a prefix merge would survive as separate tokens.
+
     let out = merge_prefixed_numeric_tokens(out);
     let out = merge_compound_numeric_tokens(out);
     merge_numeric_unit_suffix_tokens(out)
@@ -72,8 +63,6 @@ fn merge_compound_abbreviation_tokens(mut words: Vec<WordToken>) -> Vec<WordToke
             }
         }
 
-        // Move the token out instead of cloning its String; `words` is
-        // consumed by this pass and idx only advances forward.
         out.push(WordToken {
             start: words[idx].start,
             end: words[idx].end,
@@ -118,8 +107,6 @@ fn merge_prefixed_numeric_tokens(mut words: Vec<WordToken>) -> Vec<WordToken> {
             }
         }
 
-        // Move the token out instead of cloning its String; `words` is
-        // consumed by this pass and idx only advances forward.
         out.push(WordToken {
             start: words[idx].start,
             end: words[idx].end,
@@ -153,8 +140,6 @@ fn merge_numeric_unit_suffix_tokens(mut words: Vec<WordToken>) -> Vec<WordToken>
             }
         }
 
-        // Move the token out instead of cloning its String; `words` is
-        // consumed by this pass and idx only advances forward.
         out.push(WordToken {
             start: words[idx].start,
             end: words[idx].end,
@@ -190,8 +175,6 @@ fn merge_compound_numeric_tokens_once(mut words: Vec<WordToken>) -> (Vec<WordTok
             }
         }
 
-        // Move the token out instead of cloning its String; `words` is
-        // consumed by this pass and idx only advances forward.
         out.push(WordToken {
             start: words[idx].start,
             end: words[idx].end,

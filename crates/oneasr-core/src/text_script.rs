@@ -1,29 +1,11 @@
-//! Output script for Chinese source languages: keep the recognizer's own
-//! script, or normalize every cue to Simplified / Traditional.
-//!
-//! The ASR transcript itself is never rewritten: alignment, punctuation
-//! restore, and sentence boundary all run on the raw model output. Conversion
-//! happens on the finished subtitle text, right before SRT / ASS assembly, so
-//! word timings cannot move. See [`convert_sentences`]. TXT is not aligned and
-//! stays out of the timeline: its chunks are converted by [`convert`] before
-//! sentence splitting ([`crate::txt`]).
-//!
-//! [`TextScript::Original`] is the product default: a subtitle tool should not
-//! silently re-write what the model heard unless the user asks for it.
-//!
-//! Conversion tables come from OpenCC (Apache-2.0), compiled into the binary
-//! by `ferrous-opencc` — no runtime dictionary files, no network.
-
 use std::sync::OnceLock;
 
 use ferrous_opencc::{OpenCC, config::BuiltinConfig};
 
 use crate::sentence_boundary::SourceSentences;
 
-/// Output script for Chinese subtitles (`zh` / `yue` sources only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextScript {
-    /// Leave the recognizer output untouched.
     Original,
     Simplified,
     Traditional,
@@ -34,7 +16,6 @@ impl TextScript {
     pub const SIMPLIFIED_ID: &'static str = "simplified";
     pub const TRADITIONAL_ID: &'static str = "traditional";
 
-    /// Settings / JSON id.
     pub fn id(self) -> &'static str {
         match self {
             Self::Original => Self::ORIGINAL_ID,
@@ -43,7 +24,6 @@ impl TextScript {
         }
     }
 
-    /// Compact UI label.
     pub fn label(self, lang: crate::i18n::UiLang) -> &'static str {
         match (self, lang) {
             (Self::Original, crate::i18n::UiLang::Zh) => "原文",
@@ -55,8 +35,6 @@ impl TextScript {
         }
     }
 
-    /// Parse a settings value; unknown / empty keeps the model output
-    /// ([`Self::Original`]) — never silently re-write a user's subtitles.
     pub fn from_id(raw: &str) -> Self {
         let s = raw.trim().to_ascii_lowercase();
         match s.as_str() {
@@ -68,18 +46,13 @@ impl TextScript {
         }
     }
 
-    /// Every option in UI order.
     pub const ALL: [TextScript; 3] = [Self::Original, Self::Simplified, Self::Traditional];
 }
 
-/// True for the Chinese source languages this setting applies to.
 pub fn applies_to_language(lang_key: &str) -> bool {
     matches!(lang_key, "zh" | "yue")
 }
 
-/// Convert `text` into `script`; returns `text` unchanged when the converter is
-/// unavailable (or the script is [`TextScript::Original`]) so a missing table
-/// can never fail a finished job.
 pub fn convert(text: &str, script: TextScript) -> String {
     if script == TextScript::Original {
         return text.to_string();
@@ -93,7 +66,6 @@ pub fn convert(text: &str, script: TextScript) -> String {
     }
 }
 
-/// Rewrite every finished subtitle cue in `step2` (timings untouched).
 pub fn convert_sentences(step2: &mut SourceSentences, script: TextScript) {
     if script == TextScript::Original {
         return;

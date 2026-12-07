@@ -1,7 +1,7 @@
 <div align="center">
   <h1>OneAsr</h1>
   <p>Local · Offline · Batch audio/video → SRT / ASS / TXT subtitles</p>
-  <p>Windows / Linux / macOS · Built on Qwen3-ASR · Nothing leaves your machine</p>
+  <p>Windows / Linux / macOS · Built on Qwen3-ASR &amp; Fluid Speech Pro · Nothing leaves your machine</p>
 
   [![GitHub stars](https://img.shields.io/github/stars/eclipse005/OneAsr?style=flat-square&logo=github&color=f59e0b)](https://github.com/eclipse005/OneAsr/stargazers) [![GitHub forks](https://img.shields.io/github/forks/eclipse005/OneAsr?style=flat-square&logo=github)](https://github.com/eclipse005/OneAsr/network/members) [![CI](https://img.shields.io/github/actions/workflow/status/eclipse005/OneAsr/ci.yml?branch=master&style=flat-square&label=ci)](https://github.com/eclipse005/OneAsr/actions/workflows/ci.yml) [![License](https://img.shields.io/github/license/eclipse005/OneAsr?style=flat-square&color=16a34a)](LICENSE)
 
@@ -18,39 +18,47 @@ Everything runs on your machine — no cloud, no account.
 
 | Mode | Input | Pipeline | Output |
 |---|---|---|---|
-| **Transcribe** | audio / video | VAD → Qwen3-ASR → word-level alignment (Qwen by default) → smart segmentation | SRT / ASS / TXT |
+| **Transcribe** | audio / video | VAD → Qwen3-ASR / Fluid Speech Pro → word-level timing (built-in on Fluid, or external aligner) → smart segmentation | SRT / ASS / TXT |
 | **Transcript matching** | audio / video + a checked .txt / .srt | CTC alignment (recognition is skipped) | SRT / ASS |
-
-Optional vocal separation (HTDemucs) can run before either mode.
 
 ## Download
 
-Current version **[v1.5.3](https://github.com/eclipse005/OneAsr/releases/tag/v1.5.3)** (click a file name to download):
+Current version **[v2.0.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.0.0)** (click a file name to download):
 
 | Platform | Download |
 |------|------|
-| Windows | [Installer](https://github.com/eclipse005/OneAsr/releases/download/v1.5.3/OneAsr_1.5.3_windows_setup.exe) · [Portable](https://github.com/eclipse005/OneAsr/releases/download/v1.5.3/OneAsr_1.5.3_windows_portable.zip) |
-| Linux x64 | [.deb](https://github.com/eclipse005/OneAsr/releases/download/v1.5.3/OneAsr_1.5.3_linux_x64.deb) · [Portable](https://github.com/eclipse005/OneAsr/releases/download/v1.5.3/OneAsr_1.5.3_linux_x64.tar.gz) |
-| macOS (Apple Silicon) | [Disk image](https://github.com/eclipse005/OneAsr/releases/download/v1.5.3/OneAsr_1.5.3_macos.dmg) |
+| Windows | [Installer](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_setup.exe) · [Portable](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_portable.zip) |
+| Linux x64 | [.deb](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.deb) · [Portable](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.tar.gz) |
+| macOS (Apple Silicon) | [Disk image](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_macos.dmg) |
 
 ## Quick start
 
 1. Run the app (`oneasr.exe` on Windows, `oneasr` on Linux / macOS)
-2. **Settings** → download the **ASR** model (0.6B recommended first) + an **aligner** (required for SRT / ASS; a TXT-only run does not need it)
+2. **Models** (or first-run setup) → download an **ASR** model (Qwen3-ASR 0.6B for CJK/general, or **Fluid Speech Pro** for 25 European languages with built-in timing) + an **aligner** when needed (skipped for TXT-only runs or Fluid with built-in timestamps)
 3. Pick the source language → add audio/video → Start
 4. Grab the matching `.srt` from the output folder
 5. Already have a verified script? Pick it together with the media and Start — recognition is skipped and your lines are aligned directly (output: `video.aligned.srt`; enable SRT or ASS in Settings first)
 
 ## Screenshots
 
-The main window and the settings drawer (same window size, side by side):
+Six of the eight screens, at the default window size:
 
-| Main window (empty state) | Settings drawer |
+| Queue | Subtitles |
 |---|---|
-| <img src="docs/images/main.png" width="420" alt="Main window, empty state" /> | <img src="docs/images/settings.png" width="420" alt="Settings drawer" /> |
+| <img src="docs/images/en/queue.png" width="420" alt="Queue: five files with status, language and actions, next to the current-task panel" /> | <img src="docs/images/en/subtitles.png" width="420" alt="Subtitles: a .txt transcript matched line by line, with review and export" /> |
+
+| Hotwords | Statistics |
+|---|---|
+| <img src="docs/images/en/hotwords.png" width="420" alt="Hotwords: groups on the left, the selected group's words on the right" /> | <img src="docs/images/en/stats.png" width="420" alt="Statistics: totals, grouped KPIs, year heatmap, 30-day trend" /> |
+
+| Models | Settings |
+|---|---|
+| <img src="docs/images/en/models.png" width="420" alt="Models: transcription and alignment cards, each with its own status" /> | <img src="docs/images/en/settings.png" width="420" alt="Settings: general / output / inference / system" /> |
 
 ## Features
 
+- **Small and native**: one Rust binary, no Electron, no bundled browser — the portable zip is 65 MB instead of 220 MB, and it starts in well under a second
+- **Eight screens, one window**: queue · subtitles · hotwords · stats · history · models · settings · manual, all reachable from a narrow rail; the status bar always shows both engines (ready / why not)
 - **Fully local**: transcription and alignment run on your machine; after the models are downloaded you can go offline
 - **Batch queue**: drop in many files at once; progress and stage are always visible
 - **Reliable timing**: word-level alignment + smart sentence segmentation — not whole-segment guesses
@@ -58,13 +66,12 @@ The main window and the settings drawer (same window size, side by side):
 - **ASS karaoke output**: CJK characters (words in spaced languages) each carry their own timing for player highlighting
 - **Local alignment**: both aligners run on your machine; no cloud dependency
 - **Two aligners, your pick**: Qwen (default, word-level) or CTC (frame-synchronous) — switchable in Settings
-- **11 source languages**: 中文普通话, English, 粤语, 日本語, 한국어, Français, Deutsch, Italiano, Español, Português, Русский (set manually per task; no auto-detection)
-- **Two ASR sizes**: 0.6B (faster / less VRAM) · 1.7B (more accurate / more resources)
+- **Model-aware languages (29 languages + auto-detect)**: Qwen3-ASR supports 11 languages (中文普通话, English, 粤语, 日本語, 한국어, Français, Deutsch, Italiano, Español, Português, Русский); **Fluid Speech Pro** supports 25 European languages plus automatic language detection. Language menus dynamically show what the active model stack supports
+- **Two ASR families**: Qwen3-ASR (`0.6B` / `1.7B`, FP16 & int8) and **Fluid Speech Pro** (25 European languages, built-in word timestamps, optional Clean speech mode)
 - **Output options**: SRT / ASS / TXT, in any combination; saved next to the video by default
 - **Transcribe only**: tick TXT alone (no SRT / ASS) and the task stops at transcription — one sentence per line, cut on sentence punctuation; an aligner model is not needed at all
 - **Chinese script choice**: original / Simplified / Traditional (Chinese & Cantonese only; timing is unaffected)
-- **Vocal separation (optional)**: strips BGM / noise before transcribing
-- **Hotwords (optional)**: put the names and terms the model keeps mishearing in a list and the transcription gets them right; Chinese and English only (separate ~940 MB model download)
+- **Hotwords (optional)**: put the names and terms the model keeps mishearing in a list and the transcription gets them right; Qwen3-ASR Chinese tasks (separate ~940 MB model download)
 - **GPU acceleration**: NVIDIA / AMD / Intel / Apple Silicon; falls back to CPU automatically when no discrete GPU is present
 
 ## Models & sizes
@@ -73,12 +80,12 @@ The installer ships **no** weights; models download from ModelScope on first use
 
 | Component | Approx. size | Notes |
 |------|--------|------|
-| Qwen3-ASR-0.6B-hf | ~1.6 GB | Default recommendation |
-| Qwen3-ASR-1.7B-hf | ~4.1 GB | Higher accuracy |
+| Qwen3-ASR-0.6B-hf | ~1.6 GB | Default recommendation for CJK / general (int8 available) |
+| Qwen3-ASR-1.7B-hf | ~4.1 GB | Higher accuracy (int8 available) |
+| fluid-speech-pro (`fluid-speech-pro.nemo`) | ~2.45 GB | 25 European languages · built-in word timing · optional Clean mode (CC BY 4.0) |
 | omniASR-CTC-300M-v2-hf | ~1.3 GB | Optional — transcript matching always uses it |
-| Qwen3-ForcedAligner-Ultra | ~1.8 GB | Default aligner — downloaded on first use |
-| HTDemucs v4 vocal weights | ~84 MB | Optional |
-| SenseVoiceSmall (hotword model) | ~940 MB | Optional — only when you use hotwords |
+| Qwen3-ForcedAligner-Ultra | ~1.8 GB | Default external aligner — downloaded when needed |
+| SenseVoiceSmall (hotword model) | ~940 MB | Optional — only when you use hotwords on Qwen3-ASR |
 
 Common setups total about 3.5–6.0 GB. Only the model download needs network; transcription itself runs offline.
 
@@ -90,7 +97,7 @@ The installer ships `oneasr-cli` (same pipeline as the GUI). Download the models
 oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --output "out.srt"
 ```
 
-`align` attaches a transcript (`--text script.txt`) and stamps it with timestamps without recognition; `render` re-renders a saved `timeline.json` into another preset without loading any models. `transcript inspect|split|polish` summarizes, re-segments or beautifies a script before alignment; `status` reports model readiness and `probe` reports a file's duration and media kind; `--events=json` streams machine-readable progress. `--txt` also writes a text transcript, `--script original|simplified|traditional` switches the Chinese glyph set, `--vocal-separation` separates vocals first, `--hotword-group <name>` uses a saved hotword group and `--hotwords <list>` takes an inline list (Chinese / English tasks). See `--help` for all options.
+`align` attaches a transcript (`--text script.txt`) and stamps it with timestamps without recognition; `render` re-renders a saved `timeline.json` into another preset without loading any models. `transcript inspect|split|polish` summarizes, re-segments or beautifies a script before alignment; `status` reports model readiness and `probe` reports a file's duration and media kind; `--events=json` streams machine-readable progress. `--asr 0.6b|1.7b|fluid` selects the ASR engine (`--clean-mode` / `--no-native-timestamps` for Fluid), `--txt` also writes a text transcript, `--script original|simplified|traditional` switches the Chinese glyph set, `--hotword-group <name>` uses a saved hotword group and `--hotwords <list>` takes an inline list. See `--help` for all options.
 
 ## Requirements
 
@@ -105,7 +112,6 @@ oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --out
 ## Tips
 
 - **Picking the wrong source language** is the most common failure; choose 粤语 for Cantonese, and 中文普通话 for other Chinese dialects
-- With heavy BGM / noise, turn on vocal separation first — accuracy improves a lot
 - The macOS build is unsigned: the DMG includes 安装 OneAsr.command + 安装说明.txt; follow the notes — the Terminal method is listed first and works on every macOS version
 - On Linux, extract the tar.gz into your home folder
 - On Linux, run `bash install-desktop.sh` from the portable package on first use — it registers the app icon and launcher (Linux does not embed icons in ELF executables)
@@ -117,13 +123,14 @@ Announced and discussed at: [LINUX DO](https://linux.do/) · [52pojie](https://w
 ## License
 
 - This project's code: **MIT**
-- Model weights and their terms follow [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) and their hosts
-- Engines: [qwen3-asr-wgpu](https://github.com/eclipse005/qwen3-asr-wgpu) · [ctc-forced-aligner-wgpu](https://github.com/eclipse005/ctc-forced-aligner-wgpu) · [qwen3-aligner-wgpu](https://github.com/eclipse005/qwen3-aligner-wgpu) · [demucs-wgpu](https://github.com/eclipse005/demucs-wgpu)
+- Model weights and their terms follow [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR), [Fluid Speech Pro](https://modelscope.cn/models/FluidVoice-Labs/fluid-speech-pro/files) (**CC BY 4.0**), and their hosts
+- Fluid Speech Pro attribution (CC BY 4.0): *Fluid Speech Pro by FluidVoice. Built on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra.*
+- Engines: [qwen3-asr-wgpu](https://github.com/eclipse005/qwen3-asr-wgpu) · [fluid-speech-pro-wgpu](https://github.com/eclipse005/fluid-speech-pro-wgpu) · [ctc-forced-aligner-wgpu](https://github.com/eclipse005/ctc-forced-aligner-wgpu) · [qwen3-aligner-wgpu](https://github.com/eclipse005/qwen3-aligner-wgpu)
 
 ## Star History
 
 [![Star History Chart](https://api.star-history.com/svg?repos=eclipse005/OneAsr&type=Date)](https://star-history.com/#eclipse005/OneAsr&Date)
 
 <p align="center">
-  <sub>When reporting an issue, please include your OS version, GPU & VRAM, the model used (0.6B / 1.7B) and the error message</sub>
+  <sub>When reporting an issue, please include your OS version, GPU &amp; VRAM, the model used (0.6B / 1.7B / Fluid Pro) and the error message</sub>
 </p>

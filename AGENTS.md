@@ -9,15 +9,17 @@ OneAsr —— 本地、离线的音视频转字幕桌面应用（Qwen3-ASR，Rus
 
 ## 常用命令
 
-- 开发编译：`cargo build -p oneasr`
-- 发版编译：`cargo build -p oneasr --release`
+- 开发编译：`cargo build -p oneasr`（GUI 在同一条进程里直接调 `oneasr-core` 跑管线，
+  **不再需要同目录的 `oneasr-cli`**；CLI 是给用户的另一个前端，要编就单独
+  `cargo build -p oneasr-core --bin oneasr-cli`）
+- 发版编译：`cargo build -p oneasr -p oneasr-core --release`
 - 检查（三条都要干净，CI 会拦）：`cargo check --locked --workspace --all-targets` 目标 **0 警告**、
   `cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo fmt --all --check`
   （两条 cargo 命令都必须带 `--workspace --all-targets`：只写 `-p oneasr` 时，
   `oneasr-core` 的 tests / examples 根本进不了 lint 视野——那正是 ci.yml 里留着的教训）
 - 测试：`cargo test --locked -p oneasr-core -p oneasr`（改动引擎或设置模型时必跑）
 - 模型选择与目录：以 `settings.json` 为唯一来源，**每个模型各记各的路径**（`asr_dirs` /
-  `aligner_dirs` / `demucs_model_dir` / `sensevoice_model_dir`）；CLI 的 `transcribe` / `align` /
+  `aligner_dirs` / `sensevoice_model_dir`）；CLI 的 `transcribe` / `align` /
   `status` / `download` 都读它，显式旗标（`--asr-model-dir` 等）可覆盖。存进去的目录原样读回
   （WYSIWYG），不替用户改写。
 - 文稿匹配：GUI 把同名 `.txt` / `.srt` 与媒体一起拖入，或把文稿拖到某一行；CLI 用
@@ -28,9 +30,12 @@ OneAsr —— 本地、离线的音视频转字幕桌面应用（Qwen3-ASR，Rus
 - 双语门禁的自测：`python3 scripts/test_verify_i18n.py`（改了门禁或它的测试就跑；CI 也跑）
 - Windows 本机：商店的「应用执行别名」会抢走 `python3`（跑起来是 "Python was not found"、
   退出码 9009），而 Python 官方安装器与 conda 只装 `python`。仓库的文档、脚本提示与 CI
-  都只有 `python3` 一种拼写，所以在本机补一个转发：`pwsh -File scripts/ensure-python3.ps1`
-  —— 它挑一个 3.11+ 的解释器（`py -3` 可能还是 3.10，缺 tomllib），在它旁边写一个
-  `python3.cmd` 按名字转发（conda 切环境也跟着走）；幂等，撤销就是删掉那个文件
+  都只有 `python3` 一种拼写，所以在本机补转发：`pwsh -File scripts/ensure-python3.ps1`
+  —— 它挑一个 3.11+ 的解释器（`py -3` 可能还是 3.10，缺 tomllib），在它旁边写**两个**
+  转发：`python3.cmd` 给 cmd/PowerShell（那里按 PATHEXT 找 `.cmd`），无扩展名的 `python3`
+  给 git bash（bash 不试 `.cmd`）。只写前者时，`python3 scripts/...` 在 bash 里仍然落到
+  商店别名：9009 退出，接了 `| tail` 还会被 tail 的 0 盖住，看起来像通过。幂等，撤销就是
+  删掉那两个文件
 - 门禁的断骨验证：`python3 scripts/bonebreak-verify-i18n.py` —— 把 11 处检查逐个还原，
   确认对应用例真的变红。**改过 `verify-i18n.py` 之后必跑**；它不进 CI（锚点是源码
   片段，实现一重构工具就会自己过期），是维护者手工用的
@@ -46,12 +51,16 @@ OneAsr —— 本地、离线的音视频转字幕桌面应用（Qwen3-ASR，Rus
 ## 项目结构
 
 - `crates/oneasr-core/` —— 引擎：模型目录解析、VAD、转写管线、字幕切分、设置模型、统计、
-  热词召回（`hotword/`：文本→音素、粗筛、`hotword.json` 存储；含短语词典资产）
+  热词召回（`hotword/`：文本→音素、粗筛、`hotword.json` 存储；含短语词典资产）。
+  GPU 出错的回落（设备丢失、显存不足 → CPU）只在 `asr::retry_on_cpu` 里判一次，
+  **且只在 `backend = auto` 下生效**；显式选 `gpu` 就如实报错，不替用户改主意。
+  两个前端都走它——GUI 曾经自己传 provider 绕过了这条回落，结果唯独它没有降级路径。
 - `crates/oneasr/` —— GUI：gpui 界面、任务列表、设置抽屉、耗时弹卡与动画
 - `crates/oneasr-core/src/i18n.rs` —— 双语机制（`UiLang` / `Str` / `t` / 系统语言探测）
   + 管线自产文案（错误、阶段名、下载进度）的双语表
 - `crates/oneasr/src/i18n.rs` —— GUI 界面标签的双语表（复用 core 机制）
-- `vendor/gpui/` —— 打过补丁的 gpui；每处改动都要登记进 `vendor/gpui/PATCHES.md`
+- `vendor/gpu-allocator/` —— crates.io 0.28.0 的拷贝，只把 `windows` 依赖钉到 0.62
+  （配 wgpu-hal 30 的 DX12 类型）；改动登记在它的 `PATCHES.md`。服务的是 wgpu，不是 gpui
 - `installer/` —— Windows Inno Setup 脚本；`installer/macos/` 是 macOS 的安装说明与安装脚本源文件
 - `scripts/` —— 打包脚本与图标生成，外加五道校验与它们的自测：
   `verify-version.py`（版本一致性）、`verify-i18n.py`（界面文案双语）、
@@ -71,7 +80,11 @@ OneAsr —— 本地、离线的音视频转字幕桌面应用（Qwen3-ASR，Rus
 - `docs/lessons.md` —— 从已合并的改动里学到的规则：每条带**为什么**与**证据**
   （哪次提交、哪个 issue、哪天），并记 Seen N×；第 3 次被撞上的才迁进本文，
   两边都要读。改代码前先读它——那是本文这些规矩的出处
-- 运行期布局：`bin/ffmpeg`、`models/`、`output/`、`runs/` 都在 app_root 下
+- 运行期布局：`bin/ffmpeg`、`models/`、`output/`、`tasks/` 都在 data_root（默认 app_root）下。
+  `tasks/` 是一棵树：`index.json`（队列）、`work/<源文件指纹>/`（断点续跑：母带、
+  分段规划、逐块转写、逐段对齐、账本、耗时）、`history/<时间戳>-<名字>/`
+  （成功任务的本地副本）。成功收尾删 `work/`，失败/取消保留，启动时按
+  「队列里还在 + 7 天」GC。
 
 ## 代码风格
 
@@ -111,7 +124,7 @@ OneAsr —— 本地、离线的音视频转字幕桌面应用（Qwen3-ASR，Rus
   带参数的句子写成按语言的 helper，两种语言的语序差异在 helper 内消化；
   纯格式化函数显式接收 `UiLang` 参数（单测不读全局），渲染/动作边界才用 `ui_lang()`
 - 术语表（zh → en）：任务 task · 队列 queue · 转写 transcribe · 断句 sentence segmentation ·
-  打轴/对齐 alignment · 人声分离 vocal separation · 字幕 subtitle · 分段时长 segment length ·
+  打轴 alignment（界面上「对齐」一律写作「时间轴」；模型叫「时间轴模型」） · 字幕 subtitle · 分段时长 segment length ·
   量化 quantization(int8) · 推理后端 inference backend
 
 ## 发布流程
@@ -184,17 +197,13 @@ CI 只在 `push: master` 与 PR 上跑，直接提交到 `master` 同样会拿�
   新脚本不再读它
 - 上面这套「来源声明 + 哈希」在 `scripts/ffmpeg-checksums.txt` 里是**单一出处**（`# base-url <URL>`
   一行机器可读），两个打包脚本与 CI 的 `verify-ffmpeg-manifest.py` 都从那里读
-- **DX12 的着色器编译器也随产物分发**：`dxcompiler.dll` + `dxil.dll`（取自微软官方 NuGet 包
-  `Microsoft.Direct3D.DXC`，现钉 1.9.2609.5），与上面同一套「来源声明 + 哈希」——清单是
-  `scripts/dxc-checksums.txt`，校验脚本 `scripts/verify-dxc-manifest.py`（CI 的 supply-chain
-  job 会跑），打包脚本解出后还会逐枚比对 `# extract` 行。为什么必须带：D3D12 的着色器编译
-  **在应用侧**，Windows 只自带冻结在 SM 5.1 的 FXC；wgpu 找不到 `dxcompiler.dll` 就静默退
-  FXC，而我们的 72 条管线在 FXC 上首次装载实测 **1051 s（17.5 分钟）**，带上这两枚是
-  **4.7–5.6 s**（同一份二进制、同一台机）。两枚 DLL 必须与 exe **同层**：wgpu 用
-  `LoadLibrary("dxcompiler.dll")` 按可执行文件目录找，放 `bin/` 找不到。许可：dxcompiler 是
-  NCSA/LLVM，dxil.dll 走微软的 DISTRIBUTABLE CODE 条款，三份许可文本随产物进 `licenses/`
-- 换 DXC 版本：改清单里的 `base-url`（NuGet 版本号）→ `python3 scripts/verify-dxc-manifest.py
-  --print-manifest` 更新哈希段。**别跟随 `-preview` 版本**：生产只钉稳定版
+- **DX12 的着色器编译器也随产物分发**：`dxcompiler.dll` + `dxil.dll`（微软官方 NuGet 包
+  `Microsoft.Direct3D.DXC`，现钉 1.9.2609.5），清单是 `scripts/dxc-checksums.txt`，校验脚本
+  `scripts/verify-dxc-manifest.py`（CI 供应链门禁会跑），打包脚本解出后还会逐枚比对 `# extract`
+  哈希。为什么必须带：D3D12 的着色器编译在应用侧，wgpu 找不到 `dxcompiler.dll` 就静默退 FXC，
+  首次装载实测 1051 s vs 4.7–5.6 s。两枚 DLL 必须与 exe **同层**。换版本只改清单的 `base-url`
+  （NuGet 版本号）并跑 `python3 scripts/verify-dxc-manifest.py --print-manifest` 更新哈希；
+  **别跟随 `-preview` 版本**
 - 已知待办：这批 ffmpeg 的 configure 行带 `--enable-nonfree`，FFmpeg 官方 LICENSE.md 写明这样的
   产物不可再分发。换 LGPL 构建**只动清单一个文件**（base-url + 哈希），不用改打包脚本
 - `scripts/pack-release.ps1` 必须带 UTF-8 BOM：Windows PowerShell 5.1 没有 BOM 时按 ANSI 代码页

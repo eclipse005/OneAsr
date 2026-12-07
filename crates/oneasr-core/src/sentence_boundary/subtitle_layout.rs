@@ -1,30 +1,3 @@
-//! Subtitle-length-aware segmentation via dynamic programming.
-//!
-//! After `semantic.rs` pre-splits the word stream at terminal punctuation,
-//! some resulting spans still exceed the subtitle length budget. This module
-//! re-splits those overlong spans using a DP cost-minimization algorithm that
-//! finds the **globally optimal** segmentation — no greedy "first fit" tail
-//! artifacts.
-//!
-//! Length policy (quality first, readability second):
-//! 1) Within the word/char target → speaking-rhythm cuts at *strong* pauses
-//!    (VAD silence ≥ 0.55s or word gap ≥ 0.50s) **or** soft clause
-//!    punctuation (，、, ; ：:), both sides meeting a min-length floor, with
-//!    grammar forbids applied. Connectors / phrase particles alone are never
-//!    enough inside budget; continuation starters come from the profile's
-//!    function-word-left table (symmetric with "never end a cue on these").
-//! 2) Slightly over (grace band): split ONLY at linguistically good cut points
-//!    (punctuation, connectors, phrase-closing particles, real pauses); keep
-//!    the whole line when no good cut exists.
-//! 3) Far over (Force): hard-cap is the user preset only (no parallel ceiling).
-//!    Rank cuts: prefer soft clause punct / clause boundaries; forbid ending
-//!    on ZH 了/着/的, JA/KO particles, or coordinators (profile-symmetric).
-//!    Mid-content is a last resort; a single pathological token may stand alone.
-//!
-//! Grammar guard rules (function words, phrase-closing particles, discourse
-//! markers, "to"-binding, Japanese orthography) live in `boundary_rules` and
-//! are queried from the DP cost + quality functions below.
-
 use super::preset::SubtitleLengthPreset;
 use crate::sentence_boundary::WordTokenDto;
 use crate::subtitle::text_rules::has_break_terminal_punctuation;
@@ -44,44 +17,19 @@ use super::profile::{Advisor, LanguageProfile};
 use super::types::SplitReason;
 use super::vad_align::SpeechSegmentIndex;
 
-/// Weight of the length-penalty term relative to boundary base-costs. Kept
-/// small (0.3) so boundary quality dominates: a soft-punctuation cut (cost 1.0)
-/// always beats a plain word boundary regardless of length fit.
 const LENGTH_PENALTY_WEIGHT: f64 = 0.3;
 
-/// A VAD silence at least this wide (seconds) counts as a linguistically good
-/// cut point (a real pause, not a breath) in grace / force quality checks.
 const VAD_QUALITY_SILENCE_SEC: f64 = 0.5;
 
-/// Inside-budget speaking-rhythm cuts require a *stronger* pause than grace
-/// quality, so short breath gaps do not shatter under-target cues.
 const VAD_INSIDE_BUDGET_SILENCE_SEC: f64 = 0.55;
 
-/// Word-gap floor for inside-budget cuts (stricter than [`GOOD_SILENCE_SEC`]).
 const INSIDE_BUDGET_GAP_SEC: f64 = 0.50;
 
-/// One unit's acoustic timing, or `None` when the caller has none.
-///
-/// `None` means **"no acoustic information"**, not "zero gap" — and the
-/// boundary rules already read it that way: `lexical_cut_cost(None)` is the
-/// neutral [`WORD_COST`], `is_time_glued_content(.., None)` is `false` so an
-/// unseen pause never suppresses a cut, and the VAD branches simply do not
-/// fire. That is what lets 智能断句 share this code with the transcription
-/// path instead of re-implementing a weaker splitter: before alignment there
-/// is no timing, so every gap reads as unknown and the DP degrades to a pure
-/// text + length optimiser. Nothing else about the policy changes.
-///
-/// Non-finite `start`/`end` is how "untimed" is carried. It is written only by
-/// [`WordTokenDto::untimed`] and never escapes this module, so a caller cannot
-/// fabricate timing — and, more importantly, cannot pass a zero-length span,
-/// which would read as "glued" and suppress every cut in a Chinese line.
 #[inline]
 fn timing(w: &WordTokenDto) -> Option<(f64, f64)> {
     (w.start.is_finite() && w.end.is_finite()).then_some((w.start, w.end))
 }
 
-/// `(left_end, right_start)` for the cut **after** unit `i`, or `None` when
-/// either side is untimed. This is the pair the VAD and word-gap branches want.
 #[inline]
 fn boundary_at(words: &[WordTokenDto], i: usize) -> Option<(f64, f64)> {
     let (_, left_end) = timing(words.get(i)?)?;
@@ -89,14 +37,11 @@ fn boundary_at(words: &[WordTokenDto], i: usize) -> Option<(f64, f64)> {
     Some((left_end, right_start))
 }
 
-/// Gap between unit `i` and unit `i + 1`, or `None` when either is untimed.
 #[inline]
 fn gap_at(words: &[WordTokenDto], i: usize) -> Option<f64> {
     boundary_at(words, i).map(|(l_end, r_start)| (r_start - l_end).max(0.0))
 }
 
-/// Cost of cutting after word `i` (between `words[i]` and `words[i+1]`).
-/// Lower = better place to cut.
 fn boundary_base_cost(
     words: &[WordTokenDto],
     i: usize,
@@ -109,11 +54,9 @@ fn boundary_base_cost(
         return FORBIDDEN_COST;
     };
     let Some(right) = words.get(i + 1) else {
-        return 0.0; // end of stream — free cut
+        return 0.0;
     };
 
-    // Never cut inside paired punctuation, numbers, or Japanese lexical
-    // binds (orthography, する-compounds, さん, て-aux, 盛りだくさん).
     if ends_with_opening_punctuation(&left.word) || starts_with_closing_punctuation(&right.word) {
         return FORBIDDEN_COST;
     }
@@ -124,70 +67,55 @@ fn boundary_base_cost(
         return FORBIDDEN_COST;
     }
     let next2 = peek_word(words, i + 2);
-    // ます|は|い… is はい, not a dangling particle.
+
     if is_line_start_bound_particle(&right.word) && !is_split_hai(&right.word, next2) {
         return FORBIDDEN_COST;
     }
 
-    // Terminal punctuation — best cut (rare inside a span; semantic.rs
-    // pre-split most of them). A quoted `?`/`!` that continues the outer
-    // sentence is not a terminal here — otherwise Short-preset DP recuts
-    // `a "What Do You See?" post` even after the hard-split layer kept it
-    // together.
     if has_break_terminal_punctuation(&left.word)
         && !(profile.uses_punkt_sentence_boundary()
             && super::semantic::should_suppress_question_bang_split(words, i))
     {
         return TERMINAL_COST;
     }
-    // Spoken Japanese clause end (です/ます/ました). Same role as a period
-    // when ASR omitted 。 Linguistic cuts beat 0ms time-glue.
+
     if spoken_end_at(words, i) {
         return TERMINAL_COST;
     }
-    // Soft clause punctuation (; : ； ：).
+
     if ends_with_soft_punctuation(&left.word) {
         return SOFT_COST;
     }
-    // Comma — clause-internal pause; a discourse marker ("Okay," / "Now,")
-    // gets NO discount so it can't be isolated as a flash line.
+
     if is_comma(&left.word) && !is_discourse_marker_comma(&left.word) {
         return COMMA_COST;
     }
-    // Genitive の/的 + following head: never a preferred Force cut.
-    // Heavier than WEAK_ENDING / WORD so Force ranks soft punct and mid-content
-    // first; greedy last-resort may still break it under emergency overflow.
+
     if is_open_genitive_link(&left.word, &right.word) {
         return 15.0;
     }
-    // で/に/を/と immediately before their predicate: not a cheap cut.
+
     if is_case_particle_before_predicate(&left.word, &right.word) {
         return WORD_COST;
     }
-    // Weak cue endings (ZH 了/着/的, JA/KO particles, coordinators): never
-    // prefer these over soft clause punct. Cost beats WORD so Force packs to
-    // punctuation / mid-content instead of dangling a particle at the cue end.
+
     if is_weak_cue_ending(&left.word, profile.connectors()) {
         return WEAK_ENDING_COST;
     }
-    // Remaining phrase-close (吗/呢/吧/啊…): cutting after closes a phrase.
+
     if is_phrase_close_particle(&left.word) {
         return COMMA_COST;
     }
-    // Function word must never end a line ("of | the", "在 | 教育").
+
     if is_function_word_left(&left.word, profile.function_words_left()) {
         return FORBIDDEN_COST;
     }
 
-    // Infinitive/preposition "to" starting the next line — a good cut, unless
-    // the left word binds it ("need to", "want to").
     let right_stripped = strip_token(&right.word).to_lowercase();
     if right_stripped == "to" && !is_to_binding_left(&left.word) {
         return CONNECTOR_COST;
     }
-    // Before a connector (and/but/所以/しかし...), unless the left token binds
-    // it into a compound ("只因为"). Checked before time-glue so 0ms ASR
-    // collapse cannot hide はい / もっと / 皆さん.
+
     if is_connector_like(&right.word, profile.connectors())
         && !is_connector_like(&left.word, profile.connectors())
         && !is_bound_connector(&left.word, &right.word, profile.connectors())
@@ -200,35 +128,29 @@ fn boundary_base_cost(
         return CONNECTOR_COST;
     }
 
-    // Time-glued content is a poor cut, not an illegal one — aligner
-    // collapse can glue a whole breath group to 0ms, and forbidding
-    // those cuts would produce 50-char cues. `None` (untimed) is not glued.
     if is_time_glued_content(&left.word, &right.word, gap_at(words, i)) {
         return GLUED_WORD_COST;
     }
 
-    // VAD silence crossing — acoustic boundary, cost scales with pause width.
     if let Some((l_end, r_start)) = boundary_at(words, i)
         && vad_index.crosses_silence(l_end, r_start)
     {
         let sil = vad_index.silence_duration_sec(l_end, r_start);
         return 2.0 - super::vad_align::vad_strength(sil);
     }
-    // Word-gap pause fallback (when VAD data is missing or misses the gap).
+
     if let Some(gap) = gap_at(words, i)
         && gap >= GOOD_SILENCE_SEC
     {
         return 2.0 - 0.5 * (gap - GOOD_SILENCE_SEC).min(0.9) / 0.9;
     }
-    // Plain word boundary — least preferred legal cut. The word-segmentation
-    // advisor (jieba for zh) forbids gaps inside a segmented word.
+
     match advisor.is_word_boundary(byte_offset) {
         Some(false) => FORBIDDEN_COST,
         _ => lexical_cut_cost(gap_at(words, i)),
     }
 }
 
-/// Is a cut after `words[i]` linguistically GOOD (allowed in quality mode)?
 fn is_quality_cut_boundary(
     words: &[WordTokenDto],
     i: usize,
@@ -278,7 +200,7 @@ fn is_quality_cut_boundary(
     {
         return false;
     }
-    // Weak endings are not quality cuts — prefer punct / connectors instead.
+
     if is_weak_cue_ending(&left.word, profile.connectors()) {
         return false;
     }
@@ -302,9 +224,7 @@ fn is_quality_cut_boundary(
     if is_time_glued_content(&left.word, &right.word, gap_at(words, i)) {
         return false;
     }
-    // A real acoustic pause is a good cut: VAD crossing (≥0.5s silence) or a
-    // word-gap pause (≥0.35s) when VAD has no data for it. Untimed input has
-    // neither, so it simply never gets a bonus here.
+
     if let Some((l_end, r_start)) = boundary_at(words, i)
         && vad_index.crosses_silence(l_end, r_start)
         && vad_index.silence_duration_sec(l_end, r_start) >= VAD_QUALITY_SILENCE_SEC
@@ -319,21 +239,6 @@ fn is_quality_cut_boundary(
     false
 }
 
-/// Strong speaking-rhythm cut — used when the span is still inside the length
-/// budget.
-///
-/// Eligible keys (rhythm first, punctuation for readability):
-/// - strong VAD silence (≥ 0.55s) or word gap (≥ 0.50s)
-/// - soft clause punctuation (，、, ; ：:) — same min-side floor as pauses
-///
-/// Grammar forbids still block a cut (function words, Japanese binds, open
-/// genitive, …). Connectors / phrase particles alone are intentionally **not**
-/// enough. Continuation starters are derived from the profile's
-/// `function_words_left` (symmetric with "never end a cue on these"); there is
-/// no EN-only word list and no `that` / `就是` special case.
-///
-/// `left_units` / `right_units` are the language-aware lengths of the would-be
-/// fragments on each side of the cut (within the current semantic span).
 fn is_strong_silence_cut_boundary(
     words: &[WordTokenDto],
     i: usize,
@@ -375,8 +280,7 @@ fn is_strong_silence_cut_boundary(
     if is_function_word_left(&left.word, profile.function_words_left()) {
         return false;
     }
-    // Profile-symmetric continuation: never open a cue on a function word
-    // after a non-punct left ("week | of a ninety-year life", "beliefern | von").
+
     if is_function_word_left(&right.word, profile.function_words_left())
         && !left.word.chars().any(|c| {
             matches!(
@@ -402,9 +306,7 @@ fn is_strong_silence_cut_boundary(
     if is_time_glued_content(&left.word, &right.word, gap_at(words, i)) {
         return false;
     }
-    // Soft clause punctuation is an inside-budget cut key (same floor as VAD).
-    // Discourse-marker commas ("Okay," / "Now,") stay blocked so they cannot
-    // become flash lines under the target.
+
     if ends_with_soft_punctuation(&left.word) {
         return true;
     }
@@ -425,12 +327,6 @@ fn is_strong_silence_cut_boundary(
     false
 }
 
-/// Force-mode mandatory pre-split cut: soft clause punctuation (`，、, ; ：:`).
-///
-/// Connectors and pauses are intentionally excluded here — they stay cheap in
-/// the ungated Force cost ranking so Latin coordinators do not explode cue
-/// counts. Weak endings (ZH 了/着/的, JA/KO particles, coordinators) are never
-/// preferred: profile tables only, no material-specific hacks.
 fn is_force_preferred_cut(
     words: &[WordTokenDto],
     i: usize,
@@ -481,9 +377,7 @@ fn is_force_preferred_cut(
     if spoken_end_at(words, i) {
         return true;
     }
-    // Mandatory Force pre-split keys: soft clause punctuation only.
-    // Connectors / VAD stay cost-ranked in the ungated pass (CONNECTOR_COST
-    // << WORD << WEAK) so Latin "and/but" does not explode cue counts.
+
     if ends_with_soft_punctuation(&left.word) {
         return true;
     }
@@ -493,8 +387,6 @@ fn is_force_preferred_cut(
     false
 }
 
-/// Split overlong semantic spans into subtitle-length segments via DP.
-/// Returns absolute word indices with the dominant `SplitReason` for each cut.
 pub(super) fn build_subtitle_layout_split_points(
     words: &[WordTokenDto],
     semantic_spans: &[(usize, usize)],
@@ -524,17 +416,6 @@ pub(super) fn build_subtitle_layout_split_points(
     out
 }
 
-/// Text-only entry: the same segmentation, with every gap reported as unknown.
-///
-/// This is 智能断句's path. It runs before alignment, so there is no timing and
-/// no VAD — but the policy is otherwise **the same code**: the same
-/// [`SpanBudget`], the same [`is_quality_cut_boundary`] grammar guards, the same
-/// DP. Only the two acoustic inputs are absent, and the boundary rules already
-/// degrade gracefully when they are (see [`timing`]).
-///
-/// The previous implementation was a separate greedy first-fit splitter that
-/// implemented only the DP's force tier — it cut at the budget regardless of
-/// punctuation, which put ~92% of Chinese cuts mid-sentence.
 pub(super) fn build_subtitle_layout_split_points_text_only(
     units: &[&str],
     semantic_spans: &[(usize, usize)],
@@ -545,26 +426,21 @@ pub(super) fn build_subtitle_layout_split_points_text_only(
         return Vec::new();
     }
     let words: Vec<WordTokenDto> = units.iter().map(|u| WordTokenDto::untimed(*u)).collect();
-    // No VAD data at this stage. An empty index answers `crosses_silence`
-    // with `false` (it needs ≥2 segments), which is the honest "no acoustic
-    // information" answer rather than "no silence here".
+
     let no_vad = SpeechSegmentIndex::new(Vec::new());
-    // Text-only has no acoustic timing; inside-budget VAD cuts are a no-op.
+
     build_subtitle_layout_split_points(&words, semantic_spans, profile, preset, &no_vad)
 }
 
-/// One DP-chosen cut: absolute word index + the dominant boundary reason.
 struct DpCut {
     index: usize,
     reason: SplitReason,
 }
 
-/// Hard limits a multi-token segment must satisfy.
 #[derive(Debug, Clone, Copy)]
 struct HardLimits {
-    /// Preferred length (penalty target).
     target: f64,
-    /// Force-mode / validity ceiling (JA bunsetsu may exceed target).
+
     max_unit: f64,
     char: f64,
 }
@@ -572,7 +448,7 @@ struct HardLimits {
 impl HardLimits {
     fn valid(&self, token_count: usize, units: f64, chars: f64) -> bool {
         if token_count <= 1 {
-            return true; // single tokens may stand alone (URLs, artifacts)
+            return true;
         }
         if units > self.max_unit {
             return false;
@@ -587,31 +463,17 @@ impl HardLimits {
     }
 }
 
-/// DP-split `start..=end` so every resulting segment stays within the hard
-/// limits, minimizing total boundary cost.
-///
-/// Returns `None` when the span must be kept intact: under target, or within
-/// the grace band with no linguistically good cut reaching the target.
-/// The length budget one layout pass runs under.
-///
-/// Derived once from the language profile + preset, then applied to every
-/// semantic span. The four numbers always travel together — passing them
-/// individually made the DP call read as a wall of floats.
 struct SpanBudget {
-    /// Target length in profile units (the profile's source limit, already
-    /// scaled by the preset).
     limit: f64,
-    /// Character ceiling: the hard stop no unit count may override.
+
     char_limit: f64,
-    /// Slack around `limit` inside which a cut still needs a linguistic reason.
+
     grace: f64,
-    /// Unit count past which a cut is forced regardless of boundary quality.
+
     force_ceiling: f64,
 }
 
 impl SpanBudget {
-    /// `None` when the profile asks for no limit at all — the caller then skips
-    /// layout entirely rather than splitting on a meaningless budget.
     fn for_profile(profile: &dyn LanguageProfile, preset: SubtitleLengthPreset) -> Option<Self> {
         let limit = f64::from(profile.source_limit(preset));
         if limit <= 0.0 {
@@ -639,7 +501,6 @@ fn dp_split_span(
         return Some(Vec::new());
     }
 
-    // Word-segmentation advisor for zh (jieba); no-op elsewhere.
     let span_text: String = words[start..=end].iter().map(|w| w.word.as_str()).collect();
     let advisor = profile.word_boundary_advisor(&span_text);
     let mut byte_offset = vec![0usize; n + 1];
@@ -649,13 +510,11 @@ fn dp_split_span(
         byte_offset[k + 1] = acc;
     }
 
-    // Prefix sums of language-aware length units.
     let mut prefix = vec![0.0_f64; n + 1];
     for k in 0..n {
         prefix[k + 1] = prefix[k] + profile.token_units(&words[start + k].word);
     }
 
-    // Display-char accounting (only when the profile caps characters).
     let hard = HardLimits {
         target: budget.limit,
         max_unit: budget.force_ceiling.max(budget.limit),
@@ -672,13 +531,9 @@ fn dp_split_span(
     let total_units = prefix[n];
     let total_chars = char_of(0, n - 1);
 
-    // ① Within target → speaking-rhythm mode (strong silence only), else keep
-    // whole when no strong pause exists.
     let within_target =
         total_units <= hard.target && (!hard.char_limited() || total_chars <= hard.char);
 
-    // ② Grace band: only good cuts, fall back to keeping the whole line.
-    // Within-target → VadInsideBudget (strong silence only).
     let in_grace = total_units <= hard.target + budget.grace
         && (!hard.char_limited() || total_chars <= hard.char + LENGTH_GRACE_CHARS);
     let mode = if within_target {
@@ -691,10 +546,6 @@ fn dp_split_span(
 
     let char_based = profile.is_char_based();
 
-    // Force ranking: mandatory pre-split at soft clause punct / clause
-    // boundaries (min-side floor), then ungated Force on leftovers still over
-    // the preset ceiling. Skipping a comma for a cheaper mid-content pack is
-    // exactly the residual this step removes.
     if mode == DpMode::Force {
         let min_side = if profile.is_char_based() { 6.0 } else { 4.0 };
         let preferred_rel: Vec<usize> = (1..n)
@@ -773,7 +624,7 @@ fn dp_split_span(
             out.dedup_by_key(|c| c.index);
             return Some(out);
         }
-        // No preferred clause cut with both sides long enough → ungated Force.
+
         return dp_split_span_ungated_force(
             words,
             start,
@@ -809,7 +660,7 @@ fn dp_split_span(
         &advisor,
         &byte_offset,
     );
-    // quality_ok[k] == cutting after word start+k-1 is allowed in this mode.
+
     let quality_ok: Vec<bool> = (1..n)
         .map(|k| {
             let i = start + k - 1;
@@ -834,8 +685,6 @@ fn dp_split_span(
     dp[0] = 0.0;
 
     for i in 1..=n {
-        // Last segment = words[start+j .. start+i]; scan candidate starts from
-        // i-1 downward. Word units are monotonic → break once over max_unit.
         for j in (0..i).rev() {
             let token_count = i - j;
             let seg_units = prefix[i] - prefix[j];
@@ -852,9 +701,7 @@ fn dp_split_span(
             if mode.quality_gated() && j > 0 && j < n && !quality_ok[j - 1] {
                 continue;
             }
-            // Grace / VAD-inside-budget: "only split at allowed cuts", not
-            // "pack until budget". If an allowed interior cut exists, do not
-            // keep the whole span.
+
             if mode.quality_gated() && j == 0 && i == n && quality_ok.iter().any(|ok| *ok) {
                 continue;
             }
@@ -865,11 +712,9 @@ fn dp_split_span(
                 cost += LENGTH_PENALTY_WEIGHT * 0.5 * (seg_chars - hard.char).abs() / hard.char;
             }
             if seg_units > 0.0 && seg_units <= 2.0 {
-                cost += SHORT_SEGMENT_PENALTY; // avoid "台" / "风" alone
+                cost += SHORT_SEGMENT_PENALTY;
             }
-            // Tie-break by writing system: Latin → prefer earlier j (balanced
-            // lines); CJK → prefer later j (fuller first line, cuts land closer
-            // to real word boundaries).
+
             let better = if char_based {
                 cost < dp[i]
             } else {
@@ -883,8 +728,6 @@ fn dp_split_span(
     }
 
     if dp[n].is_infinite() {
-        // Quality / VadInsideBudget: no allowed cut → keep the whole line.
-        // Force returns earlier and never reaches here.
         return Some(Vec::new());
     }
 
@@ -900,8 +743,6 @@ fn dp_split_span(
     cuts_rel.reverse();
 
     absorb_short_fragments(&mut cuts_rel, &prefix, &*char_of, n, &hard, &|cut_k| {
-        // Inside-budget VAD cuts must survive absorb when both sides still meet
-        // the min-length floor (speaking-rhythm breath groups).
         should_keep_short_cut(words, start, cut_k, profile)
             || (mode == DpMode::VadInsideBudget
                 && is_strong_silence_cut_boundary(
@@ -914,7 +755,7 @@ fn dp_split_span(
                 ))
     });
 
-    if mode.keep_whole_if_no_cut() && !all_cuts_quality(&cuts_rel, &quality_ok) {
+    if mode.quality_gated() && !all_cuts_quality(&cuts_rel, &quality_ok) {
         return Some(Vec::new());
     }
 
@@ -931,31 +772,19 @@ fn dp_split_span(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DpMode {
-    /// Under target: strong VAD / gap silences or soft clause punctuation.
     VadInsideBudget,
-    /// Grace band: only linguistically good cuts, else keep whole.
+
     Quality,
-    /// Far over: prefer soft clause punct / clause boundaries; weak endings
-    /// forbidden in the preferred pass. Falls back to ranked mid-content.
+
     Force,
 }
 
 impl DpMode {
-    /// Quality and VadInsideBudget refuse non-whitelisted cuts and keep the
-    /// whole span when none exist. Force pre-splits preferred cuts then runs
-    /// an ungated pass (see early return above).
     fn quality_gated(self) -> bool {
-        matches!(self, Self::Quality | Self::VadInsideBudget)
-    }
-
-    fn keep_whole_if_no_cut(self) -> bool {
         matches!(self, Self::Quality | Self::VadInsideBudget)
     }
 }
 
-/// Ungated Force pass: any non-forbidden cut, ranked by `boundary_base_cost`
-/// (soft punct cheapest; weak endings expensive). Used when the preferred
-/// clause-boundary pass cannot meet the preset Force ceiling.
 #[allow(clippy::too_many_arguments)]
 fn dp_split_span_ungated_force(
     words: &[WordTokenDto],
@@ -1119,9 +948,6 @@ fn should_keep_short_cut(
         && !is_bound_connector(&left.word, &right.word, profile.connectors())
 }
 
-/// Merge DP segments at or below [`MIN_FRAGMENT_UNITS`] into an adjacent
-/// segment by dropping a cut — but ONLY when the merged segment stays within
-/// the hard limits (readability over length precision).
 fn absorb_short_fragments(
     cuts_rel: &mut Vec<usize>,
     prefix: &[f64],
@@ -1130,8 +956,6 @@ fn absorb_short_fragments(
     hard: &HardLimits,
     keep_cut: &dyn Fn(usize) -> bool,
 ) {
-    // display chars are indexed within the span slice (char_of uses span_words)
-    // — same coordinate space as prefix (indexed from span start).
     loop {
         if cuts_rel.is_empty() {
             return;
@@ -1147,7 +971,7 @@ fn absorb_short_fragments(
             if units <= 0.0 || units > MIN_FRAGMENT_UNITS {
                 continue;
             }
-            // Merge into the FOLLOWING segment (drop the cut after this one).
+
             if seg_idx + 2 < bounds.len() && !keep_cut(b) {
                 let c = bounds[seg_idx + 2];
                 if hard.valid(c - a, prefix[c] - prefix[a], char_of(a, c - 1))
@@ -1158,7 +982,7 @@ fn absorb_short_fragments(
                     break;
                 }
             }
-            // Merge into the PREVIOUS segment (drop the cut before this one).
+
             if seg_idx > 0 && !keep_cut(a) {
                 let z = bounds[seg_idx - 1];
                 if hard.valid(b - z, prefix[b] - prefix[z], char_of(z, b - 1))
@@ -1176,9 +1000,6 @@ fn absorb_short_fragments(
     }
 }
 
-/// Greedy first-fit fallback for the force mode when the DP has no solution.
-/// Retreats the cut across function words, Japanese orthographic binds, and
-/// time-glued single CJK chars so the fallback never splits a phrase.
 fn greedy_cuts_by_hard_limit(
     words: &[WordTokenDto],
     start: usize,
@@ -1196,13 +1017,12 @@ fn greedy_cuts_by_hard_limit(
         let units = prefix[i + 1] - prefix[seg_start];
         let tokens = i + 1 - seg_start;
         let chars = char_of(seg_start, i);
-        // Not an overflow: a single token cannot be split further, and a span
-        // the hard limit already accepts needs no cut.
+
         if tokens <= 1 || hard.valid(tokens, units, chars) {
             i += 1;
             continue;
         }
-        // Overflow: keep bunsetsu / kinsoku attachments on this line.
+
         let overflow_left = words[start + i - 1].word.as_str();
         let overflow_right = words[start + i].word.as_str();
         let overflow_gap = gap_at(words, start + i - 1);
@@ -1222,7 +1042,7 @@ fn greedy_cuts_by_hard_limit(
             i += 1;
             continue;
         }
-        // Prefer a soft clause punct / comma in [seg_start+1, i] when present.
+
         let mut punct_cut: Option<usize> = None;
         for k in (seg_start + 1..=i).rev() {
             let left = words[start + k - 1].word.as_str();
@@ -1234,9 +1054,7 @@ fn greedy_cuts_by_hard_limit(
                 break;
             }
         }
-        // Cut back from i while the boundary is structurally bad / weak.
-        // Do NOT retreat across open genitive — that would put の on the next
-        // line. の stays on the left only as last-resort kinsoku.
+
         let mut cut = punct_cut.unwrap_or(i);
         let mut glue_steps = 0;
         while cut > seg_start + 1 {
@@ -1288,8 +1106,6 @@ fn is_single_cjk_char_token(token: &str) -> bool {
         || (0xac00..=0xd7af).contains(&v)
 }
 
-// ---- punctuation / spacing helpers ----
-
 fn ends_with_opening_punctuation(token: &str) -> bool {
     token
         .trim_end()
@@ -1322,8 +1138,6 @@ fn is_comma(token: &str) -> bool {
     matches!(ch, Some(',') | Some('，') | Some('、'))
 }
 
-/// Display length of the joined segment text (spaces included, Latin style),
-/// matching how the subtitle line is rendered.
 fn display_chars(words: &[WordTokenDto]) -> f64 {
     super::util::join_words(words.iter().map(|w| w.word.as_str()))
         .chars()
@@ -1341,15 +1155,15 @@ mod tests {
             max_unit: 2.0,
             char: 12.0,
         };
-        // Single tokens may stand alone even over every limit (URLs).
+
         assert!(hard.valid(1, 5.0, 60.0));
-        // Units over → invalid.
+
         assert!(!hard.valid(2, 5.0, 60.0));
-        // Units fine, chars over → invalid.
+
         assert!(!hard.valid(2, 1.0, 13.0));
-        // Both within → valid.
+
         assert!(hard.valid(2, 1.0, 10.0));
-        // No char cap → char axis never blocks.
+
         let uncapped = HardLimits {
             target: 2.0,
             max_unit: 2.0,
