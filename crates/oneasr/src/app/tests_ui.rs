@@ -3825,6 +3825,7 @@ mod tests {
                 );
 
                 let groups = app.read(cx).hotword_store().groups.clone();
+                let gutter = px(crate::design::tokens::size::SCROLLBAR_GUTTER);
                 for group in groups {
                     let row = window
                         .find(ElementId::Name(format!("hw-tab-{}", group.id).into()))
@@ -3832,6 +3833,11 @@ mod tests {
                     assert!(
                         row.left() >= rail.left() && row.right() <= rail.right(),
                         "词组行必须在左轨内：group={}, row={row:?}, rail={rail:?}",
+                        group.id
+                    );
+                    assert!(
+                        row.right() <= rail.right() - gutter,
+                        "词组行右侧必须为悬浮滚动条留出 {gutter:?} 通道，避免遮挡词数：group={}, row={row:?}, rail={rail:?}",
                         group.id
                     );
                 }
@@ -4161,5 +4167,174 @@ mod tests {
             Some("ja".to_owned()),
             "点快捷语言卡应立即更新 setup.language"
         );
+    }
+
+    /// 五枚主题预览卡在 Compact / 最小双栏 Wide / 默认 Wide 下都必须排在同一行，
+    /// 不得因固定标签列浪费宽度而被挤折到第二行。
+    #[gpui_kit::test]
+    fn settings_theme_chips_stay_on_a_single_row_at_compact_and_wide(cx: &mut TestAppContext) {
+        use gpui_kit::px;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Settings;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+        for (w, h, label) in [
+            (880.0, 560.0, "Compact 880"),
+            (1280.0, 720.0, "Wide 1280"),
+            (1360.0, 760.0, "Wide 1360"),
+        ] {
+            cx.simulate_window_resize(handle, gpui_kit::size(px(w), px(h)));
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let card = window.find("settings-block-general").bounds();
+                let mut ys = Vec::new();
+                for id in [
+                    "theme-pick-celadon",
+                    "theme-pick-paper",
+                    "theme-pick-moonlight",
+                    "theme-pick-pine-soot",
+                    "theme-pick-dusk-hill",
+                ] {
+                    let b = window.find(id).bounds();
+                    assert!(
+                        b.left() >= card.left() - px(0.5) && b.right() <= card.right() + px(0.5),
+                        "{label}：{id} 越过通用卡片边界：{b:?} / {card:?}"
+                    );
+                    ys.push((id, f32::from(b.origin.y)));
+                }
+                let first_y = ys[0].1;
+                for (id, y) in &ys {
+                    assert!(
+                        (y - first_y).abs() <= 1.0,
+                        "{label}：主题风格五枚色卡应单行排齐，{id} 掉到了另一行：{ys:?}"
+                    );
+                }
+            })
+            .expect("measure theme chips row");
+        }
+    }
+
+    /// 拖动字幕参考竖线时，透明捕获罩覆盖正文并阻断行 hover/click，
+    /// 松开后捕获罩撤销且不误触行内编辑。
+    #[gpui_kit::test]
+    fn dragging_transcript_guide_mounts_shield_and_never_opens_row_editor(cx: &mut TestAppContext) {
+        use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+        use gpui_kit::{MouseButton, point, px};
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("guide-shield.wav");
+        let script = dir.join("guide-shield.txt");
+        std::fs::write(&media, b"stub").ok();
+        std::fs::write(
+            &script,
+            "第一行很长的测试字幕正文内容\n第二行测试字幕正文\n",
+        )
+        .ok();
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.queue.find_task_mut(&id).expect("row").language = "zh".to_owned();
+                app.attach_transcript(&id, script, cx);
+                app.screen = crate::ui::Screen::Transcript;
+                app.select(&id, cx);
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1280.0, 720.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("transcript-guide-drag-shield").is_none(),
+                "未拖动时不应挂载拖拽捕获罩"
+            );
+            let guide = window.find("transcript-guide").bounds();
+            let start = point(
+                guide.origin.x + guide.size.width / 2.0,
+                guide.origin.y + px(24.0),
+            );
+            window.pointer_move(start, None, cx);
+            window.pointer_down(start, MouseButton::Left, cx);
+            window.render_frame(cx);
+
+            assert!(
+                window.try_find("transcript-guide-drag-shield").is_some(),
+                "拖动参考竖线期间必须挂载捕获罩以隔断下方字幕行闪烁与误点"
+            );
+
+            // 横向拖到字幕行区域再松开：不得触发行内编辑。
+            let end = point(start.x + px(48.0), start.y);
+            window.pointer_move(end, Some(MouseButton::Left), cx);
+            window.render_frame(cx);
+            window.pointer_up(end, MouseButton::Left, cx);
+            window.render_frame(cx);
+
+            assert!(
+                window.try_find("transcript-guide-drag-shield").is_none(),
+                "松开鼠标后拖拽捕获罩必须撤销"
+            );
+        })
+        .expect("drag transcript guide");
+
+        assert!(
+            cx.update(|cx| app.read(cx).transcript_edit.is_none()),
+            "拖动参考竖线并在字幕行上松手后，不能误选/打开任何一行的编辑器"
+        );
+    }
+
+    /// 全局悬浮滚动条轨道保持透明，且整页滚动屏的内容卡片右侧至少留足
+    /// `SCROLLBAR_GUTTER`（16 px），不与窗口右缘滚动条重叠。
+    #[gpui_kit::test]
+    fn page_level_scrollbars_stay_outside_the_content_cards_with_transparent_track(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::component::Theme;
+        use gpui_kit::px;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            assert_eq!(
+                Theme::global(cx).scrollbar.a,
+                0.0,
+                "悬浮滚动条轨道必须透明，避免画不透明色带切掉卡片边框与数字"
+            );
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Settings;
+                cx.notify();
+            });
+        });
+
+        let handle = open_sized_window(cx, &app, 880.0, 560.0);
+        let gutter = crate::design::tokens::size::SCROLLBAR_GUTTER;
+        for (w, h, label) in [(880.0, 560.0, "Compact 880"), (1360.0, 760.0, "Wide 1360")] {
+            cx.simulate_window_resize(handle, gpui_kit::size(px(w), px(h)));
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let scroll = window.find("settings-scroll").bounds();
+                let card = window.find("settings-block-system").bounds();
+                assert!(
+                    f32::from(scroll.right()) - f32::from(card.right()) >= gutter - 0.5,
+                    "{label}：设置页卡片右侧必须给窗口边缘滚动条留出 ≥{gutter}px：scroll={scroll:?}, card={card:?}"
+                );
+            })
+            .expect("measure settings scrollbar clearance");
+        }
     }
 }

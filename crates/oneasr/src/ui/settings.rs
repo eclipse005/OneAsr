@@ -1,5 +1,4 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::base::Scrollbar;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::switch::Switch;
@@ -18,8 +17,6 @@ use crate::ui::btn;
 /// 单栏设置页里卡片的宽度上限。整页 1280 而每行只有「标签 + 一个控件」时，
 /// 右边会空掉一大半；封住上限再居中，表单的左右两段看起来才像同一张表。
 const SINGLE_COL_MAX: f32 = 760.0;
-const LABEL_COL_W: f32 = 196.0;
-const LABEL_COL_W_COMPACT: f32 = 144.0;
 
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
@@ -67,11 +64,6 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let width = layout::Width::from_px(f32::from(window.viewport_size().width));
-    let label_w = if matches!(width, layout::Width::Compact) {
-        LABEL_COL_W_COMPACT
-    } else {
-        LABEL_COL_W
-    };
     let s = app.settings();
 
     let general = section(
@@ -84,7 +76,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .flex_col()
             .child(field(
                 &ink,
-                label_w,
                 false,
                 t(L::S_UI_LANG),
                 seg3(
@@ -107,16 +98,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     },
                 ),
             ))
+            .child(field(&ink, false, t(L::S_THEME), theme_chips(app, s, cx)))
             .child(field(
                 &ink,
-                label_w,
-                false,
-                t(L::S_THEME),
-                theme_chips(app, s, cx),
-            ))
-            .child(field(
-                &ink,
-                label_w,
                 false,
                 t(L::S_DEFAULT_LANG),
                 div()
@@ -124,15 +108,10 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .items_center()
                     .child(default_language_menu(app, s, cx)),
             ))
+            .child(switch_row(t(L::S_SOUND), s.sound, cx, |this, on, cx| {
+                this.update_settings(cx, |s| s.sound = on)
+            }))
             .child(switch_row(
-                label_w,
-                t(L::S_SOUND),
-                s.sound,
-                cx,
-                |this, on, cx| this.update_settings(cx, |s| s.sound = on),
-            ))
-            .child(switch_row(
-                label_w,
                 t(L::S_TRAY),
                 s.close_to_tray,
                 cx,
@@ -140,7 +119,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             ))
             .child(field(
                 &ink,
-                label_w,
                 true,
                 t(L::S_MOTION),
                 seg3(
@@ -178,7 +156,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .flex_col()
             .child(field(
                 &ink,
-                label_w,
                 false,
                 t(L::S_BACKEND),
                 seg3(
@@ -204,14 +181,12 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .when(s.asr_supports_batch(), |this| {
                 this.child(field(
                     &ink,
-                    label_w,
                     false,
                     t(L::S_BATCH),
                     batch_stepper(s.asr_batch, cx),
                 ))
             })
             .child(switch_row_last(
-                label_w,
                 t(L::SETTINGS_RESIDENT),
                 s.resident_models,
                 cx,
@@ -239,7 +214,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .flex()
             .flex_col()
             .child(switch_row(
-                label_w,
                 t(L::S_ALONGSIDE),
                 s.save_next_to_source,
                 cx,
@@ -247,7 +221,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             ))
             .when(!s.save_next_to_source, |this| {
                 this.child(path_row(
-                    label_w,
                     t(L::S_OUTPUT_DIR),
                     &s.output_dir.display().to_string(),
                     DirTarget::Output,
@@ -256,13 +229,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             })
             .child(field(
                 &ink,
-                label_w,
                 false,
                 t(L::S_FORMATS),
                 formats_control(&ink, s, enabled_formats, cx),
             ))
             .child(switch_row(
-                label_w,
                 t(L::S_POLISH),
                 s.subtitle_beautify,
                 cx,
@@ -271,7 +242,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .when(matches!(s.language.as_str(), "zh" | "yue"), |this| {
                 this.child(field(
                     &ink,
-                    label_w,
                     false,
                     t(L::S_HAN),
                     seg2(
@@ -291,7 +261,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             })
             .child(field(
                 &ink,
-                label_w,
                 true,
                 t(L::S_SEGMENT),
                 seg3(
@@ -325,10 +294,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         div()
             .flex()
             .flex_col()
-            .child(update_row(app, label_w, cx))
+            .child(update_row(app, cx))
             .child(field(
                 &ink,
-                label_w,
                 false,
                 t(L::S_CONFIG_FILE),
                 div()
@@ -375,7 +343,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             ))
             .child(field(
                 &ink,
-                label_w,
                 false,
                 t(L::S_TASK_LOG),
                 div()
@@ -442,11 +409,10 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             ))
             .child(form_row(
                 &ink,
-                label_w,
                 false,
                 t(L::FEEDBACK),
                 // 只要一个按钮：说明文字不再堆在下面（会把控件撑出卡片右边界，
-                // 也把一行设置变成两块）。`form_row` 的控件列本来就左对齐、
+                // 也把一行设置变成两块）。`form_row` 的控件列本来就右对齐、
                 // 不拉伸，按钮按自己的内容宽排。
                 btn::secondary("settings-feedback")
                     .icon(IconName::ExternalLink)
@@ -457,7 +423,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             ))
             .child(form_row(
                 &ink,
-                label_w,
                 true,
                 t(L::S_RESET_LABEL),
                 btn::secondary("settings-reset")
@@ -468,21 +433,12 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             )),
     );
 
-    let scroll = div()
-        .id(ElementId::Name("settings-scroll".into()))
-        .test_support()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .flex()
-        .flex_wrap()
-        .items_start()
-        .gap(px(space::S4))
-        .track_scroll(&app.settings_scroll)
-        .overflow_y_scroll();
-
-    let scroll = if width.is_wide() {
-        scroll
+    let body = if width.is_wide() {
+        div()
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(px(space::S4))
             .child(
                 div()
                     .flex_1()
@@ -504,38 +460,21 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .child(system),
             )
     } else {
-        scroll.child(
+        div().w_full().flex().flex_col().items_center().child(
             div()
                 .w_full()
+                .max_w(px(SINGLE_COL_MAX))
                 .flex()
                 .flex_col()
-                .items_center()
                 .gap(px(space::S4))
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(SINGLE_COL_MAX))
-                        .flex()
-                        .flex_col()
-                        .gap(px(space::S4))
-                        .child(general)
-                        .child(engine)
-                        .child(output)
-                        .child(system),
-                ),
+                .child(general)
+                .child(engine)
+                .child(output)
+                .child(system),
         )
     };
 
-    div()
-        .relative()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .flex()
-        .flex_col()
-        .child(scroll)
-        .child(Scrollbar::vertical(&app.settings_scroll))
-        .into_any_element()
+    crate::ui::page_scroll("settings-scroll", &app.settings_scroll, width, body)
 }
 
 fn section(
@@ -580,24 +519,20 @@ fn section(
         .child(div().mt(px(space::S3)).min_w_0().child(panel))
 }
 
-fn form_row(
-    ink: &Ink,
-    label_w: f32,
-    is_last: bool,
-    label: &'static str,
-    control: impl IntoElement,
-) -> Div {
+fn form_row(ink: &Ink, is_last: bool, label: &'static str, control: impl IntoElement) -> Div {
+    // 右侧控件统一右对齐，标签按自身内容宽左对齐即可：不再硬占 196 px 把
+    // 「主题风格」五枚色卡或日志操作挤到第二行。
     div()
         .flex()
         .min_w_0()
         .items_center()
-        .gap(px(space::S4))
+        .gap(px(space::S3))
         .py(px(10.0))
         .when(!is_last, |this| this.border_b_1().border_color(ink.border))
         .child(
             div()
-                .w(px(label_w))
                 .flex_shrink_0()
+                .whitespace_nowrap()
                 .text_size(px(fs::BODY))
                 .font_weight(FontWeight(500.0))
                 .text_color(ink.fg)
@@ -614,14 +549,8 @@ fn form_row(
         )
 }
 
-fn field(
-    ink: &Ink,
-    label_w: f32,
-    is_last: bool,
-    label: &'static str,
-    control: impl IntoElement,
-) -> Div {
-    form_row(ink, label_w, is_last, label, control)
+fn field(ink: &Ink, is_last: bool, label: &'static str, control: impl IntoElement) -> Div {
+    form_row(ink, is_last, label, control)
 }
 
 fn batch_stepper(value: usize, cx: &mut Context<OneAsrApp>) -> Div {
@@ -676,7 +605,7 @@ fn batch_stepper(value: usize, cx: &mut Context<OneAsrApp>) -> Div {
         )
 }
 
-fn update_row(app: &OneAsrApp, label_w: f32, cx: &mut Context<OneAsrApp>) -> Div {
+fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
     use crate::app::UpdateState;
     let ink = ink(cx);
     let version = crate::ui::chrome::APP_VERSION;
@@ -742,7 +671,6 @@ fn update_row(app: &OneAsrApp, label_w: f32, cx: &mut Context<OneAsrApp>) -> Div
 
     field(
         &ink,
-        label_w,
         false,
         t(L::S_UPDATE),
         div()
@@ -763,27 +691,24 @@ fn update_row(app: &OneAsrApp, label_w: f32, cx: &mut Context<OneAsrApp>) -> Div
 }
 
 fn switch_row(
-    label_w: f32,
     label: &'static str,
     checked: bool,
     cx: &mut Context<OneAsrApp>,
     on_change: impl Fn(&mut OneAsrApp, bool, &mut Context<OneAsrApp>) + 'static,
 ) -> Div {
-    switch_row_inner(label_w, false, label, checked, cx, on_change)
+    switch_row_inner(false, label, checked, cx, on_change)
 }
 
 fn switch_row_last(
-    label_w: f32,
     label: &'static str,
     checked: bool,
     cx: &mut Context<OneAsrApp>,
     on_change: impl Fn(&mut OneAsrApp, bool, &mut Context<OneAsrApp>) + 'static,
 ) -> Div {
-    switch_row_inner(label_w, true, label, checked, cx, on_change)
+    switch_row_inner(true, label, checked, cx, on_change)
 }
 
 fn switch_row_inner(
-    label_w: f32,
     is_last: bool,
     label: &'static str,
     checked: bool,
@@ -797,7 +722,6 @@ fn switch_row_inner(
         .on_change(cx.listener(move |this, on: &bool, _, cx| on_change(this, *on, cx)));
     form_row(
         &ink,
-        label_w,
         is_last,
         label,
         div().flex().items_center().child(switch),
@@ -805,17 +729,15 @@ fn switch_row_inner(
 }
 
 fn path_row(
-    label_w: f32,
     label: &'static str,
     path: &str,
     target: DirTarget,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    path_row_inner(label_w, label, path, target, false, cx)
+    path_row_inner(label, path, target, false, cx)
 }
 
 fn path_row_inner(
-    label_w: f32,
     label: &'static str,
     path: &str,
     target: DirTarget,
@@ -845,7 +767,6 @@ fn path_row_inner(
     }
     form_row(
         &ink,
-        label_w,
         false,
         label,
         div()
@@ -996,7 +917,7 @@ fn theme_chips(_app: &OneAsrApp, s: &Settings, cx: &mut Context<OneAsrApp>) -> A
         .flex_wrap()
         .items_center()
         .justify_end()
-        .gap(px(space::S2));
+        .gap(px(6.0));
     for item in theme::ALL {
         let id = item.id;
         let selected = id == s.selected_theme;
@@ -1009,7 +930,7 @@ fn theme_chips(_app: &OneAsrApp, s: &Settings, cx: &mut Context<OneAsrApp>) -> A
                 .px(px(space::S2))
                 .flex()
                 .items_center()
-                .gap(px(space::S2))
+                .gap(px(6.0))
                 .rounded(px(radius::CONTROL))
                 .border_1()
                 .border_color(if selected { ink.accent } else { ink.border })
@@ -1051,7 +972,7 @@ fn theme_chips(_app: &OneAsrApp, s: &Settings, cx: &mut Context<OneAsrApp>) -> A
 
 fn swatch(color: Hsla, ink: &Ink) -> Div {
     div()
-        .size(px(10.0))
+        .size(px(9.0))
         .rounded(px(radius::PILL))
         .border_1()
         .border_color(ink.border)

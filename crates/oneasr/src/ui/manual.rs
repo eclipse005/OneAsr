@@ -1,11 +1,10 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::base::Scrollbar;
 use gpui_kit::component::Icon;
 use gpui_kit::*;
 use oneasr_core::i18n::Str;
 
 use crate::app::OneAsrApp;
-use crate::design::tokens::{fs, radius, space};
+use crate::design::tokens::{fs, layout, radius, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 
@@ -260,15 +259,20 @@ pub fn render(
     let ink = ink(cx);
     let tabs = manual_tabs(tab, window, cx);
 
-    let width =
-        crate::design::tokens::layout::Width::from_px(f32::from(window.viewport_size().width));
+    let width = layout::Width::from_px(f32::from(window.viewport_size().width));
     let wide = width.is_wide();
+    let gutter = width.gutter();
 
     let body: AnyElement = match tab {
         ManualTab::Features => features(app, width, &ink),
-        ManualTab::Settings => settings(app, wide, &ink),
+        ManualTab::Settings => settings(app, width, wide, &ink),
 
-        ManualTab::Models => super::guide_models::models(app, window, cx),
+        ManualTab::Models => scroll(
+            app,
+            "models",
+            width,
+            super::guide_models::models(app, window, cx),
+        ),
     };
 
     div()
@@ -277,18 +281,16 @@ pub fn render(
         .w_full()
         .flex()
         .flex_col()
-        .items_center()
+        .gap(px(space::S4))
         .child(
             div()
-                .flex_1()
-                .min_h_0()
                 .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(space::S4))
-                .child(tabs)
-                .child(body),
+                .max_w(px(layout::SHELL_PAGE_MAX))
+                .self_center()
+                .px(px(gutter))
+                .child(tabs),
         )
+        .child(body)
         .into_any_element()
 }
 
@@ -313,26 +315,18 @@ fn manual_tabs(current: ManualTab, window: &mut Window, cx: &mut Context<OneAsrA
         .into_any_element()
 }
 
-fn scroll(app: &OneAsrApp, id: &'static str, content: impl IntoElement) -> AnyElement {
-    div()
-        .relative()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .id(ElementId::Name(format!("manual-scroll-{id}").into()))
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .track_scroll(&app.manual_scroll)
-                .overflow_y_scroll()
-                .child(div().w_full().child(content)),
-        )
-        .child(Scrollbar::vertical(&app.manual_scroll))
-        .into_any_element()
+fn scroll(
+    app: &OneAsrApp,
+    id: &'static str,
+    width: layout::Width,
+    content: impl IntoElement,
+) -> AnyElement {
+    crate::ui::page_scroll(
+        ElementId::Name(format!("manual-scroll-{id}").into()),
+        &app.manual_scroll,
+        width,
+        content,
+    )
 }
 
 fn features(app: &OneAsrApp, width: crate::design::tokens::layout::Width, ink: &Ink) -> AnyElement {
@@ -350,7 +344,7 @@ fn features(app: &OneAsrApp, width: crate::design::tokens::layout::Width, ink: &
         }
         grid = grid.child(row);
     }
-    scroll(app, "features", grid)
+    scroll(app, "features", width, grid)
 }
 
 fn card_slot(feature: &Feature, ink: &Ink) -> Div {
@@ -504,12 +498,12 @@ fn render_with_keycaps(text: &str, ink: &Ink) -> Vec<AnyElement> {
     out
 }
 
-fn settings(app: &OneAsrApp, wide: bool, ink: &Ink) -> AnyElement {
+fn settings(app: &OneAsrApp, width: layout::Width, wide: bool, ink: &Ink) -> AnyElement {
     let mut col = div().w_full().flex().flex_col().gap(px(space::S6));
     for section in SECTIONS {
         col = col.child(section_block(section, wide, ink));
     }
-    scroll(app, "settings", col)
+    scroll(app, "settings", width, col)
 }
 
 fn section_block(section: &ManualSection, wide: bool, ink: &Ink) -> Div {

@@ -579,6 +579,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             LineRowStyle {
                                 height: TRANSCRIPT_ROW_H,
                                 over_budget,
+                                dragging_guide: drag,
                             },
                             window,
                             cx,
@@ -616,6 +617,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
                 this.start_guide_drag(
                     guide_x,
                     f32::from(ev.position.x),
@@ -703,8 +705,27 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         this.end_guide_drag(cx);
                     }),
                 )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.end_guide_drag(cx);
+                    }),
+                )
                 .child(list)
                 .child(Scrollbar::vertical(&app.transcript_scroll))
+                // 拖动参考竖线时铺一层透明捕获罩：隔断下方字幕行的 hover/click，
+                // 避免指针跨过离散吸附步进时所在行来回闪烁或误触行内编辑。
+                .when(drag, |this| {
+                    this.child(
+                        div()
+                            .id("transcript-guide-drag-shield")
+                            .test_support()
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .cursor_col_resize(),
+                    )
+                })
                 .child(guide),
         );
 
@@ -744,6 +765,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
 struct LineRowStyle {
     height: f32,
     over_budget: bool,
+    dragging_guide: bool,
 }
 
 fn line_row(
@@ -758,6 +780,7 @@ fn line_row(
     let LineRowStyle {
         height,
         over_budget,
+        dragging_guide,
     } = style;
     let ink = ink(cx);
     let editing = app
@@ -785,7 +808,8 @@ fn line_row(
         .flex()
         .items_center()
         .gap(px(space::S4))
-        .px(px(space::S4))
+        .pl(px(space::S4))
+        .pr(px(size::SCROLLBAR_GUTTER + space::S1))
         .bg(bg)
         .border_b_1()
         .border_color(ink.border)
@@ -865,13 +889,18 @@ fn line_row(
             .accessibility_id(format!("line-{task_id}-{ix}"))
             .tab_index(0)
             .focus_visible(|style| style.border_color(ink.accent))
-            .hover(|style| style.bg(hover_bg))
+            .when(!dragging_guide, |this| {
+                this.hover(|style| style.bg(hover_bg))
+            })
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
                     this.begin_edit_transcript_line(&key_task, ix, window, cx);
                 }
             }))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if this.is_dragging_guide() {
+                    return;
+                }
                 this.begin_edit_transcript_line(&click_task, ix, window, cx);
             }))
             .child(
@@ -1111,7 +1140,8 @@ fn header(ink: &crate::design::Ink, readout: Option<impl IntoElement>) -> Div {
         .flex()
         .items_center()
         .gap(px(space::S4))
-        .px(px(space::S4))
+        .pl(px(space::S4))
+        .pr(px(size::SCROLLBAR_GUTTER + space::S1))
         .py(px(space::S2))
         .border_b_1()
         .border_color(ink.border)

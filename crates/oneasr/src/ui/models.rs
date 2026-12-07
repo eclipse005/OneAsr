@@ -1,5 +1,4 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::base::Scrollbar;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
@@ -57,8 +56,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .id("models-body")
         .test_support()
         .w_full()
-        .max_w(px(layout::SHELL_PAGE_MAX))
-        .self_center()
         .flex()
         .flex_col()
         .gap(px(space::S5))
@@ -69,27 +66,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .child(align_group(app, &ink, cx))
         .child(hotword_group(app, &ink, cx));
 
-    div()
-        .relative()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .id("models-scroll")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .flex_col()
-                .track_scroll(&app.models_scroll)
-                .overflow_y_scroll()
-                .child(body),
-        )
-        .child(Scrollbar::vertical(&app.models_scroll))
-        .into_any_element()
+    crate::ui::page_scroll("models-scroll", &app.models_scroll, width, body)
 }
 
 /// 顶部一行状态摘要：VAD、转写、时间轴各占一段。

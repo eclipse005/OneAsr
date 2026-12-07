@@ -8,7 +8,7 @@ use oneasr_core::stats::StatsSummary;
 
 use crate::app::{OneAsrApp, StatsHover};
 use crate::design::motion;
-use crate::design::tokens::{fs, layout, radius, space};
+use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
@@ -45,14 +45,15 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     // 不决定挂不挂 —— 元素一直挂着，起始时刻才不被数据变化重置。
     let animate = app.stats_entrance(cx.background_executor().now(), entrance_span());
 
-    let body = div()
-        .id("stats-body")
-        .flex_1()
-        .min_h_0()
+    let gutter = width.gutter();
+    let right_gutter = gutter.max(size::SCROLLBAR_GUTTER);
+    let inner = div()
         .w_full()
         .max_w(px(layout::SHELL_PAGE_MAX))
         .self_center()
-        .overflow_y_scrollbar()
+        .pl(px(gutter))
+        .pr(px(right_gutter))
+        .pb(px(gutter))
         .flex()
         .flex_col()
         .gap(px(if compact { space::S3 } else { space::S4 }))
@@ -77,7 +78,14 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             animate,
         ));
 
-    body.into_any_element()
+    div()
+        .id("stats-body")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_y_scrollbar()
+        .child(inner)
+        .into_any_element()
 }
 
 /// 统计页一次进场的总时长：五组卡片按 `STAGGER_STATS` 错开（0..=4），

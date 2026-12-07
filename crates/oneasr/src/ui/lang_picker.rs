@@ -12,7 +12,7 @@ use gpui_kit::*;
 use oneasr_core::AvailableLanguages;
 
 use crate::app::OneAsrApp;
-use crate::design::tokens::{fs, radius, space};
+use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
 
@@ -122,6 +122,7 @@ pub(crate) fn language_popover(
                 .id(ElementId::Name(format!("lang-scroll-{key}").into()))
                 .max_h(px(300.0))
                 .overflow_y_scrollbar()
+                .pr(px(size::SCROLLBAR_GUTTER))
                 .child(list)
                 .into_any_element()
         } else {

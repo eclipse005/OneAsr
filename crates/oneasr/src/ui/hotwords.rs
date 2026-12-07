@@ -31,11 +31,14 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
 
     // 词组多起来后纵向滚动，不再把十几个标签压进一条横向滚动条：
     // 左侧只做「选哪一组」，右侧卡片承载这一组的全部编辑动作。
+    // 右侧预留 `SCROLLBAR_GUTTER`（16px），悬浮滚动条出现时不会盖住词数与选中边框。
     let mut rows = div()
         .id("hotword-group-list")
         .flex_1()
         .min_h_0()
+        .w_full()
         .overflow_y_scrollbar()
+        .pr(px(size::SCROLLBAR_GUTTER))
         .flex()
         .flex_col()
         .gap(px(space::S1));
@@ -149,9 +152,10 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .border_1()
         .border_color(ink.border)
         .bg(ink.raised)
-        .p(px(space::S3))
+        .pl(px(space::S3))
+        .py(px(space::S3))
         .gap(px(space::S2))
-        .child(add_group)
+        .child(div().w_full().pr(px(space::S3)).child(add_group))
         .child(rows);
 
     let Some(group) = current_group else {
@@ -254,6 +258,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     }
 
     let header = div()
+        .pr(px(space::S5))
         .flex()
         .items_center()
         .gap(px(space::S2))
@@ -300,6 +305,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .min_h_0()
         .w_full()
         .overflow_y_scrollbar()
+        .pr(px(space::S5))
         .flex()
         .flex_col()
         .items_start()
@@ -327,7 +333,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .border_1()
         .border_color(ink.border)
         .bg(ink.surface)
-        .p(px(space::S5))
+        .pl(px(space::S5))
+        .py(px(space::S5))
         .gap(px(space::S4))
         .child(header)
         .child(chip_area);

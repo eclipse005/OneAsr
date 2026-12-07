@@ -378,7 +378,9 @@ fn apply_palette(p: Palette, mode: ThemeMode, cx: &mut App) {
         theme.tab_active_foreground = p.accent_ink;
         theme.tab_foreground = p.muted;
         theme.selection = p.accent_soft;
-        theme.scrollbar = p.raised;
+        // 悬浮滚动条轨道保持透明，不画一整条不透明底色把行右边框与内容盖掉；
+        // 滑块本身仍用 `control` / `muted` 维持清晰对比度。
+        theme.scrollbar = gpui_kit::transparent_black();
         theme.scrollbar_thumb = p.control;
         theme.scrollbar_thumb_hover = p.muted;
         theme.skeleton = p.raised;

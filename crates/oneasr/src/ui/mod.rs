@@ -1,11 +1,12 @@
 use gpui_kit::assets::IconName;
+use gpui_kit::base::Scrollbar;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
-use crate::design::tokens::{fs, layout, radius, space};
+use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink, motion};
 use crate::i18n::{L, t};
 
@@ -30,6 +31,52 @@ pub mod transcript;
 ///（百分比，不是 `0.0..=1.0`）。所有下载进度条统一经这里换算，防止再写错量纲。
 pub(crate) fn progress_percent(pct: u32) -> f32 {
     pct.min(100) as f32
+}
+
+/// 整页滚动容器：滚条紧贴窗口右缘（永远不压卡片），内容区居中在
+/// `layout::SHELL_PAGE_MAX` 并保留左右页边距；紧凑档右侧至少留足
+/// `size::SCROLLBAR_GUTTER`（16 px），保证任何宽度下滑块与卡片零重叠。
+pub(crate) fn page_scroll(
+    id: impl Into<ElementId>,
+    handle: &ScrollHandle,
+    width: layout::Width,
+    content: impl IntoElement,
+) -> AnyElement {
+    let gutter = width.gutter();
+    let right_gutter = gutter.max(size::SCROLLBAR_GUTTER);
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id(id.into())
+                .test_support()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .track_scroll(handle)
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(layout::SHELL_PAGE_MAX))
+                        .self_center()
+                        .pl(px(gutter))
+                        .pr(px(right_gutter))
+                        .pb(px(gutter))
+                        .flex()
+                        .flex_col()
+                        .child(content),
+                ),
+        )
+        .child(Scrollbar::vertical(handle))
+        .into_any_element()
 }
 
 /// 消费一次后仍是菜单/浮层触发器的 Button：末尾带一枚静态的下拉提示。
@@ -427,20 +474,38 @@ impl OneAsrApp {
                     Screen::Guide => guide::render(self, window, cx),
                 };
 
-                let content = div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .max_w(px(page_max))
-                    .self_center()
-                    .flex()
-                    .flex_col()
-                    .child(content);
-
-                let content = if matches!(self.screen, Screen::Queue) {
-                    content.into_any_element()
+                // 整页滚动与全幅队列自己管边距，让竖向滚动条贴到窗口最右缘、永不压住卡片；
+                // 其余固定高度的卡内分栏页由壳统一居中并套页边距。
+                let full_bleed = matches!(
+                    self.screen,
+                    Screen::Queue
+                        | Screen::Stats
+                        | Screen::Models
+                        | Screen::Settings
+                        | Screen::Guide
+                );
+                let content = if full_bleed {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(content)
+                        .into_any_element()
                 } else {
-                    content.px(px(gutter)).pb(px(gutter)).into_any_element()
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .max_w(px(page_max))
+                        .self_center()
+                        .px(px(gutter))
+                        .pb(px(gutter))
+                        .flex()
+                        .flex_col()
+                        .child(content)
+                        .into_any_element()
                 };
 
                 // 切屏只做一次 5px 落位 + 淡入；`relative().top` 不进入 Taffy 布局流，

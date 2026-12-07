@@ -117,6 +117,11 @@ pub mod size {
 
     pub const CONTROL_FIELD_INNER: f32 = 28.0;
 
+    /// `gpui_base::Scrollbar` 竖向悬浮滚动条的轨道宽度（`4*2 + 8 = 16px`）。
+    /// 带右对齐计数、徽章或行尾操作按钮的纵向滚动列表必须在右侧留足这一宽度，
+    /// 避免滚动条出现或悬停时遮住行右边框与行尾文字。
+    pub const SCROLLBAR_GUTTER: f32 = 16.0;
+
     pub fn sidebar_width(labels: &[&str]) -> f32 {
         const OVERHEAD: f32 = 68.0;
         let widest = labels
