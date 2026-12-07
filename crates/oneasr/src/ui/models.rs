@@ -51,6 +51,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let width = layout::Width::from_px(f32::from(window.viewport_size().width));
+    let compact = matches!(width, layout::Width::Compact);
 
     let body = div()
         .id("models-body")
@@ -63,7 +64,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .gap(px(space::S5))
         .pt(px(space::S1))
         .pb(px(space::S4))
-        .child(active_stack_bar(app, &ink))
+        .child(active_stack_bar(app, &ink, compact))
         .child(asr_group(app, width, &ink, window, cx))
         .child(align_group(app, &ink, cx))
         .child(hotword_group(app, &ink, cx));
@@ -95,7 +96,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
 ///
 /// 原来是三张 100px 高的卡，把首屏最好的位置让给了重复信息（每张模型卡自己
 /// 还有状态）。收成一条 40px 的条：一行读完，下面的模型列表整体上移约 60px。
-fn active_stack_bar(app: &OneAsrApp, ink: &Ink) -> impl IntoElement {
+fn active_stack_bar(app: &OneAsrApp, ink: &Ink, compact: bool) -> impl IntoElement {
     let s = app.settings();
     let lang = oneasr_core::i18n::ui_lang();
     let asr = s.selected_asr_id();
@@ -148,15 +149,17 @@ fn active_stack_bar(app: &OneAsrApp, ink: &Ink) -> impl IntoElement {
         .border_1()
         .border_color(ink.border)
         .bg(ink.surface)
-        .child(stack_segment(
-            "vad",
-            ink.success,
-            t(L::MODELS_SUMMARY_VAD),
-            t(L::MODELS_VAD_BUILTIN).to_owned(),
-            None,
-            ink,
-        ))
-        .child(stack_divider(ink))
+        .when(!compact, |this| {
+            this.child(stack_segment(
+                "vad",
+                ink.success,
+                t(L::MODELS_SUMMARY_VAD),
+                t(L::MODELS_VAD_BUILTIN).to_owned(),
+                None,
+                ink,
+            ))
+            .child(stack_divider(ink))
+        })
         .child(stack_segment(
             "asr",
             if asr_ready { ink.success } else { ink.warn },

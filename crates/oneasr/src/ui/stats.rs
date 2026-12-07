@@ -55,11 +55,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .overflow_y_scrollbar()
         .flex()
         .flex_col()
-        .gap(px(space::S4))
+        .gap(px(if compact { space::S3 } else { space::S4 }))
         .child(reveal(hero(stats, &ink, compact), "hero", 0, animate))
         .child(reveal(kpi_row(stats, &ink, compact), "kpi", 1, animate))
         .child(reveal(
-            year_card(stats, year, &ink, !heat_side, animate),
+            year_card(stats, year, &ink, !heat_side, compact, animate),
             "year",
             2,
             animate,
@@ -122,10 +122,14 @@ fn once_in(el: Div, id: ElementId, animation: Animation) -> AnyElement {
 }
 
 fn card(ink: &Ink) -> Div {
+    card_in(ink, false)
+}
+
+fn card_in(ink: &Ink, compact: bool) -> Div {
     div()
         .flex()
         .flex_col()
-        .p(px(space::S4))
+        .p(px(if compact { space::S3 } else { space::S4 }))
         .rounded(px(radius::CARD))
         .bg(ink.surface)
         .border_1()
@@ -243,7 +247,7 @@ fn hero(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
 
     content = content.child(facts);
 
-    card(ink).w_full().child(content)
+    card_in(ink, compact).w_full().child(content)
 }
 
 /// 处理耗时占媒体时长的比例：把 Hero 中空着的一大段横向空间变成一句话——
@@ -431,7 +435,7 @@ fn kpi_row(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(space::S4))
+            .gap(px(space::S3))
             .child(tasks)
             .child(output)
             .child(efficiency)
@@ -473,16 +477,16 @@ fn metric_card(
             .flex_1()
             .min_w_0()
             .items_end()
-            .gap(px(space::S4));
+            .gap(px(space::S3));
         for metric in &metrics {
             row = row.child(metric_cell(metric, ink));
         }
-        return card(ink).w_full().gap(px(space::S4)).child(
+        return card_in(ink, true).w_full().gap(px(space::S2)).child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(space::S5))
-                .child(div().min_w(px(96.0)).child(heading))
+                .gap(px(space::S4))
+                .child(div().min_w(px(88.0)).child(heading))
                 .child(row),
         );
     }
@@ -550,7 +554,14 @@ fn success_rate(stats: &StatsSummary) -> String {
     }
 }
 
-fn year_card(stats: &StatsSummary, year: i32, ink: &Ink, stacked: bool, animate: bool) -> Div {
+fn year_card(
+    stats: &StatsSummary,
+    year: i32,
+    ink: &Ink,
+    stacked: bool,
+    compact: bool,
+    animate: bool,
+) -> Div {
     let overview = year_overview(stats, year);
     let heat = year_heatmap(year, stats, ink, animate);
     let legend = heat_legend(ink);
@@ -580,9 +591,9 @@ fn year_card(stats: &StatsSummary, year: i32, ink: &Ink, stacked: bool, animate:
             .child(summary)
     };
 
-    card(ink)
+    card_in(ink, compact)
         .w_full()
-        .gap(px(space::S4))
+        .gap(px(if compact { space::S3 } else { space::S4 }))
         .child(
             div()
                 .w_full()

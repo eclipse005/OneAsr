@@ -53,6 +53,7 @@ pub mod L {
         "Drop audio, video or script here, or click to add",
     );
     pub const QUEUE_DETAIL_TITLE: Str = Str::new("当前任务", "Current task");
+    pub const CLOSE: Str = Str::new("关闭", "Close");
     pub const QUEUE_ERROR_TITLE: Str = Str::new("失败原因", "Why it failed");
     pub const QUEUE_ERROR_COPY: Str = Str::new("复制", "Copy");
     pub const QUEUE_ERROR_RETRY: Str = Str::new("重试", "Retry");

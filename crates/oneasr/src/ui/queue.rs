@@ -21,14 +21,18 @@ use crate::ui::MenuHandler;
 use crate::ui::btn;
 
 const STATUS_COL: f32 = 140.0;
+const STATUS_COL_COMPACT: f32 = 104.0;
 
 const STATUS_GAP: f32 = 24.0;
+const STATUS_GAP_COMPACT: f32 = 12.0;
 
 const LANG_CHIP_W: f32 = 84.0;
+const LANG_CHIP_W_COMPACT: f32 = 72.0;
 
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let width = layout::Width::from_px(f32::from(window.viewport_size().width));
+    let compact = matches!(width, layout::Width::Compact);
     if app.tasks().is_empty() {
         return empty_state(app, &ink, cx, width);
     }
@@ -75,7 +79,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                                 }
                                 _ => StartAction::resolve(app, task),
                             };
-                            rows.push(row(app, task, start, cx).into_any_element());
+                            rows.push(row(app, task, start, compact, cx).into_any_element());
                         }
                     }
                     rows
@@ -229,9 +233,16 @@ fn narrow_detail_strip(
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .p(px(space::S4))
+            .p(px(space::S3))
             .bg(ink.bg)
-            .child(detail_body(app, ink, start, "queue-detail-strip-body", cx))
+            .child(detail_body(
+                app,
+                ink,
+                start,
+                "queue-detail-strip-body",
+                true,
+                cx,
+            ))
             .with_animation(
                 ElementId::Name("queue-detail-strip-in".into()),
                 motion::enter(motion::DUR_POPOVER),
@@ -241,8 +252,8 @@ fn narrow_detail_strip(
     )
 }
 
-/// 底部详情带的最大高度：半屏不到，列表仍能显示三行以上。
-const NARROW_DETAIL_H: f32 = 260.0;
+/// 底部详情带的最大高度：半屏不到，560 px 最小窗高下列表仍能显示三行以上。
+const NARROW_DETAIL_H: f32 = 210.0;
 
 fn empty_state(
     app: &OneAsrApp,
@@ -431,7 +442,7 @@ fn detail_panel(
         .min_h_0()
         .flex()
         .flex_col()
-        .child(detail_body(app, ink, start, "queue-detail", cx))
+        .child(detail_body(app, ink, start, "queue-detail", false, cx))
 }
 
 /// 详情内容本体。宽屏画在右栏、窄屏画在底部详情带里，内容只写一份。
@@ -440,6 +451,7 @@ fn detail_body(
     ink: &Ink,
     start: Option<&StartAction>,
     id: &'static str,
+    dismissible: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let panel = div()
@@ -450,8 +462,8 @@ fn detail_body(
         .min_h_0()
         .flex()
         .flex_col()
-        .gap(px(space::S4))
-        .p(px(space::S5))
+        .gap(px(if dismissible { space::S3 } else { space::S4 }))
+        .p(px(if dismissible { space::S4 } else { space::S5 }))
         .bg(ink.raised)
         .border_1()
         .border_color(ink.border)
@@ -535,7 +547,25 @@ fn detail_body(
                         .text_color(ink.fg)
                         .child(t(L::QUEUE_DETAIL_TITLE)),
                 )
-                .child(status_tag(task, &status, cx)),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S2))
+                        .child(status_tag(task, &status, cx))
+                        .when(dismissible, |this| {
+                            this.child(
+                                btn::ghost("queue-detail-close")
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .accessibility_label(t(L::CLOSE))
+                                    .tooltip(t(L::CLOSE))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.clear_selection(cx);
+                                    })),
+                            )
+                        }),
+                ),
         )
         .child(
             div()
@@ -872,9 +902,20 @@ fn row(
     app: &OneAsrApp,
     task: &Task,
     start: StartAction,
+    compact: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
     let ink = ink(cx);
+    let status_col = if compact {
+        STATUS_COL_COMPACT
+    } else {
+        STATUS_COL
+    };
+    let status_gap = if compact {
+        STATUS_GAP_COMPACT
+    } else {
+        STATUS_GAP
+    };
     let selected = app.selected_id() == Some(task.id.as_str());
     let bg = if selected {
         ink.accent_soft
@@ -1009,10 +1050,10 @@ fn row(
             div()
                 .flex()
                 .items_center()
-                .gap(px(STATUS_GAP))
+                .gap(px(status_gap))
                 .child(
                     div()
-                        .w(px(STATUS_COL))
+                        .w(px(status_col))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
@@ -1027,7 +1068,7 @@ fn row(
                         // 行尾三个控件的命中区是 32×32（视觉上仍是安静的 ghost 图标），
                         // 间距 8px：指针扫到行尾时不至于点到隔壁。
                         .gap(px(space::S2))
-                        .child(language_chip(app, task, cx))
+                        .child(language_chip(app, task, compact, cx))
                         .child(run_button(task, &start, StartButtonPlace::Row, cx))
                         .child(more_menu(task, &menu)),
                 ),
@@ -1366,7 +1407,12 @@ fn run_button(
     }
 }
 
-fn language_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+fn language_chip(
+    app: &OneAsrApp,
+    task: &Task,
+    compact: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
     let ink = ink(cx);
     let ui = oneasr_core::i18n::ui_lang();
     let avail = if task.has_script() {
@@ -1394,7 +1440,11 @@ fn language_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> i
         } else {
             IconName::TriangleAlert
         })
-        .w(px(LANG_CHIP_W))
+        .w(px(if compact {
+            LANG_CHIP_W_COMPACT
+        } else {
+            LANG_CHIP_W
+        }))
         .label(i18n::source_language_short(&task.language, ui))
         .accessibility_label(tip.clone())
         .tooltip(tip)

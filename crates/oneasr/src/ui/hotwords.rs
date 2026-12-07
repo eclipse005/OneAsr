@@ -18,7 +18,11 @@ use crate::ui::btn;
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let width = layout::Width::from_px(f32::from(window.viewport_size().width));
-    let rail_w = if width.is_wide() { 240.0 } else { 212.0 };
+    let rail_w = match width {
+        layout::Width::Wide | layout::Width::ExtraWide => 240.0,
+        layout::Width::Medium => 212.0,
+        layout::Width::Compact => 188.0,
+    };
 
     let store = app.hotword_store();
     let current_id = app.hotword_current();

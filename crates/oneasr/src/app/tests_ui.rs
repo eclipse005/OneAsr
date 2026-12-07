@@ -663,10 +663,11 @@ mod tests {
         .expect("render compact transcript toolbar");
     }
 
-    /// 非宽屏（< 1280 px）选中一行时，底部详情带给出行点击的反馈。
+    /// 非宽屏（< 1280 px）选中一行时，底部详情带给出行点击的反馈，点关闭可收起。
     #[gpui_kit::test]
     fn queue_narrow_layout_opens_a_detail_strip_for_the_selected_row(cx: &mut TestAppContext) {
-        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+        use gpui_kit::{MouseButton, point, px};
 
         let app = fresh_app(cx);
         let dir = pin_data_root();
@@ -685,7 +686,7 @@ mod tests {
 
         // 没选中：不该有条带占位。
         cx.update_window(handle, |_, window, cx| {
-            window.resize(gpui_kit::size(gpui_kit::px(1000.0), gpui_kit::px(700.0)));
+            window.resize(gpui_kit::size(px(1000.0), px(700.0)));
             window.render_frame(cx);
             assert!(
                 window.try_find("queue-detail-strip").is_none(),
@@ -703,6 +704,10 @@ mod tests {
                 f32::from(strip.size.height) > 0.0,
                 "选中行后底部详情带必须出现：{strip:?}"
             );
+            assert!(
+                f32::from(strip.size.height) <= 210.5,
+                "紧凑底部详情带不得超过 210 px：{strip:?}"
+            );
             let bottom = f32::from(strip.origin.y) + f32::from(strip.size.height);
             assert!(
                 bottom <= 700.0 + 0.5,
@@ -712,8 +717,27 @@ mod tests {
                 window.try_find("queue-detail-strip-body").is_some(),
                 "详情带里要有真内容（复用右栏那份）"
             );
+
+            // 点右上角关闭按钮：立刻取消选中并收起底部详情带。
+            let close = window.find("queue-detail-close").bounds();
+            let at = point(
+                close.origin.x + close.size.width / 2.0,
+                close.origin.y + close.size.height / 2.0,
+            );
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+            window.render_frame(cx);
+            assert!(
+                window.try_find("queue-detail-strip").is_none(),
+                "点击关闭按钮后底部详情带必须收起"
+            );
         })
-        .expect("render narrow queue after selecting");
+        .expect("render narrow queue after selecting and closing");
+        assert!(
+            cx.update(|cx| app.read(cx).selected_id().is_none()),
+            "点击关闭按钮后选中态必须清空"
+        );
     }
 
     /// 界面语言切成英文后，底栏不能残留中文（模型缺失这类门禁文案尤其容易留）。
@@ -2233,12 +2257,13 @@ mod tests {
         .expect("measure queue list spine");
     }
 
-    /// 页面标题降到章节级，且紧凑视口下整行不渲染。
+    /// 页面标题在常规视口为章节级（`fs::SECTION`），在紧凑视口收紧为卡片标题级
+    /// （`fs::CARD_TITLE`）并与右侧操作共享单行页头，消除无标题左上空白。
     ///
-    /// 高度用同一帧里的空态标题做参照（两者都是 `fs::SECTION`）：这样断言的是
-    /// “标题与章节同级”这条不变式，而不是某个平台上字体的行盒高度。
+    /// 高度用同一帧里的空态标题做参照（`fs::SECTION`）：断言的是字体层级不变式，
+    /// 而不是某个平台上字体的绝对行盒高度。
     #[gpui_kit::test]
-    fn page_title_is_section_sized_and_hidden_when_compact(cx: &mut TestAppContext) {
+    fn page_title_scales_to_card_title_when_compact(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
 
         let app = fresh_app(cx);
@@ -2252,31 +2277,91 @@ mod tests {
         });
         let handle = open_sized_window(cx, &app, 1200.0, 800.0);
 
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            let title = window.find("page-title").bounds();
-            let section = window.find("queue-empty-title").bounds();
-            assert_eq!(
-                title.size.height, section.size.height,
-                "页面标题必须与章节标题同级（fs::SECTION），不能是大标题 fs::PAGE"
-            );
-        })
-        .expect("measure the page title");
+        let wide_title = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let title = window.find("page-title").bounds();
+                let section = window.find("queue-empty-title").bounds();
+                assert_eq!(
+                    title.size.height, section.size.height,
+                    "页面标题必须与章节标题同级（fs::SECTION），不能是大标题 fs::PAGE"
+                );
+                title
+            })
+            .expect("measure the page title");
 
-        // 1100 px 及以下算紧凑视口：标题整行不渲染，竖向空间全给内容。
+        // 1100 px 及以下算紧凑视口：仍保留单行标题（16 px），与右侧操作同处一条水平脊线。
         let compact = open_sized_window(cx, &app, 1000.0, 700.0);
         cx.update_window(compact, |_, window, cx| {
             window.render_frame(cx);
+            let compact_title = window
+                .try_find("page-title")
+                .expect("紧凑视口下必须保留页面标题，不能留左上空白")
+                .bounds();
             assert!(
-                window.try_find("page-title").is_none(),
-                "紧凑视口下不该再渲染页面标题"
+                compact_title.size.height < wide_title.size.height,
+                "紧凑标题应缩到卡片标题级：compact={compact_title:?}, wide={wide_title:?}"
+            );
+            let add = window.find("add-media").bounds();
+            assert!(
+                compact_title.bottom() > add.top() && add.bottom() > compact_title.top(),
+                "紧凑标题必须与右侧操作落在同一水平页头行：title={compact_title:?}, add={add:?}"
             );
             assert!(
                 window.try_find("queue-empty-title").is_some(),
-                "内容本身还在：隐藏的只是重复的页面标题"
+                "内容本身仍在：标题与内容共存"
             );
         })
         .expect("render compact page title");
+    }
+
+    /// 紧凑视口下侧栏自动收拢为 56 px 图标轨，滑移胶囊留在轨内；切回宽窗自动展开。
+    #[gpui_kit::test]
+    fn compact_sidebar_collapses_to_icon_rail_and_preserves_workspace(cx: &mut TestAppContext) {
+        use gpui_kit::px;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 960.0, 620.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            // 第一帧量出导航行位置，第二帧滑移选中胶囊落位。
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let sidebar = window.find("sidebar").bounds();
+            assert_eq!(
+                sidebar.size.width,
+                px(crate::design::tokens::size::SIDEBAR_COMPACT),
+                "紧凑视口侧栏必须收拢为 56 px 图标轨：{sidebar:?}"
+            );
+            let pill = window.find("nav-magic-pill-top").bounds();
+            assert!(
+                pill.left() >= sidebar.left()
+                    && pill.right() <= sidebar.right()
+                    && pill.top() >= sidebar.top()
+                    && pill.bottom() <= sidebar.bottom(),
+                "选中胶囊必须严格留在图标轨内部：pill={pill:?}, sidebar={sidebar:?}"
+            );
+        })
+        .expect("measure compact icon rail sidebar");
+
+        cx.simulate_window_resize(handle, gpui_kit::size(px(1360.0), px(760.0)));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let sidebar = window.find("sidebar").bounds();
+            assert!(
+                f32::from(sidebar.size.width) >= crate::design::tokens::size::SIDEBAR,
+                "宽窗侧栏必须自动展开回图标+文字宽度：{sidebar:?}"
+            );
+        })
+        .expect("measure expanded sidebar at wide width");
     }
 
     /// 行上只留主操作；其余命令进唯一的「…」菜单（同时挂在右键菜单上）。
@@ -3713,7 +3798,8 @@ mod tests {
         let handle = open_sized_window(cx, &app, 960.0, 620.0);
 
         for (viewport, height, rail_w, label) in [
-            (960.0, 620.0, 212.0, "Compact"),
+            (960.0, 620.0, 188.0, "Compact"),
+            (1180.0, 700.0, 212.0, "Medium"),
             (1360.0, 760.0, 240.0, "Wide"),
         ] {
             cx.simulate_window_resize(handle, gpui_kit::size(px(viewport), px(height)));

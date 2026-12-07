@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use oneasr_core::ModelId;
 
-use crate::design::tokens::{fs, radius, size, space};
+use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink, motion};
 use crate::i18n::{L, t};
 use crate::ui::btn;
@@ -89,8 +89,16 @@ fn product_mark(ink: &Ink) -> Div {
         )
 }
 
-pub fn sidebar(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> Div {
+pub fn sidebar(
+    app: &OneAsrApp,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
     let ink = ink(cx);
+    let compact = matches!(
+        layout::Width::from_px(f32::from(window.viewport_size().width)),
+        layout::Width::Compact
+    );
     const TOP: &[Screen] = &[
         Screen::Queue,
         Screen::Transcript,
@@ -101,24 +109,32 @@ pub fn sidebar(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>
     const BOTTOM: &[Screen] = &[Screen::Models, Screen::Settings, Screen::Guide];
     let top_active = TOP.iter().position(|s| *s == app.screen);
     let bottom_active = BOTTOM.iter().position(|s| *s == app.screen);
-    let top_col = nav_group("top", TOP, top_active, app, window, cx)
+    let top_col = nav_group("top", TOP, top_active, compact, app, window, cx)
         .px(px(space::S2))
         .pt(px(space::S3));
-    let bottom_col = nav_group("bottom", BOTTOM, bottom_active, app, window, cx)
+    let bottom_col = nav_group("bottom", BOTTOM, bottom_active, compact, app, window, cx)
         .px(px(space::S2))
         .pt(px(space::S3))
         .mt(px(space::S2))
         .border_t_1()
         .border_color(ink.border);
 
-    // 只按真正显示的导航项算宽度，隐藏的页面不该撑宽侧栏。
+    // 紧凑视口自动收拢为 56 px 图标轨，其它档位按实际显示的导航标签算宽度。
     let labels: Vec<&str> = TOP
         .iter()
         .chain(BOTTOM.iter())
         .map(|s| s.nav_label())
         .collect();
+    let sidebar_w = if compact {
+        size::SIDEBAR_COMPACT
+    } else {
+        size::sidebar_width(&labels)
+    };
     div()
-        .w(px(size::sidebar_width(&labels)))
+        .id("sidebar")
+        .test_support()
+        .w(px(sidebar_w))
+        .flex_shrink_0()
         .h_full()
         .flex()
         .flex_col()
@@ -164,6 +180,7 @@ fn nav_group(
     key: &'static str,
     screens: &[Screen],
     active: Option<usize>,
+    compact: bool,
     app: &OneAsrApp,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
@@ -246,7 +263,7 @@ fn nav_group(
         },
     );
     for screen in screens {
-        rows_col = rows_col.child(nav_item(app, *screen, cx));
+        rows_col = rows_col.child(nav_item(app, *screen, compact, cx));
     }
 
     div()
@@ -255,7 +272,12 @@ fn nav_group(
         .child(div().relative().w_full().children(pill).child(rows_col))
 }
 
-fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+fn nav_item(
+    app: &OneAsrApp,
+    screen: Screen,
+    compact: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
     let ink = ink(cx);
     let active = app.screen == screen;
     let fg = if active { ink.accent_fg } else { ink.muted };
@@ -273,15 +295,17 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> imp
     } else {
         screen.nav_label().to_owned()
     };
+    let tooltip_label = aria_label.clone();
 
     let item = div()
         .id(ElementId::Name(format!("nav-{}", screen.nav_id()).into()))
         .relative()
         .h(px(size::NAV_ROW))
         .mb(px(2.0))
-        .px(px(space::S2))
         .flex()
         .items_center()
+        .when(compact, |this| this.justify_center())
+        .when(!compact, |this| this.px(px(space::S2)).gap(px(space::S2)))
         .rounded(px(radius::CONTROL))
         .text_size(px(fs::BODY))
         .font_weight(weight)
@@ -298,8 +322,7 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> imp
             if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
                 this.go_screen(screen, window, cx);
             }
-        }))
-        .gap(px(space::S2));
+        }));
 
     let item = item
         .child(
@@ -310,7 +333,12 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> imp
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.go_screen(screen, window, cx);
         }))
-        .child(screen.nav_label());
+        .when(!compact, |this| this.child(screen.nav_label()))
+        .when(compact, |this| {
+            this.tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tooltip_label.clone()).build(window, cx)
+            })
+        });
 
     let item = if active {
         item
@@ -322,7 +350,8 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> imp
         item.child(
             div()
                 .absolute()
-                .right(px(space::S2))
+                .when(compact, |this| this.top(px(8.0)).right(px(8.0)))
+                .when(!compact, |this| this.right(px(space::S2)))
                 .size(px(6.0))
                 .rounded_full()
                 .bg(ink.warn),
@@ -355,7 +384,11 @@ pub fn status_bar(
 ) -> impl IntoElement {
     let ink = ink(cx);
     let now = cx.background_executor().now();
-    let bar = StatusBar::new().left(engines(app, &ink, cx));
+    let compact = matches!(
+        layout::Width::from_px(f32::from(window.viewport_size().width)),
+        layout::Width::Compact
+    );
+    let bar = StatusBar::new().left(engines(app, &ink, compact, cx));
 
     // 先取得退场状态：进入批次进度条前清空旧通知的 Presence，
     // 防止跑完退出批次时把跑前早已过期的旧通知闪出来淡出（TLA+ `InvNoStalePresenceFlash`）。
@@ -676,7 +709,12 @@ fn status_anim_spec(undo: bool, notice: Option<&Notice>) -> (String, std::time::
     (id, crate::design::motion::DUR_MICRO)
 }
 
-pub(crate) fn engines(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
+pub(crate) fn engines(
+    app: &OneAsrApp,
+    ink: &Ink,
+    compact: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
     let (asr, align) = app.engine_status();
     let (asr_resident, align_resident) = app.resident();
     // 自带时间轴的路线里出时间轴的是 ASR 自己，驻留状态也跟着它读：
@@ -696,7 +734,7 @@ pub(crate) fn engines(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -
     div()
         .flex()
         .items_center()
-        .gap(px(space::S3))
+        .gap(px(if compact { space::S2 } else { space::S3 }))
         .child(engine_chip(
             "asr",
             t(L::ENGINE_ASR),
@@ -704,6 +742,7 @@ pub(crate) fn engines(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -
             asr_resident,
             asr_current,
             asr_menu,
+            compact,
             app,
             ink,
             cx,
@@ -715,6 +754,7 @@ pub(crate) fn engines(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -
             align_resident,
             align_current,
             align_menu,
+            compact,
             app,
             ink,
             cx,
@@ -771,6 +811,7 @@ fn engine_chip(
     resident: bool,
     current: ModelId,
     entries: Vec<EngineMenuEntry>,
+    compact: bool,
     app: &OneAsrApp,
     ink: &Ink,
     cx: &mut Context<OneAsrApp>,
@@ -812,7 +853,14 @@ fn engine_chip(
 
     let is_open = app.engine_menu_open(role_key);
     let trigger_id = ElementId::Name(format!("engine-{}-{}", role_key, current.as_str()).into());
-    let hint = crate::i18n::engine_switch_hint(app.ui_lang(), &status.label);
+    let hint = {
+        let base = crate::i18n::engine_switch_hint(app.ui_lang(), &status.label);
+        if compact {
+            format!("{kind} · {base}")
+        } else {
+            base
+        }
+    };
 
     // 切换后给一个短促的淡入：动画 key 里带模型 ID，只有真正换了模型才重播；
     // 连续点两次同一条时键不变，不会闪烁。
@@ -837,12 +885,14 @@ fn engine_chip(
                     this.opacity(0.62 + 0.38 * p)
                 })
                 .child(div().size(px(6.0)).rounded_full().bg(dot))
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(trigger_ink.faint)
-                        .child(kind),
-                )
+                .when(!compact, |this| {
+                    this.child(
+                        div()
+                            .text_size(px(fs::META))
+                            .text_color(trigger_ink.faint)
+                            .child(kind),
+                    )
+                })
                 .child(
                     div()
                         .text_size(px(fs::META))

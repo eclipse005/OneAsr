@@ -106,6 +106,8 @@ pub mod radius {
 pub mod size {
 
     pub const SIDEBAR: f32 = 96.0;
+    /// 紧凑视口（≤ 1100 px）下的图标轨宽度：释放横向工作区，保留居中图标与悬停提示。
+    pub const SIDEBAR_COMPACT: f32 = 56.0;
 
     pub const CONTROL_ROW: f32 = 26.0;
 
@@ -192,7 +194,7 @@ pub mod layout {
 
         pub fn gutter(self) -> f32 {
             match self {
-                Self::Compact => super::space::S4,
+                Self::Compact => super::space::S3,
                 Self::Medium => super::space::S5,
                 Self::Wide | Self::ExtraWide => super::space::S6,
             }
@@ -234,7 +236,7 @@ mod tests {
         assert_eq!(Width::from_px(1920.0), Width::ExtraWide);
         assert!(!Width::Compact.is_wide());
         assert!(Width::Wide.is_wide());
-        assert_eq!(Width::Compact.gutter(), super::space::S4);
+        assert_eq!(Width::Compact.gutter(), super::space::S3);
         assert_eq!(Width::Wide.gutter(), super::space::S6);
     }
 

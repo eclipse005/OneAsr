@@ -468,8 +468,8 @@ impl OneAsrApp {
 
     /// 全局唯一页头：标题、上下文与动作在同一条水平脊线上。
     ///
-    /// 紧凑视口省略 `page-title`（侧栏选中项已经说明在哪一页），但保留
-    /// `context-bar` 的上下对称内边距，控件不会贴到标题栏下边框。
+    /// 紧凑视口保留 16 px（`fs::CARD_TITLE`）页面标题，并把简短上下文并排在同一基线，
+    /// 既消除无标题左上空白，又维持单行页头高度与标题栏下缘的对称留白。
     fn header(
         &self,
         cx: &mut Context<Self>,
@@ -479,8 +479,11 @@ impl OneAsrApp {
     ) -> impl IntoElement {
         let ink = ink(cx);
         let compact = matches!(width, layout::Width::Compact);
+        let transcript_has_task =
+            self.screen == Screen::Transcript && self.selected_task().is_some();
         let context: Option<AnyElement> = match self.screen {
-            Screen::Transcript => Some(transcript::context(self, cx)),
+            Screen::Transcript if transcript_has_task => Some(transcript::context(self, cx)),
+            Screen::Transcript => None,
             Screen::Hotwords => Some(hotwords::context(self, cx).into_any_element()),
             Screen::Stats => Some(stats::context(self, cx)),
             Screen::Guide => Some(guide::context(self, cx).into_any_element()),
@@ -500,12 +503,29 @@ impl OneAsrApp {
             _ => div().into_any_element(),
         };
 
-        let left: AnyElement = if compact {
+        let left: AnyElement = if transcript_has_task {
+            // 文稿选中任务后，上下文自带返回/翻页/标题/统计，本身已是完整的一行；
+            // 再套一层「标题+上下文」竖列会把它压窄，把右侧动作挤出去。
             context.unwrap_or_else(|| div().into_any_element())
-        } else if self.screen == Screen::Transcript {
-            // 文稿上下文自带返回/翻页/标题/统计，本身已是完整的一行；
-            // 再套一层「标题+上下文」竖列会把它压窄，在 1200 px 下把右侧动作挤出去。
-            context.unwrap_or_else(|| div().into_any_element())
+        } else if compact {
+            div()
+                .flex()
+                .items_baseline()
+                .min_w_0()
+                .when(context.is_some(), |this| this.gap(px(space::S2)))
+                .child(
+                    div()
+                        .id("page-title")
+                        .test_support()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_size(px(fs::CARD_TITLE))
+                        .font_weight(FontWeight(650.0))
+                        .text_color(ink.fg)
+                        .child(self.screen.nav_label()),
+                )
+                .children(context)
+                .into_any_element()
         } else {
             div()
                 .flex()
