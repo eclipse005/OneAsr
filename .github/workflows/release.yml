@@ -104,12 +104,14 @@ jobs:
       - name: Native deps
         run: |
           sudo apt-get update
+          # 与 ci.yml 同一套；libfontconfig1-dev 供 zed-font-kit
+          # 的 build.rs 用 pkg-config 查找。
           sudo apt-get install -y --no-install-recommends \
             cmake pkg-config clang \
             libssl-dev libasound2-dev \
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libvulkan-dev libx11-dev libxrandr-dev libxcb1-dev \
-            libzstd-dev
+            libfontconfig1-dev libzstd-dev
       - id: toolchain
         name: Read pinned toolchain
         shell: bash

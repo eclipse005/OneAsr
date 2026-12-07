@@ -65,12 +65,15 @@ jobs:
       - name: Native deps
         run: |
           sudo apt-get update
+          # libfontconfig1-dev：zed-font-kit（gpui 的 Linux 字体后端）
+          # 用 pkg-config 找 fontconfig，缺了编译期直接 panic；
+          # Windows/macOS 不编这条依赖，本地看不见。
           sudo apt-get install -y --no-install-recommends \
             cmake pkg-config clang \
             libssl-dev libasound2-dev \
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libvulkan-dev libx11-dev libxrandr-dev libxcb1-dev \
-            libzstd-dev
+            libfontconfig1-dev libzstd-dev
       - id: toolchain
         name: Read pinned toolchain
         shell: bash
