@@ -275,22 +275,34 @@ fn asr_group(
             .flex()
             .flex_col()
             .gap(px(space::S3))
-            .child(div().w_full().flex().gap(px(space::S3)).children(
-                ModelId::ASR_CHOICES[..2].iter().map(|base| {
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(asr_family_card(app, *base, ink, window, cx))
-                }),
-            ))
-            .child(div().w_full().flex().gap(px(space::S3)).children(
-                ModelId::ASR_CHOICES[2..].iter().map(|base| {
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(asr_family_card(app, *base, ink, window, cx))
-                }),
-            ))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_stretch()
+                    .gap(px(space::S3))
+                    .children(ModelId::ASR_CHOICES[..2].iter().map(|base| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .child(asr_family_card(app, *base, ink, window, cx))
+                    })),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_stretch()
+                    .gap(px(space::S3))
+                    .children(ModelId::ASR_CHOICES[2..].iter().map(|base| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .child(asr_family_card(app, *base, ink, window, cx))
+                    })),
+            )
     };
     div()
         .flex()

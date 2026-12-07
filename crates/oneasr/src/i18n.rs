@@ -48,6 +48,10 @@ pub mod L {
     /// 队列空白区的右键菜单用它：菜单里只说加媒体，不比工具栏按钮多出「文稿」那层。
     pub const QUEUE_ADD_MEDIA: Str = Str::new("添加音视频", "Add media");
     pub const DROP_TO_ADD: Str = Str::new("松开以添加文件", "Drop to add files");
+    pub const QUEUE_DROP_FOOTER: Str = Str::new(
+        "拖入音视频或同名文稿，或点击添加",
+        "Drop audio, video or script here, or click to add",
+    );
     pub const QUEUE_DETAIL_TITLE: Str = Str::new("当前任务", "Current task");
     pub const QUEUE_ERROR_TITLE: Str = Str::new("失败原因", "Why it failed");
     pub const QUEUE_ERROR_COPY: Str = Str::new("复制", "Copy");
@@ -1006,7 +1010,8 @@ pub mod L {
         "Sets the default source language for new tasks. You can override it per file in the queue.",
     );
     pub const SETUP_LANG_MORE: Str = Str::new("更多语言", "More languages");
-    pub const SETUP_LANG_AUTO_HINT: Str = Str::new("自动检测", "Auto-detect");
+    pub const SETUP_LANG_AUTO_HINT: Str =
+        Str::new("按音频内容自动判断", "Detect from audio automatically");
     pub const SETUP_LANG_QUICK_HINT: Str = Str::new("一键选择", "Quick pick");
     pub const SETUP_STEP_NAME_LANGUAGE: Str = Str::new("识别语言", "Language");
     pub const SETUP_STEP_NAME_FORMATS: Str = Str::new("字幕格式", "Output formats");

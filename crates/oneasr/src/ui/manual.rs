@@ -336,25 +336,27 @@ fn scroll(app: &OneAsrApp, id: &'static str, content: impl IntoElement) -> AnyEl
 }
 
 fn features(app: &OneAsrApp, width: crate::design::tokens::layout::Width, ink: &Ink) -> AnyElement {
-    let columns = usize::from(width.is_wide()) + 2;
-    let min_w = if width.is_wide() { 320.0 } else { 480.0 };
-    let mut grid = div()
-        .w_full()
-        .flex()
-        .flex_wrap()
-        .items_stretch()
-        .gap(px(space::S4));
-    for feature in FEATURES {
-        grid = grid.child(card_slot(feature, min_w, ink));
+    use crate::design::tokens::layout::Width;
+    let columns = match width {
+        Width::Wide | Width::ExtraWide => 3,
+        Width::Medium => 2,
+        Width::Compact => 1,
+    };
+    let mut grid = div().w_full().flex().flex_col().gap(px(space::S4));
+    for chunk in FEATURES.chunks(columns) {
+        let mut row = div().w_full().flex().items_stretch().gap(px(space::S4));
+        for feature in chunk {
+            row = row.child(card_slot(feature, ink));
+        }
+        grid = grid.child(row);
     }
-    debug_assert_eq!(FEATURES.len() % columns, 0);
     scroll(app, "features", grid)
 }
 
-fn card_slot(feature: &Feature, min_w: f32, ink: &Ink) -> Div {
+fn card_slot(feature: &Feature, ink: &Ink) -> Div {
     div()
         .flex_1()
-        .min_w(px(min_w))
+        .min_w_0()
         .flex()
         .child(feature_card(feature, ink))
 }
@@ -422,24 +424,29 @@ fn feature_card(feature: &Feature, ink: &Ink) -> Div {
                         .rounded_full()
                         .bg(ink.faint),
                 )
-                .child(
-                    div()
+                .child({
+                    let text = t(*point);
+                    let cell = div()
                         .flex_1()
                         .min_w_0()
                         .max_w(px(PROSE_MAX_W))
                         .text_size(px(fs::BODY))
                         .line_height(crate::design::line_body())
                         .text_color(ink.muted)
-                        .whitespace_normal()
-                        .child(
+                        .whitespace_normal();
+                    if contains_shortcut_token(text) {
+                        cell.child(
                             div()
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
                                 .gap(px(3.0))
-                                .children(render_with_keycaps(t(*point), ink)),
-                        ),
-                ),
+                                .children(render_with_keycaps(text, ink)),
+                        )
+                    } else {
+                        cell.child(text)
+                    }
+                }),
         );
     }
     col
@@ -456,6 +463,10 @@ const SHORTCUT_TOKENS: &[&str] = &[
     "Esc",
     "↑↓",
 ];
+
+fn contains_shortcut_token(text: &str) -> bool {
+    SHORTCUT_TOKENS.iter().any(|token| text.contains(token))
+}
 
 /// 把功能要点里的快捷键 token 渲染成小键帽，其它文字照常流式排版。
 fn render_with_keycaps(text: &str, ink: &Ink) -> Vec<AnyElement> {

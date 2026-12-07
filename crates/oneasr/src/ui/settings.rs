@@ -937,7 +937,12 @@ fn default_language_menu(
 /// 常驻边框宽度不变，选中只换边框与底色（见 docs/lessons.md §1）。
 fn theme_chips(_app: &OneAsrApp, s: &Settings, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    let mut row = div().flex().flex_wrap().items_center().gap(px(space::S2));
+    let mut row = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap(px(space::S2));
     for item in theme::ALL {
         let id = item.id;
         let selected = id == s.selected_theme;

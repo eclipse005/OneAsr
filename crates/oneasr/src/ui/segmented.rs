@@ -167,8 +167,12 @@ fn segmented_impl(
 
     // 只量格子：`on_children_prepainted` 的顺序与子元素顺序一致。
     let measured = cells.clone();
-    let mut cells_row = div().flex().items_center().h_full().on_children_prepainted(
-        move |bounds: Vec<Bounds<Pixels>>, window, _| {
+    let mut cells_row = div()
+        .flex()
+        .items_center()
+        .h_full()
+        .when(full, |this| this.w_full())
+        .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, window, _| {
             let Some((first, rest)) = bounds.split_first() else {
                 return;
             };
@@ -188,8 +192,7 @@ fn segmented_impl(
                 // 本帧的选中块已经拿旧几何画完了，量到变化必须再要一帧。
                 window.request_animation_frame();
             }
-        },
-    );
+        });
 
     let cell_count = labels.len() as isize;
     for (ix, label) in labels.iter().enumerate() {
@@ -291,6 +294,7 @@ fn segmented_impl(
                 .flex()
                 .items_center()
                 .h_full()
+                .when(full, |this| this.w_full())
                 .children(thumb)
                 .child(cells_row),
         )

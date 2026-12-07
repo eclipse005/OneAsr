@@ -602,7 +602,7 @@ fn year_card(stats: &StatsSummary, year: i32, ink: &Ink, stacked: bool, animate:
 }
 
 fn vdivider_full(ink: &Ink) -> Div {
-    div().w(px(1.0)).flex_1().bg(ink.border)
+    div().w(px(1.0)).flex_shrink_0().bg(ink.border)
 }
 
 fn heat_legend(ink: &Ink) -> Div {
@@ -788,14 +788,21 @@ fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink, animate: bool) -> Di
         );
     }
 
-    let mut ticks = div().flex().flex_col().justify_between().mr(px(space::S2));
+    let mut ticks = div()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .gap(px(2.0))
+        .mr(px(space::S2));
     for ix in 0..7 {
         ticks = ticks.child(
             div()
+                .flex_1()
                 .w(px(20.0))
                 .flex()
                 .items_center()
-                .text_size(px(fs::META))
+                .text_size(px(10.0))
+                .line_height(px(10.0))
                 .text_color(ink.faint)
                 .child(i18n::stats_week_tick(ix)),
         );

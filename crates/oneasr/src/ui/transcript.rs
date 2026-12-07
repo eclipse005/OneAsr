@@ -1226,6 +1226,11 @@ fn empty_state(
                             .text_color(ink.fg)
                             .child(task.name.clone()),
                     )
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .size(px(12.0))
+                            .text_color(ink.faint),
+                    )
                     .into_any_element()
             })
             .collect();

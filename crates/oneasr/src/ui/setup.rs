@@ -234,20 +234,19 @@ pub(crate) fn render(
                 .py(px(space::S7))
                 .gap(px(space::S6))
                 .child(
-                    div().w_full().max_w(px(820.0)).flex().items_center().child(
-                        div()
-                            .text_size(px(fs::META))
-                            .text_color(ink.muted)
-                            .child(eyebrow),
-                    ),
-                )
-                .child(
                     div()
                         .w_full()
                         .my_auto()
                         .flex()
                         .flex_col()
                         .items_center()
+                        .gap(px(space::S3))
+                        .child(
+                            div()
+                                .text_size(px(fs::META))
+                                .text_color(ink.muted)
+                                .child(eyebrow),
+                        )
                         .child(
                             div()
                                 .with_animation(

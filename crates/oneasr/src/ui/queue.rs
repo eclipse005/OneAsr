@@ -110,7 +110,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         this.pick_files(cx);
                     }))
                     .child(Icon::new(IconName::Plus).small())
-                    .child(t(L::DROP_TO_ADD)),
+                    .child(t(L::QUEUE_DROP_FOOTER)),
             )
         });
 
