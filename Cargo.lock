@@ -1727,7 +1727,7 @@ dependencies = [
 [[package]]
 name = "ctc-forced-aligner-wgpu"
 version = "0.1.0"
-source = "git+https://github.com/eclipse005/ctc-forced-aligner-wgpu.git?rev=db8b76927c1b1428e62e9991d57578672c9d7f24#db8b76927c1b1428e62e9991d57578672c9d7f24"
+source = "git+https://github.com/eclipse005/ctc-forced-aligner-wgpu.git?rev=2ff37278e12519014924d3d524ca939c35a5b334#2ff37278e12519014924d3d524ca939c35a5b334"
 dependencies = [
  "anyhow",
  "ash",
@@ -2382,7 +2382,7 @@ dependencies = [
 [[package]]
 name = "fluid-speech-pro-wgpu"
 version = "0.1.0"
-source = "git+https://github.com/eclipse005/fluid-speech-pro-wgpu.git?rev=bebab7350daaa6fe13d5dab1d8c01ac5dbf9de2d#bebab7350daaa6fe13d5dab1d8c01ac5dbf9de2d"
+source = "git+https://github.com/eclipse005/fluid-speech-pro-wgpu.git?rev=4c4cbbbd04bdf259a9b58b29cd8e27c657a1dbd1#4c4cbbbd04bdf259a9b58b29cd8e27c657a1dbd1"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -7055,7 +7055,7 @@ dependencies = [
 [[package]]
 name = "qwen3-aligner-wgpu"
 version = "0.1.1"
-source = "git+https://github.com/eclipse005/qwen3-aligner-wgpu.git?rev=cc7260a72823e7f1c41afc5dddbb092a0ac811cc#cc7260a72823e7f1c41afc5dddbb092a0ac811cc"
+source = "git+https://github.com/eclipse005/qwen3-aligner-wgpu.git?rev=1391a159dfaecc9a68ad1e798b8674c2d7ab0871#1391a159dfaecc9a68ad1e798b8674c2d7ab0871"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -7082,7 +7082,7 @@ dependencies = [
 [[package]]
 name = "qwen3-asr-wgpu"
 version = "0.3.1"
-source = "git+https://github.com/eclipse005/qwen3-asr-wgpu.git?rev=f09b844bf04c51cd94ad9044f22ea1d7e0aa18b3#f09b844bf04c51cd94ad9044f22ea1d7e0aa18b3"
+source = "git+https://github.com/eclipse005/qwen3-asr-wgpu.git?rev=c91b68b05b93e57fb8b30e7e84bbd67df3a11e46#c91b68b05b93e57fb8b30e7e84bbd67df3a11e46"
 dependencies = [
  "anyhow",
  "bytemuck",
