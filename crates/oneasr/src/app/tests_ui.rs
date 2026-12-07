@@ -2066,6 +2066,93 @@ mod tests {
         .expect("measure compact context bar");
     }
 
+    /// 统计页在 Compact 与 Wide 下都能渲染，且 Compact 的 Hero 保持一行。
+    ///
+    /// 暗色主题尤其容易把旧的热力图阶梯带进来：亮灰零值格在深色卡面上会变成
+    /// 一块刺眼的白。这里用 pine-soot 把主题与布局一起钉住。
+    #[gpui_kit::test]
+    fn stats_renders_cleanly_in_compact_and_wide_dark_theme(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{px, size};
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let ledger = dir.join(oneasr_core::stats::LEDGER_FILE);
+        let record = |day: &str| oneasr_core::stats::StatsRecord {
+            v: oneasr_core::stats::LEDGER_VERSION,
+            day: day.to_owned(),
+            media_sec: Some(600.0),
+            process_ms: 60_000,
+            lang: "zh".to_owned(),
+            transcript: true,
+            ok: true,
+            cues: 120,
+        };
+        std::fs::write(
+            &ledger,
+            serde_json::to_string(&record("2026-11-05")).unwrap()
+                + "\n"
+                + &serde_json::to_string(&record("2026-11-06")).unwrap()
+                + "\n",
+        )
+        .expect("write deterministic stats ledger");
+        cx.update(gpui_kit::init);
+        cx.update(crate::design::theme::init);
+        cx.update(|cx| crate::design::theme::apply_by_id("pine-soot", cx));
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.stats.reload();
+                app.screen = crate::ui::Screen::Stats;
+                cx.notify();
+            });
+        });
+
+        // 先量 Wide：压缩条必须出现在 Hero 中间，填充空白区。
+        let wide = open_sized_window(cx, &app, 1360.0, 760.0);
+        cx.update_window(wide, |_, window, cx| {
+            window.resize(size(px(1360.0), px(760.0)));
+            window.render_frame(cx);
+            assert!(window.try_find("stats-compression-track").is_some());
+            assert!(
+                window
+                    .within("oneasr-root")
+                    .find("stats-hero-facts")
+                    .bounds()
+                    .size
+                    .height
+                    <= px(80.0)
+            );
+        })
+        .expect("render wide stats");
+
+        // 再量 Compact：摘要与三条压缩事实仍在同一横行，且不渲染中间的比例条。
+        let compact = open_sized_window(cx, &app, 960.0, 620.0);
+        cx.update_window(compact, |_, window, cx| {
+            window.resize(size(px(960.0), px(620.0)));
+            window.render_frame(cx);
+            assert!(window.try_find("stats-compression-track").is_none());
+            let facts = window
+                .within("oneasr-root")
+                .find("stats-hero-facts")
+                .bounds();
+            let summary = window
+                .within("oneasr-root")
+                .find("stats-hero-summary")
+                .bounds();
+            assert!(
+                facts.size.height <= px(80.0),
+                "Compact Hero 必须保持水平，实际高度 {}",
+                facts.size.height
+            );
+            assert!(
+                facts.origin.x > summary.origin.x,
+                "Compact 的压缩事实应留在摘要右侧：facts={facts:?} summary={summary:?}"
+            );
+        })
+        .expect("render compact stats");
+    }
+
     /// 切页时标题的 x 坐标必须完全一致：所有页面共用一条对齐脊线。
     #[gpui_kit::test]
     fn page_title_shares_one_spine_across_screens(cx: &mut TestAppContext) {

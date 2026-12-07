@@ -35,6 +35,7 @@ struct AppColors {
     faint: Hsla,
     danger_soft: Hsla,
     warn_soft: Hsla,
+    stats: [Hsla; 5],
 }
 
 impl Global for AppColors {}
@@ -65,6 +66,8 @@ pub struct Ink {
     pub danger_soft: Hsla,
     pub warn: Hsla,
     pub warn_soft: Hsla,
+    /// 当前主题的数据可视化五档阶梯。
+    pub stats: [Hsla; 5],
 }
 
 pub fn ink(cx: &App) -> Ink {
@@ -99,5 +102,17 @@ pub fn ink(cx: &App) -> Ink {
             .try_global::<AppColors>()
             .map(|c| c.warn_soft)
             .unwrap_or_else(|| tokens::color::WARNING_SOFT.into()),
+        stats: cx
+            .try_global::<AppColors>()
+            .map(|c| c.stats)
+            .unwrap_or_else(|| {
+                [
+                    tokens::color::STATS_0.into(),
+                    tokens::color::STATS_1.into(),
+                    tokens::color::STATS_2.into(),
+                    tokens::color::STATS_3.into(),
+                    tokens::color::STATS_4.into(),
+                ]
+            }),
     }
 }

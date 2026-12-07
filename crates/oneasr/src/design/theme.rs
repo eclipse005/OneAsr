@@ -92,6 +92,8 @@ struct Palette {
     negative_soft: gpui_kit::Hsla,
     warning: gpui_kit::Hsla,
     warning_soft: gpui_kit::Hsla,
+    /// 数据可视化五档阶梯。亮色由浅到深、暗色由暗到亮，方向由主题模式决定。
+    stats: [gpui_kit::Hsla; 5],
 }
 
 fn palette_for(id: &str) -> Palette {
@@ -121,6 +123,13 @@ fn palette_for(id: &str) -> Palette {
             negative_soft: hex(0xFEE2E2),
             warning: hex(0x92400E),
             warning_soft: hex(0xFEF3C7),
+            stats: [
+                hex(0xEAE3D2),
+                hex(0xF5D6BE),
+                hex(0xE6A67C),
+                hex(0xC66536),
+                hex(0x9A3412),
+            ],
         },
         ID_MOONLIGHT => Palette {
             ground: hex(0xE9EFF6),
@@ -141,6 +150,13 @@ fn palette_for(id: &str) -> Palette {
             negative_soft: hex(0xFEE2E2),
             warning: hex(0xA16207),
             warning_soft: hex(0xFEF3C7),
+            stats: [
+                hex(0xE2E9F2),
+                hex(0xC7DCFC),
+                hex(0x8CB4F5),
+                hex(0x4A7FE8),
+                hex(0x1D4ED8),
+            ],
         },
         ID_PINE_SOOT => Palette {
             ground: hex(0x0F1816),
@@ -161,6 +177,13 @@ fn palette_for(id: &str) -> Palette {
             negative_soft: hex(0x3F1D1D),
             warning: hex(0xFBBF24),
             warning_soft: hex(0x3A2E12),
+            stats: [
+                hex(0x24332F),
+                hex(0x1C4339),
+                hex(0x1E6B55),
+                hex(0x269F79),
+                hex(0x34D399),
+            ],
         },
         ID_DUSK_HILL => Palette {
             ground: hex(0x12101E),
@@ -184,6 +207,13 @@ fn palette_for(id: &str) -> Palette {
             negative_soft: hex(0x3F1D24),
             warning: hex(0xFCD34D),
             warning_soft: hex(0x3A3016),
+            stats: [
+                hex(0x2C2843),
+                hex(0x4A3333),
+                hex(0x7A462B),
+                hex(0xBA682E),
+                hex(0xFB923C),
+            ],
         },
         _ => Palette {
             ground: color::GROUND.into(),
@@ -204,6 +234,13 @@ fn palette_for(id: &str) -> Palette {
             negative_soft: color::NEGATIVE_SOFT.into(),
             warning: color::WARNING.into(),
             warning_soft: color::WARNING_SOFT.into(),
+            stats: [
+                color::STATS_0.into(),
+                color::STATS_1.into(),
+                color::STATS_2.into(),
+                color::STATS_3.into(),
+                color::STATS_4.into(),
+            ],
         },
     }
 }
@@ -245,6 +282,7 @@ fn apply_palette(p: Palette, mode: ThemeMode, cx: &mut App) {
         faint: p.faint,
         danger_soft: p.negative_soft,
         warn_soft: p.warning_soft,
+        stats: p.stats,
     };
     if cx.has_global::<AppColors>() {
         *cx.global_mut::<AppColors>() = app_colors;
@@ -391,6 +429,8 @@ mod tests {
         assert_eq!(p.accent, color::ACCENT.into());
         assert_eq!(p.accent_soft, color::ACCENT_SOFT.into());
         assert_eq!(p.text, color::TEXT.into());
+        assert_eq!(p.stats[0], color::STATS_0.into());
+        assert_eq!(p.stats[4], color::STATS_4.into());
     }
 
     #[test]
@@ -570,6 +610,27 @@ mod tests {
                 theme.id,
                 on_accent
             );
+        }
+    }
+
+    #[test]
+    fn every_theme_stats_ladder_is_monotonic() {
+        for theme in ALL {
+            let p = palette_for(theme.id);
+            for pair in p.stats.windows(2) {
+                match theme.mode {
+                    ThemeMode::Light => assert!(
+                        luminance(pair[0]) > luminance(pair[1]),
+                        "{} 亮色统计阶梯必须逐级变深",
+                        theme.id
+                    ),
+                    ThemeMode::Dark => assert!(
+                        luminance(pair[0]) < luminance(pair[1]),
+                        "{} 暗色统计阶梯必须逐级变亮",
+                        theme.id
+                    ),
+                }
+            }
         }
     }
 

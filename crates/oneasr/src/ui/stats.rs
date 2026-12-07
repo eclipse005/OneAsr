@@ -55,7 +55,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .overflow_y_scrollbar()
         .flex()
         .flex_col()
-        .gap(px(space::S5))
+        .gap(px(space::S4))
         .child(reveal(hero(stats, &ink, compact), "hero", 0, animate))
         .child(reveal(kpi_row(stats, &ink, compact), "kpi", 1, animate))
         .child(reveal(
@@ -87,49 +87,20 @@ fn entrance_span() -> std::time::Duration {
 }
 
 fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
-    div()
-        .flex_1()
-        .h_full()
-        .min_h_0()
-        .w_full()
-        .max_w(px(560.0))
-        .self_center()
-        .flex()
-        .items_center()
-        .justify_center()
-        .border_2()
-        .border_dashed()
-        .border_color(ink.control)
-        .rounded(px(radius::CARD))
-        .p(px(space::S6))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(space::S2))
-                .child(
-                    div()
-                        .text_size(px(fs::SECTION))
-                        .font_weight(FontWeight(600.0))
-                        .text_color(ink.fg)
-                        .child(t(L::STATS_YEAR_EMPTY)),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.muted)
-                        .child(t(L::STATS_YEAR_EMPTY_HINT)),
-                )
-                .child(
-                    btn::secondary("stats-empty-queue")
-                        .icon(IconName::ListChecks)
-                        .label(t(L::GUIDE_GO_QUEUE))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.go_screen(crate::ui::Screen::Queue, window, cx);
-                        })),
-                ),
-        )
+    crate::ui::empty_state(
+        ink,
+        "stats-empty-title",
+        IconName::ChartColumn,
+        t(L::STATS_YEAR_EMPTY),
+        t(L::STATS_YEAR_EMPTY_HINT),
+        btn::secondary("stats-empty-queue")
+            .icon(IconName::ListChecks)
+            .label(t(L::GUIDE_GO_QUEUE))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.go_screen(crate::ui::Screen::Queue, window, cx);
+            }))
+            .into_any_element(),
+    )
 }
 
 /// 一次性进场。**总是**包着 `with_animation`：元素状态跨帧保留，起始时刻才不会
@@ -154,7 +125,7 @@ fn card(ink: &Ink) -> Div {
     div()
         .flex()
         .flex_col()
-        .p(px(space::S5))
+        .p(px(space::S4))
         .rounded(px(radius::CARD))
         .bg(ink.surface)
         .border_1()
@@ -210,22 +181,22 @@ fn card_header(
 }
 
 fn hero(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
-    let active = active_days(stats);
-    let daily = if active > 0 {
-        human_secs(stats.media_sec / active as f64)
-    } else {
-        "—".to_owned()
-    };
-    let rate = success_rate(stats);
+    let process_sec = stats.process_ms as f64 / 1000.0;
     let speed = stats
         .avg_speed()
         .map(|x| format!("{x:.1}×"))
         .unwrap_or_else(|| "—".into());
+    let saved = stats
+        .saved_sec()
+        .map(human_secs)
+        .unwrap_or_else(|| "—".into());
 
     let summary = div()
+        .id("stats-hero-summary")
+        .test_support()
         .flex()
         .flex_col()
-        .gap(px(space::S2))
+        .gap(px(space::S1))
         .child(
             div()
                 .text_size(px(fs::META))
@@ -235,55 +206,76 @@ fn hero(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
         .child(
             div()
                 .text_size(px(fs::FIGURE))
-                .font_weight(FontWeight(500.0))
+                .font_weight(FontWeight(600.0))
                 .font_features(crate::design::tabular())
                 .text_color(ink.fg)
                 .child(human_secs(stats.media_sec)),
-        )
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.muted)
-                .child(format!("{} · {}", t(L::STATS_DAILY_AVG), daily)),
         );
 
     let facts = div()
+        .id("stats-hero-facts")
+        .test_support()
         .flex()
         .items_center()
-        .gap(px(space::S5))
+        .gap(px(space::S4))
         .child(quick_fact(
-            t(L::STATS_TASKS),
-            &stats.tasks_total().to_string(),
+            t(L::STATS_PROCESS_TIME),
+            &human_secs(process_sec),
             ink,
+            None,
         ))
         .child(vdivider(ink))
-        .child(quick_fact(t(L::STATS_SUCCESS), &rate, ink))
+        .child(quick_fact(t(L::STATS_SAVED), &saved, ink, Some(ink.accent)))
         .child(vdivider(ink))
-        .child(quick_fact(t(L::STATS_SPEED), &speed, ink));
+        .child(quick_fact(t(L::STATS_SPEED), &speed, ink, Some(ink.accent)));
 
-    let content = if compact {
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(space::S4))
-            .child(summary)
-            .child(facts)
-    } else {
-        div()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(space::S5))
-            .child(summary)
-            .child(facts)
-    };
+    let mut content = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(space::S5))
+        .child(summary);
+
+    if !compact {
+        content = content.child(compression_bar(stats, process_sec, ink));
+    }
+
+    content = content.child(facts);
 
     card(ink).w_full().child(content)
 }
 
-fn quick_fact(label: &'static str, value: &str, ink: &Ink) -> Div {
+/// 处理耗时占媒体时长的比例：把 Hero 中空着的一大段横向空间变成一句话——
+/// 「多长的媒体被压进多短的处理耗时里」。
+fn compression_bar(stats: &StatsSummary, process_sec: f64, ink: &Ink) -> AnyElement {
+    let ratio = if stats.media_sec > 0.0 {
+        (process_sec / stats.media_sec).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let fill = if ratio > 0.0 { ratio.max(0.02) } else { 0.0 };
+
+    let track = div()
+        .id("stats-compression-track")
+        .test_support()
+        .flex_1()
+        .min_w(px(120.0))
+        .max_w(px(560.0))
+        .h(px(8.0))
+        .rounded(px(radius::PILL))
+        .bg(ink.stats[1])
+        .child(
+            div()
+                .h_full()
+                .w(relative(fill as f32))
+                .rounded(px(radius::PILL))
+                .bg(ink.accent),
+        );
+    track.into_any_element()
+}
+
+fn quick_fact(label: &'static str, value: &str, ink: &Ink, tone: Option<Hsla>) -> Div {
     div()
         .flex()
         .flex_col()
@@ -296,10 +288,11 @@ fn quick_fact(label: &'static str, value: &str, ink: &Ink) -> Div {
         )
         .child(
             div()
+                .whitespace_nowrap()
                 .text_size(px(fs::SECTION))
-                .font_weight(FontWeight(500.0))
+                .font_weight(FontWeight(600.0))
                 .font_features(crate::design::tabular())
-                .text_color(ink.fg)
+                .text_color(tone.unwrap_or(ink.fg))
                 .child(value.to_owned()),
         )
 }
@@ -320,17 +313,9 @@ fn non_zero_tone(count: usize, color: Hsla) -> Option<Hsla> {
 
 fn kpi_row(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
     let rate = success_rate(stats);
-    let speed = stats
-        .avg_speed()
-        .map(|x| format!("{x:.1}×"))
-        .unwrap_or_else(|| "—".into());
     let fastest = stats
         .fastest_speed
         .map(|x| format!("{x:.1}×"))
-        .unwrap_or_else(|| "—".into());
-    let saved = stats
-        .saved_sec()
-        .map(human_secs)
         .unwrap_or_else(|| "—".into());
     let longest = stats
         .longest_media_sec
@@ -341,6 +326,24 @@ fn kpi_row(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
     } else {
         "—".to_owned()
     };
+
+    let total = stats.tasks_total();
+    let success_bar = div()
+        .h(px(4.0))
+        .w_full()
+        .rounded(px(radius::PILL))
+        .bg(ink.danger)
+        .child(
+            div()
+                .h_full()
+                .w(relative(if total > 0 {
+                    stats.tasks_ok as f32 / total as f32
+                } else {
+                    0.0
+                }))
+                .rounded(px(radius::PILL))
+                .bg(ink.success),
+        );
 
     let tasks = metric_card(
         IconName::ListChecks,
@@ -370,28 +373,29 @@ fn kpi_row(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
         ink,
         compact,
     );
+    let tasks = if total > 0 {
+        tasks.child(success_bar)
+    } else {
+        tasks
+    };
+
     let output = metric_card(
         IconName::FileText,
         t(L::STATS_OUTPUT),
         vec![
             Metric {
-                label: t(L::STATS_PROCESS_TIME),
-                value: human_secs(stats.process_ms as f64 / 1000.0),
-                tone: None,
-            },
-            Metric {
-                label: t(L::STATS_SAVED),
-                value: saved,
-                tone: Some(ink.accent),
-            },
-            Metric {
                 label: t(L::STATS_CUES),
-                value: stats.cues.to_string(),
+                value: format_thousands(stats.cues as usize),
                 tone: None,
             },
             Metric {
                 label: t(L::STATS_TRANSCRIPT_TASKS),
                 value: stats.transcript_tasks.to_string(),
+                tone: None,
+            },
+            Metric {
+                label: t(L::STATS_ACTIVE_DAYS),
+                value: i18n::stats_days(active_days(stats)),
                 tone: None,
             },
         ],
@@ -402,11 +406,6 @@ fn kpi_row(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
         IconName::Gauge,
         t(L::STATS_EFFICIENCY),
         vec![
-            Metric {
-                label: t(L::STATS_SPEED),
-                value: speed,
-                tone: Some(ink.accent),
-            },
             Metric {
                 label: t(L::STATS_FASTEST),
                 value: fastest,
@@ -521,11 +520,23 @@ fn metric_cell(metric: &Metric, ink: &Ink) -> Div {
         .child(
             div()
                 .text_size(px(fs::SECTION))
-                .font_weight(FontWeight(500.0))
+                .font_weight(FontWeight(600.0))
                 .font_features(crate::design::tabular())
                 .text_color(metric.tone.unwrap_or(ink.fg))
                 .child(metric.value.clone()),
         )
+}
+
+fn format_thousands(value: usize) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (ix, ch) in digits.chars().enumerate() {
+        if ix > 0 && (digits.len() - ix).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 fn success_rate(stats: &StatsSummary) -> String {
@@ -542,6 +553,7 @@ fn success_rate(stats: &StatsSummary) -> String {
 fn year_card(stats: &StatsSummary, year: i32, ink: &Ink, stacked: bool, animate: bool) -> Div {
     let overview = year_overview(stats, year);
     let heat = year_heatmap(year, stats, ink, animate);
+    let legend = heat_legend(ink);
 
     let body = if stacked {
         div()
@@ -554,8 +566,8 @@ fn year_card(stats: &StatsSummary, year: i32, ink: &Ink, stacked: bool, animate:
         let summary = year_summary(&overview, ink);
         div()
             .flex()
-            .items_start()
-            .gap(px(space::S6))
+            .items_stretch()
+            .gap(px(space::S5))
             .child(
                 div()
                     .flex_1()
@@ -564,19 +576,47 @@ fn year_card(stats: &StatsSummary, year: i32, ink: &Ink, stacked: bool, animate:
                     .flex_grow(2.0)
                     .child(heat),
             )
+            .child(vdivider_full(ink))
             .child(summary)
     };
 
     card(ink)
         .w_full()
         .gap(px(space::S4))
-        .child(card_title(
-            Some(IconName::CalendarDays),
-            &i18n::stats_year(year),
-            t(L::STATS_HEATMAP_TITLE),
-            ink,
-        ))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(space::S3))
+                .child(card_title(
+                    Some(IconName::CalendarDays),
+                    &i18n::stats_year(year),
+                    t(L::STATS_HEATMAP_TITLE),
+                    ink,
+                ))
+                .child(legend),
+        )
         .child(body)
+}
+
+fn vdivider_full(ink: &Ink) -> Div {
+    div().w(px(1.0)).flex_1().bg(ink.border)
+}
+
+fn heat_legend(ink: &Ink) -> Div {
+    let mut legend = div()
+        .flex()
+        .items_center()
+        .gap(px(space::S1))
+        .text_size(px(fs::META))
+        .text_color(ink.faint)
+        .child(t(L::STATS_LESS));
+    for minutes in [0.0, 15.0, 60.0, 180.0, 400.0] {
+        legend = legend.child(div().size(px(10.0)).rounded(px(2.0)).bg(heat(minutes, ink)));
+    }
+    legend.child(t(L::STATS_MORE))
 }
 
 fn year_summary(overview: &YearOverview, ink: &Ink) -> Div {
@@ -610,17 +650,10 @@ fn year_summary(overview: &YearOverview, ink: &Ink) -> Div {
         .gap(px(space::S3))
         .child(
             div()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(t(L::STATS_YEAR_TOTAL)),
-        )
-        .child(
-            div()
-                .text_size(px(fs::FIGURE))
-                .font_weight(FontWeight(500.0))
-                .font_features(crate::design::tabular())
+                .text_size(px(fs::SECTION))
+                .font_weight(FontWeight(600.0))
                 .text_color(ink.fg)
-                .child(human_secs(overview.total)),
+                .child(t(L::STATS_YEAR_TOTAL)),
         )
         .child(facts)
         .child(
@@ -642,7 +675,7 @@ fn year_summary_stacked(overview: &YearOverview, ink: &Ink) -> Div {
         .w_full()
         .flex()
         .items_end()
-        .gap(px(space::S6))
+        .gap(px(space::S4))
         .child(
             div()
                 .flex()
@@ -656,9 +689,8 @@ fn year_summary_stacked(overview: &YearOverview, ink: &Ink) -> Div {
                 )
                 .child(
                     div()
-                        .text_size(px(fs::FIGURE))
-                        .font_weight(FontWeight(500.0))
-                        .font_features(crate::design::tabular())
+                        .text_size(px(fs::SECTION))
+                        .font_weight(FontWeight(600.0))
                         .text_color(ink.fg)
                         .child(human_secs(overview.total)),
                 ),
@@ -777,7 +809,7 @@ fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink, animate: bool) -> Di
             let bg = if day.is_none() {
                 ink.bg
             } else {
-                heat(*minutes)
+                heat(*minutes, ink)
             };
             let label = match (day, tasks) {
                 (Some(day), n) if *n > 0 => i18n::stats_day(day, *n, &human_secs(minutes * 60.0)),
@@ -818,18 +850,6 @@ fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink, animate: bool) -> Di
         motion::enter_when(motion::DUR_LAYER, animate),
     );
 
-    let mut legend = div()
-        .flex()
-        .items_center()
-        .gap(px(space::S1))
-        .text_size(px(fs::META))
-        .text_color(ink.faint)
-        .child(t(L::STATS_LESS));
-    for minutes in [0.0, 15.0, 60.0, 180.0, 400.0] {
-        legend = legend.child(div().size(px(10.0)).rounded(px(2.0)).bg(heat(minutes)));
-    }
-    legend = legend.child(t(L::STATS_MORE));
-
     div()
         .flex()
         .flex_col()
@@ -843,7 +863,6 @@ fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink, animate: bool) -> Di
                 .child(ticks)
                 .child(cells),
         )
-        .child(div().pt(px(space::S2)).flex().items_center().child(legend))
 }
 
 struct YearOverview {
@@ -1063,7 +1082,7 @@ fn trend_bars(days: &[(String, f64)], ink: &Ink, cx: &mut Context<OneAsrApp>) ->
             .bg(if *secs > 0.0 {
                 ink.accent
             } else {
-                crate::design::tokens::color::STATS_0.into()
+                ink.stats[0]
             });
         let bar = if *secs > 0.0 {
             bar.hover(|s| s.bg(ink.accent_fg))
@@ -1364,7 +1383,7 @@ fn column_chart(
             .bg(if *secs > 0.0 {
                 ink.accent
             } else {
-                crate::design::tokens::color::STATS_0.into()
+                ink.stats[0]
             })
             .role(Role::Label)
             .aria_label(label.clone());
@@ -1428,7 +1447,7 @@ fn lang_card(stats: &StatsSummary, ink: &Ink) -> Div {
             .bg(ink.raised);
         let mut legend = div().flex().flex_col().gap(px(space::S2));
         for (ix, (lang, count)) in stats.langs.iter().enumerate() {
-            let color = language_color(ix);
+            let color = language_color(ix, ink);
             bar = bar.child(
                 div()
                     .h_full()
@@ -1481,14 +1500,13 @@ fn lang_card(stats: &StatsSummary, ink: &Ink) -> Div {
         .child(body)
 }
 
-fn language_color(ix: usize) -> Hsla {
-    use crate::design::tokens::color;
+fn language_color(ix: usize, ink: &Ink) -> Hsla {
     match ix {
-        0 => color::STATS_4.into(),
-        1 => color::STATS_3.into(),
-        2 => color::STATS_2.into(),
-        3 => color::STATS_1.into(),
-        _ => color::ACCENT_TRACK.into(),
+        0 => ink.stats[4],
+        1 => ink.stats[3],
+        2 => ink.stats[2],
+        3 => ink.stats[1],
+        _ => ink.stats[0],
     }
 }
 
@@ -1564,16 +1582,13 @@ fn year_grid(year: i32, stats: &StatsSummary) -> Vec<Vec<(Option<String>, f64, u
     weeks
 }
 
-fn heat(minutes: f64) -> Hsla {
-    use crate::design::tokens::color;
+fn heat(minutes: f64, ink: &Ink) -> Hsla {
     match minutes {
-        m if m >= 180.0 => color::STATS_4.into(),
-        m if m >= 60.0 => color::STATS_3.into(),
-        m if m >= 15.0 => color::STATS_2.into(),
-
-        m if m > 0.0 => color::STATS_1.into(),
-
-        _ => color::STATS_0.into(),
+        m if m >= 180.0 => ink.stats[4],
+        m if m >= 60.0 => ink.stats[3],
+        m if m >= 15.0 => ink.stats[2],
+        m if m > 0.0 => ink.stats[1],
+        _ => ink.stats[0],
     }
 }
 
@@ -1607,7 +1622,9 @@ fn human_secs(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
 
-    use super::{active_days, month_buckets, short_day, weekday_buckets, year_overview};
+    use super::{
+        active_days, format_thousands, month_buckets, short_day, weekday_buckets, year_overview,
+    };
     use oneasr_core::stats::StatsSummary;
 
     #[test]
@@ -1666,6 +1683,15 @@ mod tests {
             Some("2026-11-06")
         );
         assert_eq!(overview.streak, 2);
+    }
+
+    #[test]
+    fn format_thousands_inserts_commas_cleanly() {
+        assert_eq!(format_thousands(0), "0");
+        assert_eq!(format_thousands(999), "999");
+        assert_eq!(format_thousands(1_000), "1,000");
+        assert_eq!(format_thousands(8_838), "8,838");
+        assert_eq!(format_thousands(123_456_789), "123,456,789");
     }
 
     #[test]
