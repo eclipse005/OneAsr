@@ -2085,10 +2085,27 @@ mod tests {
 
         let data_root = dir.0.join("data");
         std::fs::create_dir_all(&data_root).unwrap();
+        // 模型目录指向临时目录里的假对齐器：这条测试验的是断点续跑，不该因为
+        // 本机（或 CI）有没有 models/ 而变红。缺这层造目录时，在没有
+        // Qwen3-ForcedAligner-Ultra 的机器上会报「模型目录不存在」。
+        let aligner_dir = dir.0.join("aligner");
+        std::fs::create_dir_all(&aligner_dir).unwrap();
+        for name in ["config.json", "tokenizer.json", "tokenizer_config.json"] {
+            std::fs::write(aligner_dir.join(name), b"{}").unwrap();
+        }
+        std::fs::write(aligner_dir.join("model.safetensors"), vec![0u8; 2048]).unwrap();
+        let asr_dir = dir.0.join("asr");
+        std::fs::create_dir_all(&asr_dir).unwrap();
+        for name in ["config.json", "tokenizer.json"] {
+            std::fs::write(asr_dir.join(name), b"{}").unwrap();
+        }
+        std::fs::write(asr_dir.join("model.safetensors"), vec![0u8; 2048]).unwrap();
         let settings = Settings {
             language: "zh".into(),
             output_srt: true,
             save_next_to_source: true,
+            asr_model_dir: asr_dir,
+            aligner_model_dir: aligner_dir,
             ..Settings::default()
         };
 
