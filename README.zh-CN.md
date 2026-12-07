@@ -41,20 +41,24 @@
 
 ## 界面预览
 
-当前版本的四个屏（同一窗口尺寸）：
+八个屏里的六个（默认窗口尺寸）：
 
-| 队列 | 文稿 |
+| 队列 | 字幕 |
 |---|---|
-| <img src="docs/images/main.png" width="420" alt="队列，含一个任务" /> | <img src="docs/images/transcript.png" width="420" alt="文稿匹配，逐行预览" /> |
+| <img src="docs/images/zh/queue.png" width="420" alt="队列：五个文件带状态、语言与操作，右侧是当前任务面板" /> | <img src="docs/images/zh/subtitles.png" width="420" alt="字幕：同名文稿逐行匹配，右侧是检查与导出" /> |
 
-| 统计 | 设置 |
+| 热词 | 统计 |
 |---|---|
-| <img src="docs/images/stats.png" width="420" alt="统计：总计、分组指标、年度热力图、30 天趋势" /> | <img src="docs/images/settings.png" width="420" alt="设置：通用 / 输出 / 模型 / 推理 / 系统" /> |
+| <img src="docs/images/zh/hotwords.png" width="420" alt="热词：左侧词组，右侧是选中组的词条" /> | <img src="docs/images/zh/stats.png" width="420" alt="统计：总计、分组指标、年度热力图、30 天趋势" /> |
+
+| 模型 | 设置 |
+|---|---|
+| <img src="docs/images/zh/models.png" width="420" alt="模型：识别与时间轴模型卡片，各自给出状态" /> | <img src="docs/images/zh/settings.png" width="420" alt="设置：通用 / 输出 / 推理 / 系统" /> |
 
 ## 功能
 
 - **小而原生**：只有一个 Rust 程序，不带 Electron、不带内嵌浏览器 —— 便携包 65 MB（此前 220 MB），启动不到一秒
-- **六个屏一个窗口**：队列 · 文稿 · 热词 · 统计 · 设置 · 指南，都从左侧窄栏直达；状态栏常驻两个引擎的状态（就绪，或为什么不行）
+- **八个屏一个窗口**：队列 · 字幕 · 热词 · 统计 · 历史 · 模型 · 设置 · 说明，都从左侧窄栏直达；状态栏常驻两个引擎的状态（就绪，或为什么不行）
 - **完全本地**：转写与打轴都在本机，下完模型可断网用
 - **批量队列**：一次丢多个文件，进度与阶段一目了然
 - **时间轴可靠**：词级时间轴 + 智能断句，不是整段估时间

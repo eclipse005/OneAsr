@@ -41,20 +41,24 @@ Current version **[v2.0.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.
 
 ## Screenshots
 
-Four screens of this build (same window size):
+Six of the eight screens, at the default window size:
 
-| Queue | Transcript |
+| Queue | Subtitles |
 |---|---|
-| <img src="docs/images/main.png" width="420" alt="Queue with one task" /> | <img src="docs/images/transcript.png" width="420" alt="Transcript matching, line by line" /> |
+| <img src="docs/images/en/queue.png" width="420" alt="Queue: five files with status, language and actions, next to the current-task panel" /> | <img src="docs/images/en/subtitles.png" width="420" alt="Subtitles: a .txt transcript matched line by line, with review and export" /> |
 
-| Statistics | Settings |
+| Hotwords | Statistics |
 |---|---|
-| <img src="docs/images/stats.png" width="420" alt="Statistics: totals, grouped KPIs, year heatmap, 30-day trend" /> | <img src="docs/images/settings.png" width="420" alt="Settings: general / output / models / inference / system" /> |
+| <img src="docs/images/en/hotwords.png" width="420" alt="Hotwords: groups on the left, the selected group's words on the right" /> | <img src="docs/images/en/stats.png" width="420" alt="Statistics: totals, grouped KPIs, year heatmap, 30-day trend" /> |
+
+| Models | Settings |
+|---|---|
+| <img src="docs/images/en/models.png" width="420" alt="Models: transcription and alignment cards, each with its own status" /> | <img src="docs/images/en/settings.png" width="420" alt="Settings: general / output / inference / system" /> |
 
 ## Features
 
 - **Small and native**: one Rust binary, no Electron, no bundled browser — the portable zip is 65 MB instead of 220 MB, and it starts in well under a second
-- **Six screens, one window**: queue · transcript · hotwords · statistics · settings · guide, all reachable from a narrow rail; the status bar always shows both engines (ready / why not)
+- **Eight screens, one window**: queue · subtitles · hotwords · stats · history · models · settings · manual, all reachable from a narrow rail; the status bar always shows both engines (ready / why not)
 - **Fully local**: transcription and alignment run on your machine; after the models are downloaded you can go offline
 - **Batch queue**: drop in many files at once; progress and stage are always visible
 - **Reliable timing**: word-level alignment + smart sentence segmentation — not whole-segment guesses
