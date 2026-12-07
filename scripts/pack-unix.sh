@@ -461,7 +461,13 @@ EOF
   DMG="$ROOT/release/OneAsr_${VERSION}_macos.dmg"
   echo "==> $DMG"
   rm -f "$DMG"
-  hdiutil create -volname "OneAsr $VERSION" -srcfolder "$DMG_DIR" -ov -format UDZO "$DMG"
+  # macOS 14/15 上 `hdiutil create -srcfolder` 自动估算镜像大小在精简包后偏紧，
+  # 偶发 `/Volumes/... - No space left on device`；显式给足虚拟盘余量与 HFS+，
+  # 最终仍由 `-format UDZO` 压缩到实际占用字节，不增加产物大小。
+  DMG_SRC_MB="$(du -sm "$DMG_DIR" | awk '{print $1}')"
+  DMG_SIZE_MB=$((DMG_SRC_MB + 128))
+  echo "    dmg source=${DMG_SRC_MB} MiB, virtual image size=${DMG_SIZE_MB} MiB"
+  hdiutil create -volname "OneAsr $VERSION" -srcfolder "$DMG_DIR" -fs HFS+ -size "${DMG_SIZE_MB}m" -ov -format UDZO "$DMG"
 
   CLI_TAR="$ROOT/release/OneAsr_${VERSION}_macos_cli.tar.gz"
   echo "==> $CLI_TAR"
