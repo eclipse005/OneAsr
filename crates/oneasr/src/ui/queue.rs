@@ -83,7 +83,36 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             })
             .track_scroll(&app.queue_scroll),
         )
-        .child(Scrollbar::vertical(&app.queue_scroll));
+        .child(Scrollbar::vertical(&app.queue_scroll))
+        // 有任务的列表下方留一条安静的拖放带：空白区与顶部行动条之间最常见的
+        // 下一步就是继续加文件，不必把目光移回页头。
+        .when(!app.tasks().is_empty(), |this| {
+            this.child(
+                div()
+                    .id("queue-drop-footer")
+                    .test_support()
+                    .w_full()
+                    .h(px(40.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(space::S2))
+                    .border_t_1()
+                    .border_color(ink.border)
+                    .when(width.is_wide(), |this| this.rounded_b(px(radius::CARD)))
+                    .bg(ink.raised)
+                    .text_size(px(fs::META))
+                    .text_color(ink.muted)
+                    .hover(|s| s.bg(ink.hover))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.pick_files(cx);
+                    }))
+                    .child(Icon::new(IconName::Plus).small())
+                    .child(t(L::DROP_TO_ADD)),
+            )
+        });
 
     let banner = app.start_blocker().map(|reason| {
         let short = i18n::short_reason_in(app.ui_lang(), &reason);
@@ -148,7 +177,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .rounded(px(radius::CARD))
                     .bg(ink.surface),
             )
-            .child(detail_panel(app, &ink, selected_start.as_ref(), cx))
+            .child(detail_panel(app, &ink, selected_start.as_ref(), width, cx))
             .with_animation(
                 ElementId::Name("queue-list-in".into()),
                 motion::enter(motion::DUR_MICRO),
@@ -388,10 +417,16 @@ fn detail_panel(
     app: &OneAsrApp,
     ink: &Ink,
     start: Option<&StartAction>,
+    width: layout::Width,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
+    let detail_w = if matches!(width, layout::Width::ExtraWide) {
+        layout::DETAIL_PANEL_WIDE_W
+    } else {
+        layout::DETAIL_PANEL_W
+    };
     div()
-        .w(px(layout::DETAIL_PANEL_W))
+        .w(px(detail_w))
         .flex_shrink_0()
         .min_h_0()
         .flex()
@@ -406,7 +441,7 @@ fn detail_body(
     start: Option<&StartAction>,
     id: &'static str,
     cx: &mut Context<OneAsrApp>,
-) -> impl IntoElement {
+) -> AnyElement {
     let panel = div()
         .id(id)
         .test_support()
@@ -424,20 +459,7 @@ fn detail_body(
         .overflow_y_scroll();
 
     let Some(task) = app.selected_task() else {
-        return panel
-            .child(
-                div()
-                    .text_size(px(fs::CARD_TITLE))
-                    .font_weight(FontWeight(600.0))
-                    .text_color(ink.fg)
-                    .child(t(L::QUEUE_DETAIL_TITLE)),
-            )
-            .child(
-                div()
-                    .text_size(px(fs::BODY))
-                    .text_color(ink.muted)
-                    .child(t(L::QUEUE_DETAIL_EMPTY)),
-            );
+        return empty_detail_body(app, panel, ink);
     };
 
     let status = status_text(task, app);
@@ -622,15 +644,76 @@ fn detail_body(
         panel = panel.child(bar);
     }
 
-    panel.child(
-        div()
-            .flex()
-            .flex_wrap()
-            .gap(px(space::S2))
-            .child(run_button(task, &start, StartButtonPlace::Detail, cx))
-            .child(transcript_button(app, task, cx))
-            .child(row_actions(task, cx)),
-    )
+    panel
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(space::S2))
+                .child(run_button(task, &start, StartButtonPlace::Detail, cx))
+                .child(transcript_button(app, task, cx))
+                .child(row_actions(task, cx)),
+        )
+        .into_any_element()
+}
+
+/// 未选中任务时，详情栏给出当前批次摘要而不是一块空白。
+fn empty_detail_body(
+    app: &OneAsrApp,
+    panel: impl ParentElement + IntoElement,
+    ink: &Ink,
+) -> AnyElement {
+    let settings = app.settings();
+    let lang = oneasr_core::i18n::ui_lang();
+    let asr = settings.selected_asr_id();
+    let align = settings.selected_aligner_id();
+    let align_text = if settings.uses_native_timestamps() {
+        format!("{} · {}", asr.label(lang), t(L::MODELS_BADGE_NATIVE_TIMING))
+    } else {
+        align.label(lang).to_owned()
+    };
+    let formats = [
+        (settings.output_srt, "SRT"),
+        (settings.output_txt, "TXT"),
+        (settings.output_vtt, "VTT"),
+        (settings.output_ass, "ASS"),
+        (settings.output_json, "JSON"),
+    ]
+    .into_iter()
+    .filter_map(|(enabled, name)| enabled.then_some(name))
+    .collect::<Vec<_>>()
+    .join(" · ");
+    panel
+        .child(
+            div()
+                .text_size(px(fs::CARD_TITLE))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.fg)
+                .child(t(L::QUEUE_DETAIL_TITLE)),
+        )
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .text_color(ink.muted)
+                .child(t(L::QUEUE_DETAIL_EMPTY)),
+        )
+        .child(detail_section(
+            t(L::QUEUE_MODEL_STACK),
+            format!("{} · {}", asr.label(lang), align_text),
+            ink,
+        ))
+        .child(detail_section(
+            t(L::QUEUE_LANG),
+            i18n::source_language_label(&settings.language, lang),
+            ink,
+        ))
+        .child(detail_section(t(L::QUEUE_OUTPUT), formats, ink))
+        .child(detail_section(
+            t(L::QUEUE_BATCH_SUMMARY),
+            app.queue_summary(),
+            ink,
+        ))
+        .into_any_element()
 }
 
 fn detail_section(label: &str, value: String, ink: &Ink) -> Div {
@@ -939,8 +1022,6 @@ fn row(
                         .gap(px(space::S2))
                         .child(language_chip(app, task, cx))
                         .child(run_button(task, &start, StartButtonPlace::Row, cx))
-                        // 主操作与次级命令之间一条 1px 分隔：右边是菜单，不是又一个动作。
-                        .child(div().w(px(1.0)).h(px(16.0)).bg(ink.border))
                         .child(more_menu(task, &menu)),
                 ),
         );
@@ -1762,7 +1843,6 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex()
         .items_center()
         .gap(px(space::S2))
-        .child(primary)
         .child({
             let armed = app.clear_armed();
             let clear = btn::ghost("clear-all")
@@ -1800,6 +1880,8 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 add.ghost()
             }
         })
+        // 同一行里主命令最靠近鼠标落点：清空 → 添加 → 全部开始/停止。
+        .child(primary)
         .into_any_element()
 }
 

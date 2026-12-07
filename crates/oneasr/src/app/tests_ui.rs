@@ -3750,4 +3750,200 @@ mod tests {
             .expect("measure hotword rail at responsive width");
         }
     }
+
+    /// 队列工具栏的命令顺序：低风险/破坏性操作在左，主命令在最右，
+    /// 不能再把「清空」夹在「全部开始」和「添加」之间。
+    #[gpui_kit::test]
+    fn queue_toolbar_puts_primary_start_rightmost_and_separates_clear(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("toolbar-order.wav");
+        std::fs::write(&media, b"stub").ok();
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1000.0, 700.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let clear = window.find("clear-all").bounds();
+            let add = window.find("add-media").bounds();
+            let start = window.find("start-all").bounds();
+            assert!(
+                clear.left() < add.left(),
+                "清空必须在添加之前：clear={clear:?} add={add:?}"
+            );
+            assert!(
+                add.left() < start.left(),
+                "全部开始必须在最右：add={add:?} start={start:?}"
+            );
+        })
+        .expect("measure queue toolbar order");
+    }
+
+    /// 历史页 Compact / Wide 都只有一条顶部筛选带：搜索框不铺满窗口，
+    /// 计数始终可见。
+    #[gpui_kit::test]
+    fn history_toolbar_caps_search_width_and_keeps_count_on_compact_and_wide(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::i18n::{history_day_count, history_selected};
+        use gpui_kit::px;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let history = cx.update(|cx| app.read(cx).history_view().clone());
+        let dir = pin_data_root();
+        cx.update(|cx| {
+            history.update(cx, |view, cx| {
+                view.push_entry(
+                    crate::history::HistoryEntry {
+                        id: "toolbar-history".into(),
+                        created_at: "2026-11-25 12:00:00".into(),
+                        day: "2026-11-25".into(),
+                        name: "toolbar-history.wav".into(),
+                        stem: "toolbar-history".into(),
+                        source: dir.join("toolbar-history.wav"),
+                        language: "zh".into(),
+                        media_sec: 12.0,
+                        process_sec: 2.0,
+                        formats: ["srt".to_owned()].into_iter().collect(),
+                        dir: dir.join("history").join("toolbar-history"),
+                        has_timeline: false,
+                        preset: "standard".into(),
+                        script: String::new(),
+                        beautify: false,
+                        has_transcript: false,
+                        alignment: false,
+                        asr_model: "0.6b".into(),
+                        aligner_model: "ultra".into(),
+                        size_bytes: 512,
+                        stages: Vec::new(),
+                    },
+                    cx,
+                );
+                view.on_toggle_row_checked("toolbar-history", true, cx);
+            });
+        });
+        let handle = cx.update(|cx| {
+            gpui_kit::open_window(
+                gpui_kit::WindowOptions {
+                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds {
+                        origin: Default::default(),
+                        size: gpui_kit::size(gpui_kit::px(960.0), gpui_kit::px(620.0)),
+                    })),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    let app = app.clone();
+                    app.update(cx, |app, cx| {
+                        app.setup = None;
+                        app.screen = crate::ui::Screen::History;
+                        app.ensure_history_search(window, cx);
+                        cx.notify();
+                    });
+                    cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
+                },
+            )
+            .expect("open history test window")
+            .0
+        });
+        let expected = format!("{} · {}", history_day_count(1), history_selected(1));
+
+        for (viewport, height) in [(960.0, 620.0), (1360.0, 760.0)] {
+            cx.simulate_window_resize(handle, gpui_kit::size(px(viewport), px(height)));
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let toolbar = window.find("history-toolbar").bounds();
+                let search = window.find("history-search").bounds();
+                assert!(
+                    f32::from(search.size.width) <= 360.0,
+                    "搜索框被拉到 {}px 宽：{search:?}",
+                    search.size.width
+                );
+                assert!(
+                    search.left() >= toolbar.left() && search.right() <= toolbar.right(),
+                    "搜索框越出工具条：search={search:?} toolbar={toolbar:?}"
+                );
+                let summary = window.find("history-summary");
+                assert_eq!(summary.label().map(str::to_owned), Some(expected.clone()));
+                let bounds = summary.bounds();
+                assert!(bounds.size.height > px(0.0), "计数不可见：{bounds:?}");
+                assert!(
+                    bounds.left() >= toolbar.left() && bounds.right() <= toolbar.right(),
+                    "计数越出工具条：summary={bounds:?} toolbar={toolbar:?}"
+                );
+            })
+            .expect("measure history toolbar");
+        }
+    }
+
+    /// 文稿空状态可以直接点队列里已有的任务：一次点击就选中，不必先回队列。
+    #[gpui_kit::test]
+    fn transcript_empty_state_lets_user_pick_existing_queue_task(cx: &mut TestAppContext) {
+        use crate::ui::Screen;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("transcript-pick.wav");
+        std::fs::write(&media, b"stub").ok();
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        // 队列选择在多个 UI 测试间共享：清空并重建队列，保证这里真的走空状态分支。
+        clear_rows(cx, &app);
+        let media = dir.join("transcript-pick.wav");
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.add_paths(vec![media], cx);
+                app.screen = Screen::Transcript;
+            });
+        });
+        let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+        let picker: &'static str = Box::leak(format!("tr-pick-{id}").into_boxed_str());
+        let handle = open_sized_window(cx, &app, 1000.0, 700.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("tr-empty-title").is_some(),
+                "前提：空状态应出现"
+            );
+            assert!(
+                window.try_find("transcript-pickers").is_some(),
+                "空状态应列出已有队列任务"
+            );
+            assert!(
+                window
+                    .within("transcript-pickers")
+                    .try_find(picker)
+                    .is_some(),
+                "任务行应在 picker 容器内：{picker}"
+            );
+        })
+        .expect("render transcript empty state");
+
+        cx.update_window(handle, |_, window, cx| window.click(picker, cx))
+            .expect("click the task picker");
+        assert_eq!(
+            cx.update(|cx| app.read(cx).selected_id().map(str::to_owned)),
+            Some(id),
+            "点空状态里的任务行必须直接选中它"
+        );
+    }
 }

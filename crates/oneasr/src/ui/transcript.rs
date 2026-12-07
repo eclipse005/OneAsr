@@ -88,32 +88,36 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex()
         .items_center()
         .gap(px(space::S4))
-        .child(
+        .children(task.is_some().then(|| {
             btn::ghost("tr-back")
                 .small()
                 .icon(IconName::ArrowLeft)
                 .label(t(L::TR_BACK))
                 .tooltip(t(L::TR_BACK_TIP))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_to_queue(cx))),
-        )
-        .child(
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_to_queue(cx)))
+        }))
+        .children(task.is_some().then(|| {
             btn::ghost("tr-prev")
                 .small()
                 .icon(IconName::ChevronLeft)
                 .accessibility_label(t(L::TR_PREV))
                 .tooltip(t(L::TR_PREV))
                 .disabled(!can_step)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.select_prev_task(cx))),
-        )
-        .child(
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.select_prev_task(cx);
+                }))
+        }))
+        .children(task.is_some().then(|| {
             btn::ghost("tr-next")
                 .small()
                 .icon(IconName::ChevronRight)
                 .accessibility_label(t(L::TR_NEXT))
                 .tooltip(t(L::TR_NEXT))
                 .disabled(!can_step)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.select_next_task(cx))),
-        )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.select_next_task(cx);
+                }))
+        }))
         .child(div().flex_1().min_w_0().child(lines))
         .into_any_element()
 }
@@ -509,10 +513,10 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let ink = ink(cx);
     let width = layout::Width::from_px(f32::from(window.viewport_size().width));
     let Some(task) = app.selected_task() else {
-        return empty_state(cx, None);
+        return empty_state(app, cx, None);
     };
     let Some(staged) = task.script() else {
-        return empty_state(cx, Some(task.id.clone()));
+        return empty_state(app, cx, Some(task.id.clone()));
     };
 
     let budget = budget_for_transcript(
@@ -783,8 +787,8 @@ fn line_row(
         .gap(px(space::S4))
         .px(px(space::S4))
         .bg(bg)
-        .border_b_2()
-        .border_color(if focused { ink.accent } else { ink.border })
+        .border_b_1()
+        .border_color(ink.border)
         .child(
             div()
                 .w(px(32.0))
@@ -952,7 +956,9 @@ fn inspector_panel(
     let formats = [
         (settings.output_srt, "SRT"),
         (settings.output_txt, "TXT"),
+        (settings.output_vtt, "VTT"),
         (settings.output_ass, "ASS"),
+        (settings.output_json, "JSON"),
     ]
     .into_iter()
     .filter_map(|(enabled, name)| enabled.then_some(name))
@@ -1138,7 +1144,11 @@ fn header(ink: &crate::design::Ink, readout: Option<impl IntoElement>) -> Div {
     .children(readout)
 }
 
-fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyElement {
+fn empty_state(
+    app: &OneAsrApp,
+    cx: &mut Context<OneAsrApp>,
+    task_id: Option<String>,
+) -> AnyElement {
     let ink = ink(cx);
     let has_task = task_id.is_some();
     let mut actions = div().flex().items_center().gap(px(space::S2));
@@ -1160,7 +1170,7 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
         );
     }
 
-    crate::ui::empty_state(
+    let mut card = crate::ui::empty_card(
         &ink,
         "tr-empty-title",
         IconName::FileText,
@@ -1175,8 +1185,78 @@ fn empty_state(cx: &mut Context<OneAsrApp>, task_id: Option<String>) -> AnyEleme
             t(L::TR_NO_TASK_EMPTY_HINT)
         },
         actions.into_any_element(),
-    )
-    .into_any_element()
+    );
+
+    if !has_task {
+        let pickers: Vec<AnyElement> = app
+            .tasks()
+            .iter()
+            .take(4)
+            .map(|task| {
+                let id = task.id.clone();
+                let ext = task.path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                let icon = if oneasr_core::media::is_video_ext(ext) {
+                    IconName::Video
+                } else {
+                    IconName::AudioLines
+                };
+                div()
+                    .id(format!("tr-pick-{id}"))
+                    .test_support()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S2))
+                    .px(px(space::S2))
+                    .py(px(space::S1))
+                    .rounded(px(radius::CONTROL))
+                    .hover(|s| s.bg(ink.hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.select(&id, cx);
+                    }))
+                    .child(Icon::new(icon).small().text_color(ink.muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(fs::BODY))
+                            .text_color(ink.fg)
+                            .child(task.name.clone()),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        if !pickers.is_empty() {
+            card = card.child(
+                div()
+                    .id("transcript-pickers")
+                    .test_support()
+                    .w_full()
+                    .mt(px(space::S3))
+                    .border_t_1()
+                    .border_color(ink.border)
+                    .pt(px(space::S3))
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::S1))
+                    .children(pickers),
+            );
+        }
+    }
+
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(space::S4))
+        .child(card)
+        .into_any_element()
 }
 
 #[cfg(test)]

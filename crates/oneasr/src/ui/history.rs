@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{HistoryView, OneAsrApp};
-use crate::design::tokens::{fs, layout, radius, size, space};
+use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::history::HistoryEntry;
 use crate::i18n::{self, L, t};
@@ -99,7 +99,6 @@ pub(crate) fn render_view(
     cx: &mut Context<HistoryView>,
 ) -> AnyElement {
     let ink = ink(cx);
-    let width = layout::Width::from_px(f32::from(window.viewport_size().width));
     let state = view.state();
     let entries = state.filtered();
     let visible_count = entries.len();
@@ -108,7 +107,10 @@ pub(crate) fn render_view(
     let search = view.search_input().map(|input_state| {
         let focused = input_state.read(cx).focus_handle(cx).is_focused(window);
         div()
+            .id("history-search")
+            .test_support()
             .w_full()
+            .max_w(px(340.0))
             .h(px(size::CONTROL_FIELD))
             .px(px(space::S3))
             .flex()
@@ -136,105 +138,61 @@ pub(crate) fn render_view(
         history_list(view, entries, cx)
     };
 
-    // 空历史：既没有日期分组也没有条目数，留着那条 272 px 的左栏就只剩一块
-    // 空背景板（1920 px 下 272×838 孤立在左侧）。改为顶部一行（搜索框）+
-    // 居中的空状态卡，整页一条阅读线。
-    if empty {
-        let mut column = div()
+    // 所有宽度档位共用同一条顶部筛选带：搜索框封顶 340 px，右侧计数是这个
+    // 筛选结果的范围说明。空历史也保留这条带，搜索/清空的入口不会跳位。
+    let mut toolbar = div()
+        .id("history-toolbar")
+        .test_support()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(space::S3))
+        .flex_shrink_0();
+    if let Some(search) = search {
+        toolbar = toolbar.child(search);
+    }
+    let mut summary = i18n::history_day_count(visible_count);
+    if selected > 0 {
+        summary.push_str(" · ");
+        summary.push_str(&i18n::history_selected(selected));
+    }
+    toolbar = toolbar.child(
+        div()
+            .id("history-summary")
+            .test_support()
+            .flex_shrink_0()
+            .text_size(px(fs::META))
+            .text_color(ink.muted)
+            .font_features(crate::design::tabular())
+            .aria_label(summary.clone())
+            .child(summary),
+    );
+
+    let body = if empty {
+        body
+    } else {
+        div()
             .flex_1()
             .min_h_0()
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(space::S4));
-        if let Some(search) = search {
-            column = column.child(
-                div()
-                    .w_full()
-                    .max_w(px(420.0))
-                    .flex_shrink_0()
-                    .child(search),
-            );
-        }
-        return div()
-            .size_full()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(column.child(body))
-            .into_any_element();
-    }
-
-    if width.is_wide() {
-        let mut rail = div()
-            .id("history-rail")
-            .test_support()
-            .w(px(280.0))
-            .flex_shrink_0()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap(px(space::S4))
-            .p(px(space::S4))
-            .bg(ink.raised)
             .border_1()
             .border_color(ink.border)
-            .rounded(px(radius::CARD))
-            .child(
-                div()
-                    .text_size(px(fs::CARD_TITLE))
-                    .font_weight(FontWeight(600.0))
-                    .text_color(ink.fg)
-                    .child(i18n::history_day_count(visible_count)),
-            )
-            .child(
-                div()
-                    .text_size(px(fs::META))
-                    .text_color(ink.muted)
-                    .child(i18n::history_selected(selected)),
-            );
-        if let Some(search) = search {
-            rail = rail.child(search);
-        }
-
-        return div()
-            .size_full()
-            .min_h_0()
-            .flex()
-            .gap(px(space::S4))
-            .bg(ink.bg)
-            .child(rail)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .child(body),
-            )
-            .into_any_element();
-    }
-
-    let mut content = div()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(space::S4));
-    if let Some(search) = search {
-        content = content.child(search);
-    }
-    content = content.child(body);
+            .bg(ink.surface)
+            .child(body)
+            .into_any_element()
+    };
 
     div()
-        .relative()
         .size_full()
         .min_h_0()
         .flex()
         .flex_col()
-        .child(content)
+        .gap(px(space::S4))
+        .child(toolbar)
+        .child(body)
         .into_any_element()
 }
 
@@ -363,7 +321,14 @@ fn history_row(
             this.on_toggle_row_checked(&check_id, *on, cx);
         }));
 
-    let icon = if entry.alignment {
+    let ext = entry
+        .source
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    let icon = if oneasr_core::media::is_video_ext(ext) {
+        IconName::Video
+    } else if entry.alignment {
         IconName::FileText
     } else {
         IconName::AudioLines
@@ -492,6 +457,7 @@ fn history_row(
                         .text_color(ink.fg)
                         .overflow_hidden()
                         .whitespace_nowrap()
+                        .text_ellipsis()
                         .child(entry.name.clone()),
                 )
                 .child(

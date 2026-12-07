@@ -161,6 +161,9 @@ pub mod layout {
 
     pub const QUEUE_LIST_MIN_W: f32 = 520.0;
     pub const DETAIL_PANEL_W: f32 = 360.0;
+    /// 超宽屏（≥ 1800 px）的详情/检查器面板宽度：1920 px 全屏下把多余的横向空间
+    /// 让给详情，缩短列表与详情之间的扫描距离。
+    pub const DETAIL_PANEL_WIDE_W: f32 = 420.0;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Width {

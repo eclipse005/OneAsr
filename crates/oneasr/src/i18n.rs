@@ -59,6 +59,7 @@ pub mod L {
         "选择一项任务查看详情",
         "Select a task to inspect its details",
     );
+    pub const QUEUE_BATCH_SUMMARY: Str = Str::new("队列概况", "Queue overview");
     pub const QUEUE_READY_TITLE: Str = Str::new("开始前检查", "Before you start");
     pub const QUEUE_MODEL_STACK: Str = Str::new("模型组合", "Model stack");
     pub const QUEUE_PROGRESS: Str = Str::new("进度", "Progress");
