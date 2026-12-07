@@ -1197,7 +1197,13 @@ pub fn script_unsaved(lines: usize) -> String {
 }
 
 pub fn is_model_reason(reason: &str) -> bool {
-    reason.contains("模型") || reason.contains("权重")
+    let lower = reason.to_ascii_lowercase();
+    reason.contains("模型")
+        || reason.contains("权重")
+        || lower.contains("model folder")
+        || lower.contains("model files")
+        || lower.contains("alignment model")
+        || lower.contains(".nemo weights")
 }
 
 pub fn engine_reason(reason: &str) -> &'static str {
@@ -1205,10 +1211,19 @@ pub fn engine_reason(reason: &str) -> &'static str {
 }
 
 pub fn engine_reason_in(lang: UiLang, reason: &str) -> &'static str {
-    if reason.contains("不存在") {
-        L::ENGINE_NO_MODEL.get(lang)
-    } else if reason.contains("不完整") || reason.contains("缺少") {
+    let lower = reason.to_ascii_lowercase();
+    if reason.contains("不完整")
+        || reason.contains("缺少")
+        || lower.contains("incomplete")
+        || lower.contains("(missing)")
+        || lower.contains("several .nemo weights")
+    {
         L::ENGINE_MODEL_PARTIAL.get(lang)
+    } else if reason.contains("不存在")
+        || lower.contains("not found")
+        || lower.contains("no .nemo weights")
+    {
+        L::ENGINE_NO_MODEL.get(lang)
     } else {
         L::ENGINE_NOT_READY.get(lang)
     }
@@ -1911,7 +1926,19 @@ mod tests {
     fn model_reason_is_scoped() {
         assert!(is_model_reason("语音识别模型文件不完整: 缺少 x"));
         assert!(is_model_reason("时间轴 权重不在位"));
+        assert!(is_model_reason(
+            "Speech recognition model folder not found: /tmp/models"
+        ));
+        assert!(is_model_reason(
+            "Speech recognition model files are incomplete (config.json (missing)): /tmp/models"
+        ));
+        assert!(is_model_reason(
+            "no .nemo weights found in /tmp/models (Fluid Speech Pro is a single fluid-speech-pro.nemo)"
+        ));
         assert!(!is_model_reason("热词组「组 2」还没有词"));
+        assert!(!is_model_reason(
+            "\"zh\" is not supported by Fluid Speech Pro — pick another language or switch models in settings"
+        ));
     }
 
     #[test]
@@ -1923,6 +1950,20 @@ mod tests {
         assert_eq!(
             engine_reason("时间轴 权重不完整: 缺少 model.safetensors"),
             t(L::ENGINE_MODEL_PARTIAL)
+        );
+        assert_eq!(
+            engine_reason_in(
+                UiLang::En,
+                "Speech recognition model folder not found: /tmp/models"
+            ),
+            L::ENGINE_NO_MODEL.get(UiLang::En)
+        );
+        assert_eq!(
+            engine_reason_in(
+                UiLang::En,
+                "Speech recognition model files are incomplete (config.json (missing)): /tmp/models"
+            ),
+            L::ENGINE_MODEL_PARTIAL.get(UiLang::En)
         );
         assert_eq!(engine_reason("端口被占用"), t(L::ENGINE_NOT_READY));
     }

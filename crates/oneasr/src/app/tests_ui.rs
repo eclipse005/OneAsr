@@ -2556,58 +2556,68 @@ mod tests {
 
         let app = fresh_app(cx);
         let dir = pin_data_root();
-        let _ = std::fs::remove_dir_all(dir.join("models"));
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.setup = None;
-                cx.notify();
+                app.update_settings(cx, |s| {
+                    s.asr_model_dir = dir.join("__no_such_asr__");
+                });
             });
         });
 
         let handle = open_sized_window(cx, &app, 1360.0, 760.0);
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            let row = window.find("nav-models").bounds();
-            let icon = window.find("nav-models-icon").bounds();
-            let label = window.find("nav-models-label").bounds();
-            let dot = window.find("nav-models-dot").bounds();
-            assert!(
-                dot.right() < label.left(),
-                "缺失红点不能压在「模型」文字上：dot={dot:?}, label={label:?}"
-            );
-            assert!(
-                dot.left() >= row.left()
-                    && dot.right() <= row.right()
-                    && dot.top() >= row.top()
-                    && dot.bottom() <= row.bottom(),
-                "缺失红点应留在模型导航项内：dot={dot:?}, row={row:?}"
-            );
-            assert!(
-                dot.right() <= icon.right() + px(3.0),
-                "缺失红点应贴在图标右上角：dot={dot:?}, icon={icon:?}"
-            );
-        })
-        .expect("measure expanded sidebar dot");
+        for ui_lang in ["zh", "en"] {
+            cx.update(|cx| {
+                app.update(cx, |app, cx| {
+                    app.update_settings(cx, |s| s.ui_language = ui_lang.to_owned());
+                });
+            });
+            cx.simulate_window_resize(handle, gpui_kit::size(px(1360.0), px(760.0)));
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let row = window.find("nav-models").bounds();
+                let icon = window.find("nav-models-icon").bounds();
+                let label = window.find("nav-models-label").bounds();
+                let dot = window.find("nav-models-dot").bounds();
+                assert!(
+                    dot.right() < label.left(),
+                    "{ui_lang} 缺失红点不能压在文字上：dot={dot:?}, label={label:?}"
+                );
+                assert!(
+                    dot.left() >= row.left()
+                        && dot.right() <= row.right()
+                        && dot.top() >= row.top()
+                        && dot.bottom() <= row.bottom(),
+                    "{ui_lang} 缺失红点应留在模型导航项内：dot={dot:?}, row={row:?}"
+                );
+                assert!(
+                    dot.right() <= icon.right() + px(3.0),
+                    "{ui_lang} 缺失红点应贴在图标右上角：dot={dot:?}, icon={icon:?}"
+                );
+            })
+            .expect("measure expanded sidebar dot");
 
-        cx.simulate_window_resize(handle, gpui_kit::size(px(960.0), px(620.0)));
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            let row = window.find("nav-models").bounds();
-            let icon = window.find("nav-models-icon").bounds();
-            let dot = window.find("nav-models-dot").bounds();
-            assert!(
-                dot.left() >= row.left()
-                    && dot.right() <= row.right()
-                    && dot.top() >= row.top()
-                    && dot.bottom() <= row.bottom(),
-                "紧凑图标轨下的红点应留在导航项内：dot={dot:?}, row={row:?}"
-            );
-            assert!(
-                dot.right() <= icon.right() + px(3.0) && dot.top() <= icon.top() + px(2.0),
-                "紧凑图标轨下红点应锚在图标右上角：dot={dot:?}, icon={icon:?}"
-            );
-        })
-        .expect("measure compact sidebar dot");
+            cx.simulate_window_resize(handle, gpui_kit::size(px(960.0), px(620.0)));
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let row = window.find("nav-models").bounds();
+                let icon = window.find("nav-models-icon").bounds();
+                let dot = window.find("nav-models-dot").bounds();
+                assert!(
+                    dot.left() >= row.left()
+                        && dot.right() <= row.right()
+                        && dot.top() >= row.top()
+                        && dot.bottom() <= row.bottom(),
+                    "{ui_lang} 紧凑图标轨下的红点应留在导航项内：dot={dot:?}, row={row:?}"
+                );
+                assert!(
+                    dot.right() <= icon.right() + px(3.0) && dot.top() <= icon.top() + px(2.0),
+                    "{ui_lang} 紧凑图标轨下红点应锚在图标右上角：dot={dot:?}, icon={icon:?}"
+                );
+            })
+            .expect("measure compact sidebar dot");
+        }
+        oneasr_core::i18n::set_ui_lang(oneasr_core::i18n::detect_system_lang());
     }
 
     #[gpui_kit::test]
