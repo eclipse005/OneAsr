@@ -148,7 +148,7 @@ OneAsr —— 本地、离线的音视频转字幕桌面应用（Qwen3-ASR，Rus
 5. `git commit` → `git push origin master` → `git tag v<版本>` → `git push origin v<版本>`
 6. tag 触发 `.github/workflows/release.yml`：三平台打包 + 自动建 release 并挂上全部产物
    （打包前先跑同一个 `verify-version.py --tag`，tag 与 `Cargo.toml` 不一致就直接失败）
-7. 验证：`gh release view v<版本>`，确认 5 个产物都在、说明正文正确
+7. 验证：`gh release view v<版本>`，确认 8 个产物都在、说明正文正确
 
 注意：`workflow_dispatch` 只出 artifact、**不建 release**；只有推 tag 才会发布。
 CI 只在 `push: master` 与 PR 上跑，直接提交到 `master` 同样会拿到门禁结果。

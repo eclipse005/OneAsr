@@ -4,9 +4,12 @@
 # Expected files on a tag (one artifact = one file, names match the download):
 #   OneAsr_<ver>_windows_setup.exe
 #   OneAsr_<ver>_windows_portable.zip
+#   OneAsr_<ver>_windows_cli.zip
 #   OneAsr_<ver>_linux_x64.deb
 #   OneAsr_<ver>_linux_x64.tar.gz
+#   OneAsr_<ver>_linux_x64_cli.tar.gz
 #   OneAsr_<ver>_macos.dmg
+#   OneAsr_<ver>_macos_cli.tar.gz
 #
 # <ver> 只有一个来源：根 Cargo.toml 的 [workspace.package] version。
 # tag 只是触发器和校验对象 —— version job 会断言 `v<Cargo.toml 版本>` 与
@@ -94,6 +97,11 @@ jobs:
           name: OneAsr_${{ needs.version.outputs.version }}_windows_portable.zip
           path: release/OneAsr_*_windows_portable.zip
           if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: OneAsr_${{ needs.version.outputs.version }}_windows_cli.zip
+          path: release/OneAsr_*_windows_cli.zip
+          if-no-files-found: error
 
   linux:
     needs: version
@@ -136,6 +144,11 @@ jobs:
           name: OneAsr_${{ needs.version.outputs.version }}_linux_x64.tar.gz
           path: release/OneAsr_*_linux_x64.tar.gz
           if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: OneAsr_${{ needs.version.outputs.version }}_linux_x64_cli.tar.gz
+          path: release/OneAsr_*_linux_x64_cli.tar.gz
+          if-no-files-found: error
 
   macos:
     needs: version
@@ -161,6 +174,11 @@ jobs:
         with:
           name: OneAsr_${{ needs.version.outputs.version }}_macos.dmg
           path: release/OneAsr_*_macos.dmg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: OneAsr_${{ needs.version.outputs.version }}_macos_cli.tar.gz
+          path: release/OneAsr_*_macos_cli.tar.gz
           if-no-files-found: error
 
   publish:
@@ -191,9 +209,12 @@ jobs:
           expected=(
             "OneAsr_${VERSION}_windows_setup.exe"
             "OneAsr_${VERSION}_windows_portable.zip"
+            "OneAsr_${VERSION}_windows_cli.zip"
             "OneAsr_${VERSION}_linux_x64.deb"
             "OneAsr_${VERSION}_linux_x64.tar.gz"
+            "OneAsr_${VERSION}_linux_x64_cli.tar.gz"
             "OneAsr_${VERSION}_macos.dmg"
+            "OneAsr_${VERSION}_macos_cli.tar.gz"
           )
           for artifact in "${expected[@]}"; do
             test -s "out/$artifact" || {

@@ -13,8 +13,10 @@
 # 归档的 sha256，再只解出需要的那枚 ffmpeg（不匹配直接失败，绝不降级放行）。
 #
 # Linux:  OneAsr_<ver>_linux_<arch>.tar.gz  +  OneAsr_<ver>_linux_<arch>.deb
+#         OneAsr_<ver>_linux_<arch>_cli.tar.gz (separate CLI download)
 # macOS:  OneAsr_<ver>_macos.dmg            (Apple Silicon .app + Applications shortcut
 #                                            + 安装说明.txt + 安装 OneAsr.command)
+#         OneAsr_<ver>_macos_cli.tar.gz     (separate CLI download)
 set -euo pipefail
 
 VERSION=""
@@ -208,8 +210,27 @@ STAGE="$ROOT/dist/OneAsr"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/bin" "$STAGE/models" "$STAGE/output" "$STAGE/runs"
 cp "$GUI" "$STAGE/oneasr"
-cp "$CLI" "$STAGE/oneasr-cli"
-chmod +x "$STAGE/oneasr" "$STAGE/oneasr-cli"
+chmod +x "$STAGE/oneasr"
+
+# CLI 是单独发布的资产，不进主包（tar.gz / .deb / .app）。
+CLI_STAGE="$ROOT/dist/OneAsr_cli"
+rm -rf "$CLI_STAGE"
+mkdir -p "$CLI_STAGE"
+cp "$CLI" "$CLI_STAGE/oneasr-cli"
+chmod +x "$CLI_STAGE/oneasr-cli"
+cat > "$CLI_STAGE/README-cli.txt" <<EOF
+OneAsr $VERSION - CLI
+=====================
+
+Put oneasr-cli next to oneasr and bin/ffmpeg in your OneAsr install folder,
+or pass --app-root <folder> pointing at that install (or at a folder
+containing bin/ffmpeg and models/). Download models via the GUI first (or
+use 'oneasr-cli download --model 0.6b').
+
+  ./oneasr-cli transcribe --input video.mp4 --language zh --backend auto --output out.srt
+
+See './oneasr-cli --help' for all commands.
+EOF
 
 ASSET="$(ffmpeg_asset)"
 ARCHIVE="$(fetch_ffmpeg_archive "$ASSET")"
@@ -270,7 +291,6 @@ Local A/V → SRT (Qwen3-ASR + ForcedAligner)
 Layout
 ------
   oneasr        main app
-  oneasr-cli    headless CLI
   bin/ffmpeg    media convert
   models/       ASR / Aligner weights (download in Settings)
   output/       exported *.srt
@@ -284,6 +304,12 @@ shown in Settings and in the startup log.
 $LINUX_ICON_NOTE
 
 GPU uses the system graphics driver via wgpu (Vulkan / Metal). No CUDA Toolkit.
+
+CLI
+---
+oneasr-cli is a separate download (OneAsr_<ver>_<platform>_cli.tar.gz). Extract
+it beside oneasr and bin/ffmpeg (or pass --app-root) to use the same pipeline
+from a script.
 EOF
 
 mkdir -p "$ROOT/release"
@@ -291,7 +317,11 @@ mkdir -p "$ROOT/release"
 if [[ "$OS" == "linux" ]]; then
   TAR="$ROOT/release/OneAsr_${VERSION}_linux_${ARCH}.tar.gz"
   echo "==> $TAR"
-  tar -C "$ROOT/dist" -czf "$TAR" OneAsr
+  GZIP=-9 tar -C "$ROOT/dist" -czf "$TAR" OneAsr
+
+  CLI_TAR="$ROOT/release/OneAsr_${VERSION}_linux_${ARCH}_cli.tar.gz"
+  echo "==> $CLI_TAR"
+  GZIP=-9 tar -C "$CLI_STAGE" -czf "$CLI_TAR" .
 
   DEB_ROOT="$ROOT/dist/deb"
   rm -rf "$DEB_ROOT"
@@ -338,7 +368,7 @@ EOF
   cat > "$DEB_ROOT/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
-chmod +x /opt/OneAsr/oneasr /opt/OneAsr/oneasr-cli /opt/OneAsr/bin/ffmpeg 2>/dev/null || true
+chmod +x /opt/OneAsr/oneasr /opt/OneAsr/bin/ffmpeg 2>/dev/null || true
 command -v update-desktop-database >/dev/null 2>&1 && \
   update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
 command -v gtk-update-icon-cache >/dev/null 2>&1 && \
@@ -362,7 +392,7 @@ EOF
   chmod 755 "$DEB_ROOT/DEBIAN/postrm"
   DEB="$ROOT/release/OneAsr_${VERSION}_linux_${ARCH}.deb"
   echo "==> $DEB"
-  dpkg-deb --root-owner-group --build "$DEB_ROOT" "$DEB"
+  dpkg-deb -Zxz -z9 --root-owner-group --build "$DEB_ROOT" "$DEB"
 fi
 
 if [[ "$OS" == "macos" ]]; then
@@ -374,11 +404,9 @@ if [[ "$OS" == "macos" ]]; then
     "$APP/Contents/MacOS/runs" \
     "$APP/Contents/Resources"
   cp "$STAGE/oneasr" "$APP/Contents/MacOS/oneasr"
-  cp "$STAGE/oneasr-cli" "$APP/Contents/MacOS/oneasr-cli"
   cp "$STAGE/bin/ffmpeg" "$APP/Contents/MacOS/bin/ffmpeg"
   cp "$STAGE/README.txt" "$APP/Contents/Resources/README.txt"
   chmod +x "$APP/Contents/MacOS/oneasr" \
-    "$APP/Contents/MacOS/oneasr-cli" \
     "$APP/Contents/MacOS/bin/ffmpeg"
 
   ICON_PNG="$ROOT/assets/icons/app-icon.png"
@@ -434,6 +462,10 @@ EOF
   echo "==> $DMG"
   rm -f "$DMG"
   hdiutil create -volname "OneAsr $VERSION" -srcfolder "$DMG_DIR" -ov -format UDZO "$DMG"
+
+  CLI_TAR="$ROOT/release/OneAsr_${VERSION}_macos_cli.tar.gz"
+  echo "==> $CLI_TAR"
+  GZIP=-9 tar -C "$CLI_STAGE" -czf "$CLI_TAR" .
 fi
 
 echo "==> Done."

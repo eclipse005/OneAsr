@@ -27,9 +27,11 @@
 
 | 平台 | 下载 |
 |------|------|
-| Windows | [安装包](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_setup.exe) · [便携包](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_portable.zip) |
-| Linux x64 | [安装包](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.deb) · [便携包](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.tar.gz) |
-| macOS（M 芯片） | [磁盘映像](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_macos.dmg) |
+| Windows | [安装包](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_setup.exe) · [便携包](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_portable.zip) · [命令行](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_cli.zip) |
+| Linux x64 | [安装包](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.deb) · [便携包](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.tar.gz) · [命令行](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64_cli.tar.gz) |
+| macOS（M 芯片） | [磁盘映像](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_macos.dmg) · [命令行](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_macos_cli.tar.gz) |
+
+桌面程序与命令行现在**分开下载**：安装包和便携包只含 GUI；需要命令行时请单独下载对应平台的 CLI 资产。
 
 ## 快速上手
 
@@ -57,7 +59,7 @@
 
 ## 功能
 
-- **小而原生**：只有一个 Rust 程序，不带 Electron、不带内嵌浏览器 —— 便携包 65 MB（此前 220 MB），启动不到一秒
+- **小而原生**：只有一个 Rust 程序，不带 Electron、不带内嵌浏览器 —— 体积远小于 Electron 应用，启动不到一秒
 - **八个屏一个窗口**：队列 · 字幕 · 热词 · 统计 · 历史 · 模型 · 设置 · 说明，都从左侧窄栏直达；状态栏常驻两个引擎的状态（就绪，或为什么不行）
 - **完全本地**：转写与打轴都在本机，下完模型可断网用
 - **批量队列**：一次丢多个文件，进度与阶段一目了然
@@ -91,7 +93,7 @@
 
 ## CLI 命令行
 
-安装包自带 `oneasr-cli`（与 GUI 同一条流水线），先用 GUI 下好模型（或 `oneasr-cli download --model 0.6b`）再调用：
+`oneasr-cli` 现在**单独下载**（见上表），不再随安装包或便携包分发。把它解压到 OneAsr 安装目录，与 `oneasr.exe` / `oneasr` 和 `bin/ffmpeg.exe` / `bin/ffmpeg` 放一起，或者传 `--app-root`。先用 GUI 下好模型（或 `oneasr-cli download --model 0.6b`）再调用：
 
 ```powershell
 oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --output "out.srt"

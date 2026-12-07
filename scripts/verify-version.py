@@ -4,7 +4,7 @@
 为什么需要它
 ------------
 发布一个版本要同时改动四处：Cargo.toml 的版本、git tag、README.md 与
-README.zh-CN.md 顶部的版本号和 5 条下载链接。这些以前全靠手工保持一致，
+README.zh-CN.md 顶部的版本号和 8 条下载链接。这些以前全靠手工保持一致，
 而发布是 tag 触发的 —— 只要 tag 与 Cargo.toml 不同，发布流程会**照样成功**，
 最后生出一个文件名带版本号、内容却是另一个版本的产物，链接 404 也没人知道。
 
@@ -33,13 +33,16 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 CARGO_TOML = ROOT / "Cargo.toml"
 READMES = ("README.md", "README.zh-CN.md")
 
-# 一份发布必须挂上这 5 个产物；两份 README 的下载表都要覆盖它们。
+# 一份发布必须挂上这 8 个产物；两份 README 的下载表都要覆盖它们。
 ARTIFACT_SUFFIXES = (
     "windows_setup.exe",
     "windows_portable.zip",
+    "windows_cli.zip",
     "linux_x64.deb",
     "linux_x64.tar.gz",
+    "linux_x64_cli.tar.gz",
     "macos.dmg",
+    "macos_cli.tar.gz",
 )
 
 
@@ -100,7 +103,7 @@ def check_readme(name: str, version: str, problems: list[str]) -> None:
         if found != version:
             problems.append(f"{name}: 版本链接指向 v{found}，但 Cargo.toml 是 {version}")
 
-    # 5 个产物名都要在下载表里出现，且带正确版本号。
+    # 8 个产物名都要在下载表里出现，且带正确版本号。
     for suffix in ARTIFACT_SUFFIXES:
         expected = f"OneAsr_{version}_{suffix}"
         if expected not in head:

@@ -27,9 +27,11 @@ Current version **[v2.0.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.
 
 | Platform | Download |
 |------|------|
-| Windows | [Installer](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_setup.exe) · [Portable](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_portable.zip) |
-| Linux x64 | [.deb](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.deb) · [Portable](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.tar.gz) |
-| macOS (Apple Silicon) | [Disk image](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_macos.dmg) |
+| Windows | [Installer](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_setup.exe) · [Portable](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_portable.zip) · [CLI](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_cli.zip) |
+| Linux x64 | [.deb](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.deb) · [Portable](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.tar.gz) · [CLI](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64_cli.tar.gz) |
+| macOS (Apple Silicon) | [Disk image](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_macos.dmg) · [CLI](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_macos_cli.tar.gz) |
+
+The desktop app and the CLI are now **separate downloads**: the installer and portable packages contain only the GUI app; grab the CLI asset for your platform if you need it.
 
 ## Quick start
 
@@ -57,7 +59,7 @@ Six of the eight screens, at the default window size:
 
 ## Features
 
-- **Small and native**: one Rust binary, no Electron, no bundled browser — the portable zip is 65 MB instead of 220 MB, and it starts in well under a second
+- **Small and native**: one Rust binary, no Electron, no bundled browser — a fraction of the size of an Electron app, and it starts in well under a second
 - **Eight screens, one window**: queue · subtitles · hotwords · stats · history · models · settings · manual, all reachable from a narrow rail; the status bar always shows both engines (ready / why not)
 - **Fully local**: transcription and alignment run on your machine; after the models are downloaded you can go offline
 - **Batch queue**: drop in many files at once; progress and stage are always visible
@@ -91,7 +93,7 @@ Common setups total about 3.5–6.0 GB. Only the model download needs network; t
 
 ## CLI
 
-The installer ships `oneasr-cli` (same pipeline as the GUI). Download the models via the GUI first (or `oneasr-cli download --model 0.6b`), then:
+`oneasr-cli` is a **separate download** (see the table above), no longer bundled with the installer or portable app. Extract it into your OneAsr install folder beside `oneasr.exe` / `oneasr` and `bin/ffmpeg.exe` / `bin/ffmpeg`, or pass `--app-root`. Download the models via the GUI first (or `oneasr-cli download --model 0.6b`), then:
 
 ```powershell
 oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --output "out.srt"

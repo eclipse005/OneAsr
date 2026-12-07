@@ -7,11 +7,11 @@
 
     release\OneAsr_<ver>_windows_setup.exe
     release\OneAsr_<ver>_windows_portable.zip
+    release\OneAsr_<ver>_windows_cli.zip    (separate CLI download)
 
   Install / portable layout:
     OneAsr/
       oneasr.exe          # GUI subsystem (no black console); assets embedded
-      oneasr-cli.exe      # console CLI (same pipeline; Python / scripts)
       bin/ffmpeg.exe
       dxcompiler.dll      # DX12 着色器编译器（不带它 = 退 FXC，装载慢两个数量级）
       dxil.dll            # 上面那枚的 DXIL 签名器
@@ -310,6 +310,29 @@ function Assert-ConsoleSubsystem([string]$ExePath) {
   Write-Host "    PE subsystem=CONSOLE (3)  $ExePath"
 }
 
+# 高压缩 zip：优先 7-Zip 的 -mx=9；没有 7-Zip 时退回 .NET 的 Optimal。
+# 不用 Compress-Archive：它只有有限的压缩级别，CLI/GUI 拆包后想把主包压得更小。
+# CreateFromDirectory 的 overloaded 形式在 PowerShell 5.1 与 pwsh 都存在。
+function New-ZipArchive([string]$SourceDir, [string]$ZipPath) {
+  $sevenZip = Get-Command 7z -ErrorAction SilentlyContinue
+  if ($sevenZip) {
+    $sevenZipExe = $sevenZip.Source
+  } else {
+    $sevenZipExe = Join-Path $env:ProgramFiles "7-Zip\7z.exe"
+    if (-not (Test-Path -LiteralPath $sevenZipExe)) { $sevenZipExe = $null }
+  }
+  if ($sevenZipExe) {
+    if (Test-Path -LiteralPath $ZipPath) { Remove-Item -Force -LiteralPath $ZipPath }
+    & $sevenZipExe a -tzip -mx=9 $ZipPath (Join-Path $SourceDir "*")
+    if ($LASTEXITCODE -ne 0) { throw "7z failed (exit $LASTEXITCODE): $ZipPath" }
+    return
+  }
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  if (Test-Path -LiteralPath $ZipPath) { Remove-Item -Force -LiteralPath $ZipPath }
+  [System.IO.Compression.ZipFile]::CreateFromDirectory(
+    $SourceDir, $ZipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+}
+
 $Version = (Get-WorkspaceVersion).Trim()
 if ($Version -notmatch '^\d+\.\d+\.\d+([\-+][0-9A-Za-z\.-]+)?$') {
   throw "Invalid [workspace.package] version in Cargo.toml: '$Version'"
@@ -380,13 +403,20 @@ New-Item -ItemType Directory -Force -Path (Join-Path $stage "output") | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $stage "runs") | Out-Null
 
 Copy-Item -LiteralPath $exeSrc -Destination (Join-Path $stage "oneasr.exe") -Force
-Copy-Item -LiteralPath $cliSrc -Destination (Join-Path $stage "oneasr-cli.exe") -Force
 Copy-Item -LiteralPath $ffmpeg -Destination (Join-Path $stage "bin\ffmpeg.exe") -Force
 # DX12 用到的着色器编译器（含许可文本）。wgpu 找不到它就会退到 Windows 自带的
 # FXC，首次装载从几秒变成十几分钟，所以它跟 exe 必须同层。
 Expand-Dxc $dxcPackage $stage
 Assert-GuiSubsystem (Join-Path $stage "oneasr.exe")
-Assert-ConsoleSubsystem (Join-Path $stage "oneasr-cli.exe")
+
+# CLI 是单独发布的资产，不进主安装目录（也不进 setup.exe / portable.zip）。
+$cliStage = Join-Path $Root "dist\OneAsr_cli"
+if (Test-Path -LiteralPath $cliStage) {
+  Remove-Item -Recurse -Force -LiteralPath $cliStage
+}
+New-Item -ItemType Directory -Force -Path $cliStage | Out-Null
+Copy-Item -LiteralPath $cliSrc -Destination (Join-Path $cliStage "oneasr-cli.exe") -Force
+Assert-ConsoleSubsystem (Join-Path $cliStage "oneasr-cli.exe")
 
 "" | Set-Content -Path (Join-Path $stage "models\.keep") -Encoding ascii
 "" | Set-Content -Path (Join-Path $stage "output\.keep") -Encoding ascii
@@ -401,7 +431,6 @@ Local A/V → SRT (Qwen3-ASR + ForcedAligner)
 Layout
 ------
   oneasr.exe      main app (icons/sfx embedded)
-  oneasr-cli.exe  headless CLI (same pipeline; for scripts / Python)
   bin\ffmpeg.exe  media convert
   dxcompiler.dll  HLSL shader compiler for the DX12 backend (keep next to the exes)
   dxil.dll        DXIL signing for the above
@@ -423,13 +452,32 @@ data directory instead; the exact path is shown in Settings and in the startup l
 
 CLI / Python
 ------------
-  oneasr-cli.exe transcribe --input video.mp4 --language zh --backend auto --output out.srt
+  oneasr-cli.exe is distributed separately as OneAsr_<ver>_windows_cli.zip.
+  Extract it into this folder beside oneasr.exe and bin\ffmpeg.exe (or pass
+  --app-root), then:
+
+    oneasr-cli.exe transcribe --input video.mp4 --language zh --backend auto --output out.srt
 
   Default --app-root is this folder (bin/ffmpeg + models/). Download models via the GUI first.
 
 "@
 $utf8NoBom = New-Object System.Text.UTF8Encoding $false
 [System.IO.File]::WriteAllText((Join-Path $stage "README.txt"), $readme, $utf8NoBom)
+
+$cliReadme = @"
+OneAsr $Version - CLI
+=====================
+
+Extract oneasr-cli.exe into your OneAsr install folder, beside oneasr.exe and
+bin\ffmpeg.exe. Alternatively pass --app-root <folder> pointing at that install
+(or at a folder containing bin/ffmpeg and models/). Download models via the GUI
+first (or use 'oneasr-cli download --model 0.6b').
+
+  oneasr-cli.exe transcribe --input video.mp4 --language zh --backend auto --output out.srt
+
+See 'oneasr-cli.exe --help' for all commands.
+"@
+[System.IO.File]::WriteAllText((Join-Path $cliStage "README-cli.txt"), $cliReadme, $utf8NoBom)
 
 Write-Host "    staged:"
 Get-ChildItem -Recurse $stage -File | ForEach-Object {
@@ -453,9 +501,14 @@ if (Test-Path -LiteralPath $zipStage) {
 }
 New-Item -ItemType Directory -Force -Path $zipStage | Out-Null
 Copy-Item -Recurse -Force -Path (Join-Path $stage "*") -Destination $zipStage
-Compress-Archive -Path (Join-Path $zipStage "*") -DestinationPath $portableZip -Force
+New-ZipArchive $zipStage $portableZip
 Remove-Item -Recurse -Force -LiteralPath $zipStage
 Write-Host "    portable: $portableZip  ($([math]::Round((Get-Item $portableZip).Length/1MB, 1)) MB)"
+
+$cliZip = Join-Path $releaseDir "OneAsr_${Version}_windows_cli.zip"
+Write-Host "==> CLI zip $cliZip"
+New-ZipArchive $cliStage $cliZip
+Write-Host "    cli: $cliZip  ($([math]::Round((Get-Item $cliZip).Length/1MB, 1)) MB)"
 
 if (-not $SkipInstaller) {
   $iscc = Find-Iscc
@@ -484,6 +537,10 @@ if (-not (Test-Path -LiteralPath $portableZip)) {
   throw "Portable zip missing after packaging: $portableZip"
 }
 Write-Host "    Portable zip:   $portableZip"
+if (-not (Test-Path -LiteralPath $cliZip)) {
+  throw "CLI zip missing after packaging: $cliZip"
+}
+Write-Host "    CLI zip:        $cliZip"
 $setupPath = Join-Path $releaseDir "OneAsr_${Version}_windows_setup.exe"
 if (Test-Path -LiteralPath $setupPath) {
   Write-Host "    Installer:      $setupPath"

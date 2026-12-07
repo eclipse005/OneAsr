@@ -16,12 +16,13 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 
-# Shipped binaries are release-only; thin LTO + single codegen unit keep the
-# 40–56 MB GPU-enabled executables from growing and improve startup. Panics
+# Shipped binaries are release-only; fat LTO, one codegen unit and symbol
+# stripping keep the GPU-enabled executables small and improve startup. Panics
 # stay unwinding because the GUI worker supervises tasks with `catch_unwind`.
 [profile.release]
-lto = "thin"
+lto = "fat"
 codegen-units = 1
+strip = "symbols"
 
 [patch.crates-io]
 # Force windows 0.62 so gpu-allocator matches wgpu-hal 30 DX12 types (sysinfo
