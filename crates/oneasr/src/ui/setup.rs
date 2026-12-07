@@ -13,6 +13,7 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use oneasr_core::i18n::Str;
@@ -232,26 +233,12 @@ pub(crate) fn render(
                 .py(px(space::S7))
                 .gap(px(space::S6))
                 .child(
-                    div()
-                        .w_full()
-                        .max_w(px(820.0))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(fs::META))
-                                .text_color(ink.muted)
-                                .child(eyebrow),
-                        )
-                        .child(
-                            btn::ghost("setup-skip")
-                                .xsmall()
-                                .label(t(L::SETUP_SKIP))
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.setup_finish_to(None, window, cx)
-                                })),
-                        ),
+                    div().w_full().max_w(px(820.0)).flex().items_center().child(
+                        div()
+                            .text_size(px(fs::META))
+                            .text_color(ink.muted)
+                            .child(eyebrow),
+                    ),
                 )
                 .child(
                     div()
@@ -354,7 +341,12 @@ fn footer(app: &OneAsrApp, step: SetupStep, ink: &Ink, cx: &mut Context<OneAsrAp
                 }))
                 .into_any_element()
         } else {
-            div().into_any_element()
+            btn::ghost("setup-skip")
+                .label(t(L::SETUP_SKIP))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.setup_finish_to(None, window, cx)
+                }))
+                .into_any_element()
         };
 
     let dots = div()
@@ -396,17 +388,24 @@ fn footer(app: &OneAsrApp, step: SetupStep, ink: &Ink, cx: &mut Context<OneAsrAp
         .w_full()
         .flex_shrink_0()
         .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(space::S4))
-        .px(px(space::S6))
-        .py(px(space::S4))
+        .justify_center()
         .border_t_1()
         .border_color(ink.border)
         .bg(ink.surface)
-        .child(back)
-        .child(dots)
-        .child(right)
+        .child(
+            div()
+                .w_full()
+                .max_w(px(820.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(space::S4))
+                .px(px(space::S2))
+                .py(px(space::S4))
+                .child(back)
+                .child(dots)
+                .child(right),
+        )
 }
 
 fn download_footer_action(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
@@ -546,9 +545,8 @@ fn step_head(title: &'static str, hint: &'static str, ink: &Ink) -> Div {
 
 /// 第 1 步：识别语言。
 ///
-/// 39 种语言不铺成一面按钮墙（11 个主语言展开后一共 39 个描边按钮，占满
-/// 两屏、还会把正文挤得比 footer 高）。这里复用设置页那个语言选择浮层：
-/// 收起时只列前 5 种，其余折在「更多 (+N)」里，展开后在固定高度内滚动。
+/// 前 5 种高频语言 + 自动识别做成 3×2 的一键卡片；其余语言仍走原来的
+/// `setup-lang` 浮层，占第 6 格，选中冷门语言时这一格高亮。
 fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let ui = oneasr_core::i18n::ui_lang();
@@ -561,7 +559,6 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let label = i18n::source_language_label(&current, ui);
     let tip = i18n::queue_language(&label);
 
-    // 向导按「还没定模型」看：全表语种都可选，另加自动识别。
     let avail = oneasr_core::AvailableLanguages {
         ids: oneasr_core::lang::ALL_LANGUAGES
             .iter()
@@ -569,14 +566,32 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .collect(),
         supports_auto: true,
     };
+
+    let quick: [&str; 5] = [oneasr_core::lang::LANG_AUTO, "zh", "en", "ja", "ko"];
+    let mut grid = div()
+        .w_full()
+        .max_w(px(720.0))
+        .flex()
+        .flex_wrap()
+        .justify_center()
+        .gap(px(space::S3));
+    for id in quick {
+        grid = grid.child(language_choice_card(id, current.as_str(), ui, &ink, cx));
+    }
+
+    let native = !quick.contains(&current.as_str());
     let trigger = crate::ui::dropdown_button(
         &ink,
         Button::new("setup-lang")
             .outline()
             .h(px(size::CONTROL_FIELD))
-            .w(px(280.0))
+            .w_full()
             .icon(IconName::Languages)
-            .label(label)
+            .label(if native {
+                label.clone()
+            } else {
+                t(L::SETUP_LANG_MORE).to_owned()
+            })
             .accessibility_label(tip.clone())
             .tooltip(tip),
     );
@@ -591,6 +606,28 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         None,
         cx,
     );
+    grid = grid.child(
+        div()
+            .w(px(228.0))
+            .h(px(86.0))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(space::S2))
+            .px(px(space::S3))
+            .rounded(px(radius::CARD))
+            .border_1()
+            .border_color(if native { ink.accent } else { ink.border })
+            .bg(if native { ink.accent_soft } else { ink.surface })
+            .child(
+                div()
+                    .text_size(px(fs::BODY))
+                    .font_weight(FontWeight(500.0))
+                    .text_color(ink.fg)
+                    .child(t(L::SETUP_LANG_MORE)),
+            )
+            .child(div().child(picker)),
+    );
 
     div()
         .w_full()
@@ -603,7 +640,74 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             t(L::SETUP_LANG_HINT),
             &ink,
         ))
-        .child(div().w(px(280.0)).child(picker))
+        .child(grid)
+        .into_any_element()
+}
+
+fn language_choice_card(
+    id: &'static str,
+    current: &str,
+    ui: oneasr_core::i18n::UiLang,
+    ink: &Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let selected = id == current;
+    let caption = if id == oneasr_core::lang::LANG_AUTO {
+        t(L::SETUP_LANG_AUTO_HINT)
+    } else {
+        t(L::SETUP_LANG_QUICK_HINT)
+    };
+    div()
+        .id(ElementId::Name(format!("setup-lang-{id}").into()))
+        .test_support()
+        .w(px(228.0))
+        .h(px(86.0))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(space::S2))
+        .px(px(space::S3))
+        .rounded(px(radius::CARD))
+        .border_1()
+        .border_color(if selected { ink.accent } else { ink.border })
+        .bg(if selected {
+            ink.accent_soft
+        } else {
+            ink.surface
+        })
+        .role(Role::RadioButton)
+        .aria_selected(selected)
+        .hover(|style| style.bg(if selected { ink.accent_soft } else { ink.hover }))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.setup_set_language(id, cx);
+        }))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(space::S2))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(fs::BODY))
+                        .font_weight(FontWeight(if selected { 600.0 } else { 500.0 }))
+                        .text_color(ink.fg)
+                        .child(i18n::source_language_label(id, ui)),
+                )
+                .when(selected, |this| {
+                    this.child(Icon::new(IconName::Check).small().text_color(ink.accent))
+                }),
+        )
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .child(caption),
+        )
         .into_any_element()
 }
 

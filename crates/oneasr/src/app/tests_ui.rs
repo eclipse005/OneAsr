@@ -1339,7 +1339,7 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("settings-scroll").is_some());
             assert!(window.try_find("settings-save").is_some());
-            assert!(window.try_find("settings-theme").is_some());
+            assert!(window.try_find("theme-pick-celadon").is_some());
         })
         .expect("render compact settings");
     }
@@ -1388,6 +1388,7 @@ mod tests {
         let scroll = window.find("settings-scroll").bounds();
         for id in [
             "settings-block-general",
+            "settings-block-engine",
             "settings-block-output",
             "settings-block-system",
         ] {
@@ -3944,6 +3945,133 @@ mod tests {
             cx.update(|cx| app.read(cx).selected_id().map(str::to_owned)),
             Some(id),
             "点空状态里的任务行必须直接选中它"
+        );
+    }
+
+    /// Compact / Medium 下四张转写卡必须固定 2×2：不能折成 3+1，
+    /// 更不能让最后一张被拉成一整条横幅。
+    #[gpui_kit::test]
+    fn models_asr_uses_two_by_two_grid_on_compact_and_medium(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use oneasr_core::ModelId;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.open_models(cx);
+            });
+        });
+
+        for (width, height) in [(960.0, 620.0), (1180.0, 720.0)] {
+            let handle = open_sized_window(cx, &app, width, height);
+            cx.update_window(handle, |_, window, cx| {
+                window.resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)));
+                window.render_frame(cx);
+                let bounds: Vec<_> = ModelId::ASR_CHOICES
+                    .iter()
+                    .map(|id| window.find(format!("models-card-{}", id.as_str())).bounds())
+                    .collect();
+                assert_eq!(bounds.len(), 4);
+                let widths: Vec<f32> = bounds.iter().map(|b| f32::from(b.size.width)).collect();
+                assert!(
+                    widths
+                        .windows(2)
+                        .all(|pair| (pair[0] - pair[1]).abs() <= 2.0),
+                    "{width}px 下四张卡不等宽（出现 3+1 孤儿横幅？）：{widths:?}"
+                );
+                let ys: Vec<f32> = bounds.iter().map(|b| f32::from(b.origin.y)).collect();
+                let first = ys[0];
+                assert!((ys[1] - first).abs() <= 2.0, "第一行两张卡应同排：{ys:?}");
+                assert!(
+                    ys[2] > first + 20.0 && ys[3] > first + 20.0,
+                    "后两张卡必须落在第二行：{ys:?}"
+                );
+                assert!((ys[2] - ys[3]).abs() <= 2.0, "第二行两张卡应同排：{ys:?}");
+            })
+            .expect("measure models cards");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn settings_enabled_formats_counts_json_and_theme_cards_switch_theme(cx: &mut TestAppContext) {
+        use gpui_kit::component::Theme;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.update_settings(cx, |s| {
+                    s.ui_language = "zh".to_owned();
+                    s.output_srt = false;
+                    s.output_txt = false;
+                    s.output_vtt = false;
+                    s.output_ass = false;
+                    s.output_json = true;
+                });
+                app.screen = crate::ui::Screen::Settings;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1180.0, 720.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("theme-pick-pine-soot", cx);
+        })
+        .expect("click theme swatch");
+        cx.update(|cx| {
+            assert_eq!(
+                app.read(cx).settings().selected_theme,
+                "pine-soot",
+                "点主题预览卡必须立刻切换草稿主题"
+            );
+            assert!(Theme::global(cx).is_dark(), "松烟应为暗色主题");
+        });
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let json = window.find("fmt-json");
+            assert_eq!(
+                json.disabled(),
+                Some(true),
+                "JSON 是唯一格式时不能被取消勾选（enabled_formats 必须算上 JSON）"
+            );
+        })
+        .expect("check JSON toggle");
+    }
+
+    #[gpui_kit::test]
+    fn setup_footer_aligns_within_stage_at_fullscreen_and_language_cards_select(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, _| app.enter_setup_for_test());
+        });
+        let handle = open_sized_window(cx, &app, 1920.0, 1032.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(1920.0), gpui_kit::px(1032.0)));
+            window.render_frame(cx);
+            let next = window.find("setup-next").bounds();
+            let right = f32::from(next.origin.x) + f32::from(next.size.width);
+            assert!(
+                right <= 1920.0 / 2.0 + 410.0 + 16.0,
+                "下一步越过 820px 内容舞台：right={right} bounds={next:?}"
+            );
+        })
+        .expect("measure setup footer");
+
+        cx.update_window(handle, |_, window, cx| window.click("setup-lang-ja", cx))
+            .expect("click Japanese language card");
+        assert_eq!(
+            cx.update(|cx| app.read(cx).setup.as_ref().map(|s| s.language.clone())),
+            Some("ja".to_owned()),
+            "点快捷语言卡应立即更新 setup.language"
         );
     }
 }

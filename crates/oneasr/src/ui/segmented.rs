@@ -77,6 +77,33 @@ pub(crate) fn segmented(
     cx: &mut Context<OneAsrApp>,
     on_pick: impl Fn(&mut OneAsrApp, usize, &mut Context<OneAsrApp>) + Clone + 'static,
 ) -> AnyElement {
+    segmented_impl(id, labels, marks, selected, false, window, cx, on_pick)
+}
+
+/// 等宽铺满版本：模型卡的「原版 / 量化」占满整行，不留半空的灰色轨道。
+pub(crate) fn segmented_full(
+    id: &str,
+    labels: &[&'static str],
+    marks: &[bool],
+    selected: usize,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+    on_pick: impl Fn(&mut OneAsrApp, usize, &mut Context<OneAsrApp>) + Clone + 'static,
+) -> AnyElement {
+    segmented_impl(id, labels, marks, selected, true, window, cx, on_pick)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn segmented_impl(
+    id: &str,
+    labels: &[&'static str],
+    marks: &[bool],
+    selected: usize,
+    full: bool,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+    on_pick: impl Fn(&mut OneAsrApp, usize, &mut Context<OneAsrApp>) + Clone + 'static,
+) -> AnyElement {
     let ink = ink(cx);
     let now = cx.background_executor().now();
     let selected = selected.min(labels.len().saturating_sub(1));
@@ -181,6 +208,7 @@ pub(crate) fn segmented(
         let reserve_mark = !marks.is_empty();
         cells_row = cells_row.child(
             div()
+                .when(full, |this| this.flex_1().min_w_0())
                 .id(ElementId::Name(format!("{id}-{ix}").into()))
                 // 纯 div 的 id 不进测试观察表（组件是在自己的 base 上挂
                 // `.test_support()` 才被看见的），这里显式挂上，UI 用例才找得到格子。
@@ -248,6 +276,7 @@ pub(crate) fn segmented(
         .aria_orientation(Orientation::Horizontal)
         .flex()
         .items_center()
+        .when(full, |this| this.w_full())
         .h(px(crate::design::tokens::size::CONTROL_FIELD))
         .p(px(SEG_INSET))
         .rounded(px(radius::CONTROL))

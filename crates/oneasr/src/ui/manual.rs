@@ -1,8 +1,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Scrollbar;
 use gpui_kit::component::Icon;
-use gpui_kit::component::Selectable;
-use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::*;
 use oneasr_core::i18n::Str;
 
@@ -10,9 +8,6 @@ use crate::app::OneAsrApp;
 use crate::design::tokens::{fs, radius, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
-use crate::ui::btn;
-
-const TWO_COLUMN_MIN_VIEWPORT: f32 = 1180.0;
 
 const NAME_COL: f32 = 190.0;
 
@@ -83,6 +78,12 @@ const FEATURES: &[Feature] = &[
         title: L::NAV_HISTORY,
         body: L::M_F_HIST_BODY,
         points: &[L::M_F_HIST_1, L::M_F_HIST_2, L::M_F_HIST_3],
+    },
+    Feature {
+        icon: IconName::Keyboard,
+        title: L::M_TAB_SHORTCUTS,
+        body: L::M_F_KEYS_BODY,
+        points: &[L::M_F_KEYS_1, L::M_F_KEYS_2, L::M_F_KEYS_3],
     },
 ];
 
@@ -257,12 +258,14 @@ pub fn render(
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let ink = ink(cx);
-    let tabs = manual_tabs(tab, cx);
+    let tabs = manual_tabs(tab, window, cx);
 
-    let wide = window.viewport_size().width >= px(TWO_COLUMN_MIN_VIEWPORT);
+    let width =
+        crate::design::tokens::layout::Width::from_px(f32::from(window.viewport_size().width));
+    let wide = width.is_wide();
 
     let body: AnyElement = match tab {
-        ManualTab::Features => features(app, &ink),
+        ManualTab::Features => features(app, width, &ink),
         ManualTab::Settings => settings(app, wide, &ink),
 
         ManualTab::Models => super::guide_models::models(app, window, cx),
@@ -289,23 +292,24 @@ pub fn render(
         .into_any_element()
 }
 
-fn manual_tabs(current: ManualTab, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let buttons: Vec<Button> = ManualTab::ALL
+fn manual_tabs(current: ManualTab, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let labels: Vec<&'static str> = ManualTab::ALL.iter().map(|tab| tab.label()).collect();
+    let selected = ManualTab::ALL
         .iter()
-        .map(|tab| {
-            btn::secondary(ElementId::Name(format!("manual-tab-{tab:?}").into()))
-                .label(tab.label())
-                .selected(*tab == current)
-        })
-        .collect();
-    ButtonGroup::new("manual-tabs")
-        .outline()
-        .children(buttons)
-        .on_click(cx.listener(|this, ixs: &Vec<usize>, _, cx| {
-            if let Some(ix) = ixs.first() {
-                this.open_manual(ManualTab::ALL[*ix], cx);
-            }
-        }))
+        .position(|tab| *tab == current)
+        .unwrap_or(0);
+    div()
+        .w_full()
+        .flex()
+        .child(crate::ui::segmented::segmented(
+            "manual-tabs",
+            &labels,
+            &[],
+            selected,
+            window,
+            cx,
+            |this, ix, cx| this.open_manual(ManualTab::ALL[ix], cx),
+        ))
         .into_any_element()
 }
 
@@ -331,33 +335,34 @@ fn scroll(app: &OneAsrApp, id: &'static str, content: impl IntoElement) -> AnyEl
         .into_any_element()
 }
 
-fn features(app: &OneAsrApp, ink: &Ink) -> AnyElement {
+fn features(app: &OneAsrApp, width: crate::design::tokens::layout::Width, ink: &Ink) -> AnyElement {
+    let columns = usize::from(width.is_wide()) + 2;
+    let min_w = if width.is_wide() { 320.0 } else { 480.0 };
     let mut grid = div()
         .w_full()
         .flex()
         .flex_wrap()
-        .items_start()
+        .items_stretch()
         .gap(px(space::S4));
     for feature in FEATURES {
-        grid = grid.child(card_slot(feature, ink));
+        grid = grid.child(card_slot(feature, min_w, ink));
     }
-
-    if FEATURES.len() % 2 == 1 {
-        grid = grid.child(div().flex_1().min_w(px(480.0)));
-    }
+    debug_assert_eq!(FEATURES.len() % columns, 0);
     scroll(app, "features", grid)
 }
 
-fn card_slot(feature: &Feature, ink: &Ink) -> Div {
+fn card_slot(feature: &Feature, min_w: f32, ink: &Ink) -> Div {
     div()
         .flex_1()
-        .min_w(px(480.0))
+        .min_w(px(min_w))
+        .flex()
         .child(feature_card(feature, ink))
 }
 
 fn feature_card(feature: &Feature, ink: &Ink) -> Div {
     let mut col = div()
         .w_full()
+        .h_full()
         .flex()
         .flex_col()
         .gap(px(space::S2))
@@ -426,11 +431,66 @@ fn feature_card(feature: &Feature, ink: &Ink) -> Div {
                         .line_height(crate::design::line_body())
                         .text_color(ink.muted)
                         .whitespace_normal()
-                        .child(t(*point)),
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(3.0))
+                                .children(render_with_keycaps(t(*point), ink)),
+                        ),
                 ),
         );
     }
     col
+}
+
+const SHORTCUT_TOKENS: &[&str] = &[
+    "Ctrl+Shift+A",
+    "Ctrl+O",
+    "Ctrl+S",
+    "Ctrl+Z",
+    "Enter",
+    "Delete",
+    "Space",
+    "Esc",
+    "↑↓",
+];
+
+/// 把功能要点里的快捷键 token 渲染成小键帽，其它文字照常流式排版。
+fn render_with_keycaps(text: &str, ink: &Ink) -> Vec<AnyElement> {
+    let mut out: Vec<AnyElement> = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let hit = SHORTCUT_TOKENS
+            .iter()
+            .filter_map(|token| rest.find(token).map(|at| (at, *token)))
+            .min_by_key(|(at, _)| *at);
+        let Some((at, token)) = hit else {
+            out.push(div().child(rest.to_owned()).into_any_element());
+            break;
+        };
+        if at > 0 {
+            out.push(div().child(rest[..at].to_owned()).into_any_element());
+        }
+        out.push(
+            div()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(ink.control)
+                .bg(ink.raised)
+                .text_size(px(fs::META))
+                .font_weight(FontWeight(500.0))
+                .text_color(ink.fg)
+                .whitespace_nowrap()
+                .child(token.to_owned())
+                .into_any_element(),
+        );
+        rest = &rest[at + token.len()..];
+    }
+    out
 }
 
 fn settings(app: &OneAsrApp, wide: bool, ink: &Ink) -> AnyElement {
@@ -652,7 +712,7 @@ mod tests {
 
     #[test]
     fn manual_features_cover_the_product() {
-        assert_eq!(FEATURES.len(), 5);
+        assert_eq!(FEATURES.len(), 6);
         for feature in FEATURES {
             assert!(!feature.body.zh.is_empty() && !feature.body.en.is_empty());
             assert!(feature.points.len() >= 3);

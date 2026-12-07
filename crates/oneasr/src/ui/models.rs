@@ -50,6 +50,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
+    let width = layout::Width::from_px(f32::from(window.viewport_size().width));
 
     let body = div()
         .id("models-body")
@@ -63,7 +64,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .pt(px(space::S1))
         .pb(px(space::S4))
         .child(active_stack_bar(app, &ink))
-        .child(asr_group(app, &ink, window, cx))
+        .child(asr_group(app, width, &ink, window, cx))
         .child(align_group(app, &ink, cx))
         .child(hotword_group(app, &ink, cx));
 
@@ -138,7 +139,7 @@ fn active_stack_bar(app: &OneAsrApp, ink: &Ink) -> impl IntoElement {
         .id("models-stack")
         .test_support()
         .w_full()
-        .h(px(40.0))
+        .h(px(34.0))
         .flex()
         .items_center()
         .gap(px(space::S3))
@@ -253,11 +254,44 @@ fn group_header(title: &'static str, hint: &'static str, ink: &Ink) -> Div {
         )
 }
 
-fn asr_group(app: &OneAsrApp, ink: &Ink, window: &mut Window, cx: &mut Context<OneAsrApp>) -> Div {
-    let mut grid = div().w_full().flex().flex_wrap().gap(px(space::S3));
-    for base in ModelId::ASR_CHOICES {
-        grid = grid.child(asr_family_card(app, base, ink, window, cx));
-    }
+fn asr_group(
+    app: &OneAsrApp,
+    width: layout::Width,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
+    // 窄窗固定 2×2；宽窗四卡一行。不用 flex_wrap——它会把四张卡折成 3+1，
+    // 最后一张被拉成一整条横幅。
+    let grid = if width.is_wide() {
+        let mut row = div().w_full().flex().gap(px(space::S3));
+        for base in ModelId::ASR_CHOICES {
+            row = row.child(asr_family_card(app, base, ink, window, cx));
+        }
+        row
+    } else {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(space::S3))
+            .child(div().w_full().flex().gap(px(space::S3)).children(
+                ModelId::ASR_CHOICES[..2].iter().map(|base| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(asr_family_card(app, *base, ink, window, cx))
+                }),
+            ))
+            .child(div().w_full().flex().gap(px(space::S3)).children(
+                ModelId::ASR_CHOICES[2..].iter().map(|base| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(asr_family_card(app, *base, ink, window, cx))
+                }),
+            ))
+    };
     div()
         .flex()
         .flex_col()
@@ -342,6 +376,7 @@ fn asr_family_card(
 
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(effective));
     let can_activate = !variant_active;
+    let missing = status == ModelDirStatus::Absent && percent.is_none();
     let is_fluid = base == ModelId::FluidSpeechPro;
     let card_menu = model_card_menu_spec(
         app,
@@ -359,7 +394,7 @@ fn asr_family_card(
         ))
         .test_support()
         .flex_1()
-        .min_w(px(250.0))
+        .min_w_0()
         .flex()
         .flex_col()
         .justify_between()
@@ -369,11 +404,16 @@ fn asr_family_card(
         .border_1()
         .border_color(if family_active {
             ink.accent
+        } else if missing {
+            ink.control
         } else {
             ink.border
         })
+        .when(missing, |this| this.border_dashed())
         .bg(if family_active {
             ink.accent_soft
+        } else if missing {
+            ink.raised
         } else {
             ink.surface
         })
@@ -493,7 +533,7 @@ fn variant_segmented(
         .mt(px(space::S2))
         // 分段条自己的格子会在 on_pick 里 stop_propagation：点「量化」只是换
         // 预览变体，不会顺带把这张卡设成默认。
-        .child(crate::ui::segmented::segmented(
+        .child(crate::ui::segmented::segmented_full(
             &format!("models-var-{}", base.as_str()),
             &labels,
             &ready,
@@ -605,6 +645,7 @@ fn align_card(app: &OneAsrApp, id: ModelId, ink: &Ink, cx: &mut Context<OneAsrAp
 
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(id));
     let can_activate = !active;
+    let missing = status == ModelDirStatus::Absent && percent.is_none();
     let card_menu = model_card_menu_spec(app, id, status, percent.is_some(), active, true, cx);
     let context_menu = card_menu.clone();
     div()
@@ -613,7 +654,7 @@ fn align_card(app: &OneAsrApp, id: ModelId, ink: &Ink, cx: &mut Context<OneAsrAp
         ))
         .test_support()
         .flex_1()
-        .min_w(px(280.0))
+        .min_w_0()
         .flex()
         .flex_col()
         .justify_between()
@@ -621,8 +662,21 @@ fn align_card(app: &OneAsrApp, id: ModelId, ink: &Ink, cx: &mut Context<OneAsrAp
         .p(px(space::S4))
         .rounded(px(radius::CARD))
         .border_1()
-        .border_color(if active { ink.accent } else { ink.border })
-        .bg(if active { ink.accent_soft } else { ink.surface })
+        .border_color(if active {
+            ink.accent
+        } else if missing {
+            ink.control
+        } else {
+            ink.border
+        })
+        .when(missing, |this| this.border_dashed())
+        .bg(if active {
+            ink.accent_soft
+        } else if missing {
+            ink.raised
+        } else {
+            ink.surface
+        })
         .hover(|style| style.bg(if active { ink.accent_soft } else { ink.hover }))
         .role(Role::Button)
         .aria_label(crate::i18n::models_card_action(
@@ -714,8 +768,6 @@ fn hotword_strip_card(
         ))
         .test_support()
         .w_full()
-        // 只有一个模型的横条不该拉满整页：右半边的空白会被读成「缺了东西」。
-        .max_w(px(760.0))
         .flex()
         .flex_col()
         .gap(px(space::S2))
@@ -1004,9 +1056,10 @@ fn card_icon_actions(
     } else if status != ModelDirStatus::Ready {
         let size = crate::i18n::format_size(oneasr_core::model::model_total_bytes(id));
         actions = actions.child(
-            btn::ghost(format!("models-download-{}", id.as_str()))
+            btn::secondary(format!("models-download-{}", id.as_str()))
                 .small()
                 .icon(IconName::Download)
+                .label(t(L::MODELS_DOWNLOAD))
                 .accessibility_label(t(L::MODELS_ACT_DOWNLOAD))
                 .tooltip(crate::i18n::models_download_tip(&size))
                 .on_click(

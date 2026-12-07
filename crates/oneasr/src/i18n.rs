@@ -352,8 +352,13 @@ pub mod L {
     pub const S_TAB_SYSTEM: Str = Str::new("系统", "System");
 
     pub const S_GENERAL_DESC: Str = Str::new(
-        "界面语言、默认识别语言、提示音、关窗行为",
-        "Interface language, default source language, sounds, closing behaviour",
+        "界面外观、语言、提示音与关窗行为",
+        "Appearance, language, sounds and closing behaviour",
+    );
+    pub const S_TAB_ENGINE: Str = Str::new("推理引擎", "Inference");
+    pub const S_ENGINE_DESC: Str = Str::new(
+        "推理后端、批大小与常驻模型",
+        "Inference backend, batch size and resident model",
     );
     pub const S_UI_LANG: Str = Str::new("界面语言", "Interface language");
     pub const S_THEME: Str = Str::new("主题风格", "Theme");
@@ -413,7 +418,7 @@ pub mod L {
         "仅 Qwen 中文任务启用热词时自动使用",
         "Used automatically for Chinese hotword tasks on Qwen",
     );
-    pub const MODELS_SUMMARY_ASR: Str = Str::new("识别", "ASR");
+    pub const MODELS_SUMMARY_ASR: Str = Str::new("转写", "Transcription");
     pub const MODELS_SUMMARY_ALIGN: Str = Str::new("时间轴", "Timing");
     pub const MODELS_SUMMARY_VAD: Str = Str::new("VAD", "VAD");
     pub const MODELS_VAD_BUILTIN: Str = Str::new("内置", "Built-in");
@@ -447,6 +452,7 @@ pub mod L {
     pub const MODELS_STATE_INCOMPLETE: Str = Str::new("文件不完整", "Incomplete");
     pub const MODELS_STATE_ABSENT: Str = Str::new("未下载", "Not downloaded");
     pub const MODELS_ACT_DOWNLOAD: Str = Str::new("下载", "Download");
+    pub const MODELS_DOWNLOAD: Str = Str::new("下载", "Download");
     pub const MODELS_ACT_CANCEL: Str = Str::new("取消", "Cancel");
     // 三个目录动作各说各的：打开 = 打开这个目录本身（`OpenDir`），
     // 与「打开所在文件夹」（`RevealPath`，见 `S_REVEAL_PATH`）不是一回事。
@@ -716,6 +722,7 @@ pub mod L {
     pub const M_TAB_FEATURES: Str = Str::new("功能", "Features");
     pub const M_TAB_SETTINGS: Str = Str::new("参数", "Settings");
     pub const M_TAB_MODELS: Str = Str::new("模型", "Models");
+    pub const M_TAB_SHORTCUTS: Str = Str::new("快捷键", "Shortcuts");
     pub const M_OPEN_MANUAL: Str = Str::new("打开说明书", "Open the manual");
 
     pub const M_COL_NAME: Str = Str::new("参数", "Setting");
@@ -779,8 +786,24 @@ pub mod L {
         "Only Save writes to disk; unsaved changes block quitting.",
     );
     pub const M_F_HW_4: Str = Str::new(
-        "先用 SenseVoiceSmall 听一遍找同音词；没装先下载。",
-        "A quick first pass with SenseVoiceSmall finds the sound-alikes; download it first.",
+        "先用 SenseVoice 听一遍找同音词；没装先下载。",
+        "A quick first pass with SenseVoice finds the sound-alikes; download it first.",
+    );
+    pub const M_F_KEYS_BODY: Str = Str::new(
+        "键盘走完常用操作，少在队列与文稿之间来回切。",
+        "Keyboard shortcuts cover the common moves between queue and subtitles.",
+    );
+    pub const M_F_KEYS_1: Str = Str::new(
+        "↑↓ 选行；Enter 开始或停止；Delete 删除。",
+        "↑↓ selects a row; Enter starts or stops; Delete removes it.",
+    );
+    pub const M_F_KEYS_2: Str = Str::new(
+        "Ctrl+O 添加文件；Ctrl+Shift+A 全部开始。",
+        "Ctrl+O adds files; Ctrl+Shift+A starts all.",
+    );
+    pub const M_F_KEYS_3: Str = Str::new(
+        "Ctrl+S 保存；Ctrl+Z 撤销；Esc 取消编辑。",
+        "Ctrl+S saves; Ctrl+Z undoes; Esc cancels editing.",
     );
     pub const M_F_HIST_BODY: Str = Str::new(
         "只留成功任务的本地副本，源文件移走也能再导出。",
@@ -982,6 +1005,9 @@ pub mod L {
         "设为新任务的默认识别语言；之后在队列里可按文件单独修改。",
         "Sets the default source language for new tasks. You can override it per file in the queue.",
     );
+    pub const SETUP_LANG_MORE: Str = Str::new("更多语言", "More languages");
+    pub const SETUP_LANG_AUTO_HINT: Str = Str::new("自动检测", "Auto-detect");
+    pub const SETUP_LANG_QUICK_HINT: Str = Str::new("一键选择", "Quick pick");
     pub const SETUP_STEP_NAME_LANGUAGE: Str = Str::new("识别语言", "Language");
     pub const SETUP_STEP_NAME_FORMATS: Str = Str::new("字幕格式", "Output formats");
     pub const SETUP_STEP_NAME_ASR: Str = Str::new("转写模型", "Speech model");
