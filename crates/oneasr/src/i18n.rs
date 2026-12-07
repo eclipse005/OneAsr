@@ -252,10 +252,6 @@ pub mod L {
         "热词模型未就绪：SenseVoiceSmall",
         "Hotword model missing: SenseVoiceSmall",
     );
-    pub const HW_MODEL_HINT: Str = Str::new(
-        "下载后才能用热词，约 940 MB",
-        "Download it to use hotwords, about 940 MB",
-    );
     pub const HW_MODEL_DOWNLOAD: Str = Str::new("下载 940 MB", "Download 940 MB");
     pub const HW_UNNAMED: Str = Str::new("未命名", "Untitled");
     pub const HW_DELETE_GROUP: Str = Str::new("删除这个词组", "Delete this group");
@@ -997,6 +993,7 @@ pub mod L {
         "Sets the default source language for new tasks. You can override it per file in the queue.",
     );
     pub const SETUP_LANG_MORE: Str = Str::new("更多语言", "More languages");
+    pub const SETUP_LANG_PICK_OTHER: Str = Str::new("选择其他语言…", "Choose another…");
     pub const SETUP_LANG_AUTO_HINT: Str =
         Str::new("按音频内容自动判断", "Detect from audio automatically");
     pub const SETUP_LANG_QUICK_HINT: Str = Str::new("一键选择", "Quick pick");
@@ -1042,6 +1039,10 @@ pub mod L {
         "Balances speed, accuracy, and VRAM. You can switch anytime in Models.",
     );
     pub const SETUP_QUANT: Str = Str::new("使用 int8 量化版", "Use int8 quantized weights");
+    pub const SETUP_ASR_NO_OPTIONS: Str = Str::new(
+        "当前模型无需额外配置，直接点击下一步即可",
+        "No extra options for this model — click Next to continue",
+    );
     pub const SETUP_ALIGN_TITLE: Str =
         Str::new("选择时间轴模型", "Choose a timestamp alignment model");
     pub const SETUP_ALIGN_QWEN_DESC: Str = Str::new(

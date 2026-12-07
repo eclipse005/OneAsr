@@ -14,6 +14,13 @@ use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
 
 pub(crate) const PRIMARY_LANG_LIMIT: usize = 5;
+pub(crate) const FLAT_SCROLL_MAX_H: f32 = 208.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LangPickerMode {
+    Folded,
+    Flat,
+}
 
 pub(crate) type LangClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -41,6 +48,59 @@ pub(crate) fn language_popover(
     footer: Option<LangPickerFooter>,
     cx: &mut Context<OneAsrApp>,
 ) -> Popover {
+    language_popover_with_mode(
+        app,
+        key,
+        avail,
+        current,
+        locked,
+        trigger,
+        on_select,
+        footer,
+        LangPickerMode::Folded,
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn language_popover_flat(
+    app: &OneAsrApp,
+    key: String,
+    avail: AvailableLanguages,
+    current: &str,
+    locked: bool,
+    trigger: impl gpui_kit::component::Selectable + IntoElement + 'static,
+    on_select: impl Fn(&mut OneAsrApp, &'static str, &mut Context<OneAsrApp>) + Copy + 'static,
+    footer: Option<LangPickerFooter>,
+    cx: &mut Context<OneAsrApp>,
+) -> Popover {
+    language_popover_with_mode(
+        app,
+        key,
+        avail,
+        current,
+        locked,
+        trigger,
+        on_select,
+        footer,
+        LangPickerMode::Flat,
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn language_popover_with_mode(
+    app: &OneAsrApp,
+    key: String,
+    avail: AvailableLanguages,
+    current: &str,
+    locked: bool,
+    trigger: impl gpui_kit::component::Selectable + IntoElement + 'static,
+    on_select: impl Fn(&mut OneAsrApp, &'static str, &mut Context<OneAsrApp>) + Copy + 'static,
+    footer: Option<LangPickerFooter>,
+    mode: LangPickerMode,
+    cx: &mut Context<OneAsrApp>,
+) -> Popover {
     let ui = oneasr_core::i18n::ui_lang();
     let (open, expanded) = app.lang_picker_open(&key);
     let (primary, rest) = partition_languages(&avail);
@@ -48,13 +108,19 @@ pub(crate) fn language_popover(
     let rest_count = rest.len();
 
     let mut visible_ids: Vec<&'static str> = Vec::with_capacity(
-        usize::from(avail.supports_auto) + primary.len() + if expanded { rest.len() } else { 0 },
+        usize::from(avail.supports_auto)
+            + primary.len()
+            + if expanded || mode == LangPickerMode::Flat {
+                rest.len()
+            } else {
+                0
+            },
     );
     if avail.supports_auto {
         visible_ids.push(oneasr_core::lang::LANG_AUTO);
     }
     visible_ids.extend(primary);
-    if expanded {
+    if expanded || mode == LangPickerMode::Flat {
         visible_ids.extend(rest);
     }
 
@@ -82,7 +148,9 @@ pub(crate) fn language_popover(
 
     let key_toggle = key.clone();
     let on_toggle: LangClickHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        this.toggle_lang_picker_expanded(&key_toggle, cx);
+        if mode == LangPickerMode::Folded {
+            this.toggle_lang_picker_expanded(&key_toggle, cx);
+        }
     }));
 
     let on_escape = Rc::new(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
@@ -112,10 +180,14 @@ pub(crate) fn language_popover(
             ));
         }
 
-        let list_container: AnyElement = if expanded {
+        let list_container: AnyElement = if expanded || mode == LangPickerMode::Flat {
             div()
                 .id(ElementId::Name(format!("lang-scroll-{key}").into()))
-                .max_h(px(300.0))
+                .max_h(px(if mode == LangPickerMode::Flat {
+                    FLAT_SCROLL_MAX_H
+                } else {
+                    300.0
+                }))
                 .overflow_y_scrollbar()
                 .pr(px(size::SCROLLBAR_GUTTER))
                 .child(list)
@@ -140,7 +212,7 @@ pub(crate) fn language_popover(
             })
             .child(list_container);
 
-        if rest_count > 0 {
+        if rest_count > 0 && mode == LangPickerMode::Folded {
             let toggle = on_toggle.clone();
             let label = if expanded {
                 t(L::LANG_PICKER_LESS).to_owned()
@@ -253,7 +325,14 @@ fn lang_option_row(
         .text_color(if checked { ink.accent_fg } else { ink.fg })
         .hover(|style| style.bg(if checked { ink.accent_soft } else { ink.hover }))
         .on_click(move |ev, window, cx| on_click(ev, window, cx))
-        .child(label.to_owned())
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(label.to_owned()),
+        )
         .when(checked, |this| {
             this.child(Icon::new(IconName::Check).xsmall().text_color(ink.accent))
         })

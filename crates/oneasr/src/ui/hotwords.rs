@@ -536,21 +536,13 @@ fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Any
         )
         .child(
             div()
-                .flex()
-                .flex_col()
-                .gap(px(space::S1))
-                .child(
-                    div()
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.accent_fg)
-                        .child(t(L::HW_MODEL_MISSING)),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.accent_fg)
-                        .child(t(L::HW_MODEL_HINT)),
-                ),
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(fs::BODY))
+                .text_color(ink.accent_fg)
+                .child(t(L::HW_MODEL_MISSING)),
         )
         .child(div().flex_1());
 

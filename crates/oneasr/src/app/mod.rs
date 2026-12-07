@@ -204,6 +204,7 @@ pub(crate) struct OneAsrApp {
     pub(crate) settings_scroll: ScrollHandle,
     pub(crate) models_scroll: ScrollHandle,
     pub(crate) manual_scroll: ScrollHandle,
+    pub(crate) stats_scroll: ScrollHandle,
 
     pub(crate) screen: crate::ui::Screen,
     pub(crate) setup: Option<crate::ui::setup::SetupState>,
@@ -353,6 +354,7 @@ impl OneAsrApp {
             settings_scroll: ScrollHandle::new(),
             models_scroll: ScrollHandle::new(),
             manual_scroll: ScrollHandle::new(),
+            stats_scroll: ScrollHandle::new(),
             screen: crate::ui::Screen::Queue,
             setup: in_setup
                 .then(|| crate::ui::setup::SetupState::from_settings(settings.current())),

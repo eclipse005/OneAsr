@@ -1,14 +1,13 @@
 use gpui_kit::assets::IconName;
 
 use gpui_kit::component::hover_card::HoverCard;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::*;
 use oneasr_core::stats::StatsSummary;
 
 use crate::app::{OneAsrApp, StatsHover};
 use crate::design::motion;
-use crate::design::tokens::{fs, layout, radius, size, space};
+use crate::design::tokens::{fs, layout, radius, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
@@ -42,15 +41,10 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let year = year_of(stats);
     let animate = app.stats_entrance(cx.background_executor().now(), entrance_span());
 
-    let gutter = width.gutter();
-    let right_gutter = gutter.max(size::SCROLLBAR_GUTTER);
-    let inner = div()
+    let body = div()
+        .id("stats-body")
+        .test_support()
         .w_full()
-        .max_w(px(layout::SHELL_PAGE_MAX))
-        .self_center()
-        .pl(px(gutter))
-        .pr(px(right_gutter))
-        .pb(px(gutter))
         .flex()
         .flex_col()
         .gap(px(if compact { space::S3 } else { space::S4 }))
@@ -75,14 +69,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             animate,
         ));
 
-    div()
-        .id("stats-body")
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .overflow_y_scrollbar()
-        .child(inner)
-        .into_any_element()
+    crate::ui::page_scroll("stats-scroll", &app.stats_scroll, width, body)
 }
 
 fn entrance_span() -> std::time::Duration {

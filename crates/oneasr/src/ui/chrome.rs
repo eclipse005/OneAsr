@@ -285,6 +285,7 @@ fn nav_item(
 
     let item = div()
         .id(ElementId::Name(format!("nav-{}", screen.nav_id()).into()))
+        .test_support()
         .relative()
         .h(px(size::NAV_ROW))
         .mb(px(2.0))
@@ -310,40 +311,61 @@ fn nav_item(
             }
         }));
 
-    let item = item
+    let icon = div()
+        .id(ElementId::Name(
+            format!("nav-{}-icon", screen.nav_id()).into(),
+        ))
+        .test_support()
+        .relative()
+        .size(px(size::NAV_ICON))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
         .child(
             Icon::new(screen_icon(screen))
                 .with_size(CompSize::Size(px(size::NAV_ICON)))
                 .text_color(fg),
         )
+        .when(missing_model, |this| {
+            this.child(
+                div()
+                    .id("nav-models-dot")
+                    .test_support()
+                    .absolute()
+                    .top(px(-2.0))
+                    .right(px(-2.0))
+                    .size(px(6.0))
+                    .rounded_full()
+                    .bg(ink.warn),
+            )
+        });
+
+    let item = item
+        .child(icon)
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.go_screen(screen, window, cx);
         }))
-        .when(!compact, |this| this.child(screen.nav_label()))
+        .when(!compact, |this| {
+            this.child(
+                div()
+                    .id(ElementId::Name(
+                        format!("nav-{}-label", screen.nav_id()).into(),
+                    ))
+                    .test_support()
+                    .child(screen.nav_label()),
+            )
+        })
         .when(compact, |this| {
             this.tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tooltip_label.clone()).build(window, cx)
             })
         });
 
-    let item = if active {
+    if active {
         item
     } else {
         item.hover(|s| s.bg(ink.hover))
-    };
-
-    if missing_model {
-        item.child(
-            div()
-                .absolute()
-                .when(compact, |this| this.top(px(8.0)).right(px(8.0)))
-                .when(!compact, |this| this.right(px(space::S2)))
-                .size(px(6.0))
-                .rounded_full()
-                .bg(ink.warn),
-        )
-    } else {
-        item
     }
 }
 

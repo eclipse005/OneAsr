@@ -551,6 +551,20 @@ fn step_head(title: &'static str, hint: &'static str, ink: &Ink) -> Div {
         )
 }
 
+pub(crate) const QUICK_LANGUAGES: [&str; 5] =
+    [oneasr_core::lang::LANG_AUTO, "zh", "en", "ja", "ko"];
+
+pub(crate) fn more_languages() -> oneasr_core::AvailableLanguages {
+    oneasr_core::AvailableLanguages {
+        ids: oneasr_core::lang::ALL_LANGUAGES
+            .iter()
+            .map(|lang| lang.id)
+            .filter(|id| !QUICK_LANGUAGES.contains(id))
+            .collect(),
+        supports_auto: false,
+    }
+}
+
 fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let ui = oneasr_core::i18n::ui_lang();
@@ -563,15 +577,6 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let label = i18n::source_language_label(&current, ui);
     let tip = i18n::queue_language(&label);
 
-    let avail = oneasr_core::AvailableLanguages {
-        ids: oneasr_core::lang::ALL_LANGUAGES
-            .iter()
-            .map(|lang| lang.id)
-            .collect(),
-        supports_auto: true,
-    };
-
-    let quick: [&str; 5] = [oneasr_core::lang::LANG_AUTO, "zh", "en", "ja", "ko"];
     let mut grid = div()
         .w_full()
         .max_w(px(720.0))
@@ -579,11 +584,11 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex_wrap()
         .justify_center()
         .gap(px(space::S3));
-    for id in quick {
+    for id in QUICK_LANGUAGES {
         grid = grid.child(language_choice_card(id, current.as_str(), ui, &ink, cx));
     }
 
-    let native = !quick.contains(&current.as_str());
+    let native = !QUICK_LANGUAGES.contains(&current.as_str());
     let trigger = crate::ui::dropdown_button(
         &ink,
         Button::new("setup-lang")
@@ -594,15 +599,15 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .label(if native {
                 label.clone()
             } else {
-                t(L::SETUP_LANG_MORE).to_owned()
+                t(L::SETUP_LANG_PICK_OTHER).to_owned()
             })
             .accessibility_label(tip.clone())
             .tooltip(tip),
     );
-    let picker = crate::ui::lang_picker::language_popover(
+    let picker = crate::ui::lang_picker::language_popover_flat(
         app,
         "setup".to_owned(),
-        avail,
+        more_languages(),
         &current,
         false,
         trigger,
@@ -625,12 +630,26 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .bg(if native { ink.accent_soft } else { ink.surface })
             .child(
                 div()
-                    .text_size(px(fs::BODY))
-                    .font_weight(FontWeight(500.0))
-                    .text_color(ink.fg)
-                    .child(t(L::SETUP_LANG_MORE)),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(space::S2))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(fs::BODY))
+                            .font_weight(FontWeight(500.0))
+                            .text_color(ink.fg)
+                            .child(t(L::SETUP_LANG_MORE)),
+                    )
+                    .when(native, |this| {
+                        this.child(Icon::new(IconName::Check).small().text_color(ink.accent))
+                    }),
             )
-            .child(div().child(picker)),
+            .child(picker),
     );
 
     div()
@@ -771,6 +790,8 @@ fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 }
 
 const ASR_CARD_W: f32 = 404.0;
+const MODEL_CARD_H: f32 = 148.0;
+const MODEL_OPTIONS_SLOT_H: f32 = 140.0;
 
 fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
@@ -798,7 +819,6 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             | ModelId::QwenAlignUltra
             | ModelId::OmniAsrCtc300M => t(L::SETUP_ASR_17B_DESC),
         };
-        let quant = (selected && base.has_quantized()).then(|| quant_switch(setup, &ink, cx));
         cards = cards.child(model_choice_card(
             base,
             effective,
@@ -806,7 +826,6 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             base == recommended,
             app.model_ready(effective),
             desc,
-            quant,
             ASR_CARD_W,
             &ink,
             OneAsrApp::setup_set_asr,
@@ -896,8 +915,27 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     ),
             )
             .into_any_element()
+    } else if setup.asr_base.has_quantized() {
+        div()
+            .w_full()
+            .max_w(px(820.0))
+            .p(px(space::S4))
+            .rounded(px(radius::CARD))
+            .border_1()
+            .border_color(ink.border)
+            .bg(ink.surface)
+            .child(quant_switch(setup, &ink, cx))
+            .into_any_element()
     } else {
-        div().into_any_element()
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .pt(px(space::S4))
+            .text_size(px(fs::META))
+            .text_color(ink.muted)
+            .child(t(L::SETUP_ASR_NO_OPTIONS))
+            .into_any_element()
     };
 
     div()
@@ -908,7 +946,16 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .gap(px(space::S6))
         .child(step_head(t(L::SETUP_ASR_TITLE), t(L::SETUP_ASR_HINT), &ink))
         .child(cards)
-        .child(options_panel)
+        .child(
+            div()
+                .w_full()
+                .max_w(px(820.0))
+                .h(px(MODEL_OPTIONS_SLOT_H))
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(options_panel),
+        )
         .into_any_element()
 }
 
@@ -919,9 +966,6 @@ fn quant_switch(setup: &SetupState, ink: &Ink, cx: &mut Context<OneAsrApp>) -> A
     let hint = i18n::setup_quant_hint(&i18n::format_size(fp16), &i18n::format_size(int8));
     div()
         .w_full()
-        .pt(px(space::S3))
-        .border_t_1()
-        .border_color(ink.border)
         .flex()
         .items_center()
         .justify_between()
@@ -985,7 +1029,6 @@ fn aligner_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             id == recommended,
             app.model_ready(id),
             desc,
-            None,
             ALIGN_CARD_W,
             &ink,
             OneAsrApp::setup_set_aligner,
@@ -1211,7 +1254,6 @@ fn model_choice_card(
     recommended: bool,
     ready: bool,
     desc: &'static str,
-    footer: Option<AnyElement>,
     width: f32,
     ink: &Ink,
     on_pick: fn(&mut OneAsrApp, ModelId, &mut Context<OneAsrApp>),
@@ -1219,13 +1261,6 @@ fn model_choice_card(
 ) -> AnyElement {
     let label = effective.label(oneasr_core::i18n::ui_lang());
     let size = i18n::format_size(oneasr_core::model::model_total_bytes(effective));
-    let badge = if selected {
-        Some(t(L::SETUP_SELECTED))
-    } else if recommended {
-        Some(t(L::SETUP_RECOMMENDED))
-    } else {
-        None
-    };
     let border = if selected { ink.accent } else { ink.border };
     let bg = if selected {
         ink.accent_soft
@@ -1235,36 +1270,28 @@ fn model_choice_card(
     let id = ElementId::Name(format!("setup-model-{}", base.as_str()).into());
     let aria = format!("{label} · {size}");
 
-    let mut head = div()
-        .id(ElementId::Name(
-            format!("setup-model-head-{}", base.as_str()).into(),
-        ))
-        .flex()
-        .items_center()
-        .justify_end()
-        .gap(px(space::S2))
-        .test_support();
-    let pill = div()
-        .px(px(space::S2))
-        .py(px(space::S1))
-        .rounded(px(radius::PILL))
-        .bg(if selected { ink.accent } else { ink.hover })
-        .text_color(if selected { ink.on_accent } else { ink.muted })
-        .text_size(px(fs::META));
-    head = head.child(match badge {
-        Some(text) => pill.child(text),
-        None => pill.child(" ").invisible(),
-    });
+    let pill = |text: &str, selected: bool| {
+        div()
+            .px(px(space::S2))
+            .py(px(space::S1))
+            .rounded(px(radius::PILL))
+            .bg(if selected { ink.accent } else { ink.hover })
+            .text_color(if selected { ink.on_accent } else { ink.muted })
+            .text_size(px(fs::META))
+            .whitespace_nowrap()
+            .child(text.to_owned())
+    };
 
-    let card = div()
+    div()
         .id(id)
         .test_support()
         .w(px(width))
-        .min_h(px(150.0))
+        .h(px(MODEL_CARD_H))
         .flex()
         .flex_col()
-        .gap(px(space::S3))
-        .p(px(space::S5))
+        .justify_between()
+        .gap(px(space::S2))
+        .p(px(space::S4))
         .rounded(px(radius::PANEL))
         .border_2()
         .border_color(border)
@@ -1282,27 +1309,55 @@ fn model_choice_card(
                 cx.stop_propagation();
             }
         }))
-        .child(head)
         .child(
             div()
-                .text_size(px(fs::CARD_TITLE))
-                .font_weight(FontWeight(600.0))
-                .text_color(ink.fg)
-                .child(label),
-        )
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.muted)
-                .font_features(crate::design::tabular())
-                .child(size),
-        )
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .line_height(crate::design::line_meta())
-                .text_color(ink.muted)
-                .child(desc),
+                .flex()
+                .flex_col()
+                .gap(px(space::S2))
+                .child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("setup-model-head-{}", base.as_str()).into(),
+                        ))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(space::S2))
+                        .test_support()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(fs::CARD_TITLE))
+                                .font_weight(FontWeight(600.0))
+                                .text_color(ink.fg)
+                                .child(label),
+                        )
+                        .child(if selected {
+                            pill(t(L::SETUP_SELECTED), true)
+                        } else if recommended {
+                            pill(t(L::SETUP_RECOMMENDED), false)
+                        } else {
+                            pill(" ", false).invisible()
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.muted)
+                        .font_features(crate::design::tabular())
+                        .child(size),
+                )
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .line_height(crate::design::line_meta())
+                        .text_color(ink.muted)
+                        .child(desc),
+                ),
         )
         .child(
             div()
@@ -1324,12 +1379,8 @@ fn model_choice_card(
                 } else {
                     L::SETUP_NOT_DOWNLOADED
                 })),
-        );
-
-    match footer {
-        Some(footer) => card.child(div().flex_1()).child(footer).into_any_element(),
-        None => card.into_any_element(),
-    }
+        )
+        .into_any_element()
 }
 
 fn download_row(
@@ -1597,18 +1648,17 @@ mod tests {
 
     #[test]
     fn the_language_picker_offers_every_registered_language() {
-        let avail = oneasr_core::AvailableLanguages {
-            ids: oneasr_core::lang::ALL_LANGUAGES
-                .iter()
-                .map(|lang| lang.id)
-                .collect(),
-            supports_auto: true,
-        };
-        assert_eq!(avail.ids.len(), oneasr_core::lang::ALL_LANGUAGES.len());
-        assert_eq!(avail.ids.len(), 39, "注册表 39 种语种");
-        assert!(avail.supports_auto, "首启向导里也要能选自动识别");
+        let more = super::more_languages();
+        assert!(!more.supports_auto, "快捷卡已经提供自动识别");
+        assert_eq!(more.ids.len(), 35, "39 种语种去掉 4 种快捷卡");
+        for id in super::QUICK_LANGUAGES {
+            assert!(!more.ids.contains(&id), "{id} 不该在「更多语言」里重复");
+        }
+        assert_eq!(super::QUICK_LANGUAGES.len(), 5);
+        assert_eq!(oneasr_core::lang::ALL_LANGUAGES.len(), 39);
         for lang in oneasr_core::lang::ALL_LANGUAGES {
-            assert!(avail.ids.contains(&lang.id), "{} 不在可选语种里", lang.id);
+            let covered = super::QUICK_LANGUAGES.contains(&lang.id) || more.ids.contains(&lang.id);
+            assert!(covered, "{} 不在可选语种里", lang.id);
         }
     }
 

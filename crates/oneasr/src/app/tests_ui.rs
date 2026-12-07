@@ -6,7 +6,6 @@ mod tests {
     use gpui_kit::TestAppContext;
 
     use crate::app::{OneAsrApp, pin_test_data_root};
-    use oneasr_core::ModelId;
 
     fn is_cjk(c: char) -> bool {
         matches!(c as u32,
@@ -575,6 +574,7 @@ mod tests {
     #[gpui_kit::test]
     fn setup_third_step_keeps_next_inside_the_default_window(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
+        use oneasr_core::ModelId;
 
         let app = fresh_app(cx);
         cx.update(|cx| {
@@ -589,47 +589,212 @@ mod tests {
         });
         let handle = open_sized_window(cx, &app, 1180.0, 760.0);
 
-        cx.update_window(handle, |_, window, cx| {
-            window.resize(gpui_kit::size(gpui_kit::px(1180.0), gpui_kit::px(760.0)));
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        struct Rect {
+            x: f32,
+            y: f32,
+            w: f32,
+            h: f32,
+        }
+
+        impl Rect {
+            fn of(window: &gpui_kit::Window, id: &'static str) -> Self {
+                let bounds = window.find(id).bounds();
+                Self {
+                    x: f32::from(bounds.origin.x),
+                    y: f32::from(bounds.origin.y),
+                    w: f32::from(bounds.size.width),
+                    h: f32::from(bounds.size.height),
+                }
+            }
+
+            fn same_as(self, other: Self) -> bool {
+                (self.x - other.x).abs() < 0.5
+                    && (self.y - other.y).abs() < 0.5
+                    && (self.w - other.w).abs() < 0.5
+                    && (self.h - other.h).abs() < 0.5
+            }
+        }
+
+        let select = |cx: &mut TestAppContext, base: ModelId, quant: bool| {
+            cx.update(|cx| {
+                app.update(cx, |app, cx| {
+                    app.enter_setup_for_test();
+                    let setup = app.setup.as_mut().expect("向导应在打开状态");
+                    setup.step = crate::ui::setup::SetupStep::AsrModel;
+                    setup.asr_base = base;
+                    setup.asr_quantized = quant;
+                    cx.notify();
+                });
+            });
+        };
+        let measure = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window: &mut gpui_kit::Window, cx| {
+                window.render_frame(cx);
+                let cards: Vec<Rect> = ModelId::ASR_CHOICES
+                    .iter()
+                    .map(|id| match id {
+                        ModelId::Qwen3Asr06B => Rect::of(window, "setup-model-Qwen3-ASR-0.6B-hf"),
+                        ModelId::Qwen3Asr17B => Rect::of(window, "setup-model-Qwen3-ASR-1.7B-hf"),
+                        ModelId::FluidSpeechPro => Rect::of(window, "setup-model-fluid-speech-pro"),
+                        ModelId::SenseVoiceSmall => Rect::of(window, "setup-model-SenseVoiceSmall"),
+                        _ => unreachable!("ASR_CHOICES 之外的模型"),
+                    })
+                    .collect();
+                let next = Rect::of(window, "setup-next");
+                let options: Vec<Rect> =
+                    ["setup-quant", "setup-fluid-native-ts", "setup-fluid-clean"]
+                        .iter()
+                        .filter_map(|id| {
+                            window.try_find(*id).map(|snapshot| {
+                                let bounds = snapshot.bounds();
+                                Rect {
+                                    x: f32::from(bounds.origin.x),
+                                    y: f32::from(bounds.origin.y),
+                                    w: f32::from(bounds.size.width),
+                                    h: f32::from(bounds.size.height),
+                                }
+                            })
+                        })
+                        .collect();
+                (cards, next, options)
+            })
+            .expect("render setup step 3")
+        };
+
+        select(cx, ModelId::Qwen3Asr06B, false);
+        let initial = measure(cx);
+        let (cards, next, options) = &initial;
+        assert!(
+            next.y >= 0.0 && next.y + next.h <= 760.0,
+            "「下一步」必须留在 1180x760 窗口内：{next:?}"
+        );
+        assert!(
+            cards
+                .windows(2)
+                .all(|pair| (pair[0].w - pair[1].w).abs() < 0.5
+                    && (pair[0].h - pair[1].h).abs() < 0.5),
+            "四张 ASR 卡片必须等高且等宽：{cards:?}"
+        );
+        assert!(
+            (cards[0].h - 148.0).abs() < 0.5,
+            "ASR 卡片高度应为固定 148px：{cards:?}"
+        );
+        assert!(
+            options.len() == 1 && options[0].w > 0.0,
+            "Qwen 选中时应显示统一的量化选项区：{options:?}"
+        );
+        let cards_bottom = cards
+            .iter()
+            .map(|r| r.y + r.h)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            options.iter().all(|r| r.y >= cards_bottom - 0.5),
+            "选项区必须在卡片网格下方：cards={cards:?} options={options:?}"
+        );
+
+        for (base, quant) in [
+            (ModelId::Qwen3Asr06B, true),
+            (ModelId::Qwen3Asr17B, false),
+            (ModelId::Qwen3Asr17B, true),
+            (ModelId::FluidSpeechPro, false),
+            (ModelId::SenseVoiceSmall, false),
+        ] {
+            select(cx, base, quant);
+            let (other_cards, other_next, other_options) = measure(cx);
+            assert!(
+                cards
+                    .iter()
+                    .zip(other_cards.iter())
+                    .all(|(before, after)| before.same_as(*after)),
+                "切换模型 / 切换量化后 ASR 卡片发生位移：{base:?} quant={quant} before={cards:?} after={other_cards:?}"
+            );
+            assert!(
+                next.same_as(other_next),
+                "切换模型 / 切换量化后「下一步」发生位移：{base:?} quant={quant}"
+            );
+            let rendered = |cx: &mut TestAppContext, id: &'static str| {
+                cx.update_window(handle, |_, window: &mut gpui_kit::Window, cx| {
+                    window.render_frame(cx);
+                    window.try_find(id).is_some()
+                })
+                .expect("检查选项区")
+            };
+            match base {
+                ModelId::Qwen3Asr06B | ModelId::Qwen3Asr17B => {
+                    assert!(
+                        other_options.iter().any(|r| r.w > 0.0 && r.h > 0.0),
+                        "Qwen 模型必须显示 int8 量化开关：{other_options:?}"
+                    );
+                    assert!(
+                        other_options.iter().all(|r| r.y >= cards_bottom - 0.5),
+                        "量化选项区必须落在卡片网格下方：{other_options:?}"
+                    );
+                    assert!(!rendered(cx, "setup-fluid-native-ts"));
+                    assert!(!rendered(cx, "setup-fluid-clean"));
+                }
+                ModelId::FluidSpeechPro => {
+                    assert!(
+                        other_options.len() == 2,
+                        "Fluid 必须显示两项原生选项：{other_options:?}"
+                    );
+                    assert!(
+                        other_options
+                            .iter()
+                            .all(|r| { r.w > 0.0 && r.y >= cards_bottom - 0.5 }),
+                        "Fluid 选项必须在卡片网格同一行且不移动：{other_options:?}"
+                    );
+                    assert!(!rendered(cx, "setup-quant"));
+                }
+                ModelId::SenseVoiceSmall => {
+                    assert!(
+                        other_options.is_empty(),
+                        "SenseVoice 不应有额外选项：{other_options:?}"
+                    );
+                    assert!(!rendered(cx, "setup-quant"));
+                    assert!(!rendered(cx, "setup-fluid-native-ts"));
+                    assert!(!rendered(cx, "setup-fluid-clean"));
+                }
+                _ => unreachable!("ASR_CHOICES 之外的模型"),
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn aligner_step_cards_have_uniform_fixed_geometry(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use oneasr_core::ModelId;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.enter_setup_for_test();
+                let setup = app.setup.as_mut().expect("向导应在打开状态");
+                setup.step = crate::ui::setup::SetupStep::AlignerModel;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1180.0, 760.0);
+
+        cx.update_window(handle, |_, window: &mut gpui_kit::Window, cx| {
             window.render_frame(cx);
-
-            let next = window.find("setup-next").bounds();
-            let bottom = f32::from(next.origin.y) + f32::from(next.size.height);
-            assert!(
-                bottom <= 760.0,
-                "「下一步」被顶出窗口：bottom={bottom}，bounds={next:?}"
-            );
-            assert!(
-                f32::from(next.origin.y) >= 0.0,
-                "「下一步」跑到窗口上方了：{next:?}"
-            );
-
-            let widths: Vec<f32> = ModelId::ASR_CHOICES
+            let rects: Vec<_> = [ModelId::QwenAlignUltra, ModelId::OmniAsrCtc300M]
                 .iter()
                 .map(|id| {
                     let bounds = window.find(format!("setup-model-{}", id.as_str())).bounds();
-                    f32::from(bounds.size.width)
+                    (f32::from(bounds.size.width), f32::from(bounds.size.height))
                 })
                 .collect();
             assert!(
-                widths
-                    .windows(2)
-                    .all(|pair| (pair[0] - pair[1]).abs() < 0.5),
-                "卡片宽度不一致：{widths:?}"
+                (rects[0].0 - rects[1].0).abs() < 0.5 && (rects[0].1 - rects[1].1).abs() < 0.5,
+                "两张时间轴模型卡片必须等宽等高：{rects:?}"
             );
-
-            let card = window
-                .find(format!("setup-model-{}", ModelId::Qwen3Asr06B.as_str()))
-                .bounds();
-            let quant = window.find("setup-quant").bounds();
             assert!(
-                f32::from(quant.origin.y) >= f32::from(card.origin.y)
-                    && f32::from(quant.origin.y) + f32::from(quant.size.height)
-                        <= f32::from(card.origin.y) + f32::from(card.size.height) + 0.5,
-                "量化开关必须落在 Qwen 卡片里：quant={quant:?} card={card:?}"
+                (rects[0].0 - 322.0).abs() < 0.5 && (rects[0].1 - 148.0).abs() < 0.5,
+                "时间轴模型卡片必须是固定 322x148：{rects:?}"
             );
         })
-        .expect("render setup step 3");
+        .expect("render aligner step");
     }
 
     #[gpui_kit::test]
@@ -1640,6 +1805,59 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn setup_language_picker_opens_directly_without_quick_picks(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.enter_setup_for_test();
+                app.set_lang_picker_open("setup".into(), true, cx);
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1180.0, 760.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("lang-opt-setup-yue").is_some());
+            assert!(window.try_find("lang-opt-setup-nl").is_some());
+            for id in ["auto", "zh", "en", "ja", "ko"] {
+                assert!(
+                    window.try_find(format!("lang-opt-setup-{id}")).is_none(),
+                    "快捷语言 {id} 不该在「更多语言」里重复"
+                );
+            }
+            assert!(window.try_find("lang-picker-toggle").is_none());
+
+            let panel = window.find("lang-panel-setup").bounds();
+            let trigger = window.find("setup-lang").bounds();
+            let footer = window.find("setup-next").bounds();
+            assert!(
+                panel.origin.y > trigger.origin.y,
+                "浮层应打开在触发器下方：panel={panel:?} trigger={trigger:?}"
+            );
+            assert!(
+                panel.bottom() <= footer.bottom(),
+                "浮层不该越过底部操作区：panel={panel:?} footer={footer:?}"
+            );
+        })
+        .expect("render setup lang picker");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.click("lang-opt-setup-yue", cx)
+        })
+        .expect("click yue language option");
+        assert_eq!(
+            cx.update(|cx| app.read(cx).setup.as_ref().map(|s| s.language.clone())),
+            Some("yue".to_owned())
+        );
+        assert_eq!(
+            cx.update(|cx| app.read(cx).lang_picker_open("setup")),
+            (false, false)
+        );
+    }
+
+    #[gpui_kit::test]
     fn lang_picker_opens_collapsed_then_expands_in_place(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
         use oneasr_core::ModelId;
@@ -2111,6 +2329,53 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn stats_body_aligns_with_page_title_at_wide_viewport(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let ledger = dir.join(oneasr_core::stats::LEDGER_FILE);
+        let record = oneasr_core::stats::StatsRecord {
+            v: oneasr_core::stats::LEDGER_VERSION,
+            day: "2026-11-05".to_owned(),
+            media_sec: Some(600.0),
+            process_ms: 60_000,
+            lang: "zh".to_owned(),
+            transcript: true,
+            ok: true,
+            cues: 120,
+        };
+        let line = serde_json::to_string(&record).expect("serialize deterministic stats record");
+        std::fs::write(&ledger, line + "\n").expect("write deterministic stats ledger");
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.stats.reload();
+                app.screen = crate::ui::Screen::Stats;
+                cx.notify();
+            });
+        });
+
+        let handle = open_sized_window(cx, &app, 1920.0, 1032.0);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let title = window.find("page-title").bounds();
+            let body = window.find("stats-body").bounds();
+            let scroll = window.find("stats-scroll").bounds();
+            assert!(
+                (f32::from(body.origin.x) - f32::from(title.origin.x)).abs() <= 1.0,
+                "统计内容左缘应与标题对齐：body={body:?} title={title:?}"
+            );
+            assert!(
+                f32::from(scroll.origin.x) + f32::from(scroll.size.width)
+                    > f32::from(body.origin.x) + f32::from(body.size.width),
+                "统计滚动层应延伸到窗口最右缘，为滚动条留出通道：scroll={scroll:?} body={body:?}"
+            );
+        })
+        .expect("measure wide stats alignment");
+    }
+
+    #[gpui_kit::test]
     fn page_title_shares_one_spine_across_screens(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
 
@@ -2282,6 +2547,67 @@ mod tests {
             );
         })
         .expect("measure expanded sidebar at wide width");
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_missing_model_dot_never_overlaps_models_label(cx: &mut TestAppContext) {
+        use gpui_kit::px;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let _ = std::fs::remove_dir_all(dir.join("models"));
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                cx.notify();
+            });
+        });
+
+        let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let row = window.find("nav-models").bounds();
+            let icon = window.find("nav-models-icon").bounds();
+            let label = window.find("nav-models-label").bounds();
+            let dot = window.find("nav-models-dot").bounds();
+            assert!(
+                dot.right() < label.left(),
+                "缺失红点不能压在「模型」文字上：dot={dot:?}, label={label:?}"
+            );
+            assert!(
+                dot.left() >= row.left()
+                    && dot.right() <= row.right()
+                    && dot.top() >= row.top()
+                    && dot.bottom() <= row.bottom(),
+                "缺失红点应留在模型导航项内：dot={dot:?}, row={row:?}"
+            );
+            assert!(
+                dot.right() <= icon.right() + px(3.0),
+                "缺失红点应贴在图标右上角：dot={dot:?}, icon={icon:?}"
+            );
+        })
+        .expect("measure expanded sidebar dot");
+
+        cx.simulate_window_resize(handle, gpui_kit::size(px(960.0), px(620.0)));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let row = window.find("nav-models").bounds();
+            let icon = window.find("nav-models-icon").bounds();
+            let dot = window.find("nav-models-dot").bounds();
+            assert!(
+                dot.left() >= row.left()
+                    && dot.right() <= row.right()
+                    && dot.top() >= row.top()
+                    && dot.bottom() <= row.bottom(),
+                "紧凑图标轨下的红点应留在导航项内：dot={dot:?}, row={row:?}"
+            );
+            assert!(
+                dot.right() <= icon.right() + px(3.0) && dot.top() <= icon.top() + px(2.0),
+                "紧凑图标轨下红点应锚在图标右上角：dot={dot:?}, icon={icon:?}"
+            );
+        })
+        .expect("measure compact sidebar dot");
     }
 
     #[gpui_kit::test]
