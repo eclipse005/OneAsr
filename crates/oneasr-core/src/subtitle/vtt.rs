@@ -1,8 +1,3 @@
-//! WebVTT 导出。
-//!
-//! 和 SRT 共用同一份句子切分：`WEBVTT` 头 + 点号毫秒时间戳，序号省略。
-//! WebVTT 被浏览器 `<track>`、HLS 字幕与多数网页播放器直接消费。
-
 use crate::subtitle::srt::normalize_cues;
 use crate::timeline::Cue;
 
@@ -58,7 +53,6 @@ mod tests {
 
     #[test]
     fn a_cue_without_text_is_not_emitted() {
-        // WebVTT 规范要求每条 cue 至少一行正文；空 cue 是解析错误，浏览器会整条丢掉。
         let vtt = to_vtt_from_cues(&[cue(1_000, 2_500, " \r\n ")]);
         assert_eq!(vtt, "WEBVTT\n\n", "空 cue 不该落盘：{vtt:?}");
     }

@@ -12,8 +12,6 @@ pub mod color {
         }
     }
 
-    /// 页面底色。与 `SURFACE` 的对比必须 ≥ 1.15：卡片是「浮在底色上」的，
-    /// 以前 1.06 的差让白卡和底几乎同色，只能靠描边硬撑出层次。
     pub const GROUND: Rgba = hex(0xEBF0EF);
 
     pub const SURFACE: Rgba = hex(0xFFFFFF);
@@ -62,11 +60,8 @@ pub mod fs {
 
     pub const PAGE: f32 = 30.0;
 
-    /// 卡片标题：模型名 / 格式名用，区别于统计页大数字 `FIGURE`。
     pub const CARD_TITLE: f32 = 16.0;
 
-    /// 页面标题与空态标题。卡内标题一律用 `CARD_TITLE`，同屏只有页面这一级
-    /// 到 `SECTION`，否则每张卡都在抢页面标题的分量。
     pub const SECTION: f32 = 20.0;
 
     pub const FIGURE: f32 = 28.0;
@@ -75,12 +70,8 @@ pub mod fs {
 
     pub const META: f32 = 12.0;
 
-    /// 长文正文的行高倍数（`BODY × LINE_BODY`）。中日韩没有词间空格，
-    /// 默认行距会让整段读成一片；1.55 是能看清行界的下限。
     pub const LINE_BODY: f32 = 1.55;
 
-    /// 元信息 / 提示文字的行高倍数（`META × LINE_META`）。比正文紧一档，
-    /// 但两条相邻说明仍然分得开。
     pub const LINE_META: f32 = 1.4;
 }
 
@@ -106,20 +97,14 @@ pub mod radius {
 pub mod size {
 
     pub const SIDEBAR: f32 = 96.0;
-    /// 紧凑视口（≤ 1100 px）下的图标轨宽度：释放横向工作区，保留居中图标与悬停提示。
     pub const SIDEBAR_COMPACT: f32 = 56.0;
 
     pub const CONTROL_ROW: f32 = 26.0;
 
-    /// 输入框 / 下拉 / 分段控件的统一高度。开关、步进器、按钮也按这一档对齐：
-    /// 同一行里 32 与 34 并排，视觉上就是一次没对齐的抖动。
     pub const CONTROL_FIELD: f32 = 32.0;
 
     pub const CONTROL_FIELD_INNER: f32 = 28.0;
 
-    /// `gpui_base::Scrollbar` 竖向悬浮滚动条的轨道宽度（`4*2 + 8 = 16px`）。
-    /// 带右对齐计数、徽章或行尾操作按钮的纵向滚动列表必须在右侧留足这一宽度，
-    /// 避免滚动条出现或悬停时遮住行右边框与行尾文字。
     pub const SCROLLBAR_GUTTER: f32 = 16.0;
 
     pub fn sidebar_width(labels: &[&str]) -> f32 {
@@ -149,27 +134,15 @@ pub mod size {
     pub const WINDOW_MIN_H: f32 = 560.0;
 }
 
-/// 连续窗口宽度档位与页面骨架尺寸。
-///
-/// 不引入 fullscreen 布尔态：最大化、半屏和超宽屏都按同一个宽度轴处理。
 pub mod layout {
     pub const COMPACT_MAX: f32 = 1100.0;
-    /// 双栏（列表 + 详情 / 文稿 + 检查器）的起点。
-    ///
-    /// 1440 会在默认窗宽（`size::WINDOW_W`）与这里之间留一段死区：窗口已经
-    /// 足够宽、却既没有详情面板也没有折叠入口，点行等于没有任何反馈。
-    /// 1280 = 列表 520 + 间距 + 详情 360 + 两侧留白，是双栏真正放得下的下限。
     pub const WIDE_MIN: f32 = 1280.0;
     pub const EXTRA_WIDE_MIN: f32 = 1800.0;
 
-    /// 所有页面共用的唯一对齐脊线：切页时标题、页头动作与卡片边缘的
-    /// 左/右坐标不变。正文的阅读行长由各自卡片的 `max_w` 决定。
     pub const SHELL_PAGE_MAX: f32 = 1440.0;
 
     pub const QUEUE_LIST_MIN_W: f32 = 520.0;
     pub const DETAIL_PANEL_W: f32 = 360.0;
-    /// 超宽屏（≥ 1800 px）的详情/检查器面板宽度：1920 px 全屏下把多余的横向空间
-    /// 让给详情，缩短列表与详情之间的扫描距离。
     pub const DETAIL_PANEL_WIDE_W: f32 = 420.0;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,7 +255,6 @@ mod tests {
 
         let r = ratio(c::ACCENT_INK, c::ACCENT_SOFT);
         assert!(r >= 4.5, "ACCENT_INK on ACCENT_SOFT = {r:.2}:1 < 4.5:1");
-        // 选中角标是 `ACCENT` 实底 + 白字，必须独立过 AA（不能用深墨的 ACCENT_INK）。
         let r = ratio(c::SURFACE, c::ACCENT);
         assert!(r >= 4.5, "SURFACE on ACCENT = {r:.2}:1 < 4.5:1");
 

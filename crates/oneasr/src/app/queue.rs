@@ -60,9 +60,6 @@ pub(super) fn snapshot_before_destructive(
         Some(id) => tasks.iter().filter(|t| t.id != id).cloned().collect(),
         None => Vec::new(),
     };
-    // 撤销快照里不能留 `Processing` 或 `Queued`：
-    // 取消是异步收尾的，恢复出「处理中」或「排队中」而 runner 已空闲会导致永久死锁
-    // （TLA+ `QueueRunnerSession::InvNoZombieProcessing` / `InvNoStuckQueuedWhenIdle`）。
     let snapshot: Vec<Task> = tasks
         .iter()
         .cloned()
@@ -467,8 +464,6 @@ impl QueueState {
                 id,
                 path: probe_path,
             });
-            // 新行只在刚加进来的一小段时间里淡入一次（见 `Task::added_at`）。
-            // 从 `index.json` 恢复的行不走这里，所以启动时不会整列闪一下。
             task.added_at = Some(std::time::Instant::now());
             self.tasks.push(task);
             added += 1;
@@ -564,8 +559,6 @@ impl QueueState {
     pub(crate) fn undo_last(&mut self, now: Instant, running_id: Option<&str>) -> AppEffects {
         match self.undo.take_if(|u| u.live(now)) {
             Some(mut state) => {
-                // 保留当前正在执行的那一行，避免撤销把运行中的任务覆盖回 Pending 或凭空抹掉
-                // （TLA+ `QueueRunnerSession::InvRunningTaskStaysProcessing`）。
                 let live_running = running_id.and_then(|rid| self.find_task(rid).cloned());
                 for task in &mut state.tasks {
                     if matches!(task.status, TaskStatus::Processing | TaskStatus::Queued) {
@@ -817,10 +810,6 @@ impl OneAsrApp {
         );
     }
 
-    /// 把失败原因原样复制进剪贴板，并给一条确认提示。
-    ///
-    /// 菜单里的「复制错误信息」用它：原文允许换行，不截断，读屏 / 键盘用户
-    /// 也不必先去点开详情面板。
     pub(crate) fn copy_error(&mut self, message: &str, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(message.to_owned()));
         self.notice = Some(Notice::ok(crate::i18n::t(L::ERROR_COPIED).to_owned()));
@@ -1163,7 +1152,6 @@ mod tests {
         assert!(q.tasks().is_empty());
         assert!(matches!(second.commands.as_slice(), [AppCommand::HaltRun]));
 
-        // 清空包含排队行的队列后，撤销恢复出来的排队行必须回到 Pending，不能滞留在 Queued。
         let mut q2 = QueueState::default();
         let mut queued = task("b.wav");
         queued.status = TaskStatus::Queued;
@@ -1230,8 +1218,6 @@ mod tests {
         ));
     }
 
-    /// 单条删除后的撤销快照不得遗留 `Queued`，运行中撤销不得覆写正在执行的任务，且必须持久化 `index.json`
-    /// （TLA+ `QueueRunnerSession::InvNoStuckQueuedWhenIdle` / `InvRunningTaskStaysProcessing` / `InvDiskIndexSynced`）。
     #[test]
     fn single_remove_undo_sanitizes_queued_preserves_running_and_saves_index() {
         let t0 = Instant::now();
@@ -1245,7 +1231,6 @@ mod tests {
         q.tasks = vec![a, b, c];
 
         let _ = q.remove_task("c.wav", t0);
-        // 模拟 A、B 随后完成且 runner 回到空闲，再点撤销：B 绝不能恢复成悬空的 Queued。
         q.tasks[0].status = TaskStatus::Done;
         q.tasks[1].status = TaskStatus::Done;
         let fx = q.undo_last(t0 + Duration::from_secs(1), None);
@@ -1257,7 +1242,6 @@ mod tests {
             "空闲时撤销不得恢复出悬空 Processing 或 Queued 行"
         );
 
-        // 模拟删掉 B 后启动了 A（A 正在跑），此时撤销必须保留 A 的 Processing 状态。
         let mut q2 = QueueState {
             tasks: vec![task("a.wav"), task("b.wav")],
             ..Default::default()
@@ -1273,7 +1257,6 @@ mod tests {
         assert!(q2.find_task("b.wav").is_some(), "被删的 B 仍应恢复回来");
     }
 
-    /// 移除文稿后的撤销绝不能复活出僵尸 `Processing` 行（TLA+ `InvNoZombieProcessing`）。
     #[test]
     fn remove_transcript_undo_never_resurrects_zombie_processing() {
         let t0 = Instant::now();
@@ -1305,7 +1288,6 @@ mod tests {
         );
     }
 
-    /// 恢复高编号 ID 后新建任务不得撞号（TLA+ `InvNoIdCollision`）。
     #[test]
     fn bump_task_id_counter_prevents_collision_with_restored_ids() {
         crate::app::task::bump_task_id_counter("t900000");

@@ -17,8 +17,6 @@ use oneasr_core::task::{TaskKind, WorkStore};
 use crate::app::Msg;
 use crate::app::task::Task;
 
-/// 队列空多久把显存还回去。以前由界面侧计时，现在归 worker 自己管：
-/// 计时器和「有没有任务」在同一根线程上，天然没有「第 60 秒刚好撞上新任务」的竞态。
 pub const RESIDENT_IDLE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]
@@ -43,8 +41,6 @@ pub struct JobSpec {
 
 impl JobSpec {
     pub fn from_task(job_id: u64, task: &Task, settings: &Settings, cancel: CancelToken) -> Self {
-        // 只认用户挂上去的文稿：`view_script()` 会回落到上一趟的成品，
-        // 拿它当输入就会把「再跑一次」变成「拿自己的字幕去打轴」。
         let kind = match task.script() {
             Some(script) => JobKind::Align {
                 audio: task.path.clone(),
@@ -81,7 +77,6 @@ impl JobSpec {
 #[derive(Debug, Clone)]
 pub enum RunEvent {
     Stage {
-        /// 与界面语言无关的阶段键，来自 `AsrStage::key()`；进度条按它算权重。
         stage: &'static str,
         label: String,
         chunk: Option<(usize, usize)>,
@@ -95,14 +90,12 @@ pub enum RunEvent {
     },
     Done {
         output: Option<PathBuf>,
-        /// 内部时间轴缓存：历史会把它收进历史目录，用户输出目录不写。
         timeline: Option<PathBuf>,
     },
     Failed {
         message: String,
         cancelled: bool,
     },
-    /// 不影响任务成败的一条状态提示（例如显卡出错后改用 CPU 重跑）。
     Notice {
         text: String,
     },
@@ -110,15 +103,8 @@ pub enum RunEvent {
 
 #[derive(Debug, Clone)]
 pub enum WorkerMsg {
-    Job {
-        job_id: u64,
-        event: RunEvent,
-    },
-    Resident {
-        asr: bool,
-        aligner: bool,
-    },
-    /// 引擎线程没了。以前是 `ServeExited`，现在只有线程意外死掉才会来。
+    Job { job_id: u64, event: RunEvent },
+    Resident { asr: bool, aligner: bool },
     Exited,
 }
 
@@ -136,10 +122,6 @@ enum WorkerCmd {
     Shutdown,
 }
 
-/// 引擎执行器。
-///
-/// 故意不要求 `Send`：`ResidentProvider` 是 `Rc` + `RefCell`，它从创建到释放
-/// 全程只活在 `oneasr-worker` 那根线程的栈里，永远不跨线程。
 pub(crate) trait JobExecutor {
     fn run_job(&mut self, job: JobSpec, emit: &mut (dyn FnMut(RunEvent) + Send));
     fn release(&mut self);
@@ -149,9 +131,7 @@ pub(crate) trait JobExecutor {
 
 struct CoreExecutor {
     tx: Sender<Msg>,
-    /// 「常驻模型」开启时的 provider：模型留在显存里跨任务复用，并上报驻留状态。
     resident: Option<(ResidentFingerprint, Rc<ResidentProvider>)>,
-    /// 「常驻模型」关闭时的 provider：不持有模型，装载的引擎在各自阶段结束时就释放。
     transient: Option<(ResidentFingerprint, Rc<LocalEngineProvider>)>,
 }
 
@@ -212,7 +192,6 @@ impl JobExecutor for CoreExecutor {
                 return;
             }
         };
-        // 用户勾了 JSON 才在输出目录写 timeline；内部缓存始终写一份给历史用。
         let timeline_cache = data_root
             .join("tasks")
             .join(".timeline")
@@ -226,7 +205,6 @@ impl JobExecutor for CoreExecutor {
         let media_name = file_name(&source);
         let settings = &job.settings;
         let mut clock = StageClock::new();
-        // 上一趟的 trace 尾巴不能漏进这一份任务日志。
         let _ = oneasr_core::take_trace();
         let mut journal = begin_task_journal(&job);
         let result = run_with_cpu_fallback(settings, emit, |settings, emit| {
@@ -289,8 +267,6 @@ impl JobExecutor for CoreExecutor {
                 }
             }
         });
-        // 管线自己的记录（分块计划、每块 span）：发布版 GUI 没有 stderr，
-        // 「完成了但内容缺失」时这是唯一能看的现场。
         record_pipeline_trace(&mut journal);
 
         let work = WorkStore::inspect(&data_root, &source, job.task_kind(), settings);
@@ -360,7 +336,6 @@ impl JobExecutor for CoreExecutor {
             (Some((current, _)), None) => !settings.resident_models || *current != fingerprint,
             (None, Some((current, _))) => settings.resident_models || *current != fingerprint,
             (None, None) => false,
-            // 两个缓存不该同时存在；出现就重建，回到单一状态。
             _ => true,
         };
         if stale {
@@ -379,13 +354,6 @@ impl JobExecutor for CoreExecutor {
     }
 }
 
-/// 显卡出错（设备丢失或显存不足，返回错误或引擎线程 panic）时整趟改用 CPU 重跑一次。
-///
-/// 以前这条路只有 CLI 走：GUI 把 provider 自己传进来，于是绕开了 core 的重试，
-/// GPU 真的掉设备时任务直接判失败——而 GUI 才是用户实际在用的那个前端。
-/// 重跑之前必须说一声，否则用户只会看到任务忽然变慢一倍。
-///
-/// 只在 `backend = auto` 时才会真的重跑，判定在 `oneasr_core::retry_on_cpu` 里。
 fn run_with_cpu_fallback<T>(
     settings: &Settings,
     emit: &mut (dyn FnMut(RunEvent) + Send),
@@ -409,9 +377,6 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// 任务日志的短上下文：出了事先看这几行（来源文件、模型、后端）。
-///
-/// 不放媒体目录与模型目录：这份日志会被用户贴进公开 issue。
 fn begin_task_journal(job: &JobSpec) -> Option<crate::crashlog::TaskJournal> {
     let settings = &job.settings;
     let kind = match job.kind {
@@ -439,7 +404,6 @@ fn begin_task_journal(job: &JobSpec) -> Option<crate::crashlog::TaskJournal> {
     }
 }
 
-/// 把管线自己记下的行写进任务日志。
 fn record_pipeline_trace(journal: &mut Option<crate::crashlog::TaskJournal>) {
     let lines = oneasr_core::take_trace();
     if lines.is_empty() {
@@ -458,7 +422,6 @@ fn record_pipeline_trace(journal: &mut Option<crate::crashlog::TaskJournal>) {
     }
 }
 
-/// 失败时并入错误日志的摘要：阶段耗时加最后一条错误。
 fn failure_summary(job_id: u64, error: &AsrError, timing: &TaskTiming) -> String {
     let stages = timing
         .stages
@@ -492,8 +455,6 @@ fn timing_events(timing: &TaskTiming) -> Vec<RunEvent> {
     events
 }
 
-/// macOS 上常驻线程要自己兜 autorelease pool：Metal 每帧产生的对象只有池子弹栈才回收，
-/// 短命 CLI 进程无所谓，常驻 GUI 里连跑几十个文件会静默涨到 OOM。CI 查不出来。
 #[cfg(target_os = "macos")]
 fn with_autorelease_pool<R>(f: impl FnOnce() -> R) -> R {
     unsafe extern "C" {
@@ -538,7 +499,6 @@ impl WorkerHandle {
         let join = thread::Builder::new()
             .name("oneasr-worker".into())
             .spawn(move || {
-                // 先建哨兵：`make()` 自己 panic 时也得告诉界面，否则队列会永远停在「进行中」。
                 let _guard = ExitGuard(tx.clone());
                 let mut executor = make();
                 worker_loop(&cmd_rx, &tx, idle, &mut executor);
@@ -583,7 +543,6 @@ impl WorkerHandle {
     }
 }
 
-/// 线程无论正常退出还是 panic 展开，都要告诉界面一声，否则界面会永远停在「进行中」。
 struct ExitGuard(Sender<Msg>);
 
 impl Drop for ExitGuard {
@@ -815,8 +774,6 @@ mod tests {
 
     #[test]
     fn an_explicit_gpu_backend_is_not_rerun_on_cpu() {
-        // 显式选了 GPU 就是要 GPU。悄悄改成 CPU 会把一次明确的配置失败
-        // 变成一条跑了半小时才发现的慢任务。
         let settings = Settings {
             backend: "gpu".into(),
             ..Settings::default()
@@ -835,8 +792,6 @@ mod tests {
         assert!(events.is_empty(), "也不该报「改用 CPU」，实际：{events:?}");
     }
 
-    /// 关掉「常驻模型」时，执行器不能留下会跨任务复用的 provider：
-    /// 否则任务中途装载的引擎会被当成就绪状态上报，底栏出现并不存在的「驻留」。
     #[test]
     fn resident_switch_off_keeps_no_cached_provider() {
         let (tx, _rx) = mpsc::channel();

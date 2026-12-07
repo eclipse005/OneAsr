@@ -2,11 +2,6 @@ use oneasr_core::asr::CancelToken;
 
 use crate::app::worker::RunEvent;
 
-/// 谁在跑。
-///
-/// 以前这件事由子进程的生命周期保证：`kill()` 之后旧进程不可能再发事件。
-/// 改成进程内执行以后，取消只是置一个原子位，任务还要再跑一会儿才收尾，
-/// 这段时间里下一条任务已经可能起来了——所以执行位必须自己守住。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum JobState {
     #[default]
@@ -26,18 +21,11 @@ pub struct StartedJob {
     pub cancel: CancelToken,
 }
 
-/// `on_job_event` 的裁定：只有这两种才允许落到任务行上。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EventDecision {
-    /// 过期任务的事件，或者当前根本没在跑——直接丢。
     Ignore,
-    Progress {
-        task_id: String,
-    },
-    /// 终态事件，执行位已归还。
-    Finished {
-        task_id: String,
-    },
+    Progress { task_id: String },
+    Finished { task_id: String },
 }
 
 #[derive(Debug, Default)]
@@ -71,7 +59,6 @@ impl JobSession {
         }
     }
 
-    /// 只有 Idle 时才放行；Running / Cancelling 下一律返回 None，从根上杜绝抢跑。
     pub fn try_start(&mut self, task_id: impl Into<String>) -> Option<StartedJob> {
         if !self.is_idle() {
             return None;
@@ -87,7 +74,6 @@ impl JobSession {
         Some(StartedJob { job_id, cancel })
     }
 
-    /// 只置取消位并把状态切到 `Cancelling`，不阻塞调用方，也不释放执行位。
     pub fn request_cancel(&mut self) -> bool {
         match &self.state {
             JobState::Running { job_id, task_id } => {
@@ -104,7 +90,6 @@ impl JobSession {
         }
     }
 
-    /// 事件判别的唯一入口：先比 `job_id`，再决定是进度还是终态。
     pub fn on_job_event(&mut self, job_id: u64, event: &RunEvent) -> EventDecision {
         let (active, task_id) = match &self.state {
             JobState::Idle => return EventDecision::Ignore,
@@ -123,7 +108,6 @@ impl JobSession {
         EventDecision::Progress { task_id }
     }
 
-    /// 引擎线程没了，执行位跟着作废。
     pub fn reset(&mut self) {
         self.state = JobState::Idle;
         self.cancel = None;

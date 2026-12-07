@@ -2004,8 +2004,6 @@ fn a_leading_punctuation_does_not_pull_the_cue_early() {
     );
 }
 
-/// issue #25 的实际形状：中文访谈里「？」后的短回答已经是独立句界。
-/// 即使回答只有 1–6 字，也不能被可读性合并粘回提问。
 #[test]
 fn chinese_short_answer_after_question_stays_a_separate_cue() {
     let words = vec![
@@ -2040,7 +2038,6 @@ fn chinese_short_answer_after_question_stays_a_separate_cue() {
     assert_eq!(hard.final_decision, BoundaryDecisionKind::HardSplit);
 }
 
-/// 反向同样成立：短问句也不能粘到后面长回答的开头。
 #[test]
 fn chinese_short_question_does_not_glue_to_long_answer() {
     let words = vec![

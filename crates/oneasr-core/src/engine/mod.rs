@@ -62,11 +62,6 @@ pub fn is_device_lost(message: &str) -> bool {
     NEEDLES.iter().any(|needle| lower.contains(needle))
 }
 
-/// 显存不够（或驱动在分配时失败）的报错。
-///
-/// 与 [`is_device_lost`] 分开：两者的用户含义不同——设备丢失是驱动被重置，显存
-/// 不够是这张卡装不下当前模型。降级动作一样，但判定各留一份，别把两种故障揉成
-/// 一个模糊的“GPU 出错”。
 pub fn is_out_of_device_memory(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     const NEEDLES: [&str; 9] = [
@@ -92,9 +87,6 @@ pub struct TranscribeRequest<'a> {
     pub context: Option<&'a str>,
 }
 
-/// 一次转写的结果。
-///
-/// 只管 `PartialEq`，不管 `Eq`：词级时间轴是 `f64` 秒数，浮点没有全序等式。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Transcript {
     pub text: String,
@@ -103,17 +95,8 @@ pub struct Transcript {
 
     pub stop_reason: StopReason,
 
-    /// 模型自己交出的词级时间轴（相对本段音频起点的秒数）。
-    ///
-    /// 只有自带时间轴的模型（Fluid Speech Pro）会填；Qwen 这类没有原生时间轴的
-    /// 模型始终是 `None`，时间轴仍由外挂对齐模型产出。
     pub words: Option<Vec<AlignedToken>>,
 
-    /// 模型在本段检测到的语种（归一后的 key，如 `"ja"`）。
-    ///
-    /// 仅当模型具备 `LanguageCapability::reports_language` 时才有值：Qwen3-ASR
-    /// 不给 `language` 时会自己检测并回报，管线靠它给下游对齐模型补语种提示；
-    /// Fluid 不回报，所以它恒为 `None`。
     pub detected_language: Option<String>,
 }
 
@@ -149,19 +132,12 @@ pub struct AlignedToken {
     pub end_sec: f64,
 }
 
-/// 一次列表解码的逐段回调与取消。
-///
-/// `on_item` 在每段定稿时调用一次（完成序，不是输入序），失败也回调；它跑在引擎
-/// 的锁里，只适合记事件、落盘，不要回头再调同一个引擎实例。`should_stop` 在两次
-/// 解码步之间被问一次，`true` 表示放弃没跑完的段。
 pub struct BatchHooks<'a> {
-    /// 同时解码几段（`1` = 逐段）。
     pub width: usize,
     pub on_item: &'a mut (dyn FnMut(usize, &Result<Transcript, EngineError>) + 'a),
     pub should_stop: &'a (dyn Fn() -> bool + 'a),
 }
 
-/// 被取消的段用这个错误回来；调用方通常靠自己的取消标记判断，不必看字符串。
 pub fn cancelled() -> EngineError {
     EngineError::new("cancelled")
 }
@@ -169,9 +145,6 @@ pub fn cancelled() -> EngineError {
 pub trait AsrEngine {
     fn transcribe(&self, req: TranscribeRequest<'_>) -> Result<Transcript, EngineError>;
 
-    /// 一次解码多段，逐段返回，顺序与 `items` 一致；带逐段回调与取消。
-    ///
-    /// 默认实现逐段解码、每段回调一次；取消后没跑完的段返回 [`cancelled`]。
     fn transcribe_batch_with(
         &self,
         items: &[TranscribeRequest<'_>],
@@ -304,7 +277,6 @@ mod tests {
 
     #[test]
     fn device_loss_and_vram_exhaustion_stay_distinct() {
-        // 两者动作一样、含义不同；不要把一种报错当成另一种，否则日志会误导排查方向。
         assert!(!is_out_of_device_memory("Parent device is lost"));
         assert!(!is_device_lost("CUDA_ERROR_OUT_OF_MEMORY"));
         assert!(

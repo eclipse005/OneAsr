@@ -238,9 +238,6 @@ fn explicit_data_dir() -> Option<PathBuf> {
 }
 
 pub fn data_root() -> &'static Result<DataRoot, DataRootError> {
-    // 显式覆写始终优先于延迟探测的默认根：即使其它并行单测更早调用了
-    // `Settings::default()` 初始化 `ROOT`，测试入口调用 `set_data_root_override`
-    // 后仍必须立刻接管，绝不能静默落回仓库根目录污染真实配置与队列。
     if let Some(root) = DATA_ROOT_OVERRIDE.get() {
         return root;
     }

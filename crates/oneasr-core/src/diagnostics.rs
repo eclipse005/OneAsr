@@ -33,10 +33,6 @@ pub(crate) fn trace_log(msg: impl AsRef<str>) {
     }
 }
 
-/// 取走上一次调用以来记下的行。
-///
-/// GUI worker 在管线前后各取一次：发布版 GUI 没有 stderr，任务日志里的
-/// 「分块计划 / 每块 span」只能靠这条环。
 pub fn take_trace() -> Vec<String> {
     match TRACE.lock() {
         Ok(mut lines) => std::mem::take(&mut *lines),

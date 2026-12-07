@@ -1081,7 +1081,6 @@ mod tests {
         s.set_default_group(Some(&id));
         s.set_default_group_enabled(true, Some(&id));
 
-        // 纯对齐模型与 CTC 都不接热词：语种明明是中文也不能给。
         for asr in [ModelId::QwenAlignUltra, ModelId::OmniAsrCtc300M] {
             assert!(!asr.supports_hotwords("zh"), "{asr:?}");
             assert_eq!(

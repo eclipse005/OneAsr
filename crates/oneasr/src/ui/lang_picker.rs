@@ -1,6 +1,3 @@
-//! 可展开的语言选择浮层：默认只展示前 5 种主语言（若支持自动检测则置顶），
-//! 其余语言折叠在「更多 (+N)」里，点开后就地展开并在固定高度内滚动，不会撑出窗口。
-
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -16,12 +13,10 @@ use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
 
-/// 折叠态默认展示的主语言数量：既覆盖高频语种，又保持浮层克制紧凑。
 pub(crate) const PRIMARY_LANG_LIMIT: usize = 5;
 
 pub(crate) type LangClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// 将当前模型支持的语种拆成「默认展示的前 5 项」与「收进更多的其余项」。
 pub(crate) fn partition_languages(
     avail: &AvailableLanguages,
 ) -> (Vec<&'static str>, Vec<&'static str>) {

@@ -197,7 +197,6 @@ pub fn model_incomplete(role: Str, missing: &str, dir: &str) -> String {
     }
 }
 
-/// 当前模型组合不支持这一行的语种（开跑前的门禁说清是哪个模型）。
 pub fn language_not_supported_by_model(language: &str, model: &str) -> String {
     match ui_lang() {
         UiLang::Zh => {
@@ -264,7 +263,6 @@ pub fn file_absent(name: &str) -> String {
     }
 }
 
-/// 目录里一个 `.nemo` 权重都没有：Fluid Speech Pro 的单文件模型没放进来。
 pub fn nemo_weight_missing(dir: &std::path::Path) -> String {
     match ui_lang() {
         UiLang::Zh => format!(
@@ -278,7 +276,6 @@ pub fn nemo_weight_missing(dir: &std::path::Path) -> String {
     }
 }
 
-/// 同一个目录里放了多个 `.nemo`：猜哪个都是错的，让人自己选。
 pub fn nemo_weight_ambiguous(dir: &std::path::Path, names: &[std::path::PathBuf]) -> String {
     let listed: Vec<String> = names
         .iter()
@@ -479,7 +476,6 @@ pub fn dl_sha256_reset() -> String {
     }
 }
 
-/// 内部错误：把一个非对齐模型配成了对齐器。正常流程碰不到，碰到就说明分派错了。
 pub fn not_an_asr_model(name: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("「{name}」不是语音识别模型"),

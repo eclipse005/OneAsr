@@ -42,18 +42,9 @@ pub fn open_url(url: &str) -> Result<(), String> {
     }
 }
 
-/// URL 的打开方式。
-///
-/// Windows 不能走 `explorer "<url>"` 这条命令行：explorer.exe 解析参数时按
-/// MAX_PATH（259）截断，而 issue URL 是 percent-encoded 的长串（预算 1800），
-/// 截断点常落在 `%XX` 的 `%` 后面，GitHub 收到畸形查询串直接回 400。
-/// 其余平台把 URL 作为**独立的进程参数**交给 `open` / `xdg-open`，不经 shell
-/// 解释，`&` `=` `?` 与 `%XX` 都原样到达。
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum UrlPlan {
-    /// 交给 Shell（Windows 上是 `ShellExecuteW`），URL 不经过命令行。
     Shell(String),
-    /// 依次尝试的命令行，每个元素是一整个 argv。
     Command(Vec<Vec<OsString>>),
 }
 
@@ -66,10 +57,6 @@ fn url_open_plan(platform: Platform, url: &str) -> UrlPlan {
     }
 }
 
-/// Windows：把 URL 原样交给 Shell。`ShellExecuteW` 直接收宽字符指针，
-/// 不经过 `CreateProcess` 的命令行解析（gpui 平台后端的 `open_target` 也是这一个
-/// 调用）；`INTERNET_MAX_URL_LENGTH`（2083）也在 [`crate::feedback`] 的
-/// `URL_BUDGET`（1800）之上。
 #[cfg(windows)]
 fn shell_execute(url: &str) -> Result<(), String> {
     use windows::Win32::UI::Shell::ShellExecuteW;
@@ -86,7 +73,6 @@ fn shell_execute(url: &str) -> Result<(), String> {
             SW_SHOWNORMAL,
         )
     };
-    // 返回值 <= 32 才是错误码，成功时是大于 32 的 HINSTANCE。
     if opened.0 as isize <= 32 {
         Err(open_failed(&std::io::Error::last_os_error()))
     } else {
@@ -94,8 +80,6 @@ fn shell_execute(url: &str) -> Result<(), String> {
     }
 }
 
-/// 非 Windows 不会走到这里（[`url_open_plan`] 只在 Windows 上给 `Shell`）。
-/// 保留一个真实实现而不是 `unreachable!()`：万一被走到，按平台惯例打开比崩掉有用。
 #[cfg(not(windows))]
 fn shell_execute(url: &str) -> Result<(), String> {
     launch(open_target_plan(host(), OsStr::new(url)), open_failed)
@@ -108,7 +92,6 @@ enum Platform {
     Linux,
 }
 
-// cfg! 是编译期常量，三个变体都真的被构造过，`-D warnings` 下不会报 dead_code。
 fn host() -> Platform {
     if cfg!(windows) {
         Platform::Windows
@@ -125,7 +108,6 @@ fn reveal_plan(platform: Platform, file: &Path) -> Vec<Vec<OsString>> {
             "explorer",
             [format!("/select,\"{}\"", file.display()).into()],
         )],
-        // `open -R` 选中文件本身；Finder 不认就退回打开所在目录。
         Platform::MacOs => {
             let mut plan = vec![command(
                 "/usr/bin/open",
@@ -136,7 +118,6 @@ fn reveal_plan(platform: Platform, file: &Path) -> Vec<Vec<OsString>> {
             }
             plan
         }
-        // Linux 没有可移植的「选中」，打开目录即可。
         Platform::Linux => match parent_dir(file) {
             Some(parent) => open_dir_plan(Platform::Linux, &parent),
             None => Vec::new(),
@@ -190,7 +171,6 @@ fn launch(mut plan: Vec<Vec<OsString>>, fail: fn(&std::io::Error) -> String) -> 
             watch(child, first, plan, fail);
             Ok(())
         }
-        // 只有「没这个命令」值得换下一个候选。
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if plan.is_empty() {
                 Err(fail(&e))
@@ -224,7 +204,6 @@ fn watch(
     _rest: Vec<Vec<OsString>>,
     _fail: fn(&std::io::Error) -> String,
 ) {
-    // explorer.exe 成功也返回 1，退出码在这里没有含义。
     drop(child);
 }
 
@@ -411,9 +390,6 @@ mod tests {
         );
     }
 
-    /// Windows 上的 URL 不能走 `explorer` 的命令行：explorer.exe 在 MAX_PATH
-    /// （259）处截断参数，percent-encoded 的 issue URL 会被切在 `%XX` 中间
-    /// （GitHub 回 400）。这里断言 Windows 的计划里**根本没有命令行**。
     #[test]
     fn windows_hands_long_urls_to_the_shell_not_to_explorer() {
         let url = long_url();
@@ -429,8 +405,6 @@ mod tests {
         );
     }
 
-    /// macOS / Linux 把 URL 当成**一个**进程参数传下去：不经 shell 解释，
-    /// `&`、`=`、`?` 和 `%XX` 都原样到达，也不会被命令行截断。
     #[test]
     fn macos_and_linux_pass_the_whole_url_as_a_single_argument() {
         let url = long_url();
@@ -454,7 +428,6 @@ mod tests {
         }
     }
 
-    /// 1800 字符的 issue 风格 URL：尾部是 `%XX` 转义，专门用来抓「切在 `%` 后」。
     fn long_url() -> String {
         let mut url = String::from("https://github.com/eclipse005/OneAsr/issues/new?title=t&body=");
         while url.len() < 1800 {

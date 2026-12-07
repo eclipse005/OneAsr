@@ -56,8 +56,6 @@ pub(super) fn write_words_json(
             })
         })
         .collect();
-    // `unit` / `note` 说明这批时间轴是谁产的：模型自己报的词边界，还是外挂
-    // 对齐器的 token 边界。两者的粒度不同，下游拿它决定怎么切字幕。
     let (unit, note) = if native_asr_timestamps {
         (
             "asr_word",

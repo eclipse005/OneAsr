@@ -40,12 +40,6 @@ pub fn titlebar(cx: &App) -> impl IntoElement {
 }
 
 fn product_mark(ink: &Ink) -> Div {
-    // 与 `scripts/gen-app-icon.py` 同一个字形：竖笔 + 顶部旗 + 底部横线
-    // （256 canvas 上的 x 38..212 / y 40..204）。
-    //
-    // 容器取**字形自己的包围盒**，不留 256 canvas 的空白：以前容器是 20×20、
-    // 图形只占 14×13.6 且偏左上，在标题栏里看着像一枚没读完的小角标。
-    // 现在高 18px、宽约 19px，与 14px 字重 600 的「OneAsr」同一条光学中线。
     const H: f32 = 18.0;
     const K: f32 = H / 164.0;
     const W: f32 = 174.0 * K;
@@ -119,7 +113,6 @@ pub fn sidebar(
         .border_t_1()
         .border_color(ink.border);
 
-    // 紧凑视口自动收拢为 56 px 图标轨，其它档位按实际显示的导航标签算宽度。
     let labels: Vec<&str> = TOP
         .iter()
         .chain(BOTTOM.iter())
@@ -148,18 +141,14 @@ pub fn sidebar(
         .child(div().h(px(space::S3)))
 }
 
-/// 导航行的 `(y, height)`；由 `on_children_prepainted` 量出，只作为药丸插值输入。
 type NavRow = (f32, f32);
 
-/// 一组导航项的跨帧几何与弹簧状态：与 `segmented.rs` 同构，
-/// 测量结果跨帧持久，静止时不排帧，只在滑行或几何变化时补帧。
 struct NavGroupState {
     rows: Rc<RefCell<Vec<NavRow>>>,
     pos: motion::Spring,
     selected: Option<usize>,
 }
 
-/// 魔法药丸在相邻两项之间纵向插值；坐标系是所在 nav 组容器的内缘。
 pub(crate) fn nav_pill_rect(rows: &[(f32, f32)], origin_y: f32, pos: f32) -> Option<(f32, f32)> {
     let last = rows.len().checked_sub(1)?;
     let pos = pos.clamp(0.0, last as f32);
@@ -173,9 +162,6 @@ pub(crate) fn nav_pill_rect(rows: &[(f32, f32)], origin_y: f32, pos: f32) -> Opt
     Some((y + (to_y - y) * t, h + (to_h - h) * t))
 }
 
-/// 渲染一组导航项与它的滑移选中胶囊：
-/// 胶囊画在文字/图标**之下**（先挂 `pill`，后挂 `rows_col`），`on_children_prepainted`
-/// 只挂在 `rows_col` 上，因此测量结果里只有导航行、不含胶囊自身。
 fn nav_group(
     key: &'static str,
     screens: &[Screen],
@@ -361,18 +347,8 @@ fn nav_item(
     }
 }
 
-/// 导航行的常驻边框宽度（`border(px(NAV_ROW_BORDER))`）。选中底色层是绝对定位的，
-/// 它的包含块是行的内边距盒（边框以内），所以要把这个宽度反向外扩出去，
-/// 底色才和整行同尺寸（也就是改动前 `bg` 直接画在整行上的样子）。
 const NAV_ROW_BORDER: f32 = 1.0;
 
-/// 导航项选中底色的动画 ID：只有选中项返回 `Some`，未选中项返回 `None` ——
-/// 调用方据此决定挂不挂 `with_animation`。
-///
-/// 动画 ID 必须带上选中态（`-on`）：gpui 的 `AnimationElement` 用元素 ID 记起始
-/// 时间（`gpui-pre/src/elements/animation.rs` 的 `AnimationState::start`），同一个 ID
-/// 只在挂载时播一次。未选中时不挂、选中时换到 `-on`，它就会在每次激活时重新挂载，
-/// 从 0 播一遍。
 fn nav_anim_spec(active: bool, nav_id: &str) -> Option<String> {
     active.then(|| format!("nav-{nav_id}-on"))
 }
@@ -390,8 +366,6 @@ pub fn status_bar(
     );
     let bar = StatusBar::new().left(engines(app, &ink, compact, cx));
 
-    // 先取得退场状态：进入批次进度条前清空旧通知的 Presence，
-    // 防止跑完退出批次时把跑前早已过期的旧通知闪出来淡出（TLA+ `InvNoStalePresenceFlash`）。
     let presence = window.use_keyed_state(ElementId::Name("status-presence".into()), cx, |_, _| {
         crate::design::motion::Presence::<StatusMessage>::new()
     });
@@ -401,7 +375,6 @@ pub fn status_bar(
             presence.update(None, now, std::time::Duration::ZERO)
         });
         let running = crate::i18n::status_running(current, total);
-        // 批次比例 = (已完成条数 + 当前条比例) / 总数。
         let fraction = app.displayed_fraction(cx).map(|part| {
             let completed = current.saturating_sub(1);
             let safe_total = total.max(1) as f32;
@@ -411,8 +384,6 @@ pub fn status_bar(
             Some(remaining) => format!("{running} · {}", crate::i18n::remaining(remaining)),
             None => running.clone(),
         };
-        // 进度条与它外面那一行是两个相邻的元素，ElementId 不能重名：
-        // 重名时 gpui 把它们当成同一个 stateful 节点，子树的焦点/悬停状态会串。
         let mut progress = Progress::new("status-run-progress")
             .w(px(96.))
             .accessibility_label(running.clone());
@@ -441,12 +412,6 @@ pub fn status_bar(
 
     let undo = app.undo_live();
 
-    // 右侧是**两个槽**，谁都不许把谁挤掉：
-    //   A. 未保存：只要还有脏的页面/文稿就常驻，配一个「去处理」；
-    //   B. 撤销 / 通知：瞬时的，带退场。
-    //
-    // 以前它们抢同一个槽，优先级压成「撤销 > 未保存 > 通知」，于是一条告警
-    // 通知就能把未保存提示顶掉 —— 用户眼睁睁看着脏态消失，其实哪儿也没存。
     let lang = app.ui_lang();
     let dirty = app.dirty_hint_text(lang);
 
@@ -480,7 +445,6 @@ pub fn status_bar(
         })
     };
 
-    // 退场：消息被清掉之后还要再画 DUR_EXIT 那么久，所以上一帧的那条存在窗口里。
     presence.update(cx, |presence, _| {
         presence.update(message, now, motion::exit_hold())
     });
@@ -492,16 +456,12 @@ pub fn status_bar(
             presence.opacity(now),
         )
     };
-    // 退场期间要连续帧；在场/空闲时一帧都不排（那两种状态由 `with_animation` 管）。
     if exiting {
         window.request_animation_frame();
     }
 
-    // 槽 A：未保存胶囊。它不参与「谁显示」的竞争，所以不走 `Presence`。
     let dirty_slot: Option<AnyElement> = dirty.map(|hint| dirty_pill(hint, lang, &ink, cx));
 
-    // 槽 B：撤销 / 通知。两条都没有时空闲回落队列摘要 —— 那份摘要不是通知，
-    // 没有退场，也不该被 `Presence` 留成一条正在消失的旧消息。
     let idle = shown.is_none();
     let text = match &shown {
         Some(message) => message.text.clone(),
@@ -519,8 +479,6 @@ pub fn status_bar(
                 .aria_label(message.text.clone())
                 .accessibility_id("status-bar");
             if exiting {
-                // 退场不能交给 `with_animation`：它按元素 ID 记起始时刻，而消息
-                // 清掉时这一段已经换了身份。透明度按 `Presence` 的时间采样给。
                 row.opacity(opacity).into_any_element()
             } else {
                 let (anim_id, duration) = status_anim_spec(undo.is_some(), app.notice.as_ref());
@@ -552,10 +510,7 @@ pub fn status_bar(
             .into_any_element(),
     };
 
-    // 消息宽度封顶：不让一条长错误把左边的未保存胶囊挤出可见区（右区本身
-    // 是内容宽度、由状态栏统一裁剪）。
     let message_slot = if idle && dirty_slot.is_some() {
-        // 两个槽都空着也是空；此刻只画胶囊，摘要先让位，避免一行两处挤在一起。
         div().into_any_element()
     } else {
         div()
@@ -582,7 +537,6 @@ pub fn status_bar(
     )
 }
 
-/// 未保存胶囊：常驻在底栏右侧，通知与撤销都盖不掉它。
 fn dirty_pill(
     hint: String,
     lang: oneasr_core::i18n::UiLang,
@@ -630,19 +584,14 @@ fn dirty_pill(
         .into_any_element()
 }
 
-/// 状态栏右侧这一条消息的快照。值被清掉之后已经没有东西可画了，
-/// 退场时只能拿上一帧的这份重画。
 #[derive(Clone)]
 struct StatusMessage {
     text: String,
     tone: Hsla,
     icon: Option<IconName>,
-    /// 撤销条：带一个「撤销」按钮。
     undo: bool,
 }
 
-/// 画一条状态消息。退场中的那条只画文字与图标，不再画按钮：
-/// 点下去已经没有对应动作了。
 fn status_message_row(
     message: &StatusMessage,
     exiting: bool,
@@ -693,8 +642,6 @@ fn status_message_row(
     row
 }
 
-/// 状态栏右侧通知的动画标识：持续刷新频道（如模型下载进度）复用稳定 ID，
-/// 避免每次百分比变化就重新从透明度 0 淡入导致一闪一闪。
 fn status_anim_spec(undo: bool, notice: Option<&Notice>) -> (String, std::time::Duration) {
     if undo {
         return ("status-undo".to_owned(), crate::design::motion::DUR_POPOVER);
@@ -717,8 +664,6 @@ pub(crate) fn engines(
 ) -> Div {
     let (asr, align) = app.engine_status();
     let (asr_resident, align_resident) = app.resident();
-    // 自带时间轴的路线里出时间轴的是 ASR 自己，驻留状态也跟着它读：
-    // 否则 Fluid 明明在显存里，底栏却报「ForcedAligner Ultra 就绪」。
     let align_resident = if app.settings().uses_native_timestamps() {
         asr_resident
     } else {
@@ -761,7 +706,6 @@ pub(crate) fn engines(
         ))
 }
 
-/// 每个菜单项：要选的模型、勾选态、显示名。
 #[derive(Clone)]
 struct EngineMenuEntry {
     id: ModelId,
@@ -769,14 +713,10 @@ struct EngineMenuEntry {
     label: String,
 }
 
-// 快捷切换只列已就绪的模型：未下载的选项切过去也开不了工，
-// 只会把「模型缺失」从一处挪到另一处；下载归模型页。
 fn asr_menu_entries(app: &OneAsrApp, current: ModelId) -> Vec<EngineMenuEntry> {
     let lang = oneasr_core::i18n::ui_lang();
     ModelId::ASR_CHOICES
         .iter()
-        // 量化是同一尺寸的开关：当前是 int8 就在菜单里保留 int8，
-        // 否则切过去会悄悄把那档变回 fp16，用户得再去模型页改一次。
         .map(|base| {
             let keep_quant = current.is_quantized() && current.asr_base() == *base;
             base.with_quant(keep_quant)
@@ -816,8 +756,6 @@ fn engine_chip(
     ink: &Ink,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
-    // 正常就绪不写文字：底栏本来就窄，一个绿点已经说完了；
-    // 只有驻留、不参与、未就绪这三种「需要注意」的状态才占字位。
     let (dot, tail) = if let Some(skipped) = status.skipped.as_deref() {
         (ink.faint, Some((skipped.to_owned(), ink.faint)))
     } else if resident && status.ready {
@@ -862,8 +800,6 @@ fn engine_chip(
         }
     };
 
-    // 切换后给一个短促的淡入：动画 key 里带模型 ID，只有真正换了模型才重播；
-    // 连续点两次同一条时键不变，不会闪烁。
     let pulse_id =
         ElementId::Name(format!("engine-pulse-{}-{}", role_key, current.as_str()).into());
     let trigger_ink = *ink;
@@ -871,7 +807,6 @@ fn engine_chip(
     let trigger = btn::ghost(trigger_id)
         .xsmall()
         .compact()
-        // 底栏芯片原来只有 20 px 高，点起来像在戳一条缝；统一到控制行高度。
         .h(px(size::CONTROL_ROW))
         .rounded(px(radius::CONTROL))
         .accessibility_label(hint.clone())
@@ -1043,8 +978,6 @@ mod tests {
         );
 
         let active = nav_anim_spec(true, "stats").expect("选中项必须播动画");
-        // 未选中项用的就是元素自己的 ID（`nav-{id}`）且不挂动画；选中项的动画 ID
-        // 不能与任何一项的这个 ID 相同 —— 撞了就会被当成同一个元素，不再重播。
         for screen in crate::ui::Screen::ALL {
             assert_ne!(
                 active,
@@ -1061,7 +994,6 @@ mod tests {
 
     #[test]
     fn nav_pill_rect_interpolates_down_the_sidebar() {
-        // 每项是 (y, height)：药丸只吃测到的行几何，不改行布局。
         let rows = [(52.0, 36.0), (94.0, 40.0), (136.0, 36.0)];
         assert_eq!(nav_pill_rect(&rows, 0.0, 0.0), Some((52.0, 36.0)));
         assert_eq!(nav_pill_rect(&rows, 0.0, 2.0), Some((136.0, 36.0)));

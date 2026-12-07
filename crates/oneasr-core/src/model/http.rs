@@ -107,9 +107,6 @@ pub(super) fn download_client() -> Result<&'static reqwest::blocking::Client, St
     match CLIENT.get_or_init(|| {
         reqwest::blocking::Client::builder()
             .connect_timeout(Duration::from_secs(30))
-            // blocking::ClientBuilder::timeout 是「整请求总超时」（默认 30 秒，且无 read_timeout）：
-            // 大模型权重数 GB，设为 60 秒会在普通宽带下把每次下载在 60 秒处强行掐断。
-            // 取消总超时上限，改用 connect_timeout + tcp_keepalive 探测死连接。
             .timeout(None)
             .tcp_keepalive(READ_IDLE_TIMEOUT)
             .user_agent(user_agent())

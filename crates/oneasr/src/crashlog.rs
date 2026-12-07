@@ -11,16 +11,8 @@ const LOG_FILE_NAME: &str = "oneasr-error.log";
 const TASK_JOURNAL_PREFIX: &str = "oneasr-task-";
 const TASK_JOURNAL_SUFFIX: &str = ".pending";
 
-/// 成功任务留下的**唯一一份**过程记录，每次滚动覆盖。
-///
-/// 成功与失败的区别是「报没报出来」，而不是「有没有问题」：识别只覆盖了半条
-/// 音轨、后半段全部返回空文本，这类事故是**静默完成**的——错误日志里一个字都
-/// 没有。于是「完成后内容缺失」的报告只剩这里能拿证据。固定名字、下次任务覆盖：
-/// 留证据，但不像按任务命名那样越积越多。
 const LAST_JOURNAL_NAME: &str = "oneasr-task-last.log";
 
-/// `ONEASR_KEEP_JOURNAL=1` 给**这一趟**成功任务另存一份 `.log`（按任务留档）。
-/// 默认 off：成功任务只滚动覆盖 [`LAST_JOURNAL_NAME`]，不按任务累积。
 fn keep_journal() -> bool {
     std::env::var_os("ONEASR_KEEP_JOURNAL").is_some_and(|v| !v.is_empty() && v != "0")
 }
@@ -69,9 +61,6 @@ fn append_problem(level: &str, msg: &str) -> std::io::Result<PathBuf> {
     result
 }
 
-/// 当前 ASR 任务的临时记录。成功时滚成一份日志（默认 [`LAST_JOURNAL_NAME`]，
-/// `ONEASR_KEEP_JOURNAL=1` 时按任务另存）；失败/进程中断时先并入错误日志，
-/// 同一个「最近一份」也照样滚过去，所以它总是**最近一次**任务的过程记录。
 pub struct TaskJournal {
     path: PathBuf,
     file: Option<File>,
@@ -97,7 +86,6 @@ impl TaskJournal {
             .read(true)
             .write(true)
             .open(&path)?;
-        // PID 文件名避免进程间重名；文件锁可区分已退出的旧任务和仍在运行的实例。
         file.try_lock()
             .map_err(|error| std::io::Error::other(error.to_string()))?;
         file.set_len(0)?;
@@ -137,7 +125,6 @@ impl TaskJournal {
         let per_task = keep_journal();
         match self.finish(per_task) {
             Ok(path) => {
-                // 滚动的那一份不写 INFO：成功任务不该往错误日志里加字。
                 if per_task {
                     log_info(format!("task journal kept: {}", path.display()));
                 }
@@ -146,10 +133,7 @@ impl TaskJournal {
         }
     }
 
-    /// 成功收尾：`keep_per_task` 为真时按任务另存 `.log`，否则滚动覆盖
-    /// [`LAST_JOURNAL_NAME`]。写成功标记失败不改变结局。
     fn finish(mut self, keep_per_task: bool) -> std::io::Result<PathBuf> {
-        // 若写入成功标记后清理被中断，恢复时只删除记录，不报成任务崩溃。
         let _ = self.record("task completed successfully");
         let kept = if keep_per_task {
             self.path.with_extension("log")
@@ -163,9 +147,6 @@ impl TaskJournal {
         self.promote_failure_with(summary, |body| append_problem("ERROR", body))
     }
 
-    /// `promote_failure` 的本体：`append` 是写入错误日志的那一步。
-    ///
-    /// 单测把它换成一个临时文件，否则这一步会往真实的 `oneasr-error.log` 里写字。
     fn promote_failure_with(
         mut self,
         summary: &str,
@@ -181,9 +162,6 @@ impl TaskJournal {
         let result = append(&format!("task failed; promoted task journal:\n{contents}"));
         match result {
             Ok(_) => {
-                // 失败的那份也滚到同一个「最近一份」上：错误日志里已经有全文，
-                // 但「反馈问题」读的是这个文件——留着一份旧的成功任务在那里，
-                // 会让报障自带的日志和问题对不上。
                 let kept = rolling_path(&self.path);
                 let _ = self.keep_as(kept);
                 Ok(())
@@ -192,7 +170,6 @@ impl TaskJournal {
         }
     }
 
-    /// 关闭文件句柄后把 `.pending` 改名成 `kept`；同名旧文件先删掉。
     fn keep_as(mut self, kept: PathBuf) -> std::io::Result<PathBuf> {
         drop(self.file.take());
         let _ = fs::remove_file(&kept);
@@ -207,12 +184,10 @@ impl TaskJournal {
     }
 }
 
-/// 把 `.pending` 换成同目录下的滚动日志名。
 fn rolling_path(journal_path: &Path) -> PathBuf {
     journal_path.with_file_name(LAST_JOURNAL_NAME)
 }
 
-/// 上次进程在不法退出时留下的 `.pending`：能拿到锁的才是真中断了。
 pub fn recover_interrupted_task_journals() {
     let dir = oneasr_core::paths::data_dir();
     let Ok(entries) = fs::read_dir(&dir) else {
@@ -229,7 +204,6 @@ pub fn recover_interrupted_task_journals() {
         let Ok(mut file) = OpenOptions::new().read(true).write(true).open(&path) else {
             continue;
         };
-        // 仍在运行的 OneAsr 会持有文件锁；只有已解锁的记录才按中断任务处理。
         if file.try_lock().is_err() {
             continue;
         }
@@ -337,8 +311,6 @@ pub fn log_warn(msg: impl AsRef<str>) {
     let _ = append_problem("WARN", msg.as_ref());
 }
 
-/// 只在用户显式要了按任务留档（`ONEASR_KEEP_JOURNAL=1`）时用：正常成功路径
-/// 不往错误日志里加字。
 pub fn log_info(msg: impl AsRef<str>) {
     let _ = append_problem("INFO", msg.as_ref());
 }
@@ -520,9 +492,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// 成功任务的临时过程记录必须变成**唯一一份**滚动日志：
-    /// 「完成但内容缺失」这类事故只在它里面留下线索（错误日志一片空白），
-    /// 而它自身不能越积越多。
     #[test]
     fn successful_task_journal_becomes_the_single_rolling_log() {
         let dir =
@@ -547,7 +516,6 @@ mod tests {
         assert!(text.contains("chunks=49"), "{text}");
         assert!(text.contains("task completed successfully"), "{text}");
 
-        // 第二次成功任务覆盖它，而不是再留一份。
         let next = TaskJournal::begin_at(path.clone(), "task-test", "file: other.wav")
             .expect("temp journal should open");
         next.finish(false).expect("successful finish");
@@ -568,7 +536,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// `ONEASR_KEEP_JOURNAL=1` 的语义不变：按任务另存一份 `.log`。
     #[test]
     fn keep_journal_flag_saves_one_file_per_task() {
         let dir =
@@ -595,8 +562,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// 失败任务并入错误日志之后，同一份也滚到「最近一份」上，否则「反馈问题」
-    /// 读到的旧日志会和用户报的问题对不上。
     #[test]
     fn failed_task_journal_promotes_and_rolls_to_the_last_log() {
         let dir = std::env::temp_dir().join(format!(
@@ -609,8 +574,6 @@ mod tests {
             .expect("temporary task journal should open");
         journal.record("plan: chunks=3").unwrap();
 
-        // 真实的 promote_failure 会往 oneasr-error.log 里写，这里换成临时文件：
-        // 要测的是「并入之后也滚动」，不是日志文件本身。
         let error_log = dir.join("fake-error.log");
         journal
             .promote_failure_with("task failed: task-test\n  error: boom\n", |body| {

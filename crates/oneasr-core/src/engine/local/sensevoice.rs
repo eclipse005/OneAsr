@@ -19,13 +19,8 @@ pub(super) struct SenseVoiceRoughAdapter {
     inner: Model,
 }
 
-/// SenseVoiceSmall 当正式 ASR 用：一段音频进去，一整段文本出来。
-///
-/// `AsrEngine::transcribe` 收的是 `&self`，而库的推理要 `&mut Model`：用 `Mutex`
-/// 把 `&self` 这一层接住。管线对不支持批解码的模型按段顺序调用，不存在并发争用。
 pub(super) struct SenseVoiceAsrAdapter {
     inner: Mutex<Model>,
-    /// 装载时就定下的设备串：锁定一次就能拿到，不必为了一行日志再抢锁。
     device: String,
 }
 
@@ -52,7 +47,6 @@ impl AsrEngine for SenseVoiceAsrAdapter {
     fn transcribe(&self, req: TranscribeRequest<'_>) -> Result<Transcript, EngineError> {
         let samples = sensevoice_small_wgpu::load_audio(req.wav)
             .map_err(|e| EngineError::new(format!("{e:#}")))?;
-        // 锁中毒（别的线程在持锁时 panic）不该让转写永远报错：拿回里面的模型继续用。
         let mut model = self
             .inner
             .lock()
@@ -64,23 +58,18 @@ impl AsrEngine for SenseVoiceAsrAdapter {
             .transcribe(
                 &samples,
                 &SenseOptions {
-                    // 库只认 auto|zh|en|yue|ja|ko：传 key，不传界面上的语言名。
                     language: crate::lang::to_lang_key(req.language),
                     use_itn: true,
                     ban_emo_unk: false,
-                    // 整段就是一段：不切段、不合并。
                     segments: Vec::new(),
                     merge_ms: 0.0,
                 },
             )
             .map_err(|e| EngineError::new(format!("{e:#}")))?;
         Ok(Transcript {
-            // 库交出的 `text` 已经去过标签（`rich_post`）；`raw` 是带标签的原串。
             text: report.text,
             raw_output: report.raw,
             stop_reason: StopReason::Eos,
-            // SenseVoice 不自报词级时间轴，也不在能力表里声明自报语种：
-            // 时间轴仍由外挂对齐模型出。
             words: None,
             detected_language: None,
         })

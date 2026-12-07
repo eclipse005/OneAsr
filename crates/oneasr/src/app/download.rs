@@ -17,7 +17,6 @@ pub struct EngineStatus {
     pub reason: Option<String>,
 }
 
-// Asr / Aligner 变体生产路径已由 download_model_id(ModelId) 取代，单测仍覆盖其 key 规则。
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DownloadTarget {
@@ -30,8 +29,6 @@ pub enum DownloadTarget {
 pub(crate) struct DownloadState {
     active: BTreeMap<String, u32>,
     cancel: BTreeMap<String, oneasr_core::DownloadHandle>,
-    /// 模型页家族卡片（如 Qwen 0.6B / 1.7B）的变体预览开关：true=int8，false=fp16。
-    /// 没手动切过时优先跟随当前默认模型，免得切进来先看到未启用的那一档。
     preview_int8: BTreeMap<String, bool>,
 }
 
@@ -90,7 +87,6 @@ impl DownloadState {
         if let Some(handle) = self.cancel.get(key).cloned() {
             handle.cancel();
         }
-        // 取消走 DownloadDone(cancelled)，那里统一清 active / errors。
         AppEffects::notify()
     }
 
@@ -205,9 +201,6 @@ impl OneAsrApp {
             oneasr_core::settings::timed_output_selected(s.output_srt, s.output_vtt, s.output_ass);
         let needs_aligner = s.needs_external_aligner(None);
 
-        // 时间轴由转写模型自己产出时，第二格报的就是那个 ASR 本身：用户看到的
-        // 「时间轴 Fluid Speech Pro 驻留」才是这一趟真正出时间轴的那一方，
-        // 写「ForcedAligner Ultra 不参与」会让人以为时间轴没人做。
         let align = if wants_timed && s.uses_native_timestamps() {
             EngineStatus {
                 label: asr_id.label(lang).to_owned(),
@@ -224,7 +217,6 @@ impl OneAsrApp {
                 reason: align_err.map(|e| e.to_string()),
             }
         } else {
-            // 纯 TXT：这一趟根本没有时间轴可出。
             EngineStatus {
                 label: align_id.label(lang).to_owned(),
                 ready: false,
@@ -256,7 +248,6 @@ impl OneAsrApp {
         }
     }
 
-    /// 按模型 id 查真实就绪态（不依赖当前选中的角色）。
     pub(crate) fn model_ready(&self, id: ModelId) -> bool {
         model_ready_in(self.settings.current(), id)
     }
@@ -276,12 +267,10 @@ impl OneAsrApp {
         model_download_key(self.settings.current(), which)
     }
 
-    /// 这个模型当前该用哪个目录：自定义过就用自定义的，否则是安装目录下的同名子目录。
     pub(crate) fn model_home_dir(&self, id: ModelId) -> PathBuf {
         self.settings.current().model_dir(id)
     }
 
-    /// 模型屏的「选择目录…」：立即生效的路径，先拒绝设置屏里的未保存草稿与正在下载的模型。
     pub(crate) fn pick_model_dir(&mut self, id: ModelId, cx: &mut Context<Self>) {
         if self.downloads.is_active(id.as_str()) {
             return;
@@ -309,7 +298,6 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    /// 下载哪一行由模型自己决定，不再由“当前选中的角色”推出来。
     pub(crate) fn download_model_id(&mut self, id: ModelId, cx: &mut Context<Self>) {
         if let Some(setup) = self.setup.as_mut() {
             setup.errors.remove(id.as_str());
@@ -324,7 +312,6 @@ impl OneAsrApp {
         self.download_model_id(id, cx);
     }
 
-    /// 切默认模型：立即落盘。设置屏还有未保存的改动时不动盘，先让人保存。
     pub(crate) fn set_default_model(&mut self, id: ModelId, cx: &mut Context<Self>) {
         let effects = self.settings.set_default_model(id);
         if id.kind() == ModelKind::Asr

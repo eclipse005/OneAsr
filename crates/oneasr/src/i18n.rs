@@ -45,7 +45,6 @@ pub mod L {
     pub const QUEUE_CLEAR_CONFIRM: Str = Str::new("确认清空", "Confirm clear");
     pub const QUEUE_STOP_ALL: Str = Str::new("全部停止", "Stop all");
     pub const QUEUE_ADD: Str = Str::new("添加", "Add");
-    /// 队列空白区的右键菜单用它：菜单里只说加媒体，不比工具栏按钮多出「文稿」那层。
     pub const QUEUE_ADD_MEDIA: Str = Str::new("添加音视频", "Add media");
     pub const DROP_TO_ADD: Str = Str::new("松开以添加文件", "Drop to add files");
     pub const QUEUE_DROP_FOOTER: Str = Str::new(
@@ -57,7 +56,6 @@ pub mod L {
     pub const QUEUE_ERROR_TITLE: Str = Str::new("失败原因", "Why it failed");
     pub const QUEUE_ERROR_COPY: Str = Str::new("复制", "Copy");
     pub const QUEUE_ERROR_RETRY: Str = Str::new("重试", "Retry");
-    /// 行菜单里的复制入口：复制的是失败原文。
     pub const COPY_ERROR: Str = Str::new("复制错误信息", "Copy error");
     pub const ERROR_COPIED: Str = Str::new("错误信息已复制", "Error copied");
     pub const QUEUE_DETAIL_EMPTY: Str = Str::new(
@@ -97,7 +95,6 @@ pub mod L {
 
     pub const TASK_TIMING: Str = Str::new("耗时明细", "Time breakdown");
     pub const TASK_OPEN_OUTPUT_DIR: Str = Str::new("打开输出所在文件夹", "Show output in folder");
-    /// 与 `TASK_OPEN_DIR` 同一族：打开的是**包含**目标文件的文件夹，不是目标本身。
     pub const S_REVEAL_PATH: Str = Str::new("打开所在文件夹", "Show in folder");
     pub const CLEAR_RUNNING_CONFIRM: Str = Str::new(
         "有任务在运行：再点一次「清空」会先停止再清空",
@@ -138,7 +135,6 @@ pub mod L {
         "Remove: unbinds the script, the file itself is untouched",
     );
     pub const TR_DETAIL_TITLE: Str = Str::new("校对与导出", "Review and export");
-    /// 与数值拼成「每行最多 22 字」：标签只说到「最多」，单位交给数值那一侧。
     pub const TR_LINE_BUDGET: Str = Str::new("每行最多", "Max per line");
     pub const TR_UNIT_CHARS: Str = Str::new("字", "chars");
     pub const TR_WORDS: Str = Str::new("词", "words");
@@ -146,7 +142,6 @@ pub mod L {
     pub const TR_COPY_LINE: Str = Str::new("复制这一行", "Copy line");
     pub const TR_LINE_COPIED: Str = Str::new("已复制这一行", "Line copied");
     pub const TR_OVER_BUDGET: Str = Str::new("超出字幕预算", "Over subtitle budget");
-    /// 参考线顶端的抓取柄：告诉用户这条细线可以拖。
     pub const TR_GUIDE_HANDLE: Str = Str::new("拖动调整每行长度", "Drag to set the line length");
     pub const TR_PICK: Str = Str::new("选择文稿", "Choose a script");
     pub const TR_COL_INDEX: Str = Str::new("序号", "No.");
@@ -246,13 +241,11 @@ pub mod L {
         "设为默认组：新加入的任务自动用这组热词",
         "Set as default; new tasks use this group",
     );
-    /// 菜单项：与星标按钮同一个动作，但菜单里只留动词。
     pub const HW_DEFAULT_SET: Str = Str::new("设为默认组", "Set as default");
     pub const HW_DEFAULT_CLEAR: Str = Str::new("取消默认组", "Unset as default");
     pub const HW_RENAME: Str = Str::new("重命名", "Rename");
     pub const HW_COPY_WORD: Str = Str::new("复制这个词", "Copy word");
     pub const HW_WORD_COPIED: Str = Str::new("已复制这个词", "Word copied");
-    /// 与 × 同一个动作：菜单里说清删的是「这一个词」，不是整组。
     pub const HW_REMOVE_WORD: Str = Str::new("删除这个词", "Remove word");
     pub const HW_DEFAULT_BADGE: Str = Str::new("默认组", "Default group");
     pub const HW_MODEL_MISSING: Str = Str::new(
@@ -408,8 +401,6 @@ pub mod L {
         "Speech to text; click a card to set default",
     );
     pub const MODELS_GROUP_ALIGN: Str = Str::new("时间轴模型", "Alignment models");
-    // 两个相邻分组都说一遍「点击卡片设为默认」是重复的：这句话留在上面那组，
-    // 第二组只说自己是干什么的。
     pub const MODELS_GROUP_ALIGN_HINT: Str = Str::new(
         "字幕时间轴与文稿匹配",
         "Subtitle timing and script matching",
@@ -459,8 +450,6 @@ pub mod L {
     pub const MODELS_ACT_DOWNLOAD: Str = Str::new("下载", "Download");
     pub const MODELS_DOWNLOAD: Str = Str::new("下载", "Download");
     pub const MODELS_ACT_CANCEL: Str = Str::new("取消", "Cancel");
-    // 三个目录动作各说各的：打开 = 打开这个目录本身（`OpenDir`），
-    // 与「打开所在文件夹」（`RevealPath`，见 `S_REVEAL_PATH`）不是一回事。
     pub const MODELS_ACT_SET_DEFAULT: Str = Str::new("设为默认", "Set as default");
     pub const MODELS_ACT_OPEN_DIR: Str = Str::new("打开文件夹", "Open folder");
     pub const MODELS_SAVE_FIRST: Str = Str::new(
@@ -469,7 +458,6 @@ pub mod L {
     );
     pub const MODELS_ACT_PICK_DIR: Str = Str::new("选择目录…", "Choose folder…");
     pub const MODELS_ACT_RESET_DIR: Str = Str::new("恢复默认目录", "Reset to default folder");
-    /// 模型卡尾部的「…」：打开目录 / 选择目录 / 恢复默认目录。
     pub const MODELS_ACT_MORE: Str = Str::new("模型目录操作", "Model folder actions");
     pub const MODELS_DIR_RESET: Str = Str::new("已恢复默认目录", "Default folder restored");
     pub const GUIDE_GO_MODELS: Str = Str::new("打开模型库", "Open models");
@@ -637,7 +625,6 @@ pub mod L {
     pub const HW_DELETE_OK: Str = Str::new("删除词组", "Delete group");
     pub const SPLIT_NO_CHANGE: Str =
         Str::new("已是当前断句，无需调整", "Already segmented cleanly");
-    // 术语表：界面上「对齐」一律写作「时间轴」（AGENTS.md「代码风格」）。
     pub const TASK_START_ALIGN: Str = Str::new("开始时间轴", "Start aligning");
     pub const TASK_STOP_ALIGN: Str = Str::new("停止时间轴", "Stop aligning");
 
@@ -1152,10 +1139,6 @@ pub fn dirty_script_in(lang: UiLang, name: &str) -> String {
     }
 }
 
-/// 多处同时脏时的提示：单条槽里只写得下一个名字，索性只报数量。
-///
-/// 之前这里按「设置 > 热词 > 文稿」取第一条就收工，第二处脏态被第一处吞掉，
-/// 用户存完设置才发现还有一份文稿没存。
 pub fn dirty_count_in(lang: UiLang, n: usize) -> String {
     match lang {
         UiLang::Zh => format!("{n} 处有未保存的改动"),
@@ -1221,9 +1204,6 @@ pub fn engine_reason(reason: &str) -> &'static str {
     engine_reason_in(ui_lang(), reason)
 }
 
-/// 指定语言的版本。底栏这类**派生**文案由界面层传入 App 自己的语言
-/// （`Settings::resolved_ui_language`），不再去全局表里查一次——省掉一次
-/// 可能已经过期的全局读取。
 pub fn engine_reason_in(lang: UiLang, reason: &str) -> &'static str {
     if reason.contains("不存在") {
         L::ENGINE_NO_MODEL.get(lang)
@@ -1234,11 +1214,6 @@ pub fn engine_reason_in(lang: UiLang, reason: &str) -> &'static str {
     }
 }
 
-/// 把一条门禁原因折成一句能塞进底栏 / 工具条的短话。
-///
-/// 三处（状态栏通知、队列横幅、开始按钮的 tooltip）各自抄过一遍同一个判断，
-/// 抄歪一处就会出现「横幅是短句、按钮是长原文」。而且它**每次现算**：
-/// 模型缺失这类原因的短句因此永远跟着当前界面语言走，不会留在旧语言里。
 pub fn short_reason_in(lang: UiLang, reason: &str) -> String {
     if is_model_reason(reason) {
         engine_reason_in(lang, reason).to_owned()
@@ -1247,7 +1222,6 @@ pub fn short_reason_in(lang: UiLang, reason: &str) -> String {
     }
 }
 
-/// 引擎芯片的悬停提示。分隔符按语言取：英文界面里不能出现全角冒号。
 pub fn engine_switch_hint(lang: UiLang, label: &str) -> String {
     match lang {
         UiLang::Zh => format!("{}：{label}", L::ENGINE_SWITCH.get(UiLang::Zh)),
@@ -1266,10 +1240,6 @@ pub fn status_running(current: usize, total: usize) -> String {
     status_running_in(ui_lang(), current, total)
 }
 
-/// 剩余时间的粗粒度文案：只取整分钟，避免每秒跳数字。
-///
-/// 这里**总是**给出一句文案：什么时候该显示估计由调用方决定
-/// （`RunnerState::remaining` 只在当前阶段走出 15% 之后才返回 `Some`）。
 pub fn remaining_in(lang: UiLang, remaining: std::time::Duration) -> String {
     let secs = remaining.as_secs();
     match lang {
@@ -1488,9 +1458,6 @@ pub fn hotword_rename_tip(name: &str) -> String {
     }
 }
 
-/// 热词页的上下文副标题：当前词组 + 词数 + 热词模型是否就绪。
-///
-/// 三种信息一句话说完；两种语言的语序不同，顺序在 helper 里各自排好。
 pub fn hotword_context(name: &str, words: usize, ready: bool) -> String {
     match (ui_lang(), ready) {
         (UiLang::Zh, true) => format!("{name} · {words} 个词 · 热词模型就绪"),
@@ -1636,9 +1603,6 @@ pub fn models_download_tip(size: &str) -> String {
     }
 }
 
-/// 模型卡的读屏名字：可点的那张念动词与对象，当前默认的那张念身份。
-///
-/// 语言由调用方给（`UiLang` 显式传参）；两种语言的语序在这里消化。
 pub fn models_card_action(lang: UiLang, name: &str, active: bool) -> String {
     match (lang, active) {
         (UiLang::Zh, false) => format!("设为默认：{name}"),
@@ -1648,7 +1612,6 @@ pub fn models_card_action(lang: UiLang, name: &str, active: bool) -> String {
     }
 }
 
-/// Setup 下载按钮：带总大小。
 pub fn setup_download_models(size: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("下载模型（共 {size}）"),
@@ -1656,7 +1619,6 @@ pub fn setup_download_models(size: &str) -> String {
     }
 }
 
-/// Setup 量化开关副文案：体积从 fp16 降到 int8。
 pub fn setup_quant_hint(fp16: &str, int8: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("体积从 {fp16} 降到 {int8}，更省显存"),
@@ -1664,7 +1626,6 @@ pub fn setup_quant_hint(fp16: &str, int8: &str) -> String {
     }
 }
 
-/// 体积显示只有一份：模型屏与说明书都用它，免得两处精度不一样。
 pub fn format_size(bytes: u64) -> String {
     if bytes >= 1 << 30 {
         format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
@@ -1707,11 +1668,6 @@ pub fn transcript_over_budget(lines: usize) -> String {
     }
 }
 
-/// 参考线拖动时的读数：这条线现在允许多少字/词，其中还有多少行超长。
-///
-/// `units` 是参考线位置换算出的预算（中日韩按字、拉丁按词，跟
-/// `transcript::guide_unit` 的 `char_based` 同源），`over` 是按这个预算
-/// 仍然超长的行数。纯函数，界面语言由参数给，单测不读全局。
 pub fn guide_readout(units: usize, over: usize, char_based: bool, lang: UiLang) -> String {
     let unit = match (lang, char_based, units) {
         (UiLang::Zh, true, _) => "字",
@@ -1846,8 +1802,6 @@ pub fn duration_h(h: u64) -> String {
 pub fn duration_h_in(lang: UiLang, h: u64) -> String {
     match lang {
         UiLang::Zh => format!("{h} 小时"),
-        // 英文的数量与单位之间不留空格：同一个时长在通知、状态栏、统计里
-        // 都是「29s / 5m / 2h」这一种写法，中文则是「29 秒」。
         UiLang::En => format!("{h}h"),
     }
 }
@@ -1885,16 +1839,10 @@ pub fn duration_s_in(lang: UiLang, s: u64) -> String {
     }
 }
 
-/// 一段处理耗时的界面写法（毫秒）。
-///
-/// `oneasr_core::format_process_ms` 是给日志、CLI 与报告用的：它固定输出英文
-/// 单位（`12 s`），直接搬到中文界面上就是「用时 12 s」。这个版本只换单位，
-/// 分段与精度完全一致；跨分钟以上两种语言都是 `1:08`，本来就没有单位可译。
 pub fn process_ms(ms: u64) -> String {
     process_ms_in(ui_lang(), ms)
 }
 
-/// `process_ms` 的纯函数形式：语言由调用方给，单测不碰全局。
 pub fn process_ms_in(lang: UiLang, ms: u64) -> String {
     if ms >= 60_000 || lang == UiLang::En {
         return oneasr_core::format_process_ms(ms);
@@ -1945,7 +1893,6 @@ mod tests {
             guide_readout(88, 0, false, UiLang::En),
             "88 words · 0 lines over"
         );
-        // 英语单复数：1 不能写成 1 chars / 1 lines。
         assert_eq!(
             guide_readout(1, 1, true, UiLang::En),
             "1 char · 1 line over"
@@ -1954,10 +1901,8 @@ mod tests {
             guide_readout(1, 1, false, UiLang::En),
             "1 word · 1 line over"
         );
-        // 中文不随数量变形，但两种单位要分开。
         assert_eq!(guide_readout(1, 1, true, UiLang::Zh), "1 字 · 1 行超长");
         assert_eq!(guide_readout(1, 1, false, UiLang::Zh), "1 词 · 1 行超长");
-        // 中文读数里不能漏出英文单位（两种语言的单位词必须各自成词）。
         assert!(!guide_readout(18, 7, true, UiLang::Zh).contains("char"));
         assert!(!guide_readout(18, 7, true, UiLang::En).contains('字'));
     }
@@ -1984,8 +1929,6 @@ mod tests {
 
     #[test]
     fn duration_helpers_pair_up() {
-        // 两种语言的单位写法各只有一种：中文「29 秒」、英文「29s」。
-        // 多一个空格就是第二种写法，通知与统计里会对不上。
         for (lang, want) in [(UiLang::Zh, "29 秒"), (UiLang::En, "29s")] {
             assert_eq!(duration_s_in(lang, 29), want, "{lang:?}");
         }
@@ -2016,7 +1959,6 @@ mod tests {
         );
     }
 
-    /// 中文界面不得直接显示 `format_process_ms` 的英文单位（「用时 12 s」）。
     #[test]
     fn process_time_keeps_the_language_of_the_ui() {
         for (lang, ms, want) in [

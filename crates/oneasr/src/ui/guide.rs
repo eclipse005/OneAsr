@@ -1,6 +1,3 @@
-//! 指南页：只展示说明书。首启引导已由 `ui/setup.rs` 的 6 步 Setup 接管。
-//! 这里保留模型卡数据，供模型说明书与 Setup 复用。
-
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 
@@ -85,9 +82,6 @@ const CARD_SENSEVOICE: ModelCard = ModelCard {
     quant: None,
 };
 
-/// Fluid Speech Pro：与 Qwen 并列的第二种 ASR 架构（`.nemo` 单文件权重，
-/// 25 种欧洲语言，自带词级时间轴）。权重的许可证是 CC BY 4.0，署名写在
-/// `fit` 那一行，卡片表格里会直接显示。
 const CARD_FLUID: ModelCard = ModelCard {
     id: ModelId::FluidSpeechPro,
     type_label: L::MODEL_TYPE_ASR,
@@ -112,19 +106,13 @@ pub(super) fn model_card(id: ModelId) -> Option<&'static ModelCard> {
     })
 }
 
-/// 悬停信息面板用：量化版借它 base 的文案（`model_card` 对量化版返回 None）。
 pub(super) fn base_card(id: ModelId) -> &'static ModelCard {
     model_card(id.asr_base()).unwrap_or(&CARD_06B)
 }
 
-/// 模型清单：顺序跟着注册表走，量化版与它的 base 共卡、不单独占一行。
 pub(super) fn library_ids() -> impl Iterator<Item = ModelId> {
     ModelId::all().filter(|id| model_card(*id).is_some())
 }
-
-// ---------------------------------------------------------------------------
-// 指南页 = 说明书
-// ---------------------------------------------------------------------------
 
 pub fn context(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);

@@ -29,9 +29,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let current_group = current_id.as_deref().and_then(|id| store.group(id));
     let banner = sensevoice_banner(app, cx);
 
-    // 词组多起来后纵向滚动，不再把十几个标签压进一条横向滚动条：
-    // 左侧只做「选哪一组」，右侧卡片承载这一组的全部编辑动作。
-    // 右侧预留 `SCROLLBAR_GUTTER`（16px），悬浮滚动条出现时不会盖住词数与选中边框。
     let mut rows = div()
         .id("hotword-group-list")
         .flex_1()
@@ -55,7 +52,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         let spec = hotword_tab_menu(app, group_id, cx);
         let for_click = group_id.clone();
         let for_key = group_id.clone();
-        // 整行是词组选择控件 + 右键菜单目标；边框常驻 1px、状态只换色不改几何。
         let mut row = div()
             .id(ElementId::Name(format!("hw-tab-{group_id}").into()))
             .test_support()
@@ -219,7 +215,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .bg(ink.raised)
                 .text_size(px(fs::META))
                 .text_color(ink.fg)
-                // 词芯片的菜单：复制在前，删除与 × 同一个动作。
                 .context_menu(move |menu, window, cx| {
                     hotword_word_menu_items(&spec, menu, window, cx)
                 })
@@ -366,8 +361,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     )
 }
 
-/// 词芯片右键菜单的一份内容：与芯片上的 × 同一个动词与结果（即时暂存移除），
-/// 另加一个不改任何东西的「复制这个词」。
 struct HotwordWordMenu {
     copy: crate::ui::MenuHandler,
     remove: crate::ui::MenuHandler,
@@ -409,10 +402,6 @@ fn hotword_word_menu_items(
     )
 }
 
-/// 词组标签页的右键菜单：改名 / 设为默认（勾选态与星标一致）/ 删组。
-///
-/// 删组走 `AlertDialog`（`request_remove_hotword_group_of`），与标签页里的
-/// 弹层按钮同一条路；只剩最后一组时禁用 —— 热词至少得有一组。
 struct HotwordTabMenu {
     is_default: bool,
     can_delete: bool,
@@ -426,7 +415,6 @@ fn hotword_tab_menu(
     group_id: &str,
     cx: &mut Context<OneAsrApp>,
 ) -> Rc<HotwordTabMenu> {
-    // 改名弹层只长在**选中**的那一页上，所以先选中它再开始改名。
     let rename_id = group_id.to_owned();
     let rename = Rc::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
         this.select_hotword_group(&rename_id, cx);

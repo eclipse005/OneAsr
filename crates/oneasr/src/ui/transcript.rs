@@ -55,8 +55,6 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         }
     };
 
-    // 两行都必须可压缩：文件名 + 统计在 880 px 下比工具条本身还长，
-    // 不可截断的话被挤出去的是右侧的按钮。
     let lines = div()
         .flex()
         .flex_col()
@@ -122,10 +120,6 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-/// 文稿工具条右侧的操作组。
-///
-/// 紧凑视口（≤1100 px）只留「保存文稿」「智能断句」，其余三个图标操作折进
-/// 「…」菜单：五个按钮并排时，最右边的「移除文稿」在 880 px 下会被推出窗口。
 pub fn actions(app: &OneAsrApp, width: layout::Width, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let specs = script_action_specs(app, cx);
     let compact = matches!(width, layout::Width::Compact);
@@ -174,7 +168,6 @@ fn inspector_actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement
         .gap(px(space::S2))
         .children(save.map(inspector_save_button))
         .child(
-            // 四个次级动作并排成一行（与上方「保存文稿」等宽），不再一排一个图标竖着挂在左边。
             div()
                 .id("transcript-inspector-tools")
                 .test_support()
@@ -214,7 +207,6 @@ fn inspector_tool_button(spec: &ScriptActionSpec) -> AnyElement {
 
 type ActionHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// 文稿操作的身份：只用来分派 handler 与决定「常驻还是折叠」。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScriptAction {
     Save,
@@ -225,7 +217,6 @@ enum ScriptAction {
 }
 
 impl ScriptAction {
-    /// 紧凑工具条上常驻的两个；其余进「…」。
     fn is_primary(self) -> bool {
         matches!(self, Self::Save | Self::Split)
     }
@@ -241,16 +232,11 @@ impl ScriptAction {
     }
 }
 
-/// 一个操作的全 部事实：标签、图标、可用态、禁用原因、handler。
-///
-/// 工具条、检查器与紧凑视口的「…」菜单都从这里取，所以同一个动作在三处
-/// 不会出现三种叫法、两套禁用条件、两份 handler。
 struct ScriptActionSpec {
     action: ScriptAction,
     label: &'static str,
     icon: IconName,
     enabled: bool,
-    /// 禁用原因（也是 tooltip）。
     why: String,
     handler: ActionHandler,
 }
@@ -380,7 +366,6 @@ fn spec_button(spec: &ScriptActionSpec) -> AnyElement {
         .tooltip(spec.why.clone())
         .disabled(!spec.enabled)
         .on_click(move |e, w, cx| (*handler)(e, w, cx));
-    // 保存是这一步的默认提交（带文字），其余是图标动作，标签由 tooltip 与读屏名承担。
     button = if spec.action == ScriptAction::Save {
         button.primary().label(spec.label)
     } else {
@@ -389,7 +374,6 @@ fn spec_button(spec: &ScriptActionSpec) -> AnyElement {
     button.into_any_element()
 }
 
-/// 紧凑视口下的「…」：折叠掉的次级动作。内容与按钮组同源，只是换个容器。
 fn overflow_menu(specs: Vec<&ScriptActionSpec>) -> impl IntoElement {
     let label = t(L::TASK_MORE);
     let rows: Vec<(String, IconName, bool, ActionHandler)> = specs
@@ -426,20 +410,14 @@ fn overflow_menu(specs: Vec<&ScriptActionSpec>) -> impl IntoElement {
 
 const TEXT_COLUMN_LEFT: f32 = space::S4 + 32.0 + space::S4;
 
-/// 文稿行高：编辑态与非编辑态共用，进入编辑时不改变后续行的位置。
 pub(crate) const TRANSCRIPT_ROW_H: f32 = 40.0;
 
 const GUIDE_GRAB_PX: f32 = 6.0;
 
-/// 参考线读数的最大宽度：它只是一句「18 字 · 7 行超长」，比这更长的是题外话。
 const READOUT_MAX_W: f32 = 220.0;
 
-/// 英文/拉丁语系每个词的平均半角字符数（与 `sentence_boundary::profile::latin_char_limit_for` 同源）。
 const LATIN_CHARS_PER_WORD: f32 = 5.5;
 
-/// 按文稿实际文字体系校准行长预算：
-/// 任务语言设成 `auto`（或默认英文却挂了中文文稿）时，不能把中文按空格分「词」算——
-/// 那样既会把整句中文算成 1 词（0 行超长），也会让参考线步进落到汉字中间。
 pub(crate) fn budget_for_transcript(
     preset: &str,
     task_language: &str,
@@ -463,12 +441,6 @@ pub(crate) fn guide_offset(limit_chars: f32, char_based: bool) -> f32 {
     limit_chars * if char_based { em } else { em * 0.5 }
 }
 
-/// 把参考线夹回正文卡片里。
-///
-/// 窗口变窄（或从宽屏拖过来）时，之前拖到的位置可能已经在卡片右边之外：线整根
-/// 消失，读数也翻到左边看不见，用户既看不到当前长度，也没有东西可以拖回来。
-/// 左端允许一直拖到正文起点（`0.0`），不加人为下限。
-/// 宽度还没测到（首帧 `content_w == 0`）时不猜，保留原值。
 pub(crate) fn clamped_guide_offset(raw: f32, _unit: f32, content_w: f32) -> f32 {
     if content_w <= 0.0 {
         return raw.max(0.0);
@@ -485,20 +457,12 @@ pub(crate) fn snapped_guide_offset(raw: f32, unit: f32) -> f32 {
     (clamped / unit).round() * unit
 }
 
-/// 读数挂在哪一侧（已换算成相对正文层的定位）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ReadoutAnchor {
-    /// 挂在线右侧：`left` 像素，从正文左边缘量起。
     After(f32),
-    /// 翻到线左侧：`right` 像素，从正文右边缘量起（贴边时是 0）。
     Before(f32),
 }
 
-/// 参考线读数按哪一侧摆。
-///
-/// 默认挂在线右侧；右侧放不下（按 `READOUT_MAX_W` 预留）就翻到左侧，并且用**右边缘**
-/// 贴住线——翻过去以后还按左侧定位的话，读数会离线的左侧老远，看着像跟错了行。
-/// 线被拖到文稿边缘之外时贴住右边界（`Before(0.0)`），不越出卡片。
 pub(crate) fn readout_anchor(guide_x: f32, content_w: f32) -> ReadoutAnchor {
     let gap = GUIDE_GRAB_PX * 2.0 + space::S1;
     let line = TEXT_COLUMN_LEFT + guide_x;
@@ -532,8 +496,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .iter()
         .filter(|line| line_exceeds_budget(line, budget))
         .count();
-    // 读数的位置靠正文的实际宽度算。测而不算：内边距、检查器面板宽度这些布局
-    // 常量一改，从视口宽度减出来的数字就会跟实际错位，读数会提前或延后越界。
     let body_width = window
         .use_keyed_state(
             ElementId::Name("transcript-body-width".into()),
@@ -542,11 +504,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         )
         .read(cx)
         .clone();
-    // 窗口变窄后，上次拖到的位置可能已经落在卡片外面：线会整根消失，
-    // 既看不见当前长度，也没有东西可以再拖回来。
     let guide_x = clamped_guide_offset(guide_x, guide_unit(budget.char_based), body_width.get());
     let drag = app.is_dragging_guide();
-    // 拖动与悬停时参考线本身就是「这一行允许多长」，读数随吸附后的位置实时变。
     let readout = (drag || app.is_hovering_guide()).then(|| {
         let units = (guide_x / guide_unit(budget.char_based)).round().max(0.0) as usize;
         let over = lines
@@ -599,8 +558,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .test_support()
         .occlude()
         .cursor_col_resize()
-        // 参考线是鼠标拖拽的把手，没有键盘等价动作；用悬停提示说明它是什么，
-        // 而不是挂一个读屏里会被过滤掉的空角色。
         .tooltip(|window, cx| {
             gpui_kit::component::tooltip::Tooltip::new(t(L::TR_GUIDE_HANDLE)).build(window, cx)
         })
@@ -636,8 +593,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     ink.control
                 }),
         )
-        // 顶端常驻的抓取柄：一根 1px 的竖线看起来只是分隔线，加一枚 6×12 的
-        // 圆角块，它才读成「可以拖的东西」。绝对定位，不占布局、不改线宽。
         .child(
             div()
                 .absolute()
@@ -653,8 +608,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 }),
         );
 
-    // 读数挂在正文层上，不挂在线上：线拖到文稿右边缘时，它要能翻到线的左侧，
-    // 而不是跟着线一起跑出卡片。
     let readout = readout
         .map(|text| guide_readout_label(text, readout_anchor(guide_x, body_width.get()), &ink));
 
@@ -679,14 +632,12 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .on_children_prepainted({
                     let body_width = body_width.clone();
                     move |bounds: Vec<Bounds<Pixels>>, window, _| {
-                        // 第一个孩子是文稿列表（`w_full`），它的宽度就是正文宽度。
                         let Some(first) = bounds.first() else {
                             return;
                         };
                         let width = f32::from(first.size.width);
                         if (body_width.get() - width).abs() > 0.5 {
                             body_width.set(width);
-                            // 本帧的读数已经拿旧宽度画完了，量到变化必须再要一帧。
                             window.request_animation_frame();
                         }
                     }
@@ -713,8 +664,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 )
                 .child(list)
                 .child(Scrollbar::vertical(&app.transcript_scroll))
-                // 拖动参考竖线时铺一层透明捕获罩：隔断下方字幕行的 hover/click，
-                // 避免指针跨过离散吸附步进时所在行来回闪烁或误触行内编辑。
                 .when(drag, |this| {
                     this.child(
                         div()
@@ -791,8 +740,6 @@ fn line_row(
     let focused = editing
         .as_ref()
         .is_some_and(|state| state.read(cx).focus_handle(cx).is_focused(window));
-    // 编辑中的行整行变成 raised 底 + 1px accent 描边（描边是绝对定位的一层，
-    // 不改几何）：bx 里的输入框与行内文字才读成「这一行正在改」。
     let bg = if editing.is_some() {
         ink.raised
     } else if over_budget {
@@ -851,7 +798,6 @@ fn line_row(
                     .font_features(crate::design::tabular())
                     .child(line.chars().count().to_string()),
             )
-            // 常驻 1px、只换颜色：焦点进出不改行的尺寸（见 docs/lessons.md §1）。
             .when(focused, |this| {
                 this.child(
                     div()
@@ -865,9 +811,6 @@ fn line_row(
         let task_id = task_id.to_owned();
         let key_task = task_id.clone();
         let click_task = task_id.clone();
-        // 可点的行必须有悬停反馈；超长行常驻 `warn_soft`，悬停时在同一族
-        // 颜色上叠一层 warn（不是新的硬编码颜色），既不丢掉“这行超长”
-        // 的提示，又能看出它可以点。只改颜色，不改几何。
         let hover_bg = if over_budget {
             ink.warn_soft.blend(ink.warn.opacity(0.10))
         } else {
@@ -921,10 +864,6 @@ fn line_row(
                     .font_features(crate::design::tabular())
                     .child(line.chars().count().to_string()),
             );
-        // 右键菜单包一层 `ContextMenu`（类型与编辑分支的 `Stateful<Div>` 不同，
-        // 所以两条分支各自交给 `AnyElement`）。只读行的菜单：与单击、回车是同一个
-        // 动作（进入编辑），再加一个不进入编辑就能取走原文的「复制这一行」。
-        // 编辑中的行**不挂**菜单：那里右键归 `Input` 自己（选区 / 复制 / 粘贴）。
         let edit: crate::ui::MenuHandler = Rc::new(cx.listener({
             let edit_id = task_id.clone();
             move |this, _: &ClickEvent, window, cx| {
@@ -1081,9 +1020,6 @@ fn inspector_section(label: &str, value: String, ink: &crate::design::Ink) -> Di
         )
 }
 
-/// 参考线每一格的像素步长：
-/// 中日韩按 1 个全角汉字（`1em`），拉丁语系按 1 个词（`5.5 × 0.5em`），
-/// 保证拖动步进与表头读数（N 字 / N 词）一一对应，不会把线卡在汉字中间。
 pub(crate) fn guide_unit(char_based: bool) -> f32 {
     if char_based {
         fs::BODY
@@ -1092,9 +1028,6 @@ pub(crate) fn guide_unit(char_based: bool) -> f32 {
     }
 }
 
-/// 拖动参考线时钉在它顶端附近的读数：绝对定位，不占布局层。
-///
-/// `anchor` 由 `readout_anchor` 给出，决定挂在线右侧还是翻到左侧贴住线。
 fn guide_readout_label(
     text: String,
     anchor: ReadoutAnchor,
@@ -1104,7 +1037,6 @@ fn guide_readout_label(
         .id("transcript-guide-readout")
         .test_support()
         .absolute()
-        // 表头高约 33px，读数 20px：贴住表头中线，整条都留在表头带内。
         .top(px(space::S1))
         .max_w(px(READOUT_MAX_W))
         .overflow_hidden()
@@ -1122,16 +1054,11 @@ fn guide_readout_label(
         ReadoutAnchor::After(left) => label.left(px(left)),
         ReadoutAnchor::Before(right) => label.right(px(right)),
     };
-    label
-        // 一个可读节点：读屏读到的是“18 字 · 7 行超长”，
-        // 而不是被拆开的数字与单位。
-        .aria_label(text.clone())
-        .child(text)
-        .with_animation(
-            ElementId::Name("guide-readout-in".into()),
-            motion::enter(motion::DUR_MICRO),
-            |this, p| this.opacity(p),
-        )
+    label.aria_label(text.clone()).child(text).with_animation(
+        ElementId::Name("guide-readout-in".into()),
+        motion::enter(motion::DUR_MICRO),
+        |this, p| this.opacity(p),
+    )
 }
 
 fn header(ink: &crate::design::Ink, readout: Option<impl IntoElement>) -> Div {
@@ -1170,7 +1097,6 @@ fn header(ink: &crate::design::Ink, readout: Option<impl IntoElement>) -> Div {
             .text_color(ink.faint)
             .child(t(L::TR_COL_CHARS)),
     )
-    // 读数画在表头带里：它永远在行 1 之上，不会盖住正文。
     .children(readout)
 }
 
@@ -1345,7 +1271,6 @@ mod tests {
 
         assert_eq!(guide_offset(1.0, true), guide_unit(true));
         assert_eq!(guide_offset(22.0, true), 22.0 * guide_unit(true));
-        // 英文标准预设 16 词 = 88 半角字符，除以 1 词步长正好还原成 16 词。
         assert_eq!(guide_offset(88.0, false), 16.0 * guide_unit(false));
     }
 
@@ -1363,7 +1288,6 @@ mod tests {
             },
             None,
         );
-        // 任务语言为 auto 或 en 但实际文稿是中文时，必须按字计，不能按词算成 0 行超长。
         for lang in ["auto", "en"] {
             let b = super::budget_for_transcript("standard", lang, &zh_staged);
             assert!(b.char_based, "lang={lang} 下中文文稿必须按字计");
@@ -1397,7 +1321,6 @@ mod tests {
     #[test]
     fn snapping_keeps_the_guide_inside_the_text_column() {
         let unit = fs::BODY;
-        // 允许一直拖到最左边缘（0 字 / 0 词），不再卡在 3 格。
         assert_eq!(snapped_guide_offset(-10_000.0, unit), 0.0);
         assert_eq!(snapped_guide_offset(0.0, unit), 0.0);
         assert_eq!(snapped_guide_offset(unit, unit), unit);
@@ -1408,16 +1331,12 @@ mod tests {
     #[test]
     fn a_narrower_card_pulls_the_guide_back_inside() {
         let unit = fs::BODY;
-        // 900 px 的正文放得下 700 px 的偏移（700 + 64 + 16 < 900）。
         assert_eq!(clamped_guide_offset(700.0, unit, 900.0), 700.0);
-        // 窗口变窄到 400 px：必须收回到正文右边缘以内。
         let pulled = clamped_guide_offset(700.0, unit, 400.0);
         assert_eq!(pulled, 400.0 - super::TEXT_COLUMN_LEFT - space::S4);
         assert!(pulled < 700.0);
-        // 左端允许贴到 0，不会强推到 3 格。
         assert_eq!(clamped_guide_offset(0.0, unit, 10.0), 0.0);
         assert_eq!(clamped_guide_offset(-20.0, unit, 900.0), 0.0);
-        // 宽度还没测到：不猜，保留原值（首帧不能把线突然拽回起点）。
         assert_eq!(clamped_guide_offset(700.0, unit, 0.0), 700.0);
     }
 
@@ -1427,13 +1346,11 @@ mod tests {
         let gap = super::GUIDE_GRAB_PX * 2.0 + space::S1;
         let line = super::TEXT_COLUMN_LEFT + 100.0;
 
-        // 线靠左：读数照旧挂在线的右侧，左边缘留出 gap。
         assert_eq!(
             readout_anchor(100.0, content),
             ReadoutAnchor::After(line + gap)
         );
 
-        // 线靠右：右侧放不下预留宽度 → 翻到线左侧，**右边缘**贴着线。
         match readout_anchor(700.0, content) {
             ReadoutAnchor::Before(right) => {
                 let readout_right = content - right;
@@ -1445,10 +1362,8 @@ mod tests {
             other => panic!("靠右时必须翻到线的左侧，实际 {other:?}"),
         }
 
-        // 线被拖到文稿之外（吸附上限远大于卡片宽度）：贴住右边界。
         assert_eq!(readout_anchor(9_000.0, content), ReadoutAnchor::Before(0.0));
 
-        // 不变式：任何位置、任何宽度，读数都不会被推到右边界之外。
         for guide in [-50.0, 0.0, 100.0, 700.0, 9_000.0] {
             for content in [400.0, 800.0] {
                 if let ReadoutAnchor::Before(right) = readout_anchor(guide, content) {

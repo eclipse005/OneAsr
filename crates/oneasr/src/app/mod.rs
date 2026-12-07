@@ -51,14 +51,8 @@ pub(crate) struct Notice {
     pub(crate) text: String,
     pub(crate) at: Instant,
     sticky: bool,
-    /// 持续刷新类通知（例如下载进度）的稳定频道名：
-    /// 状态栏动画用它作 `ElementId`，每次刷新百分比时不再重新触发淡入（防止一闪一闪）。
     pub(crate) channel: Option<&'static str>,
     pub(crate) detail: Option<String>,
-    /// 门禁类通知（模型缺失 / 未就绪）存的是**原因原文**，短句在显示时现算。
-    ///
-    /// 之前这里存的是渲染好的短句：中文下点「全部开始」→ 底栏提示「模型缺失」→
-    /// 切成英文，那条通知还是中文（Warn 不超时），底栏就成了双语现场。
     reason: Option<String>,
 }
 
@@ -75,7 +69,6 @@ impl Notice {
         }
     }
 
-    /// 持续刷新的进度通知：常驻不因 3 秒超时消失，并用稳定频道避免每次更新闪烁。
     pub(crate) fn live(channel: &'static str, text: impl Into<String>) -> Self {
         Self {
             kind: NoticeKind::Info,
@@ -141,7 +134,6 @@ impl Notice {
         self
     }
 
-    /// 门禁通知：文案由原因现算，切界面语言后重画就是新语言，不存在快照。
     pub(crate) fn blocked(reason: impl Into<String>) -> Self {
         let reason = reason.into();
         Self {
@@ -155,11 +147,6 @@ impl Notice {
         }
     }
 
-    /// 要显示的那一句。门禁通知每次按**调用方给的界面语言**重算，其余通知是
-    /// 创建时的快照。
-    ///
-    /// 语言由界面层传进来（App 自己的设置），不在这里查全局：渲染路径读全局是
-    /// 「切了语言但底栏还是旧语言」的经典来源。
     pub(crate) fn message(&self, lang: oneasr_core::i18n::UiLang) -> String {
         match self.reason.as_deref() {
             Some(reason) => crate::i18n::short_reason_in(lang, reason),
@@ -172,7 +159,6 @@ impl Notice {
     }
 }
 
-/// 就绪门禁的通知：只存原因，短句与详情在显示时现算（见 `Notice::message`）。
 pub(crate) fn blocked_notice(reason: String) -> Notice {
     Notice::blocked(reason)
 }
@@ -189,7 +175,6 @@ pub enum Msg {
     DownloadDone {
         key: String,
         ok: bool,
-        /// 用户主动取消：不算失败，不写入 Setup 的错误态。
         cancelled: bool,
         message: String,
     },
@@ -237,9 +222,7 @@ pub(crate) struct OneAsrApp {
     pub(crate) manual_scroll: ScrollHandle,
 
     pub(crate) screen: crate::ui::Screen,
-    /// 首启向导处于激活态时持有草稿；None 表示在工作台。
     pub(crate) setup: Option<crate::ui::setup::SetupState>,
-    /// 说明书当前 tab（指南页只展示说明书）。
     pub(crate) manual_tab: crate::ui::manual::ManualTab,
     pub(crate) picking: bool,
     pub(crate) notice: Option<Notice>,
@@ -261,30 +244,19 @@ pub(crate) struct OneAsrApp {
         usize,
         Entity<gpui_kit::component::input::InputState>,
     )>,
-    /// 外部文件拖进窗口时遮罩是否出现；只驱动颜色与透明度，不参与布局。
     pub(crate) external_drag_over: bool,
     edit_sub: Option<Subscription>,
     transcript_guide: Option<f32>,
-    /// 指针停在参考线的抓取区上：与拖动一样显示读数（悬停就能看到当前长度）。
     transcript_guide_hover: bool,
     transcript_guide_drag: Option<GuideDrag>,
-    /// 当前打开的语言选择浮层：`(key, expanded)`，关闭后自动复位回前 5 项折叠态。
     pub(crate) lang_picker: Option<(String, bool)>,
 
-    /// 底栏当前打开的模型切换浮层："asr" / "align"。
     pub(crate) engine_menu: Option<String>,
 
-    /// 进度条显示值：目标来自 runner，实际值由 Tween 平滑跟随。
     pub(crate) progress_tween: Option<crate::design::motion::Tween>,
-    /// 该补间所跟随的目标比例，None 表示这一趟还没有已知进度。
     pub(crate) progress_target: Option<f32>,
-    /// 该补间归属的任务 ID：换到下一条任务时直接清零重起，绝不倒退动画
-    /// （TLA+ `HistoryMotionLifecycle::InvNoBackwardsProgressOnNewJob`）。
     pub(crate) progress_task_id: Option<String>,
 
-    /// 上一次算给 `motion::set_reduce_motion` 的输入 `(settings.motion, 系统偏好)`。
-    /// `apply_effects` 每轮都会调 `apply_motion_preference`，设置没变就不必再归一、
-    /// 也不必再写一遍 gpui 的开关。
     motion_applied: Option<(String, Option<bool>)>,
 
     tx: Sender<Msg>,
@@ -519,8 +491,6 @@ impl OneAsrApp {
     }
 
     pub(crate) fn apply_effects(&mut self, effects: AppEffects, cx: &mut Context<Self>) {
-        // 动的开关很便宜（静态写入 + `App::reduce_motion`），而且保存、放弃改动、
-        // 重设为默认值都可能改到它，所以不做成 `AppEffects` 的一个位，每次统一对齐。
         self.apply_motion_preference(cx);
         if effects.sync_ui_lang {
             oneasr_core::i18n::set_ui_lang(self.settings.current().resolved_ui_language());
@@ -557,11 +527,6 @@ impl OneAsrApp {
         }
     }
 
-    /// 把三态偏好 + 系统偏好算成生效值，写进 `motion`（以及 gpui 自己的
-    /// `reduce_motion`）。
-    ///
-    /// 每轮 `apply_effects` 都会调到这里，而设置大多数时候没变：输入跟上次一样
-    /// 就直接返回，不重算也不重写（只比一个 `&str` 和一个 `Option<bool>`）。
     pub(crate) fn apply_motion_preference(&mut self, cx: &mut App) {
         let system = crate::design::motion_pref::system_animations_enabled();
         let settings = self.settings.current();
@@ -577,11 +542,6 @@ impl OneAsrApp {
         crate::design::motion::set_reduce_motion(cx, !enabled);
     }
 
-    /// 系统偏好的后台采样（只有 Linux 会真的起任务）。
-    ///
-    /// Linux 上读它要起 `gsettings` 子进程，不能拦着启动那一帧：先按「未知」
-    /// 跑起来，采到之后把结果应用一次。Windows / macOS 是进程内查询，
-    /// 上面的 `apply_motion_preference` 当场就有值，这里什么也不做。
     fn sample_system_motion_preference(&mut self, cx: &mut Context<Self>) {
         if !crate::design::motion_pref::claim_background_probe() {
             return;
@@ -592,7 +552,6 @@ impl OneAsrApp {
                 .background_executor()
                 .spawn(async { crate::design::motion_pref::probe_in_background() })
                 .await;
-            // 读不到（没有 GNOME / `gsettings`）就保持“动效开着”，不必再算一遍。
             if sampled.is_some() {
                 app.update(cx, |app, cx| app.apply_motion_preference(cx))
                     .ok();
@@ -889,7 +848,6 @@ impl OneAsrApp {
                 cancelled,
                 message,
             } => {
-                // 取消不该标红，也不该留在 Setup 的错误表里。
                 if let Some(setup) = self.setup.as_mut() {
                     if ok || cancelled {
                         setup.errors.remove(&key);
@@ -1020,13 +978,6 @@ impl OneAsrApp {
         self.settings.is_dirty() || self.hotwords.is_dirty() || self.queue.has_dirty_script()
     }
 
-    /// 底栏「未保存」胶囊要说的那一句。
-    ///
-    /// 两条不变量：
-    /// - **不被另一处脏态吞掉**：当前页自己的改动在它自己的工具条上已经写着了，
-    ///   但那不代表别处也干净；只有「脏的就只有当前页那一处」才不重复报。
-    /// - **只报数量**：一处时给名字（设置 / 热词 / 文稿名），多处时给条数，
-    ///   不再「取第一条就算结论」。
     pub(crate) fn dirty_hint_text(&self, lang: oneasr_core::i18n::UiLang) -> Option<String> {
         let parts = self.unsaved_parts();
         if parts.is_empty() {
@@ -1060,18 +1011,11 @@ impl OneAsrApp {
             .map(|name| crate::i18n::dirty_script_in(lang, name))
     }
 
-    /// App 自己的界面语言：设置是唯一来源。
-    ///
-    /// 底栏这类**派生**文案走它，而不是渲染时去读全局 `ui_lang()`：全局是
-    /// 「已经生效的语言」，设置是「现在该用哪种语言」，两者在同一帧里不一致
-    /// 时，读全局的那部分就会留在旧语言里。
     pub(crate) fn ui_lang(&self) -> oneasr_core::i18n::UiLang {
         self.settings.current().resolved_ui_language()
     }
 
     pub(crate) fn go_dirty_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // 优先跳往「不是当前所在页」的脏目标，避免用户在设置页且热词也未保存时点「去处理」原地空转
-        // （TLA+ `DownloadSettingsSetup::InvGoDirtyTargetAlwaysNavigates`）。
         if self.settings.is_dirty() && self.screen != crate::ui::Screen::Settings {
             self.go_screen(crate::ui::Screen::Settings, window, cx);
         } else if self.hotwords.is_dirty() && self.screen != crate::ui::Screen::Hotwords {
@@ -1178,8 +1122,6 @@ impl OneAsrApp {
     fn apply_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>, kind: ConfirmKind) {
         match kind {
             ConfirmKind::Quit { running: _ } => {
-                // 确认时重查当前运行态，不信弹窗打开时的旧快照，并统一清理下载与托盘图标
-                // （TLA+ `DownloadSettingsSetup::InvQuitCleansTrayAndDownloads`）。
                 let running_now = self.runner.in_flight() || self.queue.has_running_or_queued();
                 if self.has_unsaved() {
                     match self.save_all_dirty(cx) {
@@ -1274,8 +1216,6 @@ pub(crate) fn pin_test_data_root() -> PathBuf {
     DATA_ROOT.call_once(|| {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).ok();
-        // 放一份空 settings.json，阻止 Settings::load_with_report 退回读取
-        // 仓库根目录（install_settings_path）里的真实用户配置。
         let _ = std::fs::write(dir.join("settings.json"), b"{}");
         oneasr_core::set_data_root_override(dir.clone());
     });

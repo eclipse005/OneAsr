@@ -201,7 +201,6 @@ pub fn record_success(
         return Err("history: no deliverable found next to the output".into());
     }
 
-    // 时间轴优先取 worker 的临时缓存；旧版本任务没有缓存时回落到输出目录旁边。
     let fallback = output.with_extension("timeline.json");
     let timeline = timeline_cache
         .filter(|path| path.is_file())
@@ -326,8 +325,6 @@ pub fn export(
     let mut report = ExportReport::default();
     for entry in entries {
         if entry.has_timeline {
-            // 所有格式（含 JSON）都从存档时间轴现渲染，JSON 带的是切好的句子，
-            // 不是内部时间轴文件的拷贝。
             match render_formats(entry, formats) {
                 Ok(outputs) => {
                     for (ext, text) in outputs {

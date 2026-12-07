@@ -48,11 +48,8 @@ pub struct FakeProvider {
     asr_fail_chunk: Option<usize>,
     asr_cancel_after: Option<(crate::asr::CancelToken, usize)>,
 
-    /// 自带时间轴的 ASR（Fluid Speech Pro）每次解码交回的词级时间轴：
-    /// 相对本段音频起点的秒数，跟真实引擎的 `Transcript::words` 同形状。
     native_words: Option<Vec<AlignedToken>>,
 
-    /// 假 ASR 自报的检测语种（Qwen3-ASR 的 auto 路径），归一后的 key。
     detected_language: Option<String>,
 }
 
@@ -75,14 +72,11 @@ impl FakeProvider {
         }
     }
 
-    /// 让假 ASR 像自带时间轴的模型那样交回词级时间轴。
     pub fn with_native_words(mut self, words: Vec<AlignedToken>) -> Self {
         self.native_words = Some(words);
         self
     }
 
-    /// 让假 ASR 像 Qwen3-ASR 那样自报检测到的语种（`auto` 模式下管线会把它
-    /// 交给下游对齐模型）。
     pub fn with_detected_language(mut self, lang: impl Into<String>) -> Self {
         self.detected_language = Some(lang.into());
         self
@@ -93,13 +87,11 @@ impl FakeProvider {
         self
     }
 
-    /// 让批里第 `index` 段（组内下标）解码失败，其它段照常。
     pub fn with_failing_chunk(mut self, index: usize) -> Self {
         self.asr_fail_chunk = Some(index);
         self
     }
 
-    /// 解到第 `after` 段时把 `token` 取消，模拟上游按停止。
     pub fn with_cancel_after(mut self, token: crate::asr::CancelToken, after: usize) -> Self {
         self.asr_cancel_after = Some((token, after));
         self
@@ -118,7 +110,6 @@ impl FakeProvider {
         self.align_inputs.lock().unwrap().clone()
     }
 
-    /// 每次 `align` 收到的语种提示，按调用顺序。
     pub fn align_languages(&self) -> Vec<String> {
         self.align_languages.lock().unwrap().clone()
     }
@@ -245,7 +236,6 @@ impl AsrEngine for FakeAsr {
             on_item,
             should_stop,
         } = hooks;
-        // 真正并起来解才算一次批：宽度 1 就是逐段，和没开批解码一样。
         if items.len() > 1 && width > 1 {
             self.log.push(format!("asr.batch {}", items.len()));
         }

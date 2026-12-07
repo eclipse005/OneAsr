@@ -69,10 +69,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     crate::ui::page_scroll("models-scroll", &app.models_scroll, width, body)
 }
 
-/// 顶部一行状态摘要：VAD、转写、时间轴各占一段。
-///
-/// 原来是三张 100px 高的卡，把首屏最好的位置让给了重复信息（每张模型卡自己
-/// 还有状态）。收成一条 40px 的条：一行读完，下面的模型列表整体上移约 60px。
 fn active_stack_bar(app: &OneAsrApp, ink: &Ink, compact: bool) -> impl IntoElement {
     let s = app.settings();
     let lang = oneasr_core::i18n::ui_lang();
@@ -163,8 +159,6 @@ fn active_stack_bar(app: &OneAsrApp, ink: &Ink, compact: bool) -> impl IntoEleme
         ))
 }
 
-/// 状态条里的一段：圆点 + 角色 + 值（+ 状态）。窄窗里让模型名先截断，
-/// 圆点、角色与状态都 `flex_shrink_0`，不被挤成一条模糊的字。
 fn stack_segment(
     key: &'static str,
     dot: Hsla,
@@ -241,8 +235,6 @@ fn asr_group(
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    // 窄窗固定 2×2；宽窗四卡一行。不用 flex_wrap——它会把四张卡折成 3+1，
-    // 最后一张被拉成一整条横幅。
     let grid = if width.is_wide() {
         let mut row = div().w_full().flex().gap(px(space::S3));
         for base in ModelId::ASR_CHOICES {
@@ -301,7 +293,6 @@ fn align_group(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
     } else {
         t(L::MODELS_GROUP_ALIGN_HINT)
     };
-    // 推荐在前：ForcedAligner Ultra 与 omniASR-CTC 300M 并列。
     let order = [ModelId::QwenAlignUltra, ModelId::OmniAsrCtc300M];
     let mut grid = div().w_full().flex().flex_wrap().gap(px(space::S3));
     for id in order {
@@ -343,8 +334,6 @@ fn asr_family_card(
     let status = oneasr_core::asr::model_dir_status(effective, &dir);
     let (state_text, state_fg) = status_display(percent, status, ink);
 
-    // 特点是一行 12px 的次要文字，不是一排药丸：三个描边小盒子跟状态标签
-    // 抢同一层的注意力，而它们只是「这个模型是什么」。
     let facts: &[&'static str] = match base {
         ModelId::Qwen3Asr06B => &[
             t(L::MODELS_BADGE_30_LANGS),
@@ -416,8 +405,6 @@ fn asr_family_card(
                 ink.hover
             })
         })
-        // 整张卡就是一个控件：读屏念的是「设为默认：<模型>」，当前默认那张
-        // 报为已选中。链接式的书写在这里不对：它不离开应用。
         .role(Role::Button)
         .aria_label(crate::i18n::models_card_action(
             lang,
@@ -426,8 +413,6 @@ fn asr_family_card(
         ))
         .aria_selected(variant_active)
         .when(can_activate, |this| {
-            // 默认箭头光标：整张卡是可点的桌面控件，不是网页链接
-            // （见 gpui-kit design guides 的 pointer conventions）。
             this.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.set_default_model(effective, cx);
             }))
@@ -461,8 +446,6 @@ fn asr_family_card(
                         cx,
                     ))
                 })
-                // Fluid 专属的两个开关常驻在和「原版 / 量化」同高的单行控制条里，
-                // 切换默认模型时整排卡片高度零跳变、三张卡底栏始终齐平。
                 .when(is_fluid, |this| {
                     this.child(fluid_options_panel(app, ink, cx))
                 })
@@ -501,8 +484,6 @@ fn asr_family_card(
                     cx,
                 )),
         )
-        // 右键菜单必须挂在最后：`ContextMenu` 只实现 `ParentElement + Styled`，
-        // 包上去之后不再有 `when` / `child` / `aria_*` 可用。
         .context_menu(move |menu, window, cx| {
             model_card_menu_items(&context_menu, menu, window, cx)
         })
@@ -523,8 +504,6 @@ fn variant_segmented(
     let labels: [&'static str; 2] = [t(L::MODELS_VARIANT_STANDARD), t(L::MODELS_BADGE_QUANT)];
     div()
         .mt(px(space::S2))
-        // 分段条自己的格子会在 on_pick 里 stop_propagation：点「量化」只是换
-        // 预览变体，不会顺带把这张卡设成默认。
         .child(crate::ui::segmented::segmented_full(
             &format!("models-var-{}", base.as_str()),
             &labels,
@@ -540,8 +519,6 @@ fn variant_segmented(
         .into_any_element()
 }
 
-/// Fluid 专属单行控制条：与 Qwen 的「原版 / 量化」分段条等高（32px）常驻，
-/// 保证同一排三张转写卡在任意选中状态下完全等高、不抖动。
 fn fluid_options_panel(
     app: &OneAsrApp,
     ink: &Ink,
@@ -750,7 +727,6 @@ fn hotword_strip_card(
     let status = oneasr_core::asr::model_dir_status(id, &dir);
     let (state_text, state_fg) = status_display(percent, status, ink);
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(id));
-    // 热词横条不是转写 / 时间轴的角色：菜单里有下载与目录，但没有「设为默认」。
     let card_menu = model_card_menu_spec(app, id, status, percent.is_some(), false, false, cx);
     let context_menu = card_menu.clone();
 
@@ -826,8 +802,6 @@ fn hotword_strip_card(
                 .w_full(),
             )
         })
-        // 右键菜单必须挂在最后（见 `asr_family_card` 的说明）；这张卡本身不可点
-        // （热词模型不是“默认模型”那个概念），所以不报 Button 角色。
         .context_menu(move |menu, window, cx| {
             model_card_menu_items(&context_menu, menu, window, cx)
         })
@@ -893,16 +867,9 @@ fn status_pill(text: String, fg: Hsla) -> Div {
         )
 }
 
-/// 模型卡的命令清单：卡片尾部的「…」与整张卡的右键菜单共用这一份。
-///
-/// `PopupMenuItem` 不可 `Clone`，所以动作与文案都存在这里，两个入口各自现搭
-/// 条目（同 `ui/queue.rs` 的 `RowMenuSpec`）：同一个动词、图标、禁用态与结果。
 struct ModelCardMenuSpec {
-    /// 热词横条不是转写 / 时间轴的角色，因此没有「设为默认」。
     can_default: bool,
-    /// 已经是当前默认：条目仍然出现，但是勾选 + 禁用（看得出自己现在是哪个）。
     active: bool,
-    /// 这一行能不能下载（已就绪或正在下载时没有「下载」）。
     downloadable: bool,
     downloading: bool,
     can_reset: bool,
@@ -1012,11 +979,6 @@ fn model_card_menu_items(
     menu
 }
 
-/// 卡片动作栏：下载 / 取消留在外面，其余命令收进一个「…」。
-///
-/// 四个直接图标按钮并排时，卡片尾部像一排工具栏，而它们都只作用于这一张卡；
-/// 主操作（下载）常驻，次级命令进 `DropdownMenu` —— 菜单的高度、勾选、键盘导航
-/// 与关闭行为都还是组件系统的那一套。菜单内容与卡上的右键菜单同一份 spec。
 fn card_icon_actions(
     id: ModelId,
     status: ModelDirStatus,
@@ -1074,7 +1036,6 @@ fn card_icon_actions(
     )
 }
 
-/// 悬停信息面板：只放真实事实（语言 / 特点 / 适合 / 用途 / 体积 / 时间戳 / 量化）。
 fn info_card(id: ModelId, active: bool, ink: &Ink) -> Div {
     let card = base_card(id);
     let lang = oneasr_core::i18n::ui_lang();
@@ -1119,8 +1080,6 @@ fn info_card(id: ModelId, active: bool, ink: &Ink) -> Div {
                     )
                 })
                 .when(active, |this| {
-                    // 与卡片上的状态标记同一种语言（圆点 + 文字），
-                    // 不再另造一种更小、更重的实底角标。
                     this.child(status_pill(t(L::MODELS_ACTIVE).to_owned(), ink.accent))
                 }),
         )
@@ -1178,11 +1137,6 @@ fn info_line(label: &'static str, value: impl IntoElement, ink: &Ink) -> Div {
         )
 }
 
-/// 模型卡的事实行：一行 12px 次要文字（「30 语 · 支持热词 · 轻量」）。
-///
-/// 以前是一排 10.5px 的描边药丸：比正文小两档、还套一层框，既读不清，
-/// 又和右边真正的状态标签抢同一层注意力。量化标记仍带自己的 id，
-/// UI 用例靠它断言「切到量化后标签出现」。
 fn fact_line(items: &[&'static str], quant_key: Option<String>, ink: &Ink) -> Div {
     let mut text = items.join(" · ");
     if quant_key.is_some() && !text.is_empty() {

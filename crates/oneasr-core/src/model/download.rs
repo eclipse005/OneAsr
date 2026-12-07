@@ -298,7 +298,6 @@ fn download_one_file(
     let mut part_bytes = std::fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
 
     if part_bytes > expected {
-        // 超过预期大小的旧 .part 在 initial_bytes 中计为 0，这里只删文件不扣减进度字节。
         let _ = std::fs::remove_file(part_path);
         part_bytes = 0;
     }

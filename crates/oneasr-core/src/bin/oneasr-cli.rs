@@ -633,7 +633,6 @@ fn cmd_status(args: &[String]) -> Result<(), i32> {
     let (mut settings, report) = Settings::load_with_report();
 
     i18n::set_ui_lang(settings.resolved_ui_language());
-    // 先把 `--asr` 落到 settings 上，后面的热词语言/模型校验才知道问的是哪套 ASR。
     if let Some(pick) = asr_pick {
         let id = if report.found {
             choose_saved_asr(&settings, pick)
@@ -901,10 +900,6 @@ fn ready_and_error(id: ModelId, dir: &Path) -> (bool, Option<String>) {
     }
 }
 
-/// 人读的模型行：SenseVoiceSmall 既是可选的 ASR，也是 Qwen 中文热词的粗转模型。
-/// 选中它的时候同一个模型只报一行（同一目录、同一就绪状态，重复那一行没有信息）。
-/// JSON 里 `models.asr` / `models.sensevoice` 两个键都留着：那是稳定的字段名，
-/// 消费方按名取值，不能因为换了模型就少一个。
 fn status_model_rows(report: &StatusReport) -> Vec<(&'static str, &ModelSlot)> {
     let mut rows = vec![("asr", &report.asr), ("aligner", &report.aligner)];
     if report.sensevoice.id != report.asr.id {
@@ -1125,9 +1120,6 @@ fn cmd_asr_chunk(args: &[String]) -> Result<(), i32> {
         eprintln!("{}", i18n::load_asr_failed(&e.to_string()));
         1
     })?;
-    // `auto` 不能交给 Qwen 当语种名字（它只认 30 个具体名字），也不能被换成
-    // 默认语种：把 `LANG_AUTO` 原样传下去，`options_for` 就不带语种提示，
-    // 这才是库的原生自动检测路径。
     let force_lang = match settings.selected_asr_id().adapter() {
         AdapterKind::QwenAsr if oneasr_core::lang::is_auto_language(&settings.language) => {
             oneasr_core::lang::LANG_AUTO.to_string()
@@ -1399,8 +1391,6 @@ fn apply_app_root_paths(
             }
         }
     } else {
-        // 先扫原版主推顺序（fp16 / 原生模型优先），再补 catalog 里其余 ASR 变体（如 int8），
-        // 新增模型时不用再改这里的列表。
         let candidates: Vec<ModelId> = ModelId::ASR_CHOICES
             .into_iter()
             .chain(ModelId::of_kind(ModelKind::Asr).filter(|id| !ModelId::ASR_CHOICES.contains(id)))
@@ -3045,8 +3035,6 @@ mod tests {
         let (root, asr, aligner, sensevoice) = fake_model_dirs("sv-asr");
         let _ = (&asr, &aligner);
 
-        // 直接写运行期字段（CLI 的 `--asr sensevoice` 也走这条路），再归一：
-        // 转写目录与热词目录必须落到同一个 `model_dirs` 键上。
         let mut settings = Settings {
             asr_model: ModelId::SenseVoiceSmall.as_str().into(),
             asr_model_dir: sensevoice.clone(),
@@ -3074,7 +3062,6 @@ mod tests {
             "选中它当 ASR 时不再单独报热词行"
         );
 
-        // JSON 字段名不变：两个键都在，消费方按名取值不会突然少一个。
         let value = report.to_json();
         assert_eq!(
             value["models"]["asr"]["id"],

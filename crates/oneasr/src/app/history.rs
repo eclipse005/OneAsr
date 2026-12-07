@@ -13,7 +13,6 @@ use crate::history::HistoryEntry;
 use crate::i18n::L;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-/// 导出确认时要交给目录选择器的那份快照。
 pub(crate) struct HistoryExportPick {
     pub formats: BTreeSet<String>,
     pub ids: Vec<String>,
@@ -23,9 +22,7 @@ pub(crate) struct HistoryExportPick {
 pub(crate) struct HistoryExport {
     pub(crate) formats: BTreeSet<String>,
     pub(crate) available: BTreeSet<String>,
-    /// 这次导出作用于哪些记录：顶部多选导出是勾选集合，单行导出只有该行。
     pub(crate) ids: Vec<String>,
-    /// 来自勾选集合时，导出成功才清空勾选；单行导出不动用户的多选。
     pub(crate) from_selection: bool,
 }
 
@@ -128,8 +125,6 @@ impl HistoryState {
             .collect()
     }
 
-    /// 单行删除确认：绝不预先清空用户的多选集合，点取消时原勾选状态原封不动
-    /// （TLA+ `HistoryMotionLifecycle::InvCancelDeletePreservesSelection`）。
     pub(crate) fn prepare_delete_single(&self, id: &str) -> Option<Confirm> {
         if !self.entries.iter().any(|entry| entry.id == id) {
             return None;
@@ -215,13 +210,11 @@ impl HistoryState {
         self.begin_export_for_ids(ids, true)
     }
 
-    /// 单行导出：先弹格式浮层，选完再选目录。
     pub(crate) fn begin_export_one(&mut self, id: &str) -> AppEffects {
         self.begin_export_for_ids(vec![id.to_owned()], false)
     }
 
     fn begin_export_for_ids(&mut self, ids: Vec<String>, from_selection: bool) -> AppEffects {
-        // 每次打开都换掉上一次的范围：单行导出不能残留之前的勾选导出状态。
         self.export = None;
         let entries: Vec<&HistoryEntry> = self
             .entries
@@ -302,8 +295,6 @@ impl HistoryState {
     }
 }
 
-/// 历史视图向主壳发的上行事件（仅在用户于 `HistoryView` 内部直接交互时触发）。
-/// 父壳主动调用 `HistoryView` 时严禁 `cx.emit`，一律走返回值，避免重入 panic。
 #[derive(Clone)]
 pub(crate) enum HistoryEvent {
     Notice(Notice),
@@ -345,8 +336,6 @@ impl HistoryView {
     pub(crate) fn search_input(&self) -> Option<&Entity<gpui_kit::component::input::InputState>> {
         self.search_input.as_ref()
     }
-
-    // ---- 父壳下行调用（不发射 EventEmitter，全部通过返回值/直接返回生效） ----
 
     pub(crate) fn ensure_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search_input.is_some() {
@@ -415,7 +404,6 @@ impl HistoryView {
         fx
     }
 
-    /// 单行导出：只导出这一条，不动用户已有的多选。
     pub(crate) fn begin_export_one(&mut self, id: &str, cx: &mut Context<Self>) -> AppEffects {
         let fx = self.state.begin_export_one(id);
         cx.notify();
@@ -439,8 +427,6 @@ impl HistoryView {
         cx.notify();
     }
 
-    // ---- 子视图内部交互（仅在 HistoryView 自身回调里触发，可安全 cx.emit） ----
-
     pub(crate) fn on_clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.clear_query();
         if let Some(state) = self.search_input.as_ref() {
@@ -462,10 +448,6 @@ impl HistoryView {
         }
     }
 
-    /// 行菜单里的「复制路径」：整条输出目录进剪贴板，并给一条确认提示。
-    ///
-    /// 复制的是**目录**（与行上的「打开输出所在文件夹」同一个目标），不是
-    /// 单个文件：历史条目可能有多种格式的输出。
     pub(crate) fn on_copy_path(&mut self, dir: &Path, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(dir.display().to_string()));
         cx.emit(HistoryEvent::Notice(Notice::ok(crate::i18n::t(
@@ -676,7 +658,6 @@ impl OneAsrApp {
             }
             Err(err) => crate::crashlog::log_warn(format!("history: {err}")),
         }
-        // 内部缓存只服务历史归档，复制完就删，别在 data 目录里堆积。
         if let Some(cache) = timeline {
             let _ = std::fs::remove_file(cache);
         }
@@ -779,7 +760,6 @@ mod tests {
         assert_eq!(fx.notice.as_ref().map(|n| n.kind), Some(NoticeKind::Warn));
     }
 
-    /// 打开单行删除确认框时绝不能清空用户已有的多选勾选集合（TLA+ `InvCancelDeletePreservesSelection`）。
     #[test]
     fn single_delete_confirm_preserves_existing_multi_selection() {
         let dir2 = std::env::temp_dir().join(format!("oneasr-hist-del-{}", std::process::id()));

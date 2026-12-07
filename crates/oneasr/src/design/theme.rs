@@ -1,12 +1,6 @@
-//! OneAsr 内置主题定义。
-//!
-//! 五套主题各有稳定 ID、名称和明暗归属。`Ink` 从 `cx.theme()` 取语义色，
-//! 少数没有对应语义 token 的颜色放在 `AppColors` 全局里。
-
 use gpui_kit::App;
 use gpui_kit::component::{Theme, ThemeMode};
 
-/// 五套内置风格的稳定 ID。写入 `settings.json` 的是这里的 ID，不是显示名。
 pub const ID_CELADON: &str = "celadon";
 pub const ID_PAPER: &str = "paper";
 pub const ID_MOONLIGHT: &str = "moonlight";
@@ -14,7 +8,6 @@ pub const ID_PINE_SOOT: &str = "pine-soot";
 pub const ID_DUSK_HILL: &str = "dusk-hill";
 pub const DEFAULT_THEME_ID: &str = ID_CELADON;
 
-/// 主题清单。顺序就是设置页展示顺序。
 pub const ALL: [AppTheme; 5] = [
     AppTheme {
         id: ID_CELADON,
@@ -51,7 +44,6 @@ pub struct AppTheme {
 }
 
 impl AppTheme {
-    /// 未知 ID 一律回退到青瓷，避免旧配置或手改配置让应用起不来。
     pub fn from_id(id: &str) -> Self {
         ALL.iter()
             .find(|theme| theme.id == id)
@@ -60,18 +52,15 @@ impl AppTheme {
     }
 }
 
-/// 启动时应用持久化的主题。全局色由 `apply_palette` 一并写入。
 pub fn init(cx: &mut App) {
     apply_by_id(DEFAULT_THEME_ID, cx);
 }
 
-/// 按稳定 ID 应用主题。选择不存在的 ID 时回退到默认主题。
 pub fn apply_by_id(id: &str, cx: &mut App) {
     let theme = AppTheme::from_id(id);
     apply_palette(palette_for(theme.id), theme.mode, cx);
 }
 
-/// 主题的全部颜色角色。青瓷严格取 `tokens::color` 常量，保证与重构前逐像素一致。
 #[derive(Clone, Copy)]
 struct Palette {
     ground: gpui_kit::Hsla,
@@ -92,7 +81,6 @@ struct Palette {
     negative_soft: gpui_kit::Hsla,
     warning: gpui_kit::Hsla,
     warning_soft: gpui_kit::Hsla,
-    /// 数据可视化五档阶梯。亮色由浅到深、暗色由暗到亮，方向由主题模式决定。
     stats: [gpui_kit::Hsla; 5],
 }
 
@@ -197,9 +185,6 @@ fn palette_for(id: &str) -> Palette {
             faint: hex(0x8B83A8),
             accent: hex(0xFB923C),
             accent_ink: hex(0xFDBA74),
-            // 选中底色改成暖调石板（不是 accent 直接压暗）：以前那个 `3A2A24`
-            // 是橙色叠在靛蓝上的浑浊棕，跟任何一档中性色都不成家。石板底 + 1px
-            // 琥珀描边（列表 / 卡片选中态）才能既认出「选中」又不脏。
             accent_soft: hex(0x3A3244),
             accent_track: hex(0x5A3A28),
             positive: hex(0x4ADE80),
@@ -245,10 +230,6 @@ fn palette_for(id: &str) -> Palette {
     }
 }
 
-/// 一个主题的三枚预览色：底色 / 卡面 / 强调。
-///
-/// 设置页的主题菜单在名字前面摆这三枚色块：只写「松烟」「暮山」这种名字，
-/// 用户得先选一遍才知道它长什么样；色块让这里的选择变成「看得到的结果」。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThemePreview {
     pub ground: gpui_kit::Hsla,
@@ -268,10 +249,6 @@ pub fn preview(id: &str) -> ThemePreview {
 fn apply_palette(p: Palette, mode: ThemeMode, cx: &mut App) {
     use crate::design::AppColors;
 
-    // 弹窗背板。默认主题只给 5%（亮）/20%（暗），叠在一整页内容上几乎看不出
-    // 「下面被挡住了」；暗色尤其不够。`ThemeColor::overlay` 是 gpui-kit 里
-    // `Dialog` / `AlertDialog` 唯一读的背板色（`dialog::overlay_color`），
-    // 所以这里改它就是改所有弹窗的遮罩。
     let scrim = if matches!(mode, ThemeMode::Dark) {
         0.45
     } else {
@@ -290,8 +267,6 @@ fn apply_palette(p: Palette, mode: ThemeMode, cx: &mut App) {
         cx.set_global(app_colors);
     }
 
-    // mode 变化会让 Theme::update 在 closure 后重新装载该 mode 的默认主题，
-    // 覆盖同一 closure 里写入的颜色。因此先切换 mode，再单独应用调色板。
     Theme::update(cx, |theme| theme.mode = mode);
 
     Theme::update(cx, |theme| {
@@ -378,8 +353,6 @@ fn apply_palette(p: Palette, mode: ThemeMode, cx: &mut App) {
         theme.tab_active_foreground = p.accent_ink;
         theme.tab_foreground = p.muted;
         theme.selection = p.accent_soft;
-        // 悬浮滚动条轨道保持透明，不画一整条不透明底色把行右边框与内容盖掉；
-        // 滑块本身仍用 `control` / `muted` 维持清晰对比度。
         theme.scrollbar = gpui_kit::transparent_black();
         theme.scrollbar_thumb = p.control;
         theme.scrollbar_thumb_hover = p.muted;
@@ -474,12 +447,6 @@ mod tests {
         0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
     }
 
-    /// 描边对比带。**按明暗分开取值不是偷懒**：对比比在低亮度区被 0.05 的常数项
-    /// 放大，同样是「一像素灰线」，亮色主题 1.3:1 已经很重，暗色主题 1.3:1 却跟
-    /// 卡面差不多——那正是暗色分隔线会消失的原因。
-    ///
-    /// 下限 1.55 是「在 1500:1 对比的廉价屏上仍然看得见」的那一档：松烟改之前的
-    /// 1.50 与暮山改之前的 1.43 都会在暗色里糊掉，所以它必须拦得住这两个值。
     fn border_band(mode: ThemeMode) -> (f32, f32) {
         match mode {
             ThemeMode::Light => (1.10, 1.32),

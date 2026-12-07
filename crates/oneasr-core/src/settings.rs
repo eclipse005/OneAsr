@@ -17,35 +17,25 @@ pub const CHUNK_TARGET_MAX_SEC: u32 = 180;
 
 pub const CHUNK_TARGET_DEFAULT_SEC: u32 = 60;
 
-/// 一次送进识别模型一起解码的段数。1 是逐段路径，也是默认值。
-/// 上限跟引擎的槽位数一致（再大只多占显存，不会更快）。
 pub const ASR_BATCH_MIN: usize = 1;
 
 pub const ASR_BATCH_MAX: usize = 32;
 
 pub const ASR_BATCH_DEFAULT: usize = 1;
 
-/// 默认主题 ID，与 GUI 的 `design::theme::DEFAULT_THEME_ID` 保持一致。
 pub const DEFAULT_THEME_ID: &str = "celadon";
 
-/// 动态效果的三态。默认是 `system`：跟随系统辅助功能设置，
 pub const MOTION_SYSTEM: &str = "system";
 pub const MOTION_ON: &str = "on";
 pub const MOTION_OFF: &str = "off";
 
-/// 三态偏好的归一结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MotionPolicy {
-    /// 跟随系统辅助功能设置。
     System,
     On,
     Off,
 }
 
-/// 三态偏好的白名单归一：认不出的值算 `system`。
-///
-/// 首尾空白与大小写都不敏感，而且**不分配**：`apply_effects` 每一轮都会问一次
-/// 生效值（见 `Settings::motion_enabled`），这里不该每次都攒一个临时 `String`。
 pub fn motion_policy(value: &str) -> MotionPolicy {
     let value = value.trim();
     let any = |words: &[&str]| words.iter().any(|word| value.eq_ignore_ascii_case(word));
@@ -58,7 +48,6 @@ pub fn motion_policy(value: &str) -> MotionPolicy {
     }
 }
 
-/// 白名单归一：认不出的值一律回 `system`（与 `ui_language` 同一套写法）。
 pub fn normalize_motion(value: &str) -> String {
     match motion_policy(value) {
         MotionPolicy::On => MOTION_ON.into(),
@@ -90,15 +79,12 @@ pub struct Settings {
     #[serde(default = "default_asr_model")]
     pub asr_model: String,
 
-    /// 运行期视图：当前转写模型解析出的目录，由 `model_dirs` 派生，不落盘。
     #[serde(skip)]
     pub asr_model_dir: PathBuf,
 
-    /// 运行期视图：转写模型的自定义目录，由 `model_dirs` 派生，不落盘。
     #[serde(skip)]
     pub asr_dirs: BTreeMap<String, PathBuf>,
 
-    /// 唯一持久化的目录表：只记非默认路径，key 是模型规范名。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_dirs: BTreeMap<String, PathBuf>,
 
@@ -131,7 +117,6 @@ pub struct Settings {
     #[serde(default = "default_chunk_target_seconds")]
     pub chunk_target_seconds: u32,
 
-    /// 一次一起解码的段数。旧配置没有这个字段时按 1 读回来。
     #[serde(default = "default_asr_batch")]
     pub asr_batch: usize,
 
@@ -156,19 +141,15 @@ pub struct Settings {
     #[serde(default)]
     pub output_ass: bool,
 
-    /// 把词级时间轴作为 JSON 一并导出（`<stem>.json`）。默认关闭：
-    /// 内部断点仍会在任务缓存里保留时间轴，历史导出不依赖它出现在输出目录。
     #[serde(default)]
     pub output_json: bool,
 
     #[serde(default)]
     pub subtitle_beautify: bool,
 
-    /// 支持自带时间轴的模型（Fluid）是否用它的原生时间轴。旧配置没有这个字段时按开启读回。
     #[serde(default = "default_fluid_native_timestamps")]
     pub fluid_native_timestamps: bool,
 
-    /// 自带清洗能力的模型是否开启清洗。旧配置没有这个字段时按关闭读回。
     #[serde(default)]
     pub fluid_clean_mode: bool,
 
@@ -187,8 +168,6 @@ pub struct Settings {
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
 
-    /// 动态效果三态：`system`（跟随系统）/ `on` / `off`。旧配置没有这个字段时
-    /// 按 `system` 读回——不替用户做决定，也不把已有用户的系统偏好顶掉。
     #[serde(default = "default_motion_preference")]
     pub motion: String,
 
@@ -414,7 +393,6 @@ impl Settings {
         }
     }
 
-    /// 读配置：旧格式（≤2.0.0）的目录字段先折进 `model_dirs`，再交给 normalize 派生视图。
     fn parse(text: &str) -> Result<Self, serde_json::Error> {
         let mut value: serde_json::Value = serde_json::from_str(text)?;
         let mut s: Self = serde_json::from_value(value.clone())?;
@@ -493,9 +471,7 @@ impl Settings {
             self.text_script = script.into();
         }
 
-        // 名字先归一：目录派生要用到它们，顺序不能反。
         let mut asr_id = ModelId::parse_asr(&self.asr_model);
-        // 旧格式只有一个当前目录时，目录名能认出是哪个模型就跟着切过去。
         if self.model_dirs.is_empty()
             && self.asr_dirs.is_empty()
             && let Some(named) = ModelId::try_from_asr_dir(&self.asr_model_dir)
@@ -520,8 +496,6 @@ impl Settings {
 
         self.normalize_model_dirs(notes);
 
-        // 模型定下来之后才能算语种边界：旧配置里存着当前模型不支持的语种时，
-        // 落到默认语种（不静默留着，否则行上选的语言开到一半才报错）。
         if let Some(lang) = self.reconcile_language_for_models() {
             notes.push(format!(
                 "language unsupported by the selected models -> {lang}"
@@ -529,9 +503,7 @@ impl Settings {
         }
     }
 
-    /// 目录只有一个持久化真相 `model_dirs`：旧字段先折进来，其它字段都是它的视图。
     fn normalize_model_dirs(&mut self, notes: &mut Vec<String>) {
-        // 1) 运行期视图并入：直接写字段的老写法仍然生效，但只在保存这一刻被采集一次
         let asr_id = ModelId::parse_asr(&self.asr_model);
         let asr_dir = std::mem::take(&mut self.asr_model_dir);
         self.merge_model_dir(asr_id, asr_dir, notes);
@@ -547,7 +519,6 @@ impl Settings {
         let sv_dir = std::mem::take(&mut self.sensevoice_model_dir);
         self.merge_model_dir(ModelId::SenseVoiceSmall, sv_dir, notes);
 
-        // 2) 从 model_dirs 重建视图
         self.asr_dirs = self.dirs_of_kind(ModelKind::Asr);
         self.aligner_dirs = self.dirs_of_kind(ModelKind::Align);
         self.asr_model_dir = self.asr_dir_for(asr_id);
@@ -578,7 +549,6 @@ impl Settings {
                 (key == ModelId::SenseVoiceSmall.as_str()).then_some(ModelId::SenseVoiceSmall)
             }) {
             Some(id) => self.merge_model_dir(id, dir, notes),
-            // 认不出的键原样保留：历史配置里可能有手写的目录名，读回来不改写
             None => {
                 self.model_dirs.insert(key.to_string(), dir);
                 let _ = notes;
@@ -590,7 +560,6 @@ impl Settings {
         if dir.as_os_str().is_empty() {
             return;
         }
-        // 布局自带的默认目录（含旧名的默认目录）不算自定义，别录成覆盖项。
         if is_layout_default_model_dir(&dir) {
             self.model_dirs.remove(id.as_str());
             return;
@@ -636,11 +605,6 @@ impl Settings {
         }
     }
 
-    /// 生效的动态效果开关。
-    ///
-    /// `system_allows_animations` 是系统“减少动态效果”的反面：刚刚能读到系统偏好
-    /// 就是 `Some`，读不到是 `None`。读不到时按“动”处理（`None` 不能等价于关，
-    /// 那样大多数没动过设置的 Linux 用户会突然拿不到任何动效）。
     pub fn motion_enabled(&self, system_allows_animations: Option<bool>) -> bool {
         match motion_policy(&self.motion) {
             MotionPolicy::On => true,
@@ -692,7 +656,6 @@ impl Settings {
         }
     }
 
-    /// 这个模型的目录：自定义过就用自定义的，否则是安装目录下的同名子目录。
     pub fn asr_dir_for(&self, id: ModelId) -> PathBuf {
         self.model_dirs
             .get(id.as_str())
@@ -711,7 +674,6 @@ impl Settings {
         self.remember_model_dir(id, dir);
     }
 
-    /// 唯一写入点：等于默认路径就不记，保持配置文件精简。视图同步更新，读端不必等 normalize。
     fn remember_model_dir(&mut self, id: ModelId, dir: &Path) {
         if dir == resolve_model_dir(id.as_str()).as_path() {
             self.model_dirs.remove(id.as_str());
@@ -773,7 +735,6 @@ impl Settings {
         self.remember_model_dir(id, dir);
     }
 
-    /// 任意模型当前用哪个目录：模型屏与下载都从这里取，不再按角色猜。
     pub fn model_dir(&self, id: ModelId) -> PathBuf {
         match id.kind() {
             ModelKind::Asr => self.asr_dir_for(id),
@@ -782,7 +743,6 @@ impl Settings {
         }
     }
 
-    /// 这个模型是否被指定了非默认目录（菜单据此决定要不要给「恢复默认目录」）。
     pub fn model_dir_is_custom(&self, id: ModelId) -> bool {
         match id.kind() {
             ModelKind::Asr | ModelKind::Align => self.model_dirs.contains_key(id.as_str()),
@@ -793,7 +753,6 @@ impl Settings {
         }
     }
 
-    /// 给指定模型指定目录，不要求它是当前默认。目录原样存回（WYSIWYG）。
     pub fn set_model_dir(&mut self, id: ModelId, dir: PathBuf) {
         if id == ModelId::SenseVoiceSmall {
             self.remember_model_dir(id, &dir);
@@ -820,7 +779,6 @@ impl Settings {
         }
     }
 
-    /// 解绑自定义目录：只删配置，不碰磁盘。
     pub fn reset_model_dir(&mut self, id: ModelId) {
         if id == ModelId::SenseVoiceSmall {
             let default = crate::model::default_sensevoice_model_dir();
@@ -855,14 +813,10 @@ impl Settings {
         self.selected_aligner_id().strips_punctuation()
     }
 
-    /// 这次任务会不会用模型自带的时间轴（不再外挂对齐模型）。
     pub fn uses_native_timestamps(&self) -> bool {
         self.selected_asr_id().has_native_timestamps() && self.fluid_native_timestamps
     }
 
-    /// 要不要外挂对齐模型。带时间轴的输出（SRT / ASS / 词级 JSON / 时间轴）只有
-    /// 在 ASR 不提供原生时间轴时才需要它。以前散在 `timed_output_selected` 与
-    /// 调用点里的两条判断，现在只在这里算一次。
     pub fn needs_external_aligner(
         &self,
         export: Option<&crate::asr::ProcessExportOptions>,
@@ -872,7 +826,6 @@ impl Settings {
         wants_timed && !self.uses_native_timestamps()
     }
 
-    /// 当前模型组合下可选的语种（ASR 与需要时的对齐模型的交集）。
     pub fn available_languages(&self) -> AvailableLanguages {
         crate::model::available_languages_for(
             self.selected_asr_id(),
@@ -881,7 +834,6 @@ impl Settings {
         )
     }
 
-    /// 文稿匹配只经过对齐模型，语种边界跟着它。
     pub fn available_languages_for_transcript(&self) -> AvailableLanguages {
         crate::model::available_languages_for_transcript(self.selected_aligner_id())
     }
@@ -898,12 +850,10 @@ impl Settings {
         self.selected_asr_id().supports_batch_decode()
     }
 
-    /// 当前 ASR 是否有清洗能力（开关本身是 `fluid_clean_mode`，两者都要才生效）。
     pub fn asr_supports_clean_mode(&self) -> bool {
         self.selected_asr_id().supports_clean_mode()
     }
 
-    /// 换模型后回查语种：可用集合里没有当前语种就落到默认语种，返回改成了什么。
     pub fn reconcile_language_for_models(&mut self) -> Option<String> {
         let available = self.available_languages();
         if available.contains(&self.language) {
@@ -939,7 +889,6 @@ impl Settings {
         self.can_start_for(&self.language)
     }
 
-    /// 具体某一行的开跑门禁：模型目录、语种、热词逐个查。
     pub fn can_start_for(&self, task_language: &str) -> Result<(), String> {
         crate::asr::check_model_dir(self.selected_asr_id(), &self.asr_model_dir)
             .map_err(|e| e.to_string())?;
@@ -948,9 +897,6 @@ impl Settings {
                 .map_err(|e| e.to_string())?;
         }
         if !self.available_languages().contains(task_language) {
-            // 交集里没有这个语种时，得说是哪一边拒绝的：ASR 自己不认，就怨 ASR；
-            // ASR 认但外挂对齐模型不认（比如 Fluid + Qwen 对齐器下的中文），
-            // 报错就得到对齐模型头上，否则用户会去换一个已经支持它的 ASR。
             let id = if self.selected_asr_id().supports_language(task_language) {
                 self.selected_aligner_id()
             } else {
@@ -1049,7 +995,6 @@ fn take_legacy_dirs(
         .unwrap_or_default()
 }
 
-/// 布局自带的模型目录（含历史名字的默认目录）：这类路径不该被记成「自定义」。
 fn is_layout_default_model_dir(dir: &Path) -> bool {
     dir == resolve_model_dir(QWEN_ALIGN_LEGACY)
         || ModelId::all().any(|id| dir == resolve_model_dir(id.as_str()))
@@ -1069,7 +1014,6 @@ mod tests {
         s.set_model_dir(other, custom.clone());
         assert_eq!(s.model_dir(other), custom);
         assert!(s.model_dir_is_custom(other));
-        // 不是当前默认，就不该动当前默认的目录
         assert_ne!(s.asr_model_dir, custom);
         assert_eq!(s.model_dir(s.selected_asr_id()), s.asr_model_dir);
 
@@ -1099,7 +1043,6 @@ mod tests {
         assert_eq!(s.model_dir(ModelId::SenseVoiceSmall), custom);
         assert!(s.model_dir_is_custom(ModelId::SenseVoiceSmall));
 
-        // 改回默认目录只删配置，不碰磁盘。
         s.reset_model_dir(ModelId::SenseVoiceSmall);
         assert!(!s.model_dirs.contains_key(SENSEVOICE_SMALL));
         assert_eq!(
@@ -1113,7 +1056,6 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("oneasr_sensevoice_gate_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        // 自定义目录名：反推不出模型，检查器只能看目录里的东西。
         let sv = root.join("my-sensevoice");
         std::fs::create_dir_all(&sv).unwrap();
         for name in crate::engine::local::SENSEVOICE_REQUIRED_FILES {
@@ -1121,7 +1063,6 @@ mod tests {
         }
 
         let mut s = Settings {
-            // 纯 TXT：不把对齐模型拉进这道门禁
             output_srt: false,
             output_ass: false,
             output_txt: true,
@@ -1277,7 +1218,6 @@ mod tests {
 
     #[test]
     fn motion_missing_key_defaults_to_system() {
-        // 旧配置里根本没这个字段：读回来必须是「跟随系统」，不能默默改成 on/off。
         let s: Settings = serde_json::from_str("{}").expect("empty settings object");
         assert_eq!(s.motion, MOTION_SYSTEM);
         assert_eq!(Settings::default().motion, MOTION_SYSTEM);
@@ -1319,7 +1259,6 @@ mod tests {
         ] {
             assert_eq!(motion_policy(value), expected, "归一结果不对：{value:?}");
         }
-        // `normalize_motion` 回写的是规范值，不是原样的输入。
         assert_eq!(normalize_motion(" Never "), MOTION_OFF);
         assert_eq!(normalize_motion("  "), MOTION_SYSTEM);
     }
@@ -1338,13 +1277,11 @@ mod tests {
 
     #[test]
     fn motion_policy_follows_system_unless_overridden() {
-        // system：完全听系统的（读不到系统偏好时按「开」，不能让 Linux 上大多数人失移动效）。
         let mut s = Settings::default();
         assert!(s.motion_enabled(Some(true)));
         assert!(!s.motion_enabled(Some(false)));
         assert!(s.motion_enabled(None), "读不到系统偏好时默认开着");
 
-        // on / off：压过系统。
         s.motion = MOTION_ON.into();
         assert!(s.motion_enabled(Some(false)));
         s.motion = MOTION_OFF.into();
@@ -2277,7 +2214,6 @@ mod tests {
         assert!(!s.uses_native_timestamps(), "现有 7 个模型都没有原生时间轴");
         assert!(s.needs_external_aligner(None), "默认要 SRT，就要打轴");
 
-        // 纯 TXT 不需要时间轴，也就不需要对齐模型。
         let txt_only = Settings {
             output_srt: false,
             output_ass: false,
@@ -2286,7 +2222,6 @@ mod tests {
         };
         assert!(!txt_only.needs_external_aligner(None));
 
-        // 词级 JSON / 时间轴与 SRT 同理。
         let export_words = crate::asr::ProcessExportOptions {
             words_json: Some(PathBuf::from("aligned.json")),
             timeline_json: false,
@@ -2306,7 +2241,6 @@ mod tests {
         assert!(txt_only.needs_external_aligner(Some(&export_timeline)));
         assert!(!txt_only.needs_external_aligner(Some(&plain)));
 
-        // 只有 ASR 真带着原生时间轴、并且用户没关它，才省掉外挂对齐。
         let native_off = Settings {
             fluid_native_timestamps: false,
             ..Settings::default()
@@ -2329,7 +2263,6 @@ mod tests {
         assert!(langs.contains("zh"));
         assert!(!langs.contains("nl"), "Qwen 对齐模型不认识荷兰语");
 
-        // 文稿匹配只过对齐模型：CTC 打轴时 39 种 + auto 都在。
         let mut s = s;
         s.select_aligner_model(ModelId::OmniAsrCtc300M);
         let transcript = s.available_languages_for_transcript();
@@ -2352,12 +2285,10 @@ mod tests {
             language: "en".into(),
             ..Settings::default()
         };
-        // 自带时间轴：只看 Fluid 自己，25 种 + auto。
         assert!(s.uses_native_timestamps(), "Fluid 默认开着自带时间轴");
         assert_eq!(s.available_languages().ids, crate::lang::FLUID_LANGUAGE_IDS);
         assert!(s.available_languages().supports_auto);
 
-        // 关掉开关 + 外挂 Qwen 对齐：只剩双方都认的 7 种，auto 也收回。
         s.fluid_native_timestamps = false;
         s.select_aligner_model(ModelId::QwenAlignUltra);
         let paired = s.available_languages();
@@ -2371,7 +2302,6 @@ mod tests {
             "Fluid 交不出检测到的语种，auto 必须收回"
         );
 
-        // 换成 CTC 对齐：25 种还在，auto 也回来（CTC 自己认 auto）。
         s.select_aligner_model(ModelId::OmniAsrCtc300M);
         let ctc = s.available_languages();
         assert_eq!(ctc.ids, crate::lang::FLUID_LANGUAGE_IDS);
@@ -2407,14 +2337,12 @@ mod tests {
         assert_eq!(ok.reconcile_language_for_models(), None);
         assert_eq!(ok.language, "ja", "合法的语种不得被动");
 
-        // 对齐模型不认、但 ASR 认的语种也不算合法：交集才是界。
         let mut nl = Settings {
             language: "nl".into(),
             ..Settings::default()
         };
         assert_eq!(nl.reconcile_language_for_models(), Some("auto".to_string()));
 
-        // 换成 CTC 当对齐模型时荷兰语合法，不需要再改。
         let mut nl_ctc = Settings {
             language: "nl".into(),
             ..Settings::default()
@@ -2423,7 +2351,6 @@ mod tests {
         assert_eq!(nl_ctc.reconcile_language_for_models(), None);
         assert_eq!(nl_ctc.language, "nl");
 
-        // normalize 也会走这一步，并且留一条 note。
         let mut noisy = Settings {
             language: "uk".into(),
             ..Settings::default()
@@ -2436,7 +2363,6 @@ mod tests {
             "{notes:?}"
         );
 
-        // 有中文的配置完全不受影响。
         let mut zh = Settings::default();
         let mut notes = Vec::new();
         zh.normalize_with_notes(&mut notes);
@@ -2477,7 +2403,6 @@ mod tests {
         assert!(s.can_start_for("zh").is_ok(), "{:?}", s.can_start_for("zh"));
         assert!(s.can_start_for("ja").is_ok(), "Qwen 认日语");
 
-        // `uk` 不在 Qwen3-ASR 的 30 种里：这一步就得算到转写模型头上。
         let err = crate::i18n::with_ui_lang(crate::i18n::UiLang::Zh, || {
             s.can_start_for("uk").unwrap_err()
         });
@@ -2495,7 +2420,6 @@ mod tests {
             "{err_en}"
         );
 
-        // `nl` 则反过来：Qwen3-ASR 认荷兰语，拦住它的是 ForcedAligner Ultra。
         let err_aligner = crate::i18n::with_ui_lang(crate::i18n::UiLang::Zh, || {
             s.can_start_for("nl").unwrap_err()
         });
@@ -2504,7 +2428,6 @@ mod tests {
             "锅要算到只会 11 种的对齐模型头上：{err_aligner}"
         );
 
-        // can_start 只是拿设置里的语种调它：同一个语种在两边同样被拒。
         let mut s = s.clone();
         s.language = "uk".into();
         assert!(s.can_start().is_err());
@@ -2516,9 +2439,6 @@ mod tests {
 
     #[test]
     fn can_start_for_blames_the_aligner_when_only_the_aligner_rejects() {
-        // Fluid Speech Pro 自己认 25 种欧洲语言，但它配上 Qwen 对齐器出字幕时
-        // 只剩双方都认的 7 种。这时拒掉 `nl` 的是对齐器，报错就必须写对齐器 ——
-        // 把锅算到 ASR 头上会让用户去换一个已经支持荷兰语的识别模型。
         struct Guard(PathBuf);
         impl Drop for Guard {
             fn drop(&mut self) {
@@ -2570,13 +2490,10 @@ mod tests {
             "不要拿已经支持荷兰语的 ASR 顶罪：{err}"
         );
 
-        // 用原生时间轴就不需要对交集，`nl` 回到可用列表里。
         s.fluid_native_timestamps = true;
         assert!(s.can_start_for("nl").is_ok(), "{:?}", s.can_start_for("nl"));
     }
 
-    /// SenseVoice 自定义目录设置与重置在 `normalize()` 后不得被旧视图字段反向覆盖
-    /// （TLA+ `DownloadSettingsSetup::InvSenseVoiceDirPreserved`）。
     #[test]
     fn sensevoice_custom_dir_and_reset_survive_normalize() {
         let custom = std::env::temp_dir().join("oneasr-custom-sensevoice-dir");

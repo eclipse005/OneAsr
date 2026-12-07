@@ -35,12 +35,10 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .iter()
                 .all(|entry| state.checked().contains(&entry.id));
         let selected_entries = state.selected_entries();
-        // 单行导出时浮层只列这一条可用的格式；顶部多选按勾选集合算。
         let available = match state.export() {
             Some(export) => export.available.clone(),
             None => crate::history::available_formats(&selected_entries),
         };
-        // 单行导出时浮层里显示这一条，而不是顶部勾选数。
         let export_count = state
             .export()
             .map(|export| export.ids.len())
@@ -138,8 +136,6 @@ pub(crate) fn render_view(
         history_list(view, entries, cx)
     };
 
-    // 所有宽度档位共用同一条顶部筛选带：搜索框封顶 340 px，右侧计数是这个
-    // 筛选结果的范围说明。空历史也保留这条带，搜索/清空的入口不会跳位。
     let mut toolbar = div()
         .id("history-toolbar")
         .test_support()
@@ -348,7 +344,6 @@ fn history_row(
         .accessibility_label(t(L::HISTORY_EXPORT_ONE))
         .tooltip(t(L::HISTORY_EXPORT_ONE))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            // 先弹格式浮层，选完格式再选目录。
             let _ = this.begin_export_one(&export_id, cx);
         }));
     let delete_id = id.clone();
@@ -384,14 +379,10 @@ fn history_row(
         .py(px(space::S3))
         .rounded(px(radius::CONTROL))
         .hover(|style| style.bg(ink.raised))
-        // 右键菜单里的每一条都绑在这一行自己的 `id` / `dir` 上（不是“先勾选再
-        // 操作”那套）：右键不改勾选集合，所以菜单项永远不会把范围偷偷放大。
-        // 行的 ElementId 也从记录 id 来，两行不共用一份菜单状态。
         .context_menu({
             let export: crate::ui::MenuHandler = Rc::new(cx.listener({
                 let id = id.clone();
                 move |this, _: &ClickEvent, _, cx| {
-                    // 先弹格式浮层，选完格式再选目录（与行上按钮同一条路）。
                     let _ = this.begin_export_one(&id, cx);
                 }
             }));
@@ -506,8 +497,6 @@ fn facts_line(entry: &HistoryEntry) -> String {
     parts.join(" · ")
 }
 
-/// 识别语言在历史行里只是元信息：一行 12px 的次要文字就够了，
-/// 不必再给它一个带底色的框（框会被读成可点的筛选标签）。
 fn chip(text: String, ink: &Ink) -> Div {
     div()
         .text_size(px(fs::META))
@@ -540,8 +529,6 @@ fn export_popover(
         .collect();
     let on_open: OpenHandler = Rc::new(cx.listener(|this, open: &bool, _, cx| {
         if *open {
-            // 行内导出已经把范围写进 state；受控浮层打开时不能再按勾选重算一遍，
-            // 否则单行范围会被空勾选覆盖并立刻关掉。
             if this.history_view().read(cx).state().export().is_none() {
                 this.begin_history_export(cx);
             }
@@ -566,7 +553,6 @@ fn export_popover(
             btn::secondary("history-export")
                 .icon(IconName::Download)
                 .label(t(L::HISTORY_EXPORT))
-                // 单行导出由行内按钮发起：勾选为空也要让这个受控浮层能显示出来。
                 .disabled(selected == 0 && !open),
         )
         .content(move |_, _, cx| {
@@ -666,9 +652,6 @@ fn empty_body(ink: &crate::design::Ink, cx: &mut Context<HistoryView>) -> AnyEle
     .into_any_element()
 }
 
-/// 搜索无结果：安静的次级空状态。原来这里铺了一层整块 `ink.hover` 当背景，
-/// 在浅色主题下像一块被选中的大白板；现在与其它空状态同一个中性卡，
-/// 唯一的动作就是清掉搜索。
 fn no_match_body(ink: &crate::design::Ink, cx: &mut Context<HistoryView>) -> AnyElement {
     crate::ui::empty_state(
         ink,

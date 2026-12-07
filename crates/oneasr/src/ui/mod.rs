@@ -27,15 +27,10 @@ pub mod stats;
 pub mod timing;
 pub mod transcript;
 
-/// `gpui_kit::component::progress::Progress::value` 的取值范围是 `0.0..=100.0`
-///（百分比，不是 `0.0..=1.0`）。所有下载进度条统一经这里换算，防止再写错量纲。
 pub(crate) fn progress_percent(pct: u32) -> f32 {
     pct.min(100) as f32
 }
 
-/// 整页滚动容器：滚条紧贴窗口右缘（永远不压卡片），内容区居中在
-/// `layout::SHELL_PAGE_MAX` 并保留左右页边距；紧凑档右侧至少留足
-/// `size::SCROLLBAR_GUTTER`（16 px），保证任何宽度下滑块与卡片零重叠。
 pub(crate) fn page_scroll(
     id: impl Into<ElementId>,
     handle: &ScrollHandle,
@@ -79,10 +74,6 @@ pub(crate) fn page_scroll(
         .into_any_element()
 }
 
-/// 消费一次后仍是菜单/浮层触发器的 Button：末尾带一枚静态的下拉提示。
-///
-/// 这些触发器原本长得像状态徽章。箭头尺寸、颜色固定，悬停/展开只改组件自己的
-/// 颜色，不改内边距或尺寸（见 `docs/lessons.md` §1）。
 pub(crate) fn dropdown_button(ink: &Ink, button: Button) -> Button {
     button.child(
         Icon::new(IconName::ChevronDown)
@@ -91,17 +82,8 @@ pub(crate) fn dropdown_button(ink: &Ink, button: Button) -> Button {
     )
 }
 
-/// 菜单项动作：`PopupMenuItem` 不可 `Clone`，所以同一份内容要让「…」按钮与
-/// 右键菜单各自现搭条目时，动作只能存成这种可共享的回调。
-///
-/// 两个入口共用一份 spec（文案 / 图标 / 禁用态 / 结果都在 spec 里），是
-/// 「同一个动词在每个入口都一致」在结构上的保证，而不是靠人记住两处同步改。
 pub(crate) type MenuHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// 空状态的**内容**：图标 / 标题 / 说明 / 主操作，居中一列。
-///
-/// 只画内容，不画边框与底色：队列的拖放区要换成虚线框，其余页面用
-/// [`empty_state`] 的白底卡。标题带 `title_id`，测试与读屏都靠它定位。
 pub(crate) fn empty_content(
     ink: &Ink,
     title_id: &'static str,
@@ -139,10 +121,6 @@ pub(crate) fn empty_content(
         .child(actions)
 }
 
-/// 空状态卡：中性描边 + 白底，宽屏下封在 560 px，**不是**拖放区就不用虚线。
-///
-/// 各页原来各写一份：有的铺满整页（1920 px 下一条空状态横穿 1108 px），
-/// 有的用 `ink.hover` 当整块底色，还有的把虚线框带到了不该拖放的屏幕上。
 pub(crate) fn empty_card(
     ink: &Ink,
     title_id: &'static str,
@@ -162,7 +140,6 @@ pub(crate) fn empty_card(
         .child(empty_content(ink, title_id, icon, title, hint, actions))
 }
 
-/// 把空状态卡放在剩余空间正中（页面级空状态都用它，别各写一份居中容器）。
 pub(crate) fn empty_state(
     ink: &Ink,
     title_id: &'static str,
@@ -220,7 +197,6 @@ impl Screen {
         }
     }
 
-    /// 与界面语言无关的导航身份，避免切语言时重建选中态与动画。
     pub fn nav_id(self) -> &'static str {
         match self {
             Screen::Queue => "queue",
@@ -234,8 +210,6 @@ impl Screen {
         }
     }
 
-    /// 所有页面共用一条对齐脊线：标题、工具条与内容卡片的左/右边缘在任意
-    /// 视口宽度下都不随切页跳动。正文另用自己的 `max_w` 控阅读行长。
     pub fn page_max(self) -> f32 {
         #[cfg(test)]
         debug_assert!(Self::ALL.contains(&self));
@@ -248,14 +222,10 @@ pub fn init(cx: &mut App) {
 }
 
 impl OneAsrApp {
-    /// 渲染时采样进度补间：目标变了就从当前显示值重新起步，
-    /// 只有还在补间时才请求下一帧，避免空闲时空转。
     fn update_progress_tween(&mut self, window: &Window, cx: &App) {
         use crate::design::motion::Tween;
         let current_task = self.running_task_id().map(str::to_owned);
         if current_task != self.progress_task_id {
-            // 切换到另一条任务时直接丢弃旧补间，防止从上一条的 95% 倒退回新任务的 0%
-            // （TLA+ `HistoryMotionLifecycle::InvNoBackwardsProgressOnNewJob`）。
             self.progress_tween = None;
             self.progress_target = None;
             self.progress_task_id = current_task;
@@ -288,7 +258,6 @@ impl Render for OneAsrApp {
         self.update_progress_tween(window, cx);
         let ink = ink(cx);
 
-        // 首启向导：保留共享 TitleBar，仅内容区替换成全页 Setup。
         if self.setup.is_some() {
             return div()
                 .id("oneasr-root")
@@ -390,9 +359,6 @@ impl Render for OneAsrApp {
     }
 }
 
-/// 拖放提示层：绝对定位，拖入时只改颜色与透明度，不给根节点加边框
-/// （那会把整个界面内缩 2px）。可见性由 `external_drag_over` 驱动，
-/// `on_file_drop_exit` 负责拖离窗口后清掉高亮。
 fn drop_overlay(ink: &Ink, external_drag_over: bool) -> AnyElement {
     let label = t(L::DROP_TO_ADD);
     let overlay = div()
@@ -474,8 +440,6 @@ impl OneAsrApp {
                     Screen::Guide => guide::render(self, window, cx),
                 };
 
-                // 整页滚动与全幅队列自己管边距，让竖向滚动条贴到窗口最右缘、永不压住卡片；
-                // 其余固定高度的卡内分栏页由壳统一居中并套页边距。
                 let full_bleed = matches!(
                     self.screen,
                     Screen::Queue
@@ -508,9 +472,6 @@ impl OneAsrApp {
                         .into_any_element()
                 };
 
-                // 切屏只做一次 5px 落位 + 淡入；`relative().top` 不进入 Taffy 布局流，
-                // 静止（p = 1）与关动效时 top 为 0，既不改几何也不占空闲帧。
-                // 动画包在 Div 上，AnyElement 没有 Styled 接口。
                 div()
                     .flex_1()
                     .min_h_0()
@@ -531,10 +492,6 @@ impl OneAsrApp {
             })
     }
 
-    /// 全局唯一页头：标题、上下文与动作在同一条水平脊线上。
-    ///
-    /// 紧凑视口保留 16 px（`fs::CARD_TITLE`）页面标题，并把简短上下文并排在同一基线，
-    /// 既消除无标题左上空白，又维持单行页头高度与标题栏下缘的对称留白。
     fn header(
         &self,
         cx: &mut Context<Self>,
@@ -569,8 +526,6 @@ impl OneAsrApp {
         };
 
         let left: AnyElement = if transcript_has_task {
-            // 文稿选中任务后，上下文自带返回/翻页/标题/统计，本身已是完整的一行；
-            // 再套一层「标题+上下文」竖列会把它压窄，把右侧动作挤出去。
             context.unwrap_or_else(|| div().into_any_element())
         } else if compact {
             div()
@@ -610,8 +565,6 @@ impl OneAsrApp {
                 .into_any_element()
         };
 
-        // 统计页与模型页的正文是贴着工具条滚的；分隔线画在容器内的
-        // 水平组上，和内卡边缘对齐，不越过 gutter。
         let row: Div = div()
             .w_full()
             .min_w_0()

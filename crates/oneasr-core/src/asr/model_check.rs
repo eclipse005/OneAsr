@@ -40,8 +40,6 @@ fn cached_ready_store(role: ModelRole, canonical: PathBuf) {
 }
 
 pub fn invalidate_model_check(model_dir: &Path) {
-    // 目录已经被删除时 canonicalize 会失败：仍须按原路径与「不存在即失效」清掉缓存，
-    // 防止删目录→重建空目录后继续命中旧的 Ready 缓存。
     let canonical = std::fs::canonicalize(model_dir).ok();
     if let Ok(mut guard) = model_dir_ready_cache().lock() {
         guard.retain(|(_, dir)| {
@@ -58,13 +56,10 @@ pub fn invalidate_model_check(model_dir: &Path) {
     }
 }
 
-/// 模型目录的结构化状态。UI 靠它画状态列，不解析校验器返回的本地化文案。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelDirStatus {
     Ready,
-    /// 目录在，但文件缺失或字节数不对。
     Incomplete,
-    /// 目录不存在（或者根本没下载过）。
     Absent,
 }
 
@@ -77,11 +72,6 @@ pub fn model_dir_status(id: ModelId, dir: &Path) -> ModelDirStatus {
     }
 }
 
-/// 这个模型的目录检查器：先认按 `ModelId` 标出的特例，其余按 `kind` 分派。
-///
-/// 单看 `kind` 不够：SenseVoiceSmall 既当 ASR 也当热词粗转模型，它的四件套
-/// （`model.pt` / `*.bpe.model` / `tokens.json` / `am.mvn`）跟 safetensors 那套不同，
-/// 落到 `check_asr_model_dir` 的通用分支会把一个完好的自定义目录判成就绪失败。
 pub fn check_model_dir(id: ModelId, dir: &Path) -> Result<(), AsrError> {
     match id {
         ModelId::SenseVoiceSmall => check_sensevoice_model_dir_with_role(dir, ROLE_ASR),
@@ -97,8 +87,6 @@ pub fn check_asr_model_dir(model_dir: &Path) -> Result<(), AsrError> {
     run_cached_model_check(ModelRole::Asr, model_dir, || {
         match crate::model::ModelId::try_from_asr_dir(model_dir) {
             Some(id) => check_model_dir_against_catalog(ROLE_ASR, model_dir, id),
-            // 自定义目录名（如 `D:\models\MyFluid`）：里面是 `.nemo` 单文件权重就
-            // 按权重查，否则按 safetensors。判据是目录里有没有 `.nemo`，不是猜模型名。
             None if !nemo_files_in(model_dir).is_empty() => {
                 check_nemo_model_dir(ROLE_ASR, model_dir)
             }
@@ -107,13 +95,8 @@ pub fn check_asr_model_dir(model_dir: &Path) -> Result<(), AsrError> {
     })
 }
 
-/// 目录里那个 `.nemo` 权重文件的规范文件名。
 const NEMO_DEFAULT_FILE: &str = "fluid-speech-pro.nemo";
 
-/// 找出 `model_dir` 里要用的 `.nemo` 权重（Fluid Speech Pro 的单文件模型）。
-///
-/// 先认规范文件名；否则按扩展名扫（大小写不敏感），必须**恰好一个** ——
-/// 两个以上就说明用户把不同模型的权重摆在了一层，猜哪个都会误导。
 pub fn resolve_nemo_file(model_dir: &Path) -> Result<PathBuf, String> {
     let canonical = model_dir.join(NEMO_DEFAULT_FILE);
     if canonical.is_file() {
@@ -127,7 +110,6 @@ pub fn resolve_nemo_file(model_dir: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// 目录里所有 `.nemo` 文件，排序后返回（错误文案要稳定，不能靠 readdir 顺序）。
 fn nemo_files_in(model_dir: &Path) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
     let Ok(entries) = std::fs::read_dir(model_dir) else {
@@ -192,8 +174,6 @@ pub fn check_sensevoice_model_dir(model_dir: &Path) -> Result<(), AsrError> {
     check_sensevoice_model_dir_with_role(model_dir, ROLE_HOTWORD)
 }
 
-/// 同一个四件套检查，报错角色按使用方传：当 ASR 时说「识别模型」，跑热词时说「热词模型」。
-/// 校验内容与缓存键不变，只有错误文案里的 role 随调用方变化。
 pub fn check_sensevoice_model_dir_with_role(
     model_dir: &Path,
     role: i18n::Str,
@@ -370,7 +350,6 @@ fn join_missing(names: &[String]) -> String {
 mod tests {
     use super::*;
 
-    /// 临时目录加 Drop 兜底：断言失败也要把树删掉。
     struct TempDir(PathBuf);
 
     impl TempDir {
@@ -388,7 +367,6 @@ mod tests {
             Self(dir)
         }
 
-        /// 建一个子目录并写一个指定字节数的文件。
         fn with_file(&self, dir_name: &str, file_name: &str, bytes: usize) -> PathBuf {
             let dir = self.0.join(dir_name);
             std::fs::create_dir_all(&dir).expect("create model dir");
@@ -409,8 +387,6 @@ mod tests {
 
     #[test]
     fn canonical_nemo_dir_is_checked_against_the_catalog_size() {
-        // 目录叫规范名就走注册表：它比的是 `fluid-speech-pro.nemo` 的精确字节数，
-        // 不是"有没有 config.json / model.safetensors"。
         let tmp = TempDir::new("canonical_nemo");
         let dir = tmp.with_file(
             crate::model::FLUID_SPEECH_PRO,
@@ -433,7 +409,6 @@ mod tests {
             other => panic!("应当是 ModelIncomplete，实际 {other:?}"),
         }
 
-        // safetensors 那套文件齐了也没用：规范名目录只认注册表里的文件。
         std::fs::write(dir.join("config.json"), vec![0u8; 4096]).unwrap();
         std::fs::write(dir.join("tokenizer.json"), vec![0u8; 4096]).unwrap();
         std::fs::write(dir.join("model.safetensors"), vec![0u8; 4096]).unwrap();
@@ -446,8 +421,6 @@ mod tests {
 
     #[test]
     fn a_custom_dir_with_one_nemo_file_passes() {
-        // 自定义目录名（`D:\models\MyFluid` 这种）从来反推不出模型，旧实现会去
-        // 找 config.json + tokenizer.json + model.safetensors 而必然失败。
         let tmp = TempDir::new("custom_nemo_ok");
         let dir = tmp.with_file("my-custom-fluid", "fluid-speech-pro.nemo", 4096);
         check_asr_model_dir(&dir).expect("自定义目录里的 .nemo 应当直接通过");
@@ -456,7 +429,6 @@ mod tests {
             dir.join("fluid-speech-pro.nemo")
         );
 
-        // 扩展名大小写不敏感，文件名也不用叫规范名。
         let tmp = TempDir::new("custom_nemo_case");
         let dir = tmp.with_file("my-custom-fluid", "My-Nemo-Export.NEMO", 4096);
         assert_eq!(
@@ -508,7 +480,6 @@ mod tests {
 
     #[test]
     fn a_custom_dir_without_nemo_keeps_the_safetensors_check() {
-        // 回归护栏：没有 .nemo 的自定义目录不能掉进 `.nemo` 分支。
         let tmp = TempDir::new("custom_safetensors");
         let dir = tmp.with_file("my-custom-qwen", "config.json", 4096);
         std::fs::write(dir.join("tokenizer.json"), vec![0u8; 4096]).unwrap();
@@ -517,8 +488,6 @@ mod tests {
         assert!(resolve_nemo_file(&dir).is_err(), "没有 .nemo 就该报错");
     }
 
-    /// 目录删除后调用 invalidate 再重建空目录，不能继续命中旧的 Ready 缓存
-    /// （TLA+ `WorkStorePipeline::InvModelCacheSound`）。
     #[test]
     fn invalidate_after_dir_deletion_prevents_false_ready_on_recreated_empty_dir() {
         let tmp = TempDir::new("cache_delete_recreate");

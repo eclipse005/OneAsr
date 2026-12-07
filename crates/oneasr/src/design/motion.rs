@@ -9,48 +9,26 @@ pub const DUR_POPOVER: Duration = Duration::from_millis(180);
 
 pub const DUR_LAYER: Duration = Duration::from_millis(240);
 
-/// 退场时长。比进场最短的一档还短：进场是"东西出现了，值得看一眼"，
-/// 退场是"它走了"，拖长只会挡住下面该出现的内容。
 pub const DUR_EXIT: Duration = Duration::from_millis(100);
 
 pub const STAGGER_STATS: Duration = Duration::from_millis(20);
 
-/// 悬停卡的打开延迟。它不归 300 ms 的动画上限管：它要明显**长于**任何进场时长，
-/// 鼠标纵向扫过一列触发点时卡片才不会一个接一个弹出来（复用 `DUR_MICRO` 时
-/// 120 ms 几乎等于没有延迟）。
 pub const DELAY_HOVER_OPEN: Duration = Duration::from_millis(400);
 
-/// 悬停卡的关闭延迟。留出指针从触发点移到卡片上的时间，又不能让卡片黏着鼠标。
 pub const DELAY_HOVER_CLOSE: Duration = Duration::from_millis(100);
 
 pub const EASE_OUT: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);
 
-/// 退场曲线。进场用 ease-out（先快后慢，像"落地"），退场反过来：先慢后快，
-/// 让人读完最后一眼再消失。
 pub const EASE_IN: (f32, f32, f32, f32) = (0.32, 0.0, 0.67, 0.0);
 
-/// 选中块 / 导航魔法药丸：快、短、几乎不回弹。
 pub const SPRING_SNAPPY: (f32, f32, f32) = (520.0, 36.0, 1.0);
 
-/// 图例数值与连续进度：比选中块柔一点，但仍在半秒内落定。
-/// 三档预设都留在同一个出处；当前 UI 只接了 SNAPPY，另外两档供后续接线复用。
 #[allow(dead_code)]
 pub const SPRING_FLUID: (f32, f32, f32) = (340.0, 30.0, 1.0);
 
-/// 低频状态指示：慢一些，读起来像呼吸而不是弹跳。
 #[allow(dead_code)]
 pub const SPRING_GENTLE: (f32, f32, f32) = (220.0, 28.0, 1.0);
 
-// 生效中的「减少动态效果」。
-//
-// 存线程局部状态而不是 gpui Global：`enter` / `enter_after` / `Tween` / `Presence`
-// 这些纯助手在渲染路径之外也要读它，手上没有 `App`。App 级的那一份由
-// `App::set_reduce_motion` 承担（gpui 自己的 `with_animation` 认它），
-// 两个值只由 `set_reduce_motion` 一处同时写入，不会各走各的。
-//
-// 线程局部而不是进程级：读写它的都是 gpui 的前台线程（渲染与设置动作都在那里），
-// 而 `cargo test` 让每个 `#[gpui_kit::test]` 在自己的线程上跑一个独立的 App。
-// 进程级的开关会被并行用例里新建的 App 互相覆盖，断言随调度时序时红时绿。
 thread_local! {
     static REDUCE_MOTION: Cell<bool> = const { Cell::new(false) };
 }
@@ -59,32 +37,19 @@ pub fn reduce_motion() -> bool {
     REDUCE_MOTION.with(Cell::get)
 }
 
-/// 关掉/打开动效的唯一写入点：静态量（纯助手读）与 gpui 的 `App::reduce_motion`
-/// （`with_animation` 读）一起更新。
 pub fn set_reduce_motion(cx: &mut App, reduce: bool) {
     REDUCE_MOTION.with(|flag| flag.set(reduce));
     cx.set_reduce_motion(reduce);
 }
 
-/// 减少动态效果时的时长一律是 0。
-///
-/// 用到它的地方分两种收尾：`enter` 会把它抬到 1 ms（gpui 拿时长做除数，
-/// 0 会算出 NaN），`Tween` 则直接把采样值短路到终值。
 pub fn effective_duration(dur: Duration, reduce: bool) -> Duration {
     if reduce { Duration::ZERO } else { dur }
 }
 
-/// 关掉动效时的进场时长：不是 0。gpui 拿时长做除数，0 会算出 NaN；
-/// 1 ms 在下一帧就落在终值上，看起来就是“立刻出现”。
-///
-/// 另一个用法是“这一帧不该播进场”：统计页的元素必须一直挂着 `with_animation`
-/// （元素状态要跨帧保留，起始时刻才不会重置），靠换时长把这一次退化成瞬时。
 pub fn instant() -> Duration {
     Duration::from_millis(1)
 }
 
-/// 进场动画的真实时长：至少 1 ms。`Animation::new(ZERO)` 在 gpui 里要拿时长做
-/// 除数，所以"关掉动效"不能表达成 0。
 fn animation_duration(dur: Duration, reduce: bool) -> Duration {
     effective_duration(dur, reduce).max(instant())
 }
@@ -120,16 +85,10 @@ pub fn enter(duration: Duration) -> gpui_kit::Animation {
         .with_easing(move |t| bezier(EASE_OUT, t))
 }
 
-/// 活跃任务状态灯与声波用的呼吸节拍：1.2s 一个完整 0 → 1 → 0 周期，平稳不频闪。
-///
-/// 周期不进 `DUR_*`：它不是一次「进场/退场」的时长上限，而是持续状态的节拍；
-/// 放进那张表会撞上 300 ms 上限，也会被 `verify-motion.py` 要求逐行对文档。
 const PULSE_PERIOD: Duration = Duration::from_millis(1200);
 
 pub fn pulse() -> gpui_kit::Animation {
     if reduce_motion() {
-        // GPUI 对 `repeat()` 的动画在 reduce motion 下给的是起点 0；
-        // 这里换成静态中点，呼吸灯在关掉动效后仍是可见的中间亮度，且不排帧。
         gpui_kit::Animation::new(instant()).with_easing(|_| 0.5)
     } else {
         gpui_kit::Animation::new(PULSE_PERIOD)
@@ -138,12 +97,6 @@ pub fn pulse() -> gpui_kit::Animation {
     }
 }
 
-/// 解析（closed-form）阻尼谐振子。
-///
-/// 直接求欠阻尼 / 临界阻尼 / 过阻尼三段的解析解，不做逐帧数值积分：
-/// 采样时刻由调用方给，帧率变化不改变轨迹，也不会积累积分漂移。
-/// `retarget` 会先采当前位置**与速度**，从 `(pos, vel)` 起步，所以半途打断
-/// 会顺着原来的动量继续，而不是从旧端点重新弹一次。
 #[derive(Debug, Clone, Copy)]
 pub struct Spring {
     from: f32,
@@ -164,7 +117,6 @@ impl Spring {
         }
     }
 
-    /// 从当前采样值**和速度**续接，朝新目标运动。
     pub fn retarget(&mut self, to: f32, now: Instant) {
         let (position, velocity) = self.sample(now);
         self.from = position;
@@ -187,7 +139,6 @@ impl Spring {
         self.sample(now).1
     }
 
-    /// 只有还在运动时调用方才请求下一帧：静止 / 关动效时一帧都不排。
     pub fn is_running(&self, now: Instant) -> bool {
         !reduce_motion() && !self.is_settled_now(now)
     }
@@ -197,8 +148,6 @@ impl Spring {
         (position - self.to).abs() < 5e-4 && velocity.abs() < 5e-3
     }
 
-    /// 位移 `x(0) = from - to`，初速 `v(0) = velocity`，按 `m x'' + c x' + k x = 0`
-    /// 的解析解推进到 `now`；返回 `(位置, 速度)`。
     fn sample(&self, now: Instant) -> (f32, f32) {
         let (stiffness, damping, mass) = self.params;
         let omega = (stiffness / mass).max(f32::EPSILON).sqrt();
@@ -207,7 +156,6 @@ impl Spring {
         let x0 = self.from - self.to;
         let v0 = self.velocity;
 
-        // ωt 太大时余弦的参数会失去精度；确定已经落定后直接给终值。
         if omega * t > 32.0 {
             return (self.to, 0.0);
         }
@@ -242,11 +190,6 @@ impl Spring {
     }
 }
 
-/// 可打断的数值补间：每次收到新目标都从当前采样值继续，时长和曲线统一取这里的
-/// token，业务层不写裸字面量。
-///
-/// 适用场景是"位置/比例这类连续量"：进度条数值、分段控件的选中块。
-/// 一次性的淡入淡出用 `enter` / `Presence`，它们按元素 ID 计起始时刻。
 #[derive(Debug, Clone, Copy)]
 pub struct Tween {
     from: f32,
@@ -256,14 +199,10 @@ pub struct Tween {
 }
 
 impl Tween {
-    /// `now` 由调用方传入：渲染侧用 GPUI executor 的时钟（测试时可注入假时钟），
-    /// 不在内部直接读 `Instant::now()`，否则两端时钟不一致会把补间卡在起点。
     pub fn new(value: f32, now: Instant) -> Self {
         Self::with_duration(value, now, DUR_LAYER)
     }
 
-    /// `dur` 是**请求**时长：是否真的动由 `reduce_motion()` 在采样那一刻决定，
-    /// 这样用户在动画播到一半把动效关掉，它也会立刻落到终值，而不是把这一趟走完。
     pub fn with_duration(value: f32, now: Instant, dur: Duration) -> Self {
         Self {
             from: value,
@@ -273,7 +212,6 @@ impl Tween {
         }
     }
 
-    /// 目标变化时从当前值重新起步，避免进度条回退或选中块从旧端点滑回来。
     pub fn retarget(&mut self, to: f32, now: Instant) {
         let from = self.value(now);
         self.from = from;
@@ -283,7 +221,6 @@ impl Tween {
 
     pub fn value(&self, now: Instant) -> f32 {
         let dur = self.effective_duration();
-        // 减少动态效果：直接到终值，不做插值（时长被压成 0，没法做除数）。
         if dur.is_zero() {
             return self.to;
         }
@@ -302,15 +239,9 @@ impl Tween {
     }
 }
 
-/// 退场用的"最后一眼"：值被清掉之后再留 `hold` 这么久，这段时间里透明度 1→0。
-///
-/// gpui 的元素没有卸载动画——元素一从树里拿掉就直接没了。所以退场只能由调用方
-/// 把上一帧的值留着，自己按时间采样透明度；`hold` 传 `exit_hold()`（关掉动效时
-/// 它等于 0，于是什么也不留）。
 #[derive(Debug, Clone)]
 pub struct Presence<T> {
     current: Option<T>,
-    /// 退场中的旧值：`(值, 开始淡出的时刻)`。
     exiting: Option<(T, Instant)>,
     hold: Duration,
 }
@@ -330,12 +261,9 @@ impl<T: Clone> Presence<T> {
         }
     }
 
-    /// 每帧喂一次当前值。`Some` 覆盖旧值并结束退场；`None` 把上一帧的值转入退场。
     pub fn update(&mut self, next: Option<T>, now: Instant, hold: Duration) {
         self.hold = hold;
         if hold.is_zero() {
-            // 动效被关掉（或本来就关着）时不留旧值：留了也只有 0 透明度，
-            // 还会挡住下一条该显示的内容。
             self.exiting = None;
         }
         match next {
@@ -354,7 +282,6 @@ impl<T: Clone> Presence<T> {
         }
     }
 
-    /// 当前该显示的值：在场时是当前值，退场中是那条旧值，退场结束后是 `None`。
     pub fn visible(&self, now: Instant) -> Option<&T> {
         if let Some(value) = self.current.as_ref() {
             return Some(value);
@@ -363,7 +290,6 @@ impl<T: Clone> Presence<T> {
         (now.saturating_duration_since(*at) < self.hold).then_some(value)
     }
 
-    /// 透明度：在场 1.0，退场中按 `EASE_IN` 从 1 落到 0。
     pub fn opacity(&self, now: Instant) -> f32 {
         if self.current.is_some() {
             return 1.0;
@@ -378,7 +304,6 @@ impl<T: Clone> Presence<T> {
         1.0 - bezier(EASE_IN, t.clamp(0.0, 1.0))
     }
 
-    /// 还在淡出：调用方每帧据此决定要不要 `request_animation_frame`。
     pub fn is_exiting(&self, now: Instant) -> bool {
         self.exiting
             .as_ref()
@@ -386,20 +311,15 @@ impl<T: Clone> Presence<T> {
     }
 }
 
-/// 退场保留时长：关掉动效时为 0（不留旧值，也就不播那段淡出）。
 pub fn exit_hold() -> Duration {
     effective_duration(DUR_EXIT, reduce_motion())
 }
 
-/// gpui-kit 的 `Progress::value` 走 0..=100；这里只做 0..=1 → 百分数的换算。
-/// 与 `ui::progress_percent`（下载进度的 u32 → f32）量纲不同，故另起名字。
 pub fn fraction_percent(fraction: f32) -> f32 {
     fraction.clamp(0.0, 1.0) * 100.0
 }
 
 pub fn enter_after(duration: Duration, delay: Duration) -> gpui_kit::Animation {
-    // 关掉动效时没有"错开进场"这回事：两个时长都被压成 0，`total` 会当除数，
-    // 直接退回一次普通进场（那里会把时长抬到 1 ms）。
     if reduce_motion() {
         return enter(duration);
     }
@@ -416,24 +336,14 @@ pub fn enter_after(duration: Duration, delay: Duration) -> gpui_kit::Animation {
     })
 }
 
-/// 按需进场：`animate` 为假时用 `instant()`（瞬时到终值），为真时等价于 `enter`。
-///
-/// 用在“只在数据变了时播一次”的地方（统计页）：元素**永远**包在
-/// `with_animation` 里，只是不播时把时长换成 1 ms，起始时刻因此一直保留。
-/// 保留的是 gpui 的 `AnimationState::start`（`gpui-pre/src/elements/animation.rs`）：
-/// 只要同一个 ElementId 的元素一直在树里，它每帧都带着上一帧的 `start`，
-/// 换时长、换数据都不会把它重置成“现在”。
 pub fn enter_when(duration: Duration, animate: bool) -> gpui_kit::Animation {
     enter(if animate { duration } else { instant() })
 }
 
-/// `enter_after` 的按需版本：不播时没有错开这回事，直接一次瞬时进场。
 pub fn enter_after_when(duration: Duration, delay: Duration, animate: bool) -> gpui_kit::Animation {
     if animate {
         enter_after(duration, delay)
     } else {
-        // 错开的延迟在“不播”这一档要一并丢掉：留着它，元素会先隐身几十毫秒
-        // 再出现，那正是要避免的闪一下。
         enter(instant())
     }
 }
@@ -442,12 +352,9 @@ pub fn enter_after_when(duration: Duration, delay: Duration, animate: bool) -> g
 mod tests {
     use super::*;
 
-    /// 临界 / 过阻尼单独用参数索引，三档预设的轨迹由 `sample` 自己负责。
     const CRITICAL: (f32, f32, f32) = (400.0, 40.0, 1.0);
     const OVERDAMPED: (f32, f32, f32) = (400.0, 80.0, 1.0);
 
-    /// 动效开关已是线程局部，并行用例不会再互相覆盖；这把锁留着，
-    /// 让碰时间线或开关的用例在同一时刻只有一个在跑，失败时更好读。
     fn motion_test_guard() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         LOCK.lock().unwrap_or_else(|err| err.into_inner())
@@ -498,7 +405,6 @@ mod tests {
                 if value > previous + 0.1 {
                     moved_forward = true;
                 }
-                // 回弹幅度很小，5ms 采样不该出现大幅倒退。
                 assert!(
                     value >= previous - 3.0,
                     "轨迹不该突跳：{params:?} {previous} → {value}"
@@ -532,7 +438,6 @@ mod tests {
             (spring.value(mid) - sampled).abs() < 1e-4,
             "打断瞬间位置不能跳"
         );
-        // 关键：同目标 retarget 后仍带着原速度；从位置重算（v=0）则不会。
         let shortly_after = mid + Duration::from_millis(8);
         let continuity = spring.value(shortly_after);
         let mut restarted = Spring::new(sampled, mid, SPRING_SNAPPY);
@@ -557,7 +462,6 @@ mod tests {
         assert!(!spring.is_running(start));
 
         force_reduce_motion(false);
-        // 半途关掉动效：当下就落到终值，不再排帧。
         let mid = start + Duration::from_millis(20);
         assert!(spring.is_running(mid));
         force_reduce_motion(true);
@@ -637,7 +541,6 @@ mod tests {
             let value = tween.value(now);
             assert!(value >= previous, "补间不能回退：{previous} → {value}");
             if i == 3 {
-                // EASE_OUT 在前段明显快于线性；常量退化成线性时这里必须变红。
                 assert!(
                     value > 0.55,
                     "补间必须走 motion::EASE_OUT，实际 t=0.3 时仅 {value}"
@@ -648,7 +551,6 @@ mod tests {
         assert!((tween.value(start + DUR_LAYER) - 1.0).abs() < 1e-3);
         assert!(!tween.is_running(start + DUR_LAYER));
 
-        // 半途改目标：新曲线从当前采样值出发，不从 0 重来。
         let halfway = start + DUR_LAYER / 2;
         let mut tween = Tween::new(0.0, start);
         tween.retarget(1.0, start);
@@ -665,8 +567,6 @@ mod tests {
         let start = Instant::now();
         let mut tween = Tween::with_duration(0.0, start, DUR_POPOVER);
         tween.retarget(2.0, start);
-        // 用 DUR_LAYER（Tween::new 的默认时长）才能到的位置，这里还没到：
-        // 时长只有真按参数走才通得过。
         assert!(tween.value(start + DUR_POPOVER / 2) < 2.0);
         assert!((tween.value(start + DUR_POPOVER) - 2.0).abs() < 1e-3);
         assert!(tween.is_running(start + DUR_POPOVER / 2));
@@ -689,7 +589,6 @@ mod tests {
 
     #[test]
     fn reduced_motion_collapses_durations() {
-        // 纯函数：不碰进程级开关，所以不用拿锁。
         assert_eq!(effective_duration(DUR_LAYER, true), Duration::ZERO);
         assert_eq!(effective_duration(DUR_LAYER, false), DUR_LAYER);
         assert_eq!(
@@ -726,14 +625,11 @@ mod tests {
     fn enter_when_collapses_to_instant_without_dropping_the_wrapper() {
         let _guard = motion_test_guard();
         force_reduce_motion(false);
-        // 要播：完整时长，错开的延迟也算进去。
         assert_eq!(enter_when(DUR_POPOVER, true).duration, DUR_POPOVER);
         assert_eq!(
             enter_after_when(DUR_POPOVER, STAGGER_STATS * 4, true).duration,
             DUR_POPOVER + STAGGER_STATS * 4
         );
-        // 不播：换成 1 ms，但仍然是一个真的 `Animation`（元素不会被卸下），
-        // 也不带原来的延迟 —— 否则元素会先隐身几十毫秒再出现。
         assert_eq!(enter_when(DUR_POPOVER, false).duration, instant());
         assert_eq!(
             enter_after_when(DUR_POPOVER, STAGGER_STATS * 4, false).duration,
@@ -752,7 +648,6 @@ mod tests {
         assert_eq!(presence.opacity(start), 1.0);
         assert!(!presence.is_exiting(start));
 
-        // 值被清掉：旧值留下，还在淡出，透明度从 1 往下走。
         presence.update(None, start, DUR_EXIT);
         assert_eq!(presence.visible(start), Some(&"done"));
         assert!(presence.is_exiting(start));
@@ -765,7 +660,6 @@ mod tests {
         );
         assert!(presence.opacity(mid) <= presence.opacity(start));
 
-        // 到点收走。
         let end = start + DUR_EXIT;
         assert_eq!(presence.visible(end), None);
         assert!(!presence.is_exiting(end));
@@ -814,8 +708,6 @@ mod tests {
             prev = v;
         }
 
-        // EASE_IN 用在退场上，实际画的是 `1 - bezier(EASE_IN, t)`：
-        // 这条必须从 1 单调落到 0（起点满、终点空）。
         assert!(bezier(EASE_IN, 0.0).abs() < 1e-3);
         assert!((bezier(EASE_IN, 1.0) - 1.0).abs() < 1e-3);
         let mut prev = 1.0 - bezier(EASE_IN, 0.0);

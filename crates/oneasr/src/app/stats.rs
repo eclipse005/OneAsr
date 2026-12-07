@@ -20,35 +20,14 @@ pub(crate) struct StatsState {
     pub(crate) summary: oneasr_core::stats::StatsSummary,
     pub(crate) hover: Option<StatsHover>,
     pub(crate) recent: Vec<RecentTask>,
-    /// 当前这份汇总的指纹（画在页面上的数字变了它就变）。只在 `load` /
-    /// `reload` 里重算，渲染时不必每帧重新哈希一遍。
     fingerprint: u64,
-    /// 上次已经给哪份指纹播过进场动画。
     entrance: EntranceMemo,
 }
 
-/// 统计页进场的“播过了”记录。
-///
-/// 为什么需要它：gpui 的元素状态不跨挂载保留（`Frame::finish` 只把这一帧
-/// 访问过的状态交给下一帧，`next_frame.clear()` 随后清掉其余），切到别的
-/// 页时统计页整棵子树都不再渲染，回来就是一个全新挂载——`with_animation`
-/// 只会从 0 再播一遍。把指纹写进动画 ID 拦不住这件事（新挂载本来就没状态），
-/// 所以“哪份数据播过了”只能记在挂载之外，也就是这里。
 #[derive(Default)]
 pub(crate) struct EntranceMemo(std::cell::Cell<Option<(u64, std::time::Instant)>>);
 
 impl EntranceMemo {
-    /// 这份指纹要不要按完整时长进场。
-    ///
-    /// 指纹变了就返回 true，并在 `span` 这段时间里保持 true：`ui/stats.rs` 用
-    /// 它选这一帧的动画时长（完整进场 / 1 ms 瞬时）。元素一直挂着、起始时刻不变，
-    /// 所以指纹变了也不会真的重播；而**进场途中不能掉回 1 ms** —— 时长一下变小，
-    /// 已经过的时长立刻超过它，淡入会在一帧内跳到终值。同一个指纹第二次挂载
-    /// （切走再回来）时这段时间早过了，返回 false，于是不再播。
-    ///
-    /// 这里只说“按完整时长播”。正看着这一页时数据变了（后台又完成一条），
-    /// 元素一直挂着、起始时刻没变，所以不会真的重播——那正好：整页已经
-    /// 显示在眼前，淡出再淡入只会闪一下。
     pub(crate) fn should_play(
         &self,
         fingerprint: u64,
@@ -65,8 +44,6 @@ impl EntranceMemo {
     }
 }
 
-/// 显示用的汇总指纹：只覆盖真正画在页面上的量（平均值、倍速等由它们算得）。
-/// 用 `DefaultHasher` 只为“同不同”服务，不要求跨进程稳定。
 fn stats_fingerprint(s: &oneasr_core::stats::StatsSummary) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -76,7 +53,6 @@ fn stats_fingerprint(s: &oneasr_core::stats::StatsSummary) -> u64 {
     s.process_ms.hash(&mut hasher);
     s.langs.hash(&mut hasher);
     s.transcript_tasks.hash(&mut hasher);
-    // `f64` 没有 `Hash`，按位哈（`BTreeMap` 遍历有序，同一份数据得到同一个值）。
     for (day, minutes) in &s.per_day {
         day.hash(&mut hasher);
         minutes.to_bits().hash(&mut hasher);
@@ -197,8 +173,6 @@ impl OneAsrApp {
         &self.stats.summary
     }
 
-    /// 统计页这一帧要不要挂进场动画。`span` 是进场总时长，由 `ui/stats.rs` 给
-    /// （只有它知道卡片错开了几步）。
     pub(crate) fn stats_entrance(
         &self,
         now: std::time::Instant,
@@ -282,8 +256,6 @@ mod tests {
 
     #[test]
     fn the_stats_state_loads_a_fingerprint_for_its_summary() {
-        // `load()` 会读数据目录（本机可能有账本，CI 上是空目录）。这里守的是
-        // 不变式：指纹必须与汇总同时诞生，否则第一次进场会被当成「没变」跳掉。
         let state = StatsState::load();
         assert_eq!(
             state.fingerprint,

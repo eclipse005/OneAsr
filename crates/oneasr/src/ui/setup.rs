@@ -1,8 +1,3 @@
-//! 首启向导：语言 → 字幕格式 → 转写模型 → 时间轴模型 → 下载 → 完成。
-//!
-//! 草稿与状态机都在 `SetupState`：第 1–4 步纯内存，第 4 步进第 5 步时统一落盘，
-//! 下载直接复用 app 层的 `downloading` / `Msg::DownloadDone`，不另起一套。
-
 use std::collections::BTreeMap;
 
 use gpui_kit::assets::IconName;
@@ -25,10 +20,6 @@ use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{Ink, ink, motion};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
-
-// ---------------------------------------------------------------------------
-// 状态
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SetupStep {
@@ -87,7 +78,6 @@ impl SetupStep {
     }
 }
 
-/// 欧洲语言（含自动检测）默认推荐 Fluid Speech Pro；中日韩粤默认推荐 Qwen3-ASR 0.6B。
 pub(crate) fn recommended_asr_for_language(lang: &str) -> ModelId {
     if oneasr_core::lang::is_auto_language(lang)
         || oneasr_core::lang::FLUID_LANGUAGE_IDS.contains(&lang)
@@ -98,10 +88,6 @@ pub(crate) fn recommended_asr_for_language(lang: &str) -> ModelId {
     }
 }
 
-/// 对齐模型的推荐：只要当前语种不在 ForcedAligner Ultra 的 11 种里，就推 CTC。
-///
-/// 这与 ASR 是谁无关：选泰语 / 越南语 / 阿拉伯语 / 印尼语时，光换 ASR 选不到能用
-/// 的对齐模型，而 CTC 的 1600+ 语种不需要语言提示，能直接接住。
 pub(crate) fn recommended_aligner_for(_asr_base: ModelId, lang: &str) -> ModelId {
     if ModelId::QwenAlignUltra.supports_language(lang) {
         ModelId::default_aligner()
@@ -119,13 +105,11 @@ pub(crate) struct SetupState {
     pub(crate) output_vtt: bool,
     pub(crate) output_ass: bool,
     pub(crate) output_json: bool,
-    /// 始终是 base（0.6B / 1.7B / Fluid），量化单独记在 `asr_quantized`。
     pub(crate) asr_base: ModelId,
     pub(crate) asr_quantized: bool,
     pub(crate) fluid_native_timestamps: bool,
     pub(crate) fluid_clean_mode: bool,
     pub(crate) aligner: ModelId,
-    /// key = model_id.as_str()；只放真正的失败，取消不进这里。
     pub(crate) errors: BTreeMap<String, String>,
 }
 
@@ -157,7 +141,6 @@ impl SetupState {
         self.effective_asr().has_native_timestamps() && self.fluid_native_timestamps
     }
 
-    /// 纯 TXT 或 ASR 开启自带时间轴时，不需要外挂时间轴模型。
     pub(crate) fn needs_aligner(&self) -> bool {
         oneasr_core::settings::timed_output_selected(
             self.output_srt,
@@ -193,10 +176,6 @@ impl SetupState {
     }
 }
 
-// ---------------------------------------------------------------------------
-// 根布局：顶栏 notice / 中间滚动 / 固定底栏
-// ---------------------------------------------------------------------------
-
 pub(crate) fn render(
     app: &OneAsrApp,
     window: &mut Window,
@@ -209,8 +188,6 @@ pub(crate) fn render(
     let step = setup.step;
     let step_id = format!("setup-step-{step:?}");
 
-    // 进度只画一遍：底部那 6 个点已经说了「第几步 / 共几步」，这里再写一次
-    // 「第 X 步，共 N 步」就是同一句话两遍，而且把正文标题挤得更小。
     let eyebrow = t(step.name());
 
     let body = div()
@@ -223,9 +200,6 @@ pub(crate) fn render(
         .child(
             div()
                 .w_full()
-                // 撑满可视高度，短步骤（4/5/6）才能靠 `my_auto` 在剩余空间里
-                // 垂直居中；内容比窗口高时 auto 外边距归零，从顶部开始滚，
-                // 不会被「居中」裁掉头。
                 .min_h(relative(1.0))
                 .flex()
                 .flex_col()
@@ -266,10 +240,6 @@ pub(crate) fn render(
                 ),
         );
 
-    // 向导挂在 `ui/mod.rs` 的竖向 flex 列里、`titlebar` 之下：这里必须
-    // `flex_1 + min_h_0`，不能 `size_full` —— 后者按父容器的**整高**取 100%，
-    // 于是「整页 + 标题栏」比窗口高一截，footer 被顶到窗口外（1180×760 下
-    // 「下一步」有一半在 y=746..778 的位置，点不到也看不见）。
     let mut root = div()
         .id("setup-root")
         .relative()
@@ -363,8 +333,6 @@ fn footer(
                 .into_any_element()
         };
 
-    // 步骤胶囊的宽度是唯一的动画几何：弹簧只改宽度，6 ↔ 22 px；
-    // 每个点各自一根弹簧，切步时按当前值 + 速度续接，静止后不排帧。
     let now = cx.background_executor().now();
     let mut pill_running = false;
     let mut dots = div().flex().items_center().gap(px(space::S2));
@@ -550,10 +518,6 @@ fn done_footer_action(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElemen
         .into_any_element()
 }
 
-// ---------------------------------------------------------------------------
-// 页面标题
-// ---------------------------------------------------------------------------
-
 fn step_head(title: &'static str, hint: &'static str, ink: &Ink) -> Div {
     div()
         .flex()
@@ -578,14 +542,6 @@ fn step_head(title: &'static str, hint: &'static str, ink: &Ink) -> Div {
         )
 }
 
-// ---------------------------------------------------------------------------
-// 各步骤
-// ---------------------------------------------------------------------------
-
-/// 第 1 步：识别语言。
-///
-/// 前 5 种高频语言 + 自动识别做成 3×2 的一键卡片；其余语言仍走原来的
-/// `setup-lang` 浮层，占第 6 格，选中冷门语言时这一格高亮。
 fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let ui = oneasr_core::i18n::ui_lang();
@@ -805,17 +761,8 @@ fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-/// 卡片宽度（两列 = 820 - 12 的间距）。
-///
-/// 用固定宽度而不是 `flex_1`：`flex_1` 的行内卡片会按行各自铺满，四张卡
-/// 分成 3 + 1 时上下两行宽度不一样，看着像少了一张。
 const ASR_CARD_W: f32 = 404.0;
 
-/// 第 3 步：转写模型。
-///
-/// int8 量化开关长在**选中的那张卡**里（它是这张卡的第二个选项，不是屏幕
-/// 下方另起一块的独立设置）；卡片也不再重复「转写模型」这四个字 ——
-/// 四张卡都写一遍，只会把「选哪个」的标题淹掉。
 fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let Some(setup) = app.setup.as_ref() else {
@@ -832,13 +779,11 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     for base in ModelId::ASR_CHOICES {
         let effective = base.with_quant(setup.asr_quantized);
         let selected = setup.asr_base == base;
-        // 穷尽 match：`ASR_CHOICES` 加一项时，这里不写描述就编不过。
         let desc = match base {
             ModelId::Qwen3Asr06B => t(L::SETUP_ASR_06B_DESC),
             ModelId::Qwen3Asr17B => t(L::SETUP_ASR_17B_DESC),
             ModelId::FluidSpeechPro => t(L::SETUP_ASR_FLUID_DESC),
             ModelId::SenseVoiceSmall => t(L::SETUP_ASR_SENSEVOICE_DESC),
-            // `ASR_CHOICES` 里不会出现这些（单测保证两边同集合），但分支必须写满。
             ModelId::Qwen3Asr06BInt8
             | ModelId::Qwen3Asr17BInt8
             | ModelId::QwenAlignUltra
@@ -860,8 +805,6 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         ));
     }
 
-    // Fluid 自带时间轴 / 清洗两个开关仍是一块独立设置：它们不属于某一个尺寸，
-    // 只在这张模型被选中时才有意义。
     let options_panel: AnyElement = if setup.asr_base.has_native_timestamps() {
         div()
             .w_full()
@@ -960,7 +903,6 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-/// 选中卡片里的 int8 开关：与卡片同宽、贴在底部，用一条发丝线隔开。
 fn quant_switch(setup: &SetupState, ink: &Ink, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let base = setup.asr_base;
     let fp16 = oneasr_core::model::model_total_bytes(base);
@@ -1005,7 +947,6 @@ fn quant_switch(setup: &SetupState, ink: &Ink, cx: &mut Context<OneAsrApp>) -> A
         .into_any_element()
 }
 
-/// 时间轴卡片的宽度：660 的容器正好两列（2 × 322 + 16）。
 const ALIGN_CARD_W: f32 = 322.0;
 
 fn aligner_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
@@ -1014,7 +955,6 @@ fn aligner_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         return div().into_any_element();
     };
     let recommended = setup.recommended_aligner();
-    // 产品顺序：ForcedAligner Ultra 与 omniASR-CTC 300M 并列。
     let order = [ModelId::QwenAlignUltra, ModelId::OmniAsrCtc300M];
     let mut cards = div()
         .w_full()
@@ -1116,7 +1056,6 @@ fn done_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let align_text = if setup.needs_aligner() {
         setup.aligner.label(oneasr_core::i18n::ui_lang()).to_owned()
     } else if setup.uses_native_timestamps() {
-        // 时间轴由这个 ASR 自己出，摘要里就该写它，不写「模型自带」。
         setup
             .effective_asr()
             .label(oneasr_core::i18n::ui_lang())
@@ -1160,8 +1099,6 @@ fn done_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 ),
         )
         .child(step_head(title, hint, &ink))
-        // 四条摘要各占一行：挤成一行「语言 · SRT/ASS · 模型 · 时间轴模型」时，
-        // 模型名一长就会折行，读的人分不清哪一段属于哪一项。
         .child(
             div()
                 .w_full()
@@ -1192,7 +1129,6 @@ fn done_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-/// 完成页的一行摘要：左侧标签、右侧取值，行间一条发丝线。
 fn summary_row(label: &str, value: String, ink: &Ink) -> Div {
     div()
         .w_full()
@@ -1220,10 +1156,6 @@ fn summary_row(label: &str, value: String, ink: &Ink) -> Div {
         )
 }
 
-// ---------------------------------------------------------------------------
-// 可复用卡片
-// ---------------------------------------------------------------------------
-
 fn format_card(
     id: &str,
     title: &'static str,
@@ -1232,8 +1164,6 @@ fn format_card(
     ink: &Ink,
     handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    // 整张卡片是点击目标：复选框只负责画状态，命中区域由卡片统一接管，
-    // 点标题、说明或留白都能切换。键盘仍只有复选框一个 Tab 停靠点。
     let check = Checkbox::new(ElementId::Name(format!("setup-fmt-{id}").into()))
         .checked(checked)
         .label(title);
@@ -1272,7 +1202,6 @@ fn model_choice_card(
     recommended: bool,
     ready: bool,
     desc: &'static str,
-    // 卡片底部的附加选项（当前只有 int8 开关），只有选中的卡才有。
     footer: Option<AnyElement>,
     width: f32,
     ink: &Ink,
@@ -1297,8 +1226,6 @@ fn model_choice_card(
     let id = ElementId::Name(format!("setup-model-{}", base.as_str()).into());
     let aria = format!("{label} · {size}");
 
-    // 头部只留徽章：每张卡再写一遍「转写模型 / 时间轴模型」是把步骤标题
-    // 抄了四遍，读的人只会看到四面相同的墙。
     let mut head = div()
         .id(ElementId::Name(
             format!("setup-model-head-{}", base.as_str()).into(),
@@ -1308,9 +1235,6 @@ fn model_choice_card(
         .justify_end()
         .gap(px(space::S2))
         .test_support();
-    // 徽章位永远占位：既没选中、也不是推荐的卡片也要把胶囊的高度算进头部行高。
-    // 少了这块占位，点选后徽章出现会把标题、说明、就绪状态整体往下推 8px；
-    // 用空格撑出行高（而不是只留 padding），字号或缩放变了也不会跳。
     let pill = div()
         .px(px(space::S2))
         .py(px(space::S1))
@@ -1393,8 +1317,6 @@ fn model_choice_card(
                 })),
         );
 
-    // 底部选项贴到卡片最下面：卡片在行内是 stretch 的，同一行的两张卡等高，
-    // 开关因此始终落在同一水平线。
     match footer {
         Some(footer) => card.child(div().flex_1()).child(footer).into_any_element(),
         None => card.into_any_element(),
@@ -1559,10 +1481,6 @@ fn download_row(
         .child(action)
 }
 
-// ---------------------------------------------------------------------------
-// 测试：纯函数守护规则
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::{SetupState, SetupStep};
@@ -1630,8 +1548,6 @@ mod tests {
 
     #[test]
     fn languages_outside_the_aligner_eleven_recommend_qwen_plus_ctc() {
-        // 泰语 / 越南语 / 阿拉伯语 / 印尼语 / 印地语都不在 ForcedAligner Ultra 的
-        // 11 种里，也都不是 Fluid 的语种：第一步选它们就该推「Qwen3-ASR + CTC」。
         for lang in ["th", "vi", "ar", "id", "hi"] {
             assert_eq!(
                 super::recommended_asr_for_language(lang),
@@ -1645,7 +1561,6 @@ mod tests {
             );
         }
 
-        // 11 种之内的语种仍然推 ForcedAligner Ultra。
         for lang in ["zh", "en", "ja", "ko", "fr", "ru"] {
             assert_eq!(
                 super::recommended_aligner_for(ModelId::Qwen3Asr06B, lang),
@@ -1654,7 +1569,6 @@ mod tests {
             );
         }
 
-        // 推荐只看「对齐模型认不认」，不看 ASR 是谁：Fluid 那一批欧语同理。
         assert_eq!(
             super::recommended_aligner_for(ModelId::FluidSpeechPro, "nl"),
             ModelId::OmniAsrCtc300M
@@ -1664,7 +1578,6 @@ mod tests {
             ModelId::QwenAlignUltra
         );
 
-        // 第一步选泰语后，整条向导自己就能走到「Qwen3-ASR 0.6B + CTC」。
         let mut s = state();
         s.language = "th".into();
         s.asr_base = super::recommended_asr_for_language(&s.language);
@@ -1675,8 +1588,6 @@ mod tests {
 
     #[test]
     fn the_language_picker_offers_every_registered_language() {
-        // 第 1 步不再把语种铺成按钮墙，但「能选到全部语种」这条必须守恒：
-        // 选择浮层的语种表就是注册表本身（39 条），另加自动识别。
         let avail = oneasr_core::AvailableLanguages {
             ids: oneasr_core::lang::ALL_LANGUAGES
                 .iter()
@@ -1687,7 +1598,6 @@ mod tests {
         assert_eq!(avail.ids.len(), oneasr_core::lang::ALL_LANGUAGES.len());
         assert_eq!(avail.ids.len(), 39, "注册表 39 种语种");
         assert!(avail.supports_auto, "首启向导里也要能选自动识别");
-        // 每个语种都在表里，才能保证「用户选得到」而不是只显示得出来。
         for lang in oneasr_core::lang::ALL_LANGUAGES {
             assert!(avail.ids.contains(&lang.id), "{} 不在可选语种里", lang.id);
         }

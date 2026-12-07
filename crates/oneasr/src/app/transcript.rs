@@ -58,8 +58,6 @@ impl QueueState {
         if let Some(t) = after.iter_mut().find(|t| t.id == id) {
             t.transcript = None;
         }
-        // 快照里绝不能保留运行/排队态，否则撤销后会复活出无 worker 的僵尸 Processing 行
-        // （TLA+ `QueueRunnerSession::InvNoZombieProcessing`）。
         let snapshot: Vec<crate::app::task::Task> = before
             .into_iter()
             .map(|mut task| {
@@ -377,9 +375,6 @@ impl OneAsrApp {
         }
     }
 
-    /// 行菜单里的「复制这一行」：整行原文进剪贴板，并给一条确认提示。
-    ///
-    /// 不进入编辑态就能取走原文：读屏 / 键盘用户不必先去点开输入框再全选。
     pub(crate) fn copy_transcript_line(&mut self, text: &str, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
         self.notice = Some(Notice::ok(crate::i18n::t(L::TR_LINE_COPIED).to_owned()));
@@ -387,7 +382,6 @@ impl OneAsrApp {
     }
 
     pub(crate) fn save_transcript(&mut self, id: &str, cx: &mut Context<Self>) {
-        // 先把当前正在输入的行落到文稿草稿再写盘，避免按保存丢掉最后一行修改。
         if self.is_editing_task(id) {
             self.commit_transcript_line(cx);
         }
@@ -411,7 +405,6 @@ impl OneAsrApp {
         self.transcript_guide_hover
     }
 
-    /// 悬停也要给读数：拖之前就能看见「这一行允许多长」，不用先按住鼠标。
     pub(crate) fn set_guide_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
         if self.transcript_guide_hover != hovered {
             self.transcript_guide_hover = hovered;

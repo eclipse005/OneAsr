@@ -42,13 +42,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .map(|_| size(px(0.0), px(size::ROW_2)))
             .collect(),
     );
-    // 「开始」这一组（动词 + 禁用态）每帧每行只解析一次：解析要为这一行克隆一份
-    // 设置，而行按钮、右键菜单、详情面板与那里的错误块都要它。选中行先算好，
-    // 列表闭包里直接用，详情面板也拿同一份。
     let selected_start = app
         .selected_task()
         .map(|task| StartAction::resolve(app, task));
-    // 空白区的右键菜单：作用于「整个队列」的三个命令，不属于任何一行。
     let area_menu = queue_area_menu(app, cx);
     let list = div()
         .id("queue-list-wrap")
@@ -62,9 +58,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .border_t_1()
         .border_color(ink.border)
         .bg(ink.surface)
-        // 行的右键菜单挂在行上（更内层，按 `stop_propagation` 自己先拿到事件）；
-        // 这里接住的是行的**外面**——列表的空白处。触发器的 ElementId 来自
-        // `queue-list-wrap`，不是源码位置，所以空白处只有一份稳定状态。
         .context_menu(move |menu, window, cx| queue_area_menu_items(&area_menu, menu, window, cx))
         .child(
             v_virtual_list(cx.entity(), "queue-list", item_sizes, {
@@ -88,8 +81,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .track_scroll(&app.queue_scroll),
         )
         .child(Scrollbar::vertical(&app.queue_scroll))
-        // 有任务的列表下方留一条安静的拖放带：空白区与顶部行动条之间最常见的
-        // 下一步就是继续加文件，不必把目光移回页头。
         .when(!app.tasks().is_empty(), |this| {
             this.child(
                 div()
@@ -190,8 +181,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .into_any_element();
     }
 
-    // 非宽屏（< 1280 px）没有右侧详情面板：选中的行要在底部展开一条详情带，
-    // 否则点行除了底色变一下没有任何反馈，看不到模型组合、格式、失败原因。
     let mut column = div()
         .flex_1()
         .min_h_0()
@@ -202,8 +191,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     if let Some(strip) = narrow_detail_strip(app, &ink, selected_start.as_ref(), cx) {
         column = column.child(strip);
     }
-    // 空态 → 有任务：整块内容淡入一次（`DUR_MICRO`）。元素从空态分支换到
-    // 列表分支，是一个新的挂载点，所以只播这一次。
     column
         .with_animation(
             ElementId::Name("queue-list-in".into()),
@@ -213,10 +200,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .into_any_element()
 }
 
-/// 窄窗口的底部详情带。没选中行时完全不占位（不画空壳、不留白）。
-///
-/// 进场只淡入，不改几何：`motion::enter` 按元素 ID 记起始时刻，换行重选
-/// 不会重播，列表也不会因为动画而抖动。
 fn narrow_detail_strip(
     app: &OneAsrApp,
     ink: &Ink,
@@ -252,7 +235,6 @@ fn narrow_detail_strip(
     )
 }
 
-/// 底部详情带的最大高度：半屏不到，560 px 最小窗高下列表仍能显示三行以上。
 const NARROW_DETAIL_H: f32 = 210.0;
 
 fn empty_state(
@@ -261,9 +243,6 @@ fn empty_state(
     cx: &mut Context<OneAsrApp>,
     width: layout::Width,
 ) -> AnyElement {
-    // 队列的空状态同时是**拖放区**，所以只有它用虚线框；其余页面走
-    // `ui::empty_state`（中性描边 + 白底）。宽度一律封在 560 px：
-    // 1920 px 下铺满整行会变成一条 1108 px 的巨型虚线框。
     let zone = div()
         .w_full()
         .max_w(px(560.0))
@@ -273,7 +252,6 @@ fn empty_state(
         .rounded(px(radius::CARD))
         .bg(ink.surface)
         .p(px(space::S6))
-        // 拖入时只换颜色；边框宽度常驻 2px，虚线框不会把内容挤动。
         .drag_over::<ExternalPaths>({
             let ink = *ink;
             move |style, _, _, _| style.border_color(ink.accent).bg(ink.accent_soft)
@@ -323,7 +301,6 @@ fn empty_state(
         .into_any_element()
 }
 
-/// 空状态上的主操作：添加文件，或先看说明书。
 fn empty_actions(cx: &mut Context<OneAsrApp>) -> AnyElement {
     div()
         .flex()
@@ -348,11 +325,6 @@ fn empty_actions(cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-/// 宽屏空状态右侧的就绪检查。
-///
-/// 这里**不再**画 `chrome::engines` 的那两颗模型芯片：它们本来就常驻在底栏，
-/// 抄一份到 360 px 宽的卡片里既重复又放不下（`1920×1080` 下直接把卡片撑破）。
-/// 一行「几个模型已就绪」说清结论，剩下的事交给「去模型库」。
 fn readiness_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let (asr, align) = app.engine_status();
     let total = if align.skipped.is_some() { 1 } else { 2 };
@@ -367,7 +339,6 @@ fn readiness_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> i
         .test_support()
         .w(px(layout::DETAIL_PANEL_W))
         .flex_shrink_0()
-        // 卡片自己也会被窄容器压：模型名再长也只能截断，不许把卡片撑破。
         .min_w_0()
         .overflow_hidden()
         .flex()
@@ -412,8 +383,6 @@ fn readiness_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> i
                 ),
         )
         .child(
-            // `flex` 而不是裸 div：裸 div 会被列布局拉满整宽，按钮自身的居中
-            // 就把文字摆到了卡片正中，与上面对齐的「0 of 2 ready」错开一截。
             div().flex().flex_shrink_0().child(
                 btn::ghost("queue-ready-models")
                     .icon(IconName::Boxes)
@@ -423,7 +392,6 @@ fn readiness_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> i
         )
 }
 
-/// 宽屏右侧的详情面板：固定宽度的卡片。
 fn detail_panel(
     app: &OneAsrApp,
     ink: &Ink,
@@ -445,7 +413,6 @@ fn detail_panel(
         .child(detail_body(app, ink, start, "queue-detail", false, cx))
 }
 
-/// 详情内容本体。宽屏画在右栏、窄屏画在底部详情带里，内容只写一份。
 fn detail_body(
     app: &OneAsrApp,
     ink: &Ink,
@@ -475,14 +442,11 @@ fn detail_body(
     };
 
     let status = status_text(task, app);
-    // 面板里的按钮、错误块与行上用同一份动词与禁用态（选中行由 `render` 算好）。
     let start = start
         .cloned()
         .unwrap_or_else(|| StartAction::resolve(app, task));
     let lang = oneasr_core::i18n::ui_lang();
     let settings = app.settings();
-    // 模型组合读任务启动时定下的快照，不再跟当前设置走：用户中途切默认模型，
-    // 已完成/已失败的任务仍显示它当时实际用的那一套。从未跑过的行才回落到当前设置。
     let (asr, align, native_timestamps) = match task.models.as_ref() {
         Some(models) => (models.asr, models.aligner, models.native_timestamps),
         None => (
@@ -586,8 +550,6 @@ fn detail_body(
             ink,
         ));
 
-    // 失败原因直接落在面板里：行上的悬停卡只能算快捷方式，键盘和读屏拿不到，
-    // 而“为什么失败”正是用户点开详情要找的东西。
     if let Some(message) = failure_message(task) {
         panel = panel.child(error_detail(task, message, &start, ink, cx));
     }
@@ -631,7 +593,6 @@ fn detail_body(
             .progress()
             .unwrap_or_else(|| t(L::TASK_RUNNING).to_owned());
         let fraction = app.displayed_fraction(cx);
-        // 状态文字沿用原有 stage_text 口径，不在这里插入百分比。
         let progress_label = label.clone();
         panel = panel.child(detail_section_custom(
             t(L::QUEUE_PROGRESS),
@@ -687,7 +648,6 @@ fn detail_body(
         .into_any_element()
 }
 
-/// 未选中任务时，详情栏给出当前批次摘要而不是一块空白。
 fn empty_detail_body(
     app: &OneAsrApp,
     panel: impl ParentElement + IntoElement,
@@ -771,17 +731,12 @@ fn detail_section_custom(label: &str, value: impl IntoElement, ink: &Ink) -> Div
         .child(value)
 }
 
-/// 失败（非中断）任务的原样错误。中断是另一回事：它有自己的恢复提示，
-/// 不是“失败”，不该跑到错误块里。
 fn failure_message(task: &Task) -> Option<&str> {
     (task.status == TaskStatus::Error && !task.interrupted)
         .then_some(task.error.as_deref())
         .flatten()
 }
 
-/// 开始按钮 / 菜单项上的动词：失败（非中断）是「重试」，中断是「继续」，
-/// 挂文稿是「对齐」，其余是「开始」。详情面板、行按钮与右键菜单共用这一份，
-/// 同一个动作不该在三个地方三个叫法。
 fn start_verb(task: &Task) -> &'static str {
     if task.interrupted {
         t(L::TASK_CONTINUE)
@@ -794,19 +749,12 @@ fn start_verb(task: &Task) -> &'static str {
     }
 }
 
-/// 这一行为什么不能开始：只有「模型没下载 / 不完整」这类原因才把按钮灰掉并给出
-/// 原因；别的阻塞留给点击后的提示，免得按钮看起来坏了却没人说为什么。
 fn start_block(app: &OneAsrApp, task: &Task) -> Option<String> {
     app.start_blocker_for(task)
         .filter(|reason| i18n::is_model_reason(reason))
         .map(|reason| i18n::engine_reason(&reason).to_owned())
 }
 
-/// 一行的「开始」动作：动词、能不能点、悬停时说什么。
-///
-/// 同一个动作出现在三处（行上的按钮、右键 / 「…」菜单、详情面板与那里的错误块），
-/// 三处必须同文案同禁用态；而解析一次就要为这一行克隆一份设置，所以一次渲染
-/// 只解析一次（见 `render`）。
 #[derive(Clone)]
 struct StartAction {
     verb: &'static str,
@@ -820,17 +768,12 @@ impl StartAction {
         let blocked = start_block(app, task);
         Self {
             blocked: blocked.is_some(),
-            // 没被挡住时，悬停提示就是动词本身（“重试”“继续”……）。
             why: blocked.unwrap_or_else(|| verb.to_owned()),
             verb,
         }
     }
 }
 
-/// 详情面板里的错误块：原文 + 复制 + 重试。
-///
-/// 原文允许换行，不截断：失败信息里常带路径与阶段名，截掉尾部正好丢掉
-/// 最有用的一截。选中复制由按钮承担——当前 GPUI 没有文本选中能力。
 fn error_detail(
     task: &Task,
     message: &str,
@@ -867,8 +810,6 @@ fn error_detail(
                 .text_size(px(fs::META))
                 .line_height(crate::design::line_meta())
                 .text_color(ink.fg)
-                // 整块一个可读节点：读屏读到的是完整的失败原因，
-                // 而不是一堆被换行切碎的片段。
                 .aria_label(message.to_owned())
                 .child(message.to_owned()),
         )
@@ -957,10 +898,6 @@ fn row(
         .aria_label(format!("{} · {status}", task.name))
         .accessibility_id(format!("task-{}", task.id))
         .aria_selected(selected)
-        // 完成/新加入的那一下高亮：行内单独一层，绝对定位不占布局，也不改行的
-        // 元素路径（行本身挂着点击、右键菜单和焦点）。只有「刚刚变了」的行才
-        // 挂它——调度依据是 `Task` 上的时间戳，不是「元素第一次挂载」，所以行
-        // 滚出视口再滚回来不会重播。
         .when(highlight, |this| {
             this.child(div().absolute().inset_0().with_animation(
                 ElementId::Name(format!("row-flash-{}", task.id).into()),
@@ -968,8 +905,6 @@ fn row(
                 move |this, p| this.bg(ink.accent_soft.alpha(1.0 - p)),
             ))
         })
-        // 选中只用整行底色 + 1px 描边。左边竖条是网页模板的习惯，会切掉圆角，
-        // 也给本来就靠文字对齐的列加了第二条边（design guides 明令禁止）。
         .when(selected, |this| {
             this.child(
                 div()
@@ -998,10 +933,6 @@ fn row(
             cx.stop_propagation();
             this.select(&id, cx);
         }))
-        // 右键先选中这一行，再让 `context_menu` 打开菜单：菜单里的命令（删除、
-        // 热词组、重试…）作用的是「当前选中的行」，不同步选中就会对着上一行下手。
-        // 这里**不能** `stop_propagation`：`context_menu` 的打开逻辑注册在同一条
-        // 冒泡链的外层，挡住它菜单就再也打不开了。
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, _: &MouseDownEvent, _, cx| {
@@ -1065,8 +996,6 @@ fn row(
                     div()
                         .flex()
                         .items_center()
-                        // 行尾三个控件的命中区是 32×32（视觉上仍是安静的 ghost 图标），
-                        // 间距 8px：指针扫到行尾时不至于点到隔壁。
                         .gap(px(space::S2))
                         .child(language_chip(app, task, compact, cx))
                         .child(run_button(task, &start, StartButtonPlace::Row, cx))
@@ -1074,8 +1003,6 @@ fn row(
                 ),
         );
 
-    // 行上常驻控件只剩「状态 + 开始/停止 + 语言 + …」：最小窗宽下文件名
-    // 才有地方显示。其余命令进「…」菜单，同一份内容也挂在行的右键菜单上。
     let row = if selected {
         row
     } else {
@@ -1084,11 +1011,6 @@ fn row(
     row.context_menu(move |menu, window, cx| row_menu_items(&context, menu, window, cx))
 }
 
-/// 行要不要播一次「刚刚变了」的高亮：状态刚变成完成，或者刚被加进队列。
-///
-/// 判定只看时间戳，不看「元素第一次挂载」。队列是虚拟列表：行滚出视口就卸载，
-/// 滚回来会重新挂载，而 gpui 的元素状态在卸载后就被丢掉，`with_animation` 会
-/// 从 0 再播一遍。所以「新鲜度」必须由渲染之外的时间戳回答。
 fn row_highlight(
     now: Instant,
     status: TaskStatus,
@@ -1113,7 +1035,6 @@ fn row_facts(app: &OneAsrApp, task: &Task, ink: &Ink) -> AnyElement {
         task.duration_seconds(),
     );
     match hotword_tag(app, task, ink) {
-        // 没绑热词组的行保持原样：两段事实，不许多出一块。
         None => timing,
         Some(tag) => div()
             .flex()
@@ -1126,10 +1047,6 @@ fn row_facts(app: &OneAsrApp, task: &Task, ink: &Ink) -> AnyElement {
     }
 }
 
-/// 行上的热词组标记：只在该行真的绑了组时出现，安静地跟在事实后面。
-///
-/// 只做提示，不做交互：绑定仍在「…」/ 右键菜单里改，行上不许多出一个控件。
-/// 名字有宽度上限、超出截断，窄窗口里被挤掉的是它自己，而不是文件名或状态。
 fn hotword_tag(app: &OneAsrApp, task: &Task, ink: &Ink) -> Option<AnyElement> {
     let group = app.hotword_store().group(task.hotword_group.as_deref()?)?;
     let name = oneasr_core::hotword::display_name(group, oneasr_core::i18n::ui_lang());
@@ -1230,8 +1147,6 @@ fn status_label(status: TaskStatus) -> &'static str {
     }
 }
 
-/// 运行中的三柱头像：柱高用正弦呼吸，三根柱相位错开；绝对定位在图标格里，
-/// 不改 40×40 的布局，也不盖住行的点击/焦点路径。
 fn processing_equalizer(id: &str, ink: &Ink) -> AnyElement {
     let mut bars = div()
         .relative()
@@ -1335,8 +1250,6 @@ fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElem
         .into_any_element()
 }
 
-/// 开始 / 停止按钮画在哪：行上还是详情面板里。两处都可能同时画出同一个任务，
-/// ElementId 必须带位置，否则 gpui 把它们当成同一个 stateful 节点。
 #[derive(Clone, Copy)]
 enum StartButtonPlace {
     Row,
@@ -1351,8 +1264,6 @@ impl StartButtonPlace {
         }
     }
 }
-/// 行上的开始 / 停止是三十二像素见方的命中区（视觉上仍是小图标按钮）；
-/// 详情面板里与旁边的文稿按钮同高，保持那一排控件齐平。
 fn hit_height(place: StartButtonPlace) -> f32 {
     match place {
         StartButtonPlace::Row => 32.0,
@@ -1466,7 +1377,6 @@ fn language_chip(
             this.close_lang_picker(cx);
         })),
     };
-    // 借 `key` 把 task_id 传给回调：闭包保持 Copy，不需要捕获 String。
     crate::ui::lang_picker::language_popover(
         app,
         key,
@@ -1486,14 +1396,7 @@ fn language_chip(
     )
 }
 
-/// 队列空白区的命令清单：「添加音视频 / 全部开始 / 清空」。
-///
-/// 这三个命令作用于**整个队列**，不属于任何一行，所以不挂在行菜单上；它们的
-/// 禁用条件与工具栏上同名按钮完全一致（同一个 `start_blocker`、同样两段式的
-/// 清空确认）。
 struct QueueAreaMenu {
-    /// 工具栏上「全部开始」的分支一样算：有任务在跑/排队时那一格是「全部停止」，
-    /// 菜单里没有对应项，于是「全部开始」禁用；模型没就绪或没有待处理的行同理。
     start_disabled: bool,
     clear_armed: bool,
     add: MenuHandler,
@@ -1518,7 +1421,6 @@ fn queue_area_menu(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Rc<QueueArea
     })
 }
 
-/// 空白区菜单的条目：与工具栏同一套动词、图标与禁用态，破坏性命令在最后。
 fn queue_area_menu_items(
     spec: &Rc<QueueAreaMenu>,
     menu: PopupMenu,
@@ -1553,19 +1455,12 @@ fn queue_area_menu_items(
     )
 }
 
-/// 「…」菜单与右键菜单共用的一份内容。
-///
-/// `PopupMenuItem` 不可 `Clone`，所以 handler 只在这里建一次，两个菜单各自
-/// clone 一份 `Rc` 现搭条目——两处才能保证同样的文案、图标、禁用态与结果。
 struct RowMenuSpec {
-    /// 开始 / 继续 / 重试。跑着或排队的行没有这一项（那一条是「停止」，在行上）。
     start: Option<RowMenuItem>,
     hotwords: Option<Rc<RowHotwords>>,
     transcript: RowMenuItem,
-    /// 失败（非中断）的行才有：把错误原文再复制一次。
     copy_error: Option<RowMenuItem>,
     open: MenuHandler,
-    /// 已完成且写出了文件：在文件管理器里定位它。
     open_output: Option<MenuHandler>,
     remove: RowMenuItem,
 }
@@ -1576,12 +1471,9 @@ struct RowMenuItem {
     handler: MenuHandler,
 }
 
-/// 热词组子菜单的内容；模型/语言不支持热词时整个子菜单不出现。
 struct RowHotwords {
     disabled: bool,
     none_checked: bool,
-    /// 每一项都是「名字 · 是否选中 · 选中它的 handler」，不用两条长度必须
-    /// 对齐的平行 Vec —— 下标一旦错位，点「医疗」会套上别的组。
     entries: Vec<(String, bool, MenuHandler)>,
     clear: MenuHandler,
 }
@@ -1617,7 +1509,6 @@ fn row_menu_spec(
             })) as MenuHandler
         });
 
-    // 错误原文已经在行上的悬停卡和详情面板里，这里给它一个键盘/读屏也能用的复制入口。
     let copy_error = failure_message(task).map(|message| RowMenuItem {
         label: t(L::COPY_ERROR).to_owned(),
         disabled: false,
@@ -1638,7 +1529,6 @@ fn row_menu_spec(
 
     let transcript_id = task.id.clone();
     let transcript = RowMenuItem {
-        // 标签带着挂载状态：菜单关着时也能从「文稿 · 12 行」看出已经挂上了。
         label: match task.transcript.as_ref() {
             Some(staged) => i18n::script_lines(staged.line_count()),
             None => t(L::SCRIPT_ATTACH).to_owned(),
@@ -1699,8 +1589,6 @@ fn row_hotwords(
     }))
 }
 
-/// 一行任务的命令清单：开始 / 重试、热词组（子菜单）、文稿、复制错误、
-/// 打开所在目录、打开输出所在文件夹、删除。
 fn row_menu_items(
     spec: &Rc<RowMenuSpec>,
     menu: PopupMenu,
@@ -1795,7 +1683,6 @@ fn row_menu_items(
     )
 }
 
-/// 行尾的「…」：次级命令的常驻入口（主操作开始/停止仍在行上）。
 fn more_menu(task: &Task, spec: &Rc<RowMenuSpec>) -> impl IntoElement {
     let label = t(L::TASK_MORE);
     let spec = spec.clone();
@@ -1980,7 +1867,6 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 add.ghost()
             }
         })
-        // 同一行里主命令最靠近鼠标落点：清空 → 添加 → 全部开始/停止。
         .child(primary)
         .into_any_element()
 }
@@ -2008,7 +1894,6 @@ mod tests {
             Some(changed),
             None
         ));
-        // 行滚出视口再滚回来（重新挂载）时，高亮已经过期：不能再闪一下。
         assert!(
             !row_highlight(
                 changed + motion::DUR_LAYER,
@@ -2039,7 +1924,6 @@ mod tests {
             ),
             "启动时从 index.json 恢复的行没有 added_at，本来就不闪；活下来的行也不能一直闪"
         );
-        // 从来没有时间戳（恢复出来的行、测试构造的行）：不播。
         assert!(!row_highlight(added, TaskStatus::Pending, None, None));
     }
 

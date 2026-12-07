@@ -210,10 +210,6 @@ fn split_reason_priority(reason: types::SplitReason) -> u8 {
     }
 }
 
-/// 从合并后的 spans 反推最终切点。
-///
-/// 语义硬边界在合并前单独记下：只要这个 index 仍是最终切点，原因就仍然是
-/// `TerminalPunctuation`，绝不因为可读性合并而在反推中被降级成排版切点。
 fn split_points_from_spans(
     spans: &[(usize, usize)],
     original: &[(usize, types::SplitReason)],

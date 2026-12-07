@@ -47,8 +47,6 @@ impl DurationState {
     }
 }
 
-/// 这一趟任务实际使用的模型组合。启动时定下，之后切默认模型不再改变它；
-/// 报错后用别的模型重跑，会在下一次启动时被覆盖。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskModels {
     pub asr: oneasr_core::ModelId,
@@ -81,16 +79,8 @@ pub struct Task {
     pub hotword_group: Option<String>,
     pub status: TaskStatus,
 
-    /// 状态最近一次变化的时刻。队列行据此只给「刚刚变了」的那一行播一次反馈。
-    /// 不持久化（`Task` 不进 `index.json`，写盘走 `QueueRecord`），重启后是 None。
-    ///
-    /// 为什么要时间戳而不是「元素第一次挂载」：队列是虚拟列表，行滚出视口就
-    /// 卸载，滚回来重新挂载时 `with_animation` 会从 0 重播——那会在跟完成毫无
-    /// 关系的时刻闪一下。
     pub status_changed_at: Option<Instant>,
 
-    /// 加进队列的时刻，语义同 `status_changed_at`：新行只在高亮还是新鲜的这段
-    /// 时间里淡入一次，之后（包括从 `index.json` 恢复出来的旧行）都不再闪。
     pub added_at: Option<Instant>,
 
     pub interrupted: bool,
@@ -104,7 +94,6 @@ pub struct Task {
 
     pub timing: Option<TimingDetail>,
 
-    /// 启动那一刻的模型组合；从未跑过的任务为 `None`。
     pub models: Option<TaskModels>,
 
     pub transcript: Option<StagedTranscript>,
@@ -117,11 +106,6 @@ pub struct TimingDetail {
     pub total_ms: u64,
 }
 
-/// 一趟任务用了多久。
-///
-/// 以管线自己记的总时长为准——任务卡片上显示的就是它；只有那个数没送到
-/// （进程被杀、事件没来得及发）才退回外面量的墙钟，那里面多算了进程启动和
-/// 事件回传。历史、统计、批量汇总都走这一个入口，免得同一个任务出现两个用时。
 pub fn elapsed_ms(timing: Option<&TimingDetail>, fallback_ms: u64) -> u64 {
     timing
         .map(|t| t.total_ms)
@@ -298,10 +282,6 @@ pub fn rewrite_srt(original: &str, text: &str) -> Result<String, String> {
 }
 
 impl Task {
-    /// 用户挂上去的文稿——唯一的文稿。
-    ///
-    /// 管线走转写还是打轴、门禁查哪个模型、文稿屏显示什么，全看这一个字段。
-    /// 跑出来的成品只落在磁盘上，不进这个字段：内存里留一份副本会让状态和文件不同步。
     pub fn script(&self) -> Option<&StagedTranscript> {
         self.transcript.as_ref()
     }
@@ -359,8 +339,6 @@ impl Task {
         format_bytes(self.size_bytes)
     }
 
-    /// 改状态的唯一入口：顺手记下这一刻，界面才有「刚刚变了」可依据。
-    /// 状态没变就不动时间戳，重复通知不会把高亮一直续命。
     pub fn set_status(&mut self, status: TaskStatus) {
         if self.status == status {
             return;
@@ -404,8 +382,6 @@ fn new_id() -> String {
     format!("t{n}")
 }
 
-/// 从 `index.json` 恢复历史行时把自增计数器推到最大已用编号之上，
-/// 防止重启后新增行拿到与已恢复行相同的 `tN` 造成 ID 冲突（TLA+ `InvNoIdCollision`）。
 pub(crate) fn bump_task_id_counter(restored_id: &str) {
     if let Some(n) = restored_id
         .strip_prefix('t')
@@ -466,11 +442,9 @@ mod tests {
     #[test]
     fn the_pipeline_total_is_the_one_number_for_a_run() {
         let mut timing = TimingDetail::default();
-        // 管线还没发 total（进程被杀/事件没送到）：退回外面量的墙钟
         assert_eq!(elapsed_ms(Some(&timing), 77_000), 77_000);
         assert_eq!(elapsed_ms(None, 77_000), 77_000);
 
-        // 有 total 就以它为准：历史、统计、卡片必须是同一个数
         timing.total_ms = 75_000;
         assert_eq!(elapsed_ms(Some(&timing), 77_000), 75_000);
     }

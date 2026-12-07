@@ -372,8 +372,6 @@ pub fn convert_to_16k_mono_wav_cancellable(
         std::fs::create_dir_all(parent)?;
     }
 
-    // 先写临时文件再原子改名：转换中途被取消或进程崩溃时，绝不在目标位置留下半截 WAV
-    // 导致下次断点续跑误判为已转码完成。
     let tmp_wav = out_wav.with_extension("converting.wav");
     let _ = std::fs::remove_file(&tmp_wav);
 

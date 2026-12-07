@@ -116,7 +116,6 @@ fn cue_body(cue: &Cue, tokens: &[WordTokenDto]) -> String {
             .unwrap_or(line_end_ms)
             .max(at);
         if piece.space_before {
-            // 词与词之间用普通空格：`\h` 是硬空格，会锁死自动换行，长句只能冲出画面被裁掉
             body.push(' ');
         }
 
@@ -157,8 +156,6 @@ fn cue_body_from_text(cue: &Cue, tokens: &[WordTokenDto]) -> String {
         let ch = text[index];
         index += 1;
         if ch.is_whitespace() {
-            // 同一个扫光单元内部的空格仍用 `\h`：断行会把一次扫光拆成两段；
-            // 两个词之间的空格交给渲染器折行
             let next_unit = text[index..]
                 .iter()
                 .find(|c| !c.is_whitespace())
@@ -283,14 +280,12 @@ fn cue_body_polished(cue: &Cue, tokens: &[WordTokenDto]) -> String {
 
 fn push_ass_char(body: &mut String, ch: char) {
     match ch {
-        // 只有扫光单元内部的空格才锁死换行（见 cue_body_from_text）
         ' ' => body.push_str("\\h"),
         '\n' => body.push_str("\\N"),
         _ => body.push(ch),
     }
 }
 
-/// 扫光单元之间的分隔位：空格必须是可折行的普通空格，否则长句整行无法换行
 fn push_separator_char(body: &mut String, ch: char) {
     match ch {
         ' ' => body.push(' '),

@@ -14,25 +14,15 @@ use crate::app::worker::{RunEvent, WorkerHandle, WorkerMsg};
 use crate::app::{Msg, Notice, OneAsrApp, blocked_notice};
 use crate::i18n::L;
 
-/// 一条任务的结构化进度：文字仍走 `stage_text`，这里只多留算比例与剩余时间需要的数据。
 #[derive(Debug, Clone)]
 pub(crate) struct RunProgress {
     label: String,
     stage: &'static str,
     chunk: Option<(usize, usize)>,
-    /// 当前阶段的起点。**只有阶段键真的变了才更新**：同一阶段里每块都重置它，
-    /// 剩余时间就永远按「这一块刚开始」算（已用时间恒为 0）。
     stage_started: Instant,
-    /// 最近一次阶段内进度被**观测到**的时刻（chunk 变了，或阶段换了）。
-    ///
-    /// 剩余时间只按这一段已用的时间外推，不读渲染时钟：进度在两次观测之间
-    /// 不动，拿「现在」去减起点会让余量随等待时间一起涨，一次卡住的分块就能
-    /// 把一分钟的活儿说成半小时。
     stage_seen: Instant,
 }
 
-/// 阶段内至少走完这么多才给剩余时间估计：第一块里通常还压着加载模型这类
-/// 一次性开销，拿它外推会把整趟估成好几倍。
 const MIN_STAGE_WITHIN: f32 = 0.15;
 
 impl RunProgress {
@@ -51,8 +41,6 @@ impl RunProgress {
         }
     }
 
-    /// 吃进一条新的阶段事件：阶段键没变就原地更新，阶段起点保持不动；
-    /// 阶段键变了才重算起点（同一阶段里的 chunk 推进不算「重新开始」）。
     fn advance(
         &mut self,
         label: String,
@@ -71,8 +59,6 @@ impl RunProgress {
         self.chunk = chunk;
     }
 
-    /// 分块阶段内已走完的比例。只在「多块推进」时可信：`1/1` 是唯一那一块
-    /// 已经做完，没有速度可外推；没有 chunk 的阶段（解码 / 加载 / 写出）也不给。
     fn chunk_ratio(&self) -> Option<f32> {
         match self.chunk {
             Some((done, total)) if total > 1 && done > 0 => {
@@ -82,12 +68,6 @@ impl RunProgress {
         }
     }
 
-    /// 剩余时间：只从**当前阶段**自己的速度外推。
-    ///
-    /// 为什么不用整趟比例：`fraction` 是加权值，前面的解码 / 加载阶段可能又慢又
-    /// 几乎不涨比例（`converting` 只占 1%），拿整趟已用时间去除它，一分钟的活儿
-    /// 能被说成半小时。这里只看当前阶段：阶段内走完 `within` 用了多久，剩下的就
-    /// 按同一速度外推；阶段之后的收尾按剩余权重补一小份，换阶段时余量不会先跌后涨。
     fn remaining(&self) -> Option<Duration> {
         let (base, span) = stage_band(self.stage)?;
         let within = self.chunk_ratio()?;
@@ -107,10 +87,6 @@ impl RunProgress {
     }
 }
 
-/// 每个阶段在总进度里的权重（百分点，起点、跨度）。
-///
-/// 解码（含规划 / 热词 / 加载识别模型）共 5%，转写 70%，时间轴（含加载模型）20%，
-/// 写出 5%。权重来自固定表，不从语言标签猜；没有 chunk 的阶段只占住起点。
 const STAGE_WEIGHTS: &[(&str, f32, f32)] = &[
     ("converting", 0.0, 1.0),
     ("planning", 1.0, 1.0),
@@ -129,7 +105,6 @@ fn stage_band(stage: &str) -> Option<(f32, f32)> {
         .map(|(_, base, span)| (*base, *span))
 }
 
-/// 阶段键与 chunk → 这一帧的比例（0..=1）。未知阶段没有可靠信息，返回 None。
 fn fraction_for(stage: &str, chunk: Option<(usize, usize)>) -> Option<f32> {
     let (base, span) = stage_band(stage)?;
     let within = match chunk {
@@ -139,7 +114,6 @@ fn fraction_for(stage: &str, chunk: Option<(usize, usize)>) -> Option<f32> {
     Some(((base + span * within) / 100.0).clamp(0.0, 1.0))
 }
 
-/// 单调推进的整体比例：未知阶段不提供新信息，保留上一次的值。
 fn progress_fraction(
     current: Option<f32>,
     stage: &str,
@@ -178,8 +152,6 @@ pub(super) fn settings_for_row(
         &task.language,
         lang,
     );
-    // 挂文稿的任务一律走 CTC：指南、`start_blocker_for` 和 CLI 的 `align` 子命令
-    // 都是这个口径，不能门禁查 CTC、真跑却用设置里选的那个。
     if task.has_script() {
         row.select_aligner_model(oneasr_core::ModelId::OmniAsrCtc300M);
     }
@@ -220,11 +192,9 @@ pub(crate) struct RunnerState {
     worker: Option<WorkerHandle>,
     session: JobSession,
     resident: (bool, bool),
-    /// 「全部停止」也要把显存还回去，但得等正在跑的那条真正收尾——不能边跑边抽。
     halt_release: bool,
     running_id: Option<String>,
     progress: Option<RunProgress>,
-    /// 这一趟已经确认的最高比例，只升不降。
     fraction: Option<f32>,
     batch: Option<BatchState>,
     run_started: Option<Instant>,
@@ -254,8 +224,6 @@ impl RunnerState {
         } else {
             oneasr_core::task::TaskKind::Transcribe
         };
-        // 按这一行真正开跑时的有效配置去匹配断点（行语言、挂文稿强制 CTC），
-        // 且走只读 `inspect`，绝不能在启动读提示时创建或清空任何工作目录。
         let mut row = settings.clone();
         row.language = task.language.clone();
         if task.has_script() {
@@ -303,17 +271,10 @@ impl RunnerState {
         self.fraction
     }
 
-    /// 剩余时间按当前阶段自己的速度外推（见 `RunProgress::remaining`）。
     pub(crate) fn remaining(&self) -> Option<Duration> {
         self.progress.as_ref()?.remaining()
     }
 
-    /// 本轮队列任务的整体进度 `(current, total)`（1-based：`1/10`、`2/10`…）。
-    ///
-    /// 底栏展示的是列表级批处理进度，而不是单条任务内部的阶段名（阶段名留在任务行里）：
-    /// - `completed` = 本轮已结束的条数（成功 + 失败）
-    /// - `current` = 正在跑的这一条（`completed + 1`）
-    /// - `total` = 本轮总数（`current + 排队中的条数`），中途追加或取消排队行时即时联动。
     pub(crate) fn batch_progress(&self, queue: &QueueState) -> Option<(usize, usize)> {
         if !self.in_flight() {
             return None;
@@ -338,7 +299,6 @@ impl RunnerState {
         }
     }
 
-    /// 这一趟的用时，跟任务卡片、历史用的是同一个数。
     pub(crate) fn run_ms(&self, queue: &QueueState, id: &str) -> u64 {
         let timing = queue.find_task(id).and_then(|t| t.timing.as_ref());
         let fallback = self
@@ -425,8 +385,6 @@ impl RunnerState {
         let Some(row) = queue.find_task(id).cloned() else {
             return AppEffects::default();
         };
-        // 已经在运行或排队的行不得再次入队，否则会把 Processing 覆盖成 Queued
-        // （TLA+ `QueueRunnerSession::InvRunningTaskStaysProcessing`）。
         if matches!(row.status, TaskStatus::Processing | TaskStatus::Queued)
             || self.running_id.as_deref() == Some(id)
         {
@@ -480,8 +438,6 @@ impl RunnerState {
             }
         }
         let row = settings_for_row(settings, hotwords, &task, oneasr_core::i18n::ui_lang());
-        // 这一趟用哪套模型，就在这一刻定下来：之后再切默认模型，任务详情仍显示
-        // 它实际用过的组合；报错后换模型重跑，则由下一次启动覆盖。
         let models = crate::app::task::TaskModels::from_settings(&row);
         if let Some(t) = queue.find_task_mut(id) {
             t.models = Some(models);
@@ -627,8 +583,6 @@ impl RunnerState {
                 (None, AppEffects::notify())
             }
             RunEvent::Done { output, timeline } => {
-                // 如果该行在收尾前已被用户移除或被撤销重排，不再发绿色完成提示、不记入批次，
-                // 并立即清理孤立的内部时间轴缓存文件（TLA+ `QueueRunnerSession` 6-步反例）。
                 let still_running = queue
                     .find_task(&id)
                     .is_some_and(|t| t.status == TaskStatus::Processing);
@@ -673,7 +627,6 @@ impl RunnerState {
             }
             RunEvent::Failed { message, cancelled } => {
                 if cancelled {
-                    // 仅当任务仍是 Processing 时退回 Pending，绝不覆盖用户删除→撤销→重新入队的 Queued 状态。
                     if let Some(t) = queue.find_task_mut(&id)
                         && t.status == TaskStatus::Processing
                     {
@@ -708,8 +661,6 @@ impl RunnerState {
         }
     }
 
-    /// 一条阶段事件：同一阶段里只换文案与 chunk，阶段起点保持不动，
-    /// 比例按权重单调推进。
     fn note_stage(&mut self, stage: &'static str, label: String, chunk: Option<(usize, usize)>) {
         let now = Instant::now();
         match self.progress.as_mut() {
@@ -719,11 +670,6 @@ impl RunnerState {
         self.fraction = progress_fraction(self.fraction, stage, chunk);
     }
 
-    /// 一条整体提示（例如显卡出错后改用 CPU 重跑）：只换文案。
-    ///
-    /// 提示说的是「这一趟整体怎么了」，不是某一块的进度：留着上一阶段的 chunk
-    /// 会拼出「GPU 加速失败，已改用 CPU 5/20」这种假消息。阶段起点不动，
-    /// 剩余时间的计时继续接着走。
     fn note_notice(&mut self, text: &str) {
         let mut progress = self
             .progress
@@ -745,7 +691,6 @@ impl RunnerState {
         self.progress = None;
         self.fraction = None;
         let next = queue.next_queued_id();
-        // 如果马上还有新排队的任务要跑，不要白白卸载再重装常驻显存。
         if std::mem::take(&mut self.halt_release) && next.is_none() {
             if let Some(worker) = self.worker.as_ref() {
                 worker.release();
@@ -758,24 +703,20 @@ impl RunnerState {
         if let Some(next) = next {
             effects.merge(self.spawn_task(queue, &next, settings, hotwords, tx));
         } else if let Some(batch) = self.batch.take()
-            && batch.ok + batch.err > 0
+            && batch.ok > 0
         {
-            // 全部失败（ok == 0）时保留调用方设好的红色错误提示，绝不用绿色汇总覆盖
-            // （TLA+ `QueueRunnerSession::InvFailureNeverShowsGreenOk`）。
-            if batch.ok > 0 {
-                let saved = batch_saved_sec(batch.media_sec, batch.process_sec);
-                let summary = crate::i18n::batch_summary(
-                    &crate::i18n::duration_s(saved.round() as u64),
-                    batch.ok + batch.err,
-                    batch.ok,
-                    batch.err,
-                );
-                effects.notice = Some(if batch.err > 0 {
-                    Notice::warn(summary)
-                } else {
-                    Notice::ok(summary)
-                });
-            }
+            let saved = batch_saved_sec(batch.media_sec, batch.process_sec);
+            let summary = crate::i18n::batch_summary(
+                &crate::i18n::duration_s(saved.round() as u64),
+                batch.ok + batch.err,
+                batch.ok,
+                batch.err,
+            );
+            effects.notice = Some(if batch.err > 0 {
+                Notice::warn(summary)
+            } else {
+                Notice::ok(summary)
+            });
         }
         effects
     }
@@ -798,7 +739,6 @@ impl OneAsrApp {
         self.runner.remaining()
     }
 
-    /// 当前显示的（已平滑的）进度比例，供进度条与批次汇总共用。
     pub(crate) fn displayed_fraction(&self, cx: &App) -> Option<f32> {
         let tween = self.progress_tween.as_ref()?;
         Some(tween.value(cx.background_executor().now()).clamp(0.0, 1.0))
@@ -813,8 +753,6 @@ impl OneAsrApp {
     }
 
     pub(crate) fn start_all(&mut self, cx: &mut Context<Self>) {
-        // 开始排队前先把正在行内编辑的文稿提交收口，避免被锁住后编辑器悬空
-        // （TLA+ `QueueRunnerSession::InvNoDanglingTranscriptEdit`）。
         self.commit_transcript_line(cx);
         let effects = self.runner.start_all(
             &mut self.queue,
@@ -983,7 +921,6 @@ mod tests {
             ("planning", None, 0.01),
             ("transcribing", Some((1, 4)), 0.225),
             ("transcribing", Some((3, 4)), 0.575),
-            // 阶段内 chunk 回退时也要守住已展示过的最高值。
             ("transcribing", Some((1, 4)), 0.575),
             ("aligning", Some((1, 2)), 0.86),
             ("exporting", None, 0.95),
@@ -1080,7 +1017,6 @@ mod tests {
         let start = std::time::Instant::now();
         let mut progress =
             super::RunProgress::new("转写".into(), "transcribing", Some((1, 10)), start);
-        // 同一阶段里推进一块：阶段起点必须保持，否则剩余时间永远按「刚开一块」算。
         progress.advance(
             "转写".into(),
             "transcribing",
@@ -1108,8 +1044,6 @@ mod tests {
     #[test]
     fn a_slow_convert_does_not_inflate_the_transcription_estimate() {
         let start = std::time::Instant::now();
-        // 解码又慢又几乎不涨比例：它只占 1% 权重，却花了 5 分钟。
-        // 转写阶段自己：2/10 用了 60 秒。
         let progress = super::RunProgress {
             stage_started: start + Duration::from_secs(300),
             stage_seen: start + Duration::from_secs(360),
@@ -1117,7 +1051,6 @@ mod tests {
         };
 
         let remaining = progress.remaining().expect("2/10 已经能给出估计");
-        // 阶段内 20% 用了 60 秒 → 本阶段剩 240 秒，按权重补上后面的收尾≈1.36 倍。
         assert!(
             (Duration::from_secs(300)..Duration::from_secs(360)).contains(&remaining),
             "按阶段外推应落在 5–6 分钟，实际 {remaining:?}"
@@ -1159,7 +1092,6 @@ mod tests {
         let aligning = at("aligning", Some((5, 20)), 120)
             .remaining()
             .expect("对齐 25% 应给出估计");
-        // 本阶段剩 120 × 0.75 / 0.25 = 360 秒，加上写出阶段。
         assert!(
             aligning >= Duration::from_secs(360),
             "对齐阶段剩余不能少于本阶段投影：{aligning:?}"
@@ -1242,7 +1174,6 @@ mod tests {
         let started = runner.session.try_start("a.wav").expect("start");
         runner.running_id = Some("a.wav".into());
 
-        // 模拟 remove_task 先从队列删掉运行中的行，再执行 AppCommand::StopTask。
         let fx = queue.remove_task("a.wav", std::time::Instant::now());
         assert!(queue.tasks().is_empty());
         assert!(matches!(
@@ -1315,8 +1246,6 @@ mod tests {
 
         let row_task = Task::from_path(source.clone(), "en");
 
-        // 全局语言是 zh、而这一行本身是 en：读取恢复提示必须命中这一行的断点，
-        // 不能拿全局语言去比并把断点清掉。
         let mut global_zh = row_settings.clone();
         global_zh.language = "zh".into();
         let hint = RunnerState::resume_hint_in(&root.0, &row_task, &global_zh);
@@ -1326,7 +1255,6 @@ mod tests {
         );
         assert!(sentinel.is_file(), "读恢复提示绝不能删掉工作目录里的文件");
 
-        // 即使当前模型与断点不一致，只读提示也只能返回 None，绝不能清空断点目录。
         let mut different_model = row_settings.clone();
         different_model.select_asr_model(oneasr_core::ModelId::Qwen3Asr06B);
         assert!(
@@ -1345,7 +1273,6 @@ mod tests {
         let mut queue = QueueState::default();
         assert_eq!(runner.batch_progress(&queue), None, "空闲时不显示进度");
 
-        // 10 条任务排进本轮：1 条运行中 + 9 条排队。
         for i in 0..10 {
             let mut row = task(&format!("t{i}.wav"));
             row.status = if i == 0 {
@@ -1359,27 +1286,22 @@ mod tests {
         runner.batch = Some(super::BatchState::default());
         assert_eq!(runner.batch_progress(&queue), Some((1, 10)));
 
-        // 第 1 条成功、第 2 条开始跑（还剩 8 条排队）→ 2/10。
         queue.tasks[0].status = TaskStatus::Done;
         queue.tasks[1].status = TaskStatus::Processing;
         runner.running_id = Some("t1.wav".into());
         runner.batch.as_mut().unwrap().ok = 1;
         assert_eq!(runner.batch_progress(&queue), Some((2, 10)));
 
-        // 第 2 条失败、第 3 条开始跑（还剩 7 条排队）→ 3/10（失败也算已处理，总数保持 10）。
         queue.tasks[1].status = TaskStatus::Error;
         queue.tasks[2].status = TaskStatus::Processing;
         runner.running_id = Some("t2.wav".into());
         runner.batch.as_mut().unwrap().err = 1;
         assert_eq!(runner.batch_progress(&queue), Some((3, 10)));
 
-        // 中途取消一条排队行：总数随之减 1，变成 3/9。
         queue.tasks[9].status = TaskStatus::Pending;
         assert_eq!(runner.batch_progress(&queue), Some((3, 9)));
     }
 
-    /// 单条任务（或整批全败）失败时必须保留红色 Error 提示，绝不能被绿色批次汇总覆盖
-    /// （TLA+ `QueueRunnerSession::InvFailureNeverShowsGreenOk`）。
     #[test]
     fn solo_task_failure_keeps_error_notice_instead_of_green_batch_ok() {
         let mut runner = RunnerState::default();
@@ -1417,8 +1339,6 @@ mod tests {
         );
     }
 
-    /// 对已经在运行或排队的行再次调用 `start_task` 必须是无操作，不能把 `Processing` 覆写成 `Queued`
-    /// （TLA+ `QueueRunnerSession::InvRunningTaskStaysProcessing`）。
     #[test]
     fn start_task_ignores_already_processing_or_queued_rows() {
         let mut runner = RunnerState::default();
@@ -1443,8 +1363,6 @@ mod tests {
         );
     }
 
-    /// 已被用户删除的行若在取消生效前发来 `Done`，既不能发绿色完成通知，也要清理孤立时间轴文件
-    /// （TLC 在 `QueueRunnerSession` 第 6 步发现的反例）。
     #[test]
     fn done_for_removed_task_skips_ok_notice_and_cleans_orphan_timeline() {
         let mut runner = RunnerState::default();

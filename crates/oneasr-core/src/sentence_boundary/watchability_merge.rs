@@ -50,9 +50,6 @@ pub(super) fn merge_watchability_spans(
     let hard_limit = f64::from(profile.source_limit(preset));
     let char_limit = profile.source_char_limit(preset);
 
-    // 先按硬边界切成物理独立的段；Pass1 与 Pass2 都只在段内工作。
-    // 不能只在合并处判断 left.end：flash 三段连吸会把一个短句吞进再前一个
-    // cue，中间任何一段硬界都必须让这种连吸断开。
     let mut out: Vec<Cue> = Vec::with_capacity(cues.len());
     let mut segment: Vec<Cue> = Vec::new();
     for cue in cues {
@@ -639,7 +636,6 @@ mod tests {
         );
         assert_eq!(merged, spans, "句号结尾的 Okay. 必须独立成句");
 
-        // 逗号引导语不是完整句，仍然允许向后吸附。
         let mut comma_words = words.clone();
         comma_words[0].word = "Okay,".to_string();
         let merged_comma = merge_watchability_spans(
@@ -652,7 +648,6 @@ mod tests {
         assert_eq!(merged_comma, vec![(0, 4)], "Okay, 应保留向后吸附");
     }
 
-    /// 无句末标点的硬边界也必须物理隔离，不能依赖字符级判断。
     #[test]
     fn hard_boundary_without_terminal_punctuation_is_respected() {
         let words = vec![
@@ -673,7 +668,6 @@ mod tests {
         assert_eq!(merged, spans, "硬边界不靠标点也要挡住回粘");
     }
 
-    /// 三段连吸（prev + 两个短句）不能跨硬边界吞掉中间两段。
     #[test]
     fn flash_chain_does_not_cross_hard_boundary() {
         let words = vec![
@@ -683,7 +677,6 @@ mod tests {
         ];
         let spans = vec![(0usize, 0), (1, 1), (2, 2)];
         let profile = super::super::profile::profile_for_lang("zh");
-        // prev 与短一之间、短一与短二之间都是硬边界：三段连吸必须逐段断开。
         let hard = std::collections::HashSet::from([0usize, 1usize]);
         let merged = merge_watchability_spans(
             &words,
@@ -694,7 +687,6 @@ mod tests {
         );
         assert_eq!(merged, spans, "flash 三段连吸不得跨硬边界");
 
-        // 对照：没有硬边界时确实会三段连吸成一条，证明测试不是假绿。
         let soft = merge_watchability_spans(
             &words,
             &spans,

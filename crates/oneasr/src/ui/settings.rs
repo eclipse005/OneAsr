@@ -14,8 +14,6 @@ use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 use crate::ui::btn;
 
-/// 单栏设置页里卡片的宽度上限。整页 1280 而每行只有「标签 + 一个控件」时，
-/// 右边会空掉一大半；封住上限再居中，表单的左右两段看起来才像同一张表。
 const SINGLE_COL_MAX: f32 = 760.0;
 
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
@@ -138,8 +136,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             _ => MOTION_SYSTEM,
                         };
                         this.update_settings(cx, |s| s.motion = value.to_owned());
-                        // 立刻生效：用户选完就能看到界面变安静（或恢复），
-                        // 不用先保存再回来验证。
                         this.apply_motion_preference(cx);
                     },
                 ),
@@ -411,9 +407,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 &ink,
                 false,
                 t(L::FEEDBACK),
-                // 只要一个按钮：说明文字不再堆在下面（会把控件撑出卡片右边界，
-                // 也把一行设置变成两块）。`form_row` 的控件列本来就右对齐、
-                // 不拉伸，按钮按自己的内容宽排。
                 btn::secondary("settings-feedback")
                     .icon(IconName::ExternalLink)
                     .label(t(L::FEEDBACK_BUTTON))
@@ -488,7 +481,6 @@ fn section(
         .id(ElementId::Name(format!("settings-block-{id}").into()))
         .role(Role::Section)
         .aria_label(title)
-        // UI 用例按 id 量卡片边界：任何一行控件都不许越过它。
         .test_support()
         .w_full()
         .min_w_0()
@@ -520,8 +512,6 @@ fn section(
 }
 
 fn form_row(ink: &Ink, is_last: bool, label: &'static str, control: impl IntoElement) -> Div {
-    // 右侧控件统一右对齐，标签按自身内容宽左对齐即可：不再硬占 196 px 把
-    // 「主题风格」五枚色卡或日志操作挤到第二行。
     div()
         .flex()
         .min_w_0()
@@ -852,10 +842,6 @@ fn format_toggle(
         }))
 }
 
-/// 输出格式复选框 + 「最后一种格式不能关」的原因。
-///
-/// 原因单独占一行：挤在复选框同一行的末尾时，卡片右边缘会把它截成
-/// 「至少保留一」——用户看不到结论，只看到一条被裁掉的句子。
 fn formats_control(ink: &Ink, s: &Settings, enabled: usize, cx: &mut Context<OneAsrApp>) -> Div {
     div()
         .flex()
@@ -907,9 +893,6 @@ fn default_language_menu(
     )
 }
 
-/// 五张主题预览卡：三枚色块（底色 / 卡面 / 强调）+ 名字，选完立刻生效。
-///
-/// 常驻边框宽度不变，选中只换边框与底色（见 docs/lessons.md §1）。
 fn theme_chips(_app: &OneAsrApp, s: &Settings, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let mut row = div()

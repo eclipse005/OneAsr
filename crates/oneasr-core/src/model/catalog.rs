@@ -17,10 +17,8 @@ pub const OMNI_ASR_CTC_300M: &str = "omniASR-CTC-300M-v2-hf";
 
 pub const SENSEVOICE_SMALL: &str = "SenseVoiceSmall";
 
-/// Fluid Speech Pro：ModelScope 上的单文件 `.nemo` 权重（24 层 Conformer + TDT）。
 pub const FLUID_SPEECH_PRO: &str = "fluid-speech-pro";
 
-/// 一个模型认识的语种集合：要么逐条列（也拦住表外语言），要么追随注册表全表。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LanguageSet {
     Listed(&'static [&'static str]),
@@ -28,7 +26,6 @@ pub enum LanguageSet {
 }
 
 impl LanguageSet {
-    /// 单看语种集合（不含 auto）。`auto` 由 `LanguageCapability::auto_detect` 决定。
     pub fn contains(&self, lang_id: &str) -> bool {
         let key = to_lang_key(lang_id);
         match self {
@@ -44,21 +41,16 @@ pub struct LanguageCapability {
 
     pub auto_detect: bool,
 
-    /// 这个模型会不会在每段结果里自报检测到的语种。下游对齐模型要一个语种提示
-    /// 才能把中日文切对（`Qwen3-ForcedAligner-Ultra`），只有自报的模型才能替它补上。
-    /// 与 `auto_detect` 是两件事：Fluid 能自动识别但不回报语言名。
     pub reports_language: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotwordCapability {
     None,
-    /// 热词靠 SenseVoice 粗转写召回，只覆盖列出的这些语言。
     SenseVoicePrompt(&'static [&'static str]),
 }
 
 impl HotwordCapability {
-    /// 这个模型在这种语言下能接热词吗。
     pub fn supports(&self, raw: &str) -> bool {
         match self {
             Self::None => false,
@@ -66,13 +58,11 @@ impl HotwordCapability {
         }
     }
 
-    /// 要跑热词，得先有 SenseVoice 权重吗（原生支持热词的模型不需要）。
     pub fn needs_sensevoice(&self, raw: &str) -> bool {
         matches!(self, Self::SenseVoicePrompt(_)) && self.supports(raw)
     }
 }
 
-/// 模型的能力声明。判断「能不能出时间轴 / 能不能接热词 / 要哪种语种」只读这里。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelCapabilities {
     pub languages: LanguageCapability,
@@ -83,7 +73,6 @@ pub struct ModelCapabilities {
     pub strips_punctuation: bool,
 }
 
-/// 某对模型（或单个模型）实际可用的语种。顺序永远是 `ALL_LANGUAGES` 的顺序。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AvailableLanguages {
     pub ids: Vec<&'static str>,
@@ -102,11 +91,6 @@ impl LanguageCapability {
         }
     }
 
-    /// 严格交集：两边都认的语种才算数。
-    ///
-    /// `auto` 不是「两边都声明」那么一刀切：ASR 自己会检测、并且能把检到的语种
-    /// 交给下游（`reports_language`）时，对齐模型不认 auto 也不影响。
-    /// 所以这个函数**不对称**：`asr.intersect(&aligner)` 才是调用方式。
     pub fn intersect(&self, other: &LanguageCapability) -> AvailableLanguages {
         AvailableLanguages {
             ids: ALL_LANGUAGES
@@ -128,7 +112,6 @@ impl AvailableLanguages {
         self.ids.contains(&key.as_str())
     }
 
-    /// 该落到哪个语种：支持 auto 就先 auto，否则第一个语种，再不行按中文。
     pub fn default_language(&self) -> &'static str {
         if self.supports_auto {
             return LANG_AUTO;
@@ -155,7 +138,6 @@ impl ModelKind {
     }
 }
 
-/// 推理侧的分派单位：同架构多一个尺寸只多一行注册表。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdapterKind {
     QwenAsr,
@@ -163,10 +145,8 @@ pub enum AdapterKind {
     QwenAligner,
     CtcAligner,
 
-    /// SenseVoiceSmall 当正式 ASR 用（逐段整段转写，替代 `SenseVoiceRough`）。
     SenseVoiceAsr,
 
-    /// 热词粗转：同一个 SenseVoice 权重，只当热词召回的第一遍用。
     SenseVoiceRough,
 }
 
@@ -185,7 +165,6 @@ pub enum ModelId {
 
 impl ModelId {
     pub fn as_str(self) -> &'static str {
-        // 完全穷尽的 match：新增变体不在这里出现就编不过，这是「加模型不会漏登记」的编译期保险。
         match self {
             Self::Qwen3Asr06B => QWEN3_ASR_06B,
             Self::Qwen3Asr17B => QWEN3_ASR_17B,
@@ -198,28 +177,23 @@ impl ModelId {
         }
     }
 
-    /// 推理侧按适配器分派，不按具体模型分派：同架构多一个尺寸只多一行注册表。
     pub fn adapter(self) -> AdapterKind {
         spec(self).adapter
     }
 
-    /// 时间轴模型是否在出字幕前剥标点（Qwen 强制对齐需要，CTC 不需要）。
     pub fn strips_punctuation(self) -> bool {
         self.capabilities().strips_punctuation
     }
 
-    /// 能力声明：所有能力判断的唯一出处。
     pub fn capabilities(self) -> &'static ModelCapabilities {
         &spec(self).capabilities
     }
 
-    /// 这个尺寸有量化版可切（量化版自身也算：它指回同一个尺寸）。
     pub fn has_quantized(self) -> bool {
         let base = self.asr_base();
         MODELS.iter().any(|spec| spec.base == Some(base))
     }
 
-    /// 模型自带时间轴（不再需要外挂对齐模型）。
     pub fn has_native_timestamps(self) -> bool {
         self.capabilities().native_timestamps
     }
@@ -228,7 +202,6 @@ impl ModelId {
         self.capabilities().hotwords.supports(lang)
     }
 
-    /// 跑热词是否得先有 SenseVoice 权重。
     pub fn needs_sensevoice(self, lang: &str) -> bool {
         self.capabilities().hotwords.needs_sensevoice(lang)
     }
@@ -241,7 +214,6 @@ impl ModelId {
         self.capabilities().batch_decode
     }
 
-    /// 认这种语言吗：`auto` 看 `auto_detect`，其它看语种集合。
     pub fn supports_language(self, lang: &str) -> bool {
         let cap = self.capabilities().languages;
         if is_auto_language(lang) {
@@ -283,7 +255,6 @@ impl ModelId {
             .unwrap_or(base)
     }
 
-    /// 注册表就是清单：加模型只改 `MODELS`，清单跟着走。
     pub fn all() -> impl Iterator<Item = ModelId> {
         MODELS.iter().map(|spec| spec.id)
     }
@@ -292,8 +263,6 @@ impl ModelId {
         ModelId::all().filter(move |id| id.kind() == kind)
     }
 
-    /// 设置屏的尺寸选择器只列原版（量化是同一尺寸的开关）。顺序是产品顺序，
-    /// 和注册表顺序解耦；单测保证两边同集合。
     pub const ASR_CHOICES: [ModelId; 4] = [
         ModelId::Qwen3Asr06B,
         ModelId::Qwen3Asr17B,
@@ -323,7 +292,6 @@ impl ModelId {
             .any(|legacy| name.eq_ignore_ascii_case(legacy))
     }
 
-    /// 按注册表解析：规范名与 `legacy_names` 都算，大小写不敏感。
     pub fn try_parse_of_kind(raw: &str, kind: ModelKind) -> Option<Self> {
         let name = raw.trim();
         Self::of_kind(kind).find(|id| {
@@ -381,22 +349,17 @@ struct CatalogFile {
     revision: &'static str,
 }
 
-/// 一个模型的全部静态事实。加模型 = 加一个 `ModelId` 变体 + 这里一行。
 pub struct ModelSpec {
     pub id: ModelId,
-    /// 落盘与 CLI 用的规范名，也是默认子目录名。
     pub canonical: &'static str,
-    /// 旧名字，读旧配置 / 认旧目录时归一到 `canonical`。
     pub legacy_names: &'static [&'static str],
     pub kind: ModelKind,
     pub adapter: AdapterKind,
-    /// 量化版指回原版；原版为 `None`。
     pub base: Option<ModelId>,
     pub owner: &'static str,
     pub repo: &'static str,
     pub label: crate::i18n::Str,
     pub short_label: &'static str,
-    /// 能力声明：语种 / 时间轴 / 热词 / 清洗 / 批解码 / 剥标点。
     pub capabilities: ModelCapabilities,
     files: fn() -> Vec<CatalogFile>,
 }
@@ -405,9 +368,6 @@ const fn label(zh: &'static str, en: &'static str) -> crate::i18n::Str {
     crate::i18n::Str::new(zh, en)
 }
 
-// Qwen3-ASR 的四个尺寸（两个规模 × 原版/量化）能力完全相同，只是权重不同。
-// 30 种语种，开着原生自动识别：不给 `language` 时它自己检测，并把检到的语种
-// 写进 `TranscribeResult::language`——下游对齐模型靠这一点拿到逐段语种提示。
 const QWEN_ASR_CAPS: ModelCapabilities = ModelCapabilities {
     languages: LanguageCapability {
         supported: LanguageSet::Listed(QWEN_ASR_LANGUAGE_IDS),
@@ -460,10 +420,6 @@ const SENSEVOICE_CAPS: ModelCapabilities = ModelCapabilities {
     strips_punctuation: false,
 };
 
-/// Fluid Speech Pro 认识 25 种欧洲语言并能自报时间轴；它没有量化版、
-/// 不能批解码，也没有热词召回（热词只服务 Qwen 的中文提示）。
-/// 它自己会检测语种，但**不回报**语言名，所以搭 ForcedAligner Ultra 时
-/// 只能退到那 11 种里的欧洲部分，也拿不到 auto。
 const FLUID_SPEECH_CAPS: ModelCapabilities = ModelCapabilities {
     languages: LanguageCapability {
         supported: LanguageSet::Listed(FLUID_LANGUAGE_IDS),
@@ -477,7 +433,6 @@ const FLUID_SPEECH_CAPS: ModelCapabilities = ModelCapabilities {
     strips_punctuation: false,
 };
 
-/// 唯一的模型清单。顺序就是对外展示顺序。
 pub const MODELS: &[ModelSpec] = &[
     ModelSpec {
         id: ModelId::Qwen3Asr06B,
@@ -581,8 +536,6 @@ pub const MODELS: &[ModelSpec] = &[
         id: ModelId::SenseVoiceSmall,
         canonical: SENSEVOICE_SMALL,
         legacy_names: &[],
-        // 同一个权重两用：既能当正式 ASR 逐段转写，也是 Qwen 中文热词的粗转模型
-        // （粗转走 `AdapterKind::SenseVoiceRough`，按 id 直接引用，不看这里的 kind）。
         kind: ModelKind::Asr,
         adapter: AdapterKind::SenseVoiceAsr,
         base: None,
@@ -603,7 +556,6 @@ pub fn spec(id: ModelId) -> &'static ModelSpec {
         .expect("MODELS 必须登记每个 ModelId：as_str 的对侧必须有一行")
 }
 
-/// 一次任务实际可选的语种：ASR 与（需要时）外挂对齐模型的交集。
 pub fn available_languages_for(
     asr: ModelId,
     aligner: ModelId,
@@ -617,12 +569,10 @@ pub fn available_languages_for(
     }
 }
 
-/// 文稿匹配只经过对齐模型，语种边界也跟着它。
 pub fn available_languages_for_transcript(aligner: ModelId) -> AvailableLanguages {
     aligner.capabilities().languages.available()
 }
 
-/// 这个模型下载下来一共多大（字节）。UI 的体积列只读这里，不再自己求和。
 pub fn model_total_bytes(id: ModelId) -> u64 {
     (spec(id).files)().iter().map(|file| file.size).sum()
 }
@@ -779,7 +729,6 @@ fn qwen3_asr_17b_int8_files() -> Vec<CatalogFile> {
 }
 
 fn fluid_speech_pro_files() -> Vec<CatalogFile> {
-    // 单文件权重：NeMo 把模型、tokenizer、词表、流体清洗适配器都装在这一个 zip 里。
     const REV: &str = "9d3932d2d6c980c9fc915eea5659910d74950b82";
     vec![CatalogFile {
         file_name: "fluid-speech-pro.nemo",
@@ -1134,7 +1083,6 @@ mod tests {
             Some(id),
             "安装目录名（models/SenseVoiceSmall）要能反推回自己"
         );
-        // 两用同一份权重：目录清单就是热词粗转用到的那四件件，不另存一份。
         assert_eq!(
             model_definition(id).required_files,
             [
@@ -1204,7 +1152,6 @@ mod tests {
                 row.canonical
             );
         }
-        // as_str 的穷尽 match 保证每个变体都有人认领；这里保证数量对得上。
         assert_eq!(MODELS.len(), 8);
         let kinds: Vec<ModelKind> = MODELS.iter().map(|row| row.kind).collect();
         assert_eq!(
@@ -1239,15 +1186,12 @@ mod tests {
                     row.adapter,
                     AdapterKind::QwenAsr | AdapterKind::FluidSpeech | AdapterKind::SenseVoiceAsr
                 )),
-                // 没有模型再挂 Hotword：SenseVoice 的粗转是同一个权重的第二种用法，
-                // 按 `ModelId::SenseVoiceSmall` 直接引用（见注册表那一行的注释）。
                 ModelKind::Hotword => {}
                 ModelKind::Align => assert!(matches!(
                     row.adapter,
                     AdapterKind::QwenAligner | AdapterKind::CtcAligner
                 )),
             }
-            // 剥标点是 Qwen 强制对齐的专属行为，别的模型一律不剥。
             assert_eq!(
                 row.capabilities.strips_punctuation,
                 row.adapter == AdapterKind::QwenAligner,
@@ -1280,7 +1224,6 @@ mod tests {
                 );
             }
             let dir = std::path::Path::new("m").join(id.as_str());
-            // 每个 kind 都有自己的反推函数；Hotword 不再挂模型，分支留着只为穷尽。
             let parsed = match id.kind() {
                 ModelKind::Asr => ModelId::try_from_asr_dir(&dir),
                 ModelKind::Align => ModelId::try_from_aligner_dir(&dir),
@@ -1355,7 +1298,6 @@ mod tests {
     #[test]
     fn listed_intersect_listed_keeps_only_the_shared_ids_in_registry_order() {
         let shared = qwen_asr().intersect(&sensevoice());
-        // QWEN 里 zh/en/yue/ja/ko 都在 SenseVoice 名单里，顺序跟 ALL_LANGUAGES 走。
         assert_eq!(shared.ids, ["zh", "en", "yue", "ja", "ko"]);
         assert!(
             shared.supports_auto,
@@ -1398,7 +1340,6 @@ mod tests {
             "auto 要 ASR 自己声明（这里 ASR 没声明）"
         );
 
-        // AllKnown 必须真的追随注册表：表外语言不算数。
         assert!(all.supported.contains("ja"));
         assert!(all.supported.contains("sl"));
         assert!(!all.supported.contains("xx"));
@@ -1423,11 +1364,8 @@ mod tests {
             reports_language: false,
         };
 
-        // 下游自己认 auto，留着。
         assert!(silent.intersect(&silent).supports_auto);
-        // 下游不认 auto，但 ASR 自报语种，仍然留着。
         assert!(reports.intersect(&deaf).supports_auto);
-        // ASR 自己不认 auto：一律没有。
         assert!(!deaf.intersect(&silent).supports_auto);
         assert!(!deaf.intersect(&reports).supports_auto);
 
@@ -1493,7 +1431,6 @@ mod tests {
         assert!(!ModelId::OmniAsrCtc300M.has_quantized());
         assert!(!ModelId::SenseVoiceSmall.has_quantized());
 
-        // 与 `with_quant` 的落地一致：声明有量化版就必须真能切过去。
         for id in ModelId::of_kind(ModelKind::Asr) {
             let base = id.asr_base();
             assert_eq!(base.has_quantized(), base.with_quant(true) != base);
@@ -1509,12 +1446,10 @@ mod tests {
             "Qwen ASR 会自报检测到的语种，交给 ForcedAligner Ultra"
         );
 
-        // 不需要外挂对齐时只剩 ASR 自己的边界。
         let alone = available_languages_for(ModelId::Qwen3Asr06B, ModelId::OmniAsrCtc300M, false);
         assert_eq!(alone.ids, crate::lang::QWEN_ASR_LANGUAGE_IDS);
         assert!(alone.supports_auto);
 
-        // CTC 作 ASR（将来会用到）：AllKnown + auto。
         let ctc_asr =
             available_languages_for(ModelId::OmniAsrCtc300M, ModelId::QwenAlignUltra, true);
         assert_eq!(ctc_asr.ids, crate::lang::QWEN_ALIGN_LANGUAGE_IDS);
@@ -1545,41 +1480,32 @@ mod tests {
         );
     }
 
-    /// 五种组合是用户能直接感到差异的那几条，全部从能力声明推出，没有一条
-    /// `if model == …` 的特例。任何一条变了就说明能力表或交集规则被改坏了。
     #[test]
     fn every_asr_aligner_pair_derives_its_language_boundary() {
-        // Qwen3-ASR + ForcedAligner Ultra：11 种，但 auto 在（逐段交接语种）。
         let qwen_align =
             available_languages_for(ModelId::Qwen3Asr06B, ModelId::QwenAlignUltra, true);
         assert_eq!(qwen_align.ids, crate::lang::QWEN_ALIGN_LANGUAGE_IDS);
         assert!(qwen_align.supports_auto);
 
-        // Qwen3-ASR + omniASR-CTC：30 种 + auto。
         let qwen_ctc = available_languages_for(ModelId::Qwen3Asr06B, ModelId::OmniAsrCtc300M, true);
         assert_eq!(qwen_ctc.ids, crate::lang::QWEN_ASR_LANGUAGE_IDS);
         assert!(qwen_ctc.supports_auto);
 
-        // Qwen3-ASR + 纯 TXT：同上，只是不经对齐模型。
         let qwen_txt =
             available_languages_for(ModelId::Qwen3Asr06B, ModelId::QwenAlignUltra, false);
         assert_eq!(qwen_txt.ids, crate::lang::QWEN_ASR_LANGUAGE_IDS);
         assert!(qwen_txt.supports_auto);
 
-        // Fluid 自带时间轴：25 种 + auto。
         let fluid_native =
             available_languages_for(ModelId::FluidSpeechPro, ModelId::QwenAlignUltra, false);
         assert_eq!(fluid_native.ids, crate::lang::FLUID_LANGUAGE_IDS);
         assert!(fluid_native.supports_auto);
 
-        // Fluid 关掉自带时间轴 + CTC：25 种 + auto（CTC 自己认 auto）。
         let fluid_ctc =
             available_languages_for(ModelId::FluidSpeechPro, ModelId::OmniAsrCtc300M, true);
         assert_eq!(fluid_ctc.ids, crate::lang::FLUID_LANGUAGE_IDS);
         assert!(fluid_ctc.supports_auto);
 
-        // Fluid 关掉自带时间轴 + ForcedAligner Ultra：只剩 7 种欧语，**没有** auto。
-        // Fluid 拿不出检测到的语言名，不能替对齐模型补语种提示。
         let fluid_align =
             available_languages_for(ModelId::FluidSpeechPro, ModelId::QwenAlignUltra, true);
         assert_eq!(fluid_align.ids, ["en", "fr", "de", "it", "es", "pt", "ru"]);
@@ -1627,20 +1553,17 @@ mod tests {
 
     #[test]
     fn fluid_speech_pro_available_languages_follow_the_aligner_pairing() {
-        // 用原生时间轴：只看 ASR 自己，25 种欧洲语言 + auto。
         let native =
             available_languages_for(ModelId::FluidSpeechPro, ModelId::QwenAlignUltra, false);
         assert_eq!(native.ids, crate::lang::FLUID_LANGUAGE_IDS);
         assert_eq!(native.ids.len(), 25);
         assert!(native.supports_auto, "Fluid 能自动识别语种");
 
-        // 外挂 Qwen 对齐器：只剩双方都认的 7 种，auto 也不保。
         let paired =
             available_languages_for(ModelId::FluidSpeechPro, ModelId::QwenAlignUltra, true);
         assert_eq!(paired.ids, ["en", "fr", "de", "it", "es", "pt", "ru"]);
         assert!(!paired.supports_auto, "Qwen 对齐器不认 auto");
 
-        // 生 CTC 对齐器：AllKnown，交集就是 Fluid 自己的 25 种，auto 保留。
         let ctc_paired =
             available_languages_for(ModelId::FluidSpeechPro, ModelId::OmniAsrCtc300M, true);
         assert_eq!(ctc_paired, native);
@@ -1652,15 +1575,12 @@ mod tests {
         for id in ModelId::all() {
             let caps = id.capabilities();
             assert!(!caps.languages.available().ids.is_empty(), "{id:?}");
-            // 剥标点只应出现在对齐模型上；ASR 交出的文本要保留标点。
             assert_eq!(
                 caps.strips_punctuation,
                 id.kind() == ModelKind::Align && id.adapter() == AdapterKind::QwenAligner,
                 "{id:?}"
             );
             assert_eq!(id.strips_punctuation(), caps.strips_punctuation);
-            // 热词通道只挂在 Qwen ASR 上（它靠 SenseVoice 粗转写召回）；Fluid
-            // Speech Pro 的 TDT 解码器不收提示，热词同样是 None。
             assert_eq!(
                 caps.hotwords != HotwordCapability::None,
                 id.adapter() == AdapterKind::QwenAsr,

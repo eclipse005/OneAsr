@@ -22,10 +22,8 @@ pub struct LocalEngineProvider {
     asr_model_dir: PathBuf,
     aligner_model_dir: PathBuf,
 
-    /// 选中的 ASR：分派靠 `adapter()`，不靠目录名或猜。
     asr: ModelId,
 
-    /// Fluid 的清洗开关：只对 `clean_mode` 为真的 ASR 生效，加载时一次定下。
     fluid_clean_mode: bool,
 
     aligner: ModelId,
@@ -76,7 +74,6 @@ impl LocalEngineProvider {
     }
 
     fn open_aligner(&self, backend: ComputeBackend) -> Result<Box<dyn Aligner>, EngineError> {
-        // 穷尽 match：新增 `AdapterKind` 变体时，这里不出现就编不过。
         match self.aligner.adapter() {
             AdapterKind::QwenAligner => QwenAlignerAdapter::load(&self.aligner_model_dir, backend)
                 .map(|engine| {
@@ -115,15 +112,11 @@ impl LocalEngineProvider {
         }
     }
 
-    /// 当前 ASR 适配器的设备串校验：只拿解析结果当「串合法吗」，不保留选择器。
     fn asr_pin_check(&self) -> Result<(), EngineError> {
         match self.asr.adapter() {
             AdapterKind::QwenAsr => super::device::asr_selector_from_env().map(|_| ()),
             AdapterKind::FluidSpeech => super::device::fluid_selector_from_env().map(|_| ()),
-            // `sensevoice_device_from_env` 只把 `ONEASR_DEVICE` 原样交给库（返回 String，
-            // 不解析、不报错），设备串是否能用要到加载时才知道：这里没有可提前校验的失败点。
             AdapterKind::SenseVoiceAsr => Ok(()),
-            // 不是 ASR：让 `load_asr` 报「不是识别模型」，不在这里先报设备错。
             AdapterKind::QwenAligner | AdapterKind::CtcAligner | AdapterKind::SenseVoiceRough => {
                 Ok(())
             }
@@ -135,8 +128,6 @@ impl EngineProvider for LocalEngineProvider {
     fn load_asr(&self) -> Result<Box<dyn AsrEngine>, EngineError> {
         let dir = &self.asr_model_dir;
         let first = self.resolved.get();
-        // 按 `AdapterKind` 穷尽分派：架构不同，加载参数也不同（Fluid 要 `.nemo`
-        // 路径与清洗开关），不能靠目录名猜。
         let open = |backend: ComputeBackend| -> Result<Box<dyn AsrEngine>, EngineError> {
             match self.asr.adapter() {
                 AdapterKind::QwenAsr => QwenAsrAdapter::load(dir, backend).map(|engine| {
@@ -183,7 +174,6 @@ impl EngineProvider for LocalEngineProvider {
         let pin_ok = match self.aligner.adapter() {
             AdapterKind::QwenAligner => super::device::aligner_selector_from_env().map(|_| ()),
             AdapterKind::CtcAligner => super::device::ctc_selector_from_env().map(|_| ()),
-            // 不是对齐模型：让 `open_aligner` 报那个错，不在这里先报设备错。
             AdapterKind::QwenAsr
             | AdapterKind::FluidSpeech
             | AdapterKind::SenseVoiceAsr
@@ -296,7 +286,6 @@ impl AsrEngine for SharedAsr {
         items: &[TranscribeRequest<'_>],
         hooks: crate::engine::BatchHooks<'_>,
     ) -> Vec<Result<Transcript, EngineError>> {
-        // 同上：逐段回调与取消也要穿过这一层，否则落到默认实现就丢了批解码。
         self.0.transcribe_batch_with(items, hooks)
     }
 }
@@ -317,15 +306,10 @@ impl Aligner for SharedAligner {
 pub struct ResidentFingerprint {
     asr_dir: PathBuf,
     aligner_dir: PathBuf,
-    /// 热词粗筛模型（SenseVoice）的目录：改目录后必须重建 provider，避免仍读旧目录。
     rough_dir: PathBuf,
 
-    /// 选中的 ASR：同一目录里换了模型（或换到另一种架构）必须重装。
     asr_model: String,
 
-    /// Fluid 的清洗开关在加载时烘进权重（LoRA 折叠），改它只能重装。
-    /// `fluid_native_timestamps` **不**在这里：时间轴是解码后的后处理，
-    /// 切换它零代价。
     fluid_clean_mode: bool,
 
     aligner: String,

@@ -40,8 +40,6 @@ fn main() {
     );
 
     let asr = AsrInference::load(&settings.asr_model_dir, AsrBackend::Auto).expect("load ASR");
-    // `auto` / 空串不带语种提示：那才是库的原生自动检测路径（与项目里的适配器
-    // 一致）。写成 `with_language("Auto")` 会直接报 unsupported language。
     let mut opts = TranscribeOptions::default().with_max_new_tokens(settings.max_new_tokens);
     if !settings.language.trim().is_empty()
         && !oneasr_core::lang::is_auto_language(&settings.language)

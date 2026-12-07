@@ -213,7 +213,6 @@ impl StageUpdate {
     }
 }
 
-/// 一段在一次批解码里的结局。解码回调只填它，接入顺序由组内下标决定。
 enum ChunkOutcome {
     Settled(Vec<ChunkSegment>),
     Repair(Transcript, bool),
@@ -272,8 +271,6 @@ impl TaskTiming {
     }
 }
 
-/// 从断点续跑账本累计各阶段用时：任务断过也报完整开销。
-/// GUI 与 CLI 共用这一个口径，不要在两处各写一份。
 pub fn accumulated_timing(work: &crate::task::WorkStore) -> TaskTiming {
     let timings = work.timings();
     let mut stages = Vec::new();
@@ -399,7 +396,6 @@ struct ChunkTranscript {
     text: String,
     language: String,
 
-    /// 自带时间轴的 ASR 段内的词级时间轴；外挂对齐的路线里是 `None`。
     words: Option<Vec<TaskAlignToken>>,
 }
 
@@ -407,11 +403,6 @@ fn ms_of(started: std::time::Instant) -> u64 {
     started.elapsed().as_millis() as u64
 }
 
-/// 一段定稿时要记哪个语种。
-///
-/// auto 模式（`force_lang == "auto"`）下强制语种不是一种语言，不能原样落盘：
-/// 模型自报了就直接用它的（换成 Qwen 的英文名，下游对齐模型与 CTC 的日文切词
-/// 都吃这个），模型没报则保留 `auto`，由对齐层退到它自己的默认切分。
 fn segment_lang(force_lang: &str, report: &Transcript) -> String {
     if !crate::lang::is_auto_language(force_lang) {
         return force_lang.to_string();
@@ -425,7 +416,6 @@ fn segment_lang(force_lang: &str, report: &Transcript) -> String {
         .unwrap_or_else(|| force_lang.to_string())
 }
 
-/// 从 `start` 起连续还没落账的段，最多 `limit` 段。不足 2 段时没有东西可并。
 fn remove_owned_wavs(paths: &[PathBuf], master: &Path) {
     for path in paths {
         if path != master {
@@ -490,7 +480,6 @@ pub struct ProcessExportOptions {
 
     pub timeline_json: bool,
 
-    /// 内部时间轴缓存路径：无论用户是否导出 JSON，都写一份给历史记录用。
     pub timeline_cache: Option<PathBuf>,
 }
 
@@ -539,18 +528,6 @@ pub fn process_media_file_with_export<'a>(
     })
 }
 
-/// 跑一趟管线；若这一趟因为显卡出错失败（且后端是 `auto`），整趟改用 CPU 再跑一次。
-///
-/// 两种表现形式都要接住：返回错误，或者在引擎线程里 panic 展开。只接住其中一种，
-/// 任务就会停在半路（2026-10-17 用户报告的就是后者）。所以判定与重试只在这里写
-/// 一份，CLI 与 GUI 都走它；持有自己的 provider 的前端（GUI 的常驻模型）也能用，
-/// 因为这里只管「换一套 settings 再调一次 `run`」。
-///
-/// **只在 `backend = auto` 下重跑。** 显式选了 `gpu` 的用户要的是「出问题就报错」，
-/// 悄悄换成 CPU 会把一次明确的配置失败变成一条跑了半小时才发现的慢任务。
-///
-/// 重跑时 backend 被换掉，调用方的 provider 工厂据此换一套 provider：后端进了
-/// 指纹，工厂会自然重建，不需要额外的 release 协议。
 pub fn retry_on_cpu<T>(
     settings: &Settings,
     mut run: impl FnMut(&Settings) -> Result<T, AsrError>,
@@ -591,10 +568,6 @@ fn run_local_with_device_loss_retry<T>(
     })
 }
 
-/// 这一次失败值不值得整趟改用 CPU 重跑。
-///
-/// `auto` 的含义是「能 GPU 就 GPU，出问题降级」；`cpu` 本来就在 CPU 上，没有
-/// 再降级的余地；`gpu` 是用户的显式选择，不替他改主意。
 fn should_retry_on_cpu(message: &str, settings: &Settings) -> bool {
     settings.backend.trim().eq_ignore_ascii_case("auto")
         && (crate::engine::is_device_lost(message)
@@ -768,10 +741,6 @@ pub fn needs_alignment(settings: &Settings, export: &ProcessExportOptions) -> bo
     settings.needs_external_aligner(Some(export))
 }
 
-/// 这一趟要不要带时间轴的输出（SRT / ASS / 词级 JSON / 内部时间轴）。
-///
-/// 与 [`needs_alignment`] 的区别是它**不**看谁来产时间轴：自带时间轴的模型
-/// 也算「要」，只是不用外挂对齐模型。两者都只看同一个出口列表，不各写一份。
 fn wants_timed_output(settings: &Settings, export: &ProcessExportOptions) -> bool {
     settings.output_srt
         || settings.output_vtt
@@ -908,8 +877,6 @@ impl<'a> Pipeline<'a> {
             return output;
         }
         self.cancel.check()?;
-        // 自带时间轴的模型（Fluid Speech Pro）不需要外挂对齐：整条
-        // `stage_align_all` 连同对齐模型的加载、目录校验与阶段耗时都跳过。
         let align = if self.settings.uses_native_timestamps() {
             self.native_timeline(&asr)
         } else {
@@ -931,10 +898,6 @@ impl<'a> Pipeline<'a> {
         output
     }
 
-    /// 把 ASR 自报的词级时间轴直接拼成 `AlignOutput`：不加载任何对齐模型。
-    ///
-    /// 某段非空却没有词级时间轴（例如退化段拆开重解之后）就退到
-    /// `place_whole`：整段一个词，总比把整条任务弄失败好。
     fn native_timeline(&self, asr: &AsrOutput) -> AlignOutput {
         let mut words: Vec<WordToken> = Vec::new();
         for seg in &asr.transcripts {
@@ -1238,8 +1201,6 @@ impl<'a> Pipeline<'a> {
         drop(rough);
 
         let top_k = run.top_k;
-        // 按绝对 chunk 下标建表：即使续跑跳过前面已提交的分块，或批次乱序提交，
-        // 每块拿到的仍然是自己的热词上下文，不会整体错位。
         let contexts: std::collections::HashMap<usize, String> = pending_indices
             .iter()
             .copied()
@@ -1279,10 +1240,6 @@ impl<'a> Pipeline<'a> {
             load_start.elapsed().as_millis()
         ));
         work.add_stage_ms(AsrStage::LoadingAsr.key(), ms_of(load_start));
-        // 语种提示的格式跟架构走：Qwen 只认它那套英文名（`Chinese`），
-        // Fluid 收的是语言 key（`zh`）。auto 模式不编一个具体语种：Qwen 拿
-        // `auto` 时 `options_for` 根本不会带语种（走它自己的检测），而逐段定稿时
-        // 用的是模型自报的那个语种（见 `segment_lang`）。
         let force_lang = match self.settings.selected_asr_id().adapter() {
             AdapterKind::QwenAsr if crate::lang::is_auto_language(&self.settings.language) => {
                 crate::lang::LANG_AUTO.to_string()
@@ -1301,9 +1258,6 @@ impl<'a> Pipeline<'a> {
             backend: self.settings.backend.clone(),
             ms: 0,
         };
-        // 落过盘的段直接接回来，没落盘的排进这一趟——续跑就是"只把剩下的送进去"。
-        // 按段下标先摆好：停止之后落盘的段可能和没落盘的交错（库按完成序回调），
-        // 顺序靠这个数组恢复，而不是靠"谁先解完"。
         let mut todo: Vec<usize> = Vec::new();
         let mut by_chunk: Vec<Vec<ChunkSegment>> = vec![Vec::new(); vad.chunks.len()];
         for (i, slot) in by_chunk.iter_mut().enumerate() {
@@ -1322,8 +1276,6 @@ impl<'a> Pipeline<'a> {
             ));
         }
 
-        // CPU 解码器不能一次多段；模型自己声明不支持批解码（Fluid）也一样。
-        // 1 仍走逐段路径，和没开批解码时一样。
         let width = if self.settings.backend.eq_ignore_ascii_case("cpu")
             || !self.settings.asr_supports_batch()
         {
@@ -1331,10 +1283,6 @@ impl<'a> Pipeline<'a> {
         } else {
             self.settings.asr_batch_clamped()
         };
-        // 一次材料化多少段，和"同时解码几段"是两件事：槽位空了要能从后面补，
-        // 组太小就没有可补的；组太大则一次切太多 wav、白占一会儿磁盘。
-        // 宽度为 1（Fluid、CPU 或批大小=1）时本来就是逐段顺序解码，不存在空槽补位，
-        // 一次只切当前这一段，避免 8 份临时 wav 悬在盘上，取消时也不白切后面的段。
         let take = materialize_group_size(width);
         let mut empty_chunks: Vec<usize> = Vec::new();
         let mut settled = resumed;
@@ -1386,8 +1334,6 @@ impl<'a> Pipeline<'a> {
                 })
                 .collect();
 
-            // 每段的结局先放这里，按组内顺序接进 transcripts：库按完成序回调，
-            // 而下游打轴按段序落盘，顺序不能乱。
             let mut slots: Vec<Option<ChunkOutcome>> = (0..group_total).map(|_| None).collect();
             let mut on_item = |at: usize, result: &Result<Transcript, EngineError>| {
                 let i = group[at];
@@ -1398,7 +1344,6 @@ impl<'a> Pipeline<'a> {
                         ChunkOutcome::Repair(report.clone(), had_context)
                     }
                     Ok(report) => {
-                        // 干净的段当场落盘：进程被杀也不丢已经解出来的东西。
                         let segments =
                             self.settle_chunk(work, &producer, i, chunk, &force_lang, report);
                         if segments.is_empty() {
@@ -1427,7 +1372,6 @@ impl<'a> Pipeline<'a> {
                 )
             };
 
-            // 取消之后不再修退化段，也不再报错：已经落盘的段都在，剩下的下次再来。
             let cancelled = self.cancel.is_cancelled();
             let mut failure: Option<AsrError> = None;
             for (at, slot) in slots.into_iter().enumerate() {
@@ -1499,9 +1443,6 @@ impl<'a> Pipeline<'a> {
         Ok(AsrOutput { transcripts })
     }
 
-    /// 把一段干净的结果落盘，返回它贡献的段（空文本返回空）。
-    ///
-    /// 不含任何引擎调用：它跑在一次批解码的回调里，那时引擎的锁还握着。
     fn settle_chunk(
         &self,
         work: &mut WorkStore,
@@ -1532,8 +1473,6 @@ impl<'a> Pipeline<'a> {
             text.chars().count(),
             report.stop_reason
         ));
-        // 模型自报的词级时间轴是相对本段音频起点的：换成绝对秒数再落盘，
-        // 续跑时不用再知道当时切在哪儿。
         let words: Option<Vec<TaskAlignToken>> = report.words.as_ref().map(|tokens| {
             tokens
                 .iter()
@@ -1570,9 +1509,6 @@ impl<'a> Pipeline<'a> {
         vec![segment]
     }
 
-    /// 退化段的补救：先去 context 重解一次，再不行按切点拆开重解。
-    ///
-    /// 只在整批返回之后调用——这里要再用一次引擎，放进回调会死锁。
     #[allow(clippy::too_many_arguments)]
     fn repair_chunk(
         &self,
@@ -1648,7 +1584,6 @@ impl<'a> Pipeline<'a> {
                         end: hi as f64,
                         text: piece,
                         lang: segment_lang(force_lang, &report),
-                        // 拆开重解的那几段没有词级时间轴：出口退到整段一个词。
                         words: None,
                     })
                     .collect();
@@ -2012,7 +1947,6 @@ impl<'a> Pipeline<'a> {
                             ));
                         }
                     }
-                    // 用户勾了 JSON 才在输出目录留一份；否则只写内部缓存。
                     if export.timeline_json {
                         match write_export_file(
                             &target_dir,
@@ -2323,25 +2257,21 @@ mod tests {
 
     #[test]
     fn segment_lang_hands_the_detected_language_downstream() {
-        // 非 auto：照抄强制语种（已经是 Qwen 的英文名）。
         let forced = ok_transcript("x");
         assert_eq!(segment_lang("Japanese", &forced), "Japanese");
 
-        // auto + 模型自报了日语：落盘的就是英文名，对齐模型才认得。
         let detected = Transcript {
             detected_language: Some("ja".into()),
             ..ok_transcript("x")
         };
         assert_eq!(segment_lang(crate::lang::LANG_AUTO, &detected), "Japanese");
 
-        // 模型报的是名字而不是 key，同样归一。
         let by_name = Transcript {
             detected_language: Some(" Thai ".into()),
             ..ok_transcript("x")
         };
         assert_eq!(segment_lang("auto", &by_name), "Thai");
 
-        // auto 但模型没报：保留 auto，交给对齐层自己退到默认切分。
         assert_eq!(segment_lang(crate::lang::LANG_AUTO, &forced), "auto");
         let blank = Transcript {
             detected_language: Some("  ".into()),
@@ -2748,7 +2678,6 @@ mod tests {
 
     #[test]
     fn an_explicit_gpu_backend_surfaces_the_failure_instead_of_falling_back() {
-        // 选了 GPU 就是要 GPU：出错就报错，别悄悄换成 CPU 跑完再让人以为一切正常。
         let settings = Settings {
             backend: "gpu".into(),
             ..Settings::default()
@@ -2781,7 +2710,6 @@ mod tests {
 
     #[test]
     fn vram_exhaustion_also_falls_back_in_auto() {
-        // 显存不够与设备丢失是两种故障，但动作一样：auto 下降级到 CPU。
         let settings = Settings {
             backend: "auto".into(),
             ..Settings::default()
@@ -2872,8 +2800,6 @@ mod tests {
         assert_eq!(materialize_group_size(16), 32);
     }
 
-    /// VTT 与 JSON 输出都必须走带时间轴的管线出口，避免 `can_start()` 放行后运行期误报无输出格式
-    /// （TLA+ `WorkStorePipeline::InvFormatGateConsistent`）。
     #[test]
     fn vtt_and_json_require_timed_output_path() {
         let export = ProcessExportOptions::default();

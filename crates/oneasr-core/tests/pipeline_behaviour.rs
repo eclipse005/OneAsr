@@ -295,7 +295,6 @@ fn one_failing_chunk_does_not_lose_the_others() {
         "the healthy chunks still report progress: {stages:?}"
     );
 
-    // 第二次：只剩那条失败过的，同批那几条早就在回调里落盘了
     let clean = FakeProvider::new("你好世界。", tokens());
     let (_, second) = run.run(&clean);
     second.expect("the retry only has the failed chunk left");
@@ -328,7 +327,6 @@ fn stopping_keeps_the_chunks_already_settled() {
     );
     let n = batch_sizes(&stopper.log().entries())[0];
 
-    // 继续：只把没落盘的那几条送进去
     let clean = FakeProvider::new("你好世界。", tokens());
     let (_, second) = run.run(&clean);
     second.expect("the resume finishes the task");
@@ -942,12 +940,6 @@ fn missing_sensevoice_dir(app_root: &Path) -> std::path::PathBuf {
     app_root.join("models").join("sensevoice-absent")
 }
 
-// ---------------------------------------------------------------------------
-// Fluid Speech Pro：自带时间轴的 ASR 与原生词级时间轴
-// ---------------------------------------------------------------------------
-
-/// 装一个假 Fluid 模型目录：自定义目录名 + 一个 `.nemo` 权重文件。
-/// `check_asr_model_dir` 认得这种布局（按 `.nemo` 查，不找 safetensors）。
 fn install_fake_fluid_asr(root: &Path) -> PathBuf {
     let dir = root.join("models").join("fluid-fake");
     std::fs::create_dir_all(&dir).unwrap();
@@ -970,9 +962,6 @@ fn english_tokens() -> Vec<AlignedToken> {
     ]
 }
 
-/// Fluid 那一行的夹具：ASR 换成 Fluid，语种换成它认的 `en`。
-/// 对齐模型目录**不动**（仍是 `install_fake_models` 建的那份有效目录），
-/// 需要证明"没用到它"的用例自己把它换成无效目录。
 fn fluid_run(label: &str) -> Run {
     let mut run = Run::new(label, false);
     run.settings.asr_model = oneasr_core::model::FLUID_SPEECH_PRO.into();
@@ -982,7 +971,6 @@ fn fluid_run(label: &str) -> Run {
     run
 }
 
-/// 一个绝对不成立的模型目录：用它证明这条路线没有校验过对齐模型。
 fn absent_aligner_dir(root: &Path) -> PathBuf {
     let dir = root.join("models").join("aligner-absent");
     std::fs::create_dir_all(&dir).unwrap();
@@ -992,7 +980,6 @@ fn absent_aligner_dir(root: &Path) -> PathBuf {
 #[test]
 fn native_timestamps_write_subtitles_without_the_aligner() {
     let mut run = fluid_run("fluid_native");
-    // 对齐模型目录故意不成立：走原生时间轴就不该碰它。
     run.settings.aligner_model_dir = absent_aligner_dir(&run.app_root);
     let words_path = run.app_root.join("output").join("sample.words.json");
 
@@ -1042,7 +1029,6 @@ fn native_timestamps_write_subtitles_without_the_aligner() {
         "Native ASR word timestamps after normalize_word_tokens; not sentence cues"
     );
 
-    // 开跑门禁也不该要求对齐模型目录。
     run.settings
         .can_start()
         .expect("原生时间轴下 aligner_model_dir 不应参与门禁");
@@ -1084,8 +1070,6 @@ fn native_timestamps_off_falls_back_to_the_external_aligner() {
 
 #[test]
 fn a_missing_aligner_model_blocks_the_native_timestamps_off_path() {
-    // 对照组：同一个夹具，只把开关关掉，缺对齐模型就必须当场失败
-    // （证明上一个用例的成功真的是因为走了原生时间轴，而不是门禁漏了）。
     let mut run = fluid_run("fluid_aligner_absent");
     run.settings.fluid_native_timestamps = false;
     run.settings.aligner_model_dir = absent_aligner_dir(&run.app_root);
@@ -1107,7 +1091,6 @@ fn resuming_a_native_timestamps_task_keeps_the_native_words() {
     write_master_wav(&run.input, 70.0);
     run.settings.chunk_target_seconds = 30;
 
-    // 第一趟：只解完第 1 段就停，第 1 段（下标 0）必须带着原生时间轴落盘。
     let cancel = oneasr_core::asr::CancelToken::new();
     let stopper = FakeProvider::new("Hello world.", english_tokens())
         .with_native_words(english_tokens())
@@ -1147,7 +1130,6 @@ fn resuming_a_native_timestamps_task_keeps_the_native_words() {
     assert_eq!(words[1].t, "world.");
     assert!((words[1].s - 1.20).abs() < 1e-6, "{:?}", words[1]);
 
-    // 续跑：第 1 段不再解，直接用断点里的 words 出字幕。
     let clean =
         FakeProvider::new("Hello world.", english_tokens()).with_native_words(english_tokens());
     let (_, second) = run.run(&clean);
@@ -1163,7 +1145,6 @@ fn resuming_a_native_timestamps_task_keeps_the_native_words() {
         body.starts_with("1\n00:00:00,200 --> 00:00:02,400\nHello world.\n"),
         "第 1 段的字幕必须直接用断点里的词级时间轴：{body}"
     );
-    // 第 1 段没被重解：续跑只解剩下的那几段。
     let cues = body.matches(" --> ").count();
     assert!(cues >= 2, "样本应当被切成多段：{body}");
     assert_eq!(
@@ -1178,10 +1159,6 @@ fn resuming_a_native_timestamps_task_keeps_the_native_words() {
         clean.log().entries()
     );
 }
-
-// ---------------------------------------------------------------------------
-// Qwen3-ASR 的自动识别：检测到的语种必须交给下游对齐模型
-// ---------------------------------------------------------------------------
 
 #[test]
 fn auto_detection_hands_the_detected_language_to_the_aligner() {
@@ -1201,8 +1178,6 @@ fn auto_detection_hands_the_detected_language_to_the_aligner() {
 
 #[test]
 fn auto_without_a_detected_language_stays_auto_for_the_aligner() {
-    // 模型这一段没报语种（静音 / 退化重解）：保留 auto，由对齐适配器退到默认切分，
-    // 这一层不该编一个具体语种出来。
     let mut run = Run::new("auto_no_detect", false);
     run.settings.language = "auto".into();
 
@@ -1215,7 +1190,6 @@ fn auto_without_a_detected_language_stays_auto_for_the_aligner() {
 
 #[test]
 fn a_concrete_language_is_passed_through_without_detection() {
-    // 对照组：明确指定中文时，模型自报什么都不会改变落盘的语种。
     let mut run = Run::new("forced_language", false);
     run.settings.language = "zh".into();
 

@@ -20,14 +20,12 @@ pub(crate) enum UpdateState {
     Failed(oneasr_core::update::UpdateError),
 }
 
-// Asr / Aligner 变体由设置页/单测使用，生产路径优先用 DirTarget::Model。
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirTarget {
     Asr,
     Aligner,
     Output,
-    /// 模型屏的「选择目录…」：指定给具体某个模型，不要求它是当前默认。
     Model(ModelId),
 }
 
@@ -227,8 +225,6 @@ impl SettingsState {
                     effects.notice = Some(Notice::ok(crate::i18n::t(L::PATH_UPDATED)));
                 }
                 Err(err) => {
-                    // 立即落盘失败必须回滚内存态，防止 current 与磁盘分叉且 dirty==false
-                    // （TLA+ `DownloadSettingsSetup::InvFailedSaveNeverDiverges`）。
                     self.current = backup;
                     effects.notice = Some(Notice::error(err));
                 }
@@ -275,7 +271,6 @@ impl SettingsState {
             oneasr_core::ModelKind::Align => self.current.select_aligner_model(id),
             oneasr_core::ModelKind::Hotword => return AppEffects::default(),
         }
-        // 新模型组合不再认得旧默认语言时同步回落到第一个受支持的语种，避免新任务一建就被门禁拦。
         let adjusted = self.current.reconcile_language_for_models();
         let mut effects = AppEffects::notify();
         match self.current.save() {
@@ -371,8 +366,6 @@ impl SettingsState {
             s.select_aligner_model(draft.aligner);
             s.reconcile_language_for_models();
         };
-        // 如果设置页有无关的未保存草稿，只把向导字段叠到 snapshot 上写盘，
-        // 绝不借向导悄悄把设置页未保存改动提交掉（TLA+ `InvSetupNeverCommitsUnrelatedDirty`）。
         let mut to_save = if self.dirty {
             self.snapshot.clone()
         } else {
@@ -492,8 +485,6 @@ impl OneAsrApp {
         self.apply_effects(AppEffects::command(AppCommand::RevealPath(path)), cx);
     }
 
-    /// 复制任务日志路径。设置页同时有「打开」和「在文件夹里显示」，但用户常常
-    /// 是要把路径贴进别处（issue、聊天），所以给它一个自己的入口。
     pub(crate) fn copy_task_log_path(&mut self, cx: &mut Context<Self>) {
         let path = crate::crashlog::log_path().display().to_string();
         let effects = AppEffects::notice(Notice::ok(crate::i18n::t(L::PATH_COPIED)))
@@ -501,7 +492,6 @@ impl OneAsrApp {
         self.apply_effects(effects, cx);
     }
 
-    /// 在文件管理器里定位配置文件：路径可复制，也要能直接看到它在哪。
     pub(crate) fn reveal_config_path(&mut self, cx: &mut Context<Self>) {
         let path = oneasr_core::paths::settings_path();
         self.apply_effects(AppEffects::command(AppCommand::RevealPath(path)), cx);
@@ -529,11 +519,6 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    /// 切换界面语言：草稿与全局 `ui_lang` 一次对齐。
-    ///
-    /// 设置页的分段控件以前自己改草稿、自己调 `set_ui_lang`，于是任何新增的
-    /// 语言入口都得再把这两步抄一遍；漏掉后一步时界面立刻自相矛盾（下半截
-    /// 还是旧语言）。现在只有这一个入口。
     pub(crate) fn set_ui_language(&mut self, value: &str, cx: &mut Context<Self>) {
         self.update_settings(cx, |s| s.ui_language = value.to_owned());
         oneasr_core::i18n::set_ui_lang(self.settings.current().resolved_ui_language());

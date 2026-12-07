@@ -1,12 +1,3 @@
-//! UI 集成测试：重构安全网。
-//!
-//! 只覆盖 GPUI 特有的交互接缝（订阅、焦点、`Context` 回调、跨能力的脏态聚合）。
-//! 纯算法与状态转换继续由各模块的普通 `#[test]` 负责——这里不重复它们。
-//!
-//! 所有测试固定到一个临时数据目录，绝不读本机真实配置。
-
-// 文件本身带上 `#[cfg(test)]`：门禁（verify-i18n）靠这个标记区分测试代码，
-// 否则里面的中文字面量会被当成界面文案。模块由 `app/mod.rs` 以 `mod tests_ui;` 引入。
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -17,18 +8,15 @@ mod tests {
     use crate::app::{OneAsrApp, pin_test_data_root};
     use oneasr_core::ModelId;
 
-    /// 是否中日韩字符（含全角标点）：界面切成英文后底栏不该出现任何一个。
     fn is_cjk(c: char) -> bool {
         matches!(c as u32,
             0x3000..=0x303F | 0x4E00..=0x9FFF | 0xFF00..=0xFFEF)
     }
 
-    /// 把所有测试固定到同一个临时数据目录。
     fn pin_data_root() -> PathBuf {
         pin_test_data_root()
     }
 
-    /// 喂入一次平台文件拖拽进入，让根节点收到真实的 `ExternalPaths` drag 事件。
     fn start_external_file_drag(
         cx: &mut TestAppContext,
         window: gpui_kit::AnyWindowHandle,
@@ -59,7 +47,6 @@ mod tests {
         .expect("read drop overlay label")
     }
 
-    /// 文稿行几何：进入编辑态不应该让这一行或后续行位移。
     fn transcript_line_bounds(
         cx: &mut TestAppContext,
         window: gpui_kit::AnyWindowHandle,
@@ -73,7 +60,6 @@ mod tests {
         .expect("measure transcript line bounds")
     }
 
-    /// 量取当前窗口里已注册元素的位置。
     fn app_bounds(
         window: &mut gpui_kit::Window,
         id: &'static str,
@@ -83,7 +69,6 @@ mod tests {
         scoped.find(id).bounds()
     }
 
-    /// 外部文件拖入时只出现遮罩，根节点与内容区的布局不能位移。
     #[gpui_kit::test]
     fn external_drag_overlay_never_shifts_root_layout(cx: &mut TestAppContext) {
         use crate::i18n::t;
@@ -149,10 +134,6 @@ mod tests {
         assert_eq!(before, after, "拖离后布局必须回到原处");
     }
 
-    /// 每个测试各自构造一个 App。
-    ///
-    /// 数据目录在进程内只能设一次，所以不在这里删目录——测试并行运行时删目录会互相
-    /// 破坏状态。需要确定起点的测试显式设置自己关心的字段，而不是依赖磁盘初值。
     fn fresh_app(cx: &mut TestAppContext) -> gpui_kit::Entity<OneAsrApp> {
         pin_data_root();
         cx.update(gpui_kit::init);
@@ -187,8 +168,6 @@ mod tests {
         })
     }
 
-    /// 其它 UI 测试共用同一个数据目录，队列会持久化到磁盘并被 `restore_queue` 恢复。
-    /// 需要「本测试新增的行」的用例先归零内存队列，避免断言被他人的残留行污染。
     fn clear_rows(cx: &mut TestAppContext, app: &gpui_kit::Entity<OneAsrApp>) {
         cx.update(|cx| {
             app.update(cx, |app, _| {
@@ -197,11 +176,6 @@ mod tests {
         });
     }
 
-    /// 把「源语言 + ASR 模型 + 字幕预设」钉回默认值。
-    ///
-    /// 设置和队列一样落在共用的数据目录里，且 UI 测试是并行跑的：不钉住的话，
-    /// 另一个用例改了语言或模型，本用例的行菜单/行预算就会跟着变 —— 本机单跑
-    /// 绿、全量跑红。只改本实例的内存值，不写盘，不影响别人。
     fn pin_row_controls_settings(cx: &mut TestAppContext, app: &gpui_kit::Entity<OneAsrApp>) {
         cx.update(|cx| {
             app.update(cx, |app, cx| {
@@ -214,7 +188,6 @@ mod tests {
         });
     }
 
-    /// 菜单项的 id 是菜单自己生成的，用例按可读名字量出它再点。
     fn click_menu_label(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, label: &str) {
         use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
         use gpui_kit::{MouseButton, point, px};
@@ -225,10 +198,6 @@ mod tests {
         window.pointer_up(at, MouseButton::Left, cx);
     }
 
-    /// 只在某个格子内部偏移处右键。
-    ///
-    /// `right_click` 只点中心：队列列表的中心常常正好落在某一行上（那会开到行菜单
-    /// 而不是空白区菜单），所以空白区的用例必须自己给坐标。
     fn right_click_at(
         window: &mut gpui_kit::Window,
         id: impl Into<gpui_kit::ElementId>,
@@ -268,11 +237,9 @@ mod tests {
     fn settings_dirty_tracks_edit_and_save_updates_snapshot(cx: &mut TestAppContext) {
         let app = fresh_app(cx);
 
-        // 起点：未改动。
         let dirty = cx.update(|cx| app.read(cx).settings_dirty());
         assert!(!dirty, "新启动不该有未保存改动");
 
-        // 改一个开关：脏态必须立刻反映。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.update_settings(cx, |s| s.sound = !s.sound);
@@ -281,7 +248,6 @@ mod tests {
         let dirty = cx.update(|cx| app.read(cx).settings_dirty());
         assert!(dirty, "改过设置后必须标记未保存");
 
-        // 保存：脏态清空，快照跟上当前值（这样「放弃」才能回到保存点）。
         let sound_before = cx.update(|cx| app.read(cx).settings().sound);
         cx.update(|cx| {
             app.update(cx, |app, cx| app.settings_save(cx));
@@ -301,7 +267,6 @@ mod tests {
     fn hotword_edits_go_dirty_then_save_clears_them(cx: &mut TestAppContext) {
         let app = fresh_app(cx);
 
-        // 新建词组：内容变了，脏态必须跟上。
         cx.update(|cx| {
             app.update(cx, |app, cx| app.add_hotword_group(cx));
         });
@@ -311,7 +276,6 @@ mod tests {
             assert!(app.hotword_current().is_some(), "新建后应选中该组");
         });
 
-        // 保存：脏态清空，快照跟上。
         cx.update(|cx| {
             app.update(cx, |app, cx| app.save_hotwords(cx));
         });
@@ -339,7 +303,6 @@ mod tests {
             app.tasks()[0].id.clone()
         });
 
-        // 删除后应能用撤销恢复。
         cx.update(|cx| {
             app.update(cx, |app, cx| app.remove_task(&id, cx));
         });
@@ -449,7 +412,6 @@ mod tests {
     fn finishing_setup_writes_welcome_done_and_leaves_the_wizard(cx: &mut TestAppContext) {
         let app = fresh_app(cx);
 
-        // 开一个真实窗口：setup_finish_to 要把焦点交给 queue_focus，需要 &mut Window。
         let handle = cx.update(|cx| {
             gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_window, cx| {
                 let app = app.clone();
@@ -459,7 +421,6 @@ mod tests {
             .0
         });
 
-        // 首启判定（first_setup）已有纯函数单测覆盖；这里只验证完成动作本身。
         cx.update(|cx| {
             app.update(cx, |app, _| {
                 app.enter_setup_for_test();
@@ -481,10 +442,6 @@ mod tests {
         });
     }
 
-    /// 模型卡片的头部行（角色标签 + 推荐/已选择徽章）高度必须与选中与否无关。
-    ///
-    /// 徽章只在「已选中」或「推荐」时出现。若没徽章时不留占位，点选后徽章
-    /// 会把标题、说明、就绪状态整体往下推 8px——看起来就是整张卡的文字往下跳一下。
     #[gpui_kit::test]
     fn model_card_head_keeps_its_height_when_the_badge_appears(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
@@ -500,7 +457,6 @@ mod tests {
             .0
         });
 
-        // 选中推荐的 0.6B：1.7B 既未选中、也不推荐，是「没有徽章」的那种卡片。
         let set_base = |cx: &mut TestAppContext, base: ModelId| {
             cx.update(|cx| {
                 app.update(cx, |app, cx| {
@@ -537,11 +493,6 @@ mod tests {
         );
     }
 
-    /// 向导第 3 步：底栏的「下一步」必须留在窗口内。
-    ///
-    /// 曾经的形状是 `setup-root` 用 `size_full()` 挂在 titlebar 下面：它按父容器的
-    /// 整高取 100%，于是「整页 + 标题栏」比窗口高一截，1180×760 下「下一步」
-    /// 落在 y=746..778 —— 一半在窗口外，点不到也看不见。
     #[gpui_kit::test]
     fn setup_third_step_keeps_next_inside_the_default_window(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
@@ -553,7 +504,6 @@ mod tests {
                 let setup = app.setup.as_mut().expect("向导应在打开状态");
                 setup.step = crate::ui::setup::SetupStep::AsrModel;
                 setup.language = "zh".to_owned();
-                // 选一个带 int8 的 Qwen 尺寸：量化开关应当长在**这张卡**里。
                 setup.asr_base = ModelId::Qwen3Asr06B;
                 cx.notify();
             });
@@ -575,7 +525,6 @@ mod tests {
                 "「下一步」跑到窗口上方了：{next:?}"
             );
 
-            // 四张转写模型卡同宽：`flex_1` 时代 3 + 1 折行时两行宽度不一样。
             let widths: Vec<f32> = ModelId::ASR_CHOICES
                 .iter()
                 .map(|id| {
@@ -590,7 +539,6 @@ mod tests {
                 "卡片宽度不一致：{widths:?}"
             );
 
-            // int8 开关在选中的那张卡内部，而不是屏幕下方另起一块。
             let card = window
                 .find(format!("setup-model-{}", ModelId::Qwen3Asr06B.as_str()))
                 .bounds();
@@ -605,7 +553,6 @@ mod tests {
         .expect("render setup step 3");
     }
 
-    /// 文稿工具条在最小窗宽下不能把最右边的控件推出窗口。
     #[gpui_kit::test]
     fn transcript_context_bar_stays_inside_the_minimum_window(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
@@ -638,7 +585,6 @@ mod tests {
             window.resize(gpui_kit::size(gpui_kit::px(880.0), gpui_kit::px(560.0)));
             window.render_frame(cx);
 
-            // 先把 P0 不变式钉住：工具条上的每一个控件都在窗口内。
             let controls = window.within("context-bar").elements();
             assert!(!controls.is_empty(), "工具条里应当有控件");
             for control in &controls {
@@ -651,7 +597,6 @@ mod tests {
                 );
             }
 
-            // 常驻的两个动作还在；次级动作折进「…」。
             assert_eq!(window.find_all("tr-save").len(), 1, "保存文稿要常驻");
             assert_eq!(window.find_all("tr-smart").len(), 1, "智能断句要常驻");
             assert!(window.try_find("tr-more").is_some(), "次级动作要折进「…」");
@@ -663,7 +608,6 @@ mod tests {
         .expect("render compact transcript toolbar");
     }
 
-    /// 非宽屏（< 1280 px）选中一行时，底部详情带给出行点击的反馈，点关闭可收起。
     #[gpui_kit::test]
     fn queue_narrow_layout_opens_a_detail_strip_for_the_selected_row(cx: &mut TestAppContext) {
         use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
@@ -684,7 +628,6 @@ mod tests {
         let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
         let handle = open_sized_window(cx, &app, 1000.0, 700.0);
 
-        // 没选中：不该有条带占位。
         cx.update_window(handle, |_, window, cx| {
             window.resize(gpui_kit::size(px(1000.0), px(700.0)));
             window.render_frame(cx);
@@ -718,7 +661,6 @@ mod tests {
                 "详情带里要有真内容（复用右栏那份）"
             );
 
-            // 点右上角关闭按钮：立刻取消选中并收起底部详情带。
             let close = window.find("queue-detail-close").bounds();
             let at = point(
                 close.origin.x + close.size.width / 2.0,
@@ -740,12 +682,6 @@ mod tests {
         );
     }
 
-    /// 界面语言切成英文后，底栏不能残留中文（模型缺失这类门禁文案尤其容易留）。
-    ///
-    /// 底栏的派生文案（未保存胶囊、门禁通知）按 **App 自己的语言**（设置）算，
-    /// 不在渲染时读进程级 `ui_lang()`。所以这里只改设置草稿、不动全局：全局一动，
-    /// 并行跑的其它用例会量到英文标签的宽度（侧栏 / 分段控件 / 卡片都会跟着变），
-    /// 那是整片用例互相打架。
     #[gpui_kit::test]
     fn switching_the_ui_language_leaves_no_chinese_in_the_status_bar(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
@@ -759,7 +695,6 @@ mod tests {
             app.update(cx, |app, cx| {
                 app.setup = None;
                 app.screen = crate::ui::Screen::Queue;
-                // 模型目录指向不存在的路径：门禁原因只可能是模型缺失那一条。
                 app.update_settings(cx, |s| {
                     s.ui_language = "zh".to_owned();
                     s.language = "zh".to_owned();
@@ -790,8 +725,6 @@ mod tests {
             .expect("read status bar labels")
         };
 
-        // 中文态先制造一条「模型缺失」的门禁通知：它是 Warn，不会自己超时，
-        // 正是报告里那条切了语言还赖着不走的中文。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 let reason = app.start_blocker().expect("模型目录不存在时必须能拦住启动");
@@ -805,7 +738,6 @@ mod tests {
             "前提：中文态下底栏本来就有中文，否则这条用例证明不了任何事（实际 {before:?}）"
         );
 
-        // 切到英文（与设置页那条分段控件同一份草稿）：底栏派生文案要立刻跟上。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.update_settings(cx, |s| s.ui_language = "en".to_owned())
@@ -824,10 +756,6 @@ mod tests {
         );
     }
 
-    /// 向导第 2 步的三张格式卡片：整张卡都是点击目标，不只有复选框。
-    ///
-    /// 命中点落在卡片底部留白（说明文字附近），与顶部复选框隔开一整行，
-    /// 所以卡片若不接管点击，这条用例就会红。
     #[gpui_kit::test]
     fn setup_format_card_toggles_from_the_blank_area_of_the_card(cx: &mut TestAppContext) {
         use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
@@ -843,8 +771,6 @@ mod tests {
             .0
         });
 
-        // 进第 2 步，并把草稿钉到「SRT 开、TXT 关」：TXT 从关切到开，且不影响
-        // setup_set_format 里「不能关掉最后一种」的保护，来回切换都是确定行为。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.enter_setup_for_test();
@@ -857,7 +783,6 @@ mod tests {
             });
         });
 
-        // 命中点取在复选框下一行：仍在卡片里，但在复选框自己的命中区外。
         fn click_below_checkbox(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
             let row = window.find("setup-fmt-txt").bounds();
             let at = point(
@@ -874,7 +799,6 @@ mod tests {
         let txt = cx.update(|cx| app.read(cx).setup.as_ref().map(|s| s.output_txt));
         assert_eq!(txt, Some(true), "点卡片但避开复选框也要勾上 TXT");
 
-        // 再点一次：回到未勾选，证明是切换，而不是单向置位。
         cx.update_window(handle, |_, window, cx| click_below_checkbox(window, cx))
             .expect("再次点击卡片");
         let txt = cx.update(|cx| app.read(cx).setup.as_ref().map(|s| s.output_txt));
@@ -886,7 +810,6 @@ mod tests {
         let app = fresh_app(cx);
         let history = cx.update(|cx| app.read(cx).history_view().clone());
 
-        // 没有查询时不算「搜索中」，全部条目都算命中。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.set_history_query_for_test("", cx);
@@ -896,7 +819,6 @@ mod tests {
             let all = view.state().filtered().len();
             assert_eq!(all, view.state().entries().len(), "空查询应返回全部条目");
 
-            // 输入一个必然不存在的关键词：过滤结果必须为空，且搜索态成立。
             app.update(cx, |app, cx| {
                 app.set_history_query_for_test("zzz-no-such-entry-zzz", cx);
             });
@@ -904,7 +826,6 @@ mod tests {
             assert!(view.state().search_active(), "有查询时必须算搜索中");
             assert!(view.state().filtered().is_empty(), "无匹配时应过滤为空");
 
-            // 清空后恢复。
             app.update(cx, |app, cx| {
                 app.set_history_query_for_test("", cx);
             });
@@ -951,7 +872,6 @@ mod tests {
             stages: Vec::new(),
         };
 
-        // 切到历史页并触发渲染与下行调用：验证 HistoryView 正常挂进窗口且无重入 panic。
         cx.update_window(handle, |_, window, cx| {
             app.update(cx, |app, cx| {
                 app.screen = crate::ui::Screen::History;
@@ -980,7 +900,6 @@ mod tests {
             );
         });
 
-        // 父壳关闭弹层只走返回值，不发射 HistoryEvent；接着子视图主动触发清空搜索与返回队列。
         cx.update_window(handle, |_, window, cx| {
             app.update(cx, |app, cx| {
                 app.set_history_query_for_test("访谈", cx);
@@ -1200,7 +1119,6 @@ mod tests {
             ] {
                 assert!(window.try_find(id).is_some(), "缺少 {id}");
             }
-            // 三个模型角色现在是一条 40 px 的状态条，不再是三张 100 px 的卡。
             let strip = window.find("models-stack").bounds();
             assert!(
                 f32::from(strip.size.height) <= 40.0,
@@ -1222,7 +1140,6 @@ mod tests {
         use gpui_kit::{MouseButton, point, px};
         use oneasr_core::settings::{MOTION_OFF, MOTION_SYSTEM};
 
-        /// 在窗口里把某个格子点一下。
         fn click_cell(
             handle: gpui_kit::AnyWindowHandle,
             cx: &mut TestAppContext,
@@ -1238,7 +1155,6 @@ mod tests {
             .expect("click a segmented cell");
         }
 
-        /// 选中块相对某格的偏差：`(x, 宽度)`。
         fn thumb_offset(
             window: &mut gpui_kit::Window,
             cell: &'static str,
@@ -1263,7 +1179,6 @@ mod tests {
         let handle = open_sized_window(cx, &app, 1280.0, 720.0);
         let executor = cx.executor();
 
-        // 第一帧把格子量出来（量到之后自己补一帧），第二帧选中块才落到位。
         let settled = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
@@ -1276,9 +1191,6 @@ mod tests {
             "静止时选中块必须正好盖住选中的那一格，偏差 {settled:?}"
         );
 
-        // ① 滑动：点「后端」的 CPU。取弹簧刚开始运动的一段（60ms）：已经离开第一格，
-        // 但还没到第二格，所以「严格落在第一格与第二格之间」只可能来自弹簧插值。
-        // 时长由 SPRING_SNAPPY 的物理参数决定，不再是 DUR_POPOVER 的一小段。
         click_cell(handle, cx, "backend-2");
         executor.advance_clock(std::time::Duration::from_millis(60));
         let mid = cx
@@ -1296,9 +1208,6 @@ mod tests {
             "60ms 处应走到 SPRING_SNAPPY 的 75%–99%，实际 {progress:.3}，位置 {mid:?}"
         );
 
-        // 弹簧落定之后必须停在新那一格上。时钟只能在窗口之外推进：
-        // 应用自己有一个 100 ms 的泵任务，推进时钟会同步跑到它，
-        // 那时再借 `App` 会撞上 `update_window` 已经持有的可变借用。
         executor.advance_clock(std::time::Duration::from_secs(1));
         let moved = cx
             .update_window(handle, |_, window, cx| {
@@ -1311,7 +1220,6 @@ mod tests {
             "补间结束后选中块必须移到「CPU」格上，偏差 {moved:?}"
         );
 
-        // ② 三态：点「动态效果」的「关」，设置要立刻写进去并立刻生效。
         click_cell(handle, cx, "motion-2");
         cx.update(|cx| {
             assert_eq!(
@@ -1324,7 +1232,6 @@ mod tests {
             crate::design::motion::reduce_motion(),
             "选完必须立刻生效，不用先保存"
         );
-        // 关掉动效之后不再有补间：下一帧就该落在「关」那一格上。
         let snapped = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
@@ -1336,7 +1243,6 @@ mod tests {
             "关掉动效后选中块必须直接落到目标格，偏差 {snapped:?}"
         );
 
-        // 还原：动效开关是进程级的，同一个进程里还有别的用例在跑。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.update_settings(cx, |s| s.motion = MOTION_SYSTEM.to_owned());
@@ -1370,14 +1276,6 @@ mod tests {
         .expect("render compact settings");
     }
 
-    /// Wide 两列时每张卡片只有约 600 px：220 px 标签 + 间距 + 内边距之后，控件列
-    /// 只剩 330 px 左右。反馈行曾经在按钮下面垫一段 `max_w(420)` 的说明文字，把
-    /// 「打开 issue 页」撑到 420 px 并越过卡片右边界（1920×1080 实测）；同一类
-    /// 问题也藏在带长路径的行里（`flex_1` 的子项没有 `min_w_0` 就不肯缩）。
-    ///
-    /// 一次守三件事：三张卡片里的每个已观测控件都落在卡片边界内；卡片本身落在
-    /// 滚动区内；反馈行只有一个按钮（下面不再有说明文字）。Wide 与 Compact
-    /// 两个视口都跑，同一个不变式两端都要成立。
     #[gpui_kit::test]
     fn settings_cards_keep_every_row_inside_the_border(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
@@ -1391,8 +1289,6 @@ mod tests {
             });
         });
 
-        // 1920×1080 是用户报告溢出时的视口（两列），1180×760 是默认窗宽
-        // （单列，用户说的「正常宽度」），880×560 是最小窗宽。
         for (width, height) in [(1920.0, 1080.0), (1180.0, 760.0), (880.0, 560.0)] {
             let handle = open_sized_window(cx, &app, width, height);
             cx.update_window(handle, |_, window, cx| {
@@ -1404,7 +1300,6 @@ mod tests {
         }
     }
 
-    /// 设置页三张卡片的边界断言（Wide / Compact 共用）。
     fn assert_settings_cards_inside_the_border(window: &mut gpui_kit::Window) {
         use gpui_kit::test::TestWindowExt as _;
 
@@ -1424,8 +1319,6 @@ mod tests {
                     && right_of(card) <= right_of(scroll) + 0.5,
                 "{id} 自己越过了滚动区边界：{card:?} / {scroll:?}"
             );
-            // 单栏时卡片封在 880 px 并居中：整页 1280 而每行只有「标签 + 一个控件」
-            // 时，右半边的空白会被读成「缺了东西」。
             assert!(
                 f32::from(card.size.width) <= 880.5,
                 "{id} 单栏宽度 {} 超过 880 px",
@@ -1444,15 +1337,12 @@ mod tests {
             }
         }
 
-        // 反馈按钮按自己的文案排，不是整列宽的一条。
         let feedback = window.find("settings-feedback").bounds();
         assert!(
             f32::from(feedback.size.width) <= 260.0,
             "「打开 issue 页」必须贴合文案，不能拉伸成整列：{feedback:?}"
         );
 
-        // 按钮下面不再有说明文字：反馈行只能是单行，与下一行之间只有
-        // 两行的 10 px 纵向内边距 + 1 px 分隔线（约 21 px）。
         let reset = window.find("settings-reset").bounds();
         let gap = f32::from(reset.origin.y)
             - (f32::from(feedback.origin.y) + f32::from(feedback.size.height));
@@ -1479,7 +1369,6 @@ mod tests {
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.enter_setup_for_test();
-                // 共用进程临时数据目录：显式设好本用例起点，不依赖上一条用例落盘的值。
                 app.setup_set_fluid_native_timestamps(true, cx);
                 app.setup_set_fluid_clean_mode(false, cx);
                 app.setup_set_language("nl", cx);
@@ -1493,7 +1382,6 @@ mod tests {
             assert!(!setup.needs_aligner());
         });
 
-        // 从第 3 步（ASR）点下一步，应跳过时间轴模型页直达下载页，同时落盘 Fluid 选项。
         cx.update_window(handle, |_, window, cx| {
             app.update(cx, |app, cx| {
                 app.setup_go(crate::ui::setup::SetupStep::AsrModel, window, cx);
@@ -1512,7 +1400,6 @@ mod tests {
             assert!(app.settings().fluid_native_timestamps);
         });
 
-        // 在下载页按 Escape 应退回 ASR 页而不是跳进被跳过的时间轴页。
         cx.update_window(handle, |_, window, cx| {
             app.update(cx, |app, cx| {
                 app.setup_escape(window, cx);
@@ -1541,7 +1428,6 @@ mod tests {
             .0
         });
 
-        // 切到模型屏，先将默认模型设为 Qwen 0.6B：Fluid 单行双开关条常驻可见，且与 Qwen 卡等高。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.setup = None;
@@ -1577,7 +1463,6 @@ mod tests {
             "Fluid 与 Qwen 转写卡必须等高"
         );
 
-        // 切到 Fluid Speech Pro 为默认：整排卡片高度不得跳变。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.set_default_model(ModelId::FluidSpeechPro, cx);
@@ -1610,7 +1495,6 @@ mod tests {
             "点击切到 Fluid 时 Fluid 卡片高度不能跳变"
         );
 
-        // 切换口语净化与时间轴开关，设置立即落盘生效。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.set_fluid_clean_mode(true, cx);
@@ -1644,8 +1528,6 @@ mod tests {
             .0
         });
 
-        // 在 Qwen + zh 下加入一条任务，再把默认模型切到 Fluid：不能悄悄篡改行内语言，
-        // 渲染不能崩溃，且 start_blocker_for 必须拦住该行。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.setup = None;
@@ -1693,8 +1575,6 @@ mod tests {
             .0
         });
 
-        // 在设置页切到 Fluid Speech Pro（25 语），打开默认语言浮层：
-        // 初始折叠态只渲染前 5 语（含 en），不渲染第 6 语之后的 nl，且显示「更多」按钮。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.setup = None;
@@ -1719,7 +1599,6 @@ mod tests {
         assert!(!has_nl, "折叠态不该提前渲染 5 项之外的 nl");
         assert!(has_toggle, "超出 5 项时必须显示展开按钮");
 
-        // 点击「更多」就地展开：浮层保持打开，且 nl 出现。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.toggle_lang_picker_expanded("settings", cx);
@@ -1740,10 +1619,6 @@ mod tests {
         );
     }
 
-    /// 底栏第二格（时间轴）必须报「这一趟真正出时间轴的那一方」。
-    ///
-    /// 自带时间轴的模型（Fluid Speech Pro）以前显示「模型自带」，用户看不出到底是
-    /// 谁在产时间轴；现在直接报那个转写模型本身，驻留 / 就绪 / 缺失理由全都跟着它。
     #[gpui_kit::test]
     fn status_bar_timing_slot_reports_the_real_provider(cx: &mut TestAppContext) {
         use crate::i18n::{L, t};
@@ -1756,8 +1631,6 @@ mod tests {
         let fluid_dir = cx.update(|cx| app.read(cx).model_home_dir(ModelId::FluidSpeechPro));
         let align_dir = cx.update(|cx| app.read(cx).model_home_dir(ModelId::QwenAlignUltra));
 
-        // 直接改当前设置：`set_fluid_native_timestamps` 在草稿脏的时候会拒绝，
-        // 这里要连着 `output_*` 一起摆出三个现场。
         let set = |app: &mut OneAsrApp, cx: &mut Context<OneAsrApp>, fluid_on: bool, srt: bool| {
             app.update_settings(cx, |s| {
                 s.asr_model = ModelId::FluidSpeechPro.as_str().into();
@@ -1771,7 +1644,6 @@ mod tests {
             });
         };
 
-        // Fluid + 自带时间轴 + 要 SRT：第二格就是 Fluid 自己。
         cx.update(|cx| app.update(cx, |app, cx| set(app, cx, true, true)));
         let (asr, align) = cx.update(|cx| app.read(cx).engine_status());
         assert_eq!(align.label, ModelId::FluidSpeechPro.label(lang));
@@ -1786,7 +1658,6 @@ mod tests {
             "缺模型时给 ASR 的理由，不是对齐模型的"
         );
 
-        // 关掉开关：回到外挂对齐模型。
         cx.update(|cx| app.update(cx, |app, cx| set(app, cx, false, true)));
         let (_, align) = cx.update(|cx| app.read(cx).engine_status());
         assert_eq!(align.label, ModelId::QwenAlignUltra.label(lang));
@@ -1795,7 +1666,6 @@ mod tests {
             "关掉自带时间轴后由对齐模型出时间轴"
         );
 
-        // 纯 TXT：这一趟根本没有时间轴可出。
         cx.update(|cx| app.update(cx, |app, cx| set(app, cx, true, false)));
         let (_, align) = cx.update(|cx| app.read(cx).engine_status());
         assert_eq!(
@@ -1811,7 +1681,6 @@ mod tests {
         assert!(!align.ready);
     }
 
-    /// Qwen3-ASR + ForcedAligner Ultra：11 种语言，但 auto 在（逐段交接语种）。
     #[gpui_kit::test]
     fn language_picker_offers_auto_for_qwen_with_the_forced_aligner(cx: &mut TestAppContext) {
         use oneasr_core::ModelId;
@@ -1828,7 +1697,6 @@ mod tests {
         assert_eq!(avail.ids, oneasr_core::lang::QWEN_ALIGN_LANGUAGE_IDS);
         assert!(avail.supports_auto, "Qwen 自己会检测，并交给对齐模型");
 
-        // 切成纯 TXT：不再外挂对齐，30 种都还在。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.update_settings(cx, |s| {
@@ -1858,7 +1726,6 @@ mod tests {
             .0
         });
 
-        // 原版预览下不应显示「量化」标签。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.setup = None;
@@ -1876,7 +1743,6 @@ mod tests {
             .expect("render models standard variant");
         assert!(absent_on_standard, "原版卡片不应挂「量化」标签");
 
-        // 切到量化后，卡片标签行必须出现「量化」标签。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.set_model_card_quant(ModelId::Qwen3Asr06B, true, cx);
@@ -1911,7 +1777,6 @@ mod tests {
             .0
         });
 
-        // 即使 Fluid 尚未下载，点击卡片也必须直接设为默认（不限制必须已下载）。
         assert!(
             !cx.update(|cx| app.read(cx).model_ready(ModelId::FluidSpeechPro)),
             "本用例专门验证未下载状态的卡片同样可直接点击设为默认"
@@ -1956,7 +1821,6 @@ mod tests {
             "未下载的模型卡直接点击也必须能设为默认"
         );
 
-        // Fluid 设为默认后，双开关面板必须在底部栏（大小 + 图标按钮）之上。
         let (opts_y, footer_y) = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
@@ -1971,8 +1835,6 @@ mod tests {
         );
     }
 
-    /// 队列汇总统一在右下角状态栏显示：队列页空闲时也必须报「N 个任务 · N 待处理」，
-    /// 不再因为当前页就是队列而把状态栏留空。通知优先的原有逻辑不变。
     #[gpui_kit::test]
     fn status_bar_shows_queue_summary_on_queue_screen(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
@@ -1982,7 +1844,6 @@ mod tests {
         let media = dir.join("status-bar-queue.wav");
         std::fs::write(&media, b"stub").ok();
 
-        // 摆出一行待处理任务，再清掉 add_paths 产生的通知，让状态栏落到空闲汇总分支。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.setup = None;
@@ -2037,8 +1898,6 @@ mod tests {
 
         assert_eq!(show(cx).as_deref(), Some("已保存"));
 
-        // 通知被清掉：这一帧还得画它（否则就是"淡入后瞬间消失"的老毛病），
-        // 留 `DUR_EXIT` 那么久慢慢淡出。
         cx.update(|cx| {
             app.update(cx, |app, _| app.notice = None);
         });
@@ -2048,7 +1907,6 @@ mod tests {
             "清掉通知的那一帧必须还在画它"
         );
 
-        // 退场结束之后才真的让位给队列汇总。
         executor.advance_clock(crate::design::motion::DUR_EXIT * 2);
         let after = show(cx);
         assert_ne!(
@@ -2058,7 +1916,6 @@ mod tests {
         );
     }
 
-    /// 紧凑视口下工具条必须有对称的上下留白：控件不能贴着标题栏下边框。
     #[gpui_kit::test]
     fn compact_context_bar_keeps_top_clearance(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
@@ -2093,10 +1950,6 @@ mod tests {
         .expect("measure compact context bar");
     }
 
-    /// 统计页在 Compact 与 Wide 下都能渲染，且 Compact 的 Hero 保持一行。
-    ///
-    /// 暗色主题尤其容易把旧的热力图阶梯带进来：亮灰零值格在深色卡面上会变成
-    /// 一块刺眼的白。这里用 pine-soot 把主题与布局一起钉住。
     #[gpui_kit::test]
     fn stats_renders_cleanly_in_compact_and_wide_dark_theme(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
@@ -2135,7 +1988,6 @@ mod tests {
             });
         });
 
-        // 先量 Wide：压缩条必须出现在 Hero 中间，填充空白区。
         let wide = open_sized_window(cx, &app, 1360.0, 760.0);
         cx.update_window(wide, |_, window, cx| {
             window.resize(size(px(1360.0), px(760.0)));
@@ -2153,7 +2005,6 @@ mod tests {
         })
         .expect("render wide stats");
 
-        // 再量 Compact：摘要与三条压缩事实仍在同一横行，且不渲染中间的比例条。
         let compact = open_sized_window(cx, &app, 960.0, 620.0);
         cx.update_window(compact, |_, window, cx| {
             window.resize(size(px(960.0), px(620.0)));
@@ -2180,7 +2031,6 @@ mod tests {
         .expect("render compact stats");
     }
 
-    /// 切页时标题的 x 坐标必须完全一致：所有页面共用一条对齐脊线。
     #[gpui_kit::test]
     fn page_title_shares_one_spine_across_screens(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
@@ -2227,7 +2077,6 @@ mod tests {
         }
     }
 
-    /// Queue 的列表卡片左边必须与标题左缘对齐（同一条 spine）。
     #[gpui_kit::test]
     fn queue_list_card_aligns_with_page_title(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
@@ -2257,11 +2106,6 @@ mod tests {
         .expect("measure queue list spine");
     }
 
-    /// 页面标题在常规视口为章节级（`fs::SECTION`），在紧凑视口收紧为卡片标题级
-    /// （`fs::CARD_TITLE`）并与右侧操作共享单行页头，消除无标题左上空白。
-    ///
-    /// 高度用同一帧里的空态标题做参照（`fs::SECTION`）：断言的是字体层级不变式，
-    /// 而不是某个平台上字体的绝对行盒高度。
     #[gpui_kit::test]
     fn page_title_scales_to_card_title_when_compact(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
@@ -2290,7 +2134,6 @@ mod tests {
             })
             .expect("measure the page title");
 
-        // 1100 px 及以下算紧凑视口：仍保留单行标题（16 px），与右侧操作同处一条水平脊线。
         let compact = open_sized_window(cx, &app, 1000.0, 700.0);
         cx.update_window(compact, |_, window, cx| {
             window.render_frame(cx);
@@ -2315,7 +2158,6 @@ mod tests {
         .expect("render compact page title");
     }
 
-    /// 紧凑视口下侧栏自动收拢为 56 px 图标轨，滑移胶囊留在轨内；切回宽窗自动展开。
     #[gpui_kit::test]
     fn compact_sidebar_collapses_to_icon_rail_and_preserves_workspace(cx: &mut TestAppContext) {
         use gpui_kit::px;
@@ -2332,7 +2174,6 @@ mod tests {
         let handle = open_sized_window(cx, &app, 960.0, 620.0);
 
         cx.update_window(handle, |_, window, cx| {
-            // 第一帧量出导航行位置，第二帧滑移选中胶囊落位。
             window.render_frame(cx);
             window.render_frame(cx);
             let sidebar = window.find("sidebar").bounds();
@@ -2364,10 +2205,6 @@ mod tests {
         .expect("measure expanded sidebar at wide width");
     }
 
-    /// 行上只留主操作；其余命令进唯一的「…」菜单（同时挂在右键菜单上）。
-    ///
-    /// 防的是回退：热词组 / 文稿 / 打开目录 / 删除又各自变回一个常驻控件，
-    /// 最小窗宽下文件名就又被挤成一截。
     #[gpui_kit::test]
     fn queue_row_keeps_only_primary_controls_and_one_more_menu(cx: &mut TestAppContext) {
         use crate::i18n::{L, t};
@@ -2378,8 +2215,6 @@ mod tests {
         let media = dir.join("row-controls.wav");
         std::fs::write(&media, b"stub").ok();
         clear_rows(cx, &app);
-        // 所有 UI 测试共用一个数据目录、并行跑：语言、模型、预设都可能被别的
-        // 用例改过。热词组子菜单只在「Qwen3 + 中文」下才出，所以这里显式钉住。
         pin_row_controls_settings(cx, &app);
         cx.update(|cx| {
             app.update(cx, |app, cx| {
@@ -2410,7 +2245,6 @@ mod tests {
             let more = window.find(format!("more-{id}"));
             assert_eq!(more.label(), Some(t(L::TASK_MORE)), "「…」必须有可读的名字");
 
-            // 右键菜单带着同一组命令：热词组（子菜单）、文稿、打开目录、删除。
             window.right_click(format!("row-{id}"), cx);
         })
         .expect("right click the row");
@@ -2445,7 +2279,6 @@ mod tests {
                 "Esc 要能关掉右键菜单"
             );
 
-            // 「…」打开的是同一份内容。
             window.click(format!("more-{id}"), cx);
         })
         .expect("open the more menu");
@@ -2474,8 +2307,6 @@ mod tests {
 
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            // 只查行自己的子树：右键会先选中这一行（P0），详情面板此时是在的，
-            // 而面板里的那些同名控件本来就应该存在。
             let row = window.within(format!("row-{id}"));
             for gone in [
                 format!("hw-{id}"),
@@ -2492,7 +2323,6 @@ mod tests {
         .expect("check the row controls");
     }
 
-    /// 失败原因直接写在详情面板里，带「复制」与「重试」；中断不算失败。
     #[gpui_kit::test]
     fn failed_row_shows_the_full_error_with_copy_and_retry(cx: &mut TestAppContext) {
         use crate::app::task::TaskStatus;
@@ -2559,7 +2389,6 @@ mod tests {
         })
         .expect("read the retry verbs");
 
-        // 中断是“还能继续”，不是失败：行上已有恢复提示，不该再弹错误块。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.queue.find_task_mut(&id).expect("row").interrupted = true;
@@ -2571,7 +2400,6 @@ mod tests {
         assert!(!copy && !retry);
     }
 
-    /// 参考线读数随吸附后的位置实时变，松手就消失。
     #[gpui_kit::test]
     fn guide_drag_readout_follows_the_snapped_position(cx: &mut TestAppContext) {
         use crate::ui::transcript::{guide_unit, snapped_guide_offset};
@@ -2582,15 +2410,12 @@ mod tests {
         let media = dir.join("guide-readout.wav");
         std::fs::write(&media, b"stub").ok();
         let script = dir.join("guide-readout.txt");
-        // 1 / 12 / 20 字：参考线停在 10 字时后两行超长。
         std::fs::write(
             &script,
             "短\n一二三四五六七八九十一二\n一二三四五六七八九十一二三四五六七八\n",
         )
         .ok();
         clear_rows(cx, &app);
-        // 读数用的是任务语言对应的行预算（中日韩按字、拉丁按词），而设置
-        // 是全测试共用的：不钉住的话别的用例改了语言，这里的单位就变了。
         pin_row_controls_settings(cx, &app);
         cx.update(|cx| {
             app.update(cx, |app, cx| {
@@ -2621,8 +2446,6 @@ mod tests {
 
         assert_eq!(read(cx), None, "没拖动时不该有读数");
 
-        // 悬停也要显示读数：指针停在参考线上、不按键，也要出现（走过 `on_hover`
-        // 的整条接线，而不是直接改状态）。
         cx.update_window(handle, |_, window, cx| {
             use gpui_kit::test::TestEventExt as _;
             use gpui_kit::{point, px};
@@ -2653,7 +2476,6 @@ mod tests {
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.start_guide_drag(0.0, 100.0, unit, cx);
-                // 拖到 10 格：起点偏移 0，指针从 100 走到 100 + 10 格。
                 app.move_guide_drag(true, 100.0 + 10.0 * unit, snapped_guide_offset, cx);
             });
         });
@@ -2661,7 +2483,6 @@ mod tests {
         let expected = crate::i18n::guide_readout(10, 2, true, oneasr_core::i18n::ui_lang());
         assert_eq!(read(cx), Some(expected), "读数要跟着吸附后的参考线位置算");
 
-        // 读数画在表头带里：它的下边缘必须在第 1 行之上，永远不盖住正文。
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let readout = window.find("transcript-guide-readout").bounds();
@@ -2680,7 +2501,6 @@ mod tests {
         assert_eq!(read(cx), None, "松手后读数要收回去");
     }
 
-    /// 参考线贴到文稿右边缘时，读数翻到线的左侧，整个落在卡片内。
     #[gpui_kit::test]
     fn guide_readout_stays_inside_the_document_at_the_right_edge(cx: &mut TestAppContext) {
         use crate::ui::transcript::{guide_unit, snapped_guide_offset};
@@ -2710,7 +2530,6 @@ mod tests {
         });
         let handle = open_sized_window(cx, &app, 880.0, 560.0);
 
-        // 先画一帧：正文宽度是测量出来的，读数位置靠它算。
         let document = cx
             .update_window(handle, |_, window, cx| {
                 window.resize(gpui_kit::size(gpui_kit::px(880.0), gpui_kit::px(560.0)));
@@ -2720,7 +2539,6 @@ mod tests {
             })
             .expect("render transcript");
 
-        // 把线拖到贴近正文右内边缘：右侧已经放不下读数了。
         let unit = guide_unit(true);
         let target = f32::from(document.size.width) - 120.0;
         cx.update(|cx| {
@@ -2755,8 +2573,6 @@ mod tests {
         .expect("measure the flipped readout");
     }
 
-    /// 右键点另一行：先选中它，再开菜单。菜单里的命令都作用在「当前选中的行」上，
-    /// 不同步选中就会对着上一行下手（删除、热词组、重试都是）。
     #[gpui_kit::test]
     fn right_clicking_a_row_selects_it_before_the_menu_opens(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
@@ -2817,8 +2633,6 @@ mod tests {
         .expect("inspect the context menu");
     }
 
-    /// 失败行的命令清单里有「复制错误信息」与「重试」；已完成的行有「打开输出
-    /// 所在文件夹」。同一个动作在行/菜单/详情面板用同一个动词。
     #[gpui_kit::test]
     fn row_menu_carries_retry_copy_error_and_the_output_folder(cx: &mut TestAppContext) {
         use crate::app::task::TaskStatus;
@@ -2862,7 +2676,6 @@ mod tests {
             cx.run_until_parked();
         };
 
-        // 菜单项的 id 由菜单自己生成，用例按可读名字量出它再点（共享 helper）。
         open_menu(cx);
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -2891,7 +2704,6 @@ mod tests {
         .expect("inspect the failed row menu");
         cx.run_until_parked();
 
-        // 复制错误：剪贴板里的就是错误原文，并给一条确认提示。
         open_menu(cx);
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -2916,7 +2728,6 @@ mod tests {
             "复制之后要给一条确认"
         );
 
-        // 有输出文件且已完成：菜单里多一条「打开输出所在文件夹」。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 let task = app.queue.find_task_mut(&id).expect("row");
@@ -2948,7 +2759,6 @@ mod tests {
         .expect("inspect the done row menu");
     }
 
-    /// 行上只在该行真的绑了热词组时多一个安静的标记；没绑的行保持原样。
     #[gpui_kit::test]
     fn the_row_shows_a_quiet_hotword_tag_only_when_a_group_is_bound(cx: &mut TestAppContext) {
         use crate::i18n::{L, t};
@@ -3013,7 +2823,6 @@ mod tests {
             "标记要说清自己是热词组：{label}"
         );
 
-        // 最小窗宽：标记不许把行撑破，也不许挤出行外。
         read_tag(cx, 880.0, 560.0);
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -3030,7 +2839,6 @@ mod tests {
         .expect("measure the tag on a narrow row");
     }
 
-    /// 分段控件整组只有一个 Tab 停靠点，方向键换选项（选中跟随焦点）。
     #[gpui_kit::test]
     fn segmented_controls_use_arrows_and_a_single_tab_stop(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
@@ -3049,7 +2857,6 @@ mod tests {
         let handle = open_sized_window(cx, &app, 1280.0, 720.0);
         let executor = cx.executor();
 
-        // 点第一格：鼠标按下就会把焦点交给它（radio group 的焦点入口）。
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click("motion-0", cx);
@@ -3065,7 +2872,6 @@ mod tests {
         })
         .expect("check focus after click");
 
-        // 右方向键：选中跟随焦点，落到第二格「开」，焦点也跟着过去。
         cx.update_window(handle, |_, window, cx| window.press("right", cx))
             .expect("press right");
         cx.update(|cx| {
@@ -3093,7 +2899,6 @@ mod tests {
         })
         .expect("render after the arrow key");
 
-        // 整组只有一个 Tab 停靠点：从选中的那一格按 Tab 会离开这一组。
         cx.update_window(handle, |_, window, cx| window.press("tab", cx))
             .expect("press tab");
         cx.update_window(handle, |_, window, cx| {
@@ -3108,7 +2913,6 @@ mod tests {
         })
         .expect("check tab stop after leaving the group");
 
-        // 还原动效开关（进程内共享）。
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.update_settings(cx, |s| s.motion = MOTION_SYSTEM.to_owned());
@@ -3116,8 +2920,6 @@ mod tests {
             });
         });
     }
-    /// 队列空白处的右键菜单作用于**整个队列**（加媒体 / 全部开始 / 清空）；
-    /// 行自己接住右键，空白区的菜单不会盖到行上。
     #[gpui_kit::test]
     fn queue_blank_area_menu_acts_on_the_whole_queue(cx: &mut TestAppContext) {
         use crate::i18n::{L, t};
@@ -3141,7 +2943,6 @@ mod tests {
         let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
         let handle = open_sized_window(cx, &app, 1600.0, 900.0);
 
-        // 行只占列表顶部；右键点列表底部 12px 处，那里是空白区。
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let wrap = window.find("queue-list-wrap").bounds();
@@ -3170,8 +2971,6 @@ mod tests {
                     "空白区菜单里缺少 {label}"
                 );
             }
-            // 「全部开始」的禁用态与工具栏那枚同名按钮一致：本机没模型时
-            // 两边都是禁用的，不许菜单里还能点。
             assert_eq!(
                 window
                     .within("popup-menu")
@@ -3191,7 +2990,6 @@ mod tests {
                 window.try_find("popup-menu").is_none(),
                 "Esc 要能关掉空白区菜单"
             );
-            // 行的右键仍旧由行接住：菜单里是行命令，没有空白区那三条。
             window.right_click(format!("row-{id}"), cx);
         })
         .expect("right click the row");
@@ -3218,8 +3016,6 @@ mod tests {
         .expect("inspect the row menu");
     }
 
-    /// 只读文稿行的右键菜单：编辑 / 复制。进了编辑态之后同一行不再挂菜单 ——
-    /// 那里的右键归输入框自己（选区、复制、粘贴）。
     #[gpui_kit::test]
     fn transcript_line_menu_edits_or_copies_and_steps_aside_while_editing(cx: &mut TestAppContext) {
         use crate::i18n::{L, t};
@@ -3297,7 +3093,6 @@ mod tests {
             "复制之后要给一条确认"
         );
 
-        // 第二条行：从菜单进入编辑，之后同一行不再有菜单。
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.right_click(second.clone(), cx);
@@ -3339,7 +3134,6 @@ mod tests {
         .expect("inspect the editing row");
     }
 
-    /// 历史行的右键菜单绑在**被点的那一行**上：导出只导出它，勾选集合不动。
     #[gpui_kit::test]
     fn history_row_menu_targets_the_row_it_was_opened_on(cx: &mut TestAppContext) {
         use crate::i18n::{L, t};
@@ -3377,7 +3171,6 @@ mod tests {
             history.update(cx, |view, cx| {
                 view.push_entry(entry(first), cx);
                 view.push_entry(entry(second), cx);
-                // 勾选第一条：右键第二条的菜单不能把范围扩大到勾选集合。
                 view.on_toggle_row_checked(first, true, cx);
             });
             app.update(cx, |app, cx| {
@@ -3439,7 +3232,6 @@ mod tests {
         });
     }
 
-    /// 词芯片与词组标签页各有一份右键菜单：删词只删这一词，删组要先确认。
     #[gpui_kit::test]
     fn hotword_chip_and_tab_menus_keep_their_own_target(cx: &mut TestAppContext) {
         use crate::i18n::{L, t};
@@ -3453,7 +3245,6 @@ mod tests {
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.setup = None;
-                // 至少两组，删组才是可用的（只剩一组时那一条禁用）。
                 if app.hotword_store().groups.len() < 2 {
                     app.add_hotword_group(cx);
                 }
@@ -3500,7 +3291,6 @@ mod tests {
             "删词只该删被右键的那一个词：{words}"
         );
 
-        // 标签页：改名的第一步是选中这一组，删组要先弹确认。
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.right_click(format!("hw-tab-{group}"), cx);
@@ -3553,8 +3343,6 @@ mod tests {
         );
     }
 
-    /// 模型卡的右键菜单与「…」是同一份内容（同一条目、同一个动词），
-    /// Esc 关得掉；卡片对读屏是一个按钮。
     #[gpui_kit::test]
     fn model_card_menu_matches_the_more_menu_and_closes_on_escape(cx: &mut TestAppContext) {
         use crate::i18n::{L, t};
@@ -3626,7 +3414,6 @@ mod tests {
         .expect("inspect the card menu");
         cx.run_until_parked();
 
-        // Esc 之后菜单真的没了；同一份内容也能从「…」打开。
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert!(
@@ -3661,8 +3448,6 @@ mod tests {
         .expect("inspect the more menu");
     }
 
-    /// 宽屏右侧检查器的四个次级按钮必须并排在同一行，且中文文稿在 `en`/`auto` 任务语言下
-    /// 仍按字步进并允许拖到最左边缘（0 字）。
     #[gpui_kit::test]
     fn transcript_inspector_tools_share_one_row_and_guide_reaches_zero(cx: &mut TestAppContext) {
         use crate::ui::transcript::{guide_unit, snapped_guide_offset};
@@ -3685,7 +3470,6 @@ mod tests {
         let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
         cx.update(|cx| {
             app.update(cx, |app, cx| {
-                // 故意留成 English：中文文稿依然要按「字」计，不能按「词」算成 0 行超长。
                 app.queue.find_task_mut(&id).expect("row").language = "en".to_owned();
                 app.attach_transcript(&id, script, cx);
                 app.screen = crate::ui::Screen::Transcript;
@@ -3718,7 +3502,6 @@ mod tests {
         })
         .expect("check inspector tool row");
 
-        // 参考线往最左拖：能到 0 字，不再卡在 3。
         let unit = guide_unit(true);
         cx.update(|cx| {
             app.update(cx, |app, cx| {
@@ -3743,8 +3526,6 @@ mod tests {
         );
     }
 
-    /// 设置与热词同时未保存且当前就在设置页时，底栏应报总条数，点「去处理」必须跳到另一处脏页
-    /// （TLA+ `DownloadSettingsSetup::InvGoDirtyTargetAlwaysNavigates`）。
     #[gpui_kit::test]
     fn go_dirty_target_navigates_away_from_current_dirty_screen(cx: &mut TestAppContext) {
         use crate::ui::Screen;
@@ -3776,8 +3557,6 @@ mod tests {
         .expect("check dirty target navigation");
     }
 
-    /// 16 个词组在 Compact / Wide 下都必须是左轨 + 右编辑器的并排结构：
-    /// 左轨固定宽度，行和「新建词组」都在轨内，不横向溢出、不与编辑器重叠。
     #[gpui_kit::test]
     fn hotword_rail_keeps_many_groups_inside_bounds_without_clipping(cx: &mut TestAppContext) {
         use crate::ui::Screen;
@@ -3846,8 +3625,6 @@ mod tests {
         }
     }
 
-    /// 队列工具栏的命令顺序：低风险/破坏性操作在左，主命令在最右，
-    /// 不能再把「清空」夹在「全部开始」和「添加」之间。
     #[gpui_kit::test]
     fn queue_toolbar_puts_primary_start_rightmost_and_separates_clear(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
@@ -3883,8 +3660,6 @@ mod tests {
         .expect("measure queue toolbar order");
     }
 
-    /// 历史页 Compact / Wide 都只有一条顶部筛选带：搜索框不铺满窗口，
-    /// 计数始终可见。
     #[gpui_kit::test]
     fn history_toolbar_caps_search_width_and_keeps_count_on_compact_and_wide(
         cx: &mut TestAppContext,
@@ -3983,7 +3758,6 @@ mod tests {
         }
     }
 
-    /// 文稿空状态可以直接点队列里已有的任务：一次点击就选中，不必先回队列。
     #[gpui_kit::test]
     fn transcript_empty_state_lets_user_pick_existing_queue_task(cx: &mut TestAppContext) {
         use crate::ui::Screen;
@@ -4000,7 +3774,6 @@ mod tests {
                 app.add_paths(vec![media], cx);
             });
         });
-        // 队列选择在多个 UI 测试间共享：清空并重建队列，保证这里真的走空状态分支。
         clear_rows(cx, &app);
         let media = dir.join("transcript-pick.wav");
         cx.update(|cx| {
@@ -4042,8 +3815,6 @@ mod tests {
         );
     }
 
-    /// Compact / Medium 下四张转写卡必须固定 2×2：不能折成 3+1，
-    /// 更不能让最后一张被拉成一整条横幅。
     #[gpui_kit::test]
     fn models_asr_uses_two_by_two_grid_on_compact_and_medium(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
@@ -4169,8 +3940,6 @@ mod tests {
         );
     }
 
-    /// 五枚主题预览卡在 Compact / 最小双栏 Wide / 默认 Wide 下都必须排在同一行，
-    /// 不得因固定标签列浪费宽度而被挤折到第二行。
     #[gpui_kit::test]
     fn settings_theme_chips_stay_on_a_single_row_at_compact_and_wide(cx: &mut TestAppContext) {
         use gpui_kit::px;
@@ -4222,8 +3991,6 @@ mod tests {
         }
     }
 
-    /// 拖动字幕参考竖线时，透明捕获罩覆盖正文并阻断行 hover/click，
-    /// 松开后捕获罩撤销且不误触行内编辑。
     #[gpui_kit::test]
     fn dragging_transcript_guide_mounts_shield_and_never_opens_row_editor(cx: &mut TestAppContext) {
         use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
@@ -4277,7 +4044,6 @@ mod tests {
                 "拖动参考竖线期间必须挂载捕获罩以隔断下方字幕行闪烁与误点"
             );
 
-            // 横向拖到字幕行区域再松开：不得触发行内编辑。
             let end = point(start.x + px(48.0), start.y);
             window.pointer_move(end, Some(MouseButton::Left), cx);
             window.render_frame(cx);
@@ -4297,8 +4063,6 @@ mod tests {
         );
     }
 
-    /// 全局悬浮滚动条轨道保持透明，且整页滚动屏的内容卡片右侧至少留足
-    /// `SCROLLBAR_GUTTER`（16 px），不与窗口右缘滚动条重叠。
     #[gpui_kit::test]
     fn page_level_scrollbars_stay_outside_the_content_cards_with_transparent_track(
         cx: &mut TestAppContext,

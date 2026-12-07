@@ -40,9 +40,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let compact = matches!(width, layout::Width::Compact);
     let heat_side = width.is_wide();
     let year = year_of(stats);
-    // 进场只在“显示的数字变了”之后的那一次挂载里播：元素状态不跨挂载保留，
-    // 光把指纹写进动画 ID 拦不住切页重播。`animate` 只决定这一帧的时长，
-    // 不决定挂不挂 —— 元素一直挂着，起始时刻才不被数据变化重置。
     let animate = app.stats_entrance(cx.background_executor().now(), entrance_span());
 
     let gutter = width.gutter();
@@ -88,8 +85,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .into_any_element()
 }
 
-/// 统计页一次进场的总时长：五组卡片按 `STAGGER_STATS` 错开（0..=4），
-/// 最后一组在最后一步才开始。图表自己用 `DUR_LAYER`，比这个短。
 fn entrance_span() -> std::time::Duration {
     motion::DUR_POPOVER + motion::STAGGER_STATS * 4
 }
@@ -111,10 +106,6 @@ fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
     )
 }
 
-/// 一次性进场。**总是**包着 `with_animation`：元素状态跨帧保留，起始时刻才不会
-/// 被重置 —— 正看着这一页时数据变了（`animate` 从假变真），只要元素没重新挂载，
-/// 起始时刻就还是旧的，不会从 0 再淡入一遍。不播的那几帧由 `animate` 换成 1 ms
-/// 的瞬时动画（`motion::enter_after_when`），而不是不挂。
 fn reveal(el: Div, key: &'static str, ix: u32, animate: bool) -> AnyElement {
     once_in(
         el,
@@ -123,7 +114,6 @@ fn reveal(el: Div, key: &'static str, ix: u32, animate: bool) -> AnyElement {
     )
 }
 
-/// 图表那一层的一次性进场（时长由调用方给）。
 fn once_in(el: Div, id: ElementId, animation: Animation) -> AnyElement {
     el.with_animation(id, animation, |this, p| this.opacity(p))
         .into_any_element()
@@ -155,8 +145,6 @@ fn card_title(icon: Option<IconName>, title: &str, hint: &'static str, ink: &Ink
         row = row.child(Icon::new(icon).small().text_color(ink.muted));
     }
     row.child(
-        // 卡内标题是 `CARD_TITLE`：页面标题（`SECTION`）只有页面级那一处，
-        // 每张卡片都在 20px 上抢分量，页面就没有主次了。
         div()
             .text_size(px(fs::CARD_TITLE))
             .font_weight(FontWeight(600.0))
@@ -258,8 +246,6 @@ fn hero(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
     card_in(ink, compact).w_full().child(content)
 }
 
-/// 处理耗时占媒体时长的比例：把 Hero 中空着的一大段横向空间变成一句话——
-/// 「多长的媒体被压进多短的处理耗时里」。
 fn compression_bar(stats: &StatsSummary, process_sec: f64, ink: &Ink) -> AnyElement {
     let ratio = if stats.media_sec > 0.0 {
         (process_sec / stats.media_sec).clamp(0.0, 1.0)
@@ -1103,7 +1089,6 @@ fn trend_bars(
         };
 
         let label = i18n::stats_point(short_day(day), &human_secs(*secs));
-        // 非零柱从 2px 基线向上长；为零的柱保持 2px，只做静态淡入。
         let bar = div()
             .id(ElementId::Name(format!("trend-{day}").into()))
             .role(Role::Label)

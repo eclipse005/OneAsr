@@ -23,8 +23,6 @@ pub fn normalize_cues(cues: &[Cue]) -> Vec<Cue> {
                 text: text.trim().to_string(),
             }
         })
-        // 空文本不是 cue：SRT 里会变成一条只有时间码的块，VTT 里是非法 cue
-        // （规范要求至少一行正文）。句子切分与美化都可能把一句话清空。
         .filter(|cue| !cue.text.is_empty())
         .collect();
 

@@ -12,8 +12,6 @@ const NAME_COL: f32 = 190.0;
 
 const META_COL: f32 = 300.0;
 
-/// 说明书的正文栏宽上限。整页 1120 px 时一段中文能排到一百多字一行，
-/// 读起来要来回摆头；640 正好是两三个停顿一行的宽度。
 const PROSE_MAX_W: f32 = 640.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -462,7 +460,6 @@ fn contains_shortcut_token(text: &str) -> bool {
     SHORTCUT_TOKENS.iter().any(|token| text.contains(token))
 }
 
-/// 把功能要点里的快捷键 token 渲染成小键帽，其它文字照常流式排版。
 fn render_with_keycaps(text: &str, ink: &Ink) -> Vec<AnyElement> {
     let mut out: Vec<AnyElement> = Vec::new();
     let mut rest = text;

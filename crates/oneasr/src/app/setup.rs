@@ -49,7 +49,6 @@ impl OneAsrApp {
         if let Some(prev) = prev {
             self.setup_go(prev, window, cx);
         }
-        // 第一步不响应 Escape，避免误触跳过首启。
     }
 
     pub(crate) fn setup_set_language(&mut self, lang: &str, cx: &mut Context<Self>) {
@@ -68,7 +67,6 @@ impl OneAsrApp {
         cx: &mut Context<Self>,
     ) {
         if let Some(s) = self.setup_state_mut() {
-            // Checkbox 关掉最后一种时后端会拦；这里只接受变 true 或还有其它格式时的 false。
             let count = [s.output_srt, s.output_txt, s.output_vtt, s.output_ass]
                 .into_iter()
                 .filter(|v| *v)
@@ -121,7 +119,6 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    /// 第 4 步 → 第 5 步：把草稿统一落盘。失败则停在原步并就地报错。
     pub(crate) fn setup_commit_then_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(draft) = self.setup.clone() else {
             return;
@@ -156,7 +153,6 @@ impl OneAsrApp {
         self.apply_effects(effects, cx);
     }
 
-    /// 完成向导：写 welcome_done，关掉向导，切到目标屏并交接焦点。
     pub(crate) fn setup_finish_to(
         &mut self,
         target: Option<crate::ui::Screen>,
@@ -181,7 +177,6 @@ impl OneAsrApp {
         }
     }
 
-    /// 从说明书/任意页面重新打开设置向导：用当前配置重建草稿，保留已保存设置。
     pub(crate) fn restart_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.setup = Some(crate::ui::setup::SetupState::from_settings(
             self.settings.current(),
