@@ -187,10 +187,10 @@ CI 只在 `push: master` 与 PR 上跑，直接提交到 `master` 同样会拿�
   `bash` 加空格，把脚本拖进终端窗口，回车；右键打开降级为旧版本上的
   「方式二 / Method 2」兜底。`docs/release-notes/v1.1.0.md` 与两份 README 的
   macOS 安装段落口径与之一致（终端方式排在前）
-- ffmpeg 来自**上游** `Tyrrrz/FFmpegBin` 的版本化 tag（tag 名就是 ffmpeg 版本），**不再用本仓库
-  那个 `tools` release**——供应链少一个自建环节。打包脚本下的是**归档**，进产物前强制校验
-  `scripts/ffmpeg-checksums.txt` 里那个归档的 sha256（不匹配直接失败），再只解出需要的 ffmpeg。
-  换 ffmpeg 只改清单里的 `base-url`（tag）一行，再跑
+- ffmpeg 来自独立的精简构建仓库 `eclipse005/oneasr-ffmpeg` 的版本化 tag（现钉 `7.1.2-lite`，
+  纯 LGPL、按需裁剪静态编译），**不再用本仓库那个 `tools` release**。打包脚本下的是**归档**，
+  进产物前强制校验 `scripts/ffmpeg-checksums.txt` 里那个归档的 sha256（不匹配直接失败），
+  再只解出需要的 ffmpeg。换 ffmpeg 只改清单里的 `base-url`（tag）一行，再跑
   `python3 scripts/verify-ffmpeg-manifest.py --print-manifest` 更新哈希，**不要**改脚本里的 URL。
   为什么钉 tag 之外还要钉哈希：GitHub 的 release 资产默认仍可被重传，信任锚点是内容不是 URL
 - 老的 `tools` release **留在原地别删**：≤v1.1.0 的打包脚本指向它，删掉历史版本就没法重新打包了。
@@ -204,8 +204,6 @@ CI 只在 `push: master` 与 PR 上跑，直接提交到 `master` 同样会拿�
   首次装载实测 1051 s vs 4.7–5.6 s。两枚 DLL 必须与 exe **同层**。换版本只改清单的 `base-url`
   （NuGet 版本号）并跑 `python3 scripts/verify-dxc-manifest.py --print-manifest` 更新哈希；
   **别跟随 `-preview` 版本**
-- 已知待办：这批 ffmpeg 的 configure 行带 `--enable-nonfree`，FFmpeg 官方 LICENSE.md 写明这样的
-  产物不可再分发。换 LGPL 构建**只动清单一个文件**（base-url + 哈希），不用改打包脚本
 - `scripts/pack-release.ps1` 必须带 UTF-8 BOM：Windows PowerShell 5.1 没有 BOM 时按 ANSI 代码页
   读文件，中文**字符串**会被误解码并可能凭空多出一个引号把脚本解析搞崩（`release.yml` 用 pwsh，
   所以这个坑只在本地显形）。`.gitattributes` 里已登记，别把 BOM 去掉

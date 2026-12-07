@@ -5,20 +5,17 @@
 #
 # 注意：base-url 那一行必须独占一行、后面不能再跟任何文字。
 # 打包脚本过去用 `awk '$1=="#" && $2=="base-url" {print $3}'` 取值，会把
-# 任何以「# base-url …」开头的**说明文字**也当成指令，于是把散文当成了 URL，
+# 任何以「# base-url …」开头的**说明文字**也当成指令，把散文当成了 URL，
 # 表现为 `curl: (3) URL using bad/illegal format`。现在两个脚本都要求整行
 # 匹配 `# base-url <https://…>`，多一个字符就报错而不是悄悄取错。
 #
-# base-url https://github.com/Tyrrrz/FFmpegBin/releases/download/7.1.2
+# base-url https://github.com/eclipse005/oneasr-ffmpeg/releases/download/7.1.2-lite
 #
-# 来源是上游 `Tyrrrz/FFmpegBin` 的**版本化 tag**（tag 名 = ffmpeg 版本号），不是
-# 本仓库的 release：我们不自己托管 ffmpeg，打包时直接下上游归档、解压出需要的
-# 那枚可执行文件。这样"我们自己仓库里那个可以被重传的 `tools` release"从此不再
-# 参与构建，供应链少一个自建环节。
-#
-# 上游不用自己发 release 的原因：FFmpeg 官方只发布源码，预编译二进制都由第三方
-# 提供，FFmpegBin 是其中被广泛使用的一家。固定它的**版本化 tag**（而不是 latest）
-# 是为了让历史版本可以原样重新打包——浮动 tag 会被删掉重建。
+# 来源是本项目的精简 FFmpeg 构建仓库 `eclipse005/oneasr-ffmpeg` 的**版本化 tag**
+# （纯 LGPL、按需裁剪静态编译，只含探测时长与音频转 16 kHz 单声道 WAV 所需组件），
+# 而不是本仓库的 release：打包时直接下该 release 归档、解压出需要的那枚可执行文件。
+# 固定版本化 tag（而不是 latest）是为了让历史版本可以原样重新打包 —— 浮动 tag
+# 随时可能被删掉重建。
 #
 # 为什么固定 tag 之外还要钉哈希：GitHub 的 release 资产默认仍可被重新上传
 # （`immutable` 当前为 false），所以真正的信任锚点是**内容**而不是 URL。
@@ -34,18 +31,15 @@
 # 换 ffmpeg 版本的做法：改上面这行 base-url 里的 tag，再跑
 # `python3 scripts/verify-ffmpeg-manifest.py --print-manifest` 重写下面的哈希。
 #
-# ffmpeg 版本：7.1.2（静态构建，随产物分发）
-# 哈希取自 GitHub API（repos/Tyrrrz/FFmpegBin/releases/tags/7.1.2 → assets[].digest），
-# 2026-09-27 核对。
-#
-# 已知待办：这批构建的 configure 行带 `--enable-nonfree`，而 FFmpeg 官方 LICENSE.md
-# 写明带该参数编出的产物不可再分发。换 LGPL 构建只动这一个文件（base-url + 哈希），
-# 不需要改打包脚本。
+# ffmpeg 版本：7.1.2-lite（纯 LGPL 精简静态构建，随产物分发）
+# 哈希取自 GitHub API（repos/eclipse005/oneasr-ffmpeg/releases/tags/7.1.2-lite → assets[].digest），
+# 2026-12-07 核对。
 #
 # 格式与 `sha256sum` 兼容：<sha256>  <资产名>（两个空格）；`#` 起头为注释，
 # 其中 `# base-url <URL>` 是**机器可读**的来源声明（不带冒号，方便 awk/sed 取第 3 列）。
-4b2925fb9ca729002f6fa67a320e4e462e63bd01034504863ebc7e572688b855  ffmpeg-windows-x64.zip
-be36c8afd5d60e5765f4582f513fda4f0d2e5081661d50002a9fa4506e2dbd47  ffmpeg-linux-x64.zip
-fd02fde00b3b07e2c60ae0a8fdab852ccfb67402c2c96227a131a5e6315f1e85  ffmpeg-linux-arm64.zip
-d9a2b27a5130c02958c6e0c027aa30fe63867eb3e4fbb0be117b0d90da213be0  ffmpeg-osx-x64.zip
-23e59259e4825bebd58547dc740fa01c61dc9f2ab10b8970530151a460f9dc92  ffmpeg-osx-arm64.zip
+# 下面这段由 scripts/verify-ffmpeg-manifest.py --print-manifest 生成，请勿手改哈希。
+e6b2cc85944f7a71f76cabd8c03f95c1a69602633217109ee961bd6afd498bd6  ffmpeg-windows-x64.zip
+20a7d55ac9b818757010d4765bfc981c057714fbc7f14fee269810c9aa98dafc  ffmpeg-linux-x64.zip
+e0d79bca5917dc7b7a61bdb1a390640bb199a5d460b6720fc210276f98a485e4  ffmpeg-linux-arm64.zip
+b0b17f8d392a3ffec768501187746b4baaf6303b10dbf743270478f93b08cc97  ffmpeg-osx-x64.zip
+e611c749d4abafbfe242f60c6504fbf01aeaf0d97ae632554d0f29abde3bd7a6  ffmpeg-osx-arm64.zip
