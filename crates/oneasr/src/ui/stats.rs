@@ -997,7 +997,7 @@ fn trend_card(
         }
 
         let plot = plot.child(once_in(
-            trend_bars(&days, ink, cx),
+            trend_bars(&days, ink, animate, cx),
             ElementId::Name("stats-trend-bars".into()),
             motion::enter_when(motion::DUR_LAYER, animate),
         ));
@@ -1054,7 +1054,12 @@ fn trend_card(
         .child(body)
 }
 
-fn trend_bars(days: &[(String, f64)], ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
+fn trend_bars(
+    days: &[(String, f64)],
+    ink: &Ink,
+    animate: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
     const FULL_SECS: f64 = 3600.0;
     const PLOT_H: f32 = 120.0;
     let mut bars = div()
@@ -1072,6 +1077,7 @@ fn trend_bars(days: &[(String, f64)], ink: &Ink, cx: &mut Context<OneAsrApp>) ->
         };
 
         let label = i18n::stats_point(short_day(day), &human_secs(*secs));
+        // 非零柱从 2px 基线向上长；为零的柱保持 2px，只做静态淡入。
         let bar = div()
             .id(ElementId::Name(format!("trend-{day}").into()))
             .role(Role::Label)
@@ -1088,6 +1094,16 @@ fn trend_bars(days: &[(String, f64)], ink: &Ink, cx: &mut Context<OneAsrApp>) ->
             bar.hover(|s| s.bg(ink.accent_fg))
         } else {
             bar
+        };
+        let bar = if *secs > 0.0 {
+            bar.with_animation(
+                ElementId::Name(format!("trend-grow-{day}").into()),
+                motion::enter_when(motion::DUR_LAYER, animate),
+                move |this, p| this.h(px(2.0 + (height - 2.0) * p)),
+            )
+            .into_any_element()
+        } else {
+            bar.into_any_element()
         };
 
         let slot = div()
@@ -1391,6 +1407,16 @@ fn column_chart(
             bar.hover(|s| s.bg(ink.accent_fg))
         } else {
             bar
+        };
+        let bar = if *secs > 0.0 {
+            bar.with_animation(
+                ElementId::Name(format!("{id}-grow-{key}").into()),
+                motion::enter_when(motion::DUR_LAYER, animate),
+                move |this, p| this.h(px(2.0 + (height - 2.0) * p)),
+            )
+            .into_any_element()
+        } else {
+            bar.into_any_element()
         };
         let slot = div()
             .id(ElementId::Name(format!("{id}-slot-{key}").into()))

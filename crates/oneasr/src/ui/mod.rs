@@ -6,7 +6,7 @@ use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::design::tokens::{fs, layout, radius, space};
-use crate::design::{Ink, ink};
+use crate::design::{Ink, ink, motion};
 use crate::i18n::{L, t};
 
 pub mod btn;
@@ -334,7 +334,7 @@ impl Render for OneAsrApp {
                     .min_h_0()
                     .w_full()
                     .flex()
-                    .child(chrome::sidebar(self, cx))
+                    .child(chrome::sidebar(self, window, cx))
                     .child(self.canvas(window, cx)),
             )
             .child(chrome::status_bar(window, self, cx))
@@ -437,11 +437,32 @@ impl OneAsrApp {
                     .flex_col()
                     .child(content);
 
-                if matches!(self.screen, Screen::Queue) {
+                let content = if matches!(self.screen, Screen::Queue) {
                     content.into_any_element()
                 } else {
                     content.px(px(gutter)).pb(px(gutter)).into_any_element()
-                }
+                };
+
+                // 切屏只做一次 5px 落位 + 淡入；`relative().top` 不进入 Taffy 布局流，
+                // 静止（p = 1）与关动效时 top 为 0，既不改几何也不占空闲帧。
+                // 动画包在 Div 上，AnyElement 没有 Styled 接口。
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .with_animation(
+                        ElementId::Name(format!("screen-enter-{}", self.screen.nav_id()).into()),
+                        motion::enter(motion::DUR_MICRO),
+                        |this, p| {
+                            this.opacity(0.65 + 0.35 * p)
+                                .relative()
+                                .top(px((1.0 - p) * 5.0))
+                        },
+                    )
+                    .child(content)
+                    .into_any_element()
             })
     }
 

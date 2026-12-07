@@ -1252,10 +1252,11 @@ mod tests {
             "静止时选中块必须正好盖住选中的那一格，偏差 {settled:?}"
         );
 
-        // ① 滑动：点「后端」的 CPU。取很早的一段（t = 1/40），任何 ease-out 在这个
-        // 位置都还没走到第二格，所以「严格落在第一格与第二格之间」只可能来自插值。
+        // ① 滑动：点「后端」的 CPU。取弹簧刚开始运动的一段（60ms）：已经离开第一格，
+        // 但还没到第二格，所以「严格落在第一格与第二格之间」只可能来自弹簧插值。
+        // 时长由 SPRING_SNAPPY 的物理参数决定，不再是 DUR_POPOVER 的一小段。
         click_cell(handle, cx, "backend-2");
-        executor.advance_clock(crate::design::motion::DUR_POPOVER / 40);
+        executor.advance_clock(std::time::Duration::from_millis(60));
         let mid = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
@@ -1265,15 +1266,16 @@ mod tests {
                 (first, second, thumb)
             })
             .expect("render mid-slide");
+        let progress = (mid.2 - mid.0) / (mid.1 - mid.0);
         assert!(
-            mid.2 > mid.0 + 0.5 && mid.2 < mid.1 - 0.5,
-            "补间半途选中块必须落在第一格与第二格之间，实际 (格0, 格1, 块) = {mid:?}"
+            progress > 0.75 && progress < 0.99,
+            "60ms 处应走到 SPRING_SNAPPY 的 75%–99%，实际 {progress:.3}，位置 {mid:?}"
         );
 
-        // 补间走完（`DUR_POPOVER`）之后必须停在新那一格上。时钟只能在窗口之外推进：
+        // 弹簧落定之后必须停在新那一格上。时钟只能在窗口之外推进：
         // 应用自己有一个 100 ms 的泵任务，推进时钟会同步跑到它，
         // 那时再借 `App` 会撞上 `update_window` 已经持有的可变借用。
-        executor.advance_clock(crate::design::motion::DUR_POPOVER * 2);
+        executor.advance_clock(std::time::Duration::from_secs(1));
         let moved = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);

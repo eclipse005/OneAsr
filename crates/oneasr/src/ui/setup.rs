@@ -22,7 +22,7 @@ use oneasr_core::{ModelId, ModelKind};
 
 use crate::app::{DirTarget, Notice, NoticeKind, OneAsrApp};
 use crate::design::tokens::{fs, radius, size, space};
-use crate::design::{Ink, ink};
+use crate::design::{Ink, ink, motion};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
@@ -199,7 +199,7 @@ impl SetupState {
 
 pub(crate) fn render(
     app: &OneAsrApp,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let ink = ink(cx);
@@ -207,6 +207,7 @@ pub(crate) fn render(
         return div().into_any_element();
     };
     let step = setup.step;
+    let step_id = format!("setup-step-{step:?}");
 
     // 进度只画一遍：底部那 6 个点已经说了「第几步 / 共几步」，这里再写一次
     // 「第 X 步，共 N 步」就是同一句话两遍，而且把正文标题挤得更小。
@@ -247,14 +248,22 @@ pub(crate) fn render(
                         .flex()
                         .flex_col()
                         .items_center()
-                        .child(match step {
-                            SetupStep::Language => language_step(app, cx),
-                            SetupStep::Formats => formats_step(app, cx),
-                            SetupStep::AsrModel => asr_step(app, cx),
-                            SetupStep::AlignerModel => aligner_step(app, cx),
-                            SetupStep::Download => download_step(app, cx),
-                            SetupStep::Done => done_step(app, cx),
-                        }),
+                        .child(
+                            div()
+                                .with_animation(
+                                    ElementId::Name(step_id.clone().into()),
+                                    motion::enter(motion::DUR_POPOVER),
+                                    |this, p| this.opacity(p).relative().top(px((1.0 - p) * 8.0)),
+                                )
+                                .child(match step {
+                                    SetupStep::Language => language_step(app, cx),
+                                    SetupStep::Formats => formats_step(app, cx),
+                                    SetupStep::AsrModel => asr_step(app, cx),
+                                    SetupStep::AlignerModel => aligner_step(app, cx),
+                                    SetupStep::Download => download_step(app, cx),
+                                    SetupStep::Done => done_step(app, cx),
+                                }),
+                        ),
                 ),
         );
 
@@ -288,7 +297,7 @@ pub(crate) fn render(
         root = root.child(notice_bar(notice, app.ui_lang(), &ink));
     }
     root.child(body)
-        .child(footer(app, step, &ink, cx))
+        .child(footer(app, step, &ink, window, cx))
         .into_any_element()
 }
 
@@ -323,7 +332,13 @@ fn notice_bar(notice: &Notice, lang: oneasr_core::i18n::UiLang, ink: &Ink) -> Di
         )
 }
 
-fn footer(app: &OneAsrApp, step: SetupStep, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
+fn footer(
+    app: &OneAsrApp,
+    step: SetupStep,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
     let needs_aligner = app.setup.as_ref().is_none_or(SetupState::needs_aligner);
     let visible = app
         .setup
@@ -349,21 +364,46 @@ fn footer(app: &OneAsrApp, step: SetupStep, ink: &Ink, cx: &mut Context<OneAsrAp
                 .into_any_element()
         };
 
-    let dots = div()
-        .flex()
-        .items_center()
-        .gap(px(space::S2))
-        .children((0..visible.len()).map(|ix| {
+    // 步骤胶囊的宽度是唯一的动画几何：弹簧只改宽度，6 ↔ 22 px；
+    // 每个点各自一根弹簧，切步时按当前值 + 速度续接，静止后不排帧。
+    let now = cx.background_executor().now();
+    let mut pill_running = false;
+    let mut dots = div().flex().items_center().gap(px(space::S2));
+    for ix in 0..visible.len() {
+        let target = if ix == current_ix { 22.0 } else { 6.0 };
+        let state = window.use_keyed_state(
+            ElementId::Name(format!("setup-step-pill-{ix}").into()),
+            cx,
+            |_, _| {
+                motion::Spring::new(
+                    if ix == current_ix { 22.0 } else { 6.0 },
+                    now,
+                    motion::SPRING_SNAPPY,
+                )
+            },
+        );
+        if (state.read(cx).value(now) - target).abs() > 5e-4
+            || state.read(cx).velocity(now).abs() > 5e-3
+        {
+            state.update(cx, |spring, _| spring.retarget(target, now));
+        }
+        let width = state.read(cx).value(now);
+        pill_running |= state.read(cx).is_running(now);
+        dots = dots.child(
             div()
-                .w(px(if ix == current_ix { 20.0 } else { 6.0 }))
+                .w(px(width))
                 .h(px(6.0))
                 .rounded(px(3.0))
                 .bg(if ix == current_ix {
                     ink.accent
                 } else {
                     ink.border
-                })
-        }));
+                }),
+        );
+    }
+    if pill_running {
+        window.request_animation_frame();
+    }
 
     let right = match step {
         SetupStep::Language | SetupStep::Formats => btn::primary("setup-next")

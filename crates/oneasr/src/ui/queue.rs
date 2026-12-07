@@ -977,7 +977,14 @@ fn row(
                 .justify_center()
                 .rounded(px(radius::CONTROL))
                 .bg(ink.raised)
-                .child(Icon::new(icon).small().text_color(ink.muted)),
+                .child(if task.status == TaskStatus::Processing {
+                    processing_equalizer(&task.id, &ink)
+                } else {
+                    Icon::new(icon)
+                        .small()
+                        .text_color(ink.muted)
+                        .into_any_element()
+                }),
         )
         .child(
             div()
@@ -1182,6 +1189,37 @@ fn status_label(status: TaskStatus) -> &'static str {
     }
 }
 
+/// 运行中的三柱头像：柱高用正弦呼吸，三根柱相位错开；绝对定位在图标格里，
+/// 不改 40×40 的布局，也不盖住行的点击/焦点路径。
+fn processing_equalizer(id: &str, ink: &Ink) -> AnyElement {
+    let mut bars = div()
+        .relative()
+        .w(px(18.0))
+        .h(px(16.0))
+        .flex()
+        .items_end()
+        .justify_center()
+        .gap(px(3.0));
+    for (ix, phase) in [0.0_f32, 1.0 / 3.0, 2.0 / 3.0].into_iter().enumerate() {
+        bars = bars.child(
+            div()
+                .id(ElementId::Name(format!("row-eq-{id}-{ix}").into()))
+                .w(px(2.5))
+                .rounded(px(2.0))
+                .bg(ink.accent)
+                .with_animation(
+                    ElementId::Name(format!("row-eq-pulse-{id}-{ix}").into()),
+                    motion::pulse(),
+                    move |this, p| {
+                        let wave = 0.5 - 0.5 * (std::f32::consts::TAU * (p + phase)).cos();
+                        this.h(px(5.0 + 9.0 * wave))
+                    },
+                ),
+        );
+    }
+    bars.into_any_element()
+}
+
 fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let state = task.status;
@@ -1209,13 +1247,25 @@ fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElem
             .hover(|style| style.text_color(ink.fg));
     }
 
+    let dot_el = div().size(px(6.0)).rounded_full().bg(dot);
+    let dot_el = if state == TaskStatus::Processing {
+        dot_el
+            .with_animation(
+                ElementId::Name(format!("row-status-pulse-{}", task.id).into()),
+                motion::pulse(),
+                |this, p| this.opacity(0.45 + 0.55 * p),
+            )
+            .into_any_element()
+    } else {
+        dot_el.into_any_element()
+    };
     let content = div()
         .flex_shrink_0()
         .flex()
         .items_center()
         .gap(px(space::S1))
         .overflow_hidden()
-        .child(div().size(px(6.0)).rounded_full().bg(dot))
+        .child(dot_el)
         .child(label)
         .into_any_element();
 

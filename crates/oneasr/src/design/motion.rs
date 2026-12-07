@@ -29,6 +29,18 @@ pub const EASE_OUT: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);
 /// 让人读完最后一眼再消失。
 pub const EASE_IN: (f32, f32, f32, f32) = (0.32, 0.0, 0.67, 0.0);
 
+/// 选中块 / 导航魔法药丸：快、短、几乎不回弹。
+pub const SPRING_SNAPPY: (f32, f32, f32) = (520.0, 36.0, 1.0);
+
+/// 图例数值与连续进度：比选中块柔一点，但仍在半秒内落定。
+/// 三档预设都留在同一个出处；当前 UI 只接了 SNAPPY，另外两档供后续接线复用。
+#[allow(dead_code)]
+pub const SPRING_FLUID: (f32, f32, f32) = (340.0, 30.0, 1.0);
+
+/// 低频状态指示：慢一些，读起来像呼吸而不是弹跳。
+#[allow(dead_code)]
+pub const SPRING_GENTLE: (f32, f32, f32) = (220.0, 28.0, 1.0);
+
 // 生效中的「减少动态效果」。
 //
 // 存线程局部状态而不是 gpui Global：`enter` / `enter_after` / `Tween` / `Presence`
@@ -106,6 +118,128 @@ fn cubic(p1: f32, p2: f32, u: f32) -> f32 {
 pub fn enter(duration: Duration) -> gpui_kit::Animation {
     gpui_kit::Animation::new(animation_duration(duration, reduce_motion()))
         .with_easing(move |t| bezier(EASE_OUT, t))
+}
+
+/// 活跃任务状态灯与声波用的呼吸节拍：1.2s 一个完整 0 → 1 → 0 周期，平稳不频闪。
+///
+/// 周期不进 `DUR_*`：它不是一次「进场/退场」的时长上限，而是持续状态的节拍；
+/// 放进那张表会撞上 300 ms 上限，也会被 `verify-motion.py` 要求逐行对文档。
+const PULSE_PERIOD: Duration = Duration::from_millis(1200);
+
+pub fn pulse() -> gpui_kit::Animation {
+    if reduce_motion() {
+        // GPUI 对 `repeat()` 的动画在 reduce motion 下给的是起点 0；
+        // 这里换成静态中点，呼吸灯在关掉动效后仍是可见的中间亮度，且不排帧。
+        gpui_kit::Animation::new(instant()).with_easing(|_| 0.5)
+    } else {
+        gpui_kit::Animation::new(PULSE_PERIOD)
+            .with_easing(|t| 0.5 - 0.5 * (std::f32::consts::TAU * t).cos())
+            .repeat()
+    }
+}
+
+/// 解析（closed-form）阻尼谐振子。
+///
+/// 直接求欠阻尼 / 临界阻尼 / 过阻尼三段的解析解，不做逐帧数值积分：
+/// 采样时刻由调用方给，帧率变化不改变轨迹，也不会积累积分漂移。
+/// `retarget` 会先采当前位置**与速度**，从 `(pos, vel)` 起步，所以半途打断
+/// 会顺着原来的动量继续，而不是从旧端点重新弹一次。
+#[derive(Debug, Clone, Copy)]
+pub struct Spring {
+    from: f32,
+    velocity: f32,
+    to: f32,
+    start: Instant,
+    params: (f32, f32, f32),
+}
+
+impl Spring {
+    pub fn new(value: f32, now: Instant, params: (f32, f32, f32)) -> Self {
+        Self {
+            from: value,
+            velocity: 0.0,
+            to: value,
+            start: now,
+            params,
+        }
+    }
+
+    /// 从当前采样值**和速度**续接，朝新目标运动。
+    pub fn retarget(&mut self, to: f32, now: Instant) {
+        let (position, velocity) = self.sample(now);
+        self.from = position;
+        self.velocity = velocity;
+        self.to = to;
+        self.start = now;
+    }
+
+    pub fn value(&self, now: Instant) -> f32 {
+        if reduce_motion() || self.is_settled_now(now) {
+            return self.to;
+        }
+        self.sample(now).0
+    }
+
+    pub fn velocity(&self, now: Instant) -> f32 {
+        if reduce_motion() || self.is_settled_now(now) {
+            return 0.0;
+        }
+        self.sample(now).1
+    }
+
+    /// 只有还在运动时调用方才请求下一帧：静止 / 关动效时一帧都不排。
+    pub fn is_running(&self, now: Instant) -> bool {
+        !reduce_motion() && !self.is_settled_now(now)
+    }
+
+    fn is_settled_now(&self, now: Instant) -> bool {
+        let (position, velocity) = self.sample(now);
+        (position - self.to).abs() < 5e-4 && velocity.abs() < 5e-3
+    }
+
+    /// 位移 `x(0) = from - to`，初速 `v(0) = velocity`，按 `m x'' + c x' + k x = 0`
+    /// 的解析解推进到 `now`；返回 `(位置, 速度)`。
+    fn sample(&self, now: Instant) -> (f32, f32) {
+        let (stiffness, damping, mass) = self.params;
+        let omega = (stiffness / mass).max(f32::EPSILON).sqrt();
+        let zeta = damping / (2.0 * (stiffness * mass).max(f32::EPSILON).sqrt());
+        let t = now.saturating_duration_since(self.start).as_secs_f32();
+        let x0 = self.from - self.to;
+        let v0 = self.velocity;
+
+        // ωt 太大时余弦的参数会失去精度；确定已经落定后直接给终值。
+        if omega * t > 32.0 {
+            return (self.to, 0.0);
+        }
+
+        if zeta < 1.0 - 1e-4 {
+            let decay = (-zeta * omega * t).exp();
+            let wd = omega * (1.0 - zeta * zeta).sqrt();
+            let (sin, cos) = (wd * t).sin_cos();
+            let a = x0;
+            let b = (v0 + zeta * omega * x0) / wd;
+            let position = decay * (a * cos + b * sin);
+            let velocity =
+                decay * ((-zeta * omega) * (a * cos + b * sin) - a * wd * sin + b * wd * cos);
+            (self.to + position, velocity)
+        } else if zeta > 1.0 + 1e-4 {
+            let root = (zeta * zeta - 1.0).sqrt();
+            let r1 = -omega * (zeta - root);
+            let r2 = -omega * (zeta + root);
+            let b = (v0 - r1 * x0) / (r2 - r1);
+            let a = x0 - b;
+            let e1 = (r1 * t).exp();
+            let e2 = (r2 * t).exp();
+            (self.to + a * e1 + b * e2, a * r1 * e1 + b * r2 * e2)
+        } else {
+            let decay = (-omega * t).exp();
+            let b = v0 + omega * x0;
+            (
+                self.to + decay * (x0 + b * t),
+                decay * (b - omega * (x0 + b * t)),
+            )
+        }
+    }
 }
 
 /// 可打断的数值补间：每次收到新目标都从当前采样值继续，时长和曲线统一取这里的
@@ -308,6 +442,10 @@ pub fn enter_after_when(duration: Duration, delay: Duration, animate: bool) -> g
 mod tests {
     use super::*;
 
+    /// 临界 / 过阻尼单独用参数索引，三档预设的轨迹由 `sample` 自己负责。
+    const CRITICAL: (f32, f32, f32) = (400.0, 40.0, 1.0);
+    const OVERDAMPED: (f32, f32, f32) = (400.0, 80.0, 1.0);
+
     /// 动效开关已是线程局部，并行用例不会再互相覆盖；这把锁留着，
     /// 让碰时间线或开关的用例在同一时刻只有一个在跑，失败时更好读。
     fn motion_test_guard() -> std::sync::MutexGuard<'static, ()> {
@@ -325,6 +463,116 @@ mod tests {
         ("DUR_LAYER", DUR_LAYER),
         ("DUR_EXIT", DUR_EXIT),
     ];
+
+    #[test]
+    fn spring_settles_to_target_and_stops_running() {
+        let _guard = motion_test_guard();
+        force_reduce_motion(false);
+        let start = Instant::now();
+
+        for params in [
+            SPRING_SNAPPY,
+            SPRING_FLUID,
+            SPRING_GENTLE,
+            CRITICAL,
+            OVERDAMPED,
+        ] {
+            let mut spring = Spring::new(0.0, start, params);
+            spring.retarget(10.0, start);
+            assert!(
+                spring.value(start).abs() < 1e-3,
+                "spring 从当前值起步：{}",
+                spring.value(start)
+            );
+
+            let mut previous = 0.0;
+            let mut moved_forward = false;
+            for i in 1..=200 {
+                let now = start + Duration::from_millis(i * 5);
+                let value = spring.value(now);
+                assert!(
+                    value.is_finite(),
+                    "解析解不能产生 NaN/Inf：{params:?} t={}ms",
+                    i * 5
+                );
+                if value > previous + 0.1 {
+                    moved_forward = true;
+                }
+                // 回弹幅度很小，5ms 采样不该出现大幅倒退。
+                assert!(
+                    value >= previous - 3.0,
+                    "轨迹不该突跳：{params:?} {previous} → {value}"
+                );
+                previous = value;
+            }
+            assert!(moved_forward, "spring 必须真的朝目标走：{params:?}");
+
+            let done = start + Duration::from_secs(2);
+            assert!((spring.value(done) - 10.0).abs() < 5e-4);
+            assert_eq!(spring.velocity(done), 0.0);
+            assert!(!spring.is_running(done), "落定后不能请求下一帧");
+        }
+        force_reduce_motion(false);
+    }
+
+    #[test]
+    fn spring_preserves_velocity_on_midflight_retarget() {
+        let _guard = motion_test_guard();
+        force_reduce_motion(false);
+        let start = Instant::now();
+        let mut spring = Spring::new(0.0, start, SPRING_SNAPPY);
+        spring.retarget(10.0, start);
+
+        let mid = start + Duration::from_millis(60);
+        let sampled = spring.value(mid);
+        let momentum = spring.velocity(mid);
+        assert!(momentum > 0.0, "中途必须还在朝目标运动：{momentum}");
+        spring.retarget(10.0, mid);
+        assert!(
+            (spring.value(mid) - sampled).abs() < 1e-4,
+            "打断瞬间位置不能跳"
+        );
+        // 关键：同目标 retarget 后仍带着原速度；从位置重算（v=0）则不会。
+        let shortly_after = mid + Duration::from_millis(8);
+        let continuity = spring.value(shortly_after);
+        let mut restarted = Spring::new(sampled, mid, SPRING_SNAPPY);
+        restarted.retarget(10.0, mid);
+        let dropped = restarted.value(shortly_after);
+        assert!(
+            continuity > dropped + 0.01,
+            "速度必须保留：连续 {continuity}，丢弃速度 {dropped}"
+        );
+        force_reduce_motion(false);
+    }
+
+    #[test]
+    fn spring_snaps_instantly_when_reduce_motion_is_on() {
+        let _guard = motion_test_guard();
+        let start = Instant::now();
+        let mut spring = Spring::new(0.0, start, SPRING_SNAPPY);
+        spring.retarget(10.0, start);
+        force_reduce_motion(true);
+        assert_eq!(spring.value(start), 10.0);
+        assert_eq!(spring.velocity(start), 0.0);
+        assert!(!spring.is_running(start));
+
+        force_reduce_motion(false);
+        // 半途关掉动效：当下就落到终值，不再排帧。
+        let mid = start + Duration::from_millis(20);
+        assert!(spring.is_running(mid));
+        force_reduce_motion(true);
+        assert_eq!(spring.value(mid), 10.0);
+        assert!(!spring.is_running(mid));
+
+        assert!(pulse().oneshot, "关动效后 pulse 不循环");
+        assert_eq!((pulse().easing)(0.0), 0.5, "静态灯保持中点亮度");
+        force_reduce_motion(false);
+        assert!(!pulse().oneshot, "开动效时 pulse 循环");
+        let easing = pulse().easing;
+        assert!((easing(0.0)).abs() < 1e-3);
+        assert!((easing(0.5) - 1.0).abs() < 1e-3);
+        assert!((easing(1.0)).abs() < 1e-3);
+    }
 
     #[test]
     fn ui_durations_stay_under_the_cap() {

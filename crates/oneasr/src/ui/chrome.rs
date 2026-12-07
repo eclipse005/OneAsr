@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -88,7 +89,7 @@ fn product_mark(ink: &Ink) -> Div {
         )
 }
 
-pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
+pub fn sidebar(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> Div {
     let ink = ink(cx);
     const TOP: &[Screen] = &[
         Screen::Queue,
@@ -98,23 +99,17 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         Screen::History,
     ];
     const BOTTOM: &[Screen] = &[Screen::Models, Screen::Settings, Screen::Guide];
-
-    let mut top_col = div().flex().flex_col().px(px(space::S2)).pt(px(space::S3));
-    for screen in TOP {
-        top_col = top_col.child(nav_item(app, *screen, cx));
-    }
-
-    let mut bottom_col = div()
-        .flex()
-        .flex_col()
+    let top_active = TOP.iter().position(|s| *s == app.screen);
+    let bottom_active = BOTTOM.iter().position(|s| *s == app.screen);
+    let top_col = nav_group("top", TOP, top_active, app, window, cx)
+        .px(px(space::S2))
+        .pt(px(space::S3));
+    let bottom_col = nav_group("bottom", BOTTOM, bottom_active, app, window, cx)
         .px(px(space::S2))
         .pt(px(space::S3))
         .mt(px(space::S2))
         .border_t_1()
         .border_color(ink.border);
-    for screen in BOTTOM {
-        bottom_col = bottom_col.child(nav_item(app, *screen, cx));
-    }
 
     // 只按真正显示的导航项算宽度，隐藏的页面不该撑宽侧栏。
     let labels: Vec<&str> = TOP
@@ -137,6 +132,129 @@ pub fn sidebar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         .child(div().h(px(space::S3)))
 }
 
+/// 导航行的 `(y, height)`；由 `on_children_prepainted` 量出，只作为药丸插值输入。
+type NavRow = (f32, f32);
+
+/// 一组导航项的跨帧几何与弹簧状态：与 `segmented.rs` 同构，
+/// 测量结果跨帧持久，静止时不排帧，只在滑行或几何变化时补帧。
+struct NavGroupState {
+    rows: Rc<RefCell<Vec<NavRow>>>,
+    pos: motion::Spring,
+    selected: Option<usize>,
+}
+
+/// 魔法药丸在相邻两项之间纵向插值；坐标系是所在 nav 组容器的内缘。
+pub(crate) fn nav_pill_rect(rows: &[(f32, f32)], origin_y: f32, pos: f32) -> Option<(f32, f32)> {
+    let last = rows.len().checked_sub(1)?;
+    let pos = pos.clamp(0.0, last as f32);
+    let ix = pos.floor() as usize;
+    let t = pos - ix as f32;
+    let (from_y, from_h) = *rows.get(ix)?;
+    let (to_y, to_h) = *rows.get(ix + 1).unwrap_or(&(from_y, from_h));
+    let y = from_y - origin_y;
+    let h = from_h;
+    let to_y = to_y - origin_y;
+    Some((y + (to_y - y) * t, h + (to_h - h) * t))
+}
+
+/// 渲染一组导航项与它的滑移选中胶囊：
+/// 胶囊画在文字/图标**之下**（先挂 `pill`，后挂 `rows_col`），`on_children_prepainted`
+/// 只挂在 `rows_col` 上，因此测量结果里只有导航行、不含胶囊自身。
+fn nav_group(
+    key: &'static str,
+    screens: &[Screen],
+    active: Option<usize>,
+    app: &OneAsrApp,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
+    let now = cx.background_executor().now();
+    let ink = ink(cx);
+    let state = window.use_keyed_state(
+        ElementId::Name(format!("nav-group-state-{key}").into()),
+        cx,
+        |_, _| NavGroupState {
+            rows: Rc::new(RefCell::new(Vec::new())),
+            pos: motion::Spring::new(active.unwrap_or(0) as f32, now, motion::SPRING_SNAPPY),
+            selected: active,
+        },
+    );
+
+    if state.read(cx).selected != active {
+        state.update(cx, |state, _| {
+            match (state.selected, active) {
+                (Some(_), Some(next)) => state.pos.retarget(next as f32, now),
+                (None, Some(next)) => {
+                    state.pos = motion::Spring::new(next as f32, now, motion::SPRING_SNAPPY);
+                }
+                (_, None) => {}
+            }
+            state.selected = active;
+        });
+    }
+
+    let (rows_rc, pos, running) = {
+        let state = state.read(cx);
+        (
+            state.rows.clone(),
+            state.pos.value(now),
+            active.is_some() && state.pos.is_running(now),
+        )
+    };
+    if running {
+        window.request_animation_frame();
+    }
+
+    let pill: Option<AnyElement> = active.and_then(|_| {
+        let rows = rows_rc.borrow();
+        let origin_y = rows.first().map(|r| r.0).unwrap_or(0.0);
+        let (y, height) = nav_pill_rect(&rows, origin_y, pos)?;
+        let anim_id = nav_anim_spec(true, key)?;
+        Some(
+            div()
+                .id(ElementId::Name(format!("nav-magic-pill-{key}").into()))
+                .test_support()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(y))
+                .h(px(height))
+                .rounded(px(radius::CONTROL))
+                .border_1()
+                .border_color(ink.accent.alpha(0.30))
+                .bg(ink.accent_soft)
+                .with_animation(
+                    ElementId::Name(anim_id.into()),
+                    motion::enter(motion::DUR_MICRO),
+                    |this, p| this.opacity(p),
+                )
+                .into_any_element(),
+        )
+    });
+
+    let measured = rows_rc.clone();
+    let mut rows_col = div().flex().flex_col().on_children_prepainted(
+        move |bounds: Vec<Bounds<Pixels>>, window, _| {
+            let next: Vec<NavRow> = bounds
+                .iter()
+                .map(|b| (f32::from(b.origin.y), f32::from(b.size.height)))
+                .collect();
+            if *measured.borrow() != next {
+                *measured.borrow_mut() = next;
+                window.request_animation_frame();
+            }
+        },
+    );
+    for screen in screens {
+        rows_col = rows_col.child(nav_item(app, *screen, cx));
+    }
+
+    div()
+        .flex()
+        .flex_col()
+        .child(div().relative().w_full().children(pill).child(rows_col))
+}
+
 fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let ink = ink(cx);
     let active = app.screen == screen;
@@ -156,7 +274,7 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> imp
         screen.nav_label().to_owned()
     };
 
-    let mut item = div()
+    let item = div()
         .id(ElementId::Name(format!("nav-{}", screen.nav_id()).into()))
         .relative()
         .h(px(size::NAV_ROW))
@@ -182,27 +300,6 @@ fn nav_item(app: &OneAsrApp, screen: Screen, cx: &mut Context<OneAsrApp>) -> imp
             }
         }))
         .gap(px(space::S2));
-
-    // 选中底色是行内单独一层：只有新选中的那一项挂 `with_animation`（未选中项
-    // 不挂，启动时不会整列从 accent_soft 淡回底色），而且它每次切回来都重新挂载、
-    // 从 0 再播一遍。层是绝对定位的叶子，不进全局元素 ID 路径 —— 把动画包在整项
-    // 外面的话，切页换动画 ID 会连带换掉这一项的元素路径，焦点跟着丢。
-    if let Some(anim_id) = nav_anim_spec(active, screen.nav_id()) {
-        item = item.child(
-            div()
-                .absolute()
-                .left(px(-NAV_ROW_BORDER))
-                .top(px(-NAV_ROW_BORDER))
-                .right(px(-NAV_ROW_BORDER))
-                .bottom(px(-NAV_ROW_BORDER))
-                .rounded(px(radius::CONTROL))
-                .with_animation(
-                    ElementId::Name(anim_id.into()),
-                    motion::enter(motion::DUR_MICRO),
-                    move |this, p| this.bg(ink.accent_soft.alpha(p)),
-                ),
-        );
-    }
 
     let item = item
         .child(
@@ -884,7 +981,7 @@ fn engine_row(
 
 #[cfg(test)]
 mod tests {
-    use super::{nav_anim_spec, status_anim_spec};
+    use super::{nav_anim_spec, nav_pill_rect, status_anim_spec};
     use crate::app::Notice;
 
     #[test]
@@ -910,6 +1007,20 @@ mod tests {
             nav_anim_spec(true, "queue").expect("选中项必须播动画"),
             "不同页面各自一个动画 ID"
         );
+    }
+
+    #[test]
+    fn nav_pill_rect_interpolates_down_the_sidebar() {
+        // 每项是 (y, height)：药丸只吃测到的行几何，不改行布局。
+        let rows = [(52.0, 36.0), (94.0, 40.0), (136.0, 36.0)];
+        assert_eq!(nav_pill_rect(&rows, 0.0, 0.0), Some((52.0, 36.0)));
+        assert_eq!(nav_pill_rect(&rows, 0.0, 2.0), Some((136.0, 36.0)));
+        let (y, h) = nav_pill_rect(&rows, 0.0, 0.5).expect("半路应有药丸");
+        assert!((y - 73.0).abs() < 1e-3, "y = {y}");
+        assert!((h - 38.0).abs() < 1e-3, "行高也参与插值，实际 {h}");
+        assert_eq!(nav_pill_rect(&[], 0.0, 1.0), None);
+        assert_eq!(nav_pill_rect(&rows, 50.0, 1.0), Some((44.0, 40.0)));
+        assert_eq!(nav_pill_rect(&rows, 10.0, 2.0), Some((126.0, 36.0)));
     }
 
     #[test]

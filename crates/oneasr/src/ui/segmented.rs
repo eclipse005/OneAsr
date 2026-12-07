@@ -42,8 +42,8 @@ const SEG_INNER_RADIUS: f32 = radius::CONTROL - SEG_INSET - SEG_BORDER;
 struct SegThumbState {
     /// prepaint 量出来的格子几何。第一帧还是空的，量到之后补一帧才画得对。
     cells: Rc<RefCell<Vec<SegCell>>>,
-    /// 选中块的下标位置，可以是小数：目标变了就从当前采样值继续，不从旧端点重来。
-    pos: motion::Tween,
+    /// 选中块的下标位置，可以是小数：目标变了就从当前采样位置与速度继续。
+    pos: motion::Spring,
     selected: usize,
 }
 
@@ -126,7 +126,7 @@ fn segmented_impl(
         cx,
         |_, _| SegThumbState {
             cells: Rc::new(RefCell::new(Vec::new())),
-            pos: motion::Tween::with_duration(selected as f32, now, motion::DUR_POPOVER),
+            pos: motion::Spring::new(selected as f32, now, motion::SPRING_SNAPPY),
             selected,
         },
     );
