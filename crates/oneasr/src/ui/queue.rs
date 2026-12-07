@@ -455,22 +455,8 @@ fn detail_body(
             settings.uses_native_timestamps(),
         ),
     };
-    let align_text = if native_timestamps {
-        format!("{} · {}", asr.label(lang), t(L::MODELS_BADGE_NATIVE_TIMING))
-    } else {
-        align.label(lang).to_owned()
-    };
-    let formats = [
-        (settings.output_srt, "SRT"),
-        (settings.output_txt, "TXT"),
-        (settings.output_vtt, "VTT"),
-        (settings.output_ass, "ASS"),
-        (settings.output_json, "JSON"),
-    ]
-    .into_iter()
-    .filter_map(|(enabled, name)| enabled.then_some(name))
-    .collect::<Vec<_>>()
-    .join(" · ");
+    let stack = crate::ui::model_stack_label(asr, align, native_timestamps, lang);
+    let formats = crate::ui::enabled_formats_label(settings);
     let facts = format!(
         "{} · {} · {}",
         task.size_label(),
@@ -544,28 +530,24 @@ fn detail_body(
                 .text_color(ink.muted)
                 .child(facts),
         )
-        .child(detail_section(
-            t(L::QUEUE_MODEL_STACK),
-            format!("{} · {}", asr.label(lang), align_text),
-            ink,
-        ));
+        .child(crate::ui::kv_text(t(L::QUEUE_MODEL_STACK), stack, ink));
 
     if let Some(message) = failure_message(task) {
         panel = panel.child(error_detail(task, message, &start, ink, cx));
     }
 
     if let Some(group) = task.hotword_group.as_ref() {
-        panel = panel.child(detail_section(t(L::QUEUE_HOTWORDS), group.clone(), ink));
+        panel = panel.child(crate::ui::kv_text(t(L::QUEUE_HOTWORDS), group.clone(), ink));
     }
 
-    panel = panel.child(detail_section(t(L::QUEUE_OUTPUT), formats, ink));
+    panel = panel.child(crate::ui::kv_text(t(L::QUEUE_OUTPUT), formats, ink));
 
     if let Some(file) = output_file {
-        panel = panel.child(detail_section(t(L::QUEUE_OUTPUT_FILE), file, ink));
+        panel = panel.child(crate::ui::kv_text(t(L::QUEUE_OUTPUT_FILE), file, ink));
     }
 
     if total_ms > 0 {
-        panel = panel.child(detail_section_custom(
+        panel = panel.child(crate::ui::kv_section(
             t(L::QUEUE_TIME),
             div()
                 .flex()
@@ -594,7 +576,7 @@ fn detail_body(
             .unwrap_or_else(|| t(L::TASK_RUNNING).to_owned());
         let fraction = app.displayed_fraction(cx);
         let progress_label = label.clone();
-        panel = panel.child(detail_section_custom(
+        panel = panel.child(crate::ui::kv_section(
             t(L::QUEUE_PROGRESS),
             div()
                 .flex()
@@ -655,24 +637,13 @@ fn empty_detail_body(
 ) -> AnyElement {
     let settings = app.settings();
     let lang = oneasr_core::i18n::ui_lang();
-    let asr = settings.selected_asr_id();
-    let align = settings.selected_aligner_id();
-    let align_text = if settings.uses_native_timestamps() {
-        format!("{} · {}", asr.label(lang), t(L::MODELS_BADGE_NATIVE_TIMING))
-    } else {
-        align.label(lang).to_owned()
-    };
-    let formats = [
-        (settings.output_srt, "SRT"),
-        (settings.output_txt, "TXT"),
-        (settings.output_vtt, "VTT"),
-        (settings.output_ass, "ASS"),
-        (settings.output_json, "JSON"),
-    ]
-    .into_iter()
-    .filter_map(|(enabled, name)| enabled.then_some(name))
-    .collect::<Vec<_>>()
-    .join(" · ");
+    let stack = crate::ui::model_stack_label(
+        settings.selected_asr_id(),
+        settings.selected_aligner_id(),
+        settings.uses_native_timestamps(),
+        lang,
+    );
+    let formats = crate::ui::enabled_formats_label(settings);
     panel
         .child(
             div()
@@ -687,48 +658,19 @@ fn empty_detail_body(
                 .text_color(ink.muted)
                 .child(t(L::QUEUE_DETAIL_EMPTY)),
         )
-        .child(detail_section(
-            t(L::QUEUE_MODEL_STACK),
-            format!("{} · {}", asr.label(lang), align_text),
-            ink,
-        ))
-        .child(detail_section(
+        .child(crate::ui::kv_text(t(L::QUEUE_MODEL_STACK), stack, ink))
+        .child(crate::ui::kv_text(
             t(L::QUEUE_LANG),
             i18n::source_language_label(&settings.language, lang),
             ink,
         ))
-        .child(detail_section(t(L::QUEUE_OUTPUT), formats, ink))
-        .child(detail_section(
+        .child(crate::ui::kv_text(t(L::QUEUE_OUTPUT), formats, ink))
+        .child(crate::ui::kv_text(
             t(L::QUEUE_BATCH_SUMMARY),
             app.queue_summary(),
             ink,
         ))
         .into_any_element()
-}
-
-fn detail_section(label: &str, value: String, ink: &Ink) -> Div {
-    detail_section_custom(
-        label,
-        div()
-            .text_size(px(fs::BODY))
-            .text_color(ink.fg)
-            .child(value),
-        ink,
-    )
-}
-
-fn detail_section_custom(label: &str, value: impl IntoElement, ink: &Ink) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(space::S1))
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(label.to_owned()),
-        )
-        .child(value)
 }
 
 fn failure_message(task: &Task) -> Option<&str> {

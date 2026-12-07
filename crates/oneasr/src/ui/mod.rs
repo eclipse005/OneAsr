@@ -31,6 +31,59 @@ pub(crate) fn progress_percent(pct: u32) -> f32 {
     pct.min(100) as f32
 }
 
+pub(crate) fn enabled_formats_label(s: &oneasr_core::settings::Settings) -> String {
+    [
+        (s.output_srt, "SRT"),
+        (s.output_txt, "TXT"),
+        (s.output_vtt, "VTT"),
+        (s.output_ass, "ASS"),
+        (s.output_json, "JSON"),
+    ]
+    .into_iter()
+    .filter_map(|(enabled, name)| enabled.then_some(name))
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
+pub(crate) fn model_stack_label(
+    asr: oneasr_core::ModelId,
+    align: oneasr_core::ModelId,
+    native_timestamps: bool,
+    lang: oneasr_core::i18n::UiLang,
+) -> String {
+    let align_text = if native_timestamps {
+        format!("{} · {}", asr.label(lang), t(L::MODELS_BADGE_NATIVE_TIMING))
+    } else {
+        align.label(lang).to_owned()
+    };
+    format!("{} · {align_text}", asr.label(lang))
+}
+
+pub(crate) fn kv_section(label: &str, value: impl IntoElement, ink: &Ink) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(space::S1))
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .child(label.to_owned()),
+        )
+        .child(value)
+}
+
+pub(crate) fn kv_text(label: &str, value: String, ink: &Ink) -> Div {
+    kv_section(
+        label,
+        div()
+            .text_size(px(fs::BODY))
+            .text_color(ink.fg)
+            .child(value),
+        ink,
+    )
+}
+
 pub(crate) fn page_scroll(
     id: impl Into<ElementId>,
     handle: &ScrollHandle,

@@ -32,27 +32,40 @@ pub(crate) enum SetupStep {
 }
 
 impl SetupStep {
+    fn steps(needs_aligner: bool) -> &'static [Self] {
+        if needs_aligner {
+            &[
+                Self::Language,
+                Self::Formats,
+                Self::AsrModel,
+                Self::AlignerModel,
+                Self::Download,
+                Self::Done,
+            ]
+        } else {
+            &[
+                Self::Language,
+                Self::Formats,
+                Self::AsrModel,
+                Self::Download,
+                Self::Done,
+            ]
+        }
+    }
+
     pub(crate) fn next_for(self, needs_aligner: bool) -> Option<Self> {
-        match self {
-            SetupStep::Language => Some(SetupStep::Formats),
-            SetupStep::Formats => Some(SetupStep::AsrModel),
-            SetupStep::AsrModel if needs_aligner => Some(SetupStep::AlignerModel),
-            SetupStep::AsrModel => Some(SetupStep::Download),
-            SetupStep::AlignerModel => Some(SetupStep::Download),
-            SetupStep::Download => Some(SetupStep::Done),
-            SetupStep::Done => None,
+        let steps = Self::steps(needs_aligner);
+        match steps.iter().position(|s| *s == self) {
+            Some(ix) => steps.get(ix + 1).copied(),
+            None => Some(Self::Download),
         }
     }
 
     pub(crate) fn prev_for(self, needs_aligner: bool) -> Option<Self> {
-        match self {
-            SetupStep::Language => None,
-            SetupStep::Formats => Some(SetupStep::Language),
-            SetupStep::AsrModel => Some(SetupStep::Formats),
-            SetupStep::AlignerModel => Some(SetupStep::AsrModel),
-            SetupStep::Download if needs_aligner => Some(SetupStep::AlignerModel),
-            SetupStep::Download => Some(SetupStep::AsrModel),
-            SetupStep::Done => Some(SetupStep::Download),
+        let steps = Self::steps(needs_aligner);
+        match steps.iter().position(|s| *s == self) {
+            Some(ix) => ix.checked_sub(1).and_then(|p| steps.get(p)).copied(),
+            None => Some(Self::AsrModel),
         }
     }
 
@@ -158,13 +171,7 @@ impl SetupState {
     }
 
     pub(crate) fn visible_steps(&self) -> Vec<SetupStep> {
-        let mut steps = vec![SetupStep::Language, SetupStep::Formats, SetupStep::AsrModel];
-        if self.needs_aligner() {
-            steps.push(SetupStep::AlignerModel);
-        }
-        steps.push(SetupStep::Download);
-        steps.push(SetupStep::Done);
-        steps
+        SetupStep::steps(self.needs_aligner()).to_vec()
     }
 
     pub(crate) fn required_models(&self) -> Vec<ModelId> {

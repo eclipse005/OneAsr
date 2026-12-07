@@ -921,17 +921,7 @@ fn inspector_panel(
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
     let settings = app.settings();
-    let formats = [
-        (settings.output_srt, "SRT"),
-        (settings.output_txt, "TXT"),
-        (settings.output_vtt, "VTT"),
-        (settings.output_ass, "ASS"),
-        (settings.output_json, "JSON"),
-    ]
-    .into_iter()
-    .filter_map(|(enabled, name)| enabled.then_some(name))
-    .collect::<Vec<_>>()
-    .join(" · ");
+    let formats = crate::ui::enabled_formats_label(settings);
     let budget_value = format!(
         "{} {}",
         budget.limit,
@@ -978,8 +968,8 @@ fn inspector_panel(
                 .text_color(ink.muted)
                 .child(stats),
         )
-        .child(inspector_section(t(L::TR_LINE_BUDGET), budget_value, ink))
-        .child(inspector_section(t(L::S_FORMATS), formats, ink));
+        .child(crate::ui::kv_text(t(L::TR_LINE_BUDGET), budget_value, ink))
+        .child(crate::ui::kv_text(t(L::S_FORMATS), formats, ink));
 
     if over_budget_count > 0 {
         panel = panel.child(
@@ -999,25 +989,6 @@ fn inspector_panel(
     }
 
     panel.child(inspector_actions(app, cx))
-}
-
-fn inspector_section(label: &str, value: String, ink: &crate::design::Ink) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(space::S1))
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(label.to_owned()),
-        )
-        .child(
-            div()
-                .text_size(px(fs::BODY))
-                .text_color(ink.fg)
-                .child(value),
-        )
 }
 
 pub(crate) fn guide_unit(char_based: bool) -> f32 {

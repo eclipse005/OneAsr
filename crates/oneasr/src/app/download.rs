@@ -252,17 +252,6 @@ impl OneAsrApp {
         model_ready_in(self.settings.current(), id)
     }
 
-    pub(crate) fn open_model_folder(&mut self, target: DirTarget, cx: &mut Context<Self>) {
-        let s = self.settings.current();
-        let dir = match target {
-            DirTarget::Asr => s.asr_model_dir.clone(),
-            DirTarget::Aligner => s.aligner_model_dir.clone(),
-            DirTarget::Output => s.resolved_output_dir(),
-            DirTarget::Model(id) => s.model_dir(id),
-        };
-        self.apply_effects(AppEffects::command(AppCommand::OpenDir(dir)), cx);
-    }
-
     pub(crate) fn download_key(&self, which: DownloadTarget) -> String {
         model_download_key(self.settings.current(), which)
     }

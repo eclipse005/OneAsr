@@ -49,23 +49,11 @@ pub(crate) fn segmented(
     cx: &mut Context<OneAsrApp>,
     on_pick: impl Fn(&mut OneAsrApp, usize, &mut Context<OneAsrApp>) + Clone + 'static,
 ) -> AnyElement {
-    segmented_impl(id, labels, marks, selected, false, window, cx, on_pick)
-}
-
-pub(crate) fn segmented_full(
-    id: &str,
-    labels: &[&'static str],
-    marks: &[bool],
-    selected: usize,
-    window: &mut Window,
-    cx: &mut Context<OneAsrApp>,
-    on_pick: impl Fn(&mut OneAsrApp, usize, &mut Context<OneAsrApp>) + Clone + 'static,
-) -> AnyElement {
-    segmented_impl(id, labels, marks, selected, true, window, cx, on_pick)
+    segmented_with(id, labels, marks, selected, false, window, cx, on_pick)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn segmented_impl(
+pub(crate) fn segmented_with(
     id: &str,
     labels: &[&'static str],
     marks: &[bool],

@@ -324,16 +324,10 @@ fn asr_family_card(
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
-    let lang = oneasr_core::i18n::ui_lang();
     let effective = app.model_card_variant(base);
     let active_asr = app.settings().selected_asr_id();
     let family_active = active_asr.asr_base() == base;
     let variant_active = active_asr == effective;
-    let dir = app.model_home_dir(effective);
-    let percent = app.download_percent(effective.as_str());
-    let status = oneasr_core::asr::model_dir_status(effective, &dir);
-    let (state_text, state_fg) = status_display(percent, status, ink);
-
     let facts: &[&'static str] = match base {
         ModelId::Qwen3Asr06B => &[
             t(L::MODELS_BADGE_30_LANGS),
@@ -353,25 +347,64 @@ fn asr_family_card(
         _ => &[],
     };
     let quant_key = effective.is_quantized().then(|| base.as_str().to_owned());
-    let facts = fact_line(facts, quant_key, ink);
+    let extra = if base.has_quantized() {
+        Some(variant_segmented(
+            app,
+            base,
+            effective.is_quantized(),
+            window,
+            cx,
+        ))
+    } else if base == ModelId::FluidSpeechPro {
+        Some(fluid_options_panel(app, ink, cx).into_any_element())
+    } else {
+        None
+    };
+    model_select_card(
+        app,
+        base,
+        effective,
+        family_active,
+        variant_active,
+        fact_line(facts, quant_key, ink),
+        extra,
+        ink,
+        cx,
+    )
+}
 
+#[allow(clippy::too_many_arguments)]
+fn model_select_card(
+    app: &OneAsrApp,
+    card_id: ModelId,
+    effective: ModelId,
+    highlighted: bool,
+    selected: bool,
+    facts: Div,
+    extra: Option<AnyElement>,
+    ink: &Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let lang = oneasr_core::i18n::ui_lang();
+    let dir = app.model_home_dir(effective);
+    let percent = app.download_percent(effective.as_str());
+    let status = oneasr_core::asr::model_dir_status(effective, &dir);
+    let (state_text, state_fg) = status_display(percent, status, ink);
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(effective));
-    let can_activate = !variant_active;
     let missing = status == ModelDirStatus::Absent && percent.is_none();
-    let is_fluid = base == ModelId::FluidSpeechPro;
     let card_menu = model_card_menu_spec(
         app,
         effective,
         status,
         percent.is_some(),
-        variant_active,
+        selected,
         true,
         cx,
     );
     let context_menu = card_menu.clone();
     div()
         .id(ElementId::Name(
-            format!("models-card-{}", base.as_str()).into(),
+            format!("models-card-{}", card_id.as_str()).into(),
         ))
         .test_support()
         .flex_1()
@@ -383,7 +416,7 @@ fn asr_family_card(
         .p(px(space::S4))
         .rounded(px(radius::CARD))
         .border_1()
-        .border_color(if family_active {
+        .border_color(if highlighted {
             ink.accent
         } else if missing {
             ink.control
@@ -391,7 +424,7 @@ fn asr_family_card(
             ink.border
         })
         .when(missing, |this| this.border_dashed())
-        .bg(if family_active {
+        .bg(if highlighted {
             ink.accent_soft
         } else if missing {
             ink.raised
@@ -399,7 +432,7 @@ fn asr_family_card(
             ink.surface
         })
         .hover(|style| {
-            style.bg(if family_active {
+            style.bg(if highlighted {
                 ink.accent_soft
             } else {
                 ink.hover
@@ -409,10 +442,10 @@ fn asr_family_card(
         .aria_label(crate::i18n::models_card_action(
             lang,
             effective.label(lang),
-            variant_active,
+            selected,
         ))
-        .aria_selected(variant_active)
-        .when(can_activate, |this| {
+        .aria_selected(selected)
+        .when(!selected, |this| {
             this.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.set_default_model(effective, cx);
             }))
@@ -429,26 +462,15 @@ fn asr_family_card(
                         .justify_between()
                         .gap(px(space::S2))
                         .child(title_with_info(
-                            base.label(lang),
+                            card_id.label(lang),
                             effective,
-                            variant_active,
+                            selected,
                             ink,
                         ))
                         .child(status_pill(state_text, state_fg)),
                 )
                 .child(facts)
-                .when(base.has_quantized(), |this| {
-                    this.child(variant_segmented(
-                        app,
-                        base,
-                        effective.is_quantized(),
-                        window,
-                        cx,
-                    ))
-                })
-                .when(is_fluid, |this| {
-                    this.child(fluid_options_panel(app, ink, cx))
-                })
+                .children(extra)
                 .when_some(percent, |this, pct| {
                     this.child(
                         Progress::new(ElementId::Name(
@@ -462,7 +484,7 @@ fn asr_family_card(
         .child(
             div()
                 .id(ElementId::Name(
-                    format!("models-footer-{}", base.as_str()).into(),
+                    format!("models-footer-{}", card_id.as_str()).into(),
                 ))
                 .test_support()
                 .flex()
@@ -504,11 +526,12 @@ fn variant_segmented(
     let labels: [&'static str; 2] = [t(L::MODELS_VARIANT_STANDARD), t(L::MODELS_BADGE_QUANT)];
     div()
         .mt(px(space::S2))
-        .child(crate::ui::segmented::segmented_full(
+        .child(crate::ui::segmented::segmented_with(
             &format!("models-var-{}", base.as_str()),
             &labels,
             &ready,
             usize::from(selected_int8),
+            true,
             window,
             cx,
             move |this, ix, cx| {
@@ -594,13 +617,7 @@ fn fluid_options_panel(
 }
 
 fn align_card(app: &OneAsrApp, id: ModelId, ink: &Ink, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let lang = oneasr_core::i18n::ui_lang();
     let active = app.settings().selected_aligner_id() == id;
-    let dir = app.model_home_dir(id);
-    let percent = app.download_percent(id.as_str());
-    let status = oneasr_core::asr::model_dir_status(id, &dir);
-    let (state_text, state_fg) = status_display(percent, status, ink);
-
     let facts: &[&'static str] = match id {
         ModelId::QwenAlignUltra => &[t(L::MODELS_BADGE_11_LANGS), t(L::MODELS_BADGE_ACCURATE)],
         ModelId::OmniAsrCtc300M => &[
@@ -610,109 +627,17 @@ fn align_card(app: &OneAsrApp, id: ModelId, ink: &Ink, cx: &mut Context<OneAsrAp
         ],
         _ => &[],
     };
-    let facts = fact_line(facts, None, ink);
-
-    let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(id));
-    let can_activate = !active;
-    let missing = status == ModelDirStatus::Absent && percent.is_none();
-    let card_menu = model_card_menu_spec(app, id, status, percent.is_some(), active, true, cx);
-    let context_menu = card_menu.clone();
-    div()
-        .id(ElementId::Name(
-            format!("models-card-{}", id.as_str()).into(),
-        ))
-        .test_support()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .justify_between()
-        .gap(px(space::S3))
-        .p(px(space::S4))
-        .rounded(px(radius::CARD))
-        .border_1()
-        .border_color(if active {
-            ink.accent
-        } else if missing {
-            ink.control
-        } else {
-            ink.border
-        })
-        .when(missing, |this| this.border_dashed())
-        .bg(if active {
-            ink.accent_soft
-        } else if missing {
-            ink.raised
-        } else {
-            ink.surface
-        })
-        .hover(|style| style.bg(if active { ink.accent_soft } else { ink.hover }))
-        .role(Role::Button)
-        .aria_label(crate::i18n::models_card_action(
-            lang,
-            id.label(lang),
-            active,
-        ))
-        .aria_selected(active)
-        .when(can_activate, |this| {
-            this.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.set_default_model(id, cx);
-            }))
-        })
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(space::S2))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(space::S2))
-                        .child(title_with_info(id.label(lang), id, active, ink))
-                        .child(status_pill(state_text, state_fg)),
-                )
-                .child(facts)
-                .when_some(percent, |this, pct| {
-                    this.child(
-                        Progress::new(ElementId::Name(
-                            format!("models-prog-{}", id.as_str()).into(),
-                        ))
-                        .value(crate::ui::progress_percent(pct))
-                        .w_full(),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .id(ElementId::Name(
-                    format!("models-footer-{}", id.as_str()).into(),
-                ))
-                .test_support()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(space::S2))
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.muted)
-                        .font_features(crate::design::tabular())
-                        .child(size_text),
-                )
-                .child(card_icon_actions(
-                    id,
-                    status,
-                    percent.is_some(),
-                    &card_menu,
-                    cx,
-                )),
-        )
-        .context_menu(move |menu, window, cx| {
-            model_card_menu_items(&context_menu, menu, window, cx)
-        })
-        .into_any_element()
+    model_select_card(
+        app,
+        id,
+        id,
+        active,
+        active,
+        fact_line(facts, None, ink),
+        None,
+        ink,
+        cx,
+    )
 }
 
 fn hotword_strip_card(

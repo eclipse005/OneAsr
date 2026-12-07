@@ -502,7 +502,6 @@ pub mod L {
     pub const S_ALIGN_STATE: Str = Str::new("时间轴状态", "Alignment status");
     pub const S_SENSEVOICE_STATE: Str = Str::new("热词状态", "Hotword status");
     pub const S_MODEL_CANCEL: Str = Str::new("取消下载", "Cancel download");
-    pub const S_OPEN_FOLDER: Str = Str::new("打开文件夹", "Open folder");
 
     pub const S_BACKEND: Str = Str::new("推理后端", "Backend");
     pub const S_BATCH: Str = Str::new("批大小", "Batch size");

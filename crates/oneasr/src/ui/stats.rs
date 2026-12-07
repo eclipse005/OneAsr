@@ -273,7 +273,14 @@ fn compression_bar(stats: &StatsSummary, process_sec: f64, ink: &Ink) -> AnyElem
     track.into_any_element()
 }
 
-fn quick_fact(label: &'static str, value: &str, ink: &Ink, tone: Option<Hsla>) -> Div {
+fn stat_cell(
+    label: &'static str,
+    value: &str,
+    size: f32,
+    weight: f32,
+    tone: Option<Hsla>,
+    ink: &Ink,
+) -> Div {
     div()
         .flex()
         .flex_col()
@@ -287,12 +294,16 @@ fn quick_fact(label: &'static str, value: &str, ink: &Ink, tone: Option<Hsla>) -
         .child(
             div()
                 .whitespace_nowrap()
-                .text_size(px(fs::SECTION))
-                .font_weight(FontWeight(600.0))
+                .text_size(px(size))
+                .font_weight(FontWeight(weight))
                 .font_features(crate::design::tabular())
                 .text_color(tone.unwrap_or(ink.fg))
                 .child(value.to_owned()),
         )
+}
+
+fn quick_fact(label: &'static str, value: &str, ink: &Ink, tone: Option<Hsla>) -> Div {
+    stat_cell(label, value, fs::SECTION, 600.0, tone, ink)
 }
 
 fn vdivider(ink: &Ink) -> Div {
@@ -721,25 +732,7 @@ fn year_summary_stacked(overview: &YearOverview, ink: &Ink) -> Div {
 }
 
 fn fact_cell(label: &'static str, value: &str, ink: &Ink) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(space::S1))
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(label),
-        )
-        .child(
-            div()
-                .whitespace_nowrap()
-                .text_size(px(fs::BODY))
-                .font_weight(FontWeight(500.0))
-                .font_features(crate::design::tabular())
-                .text_color(ink.fg)
-                .child(value.to_owned()),
-        )
+    stat_cell(label, value, fs::BODY, 500.0, None, ink)
 }
 
 fn fact_row(label: &'static str, value: &str, ink: &Ink) -> Div {
@@ -1295,6 +1288,39 @@ fn distribution_row(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn bucket_chart_card(
+    id: &'static str,
+    title: &'static str,
+    desc: &'static str,
+    keys: &[&'static str],
+    labels: Vec<String>,
+    hover_labels: Vec<String>,
+    values: Vec<f64>,
+    ink: &Ink,
+    animate: bool,
+    hover: Option<&StatsHover>,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
+    let max = values.iter().copied().fold(0.0_f64, f64::max).max(1.0);
+    card(ink)
+        .flex_1()
+        .min_w_0()
+        .gap(px(space::S4))
+        .child(card_header(None, title, desc, hover_text(hover, id), ink))
+        .child(column_chart(
+            id,
+            keys,
+            labels,
+            hover_labels,
+            values,
+            max,
+            ink,
+            animate,
+            cx,
+        ))
+}
+
 fn month_card(
     stats: &StatsSummary,
     year: i32,
@@ -1306,32 +1332,19 @@ fn month_card(
     const MONTH_KEYS: [&str; 12] = [
         "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12",
     ];
-    let values = month_buckets(stats, year);
-    let max = values.iter().copied().fold(0.0_f64, f64::max).max(1.0);
-    let labels = (1..=12).map(|m| m.to_string()).collect::<Vec<_>>();
-
-    card(ink)
-        .flex_1()
-        .min_w_0()
-        .gap(px(space::S4))
-        .child(card_header(
-            None,
-            t(L::STATS_BY_MONTH),
-            t(L::STATS_BY_MONTH_DESC),
-            hover_text(hover, "stats-month"),
-            ink,
-        ))
-        .child(column_chart(
-            "stats-month",
-            &MONTH_KEYS,
-            labels,
-            (1..=12).map(i18n::stats_month_tick).collect(),
-            values.to_vec(),
-            max,
-            ink,
-            animate,
-            cx,
-        ))
+    bucket_chart_card(
+        "stats-month",
+        t(L::STATS_BY_MONTH),
+        t(L::STATS_BY_MONTH_DESC),
+        &MONTH_KEYS,
+        (1..=12).map(|m| m.to_string()).collect(),
+        (1..=12).map(i18n::stats_month_tick).collect(),
+        month_buckets(stats, year).to_vec(),
+        ink,
+        animate,
+        hover,
+        cx,
+    )
 }
 
 fn weekday_card(
@@ -1342,31 +1355,20 @@ fn weekday_card(
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     const WEEKDAY_KEYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
-    let values = weekday_buckets(stats);
-    let max = values.iter().copied().fold(0.0_f64, f64::max).max(1.0);
     let labels: Vec<String> = (0..7).map(i18n::stats_weekday).map(str::to_owned).collect();
-    card(ink)
-        .flex_1()
-        .min_w_0()
-        .gap(px(space::S4))
-        .child(card_header(
-            None,
-            t(L::STATS_BY_WEEKDAY),
-            t(L::STATS_BY_WEEKDAY_DESC),
-            hover_text(hover, "stats-weekday"),
-            ink,
-        ))
-        .child(column_chart(
-            "stats-weekday",
-            &WEEKDAY_KEYS,
-            labels.clone(),
-            labels,
-            values.to_vec(),
-            max,
-            ink,
-            animate,
-            cx,
-        ))
+    bucket_chart_card(
+        "stats-weekday",
+        t(L::STATS_BY_WEEKDAY),
+        t(L::STATS_BY_WEEKDAY_DESC),
+        &WEEKDAY_KEYS,
+        labels.clone(),
+        labels,
+        weekday_buckets(stats).to_vec(),
+        ink,
+        animate,
+        hover,
+        cx,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

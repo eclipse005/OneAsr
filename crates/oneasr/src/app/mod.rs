@@ -57,76 +57,45 @@ pub(crate) struct Notice {
 }
 
 impl Notice {
-    pub(crate) fn info(text: impl Into<String>) -> Self {
+    fn build(
+        kind: NoticeKind,
+        text: impl Into<String>,
+        sticky: bool,
+        channel: Option<&'static str>,
+    ) -> Self {
         Self {
-            kind: NoticeKind::Info,
+            kind,
             text: text.into(),
             at: Instant::now(),
-            sticky: false,
-            channel: None,
+            sticky,
+            channel,
             detail: None,
             reason: None,
         }
+    }
+
+    pub(crate) fn info(text: impl Into<String>) -> Self {
+        Self::build(NoticeKind::Info, text, false, None)
     }
 
     pub(crate) fn live(channel: &'static str, text: impl Into<String>) -> Self {
-        Self {
-            kind: NoticeKind::Info,
-            text: text.into(),
-            at: Instant::now(),
-            sticky: true,
-            channel: Some(channel),
-            detail: None,
-            reason: None,
-        }
+        Self::build(NoticeKind::Info, text, true, Some(channel))
     }
 
     pub(crate) fn ok(text: impl Into<String>) -> Self {
-        Self {
-            kind: NoticeKind::Ok,
-            text: text.into(),
-            at: Instant::now(),
-            sticky: false,
-            channel: None,
-            detail: None,
-            reason: None,
-        }
+        Self::build(NoticeKind::Ok, text, false, None)
     }
 
     pub(crate) fn ok_sticky(text: impl Into<String>) -> Self {
-        Self {
-            kind: NoticeKind::Ok,
-            text: text.into(),
-            at: Instant::now(),
-            sticky: true,
-            channel: None,
-            detail: None,
-            reason: None,
-        }
+        Self::build(NoticeKind::Ok, text, true, None)
     }
 
     pub(crate) fn warn(text: impl Into<String>) -> Self {
-        Self {
-            kind: NoticeKind::Warn,
-            text: text.into(),
-            at: Instant::now(),
-            sticky: false,
-            channel: None,
-            detail: None,
-            reason: None,
-        }
+        Self::build(NoticeKind::Warn, text, false, None)
     }
 
     pub(crate) fn error(text: impl Into<String>) -> Self {
-        Self {
-            kind: NoticeKind::Error,
-            text: text.into(),
-            at: Instant::now(),
-            sticky: false,
-            channel: None,
-            detail: None,
-            reason: None,
-        }
+        Self::build(NoticeKind::Error, text, false, None)
     }
 
     pub(crate) fn with_detail(mut self, detail: impl Into<String>) -> Self {

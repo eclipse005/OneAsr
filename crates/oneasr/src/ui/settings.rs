@@ -76,7 +76,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 &ink,
                 false,
                 t(L::S_UI_LANG),
-                seg3(
+                seg(
                     "ui-lang",
                     [t(L::S_UI_LANG_SYSTEM), t(L::S_UI_LANG_ZH), "English"],
                     match s.ui_language.as_str() {
@@ -106,10 +106,15 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .items_center()
                     .child(default_language_menu(app, s, cx)),
             ))
-            .child(switch_row(t(L::S_SOUND), s.sound, cx, |this, on, cx| {
-                this.update_settings(cx, |s| s.sound = on)
-            }))
             .child(switch_row(
+                false,
+                t(L::S_SOUND),
+                s.sound,
+                cx,
+                |this, on, cx| this.update_settings(cx, |s| s.sound = on),
+            ))
+            .child(switch_row(
+                false,
                 t(L::S_TRAY),
                 s.close_to_tray,
                 cx,
@@ -119,7 +124,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 &ink,
                 true,
                 t(L::S_MOTION),
-                seg3(
+                seg(
                     "motion",
                     [t(L::S_MOTION_SYSTEM), t(L::S_MOTION_ON), t(L::S_MOTION_OFF)],
                     match s.motion.as_str() {
@@ -154,7 +159,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 &ink,
                 false,
                 t(L::S_BACKEND),
-                seg3(
+                seg(
                     "backend",
                     [t(L::S_AUTO), "GPU", "CPU"],
                     match s.backend.as_str() {
@@ -182,7 +187,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     batch_stepper(s.asr_batch, cx),
                 ))
             })
-            .child(switch_row_last(
+            .child(switch_row(
+                true,
                 t(L::SETTINGS_RESIDENT),
                 s.resident_models,
                 cx,
@@ -210,6 +216,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .flex()
             .flex_col()
             .child(switch_row(
+                false,
                 t(L::S_ALONGSIDE),
                 s.save_next_to_source,
                 cx,
@@ -230,6 +237,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 formats_control(&ink, s, enabled_formats, cx),
             ))
             .child(switch_row(
+                false,
                 t(L::S_POLISH),
                 s.subtitle_beautify,
                 cx,
@@ -240,7 +248,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     &ink,
                     false,
                     t(L::S_HAN),
-                    seg2(
+                    seg(
                         "text-script",
                         [t(L::S_HAN_SIMPLIFIED), t(L::S_HAN_TRADITIONAL)],
                         usize::from(s.text_script == "traditional"),
@@ -259,7 +267,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 &ink,
                 true,
                 t(L::S_SEGMENT),
-                seg3(
+                seg(
                     "preset",
                     [t(L::S_SEG_SHORT), t(L::S_SEG_NORMAL), t(L::S_SEG_LOOSE)],
                     match s.subtitle_length_preset.as_str() {
@@ -681,24 +689,6 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
 }
 
 fn switch_row(
-    label: &'static str,
-    checked: bool,
-    cx: &mut Context<OneAsrApp>,
-    on_change: impl Fn(&mut OneAsrApp, bool, &mut Context<OneAsrApp>) + 'static,
-) -> Div {
-    switch_row_inner(false, label, checked, cx, on_change)
-}
-
-fn switch_row_last(
-    label: &'static str,
-    checked: bool,
-    cx: &mut Context<OneAsrApp>,
-    on_change: impl Fn(&mut OneAsrApp, bool, &mut Context<OneAsrApp>) + 'static,
-) -> Div {
-    switch_row_inner(true, label, checked, cx, on_change)
-}
-
-fn switch_row_inner(
     is_last: bool,
     label: &'static str,
     checked: bool,
@@ -724,16 +714,6 @@ fn path_row(
     target: DirTarget,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    path_row_inner(label, path, target, false, cx)
-}
-
-fn path_row_inner(
-    label: &'static str,
-    path: &str,
-    target: DirTarget,
-    openable: bool,
-    cx: &mut Context<OneAsrApp>,
-) -> Div {
     let ink = ink(cx);
     let browse = btn::secondary(ElementId::Name(format!("pick-{label}").into()))
         .small()
@@ -742,19 +722,6 @@ fn path_row_inner(
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.pick_dir(target, cx);
         }));
-    let mut buttons = div().flex().items_center().gap(px(space::S2)).child(browse);
-    if openable {
-        buttons = buttons.child(
-            btn::ghost(ElementId::Name(format!("open-{label}").into()))
-                .small()
-                .icon(IconName::Folder)
-                .accessibility_label(t(L::S_OPEN_FOLDER))
-                .tooltip(t(L::S_OPEN_FOLDER))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.open_model_folder(target, cx);
-                })),
-        );
-    }
     form_row(
         &ink,
         false,
@@ -780,7 +747,6 @@ fn path_row_inner(
                     .border_color(ink.border)
                     .text_size(px(fs::META))
                     .text_color(ink.muted)
-                    .bg(ink.surface)
                     .overflow_hidden()
                     .child(
                         div()
@@ -791,24 +757,13 @@ fn path_row_inner(
                             .child(path.to_owned()),
                     ),
             )
-            .child(buttons),
+            .child(browse),
     )
 }
 
-fn seg3(
+fn seg<const N: usize>(
     id: &'static str,
-    labels: [&'static str; 3],
-    selected: usize,
-    window: &mut Window,
-    cx: &mut Context<OneAsrApp>,
-    on_pick: impl Fn(&mut OneAsrApp, usize, &mut Context<OneAsrApp>) + Clone + 'static,
-) -> AnyElement {
-    crate::ui::segmented::segmented(id, &labels, &[], selected, window, cx, on_pick)
-}
-
-fn seg2(
-    id: &'static str,
-    labels: [&'static str; 2],
+    labels: [&'static str; N],
     selected: usize,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
