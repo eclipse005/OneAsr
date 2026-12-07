@@ -167,6 +167,13 @@ impl OneAsrApp {
     }
 
     pub(crate) fn restart_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(crate::app::Notice::is_blocked)
+        {
+            self.notice = None;
+        }
         self.setup = Some(crate::ui::setup::SetupState::from_settings(
             self.settings.current(),
         ));

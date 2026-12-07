@@ -116,6 +116,10 @@ impl Notice {
         }
     }
 
+    pub(crate) fn is_blocked(&self) -> bool {
+        self.reason.is_some()
+    }
+
     pub(crate) fn message(&self, lang: oneasr_core::i18n::UiLang) -> String {
         match self.reason.as_deref() {
             Some(reason) => crate::i18n::short_reason_in(lang, reason),
@@ -130,6 +134,17 @@ impl Notice {
 
 pub(crate) fn blocked_notice(reason: String) -> Notice {
     Notice::blocked(reason)
+}
+
+fn startup_blocked_notice(
+    in_setup: bool,
+    has_notice: bool,
+    can_start: Result<(), String>,
+) -> Option<Notice> {
+    if in_setup || has_notice {
+        return None;
+    }
+    can_start.err().map(blocked_notice)
 }
 
 pub enum Msg {
@@ -371,10 +386,12 @@ impl OneAsrApp {
             rx,
         };
 
-        if app.notice.is_none()
-            && let Err(reason) = app.settings.current().can_start()
-        {
-            app.notice = Some(blocked_notice(reason));
+        if let Some(notice) = startup_blocked_notice(
+            app.setup.is_some(),
+            app.notice.is_some(),
+            app.settings.current().can_start(),
+        ) {
+            app.notice = Some(notice);
         }
         app.start_pump(cx);
         app.apply_effects(restore_fx, cx);
@@ -1201,12 +1218,21 @@ mod tests_ui;
 
 #[cfg(test)]
 mod tests {
-    use super::{Notice, NoticeKind};
+    use super::{Notice, NoticeKind, startup_blocked_notice};
 
     #[test]
     fn export_notice_stays_until_the_next_one() {
         assert!(!Notice::transient(NoticeKind::Ok, true));
         assert!(Notice::transient(NoticeKind::Ok, false));
         assert!(!Notice::transient(NoticeKind::Warn, false));
+    }
+
+    #[test]
+    fn startup_blocked_notice_is_suppressed_during_setup() {
+        assert!(startup_blocked_notice(true, false, Err("model missing".into())).is_none());
+        assert!(startup_blocked_notice(false, true, Err("model missing".into())).is_none());
+        let shown = startup_blocked_notice(false, false, Err("model missing".into()));
+        assert!(shown.as_ref().is_some_and(Notice::is_blocked));
+        assert!(startup_blocked_notice(false, false, Ok(())).is_none());
     }
 }

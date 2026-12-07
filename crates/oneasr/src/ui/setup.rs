@@ -268,7 +268,7 @@ pub(crate) fn render(
     if let Some(notice) = app
         .notice
         .as_ref()
-        .filter(|n| matches!(n.kind, NoticeKind::Warn | NoticeKind::Error))
+        .filter(|n| matches!(n.kind, NoticeKind::Warn | NoticeKind::Error) && !n.is_blocked())
     {
         root = root.child(notice_bar(notice, app.ui_lang(), &ink));
     }
@@ -277,13 +277,15 @@ pub(crate) fn render(
         .into_any_element()
 }
 
-fn notice_bar(notice: &Notice, lang: oneasr_core::i18n::UiLang, ink: &Ink) -> Div {
+fn notice_bar(notice: &Notice, lang: oneasr_core::i18n::UiLang, ink: &Ink) -> impl IntoElement {
     let (icon, color) = match notice.kind {
         NoticeKind::Warn => (IconName::TriangleAlert, ink.warn),
         NoticeKind::Error => (IconName::CircleX, ink.danger),
         _ => (IconName::Info, ink.muted),
     };
     div()
+        .id("setup-notice")
+        .test_support()
         .w_full()
         .flex_shrink_0()
         .flex()

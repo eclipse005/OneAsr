@@ -319,58 +319,137 @@ mod tests {
         assert_eq!(restored, 1, "撤销应恢复被删的那一行");
     }
 
+    fn create_stub_ready_model_dir(root: &std::path::Path, name: &str) -> PathBuf {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).expect("create stub model dir");
+        std::fs::write(dir.join("config.json"), b"{}").expect("write config.json");
+        std::fs::write(dir.join("tokenizer.json"), b"{}").expect("write tokenizer.json");
+        std::fs::write(dir.join("vocab.json"), b"{}").expect("write vocab.json");
+        std::fs::write(dir.join("model.safetensors"), vec![0u8; 1024])
+            .expect("write model.safetensors");
+        dir
+    }
+
     #[gpui_kit::test]
-    fn queue_wide_empty_state_exposes_readiness_panel(cx: &mut TestAppContext) {
+    fn first_launch_setup_never_shows_model_missing_banner(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
 
         let app = fresh_app(cx);
+        let handle = open_sized_window(cx, &app, 1280.0, 720.0);
+
+        // 先模拟在主界面带有模型缺失提示，再进入/重开引导向导，顶部不应显示模型缺失横幅。
+        cx.update(|cx| {
+            app.update(cx, |app, _cx| {
+                let reason = app.start_blocker().expect("缺失模型");
+                app.notice = Some(crate::app::blocked_notice(reason));
+            });
+        });
+        cx.update_window(handle, |_, window, cx| {
+            app.update(cx, |app, cx| app.restart_setup(window, cx));
+            window.render_frame(cx);
+            assert!(app.read(cx).in_setup(), "前提：应处于引导向导");
+            assert!(
+                window.try_find("setup-notice").is_none(),
+                "进入引导时顶部不应出现模型缺失警告条"
+            );
+        })
+        .expect("check restart setup notice absence");
+
+        // 即便引导期间再次被写入 blocked_notice，引导层也不应渲染它。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                let reason = app.start_blocker().expect("缺失模型");
+                app.notice = Some(crate::app::blocked_notice(reason));
+                cx.notify();
+            });
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("setup-notice").is_none(),
+                "引导向导内绝不应显示模型缺失横幅"
+            );
+        })
+        .expect("check blocked notice suppressed in setup");
+
+        // 但真正的错误（如保存配置失败）仍然要显示通知条。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.notice = Some(crate::app::Notice::error("保存设置失败"));
+                cx.notify();
+            });
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("setup-notice").is_some(),
+                "真实操作错误仍应在引导顶部给出提示"
+            );
+        })
+        .expect("check real error notice shown");
+    }
+
+    #[gpui_kit::test]
+    fn queue_empty_state_hides_readiness_when_ready_and_stacks_strip_when_missing(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let ready_asr = create_stub_ready_model_dir(&dir, "ready-asr-stub");
+        let ready_aligner = create_stub_ready_model_dir(&dir, "ready-aligner-stub");
         clear_rows(cx, &app);
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.setup = None;
                 app.screen = crate::ui::Screen::Queue;
-                cx.notify();
+                app.update_settings(cx, |s| {
+                    s.asr_model_dir = dir.join("missing-asr");
+                    s.aligner_model_dir = dir.join("missing-aligner");
+                });
             });
         });
         let handle = open_sized_window(cx, &app, 1600.0, 900.0);
 
-        cx.update_window(handle, |_, window, cx| {
-            window.resize(gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(900.0)));
-            window.render_frame(cx);
-            assert!(
-                window.try_find("queue-readiness").is_some(),
-                "宽屏空状态应同时给出拖拽区与模型就绪检查"
-            );
-            assert!(window.try_find("queue-empty-add").is_some());
-        })
-        .expect("render wide empty queue");
-    }
+        for (w, h, label) in [(1600.0, 900.0, "Wide 1600"), (880.0, 560.0, "Compact 880")] {
+            cx.simulate_window_resize(handle, gpui_kit::size(gpui_kit::px(w), gpui_kit::px(h)));
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let add = window.find("queue-empty-add").bounds();
+                let readiness = window
+                    .try_find("queue-readiness")
+                    .expect("缺失模型时应提示并给出模型库入口")
+                    .bounds();
+                assert!(
+                    readiness.origin.y > add.origin.y + add.size.height,
+                    "{label}：就绪提示应作为紧凑条收在拖放区下方，而不是占右侧整栏（add={add:?}, readiness={readiness:?}）"
+                );
+            })
+            .expect("render missing-model empty queue");
+        }
 
-    #[gpui_kit::test]
-    fn queue_compact_empty_state_keeps_single_column(cx: &mut TestAppContext) {
-        use gpui_kit::test::TestWindowExt as _;
-
-        let app = fresh_app(cx);
-        clear_rows(cx, &app);
         cx.update(|cx| {
             app.update(cx, |app, cx| {
-                app.setup = None;
-                app.screen = crate::ui::Screen::Queue;
-                cx.notify();
+                app.update_settings(cx, |s| {
+                    s.asr_model_dir = ready_asr;
+                    s.aligner_model_dir = ready_aligner;
+                });
             });
         });
-        let handle = open_sized_window(cx, &app, 880.0, 560.0);
-
+        cx.simulate_window_resize(
+            handle,
+            gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(900.0)),
+        );
         cx.update_window(handle, |_, window, cx| {
-            window.resize(gpui_kit::size(gpui_kit::px(880.0), gpui_kit::px(560.0)));
             window.render_frame(cx);
             assert!(
                 window.try_find("queue-readiness").is_none(),
-                "紧凑窗口不应硬塞右侧检查面板"
+                "模型全部就绪时，空队列页面不应再常驻「开始前检查」面板"
             );
             assert!(window.try_find("queue-empty-add").is_some());
         })
-        .expect("render compact empty queue");
+        .expect("render ready empty queue");
     }
 
     #[gpui_kit::test]

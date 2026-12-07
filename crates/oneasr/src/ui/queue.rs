@@ -265,39 +265,19 @@ fn empty_state(
             empty_actions(cx),
         ));
 
-    if width.is_wide() {
-        return div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .flex()
-            .gap(px(space::S4))
-            .px(px(width.gutter()))
-            .pb(px(width.gutter()))
-            .pt(px(space::S1))
-            .bg(ink.bg)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(zone),
-            )
-            .child(readiness_panel(app, ink, cx))
-            .into_any_element();
-    }
-
     div()
         .flex_1()
         .min_h_0()
         .w_full()
         .flex()
+        .flex_col()
         .items_center()
         .justify_center()
-        .p(px(space::S4))
+        .gap(px(space::S4))
+        .p(px(width.gutter()))
+        .bg(ink.bg)
         .child(zone)
+        .children(readiness_panel(app, ink, cx))
         .into_any_element()
 }
 
@@ -325,71 +305,86 @@ fn empty_actions(cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-fn readiness_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+fn readiness_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Option<AnyElement> {
     let (asr, align) = app.engine_status();
     let total = if align.skipped.is_some() { 1 } else { 2 };
     let ready = [asr.ready, align.ready]
         .iter()
         .filter(|ready| **ready)
         .count();
-    let all_ready = ready == total;
+    if ready == total {
+        return None;
+    }
 
-    div()
-        .id("queue-readiness")
-        .test_support()
-        .w(px(layout::DETAIL_PANEL_W))
-        .flex_shrink_0()
-        .min_w_0()
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .gap(px(space::S3))
-        .p(px(space::S5))
-        .bg(ink.raised)
-        .border_1()
-        .border_color(ink.border)
-        .rounded(px(radius::CARD))
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(fs::CARD_TITLE))
-                .font_weight(FontWeight(600.0))
-                .text_color(ink.fg)
-                .child(t(L::QUEUE_READY_TITLE)),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .gap(px(space::S2))
-                .text_size(px(fs::BODY))
-                .text_color(if all_ready { ink.success } else { ink.warn })
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .size(px(6.0))
-                        .rounded_full()
-                        .bg(if all_ready { ink.success } else { ink.warn }),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(crate::i18n::models_ready_summary(ready, total)),
-                ),
-        )
-        .child(
-            div().flex().flex_shrink_0().child(
+    Some(
+        div()
+            .id("queue-readiness")
+            .test_support()
+            .w_full()
+            .max_w(px(560.0))
+            .flex_shrink_0()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(space::S3))
+            .px(px(space::S4))
+            .py(px(space::S3))
+            .bg(ink.raised)
+            .border_1()
+            .border_color(ink.border)
+            .rounded(px(radius::CARD))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S2))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(ink.warn),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_x(px(space::S2))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(fs::META))
+                                    .font_weight(FontWeight(600.0))
+                                    .text_color(ink.fg)
+                                    .child(t(L::QUEUE_READY_TITLE)),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(fs::META))
+                                    .text_color(ink.warn)
+                                    .child(crate::i18n::models_ready_summary(ready, total)),
+                            ),
+                    ),
+            )
+            .child(
                 btn::ghost("queue-ready-models")
+                    .small()
                     .icon(IconName::Boxes)
                     .label(t(L::GUIDE_GO_MODELS))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_models(cx))),
-            ),
-        )
+            )
+            .into_any_element(),
+    )
 }
 
 fn detail_panel(
