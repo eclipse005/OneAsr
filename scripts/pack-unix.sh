@@ -330,7 +330,7 @@ Maintainer: OneAsr <eclipse005@users.noreply.github.com>
 Homepage: https://github.com/eclipse005/OneAsr
 Installed-Size: $INSTALLED_SIZE_KB
 Description: Local offline batch audio/video to SRT
-Depends: libc6, libgcc-s1, libegl1, libgl1, libvulkan1,
+Depends: libc6, libgcc-s1, libegl1, libgl1, libvulkan1, libfontconfig1,
  libwayland-client0, libx11-6, libx11-xcb1, libxcb1, libxcb-xkb1,
  libxkbcommon0, libxkbcommon-x11-0,
  libasound2t64 | libasound2
