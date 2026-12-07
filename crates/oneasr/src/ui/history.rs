@@ -17,10 +17,6 @@ use crate::history::HistoryEntry;
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
-pub fn context(_app: &OneAsrApp, _cx: &App) -> AnyElement {
-    div().into_any_element()
-}
-
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let (
         filtered_empty,
@@ -165,7 +161,6 @@ pub(crate) fn render_view(
             .min_h_0()
             .flex()
             .flex_col()
-            .p(px(space::S4))
             .child(column.child(body))
             .into_any_element();
     }
@@ -207,7 +202,6 @@ pub(crate) fn render_view(
             .min_h_0()
             .flex()
             .gap(px(space::S4))
-            .p(px(space::S4))
             .bg(ink.bg)
             .child(rail)
             .child(

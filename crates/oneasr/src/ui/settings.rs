@@ -67,13 +67,6 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     row.child(save).into_any_element()
 }
 
-pub fn context(_app: &OneAsrApp, _cx: &mut Context<OneAsrApp>) -> AnyElement {
-    // 页头不再常驻「改完点右上角保存」：没改东西时它是一句废话，占了
-    // 页头最显眼的一行。没保存的状态由状态栏的常驻槽与保存按钮的禁用态说，
-    // 只在真的有脏设置时出现。
-    div().into_any_element()
-}
-
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let width = layout::Width::from_px(f32::from(window.viewport_size().width));
@@ -861,7 +854,7 @@ fn default_language_menu(
         s.available_languages(),
         &s.language,
         false,
-        trigger,
+        crate::ui::dropdown_button(&ink(cx), trigger),
         |this, id, cx| {
             this.update_settings(cx, |s| s.language = id.to_owned());
         },
@@ -872,10 +865,13 @@ fn default_language_menu(
 
 fn theme_menu(_app: &OneAsrApp, s: &Settings, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let current = AppTheme::from_id(&s.selected_theme);
-    let trigger = btn::secondary("settings-theme")
-        .icon(IconName::Palette)
-        .label(theme_label(current.id))
-        .accessibility_label(t(L::S_THEME));
+    let trigger = crate::ui::dropdown_button(
+        &ink(cx),
+        btn::secondary("settings-theme")
+            .icon(IconName::Palette)
+            .label(theme_label(current.id))
+            .accessibility_label(t(L::S_THEME)),
+    );
 
     let handlers: Vec<ThemeMenuHandler> = theme::ALL
         .iter()

@@ -30,7 +30,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let ink = ink(cx);
     let width = layout::Width::from_px(f32::from(window.viewport_size().width));
     if app.tasks().is_empty() {
-        return empty_state(app, &ink, cx, width.is_wide());
+        return empty_state(app, &ink, cx, width);
     }
 
     let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
@@ -135,10 +135,14 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .w_full()
             .flex()
             .gap(px(space::S4))
-            .p(px(space::S4))
+            .px(px(width.gutter()))
+            .pb(px(width.gutter()))
+            .pt(px(space::S1))
             .bg(ink.bg)
             .child(
                 list_column
+                    .id("queue-list-card")
+                    .test_support()
                     .border_1()
                     .border_color(ink.border)
                     .rounded(px(radius::CARD))
@@ -211,7 +215,12 @@ fn narrow_detail_strip(
 /// 底部详情带的最大高度：半屏不到，列表仍能显示三行以上。
 const NARROW_DETAIL_H: f32 = 260.0;
 
-fn empty_state(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>, wide: bool) -> AnyElement {
+fn empty_state(
+    app: &OneAsrApp,
+    ink: &Ink,
+    cx: &mut Context<OneAsrApp>,
+    width: layout::Width,
+) -> AnyElement {
     // 队列的空状态同时是**拖放区**，所以只有它用虚线框；其余页面走
     // `ui::empty_state`（中性描边 + 白底）。宽度一律封在 560 px：
     // 1920 px 下铺满整行会变成一条 1108 px 的巨型虚线框。
@@ -238,14 +247,16 @@ fn empty_state(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>, wide: bo
             empty_actions(cx),
         ));
 
-    if wide {
+    if width.is_wide() {
         return div()
             .flex_1()
             .min_h_0()
             .w_full()
             .flex()
             .gap(px(space::S4))
-            .p(px(space::S4))
+            .px(px(width.gutter()))
+            .pb(px(width.gutter()))
+            .pt(px(space::S1))
             .bg(ink.bg)
             .child(
                 div()
@@ -1263,6 +1274,7 @@ fn language_chip(app: &OneAsrApp, task: &Task, cx: &mut Context<OneAsrApp>) -> i
             .bg(ink.warn_soft)
             .text_color(ink.warn);
     }
+    let trigger = crate::ui::dropdown_button(&ink, trigger);
 
     let key = format!("queue-{}", task.id);
     let apply_id = id.clone();
@@ -1684,11 +1696,6 @@ fn transcript_button(
         Some(color) => button.text_color(color),
         None => button,
     }
-}
-
-pub fn context(_app: &OneAsrApp, _cx: &App) -> AnyElement {
-    // 队列汇总统一在右下角状态栏显示；这里保留空槽，维持 context_bar 的左右布局。
-    div().into_any_element()
 }
 
 const STOP_GLYPH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>"#;

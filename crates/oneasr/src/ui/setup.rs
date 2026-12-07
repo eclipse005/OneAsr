@@ -569,14 +569,17 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .collect(),
         supports_auto: true,
     };
-    let trigger = Button::new("setup-lang")
-        .outline()
-        .h(px(size::CONTROL_FIELD))
-        .w(px(280.0))
-        .icon(IconName::Languages)
-        .label(label)
-        .accessibility_label(tip.clone())
-        .tooltip(tip);
+    let trigger = crate::ui::dropdown_button(
+        &ink,
+        Button::new("setup-lang")
+            .outline()
+            .h(px(size::CONTROL_FIELD))
+            .w(px(280.0))
+            .icon(IconName::Languages)
+            .label(label)
+            .accessibility_label(tip.clone())
+            .tooltip(tip),
+    );
     let picker = crate::ui::lang_picker::language_popover(
         app,
         "setup".to_owned(),

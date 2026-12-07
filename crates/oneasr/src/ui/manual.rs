@@ -7,7 +7,7 @@ use gpui_kit::*;
 use oneasr_core::i18n::Str;
 
 use crate::app::OneAsrApp;
-use crate::design::tokens::{fs, radius, size, space};
+use crate::design::tokens::{fs, radius, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 use crate::ui::btn;
@@ -280,7 +280,6 @@ pub fn render(
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .max_w(px(size::PAGE_MAX))
                 .flex()
                 .flex_col()
                 .gap(px(space::S4))
@@ -324,7 +323,6 @@ fn scroll(app: &OneAsrApp, id: &'static str, content: impl IntoElement) -> AnyEl
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .px(px(space::S5))
                 .track_scroll(&app.manual_scroll)
                 .overflow_y_scroll()
                 .child(div().w_full().child(content)),

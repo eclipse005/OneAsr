@@ -107,8 +107,6 @@ pub mod size {
 
     pub const SIDEBAR: f32 = 96.0;
 
-    pub const PAGE_MAX: f32 = 1120.0;
-
     pub const CONTROL_ROW: f32 = 26.0;
 
     /// 输入框 / 下拉 / 分段控件的统一高度。开关、步进器、按钮也按这一档对齐：
@@ -157,11 +155,9 @@ pub mod layout {
     pub const WIDE_MIN: f32 = 1280.0;
     pub const EXTRA_WIDE_MIN: f32 = 1800.0;
 
-    pub const PAGE_MAX: f32 = 1320.0;
-    pub const QUEUE_PAGE_MAX: f32 = 1520.0;
-    pub const DOCUMENT_PAGE_MAX: f32 = 1440.0;
-    pub const SETTINGS_PAGE_MAX: f32 = 1280.0;
-    pub const GUIDE_PAGE_MAX: f32 = 1120.0;
+    /// 所有页面共用的唯一对齐脊线：切页时标题、页头动作与卡片边缘的
+    /// 左/右坐标不变。正文的阅读行长由各自卡片的 `max_w` 决定。
+    pub const SHELL_PAGE_MAX: f32 = 1440.0;
 
     pub const QUEUE_LIST_MIN_W: f32 = 520.0;
     pub const DETAIL_PANEL_W: f32 = 360.0;

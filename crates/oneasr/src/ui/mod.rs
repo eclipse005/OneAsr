@@ -1,5 +1,7 @@
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
@@ -28,6 +30,18 @@ pub mod transcript;
 ///（百分比，不是 `0.0..=1.0`）。所有下载进度条统一经这里换算，防止再写错量纲。
 pub(crate) fn progress_percent(pct: u32) -> f32 {
     pct.min(100) as f32
+}
+
+/// 消费一次后仍是菜单/浮层触发器的 Button：末尾带一枚静态的下拉提示。
+///
+/// 这些触发器原本长得像状态徽章。箭头尺寸、颜色固定，悬停/展开只改组件自己的
+/// 颜色，不改内边距或尺寸（见 `docs/lessons.md` §1）。
+pub(crate) fn dropdown_button(ink: &Ink, button: Button) -> Button {
+    button.child(
+        Icon::new(IconName::ChevronDown)
+            .size(px(12.0))
+            .text_color(ink.faint),
+    )
 }
 
 /// 菜单项动作：`PopupMenuItem` 不可 `Clone`，所以同一份内容要让「…」按钮与
@@ -173,14 +187,12 @@ impl Screen {
         }
     }
 
+    /// 所有页面共用一条对齐脊线：标题、工具条与内容卡片的左/右边缘在任意
+    /// 视口宽度下都不随切页跳动。正文另用自己的 `max_w` 控阅读行长。
     pub fn page_max(self) -> f32 {
-        match self {
-            Screen::Queue => layout::QUEUE_PAGE_MAX,
-            Screen::Transcript => layout::DOCUMENT_PAGE_MAX,
-            Screen::Models | Screen::Stats | Screen::History => layout::PAGE_MAX,
-            Screen::Settings | Screen::Hotwords => layout::SETTINGS_PAGE_MAX,
-            Screen::Guide => layout::GUIDE_PAGE_MAX,
-        }
+        #[cfg(test)]
+        debug_assert!(Self::ALL.contains(&self));
+        layout::SHELL_PAGE_MAX
     }
 }
 
@@ -378,36 +390,8 @@ fn drop_overlay(ink: &Ink, external_drag_over: bool) -> AnyElement {
     }
 }
 
-/// 页面标题行。
-///
-/// 紧凑视口下整行不渲染：侧栏的选中项已经说明了在哪一页，这里再写一遍只是
-/// 重复占地方（最小窗口 560 px 高时它约占 15% 的竖向空间）。其余档位降到
-/// `SECTION`——标题只负责定位，不该抢内容的分量。
-fn title_row(ink: &Ink, screen: Screen, width: layout::Width, gutter: f32, page_max: f32) -> Div {
-    if matches!(width, layout::Width::Compact) {
-        return div();
-    }
-    div()
-        .w_full()
-        .max_w(px(page_max))
-        .self_center()
-        .px(px(gutter))
-        .pt(px(gutter))
-        .pb(px(space::S3))
-        .child(
-            div()
-                .id("page-title")
-                .test_support()
-                .text_size(px(fs::SECTION))
-                .font_weight(FontWeight(650.0))
-                .text_color(ink.fg)
-                .child(screen.nav_label()),
-        )
-}
-
 impl OneAsrApp {
     fn canvas(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ink = ink(cx);
         let width = layout::Width::from_px(f32::from(window.viewport_size().width));
         let gutter = width.gutter();
         let page_max = self.screen.page_max();
@@ -421,8 +405,7 @@ impl OneAsrApp {
             .role(Role::Group)
             .aria_label(self.screen.nav_label())
             .accessibility_id("canvas")
-            .child(title_row(&ink, self.screen, width, gutter, page_max))
-            .child(self.context_bar(cx, gutter, page_max, width))
+            .child(self.header(cx, gutter, page_max, width))
             .child({
                 let content: AnyElement = match self.screen {
                     Screen::Queue => div()
@@ -462,7 +445,11 @@ impl OneAsrApp {
             })
     }
 
-    fn context_bar(
+    /// 全局唯一页头：标题、上下文与动作在同一条水平脊线上。
+    ///
+    /// 紧凑视口省略 `page-title`（侧栏选中项已经说明在哪一页），但保留
+    /// `context-bar` 的上下对称内边距，控件不会贴到标题栏下边框。
+    fn header(
         &self,
         cx: &mut Context<Self>,
         gutter: f32,
@@ -470,47 +457,78 @@ impl OneAsrApp {
         width: layout::Width,
     ) -> impl IntoElement {
         let ink = ink(cx);
-        // 统计页与模型页的正文是**贴着工具条滚**的：没有这条分隔线时，
-        // 卡片往上滚会直接切进工具条文字里，看起来像被裁了一半。
-        let mut bar = div()
+        let compact = matches!(width, layout::Width::Compact);
+        let context: Option<AnyElement> = match self.screen {
+            Screen::Transcript => Some(transcript::context(self, cx)),
+            Screen::Hotwords => Some(hotwords::context(self, cx).into_any_element()),
+            Screen::Stats => Some(stats::context(self, cx)),
+            Screen::Guide => Some(guide::context(self, cx).into_any_element()),
+            Screen::Queue | Screen::History | Screen::Models | Screen::Settings => None,
+        };
+        let actions = match self.screen {
+            Screen::Queue => queue::actions(self, cx).into_any_element(),
+            Screen::Transcript if !width.is_wide() => {
+                transcript::actions(self, width, cx).into_any_element()
+            }
+            Screen::Transcript => div().into_any_element(),
+            Screen::Settings => settings::actions(self, cx),
+            Screen::Hotwords => hotwords::actions(self, cx).into_any_element(),
+            Screen::Models => models::actions(self, cx),
+            Screen::History => history::actions(self, cx).into_any_element(),
+            Screen::Guide => guide::actions(self, cx).into_any_element(),
+            _ => div().into_any_element(),
+        };
+
+        let left: AnyElement = if compact {
+            context.unwrap_or_else(|| div().into_any_element())
+        } else if self.screen == Screen::Transcript {
+            // 文稿上下文自带返回/翻页/标题/统计，本身已是完整的一行；
+            // 再套一层「标题+上下文」竖列会把它压窄，在 1200 px 下把右侧动作挤出去。
+            context.unwrap_or_else(|| div().into_any_element())
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .when(context.is_some(), |this| this.gap(px(2.0)))
+                .child(
+                    div()
+                        .id("page-title")
+                        .test_support()
+                        .text_size(px(fs::SECTION))
+                        .font_weight(FontWeight(650.0))
+                        .text_color(ink.fg)
+                        .child(self.screen.nav_label()),
+                )
+                .children(context)
+                .into_any_element()
+        };
+
+        // 统计页与模型页的正文是贴着工具条滚的；分隔线画在容器内的
+        // 水平组上，和内卡边缘对齐，不越过 gutter。
+        let row: Div = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(space::S4))
+            .pt(px(if compact { space::S3 } else { space::S4 }))
+            .pb(px(space::S3))
+            .when(
+                matches!(self.screen, Screen::Stats | Screen::Models),
+                |this| this.border_b_1().border_color(ink.border),
+            )
+            .child(left)
+            .child(actions);
+        div()
             .w_full()
             .max_w(px(page_max))
             .self_center()
             .px(px(gutter))
-            .pb(px(space::S4))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(space::S4));
-        if matches!(self.screen, Screen::Stats | Screen::Models) {
-            bar = bar.border_b_1().border_color(ink.border);
-        }
-        bar.id("context-bar")
+            .child(row.id("page-title-row").test_support())
+            .id("context-bar")
             .test_support()
-            .child(match self.screen {
-                Screen::Queue => queue::context(self, cx),
-                Screen::Transcript => transcript::context(self, cx),
-                Screen::Hotwords => hotwords::context(self, cx).into_any_element(),
-                Screen::Stats => stats::context(self, cx),
-                Screen::History => history::context(self, cx).into_any_element(),
-                Screen::Models => div().into_any_element(),
-                Screen::Guide => guide::context(self, cx).into_any_element(),
-
-                Screen::Settings => settings::context(self, cx),
-            })
-            .child(match self.screen {
-                Screen::Queue => queue::actions(self, cx).into_any_element(),
-                Screen::Transcript if !width.is_wide() => {
-                    transcript::actions(self, width, cx).into_any_element()
-                }
-                Screen::Transcript => div().into_any_element(),
-                Screen::Settings => settings::actions(self, cx),
-                Screen::Hotwords => hotwords::actions(self, cx).into_any_element(),
-                Screen::Models => models::actions(self, cx),
-                Screen::History => history::actions(self, cx).into_any_element(),
-                Screen::Guide => guide::actions(self, cx).into_any_element(),
-                _ => div().into_any_element(),
-            })
     }
 }
 

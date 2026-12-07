@@ -1184,7 +1184,10 @@ mod tests {
                 strip.size.height
             );
             let body = window.find("models-body").bounds();
-            assert!(f32::from(body.size.width) <= 1320.0, "模型页应有最大宽度");
+            assert!(
+                f32::from(body.size.width) <= crate::design::tokens::layout::SHELL_PAGE_MAX,
+                "模型页应有最大宽度"
+            );
         })
         .expect("render wide models");
     }
@@ -2026,6 +2029,118 @@ mod tests {
             Some("已保存"),
             "退场结束后不该还把那条通知留在状态栏里"
         );
+    }
+
+    /// 紧凑视口下工具条必须有对称的上下留白：控件不能贴着标题栏下边框。
+    #[gpui_kit::test]
+    fn compact_context_bar_keeps_top_clearance(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1000.0, 700.0);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let bar = window.find("context-bar").bounds();
+            let add = window.find("add-media").bounds();
+            let top_clearance = f32::from(add.origin.y) - f32::from(bar.origin.y);
+            let bottom_clearance = f32::from(bar.origin.y) + f32::from(bar.size.height)
+                - f32::from(add.origin.y)
+                - f32::from(add.size.height);
+            assert!(
+                top_clearance >= 8.0,
+                "控件距 context-bar 顶部至少 8px，否则贴着标题栏底边：add={add:?} bar={bar:?}"
+            );
+            assert!(
+                bottom_clearance >= 8.0,
+                "上下内边距必须对称，否则顶栏只有单侧留白：add={add:?} bar={bar:?}"
+            );
+        })
+        .expect("measure compact context bar");
+    }
+
+    /// 切页时标题的 x 坐标必须完全一致：所有页面共用一条对齐脊线。
+    #[gpui_kit::test]
+    fn page_title_shares_one_spine_across_screens(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, _| app.setup = None);
+        });
+        let handle = open_sized_window(cx, &app, 1920.0, 1032.0);
+
+        let mut xs = Vec::new();
+        for screen in [
+            crate::ui::Screen::Queue,
+            crate::ui::Screen::Models,
+            crate::ui::Screen::Settings,
+            crate::ui::Screen::Stats,
+            crate::ui::Screen::History,
+            crate::ui::Screen::Guide,
+            crate::ui::Screen::Hotwords,
+        ] {
+            cx.update_window(handle, |_, window, cx| {
+                app.update(cx, |app, cx| {
+                    app.screen = screen;
+                    cx.notify();
+                });
+                window.render_frame(cx);
+            })
+            .expect("switch screen");
+            let x = cx
+                .update_window(handle, |_, window, cx| {
+                    window.render_frame(cx);
+                    f32::from(window.find("page-title").bounds().origin.x)
+                })
+                .expect("measure page title x");
+            xs.push((screen.nav_id(), x));
+        }
+        let first = xs[0].1;
+        for (screen, x) in &xs {
+            assert!(
+                (x - first).abs() <= 1.0,
+                "切页时标题横向跳动：{screen} x={x}, Queue x={first}; all={xs:?}"
+            );
+        }
+    }
+
+    /// Queue 的列表卡片左边必须与标题左缘对齐（同一条 spine）。
+    #[gpui_kit::test]
+    fn queue_list_card_aligns_with_page_title(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("queue-spine.wav");
+        std::fs::write(&media, b"stub").ok();
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let title = window.find("page-title").bounds();
+            let card = window.find("queue-list-card").bounds();
+            assert!(
+                (f32::from(card.origin.x) - f32::from(title.origin.x)).abs() <= 1.0,
+                "Queue 列表卡片左缘应与标题对齐：card={card:?} title={title:?}"
+            );
+        })
+        .expect("measure queue list spine");
     }
 
     /// 页面标题降到章节级，且紧凑视口下整行不渲染。

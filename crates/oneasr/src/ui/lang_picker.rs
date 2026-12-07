@@ -174,7 +174,6 @@ pub(crate) fn language_popover(
                             } else {
                                 ink.muted
                             })
-                            .cursor_pointer()
                             .hover(|style| style.bg(ink.hover))
                             .on_click(move |ev, window, cx| toggle(ev, window, cx))
                             .child(
@@ -219,7 +218,6 @@ pub(crate) fn language_popover(
                             .items_center()
                             .text_size(px(fs::META))
                             .text_color(ink.muted)
-                            .cursor_pointer()
                             .hover(|style| style.bg(ink.hover).text_color(ink.fg))
                             .on_click(move |ev, window, cx| handler(ev, window, cx))
                             .child(footer.label),
@@ -257,7 +255,6 @@ fn lang_option_row(
         .text_size(px(fs::BODY))
         .font_weight(FontWeight(if checked { 600.0 } else { 400.0 }))
         .text_color(if checked { ink.accent_fg } else { ink.fg })
-        .cursor_pointer()
         .hover(|style| style.bg(if checked { ink.accent_soft } else { ink.hover }))
         .on_click(move |ev, window, cx| on_click(ev, window, cx))
         .child(label.to_owned())
