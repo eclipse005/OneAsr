@@ -3600,4 +3600,67 @@ mod tests {
         })
         .expect("check dirty target navigation");
     }
+
+    /// 16 个词组在 Compact / Wide 下都必须是左轨 + 右编辑器的并排结构：
+    /// 左轨固定宽度，行和「新建词组」都在轨内，不横向溢出、不与编辑器重叠。
+    #[gpui_kit::test]
+    fn hotword_rail_keeps_many_groups_inside_bounds_without_clipping(cx: &mut TestAppContext) {
+        use crate::ui::Screen;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{ElementId, px};
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                for _ in 0..16 {
+                    app.add_hotword_group(cx);
+                }
+                app.screen = Screen::Hotwords;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 960.0, 620.0);
+
+        for (viewport, height, rail_w, label) in [
+            (960.0, 620.0, 212.0, "Compact"),
+            (1360.0, 760.0, 240.0, "Wide"),
+        ] {
+            cx.simulate_window_resize(handle, gpui_kit::size(px(viewport), px(height)));
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+
+                let rail = window.find("hotword-rail").bounds();
+                let editor = window.find("hotword-editor").bounds();
+                assert_eq!(
+                    rail.size.width,
+                    px(rail_w),
+                    "{label}：左轨宽度必须由响应式档位钉住，不能让溢出内容把它撑宽"
+                );
+                assert!(
+                    rail.right() <= editor.left(),
+                    "左轨右边缘必须在编辑器左边缘之前：rail={rail:?}, editor={editor:?}"
+                );
+
+                let add = window.find("hotwords-add-group").bounds();
+                assert!(
+                    add.left() >= rail.left() && add.right() <= rail.right(),
+                    "新建词组按钮必须留在左轨内：add={add:?}, rail={rail:?}"
+                );
+
+                let groups = app.read(cx).hotword_store().groups.clone();
+                for group in groups {
+                    let row = window
+                        .find(ElementId::Name(format!("hw-tab-{}", group.id).into()))
+                        .bounds();
+                    assert!(
+                        row.left() >= rail.left() && row.right() <= rail.right(),
+                        "词组行必须在左轨内：group={}, row={row:?}, rail={rail:?}",
+                        group.id
+                    );
+                }
+            })
+            .expect("measure hotword rail at responsive width");
+        }
+    }
 }

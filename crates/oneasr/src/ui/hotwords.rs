@@ -6,7 +6,6 @@ use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
@@ -18,83 +17,143 @@ use crate::ui::btn;
 
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    let _ = window;
+    let width = layout::Width::from_px(f32::from(window.viewport_size().width));
+    let rail_w = if width.is_wide() { 240.0 } else { 212.0 };
 
     let store = app.hotword_store();
     let current_id = app.hotword_current();
-    let current_ix = current_id
-        .as_deref()
-        .and_then(|id| store.groups.iter().position(|g| g.id == id))
-        .unwrap_or(0);
-    let mut tabs: Vec<Tab> = Vec::new();
-    for (ix, group) in store.groups.iter().enumerate() {
-        let selected = ix == current_ix;
+    let current_group = current_id.as_deref().and_then(|id| store.group(id));
+    let banner = sensevoice_banner(app, cx);
+
+    // 词组多起来后纵向滚动，不再把十几个标签压进一条横向滚动条：
+    // 左侧只做「选哪一组」，右侧卡片承载这一组的全部编辑动作。
+    let mut rows = div()
+        .id("hotword-group-list")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scrollbar()
+        .flex()
+        .flex_col()
+        .gap(px(space::S1));
+    for group in &store.groups {
+        let group_id = &group.id;
+        let selected = current_group.is_some_and(|current| current.id == *group_id);
         let name = if group.name.is_empty() {
             t(L::HW_UNNAMED).to_owned()
         } else {
             group.name.clone()
         };
         let words = oneasr_core::hotword::count_group_words(&group.words);
-        let group_id = group.id.clone();
-        let is_default = hotword_group_is_default(store, &group_id);
+        let is_default = hotword_group_is_default(store, group_id);
+        let spec = hotword_tab_menu(app, group_id, cx);
         let for_click = group_id.clone();
-        let tab = Tab::new()
-            .label(name.clone())
+        let for_key = group_id.clone();
+        // 整行是词组选择控件 + 右键菜单目标；边框常驻 1px、状态只换色不改几何。
+        let mut row = div()
+            .id(ElementId::Name(format!("hw-tab-{group_id}").into()))
+            .test_support()
+            .role(Role::Button)
             .aria_label(i18n::hotword_group_words(&name, words))
+            .aria_selected(selected)
+            .tab_index(0)
+            .w_full()
+            .flex_shrink_0()
+            .min_h(px(34.0))
+            .flex()
+            .items_center()
+            .gap(px(space::S2))
+            .px(px(space::S2))
+            .py(px(space::S1))
+            .rounded(px(radius::CONTROL))
+            .border_1()
+            .border_color(if selected {
+                ink.accent.alpha(0.45)
+            } else {
+                gpui_kit::transparent_black()
+            })
+            .bg(if selected {
+                ink.accent_soft
+            } else {
+                gpui_kit::transparent_black()
+            })
+            .focus_visible(|style| style.border_color(ink.accent))
+            .text_size(px(fs::BODY))
+            .font_weight(if selected {
+                FontWeight(500.0)
+            } else {
+                FontWeight(400.0)
+            })
+            .text_color(if selected { ink.accent_fg } else { ink.fg })
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
+                    this.commit_rename_hotword_group(cx);
+                    this.select_hotword_group(&for_key, cx);
+                }
+            }))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.commit_rename_hotword_group(cx);
                 this.select_hotword_group(&for_click, cx);
             }))
-            // `Tab` 本身接不了 ElementId 与菜单（它只从文案构造），而菜单要盖住
-            // 整个标签页：这里在标签页的盒子里叠一层绝对定位的子节点，不占布局、
-            // 不改格子尺寸，右键点名字就拿到这一组的菜单。星标与改名按钮在它上面
-            // （后绘制），点它们仍是原来的动作。
-            .child({
-                let spec = hotword_tab_menu(app, &group_id, cx);
+            .child(
                 div()
-                    .id(ElementId::Name(format!("hw-tab-{group_id}").into()))
-                    .test_support()
-                    .absolute()
-                    .inset_0()
-                    .context_menu(move |menu, window, cx| {
-                        hotword_tab_menu_items(&spec, menu, window, cx)
-                    })
-            });
-        let mut suffix = div()
-            .flex()
-            .items_center()
-            .gap(px(space::S1))
-            .child(default_star(&group_id, is_default, cx));
-        if selected {
-            suffix = suffix.child(rename_popover(app, &group_id, &name, cx));
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(name),
+            );
+        if !selected {
+            row = row.hover(|style| style.bg(ink.hover));
         }
-        tabs.push(tab.suffix(suffix));
+        if is_default {
+            row = row.child(
+                Icon::new(IconName::StarFill)
+                    .with_size(Size::Size(px(12.0)))
+                    .text_color(ink.accent),
+            );
+        }
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(fs::META))
+                .font_features(crate::design::tabular())
+                .text_color(if selected { ink.accent_fg } else { ink.faint })
+                .child(words.to_string()),
+        );
+        rows =
+            rows.child(row.context_menu(move |menu, window, cx| {
+                hotword_tab_menu_items(&spec, menu, window, cx)
+            }));
     }
 
-    // 与页面上的「添加任务」同一档视觉重量：带文字的 secondary，而不是一枚
-    // 只靠提示才认得出的 plus 图标。
     let add_group = btn::secondary("hotwords-add-group")
         .small()
         .icon(IconName::Plus)
         .label(t(L::HW_NEW_GROUP))
+        .w_full()
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add_hotword_group(cx)));
-    // 词组多起来时横向滚动，而不是把 14 个标签连同星标一起压成一条：
-    // 窄标签读不清，也点不准。`TabBar` 自己的 tabs 行就是横向滚动容器，
-    // 所以这里只给它整行宽度，不再用 `max_width` 逼出溢出菜单。
-    let tabs = div().id("hotword-tabs").w_full().pb(px(space::S2)).child(
-        TabBar::new("hotword-tab-bar")
-            .underline()
-            .w_full()
-            .selected_index(current_ix)
-            .children(tabs)
-            .suffix(add_group),
-    );
+    let rail = div()
+        .id("hotword-rail")
+        .test_support()
+        .w(px(rail_w))
+        .flex_shrink_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .rounded(px(radius::CARD))
+        .border_1()
+        .border_color(ink.border)
+        .bg(ink.raised)
+        .p(px(space::S3))
+        .gap(px(space::S2))
+        .child(add_group)
+        .child(rows);
 
-    let banner = sensevoice_banner(app, cx);
-
-    let Some(group) = app.hotword_current_group() else {
+    let Some(group) = current_group else {
         let mut view = div()
             .flex_1()
+            .min_h_0()
             .w_full()
             .max_w(px(layout::SHELL_PAGE_MAX))
             .self_center()
@@ -104,33 +163,33 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         if let Some(banner) = banner {
             view = view.child(banner);
         }
-        return centered(
-            view.child(tabs).child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .border_2()
-                    .border_dashed()
-                    .border_color(ink.control)
-                    .rounded(px(radius::CARD))
-                    .p(px(space::S6))
-                    .text_size(px(fs::BODY))
-                    .text_color(ink.muted)
-                    .child(t(L::HW_EMPTY)),
-            ),
-        );
+        return centered(view.child(crate::ui::empty_state(
+            &ink,
+            "hotwords-empty",
+            IconName::List,
+            t(L::HW_EMPTY),
+            "",
+            div().into_any_element(),
+        )));
     };
 
+    let group_id = group.id.clone();
     let words: Vec<&str> = group
         .words
         .split([',', '，', '\n'])
         .map(|w| w.trim())
         .filter(|w| !w.is_empty())
         .collect();
+    let count = oneasr_core::hotword::count_group_words(&group.words);
+    let name = if group.name.is_empty() {
+        t(L::HW_UNNAMED).to_owned()
+    } else {
+        group.name.clone()
+    };
+    let is_default = hotword_group_is_default(store, &group_id);
+    let can_delete = store.groups.len() > 1;
 
-    let mut chips = div().flex().items_center().gap(px(space::S2)).flex_wrap();
+    let mut chips = div().flex().flex_wrap().items_center().gap(px(space::S2));
     for word in &words {
         let word_owned = (*word).to_owned();
         let for_click = word_owned.clone();
@@ -149,11 +208,10 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .rounded(px(radius::CONTROL))
                 .border_1()
                 .border_color(ink.border)
-                .bg(ink.surface)
+                .bg(ink.raised)
                 .text_size(px(fs::META))
                 .text_color(ink.fg)
-                // 词芯片的菜单：复制（不改动任何东西）在前，删除（即时暂存移除，
-                // 与 × 同一个动作）在分隔线后面、`.danger()`。
+                // 词芯片的菜单：复制在前，删除与 × 同一个动作。
                 .context_menu(move |menu, window, cx| {
                     hotword_word_menu_items(&spec, menu, window, cx)
                 })
@@ -191,6 +249,85 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         );
     }
 
+    let header = div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .text_size(px(fs::CARD_TITLE))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.fg)
+                .child(name.clone()),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .font_features(crate::design::tabular())
+                .child(count.to_string()),
+        )
+        .child(default_star(&group_id, is_default, cx))
+        .child(rename_popover(app, &group_id, &name, cx))
+        .child(
+            btn::ghost(ElementId::Name(
+                format!("hw-delete-group-{group_id}").into(),
+            ))
+            .small()
+            .icon(IconName::Trash)
+            .accessibility_label(t(L::HW_DELETE_GROUP))
+            .tooltip(t(L::HW_DELETE_GROUP_TIP))
+            .disabled(!can_delete)
+            .on_click(cx.listener({
+                let id = group_id.clone();
+                move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.request_remove_hotword_group_of(&id, window, cx);
+                }
+            })),
+        );
+
+    let chip_area = div()
+        .id("hotword-chips")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_y_scrollbar()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(space::S3))
+        .child(word_entry(app, window, cx))
+        .child(if words.is_empty() {
+            div()
+                .text_size(px(fs::BODY))
+                .text_color(ink.muted)
+                .child(t(L::HW_GROUP_EMPTY))
+                .into_any_element()
+        } else {
+            chips.into_any_element()
+        });
+
+    let editor = div()
+        .id("hotword-editor")
+        .test_support()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .rounded(px(radius::CARD))
+        .border_1()
+        .border_color(ink.border)
+        .bg(ink.surface)
+        .p(px(space::S5))
+        .gap(px(space::S4))
+        .child(header)
+        .child(chip_area);
+
     let mut view = div()
         .flex_1()
         .min_h_0()
@@ -203,31 +340,17 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     if let Some(banner) = banner {
         view = view.child(banner);
     }
-    view = view.child(tabs);
     centered(
         view.child(
             div()
-                .id("hotword-chips")
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .overflow_y_scrollbar()
-                .py(px(space::S4))
                 .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(space::S3))
-                .child(word_entry(app, window, cx))
-                .child(if words.is_empty() {
-                    div()
-                        .pt(px(space::S2))
-                        .text_size(px(fs::BODY))
-                        .text_color(ink.muted)
-                        .child(t(L::HW_GROUP_EMPTY))
-                        .into_any_element()
-                } else {
-                    chips.into_any_element()
-                }),
+                .items_stretch()
+                .gap(px(space::S4))
+                .child(rail)
+                .child(editor),
         ),
     )
 }
@@ -532,7 +655,6 @@ fn word_entry(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     div()
                         .flex_1()
                         .min_w_0()
-                        .max_w(px(720.0))
                         .h(px(size::CONTROL_FIELD))
                         .px(px(space::S3))
                         .flex()
@@ -540,7 +662,7 @@ fn word_entry(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         .rounded(px(radius::CONTROL))
                         .border_1()
                         .border_color(if focused { ink.accent } else { ink.border })
-                        .bg(ink.surface)
+                        .bg(ink.raised)
                         .child(
                             Input::new(state)
                                 .appearance(false)
