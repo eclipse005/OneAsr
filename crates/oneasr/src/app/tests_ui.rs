@@ -3118,6 +3118,25 @@ mod tests {
             "菜单里的「编辑这一行」要改的就是这一行"
         );
 
+        // 选中菜单项之后，那颗菜单可能还挂在退场动画里（Linux 的帧时序与
+        // Windows 不同，run_until_parked 不推进动画）。先把它确定性关掉并
+        // 断言已关，后面那句「编辑行不挂行菜单」才真的在验新开的那一次。
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            if window.try_find("popup-menu").is_some() {
+                window.within("popup-menu").press("escape", cx);
+            }
+        })
+        .expect("settle the row menu");
+        cx.run_until_parked();
+        let menu_gone = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("popup-menu").is_none()
+            })
+            .expect("look for the old menu");
+        assert!(menu_gone, "选中菜单项后旧菜单应已关闭");
+
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.right_click(second.clone(), cx);
@@ -3126,12 +3145,42 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            assert!(
-                window.try_find("popup-menu").is_none(),
-                "编辑中的行不挂右键菜单：那一层的右键是输入框自己的"
-            );
+            // 编辑中的行本身不挂 .context_menu，右键落在中间的输入框上：
+            // Windows / macOS 下 Input 调系统原生菜单（GPUI 树里没有 popup-menu）；
+            // Linux 下 NativeMenu 回落到 GPUI 自己画的 popup-menu（剪切/复制/粘贴等）。
+            // 无论哪种平台，行菜单的「编辑这一行 / 复制这一行」都不应出现。
+            if window.try_find("popup-menu").is_some() {
+                for label in [t(L::TR_EDIT_LINE), t(L::TR_COPY_LINE)] {
+                    assert!(
+                        window
+                            .within("popup-menu")
+                            .try_find_by_label(label)
+                            .is_none(),
+                        "编辑中的行不挂行右键菜单：菜单里不应出现 {label}"
+                    );
+                }
+                window.within("popup-menu").press("escape", cx);
+            }
         })
         .expect("inspect the editing row");
+        cx.run_until_parked();
+
+        // 再右键编辑行左侧的行号区（输入框外）：全平台都不应弹出任何 popup-menu。
+        cx.update_window(handle, |_, window, cx| {
+            use gpui_kit::{point, px};
+            window.render_frame(cx);
+            right_click_at(window, second.clone(), point(px(16.0), px(12.0)), cx);
+        })
+        .expect("right click editing row gutter");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("popup-menu").is_none(),
+                "编辑中的行（输入框外）不应挂右键菜单"
+            );
+        })
+        .expect("inspect the editing row gutter");
     }
 
     #[gpui_kit::test]
@@ -3955,39 +4004,46 @@ mod tests {
         });
         let handle = open_sized_window(cx, &app, 1360.0, 760.0);
 
-        for (w, h, label) in [
-            (880.0, 560.0, "Compact 880"),
-            (1280.0, 720.0, "Wide 1280"),
-            (1360.0, 760.0, "Wide 1360"),
-        ] {
-            cx.simulate_window_resize(handle, gpui_kit::size(px(w), px(h)));
-            cx.update_window(handle, |_, window, cx| {
-                window.render_frame(cx);
-                let card = window.find("settings-block-general").bounds();
-                let mut ys = Vec::new();
-                for id in [
-                    "theme-pick-celadon",
-                    "theme-pick-paper",
-                    "theme-pick-moonlight",
-                    "theme-pick-pine-soot",
-                    "theme-pick-dusk-hill",
-                ] {
-                    let b = window.find(id).bounds();
-                    assert!(
-                        b.left() >= card.left() - px(0.5) && b.right() <= card.right() + px(0.5),
-                        "{label}：{id} 越过通用卡片边界：{b:?} / {card:?}"
-                    );
-                    ys.push((id, f32::from(b.origin.y)));
-                }
-                let first_y = ys[0].1;
-                for (id, y) in &ys {
-                    assert!(
-                        (y - first_y).abs() <= 1.0,
-                        "{label}：主题风格五枚色卡应单行排齐，{id} 掉到了另一行：{ys:?}"
-                    );
-                }
-            })
-            .expect("measure theme chips row");
+        for ui_lang in ["zh", "en"] {
+            cx.update(|cx| {
+                app.update(cx, |app, cx| {
+                    app.update_settings(cx, |s| s.ui_language = ui_lang.to_owned());
+                });
+            });
+            for (w, h, label) in [
+                (880.0, 560.0, "Compact 880"),
+                (1280.0, 720.0, "Wide 1280"),
+                (1360.0, 760.0, "Wide 1360"),
+            ] {
+                cx.simulate_window_resize(handle, gpui_kit::size(px(w), px(h)));
+                cx.update_window(handle, |_, window, cx| {
+                    window.render_frame(cx);
+                    let card = window.find("settings-block-general").bounds();
+                    let mut ys = Vec::new();
+                    for id in [
+                        "theme-pick-celadon",
+                        "theme-pick-paper",
+                        "theme-pick-moonlight",
+                        "theme-pick-pine-soot",
+                        "theme-pick-dusk-hill",
+                    ] {
+                        let b = window.find(id).bounds();
+                        assert!(
+                            b.left() >= card.left() - px(0.5) && b.right() <= card.right() + px(0.5),
+                            "{ui_lang} {label}：{id} 越过通用卡片边界：{b:?} / {card:?}"
+                        );
+                        ys.push((id, f32::from(b.origin.y)));
+                    }
+                    let first_y = ys[0].1;
+                    for (id, y) in &ys {
+                        assert!(
+                            (y - first_y).abs() <= 1.0,
+                            "{ui_lang} {label}：主题风格五枚色卡应单行排齐，{id} 掉到了另一行：{ys:?}"
+                        );
+                    }
+                })
+                .expect("measure theme chips row");
+            }
         }
     }
 

@@ -850,9 +850,13 @@ fn default_language_menu(
 
 fn theme_chips(_app: &OneAsrApp, s: &Settings, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
+    let lang = s.resolved_ui_language();
+    // 外层行也要 min_w_0 + max_w_full，否则 Taffy 下默认 min-width: auto
+    // 会按五枚色卡的自然总宽撑开，英文标签在 Wide 1280 双栏里会向左顶出卡片。
     let mut row = div()
         .flex()
-        .flex_wrap()
+        .min_w_0()
+        .max_w_full()
         .items_center()
         .justify_end()
         .gap(px(6.0));
@@ -865,6 +869,9 @@ fn theme_chips(_app: &OneAsrApp, s: &Settings, cx: &mut Context<OneAsrApp>) -> A
                 .id(ElementId::Name(format!("theme-pick-{id}").into()))
                 .test_support()
                 .h(px(size::CONTROL_FIELD))
+                // 五枚色卡必须守在一行：双栏布局里卡片会缩到 500 px 左右，
+                // Linux 的字体度量比 Windows 宽，不让它们收缩就会折行。
+                .min_w_0()
                 .px(px(space::S2))
                 .flex()
                 .items_center()
@@ -878,7 +885,7 @@ fn theme_chips(_app: &OneAsrApp, s: &Settings, cx: &mut Context<OneAsrApp>) -> A
                     ink.raised
                 })
                 .role(Role::RadioButton)
-                .aria_label(theme_label(id))
+                .aria_label(theme_label(id, lang))
                 .aria_selected(selected)
                 .hover(|style| style.bg(if selected { ink.accent_soft } else { ink.hover }))
                 .on_click(
@@ -890,6 +897,7 @@ fn theme_chips(_app: &OneAsrApp, s: &Settings, cx: &mut Context<OneAsrApp>) -> A
                 .child(
                     div()
                         .flex()
+                        .flex_shrink_0()
                         .items_center()
                         .gap(px(2.0))
                         .child(swatch(preview.ground, &ink))
@@ -898,10 +906,12 @@ fn theme_chips(_app: &OneAsrApp, s: &Settings, cx: &mut Context<OneAsrApp>) -> A
                 )
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .whitespace_nowrap()
                         .text_size(px(fs::META))
                         .text_color(if selected { ink.accent_fg } else { ink.fg })
-                        .child(theme_label(id)),
+                        .child(theme_label(id, lang)),
                 ),
         );
     }
@@ -917,14 +927,14 @@ fn swatch(color: Hsla, ink: &Ink) -> Div {
         .bg(color)
 }
 
-fn theme_label(id: &str) -> &'static str {
+fn theme_label(id: &str, lang: oneasr_core::i18n::UiLang) -> &'static str {
     match id {
-        theme::ID_CELADON => t(L::THEME_CELADON),
-        theme::ID_PAPER => t(L::THEME_PAPER),
-        theme::ID_MOONLIGHT => t(L::THEME_MOONLIGHT),
-        theme::ID_PINE_SOOT => t(L::THEME_PINE_SOOT),
-        theme::ID_DUSK_HILL => t(L::THEME_DUSK_HILL),
-        _ => t(L::THEME_CELADON),
+        theme::ID_CELADON => L::THEME_CELADON.get(lang),
+        theme::ID_PAPER => L::THEME_PAPER.get(lang),
+        theme::ID_MOONLIGHT => L::THEME_MOONLIGHT.get(lang),
+        theme::ID_PINE_SOOT => L::THEME_PINE_SOOT.get(lang),
+        theme::ID_DUSK_HILL => L::THEME_DUSK_HILL.get(lang),
+        _ => L::THEME_CELADON.get(lang),
     }
 }
 
