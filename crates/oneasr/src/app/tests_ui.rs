@@ -163,9 +163,8 @@ mod tests {
         options: gpui_kit::WindowOptions,
     ) -> gpui_kit::AnyWindowHandle {
         let app = app.clone();
-        let opening = cx.update(move |cx| {
-            gpui_kit::open_window(options, cx, move |_window, _cx| app)
-        });
+        let opening =
+            cx.update(move |cx| gpui_kit::open_window(options, cx, move |_window, _cx| app));
         cx.run_until_parked();
         ready(opening).expect("open test window").0
     }
