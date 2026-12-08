@@ -162,7 +162,7 @@ Run `oneasr-cli --help` for the complete reference.
 
 > [!TIP]
 > - **Language selection**: Picking the wrong source language is the #1 cause of poor output. Choose **Cantonese** for Cantonese audio, and **Mandarin Chinese** for other Chinese dialects.
-> - **macOS unsigned DMG**: Open the included `安装 OneAsr.command` / `安装说明.txt` inside the DMG — the Terminal command listed first works on all macOS versions.
+> - **macOS unsigned DMG**: Open the included `Install.command` / `安装说明.txt` inside the DMG — the Terminal command listed first works on all macOS versions.
 > - **Linux portable package**: Extract the `.tar.gz` into your home directory and run `bash install-desktop.sh` once to register the app icon and desktop launcher.
 
 ## Community

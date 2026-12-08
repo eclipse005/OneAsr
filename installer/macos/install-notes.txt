@@ -3,7 +3,7 @@ OneAsr macOS Install Guide
 (Chinese instructions in the second half / 中文说明在下半部分)
 
 This window contains four items:
-    安装 OneAsr.command    the installer script; both methods below use it
+    Install.command    the installer script; both methods below use it
     OneAsr.app            the app itself
     安装说明.txt           this file
     Applications          shortcut to your Applications folder
@@ -17,7 +17,7 @@ Method 1 · Run in Terminal
     1. Open Terminal: press Command + Space, type "Terminal", press Enter
     2. Type four characters:   bash
        Leave a space after bash, and do not press Enter yet
-    3. Drag 安装 OneAsr.command from this window into the Terminal window
+    3. Drag Install.command from this window into the Terminal window
     4. Press Enter
 
     It installs and launches OneAsr, then shows a Done dialog.
@@ -25,11 +25,11 @@ Method 1 · Run in Terminal
     The disk is named "OneAsr" plus the version (for example OneAsr 2.0.0).
     If you type the path yourself:
 
-        bash "/Volumes/OneAsr <version>/安装 OneAsr.command"
+        bash "/Volumes/OneAsr <version>/Install.command"
 
 Method 2 · Right-click Open (macOS 14 and older)
 
-    1. Right-click 安装 OneAsr.command (or Control-click)
+    1. Right-click Install.command (or Control-click)
     2. Choose Open, then click Open again in the dialog
     3. It installs and launches OneAsr, then shows a Done dialog
 
@@ -75,7 +75,7 @@ OneAsr macOS 安装说明
 ==============================================================================
 
 本窗口里有四个文件：
-    安装 OneAsr.command    安装脚本，下面两种方式都用它
+    Install.command    安装脚本，下面两种方式都用它
     OneAsr.app            程序本体
     安装说明.txt           本说明
     Applications          「应用程序」文件夹的快捷方式
@@ -89,7 +89,7 @@ OneAsr macOS 安装说明
     1. 打开「终端」：按 Command + 空格，输入 Terminal，回车
     2. 输入四个字符：   bash
        bash 后面留一个空格，先不要按回车
-    3. 把本窗口里的「安装 OneAsr.command」拖进终端窗口
+    3. 把本窗口里的「Install.command」拖进终端窗口
     4. 按回车
 
     脚本会安装并启动 OneAsr，然后弹出「好」。
@@ -97,11 +97,11 @@ OneAsr macOS 安装说明
     磁盘名是 OneAsr 加版本号（例如 OneAsr 2.0.0）。
     若要自己输入路径：
 
-        bash "/Volumes/OneAsr <版本号>/安装 OneAsr.command"
+        bash "/Volumes/OneAsr <版本号>/Install.command"
 
 方式二 · 右键打开（macOS 14 及更早）
 
-    1. 右键「安装 OneAsr.command」（或按住 Control 再点）
+    1. 右键「Install.command」（或按住 Control 再点）
     2. 选「打开」，弹框里再点一次「打开」
     3. 脚本会安装并启动 OneAsr，然后弹出「好」
 

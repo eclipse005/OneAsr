@@ -1,10 +1,7 @@
 #!/bin/bash
 # OneAsr macOS one-click install helper.
 # Terminal: type "bash " (with a space), drag this file in, then press Enter.
-# Inside the disk image this file is named 安装 OneAsr.command.
-#
-# OneAsr macOS 一键安装。终端输入 bash 加空格，把本文件拖进去再回车。
-# 磁盘映像里的文件名是「安装 OneAsr.command」。
+# Inside the disk image this file is named Install.command.
 
 set -euo pipefail
 
@@ -16,37 +13,17 @@ DST_APP="${DST_DIR}/${APP_NAME}"
 
 cd "${HOME}" 2>/dev/null || true
 
-if /usr/bin/defaults read -g AppleLocale 2>/dev/null | /usr/bin/grep -qi '^zh'; then
-  ZH=1
-else
-  ZH=0
-fi
-
-if [ "$ZH" = 1 ]; then
-  TITLE="OneAsr 安装助手"
-  TITLE_FAIL="OneAsr 安装失败"
-  BTN="好"
-  MSG_NO_APP="没有找到 ${APP_NAME}。请把「安装 OneAsr.command」和 ${APP_NAME} 放在同一个磁盘映像窗口里，再运行一次。"
-  MSG_NO_DST="安装失败：${DST_DIR} 不存在。"
-  MSG_COPY_FAILED="安装失败：没能写入「应用程序」文件夹。请手动把 OneAsr 拖进「应用程序」，再运行一次本脚本。"
-  MSG_MISSING="安装失败：复制之后没有找到 ${DST_APP}。"
-  MSG_FIX_FAILED="清除下载拦截失败。请打开「终端」执行： sudo xattr -cr /Applications/OneAsr.app"
-  MSG_STILL_QUARANTINED="下载拦截标记还在。请打开「终端」执行： sudo xattr -cr /Applications/OneAsr.app"
-  MSG_LAUNCH_FAILED="已经安装完成，但自动启动失败。请到「应用程序」文件夹里双击 OneAsr。"
-  MSG_DONE=$'搞定。OneAsr 已安装并启动。\n\n首次运行会下载语音模型（几百 MB 起），界面里会显示进度。\n现在可以推出磁盘映像了。'
-else
-  TITLE="OneAsr Installer"
-  TITLE_FAIL="OneAsr Install Failed"
-  BTN="OK"
-  MSG_NO_APP="Could not find ${APP_NAME}. Keep 安装 OneAsr.command and ${APP_NAME} in the same disk-image window, then run this script again."
-  MSG_NO_DST="Install failed: ${DST_DIR} does not exist."
-  MSG_COPY_FAILED="Install failed: could not write to the Applications folder. Drag OneAsr into Applications, then run this script again."
-  MSG_MISSING="Install failed: ${DST_APP} was not found after copying."
-  MSG_FIX_FAILED="Could not clear the download block. Open Terminal and run: sudo xattr -cr /Applications/OneAsr.app"
-  MSG_STILL_QUARANTINED="The quarantine mark is still there. Open Terminal and run: sudo xattr -cr /Applications/OneAsr.app"
-  MSG_LAUNCH_FAILED="Installed, but the app did not launch. Double-click OneAsr in your Applications folder."
-  MSG_DONE=$'Done. OneAsr is installed and running.\n\nThe first launch downloads the speech models (a few hundred MB); progress shows in the app.\nYou can eject this disk image now.'
-fi
+TITLE="OneAsr Installer"
+TITLE_FAIL="OneAsr Install Failed"
+BTN="OK"
+MSG_NO_APP="Could not find ${APP_NAME}. Keep Install.command and ${APP_NAME} in the same disk-image window, then run this script again."
+MSG_NO_DST="Install failed: ${DST_DIR} does not exist."
+MSG_COPY_FAILED="Install failed: could not write to the Applications folder. Drag OneAsr into Applications, then run this script again."
+MSG_MISSING="Install failed: ${DST_APP} was not found after copying."
+MSG_FIX_FAILED="Could not clear the download block. Open Terminal and run: sudo xattr -cr /Applications/OneAsr.app"
+MSG_STILL_QUARANTINED="The quarantine mark is still there. Open Terminal and run: sudo xattr -cr /Applications/OneAsr.app"
+MSG_LAUNCH_FAILED="Installed, but the app did not launch. Double-click OneAsr in your Applications folder."
+MSG_DONE=$'Done. OneAsr is installed and running.\n\nThe first launch downloads the speech models (a few hundred MB); progress shows in the app.\nYou can eject this disk image now.'
 
 note() {
   printf '%s\n' "$1"

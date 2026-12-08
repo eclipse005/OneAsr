@@ -179,9 +179,8 @@ CI 只在 `push: master` 与 PR 上跑，直接提交到 `master` 同样会拿�
 - macOS 包未签名（没有 Apple 开发者账号），DMG 里必须带安装说明与安装脚本。**仓库里的源文件用英文名**：
   `installer/macos/install-notes.txt` 与 `installer/macos/fix-and-open.command`（`.gitattributes` 锁 LF）；
   `scripts/pack-unix.sh` 校验的正是这两个名字，缺一个就直接报错退出，这是有意设计。
-  中文名只出现在 **DMG 内**——打包时复制成 `安装说明.txt` 与 `安装 OneAsr.command`，
-  英文用户靠说明文件开头一行指引。两份文件都已双语（说明文件英文在前中文在后；
-  脚本弹窗按系统语言自动切换）
+  说明在 **DMG 内**复制成 `安装说明.txt`；安装脚本复制成 `Install.command`（不用中文文件名，
+  避免拖进终端或隔离标记时踩到编码）。说明文件英文在前、中文在后。脚本弹窗只用英文。
 - macOS 15 起右键打开被隔离的 `.command` 会被系统拦住（弹框只剩「完成」），
   所以安装说明里**主推终端方式**（`install-notes.txt` 的「方式一 / Method 1」）：
   `bash` 加空格，把脚本拖进终端窗口，回车；右键打开降级为旧版本上的

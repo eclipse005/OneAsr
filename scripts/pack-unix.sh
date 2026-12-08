@@ -15,7 +15,7 @@
 # Linux:  OneAsr_<ver>_linux_<arch>.tar.gz  +  OneAsr_<ver>_linux_<arch>.deb
 #         OneAsr_<ver>_linux_<arch>_cli.tar.gz (separate CLI download)
 # macOS:  OneAsr_<ver>_macos.dmg            (Apple Silicon .app + Applications shortcut
-#                                            + 安装说明.txt + 安装 OneAsr.command)
+#                                            + 安装说明.txt + Install.command)
 #         OneAsr_<ver>_macos_cli.tar.gz     (separate CLI download)
 set -euo pipefail
 
@@ -457,7 +457,7 @@ EOF
     exit 1
   }
   install -m 0644 "$MACOS_ASSETS/install-notes.txt" "$DMG_DIR/安装说明.txt"
-  install -m 0755 "$MACOS_ASSETS/fix-and-open.command" "$DMG_DIR/安装 OneAsr.command"
+  install -m 0755 "$MACOS_ASSETS/fix-and-open.command" "$DMG_DIR/Install.command"
   DMG="$ROOT/release/OneAsr_${VERSION}_macos.dmg"
   echo "==> $DMG"
   rm -f "$DMG"
