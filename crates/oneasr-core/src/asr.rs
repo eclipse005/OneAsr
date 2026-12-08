@@ -389,6 +389,21 @@ fn clean_asr_text(raw: &str) -> String {
     text.trim_matches(['<', '>']).trim().to_string()
 }
 
+/// 词级时间戳能不能用：词必须按顺序盖住文本的每一个字（标点、空白、大小写不算）。
+///
+/// 引擎只对齐上一部分词时（有的模型把没对齐上的词单独放在一边），拿这些词去切字幕
+/// 会静默丢字——宁可整段退回一个词，也不能少字。词里多出来的字不算丢字，不因此丢词。
+fn words_cover_text<'a>(text: &str, words: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut have = words
+        .into_iter()
+        .flat_map(|word| word.chars().filter(|c| c.is_alphanumeric()))
+        .flat_map(char::to_lowercase);
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .all(|want| have.any(|c| c == want))
+}
+
 struct ChunkTranscript {
     start_sec: f64,
     end_sec: f64,
@@ -1443,24 +1458,37 @@ impl<'a> Pipeline<'a> {
             text.chars().count(),
             report.stop_reason
         ));
-        let words: Option<Vec<TaskAlignToken>> = report.words.as_ref().map(|tokens| {
-            tokens
-                .iter()
-                .map(|token| {
-                    let placed = timeline::place_aligned(
-                        &token.text,
-                        chunk.start as f64,
-                        token.start_sec,
-                        token.end_sec,
-                    );
-                    TaskAlignToken {
-                        t: placed.word,
-                        s: placed.start,
-                        e: placed.end,
-                    }
-                })
-                .collect()
-        });
+        // 词没盖住文本就整段不用词级时间戳：少字比粗时间轴严重得多。
+        let native = report.words.as_deref().unwrap_or_default();
+        let words: Option<Vec<TaskAlignToken>> =
+            if words_cover_text(&text, native.iter().map(|token| token.text.as_str())) {
+                Some(
+                    native
+                        .iter()
+                        .map(|token| {
+                            let placed = timeline::place_aligned(
+                                &token.text,
+                                chunk.start as f64,
+                                token.start_sec,
+                                token.end_sec,
+                            );
+                            TaskAlignToken {
+                                t: placed.word,
+                                s: placed.start,
+                                e: placed.end,
+                            }
+                        })
+                        .collect(),
+                )
+            } else {
+                if report.words.is_some() {
+                    trace_log(format!(
+                        "asr#{} native words miss part of the text → whole-span fallback",
+                        i + 1
+                    ));
+                }
+                None
+            };
         let segment = ChunkSegment {
             start: chunk.start as f64,
             end: chunk.end as f64,
@@ -2265,6 +2293,23 @@ mod tests {
             ..ok_transcript("x")
         };
         assert_eq!(segment_lang(crate::lang::LANG_AUTO, &blank), "auto");
+    }
+
+    #[test]
+    fn words_must_cover_every_character_of_the_text() {
+        // 标点、空白、大小写不算字。
+        assert!(words_cover_text("Hello, world!", ["Hello", "world"]));
+        assert!(words_cover_text("你好世界。", ["你好", "世界"]));
+        assert!(words_cover_text("HELLO", ["hello"]));
+        // 少字就是丢字：尾部、中间、乱序都不行。
+        assert!(!words_cover_text("Hello world.", ["Hello"]));
+        assert!(!words_cover_text("你好世界", ["你好", "界"]));
+        assert!(!words_cover_text("你好世界", ["世界", "你好"]));
+        assert!(!words_cover_text("你好", Vec::new()));
+        // 词里多出来的字不算丢字，不因此丢词。
+        assert!(words_cover_text("你好", ["你好", "啊"]));
+        // 文本里没有字可丢。
+        assert!(words_cover_text("。。。", Vec::new()));
     }
 
     #[test]

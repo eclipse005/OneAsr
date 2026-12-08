@@ -1057,6 +1057,36 @@ fn native_timestamps_write_subtitles_without_the_aligner() {
 }
 
 #[test]
+fn native_words_that_miss_part_of_the_text_fall_back_to_the_whole_span() {
+    let run = fluid_run("fluid_partial_words");
+    let words_path = run.app_root.join("output").join("sample.words.json");
+    // 引擎只对齐上第一个词：第二个词在文本里、却不在词里。
+    let partial = vec![english_tokens()[0].clone()];
+
+    let provider = FakeProvider::new("Hello world.", english_tokens()).with_native_words(partial);
+    let (_, result) = run.run_with_export(
+        &provider,
+        ProcessExportOptions {
+            words_json: Some(words_path.clone()),
+            timeline_json: false,
+            timeline_cache: None,
+        },
+    );
+    let srt = result.expect("词没盖住文本也要出字幕");
+    let body = std::fs::read_to_string(&srt).expect("SRT 必须写出来");
+    assert!(body.contains("Hello world."), "整段文本必须还在：{body}");
+    assert!(
+        !body.contains("00:00:00,200"),
+        "残缺的词级边界不许用：{body}"
+    );
+
+    let words: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&words_path).unwrap()).unwrap();
+    assert_eq!(words["word_count"], 1, "{words}");
+    assert_eq!(words["words"][0]["text"], "Hello world.", "{words}");
+}
+
+#[test]
 fn native_timestamps_off_falls_back_to_the_external_aligner() {
     let run = fluid_run_with_external_aligner("fluid_aligner");
     let words_path = run.app_root.join("output").join("sample.words.json");
