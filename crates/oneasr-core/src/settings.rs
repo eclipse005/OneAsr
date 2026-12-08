@@ -793,15 +793,6 @@ impl Settings {
         }
     }
 
-    /// 生效对齐器的目录。原生时间轴时没有对齐器，也就没有目录。
-    ///
-    /// 读的是 `aligner_model_dir` 这个运行期缓存（它不落盘），由 `normalize` 与
-    /// 每个会改时间轴来源的写入口保持与 `aligner_dir_for(生效对齐器)` 一致。
-    pub fn effective_aligner_dir(&self) -> Option<PathBuf> {
-        self.effective_aligner()
-            .map(|_| self.aligner_model_dir.clone())
-    }
-
     /// 界面上「时间轴模型」那一栏该显示哪个对齐器。
     ///
     /// 只用于展示、下载、反馈这类「需要一个具体 id」的地方；ASR 自带时间轴时

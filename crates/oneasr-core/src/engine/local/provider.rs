@@ -55,11 +55,8 @@ impl LocalEngineProvider {
                 .map(|id| (id, settings.aligner_dir_for(id)))
                 .collect();
         // 生效对齐器的目录以运行期缓存为准（normalize 保证它与表一致）。
-        if let (Some(id), Some(dir)) = (
-            settings.effective_aligner(),
-            settings.effective_aligner_dir(),
-        ) {
-            aligner_dirs.insert(id, dir);
+        if let Some(id) = settings.effective_aligner() {
+            aligner_dirs.insert(id, settings.aligner_model_dir.clone());
         }
         // 文稿对齐的目录与预检读的是同一处，不能被上面的覆盖带偏。
         aligner_dirs.insert(

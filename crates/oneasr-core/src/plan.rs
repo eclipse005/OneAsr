@@ -223,6 +223,35 @@ mod tests {
     }
 
     #[test]
+    fn a_usable_hotword_group_adds_the_rough_stage() {
+        let mut s = base();
+        s.asr_model = ModelId::Qwen3Asr06B.as_str().into();
+        s.hotword_run = Some(crate::hotword::HotwordRun {
+            group_id: "default".into(),
+            group_name: "默认".into(),
+            text: "甲词".into(),
+            top_k: 20,
+            threshold: 0.85,
+        });
+        let plan = PipelinePlan::for_transcribe(&s, &ProcessExportOptions::default());
+        assert!(plan.runs_rough_transcribe());
+        assert!(plan.stages().contains(&AsrStage::RoughTranscribing));
+
+        // 空组等于没开热词：不该多跑一遍粗转写。
+        s.hotword_run = Some(crate::hotword::HotwordRun {
+            group_id: "default".into(),
+            group_name: "默认".into(),
+            text: "   ".into(),
+            top_k: 20,
+            threshold: 0.85,
+        });
+        assert!(
+            !PipelinePlan::for_transcribe(&s, &ProcessExportOptions::default())
+                .runs_rough_transcribe()
+        );
+    }
+
+    #[test]
     fn the_transcript_plan_is_pinned_to_ctc_and_never_transcribes() {
         let plan = PipelinePlan::for_transcript();
         assert_eq!(

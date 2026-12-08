@@ -622,6 +622,11 @@ fn transcript_alignment_surfaces_the_aligners_own_progress() {
         "got {}",
         output.display()
     );
+    assert_eq!(
+        provider.aligner_ids(),
+        vec![oneasr_core::ModelId::OmniAsrCtc300M.as_str().to_owned()],
+        "文稿对齐必须真的加载 CTC——门禁查的和真跑的得是同一个模型"
+    );
 
     let align_chunks: Vec<(usize, usize)> = stages
         .iter()

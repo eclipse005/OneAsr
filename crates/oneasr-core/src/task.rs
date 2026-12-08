@@ -854,6 +854,17 @@ mod tests {
         }
     }
 
+    fn align(i: usize) -> AlignRecord {
+        AlignRecord {
+            i,
+            tokens: vec![AlignToken {
+                t: format!("词 {i}"),
+                s: i as f64,
+                e: i as f64 + 1.0,
+            }],
+        }
+    }
+
     #[test]
     fn committed_units_survive_a_reopen() {
         let root = temp_dir("reopen");
@@ -1024,6 +1035,36 @@ mod tests {
         );
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_transcript_task_fingerprints_ctc_no_matter_which_timeline_aligner_is_picked() {
+        let root = temp_dir("fingerprint_transcript");
+        let source = source_file(&root);
+        // 打轴选的是 Qwen Ultra；文稿任务跑的是 CTC。
+        let mut settings = Settings::default();
+        settings.set_asr_timing(
+            crate::model::ModelId::Qwen3Asr06B,
+            crate::settings::AsrTiming::Aligner(crate::model::ModelId::QwenAlignUltra),
+        );
+
+        let mut store = WorkStore::open(&root, &source, TaskKind::Transcript, &settings).unwrap();
+        store.commit_bytes(StageKey::align(0), &align(0), &Producer::default());
+        assert_eq!(store.committed_count(StageName::Align), 1);
+
+        // 换一个打轴对齐器：文稿任务的指纹不该变，断点照旧能续。
+        settings.set_asr_timing(
+            crate::model::ModelId::Qwen3Asr06B,
+            crate::settings::AsrTiming::Aligner(crate::model::ModelId::OmniAsrCtc300M),
+        );
+        let kept = WorkStore::open(&root, &source, TaskKind::Transcript, &settings).unwrap();
+        assert_eq!(
+            kept.committed_count(StageName::Align),
+            1,
+            "文稿任务的时间轴来源是钉死的 CTC，换打轴对齐器不该作废它的断点"
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
