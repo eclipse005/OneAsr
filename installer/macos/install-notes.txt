@@ -1,170 +1,139 @@
 OneAsr macOS Install Guide
 =================================
-(中文说明在下半部分 / Chinese instructions in the second half)
+(Chinese instructions in the second half / 中文说明在下半部分)
 
 This window contains four items:
-    安装 OneAsr.command    ← the installer script; both methods below use it
-    OneAsr.app            ← the app itself
-    安装说明.txt           ← this file
-    Applications          ← shortcut to your Applications folder
+    安装 OneAsr.command    the installer script; both methods below use it
+    OneAsr.app            the app itself
+    安装说明.txt           this file
+    Applications          shortcut to your Applications folder
 
-Install: use Method 1 (Terminal) — it works on every macOS version.
+Install with Method 1 (Terminal). It works on every macOS version.
 Method 2 is the quick way on older systems; if it is blocked, use Method 1.
 ------------------------------------------------------------------------------
 
 Method 1 · Run in Terminal
 
     1. Open Terminal: press Command + Space, type "Terminal", press Enter
-    2. Type four characters into Terminal:   bash
-       Leave a space after "bash", and do not press Enter yet
-    3. Drag 安装 OneAsr.command from this window into the Terminal window —
-       the full path fills in automatically (so you don't have to type it)
+    2. Type four characters:   bash
+       Leave a space after bash, and do not press Enter yet
+    3. Drag 安装 OneAsr.command from this window into the Terminal window
     4. Press Enter
 
-    It installs and launches OneAsr, then shows a "Done" dialog.
+    It installs and launches OneAsr, then shows a Done dialog.
 
-    If you prefer typing the path yourself, it looks like
-    (volume name may differ — run `ls /Volumes` to check):
+    The disk is named "OneAsr" plus the version (for example OneAsr 2.0.0).
+    If you type the path yourself:
 
         bash "/Volumes/OneAsr <version>/安装 OneAsr.command"
 
-Method 2 · Right-click Open (quick way on macOS 14 and older)
+Method 2 · Right-click Open (macOS 14 and older)
 
     1. Right-click 安装 OneAsr.command (or Control-click)
-    2. Choose "Open" in the menu, then click "Open" again in the dialog
-    3. It installs and launches OneAsr automatically, then shows a "Done" dialog
+    2. Choose Open, then click Open again in the dialog
+    3. It installs and launches OneAsr, then shows a Done dialog
 
-    Note: do NOT click "Move to Trash" — that deletes the script.
-    Note: if the dialog only offers "Done" (no "Open"), or says
-          "Apple could not verify … malicious software", your macOS version
-          (15+) has closed this path — go back to Method 1. Don't look
-          for "Open Anyway" in System Settings → Privacy & Security; it does
-          not work for scripts.
+    Do not click Move to Trash. That deletes the script.
+    If the dialog only offers Done, or says Apple could not verify the file,
+    this macOS version has closed this path. Use Method 1.
 
 What the script does
---------------------
-1. Copies OneAsr.app into your Applications folder (overwrites an old copy)
+---------------------
+1. Copies OneAsr.app into Applications (replaces an older copy)
 2. Clears the quarantine mark macOS adds to downloaded files
-3. Applies a local ad-hoc signature to the app and its bundled tools
-4. Launches OneAsr
+3. Ad-hoc signs the app and its bundled tools, then launches it
 
-It asks for an administrator password only if writing to the Applications
-folder requires it.
+It asks for an administrator password only when writing to Applications
+requires it.
 
-Why macOS blocks it (the file itself is fine)
----------------------------------------------
-OneAsr is not signed with an Apple Developer certificate (USD 99/year).
-Files downloaded by a browser get a quarantine mark; opening them directly
-shows messages like:
+Why macOS blocks a direct open
+-------------------------------
+OneAsr is not signed with a paid Apple Developer certificate.
+A browser download gets a quarantine mark, and opening the app directly
+can show "damaged and can't be opened". The file is fine. The script
+clears that mark. After one install, later launches are not blocked.
 
-    "OneAsr" is damaged and can't be opened. You should move it to the Trash.
-    Apple could not verify "…" is free of malware that may harm your Mac…
-
-The file is fine — it's a false positive. Both methods above do the same
-thing: clear the mark for you. After installing once, later launches are
-not blocked.
-
-Fully manual (if you'd rather not run the script)
--------------------------------------------------
-1. Drag OneAsr into your Applications folder
-2. Open Terminal and run these two lines (prefix with sudo if asked for a
-   password):
+Fully manual
+------------
+1. Drag OneAsr into Applications
+2. In Terminal:
 
        xattr -cr /Applications/OneAsr.app
        codesign --force --deep --sign - /Applications/OneAsr.app
 
-3. Double-click OneAsr in the Applications folder
+   Prefix with sudo if macOS asks for a password.
+3. Open OneAsr from Applications
 
-First launch
-------------
-The first launch downloads the speech-recognition models (from a few
-hundred MB, depending on connection speed); progress shows in the app.
-After that, everything works offline. All transcription runs locally — no
-audio or video is ever uploaded.
-
-You can eject this disk image once installation is done.
-
-Help & feedback: https://github.com/eclipse005/OneAsr
+The first launch downloads the speech models (a few hundred MB).
+Progress shows in the app. After that, transcription stays on this Mac.
+You can eject this disk image when the install finishes.
+Help: https://github.com/eclipse005/OneAsr
 
 
-
+==============================================================================
 OneAsr macOS 安装说明
-=================================
+==============================================================================
 
-本窗口里有四个东西：
-    安装 OneAsr.command    ← 安装用的脚本，下面两步都靠它
-    OneAsr.app            ← 程序本体
-    安装说明.txt           ← 本文件
-    Applications          ← 「应用程序」文件夹的快捷方式
+本窗口里有四个文件：
+    安装 OneAsr.command    安装脚本，下面两种方式都用它
+    OneAsr.app            程序本体
+    安装说明.txt           本说明
+    Applications          「应用程序」文件夹的快捷方式
 
-安装：用方式一（终端），任何 macOS 版本都能用。
-方式二是旧版本上的快捷做法，被拦了就退回方式一。
-----------------------------------------------
+请用方式一（终端）。各个 macOS 版本都能用。
+方式二适合较旧的系统；被拦住时回到方式一。
+------------------------------------------------------------------------------
 
-方式一 · 用终端运行
+方式一 · 在终端里运行
 
-    1. 打开「终端」：按 Command + 空格，输入「终端」或 Terminal，回车
-    2. 在终端里敲四个字符：   bash
-       注意 bash 后面要留一个空格，先别回车
-    3. 把「安装 OneAsr.command」图标从这个窗口拖进终端窗口，
-       路径会自动补上（这是为了不用手打路径）
-    4. 回车
+    1. 打开「终端」：按 Command + 空格，输入 Terminal，回车
+    2. 输入四个字符：   bash
+       bash 后面留一个空格，先不要按回车
+    3. 把本窗口里的「安装 OneAsr.command」拖进终端窗口
+    4. 按回车
 
-    之后它会自动装好并启动 OneAsr，最后弹一个「搞定」的提示。
+    脚本会安装并启动 OneAsr，然后弹出「好」。
 
-    如果你更想手动打字，路径大概是（卷名以你看到的为准，
-    不确定就先在终端里敲 ls /Volumes 看一眼）：
+    磁盘名是 OneAsr 加版本号（例如 OneAsr 2.0.0）。
+    若要自己输入路径：
 
         bash "/Volumes/OneAsr <版本号>/安装 OneAsr.command"
 
-方式二 · 右键打开（macOS 14 及更早版本的快捷做法）
+方式二 · 右键打开（macOS 14 及更早）
 
-    1. 右键点「安装 OneAsr.command」（或按住 Control 单击）
-    2. 菜单里选「打开」，弹出的框里再点一次「打开」
-    3. 它会自动装好并启动 OneAsr，最后弹一个「搞定」的提示
+    1. 右键「安装 OneAsr.command」（或按住 Control 再点）
+    2. 选「打开」，弹框里再点一次「打开」
+    3. 脚本会安装并启动 OneAsr，然后弹出「好」
 
-    注意：不要点「移到废纸篓」 —— 那是把脚本删掉。
-    注意：如果弹框里只有「完成」、根本没有「打开」，或者提示
-          「Apple 无法验证…是否包含恶意软件」，说明这台 Mac 的系统
-          版本（macOS 15 起）把这条路封了 —— 请退回方式一，
-          别去「系统设置 → 隐私与安全性」里找「仍要打开」，那里对
-          脚本不生效。
+    不要点「移到废纸篓」，那会删掉脚本。
+    如果弹框只剩「完成」，或提示无法验证、可能是恶意软件，
+    这个 macOS 版本已经关掉了这条路，请改用方式一。
 
-脚本到底做了什么
-----------------
-1. 把 OneAsr.app 复制进「应用程序」文件夹（已存在就覆盖重装）
-2. 清掉 macOS 给下载文件打的隔离标记
-3. 给 App 补一个本机临时签名
-4. 启动 OneAsr
+脚本做了什么
+------------
+1. 把 OneAsr.app 复制进「应用程序」（覆盖旧的一份）
+2. 清掉下载时加上的隔离标记
+3. 给程序和附带工具做本地临时签名，然后启动
 
-需要写「应用程序」文件夹时才会弹一次管理员密码。
+只有写入「应用程序」需要权限时，才会问一次管理员密码。
 
-为什么会被拦（文件本身没坏）
-----------------------------
-OneAsr 目前没有 Apple 开发者签名（开发者账号一年 99 美元）。浏览器下载
-下来的文件会被 macOS 打上隔离标记，直接打开会报下面这类话：
+为什么不能直接双击
+------------------
+OneAsr 没有付费的 Apple 开发者签名。浏览器下载会加上隔离标记，
+直接打开可能提示「已损坏，无法打开」。文件本身是好的，脚本会清掉这个标记。
+装好一次之后，再从「应用程序」打开就不会再被拦。
 
-    「OneAsr」已损坏，无法打开。你应该将它移到废纸篓。
-    Apple 无法验证「…」是否包含可能危害 Mac 安全或泄漏隐私的恶意软件。
-
-文件是好的，这是误报。上面两种方式做的事一样，就是替你把标记清掉。
-装好一次之后，以后打开都不会再拦。
-
-完全手动（脚本也不想用时）
---------------------------
-1. 把 OneAsr 拖进「应用程序」文件夹
-2. 打开「终端」，粘贴执行下面两行（要密码就在前面加 sudo）：
+完全手动
+--------
+1. 把 OneAsr 拖进「应用程序」
+2. 在终端执行：
 
        xattr -cr /Applications/OneAsr.app
        codesign --force --deep --sign - /Applications/OneAsr.app
 
-3. 回到「应用程序」文件夹双击 OneAsr
+   若提示权限不足，在命令前加 sudo。
+3. 从「应用程序」打开 OneAsr
 
-首次运行
---------
-第一次启动会下载语音识别模型（几百 MB 起，取决于网速），界面里有进度，
-下完就能离线使用。转写全程在本机进行，不上传任何音视频。
-
-安装完成后就可以把这个磁盘映像推出了。
-
-帮助与反馈：https://github.com/eclipse005/OneAsr
+首次启动会下载语音模型（几百 MB 起），进度显示在界面里。
+下完之后转写都在这台 Mac 上完成。安装结束就可以推出这个磁盘映像。
+帮助：https://github.com/eclipse005/OneAsr
