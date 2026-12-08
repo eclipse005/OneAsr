@@ -17,33 +17,13 @@ use oneasr_core::asr::ModelDirStatus;
 use oneasr_core::{ModelId, ModelKind};
 use std::rc::Rc;
 
-pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let total = ModelId::all().count();
-    let ready = ModelId::all()
-        .filter(|id| {
-            oneasr_core::asr::model_dir_status(*id, &app.model_home_dir(*id))
-                == ModelDirStatus::Ready
-        })
-        .count();
-    div()
-        .flex()
-        .items_center()
-        .gap(px(space::S3))
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink(cx).muted)
-                .font_features(crate::design::tabular())
-                .child(crate::i18n::models_ready_summary(ready, total)),
-        )
-        .child(
-            btn::ghost("models-open-root")
-                .small()
-                .icon(IconName::FolderOpen)
-                .accessibility_label(t(L::MODELS_OPEN_ROOT))
-                .tooltip(t(L::MODELS_OPEN_ROOT))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_models_root(cx))),
-        )
+pub fn actions(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    btn::ghost("models-open-root")
+        .small()
+        .icon(IconName::FolderOpen)
+        .accessibility_label(t(L::MODELS_OPEN_ROOT))
+        .tooltip(t(L::MODELS_OPEN_ROOT))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_models_root(cx)))
         .into_any_element()
 }
 
@@ -288,21 +268,20 @@ fn asr_group(
 }
 
 fn align_group(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
-    let hint = if app.settings().uses_native_timestamps() {
-        t(L::MODELS_GROUP_ALIGN_HINT_NATIVE)
-    } else {
-        t(L::MODELS_GROUP_ALIGN_HINT)
-    };
     let order = [ModelId::QwenAlignUltra, ModelId::OmniAsrCtc300M];
-    let mut grid = div().w_full().flex().flex_wrap().gap(px(space::S3));
+    let mut rows = div().w_full().flex().flex_col().gap(px(space::S2));
     for id in order {
-        grid = grid.child(align_card(app, id, ink, cx));
+        rows = rows.child(install_strip(app, id, true, ink, cx));
     }
     div()
         .flex()
         .flex_col()
-        .child(group_header(t(L::MODELS_GROUP_ALIGN), hint, ink))
-        .child(grid)
+        .child(group_header(
+            t(L::MODELS_GROUP_ALIGN),
+            t(L::MODELS_GROUP_ALIGN_HINT),
+            ink,
+        ))
+        .child(rows)
 }
 
 fn hotword_group(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
@@ -314,7 +293,7 @@ fn hotword_group(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div
             t(L::MODELS_GROUP_HOTWORD_HINT),
             ink,
         ))
-        .child(hotword_strip_card(app, ModelId::SenseVoiceSmall, ink, cx))
+        .child(install_strip(app, ModelId::SenseVoiceSmall, false, ink, cx))
 }
 
 fn asr_family_card(
@@ -329,37 +308,18 @@ fn asr_family_card(
     let family_active = active_asr.asr_base() == base;
     let variant_active = active_asr == effective;
     let facts: &[&'static str] = match base {
-        ModelId::Qwen3Asr06B => &[
-            t(L::MODELS_BADGE_30_LANGS),
-            t(L::MODELS_BADGE_HOTWORD),
-            t(L::MODELS_BADGE_LIGHT),
-        ],
-        ModelId::Qwen3Asr17B => &[
-            t(L::MODELS_BADGE_30_LANGS),
-            t(L::MODELS_BADGE_HOTWORD),
-            t(L::MODELS_BADGE_ACCURATE),
-        ],
+        ModelId::Qwen3Asr06B | ModelId::Qwen3Asr17B => {
+            &[t(L::MODELS_BADGE_30_LANGS), t(L::MODELS_BADGE_HOTWORD)]
+        }
         ModelId::FluidSpeechPro => &[
             t(L::MODELS_BADGE_25_LANGS),
             t(L::MODELS_BADGE_NATIVE_TIMING),
         ],
-        ModelId::SenseVoiceSmall => &[t(L::MODELS_BADGE_5_LANGS), t(L::MODELS_BADGE_LIGHT)],
+        ModelId::SenseVoiceSmall => &[t(L::MODELS_BADGE_5_LANGS)],
         _ => &[],
     };
     let quant_key = effective.is_quantized().then(|| base.as_str().to_owned());
-    let extra = if base.has_quantized() {
-        Some(variant_segmented(
-            app,
-            base,
-            effective.is_quantized(),
-            window,
-            cx,
-        ))
-    } else if base == ModelId::FluidSpeechPro {
-        Some(fluid_options_panel(app, ink, cx).into_any_element())
-    } else {
-        None
-    };
+    let extra = Some(asr_options(app, base, effective, ink, window, cx));
     model_select_card(
         app,
         base,
@@ -469,6 +429,7 @@ fn model_select_card(
                         ))
                         .child(status_pill(state_text, state_fg)),
                 )
+                .child(crate::ui::scores::meter(card_id, ink))
                 .child(facts)
                 .children(extra)
                 .when_some(percent, |this, pct| {
@@ -525,7 +486,6 @@ fn variant_segmented(
     ];
     let labels: [&'static str; 2] = [t(L::MODELS_VARIANT_STANDARD), t(L::MODELS_BADGE_QUANT)];
     div()
-        .mt(px(space::S2))
         .child(crate::ui::segmented::segmented_with(
             &format!("models-var-{}", base.as_str()),
             &labels,
@@ -542,16 +502,102 @@ fn variant_segmented(
         .into_any_element()
 }
 
-fn fluid_options_panel(
+fn asr_options(
     app: &OneAsrApp,
+    base: ModelId,
+    effective: ModelId,
     ink: &Ink,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
-) -> impl IntoElement {
-    let s = app.settings();
+) -> AnyElement {
+    let mut col = div()
+        .id(ElementId::Name(
+            format!("models-asr-options-{}", base.as_str()).into(),
+        ))
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap(px(space::S2))
+        .mt(px(space::S2));
+    if base.has_quantized() {
+        col = col.child(variant_segmented(
+            app,
+            base,
+            effective.is_quantized(),
+            window,
+            cx,
+        ));
+    }
+    col = col.child(timing_segment(app, base, window, cx));
+    if base == ModelId::FluidSpeechPro {
+        col = col.child(fluid_clean_row(app, ink, cx));
+    }
+    col.into_any_element()
+}
+
+fn timing_segment(
+    app: &OneAsrApp,
+    base: ModelId,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let timing = app.settings().asr_timing_of(base);
+    let (labels, selected): (Vec<&'static str>, usize) = if base.has_native_timestamps() {
+        let selected = match timing {
+            oneasr_core::settings::AsrTiming::Builtin => 0,
+            oneasr_core::settings::AsrTiming::Aligner(ModelId::OmniAsrCtc300M) => 2,
+            oneasr_core::settings::AsrTiming::Aligner(_) => 1,
+        };
+        (
+            vec![
+                t(L::MODELS_TIMING_SEG_BUILTIN),
+                t(L::MODELS_TIMING_SEG_ULTRA),
+                t(L::MODELS_TIMING_SEG_CTC),
+            ],
+            selected,
+        )
+    } else {
+        let selected = match timing {
+            oneasr_core::settings::AsrTiming::Aligner(ModelId::OmniAsrCtc300M) => 1,
+            _ => 0,
+        };
+        (
+            vec![t(L::MODELS_TIMING_SEG_ULTRA), t(L::MODELS_TIMING_SEG_CTC)],
+            selected,
+        )
+    };
+    let labels: Vec<&'static str> = labels;
+    crate::ui::segmented::segmented_with(
+        &format!("models-timing-{}", base.as_str()),
+        &labels,
+        &[],
+        selected,
+        true,
+        window,
+        cx,
+        move |this, ix, cx| {
+            cx.stop_propagation();
+            let choice = if base.has_native_timestamps() {
+                match ix {
+                    0 => oneasr_core::settings::AsrTiming::Builtin,
+                    2 => oneasr_core::settings::AsrTiming::Aligner(ModelId::OmniAsrCtc300M),
+                    _ => oneasr_core::settings::AsrTiming::Aligner(ModelId::QwenAlignUltra),
+                }
+            } else if ix == 1 {
+                oneasr_core::settings::AsrTiming::Aligner(ModelId::OmniAsrCtc300M)
+            } else {
+                oneasr_core::settings::AsrTiming::Aligner(ModelId::QwenAlignUltra)
+            };
+            this.set_asr_timing(base, choice, cx);
+        },
+    )
+}
+
+fn fluid_clean_row(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+    let on = app.settings().fluid_clean_mode;
     div()
         .id("models-fluid-options")
         .test_support()
-        .mt(px(space::S2))
         .h(px(size::CONTROL_FIELD))
         .px(px(space::S2))
         .rounded(px(radius::CONTROL))
@@ -560,93 +606,37 @@ fn fluid_options_panel(
         .bg(ink.raised)
         .flex()
         .items_center()
+        .justify_center()
         .gap(px(space::S2))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
         .child(
             div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(space::S2))
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.fg)
-                        .whitespace_nowrap()
-                        .child(t(L::MODELS_FLUID_NATIVE_TS)),
-                )
-                .child(
-                    Switch::new("models-fluid-native-ts")
-                        .small()
-                        .checked(s.fluid_native_timestamps)
-                        .accessibility_label(t(L::MODELS_FLUID_NATIVE_TS))
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.set_fluid_native_timestamps(*on, cx);
-                        })),
-                ),
+                .text_size(px(fs::META))
+                .text_color(ink.fg)
+                .whitespace_nowrap()
+                .child(t(L::MODELS_FLUID_CLEAN)),
         )
-        .child(div().w(px(1.0)).h(px(14.0)).bg(ink.border))
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(space::S2))
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.fg)
-                        .whitespace_nowrap()
-                        .child(t(L::MODELS_FLUID_CLEAN)),
-                )
-                .child(
-                    Switch::new("models-fluid-clean")
-                        .small()
-                        .checked(s.fluid_clean_mode)
-                        .accessibility_label(t(L::MODELS_FLUID_CLEAN))
-                        .on_change(cx.listener(|this, on: &bool, _, cx| {
-                            this.set_fluid_clean_mode(*on, cx);
-                        })),
-                ),
+            Switch::new("models-fluid-clean")
+                .small()
+                .checked(on)
+                .accessibility_label(t(L::MODELS_FLUID_CLEAN))
+                .on_change(cx.listener(|this, on: &bool, _, cx| {
+                    this.set_fluid_clean_mode(*on, cx);
+                })),
         )
 }
 
-fn align_card(app: &OneAsrApp, id: ModelId, ink: &Ink, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let active = app.settings().selected_aligner_id() == id;
-    let facts: &[&'static str] = match id {
-        ModelId::QwenAlignUltra => &[t(L::MODELS_BADGE_11_LANGS), t(L::MODELS_BADGE_ACCURATE)],
-        ModelId::OmniAsrCtc300M => &[
-            t(L::MODELS_BADGE_1600_LANGS),
-            t(L::MODELS_BADGE_SCRIPT_ALIGN),
-            t(L::MODELS_BADGE_WHOLE_SCRIPT),
-        ],
-        _ => &[],
-    };
-    model_select_card(
-        app,
-        id,
-        id,
-        active,
-        active,
-        fact_line(facts, None, ink),
-        None,
-        ink,
-        cx,
-    )
-}
-
-fn hotword_strip_card(
+fn install_strip(
     app: &OneAsrApp,
     id: ModelId,
+    scored: bool,
     ink: &Ink,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let lang = oneasr_core::i18n::ui_lang();
+    let facts = strip_facts(id);
     let dir = app.model_home_dir(id);
     let percent = app.download_percent(id.as_str());
     let status = oneasr_core::asr::model_dir_status(id, &dir);
@@ -657,7 +647,7 @@ fn hotword_strip_card(
 
     div()
         .id(ElementId::Name(
-            format!("models-hotword-card-{}", id.as_str()).into(),
+            format!("models-install-{}", id.as_str()).into(),
         ))
         .test_support()
         .w_full()
@@ -690,11 +680,7 @@ fn hotword_strip_card(
                             ink,
                             format!("models-hotword-info-{}", id.as_str()),
                         ))
-                        .child(fact_line(
-                            &[t(L::MODELS_BADGE_ZH), t(L::MODELS_BADGE_HOTWORD_USE)],
-                            None,
-                            ink,
-                        )),
+                        .child(fact_line(&facts, None, ink)),
                 )
                 .child(
                     div()
@@ -718,6 +704,7 @@ fn hotword_strip_card(
                         )),
                 ),
         )
+        .when(scored, |this| this.child(crate::ui::scores::meter(id, ink)))
         .when_some(percent, |this, pct| {
             this.child(
                 Progress::new(ElementId::Name(
@@ -731,6 +718,17 @@ fn hotword_strip_card(
             model_card_menu_items(&context_menu, menu, window, cx)
         })
         .into_any_element()
+}
+
+fn strip_facts(id: ModelId) -> Vec<&'static str> {
+    match id {
+        ModelId::QwenAlignUltra => vec![t(L::MODELS_BADGE_11_LANGS)],
+        ModelId::OmniAsrCtc300M => vec![t(L::MODELS_BADGE_1600_LANGS)],
+        ModelId::SenseVoiceSmall => {
+            vec![t(L::MODELS_BADGE_ZH), t(L::MODELS_BADGE_HOTWORD_USE)]
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn title_with_info(name: &'static str, id: ModelId, active: bool, ink: &Ink) -> HoverCard {
@@ -1008,6 +1006,7 @@ fn info_card(id: ModelId, active: bool, ink: &Ink) -> Div {
                     this.child(status_pill(t(L::MODELS_ACTIVE).to_owned(), ink.accent))
                 }),
         )
+        .child(crate::ui::scores::star_block(id, ink))
         .child(info_line(t(L::MODELS_INFO_LANGS), t(card.langs), ink))
         .child(info_line(t(L::MODELS_INFO_FIT), t(card.summary), ink))
         .child(info_line(t(L::MODELS_INFO_FOR), t(card.fit), ink))

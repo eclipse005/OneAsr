@@ -297,15 +297,19 @@ impl SettingsState {
         effects
     }
 
-    pub(crate) fn set_fluid_native_timestamps(&mut self, on: bool) -> AppEffects {
+    pub(crate) fn set_asr_timing(
+        &mut self,
+        id: oneasr_core::ModelId,
+        timing: oneasr_core::settings::AsrTiming,
+    ) -> AppEffects {
         if self.dirty {
             return AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST)));
         }
-        if self.current.fluid_native_timestamps == on {
+        if self.current.asr_timing_of(id) == timing {
             return AppEffects::default();
         }
         let backup = self.current.clone();
-        self.current.fluid_native_timestamps = on;
+        self.current.set_asr_timing(id, timing);
         let adjusted = self.current.reconcile_language_for_models();
         let mut effects = AppEffects::notify();
         match self.current.save() {
@@ -360,10 +364,15 @@ impl SettingsState {
             s.output_vtt = draft.output_vtt;
             s.output_ass = draft.output_ass;
             s.output_json = draft.output_json;
-            s.fluid_native_timestamps = draft.fluid_native_timestamps;
             s.fluid_clean_mode = draft.fluid_clean_mode;
             s.select_asr_model(draft.effective_asr());
-            s.select_aligner_model(draft.aligner);
+            let base = draft.effective_asr().asr_base();
+            let timing = if draft.fluid_native_timestamps && base.has_native_timestamps() {
+                oneasr_core::settings::AsrTiming::Builtin
+            } else {
+                oneasr_core::settings::AsrTiming::Aligner(draft.aligner)
+            };
+            s.set_asr_timing(base, timing);
             s.reconcile_language_for_models();
         };
         let mut to_save = if self.dirty {
@@ -545,8 +554,13 @@ impl OneAsrApp {
         self.apply_effects(effects, cx);
     }
 
-    pub(crate) fn set_fluid_native_timestamps(&mut self, on: bool, cx: &mut Context<Self>) {
-        let effects = self.settings.set_fluid_native_timestamps(on);
+    pub(crate) fn set_asr_timing(
+        &mut self,
+        id: oneasr_core::ModelId,
+        timing: oneasr_core::settings::AsrTiming,
+        cx: &mut Context<Self>,
+    ) {
+        let effects = self.settings.set_asr_timing(id, timing);
         self.apply_effects(effects, cx);
     }
 
@@ -718,7 +732,10 @@ mod tests {
 
         st.current.language = "nl".into();
         st.current.aligner_model = oneasr_core::model::QWEN_ALIGN_ULTRA.into();
-        let fx2 = st.set_fluid_native_timestamps(false);
+        let fx2 = st.set_asr_timing(
+            ModelId::FluidSpeechPro,
+            oneasr_core::settings::AsrTiming::Aligner(ModelId::QwenAlignUltra),
+        );
         assert!(!st.current().fluid_native_timestamps);
         assert_eq!(
             st.current().language,

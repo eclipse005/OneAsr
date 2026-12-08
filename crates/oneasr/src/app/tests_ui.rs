@@ -1723,7 +1723,11 @@ mod tests {
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.set_fluid_clean_mode(true, cx);
-                app.set_fluid_native_timestamps(false, cx);
+                app.set_asr_timing(
+                    ModelId::FluidSpeechPro,
+                    oneasr_core::settings::AsrTiming::Aligner(ModelId::QwenAlignUltra),
+                    cx,
+                );
             });
         });
         cx.update(|cx| {
@@ -1844,7 +1848,11 @@ mod tests {
                 app.setup = None;
                 app.screen = crate::ui::Screen::Settings;
                 app.set_default_model(ModelId::FluidSpeechPro, cx);
-                app.set_fluid_native_timestamps(true, cx);
+                app.set_asr_timing(
+                    ModelId::FluidSpeechPro,
+                    oneasr_core::settings::AsrTiming::Builtin,
+                    cx,
+                );
                 app.set_lang_picker_open("settings".into(), true, cx);
             });
         });
@@ -4487,6 +4495,7 @@ mod tests {
                 "未拖动时不应挂载拖拽捕获罩"
             );
             let guide = window.find("transcript-guide").bounds();
+            let start_x = guide.origin.x;
             let start = point(
                 guide.origin.x + guide.size.width / 2.0,
                 guide.origin.y + px(24.0),
@@ -4503,6 +4512,11 @@ mod tests {
             let end = point(start.x + px(48.0), start.y);
             window.pointer_move(end, Some(MouseButton::Left), cx);
             window.render_frame(cx);
+            let moved = window.find("transcript-guide").bounds().origin.x;
+            assert!(
+                moved > start_x + px(20.0),
+                "按住竖线向右拖时它必须跟着走（start={start_x:?}, moved={moved:?}）"
+            );
             window.pointer_up(end, MouseButton::Left, cx);
             window.render_frame(cx);
 

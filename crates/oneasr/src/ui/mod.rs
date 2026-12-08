@@ -20,6 +20,7 @@ pub(crate) mod lang_picker;
 pub mod manual;
 pub mod models;
 pub mod queue;
+pub(crate) mod scores;
 pub(crate) mod segmented;
 pub mod settings;
 pub(crate) mod setup;
@@ -52,7 +53,7 @@ pub(crate) fn model_stack_label(
     lang: oneasr_core::i18n::UiLang,
 ) -> String {
     let align_text = if native_timestamps {
-        format!("{} · {}", asr.label(lang), t(L::MODELS_BADGE_NATIVE_TIMING))
+        t(L::MODELS_BADGE_NATIVE_TIMING).to_owned()
     } else {
         align.label(lang).to_owned()
     };

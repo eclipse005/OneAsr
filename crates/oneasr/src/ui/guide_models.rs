@@ -147,7 +147,8 @@ fn row(card: &'static ModelCard, lang: UiLang, ink: &Ink) -> Div {
                         .text_size(px(fs::META))
                         .text_color(ink.muted)
                         .child(t(card.fit)),
-                ),
+                )
+                .child(crate::ui::scores::star_block(card.id, ink)),
         )
         .child(
             div()

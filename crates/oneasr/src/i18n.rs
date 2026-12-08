@@ -19,7 +19,6 @@ pub mod L {
     pub const TRAY_QUIT: Str = Str::new("退出", "Quit");
 
     pub const ENGINE_ASR: Str = Str::new("转写", "ASR");
-    pub const ENGINE_ALIGN: Str = Str::new("时间轴", "Align");
     pub const ENGINE_SKIPPED: Str = Str::new("不参与", "not used");
     pub const ENGINE_READY: Str = Str::new("就绪", "ready");
     pub const ENGINE_NO_MODEL: Str = Str::new("模型缺失", "model missing");
@@ -397,14 +396,8 @@ pub mod L {
         "Speech to text; click a card to set default",
     );
     pub const MODELS_GROUP_ALIGN: Str = Str::new("时间轴模型", "Alignment models");
-    pub const MODELS_GROUP_ALIGN_HINT: Str = Str::new(
-        "字幕时间轴与文稿匹配",
-        "Subtitle timing and script matching",
-    );
-    pub const MODELS_GROUP_ALIGN_HINT_NATIVE: Str = Str::new(
-        "当前转写模型已开启时间轴输出；以下模型仅在关闭该开关或文稿匹配时使用",
-        "Active ASR outputs timestamps directly; used only when disabled or for transcript matching",
-    );
+    pub const MODELS_GROUP_ALIGN_HINT: Str =
+        Str::new("在转写模型上选择", "Chosen on the transcription model");
     pub const MODELS_GROUP_HOTWORD: Str = Str::new("热词模型", "Hotword model");
     pub const MODELS_GROUP_HOTWORD_HINT: Str = Str::new(
         "仅 Qwen 中文任务启用热词时自动使用",
@@ -422,13 +415,19 @@ pub mod L {
     pub const MODELS_BADGE_1600_LANGS: Str = Str::new("1600+ 语", "1,600+ langs");
     pub const MODELS_BADGE_HOTWORD: Str = Str::new("支持热词", "Hotwords");
     pub const MODELS_BADGE_NATIVE_TIMING: Str = Str::new("内置时间轴", "Built-in timing");
-    pub const MODELS_BADGE_LIGHT: Str = Str::new("轻量", "Light");
-    pub const MODELS_BADGE_ACCURATE: Str = Str::new("高精度", "High accuracy");
-    pub const MODELS_BADGE_SCRIPT_ALIGN: Str = Str::new("文稿匹配", "Script align");
-    pub const MODELS_BADGE_WHOLE_SCRIPT: Str = Str::new("整段文稿", "Whole script");
     pub const MODELS_BADGE_ZH: Str = Str::new("中文", "Chinese");
     pub const MODELS_BADGE_HOTWORD_USE: Str = Str::new("热词", "Hotwords");
     pub const MODELS_FLUID_NATIVE_TS: Str = Str::new("时间轴", "Timestamps");
+    pub const MODELS_TIMING_SEG_BUILTIN: Str = Str::new("内置", "Built-in");
+    pub const MODELS_TIMING_SEG_ULTRA: Str = Str::new("Ultra", "Ultra");
+    pub const MODELS_TIMING_SEG_CTC: Str = Str::new("CTC", "CTC");
+    pub const MODELS_SCORE_ACCURACY: Str = Str::new("精度", "Accuracy");
+    pub const MODELS_SCORE_TIMING: Str = Str::new("时间精度", "Timing");
+    pub const MODELS_SCORE_SPEED: Str = Str::new("速度", "Speed");
+    pub const MODELS_SCORE_BAND: Str = Str::new("条形只比较 3 到 5", "Bars compare 3 to 5");
+    pub const MODELS_SCORE_ZH: Str = Str::new("中文", "Chinese");
+    pub const MODELS_SCORE_EN: Str = Str::new("英文", "English");
+    pub const MODELS_SCORE_EU: Str = Str::new("欧洲语言", "European");
     pub const MODELS_FLUID_NATIVE_TS_HINT: Str = Str::new(
         "开启后直接输出词级时间轴，无需外挂时间轴模型",
         "Output word-level timestamps directly without an external aligner",
@@ -563,7 +562,10 @@ pub mod L {
 
     pub const SETTINGS_RESIDENT: Str = Str::new("常驻模型", "Keep models loaded");
 
-    pub const ENGINE_RESIDENT: Str = Str::new("驻留", "Loaded");
+    pub const ENGINE_RESIDENT_TIP: Str = Str::new(
+        "留在内存里，队列清空后释放",
+        "Stays loaded until the queue finishes",
+    );
     pub const ENGINE_SWITCH: Str = Str::new("点击切换模型", "Click to switch model");
     pub const ENGINE_NO_READY: Str = Str::new(
         "还没有可用模型，先去模型页下载",
@@ -1242,6 +1244,19 @@ pub fn engine_switch_hint(lang: UiLang, label: &str) -> String {
         UiLang::Zh => format!("{}：{label}", L::ENGINE_SWITCH.get(UiLang::Zh)),
         UiLang::En => format!("{}: {label}", L::ENGINE_SWITCH.get(UiLang::En)),
     }
+}
+
+pub fn engine_chip_hint(lang: UiLang, config: &str, resident: bool) -> String {
+    let base = engine_switch_hint(lang, config);
+    if resident {
+        format!("{base} · {}", L::ENGINE_RESIDENT_TIP.get(lang))
+    } else {
+        base
+    }
+}
+
+pub fn score_tenths(tenths: u8) -> String {
+    format!("{}.{}", tenths / 10, tenths % 10)
 }
 
 pub fn status_running_in(lang: UiLang, current: usize, total: usize) -> String {

@@ -117,10 +117,10 @@ No weights are bundled with the installer. Download them on demand from the **Mo
 
 | Model | Size | Languages | Accuracy (out of 5) | Speed (out of 5) | Best For |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | 30 (ZH, YUE, EN, JA, KO, FR, DE, ES, PT, RU…) | ZH `4.0` · EN `3.5` | `4.0` | Daily Chinese / Cantonese batches; 4 GB+ VRAM |
-| [Qwen3-ASR 1.7B](https://github.com/QwenLM/Qwen3-ASR) | 4.1 GB | 30 (same as above) | ZH `4.5` · EN `4.0` | `3.5` | Long Chinese audio, dialects, noisy rooms; 6 GB+ VRAM |
+| [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | 30 (ZH, YUE, EN, JA, KO, FR, DE, ES, PT, RU…) | ZH `4.5` · EN `4.5` | `4.0` | Daily Chinese / Cantonese batches; 4 GB+ VRAM |
+| [Qwen3-ASR 1.7B](https://github.com/QwenLM/Qwen3-ASR) | 4.1 GB | 30 (same as above) | ZH `5.0` · EN `4.5` | `3.5` | Long Chinese audio, dialects, noisy rooms; 6 GB+ VRAM |
 | [Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | 25 European (EN, FR, DE, ES, IT, PT, RU, NL…) | EN / EU `4.5` | `5.0` | European languages; fastest end-to-end subtitles |
-| [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) | 940 MB | 5 (ZH, YUE, EN, JA, KO) | ZH `3.5` · EN `3.0` | `4.5` | Lightweight CPU / low-VRAM runs; Qwen hotword pass |
+| [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) | 940 MB | 5 (ZH, YUE, EN, JA, KO) | ZH `3.5` · EN `3.0` | `5.0` | Lightweight CPU / low-VRAM runs; Qwen hotword pass |
 
 **Aligners**
 
@@ -130,7 +130,7 @@ No weights are bundled with the installer. Download them on demand from the **Mo
 | [omniASR-CTC-300M-v2](https://github.com/facebookresearch/omnilingual-asr) | 1.3 GB | 1,600+ (ZH, EN…) | `3.5` | `5.0` | Transcript matching (required); long scripts in one pass |
 
 > [!TIP]
-> Ratings are calibrated on a 5-point scale against public benchmarks ([Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard), WenetSpeech, and vendor alignment metrics) and single-stream desktop speed — intentionally reserving `5.0` accuracy for upcoming frontier models such as [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0). Typical setups use **3.4–5.9 GB** of disk space.
+> Ratings are on a 5-point scale against public benchmarks ([Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard), WenetSpeech, and vendor alignment metrics) and single-stream desktop speed. `5.0` accuracy is the strongest rating inside OneAsr, currently Qwen3-ASR 1.7B on Chinese. Typical setups use **3.4–5.9 GB** of disk space.
 
 ## CLI
 

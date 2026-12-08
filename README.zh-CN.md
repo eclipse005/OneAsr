@@ -117,10 +117,10 @@
 
 | 模型 | 大小 | 支持语言 | 准确度（满分 5） | 速度（满分 5） | 推荐场景 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | 30 种（中、粤、英、日、韩、法、德、西、葡、俄等） | 中文 `4.0` · 英文 `3.5` | `4.0` | 中文 / 粤语日常与批量；4 GB+ 显存 |
-| [Qwen3-ASR 1.7B](https://github.com/QwenLM/Qwen3-ASR) | 4.1 GB | 30 种（同上） | 中文 `4.5` · 英文 `4.0` | `3.5` | 中文长音频、方言、嘈杂环境；6 GB+ 显存 |
+| [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | 30 种（中、粤、英、日、韩、法、德、西、葡、俄等） | 中文 `4.5` · 英文 `4.5` | `4.0` | 中文 / 粤语日常与批量；4 GB+ 显存 |
+| [Qwen3-ASR 1.7B](https://github.com/QwenLM/Qwen3-ASR) | 4.1 GB | 30 种（同上） | 中文 `5.0` · 英文 `4.5` | `3.5` | 中文长音频、方言、嘈杂环境；6 GB+ 显存 |
 | [Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | 25 种欧洲语言（英、法、德、西、意、葡、俄、荷等） | 英 / 欧语 `4.5` | `5.0` | 欧洲语言；最快出字幕 |
-| [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) | 940 MB | 5 种（中、粤、英、日、韩） | 中文 `3.5` · 英文 `3.0` | `4.5` | 轻量 CPU / 小显存运行；Qwen 中文热词粗转 |
+| [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) | 940 MB | 5 种（中、粤、英、日、韩） | 中文 `3.5` · 英文 `3.0` | `5.0` | 轻量 CPU / 小显存运行；Qwen 中文热词粗转 |
 
 **时间轴模型**
 
@@ -130,7 +130,7 @@
 | [omniASR-CTC-300M-v2](https://github.com/facebookresearch/omnilingual-asr) | 1.3 GB | 1,600+ 种（中、英等） | `3.5` | `5.0` | 文稿匹配（必装）；超长文稿一次打轴 |
 
 > [!TIP]
-> 评分基于公开基准（[Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard)、WenetSpeech 与官方对齐指标）及本机单任务体感综合标定；准确度刻意未给满星，为后续接入 [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) 等新一代旗舰模型预留空间。常用组合占磁盘约 **3.4–5.9 GB**。
+> 评分基于公开基准（[Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard)、WenetSpeech 与官方对齐指标）及本机单任务体感。准确度 `5.0` 是软件内的最高档，目前是 Qwen3-ASR 1.7B 的中文。常用组合占磁盘约 **3.4–5.9 GB**。
 
 ## CLI 命令行
 

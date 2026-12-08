@@ -150,6 +150,11 @@ pub struct Settings {
     #[serde(default = "default_fluid_native_timestamps")]
     pub fluid_native_timestamps: bool,
 
+    /// 每张转写卡自己的时间轴：`builtin` 或某个时间轴模型 id。
+    /// 空表表示还没拆开，读的时候回退到上面两个全局字段。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub asr_timing: BTreeMap<String, String>,
+
     #[serde(default)]
     pub fluid_clean_mode: bool,
 
@@ -261,6 +266,36 @@ pub fn timed_output_selected(output_srt: bool, output_vtt: bool, output_ass: boo
     output_srt || output_vtt || output_ass
 }
 
+/// 一张转写卡使用的时间轴来源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsrTiming {
+    Builtin,
+    Aligner(ModelId),
+}
+
+impl AsrTiming {
+    pub fn parse(raw: &str, base: ModelId) -> Self {
+        if raw == "builtin" && base.has_native_timestamps() {
+            return Self::Builtin;
+        }
+        if let Some(id) = ModelId::try_parse_aligner(raw) {
+            return Self::Aligner(id);
+        }
+        if base.has_native_timestamps() {
+            Self::Builtin
+        } else {
+            Self::Aligner(ModelId::default_aligner())
+        }
+    }
+
+    pub fn token(self) -> String {
+        match self {
+            Self::Builtin => "builtin".to_string(),
+            Self::Aligner(id) => id.as_str().to_string(),
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -290,6 +325,7 @@ impl Default for Settings {
             output_json: false,
             subtitle_beautify: false,
             fluid_native_timestamps: default_fluid_native_timestamps(),
+            asr_timing: BTreeMap::new(),
             fluid_clean_mode: false,
             text_script: default_text_script(),
             sensevoice_model_dir: default_sensevoice_model_dir(),
@@ -495,6 +531,8 @@ impl Settings {
         self.aligner_model = align_id.as_str().into();
 
         self.normalize_model_dirs(notes);
+        self.seed_asr_timing();
+        self.project_selected_timing();
 
         if let Some(lang) = self.reconcile_language_for_models() {
             notes.push(format!(
@@ -703,6 +741,69 @@ impl Settings {
         self.asr_model = id.as_str().into();
 
         self.asr_model_dir = self.asr_dir_for(id);
+        self.project_selected_timing();
+    }
+
+    pub fn asr_timing_of(&self, id: ModelId) -> AsrTiming {
+        let base = id.asr_base();
+        if let Some(raw) = self.asr_timing.get(base.as_str()) {
+            return AsrTiming::parse(raw, base);
+        }
+        if base.has_native_timestamps() && self.fluid_native_timestamps {
+            AsrTiming::Builtin
+        } else {
+            AsrTiming::Aligner(self.selected_aligner_id())
+        }
+    }
+
+    pub fn set_asr_timing(&mut self, id: ModelId, timing: AsrTiming) {
+        let base = id.asr_base();
+        if base.kind() != ModelKind::Asr {
+            return;
+        }
+        let timing = match timing {
+            AsrTiming::Builtin if !base.has_native_timestamps() => {
+                AsrTiming::Aligner(self.selected_aligner_id())
+            }
+            other => other,
+        };
+        self.asr_timing
+            .insert(base.as_str().to_string(), timing.token());
+        if self.selected_asr_id().asr_base() == base {
+            self.project_selected_timing();
+        }
+    }
+
+    /// 把当前转写卡记下的时间轴写回管线仍在读的两个全局字段。
+    /// 表里没有这一张卡时不动全局字段，避免把直接改标志的调用盖掉。
+    pub fn project_selected_timing(&mut self) {
+        let base = self.selected_asr_id().asr_base();
+        let Some(raw) = self.asr_timing.get(base.as_str()).cloned() else {
+            return;
+        };
+        match AsrTiming::parse(&raw, base) {
+            AsrTiming::Builtin => self.fluid_native_timestamps = true,
+            AsrTiming::Aligner(id) => {
+                self.fluid_native_timestamps = false;
+                self.select_aligner_model(id);
+            }
+        }
+    }
+
+    fn seed_asr_timing(&mut self) {
+        if !self.asr_timing.is_empty() {
+            return;
+        }
+        let aligner = self.aligner_model.clone();
+        let builtin = self.fluid_native_timestamps;
+        for base in ModelId::ASR_CHOICES {
+            let value = if base.has_native_timestamps() && builtin {
+                "builtin".to_string()
+            } else {
+                aligner.clone()
+            };
+            self.asr_timing.insert(base.as_str().to_string(), value);
+        }
     }
 
     pub fn selected_aligner_id(&self) -> ModelId {
@@ -2249,6 +2350,31 @@ mod tests {
             native_off.needs_external_aligner(None),
             "关不关原生时间轴，对没有原生时间轴的模型都一样要打轴"
         );
+    }
+
+    #[test]
+    fn each_transcription_model_keeps_its_own_timing() {
+        let mut s = Settings::default();
+        s.normalize();
+        s.set_asr_timing(
+            ModelId::Qwen3Asr06B,
+            AsrTiming::Aligner(ModelId::OmniAsrCtc300M),
+        );
+        s.set_asr_timing(ModelId::FluidSpeechPro, AsrTiming::Builtin);
+        s.select_asr_model(ModelId::FluidSpeechPro);
+        assert!(s.uses_native_timestamps(), "Fluid 记的是内置时间轴");
+        assert_eq!(
+            s.asr_timing_of(ModelId::Qwen3Asr06B),
+            AsrTiming::Aligner(ModelId::OmniAsrCtc300M),
+            "切到 Fluid 不能改掉 Qwen 记下的时间轴"
+        );
+
+        s.select_asr_model(ModelId::Qwen3Asr06B);
+        assert!(!s.uses_native_timestamps());
+        assert_eq!(s.selected_aligner_id(), ModelId::OmniAsrCtc300M);
+
+        s.select_asr_model(ModelId::FluidSpeechPro);
+        assert!(s.uses_native_timestamps(), "再回到 Fluid 仍是内置");
     }
 
     #[test]

@@ -684,18 +684,11 @@ pub(crate) fn engines(
     compact: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    let (asr, align) = app.engine_status();
+    let (asr, _) = app.engine_status();
     let (asr_resident, align_resident) = app.resident();
-    let align_resident = if app.settings().uses_native_timestamps() {
-        asr_resident
-    } else {
-        align_resident
-    };
+    let held = asr_resident || align_resident;
     let settings = app.settings();
     let asr_current = settings.selected_asr_id();
-    let align_current = settings.selected_aligner_id();
-
-    let align_menu = align_menu_entries(app, align_current);
     let asr_menu = asr_menu_entries(app, asr_current);
 
     div()
@@ -706,21 +699,9 @@ pub(crate) fn engines(
             "asr",
             t(L::ENGINE_ASR),
             &asr,
-            asr_resident,
+            held,
             asr_current,
             asr_menu,
-            compact,
-            app,
-            ink,
-            cx,
-        ))
-        .child(engine_chip(
-            "align",
-            t(L::ENGINE_ALIGN),
-            &align,
-            align_resident,
-            align_current,
-            align_menu,
             compact,
             app,
             ink,
@@ -737,30 +718,30 @@ struct EngineMenuEntry {
 
 fn asr_menu_entries(app: &OneAsrApp, current: ModelId) -> Vec<EngineMenuEntry> {
     let lang = oneasr_core::i18n::ui_lang();
+    let settings = app.settings();
     ModelId::ASR_CHOICES
         .iter()
-        .map(|base| {
+        .filter_map(|base| {
             let keep_quant = current.is_quantized() && current.asr_base() == *base;
-            base.with_quant(keep_quant)
-        })
-        .filter(|id| app.model_ready(*id))
-        .map(|id| EngineMenuEntry {
-            id,
-            checked: id == current,
-            label: id.label(lang).to_owned(),
-        })
-        .collect()
-}
-
-fn align_menu_entries(app: &OneAsrApp, current: ModelId) -> Vec<EngineMenuEntry> {
-    let lang = oneasr_core::i18n::ui_lang();
-    ModelId::ALIGNER_CHOICES
-        .iter()
-        .filter(|id| app.model_ready(**id))
-        .map(|id| EngineMenuEntry {
-            id: *id,
-            checked: *id == current,
-            label: id.label(lang).to_owned(),
+            let id = base.with_quant(keep_quant);
+            if !app.model_ready(id) {
+                return None;
+            }
+            let timing = settings.asr_timing_of(*base);
+            if let oneasr_core::settings::AsrTiming::Aligner(aligner) = timing
+                && !app.model_ready(aligner)
+            {
+                return None;
+            }
+            let timing_label = match timing {
+                oneasr_core::settings::AsrTiming::Builtin => t(L::MODELS_BADGE_NATIVE_TIMING),
+                oneasr_core::settings::AsrTiming::Aligner(aligner) => aligner.label(lang),
+            };
+            Some(EngineMenuEntry {
+                id,
+                checked: id.asr_base() == current.asr_base(),
+                label: format!("{} · {timing_label}", id.label(lang)),
+            })
         })
         .collect()
 }
@@ -781,10 +762,7 @@ fn engine_chip(
     let (dot, tail) = if let Some(skipped) = status.skipped.as_deref() {
         (ink.faint, Some((skipped.to_owned(), ink.faint)))
     } else if resident && status.ready {
-        (
-            ink.accent,
-            Some((t(L::ENGINE_RESIDENT).to_owned(), ink.accent)),
-        )
+        (ink.accent, None)
     } else if status.ready {
         (ink.success, None)
     } else {
@@ -813,8 +791,14 @@ fn engine_chip(
 
     let is_open = app.engine_menu_open(role_key);
     let trigger_id = ElementId::Name(format!("engine-{}-{}", role_key, current.as_str()).into());
+    let config = crate::ui::model_stack_label(
+        current,
+        app.settings().selected_aligner_id(),
+        app.settings().uses_native_timestamps(),
+        oneasr_core::i18n::ui_lang(),
+    );
     let hint = {
-        let base = crate::i18n::engine_switch_hint(app.ui_lang(), &status.label);
+        let base = crate::i18n::engine_chip_hint(app.ui_lang(), &config, resident && status.ready);
         if compact {
             format!("{kind} · {base}")
         } else {
@@ -860,6 +844,13 @@ fn engine_chip(
                 .when_some(tail, |this, (text, fg)| {
                     this.child(div().text_size(px(fs::META)).text_color(fg).child(text))
                 })
+                .when(resident && status.ready, |this| {
+                    this.child(
+                        Icon::new(IconName::Pin)
+                            .size(px(11.0))
+                            .text_color(trigger_ink.accent),
+                    )
+                })
                 .child(
                     Icon::new(IconName::ChevronsUpDown)
                         .size(px(11.0))
@@ -883,7 +874,7 @@ fn engine_chip(
         .trigger(trigger)
         .content(move |_, _, _| {
             div()
-                .w(px(196.0))
+                .w(px(248.0))
                 .p(px(3.0))
                 .flex()
                 .flex_col()

@@ -583,6 +583,20 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 );
             }),
         )
+        .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+            this.move_guide_drag(
+                ev.pressed_button == Some(MouseButton::Left),
+                f32::from(ev.position.x),
+                snapped_guide_offset,
+                cx,
+            );
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.end_guide_drag(cx);
+            }),
+        )
         .child(
             div()
                 .w(px(1.0))
@@ -672,7 +686,21 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             .absolute()
                             .inset_0()
                             .occlude()
-                            .cursor_col_resize(),
+                            .cursor_col_resize()
+                            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                                this.move_guide_drag(
+                                    ev.pressed_button == Some(MouseButton::Left),
+                                    f32::from(ev.position.x),
+                                    snapped_guide_offset,
+                                    cx,
+                                );
+                            }))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                    this.end_guide_drag(cx);
+                                }),
+                            ),
                     )
                 })
                 .child(guide),
