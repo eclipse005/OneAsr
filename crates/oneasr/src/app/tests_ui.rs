@@ -4357,10 +4357,15 @@ mod tests {
         );
     }
 
+    /// 英文全名比中文长得多：五枚色卡按英文全名排开要 580 px，而 Wide 双栏的控件区只剩
+    /// 450–490 px，曾经被压成「Cela…」「P…」。现在 Wide 排 3 列 × 2 行等宽网格，
+    /// 单栏（Compact / Medium）仍守一行；任何宽度下色卡都不得比自己的自然宽度更窄。
     #[gpui_kit::test]
-    fn settings_theme_chips_stay_on_a_single_row_at_compact_and_wide(cx: &mut TestAppContext) {
+    fn settings_theme_chips_keep_full_labels_at_every_window_width(cx: &mut TestAppContext) {
         use gpui_kit::px;
         use gpui_kit::test::TestWindowExt as _;
+
+        const IDS: [&str; 5] = ["celadon", "paper", "moonlight", "pine-soot", "dusk-hill"];
 
         let app = fresh_app(cx);
         cx.update(|cx| {
@@ -4370,7 +4375,7 @@ mod tests {
                 cx.notify();
             });
         });
-        let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+        let handle = open_sized_window(cx, &app, 1180.0, 760.0);
 
         for ui_lang in ["zh", "en"] {
             cx.update(|cx| {
@@ -4378,36 +4383,63 @@ mod tests {
                     app.update_settings(cx, |s| s.ui_language = ui_lang.to_owned());
                 });
             });
-            for (w, h, label) in [
-                (880.0, 560.0, "Compact 880"),
-                (1280.0, 720.0, "Wide 1280"),
-                (1360.0, 760.0, "Wide 1360"),
+
+            // 单栏 Medium 宽度充裕：这里量到的就是五枚色卡的自然宽度，作为「没被压窄」的基准。
+            cx.simulate_window_resize(handle, gpui_kit::size(px(1180.0), px(760.0)));
+            let natural = cx
+                .update_window(handle, |_, window, cx| {
+                    window.render_frame(cx);
+                    IDS.map(|id| {
+                        f32::from(window.find(format!("theme-pick-{id}")).bounds().size.width)
+                    })
+                })
+                .expect("measure natural theme card width");
+
+            for (w, h, label, grid) in [
+                (880.0_f32, 560.0_f32, "Compact 880", false),
+                (1280.0, 720.0, "Wide 1280", true),
+                (1360.0, 760.0, "Wide 1360", true),
             ] {
                 cx.simulate_window_resize(handle, gpui_kit::size(px(w), px(h)));
                 cx.update_window(handle, |_, window, cx| {
                     window.render_frame(cx);
                     let card = window.find("settings-block-general").bounds();
-                    let mut ys = Vec::new();
-                    for id in [
-                        "theme-pick-celadon",
-                        "theme-pick-paper",
-                        "theme-pick-moonlight",
-                        "theme-pick-pine-soot",
-                        "theme-pick-dusk-hill",
-                    ] {
-                        let b = window.find(id).bounds();
+                    let mut cards = Vec::new();
+                    for (ix, id) in IDS.iter().enumerate() {
+                        let bounds = window.find(format!("theme-pick-{id}")).bounds();
                         assert!(
-                            b.left() >= card.left() - px(0.5) && b.right() <= card.right() + px(0.5),
-                            "{ui_lang} {label}：{id} 越过通用卡片边界：{b:?} / {card:?}"
+                            bounds.left() >= card.left() - px(0.5)
+                                && bounds.right() <= card.right() + px(0.5),
+                            "{ui_lang} {label}：{id} 越过通用卡片边界：{bounds:?} / {card:?}"
                         );
-                        ys.push((id, f32::from(b.origin.y)));
+                        let width = f32::from(bounds.size.width);
+                        assert!(
+                            width >= natural[ix] - 0.5,
+                            "{ui_lang} {label}：{id} 被压窄到 {width}（单栏自然宽 {}），标签会变省略号",
+                            natural[ix]
+                        );
+                        cards.push((*id, f32::from(bounds.origin.y), width));
                     }
-                    let first_y = ys[0].1;
-                    for (id, y) in &ys {
+                    if grid {
+                        let widest = cards.iter().map(|c| c.2).fold(0.0_f32, f32::max);
+                        let narrowest = cards.iter().map(|c| c.2).fold(f32::MAX, f32::min);
                         assert!(
-                            (y - first_y).abs() <= 1.0,
-                            "{ui_lang} {label}：主题风格五枚色卡应单行排齐，{id} 掉到了另一行：{ys:?}"
+                            widest - narrowest <= 0.5,
+                            "{ui_lang} {label}：网格里的五枚色卡必须等宽：{cards:?}"
                         );
+                        assert!(
+                            (cards[0].1 - cards[2].1).abs() <= 0.5
+                                && (cards[3].1 - cards[4].1).abs() <= 0.5
+                                && cards[3].1 > cards[0].1,
+                            "{ui_lang} {label}：应排成 3 + 2 两行：{cards:?}"
+                        );
+                    } else {
+                        for (id, y, _) in &cards {
+                            assert!(
+                                (y - cards[0].1).abs() <= 1.0,
+                                "{ui_lang} {label}：单栏里五枚色卡必须单行排齐，{id} 掉到了另一行：{cards:?}"
+                            );
+                        }
                     }
                 })
                 .expect("measure theme chips row");

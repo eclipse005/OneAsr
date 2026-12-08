@@ -96,7 +96,12 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     },
                 ),
             ))
-            .child(field(&ink, false, t(L::S_THEME), theme_chips(app, s, cx)))
+            .child(field(
+                &ink,
+                false,
+                t(L::S_THEME),
+                theme_chips(app, s, width, cx),
+            ))
             .child(field(
                 &ink,
                 false,
@@ -234,7 +239,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 &ink,
                 false,
                 t(L::S_FORMATS),
-                formats_control(&ink, s, enabled_formats, cx),
+                formats_control(s, enabled_formats, cx),
             ))
             .child(switch_row(
                 false,
@@ -797,32 +802,19 @@ fn format_toggle(
         }))
 }
 
-fn formats_control(ink: &Ink, s: &Settings, enabled: usize, cx: &mut Context<OneAsrApp>) -> Div {
+fn formats_control(s: &Settings, enabled: usize, cx: &mut Context<OneAsrApp>) -> Div {
+    // 「至少保留一种格式」不再常驻一行说明：只剩一项时那枚复选框已经是禁用的，
+    // 悬停它就是原生 tooltip（t(L::S_ONE_FORMAT)），说明不丢。
     div()
         .flex()
-        .flex_col()
-        .gap(px(space::S1))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(space::S2))
-                .child(format_toggle("srt", "SRT", s.output_srt, enabled, cx))
-                .child(format_toggle("txt", "TXT", s.output_txt, enabled, cx))
-                .child(format_toggle("vtt", "VTT", s.output_vtt, enabled, cx))
-                .child(format_toggle("ass", "ASS", s.output_ass, enabled, cx))
-                .child(format_toggle("json", "JSON", s.output_json, enabled, cx)),
-        )
-        .when(enabled == 1, |this| {
-            this.child(
-                div()
-                    .text_size(px(fs::META))
-                    .line_height(crate::design::line_meta())
-                    .text_color(ink.muted)
-                    .child(t(L::S_ONE_FORMAT)),
-            )
-        })
+        .flex_wrap()
+        .items_center()
+        .gap(px(space::S2))
+        .child(format_toggle("srt", "SRT", s.output_srt, enabled, cx))
+        .child(format_toggle("txt", "TXT", s.output_txt, enabled, cx))
+        .child(format_toggle("vtt", "VTT", s.output_vtt, enabled, cx))
+        .child(format_toggle("ass", "ASS", s.output_ass, enabled, cx))
+        .child(format_toggle("json", "JSON", s.output_json, enabled, cx))
 }
 
 fn default_language_menu(
@@ -848,34 +840,50 @@ fn default_language_menu(
     )
 }
 
-fn theme_chips(_app: &OneAsrApp, s: &Settings, cx: &mut Context<OneAsrApp>) -> AnyElement {
+fn theme_chips(
+    _app: &OneAsrApp,
+    s: &Settings,
+    width: layout::Width,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
     let ink = ink(cx);
     let lang = s.resolved_ui_language();
-    // 外层行也要 min_w_0 + max_w_full，否则 Taffy 下默认 min-width: auto
-    // 会按五枚色卡的自然总宽撑开，英文标签在 Wide 1280 双栏里会向左顶出卡片。
-    let mut row = div()
-        .flex()
-        .min_w_0()
-        .max_w_full()
-        .items_center()
-        .justify_end()
-        .gap(px(6.0));
+    // Wide 双栏里控件区只剩 450–490 px，而五枚色卡按英文全名排开要 581 px，
+    // 一行只能压成省略号（Celadon → Cela…）。宽屏因此改排 3 列 × 2 行的等宽网格，
+    // 每格 ≥146 px；单栏（Compact / Medium）控件区有 676 px，仍守一行。
+    let grid = width.is_wide();
+    // 两种排布都要 min_w_0 + max_w_full，否则 Taffy 下默认 min-width: auto
+    // 会按五枚色卡的自然总宽撑开，英文标签在双栏里会向左顶出卡片。
+    let mut row = if grid {
+        div().grid().grid_cols(3).w_full().gap(px(6.0))
+    } else {
+        div()
+            .flex()
+            .flex_wrap()
+            .min_w_0()
+            .max_w_full()
+            .items_center()
+            .justify_end()
+            .gap(px(6.0))
+    };
     for item in theme::ALL {
         let id = item.id;
         let selected = id == s.selected_theme;
         let preview = theme::preview(id);
+        let label = theme_label(id, lang);
         row = row.child(
             div()
                 .id(ElementId::Name(format!("theme-pick-{id}").into()))
                 .test_support()
                 .h(px(size::CONTROL_FIELD))
-                // 五枚色卡必须守在一行：双栏布局里卡片会缩到 500 px 左右，
-                // Linux 的字体度量比 Windows 宽，不让它们收缩就会折行。
                 .min_w_0()
                 .px(px(space::S2))
                 .flex()
                 .items_center()
                 .gap(px(6.0))
+                // 网格里色卡撑满格子、内容居中；单栏里按内容取宽，不许被压缩。
+                .when(grid, |this| this.w_full().justify_center())
+                .when(!grid, |this| this.flex_shrink_0())
                 .rounded(px(radius::CONTROL))
                 .border_1()
                 .border_color(if selected { ink.accent } else { ink.border })
@@ -885,8 +893,12 @@ fn theme_chips(_app: &OneAsrApp, s: &Settings, cx: &mut Context<OneAsrApp>) -> A
                     ink.raised
                 })
                 .role(Role::RadioButton)
-                .aria_label(theme_label(id, lang))
+                .aria_label(label)
                 .aria_selected(selected)
+                // 万一某种语言的译名仍宽过格子，省略号旁边要有全名的恢复路径。
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+                })
                 .hover(|style| style.bg(if selected { ink.accent_soft } else { ink.hover }))
                 .on_click(
                     cx.listener(move |this: &mut OneAsrApp, _: &ClickEvent, _, cx| {
@@ -911,7 +923,7 @@ fn theme_chips(_app: &OneAsrApp, s: &Settings, cx: &mut Context<OneAsrApp>) -> A
                         .whitespace_nowrap()
                         .text_size(px(fs::META))
                         .text_color(if selected { ink.accent_fg } else { ink.fg })
-                        .child(theme_label(id, lang)),
+                        .child(label),
                 ),
         );
     }
