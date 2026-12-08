@@ -64,7 +64,7 @@
 
 ## 界面预览
 
-内置八个界面中的六个（默认窗口尺寸）：
+四个主要界面（默认窗口尺寸）：
 
 <table>
   <tr>
@@ -73,24 +73,14 @@
       <sub><b>队列</b> — 批量任务列表、状态进度与当前任务面板</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/zh/subtitles.png" alt="字幕界面" /><br />
-      <sub><b>字幕</b> — 逐行匹配预览、校对与多格式导出</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/images/zh/hotwords.png" alt="热词界面" /><br />
-      <sub><b>热词</b> — 分组管理人名、品牌与专业术语词表</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/images/zh/stats.png" alt="统计界面" /><br />
-      <sub><b>统计</b> — 处理总量、分组指标、年度热力图与 30 天趋势</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
       <img src="docs/images/zh/models.png" alt="模型界面" /><br />
       <sub><b>模型</b> — 识别与时间轴模型卡片，支持一键下载与断点续传</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/zh/subtitles.png" alt="字幕界面" /><br />
+      <sub><b>字幕</b> — 逐行匹配预览、校对与多格式导出</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/images/zh/settings.png" alt="设置界面" /><br />

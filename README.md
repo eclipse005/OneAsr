@@ -64,7 +64,7 @@ Current release: **[v2.0.0](https://github.com/eclipse005/OneAsr/releases/tag/v2
 
 ## Screenshots
 
-Six of the eight built-in views at default window size:
+Four main views at default window size:
 
 <table>
   <tr>
@@ -73,24 +73,14 @@ Six of the eight built-in views at default window size:
       <sub><b>Queue</b> — Batch files, live status, and active task panel</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/en/subtitles.png" alt="Subtitles view" /><br />
-      <sub><b>Subtitles</b> — Line-by-line review, matching, and export</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/images/en/hotwords.png" alt="Hotwords view" /><br />
-      <sub><b>Hotwords</b> — Reusable term groups for custom vocabulary</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/images/en/stats.png" alt="Statistics view" /><br />
-      <sub><b>Statistics</b> — Totals, KPIs, yearly heatmap, and 30-day trend</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
       <img src="docs/images/en/models.png" alt="Models view" /><br />
       <sub><b>Models</b> — One-click downloads with resume and engine status</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/en/subtitles.png" alt="Subtitles view" /><br />
+      <sub><b>Subtitles</b> — Line-by-line review, matching, and export</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/images/en/settings.png" alt="Settings view" /><br />
