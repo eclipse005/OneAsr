@@ -127,10 +127,13 @@ fn main() {
                 ..TitleBar::window_options()
             };
 
-            let app_weak: std::rc::Rc<std::cell::RefCell<Option<gpui_kit::WeakEntity<OneAsrApp>>>> =
-                std::rc::Rc::new(std::cell::RefCell::new(None));
-            let app_weak_slot = std::rc::Rc::clone(&app_weak);
-            let (handle, _view) = gpui_kit::open_window(options, cx, move |window, cx| {
+            // gpui-kit 0.13 / gpui-fast 0.1.22: open_window returns a Task and
+            // wraps the builder result in base::Root itself — return OneAsrApp,
+            // not another Root. Register on_window_should_close inside the
+            // builder (no cx.defer): Linux/X11 set_bounds holds `callbacks`
+            // while flushing effects, so a deferred registration re-borrows
+            // and panics.
+            let open = gpui_kit::open_window(options, cx, move |window, cx| {
                 let app = cx.new(|cx| {
                     let mut app = OneAsrApp::new(cx, initial);
                     app.init_cli_overrides(force_setup, screen);
@@ -149,55 +152,51 @@ fn main() {
                     }
                     app
                 });
-                *app_weak_slot.borrow_mut() = Some(app.downgrade());
-                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
-            })
-            .expect("open window");
-
-            let weak = app_weak
-                .borrow()
-                .clone()
-                .expect("app entity exists after open_window");
-            cx.defer(move |cx| {
-                let _ = handle.update(cx, |_, window, cx| {
-                    window.on_window_should_close(cx, move |window, cx| {
-                        let to_tray = weak
-                            .upgrade()
-                            .map(|app| app.read_with(cx, |app, _| app.settings().close_to_tray))
-                            .unwrap_or(false)
-                            && crate::tray::is_installed();
-                        match crate::shell::close_action(to_tray) {
-                            crate::shell::CloseAction::ToTray => {
-                                crate::shell::hide_window(window);
+                let weak = app.downgrade();
+                window.on_window_should_close(cx, move |window, cx| {
+                    let to_tray = weak
+                        .upgrade()
+                        .map(|app| app.read_with(cx, |app, _| app.settings().close_to_tray))
+                        .unwrap_or(false)
+                        && crate::tray::is_installed();
+                    match crate::shell::close_action(to_tray) {
+                        crate::shell::CloseAction::ToTray => {
+                            crate::shell::hide_window(window);
+                            false
+                        }
+                        crate::shell::CloseAction::Quit => {
+                            let Some(app) = weak.upgrade() else {
+                                crate::tray::shutdown();
+                                // Defer quit: X11 should_close still holds callbacks.
+                                cx.defer(|cx| cx.quit());
+                                return true;
+                            };
+                            let guard = app.read_with(cx, |app, _| app.close_guard());
+                            if let Some(confirm) = guard {
+                                let weak_app = app.downgrade();
+                                crate::app::open_confirm_dialog(window, cx, weak_app, confirm);
                                 false
-                            }
-                            crate::shell::CloseAction::Quit => {
-                                let Some(app) = weak.upgrade() else {
-                                    crate::tray::shutdown();
-                                    cx.quit();
-                                    return true;
-                                };
-                                let guard = app.read_with(cx, |app, _| app.close_guard());
-                                if let Some(confirm) = guard {
-                                    let weak_app = app.downgrade();
-                                    crate::app::open_confirm_dialog(window, cx, weak_app, confirm);
-                                    false
-                                } else {
-                                    app.update(cx, |app, _| app.cancel_downloads_on_quit());
-                                    crate::tray::shutdown();
-                                    cx.quit();
-                                    true
-                                }
+                            } else {
+                                app.update(cx, |app, _| app.cancel_downloads_on_quit());
+                                crate::tray::shutdown();
+                                cx.defer(|cx| cx.quit());
+                                true
                             }
                         }
-                    });
+                    }
                 });
+                app
             });
-            crate::tray::install();
-            crate::tray::set_window_handle(handle);
-
-            if !background {
-                cx.activate(true);
-            }
+            cx.spawn(async move |cx| {
+                let (handle, _view) = open.await.expect("open window");
+                cx.update(|cx| {
+                    crate::tray::install();
+                    crate::tray::set_window_handle(handle);
+                    if !background {
+                        cx.activate(true);
+                    }
+                });
+            })
+            .detach();
         });
 }

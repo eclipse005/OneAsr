@@ -248,6 +248,20 @@ pub(crate) struct OneAsrApp {
     rx: Receiver<Msg>,
 }
 
+/// Schedule process exit after the current platform callback stack unwinds.
+///
+/// Linux/X11 invokes `should_close` while still holding the window `callbacks`
+/// RefCell. A synchronous `cx.quit()` re-enters that borrow and panics
+/// (`RefCell already borrowed`). Windows/macOS `Platform::quit` is already
+/// asynchronous; Wayland drops state before `should_close`. Foreground-spawn
+/// the quit so Linux matches the other platforms (same idea as 891d546).
+pub(crate) fn schedule_quit(cx: &mut Context<OneAsrApp>) {
+    cx.spawn(async move |_this, cx| {
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
 pub(crate) fn open_confirm_dialog(
     window: &mut Window,
     cx: &mut App,
@@ -508,7 +522,7 @@ impl OneAsrApp {
             self.execute_command(cmd, cx);
         }
         if effects.quit {
-            cx.quit();
+            schedule_quit(cx);
         }
         if effects.notify {
             cx.notify();
@@ -749,7 +763,7 @@ impl OneAsrApp {
                             Ok(None) => {
                                 let _ = this.update(cx, |_, cx| {
                                     crate::tray::shutdown();
-                                    cx.quit();
+                                    schedule_quit(cx);
                                 });
                                 break;
                             }
@@ -1120,7 +1134,7 @@ impl OneAsrApp {
                             }
                             self.downloads.cancel_all();
                             crate::tray::shutdown();
-                            cx.quit();
+                            schedule_quit(cx);
                         }
                         Err(err) => {
                             self.notice = Some(
@@ -1136,7 +1150,7 @@ impl OneAsrApp {
                     }
                     self.downloads.cancel_all();
                     crate::tray::shutdown();
-                    cx.quit();
+                    schedule_quit(cx);
                 }
             }
             ConfirmKind::Polish { task } => self.polish_now(&task, cx),
@@ -1153,7 +1167,7 @@ impl OneAsrApp {
         self.queue.save_index();
         self.downloads.cancel_all();
         crate::tray::shutdown();
-        cx.quit();
+        schedule_quit(cx);
     }
 
     pub(crate) fn present_confirm(
