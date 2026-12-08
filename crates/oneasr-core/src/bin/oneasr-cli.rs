@@ -7,7 +7,6 @@ use oneasr_core::engine::local::LocalEngineProvider;
 use oneasr_core::engine::{EngineProvider, TranscribeRequest};
 use oneasr_core::i18n;
 use oneasr_core::media::slice_wav;
-use oneasr_core::model::AdapterKind;
 use oneasr_core::task::{TaskKind, WorkStore};
 use oneasr_core::{
     AsrStage, AvailableLanguages, DownloadHandle, DownloadOutcome, GroupLookup, HotwordRun,
@@ -1110,17 +1109,8 @@ fn cmd_asr_chunk(args: &[String]) -> Result<(), i32> {
         eprintln!("{}", i18n::load_asr_failed(&e.to_string()));
         1
     })?;
-    let force_lang = match settings.selected_asr_id().adapter() {
-        AdapterKind::QwenAsr if oneasr_core::lang::is_auto_language(&settings.language) => {
-            oneasr_core::lang::LANG_AUTO.to_string()
-        }
-        AdapterKind::QwenAsr => oneasr_core::lang::to_qwen_language_label(&settings.language),
-        AdapterKind::FluidSpeech
-        | AdapterKind::QwenAligner
-        | AdapterKind::CtcAligner
-        | AdapterKind::SenseVoiceAsr
-        | AdapterKind::SenseVoiceRough => oneasr_core::lang::to_lang_key(&settings.language),
-    };
+    // 策略层只给规范语种键（zh / ja / auto…）；每个引擎自己映射成它那套方言。
+    let force_lang = oneasr_core::lang::to_lang_key(&settings.language);
     let t0 = Instant::now();
     let report = asr
         .transcribe(TranscribeRequest {

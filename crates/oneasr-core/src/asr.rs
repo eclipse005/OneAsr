@@ -23,9 +23,8 @@ use crate::engine::{
     TranscribeRequest, Transcript, degenerate_transcript,
 };
 use crate::i18n::{self, UiLang, t};
-use crate::lang::{to_lang_key, to_qwen_language_label};
+use crate::lang::to_lang_key;
 use crate::media::{MediaError, convert_to_16k_mono_wav_cancellable, slice_wav, wav_duration_sec};
-use crate::model::AdapterKind;
 use crate::paths::media_stem;
 use crate::plan::{PipelinePlan, TimingSource};
 use crate::settings::Settings;
@@ -403,6 +402,8 @@ fn ms_of(started: std::time::Instant) -> u64 {
     started.elapsed().as_millis() as u64
 }
 
+/// 这一段用的语种：策略层统一用规范语种键（zh / ja / auto…），
+/// 对齐器自己映射成它认识的名字。
 fn segment_lang(force_lang: &str, report: &Transcript) -> String {
     if !crate::lang::is_auto_language(force_lang) {
         return force_lang.to_string();
@@ -412,7 +413,7 @@ fn segment_lang(force_lang: &str, report: &Transcript) -> String {
         .as_deref()
         .map(str::trim)
         .filter(|detected| !detected.is_empty())
-        .map(to_qwen_language_label)
+        .map(to_lang_key)
         .unwrap_or_else(|| force_lang.to_string())
 }
 
@@ -1218,17 +1219,8 @@ impl<'a> Pipeline<'a> {
             load_start.elapsed().as_millis()
         ));
         work.add_stage_ms(AsrStage::LoadingAsr.key(), ms_of(load_start));
-        let force_lang = match self.settings.selected_asr_id().adapter() {
-            AdapterKind::QwenAsr if crate::lang::is_auto_language(&self.settings.language) => {
-                crate::lang::LANG_AUTO.to_string()
-            }
-            AdapterKind::QwenAsr => to_qwen_language_label(&self.settings.language),
-            AdapterKind::FluidSpeech
-            | AdapterKind::QwenAligner
-            | AdapterKind::CtcAligner
-            | AdapterKind::SenseVoiceAsr
-            | AdapterKind::SenseVoiceRough => to_lang_key(&self.settings.language),
-        };
+        // 策略层只给规范语种键；每个引擎自己映射成它那套方言。
+        let force_lang = to_lang_key(&self.settings.language);
 
         let total = vad.chunks.len().max(1);
         let producer = Producer {
@@ -2250,20 +2242,22 @@ mod tests {
 
     #[test]
     fn segment_lang_hands_the_detected_language_downstream() {
+        // 非 auto 原样交给下游：策略层给的本来就是规范语种键。
         let forced = ok_transcript("x");
-        assert_eq!(segment_lang("Japanese", &forced), "Japanese");
+        assert_eq!(segment_lang("ja", &forced), "ja");
 
+        // 检测到的语种统一收成规范键，引擎报的标签名不许漏到策略层。
         let detected = Transcript {
             detected_language: Some("ja".into()),
             ..ok_transcript("x")
         };
-        assert_eq!(segment_lang(crate::lang::LANG_AUTO, &detected), "Japanese");
+        assert_eq!(segment_lang(crate::lang::LANG_AUTO, &detected), "ja");
 
         let by_name = Transcript {
             detected_language: Some(" Thai ".into()),
             ..ok_transcript("x")
         };
-        assert_eq!(segment_lang("auto", &by_name), "Thai");
+        assert_eq!(segment_lang("auto", &by_name), "th");
 
         assert_eq!(segment_lang(crate::lang::LANG_AUTO, &forced), "auto");
         let blank = Transcript {

@@ -60,7 +60,8 @@ fn detected_language(reported: &str) -> Option<String> {
 fn options_for(req: TranscribeRequest<'_>) -> TranscribeOptions {
     let mut opts = TranscribeOptions::default().with_max_new_tokens(req.max_new_tokens);
     if !req.language.trim().is_empty() && !crate::lang::is_auto_language(req.language) {
-        opts = opts.with_language(req.language.to_string());
+        // 策略层只给规范语种键（zh / ja / auto…）；Qwen 要的是它自己那套标签名。
+        opts = opts.with_language(crate::lang::to_qwen_language_label(req.language));
     }
     if let Some(context) = req.context.filter(|c| !c.is_empty()) {
         opts = opts.with_context(context.to_string());
@@ -181,12 +182,13 @@ mod tests {
     }
 
     #[test]
-    fn concrete_languages_are_forced_through_untouched() {
+    fn concrete_languages_become_qwens_own_labels() {
+        assert_eq!(opts("zh").language.as_deref(), Some("Chinese"));
         assert_eq!(opts("Chinese").language.as_deref(), Some("Chinese"));
-        assert_eq!(opts("Thai").language.as_deref(), Some("Thai"));
-        assert_eq!(opts("ja").language.as_deref(), Some("ja"));
+        assert_eq!(opts("th").language.as_deref(), Some("Thai"));
+        assert_eq!(opts("ja").language.as_deref(), Some("Japanese"));
 
-        let forced = opts("Thai");
+        let forced = opts("th");
         assert_eq!(forced.max_new_tokens, 128);
         assert_eq!(forced.context, "窦神归来");
     }

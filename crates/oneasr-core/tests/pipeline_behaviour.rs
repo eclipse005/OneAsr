@@ -1194,8 +1194,8 @@ fn auto_detection_hands_the_detected_language_to_the_aligner() {
 
     assert_eq!(
         provider.align_languages(),
-        vec!["Japanese".to_string()],
-        "auto 模式下必须把模型自报的语种换成对齐模型认的英文名，而不是把 \"auto\" 交给它"
+        vec!["ja".to_string()],
+        "auto 模式下必须把模型自报的语种换成规范语种键交给对齐器，而不是把 \"auto\" 交给它"
     );
 }
 
@@ -1222,7 +1222,7 @@ fn a_concrete_language_is_passed_through_without_detection() {
 
     assert_eq!(
         provider.align_languages(),
-        vec!["Chinese".to_string()],
+        vec!["zh".to_string()],
         "指名语种时以用户的选择为准"
     );
 }
