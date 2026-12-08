@@ -139,32 +139,56 @@ mod tests {
         cx.update(|cx| cx.new(|cx| OneAsrApp::new(cx, Vec::new())))
     }
 
+    /// Drain a finished gpui Task after `cx.run_until_parked()`.
+    /// Same pattern as gpui-kit 0.13's own test fixtures.
+    fn ready<T: 'static>(task: gpui_kit::Task<T>) -> T {
+        use std::future::Future as _;
+        let mut task = std::pin::pin!(task);
+        match task
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        {
+            std::task::Poll::Ready(output) => output,
+            std::task::Poll::Pending => {
+                panic!("task not finished; call cx.run_until_parked() first")
+            }
+        }
+    }
+
+    /// gpui-kit 0.13: `open_window` returns a Task and wraps the builder result
+    /// in `base::Root` itself — return `OneAsrApp`, not another Root.
+    fn open_app_window(
+        cx: &mut TestAppContext,
+        app: &gpui_kit::Entity<OneAsrApp>,
+        options: gpui_kit::WindowOptions,
+    ) -> gpui_kit::AnyWindowHandle {
+        let app = app.clone();
+        let opening = cx.update(move |cx| {
+            gpui_kit::open_window(options, cx, move |_window, _cx| app)
+        });
+        cx.run_until_parked();
+        ready(opening).expect("open test window").0
+    }
+
     fn open_sized_window(
         cx: &mut TestAppContext,
         app: &gpui_kit::Entity<OneAsrApp>,
         width: f32,
         height: f32,
     ) -> gpui_kit::AnyWindowHandle {
-        cx.update(|cx| {
-            gpui_kit::open_window(
-                gpui_kit::WindowOptions {
-                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds {
-                        origin: Default::default(),
-                        size: gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
-                    })),
-                    focus: false,
-                    show: false,
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    let app = app.clone();
-                    cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
-                },
-            )
-            .expect("open sized test window")
-            .0
-        })
+        open_app_window(
+            cx,
+            app,
+            gpui_kit::WindowOptions {
+                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds {
+                    origin: Default::default(),
+                    size: gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
+                })),
+                focus: false,
+                show: false,
+                ..Default::default()
+            },
+        )
     }
 
     fn clear_rows(cx: &mut TestAppContext, app: &gpui_kit::Entity<OneAsrApp>) {
@@ -490,14 +514,7 @@ mod tests {
     fn finishing_setup_writes_welcome_done_and_leaves_the_wizard(cx: &mut TestAppContext) {
         let app = fresh_app(cx);
 
-        let handle = cx.update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_window, cx| {
-                let app = app.clone();
-                cx.new(|_cx| gpui_kit::component::Root::new(app, _window, _cx))
-            })
-            .expect("open test window")
-            .0
-        });
+        let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
 
         cx.update(|cx| {
             app.update(cx, |app, _| {
@@ -526,14 +543,7 @@ mod tests {
         use oneasr_core::ModelId;
 
         let app = fresh_app(cx);
-        let handle = cx.update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                let app = app.clone();
-                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
-            })
-            .expect("open test window")
-            .0
-        });
+        let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
 
         let set_base = |cx: &mut TestAppContext, base: ModelId| {
             cx.update(|cx| {
@@ -1006,14 +1016,7 @@ mod tests {
         use gpui_kit::{MouseButton, point, px};
 
         let app = fresh_app(cx);
-        let handle = cx.update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                let app = app.clone();
-                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
-            })
-            .expect("open test window")
-            .0
-        });
+        let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
 
         cx.update(|cx| {
             app.update(cx, |app, cx| {
@@ -1083,14 +1086,7 @@ mod tests {
     fn history_view_renders_and_routes_events_without_reentrancy(cx: &mut TestAppContext) {
         let app = fresh_app(cx);
         let history = cx.update(|cx| app.read(cx).history_view().clone());
-        let handle = cx.update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                let app = app.clone();
-                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
-            })
-            .expect("open test window")
-            .0
-        });
+        let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
 
         let entry = crate::history::HistoryEntry {
             id: "phase3-sample".into(),
@@ -1601,14 +1597,7 @@ mod tests {
         use oneasr_core::ModelId;
 
         let app = fresh_app(cx);
-        let handle = cx.update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                let app = app.clone();
-                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
-            })
-            .expect("open test window")
-            .0
-        });
+        let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
 
         cx.update(|cx| {
             app.update(cx, |app, cx| {
@@ -1663,14 +1652,7 @@ mod tests {
         use oneasr_core::ModelId;
 
         let app = fresh_app(cx);
-        let handle = cx.update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                let app = app.clone();
-                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
-            })
-            .expect("open test window")
-            .0
-        });
+        let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
 
         cx.update(|cx| {
             app.update(cx, |app, cx| {
@@ -1763,14 +1745,7 @@ mod tests {
         std::fs::write(&media, b"stub").ok();
         clear_rows(cx, &app);
 
-        let handle = cx.update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                let app = app.clone();
-                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
-            })
-            .expect("open test window")
-            .0
-        });
+        let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
 
         cx.update(|cx| {
             app.update(cx, |app, cx| {
@@ -1863,14 +1838,7 @@ mod tests {
         use oneasr_core::ModelId;
 
         let app = fresh_app(cx);
-        let handle = cx.update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                let app = app.clone();
-                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
-            })
-            .expect("open test window")
-            .0
-        });
+        let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
 
         cx.update(|cx| {
             app.update(cx, |app, cx| {
@@ -2014,14 +1982,7 @@ mod tests {
         use oneasr_core::ModelId;
 
         let app = fresh_app(cx);
-        let handle = cx.update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                let app = app.clone();
-                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
-            })
-            .expect("open test window")
-            .0
-        });
+        let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
 
         cx.update(|cx| {
             app.update(cx, |app, cx| {
@@ -2065,14 +2026,7 @@ mod tests {
         use oneasr_core::ModelId;
 
         let app = fresh_app(cx);
-        let handle = cx.update(|cx| {
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                let app = app.clone();
-                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
-            })
-            .expect("open test window")
-            .0
-        });
+        let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
 
         assert!(
             !cx.update(|cx| app.read(cx).model_ready(ModelId::FluidSpeechPro)),
@@ -4166,7 +4120,8 @@ mod tests {
                 view.on_toggle_row_checked("toolbar-history", true, cx);
             });
         });
-        let handle = cx.update(|cx| {
+        let app_for_window = app.clone();
+        let opening = cx.update(move |cx| {
             gpui_kit::open_window(
                 gpui_kit::WindowOptions {
                     window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds {
@@ -4178,20 +4133,19 @@ mod tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
-                    let app = app.clone();
-                    app.update(cx, |app, cx| {
+                move |window, cx| {
+                    app_for_window.update(cx, |app, cx| {
                         app.setup = None;
                         app.screen = crate::ui::Screen::History;
                         app.ensure_history_search(window, cx);
                         cx.notify();
                     });
-                    cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
+                    app_for_window.clone()
                 },
             )
-            .expect("open history test window")
-            .0
         });
+        cx.run_until_parked();
+        let handle = ready(opening).expect("open history test window").0;
         let expected = format!("{} · {}", history_day_count(1), history_selected(1));
 
         for (viewport, height) in [(960.0, 620.0), (1360.0, 760.0)] {
