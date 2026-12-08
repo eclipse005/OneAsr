@@ -1,152 +1,194 @@
 <div align="center">
-  <h1>OneAsr</h1>
-  <p>本地 · 离线 · 批量音视频 → SRT / ASS / TXT 字幕</p>
-  <p>Windows / Linux / macOS · 基于 Qwen3-ASR 与 Fluid Speech Pro · 不上传云端</p>
 
-  [![GitHub stars](https://img.shields.io/github/stars/eclipse005/OneAsr?style=flat-square&logo=github&color=f59e0b)](https://github.com/eclipse005/OneAsr/stargazers) [![GitHub forks](https://img.shields.io/github/forks/eclipse005/OneAsr?style=flat-square&logo=github)](https://github.com/eclipse005/OneAsr/network/members) [![CI](https://img.shields.io/github/actions/workflow/status/eclipse005/OneAsr/ci.yml?branch=master&style=flat-square&label=ci)](https://github.com/eclipse005/OneAsr/actions/workflows/ci.yml) [![License](https://img.shields.io/github/license/eclipse005/OneAsr?style=flat-square&color=16a34a)](LICENSE)
+<h1>OneAsr</h1>
 
-  [![Windows](https://img.shields.io/badge/Windows-x64-0078D6?style=flat-square&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2ZmZiI%2BPHBhdGggZD0iTTAsMEgxMS4zNzdWMTEuMzcySDBaTTEyLjYyMywwSDI0VjExLjM3MkgxMi42MjNaTTAsMTIuNjIzSDExLjM3N1YyNEgwWm0xMi42MjMsMEgyNFYyNEgxMi42MjMiLz48L3N2Zz4%3D)](#下载安装) [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-111111?style=flat-square&logo=apple&logoColor=white)](#下载安装) [![Linux](https://img.shields.io/badge/Linux-x86__64-FCC624?style=flat-square&logo=linux&logoColor=111111)](#下载安装)
+<p><strong>本地 · 离线 · 批量音视频 → SRT / ASS / TXT 字幕</strong></p>
+<p>Windows / Linux / macOS 原生 Rust 桌面应用 · 基于 Qwen3-ASR 与 Fluid Speech Pro · 数据全程不上传云端</p>
 
-  [下载安装](#下载安装) · [快速上手](#快速上手) · [界面预览](#界面预览) · [CLI 命令行](#cli-命令行) · [Release](https://github.com/eclipse005/OneAsr/releases)
+<p>
+  <a href="https://github.com/eclipse005/OneAsr/stargazers"><img src="https://img.shields.io/github/stars/eclipse005/OneAsr?style=flat-square&logo=github&color=f59e0b" alt="GitHub stars" /></a>
+  <a href="https://github.com/eclipse005/OneAsr/network/members"><img src="https://img.shields.io/github/forks/eclipse005/OneAsr?style=flat-square&logo=github" alt="GitHub forks" /></a>
+  <a href="https://github.com/eclipse005/OneAsr/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/eclipse005/OneAsr/ci.yml?branch=master&style=flat-square&label=CI" alt="CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/eclipse005/OneAsr?style=flat-square&color=16a34a" alt="License" /></a>
+</p>
 
-  [English](README.md) · **简体中文**
+<p>
+  <a href="#下载安装"><img src="https://img.shields.io/badge/Windows-x64-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows x64" /></a>
+  <a href="#下载安装"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-111111?style=flat-square&logo=apple&logoColor=white" alt="macOS Apple Silicon" /></a>
+  <a href="#下载安装"><img src="https://img.shields.io/badge/Linux-x86__64-FCC624?style=flat-square&logo=linux&logoColor=111111" alt="Linux x86_64" /></a>
+</p>
+
+<p>
+  <a href="#下载安装">下载安装</a> ·
+  <a href="#快速上手">快速上手</a> ·
+  <a href="#界面预览">界面预览</a> ·
+  <a href="#模型与选型">模型选型</a> ·
+  <a href="#cli-命令行">CLI 命令行</a> ·
+  <a href="https://github.com/eclipse005/OneAsr/releases">Releases</a>
+</p>
+
+<p><a href="README.md">English</a> · <strong>简体中文</strong></p>
+
 </div>
 
 ## 工作原理
 
-全程在本机跑——不上传、不需要账号。
+全程在本地运行——不上传音视频、不需要账号。
 
-| 模式 | 输入 | 管线 | 输出 |
-|---|---|---|---|
-| **转写** | 音视频 | VAD 分段 → Qwen3-ASR / Fluid Speech Pro 转写 → 词级时间轴（Fluid 自带或外挂时间轴模型）→ 智能断句 | SRT / ASS / TXT |
-| **文稿匹配** | 音视频 + 校对好的 .txt / .srt | CTC 打轴（跳过识别） | SRT / ASS |
+| 模式 | 输入 | 处理管线 | 输出 |
+| :--- | :--- | :--- | :--- |
+| **自动转写** | 音视频文件 | VAD 分段 → ASR 转写（`Qwen3-ASR` / `Fluid Speech Pro` / `SenseVoice`）→ 词级时间轴（Fluid 自带或外挂时间轴模型）→ 智能断句 | `SRT` / `ASS` / `VTT` / `TXT` |
+| **文稿匹配** | 音视频 + 校对好的 `.txt` / `.srt` | CTC 强制打轴（跳过语音识别） | `SRT` / `ASS` |
 
 ## 下载安装
 
-当前版本 **[v2.0.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.0.0)**（点文件名即下载）：
+当前版本：**[v2.0.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.0.0)**
 
-| 平台 | 下载 |
-|------|------|
-| Windows | [安装包](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_setup.exe) · [便携包](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_portable.zip) · [命令行](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_cli.zip) |
-| Linux x64 | [安装包](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.deb) · [便携包](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.tar.gz) · [命令行](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64_cli.tar.gz) |
-| macOS（M 芯片） | [磁盘映像](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_macos.dmg) · [命令行](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_macos_cli.tar.gz) |
+| 平台 | 桌面端 | 命令行（CLI） |
+| :--- | :--- | :--- |
+| **Windows (x64)** | [安装包 (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_setup.exe) · [便携包 (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_portable.zip) | [CLI 压缩包 (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_cli.zip) |
+| **Linux (x64)** | [安装包 (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.deb) · [便携包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.tar.gz) | [CLI 压缩包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64_cli.tar.gz) |
+| **macOS (Apple Silicon)** | [磁盘映像 (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_macos.dmg) | [CLI 压缩包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_macos_cli.tar.gz) |
 
-桌面程序与命令行现在**分开下载**：安装包和便携包只含 GUI；需要命令行时请单独下载对应平台的 CLI 资产。
+> [!NOTE]
+> 桌面程序与命令行已**分开打包**：安装包和便携包仅包含 GUI；需要脚本批处理时请单独下载对应平台的 CLI 压缩包。
 
 ## 快速上手
 
-1. 运行主程序（Windows `oneasr.exe`，Linux / macOS `oneasr`）
-2. **模型**页（或首启引导）→ 下载 **ASR** 模型（中文与综合场景推荐 Qwen3-ASR 0.6B，欧洲语言推荐 **Fluid Speech Pro**，自带词级时间轴）+ 按需下载**时间轴模型**（纯 TXT 或 Fluid 开启自带时间轴时不需要）
-3. 选好源语言 → 添加音视频 → 开始
-4. 输出目录拿同名 `.srt`
-5. 已有校对好的文稿？添加文件时把它和视频一起选中再点开始——跳过识别直接打轴（输出 `视频名.aligned.srt`；先在设置里勾选 SRT 或 ASS）
+1. **启动程序**：运行 `oneasr.exe`（Windows）或 `oneasr`（Linux / macOS）。
+2. **下载模型**：在**模型**页（或首启引导）下载 **ASR 模型**（中文与综合场景推荐 `Qwen3-ASR 0.6B`，欧洲语推荐 `Fluid Speech Pro`），按需下载**时间轴模型**（纯 TXT 输出或 Fluid 开启自带时间轴时无需下载）。
+3. **开始转写**：选好源语言 → 拖入音视频文件 → 点击**开始**。
+4. **获取字幕**：在输出目录直接获取同名 `.srt` 字幕。
+5. **已有文稿直接打轴** *(可选)*：添加媒体时一并选中校对好的 `.txt` / `.srt` 再点开始——跳过识别直接对齐，输出 `视频名.aligned.srt`（需先在设置中勾选 SRT 或 ASS）。
 
 ## 界面预览
 
-八个屏里的六个（默认窗口尺寸）：
+内置八个界面中的六个（默认窗口尺寸）：
 
-| 队列 | 字幕 |
-|---|---|
-| <img src="docs/images/zh/queue.png" width="420" alt="队列：五个文件带状态、语言与操作，右侧是当前任务面板" /> | <img src="docs/images/zh/subtitles.png" width="420" alt="字幕：同名文稿逐行匹配，右侧是检查与导出" /> |
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/zh/queue.png" alt="队列界面" /><br />
+      <sub><b>队列</b> — 批量任务列表、状态进度与当前任务面板</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/zh/subtitles.png" alt="字幕界面" /><br />
+      <sub><b>字幕</b> — 逐行匹配预览、校对与多格式导出</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/zh/hotwords.png" alt="热词界面" /><br />
+      <sub><b>热词</b> — 分组管理人名、品牌与专业术语词表</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/zh/stats.png" alt="统计界面" /><br />
+      <sub><b>统计</b> — 处理总量、分组指标、年度热力图与 30 天趋势</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/zh/models.png" alt="模型界面" /><br />
+      <sub><b>模型</b> — 识别与时间轴模型卡片，支持一键下载与断点续传</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/zh/settings.png" alt="设置界面" /><br />
+      <sub><b>设置</b> — 通用、输出格式、推理后端与系统选项</sub>
+    </td>
+  </tr>
+</table>
 
-| 热词 | 统计 |
-|---|---|
-| <img src="docs/images/zh/hotwords.png" width="420" alt="热词：左侧词组，右侧是选中组的词条" /> | <img src="docs/images/zh/stats.png" width="420" alt="统计：总计、分组指标、年度热力图、30 天趋势" /> |
+## 功能亮点
 
-| 模型 | 设置 |
-|---|---|
-| <img src="docs/images/zh/models.png" width="420" alt="模型：识别与时间轴模型卡片，各自给出状态" /> | <img src="docs/images/zh/settings.png" width="420" alt="设置：通用 / 输出 / 推理 / 系统" /> |
+**轻量原生 · 完全离线**
+- **单文件 Rust 原生应用**：无 Electron、无内嵌浏览器，体积极小，启动不到一秒。
+- **八个界面一个窗口**：队列、字幕、热词、统计、历史、模型、设置、说明从左侧窄栏直达，底部状态栏实时显示引擎就绪状态。
+- **全程本地运行**：转写与打轴均在本机完成，下载模型后可完全断网使用。
+- **跨平台 GPU 加速**：基于 `wgpu` 支持 NVIDIA / AMD / Intel / Apple Silicon，无独显时自动回退至 CPU。
 
-## 功能
+**多模型 · 灵活语言**
+- **三大转写模型家族**：`Qwen3-ASR`（`0.6B` / `1.7B`，30 语）、`Fluid Speech Pro`（25 种欧洲语言，自带词级时间轴与精简口语 Clean 模式）、`SenseVoiceSmall`（中粤英日韩轻量模型）。
+- **双本地时间轴模型**：`Qwen3-ForcedAligner`（默认，11 语）与 `omniASR-CTC-300M-v2`（帧同步，1600+ 语），随时在模型页切换。
+- **动态语言筛选**：菜单只展示当前模型组合实际支持的语种，并支持自动检测。
+- **简繁转换与热词**：支持原文 / 简体 / 繁体输出（仅中粤语，不影响时间轴）；支持为 Qwen3-ASR 中文任务配置热词词表（需另下约 940 MB 辅助模型）。
 
-- **小而原生**：只有一个 Rust 程序，不带 Electron、不带内嵌浏览器 —— 体积远小于 Electron 应用，启动不到一秒
-- **八个屏一个窗口**：队列 · 字幕 · 热词 · 统计 · 历史 · 模型 · 设置 · 说明，都从左侧窄栏直达；状态栏常驻两个引擎的状态（就绪，或为什么不行）
-- **完全本地**：转写与打轴都在本机，下完模型可断网用
-- **批量队列**：一次丢多个文件，进度与阶段一目了然
-- **时间轴可靠**：词级时间轴 + 智能断句，不是整段估时间
-- **文稿匹配**：已有校对好的文稿？挂上去直接跳过识别，每一行都有真实时间轴
-- **ASS 卡拉OK输出**：中日韩逐字（空格语言逐词）各带时间戳，播放器可做逐字高亮
-- **本地打轴**：两种时间轴模型都在本机跑，不依赖云端
-- **两个时间轴模型可选**：Qwen（默认，词级，11 语）与 CTC（帧同步，1600+ 语），在「模型」页随时切换
-- **按模型动态筛选语言**：Qwen3-ASR 覆盖 30 种语言（中文、粤语、英、日、韩、法、德、西、葡、俄…），能自己判断语种；默认的 Qwen 时间轴模型只覆盖其中 11 种，配 CTC 或只出 TXT 时 30 种全可用。**Fluid Speech Pro** 覆盖 25 种欧洲语言。菜单只列当前模型组合真能跑的，并支持「自动检测」
-- **三个转写模型家族**：Qwen3-ASR（`0.6B` / `1.7B`）、**Fluid Speech Pro**（25 种欧洲语言，内置词级时间轴，可选精简口语 Clean 模式）、SenseVoice（中英日韩粤轻量转写）
-- **输出可选**：SRT / ASS / VTT / TXT 任意组合，JSON 时间轴可选；默认与视频同目录
-- **仅转录**：只勾 TXT、不勾 SRT / ASS / VTT 时，任务转到转写为止——一行一句、按句末标点断句；完全不需要时间轴模型
-- **简繁可选**：原文 / 简体 / 繁体（仅中文、粤语生效，不影响时间轴）
-- **热词（可选）**：把总被听错的词（人名、品牌、术语）放进词表，转写就按你写的出；适用于 Qwen3-ASR 中文任务（热词模型另下，约 940 MB）
-- **GPU 加速**：NVIDIA / AMD / Intel / Mac M 芯片；无独显自动走 CPU
+**专业字幕 · 高效工作流**
+- **词级时间轴 + 智能断句**：精准到字/词的时间对齐，而非整段估算。
+- **文稿匹配**：挂入校对好的文稿跳过识别，保留原文措辞并生成真实时间轴。
+- **多格式与卡拉 OK 输出**：自由组合 `SRT` / `ASS`（支持中日韩逐字、西文逐词高亮）/ `VTT` / `TXT` 与可选 `JSON` 时间轴。
+- **纯转录模式**：仅勾选 `TXT` 时任务只执行到转写为止，按句末标点断行，完全无需下载时间轴模型。
 
 ## 模型与选型
 
-安装包**不含**权重。首次在「模型」页（或首启向导）下载，源站是 ModelScope、支持断点续传。模型名指向**原始开源项目**（Fluid Speech Pro 没有开源仓库，指向它的模型卡）。
+安装包**不含**模型权重。首次使用时在「模型」页（或首启向导）从 ModelScope 下载，支持断点续传。
 
 **转写模型**
 
-| 模型 | 大小 | 语言 | 准确度 | 速度 | 推荐场景 |
-|------|------|------|--------|------|----------|
-| [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | 中、粤、英、日、韩、法、德、西、葡、俄等 30 种 | 中文 ★★★★⯪ · 英文 ★★★★ | ★★★★ | 中文 / 粤语日常与批量；4 GB 显存够用 |
-| [Qwen3-ASR 1.7B](https://github.com/QwenLM/Qwen3-ASR) | 4.1 GB | 同上 | 中文 ★★★★★ · 英文 ★★★★⯪ | ★★★⯪ | 中文长音频、方言、嘈杂环境；6 GB+ 显存 |
-| [Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | 英、法、德、西、意、葡、俄、荷等 25 种欧洲语言 | 英文 / 欧洲语 ★★★★★ | ★★★★★ | 法德西意葡荷等欧洲语；要最快出字幕 |
-| [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) | 940 MB | 中、粤、英、日、韩（5 种） | 中文 ★★★★ · 英文 ★★★ | ★★★★⯪ | 轻量转写、CPU 或小显存；Qwen 中文热词的粗转 |
+| 模型 | 大小 | 支持语言 | 准确度（满分 5） | 速度（满分 5） | 推荐场景 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | 30 种（中、粤、英、日、韩、法、德、西、葡、俄等） | 中文 `4.0` · 英文 `3.5` | `4.0` | 中文 / 粤语日常与批量；4 GB+ 显存 |
+| [Qwen3-ASR 1.7B](https://github.com/QwenLM/Qwen3-ASR) | 4.1 GB | 30 种（同上） | 中文 `4.5` · 英文 `4.0` | `3.5` | 中文长音频、方言、嘈杂环境；6 GB+ 显存 |
+| [Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | 25 种欧洲语言（英、法、德、西、意、葡、俄、荷等） | 英 / 欧语 `4.5` | `5.0` | 欧洲语言；最快出字幕 |
+| [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) | 940 MB | 5 种（中、粤、英、日、韩） | 中文 `3.5` · 英文 `3.0` | `4.5` | 轻量 CPU / 小显存运行；Qwen 中文热词粗转 |
 
 **时间轴模型**
 
-| 模型 | 大小 | 语言 | 打轴准确度 | 速度 | 推荐场景 |
-|------|------|------|------------|------|----------|
-| [Qwen3-ForcedAligner-Ultra](https://github.com/QwenLM/Qwen3-ASR) | 1.8 GB | 中、粤、英、日、韩、法、德、西、葡、俄、意（11 种） | ★★★★★ | ★★★★ | 常规 SRT / ASS / VTT（默认） |
-| [omniASR-CTC-300M-v2](https://github.com/facebookresearch/omnilingual-asr) | 1.3 GB | 1600+ 种（中、英等） | ★★★★ | ★★★★★ | 文稿匹配（必装）；长文稿整段打轴 |
+| 模型 | 大小 | 支持语言 | 对齐精度（满分 5） | 速度（满分 5） | 推荐场景 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [Qwen3-ForcedAligner-Ultra](https://github.com/QwenLM/Qwen3-ASR) *(0.6B)* | 1.8 GB | 11 种（中、粤、英、日、韩、法、德、西、葡、俄、意） | `4.5` | `4.0` | 常规 SRT / ASS / VTT 打轴（默认） |
+| [omniASR-CTC-300M-v2](https://github.com/facebookresearch/omnilingual-asr) | 1.3 GB | 1,600+ 种（中、英等） | `3.5` | `5.0` | 文稿匹配（必装）；超长文稿一次打轴 |
 
-星级（★★★★⯪ = 4.5 星，⯪ 是半颗）只表示**本应用内各模型的相对档位**，依据如下（都是官方公开数据，可直接核对）：
-
-- **英文准确度**：Open ASR Leaderboard 平均 WER，同榜可比 —— Fluid Speech Pro 6.06（开源第 2）、Qwen3-ASR 1.7B 6.15；SenseVoice 明显偏弱（LibriSpeech-other 7.18，Whisper-Large-v3 3.50）
-- **中文准确度**：官方 WenetSpeech 测试集 CER —— Qwen3-ASR 0.6B 5.97 / 1.7B 4.97（net），SenseVoice-Small 7.84；Qwen 两档都优于 SenseVoice
-- **速度**：Fluid ≈3700× 实时（单卡）；Qwen3-ASR 0.6B 2000× 聚合吞吐（128 并发，TTFT 92 ms）；SenseVoice-Small 70 ms / 10 s 音频（RTF 0.007）；omniASR-CTC RTF 0.001 ≈ 96×。本应用是 wgpu 单条推理，绝对值会低于这些数字；Qwen 只公布聚合吞吐，单条更慢
-- **打轴准确度**：Qwen3-ForcedAligner 平均 AAS 42.9 ms（Monotonic-Aligner / NFA / WhisperX 为 129～161 ms）；Meta 没有公开 CTC 的打轴指标，所以文稿匹配固定用它。两家都没公布打轴速度，表里那两个星按结构给（NAR 逐块 / 帧同步一次算完）
-
-常用组合约 3.5～6.0 GB（0.6B + 时间轴模型约 3.4 GB，1.7B + 时间轴模型约 5.9 GB）。仅下载模型需要联网，转写过程可离线。许可见下方「许可」一节。
+> [!TIP]
+> 评分基于公开基准（[Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard)、WenetSpeech 与官方对齐指标）及本机单任务体感综合标定；准确度刻意未给满星，为后续接入 [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) 等新一代旗舰模型预留空间。常用组合占磁盘约 **3.4–5.9 GB**。
 
 ## CLI 命令行
 
-`oneasr-cli` 现在**单独下载**（见上表），不再随安装包或便携包分发。把它解压到 OneAsr 安装目录，与 `oneasr.exe` / `oneasr` 和 `bin/ffmpeg.exe` / `bin/ffmpeg` 放一起，或者传 `--app-root`。先用 GUI 下好模型（或 `oneasr-cli download --model 0.6b`）再调用：
+单独下载 `oneasr-cli` 后，解压到 OneAsr 安装目录（与 `oneasr.exe` / `oneasr` 及 `bin/ffmpeg` 同级），或通过 `--app-root` 指定目录。先在 GUI 下载模型（或执行 `oneasr-cli download --model 0.6b`），即可调用：
 
 ```powershell
 oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --output "out.srt"
 ```
 
-`align` 挂文稿（`--text 文稿.txt`）打轴、不跑识别；`render` 从落盘的 `timeline.json` 免加载模型重渲染其它预设。`transcript inspect|split|polish` 在打轴之前读文稿 / 智能断句 / 美化；`status` 报模型就绪、`probe` 报文件的时长与类型；`--events=json` 输出逐行 JSON 进度。`--asr 0.6b|1.7b|fluid` 选择识别模型（Fluid 支持 `--clean-mode` 与 `--no-native-timestamps`），`--txt` 额外出 txt、`--script original|simplified|traditional` 切中文字形、`--hotword-group <组名>` 用保存的热词组、`--hotwords <词表>` 直接给词表。`--help` 看完整参数。
+| 子命令 / 常用参数 | 说明 |
+| :--- | :--- |
+| `transcribe` | 执行转写与打轴（支持 `--asr 0.6b\|1.7b\|fluid`、`--txt`、`--clean-mode`、`--no-native-timestamps`） |
+| `align --text 文稿.txt` | 挂入已有文稿直接打轴，跳过语音识别 |
+| `render` | 基于已保存的 `timeline.json` 免加载模型重新渲染其他字幕预设 |
+| `transcript inspect\|split\|polish` | 打轴前查看文稿统计、智能断句或文本美化 |
+| `status` / `probe` | 查看模型就绪状态 / 探测音视频时长与媒体格式 |
+| `--script` / `--hotwords` / `--events=json` | 切换简繁（`original\|simplified\|traditional`）、指定 `--hotword-group` 或 `--hotwords`、输出逐行 JSON 进度 |
+
+完整参数请执行 `oneasr-cli --help` 查看。
 
 ## 配置要求
 
-- 系统：Windows 10 / 11、Linux、macOS（Apple Silicon）
-- 显卡：0.6B 推荐 4GB+ 显存，1.7B 建议 6GB+；无独显走 CPU（慢但可用）
-- 网络：仅首次下载模型需要
-- ffmpeg：发布包里已经带好了。**从源码自己编译**的话，两条路任选 —— 把
-  [ffmpeg 7.1.2](https://github.com/Tyrrrz/FFmpegBin/releases/tag/7.1.2) 里对应平台的
-  压缩包解开，把 `ffmpeg.exe`（Windows）或 `ffmpeg`（Linux / macOS）放进 `bin/`；
-  或者系统里已经装了 ffmpeg 就什么都不用做（程序先用 `bin/` 里那份，找不到再用 `PATH` 上的）
+- **操作系统**：Windows 10 / 11 (x64)、Linux (x64)、macOS (Apple Silicon)
+- **显卡显存**：`0.6B` 推荐 4 GB+ 显存，`1.7B` 建议 6 GB+；无独显自动回退 CPU（较慢但可用）
+- **网络**：仅首次下载模型需要联网
+- **FFmpeg**：所有发布包均已内置。从源码编译时，可将 [ffmpeg 7.1.2](https://github.com/Tyrrrz/FFmpegBin/releases/tag/7.1.2) 对应平台的二进制放入 `bin/`，或直接使用系统 `PATH` 中的 `ffmpeg`（优先读取 `bin/`）。
 
-## 提示
+## 使用提示
 
-- **语种选错**是最常见的翻车原因；粤语选「粤语」，其他中文方言一般选「中文普通话」
-- macOS 包未签名：dmg 里有「安装 OneAsr.command」+「安装说明.txt」，按说明装一次即可（说明里终端方式排在前面，任何版本都能用）
-- Linux 建议把 tar.gz 解压到用户目录
-- Linux 便携包首次使用运行 `bash install-desktop.sh`，注册应用图标和启动器（Linux 不会把图标嵌入 ELF 可执行文件）
+> [!TIP]
+> - **语种选错**是最常见的识别异常原因；粤语请选择「粤语」，其他中文方言一般选择「中文普通话」。
+> - **macOS 未签名说明**：DMG 内附 `安装 OneAsr.command` 与 `安装说明.txt`，按文档首条终端命令操作一次即可，兼容各版本 macOS。
+> - **Linux 便携包**：建议解压至用户目录，首次使用运行 `bash install-desktop.sh` 注册应用图标与桌面启动器。
 
-## 致谢
+## 社区与交流
 
 首发与交流：[LINUX DO](https://linux.do/) · [吾爱破解](https://www.52pojie.cn/) · [小众软件论坛](https://meta.appinn.net/)
 
 ## 许可
 
-- 本项目代码：**MIT**
-- 模型权重的许可逐个标在上面的「模型与选型」表里：Qwen3-ASR / Qwen3-ForcedAligner / Omnilingual ASR 为 **Apache-2.0**，Fluid Speech Pro 为 **CC BY 4.0**，SenseVoice 为 FunAudioLLM 模型许可
-- Fluid Speech Pro 署名（CC BY 4.0）：*Fluid Speech Pro by FluidVoice. Built on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra.*
-- 引擎：[qwen3-asr-wgpu](https://github.com/eclipse005/qwen3-asr-wgpu) · [fluid-speech-pro-wgpu](https://github.com/eclipse005/fluid-speech-pro-wgpu) · [ctc-forced-aligner-wgpu](https://github.com/eclipse005/ctc-forced-aligner-wgpu) · [qwen3-aligner-wgpu](https://github.com/eclipse005/qwen3-aligner-wgpu)
+- **本项目代码**：[MIT](LICENSE)
+- **模型权重许可**：Qwen3-ASR / Qwen3-ForcedAligner / Omnilingual ASR 为 **Apache-2.0**；Fluid Speech Pro 为 **CC BY 4.0**；SenseVoice 遵循 FunAudioLLM 模型许可。
+- **Fluid Speech Pro 署名（CC BY 4.0）**：*Fluid Speech Pro by FluidVoice. Built on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra.*
+- **推理引擎**：[qwen3-asr-wgpu](https://github.com/eclipse005/qwen3-asr-wgpu) · [fluid-speech-pro-wgpu](https://github.com/eclipse005/fluid-speech-pro-wgpu) · [ctc-forced-aligner-wgpu](https://github.com/eclipse005/ctc-forced-aligner-wgpu) · [qwen3-aligner-wgpu](https://github.com/eclipse005/qwen3-aligner-wgpu)
 
 ## 星标历史
 
 [![Star History Chart](https://api.star-history.com/svg?repos=eclipse005/OneAsr&type=Date)](https://star-history.com/#eclipse005/OneAsr&Date)
 
 <p align="center">
-  <sub>问题反馈请附系统版本、显卡与显存、所用模型（0.6B / 1.7B / Fluid Pro）与报错信息</sub>
+  <sub>问题反馈请附系统版本、显卡与显存、所用模型（0.6B / 1.7B / Fluid Pro）以及完整报错信息。</sub>
 </p>
