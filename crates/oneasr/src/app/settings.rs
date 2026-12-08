@@ -259,17 +259,21 @@ impl SettingsState {
     }
 
     pub(crate) fn set_default_model(&mut self, id: ModelId) -> AppEffects {
-        if id.kind() == oneasr_core::ModelKind::Hotword {
+        let asr = id.has_role(oneasr_core::ModelKind::Asr);
+        let align = id.has_role(oneasr_core::ModelKind::Align);
+        if !asr && !align {
             return AppEffects::default();
         }
         if self.dirty {
             return AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST)));
         }
         let backup = self.current.clone();
-        match id.kind() {
-            oneasr_core::ModelKind::Asr => self.current.select_asr_model(id),
-            oneasr_core::ModelKind::Align => self.current.select_aligner_model(id),
-            oneasr_core::ModelKind::Hotword => return AppEffects::default(),
+        // 一个模型可以同时是 ASR 和对齐器：两个位置都设成它。
+        if asr {
+            self.current.select_asr_model(id);
+        }
+        if align {
+            self.current.select_aligner_model(id);
         }
         let adjusted = self.current.reconcile_language_for_models();
         let mut effects = AppEffects::notify();
@@ -597,17 +601,13 @@ mod tests {
         s.select_asr_model(small);
         let small_dir = PathBuf::from("D:/models/asr-0.6b");
         apply_dir_pick(&mut s, DirTarget::Asr, small_dir.clone());
-        assert_eq!(s.asr_dir_for(small), small_dir);
+        assert_eq!(s.dir_for(small), small_dir);
 
         s.select_asr_model(large);
         let large_dir = PathBuf::from("D:/models/asr-1.7b");
         apply_dir_pick(&mut s, DirTarget::Asr, large_dir.clone());
-        assert_eq!(
-            s.asr_dir_for(small),
-            small_dir,
-            "换尺寸后上一个尺寸的目录丢了"
-        );
-        assert_eq!(s.asr_dir_for(large), large_dir);
+        assert_eq!(s.dir_for(small), small_dir, "换尺寸后上一个尺寸的目录丢了");
+        assert_eq!(s.dir_for(large), large_dir);
 
         s.select_asr_model(small);
         assert_eq!(s.asr_model_dir, small_dir);
@@ -616,7 +616,7 @@ mod tests {
         s.select_aligner_model(align);
         let align_dir = PathBuf::from("D:/models/align");
         apply_dir_pick(&mut s, DirTarget::Aligner, align_dir.clone());
-        assert_eq!(s.aligner_dir_for(align), align_dir);
+        assert_eq!(s.dir_for(align), align_dir);
     }
 
     #[test]

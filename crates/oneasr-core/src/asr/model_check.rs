@@ -69,10 +69,11 @@ pub fn model_dir_status(id: ModelId, dir: &Path) -> ModelDirStatus {
 /// 只查「注册表登记的文件在不在、是不是空文件」，不比字节数：权重允许用户从
 /// 任何地方下载，下载器自己会验大小与哈希，运行期不去当警察。
 pub fn check_model_dir(id: ModelId, dir: &Path) -> Result<(), AsrError> {
-    let role = match id.kind() {
-        ModelKind::Asr => ROLE_ASR,
-        ModelKind::Align => ROLE_ALIGNER,
-        ModelKind::Hotword => ROLE_HOTWORD,
+    // 一个模型可以同时是 ASR 和对齐器：报错里的角色名取它登记的第一个角色。
+    let role = match id.roles().first() {
+        Some(ModelKind::Align) => ROLE_ALIGNER,
+        Some(ModelKind::Hotword) => ROLE_HOTWORD,
+        _ => ROLE_ASR,
     };
     check_model_dir_as(id, role, dir)
 }

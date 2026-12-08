@@ -745,7 +745,7 @@ struct ModelSlot {
 
 struct CatalogEntry {
     id: &'static str,
-    kind: &'static str,
+    roles: Vec<&'static str>,
     dir: PathBuf,
     ready: bool,
 }
@@ -814,7 +814,7 @@ impl StatusReport {
                 .iter()
                 .map(|entry| json!({
                     "id": entry.id,
-                    "kind": entry.kind,
+                    "roles": entry.roles,
                     "dir": entry.dir.display().to_string(),
                     "ready": entry.ready,
                 }))
@@ -870,7 +870,7 @@ fn status_report(
                 let dir = models_root.join(id.as_str());
                 CatalogEntry {
                     id: id.as_str(),
-                    kind: id.kind().as_str(),
+                    roles: id.roles().iter().map(|role| role.as_str()).collect(),
                     ready: check_model_dir(id, &dir).is_ok(),
                     dir,
                 }
@@ -941,7 +941,7 @@ fn print_status_human(report: &StatusReport) {
     for entry in &report.catalog {
         println!(
             "{}",
-            i18n::cli_catalog_row(entry.kind, entry.id, entry.ready)
+            i18n::cli_catalog_row(&entry.roles.join("+"), entry.id, entry.ready)
         );
     }
     println!(
@@ -1310,7 +1310,7 @@ fn apply_saved_model_config(settings: &mut Settings, saved: &Settings) {
 }
 
 fn pin_saved_active_dirs(settings: &mut Settings) {
-    settings.asr_model_dir = settings.asr_dir_for(settings.selected_asr_id());
+    settings.asr_model_dir = settings.dir_for(settings.selected_asr_id());
     settings.sync_effective_aligner();
 }
 
@@ -1320,9 +1320,9 @@ fn choose_saved_asr(saved: &Settings, pick: AsrPick) -> ModelId {
         AsrPick::Size(id) => {
             let fp16 = id.asr_base();
             let int8 = id.with_quant(true);
-            if saved.asr_dir_for(fp16).is_dir() {
+            if saved.dir_for(fp16).is_dir() {
                 fp16
-            } else if saved.asr_dir_for(int8).is_dir() {
+            } else if saved.dir_for(int8).is_dir() {
                 int8
             } else {
                 fp16
@@ -1332,11 +1332,7 @@ fn choose_saved_asr(saved: &Settings, pick: AsrPick) -> ModelId {
 }
 
 fn configured_model_dir(settings: &Settings, id: ModelId) -> PathBuf {
-    match id.kind() {
-        ModelKind::Asr => settings.asr_dir_for(id),
-        ModelKind::Align => settings.aligner_dir_for(id),
-        ModelKind::Hotword => settings.resolved_sensevoice_model_dir(),
-    }
+    settings.model_dir(id)
 }
 
 fn apply_app_root_paths(
@@ -1373,9 +1369,12 @@ fn apply_app_root_paths(
             }
         }
     } else {
-        let candidates: Vec<ModelId> = ModelId::ASR_CHOICES
-            .into_iter()
-            .chain(ModelId::of_kind(ModelKind::Asr).filter(|id| !ModelId::ASR_CHOICES.contains(id)))
+        // 设置屏的卡在前，量化版跟在后面：目录都在时先认非量化的那张卡。
+        let choices = ModelId::asr_choices();
+        let candidates: Vec<ModelId> = choices
+            .iter()
+            .copied()
+            .chain(ModelId::of_kind(ModelKind::Asr).filter(|id| !choices.contains(id)))
             .collect();
         let found = candidates.iter().find_map(|id| {
             roots
@@ -1401,7 +1400,7 @@ fn apply_app_root_paths(
         let default = ModelId::default_aligner();
         let found = std::iter::once(default)
             .chain(
-                ModelId::ALIGNER_CHOICES
+                ModelId::aligner_choices()
                     .into_iter()
                     .filter(|id| *id != default),
             )
@@ -2973,14 +2972,26 @@ mod tests {
         let catalog = value["catalog"].as_array().expect("catalog 必须是数组");
         assert_eq!(catalog.len(), MODELS.len());
         assert_eq!(ModelId::all().count(), MODELS.len(), "catalog 清单只有一处");
-        let kinds: Vec<&str> = catalog
+        let roles: Vec<Vec<&str>> = catalog
             .iter()
-            .map(|entry| entry["kind"].as_str().unwrap_or_default())
+            .map(|entry| {
+                entry["roles"]
+                    .as_array()
+                    .map(|roles| roles.iter().filter_map(|role| role.as_str()).collect())
+                    .unwrap_or_default()
+            })
             .collect();
         assert_eq!(
-            kinds,
-            [
-                "asr", "asr", "asr", "asr", "asr", "aligner", "aligner", "asr"
+            roles,
+            vec![
+                vec!["asr"],
+                vec!["asr"],
+                vec!["asr"],
+                vec!["asr"],
+                vec!["asr"],
+                vec!["aligner"],
+                vec!["aligner"],
+                vec!["asr"],
             ],
             "SenseVoiceSmall 是最后一项，已经当 ASR 就不再按热词模型计"
         );

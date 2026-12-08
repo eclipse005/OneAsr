@@ -215,10 +215,11 @@ fn asr_group(
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
+    let choices = ModelId::asr_choices();
     let grid = if width.is_wide() {
         let mut row = div().w_full().flex().gap(px(space::S3));
-        for base in ModelId::ASR_CHOICES {
-            row = row.child(asr_family_card(app, base, ink, window, cx));
+        for base in &choices {
+            row = row.child(asr_family_card(app, *base, ink, window, cx));
         }
         row
     } else {
@@ -233,7 +234,7 @@ fn asr_group(
                     .flex()
                     .items_stretch()
                     .gap(px(space::S3))
-                    .children(ModelId::ASR_CHOICES[..2].iter().map(|base| {
+                    .children(choices[..2].iter().map(|base| {
                         div()
                             .flex_1()
                             .min_w_0()
@@ -247,7 +248,7 @@ fn asr_group(
                     .flex()
                     .items_stretch()
                     .gap(px(space::S3))
-                    .children(ModelId::ASR_CHOICES[2..].iter().map(|base| {
+                    .children(choices[2..].iter().map(|base| {
                         div()
                             .flex_1()
                             .min_w_0()
@@ -926,12 +927,21 @@ fn info_card(id: ModelId, active: bool, ink: &Ink) -> Div {
     let card = base_card(id);
     let lang = oneasr_core::i18n::ui_lang();
 
-    let timing = match id.kind() {
-        ModelKind::Asr if id.has_native_timestamps() => t(L::MODELS_TIMING_NATIVE),
-        ModelKind::Asr => t(L::MODELS_TIMING_FROM_ALIGNER),
-        ModelKind::Hotword => t(L::MODELS_TIMING_NONE),
-        ModelKind::Align if id.strips_punctuation() => t(L::MODELS_TIMING_PER_CHAR),
-        ModelKind::Align => t(L::MODELS_TIMING_WHOLE),
+    // 一个模型可以同时是 ASR 和对齐器：说明卡片按它当 ASR 时的时间轴来讲。
+    let timing = if id.has_role(ModelKind::Asr) {
+        if id.has_native_timestamps() {
+            t(L::MODELS_TIMING_NATIVE)
+        } else {
+            t(L::MODELS_TIMING_FROM_ALIGNER)
+        }
+    } else if id.has_role(ModelKind::Align) {
+        if id.strips_punctuation() {
+            t(L::MODELS_TIMING_PER_CHAR)
+        } else {
+            t(L::MODELS_TIMING_WHOLE)
+        }
+    } else {
+        t(L::MODELS_TIMING_NONE)
     };
 
     let mut panel = div()
@@ -985,7 +995,7 @@ fn info_card(id: ModelId, active: bool, ink: &Ink) -> Div {
         ))
         .child(info_line(t(L::MODELS_INFO_TIMING), timing, ink));
 
-    if id.kind() == ModelKind::Asr && !id.is_quantized() && id.has_quantized() {
+    if id.has_role(ModelKind::Asr) && !id.is_quantized() && id.has_quantized() {
         let smaller = id.with_quant(true);
         panel = panel.child(info_line(
             t(L::MODELS_INFO_QUANT),

@@ -719,7 +719,7 @@ struct EngineMenuEntry {
 fn asr_menu_entries(app: &OneAsrApp, current: ModelId) -> Vec<EngineMenuEntry> {
     let lang = oneasr_core::i18n::ui_lang();
     let settings = app.settings();
-    ModelId::ASR_CHOICES
+    ModelId::asr_choices()
         .iter()
         .filter_map(|base| {
             let keep_quant = current.is_quantized() && current.asr_base() == *base;

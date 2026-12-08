@@ -52,7 +52,7 @@ impl LocalEngineProvider {
         }
         let mut aligner_dirs: BTreeMap<ModelId, PathBuf> =
             ModelId::of_kind(crate::model::ModelKind::Align)
-                .map(|id| (id, settings.aligner_dir_for(id)))
+                .map(|id| (id, settings.dir_for(id)))
                 .collect();
         // 生效对齐器的目录以运行期缓存为准（normalize 保证它与表一致）。
         if let Some(id) = settings.effective_aligner() {
@@ -368,7 +368,7 @@ impl ResidentFingerprint {
         Self {
             asr_dir: settings.asr_model_dir.clone(),
             aligner_dirs: ModelId::of_kind(crate::model::ModelKind::Align)
-                .map(|id| (id.as_str().to_owned(), settings.aligner_dir_for(id)))
+                .map(|id| (id.as_str().to_owned(), settings.dir_for(id)))
                 .collect(),
             rough_dir: settings.resolved_sensevoice_model_dir(),
             asr_model: settings.selected_asr_id().as_str().to_owned(),

@@ -120,10 +120,10 @@ impl DownloadState {
 
 pub(crate) fn model_ready_in(settings: &Settings, id: ModelId) -> bool {
     let dir = settings.model_dir(id);
-    match id.kind() {
-        ModelKind::Hotword => oneasr_core::check_hotword_model_dir(&dir).is_ok(),
-        _ => oneasr_core::check_model_dir(id, &dir).is_ok(),
+    if id.has_role(ModelKind::Hotword) {
+        return oneasr_core::check_hotword_model_dir(&dir).is_ok();
     }
+    oneasr_core::check_model_dir(id, &dir).is_ok()
 }
 
 fn model_download_key(settings: &Settings, which: DownloadTarget) -> String {
@@ -302,7 +302,7 @@ impl OneAsrApp {
 
     pub(crate) fn set_default_model(&mut self, id: ModelId, cx: &mut Context<Self>) {
         let effects = self.settings.set_default_model(id);
-        if id.kind() == ModelKind::Asr
+        if id.has_role(ModelKind::Asr)
             && self.settings.current().selected_asr_id() == id
             && id.asr_base().has_quantized()
         {

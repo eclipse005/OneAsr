@@ -636,14 +636,14 @@ mod tests {
         let measure = |cx: &mut TestAppContext| {
             cx.update_window(handle, |_, window: &mut gpui_kit::Window, cx| {
                 window.render_frame(cx);
-                let cards: Vec<Rect> = ModelId::ASR_CHOICES
+                let cards: Vec<Rect> = ModelId::asr_choices()
                     .iter()
                     .map(|id| match id {
                         ModelId::Qwen3Asr06B => Rect::of(window, "setup-model-Qwen3-ASR-0.6B-hf"),
                         ModelId::Qwen3Asr17B => Rect::of(window, "setup-model-Qwen3-ASR-1.7B-hf"),
                         ModelId::FluidSpeechPro => Rect::of(window, "setup-model-fluid-speech-pro"),
                         ModelId::SenseVoiceSmall => Rect::of(window, "setup-model-SenseVoiceSmall"),
-                        _ => unreachable!("ASR_CHOICES 之外的模型"),
+                        _ => unreachable!("asr_choices() 之外的模型"),
                     })
                     .collect();
                 let next = Rect::of(window, "setup-next");
@@ -760,7 +760,7 @@ mod tests {
                     assert!(!rendered(cx, "setup-fluid-native-ts"));
                     assert!(!rendered(cx, "setup-fluid-clean"));
                 }
-                _ => unreachable!("ASR_CHOICES 之外的模型"),
+                _ => unreachable!("asr_choices() 之外的模型"),
             }
         }
     }
@@ -4268,7 +4268,7 @@ mod tests {
             cx.update_window(handle, |_, window, cx| {
                 window.resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)));
                 window.render_frame(cx);
-                let bounds: Vec<_> = ModelId::ASR_CHOICES
+                let bounds: Vec<_> = ModelId::asr_choices()
                     .iter()
                     .map(|id| window.find(format!("models-card-{}", id.as_str())).bounds())
                     .collect();

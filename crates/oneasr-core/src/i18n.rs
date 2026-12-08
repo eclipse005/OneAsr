@@ -511,8 +511,8 @@ status options:
                                       (same table transcript reading / pairing uses),
                              models: {asr, aligner, sensevoice}
                                      each {id, dir, ready, error},
-                             catalog: [{id, kind, dir, ready}]  (all 8 entries;
-                                      kind = asr | aligner | sensevoice),
+                             catalog: [{id, roles, dir, ready}]  (all 8 entries;
+                                      roles = [asr] | [aligner] | ...),
                              can_start: {ok, reason}
                            ready is the one rule the pipeline uses; dir is resolved
                            exactly like transcribe resolves it; language / ui_language
@@ -797,8 +797,8 @@ status 选项：
                                       （文稿读取 / 配对用的同一张表），
                              models: {asr, aligner, sensevoice}
                                      各是 {id, dir, ready, error}，
-                             catalog: [{id, kind, dir, ready}]（8 条全列；
-                                      kind = asr | aligner | sensevoice），
+                             catalog: [{id, roles, dir, ready}]（8 条全列；
+                                      roles = [asr] | [aligner] | ...），
                              can_start: {ok, reason}
                            ready 用管线那唯一一条判据；dir 与 transcribe 解析出来的
                            完全一致；language / ui_language 都是解析后的值（不会是

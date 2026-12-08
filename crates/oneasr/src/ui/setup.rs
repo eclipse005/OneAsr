@@ -804,7 +804,7 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex_wrap()
         .justify_center()
         .gap(px(space::S3));
-    for base in ModelId::ASR_CHOICES {
+    for base in ModelId::asr_choices() {
         let effective = base.with_quant(setup.asr_quantized);
         let selected = setup.asr_base == base;
         let desc = match base {

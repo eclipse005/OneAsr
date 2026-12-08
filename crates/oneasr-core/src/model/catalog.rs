@@ -223,8 +223,13 @@ impl ModelId {
         }
     }
 
-    pub fn kind(self) -> ModelKind {
-        spec(self).kind
+    /// 这个模型登记的角色。一个模型可以同时是 ASR 和对齐器（两个位置都出现它）。
+    pub fn roles(self) -> &'static [ModelKind] {
+        spec(self).roles
+    }
+
+    pub fn has_role(self, kind: ModelKind) -> bool {
+        self.roles().contains(&kind)
     }
 
     pub fn label(self, lang: crate::i18n::UiLang) -> &'static str {
@@ -260,17 +265,20 @@ impl ModelId {
     }
 
     pub fn of_kind(kind: ModelKind) -> impl Iterator<Item = ModelId> {
-        ModelId::all().filter(move |id| id.kind() == kind)
+        ModelId::all().filter(move |id| id.has_role(kind))
     }
 
-    pub const ASR_CHOICES: [ModelId; 4] = [
-        ModelId::Qwen3Asr06B,
-        ModelId::Qwen3Asr17B,
-        ModelId::FluidSpeechPro,
-        ModelId::SenseVoiceSmall,
-    ];
+    /// 设置屏里的 ASR 卡：带 ASR 角色的非量化模型（量化版是同一张卡上的开关）。
+    pub fn asr_choices() -> Vec<ModelId> {
+        Self::of_kind(ModelKind::Asr)
+            .filter(|id| !id.is_quantized())
+            .collect()
+    }
 
-    pub const ALIGNER_CHOICES: [ModelId; 2] = [ModelId::OmniAsrCtc300M, ModelId::QwenAlignUltra];
+    /// 时间轴模型的可选项：带 Align 角色的模型。
+    pub fn aligner_choices() -> Vec<ModelId> {
+        Self::of_kind(ModelKind::Align).collect()
+    }
 
     pub fn default_aligner() -> Self {
         Self::QwenAlignUltra
@@ -353,7 +361,7 @@ pub struct ModelSpec {
     pub id: ModelId,
     pub canonical: &'static str,
     pub legacy_names: &'static [&'static str],
-    pub kind: ModelKind,
+    pub roles: &'static [ModelKind],
     pub adapter: AdapterKind,
     pub base: Option<ModelId>,
     pub owner: &'static str,
@@ -438,7 +446,7 @@ pub const MODELS: &[ModelSpec] = &[
         id: ModelId::Qwen3Asr06B,
         canonical: QWEN3_ASR_06B,
         legacy_names: &[],
-        kind: ModelKind::Asr,
+        roles: &[ModelKind::Asr],
         adapter: AdapterKind::QwenAsr,
         base: None,
         owner: "Qwen",
@@ -452,7 +460,7 @@ pub const MODELS: &[ModelSpec] = &[
         id: ModelId::Qwen3Asr06BInt8,
         canonical: QWEN3_ASR_06B_INT8,
         legacy_names: &[],
-        kind: ModelKind::Asr,
+        roles: &[ModelKind::Asr],
         adapter: AdapterKind::QwenAsr,
         base: Some(ModelId::Qwen3Asr06B),
         owner: "eclipse005",
@@ -466,7 +474,7 @@ pub const MODELS: &[ModelSpec] = &[
         id: ModelId::Qwen3Asr17B,
         canonical: QWEN3_ASR_17B,
         legacy_names: &[],
-        kind: ModelKind::Asr,
+        roles: &[ModelKind::Asr],
         adapter: AdapterKind::QwenAsr,
         base: None,
         owner: "Qwen",
@@ -480,7 +488,7 @@ pub const MODELS: &[ModelSpec] = &[
         id: ModelId::Qwen3Asr17BInt8,
         canonical: QWEN3_ASR_17B_INT8,
         legacy_names: &[],
-        kind: ModelKind::Asr,
+        roles: &[ModelKind::Asr],
         adapter: AdapterKind::QwenAsr,
         base: Some(ModelId::Qwen3Asr17B),
         owner: "eclipse005",
@@ -494,7 +502,7 @@ pub const MODELS: &[ModelSpec] = &[
         id: ModelId::FluidSpeechPro,
         canonical: FLUID_SPEECH_PRO,
         legacy_names: &[],
-        kind: ModelKind::Asr,
+        roles: &[ModelKind::Asr],
         adapter: AdapterKind::FluidSpeech,
         base: None,
         owner: "FluidVoice-Labs",
@@ -508,7 +516,7 @@ pub const MODELS: &[ModelSpec] = &[
         id: ModelId::QwenAlignUltra,
         canonical: QWEN_ALIGN_ULTRA,
         legacy_names: &[QWEN_ALIGN_LEGACY],
-        kind: ModelKind::Align,
+        roles: &[ModelKind::Align],
         adapter: AdapterKind::QwenAligner,
         base: None,
         owner: "eclipse005",
@@ -522,7 +530,7 @@ pub const MODELS: &[ModelSpec] = &[
         id: ModelId::OmniAsrCtc300M,
         canonical: OMNI_ASR_CTC_300M,
         legacy_names: &[],
-        kind: ModelKind::Align,
+        roles: &[ModelKind::Align],
         adapter: AdapterKind::CtcAligner,
         base: None,
         owner: "eclipse005",
@@ -536,7 +544,7 @@ pub const MODELS: &[ModelSpec] = &[
         id: ModelId::SenseVoiceSmall,
         canonical: SENSEVOICE_SMALL,
         legacy_names: &[],
-        kind: ModelKind::Asr,
+        roles: &[ModelKind::Asr],
         adapter: AdapterKind::SenseVoiceAsr,
         base: None,
         owner: "iic",
@@ -948,7 +956,6 @@ mod tests {
 
     #[test]
     fn parse_aligner_is_exact_catalog_name_only() {
-        assert_eq!(ModelId::ALIGNER_CHOICES[0], ModelId::OmniAsrCtc300M);
         assert_eq!(ModelId::default_aligner(), ModelId::QwenAlignUltra);
         assert_eq!(
             ModelId::parse_aligner(OMNI_ASR_CTC_300M),
@@ -1071,11 +1078,11 @@ mod tests {
     #[test]
     fn sensevoice_small_is_a_selectable_asr() {
         let id = ModelId::SenseVoiceSmall;
-        assert_eq!(id.kind(), ModelKind::Asr);
+        assert!(id.has_role(ModelKind::Asr));
         assert_eq!(id.adapter(), AdapterKind::SenseVoiceAsr);
         assert_eq!(ModelId::try_parse_asr(SENSEVOICE_SMALL), Some(id));
         assert!(
-            ModelId::ASR_CHOICES.contains(&id),
+            ModelId::asr_choices().contains(&id),
             "转正后必须能在设置屏选中"
         );
         assert_eq!(
@@ -1153,17 +1160,26 @@ mod tests {
             );
         }
         assert_eq!(MODELS.len(), 8);
-        let kinds: Vec<ModelKind> = MODELS.iter().map(|row| row.kind).collect();
+        let with_role = |role: ModelKind| {
+            MODELS
+                .iter()
+                .filter(|row| row.roles.contains(&role))
+                .count()
+        };
         assert_eq!(
-            kinds.iter().filter(|k| **k == ModelKind::Asr).count(),
+            with_role(ModelKind::Asr),
             6,
             "四个 Qwen 尺寸 + Fluid Speech Pro + SenseVoiceSmall"
         );
-        assert_eq!(kinds.iter().filter(|k| **k == ModelKind::Align).count(), 2);
+        assert_eq!(with_role(ModelKind::Align), 2);
         assert_eq!(
-            kinds.iter().filter(|k| **k == ModelKind::Hotword).count(),
+            with_role(ModelKind::Hotword),
             0,
-            "SenseVoiceSmall 转做 ASR 后，没有模型再挂在 Hotword 这个 kind 下"
+            "SenseVoiceSmall 转做 ASR 后，没有模型再挂在 Hotword 这个角色下"
+        );
+        assert!(
+            MODELS.iter().all(|row| !row.roles.is_empty()),
+            "每个模型至少登记一个角色，否则它哪个位置都出现不了"
         );
     }
 
@@ -1181,16 +1197,27 @@ mod tests {
                 "{}",
                 row.canonical
             );
-            match row.kind {
-                ModelKind::Asr => assert!(matches!(
-                    row.adapter,
-                    AdapterKind::QwenAsr | AdapterKind::FluidSpeech | AdapterKind::SenseVoiceAsr
-                )),
-                ModelKind::Hotword => {}
-                ModelKind::Align => assert!(matches!(
-                    row.adapter,
-                    AdapterKind::QwenAligner | AdapterKind::CtcAligner
-                )),
+            if row.roles.contains(&ModelKind::Asr) {
+                assert!(
+                    matches!(
+                        row.adapter,
+                        AdapterKind::QwenAsr
+                            | AdapterKind::FluidSpeech
+                            | AdapterKind::SenseVoiceAsr
+                    ),
+                    "{}",
+                    row.canonical
+                );
+            }
+            if row.roles.contains(&ModelKind::Align) {
+                assert!(
+                    matches!(
+                        row.adapter,
+                        AdapterKind::QwenAligner | AdapterKind::CtcAligner
+                    ),
+                    "{}",
+                    row.canonical
+                );
             }
             assert_eq!(
                 row.capabilities.strips_punctuation,
@@ -1199,8 +1226,8 @@ mod tests {
                 row.canonical
             );
             if let Some(base) = row.base {
-                assert_eq!(row.kind, ModelKind::Asr, "只允许 ASR 有量化版");
-                assert_eq!(base.kind(), row.kind, "{}", row.canonical);
+                assert!(row.roles.contains(&ModelKind::Asr), "只允许 ASR 有量化版");
+                assert_eq!(base.roles(), row.roles, "{}", row.canonical);
                 assert!(spec(base).base.is_none(), "量化只有一层");
             }
         }
@@ -1209,27 +1236,40 @@ mod tests {
     #[test]
     fn names_round_trip_through_parse_and_dir() {
         for id in ModelId::all() {
-            assert_eq!(
-                ModelId::try_parse_of_kind(id.as_str(), id.kind()),
-                Some(id),
-                "{} 解析不回自己",
-                id.as_str()
-            );
-            for legacy in spec(id).legacy_names {
+            for role in id.roles() {
                 assert_eq!(
-                    ModelId::try_parse_of_kind(legacy, id.kind()),
+                    ModelId::try_parse_of_kind(id.as_str(), *role),
                     Some(id),
-                    "旧名 {legacy} 没归一到 {}",
+                    "{} 按 {:?} 解析不回自己",
+                    id.as_str(),
+                    role
+                );
+                for legacy in spec(id).legacy_names {
+                    assert_eq!(
+                        ModelId::try_parse_of_kind(legacy, *role),
+                        Some(id),
+                        "旧名 {legacy} 没归一到 {}",
+                        id.as_str()
+                    );
+                }
+            }
+            let dir = std::path::Path::new("m").join(id.as_str());
+            if id.has_role(ModelKind::Asr) {
+                assert_eq!(
+                    ModelId::try_from_asr_dir(&dir),
+                    Some(id),
+                    "{} 的目录名反推不回自己",
                     id.as_str()
                 );
             }
-            let dir = std::path::Path::new("m").join(id.as_str());
-            let parsed = match id.kind() {
-                ModelKind::Asr => ModelId::try_from_asr_dir(&dir),
-                ModelKind::Align => ModelId::try_from_aligner_dir(&dir),
-                ModelKind::Hotword => continue,
-            };
-            assert_eq!(parsed, Some(id), "{} 的目录名反推不回自己", id.as_str());
+            if id.has_role(ModelKind::Align) {
+                assert_eq!(
+                    ModelId::try_from_aligner_dir(&dir),
+                    Some(id),
+                    "{} 的目录名反推不回自己",
+                    id.as_str()
+                );
+            }
         }
     }
 
@@ -1238,7 +1278,7 @@ mod tests {
         for id in ModelId::all() {
             let base = id.asr_base();
             assert_eq!(base.with_quant(false), base, "{}", id.as_str());
-            if id.kind() != ModelKind::Asr {
+            if !id.has_role(ModelKind::Asr) {
                 assert_eq!(base, id, "非 ASR 模型没有量化版");
                 continue;
             }
@@ -1250,26 +1290,29 @@ mod tests {
     }
 
     #[test]
-    fn list_constants_stay_in_sync_with_the_registry() {
-        let asr: std::collections::HashSet<_> = ModelId::of_kind(ModelKind::Asr).collect();
-        let base_only: std::collections::HashSet<_> = asr
-            .iter()
-            .copied()
-            .filter(|id| !id.is_quantized())
-            .collect();
-        assert_eq!(
-            ModelId::ASR_CHOICES
-                .into_iter()
-                .collect::<std::collections::HashSet<_>>(),
-            base_only,
-            "ASR_CHOICES 必须与注册表同集合：加尺寸后忘记更新它，设置屏就选不到"
+    fn choice_lists_are_derived_from_the_registered_roles() {
+        // 登记了哪个角色，就出现在哪个列表里：一个模型可以同时在两张列表里。
+        for id in ModelId::all() {
+            for role in id.roles() {
+                assert!(
+                    ModelId::of_kind(*role).any(|other| other == id),
+                    "{} 登记了 {:?} 却在列表里找不到",
+                    id.as_str(),
+                    role
+                );
+            }
+        }
+        // 设置屏的 ASR 卡只列非量化版：量化版是同一张卡上的开关。
+        assert!(
+            ModelId::asr_choices()
+                .iter()
+                .all(|id| id.has_role(ModelKind::Asr) && !id.is_quantized()),
+            "{:?}",
+            ModelId::asr_choices()
         );
         assert_eq!(
-            ModelId::ALIGNER_CHOICES
-                .into_iter()
-                .collect::<std::collections::HashSet<_>>(),
-            ModelId::of_kind(ModelKind::Align).collect::<std::collections::HashSet<_>>(),
-            "ALIGNER_CHOICES 必须与注册表同集合"
+            ModelId::aligner_choices(),
+            ModelId::of_kind(ModelKind::Align).collect::<Vec<_>>()
         );
         assert_eq!(
             ModelId::of_kind(ModelKind::Hotword).count(),
@@ -1277,7 +1320,7 @@ mod tests {
             "SenseVoiceSmall 当 ASR 之后，Hotword 不再挂任何模型"
         );
         assert!(
-            ModelId::ASR_CHOICES.contains(&ModelId::SenseVoiceSmall),
+            ModelId::asr_choices().contains(&ModelId::SenseVoiceSmall),
             "SenseVoiceSmall 必须在设置屏可选，否则它只存在在注册表里"
         );
         assert_eq!(ModelId::all().count(), MODELS.len());
@@ -1536,7 +1579,7 @@ mod tests {
     #[test]
     fn fluid_speech_pro_declares_native_timestamps_and_clean_mode() {
         let id = ModelId::FluidSpeechPro;
-        assert_eq!(id.kind(), ModelKind::Asr);
+        assert!(id.has_role(ModelKind::Asr));
         assert_eq!(id.adapter(), AdapterKind::FluidSpeech);
         assert!(id.has_native_timestamps(), "自带词级时间轴");
         assert!(id.supports_clean_mode(), "带清洗适配器");
@@ -1577,7 +1620,7 @@ mod tests {
             assert!(!caps.languages.available().ids.is_empty(), "{id:?}");
             assert_eq!(
                 caps.strips_punctuation,
-                id.kind() == ModelKind::Align && id.adapter() == AdapterKind::QwenAligner,
+                id.has_role(ModelKind::Align) && id.adapter() == AdapterKind::QwenAligner,
                 "{id:?}"
             );
             assert_eq!(id.strips_punctuation(), caps.strips_punctuation);

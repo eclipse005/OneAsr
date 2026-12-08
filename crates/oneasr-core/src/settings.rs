@@ -564,8 +564,8 @@ impl Settings {
 
         self.asr_dirs = self.dirs_of_kind(ModelKind::Asr);
         self.aligner_dirs = self.dirs_of_kind(ModelKind::Align);
-        self.asr_model_dir = self.asr_dir_for(asr_id);
-        self.aligner_model_dir = self.aligner_dir_for(align_id);
+        self.asr_model_dir = self.dir_for(asr_id);
+        self.aligner_model_dir = self.dir_for(align_id);
         self.sensevoice_model_dir = self
             .model_dirs
             .get(ModelId::SenseVoiceSmall.as_str())
@@ -699,7 +699,11 @@ impl Settings {
         }
     }
 
-    pub fn asr_dir_for(&self, id: ModelId) -> PathBuf {
+    /// 某个模型的目录：用户记过就用记的，否则用安装目录的默认布局。
+    ///
+    /// 目录只有一份，与模型扮演什么角色无关——同一个模型既当 ASR 又当对齐器时，
+    /// 两边读到的是同一个目录。
+    pub fn dir_for(&self, id: ModelId) -> PathBuf {
         self.model_dirs
             .get(id.as_str())
             .cloned()
@@ -708,13 +712,9 @@ impl Settings {
 
     pub fn set_asr_dir(&mut self, dir: PathBuf) -> ModelId {
         let id = self.selected_asr_id();
-        self.remember_asr_dir(id, &dir);
+        self.remember_model_dir(id, &dir);
         self.asr_model_dir = dir;
         id
-    }
-
-    fn remember_asr_dir(&mut self, id: ModelId, dir: &Path) {
-        self.remember_model_dir(id, dir);
     }
 
     fn remember_model_dir(&mut self, id: ModelId, dir: &Path) {
@@ -724,28 +724,32 @@ impl Settings {
             self.model_dirs
                 .insert(id.as_str().to_string(), dir.to_path_buf());
         }
-        let view = match id.kind() {
-            ModelKind::Asr => &mut self.asr_dirs,
-            ModelKind::Align => &mut self.aligner_dirs,
-            ModelKind::Hotword => return,
-        };
-        match self.model_dirs.get(id.as_str()) {
-            Some(dir) => {
-                view.insert(id.as_str().to_string(), dir.clone());
-            }
-            None => {
-                view.remove(id.as_str());
+        let stored = self.model_dirs.get(id.as_str()).cloned();
+        // 一个模型可以同时是 ASR 和对齐器：每张视图各记一份，指向同一个目录。
+        for role in id.roles() {
+            let view = match role {
+                ModelKind::Asr => &mut self.asr_dirs,
+                ModelKind::Align => &mut self.aligner_dirs,
+                ModelKind::Hotword => continue,
+            };
+            match stored.as_ref() {
+                Some(dir) => {
+                    view.insert(id.as_str().to_string(), dir.clone());
+                }
+                None => {
+                    view.remove(id.as_str());
+                }
             }
         }
     }
 
     pub fn select_asr_model(&mut self, id: ModelId) {
-        if id.kind() != ModelKind::Asr {
+        if !id.has_role(ModelKind::Asr) {
             return;
         }
         self.asr_model = id.as_str().into();
 
-        self.asr_model_dir = self.asr_dir_for(id);
+        self.asr_model_dir = self.dir_for(id);
         self.sync_effective_aligner();
     }
 
@@ -767,7 +771,7 @@ impl Settings {
 
     pub fn set_asr_timing(&mut self, id: ModelId, timing: AsrTiming) {
         let base = id.asr_base();
-        if base.kind() != ModelKind::Asr {
+        if !base.has_role(ModelKind::Asr) {
             return;
         }
         let timing = match timing {
@@ -812,11 +816,11 @@ impl Settings {
         match self.effective_aligner() {
             Some(id) => {
                 self.aligner_model = id.as_str().into();
-                self.aligner_model_dir = self.aligner_dir_for(id);
+                self.aligner_model_dir = self.dir_for(id);
             }
             None => {
                 self.aligner_model = ModelId::default_aligner().as_str().into();
-                self.aligner_model_dir = self.aligner_dir_for(ModelId::default_aligner());
+                self.aligner_model_dir = self.dir_for(ModelId::default_aligner());
             }
         }
     }
@@ -826,7 +830,7 @@ impl Settings {
         let builtin = self.legacy_native_timestamps.unwrap_or(true);
         if self.asr_timing.is_empty() {
             let aligner = self.aligner_model.clone();
-            for base in ModelId::ASR_CHOICES {
+            for base in ModelId::asr_choices() {
                 let value = if base.has_native_timestamps() && builtin {
                     "builtin".to_string()
                 } else {
@@ -838,19 +842,12 @@ impl Settings {
         self.legacy_native_timestamps = None;
     }
 
-    pub fn aligner_dir_for(&self, id: ModelId) -> PathBuf {
-        self.model_dirs
-            .get(id.as_str())
-            .cloned()
-            .unwrap_or_else(|| resolve_model_dir(id.as_str()))
-    }
-
     /// 把当前选中的 ASR 卡的时间轴来源改成这个对齐器。
     ///
     /// 以前这里是「改全局对齐器」，于是切一张卡会连带改掉文稿对齐用的对齐器。
     /// 现在时间轴来源只有 `asr_timing` 一个真相，这里只是它的一个写法。
     pub fn select_aligner_model(&mut self, id: ModelId) {
-        if id.kind() != ModelKind::Align {
+        if !id.has_role(ModelKind::Align) {
             return;
         }
         let base = self.selected_asr_id().asr_base();
@@ -861,31 +858,26 @@ impl Settings {
         let id = self
             .effective_aligner()
             .unwrap_or_else(ModelId::default_aligner);
-        self.remember_aligner_dir(id, &dir);
+        self.remember_model_dir(id, &dir);
         self.sync_effective_aligner();
         id
     }
 
-    fn remember_aligner_dir(&mut self, id: ModelId, dir: &Path) {
-        self.remember_model_dir(id, dir);
-    }
-
     pub fn model_dir(&self, id: ModelId) -> PathBuf {
-        match id.kind() {
-            ModelKind::Asr => self.asr_dir_for(id),
-            ModelKind::Align => self.aligner_dir_for(id),
-            ModelKind::Hotword => self.resolved_sensevoice_model_dir(),
+        if id.has_role(ModelKind::Hotword) {
+            return self.resolved_sensevoice_model_dir();
         }
+        self.dir_for(id)
     }
 
     pub fn model_dir_is_custom(&self, id: ModelId) -> bool {
-        match id.kind() {
+        id.roles().iter().any(|role| match role {
             ModelKind::Asr | ModelKind::Align => self.model_dirs.contains_key(id.as_str()),
             ModelKind::Hotword => {
                 let dir = &self.sensevoice_model_dir;
                 !dir.as_os_str().is_empty() && dir != &crate::model::default_sensevoice_model_dir()
             }
-        }
+        })
     }
 
     pub fn set_model_dir(&mut self, id: ModelId, dir: PathBuf) {
@@ -897,18 +889,21 @@ impl Settings {
             }
             return;
         }
-        match id.kind() {
-            ModelKind::Asr => {
-                self.remember_asr_dir(id, &dir);
-                if self.selected_asr_id() == id {
-                    self.asr_model_dir = dir;
+        // 一个模型可以同时是 ASR 和对齐器：每个角色各走一遍自己的后果。
+        for role in id.roles() {
+            match role {
+                ModelKind::Asr => {
+                    self.remember_model_dir(id, &dir);
+                    if self.selected_asr_id() == id {
+                        self.asr_model_dir = dir.clone();
+                    }
                 }
+                ModelKind::Align => {
+                    self.remember_model_dir(id, &dir);
+                    self.sync_effective_aligner();
+                }
+                ModelKind::Hotword => self.sensevoice_model_dir = dir.clone(),
             }
-            ModelKind::Align => {
-                self.remember_aligner_dir(id, &dir);
-                self.sync_effective_aligner();
-            }
-            ModelKind::Hotword => self.sensevoice_model_dir = dir,
         }
     }
 
@@ -923,19 +918,22 @@ impl Settings {
             }
             return;
         }
-        match id.kind() {
-            ModelKind::Asr => {
-                self.remember_model_dir(id, &resolve_model_dir(id.as_str()));
-                if self.selected_asr_id() == id {
-                    self.asr_model_dir = resolve_model_dir(id.as_str());
+        let default = resolve_model_dir(id.as_str());
+        for role in id.roles() {
+            match role {
+                ModelKind::Asr => {
+                    self.remember_model_dir(id, &default);
+                    if self.selected_asr_id() == id {
+                        self.asr_model_dir = default.clone();
+                    }
                 }
-            }
-            ModelKind::Align => {
-                self.remember_model_dir(id, &resolve_model_dir(id.as_str()));
-                self.sync_effective_aligner();
-            }
-            ModelKind::Hotword => {
-                self.sensevoice_model_dir = crate::model::default_sensevoice_model_dir();
+                ModelKind::Align => {
+                    self.remember_model_dir(id, &default);
+                    self.sync_effective_aligner();
+                }
+                ModelKind::Hotword => {
+                    self.sensevoice_model_dir = crate::model::default_sensevoice_model_dir();
+                }
             }
         }
     }
@@ -1069,7 +1067,7 @@ impl Settings {
 
     /// 文稿对齐固定用 CTC，它的目录跟「打轴用哪个对齐器」无关。
     pub fn transcript_aligner_dir(&self) -> PathBuf {
-        self.aligner_dir_for(crate::plan::TRANSCRIPT_ALIGNER)
+        self.dir_for(crate::plan::TRANSCRIPT_ALIGNER)
     }
 
     fn check_hotword_ready_for(&self, lang: &str) -> Result<(), String> {
@@ -1098,24 +1096,28 @@ impl Settings {
     }
 
     pub fn bind_download_if_active(&mut self, id: ModelId, model_dir: PathBuf) -> bool {
-        match id.kind() {
-            ModelKind::Asr => {
-                if self.selected_asr_id() != id {
-                    return false;
+        let mut bound = false;
+        // 一个模型可以同时是 ASR 和对齐器：ASR 那边没选中也不妨碍它把对齐器的目录记下。
+        for role in id.roles() {
+            match role {
+                ModelKind::Asr => {
+                    if self.selected_asr_id() != id {
+                        continue;
+                    }
+                    self.asr_model = id.as_str().into();
+                    self.remember_model_dir(id, &model_dir);
+                    self.asr_model_dir = model_dir.clone();
+                    bound = true;
                 }
-                self.asr_model = id.as_str().into();
-                self.remember_asr_dir(id, &model_dir);
-                self.asr_model_dir = model_dir;
-                true
+                ModelKind::Align => {
+                    self.remember_model_dir(id, &model_dir);
+                    self.sync_effective_aligner();
+                    bound = true;
+                }
+                ModelKind::Hotword => {}
             }
-            ModelKind::Align => {
-                self.remember_aligner_dir(id, &model_dir);
-                self.sync_effective_aligner();
-                true
-            }
-
-            ModelKind::Hotword => false,
         }
+        bound
     }
 }
 
@@ -2094,7 +2096,7 @@ mod tests {
         s.normalize();
 
         let id = ModelId::try_parse_aligner(&s.aligner_model).expect("decision persisted");
-        assert!(id.kind() == ModelKind::Align);
+        assert!(id.has_role(ModelKind::Align));
 
         assert!(s.aligner_dirs.is_empty(), "{:?}", s.aligner_dirs);
     }
@@ -2109,8 +2111,31 @@ mod tests {
             ]),
             ..Settings::default()
         };
-        assert_eq!(s.aligner_dir_for(ModelId::QwenAlignUltra), mine);
-        assert_eq!(s.asr_dir_for(ModelId::Qwen3Asr06B), mine);
+        assert_eq!(s.dir_for(ModelId::QwenAlignUltra), mine);
+        assert_eq!(s.dir_for(ModelId::Qwen3Asr06B), mine);
+    }
+
+    #[test]
+    fn a_dir_lands_in_the_view_of_every_role_the_model_registers() {
+        let mut s = Settings::default();
+        let dir = std::env::temp_dir().join("oneasr-role-views");
+
+        s.set_model_dir(ModelId::QwenAlignUltra, dir.clone());
+        assert_eq!(
+            s.aligner_dirs.get(ModelId::QwenAlignUltra.as_str()),
+            Some(&dir)
+        );
+        assert!(
+            !s.asr_dirs.contains_key(ModelId::QwenAlignUltra.as_str()),
+            "只登记了对齐器角色的模型不该出现在 ASR 视图里"
+        );
+
+        s.set_model_dir(ModelId::Qwen3Asr06B, dir.clone());
+        assert_eq!(s.asr_dirs.get(ModelId::Qwen3Asr06B.as_str()), Some(&dir));
+        assert!(
+            !s.aligner_dirs.contains_key(ModelId::Qwen3Asr06B.as_str()),
+            "只登记了 ASR 角色的模型不该出现在对齐器视图里"
+        );
     }
 
     #[test]
