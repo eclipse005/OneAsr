@@ -2637,7 +2637,7 @@ mod tests {
             model_dirs: [
                 (ModelId::Qwen3Asr06B.as_str().to_string(), asr.clone()),
                 (
-                    ModelId::OmniAsrCtc300M.as_str().to_string(),
+                    ModelId::QwenAlignUltra.as_str().to_string(),
                     aligner.clone(),
                 ),
                 (
@@ -2656,10 +2656,10 @@ mod tests {
             Some((ModelId::Qwen3Asr06B, asr))
         );
         assert_eq!(
-            installed_model(&DownloadPick::one(ModelId::OmniAsrCtc300M), |id| vec![
+            installed_model(&DownloadPick::one(ModelId::QwenAlignUltra), |id| vec![
                 configured_model_dir(&saved, id)
             ]),
-            Some((ModelId::OmniAsrCtc300M, aligner))
+            Some((ModelId::QwenAlignUltra, aligner))
         );
         assert_eq!(
             configured_model_dir(&saved, ModelId::SenseVoiceSmall),
@@ -2909,24 +2909,11 @@ mod tests {
     fn fake_model_dirs(tag: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
         let root = env::temp_dir().join(format!("oneasr-cli-status-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let asr = root.join("asr-test");
-        let aligner = root.join("aligner-test");
-        let sensevoice = root.join("sensevoice-test");
-        for dir in [&asr, &aligner, &sensevoice] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        let blob = vec![0u8; 4096];
-        for file in ["config.json", "tokenizer.json"] {
-            std::fs::write(asr.join(file), &blob).unwrap();
-        }
-        std::fs::write(asr.join("model.safetensors"), &blob).unwrap();
-        for file in ["config.json", "tokenizer.json", "tokenizer_config.json"] {
-            std::fs::write(aligner.join(file), &blob).unwrap();
-        }
-        std::fs::write(aligner.join("model.safetensors"), &blob).unwrap();
-        for file in oneasr_core::engine::local::SENSEVOICE_REQUIRED_FILES {
-            std::fs::write(sensevoice.join(file), &blob).unwrap();
-        }
+        let asr = oneasr_core::model::testing::install_catalog_dir(ModelId::Qwen3Asr06B, &root);
+        let aligner =
+            oneasr_core::model::testing::install_catalog_dir(ModelId::QwenAlignUltra, &root);
+        let sensevoice =
+            oneasr_core::model::testing::install_catalog_dir(ModelId::SenseVoiceSmall, &root);
         (root, asr, aligner, sensevoice)
     }
 
@@ -3862,9 +3849,10 @@ mod tests {
         let guard =
             Guard(env::temp_dir().join(format!("oneasr-cli-status-fluid-{}", std::process::id())));
         let _ = std::fs::remove_dir_all(&guard.0);
-        let asr = guard.0.join("models").join("custom-fluid");
-        std::fs::create_dir_all(&asr).unwrap();
-        std::fs::write(asr.join("fluid-speech-pro.nemo"), vec![0u8; 4096]).unwrap();
+        let asr = oneasr_core::model::testing::install_catalog_dir(
+            ModelId::FluidSpeechPro,
+            &guard.0.join("models"),
+        );
 
         let mut settings = Settings {
             asr_model: oneasr_core::model::FLUID_SPEECH_PRO.into(),

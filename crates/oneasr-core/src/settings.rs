@@ -1042,10 +1042,10 @@ impl Settings {
     pub fn can_start_for(&self, task_language: &str) -> Result<(), String> {
         crate::asr::check_model_dir(self.selected_asr_id(), &self.asr_model_dir)
             .map_err(|e| e.to_string())?;
-        if let Some(dir) = self.effective_aligner_dir()
+        if let Some(id) = self.effective_aligner()
             && self.needs_external_aligner(None)
         {
-            crate::asr::check_aligner_model_dir(&dir).map_err(|e| e.to_string())?;
+            crate::asr::check_model_dir(id, &self.aligner_model_dir).map_err(|e| e.to_string())?;
         }
         if !self.available_languages().contains(task_language) {
             let id = if self.selected_asr_id().supports_language(task_language) {
@@ -1068,8 +1068,11 @@ impl Settings {
                 crate::i18n::t(crate::i18n::ERR_TRANSCRIPT_REQUIRES_TIMED_OUTPUT).to_string(),
             );
         }
-        crate::asr::check_aligner_model_dir(&self.transcript_aligner_dir())
-            .map_err(|e| e.to_string())?;
+        crate::asr::check_model_dir(
+            crate::plan::TRANSCRIPT_ALIGNER,
+            &self.transcript_aligner_dir(),
+        )
+        .map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -1091,7 +1094,7 @@ impl Settings {
         if !self.needs_sensevoice_for(lang) {
             return Ok(());
         }
-        crate::asr::check_sensevoice_model_dir(&self.resolved_sensevoice_model_dir())
+        crate::asr::check_hotword_model_dir(&self.resolved_sensevoice_model_dir())
             .map_err(|e| e.to_string())
     }
 
@@ -1211,11 +1214,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("oneasr_sensevoice_gate_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let sv = root.join("my-sensevoice");
-        std::fs::create_dir_all(&sv).unwrap();
-        for name in crate::engine::local::SENSEVOICE_REQUIRED_FILES {
-            std::fs::write(sv.join(name), vec![0u8; 4096]).unwrap();
-        }
+        let sv = crate::model::testing::install_catalog_dir(ModelId::SenseVoiceSmall, &root);
 
         let mut s = Settings {
             output_srt: false,
@@ -1463,18 +1462,8 @@ mod tests {
     fn transcript_start_ignores_missing_asr_but_needs_a_timed_output() {
         let root =
             std::env::temp_dir().join(format!("oneasr_transcript_gate_{}", std::process::id()));
-        let align = root.join("align-test");
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&align).unwrap();
-        let blob = vec![0u8; 4096];
-        for name in [
-            "config.json",
-            "tokenizer.json",
-            "tokenizer_config.json",
-            "model.safetensors",
-        ] {
-            std::fs::write(align.join(name), &blob).unwrap();
-        }
+        let align = crate::model::testing::install_catalog_dir(ModelId::OmniAsrCtc300M, &root);
 
         let mut s = Settings {
             asr_model_dir: root.join("missing-asr"),
@@ -1553,21 +1542,11 @@ mod tests {
         }
 
         let root = std::env::temp_dir().join(format!("oneasr_hotword_gate_{}", std::process::id()));
-        let asr = root.join("asr-test");
-        let align = root.join("align-test");
-        let sense = root.join("sensevoice-test");
         let _ = std::fs::remove_dir_all(&root);
-        for dir in [&asr, &align, &sense] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        let blob = vec![0u8; 4096];
-        std::fs::write(asr.join("config.json"), &blob).unwrap();
-        std::fs::write(asr.join("tokenizer.json"), &blob).unwrap();
-        std::fs::write(asr.join("model.safetensors"), &blob).unwrap();
-        std::fs::write(align.join("config.json"), &blob).unwrap();
-        std::fs::write(align.join("tokenizer.json"), &blob).unwrap();
-        std::fs::write(align.join("tokenizer_config.json"), &blob).unwrap();
-        std::fs::write(align.join("model.safetensors"), &blob).unwrap();
+        let asr = crate::model::testing::install_catalog_dir(ModelId::Qwen3Asr06B, &root);
+        let align = crate::model::testing::install_catalog_dir(ModelId::QwenAlignUltra, &root);
+        // SenseVoice 先缺席：热词要它就位才会放行。
+        let sense = root.join("sensevoice-absent");
 
         let mut s = Settings {
             asr_model_dir: asr,
@@ -1602,9 +1581,9 @@ mod tests {
         s.language = "zh".into();
         s.hotword_run = Some(run_of("甲词"));
 
-        for name in crate::engine::local::SENSEVOICE_REQUIRED_FILES {
-            std::fs::write(sense.join(name), &blob).unwrap();
-        }
+        // SenseVoice 就位之后就不再拦。
+        let installed = crate::model::testing::install_catalog_dir(ModelId::SenseVoiceSmall, &root);
+        s.set_model_dir(ModelId::SenseVoiceSmall, installed);
         assert!(s.can_start().is_ok(), "{:?}", s.can_start());
         assert!(!s.hotword_blocks_start());
 
@@ -2582,24 +2561,9 @@ mod tests {
     fn can_start_for_refuses_a_language_the_models_do_not_take() {
         let root =
             std::env::temp_dir().join(format!("oneasr_lang_gate_{}_{}", std::process::id(), "nl"));
-        let asr = root.join("asr-test");
-        let align = root.join("align-test");
         let _ = std::fs::remove_dir_all(&root);
-        for dir in [&asr, &align] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        let blob = vec![0u8; 4096];
-        for name in ["config.json", "tokenizer.json", "model.safetensors"] {
-            std::fs::write(asr.join(name), &blob).unwrap();
-        }
-        for name in [
-            "config.json",
-            "tokenizer.json",
-            "tokenizer_config.json",
-            "model.safetensors",
-        ] {
-            std::fs::write(align.join(name), &blob).unwrap();
-        }
+        let asr = crate::model::testing::install_catalog_dir(ModelId::Qwen3Asr06B, &root);
+        let align = crate::model::testing::install_catalog_dir(ModelId::QwenAlignUltra, &root);
 
         let s = Settings {
             asr_model_dir: asr,
@@ -2658,21 +2622,14 @@ mod tests {
             std::process::id(),
             "nl"
         )));
-        let asr = guard.0.join("my-custom-fluid");
-        let align = guard.0.join("align-test");
-        let _ = std::fs::remove_dir_all(&guard.0);
-        std::fs::create_dir_all(&asr).unwrap();
-        std::fs::create_dir_all(&align).unwrap();
-        let blob = vec![0u8; 4096];
-        std::fs::write(asr.join("fluid-speech-pro.nemo"), &blob).unwrap();
-        for name in [
-            "config.json",
-            "tokenizer.json",
-            "tokenizer_config.json",
-            "model.safetensors",
-        ] {
-            std::fs::write(align.join(name), &blob).unwrap();
-        }
+        let asr = crate::model::testing::install_catalog_dir(
+            crate::model::ModelId::FluidSpeechPro,
+            &guard.0,
+        );
+        let align = crate::model::testing::install_catalog_dir(
+            crate::model::ModelId::QwenAlignUltra,
+            &guard.0,
+        );
 
         let mut s = Settings {
             asr_model: crate::model::FLUID_SPEECH_PRO.into(),

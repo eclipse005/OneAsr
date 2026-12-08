@@ -251,50 +251,8 @@ pub fn file_size_mismatch(name: &str, actual: u64, expected: u64) -> String {
 
 pub fn file_too_small(name: &str, len: u64) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("{name} (过小: {len} 字节)"),
-        UiLang::En => format!("{name} (too small: {len} bytes)"),
-    }
-}
-
-pub fn file_absent(name: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("{name} (不存在)"),
-        UiLang::En => format!("{name} (not found)"),
-    }
-}
-
-pub fn nemo_weight_missing(dir: &std::path::Path) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!(
-            "找不到 .nemo 权重文件: {}（Fluid Speech Pro 只有 fluid-speech-pro.nemo 一个文件）",
-            dir.display()
-        ),
-        UiLang::En => format!(
-            "no .nemo weights found in {} (Fluid Speech Pro is a single fluid-speech-pro.nemo)",
-            dir.display()
-        ),
-    }
-}
-
-pub fn nemo_weight_ambiguous(dir: &std::path::Path, names: &[std::path::PathBuf]) -> String {
-    let listed: Vec<String> = names
-        .iter()
-        .map(|p| {
-            p.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| p.display().to_string())
-        })
-        .collect();
-    let joined = listed.join(", ");
-    match ui_lang() {
-        UiLang::Zh => format!(
-            "{} 里有多个 .nemo 权重（{joined}），只放一个才能确定用哪个",
-            dir.display()
-        ),
-        UiLang::En => format!(
-            "{} holds several .nemo weights ({joined}); keep exactly one so the model is unambiguous",
-            dir.display()
-        ),
+        UiLang::Zh => format!("{name}（只有 {len} 字节，没下载完）"),
+        UiLang::En => format!("{name} (only {len} bytes — incomplete download)"),
     }
 }
 
@@ -302,13 +260,6 @@ pub fn missing_summary(names: &str, total: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{names}… (共 {total} 项)"),
         UiLang::En => format!("{names}… ({total} in total)"),
-    }
-}
-
-pub fn weight_map_empty() -> String {
-    match ui_lang() {
-        UiLang::Zh => "model.safetensors.index.json (weight_map 为空)".into(),
-        UiLang::En => "model.safetensors.index.json (empty weight_map)".into(),
     }
 }
 
@@ -487,13 +438,6 @@ pub fn not_an_aligner_model(name: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("「{name}」不是时间轴模型"),
         UiLang::En => format!("\"{name}\" is not an alignment model"),
-    }
-}
-
-pub fn weight_file_missing() -> String {
-    match ui_lang() {
-        UiLang::Zh => "model.safetensors 或 model.safetensors.index.json".into(),
-        UiLang::En => "model.safetensors or model.safetensors.index.json".into(),
     }
 }
 

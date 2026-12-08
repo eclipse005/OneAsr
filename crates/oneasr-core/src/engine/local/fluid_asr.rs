@@ -12,6 +12,10 @@ use crate::engine::{
     AlignedToken, AsrEngine, EngineError, StopReason, TranscribeRequest, Transcript,
 };
 
+/// Fluid 的权重文件。目录校验按注册表核对这个名字与字节数；
+/// 下面的单测保证两处不会各写各的。
+const FLUID_WEIGHT_FILE: &str = "fluid-speech-pro.nemo";
+
 pub(super) struct FluidAsrAdapter {
     inner: Mutex<Transcriber>,
     device_desc: String,
@@ -23,7 +27,13 @@ impl FluidAsrAdapter {
         backend: ComputeBackend,
         clean_mode: bool,
     ) -> Result<Self, EngineError> {
-        let nemo = crate::asr::resolve_nemo_file(model_dir).map_err(EngineError::new)?;
+        let nemo = model_dir.join(FLUID_WEIGHT_FILE);
+        if !nemo.is_file() {
+            return Err(EngineError::new(format!(
+                "{FLUID_WEIGHT_FILE} not found in {}",
+                model_dir.display()
+            )));
+        }
         let pinned = super::device::device_pinned();
 
         let inner = match (backend, pinned) {
@@ -112,7 +122,7 @@ impl AsrEngine for FluidAsrAdapter {
 
 #[cfg(test)]
 mod tests {
-    use super::options;
+    use super::{FLUID_WEIGHT_FILE, options};
     use fluid_speech_pro::api::{TimestampConfig, TimestampType};
 
     #[test]
@@ -124,6 +134,17 @@ mod tests {
                 timestamp_type: TimestampType::Word,
                 ..TimestampConfig::default()
             }
+        );
+    }
+
+    #[test]
+    fn the_loaded_weight_file_is_the_one_the_registry_validates() {
+        let registered =
+            crate::model::model_definition(crate::model::ModelId::FluidSpeechPro).required_files;
+        assert_eq!(
+            registered,
+            vec![FLUID_WEIGHT_FILE.to_string()],
+            "引擎加载的权重文件必须就是注册表登记的那个"
         );
     }
 }

@@ -341,15 +341,8 @@ mod tests {
         assert_eq!(restored, 1, "撤销应恢复被删的那一行");
     }
 
-    fn create_stub_ready_model_dir(root: &std::path::Path, name: &str) -> PathBuf {
-        let dir = root.join(name);
-        std::fs::create_dir_all(&dir).expect("create stub model dir");
-        std::fs::write(dir.join("config.json"), b"{}").expect("write config.json");
-        std::fs::write(dir.join("tokenizer.json"), b"{}").expect("write tokenizer.json");
-        std::fs::write(dir.join("vocab.json"), b"{}").expect("write vocab.json");
-        std::fs::write(dir.join("model.safetensors"), vec![0u8; 1024])
-            .expect("write model.safetensors");
-        dir
+    fn create_stub_ready_model_dir(root: &std::path::Path, id: oneasr_core::ModelId) -> PathBuf {
+        oneasr_core::model::testing::install_catalog_dir(id, root)
     }
 
     #[gpui_kit::test]
@@ -419,16 +412,19 @@ mod tests {
 
         let app = fresh_app(cx);
         let dir = pin_data_root();
-        let ready_asr = create_stub_ready_model_dir(&dir, "ready-asr-stub");
-        let ready_aligner = create_stub_ready_model_dir(&dir, "ready-aligner-stub");
+        let ready_asr = create_stub_ready_model_dir(&dir, oneasr_core::ModelId::Qwen3Asr06B);
+        let ready_aligner = create_stub_ready_model_dir(&dir, oneasr_core::ModelId::QwenAlignUltra);
         clear_rows(cx, &app);
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.setup = None;
                 app.screen = crate::ui::Screen::Queue;
                 app.update_settings(cx, |s| {
-                    s.asr_model_dir = dir.join("missing-asr");
-                    s.aligner_model_dir = dir.join("missing-aligner");
+                    s.set_model_dir(oneasr_core::ModelId::Qwen3Asr06B, dir.join("missing-asr"));
+                    s.set_model_dir(
+                        oneasr_core::ModelId::QwenAlignUltra,
+                        dir.join("missing-aligner"),
+                    );
                 });
             });
         });
@@ -454,8 +450,8 @@ mod tests {
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.update_settings(cx, |s| {
-                    s.asr_model_dir = ready_asr;
-                    s.aligner_model_dir = ready_aligner;
+                    s.set_model_dir(oneasr_core::ModelId::Qwen3Asr06B, ready_asr);
+                    s.set_model_dir(oneasr_core::ModelId::QwenAlignUltra, ready_aligner);
                 });
             });
         });

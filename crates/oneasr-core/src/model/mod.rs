@@ -3,6 +3,8 @@ mod download;
 pub(crate) mod http;
 mod path;
 mod ready;
+#[cfg(any(test, debug_assertions))]
+pub mod testing;
 
 pub use catalog::{
     AdapterKind, AvailableLanguages, FLUID_SPEECH_PRO, HotwordCapability, LanguageCapability,

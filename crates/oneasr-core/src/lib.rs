@@ -24,11 +24,10 @@ pub mod vad;
 
 pub use asr::{
     AsrError, AsrStage, ProcessExportOptions, StageClock, StageTiming, StageUpdate, TaskTiming,
-    TranscriptInput, accumulated_timing, check_aligner_model_dir, check_asr_model_dir,
-    check_model_dir, check_sensevoice_model_dir, format_process_ms, invalidate_model_check,
-    process_media_file_with_export, process_media_file_with_progress,
-    process_media_file_with_provider, process_media_file_with_transcript,
-    process_media_file_with_transcript_export, retry_on_cpu,
+    TranscriptInput, accumulated_timing, check_hotword_model_dir, check_model_dir,
+    format_process_ms, invalidate_model_check, model_dir_status, process_media_file_with_export,
+    process_media_file_with_progress, process_media_file_with_provider,
+    process_media_file_with_transcript, process_media_file_with_transcript_export, retry_on_cpu,
 };
 pub use diagnostics::take_trace;
 pub use engine::{

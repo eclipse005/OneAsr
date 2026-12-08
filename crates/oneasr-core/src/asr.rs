@@ -7,8 +7,8 @@ mod export;
 mod model_check;
 
 pub use model_check::{
-    ModelDirStatus, check_aligner_model_dir, check_asr_model_dir, check_model_dir,
-    check_sensevoice_model_dir, invalidate_model_check, model_dir_status, resolve_nemo_file,
+    ModelDirStatus, check_hotword_model_dir, check_model_dir, invalidate_model_check,
+    model_dir_status,
 };
 
 use std::fmt;
@@ -825,13 +825,13 @@ impl<'a> Pipeline<'a> {
     ) -> Result<PathBuf, AsrError> {
         let plan = PipelinePlan::for_transcribe(self.settings, &export);
         if plan.needs_aligner()
-            && let Some(dir) = self.settings.effective_aligner_dir()
+            && let Some(id) = self.settings.effective_aligner()
         {
-            check_aligner_model_dir(&dir)?;
+            check_model_dir(id, &self.settings.aligner_model_dir)?;
         }
 
         if plan.runs_rough_transcribe() {
-            check_sensevoice_model_dir(&self.settings.resolved_sensevoice_model_dir())?;
+            check_hotword_model_dir(&self.settings.resolved_sensevoice_model_dir())?;
         }
         self.cancel.check()?;
         let t = std::time::Instant::now();
@@ -967,7 +967,10 @@ impl<'a> Pipeline<'a> {
             return Err(AsrError::EmptyTranscript);
         }
 
-        check_aligner_model_dir(&self.settings.transcript_aligner_dir())?;
+        check_model_dir(
+            crate::plan::TRANSCRIPT_ALIGNER,
+            &self.settings.transcript_aligner_dir(),
+        )?;
         self.cancel.check()?;
         let t = std::time::Instant::now();
         let conv = self.stage_prepare(input, work)?;
@@ -1599,7 +1602,7 @@ impl<'a> Pipeline<'a> {
     ) -> Result<AlignOutput, AsrError> {
         self.emit(StageUpdate::new(AsrStage::LoadingAligner));
         // 目录读运行期缓存：这条路径只会为「生效的对齐器」跑，缓存就是它的目录。
-        check_aligner_model_dir(&self.settings.aligner_model_dir)?;
+        check_model_dir(aligner_id, &self.settings.aligner_model_dir)?;
         let load_start = std::time::Instant::now();
         let aligner = self
             .provider
@@ -1755,7 +1758,10 @@ impl<'a> Pipeline<'a> {
         work: &mut WorkStore,
     ) -> Result<AlignOutput, AsrError> {
         self.emit(StageUpdate::new(AsrStage::LoadingAligner));
-        check_aligner_model_dir(&self.settings.transcript_aligner_dir())?;
+        check_model_dir(
+            crate::plan::TRANSCRIPT_ALIGNER,
+            &self.settings.transcript_aligner_dir(),
+        )?;
         let t = std::time::Instant::now();
         let aligner = self
             .provider
@@ -2062,21 +2068,14 @@ mod tests {
 
         let data_root = dir.0.join("data");
         std::fs::create_dir_all(&data_root).unwrap();
-        // 模型目录指向临时目录里的假对齐器：这条测试验的是断点续跑，不该因为
-        // 本机（或 CI）有没有 models/ 而变红。缺这层造目录时，在没有
-        // Qwen3-ForcedAligner-Ultra 的机器上会报「模型目录不存在」。
-        let aligner_dir = dir.0.join("aligner");
-        std::fs::create_dir_all(&aligner_dir).unwrap();
-        for name in ["config.json", "tokenizer.json", "tokenizer_config.json"] {
-            std::fs::write(aligner_dir.join(name), b"{}").unwrap();
-        }
-        std::fs::write(aligner_dir.join("model.safetensors"), vec![0u8; 2048]).unwrap();
-        let asr_dir = dir.0.join("asr");
-        std::fs::create_dir_all(&asr_dir).unwrap();
-        for name in ["config.json", "tokenizer.json"] {
-            std::fs::write(asr_dir.join(name), b"{}").unwrap();
-        }
-        std::fs::write(asr_dir.join("model.safetensors"), vec![0u8; 2048]).unwrap();
+        // 模型目录按注册表造：这条测试验的是断点续跑，不该因为本机（或 CI）有没有
+        // models/ 而变红。
+        let aligner_dir = crate::model::testing::install_catalog_dir(
+            crate::model::ModelId::QwenAlignUltra,
+            &dir.0,
+        );
+        let asr_dir =
+            crate::model::testing::install_catalog_dir(crate::model::ModelId::Qwen3Asr06B, &dir.0);
         let settings = Settings {
             language: "zh".into(),
             output_srt: true,
@@ -2394,12 +2393,14 @@ mod tests {
     }
 
     #[test]
-    fn check_asr_model_dir_rejects_missing() {
+    fn check_model_dir_rejects_an_empty_dir() {
         let dir =
             std::env::temp_dir().join(format!("oneasr_empty_model_probe_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let err = check_asr_model_dir(&dir).unwrap_err().to_string();
+        let err = check_model_dir(crate::model::ModelId::Qwen3Asr06B, &dir)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("不完整"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2524,83 +2525,17 @@ mod tests {
 
     #[test]
     fn model_validation_cache_returns_consistent_results() {
-        let dir = std::env::temp_dir().join(format!("oneasr_cache_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("config.json"), b"{}").unwrap();
-        std::fs::write(dir.join("tokenizer.json"), b"{}").unwrap();
+        let root = std::env::temp_dir().join(format!("oneasr_cache_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir =
+            crate::model::testing::install_catalog_dir(crate::model::ModelId::Qwen3Asr06B, &root);
 
-        let big = vec![0u8; 2048];
-        std::fs::write(dir.join("model.safetensors"), &big).unwrap();
-
-        let r1 = check_asr_model_dir(&dir);
-        let r2 = check_asr_model_dir(&dir);
+        let r1 = check_model_dir(crate::model::ModelId::Qwen3Asr06B, &dir);
+        let r2 = check_model_dir(crate::model::ModelId::Qwen3Asr06B, &dir);
         assert!(r1.is_ok(), "first call failed: {r1:?}");
         assert!(r2.is_ok(), "second call failed: {r2:?}");
 
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn check_asr_model_dir_uses_shard_filenames_not_tensor_names() {
-        let dir = std::env::temp_dir().join(format!("oneasr_shard_index_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("config.json"), b"{}").unwrap();
-        std::fs::write(dir.join("tokenizer.json"), b"{}").unwrap();
-        std::fs::write(
-            dir.join("model.safetensors.index.json"),
-            br#"{"weight_map":{"thinker.audio_tower.conv2d1.bias":"model-00001-of-00001.safetensors"}}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("model-00001-of-00001.safetensors"),
-            vec![0u8; 2048],
-        )
-        .unwrap();
-
-        let err_before = check_asr_model_dir(&dir);
-        assert!(err_before.is_ok(), "{err_before:?}");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn check_asr_model_dir_names_missing_shard() {
-        let dir = std::env::temp_dir().join(format!("oneasr_missing_shard_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("config.json"), b"{}").unwrap();
-        std::fs::write(dir.join("tokenizer.json"), b"{}").unwrap();
-        std::fs::write(
-            dir.join("model.safetensors.index.json"),
-            br#"{"weight_map":{"t":"model-00001-of-00001.safetensors"}}"#,
-        )
-        .unwrap();
-
-        let err = i18n::with_ui_lang(UiLang::Zh, || {
-            check_asr_model_dir(&dir).unwrap_err().to_string()
-        });
-        assert!(err.contains("model-00001-of-00001.safetensors"), "{err}");
-        assert!(err.contains("不完整"), "{err}");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn asr_and_aligner_ready_caches_do_not_alias() {
-        let dir = std::env::temp_dir().join(format!("oneasr_role_cache_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("config.json"), b"{}").unwrap();
-        std::fs::write(dir.join("tokenizer.json"), vec![0u8; 2048]).unwrap();
-        std::fs::write(dir.join("model.safetensors"), vec![0u8; 2048]).unwrap();
-
-        assert!(check_asr_model_dir(&dir).is_ok());
-        let err = check_aligner_model_dir(&dir).unwrap_err().to_string();
-        assert!(err.contains("tokenizer_config.json"), "{err}");
-
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

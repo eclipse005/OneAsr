@@ -12,4 +12,3 @@ mod tests;
 
 pub use backend::{gpu_report, vulkan_adapter_count};
 pub use provider::{LocalEngineProvider, ResidentFingerprint, ResidentProvider};
-pub use sensevoice::REQUIRED_FILES as SENSEVOICE_REQUIRED_FILES;

@@ -52,19 +52,14 @@ fn write_master_wav(path: &Path, seconds: f32) {
 
 fn install_fake_models(root: &Path) -> (PathBuf, PathBuf) {
     let models = root.join("models");
-    let asr = models.join("asr-test");
-    let align = models.join("align-test");
-    for dir in [&asr, &align] {
-        std::fs::create_dir_all(dir).expect("create model dir");
-    }
-    let blob = vec![0u8; 4096];
-    std::fs::write(asr.join("config.json"), &blob).unwrap();
-    std::fs::write(asr.join("tokenizer.json"), &blob).unwrap();
-    std::fs::write(asr.join("model.safetensors"), &blob).unwrap();
-    std::fs::write(align.join("config.json"), &blob).unwrap();
-    std::fs::write(align.join("tokenizer.json"), &blob).unwrap();
-    std::fs::write(align.join("tokenizer_config.json"), &blob).unwrap();
-    std::fs::write(align.join("model.safetensors"), &blob).unwrap();
+    let asr = oneasr_core::model::testing::install_catalog_dir(
+        oneasr_core::ModelId::Qwen3Asr06B,
+        &models,
+    );
+    let align = oneasr_core::model::testing::install_catalog_dir(
+        oneasr_core::ModelId::QwenAlignUltra,
+        &models,
+    );
     (asr, align)
 }
 
@@ -78,6 +73,10 @@ impl Run {
     fn new(label: &str, _with_demucs: bool) -> Self {
         let app_root = scratch_root(label);
         let (asr, align) = install_fake_models(&app_root);
+        let ctc = oneasr_core::model::testing::install_catalog_dir(
+            oneasr_core::ModelId::OmniAsrCtc300M,
+            &app_root.join("models"),
+        );
         let input = app_root.join("sample.wav");
         write_master_wav(&input, 4.0);
 
@@ -91,8 +90,9 @@ impl Run {
         };
         // 目录记进「每模型一张表」：管线与预检读的是表，不是运行期缓存。
         settings.set_model_dir(oneasr_core::ModelId::Qwen3Asr06B, asr);
-        settings.set_model_dir(oneasr_core::ModelId::QwenAlignUltra, align.clone());
-        settings.set_model_dir(oneasr_core::ModelId::OmniAsrCtc300M, align);
+        settings.set_model_dir(oneasr_core::ModelId::QwenAlignUltra, align);
+        // 文稿对齐固定 CTC，得给它一个自己的目录。
+        settings.set_model_dir(oneasr_core::ModelId::OmniAsrCtc300M, ctc);
         Self {
             settings,
             input,
@@ -692,12 +692,10 @@ fn a_scratch_root_is_removed_even_when_the_test_panics() {
 }
 
 fn install_fake_sensevoice(root: &Path) -> PathBuf {
-    let dir = root.join("models").join("sensevoice-fake");
-    std::fs::create_dir_all(&dir).unwrap();
-    for name in oneasr_core::engine::local::SENSEVOICE_REQUIRED_FILES {
-        std::fs::write(dir.join(name), vec![0u8; 4096]).unwrap();
-    }
-    dir
+    oneasr_core::model::testing::install_catalog_dir(
+        oneasr_core::ModelId::SenseVoiceSmall,
+        &root.join("models"),
+    )
 }
 
 #[test]
@@ -947,10 +945,10 @@ fn missing_sensevoice_dir(app_root: &Path) -> std::path::PathBuf {
 }
 
 fn install_fake_fluid_asr(root: &Path) -> PathBuf {
-    let dir = root.join("models").join("fluid-fake");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("fluid-speech-pro.nemo"), vec![0u8; 4096]).unwrap();
-    dir
+    oneasr_core::model::testing::install_catalog_dir(
+        oneasr_core::ModelId::FluidSpeechPro,
+        &root.join("models"),
+    )
 }
 
 fn english_tokens() -> Vec<AlignedToken> {

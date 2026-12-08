@@ -8,13 +8,6 @@ use crate::engine::{AsrEngine, EngineError, RoughAsr, StopReason, TranscribeRequ
 
 const SAMPLES_PER_MS: f64 = 16.0;
 
-pub const REQUIRED_FILES: [&str; 4] = [
-    "model.pt",
-    "chn_jpn_yue_eng_ko_spectok.bpe.model",
-    "tokens.json",
-    "am.mvn",
-];
-
 pub(super) struct SenseVoiceRoughAdapter {
     inner: Model,
 }

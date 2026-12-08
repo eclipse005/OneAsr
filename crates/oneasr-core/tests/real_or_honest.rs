@@ -1,8 +1,4 @@
-use std::path::PathBuf;
-
-use oneasr_core::{
-    Settings, check_aligner_model_dir, check_asr_model_dir, check_sensevoice_model_dir,
-};
+use oneasr_core::{ModelId, Settings, check_hotword_model_dir, check_model_dir};
 
 #[test]
 fn default_settings_have_distinct_asr_and_aligner_dirs() {
@@ -14,8 +10,8 @@ fn default_settings_have_distinct_asr_and_aligner_dirs() {
 
 #[test]
 fn check_dirs_honest_on_missing() {
-    let missing = PathBuf::from(r"D:\__oneasr_no_such_model__");
-    assert!(check_asr_model_dir(&missing).is_err());
-    assert!(check_aligner_model_dir(&missing).is_err());
-    assert!(check_sensevoice_model_dir(&missing).is_err());
+    let missing = std::env::temp_dir().join("__oneasr_no_such_model__");
+    assert!(check_model_dir(ModelId::Qwen3Asr06B, &missing).is_err());
+    assert!(check_model_dir(ModelId::QwenAlignUltra, &missing).is_err());
+    assert!(check_hotword_model_dir(&missing).is_err());
 }

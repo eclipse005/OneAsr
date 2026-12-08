@@ -121,9 +121,8 @@ impl DownloadState {
 pub(crate) fn model_ready_in(settings: &Settings, id: ModelId) -> bool {
     let dir = settings.model_dir(id);
     match id.kind() {
-        ModelKind::Asr => oneasr_core::asr::check_asr_model_dir(&dir).is_ok(),
-        ModelKind::Align => oneasr_core::asr::check_aligner_model_dir(&dir).is_ok(),
-        ModelKind::Hotword => oneasr_core::asr::check_sensevoice_model_dir(&dir).is_ok(),
+        ModelKind::Hotword => oneasr_core::check_hotword_model_dir(&dir).is_ok(),
+        _ => oneasr_core::check_model_dir(id, &dir).is_ok(),
     }
 }
 
@@ -196,7 +195,7 @@ impl OneAsrApp {
         let lang = oneasr_core::i18n::ui_lang();
         let asr_id = s.selected_asr_id();
         let align_id = s.timeline_aligner();
-        let asr_err = oneasr_core::asr::check_asr_model_dir(&s.asr_model_dir).err();
+        let asr_err = oneasr_core::check_model_dir(asr_id, &s.asr_model_dir).err();
         let wants_timed =
             oneasr_core::settings::timed_output_selected(s.output_srt, s.output_vtt, s.output_ass);
         let needs_aligner = s.needs_external_aligner(None);
@@ -209,7 +208,7 @@ impl OneAsrApp {
                 reason: asr_err.as_ref().map(|e| e.to_string()),
             }
         } else if needs_aligner {
-            let align_err = oneasr_core::asr::check_aligner_model_dir(&s.aligner_model_dir).err();
+            let align_err = oneasr_core::check_model_dir(align_id, &s.aligner_model_dir).err();
             EngineStatus {
                 label: align_id.label(lang).to_owned(),
                 ready: align_err.is_none(),
@@ -236,7 +235,7 @@ impl OneAsrApp {
     }
 
     pub fn sensevoice_status(&self) -> EngineStatus {
-        let err = oneasr_core::asr::check_sensevoice_model_dir(
+        let err = oneasr_core::check_hotword_model_dir(
             &self.settings.current().resolved_sensevoice_model_dir(),
         )
         .err();
