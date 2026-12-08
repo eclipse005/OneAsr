@@ -21,13 +21,14 @@
 <p>
   <a href="#download">Download</a> ·
   <a href="#quick-start">Quick Start</a> ·
-  <a href="#screenshots">Screenshots</a> ·
   <a href="#models--selection">Models</a> ·
   <a href="#cli">CLI</a> ·
   <a href="https://github.com/eclipse005/OneAsr/releases">Releases</a>
 </p>
 
 <p><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
+
+<img src="docs/images/en/preview.gif" alt="OneAsr Desktop App" width="720" />
 
 </div>
 
@@ -60,43 +61,6 @@ Current release: **[v2.0.0](https://github.com/eclipse005/OneAsr/releases/tag/v2
 3. **Transcribe**: choose the source language, drop in your audio/video files, and click **Start**.
 4. **Collect subtitles**: grab the generated `.srt` next to your media file (or in your configured output folder).
 5. **Match an existing script** *(optional)*: select your verified `.txt` / `.srt` alongside the media and click **Start** — recognition is skipped and lines are aligned directly to `video.aligned.srt` (enable SRT or ASS in Settings first).
-
-## Screenshots
-
-Six of the eight built-in views at default window size:
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/images/en/queue.png" alt="Queue view" /><br />
-      <sub><b>Queue</b> — Batch files, live status, and active task panel</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/images/en/subtitles.png" alt="Subtitles view" /><br />
-      <sub><b>Subtitles</b> — Line-by-line review, matching, and export</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/images/en/hotwords.png" alt="Hotwords view" /><br />
-      <sub><b>Hotwords</b> — Reusable term groups for custom vocabulary</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/images/en/stats.png" alt="Statistics view" /><br />
-      <sub><b>Statistics</b> — Totals, KPIs, yearly heatmap, and 30-day trend</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/images/en/models.png" alt="Models view" /><br />
-      <sub><b>Models</b> — One-click downloads with resume and engine status</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/images/en/settings.png" alt="Settings view" /><br />
-      <sub><b>Settings</b> — General, output formats, inference, and system</sub>
-    </td>
-  </tr>
-</table>
 
 ## Features
 
