@@ -248,18 +248,12 @@ pub(crate) struct OneAsrApp {
     rx: Receiver<Msg>,
 }
 
-/// Schedule process exit after the current platform callback stack unwinds.
+/// 等当前这次点击/对话框回调退栈后再退出。
 ///
-/// Linux/X11 invokes `should_close` while still holding the window `callbacks`
-/// RefCell. A synchronous `cx.quit()` re-enters that borrow and panics
-/// (`RefCell already borrowed`). Windows/macOS `Platform::quit` is already
-/// asynchronous; Wayland drops state before `should_close`. Foreground-spawn
-/// the quit so Linux matches the other platforms (same idea as 891d546).
+/// 在确认框按钮的 `on_click` 里直接 `quit`，对话框实体还在调用栈上，
+/// Windows 上进程退出会落到 `0xc0000409`。`defer` 让这次回调先返回。
 pub(crate) fn schedule_quit(cx: &mut Context<OneAsrApp>) {
-    cx.spawn(async move |_this, cx| {
-        cx.update(|cx| cx.quit());
-    })
-    .detach();
+    cx.defer(|cx| cx.quit());
 }
 
 pub(crate) fn open_confirm_dialog(
@@ -310,15 +304,21 @@ pub(crate) fn open_confirm_dialog(
             alert.close_button(true).footer(
                 DialogFooter::new()
                     .child(discard.on_click(move |_, window, cx| {
-                        let _ = discard_app.update(cx, |this, cx| this.quit_discard(cx));
-                        window.close_dialog(cx);
+                        let app = discard_app.clone();
+                        window.defer(cx, move |window, cx| {
+                            let _ = app.update(cx, |this, cx| this.quit_discard(cx));
+                            window.close_dialog(cx);
+                        });
                     }))
                     .child(commit.on_click(move |_, window, cx| {
+                        let app = commit_app.clone();
                         let kind = commit_kind.clone();
-                        let _ = commit_app.update(cx, |this, cx| {
-                            this.apply_confirm(window, cx, kind);
+                        window.defer(cx, move |window, cx| {
+                            let _ = app.update(cx, |this, cx| {
+                                this.apply_confirm(window, cx, kind);
+                            });
+                            window.close_dialog(cx);
                         });
-                        window.close_dialog(cx);
                     })),
             )
         } else {

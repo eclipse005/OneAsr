@@ -3834,6 +3834,13 @@ mod tests {
                     .is_none(),
                 "目录没改过就不该有「恢复默认目录」"
             );
+            assert!(
+                window
+                    .within("popup-menu")
+                    .try_find_by_label(t(L::MODELS_ACT_DOWNLOAD))
+                    .is_none(),
+                "下载按钮已经在卡片上，菜单里不应再有一条下载"
+            );
             window.within("popup-menu").press("escape", cx);
         })
         .expect("inspect the card menu");

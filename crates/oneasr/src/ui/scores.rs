@@ -13,7 +13,7 @@ use oneasr_core::i18n::Str;
 const STAR_FILL: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="currentColor" d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/></svg>"#;
 
 const STAR: f32 = 12.0;
-const BAR_H: f32 = 5.0;
+const MARKS: usize = 10;
 
 pub(crate) struct Rated {
     pub accuracy: &'static [(Str, u8)],
@@ -98,23 +98,26 @@ pub(crate) fn tip(id: ModelId) -> String {
         t(L::MODELS_SCORE_SPEED),
         score_tenths(score.speed)
     ));
-    parts.push(t(L::MODELS_SCORE_BAND).to_owned());
     parts.join(" · ")
 }
 
-/// 卡片上的条只拉开 3 到 5 这一段：3 分是空条，5 分顶满。
-pub(crate) fn band_fill(tenths: u8) -> f32 {
-    let tenths = tenths.clamp(30, 50);
-    (f32::from(tenths) - 30.0) / 20.0
+/// 0–5 分用 10 格，每一格正好 0.5，不画半格。
+pub(crate) fn lit_marks(tenths: u8) -> usize {
+    usize::from(tenths.min(50) / 5)
 }
 
-pub(crate) fn meter(id: ModelId, ink: &Ink) -> impl IntoElement {
+pub(crate) fn meter(id: ModelId, ink: &Ink, side_by_side: bool) -> impl IntoElement {
     let score = rated(id);
     let primary = score
         .as_ref()
         .and_then(|score| score.accuracy.first().map(|(_, value)| *value))
         .unwrap_or(0);
     let speed = score.as_ref().map(|score| score.speed).unwrap_or(0);
+    let accuracy_label = if score.as_ref().is_some_and(|score| score.timing) {
+        t(L::MODELS_SCORE_TIMING)
+    } else {
+        t(L::MODELS_SCORE_ACCURACY)
+    };
     let text = tip(id);
     let info_ink = *ink;
     HoverCard::new(ElementId::Name(
@@ -126,10 +129,15 @@ pub(crate) fn meter(id: ModelId, ink: &Ink) -> impl IntoElement {
         div()
             .w_full()
             .flex()
-            .flex_col()
-            .gap(px(space::S1))
-            .child(bar(IconName::Crosshair, primary, ink))
-            .child(bar(IconName::Gauge, speed, ink)),
+            .when(side_by_side, |this| this.flex_row().gap(px(space::S4)))
+            .when(!side_by_side, |this| this.flex_col().gap(px(space::S1)))
+            .child(ruler_row(accuracy_label, primary, ink, side_by_side))
+            .child(ruler_row(
+                t(L::MODELS_SCORE_SPEED),
+                speed,
+                ink,
+                side_by_side,
+            )),
     )
     .content(move |_, _, _| {
         div()
@@ -163,39 +171,47 @@ pub(crate) fn star_block(id: ModelId, ink: &Ink) -> Div {
     block.child(star_line(t(L::MODELS_SCORE_SPEED), score.speed, None, ink))
 }
 
-fn bar(icon: IconName, tenths: u8, ink: &Ink) -> Div {
-    let fill = band_fill(tenths);
+fn ruler_row(label: &str, tenths: u8, ink: &Ink, share: bool) -> Div {
+    let lit = lit_marks(tenths);
     div()
-        .w_full()
+        .when(share, |this| this.flex_1().min_w_0())
+        .when(!share, |this| this.w_full())
         .flex()
         .items_center()
         .gap(px(space::S2))
         .child(
-            Icon::new(icon)
-                .size(px(12.0))
+            div()
+                .w(px(72.0))
+                .flex_shrink_0()
+                .text_size(px(fs::META))
                 .text_color(ink.faint)
-                .flex_shrink_0(),
+                .child(label.to_owned()),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .flex()
+                .items_end()
+                .gap(px(2.0))
+                .children((0..MARKS).map(|i| {
+                    div()
+                        .w(px(2.0))
+                        .h(px(10.0))
+                        .rounded(px(1.0))
+                        .bg(if i < lit { ink.fg } else { ink.border })
+                })),
         )
         .child(
             div()
-                .flex_1()
-                .h(px(BAR_H))
-                .rounded(px(radius_pill()))
-                .bg(ink.border)
-                .when(fill > 0.0, |this| {
-                    this.child(
-                        div()
-                            .h_full()
-                            .w(relative(fill))
-                            .rounded(px(radius_pill()))
-                            .bg(ink.fg),
-                    )
-                }),
+                .w(px(28.0))
+                .flex_shrink_0()
+                .flex()
+                .justify_end()
+                .text_size(px(fs::META))
+                .text_color(ink.fg)
+                .font_features(crate::design::tabular())
+                .child(score_tenths(tenths)),
         )
-}
-
-fn radius_pill() -> f32 {
-    crate::design::tokens::radius::PILL
 }
 
 fn star_line(label: &str, tenths: u8, note: Option<&str>, ink: &Ink) -> Div {
@@ -263,16 +279,16 @@ fn star(fill: u8, ink: &Ink) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{band_fill, cells};
+    use super::{cells, lit_marks};
 
     #[test]
-    fn bars_stretch_the_top_of_the_scale() {
-        assert_eq!(band_fill(30), 0.0);
-        assert_eq!(band_fill(35), 0.25);
-        assert_eq!(band_fill(40), 0.5);
-        assert_eq!(band_fill(45), 0.75);
-        assert_eq!(band_fill(50), 1.0);
-        assert_eq!(band_fill(20), 0.0, "低于 3 分的条保持空");
+    fn each_mark_is_half_a_point_on_the_full_scale() {
+        assert_eq!(lit_marks(0), 0);
+        assert_eq!(lit_marks(35), 7);
+        assert_eq!(lit_marks(40), 8);
+        assert_eq!(lit_marks(45), 9);
+        assert_eq!(lit_marks(50), 10);
+        assert_eq!(lit_marks(60), 10);
     }
 
     #[test]

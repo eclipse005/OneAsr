@@ -352,15 +352,7 @@ fn model_select_card(
     let (state_text, state_fg) = status_display(percent, status, ink);
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(effective));
     let missing = status == ModelDirStatus::Absent && percent.is_none();
-    let card_menu = model_card_menu_spec(
-        app,
-        effective,
-        status,
-        percent.is_some(),
-        selected,
-        true,
-        cx,
-    );
+    let card_menu = model_card_menu_spec(app, effective, selected, true, cx);
     let context_menu = card_menu.clone();
     div()
         .id(ElementId::Name(
@@ -429,7 +421,7 @@ fn model_select_card(
                         ))
                         .child(status_pill(state_text, state_fg)),
                 )
-                .child(crate::ui::scores::meter(card_id, ink))
+                .child(crate::ui::scores::meter(card_id, ink, false))
                 .child(facts)
                 .children(extra)
                 .when_some(percent, |this, pct| {
@@ -642,7 +634,7 @@ fn install_strip(
     let status = oneasr_core::asr::model_dir_status(id, &dir);
     let (state_text, state_fg) = status_display(percent, status, ink);
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(id));
-    let card_menu = model_card_menu_spec(app, id, status, percent.is_some(), false, false, cx);
+    let card_menu = model_card_menu_spec(app, id, false, false, cx);
     let context_menu = card_menu.clone();
 
     div()
@@ -704,7 +696,9 @@ fn install_strip(
                         )),
                 ),
         )
-        .when(scored, |this| this.child(crate::ui::scores::meter(id, ink)))
+        .when(scored, |this| {
+            this.child(crate::ui::scores::meter(id, ink, true))
+        })
         .when_some(percent, |this, pct| {
             this.child(
                 Progress::new(ElementId::Name(
@@ -793,12 +787,8 @@ fn status_pill(text: String, fg: Hsla) -> Div {
 struct ModelCardMenuSpec {
     can_default: bool,
     active: bool,
-    downloadable: bool,
-    downloading: bool,
     can_reset: bool,
     set_default: crate::ui::MenuHandler,
-    download: crate::ui::MenuHandler,
-    cancel: crate::ui::MenuHandler,
     open: crate::ui::MenuHandler,
     pick: crate::ui::MenuHandler,
     reset: crate::ui::MenuHandler,
@@ -807,20 +797,12 @@ struct ModelCardMenuSpec {
 fn model_card_menu_spec(
     app: &OneAsrApp,
     id: ModelId,
-    status: ModelDirStatus,
-    downloading: bool,
     active: bool,
     can_default: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> Rc<ModelCardMenuSpec> {
     let set_default = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
         this.set_default_model(id, cx);
-    }));
-    let download = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        this.download_model_id(id, cx);
-    }));
-    let cancel = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        this.cancel_download_id(id, cx);
     }));
     let open = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
         this.open_model_dir(id, cx);
@@ -834,12 +816,8 @@ fn model_card_menu_spec(
     Rc::new(ModelCardMenuSpec {
         can_default,
         active,
-        downloadable: !downloading && status != ModelDirStatus::Ready,
-        downloading,
         can_reset: app.settings().model_dir_is_custom(id),
         set_default,
-        download,
-        cancel,
         open,
         pick,
         reset,
@@ -861,21 +839,6 @@ fn model_card_menu_items(
                 .checked(spec.active)
                 .disabled(spec.active)
                 .on_click(move |e, w, cx| (*set_default)(e, w, cx)),
-        );
-    }
-    if spec.downloading {
-        let cancel = spec.cancel.clone();
-        menu = menu.item(
-            PopupMenuItem::new(t(L::S_MODEL_CANCEL))
-                .icon(IconName::X)
-                .on_click(move |e, w, cx| (*cancel)(e, w, cx)),
-        );
-    } else if spec.downloadable {
-        let download = spec.download.clone();
-        menu = menu.item(
-            PopupMenuItem::new(t(L::MODELS_ACT_DOWNLOAD))
-                .icon(IconName::Download)
-                .on_click(move |e, w, cx| (*download)(e, w, cx)),
         );
     }
     let open = spec.open.clone();

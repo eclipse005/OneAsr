@@ -204,7 +204,9 @@ impl Drop for RunnerState {
     fn drop(&mut self) {
         self.session.request_cancel();
         if let Some(worker) = self.worker.take() {
-            worker.shutdown(Duration::from_millis(500));
+            // 常驻模型卸显存经常超过 500ms。到点就丢线程的话，进程退出会把还在
+            // GPU 里的工作线程掐掉，Windows 报 0xc0000409。这里等到卸完或 15 秒。
+            worker.shutdown(Duration::from_secs(15));
         }
     }
 }

@@ -424,7 +424,6 @@ pub mod L {
     pub const MODELS_SCORE_ACCURACY: Str = Str::new("精度", "Accuracy");
     pub const MODELS_SCORE_TIMING: Str = Str::new("时间精度", "Timing");
     pub const MODELS_SCORE_SPEED: Str = Str::new("速度", "Speed");
-    pub const MODELS_SCORE_BAND: Str = Str::new("条形只比较 3 到 5", "Bars compare 3 to 5");
     pub const MODELS_SCORE_ZH: Str = Str::new("中文", "Chinese");
     pub const MODELS_SCORE_EN: Str = Str::new("英文", "English");
     pub const MODELS_SCORE_EU: Str = Str::new("欧洲语言", "European");
