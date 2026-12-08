@@ -67,29 +67,43 @@
 - **文稿匹配**：已有校对好的文稿？挂上去直接跳过识别，每一行都有真实时间轴
 - **ASS 卡拉OK输出**：中日韩逐字（空格语言逐词）各带时间戳，播放器可做逐字高亮
 - **本地打轴**：两种时间轴模型都在本机跑，不依赖云端
-- **两个时间轴模型可选**：Qwen（默认，词级）与 CTC（帧同步），在设置里随时切换
-- **按模型动态筛选语言（29 种语言 + 自动检测）**：Qwen3-ASR 支持 11 种语言（中文普通话、English、粤语、日本語、한국어、Français、Deutsch、Italiano、Español、Português、Русский）；**Fluid Speech Pro** 支持 25 种欧洲语言与自动语种检测。界面语言菜单会随当前模型组合动态更新
-- **双家族 ASR**：Qwen3-ASR（`0.6B` / `1.7B`，提供 FP16 与 int8）与 **Fluid Speech Pro**（25 种欧洲语言，自带词级时间轴，可选精简口语 Clean 模式）
-- **输出可选**：SRT / ASS / TXT 任意组合，默认与视频同目录
-- **仅转录**：只勾 TXT、不勾 SRT / ASS 时，任务转到转写为止——一行一句、按句末标点断句；完全不需要时间轴模型
+- **两个时间轴模型可选**：Qwen（默认，词级，11 语）与 CTC（帧同步，1600+ 语），在「模型」页随时切换
+- **按模型动态筛选语言**：Qwen3-ASR 覆盖 30 种语言（中文、粤语、英、日、韩、法、德、西、葡、俄…），能自己判断语种；默认的 Qwen 时间轴模型只覆盖其中 11 种，配 CTC 或只出 TXT 时 30 种全可用。**Fluid Speech Pro** 覆盖 25 种欧洲语言。菜单只列当前模型组合真能跑的，并支持「自动检测」
+- **三个转写模型家族**：Qwen3-ASR（`0.6B` / `1.7B`）、**Fluid Speech Pro**（25 种欧洲语言，内置词级时间轴，可选精简口语 Clean 模式）、SenseVoice（中英日韩粤轻量转写）
+- **输出可选**：SRT / ASS / VTT / TXT 任意组合，JSON 时间轴可选；默认与视频同目录
+- **仅转录**：只勾 TXT、不勾 SRT / ASS / VTT 时，任务转到转写为止——一行一句、按句末标点断句；完全不需要时间轴模型
 - **简繁可选**：原文 / 简体 / 繁体（仅中文、粤语生效，不影响时间轴）
 - **热词（可选）**：把总被听错的词（人名、品牌、术语）放进词表，转写就按你写的出；适用于 Qwen3-ASR 中文任务（热词模型另下，约 940 MB）
 - **GPU 加速**：NVIDIA / AMD / Intel / Mac M 芯片；无独显自动走 CPU
 
-## 模型与体积
+## 模型与选型
 
-安装包**不含**权重，首次在设置里从 ModelScope 下载（可断点续传）：
+安装包**不含**权重。首次在「模型」页（或首启向导）下载，源站是 ModelScope、支持断点续传。模型名指向**原始开源项目**（Fluid Speech Pro 没有开源仓库，指向它的模型卡）。
 
-| 组件 | 约体积 | 说明 |
-|------|--------|------|
-| Qwen3-ASR-0.6B-hf | ~1.6 GB | 中文与常规默认推荐（可选 int8） |
-| Qwen3-ASR-1.7B-hf | ~4.1 GB | 更高精度（可选 int8） |
-| fluid-speech-pro（`fluid-speech-pro.nemo`） | ~2.45 GB | 25 种欧洲语言 · 自带词级时间轴 · 可选 Clean 模式（CC BY 4.0） |
-| omniASR-CTC-300M-v2-hf | ~1.3 GB | 可选 —— 文稿匹配固定用它 |
-| Qwen3-ForcedAligner-Ultra | ~1.8 GB | 默认外挂时间轴模型 —— 按需下载 |
-| SenseVoiceSmall（热词模型） | ~940 MB | 可选 —— Qwen3-ASR 用热词时才需要 |
+**转写模型**
 
-常用组合约 3.5～6.0 GB。仅下模型需要联网，转写过程可离线。
+| 模型 | 大小 | 语言 | 准确度 | 速度 | 推荐场景 |
+|------|------|------|--------|------|----------|
+| [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | 中、粤、英、日、韩、法、德、西、葡、俄等 30 种 | 中文 ★★★★⯪ · 英文 ★★★★ | ★★★★ | 中文 / 粤语日常与批量；4 GB 显存够用 |
+| [Qwen3-ASR 1.7B](https://github.com/QwenLM/Qwen3-ASR) | 4.1 GB | 同上 | 中文 ★★★★★ · 英文 ★★★★⯪ | ★★★⯪ | 中文长音频、方言、嘈杂环境；6 GB+ 显存 |
+| [Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | 英、法、德、西、意、葡、俄、荷等 25 种欧洲语言 | 英文 / 欧洲语 ★★★★★ | ★★★★★ | 法德西意葡荷等欧洲语；要最快出字幕 |
+| [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) | 940 MB | 中、粤、英、日、韩（5 种） | 中文 ★★★★ · 英文 ★★★ | ★★★★⯪ | 轻量转写、CPU 或小显存；Qwen 中文热词的粗转 |
+
+**时间轴模型**
+
+| 模型 | 大小 | 语言 | 打轴准确度 | 速度 | 推荐场景 |
+|------|------|------|------------|------|----------|
+| [Qwen3-ForcedAligner-Ultra](https://github.com/QwenLM/Qwen3-ASR) | 1.8 GB | 中、粤、英、日、韩、法、德、西、葡、俄、意（11 种） | ★★★★★ | ★★★★ | 常规 SRT / ASS / VTT（默认） |
+| [omniASR-CTC-300M-v2](https://github.com/facebookresearch/omnilingual-asr) | 1.3 GB | 1600+ 种（中、英等） | ★★★★ | ★★★★★ | 文稿匹配（必装）；长文稿整段打轴 |
+
+星级（★★★★⯪ = 4.5 星，⯪ 是半颗）只表示**本应用内各模型的相对档位**，依据如下（都是官方公开数据，可直接核对）：
+
+- **英文准确度**：Open ASR Leaderboard 平均 WER，同榜可比 —— Fluid Speech Pro 6.06（开源第 2）、Qwen3-ASR 1.7B 6.15；SenseVoice 明显偏弱（LibriSpeech-other 7.18，Whisper-Large-v3 3.50）
+- **中文准确度**：官方 WenetSpeech 测试集 CER —— Qwen3-ASR 0.6B 5.97 / 1.7B 4.97（net），SenseVoice-Small 7.84；Qwen 两档都优于 SenseVoice
+- **速度**：Fluid ≈3700× 实时（单卡）；Qwen3-ASR 0.6B 2000× 聚合吞吐（128 并发，TTFT 92 ms）；SenseVoice-Small 70 ms / 10 s 音频（RTF 0.007）；omniASR-CTC RTF 0.001 ≈ 96×。本应用是 wgpu 单条推理，绝对值会低于这些数字；Qwen 只公布聚合吞吐，单条更慢
+- **打轴准确度**：Qwen3-ForcedAligner 平均 AAS 42.9 ms（Monotonic-Aligner / NFA / WhisperX 为 129～161 ms）；Meta 没有公开 CTC 的打轴指标，所以文稿匹配固定用它。两家都没公布打轴速度，表里那两个星按结构给（NAR 逐块 / 帧同步一次算完）
+
+常用组合约 3.5～6.0 GB（0.6B + 时间轴模型约 3.4 GB，1.7B + 时间轴模型约 5.9 GB）。仅下载模型需要联网，转写过程可离线。许可见下方「许可」一节。
 
 ## CLI 命令行
 
@@ -125,7 +139,7 @@ oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --out
 ## 许可
 
 - 本项目代码：**MIT**
-- 模型权重与协议以 [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR)、[Fluid Speech Pro](https://modelscope.cn/models/FluidVoice-Labs/fluid-speech-pro/files)（**CC BY 4.0**）及对应托管方为准
+- 模型权重的许可逐个标在上面的「模型与选型」表里：Qwen3-ASR / Qwen3-ForcedAligner / Omnilingual ASR 为 **Apache-2.0**，Fluid Speech Pro 为 **CC BY 4.0**，SenseVoice 为 FunAudioLLM 模型许可
 - Fluid Speech Pro 署名（CC BY 4.0）：*Fluid Speech Pro by FluidVoice. Built on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra.*
 - 引擎：[qwen3-asr-wgpu](https://github.com/eclipse005/qwen3-asr-wgpu) · [fluid-speech-pro-wgpu](https://github.com/eclipse005/fluid-speech-pro-wgpu) · [ctc-forced-aligner-wgpu](https://github.com/eclipse005/ctc-forced-aligner-wgpu) · [qwen3-aligner-wgpu](https://github.com/eclipse005/qwen3-aligner-wgpu)
 

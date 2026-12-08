@@ -67,29 +67,43 @@ Six of the eight screens, at the default window size:
 - **Transcript matching**: already have a verified script? Attach it and recognition is skipped — your lines keep their wording and get real timestamps
 - **ASS karaoke output**: CJK characters (words in spaced languages) each carry their own timing for player highlighting
 - **Local alignment**: both aligners run on your machine; no cloud dependency
-- **Two aligners, your pick**: Qwen (default, word-level) or CTC (frame-synchronous) — switchable in Settings
-- **Model-aware languages (29 languages + auto-detect)**: Qwen3-ASR supports 11 languages (中文普通话, English, 粤语, 日本語, 한국어, Français, Deutsch, Italiano, Español, Português, Русский); **Fluid Speech Pro** supports 25 European languages plus automatic language detection. Language menus dynamically show what the active model stack supports
-- **Two ASR families**: Qwen3-ASR (`0.6B` / `1.7B`, FP16 & int8) and **Fluid Speech Pro** (25 European languages, built-in word timestamps, optional Clean speech mode)
-- **Output options**: SRT / ASS / TXT, in any combination; saved next to the video by default
-- **Transcribe only**: tick TXT alone (no SRT / ASS) and the task stops at transcription — one sentence per line, cut on sentence punctuation; an aligner model is not needed at all
+- **Two aligners, your pick**: Qwen (default, word-level, 11 languages) or CTC (frame-synchronous, 1,600+ languages) — switchable on the Models screen
+- **Model-aware languages**: Qwen3-ASR covers 30 languages (Chinese, Cantonese, English, Japanese, Korean, French, German, Spanish, Portuguese, Russian …) and identifies the language itself; the default Qwen aligner covers 11 of them, so pair it with CTC (or TXT-only output) to use all 30. **Fluid Speech Pro** covers 25 European languages. Menus only list what the active stack really supports, and Auto-detect is available
+- **Three ASR families**: Qwen3-ASR (`0.6B` / `1.7B`), **Fluid Speech Pro** (25 European languages, built-in word timestamps, optional Clean speech mode) and SenseVoice (lightweight zh / en / ja / ko / yue)
+- **Output options**: SRT / ASS / VTT / TXT in any combination, plus an optional JSON timeline; saved next to the video by default
+- **Transcribe only**: tick TXT alone (no SRT / ASS / VTT) and the task stops at transcription — one sentence per line, cut on sentence punctuation; an aligner model is not needed at all
 - **Chinese script choice**: original / Simplified / Traditional (Chinese & Cantonese only; timing is unaffected)
 - **Hotwords (optional)**: put the names and terms the model keeps mishearing in a list and the transcription gets them right; Qwen3-ASR Chinese tasks (separate ~940 MB model download)
 - **GPU acceleration**: NVIDIA / AMD / Intel / Apple Silicon; falls back to CPU automatically when no discrete GPU is present
 
-## Models & sizes
+## Models & selection
 
-The installer ships **no** weights; models download from ModelScope on first use (resumable):
+The installer ships **no** weights. Download them from the Models screen (or the first-run setup); the app pulls them from ModelScope and resumes interrupted downloads. Model names link to the **original open-source project** (Fluid Speech Pro has no repo, so it links to its model card).
 
-| Component | Approx. size | Notes |
-|------|--------|------|
-| Qwen3-ASR-0.6B-hf | ~1.6 GB | Default recommendation for CJK / general (int8 available) |
-| Qwen3-ASR-1.7B-hf | ~4.1 GB | Higher accuracy (int8 available) |
-| fluid-speech-pro (`fluid-speech-pro.nemo`) | ~2.45 GB | 25 European languages · built-in word timing · optional Clean mode (CC BY 4.0) |
-| omniASR-CTC-300M-v2-hf | ~1.3 GB | Optional — transcript matching always uses it |
-| Qwen3-ForcedAligner-Ultra | ~1.8 GB | Default external aligner — downloaded when needed |
-| SenseVoiceSmall (hotword model) | ~940 MB | Optional — only when you use hotwords on Qwen3-ASR |
+**Recognition models**
 
-Common setups total about 3.5–6.0 GB. Only the model download needs network; transcription itself runs offline.
+| Model | Size | Languages | Accuracy | Speed | Best for |
+|------|------|------|--------|------|----------|
+| [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | Chinese, Cantonese, English, Japanese, Korean, French, German, Spanish, Portuguese, Russian + more (30) | Chinese ★★★★⯪ · English ★★★★ | ★★★★ | Everyday Chinese / Cantonese batches; fits 4 GB VRAM |
+| [Qwen3-ASR 1.7B](https://github.com/QwenLM/Qwen3-ASR) | 4.1 GB | Same | Chinese ★★★★★ · English ★★★★⯪ | ★★★⯪ | Long Chinese audio, dialects, noisy rooms; 6 GB+ VRAM |
+| [Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | English, French, German, Spanish, Italian, Portuguese, Russian, Dutch + more (25 European) | English / European ★★★★★ | ★★★★★ | French, German, Spanish, Italian, Portuguese, Dutch…; fastest subtitles |
+| [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) | 940 MB | Chinese, Cantonese, English, Japanese, Korean (5) | Chinese ★★★★ · English ★★★ | ★★★★⯪ | Lightweight runs on CPU or small VRAM; rough pass for Qwen Chinese hotwords |
+
+**Aligners**
+
+| Model | Size | Languages | Timing accuracy | Speed | Best for |
+|------|------|------|------------|------|----------|
+| [Qwen3-ForcedAligner-Ultra](https://github.com/QwenLM/Qwen3-ASR) | 1.8 GB | Chinese, Cantonese, English, Japanese, Korean, French, German, Spanish, Portuguese, Russian, Italian (11) | ★★★★★ | ★★★★ | Regular SRT / ASS / VTT (default) |
+| [omniASR-CTC-300M-v2](https://github.com/facebookresearch/omnilingual-asr) | 1.3 GB | 1,600+ (incl. Chinese, English …) | ★★★★ | ★★★★★ | Transcript matching (required); long scripts in one pass |
+
+Stars (★★★★⯪ = 4.5, ⯪ is a half star) rank the models **inside this app**; every number behind them is public and checkable:
+
+- **English accuracy**: Open ASR Leaderboard average WER, same benchmark for both — Fluid Speech Pro 6.06 (2nd among open models), Qwen3-ASR 1.7B 6.15; SenseVoice is clearly weaker (LibriSpeech-other 7.18 vs Whisper-Large-v3 3.50)
+- **Chinese accuracy**: official WenetSpeech CER — Qwen3-ASR 0.6B 5.97 (net) / 1.7B 4.97, SenseVoice-Small 7.84; both Qwen sizes beat SenseVoice
+- **Speed**: Fluid ≈3,700× real time on one GPU; Qwen3-ASR 0.6B 2,000× aggregate throughput at concurrency 128 (TTFT 92 ms); SenseVoice-Small 70 ms per 10 s of audio (RTF 0.007); omniASR-CTC RTF 0.001 ≈ 96×. This app runs one task at a time on wgpu, so absolute speed is lower; Qwen publishes only aggregate throughput, so single-stream is slower than the headline
+- **Timing accuracy**: Qwen3-ForcedAligner averages 42.9 ms alignment shift (AAS) vs 129–161 ms for Monotonic-Aligner / NFA / WhisperX; Meta publishes no alignment metric for the CTC model, which is why transcript matching always uses it. Neither vendor publishes alignment speed, so those two stars follow the architecture (NAR per chunk vs a single frame-synchronous pass)
+
+Common setups total about 3.5–6.0 GB (0.6B + aligner ≈ 3.4 GB, 1.7B + aligner ≈ 5.9 GB). Only the model download needs network; transcription itself runs offline. Licences are listed under [License](#license).
 
 ## CLI
 
@@ -125,7 +139,7 @@ Announced and discussed at: [LINUX DO](https://linux.do/) · [52pojie](https://w
 ## License
 
 - This project's code: **MIT**
-- Model weights and their terms follow [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR), [Fluid Speech Pro](https://modelscope.cn/models/FluidVoice-Labs/fluid-speech-pro/files) (**CC BY 4.0**), and their hosts
+- Model licences are listed per model in [Models & selection](#models--selection): **Apache-2.0** for Qwen3-ASR / Qwen3-ForcedAligner / Omnilingual ASR, **CC BY 4.0** for Fluid Speech Pro, and the FunAudioLLM model licence for SenseVoice
 - Fluid Speech Pro attribution (CC BY 4.0): *Fluid Speech Pro by FluidVoice. Built on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra.*
 - Engines: [qwen3-asr-wgpu](https://github.com/eclipse005/qwen3-asr-wgpu) · [fluid-speech-pro-wgpu](https://github.com/eclipse005/fluid-speech-pro-wgpu) · [ctc-forced-aligner-wgpu](https://github.com/eclipse005/ctc-forced-aligner-wgpu) · [qwen3-aligner-wgpu](https://github.com/eclipse005/qwen3-aligner-wgpu)
 
