@@ -21,6 +21,7 @@
 <p>
   <a href="#下载安装">下载安装</a> ·
   <a href="#快速上手">快速上手</a> ·
+  <a href="#界面预览">界面预览</a> ·
   <a href="#模型与选型">模型选型</a> ·
   <a href="#cli-命令行">CLI 命令行</a> ·
   <a href="https://github.com/eclipse005/OneAsr/releases">Releases</a>
@@ -28,7 +29,6 @@
 
 <p><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-<img src="docs/images/zh/preview.gif" alt="OneAsr 桌面应用" width="720" />
 
 </div>
 
@@ -61,6 +61,43 @@
 3. **开始转写**：选好源语言 → 拖入音视频文件 → 点击**开始**。
 4. **获取字幕**：在输出目录直接获取同名 `.srt` 字幕。
 5. **已有文稿直接打轴** *(可选)*：添加媒体时一并选中校对好的 `.txt` / `.srt` 再点开始——跳过识别直接对齐，输出 `视频名.aligned.srt`（需先在设置中勾选 SRT 或 ASS）。
+
+## 界面预览
+
+内置八个界面中的六个（默认窗口尺寸）：
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/zh/queue.png" alt="队列界面" /><br />
+      <sub><b>队列</b> — 批量任务列表、状态进度与当前任务面板</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/zh/subtitles.png" alt="字幕界面" /><br />
+      <sub><b>字幕</b> — 逐行匹配预览、校对与多格式导出</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/zh/hotwords.png" alt="热词界面" /><br />
+      <sub><b>热词</b> — 分组管理人名、品牌与专业术语词表</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/zh/stats.png" alt="统计界面" /><br />
+      <sub><b>统计</b> — 处理总量、分组指标、年度热力图与 30 天趋势</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/zh/models.png" alt="模型界面" /><br />
+      <sub><b>模型</b> — 识别与时间轴模型卡片，支持一键下载与断点续传</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/zh/settings.png" alt="设置界面" /><br />
+      <sub><b>设置</b> — 通用、输出格式、推理后端与系统选项</sub>
+    </td>
+  </tr>
+</table>
 
 ## 功能亮点
 
