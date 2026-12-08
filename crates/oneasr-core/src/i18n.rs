@@ -249,13 +249,6 @@ pub fn file_size_mismatch(name: &str, actual: u64, expected: u64) -> String {
     }
 }
 
-pub fn file_too_small(name: &str, len: u64) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("{name}（只有 {len} 字节，没下载完）"),
-        UiLang::En => format!("{name} (only {len} bytes — incomplete download)"),
-    }
-}
-
 pub fn missing_summary(names: &str, total: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{names}… (共 {total} 项)"),

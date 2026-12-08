@@ -94,9 +94,11 @@ fn check_model_dir_as(id: ModelId, role: i18n::Str, dir: &Path) -> Result<(), As
     check_against_catalog(role, dir, id)
 }
 
-/// 小于这个字节数的文件算「没下载完」，不算就位。
-const MIN_FILE_BYTES: u64 = 1024;
-
+/// 只查「注册表登记的文件在不在」，不比大小也不看内容。
+///
+/// 权重允许用户从任何地方下载：下载器是写完 `.part`、验过大小与哈希才改名成正式
+/// 文件名的，所以文件存在就等于下载完整；手工放错或放坏的权重，引擎加载时会自己
+/// 报错。运行期只负责发现「文件根本没放进来」。
 fn check_against_catalog(role: i18n::Str, dir: &Path, id: ModelId) -> Result<(), AsrError> {
     if !dir.is_dir() {
         return Err(AsrError::Other(i18n::model_dir_missing(role, dir)));
@@ -105,16 +107,8 @@ fn check_against_catalog(role: i18n::Str, dir: &Path, id: ModelId) -> Result<(),
     let missing: Vec<String> = definition
         .download_files
         .iter()
-        .filter_map(|file| {
-            let path = dir.join(&file.file_name);
-            match std::fs::metadata(&path) {
-                Ok(meta) if meta.is_file() && meta.len() >= MIN_FILE_BYTES => None,
-                Ok(meta) if meta.is_file() => {
-                    Some(i18n::file_too_small(&file.file_name, meta.len()))
-                }
-                _ => Some(i18n::file_missing(&file.file_name)),
-            }
-        })
+        .filter(|file| !dir.join(&file.file_name).is_file())
+        .map(|file| i18n::file_missing(&file.file_name))
         .collect();
     if missing.is_empty() {
         Ok(())
@@ -166,22 +160,16 @@ mod tests {
     }
 
     #[test]
-    fn a_truncated_weight_names_the_file() {
-        let tmp = TempDir::new("truncated");
+    fn presence_is_the_only_rule() {
+        let tmp = TempDir::new("presence_only");
         let dir = install_catalog_dir(ModelId::FluidSpeechPro, &tmp.0);
-        std::fs::write(dir.join("fluid-speech-pro.nemo"), vec![0u8; 16]).unwrap();
+        // 权重被截成 1 字节也照样通过：内容对不对是引擎加载时的事。
+        std::fs::write(dir.join("fluid-speech-pro.nemo"), b"x").unwrap();
         invalidate_model_check(&dir);
-
-        let err = check_model_dir(ModelId::FluidSpeechPro, &dir).expect_err("没下完的权重必须报错");
-        match err {
-            AsrError::ModelIncomplete { missing, .. } => {
-                assert!(
-                    missing.contains("fluid-speech-pro.nemo"),
-                    "报错要点名缺的是哪个文件：{missing}"
-                );
-            }
-            other => panic!("应当是 ModelIncomplete，实际 {other:?}"),
-        }
+        assert!(
+            check_model_dir(ModelId::FluidSpeechPro, &dir).is_ok(),
+            "校验只看文件在不在"
+        );
     }
 
     #[test]

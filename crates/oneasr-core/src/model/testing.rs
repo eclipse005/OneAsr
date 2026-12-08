@@ -70,13 +70,13 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_file_is_not_a_present_file() {
-        let root = root("empty");
+    fn presence_is_the_only_rule() {
+        let root = root("presence");
         let dir = install_catalog_dir(ModelId::Qwen3Asr06B, &root);
         std::fs::write(dir.join("model.safetensors"), b"").unwrap();
         assert!(
-            crate::asr::check_model_dir(ModelId::Qwen3Asr06B, &dir).is_err(),
-            "0 字节的权重不算就位"
+            crate::asr::check_model_dir(ModelId::Qwen3Asr06B, &dir).is_ok(),
+            "0 字节也算文件在——内容对不对交给引擎加载时判"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
