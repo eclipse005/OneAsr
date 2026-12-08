@@ -387,7 +387,7 @@ fn begin_task_journal(job: &JobSpec) -> Option<crate::crashlog::TaskJournal> {
         "  file: {}\n  kind: {kind}\n  asr_model: {}\n  aligner: {}\n  backend: {}\n  language: {}\n  chunk_target: {}s",
         file_name(job.source()),
         settings.selected_asr_id().as_str(),
-        settings.selected_aligner_id().as_str(),
+        settings.timeline_aligner().as_str(),
         settings.backend,
         settings.language,
         settings.chunk_target_seconds_clamped(),

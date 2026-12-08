@@ -182,7 +182,16 @@ pub trait Aligner {
 
 pub trait EngineProvider {
     fn load_asr(&self) -> Result<Box<dyn AsrEngine>, EngineError>;
-    fn load_aligner(&self) -> Result<Box<dyn Aligner>, EngineError>;
+
+    /// 打轴用的对齐器。用哪个由计划给出——时间轴来源是策略层的决定，
+    /// 引擎层只负责把那个模型加载起来。
+    fn load_aligner(&self, id: crate::model::ModelId) -> Result<Box<dyn Aligner>, EngineError>;
+
+    /// 文稿对齐用的对齐器：固定 CTC。
+    ///
+    /// 与「打轴用哪个对齐器」无关：这条路径喂的是整篇音频，只有 CTC 能吃下。
+    /// 分成两个方法，调用方就不必再靠改全局设置来表达这件事。
+    fn load_transcript_aligner(&self) -> Result<Box<dyn Aligner>, EngineError>;
 
     fn load_rough_asr(&self) -> Result<Box<dyn RoughAsr>, EngineError>;
 }

@@ -193,7 +193,8 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
             settings.asr_model = choose_saved_asr(&saved, pick).as_str().into();
         }
         if let Some(id) = aligner_override {
-            settings.aligner_model = id.as_str().into();
+            let base = settings.selected_asr_id().asr_base();
+            settings.set_asr_timing(base, oneasr_core::settings::AsrTiming::Aligner(id));
         }
 
         settings.output_dir = oneasr_core::paths::output_dir_under(&data_root);
@@ -208,10 +209,13 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
         );
     }
     if clean_mode {
-        settings.fluid_clean_mode = true;
+        settings.clean_mode = true;
     }
     if no_native_timestamps {
-        settings.fluid_native_timestamps = false;
+        let base = settings.selected_asr_id().asr_base();
+        let aligner = ModelId::try_parse_aligner(&settings.aligner_model)
+            .unwrap_or_else(ModelId::default_aligner);
+        settings.set_asr_timing(base, oneasr_core::settings::AsrTiming::Aligner(aligner));
     }
     apply_output_flags(&mut settings, output_dir, save_next_to_source);
 
@@ -237,11 +241,10 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
         settings.asr_model_dir = dir;
     }
     if let Some(dir) = aligner_dir_flag {
-        let id = settings.selected_aligner_id();
-        settings
-            .aligner_dirs
-            .insert(id.as_str().into(), dir.clone());
-        settings.aligner_model_dir = dir;
+        let id = settings
+            .effective_aligner()
+            .unwrap_or_else(ModelId::default_aligner);
+        settings.set_model_dir(id, dir);
     }
 
     if let Some(dir) = sensevoice_model_dir {
@@ -449,39 +452,17 @@ fn stage_progress(plan: &[AsrStage], stage: AsrStage) -> Option<StageProgress> {
     Some(StageProgress { index, total, pct })
 }
 
+/// 进度条的阶段表直接读管线的计划，不再自己判断一遍。
 fn transcribe_stage_plan(settings: &Settings, export: &ProcessExportOptions) -> Vec<AsrStage> {
-    let mut plan = vec![AsrStage::Converting, AsrStage::Planning];
-    if hotword_rough_will_run(settings) {
-        plan.push(AsrStage::RoughTranscribing);
-    }
-    plan.push(AsrStage::LoadingAsr);
-    plan.push(AsrStage::Transcribing);
-    if oneasr_core::needs_alignment(settings, export) {
-        plan.push(AsrStage::LoadingAligner);
-        plan.push(AsrStage::Aligning);
-    }
-    plan.push(AsrStage::Exporting);
-    plan
+    oneasr_core::PipelinePlan::for_transcribe(settings, export)
+        .stages()
+        .to_vec()
 }
 
-fn align_stage_plan(settings: &Settings) -> Vec<AsrStage> {
-    let _ = settings;
-    vec![
-        AsrStage::Converting,
-        AsrStage::LoadingAligner,
-        AsrStage::Aligning,
-        AsrStage::Exporting,
-    ]
-}
-
-fn hotword_rough_will_run(settings: &Settings) -> bool {
-    if !settings.needs_sensevoice_for(&settings.language) {
-        return false;
-    }
-    let Some(run) = settings.hotword_run.as_ref().filter(|run| run.is_usable()) else {
-        return false;
-    };
-    !oneasr_core::hotword::HotwordIndex::new(&run.text, run.threshold).is_empty()
+fn align_stage_plan() -> Vec<AsrStage> {
+    oneasr_core::PipelinePlan::for_transcript()
+        .stages()
+        .to_vec()
 }
 
 fn chunk_mark(chunk: Option<(usize, usize)>) -> Option<(usize, usize)> {
@@ -658,11 +639,10 @@ fn cmd_status(args: &[String]) -> Result<(), i32> {
         settings.asr_model_dir = dir;
     }
     if let Some(dir) = aligner_dir_flag {
-        let id = settings.selected_aligner_id();
-        settings
-            .aligner_dirs
-            .insert(id.as_str().into(), dir.clone());
-        settings.aligner_model_dir = dir;
+        let id = settings
+            .effective_aligner()
+            .unwrap_or_else(ModelId::default_aligner);
+        settings.set_model_dir(id, dir);
     }
 
     let mut report = status_report(
@@ -691,7 +671,10 @@ fn apply_status_overrides(settings: &mut Settings, args: &[String]) -> Result<()
 
     if let Some(raw) = arg(args, "--aligner") {
         match parse_aligner_arg(&raw) {
-            Some(id) => settings.aligner_model = id.as_str().into(),
+            Some(id) => {
+                let base = settings.selected_asr_id().asr_base();
+                settings.set_asr_timing(base, oneasr_core::settings::AsrTiming::Aligner(id));
+            }
             None => {
                 eprintln!("{}", i18n::cli_aligner_unknown(&raw));
                 return Err(2);
@@ -711,15 +694,15 @@ fn apply_status_overrides(settings: &mut Settings, args: &[String]) -> Result<()
         settings.output_srt = false;
     }
     if flag(args, "--clean-mode") {
-        settings.fluid_clean_mode = true;
+        settings.clean_mode = true;
     }
     if flag(args, "--no-native-timestamps") {
-        settings.fluid_native_timestamps = false;
+        let base = settings.selected_asr_id().asr_base();
+        let aligner = ModelId::try_parse_aligner(&settings.aligner_model)
+            .unwrap_or_else(ModelId::default_aligner);
+        settings.set_asr_timing(base, oneasr_core::settings::AsrTiming::Aligner(aligner));
     }
 
-    if flag(args, "--transcript") {
-        settings.select_aligner_model(oneasr_core::ModelId::OmniAsrCtc300M);
-    }
     let hotword_group = arg(args, "--hotword-group");
     let hotword_words = arg(args, "--hotwords");
     if hotword_group.is_some() || hotword_words.is_some() {
@@ -745,7 +728,9 @@ fn resolve_status_paths(
     settings.asr_dirs.clear();
     settings.aligner_dirs.clear();
     let asr = asr_override.unwrap_or(AsrPick::Exact(settings.selected_asr_id()));
-    let aligner = settings.selected_aligner_id();
+    let aligner = settings
+        .effective_aligner()
+        .unwrap_or_else(ModelId::default_aligner);
     apply_app_root_paths(&mut settings, app_root, data_root, Some(asr), Some(aligner));
     settings.normalize();
     settings
@@ -871,7 +856,12 @@ fn status_report(
         media_exts: oneasr_core::media::supported_exts(),
         transcript_exts: oneasr_core::transcript::TRANSCRIPT_EXTS.to_vec(),
         asr: slot(settings.selected_asr_id(), &settings.asr_model_dir),
-        aligner: slot(settings.selected_aligner_id(), &settings.aligner_model_dir),
+        aligner: slot(
+            settings
+                .effective_aligner()
+                .unwrap_or_else(ModelId::default_aligner),
+            &settings.aligner_model_dir,
+        ),
         sensevoice: slot(
             ModelId::SenseVoiceSmall,
             &settings.resolved_sensevoice_model_dir(),
@@ -1089,7 +1079,7 @@ fn cmd_asr_chunk(args: &[String]) -> Result<(), i32> {
         apply_app_root_paths(&mut settings, &app_root, &data_root, asr_override, None);
     }
     if clean_mode {
-        settings.fluid_clean_mode = true;
+        settings.clean_mode = true;
     }
     settings.normalize();
     if settings_found {
@@ -1323,13 +1313,15 @@ fn apply_saved_model_config(settings: &mut Settings, saved: &Settings) {
     settings.aligner_model = saved.aligner_model.clone();
     settings.aligner_dirs = saved.aligner_dirs.clone();
     settings.sensevoice_model_dir = saved.sensevoice_model_dir.clone();
-    settings.fluid_native_timestamps = saved.fluid_native_timestamps;
-    settings.fluid_clean_mode = saved.fluid_clean_mode;
+    settings.model_dirs = saved.model_dirs.clone();
+    settings.asr_timing = saved.asr_timing.clone();
+    settings.legacy_native_timestamps = saved.legacy_native_timestamps;
+    settings.clean_mode = saved.clean_mode;
 }
 
 fn pin_saved_active_dirs(settings: &mut Settings) {
     settings.asr_model_dir = settings.asr_dir_for(settings.selected_asr_id());
-    settings.aligner_model_dir = settings.aligner_dir_for(settings.selected_aligner_id());
+    settings.sync_effective_aligner();
 }
 
 fn choose_saved_asr(saved: &Settings, pick: AsrPick) -> ModelId {
@@ -1594,11 +1586,9 @@ fn run_align(args: &[String]) -> Result<(), i32> {
         settings.text_script = saved.text_script.clone();
     }
 
-    settings.select_aligner_model(oneasr_core::ModelId::OmniAsrCtc300M);
     if settings_found {
         apply_saved_model_config(&mut settings, &saved);
 
-        settings.select_aligner_model(oneasr_core::ModelId::OmniAsrCtc300M);
         settings.output_dir = oneasr_core::paths::output_dir_under(&data_root);
         settings.save_next_to_source = false;
     } else {
@@ -1615,8 +1605,6 @@ fn run_align(args: &[String]) -> Result<(), i32> {
     if settings_found {
         pin_saved_active_dirs(&mut settings);
 
-        settings.select_aligner_model(oneasr_core::ModelId::OmniAsrCtc300M);
-        settings.aligner_model_dir = saved.aligner_dir_for(oneasr_core::ModelId::OmniAsrCtc300M);
         settings.sensevoice_model_dir = saved.resolved_sensevoice_model_dir();
     }
     if let Some(dir) = aligner_dir_flag {
@@ -1624,7 +1612,8 @@ fn run_align(args: &[String]) -> Result<(), i32> {
             eprintln!("{}", i18n::cli_align_needs_ctc_dir(&dir));
             return Err(2);
         }
-        settings.aligner_model_dir = dir;
+        // 文稿路径固定 CTC，所以这个目录记给 CTC，而不是记给打轴用的对齐器。
+        settings.set_model_dir(oneasr_core::ModelId::OmniAsrCtc300M, dir);
     }
     if let Err(e) = settings.can_start_transcript() {
         eprintln!("{e}");
@@ -1651,7 +1640,7 @@ fn run_align(args: &[String]) -> Result<(), i32> {
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| audio.display().to_string());
-    let mut events = StageEvents::new(events_json, align_stage_plan(&settings));
+    let mut events = StageEvents::new(events_json, align_stage_plan());
     let mut clock = StageClock::new();
     let t0 = Instant::now();
     let transcript_input = oneasr_core::asr::TranscriptInput {
@@ -3291,7 +3280,7 @@ mod tests {
     }
 
     #[test]
-    fn status_transcript_forces_ctc() {
+    fn status_transcript_does_not_touch_the_timeline_aligner() {
         let mut s = Settings::default();
         apply_status_overrides(
             &mut s,
@@ -3299,8 +3288,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            s.aligner_model,
-            oneasr_core::ModelId::OmniAsrCtc300M.as_str()
+            s.effective_aligner(),
+            Some(oneasr_core::ModelId::QwenAlignUltra),
+            "--aligner 选的是打轴用的对齐器；文稿路径固定 CTC，不该被它改掉"
         );
     }
 
@@ -3525,7 +3515,7 @@ mod tests {
         assert!(!plan.contains(&AsrStage::Aligning));
 
         assert_eq!(
-            align_stage_plan(&Settings::default()),
+            align_stage_plan(),
             vec![
                 AsrStage::Converting,
                 AsrStage::LoadingAligner,
@@ -3774,12 +3764,11 @@ mod tests {
     }
 
     #[test]
-    fn stage_plan_skips_aligner_stages_under_fluid_native_timestamps() {
+    fn stage_plan_skips_aligner_stages_under_native_timestamps() {
         let mut fluid = Settings {
             asr_model: oneasr_core::model::FLUID_SPEECH_PRO.into(),
             language: "en".into(),
             output_srt: true,
-            fluid_native_timestamps: true,
             ..Settings::default()
         };
         let native_plan = transcribe_stage_plan(&fluid, &ProcessExportOptions::default());
@@ -3789,7 +3778,10 @@ mod tests {
             "Fluid 开自带时间轴时阶段计划不能含外挂时间轴阶段：{native_plan:?}"
         );
 
-        fluid.fluid_native_timestamps = false;
+        fluid.set_asr_timing(
+            ModelId::FluidSpeechPro,
+            oneasr_core::settings::AsrTiming::Aligner(ModelId::OmniAsrCtc300M),
+        );
         let aligned_plan = transcribe_stage_plan(&fluid, &ProcessExportOptions::default());
         assert!(
             aligned_plan.contains(&AsrStage::LoadingAligner)
@@ -3799,20 +3791,24 @@ mod tests {
     }
 
     #[test]
-    fn saved_model_config_and_status_overrides_carry_fluid_flags() {
-        let saved = Settings {
+    fn saved_model_config_and_status_overrides_carry_the_timing_and_clean_flags() {
+        let mut saved = Settings {
             asr_model: oneasr_core::model::FLUID_SPEECH_PRO.into(),
-            fluid_native_timestamps: false,
-            fluid_clean_mode: true,
+            clean_mode: true,
             ..Settings::default()
         };
+        saved.set_asr_timing(
+            ModelId::FluidSpeechPro,
+            oneasr_core::settings::AsrTiming::Aligner(ModelId::OmniAsrCtc300M),
+        );
         let mut target = Settings::default();
         apply_saved_model_config(&mut target, &saved);
-        assert!(
-            !target.fluid_native_timestamps,
-            "保存的自报时间轴开关要沿用"
+        assert_eq!(
+            target.asr_timing_of(ModelId::FluidSpeechPro),
+            oneasr_core::settings::AsrTiming::Aligner(ModelId::OmniAsrCtc300M),
+            "保存的时间轴来源要沿用"
         );
-        assert!(target.fluid_clean_mode, "保存的清洗开关要沿用");
+        assert!(target.clean_mode, "保存的清洗开关要沿用");
 
         let mut from_flags = Settings {
             asr_model: oneasr_core::model::FLUID_SPEECH_PRO.into(),
@@ -3828,8 +3824,7 @@ mod tests {
             ],
         )
         .unwrap();
-        assert!(from_flags.fluid_clean_mode);
-        assert!(!from_flags.fluid_native_timestamps);
+        assert!(from_flags.clean_mode);
         assert!(!from_flags.uses_native_timestamps());
     }
 
@@ -3878,7 +3873,6 @@ mod tests {
             aligner_model_dir: guard.0.join("models").join("no-aligner"),
             language: "nl".into(),
             output_srt: true,
-            fluid_native_timestamps: true,
             ..Settings::default()
         };
         let native_json =
@@ -3894,7 +3888,10 @@ mod tests {
         );
         assert_eq!(native_json["can_start"]["ok"], true);
 
-        settings.fluid_native_timestamps = false;
+        settings.set_asr_timing(
+            ModelId::FluidSpeechPro,
+            oneasr_core::settings::AsrTiming::Aligner(ModelId::QwenAlignUltra),
+        );
         let external_json =
             status_report(&settings, &guard.0, &guard.0, &guard.0.join("models")).to_json();
         assert_eq!(external_json["uses_native_timestamps"], false);

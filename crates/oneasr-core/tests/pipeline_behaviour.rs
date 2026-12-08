@@ -81,16 +81,18 @@ impl Run {
         let input = app_root.join("sample.wav");
         write_master_wav(&input, 4.0);
 
-        let settings = Settings {
-            asr_model_dir: asr,
+        let mut settings = Settings {
+            asr_model_dir: asr.clone(),
 
-            aligner_model: oneasr_core::model::QWEN_ALIGN_ULTRA.into(),
-            aligner_model_dir: align,
             output_dir: app_root.join("output"),
             save_next_to_source: false,
             language: "zh".into(),
             ..Settings::default()
         };
+        // 目录记进「每模型一张表」：管线与预检读的是表，不是运行期缓存。
+        settings.set_model_dir(oneasr_core::ModelId::Qwen3Asr06B, asr);
+        settings.set_model_dir(oneasr_core::ModelId::QwenAlignUltra, align.clone());
+        settings.set_model_dir(oneasr_core::ModelId::OmniAsrCtc300M, align);
         Self {
             settings,
             input,
@@ -460,7 +462,8 @@ fn txt_only_does_not_require_the_aligner_model() {
 
     let bogus = run.app_root.join("models").join("aligner-absent");
     std::fs::create_dir_all(&bogus).unwrap();
-    run.settings.aligner_model_dir = bogus;
+    run.settings
+        .set_model_dir(oneasr_core::ModelId::QwenAlignUltra, bogus);
     assert!(
         run.settings.can_start().is_ok(),
         "TXT-only must not require the aligner model"
@@ -479,7 +482,8 @@ fn txt_with_timeline_checks_the_aligner_before_any_stage() {
     run.settings.output_txt = true;
     let bogus = run.app_root.join("models").join("aligner-absent");
     std::fs::create_dir_all(&bogus).unwrap();
-    run.settings.aligner_model_dir = bogus;
+    run.settings
+        .set_model_dir(oneasr_core::ModelId::QwenAlignUltra, bogus);
 
     let provider = FakeProvider::new("你好世界。", tokens());
     let (stages, result) = run.run_with_export(
@@ -506,7 +510,9 @@ fn transcript_matching_checks_the_aligner_before_any_stage() {
     let mut run = Run::new("transcript_no_aligner", false);
     let bogus = run.app_root.join("models").join("aligner-absent");
     std::fs::create_dir_all(&bogus).unwrap();
-    run.settings.aligner_model_dir = bogus;
+    // 文稿路径固定用 CTC，缺的是 CTC 的目录。
+    run.settings
+        .set_model_dir(oneasr_core::ModelId::OmniAsrCtc300M, bogus);
 
     let provider = FakeProvider::new("你好世界。", tokens());
     let (stages, result) = run.run_with_transcript(&provider, "你好世界。");
@@ -967,7 +973,16 @@ fn fluid_run(label: &str) -> Run {
     run.settings.asr_model = oneasr_core::model::FLUID_SPEECH_PRO.into();
     run.settings.asr_model_dir = install_fake_fluid_asr(&run.app_root);
     run.settings.language = "en".into();
-    run.settings.fluid_native_timestamps = true;
+    run
+}
+
+/// 让 Fluid 改用外挂对齐器（默认它自带时间戳）。
+fn fluid_run_with_external_aligner(label: &str) -> Run {
+    let mut run = fluid_run(label);
+    run.settings.set_asr_timing(
+        oneasr_core::ModelId::FluidSpeechPro,
+        oneasr_core::settings::AsrTiming::Aligner(oneasr_core::ModelId::QwenAlignUltra),
+    );
     run
 }
 
@@ -980,7 +995,11 @@ fn absent_aligner_dir(root: &Path) -> PathBuf {
 #[test]
 fn native_timestamps_write_subtitles_without_the_aligner() {
     let mut run = fluid_run("fluid_native");
-    run.settings.aligner_model_dir = absent_aligner_dir(&run.app_root);
+    let absent = absent_aligner_dir(&run.app_root);
+    run.settings
+        .set_model_dir(oneasr_core::ModelId::QwenAlignUltra, absent.clone());
+    run.settings
+        .set_model_dir(oneasr_core::ModelId::OmniAsrCtc300M, absent);
     let words_path = run.app_root.join("output").join("sample.words.json");
 
     let provider =
@@ -1036,8 +1055,7 @@ fn native_timestamps_write_subtitles_without_the_aligner() {
 
 #[test]
 fn native_timestamps_off_falls_back_to_the_external_aligner() {
-    let mut run = fluid_run("fluid_aligner");
-    run.settings.fluid_native_timestamps = false;
+    let run = fluid_run_with_external_aligner("fluid_aligner");
     let words_path = run.app_root.join("output").join("sample.words.json");
 
     let provider = FakeProvider::new("Hello world.", tokens());
@@ -1070,9 +1088,11 @@ fn native_timestamps_off_falls_back_to_the_external_aligner() {
 
 #[test]
 fn a_missing_aligner_model_blocks_the_native_timestamps_off_path() {
-    let mut run = fluid_run("fluid_aligner_absent");
-    run.settings.fluid_native_timestamps = false;
-    run.settings.aligner_model_dir = absent_aligner_dir(&run.app_root);
+    let mut run = fluid_run_with_external_aligner("fluid_aligner_absent");
+    run.settings.set_model_dir(
+        oneasr_core::ModelId::QwenAlignUltra,
+        absent_aligner_dir(&run.app_root),
+    );
 
     let provider = FakeProvider::new("Hello world.", tokens());
     let (stages, result) = run.run(&provider);

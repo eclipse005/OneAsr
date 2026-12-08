@@ -120,8 +120,8 @@ pub(crate) struct SetupState {
     pub(crate) output_json: bool,
     pub(crate) asr_base: ModelId,
     pub(crate) asr_quantized: bool,
-    pub(crate) fluid_native_timestamps: bool,
-    pub(crate) fluid_clean_mode: bool,
+    pub(crate) native_timestamps: bool,
+    pub(crate) clean_mode: bool,
     pub(crate) aligner: ModelId,
     pub(crate) errors: BTreeMap<String, String>,
 }
@@ -139,9 +139,9 @@ impl SetupState {
             output_json: s.output_json,
             asr_base: asr.asr_base(),
             asr_quantized: asr.is_quantized(),
-            fluid_native_timestamps: s.fluid_native_timestamps,
-            fluid_clean_mode: s.fluid_clean_mode,
-            aligner: s.selected_aligner_id(),
+            native_timestamps: s.uses_native_timestamps(),
+            clean_mode: s.clean_mode,
+            aligner: s.timeline_aligner(),
             errors: BTreeMap::new(),
         }
     }
@@ -151,15 +151,13 @@ impl SetupState {
     }
 
     pub(crate) fn uses_native_timestamps(&self) -> bool {
-        self.effective_asr().has_native_timestamps() && self.fluid_native_timestamps
+        self.effective_asr().has_native_timestamps() && self.native_timestamps
     }
 
     pub(crate) fn needs_aligner(&self) -> bool {
-        oneasr_core::settings::timed_output_selected(
-            self.output_srt,
-            self.output_vtt,
-            self.output_ass,
-        ) && !self.uses_native_timestamps()
+        // 与管线计划同一条规则：JSON 也是带时间轴的产物。
+        (self.output_srt || self.output_vtt || self.output_ass || self.output_json)
+            && !self.uses_native_timestamps()
     }
 
     pub(crate) fn recommended_asr(&self) -> ModelId {
@@ -871,10 +869,10 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     )
                     .child(
                         Switch::new("setup-fluid-native-ts")
-                            .checked(setup.fluid_native_timestamps)
+                            .checked(setup.native_timestamps)
                             .accessibility_label(t(L::MODELS_FLUID_NATIVE_TS))
                             .on_change(cx.listener(|this, on: &bool, _, cx| {
-                                this.setup_set_fluid_native_timestamps(*on, cx)
+                                this.setup_set_native_timestamps(*on, cx)
                             })),
                     ),
             )
@@ -907,10 +905,10 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     )
                     .child(
                         Switch::new("setup-fluid-clean")
-                            .checked(setup.fluid_clean_mode)
+                            .checked(setup.clean_mode)
                             .accessibility_label(t(L::MODELS_FLUID_CLEAN))
                             .on_change(cx.listener(|this, on: &bool, _, cx| {
-                                this.setup_set_fluid_clean_mode(*on, cx)
+                                this.setup_set_clean_mode(*on, cx)
                             })),
                     ),
             )
@@ -1663,11 +1661,11 @@ mod tests {
     }
 
     #[test]
-    fn fluid_native_timestamps_skips_aligner_step_symmetrically() {
+    fn native_timestamps_skips_aligner_step_symmetrically() {
         let mut s = state();
         s.asr_base = ModelId::FluidSpeechPro;
         s.output_srt = true;
-        s.fluid_native_timestamps = true;
+        s.native_timestamps = true;
         assert!(!s.needs_aligner(), "Fluid 开自带时间轴时不需要时间轴模型");
         assert_eq!(s.required_models(), vec![ModelId::FluidSpeechPro]);
         assert_eq!(
@@ -1680,7 +1678,7 @@ mod tests {
         );
         assert_eq!(s.visible_steps().len(), 5);
 
-        s.fluid_native_timestamps = false;
+        s.native_timestamps = false;
         assert!(s.needs_aligner(), "Fluid 关自带时间轴后必须进时间轴步骤");
         assert_eq!(
             SetupStep::AsrModel.next_for(s.needs_aligner()),

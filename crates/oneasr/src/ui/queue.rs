@@ -446,7 +446,7 @@ fn detail_body(
         Some(models) => (models.asr, models.aligner, models.native_timestamps),
         None => (
             settings.selected_asr_id(),
-            settings.selected_aligner_id(),
+            settings.timeline_aligner(),
             settings.uses_native_timestamps(),
         ),
     };
@@ -634,7 +634,7 @@ fn empty_detail_body(
     let lang = oneasr_core::i18n::ui_lang();
     let stack = crate::ui::model_stack_label(
         settings.selected_asr_id(),
-        settings.selected_aligner_id(),
+        settings.timeline_aligner(),
         settings.uses_native_timestamps(),
         lang,
     );
@@ -1264,7 +1264,7 @@ fn language_chip(
     let ink = ink(cx);
     let ui = oneasr_core::i18n::ui_lang();
     let avail = if task.has_script() {
-        oneasr_core::available_languages_for_transcript(oneasr_core::ModelId::OmniAsrCtc300M)
+        app.settings().available_languages_for_transcript()
     } else {
         app.settings().available_languages()
     };

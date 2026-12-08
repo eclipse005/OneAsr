@@ -793,7 +793,7 @@ fn engine_chip(
     let trigger_id = ElementId::Name(format!("engine-{}-{}", role_key, current.as_str()).into());
     let config = crate::ui::model_stack_label(
         current,
-        app.settings().selected_aligner_id(),
+        app.settings().timeline_aligner(),
         app.settings().uses_native_timestamps(),
         oneasr_core::i18n::ui_lang(),
     );

@@ -22,12 +22,12 @@ use crate::engine::{
     AlignRequest, AlignedToken, AsrEngine, BatchHooks, EngineError, EngineProvider,
     TranscribeRequest, Transcript, degenerate_transcript,
 };
-use crate::hotword::HotwordRun;
 use crate::i18n::{self, UiLang, t};
 use crate::lang::{to_lang_key, to_qwen_language_label};
 use crate::media::{MediaError, convert_to_16k_mono_wav_cancellable, slice_wav, wav_duration_sec};
 use crate::model::AdapterKind;
 use crate::paths::media_stem;
+use crate::plan::{PipelinePlan, TimingSource};
 use crate::settings::Settings;
 use crate::subtitle::segmenter::{WordToken, normalize_word_tokens};
 use crate::task::{
@@ -737,19 +737,6 @@ struct VadPlan {
     multi_chunk: bool,
 }
 
-pub fn needs_alignment(settings: &Settings, export: &ProcessExportOptions) -> bool {
-    settings.needs_external_aligner(Some(export))
-}
-
-fn wants_timed_output(settings: &Settings, export: &ProcessExportOptions) -> bool {
-    settings.output_srt
-        || settings.output_vtt
-        || settings.output_ass
-        || settings.output_json
-        || export.words_json.is_some()
-        || export.timeline_json
-}
-
 struct AsrOutput {
     transcripts: Vec<ChunkTranscript>,
 }
@@ -836,17 +823,14 @@ impl<'a> Pipeline<'a> {
         work: &mut WorkStore,
         export: ProcessExportOptions,
     ) -> Result<PathBuf, AsrError> {
-        if needs_alignment(self.settings, &export) {
-            check_aligner_model_dir(&self.settings.aligner_model_dir)?;
+        let plan = PipelinePlan::for_transcribe(self.settings, &export);
+        if plan.needs_aligner()
+            && let Some(dir) = self.settings.effective_aligner_dir()
+        {
+            check_aligner_model_dir(&dir)?;
         }
 
-        if self.settings.needs_sensevoice_for(&self.settings.language)
-            && self
-                .settings
-                .hotword_run
-                .as_ref()
-                .is_some_and(HotwordRun::is_usable)
-        {
+        if plan.runs_rough_transcribe() {
             check_sensevoice_model_dir(&self.settings.resolved_sensevoice_model_dir())?;
         }
         self.cancel.check()?;
@@ -863,24 +847,23 @@ impl<'a> Pipeline<'a> {
         let pending_chunks: Vec<usize> = (0..vad.chunks.len())
             .filter(|&i| !work.is_committed(StageKey::chunk(i)))
             .collect();
-        let hotword_contexts = self.stage_rough_transcribe(&conv, &vad, &pending_chunks)?;
+        let hotword_contexts = self.stage_rough_transcribe(&plan, &conv, &vad, &pending_chunks)?;
         if hotword_contexts.is_some() {
             work.add_stage_ms(AsrStage::RoughTranscribing.key(), ms_of(t));
         }
         self.cancel.check()?;
         let asr = self.stage_transcribe_all(&conv, &vad, hotword_contexts.as_ref(), work)?;
         let txt_body = self.txt_body(&asr);
-        if !wants_timed_output(self.settings, &export) {
+        if !plan.wants_timed_output() {
             let t = std::time::Instant::now();
             let output = self.stage_export_txt_only(input, media_name, txt_body);
             work.add_stage_ms(AsrStage::Exporting.key(), ms_of(t));
             return output;
         }
         self.cancel.check()?;
-        let align = if self.settings.uses_native_timestamps() {
-            self.native_timeline(&asr)
-        } else {
-            self.stage_align_all(&conv, &vad, &asr, work)?
+        let align = match plan.timing() {
+            TimingSource::Native => self.native_timeline(&asr),
+            TimingSource::Aligner(id) => self.stage_align_all(id, &conv, &vad, &asr, work)?,
         };
         let t = std::time::Instant::now();
         let output = self.stage_export(
@@ -984,7 +967,7 @@ impl<'a> Pipeline<'a> {
             return Err(AsrError::EmptyTranscript);
         }
 
-        check_aligner_model_dir(&self.settings.aligner_model_dir)?;
+        check_aligner_model_dir(&self.settings.transcript_aligner_dir())?;
         self.cancel.check()?;
         let t = std::time::Instant::now();
         let conv = self.stage_prepare(input, work)?;
@@ -1159,24 +1142,16 @@ impl<'a> Pipeline<'a> {
 
     fn stage_rough_transcribe(
         &self,
+        plan: &PipelinePlan,
         conv: &ConvertedAudio,
         vad: &VadPlan,
         pending_indices: &[usize],
     ) -> Result<Option<std::collections::HashMap<usize, String>>, AsrError> {
-        if pending_indices.is_empty() {
+        if pending_indices.is_empty() || !plan.runs_rough_transcribe() {
             return Ok(None);
         }
 
-        if !self.settings.needs_sensevoice_for(&self.settings.language) {
-            return Ok(None);
-        }
-
-        let Some(run) = self
-            .settings
-            .hotword_run
-            .as_ref()
-            .filter(|run| run.is_usable())
-        else {
+        let Some(run) = self.settings.hotword_run.as_ref() else {
             return Ok(None);
         };
         let index = crate::hotword::HotwordIndex::new(&run.text, run.threshold);
@@ -1616,17 +1591,19 @@ impl<'a> Pipeline<'a> {
 
     fn stage_align_all(
         &self,
+        aligner_id: crate::model::ModelId,
         conv: &ConvertedAudio,
         vad: &VadPlan,
         asr: &AsrOutput,
         work: &mut WorkStore,
     ) -> Result<AlignOutput, AsrError> {
         self.emit(StageUpdate::new(AsrStage::LoadingAligner));
+        // 目录读运行期缓存：这条路径只会为「生效的对齐器」跑，缓存就是它的目录。
         check_aligner_model_dir(&self.settings.aligner_model_dir)?;
         let load_start = std::time::Instant::now();
         let aligner = self
             .provider
-            .load_aligner()
+            .load_aligner(aligner_id)
             .map_err(|e| AsrError::LoadAligner(e.message().to_string()))?;
         trace_log(format!(
             "aligner model loaded in {} ms",
@@ -1637,7 +1614,7 @@ impl<'a> Pipeline<'a> {
         let mut all_words: Vec<WordToken> = Vec::new();
         let done = work.committed_count(StageName::Align);
         let producer = Producer {
-            model: self.settings.selected_aligner_id().as_str().to_owned(),
+            model: aligner_id.as_str().to_owned(),
             backend: self.settings.backend.clone(),
             ms: 0,
         };
@@ -1778,11 +1755,11 @@ impl<'a> Pipeline<'a> {
         work: &mut WorkStore,
     ) -> Result<AlignOutput, AsrError> {
         self.emit(StageUpdate::new(AsrStage::LoadingAligner));
-        check_aligner_model_dir(&self.settings.aligner_model_dir)?;
+        check_aligner_model_dir(&self.settings.transcript_aligner_dir())?;
         let t = std::time::Instant::now();
         let aligner = self
             .provider
-            .load_aligner()
+            .load_transcript_aligner()
             .map_err(|e| AsrError::LoadAligner(e.message().to_string()))?;
         work.add_stage_ms(AsrStage::LoadingAligner.key(), ms_of(t));
 
@@ -2828,7 +2805,7 @@ mod tests {
             output_json: false,
             ..Settings::default()
         };
-        assert!(wants_timed_output(&vtt_only, &export));
+        assert!(PipelinePlan::for_transcribe(&vtt_only, &export).wants_timed_output());
 
         let json_and_txt = Settings {
             output_srt: false,
@@ -2838,6 +2815,6 @@ mod tests {
             output_json: true,
             ..Settings::default()
         };
-        assert!(wants_timed_output(&json_and_txt, &export));
+        assert!(PipelinePlan::for_transcribe(&json_and_txt, &export).wants_timed_output());
     }
 }

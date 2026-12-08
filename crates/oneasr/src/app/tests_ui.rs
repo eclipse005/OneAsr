@@ -1601,8 +1601,8 @@ mod tests {
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.enter_setup_for_test();
-                app.setup_set_fluid_native_timestamps(true, cx);
-                app.setup_set_fluid_clean_mode(false, cx);
+                app.setup_set_native_timestamps(true, cx);
+                app.setup_set_clean_mode(false, cx);
                 app.setup_set_language("nl", cx);
             });
         });
@@ -1610,14 +1610,14 @@ mod tests {
         cx.update(|cx| {
             let setup = app.read(cx).setup.as_ref().expect("向导应打开");
             assert_eq!(setup.asr_base, ModelId::FluidSpeechPro);
-            assert!(setup.fluid_native_timestamps);
+            assert!(setup.native_timestamps);
             assert!(!setup.needs_aligner());
         });
 
         cx.update_window(handle, |_, window, cx| {
             app.update(cx, |app, cx| {
                 app.setup_go(crate::ui::setup::SetupStep::AsrModel, window, cx);
-                app.setup_set_fluid_clean_mode(true, cx);
+                app.setup_set_clean_mode(true, cx);
                 app.setup_next(window, cx);
             });
         })
@@ -1628,8 +1628,8 @@ mod tests {
             let setup = app.setup.as_ref().expect("向导仍在下载页");
             assert_eq!(setup.step, crate::ui::setup::SetupStep::Download);
             assert_eq!(app.settings().selected_asr_id(), ModelId::FluidSpeechPro);
-            assert!(app.settings().fluid_clean_mode);
-            assert!(app.settings().fluid_native_timestamps);
+            assert!(app.settings().clean_mode);
+            assert!(app.settings().uses_native_timestamps());
         });
 
         cx.update_window(handle, |_, window, cx| {
@@ -1722,7 +1722,7 @@ mod tests {
 
         cx.update(|cx| {
             app.update(cx, |app, cx| {
-                app.set_fluid_clean_mode(true, cx);
+                app.set_clean_mode(true, cx);
                 app.set_asr_timing(
                     ModelId::FluidSpeechPro,
                     oneasr_core::settings::AsrTiming::Aligner(ModelId::QwenAlignUltra),
@@ -1732,8 +1732,8 @@ mod tests {
         });
         cx.update(|cx| {
             let s = app.read(cx).settings();
-            assert!(s.fluid_clean_mode);
-            assert!(!s.fluid_native_timestamps);
+            assert!(s.clean_mode);
+            assert!(!s.uses_native_timestamps());
         });
     }
 
@@ -1909,7 +1909,14 @@ mod tests {
                 s.asr_model_dir = fluid_dir.clone();
                 s.aligner_model = ModelId::QwenAlignUltra.as_str().into();
                 s.aligner_model_dir = align_dir.clone();
-                s.fluid_native_timestamps = fluid_on;
+                s.set_asr_timing(
+                    ModelId::FluidSpeechPro,
+                    if fluid_on {
+                        oneasr_core::settings::AsrTiming::Builtin
+                    } else {
+                        oneasr_core::settings::AsrTiming::Aligner(ModelId::QwenAlignUltra)
+                    },
+                );
                 s.output_srt = srt;
                 s.output_ass = false;
                 s.output_txt = !srt;

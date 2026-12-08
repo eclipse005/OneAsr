@@ -58,7 +58,7 @@ impl TaskModels {
     pub fn from_settings(settings: &oneasr_core::settings::Settings) -> Self {
         Self {
             asr: settings.selected_asr_id(),
-            aligner: settings.selected_aligner_id(),
+            aligner: settings.timeline_aligner(),
             native_timestamps: settings.uses_native_timestamps(),
         }
     }

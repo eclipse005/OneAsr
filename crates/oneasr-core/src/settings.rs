@@ -147,16 +147,25 @@ pub struct Settings {
     #[serde(default)]
     pub subtitle_beautify: bool,
 
-    #[serde(default = "default_fluid_native_timestamps")]
-    pub fluid_native_timestamps: bool,
+    /// 旧配置里的全局「用自带时间轴」开关。
+    ///
+    /// 只在读进来时给 `asr_timing` 播种用，播种完就清空、不再写回——时间轴来源
+    /// 的唯一真相是 `asr_timing`。留着它当真相就等于「切一张卡改写全局」。
+    #[serde(
+        default,
+        rename = "fluid_native_timestamps",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub legacy_native_timestamps: Option<bool>,
 
     /// 每张转写卡自己的时间轴：`builtin` 或某个时间轴模型 id。
-    /// 空表表示还没拆开，读的时候回退到上面两个全局字段。
+    /// 这是时间轴来源的唯一真相；管线、预检、CLI、GUI 都只读它。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub asr_timing: BTreeMap<String, String>,
 
-    #[serde(default)]
-    pub fluid_clean_mode: bool,
+    /// 干净转录（去语气词）。只有当前 ASR 支持时才生效。
+    #[serde(default, alias = "fluid_clean_mode")]
+    pub clean_mode: bool,
 
     #[serde(default = "default_text_script")]
     pub text_script: String,
@@ -235,10 +244,6 @@ fn default_save_next_to_source() -> bool {
 }
 
 fn default_output_srt() -> bool {
-    true
-}
-
-fn default_fluid_native_timestamps() -> bool {
     true
 }
 
@@ -324,9 +329,9 @@ impl Default for Settings {
             output_ass: false,
             output_json: false,
             subtitle_beautify: false,
-            fluid_native_timestamps: default_fluid_native_timestamps(),
+            legacy_native_timestamps: None,
             asr_timing: BTreeMap::new(),
-            fluid_clean_mode: false,
+            clean_mode: false,
             text_script: default_text_script(),
             sensevoice_model_dir: default_sensevoice_model_dir(),
 
@@ -532,7 +537,7 @@ impl Settings {
 
         self.normalize_model_dirs(notes);
         self.seed_asr_timing();
-        self.project_selected_timing();
+        self.sync_effective_aligner();
 
         if let Some(lang) = self.reconcile_language_for_models() {
             notes.push(format!(
@@ -741,19 +746,23 @@ impl Settings {
         self.asr_model = id.as_str().into();
 
         self.asr_model_dir = self.asr_dir_for(id);
-        self.project_selected_timing();
+        self.sync_effective_aligner();
     }
 
+    /// 这张 ASR 卡记的时间轴来源。表里没有这张卡时按模型能力回退：
+    /// 自带时间戳的走内置，其余的走当前记着的对齐器。
     pub fn asr_timing_of(&self, id: ModelId) -> AsrTiming {
         let base = id.asr_base();
         if let Some(raw) = self.asr_timing.get(base.as_str()) {
             return AsrTiming::parse(raw, base);
         }
-        if base.has_native_timestamps() && self.fluid_native_timestamps {
-            AsrTiming::Builtin
-        } else {
-            AsrTiming::Aligner(self.selected_aligner_id())
+        if base.has_native_timestamps() {
+            return AsrTiming::Builtin;
         }
+        AsrTiming::Aligner(
+            ModelId::try_parse_aligner(&self.aligner_model)
+                .unwrap_or_else(ModelId::default_aligner),
+        )
     }
 
     pub fn set_asr_timing(&mut self, id: ModelId, timing: AsrTiming) {
@@ -763,51 +772,79 @@ impl Settings {
         }
         let timing = match timing {
             AsrTiming::Builtin if !base.has_native_timestamps() => {
-                AsrTiming::Aligner(self.selected_aligner_id())
+                AsrTiming::Aligner(ModelId::default_aligner())
             }
             other => other,
         };
         self.asr_timing
             .insert(base.as_str().to_string(), timing.token());
         if self.selected_asr_id().asr_base() == base {
-            self.project_selected_timing();
+            self.sync_effective_aligner();
         }
     }
 
-    /// 把当前转写卡记下的时间轴写回管线仍在读的两个全局字段。
-    /// 表里没有这一张卡时不动全局字段，避免把直接改标志的调用盖掉。
-    pub fn project_selected_timing(&mut self) {
-        let base = self.selected_asr_id().asr_base();
-        let Some(raw) = self.asr_timing.get(base.as_str()).cloned() else {
-            return;
-        };
-        match AsrTiming::parse(&raw, base) {
-            AsrTiming::Builtin => self.fluid_native_timestamps = true,
-            AsrTiming::Aligner(id) => {
-                self.fluid_native_timestamps = false;
-                self.select_aligner_model(id);
+    /// 当前选中的 ASR 卡实际用的对齐器；`None` 表示它自带时间戳、不需要对齐器。
+    ///
+    /// 这是管线、预检、语言集合、任务指纹唯一读的地方。
+    pub fn effective_aligner(&self) -> Option<ModelId> {
+        match self.asr_timing_of(self.selected_asr_id()) {
+            AsrTiming::Builtin => None,
+            AsrTiming::Aligner(id) => Some(id),
+        }
+    }
+
+    /// 生效对齐器的目录。原生时间轴时没有对齐器，也就没有目录。
+    ///
+    /// 读的是 `aligner_model_dir` 这个运行期缓存（它不落盘），由 `normalize` 与
+    /// 每个会改时间轴来源的写入口保持与 `aligner_dir_for(生效对齐器)` 一致。
+    pub fn effective_aligner_dir(&self) -> Option<PathBuf> {
+        self.effective_aligner()
+            .map(|_| self.aligner_model_dir.clone())
+    }
+
+    /// 界面上「时间轴模型」那一栏该显示哪个对齐器。
+    ///
+    /// 只用于展示、下载、反馈这类「需要一个具体 id」的地方；ASR 自带时间轴时
+    /// 没有生效的对齐器，就回退到默认那个。**管线不读它**——管线读
+    /// `effective_aligner()`。
+    pub fn timeline_aligner(&self) -> ModelId {
+        self.effective_aligner()
+            .unwrap_or_else(ModelId::default_aligner)
+    }
+
+    /// 把 `aligner_model` / `aligner_model_dir` 重新对齐到当前生效的对齐器。
+    ///
+    /// 这两个字段是派生缓存，不是真相：真相是 `asr_timing`。以前这里是「把卡上的
+    /// 选择写回全局」，于是切一张卡会顺手改掉全局对齐器——文稿对齐用的对齐器
+    /// 也会跟着变。现在只做单向同步，不再有反向写入。
+    pub fn sync_effective_aligner(&mut self) {
+        match self.effective_aligner() {
+            Some(id) => {
+                self.aligner_model = id.as_str().into();
+                self.aligner_model_dir = self.aligner_dir_for(id);
+            }
+            None => {
+                self.aligner_model = ModelId::default_aligner().as_str().into();
+                self.aligner_model_dir = self.aligner_dir_for(ModelId::default_aligner());
             }
         }
     }
 
+    /// 旧配置只有全局开关时，给每张卡播种一次；播种完就清掉旧字段。
     fn seed_asr_timing(&mut self) {
-        if !self.asr_timing.is_empty() {
-            return;
+        let builtin = self.legacy_native_timestamps.unwrap_or(true);
+        if self.asr_timing.is_empty() {
+            let aligner = self.aligner_model.clone();
+            for base in ModelId::ASR_CHOICES {
+                let value = if base.has_native_timestamps() && builtin {
+                    "builtin".to_string()
+                } else {
+                    aligner.clone()
+                };
+                self.asr_timing.insert(base.as_str().to_string(), value);
+            }
         }
-        let aligner = self.aligner_model.clone();
-        let builtin = self.fluid_native_timestamps;
-        for base in ModelId::ASR_CHOICES {
-            let value = if base.has_native_timestamps() && builtin {
-                "builtin".to_string()
-            } else {
-                aligner.clone()
-            };
-            self.asr_timing.insert(base.as_str().to_string(), value);
-        }
-    }
-
-    pub fn selected_aligner_id(&self) -> ModelId {
-        ModelId::parse_aligner(&self.aligner_model)
+        self.legacy_native_timestamps = None;
     }
 
     pub fn aligner_dir_for(&self, id: ModelId) -> PathBuf {
@@ -817,18 +854,24 @@ impl Settings {
             .unwrap_or_else(|| resolve_model_dir(id.as_str()))
     }
 
+    /// 把当前选中的 ASR 卡的时间轴来源改成这个对齐器。
+    ///
+    /// 以前这里是「改全局对齐器」，于是切一张卡会连带改掉文稿对齐用的对齐器。
+    /// 现在时间轴来源只有 `asr_timing` 一个真相，这里只是它的一个写法。
     pub fn select_aligner_model(&mut self, id: ModelId) {
         if id.kind() != ModelKind::Align {
             return;
         }
-        self.aligner_model = id.as_str().into();
-        self.aligner_model_dir = self.aligner_dir_for(id);
+        let base = self.selected_asr_id().asr_base();
+        self.set_asr_timing(base, AsrTiming::Aligner(id));
     }
 
     pub fn set_aligner_dir(&mut self, dir: PathBuf) -> ModelId {
-        let id = self.selected_aligner_id();
-        self.aligner_model_dir = dir.clone();
+        let id = self
+            .effective_aligner()
+            .unwrap_or_else(ModelId::default_aligner);
         self.remember_aligner_dir(id, &dir);
+        self.sync_effective_aligner();
         id
     }
 
@@ -872,9 +915,7 @@ impl Settings {
             }
             ModelKind::Align => {
                 self.remember_aligner_dir(id, &dir);
-                if self.selected_aligner_id() == id {
-                    self.aligner_model_dir = dir;
-                }
+                self.sync_effective_aligner();
             }
             ModelKind::Hotword => self.sensevoice_model_dir = dir,
         }
@@ -900,9 +941,7 @@ impl Settings {
             }
             ModelKind::Align => {
                 self.remember_model_dir(id, &resolve_model_dir(id.as_str()));
-                if self.selected_aligner_id() == id {
-                    self.aligner_model_dir = resolve_model_dir(id.as_str());
-                }
+                self.sync_effective_aligner();
             }
             ModelKind::Hotword => {
                 self.sensevoice_model_dir = crate::model::default_sensevoice_model_dir();
@@ -911,32 +950,42 @@ impl Settings {
     }
 
     pub fn aligner_strips_punctuation(&self) -> bool {
-        self.selected_aligner_id().strips_punctuation()
+        self.effective_aligner()
+            .is_some_and(|id| id.strips_punctuation())
     }
 
+    /// 当前选中的 ASR 卡是不是自带词级时间戳。
     pub fn uses_native_timestamps(&self) -> bool {
-        self.selected_asr_id().has_native_timestamps() && self.fluid_native_timestamps
+        matches!(
+            self.asr_timing_of(self.selected_asr_id()),
+            AsrTiming::Builtin
+        )
     }
 
+    /// 这次任务要不要加载外挂对齐模型。
+    ///
+    /// 与管线跑的是同一个计划——以前这里是另一套判断（漏了 JSON 输出），
+    /// 于是「只开 JSON」时预检放行、跑到一半才因为缺对齐模型失败。
     pub fn needs_external_aligner(
         &self,
         export: Option<&crate::asr::ProcessExportOptions>,
     ) -> bool {
-        let wants_timed = timed_output_selected(self.output_srt, self.output_vtt, self.output_ass)
-            || export.is_some_and(|e| e.words_json.is_some() || e.timeline_json);
-        wants_timed && !self.uses_native_timestamps()
+        let export = export.cloned().unwrap_or_default();
+        crate::plan::PipelinePlan::for_transcribe(self, &export).needs_aligner()
     }
 
     pub fn available_languages(&self) -> AvailableLanguages {
         crate::model::available_languages_for(
             self.selected_asr_id(),
-            self.selected_aligner_id(),
+            self.effective_aligner()
+                .unwrap_or_else(ModelId::default_aligner),
             self.needs_external_aligner(None),
         )
     }
 
+    /// 文稿对齐固定用 CTC，语言集合也跟着它走。
     pub fn available_languages_for_transcript(&self) -> AvailableLanguages {
-        crate::model::available_languages_for_transcript(self.selected_aligner_id())
+        crate::model::available_languages_for_transcript(crate::plan::TRANSCRIPT_ALIGNER)
     }
 
     pub fn supports_hotwords_for(&self, lang: &str) -> bool {
@@ -993,13 +1042,15 @@ impl Settings {
     pub fn can_start_for(&self, task_language: &str) -> Result<(), String> {
         crate::asr::check_model_dir(self.selected_asr_id(), &self.asr_model_dir)
             .map_err(|e| e.to_string())?;
-        if self.needs_external_aligner(None) {
-            crate::asr::check_aligner_model_dir(&self.aligner_model_dir)
-                .map_err(|e| e.to_string())?;
+        if let Some(dir) = self.effective_aligner_dir()
+            && self.needs_external_aligner(None)
+        {
+            crate::asr::check_aligner_model_dir(&dir).map_err(|e| e.to_string())?;
         }
         if !self.available_languages().contains(task_language) {
             let id = if self.selected_asr_id().supports_language(task_language) {
-                self.selected_aligner_id()
+                self.effective_aligner()
+                    .unwrap_or_else(ModelId::default_aligner)
             } else {
                 self.selected_asr_id()
             };
@@ -1017,8 +1068,14 @@ impl Settings {
                 crate::i18n::t(crate::i18n::ERR_TRANSCRIPT_REQUIRES_TIMED_OUTPUT).to_string(),
             );
         }
-        crate::asr::check_aligner_model_dir(&self.aligner_model_dir).map_err(|e| e.to_string())?;
+        crate::asr::check_aligner_model_dir(&self.transcript_aligner_dir())
+            .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// 文稿对齐固定用 CTC，它的目录跟「打轴用哪个对齐器」无关。
+    pub fn transcript_aligner_dir(&self) -> PathBuf {
+        self.aligner_dir_for(crate::plan::TRANSCRIPT_ALIGNER)
     }
 
     fn check_hotword_ready_for(&self, lang: &str) -> Result<(), String> {
@@ -1058,11 +1115,8 @@ impl Settings {
                 true
             }
             ModelKind::Align => {
-                if self.selected_aligner_id() != id {
-                    return false;
-                }
                 self.remember_aligner_dir(id, &model_dir);
-                self.aligner_model_dir = model_dir;
+                self.sync_effective_aligner();
                 true
             }
 
@@ -1422,13 +1476,14 @@ mod tests {
             std::fs::write(align.join(name), &blob).unwrap();
         }
 
-        let s = Settings {
+        let mut s = Settings {
             asr_model_dir: root.join("missing-asr"),
-            aligner_model_dir: align,
             output_srt: true,
             output_ass: false,
             ..Settings::default()
         };
+        // 文稿路径固定用 CTC，所以要给它一个能通过校验的目录。
+        s.set_model_dir(ModelId::OmniAsrCtc300M, align);
         assert!(s.can_start().is_err(), "普通路径仍然要求 ASR");
         assert!(
             s.can_start_transcript().is_ok(),
@@ -1588,21 +1643,23 @@ mod tests {
     }
 
     #[test]
-    fn bind_aligner_download_only_when_selected() {
+    fn bind_aligner_download_always_records_the_dir() {
         let mut s = Settings::default();
         let ctc = ModelId::OmniAsrCtc300M;
 
         s.select_aligner_model(ctc);
-        assert_eq!(s.selected_aligner_id(), ctc);
+        assert_eq!(s.effective_aligner(), Some(ctc));
         let ctc_pick = std::env::temp_dir().join("oneasr_bind_ctc");
         s.set_aligner_dir(ctc_pick.clone());
 
+        // 下载一个当前没用上的对齐器也要把目录记下来：以后切到它就直接用这个目录，
+        // 而不是又去找默认安装位置。
         let qwen_dir = std::env::temp_dir().join("oneasr_bind_qwen");
-        assert!(!s.bind_download_if_active(ModelId::QwenAlignUltra, qwen_dir.clone()));
-        assert_eq!(s.aligner_model_dir, ctc_pick);
-        assert!(
-            !s.aligner_dirs
-                .contains_key(ModelId::QwenAlignUltra.as_str())
+        assert!(s.bind_download_if_active(ModelId::QwenAlignUltra, qwen_dir.clone()));
+        assert_eq!(s.aligner_model_dir, ctc_pick, "生效的对齐器目录不能被顶掉");
+        assert_eq!(
+            s.aligner_dirs.get(ModelId::QwenAlignUltra.as_str()),
+            Some(&qwen_dir)
         );
 
         assert!(s.bind_download_if_active(ctc, ctc_pick.clone()));
@@ -1949,11 +2006,11 @@ mod tests {
         let qwen_custom =
             std::env::temp_dir().join(format!("oneasr_qwen_dir_{}", std::process::id()));
         s.set_aligner_dir(ctc_custom.clone());
-        assert_eq!(s.selected_aligner_id(), ModelId::OmniAsrCtc300M);
+        assert_eq!(s.effective_aligner(), Some(ModelId::OmniAsrCtc300M));
         s.select_aligner_model(ModelId::QwenAlignUltra);
         assert!(s.aligner_strips_punctuation());
         s.set_aligner_dir(qwen_custom.clone());
-        assert_eq!(s.selected_aligner_id(), ModelId::QwenAlignUltra);
+        assert_eq!(s.effective_aligner(), Some(ModelId::QwenAlignUltra));
 
         s.select_aligner_model(ModelId::OmniAsrCtc300M);
         assert_eq!(s.aligner_model_dir, ctc_custom);
@@ -1968,7 +2025,9 @@ mod tests {
     #[test]
     fn default_settings_pair_the_aligner_id_with_its_dir() {
         let s = Settings::default();
-        let id = s.selected_aligner_id();
+        let id = s
+            .effective_aligner()
+            .expect("默认的 ASR 没有自带时间戳，必须有对齐器");
         assert_eq!(id, ModelId::default_aligner());
         assert_eq!(s.aligner_model_dir, resolve_model_dir(id.as_str()));
 
@@ -1992,8 +2051,10 @@ mod tests {
             s.aligner_model_dir = dir.clone();
             s.normalize();
 
-            let owner =
-                ModelId::try_from_aligner_dir(&dir).unwrap_or_else(|| s.selected_aligner_id());
+            let owner = ModelId::try_from_aligner_dir(&dir).unwrap_or_else(|| {
+                s.effective_aligner()
+                    .unwrap_or_else(ModelId::default_aligner)
+            });
             assert_eq!(
                 s.aligner_dirs.get(owner.as_str()),
                 Some(&dir),
@@ -2001,7 +2062,7 @@ mod tests {
                 s.aligner_dirs
             );
 
-            if owner == s.selected_aligner_id() {
+            if Some(owner) == s.effective_aligner() {
                 assert_eq!(s.aligner_model_dir, dir);
             }
         }
@@ -2294,19 +2355,39 @@ mod tests {
     }
 
     #[test]
-    fn native_timestamp_and_clean_mode_defaults_are_stable() {
+    fn the_legacy_native_timestamps_flag_seeds_the_table_once_and_then_disappears() {
         let s = Settings::default();
-        assert!(s.fluid_native_timestamps, "新字段默认开着原生时间轴");
-        assert!(!s.fluid_clean_mode, "清洗默认关着");
-
-        let parsed: Settings =
-            serde_json::from_str(r#"{"language":"zh"}"#).expect("legacy config parses");
-        assert!(parsed.fluid_native_timestamps, "旧配置没有这个字段时要当开");
-        assert!(!parsed.fluid_clean_mode, "旧配置没有这个字段时要当关");
+        assert!(s.legacy_native_timestamps.is_none());
+        assert!(!s.clean_mode, "清洗默认关着");
 
         let text = serde_json::to_string(&Settings::default()).unwrap();
-        assert!(text.contains("fluid_native_timestamps"), "{text}");
-        assert!(text.contains("fluid_clean_mode"), "{text}");
+        assert!(
+            !text.contains("fluid_native_timestamps"),
+            "旧开关不该再写回去：{text}"
+        );
+        assert!(text.contains("clean_mode"), "{text}");
+
+        // 旧配置把全局开关关掉了：读进来要给自带时间轴的卡播种成「外挂对齐器」。
+        let mut parsed: Settings =
+            serde_json::from_str(r#"{"language":"zh","fluid_native_timestamps":false}"#)
+                .expect("legacy config parses");
+        assert_eq!(parsed.legacy_native_timestamps, Some(false));
+        parsed.normalize();
+        assert!(parsed.legacy_native_timestamps.is_none(), "播种完就清掉");
+        assert_eq!(
+            parsed.asr_timing_of(ModelId::FluidSpeechPro),
+            AsrTiming::Aligner(ModelId::default_aligner()),
+            "旧开关关着时，自带时间轴的卡也得走外挂对齐器"
+        );
+
+        // 旧配置没有这个字段时按「开」处理。
+        let mut plain: Settings =
+            serde_json::from_str(r#"{"language":"zh"}"#).expect("legacy config parses");
+        plain.normalize();
+        assert_eq!(
+            plain.asr_timing_of(ModelId::FluidSpeechPro),
+            AsrTiming::Builtin
+        );
     }
 
     #[test]
@@ -2342,13 +2423,15 @@ mod tests {
         assert!(txt_only.needs_external_aligner(Some(&export_timeline)));
         assert!(!txt_only.needs_external_aligner(Some(&plain)));
 
-        let native_off = Settings {
-            fluid_native_timestamps: false,
+        let json_only = Settings {
+            output_srt: false,
+            output_txt: true,
+            output_json: true,
             ..Settings::default()
         };
         assert!(
-            native_off.needs_external_aligner(None),
-            "关不关原生时间轴，对没有原生时间轴的模型都一样要打轴"
+            json_only.needs_external_aligner(None),
+            "只开 JSON 也是带时间轴的产物，同样要打轴——预检不能比管线宽松"
         );
     }
 
@@ -2371,7 +2454,7 @@ mod tests {
 
         s.select_asr_model(ModelId::Qwen3Asr06B);
         assert!(!s.uses_native_timestamps());
-        assert_eq!(s.selected_aligner_id(), ModelId::OmniAsrCtc300M);
+        assert_eq!(s.effective_aligner(), Some(ModelId::OmniAsrCtc300M));
 
         s.select_asr_model(ModelId::FluidSpeechPro);
         assert!(s.uses_native_timestamps(), "再回到 Fluid 仍是内置");
@@ -2415,7 +2498,6 @@ mod tests {
         assert_eq!(s.available_languages().ids, crate::lang::FLUID_LANGUAGE_IDS);
         assert!(s.available_languages().supports_auto);
 
-        s.fluid_native_timestamps = false;
         s.select_aligner_model(ModelId::QwenAlignUltra);
         let paired = s.available_languages();
         assert_eq!(
@@ -2595,12 +2677,11 @@ mod tests {
         let mut s = Settings {
             asr_model: crate::model::FLUID_SPEECH_PRO.into(),
             asr_model_dir: asr,
-            aligner_model: crate::model::QWEN_ALIGN_ULTRA.into(),
-            aligner_model_dir: align,
             output_srt: true,
-            fluid_native_timestamps: false,
             ..Settings::default()
         };
+        s.set_model_dir(crate::model::ModelId::QwenAlignUltra, align);
+        s.select_aligner_model(crate::model::ModelId::QwenAlignUltra);
 
         assert!(s.can_start_for("en").is_ok(), "7 种共用语种都该能跑");
         let err = crate::i18n::with_ui_lang(crate::i18n::UiLang::Zh, || {
@@ -2616,7 +2697,7 @@ mod tests {
             "不要拿已经支持荷兰语的 ASR 顶罪：{err}"
         );
 
-        s.fluid_native_timestamps = true;
+        s.set_asr_timing(crate::model::ModelId::FluidSpeechPro, AsrTiming::Builtin);
         assert!(s.can_start_for("nl").is_ok(), "{:?}", s.can_start_for("nl"));
     }
 

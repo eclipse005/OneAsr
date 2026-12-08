@@ -96,12 +96,12 @@ impl OneAsrApp {
         self.mutate_setup(cx, |s| s.asr_quantized = on);
     }
 
-    pub(crate) fn setup_set_fluid_native_timestamps(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.mutate_setup(cx, |s| s.fluid_native_timestamps = on);
+    pub(crate) fn setup_set_native_timestamps(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.mutate_setup(cx, |s| s.native_timestamps = on);
     }
 
-    pub(crate) fn setup_set_fluid_clean_mode(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.mutate_setup(cx, |s| s.fluid_clean_mode = on);
+    pub(crate) fn setup_set_clean_mode(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.mutate_setup(cx, |s| s.clean_mode = on);
     }
 
     pub(crate) fn setup_set_aligner(&mut self, id: ModelId, cx: &mut Context<Self>) {

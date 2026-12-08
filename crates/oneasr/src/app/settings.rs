@@ -332,15 +332,15 @@ impl SettingsState {
         effects
     }
 
-    pub(crate) fn set_fluid_clean_mode(&mut self, on: bool) -> AppEffects {
+    pub(crate) fn set_clean_mode(&mut self, on: bool) -> AppEffects {
         if self.dirty {
             return AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST)));
         }
-        if self.current.fluid_clean_mode == on {
+        if self.current.clean_mode == on {
             return AppEffects::default();
         }
         let backup = self.current.clone();
-        self.current.fluid_clean_mode = on;
+        self.current.clean_mode = on;
         let mut effects = AppEffects::notify();
         match self.current.save() {
             Ok(_) => {
@@ -364,10 +364,10 @@ impl SettingsState {
             s.output_vtt = draft.output_vtt;
             s.output_ass = draft.output_ass;
             s.output_json = draft.output_json;
-            s.fluid_clean_mode = draft.fluid_clean_mode;
+            s.clean_mode = draft.clean_mode;
             s.select_asr_model(draft.effective_asr());
             let base = draft.effective_asr().asr_base();
-            let timing = if draft.fluid_native_timestamps && base.has_native_timestamps() {
+            let timing = if draft.native_timestamps && base.has_native_timestamps() {
                 oneasr_core::settings::AsrTiming::Builtin
             } else {
                 oneasr_core::settings::AsrTiming::Aligner(draft.aligner)
@@ -564,8 +564,8 @@ impl OneAsrApp {
         self.apply_effects(effects, cx);
     }
 
-    pub(crate) fn set_fluid_clean_mode(&mut self, on: bool, cx: &mut Context<Self>) {
-        let effects = self.settings.set_fluid_clean_mode(on);
+    pub(crate) fn set_clean_mode(&mut self, on: bool, cx: &mut Context<Self>) {
+        let effects = self.settings.set_clean_mode(on);
         self.apply_effects(effects, cx);
     }
 
@@ -736,7 +736,7 @@ mod tests {
             ModelId::FluidSpeechPro,
             oneasr_core::settings::AsrTiming::Aligner(ModelId::QwenAlignUltra),
         );
-        assert!(!st.current().fluid_native_timestamps);
+        assert!(!st.current().uses_native_timestamps());
         assert_eq!(
             st.current().language,
             "en",

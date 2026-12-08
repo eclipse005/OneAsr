@@ -132,8 +132,8 @@ struct Manifest {
     asr_model: String,
     aligner_model: String,
 
-    #[serde(default)]
-    fluid_clean_mode: bool,
+    #[serde(default, alias = "fluid_clean_mode")]
+    clean_mode: bool,
 
     #[serde(default)]
     uses_native_timestamps: bool,
@@ -158,6 +158,11 @@ fn build_manifest(
     settings: &Settings,
 ) -> (PathBuf, Manifest) {
     let identity = source_identity(source);
+    // 文稿任务的对齐器钉死 CTC，与「打轴用哪个」无关；转写任务记生效的那个。
+    let aligner = match kind {
+        TaskKind::Transcript => Some(crate::plan::TRANSCRIPT_ALIGNER),
+        TaskKind::Transcribe => settings.effective_aligner(),
+    };
     let manifest = Manifest {
         v: 1,
         kind,
@@ -168,9 +173,9 @@ fn build_manifest(
         chunk_sec: settings.chunk_target_seconds_clamped(),
         language: settings.language.clone(),
         asr_model: settings.selected_asr_id().as_str().to_owned(),
-        aligner_model: settings.selected_aligner_id().as_str().to_owned(),
-        fluid_clean_mode: settings.fluid_clean_mode && settings.asr_supports_clean_mode(),
-        uses_native_timestamps: settings.uses_native_timestamps(),
+        aligner_model: aligner.map(|id| id.as_str().to_owned()).unwrap_or_default(),
+        clean_mode: settings.clean_mode && settings.asr_supports_clean_mode(),
+        uses_native_timestamps: kind == TaskKind::Transcribe && settings.uses_native_timestamps(),
     };
     let dir = work_root(data_root).join(format!("{}-{}", media_stem(source), identity.hash));
     (dir, manifest)
@@ -514,7 +519,7 @@ impl Manifest {
             && self.chunk_sec == other.chunk_sec
             && self.language == other.language
             && self.asr_model == other.asr_model
-            && self.fluid_clean_mode == other.fluid_clean_mode
+            && self.clean_mode == other.clean_mode
             && self.uses_native_timestamps == other.uses_native_timestamps
             && (self.uses_native_timestamps || self.aligner_model == other.aligner_model)
     }
@@ -904,7 +909,6 @@ mod tests {
         let base_qwen = Settings::default();
         let base_fluid = Settings {
             asr_model: crate::model::FLUID_SPEECH_PRO.into(),
-            fluid_native_timestamps: true,
             ..Settings::default()
         };
 
@@ -913,9 +917,7 @@ mod tests {
             ("asr_model", &base_qwen, |s| {
                 s.asr_model = "Qwen3-ASR-1.7B-hf".into();
             }),
-            ("fluid_clean_mode", &base_fluid, |s| {
-                s.fluid_clean_mode = true
-            }),
+            ("clean_mode", &base_fluid, |s| s.clean_mode = true),
             ("uses_native_timestamps", &base_qwen, |s| {
                 s.asr_model = crate::model::FLUID_SPEECH_PRO.into();
             }),
@@ -945,7 +947,7 @@ mod tests {
         let mut store = WorkStore::open(&root, &source, TaskKind::Transcribe, &base_qwen).unwrap();
         store.commit_bytes(StageKey::chunk(0), &chunk(0), &Producer::default());
         let mut qwen_clean = base_qwen.clone();
-        qwen_clean.fluid_clean_mode = true;
+        qwen_clean.clean_mode = true;
         let kept = WorkStore::open(&root, &source, TaskKind::Transcribe, &qwen_clean).unwrap();
         assert_eq!(
             kept.committed_count(StageName::Chunk),
@@ -962,14 +964,16 @@ mod tests {
         let source = source_file(&root);
         let mut native = Settings {
             asr_model: crate::model::FLUID_SPEECH_PRO.into(),
-            fluid_native_timestamps: true,
             ..Settings::default()
         };
 
         let mut store = WorkStore::open(&root, &source, TaskKind::Transcribe, &native).unwrap();
         store.commit_bytes(StageKey::chunk(0), &chunk(0), &Producer::default());
 
-        native.fluid_native_timestamps = false;
+        native.set_asr_timing(
+            crate::model::ModelId::FluidSpeechPro,
+            crate::settings::AsrTiming::Aligner(crate::model::ModelId::OmniAsrCtc300M),
+        );
         let wiped = WorkStore::open(&root, &source, TaskKind::Transcribe, &native).unwrap();
         assert_eq!(
             wiped.committed_count(StageName::Chunk),
@@ -986,7 +990,6 @@ mod tests {
         let source = source_file(&root);
         let mut native = Settings {
             asr_model: crate::model::FLUID_SPEECH_PRO.into(),
-            fluid_native_timestamps: true,
             ..Settings::default()
         };
         assert!(native.uses_native_timestamps());
@@ -994,6 +997,7 @@ mod tests {
         let mut store = WorkStore::open(&root, &source, TaskKind::Transcribe, &native).unwrap();
         store.commit_bytes(StageKey::chunk(0), &chunk(0), &Producer::default());
 
+        // 原生时间轴下根本没有生效的对齐器，改全局对齐器字段不该作废。
         native.aligner_model = crate::model::OMNI_ASR_CTC_300M.into();
         let kept = WorkStore::open(&root, &source, TaskKind::Transcribe, &native).unwrap();
         assert_eq!(
@@ -1002,11 +1006,16 @@ mod tests {
             "原生时间轴下换对齐模型不该作废"
         );
 
-        native.fluid_native_timestamps = false;
-        native.asr_model = crate::model::QWEN3_ASR_06B.into();
+        native.set_asr_timing(
+            crate::model::ModelId::FluidSpeechPro,
+            crate::settings::AsrTiming::Aligner(crate::model::ModelId::OmniAsrCtc300M),
+        );
         let mut relabel = WorkStore::open(&root, &source, TaskKind::Transcribe, &native).unwrap();
         relabel.commit_bytes(StageKey::chunk(0), &chunk(0), &Producer::default());
-        native.aligner_model = crate::model::QWEN_ALIGN_ULTRA.into();
+        native.set_asr_timing(
+            crate::model::ModelId::FluidSpeechPro,
+            crate::settings::AsrTiming::Aligner(crate::model::ModelId::QwenAlignUltra),
+        );
         let wiped = WorkStore::open(&root, &source, TaskKind::Transcribe, &native).unwrap();
         assert_eq!(
             wiped.committed_count(StageName::Chunk),
@@ -1023,7 +1032,6 @@ mod tests {
         let source = source_file(&root);
         let native = Settings {
             asr_model: crate::model::FLUID_SPEECH_PRO.into(),
-            fluid_native_timestamps: true,
             language: "en".into(),
             ..Settings::default()
         };
@@ -1043,7 +1051,10 @@ mod tests {
         fs::write(&sentinel, b"active-chunk").unwrap();
 
         let mut mismatched = native.clone();
-        mismatched.fluid_native_timestamps = false;
+        mismatched.set_asr_timing(
+            crate::model::ModelId::FluidSpeechPro,
+            crate::settings::AsrTiming::Aligner(crate::model::ModelId::OmniAsrCtc300M),
+        );
         assert!(
             WorkStore::inspect(&root, &source, TaskKind::Transcribe, &mismatched).is_none(),
             "指纹不一致时 inspect 必须返回 None"

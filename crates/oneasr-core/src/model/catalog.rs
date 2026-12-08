@@ -150,7 +150,7 @@ pub enum AdapterKind {
     SenseVoiceRough,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ModelId {
     Qwen3Asr06B,
     Qwen3Asr17B,

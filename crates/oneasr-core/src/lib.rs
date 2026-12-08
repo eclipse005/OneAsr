@@ -7,6 +7,7 @@ pub mod lang;
 pub mod media;
 pub mod model;
 pub mod paths;
+pub mod plan;
 pub mod runtime;
 pub mod sentence_boundary;
 pub mod settings;
@@ -25,7 +26,7 @@ pub use asr::{
     AsrError, AsrStage, ProcessExportOptions, StageClock, StageTiming, StageUpdate, TaskTiming,
     TranscriptInput, accumulated_timing, check_aligner_model_dir, check_asr_model_dir,
     check_model_dir, check_sensevoice_model_dir, format_process_ms, invalidate_model_check,
-    needs_alignment, process_media_file_with_export, process_media_file_with_progress,
+    process_media_file_with_export, process_media_file_with_progress,
     process_media_file_with_provider, process_media_file_with_transcript,
     process_media_file_with_transcript_export, retry_on_cpu,
 };
@@ -57,6 +58,7 @@ pub use paths::{
     data_root_log_line, default_output_dir, hotwords_path, install_settings_path, redact_home,
     resolve_data_root, set_data_root_override, settings_path, user_data_base,
 };
+pub use plan::{PipelinePlan, TRANSCRIPT_ALIGNER, TimingSource};
 pub use runtime::init_runtime;
 pub use settings::{
     ASR_BATCH_DEFAULT, ASR_BATCH_MAX, ASR_BATCH_MIN, CHUNK_TARGET_DEFAULT_SEC,

@@ -237,7 +237,7 @@ pub fn record_success(
         "has_transcript": has_transcript,
         "alignment": task.transcript.is_some(),
         "asr_model": settings.selected_asr_id().as_str(),
-        "aligner_model": settings.selected_aligner_id().as_str(),
+        "aligner_model": settings.timeline_aligner().as_str(),
         "size_bytes": task.size_bytes,
 
         "stages": task
@@ -273,7 +273,7 @@ pub fn record_success(
         has_transcript,
         alignment: task.transcript.is_some(),
         asr_model: settings.selected_asr_id().as_str().to_owned(),
-        aligner_model: settings.selected_aligner_id().as_str().to_owned(),
+        aligner_model: settings.timeline_aligner().as_str().to_owned(),
         size_bytes: task.size_bytes,
         stages: task
             .timing

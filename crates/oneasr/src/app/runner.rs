@@ -152,9 +152,6 @@ pub(super) fn settings_for_row(
         &task.language,
         lang,
     );
-    if task.has_script() {
-        row.select_aligner_model(oneasr_core::ModelId::OmniAsrCtc300M);
-    }
     row
 }
 
@@ -228,9 +225,6 @@ impl RunnerState {
         };
         let mut row = settings.clone();
         row.language = task.language.clone();
-        if task.has_script() {
-            row.select_aligner_model(oneasr_core::ModelId::OmniAsrCtc300M);
-        }
         let store = oneasr_core::task::WorkStore::inspect(data_root, &task.path, kind, &row)?;
         let progress = store.progress()?;
         if progress.aligned > 0 && progress.segments > 0 {
@@ -854,7 +848,7 @@ mod tests {
     }
 
     #[test]
-    fn a_row_with_a_script_pins_the_ctc_aligner() {
+    fn a_row_with_a_script_leaves_the_timeline_aligner_alone() {
         use oneasr_core::HotwordStore;
         use oneasr_core::i18n::UiLang;
         use oneasr_core::settings::Settings;
@@ -864,7 +858,7 @@ mod tests {
         let mut row = task("a.wav");
         let plain = settings_for_row(&Settings::default(), &store, &row, UiLang::Zh);
         assert_eq!(
-            plain.selected_aligner_id(),
+            plain.timeline_aligner(),
             oneasr_core::ModelId::default_aligner(),
             "没挂文稿时不该改用户选的时间轴模型"
         );
@@ -880,9 +874,14 @@ mod tests {
         ));
         let with_script = settings_for_row(&Settings::default(), &store, &row, UiLang::Zh);
         assert_eq!(
-            with_script.selected_aligner_id(),
-            oneasr_core::ModelId::OmniAsrCtc300M,
-            "挂了文稿必须走 CTC，否则门禁查的和真跑的不是一个模型"
+            with_script.timeline_aligner(),
+            plain.timeline_aligner(),
+            "挂了文稿也不该改时间轴模型——文稿路径固定 CTC 是管线自己的事"
+        );
+        assert_eq!(
+            oneasr_core::PipelinePlan::for_transcript().timing(),
+            oneasr_core::TimingSource::Aligner(oneasr_core::ModelId::OmniAsrCtc300M),
+            "文稿对齐必须走 CTC"
         );
     }
 

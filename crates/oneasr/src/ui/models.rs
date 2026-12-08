@@ -53,7 +53,7 @@ fn active_stack_bar(app: &OneAsrApp, ink: &Ink, compact: bool) -> impl IntoEleme
     let s = app.settings();
     let lang = oneasr_core::i18n::ui_lang();
     let asr = s.selected_asr_id();
-    let align = s.selected_aligner_id();
+    let align = s.timeline_aligner();
     let asr_ready = app.model_ready(asr);
     let align_ready = app.model_ready(align);
     let native_timing = s.uses_native_timestamps();
@@ -586,7 +586,7 @@ fn timing_segment(
 }
 
 fn fluid_clean_row(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
-    let on = app.settings().fluid_clean_mode;
+    let on = app.settings().clean_mode;
     div()
         .id("models-fluid-options")
         .test_support()
@@ -615,7 +615,7 @@ fn fluid_clean_row(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> i
                 .checked(on)
                 .accessibility_label(t(L::MODELS_FLUID_CLEAN))
                 .on_change(cx.listener(|this, on: &bool, _, cx| {
-                    this.set_fluid_clean_mode(*on, cx);
+                    this.set_clean_mode(*on, cx);
                 })),
         )
 }

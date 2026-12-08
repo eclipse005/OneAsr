@@ -29,7 +29,7 @@ impl OneAsrApp {
             vulkan: Some(crate::sysinfo::vulkan_report()),
             dx12: crate::sysinfo::dx12_compiler_report(),
             asr_model: settings.selected_asr_id().as_str(),
-            aligner: settings.selected_aligner_id().as_str(),
+            aligner: settings.timeline_aligner().as_str(),
             os: &os,
             cpu: &cpu,
         };

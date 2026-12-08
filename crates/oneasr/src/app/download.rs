@@ -134,7 +134,7 @@ fn model_download_key(settings: &Settings, which: DownloadTarget) -> String {
 fn model_download_id(settings: &Settings, which: DownloadTarget) -> ModelId {
     match which {
         DownloadTarget::Asr => settings.selected_asr_id(),
-        DownloadTarget::Aligner => settings.selected_aligner_id(),
+        DownloadTarget::Aligner => settings.timeline_aligner(),
         DownloadTarget::SenseVoice => ModelId::SenseVoiceSmall,
     }
 }
@@ -195,7 +195,7 @@ impl OneAsrApp {
         let s = self.settings.current();
         let lang = oneasr_core::i18n::ui_lang();
         let asr_id = s.selected_asr_id();
-        let align_id = s.selected_aligner_id();
+        let align_id = s.timeline_aligner();
         let asr_err = oneasr_core::asr::check_asr_model_dir(&s.asr_model_dir).err();
         let wants_timed =
             oneasr_core::settings::timed_output_selected(s.output_srt, s.output_vtt, s.output_ass);

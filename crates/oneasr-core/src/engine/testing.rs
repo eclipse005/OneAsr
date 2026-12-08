@@ -41,6 +41,7 @@ pub struct FakeProvider {
     align_progress_total: usize,
     align_inputs: Arc<Mutex<Vec<String>>>,
     align_languages: Arc<Mutex<Vec<String>>>,
+    aligner_ids: Arc<Mutex<Vec<String>>>,
 
     asr_contexts: Arc<Mutex<Vec<Option<String>>>>,
 
@@ -63,6 +64,7 @@ impl FakeProvider {
             align_progress_total: 0,
             align_inputs: Arc::new(Mutex::new(Vec::new())),
             align_languages: Arc::new(Mutex::new(Vec::new())),
+            aligner_ids: Arc::new(Mutex::new(Vec::new())),
             asr_contexts: Arc::new(Mutex::new(Vec::new())),
             asr_degeneration: None,
             asr_fail_chunk: None,
@@ -114,6 +116,11 @@ impl FakeProvider {
         self.align_languages.lock().unwrap().clone()
     }
 
+    /// 每次加载对齐器时记下模型 id：用来断言「文稿对齐钉死 CTC」。
+    pub fn aligner_ids(&self) -> Vec<String> {
+        self.aligner_ids.lock().unwrap().clone()
+    }
+
     pub fn asr_contexts(&self) -> Vec<Option<String>> {
         self.asr_contexts.lock().unwrap().clone()
     }
@@ -140,8 +147,12 @@ impl EngineProvider for FakeProvider {
         }))
     }
 
-    fn load_aligner(&self) -> Result<Box<dyn Aligner>, EngineError> {
+    fn load_aligner(&self, id: crate::model::ModelId) -> Result<Box<dyn Aligner>, EngineError> {
         self.log.push("aligner.load");
+        self.aligner_ids
+            .lock()
+            .unwrap()
+            .push(id.as_str().to_owned());
         Ok(Box::new(FakeAligner {
             log: self.log.clone(),
             tokens: self.tokens.clone(),
@@ -149,6 +160,10 @@ impl EngineProvider for FakeProvider {
             languages: self.align_languages.clone(),
             progress_total: self.align_progress_total,
         }))
+    }
+
+    fn load_transcript_aligner(&self) -> Result<Box<dyn Aligner>, EngineError> {
+        self.load_aligner(crate::plan::TRANSCRIPT_ALIGNER)
     }
 
     fn load_rough_asr(&self) -> Result<Box<dyn crate::engine::RoughAsr>, EngineError> {
