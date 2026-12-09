@@ -117,8 +117,8 @@ No weights are bundled with the installer. Download them on demand from the **Mo
 
 | Model | Size | Languages | Accuracy (out of 5) | Speed (out of 5) | Best For |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **[Cohere Transcribe 2.0](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0)** ★ recommended | 4.3 GB (Standard) · 915 MB (Nano) | 14 (ZH, EN, JA, KO, AR, DE, EL, ES, FR, IT, NL, PL, PT, VI) | Standard: EN `5.0` · ZH `4.5`<br>Nano: EN `4.5` · ZH `4.0` | Standard `4.0`<br>Nano `4.5` | **Start here** — one card, two specs; switch on the card and the ratings follow; 300 s segments; built-in word timestamps |
-| [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | 30 (ZH, YUE, EN, JA, KO, FR, DE, ES, PT, RU…) | EN `4.0` · ZH `4.5` | `3.5` | Daily Chinese / Cantonese batches; 4 GB+ VRAM |
+| **[Cohere Transcribe 2.0](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0)** ★ recommended | 4.3 GB (Standard) · 915 MB (Nano) | 14 (ZH, EN, JA, KO, AR, DE, EL, ES, FR, IT, NL, PL, PT, VI) | Standard: EN `5.0` · ZH `5.0`<br>Nano: EN `4.5` · ZH `4.0` | Standard `4.0`<br>Nano `4.5` | **Start here** — one card, two specs; switch on the card and the ratings follow; 300 s segments; built-in word timestamps |
+| [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | 30 (ZH, YUE, EN, JA, KO, FR, DE, ES, PT, RU…) | EN `4.0` · ZH `4.5` | `3.5` | Cantonese (Cohere has none) and lighter batches; 4 GB+ VRAM |
 | [Qwen3-ASR 1.7B](https://github.com/QwenLM/Qwen3-ASR) | 4.1 GB | 30 (same as above) | EN `4.5` · ZH `5.0` | `3.0` | Long Chinese audio, dialects, noisy rooms; 6 GB+ VRAM |
 | [Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | 25 European (EN, FR, DE, ES, IT, PT, RU, NL…) | EN / EU `4.5` | `4.5` | European languages; fastest end-to-end subtitles |
 | [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) | 940 MB | 5 (ZH, YUE, EN, JA, KO) | EN `3.0` · ZH `4.0` | `5.0` | Lightweight CPU / low-VRAM runs; Qwen hotword pass |
@@ -131,7 +131,7 @@ No weights are bundled with the installer. Download them on demand from the **Mo
 | [omniASR-CTC-300M-v2](https://github.com/facebookresearch/omnilingual-asr) | 1.3 GB | 1,600+ (ZH, EN…) | `3.5` | `5.0` | Transcript matching (required); long scripts in one pass |
 
 > [!TIP]
-> Ratings are on a 5-point scale against public benchmarks ([Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard), WenetSpeech, and vendor alignment metrics) and single-stream desktop speed. `5.0` accuracy is the strongest rating inside OneAsr: Qwen3-ASR 1.7B on Chinese and Cohere Transcribe 2.0 (Standard) on English. Typical setups use **2.7–6.1 GB** of disk space.
+> Ratings are on a 5-point scale against public benchmarks ([Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard), WenetSpeech, and vendor alignment metrics) and single-stream desktop speed. `5.0` accuracy is the strongest rating inside OneAsr: Cohere Transcribe 2.0 (Standard) on both Chinese and English, and Qwen3-ASR 1.7B on Chinese. Typical setups use **2.7–6.1 GB** of disk space.
 
 ## CLI
 

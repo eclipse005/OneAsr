@@ -83,10 +83,9 @@ impl SetupStep {
 ///
 /// 规则只有一条：**这个模型是不是这个语言最该用的那个**。
 ///
-/// - 自动识别 → Cohere Transcribe 2.0（14 种语言 + 自动识别，英文精度 5.0）
-/// - 中文 → Qwen3-ASR 0.6B（中文 4.5 分，权重只有 Cohere 的一半；
-///   Cohere 也能转，但同样 4.5 分要下两倍的权重）
-/// - Cohere 覆盖的其余 13 种语言 → Cohere Transcribe 2.0
+/// - 自动识别 → Cohere Transcribe 2.0（14 种语言 + 自动识别，精度 5.0）
+/// - Cohere 覆盖的 14 种语言（含中文）→ Cohere Transcribe 2.0
+///   （中文也是 5.0 分，与英文同档，还自带 10ms 词级时间轴，不用外挂对齐器）
 /// - **只有 Fluid 能转**的 9 种语言（乌克兰语、斯洛文尼亚语等）→ Fluid Speech Pro：
 ///   别的模型根本不支持这些语言，不推荐就等于让用户去挑一个用不了的
 /// - 其余（Qwen3-ASR 覆盖的 30 语里剩下的）→ Qwen3-ASR 0.6B
@@ -94,9 +93,6 @@ pub(crate) fn recommended_asr_for_language(lang: &str) -> ModelId {
     let key = oneasr_core::lang::to_lang_key(lang);
     if oneasr_core::lang::is_auto_language(&key) {
         return ModelId::CohereTranscribe2B;
-    }
-    if key == "zh" {
-        return ModelId::Qwen3Asr06B;
     }
     if ModelId::CohereTranscribe2B.supports_language(&key) {
         return ModelId::CohereTranscribe2B;
@@ -1656,15 +1652,9 @@ mod tests {
 
     #[test]
     fn the_recommendation_follows_the_chosen_language() {
-        // 中文：Qwen3-ASR 0.6B。中文 4.5 分与 Cohere 同档，权重只有它的一半。
-        assert_eq!(
-            super::recommended_asr_for_language("zh"),
-            ModelId::Qwen3Asr06B,
-            "中文应推荐 Qwen3-ASR 0.6B"
-        );
-        // Cohere 覆盖的其余 13 种语言：英文精度 5.0，日韩阿拉伯越南也都在它的 14 语里。
+        // Cohere 覆盖的 14 种语言：中文英文都是 5.0 分，日韩阿拉伯越南也都在它的 14 语里。
         for lang in [
-            "en", "ja", "ko", "ar", "de", "el", "es", "fr", "it", "nl", "pl", "pt", "vi",
+            "zh", "en", "ja", "ko", "ar", "de", "el", "es", "fr", "it", "nl", "pl", "pt", "vi",
         ] {
             assert_eq!(
                 super::recommended_asr_for_language(lang),

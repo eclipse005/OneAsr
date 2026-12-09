@@ -71,7 +71,7 @@ fn base_rated(id: ModelId) -> Option<Rated> {
             timing: false,
         },
         ModelId::CohereTranscribe2B => Rated {
-            accuracy: &[(L::MODELS_SCORE_EN, 50), (L::MODELS_SCORE_ZH, 45)],
+            accuracy: &[(L::MODELS_SCORE_EN, 50), (L::MODELS_SCORE_ZH, 50)],
             speed: 40,
             timing: false,
         },
@@ -358,7 +358,8 @@ fn star(fill: u8, ink: &Ink) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{cells, lit_marks, rated};
+    use super::{cells, lit_marks, rated, tip};
+    use crate::i18n::L;
     use oneasr_core::ModelId;
     use oneasr_core::model::ModelKind;
 
@@ -371,8 +372,8 @@ mod tests {
             "Cohere Transcribe 2.0 英文精度 5.0"
         );
         assert_eq!(
-            standard.accuracy[1].1, 45,
-            "Cohere Transcribe 2.0 中文精度 4.5"
+            standard.accuracy[1].1, 50,
+            "Cohere Transcribe 2.0 中文精度 5.0"
         );
         assert_eq!(standard.speed, 40);
         assert_eq!(nano.accuracy[0].1, 45, "Nano 英文精度 4.5");
@@ -384,10 +385,24 @@ mod tests {
         );
     }
 
+    /// 悬停明细里 Cohere 的中文也是 5.0。
+    ///
+    /// 卡面主刻度只显示英文，中文那一项只在这里露出来——它错了没人看得见，
+    /// 所以钉一条。标签跟着界面语言走（英文界面下是 "Chinese 5.0"）。
+    #[test]
+    fn the_tooltip_shows_chinese_at_five_for_cohere() {
+        let tip = tip(ModelId::CohereTranscribe2B);
+        let zh = crate::i18n::t(L::MODELS_SCORE_ZH);
+        assert!(
+            tip.contains(&format!("{zh} 5.0")),
+            "Cohere 的中文明细应是 5.0：{tip}"
+        );
+    }
+
     #[test]
     fn the_headline_shows_the_english_accuracy() {
         // 卡片上那根主刻度只显示一个数，按约定取英文精度：
-        // Cohere Transcribe 2.0 英文 5.0 / 中文 4.5 → 5.0；
+        // Cohere Transcribe 2.0 英文 5.0 / 中文 5.0 → 5.0；
         // Qwen3-ASR 1.7B 英文 4.5 / 中文 5.0 → 4.5。
         let headline = |id| {
             rated(id)
@@ -463,12 +478,12 @@ mod tests {
     #[test]
     fn the_chinese_ratings_follow_the_public_benchmarks() {
         // 中文口径：WenetSpeech test_meeting CER 与 AISHELL。
-        // Qwen 1.7B 最好（5.88% / 2.71%）；0.6B（6.88% / 3.15%）与 Cohere 标准版同档；
-        // SenseVoice（7.44%）与 Cohere Nano 同档。
+        // Qwen 1.7B 最好（5.88% / 2.71%），Cohere 标准版同档记 5.0；
+        // Qwen 0.6B（6.88% / 3.15%）记 4.5；SenseVoice（7.44%）与 Cohere Nano 同档记 4.0。
         let zh = |id| rated(id).expect("有评分").accuracy[1].1;
         assert_eq!(zh(ModelId::Qwen3Asr17B), 50, "Qwen3-ASR 1.7B 中文 5.0");
         assert_eq!(zh(ModelId::Qwen3Asr06B), 45, "Qwen3-ASR 0.6B 中文 4.5");
-        assert_eq!(zh(ModelId::CohereTranscribe2B), 45, "Cohere 标准版中文 4.5");
+        assert_eq!(zh(ModelId::CohereTranscribe2B), 50, "Cohere 标准版中文 5.0");
         assert_eq!(zh(ModelId::SenseVoiceSmall), 40, "SenseVoice 中文 4.0");
         assert_eq!(
             zh(ModelId::CohereTranscribeNano),
