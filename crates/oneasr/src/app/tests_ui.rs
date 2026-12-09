@@ -639,14 +639,14 @@ mod tests {
             }
         }
 
-        let select = |cx: &mut TestAppContext, base: ModelId, quant: bool| {
+        let select = |cx: &mut TestAppContext, base: ModelId, variant: bool| {
             cx.update(|cx| {
                 app.update(cx, |app, cx| {
                     app.enter_setup_for_test();
                     let setup = app.setup.as_mut().expect("向导应在打开状态");
                     setup.step = crate::ui::setup::SetupStep::AsrModel;
                     setup.asr_base = base;
-                    setup.asr_quantized = quant;
+                    setup.asr_variant = variant;
                     cx.notify();
                 });
             });
@@ -661,25 +661,27 @@ mod tests {
                         ModelId::Qwen3Asr17B => Rect::of(window, "setup-model-Qwen3-ASR-1.7B-hf"),
                         ModelId::FluidSpeechPro => Rect::of(window, "setup-model-fluid-speech-pro"),
                         ModelId::SenseVoiceSmall => Rect::of(window, "setup-model-SenseVoiceSmall"),
+                        ModelId::CohereTranscribe2B => {
+                            Rect::of(window, "setup-model-cohere-transcribe-2.0")
+                        }
                         _ => unreachable!("asr_choices() 之外的模型"),
                     })
                     .collect();
                 let next = Rect::of(window, "setup-next");
-                let options: Vec<Rect> =
-                    ["setup-quant", "setup-fluid-native-ts", "setup-fluid-clean"]
-                        .iter()
-                        .filter_map(|id| {
-                            window.try_find(*id).map(|snapshot| {
-                                let bounds = snapshot.bounds();
-                                Rect {
-                                    x: f32::from(bounds.origin.x),
-                                    y: f32::from(bounds.origin.y),
-                                    w: f32::from(bounds.size.width),
-                                    h: f32::from(bounds.size.height),
-                                }
-                            })
+                let options: Vec<Rect> = ["setup-variant", "setup-native-ts", "setup-clean"]
+                    .iter()
+                    .filter_map(|id| {
+                        window.try_find(*id).map(|snapshot| {
+                            let bounds = snapshot.bounds();
+                            Rect {
+                                x: f32::from(bounds.origin.x),
+                                y: f32::from(bounds.origin.y),
+                                w: f32::from(bounds.size.width),
+                                h: f32::from(bounds.size.height),
+                            }
                         })
-                        .collect();
+                    })
+                    .collect();
                 (cards, next, options)
             })
             .expect("render setup step 3")
@@ -697,7 +699,7 @@ mod tests {
                 .windows(2)
                 .all(|pair| (pair[0].w - pair[1].w).abs() < 0.5
                     && (pair[0].h - pair[1].h).abs() < 0.5),
-            "四张 ASR 卡片必须等高且等宽：{cards:?}"
+            "ASR 卡片必须等高且等宽：{cards:?}"
         );
         assert!(
             (cards[0].h - 148.0).abs() < 0.5,
@@ -705,7 +707,7 @@ mod tests {
         );
         assert!(
             options.len() == 1 && options[0].w > 0.0,
-            "Qwen 选中时应显示统一的量化选项区：{options:?}"
+            "Qwen 选中时应显示统一的规格选项区：{options:?}"
         );
         let cards_bottom = cards
             .iter()
@@ -716,25 +718,27 @@ mod tests {
             "选项区必须在卡片网格下方：cards={cards:?} options={options:?}"
         );
 
-        for (base, quant) in [
+        for (base, variant) in [
             (ModelId::Qwen3Asr06B, true),
             (ModelId::Qwen3Asr17B, false),
             (ModelId::Qwen3Asr17B, true),
             (ModelId::FluidSpeechPro, false),
             (ModelId::SenseVoiceSmall, false),
+            (ModelId::CohereTranscribe2B, false),
+            (ModelId::CohereTranscribe2B, true),
         ] {
-            select(cx, base, quant);
+            select(cx, base, variant);
             let (other_cards, other_next, other_options) = measure(cx);
             assert!(
                 cards
                     .iter()
                     .zip(other_cards.iter())
                     .all(|(before, after)| before.same_as(*after)),
-                "切换模型 / 切换量化后 ASR 卡片发生位移：{base:?} quant={quant} before={cards:?} after={other_cards:?}"
+                "切换模型 / 切换规格后 ASR 卡片发生位移：{base:?} variant={variant} before={cards:?} after={other_cards:?}"
             );
             assert!(
                 next.same_as(other_next),
-                "切换模型 / 切换量化后「下一步」发生位移：{base:?} quant={quant}"
+                "切换模型 / 切换规格后「下一步」发生位移：{base:?} variant={variant}"
             );
             let rendered = |cx: &mut TestAppContext, id: &'static str| {
                 cx.update_window(handle, |_, window: &mut gpui_kit::Window, cx| {
@@ -747,14 +751,42 @@ mod tests {
                 ModelId::Qwen3Asr06B | ModelId::Qwen3Asr17B => {
                     assert!(
                         other_options.iter().any(|r| r.w > 0.0 && r.h > 0.0),
-                        "Qwen 模型必须显示 int8 量化开关：{other_options:?}"
+                        "Qwen 模型必须显示 int8 规格开关：{other_options:?}"
                     );
                     assert!(
                         other_options.iter().all(|r| r.y >= cards_bottom - 0.5),
-                        "量化选项区必须落在卡片网格下方：{other_options:?}"
+                        "规格选项区必须落在卡片网格下方：{other_options:?}"
                     );
-                    assert!(!rendered(cx, "setup-fluid-native-ts"));
-                    assert!(!rendered(cx, "setup-fluid-clean"));
+                    assert!(!rendered(cx, "setup-native-ts"));
+                    assert!(!rendered(cx, "setup-clean"));
+                }
+                ModelId::CohereTranscribe2B => {
+                    assert_eq!(
+                        other_options.len(),
+                        3,
+                        "Cohere 必须同时显示规格切换、时间轴与口语净化：{other_options:?}"
+                    );
+                    assert!(
+                        other_options
+                            .iter()
+                            .all(|r| { r.w > 0.0 && r.y >= cards_bottom - 0.5 }),
+                        "Cohere 的三项选项必须在卡片网格下方且不移动：{other_options:?}"
+                    );
+                    assert!(rendered(cx, "setup-variant"));
+                    assert!(rendered(cx, "setup-native-ts"));
+                    assert!(rendered(cx, "setup-clean"));
+                    let switch_label = cx
+                        .update_window(handle, |_, window, cx| {
+                            window.render_frame(cx);
+                            window.find("setup-variant").label().map(str::to_owned)
+                        })
+                        .expect("read variant switch label");
+                    assert!(
+                        switch_label
+                            .as_deref()
+                            .is_some_and(|label| label.contains("Nano")),
+                        "Cohere 的规格开关必须写明 Nano：{switch_label:?}"
+                    );
                 }
                 ModelId::FluidSpeechPro => {
                     assert!(
@@ -767,19 +799,32 @@ mod tests {
                             .all(|r| { r.w > 0.0 && r.y >= cards_bottom - 0.5 }),
                         "Fluid 选项必须在卡片网格同一行且不移动：{other_options:?}"
                     );
-                    assert!(!rendered(cx, "setup-quant"));
+                    assert!(!rendered(cx, "setup-variant"));
                 }
                 ModelId::SenseVoiceSmall => {
                     assert!(
                         other_options.is_empty(),
                         "SenseVoice 不应有额外选项：{other_options:?}"
                     );
-                    assert!(!rendered(cx, "setup-quant"));
-                    assert!(!rendered(cx, "setup-fluid-native-ts"));
-                    assert!(!rendered(cx, "setup-fluid-clean"));
+                    assert!(!rendered(cx, "setup-variant"));
+                    assert!(!rendered(cx, "setup-native-ts"));
+                    assert!(!rendered(cx, "setup-clean"));
                 }
                 _ => unreachable!("asr_choices() 之外的模型"),
             }
+            let options_bottom = other_options
+                .iter()
+                .map(|r| r.y + r.h)
+                .fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                options_bottom
+                    <= cards_bottom
+                        + crate::design::tokens::space::S6
+                        + crate::ui::setup::MODEL_OPTIONS_SLOT_H
+                        + 0.5,
+                "选项区必须装进固定槽位：base={base:?} variant={variant} bottom={options_bottom} cards_bottom={cards_bottom} slot={} options={other_options:?}",
+                crate::ui::setup::MODEL_OPTIONS_SLOT_H
+            );
         }
     }
 
@@ -1679,7 +1724,7 @@ mod tests {
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 (
-                    window.try_find("models-fluid-options").is_some(),
+                    window.try_find("models-options-fluid-speech-pro").is_some(),
                     window
                         .find("models-card-Qwen3-ASR-0.6B-hf")
                         .bounds()
@@ -2005,7 +2050,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn models_card_shows_quant_badge_only_on_quantized_variant(cx: &mut TestAppContext) {
+    fn models_card_shows_variant_badge_only_on_the_other_spec(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
         use oneasr_core::ModelId;
 
@@ -2016,33 +2061,116 @@ mod tests {
             app.update(cx, |app, cx| {
                 app.setup = None;
                 app.open_models(cx);
-                app.set_model_card_quant(ModelId::Qwen3Asr06B, false, cx);
+                app.set_model_card_variant(ModelId::Qwen3Asr06B, false, cx);
             });
         });
         let absent_on_standard = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 window
-                    .try_find("models-quant-badge-Qwen3-ASR-0.6B-hf")
+                    .try_find("models-variant-badge-Qwen3-ASR-0.6B-hf")
                     .is_none()
             })
             .expect("render models standard variant");
-        assert!(absent_on_standard, "原版卡片不应挂「量化」标签");
+        assert!(absent_on_standard, "原版卡片不应挂规格标签");
 
         cx.update(|cx| {
             app.update(cx, |app, cx| {
-                app.set_model_card_quant(ModelId::Qwen3Asr06B, true, cx);
+                app.set_model_card_variant(ModelId::Qwen3Asr06B, true, cx);
             });
         });
-        let present_on_quant = cx
+        let present_on_variant = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 window
-                    .try_find("models-quant-badge-Qwen3-ASR-0.6B-hf")
+                    .try_find("models-variant-badge-Qwen3-ASR-0.6B-hf")
                     .is_some()
             })
-            .expect("render models quantized variant");
-        assert!(present_on_quant, "切到量化后卡片标签行必须出现「量化」标签");
+            .expect("render models int8 variant");
+        assert!(present_on_variant, "切到 int8 后卡片标签行必须出现规格标签");
+    }
+
+    #[gpui_kit::test]
+    fn cohere_card_is_one_card_and_scores_follow_the_spec(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use oneasr_core::ModelId;
+
+        let app = fresh_app(cx);
+        let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
+
+        // Cohere 只有一张卡：Nano 在这张卡的切换项里，不另起一张卡。
+        assert!(
+            !ModelId::asr_choices().contains(&ModelId::CohereTranscribeNano),
+            "Nano 不该单独成卡"
+        );
+        assert!(ModelId::asr_choices().contains(&ModelId::CohereTranscribe2B));
+
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.open_models(cx);
+                app.set_model_card_variant(ModelId::CohereTranscribe2B, false, cx);
+            });
+        });
+        // 切换项两格：第一格是标准规格，第二格是 Nano。
+        let cells = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                (
+                    window
+                        .find("models-var-cohere-transcribe-2.0-0")
+                        .label()
+                        .map(str::to_owned),
+                    window
+                        .find("models-var-cohere-transcribe-2.0-1")
+                        .label()
+                        .map(str::to_owned),
+                )
+            })
+            .expect("read cohere variant switch");
+        assert!(cells.0.is_some(), "Cohere 那张卡必须有标准规格这一格");
+        assert_eq!(
+            cells.1.as_deref(),
+            Some("Nano"),
+            "Cohere 那张卡的第二格必须是 Nano"
+        );
+
+        let standard = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                (
+                    window
+                        .try_find("models-meter-cohere-transcribe-2.0")
+                        .is_some(),
+                    window
+                        .try_find("models-meter-cohere-transcribe-2.0-nano")
+                        .is_none(),
+                )
+            })
+            .expect("render cohere standard spec");
+        assert!(standard.0, "标准版必须显示自己的评分");
+        assert!(standard.1, "标准版不该显示 Nano 的评分");
+
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.set_model_card_variant(ModelId::CohereTranscribe2B, true, cx);
+            });
+        });
+        let nano = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                (
+                    window
+                        .try_find("models-meter-cohere-transcribe-2.0-nano")
+                        .is_some(),
+                    window
+                        .try_find("models-variant-badge-cohere-transcribe-2.0")
+                        .is_some(),
+                )
+            })
+            .expect("render cohere nano spec");
+        assert!(nano.0, "切到 Nano 后评分必须跟着换");
+        assert!(nano.1, "切到 Nano 后卡片要挂 Nano 规格标签");
     }
 
     #[gpui_kit::test]
@@ -2103,7 +2231,7 @@ mod tests {
         let (opts_y, footer_y) = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
-                let opts = window.find("models-fluid-options").bounds();
+                let opts = window.find("models-options-fluid-speech-pro").bounds();
                 let footer = window.find("models-footer-fluid-speech-pro").bounds();
                 (opts.origin.y, footer.origin.y)
             })
@@ -4498,7 +4626,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn models_asr_uses_two_by_two_grid_on_compact_and_medium(cx: &mut TestAppContext) {
+    fn models_asr_uses_two_per_row_grid_on_compact_and_medium(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
         use oneasr_core::ModelId;
 
@@ -4519,22 +4647,23 @@ mod tests {
                     .iter()
                     .map(|id| window.find(format!("models-card-{}", id.as_str())).bounds())
                     .collect();
-                assert_eq!(bounds.len(), 4);
+                assert_eq!(bounds.len(), 5);
                 let widths: Vec<f32> = bounds.iter().map(|b| f32::from(b.size.width)).collect();
                 assert!(
                     widths
                         .windows(2)
                         .all(|pair| (pair[0] - pair[1]).abs() <= 2.0),
-                    "{width}px 下四张卡不等宽（出现 3+1 孤儿横幅？）：{widths:?}"
+                    "{width}px 下五张卡不等宽（出现 3+1 孤儿横幅？）：{widths:?}"
                 );
                 let ys: Vec<f32> = bounds.iter().map(|b| f32::from(b.origin.y)).collect();
                 let first = ys[0];
                 assert!((ys[1] - first).abs() <= 2.0, "第一行两张卡应同排：{ys:?}");
                 assert!(
                     ys[2] > first + 20.0 && ys[3] > first + 20.0,
-                    "后两张卡必须落在第二行：{ys:?}"
+                    "第三、四张卡必须落在第二行：{ys:?}"
                 );
                 assert!((ys[2] - ys[3]).abs() <= 2.0, "第二行两张卡应同排：{ys:?}");
+                assert!(ys[4] > ys[2] + 20.0, "第五张卡必须落在第三行：{ys:?}");
             })
             .expect("measure models cards");
         }

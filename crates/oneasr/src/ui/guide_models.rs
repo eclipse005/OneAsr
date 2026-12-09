@@ -116,7 +116,7 @@ fn row(card: &'static ModelCard, lang: UiLang, ink: &Ink) -> Div {
                                 .text_color(ink.muted)
                                 .child(t(card.type_label)),
                         )
-                        .when_some(card.quant.map(t), |this, tag| {
+                        .when_some(card.variant.map(t), |this, tag| {
                             this.child(
                                 div()
                                     .px(px(5.0))

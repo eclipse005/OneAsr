@@ -16,36 +16,67 @@ const STAR: f32 = 12.0;
 const MARKS: usize = 10;
 
 pub(crate) struct Rated {
+    /// 精度条目，顺序即显示顺序：多语种模型一律**英文在前**——
+    /// 卡片上那根「精度」主刻度只显示第一项，按约定主刻度显示英文精度。
+    ///
+    /// 分值单位是「分」，只走**半档**：3.0 / 3.5 / 4.0 / 4.5 / 5.0。
+    /// 星块一格 1.0、半格 0.5，4.2 这种值在星块上画不出来——
+    /// 数字与星形对不上，所以评分一律落在 5 的整数倍上。
     pub accuracy: &'static [(Str, u8)],
     pub speed: u8,
     pub timing: bool,
 }
 
+/// 评分按「当前选中的规格」给：同一张卡的规格各有各的分。
+///
+/// 先按精确 id 找——Cohere 的 Nano 与标准版精度、速度都不同；
+/// 找不到就退回基础卡——Qwen 的 int8 只省体积，精度与速度跟原版一样。
 pub(crate) fn rated(id: ModelId) -> Option<Rated> {
-    Some(match id.asr_base() {
-        ModelId::Qwen3Asr06B => Rated {
-            accuracy: &[(L::MODELS_SCORE_ZH, 45), (L::MODELS_SCORE_EN, 45)],
-            speed: 40,
+    Some(match id {
+        // Nano 比标准版弱一档：英文 4.5 / 中文 4.0，速度更快。
+        ModelId::CohereTranscribeNano => Rated {
+            accuracy: &[(L::MODELS_SCORE_EN, 45), (L::MODELS_SCORE_ZH, 40)],
+            speed: 45,
             timing: false,
         },
-        ModelId::Qwen3Asr17B => Rated {
-            accuracy: &[(L::MODELS_SCORE_ZH, 50), (L::MODELS_SCORE_EN, 45)],
+        _ => return base_rated(id.asr_base()),
+    })
+}
+
+/// 基础卡的评分。
+fn base_rated(id: ModelId) -> Option<Rated> {
+    Some(match id {
+        ModelId::Qwen3Asr06B => Rated {
+            accuracy: &[(L::MODELS_SCORE_EN, 40), (L::MODELS_SCORE_ZH, 45)],
             speed: 35,
+            timing: false,
+        },
+        // 1.7B 是识别模型里最慢的一档：4.1 GB 权重，载入与逐段推理都最重。
+        ModelId::Qwen3Asr17B => Rated {
+            accuracy: &[(L::MODELS_SCORE_EN, 45), (L::MODELS_SCORE_ZH, 50)],
+            speed: 30,
             timing: false,
         },
         ModelId::FluidSpeechPro => Rated {
             accuracy: &[(L::MODELS_SCORE_EU, 45)],
-            speed: 50,
+            speed: 45,
+            timing: false,
+        },
+        ModelId::CohereTranscribe2B => Rated {
+            accuracy: &[(L::MODELS_SCORE_EN, 50), (L::MODELS_SCORE_ZH, 45)],
+            speed: 40,
             timing: false,
         },
         ModelId::SenseVoiceSmall => Rated {
-            accuracy: &[(L::MODELS_SCORE_ZH, 35), (L::MODELS_SCORE_EN, 30)],
+            accuracy: &[(L::MODELS_SCORE_EN, 30), (L::MODELS_SCORE_ZH, 40)],
             speed: 50,
             timing: false,
         },
+        // 实测同一段 2077.5 s 录音：Ultra 打轴 40 s，CTC 分块 47 s、一次过 41.7 s。
+        // Ultra 在普通流水线里更快，CTC 在文稿匹配那条路上更快 → 收成半档差。
         ModelId::QwenAlignUltra => Rated {
             accuracy: &[(L::MODELS_SCORE_TIMING, 45)],
-            speed: 40,
+            speed: 45,
             timing: true,
         },
         ModelId::OmniAsrCtc300M => Rated {
@@ -127,6 +158,10 @@ pub(crate) fn meter(id: ModelId, ink: &Ink, side_by_side: bool) -> impl IntoElem
     .close_delay(crate::design::motion::DELAY_HOVER_CLOSE)
     .trigger(
         div()
+            .id(ElementId::Name(
+                format!("models-meter-{}", id.as_str()).into(),
+            ))
+            .test_support()
             .w_full()
             .flex()
             .when(side_by_side, |this| this.flex_row().gap(px(space::S4)))
@@ -279,7 +314,179 @@ fn star(fill: u8, ink: &Ink) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{cells, lit_marks};
+    use super::{cells, lit_marks, rated};
+    use oneasr_core::ModelId;
+    use oneasr_core::model::ModelKind;
+
+    #[test]
+    fn cohere_specs_have_their_own_scores() {
+        let standard = rated(ModelId::CohereTranscribe2B).expect("标准版");
+        let nano = rated(ModelId::CohereTranscribeNano).expect("Nano");
+        assert_eq!(
+            standard.accuracy[0].1, 50,
+            "Cohere Transcribe 2.0 英文精度 5.0"
+        );
+        assert_eq!(
+            standard.accuracy[1].1, 45,
+            "Cohere Transcribe 2.0 中文精度 4.5"
+        );
+        assert_eq!(standard.speed, 40);
+        assert_eq!(nano.accuracy[0].1, 45, "Nano 英文精度 4.5");
+        assert_eq!(nano.accuracy[1].1, 40, "Nano 中文精度 4.0");
+        assert_eq!(nano.speed, 45, "Nano 比标准版快");
+        assert_ne!(
+            standard.accuracy[0].1, nano.accuracy[0].1,
+            "两个规格的精度必须不同，否则切换规格看不出变化"
+        );
+    }
+
+    #[test]
+    fn the_headline_shows_the_english_accuracy() {
+        // 卡片上那根主刻度只显示一个数，按约定取英文精度：
+        // Cohere Transcribe 2.0 英文 5.0 / 中文 4.5 → 5.0；
+        // Qwen3-ASR 1.7B 英文 4.5 / 中文 5.0 → 4.5。
+        let headline = |id| {
+            rated(id)
+                .expect("有评分")
+                .accuracy
+                .first()
+                .map(|(_, value)| *value)
+        };
+        assert_eq!(
+            headline(ModelId::CohereTranscribe2B),
+            Some(50),
+            "Cohere Transcribe 2.0 的主刻度是英文 5.0"
+        );
+        assert_eq!(
+            headline(ModelId::CohereTranscribeNano),
+            Some(45),
+            "Nano 的主刻度是英文 4.5"
+        );
+        assert_eq!(
+            headline(ModelId::Qwen3Asr17B),
+            Some(45),
+            "Qwen3-ASR 1.7B 的主刻度是英文 4.5，不是中文 5.0"
+        );
+        assert_eq!(
+            headline(ModelId::SenseVoiceSmall),
+            Some(30),
+            "SenseVoice 的主刻度是英文 3.0"
+        );
+        assert_eq!(
+            headline(ModelId::Qwen3Asr06B),
+            Some(40),
+            "Qwen3-ASR 0.6B 的主刻度是英文 4.0，不是中文 4.5"
+        );
+    }
+
+    #[test]
+    fn every_score_sits_on_a_half_step() {
+        // 刻度只走半档：星块一格 1.0、半格 0.5。4.2 这类值画不出来，
+        // 数字与星形会对不上，所以每张卡的每个分值都必须是 5 的整数倍。
+        let mut checked = 0usize;
+        for kind in [ModelKind::Asr, ModelKind::Align] {
+            for id in ModelId::of_kind(kind) {
+                let Some(score) = rated(id) else { continue };
+                for (_, tenths) in score.accuracy {
+                    let tenths = *tenths;
+                    assert_eq!(
+                        tenths % 5,
+                        0,
+                        "{} 的精度 {tenths} 不在半档上：只许 0.5 的整数倍",
+                        id.as_str()
+                    );
+                    assert!(tenths <= 50, "{} 的精度 {tenths} 超过 5.0", id.as_str());
+                }
+                assert_eq!(
+                    score.speed % 5,
+                    0,
+                    "{} 的速度 {} 不在半档上：只许 0.5 的整数倍",
+                    id.as_str(),
+                    score.speed
+                );
+                assert!(
+                    score.speed <= 50,
+                    "{} 的速度 {} 超过 5.0",
+                    id.as_str(),
+                    score.speed
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 8, "至少要检查到 8 张卡，实际 {checked}");
+    }
+
+    #[test]
+    fn the_chinese_ratings_follow_the_public_benchmarks() {
+        // 中文口径：WenetSpeech test_meeting CER 与 AISHELL。
+        // Qwen 1.7B 最好（5.88% / 2.71%）；0.6B（6.88% / 3.15%）与 Cohere 标准版同档；
+        // SenseVoice（7.44%）与 Cohere Nano 同档。
+        let zh = |id| rated(id).expect("有评分").accuracy[1].1;
+        assert_eq!(zh(ModelId::Qwen3Asr17B), 50, "Qwen3-ASR 1.7B 中文 5.0");
+        assert_eq!(zh(ModelId::Qwen3Asr06B), 45, "Qwen3-ASR 0.6B 中文 4.5");
+        assert_eq!(zh(ModelId::CohereTranscribe2B), 45, "Cohere 标准版中文 4.5");
+        assert_eq!(zh(ModelId::SenseVoiceSmall), 40, "SenseVoice 中文 4.0");
+        assert_eq!(
+            zh(ModelId::CohereTranscribeNano),
+            40,
+            "Cohere Nano 中文 4.0"
+        );
+    }
+
+    #[test]
+    fn the_speed_ladder_follows_the_measured_throughput() {
+        // 同一段 2077.5 s 真实录音，软件里跑完整流程的转写耗时：
+        // SenseVoice 9.0 s（231×）、Nano 15 s（139×）、Fluid 19 s（109×）、
+        // Cohere 2.0 43 s（48×）、Qwen 0.6B 65 s（32×）、Qwen 1.7B 138 s（15×）。
+        // 速度分按这个顺序逐档往下：相邻差得最少的一对（Nano 与 Fluid）同档。
+        let ladder = [
+            (ModelId::SenseVoiceSmall, 50),
+            (ModelId::CohereTranscribeNano, 45),
+            (ModelId::FluidSpeechPro, 45),
+            (ModelId::CohereTranscribe2B, 40),
+            (ModelId::Qwen3Asr06B, 35),
+            (ModelId::Qwen3Asr17B, 30),
+        ];
+        for (id, expected) in ladder {
+            assert_eq!(
+                rated(id).expect("有评分").speed,
+                expected,
+                "{} 的速度档",
+                id.as_str()
+            );
+        }
+        // 对齐器：同一段录音，Ultra 打轴 40 s，CTC 分块 47 s、一次过 41.7 s。
+        assert_eq!(rated(ModelId::QwenAlignUltra).expect("有评分").speed, 45);
+        assert_eq!(rated(ModelId::OmniAsrCtc300M).expect("有评分").speed, 50);
+    }
+
+    #[test]
+    fn the_big_qwen_is_the_slowest_recognition_model() {
+        // Qwen3-ASR 1.7B 速度 3.0：识别模型里最慢的一个，其余都比它快。
+        let speed = |id| rated(id).expect("有评分").speed;
+        assert_eq!(speed(ModelId::Qwen3Asr17B), 30, "1.7B 速度 3.0");
+        for id in [
+            ModelId::Qwen3Asr06B,
+            ModelId::FluidSpeechPro,
+            ModelId::CohereTranscribe2B,
+            ModelId::CohereTranscribeNano,
+            ModelId::SenseVoiceSmall,
+        ] {
+            assert!(
+                speed(id) > speed(ModelId::Qwen3Asr17B),
+                "{} 不该比 1.7B 慢",
+                id.as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn int8_keeps_the_scores_of_its_base_card() {
+        let fp16 = rated(ModelId::Qwen3Asr06B).expect("原版");
+        let int8 = rated(ModelId::Qwen3Asr06BInt8).expect("int8");
+        assert_eq!(fp16.accuracy[0].1, int8.accuracy[0].1);
+        assert_eq!(fp16.speed, int8.speed);
+    }
 
     #[test]
     fn each_mark_is_half_a_point_on_the_full_scale() {

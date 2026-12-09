@@ -13,6 +13,9 @@ use crate::text_script::{self, TextScript};
 
 pub const CHUNK_TARGET_MIN_SEC: u32 = 30;
 
+/// 全局分段时长的上限。卡在 180 秒：实测（docs/segment-length-accuracy.md）
+/// 只覆盖到 180 秒，再长没有依据。模型自带值（Cohere 的 300 秒）不经过这个
+/// 上限——它记在注册表里，由 `chunk_target_seconds_of` 直接取用。
 pub const CHUNK_TARGET_MAX_SEC: u32 = 180;
 
 pub const CHUNK_TARGET_DEFAULT_SEC: u32 = 60;
@@ -659,6 +662,17 @@ impl Settings {
         clamp_chunk_target_seconds(self.chunk_target_seconds)
     }
 
+    /// 某个 ASR 卡实际用的分段时长（秒）。
+    ///
+    /// 模型自带值优先：有些模型自己就能吃下很长的音频（Cohere Transcribe 2.0
+    /// 内部按能量自己再切，外层分段可以放长到 300 秒），把它记在注册表里，
+    /// 「这个模型该用多长的段」就只有一个出处。没有自带值的模型沿用用户
+    /// 设的全局分段时长。
+    pub fn chunk_target_seconds_of(&self, id: ModelId) -> u32 {
+        id.chunk_target_sec()
+            .unwrap_or_else(|| self.chunk_target_seconds_clamped())
+    }
+
     pub fn asr_batch_clamped(&self) -> usize {
         clamp_asr_batch(self.asr_batch)
     }
@@ -686,12 +700,13 @@ impl Settings {
         ModelId::parse_asr(&self.asr_model)
     }
 
-    pub fn asr_quantized(&self) -> bool {
-        self.selected_asr_id().is_quantized()
+    /// 当前选中的 ASR 用的是不是同一张卡的另一个规格（int8 / Nano）。
+    pub fn asr_variant(&self) -> bool {
+        self.selected_asr_id().is_variant()
     }
 
-    pub fn set_asr_quantized(&mut self, quantized: bool) {
-        let id = self.selected_asr_id().with_quant(quantized);
+    pub fn set_asr_variant(&mut self, variant: bool) {
+        let id = self.selected_asr_id().with_variant(variant);
         if id != self.selected_asr_id() {
             self.select_asr_model(id);
         }
@@ -1650,11 +1665,11 @@ mod tests {
     }
 
     #[test]
-    fn quantized_selection_switches_variant_and_keeps_per_variant_dirs() {
+    fn variant_selection_switches_spec_and_keeps_per_variant_dirs() {
         let mut s = Settings::default();
-        assert!(!s.asr_quantized());
+        assert!(!s.asr_variant());
 
-        s.set_asr_quantized(true);
+        s.set_asr_variant(true);
         assert_eq!(s.selected_asr_id(), ModelId::Qwen3Asr06BInt8);
         assert!(
             s.asr_model_dir
@@ -1669,7 +1684,7 @@ mod tests {
             .join("models")
             .join("Qwen3-ASR-0.6B-int8");
         s.set_asr_dir(custom_int8.clone());
-        s.set_asr_quantized(false);
+        s.set_asr_variant(false);
         assert_eq!(s.selected_asr_id(), ModelId::Qwen3Asr06B);
         assert!(
             s.asr_model_dir
@@ -1678,12 +1693,12 @@ mod tests {
             "{}",
             s.asr_model_dir.display()
         );
-        s.set_asr_quantized(true);
+        s.set_asr_variant(true);
         assert_eq!(s.asr_model_dir, custom_int8);
 
         s.select_asr_model(ModelId::Qwen3Asr17B);
         assert_eq!(s.selected_asr_id(), ModelId::Qwen3Asr17B);
-        s.set_asr_quantized(true);
+        s.set_asr_variant(true);
         assert_eq!(s.selected_asr_id(), ModelId::Qwen3Asr17BInt8);
         assert!(
             s.asr_model_dir
@@ -1694,7 +1709,7 @@ mod tests {
         );
 
         let before = s.asr_model_dir.clone();
-        s.set_asr_quantized(true);
+        s.set_asr_variant(true);
         assert_eq!(s.asr_model_dir, before);
     }
 
@@ -1704,7 +1719,7 @@ mod tests {
             serde_json::from_str(r#"{"asr_model":"Qwen3-ASR-0.6B-int8"}"#).unwrap();
         s.normalize();
         assert_eq!(s.selected_asr_id(), ModelId::Qwen3Asr06BInt8);
-        assert!(s.asr_quantized());
+        assert!(s.asr_variant());
     }
 
     #[test]
@@ -1835,12 +1850,35 @@ mod tests {
         };
         s.normalize();
         assert_eq!(s.chunk_target_seconds, CHUNK_TARGET_MIN_SEC);
-        s.chunk_target_seconds = 200;
+        s.chunk_target_seconds = CHUNK_TARGET_MAX_SEC + 20;
         s.normalize();
         assert_eq!(s.chunk_target_seconds, CHUNK_TARGET_MAX_SEC);
         s.chunk_target_seconds = 90;
         s.normalize();
         assert_eq!(s.chunk_target_seconds, 90);
+    }
+
+    #[test]
+    fn a_model_with_its_own_chunk_target_uses_it_and_the_rest_use_the_global() {
+        let mut s = Settings {
+            chunk_target_seconds: 60,
+            ..Settings::default()
+        };
+        // Cohere Transcribe 2.0 自带 300 秒：它内部按能量自己再切长音频。
+        assert_eq!(
+            s.chunk_target_seconds_of(ModelId::CohereTranscribeNano),
+            300
+        );
+        assert_eq!(s.chunk_target_seconds_of(ModelId::CohereTranscribe2B), 300);
+        // 别的模型沿用全局值。
+        assert_eq!(s.chunk_target_seconds_of(ModelId::Qwen3Asr06B), 60);
+        s.chunk_target_seconds = 90;
+        assert_eq!(s.chunk_target_seconds_of(ModelId::Qwen3Asr06B), 90);
+        assert_eq!(
+            s.chunk_target_seconds_of(ModelId::CohereTranscribeNano),
+            300,
+            "模型自带的分段时长不被全局值盖掉"
+        );
     }
 
     #[test]

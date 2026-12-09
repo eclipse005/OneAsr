@@ -170,7 +170,7 @@ fn build_manifest(
         size: identity.size,
         mtime: identity.mtime,
         duration_secs: None,
-        chunk_sec: settings.chunk_target_seconds_clamped(),
+        chunk_sec: settings.chunk_target_seconds_of(settings.selected_asr_id()),
         language: settings.language.clone(),
         asr_model: settings.selected_asr_id().as_str().to_owned(),
         aligner_model: aligner.map(|id| id.as_str().to_owned()).unwrap_or_default(),

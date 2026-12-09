@@ -1,5 +1,6 @@
 mod aligner;
 mod backend;
+mod cohere_asr;
 mod ctc_aligner;
 mod device;
 mod fluid_asr;

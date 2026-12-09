@@ -275,6 +275,15 @@ pub fn device_spec_invalid(spec: &str, e: &str) -> String {
     }
 }
 
+pub fn device_spec_gpu_is_not_an_adapter() -> &'static str {
+    match ui_lang() {
+        UiLang::Zh => "「gpu」是后端而不是适配器名；请用 auto、cpu、vulkan:1、#1 或适配器名子串",
+        UiLang::En => {
+            "`gpu` is a backend, not an adapter name — use auto, cpu, vulkan:1, #1 or an adapter name"
+        }
+    }
+}
+
 pub fn audio_path_not_utf8() -> &'static str {
     match ui_lang() {
         UiLang::Zh => "音频路径非 UTF-8",
@@ -511,7 +520,7 @@ status options:
                                       (same table transcript reading / pairing uses),
                              models: {asr, aligner, sensevoice}
                                      each {id, dir, ready, error},
-                             catalog: [{id, roles, dir, ready}]  (all 8 entries;
+                             catalog: [{id, roles, dir, ready}]  (all 10 entries;
                                       roles = [asr] | [aligner] | ...),
                              can_start: {ok, reason}
                            ready is the one rule the pipeline uses; dir is resolved
@@ -523,14 +532,15 @@ status options:
                            Exits 0 even when can_start.ok is false: the verdict is
                            the field, not the exit code
   --language <code>        This row recognizes as <code>
-  --asr <0.6b|1.7b|fluid|dir>
+  --asr <0.6b|1.7b|fluid|cohere|cohere-nano|sensevoice|dir>
                            Ask about this ASR model instead of the selected one
   --aligner <ctc|qwen>     Ask about this aligner instead of the selected one
   --asr-model-dir <dir>    Ask about this ASR directory for the selected model
   --aligner-model-dir <dir>
                            Ask about this aligner directory for the selected model
-  --clean-mode             Ask with Fluid clean speech mode enabled
-  --no-native-timestamps   Ask with Fluid built-in timestamps disabled (require aligner)
+  --clean-mode             Ask with Fluid / Cohere clean speech mode enabled
+  --no-native-timestamps   Ask with Fluid / Cohere built-in timestamps disabled
+                           (require aligner)
   --transcript             This row matches a transcript: require SRT or ASS
                            and ask about the CTC aligner
   --hotword-group <id|name>
@@ -567,7 +577,7 @@ transcribe options:
   --language <code>        zh|en|yue|ja|ko|...  (default: zh)
   --chunk-seconds <30-180> VAD chunk target (default: 60)
   --backend <gpu|cpu|auto> Default: auto (GPU if a driver is present, else CPU)
-  --asr <0.6b|1.7b|fluid|dir>
+  --asr <0.6b|1.7b|fluid|cohere|cohere-nano|sensevoice|dir>
                            Recognition model. A Qwen size (0.6b / 1.7b) takes that
                            size's fp16 or int8 form, fp16 first; fluid / fsp picks
                            Fluid Speech Pro (.nemo, 25 European languages, built-in
@@ -576,8 +586,8 @@ transcribe options:
                            settings file, installed dirs are scanned (fp16 before int8)
   --asr-model-dir <dir>    Override this run's ASR directory (per-model config
                            from settings.json wins when the flag is absent)
-  --clean-mode             Fluid only: enable clean speech mode (removes fillers)
-  --no-native-timestamps   Fluid only: disable built-in word timings and run the
+  --clean-mode             Fluid / Cohere: enable clean speech mode (removes fillers)
+  --no-native-timestamps   Fluid / Cohere: disable built-in word timings and run the
                            external aligner instead
   --aligner <ctc|qwen>     Forced-aligner engine (settings.json selection when
                            the flag is absent; no settings -> scan the default
@@ -586,7 +596,7 @@ transcribe options:
                            Override this run's aligner directory
   --preset <short|standard|loose>
                            Subtitle length preset (default: standard)
-  --max-new-tokens <n>     ASR decode ceiling (default: settings / 2048)
+  --max-new-tokens <n>     ASR decode ceiling, Qwen only (default: settings / 2048)
   --batch <1-32>           Segments transcribed together (default: 1). Raise
                            it for higher GPU utilization; VRAM grows with it.
                            A CPU run stays at one segment
@@ -622,9 +632,10 @@ asr-chunk options:
   --language <code>
   --app-root <dir>
   --data-root <dir>
-  --asr <0.6b|1.7b|fluid>  Recognition model (same flag, same size/variant rules
+  --asr <0.6b|1.7b|fluid|cohere|cohere-nano|sensevoice>
+                           Recognition model (same flag, same size/variant rules
                            as transcribe)
-  --clean-mode             Fluid only: enable clean speech mode
+  --clean-mode             Fluid / Cohere: enable clean speech mode
   --max-new-tokens <n>
   --out <path>             Write ASR text to file
   --backend <gpu|cpu|auto>
@@ -687,6 +698,7 @@ download options:
                              ASR; 0.6b / 1.7b take that size's fp16 checkpoint, or
                              the same size's int8 one when that is already installed;
                              fluid (or fsp) downloads Fluid Speech Pro (.nemo)
+                           cohere | cohere-nano    ASR (Cohere Transcribe 2.0: nano / 2B)
                            ctc | qwen-align      aligner (CTC / ForcedAligner)
                            sensevoice            ASR / hotword rough pass (SenseVoiceSmall)
                            Exact install-layout folder names work too, e.g.
@@ -778,7 +790,7 @@ oneasr-cli — 免界面的 Qwen ASR + ForcedAligner 流水线
                里该模型自己的目录；没有配置时落到 {data-root}/models/<目录名>。
                已装好且校验通过的不重下
   status       这份安装 + 这份设置的机器可读快照：根目录、选中的模型、就绪
-               （与管线同一套 check_*_model_dir）、8 条可选模型、支持的音视频
+               （与管线同一套 check_*_model_dir）、10 条可选模型、支持的音视频
                扩展名、能不能开跑
   probe        一个媒体文件的尺寸 + 时长 + 类型（音频/视频/其他）
 
@@ -797,7 +809,7 @@ status 选项：
                                       （文稿读取 / 配对用的同一张表），
                              models: {asr, aligner, sensevoice}
                                      各是 {id, dir, ready, error}，
-                             catalog: [{id, roles, dir, ready}]（8 条全列；
+                             catalog: [{id, roles, dir, ready}]（10 条全列；
                                       roles = [asr] | [aligner] | ...），
                              can_start: {ok, reason}
                            ready 用管线那唯一一条判据；dir 与 transcribe 解析出来的
@@ -807,14 +819,15 @@ status 选项：
                            音视频扩展名表（音频在前、视频在后，已去重）：壳拿它
                            拼文件过滤器，别再养第二份
   --language <代码>        这一行按 <代码> 识别
-  --asr <0.6b|1.7b|fluid|目录名>
+  --asr <0.6b|1.7b|fluid|cohere|cohere-nano|sensevoice|目录名>
                            问这个识别模型，而不是设置里选中的那个
   --aligner <ctc|qwen>     问这个时间轴模型，而不是设置里选中的那个
   --asr-model-dir <目录>   按这个目录问当前选中的识别模型
   --aligner-model-dir <目录>
                            按这个目录问当前选中的时间轴模型
-  --clean-mode             按 Fluid 精简口语（Clean）开启的状态问门禁
-  --no-native-timestamps   按关闭 Fluid 自带时间轴（需要时间轴模型）的状态问门禁
+  --clean-mode             按 Fluid / Cohere 精简口语（Clean）开启的状态问门禁
+  --no-native-timestamps   按关闭 Fluid / Cohere 自带时间轴（需要时间轴模型）的
+                           状态问门禁
   --transcript             这一行挂文稿：要求 SRT 或 ASS，并按 CTC 时间轴模型问门禁
   --hotword-group <id|组名>
                            这一行用这个热词组
@@ -844,7 +857,7 @@ transcribe 选项：
   --language <代码>        zh|en|yue|ja|ko|...（默认 zh）
   --chunk-seconds <30-180> VAD 分段目标时长（默认 60）
   --backend <gpu|cpu|auto> 推理后端，默认 auto（有显卡驱动走 GPU，否则 CPU）
-  --asr <0.6b|1.7b|fluid|目录名>
+  --asr <0.6b|1.7b|fluid|cohere|cohere-nano|sensevoice|目录名>
                            识别模型。给 Qwen 尺寸（0.6b / 1.7b）就用该尺寸的 fp16 或 int8
                            变体（fp16 优先）；给 fluid / fsp 用 Fluid Speech Pro（.nemo，
                            25 种欧洲语言，自带词级时间轴）；给完整目录名则只认它自己。不给
@@ -852,15 +865,15 @@ transcribe 选项：
                            安装布局扫描已装目录
   --asr-model-dir <目录>   这一趟改用这个识别目录（不给时用 settings.json 里
                            该模型自己的目录）
-  --clean-mode             仅 Fluid：开启精简口语模式（去除口头禅与重复词）
-  --no-native-timestamps   仅 Fluid：关闭自带词级时间轴，改走外挂时间轴模型
+  --clean-mode             Fluid / Cohere：开启精简口语模式（去除口头禅与重复词）
+  --no-native-timestamps   Fluid / Cohere：关闭自带词级时间轴，改走外挂时间轴模型
   --aligner <ctc|qwen>     时间轴引擎（不给时用 settings.json 的选择；没有配置才扫描，
                            默认引擎优先）
   --aligner-model-dir <目录>
                            这一趟改用这个时间轴目录
   --preset <short|standard|loose>
                            字幕长度预设（默认 standard）
-  --max-new-tokens <n>     转写解码上限（默认取设置 / 2048）
+  --max-new-tokens <n>     转写解码上限（仅 Qwen；默认取设置 / 2048）
   --batch <1-32>           按显卡调整一次一起转写的段数（默认 1）。加大能
                            提高显卡利用率，也更占显存。CPU 仍一段一段转
   --output <路径>          把主产物（SRT，没有则 TXT）复制到该路径
@@ -892,8 +905,9 @@ asr-chunk 选项：
   --language <代码>
   --app-root <目录>
   --data-root <目录>
-  --asr <0.6b|1.7b|fluid>  识别模型（与 transcribe 同一个旗标，同一套尺寸/变体规则）
-  --clean-mode             仅 Fluid：开启精简口语模式
+  --asr <0.6b|1.7b|fluid|cohere|cohere-nano|sensevoice>
+                           识别模型（与 transcribe 同一个旗标，同一套尺寸/变体规则）
+  --clean-mode             Fluid / Cohere：开启精简口语模式
   --max-new-tokens <n>
   --out <路径>             把转写文本写入文件
   --backend <gpu|cpu|auto>
@@ -947,6 +961,7 @@ download 选项：
                              识别模型；0.6b / 1.7b 下该尺寸的 fp16 权重，该尺寸的
                              int8 已经装好时也认它已装（不再下一份）；fluid（或 fsp）
                              下 Fluid Speech Pro（.nemo 单文件）
+                           cohere | cohere-nano    识别模型（Cohere Transcribe 2.0：nano / 2B）
                            ctc | qwen-align      时间轴模型（CTC / ForcedAligner）
                            sensevoice            识别 / 热词粗转（SenseVoiceSmall）
                            完整目录名同样可用，如 Qwen3-ASR-1.7B-int8、fluid-speech-pro、
@@ -1114,10 +1129,12 @@ pub fn cli_aligner_unknown(raw: &str) -> String {
 
 pub fn cli_asr_unknown(raw: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("未知的识别模型：{raw}（可选 0.6b | 1.7b | fluid，或完整目录名）"),
+        UiLang::Zh => format!(
+            "未知的识别模型：{raw}（可选 0.6b | 1.7b | fluid | cohere | cohere-nano | sensevoice，或完整目录名）"
+        ),
         UiLang::En => {
             format!(
-                "Unknown ASR model: {raw} (choose 0.6b | 1.7b | fluid, or an exact directory name)"
+                "Unknown ASR model: {raw} (choose 0.6b | 1.7b | fluid | cohere | cohere-nano | sensevoice, or an exact directory name)"
             )
         }
     }
@@ -1302,10 +1319,10 @@ pub const CLI_KV_TARGET: Str = Str::new("落点:    ", "target:  ");
 pub fn cli_download_unknown(raw: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!(
-            "未知的模型：{raw}（可选 0.6b | 0.6b-int8 | 1.7b | 1.7b-int8 | fluid | ctc | qwen-align | sensevoice，或完整目录名）"
+            "未知的模型：{raw}（可选 0.6b | 0.6b-int8 | 1.7b | 1.7b-int8 | fluid | cohere | cohere-nano | ctc | qwen-align | sensevoice，或完整目录名）"
         ),
         UiLang::En => format!(
-            "Unknown model: {raw} (choose 0.6b | 0.6b-int8 | 1.7b | 1.7b-int8 | fluid | ctc | qwen-align | sensevoice, or an exact directory name)"
+            "Unknown model: {raw} (choose 0.6b | 0.6b-int8 | 1.7b | 1.7b-int8 | fluid | cohere | cohere-nano | ctc | qwen-align | sensevoice, or an exact directory name)"
         ),
     }
 }
@@ -1998,6 +2015,8 @@ mod tests {
                 "1.7b",
                 "1.7b-int8",
                 "fluid",
+                "cohere",
+                "cohere-nano",
                 "ctc",
                 "qwen-align",
                 "sensevoice",
@@ -2022,7 +2041,7 @@ mod tests {
             assert_eq!(t(CLI_KV_TARGET), "落点:    ");
             assert_eq!(
                 cli_download_unknown("nope"),
-                "未知的模型：nope（可选 0.6b | 0.6b-int8 | 1.7b | 1.7b-int8 | fluid | ctc | qwen-align | sensevoice，或完整目录名）"
+                "未知的模型：nope（可选 0.6b | 0.6b-int8 | 1.7b | 1.7b-int8 | fluid | cohere | cohere-nano | ctc | qwen-align | sensevoice，或完整目录名）"
             );
             assert_eq!(
                 cli_download_progress("Qwen3-ASR-0.6B-hf", 1_073_741_824, 2_147_483_648, 8_388_608),

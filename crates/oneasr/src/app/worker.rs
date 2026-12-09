@@ -390,7 +390,7 @@ fn begin_task_journal(job: &JobSpec) -> Option<crate::crashlog::TaskJournal> {
         settings.timeline_aligner().as_str(),
         settings.backend,
         settings.language,
-        settings.chunk_target_seconds_clamped(),
+        settings.chunk_target_seconds_of(settings.selected_asr_id()),
     );
     match crate::crashlog::TaskJournal::begin(&job.job_id.to_string(), &context) {
         Ok(journal) => Some(journal),

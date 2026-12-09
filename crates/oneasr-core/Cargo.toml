@@ -28,7 +28,7 @@ unicode-general-category = "1.1"
 # 任何第三方代码面。
 encoding_rs = "0.8"
 punkt = { git = "https://github.com/eclipse005/rust-punkt.git", rev = "ca9187276d9478c0bc67c1cc3cd787de88f6e293" }
-# 四个 git 依赖全部钉到具体提交（rev）。`git` 依赖不写 rev/tag 时，Cargo 会在
+# 每个 git 依赖都钉到具体提交（rev）或 tag。`git` 依赖不写 rev/tag 时，Cargo 会在
 # 需要重新解析锁文件的时候（新 clone、CI 缓存未命中、`cargo update -p ...`）
 # 取默认分支当时的最新提交 —— 同样一份源码能构建出两套不同的引擎代码，
 # 出了问题也无法复现。rev 钉死在一次提交上，不跟默认分支漂。
@@ -45,6 +45,10 @@ sensevoice-small-wgpu = { git = "https://github.com/eclipse005/sensevoice-small-
 # Fluid Speech Pro（NeMo `.nemo` 单文件权重，25 种欧洲语言，自带词级时间轴）。
 # 与 Qwen 并列的另一种 ASR 架构，不是它的替代：由 `AdapterKind::FluidSpeech` 分派。
 fluid-speech-pro-wgpu = { git = "https://github.com/eclipse005/fluid-speech-pro-wgpu.git", rev = "4c4cbbbd04bdf259a9b58b29cd8e27c657a1dbd1" }
+# Cohere Transcribe 2.0（nano 450M / 2B）：官方 safetensors 直接读，14 语种 + 自动检测，
+# 自带 10ms 词级时间轴，还能独立做强制对齐。与 Qwen / Fluid 并列的第三种 ASR 架构，
+# 不是它们的替代：由 `AdapterKind::CohereTranscribe` 分派。钉 rev 不跟默认分支漂。
+cohere-transcribe-wgpu = { git = "https://github.com/eclipse005/cohere-transcribe-wgpu.git", rev = "c2456d09e8717193e464f8e7c4624cebd01b545e" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "system-proxy"] }
 
 [[bin]]

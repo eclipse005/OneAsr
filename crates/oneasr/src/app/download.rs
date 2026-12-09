@@ -29,7 +29,7 @@ pub enum DownloadTarget {
 pub(crate) struct DownloadState {
     active: BTreeMap<String, u32>,
     cancel: BTreeMap<String, oneasr_core::DownloadHandle>,
-    preview_int8: BTreeMap<String, bool>,
+    preview_variant: BTreeMap<String, bool>,
 }
 
 impl DownloadState {
@@ -47,12 +47,13 @@ impl DownloadState {
         self.active.get(key).copied()
     }
 
-    pub(crate) fn preview_quant(&self, base: ModelId) -> Option<bool> {
-        self.preview_int8.get(base.as_str()).copied()
+    pub(crate) fn preview_variant(&self, base: ModelId) -> Option<bool> {
+        self.preview_variant.get(base.as_str()).copied()
     }
 
-    pub(crate) fn set_preview_quant(&mut self, base: ModelId, int8: bool) {
-        self.preview_int8.insert(base.as_str().to_owned(), int8);
+    pub(crate) fn set_preview_variant(&mut self, base: ModelId, variant: bool) {
+        self.preview_variant
+            .insert(base.as_str().to_owned(), variant);
     }
 
     pub(crate) fn start(&mut self, model_id: ModelId, dir: PathBuf) -> AppEffects {
@@ -148,11 +149,11 @@ impl OneAsrApp {
     }
 
     pub(crate) fn model_card_variant(&self, base: ModelId) -> ModelId {
-        if !base.has_quantized() {
+        if !base.has_variant() {
             return base;
         }
-        if let Some(int8) = self.downloads.preview_quant(base) {
-            return base.with_quant(int8);
+        if let Some(variant) = self.downloads.preview_variant(base) {
+            return base.with_variant(variant);
         }
         let active = self.settings.current().selected_asr_id();
         if active.asr_base() == base {
@@ -162,16 +163,16 @@ impl OneAsrApp {
         }
     }
 
-    pub(crate) fn set_model_card_quant(
+    pub(crate) fn set_model_card_variant(
         &mut self,
         base: ModelId,
-        int8: bool,
+        variant: bool,
         cx: &mut Context<Self>,
     ) {
-        if !base.has_quantized() {
+        if !base.has_variant() {
             return;
         }
-        let target = base.with_quant(int8);
+        let target = base.with_variant(variant);
         if self.settings.current().selected_asr_id().asr_base() == base
             && self.settings.current().selected_asr_id() != target
         {
@@ -179,11 +180,11 @@ impl OneAsrApp {
                 self.apply_effects(AppEffects::notice(Notice::save_first()), cx);
                 return;
             }
-            self.downloads.set_preview_quant(base, int8);
+            self.downloads.set_preview_variant(base, variant);
             self.set_default_model(target, cx);
             return;
         }
-        self.downloads.set_preview_quant(base, int8);
+        self.downloads.set_preview_variant(base, variant);
         cx.notify();
     }
 
@@ -298,10 +299,10 @@ impl OneAsrApp {
         let effects = self.settings.set_default_model(id);
         if id.has_role(ModelKind::Asr)
             && self.settings.current().selected_asr_id() == id
-            && id.asr_base().has_quantized()
+            && id.asr_base().has_variant()
         {
             self.downloads
-                .set_preview_quant(id.asr_base(), id.is_quantized());
+                .set_preview_variant(id.asr_base(), id.is_variant());
         }
         self.apply_effects(effects, cx);
     }

@@ -24,7 +24,7 @@ pub(super) struct ModelCard {
 
     pub(super) when: Str,
 
-    pub(super) quant: Option<Str>,
+    pub(super) variant: Option<Str>,
 }
 
 const CARD_06B: ModelCard = ModelCard {
@@ -35,7 +35,7 @@ const CARD_06B: ModelCard = ModelCard {
     fit: L::MODEL_FIT_ASR_SMALL,
     usage: L::MODEL_USE_TRANSCRIBE,
     when: L::MODEL_WHEN_REQUIRED,
-    quant: Some(L::MODEL_QUANT_INT8),
+    variant: Some(L::MODEL_QUANT_INT8),
 };
 
 const CARD_17B: ModelCard = ModelCard {
@@ -46,7 +46,7 @@ const CARD_17B: ModelCard = ModelCard {
     fit: L::MODEL_FIT_ASR_LARGE,
     usage: L::MODEL_USE_TRANSCRIBE,
     when: L::MODEL_WHEN_REQUIRED,
-    quant: Some(L::MODEL_QUANT_INT8),
+    variant: Some(L::MODEL_QUANT_INT8),
 };
 
 const CARD_CTC: ModelCard = ModelCard {
@@ -57,7 +57,7 @@ const CARD_CTC: ModelCard = ModelCard {
     fit: L::MODEL_FIT_CTC,
     usage: L::MODEL_USE_SCRIPT,
     when: L::MODEL_WHEN_SCRIPT,
-    quant: None,
+    variant: None,
 };
 
 const CARD_QWEN_ALIGN: ModelCard = ModelCard {
@@ -68,7 +68,7 @@ const CARD_QWEN_ALIGN: ModelCard = ModelCard {
     fit: L::MODEL_FIT_ALIGN,
     usage: L::MODEL_USE_ALIGN,
     when: L::MODEL_WHEN_SUBTITLE,
-    quant: None,
+    variant: None,
 };
 
 const CARD_SENSEVOICE: ModelCard = ModelCard {
@@ -79,7 +79,7 @@ const CARD_SENSEVOICE: ModelCard = ModelCard {
     fit: L::MODEL_FIT_SV,
     usage: L::MODEL_USE_HOTWORD,
     when: L::MODEL_WHEN_HOTWORD,
-    quant: None,
+    variant: None,
 };
 
 const CARD_FLUID: ModelCard = ModelCard {
@@ -90,7 +90,18 @@ const CARD_FLUID: ModelCard = ModelCard {
     fit: L::MODEL_FIT_FLUID,
     usage: L::MODEL_USE_TRANSCRIBE,
     when: L::MODEL_WHEN_REQUIRED,
-    quant: None,
+    variant: None,
+};
+
+const CARD_COHERE_2B: ModelCard = ModelCard {
+    id: ModelId::CohereTranscribe2B,
+    type_label: L::MODEL_TYPE_ASR,
+    summary: L::MODEL_COHERE_SUMMARY,
+    langs: L::MODEL_LANGS_COHERE,
+    fit: L::MODEL_FIT_COHERE,
+    usage: L::MODEL_USE_TRANSCRIBE,
+    when: L::MODEL_WHEN_REQUIRED,
+    variant: Some(L::MODEL_VARIANT_NANO),
 };
 
 pub(super) fn model_card(id: ModelId) -> Option<&'static ModelCard> {
@@ -98,11 +109,14 @@ pub(super) fn model_card(id: ModelId) -> Option<&'static ModelCard> {
         ModelId::Qwen3Asr06B => &CARD_06B,
         ModelId::Qwen3Asr17B => &CARD_17B,
         ModelId::FluidSpeechPro => &CARD_FLUID,
+        ModelId::CohereTranscribe2B => &CARD_COHERE_2B,
         ModelId::OmniAsrCtc300M => &CARD_CTC,
         ModelId::QwenAlignUltra => &CARD_QWEN_ALIGN,
         ModelId::SenseVoiceSmall => &CARD_SENSEVOICE,
 
-        ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 => return None,
+        ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 | ModelId::CohereTranscribeNano => {
+            return None;
+        }
     })
 }
 
@@ -141,13 +155,17 @@ mod tests {
     use oneasr_core::ModelId;
 
     #[test]
-    fn library_has_one_base_card_per_model_and_no_int8_cards() {
-        assert_eq!(library_ids().count(), 6, "清单只有一处：注册表");
+    fn library_has_one_base_card_per_model_and_no_spec_cards() {
+        assert_eq!(library_ids().count(), 7, "清单只有一处：注册表");
         for id in library_ids() {
             assert!(model_card(id).is_some(), "{} 没有模型卡", id.as_str());
         }
         assert!(model_card(ModelId::Qwen3Asr06BInt8).is_none());
         assert!(model_card(ModelId::Qwen3Asr17BInt8).is_none());
+        assert!(
+            model_card(ModelId::CohereTranscribeNano).is_none(),
+            "Nano 是 Cohere 那张卡的规格，不单独成卡"
+        );
     }
 
     #[test]
@@ -164,7 +182,7 @@ mod tests {
     }
 
     #[test]
-    fn card_facts_are_filled_and_quant_is_a_label() {
+    fn card_facts_are_filled_and_variant_is_a_label() {
         for id in library_ids() {
             let card = model_card(id).expect("card");
             for (field, value) in [
@@ -174,11 +192,14 @@ mod tests {
             ] {
                 assert!(!value.trim().is_empty(), "{} 的 {field} 为空", id.as_str());
             }
-            let expect_quant = matches!(id, ModelId::Qwen3Asr06B | ModelId::Qwen3Asr17B);
+            let expect_variant = matches!(
+                id,
+                ModelId::Qwen3Asr06B | ModelId::Qwen3Asr17B | ModelId::CohereTranscribe2B
+            );
             assert_eq!(
-                card.quant.is_some(),
-                expect_quant,
-                "{} 的量化标签不对",
+                card.variant.is_some(),
+                expect_variant,
+                "{} 的规格标签不对",
                 id.as_str()
             );
         }

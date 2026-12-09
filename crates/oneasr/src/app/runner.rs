@@ -1223,7 +1223,7 @@ mod tests {
             .expect("open work");
         store.save_plan(&PlanRecord {
             duration_secs: 120.0,
-            chunk_sec: row_settings.chunk_target_seconds_clamped(),
+            chunk_sec: row_settings.chunk_target_seconds_of(row_settings.selected_asr_id()),
             chunks: vec![(0.0, 60.0), (60.0, 120.0)],
             speech_segments: vec![(0.0, 120.0)],
             multi_chunk: true,

@@ -1266,6 +1266,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "cohere-transcribe-wgpu"
+version = "0.1.0"
+source = "git+https://github.com/eclipse005/cohere-transcribe-wgpu.git?rev=c2456d09e8717193e464f8e7c4624cebd01b545e#c2456d09e8717193e464f8e7c4624cebd01b545e"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "bytes",
+ "gemm",
+ "half",
+ "hound",
+ "libm",
+ "memmap2",
+ "pollster 0.4.0",
+ "rayon",
+ "rubato",
+ "rustfft",
+ "safetensors",
+ "serde",
+ "serde_json",
+ "symphonia",
+ "thiserror 2.0.21",
+ "tokenizers",
+ "unicode-normalization",
+ "wgpu",
+]
+
+[[package]]
 name = "color_quant"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6128,7 +6155,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "oneasr"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "gpui-kit",
  "objc2-app-kit 0.3.2",
@@ -6145,8 +6172,9 @@ dependencies = [
 
 [[package]]
 name = "oneasr-core"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
+ "cohere-transcribe-wgpu",
  "ctc-forced-aligner-wgpu",
  "encoding_rs",
  "ferrous-opencc",
@@ -8528,7 +8556,10 @@ dependencies = [
  "lazy_static",
  "symphonia-bundle-flac",
  "symphonia-bundle-mp3",
+ "symphonia-codec-pcm",
+ "symphonia-codec-vorbis",
  "symphonia-core",
+ "symphonia-format-ogg",
  "symphonia-format-riff",
  "symphonia-metadata",
 ]
@@ -8558,6 +8589,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "symphonia-codec-pcm"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e89d716c01541ad3ebe7c91ce4c8d38a7cf266a3f7b2f090b108fb0cb031d95"
+dependencies = [
+ "log",
+ "symphonia-core",
+]
+
+[[package]]
+name = "symphonia-codec-vorbis"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f025837c309cd69ffef572750b4a2257b59552c5399a5e49707cc5b1b85d1c73"
+dependencies = [
+ "log",
+ "symphonia-core",
+ "symphonia-utils-xiph",
+]
+
+[[package]]
 name = "symphonia-core"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8568,6 +8620,18 @@ dependencies = [
  "bytemuck",
  "lazy_static",
  "log",
+]
+
+[[package]]
+name = "symphonia-format-ogg"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b4955c67c1ed3aa8ae8428d04ca8397fbef6a19b2b051e73b5da8b1435639cb"
+dependencies = [
+ "log",
+ "symphonia-core",
+ "symphonia-metadata",
+ "symphonia-utils-xiph",
 ]
 
 [[package]]

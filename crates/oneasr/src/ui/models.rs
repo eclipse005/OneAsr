@@ -217,44 +217,29 @@ fn asr_group(
 ) -> Div {
     let choices = ModelId::asr_choices();
     let grid = if width.is_wide() {
-        let mut row = div().w_full().flex().gap(px(space::S3));
-        for base in &choices {
-            row = row.child(asr_family_card(app, *base, ink, window, cx));
-        }
-        row
-    } else {
+        // 宽屏排 3 列：卡片变多之后一行排开每张只剩两百来像素，选项区塞不下。
         div()
+            .grid()
+            .grid_cols(3)
             .w_full()
-            .flex()
-            .flex_col()
             .gap(px(space::S3))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_stretch()
-                    .gap(px(space::S3))
-                    .children(choices[..2].iter().map(|base| {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .child(asr_family_card(app, *base, ink, window, cx))
-                    })),
+            .children(
+                choices
+                    .iter()
+                    .map(|base| asr_family_card(app, *base, ink, window, cx)),
             )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_stretch()
-                    .gap(px(space::S3))
-                    .children(choices[2..].iter().map(|base| {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .child(asr_family_card(app, *base, ink, window, cx))
-                    })),
+    } else {
+        // 窄屏每行两张。用网格而不是分行拼：卡片数为奇数时最后一张仍占一格，
+        // 不会被拉成整条横幅（模型从六张减到五张后最容易出这个问题）。
+        div()
+            .grid()
+            .grid_cols(2)
+            .w_full()
+            .gap(px(space::S3))
+            .children(
+                choices
+                    .iter()
+                    .map(|base| asr_family_card(app, *base, ink, window, cx)),
             )
     };
     div()
@@ -316,10 +301,19 @@ fn asr_family_card(
             t(L::MODELS_BADGE_25_LANGS),
             t(L::MODELS_BADGE_NATIVE_TIMING),
         ],
+        ModelId::CohereTranscribe2B => &[
+            t(L::MODELS_BADGE_14_LANGS),
+            t(L::MODELS_BADGE_NATIVE_TIMING),
+        ],
         ModelId::SenseVoiceSmall => &[t(L::MODELS_BADGE_5_LANGS)],
         _ => &[],
     };
-    let quant_key = effective.is_quantized().then(|| base.as_str().to_owned());
+    // 规格徽章：只在切到另一个规格时出现，标签就是规格名（int8 / Nano）。
+    let variant = effective
+        .is_variant()
+        .then_some(effective.variant_tag())
+        .flatten()
+        .map(|tag| (base.as_str().to_owned(), tag));
     let extra = Some(asr_options(app, base, effective, ink, window, cx));
     model_select_card(
         app,
@@ -327,7 +321,7 @@ fn asr_family_card(
         effective,
         family_active,
         variant_active,
-        fact_line(facts, quant_key, ink),
+        fact_line(facts, variant, ink),
         extra,
         ink,
         cx,
@@ -422,7 +416,7 @@ fn model_select_card(
                         ))
                         .child(status_pill(state_text, state_fg)),
                 )
-                .child(crate::ui::scores::meter(card_id, ink, false))
+                .child(crate::ui::scores::meter(effective, ink, false))
                 .child(facts)
                 .children(extra)
                 .when_some(percent, |this, pct| {
@@ -469,27 +463,32 @@ fn model_select_card(
 fn variant_segmented(
     app: &OneAsrApp,
     base: ModelId,
-    selected_int8: bool,
+    selected_variant: bool,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let ready = [
         app.model_ready(base),
-        app.model_ready(base.with_quant(true)),
+        app.model_ready(base.with_variant(true)),
     ];
-    let labels: [&'static str; 2] = [t(L::MODELS_VARIANT_STANDARD), t(L::MODELS_BADGE_QUANT)];
+    // 第二格就是这张卡的另一个规格：Qwen 是 int8，Cohere 是 Nano。
+    let tag = base
+        .variant()
+        .and_then(|id| id.variant_tag())
+        .unwrap_or_default();
+    let labels: [&'static str; 2] = [t(L::MODELS_VARIANT_STANDARD), tag];
     div()
         .child(crate::ui::segmented::segmented_with(
             &format!("models-var-{}", base.as_str()),
             &labels,
             &ready,
-            usize::from(selected_int8),
+            usize::from(selected_variant),
             true,
             window,
             cx,
             move |this, ix, cx| {
                 cx.stop_propagation();
-                this.set_model_card_quant(base, ix == 1, cx);
+                this.set_model_card_variant(base, ix == 1, cx);
             },
         ))
         .into_any_element()
@@ -512,18 +511,18 @@ fn asr_options(
         .flex_col()
         .gap(px(space::S2))
         .mt(px(space::S2));
-    if base.has_quantized() {
+    if base.has_variant() {
         col = col.child(variant_segmented(
             app,
             base,
-            effective.is_quantized(),
+            effective.is_variant(),
             window,
             cx,
         ));
     }
     col = col.child(timing_segment(app, base, window, cx));
-    if base == ModelId::FluidSpeechPro {
-        col = col.child(fluid_clean_row(app, ink, cx));
+    if base.supports_clean_mode() {
+        col = col.child(clean_mode_row(app, base, ink, cx));
     }
     col.into_any_element()
 }
@@ -586,10 +585,17 @@ fn timing_segment(
     )
 }
 
-fn fluid_clean_row(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
+fn clean_mode_row(
+    app: &OneAsrApp,
+    base: ModelId,
+    ink: &Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
     let on = app.settings().clean_mode;
     div()
-        .id("models-fluid-options")
+        .id(ElementId::Name(
+            format!("models-options-{}", base.as_str()).into(),
+        ))
         .test_support()
         .h(px(size::CONTROL_FIELD))
         .px(px(space::S2))
@@ -608,16 +614,18 @@ fn fluid_clean_row(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> i
                 .text_size(px(fs::META))
                 .text_color(ink.fg)
                 .whitespace_nowrap()
-                .child(t(L::MODELS_FLUID_CLEAN)),
+                .child(t(L::MODELS_CLEAN)),
         )
         .child(
-            Switch::new("models-fluid-clean")
-                .small()
-                .checked(on)
-                .accessibility_label(t(L::MODELS_FLUID_CLEAN))
-                .on_change(cx.listener(|this, on: &bool, _, cx| {
-                    this.set_clean_mode(*on, cx);
-                })),
+            Switch::new(ElementId::Name(
+                format!("models-clean-{}", base.as_str()).into(),
+            ))
+            .small()
+            .checked(on)
+            .accessibility_label(t(L::MODELS_CLEAN))
+            .on_change(cx.listener(|this, on: &bool, _, cx| {
+                this.set_clean_mode(*on, cx);
+            })),
         )
 }
 
@@ -967,12 +975,12 @@ fn info_card(id: ModelId, active: bool, ink: &Ink) -> Div {
                         .text_color(ink.fg)
                         .child(id.asr_base().label(lang)),
                 )
-                .when(id.is_quantized(), |this| {
+                .when(id.is_variant(), |this| {
                     this.child(
                         div()
                             .text_size(px(fs::META))
                             .text_color(ink.muted)
-                            .child(t(L::MODELS_BADGE_QUANT)),
+                            .child(id.variant_tag().unwrap_or_default()),
                     )
                 })
                 .when(active, |this| {
@@ -995,14 +1003,19 @@ fn info_card(id: ModelId, active: bool, ink: &Ink) -> Div {
         ))
         .child(info_line(t(L::MODELS_INFO_TIMING), timing, ink));
 
-    if id.has_role(ModelKind::Asr) && !id.is_quantized() && id.has_quantized() {
-        let smaller = id.with_quant(true);
+    // 同一张卡的另一个规格：不管当前看的是哪一格，都把对面那格列出来。
+    if id.has_role(ModelKind::Asr) && id.has_variant() {
+        let other = if id.is_variant() {
+            id.asr_base()
+        } else {
+            id.with_variant(true)
+        };
         panel = panel.child(info_line(
-            t(L::MODELS_INFO_QUANT),
+            t(L::MODELS_INFO_VARIANT),
             format!(
                 "{} · {}",
-                smaller.label(lang),
-                crate::i18n::format_size(oneasr_core::model::model_total_bytes(smaller))
+                other.label(lang),
+                crate::i18n::format_size(oneasr_core::model::model_total_bytes(other))
             ),
             ink,
         ));
@@ -1034,9 +1047,9 @@ fn info_line(label: &'static str, value: impl IntoElement, ink: &Ink) -> Div {
         )
 }
 
-fn fact_line(items: &[&'static str], quant_key: Option<String>, ink: &Ink) -> Div {
+fn fact_line(items: &[&'static str], variant: Option<(String, &'static str)>, ink: &Ink) -> Div {
     let mut text = items.join(" · ");
-    if quant_key.is_some() && !text.is_empty() {
+    if variant.is_some() && !text.is_empty() {
         text.push_str(" · ");
     }
     let mut row = div()
@@ -1048,12 +1061,14 @@ fn fact_line(items: &[&'static str], quant_key: Option<String>, ink: &Ink) -> Di
     if !text.is_empty() {
         row = row.child(text);
     }
-    if let Some(key) = quant_key {
+    if let Some((key, tag)) = variant {
         row = row.child(
             div()
-                .id(ElementId::Name(format!("models-quant-badge-{key}").into()))
+                .id(ElementId::Name(
+                    format!("models-variant-badge-{key}").into(),
+                ))
                 .test_support()
-                .child(t(L::MODELS_BADGE_QUANT)),
+                .child(tag),
         );
     }
     row

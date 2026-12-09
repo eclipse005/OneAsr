@@ -45,12 +45,13 @@ pub use media::{
     media_kind, probe_duration_async, probe_duration_sec, resolve_app_root, supported_exts,
 };
 pub use model::{
-    AvailableLanguages, DownloadHandle, DownloadOutcome, DownloadProgress, DownloadState,
-    FLUID_SPEECH_PRO, HotwordCapability, LanguageCapability, LanguageSet, ModelCapabilities,
-    ModelId, ModelKind, QWEN_ALIGN_LEGACY, QWEN_ALIGN_ULTRA, QWEN3_ASR_06B, QWEN3_ASR_17B,
-    SENSEVOICE_SMALL, available_languages_for, available_languages_for_transcript,
-    default_aligner_model_dir, default_asr_model_dir, default_sensevoice_model_dir, download_model,
-    probe_writable, resolve_app_root_dir, resolve_models_root,
+    AvailableLanguages, COHERE_TRANSCRIBE_2B, COHERE_TRANSCRIBE_NANO, DownloadHandle,
+    DownloadOutcome, DownloadProgress, DownloadState, FLUID_SPEECH_PRO, HotwordCapability,
+    LanguageCapability, LanguageSet, ModelCapabilities, ModelId, ModelKind, QWEN_ALIGN_LEGACY,
+    QWEN_ALIGN_ULTRA, QWEN3_ASR_06B, QWEN3_ASR_17B, SENSEVOICE_SMALL, available_languages_for,
+    available_languages_for_transcript, default_aligner_model_dir, default_asr_model_dir,
+    default_sensevoice_model_dir, download_model, probe_writable, resolve_app_root_dir,
+    resolve_models_root,
 };
 pub use paths::{
     DataEnv, DataRoot, DataRootError, DataRootSource, Platform, data_dir, data_root,

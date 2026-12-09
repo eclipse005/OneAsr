@@ -1,6 +1,6 @@
 use crate::lang::{
-    ALL_LANGUAGES, FLUID_LANGUAGE_IDS, LANG_AUTO, QWEN_ALIGN_LANGUAGE_IDS, QWEN_ASR_LANGUAGE_IDS,
-    SENSEVOICE_LANGUAGE_IDS, is_auto_language, to_lang_key,
+    ALL_LANGUAGES, COHERE_LANGUAGE_IDS, FLUID_LANGUAGE_IDS, LANG_AUTO, QWEN_ALIGN_LANGUAGE_IDS,
+    QWEN_ASR_LANGUAGE_IDS, SENSEVOICE_LANGUAGE_IDS, is_auto_language, to_lang_key,
 };
 
 pub const QWEN3_ASR_06B: &str = "Qwen3-ASR-0.6B-hf";
@@ -18,6 +18,10 @@ pub const OMNI_ASR_CTC_300M: &str = "omniASR-CTC-300M-v2-hf";
 pub const SENSEVOICE_SMALL: &str = "SenseVoiceSmall";
 
 pub const FLUID_SPEECH_PRO: &str = "fluid-speech-pro";
+
+pub const COHERE_TRANSCRIBE_NANO: &str = "cohere-transcribe-2.0-nano";
+
+pub const COHERE_TRANSCRIBE_2B: &str = "cohere-transcribe-2.0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LanguageSet {
@@ -142,6 +146,7 @@ impl ModelKind {
 pub enum AdapterKind {
     QwenAsr,
     FluidSpeech,
+    CohereTranscribe,
     QwenAligner,
     CtcAligner,
 
@@ -157,6 +162,8 @@ pub enum ModelId {
     Qwen3Asr06BInt8,
     Qwen3Asr17BInt8,
     FluidSpeechPro,
+    CohereTranscribeNano,
+    CohereTranscribe2B,
     QwenAlignUltra,
     OmniAsrCtc300M,
 
@@ -171,6 +178,8 @@ impl ModelId {
             Self::Qwen3Asr06BInt8 => QWEN3_ASR_06B_INT8,
             Self::Qwen3Asr17BInt8 => QWEN3_ASR_17B_INT8,
             Self::FluidSpeechPro => FLUID_SPEECH_PRO,
+            Self::CohereTranscribeNano => COHERE_TRANSCRIBE_NANO,
+            Self::CohereTranscribe2B => COHERE_TRANSCRIBE_2B,
             Self::QwenAlignUltra => QWEN_ALIGN_ULTRA,
             Self::OmniAsrCtc300M => OMNI_ASR_CTC_300M,
             Self::SenseVoiceSmall => SENSEVOICE_SMALL,
@@ -189,7 +198,8 @@ impl ModelId {
         &spec(self).capabilities
     }
 
-    pub fn has_quantized(self) -> bool {
+    /// 这张卡有没有另一个规格（同一张卡上的切换项，如 int8 / Nano）。
+    pub fn has_variant(self) -> bool {
         let base = self.asr_base();
         MODELS.iter().any(|spec| spec.base == Some(base))
     }
@@ -223,6 +233,11 @@ impl ModelId {
         }
     }
 
+    /// 这个模型自带的分段时长（秒）。`None` = 沿用用户设的全局分段时长。
+    pub fn chunk_target_sec(self) -> Option<u32> {
+        spec(self).chunk_target_sec
+    }
+
     /// 这个模型登记的角色。一个模型可以同时是 ASR 和对齐器（两个位置都出现它）。
     pub fn roles(self) -> &'static [ModelKind] {
         spec(self).roles
@@ -244,20 +259,32 @@ impl ModelId {
         spec(self).base.unwrap_or(self)
     }
 
-    pub fn is_quantized(self) -> bool {
+    /// 这个 id 是不是「同一张卡的另一个规格」（int8 / Nano）。
+    pub fn is_variant(self) -> bool {
         spec(self).base.is_some()
     }
 
-    pub fn with_quant(self, quantized: bool) -> ModelId {
+    /// 规格的标签（卡片上的切换项名，如 int8 / Nano）。基础规格没有。
+    pub fn variant_tag(self) -> Option<&'static str> {
+        spec(self).variant_tag
+    }
+
+    /// 这张卡的另一个规格。一张卡目前最多一个变体。
+    pub fn variant(self) -> Option<ModelId> {
         let base = self.asr_base();
-        if !quantized {
-            return base;
-        }
         MODELS
             .iter()
             .find(|spec| spec.base == Some(base))
             .map(|spec| spec.id)
-            .unwrap_or(base)
+    }
+
+    /// 切到这张卡的另一个规格（`on = false` 回到基础规格）。
+    pub fn with_variant(self, on: bool) -> ModelId {
+        let base = self.asr_base();
+        if !on {
+            return base;
+        }
+        self.variant().unwrap_or(base)
     }
 
     pub fn all() -> impl Iterator<Item = ModelId> {
@@ -268,10 +295,10 @@ impl ModelId {
         ModelId::all().filter(move |id| id.has_role(kind))
     }
 
-    /// 设置屏里的 ASR 卡：带 ASR 角色的非量化模型（量化版是同一张卡上的开关）。
+    /// 设置屏里的 ASR 卡：带 ASR 角色的基础模型（int8 / Nano 这类规格是同一张卡上的开关）。
     pub fn asr_choices() -> Vec<ModelId> {
         Self::of_kind(ModelKind::Asr)
-            .filter(|id| !id.is_quantized())
+            .filter(|id| !id.is_variant())
             .collect()
     }
 
@@ -364,11 +391,19 @@ pub struct ModelSpec {
     pub roles: &'static [ModelKind],
     pub adapter: AdapterKind,
     pub base: Option<ModelId>,
+    /// 同一张卡上另一个规格的标签（如 int8 / Nano）。基础规格没有。
+    pub variant_tag: Option<&'static str>,
     pub owner: &'static str,
     pub repo: &'static str,
     pub label: crate::i18n::Str,
     pub short_label: &'static str,
     pub capabilities: ModelCapabilities,
+    /// 这个模型自带的分段时长（秒）。`None` = 沿用用户设的全局分段时长。
+    ///
+    /// 有些模型自己就能吃下很长的音频（Cohere Transcribe 2.0 内部按能量自己再切），
+    /// 分段长一点能少切几次、少几次解码开销；把它们记在注册表里，
+    /// 「这个模型该用多长的段」就只有一个出处。
+    pub chunk_target_sec: Option<u32>,
     files: fn() -> Vec<CatalogFile>,
 }
 
@@ -428,6 +463,25 @@ const SENSEVOICE_CAPS: ModelCapabilities = ModelCapabilities {
     strips_punctuation: false,
 };
 
+/// Cohere Transcribe 2.0：自带 10ms 词级时间轴（时间轴可以走内置，不必外挂对齐器）。
+/// 没有热词接口（引擎没有 context/biasing 这一说），模型也不回报语种标签。
+const COHERE_CAPS: ModelCapabilities = ModelCapabilities {
+    languages: LanguageCapability {
+        supported: LanguageSet::Listed(COHERE_LANGUAGE_IDS),
+        auto_detect: true,
+        reports_language: false,
+    },
+    native_timestamps: true,
+    hotwords: HotwordCapability::None,
+    clean_mode: true,
+    // 不做批量解码。引擎有批量接口，但适配器没接：一批就是好几段音频，
+    // Cohere 的段长 300 秒，N 份一起进显存并不现实。能力表必须如实写
+    // false——管线会照它把批宽压回 1（asr.rs 的 width），GUI 也不再露出
+    // 「批量」这一项。
+    batch_decode: false,
+    strips_punctuation: false,
+};
+
 const FLUID_SPEECH_CAPS: ModelCapabilities = ModelCapabilities {
     languages: LanguageCapability {
         supported: LanguageSet::Listed(FLUID_LANGUAGE_IDS),
@@ -449,11 +503,13 @@ pub const MODELS: &[ModelSpec] = &[
         roles: &[ModelKind::Asr],
         adapter: AdapterKind::QwenAsr,
         base: None,
+        variant_tag: None,
         owner: "Qwen",
         repo: QWEN3_ASR_06B,
         label: label("Qwen3-ASR 0.6B", "Qwen3-ASR 0.6B"),
         short_label: "0.6B",
         capabilities: QWEN_ASR_CAPS,
+        chunk_target_sec: None,
         files: qwen3_asr_06b_files,
     },
     ModelSpec {
@@ -463,11 +519,13 @@ pub const MODELS: &[ModelSpec] = &[
         roles: &[ModelKind::Asr],
         adapter: AdapterKind::QwenAsr,
         base: Some(ModelId::Qwen3Asr06B),
+        variant_tag: Some("int8"),
         owner: "eclipse005",
         repo: QWEN3_ASR_06B_INT8,
         label: label("Qwen3-ASR 0.6B int8", "Qwen3-ASR 0.6B int8"),
         short_label: "0.6B int8",
         capabilities: QWEN_ASR_CAPS,
+        chunk_target_sec: None,
         files: qwen3_asr_06b_int8_files,
     },
     ModelSpec {
@@ -477,11 +535,13 @@ pub const MODELS: &[ModelSpec] = &[
         roles: &[ModelKind::Asr],
         adapter: AdapterKind::QwenAsr,
         base: None,
+        variant_tag: None,
         owner: "Qwen",
         repo: QWEN3_ASR_17B,
         label: label("Qwen3-ASR 1.7B", "Qwen3-ASR 1.7B"),
         short_label: "1.7B",
         capabilities: QWEN_ASR_CAPS,
+        chunk_target_sec: None,
         files: qwen3_asr_17b_files,
     },
     ModelSpec {
@@ -491,11 +551,13 @@ pub const MODELS: &[ModelSpec] = &[
         roles: &[ModelKind::Asr],
         adapter: AdapterKind::QwenAsr,
         base: Some(ModelId::Qwen3Asr17B),
+        variant_tag: Some("int8"),
         owner: "eclipse005",
         repo: QWEN3_ASR_17B_INT8,
         label: label("Qwen3-ASR 1.7B int8", "Qwen3-ASR 1.7B int8"),
         short_label: "1.7B int8",
         capabilities: QWEN_ASR_CAPS,
+        chunk_target_sec: None,
         files: qwen3_asr_17b_int8_files,
     },
     ModelSpec {
@@ -505,12 +567,47 @@ pub const MODELS: &[ModelSpec] = &[
         roles: &[ModelKind::Asr],
         adapter: AdapterKind::FluidSpeech,
         base: None,
+        variant_tag: None,
         owner: "FluidVoice-Labs",
         repo: "fluid-speech-pro",
         label: label("Fluid Speech Pro", "Fluid Speech Pro"),
         short_label: "Fluid Pro",
         capabilities: FLUID_SPEECH_CAPS,
+        chunk_target_sec: None,
         files: fluid_speech_pro_files,
+    },
+    ModelSpec {
+        id: ModelId::CohereTranscribeNano,
+        canonical: COHERE_TRANSCRIBE_NANO,
+        legacy_names: &[],
+        roles: &[ModelKind::Asr],
+        adapter: AdapterKind::CohereTranscribe,
+        base: Some(ModelId::CohereTranscribe2B),
+        variant_tag: Some("Nano"),
+        owner: "CohereLabs",
+        repo: COHERE_TRANSCRIBE_NANO,
+        label: label("Cohere Transcribe 2.0 Nano", "Cohere Transcribe 2.0 Nano"),
+        short_label: "Nano",
+        capabilities: COHERE_CAPS,
+        // 它内部按能量自己再切长音频，外层分段可以放长：少切几次、少几次解码开销。
+        chunk_target_sec: Some(300),
+        files: cohere_transcribe_nano_files,
+    },
+    ModelSpec {
+        id: ModelId::CohereTranscribe2B,
+        canonical: COHERE_TRANSCRIBE_2B,
+        legacy_names: &[],
+        roles: &[ModelKind::Asr],
+        adapter: AdapterKind::CohereTranscribe,
+        base: None,
+        variant_tag: None,
+        owner: "CohereLabs",
+        repo: COHERE_TRANSCRIBE_2B,
+        label: label("Cohere Transcribe 2.0", "Cohere Transcribe 2.0"),
+        short_label: "2B",
+        capabilities: COHERE_CAPS,
+        chunk_target_sec: Some(300),
+        files: cohere_transcribe_2b_files,
     },
     ModelSpec {
         id: ModelId::QwenAlignUltra,
@@ -519,11 +616,13 @@ pub const MODELS: &[ModelSpec] = &[
         roles: &[ModelKind::Align],
         adapter: AdapterKind::QwenAligner,
         base: None,
+        variant_tag: None,
         owner: "eclipse005",
         repo: QWEN_ALIGN_ULTRA,
         label: label("ForcedAligner Ultra", "ForcedAligner Ultra"),
         short_label: "Qwen",
         capabilities: QWEN_ALIGN_CAPS,
+        chunk_target_sec: None,
         files: qwen_align_files,
     },
     ModelSpec {
@@ -533,11 +632,13 @@ pub const MODELS: &[ModelSpec] = &[
         roles: &[ModelKind::Align],
         adapter: AdapterKind::CtcAligner,
         base: None,
+        variant_tag: None,
         owner: "eclipse005",
         repo: "omniASR-CTC-300M-v2",
         label: label("omniASR-CTC 300M", "omniASR-CTC 300M"),
         short_label: "CTC",
         capabilities: CTC_CAPS,
+        chunk_target_sec: None,
         files: omni_asr_ctc_300m_files,
     },
     ModelSpec {
@@ -547,11 +648,13 @@ pub const MODELS: &[ModelSpec] = &[
         roles: &[ModelKind::Asr],
         adapter: AdapterKind::SenseVoiceAsr,
         base: None,
+        variant_tag: None,
         owner: "iic",
         repo: SENSEVOICE_SMALL,
         label: label("SenseVoice", "SenseVoice"),
         short_label: "SenseVoice",
         capabilities: SENSEVOICE_CAPS,
+        chunk_target_sec: None,
         files: sensevoice_small_files,
     },
 ];
@@ -744,6 +847,79 @@ fn fluid_speech_pro_files() -> Vec<CatalogFile> {
         sha256: "f3e377b792ae5a52a3c071adb7eba5504306f2f4bdcf933ae9da2cbcab6f0449",
         revision: REV,
     }]
+}
+
+fn cohere_transcribe_nano_files() -> Vec<CatalogFile> {
+    const REV: &str = "9ebe6cad1fbfaebfd632dfa7f3b6757313b111b5";
+    vec![
+        CatalogFile {
+            file_name: "config.json",
+            size: 1_936,
+            sha256: "257e3681520efc671c34dc065cb04efdb93cb0688ace7654ea2662e5ee506d95",
+            revision: REV,
+        },
+        CatalogFile {
+            file_name: "processor_config.json",
+            size: 1_187,
+            sha256: "c6b8badb39b4621af0348edf9c2fca088ff178d8b6e664933c5023ced493b773",
+            revision: REV,
+        },
+        CatalogFile {
+            file_name: "tokenizer.json",
+            size: 1_816_684,
+            sha256: "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
+            revision: REV,
+        },
+        // 对齐专用的分词器：Tokenizers::load 无条件加载它，缺了引擎起不来。
+        CatalogFile {
+            file_name: "alignment_tokenizer/tokenizer.json",
+            size: 1_639_617,
+            sha256: "f8cc0473d6eddf38289a2084c3a12bbf211911ff95819fe5f3ee43c113bb1587",
+            revision: REV,
+        },
+        CatalogFile {
+            file_name: "model.safetensors",
+            size: 912_147_414,
+            sha256: "4b59b6cec716eb988ac7e2e519293d42c5ddd6c615f58914849508f6d2bedc14",
+            revision: REV,
+        },
+    ]
+}
+
+fn cohere_transcribe_2b_files() -> Vec<CatalogFile> {
+    const REV: &str = "dea88ef62d5035d8f82f068ac692d7e3e6b26470";
+    vec![
+        CatalogFile {
+            file_name: "config.json",
+            size: 1_938,
+            sha256: "ef82fbeab78cb16d616784ca68a0b718c1fefde75bb22de1703fb7a9fa006a68",
+            revision: REV,
+        },
+        CatalogFile {
+            file_name: "processor_config.json",
+            size: 1_187,
+            sha256: "c6b8badb39b4621af0348edf9c2fca088ff178d8b6e664933c5023ced493b773",
+            revision: REV,
+        },
+        CatalogFile {
+            file_name: "tokenizer.json",
+            size: 1_816_684,
+            sha256: "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
+            revision: REV,
+        },
+        CatalogFile {
+            file_name: "alignment_tokenizer/tokenizer.json",
+            size: 1_639_617,
+            sha256: "f8cc0473d6eddf38289a2084c3a12bbf211911ff95819fe5f3ee43c113bb1587",
+            revision: REV,
+        },
+        CatalogFile {
+            file_name: "model.safetensors",
+            size: 4_294_823_566,
+            sha256: "fa297096a0ca09110b7d21c89a8987ed5e8bfbd377809221dd45f0da11319e30",
+            revision: REV,
+        },
+    ]
 }
 
 fn omni_asr_ctc_300m_files() -> Vec<CatalogFile> {
@@ -1108,32 +1284,71 @@ mod tests {
     }
 
     #[test]
-    fn quant_helpers_map_between_fp16_and_int8() {
-        assert!(!ModelId::Qwen3Asr06B.is_quantized());
-        assert!(ModelId::Qwen3Asr06BInt8.is_quantized());
+    fn variant_helpers_map_between_base_and_variant() {
+        assert!(!ModelId::Qwen3Asr06B.is_variant());
+        assert!(ModelId::Qwen3Asr06BInt8.is_variant());
         assert_eq!(ModelId::Qwen3Asr06BInt8.asr_base(), ModelId::Qwen3Asr06B);
         assert_eq!(ModelId::Qwen3Asr17BInt8.asr_base(), ModelId::Qwen3Asr17B);
 
         assert_eq!(
-            ModelId::Qwen3Asr17B.with_quant(true),
+            ModelId::Qwen3Asr17B.with_variant(true),
             ModelId::Qwen3Asr17BInt8
         );
         assert_eq!(
-            ModelId::Qwen3Asr17BInt8.with_quant(false),
+            ModelId::Qwen3Asr17BInt8.with_variant(false),
             ModelId::Qwen3Asr17B
         );
         assert_eq!(
-            ModelId::Qwen3Asr06B.with_quant(true),
+            ModelId::Qwen3Asr06B.with_variant(true),
             ModelId::Qwen3Asr06BInt8
         );
 
         assert_eq!(
-            ModelId::QwenAlignUltra.with_quant(true),
+            ModelId::QwenAlignUltra.with_variant(true),
             ModelId::QwenAlignUltra
         );
         assert_eq!(ModelId::QwenAlignUltra.asr_base(), ModelId::QwenAlignUltra);
 
         assert_eq!(ModelId::Qwen3Asr17BInt8.short_label(), "1.7B int8");
+        assert_eq!(ModelId::Qwen3Asr17BInt8.variant_tag(), Some("int8"));
+        assert_eq!(ModelId::Qwen3Asr17B.variant_tag(), None);
+    }
+
+    #[test]
+    fn cohere_transcribe_is_registered_with_its_own_chunk_target() {
+        for id in [ModelId::CohereTranscribeNano, ModelId::CohereTranscribe2B] {
+            assert_eq!(id.chunk_target_sec(), Some(300));
+            assert!(id.has_native_timestamps(), "自带 10ms 词级时间轴");
+            assert!(id.supports_clean_mode());
+            assert!(!id.supports_hotwords("zh"), "引擎没有热词接口");
+            assert!(
+                !id.supports_batch_decode(),
+                "适配器没实现批量解码，能力表不能承诺"
+            );
+            assert!(id.supports_language("zh"));
+            assert!(!id.supports_language("yue"), "Cohere 不支持粤语");
+            let def = model_definition(id);
+            assert_eq!(
+                def.required_files.len(),
+                5,
+                "引擎只读这五个文件：{:?}",
+                def.required_files
+            );
+            assert!(
+                def.required_files
+                    .contains(&"alignment_tokenizer/tokenizer.json".to_string()),
+                "对齐专用的分词器是必需的：{:?}",
+                def.required_files
+            );
+            for file in &def.download_files {
+                assert!(
+                    file.url.contains("/resolve/") && !file.url.contains("/resolve/master/"),
+                    "{} 的 URL 没钉 revision：{}",
+                    file.file_name,
+                    file.url
+                );
+            }
+        }
     }
 
     #[test]
@@ -1159,7 +1374,7 @@ mod tests {
                 row.canonical
             );
         }
-        assert_eq!(MODELS.len(), 8);
+        assert_eq!(MODELS.len(), 10);
         let with_role = |role: ModelKind| {
             MODELS
                 .iter()
@@ -1168,8 +1383,8 @@ mod tests {
         };
         assert_eq!(
             with_role(ModelKind::Asr),
-            6,
-            "四个 Qwen 尺寸 + Fluid Speech Pro + SenseVoiceSmall"
+            8,
+            "四个 Qwen 尺寸 + Fluid Speech Pro + Cohere Transcribe 两档 + SenseVoiceSmall"
         );
         assert_eq!(with_role(ModelKind::Align), 2);
         assert_eq!(
@@ -1203,6 +1418,7 @@ mod tests {
                         row.adapter,
                         AdapterKind::QwenAsr
                             | AdapterKind::FluidSpeech
+                            | AdapterKind::CohereTranscribe
                             | AdapterKind::SenseVoiceAsr
                     ),
                     "{}",
@@ -1274,18 +1490,18 @@ mod tests {
     }
 
     #[test]
-    fn quant_toggle_round_trips() {
+    fn variant_toggle_round_trips() {
         for id in ModelId::all() {
             let base = id.asr_base();
-            assert_eq!(base.with_quant(false), base, "{}", id.as_str());
+            assert_eq!(base.with_variant(false), base, "{}", id.as_str());
             if !id.has_role(ModelKind::Asr) {
-                assert_eq!(base, id, "非 ASR 模型没有量化版");
+                assert_eq!(base, id, "非 ASR 模型没有另一个规格");
                 continue;
             }
-            if id.is_quantized() {
-                assert_eq!(id.with_quant(true), id);
+            if id.is_variant() {
+                assert_eq!(id.with_variant(true), id);
             }
-            assert_eq!(base.with_quant(true).asr_base(), base);
+            assert_eq!(base.with_variant(true).asr_base(), base);
         }
     }
 
@@ -1302,11 +1518,11 @@ mod tests {
                 );
             }
         }
-        // 设置屏的 ASR 卡只列非量化版：量化版是同一张卡上的开关。
+        // 设置屏的 ASR 卡只列基础规格：int8 / Nano 这类规格是同一张卡上的开关。
         assert!(
             ModelId::asr_choices()
                 .iter()
-                .all(|id| id.has_role(ModelKind::Asr) && !id.is_quantized()),
+                .all(|id| id.has_role(ModelKind::Asr) && !id.is_variant()),
             "{:?}",
             ModelId::asr_choices()
         );
@@ -1463,21 +1679,42 @@ mod tests {
     }
 
     #[test]
-    fn has_quantized_points_at_the_sizes_with_an_int8_variant() {
-        assert!(ModelId::Qwen3Asr06B.has_quantized());
-        assert!(ModelId::Qwen3Asr17B.has_quantized());
-        assert!(
-            ModelId::Qwen3Asr06BInt8.has_quantized(),
-            "量化版跟随同一尺寸"
-        );
-        assert!(!ModelId::QwenAlignUltra.has_quantized());
-        assert!(!ModelId::OmniAsrCtc300M.has_quantized());
-        assert!(!ModelId::SenseVoiceSmall.has_quantized());
+    fn has_variant_points_at_the_sizes_with_an_int8_variant() {
+        assert!(ModelId::Qwen3Asr06B.has_variant());
+        assert!(ModelId::Qwen3Asr17B.has_variant());
+        assert!(ModelId::Qwen3Asr06BInt8.has_variant(), "量化版跟随同一尺寸");
+        assert!(!ModelId::QwenAlignUltra.has_variant());
+        assert!(!ModelId::OmniAsrCtc300M.has_variant());
+        assert!(!ModelId::SenseVoiceSmall.has_variant());
 
         for id in ModelId::of_kind(ModelKind::Asr) {
             let base = id.asr_base();
-            assert_eq!(base.has_quantized(), base.with_quant(true) != base);
+            assert_eq!(base.has_variant(), base.with_variant(true) != base);
         }
+    }
+
+    #[test]
+    fn cohere_nano_is_a_variant_of_the_standard_card() {
+        // Cohere Transcribe 2.0 只有一张卡：标准版（2B）与 Nano 是同一张卡的两个规格。
+        let standard = ModelId::CohereTranscribe2B;
+        let nano = ModelId::CohereTranscribeNano;
+        assert!(!standard.is_variant(), "2B 是基础规格");
+        assert!(nano.is_variant(), "Nano 是另一个规格");
+        assert_eq!(nano.asr_base(), standard);
+        assert_eq!(standard.with_variant(true), nano);
+        assert_eq!(nano.with_variant(false), standard);
+        assert_eq!(nano.variant_tag(), Some("Nano"));
+        assert_eq!(standard.variant_tag(), None);
+        assert!(
+            !ModelId::asr_choices().contains(&nano),
+            "Nano 不单独成卡：它在 Cohere 那张卡的切换项里"
+        );
+        assert!(ModelId::asr_choices().contains(&standard));
+        assert_eq!(
+            standard.chunk_target_sec(),
+            nano.chunk_target_sec(),
+            "两个规格的外层分段一样"
+        );
     }
 
     #[test]
@@ -1584,8 +1821,8 @@ mod tests {
         assert!(id.has_native_timestamps(), "自带词级时间轴");
         assert!(id.supports_clean_mode(), "带清洗适配器");
         assert!(!id.supports_batch_decode(), "一次只能解一段");
-        assert!(!id.has_quantized(), "没有 int8 版");
-        assert_eq!(id.with_quant(true), id);
+        assert!(!id.has_variant(), "没有 int8 版");
+        assert_eq!(id.with_variant(true), id);
         assert!(!id.strips_punctuation(), "ASR 交出的文本要保留标点");
         for lang in ["zh", "en", "nl", "auto"] {
             assert!(!id.supports_hotwords(lang), "{lang}");

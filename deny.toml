@@ -2,9 +2,10 @@
 #
 # 为什么选 cargo-deny 而不是 cargo-audit：
 #   cargo-audit 只做「已知漏洞」一件事；本项目真正的供应链风险面更大 ——
-#   产物里含 8 个 GitHub git 依赖（7 个直接声明：qwen3-asr-wgpu /
+#   产物里含 9 个 GitHub git 依赖（8 个直接声明：qwen3-asr-wgpu /
 #   qwen3-aligner-wgpu / ctc-forced-aligner-wgpu / fireredvad / punkt /
-#   sensevoice-small-wgpu / fluid-speech-pro-wgpu，外加传递依赖 nagisa-rs）。
+#   sensevoice-small-wgpu / fluid-speech-pro-wgpu / cohere-transcribe-wgpu，
+#   外加传递依赖 nagisa-rs）。
 #   cargo-deny 能把
 #   「git 依赖只能来自这份显式清单、而且必须带 tag/rev 说明符」写成硬规则，
 #   [advisories] 同时覆盖漏洞。
@@ -110,6 +111,8 @@ unknown-git = "deny"
 # 会在 CI 被拦下，而不是静静进入产物。
 allow-git = [
     "https://github.com/eclipse005/FireRedVad",
+    # Cohere Transcribe 2.0（nano 450M / 2B）：第三种 ASR 架构，能转写也能强制对齐。
+    "https://github.com/eclipse005/cohere-transcribe-wgpu",
     "https://github.com/eclipse005/ctc-forced-aligner-wgpu",
     # Fluid Speech Pro（NeMo `.nemo`）：与 Qwen 并列的第二种 ASR 架构。
     "https://github.com/eclipse005/fluid-speech-pro-wgpu",

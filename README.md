@@ -3,7 +3,7 @@
 <h1>OneAsr</h1>
 
 <p><strong>Local · Offline · Batch Audio/Video → SRT / ASS / TXT Subtitles</strong></p>
-<p>Native Rust desktop app for Windows, Linux &amp; macOS · Powered by Qwen3-ASR &amp; Fluid Speech Pro · Nothing leaves your machine</p>
+<p>Native Rust desktop app for Windows, Linux &amp; macOS · Powered by Qwen3-ASR, Fluid Speech Pro &amp; Cohere Transcribe 2.0 · Nothing leaves your machine</p>
 
 <p>
   <a href="https://github.com/eclipse005/OneAsr/stargazers"><img src="https://img.shields.io/github/stars/eclipse005/OneAsr?style=flat-square&logo=github&color=f59e0b" alt="GitHub stars" /></a>
@@ -38,18 +38,18 @@ Everything runs locally on your machine — no cloud uploads, no accounts.
 
 | Mode | Input | Pipeline | Output |
 | :--- | :--- | :--- | :--- |
-| **Transcribe** | Audio / Video | VAD → ASR (`Qwen3-ASR` / `Fluid Speech Pro` / `SenseVoice`) → Word-level alignment (built-in on Fluid, or external aligner) → Smart segmentation | `SRT` / `ASS` / `VTT` / `TXT` |
+| **Transcribe** | Audio / Video | VAD → ASR (`Qwen3-ASR` / `Fluid Speech Pro` / `Cohere Transcribe 2.0` / `SenseVoice`) → Word-level alignment (built-in on Fluid and Cohere, or external aligner) → Smart segmentation | `SRT` / `ASS` / `VTT` / `TXT` |
 | **Transcript Matching** | Audio / Video + verified `.txt` / `.srt` | CTC forced alignment (recognition skipped) | `SRT` / `ASS` |
 
 ## Download
 
-Current release: **[v2.0.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.0.0)**
+Current release: **[v2.1.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.1.0)**
 
 | Platform | Desktop App | Command Line |
 | :--- | :--- | :--- |
-| **Windows (x64)** | [Installer (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_setup.exe) · [Portable (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_portable.zip) | [CLI (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_windows_cli.zip) |
-| **Linux (x64)** | [Debian Package (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.deb) · [Portable (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64.tar.gz) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_linux_x64_cli.tar.gz) |
-| **macOS (Apple Silicon)** | [Disk Image (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_macos.dmg) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.0.0/OneAsr_2.0.0_macos_cli.tar.gz) |
+| **Windows (x64)** | [Installer (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.0/OneAsr_2.1.0_windows_setup.exe) · [Portable (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.0/OneAsr_2.1.0_windows_portable.zip) | [CLI (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.0/OneAsr_2.1.0_windows_cli.zip) |
+| **Linux (x64)** | [Debian Package (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.0/OneAsr_2.1.0_linux_x64.deb) · [Portable (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.0/OneAsr_2.1.0_linux_x64.tar.gz) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.0/OneAsr_2.1.0_linux_x64_cli.tar.gz) |
+| **macOS (Apple Silicon)** | [Disk Image (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.0/OneAsr_2.1.0_macos.dmg) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.0/OneAsr_2.1.0_macos_cli.tar.gz) |
 
 > [!NOTE]
 > The desktop app and CLI are **separate downloads**. Installers and portable packages contain only the GUI; download the CLI archive separately if you need command-line automation.
@@ -98,7 +98,7 @@ Four main views at default window size:
 - **Cross-platform GPU acceleration**: supports NVIDIA, AMD, Intel, and Apple Silicon via `wgpu`, with automatic CPU fallback.
 
 **Models & Languages**
-- **Three ASR families**: `Qwen3-ASR` (`0.6B` / `1.7B`, 30 languages), `Fluid Speech Pro` (25 European languages, built-in word timestamps & optional Clean mode), and `SenseVoiceSmall` (lightweight 5-language CJK/EN).
+- **Four ASR families**: `Qwen3-ASR` (`0.6B` / `1.7B`, 30 languages), `Fluid Speech Pro` (25 European languages, built-in word timestamps & optional Clean mode), `Cohere Transcribe 2.0` (one card with `Nano` / `2B` specs, 14 languages, built-in word timestamps), and `SenseVoiceSmall` (lightweight 5-language CJK/EN).
 - **Two local aligners**: `Qwen3-ForcedAligner` (default, 11 languages) and `omniASR-CTC-300M-v2` (frame-synchronous, 1,600+ languages).
 - **Model-aware language menus**: dynamically lists only languages supported by your active model stack, plus Auto-detect.
 - **Chinese script conversion & hotwords**: output original, Simplified, or Traditional Chinese without affecting timing; optional hotword lists for Qwen3-ASR Chinese tasks (separate ~940 MB helper model).
@@ -117,20 +117,21 @@ No weights are bundled with the installer. Download them on demand from the **Mo
 
 | Model | Size | Languages | Accuracy (out of 5) | Speed (out of 5) | Best For |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | 30 (ZH, YUE, EN, JA, KO, FR, DE, ES, PT, RU…) | ZH `4.5` · EN `4.5` | `4.0` | Daily Chinese / Cantonese batches; 4 GB+ VRAM |
-| [Qwen3-ASR 1.7B](https://github.com/QwenLM/Qwen3-ASR) | 4.1 GB | 30 (same as above) | ZH `5.0` · EN `4.5` | `3.5` | Long Chinese audio, dialects, noisy rooms; 6 GB+ VRAM |
-| [Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | 25 European (EN, FR, DE, ES, IT, PT, RU, NL…) | EN / EU `4.5` | `5.0` | European languages; fastest end-to-end subtitles |
-| [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) | 940 MB | 5 (ZH, YUE, EN, JA, KO) | ZH `3.5` · EN `3.0` | `5.0` | Lightweight CPU / low-VRAM runs; Qwen hotword pass |
+| [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | 30 (ZH, YUE, EN, JA, KO, FR, DE, ES, PT, RU…) | EN `4.0` · ZH `4.5` | `3.5` | Daily Chinese / Cantonese batches; 4 GB+ VRAM |
+| [Qwen3-ASR 1.7B](https://github.com/QwenLM/Qwen3-ASR) | 4.1 GB | 30 (same as above) | EN `4.5` · ZH `5.0` | `3.0` | Long Chinese audio, dialects, noisy rooms; 6 GB+ VRAM |
+| [Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | 25 European (EN, FR, DE, ES, IT, PT, RU, NL…) | EN / EU `4.5` | `4.5` | European languages; fastest end-to-end subtitles |
+| [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) | 940 MB | 5 (ZH, YUE, EN, JA, KO) | EN `3.0` · ZH `4.0` | `5.0` | Lightweight CPU / low-VRAM runs; Qwen hotword pass |
+| [Cohere Transcribe 2.0](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0) | 4.3 GB (Standard) · 915 MB (Nano) | 14 (ZH, EN, JA, KO, AR, DE, EL, ES, FR, IT, NL, PL, PT, VI) | Standard: EN `5.0` · ZH `4.5`<br>Nano: EN `4.5` · ZH `4.0` | Standard `4.0`<br>Nano `4.5` | One card, two specs — switch on the card and the ratings follow; 300 s segments; built-in word timestamps |
 
 **Aligners**
 
 | Model | Size | Languages | Timing Precision (out of 5) | Speed (out of 5) | Best For |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [Qwen3-ForcedAligner-Ultra](https://github.com/QwenLM/Qwen3-ASR) *(0.6B)* | 1.8 GB | 11 (ZH, YUE, EN, JA, KO, FR, DE, ES, PT, RU, IT) | `4.5` | `4.0` | Standard SRT / ASS / VTT alignment (default) |
+| [Qwen3-ForcedAligner-Ultra](https://github.com/QwenLM/Qwen3-ASR) *(0.6B)* | 1.8 GB | 11 (ZH, YUE, EN, JA, KO, FR, DE, ES, PT, RU, IT) | `4.5` | `4.5` | Standard SRT / ASS / VTT alignment (default) |
 | [omniASR-CTC-300M-v2](https://github.com/facebookresearch/omnilingual-asr) | 1.3 GB | 1,600+ (ZH, EN…) | `3.5` | `5.0` | Transcript matching (required); long scripts in one pass |
 
 > [!TIP]
-> Ratings are on a 5-point scale against public benchmarks ([Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard), WenetSpeech, and vendor alignment metrics) and single-stream desktop speed. `5.0` accuracy is the strongest rating inside OneAsr, currently Qwen3-ASR 1.7B on Chinese. Typical setups use **3.4–5.9 GB** of disk space.
+> Ratings are on a 5-point scale against public benchmarks ([Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard), WenetSpeech, and vendor alignment metrics) and single-stream desktop speed. `5.0` accuracy is the strongest rating inside OneAsr: Qwen3-ASR 1.7B on Chinese and Cohere Transcribe 2.0 (Standard) on English. Typical setups use **2.7–6.1 GB** of disk space.
 
 ## CLI
 
@@ -142,7 +143,7 @@ oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --out
 
 | Command / Flag | Description |
 | :--- | :--- |
-| `transcribe` | Run ASR + alignment (`--asr 0.6b\|1.7b\|fluid`, `--txt`, `--clean-mode`, `--no-native-timestamps`) |
+| `transcribe` | Run ASR + alignment (`--asr 0.6b\|1.7b\|fluid\|cohere\|cohere-nano`, `--txt`, `--clean-mode`, `--no-native-timestamps`) |
 | `align --text script.txt` | Align an existing transcript directly without running ASR |
 | `render` | Re-render a saved `timeline.json` into another preset without loading models |
 | `transcript inspect\|split\|polish` | Inspect, re-segment, or clean up a transcript before alignment |
@@ -154,7 +155,7 @@ Run `oneasr-cli --help` for the complete reference.
 ## Requirements
 
 - **OS**: Windows 10/11 (x64), Linux (x64), macOS (Apple Silicon)
-- **GPU**: 4 GB+ VRAM recommended for `0.6B`, 6 GB+ for `1.7B` (CPU fallback works automatically)
+- **GPU**: 4 GB+ VRAM recommended for `0.6B`, 6 GB+ for `1.7B` and `Cohere Transcribe 2.0` (`2B`); CPU fallback works automatically
 - **Network**: Only required for the initial model download
 - **FFmpeg**: Bundled in all releases. Building from source? Either place `ffmpeg` from [ffmpeg 7.1.2](https://github.com/Tyrrrz/FFmpegBin/releases/tag/7.1.2) into `bin/`, or use a system-wide `ffmpeg` on `PATH` (`bin/` takes priority).
 
@@ -172,14 +173,14 @@ Discussion & feedback: [LINUX DO](https://linux.do/) · [52pojie](https://www.52
 ## License
 
 - **OneAsr source code**: [MIT](LICENSE)
-- **Model weights**: **Apache-2.0** for Qwen3-ASR / Qwen3-ForcedAligner / Omnilingual ASR; **CC BY 4.0** for Fluid Speech Pro; FunAudioLLM Model License for SenseVoice.
+- **Model weights**: **Apache-2.0** for Qwen3-ASR / Qwen3-ForcedAligner / Omnilingual ASR / Cohere Transcribe 2.0; **CC BY 4.0** for Fluid Speech Pro; FunAudioLLM Model License for SenseVoice.
 - **Fluid Speech Pro attribution (CC BY 4.0)**: *Fluid Speech Pro by FluidVoice. Built on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra.*
-- **Inference engines**: [qwen3-asr-wgpu](https://github.com/eclipse005/qwen3-asr-wgpu) · [fluid-speech-pro-wgpu](https://github.com/eclipse005/fluid-speech-pro-wgpu) · [ctc-forced-aligner-wgpu](https://github.com/eclipse005/ctc-forced-aligner-wgpu) · [qwen3-aligner-wgpu](https://github.com/eclipse005/qwen3-aligner-wgpu)
+- **Inference engines**: [qwen3-asr-wgpu](https://github.com/eclipse005/qwen3-asr-wgpu) · [fluid-speech-pro-wgpu](https://github.com/eclipse005/fluid-speech-pro-wgpu) · [cohere-transcribe-wgpu](https://github.com/eclipse005/cohere-transcribe-wgpu) · [ctc-forced-aligner-wgpu](https://github.com/eclipse005/ctc-forced-aligner-wgpu) · [qwen3-aligner-wgpu](https://github.com/eclipse005/qwen3-aligner-wgpu)
 
 ## Star History
 
 [![Star History Chart](https://api.star-history.com/svg?repos=eclipse005/OneAsr&type=Date)](https://star-history.com/#eclipse005/OneAsr&Date)
 
 <p align="center">
-  <sub>When reporting an issue, please include your OS version, GPU &amp; VRAM, model used (0.6B / 1.7B / Fluid Pro), and the error message.</sub>
+  <sub>When reporting an issue, please include your OS version, GPU &amp; VRAM, model used (0.6B / 1.7B / Fluid Pro / Cohere), and the error message.</sub>
 </p>

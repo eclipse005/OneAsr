@@ -284,7 +284,9 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
         "{} {}",
         i18n::cli_run_flags_decode(
             &settings.language,
-            settings.chunk_target_seconds,
+            // 打印实际生效的分段时长：模型自带值优先（Cohere 固定 300 秒），
+            // 直接打全局值会和实际跑的段长对不上。
+            settings.chunk_target_seconds_of(settings.selected_asr_id()),
             &settings.backend,
             settings.max_new_tokens,
             settings.asr_batch_clamped(),
@@ -1318,14 +1320,14 @@ fn choose_saved_asr(saved: &Settings, pick: AsrPick) -> ModelId {
     match pick {
         AsrPick::Exact(id) => id,
         AsrPick::Size(id) => {
-            let fp16 = id.asr_base();
-            let int8 = id.with_quant(true);
-            if saved.dir_for(fp16).is_dir() {
-                fp16
-            } else if saved.dir_for(int8).is_dir() {
-                int8
+            let base = id.asr_base();
+            let variant = id.with_variant(true);
+            if saved.dir_for(base).is_dir() {
+                base
+            } else if saved.dir_for(variant).is_dir() {
+                variant
             } else {
-                fp16
+                base
             }
         }
     }
@@ -2097,7 +2099,7 @@ impl AsrPick {
 
     fn candidates(self) -> Vec<ModelId> {
         match self {
-            Self::Size(id) => vec![id.asr_base(), id.with_quant(true)],
+            Self::Size(id) => vec![id.asr_base(), id.with_variant(true)],
             Self::Exact(id) => vec![id],
         }
     }
@@ -2128,6 +2130,20 @@ fn parse_asr_arg(raw: &str) -> Option<AsrPick> {
         || s.eq_ignore_ascii_case(ModelId::SenseVoiceSmall.as_str())
     {
         return Some(AsrPick::Exact(ModelId::SenseVoiceSmall));
+    }
+    // 「cohere」指标准版（2B），「nano」指同一张卡的另一个规格。
+    if s.eq_ignore_ascii_case("cohere-nano")
+        || s.eq_ignore_ascii_case("nano")
+        || s.eq_ignore_ascii_case(ModelId::CohereTranscribeNano.as_str())
+    {
+        return Some(AsrPick::Exact(ModelId::CohereTranscribeNano));
+    }
+    if s.eq_ignore_ascii_case("cohere")
+        || s.eq_ignore_ascii_case("cohere-2b")
+        || s.eq_ignore_ascii_case("cohere2b")
+        || s.eq_ignore_ascii_case(ModelId::CohereTranscribe2B.as_str())
+    {
+        return Some(AsrPick::Exact(ModelId::CohereTranscribe2B));
     }
     ModelId::try_parse_asr(s).map(AsrPick::Exact)
 }
@@ -2504,6 +2520,16 @@ mod tests {
         );
         assert_eq!(parse_asr_arg("ctc"), None, "对齐器的别名不该被认成识别模型");
         assert_eq!(parse_asr_arg("nope"), None);
+        assert_eq!(
+            parse_asr_arg("cohere"),
+            Some(AsrPick::Exact(ModelId::CohereTranscribe2B)),
+            "cohere 指标准版"
+        );
+        assert_eq!(
+            parse_asr_arg("nano"),
+            Some(AsrPick::Exact(ModelId::CohereTranscribeNano)),
+            "nano 指另一个规格"
+        );
     }
 
     #[test]
@@ -2984,6 +3010,8 @@ mod tests {
         assert_eq!(
             roles,
             vec![
+                vec!["asr"],
+                vec!["asr"],
                 vec!["asr"],
                 vec!["asr"],
                 vec!["asr"],

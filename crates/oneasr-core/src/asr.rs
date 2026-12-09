@@ -1021,7 +1021,10 @@ impl<'a> Pipeline<'a> {
             work_dir: work.dir().to_path_buf(),
             wav_path: work.wav(),
             duration: 0.0,
-            chunk_sec: self.settings.chunk_target_seconds_clamped() as f32,
+            chunk_sec: self
+                .settings
+                .chunk_target_seconds_of(self.settings.selected_asr_id())
+                as f32,
             owns_scratch: false,
         };
 
@@ -1147,7 +1150,9 @@ impl<'a> Pipeline<'a> {
 
         work.save_plan(&PlanRecord {
             duration_secs: conv.duration as f64,
-            chunk_sec: self.settings.chunk_target_seconds_clamped(),
+            chunk_sec: self
+                .settings
+                .chunk_target_seconds_of(self.settings.selected_asr_id()),
             chunks: chunks.iter().map(|c| (c.start, c.end)).collect(),
             speech_segments: speech_segments.clone(),
             multi_chunk,

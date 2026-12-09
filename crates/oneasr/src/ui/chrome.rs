@@ -767,8 +767,8 @@ fn asr_menu_entries(app: &OneAsrApp, current: ModelId) -> Vec<EngineMenuEntry> {
     ModelId::asr_choices()
         .iter()
         .filter_map(|base| {
-            let keep_quant = current.is_quantized() && current.asr_base() == *base;
-            let id = base.with_quant(keep_quant);
+            let keep_variant = current.is_variant() && current.asr_base() == *base;
+            let id = base.with_variant(keep_variant);
             if !app.model_ready(id) {
                 return None;
             }

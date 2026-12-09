@@ -409,6 +409,7 @@ pub mod L {
     pub const MODELS_VAD_BUILTIN: Str = Str::new("内置", "Built-in");
     pub const MODELS_VARIANT_STANDARD: Str = Str::new("原版", "Standard");
     pub const MODELS_BADGE_11_LANGS: Str = Str::new("11 语", "11 langs");
+    pub const MODELS_BADGE_14_LANGS: Str = Str::new("14 语", "14 langs");
     pub const MODELS_BADGE_5_LANGS: Str = Str::new("5 语", "5 langs");
     pub const MODELS_BADGE_25_LANGS: Str = Str::new("25 语", "25 langs");
     pub const MODELS_BADGE_30_LANGS: Str = Str::new("30 语", "30 langs");
@@ -417,7 +418,7 @@ pub mod L {
     pub const MODELS_BADGE_NATIVE_TIMING: Str = Str::new("内置时间轴", "Built-in timing");
     pub const MODELS_BADGE_ZH: Str = Str::new("中文", "Chinese");
     pub const MODELS_BADGE_HOTWORD_USE: Str = Str::new("热词", "Hotwords");
-    pub const MODELS_FLUID_NATIVE_TS: Str = Str::new("时间轴", "Timestamps");
+    pub const MODELS_NATIVE_TS: Str = Str::new("时间轴", "Timestamps");
     pub const MODELS_TIMING_SEG_BUILTIN: Str = Str::new("内置", "Built-in");
     pub const MODELS_TIMING_SEG_ULTRA: Str = Str::new("Ultra", "Ultra");
     pub const MODELS_TIMING_SEG_CTC: Str = Str::new("CTC", "CTC");
@@ -427,17 +428,16 @@ pub mod L {
     pub const MODELS_SCORE_ZH: Str = Str::new("中文", "Chinese");
     pub const MODELS_SCORE_EN: Str = Str::new("英文", "English");
     pub const MODELS_SCORE_EU: Str = Str::new("欧洲语言", "European");
-    pub const MODELS_FLUID_NATIVE_TS_HINT: Str = Str::new(
+    pub const MODELS_NATIVE_TS_HINT: Str = Str::new(
         "开启后直接输出词级时间轴，无需外挂时间轴模型",
         "Output word-level timestamps directly without an external aligner",
     );
-    pub const MODELS_FLUID_CLEAN: Str = Str::new("口语净化", "Clean speech");
-    pub const MODELS_FLUID_CLEAN_HINT: Str = Str::new(
+    pub const MODELS_CLEAN: Str = Str::new("口语净化", "Clean speech");
+    pub const MODELS_CLEAN_HINT: Str = Str::new(
         "自动去除口头禅与重复词，输出更整洁的字幕文本",
         "Remove filler words and repetitions for cleaner transcripts",
     );
     pub const MODELS_ACTIVE: Str = Str::new("当前", "Active");
-    pub const MODELS_BADGE_QUANT: Str = Str::new("量化", "Quantized");
     pub const MODELS_STATE_READY: Str = Str::new("已就绪", "Ready");
     pub const MODELS_STATE_INCOMPLETE: Str = Str::new("文件不完整", "Incomplete");
     pub const MODELS_STATE_ABSENT: Str = Str::new("未下载", "Not downloaded");
@@ -458,7 +458,7 @@ pub mod L {
     pub const MODELS_INFO_USE: Str = Str::new("用途", "Use");
     pub const MODELS_INFO_SIZE: Str = Str::new("体积", "Size");
     pub const MODELS_INFO_TIMING: Str = Str::new("时间戳", "Timestamps");
-    pub const MODELS_INFO_QUANT: Str = Str::new("量化版", "Quantized");
+    pub const MODELS_INFO_VARIANT: Str = Str::new("其他版本", "Other versions");
     pub const MODELS_TIMING_NATIVE: Str = Str::new(
         "内置词级时间轴（可切换为外挂时间轴模型）",
         "Built-in word timings (or switch to an external aligner)",
@@ -623,8 +623,8 @@ pub mod L {
 
     pub const MODEL_STAGE_TITLE: Str = Str::new("模型", "Models");
     pub const MODEL_STAGE_HINT: Str = Str::new(
-        "五个模型，各管一件事；体积是下载大小，不是显存占用。",
-        "Five models, one job each; sizes are downloads, not VRAM.",
+        "七个模型，各管一件事；体积是下载大小，不是显存占用。",
+        "Seven models, one job each; sizes are downloads, not VRAM.",
     );
     pub const MODEL_TYPE_ASR: Str = Str::new("语音识别", "Speech recognition");
     pub const MODEL_TYPE_ALIGN: Str = Str::new("时间轴", "Alignment");
@@ -648,6 +648,10 @@ pub mod L {
     pub const MODEL_LANGS_FLUID: Str = Str::new(
         "25 种语言（英法德西意葡俄等）",
         "25 languages (en fr de es it pt ru…)",
+    );
+    pub const MODEL_LANGS_COHERE: Str = Str::new(
+        "14 种语言（中英日韩与欧亚多语种）",
+        "14 languages (zh en ja ko & Eurasian)",
     );
     pub const MODEL_FIT_ASR_SMALL: Str = Str::new(
         "短音频、日常转写、低显存机器",
@@ -673,6 +677,10 @@ pub mod L {
         "内置词级时间轴，无需外挂时间轴模型 · CC BY 4.0",
         "Built-in word timings, no separate aligner · CC BY 4.0",
     );
+    pub const MODEL_FIT_COHERE: Str = Str::new(
+        "内置 10ms 词级时间轴，长音频一段转完",
+        "Built-in 10 ms word timings, long audio in one pass",
+    );
     pub const MODEL_SIZE: Str = Str::new("体积", "Size");
     pub const MODEL_USAGE: Str = Str::new("用途", "Use");
     pub const MODEL_WHEN: Str = Str::new("何时下载", "When");
@@ -686,6 +694,7 @@ pub mod L {
     pub const MODEL_WHEN_SUBTITLE: Str = Str::new("出字幕时", "For subtitles");
     pub const MODEL_WHEN_HOTWORD: Str = Str::new("用热词时", "For hotwords");
     pub const MODEL_QUANT_INT8: Str = Str::new("可量化 int8", "int8 available");
+    pub const MODEL_VARIANT_NANO: Str = Str::new("有 Nano 版", "Nano available");
     pub const MODEL_06B_SUMMARY: Str = Str::new("又快又省显存", "Fast, low VRAM");
     pub const MODEL_17B_SUMMARY: Str = Str::new("更准，扛长音频", "Most accurate");
     pub const MODEL_CTC_SUMMARY: Str = Str::new(
@@ -697,6 +706,10 @@ pub mod L {
     pub const MODEL_FLUID_SUMMARY: Str = Str::new(
         "多语种，内置词级时间轴",
         "Multilingual, built-in word timing",
+    );
+    pub const MODEL_COHERE_SUMMARY: Str = Str::new(
+        "长音频一次转完，自带词级时间轴",
+        "Long audio in one pass, with word timings",
     );
     pub const GUIDE_RESTART_SETUP: Str = Str::new("重新引导", "Rerun setup");
 
@@ -872,8 +885,8 @@ pub mod L {
         "Target line length: 16 / 22 / 28 CJK chars, or words in English.",
     );
     pub const M_SET_ASR_MODEL: Str = Str::new(
-        "尺寸与量化决定速度、精度与显存。",
-        "Size and quantization set speed, accuracy and VRAM.",
+        "尺寸与规格决定速度、精度与显存。",
+        "Size and spec set speed, accuracy and VRAM.",
     );
     pub const M_SET_ASR_DIR: Str = Str::new(
         "每个转写模型各记一个目录；选完原样记住。",
@@ -1036,7 +1049,6 @@ pub mod L {
         "决定转写速度、准确度与显存占用，之后随时可在模型页切换。",
         "Balances speed, accuracy, and VRAM. You can switch anytime in Models.",
     );
-    pub const SETUP_QUANT: Str = Str::new("使用 int8 量化版", "Use int8 quantized weights");
     pub const SETUP_ASR_NO_OPTIONS: Str = Str::new(
         "当前模型无需额外配置，直接点击下一步即可",
         "No extra options for this model — click Next to continue",
@@ -1062,6 +1074,10 @@ pub mod L {
     pub const SETUP_ASR_FLUID_DESC: Str = Str::new(
         "25 种语言，内置词级时间轴，不用另装时间轴模型",
         "25 languages, built-in word timings, no separate aligner needed",
+    );
+    pub const SETUP_ASR_COHERE_DESC: Str = Str::new(
+        "14 种语言，内置 10ms 词级时间轴，长音频一段转完",
+        "14 languages, built-in 10 ms word timings, long audio in one pass",
     );
     pub const SETUP_ASR_SENSEVOICE_DESC: Str = Str::new(
         "中英日韩粤五种语言，权重不到 1 GB，轻量快速",
@@ -1645,10 +1661,19 @@ pub fn setup_download_models(size: &str) -> String {
     }
 }
 
-pub fn setup_quant_hint(fp16: &str, int8: &str) -> String {
+/// 规格切换的标题：Qwen 是「使用 int8 版」，Cohere 是「使用 Nano 版」。
+pub fn setup_variant_label(tag: &str) -> String {
     match ui_lang() {
-        UiLang::Zh => format!("体积从 {fp16} 降到 {int8}，更省显存"),
-        UiLang::En => format!("Reduces download from {fp16} to {int8} and lowers VRAM usage"),
+        UiLang::Zh => format!("使用 {tag} 版"),
+        UiLang::En => format!("Use {tag}"),
+    }
+}
+
+/// 规格切换的提示：两个规格各占多大。
+pub fn setup_variant_hint(base_size: &str, variant_size: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("标准版 {base_size}，另一规格 {variant_size}"),
+        UiLang::En => format!("Standard {base_size}, the other spec {variant_size}"),
     }
 }
 

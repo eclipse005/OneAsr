@@ -87,7 +87,8 @@ fn main() {
     eprintln!(
         "lang={} chunk={}s backend={} max_new_tokens={} batch={}",
         settings.language,
-        settings.chunk_target_seconds,
+        // 实际生效的分段时长（模型自带值优先），别直接打全局值。
+        settings.chunk_target_seconds_of(settings.selected_asr_id()),
         settings.backend,
         settings.max_new_tokens,
         settings.asr_batch_clamped()

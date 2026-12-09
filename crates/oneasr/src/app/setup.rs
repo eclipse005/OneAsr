@@ -87,13 +87,19 @@ impl OneAsrApp {
 
     pub(crate) fn setup_set_asr(&mut self, base: ModelId, cx: &mut Context<Self>) {
         self.mutate_setup(cx, |s| {
-            s.asr_base = base.asr_base();
+            let base = base.asr_base();
+            if s.asr_base != base {
+                // 换卡就从标准规格起步：不同卡的规格含义不同（Qwen 是 int8、
+                // Cohere 是 Nano），带着上一张卡的选择走会莫名其妙落到别的规格上。
+                s.asr_variant = false;
+            }
+            s.asr_base = base;
             s.aligner = crate::ui::setup::recommended_aligner_for(s.asr_base, &s.language);
         });
     }
 
-    pub(crate) fn setup_set_quant(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.mutate_setup(cx, |s| s.asr_quantized = on);
+    pub(crate) fn setup_set_variant(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.mutate_setup(cx, |s| s.asr_variant = on);
     }
 
     pub(crate) fn setup_set_native_timestamps(&mut self, on: bool, cx: &mut Context<Self>) {

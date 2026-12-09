@@ -6,6 +6,9 @@ OneAsr —— 本地、离线的音视频转字幕桌面应用（Qwen3-ASR，Rus
 安装目录与仓库同名 `Qwen3-ForcedAligner-Ultra`）与 CTC（omniASR-CTC-300M-v2）。
 两者是并列的可选项，不是「新/旧」或「兼容」关系——不要在文档或代码注释里把它们写成
 遗留兼容（那会把后来读的人带偏，也确实带偏过一次）。
+转写模型同理，四家并列可选：Qwen3-ASR（`0.6B` / `1.7B`）、Fluid Speech Pro、
+SenseVoiceSmall、Cohere Transcribe 2.0（一张卡两个规格：`Nano` / `2B`）——后三家的引擎是各自独立的
+git 依赖，不要写成谁替代谁。
 
 ## 常用命令
 
@@ -22,6 +25,9 @@ OneAsr —— 本地、离线的音视频转字幕桌面应用（Qwen3-ASR，Rus
   `aligner_dirs` / `sensevoice_model_dir`）；CLI 的 `transcribe` / `align` /
   `status` / `download` 都读它，显式旗标（`--asr-model-dir` 等）可覆盖。存进去的目录原样读回
   （WYSIWYG），不替用户改写。
+- 分段时长同理，只住一处：模型自带值（注册表 `ModelSpec.chunk_target_sec`）优先，
+  没有自带值才用用户设的全局值。调用点一律走 `settings::chunk_target_seconds_of`，
+  别再直接读全局 `chunk_target_seconds`——Cohere 固定 300 秒就是靠这一条生效的。
 - 文稿匹配：GUI 把同名 `.txt` / `.srt` 与媒体一起拖入，或把文稿拖到某一行；CLI 用
   `align --audio <媒体> --text <文稿>`，摘要 / 智能断句 / 美化用
   `transcript inspect|split|polish --input <文稿> --json`（都走 core，壳不复制规则）

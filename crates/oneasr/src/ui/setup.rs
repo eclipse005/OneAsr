@@ -119,7 +119,7 @@ pub(crate) struct SetupState {
     pub(crate) output_ass: bool,
     pub(crate) output_json: bool,
     pub(crate) asr_base: ModelId,
-    pub(crate) asr_quantized: bool,
+    pub(crate) asr_variant: bool,
     pub(crate) native_timestamps: bool,
     pub(crate) clean_mode: bool,
     pub(crate) aligner: ModelId,
@@ -138,7 +138,7 @@ impl SetupState {
             output_ass: s.output_ass,
             output_json: s.output_json,
             asr_base: asr.asr_base(),
-            asr_quantized: asr.is_quantized(),
+            asr_variant: asr.is_variant(),
             native_timestamps: s.uses_native_timestamps(),
             clean_mode: s.clean_mode,
             aligner: s.timeline_aligner(),
@@ -147,7 +147,7 @@ impl SetupState {
     }
 
     pub(crate) fn effective_asr(&self) -> ModelId {
-        self.asr_base.with_quant(self.asr_quantized)
+        self.asr_base.with_variant(self.asr_variant)
     }
 
     pub(crate) fn uses_native_timestamps(&self) -> bool {
@@ -789,7 +789,7 @@ fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 
 const ASR_CARD_W: f32 = 404.0;
 const MODEL_CARD_H: f32 = 148.0;
-const MODEL_OPTIONS_SLOT_H: f32 = 140.0;
+pub(crate) const MODEL_OPTIONS_SLOT_H: f32 = 140.0;
 
 fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
@@ -805,15 +805,17 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .justify_center()
         .gap(px(space::S3));
     for base in ModelId::asr_choices() {
-        let effective = base.with_quant(setup.asr_quantized);
+        let effective = base.with_variant(setup.asr_variant);
         let selected = setup.asr_base == base;
         let desc = match base {
             ModelId::Qwen3Asr06B => t(L::SETUP_ASR_06B_DESC),
             ModelId::Qwen3Asr17B => t(L::SETUP_ASR_17B_DESC),
             ModelId::FluidSpeechPro => t(L::SETUP_ASR_FLUID_DESC),
+            ModelId::CohereTranscribe2B => t(L::SETUP_ASR_COHERE_DESC),
             ModelId::SenseVoiceSmall => t(L::SETUP_ASR_SENSEVOICE_DESC),
             ModelId::Qwen3Asr06BInt8
             | ModelId::Qwen3Asr17BInt8
+            | ModelId::CohereTranscribeNano
             | ModelId::QwenAlignUltra
             | ModelId::OmniAsrCtc300M => t(L::SETUP_ASR_17B_DESC),
         };
@@ -831,109 +833,64 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         ));
     }
 
-    let options_panel: AnyElement = if setup.asr_base.has_native_timestamps() {
-        div()
-            .w_full()
-            .max_w(px(820.0))
-            .flex()
-            .flex_col()
-            .gap(px(space::S3))
-            .p(px(space::S4))
-            .rounded(px(radius::CARD))
-            .border_1()
-            .border_color(ink.border)
-            .bg(ink.surface)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(space::S4))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(space::S1))
-                            .child(
-                                div()
-                                    .text_size(px(fs::BODY))
-                                    .text_color(ink.fg)
-                                    .child(t(L::MODELS_FLUID_NATIVE_TS)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(fs::META))
-                                    .text_color(ink.muted)
-                                    .child(t(L::MODELS_FLUID_NATIVE_TS_HINT)),
-                            ),
-                    )
-                    .child(
-                        Switch::new("setup-fluid-native-ts")
-                            .checked(setup.native_timestamps)
-                            .accessibility_label(t(L::MODELS_FLUID_NATIVE_TS))
-                            .on_change(cx.listener(|this, on: &bool, _, cx| {
-                                this.setup_set_native_timestamps(*on, cx)
-                            })),
+    // 选项区：规格切换（int8 / Nano）、内置时间轴、口语净化——各自按模型能力出现。
+    let options_panel: AnyElement = {
+        let mut rows: Vec<(String, String, Switch)> = Vec::new();
+        if setup.asr_base.has_variant() {
+            rows.push(variant_switch_row(setup, cx));
+        }
+        if setup.asr_base.has_native_timestamps() {
+            rows.push((
+                t(L::MODELS_NATIVE_TS).to_owned(),
+                t(L::MODELS_NATIVE_TS_HINT).to_owned(),
+                Switch::new("setup-native-ts")
+                    .checked(setup.native_timestamps)
+                    .accessibility_label(t(L::MODELS_NATIVE_TS))
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        this.setup_set_native_timestamps(*on, cx)
+                    })),
+            ));
+        }
+        // 「口语净化」只有模型支持时才给：Fluid 与 Cohere 都支持，别的模型没有这根开关。
+        if setup.asr_base.supports_clean_mode() {
+            rows.push((
+                t(L::MODELS_CLEAN).to_owned(),
+                t(L::MODELS_CLEAN_HINT).to_owned(),
+                Switch::new("setup-clean")
+                    .checked(setup.clean_mode)
+                    .accessibility_label(t(L::MODELS_CLEAN))
+                    .on_change(
+                        cx.listener(|this, on: &bool, _, cx| this.setup_set_clean_mode(*on, cx)),
                     ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(space::S4))
-                    .pt(px(space::S3))
-                    .border_t_1()
-                    .border_color(ink.border)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(space::S1))
-                            .child(
-                                div()
-                                    .text_size(px(fs::BODY))
-                                    .text_color(ink.fg)
-                                    .child(t(L::MODELS_FLUID_CLEAN)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(fs::META))
-                                    .text_color(ink.muted)
-                                    .child(t(L::MODELS_FLUID_CLEAN_HINT)),
-                            ),
-                    )
-                    .child(
-                        Switch::new("setup-fluid-clean")
-                            .checked(setup.clean_mode)
-                            .accessibility_label(t(L::MODELS_FLUID_CLEAN))
-                            .on_change(cx.listener(|this, on: &bool, _, cx| {
-                                this.setup_set_clean_mode(*on, cx)
-                            })),
-                    ),
-            )
-            .into_any_element()
-    } else if setup.asr_base.has_quantized() {
-        div()
-            .w_full()
-            .max_w(px(820.0))
-            .p(px(space::S4))
-            .rounded(px(radius::CARD))
-            .border_1()
-            .border_color(ink.border)
-            .bg(ink.surface)
-            .child(quant_switch(setup, &ink, cx))
-            .into_any_element()
-    } else {
-        div()
-            .w_full()
-            .flex()
-            .justify_center()
-            .pt(px(space::S4))
-            .text_size(px(fs::META))
-            .text_color(ink.muted)
-            .child(t(L::SETUP_ASR_NO_OPTIONS))
-            .into_any_element()
+            ));
+        }
+        if rows.is_empty() {
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .pt(px(space::S4))
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .child(t(L::SETUP_ASR_NO_OPTIONS))
+                .into_any_element()
+        } else {
+            let mut panel = div()
+                .w_full()
+                .max_w(px(820.0))
+                .flex()
+                .flex_col()
+                .gap(px(space::S3))
+                .p(px(space::S4))
+                .rounded(px(radius::CARD))
+                .border_1()
+                .border_color(ink.border)
+                .bg(ink.surface);
+            for (ix, (title, hint, control)) in rows.into_iter().enumerate() {
+                panel = panel.child(option_row(&title, &hint, control, &ink, ix > 0));
+            }
+            panel.into_any_element()
+        }
     };
 
     div()
@@ -957,45 +914,62 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-fn quant_switch(setup: &SetupState, ink: &Ink, cx: &mut Context<OneAsrApp>) -> AnyElement {
+/// 规格切换行：Qwen 是 int8，Cohere 是 Nano，标签与体积都跟着规格走。
+fn variant_switch_row(setup: &SetupState, cx: &mut Context<OneAsrApp>) -> (String, String, Switch) {
     let base = setup.asr_base;
-    let fp16 = oneasr_core::model::model_total_bytes(base);
-    let int8 = oneasr_core::model::model_total_bytes(base.with_quant(true));
-    let hint = i18n::setup_quant_hint(&i18n::format_size(fp16), &i18n::format_size(int8));
+    let variant = base.with_variant(true);
+    let tag = variant.variant_tag().unwrap_or_default();
+    let base_size = i18n::format_size(oneasr_core::model::model_total_bytes(base));
+    let variant_size = i18n::format_size(oneasr_core::model::model_total_bytes(variant));
+    let label = i18n::setup_variant_label(tag);
+    (
+        label.clone(),
+        i18n::setup_variant_hint(&base_size, &variant_size),
+        Switch::new("setup-variant")
+            .checked(setup.asr_variant)
+            .accessibility_label(label)
+            .on_change(cx.listener(|this, on: &bool, _, cx| this.setup_set_variant(*on, cx))),
+    )
+}
+
+/// 选项区的一行：标题与说明并排（说明过长就省略），右边是开关。
+///
+/// 单行排是有原因的：Cohere 同时有规格切换、时间轴、口语净化三项，
+/// 两行排的话三根开关撑破固定槽位，把下面的按钮顶出去。
+fn option_row(title: &str, hint: &str, control: Switch, ink: &Ink, separated: bool) -> Div {
     div()
-        .w_full()
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(space::S3))
+        .gap(px(space::S4))
+        .when(separated, |this| {
+            this.pt(px(space::S3)).border_t_1().border_color(ink.border)
+        })
         .child(
             div()
                 .min_w_0()
                 .flex()
-                .flex_col()
-                .gap(px(2.0))
+                .items_center()
+                .gap(px(space::S3))
                 .child(
                     div()
-                        .text_size(px(fs::META))
+                        .flex_shrink_0()
+                        .text_size(px(fs::BODY))
                         .text_color(ink.fg)
-                        .child(t(L::SETUP_QUANT)),
+                        .child(title.to_owned()),
                 )
                 .child(
                     div()
-                        .max_w(px(520.0))
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
                         .text_size(px(fs::META))
-                        .line_height(crate::design::line_meta())
                         .text_color(ink.muted)
-                        .child(hint),
+                        .child(hint.to_owned()),
                 ),
         )
-        .child(
-            Switch::new("setup-quant")
-                .checked(setup.asr_quantized)
-                .accessibility_label(t(L::SETUP_QUANT))
-                .on_change(cx.listener(|this, on: &bool, _, cx| this.setup_set_quant(*on, cx))),
-        )
-        .into_any_element()
+        .child(control)
 }
 
 const ALIGN_CARD_W: f32 = 322.0;
@@ -1561,13 +1535,20 @@ mod tests {
     }
 
     #[test]
-    fn quantization_switches_the_effective_model() {
+    fn switching_spec_changes_the_effective_model() {
         let mut s = state();
         s.asr_base = ModelId::Qwen3Asr06B;
-        s.asr_quantized = false;
+        s.asr_variant = false;
         assert_eq!(s.effective_asr(), ModelId::Qwen3Asr06B);
-        s.asr_quantized = true;
+        s.asr_variant = true;
         assert_eq!(s.effective_asr(), ModelId::Qwen3Asr06BInt8);
+
+        // Cohere 的 Nano 是同一张卡的另一个规格，不另起一张卡。
+        s.asr_base = ModelId::CohereTranscribe2B;
+        s.asr_variant = false;
+        assert_eq!(s.effective_asr(), ModelId::CohereTranscribe2B);
+        s.asr_variant = true;
+        assert_eq!(s.effective_asr(), ModelId::CohereTranscribeNano);
     }
 
     #[test]

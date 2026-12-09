@@ -48,6 +48,11 @@ pub const FLUID_LANGUAGE_IDS: &[&str] = &[
 
 pub const SENSEVOICE_LANGUAGE_IDS: &[&str] = &["zh", "yue", "en", "ja", "ko"];
 
+/// Cohere Transcribe 2.0 支持的语种。没有粤语（yue），也没有俄语。
+pub const COHERE_LANGUAGE_IDS: &[&str] = &[
+    "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh",
+];
+
 const ALL_LANGUAGES_TABLE: [SourceLanguage; 39] = [
     lang(
         "zh",

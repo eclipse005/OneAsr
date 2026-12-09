@@ -1,5 +1,6 @@
 use super::aligner::QwenAlignerAdapter;
 use super::backend::{ComputeBackend, gpu_load_failure_msg, resolve_compute_backend};
+use super::cohere_asr::CohereAsrAdapter;
 use super::ctc_aligner::CtcAlignerAdapter;
 use super::fluid_asr::FluidAsrAdapter;
 use super::qwen_asr::QwenAsrAdapter;
@@ -130,6 +131,7 @@ impl LocalEngineProvider {
             }),
             AdapterKind::QwenAsr
             | AdapterKind::FluidSpeech
+            | AdapterKind::CohereTranscribe
             | AdapterKind::SenseVoiceAsr
             | AdapterKind::SenseVoiceRough => Err(EngineError::new(
                 crate::i18n::not_an_aligner_model(id.as_str()),
@@ -143,6 +145,7 @@ impl LocalEngineProvider {
             AdapterKind::CtcAligner => super::device::ctc_selector_from_env().map(|_| ()),
             AdapterKind::QwenAsr
             | AdapterKind::FluidSpeech
+            | AdapterKind::CohereTranscribe
             | AdapterKind::SenseVoiceAsr
             | AdapterKind::SenseVoiceRough => Ok(()),
         }
@@ -171,6 +174,7 @@ impl LocalEngineProvider {
         match self.asr.adapter() {
             AdapterKind::QwenAsr => super::device::asr_selector_from_env().map(|_| ()),
             AdapterKind::FluidSpeech => super::device::fluid_selector_from_env().map(|_| ()),
+            AdapterKind::CohereTranscribe => super::device::cohere_device_from_env().map(|_| ()),
             AdapterKind::SenseVoiceAsr => Ok(()),
             AdapterKind::QwenAligner | AdapterKind::CtcAligner | AdapterKind::SenseVoiceRough => {
                 Ok(())
@@ -196,6 +200,12 @@ impl EngineProvider for LocalEngineProvider {
                     }),
                 AdapterKind::SenseVoiceAsr => {
                     SenseVoiceAsrAdapter::load(dir, backend).map(|engine| {
+                        trace_log(format!("asr device={}", engine.device_description()));
+                        Box::new(engine) as Box<dyn AsrEngine>
+                    })
+                }
+                AdapterKind::CohereTranscribe => {
+                    CohereAsrAdapter::load(dir, backend, self.clean_mode).map(|engine| {
                         trace_log(format!("asr device={}", engine.device_description()));
                         Box::new(engine) as Box<dyn AsrEngine>
                     })
