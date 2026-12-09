@@ -13,6 +13,7 @@ use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 use crate::ui::btn;
 use crate::ui::guide::base_card;
+use crate::ui::scores::TipHandler;
 use oneasr_core::asr::ModelDirStatus;
 use oneasr_core::i18n::UiLang;
 use oneasr_core::{ModelId, ModelKind};
@@ -47,6 +48,9 @@ pub fn actions(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
+    // 评分浮层回调整页建一次：各卡过去每渲染一张就新建一个 Rc 加实体弱引用，
+    // 跟 Ink 一样沿参数往下传，卡上只做引用计数克隆。
+    let tip = OneAsrApp::score_tip_handler(cx);
     let width = layout::Width::from_px(f32::from(window.viewport_size().width));
     let compact = matches!(width, layout::Width::Compact);
 
@@ -60,9 +64,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .pt(px(space::S1))
         .pb(px(space::S4))
         .child(active_stack_bar(app, &ink, compact))
-        .child(asr_group(app, width, &ink, window, cx))
-        .child(align_group(app, &ink, cx))
-        .child(hotword_group(app, &ink, cx));
+        .child(asr_group(app, width, &ink, &tip, window, cx))
+        .child(align_group(app, &ink, &tip, cx))
+        .child(hotword_group(app, &ink, &tip, cx));
 
     crate::ui::page_scroll("models-scroll", &app.models_scroll, width, body)
 }
@@ -230,6 +234,7 @@ fn asr_group(
     app: &OneAsrApp,
     width: layout::Width,
     ink: &Ink,
+    tip: &TipHandler,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
@@ -244,7 +249,7 @@ fn asr_group(
             .children(
                 choices
                     .iter()
-                    .map(|base| asr_family_card(app, *base, ink, window, cx)),
+                    .map(|base| asr_family_card(app, *base, ink, tip, window, cx)),
             )
     } else {
         // 窄屏每行两张。用网格而不是分行拼：卡片数为奇数时最后一张仍占一格，
@@ -257,7 +262,7 @@ fn asr_group(
             .children(
                 choices
                     .iter()
-                    .map(|base| asr_family_card(app, *base, ink, window, cx)),
+                    .map(|base| asr_family_card(app, *base, ink, tip, window, cx)),
             )
     };
     div()
@@ -271,11 +276,11 @@ fn asr_group(
         .child(grid)
 }
 
-fn align_group(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
+fn align_group(app: &OneAsrApp, ink: &Ink, tip: &TipHandler, cx: &mut Context<OneAsrApp>) -> Div {
     let order = [ModelId::QwenAlignUltra, ModelId::OmniAsrCtc300M];
     let mut rows = div().w_full().flex().flex_col().gap(px(space::S2));
     for id in order {
-        rows = rows.child(install_strip(app, id, true, ink, cx));
+        rows = rows.child(install_strip(app, id, true, ink, tip, cx));
     }
     div()
         .flex()
@@ -288,7 +293,7 @@ fn align_group(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
         .child(rows)
 }
 
-fn hotword_group(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
+fn hotword_group(app: &OneAsrApp, ink: &Ink, tip: &TipHandler, cx: &mut Context<OneAsrApp>) -> Div {
     div()
         .flex()
         .flex_col()
@@ -297,13 +302,21 @@ fn hotword_group(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div
             t(L::MODELS_GROUP_HOTWORD_HINT),
             ink,
         ))
-        .child(install_strip(app, ModelId::SenseVoiceSmall, false, ink, cx))
+        .child(install_strip(
+            app,
+            ModelId::SenseVoiceSmall,
+            false,
+            ink,
+            tip,
+            cx,
+        ))
 }
 
 fn asr_family_card(
     app: &OneAsrApp,
     base: ModelId,
     ink: &Ink,
+    tip: &TipHandler,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
@@ -342,6 +355,7 @@ fn asr_family_card(
         fact_line(facts, variant, ink),
         extra,
         ink,
+        tip,
         cx,
     )
 }
@@ -356,6 +370,7 @@ fn model_select_card(
     facts: Div,
     extra: Option<AnyElement>,
     ink: &Ink,
+    tip: &TipHandler,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let lang = oneasr_core::i18n::ui_lang();
@@ -367,7 +382,6 @@ fn model_select_card(
     let missing = status == ModelDirStatus::Absent && percent.is_none();
     let card_menu = model_card_menu_spec(app, effective, selected, true, cx);
     let context_menu = card_menu.clone();
-    let tip = OneAsrApp::score_tip_handler(cx);
     div()
         .id(ElementId::Name(
             format!("models-card-{}", card_id.as_str()).into(),
@@ -435,7 +449,7 @@ fn model_select_card(
                         ))
                         .child(status_pill(state_text, state_fg)),
                 )
-                .child(crate::ui::scores::meter(effective, ink, false, tip))
+                .child(crate::ui::scores::meter(effective, ink, false, tip.clone()))
                 .child(facts)
                 .children(extra)
                 .when_some(percent, |this, pct| {
@@ -699,6 +713,7 @@ fn install_strip(
     id: ModelId,
     scored: bool,
     ink: &Ink,
+    tip: &TipHandler,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let lang = oneasr_core::i18n::ui_lang();
@@ -710,7 +725,6 @@ fn install_strip(
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(id));
     let card_menu = model_card_menu_spec(app, id, false, false, cx);
     let context_menu = card_menu.clone();
-    let tip = OneAsrApp::score_tip_handler(cx);
 
     div()
         .id(ElementId::Name(
@@ -772,7 +786,7 @@ fn install_strip(
                 ),
         )
         .when(scored, |this| {
-            this.child(crate::ui::scores::meter(id, ink, true, tip))
+            this.child(crate::ui::scores::meter(id, ink, true, tip.clone()))
         })
         .when_some(percent, |this, pct| {
             this.child(

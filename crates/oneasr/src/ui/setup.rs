@@ -904,6 +904,7 @@ fn asr_more_grid(
     selected: ModelId,
     recommended: ModelId,
     ink: &Ink,
+    tip: &crate::ui::scores::TipHandler,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     let mut grid = div()
@@ -927,6 +928,7 @@ fn asr_more_grid(
             asr_card_desc(base),
             ASR_CARD_W,
             ink,
+            tip,
             OneAsrApp::setup_set_asr,
             cx,
         ));
@@ -941,6 +943,8 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     };
     let recommended = setup.recommended_asr();
     let selected = setup.asr_base;
+    // 评分浮层回调整步建一次、往下传（理由见 models::render）。
+    let tip = OneAsrApp::score_tip_handler(cx);
 
     // 顶部那张卡 = 当前选中的模型。刚选完语言时它就是按语言推荐的那一个；
     // 用户从「更多」里换了模型，顶部也跟着换成他选的那张——推荐与选择
@@ -954,6 +958,7 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         asr_card_desc(selected),
         FEATURED_CARD_W,
         &ink,
+        &tip,
         OneAsrApp::setup_set_asr,
         cx,
     );
@@ -979,7 +984,7 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     // 收起状态下那四张卡的构造（刻度、回调、字符串）就不用白做一遍。
     let grid = setup
         .asr_more_open
-        .then(|| asr_more_grid(app, setup, selected, recommended, &ink, cx));
+        .then(|| asr_more_grid(app, setup, selected, recommended, &ink, &tip, cx));
 
     // 选项区：规格切换（int8 / Nano）、内置时间轴、口语净化——各自按模型能力出现。
     let options_panel: AnyElement = {
@@ -1132,6 +1137,7 @@ fn aligner_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         return div().into_any_element();
     };
     let recommended = setup.recommended_aligner();
+    let tip = OneAsrApp::score_tip_handler(cx);
     let order = [ModelId::QwenAlignUltra, ModelId::OmniAsrCtc300M];
     let mut cards = div()
         .w_full()
@@ -1155,6 +1161,7 @@ fn aligner_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             desc,
             ALIGN_CARD_W,
             &ink,
+            &tip,
             OneAsrApp::setup_set_aligner,
             cx,
         ));
@@ -1380,6 +1387,7 @@ fn model_choice_card(
     desc: &'static str,
     width: f32,
     ink: &Ink,
+    tip: &crate::ui::scores::TipHandler,
     on_pick: fn(&mut OneAsrApp, ModelId, &mut Context<OneAsrApp>),
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
@@ -1393,7 +1401,6 @@ fn model_choice_card(
     };
     let id = ElementId::Name(format!("setup-model-{}", base.as_str()).into());
     let aria = format!("{label} · {size}");
-    let tip = OneAsrApp::score_tip_handler(cx);
 
     let pill = |text: &str| {
         div()
@@ -1506,7 +1513,7 @@ fn model_choice_card(
                 ),
         )
         // 精度与速度：与模型页同一套刻度，鼠标停上去看明细。
-        .child(crate::ui::scores::meter(effective, ink, true, tip));
+        .child(crate::ui::scores::meter(effective, ink, true, tip.clone()));
 
     div()
         .id(id)

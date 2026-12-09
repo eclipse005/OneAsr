@@ -149,7 +149,7 @@ pub(crate) fn lit_marks(tenths: u8) -> usize {
 /// 评分明细浮层的回调：刻度行把「鼠标在我这儿」和「鼠标在哪儿」报上来。
 ///
 /// `None` 表示鼠标已经离开。
-pub(crate) type TipHandler = Rc<dyn Fn(ModelId, Option<Point<Pixels>>, &mut Window, &mut App)>;
+pub(crate) type TipHandler = Rc<dyn Fn(ModelId, Option<Point<Pixels>>, &mut App)>;
 
 pub(crate) fn meter(
     id: ModelId,
@@ -204,12 +204,12 @@ pub(crate) fn meter(
             } else {
                 None
             };
-            (enter)(id, pos, window, cx);
+            (enter)(id, pos, cx);
         })
         // 鼠标动了：浮层跟着走。
         .on_mouse_move(
-            move |ev: &MouseMoveEvent, window: &mut Window, cx: &mut App| {
-                (follow)(id, Some(ev.position), window, cx);
+            move |ev: &MouseMoveEvent, _window: &mut Window, cx: &mut App| {
+                (follow)(id, Some(ev.position), cx);
             },
         )
 }

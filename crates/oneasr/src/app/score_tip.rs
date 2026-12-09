@@ -31,7 +31,7 @@ impl OneAsrApp {
     /// 刻度行用的回调：把悬停与光标位置报给应用状态。
     pub(crate) fn score_tip_handler(cx: &mut Context<Self>) -> scores::TipHandler {
         let app = cx.entity().downgrade();
-        Rc::new(move |id, pos, _window, cx| {
+        Rc::new(move |id, pos, cx| {
             let _ = app.update(cx, |app, cx| app.score_tip_report(id, pos, cx));
         })
     }
@@ -64,9 +64,10 @@ impl OneAsrApp {
             self.score_tip.open = None;
         }
         if let Some(tip) = self.score_tip.shown.clone() {
-            // 已经在显示：跟着光标走。
-            let text = self.score_tip.text.clone();
-            tip.update(cx, |tip, cx| tip.follow(&text, pos, cx));
+            // 已经在显示：跟着光标走。借明细串传过去即可——follow 同步执行，
+            // update 调用期间借用不越界，不必为一次鼠标移动拷一遍字符串。
+            let text = &self.score_tip.text;
+            tip.update(cx, |tip, cx| tip.follow(text, pos, cx));
             return;
         }
         if self.score_tip.open.is_none() {
