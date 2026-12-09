@@ -669,7 +669,11 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let trigger = Button::new("setup-lang")
         .custom(
             ButtonCustomVariant::new(cx)
-                // 描边色跟着状态走：选中时是主色，平时是普通描边。
+                // 状态色只住这一层：variant 的常态边框取 color()、常态字色取
+                // foreground（gpui-kit 的 border_color/text_color 对 Custom 的实现），
+                // hover/active 也走这里。不要再在 Button 上直写 .border_color/
+                // .text_color——那是把同一组值写第二遍，哪层生效靠样式层叠顺序。
+                // 描边色跟着选中态走：选中时是主色，平时是普通描边。
                 .color(if native { ink.accent } else { ink.border })
                 .foreground(ink.fg)
                 .hover(if native { ink.accent_soft } else { ink.hover })
@@ -679,10 +683,12 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .h(px(LANG_CARD_H))
         .px(px(space::S3))
         .rounded(ButtonRounded::Size(px(radius::CARD)))
+        // 边框宽度必须直写：非 outline 的 Custom variant 不加边框边。
         .border_1()
-        .border_color(if native { ink.accent } else { ink.border })
+        // 底色也必须直写：variant 常态底色是 color() 与透明的 80% 混色，
+        // 界面要的是 surface / accent_soft，只能在实例层压一层；hover 与按压
+        // 态仍由上面的 variant 提供，叠在这层之上。
         .bg(if native { ink.accent_soft } else { ink.surface })
-        .text_color(ink.fg)
         .accessibility_label(more_tip.clone())
         .tooltip(more_tip)
         .child(
