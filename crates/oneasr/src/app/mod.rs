@@ -273,12 +273,38 @@ pub(crate) struct OneAsrApp {
     rx: Receiver<Msg>,
 }
 
-/// 等当前这次点击/对话框回调退栈后再退出。
+/// 退出流程：把窗口真正关掉，进程退出跟着窗口关闭一起来。
 ///
-/// 在确认框按钮的 `on_click` 里直接 `quit`，对话框实体还在调用栈上，
-/// Windows 上进程退出会落到 `0xc0000409`。`defer` 让这次回调先返回。
-pub(crate) fn schedule_quit(cx: &mut Context<OneAsrApp>) {
-    cx.defer(|cx| cx.quit());
+/// 为什么不能直接 `cx.quit()`：Windows 上原生窗口的销毁是延后的（gpui-fast 把
+/// `DestroyWindow` 挂在执行器上），弹层宿主（popup host）又挂在线程局部量里，
+/// 只有主窗口的销毁在进程还活着时发生过，那个线程局部量才会被清空。直接退出的
+/// 话，弹层宿主活到进程退出那一刻：线程局部量析构 → 销毁弹层 → WM_DESTROY →
+/// 回调又去访问正在析构的线程局部量 → `AccessError`；而析构里不能展开 panic，
+/// 进程直接 abort（`0xc0000409` STATUS_STACK_BUFFER_OVERRUN）。
+///
+/// 所以退出只有一个动作：关窗口。窗口一关，弹层宿主随窗口一起清掉，
+/// 「最后一个窗口关闭」再把进程带走。
+pub(crate) fn request_quit(handle: Option<AnyWindowHandle>, cx: &mut Context<OneAsrApp>) {
+    match handle {
+        Some(handle) => {
+            // 移除标记要在一次窗口更新里写：gpui 在窗口更新结束时才检查它，
+            // 并在那时真正把窗口摘掉——弹层宿主就是跟着这一步被清掉的。
+            // 推到下一次 effect 再做：此刻调用方可能还握着窗口的借用。
+            cx.defer(move |cx| {
+                let mut closed = false;
+                let _ = handle.update(cx, |_root, window, _| {
+                    closed = true;
+                    window.remove_window();
+                });
+                if !closed {
+                    // 窗口已经不在了：没有窗口就没有弹层宿主，直接退出即可。
+                    cx.quit();
+                }
+            });
+        }
+        // 没有窗口可关：没有窗口就没有弹层宿主，直接退出即可。
+        None => cx.quit(),
+    }
 }
 
 pub(crate) fn open_confirm_dialog(
@@ -331,7 +357,11 @@ pub(crate) fn open_confirm_dialog(
                     .child(discard.on_click(move |_, window, cx| {
                         let app = discard_app.clone();
                         window.defer(cx, move |window, cx| {
-                            let _ = app.update(cx, |this, cx| this.quit_discard(cx));
+                            // 退出前先把窗口摘掉：原生窗口的销毁必须在进程还活着时发生，
+                            // 否则弹层宿主会活到进程退出那一刻，在线程局部量析构里
+                            // 回调进自己，进程直接 abort（0xc0000409）。
+                            let handle = window.window_handle();
+                            let _ = app.update(cx, |this, cx| this.quit_discard(handle, cx));
                             window.close_dialog(cx);
                         });
                     }))
@@ -550,7 +580,7 @@ impl OneAsrApp {
             self.execute_command(cmd, cx);
         }
         if effects.quit {
-            schedule_quit(cx);
+            request_quit(crate::tray::window_handle(), cx);
         }
         if effects.notify {
             cx.notify();
@@ -791,7 +821,7 @@ impl OneAsrApp {
                             Ok(None) => {
                                 let _ = this.update(cx, |_, cx| {
                                     crate::tray::shutdown();
-                                    schedule_quit(cx);
+                                    request_quit(crate::tray::window_handle(), cx);
                                 });
                                 break;
                             }
@@ -1162,7 +1192,7 @@ impl OneAsrApp {
                             }
                             self.downloads.cancel_all();
                             crate::tray::shutdown();
-                            schedule_quit(cx);
+                            request_quit(Some(window.window_handle()), cx);
                         }
                         Err(err) => {
                             self.notice = Some(
@@ -1178,7 +1208,7 @@ impl OneAsrApp {
                     }
                     self.downloads.cancel_all();
                     crate::tray::shutdown();
-                    schedule_quit(cx);
+                    request_quit(Some(window.window_handle()), cx);
                 }
             }
             ConfirmKind::Polish { task } => self.polish_now(&task, cx),
@@ -1190,12 +1220,12 @@ impl OneAsrApp {
         }
     }
 
-    fn quit_discard(&mut self, cx: &mut Context<Self>) {
+    fn quit_discard(&mut self, handle: AnyWindowHandle, cx: &mut Context<Self>) {
         self.runner.halt_run(&mut self.queue);
         self.queue.save_index();
         self.downloads.cancel_all();
         crate::tray::shutdown();
-        schedule_quit(cx);
+        request_quit(Some(handle), cx);
     }
 
     pub(crate) fn present_confirm(

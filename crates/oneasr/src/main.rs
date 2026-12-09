@@ -43,6 +43,10 @@ fn main() {
 
     application()
         .with_assets(gpui_kit::assets::AllAssets)
+        // 退出只有一个动作：关窗口。窗口一关，进程跟着退出——原生窗口的销毁因此
+        // 发生在进程还活着的时候，而不是拖到退出那一刻（那时弹层宿主的线程局部量
+        // 正在析构，回调进自己会让进程 abort，0xc0000409）。
+        .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
             cx.bind_keys([
@@ -165,10 +169,12 @@ fn main() {
                             false
                         }
                         crate::shell::CloseAction::Quit => {
+                            // 这里只让平台把窗口关掉，进程退出交给「最后一个窗口关闭」。
+                            // 直接 quit 会把原生窗口的销毁拖到进程退出那一刻：弹层宿主
+                            // （线程局部量）届时在析构里回调进自己，进程直接 abort
+                            // （0xc0000409）。
                             let Some(app) = weak.upgrade() else {
                                 crate::tray::shutdown();
-                                // Defer quit: X11 should_close still holds callbacks.
-                                cx.defer(|cx| cx.quit());
                                 return true;
                             };
                             let guard = app.read_with(cx, |app, _| app.close_guard());
@@ -179,7 +185,6 @@ fn main() {
                             } else {
                                 app.update(cx, |app, _| app.cancel_downloads_on_quit());
                                 crate::tray::shutdown();
-                                cx.defer(|cx| cx.quit());
                                 true
                             }
                         }

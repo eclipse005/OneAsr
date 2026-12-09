@@ -2298,6 +2298,90 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_quit_request_takes_the_window_down_before_the_process_exits(cx: &mut TestAppContext) {
+        // 退出时如果窗口还活着，原生窗口的销毁会拖到进程退出那一刻：弹层宿主挂在线程
+        // 局部量上，它在析构里销毁弹层又要回调进自己，进程直接 abort（0xc0000409）。
+        // 所以退出请求必须先把窗口摘掉，进程退出再由「最后一个窗口关闭」带走。
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, _| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+        cx.update(|cx| {
+            app.update(cx, |_, cx| {
+                crate::app::request_quit(Some(handle), cx);
+            });
+        });
+
+        let mut still_open = false;
+        cx.update(|cx| {
+            let _ = handle.update(cx, |_root, _window, _| still_open = true);
+        });
+        assert!(
+            !still_open,
+            "退出请求必须先把窗口摘掉：窗口还活着的话，原生窗口的销毁就拖到进程退出那一刻，\
+             弹层宿主在析构里回调进自己，进程直接 abort（0xc0000409）"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn discarding_the_unsaved_changes_closes_the_window_instead_of_just_quitting(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+        use gpui_kit::{MouseButton, point, px};
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                // 改了点没保存：退出前会先问「放弃并退出」。
+                app.update_settings(cx, |s| s.sound = !s.sound);
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+        // 模拟右上角 X：先弹确认框。
+        cx.update(|cx| {
+            let confirm = app
+                .read_with(cx, |app, _| app.close_guard())
+                .expect("有未保存的改动时，退出前必须先问");
+            let weak = app.downgrade();
+            let _ = cx.update_window(handle, |_, window, cx| {
+                crate::app::open_confirm_dialog(window, cx, weak, confirm);
+            });
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("render the quit dialog");
+
+        // 点「放弃并退出」。
+        cx.update_window(handle, |_, window, cx| {
+            let bounds = window.find("confirm-discard").bounds();
+            let at = point(bounds.origin.x + px(8.0), bounds.origin.y + px(8.0));
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        })
+        .expect("click discard and quit");
+
+        let mut still_open = false;
+        cx.update(|cx| {
+            let _ = handle.update(cx, |_root, _window, _| still_open = true);
+        });
+        assert!(
+            !still_open,
+            "「放弃并退出」必须先把窗口关掉：窗口还活着的话，原生窗口的销毁会拖到进程退出那一刻"
+        );
+    }
+
+    #[gpui_kit::test]
     fn status_bar_notice_fades_out_instead_of_vanishing(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
 
