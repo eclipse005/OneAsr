@@ -558,40 +558,40 @@ mod tests {
         let app = fresh_app(cx);
         let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
 
-        let set_base = |cx: &mut TestAppContext, base: ModelId| {
-            cx.update(|cx| {
-                app.update(cx, |app, cx| {
-                    app.enter_setup_for_test();
-                    let setup = app.setup.as_mut().expect("向导应在打开状态");
-                    setup.step = crate::ui::setup::SetupStep::AsrModel;
-                    setup.asr_base = base;
-                    cx.notify();
-                });
+        // 英文推荐 Cohere；这里故意选 Qwen3-ASR 0.6B，
+        // 「推荐」徽章就落到网格里的 Cohere 卡上。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.enter_setup_for_test();
+                let setup = app.setup.as_mut().expect("向导应在打开状态");
+                setup.step = crate::ui::setup::SetupStep::AsrModel;
+                setup.language = "en".to_owned();
+                setup.asr_base = ModelId::Qwen3Asr06B;
+                setup.asr_more_open = true;
+                cx.notify();
             });
-        };
-        let head_of = |cx: &mut TestAppContext, id: &'static str| {
-            cx.update_window(
-                handle,
-                |_, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
-                    window.render_frame(cx);
-                    let bounds = window.find(id).bounds();
-                    (bounds.origin.y, bounds.size.height)
-                },
-            )
-            .expect("量头部行")
-        };
+        });
 
-        let no_badge = "setup-model-head-Qwen3-ASR-1.7B-hf";
-        set_base(cx, ModelId::Qwen3Asr06B);
-        let without = head_of(cx, no_badge);
-
-        set_base(cx, ModelId::Qwen3Asr17B);
-        let with = head_of(cx, no_badge);
-
-        assert_eq!(
-            without, with,
-            "同一张卡片，徽章出现前后头部行的位置与高度必须一致（否则下面内容会跳）"
-        );
+        cx.update_window(handle, |_, window: &mut gpui_kit::Window, cx| {
+            window.render_frame(cx);
+            // 同一排里，有「推荐」徽章的卡与没有徽章的卡：卡头行的位置与高度必须一致，
+            // 否则徽章一出现，下面所有内容就跟着跳。
+            let head = |id: &str| {
+                let card = window.find(format!("setup-model-{id}")).bounds();
+                let head = window.find(format!("setup-model-head-{id}")).bounds();
+                (
+                    f32::from(head.origin.y) - f32::from(card.origin.y),
+                    f32::from(head.size.height),
+                )
+            };
+            let recommended = head("cohere-transcribe-2.0");
+            let plain = head("Qwen3-ASR-1.7B-hf");
+            assert_eq!(
+                recommended, plain,
+                "同一排卡片，徽章出现前后头部行的位置与高度必须一致（否则下面内容会跳）"
+            );
+        })
+        .expect("量卡头行");
     }
 
     #[gpui_kit::test]
@@ -631,6 +631,16 @@ mod tests {
                 }
             }
 
+            fn try_of(window: &gpui_kit::Window, id: &str) -> Option<Self> {
+                let bounds = window.try_find(id.to_owned())?.bounds();
+                Some(Self {
+                    x: f32::from(bounds.origin.x),
+                    y: f32::from(bounds.origin.y),
+                    w: f32::from(bounds.size.width),
+                    h: f32::from(bounds.size.height),
+                })
+            }
+
             fn same_as(self, other: Self) -> bool {
                 (self.x - other.x).abs() < 0.5
                     && (self.y - other.y).abs() < 0.5
@@ -654,68 +664,46 @@ mod tests {
         let measure = |cx: &mut TestAppContext| {
             cx.update_window(handle, |_, window: &mut gpui_kit::Window, cx| {
                 window.render_frame(cx);
-                let cards: Vec<Rect> = ModelId::asr_choices()
+                let cards: Vec<(ModelId, Rect)> = ModelId::asr_choices()
                     .iter()
-                    .map(|id| match id {
-                        ModelId::Qwen3Asr06B => Rect::of(window, "setup-model-Qwen3-ASR-0.6B-hf"),
-                        ModelId::Qwen3Asr17B => Rect::of(window, "setup-model-Qwen3-ASR-1.7B-hf"),
-                        ModelId::FluidSpeechPro => Rect::of(window, "setup-model-fluid-speech-pro"),
-                        ModelId::SenseVoiceSmall => Rect::of(window, "setup-model-SenseVoiceSmall"),
-                        ModelId::CohereTranscribe2B => {
-                            Rect::of(window, "setup-model-cohere-transcribe-2.0")
-                        }
-                        _ => unreachable!("asr_choices() 之外的模型"),
+                    .filter_map(|id| {
+                        Rect::try_of(window, &format!("setup-model-{}", id.as_str()))
+                            .map(|rect| (*id, rect))
                     })
                     .collect();
                 let next = Rect::of(window, "setup-next");
+                let slot = Rect::of(window, "setup-asr-options");
                 let options: Vec<Rect> = ["setup-variant", "setup-native-ts", "setup-clean"]
                     .iter()
-                    .filter_map(|id| {
-                        window.try_find(*id).map(|snapshot| {
-                            let bounds = snapshot.bounds();
-                            Rect {
-                                x: f32::from(bounds.origin.x),
-                                y: f32::from(bounds.origin.y),
-                                w: f32::from(bounds.size.width),
-                                h: f32::from(bounds.size.height),
-                            }
-                        })
-                    })
+                    .filter_map(|id| Rect::try_of(window, id))
                     .collect();
-                (cards, next, options)
+                (cards, next, slot, options)
             })
             .expect("render setup step 3")
         };
 
         select(cx, ModelId::Qwen3Asr06B, false);
-        let initial = measure(cx);
-        let (cards, next, options) = &initial;
+        let (cards, next, slot, options) = measure(cx);
+        // 默认只画一张：当前选中的那张在顶部，其余收在「更多」后面。
+        assert_eq!(cards.len(), 1, "默认只显示当前选中的那一张卡：{cards:?}");
+        assert_eq!(cards[0].0, ModelId::Qwen3Asr06B);
+        assert!(
+            (cards[0].1.h - 124.0).abs() < 0.5,
+            "ASR 卡片高度应为固定 124px：{cards:?}"
+        );
         assert!(
             next.y >= 0.0 && next.y + next.h <= 760.0,
             "「下一步」必须留在 1180x760 窗口内：{next:?}"
         );
-        assert!(
-            cards
-                .windows(2)
-                .all(|pair| (pair[0].w - pair[1].w).abs() < 0.5
-                    && (pair[0].h - pair[1].h).abs() < 0.5),
-            "ASR 卡片必须等高且等宽：{cards:?}"
-        );
-        assert!(
-            (cards[0].h - 148.0).abs() < 0.5,
-            "ASR 卡片高度应为固定 148px：{cards:?}"
-        );
-        assert!(
-            options.len() == 1 && options[0].w > 0.0,
+        assert_eq!(
+            options.len(),
+            1,
             "Qwen 选中时应显示统一的规格选项区：{options:?}"
         );
-        let cards_bottom = cards
-            .iter()
-            .map(|r| r.y + r.h)
-            .fold(f32::NEG_INFINITY, f32::max);
+        let card_bottom = cards[0].1.y + cards[0].1.h;
         assert!(
-            options.iter().all(|r| r.y >= cards_bottom - 0.5),
-            "选项区必须在卡片网格下方：cards={cards:?} options={options:?}"
+            options.iter().all(|r| r.y >= card_bottom - 0.5),
+            "选项区必须在卡片下方：cards={cards:?} options={options:?}"
         );
 
         for (base, variant) in [
@@ -728,18 +716,25 @@ mod tests {
             (ModelId::CohereTranscribe2B, true),
         ] {
             select(cx, base, variant);
-            let (other_cards, other_next, other_options) = measure(cx);
+            let (other_cards, other_next, other_slot, other_options) = measure(cx);
+            assert_eq!(
+                other_cards.len(),
+                1,
+                "默认仍然只显示一张卡：base={base:?} variant={variant} cards={other_cards:?}"
+            );
             assert!(
-                cards
-                    .iter()
-                    .zip(other_cards.iter())
-                    .all(|(before, after)| before.same_as(*after)),
+                cards[0].1.same_as(other_cards[0].1),
                 "切换模型 / 切换规格后 ASR 卡片发生位移：{base:?} variant={variant} before={cards:?} after={other_cards:?}"
             );
             assert!(
                 next.same_as(other_next),
                 "切换模型 / 切换规格后「下一步」发生位移：{base:?} variant={variant}"
             );
+            assert!(
+                slot.same_as(other_slot),
+                "切换模型 / 切换规格后选项槽位发生位移：{base:?} variant={variant}"
+            );
+            let other_card_bottom = other_cards[0].1.y + other_cards[0].1.h;
             let rendered = |cx: &mut TestAppContext, id: &'static str| {
                 cx.update_window(handle, |_, window: &mut gpui_kit::Window, cx| {
                     window.render_frame(cx);
@@ -754,8 +749,8 @@ mod tests {
                         "Qwen 模型必须显示 int8 规格开关：{other_options:?}"
                     );
                     assert!(
-                        other_options.iter().all(|r| r.y >= cards_bottom - 0.5),
-                        "规格选项区必须落在卡片网格下方：{other_options:?}"
+                        other_options.iter().all(|r| r.y >= other_card_bottom - 0.5),
+                        "规格选项区必须落在卡片下方：{other_options:?}"
                     );
                     assert!(!rendered(cx, "setup-native-ts"));
                     assert!(!rendered(cx, "setup-clean"));
@@ -769,8 +764,8 @@ mod tests {
                     assert!(
                         other_options
                             .iter()
-                            .all(|r| { r.w > 0.0 && r.y >= cards_bottom - 0.5 }),
-                        "Cohere 的三项选项必须在卡片网格下方且不移动：{other_options:?}"
+                            .all(|r| { r.w > 0.0 && r.y >= other_card_bottom - 0.5 }),
+                        "Cohere 的三项选项必须在卡片下方且不移动：{other_options:?}"
                     );
                     assert!(rendered(cx, "setup-variant"));
                     assert!(rendered(cx, "setup-native-ts"));
@@ -789,15 +784,16 @@ mod tests {
                     );
                 }
                 ModelId::FluidSpeechPro => {
-                    assert!(
-                        other_options.len() == 2,
+                    assert_eq!(
+                        other_options.len(),
+                        2,
                         "Fluid 必须显示两项原生选项：{other_options:?}"
                     );
                     assert!(
                         other_options
                             .iter()
-                            .all(|r| { r.w > 0.0 && r.y >= cards_bottom - 0.5 }),
-                        "Fluid 选项必须在卡片网格同一行且不移动：{other_options:?}"
+                            .all(|r| { r.w > 0.0 && r.y >= other_card_bottom - 0.5 }),
+                        "Fluid 选项必须在卡片下方且不移动：{other_options:?}"
                     );
                     assert!(!rendered(cx, "setup-variant"));
                 }
@@ -812,18 +808,12 @@ mod tests {
                 }
                 _ => unreachable!("asr_choices() 之外的模型"),
             }
-            let options_bottom = other_options
-                .iter()
-                .map(|r| r.y + r.h)
-                .fold(f32::NEG_INFINITY, f32::max);
+            let slot_bottom = other_slot.y + other_slot.h;
             assert!(
-                options_bottom
-                    <= cards_bottom
-                        + crate::design::tokens::space::S6
-                        + crate::ui::setup::MODEL_OPTIONS_SLOT_H
-                        + 0.5,
-                "选项区必须装进固定槽位：base={base:?} variant={variant} bottom={options_bottom} cards_bottom={cards_bottom} slot={} options={other_options:?}",
-                crate::ui::setup::MODEL_OPTIONS_SLOT_H
+                other_options
+                    .iter()
+                    .all(|r| { r.y >= other_slot.y - 0.5 && r.y + r.h <= slot_bottom + 0.5 }),
+                "选项区必须装进固定槽位：base={base:?} variant={variant} slot={other_slot:?} options={other_options:?}"
             );
         }
     }
@@ -858,11 +848,139 @@ mod tests {
                 "两张时间轴模型卡片必须等宽等高：{rects:?}"
             );
             assert!(
-                (rects[0].0 - 322.0).abs() < 0.5 && (rects[0].1 - 148.0).abs() < 0.5,
-                "时间轴模型卡片必须是固定 322x148：{rects:?}"
+                (rects[0].0 - 322.0).abs() < 0.5 && (rects[0].1 - 124.0).abs() < 0.5,
+                "时间轴模型卡片必须是固定 322x124：{rects:?}"
             );
         })
         .expect("render aligner step");
+    }
+
+    #[gpui_kit::test]
+    fn the_model_card_keeps_its_status_in_the_head_row(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use oneasr_core::ModelId;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.enter_setup_for_test();
+                let setup = app.setup.as_mut().expect("向导应在打开状态");
+                setup.step = crate::ui::setup::SetupStep::AsrModel;
+                setup.language = "zh".to_owned();
+                setup.asr_base = ModelId::Qwen3Asr06B;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1180.0, 760.0);
+
+        cx.update_window(handle, |_, window: &mut gpui_kit::Window, cx| {
+            window.render_frame(cx);
+            // 「已就绪 / 未下载」统一在卡片右上角：它必须落在卡头那一行里。
+            let head = window.find("setup-model-head-Qwen3-ASR-0.6B-hf").bounds();
+            let status = window.find("setup-model-status-Qwen3-ASR-0.6B-hf").bounds();
+            let head_bottom = f32::from(head.origin.y) + f32::from(head.size.height);
+            let status_top = f32::from(status.origin.y);
+            let status_bottom = status_top + f32::from(status.size.height);
+            assert!(
+                status_top >= f32::from(head.origin.y) - 0.5 && status_bottom <= head_bottom + 0.5,
+                "就绪状态必须在卡头那一行里：head={head:?} status={status:?}"
+            );
+        })
+        .expect("量卡头与状态");
+    }
+
+    #[gpui_kit::test]
+    fn the_step_head_starts_with_the_title(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.enter_setup_for_test();
+                let setup = app.setup.as_mut().expect("向导应在打开状态");
+                setup.step = crate::ui::setup::SetupStep::AsrModel;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1180.0, 760.0);
+
+        cx.update_window(handle, |_, window: &mut gpui_kit::Window, cx| {
+            window.render_frame(cx);
+            // 步骤头上面那行小字（识别语言 / 字幕格式…）删了：标题就是第一行。
+            let head = window.find("setup-step-head").bounds();
+            let title = window.find("setup-step-title").bounds();
+            let head_top = f32::from(head.origin.y);
+            let title_top = f32::from(title.origin.y);
+            assert!(
+                title_top - head_top <= 4.0,
+                "标题必须是步骤头的第一行（上面不该有小字）：head_top={head_top} title_top={title_top}"
+            );
+        })
+        .expect("量步骤头");
+    }
+
+    #[gpui_kit::test]
+    fn setup_asr_step_keeps_one_card_and_expands_the_rest_on_demand(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use oneasr_core::ModelId;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.enter_setup_for_test();
+                let setup = app.setup.as_mut().expect("向导应在打开状态");
+                setup.step = crate::ui::setup::SetupStep::AsrModel;
+                setup.language = "en".to_owned();
+                setup.asr_base = ModelId::CohereTranscribe2B;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1180.0, 760.0);
+
+        let visible = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window: &mut gpui_kit::Window, cx| {
+                window.render_frame(cx);
+                ModelId::asr_choices()
+                    .iter()
+                    .filter(|id| {
+                        window
+                            .try_find(format!("setup-model-{}", id.as_str()))
+                            .is_some()
+                    })
+                    .copied()
+                    .collect::<Vec<_>>()
+            })
+            .expect("render setup asr step")
+        };
+        let toggle = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window: &mut gpui_kit::Window, cx| {
+                window.render_frame(cx);
+                window.click("setup-asr-more", cx);
+            })
+            .expect("点「更多」");
+        };
+
+        // 默认只有一张：按语言推荐（英文 → Cohere）的那张。
+        let cards = visible(cx);
+        assert_eq!(
+            cards,
+            vec![ModelId::CohereTranscribe2B],
+            "默认只显示选中的那一张：{cards:?}"
+        );
+
+        // 点开：其余四张都铺出来。
+        toggle(cx);
+        let cards = visible(cx);
+        assert_eq!(cards.len(), 5, "展开后五张卡都在：{cards:?}");
+
+        // 再点一次：收回去。
+        toggle(cx);
+        let cards = visible(cx);
+        assert_eq!(
+            cards,
+            vec![ModelId::CohereTranscribe2B],
+            "收起后只剩一张：{cards:?}"
+        );
     }
 
     #[gpui_kit::test]
@@ -1651,7 +1769,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn setup_eu_language_picks_fluid_and_skips_aligner_step(cx: &mut TestAppContext) {
+    fn setup_ukrainian_picks_fluid_and_skips_the_aligner_step(cx: &mut TestAppContext) {
         use oneasr_core::ModelId;
 
         let app = fresh_app(cx);
@@ -1662,7 +1780,7 @@ mod tests {
                 app.enter_setup_for_test();
                 app.setup_set_native_timestamps(true, cx);
                 app.setup_set_clean_mode(false, cx);
-                app.setup_set_language("nl", cx);
+                app.setup_set_language("uk", cx);
             });
         });
 
@@ -2566,7 +2684,6 @@ mod tests {
     fn the_dirty_state_is_one_clickable_chip_in_the_status_bar(cx: &mut TestAppContext) {
         use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
         use gpui_kit::{MouseButton, point, px};
-        use oneasr_core::i18n::UiLang;
 
         let app = fresh_app(cx);
         cx.update(|cx| {
@@ -2580,10 +2697,13 @@ mod tests {
         });
         let handle = open_sized_window(cx, &app, 1360.0, 760.0);
 
+        // 界面语言跟着应用走：渲染层用的是 app.ui_lang()，
+        // 这里写死中文就会在英文 runner 上拼出「中文 + 英文」的混合串。
+        let ui = cx.update(|cx| app.read(cx).ui_lang());
         assert!(
             cx.update(|cx| app.read(cx).settings_dirty()),
             "前提：设置必须处于未保存状态（脏提示文本：{:?}）",
-            cx.update(|cx| app.read(cx).dirty_hint_text(UiLang::Zh))
+            cx.update(|cx| app.read(cx).dirty_hint_text(ui))
         );
 
         cx.update_window(handle, |_, window, cx| window.render_frame(cx))
@@ -2622,16 +2742,14 @@ mod tests {
                 window.find("status-unsaved").label().map(str::to_owned)
             })
             .expect("read the unsaved chip");
+        let expected = format!(
+            "{} · {}",
+            crate::i18n::dirty_settings_in(ui),
+            crate::i18n::L::DIRTY_GO_SAVE.get(ui)
+        );
         assert_eq!(
             label.as_deref(),
-            Some(
-                format!(
-                    "{} · {}",
-                    crate::i18n::dirty_settings_in(UiLang::Zh),
-                    crate::i18n::t(crate::i18n::L::DIRTY_GO_SAVE)
-                )
-                .as_str()
-            ),
+            Some(expected.as_str()),
             "胶囊要同时说清是什么事和点了能去哪儿"
         );
 
@@ -2693,7 +2811,7 @@ mod tests {
             texts.iter().any(|text| text.contains(save_first)),
             "被未保存挡住时，右下角必须说清要先保存：{texts:?}"
         );
-        let dirty_hint = crate::i18n::dirty_settings_in(oneasr_core::i18n::UiLang::Zh);
+        let dirty_hint = crate::i18n::dirty_settings_in(cx.update(|cx| app.read(cx).ui_lang()));
         assert!(
             !texts.iter().any(|text| text.contains(dirty_hint.as_str())),
             "同一件事只能出现一处，不能再并排出现底栏那条：{texts:?}"
