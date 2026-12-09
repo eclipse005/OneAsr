@@ -90,7 +90,8 @@ def main() -> int:
         print(f"{SRC_DIR} 里没有 SVG", file=sys.stderr)
         return 1
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    if not args.check:
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     stale: list[str] = []
     for svg in svgs:
@@ -106,11 +107,13 @@ def main() -> int:
         out.write_bytes(data)
         print(f"写出 {out.relative_to(REPO)}（{len(data)} 字节）")
 
-    # 源里删掉的旗子，产物也不该留着
+    # 源里删掉的旗子，产物也不该留着。
+    # 写入模式下删掉就算修好（exit 0），只有 --check 模式下这是一条对不上的记录。
     for png in sorted(OUT_DIR.glob("*.png")):
         if not (SRC_DIR / f"{png.stem}.svg").exists():
-            stale.append(f"{png.name}: 源里已经没有对应的 SVG")
-            if not args.check:
+            if args.check:
+                stale.append(f"{png.name}: 源里已经没有对应的 SVG")
+            else:
                 png.unlink()
                 print(f"删掉 {png.relative_to(REPO)}")
 
