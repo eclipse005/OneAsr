@@ -345,13 +345,13 @@ pub mod L {
     pub const S_TAB_SYSTEM: Str = Str::new("系统", "System");
 
     pub const S_GENERAL_DESC: Str = Str::new(
-        "界面外观、语言、提示音与关窗行为",
-        "Appearance, language, sounds and closing behaviour",
+        "只改这台机器上怎么看、听什么，不动转写结果",
+        "Only how this machine looks and sounds; the transcript is unaffected",
     );
     pub const S_TAB_ENGINE: Str = Str::new("推理引擎", "Inference");
     pub const S_ENGINE_DESC: Str = Str::new(
-        "推理后端、批大小与常驻模型",
-        "Inference backend, batch size and resident model",
+        "这一节决定转写怎么跑：认哪种语言、用什么后端、一次喂多少",
+        "How transcription runs: which language, which backend, how much at once",
     );
     pub const S_UI_LANG: Str = Str::new("界面语言", "Interface language");
     pub const S_THEME: Str = Str::new("主题风格", "Theme");
@@ -371,8 +371,8 @@ pub mod L {
     pub const S_MOTION_OFF: Str = Str::new("关", "Off");
 
     pub const S_OUTPUT_DESC: Str = Str::new(
-        "字幕格式、保存位置、排版规则",
-        "Formats, destination and layout rules",
+        "这一节决定结果长什么样、放在哪里",
+        "What the results look like and where they land",
     );
     pub const S_ALONGSIDE: Str = Str::new("保存到源文件旁边", "Save next to the source file");
     pub const S_OUTPUT_DIR: Str = Str::new("输出目录", "Output folder");
@@ -388,6 +388,50 @@ pub mod L {
     pub const S_SEG_NORMAL: Str = Str::new("标准", "Normal");
     pub const S_SEG_LOOSE: Str = Str::new("宽松", "Loose");
     pub const S_BROWSE: Str = Str::new("选择", "Browse");
+
+    // 分区说明的入口：每个分区都能一键到说明书里对应的那一节。
+    pub const S_SECTION_MANUAL: Str = Str::new("看这一节的说明", "Read about this section");
+    // 行内说明：只给「标签看不出会改变什么」的那几行，不给每一行都挂一句。
+    pub const S_HINT_DEFAULT_LANG: Str = Str::new(
+        "「自动」按每段音频分别判断语种",
+        "Auto detects the language of each segment",
+    );
+    pub const S_HINT_BATCH: Str = Str::new(
+        "一次喂给模型几段，越大越吃显存",
+        "How many segments go in at once; more uses more VRAM",
+    );
+    pub const S_HINT_RESIDENT: Str = Str::new(
+        "模型留在显存里，下一个任务不用重新加载",
+        "Models stay in VRAM, so the next task skips loading",
+    );
+    pub const S_HINT_POLISH: Str = Str::new(
+        "只改标点与空格，不动文字",
+        "Touches punctuation and spacing only, never the words",
+    );
+    // 一组取舍：每个选项一句「选它会怎样」。
+    pub const S_OPT_UI_LANG_SYSTEM: Str = Str::new(
+        "启动时按系统语言决定",
+        "Decided by the system language at launch",
+    );
+    pub const S_OPT_UI_LANG_ZH: Str = Str::new("界面固定中文", "Chinese interface");
+    pub const S_OPT_UI_LANG_EN: Str = Str::new("界面固定英文", "English interface");
+    pub const S_OPT_MOTION_SYSTEM: Str = Str::new("系统开了才动", "Animate when the system does");
+    pub const S_OPT_MOTION_ON: Str = Str::new("始终播放动画", "Always animate");
+    pub const S_OPT_MOTION_OFF: Str = Str::new("一律不动", "Never animate");
+    pub const S_OPT_BACKEND_AUTO: Str = Str::new(
+        "有显卡用显卡，出错回落 CPU",
+        "GPU when there is one, CPU if it fails",
+    );
+    pub const S_OPT_BACKEND_GPU: Str = Str::new(
+        "只用显卡；没有就直接报错",
+        "GPU only; fails when there is none",
+    );
+    pub const S_OPT_BACKEND_CPU: Str = Str::new("最慢，但最稳", "Slowest, most reliable");
+    pub const S_OPT_SEG_SHORT: Str = Str::new("每行 16 字（中文）", "16 CJK characters per line");
+    pub const S_OPT_SEG_NORMAL: Str = Str::new("每行 22 字（中文）", "22 CJK characters per line");
+    pub const S_OPT_SEG_LOOSE: Str = Str::new("每行 28 字（中文）", "28 CJK characters per line");
+    pub const S_OPT_HAN_SIMPLIFIED: Str = Str::new("输出转成简体", "Output Simplified Chinese");
+    pub const S_OPT_HAN_TRADITIONAL: Str = Str::new("输出转成繁体", "Output Traditional Chinese");
 
     pub const MODELS_OPEN_ROOT: Str = Str::new("打开模型目录", "Open models folder");
     pub const MODELS_GROUP_ASR: Str = Str::new("转写模型", "Transcription models");
@@ -504,8 +548,8 @@ pub mod L {
     pub const ADD_FILE_FILTER: Str = Str::new("音视频 / TXT / SRT", "Media / TXT / SRT");
 
     pub const S_MODELS_DESC: Str = Str::new(
-        "转写、时间轴、热词粗转各自的模型目录",
-        "Model folders for recognition, alignment and hotword recall",
+        "模型页上的那些：目录、状态与下载",
+        "What the models page holds: folders, state and downloads",
     );
     pub const S_ASR_MODEL: Str = Str::new("转写模型", "Recognition model");
     pub const S_ASR_DIR: Str = Str::new("转写模型目录", "Recognition folder");
@@ -526,8 +570,8 @@ pub mod L {
     pub const S_LANG_FALLBACK: Str = Str::new("中文普通话", "Chinese Mandarin");
 
     pub const S_SYSTEM_DESC: Str = Str::new(
-        "配置文件位置与恢复默认",
-        "Config file location and factory defaults",
+        "版本、配置与日志：出问题时先看这里",
+        "Version, config and logs — the first place to look when something breaks",
     );
     pub const S_CONFIG_FILE: Str = Str::new("配置文件", "Config file");
     pub const S_COPY_PATH: Str = Str::new("复制路径", "Copy path");
@@ -737,8 +781,8 @@ pub mod L {
     pub const GUIDE_RESTART_SETUP: Str = Str::new("重新引导", "Rerun setup");
 
     pub const M_DESC: Str = Str::new(
-        "功能、参数与默认值，随时查",
-        "Features, settings and defaults, whenever you need them",
+        "界面给不了的那部分：怎么用、默认多少、模型怎么选",
+        "What the interface cannot say: how it works, the defaults, how to choose",
     );
     pub const M_TAB_FEATURES: Str = Str::new("功能", "Features");
     pub const M_TAB_SETTINGS: Str = Str::new("参数", "Settings");
@@ -954,6 +998,21 @@ pub mod L {
         "Every setting returns to its factory value; the locale stays.",
     );
 
+    pub const M_SET_THEME: Str = Str::new(
+        "换一套配色；不动任何输出",
+        "A different palette; nothing about the output changes",
+    );
+    pub const M_META_THEME: Str = Str::new("青瓷 · 5 套", "Celadon · 5 palettes");
+    pub const M_SET_MOTION: Str = Str::new(
+        "界面动画；关掉更安静",
+        "Interface animation; turning it off is quieter",
+    );
+    pub const M_META_MOTION: Str = Str::new("跟随系统 · 开 / 关", "System · On / Off");
+    pub const M_SET_FEEDBACK: Str = Str::new(
+        "打开项目的反馈页；不收集任何信息",
+        "Opens the project's issue page; nothing is collected",
+    );
+    pub const M_META_FEEDBACK: Str = Str::new("外链 · GitHub", "External · GitHub");
     pub const M_META_UI_LANG: Str = Str::new("跟随系统 · 三档", "System · 3 choices");
     pub const M_META_DEFAULT_LANG: Str =
         Str::new("中文普通话 · 11 种", "Mandarin Chinese · 11 options");

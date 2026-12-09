@@ -5,6 +5,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use oneasr_core::i18n::UiLang;
 use oneasr_core::settings::{MOTION_OFF, MOTION_ON, MOTION_SYSTEM, Settings};
 
 use crate::app::{DirTarget, OneAsrApp};
@@ -13,8 +14,13 @@ use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 use crate::ui::btn;
+use crate::ui::manual::ManualSection;
 
 const SINGLE_COL_MAX: f32 = 760.0;
+
+/// 行内说明那一列的宽度上限：说明在标签下面，最多占这么宽，
+/// 控件区不会被挤没（说明再长也是两行以内的事）。
+const HINT_COL: f32 = 300.0;
 
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
@@ -64,11 +70,16 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let width = layout::Width::from_px(f32::from(window.viewport_size().width));
     let s = app.settings();
 
+    let lang = oneasr_core::i18n::ui_lang();
+    let (ui_lang_labels, ui_lang_hints) = ui_lang_choices(lang);
+    let (motion_labels, motion_hints) = motion_choices(lang);
+    let (backend_labels, backend_hints) = backend_choices(lang);
+    let (segment_labels, segment_hints) = segment_choices(lang);
+    let (han_labels, han_hints) = han_choices(lang);
+
     let general = section(
         &ink,
-        "general",
-        t(L::S_TAB_GENERAL),
-        t(L::S_GENERAL_DESC),
+        ManualSection::General,
         div()
             .flex()
             .flex_col()
@@ -76,9 +87,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 &ink,
                 false,
                 t(L::S_UI_LANG),
+                None,
                 seg(
                     "ui-lang",
-                    [t(L::S_UI_LANG_SYSTEM), t(L::S_UI_LANG_ZH), "English"],
+                    ui_lang_labels,
+                    ui_lang_hints,
                     match s.ui_language.as_str() {
                         "zh" => 1,
                         "en" => 2,
@@ -100,20 +113,13 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 &ink,
                 false,
                 t(L::S_THEME),
+                None,
                 theme_chips(app, s, width, cx),
-            ))
-            .child(field(
-                &ink,
-                false,
-                t(L::S_DEFAULT_LANG),
-                div()
-                    .flex()
-                    .items_center()
-                    .child(default_language_menu(app, s, cx)),
             ))
             .child(switch_row(
                 false,
                 t(L::S_SOUND),
+                None,
                 s.sound,
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.sound = on),
@@ -121,6 +127,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .child(switch_row(
                 false,
                 t(L::S_TRAY),
+                None,
                 s.close_to_tray,
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.close_to_tray = on),
@@ -129,9 +136,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 &ink,
                 true,
                 t(L::S_MOTION),
+                None,
                 seg(
                     "motion",
-                    [t(L::S_MOTION_SYSTEM), t(L::S_MOTION_ON), t(L::S_MOTION_OFF)],
+                    motion_labels,
+                    motion_hints,
                     match s.motion.as_str() {
                         MOTION_ON => 1,
                         MOTION_OFF => 2,
@@ -150,23 +159,34 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     },
                 ),
             )),
+        cx,
     );
 
     let engine = section(
         &ink,
-        "engine",
-        t(L::S_TAB_ENGINE),
-        t(L::S_ENGINE_DESC),
+        ManualSection::Engine,
         div()
             .flex()
             .flex_col()
             .child(field(
                 &ink,
                 false,
+                t(L::S_DEFAULT_LANG),
+                Some(t(L::S_HINT_DEFAULT_LANG)),
+                div()
+                    .flex()
+                    .items_center()
+                    .child(default_language_menu(app, s, cx)),
+            ))
+            .child(field(
+                &ink,
+                false,
                 t(L::S_BACKEND),
+                None,
                 seg(
                     "backend",
-                    [t(L::S_AUTO), "GPU", "CPU"],
+                    backend_labels,
+                    backend_hints,
                     match s.backend.as_str() {
                         "gpu" => 1,
                         "cpu" => 2,
@@ -189,16 +209,19 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     &ink,
                     false,
                     t(L::S_BATCH),
+                    Some(t(L::S_HINT_BATCH)),
                     batch_stepper(s.asr_batch, cx),
                 ))
             })
             .child(switch_row(
                 true,
                 t(L::SETTINGS_RESIDENT),
+                Some(t(L::S_HINT_RESIDENT)),
                 s.resident_models,
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.resident_models = on),
             )),
+        cx,
     );
 
     let enabled_formats = [
@@ -214,15 +237,14 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
 
     let output = section(
         &ink,
-        "output",
-        t(L::S_TAB_OUTPUT),
-        t(L::S_OUTPUT_DESC),
+        ManualSection::Output,
         div()
             .flex()
             .flex_col()
             .child(switch_row(
                 false,
                 t(L::S_ALONGSIDE),
+                None,
                 s.save_next_to_source,
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.save_next_to_source = on),
@@ -239,11 +261,13 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 &ink,
                 false,
                 t(L::S_FORMATS),
+                None,
                 formats_control(s, enabled_formats, cx),
             ))
             .child(switch_row(
                 false,
                 t(L::S_POLISH),
+                Some(t(L::S_HINT_POLISH)),
                 s.subtitle_beautify,
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.subtitle_beautify = on),
@@ -253,9 +277,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     &ink,
                     false,
                     t(L::S_HAN),
+                    None,
                     seg(
                         "text-script",
-                        [t(L::S_HAN_SIMPLIFIED), t(L::S_HAN_TRADITIONAL)],
+                        han_labels,
+                        han_hints,
                         usize::from(s.text_script == "traditional"),
                         window,
                         cx,
@@ -272,9 +298,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 &ink,
                 true,
                 t(L::S_SEGMENT),
+                None,
                 seg(
                     "preset",
-                    [t(L::S_SEG_SHORT), t(L::S_SEG_NORMAL), t(L::S_SEG_LOOSE)],
+                    segment_labels,
+                    segment_hints,
                     match s.subtitle_length_preset.as_str() {
                         "short" => 0,
                         "loose" => 2,
@@ -292,14 +320,13 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     },
                 ),
             )),
+        cx,
     );
 
     let config_path = oneasr_core::paths::settings_path();
     let system = section(
         &ink,
-        "system",
-        t(L::S_TAB_SYSTEM),
-        t(L::S_SYSTEM_DESC),
+        ManualSection::System,
         div()
             .flex()
             .flex_col()
@@ -308,6 +335,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 &ink,
                 false,
                 t(L::S_CONFIG_FILE),
+                None,
                 div()
                     .flex()
                     .min_w_0()
@@ -354,6 +382,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 &ink,
                 false,
                 t(L::S_TASK_LOG),
+                None,
                 div()
                     .flex()
                     .min_w_0()
@@ -420,6 +449,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 &ink,
                 false,
                 t(L::FEEDBACK),
+                None,
                 btn::secondary("settings-feedback")
                     .icon(IconName::ExternalLink)
                     .label(t(L::FEEDBACK_BUTTON))
@@ -431,65 +461,87 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 &ink,
                 true,
                 t(L::S_RESET_LABEL),
+                None,
                 btn::secondary("settings-reset")
                     .label(t(L::S_RESET))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.request_reset_default(window, cx);
                     })),
             )),
+        cx,
+    );
+
+    // 分区顺序只住一处：说明书「参数」页签的清单就是设置页的分区清单。
+    // 两边各写一份，改了一边忘了另一边，顺序就悄悄对不上了。
+    let panels: Vec<(ManualSection, AnyElement)> = vec![
+        (ManualSection::General, general),
+        (ManualSection::Engine, engine),
+        (ManualSection::Output, output),
+        (ManualSection::System, system),
+    ];
+    debug_assert_eq!(
+        panels.iter().map(|(part, _)| *part).collect::<Vec<_>>(),
+        ManualSection::SETTINGS.to_vec(),
+        "settings sections must follow the manual section list",
     );
 
     let body = if width.is_wide() {
+        let mut left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(space::S4));
+        let mut right = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(space::S4));
+        for (ix, (_, panel)) in panels.into_iter().enumerate() {
+            if ix < 2 {
+                left = left.child(panel);
+            } else {
+                right = right.child(panel);
+            }
+        }
         div()
             .w_full()
             .flex()
             .items_start()
             .gap(px(space::S4))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(space::S4))
-                    .child(general)
-                    .child(engine),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(space::S4))
-                    .child(output)
-                    .child(system),
-            )
+            .child(left)
+            .child(right)
     } else {
-        div().w_full().flex().flex_col().items_center().child(
-            div()
-                .w_full()
-                .max_w(px(SINGLE_COL_MAX))
-                .flex()
-                .flex_col()
-                .gap(px(space::S4))
-                .child(general)
-                .child(engine)
-                .child(output)
-                .child(system),
-        )
+        let mut col = div()
+            .w_full()
+            .max_w(px(SINGLE_COL_MAX))
+            .flex()
+            .flex_col()
+            .gap(px(space::S4));
+        for (_, panel) in panels.into_iter() {
+            col = col.child(panel);
+        }
+        div().w_full().flex().flex_col().items_center().child(col)
     };
 
     crate::ui::page_scroll("settings-scroll", &app.settings_scroll, width, body)
 }
 
-fn section(
+/// 一个设置分区：标题 + 分区说明 + 「看说明」入口 + 内容。
+///
+/// 分区说明说的是「这一节决定什么」，不是「这一节有哪些字段」——
+/// 字段清单在下面一列一列摆着，重复一遍只会变成噪音。
+/// 「看说明」一键到说明书里同名的那一节（概念、流程、默认值都在那边）。
+fn section<T: IntoElement>(
     ink: &Ink,
-    id: &'static str,
-    title: &'static str,
-    hint: &'static str,
-    panel: impl IntoElement,
-) -> impl IntoElement {
+    part: ManualSection,
+    panel: T,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let title = t(part.title());
+    let desc = t(part.desc());
+    let id = part.id();
     div()
         .id(ElementId::Name(format!("settings-block-{id}").into()))
         .role(Role::Section)
@@ -509,22 +561,50 @@ fn section(
                 .gap(px(space::S1))
                 .child(
                     div()
-                        .text_size(px(fs::CARD_TITLE))
-                        .font_weight(FontWeight(600.0))
-                        .text_color(ink.fg)
-                        .child(title),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(space::S2))
+                        .child(
+                            div()
+                                .text_size(px(fs::CARD_TITLE))
+                                .font_weight(FontWeight(600.0))
+                                .text_color(ink.fg)
+                                .child(title),
+                        )
+                        .child(
+                            btn::ghost(ElementId::Name(format!("settings-manual-{id}").into()))
+                                .small()
+                                .icon(IconName::CircleQuestionMark)
+                                .accessibility_label(t(L::S_SECTION_MANUAL))
+                                .tooltip(t(L::S_SECTION_MANUAL))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.open_manual_section(part, cx);
+                                })),
+                        ),
                 )
                 .child(
                     div()
                         .text_size(px(fs::META))
                         .text_color(ink.muted)
-                        .child(hint),
+                        .child(desc),
                 ),
         )
         .child(div().mt(px(space::S3)).min_w_0().child(panel))
+        .into_any_element()
 }
 
-fn form_row(ink: &Ink, is_last: bool, label: &'static str, control: impl IntoElement) -> Div {
+/// 一行设置：标签 +（可选）行内说明 + 控件。
+///
+/// 行内说明只给「标签看不出会改变什么」的那几行——不是每行都挂一句。
+/// 说明贴在标签下面、控件左边，不占控件的位置。
+fn form_row(
+    ink: &Ink,
+    is_last: bool,
+    label: &'static str,
+    hint: Option<&'static str>,
+    control: impl IntoElement,
+) -> Div {
     div()
         .flex()
         .min_w_0()
@@ -535,11 +615,27 @@ fn form_row(ink: &Ink, is_last: bool, label: &'static str, control: impl IntoEle
         .child(
             div()
                 .flex_shrink_0()
-                .whitespace_nowrap()
-                .text_size(px(fs::BODY))
-                .font_weight(FontWeight(500.0))
-                .text_color(ink.fg)
-                .child(label),
+                .max_w(px(HINT_COL))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_size(px(fs::BODY))
+                        .font_weight(FontWeight(500.0))
+                        .text_color(ink.fg)
+                        .child(label),
+                )
+                .when_some(hint, |this, hint| {
+                    this.child(
+                        div()
+                            .text_size(px(fs::META))
+                            .line_height(crate::design::line_meta())
+                            .text_color(ink.faint)
+                            .child(hint),
+                    )
+                }),
         )
         .child(
             div()
@@ -552,8 +648,14 @@ fn form_row(ink: &Ink, is_last: bool, label: &'static str, control: impl IntoEle
         )
 }
 
-fn field(ink: &Ink, is_last: bool, label: &'static str, control: impl IntoElement) -> Div {
-    form_row(ink, is_last, label, control)
+fn field(
+    ink: &Ink,
+    is_last: bool,
+    label: &'static str,
+    hint: Option<&'static str>,
+    control: impl IntoElement,
+) -> Div {
+    form_row(ink, is_last, label, hint, control)
 }
 
 fn batch_stepper(value: usize, cx: &mut Context<OneAsrApp>) -> Div {
@@ -676,6 +778,7 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         &ink,
         false,
         t(L::S_UPDATE),
+        None,
         div()
             .flex()
             .min_w_0()
@@ -696,6 +799,7 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
 fn switch_row(
     is_last: bool,
     label: &'static str,
+    hint: Option<&'static str>,
     checked: bool,
     cx: &mut Context<OneAsrApp>,
     on_change: impl Fn(&mut OneAsrApp, bool, &mut Context<OneAsrApp>) + 'static,
@@ -709,6 +813,7 @@ fn switch_row(
         &ink,
         is_last,
         label,
+        hint,
         div().flex().items_center().child(switch),
     )
 }
@@ -731,6 +836,7 @@ fn path_row(
         &ink,
         false,
         label,
+        None,
         div()
             .flex_1()
             .min_w_0()
@@ -766,15 +872,104 @@ fn path_row(
     )
 }
 
+/// 一组选择的分段控件：每个选项自带一句「选它会怎样」。
+///
+/// 说明同时进 aria_description（读屏念得到），悬停也有原生 tooltip。
 fn seg<const N: usize>(
     id: &'static str,
     labels: [&'static str; N],
+    hints: [&'static str; N],
     selected: usize,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
     on_pick: impl Fn(&mut OneAsrApp, usize, &mut Context<OneAsrApp>) + Clone + 'static,
 ) -> AnyElement {
-    crate::ui::segmented::segmented(id, &labels, &[], selected, window, cx, on_pick)
+    crate::ui::segmented::segmented_with(
+        id,
+        None,
+        &labels,
+        &hints,
+        &[],
+        selected,
+        false,
+        window,
+        cx,
+        on_pick,
+    )
+}
+
+/// 界面语言这一组的选项与说明。
+fn ui_lang_choices(lang: UiLang) -> ([&'static str; 3], [&'static str; 3]) {
+    (
+        [
+            L::S_UI_LANG_SYSTEM.get(lang),
+            L::S_UI_LANG_ZH.get(lang),
+            "English",
+        ],
+        [
+            L::S_OPT_UI_LANG_SYSTEM.get(lang),
+            L::S_OPT_UI_LANG_ZH.get(lang),
+            L::S_OPT_UI_LANG_EN.get(lang),
+        ],
+    )
+}
+
+/// 动效这一组的选项与说明。
+fn motion_choices(lang: UiLang) -> ([&'static str; 3], [&'static str; 3]) {
+    (
+        [
+            L::S_MOTION_SYSTEM.get(lang),
+            L::S_MOTION_ON.get(lang),
+            L::S_MOTION_OFF.get(lang),
+        ],
+        [
+            L::S_OPT_MOTION_SYSTEM.get(lang),
+            L::S_OPT_MOTION_ON.get(lang),
+            L::S_OPT_MOTION_OFF.get(lang),
+        ],
+    )
+}
+
+/// 推理后端这一组的选项与说明。
+fn backend_choices(lang: UiLang) -> ([&'static str; 3], [&'static str; 3]) {
+    (
+        [L::S_AUTO.get(lang), "GPU", "CPU"],
+        [
+            L::S_OPT_BACKEND_AUTO.get(lang),
+            L::S_OPT_BACKEND_GPU.get(lang),
+            L::S_OPT_BACKEND_CPU.get(lang),
+        ],
+    )
+}
+
+/// 字幕长度这一组的选项与说明。
+fn segment_choices(lang: UiLang) -> ([&'static str; 3], [&'static str; 3]) {
+    (
+        [
+            L::S_SEG_SHORT.get(lang),
+            L::S_SEG_NORMAL.get(lang),
+            L::S_SEG_LOOSE.get(lang),
+        ],
+        [
+            L::S_OPT_SEG_SHORT.get(lang),
+            L::S_OPT_SEG_NORMAL.get(lang),
+            L::S_OPT_SEG_LOOSE.get(lang),
+        ],
+    )
+}
+
+/// 中文字形这一组的选项与说明。
+fn han_choices(lang: UiLang) -> ([&'static str; 2], [&'static str; 2]) {
+    (
+        [
+            L::S_HAN_SIMPLIFIED.get(lang),
+            L::S_HAN_TRADITIONAL.get(lang),
+        ],
+        [
+            L::S_OPT_HAN_SIMPLIFIED.get(lang),
+            L::S_OPT_HAN_TRADITIONAL.get(lang),
+        ],
+    )
 }
 
 fn format_toggle(
@@ -964,3 +1159,38 @@ fn lang_label(id: &str) -> String {
 }
 
 fn _settings_ty(_: &Settings) {}
+
+#[cfg(test)]
+mod tests {
+    use super::{backend_choices, han_choices, motion_choices, segment_choices, ui_lang_choices};
+    use oneasr_core::i18n::UiLang;
+
+    /// 一组取舍贴在那一组：每个选项都要有一句「选它会怎样」。
+    ///
+    /// 选项数与说明数必须一样多——少一句就有一格悬停是空的，
+    /// 而那正是「这一格选它会怎样」唯一说得清的地方。
+    #[test]
+    fn every_choice_option_explains_itself() {
+        for lang in [UiLang::Zh, UiLang::En] {
+            let (lang_labels, lang_hints) = ui_lang_choices(lang);
+            let (motion_labels, motion_hints) = motion_choices(lang);
+            let (backend_labels, backend_hints) = backend_choices(lang);
+            let (segment_labels, segment_hints) = segment_choices(lang);
+            let (han_labels, han_hints) = han_choices(lang);
+            let groups: [(&[&'static str], &[&'static str]); 5] = [
+                (&lang_labels, &lang_hints),
+                (&motion_labels, &motion_hints),
+                (&backend_labels, &backend_hints),
+                (&segment_labels, &segment_hints),
+                (&han_labels, &han_hints),
+            ];
+            for (labels, hints) in groups {
+                assert_eq!(labels.len(), hints.len(), "选项与说明必须一一对应");
+                for (label, hint) in labels.iter().zip(hints.iter()) {
+                    assert!(!label.trim().is_empty(), "选项不能是空的");
+                    assert!(!hint.trim().is_empty(), "「{label}」必须带一句说明");
+                }
+            }
+        }
+    }
+}

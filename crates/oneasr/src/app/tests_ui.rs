@@ -2158,6 +2158,99 @@ mod tests {
         );
     }
 
+    /// 设置页：分区说明 + 一组取舍的逐项说明 + 一键到说明书。
+    #[gpui_kit::test]
+    fn the_settings_page_explains_its_sections_and_links_to_the_manual(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Settings;
+                cx.notify();
+            });
+        });
+
+        // 每个分区都要有分区说明和「看说明」入口。
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            for part in crate::ui::manual::ManualSection::SETTINGS {
+                window.find(format!("settings-block-{}", part.id()));
+                window.find(format!("settings-manual-{}", part.id()));
+            }
+            // 一组取舍：每个选项都自带一句说明（读屏也念得到）。
+            for id in ["ui-lang", "motion", "backend", "preset"] {
+                for ix in 0..3 {
+                    let hint = window
+                        .find(format!("{id}-{ix}"))
+                        .description()
+                        .map(str::to_owned);
+                    assert!(
+                        hint.is_some_and(|text| !text.trim().is_empty()),
+                        "{id}-{ix} 必须带一句说明"
+                    );
+                }
+            }
+        })
+        .expect("渲染设置页");
+
+        // 点「看说明」→ 说明书里同名的那一节。
+        cx.update_window(handle, |_, window, cx| {
+            window.click("settings-manual-output", cx);
+        })
+        .expect("点击看说明");
+        assert_eq!(
+            cx.update(|cx| app.read(cx).manual_section),
+            crate::ui::manual::ManualSection::Output,
+            "必须落在同名的那一节"
+        );
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.find("manual-block-output");
+        })
+        .expect("说明书渲染");
+    }
+
+    /// 说明书按分区列参数：点分区切换到对应的那一节。
+    #[gpui_kit::test]
+    fn the_manual_lists_settings_by_partition(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.open_manual(crate::ui::manual::ManualTab::Settings, cx);
+            });
+        });
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            // 分区切换器：参数按分区列，一次只讲一个分区。
+            window.find("manual-sections-0");
+            window.find("manual-block-general");
+        })
+        .expect("渲染说明书");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.click("manual-sections-2", cx);
+        })
+        .expect("切换分区");
+
+        assert_eq!(
+            cx.update(|cx| app.read(cx).manual_section),
+            crate::ui::manual::ManualSection::Output
+        );
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.find("manual-block-output");
+        })
+        .expect("渲染输出分区");
+    }
+
     #[gpui_kit::test]
     fn the_option_groups_are_named_and_each_option_explains_itself(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;

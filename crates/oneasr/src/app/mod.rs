@@ -234,6 +234,8 @@ pub(crate) struct OneAsrApp {
     pub(crate) screen: crate::ui::Screen,
     pub(crate) setup: Option<crate::ui::setup::SetupState>,
     pub(crate) manual_tab: crate::ui::manual::ManualTab,
+    /// 说明书「参数」页签当前讲的分区。
+    pub(crate) manual_section: crate::ui::manual::ManualSection,
     pub(crate) picking: bool,
     pub(crate) notice: Option<Notice>,
 
@@ -431,6 +433,7 @@ impl OneAsrApp {
             setup: in_setup
                 .then(|| crate::ui::setup::SetupState::from_settings(settings.current())),
             manual_tab: crate::ui::manual::ManualTab::Features,
+            manual_section: crate::ui::manual::ManualSection::General,
             picking: false,
             notice: startup_notice,
             queue,
@@ -1000,6 +1003,30 @@ impl OneAsrApp {
     ) {
         self.screen = crate::ui::Screen::Guide;
         self.manual_tab = tab;
+        self.manual_scroll.set_offset(point(px(0.0), px(0.0)));
+        cx.notify();
+    }
+
+    /// 一键送达：设置页的某个分区 → 说明书里同名的那一节。
+    ///
+    /// 「界面给不了的那部分」放在说明书里，但说明书不该是另一条路——
+    /// 想知道这个分区到底怎么用，在原地一键就能到。
+    pub(crate) fn open_manual_section(
+        &mut self,
+        section: crate::ui::manual::ManualSection,
+        cx: &mut Context<Self>,
+    ) {
+        self.screen = crate::ui::Screen::Guide;
+        self.manual_tab = crate::ui::manual::ManualTab::Settings;
+        self.set_manual_section(section, cx);
+    }
+
+    pub(crate) fn set_manual_section(
+        &mut self,
+        section: crate::ui::manual::ManualSection,
+        cx: &mut Context<Self>,
+    ) {
+        self.manual_section = section;
         self.manual_scroll.set_offset(point(px(0.0), px(0.0)));
         cx.notify();
     }

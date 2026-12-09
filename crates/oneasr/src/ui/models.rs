@@ -19,12 +19,29 @@ use oneasr_core::{ModelId, ModelKind};
 use std::rc::Rc;
 
 pub fn actions(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    btn::ghost("models-open-root")
-        .small()
-        .icon(IconName::FolderOpen)
-        .accessibility_label(t(L::MODELS_OPEN_ROOT))
-        .tooltip(t(L::MODELS_OPEN_ROOT))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_models_root(cx)))
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .child(
+            btn::ghost("models-open-root")
+                .small()
+                .icon(IconName::FolderOpen)
+                .accessibility_label(t(L::MODELS_OPEN_ROOT))
+                .tooltip(t(L::MODELS_OPEN_ROOT))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_models_root(cx))),
+        )
+        // 「模型怎么选」是界面给不了的部分：一键到说明书的模型页签。
+        .child(
+            btn::ghost("models-manual")
+                .small()
+                .icon(IconName::CircleQuestionMark)
+                .accessibility_label(t(L::M_OPEN_MANUAL))
+                .tooltip(t(L::M_OPEN_MANUAL))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.open_manual(crate::ui::manual::ManualTab::Models, cx);
+                })),
+        )
         .into_any_element()
 }
 

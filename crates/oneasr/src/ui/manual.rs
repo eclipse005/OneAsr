@@ -90,16 +90,74 @@ struct ManualField {
     meta: Str,
 }
 
-struct ManualSection {
-    title: Str,
-    intro: Str,
+/// 说明书与设置页共用的分区。
+///
+/// 一个分区 = 一处决策的归属地：设置页的每一节、模型页的那一堆模型，
+/// 在说明书里都有同名的一节。两边共用同一串分区说明（`L::S_*_DESC`），
+/// 免得各写一份、慢慢说岔——说明书因此能当成设置页的「按分区查参数」。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ManualSection {
+    General,
+    Engine,
+    Output,
+    System,
+    Models,
+}
+
+impl ManualSection {
+    /// 说明书「参数」页签的全部分区。
+    pub const ALL: [Self; 5] = [
+        Self::General,
+        Self::Engine,
+        Self::Output,
+        Self::System,
+        Self::Models,
+    ];
+
+    /// 设置页上的分区（模型那一节在模型页上，不在设置页）。
+    pub const SETTINGS: [Self; 4] = [Self::General, Self::Engine, Self::Output, Self::System];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Engine => "engine",
+            Self::Output => "output",
+            Self::System => "system",
+            Self::Models => "models",
+        }
+    }
+
+    pub fn title(self) -> Str {
+        match self {
+            Self::General => L::S_TAB_GENERAL,
+            Self::Engine => L::S_TAB_ENGINE,
+            Self::Output => L::S_TAB_OUTPUT,
+            Self::System => L::S_TAB_SYSTEM,
+            Self::Models => L::S_TAB_MODELS,
+        }
+    }
+
+    /// 分区说明：设置页顶头那一句，也是说明书里这一节的引子——同一串字。
+    pub fn desc(self) -> Str {
+        match self {
+            Self::General => L::S_GENERAL_DESC,
+            Self::Engine => L::S_ENGINE_DESC,
+            Self::Output => L::S_OUTPUT_DESC,
+            Self::System => L::S_SYSTEM_DESC,
+            Self::Models => L::S_MODELS_DESC,
+        }
+    }
+}
+
+/// 说明书里的一节：一个分区 + 它那几行参数。
+struct FieldBlock {
+    section: ManualSection,
     fields: &'static [ManualField],
 }
 
-const SECTIONS: &[ManualSection] = &[
-    ManualSection {
-        title: L::S_TAB_GENERAL,
-        intro: L::S_GENERAL_DESC,
+const BLOCKS: &[FieldBlock] = &[
+    FieldBlock {
+        section: ManualSection::General,
         fields: &[
             ManualField {
                 label: L::S_UI_LANG,
@@ -107,9 +165,9 @@ const SECTIONS: &[ManualSection] = &[
                 meta: L::M_META_UI_LANG,
             },
             ManualField {
-                label: L::S_DEFAULT_LANG,
-                body: L::M_SET_DEFAULT_LANG,
-                meta: L::M_META_DEFAULT_LANG,
+                label: L::S_THEME,
+                body: L::M_SET_THEME,
+                meta: L::M_META_THEME,
             },
             ManualField {
                 label: L::S_SOUND,
@@ -120,6 +178,21 @@ const SECTIONS: &[ManualSection] = &[
                 label: L::S_TRAY,
                 body: L::M_SET_TRAY,
                 meta: L::M_META_TRAY,
+            },
+            ManualField {
+                label: L::S_MOTION,
+                body: L::M_SET_MOTION,
+                meta: L::M_META_MOTION,
+            },
+        ],
+    },
+    FieldBlock {
+        section: ManualSection::Engine,
+        fields: &[
+            ManualField {
+                label: L::S_DEFAULT_LANG,
+                body: L::M_SET_DEFAULT_LANG,
+                meta: L::M_META_DEFAULT_LANG,
             },
             ManualField {
                 label: L::S_BACKEND,
@@ -138,9 +211,8 @@ const SECTIONS: &[ManualSection] = &[
             },
         ],
     },
-    ManualSection {
-        title: L::S_TAB_OUTPUT,
-        intro: L::S_OUTPUT_DESC,
+    FieldBlock {
+        section: ManualSection::Output,
         fields: &[
             ManualField {
                 label: L::S_ALONGSIDE,
@@ -174,9 +246,38 @@ const SECTIONS: &[ManualSection] = &[
             },
         ],
     },
-    ManualSection {
-        title: L::S_TAB_MODELS,
-        intro: L::S_MODELS_DESC,
+    FieldBlock {
+        section: ManualSection::System,
+        fields: &[
+            ManualField {
+                label: L::S_UPDATE,
+                body: L::M_SET_UPDATE,
+                meta: L::M_META_UPDATE,
+            },
+            ManualField {
+                label: L::S_CONFIG_FILE,
+                body: L::M_SET_CONFIG,
+                meta: L::M_META_CONFIG,
+            },
+            ManualField {
+                label: L::S_TASK_LOG,
+                body: L::M_SET_LOG,
+                meta: L::M_META_LOG,
+            },
+            ManualField {
+                label: L::FEEDBACK,
+                body: L::M_SET_FEEDBACK,
+                meta: L::M_META_FEEDBACK,
+            },
+            ManualField {
+                label: L::S_RESET_LABEL,
+                body: L::M_SET_RESET,
+                meta: L::M_META_RESET,
+            },
+        ],
+    },
+    FieldBlock {
+        section: ManualSection::Models,
         fields: &[
             ManualField {
                 label: L::S_ASR_MODEL,
@@ -220,32 +321,6 @@ const SECTIONS: &[ManualSection] = &[
             },
         ],
     },
-    ManualSection {
-        title: L::S_TAB_SYSTEM,
-        intro: L::S_SYSTEM_DESC,
-        fields: &[
-            ManualField {
-                label: L::S_UPDATE,
-                body: L::M_SET_UPDATE,
-                meta: L::M_META_UPDATE,
-            },
-            ManualField {
-                label: L::S_CONFIG_FILE,
-                body: L::M_SET_CONFIG,
-                meta: L::M_META_CONFIG,
-            },
-            ManualField {
-                label: L::S_TASK_LOG,
-                body: L::M_SET_LOG,
-                meta: L::M_META_LOG,
-            },
-            ManualField {
-                label: L::S_RESET_LABEL,
-                body: L::M_SET_RESET,
-                meta: L::M_META_RESET,
-            },
-        ],
-    },
 ];
 
 pub fn render(
@@ -263,13 +338,26 @@ pub fn render(
 
     let body: AnyElement = match tab {
         ManualTab::Features => features(app, width, &ink),
-        ManualTab::Settings => settings(app, width, wide, &ink),
+        ManualTab::Settings => settings(app, width, wide, &ink, window, cx),
 
         ManualTab::Models => scroll(
             app,
             "models",
             width,
-            super::guide_models::models(app, window, cx),
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(space::S6))
+                .child(super::guide_models::models(app, window, cx))
+                .child(section_block(
+                    BLOCKS
+                        .iter()
+                        .find(|block| block.section == ManualSection::Models)
+                        .expect("models partition must exist in the field table"),
+                    wide,
+                    &ink,
+                )),
         ),
     };
 
@@ -495,15 +583,53 @@ fn render_with_keycaps(text: &str, ink: &Ink) -> Vec<AnyElement> {
     out
 }
 
-fn settings(app: &OneAsrApp, width: layout::Width, wide: bool, ink: &Ink) -> AnyElement {
-    let mut col = div().w_full().flex().flex_col().gap(px(space::S6));
-    for section in SECTIONS {
-        col = col.child(section_block(section, wide, ink));
+fn settings(
+    app: &OneAsrApp,
+    width: layout::Width,
+    wide: bool,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let current = app.manual_section;
+    let mut col = div().w_full().flex().flex_col().gap(px(space::S4));
+    col = col.child(section_chips(current, window, cx));
+    if let Some(block) = BLOCKS.iter().find(|block| block.section == current) {
+        col = col.child(section_block(block, wide, ink));
     }
     scroll(app, "settings", width, col)
 }
 
-fn section_block(section: &ManualSection, wide: bool, ink: &Ink) -> Div {
+/// 分区切换：说明书里一次只讲一个分区，按分区查而不是一路翻到底。
+fn section_chips(
+    current: ManualSection,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let labels: Vec<&'static str> = ManualSection::ALL
+        .iter()
+        .map(|section| t(section.title()))
+        .collect();
+    let selected = ManualSection::ALL
+        .iter()
+        .position(|section| *section == current)
+        .unwrap_or(0);
+    div()
+        .w_full()
+        .flex()
+        .child(crate::ui::segmented::segmented(
+            "manual-sections",
+            &labels,
+            &[],
+            selected,
+            window,
+            cx,
+            |this, ix, cx| this.set_manual_section(ManualSection::ALL[ix], cx),
+        ))
+        .into_any_element()
+}
+
+fn section_block(block: &FieldBlock, wide: bool, ink: &Ink) -> AnyElement {
     let mut table = div()
         .w_full()
         .flex()
@@ -511,10 +637,14 @@ fn section_block(section: &ManualSection, wide: bool, ink: &Ink) -> Div {
         .border_t_1()
         .border_color(ink.border)
         .child(table_header(wide, ink));
-    for field in section.fields {
+    for field in block.fields {
         table = table.child(field_row(field, wide, ink));
     }
     div()
+        .id(ElementId::Name(
+            format!("manual-block-{}", block.section.id()).into(),
+        ))
+        .test_support()
         .w_full()
         .flex()
         .flex_col()
@@ -530,7 +660,7 @@ fn section_block(section: &ManualSection, wide: bool, ink: &Ink) -> Div {
                             .text_size(px(fs::SECTION))
                             .font_weight(FontWeight(600.0))
                             .text_color(ink.fg)
-                            .child(t(section.title)),
+                            .child(t(block.section.title())),
                     )
                     .child(
                         div()
@@ -538,11 +668,12 @@ fn section_block(section: &ManualSection, wide: bool, ink: &Ink) -> Div {
                             .text_size(px(fs::META))
                             .line_height(crate::design::line_meta())
                             .text_color(ink.muted)
-                            .child(t(section.intro)),
+                            .child(t(block.section.desc())),
                     ),
             ),
         )
         .child(table)
+        .into_any_element()
 }
 
 fn table_header(wide: bool, ink: &Ink) -> Div {
@@ -670,20 +801,38 @@ fn cell(width: f32, label: &'static str, color: gpui_kit::Hsla) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{FEATURES, ManualTab, SECTIONS};
+    use super::{BLOCKS, FEATURES, ManualSection, ManualTab};
 
+    /// 每个分区都要有自己的一节——说明书是设置的完整对照，不是零散几段。
     #[test]
-    fn manual_covers_every_settings_section() {
+    fn every_partition_has_its_own_section() {
         assert_eq!(ManualTab::ALL.len(), 3);
-        assert_eq!(SECTIONS.len(), 4);
-        assert_eq!(SECTIONS.iter().map(|s| s.fields.len()).sum::<usize>(), 25);
-        for section in SECTIONS {
-            assert!(!section.fields.is_empty());
-            for field in section.fields {
+        assert_eq!(BLOCKS.len(), ManualSection::ALL.len());
+        for part in ManualSection::ALL {
+            let block = BLOCKS
+                .iter()
+                .find(|block| block.section == part)
+                .unwrap_or_else(|| panic!("{} 没有对应的一节", part.id()));
+            assert!(!block.fields.is_empty(), "{} 那一节是空的", part.id());
+            for field in block.fields {
                 assert!(!field.label.zh.is_empty() && !field.label.en.is_empty());
                 assert!(!field.body.zh.is_empty() && !field.body.en.is_empty());
                 assert!(!field.meta.zh.is_empty() && !field.meta.en.is_empty());
             }
+        }
+    }
+
+    /// 设置页上的分区就是说明书里除模型以外的那几个：清单只住一处。
+    #[test]
+    fn the_settings_page_partitions_are_the_ones_without_models() {
+        assert_eq!(ManualSection::SETTINGS.len(), ManualSection::ALL.len() - 1);
+        for part in ManualSection::SETTINGS {
+            assert_ne!(part, ManualSection::Models, "模型那一节在模型页上");
+            assert!(
+                BLOCKS.iter().any(|block| block.section == part),
+                "{} 在说明书里没有对应的一节",
+                part.id()
+            );
         }
     }
 
@@ -724,8 +873,8 @@ mod tests {
     #[test]
     fn manual_copy_stays_scannable() {
         const MAX_ZH: usize = 34;
-        for section in SECTIONS {
-            for field in section.fields {
+        for block in BLOCKS {
+            for field in block.fields {
                 assert!(
                     field.body.zh.chars().count() <= MAX_ZH,
                     "参数说明太长（{} 字）：{} — {}",
