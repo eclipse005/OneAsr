@@ -890,6 +890,44 @@ fn asr_card_desc(base: ModelId) -> &'static str {
     }
 }
 
+/// 「更多」展开时的其余模型卡网格。只抽出来被展开分支调用——
+/// 收起是向导默认状态，见 `asr_step` 里的 `then`。
+fn asr_more_grid(
+    app: &OneAsrApp,
+    setup: &SetupState,
+    selected: ModelId,
+    recommended: ModelId,
+    ink: &Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
+    let mut grid = div()
+        .w_full()
+        .max_w(px(820.0))
+        .flex()
+        .flex_wrap()
+        .justify_center()
+        .gap(px(space::S3));
+    for base in ModelId::asr_choices() {
+        if base == selected {
+            continue;
+        }
+        let effective = base.with_variant(setup.asr_variant);
+        grid = grid.child(model_choice_card(
+            base,
+            effective,
+            false,
+            base == recommended,
+            app.model_ready(effective),
+            asr_card_desc(base),
+            ASR_CARD_W,
+            ink,
+            OneAsrApp::setup_set_asr,
+            cx,
+        ));
+    }
+    grid
+}
+
 fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let Some(setup) = app.setup.as_ref() else {
@@ -931,31 +969,11 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.setup_toggle_asr_more(cx))),
     );
 
-    let mut grid = div()
-        .w_full()
-        .max_w(px(820.0))
-        .flex()
-        .flex_wrap()
-        .justify_center()
-        .gap(px(space::S3));
-    for base in ModelId::asr_choices() {
-        if base == selected {
-            continue;
-        }
-        let effective = base.with_variant(setup.asr_variant);
-        grid = grid.child(model_choice_card(
-            base,
-            effective,
-            false,
-            base == recommended,
-            app.model_ready(effective),
-            asr_card_desc(base),
-            ASR_CARD_W,
-            &ink,
-            OneAsrApp::setup_set_asr,
-            cx,
-        ));
-    }
+    // 网格只在展开时才建：`bool::then` 的闭包在条件为假时不执行，
+    // 收起状态下那四张卡的构造（刻度、回调、字符串）就不用白做一遍。
+    let grid = setup
+        .asr_more_open
+        .then(|| asr_more_grid(app, setup, selected, recommended, &ink, cx));
 
     // 选项区：规格切换（int8 / Nano）、内置时间轴、口语净化——各自按模型能力出现。
     let options_panel: AnyElement = {
@@ -1026,7 +1044,7 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .child(step_head(t(L::SETUP_ASR_TITLE), t(L::SETUP_ASR_HINT), &ink))
         .child(featured)
         .child(more)
-        .when(setup.asr_more_open, |this| this.child(grid))
+        .when_some(grid, |this, grid| this.child(grid))
         .child(
             div()
                 .id("setup-asr-options")
