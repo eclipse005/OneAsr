@@ -2158,9 +2158,9 @@ mod tests {
         );
     }
 
-    /// 设置页：分区说明 + 一组取舍的逐项说明 + 一键到说明书。
+    /// 设置页：一键到说明书 + 一组取舍的逐项说明。
     #[gpui_kit::test]
-    fn the_settings_page_explains_its_sections_and_links_to_the_manual(cx: &mut TestAppContext) {
+    fn the_settings_page_links_its_sections_and_explains_every_choice(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
 
         let app = fresh_app(cx);
@@ -2211,6 +2211,64 @@ mod tests {
             window.find("manual-block-output");
         })
         .expect("说明书渲染");
+    }
+
+    /// 标题下面不挂解释：分区头和它下面那一摞之间只留一行的空当。
+    ///
+    /// 用户判定过「标题下面那句」没用：字段就摆在下面，重复一遍是噪音。
+    /// 用几何量住它——标题行底边到内容顶边的间距超过一行的量，就说明那句话回来了。
+    #[gpui_kit::test]
+    fn section_titles_carry_no_subtitle_line(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Settings;
+                cx.notify();
+            });
+        });
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            for part in crate::ui::manual::ManualSection::SETTINGS {
+                let head = window
+                    .find(format!("settings-block-{}-title", part.id()))
+                    .bounds();
+                let body = window
+                    .find(format!("settings-block-{}-panel", part.id()))
+                    .bounds();
+                let gap = f32::from(body.origin.y)
+                    - (f32::from(head.origin.y) + f32::from(head.size.height));
+                assert!(
+                    gap <= 20.0,
+                    "{} 的标题下面又挂了一句解释（间距 {gap} 像素）",
+                    part.id()
+                );
+            }
+        })
+        .expect("渲染设置页");
+
+        // 说明书里也一样：分区名下面直接就是那张表。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.open_manual(crate::ui::manual::ManualTab::Settings, cx);
+            });
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let head = window.find("manual-block-general-title").bounds();
+            let table = window.find("manual-block-general-table").bounds();
+            let gap = f32::from(table.origin.y)
+                - (f32::from(head.origin.y) + f32::from(head.size.height));
+            assert!(
+                gap <= 20.0,
+                "说明书的分区名下面又挂了一句解释（间距 {gap} 像素）"
+            );
+        })
+        .expect("渲染说明书");
     }
 
     /// 说明书按分区列参数：点分区切换到对应的那一节。

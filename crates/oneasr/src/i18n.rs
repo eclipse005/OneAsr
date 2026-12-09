@@ -344,15 +344,7 @@ pub mod L {
     pub const S_TAB_MODELS: Str = Str::new("模型", "Models");
     pub const S_TAB_SYSTEM: Str = Str::new("系统", "System");
 
-    pub const S_GENERAL_DESC: Str = Str::new(
-        "只改这台机器上怎么看、听什么，不动转写结果",
-        "Only how this machine looks and sounds; the transcript is unaffected",
-    );
     pub const S_TAB_ENGINE: Str = Str::new("推理引擎", "Inference");
-    pub const S_ENGINE_DESC: Str = Str::new(
-        "这一节决定转写怎么跑：认哪种语言、用什么后端、一次喂多少",
-        "How transcription runs: which language, which backend, how much at once",
-    );
     pub const S_UI_LANG: Str = Str::new("界面语言", "Interface language");
     pub const S_THEME: Str = Str::new("主题风格", "Theme");
     pub const THEME_CELADON: Str = Str::new("青瓷", "Celadon");
@@ -370,10 +362,6 @@ pub mod L {
     pub const S_MOTION_ON: Str = Str::new("开", "On");
     pub const S_MOTION_OFF: Str = Str::new("关", "Off");
 
-    pub const S_OUTPUT_DESC: Str = Str::new(
-        "这一节决定结果长什么样、放在哪里",
-        "What the results look like and where they land",
-    );
     pub const S_ALONGSIDE: Str = Str::new("保存到源文件旁边", "Save next to the source file");
     pub const S_OUTPUT_DIR: Str = Str::new("输出目录", "Output folder");
     pub const S_FORMATS: Str = Str::new("输出格式", "Formats");
@@ -547,10 +535,6 @@ pub mod L {
     pub const ADD_FILE_TITLE: Str = Str::new("添加音视频或文稿", "Add media or script");
     pub const ADD_FILE_FILTER: Str = Str::new("音视频 / TXT / SRT", "Media / TXT / SRT");
 
-    pub const S_MODELS_DESC: Str = Str::new(
-        "模型页上的那些：目录、状态与下载",
-        "What the models page holds: folders, state and downloads",
-    );
     pub const S_ASR_MODEL: Str = Str::new("转写模型", "Recognition model");
     pub const S_ASR_DIR: Str = Str::new("转写模型目录", "Recognition folder");
     pub const S_ALIGN_MODEL: Str = Str::new("时间轴模型", "Aligner model");
@@ -569,10 +553,6 @@ pub mod L {
 
     pub const S_LANG_FALLBACK: Str = Str::new("中文普通话", "Chinese Mandarin");
 
-    pub const S_SYSTEM_DESC: Str = Str::new(
-        "版本、配置与日志：出问题时先看这里",
-        "Version, config and logs — the first place to look when something breaks",
-    );
     pub const S_CONFIG_FILE: Str = Str::new("配置文件", "Config file");
     pub const S_COPY_PATH: Str = Str::new("复制路径", "Copy path");
     pub const S_RESET: Str = Str::new("恢复默认", "Restore defaults");

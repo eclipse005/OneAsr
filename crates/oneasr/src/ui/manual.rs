@@ -136,17 +136,6 @@ impl ManualSection {
             Self::Models => L::S_TAB_MODELS,
         }
     }
-
-    /// 分区说明：设置页顶头那一句，也是说明书里这一节的引子——同一串字。
-    pub fn desc(self) -> Str {
-        match self {
-            Self::General => L::S_GENERAL_DESC,
-            Self::Engine => L::S_ENGINE_DESC,
-            Self::Output => L::S_OUTPUT_DESC,
-            Self::System => L::S_SYSTEM_DESC,
-            Self::Models => L::S_MODELS_DESC,
-        }
-    }
 }
 
 /// 说明书里的一节：一个分区 + 它那几行参数。
@@ -631,6 +620,10 @@ fn section_chips(
 
 fn section_block(block: &FieldBlock, wide: bool, ink: &Ink) -> AnyElement {
     let mut table = div()
+        .id(ElementId::Name(
+            format!("manual-block-{}-table", block.section.id()).into(),
+        ))
+        .test_support()
         .w_full()
         .flex()
         .flex_col()
@@ -652,24 +645,14 @@ fn section_block(block: &FieldBlock, wide: bool, ink: &Ink) -> AnyElement {
         .child(
             div().flex().flex_col().gap(px(space::S1)).child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(space::S1))
-                    .child(
-                        div()
-                            .text_size(px(fs::SECTION))
-                            .font_weight(FontWeight(600.0))
-                            .text_color(ink.fg)
-                            .child(t(block.section.title())),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(PROSE_MAX_W))
-                            .text_size(px(fs::META))
-                            .line_height(crate::design::line_meta())
-                            .text_color(ink.muted)
-                            .child(t(block.section.desc())),
-                    ),
+                    .id(ElementId::Name(
+                        format!("manual-block-{}-title", block.section.id()).into(),
+                    ))
+                    .test_support()
+                    .text_size(px(fs::SECTION))
+                    .font_weight(FontWeight(600.0))
+                    .text_color(ink.fg)
+                    .child(t(block.section.title())),
             ),
         )
         .child(table)

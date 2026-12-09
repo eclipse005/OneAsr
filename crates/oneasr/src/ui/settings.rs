@@ -528,10 +528,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     crate::ui::page_scroll("settings-scroll", &app.settings_scroll, width, body)
 }
 
-/// 一个设置分区：标题 + 分区说明 + 「看说明」入口 + 内容。
+/// 一个设置分区：标题 + 「看说明」入口 + 内容。
 ///
-/// 分区说明说的是「这一节决定什么」，不是「这一节有哪些字段」——
-/// 字段清单在下面一列一列摆着，重复一遍只会变成噪音。
+/// 标题下面不挂解释：字段就摆在下面，再补一句「这一节决定什么」只是噪音。
 /// 「看说明」一键到说明书里同名的那一节（概念、流程、默认值都在那边）。
 fn section<T: IntoElement>(
     ink: &Ink,
@@ -540,7 +539,6 @@ fn section<T: IntoElement>(
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let title = t(part.title());
-    let desc = t(part.desc());
     let id = part.id();
     div()
         .id(ElementId::Name(format!("settings-block-{id}").into()))
@@ -555,42 +553,41 @@ fn section<T: IntoElement>(
         .border_color(ink.border)
         .rounded(px(radius::CARD))
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(space::S1))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(space::S2))
-                        .child(
-                            div()
-                                .text_size(px(fs::CARD_TITLE))
-                                .font_weight(FontWeight(600.0))
-                                .text_color(ink.fg)
-                                .child(title),
-                        )
-                        .child(
-                            btn::ghost(ElementId::Name(format!("settings-manual-{id}").into()))
-                                .small()
-                                .icon(IconName::CircleQuestionMark)
-                                .accessibility_label(t(L::S_SECTION_MANUAL))
-                                .tooltip(t(L::S_SECTION_MANUAL))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.open_manual_section(part, cx);
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.muted)
-                        .child(desc),
-                ),
+            div().flex().flex_col().gap(px(space::S1)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(space::S2))
+                    .child(
+                        div()
+                            .id(ElementId::Name(format!("settings-block-{id}-title").into()))
+                            .test_support()
+                            .text_size(px(fs::CARD_TITLE))
+                            .font_weight(FontWeight(600.0))
+                            .text_color(ink.fg)
+                            .child(title),
+                    )
+                    .child(
+                        btn::ghost(ElementId::Name(format!("settings-manual-{id}").into()))
+                            .small()
+                            .icon(IconName::CircleQuestionMark)
+                            .accessibility_label(t(L::S_SECTION_MANUAL))
+                            .tooltip(t(L::S_SECTION_MANUAL))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.open_manual_section(part, cx);
+                            })),
+                    ),
+            ),
         )
-        .child(div().mt(px(space::S3)).min_w_0().child(panel))
+        .child(
+            div()
+                .id(ElementId::Name(format!("settings-block-{id}-panel").into()))
+                .test_support()
+                .mt(px(space::S3))
+                .min_w_0()
+                .child(panel),
+        )
         .into_any_element()
 }
 
