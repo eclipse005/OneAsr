@@ -2056,6 +2056,11 @@ mod tests {
 
             let mut s: Settings =
                 serde_json::from_str(r#"{"language":"zh"}"#).expect("legacy config parses");
+            // 先把对齐器钉死再 normalize：不钉的话 normalize 会去问「本机装了哪些
+            // 对齐器」（只装了 CTC 时默认就变成 CTC），期望值会随机器变——那是断
+            // 环境，不是断规则。默认该怎么选归 decide_default_aligner 那条纯函数
+            // 用例管，它不吃环境。
+            s.aligner_model = ModelId::QwenAlignUltra.as_str().into();
             s.aligner_model_dir = dir.clone();
             s.normalize();
 
@@ -2403,6 +2408,8 @@ mod tests {
             serde_json::from_str(r#"{"language":"zh","fluid_native_timestamps":false}"#)
                 .expect("legacy config parses");
         assert_eq!(parsed.legacy_native_timestamps, Some(false));
+        // 同上：钉死对齐器，别让「本机装了哪些模型」进到断言里。
+        parsed.aligner_model = ModelId::QwenAlignUltra.as_str().into();
         parsed.normalize();
         assert!(parsed.legacy_native_timestamps.is_none(), "播种完就清掉");
         assert_eq!(
@@ -2414,6 +2421,7 @@ mod tests {
         // 旧配置没有这个字段时按「开」处理。
         let mut plain: Settings =
             serde_json::from_str(r#"{"language":"zh"}"#).expect("legacy config parses");
+        plain.aligner_model = ModelId::QwenAlignUltra.as_str().into();
         plain.normalize();
         assert_eq!(
             plain.asr_timing_of(ModelId::FluidSpeechPro),
