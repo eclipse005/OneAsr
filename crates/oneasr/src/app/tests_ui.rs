@@ -2153,6 +2153,151 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_dirty_state_is_one_clickable_chip_in_the_status_bar(cx: &mut TestAppContext) {
+        use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+        use gpui_kit::{MouseButton, point, px};
+        use oneasr_core::i18n::UiLang;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                // 先清掉启动提示，这一例只测「有未保存改动」时的底栏。
+                app.notice = None;
+                app.update_settings(cx, |s| s.sound = !s.sound);
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+        assert!(
+            cx.update(|cx| app.read(cx).settings_dirty()),
+            "前提：设置必须处于未保存状态（脏提示文本：{:?}）",
+            cx.update(|cx| app.read(cx).dirty_hint_text(UiLang::Zh))
+        );
+
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .expect("render status bar");
+        let texts = cx
+            .update_window(handle, |_, window, _| {
+                window
+                    .within("status-right")
+                    .elements()
+                    .into_iter()
+                    .filter_map(|element| {
+                        element
+                            .label()
+                            .map(str::to_owned)
+                            .or_else(|| element.value().map(str::to_owned))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .expect("read status bar labels");
+        assert!(
+            cx.update_window(handle, |_, window, _| window
+                .try_find("status-unsaved")
+                .is_some())
+                .expect("read status bar"),
+            "有未保存的改动时，右下角必须出现那颗可点的提示胶囊（底栏内容：{texts:?}）"
+        );
+        assert!(
+            cx.update_window(handle, |_, window, _| window
+                .try_find("status-dirty")
+                .is_none())
+                .expect("read status bar"),
+            "不能再单独摆一个脏状态胶囊：提示位只留一个"
+        );
+        let label = cx
+            .update_window(handle, |_, window, _| {
+                window.find("status-unsaved").label().map(str::to_owned)
+            })
+            .expect("read the unsaved chip");
+        assert_eq!(
+            label.as_deref(),
+            Some(
+                format!(
+                    "{} · {}",
+                    crate::i18n::dirty_settings_in(UiLang::Zh),
+                    crate::i18n::t(crate::i18n::L::DIRTY_GO_SAVE)
+                )
+                .as_str()
+            ),
+            "胶囊要同时说清是什么事和点了能去哪儿"
+        );
+
+        cx.update_window(handle, |_, window, cx| {
+            let bounds = window.find("status-unsaved-go").bounds();
+            let at = point(bounds.origin.x + px(8.0), bounds.origin.y + px(8.0));
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        })
+        .expect("click the unsaved prompt");
+        assert_eq!(
+            cx.update(|cx| app.read(cx).screen),
+            crate::ui::Screen::Settings,
+            "点「去处理」必须跳到设置页"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_blocked_action_replaces_the_dirty_line_instead_of_standing_next_to_it(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                // 改了设置没保存，又去动模型选项——两件事说的是同一件事。
+                app.update_settings(cx, |s| s.sound = !s.sound);
+                let fx = app
+                    .settings
+                    .set_default_model(oneasr_core::ModelId::FluidSpeechPro);
+                app.apply_effects(fx, cx);
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+        let texts = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .within("status-right")
+                    .elements()
+                    .into_iter()
+                    .filter_map(|element| {
+                        element
+                            .label()
+                            .map(str::to_owned)
+                            .or_else(|| element.value().map(str::to_owned))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .expect("read status bar labels");
+
+        let save_first = crate::i18n::t(crate::i18n::L::SAVE_FIRST);
+        assert!(
+            texts.iter().any(|text| text.contains(save_first)),
+            "被未保存挡住时，右下角必须说清要先保存：{texts:?}"
+        );
+        let dirty_hint = crate::i18n::dirty_settings_in(oneasr_core::i18n::UiLang::Zh);
+        assert!(
+            !texts.iter().any(|text| text.contains(dirty_hint.as_str())),
+            "同一件事只能出现一处，不能再并排出现底栏那条：{texts:?}"
+        );
+        assert!(
+            cx.update_window(handle, |_, window, _| window
+                .try_find("status-unsaved")
+                .is_some())
+                .expect("read status bar"),
+            "这条提示也必须长成那颗可点的胶囊，而不是一条光秃秃的文字"
+        );
+    }
+
+    #[gpui_kit::test]
     fn status_bar_notice_fades_out_instead_of_vanishing(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
 

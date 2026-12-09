@@ -176,10 +176,7 @@ impl OneAsrApp {
             && self.settings.current().selected_asr_id() != target
         {
             if self.settings.is_dirty() {
-                self.apply_effects(
-                    AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST))),
-                    cx,
-                );
+                self.apply_effects(AppEffects::notice(Notice::save_first()), cx);
                 return;
             }
             self.downloads.set_preview_quant(base, int8);
@@ -264,10 +261,7 @@ impl OneAsrApp {
             return;
         }
         if self.settings.is_dirty() {
-            self.apply_effects(
-                AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST))),
-                cx,
-            );
+            self.apply_effects(AppEffects::notice(Notice::save_first()), cx);
             return;
         }
         self.pick_dir(DirTarget::Model(id), cx);

@@ -213,7 +213,7 @@ impl SettingsState {
         let per_model = matches!(target, DirTarget::Model(_));
         if per_model {
             if self.dirty {
-                return AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST)));
+                return AppEffects::notice(Notice::save_first());
             }
             let backup = self.current.clone();
             apply_dir_pick(&mut self.current, target, path);
@@ -239,7 +239,7 @@ impl SettingsState {
 
     pub(crate) fn reset_model_dir(&mut self, id: ModelId) -> AppEffects {
         if self.dirty {
-            return AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST)));
+            return AppEffects::notice(Notice::save_first());
         }
         let backup = self.current.clone();
         self.current.reset_model_dir(id);
@@ -265,7 +265,7 @@ impl SettingsState {
             return AppEffects::default();
         }
         if self.dirty {
-            return AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST)));
+            return AppEffects::notice(Notice::save_first());
         }
         let backup = self.current.clone();
         // 一个模型可以同时是 ASR 和对齐器：两个位置都设成它。
@@ -307,7 +307,7 @@ impl SettingsState {
         timing: oneasr_core::settings::AsrTiming,
     ) -> AppEffects {
         if self.dirty {
-            return AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST)));
+            return AppEffects::notice(Notice::save_first());
         }
         if self.current.asr_timing_of(id) == timing {
             return AppEffects::default();
@@ -338,7 +338,7 @@ impl SettingsState {
 
     pub(crate) fn set_clean_mode(&mut self, on: bool) -> AppEffects {
         if self.dirty {
-            return AppEffects::notice(Notice::warn(crate::i18n::t(L::MODELS_SAVE_FIRST)));
+            return AppEffects::notice(Notice::save_first());
         }
         if self.current.clean_mode == on {
             return AppEffects::default();

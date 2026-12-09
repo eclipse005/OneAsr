@@ -29,7 +29,7 @@ fn screen_icon(screen: Screen) -> IconName {
         Screen::Guide => IconName::Compass,
     }
 }
-use crate::app::{Notice, NoticeKind, OneAsrApp, UndoKind};
+use crate::app::{Notice, NoticeAction, NoticeKind, OneAsrApp, UndoKind};
 use crate::ui::Screen;
 
 pub const APP_VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
@@ -437,11 +437,21 @@ pub fn status_bar(
     let lang = app.ui_lang();
     let dirty = app.dirty_hint_text(lang);
 
+    // 提示位只放一条：撤销 > 通知 > 未保存。
+    // 「被未保存挡住」的通知与底栏的未保存提示说的是同一件事，所以它们共用同一个
+    // 位置、同一个外观、同一个跳转入口——不再并排出现两遍。
+    // 别的通知（下载进度、模型缺失……）说的是另一件事，照旧与未保存提示并存。
+    let unsaved_notice = app
+        .notice
+        .as_ref()
+        .filter(|notice| notice.action == Some(NoticeAction::GoUnsaved));
     let message = if let Some(state) = undo {
         Some(StatusMessage {
             tone: ink.warn,
             icon: None,
             undo: true,
+            go_unsaved: false,
+            anim: "status-undo".to_owned(),
             text: match state.kind {
                 UndoKind::Clear => crate::i18n::cleared_undo_in(lang, state.removed),
                 UndoKind::Remove => L::ROW_REMOVED.get(lang).to_owned(),
@@ -464,6 +474,8 @@ pub fn status_bar(
                 NoticeKind::Info => None,
             },
             undo: false,
+            go_unsaved: notice.action == Some(NoticeAction::GoUnsaved),
+            anim: notice_anim_id(notice),
         })
     };
 
@@ -482,16 +494,40 @@ pub fn status_bar(
         window.request_animation_frame();
     }
 
-    let dirty_slot: Option<AnyElement> = dirty.map(|hint| dirty_pill(hint, lang, &ink, cx));
-
-    let idle = shown.is_none();
     let text = match &shown {
         Some(message) => message.text.clone(),
         None if app.tasks().is_empty() => String::new(),
         None => app.queue_summary(),
     };
 
+    // 未保存提示：被未保存挡住的那条通知自己就长成这颗胶囊，此时不再另摆一条。
+    let unsaved_slot: Option<AnyElement> = dirty
+        .filter(|_| unsaved_notice.is_none())
+        .map(|hint| unsaved_pill(hint, lang, &ink, cx));
+
     let message_slot: AnyElement = match &shown {
+        Some(message) if message.go_unsaved => {
+            // 未保存提示：它自己就是入口——点「去处理」跳到该保存的地方。
+            let row = div()
+                .id("status-message")
+                .test_support()
+                .min_w_0()
+                .role(Role::Status)
+                .aria_label(message.text.clone())
+                .accessibility_id("status-bar")
+                .child(unsaved_pill(message.text.clone(), lang, &ink, cx));
+            if exiting {
+                row.opacity(opacity).into_any_element()
+            } else {
+                let (anim_id, duration) = status_anim_spec(message);
+                row.with_animation(
+                    ElementId::Name(anim_id.into()),
+                    crate::design::motion::enter(duration),
+                    |this, p| this.opacity(p),
+                )
+                .into_any_element()
+            }
+        }
         Some(message) => {
             let row = status_message_row(message, exiting, lang, &ink, cx)
                 .id("status-message")
@@ -503,7 +539,7 @@ pub fn status_bar(
             if exiting {
                 row.opacity(opacity).into_any_element()
             } else {
-                let (anim_id, duration) = status_anim_spec(undo.is_some(), app.notice.as_ref());
+                let (anim_id, duration) = status_anim_spec(message);
                 row.with_animation(
                     ElementId::Name(anim_id.into()),
                     crate::design::motion::enter(duration),
@@ -532,7 +568,8 @@ pub fn status_bar(
             .into_any_element(),
     };
 
-    let message_slot = if idle && dirty_slot.is_some() {
+    // 只有未保存提示、没有别的消息时，右侧就放那颗胶囊，别再挤一句队列汇总。
+    let message_slot = if shown.is_none() && unsaved_slot.is_some() {
         div().into_any_element()
     } else {
         div()
@@ -554,12 +591,14 @@ pub fn status_bar(
             .justify_end()
             .gap(px(space::S3))
             .min_w_0()
-            .children(dirty_slot)
+            .children(unsaved_slot)
             .child(message_slot),
     )
 }
 
-fn dirty_pill(
+/// 未保存提示：它自己就是入口——点「去处理」跳到该保存的地方。
+/// 底栏的未保存状态与「被未保存挡住」的通知共用这一颗胶囊，不再并排出现两遍。
+fn unsaved_pill(
     hint: String,
     lang: oneasr_core::i18n::UiLang,
     ink: &Ink,
@@ -567,9 +606,10 @@ fn dirty_pill(
 ) -> AnyElement {
     let label = L::DIRTY_GO_SAVE.get(lang);
     div()
-        .id("status-dirty")
+        .id("status-unsaved")
         .test_support()
         .flex_shrink_0()
+        .max_w(px(340.0))
         .flex()
         .items_center()
         .gap(px(space::S1))
@@ -593,7 +633,7 @@ fn dirty_pill(
                 .child(hint),
         )
         .child(
-            btn::ghost("status-dirty-go")
+            btn::ghost("status-unsaved-go")
                 .xsmall()
                 .label(label)
                 .accessibility_label(label)
@@ -612,6 +652,10 @@ struct StatusMessage {
     tone: Hsla,
     icon: Option<IconName>,
     undo: bool,
+    /// 这条提示是不是「有未保存的改动」那一类：是就长成可跳转的胶囊。
+    go_unsaved: bool,
+    /// 动画身份：同一条提示换一个身份才重新播入场动画。
+    anim: String,
 }
 
 fn status_message_row(
@@ -664,18 +708,19 @@ fn status_message_row(
     row
 }
 
-fn status_anim_spec(undo: bool, notice: Option<&Notice>) -> (String, std::time::Duration) {
-    if undo {
+fn status_anim_spec(message: &StatusMessage) -> (String, std::time::Duration) {
+    if message.undo {
         return ("status-undo".to_owned(), crate::design::motion::DUR_POPOVER);
     }
-    let id = match notice {
-        Some(n) if n.channel.is_some() => {
-            format!("status-channel-{}", n.channel.unwrap_or_default())
-        }
-        Some(n) => format!("status-notice-{:?}", n.at),
-        None => "status-idle".to_owned(),
-    };
-    (id, crate::design::motion::DUR_MICRO)
+    (message.anim.clone(), crate::design::motion::DUR_MICRO)
+}
+
+/// 通知的动画身份：同一条渠道的连续通知共用一个身份，滚动更新不重播动画。
+fn notice_anim_id(notice: &Notice) -> String {
+    match notice.channel {
+        Some(channel) => format!("status-channel-{channel}"),
+        None => format!("status-notice-{:?}", notice.at),
+    }
 }
 
 pub(crate) fn engines(
@@ -979,7 +1024,7 @@ fn engine_row(
 
 #[cfg(test)]
 mod tests {
-    use super::{nav_anim_spec, nav_pill_rect, status_anim_spec};
+    use super::{nav_anim_spec, nav_pill_rect, notice_anim_id};
     use crate::app::Notice;
 
     #[test]
@@ -1024,15 +1069,15 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_micros(2_000));
         let b = Notice::live("download", "Fluid Speech Pro · 59%");
 
-        let (id_a, _) = status_anim_spec(false, Some(&a));
-        let (id_b, _) = status_anim_spec(false, Some(&b));
+        let id_a = notice_anim_id(&a);
+        let id_b = notice_anim_id(&b);
         assert_eq!(
             id_a, id_b,
             "同一频道的下载进度更新必须复用稳定动画 ID，否则每次百分比跳动都会闪烁"
         );
 
         let done = Notice::ok("Fluid Speech Pro 下载完成");
-        let (id_done, _) = status_anim_spec(false, Some(&done));
+        let id_done = notice_anim_id(&done);
         assert_ne!(id_done, id_a, "下载完成后的新通知应当有独立动画 ID");
     }
 

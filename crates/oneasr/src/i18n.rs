@@ -446,10 +446,7 @@ pub mod L {
     pub const MODELS_ACT_CANCEL: Str = Str::new("取消", "Cancel");
     pub const MODELS_ACT_SET_DEFAULT: Str = Str::new("设为默认", "Set as default");
     pub const MODELS_ACT_OPEN_DIR: Str = Str::new("打开文件夹", "Open folder");
-    pub const MODELS_SAVE_FIRST: Str = Str::new(
-        "设置里还有未保存的改动，先保存再调整模型选项",
-        "Save your pending settings changes before changing model options",
-    );
+    pub const SAVE_FIRST: Str = Str::new("先保存设置再继续", "Save settings before continuing");
     pub const MODELS_ACT_PICK_DIR: Str = Str::new("选择目录…", "Choose folder…");
     pub const MODELS_ACT_RESET_DIR: Str = Str::new("恢复默认目录", "Reset to default folder");
     pub const MODELS_ACT_MORE: Str = Str::new("模型目录操作", "Model folder actions");
@@ -586,7 +583,7 @@ pub mod L {
     pub const DIRTY_HOTWORDS: Str = Str::new("热词有未保存的改动", "Hotwords have unsaved changes");
     pub const DIRTY_SCRIPT: Str = Str::new("文稿有未保存的改动", "Script has unsaved changes");
     pub const DIRTY_SCRIPT_OF: Str = Str::new("的文稿", "'s script");
-    pub const DIRTY_GO_SAVE: Str = Str::new("去处理未保存的改动", "Review unsaved");
+    pub const DIRTY_GO_SAVE: Str = Str::new("去处理", "Review");
     pub const SAVE_SHORTCUT: Str = Str::new("保存（Ctrl+S）", "Save (Ctrl+S)");
     pub const SAVED_ALL: Str = Str::new("已保存", "Saved");
     pub const QUIT_UNSAVED_TITLE: Str =

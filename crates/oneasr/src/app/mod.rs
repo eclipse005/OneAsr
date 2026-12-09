@@ -45,6 +45,13 @@ pub(crate) enum NoticeKind {
     Error,
 }
 
+/// 通知自带的跳转动作：提示不只是说说，它还能把人带到该去的地方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoticeAction {
+    /// 跳到还有未保存改动的那一处（设置 / 热词 / 文稿）。
+    GoUnsaved,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Notice {
     pub(crate) kind: NoticeKind,
@@ -53,6 +60,7 @@ pub(crate) struct Notice {
     sticky: bool,
     pub(crate) channel: Option<&'static str>,
     pub(crate) detail: Option<String>,
+    pub(crate) action: Option<NoticeAction>,
     reason: Option<String>,
 }
 
@@ -70,6 +78,7 @@ impl Notice {
             sticky,
             channel,
             detail: None,
+            action: None,
             reason: None,
         }
     }
@@ -94,6 +103,21 @@ impl Notice {
         Self::build(NoticeKind::Warn, text, false, None)
     }
 
+    /// 带跳转动作的警告：提示自己就是入口，点了能到该去的地方。
+    pub(crate) fn warn_go_unsaved(text: impl Into<String>) -> Self {
+        let mut notice = Self::build(NoticeKind::Warn, text, false, None);
+        notice.action = Some(NoticeAction::GoUnsaved);
+        notice
+    }
+
+    /// 被未保存的改动挡住时的统一提示。
+    ///
+    /// 底栏的未保存提示与这条通知说的是同一件事，所以它们共用一个位置、
+    /// 一个外观和一个跳转入口——不再并排出现两遍。
+    pub(crate) fn save_first() -> Self {
+        Self::warn_go_unsaved(crate::i18n::t(L::SAVE_FIRST))
+    }
+
     pub(crate) fn error(text: impl Into<String>) -> Self {
         Self::build(NoticeKind::Error, text, false, None)
     }
@@ -112,6 +136,7 @@ impl Notice {
             sticky: false,
             channel: None,
             detail: Some(reason.clone()),
+            action: None,
             reason: Some(reason),
         }
     }
