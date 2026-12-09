@@ -98,6 +98,11 @@ impl OneAsrApp {
         });
     }
 
+    /// 「更多」按钮：其余模型卡展开 / 收起。
+    pub(crate) fn setup_toggle_asr_more(&mut self, cx: &mut Context<Self>) {
+        self.mutate_setup(cx, |s| s.asr_more_open = !s.asr_more_open);
+    }
+
     pub(crate) fn setup_set_variant(&mut self, on: bool, cx: &mut Context<Self>) {
         self.mutate_setup(cx, |s| s.asr_variant = on);
     }

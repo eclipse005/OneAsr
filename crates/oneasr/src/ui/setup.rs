@@ -11,7 +11,6 @@ use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use oneasr_core::i18n::Str;
 use oneasr_core::settings::Settings;
 use oneasr_core::{ModelId, ModelKind};
 
@@ -78,27 +77,37 @@ impl SetupStep {
     pub(crate) fn prev(self) -> Option<Self> {
         self.prev_for(true)
     }
-
-    fn name(self) -> Str {
-        match self {
-            SetupStep::Language => L::SETUP_STEP_NAME_LANGUAGE,
-            SetupStep::Formats => L::SETUP_STEP_NAME_FORMATS,
-            SetupStep::AsrModel => L::SETUP_STEP_NAME_ASR,
-            SetupStep::AlignerModel => L::SETUP_STEP_NAME_ALIGNER,
-            SetupStep::Download => L::SETUP_STEP_NAME_DOWNLOAD,
-            SetupStep::Done => L::SETUP_STEP_NAME_DONE,
-        }
-    }
 }
 
+/// 按用户选的语言推荐转写模型。
+///
+/// 规则只有一条：**这个模型是不是这个语言最该用的那个**。
+///
+/// - 自动识别 → Cohere Transcribe 2.0（14 种语言 + 自动识别，英文精度 5.0）
+/// - 中文 → Qwen3-ASR 0.6B（中文 4.5 分，权重只有 Cohere 的一半；
+///   Cohere 也能转，但同样 4.5 分要下两倍的权重）
+/// - Cohere 覆盖的其余 13 种语言 → Cohere Transcribe 2.0
+/// - **只有 Fluid 能转**的 9 种语言（乌克兰语、斯洛文尼亚语等）→ Fluid Speech Pro：
+///   别的模型根本不支持这些语言，不推荐就等于让用户去挑一个用不了的
+/// - 其余（Qwen3-ASR 覆盖的 30 语里剩下的）→ Qwen3-ASR 0.6B
 pub(crate) fn recommended_asr_for_language(lang: &str) -> ModelId {
-    if oneasr_core::lang::is_auto_language(lang)
-        || oneasr_core::lang::FLUID_LANGUAGE_IDS.contains(&lang)
-    {
-        ModelId::FluidSpeechPro
-    } else {
-        ModelId::Qwen3Asr06B
+    let key = oneasr_core::lang::to_lang_key(lang);
+    if oneasr_core::lang::is_auto_language(&key) {
+        return ModelId::CohereTranscribe2B;
     }
+    if key == "zh" {
+        return ModelId::Qwen3Asr06B;
+    }
+    if ModelId::CohereTranscribe2B.supports_language(&key) {
+        return ModelId::CohereTranscribe2B;
+    }
+    // Fluid 只在「它是唯一能转这个语言的模型」时才被推荐。
+    if ModelId::FluidSpeechPro.supports_language(&key)
+        && !ModelId::Qwen3Asr06B.supports_language(&key)
+    {
+        return ModelId::FluidSpeechPro;
+    }
+    ModelId::Qwen3Asr06B
 }
 
 pub(crate) fn recommended_aligner_for(_asr_base: ModelId, lang: &str) -> ModelId {
@@ -120,6 +129,8 @@ pub(crate) struct SetupState {
     pub(crate) output_json: bool,
     pub(crate) asr_base: ModelId,
     pub(crate) asr_variant: bool,
+    /// 「更多」有没有展开：默认收起，顶部只留一张卡。
+    pub(crate) asr_more_open: bool,
     pub(crate) native_timestamps: bool,
     pub(crate) clean_mode: bool,
     pub(crate) aligner: ModelId,
@@ -139,6 +150,7 @@ impl SetupState {
             output_json: s.output_json,
             asr_base: asr.asr_base(),
             asr_variant: asr.is_variant(),
+            asr_more_open: false,
             native_timestamps: s.uses_native_timestamps(),
             clean_mode: s.clean_mode,
             aligner: s.timeline_aligner(),
@@ -193,8 +205,6 @@ pub(crate) fn render(
     let step = setup.step;
     let step_id = format!("setup-step-{step:?}");
 
-    let eyebrow = t(step.name());
-
     let body = div()
         .flex_1()
         .min_h_0()
@@ -220,12 +230,6 @@ pub(crate) fn render(
                         .flex_col()
                         .items_center()
                         .gap(px(space::S3))
-                        .child(
-                            div()
-                                .text_size(px(fs::META))
-                                .text_color(ink.muted)
-                                .child(eyebrow),
-                        )
                         .child(
                             div()
                                 .with_animation(
@@ -525,14 +529,18 @@ fn done_footer_action(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElemen
         .into_any_element()
 }
 
-fn step_head(title: &'static str, hint: &'static str, ink: &Ink) -> Div {
+fn step_head(title: &'static str, hint: &'static str, ink: &Ink) -> AnyElement {
     div()
+        .id("setup-step-head")
+        .test_support()
         .flex()
         .flex_col()
         .items_center()
         .gap(px(space::S2))
         .child(
             div()
+                .id("setup-step-title")
+                .test_support()
                 .text_size(px(fs::PAGE))
                 .font_weight(FontWeight(650.0))
                 .text_color(ink.fg)
@@ -547,6 +555,7 @@ fn step_head(title: &'static str, hint: &'static str, ink: &Ink) -> Div {
                 .text_color(ink.muted)
                 .child(hint),
         )
+        .into_any_element()
 }
 
 pub(crate) const QUICK_LANGUAGES: [&str; 5] =
@@ -673,20 +682,14 @@ fn language_choice_card(
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let selected = id == current;
-    let caption = if id == oneasr_core::lang::LANG_AUTO {
-        t(L::SETUP_LANG_AUTO_HINT)
-    } else {
-        t(L::SETUP_LANG_QUICK_HINT)
-    };
     div()
         .id(ElementId::Name(format!("setup-lang-{id}").into()))
         .test_support()
         .w(px(228.0))
-        .h(px(86.0))
+        .h(px(60.0))
         .flex()
         .flex_col()
         .justify_center()
-        .gap(px(space::S2))
         .px(px(space::S3))
         .rounded(px(radius::CARD))
         .border_1()
@@ -711,23 +714,30 @@ fn language_choice_card(
                 .child(
                     div()
                         .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(fs::BODY))
-                        .font_weight(FontWeight(if selected { 600.0 } else { 500.0 }))
-                        .text_color(ink.fg)
-                        .child(i18n::source_language_label(id, ui)),
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S2))
+                        // 国旗：一眼认出语种。
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .child(crate::ui::flags::flag_element(id)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(fs::BODY))
+                                .font_weight(FontWeight(if selected { 600.0 } else { 500.0 }))
+                                .text_color(ink.fg)
+                                .child(i18n::source_language_label(id, ui)),
+                        ),
                 )
                 .when(selected, |this| {
                     this.child(Icon::new(IconName::Check).small().text_color(ink.accent))
                 }),
-        )
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.muted)
-                .child(caption),
         )
         .into_any_element()
 }
@@ -788,8 +798,26 @@ fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 }
 
 const ASR_CARD_W: f32 = 404.0;
-const MODEL_CARD_H: f32 = 148.0;
+const MODEL_CARD_H: f32 = 124.0;
+/// 顶部那张卡占满一行（下面网格里两列加起来也是 820）。
+const FEATURED_CARD_W: f32 = 820.0;
 pub(crate) const MODEL_OPTIONS_SLOT_H: f32 = 140.0;
+
+/// 一张 ASR 卡的说明：讲的是它适合什么场景。
+fn asr_card_desc(base: ModelId) -> &'static str {
+    match base {
+        ModelId::Qwen3Asr06B => t(L::SETUP_ASR_06B_DESC),
+        ModelId::Qwen3Asr17B => t(L::SETUP_ASR_17B_DESC),
+        ModelId::FluidSpeechPro => t(L::SETUP_ASR_FLUID_DESC),
+        ModelId::CohereTranscribe2B => t(L::SETUP_ASR_COHERE_DESC),
+        ModelId::SenseVoiceSmall => t(L::SETUP_ASR_SENSEVOICE_DESC),
+        ModelId::Qwen3Asr06BInt8
+        | ModelId::Qwen3Asr17BInt8
+        | ModelId::CohereTranscribeNano
+        | ModelId::QwenAlignUltra
+        | ModelId::OmniAsrCtc300M => t(L::SETUP_ASR_17B_DESC),
+    }
+}
 
 fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
@@ -797,7 +825,42 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         return div().into_any_element();
     };
     let recommended = setup.recommended_asr();
-    let mut cards = div()
+    let selected = setup.asr_base;
+
+    // 顶部那张卡 = 当前选中的模型。刚选完语言时它就是按语言推荐的那一个；
+    // 用户从「更多」里换了模型，顶部也跟着换成他选的那张——推荐与选择
+    // 不再互相打架（以前会出现「上面写着推荐 Fluid、实际选中的是 Cohere」）。
+    let featured = model_choice_card(
+        selected,
+        setup.effective_asr(),
+        true,
+        selected == recommended,
+        app.model_ready(setup.effective_asr()),
+        asr_card_desc(selected),
+        FEATURED_CARD_W,
+        &ink,
+        OneAsrApp::setup_set_asr,
+        cx,
+    );
+
+    // 「更多」按钮：其余模型收在它后面。
+    let more = div().w_full().flex().justify_center().child(
+        btn::secondary("setup-asr-more")
+            .label(t(if setup.asr_more_open {
+                L::SETUP_ASR_LESS
+            } else {
+                L::SETUP_ASR_MORE
+            }))
+            .icon(Icon::new(if setup.asr_more_open {
+                IconName::ChevronUp
+            } else {
+                IconName::ChevronDown
+            }))
+            .aria_expanded(setup.asr_more_open)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.setup_toggle_asr_more(cx))),
+    );
+
+    let mut grid = div()
         .w_full()
         .max_w(px(820.0))
         .flex()
@@ -805,27 +868,17 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .justify_center()
         .gap(px(space::S3));
     for base in ModelId::asr_choices() {
+        if base == selected {
+            continue;
+        }
         let effective = base.with_variant(setup.asr_variant);
-        let selected = setup.asr_base == base;
-        let desc = match base {
-            ModelId::Qwen3Asr06B => t(L::SETUP_ASR_06B_DESC),
-            ModelId::Qwen3Asr17B => t(L::SETUP_ASR_17B_DESC),
-            ModelId::FluidSpeechPro => t(L::SETUP_ASR_FLUID_DESC),
-            ModelId::CohereTranscribe2B => t(L::SETUP_ASR_COHERE_DESC),
-            ModelId::SenseVoiceSmall => t(L::SETUP_ASR_SENSEVOICE_DESC),
-            ModelId::Qwen3Asr06BInt8
-            | ModelId::Qwen3Asr17BInt8
-            | ModelId::CohereTranscribeNano
-            | ModelId::QwenAlignUltra
-            | ModelId::OmniAsrCtc300M => t(L::SETUP_ASR_17B_DESC),
-        };
-        cards = cards.child(model_choice_card(
+        grid = grid.child(model_choice_card(
             base,
             effective,
-            selected,
+            false,
             base == recommended,
             app.model_ready(effective),
-            desc,
+            asr_card_desc(base),
             ASR_CARD_W,
             &ink,
             OneAsrApp::setup_set_asr,
@@ -900,9 +953,13 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .items_center()
         .gap(px(space::S6))
         .child(step_head(t(L::SETUP_ASR_TITLE), t(L::SETUP_ASR_HINT), &ink))
-        .child(cards)
+        .child(featured)
+        .child(more)
+        .when(setup.asr_more_open, |this| this.child(grid))
         .child(
             div()
+                .id("setup-asr-options")
+                .test_support()
                 .w_full()
                 .max_w(px(820.0))
                 .h(px(MODEL_OPTIONS_SLOT_H))
@@ -1242,17 +1299,118 @@ fn model_choice_card(
     let id = ElementId::Name(format!("setup-model-{}", base.as_str()).into());
     let aria = format!("{label} · {size}");
 
-    let pill = |text: &str, selected: bool| {
+    let pill = |text: &str| {
         div()
             .px(px(space::S2))
             .py(px(space::S1))
             .rounded(px(radius::PILL))
-            .bg(if selected { ink.accent } else { ink.hover })
-            .text_color(if selected { ink.on_accent } else { ink.muted })
+            .bg(ink.accent)
+            .text_color(ink.on_accent)
             .text_size(px(fs::META))
             .whitespace_nowrap()
             .child(text.to_owned())
     };
+
+    // 卡头：左边是名字 +「推荐」徽章，右边统一是就绪状态。
+    // 选中的卡不挂「已选择」徽章——选中本来就由边框与底色说清楚了。
+    let head = div()
+        .id(ElementId::Name(
+            format!("setup-model-head-{}", base.as_str()).into(),
+        ))
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(space::S2))
+        .test_support()
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(fs::CARD_TITLE))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(ink.fg)
+                        .child(label),
+                )
+                // 没有徽章的卡留一个看不见的占位：徽章出现时卡头行的高度才不会跳。
+                .child(if recommended {
+                    pill(t(L::SETUP_RECOMMENDED))
+                } else {
+                    pill(" ").invisible()
+                }),
+        )
+        .child(
+            div()
+                .id(ElementId::Name(
+                    format!("setup-model-status-{}", base.as_str()).into(),
+                ))
+                .test_support()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(space::S1))
+                .text_size(px(fs::META))
+                .text_color(if ready { ink.success } else { ink.warn })
+                .child(
+                    Icon::new(if ready {
+                        IconName::CircleCheck
+                    } else {
+                        IconName::Download
+                    })
+                    .xsmall(),
+                )
+                .child(t(if ready {
+                    L::SETUP_READY
+                } else {
+                    L::SETUP_NOT_DOWNLOADED
+                })),
+        );
+
+    // 主体：说明 + 体积 + 精度/速度刻度。
+    let body = div()
+        .w_full()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .justify_between()
+        .gap(px(space::S2))
+        .child(head)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(px(space::S3))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .text_size(px(fs::META))
+                        .line_height(crate::design::line_meta())
+                        .text_color(ink.muted)
+                        .child(desc),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(fs::META))
+                        .text_color(ink.muted)
+                        .font_features(crate::design::tabular())
+                        .child(size),
+                ),
+        )
+        // 精度与速度：与模型页同一套刻度，鼠标停上去看明细。
+        .child(crate::ui::scores::meter(effective, ink, true));
 
     div()
         .id(id)
@@ -1261,7 +1419,6 @@ fn model_choice_card(
         .h(px(MODEL_CARD_H))
         .flex()
         .flex_col()
-        .justify_between()
         .gap(px(space::S2))
         .p(px(space::S4))
         .rounded(px(radius::PANEL))
@@ -1281,77 +1438,7 @@ fn model_choice_card(
                 cx.stop_propagation();
             }
         }))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(space::S2))
-                .child(
-                    div()
-                        .id(ElementId::Name(
-                            format!("setup-model-head-{}", base.as_str()).into(),
-                        ))
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(space::S2))
-                        .test_support()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(fs::CARD_TITLE))
-                                .font_weight(FontWeight(600.0))
-                                .text_color(ink.fg)
-                                .child(label),
-                        )
-                        .child(if selected {
-                            pill(t(L::SETUP_SELECTED), true)
-                        } else if recommended {
-                            pill(t(L::SETUP_RECOMMENDED), false)
-                        } else {
-                            pill(" ", false).invisible()
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.muted)
-                        .font_features(crate::design::tabular())
-                        .child(size),
-                )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .line_height(crate::design::line_meta())
-                        .text_color(ink.muted)
-                        .child(desc),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::S1))
-                .text_size(px(fs::META))
-                .text_color(if ready { ink.success } else { ink.warn })
-                .child(
-                    Icon::new(if ready {
-                        IconName::CircleCheck
-                    } else {
-                        IconName::Download
-                    })
-                    .xsmall(),
-                )
-                .child(t(if ready {
-                    L::SETUP_READY
-                } else {
-                    L::SETUP_NOT_DOWNLOADED
-                })),
-        )
+        .child(body)
         .into_any_element()
 }
 
@@ -1568,15 +1655,42 @@ mod tests {
     }
 
     #[test]
-    fn european_languages_and_auto_recommend_fluid_speech_pro() {
-        for lang in ["en", "fr", "de", "nl", "pl", "uk", "auto"] {
+    fn the_recommendation_follows_the_chosen_language() {
+        // 中文：Qwen3-ASR 0.6B。中文 4.5 分与 Cohere 同档，权重只有它的一半。
+        assert_eq!(
+            super::recommended_asr_for_language("zh"),
+            ModelId::Qwen3Asr06B,
+            "中文应推荐 Qwen3-ASR 0.6B"
+        );
+        // Cohere 覆盖的其余 13 种语言：英文精度 5.0，日韩阿拉伯越南也都在它的 14 语里。
+        for lang in [
+            "en", "ja", "ko", "ar", "de", "el", "es", "fr", "it", "nl", "pl", "pt", "vi",
+        ] {
+            assert_eq!(
+                super::recommended_asr_for_language(lang),
+                ModelId::CohereTranscribe2B,
+                "{lang} 应推荐 Cohere Transcribe 2.0"
+            );
+        }
+        // 自动识别：只有 Cohere 既能自动识别，又给得出英文 5.0。
+        assert_eq!(
+            super::recommended_asr_for_language("auto"),
+            ModelId::CohereTranscribe2B,
+            "自动识别应推荐 Cohere Transcribe 2.0"
+        );
+        // 只有 Fluid 能转的 9 种语言：别的模型不支持，推荐 Fluid 才对。
+        for lang in ["uk", "bg", "hr", "et", "lv", "lt", "mt", "sk", "sl"] {
             assert_eq!(
                 super::recommended_asr_for_language(lang),
                 ModelId::FluidSpeechPro,
-                "{lang} 应推荐 Fluid Speech Pro"
+                "{lang} 只有 Fluid Speech Pro 能转"
             );
         }
-        for lang in ["zh", "yue", "ja", "ko"] {
+        // 其余：Qwen3-ASR 0.6B 兜底（它覆盖 30 语）。
+        for lang in [
+            "yue", "ru", "cs", "sv", "da", "fi", "hu", "ro", "id", "th", "tr", "hi", "ms", "fil",
+            "fa", "mk",
+        ] {
             assert_eq!(
                 super::recommended_asr_for_language(lang),
                 ModelId::Qwen3Asr06B,
@@ -1586,8 +1700,26 @@ mod tests {
     }
 
     #[test]
+    fn the_recommended_model_always_covers_the_chosen_language() {
+        // 推荐错语种是最糟的一种错：用户照着推荐下模型，结果那个模型根本不会这门语言。
+        for language in oneasr_core::lang::ALL_LANGUAGES {
+            let recommended = super::recommended_asr_for_language(language.id);
+            assert!(
+                recommended.supports_language(language.id),
+                "{} 推荐的 {} 不支持这个语言",
+                language.id,
+                recommended.as_str()
+            );
+        }
+        assert!(
+            super::recommended_asr_for_language("auto").supports_language("auto"),
+            "自动识别也要有模型接得住"
+        );
+    }
+
+    #[test]
     fn languages_outside_the_aligner_eleven_recommend_qwen_plus_ctc() {
-        for lang in ["th", "vi", "ar", "id", "hi"] {
+        for lang in ["th", "id", "hi"] {
             assert_eq!(
                 super::recommended_asr_for_language(lang),
                 ModelId::Qwen3Asr06B,

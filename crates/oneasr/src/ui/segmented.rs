@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -14,6 +15,15 @@ use crate::design::{Ink, ink};
 pub(crate) struct SegCell {
     pub x: f32,
     pub w: f32,
+}
+
+/// 分段控件里每个选项前面的图标。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SegIcon {
+    /// 图标集里的图标（跟随系统 → 显示器）。
+    Icon(IconName),
+    /// 语言旗子，按语言 id 取（中文 → CN、English → GB）。
+    Flag(&'static str),
 }
 
 pub(crate) const SEG_INSET: f32 = 2.0;
@@ -55,6 +65,7 @@ pub(crate) fn segmented(
         labels,
         &[],
         marks,
+        &[],
         selected,
         false,
         window,
@@ -70,6 +81,7 @@ pub(crate) fn segmented_with(
     labels: &[&'static str],
     hints: &[&'static str],
     marks: &[bool],
+    icons: &[SegIcon],
     selected: usize,
     full: bool,
     window: &mut Window,
@@ -165,6 +177,17 @@ pub(crate) fn segmented_with(
     let cell_count = labels.len() as isize;
     for (ix, label) in labels.iter().enumerate() {
         let is_selected = ix == selected;
+        // 选项前面的小图标：跟随系统用显示器，中文 / English 用国旗。
+        let seg_icon = match icons.get(ix) {
+            Some(SegIcon::Icon(name)) => Some(
+                Icon::new(*name)
+                    .with_size(Size::Size(px(14.0)))
+                    .text_color(ink.muted)
+                    .into_any_element(),
+            ),
+            Some(SegIcon::Flag(lang)) => Some(crate::ui::flags::flag_element(lang)),
+            None => None,
+        };
         let Some(handle) = focus.get(ix).cloned() else {
             continue;
         };
@@ -240,6 +263,7 @@ pub(crate) fn segmented_with(
                                 }),
                             ))
                         })
+                        .when_some(seg_icon, |this, icon| this.child(icon))
                         .child(*label),
                 ),
         );

@@ -328,10 +328,22 @@ fn lang_option_row(
         .child(
             div()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(label.to_owned()),
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .child(crate::ui::flags::flag_element(lang_id)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(label.to_owned()),
+                ),
         )
         .when(checked, |this| {
             this.child(Icon::new(IconName::Check).xsmall().text_color(ink.accent))

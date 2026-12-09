@@ -1042,7 +1042,6 @@ pub mod L {
     pub const SETUP_BACK: Str = Str::new("返回", "Back");
     pub const SETUP_NEXT: Str = Str::new("下一步", "Next");
     pub const SETUP_RECOMMENDED: Str = Str::new("推荐", "Recommended");
-    pub const SETUP_SELECTED: Str = Str::new("已选择", "Selected");
     pub const SETUP_READY: Str = Str::new("已就绪", "Ready");
     pub const SETUP_NOT_DOWNLOADED: Str = Str::new("未下载", "Not downloaded");
     pub const SETUP_NOT_NEEDED: Str = Str::new("本次无需下载", "Not needed this time");
@@ -1067,15 +1066,10 @@ pub mod L {
     );
     pub const SETUP_LANG_MORE: Str = Str::new("更多语言", "More languages");
     pub const SETUP_LANG_PICK_OTHER: Str = Str::new("选择其他语言…", "Choose another…");
-    pub const SETUP_LANG_AUTO_HINT: Str =
-        Str::new("按音频内容自动判断", "Detect from audio automatically");
-    pub const SETUP_LANG_QUICK_HINT: Str = Str::new("一键选择", "Quick pick");
     pub const SETUP_STEP_NAME_LANGUAGE: Str = Str::new("识别语言", "Language");
     pub const SETUP_STEP_NAME_FORMATS: Str = Str::new("字幕格式", "Output formats");
     pub const SETUP_STEP_NAME_ASR: Str = Str::new("转写模型", "Speech model");
     pub const SETUP_STEP_NAME_ALIGNER: Str = Str::new("时间轴模型", "Alignment model");
-    pub const SETUP_STEP_NAME_DOWNLOAD: Str = Str::new("下载模型", "Download models");
-    pub const SETUP_STEP_NAME_DONE: Str = Str::new("完成", "All set");
     pub const SETUP_PICK_DIR_TIP: Str = Str::new("选择已有目录", "Choose existing folder");
     pub const SETUP_FMT_TITLE: Str = Str::new(
         "需要输出哪些字幕格式？",
@@ -1111,6 +1105,8 @@ pub mod L {
         "决定转写速度、准确度与显存占用，之后随时可在模型页切换。",
         "Balances speed, accuracy, and VRAM. You can switch anytime in Models.",
     );
+    pub const SETUP_ASR_MORE: Str = Str::new("更多模型", "More models");
+    pub const SETUP_ASR_LESS: Str = Str::new("收起", "Less");
     pub const SETUP_ASR_NO_OPTIONS: Str = Str::new(
         "当前模型无需额外配置，直接点击下一步即可",
         "No extra options for this model — click Next to continue",

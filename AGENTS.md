@@ -62,6 +62,13 @@ git 依赖，不要写成谁替代谁。
   **且只在 `backend = auto` 下生效**；显式选 `gpu` 就如实报错，不替用户改主意。
   两个前端都走它——GUI 曾经自己传 provider 绕过了这条回落，结果唯独它没有降级路径。
 - `crates/oneasr/` —— GUI：gpui 界面、任务列表、设置抽屉、耗时弹卡与动画
+- `crates/oneasr/assets/flags/` —— 语言旗子（country-flag-icons，MIT，许可证全文在
+  同目录的 `LICENSE-country-flag-icons.txt`）。`svg/` 是源、`png/` 是产物，由
+  `scripts/export_flags.py` 光栅化（48×32，要装了 resvg-py 的 Python，不进 CI）；
+  数据表在 `crates/oneasr/src/ui/flags.rs`。用 PNG 而不是 SVG：GPUI 的 SVG 只画
+  alpha 蒙版再按文字色染色，带颜色的旗子会被涂成纯色方块。也不用 emoji 国旗：
+  Unicode 2017 年起不再新增区域指示符组合，Windows 的 Segoe UI Emoji 从来不渲染
+  它们，只会退化成 `CN`、`GB` 这样的两位国家代码
 - `crates/oneasr-core/src/i18n.rs` —— 双语机制（`UiLang` / `Str` / `t` / 系统语言探测）
   + 管线自产文案（错误、阶段名、下载进度）的双语表
 - `crates/oneasr/src/i18n.rs` —— GUI 界面标签的双语表（复用 core 机制）

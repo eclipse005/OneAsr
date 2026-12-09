@@ -12,6 +12,7 @@ use crate::i18n::{L, t};
 
 pub mod btn;
 pub mod chrome;
+pub(crate) mod flags;
 pub mod guide;
 mod guide_models;
 pub mod history;

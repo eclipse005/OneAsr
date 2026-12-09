@@ -15,6 +15,7 @@ use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 use crate::ui::btn;
 use crate::ui::manual::ManualSection;
+use crate::ui::segmented::SegIcon;
 
 const SINGLE_COL_MAX: f32 = 760.0;
 
@@ -92,6 +93,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     "ui-lang",
                     ui_lang_labels,
                     ui_lang_hints,
+                    &UI_LANG_ICONS,
                     match s.ui_language.as_str() {
                         "zh" => 1,
                         "en" => 2,
@@ -141,6 +143,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     "motion",
                     motion_labels,
                     motion_hints,
+                    &[],
                     match s.motion.as_str() {
                         MOTION_ON => 1,
                         MOTION_OFF => 2,
@@ -187,6 +190,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     "backend",
                     backend_labels,
                     backend_hints,
+                    &[],
                     match s.backend.as_str() {
                         "gpu" => 1,
                         "cpu" => 2,
@@ -282,6 +286,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         "text-script",
                         han_labels,
                         han_hints,
+                        &[],
                         usize::from(s.text_script == "traditional"),
                         window,
                         cx,
@@ -303,6 +308,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     "preset",
                     segment_labels,
                     segment_hints,
+                    &[],
                     match s.subtitle_length_preset.as_str() {
                         "short" => 0,
                         "loose" => 2,
@@ -872,10 +878,12 @@ fn path_row(
 /// 一组选择的分段控件：每个选项自带一句「选它会怎样」。
 ///
 /// 说明同时进 aria_description（读屏念得到），悬停也有原生 tooltip。
+#[allow(clippy::too_many_arguments)]
 fn seg<const N: usize>(
     id: &'static str,
     labels: [&'static str; N],
     hints: [&'static str; N],
+    icons: &[SegIcon],
     selected: usize,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
@@ -887,6 +895,7 @@ fn seg<const N: usize>(
         &labels,
         &hints,
         &[],
+        icons,
         selected,
         false,
         window,
@@ -894,6 +903,13 @@ fn seg<const N: usize>(
         on_pick,
     )
 }
+
+/// 界面语言这一组每个选项前面的图标：跟随系统是显示器，中文 / English 是国旗。
+const UI_LANG_ICONS: [SegIcon; 3] = [
+    SegIcon::Icon(IconName::Monitor),
+    SegIcon::Flag("zh"),
+    SegIcon::Flag("en"),
+];
 
 /// 界面语言这一组的选项与说明。
 fn ui_lang_choices(lang: UiLang) -> ([&'static str; 3], [&'static str; 3]) {
@@ -1159,7 +1175,12 @@ fn _settings_ty(_: &Settings) {}
 
 #[cfg(test)]
 mod tests {
-    use super::{backend_choices, han_choices, motion_choices, segment_choices, ui_lang_choices};
+    use super::{
+        UI_LANG_ICONS, backend_choices, han_choices, motion_choices, segment_choices,
+        ui_lang_choices,
+    };
+    use crate::ui::segmented::SegIcon;
+    use gpui_kit::assets::IconName;
     use oneasr_core::i18n::UiLang;
 
     /// 一组取舍贴在那一组：每个选项都要有一句「选它会怎样」。
@@ -1187,6 +1208,24 @@ mod tests {
                     assert!(!label.trim().is_empty(), "选项不能是空的");
                     assert!(!hint.trim().is_empty(), "「{label}」必须带一句说明");
                 }
+            }
+        }
+    }
+
+    /// 界面语言这一组的三个选项前面各有一个图标：跟随系统是显示器，
+    /// 中文 / English 是国旗。旗子必须真的取得到——取不到界面上就是空白。
+    #[test]
+    fn the_ui_language_options_lead_with_an_icon() {
+        assert_eq!(UI_LANG_ICONS.len(), 3);
+        assert_eq!(UI_LANG_ICONS[0], SegIcon::Icon(IconName::Monitor));
+        assert_eq!(UI_LANG_ICONS[1], SegIcon::Flag("zh"));
+        assert_eq!(UI_LANG_ICONS[2], SegIcon::Flag("en"));
+        for icon in UI_LANG_ICONS {
+            if let SegIcon::Flag(lang) = icon {
+                assert!(
+                    crate::ui::flags::flag_png(lang).is_some(),
+                    "{lang} 没有旗子"
+                );
             }
         }
     }
