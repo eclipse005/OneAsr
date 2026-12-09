@@ -97,9 +97,13 @@ pub(crate) fn recommended_asr_for_language(lang: &str) -> ModelId {
     if ModelId::CohereTranscribe2B.supports_language(&key) {
         return ModelId::CohereTranscribe2B;
     }
-    // Fluid 只在「它是唯一能转这个语言的模型」时才被推荐。
+    // Fluid 只在「它是唯一能转这个语言的模型」时才被推荐。逐个遍历候选、
+    // 排除它自己再看有没有人支持——目录里加新模型时规则自动跟着对，
+    // 不用回来补一个比较对象（以前只排除 Qwen，一个新模型就能让它漂移）。
     if ModelId::FluidSpeechPro.supports_language(&key)
-        && !ModelId::Qwen3Asr06B.supports_language(&key)
+        && ModelId::asr_choices()
+            .iter()
+            .all(|id| *id == ModelId::FluidSpeechPro || !id.supports_language(&key))
     {
         return ModelId::FluidSpeechPro;
     }
