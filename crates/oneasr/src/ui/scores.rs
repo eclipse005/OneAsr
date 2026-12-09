@@ -15,6 +15,14 @@ const STAR_FILL: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" 
 const STAR: f32 = 12.0;
 const MARKS: usize = 10;
 
+/// 组内间距：标签↔刻度、刻度↔数字。两块本来就属于同一个读数，靠得近。
+const GAUGE_GAP: f32 = space::S2;
+
+/// 组间间距：两个指标之间。必须明显大于组内间距——
+/// 并排时两个指标同在一条基线上，间距不分主次，刻度会被隔壁标签抢走
+/// （「这个刻度太远了，感觉是速度的」就是这么来的）。
+const GROUP_GAP: f32 = space::S6;
+
 pub(crate) struct Rated {
     /// 精度条目，顺序即显示顺序：多语种模型一律**英文在前**——
     /// 卡片上那根「精度」主刻度只显示第一项，按约定主刻度显示英文精度。
@@ -164,10 +172,21 @@ pub(crate) fn meter(id: ModelId, ink: &Ink, side_by_side: bool) -> impl IntoElem
             .test_support()
             .w_full()
             .flex()
-            .when(side_by_side, |this| this.flex_row().gap(px(space::S4)))
+            // 并排：两个指标各占一个紧凑读数簇，组间留 GROUP_GAP；
+            // 纵向：两行叠放，行距用 S1。
+            .when(side_by_side, |this| this.flex_row().gap(px(GROUP_GAP)))
             .when(!side_by_side, |this| this.flex_col().gap(px(space::S1)))
-            .child(ruler_row(accuracy_label, primary, ink, side_by_side))
             .child(ruler_row(
+                id,
+                "primary",
+                accuracy_label,
+                primary,
+                ink,
+                side_by_side,
+            ))
+            .child(ruler_row(
+                id,
+                "speed",
                 t(L::MODELS_SCORE_SPEED),
                 speed,
                 ink,
@@ -206,47 +225,72 @@ pub(crate) fn star_block(id: ModelId, ink: &Ink) -> Div {
     block.child(star_line(t(L::MODELS_SCORE_SPEED), score.speed, None, ink))
 }
 
-fn ruler_row(label: &str, tenths: u8, ink: &Ink, share: bool) -> Div {
+/// 一行评分：标签 + 刻度 + 数字。
+///
+/// 两种摆法，看这一行是不是和另一个指标同处一条基线：
+/// - 并排（`share`）：标签紧挨刻度、刻度紧挨数字，挤成一个紧凑读数簇。
+///   同一行上还有隔壁那个指标的标签，刻度必须离自己的标签最近，
+///   否则归属会被抢走——「这个刻度太远了，感觉是速度的」就是这么来的。
+/// - 纵向：这一行是表格行——标签列固定在最左，刻度与数字贴在行尾，
+///   数值在整张卡上对齐成一条脊（重复行要守同一组列位）。
+fn ruler_row(model: ModelId, slot: &str, label: &str, tenths: u8, ink: &Ink, share: bool) -> Div {
     let lit = lit_marks(tenths);
-    div()
-        .when(share, |this| this.flex_1().min_w_0())
-        .when(!share, |this| this.w_full())
+    let gauge = div()
+        .id(ElementId::Name(
+            format!("models-meter-{}-{slot}-gauge", model.as_str()).into(),
+        ))
+        .test_support()
+        .flex_shrink_0()
         .flex()
-        .items_center()
-        .gap(px(space::S2))
-        .child(
+        .items_end()
+        .gap(px(2.0))
+        .children((0..MARKS).map(|i| {
             div()
-                .w(px(72.0))
-                .flex_shrink_0()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(label.to_owned()),
-        )
-        .child(div().flex_1())
-        .child(
-            div()
-                .flex()
-                .items_end()
-                .gap(px(2.0))
-                .children((0..MARKS).map(|i| {
-                    div()
-                        .w(px(2.0))
-                        .h(px(10.0))
-                        .rounded(px(1.0))
-                        .bg(if i < lit { ink.fg } else { ink.border })
-                })),
-        )
-        .child(
-            div()
-                .w(px(28.0))
-                .flex_shrink_0()
-                .flex()
-                .justify_end()
-                .text_size(px(fs::META))
-                .text_color(ink.fg)
-                .font_features(crate::design::tabular())
-                .child(score_tenths(tenths)),
-        )
+                .w(px(2.0))
+                .h(px(10.0))
+                .rounded(px(1.0))
+                .bg(if i < lit { ink.fg } else { ink.border })
+        }));
+    let value = div()
+        .id(ElementId::Name(
+            format!("models-meter-{}-{slot}-value", model.as_str()).into(),
+        ))
+        .test_support()
+        .w(px(28.0))
+        .flex_shrink_0()
+        .flex()
+        .justify_end()
+        .text_size(px(fs::META))
+        .text_color(ink.fg)
+        .font_features(crate::design::tabular())
+        .child(score_tenths(tenths));
+    let name = div()
+        .id(ElementId::Name(
+            format!("models-meter-{}-{slot}-label", model.as_str()).into(),
+        ))
+        .test_support()
+        .text_size(px(fs::META))
+        .text_color(ink.faint)
+        .child(label.to_owned());
+    if share {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(GAUGE_GAP))
+            .child(name.flex_shrink_0())
+            .child(gauge)
+            .child(value)
+    } else {
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(GAUGE_GAP))
+            .child(name.w(px(72.0)).flex_shrink_0())
+            .child(div().flex_1())
+            .child(gauge)
+            .child(value)
+    }
 }
 
 fn star_line(label: &str, tenths: u8, note: Option<&str>, ink: &Ink) -> Div {

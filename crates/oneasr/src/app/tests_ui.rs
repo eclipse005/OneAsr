@@ -2091,6 +2091,74 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_side_by_side_ruler_stays_next_to_its_own_label(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.open_models(cx);
+            });
+        });
+
+        // 时间轴模型那两条横条上，两个指标并排：刻度必须紧挨自己的标签，
+        // 而且离隔壁那个「速度」标签更远——不然归属就被抢走
+        // （「这个刻度太远了，感觉是速度的」）。
+        let (primary, speed) = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                (
+                    (
+                        window
+                            .find("models-meter-Qwen3-ForcedAligner-Ultra-primary-label")
+                            .bounds(),
+                        window
+                            .find("models-meter-Qwen3-ForcedAligner-Ultra-primary-gauge")
+                            .bounds(),
+                        window
+                            .find("models-meter-Qwen3-ForcedAligner-Ultra-primary-value")
+                            .bounds(),
+                    ),
+                    (
+                        window
+                            .find("models-meter-Qwen3-ForcedAligner-Ultra-speed-label")
+                            .bounds(),
+                        window
+                            .find("models-meter-Qwen3-ForcedAligner-Ultra-speed-gauge")
+                            .bounds(),
+                    ),
+                )
+            })
+            .expect("render aligner meters");
+        let (label, gauge, value) = primary;
+        let (next_label, next_gauge) = speed;
+        let right =
+            |b: gpui_kit::Bounds<gpui_kit::Pixels>| f32::from(b.origin.x) + f32::from(b.size.width);
+        // 组内：标签↔刻度。
+        let inside = f32::from(gauge.origin.x) - right(label);
+        // 组间：上一组的数字↔下一组的标签。
+        let between = f32::from(next_label.origin.x) - right(value);
+        assert!(
+            inside <= 16.0,
+            "刻度必须紧挨自己的标签，实测中间空了 {inside} 像素"
+        );
+        assert!(
+            between >= inside * 2.0,
+            "组间间距 {between} 要至少是组内间距 {inside} 的两倍，否则刻度会被隔壁标签抢走"
+        );
+        assert!(
+            f32::from(next_gauge.origin.x) - right(next_label) <= 16.0,
+            "隔壁那组也一样：刻度要挨着自己的标签"
+        );
+        assert!(
+            f32::from(next_gauge.origin.x) - f32::from(gauge.origin.x) > inside,
+            "刻度离隔壁标签不能比离自己的标签更近"
+        );
+    }
+
+    #[gpui_kit::test]
     fn cohere_card_is_one_card_and_scores_follow_the_spec(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
         use oneasr_core::ModelId;
