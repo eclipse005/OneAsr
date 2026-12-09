@@ -1064,8 +1064,8 @@ pub mod L {
         "设为新任务的默认识别语言；之后在队列里可按文件单独修改。",
         "Sets the default source language for new tasks. You can override it per file in the queue.",
     );
-    pub const SETUP_LANG_MORE: Str = Str::new("更多语言", "More languages");
-    pub const SETUP_LANG_PICK_OTHER: Str = Str::new("选择其他语言…", "Choose another…");
+    pub const SETUP_LANG_MORE: Str = Str::new("更多", "More");
+    pub const SETUP_LANG_PICK_OTHER: Str = Str::new("选择其他语言…", "Choose another language…");
     pub const SETUP_STEP_NAME_LANGUAGE: Str = Str::new("识别语言", "Language");
     pub const SETUP_STEP_NAME_FORMATS: Str = Str::new("字幕格式", "Output formats");
     pub const SETUP_STEP_NAME_ASR: Str = Str::new("转写模型", "Speech model");

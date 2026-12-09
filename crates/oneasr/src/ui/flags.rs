@@ -156,6 +156,23 @@ mod tests {
         assert!(flag_png("xx").is_none());
     }
 
+    /// PNG 头里的宽高（大端 u32，在字节 16..24）。
+    fn png_size(bytes: &[u8]) -> (u32, u32) {
+        let be = |off: usize| {
+            u32::from_be_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+        };
+        (be(16), be(20))
+    }
+
+    #[test]
+    fn every_flag_is_rasterized_at_the_same_three_by_two_size() {
+        // 旗子统一 48×32（3:2）：显示时压成 21×14 才不会被拉扁。
+        // 地球图以前是 32×32（源 SVG 是方的），压扁后不但变形，还跟文字没中轴对齐。
+        for (id, bytes) in FLAGS {
+            assert_eq!(png_size(bytes), (48, 32), "{id} 的 PNG 不是 48×32");
+        }
+    }
+
     #[test]
     fn every_flag_is_registered_once() {
         let mut seen = std::collections::HashSet::new();

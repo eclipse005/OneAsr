@@ -2013,6 +2013,78 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_setup_language_cells_are_all_the_same_size(cx: &mut TestAppContext) {
+        use crate::i18n::{L, t};
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, _cx| {
+                app.enter_setup_for_test();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1180.0, 760.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            // 五个语言卡 + 第 6 格（更多语言）：六个方框必须一样大。
+            let card = window.find("setup-lang-zh").bounds();
+            let trigger = window.find("setup-lang").bounds();
+            assert_eq!(
+                card.size, trigger.size,
+                "「更多语言」那格要和语言卡一样大：card={card:?} trigger={trigger:?}"
+            );
+            for id in ["auto", "en", "ja", "ko"] {
+                let bounds = window.find(format!("setup-lang-{id}")).bounds();
+                assert_eq!(
+                    bounds.size, card.size,
+                    "{id} 那格大小跟别的不一样：{bounds:?} vs {card:?}"
+                );
+            }
+            // 没选「更多」里的语言时，第 6 格是个下拉触发器，不是语言卡。
+            assert_eq!(
+                window.find("setup-lang").label().map(str::to_owned),
+                Some(t(L::SETUP_LANG_PICK_OTHER).to_owned()),
+                "第 6 格没选中语言时应提示「选择其他语言」"
+            );
+        })
+        .expect("render setup language step");
+
+        // 点第 6 格要能真的打开语言下拉。
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("setup-lang", cx)
+        })
+        .expect("click the more-languages trigger");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("lang-panel-setup").is_some(),
+                "点第 6 格应打开语言下拉"
+            );
+        })
+        .expect("check the more-languages popover");
+
+        // 选了「更多」里的语言后，第 6 格改成显示那个语言——
+        // 六个方框里总得有一个标着选中。
+        cx.update_window(handle, |_, window, cx| {
+            window.click("lang-opt-setup-yue", cx)
+        })
+        .expect("pick yue from the more-languages popover");
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("setup-lang").label().map(str::to_owned),
+                Some(crate::i18n::queue_language(
+                    &crate::i18n::source_language_label("yue", oneasr_core::i18n::ui_lang())
+                )),
+                "选了「更多」里的语言后，第 6 格要显示那个语言"
+            );
+        })
+        .expect("render setup language step with a picked language");
+    }
+
+    #[gpui_kit::test]
     fn lang_picker_opens_collapsed_then_expands_in_place(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
         use oneasr_core::ModelId;

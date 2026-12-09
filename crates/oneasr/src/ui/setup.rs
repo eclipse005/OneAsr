@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use gpui_kit::assets::IconName;
 
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -15,7 +15,7 @@ use oneasr_core::settings::Settings;
 use oneasr_core::{ModelId, ModelKind};
 
 use crate::app::{DirTarget, Notice, NoticeKind, OneAsrApp};
-use crate::design::tokens::{fs, radius, size, space};
+use crate::design::tokens::{fs, radius, space};
 use crate::design::{Ink, ink, motion};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
@@ -557,6 +557,53 @@ fn step_head(title: &'static str, hint: &'static str, ink: &Ink) -> AnyElement {
 pub(crate) const QUICK_LANGUAGES: [&str; 5] =
     [oneasr_core::lang::LANG_AUTO, "zh", "en", "ja", "ko"];
 
+/// 语言卡的尺寸。第 6 格（更多语言）也是这个尺寸——
+/// 六个方框一样大，摆在一起才像一排，不像一格高一格。
+pub(crate) const LANG_CARD_W: f32 = 228.0;
+pub(crate) const LANG_CARD_H: f32 = 60.0;
+
+/// 当前语言是不是「更多」里的那种（不在快捷卡上）。
+///
+/// 快捷卡之外的语言都收在「更多」的下拉里；选了其中一种时，第 6 格要改成
+/// 显示那个语言，否则六个方框里一个都没标出选中项。
+pub(crate) fn more_langs_selected(current: &str) -> bool {
+    !QUICK_LANGUAGES.contains(&current)
+}
+
+/// 第 6 格前面放什么。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MoreLangsLead<'a> {
+    /// 选了「更多」里的语言：显示那面旗子。
+    Flag(&'a str),
+    /// 没选：显示水平三点。
+    ///
+    /// 应用里别的「更多」入口（队列行、模型卡、文稿行）都是这个字形，
+    /// 这里跟着用同一个，一眼就知道点开是一串选项。
+    /// 不用地球图——那是「自动检测」那一格的东西，两格都用会让人误会。
+    Ellipsis,
+}
+
+/// 第 6 格前面放什么：选了语言放旗子，没选放水平三点。
+pub(crate) fn more_langs_lead(current: &str) -> MoreLangsLead<'_> {
+    if more_langs_selected(current) {
+        MoreLangsLead::Flag(current)
+    } else {
+        MoreLangsLead::Ellipsis
+    }
+}
+
+/// 第 6 格显示的文字。
+///
+/// 没选「更多」里的语言时只写「更多」两个字：格子跟语言卡一样大，
+/// 标题式的「更多语言」会把它撑成一格高一格。选了其中一种语言就换成那个名字。
+pub(crate) fn more_langs_text(current: &str, ui: oneasr_core::i18n::UiLang) -> String {
+    if more_langs_selected(current) {
+        i18n::source_language_label(current, ui)
+    } else {
+        L::SETUP_LANG_MORE.get(ui).to_owned()
+    }
+}
+
 pub(crate) fn more_languages() -> oneasr_core::AvailableLanguages {
     oneasr_core::AvailableLanguages {
         ids: oneasr_core::lang::ALL_LANGUAGES
@@ -578,7 +625,6 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .unwrap_or(oneasr_core::lang::LANG_AUTO)
         .to_owned();
     let label = i18n::source_language_label(&current, ui);
-    let tip = i18n::queue_language(&label);
 
     let mut grid = div()
         .w_full()
@@ -591,22 +637,82 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         grid = grid.child(language_choice_card(id, current.as_str(), ui, &ink, cx));
     }
 
-    let native = !QUICK_LANGUAGES.contains(&current.as_str());
-    let trigger = crate::ui::dropdown_button(
-        &ink,
-        Button::new("setup-lang")
-            .outline()
-            .h(px(size::CONTROL_FIELD))
-            .w_full()
-            .icon(IconName::Languages)
-            .label(if native {
-                label.clone()
-            } else {
-                t(L::SETUP_LANG_PICK_OTHER).to_owned()
-            })
-            .accessibility_label(tip.clone())
-            .tooltip(tip),
-    );
+    // 第 6 格：跟语言卡一样大的下拉触发器。
+    //
+    // 以前这里是「更多语言」标题 + 里面一个按钮，整格 86 高，比语言卡高一截，
+    // 一排六个方框歪着一块。现在整格就是触发器：文字 + 三角箭头
+    // （选了「更多」里的语言，就换成那面旗子 + 语言名），
+    // 尺寸、圆角、边框跟语言卡完全一致。
+    let native = more_langs_selected(&current);
+    let more_text = more_langs_text(&current, ui);
+    // 前面那一格二选一：旗子（选了哪种语言）或水平三点（还没选）。
+    let more_lead = match more_langs_lead(&current) {
+        MoreLangsLead::Flag(flag) => div()
+            .flex_shrink_0()
+            .child(crate::ui::flags::flag_element(flag))
+            .into_any_element(),
+        MoreLangsLead::Ellipsis => Icon::new(IconName::Ellipsis)
+            .small()
+            .text_color(ink.muted)
+            .into_any_element(),
+    };
+    // 选了「更多」里的语言时，提示语说清是哪种语言；没选就只说「点开可选别的」。
+    let more_tip = if native {
+        i18n::queue_language(&label)
+    } else {
+        t(L::SETUP_LANG_PICK_OTHER).to_owned()
+    };
+    let trigger = Button::new("setup-lang")
+        .custom(
+            ButtonCustomVariant::new(cx)
+                // 描边色跟着状态走：选中时是主色，平时是普通描边。
+                .color(if native { ink.accent } else { ink.border })
+                .foreground(ink.fg)
+                .hover(if native { ink.accent_soft } else { ink.hover })
+                .active(ink.accent_soft),
+        )
+        .w(px(LANG_CARD_W))
+        .h(px(LANG_CARD_H))
+        .px(px(space::S3))
+        .rounded(ButtonRounded::Size(px(radius::CARD)))
+        .border_1()
+        .border_color(if native { ink.accent } else { ink.border })
+        .bg(if native { ink.accent_soft } else { ink.surface })
+        .text_color(ink.fg)
+        .accessibility_label(more_tip.clone())
+        .tooltip(more_tip)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(space::S2))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S2))
+                        .child(more_lead)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(fs::BODY))
+                                .font_weight(FontWeight(if native { 600.0 } else { 500.0 }))
+                                .text_color(ink.fg)
+                                .child(more_text),
+                        ),
+                )
+                .child(
+                    Icon::new(IconName::ChevronDown)
+                        .small()
+                        .text_color(ink.faint),
+                ),
+        );
     let picker = crate::ui::lang_picker::language_popover_flat(
         app,
         "setup".to_owned(),
@@ -618,42 +724,7 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         None,
         cx,
     );
-    grid = grid.child(
-        div()
-            .w(px(228.0))
-            .h(px(86.0))
-            .flex()
-            .flex_col()
-            .justify_center()
-            .gap(px(space::S2))
-            .px(px(space::S3))
-            .rounded(px(radius::CARD))
-            .border_1()
-            .border_color(if native { ink.accent } else { ink.border })
-            .bg(if native { ink.accent_soft } else { ink.surface })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(space::S2))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(fs::BODY))
-                            .font_weight(FontWeight(500.0))
-                            .text_color(ink.fg)
-                            .child(t(L::SETUP_LANG_MORE)),
-                    )
-                    .when(native, |this| {
-                        this.child(Icon::new(IconName::Check).small().text_color(ink.accent))
-                    }),
-            )
-            .child(picker),
-    );
+    grid = grid.child(picker);
 
     div()
         .w_full()
@@ -681,8 +752,8 @@ fn language_choice_card(
     div()
         .id(ElementId::Name(format!("setup-lang-{id}").into()))
         .test_support()
-        .w(px(228.0))
-        .h(px(60.0))
+        .w(px(LANG_CARD_W))
+        .h(px(LANG_CARD_H))
         .flex()
         .flex_col()
         .justify_center()
@@ -1761,6 +1832,37 @@ mod tests {
             let covered = super::QUICK_LANGUAGES.contains(&lang.id) || more.ids.contains(&lang.id);
             assert!(covered, "{} 不在可选语种里", lang.id);
         }
+    }
+
+    #[test]
+    fn the_more_languages_cell_reads_more_and_follows_the_picked_language() {
+        use oneasr_core::i18n::UiLang;
+
+        // 快捷卡上的语言：第 6 格只写「更多」，不再顶着「更多语言」四个字。
+        for id in super::QUICK_LANGUAGES {
+            assert!(
+                !super::more_langs_selected(id),
+                "{id} 在快捷卡上，不算「更多」"
+            );
+            assert_eq!(super::more_langs_text(id, UiLang::Zh), "更多");
+            assert_eq!(super::more_langs_text(id, UiLang::En), "More");
+        }
+
+        // 没选「更多」里的语言时前面放水平三点，不放旗子——
+        // 地球图是「自动检测」那一格的东西。
+        assert_eq!(super::more_langs_lead("zh"), super::MoreLangsLead::Ellipsis);
+        assert_eq!(
+            super::more_langs_lead("fr"),
+            super::MoreLangsLead::Flag("fr")
+        );
+
+        // 「更多」里的语言被选中：第 6 格改成显示那个语言，六个方框才有一个标着选中。
+        assert!(super::more_langs_selected("fr"));
+        assert_eq!(
+            super::more_langs_text("fr", UiLang::Zh),
+            crate::i18n::source_language_label("fr", UiLang::Zh)
+        );
+        assert_ne!(super::more_langs_text("fr", UiLang::Zh), "更多");
     }
 
     #[test]
