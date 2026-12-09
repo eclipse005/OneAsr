@@ -471,6 +471,24 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_app_reads_its_settings_from_its_own_scope(cx: &mut TestAppContext) {
+        let scope = pin_data_root();
+        // 作用域里写着「选中 Fluid」：App 必须读到它，证明设置确实来自本用例的
+        // 目录，而不是进程级的那一份。作用域没生效时，这里读到的会是默认值。
+        std::fs::write(
+            scope.join("settings.json"),
+            br#"{"asr_model":"fluid-speech-pro"}"#,
+        )
+        .unwrap();
+        let app = fresh_app(cx);
+        assert_eq!(
+            cx.update(|cx| app.read(cx).settings().selected_asr_id()),
+            oneasr_core::ModelId::FluidSpeechPro,
+            "App 的设置必须来自本用例的作用域目录"
+        );
+    }
+
+    #[gpui_kit::test]
     fn queue_wide_layout_pairs_list_with_selected_task_details(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
 

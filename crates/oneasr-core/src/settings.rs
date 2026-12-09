@@ -368,9 +368,7 @@ impl SettingsLoadReport {
 
 impl Settings {
     pub fn config_path() -> Option<PathBuf> {
-        crate::paths::data_root()
-            .is_ok()
-            .then(crate::paths::settings_path)
+        crate::paths::settings_file()
     }
 
     pub fn load() -> Self {

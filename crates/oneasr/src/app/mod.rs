@@ -344,6 +344,9 @@ pub(crate) fn open_confirm_dialog(
 
 impl OneAsrApp {
     pub(crate) fn new(cx: &mut Context<Self>, initial: Vec<PathBuf>) -> Self {
+        // 用例作用域要在读任何落盘状态之前就位：设置、热词、队列都从数据根读。
+        #[cfg(test)]
+        crate::app::pin_test_data_root();
         let (settings, settings_notice) = SettingsState::load();
         crate::design::theme::apply_by_id(&settings.current().selected_theme, cx);
         let (hotwords, hotword_notice) = HotwordState::load();
@@ -1213,20 +1216,52 @@ impl OneAsrApp {
 
 #[cfg(test)]
 pub(crate) fn pin_test_data_root() -> PathBuf {
+    // 每个用例一个独立的数据根：settings.json / hotword.json / tasks/ 全部
+    // 互不可见。落盘状态不再跨用例共享，用例之间就不用再靠执行顺序互相让路，
+    // 也不用再靠「谁先跑」来猜结果。
+    let scope = std::thread::current()
+        .name()
+        .map(test_scope_name)
+        .unwrap_or_else(|| "unnamed".to_owned());
+    let base = std::env::temp_dir().join("oneasr-ui-tests");
+    // 进程级数据根仍然指向 base：GPUI 的后台线程没有用例作用域可用，
+    // 至少别让它们落到仓库根目录。
     static DATA_ROOT: std::sync::Once = std::sync::Once::new();
-    let dir = std::env::temp_dir().join("oneasr-ui-tests");
     DATA_ROOT.call_once(|| {
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).ok();
+        oneasr_core::set_data_root_override(base.clone());
+    });
+    let dir = base.join(&scope);
+    // 同一个用例只初始化一次：初始化清掉上次的残留，但不能清掉本用例已经
+    // 写进去的状态。
+    static SCOPES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    let scopes = SCOPES.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    let fresh = scopes
+        .lock()
+        .map(|mut seen| seen.insert(scope.clone()))
+        .unwrap_or(false);
+    if fresh {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).ok();
         let _ = std::fs::write(dir.join("settings.json"), b"{}");
-        oneasr_core::set_data_root_override(dir.clone());
-    });
+    }
+    oneasr_core::paths::set_scoped_data_root(Some(dir.clone()));
     assert_eq!(
         oneasr_core::paths::data_dir(),
         dir,
-        "测试必须固定在临时数据目录，绝不能落到仓库根目录"
+        "测试必须固定在自己的临时数据目录，绝不能落到仓库根目录"
     );
     dir
+}
+
+/// 用例名当作用域名：路径里不能有分隔符，Windows 也不能有冒号这类保留字符。
+#[cfg(test)]
+fn test_scope_name(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
 }
 
 #[cfg(test)]

@@ -9,6 +9,9 @@ pub const OUTPUT_DIR: &str = "output";
 pub const RUNS_DIR: &str = "runs";
 
 pub const SETTINGS_FILE: &str = "settings.json";
+/// 作用域内的「安装目录旧设置」占位名：有作用域时安装目录的旧设置不参与读取，
+/// 这里给一个不会存在的同名位置。
+pub const INSTALL_SETTINGS_FILE: &str = "install-settings.json";
 
 pub const HOTWORDS_FILE: &str = "hotword.json";
 
@@ -257,7 +260,29 @@ pub fn data_root() -> &'static Result<DataRoot, DataRootError> {
     })
 }
 
+thread_local! {
+    /// 作用域数据根：同一进程内可以有多份（例如每个测试用例一份）。
+    /// 有了它，「落盘状态」按作用域隔开：作用域内的 settings.json /
+    /// hotword.json / tasks/ 互不可见。进程级数据根仍然兜着后台线程——
+    /// 它们没有用例作用域可用。
+    static SCOPED_DATA_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 设定当前线程的数据根作用域；传 None 回到进程级数据根。
+pub fn set_scoped_data_root(dir: Option<PathBuf>) {
+    SCOPED_DATA_ROOT.with(|slot| *slot.borrow_mut() = dir);
+}
+
+/// 当前线程的数据根作用域。
+pub fn scoped_data_root() -> Option<PathBuf> {
+    SCOPED_DATA_ROOT.with(|slot| slot.borrow().clone())
+}
+
 pub fn data_dir() -> PathBuf {
+    // 作用域优先：作用域里的落盘状态与进程级的互不可见。
+    if let Some(dir) = scoped_data_root() {
+        return dir;
+    }
     match data_root() {
         Ok(root) => root.path.clone(),
         Err(_) => crate::model::resolve_app_root_dir(),
@@ -276,7 +301,21 @@ pub fn settings_path() -> PathBuf {
     data_dir().join(SETTINGS_FILE)
 }
 
+/// 设置文件的位置。没有可用的数据根时为 None。
+pub fn settings_file() -> Option<PathBuf> {
+    if scoped_data_root().is_some() {
+        return Some(settings_path());
+    }
+    data_root().is_ok().then(settings_path)
+}
+
 pub fn install_settings_path() -> PathBuf {
+    // 有作用域时，安装目录里的旧设置不参与读取：那是产品给「便携模式」准备的，
+    // 测试里读到它等于把开发者本机的设置带进用例。作用域内给一个不会存在的
+    // 位置，「读不到就回退」的语义保持原样。
+    if let Some(dir) = scoped_data_root() {
+        return dir.join(INSTALL_SETTINGS_FILE);
+    }
     crate::model::resolve_app_root_dir().join(SETTINGS_FILE)
 }
 
@@ -492,5 +531,63 @@ mod tests {
     fn output_dir_is_root_output() {
         let root = Path::new("OneAsr");
         assert_eq!(output_dir_under(root), root.join("output"));
+    }
+
+    #[test]
+    fn a_scoped_data_root_hides_the_process_level_one() {
+        let scope = std::env::temp_dir().join("oneasr-paths-scope");
+        set_scoped_data_root(Some(scope.clone()));
+        assert_eq!(data_dir(), scope, "作用域优先于进程级数据根");
+        assert_eq!(settings_path(), scope.join(SETTINGS_FILE));
+        assert_eq!(settings_file(), Some(scope.join(SETTINGS_FILE)));
+
+        set_scoped_data_root(None);
+        assert_ne!(data_dir(), scope, "清掉作用域后要回到进程级数据根");
+    }
+
+    #[test]
+    fn two_scopes_never_see_each_others_settings() {
+        let base = std::env::temp_dir().join("oneasr-paths-scope-isolation");
+        let _ = std::fs::remove_dir_all(&base);
+        let one = base.join("one");
+        let two = base.join("two");
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        std::fs::write(
+            one.join(SETTINGS_FILE),
+            b"{\"asr_model\":\"fluid-speech-pro\"}",
+        )
+        .unwrap();
+
+        set_scoped_data_root(Some(one.clone()));
+        assert_eq!(data_dir(), one);
+        assert!(one.join(SETTINGS_FILE).exists());
+
+        set_scoped_data_root(Some(two.clone()));
+        assert_eq!(data_dir(), two);
+        assert!(
+            !two.join(SETTINGS_FILE).exists(),
+            "另一个作用域的设置不该渗进来"
+        );
+
+        set_scoped_data_root(None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_scoped_root_never_reads_the_install_settings() {
+        let scope = std::env::temp_dir().join("oneasr-paths-scope-install");
+        set_scoped_data_root(Some(scope.clone()));
+        let install = install_settings_path();
+        assert!(
+            install.starts_with(&scope),
+            "作用域内不得去读安装目录的旧设置：{install:?}"
+        );
+        assert_ne!(
+            install,
+            crate::model::resolve_app_root_dir().join(SETTINGS_FILE),
+            "作用域内不得指向安装目录"
+        );
+        set_scoped_data_root(None);
     }
 }
