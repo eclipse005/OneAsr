@@ -175,25 +175,29 @@ mod tests {
 
     #[test]
     fn a_missing_dir_reports_the_role_of_the_asked_model() {
-        let tmp = TempDir::new("role");
-        let dir = tmp.0.join("missing-sensevoice");
-        let err = check_model_dir(ModelId::SenseVoiceSmall, &dir).expect_err("缺目录必须失败");
-        let message = err.to_string();
-        assert!(
-            message.contains(ROLE_ASR.get(crate::i18n::ui_lang())),
-            "当 ASR 用时报错要说识别模型: {message}"
-        );
-        assert!(
-            !message.contains(ROLE_HOTWORD.get(crate::i18n::ui_lang())),
-            "不该再说热词模型: {message}"
-        );
+        // 报错文案按全局界面语言生成，而别的语言用例会临时把它换掉。
+        // 这里拿同一把锁把语言钉住：不然并行的语言用例在「生成文案」与
+        // 「比对文案」之间换语言，断言就会拿另一种语言的词去比，偶发红。
+        i18n::with_ui_lang(i18n::ui_lang(), || {
+            let tmp = TempDir::new("role");
+            let dir = tmp.0.join("missing-sensevoice");
+            let err = check_model_dir(ModelId::SenseVoiceSmall, &dir).expect_err("缺目录必须失败");
+            let message = err.to_string();
+            assert!(
+                message.contains(ROLE_ASR.get(i18n::ui_lang())),
+                "当 ASR 用时报错要说识别模型: {message}"
+            );
+            assert!(
+                !message.contains(ROLE_HOTWORD.get(i18n::ui_lang())),
+                "不该再说热词模型: {message}"
+            );
 
-        let err = check_hotword_model_dir(&dir).expect_err("缺目录必须失败");
-        assert!(
-            err.to_string()
-                .contains(ROLE_HOTWORD.get(crate::i18n::ui_lang())),
-            "当热词模型用时报错要说热词模型"
-        );
+            let err = check_hotword_model_dir(&dir).expect_err("缺目录必须失败");
+            assert!(
+                err.to_string().contains(ROLE_HOTWORD.get(i18n::ui_lang())),
+                "当热词模型用时报错要说热词模型"
+            );
+        });
     }
 
     #[test]
