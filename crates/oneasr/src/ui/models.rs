@@ -14,6 +14,7 @@ use crate::i18n::{L, t};
 use crate::ui::btn;
 use crate::ui::guide::base_card;
 use oneasr_core::asr::ModelDirStatus;
+use oneasr_core::i18n::UiLang;
 use oneasr_core::{ModelId, ModelKind};
 use std::rc::Rc;
 
@@ -471,16 +472,15 @@ fn variant_segmented(
         app.model_ready(base),
         app.model_ready(base.with_variant(true)),
     ];
+    let lang = oneasr_core::i18n::ui_lang();
     // 第二格就是这张卡的另一个规格：Qwen 是 int8，Cohere 是 Nano。
-    let tag = base
-        .variant()
-        .and_then(|id| id.variant_tag())
-        .unwrap_or_default();
-    let labels: [&'static str; 2] = [t(L::MODELS_VARIANT_STANDARD), tag];
+    let (labels, hints) = variant_choices(lang, base);
     div()
         .child(crate::ui::segmented::segmented_with(
             &format!("models-var-{}", base.as_str()),
+            Some(L::MODELS_OPT_MODEL.get(lang)),
             &labels,
+            &hints,
             &ready,
             usize::from(selected_variant),
             true,
@@ -492,6 +492,52 @@ fn variant_segmented(
             },
         ))
         .into_any_element()
+}
+
+/// 规格组的选项与说明，一一对应。
+///
+/// 组名（模型）+ 逐项说明：「原版 | int8」光看两个词猜不出选的是什么，
+/// 说明是给悬停用的，也是这一组存在的理由。
+fn variant_choices(lang: UiLang, base: ModelId) -> ([&'static str; 2], [&'static str; 2]) {
+    let tag = base
+        .variant()
+        .and_then(|id| id.variant_tag())
+        .unwrap_or_default();
+    let second = match base.with_variant(true) {
+        ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 => L::MODELS_HINT_INT8.get(lang),
+        ModelId::CohereTranscribeNano => L::MODELS_HINT_NANO.get(lang),
+        _ => "",
+    };
+    (
+        [L::MODELS_VARIANT_STANDARD.get(lang), tag],
+        [L::MODELS_HINT_STANDARD.get(lang), second],
+    )
+}
+
+/// 时间轴组的选项与说明，一一对应。
+fn timing_choices(lang: UiLang, base: ModelId) -> (Vec<&'static str>, Vec<&'static str>) {
+    if base.has_native_timestamps() {
+        (
+            vec![
+                L::MODELS_TIMING_SEG_BUILTIN.get(lang),
+                L::MODELS_TIMING_SEG_ULTRA.get(lang),
+                L::MODELS_TIMING_SEG_CTC.get(lang),
+            ],
+            vec![
+                L::MODELS_HINT_BUILTIN.get(lang),
+                L::MODELS_HINT_ULTRA.get(lang),
+                L::MODELS_HINT_CTC.get(lang),
+            ],
+        )
+    } else {
+        (
+            vec![
+                L::MODELS_TIMING_SEG_ULTRA.get(lang),
+                L::MODELS_TIMING_SEG_CTC.get(lang),
+            ],
+            vec![L::MODELS_HINT_ULTRA.get(lang), L::MODELS_HINT_CTC.get(lang)],
+        )
+    }
 }
 
 fn asr_options(
@@ -534,34 +580,25 @@ fn timing_segment(
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let timing = app.settings().asr_timing_of(base);
-    let (labels, selected): (Vec<&'static str>, usize) = if base.has_native_timestamps() {
-        let selected = match timing {
+    let lang = oneasr_core::i18n::ui_lang();
+    let (labels, hints) = timing_choices(lang, base);
+    let selected: usize = if base.has_native_timestamps() {
+        match timing {
             oneasr_core::settings::AsrTiming::Builtin => 0,
             oneasr_core::settings::AsrTiming::Aligner(ModelId::OmniAsrCtc300M) => 2,
             oneasr_core::settings::AsrTiming::Aligner(_) => 1,
-        };
-        (
-            vec![
-                t(L::MODELS_TIMING_SEG_BUILTIN),
-                t(L::MODELS_TIMING_SEG_ULTRA),
-                t(L::MODELS_TIMING_SEG_CTC),
-            ],
-            selected,
-        )
+        }
     } else {
-        let selected = match timing {
+        match timing {
             oneasr_core::settings::AsrTiming::Aligner(ModelId::OmniAsrCtc300M) => 1,
             _ => 0,
-        };
-        (
-            vec![t(L::MODELS_TIMING_SEG_ULTRA), t(L::MODELS_TIMING_SEG_CTC)],
-            selected,
-        )
+        }
     };
-    let labels: Vec<&'static str> = labels;
     crate::ui::segmented::segmented_with(
         &format!("models-timing-{}", base.as_str()),
+        Some(L::MODELS_NATIVE_TS.get(lang)),
         &labels,
+        &hints,
         &[],
         selected,
         true,
@@ -605,15 +642,23 @@ fn clean_mode_row(
         .bg(ink.raised)
         .flex()
         .items_center()
-        .justify_center()
+        .justify_between()
         .gap(px(space::S2))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
         .child(
             div()
+                .id(ElementId::Name(
+                    format!("models-clean-label-{}", base.as_str()).into(),
+                ))
+                .test_support()
                 .text_size(px(fs::META))
-                .text_color(ink.fg)
+                .text_color(ink.faint)
                 .whitespace_nowrap()
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(t(L::MODELS_CLEAN_HINT))
+                        .build(window, cx)
+                })
                 .child(t(L::MODELS_CLEAN)),
         )
         .child(
@@ -1072,4 +1117,44 @@ fn fact_line(items: &[&'static str], variant: Option<(String, &'static str)>, in
         );
     }
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{timing_choices, variant_choices};
+    use oneasr_core::ModelId;
+    use oneasr_core::i18n::UiLang;
+    use oneasr_core::model::ModelKind;
+
+    #[test]
+    fn every_option_carries_a_hint() {
+        // 光看「原版 | int8」「内置 | Ultra | CTC」猜不出选的是什么，
+        // 每个选项都得有一句说明（悬停显示的那句）。
+        for lang in [UiLang::Zh, UiLang::En] {
+            for id in ModelId::of_kind(ModelKind::Asr) {
+                let (labels, hints) = timing_choices(lang, id);
+                assert_eq!(
+                    labels.len(),
+                    hints.len(),
+                    "{} 的时间轴选项与说明数量对不上",
+                    id.as_str()
+                );
+                for hint in &hints {
+                    assert!(!hint.is_empty(), "{} 的时间轴选项缺说明", id.as_str());
+                }
+                if id.has_variant() {
+                    let (labels, hints) = variant_choices(lang, id);
+                    assert_eq!(
+                        labels.len(),
+                        hints.len(),
+                        "{} 的规格选项与说明数量对不上",
+                        id.as_str()
+                    );
+                    for hint in &hints {
+                        assert!(!hint.is_empty(), "{} 的规格选项缺说明", id.as_str());
+                    }
+                }
+            }
+        }
+    }
 }

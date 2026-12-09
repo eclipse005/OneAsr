@@ -2159,6 +2159,69 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_option_groups_are_named_and_each_option_explains_itself(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.open_models(cx);
+            });
+        });
+
+        let lang = oneasr_core::i18n::ui_lang();
+        let group_name = crate::i18n::L::MODELS_OPT_MODEL.get(lang);
+        let (group, first_cell, hint, named_groups) = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                (
+                    window
+                        .find("seg-group-models-var-Qwen3-ASR-0.6B-hf")
+                        .bounds(),
+                    window.find("models-var-Qwen3-ASR-0.6B-hf-0").bounds(),
+                    window
+                        .find("models-var-Qwen3-ASR-0.6B-hf-1")
+                        .description()
+                        .map(str::to_owned),
+                    window
+                        .within("models-card-Qwen3-ASR-0.6B-hf")
+                        .find_all_by_label(group_name)
+                        .len(),
+                )
+            })
+            .expect("render model card options");
+        // 组名在选项左边——用户一眼知道这一组是干什么的。
+        assert!(
+            group.origin.x + group.size.width <= first_cell.origin.x,
+            "组名不能压在选项上"
+        );
+        // 每个选项都要有一句说明（悬停显示的那句）。
+        assert!(
+            hint.as_deref().is_some_and(|text| !text.is_empty()),
+            "int8 那一格必须带说明"
+        );
+        // 分组控件要有可访问名，读屏时听到的是组名而不是孤零零的选项。
+        assert!(named_groups > 0, "规格组必须带组名");
+
+        // 自带时间轴的卡多一档「内置」，那格也得带说明。
+        let builtin_hint = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .find("models-timing-fluid-speech-pro-0")
+                    .description()
+                    .map(str::to_owned)
+            })
+            .expect("render fluid timing options");
+        assert!(
+            builtin_hint.as_deref().is_some_and(|text| !text.is_empty()),
+            "「内置」那一格必须带说明"
+        );
+    }
+
+    #[gpui_kit::test]
     fn cohere_card_is_one_card_and_scores_follow_the_spec(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
         use oneasr_core::ModelId;

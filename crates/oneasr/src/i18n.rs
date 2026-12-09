@@ -437,6 +437,29 @@ pub mod L {
         "自动去除口头禅与重复词，输出更整洁的字幕文本",
         "Remove filler words and repetitions for cleaner transcripts",
     );
+    pub const MODELS_OPT_MODEL: Str = Str::new("模型", "Model");
+    pub const MODELS_HINT_STANDARD: Str =
+        Str::new("原版权重，精度最高", "Original weights, the most accurate");
+    pub const MODELS_HINT_INT8: Str = Str::new(
+        "8 位量化：体积约为原版一半，精度不变",
+        "8-bit weights: about half the size, same accuracy",
+    );
+    pub const MODELS_HINT_NANO: Str = Str::new(
+        "更小的规格：更快，精度略低",
+        "A smaller build: faster, slightly less accurate",
+    );
+    pub const MODELS_HINT_BUILTIN: Str = Str::new(
+        "模型自带词级时间轴，不用外挂时间轴模型",
+        "The model emits word-level timestamps on its own, no aligner needed",
+    );
+    pub const MODELS_HINT_ULTRA: Str = Str::new(
+        "Qwen3 强制对齐：时间精度最高",
+        "Qwen3 forced aligner: the most precise timestamps",
+    );
+    pub const MODELS_HINT_CTC: Str = Str::new(
+        "CTC 强制对齐：更快，时间精度略粗",
+        "CTC forced aligner: faster, coarser timestamps",
+    );
     pub const MODELS_ACTIVE: Str = Str::new("当前", "Active");
     pub const MODELS_STATE_READY: Str = Str::new("已就绪", "Ready");
     pub const MODELS_STATE_INCOMPLETE: Str = Str::new("文件不完整", "Incomplete");

@@ -6,9 +6,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
-use crate::design::ink;
 use crate::design::motion;
 use crate::design::tokens::{fs, radius, space};
+use crate::design::{Ink, ink};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct SegCell {
@@ -49,13 +49,26 @@ pub(crate) fn segmented(
     cx: &mut Context<OneAsrApp>,
     on_pick: impl Fn(&mut OneAsrApp, usize, &mut Context<OneAsrApp>) + Clone + 'static,
 ) -> AnyElement {
-    segmented_with(id, labels, marks, selected, false, window, cx, on_pick)
+    segmented_with(
+        id,
+        None,
+        labels,
+        &[],
+        marks,
+        selected,
+        false,
+        window,
+        cx,
+        on_pick,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn segmented_with(
     id: &str,
+    group: Option<&str>,
     labels: &[&'static str],
+    hints: &[&'static str],
     marks: &[bool],
     selected: usize,
     full: bool,
@@ -166,6 +179,19 @@ pub(crate) fn segmented_with(
                 .when(full, |this| this.flex_1().min_w_0())
                 .id(ElementId::Name(format!("{id}-{ix}").into()))
                 .test_support()
+                // 每个选项都带一句说明：光看「原版 | int8」猜不出选的是什么。
+                // 说明同时进 aria_description，读屏也念得到。
+                .when_some(
+                    hints.get(ix).copied().filter(|hint| !hint.is_empty()),
+                    |this, hint| {
+                        let text = hint.to_owned();
+                        this.aria_description(text.clone())
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(text.clone())
+                                    .build(window, cx)
+                            })
+                    },
+                )
                 .track_focus(&handle)
                 .h_full()
                 .px(px(space::S3))
@@ -223,27 +249,45 @@ pub(crate) fn segmented_with(
         .id(ElementId::Name(format!("seg-{id}").into()))
         .test_support()
         .role(Role::RadioGroup)
+        // 组名同时给这一组起可访问名：读屏听到的是「模型」，不是一排孤零零的选项。
+        .when_some(group, |this, name| this.aria_label(name.to_owned()))
         .aria_orientation(Orientation::Horizontal)
         .flex()
         .items_center()
+        .gap(px(space::S2))
         .when(full, |this| this.w_full())
         .h(px(crate::design::tokens::size::CONTROL_FIELD))
         .p(px(SEG_INSET))
+        // 有组名时左边多留一点，组名跟框沿跟别的行对齐。
+        .when(group.is_some(), |this| this.pl(px(space::S2)))
         .rounded(px(radius::CONTROL))
         .border_1()
         .border_color(ink.border)
         .bg(ink.raised)
+        .children(group.map(|name| group_label(id, name, ink)))
         .child(
             div()
                 .relative()
                 .flex()
                 .items_center()
                 .h_full()
-                .when(full, |this| this.w_full())
+                .when(full && group.is_none(), |this| this.w_full())
+                .when(full && group.is_some(), |this| this.flex_1().min_w_0())
                 .children(thumb)
                 .child(cells_row),
         )
         .into_any_element()
+}
+
+/// 组名：框内左侧的一行字，说明这一组选项在干什么。
+fn group_label(id: &str, name: &str, ink: Ink) -> impl IntoElement {
+    div()
+        .id(ElementId::Name(format!("seg-group-{id}").into()))
+        .test_support()
+        .flex_shrink_0()
+        .text_size(px(fs::META))
+        .text_color(ink.faint)
+        .child(name.to_owned())
 }
 
 #[cfg(test)]
