@@ -1,6 +1,7 @@
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
-use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -145,7 +146,17 @@ pub(crate) fn lit_marks(tenths: u8) -> usize {
     usize::from(tenths.min(50) / 5)
 }
 
-pub(crate) fn meter(id: ModelId, ink: &Ink, side_by_side: bool) -> impl IntoElement {
+/// 评分明细浮层的回调：刻度行把「鼠标在我这儿」和「鼠标在哪儿」报上来。
+///
+/// `None` 表示鼠标已经离开。
+pub(crate) type TipHandler = Rc<dyn Fn(ModelId, Option<Point<Pixels>>, &mut Window, &mut App)>;
+
+pub(crate) fn meter(
+    id: ModelId,
+    ink: &Ink,
+    side_by_side: bool,
+    tip: TipHandler,
+) -> impl IntoElement {
     let score = rated(id);
     let primary = score
         .as_ref()
@@ -157,51 +168,50 @@ pub(crate) fn meter(id: ModelId, ink: &Ink, side_by_side: bool) -> impl IntoElem
     } else {
         t(L::MODELS_SCORE_ACCURACY)
     };
-    let text = tip(id);
-    let info_ink = *ink;
-    HoverCard::new(ElementId::Name(
-        format!("models-score-{}", id.as_str()).into(),
-    ))
-    .open_delay(crate::design::motion::DELAY_HOVER_OPEN)
-    .close_delay(crate::design::motion::DELAY_HOVER_CLOSE)
-    .trigger(
-        div()
-            .id(ElementId::Name(
-                format!("models-meter-{}", id.as_str()).into(),
-            ))
-            .test_support()
-            .w_full()
-            .flex()
-            // 并排：两个指标各占一个紧凑读数簇，组间留 GROUP_GAP；
-            // 纵向：两行叠放，行距用 S1。
-            .when(side_by_side, |this| this.flex_row().gap(px(GROUP_GAP)))
-            .when(!side_by_side, |this| this.flex_col().gap(px(space::S1)))
-            .child(ruler_row(
-                id,
-                "primary",
-                accuracy_label,
-                primary,
-                ink,
-                side_by_side,
-            ))
-            .child(ruler_row(
-                id,
-                "speed",
-                t(L::MODELS_SCORE_SPEED),
-                speed,
-                ink,
-                side_by_side,
-            )),
-    )
-    .content(move |_, _, _| {
-        div()
-            .max_w(px(280.0))
-            .px(px(space::S2))
-            .py(px(space::S1))
-            .text_size(px(fs::META))
-            .text_color(info_ink.fg)
-            .child(text.clone())
-    })
+    let enter = tip.clone();
+    let follow = tip.clone();
+    div()
+        .id(ElementId::Name(
+            format!("models-meter-{}", id.as_str()).into(),
+        ))
+        .test_support()
+        .w_full()
+        .flex()
+        // 并排：两个指标各占一个紧凑读数簇，组间留 GROUP_GAP；
+        // 纵向：两行叠放，行距用 S1。
+        .when(side_by_side, |this| this.flex_row().gap(px(GROUP_GAP)))
+        .when(!side_by_side, |this| this.flex_col().gap(px(space::S1)))
+        .child(ruler_row(
+            id,
+            "primary",
+            accuracy_label,
+            primary,
+            ink,
+            side_by_side,
+        ))
+        .child(ruler_row(
+            id,
+            "speed",
+            t(L::MODELS_SCORE_SPEED),
+            speed,
+            ink,
+            side_by_side,
+        ))
+        // 鼠标进来了：记下它在哪儿，明细浮层贴着光标显示。
+        .on_hover(move |hovered: &bool, window: &mut Window, cx: &mut App| {
+            let pos = if *hovered {
+                Some(window.mouse_position())
+            } else {
+                None
+            };
+            (enter)(id, pos, window, cx);
+        })
+        // 鼠标动了：浮层跟着走。
+        .on_mouse_move(
+            move |ev: &MouseMoveEvent, window: &mut Window, cx: &mut App| {
+                (follow)(id, Some(ev.position), window, cx);
+            },
+        )
 }
 
 pub(crate) fn star_block(id: ModelId, ink: &Ink) -> Div {

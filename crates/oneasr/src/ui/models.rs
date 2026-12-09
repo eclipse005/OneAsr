@@ -367,6 +367,7 @@ fn model_select_card(
     let missing = status == ModelDirStatus::Absent && percent.is_none();
     let card_menu = model_card_menu_spec(app, effective, selected, true, cx);
     let context_menu = card_menu.clone();
+    let tip = OneAsrApp::score_tip_handler(cx);
     div()
         .id(ElementId::Name(
             format!("models-card-{}", card_id.as_str()).into(),
@@ -434,7 +435,7 @@ fn model_select_card(
                         ))
                         .child(status_pill(state_text, state_fg)),
                 )
-                .child(crate::ui::scores::meter(effective, ink, false))
+                .child(crate::ui::scores::meter(effective, ink, false, tip))
                 .child(facts)
                 .children(extra)
                 .when_some(percent, |this, pct| {
@@ -709,6 +710,7 @@ fn install_strip(
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(id));
     let card_menu = model_card_menu_spec(app, id, false, false, cx);
     let context_menu = card_menu.clone();
+    let tip = OneAsrApp::score_tip_handler(cx);
 
     div()
         .id(ElementId::Name(
@@ -770,7 +772,7 @@ fn install_strip(
                 ),
         )
         .when(scored, |this| {
-            this.child(crate::ui::scores::meter(id, ink, true))
+            this.child(crate::ui::scores::meter(id, ink, true, tip))
         })
         .when_some(percent, |this, pct| {
             this.child(

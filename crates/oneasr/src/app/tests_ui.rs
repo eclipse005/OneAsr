@@ -2348,6 +2348,147 @@ mod tests {
         );
     }
 
+    /// 评分明细浮层必须贴着光标显示，不能落在卡片中间。
+    ///
+    /// 之前用 HoverCard：它贴着触发元素（横跨整张卡的刻度行）的盒子摆，
+    /// 于是浮层落在卡片正中，离鼠标指着的那根刻度很远——看着像别的控件的提示。
+    #[gpui_kit::test]
+    fn the_score_tip_shows_up_at_the_cursor(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{point, px};
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.open_models(cx);
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+        // 挑一个此刻确实看得见的刻度行：页面下半截的会被滚动区裁掉，悬停不到。
+        let meter_id = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                [
+                    "models-meter-Qwen3-ASR-0.6B-hf",
+                    "models-meter-Qwen3-ASR-1.7B-hf",
+                    "models-meter-fluid-speech-pro",
+                    "models-meter-cohere-transcribe-2.0",
+                    "models-meter-SenseVoiceSmall",
+                ]
+                .into_iter()
+                .find(|id| window.try_find(*id).is_some_and(|snap| snap.visible()))
+                .map(str::to_owned)
+            })
+            .expect("找刻度行")
+            .expect("模型页应有看得见的刻度行");
+
+        // 把鼠标停在刻度行上。
+        let meter = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let bounds = window.find(meter_id.clone()).bounds();
+                window.hover(meter_id.clone(), cx);
+                bounds
+            })
+            .expect("悬停评分刻度");
+        let cursor = meter.center();
+
+        // 延时没到之前不许出现：鼠标扫过一排卡不该一路弹提示。
+        let early = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("score-tip").is_some()
+            })
+            .expect("渲染评分浮层");
+        assert!(!early, "延时没到，浮层不该出现");
+
+        // 延时到了浮层才出现。
+        //
+        // 推进时钟必须在 App 借用之外：`cx.update(...)` 会借住 App，
+        // 而被唤醒的前台任务还要再借一次，借重了直接 panic。
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+
+        let tip = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .try_find("score-tip")
+                    .map(|snapshot| snapshot.bounds())
+            })
+            .expect("渲染评分浮层")
+            .expect("悬停后应出现评分明细浮层");
+
+        // 浮层就在光标边上：不许落在卡片中间，也不许盖住指针。
+        let gap_x = (f32::from(tip.origin.x) - f32::from(cursor.x))
+            .max(0.0)
+            .max(f32::from(cursor.x) - f32::from(tip.right()));
+        let gap_y = (f32::from(tip.origin.y) - f32::from(cursor.y))
+            .max(0.0)
+            .max(f32::from(cursor.y) - f32::from(tip.bottom()));
+        assert!(
+            gap_x <= 60.0 && gap_y <= 60.0,
+            "浮层必须贴着光标显示：cursor={cursor:?} tip={tip:?}"
+        );
+        assert!(
+            !tip.contains(&cursor),
+            "浮层不许盖住指针：cursor={cursor:?} tip={tip:?}"
+        );
+        // 浮层得是一张写着明细的纸条，不是空壳：文字没写进去时它只剩 16×8 像素，
+        // 位置再对也看不见。
+        assert!(
+            f32::from(tip.size.width) >= 80.0 && f32::from(tip.size.height) >= 16.0,
+            "浮层要有明细文字，不能是空壳：tip={tip:?}"
+        );
+        let detail = cx.update(|cx| app.read(cx).score_tip.text.clone());
+        assert!(
+            detail.contains('·') && detail.chars().any(|c| c.is_ascii_digit()),
+            "浮层文字应写明各档评分：{detail:?}"
+        );
+
+        // 鼠标再动，浮层跟着走。
+        let moved = point(
+            (cursor.x - px(30.0)).max(meter.origin.x + px(1.0)),
+            cursor.y,
+        );
+        cx.update_window(handle, |_, window, cx| {
+            window.simulate_mouse_move(moved, cx);
+            window.render_frame(cx);
+        })
+        .expect("移动鼠标");
+        let tip_after = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .try_find("score-tip")
+                    .map(|snapshot| snapshot.bounds())
+            })
+            .expect("渲染评分浮层")
+            .expect("鼠标还在刻度上，浮层不该消失");
+        assert!(
+            f32::from(tip_after.origin.x) != f32::from(tip.origin.x)
+                || f32::from(tip_after.origin.y) != f32::from(tip.origin.y),
+            "鼠标移动后浮层必须跟着走：before={tip:?} after={tip_after:?}"
+        );
+
+        // 鼠标离开刻度行，浮层收起来。
+        cx.update_window(handle, |_, window, cx| {
+            window.simulate_mouse_move(point(px(5.0), px(5.0)), cx);
+            window.render_frame(cx);
+        })
+        .expect("移开鼠标");
+        let gone = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("score-tip").is_none()
+            })
+            .expect("渲染评分浮层");
+        assert!(gone, "鼠标离开刻度行后浮层必须收起来");
+    }
+
     /// 设置页：一键到说明书 + 一组取舍的逐项说明。
     #[gpui_kit::test]
     fn the_settings_page_links_its_sections_and_explains_every_choice(cx: &mut TestAppContext) {

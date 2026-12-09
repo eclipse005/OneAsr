@@ -16,6 +16,7 @@ mod history;
 mod hotwords;
 mod queue;
 mod runner;
+pub(crate) mod score_tip;
 pub mod session;
 mod settings;
 mod setup;
@@ -32,6 +33,7 @@ pub(crate) use history::{HistoryEvent, HistoryView};
 pub(crate) use hotwords::{HotwordState, hotword_group_is_default};
 pub(crate) use queue::{QueueState, UndoKind, UndoState};
 pub(crate) use runner::RunnerState;
+use score_tip::ScoreTipState;
 pub use settings::DirTarget;
 pub(crate) use settings::{SettingsState, UpdateState};
 pub(crate) use stats::{StatsHover, StatsState};
@@ -265,6 +267,9 @@ pub(crate) struct OneAsrApp {
 
     pub(crate) engine_menu: Option<String>,
 
+    /// 跟着光标走的评分明细浮层。
+    pub(crate) score_tip: ScoreTipState,
+
     pub(crate) progress_tween: Option<crate::design::motion::Tween>,
     pub(crate) progress_target: Option<f32>,
     pub(crate) progress_task_id: Option<String>,
@@ -455,6 +460,7 @@ impl OneAsrApp {
             transcript_guide_drag: None,
             lang_picker: None,
             engine_menu: None,
+            score_tip: ScoreTipState::default(),
             progress_tween: None,
             progress_target: None,
             progress_task_id: None,

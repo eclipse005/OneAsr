@@ -21,6 +21,7 @@ pub(crate) mod lang_picker;
 pub mod manual;
 pub mod models;
 pub mod queue;
+pub(crate) mod score_tip;
 pub(crate) mod scores;
 pub(crate) mod segmented;
 pub mod settings;
@@ -325,6 +326,8 @@ impl Render for OneAsrApp {
                 .text_color(ink.fg)
                 .child(chrome::titlebar(cx))
                 .child(setup::render(self, window, cx))
+                // 评分明细浮层：贴着光标，画在根上（根的原点就是窗口原点）。
+                .when_some(self.score_tip.shown.clone(), |this, tip| this.child(tip))
                 .into_any_element();
         }
 
@@ -410,6 +413,8 @@ impl Render for OneAsrApp {
             )
             .child(chrome::status_bar(window, self, cx))
             .child(drop_overlay(&ink, self.external_drag_over))
+            // 评分明细浮层：贴着光标，画在根上（根的原点就是窗口原点）。
+            .when_some(self.score_tip.shown.clone(), |this, tip| this.child(tip))
             .into_any_element()
     }
 }

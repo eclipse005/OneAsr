@@ -1365,6 +1365,7 @@ fn model_choice_card(
     };
     let id = ElementId::Name(format!("setup-model-{}", base.as_str()).into());
     let aria = format!("{label} · {size}");
+    let tip = OneAsrApp::score_tip_handler(cx);
 
     let pill = |text: &str| {
         div()
@@ -1477,7 +1478,7 @@ fn model_choice_card(
                 ),
         )
         // 精度与速度：与模型页同一套刻度，鼠标停上去看明细。
-        .child(crate::ui::scores::meter(effective, ink, true));
+        .child(crate::ui::scores::meter(effective, ink, true, tip));
 
     div()
         .id(id)
