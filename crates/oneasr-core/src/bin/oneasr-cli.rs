@@ -25,6 +25,12 @@ fn main() -> ExitCode {
     };
     oneasr_core::i18n::set_ui_lang(ui_lang);
 
+    if args.len() >= 2 && (args[1] == "--version" || args[1] == "version") {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    let args = expand_equals(&args);
+
     if args.len() < 2 || is_help(&args[1]) {
         print_help();
         return if args.len() < 2 {
@@ -79,17 +85,17 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
         print_help();
         return Ok(());
     }
+    validate_flags(args, &TRANSCRIBE_FLAGS)?;
     let events_json = events_json_arg(args)?;
-    let input = require_arg(args, "--input")?;
-    let app_root = parse_app_root(args)?;
+    let mut events = StageEvents::new(events_json, Vec::new());
+    let input = require_arg(args, "--input").map_err(|e| fail_event(&events, &e.1, e.0))?;
+    let app_root = parse_app_root(args).map_err(|e| fail_event(&events, &e.1, e.0))?;
 
-    let data_root = pin_data_root(args, &app_root)?;
+    let data_root = pin_data_root(args, &app_root).map_err(|e| fail_event(&events, &e.1, e.0))?;
     let language = arg(args, "--language").unwrap_or_else(|| "zh".into());
-    let chunk_seconds: u32 = arg(args, "--chunk-seconds")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(60);
-    let backend = arg(args, "--backend").unwrap_or_else(|| "auto".into());
-    let max_new_tokens = arg(args, "--max-new-tokens").and_then(|s| s.parse().ok());
+    let chunk_seconds: u32 = arg_parse(args, "--chunk-seconds")?.unwrap_or(60);
+    let backend = backend_arg(args)?;
+    let max_new_tokens = arg_parse::<usize>(args, "--max-new-tokens")?;
     let asr_batch = match arg(args, "--batch") {
         None => None,
         Some(raw) => match raw.parse::<usize>() {
@@ -97,8 +103,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
                 Some(n)
             }
             _ => {
-                eprintln!("{}", i18n::cli_batch_invalid());
-                return Err(2);
+                return Err(fail_event(&events, &i18n::cli_batch_invalid(), 2));
             }
         },
     };
@@ -109,7 +114,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
     let want_ass = flag(args, "--ass");
     let no_srt = flag(args, "--no-srt");
     let no_timeline = flag(args, "--no-timeline");
-    let script = script_arg(args)?;
+    let script = script_arg(args).map_err(|e| fail_event(&events, &e.1, e.0))?;
     let asr_dir_flag = arg(args, "--asr-model-dir").map(PathBuf::from);
     let aligner_dir_flag = arg(args, "--aligner-model-dir").map(PathBuf::from);
     let hotword_group = arg(args, "--hotword-group");
@@ -123,17 +128,19 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
         None => None,
         Some(raw) if matches!(raw.as_str(), "short" | "standard" | "loose") => Some(raw),
         Some(raw) => {
-            eprintln!("{}", i18n::cli_preset_unknown(&raw));
-            return Err(2);
+            return Err(fail_event(&events, &i18n::cli_preset_unknown(&raw), 2));
         }
     };
 
     let input_path = PathBuf::from(&input);
     if !input_path.is_file() {
-        eprintln!("{}", i18n::cli_input_not_found(&input_path));
-        return Err(1);
+        return Err(fail_event(
+            &events,
+            &i18n::cli_input_not_found(&input_path),
+            1,
+        ));
     }
-    ensure_ffmpeg(&app_root)?;
+    ensure_ffmpeg(&app_root).map_err(|e| fail_event(&events, &e.1, e.0))?;
 
     let (saved, settings_found) = load_model_settings();
 
@@ -169,8 +176,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
         Some(raw) => match parse_asr_arg(raw) {
             Some(id) => Some(id),
             None => {
-                eprintln!("{}", i18n::cli_asr_unknown(raw));
-                return Err(2);
+                return Err(fail_event(&events, &i18n::cli_asr_unknown(raw), 2));
             }
         },
     };
@@ -180,8 +186,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
         Some(raw) => match parse_aligner_arg(raw) {
             Some(id) => Some(id),
             None => {
-                eprintln!("{}", i18n::cli_aligner_unknown(raw));
-                return Err(2);
+                return Err(fail_event(&events, &i18n::cli_aligner_unknown(raw), 2));
             }
         },
     };
@@ -206,6 +211,12 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
             asr_override,
             aligner_override,
         );
+    }
+    if flag(args, "--output-json") {
+        settings.output_json = true;
+    }
+    if flag(args, "--beautify") {
+        settings.subtitle_beautify = true;
     }
     if clean_mode {
         settings.set_clean_mode_for(settings.selected_asr_id(), true);
@@ -250,8 +261,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
         settings.sensevoice_model_dir = dir;
     }
     if let Err(e) = settings.can_start() {
-        eprintln!("{e}");
-        return Err(1);
+        return Err(fail_event(&events, &e.to_string(), 1));
     }
 
     eprintln!("{}", i18n::cli_transcribe_banner());
@@ -311,7 +321,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
         timeline_cache: None,
     };
 
-    let mut events = StageEvents::new(events_json, transcribe_stage_plan(&settings, &export));
+    events.plan = transcribe_stage_plan(&settings, &export);
     let mut clock = StageClock::new();
     let t0 = Instant::now();
     let mut sink = |update: StageUpdate| {
@@ -358,6 +368,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
                 }
                 eprintln!("{}", i18n::cli_copied(&dst));
             }
+            let outputs = sibling_outputs(&primary, &settings, !no_timeline, words_json.as_deref());
             if let Some(wj) = words_json {
                 eprintln!("{}", i18n::cli_words_written(&wj));
             }
@@ -375,7 +386,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
                 );
             }
             events.finish(&timing);
-            events.done(&primary);
+            events.done(&primary, &outputs);
             Ok(())
         }
         Err(e) => {
@@ -424,16 +435,13 @@ fn events_json_arg(args: &[String]) -> Result<bool, i32> {
     }
 }
 
-fn script_arg(args: &[String]) -> Result<Option<String>, i32> {
+fn script_arg(args: &[String]) -> Result<Option<String>, CliError> {
     match arg(args, "--script") {
         None => Ok(None),
         Some(raw) if matches!(raw.as_str(), "original" | "simplified" | "traditional") => {
             Ok(Some(raw))
         }
-        Some(raw) => {
-            eprintln!("{}", i18n::cli_script_unknown(&raw));
-            Err(2)
-        }
+        Some(raw) => Err((2, i18n::cli_script_unknown(&raw))),
     }
 }
 
@@ -477,6 +485,7 @@ fn stage_event(
     stage: AsrStage,
     progress: StageProgress,
     chunk: Option<(usize, usize)>,
+    audio: Option<(f64, f64)>,
 ) -> serde_json::Value {
     let mut value = json!({
         "event": "stage",
@@ -489,6 +498,10 @@ fn stage_event(
     if let Some((cur, total)) = chunk_mark(chunk) {
         value["chunk"] = json!(cur);
         value["chunkTotal"] = json!(total);
+    }
+    if let Some((done_sec, total_sec)) = audio.filter(|&(_, total)| total > 0.0) {
+        value["audioDoneSec"] = json!(done_sec);
+        value["audioTotalSec"] = json!(total_sec);
     }
     value
 }
@@ -510,15 +523,52 @@ fn timing_events(timing: &TaskTiming) -> Vec<serde_json::Value> {
     events
 }
 
-fn done_event(output: &Path) -> serde_json::Value {
-    json!({ "event": "done", "output": output.display().to_string() })
+fn done_event(output: &Path, others: &[PathBuf]) -> serde_json::Value {
+    let mut outputs = vec![output.display().to_string()];
+    outputs.extend(others.iter().map(|p| p.display().to_string()));
+    json!({ "event": "done", "output": output.display().to_string(), "outputs": outputs })
+}
+
+/// 成功时在主产物同目录凑齐本次启用的全部产物路径，供 done 事件一次性列全。
+/// 只收真实存在的文件，避免上一轮残留文件冒充本次产物。
+fn sibling_outputs(
+    primary: &Path,
+    settings: &Settings,
+    include_timeline: bool,
+    words_json: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let (Some(dir), Some(stem)) = (primary.parent(), primary.file_stem()) {
+        let stem = stem.to_string_lossy();
+        let named = |ext: &str| dir.join(format!("{stem}.{ext}"));
+        if settings.output_txt {
+            paths.push(named("txt"));
+        }
+        if settings.output_vtt {
+            paths.push(named("vtt"));
+        }
+        if settings.output_ass {
+            paths.push(named("ass"));
+        }
+        if settings.output_json {
+            paths.push(named("json"));
+        }
+        if include_timeline {
+            paths.push(named("timeline.json"));
+        }
+    }
+    if let Some(words) = words_json {
+        paths.push(words.to_path_buf());
+    }
+    paths.retain(|p| p.is_file());
+    paths
 }
 
 fn error_event(message: &str, cancelled: bool) -> serde_json::Value {
     json!({ "event": "error", "message": message, "cancelled": cancelled })
 }
 
-type StageCursor = Option<(AsrStage, Option<(usize, usize)>)>;
+type StageCursor = Option<(AsrStage, Option<(usize, usize)>, Option<(f64, f64)>)>;
 
 fn stage_note(
     plan: &mut Vec<AsrStage>,
@@ -526,9 +576,11 @@ fn stage_note(
     update: &StageUpdate,
 ) -> (Option<serde_json::Value>, StageCursor) {
     let mark = chunk_mark(update.chunk);
-    if let Some((stage, prev)) = last
+    let audio_mark = update.audio.filter(|&(_, total)| total > 0.0);
+    if let Some((stage, prev_chunk, prev_audio)) = last
         && stage == update.stage
-        && (mark.is_none() || mark == prev)
+        && (mark.is_none() || mark == prev_chunk)
+        && (audio_mark.is_none() || audio_mark == prev_audio)
     {
         return (None, last);
     }
@@ -536,8 +588,15 @@ fn stage_note(
         plan.push(update.stage);
     }
     let event = stage_progress(plan, update.stage)
-        .map(|progress| stage_event(update.stage, progress, mark));
-    (event, Some((update.stage, mark)))
+        .map(|progress| stage_event(update.stage, progress, mark, audio_mark));
+    (event, Some((update.stage, mark, audio_mark)))
+}
+
+/// 早期失败的统一出口：人读消息进 stderr，events 开着时同一条进 stdout 的 error 事件。
+fn fail_event(events: &StageEvents, message: &str, code: i32) -> i32 {
+    eprintln!("{message}");
+    events.error(message, false);
+    code
 }
 
 struct StageEvents {
@@ -575,11 +634,11 @@ impl StageEvents {
         }
     }
 
-    fn done(&self, output: &Path) {
+    fn done(&self, output: &Path, others: &[PathBuf]) {
         if !self.enabled {
             return;
         }
-        println!("{}", done_event(output));
+        println!("{}", done_event(output, others));
     }
 
     fn error(&self, message: &str, cancelled: bool) {
@@ -595,9 +654,10 @@ fn cmd_status(args: &[String]) -> Result<(), i32> {
         print_help();
         return Ok(());
     }
-    let app_root = parse_app_root(args)?;
+    validate_flags(args, &STATUS_FLAGS)?;
+    let app_root = parse_app_root(args).map_err(report_err)?;
 
-    let data_root = pin_data_root(args, &app_root)?;
+    let data_root = pin_data_root(args, &app_root).map_err(report_err)?;
     let want_json = flag(args, "--json");
     let asr_pick = match arg(args, "--asr").as_deref() {
         None => None,
@@ -693,6 +753,12 @@ fn apply_status_overrides(settings: &mut Settings, args: &[String]) -> Result<()
     }
     if flag(args, "--no-srt") {
         settings.output_srt = false;
+    }
+    if flag(args, "--output-json") {
+        settings.output_json = true;
+    }
+    if flag(args, "--beautify") {
+        settings.subtitle_beautify = true;
     }
     if flag(args, "--clean-mode") {
         settings.set_clean_mode_for(settings.selected_asr_id(), true);
@@ -960,7 +1026,8 @@ fn cmd_probe(args: &[String]) -> Result<(), i32> {
         print_help();
         return Ok(());
     }
-    let input = PathBuf::from(require_arg(args, "--input")?);
+    validate_flags(args, &PROBE_FLAGS)?;
+    let input = PathBuf::from(require_arg(args, "--input").map_err(report_err)?);
     let want_json = flag(args, "--json");
 
     let info = probe_info(&input).map_err(|error| {
@@ -1024,25 +1091,32 @@ fn cmd_asr_chunk(args: &[String]) -> Result<(), i32> {
         print_help();
         return Ok(());
     }
-    let wav = PathBuf::from(require_arg(args, "--wav")?);
-    let start: f32 = require_arg(args, "--start")?.parse().map_err(|_| {
-        eprintln!("{}", i18n::cli_flag_not_number("--start"));
-        2
-    })?;
-    let end: f32 = require_arg(args, "--end")?.parse().map_err(|_| {
-        eprintln!("{}", i18n::cli_flag_not_number("--end"));
-        2
-    })?;
+    validate_flags(args, &ASR_CHUNK_FLAGS)?;
+    let wav = PathBuf::from(require_arg(args, "--wav").map_err(report_err)?);
+    let start: f32 = require_arg(args, "--start")
+        .map_err(report_err)?
+        .parse()
+        .map_err(|_| {
+            eprintln!("{}", i18n::cli_flag_not_number("--start"));
+            2
+        })?;
+    let end: f32 = require_arg(args, "--end")
+        .map_err(report_err)?
+        .parse()
+        .map_err(|_| {
+            eprintln!("{}", i18n::cli_flag_not_number("--end"));
+            2
+        })?;
     if end <= start {
         eprintln!("{}", i18n::cli_end_before_start());
         return Err(2);
     }
     let language = arg(args, "--language").unwrap_or_else(|| "zh".into());
     let out = arg(args, "--out").map(PathBuf::from);
-    let backend_s = arg(args, "--backend").unwrap_or_else(|| "auto".into());
-    let max_new_tokens = arg(args, "--max-new-tokens").and_then(|s| s.parse().ok());
-    let app_root = parse_app_root(args).unwrap_or_else(|_| default_app_root());
-    let data_root = pin_data_root(args, &app_root)?;
+    let backend_s = backend_arg(args)?;
+    let max_new_tokens = arg_parse::<usize>(args, "--max-new-tokens")?;
+    let app_root = parse_app_root(args).map_err(report_err)?;
+    let data_root = pin_data_root(args, &app_root).map_err(report_err)?;
 
     if !wav.is_file() {
         eprintln!("{}", i18n::cli_wav_not_found(&wav));
@@ -1088,9 +1162,10 @@ fn cmd_asr_chunk(args: &[String]) -> Result<(), i32> {
     }
 
     let tmp = env::temp_dir().join(format!(
-        "oneasr_dump_{}_{}.wav",
+        "oneasr_dump_{}_{}_{}.wav",
         (start * 1000.0) as u32,
-        (end * 1000.0) as u32
+        (end * 1000.0) as u32,
+        std::process::id()
     ));
 
     let tmp = TempFileGuard::new(tmp);
@@ -1162,7 +1237,8 @@ fn cmd_render(args: &[String]) -> Result<(), i32> {
         print_help();
         return Ok(());
     }
-    let timeline_arg = require_arg(args, "--timeline")?;
+    validate_flags(args, &RENDER_FLAGS)?;
+    let timeline_arg = require_arg(args, "--timeline").map_err(report_err)?;
     let timeline_path = PathBuf::from(&timeline_arg);
     if !timeline_path.is_file() {
         eprintln!("{}", i18n::cli_input_not_found(&timeline_path));
@@ -1183,8 +1259,10 @@ fn cmd_render(args: &[String]) -> Result<(), i32> {
     let want_txt = flag(args, "--txt");
     let want_vtt = flag(args, "--vtt");
     let want_ass = flag(args, "--ass");
+    let want_json = flag(args, "--json");
+    let want_beautify = flag(args, "--beautify");
     let want_srt = !flag(args, "--no-srt");
-    if !want_srt && !want_txt && !want_vtt && !want_ass {
+    if !want_srt && !want_txt && !want_vtt && !want_ass && !want_json {
         eprintln!("{}", i18n::cli_no_srt_warning());
     }
 
@@ -1195,7 +1273,7 @@ fn cmd_render(args: &[String]) -> Result<(), i32> {
     })?;
     eprintln!("{}", i18n::cli_kv(i18n::CLI_KV_TIMELINE, &timeline_path));
 
-    let script = match script_arg(args)? {
+    let script = match script_arg(args).map_err(report_err)? {
         Some(raw) => oneasr_core::TextScript::from_id(&raw),
         None => oneasr_core::TextScript::Original,
     };
@@ -1204,7 +1282,7 @@ fn cmd_render(args: &[String]) -> Result<(), i32> {
         None => None,
         Some(path) => {
             let path = PathBuf::from(path);
-            Some(read_transcript_or_exit(&path)?.text)
+            Some(read_transcript_or_exit(&path).map_err(report_err)?.text)
         }
     };
     let rendered = oneasr_core::timeline::render(
@@ -1216,9 +1294,9 @@ fn cmd_render(args: &[String]) -> Result<(), i32> {
             srt: want_srt,
             vtt: want_vtt,
             ass: want_ass,
-            json: false,
+            json: want_json,
             min_cue_duration_ms: None,
-            beautify: false,
+            beautify: want_beautify,
         },
     )
     .map_err(|e| {
@@ -1240,6 +1318,7 @@ fn cmd_render(args: &[String]) -> Result<(), i32> {
         (&rendered.srt, "srt"),
         (&rendered.vtt, "vtt"),
         (&txt_body, "txt"),
+        (&rendered.json, "json"),
         (&rendered.ass, "ass"),
     ] {
         let Some(body) = body.as_deref() else {
@@ -1310,6 +1389,8 @@ fn apply_saved_model_config(settings: &mut Settings, saved: &Settings) {
     settings.legacy_native_timestamps = saved.legacy_native_timestamps;
     settings.clean_mode = saved.clean_mode;
     settings.clean_modes = saved.clean_modes.clone();
+    settings.output_json = saved.output_json;
+    settings.subtitle_beautify = saved.subtitle_beautify;
 }
 
 fn pin_saved_active_dirs(settings: &mut Settings) {
@@ -1510,14 +1591,18 @@ fn run_align(args: &[String]) -> Result<(), i32> {
         print_help();
         return Ok(());
     }
+    validate_flags(args, &ALIGN_FLAGS)?;
     let events_json = events_json_arg(args)?;
-    let audio = PathBuf::from(require_arg(args, "--audio")?);
+    let mut events = StageEvents::new(events_json, align_stage_plan());
+    let audio =
+        PathBuf::from(require_arg(args, "--audio").map_err(|e| fail_event(&events, &e.1, e.0))?);
     if !audio.is_file() {
-        eprintln!("{}", i18n::cli_input_not_found(&audio));
-        return Err(1);
+        return Err(fail_event(&events, &i18n::cli_input_not_found(&audio), 1));
     }
-    let text_path = PathBuf::from(require_arg(args, "--text")?);
-    let transcript = read_transcript_or_exit(&text_path)?;
+    let text_path =
+        PathBuf::from(require_arg(args, "--text").map_err(|e| fail_event(&events, &e.1, e.0))?);
+    let transcript =
+        read_transcript_or_exit(&text_path).map_err(|e| fail_event(&events, &e.1, e.0))?;
 
     let want_txt = flag(args, "--txt");
     let want_vtt = flag(args, "--vtt");
@@ -1525,25 +1610,22 @@ fn run_align(args: &[String]) -> Result<(), i32> {
     let no_srt = flag(args, "--no-srt");
     let no_timeline = flag(args, "--no-timeline");
     if let Err(msg) = check_align_outputs(no_srt, want_vtt, want_ass) {
-        eprintln!("{msg}");
-        return Err(2);
+        return Err(fail_event(&events, msg, 2));
     }
     let output_dir = arg(args, "--output-dir").map(PathBuf::from);
     let save_next_to_source = flag(args, "--save-next-to-source");
     let aligner_dir_flag = arg(args, "--aligner-model-dir").map(PathBuf::from);
-    let script_flag = script_arg(args)?;
+    let script_flag = script_arg(args).map_err(|e| fail_event(&events, &e.1, e.0))?;
 
-    let app_root = parse_app_root(args)?;
+    let app_root = parse_app_root(args).map_err(|e| fail_event(&events, &e.1, e.0))?;
 
-    let data_root = pin_data_root(args, &app_root)?;
+    let data_root = pin_data_root(args, &app_root).map_err(|e| fail_event(&events, &e.1, e.0))?;
 
-    ensure_ffmpeg(&app_root)?;
+    ensure_ffmpeg(&app_root).map_err(|e| fail_event(&events, &e.1, e.0))?;
 
     let language = arg(args, "--language").unwrap_or_else(|| "zh".into());
-    let chunk_seconds: u32 = arg(args, "--chunk-seconds")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(60);
-    let backend = arg(args, "--backend").unwrap_or_else(|| "auto".into());
+    let chunk_seconds: u32 = arg_parse(args, "--chunk-seconds")?.unwrap_or(60);
+    let backend = backend_arg(args)?;
 
     if arg(args, "--hotword-group").is_some() || arg(args, "--hotwords").is_some() {
         eprintln!(
@@ -1593,6 +1675,9 @@ fn run_align(args: &[String]) -> Result<(), i32> {
         );
     }
     apply_output_flags(&mut settings, output_dir, save_next_to_source);
+    if flag(args, "--output-json") {
+        settings.output_json = true;
+    }
     settings.normalize();
     if settings_found {
         pin_saved_active_dirs(&mut settings);
@@ -1601,15 +1686,13 @@ fn run_align(args: &[String]) -> Result<(), i32> {
     }
     if let Some(dir) = aligner_dir_flag {
         if dir.is_dir() && !looks_like_ctc_aligner_dir(&dir) {
-            eprintln!("{}", i18n::cli_align_needs_ctc_dir(&dir));
-            return Err(2);
+            return Err(fail_event(&events, &i18n::cli_align_needs_ctc_dir(&dir), 2));
         }
         // 文稿路径固定 CTC，所以这个目录记给 CTC，而不是记给打轴用的对齐器。
         settings.set_model_dir(oneasr_core::ModelId::OmniAsrCtc300M, dir);
     }
     if let Err(e) = settings.can_start_transcript() {
-        eprintln!("{e}");
-        return Err(1);
+        return Err(fail_event(&events, &e.to_string(), 1));
     }
 
     eprintln!("{}", i18n::cli_align_banner());
@@ -1632,7 +1715,6 @@ fn run_align(args: &[String]) -> Result<(), i32> {
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| audio.display().to_string());
-    let mut events = StageEvents::new(events_json, align_stage_plan());
     let mut clock = StageClock::new();
     let t0 = Instant::now();
     let transcript_input = oneasr_core::asr::TranscriptInput {
@@ -1680,8 +1762,9 @@ fn run_align(args: &[String]) -> Result<(), i32> {
                     timing.stages.len()
                 )
             );
+            let outputs = sibling_outputs(&primary, &settings, !no_timeline, None);
             events.finish(&timing);
-            events.done(&primary);
+            events.done(&primary, &outputs);
             Ok(())
         }
         Err(e) => {
@@ -1744,7 +1827,7 @@ fn transcript_json(
     })
 }
 
-fn read_transcript_or_exit(input: &Path) -> Result<oneasr_core::transcript::Transcript, i32> {
+fn read_transcript_or_exit(input: &Path) -> Result<oneasr_core::transcript::Transcript, CliError> {
     match oneasr_core::transcript::read_transcript(input) {
         Ok(transcript) => {
             if let Some(encoding) = transcript.encoding.filter(|e| !e.is_utf8()) {
@@ -1752,10 +1835,7 @@ fn read_transcript_or_exit(input: &Path) -> Result<oneasr_core::transcript::Tran
             }
             Ok(transcript)
         }
-        Err(e) => {
-            eprintln!("{e}");
-            Err(1)
-        }
+        Err(e) => Err((1, e.to_string())),
     }
 }
 
@@ -1779,9 +1859,14 @@ fn transcript_text_json(
 }
 
 fn cmd_transcript_inspect(args: &[String]) -> Result<(), i32> {
-    let input = require_arg(args, "--input")?;
-    let audio_seconds = arg(args, "--audio-seconds").and_then(|s| s.parse::<f64>().ok());
-    let transcript = read_transcript_or_exit(Path::new(&input))?;
+    if flag(args, "--help") || flag(args, "-h") {
+        print_help();
+        return Ok(());
+    }
+    validate_flags(args, &TRANSCRIPT_INSPECT_FLAGS)?;
+    let input = require_arg(args, "--input").map_err(report_err)?;
+    let audio_seconds = audio_seconds_arg(args)?;
+    let transcript = read_transcript_or_exit(Path::new(&input)).map_err(report_err)?;
     if flag(args, "--json") {
         println!("{}", transcript_json(&transcript, audio_seconds));
     } else {
@@ -1799,15 +1884,20 @@ fn cmd_transcript_inspect(args: &[String]) -> Result<(), i32> {
 }
 
 fn cmd_transcript_split(args: &[String]) -> Result<(), i32> {
-    let input = require_arg(args, "--input")?;
+    if flag(args, "--help") || flag(args, "-h") {
+        print_help();
+        return Ok(());
+    }
+    validate_flags(args, &TRANSCRIPT_SPLIT_FLAGS)?;
+    let input = require_arg(args, "--input").map_err(report_err)?;
     let lang = arg(args, "--lang").unwrap_or_else(|| "zh".into());
     let preset = arg(args, "--preset").unwrap_or_else(|| "standard".into());
     if !matches!(preset.as_str(), "short" | "standard" | "loose") {
         eprintln!("{}", i18n::cli_preset_unknown(&preset));
         return Err(2);
     }
-    let audio_seconds = arg(args, "--audio-seconds").and_then(|s| s.parse::<f64>().ok());
-    let transcript = read_transcript_or_exit(Path::new(&input))?;
+    let audio_seconds = audio_seconds_arg(args)?;
+    let transcript = read_transcript_or_exit(Path::new(&input)).map_err(report_err)?;
     let text = oneasr_core::sentence_boundary::break_long_lines(&transcript.text, &lang, &preset);
     if flag(args, "--json") {
         println!(
@@ -1821,9 +1911,14 @@ fn cmd_transcript_split(args: &[String]) -> Result<(), i32> {
 }
 
 fn cmd_transcript_polish(args: &[String]) -> Result<(), i32> {
-    let input = require_arg(args, "--input")?;
-    let audio_seconds = arg(args, "--audio-seconds").and_then(|s| s.parse::<f64>().ok());
-    let transcript = read_transcript_or_exit(Path::new(&input))?;
+    if flag(args, "--help") || flag(args, "-h") {
+        print_help();
+        return Ok(());
+    }
+    validate_flags(args, &TRANSCRIPT_POLISH_FLAGS)?;
+    let input = require_arg(args, "--input").map_err(report_err)?;
+    let audio_seconds = audio_seconds_arg(args)?;
+    let transcript = read_transcript_or_exit(Path::new(&input)).map_err(report_err)?;
     let text = oneasr_core::subtitle::polish::polish_text(&transcript.text);
     if flag(args, "--json") {
         println!(
@@ -1887,7 +1982,8 @@ fn cmd_download(args: &[String]) -> Result<(), i32> {
         print_help();
         return Ok(());
     }
-    let raw = require_arg(args, "--model")?;
+    validate_flags(args, &DOWNLOAD_FLAGS)?;
+    let raw = require_arg(args, "--model").map_err(report_err)?;
     let pick = match parse_download_arg(&raw) {
         Some(pick) => pick,
         None => {
@@ -1895,9 +1991,9 @@ fn cmd_download(args: &[String]) -> Result<(), i32> {
             return Err(2);
         }
     };
-    let app_root = parse_app_root(args)?;
+    let app_root = parse_app_root(args).map_err(report_err)?;
 
-    let data_root = pin_data_root(args, &app_root)?;
+    let data_root = pin_data_root(args, &app_root).map_err(report_err)?;
     let explicit_dir = arg(args, "--model-dir").map(PathBuf::from);
     let (saved, settings_found) = load_model_settings();
 
@@ -2155,26 +2251,33 @@ fn parse_asr_arg(raw: &str) -> Option<AsrPick> {
     ModelId::try_parse_asr(s).map(AsrPick::Exact)
 }
 
-fn data_root_arg(args: &[String]) -> Result<Option<PathBuf>, i32> {
+/// CLI 边界错误：退出码 + 给人看的消息。消息在边界处打印（或发 events），
+/// 内部函数不再自己 eprintln 后只抛一个裸码——events 场景需要原文。
+type CliError = (i32, String);
+
+fn report_err((code, message): CliError) -> i32 {
+    eprintln!("{message}");
+    code
+}
+
+fn data_root_arg(args: &[String]) -> Result<Option<PathBuf>, CliError> {
     let Some(s) = arg(args, "--data-root") else {
         return Ok(None);
     };
     let p = PathBuf::from(s);
     if p.exists() && !p.is_dir() {
-        eprintln!("{}", i18n::cli_data_root_not_dir(&p));
-        return Err(1);
+        return Err((1, i18n::cli_data_root_not_dir(&p)));
     }
     Ok(Some(p))
 }
 
-fn pin_data_root(args: &[String], app_root: &Path) -> Result<PathBuf, i32> {
+fn pin_data_root(args: &[String], app_root: &Path) -> Result<PathBuf, CliError> {
     let explicit = data_root_arg(args)?;
     let from_env = env::var_os("ONEASR_DATA_DIR").map(PathBuf::from);
     let dir = choose_data_root(explicit, from_env, app_root);
 
     if dir.exists() && !dir.is_dir() {
-        eprintln!("{}", i18n::cli_data_root_not_dir(&dir));
-        return Err(1);
+        return Err((1, i18n::cli_data_root_not_dir(&dir)));
     }
     oneasr_core::paths::set_data_root_override(dir.clone());
     Ok(dir)
@@ -2190,7 +2293,7 @@ fn choose_data_root(
         .unwrap_or_else(|| app_root.to_path_buf())
 }
 
-fn ensure_ffmpeg(app_root: &Path) -> Result<(), i32> {
+fn ensure_ffmpeg(app_root: &Path) -> Result<(), CliError> {
     let bin = app_root.join("bin");
     if bin.join("ffmpeg.exe").is_file() || bin.join("ffmpeg").is_file() {
         return Ok(());
@@ -2201,10 +2304,7 @@ fn ensure_ffmpeg(app_root: &Path) -> Result<(), i32> {
             eprintln!("{}", i18n::cli_ffmpeg_fallback(&bin, &source.to_string()));
             Ok(())
         }
-        None => {
-            eprintln!("{}", i18n::cli_ffmpeg_not_found(&bin));
-            Err(1)
-        }
+        None => Err((1, i18n::cli_ffmpeg_not_found(&bin))),
     }
 }
 
@@ -2212,12 +2312,11 @@ fn default_app_root() -> PathBuf {
     resolve_app_root().unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
-fn parse_app_root(args: &[String]) -> Result<PathBuf, i32> {
+fn parse_app_root(args: &[String]) -> Result<PathBuf, CliError> {
     if let Some(s) = arg(args, "--app-root") {
         let p = PathBuf::from(s);
         if !p.is_dir() {
-            eprintln!("{}", i18n::cli_app_root_not_dir(&p));
-            return Err(1);
+            return Err((1, i18n::cli_app_root_not_dir(&p)));
         }
         return Ok(p);
     }
@@ -2228,15 +2327,265 @@ fn arg(args: &[String], name: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
 }
 
+/// `--flag=value` 展开成 `--flag` + `value` 两个 token，
+/// 之后所有命令共用同一套 arg()/flag() 扫描，不必各自处理两种形式。
+fn expand_equals(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    for token in args {
+        match token
+            .strip_prefix("--")
+            .and_then(|rest| rest.split_once('='))
+        {
+            Some((name, value)) => {
+                out.push(format!("--{name}"));
+                out.push(value.to_string());
+            }
+            None => out.push(token.clone()),
+        }
+    }
+    out
+}
+
+struct FlagSpec {
+    value: &'static [&'static str],
+    boolean: &'static [&'static str],
+}
+
+const TRANSCRIBE_FLAGS: FlagSpec = FlagSpec {
+    value: &[
+        "--input",
+        "--app-root",
+        "--data-root",
+        "--language",
+        "--chunk-seconds",
+        "--backend",
+        "--asr",
+        "--asr-model-dir",
+        "--aligner",
+        "--aligner-model-dir",
+        "--preset",
+        "--max-new-tokens",
+        "--batch",
+        "--output",
+        "--output-dir",
+        "--words-json",
+        "--hotword-group",
+        "--hotwords",
+        "--sensevoice-model-dir",
+        "--script",
+        "--events",
+    ],
+    boolean: &[
+        "--help",
+        "-h",
+        "--txt",
+        "--vtt",
+        "--ass",
+        "--no-srt",
+        "--no-timeline",
+        "--clean-mode",
+        "--no-native-timestamps",
+        "--save-next-to-source",
+        "--beautify",
+        "--output-json",
+    ],
+};
+
+const STATUS_FLAGS: FlagSpec = FlagSpec {
+    value: &[
+        "--app-root",
+        "--data-root",
+        "--language",
+        "--asr",
+        "--aligner",
+        "--asr-model-dir",
+        "--aligner-model-dir",
+        "--hotword-group",
+        "--hotwords",
+    ],
+    boolean: &[
+        "--help",
+        "-h",
+        "--json",
+        "--txt",
+        "--vtt",
+        "--ass",
+        "--no-srt",
+        "--clean-mode",
+        "--no-native-timestamps",
+        "--transcript",
+        "--output-json",
+        "--beautify",
+    ],
+};
+
+const PROBE_FLAGS: FlagSpec = FlagSpec {
+    value: &["--input", "--app-root", "--data-root"],
+    boolean: &["--help", "-h", "--json"],
+};
+
+const ASR_CHUNK_FLAGS: FlagSpec = FlagSpec {
+    value: &[
+        "--wav",
+        "--start",
+        "--end",
+        "--language",
+        "--app-root",
+        "--data-root",
+        "--asr",
+        "--max-new-tokens",
+        "--out",
+        "--backend",
+    ],
+    boolean: &["--help", "-h", "--clean-mode"],
+};
+
+const RENDER_FLAGS: FlagSpec = FlagSpec {
+    value: &[
+        "--timeline",
+        "--output",
+        "--transcript",
+        "--preset",
+        "--script",
+    ],
+    boolean: &[
+        "--help",
+        "-h",
+        "--txt",
+        "--vtt",
+        "--ass",
+        "--no-srt",
+        "--json",
+        "--beautify",
+    ],
+};
+
+const ALIGN_FLAGS: FlagSpec = FlagSpec {
+    value: &[
+        "--audio",
+        "--text",
+        "--app-root",
+        "--data-root",
+        "--language",
+        "--backend",
+        "--chunk-seconds",
+        "--aligner-model-dir",
+        "--output-dir",
+        "--script",
+        "--events",
+    ],
+    boolean: &[
+        "--help",
+        "-h",
+        "--txt",
+        "--vtt",
+        "--ass",
+        "--no-srt",
+        "--no-timeline",
+        "--save-next-to-source",
+        "--beautify",
+        "--output-json",
+    ],
+};
+
+const TRANSCRIPT_INSPECT_FLAGS: FlagSpec = FlagSpec {
+    value: &["--input", "--audio-seconds"],
+    boolean: &["--help", "-h", "--json"],
+};
+
+const TRANSCRIPT_SPLIT_FLAGS: FlagSpec = FlagSpec {
+    value: &["--input", "--lang", "--preset", "--audio-seconds"],
+    boolean: &["--help", "-h", "--json"],
+};
+
+const TRANSCRIPT_POLISH_FLAGS: FlagSpec = FlagSpec {
+    value: &["--input", "--audio-seconds"],
+    boolean: &["--help", "-h", "--json"],
+};
+
+const DOWNLOAD_FLAGS: FlagSpec = FlagSpec {
+    value: &["--model", "--app-root", "--data-root", "--model-dir"],
+    boolean: &["--help", "-h"],
+};
+
+/// 未知 flag 在边界处拒绝，而不是被静默忽略后走默认值——拼写错误
+/// （如 --jsonn）必须以用法错误退出，集成方才能发现。flag 的取值
+/// 整体跳过，所以取值可以是负数或以 `-` 开头的路径。
+fn validate_flags(args: &[String], spec: &FlagSpec) -> Result<(), i32> {
+    let mut i = 0;
+    while i < args.len() {
+        let token = &args[i];
+        if token == "--" {
+            break;
+        }
+        // main() 已展开 `--k=v`，但校验函数单独用时也认这个形式。
+        if let Some((name, _)) = token.strip_prefix("--").and_then(|r| r.split_once('=')) {
+            let flag = format!("--{name}");
+            if spec.value.contains(&flag.as_str()) || spec.boolean.contains(&flag.as_str()) {
+                i += 1;
+                continue;
+            }
+            eprintln!("{}", i18n::cli_unknown_flag(token));
+            return Err(2);
+        }
+        if spec.value.contains(&token.as_str()) {
+            i += 2;
+            continue;
+        }
+        if spec.boolean.contains(&token.as_str()) {
+            i += 1;
+            continue;
+        }
+        if token.starts_with('-') && token.len() > 1 {
+            eprintln!("{}", i18n::cli_unknown_flag(token));
+            return Err(2);
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+fn arg_parse<T>(args: &[String], name: &str) -> Result<Option<T>, i32>
+where
+    T: std::str::FromStr,
+{
+    match arg(args, name) {
+        None => Ok(None),
+        Some(raw) => raw.parse::<T>().map(Some).map_err(|_| {
+            eprintln!("{}", i18n::cli_flag_not_integer(name));
+            2
+        }),
+    }
+}
+
+fn backend_arg(args: &[String]) -> Result<String, i32> {
+    let raw = arg(args, "--backend").unwrap_or_else(|| "auto".to_string());
+    let value = raw.trim().to_ascii_lowercase();
+    match value.as_str() {
+        "auto" | "cpu" | "gpu" => Ok(value),
+        _ => {
+            eprintln!("{}", i18n::cli_backend_unknown(&raw));
+            Err(2)
+        }
+    }
+}
+
+fn audio_seconds_arg(args: &[String]) -> Result<Option<f64>, i32> {
+    match arg(args, "--audio-seconds") {
+        None => Ok(None),
+        Some(raw) => raw.parse::<f64>().map(Some).map_err(|_| {
+            eprintln!("{}", i18n::cli_flag_not_number("--audio-seconds"));
+            2
+        }),
+    }
+}
+
 fn flag(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
 }
 
-fn require_arg(args: &[String], name: &str) -> Result<String, i32> {
-    arg(args, name).ok_or_else(|| {
-        eprintln!("{}", i18n::cli_missing_required(name));
-        2
-    })
+fn require_arg(args: &[String], name: &str) -> Result<String, CliError> {
+    arg(args, name).ok_or_else(|| (2, i18n::cli_missing_required(name)))
 }
 
 fn is_help(s: &str) -> bool {
@@ -3473,7 +3822,9 @@ mod tests {
         }
         assert_eq!(script_arg(&[]).unwrap(), None);
         assert_eq!(
-            script_arg(&["--script".into(), "Simplified".into()]).unwrap_err(),
+            script_arg(&["--script".into(), "Simplified".into()])
+                .unwrap_err()
+                .0,
             2
         );
     }
@@ -3564,6 +3915,7 @@ mod tests {
                 pct: 67,
             },
             None,
+            None,
         );
         assert_eq!(stage["event"], "stage");
         assert_eq!(stage["key"], "transcribing");
@@ -3583,7 +3935,10 @@ mod tests {
                 pct: 67,
             },
             Some((2, 5)),
+            Some((30.0, 120.0)),
         );
+        assert_eq!(chunked["audioDoneSec"], 30.0);
+        assert_eq!(chunked["audioTotalSec"], 120.0);
         assert_eq!(chunked["chunk"], 2);
         assert_eq!(chunked["chunkTotal"], 5);
 
@@ -3598,6 +3953,7 @@ mod tests {
                 pct: 100,
             },
             Some((1, 1)),
+            None,
         );
         assert!(single.get("chunk").is_none());
         assert!(single.get("chunkTotal").is_none());
@@ -3620,7 +3976,7 @@ mod tests {
         assert_eq!(timing[1]["ms"], 12_828);
 
         let output = Path::new("output").join("x.srt");
-        let done = done_event(&output);
+        let done = done_event(&output, &[]);
         assert_eq!(done["event"], "done");
         assert_eq!(done["output"], output.display().to_string());
 
@@ -3712,6 +4068,115 @@ mod tests {
         assert!(events_json_arg(&args(&["--events", "JSON"])).unwrap());
         assert_eq!(events_json_arg(&args(&["--events=xml"])).unwrap_err(), 2);
         assert_eq!(events_json_arg(&args(&["--events"])).unwrap_err(), 2);
+    }
+
+    #[test]
+    fn equals_form_splits_into_flag_and_value() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            expand_equals(&args(&["--input=x.mp4", "--json", "--hotwords=a=b"])),
+            args(&["--input", "x.mp4", "--json", "--hotwords", "a=b"])
+        );
+        assert_eq!(
+            expand_equals(&args(&["plain.mp4", "-h"])),
+            args(&["plain.mp4", "-h"]),
+            "不带 -- 的 token 原样保留"
+        );
+    }
+
+    #[test]
+    fn unknown_flags_are_refused_instead_of_silently_ignored() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            validate_flags(&args(&["--inpu", "x.mp4"]), &TRANSCRIBE_FLAGS),
+            Err(2),
+            "拼错的 --input 必须报错，不能静默走默认值"
+        );
+        assert_eq!(
+            validate_flags(
+                &args(&["--input", "x.mp4", "--txt", "--events=json"]),
+                &TRANSCRIBE_FLAGS
+            ),
+            Ok(()),
+            "已知 flag 与 --events=json 形式放行"
+        );
+        assert_eq!(
+            validate_flags(&args(&["--start", "-5", "--end", "10"]), &ASR_CHUNK_FLAGS),
+            Ok(()),
+            "flag 的取值可以是负数，不能被当未知 flag"
+        );
+        assert_eq!(
+            validate_flags(&args(&["--jsonn"]), &TRANSCRIPT_INSPECT_FLAGS),
+            Err(2)
+        );
+    }
+
+    #[test]
+    fn numeric_flag_values_must_parse_instead_of_falling_back() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            arg_parse::<u32>(&args(&["--chunk-seconds", "abc"]), "--chunk-seconds"),
+            Err(2)
+        );
+        assert_eq!(
+            arg_parse::<u32>(&args(&["--chunk-seconds", "90"]), "--chunk-seconds"),
+            Ok(Some(90))
+        );
+        assert_eq!(
+            arg_parse::<u32>(&args(&["--input", "x"]), "--chunk-seconds"),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn backend_flag_only_accepts_auto_cpu_gpu() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(backend_arg(&args(&[])), Ok("auto".to_string()));
+        assert_eq!(
+            backend_arg(&args(&["--backend", "GPU"])),
+            Ok("gpu".to_string())
+        );
+        assert_eq!(backend_arg(&args(&["--backend", "bogus"])), Err(2));
+    }
+
+    #[test]
+    fn stage_events_repeat_when_the_audio_progress_changes() {
+        let mut plan = vec![AsrStage::Transcribing];
+        let (first, next) = stage_note(
+            &mut plan,
+            None,
+            &StageUpdate::with_chunk_and_audio(AsrStage::Transcribing, 1, 5, 12.0, 100.0),
+        );
+        let first = first.expect("首条要发");
+        assert_eq!(first["audioDoneSec"], 12.0);
+        assert_eq!(first["audioTotalSec"], 100.0);
+
+        let (same, next) = stage_note(
+            &mut plan,
+            next,
+            &StageUpdate::with_chunk_and_audio(AsrStage::Transcribing, 1, 5, 12.0, 100.0),
+        );
+        assert!(same.is_none(), "同一分段同一秒数不重复发");
+
+        let (advanced, _) = stage_note(
+            &mut plan,
+            next,
+            &StageUpdate::with_chunk_and_audio(AsrStage::Transcribing, 1, 5, 40.0, 100.0),
+        );
+        let advanced = advanced.expect("同一分段内秒数推进要再发一条");
+        assert_eq!(advanced["audioDoneSec"], 40.0);
+        assert_eq!(advanced["chunk"], 1);
+    }
+
+    #[test]
+    fn done_event_lists_every_output() {
+        let primary = Path::new("out").join("x.srt");
+        let txt = Path::new("out").join("x.txt");
+        let done = done_event(&primary, std::slice::from_ref(&txt));
+        assert_eq!(done["output"], primary.display().to_string());
+        let outputs = done["outputs"].as_array().expect("outputs 是数组");
+        assert_eq!(outputs.len(), 2, "主产物 + txt 都要列出");
+        assert_eq!(outputs[1], txt.display().to_string());
     }
 
     #[test]

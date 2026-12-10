@@ -501,7 +501,7 @@ Commands:
                downloaded twice
   status       Machine-readable state of this install: roots, the selected
                models, readiness (the same check_*_model_dir the pipeline uses),
-               all 8 catalog entries, the media extensions OneAsr accepts, and
+               all 10 catalog entries, the media extensions OneAsr accepts, and
                whether a run can start
   probe        Size + duration + kind (audio/video/other) of one media file
 
@@ -553,6 +553,10 @@ status options:
                            otherwise. Without any override the verdict is the global
                            settings.json one; with them it answers \"can THIS row
                            start?\", which is what a per-row shell gate asks
+
+  --output-json / --beautify
+                           Same flags as transcribe: ask with JSON subtitle
+                           output / cue beautify enabled
 
 probe options:
   --input <path>           Media file (required)
@@ -608,6 +612,10 @@ transcribe options:
                            sentence punctuation, never on the subtitle timeline)
   --vtt                    Also write {stem}.vtt (WebVTT; web players and HLS)
   --ass                    Also write {stem}.ass (karaoke: a sweep per word / CJK char)
+  --output-json            Also write {stem}.json (subtitle JSON; default: settings.json)
+  --beautify               Polish cue text (punctuation; spaces beside Han
+                           and English or digits, not beside punctuation;
+                           default: settings.json)
   --no-srt                 Suppress the .srt file (requires --txt or --ass)
   --no-timeline            Suppress the .timeline.json sidecar. With no timed output
                            left the aligner is not loaded at all
@@ -653,6 +661,7 @@ align options:
   --txt                    Also write {stem}.txt (one sentence per line)
   --vtt                    Also write {stem}.vtt (WebVTT)
   --ass                    Also write {stem}.ass (karaoke)
+  --output-json            Also write {stem}.json (subtitle JSON; default: settings.json)
   --no-srt                 Suppress the .srt file. Transcript matching needs a
                            timestamped output, so this is only valid with --ass
   --no-timeline            Suppress the .timeline.json sidecar
@@ -664,8 +673,8 @@ align options:
   --output-dir <dir>       Directory for all enabled outputs (default: {data-root}/output)
   --save-next-to-source    Write outputs next to the source media (GUI default);
                            --output-dir is then only the fallback
-  --beautify               Polish finished cues (punctuation; spaces beside Han
-                           and English or digits, not beside punctuation)
+  --beautify               Ignored: align never rewrites your transcript.
+                           Run `transcript polish` on the text first instead
   --events=json            Machine-readable progress on stdout; see the events
                            section below. Off by default
 
@@ -690,6 +699,8 @@ render options:
   --txt                    Also write {stem}.txt (one sentence per line)
   --vtt                    Also write {stem}.vtt (WebVTT)
   --ass                    Also write {stem}.ass (karaoke)
+  --json                   Also write {stem}.json (subtitle JSON)
+  --beautify               Polish cue text (ignored when --transcript is given)
   --no-srt                 Suppress the .srt file (requires --txt or --ass)
 
 download options:
@@ -837,6 +848,8 @@ status 选项：
                            SRT，其余格式不受影响（不给 --no-srt，SRT 就还开着）。
                            一个开关都不给 → 全局 settings.json 的结论；给了 → 回答
                            「这一行能不能起」，逐行门禁问的正是这个
+  --output-json / --beautify
+                           与 transcribe 同义：这一行开字幕 JSON / 开启美化来问门禁
 
 probe 选项：
   --input <路径>           音视频文件（必填）
@@ -884,6 +897,9 @@ transcribe 选项：
                            不看字幕时间轴）
   --vtt                    额外写出 {stem}.vtt（WebVTT；网页播放器与 HLS 通用）
   --ass                    额外写出 {stem}.ass（卡拉OK：逐词 / 中日韩逐字扫光）
+  --output-json            额外写出 {stem}.json（字幕 JSON；默认沿用 settings.json）
+  --beautify               成稿字幕美化（标点；汉字与英文、数字之间加空格，标点旁边不加；
+                           默认沿用 settings.json）
   --no-srt                 不写 .srt 文件（需配合 --txt 或 --ass）
   --no-timeline            不写 .timeline.json 边车文件。只有没有任何定时产物时
                            时间轴模型才不加载（--txt --no-srt --no-timeline = 纯转录）
@@ -924,6 +940,7 @@ align 选项：
   --txt                    额外写出 {stem}.txt（一行一句）
   --vtt                    额外写出 {stem}.vtt（WebVTT）
   --ass                    额外写出 {stem}.ass（卡拉OK）
+  --output-json            额外写出 {stem}.json（字幕 JSON；默认沿用 settings.json）
   --no-srt                 不写 .srt 文件。文稿匹配需要带时间轴的产物，
                            所以它只能与 --ass 同用
   --no-timeline            不写 .timeline.json 边车文件
@@ -933,7 +950,8 @@ align 选项：
                            这一趟改用这个 CTC 时间轴目录
   --output-dir <目录>      所有启用格式的输出目录（默认 {data-root}/output）
   --save-next-to-source    输出写到源文件旁（GUI 默认）；--output-dir 此时只作兜底
-  --beautify               成稿字幕美化（标点；汉字与英文、数字之间加空格，标点旁边不加）
+  --beautify               会被忽略：align 从不改你文稿的字；要美化请先对文稿跑
+                           transcript polish
   --events=json            机器可读进度走 stdout，格式见下面「事件流」一节；默认关闭
 
 transcript 选项：
@@ -953,6 +971,8 @@ render 选项：
   --script <original|simplified|traditional>
                            中文字形，同 transcribe
   --txt                    额外写出 {stem}.txt（一行一句）
+  --json                   额外写出 {stem}.json（字幕 JSON）
+  --beautify               成稿字幕美化（给了 --transcript 时不生效）
   --no-srt                 不写 .srt 文件（需配合 --txt）
 
 download 选项：
@@ -1264,6 +1284,27 @@ pub fn cli_batch_invalid() -> String {
     match ui_lang() {
         UiLang::Zh => "--batch 必须是 1 到 32 的整数".to_string(),
         UiLang::En => "--batch must be an integer from 1 to 32".to_string(),
+    }
+}
+
+pub fn cli_unknown_flag(flag: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("未知参数: {flag}（不认识的 flag 不会被静默忽略）"),
+        UiLang::En => format!("unknown flag: {flag} (unrecognized flags are not silently ignored)"),
+    }
+}
+
+pub fn cli_backend_unknown(value: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("未知的推理后端: {value}（可选 auto | cpu | gpu）"),
+        UiLang::En => format!("unknown backend: {value} (expected auto | cpu | gpu)"),
+    }
+}
+
+pub fn cli_flag_not_integer(flag: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{flag} 必须是整数"),
+        UiLang::En => format!("{flag} must be an integer"),
     }
 }
 
@@ -1816,6 +1857,22 @@ mod tests {
             assert_eq!(
                 cli_batch_invalid(),
                 "--batch must be an integer from 1 to 32"
+            );
+        });
+        with_ui_lang(UiLang::Zh, || {
+            assert!(cli_unknown_flag("--jsonn").contains("--jsonn"));
+            assert!(cli_backend_unknown("bogus").contains("bogus"));
+            assert_eq!(
+                cli_flag_not_integer("--chunk-seconds"),
+                "--chunk-seconds 必须是整数"
+            );
+        });
+        with_ui_lang(UiLang::En, || {
+            assert!(cli_unknown_flag("--jsonn").contains("unknown flag"));
+            assert!(cli_backend_unknown("bogus").contains("auto | cpu | gpu"));
+            assert_eq!(
+                cli_flag_not_integer("--chunk-seconds"),
+                "--chunk-seconds must be an integer"
             );
         });
     }
