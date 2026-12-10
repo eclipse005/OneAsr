@@ -14,7 +14,7 @@ use crate::text_script::{self, TextScript};
 pub const CHUNK_TARGET_MIN_SEC: u32 = 30;
 
 /// 全局分段时长的上限。卡在 180 秒：实测（docs/segment-length-accuracy.md）
-/// 只覆盖到 180 秒，再长没有依据。模型自带值（Cohere 的 300 秒）不经过这个
+/// 只覆盖到 180 秒，再长没有依据。模型自带值（Cohere 的 180 秒）不经过这个
 /// 上限——它记在注册表里，由 `chunk_target_seconds_of` 直接取用。
 pub const CHUNK_TARGET_MAX_SEC: u32 = 180;
 
@@ -672,7 +672,7 @@ impl Settings {
     /// 某个 ASR 卡实际用的分段时长（秒）。
     ///
     /// 模型自带值优先：有些模型自己就能吃下很长的音频（Cohere Transcribe 2.0
-    /// 内部按能量自己再切，外层分段可以放长到 300 秒），把它记在注册表里，
+    /// 内部按能量自己再切，外层分段可以放长到 180 秒），把它记在注册表里，
     /// 「这个模型该用多长的段」就只有一个出处。没有自带值的模型沿用用户
     /// 设的全局分段时长。
     pub fn chunk_target_seconds_of(&self, id: ModelId) -> u32 {
@@ -1889,19 +1889,19 @@ mod tests {
             chunk_target_seconds: 60,
             ..Settings::default()
         };
-        // Cohere Transcribe 2.0 自带 300 秒：它内部按能量自己再切长音频。
+        // Cohere Transcribe 2.0 自带 180 秒：它内部按能量自己再切长音频。
         assert_eq!(
             s.chunk_target_seconds_of(ModelId::CohereTranscribeNano),
-            300
+            180
         );
-        assert_eq!(s.chunk_target_seconds_of(ModelId::CohereTranscribe2B), 300);
+        assert_eq!(s.chunk_target_seconds_of(ModelId::CohereTranscribe2B), 180);
         // 别的模型沿用全局值。
         assert_eq!(s.chunk_target_seconds_of(ModelId::Qwen3Asr06B), 60);
         s.chunk_target_seconds = 90;
         assert_eq!(s.chunk_target_seconds_of(ModelId::Qwen3Asr06B), 90);
         assert_eq!(
             s.chunk_target_seconds_of(ModelId::CohereTranscribeNano),
-            300,
+            180,
             "模型自带的分段时长不被全局值盖掉"
         );
     }

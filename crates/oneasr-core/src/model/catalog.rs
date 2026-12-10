@@ -478,7 +478,7 @@ const COHERE_CAPS: ModelCapabilities = ModelCapabilities {
     hotwords: HotwordCapability::None,
     clean_mode: true,
     // 不做批量解码。引擎有批量接口，但适配器没接：一批就是好几段音频，
-    // Cohere 的段长 300 秒，N 份一起进显存并不现实。能力表必须如实写
+    // Cohere 的段长 180 秒，N 份一起进显存并不现实。能力表必须如实写
     // false——管线会照它把批宽压回 1（asr.rs 的 width），GUI 也不再露出
     // 「批量」这一项。
     batch_decode: false,
@@ -513,7 +513,7 @@ pub const MODELS: &[ModelSpec] = &[
         short_label: "Nano",
         capabilities: COHERE_CAPS,
         // 它内部按能量自己再切长音频，外层分段可以放长：少切几次、少几次解码开销。
-        chunk_target_sec: Some(300),
+        chunk_target_sec: Some(180),
         files: cohere_transcribe_nano_files,
     },
     ModelSpec {
@@ -529,7 +529,7 @@ pub const MODELS: &[ModelSpec] = &[
         label: label("Cohere Transcribe 2.0", "Cohere Transcribe 2.0"),
         short_label: "2B",
         capabilities: COHERE_CAPS,
-        chunk_target_sec: Some(300),
+        chunk_target_sec: Some(180),
         files: cohere_transcribe_2b_files,
     },
     ModelSpec {
@@ -548,7 +548,7 @@ pub const MODELS: &[ModelSpec] = &[
         ),
         short_label: "2B Quantized",
         capabilities: COHERE_CAPS,
-        chunk_target_sec: Some(300),
+        chunk_target_sec: Some(180),
         files: cohere_transcribe_2b_int8_files,
     },
     ModelSpec {
@@ -1403,7 +1403,7 @@ mod tests {
             ModelId::CohereTranscribe2B,
             ModelId::CohereTranscribe2BInt8,
         ] {
-            assert_eq!(id.chunk_target_sec(), Some(300));
+            assert_eq!(id.chunk_target_sec(), Some(180));
             assert!(id.has_native_timestamps(), "自带 10ms 词级时间轴");
             assert!(id.supports_clean_mode());
             assert!(!id.supports_hotwords("zh"), "引擎没有热词接口");

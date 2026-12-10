@@ -118,7 +118,7 @@
 | 模型 | 大小 | 支持语言 | 准确度（满分 5） | 速度（满分 5） | 推荐场景 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | [Cohere Transcribe 2.0 Nano](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0-nano) | 915 MB | 14 种（中、英、日、韩、阿拉伯、德、希腊、意、西、法、荷、葡、越） | 英文 `4.5` · 中文 `4.0` | `4.5` | 更小的 Cohere 规格：显存占用更低、速度更快，精度略低；自带词级时间轴 |
-| **[Cohere Transcribe 2.0](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0)** ★ 推荐 | 4.3 GB（标准版）· 2.2 GB（量化版） | 14 种（中、英、日、韩、阿拉伯、德、希腊、意、西、法、荷、葡、越） | 英文 `5.0` · 中文 `5.0` | `4.0` | **首选**——300 秒分段；自带词级时间轴；可切量化版更省显存 |
+| **[Cohere Transcribe 2.0](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0)** ★ 推荐 | 4.3 GB（标准版）· 2.2 GB（量化版） | 14 种（中、英、日、韩、阿拉伯、德、希腊、意、西、法、荷、葡、越） | 英文 `5.0` · 中文 `5.0` | `4.0` | **首选**——180 秒分段；自带词级时间轴；可切量化版更省显存 |
 | [Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | 25 种欧洲语言（英、法、德、西、意、葡、俄、荷等） | 英 / 欧语 `4.5` | `4.5` | 欧洲语言；最快出字幕 |
 | [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | 30 种（中、粤、英、日、韩、法、德、西、葡、俄等） | 英文 `4.0` · 中文 `4.5` | `3.5` | 粤语（Cohere 不支持）与轻量批量；4 GB+ 显存 |
 | [Qwen3-ASR 1.7B](https://github.com/QwenLM/Qwen3-ASR) | 4.1 GB | 30 种（同上） | 英文 `4.5` · 中文 `5.0` | `3.0` | 中文长音频、方言、嘈杂环境；6 GB+ 显存 |

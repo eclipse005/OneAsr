@@ -29,7 +29,7 @@
 调用的，段长由 VAD + 分段时长约束在 30–180 s。限制一直没暴露，是因为 ASR 顺手
 替它切了段。
 
-> **例外（Cohere Transcribe 2.0 接入后）**：Cohere 的段长是**模型自带值** 300 s
+> **例外（Cohere Transcribe 2.0 接入后）**：Cohere 的段长是**模型自带值** 180 s
 > （记在注册表 `ModelSpec.chunk_target_sec` 里，不经过全局的 30–180 s 上限）。
 > 走**模型自带时间轴**（默认）时不经过对齐器，这条不变式不受影响；一旦切到外挂
 > 时间轴模型（CLI 的 `--no-native-timestamps`），对齐器就会见到最长 5 分钟的音频。
