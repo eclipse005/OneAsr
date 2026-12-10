@@ -713,40 +713,40 @@ mod tests {
                     })
                     .collect();
                 let next = Rect::of(window, "setup-next");
-                let slot = Rect::of(window, "setup-asr-options");
                 let options: Vec<Rect> = ["setup-variant", "setup-native-ts", "setup-clean"]
                     .iter()
                     .filter_map(|id| Rect::try_of(window, id))
                     .collect();
-                (cards, next, slot, options)
+                (cards, next, options)
             })
             .expect("render setup step 3")
         };
 
         select(cx, ModelId::Qwen3Asr06B, false);
-        let (cards, next, slot, options) = measure(cx);
+        let (cards, next, options) = measure(cx);
         // 默认只画一张：当前选中的那张在顶部，其余收在「更多」后面。
         assert_eq!(cards.len(), 1, "默认只显示当前选中的那一张卡：{cards:?}");
         assert_eq!(cards[0].0, ModelId::Qwen3Asr06B);
-        assert!(
-            (cards[0].1.h - 124.0).abs() < 0.5,
-            "ASR 卡片高度应为固定 124px：{cards:?}"
+        assert_eq!(
+            options.len(),
+            1,
+            "Qwen 选中时规格开关应显示在卡上：{options:?}"
         );
+        let card = cards[0].1;
+        assert!(
+            options.iter().all(|r| {
+                r.y >= card.y - 0.5
+                    && r.y + r.h <= card.y + card.h + 0.5
+                    && r.x >= card.x - 0.5
+                    && r.x + r.w <= card.x + card.w + 0.5
+            }),
+            "规格开关必须装在选中卡内：card={card:?} options={options:?}"
+        );
+
         assert!(
             next.y >= 0.0 && next.y + next.h <= 760.0,
             "「下一步」必须留在 1180x760 窗口内：{next:?}"
         );
-        assert_eq!(
-            options.len(),
-            1,
-            "Qwen 选中时应显示统一的规格选项区：{options:?}"
-        );
-        let card_bottom = cards[0].1.y + cards[0].1.h;
-        assert!(
-            options.iter().all(|r| r.y >= card_bottom - 0.5),
-            "选项区必须在卡片下方：cards={cards:?} options={options:?}"
-        );
-
         for (base, variant) in [
             (ModelId::Qwen3Asr06B, true),
             (ModelId::Qwen3Asr17B, false),
@@ -757,23 +757,21 @@ mod tests {
             (ModelId::CohereTranscribe2B, true),
         ] {
             select(cx, base, variant);
-            let (other_cards, other_next, other_slot, other_options) = measure(cx);
+            let (other_cards, other_next, other_options) = measure(cx);
             assert_eq!(
                 other_cards.len(),
                 1,
                 "默认仍然只显示一张卡：base={base:?} variant={variant} cards={other_cards:?}"
             );
             assert!(
-                cards[0].1.same_as(other_cards[0].1),
-                "切换模型 / 切换规格后 ASR 卡片发生位移：{base:?} variant={variant} before={cards:?} after={other_cards:?}"
+                (other_cards[0].1.x - cards[0].1.x).abs() < 0.5
+                    && (other_cards[0].1.y - cards[0].1.y).abs() < 0.5
+                    && (other_cards[0].1.w - cards[0].1.w).abs() < 0.5,
+                "切换模型 / 切换规格后选中卡横向几何不能变（高度可随配置项行数变）：{base:?} variant={variant} before={cards:?} after={other_cards:?}"
             );
             assert!(
                 next.same_as(other_next),
                 "切换模型 / 切换规格后「下一步」发生位移：{base:?} variant={variant}"
-            );
-            assert!(
-                slot.same_as(other_slot),
-                "切换模型 / 切换规格后选项槽位发生位移：{base:?} variant={variant}"
             );
             let other_card_bottom = other_cards[0].1.y + other_cards[0].1.h;
             let rendered = |cx: &mut TestAppContext, id: &'static str| {
@@ -790,8 +788,10 @@ mod tests {
                         "Qwen 模型必须显示 int8 规格开关：{other_options:?}"
                     );
                     assert!(
-                        other_options.iter().all(|r| r.y >= other_card_bottom - 0.5),
-                        "规格选项区必须落在卡片下方：{other_options:?}"
+                        other_options.iter().all(|r| {
+                            r.y >= other_cards[0].1.y - 0.5 && r.y + r.h <= other_card_bottom + 0.5
+                        }),
+                        "规格开关必须装在选中卡内：{other_options:?}"
                     );
                     assert!(!rendered(cx, "setup-native-ts"));
                     assert!(!rendered(cx, "setup-clean"));
@@ -803,10 +803,12 @@ mod tests {
                         "Cohere 必须同时显示规格切换、时间轴与口语净化：{other_options:?}"
                     );
                     assert!(
-                        other_options
-                            .iter()
-                            .all(|r| { r.w > 0.0 && r.y >= other_card_bottom - 0.5 }),
-                        "Cohere 的三项选项必须在卡片下方且不移动：{other_options:?}"
+                        other_options.iter().all(|r| {
+                            r.w > 0.0
+                                && r.y >= other_cards[0].1.y - 0.5
+                                && r.y + r.h <= other_card_bottom + 0.5
+                        }),
+                        "Cohere 的三项选项必须装在选中卡内：{other_options:?}"
                     );
                     assert!(rendered(cx, "setup-variant"));
                     assert!(rendered(cx, "setup-native-ts"));
@@ -832,10 +834,12 @@ mod tests {
                         "Fluid 必须显示两项原生选项：{other_options:?}"
                     );
                     assert!(
-                        other_options
-                            .iter()
-                            .all(|r| { r.w > 0.0 && r.y >= other_card_bottom - 0.5 }),
-                        "Fluid 选项必须在卡片下方且不移动：{other_options:?}"
+                        other_options.iter().all(|r| {
+                            r.w > 0.0
+                                && r.y >= other_cards[0].1.y - 0.5
+                                && r.y + r.h <= other_card_bottom + 0.5
+                        }),
+                        "Fluid 选项必须装在选中卡内：{other_options:?}"
                     );
                     assert!(!rendered(cx, "setup-variant"));
                 }
@@ -850,13 +854,6 @@ mod tests {
                 }
                 _ => unreachable!("asr_choices() 之外的模型"),
             }
-            let slot_bottom = other_slot.y + other_slot.h;
-            assert!(
-                other_options
-                    .iter()
-                    .all(|r| { r.y >= other_slot.y - 0.5 && r.y + r.h <= slot_bottom + 0.5 }),
-                "选项区必须装进固定槽位：base={base:?} variant={variant} slot={other_slot:?} options={other_options:?}"
-            );
         }
     }
 

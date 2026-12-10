@@ -1106,10 +1106,6 @@ pub mod L {
     );
     pub const SETUP_ASR_MORE: Str = Str::new("更多模型", "More models");
     pub const SETUP_ASR_LESS: Str = Str::new("收起", "Less");
-    pub const SETUP_ASR_NO_OPTIONS: Str = Str::new(
-        "当前模型无需额外配置，直接点击下一步即可",
-        "No extra options for this model — click Next to continue",
-    );
     pub const SETUP_ALIGN_TITLE: Str =
         Str::new("选择时间轴模型", "Choose a timestamp alignment model");
     pub const SETUP_ALIGN_QWEN_DESC: Str = Str::new(

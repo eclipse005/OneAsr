@@ -226,7 +226,9 @@ pub(crate) fn render(
                 .child(
                     div()
                         .w_full()
-                        .my_auto()
+                        // 模型步顶对齐：选中卡高度随配置项行数变（1–3 行），
+                        // 若跟其它步一样垂直居中，切换模型时整列会上下跳。
+                        .when(step != SetupStep::AsrModel, |this| this.my_auto())
                         .flex()
                         .flex_col()
                         .items_center()
@@ -864,7 +866,6 @@ const ASR_CARD_W: f32 = 404.0;
 const MODEL_CARD_H: f32 = 124.0;
 /// 顶部那张卡占满一行（下面网格里两列加起来也是 820）。
 const FEATURED_CARD_W: f32 = 820.0;
-pub(crate) const MODEL_OPTIONS_SLOT_H: f32 = 140.0;
 
 /// 一张 ASR 卡的说明：讲的是它适合什么场景。
 fn asr_card_desc(base: ModelId) -> &'static str {
@@ -916,6 +917,7 @@ fn asr_more_grid(
             ASR_CARD_W,
             ink,
             tip,
+            None,
             OneAsrApp::setup_set_asr,
             cx,
         ));
@@ -933,6 +935,48 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     // 评分浮层回调整步建一次、往下传（理由见 models::render）。
     let tip = OneAsrApp::score_tip_handler(cx);
 
+    // 配置项直接挂在选中卡上：规格切换（量化版）、内置时间轴、口语净化——
+    // 各自按模型能力出现，跟着选中的卡走，不再单开一格放在最下面（那会和
+    // 上面的卡脱节，换卡时还要对着底部面板猜哪张卡的设置）。
+    let mut option_rows: Vec<(String, String, Switch)> = Vec::new();
+    if setup.asr_base.has_variant() {
+        option_rows.push(variant_switch_row(setup, cx));
+    }
+    if setup.asr_base.has_native_timestamps() {
+        option_rows.push((
+            t(L::MODELS_NATIVE_TS).to_owned(),
+            t(L::MODELS_NATIVE_TS_HINT).to_owned(),
+            Switch::new("setup-native-ts")
+                .checked(setup.native_timestamps)
+                .accessibility_label(t(L::MODELS_NATIVE_TS))
+                .on_change(
+                    cx.listener(|this, on: &bool, _, cx| this.setup_set_native_timestamps(*on, cx)),
+                ),
+        ));
+    }
+    // 「口语净化」只有模型支持时才给：Fluid 与 Cohere 都支持，别的模型没有这根开关。
+    if setup.asr_base.supports_clean_mode() {
+        option_rows.push((
+            t(L::MODELS_CLEAN).to_owned(),
+            t(L::MODELS_CLEAN_HINT).to_owned(),
+            Switch::new("setup-clean")
+                .checked(setup.clean_mode)
+                .accessibility_label(t(L::MODELS_CLEAN))
+                .on_change(
+                    cx.listener(|this, on: &bool, _, cx| this.setup_set_clean_mode(*on, cx)),
+                ),
+        ));
+    }
+    let options_footer: Option<AnyElement> = if option_rows.is_empty() {
+        None
+    } else {
+        let mut col = div().flex().flex_col().gap(px(space::S3));
+        for (ix, (title, hint, control)) in option_rows.into_iter().enumerate() {
+            col = col.child(option_row(&title, &hint, control, &ink, ix > 0));
+        }
+        Some(col.into_any_element())
+    };
+
     // 顶部那张卡 = 当前选中的模型。刚选完语言时它就是按语言推荐的那一个；
     // 用户从「更多」里换了模型，顶部也跟着换成他选的那张——推荐与选择
     // 不再互相打架（以前会出现「上面写着推荐 Fluid、实际选中的是 Cohere」）。
@@ -946,6 +990,7 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         FEATURED_CARD_W,
         &ink,
         &tip,
+        options_footer,
         OneAsrApp::setup_set_asr,
         cx,
     );
@@ -973,66 +1018,6 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .asr_more_open
         .then(|| asr_more_grid(app, setup, selected, recommended, &ink, &tip, cx));
 
-    // 选项区：规格切换（int8 / Nano）、内置时间轴、口语净化——各自按模型能力出现。
-    let options_panel: AnyElement = {
-        let mut rows: Vec<(String, String, Switch)> = Vec::new();
-        if setup.asr_base.has_variant() {
-            rows.push(variant_switch_row(setup, cx));
-        }
-        if setup.asr_base.has_native_timestamps() {
-            rows.push((
-                t(L::MODELS_NATIVE_TS).to_owned(),
-                t(L::MODELS_NATIVE_TS_HINT).to_owned(),
-                Switch::new("setup-native-ts")
-                    .checked(setup.native_timestamps)
-                    .accessibility_label(t(L::MODELS_NATIVE_TS))
-                    .on_change(cx.listener(|this, on: &bool, _, cx| {
-                        this.setup_set_native_timestamps(*on, cx)
-                    })),
-            ));
-        }
-        // 「口语净化」只有模型支持时才给：Fluid 与 Cohere 都支持，别的模型没有这根开关。
-        if setup.asr_base.supports_clean_mode() {
-            rows.push((
-                t(L::MODELS_CLEAN).to_owned(),
-                t(L::MODELS_CLEAN_HINT).to_owned(),
-                Switch::new("setup-clean")
-                    .checked(setup.clean_mode)
-                    .accessibility_label(t(L::MODELS_CLEAN))
-                    .on_change(
-                        cx.listener(|this, on: &bool, _, cx| this.setup_set_clean_mode(*on, cx)),
-                    ),
-            ));
-        }
-        if rows.is_empty() {
-            div()
-                .w_full()
-                .flex()
-                .justify_center()
-                .pt(px(space::S4))
-                .text_size(px(fs::META))
-                .text_color(ink.muted)
-                .child(t(L::SETUP_ASR_NO_OPTIONS))
-                .into_any_element()
-        } else {
-            let mut panel = div()
-                .w_full()
-                .max_w(px(820.0))
-                .flex()
-                .flex_col()
-                .gap(px(space::S3))
-                .p(px(space::S4))
-                .rounded(px(radius::CARD))
-                .border_1()
-                .border_color(ink.border)
-                .bg(ink.surface);
-            for (ix, (title, hint, control)) in rows.into_iter().enumerate() {
-                panel = panel.child(option_row(&title, &hint, control, &ink, ix > 0));
-            }
-            panel.into_any_element()
-        }
-    };
-
     div()
         .w_full()
         .flex()
@@ -1043,18 +1028,6 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .child(featured)
         .child(more)
         .when_some(grid, |this, grid| this.child(grid))
-        .child(
-            div()
-                .id("setup-asr-options")
-                .test_support()
-                .w_full()
-                .max_w(px(820.0))
-                .h(px(MODEL_OPTIONS_SLOT_H))
-                .flex()
-                .flex_col()
-                .items_start()
-                .child(options_panel),
-        )
         .into_any_element()
 }
 
@@ -1146,6 +1119,7 @@ fn aligner_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             ALIGN_CARD_W,
             &ink,
             &tip,
+            None,
             OneAsrApp::setup_set_aligner,
             cx,
         ));
@@ -1372,6 +1346,7 @@ fn model_choice_card(
     width: f32,
     ink: &Ink,
     tip: &crate::ui::scores::TipHandler,
+    footer: Option<AnyElement>,
     on_pick: fn(&mut OneAsrApp, ModelId, &mut Context<OneAsrApp>),
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
@@ -1503,7 +1478,9 @@ fn model_choice_card(
         .id(id)
         .test_support()
         .w(px(width))
-        .h(px(MODEL_CARD_H))
+        // 无配置项时保持固定卡高（网格等高）；带配置项时高度随内容长，
+        // 配置区就挂在卡底（见 asr_step 的 options_footer）。
+        .when(footer.is_none(), |this| this.h(px(MODEL_CARD_H)))
         .flex()
         .flex_col()
         .gap(px(space::S2))
@@ -1526,6 +1503,18 @@ fn model_choice_card(
             }
         }))
         .child(body)
+        .when_some(footer, |this, footer| {
+            this.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::S3))
+                    .pt(px(space::S3))
+                    .border_t_1()
+                    .border_color(ink.border)
+                    .child(footer),
+            )
+        })
         .into_any_element()
 }
 
