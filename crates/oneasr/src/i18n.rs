@@ -1750,29 +1750,12 @@ pub fn setup_variant_label(variant: ModelId) -> String {
     }
 }
 
-/// 规格切换的提示：讲清这一规格的特性，而不是只报两个规格的体积。
-///
-/// 现在走这条提示的都是量化版（显存更低，精度与速度和原版一样，不写
-/// 「更快」）。Nano 已自成一卡，它的特性写在卡面描述里。只报体积时
-/// 用户不知道这一格在卖什么——体积在卡上已经有了。
-pub fn setup_variant_hint(variant: ModelId, variant_size: &str, lang: UiLang) -> String {
-    match (variant, lang) {
-        (
-            ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 | ModelId::CohereTranscribe2BInt8,
-            UiLang::Zh,
-        ) => {
-            format!("量化版 {variant_size}：显存占用更低，精度不变")
-        }
-        (
-            ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 | ModelId::CohereTranscribe2BInt8,
-            UiLang::En,
-        ) => {
-            format!("Quantized {variant_size}: lower VRAM, same accuracy")
-        }
-        // 调用方只传 with_variant(true) 的结果，当前只有量化一族；
-        // 兜底只报体积，不替没见过的变体编特性。
-        (_, UiLang::Zh) => format!("另一规格 {variant_size}"),
-        (_, UiLang::En) => format!("The other spec {variant_size}"),
+/// 规格切换的提示：只写取舍结论。体积在卡上已经有了，不在这里重复；
+/// 量化版只省显存，精度与速度和原版一样，也不写「更快」。
+pub fn setup_variant_hint(lang: UiLang) -> &'static str {
+    match lang {
+        UiLang::Zh => "显存占用更低，精度不变",
+        UiLang::En => "Lower VRAM, same accuracy",
     }
 }
 
@@ -2020,27 +2003,10 @@ mod tests {
     use oneasr_core::update::UpdateError;
 
     #[test]
-    fn setup_variant_hint_sells_the_variant_not_just_sizes() {
-        // 量化：只省显存，精度与速度和原版一样——不许写「更快」，字面不许出现 int8。
-        for id in [
-            ModelId::Qwen3Asr06BInt8,
-            ModelId::Qwen3Asr17BInt8,
-            ModelId::CohereTranscribe2BInt8,
-        ] {
-            let zh = setup_variant_hint(id, "1.1 GB", UiLang::Zh);
-            assert!(zh.contains("1.1 GB"), "{zh}");
-            assert!(zh.contains("量化版"), "{zh}");
-            assert!(zh.contains("显存占用更低"), "{zh}");
-            assert!(zh.contains("精度不变"), "{zh}");
-            assert!(!zh.contains("更快"), "量化版不主打速度：{zh}");
-            assert!(!zh.contains("int8"), "页面展示写作量化：{zh}");
-            let en = setup_variant_hint(id, "1.1 GB", UiLang::En);
-            assert!(en.contains("Quantized"), "{en}");
-            assert!(en.contains("lower VRAM"), "{en}");
-            assert!(en.contains("same accuracy"), "{en}");
-            assert!(!en.contains("faster"), "量化版不主打速度：{en}");
-            assert!(!en.contains("int8"), "页面展示写作 Quantized：{en}");
-        }
+    fn setup_variant_hint_is_just_the_tradeoff() {
+        // 只写取舍结论：体积卡上已经有了，不在这里重复一遍。
+        assert_eq!(setup_variant_hint(UiLang::Zh), "显存占用更低，精度不变");
+        assert_eq!(setup_variant_hint(UiLang::En), "Lower VRAM, same accuracy");
     }
 
     #[test]

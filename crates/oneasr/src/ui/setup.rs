@@ -1072,15 +1072,14 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-/// 规格切换行：Qwen 与 Cohere 2.0 都是原版/量化，标签与体积都跟着规格走。
+/// 规格切换行：Qwen 与 Cohere 2.0 都是原版/量化，标签跟着规格走。
 fn variant_switch_row(setup: &SetupState, cx: &mut Context<OneAsrApp>) -> (String, String, Switch) {
     let base = setup.asr_base;
     let variant = base.with_variant(true);
-    let variant_size = i18n::format_size(oneasr_core::model::model_total_bytes(variant));
     let label = i18n::setup_variant_label(variant);
     (
         label.clone(),
-        i18n::setup_variant_hint(variant, &variant_size, oneasr_core::i18n::ui_lang()),
+        i18n::setup_variant_hint(oneasr_core::i18n::ui_lang()).to_owned(),
         Switch::new("setup-variant")
             .checked(setup.asr_variant)
             .accessibility_label(label)
