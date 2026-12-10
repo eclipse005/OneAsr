@@ -21,6 +21,14 @@ git 依赖，不要写成谁替代谁。
   （两条 cargo 命令都必须带 `--workspace --all-targets`：只写 `-p oneasr` 时，
   `oneasr-core` 的 tests / examples 根本进不了 lint 视野——那正是 ci.yml 里留着的教训）
 - 测试：`cargo test --locked -p oneasr-core -p oneasr`（改动引擎或设置模型时必跑）
+- 驱动真窗口自检（gpui-kit driver，界面改动后优先用它代替人肉点 GUI）：
+  `cargo build -p oneasr --features driver` 后以 `GPUI_KIT_DRIVER=stdin` 运行
+  `target/debug/oneasr.exe`，往 stdin 写行协议命令（`windows` / `find id:...` /
+  `click id:...` / `wait <ms>` / `screenshot <path>` / `quit`），回复是逐行 JSON。
+  它走进程内事件分发、不动系统鼠标键盘；只在 debug 构建生效，`driver` 默认关、
+  正式构建不含驱动代码。socket 传输仅 Unix，Windows 用 stdin；截图上游文档只承诺
+  macOS/Linux，本机 Windows 已实测可出图。不替代 `cargo test` 的 tests_ui 门禁，
+  它补的是「改完亲眼看一眼」那一趟。
 - 模型选择与目录：以 `settings.json` 为唯一来源，**每个模型各记各的路径**（`asr_dirs` /
   `aligner_dirs` / `sensevoice_model_dir`）；CLI 的 `transcribe` / `align` /
   `status` / `download` 都读它，显式旗标（`--asr-model-dir` 等）可覆盖。存进去的目录原样读回
