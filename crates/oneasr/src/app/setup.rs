@@ -86,12 +86,15 @@ impl OneAsrApp {
     }
 
     pub(crate) fn setup_set_asr(&mut self, base: ModelId, cx: &mut Context<Self>) {
+        // 口语净化每卡独立：换卡时把开关刷新成新卡记着的值。
+        let clean = self.settings().clean_mode_of(base);
         self.mutate_setup(cx, |s| {
             let base = base.asr_base();
             if s.asr_base != base {
                 // 换卡就从标准规格起步：不同卡的规格含义不同（Qwen 是 int8、
                 // Cohere 是 Nano），带着上一张卡的选择走会莫名其妙落到别的规格上。
                 s.asr_variant = false;
+                s.clean_mode = clean;
             }
             s.asr_base = base;
             s.aligner = crate::ui::setup::recommended_aligner_for(s.asr_base, &s.language);

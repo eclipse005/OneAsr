@@ -166,7 +166,13 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub asr_timing: BTreeMap<String, String>,
 
-    /// 干净转录（去语气词）。只有当前 ASR 支持时才生效。
+    /// 每张转写卡自己的口语净化开关（key 为基础卡 id）。某张卡拨过后只记它自己，
+    /// 没记过的卡沿用下面旧全局开关的兜底值（见 `clean_mode_of`）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clean_modes: BTreeMap<String, bool>,
+
+    /// 干净转录（去语气词）。只有当前 ASR 支持时才生效。这是老存档的全局开关，
+    /// 现在只作每卡开关未记录时的兜底默认。
     #[serde(default, alias = "fluid_clean_mode")]
     pub clean_mode: bool,
 
@@ -334,6 +340,7 @@ impl Default for Settings {
             subtitle_beautify: false,
             legacy_native_timestamps: None,
             asr_timing: BTreeMap::new(),
+            clean_modes: BTreeMap::new(),
             clean_mode: false,
             text_script: default_text_script(),
             sensevoice_model_dir: default_sensevoice_model_dir(),
@@ -798,6 +805,24 @@ impl Settings {
         if self.selected_asr_id().asr_base() == base {
             self.sync_effective_aligner();
         }
+    }
+
+    /// 这张转写卡的口语净化开关。表里没有这张卡时沿用旧全局值：
+    /// 老存档只有全局开关，升级后没碰过的卡保持原来的开/关，不逐卡猜。
+    pub fn clean_mode_of(&self, id: ModelId) -> bool {
+        self.clean_modes
+            .get(id.asr_base().as_str())
+            .copied()
+            .unwrap_or(self.clean_mode)
+    }
+
+    /// 只改这一张卡的口语净化（量化版与原版共用基础卡条目）。
+    pub fn set_clean_mode_for(&mut self, id: ModelId, on: bool) {
+        let base = id.asr_base();
+        if !base.has_role(ModelKind::Asr) {
+            return;
+        }
+        self.clean_modes.insert(base.as_str().to_string(), on);
     }
 
     /// 当前选中的 ASR 卡实际用的对齐器；`None` 表示它自带时间戳、不需要对齐器。
@@ -2426,6 +2451,41 @@ mod tests {
         assert_eq!(
             plain.asr_timing_of(ModelId::FluidSpeechPro),
             AsrTiming::Builtin
+        );
+    }
+
+    #[test]
+    fn clean_mode_is_remembered_per_card() {
+        // 每张转写卡各自记口语净化：拨一卡不连累其他卡。
+        let mut s = Settings::default();
+        assert!(!s.clean_mode_of(ModelId::FluidSpeechPro), "默认关");
+        s.set_clean_mode_for(ModelId::FluidSpeechPro, true);
+        assert!(s.clean_mode_of(ModelId::FluidSpeechPro));
+        assert!(
+            !s.clean_mode_of(ModelId::CohereTranscribe2B),
+            "拨 Fluid 不该连累 Cohere"
+        );
+        assert!(!s.clean_mode_of(ModelId::CohereTranscribeNano));
+
+        // 量化版与原版同一张卡：用量化版 id 写、按原版 id 读到同一个值。
+        s.set_clean_mode_for(ModelId::CohereTranscribe2BInt8, true);
+        assert!(s.clean_mode_of(ModelId::CohereTranscribe2B));
+        assert!(!s.clean_mode_of(ModelId::CohereTranscribeNano));
+
+        // 没记过的卡沿用旧全局开关（老存档只有全局值，不逐卡猜）。
+        let mut legacy = Settings {
+            clean_mode: true,
+            ..Settings::default()
+        };
+        assert!(legacy.clean_mode_of(ModelId::FluidSpeechPro));
+        legacy.set_clean_mode_for(ModelId::FluidSpeechPro, false);
+        assert!(
+            !legacy.clean_mode_of(ModelId::FluidSpeechPro),
+            "显式记过之后以单卡为准"
+        );
+        assert!(
+            legacy.clean_mode_of(ModelId::CohereTranscribe2B),
+            "其他卡还吃全局兜底"
         );
     }
 

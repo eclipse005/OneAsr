@@ -67,7 +67,8 @@ impl LocalEngineProvider {
         Ok(Self {
             asr_model_dir: settings.asr_model_dir.clone(),
             asr: settings.selected_asr_id(),
-            clean_mode: settings.clean_mode && settings.asr_supports_clean_mode(),
+            clean_mode: settings.clean_mode_of(settings.selected_asr_id())
+                && settings.asr_supports_clean_mode(),
             aligner_dirs,
             rough_model_dir: settings.resolved_sensevoice_model_dir(),
             resolved: Cell::new(resolved),
@@ -382,7 +383,8 @@ impl ResidentFingerprint {
                 .collect(),
             rough_dir: settings.resolved_sensevoice_model_dir(),
             asr_model: settings.selected_asr_id().as_str().to_owned(),
-            clean_mode: settings.clean_mode && settings.asr_supports_clean_mode(),
+            clean_mode: settings.clean_mode_of(settings.selected_asr_id())
+                && settings.asr_supports_clean_mode(),
             backend: settings.backend.clone(),
         }
     }

@@ -208,7 +208,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
         );
     }
     if clean_mode {
-        settings.clean_mode = true;
+        settings.set_clean_mode_for(settings.selected_asr_id(), true);
     }
     if no_native_timestamps {
         let base = settings.selected_asr_id().asr_base();
@@ -695,7 +695,7 @@ fn apply_status_overrides(settings: &mut Settings, args: &[String]) -> Result<()
         settings.output_srt = false;
     }
     if flag(args, "--clean-mode") {
-        settings.clean_mode = true;
+        settings.set_clean_mode_for(settings.selected_asr_id(), true);
     }
     if flag(args, "--no-native-timestamps") {
         let base = settings.selected_asr_id().asr_base();
@@ -1080,7 +1080,7 @@ fn cmd_asr_chunk(args: &[String]) -> Result<(), i32> {
         apply_app_root_paths(&mut settings, &app_root, &data_root, asr_override, None);
     }
     if clean_mode {
-        settings.clean_mode = true;
+        settings.set_clean_mode_for(settings.selected_asr_id(), true);
     }
     settings.normalize();
     if settings_found {
@@ -1309,6 +1309,7 @@ fn apply_saved_model_config(settings: &mut Settings, saved: &Settings) {
     settings.asr_timing = saved.asr_timing.clone();
     settings.legacy_native_timestamps = saved.legacy_native_timestamps;
     settings.clean_mode = saved.clean_mode;
+    settings.clean_modes = saved.clean_modes.clone();
 }
 
 fn pin_saved_active_dirs(settings: &mut Settings) {
@@ -3852,7 +3853,7 @@ mod tests {
             ],
         )
         .unwrap();
-        assert!(from_flags.clean_mode);
+        assert!(from_flags.clean_mode_of(oneasr_core::ModelId::FluidSpeechPro));
         assert!(!from_flags.uses_native_timestamps());
     }
 

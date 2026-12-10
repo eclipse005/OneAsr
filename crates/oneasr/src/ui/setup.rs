@@ -152,7 +152,7 @@ impl SetupState {
             asr_variant: asr.is_variant(),
             asr_more_open: false,
             native_timestamps: s.uses_native_timestamps(),
-            clean_mode: s.clean_mode,
+            clean_mode: s.clean_mode_of(asr),
             aligner: s.timeline_aligner(),
             errors: BTreeMap::new(),
         }

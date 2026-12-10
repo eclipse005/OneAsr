@@ -664,7 +664,7 @@ fn clean_mode_row(
     ink: &Ink,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
-    let on = app.settings().clean_mode;
+    let on = app.settings().clean_mode_of(base);
     div()
         .id(ElementId::Name(
             format!("models-options-{}", base.as_str()).into(),
@@ -704,8 +704,8 @@ fn clean_mode_row(
             .small()
             .checked(on)
             .accessibility_label(t(L::MODELS_CLEAN))
-            .on_change(cx.listener(|this, on: &bool, _, cx| {
-                this.set_clean_mode(*on, cx);
+            .on_change(cx.listener(move |this, on: &bool, _, cx| {
+                this.set_clean_mode(base, *on, cx);
             })),
         )
 }

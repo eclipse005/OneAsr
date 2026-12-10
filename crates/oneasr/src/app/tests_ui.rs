@@ -1806,7 +1806,7 @@ mod tests {
             let setup = app.setup.as_ref().expect("向导仍在下载页");
             assert_eq!(setup.step, crate::ui::setup::SetupStep::Download);
             assert_eq!(app.settings().selected_asr_id(), ModelId::FluidSpeechPro);
-            assert!(app.settings().clean_mode);
+            assert!(app.settings().clean_mode_of(ModelId::FluidSpeechPro));
             assert!(app.settings().uses_native_timestamps());
         });
 
@@ -1911,7 +1911,7 @@ mod tests {
 
         cx.update(|cx| {
             app.update(cx, |app, cx| {
-                app.set_clean_mode(true, cx);
+                app.set_clean_mode(ModelId::FluidSpeechPro, true, cx);
                 app.set_asr_timing(
                     ModelId::FluidSpeechPro,
                     oneasr_core::settings::AsrTiming::Aligner(ModelId::QwenAlignUltra),
@@ -1921,7 +1921,7 @@ mod tests {
         });
         cx.update(|cx| {
             let s = app.read(cx).settings();
-            assert!(s.clean_mode);
+            assert!(s.clean_mode_of(ModelId::FluidSpeechPro));
             assert!(!s.uses_native_timestamps());
         });
     }

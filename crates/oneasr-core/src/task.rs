@@ -174,7 +174,8 @@ fn build_manifest(
         language: settings.language.clone(),
         asr_model: settings.selected_asr_id().as_str().to_owned(),
         aligner_model: aligner.map(|id| id.as_str().to_owned()).unwrap_or_default(),
-        clean_mode: settings.clean_mode && settings.asr_supports_clean_mode(),
+        clean_mode: settings.clean_mode_of(settings.selected_asr_id())
+            && settings.asr_supports_clean_mode(),
         uses_native_timestamps: kind == TaskKind::Transcribe && settings.uses_native_timestamps(),
     };
     let dir = work_root(data_root).join(format!("{}-{}", media_stem(source), identity.hash));

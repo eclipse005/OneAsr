@@ -336,15 +336,15 @@ impl SettingsState {
         effects
     }
 
-    pub(crate) fn set_clean_mode(&mut self, on: bool) -> AppEffects {
+    pub(crate) fn set_clean_mode(&mut self, id: oneasr_core::ModelId, on: bool) -> AppEffects {
         if self.dirty {
             return AppEffects::notice(Notice::save_first());
         }
-        if self.current.clean_mode == on {
+        if self.current.clean_mode_of(id) == on {
             return AppEffects::default();
         }
         let backup = self.current.clone();
-        self.current.clean_mode = on;
+        self.current.set_clean_mode_for(id, on);
         let mut effects = AppEffects::notify();
         match self.current.save() {
             Ok(_) => {
@@ -368,7 +368,7 @@ impl SettingsState {
             s.output_vtt = draft.output_vtt;
             s.output_ass = draft.output_ass;
             s.output_json = draft.output_json;
-            s.clean_mode = draft.clean_mode;
+            s.set_clean_mode_for(draft.asr_base, draft.clean_mode);
             s.select_asr_model(draft.effective_asr());
             let base = draft.effective_asr().asr_base();
             let timing = if draft.native_timestamps && base.has_native_timestamps() {
@@ -568,8 +568,13 @@ impl OneAsrApp {
         self.apply_effects(effects, cx);
     }
 
-    pub(crate) fn set_clean_mode(&mut self, on: bool, cx: &mut Context<Self>) {
-        let effects = self.settings.set_clean_mode(on);
+    pub(crate) fn set_clean_mode(
+        &mut self,
+        id: oneasr_core::ModelId,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let effects = self.settings.set_clean_mode(id, on);
         self.apply_effects(effects, cx);
     }
 
