@@ -159,7 +159,15 @@ git 依赖，不要写成谁替代谁。
 
 1. 改 `Cargo.toml` 的 `[workspace.package] version`；若动了依赖，跑一次 `cargo check` 刷新 `Cargo.lock`
    （发布构建一律 `--locked`，锁文件没跟上的话 CI 与打包都会失败）
-2. 更新 **两份** README 顶部的当前版本号与三平台下载链接：`README.md`（英文）与 `README.zh-CN.md`（中文），内容保持同构
+2. 更新 **两份** README，并保持同构：`README.md`（英文）与 `README.zh-CN.md`（中文）。
+   包括顶部的当前版本号与三平台下载链接，以及正文里与本版变化对应的部分
+   （功能说明、模型表、体积/精度口径）。**截图要同步换新**：本版动了界面
+   （布局、模型卡、设置项等截图里能看见的变化）时，把 `docs/images/en/` 与
+   `docs/images/zh/` 各四张（queue / models / subtitles / settings）按默认
+   窗口尺寸 1360×760 用 `--features driver` 实拍重截，中英文界面各拍一套；
+   界面没变可不重拍，但发版前必须对着新界面核一遍旧图，标题栏版本号对不上
+   就是要重拍的信号。`forum-post*.md` 是本地草稿（已 gitignore、不进仓库），
+   内容跟进同样要做，只是随本地文件走、不随发版提交
 3. **写发布说明** `docs/release-notes/v<版本>.md`（格式见下，这一步不能省）
 4. 本地自检全绿再推（**与 ci.yml 的实际门禁逐条对齐**，少跑一条就等于给自己少一道）：
    `cargo fmt --all --check`、
