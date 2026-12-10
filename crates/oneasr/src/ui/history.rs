@@ -262,7 +262,7 @@ fn history_list(
                         if let Some(line) = for_rows.get(ix) {
                             rows.push(match line {
                                 Line::Day { label, meta, first } => {
-                                    day_header(label, meta, *first, &ink).into_any_element()
+                                    day_header(label, meta, *first, &ink, cx).into_any_element()
                                 }
                                 Line::Entry(entry) => history_row(view, entry, &ink, cx),
                             });
@@ -277,7 +277,13 @@ fn history_list(
         .into_any_element()
 }
 
-fn day_header(label: &str, meta: &str, first: bool, ink: &Ink) -> Div {
+fn day_header(
+    label: &str,
+    meta: &str,
+    first: bool,
+    ink: &Ink,
+    cx: &mut Context<HistoryView>,
+) -> Div {
     div()
         .w_full()
         .h(px(DAY_LINE_H))
@@ -287,6 +293,11 @@ fn day_header(label: &str, meta: &str, first: bool, ink: &Ink) -> Div {
         .items_center()
         .justify_between()
         .gap(px(space::S3))
+        // 菜单开着时点日头等于点在菜单外：收起目标行高亮（菜单本身由其屏障层处理关闭）。
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _: &MouseDownEvent, _, cx| this.clear_menu_target(cx)),
+        )
         .when(first, |this| this.pt(px(space::S3)))
         .child(
             div()
@@ -311,6 +322,7 @@ fn history_row(
 ) -> AnyElement {
     let id = entry.id.clone();
     let checked = view.state().checked().contains(&entry.id);
+    let menu_active = view.menu_target() == Some(entry.id.as_str());
     // 复选框只显示勾选态，不接点击：整行的点击才是开关（与向导格式卡同一先例）。
     // 两处都接的话，点复选框会触发两次、互相抵消。
     let check = Checkbox::new(ElementId::Name(format!("hist-check-{id}").into())).checked(checked);
@@ -383,7 +395,22 @@ fn history_row(
         .pr(px(size::SCROLLBAR_GUTTER + space::S1))
         .py(px(space::S3))
         .rounded(px(radius::CONTROL))
+        // 菜单打开时 hover 路径被屏障层截走，目标行靠常驻底色保持「正被指着」。
+        .when(menu_active, |this| this.bg(ink.raised))
         .hover(|style| style.bg(ink.raised))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener({
+                let id = id.clone();
+                move |this, ev: &MouseDownEvent, _, cx| {
+                    this.on_row_context_down(&id, ev.position, cx)
+                }
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _: &MouseDownEvent, _, cx| this.clear_menu_target(cx)),
+        )
         .on_click(cx.listener({
             let id = id.clone();
             move |this, _: &ClickEvent, _, cx| this.on_toggle_row_checked(&id, !checked, cx)
@@ -392,20 +419,30 @@ fn history_row(
             let export: crate::ui::MenuHandler = Rc::new(cx.listener({
                 let id = id.clone();
                 move |this, _: &ClickEvent, _, cx| {
+                    this.clear_menu_target(cx);
                     let _ = this.begin_export_one(&id, cx);
                 }
             }));
             let reveal: crate::ui::MenuHandler = Rc::new(cx.listener({
                 let dir = open_dir.clone();
-                move |this, _: &ClickEvent, _, cx| this.on_open_dir(&dir, cx)
+                move |this, _: &ClickEvent, _, cx| {
+                    this.clear_menu_target(cx);
+                    this.on_open_dir(&dir, cx)
+                }
             }));
             let copy: crate::ui::MenuHandler = Rc::new(cx.listener({
                 let dir = open_dir.clone();
-                move |this, _: &ClickEvent, _, cx| this.on_copy_path(&dir, cx)
+                move |this, _: &ClickEvent, _, cx| {
+                    this.clear_menu_target(cx);
+                    this.on_copy_path(&dir, cx)
+                }
             }));
             let remove: crate::ui::MenuHandler = Rc::new(cx.listener({
                 let id = id.clone();
-                move |this, _: &ClickEvent, window, cx| this.on_delete_entry(&id, window, cx)
+                move |this, _: &ClickEvent, window, cx| {
+                    this.clear_menu_target(cx);
+                    this.on_delete_entry(&id, window, cx)
+                }
             }));
             move |menu, _, _| {
                 let export = export.clone();

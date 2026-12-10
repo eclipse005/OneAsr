@@ -4808,6 +4808,86 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn history_right_click_marks_the_menu_target_row(cx: &mut TestAppContext) {
+        use crate::i18n::{L, t};
+        use crate::ui::Screen;
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let history = cx.update(|cx| app.read(cx).history_view().clone());
+        let dir = pin_data_root();
+        let entry = |id: &str| crate::history::HistoryEntry {
+            id: id.to_owned(),
+            created_at: "2026-11-25 12:00:00".to_owned(),
+            day: "2026-11-25".to_owned(),
+            name: format!("{id}.wav"),
+            stem: id.to_owned(),
+            source: PathBuf::from(format!("{id}.wav")),
+            language: "zh".to_owned(),
+            media_sec: 12.0,
+            process_sec: 2.0,
+            formats: ["srt".to_owned()].into_iter().collect(),
+            dir: dir.join("history").join(id),
+            has_timeline: false,
+            preset: "standard".to_owned(),
+            script: String::new(),
+            beautify: false,
+            has_transcript: false,
+            alignment: false,
+            asr_model: "0.6b".to_owned(),
+            aligner_model: "ultra".to_owned(),
+            size_bytes: 512,
+            stages: Vec::new(),
+        };
+        let id = "menu-target-row";
+        cx.update(|cx| {
+            history.update(cx, |view, cx| view.push_entry(entry(id), cx));
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = Screen::History;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click(format!("hist-row-{id}"), cx);
+        })
+        .expect("右键行");
+        cx.run_until_parked();
+
+        // 菜单打开期间，目标行靠常驻底色保持「被指着」的样子（菜单的屏障层
+        // 会让 hover 路径丢失，行会变回白底、看起来像没选中）。
+        cx.update(|cx| {
+            let view = history.read(cx);
+            assert_eq!(
+                view.menu_target(),
+                Some(id),
+                "右键按下应记下菜单目标行，行底色靠它常驻"
+            );
+            assert!(
+                !view.state().checked().contains(id),
+                "右键只开菜单，不许顺带切换勾选"
+            );
+        });
+
+        // 选了菜单项，目标行高亮随菜单关闭一并收起。
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            click_menu_label(window, cx, t(L::HISTORY_EXPORT_ONE));
+        })
+        .expect("点菜单里的导出这一行");
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let view = history.read(cx);
+            assert_eq!(view.menu_target(), None, "菜单项点击后目标行标记必须清除");
+            assert!(view.state().export().is_some(), "导出浮层应已打开");
+        });
+    }
+
+    #[gpui_kit::test]
     fn hotword_chip_and_tab_menus_keep_their_own_target(cx: &mut TestAppContext) {
         use crate::i18n::{L, t};
         use crate::ui::Screen;

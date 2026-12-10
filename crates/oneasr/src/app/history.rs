@@ -309,6 +309,12 @@ pub(crate) struct HistoryView {
     scroll: VirtualListScrollHandle,
     search_input: Option<Entity<gpui_kit::component::input::InputState>>,
     search_sub: Option<Subscription>,
+    /// 右键菜单正指着的那一行（行 id 与按下时的指针位置）。
+    ///
+    /// 菜单打开时 gpui-kit 在窗口上铺一层屏障，行元素脱离 hover 路径，
+    /// 底色会立刻变回去、看着像没选中；这里记下目标行，渲染时给它常驻
+    /// 底色。指针位置给「导出这一行」的浮层当锚点（从右键处展开）。
+    menu_target: Option<(String, Point<Pixels>)>,
 }
 
 impl HistoryView {
@@ -322,6 +328,7 @@ impl HistoryView {
             scroll: VirtualListScrollHandle::new(),
             search_input: None,
             search_sub: None,
+            menu_target: None,
         }
     }
 
@@ -437,9 +444,41 @@ impl HistoryView {
     }
 
     pub(crate) fn on_toggle_row_checked(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+        self.menu_target = None;
         self.state.toggle_checked(id, on);
         cx.emit(HistoryEvent::SyncChrome);
         cx.notify();
+    }
+
+    /// 当前右键菜单指着的行（没有打开菜单时为 `None`）。
+    pub(crate) fn menu_target(&self) -> Option<&str> {
+        self.menu_target.as_ref().map(|(id, _)| id.as_str())
+    }
+
+    /// 右键按下时的指针位置：菜单项触发的浮层从这里展开。
+    pub(crate) fn menu_target_point(&self) -> Option<Point<Pixels>> {
+        self.menu_target.as_ref().map(|(_, at)| *at)
+    }
+
+    /// 行上右键按下：记下菜单目标（行底色常驻到菜单收起）。
+    pub(crate) fn on_row_context_down(
+        &mut self,
+        id: &str,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let next = Some((id.to_owned(), at));
+        if self.menu_target != next {
+            self.menu_target = next;
+            cx.notify();
+        }
+    }
+
+    /// 菜单目标收起（菜单项被点、日头被点等收尾路径共用）。
+    pub(crate) fn clear_menu_target(&mut self, cx: &mut Context<Self>) {
+        if self.menu_target.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub(crate) fn on_open_dir(&mut self, dir: &Path, cx: &mut Context<Self>) {
