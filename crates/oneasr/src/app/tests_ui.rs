@@ -1806,6 +1806,18 @@ mod tests {
             "「打开 issue 页」必须贴合文案，不能拉伸成整列：{feedback:?}"
         );
 
+        let github = window.find("update-github");
+        assert_eq!(
+            github.label(),
+            Some(crate::i18n::t(crate::i18n::L::S_REPO_PAGE)),
+            "GitHub 图标按钮要有可达名称说明去向"
+        );
+        assert!(
+            f32::from(github.bounds().size.width) <= 40.0,
+            "GitHub 图标按钮只能是图标宽：{:?}",
+            github.bounds()
+        );
+
         let reset = window.find("settings-reset").bounds();
         let gap = f32::from(reset.origin.y)
             - (f32::from(feedback.origin.y) + f32::from(feedback.size.height));

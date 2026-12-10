@@ -7,6 +7,9 @@ const LATEST_RELEASE_API: &str = "https://api.github.com/repos/eclipse005/OneAsr
 
 pub const RELEASES_PAGE: &str = "https://github.com/eclipse005/OneAsr/releases/latest";
 
+/// 项目仓库主页（设置页 GitHub 图标按钮的去向）。
+pub const REPO_PAGE: &str = "https://github.com/eclipse005/OneAsr";
+
 const TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Clone, PartialEq, Eq)]

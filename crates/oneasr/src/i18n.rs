@@ -574,6 +574,7 @@ pub mod L {
     );
 
     pub const S_UPDATE: Str = Str::new("版本与更新", "Version and updates");
+    pub const S_REPO_PAGE: Str = Str::new("打开 GitHub 项目页", "Open the GitHub repository");
     pub const UPDATE_CHECK: Str = Str::new("检查更新", "Check for updates");
     pub const UPDATE_CHECKING: Str = Str::new("检查中…", "Checking…");
     pub const UPDATE_RECHECK: Str = Str::new("重新检查", "Check again");
