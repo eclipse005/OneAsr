@@ -985,7 +985,7 @@ pub(crate) fn transcript_row_height(
     let text_w =
         body_width - TEXT_COLUMN_LEFT - space::S4 - 56.0 - (size::SCROLLBAR_GUTTER + space::S1);
     let lines = wrapped_visual_lines(line, char_based, text_w);
-    TRANSCRIPT_ROW_H + (lines - 1) as f32 * (fs::BODY * 1.4)
+    TRANSCRIPT_ROW_H + (lines - 1) as f32 * (fs::BODY * 1.6)
 }
 
 fn line_exceeds_budget(
