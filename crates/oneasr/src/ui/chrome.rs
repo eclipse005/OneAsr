@@ -910,7 +910,9 @@ fn engine_chip(
     let panel_handlers = handlers.clone();
 
     Popover::new(ElementId::Name(format!("engine-popover-{role_key}").into()))
-        .anchor(Anchor::TopLeft)
+        // 状态栏贴在窗口底边：浮层必须向上展开。TopLeft 会向下弹出
+        // 直接溢出窗口（之前就是这个锚点，一直向下延伸出界）。
+        .anchor(Anchor::BottomLeft)
         .offset(px(space::S2))
         .open(is_open)
         .on_open_change(
@@ -919,6 +921,10 @@ fn engine_chip(
         .trigger(trigger)
         .content(move |_, _, _| {
             div()
+                .id(ElementId::Name(
+                    format!("engine-popover-panel-{role_key}").into(),
+                ))
+                .test_support()
                 .w(px(248.0))
                 .p(px(3.0))
                 .flex()

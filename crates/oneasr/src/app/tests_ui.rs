@@ -236,6 +236,47 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn status_bar_engine_popover_opens_upward_from_the_bar(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
+
+        // 左下角状态栏的模型切换浮层必须向上展开（触发器贴着窗口底），
+        // 向下展开会直接溢出窗口底部。直接置开合状态（合成点击会被
+        // Popover 的双路切换关掉）；这里测的是位置行为，不是点击链路。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| app.set_engine_menu("asr", true, cx));
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.update(|cx| app.read(cx).engine_menu_open("asr")),
+            "状态应已打开"
+        );
+
+        cx.update_window(handle, |_, window, cx| {
+            // 浮层内容在延迟层渲染，多走一帧等内容挂上。
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let trigger = window
+                .find(format!(
+                    "engine-asr-{}",
+                    oneasr_core::ModelId::Qwen3Asr06B.as_str()
+                ))
+                .bounds();
+            let panel = window.find("engine-popover-panel-asr").bounds();
+            let popover_bottom = f32::from(panel.origin.y) + f32::from(panel.size.height);
+            let trigger_top = f32::from(trigger.origin.y);
+            assert!(
+                popover_bottom <= trigger_top + 9.0,
+                "浮层应贴在状态栏上方（浮层底 {popover_bottom}，触发器顶 {trigger_top}）"
+            );
+            assert!(f32::from(panel.origin.y) >= 0.0, "浮层不许溢出窗口顶部");
+        })
+        .expect("量状态栏浮层");
+    }
+
+    #[gpui_kit::test]
     fn selecting_a_theme_updates_settings_and_active_theme(cx: &mut TestAppContext) {
         use gpui_kit::component::Theme;
 
