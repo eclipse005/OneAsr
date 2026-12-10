@@ -44,11 +44,11 @@ fireredvad = { git = "https://github.com/eclipse005/FireRedVad.git", tag = "v1.1
 sensevoice-small-wgpu = { git = "https://github.com/eclipse005/sensevoice-small-wgpu.git", rev = "4e0704026f70091284af5dacf5f757ab84e916da" }
 # Fluid Speech Pro（NeMo `.nemo` 单文件权重，25 种欧洲语言，自带词级时间轴）。
 # 与 Qwen 并列的另一种 ASR 架构，不是它的替代：由 `AdapterKind::FluidSpeech` 分派。
-fluid-speech-pro-wgpu = { git = "https://github.com/eclipse005/fluid-speech-pro-wgpu.git", rev = "4c4cbbbd04bdf259a9b58b29cd8e27c657a1dbd1" }
+fluid-speech-pro-wgpu = { git = "https://github.com/eclipse005/fluid-speech-pro-wgpu.git", rev = "6f44758b0bc61815633db75ace76cf13ed875938" }
 # Cohere Transcribe 2.0（nano 450M / 2B）：官方 safetensors 直接读，14 语种 + 自动检测，
 # 自带 10ms 词级时间轴，还能独立做强制对齐。与 Qwen / Fluid 并列的第三种 ASR 架构，
 # 不是它们的替代：由 `AdapterKind::CohereTranscribe` 分派。钉 rev 不跟默认分支漂。
-cohere-transcribe-wgpu = { git = "https://github.com/eclipse005/cohere-transcribe-wgpu.git", rev = "42f0a2dcdabdad49ca828aeb55b715774b424bd4" }
+cohere-transcribe-wgpu = { git = "https://github.com/eclipse005/cohere-transcribe-wgpu.git", rev = "2748c8a016b013726b4055770acde237512f5e99" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "system-proxy"] }
 
 [[bin]]

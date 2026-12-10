@@ -1268,7 +1268,7 @@ dependencies = [
 [[package]]
 name = "cohere-transcribe-wgpu"
 version = "0.1.0"
-source = "git+https://github.com/eclipse005/cohere-transcribe-wgpu.git?rev=42f0a2dcdabdad49ca828aeb55b715774b424bd4#42f0a2dcdabdad49ca828aeb55b715774b424bd4"
+source = "git+https://github.com/eclipse005/cohere-transcribe-wgpu.git?rev=2748c8a016b013726b4055770acde237512f5e99#2748c8a016b013726b4055770acde237512f5e99"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2395,7 +2395,7 @@ dependencies = [
 [[package]]
 name = "fluid-speech-pro-wgpu"
 version = "0.1.0"
-source = "git+https://github.com/eclipse005/fluid-speech-pro-wgpu.git?rev=4c4cbbbd04bdf259a9b58b29cd8e27c657a1dbd1#4c4cbbbd04bdf259a9b58b29cd8e27c657a1dbd1"
+source = "git+https://github.com/eclipse005/fluid-speech-pro-wgpu.git?rev=6f44758b0bc61815633db75ace76cf13ed875938#6f44758b0bc61815633db75ace76cf13ed875938"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -6143,7 +6143,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "oneasr"
-version = "2.1.1"
+version = "2.1.2"
 dependencies = [
  "gpui-kit",
  "objc2-app-kit 0.3.2",
@@ -6160,7 +6160,7 @@ dependencies = [
 
 [[package]]
 name = "oneasr-core"
-version = "2.1.1"
+version = "2.1.2"
 dependencies = [
  "cohere-transcribe-wgpu",
  "ctc-forced-aligner-wgpu",
@@ -10012,7 +10012,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -10639,7 +10639,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
