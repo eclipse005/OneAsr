@@ -843,6 +843,7 @@ fn path_row(
         div()
             .flex_1()
             .min_w_0()
+            .flex()
             .justify_end()
             .items_center()
             .gap(px(space::S2))
