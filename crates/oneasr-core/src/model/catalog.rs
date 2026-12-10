@@ -542,8 +542,11 @@ pub const MODELS: &[ModelSpec] = &[
         variant_tag: Some("int8"),
         owner: "eclipse005",
         repo: COHERE_TRANSCRIBE_2B_INT8,
-        label: label("Cohere Transcribe 2.0 int8", "Cohere Transcribe 2.0 int8"),
-        short_label: "2B int8",
+        label: label(
+            "Cohere Transcribe 2.0 量化",
+            "Cohere Transcribe 2.0 Quantized",
+        ),
+        short_label: "2B Quantized",
         capabilities: COHERE_CAPS,
         chunk_target_sec: Some(300),
         files: cohere_transcribe_2b_int8_files,
@@ -590,8 +593,8 @@ pub const MODELS: &[ModelSpec] = &[
         variant_tag: Some("int8"),
         owner: "eclipse005",
         repo: QWEN3_ASR_06B_INT8,
-        label: label("Qwen3-ASR 0.6B int8", "Qwen3-ASR 0.6B int8"),
-        short_label: "0.6B int8",
+        label: label("Qwen3-ASR 0.6B 量化", "Qwen3-ASR 0.6B Quantized"),
+        short_label: "0.6B Quantized",
         capabilities: QWEN_ASR_CAPS,
         chunk_target_sec: None,
         files: qwen3_asr_06b_int8_files,
@@ -622,8 +625,8 @@ pub const MODELS: &[ModelSpec] = &[
         variant_tag: Some("int8"),
         owner: "eclipse005",
         repo: QWEN3_ASR_17B_INT8,
-        label: label("Qwen3-ASR 1.7B int8", "Qwen3-ASR 1.7B int8"),
-        short_label: "1.7B int8",
+        label: label("Qwen3-ASR 1.7B 量化", "Qwen3-ASR 1.7B Quantized"),
+        short_label: "1.7B Quantized",
         capabilities: QWEN_ASR_CAPS,
         chunk_target_sec: None,
         files: qwen3_asr_17b_int8_files,
@@ -1367,8 +1370,29 @@ mod tests {
         );
         assert_eq!(ModelId::QwenAlignUltra.asr_base(), ModelId::QwenAlignUltra);
 
-        assert_eq!(ModelId::Qwen3Asr17BInt8.short_label(), "1.7B int8");
+        assert_eq!(ModelId::Qwen3Asr17BInt8.short_label(), "1.7B Quantized");
         assert_eq!(ModelId::Qwen3Asr17BInt8.variant_tag(), Some("int8"));
+        // 界面正式名写作「量化」，不写 int8 字样（内部 id/tag 不变）。
+        for (id, zh, en) in [
+            (
+                ModelId::Qwen3Asr06BInt8,
+                "Qwen3-ASR 0.6B 量化",
+                "Qwen3-ASR 0.6B Quantized",
+            ),
+            (
+                ModelId::Qwen3Asr17BInt8,
+                "Qwen3-ASR 1.7B 量化",
+                "Qwen3-ASR 1.7B Quantized",
+            ),
+            (
+                ModelId::CohereTranscribe2BInt8,
+                "Cohere Transcribe 2.0 量化",
+                "Cohere Transcribe 2.0 Quantized",
+            ),
+        ] {
+            assert_eq!(id.label(crate::i18n::UiLang::Zh), zh, "{id:?}");
+            assert_eq!(id.label(crate::i18n::UiLang::En), en, "{id:?}");
+        }
         assert_eq!(ModelId::Qwen3Asr17B.variant_tag(), None);
     }
 
