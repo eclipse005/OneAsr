@@ -29,6 +29,13 @@ pub const SPRING_FLUID: (f32, f32, f32) = (340.0, 30.0, 1.0);
 #[allow(dead_code)]
 pub const SPRING_GENTLE: (f32, f32, f32) = (220.0, 28.0, 1.0);
 
+/// 官方 spring（gpui-base）版的 SNAPPY：与上面 SPRING_SNAPPY 同手感。
+/// ω=√520 → 周期≈275ms；阻尼比 ζ=36/(2√520)≈0.79。业务层只引这一个，
+/// 不许在 UI 里裸写 Duration/阻尼字面量（verify-motion 门禁）。
+pub fn spring_snappy() -> gpui_kit::base::motion::Spring {
+    gpui_kit::base::motion::Spring::new(Duration::from_millis(275)).with_damping(0.79)
+}
+
 thread_local! {
     static REDUCE_MOTION: Cell<bool> = const { Cell::new(false) };
 }

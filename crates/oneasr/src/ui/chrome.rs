@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::motion::{Spring as MotionSpring, spring};
+use gpui_kit::base::motion::spring;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::status_bar::StatusBar;
@@ -180,13 +180,13 @@ fn nav_group(
     );
     let rows_rc = state.read(cx).rows.clone();
 
-    // 官方 spring 试点：与旧 SPRING_SNAPPY 同手感（ω=√520 → 周期≈275ms，ζ≈0.79）。
+    // 官方 spring 试点：参数走 design::motion 令牌（与旧 SPRING_SNAPPY 同手感），
     // 静止时官方实现不请求帧；reduce-motion 由其内部按 cx.reduce_motion 接管。
     let pos = active.map(|ix| {
         spring(
             format!("nav-pill-{key}"),
             ix as f32,
-            MotionSpring::new(std::time::Duration::from_millis(275)).with_damping(0.79),
+            motion::spring_snappy(),
             window,
             cx,
         )
