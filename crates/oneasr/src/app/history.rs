@@ -315,6 +315,9 @@ pub(crate) struct HistoryView {
     /// 底色会立刻变回去、看着像没选中；这里记下目标行，渲染时给它常驻
     /// 底色。指针位置给「导出这一行」的浮层当锚点（从右键处展开）。
     menu_target: Option<(String, Point<Pixels>)>,
+    /// 导出浮层展开点（窗口坐标）：单行按钮、右键菜单、工具栏按钮的点击位置。
+    /// 浮层触发器是根上的隐形锚点，靠它定位，而不是固定挂在工具栏按钮上。
+    export_anchor: Option<Point<Pixels>>,
 }
 
 impl HistoryView {
@@ -329,6 +332,7 @@ impl HistoryView {
             search_input: None,
             search_sub: None,
             menu_target: None,
+            export_anchor: None,
         }
     }
 
@@ -411,7 +415,13 @@ impl HistoryView {
         fx
     }
 
-    pub(crate) fn begin_export_one(&mut self, id: &str, cx: &mut Context<Self>) -> AppEffects {
+    pub(crate) fn begin_export_one(
+        &mut self,
+        id: &str,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AppEffects {
+        self.export_anchor = Some(at);
         let fx = self.state.begin_export_one(id);
         cx.notify();
         cx.emit(HistoryEvent::SyncChrome);
@@ -470,6 +480,19 @@ impl HistoryView {
         let next = Some((id.to_owned(), at));
         if self.menu_target != next {
             self.menu_target = next;
+            cx.notify();
+        }
+    }
+
+    /// 导出浮层的展开点；从没打开过时在窗口原点（浮层不渲染，无所谓）。
+    pub(crate) fn export_anchor(&self) -> Point<Pixels> {
+        self.export_anchor.unwrap_or_else(|| point(px(0.), px(0.)))
+    }
+
+    /// 记住下次导出浮层从哪展开（工具栏按钮按它自己的点击位置调用）。
+    pub(crate) fn set_export_anchor(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.export_anchor != Some(at) {
+            self.export_anchor = Some(at);
             cx.notify();
         }
     }
@@ -579,6 +602,18 @@ impl OneAsrApp {
         let effects = self.history.update(cx, |view, cx| view.begin_export(cx));
         self.apply_effects(effects, cx);
         cx.notify();
+    }
+
+    /// 工具栏「导出」按钮：没开就在点击位置展开浮层，开着就收起。
+    /// 锚点先记下，浮层挂在应用根上按它定位。
+    pub(crate) fn toggle_history_export_at(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.history_view().read(cx).state().export().is_some() {
+            self.dismiss_history_export(cx);
+            return;
+        }
+        self.history
+            .update(cx, |view, cx| view.set_export_anchor(at, cx));
+        self.begin_history_export(cx);
     }
 
     pub(crate) fn dismiss_history_export(&mut self, cx: &mut Context<Self>) {

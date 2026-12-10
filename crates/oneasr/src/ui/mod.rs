@@ -331,6 +331,24 @@ impl Render for OneAsrApp {
                 .into_any_element();
         }
 
+        // 历史导出浮层：挂在根上按点击位置展开（根的原点即窗口原点，
+        // 与评分浮层同一挂法），不再固定在工具栏按钮上。
+        let export_popover = if matches!(self.screen, Screen::History) {
+            let hv = self.history_view().read(cx);
+            let anchor = hv.export_anchor();
+            hv.state()
+                .export()
+                .map(|e| (anchor, e.formats.clone(), e.available.clone(), e.ids.len()))
+        } else {
+            None
+        }
+        .map(|(anchor, formats, available, count)| {
+            (
+                anchor,
+                crate::ui::history::export_popover(true, Some(formats), available, count, cx),
+            )
+        });
+
         div()
             .id("oneasr-root")
             .relative()
@@ -415,6 +433,11 @@ impl Render for OneAsrApp {
             .child(drop_overlay(&ink, self.external_drag_over))
             // 评分明细浮层：贴着光标，画在根上（根的原点就是窗口原点）。
             .when_some(self.score_tip.shown.clone(), |this, tip| this.child(tip))
+            .when_some(export_popover, |this, (anchor, popover)| {
+                // 容器钉在展开点上：Popover 按触发器（1px 隐形按钮）定位，
+                // 子元素若用绝对定位，量到的行框仍是容器在流内的位置，对不上。
+                this.child(div().absolute().left(anchor.x).top(anchor.y).child(popover))
+            })
             .into_any_element()
     }
 }

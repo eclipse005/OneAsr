@@ -214,7 +214,6 @@ pub mod L {
         "The history files on disk are deleted too. This cannot be undone.",
     );
     pub const HISTORY_EXPORT_TITLE: Str = Str::new("导出历史", "Export history");
-    pub const HISTORY_EXPORT_FORMATS: Str = Str::new("选择格式", "Formats");
     pub const HISTORY_EXPORT_PICK: Str = Str::new("选择导出目录", "Choose export folder");
     pub const HISTORY_EXPORT_CANCEL: Str = Str::new("取消", "Cancel");
     pub const HISTORY_NO_FORMATS: Str = Str::new(

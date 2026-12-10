@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
@@ -18,15 +19,9 @@ use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let (
-        filtered_empty,
-        all_checked,
-        selected,
-        export_count,
-        export_open,
-        current_formats,
-        available,
-    ) = {
+    // 导出浮层不在这里渲染（它按点击位置挂在根上，见 ui::render），
+    // 这里只需要勾选计数与开合态。
+    let (filtered_empty, all_checked, selected, export_open) = {
         let view = app.history_view().read(cx);
         let state = view.state();
         let filtered = state.filtered();
@@ -35,22 +30,11 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .iter()
                 .all(|entry| state.checked().contains(&entry.id));
         let selected_entries = state.selected_entries();
-        let available = match state.export() {
-            Some(export) => export.available.clone(),
-            None => crate::history::available_formats(&selected_entries),
-        };
-        let export_count = state
-            .export()
-            .map(|export| export.ids.len())
-            .unwrap_or(selected_entries.len());
         (
             filtered.is_empty(),
             all_checked,
             selected_entries.len(),
-            export_count,
             state.export().is_some(),
-            state.export().map(|e| e.formats.clone()),
-            available,
         )
     };
 
@@ -67,13 +51,15 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     cx.listener(move |this, on: &bool, _, cx| this.toggle_all_history(*on, cx)),
                 ),
         )
-        .child(export_popover(
-            export_open,
-            current_formats,
-            available,
-            export_count,
-            cx,
-        ))
+        .child(
+            btn::secondary("history-export")
+                .icon(IconName::Download)
+                .label(t(L::HISTORY_EXPORT))
+                .disabled(selected == 0 && !export_open)
+                .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                    this.toggle_history_export_at(ev.position(), cx)
+                })),
+        )
         .child(
             btn::ghost("history-delete")
                 .icon(IconName::Trash)
@@ -352,10 +338,10 @@ fn history_row(
         .icon(IconName::Download)
         .accessibility_label(t(L::HISTORY_EXPORT_ONE))
         .tooltip(t(L::HISTORY_EXPORT_ONE))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
             // 按钮点击已在各自处理函数里停传播，能到行上的都是空白处（或复选框）。
             cx.stop_propagation();
-            let _ = this.begin_export_one(&export_id, cx);
+            let _ = this.begin_export_one(&export_id, ev.position(), cx);
         }));
     let delete_id = id.clone();
     let reveal = btn::ghost(ElementId::Name(format!("hist-reveal-{id}").into()))
@@ -418,9 +404,11 @@ fn history_row(
         .context_menu({
             let export: crate::ui::MenuHandler = Rc::new(cx.listener({
                 let id = id.clone();
-                move |this, _: &ClickEvent, _, cx| {
+                move |this, ev: &ClickEvent, _, cx| {
+                    // 从右键按下处展开；菜单项自己的点击位置是兜底。
+                    let at = this.menu_target_point().unwrap_or_else(|| ev.position());
                     this.clear_menu_target(cx);
-                    let _ = this.begin_export_one(&id, cx);
+                    let _ = this.begin_export_one(&id, at, cx);
                 }
             }));
             let reveal: crate::ui::MenuHandler = Rc::new(cx.listener({
@@ -550,7 +538,9 @@ fn chip(text: String, ink: &Ink) -> Div {
         .child(text)
 }
 
-fn export_popover(
+/// 历史导出浮层：在展开点处长出来。外层容器（见 ui::render）钉在
+/// 展开点上，这里只管内容与开合；触发器是 1px 隐形按钮，Popover 按它定位。
+pub(crate) fn export_popover(
     open: bool,
     current_formats: Option<std::collections::BTreeSet<String>>,
     available: std::collections::BTreeSet<String>,
@@ -574,11 +564,8 @@ fn export_popover(
         })
         .collect();
     let on_open: OpenHandler = Rc::new(cx.listener(|this, open: &bool, _, cx| {
-        if *open {
-            if this.history_view().read(cx).state().export().is_none() {
-                this.begin_history_export(cx);
-            }
-        } else {
+        // 只有「关」需要处理：开合由各入口按钮直接写状态，浮层点外部关闭时走这里。
+        if !*open {
             this.dismiss_history_export(cx);
         }
     }));
@@ -596,18 +583,20 @@ fn export_popover(
         .open(open)
         .on_open_change(move |open, window, cx| on_open(open, window, cx))
         .trigger(
-            btn::secondary("history-export")
-                .icon(IconName::Download)
-                .label(t(L::HISTORY_EXPORT))
-                .disabled(selected == 0 && !open),
+            Button::new("history-export-anchor")
+                .w(px(1.))
+                .h(px(1.))
+                .p(px(0.))
+                .opacity(0.),
         )
         .content(move |_, _, cx| {
             let ink = ink(cx);
-            let mut rows = div().flex().flex_col().gap(px(space::S2));
+            // 格式两列排：一列清单又高又窄，浮层显得空。
+            let mut grid = div().grid().grid_cols(2).gap(px(space::S1));
             for (format, checked, handler) in &items {
                 let name = format.to_ascii_uppercase();
                 let handler = handler.clone();
-                rows = rows.child(
+                grid = grid.child(
                     Checkbox::new(ElementId::Name(format!("history-fmt-{format}").into()))
                         .checked(*checked)
                         .label(name)
@@ -615,11 +604,13 @@ fn export_popover(
                 );
             }
             div()
-                .w(px(240.0))
-                .p(px(space::S4))
+                .id("history-export-panel")
+                .test_support()
+                // 不再自带内边距：Popover 表面已有 p_3，双层内边距是又宽又空的来源。
+                .w(px(184.0))
                 .flex()
                 .flex_col()
-                .gap(px(space::S3))
+                .gap(px(space::S2))
                 .on_key_down({
                     let escape = escape.clone();
                     move |ev: &KeyDownEvent, window: &mut Window, cx: &mut App| {
@@ -629,8 +620,8 @@ fn export_popover(
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap(px(2.0))
+                        .items_center()
+                        .gap(px(space::S2))
                         .child(
                             div()
                                 .text_size(px(fs::BODY))
@@ -641,17 +632,11 @@ fn export_popover(
                         .child(
                             div()
                                 .text_size(px(fs::META))
-                                .text_color(ink.muted)
+                                .text_color(ink.faint)
                                 .child(i18n::history_selected(selected)),
                         ),
                 )
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.faint)
-                        .child(t(L::HISTORY_EXPORT_FORMATS)),
-                )
-                .child(rows)
+                .child(grid)
                 .child(
                     div()
                         .flex()

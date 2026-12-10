@@ -4749,7 +4749,6 @@ mod tests {
     #[gpui_kit::test]
     fn history_rows_do_not_overlap_their_list_slots(cx: &mut TestAppContext) {
         use crate::ui::Screen;
-        use gpui_kit::component::WindowExt as _;
         use gpui_kit::test::TestWindowExt as _;
 
         let app = fresh_app(cx);
@@ -4811,7 +4810,6 @@ mod tests {
     fn history_right_click_marks_the_menu_target_row(cx: &mut TestAppContext) {
         use crate::i18n::{L, t};
         use crate::ui::Screen;
-        use gpui_kit::component::WindowExt as _;
         use gpui_kit::test::TestWindowExt as _;
 
         let app = fresh_app(cx);
@@ -4884,6 +4882,99 @@ mod tests {
             let view = history.read(cx);
             assert_eq!(view.menu_target(), None, "菜单项点击后目标行标记必须清除");
             assert!(view.state().export().is_some(), "导出浮层应已打开");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn history_export_popover_opens_at_the_row_button_and_stays_compact(cx: &mut TestAppContext) {
+        use crate::ui::Screen;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let history = cx.update(|cx| app.read(cx).history_view().clone());
+        let dir = pin_data_root();
+        let entry = |id: &str| crate::history::HistoryEntry {
+            id: id.to_owned(),
+            created_at: "2026-11-25 12:00:00".to_owned(),
+            day: "2026-11-25".to_owned(),
+            name: format!("{id}.wav"),
+            stem: id.to_owned(),
+            source: PathBuf::from(format!("{id}.wav")),
+            language: "zh".to_owned(),
+            media_sec: 12.0,
+            process_sec: 2.0,
+            formats: ["srt".to_owned()].into_iter().collect(),
+            dir: dir.join("history").join(id),
+            has_timeline: false,
+            preset: "standard".to_owned(),
+            script: String::new(),
+            beautify: false,
+            has_transcript: false,
+            alignment: false,
+            asr_model: "0.6b".to_owned(),
+            aligner_model: "ultra".to_owned(),
+            size_bytes: 512,
+            stages: Vec::new(),
+        };
+        let id = "export-anchor-target";
+        cx.update(|cx| {
+            history.update(cx, |view, cx| view.push_entry(entry(id), cx));
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = Screen::History;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+        // 点单行的导出按钮：浮层应贴着这个按钮展开，而不是跑到顶部工具栏。
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(format!("hist-export-{id}"), cx);
+        })
+        .expect("点单行导出按钮");
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let button = window.find(format!("hist-export-{id}")).bounds();
+            let surface = window.find("history-export-panel").bounds();
+            let (sw, sh) = (
+                f32::from(surface.size.width),
+                f32::from(surface.size.height),
+            );
+            assert!(sw <= 232.0 && sh <= 210.0, "导出浮层又宽又空：{sw}x{sh}");
+            assert!(
+                f32::from(surface.origin.x) >= 0.0
+                    && f32::from(surface.origin.y) >= 0.0
+                    && f32::from(surface.origin.x) + sw <= 1600.0
+                    && f32::from(surface.origin.y) + sh <= 900.0,
+                "导出浮层溢出窗口：origin=({:?},{:?}) size={sw}x{sh}",
+                surface.origin.x,
+                surface.origin.y
+            );
+            // 贴着按钮展开：浮层上缘在按钮下缘附近（下方弹出），或下缘贴着按钮上缘（向上翻转）。
+            let top = f32::from(surface.origin.y);
+            let btn_top = f32::from(button.origin.y);
+            let btn_bottom = btn_top + f32::from(button.size.height);
+            assert!(
+                (top >= btn_top - 8.0 && top <= btn_bottom + 24.0) || top + sh <= btn_top + 8.0,
+                "浮层应贴着单行导出按钮（按钮 y {btn_top}..{btn_bottom}，浮层 top {top} 高 {sh}）"
+            );
+            // 水平上也要贴着按钮（锚点在按钮上）：浮层左右缘不许离按钮一个浮层宽以上。
+            let left = f32::from(surface.origin.x);
+            let btn_left = f32::from(button.origin.x);
+            let btn_right = btn_left + f32::from(button.size.width);
+            assert!(
+                left >= btn_left - sw - 24.0 && left <= btn_right + 24.0,
+                "浮层应贴着单行导出按钮（按钮 x {btn_left}..{btn_right}，浮层 left {left} 宽 {sw}）"
+            );
+        })
+        .expect("量导出浮层");
+        cx.update(|cx| {
+            let view = history.read(cx);
+            let export = view.state().export().expect("导出状态应打开");
+            assert_eq!(export.ids, vec![id.to_owned()]);
         });
     }
 
