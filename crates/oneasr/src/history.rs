@@ -189,6 +189,18 @@ pub fn record_success(
 
     let mut formats = Vec::new();
     for ext in FORMATS {
+        // 只收这一跑请求的格式：输出旁同名的旧文件（源目录里留着的 txt 等）
+        // 不是本次产出，扫进来会让历史条目混入别次运行的东西。
+        let wanted = match ext {
+            "srt" => settings.output_srt,
+            "vtt" => settings.output_vtt,
+            "txt" => settings.output_txt,
+            "ass" => settings.output_ass,
+            _ => false,
+        };
+        if !wanted {
+            continue;
+        }
         let src = output.with_extension(ext);
         if src.is_file() {
             let target = dir.join(format!("{stem}.{ext}"));
@@ -201,10 +213,9 @@ pub fn record_success(
         return Err("history: no deliverable found next to the output".into());
     }
 
-    let fallback = output.with_extension("timeline.json");
-    let timeline = timeline_cache
-        .filter(|path| path.is_file())
-        .or_else(|| fallback.is_file().then_some(fallback.as_path()));
+    // 时间轴只认本次任务传入的缓存：输出旁的 timeline.json 可能是旧跑残留，
+    // 拿它充数会让条目里的字幕与时间轴不是一跑的产物。
+    let timeline = timeline_cache.filter(|path| path.is_file());
     let has_timeline = timeline.is_some();
     if let Some(timeline) = timeline {
         std::fs::copy(timeline, dir.join(format!("{stem}.timeline.json")))
@@ -631,6 +642,30 @@ mod tests {
     }
 
     #[test]
+    fn record_success_does_not_sweep_files_this_run_did_not_ask_for() {
+        // 输出旁存在同名旧文件（比如源目录里上次留下的 txt、时间轴）不等于本次产出：
+        // 没请求 txt 就不进历史；时间轴只认本次传入的缓存，不扫输出旁的旧文件。
+        // 每个任务条目只装它自己这一跑的东西。
+        let root = temp_dir("no-sweep");
+        let source_dir = root.join("src");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        let output = source_dir.join("sample.srt");
+        std::fs::write(&output, "1\n00:00:00,000 --> 00:00:01,200\n你好世界\n").unwrap();
+        std::fs::write(source_dir.join("sample.txt"), "上次留下的旧 txt\n").unwrap();
+        write_timeline(&source_dir);
+        // settings() 默认 output_txt=false：这一跑只要了 srt。
+        let entry =
+            record_success(&task("sample.wav"), &output, None, 1.0, &settings(), &root).unwrap();
+        assert_eq!(entry.formats, vec!["srt".to_string()]);
+        assert!(
+            !entry.dir.join("sample.txt").exists(),
+            "没请求的 txt 不许扫进历史"
+        );
+        assert!(!entry.has_timeline, "没传缓存就不许拿输出旁的旧时间轴充数");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_successful_run_leaves_a_loadable_copy_that_delete_removes() {
         let root = temp_dir("record");
         let source_dir = root.join("src");
@@ -640,8 +675,17 @@ mod tests {
         std::fs::write(source_dir.join("sample.txt"), "嗯。\n").unwrap();
         std::fs::write(source_dir.join("sample.timeline.json"), "{\"words\":[]}").unwrap();
 
-        let entry =
-            record_success(&task("sample.wav"), &output, None, 1.5, &settings(), &root).unwrap();
+        let mut s = settings();
+        s.output_txt = true;
+        let entry = record_success(
+            &task("sample.wav"),
+            &output,
+            Some(&source_dir.join("sample.timeline.json")),
+            1.5,
+            &s,
+            &root,
+        )
+        .unwrap();
         assert!(entry.dir.join("sample.srt").is_file());
         assert!(entry.dir.join("sample.txt").is_file());
         assert!(entry.dir.join("sample.timeline.json").is_file());
@@ -673,8 +717,15 @@ mod tests {
         )
         .unwrap();
         write_timeline(&source_dir);
-        let entry =
-            record_success(&task("sample.wav"), &output, None, 1.0, &settings(), &root).unwrap();
+        let entry = record_success(
+            &task("sample.wav"),
+            &output,
+            Some(&source_dir.join("sample.timeline.json")),
+            1.0,
+            &settings(),
+            &root,
+        )
+        .unwrap();
 
         assert!(available_formats(&[&entry]).contains("vtt"));
         let dest = root.join("dest");
@@ -709,8 +760,15 @@ mod tests {
         )
         .unwrap();
         write_timeline(&source_dir);
-        let entry =
-            record_success(&task("sample.wav"), &output, None, 1.0, &settings(), &root).unwrap();
+        let entry = record_success(
+            &task("sample.wav"),
+            &output,
+            Some(&source_dir.join("sample.timeline.json")),
+            1.0,
+            &settings(),
+            &root,
+        )
+        .unwrap();
 
         assert!(available_formats(&[&entry]).contains("json"));
         let dest = root.join("dest");
@@ -741,8 +799,15 @@ mod tests {
         let output = source_dir.join("sample.srt");
         std::fs::write(&output, "1\n00:00:00,000 --> 00:00:01,200\n你好世界\n").unwrap();
         write_timeline(&source_dir);
-        let entry =
-            record_success(&task("sample.wav"), &output, None, 1.0, &settings(), &root).unwrap();
+        let entry = record_success(
+            &task("sample.wav"),
+            &output,
+            Some(&source_dir.join("sample.timeline.json")),
+            1.0,
+            &settings(),
+            &root,
+        )
+        .unwrap();
 
         let available = available_formats(&[&entry]);
         assert!(available.contains("srt"));
@@ -802,7 +867,15 @@ mod tests {
         };
         let mut task = task("sample.wav");
         task.transcript = Some(crate::app::task::StagedTranscript::from_core(&core, None));
-        let entry = record_success(&task, &output, None, 1.0, &settings(), &root).unwrap();
+        let entry = record_success(
+            &task,
+            &output,
+            Some(&source_dir.join("sample.timeline.json")),
+            1.0,
+            &settings(),
+            &root,
+        )
+        .unwrap();
         assert!(entry.has_transcript);
         assert_eq!(
             std::fs::read_to_string(entry.dir.join("transcript.txt")).unwrap(),
@@ -836,8 +909,15 @@ mod tests {
         )
         .unwrap();
         write_timeline(&source_dir);
-        let entry =
-            record_success(&task("sample.wav"), &output, None, 1.0, &settings(), &root).unwrap();
+        let entry = record_success(
+            &task("sample.wav"),
+            &output,
+            Some(&source_dir.join("sample.timeline.json")),
+            1.0,
+            &settings(),
+            &root,
+        )
+        .unwrap();
         assert!(available_formats(&[&entry]).contains("ass"));
 
         let formats = BTreeSet::from(["ass".to_string()]);
@@ -857,8 +937,9 @@ mod tests {
         std::fs::create_dir_all(&source_dir).unwrap();
         let output = source_dir.join("sample.txt");
         std::fs::write(&output, "嗯。\n").unwrap();
-        let entry =
-            record_success(&task("sample.wav"), &output, None, 1.0, &settings(), &root).unwrap();
+        let mut s = settings();
+        s.output_txt = true;
+        let entry = record_success(&task("sample.wav"), &output, None, 1.0, &s, &root).unwrap();
         let formats = BTreeSet::from(["srt".to_string()]);
         let report = export(&[entry], &formats, &root.join("dest")).unwrap();
         assert_eq!(report.written, 0);
