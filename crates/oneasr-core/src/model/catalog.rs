@@ -977,7 +977,7 @@ fn cohere_transcribe_2b_int8_files() -> Vec<CatalogFile> {
         CatalogFile {
             file_name: "model.safetensors",
             size: 2_176_964_022,
-            sha256: "d5f0aec9c031571579f47e6397dbc2b98a82e606b26229cc88c04d7c2ff77075",
+            sha256: "d5f0aec9f031571579f47e6397dbc2b98a82e606b26229cc88c04d7c2ff77075",
             revision: REV,
         },
     ]
