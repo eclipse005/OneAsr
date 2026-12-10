@@ -800,6 +800,7 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
                     .text_color(hue)
                     .child(hint),
             )
+            .child(button)
             .child(
                 btn::ghost("update-github")
                     .small()
@@ -809,8 +810,7 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.open_release_page(oneasr_core::update::REPO_PAGE, cx);
                     })),
-            )
-            .child(button),
+            ),
     )
 }
 
