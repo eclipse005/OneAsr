@@ -1,3 +1,4 @@
+use oneasr_core::ModelId;
 use oneasr_core::i18n::{Str, UiLang, ui_lang};
 
 pub use oneasr_core::i18n::t;
@@ -460,10 +461,8 @@ pub mod L {
     pub const MODELS_SCORE_ZH: Str = Str::new("中文", "Chinese");
     pub const MODELS_SCORE_EN: Str = Str::new("英文", "English");
     pub const MODELS_SCORE_EU: Str = Str::new("欧洲语言", "European");
-    pub const MODELS_NATIVE_TS_HINT: Str = Str::new(
-        "开启后直接输出词级时间轴，无需外挂时间轴模型",
-        "Output word-level timestamps directly without an external aligner",
-    );
+    pub const MODELS_NATIVE_TS_HINT: Str =
+        Str::new("无需外挂时间轴模型", "No external aligner needed");
     pub const MODELS_CLEAN: Str = Str::new("口语净化", "Clean speech");
     pub const MODELS_CLEAN_HINT: Str = Str::new(
         "自动去除口头禅与重复词，输出更整洁的字幕文本",
@@ -473,12 +472,12 @@ pub mod L {
     pub const MODELS_HINT_STANDARD: Str =
         Str::new("原版权重，精度最高", "Original weights, the most accurate");
     pub const MODELS_HINT_INT8: Str = Str::new(
-        "8 位量化：体积约为原版一半，精度不变",
-        "8-bit weights: about half the size, same accuracy",
+        "8 位量化：显存占用更低，精度不变",
+        "8-bit quantized: lower VRAM, same accuracy",
     );
     pub const MODELS_HINT_NANO: Str = Str::new(
-        "更小的规格：更快，精度略低",
-        "A smaller build: faster, slightly less accurate",
+        "显存占用更低、速度更快，精度略低",
+        "Lower VRAM, faster, slightly less accurate",
     );
     pub const MODELS_HINT_BUILTIN: Str = Str::new(
         "模型自带词级时间轴，不用外挂时间轴模型",
@@ -1727,11 +1726,29 @@ pub fn setup_variant_label(tag: &str) -> String {
     }
 }
 
-/// 规格切换的提示：两个规格各占多大。
-pub fn setup_variant_hint(base_size: &str, variant_size: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("标准版 {base_size}，另一规格 {variant_size}"),
-        UiLang::En => format!("Standard {base_size}, the other spec {variant_size}"),
+/// 规格切换的提示：讲清这一规格的特性，而不是只报两个规格的体积。
+///
+/// Nano 是更小的独立规格（显存更低、更快，精度略低）；int8 只是同一
+/// 模型的量化（显存更低，精度与速度和原版一样，不写「更快」）。只报
+/// 体积时用户不知道这一格在卖什么——体积在卡上已经有了。
+pub fn setup_variant_hint(variant: ModelId, variant_size: &str, lang: UiLang) -> String {
+    match (variant, lang) {
+        (ModelId::CohereTranscribeNano, UiLang::Zh) => {
+            format!("Nano 版 {variant_size}：显存占用更低、速度更快，精度略低")
+        }
+        (ModelId::CohereTranscribeNano, UiLang::En) => {
+            format!("Nano {variant_size}: lower VRAM, faster, slightly less accurate")
+        }
+        (ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8, UiLang::Zh) => {
+            format!("int8 版 {variant_size}：显存占用更低，精度不变")
+        }
+        (ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8, UiLang::En) => {
+            format!("int8 {variant_size}: lower VRAM, same accuracy")
+        }
+        // 调用方只传 with_variant(true) 的结果，当前只有 Nano 与 int8 两族；
+        // 兜底只报体积，不替没见过的变体编特性。
+        (_, UiLang::Zh) => format!("另一规格 {variant_size}"),
+        (_, UiLang::En) => format!("The other spec {variant_size}"),
     }
 }
 
@@ -1975,7 +1992,48 @@ pub fn elapsed(label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oneasr_core::ModelId;
     use oneasr_core::update::UpdateError;
+
+    #[test]
+    fn setup_variant_hint_sells_the_variant_not_just_sizes() {
+        // Nano：更省显存、更快，精度略低——特性要讲出来，不能只报两个规格的体积。
+        let nano_zh = setup_variant_hint(ModelId::CohereTranscribeNano, "873 MB", UiLang::Zh);
+        assert!(nano_zh.contains("873 MB"), "{nano_zh}");
+        assert!(nano_zh.contains("显存占用更低"), "{nano_zh}");
+        assert!(nano_zh.contains("速度更快"), "{nano_zh}");
+        assert!(nano_zh.contains("精度略低"), "{nano_zh}");
+        let nano_en = setup_variant_hint(ModelId::CohereTranscribeNano, "873 MB", UiLang::En);
+        assert!(nano_en.contains("lower VRAM"), "{nano_en}");
+        assert!(nano_en.contains("faster"), "{nano_en}");
+        assert!(nano_en.contains("slightly less accurate"), "{nano_en}");
+
+        // int8：只省显存，精度与速度和原版一样——不许写「更快」。
+        for id in [ModelId::Qwen3Asr06BInt8, ModelId::Qwen3Asr17BInt8] {
+            let zh = setup_variant_hint(id, "1.1 GB", UiLang::Zh);
+            assert!(zh.contains("1.1 GB"), "{zh}");
+            assert!(zh.contains("显存占用更低"), "{zh}");
+            assert!(zh.contains("精度不变"), "{zh}");
+            assert!(!zh.contains("更快"), "int8 不主打速度：{zh}");
+            let en = setup_variant_hint(id, "1.1 GB", UiLang::En);
+            assert!(en.contains("lower VRAM"), "{en}");
+            assert!(en.contains("same accuracy"), "{en}");
+            assert!(!en.contains("faster"), "int8 不主打速度：{en}");
+        }
+    }
+
+    #[test]
+    fn native_timestamps_hint_is_just_no_external_aligner() {
+        // 开关行只说结论：「开启后直接输出词级时间轴」这类前半句是废话。
+        assert_eq!(
+            L::MODELS_NATIVE_TS_HINT.get(UiLang::Zh),
+            "无需外挂时间轴模型"
+        );
+        assert_eq!(
+            L::MODELS_NATIVE_TS_HINT.get(UiLang::En),
+            "No external aligner needed"
+        );
+    }
 
     #[test]
     fn update_failures_are_short_sentences() {

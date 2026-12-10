@@ -1076,12 +1076,11 @@ fn variant_switch_row(setup: &SetupState, cx: &mut Context<OneAsrApp>) -> (Strin
     let base = setup.asr_base;
     let variant = base.with_variant(true);
     let tag = variant.variant_tag().unwrap_or_default();
-    let base_size = i18n::format_size(oneasr_core::model::model_total_bytes(base));
     let variant_size = i18n::format_size(oneasr_core::model::model_total_bytes(variant));
     let label = i18n::setup_variant_label(tag);
     (
         label.clone(),
-        i18n::setup_variant_hint(&base_size, &variant_size),
+        i18n::setup_variant_hint(variant, &variant_size, oneasr_core::i18n::ui_lang()),
         Switch::new("setup-variant")
             .checked(setup.asr_variant)
             .accessibility_label(label)
