@@ -618,6 +618,8 @@ pub mod L {
     );
     pub const PATH_UPDATED: Str =
         Str::new("已更新路径（记得保存）", "Folder updated (save to apply)");
+    /// 模型页改目录是立即落盘的，通知不带「记得保存」。
+    pub const PATH_SAVED: Str = Str::new("已更新路径", "Folder updated");
     pub const GROUP_NAME: Str = Str::new("组名", "Group name");
 
     pub const DIRTY_SETTINGS: Str = Str::new("设置有未保存的改动", "Settings have unsaved changes");

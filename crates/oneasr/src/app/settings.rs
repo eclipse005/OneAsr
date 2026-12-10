@@ -222,7 +222,7 @@ impl SettingsState {
                 Ok(_) => {
                     self.snapshot = self.current.clone();
                     effects.sync_worker = true;
-                    effects.notice = Some(Notice::ok(crate::i18n::t(L::PATH_UPDATED)));
+                    effects.notice = Some(Notice::ok(crate::i18n::t(L::PATH_SAVED)));
                 }
                 Err(err) => {
                     self.current = backup;
@@ -617,6 +617,23 @@ mod tests {
         let align_dir = PathBuf::from("D:/models/align");
         apply_dir_pick(&mut s, DirTarget::Aligner, align_dir.clone());
         assert_eq!(s.dir_for(align), align_dir);
+    }
+
+    #[test]
+    fn picking_a_model_folder_saves_immediately_without_remember_to_save_notice() {
+        // 模型页改模型目录走立即落盘分支（与设置抽屉的暂存不同）：
+        // 不留脏标记，通知也不许再提「记得保存」。
+        let mut state = SettingsState::from_settings(Settings::default());
+        let dir = std::env::temp_dir().join("oneasr-test-model-dir");
+        let fx = state.apply_dir_pick(DirTarget::Model(ModelId::Qwen3Asr06B), dir.clone());
+        let notice = fx.notice.expect("更新模型路径应有通知");
+        assert!(
+            !notice.text.contains("记得保存") && !notice.text.contains("save to apply"),
+            "模型路径已即时保存，通知不该再提保存：{}",
+            notice.text
+        );
+        assert!(!state.dirty, "模型路径应即时保存，不留未保存标记");
+        assert_eq!(state.current().dir_for(ModelId::Qwen3Asr06B), dir);
     }
 
     #[test]
