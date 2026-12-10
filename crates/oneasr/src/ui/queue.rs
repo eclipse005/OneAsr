@@ -450,7 +450,7 @@ fn detail_body(
             settings.uses_native_timestamps(),
         ),
     };
-    let stack = crate::ui::model_stack_label(asr, align, native_timestamps, lang);
+    let stack = crate::ui::model_stack_label(asr, align, native_timestamps);
     let formats = crate::ui::enabled_formats_label(settings);
     let facts = format!(
         "{} · {} · {}",
@@ -636,7 +636,6 @@ fn empty_detail_body(
         settings.selected_asr_id(),
         settings.timeline_aligner(),
         settings.uses_native_timestamps(),
-        lang,
     );
     let formats = crate::ui::enabled_formats_label(settings);
     panel

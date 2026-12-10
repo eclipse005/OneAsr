@@ -2203,10 +2203,8 @@ mod tests {
         use crate::i18n::{L, t};
         use gpui_kit::Context;
         use oneasr_core::ModelId;
-        use oneasr_core::i18n::ui_lang;
 
         let app = fresh_app(cx);
-        let lang = ui_lang();
         let fluid_dir = cx.update(|cx| app.read(cx).model_home_dir(ModelId::FluidSpeechPro));
         let align_dir = cx.update(|cx| app.read(cx).model_home_dir(ModelId::QwenAlignUltra));
 
@@ -2232,7 +2230,7 @@ mod tests {
 
         cx.update(|cx| app.update(cx, |app, cx| set(app, cx, true, true)));
         let (asr, align) = cx.update(|cx| app.read(cx).engine_status());
-        assert_eq!(align.label, ModelId::FluidSpeechPro.label(lang));
+        assert_eq!(align.label, ModelId::FluidSpeechPro.short_label());
         assert_eq!(align.label, asr.label, "第二格报的就是这个转写模型本身");
         assert!(
             align.skipped.is_none(),
@@ -2246,7 +2244,7 @@ mod tests {
 
         cx.update(|cx| app.update(cx, |app, cx| set(app, cx, false, true)));
         let (_, align) = cx.update(|cx| app.read(cx).engine_status());
-        assert_eq!(align.label, ModelId::QwenAlignUltra.label(lang));
+        assert_eq!(align.label, ModelId::QwenAlignUltra.short_label());
         assert!(
             align.skipped.is_none(),
             "关掉自带时间轴后由对齐模型出时间轴"
@@ -2261,7 +2259,7 @@ mod tests {
         );
         assert_eq!(
             align.label,
-            ModelId::QwenAlignUltra.label(lang),
+            ModelId::QwenAlignUltra.short_label(),
             "不参与时仍报对齐模型名"
         );
         assert!(!align.ready);

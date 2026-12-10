@@ -190,7 +190,6 @@ impl OneAsrApp {
 
     pub fn engine_status(&self) -> (EngineStatus, EngineStatus) {
         let s = self.settings.current();
-        let lang = oneasr_core::i18n::ui_lang();
         let asr_id = s.selected_asr_id();
         let align_id = s.timeline_aligner();
         let asr_err = oneasr_core::check_model_dir(asr_id, &s.asr_model_dir).err();
@@ -200,7 +199,7 @@ impl OneAsrApp {
 
         let align = if wants_timed && s.uses_native_timestamps() {
             EngineStatus {
-                label: asr_id.label(lang).to_owned(),
+                label: asr_id.short_label().to_owned(),
                 ready: asr_err.is_none(),
                 skipped: None,
                 reason: asr_err.as_ref().map(|e| e.to_string()),
@@ -208,14 +207,14 @@ impl OneAsrApp {
         } else if needs_aligner {
             let align_err = oneasr_core::check_model_dir(align_id, &s.aligner_model_dir).err();
             EngineStatus {
-                label: align_id.label(lang).to_owned(),
+                label: align_id.short_label().to_owned(),
                 ready: align_err.is_none(),
                 skipped: None,
                 reason: align_err.map(|e| e.to_string()),
             }
         } else {
             EngineStatus {
-                label: align_id.label(lang).to_owned(),
+                label: align_id.short_label().to_owned(),
                 ready: false,
                 skipped: Some(crate::i18n::t(L::ENGINE_SKIPPED).to_owned()),
                 reason: None,
@@ -223,7 +222,7 @@ impl OneAsrApp {
         };
         (
             EngineStatus {
-                label: asr_id.label(lang).to_owned(),
+                label: asr_id.short_label().to_owned(),
                 ready: asr_err.is_none(),
                 skipped: None,
                 reason: asr_err.map(|e| e.to_string()),

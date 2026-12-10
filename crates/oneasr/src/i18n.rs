@@ -603,6 +603,7 @@ pub mod L {
         "留在内存里，队列清空后释放",
         "Stays loaded until the queue finishes",
     );
+    pub const ENGINE_RESIDENT_BADGE: Str = Str::new("常驻", "Resident");
     pub const ENGINE_SWITCH: Str = Str::new("点击切换模型", "Click to switch model");
     pub const ENGINE_NO_READY: Str = Str::new(
         "还没有可用模型，先去模型页下载",

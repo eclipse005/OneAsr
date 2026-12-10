@@ -510,7 +510,7 @@ pub const MODELS: &[ModelSpec] = &[
         owner: "CohereLabs",
         repo: COHERE_TRANSCRIBE_NANO,
         label: label("Cohere Transcribe 2.0 Nano", "Cohere Transcribe 2.0 Nano"),
-        short_label: "Nano",
+        short_label: "Cohere Nano",
         capabilities: COHERE_CAPS,
         // 它内部按能量自己再切长音频，外层分段可以放长：少切几次、少几次解码开销。
         chunk_target_sec: Some(180),
@@ -527,7 +527,7 @@ pub const MODELS: &[ModelSpec] = &[
         owner: "CohereLabs",
         repo: COHERE_TRANSCRIBE_2B,
         label: label("Cohere Transcribe 2.0", "Cohere Transcribe 2.0"),
-        short_label: "2B",
+        short_label: "Cohere 2B",
         capabilities: COHERE_CAPS,
         chunk_target_sec: Some(180),
         files: cohere_transcribe_2b_files,
@@ -546,7 +546,7 @@ pub const MODELS: &[ModelSpec] = &[
             "Cohere Transcribe 2.0 量化",
             "Cohere Transcribe 2.0 Quantized",
         ),
-        short_label: "2B Quantized",
+        short_label: "Cohere 2B Quantized",
         capabilities: COHERE_CAPS,
         chunk_target_sec: Some(180),
         files: cohere_transcribe_2b_int8_files,
@@ -578,7 +578,7 @@ pub const MODELS: &[ModelSpec] = &[
         owner: "Qwen",
         repo: QWEN3_ASR_06B,
         label: label("Qwen3-ASR 0.6B", "Qwen3-ASR 0.6B"),
-        short_label: "0.6B",
+        short_label: "Qwen 0.6B",
         capabilities: QWEN_ASR_CAPS,
         chunk_target_sec: None,
         files: qwen3_asr_06b_files,
@@ -594,7 +594,7 @@ pub const MODELS: &[ModelSpec] = &[
         owner: "eclipse005",
         repo: QWEN3_ASR_06B_INT8,
         label: label("Qwen3-ASR 0.6B 量化", "Qwen3-ASR 0.6B Quantized"),
-        short_label: "0.6B Quantized",
+        short_label: "Qwen 0.6B Quantized",
         capabilities: QWEN_ASR_CAPS,
         chunk_target_sec: None,
         files: qwen3_asr_06b_int8_files,
@@ -610,7 +610,7 @@ pub const MODELS: &[ModelSpec] = &[
         owner: "Qwen",
         repo: QWEN3_ASR_17B,
         label: label("Qwen3-ASR 1.7B", "Qwen3-ASR 1.7B"),
-        short_label: "1.7B",
+        short_label: "Qwen 1.7B",
         capabilities: QWEN_ASR_CAPS,
         chunk_target_sec: None,
         files: qwen3_asr_17b_files,
@@ -626,7 +626,7 @@ pub const MODELS: &[ModelSpec] = &[
         owner: "eclipse005",
         repo: QWEN3_ASR_17B_INT8,
         label: label("Qwen3-ASR 1.7B 量化", "Qwen3-ASR 1.7B Quantized"),
-        short_label: "1.7B Quantized",
+        short_label: "Qwen 1.7B Quantized",
         capabilities: QWEN_ASR_CAPS,
         chunk_target_sec: None,
         files: qwen3_asr_17b_int8_files,
@@ -642,7 +642,7 @@ pub const MODELS: &[ModelSpec] = &[
         owner: "eclipse005",
         repo: QWEN_ALIGN_ULTRA,
         label: label("ForcedAligner Ultra", "ForcedAligner Ultra"),
-        short_label: "Qwen",
+        short_label: "Qwen FA",
         capabilities: QWEN_ALIGN_CAPS,
         chunk_target_sec: None,
         files: qwen_align_files,
@@ -1370,7 +1370,10 @@ mod tests {
         );
         assert_eq!(ModelId::QwenAlignUltra.asr_base(), ModelId::QwenAlignUltra);
 
-        assert_eq!(ModelId::Qwen3Asr17BInt8.short_label(), "1.7B Quantized");
+        assert_eq!(
+            ModelId::Qwen3Asr17BInt8.short_label(),
+            "Qwen 1.7B Quantized"
+        );
         assert_eq!(ModelId::Qwen3Asr17BInt8.variant_tag(), Some("int8"));
         // 界面正式名写作「量化」，不写 int8 字样（内部 id/tag 不变）。
         for (id, zh, en) in [

@@ -24,8 +24,36 @@ pub const EASE_IN: (f32, f32, f32, f32) = (0.32, 0.0, 0.67, 0.0);
 /// 官方 spring（gpui-base）版的 SNAPPY：与旧自研 SPRING_SNAPPY 同手感。
 /// ω=√520 → 周期≈275ms；阻尼比 ζ=36/(2√520)≈0.79。业务层只引这一个，
 /// 不许在 UI 里裸写 Duration/阻尼字面量（verify-motion 门禁）。
+const SPRING_STIFFNESS: f32 = 520.0;
+const SPRING_DAMPING_COEF: f32 = 36.0;
+const SPRING_RESPONSE: Duration = Duration::from_millis(275);
+
 pub fn spring_snappy() -> gpui_kit::base::motion::Spring {
-    gpui_kit::base::motion::Spring::new(Duration::from_millis(275)).with_damping(0.79)
+    let omega = SPRING_STIFFNESS.sqrt();
+    gpui_kit::base::motion::Spring::new(SPRING_RESPONSE)
+        .with_damping(SPRING_DAMPING_COEF / (2.0 * omega))
+}
+
+/// 浮层入场动画（状态栏引擎菜单、语言下拉）：内容根自己补一层弹簧
+/// 滑入 + 淡入。官方 Popover 自带的外观动画在受控 open 下基本看不
+/// 见（挂载即终点帧），所以不依赖它；位移方向由调用点用 top 偏移
+/// 的符号决定（向上展开的浮层从下方偏移滑入，向下的反之）。
+pub fn spring_pop_animation() -> gpui_kit::Animation {
+    if reduce_motion() {
+        return enter(DUR_POPOVER);
+    }
+    gpui_kit::Animation::new(Duration::from_millis(300)).with_easing(spring_step_response)
+}
+
+/// 与 spring_snappy 同参数的单位阶跃响应（解析式）：x(0)=0，300ms 处
+/// 回到 1，中间带约 1.7% 过冲——浮层滑入时的轻微回弹就来自这里。
+fn spring_step_response(t: f32) -> f32 {
+    let omega = SPRING_STIFFNESS.sqrt();
+    let zeta = SPRING_DAMPING_COEF / (2.0 * omega);
+    let time = t.clamp(0.0, 1.0) * 0.300;
+    let wd = omega * (1.0 - zeta * zeta).sqrt();
+    let envelope = (-zeta * omega * time).exp();
+    1.0 - envelope * ((wd * time).cos() + (zeta * omega / wd) * (wd * time).sin())
 }
 
 thread_local! {
@@ -524,6 +552,27 @@ mod tests {
         for i in 1..=100 {
             let v = 1.0 - bezier(EASE_IN, i as f32 / 100.0);
             assert!(v <= prev + 1e-3, "退场在 t={} 处回弹", i as f32 / 100.0);
+            prev = v;
+        }
+    }
+
+    #[test]
+    fn spring_pop_response_settles_with_a_small_overshoot() {
+        assert!(spring_step_response(0.0).abs() < 1e-3, "起点不是 0");
+        assert!(
+            (spring_step_response(1.0) - 1.0).abs() < 0.01,
+            "终点不落回 1：{}",
+            spring_step_response(1.0)
+        );
+        let peak = (1..=100)
+            .map(|i| spring_step_response(i as f32 / 100.0))
+            .fold(f32::MIN, f32::max);
+        assert!(peak > 1.005, "没有过冲，和普通 ease-out 无区别：{peak}");
+        // 前半段必须单调上升（回弹只发生在过冲之后）
+        let mut prev = spring_step_response(0.0);
+        for i in 1..=40 {
+            let v = spring_step_response(i as f32 / 100.0);
+            assert!(v >= prev - 1e-3, "t={} 处提前回退", i as f32 / 100.0);
             prev = v;
         }
     }

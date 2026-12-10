@@ -199,7 +199,7 @@ fn language_popover_with_mode(
         let mut panel = div()
             .id(ElementId::Name(format!("lang-panel-{key}").into()))
             .test_support()
-            .w(px(212.0))
+            .w(px(180.0))
             .p(px(space::S1))
             .flex()
             .flex_col()
@@ -293,7 +293,19 @@ fn language_popover_with_mode(
             );
         }
 
-        panel
+        // 入场弹簧（挂链尾：with_animation 会包掉后续样式方法）。
+        // 向下展开的下拉从触发器上方 10px 处滑入到位，方向与向上
+        // 展开的状态栏引擎浮层相反；官方外观动画在受控 open 下
+        // 看不见（挂载即终点帧），靠这层补。
+        panel.with_animation(
+            ElementId::Name(format!("lang-panel-in-{key}").into()),
+            crate::design::motion::spring_pop_animation(),
+            |this, p| {
+                this.opacity(p.clamp(0.0, 1.0))
+                    .relative()
+                    .top(px(-(1.0 - p) * 10.0))
+            },
+        )
     })
 }
 

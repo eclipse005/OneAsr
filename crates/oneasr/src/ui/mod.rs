@@ -52,14 +52,13 @@ pub(crate) fn model_stack_label(
     asr: oneasr_core::ModelId,
     align: oneasr_core::ModelId,
     native_timestamps: bool,
-    lang: oneasr_core::i18n::UiLang,
 ) -> String {
     let align_text = if native_timestamps {
         t(L::MODELS_BADGE_NATIVE_TIMING).to_owned()
     } else {
-        align.label(lang).to_owned()
+        align.short_label().to_owned()
     };
-    format!("{} · {align_text}", asr.label(lang))
+    format!("{} · {align_text}", asr.short_label())
 }
 
 pub(crate) fn kv_section(label: &str, value: impl IntoElement, ink: &Ink) -> Div {

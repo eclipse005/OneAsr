@@ -746,7 +746,6 @@ struct EngineMenuEntry {
 }
 
 fn asr_menu_entries(app: &OneAsrApp, current: ModelId) -> Vec<EngineMenuEntry> {
-    let lang = oneasr_core::i18n::ui_lang();
     let settings = app.settings();
     ModelId::asr_choices()
         .iter()
@@ -764,12 +763,12 @@ fn asr_menu_entries(app: &OneAsrApp, current: ModelId) -> Vec<EngineMenuEntry> {
             }
             let timing_label = match timing {
                 oneasr_core::settings::AsrTiming::Builtin => t(L::MODELS_BADGE_NATIVE_TIMING),
-                oneasr_core::settings::AsrTiming::Aligner(aligner) => aligner.label(lang),
+                oneasr_core::settings::AsrTiming::Aligner(aligner) => aligner.short_label(),
             };
             Some(EngineMenuEntry {
                 id,
                 checked: id.asr_base() == current.asr_base(),
-                label: format!("{} · {timing_label}", id.label(lang)),
+                label: format!("{} · {timing_label}", id.short_label()),
             })
         })
         .collect()
@@ -824,7 +823,6 @@ fn engine_chip(
         current,
         app.settings().timeline_aligner(),
         app.settings().uses_native_timestamps(),
-        oneasr_core::i18n::ui_lang(),
     );
     let hint = {
         let base = crate::i18n::engine_chip_hint(app.ui_lang(), &config, resident && status.ready);
@@ -874,10 +872,17 @@ fn engine_chip(
                     this.child(div().text_size(px(fs::META)).text_color(fg).child(text))
                 })
                 .when(resident && status.ready, |this| {
+                    // 常驻用文字徽章：11px 图钉在状态栏高度上看不清是个什么，
+                    // 「常驻」二字一眼可读，样式与其它状态 pill 一致。
                     this.child(
-                        Icon::new(IconName::Pin)
-                            .size(px(11.0))
-                            .text_color(trigger_ink.accent),
+                        div()
+                            .px(px(space::S2))
+                            .py(px(1.0))
+                            .rounded(px(radius::PILL))
+                            .bg(trigger_ink.accent_soft)
+                            .text_size(px(fs::META))
+                            .text_color(trigger_ink.accent)
+                            .child(t(L::ENGINE_RESIDENT_BADGE)),
                     )
                 })
                 .child(
@@ -969,6 +974,18 @@ fn engine_chip(
                                 .size(px(12.0))
                                 .text_color(panel_ink.faint),
                         ),
+                )
+                // 入场弹簧（挂链尾：with_animation 会包掉后续样式方法）。
+                // 向上展开的浮层从触发器下方 10px 处滑入到位；官方外观
+                // 动画在受控 open 下看不见（挂载即终点帧），靠这层补。
+                .with_animation(
+                    ElementId::Name(format!("engine-popover-in-{role_key}").into()),
+                    crate::design::motion::spring_pop_animation(),
+                    |this, p| {
+                        this.opacity(p.clamp(0.0, 1.0))
+                            .relative()
+                            .top(px((1.0 - p) * 10.0))
+                    },
                 )
         })
 }
