@@ -887,10 +887,11 @@ fn asr_card_desc(base: ModelId) -> &'static str {
         ModelId::Qwen3Asr17B => t(L::SETUP_ASR_17B_DESC),
         ModelId::FluidSpeechPro => t(L::SETUP_ASR_FLUID_DESC),
         ModelId::CohereTranscribe2B => t(L::SETUP_ASR_COHERE_DESC),
+        ModelId::CohereTranscribeNano => t(L::SETUP_ASR_NANO_DESC),
         ModelId::SenseVoiceSmall => t(L::SETUP_ASR_SENSEVOICE_DESC),
         ModelId::Qwen3Asr06BInt8
         | ModelId::Qwen3Asr17BInt8
-        | ModelId::CohereTranscribeNano
+        | ModelId::CohereTranscribe2BInt8
         | ModelId::QwenAlignUltra
         | ModelId::OmniAsrCtc300M => t(L::SETUP_ASR_17B_DESC),
     }
@@ -1071,13 +1072,12 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .into_any_element()
 }
 
-/// 规格切换行：Qwen 是 int8，Cohere 是 Nano，标签与体积都跟着规格走。
+/// 规格切换行：Qwen 与 Cohere 2.0 都是原版/量化，标签与体积都跟着规格走。
 fn variant_switch_row(setup: &SetupState, cx: &mut Context<OneAsrApp>) -> (String, String, Switch) {
     let base = setup.asr_base;
     let variant = base.with_variant(true);
-    let tag = variant.variant_tag().unwrap_or_default();
     let variant_size = i18n::format_size(oneasr_core::model::model_total_bytes(variant));
-    let label = i18n::setup_variant_label(tag);
+    let label = i18n::setup_variant_label(variant);
     (
         label.clone(),
         i18n::setup_variant_hint(variant, &variant_size, oneasr_core::i18n::ui_lang()),
@@ -1732,12 +1732,12 @@ mod tests {
         s.asr_variant = true;
         assert_eq!(s.effective_asr(), ModelId::Qwen3Asr06BInt8);
 
-        // Cohere 的 Nano 是同一张卡的另一个规格，不另起一张卡。
+        // Cohere 2.0 的另一个规格是量化版（Nano 自成一卡，不走这里）。
         s.asr_base = ModelId::CohereTranscribe2B;
         s.asr_variant = false;
         assert_eq!(s.effective_asr(), ModelId::CohereTranscribe2B);
         s.asr_variant = true;
-        assert_eq!(s.effective_asr(), ModelId::CohereTranscribeNano);
+        assert_eq!(s.effective_asr(), ModelId::CohereTranscribe2BInt8);
     }
 
     #[test]

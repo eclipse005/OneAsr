@@ -779,8 +779,9 @@ mod tests {
                     assert!(
                         switch_label
                             .as_deref()
-                            .is_some_and(|label| label.contains("Nano")),
-                        "Cohere 的规格开关必须写明 Nano：{switch_label:?}"
+                            .is_some_and(|label| label.contains("量化")
+                                || label.to_lowercase().contains("quantized")),
+                        "Cohere 的规格开关必须写明量化：{switch_label:?}"
                     );
                 }
                 ModelId::FluidSpeechPro => {
@@ -968,10 +969,10 @@ mod tests {
             "默认只显示选中的那一张：{cards:?}"
         );
 
-        // 点开：其余四张都铺出来。
+        // 点开：其余五张都铺出来。
         toggle(cx);
         let cards = visible(cx);
-        assert_eq!(cards.len(), 5, "展开后五张卡都在：{cards:?}");
+        assert_eq!(cards.len(), 6, "展开后六张卡都在：{cards:?}");
 
         // 再点一次：收回去。
         toggle(cx);
@@ -1838,7 +1839,7 @@ mod tests {
             });
         });
 
-        let (opts_under_qwen, qwen_h_before, fluid_h_before) = cx
+        let (opts_under_qwen, qwen_h_before, fluid_h_before, nano_h, cohere_h) = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 (
@@ -1853,6 +1854,16 @@ mod tests {
                         .bounds()
                         .size
                         .height,
+                    window
+                        .find("models-card-cohere-transcribe-2.0-nano")
+                        .bounds()
+                        .size
+                        .height,
+                    window
+                        .find("models-card-cohere-transcribe-2.0")
+                        .bounds()
+                        .size
+                        .height,
                 )
             })
             .expect("render models with qwen");
@@ -1860,10 +1871,11 @@ mod tests {
             opts_under_qwen,
             "Fluid 单行开关条应常驻在卡片里，不需要点击后才跳出"
         );
-        assert_eq!(
-            qwen_h_before, fluid_h_before,
-            "Fluid 与 Qwen 转写卡必须等高"
-        );
+        // 新顺序第一行是 Nano / 2.0 / Fluid：同一行由网格拉伸等高。
+        // 跨行不必等高——第二行（Qwen 两档 + SenseVoice）内容自然高度不同，
+        // 强行全表等高只会留白；真正不能变的是「切换默认时卡不动」。
+        assert_eq!(nano_h, fluid_h_before, "第一行 Nano 与 Fluid 必须等高");
+        assert_eq!(cohere_h, fluid_h_before, "第一行 2.0 与 Fluid 必须等高");
 
         cx.update(|cx| {
             app.update(cx, |app, cx| {
@@ -2704,19 +2716,23 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn cohere_card_is_one_card_and_scores_follow_the_spec(cx: &mut TestAppContext) {
+    fn cohere_nano_is_its_own_card_and_standard_switches_to_quantized(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
         use oneasr_core::ModelId;
 
         let app = fresh_app(cx);
         let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
 
-        // Cohere 只有一张卡：Nano 在这张卡的切换项里，不另起一张卡。
+        // Nano 与 2.0 像 0.6B 与 1.7B 一样各是一张卡；2.0 的另一个规格是量化版。
         assert!(
-            !ModelId::asr_choices().contains(&ModelId::CohereTranscribeNano),
-            "Nano 不该单独成卡"
+            ModelId::asr_choices().contains(&ModelId::CohereTranscribeNano),
+            "Nano 必须单独成卡"
         );
         assert!(ModelId::asr_choices().contains(&ModelId::CohereTranscribe2B));
+        assert!(
+            !ModelId::asr_choices().contains(&ModelId::CohereTranscribe2BInt8),
+            "量化版不单独成卡，是 2.0 卡上的切换项"
+        );
 
         cx.update(|cx| {
             app.update(cx, |app, cx| {
@@ -2725,7 +2741,11 @@ mod tests {
                 app.set_model_card_variant(ModelId::CohereTranscribe2B, false, cx);
             });
         });
-        // 切换项两格：第一格是标准规格，第二格是 Nano。
+        // 切换项两格：第一格是标准规格，第二格是量化（页面字样不写 int8）。
+        let expected_tag = crate::i18n::variant_display_tag(
+            ModelId::CohereTranscribe2BInt8,
+            oneasr_core::i18n::ui_lang(),
+        );
         let cells = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
@@ -2744,8 +2764,8 @@ mod tests {
         assert!(cells.0.is_some(), "Cohere 那张卡必须有标准规格这一格");
         assert_eq!(
             cells.1.as_deref(),
-            Some("Nano"),
-            "Cohere 那张卡的第二格必须是 Nano"
+            Some(expected_tag),
+            "Cohere 那张卡的第二格必须是量化（不是 Nano、不是 int8 字样）"
         );
 
         let standard = cx
@@ -2756,34 +2776,42 @@ mod tests {
                         .try_find("models-meter-cohere-transcribe-2.0")
                         .is_some(),
                     window
-                        .try_find("models-meter-cohere-transcribe-2.0-nano")
+                        .try_find("models-meter-cohere-transcribe-2.0-int8")
                         .is_none(),
+                    window
+                        .try_find("models-card-cohere-transcribe-2.0-nano")
+                        .is_some(),
+                    window
+                        .try_find("models-meter-cohere-transcribe-2.0-nano")
+                        .is_some(),
                 )
             })
             .expect("render cohere standard spec");
         assert!(standard.0, "标准版必须显示自己的评分");
-        assert!(standard.1, "标准版不该显示 Nano 的评分");
+        assert!(standard.1, "标准版不该显示量化版的评分");
+        assert!(standard.2, "Nano 必须有自己的一张卡");
+        assert!(standard.3, "Nano 卡必须显示 Nano 的评分");
 
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.set_model_card_variant(ModelId::CohereTranscribe2B, true, cx);
             });
         });
-        let nano = cx
+        let quant = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 (
                     window
-                        .try_find("models-meter-cohere-transcribe-2.0-nano")
+                        .try_find("models-meter-cohere-transcribe-2.0-int8")
                         .is_some(),
                     window
                         .try_find("models-variant-badge-cohere-transcribe-2.0")
                         .is_some(),
                 )
             })
-            .expect("render cohere nano spec");
-        assert!(nano.0, "切到 Nano 后评分必须跟着换");
-        assert!(nano.1, "切到 Nano 后卡片要挂 Nano 规格标签");
+            .expect("render cohere quantized spec");
+        assert!(quant.0, "切到量化后评分必须跟着换");
+        assert!(quant.1, "切到量化后卡片要挂量化规格标签");
     }
 
     #[gpui_kit::test]
@@ -5590,13 +5618,13 @@ mod tests {
                     .iter()
                     .map(|id| window.find(format!("models-card-{}", id.as_str())).bounds())
                     .collect();
-                assert_eq!(bounds.len(), 5);
+                assert_eq!(bounds.len(), 6);
                 let widths: Vec<f32> = bounds.iter().map(|b| f32::from(b.size.width)).collect();
                 assert!(
                     widths
                         .windows(2)
                         .all(|pair| (pair[0] - pair[1]).abs() <= 2.0),
-                    "{width}px 下五张卡不等宽（出现 3+1 孤儿横幅？）：{widths:?}"
+                    "{width}px 下六张卡不等宽（出现横幅孤儿？）：{widths:?}"
                 );
                 let ys: Vec<f32> = bounds.iter().map(|b| f32::from(b.origin.y)).collect();
                 let first = ys[0];
@@ -5607,6 +5635,7 @@ mod tests {
                 );
                 assert!((ys[2] - ys[3]).abs() <= 2.0, "第二行两张卡应同排：{ys:?}");
                 assert!(ys[4] > ys[2] + 20.0, "第五张卡必须落在第三行：{ys:?}");
+                assert!((ys[5] - ys[4]).abs() <= 2.0, "第三行两张卡应同排：{ys:?}");
             })
             .expect("measure models cards");
         }

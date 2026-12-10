@@ -36,20 +36,10 @@ pub(crate) struct Rated {
     pub timing: bool,
 }
 
-/// 评分按「当前选中的规格」给：同一张卡的规格各有各的分。
-///
-/// 先按精确 id 找——Cohere 的 Nano 与标准版精度、速度都不同；
-/// 找不到就退回基础卡——Qwen 的 int8 只省体积，精度与速度跟原版一样。
+/// 评分跟「基础卡」走：量化版的精度与速度和原版一样；Nano 已自成一卡，
+/// 在基础表里各记各的。
 pub(crate) fn rated(id: ModelId) -> Option<Rated> {
-    Some(match id {
-        // Nano 比标准版弱一档：英文 4.5 / 中文 4.0，速度更快。
-        ModelId::CohereTranscribeNano => Rated {
-            accuracy: &[(L::MODELS_SCORE_EN, 45), (L::MODELS_SCORE_ZH, 40)],
-            speed: 45,
-            timing: false,
-        },
-        _ => return base_rated(id.asr_base()),
-    })
+    base_rated(id.asr_base())
 }
 
 /// 基础卡的评分。
@@ -74,6 +64,12 @@ fn base_rated(id: ModelId) -> Option<Rated> {
         ModelId::CohereTranscribe2B => Rated {
             accuracy: &[(L::MODELS_SCORE_EN, 50), (L::MODELS_SCORE_ZH, 50)],
             speed: 40,
+            timing: false,
+        },
+        // Nano 比标准版弱一档：英文 4.5 / 中文 4.0，速度更快。
+        ModelId::CohereTranscribeNano => Rated {
+            accuracy: &[(L::MODELS_SCORE_EN, 45), (L::MODELS_SCORE_ZH, 40)],
+            speed: 45,
             timing: false,
         },
         ModelId::SenseVoiceSmall => Rated {
@@ -393,6 +389,12 @@ mod tests {
             standard.accuracy[0].1, nano.accuracy[0].1,
             "两个规格的精度必须不同，否则切换规格看不出变化"
         );
+        // 量化版与原版同分：只省显存，不写「更快」。
+        let quant = rated(ModelId::CohereTranscribe2BInt8).expect("量化版");
+        let quant_vals: Vec<u8> = quant.accuracy.iter().map(|(_, v)| *v).collect();
+        let std_vals: Vec<u8> = standard.accuracy.iter().map(|(_, v)| *v).collect();
+        assert_eq!(quant_vals, std_vals, "量化版精度与原版一样");
+        assert_eq!(quant.speed, standard.speed, "量化版速度与原版一样");
     }
 
     /// 悬停明细里 Cohere 的中文也是 5.0。

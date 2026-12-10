@@ -93,6 +93,17 @@ const CARD_FLUID: ModelCard = ModelCard {
     variant: None,
 };
 
+const CARD_COHERE_NANO: ModelCard = ModelCard {
+    id: ModelId::CohereTranscribeNano,
+    type_label: L::MODEL_TYPE_ASR,
+    summary: L::MODEL_NANO_SUMMARY,
+    langs: L::MODEL_LANGS_COHERE,
+    fit: L::MODEL_FIT_COHERE,
+    usage: L::MODEL_USE_TRANSCRIBE,
+    when: L::MODEL_WHEN_REQUIRED,
+    variant: None,
+};
+
 const CARD_COHERE_2B: ModelCard = ModelCard {
     id: ModelId::CohereTranscribe2B,
     type_label: L::MODEL_TYPE_ASR,
@@ -101,7 +112,7 @@ const CARD_COHERE_2B: ModelCard = ModelCard {
     fit: L::MODEL_FIT_COHERE,
     usage: L::MODEL_USE_TRANSCRIBE,
     when: L::MODEL_WHEN_REQUIRED,
-    variant: Some(L::MODEL_VARIANT_NANO),
+    variant: Some(L::MODEL_QUANT_INT8),
 };
 
 pub(super) fn model_card(id: ModelId) -> Option<&'static ModelCard> {
@@ -109,12 +120,13 @@ pub(super) fn model_card(id: ModelId) -> Option<&'static ModelCard> {
         ModelId::Qwen3Asr06B => &CARD_06B,
         ModelId::Qwen3Asr17B => &CARD_17B,
         ModelId::FluidSpeechPro => &CARD_FLUID,
+        ModelId::CohereTranscribeNano => &CARD_COHERE_NANO,
         ModelId::CohereTranscribe2B => &CARD_COHERE_2B,
         ModelId::OmniAsrCtc300M => &CARD_CTC,
         ModelId::QwenAlignUltra => &CARD_QWEN_ALIGN,
         ModelId::SenseVoiceSmall => &CARD_SENSEVOICE,
 
-        ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 | ModelId::CohereTranscribeNano => {
+        ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 | ModelId::CohereTranscribe2BInt8 => {
             return None;
         }
     })
@@ -156,20 +168,24 @@ mod tests {
 
     #[test]
     fn library_has_one_base_card_per_model_and_no_spec_cards() {
-        assert_eq!(library_ids().count(), 7, "清单只有一处：注册表");
+        assert_eq!(library_ids().count(), 8, "清单只有一处：注册表");
         for id in library_ids() {
             assert!(model_card(id).is_some(), "{} 没有模型卡", id.as_str());
         }
         assert!(model_card(ModelId::Qwen3Asr06BInt8).is_none());
         assert!(model_card(ModelId::Qwen3Asr17BInt8).is_none());
         assert!(
-            model_card(ModelId::CohereTranscribeNano).is_none(),
-            "Nano 是 Cohere 那张卡的规格，不单独成卡"
+            model_card(ModelId::CohereTranscribeNano).is_some(),
+            "Nano 自成一卡，要出现在说明书里"
+        );
+        assert!(
+            model_card(ModelId::CohereTranscribe2BInt8).is_none(),
+            "量化版是 2.0 那张卡的规格，不单独成卡"
         );
     }
 
     #[test]
-    fn library_order_is_complete_and_starts_with_06b() {
+    fn library_order_is_complete_and_starts_with_nano() {
         for id in library_ids() {
             assert_eq!(
                 library_ids().filter(|other| *other == id).count(),
@@ -178,7 +194,7 @@ mod tests {
                 id.as_str()
             );
         }
-        assert_eq!(library_ids().next(), Some(ModelId::Qwen3Asr06B));
+        assert_eq!(library_ids().next(), Some(ModelId::CohereTranscribeNano));
     }
 
     #[test]

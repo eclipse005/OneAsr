@@ -332,19 +332,20 @@ fn asr_family_card(
             t(L::MODELS_BADGE_25_LANGS),
             t(L::MODELS_BADGE_NATIVE_TIMING),
         ],
-        ModelId::CohereTranscribe2B => &[
+        ModelId::CohereTranscribe2B | ModelId::CohereTranscribeNano => &[
             t(L::MODELS_BADGE_14_LANGS),
             t(L::MODELS_BADGE_NATIVE_TIMING),
         ],
         ModelId::SenseVoiceSmall => &[t(L::MODELS_BADGE_5_LANGS)],
         _ => &[],
     };
-    // 规格徽章：只在切到另一个规格时出现，标签就是规格名（int8 / Nano）。
-    let variant = effective
-        .is_variant()
-        .then_some(effective.variant_tag())
-        .flatten()
-        .map(|tag| (base.as_str().to_owned(), tag));
+    // 规格徽章：只在切到另一个规格时出现，标签就是规格名（量化）。
+    let variant = effective.is_variant().then(|| {
+        (
+            base.as_str().to_owned(),
+            crate::i18n::variant_display_tag(effective, oneasr_core::i18n::ui_lang()),
+        )
+    });
     let extra = Some(asr_options(app, base, effective, ink, window, cx));
     model_select_card(
         app,
@@ -529,16 +530,17 @@ fn variant_segmented(
 
 /// 规格组的选项与说明，一一对应。
 ///
-/// 组名（模型）+ 逐项说明：「原版 | int8」光看两个词猜不出选的是什么，
+/// 组名（模型）+ 逐项说明：「原版 | 量化」光看两个词猜不出选的是什么，
 /// 说明是给悬停用的，也是这一组存在的理由。
 fn variant_choices(lang: UiLang, base: ModelId) -> ([&'static str; 2], [&'static str; 2]) {
     let tag = base
         .variant()
-        .and_then(|id| id.variant_tag())
+        .map(|id| crate::i18n::variant_display_tag(id, lang))
         .unwrap_or_default();
     let second = match base.with_variant(true) {
-        ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 => L::MODELS_HINT_INT8.get(lang),
-        ModelId::CohereTranscribeNano => L::MODELS_HINT_NANO.get(lang),
+        ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 | ModelId::CohereTranscribe2BInt8 => {
+            L::MODELS_HINT_INT8.get(lang)
+        }
         _ => "",
     };
     (
@@ -1060,7 +1062,7 @@ fn info_card(id: ModelId, active: bool, ink: &Ink) -> Div {
                         div()
                             .text_size(px(fs::META))
                             .text_color(ink.muted)
-                            .child(id.variant_tag().unwrap_or_default()),
+                            .child(crate::i18n::variant_display_tag(id, lang)),
                     )
                 })
                 .when(active, |this| {

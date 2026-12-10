@@ -2131,12 +2131,18 @@ fn parse_asr_arg(raw: &str) -> Option<AsrPick> {
     {
         return Some(AsrPick::Exact(ModelId::SenseVoiceSmall));
     }
-    // 「cohere」指标准版（2B），「nano」指同一张卡的另一个规格。
+    // 「cohere」指标准版（2B），「nano」指 Nano 那张卡；「cohere-int8」指 2.0 的量化版。
     if s.eq_ignore_ascii_case("cohere-nano")
         || s.eq_ignore_ascii_case("nano")
         || s.eq_ignore_ascii_case(ModelId::CohereTranscribeNano.as_str())
     {
         return Some(AsrPick::Exact(ModelId::CohereTranscribeNano));
+    }
+    if s.eq_ignore_ascii_case("cohere-int8")
+        || s.eq_ignore_ascii_case("cohere-quantized")
+        || s.eq_ignore_ascii_case(ModelId::CohereTranscribe2BInt8.as_str())
+    {
+        return Some(AsrPick::Exact(ModelId::CohereTranscribe2BInt8));
     }
     if s.eq_ignore_ascii_case("cohere")
         || s.eq_ignore_ascii_case("cohere-2b")
@@ -2528,7 +2534,12 @@ mod tests {
         assert_eq!(
             parse_asr_arg("nano"),
             Some(AsrPick::Exact(ModelId::CohereTranscribeNano)),
-            "nano 指另一个规格"
+            "nano 是独立的一张卡"
+        );
+        assert_eq!(
+            parse_asr_arg("cohere-int8"),
+            Some(AsrPick::Exact(ModelId::CohereTranscribe2BInt8)),
+            "cohere-int8 指 2.0 的量化版"
         );
     }
 
@@ -3010,6 +3021,7 @@ mod tests {
         assert_eq!(
             roles,
             vec![
+                vec!["asr"],
                 vec!["asr"],
                 vec!["asr"],
                 vec!["asr"],

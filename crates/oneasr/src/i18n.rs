@@ -474,10 +474,6 @@ pub mod L {
         "8 位量化：显存占用更低，精度不变",
         "8-bit quantized: lower VRAM, same accuracy",
     );
-    pub const MODELS_HINT_NANO: Str = Str::new(
-        "显存占用更低、速度更快，精度略低",
-        "Lower VRAM, faster, slightly less accurate",
-    );
     pub const MODELS_HINT_BUILTIN: Str = Str::new(
         "模型自带词级时间轴，不用外挂时间轴模型",
         "The model emits word-level timestamps on its own, no aligner needed",
@@ -738,8 +734,11 @@ pub mod L {
     pub const MODEL_WHEN_SCRIPT: Str = Str::new("出字幕或挂文稿时", "For subtitles or scripts");
     pub const MODEL_WHEN_SUBTITLE: Str = Str::new("出字幕时", "For subtitles");
     pub const MODEL_WHEN_HOTWORD: Str = Str::new("用热词时", "For hotwords");
-    pub const MODEL_QUANT_INT8: Str = Str::new("可量化 int8", "int8 available");
-    pub const MODEL_VARIANT_NANO: Str = Str::new("有 Nano 版", "Nano available");
+    pub const MODEL_QUANT_INT8: Str = Str::new("有量化版", "Quantized available");
+    pub const MODEL_NANO_SUMMARY: Str = Str::new(
+        "显存占用更低、速度更快，精度略低",
+        "Lower VRAM, faster, slightly less accurate",
+    );
     pub const MODEL_06B_SUMMARY: Str = Str::new("又快又省显存", "Fast, low VRAM");
     pub const MODEL_17B_SUMMARY: Str = Str::new("更准，扛长音频", "Most accurate");
     pub const MODEL_CTC_SUMMARY: Str = Str::new(
@@ -1134,6 +1133,10 @@ pub mod L {
     pub const SETUP_ASR_COHERE_DESC: Str = Str::new(
         "14 种语言，内置 10ms 词级时间轴，长音频一段转完",
         "14 languages, built-in 10 ms word timings, long audio in one pass",
+    );
+    pub const SETUP_ASR_NANO_DESC: Str = Str::new(
+        "更小的规格：显存占用更低、速度更快，精度略低",
+        "A smaller build: lower VRAM, faster, slightly less accurate",
     );
     pub const SETUP_ASR_SENSEVOICE_DESC: Str = Str::new(
         "中英日韩粤五种语言，权重不到 1 GB，轻量快速",
@@ -1718,33 +1721,55 @@ pub fn setup_download_models(size: &str) -> String {
 }
 
 /// 规格切换的标题：Qwen 是「使用 int8 版」，Cohere 是「使用 Nano 版」。
-pub fn setup_variant_label(tag: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("使用 {tag} 版"),
-        UiLang::En => format!("Use {tag}"),
+/// 版本规格在界面上的标签：内部 tag 是 int8，页面展示一律写作「量化」。
+pub fn variant_display_tag(variant: ModelId, lang: UiLang) -> &'static str {
+    match variant {
+        ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 | ModelId::CohereTranscribe2BInt8 => {
+            match lang {
+                UiLang::Zh => "量化",
+                UiLang::En => "Quantized",
+            }
+        }
+        _ => variant.variant_tag().unwrap_or_default(),
+    }
+}
+
+/// 规格切换的标题：Qwen 与 Cohere 2.0 共用「使用量化版」。
+pub fn setup_variant_label(variant: ModelId) -> String {
+    match (variant, ui_lang()) {
+        (
+            ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 | ModelId::CohereTranscribe2BInt8,
+            UiLang::Zh,
+        ) => "使用量化版".to_owned(),
+        (
+            ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 | ModelId::CohereTranscribe2BInt8,
+            UiLang::En,
+        ) => "Use quantized".to_owned(),
+        (_, UiLang::Zh) => format!("使用 {} 版", variant.variant_tag().unwrap_or_default()),
+        (_, UiLang::En) => format!("Use {}", variant.variant_tag().unwrap_or_default()),
     }
 }
 
 /// 规格切换的提示：讲清这一规格的特性，而不是只报两个规格的体积。
 ///
-/// Nano 是更小的独立规格（显存更低、更快，精度略低）；int8 只是同一
-/// 模型的量化（显存更低，精度与速度和原版一样，不写「更快」）。只报
-/// 体积时用户不知道这一格在卖什么——体积在卡上已经有了。
+/// 现在走这条提示的都是量化版（显存更低，精度与速度和原版一样，不写
+/// 「更快」）。Nano 已自成一卡，它的特性写在卡面描述里。只报体积时
+/// 用户不知道这一格在卖什么——体积在卡上已经有了。
 pub fn setup_variant_hint(variant: ModelId, variant_size: &str, lang: UiLang) -> String {
     match (variant, lang) {
-        (ModelId::CohereTranscribeNano, UiLang::Zh) => {
-            format!("Nano 版 {variant_size}：显存占用更低、速度更快，精度略低")
+        (
+            ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 | ModelId::CohereTranscribe2BInt8,
+            UiLang::Zh,
+        ) => {
+            format!("量化版 {variant_size}：显存占用更低，精度不变")
         }
-        (ModelId::CohereTranscribeNano, UiLang::En) => {
-            format!("Nano {variant_size}: lower VRAM, faster, slightly less accurate")
+        (
+            ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 | ModelId::CohereTranscribe2BInt8,
+            UiLang::En,
+        ) => {
+            format!("Quantized {variant_size}: lower VRAM, same accuracy")
         }
-        (ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8, UiLang::Zh) => {
-            format!("int8 版 {variant_size}：显存占用更低，精度不变")
-        }
-        (ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8, UiLang::En) => {
-            format!("int8 {variant_size}: lower VRAM, same accuracy")
-        }
-        // 调用方只传 with_variant(true) 的结果，当前只有 Nano 与 int8 两族；
+        // 调用方只传 with_variant(true) 的结果，当前只有量化一族；
         // 兜底只报体积，不替没见过的变体编特性。
         (_, UiLang::Zh) => format!("另一规格 {variant_size}"),
         (_, UiLang::En) => format!("The other spec {variant_size}"),
@@ -1996,28 +2021,37 @@ mod tests {
 
     #[test]
     fn setup_variant_hint_sells_the_variant_not_just_sizes() {
-        // Nano：更省显存、更快，精度略低——特性要讲出来，不能只报两个规格的体积。
-        let nano_zh = setup_variant_hint(ModelId::CohereTranscribeNano, "873 MB", UiLang::Zh);
-        assert!(nano_zh.contains("873 MB"), "{nano_zh}");
-        assert!(nano_zh.contains("显存占用更低"), "{nano_zh}");
-        assert!(nano_zh.contains("速度更快"), "{nano_zh}");
-        assert!(nano_zh.contains("精度略低"), "{nano_zh}");
-        let nano_en = setup_variant_hint(ModelId::CohereTranscribeNano, "873 MB", UiLang::En);
-        assert!(nano_en.contains("lower VRAM"), "{nano_en}");
-        assert!(nano_en.contains("faster"), "{nano_en}");
-        assert!(nano_en.contains("slightly less accurate"), "{nano_en}");
-
-        // int8：只省显存，精度与速度和原版一样——不许写「更快」。
-        for id in [ModelId::Qwen3Asr06BInt8, ModelId::Qwen3Asr17BInt8] {
+        // 量化：只省显存，精度与速度和原版一样——不许写「更快」，字面不许出现 int8。
+        for id in [
+            ModelId::Qwen3Asr06BInt8,
+            ModelId::Qwen3Asr17BInt8,
+            ModelId::CohereTranscribe2BInt8,
+        ] {
             let zh = setup_variant_hint(id, "1.1 GB", UiLang::Zh);
             assert!(zh.contains("1.1 GB"), "{zh}");
+            assert!(zh.contains("量化版"), "{zh}");
             assert!(zh.contains("显存占用更低"), "{zh}");
             assert!(zh.contains("精度不变"), "{zh}");
-            assert!(!zh.contains("更快"), "int8 不主打速度：{zh}");
+            assert!(!zh.contains("更快"), "量化版不主打速度：{zh}");
+            assert!(!zh.contains("int8"), "页面展示写作量化：{zh}");
             let en = setup_variant_hint(id, "1.1 GB", UiLang::En);
+            assert!(en.contains("Quantized"), "{en}");
             assert!(en.contains("lower VRAM"), "{en}");
             assert!(en.contains("same accuracy"), "{en}");
-            assert!(!en.contains("faster"), "int8 不主打速度：{en}");
+            assert!(!en.contains("faster"), "量化版不主打速度：{en}");
+            assert!(!en.contains("int8"), "页面展示写作 Quantized：{en}");
+        }
+    }
+
+    #[test]
+    fn variant_display_tag_says_quantized_not_int8() {
+        for id in [
+            ModelId::Qwen3Asr06BInt8,
+            ModelId::Qwen3Asr17BInt8,
+            ModelId::CohereTranscribe2BInt8,
+        ] {
+            assert_eq!(variant_display_tag(id, UiLang::Zh), "量化", "{id:?}");
+            assert_eq!(variant_display_tag(id, UiLang::En), "Quantized", "{id:?}");
         }
     }
 
