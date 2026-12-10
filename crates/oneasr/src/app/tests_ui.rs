@@ -1584,9 +1584,17 @@ mod tests {
                 strip.size.height
             );
             let body = window.find("models-body").bounds();
+            // 全宽后正文应占满画布宽（窗口宽 − 侧栏 − 两侧 gutter），
+            // 不再是旧的 1440 限宽列（两侧各留白）。用相对量断言，
+            // 不写死像素数——侧栏宽度在不同平台字体下有几个像素差异。
+            let sidebar = window.find("sidebar").bounds();
+            let expected = 1600.0
+                - f32::from(sidebar.size.width)
+                - 2.0 * crate::design::tokens::layout::Width::Wide.gutter();
             assert!(
-                f32::from(body.size.width) >= 1440.0,
-                "模型页应占满宽度（外壳不再限宽居中）"
+                f32::from(body.size.width) >= expected - 1.0,
+                "模型页应占满宽度：body={} expected>={expected}",
+                body.size.width
             );
         })
         .expect("render wide models");
