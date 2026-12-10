@@ -5616,6 +5616,22 @@ mod tests {
                     bounds.left() >= toolbar.left() && bounds.right() <= toolbar.right(),
                     "计数越出工具条：summary={bounds:?} toolbar={toolbar:?}"
                 );
+                // 计数就贴在搜索框右边（不是被 justify_between 推到最右端）。
+                assert!(
+                    bounds.left() >= search.right() - px(1.0)
+                        && bounds.left() <= search.right() + px(24.0),
+                    "计数应紧跟搜索框：summary={bounds:?} search={search:?}"
+                );
+                // 整页有 gutter 边距：搜索框左缘距侧栏右缘恰一个 gutter，
+                // 不贴边（宽窗口下计数也不会被顶到窗口最右裁掉）。
+                let sidebar = window.find("sidebar").bounds();
+                let gutter = crate::design::tokens::layout::Width::from_px(viewport).gutter();
+                let inset = f32::from(search.origin.x)
+                    - (f32::from(sidebar.origin.x) + f32::from(sidebar.size.width));
+                assert!(
+                    (inset - gutter).abs() <= 1.0,
+                    "搜索框应距侧栏一个 gutter：inset={inset} gutter={gutter} search={search:?}"
+                );
             })
             .expect("measure history toolbar");
         }

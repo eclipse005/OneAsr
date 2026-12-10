@@ -122,13 +122,13 @@ pub(crate) fn render_view(
         history_list(view, entries, cx)
     };
 
+    // 计数紧跟在搜索框右边（筛选时能立刻看到条数）；以前 justify_between 把它推到最右端，宽窗口下孤零零挂在边缘还会被裁掉。
     let mut toolbar = div()
         .id("history-toolbar")
         .test_support()
         .w_full()
         .flex()
         .items_center()
-        .justify_between()
         .gap(px(space::S3))
         .flex_shrink_0();
     if let Some(search) = search {
@@ -150,6 +150,7 @@ pub(crate) fn render_view(
             .aria_label(summary.clone())
             .child(summary),
     );
+    toolbar = toolbar.child(div().flex_1());
 
     let body = if empty {
         body
@@ -167,9 +168,16 @@ pub(crate) fn render_view(
             .into_any_element()
     };
 
+    // 与其它页面同一条边距规则：根容器吃 gutter 横向内边距，工具条与列表卡片
+    // 离窗口边缘一个 gutter（之前整页贴边，计数被顶到最右边裁掉）。
+    let gutter =
+        crate::design::tokens::layout::Width::from_px(f32::from(window.viewport_size().width))
+            .gutter();
     div()
         .size_full()
         .min_h_0()
+        .px(px(gutter))
+        .pb(px(gutter))
         .flex()
         .flex_col()
         .gap(px(space::S4))
