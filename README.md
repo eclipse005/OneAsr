@@ -128,8 +128,8 @@ No weights are bundled with the installer. Download them on demand from the **Mo
 
 | Model | Size | Languages | Timing Precision (out of 5) | Speed (out of 5) | Best For |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [Qwen3-ForcedAligner-Ultra](https://github.com/QwenLM/Qwen3-ASR) *(0.6B)* | 1.8 GB | 11 (ZH, YUE, EN, JA, KO, FR, DE, ES, PT, RU, IT) | `4.5` | `4.5` | Standard SRT / ASS / VTT alignment (default) |
-| [omniASR-CTC-300M-v2](https://github.com/facebookresearch/omnilingual-asr) | 1.3 GB | 1,600+ (ZH, EN…) | `3.5` | `5.0` | Transcript matching (required); long scripts in one pass |
+| [Qwen3-ForcedAligner-Ultra](https://github.com/QwenLM/Qwen3-ASR) *(0.6B)* | 1.8 GB | 11 (ZH, YUE, EN, JA, KO, FR, DE, ES, PT, RU, IT) | `5.0` | `4.5` | Standard SRT / ASS / VTT alignment (default) |
+| [omniASR-CTC-300M-v2](https://github.com/facebookresearch/omnilingual-asr) | 1.3 GB | 1,600+ (ZH, EN…) | `4.5` | `5.0` | Transcript matching (required); long scripts in one pass |
 
 > [!TIP]
 > Ratings are on a 5-point scale against public benchmarks ([Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard), WenetSpeech, and vendor alignment metrics) and single-stream desktop speed. `5.0` accuracy is the strongest rating inside OneAsr: Cohere Transcribe 2.0 (Standard) on both Chinese and English, and Qwen3-ASR 1.7B on Chinese. Typical setups use **2.7–6.1 GB** of disk space.

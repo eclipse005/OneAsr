@@ -80,12 +80,12 @@ fn base_rated(id: ModelId) -> Option<Rated> {
         // 实测同一段 2077.5 s 录音：Ultra 打轴 40 s，CTC 分块 47 s、一次过 41.7 s。
         // Ultra 在普通流水线里更快，CTC 在文稿匹配那条路上更快 → 收成半档差。
         ModelId::QwenAlignUltra => Rated {
-            accuracy: &[(L::MODELS_SCORE_TIMING, 45)],
+            accuracy: &[(L::MODELS_SCORE_TIMING, 50)],
             speed: 45,
             timing: true,
         },
         ModelId::OmniAsrCtc300M => Rated {
-            accuracy: &[(L::MODELS_SCORE_TIMING, 35)],
+            accuracy: &[(L::MODELS_SCORE_TIMING, 45)],
             speed: 50,
             timing: true,
         },
@@ -211,24 +211,39 @@ pub(crate) fn meter(
 }
 
 pub(crate) fn star_block(id: ModelId, ink: &Ink) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(space::S1))
+        .child(accuracy_block(id, ink))
+        .child(speed_block(id, ink))
+}
+
+/// 精度块：每条精度一行（英文/中文等注记在分数后）。给说明书表格的精度列用，
+/// 列头已写明「精度」，这里第一行不再重复标签（时间精度类除外，标签即其名）。
+pub(crate) fn accuracy_block(id: ModelId, ink: &Ink) -> Div {
     let Some(score) = rated(id) else {
         return div();
     };
     let mut block = div().flex().flex_col().gap(px(space::S1));
     for (ix, (label, tenths)) in score.accuracy.iter().enumerate() {
-        let name = if ix == 0 {
-            if score.timing {
-                t(L::MODELS_SCORE_TIMING)
-            } else {
-                t(L::MODELS_SCORE_ACCURACY)
-            }
+        let name = if ix == 0 && score.timing {
+            t(L::MODELS_SCORE_TIMING)
         } else {
             ""
         };
         let note = (!score.timing).then(|| t(*label));
         block = block.child(star_line(name, *tenths, note, ink));
     }
-    block.child(star_line(t(L::MODELS_SCORE_SPEED), score.speed, None, ink))
+    block
+}
+
+/// 速度块：单行。给说明书表格的速度列用（列头已写明「速度」）。
+pub(crate) fn speed_block(id: ModelId, ink: &Ink) -> Div {
+    let Some(score) = rated(id) else {
+        return div();
+    };
+    div().child(star_line("", score.speed, None, ink))
 }
 
 /// 一行评分：标签 + 刻度 + 数字。
@@ -529,6 +544,17 @@ mod tests {
         // 对齐器：同一段录音，Ultra 打轴 40 s，CTC 分块 47 s、一次过 41.7 s。
         assert_eq!(rated(ModelId::QwenAlignUltra).expect("有评分").speed, 45);
         assert_eq!(rated(ModelId::OmniAsrCtc300M).expect("有评分").speed, 50);
+        // 时间精度：Ultra 满档 5.0，CTC 4.5（两者都远超旧表里的 4.5/3.5）。
+        assert_eq!(
+            rated(ModelId::QwenAlignUltra).expect("有评分").accuracy[0].1,
+            50,
+            "Ultra 时间精度 5.0"
+        );
+        assert_eq!(
+            rated(ModelId::OmniAsrCtc300M).expect("有评分").accuracy[0].1,
+            45,
+            "CTC 时间精度 4.5"
+        );
     }
 
     #[test]

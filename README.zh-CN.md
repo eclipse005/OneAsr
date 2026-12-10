@@ -128,8 +128,8 @@
 
 | 模型 | 大小 | 支持语言 | 对齐精度（满分 5） | 速度（满分 5） | 推荐场景 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [Qwen3-ForcedAligner-Ultra](https://github.com/QwenLM/Qwen3-ASR) *(0.6B)* | 1.8 GB | 11 种（中、粤、英、日、韩、法、德、西、葡、俄、意） | `4.5` | `4.5` | 常规 SRT / ASS / VTT 打轴（默认） |
-| [omniASR-CTC-300M-v2](https://github.com/facebookresearch/omnilingual-asr) | 1.3 GB | 1,600+ 种（中、英等） | `3.5` | `5.0` | 文稿匹配（必装）；超长文稿一次打轴 |
+| [Qwen3-ForcedAligner-Ultra](https://github.com/QwenLM/Qwen3-ASR) *(0.6B)* | 1.8 GB | 11 种（中、粤、英、日、韩、法、德、西、葡、俄、意） | `5.0` | `4.5` | 常规 SRT / ASS / VTT 打轴（默认） |
+| [omniASR-CTC-300M-v2](https://github.com/facebookresearch/omnilingual-asr) | 1.3 GB | 1,600+ 种（中、英等） | `4.5` | `5.0` | 文稿匹配（必装）；超长文稿一次打轴 |
 
 > [!TIP]
 > 评分基于公开基准（[Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard)、WenetSpeech 与官方对齐指标）及本机单任务体感。准确度 `5.0` 是软件内的最高档：Cohere Transcribe 2.0（标准版）的中文与英文，以及 Qwen3-ASR 1.7B 的中文。常用组合占磁盘约 **2.7–6.1 GB**。

@@ -10,9 +10,10 @@ use oneasr_core::i18n::{UiLang, ui_lang};
 
 const NAME_COL: f32 = 180.0;
 
-const TRAIT_COL: f32 = 210.0;
+// 精度列宽 = 标签列(72) + 间距 + 星块(64) + 间距 + 分数(28) + 注记，速度列无注记。
+const ACC_COL: f32 = 220.0;
 
-const LANG_COL: f32 = 200.0;
+const SPEED_COL: f32 = 176.0;
 
 pub(super) fn models(
     _app: &OneAsrApp,
@@ -75,8 +76,10 @@ fn header(ink: &Ink) -> Div {
         .border_b_1()
         .border_color(ink.border)
         .child(head_cell(NAME_COL, t(L::MODEL_COL_NAME), ink))
-        .child(head_cell(TRAIT_COL, t(L::MODEL_COL_TRAIT), ink))
-        .child(head_cell(LANG_COL, t(L::MODEL_LANGS), ink))
+        .child(head_cell_flex(t(L::MODEL_COL_TRAIT), ink))
+        .child(head_cell_flex(t(L::MODEL_LANGS), ink))
+        .child(head_cell(ACC_COL, t(L::MODELS_SCORE_ACCURACY), ink))
+        .child(head_cell(SPEED_COL, t(L::MODELS_SCORE_SPEED), ink))
         .child(head_cell(84.0, t(L::MODEL_SIZE), ink))
         .child(head_cell(92.0, t(L::MODEL_USAGE), ink))
         .child(head_cell(100.0, t(L::MODEL_WHEN), ink))
@@ -131,8 +134,8 @@ fn row(card: &'static ModelCard, lang: UiLang, ink: &Ink) -> Div {
         )
         .child(
             div()
-                .w(px(TRAIT_COL))
-                .flex_shrink_0()
+                .flex_1()
+                .min_w(px(120.0))
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
@@ -147,20 +150,40 @@ fn row(card: &'static ModelCard, lang: UiLang, ink: &Ink) -> Div {
                         .text_size(px(fs::META))
                         .text_color(ink.muted)
                         .child(t(card.fit)),
-                )
-                .child(crate::ui::scores::star_block(card.id, ink)),
+                ),
         )
         .child(
             div()
-                .w(px(LANG_COL))
-                .flex_shrink_0()
+                .flex_1()
+                .min_w(px(120.0))
                 .text_size(px(fs::META))
                 .text_color(ink.muted)
                 .child(t(card.langs)),
         )
+        .child(
+            div()
+                .w(px(ACC_COL))
+                .flex_shrink_0()
+                .child(crate::ui::scores::accuracy_block(card.id, ink)),
+        )
+        .child(
+            div()
+                .w(px(SPEED_COL))
+                .flex_shrink_0()
+                .child(crate::ui::scores::speed_block(card.id, ink)),
+        )
         .child(value_cell(84.0, model_size(card.id), ink))
         .child(value_cell(92.0, t(card.usage), ink))
         .child(value_cell(100.0, t(card.when), ink))
+}
+
+fn head_cell_flex(label: &'static str, ink: &Ink) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(120.0))
+        .text_size(px(fs::META))
+        .text_color(ink.faint)
+        .child(label)
 }
 
 fn head_cell(width: f32, label: &'static str, ink: &Ink) -> Div {
