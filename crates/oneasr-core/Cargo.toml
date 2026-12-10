@@ -48,7 +48,7 @@ fluid-speech-pro-wgpu = { git = "https://github.com/eclipse005/fluid-speech-pro-
 # Cohere Transcribe 2.0（nano 450M / 2B）：官方 safetensors 直接读，14 语种 + 自动检测，
 # 自带 10ms 词级时间轴，还能独立做强制对齐。与 Qwen / Fluid 并列的第三种 ASR 架构，
 # 不是它们的替代：由 `AdapterKind::CohereTranscribe` 分派。钉 rev 不跟默认分支漂。
-cohere-transcribe-wgpu = { git = "https://github.com/eclipse005/cohere-transcribe-wgpu.git", rev = "5acbdb8686e08bf40af72f5b3518cdc10cfc9532" }
+cohere-transcribe-wgpu = { git = "https://github.com/eclipse005/cohere-transcribe-wgpu.git", rev = "42f0a2dcdabdad49ca828aeb55b715774b424bd4" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "system-proxy"] }
 
 [[bin]]

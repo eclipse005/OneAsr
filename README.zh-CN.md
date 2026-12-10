@@ -43,13 +43,13 @@
 
 ## 下载安装
 
-当前版本：**[v2.1.0](https://github.com/eclipse005/OneAsr/releases/tag/v2.1.0)**
+当前版本：**[v2.1.1](https://github.com/eclipse005/OneAsr/releases/tag/v2.1.1)**
 
 | 平台 | 桌面端 | 命令行（CLI） |
 | :--- | :--- | :--- |
-| **Windows (x64)** | [安装包 (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.0/OneAsr_2.1.0_windows_setup.exe) · [便携包 (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.0/OneAsr_2.1.0_windows_portable.zip) | [CLI 压缩包 (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.0/OneAsr_2.1.0_windows_cli.zip) |
-| **Linux (x64)** | [安装包 (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.0/OneAsr_2.1.0_linux_x64.deb) · [便携包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.0/OneAsr_2.1.0_linux_x64.tar.gz) | [CLI 压缩包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.0/OneAsr_2.1.0_linux_x64_cli.tar.gz) |
-| **macOS (Apple Silicon)** | [磁盘映像 (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.0/OneAsr_2.1.0_macos.dmg) | [CLI 压缩包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.0/OneAsr_2.1.0_macos_cli.tar.gz) |
+| **Windows (x64)** | [安装包 (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.1/OneAsr_2.1.1_windows_setup.exe) · [便携包 (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.1/OneAsr_2.1.1_windows_portable.zip) | [CLI 压缩包 (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.1/OneAsr_2.1.1_windows_cli.zip) |
+| **Linux (x64)** | [安装包 (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.1/OneAsr_2.1.1_linux_x64.deb) · [便携包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.1/OneAsr_2.1.1_linux_x64.tar.gz) | [CLI 压缩包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.1/OneAsr_2.1.1_linux_x64_cli.tar.gz) |
+| **macOS (Apple Silicon)** | [磁盘映像 (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.1/OneAsr_2.1.1_macos.dmg) | [CLI 压缩包 (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.1/OneAsr_2.1.1_macos_cli.tar.gz) |
 
 > [!NOTE]
 > 桌面程序与命令行已**分开打包**：安装包和便携包仅包含 GUI；需要脚本批处理时请单独下载对应平台的 CLI 压缩包。
