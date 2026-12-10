@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::motion::{Spring as MotionSpring, spring};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::status_bar::StatusBar;
@@ -145,8 +146,6 @@ type NavRow = (f32, f32);
 
 struct NavGroupState {
     rows: Rc<RefCell<Vec<NavRow>>>,
-    pos: motion::Spring,
-    selected: Option<usize>,
 }
 
 pub(crate) fn nav_pill_rect(rows: &[(f32, f32)], origin_y: f32, pos: f32) -> Option<(f32, f32)> {
@@ -171,44 +170,29 @@ fn nav_group(
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    let now = cx.background_executor().now();
     let ink = ink(cx);
     let state = window.use_keyed_state(
         ElementId::Name(format!("nav-group-state-{key}").into()),
         cx,
         |_, _| NavGroupState {
             rows: Rc::new(RefCell::new(Vec::new())),
-            pos: motion::Spring::new(active.unwrap_or(0) as f32, now, motion::SPRING_SNAPPY),
-            selected: active,
         },
     );
+    let rows_rc = state.read(cx).rows.clone();
 
-    if state.read(cx).selected != active {
-        state.update(cx, |state, _| {
-            match (state.selected, active) {
-                (Some(_), Some(next)) => state.pos.retarget(next as f32, now),
-                (None, Some(next)) => {
-                    state.pos = motion::Spring::new(next as f32, now, motion::SPRING_SNAPPY);
-                }
-                (_, None) => {}
-            }
-            state.selected = active;
-        });
-    }
-
-    let (rows_rc, pos, running) = {
-        let state = state.read(cx);
-        (
-            state.rows.clone(),
-            state.pos.value(now),
-            active.is_some() && state.pos.is_running(now),
+    // 官方 spring 试点：与旧 SPRING_SNAPPY 同手感（ω=√520 → 周期≈275ms，ζ≈0.79）。
+    // 静止时官方实现不请求帧；reduce-motion 由其内部按 cx.reduce_motion 接管。
+    let pos = active.map(|ix| {
+        spring(
+            format!("nav-pill-{key}"),
+            ix as f32,
+            MotionSpring::new(std::time::Duration::from_millis(275)).with_damping(0.79),
+            window,
+            cx,
         )
-    };
-    if running {
-        window.request_animation_frame();
-    }
+    });
 
-    let pill: Option<AnyElement> = active.and_then(|_| {
+    let pill: Option<AnyElement> = pos.and_then(|pos| {
         let rows = rows_rc.borrow();
         let origin_y = rows.first().map(|r| r.0).unwrap_or(0.0);
         let (y, height) = nav_pill_rect(&rows, origin_y, pos)?;
