@@ -700,7 +700,7 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .text_size(px(fs::BODY))
-                                .font_weight(FontWeight(if native { 600.0 } else { 500.0 }))
+                                .font_weight(FontWeight(500.0))
                                 .text_color(ink.fg)
                                 .child(more_text),
                         ),
@@ -795,7 +795,7 @@ fn language_choice_card(
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .text_size(px(fs::BODY))
-                                .font_weight(FontWeight(if selected { 600.0 } else { 500.0 }))
+                                .font_weight(FontWeight(500.0))
                                 .text_color(ink.fg)
                                 .child(i18n::source_language_label(id, ui)),
                         ),
