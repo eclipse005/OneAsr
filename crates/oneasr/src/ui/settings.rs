@@ -757,11 +757,16 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
         _ => String::new(),
     };
 
-    let mut button = Button::new("update-action").label(label).disabled(!enabled);
+    // 更新动作只留图标：刷新图标在版本行里人人看得懂，文字交给
+    // tooltip 与可达名（与旁边的 GitHub 图标钮同规格、同排）。
+    let mut button = Button::new("update-action")
+        .disabled(!enabled)
+        .accessibility_label(label.clone())
+        .tooltip(label);
     button = if primary {
-        button.secondary()
+        button.small().secondary().icon(IconName::Download)
     } else {
-        button.ghost().icon(IconName::RefreshCw)
+        button.small().ghost().icon(IconName::RefreshCw)
     };
     let button = button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
         if available {
