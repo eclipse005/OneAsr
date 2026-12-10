@@ -176,6 +176,9 @@ impl AsrStage {
 pub struct StageUpdate {
     pub stage: AsrStage,
     pub chunk: Option<(usize, usize)>,
+    /// 已完成音频秒数与总音频秒数：chunk 计数在各块时长不均时只是粗代理，
+    /// 进度条按秒数算阶段内比例才是真实进度。没有它时上层回退 chunk 计数。
+    pub audio: Option<(f64, f64)>,
 
     pub warning: Option<String>,
 }
@@ -185,6 +188,7 @@ impl StageUpdate {
         Self {
             stage,
             chunk: None,
+            audio: None,
             warning: None,
         }
     }
@@ -193,6 +197,22 @@ impl StageUpdate {
         Self {
             stage,
             chunk: Some((current, total)),
+            audio: None,
+            warning: None,
+        }
+    }
+
+    pub fn with_chunk_and_audio(
+        stage: AsrStage,
+        current: usize,
+        total: usize,
+        audio_done_sec: f64,
+        audio_total_sec: f64,
+    ) -> Self {
+        Self {
+            stage,
+            chunk: Some((current, total)),
+            audio: Some((audio_done_sec, audio_total_sec)),
             warning: None,
         }
     }
@@ -1250,19 +1270,27 @@ impl<'a> Pipeline<'a> {
         };
         let mut todo: Vec<usize> = Vec::new();
         let mut by_chunk: Vec<Vec<ChunkSegment>> = vec![Vec::new(); vad.chunks.len()];
+        // 音频秒数口径的进度：chunk 时长不均，计数只是粗代理。
+        let total_audio: f64 = vad.chunks.iter().map(|c| (c.end - c.start) as f64).sum();
+        let mut audio_done: f64 = 0.0;
         for (i, slot) in by_chunk.iter_mut().enumerate() {
             match work.read_committed::<ChunkRecord>(StageKey::chunk(i)) {
-                Some(record) => *slot = record.segments,
+                Some(record) => {
+                    *slot = record.segments;
+                    audio_done += (vad.chunks[i].end - vad.chunks[i].start) as f64;
+                }
                 None => todo.push(i),
             }
         }
         let resumed = vad.chunks.len() - todo.len();
         if resumed > 0 {
             trace_log(format!("resume: {resumed} chunk(s) already transcribed"));
-            self.emit(StageUpdate::with_chunk(
+            self.emit(StageUpdate::with_chunk_and_audio(
                 AsrStage::Transcribing,
                 resumed,
                 total,
+                audio_done,
+                total_audio,
             ));
         }
 
@@ -1344,10 +1372,13 @@ impl<'a> Pipeline<'a> {
                     Err(e) => ChunkOutcome::Failed(e.clone()),
                 });
                 settled += 1;
-                self.emit(StageUpdate::with_chunk(
+                audio_done += (chunk.end - chunk.start) as f64;
+                self.emit(StageUpdate::with_chunk_and_audio(
                     AsrStage::Transcribing,
                     settled,
                     total,
+                    audio_done,
+                    total_audio,
                 ));
             };
             let results = {

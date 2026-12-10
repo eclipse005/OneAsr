@@ -74,12 +74,21 @@ impl JobSpec {
     }
 }
 
+/// 上一次已上报的阶段标记（去重用）：阶段 + chunk 计数 + 音频秒数键。
+#[derive(Clone, Copy, PartialEq)]
+struct StageMark {
+    stage: oneasr_core::AsrStage,
+    chunk: Option<(usize, usize)>,
+    audio: Option<(u64, u64)>,
+}
+
 #[derive(Debug, Clone)]
 pub enum RunEvent {
     Stage {
         stage: &'static str,
         label: String,
         chunk: Option<(usize, usize)>,
+        audio: Option<(f64, f64)>,
     },
     Timing {
         label: String,
@@ -211,22 +220,31 @@ impl JobExecutor for CoreExecutor {
             let provider = self
                 .provider_for(settings)
                 .map_err(oneasr_core::AsrError::Other)?;
-            let mut last: Option<(oneasr_core::AsrStage, Option<(usize, usize)>)> = None;
+            let mut last: Option<StageMark> = None;
             let mut sink = |update: StageUpdate| {
                 clock.note(&update);
-                let mark = update.chunk;
+                let mark = StageMark {
+                    stage: update.stage,
+                    chunk: update.chunk,
+                    audio: update
+                        .audio
+                        .map(|(done, total)| (done.to_bits(), total.to_bits())),
+                };
                 let changed = match last {
-                    Some((stage, previous)) => {
-                        stage != update.stage || (mark.is_some() && mark != previous)
+                    Some(previous) => {
+                        previous.stage != mark.stage
+                            || (mark.chunk.is_some() && mark.chunk != previous.chunk)
+                            || (mark.audio.is_some() && mark.audio != previous.audio)
                     }
                     None => true,
                 };
                 if changed {
-                    last = Some((update.stage, mark));
+                    last = Some(mark);
                     emit(RunEvent::Stage {
                         stage: update.stage.key(),
                         label: update.stage.label(oneasr_core::i18n::ui_lang()).to_owned(),
-                        chunk: mark,
+                        chunk: update.chunk,
+                        audio: update.audio,
                     });
                 }
             };

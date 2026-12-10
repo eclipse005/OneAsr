@@ -19,6 +19,7 @@ pub(crate) struct RunProgress {
     label: String,
     stage: &'static str,
     chunk: Option<(usize, usize)>,
+    audio: Option<(f64, f64)>,
     stage_started: Instant,
     stage_seen: Instant,
 }
@@ -36,6 +37,7 @@ impl RunProgress {
             label,
             stage,
             chunk,
+            audio: None,
             stage_started: now,
             stage_seen: now,
         }
@@ -46,6 +48,7 @@ impl RunProgress {
         label: String,
         stage: &'static str,
         chunk: Option<(usize, usize)>,
+        audio: Option<(f64, f64)>,
         now: Instant,
     ) {
         if self.stage != stage {
@@ -57,6 +60,7 @@ impl RunProgress {
         }
         self.label = label;
         self.chunk = chunk;
+        self.audio = audio;
     }
 
     fn chunk_ratio(&self) -> Option<f32> {
@@ -68,9 +72,20 @@ impl RunProgress {
         }
     }
 
-    fn remaining(&self) -> Option<Duration> {
-        let (base, span) = stage_band(self.stage)?;
-        let within = self.chunk_ratio()?;
+    /// 阶段内比例：有音频秒数口径时优先用它（真实媒体进度），
+    /// 没有时退回 chunk 计数比。
+    fn stage_ratio(&self) -> Option<f32> {
+        if let Some((done, total)) = self.audio
+            && total > 0.0
+        {
+            return Some((done / total).clamp(0.0, 1.0) as f32);
+        }
+        self.chunk_ratio()
+    }
+
+    fn remaining(&self, plan: &[StageBand]) -> Option<Duration> {
+        let band = stage_band(plan, self.stage)?;
+        let within = self.stage_ratio()?;
         if within < MIN_STAGE_WITHIN {
             return None;
         }
@@ -78,7 +93,7 @@ impl RunProgress {
             .stage_seen
             .saturating_duration_since(self.stage_started);
         let stage_left = used.mul_f64(((1.0 - within) / within) as f64);
-        let tail = ((100.0 - base - span) / span).max(0.0);
+        let tail = ((100.0 - band.base - band.span) / band.span).max(0.0);
         Some(stage_left.mul_f64(1.0 + tail as f64))
     }
 
@@ -98,28 +113,67 @@ const STAGE_WEIGHTS: &[(&str, f32, f32)] = &[
     ("exporting", 95.0, 5.0),
 ];
 
-fn stage_band(stage: &str) -> Option<(f32, f32)> {
-    STAGE_WEIGHTS
-        .iter()
-        .find(|(key, _, _)| *key == stage)
-        .map(|(_, base, span)| (*base, *span))
+/// 本次任务实际会跑的阶段在进度条上占的区间（归一化后首尾相接、总和 100）。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StageBand {
+    stage: &'static str,
+    base: f32,
+    span: f32,
 }
 
-fn fraction_for(stage: &str, chunk: Option<(usize, usize)>) -> Option<f32> {
-    let (base, span) = stage_band(stage)?;
-    let within = match chunk {
-        Some((done, total)) if total > 0 => (done.min(total) as f32 / total as f32).clamp(0.0, 1.0),
-        _ => 0.0,
-    };
-    Some(((base + span * within) / 100.0).clamp(0.0, 1.0))
+/// 按本任务计划生成权重表（STAGE_WEIGHTS 是全量计划的原始权重）：
+/// 热词粗转只在有热词运行时出现；原生时间戳的模型跑不到对齐阶段——
+/// 不给它们预留区间，否则转写走完只到 75%，导出一来瞬跳 95%。
+fn plan_bands(settings: &Settings) -> Vec<StageBand> {
+    let native = settings.uses_native_timestamps();
+    let planned: Vec<(&str, f32)> = STAGE_WEIGHTS
+        .iter()
+        .filter_map(|(stage, _base, span)| {
+            let include = match *stage {
+                "rough_transcribing" => settings.hotword_run.is_some(),
+                "loading_aligner" | "aligning" => !native,
+                _ => true,
+            };
+            include.then_some((*stage, *span))
+        })
+        .collect();
+    let total: f32 = planned.iter().map(|(_, span)| *span).sum();
+    if total <= 0.0 {
+        return Vec::new();
+    }
+    let mut acc = 0.0f32;
+    planned
+        .into_iter()
+        .map(|(stage, span)| {
+            let scaled = span / total * 100.0;
+            let band = StageBand {
+                stage,
+                base: acc,
+                span: scaled,
+            };
+            acc += scaled;
+            band
+        })
+        .collect()
+}
+
+fn stage_band<'a>(plan: &'a [StageBand], stage: &str) -> Option<&'a StageBand> {
+    plan.iter().find(|band| band.stage == stage)
+}
+
+fn fraction_for(plan: &[StageBand], stage: &str, within: Option<f32>) -> Option<f32> {
+    let band = stage_band(plan, stage)?;
+    let within = within.unwrap_or(0.0).clamp(0.0, 1.0);
+    Some(((band.base + band.span * within) / 100.0).clamp(0.0, 1.0))
 }
 
 fn progress_fraction(
+    plan: &[StageBand],
     current: Option<f32>,
     stage: &str,
-    chunk: Option<(usize, usize)>,
+    within: Option<f32>,
 ) -> Option<f32> {
-    let Some(next) = fraction_for(stage, chunk) else {
+    let Some(next) = fraction_for(plan, stage, within) else {
         return current;
     };
     Some(current.unwrap_or(0.0).max(next))
@@ -179,6 +233,7 @@ impl Default for RunnerState {
             running_id: None,
             progress: None,
             fraction: None,
+            plan: Vec::new(),
             batch: None,
             run_started: None,
         }
@@ -193,6 +248,7 @@ pub(crate) struct RunnerState {
     running_id: Option<String>,
     progress: Option<RunProgress>,
     fraction: Option<f32>,
+    plan: Vec<StageBand>,
     batch: Option<BatchState>,
     run_started: Option<Instant>,
 }
@@ -268,7 +324,7 @@ impl RunnerState {
     }
 
     pub(crate) fn remaining(&self) -> Option<Duration> {
-        self.progress.as_ref()?.remaining()
+        self.progress.as_ref()?.remaining(&self.plan)
     }
 
     pub(crate) fn batch_progress(&self, queue: &QueueState) -> Option<(usize, usize)> {
@@ -455,6 +511,7 @@ impl RunnerState {
             Instant::now(),
         ));
         self.fraction = None;
+        self.plan = plan_bands(&row);
         if let Some(t) = queue.find_task_mut(id) {
             t.set_status(TaskStatus::Processing);
             t.interrupted = false;
@@ -556,8 +613,9 @@ impl RunnerState {
                 stage,
                 label,
                 chunk,
+                audio,
             } => {
-                self.note_stage(stage, label, chunk);
+                self.note_stage(stage, label, chunk, audio);
                 (None, AppEffects::notify())
             }
             RunEvent::Notice { text } => {
@@ -657,13 +715,24 @@ impl RunnerState {
         }
     }
 
-    fn note_stage(&mut self, stage: &'static str, label: String, chunk: Option<(usize, usize)>) {
+    fn note_stage(
+        &mut self,
+        stage: &'static str,
+        label: String,
+        chunk: Option<(usize, usize)>,
+        audio: Option<(f64, f64)>,
+    ) {
         let now = Instant::now();
         match self.progress.as_mut() {
-            Some(progress) => progress.advance(label, stage, chunk, now),
-            None => self.progress = Some(RunProgress::new(label, stage, chunk, now)),
+            Some(progress) => progress.advance(label, stage, chunk, audio, now),
+            None => {
+                let mut progress = RunProgress::new(label, stage, chunk, now);
+                progress.audio = audio;
+                self.progress = Some(progress);
+            }
         }
-        self.fraction = progress_fraction(self.fraction, stage, chunk);
+        let within = self.progress.as_ref().and_then(|p| p.stage_ratio());
+        self.fraction = progress_fraction(&self.plan, self.fraction, stage, within);
     }
 
     fn note_notice(&mut self, text: &str) {
@@ -673,6 +742,7 @@ impl RunnerState {
             .unwrap_or_else(|| RunProgress::new(text.to_owned(), "unknown", None, Instant::now()));
         progress.label = text.to_owned();
         progress.chunk = None;
+        progress.audio = None;
         self.progress = Some(progress);
     }
 
@@ -686,6 +756,7 @@ impl RunnerState {
         self.running_id = None;
         self.progress = None;
         self.fraction = None;
+        self.plan.clear();
         let next = queue.next_queued_id();
         if std::mem::take(&mut self.halt_release) && next.is_none() {
             if let Some(worker) = self.worker.as_ref() {
@@ -916,19 +987,22 @@ mod tests {
 
     #[test]
     fn stage_fraction_uses_stable_keys_and_is_monotonic() {
+        // 默认设置（Qwen + 外挂对齐器，无热词粗转）：原始权重和 99，计划内归一化到 100。
+        let plan = super::plan_bands(&Settings::default());
         let mut fraction = None;
         let sequence = [
-            ("converting", Some((1, 2)), 0.005),
-            ("planning", None, 0.01),
-            ("transcribing", Some((1, 4)), 0.225),
-            ("transcribing", Some((3, 4)), 0.575),
-            ("transcribing", Some((1, 4)), 0.575),
-            ("aligning", Some((1, 2)), 0.86),
-            ("exporting", None, 0.95),
+            ("converting", Some((1, 2)), 0.0051),
+            ("planning", None, 0.0101),
+            ("transcribing", Some((1, 4)), 0.2172),
+            ("transcribing", Some((3, 4)), 0.5707),
+            ("transcribing", Some((1, 4)), 0.5707),
+            ("aligning", Some((1, 2)), 0.8586),
+            ("exporting", None, 0.9495),
         ];
         let mut previous = -1.0;
         for (stage, chunk, expected) in sequence {
-            let next = super::progress_fraction(fraction, stage, chunk);
+            let within = chunk.map(|(done, total)| done as f32 / total as f32);
+            let next = super::progress_fraction(&plan, fraction, stage, within);
             assert!(next.is_some(), "已知阶段必须给出比例：{stage}");
             let value = next.unwrap();
             assert!(
@@ -942,22 +1016,48 @@ mod tests {
             previous = value;
             fraction = next;
         }
-        assert_eq!(fraction, Some(0.95));
+        assert!(
+            (fraction.unwrap() - 0.9495).abs() < 1e-4,
+            "导出开始时应停在导出段起点：{fraction:?}"
+        );
     }
 
     #[test]
     fn unknown_stage_keeps_the_last_known_fraction() {
-        let known = super::progress_fraction(None, "transcribing", Some((1, 2)));
-        assert_eq!(known, Some(0.4));
+        let plan = super::plan_bands(&Settings::default());
+        let known = super::progress_fraction(&plan, None, "transcribing", Some(0.5));
+        assert!(
+            (known.unwrap() - 0.3939).abs() < 1e-4,
+            "转写中点应按归一化权重算：{known:?}"
+        );
         assert_eq!(
-            super::progress_fraction(known, "brand_new_stage", Some((9, 10))),
+            super::progress_fraction(&plan, known, "brand_new_stage", Some(0.9)),
             known,
             "未知阶段不该覆盖已知比例"
         );
         assert_eq!(
-            super::progress_fraction(None, "brand_new_stage", Some((9, 10))),
+            super::progress_fraction(&plan, None, "brand_new_stage", Some(0.9)),
             None,
             "还没任何已知阶段时，未知阶段不能凭空造出比例"
+        );
+    }
+
+    #[test]
+    fn native_timestamp_plan_has_no_aligner_gap() {
+        // 原生时间戳的计划不含对齐阶段，转写走完直接接上导出（不再瞬跳 20%）。
+        let mut s = Settings::default();
+        s.select_asr_model(oneasr_core::ModelId::CohereTranscribe2B);
+        let plan = super::plan_bands(&s);
+        assert!(
+            plan.iter()
+                .all(|b| b.stage != "aligning" && b.stage != "loading_aligner"),
+            "原生时间戳计划不应含对齐阶段：{plan:?}"
+        );
+        let end = super::fraction_for(&plan, "transcribing", Some(1.0)).expect("转写阶段");
+        let start = super::fraction_for(&plan, "exporting", Some(0.0)).expect("导出阶段");
+        assert!(
+            (end - start).abs() < 1e-4,
+            "转写终点应与导出起点相接：{end} vs {start}"
         );
     }
 
@@ -987,6 +1087,7 @@ mod tests {
                 stage: "transcribing",
                 label: "转写".into(),
                 chunk: Some((5, 20)),
+                audio: None,
             },
             &mut queue,
             &settings,
@@ -1022,6 +1123,7 @@ mod tests {
             "转写".into(),
             "transcribing",
             Some((2, 10)),
+            None,
             start + Duration::from_secs(60),
         );
         assert_eq!(
@@ -1033,6 +1135,7 @@ mod tests {
             "对齐".into(),
             "aligning",
             Some((1, 10)),
+            None,
             start + Duration::from_secs(90),
         );
         assert_eq!(
@@ -1051,7 +1154,9 @@ mod tests {
             ..super::RunProgress::new("转写".into(), "transcribing", Some((2, 10)), start)
         };
 
-        let remaining = progress.remaining().expect("2/10 已经能给出估计");
+        let remaining = progress
+            .remaining(&super::plan_bands(&Settings::default()))
+            .expect("2/10 已经能给出估计");
         assert!(
             (Duration::from_secs(300)..Duration::from_secs(360)).contains(&remaining),
             "按阶段外推应落在 5–6 分钟，实际 {remaining:?}"
@@ -1073,25 +1178,30 @@ mod tests {
             }
         };
 
+        let plan = super::plan_bands(&Settings::default());
         assert!(
-            at("transcribing", Some((1, 10)), 30).remaining().is_none(),
+            at("transcribing", Some((1, 10)), 30)
+                .remaining(&plan)
+                .is_none(),
             "10% 还没到门槛：第一块里常含着加载开销，不能拿它外推"
         );
         assert!(
-            at("converting", None, 300).remaining().is_none(),
+            at("converting", None, 300).remaining(&plan).is_none(),
             "没有分块的阶段不给估计"
         );
         assert!(
-            at("transcribing", Some((1, 1)), 60).remaining().is_none(),
+            at("transcribing", Some((1, 1)), 60)
+                .remaining(&plan)
+                .is_none(),
             "1/1 没有速度可外推"
         );
         assert!(
-            at("unknown", Some((2, 10)), 60).remaining().is_none(),
+            at("unknown", Some((2, 10)), 60).remaining(&plan).is_none(),
             "未知阶段没有权重表"
         );
 
         let aligning = at("aligning", Some((5, 20)), 120)
-            .remaining()
+            .remaining(&plan)
             .expect("对齐 25% 应给出估计");
         assert!(
             aligning >= Duration::from_secs(360),
@@ -1118,6 +1228,7 @@ mod tests {
                     stage: oneasr_core::AsrStage::Transcribing.key(),
                     label: "x".into(),
                     chunk: None,
+                    audio: None,
                 }
             ),
             EventDecision::Ignore,

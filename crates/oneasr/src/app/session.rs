@@ -131,6 +131,7 @@ mod tests {
             stage: oneasr_core::AsrStage::Transcribing.key(),
             label: "转写".into(),
             chunk: Some((1, 2)),
+            audio: None,
         }
     }
 
