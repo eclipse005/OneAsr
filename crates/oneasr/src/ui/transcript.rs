@@ -514,12 +514,31 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .count();
         i18n::guide_readout(units, over, budget.char_based, oneasr_core::i18n::ui_lang())
     });
+    let body_w = body_width.get();
+    let edit_ix = app
+        .transcript_edit
+        .as_ref()
+        .filter(|(id, _, _)| id == &task.id)
+        .map(|(_, at, _)| *at);
     let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
-        (0..lines.len())
-            .map(|_| size(px(0.0), px(TRANSCRIPT_ROW_H)))
+        lines
+            .iter()
+            .enumerate()
+            .map(|(ix, line)| {
+                size(
+                    px(0.0),
+                    px(transcript_row_height(
+                        line,
+                        budget.char_based,
+                        body_w,
+                        edit_ix == Some(ix),
+                    )),
+                )
+            })
             .collect(),
     );
     let task_id = task.id.clone();
+    let body_width_for_rows = body_width.clone();
     let list = v_virtual_list(
         cx.entity(),
         "transcript-lines",
@@ -536,7 +555,14 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             ix,
                             line,
                             LineRowStyle {
-                                height: TRANSCRIPT_ROW_H,
+                                height: transcript_row_height(
+                                    line,
+                                    budget.char_based,
+                                    body_width_for_rows.get(),
+                                    app.transcript_edit
+                                        .as_ref()
+                                        .is_some_and(|(id, at, _)| id == &task_id && *at == ix),
+                                ),
                                 over_budget,
                                 dragging_guide: drag,
                             },
@@ -932,6 +958,36 @@ fn line_units(line: &str, char_based: bool) -> usize {
     }
 }
 
+/// 一行文稿在给定正文宽度下折成几行视觉行。字符宽按 guide 的同一模型
+/// （char_based 每字一 em，西文每字半 em），只用来估行高，不参与排版本身。
+pub(crate) fn wrapped_visual_lines(line: &str, char_based: bool, text_w: f32) -> usize {
+    if text_w <= 0.0 {
+        return 1;
+    }
+    let char_w = if char_based { fs::BODY } else { fs::BODY * 0.5 };
+    let est = line.chars().count() as f32 * char_w;
+    ((est / text_w).ceil() as usize).max(1)
+}
+
+/// 逻辑行高：逻辑行编号不变，视觉换行只是把这一行撑高。
+/// 编辑态始终单行（输入框横向滚动），正文宽度未测出时按单行。
+pub(crate) fn transcript_row_height(
+    line: &str,
+    char_based: bool,
+    body_width: f32,
+    editing: bool,
+) -> f32 {
+    if editing || body_width <= 0.0 {
+        return TRANSCRIPT_ROW_H;
+    }
+    // 正文宽度要扣掉行内布局占位：序号列（TEXT_COLUMN_LEFT 含左内边距）、
+    // 列间距、字数列 56 与右内边距，余下的才是文本列宽。
+    let text_w =
+        body_width - TEXT_COLUMN_LEFT - space::S4 - 56.0 - (size::SCROLLBAR_GUTTER + space::S1);
+    let lines = wrapped_visual_lines(line, char_based, text_w);
+    TRANSCRIPT_ROW_H + (lines - 1) as f32 * (fs::BODY * 1.4)
+}
+
 fn line_exceeds_budget(
     line: &str,
     budget: oneasr_core::sentence_boundary::SubtitleLineBudget,
@@ -1315,6 +1371,33 @@ mod tests {
         assert_eq!(snapped_guide_offset(297.0, unit), 294.0, "往前吸一格");
 
         assert_eq!(snapped_guide_offset(104.0, 7.0), 105.0);
+    }
+
+    #[test]
+    fn long_logical_line_wraps_visually_and_grows_the_row() {
+        // 432 字的逻辑行在窄正文里要折多行，行高随视觉行数增长（编号仍是同一行）。
+        let long = "字".repeat(432);
+        let wide = super::transcript_row_height(&long, true, 1400.0, false);
+        let narrow = super::transcript_row_height(&long, true, 700.0, false);
+        assert!(wide > super::TRANSCRIPT_ROW_H, "长行必须撑高行：{wide}");
+        assert!(narrow > wide, "正文越窄折行越多、行越高：{narrow} > {wide}");
+        // 短行、编辑态、宽度未测出时保持单行高。
+        assert_eq!(
+            super::transcript_row_height("你好世界", true, 1400.0, false),
+            super::TRANSCRIPT_ROW_H
+        );
+        assert_eq!(
+            super::transcript_row_height(&long, true, 1400.0, true),
+            super::TRANSCRIPT_ROW_H
+        );
+        assert_eq!(
+            super::transcript_row_height(&long, true, 0.0, false),
+            super::TRANSCRIPT_ROW_H
+        );
+        assert_eq!(
+            super::wrapped_visual_lines(&"字".repeat(90), true, fs::BODY * 30.0),
+            3
+        );
     }
 
     #[test]
