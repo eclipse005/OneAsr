@@ -125,6 +125,10 @@ allow-git = [
     # 热词粗转（SenseVoiceSmall，wgpu）：只服务「先粗转再召回」那一趟，
     # 不参与正式转写，但同样会被打进产物。
     "https://github.com/eclipse005/sensevoice-small-wgpu",
+    # UI 框架本体（gpui-kit）：整条界面栈都来自它。钉 git rev 而不是 crates.io
+    # 版本，是因为进程内 driver 测试接口（PR #4468）还没进它的发布版；driver
+    # 只在 --features driver 的调试构建里启用，正式构建不含驱动代码。
+    "https://github.com/longbridge/gpui-kit",
 ]
 # 必须带 tag 或 rev：不写说明符的 git 依赖会跟踪默认分支最新提交，
 # 同一份源码能构建出不同产物。用 rev 也可以（更具体），tag 是允许的底线。

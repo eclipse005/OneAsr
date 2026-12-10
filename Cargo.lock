@@ -1589,7 +1589,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
- "windows 0.61.3",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -2194,7 +2194,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2940,8 +2940,7 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32a77e3d0a9fd6527d9616a1ede22460a8e7f94b5ce3b4873aa2c7aa2c823856"
+source = "git+https://github.com/longbridge/gpui-kit.git?rev=14c0b0b06bdd8683bde2e230c56970321a7ba518#14c0b0b06bdd8683bde2e230c56970321a7ba518"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -2955,7 +2954,6 @@ dependencies = [
  "gpui-pre-sum-tree",
  "html5ever",
  "image",
- "instant",
  "itertools 0.14.0",
  "jiff 1.0.3",
  "lsp-types",
@@ -2985,8 +2983,7 @@ dependencies = [
 [[package]]
 name = "gpui-component"
 version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2e4f712c3556b092e2865b46ad21f24f991161420ecdba3ca86ad065c3e9406"
+source = "git+https://github.com/longbridge/gpui-kit.git?rev=14c0b0b06bdd8683bde2e230c56970321a7ba518#14c0b0b06bdd8683bde2e230c56970321a7ba518"
 dependencies = [
  "anyhow",
  "core-text",
@@ -2998,7 +2995,6 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-macros",
  "gpui-pre-sum-tree",
- "instant",
  "itertools 0.14.0",
  "jiff 1.0.3",
  "log",
@@ -3027,14 +3023,14 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
  "uuid",
+ "web-time",
  "windows 0.62.2",
 ]
 
 [[package]]
 name = "gpui-component-macros"
 version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "886eb4629450a3c18d212e78fe642bbe2f846f9399b6e0443ec62e7de43b3eb5"
+source = "git+https://github.com/longbridge/gpui-kit.git?rev=14c0b0b06bdd8683bde2e230c56970321a7ba518#14c0b0b06bdd8683bde2e230c56970321a7ba518"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -3394,9 +3390,9 @@ dependencies = [
 [[package]]
 name = "gpui-kit"
 version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87ca0063ec744a635833b5fa3e4b73d9cb2decc8de286e7132d02dc54ae104aa"
+source = "git+https://github.com/longbridge/gpui-kit.git?rev=14c0b0b06bdd8683bde2e230c56970321a7ba518#14c0b0b06bdd8683bde2e230c56970321a7ba518"
 dependencies = [
+ "anyhow",
  "gpui-base",
  "gpui-component",
  "gpui-fast",
@@ -3407,13 +3403,17 @@ dependencies = [
  "gpui-pre-macros",
  "gpui-pre-platform",
  "gpui-pre-web",
+ "image",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "serde_json",
+ "smol",
 ]
 
 [[package]]
 name = "gpui-kit-assets"
 version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74055c3cbad7e5a496ba680d688854d63684bda070af782ebeeba655b3259eb1"
+source = "git+https://github.com/longbridge/gpui-kit.git?rev=14c0b0b06bdd8683bde2e230c56970321a7ba518#14c0b0b06bdd8683bde2e230c56970321a7ba518"
 dependencies = [
  "anyhow",
  "gpui-fast",
@@ -4515,18 +4515,6 @@ checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
  "block-padding",
  "generic-array",
-]
-
-[[package]]
-name = "instant"
-version = "0.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e0242819d153cba4b4b05a5a8f2a7e9bbf97b6055b2a002b395c96b5ff3c0222"
-dependencies = [
- "cfg-if",
- "js-sys",
- "wasm-bindgen",
- "web-sys",
 ]
 
 [[package]]
@@ -7085,7 +7073,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7837,7 +7825,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8833,7 +8821,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -10024,7 +10012,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

@@ -7,6 +7,12 @@ description = "OneAsr desktop app — pure Rust UI on GPUI Kit"
 # 只通过 GitHub Release 分发，不进 crates.io；显式声明免得误发。
 publish = false
 
+[features]
+# 进程内驱动测试（gpui-kit driver）：默认关，正式构建不含驱动代码。
+# 测试时用 `cargo run -p oneasr --features driver` 并设 GPUI_KIT_DRIVER=stdin，
+# 即可用 stdin 命令行驱动真实窗口（find/click/key/screenshot），不抢系统鼠标。
+driver = ["gpui-kit/driver"]
+
 [[bin]]
 name = "oneasr"
 path = "src/main.rs"
@@ -15,7 +21,7 @@ path = "src/main.rs"
 oneasr-core = { workspace = true }
 # 整条 UI 栈来自 GPUI Kit：gpui-pre（Zed 快照）+ 平台后端 + 组件。跟随官方最新版。
 # gpui-fast 是保留渲染/布局后端，统一切换 GPUI/平台/wgpu。
-gpui-kit = { version = "=0.13.0", features = ["gpui-fast"] }
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit.git", rev = "14c0b0b06bdd8683bde2e230c56970321a7ba518", features = ["gpui-fast"] }
 serde_json = { workspace = true }
 rfd = "0.15"
 # Cross-platform native audio output; WAV assets stay embedded in the binary.
@@ -31,7 +37,7 @@ png = "0.18"
 # 测试专用：同一来源+版本，开 test-support 才能用 #[gpui_kit::test] 与 window.find/click。
 # 放 dev-dependencies，普通构建不启用观察层。
 [dev-dependencies]
-gpui-kit = { version = "=0.13.0", features = ["gpui-fast", "test-support"] }
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit.git", rev = "14c0b0b06bdd8683bde2e230c56970321a7ba518", features = ["gpui-fast", "test-support"] }
 
 [target.'cfg(windows)'.dependencies]
 # 关窗到托盘要真隐藏窗口：从 gpui-kit 原版 `Window: HasWindowHandle` 取 HWND，
