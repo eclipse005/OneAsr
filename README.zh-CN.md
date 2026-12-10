@@ -163,7 +163,6 @@ oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --out
 ## 使用提示
 
 > [!TIP]
-> - **语种选错**是最常见的识别异常原因；粤语请选择「粤语」，其他中文方言一般选择「中文普通话」。
 > - **macOS 未签名说明**：DMG 内附 `Install.command` 与 `安装说明.txt`，按文档首条终端命令操作一次即可，兼容各版本 macOS。
 > - **Linux 便携包**：建议解压至用户目录，首次使用运行 `bash install-desktop.sh` 注册应用图标与桌面启动器。
 
