@@ -163,6 +163,7 @@ pub(crate) fn render_view(
             .flex_col()
             .border_1()
             .border_color(ink.border)
+            .rounded(px(radius::CARD))
             .bg(ink.surface)
             .child(body)
             .into_any_element()
