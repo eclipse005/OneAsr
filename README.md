@@ -57,7 +57,7 @@ Current release: **[v2.1.0](https://github.com/eclipse005/OneAsr/releases/tag/v2
 ## Quick Start
 
 1. **Launch** `oneasr.exe` (Windows) or `oneasr` (Linux / macOS).
-2. **Download models** from the **Models** screen (or first-run setup): pick an **ASR** model — **`Cohere Transcribe 2.0` is the recommended start** (one card, `Nano` / `Standard`, built-in word timestamps), or `Qwen3-ASR 0.6B` for CJK/general, or `Fluid Speech Pro` for 25 European languages with built-in timing — and an **aligner** when needed (skipped for TXT-only runs or Fluid native timestamps).
+2. **Download models** from the **Models** screen (or first-run setup): pick an **ASR** model — **`Cohere Transcribe 2.0` is the recommended start** (Standard/Quantized on one card, plus a smaller Nano; built-in word timestamps), or `Qwen3-ASR 0.6B` for CJK/general, or `Fluid Speech Pro` for 25 European languages with built-in timing — and an **aligner** when needed (skipped for TXT-only runs or Fluid native timestamps).
 3. **Transcribe**: choose the source language, drop in your audio/video files, and click **Start**.
 4. **Collect subtitles**: grab the generated `.srt` next to your media file (or in your configured output folder).
 5. **Match an existing script** *(optional)*: select your verified `.txt` / `.srt` alongside the media and click **Start** — recognition is skipped and lines are aligned directly to `video.aligned.srt` (enable SRT or ASS in Settings first).
@@ -98,7 +98,7 @@ Four main views at default window size:
 - **Cross-platform GPU acceleration**: supports NVIDIA, AMD, Intel, and Apple Silicon via `wgpu`, with automatic CPU fallback.
 
 **Models & Languages**
-- **Four ASR families**: `Cohere Transcribe 2.0` (the recommended starting point — one card with `Nano` / `2B` specs, 14 languages, built-in word timestamps), `Qwen3-ASR` (`0.6B` / `1.7B`, 30 languages), `Fluid Speech Pro` (25 European languages, built-in word timestamps & optional Clean mode), and `SenseVoiceSmall` (lightweight 5-language CJK/EN).
+- **Four ASR families**: `Cohere Transcribe 2.0` (the recommended starting point — `2B` Standard/Quantized plus a smaller `Nano`, 14 languages, built-in word timestamps), `Qwen3-ASR` (`0.6B` / `1.7B`, 30 languages), `Fluid Speech Pro` (25 European languages, built-in word timestamps & optional Clean mode), and `SenseVoiceSmall` (lightweight 5-language CJK/EN).
 - **Two local aligners**: `Qwen3-ForcedAligner` (default, 11 languages) and `omniASR-CTC-300M-v2` (frame-synchronous, 1,600+ languages).
 - **Model-aware language menus**: dynamically lists only languages supported by your active model stack, plus Auto-detect.
 - **Chinese script conversion & hotwords**: output original, Simplified, or Traditional Chinese without affecting timing; optional hotword lists for Qwen3-ASR Chinese tasks (separate ~940 MB helper model).
@@ -117,10 +117,11 @@ No weights are bundled with the installer. Download them on demand from the **Mo
 
 | Model | Size | Languages | Accuracy (out of 5) | Speed (out of 5) | Best For |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **[Cohere Transcribe 2.0](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0)** ★ recommended | 4.3 GB (Standard) · 915 MB (Nano) | 14 (ZH, EN, JA, KO, AR, DE, EL, ES, FR, IT, NL, PL, PT, VI) | Standard: EN `5.0` · ZH `5.0`<br>Nano: EN `4.5` · ZH `4.0` | Standard `4.0`<br>Nano `4.5` | **Start here** — one card, two specs; switch on the card and the ratings follow; 300 s segments; built-in word timestamps |
+| [Cohere Transcribe 2.0 Nano](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0-nano) | 915 MB | 14 (ZH, EN, JA, KO, AR, DE, EL, ES, FR, IT, NL, PL, PT, VI) | EN `4.5` · ZH `4.0` | `4.5` | The smaller Cohere build — lower VRAM and faster, slightly less accurate; built-in word timestamps |
+| **[Cohere Transcribe 2.0](https://modelscope.cn/models/CohereLabs/cohere-transcribe-2.0)** ★ recommended | 4.3 GB (Standard) · 2.2 GB (Quantized) | 14 (ZH, EN, JA, KO, AR, DE, EL, ES, FR, IT, NL, PL, PT, VI) | EN `5.0` · ZH `5.0` | `4.0` | **Start here** — 300 s segments; built-in word timestamps; optional quantized build uses less VRAM |
+| [Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | 25 European (EN, FR, DE, ES, IT, PT, RU, NL…) | EN / EU `4.5` | `4.5` | European languages; fastest end-to-end subtitles |
 | [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | 1.6 GB | 30 (ZH, YUE, EN, JA, KO, FR, DE, ES, PT, RU…) | EN `4.0` · ZH `4.5` | `3.5` | Cantonese (Cohere has none) and lighter batches; 4 GB+ VRAM |
 | [Qwen3-ASR 1.7B](https://github.com/QwenLM/Qwen3-ASR) | 4.1 GB | 30 (same as above) | EN `4.5` · ZH `5.0` | `3.0` | Long Chinese audio, dialects, noisy rooms; 6 GB+ VRAM |
-| [Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro) | 2.6 GB | 25 European (EN, FR, DE, ES, IT, PT, RU, NL…) | EN / EU `4.5` | `4.5` | European languages; fastest end-to-end subtitles |
 | [SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) | 940 MB | 5 (ZH, YUE, EN, JA, KO) | EN `3.0` · ZH `4.0` | `5.0` | Lightweight CPU / low-VRAM runs; Qwen hotword pass |
 
 **Aligners**
