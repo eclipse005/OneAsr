@@ -4649,6 +4649,104 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn history_row_clicks_toggle_checked_from_anywhere_on_the_row(cx: &mut TestAppContext) {
+        use crate::ui::Screen;
+        use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+        use gpui_kit::{MouseButton, point, px};
+
+        let app = fresh_app(cx);
+        let history = cx.update(|cx| app.read(cx).history_view().clone());
+        let dir = pin_data_root();
+        let entry = |id: &str| crate::history::HistoryEntry {
+            id: id.to_owned(),
+            created_at: "2026-11-25 12:00:00".to_owned(),
+            day: "2026-11-25".to_owned(),
+            name: format!("{id}.wav"),
+            stem: id.to_owned(),
+            source: PathBuf::from(format!("{id}.wav")),
+            language: "zh".to_owned(),
+            media_sec: 12.0,
+            process_sec: 2.0,
+            formats: ["srt".to_owned()].into_iter().collect(),
+            dir: dir.join("history").join(id),
+            has_timeline: false,
+            preset: "standard".to_owned(),
+            script: String::new(),
+            beautify: false,
+            has_transcript: false,
+            alignment: false,
+            asr_model: "0.6b".to_owned(),
+            aligner_model: "ultra".to_owned(),
+            size_bytes: 512,
+            stages: Vec::new(),
+        };
+        let id = "row-click-target";
+        cx.update(|cx| {
+            history.update(cx, |view, cx| view.push_entry(entry(id), cx));
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = Screen::History;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+        // 点行中间空白处（避开复选框与右侧按钮）：整行就是开关。
+        let click_row_blank = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+            window.render_frame(cx);
+            let bounds = window.find(format!("hist-row-{id}")).bounds();
+            let at = point(bounds.origin.x + px(300.0), bounds.origin.y + px(10.0));
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        };
+        cx.update_window(handle, |_, window, cx| click_row_blank(window, cx))
+            .expect("点行空白处");
+        cx.run_until_parked();
+        assert!(
+            cx.update(|cx| history.read(cx).state().checked().contains(id)),
+            "点行空白处应勾上这一行"
+        );
+
+        cx.update_window(handle, |_, window, cx| click_row_blank(window, cx))
+            .expect("再点行空白处");
+        cx.run_until_parked();
+        assert!(
+            !cx.update(|cx| history.read(cx).state().checked().contains(id)),
+            "再点一次行空白处应取消勾选"
+        );
+
+        // 点复选框本身：只切一次。行点击与复选框自己的点击若叠加，会互相抵消。
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(format!("hist-check-{id}"), cx);
+        })
+        .expect("点复选框");
+        cx.run_until_parked();
+        assert!(
+            cx.update(|cx| history.read(cx).state().checked().contains(id)),
+            "点复选框应勾上（且仅一次）"
+        );
+
+        // 点导出按钮：导出浮层打开，勾选不变——按钮的点击不许冒泡到行。
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(format!("hist-export-{id}"), cx);
+        })
+        .expect("点导出按钮");
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let view = history.read(cx);
+            let export = view.state().export().expect("点导出按钮应打开导出浮层");
+            assert_eq!(export.ids, vec![id.to_owned()], "导出只作用于点中的那一行");
+            assert!(
+                view.state().checked().contains(id),
+                "点导出按钮不许把行勾选切掉（点击不得冒泡）"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
     fn hotword_chip_and_tab_menus_keep_their_own_target(cx: &mut TestAppContext) {
         use crate::i18n::{L, t};
         use crate::ui::Screen;

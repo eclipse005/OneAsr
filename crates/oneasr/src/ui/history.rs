@@ -311,12 +311,9 @@ fn history_row(
 ) -> AnyElement {
     let id = entry.id.clone();
     let checked = view.state().checked().contains(&entry.id);
-    let check_id = id.clone();
-    let check = Checkbox::new(ElementId::Name(format!("hist-check-{id}").into()))
-        .checked(checked)
-        .on_change(cx.listener(move |this, on: &bool, _, cx| {
-            this.on_toggle_row_checked(&check_id, *on, cx);
-        }));
+    // 复选框只显示勾选态，不接点击：整行的点击才是开关（与向导格式卡同一先例）。
+    // 两处都接的话，点复选框会触发两次、互相抵消。
+    let check = Checkbox::new(ElementId::Name(format!("hist-check-{id}").into())).checked(checked);
 
     let ext = entry
         .source
@@ -344,6 +341,8 @@ fn history_row(
         .accessibility_label(t(L::HISTORY_EXPORT_ONE))
         .tooltip(t(L::HISTORY_EXPORT_ONE))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            // 按钮点击已在各自处理函数里停传播，能到行上的都是空白处（或复选框）。
+            cx.stop_propagation();
             let _ = this.begin_export_one(&export_id, cx);
         }));
     let delete_id = id.clone();
@@ -355,6 +354,7 @@ fn history_row(
         .on_click(cx.listener({
             let open_dir = open_dir.clone();
             move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
                 this.on_open_dir(&open_dir, cx);
             }
         }));
@@ -364,6 +364,7 @@ fn history_row(
         .accessibility_label(t(L::HISTORY_DELETE))
         .tooltip(t(L::HISTORY_DELETE))
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
             this.on_delete_entry(&delete_id, window, cx);
         }));
 
@@ -379,6 +380,10 @@ fn history_row(
         .py(px(space::S3))
         .rounded(px(radius::CONTROL))
         .hover(|style| style.bg(ink.raised))
+        .on_click(cx.listener({
+            let id = id.clone();
+            move |this, _: &ClickEvent, _, cx| this.on_toggle_row_checked(&id, !checked, cx)
+        }))
         .context_menu({
             let export: crate::ui::MenuHandler = Rc::new(cx.listener({
                 let id = id.clone();
