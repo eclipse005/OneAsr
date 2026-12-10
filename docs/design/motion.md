@@ -43,11 +43,9 @@
 
 | token | 值（刚度, 阻尼, 质量） | 用途 |
 | --- | --- | --- |
-| `SPRING_SNAPPY` | (520.0, 36.0, 1.0) | 分段控件选中块、侧栏魔法药丸、向导步骤胶囊：快而短 |
-| `SPRING_FLUID` | (340.0, 30.0, 1.0) | 连续进度量：比选中块柔一点 |
-| `SPRING_GENTLE` | (220.0, 28.0, 1.0) | 低频状态指示：读起来像呼吸而不是弹跳 |
+| `spring_snappy()` | 官方 Spring（response 275ms，阻尼比 0.79） | 分段控件选中块、侧栏魔法药丸、向导步骤胶囊：快而短 |
 
-弹簧的落定时间不由 `DUR_*` 写死，而由物理参数决定；阈值是位移 < 0.0005、速度 < 0.005。活跃状态灯的呼吸周期也留在 `motion.rs` 内部（`PULSE_PERIOD`），不进 `DUR_*` 表：它不是一次性的进场/退场，不适用 300 ms 上限。
+弹簧走 gpui-base 官方 `spring()`（策略由 `spring_snappy()` 给出），不再维护自研解析解：静止时零帧请求、打断保留速度、reduce-motion 由官方按 `cx` 接管。活跃状态灯的呼吸周期也留在 `motion.rs` 内部（`PULSE_PERIOD`），不进 `DUR_*` 表：它不是一次性的进场/退场，不适用 300 ms 上限。
 
 ## 3. 动效形态
 
@@ -78,18 +76,14 @@ if tween.is_running(now) { window.request_animation_frame(); }
 - `value(now)` 的 `now` 由调用方传（渲染侧用 `cx.background_executor().now()`）：测试可以注入假时钟，不与内部时钟打架。
 - **只有还在补间时才请求下一帧**，静止或空闲时一帧都不排。
 
-### 3.3 `Spring` / `pulse()`
+### 3.3 官方 `spring()` / `pulse()`
 
 ```rust
-let mut spring = Spring::new(selected as f32, now, motion::SPRING_SNAPPY);
-spring.retarget(target as f32, now);          // 从当前采样位置 + 速度续接
-let p = spring.value(now);
-if spring.is_running(now) { window.request_animation_frame(); }
+let p = spring("nav-pill-asr", selected as f32, motion::spring_snappy(), window, cx);
 ```
 
-- 解析解覆盖欠阻尼、临界阻尼、过阻尼三段，不做逐帧积分：采样时刻换帧率也不漂移。
-- 半途 `retarget` 保留动量：中途打断会顺着原速度继续，不会从旧端点重来。
-- `value` / `velocity` 在 `reduce_motion()` 或落定后直接返回终值 / 0；`is_running` 为假时不排帧。
+- 物理弹簧：目标中途变更保留当前速度继续，不会从旧端点重来；落定后不排帧。
+- `reduce_motion()` 时官方实现直接落到终值，不需要调用方分支。
 - `pulse()` 是正弦的 `0 → 1 → 0` easing（`repeat()`），用于活跃任务灯；关掉动效时换成静态中点且 `instant()`，GPUI 的 reduce-motion 分支不会把循环动画冻结在 0。
 
 ### 3.4 `Presence<T>`
@@ -121,10 +115,10 @@ if presence.is_exiting(now) { window.request_animation_frame(); }
 ## 接到界面上的地方
 
 - 状态栏通知淡入、退场淡出。同一下载频道复用稳定动画 ID，百分比更新不重新从 0 淡入；撤销条与通知被清掉时按 `Presence` 再留 `DUR_EXIT` 淡出。
-- 分段控件（`ui/segmented.rs`，设置页 `seg2` / `seg3` 与模型卡的「原版 / 量化」共用）：容器 + 绝对定位的选中块 + 上面的文字格子，选中块的位置在格子之间用 `Spring(SPRING_SNAPPY)` 滑动。格子宽度由文案决定，所以位置和宽度是 **换算不出来的**，只能由 `on_children_prepainted` 量出来；量到变化时补一帧。内外圆角按设计指南取 `inner = outer − gap`，选中块与容器同一个轮廓。模型卡给每一格传一个「已下载」标记：那一格末尾常驻 12 px 槽位，标记出现/消失都 **不改格子宽度**，所以下载完成不会让选中块跟着跳。
-- 侧栏导航（`ui/chrome.rs`）：`TOP` / `BOTTOM` 各挂一枚绝对定位的 `nav-magic-pill`，用 `Spring(SPRING_SNAPPY)` 在同一组内纵向滑行；跨组切换时新组的药丸按 `DUR_MICRO` 淡入。行几何由 `on_children_prepainted` 量出，只改药丸的 `top` / `height`，不改行布局。
+- 分段控件（`ui/segmented.rs`，设置页 `seg2` / `seg3` 与模型卡的「原版 / 量化」共用）：容器 + 绝对定位的选中块 + 上面的文字格子，选中块的位置在格子之间用官方 `spring`（`motion::spring_snappy()`）滑动。格子宽度由文案决定，所以位置和宽度是 **换算不出来的**，只能由 `on_children_prepainted` 量出来；量到变化时补一帧。内外圆角按设计指南取 `inner = outer − gap`，选中块与容器同一个轮廓。模型卡给每一格传一个「已下载」标记：那一格末尾常驻 12 px 槽位，标记出现/消失都 **不改格子宽度**，所以下载完成不会让选中块跟着跳。
+- 侧栏导航（`ui/chrome.rs`）：`TOP` / `BOTTOM` 各挂一枚绝对定位的 `nav-magic-pill`，用官方 `spring`（`motion::spring_snappy()`）在同一组内纵向滑行；跨组切换时新组的药丸按 `DUR_MICRO` 淡入。行几何由 `on_children_prepainted` 量出，只改药丸的 `top` / `height`，不改行布局。
 - 切屏（`ui/mod.rs`）：内容容器按屏幕身份用 `DUR_MICRO` 淡入，并用 `relative().top` 做 5px → 0 的落位；`top` 不占 Taffy 布局流，静止与关动效时归零。
-- 首启向导（`ui/setup.rs`）：每一步内容按步号用 `DUR_POPOVER` 淡入并上移 8px → 0；底部步骤胶囊宽 6 ↔ 22 px 用 `Spring(SPRING_SNAPPY)` 平滑伸缩。
+- 首启向导（`ui/setup.rs`）：每一步内容按步号用 `DUR_POPOVER` 淡入并上移 8px → 0；底部步骤胶囊宽 6 ↔ 22 px 用官方 `spring`（`motion::spring_snappy()`）平滑伸缩。
 - 队列运行中（`ui/queue.rs`）：媒体格里的三根 2.5px 均衡器柱与状态点用 `pulse()` 呼吸；关掉动效时保留可见的中间亮度。
 - 统计图（`ui/stats.rs`）：趋势柱与分布柱用 `DUR_LAYER` 的 `enter_when` 从基线向上长出，不再只是原地淡入。
 - 统计卡片按组错开淡入（`DUR_POPOVER` + `STAGGER_STATS`），柱状图、趋势、热力图整张淡入（`DUR_LAYER`）。**只在数据变了之后重新挂载（切回这一页）时播一次**：gpui 的元素状态不跨挂载保留（每帧结束 `Frame::finish` 只把这一帧访问过的状态交给下一帧，`next_frame.clear()` 随后清掉其余），切到别的页再回来必然是一次全新挂载——把数据指纹写进动画 ID 拦不住重播，得由挂载之外的应用状态记住「上次给哪份指纹播过」（`app/stats.rs` 的 `EntranceMemo`）。元素自身**永远**包在 `with_animation` 里（`motion::enter_after_when`：不播的那几帧只把时长换成 1 ms，不换 ID、也不卸载），`AnimationState::start` 因此一直保留：正看着这一页时数据变了不会重播（起始时刻还是旧的），也就不会整页闪一下。指纹变了之后的 `DUR_POPOVER + STAGGER_STATS × 4` 之内仍然按完整时长算，否则期间任何一次重渲染（进度补间、悬停图表、改窗口尺寸）都会把时长掉到 1 ms，已经过的时长立刻超过它，淡入会在一帧内跳到终值。

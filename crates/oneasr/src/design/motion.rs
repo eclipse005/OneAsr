@@ -21,15 +21,7 @@ pub const EASE_OUT: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);
 
 pub const EASE_IN: (f32, f32, f32, f32) = (0.32, 0.0, 0.67, 0.0);
 
-pub const SPRING_SNAPPY: (f32, f32, f32) = (520.0, 36.0, 1.0);
-
-#[allow(dead_code)]
-pub const SPRING_FLUID: (f32, f32, f32) = (340.0, 30.0, 1.0);
-
-#[allow(dead_code)]
-pub const SPRING_GENTLE: (f32, f32, f32) = (220.0, 28.0, 1.0);
-
-/// 官方 spring（gpui-base）版的 SNAPPY：与上面 SPRING_SNAPPY 同手感。
+/// 官方 spring（gpui-base）版的 SNAPPY：与旧自研 SPRING_SNAPPY 同手感。
 /// ω=√520 → 周期≈275ms；阻尼比 ζ=36/(2√520)≈0.79。业务层只引这一个，
 /// 不许在 UI 里裸写 Duration/阻尼字面量（verify-motion 门禁）。
 pub fn spring_snappy() -> gpui_kit::base::motion::Spring {
@@ -101,99 +93,6 @@ pub fn pulse() -> gpui_kit::Animation {
         gpui_kit::Animation::new(PULSE_PERIOD)
             .with_easing(|t| 0.5 - 0.5 * (std::f32::consts::TAU * t).cos())
             .repeat()
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct Spring {
-    from: f32,
-    velocity: f32,
-    to: f32,
-    start: Instant,
-    params: (f32, f32, f32),
-}
-
-impl Spring {
-    pub fn new(value: f32, now: Instant, params: (f32, f32, f32)) -> Self {
-        Self {
-            from: value,
-            velocity: 0.0,
-            to: value,
-            start: now,
-            params,
-        }
-    }
-
-    pub fn retarget(&mut self, to: f32, now: Instant) {
-        let (position, velocity) = self.sample(now);
-        self.from = position;
-        self.velocity = velocity;
-        self.to = to;
-        self.start = now;
-    }
-
-    pub fn value(&self, now: Instant) -> f32 {
-        if reduce_motion() || self.is_settled_now(now) {
-            return self.to;
-        }
-        self.sample(now).0
-    }
-
-    pub fn velocity(&self, now: Instant) -> f32 {
-        if reduce_motion() || self.is_settled_now(now) {
-            return 0.0;
-        }
-        self.sample(now).1
-    }
-
-    pub fn is_running(&self, now: Instant) -> bool {
-        !reduce_motion() && !self.is_settled_now(now)
-    }
-
-    fn is_settled_now(&self, now: Instant) -> bool {
-        let (position, velocity) = self.sample(now);
-        (position - self.to).abs() < 5e-4 && velocity.abs() < 5e-3
-    }
-
-    fn sample(&self, now: Instant) -> (f32, f32) {
-        let (stiffness, damping, mass) = self.params;
-        let omega = (stiffness / mass).max(f32::EPSILON).sqrt();
-        let zeta = damping / (2.0 * (stiffness * mass).max(f32::EPSILON).sqrt());
-        let t = now.saturating_duration_since(self.start).as_secs_f32();
-        let x0 = self.from - self.to;
-        let v0 = self.velocity;
-
-        if omega * t > 32.0 {
-            return (self.to, 0.0);
-        }
-
-        if zeta < 1.0 - 1e-4 {
-            let decay = (-zeta * omega * t).exp();
-            let wd = omega * (1.0 - zeta * zeta).sqrt();
-            let (sin, cos) = (wd * t).sin_cos();
-            let a = x0;
-            let b = (v0 + zeta * omega * x0) / wd;
-            let position = decay * (a * cos + b * sin);
-            let velocity =
-                decay * ((-zeta * omega) * (a * cos + b * sin) - a * wd * sin + b * wd * cos);
-            (self.to + position, velocity)
-        } else if zeta > 1.0 + 1e-4 {
-            let root = (zeta * zeta - 1.0).sqrt();
-            let r1 = -omega * (zeta - root);
-            let r2 = -omega * (zeta + root);
-            let b = (v0 - r1 * x0) / (r2 - r1);
-            let a = x0 - b;
-            let e1 = (r1 * t).exp();
-            let e2 = (r2 * t).exp();
-            (self.to + a * e1 + b * e2, a * r1 * e1 + b * r2 * e2)
-        } else {
-            let decay = (-omega * t).exp();
-            let b = v0 + omega * x0;
-            (
-                self.to + decay * (x0 + b * t),
-                decay * (b - omega * (x0 + b * t)),
-            )
-        }
     }
 }
 
@@ -359,9 +258,6 @@ pub fn enter_after_when(duration: Duration, delay: Duration, animate: bool) -> g
 mod tests {
     use super::*;
 
-    const CRITICAL: (f32, f32, f32) = (400.0, 40.0, 1.0);
-    const OVERDAMPED: (f32, f32, f32) = (400.0, 80.0, 1.0);
-
     fn motion_test_guard() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         LOCK.lock().unwrap_or_else(|err| err.into_inner())
@@ -379,110 +275,17 @@ mod tests {
     ];
 
     #[test]
-    fn spring_settles_to_target_and_stops_running() {
+    fn pulse_collapses_when_reduce_motion_is_on() {
         let _guard = motion_test_guard();
-        force_reduce_motion(false);
-        let start = Instant::now();
-
-        for params in [
-            SPRING_SNAPPY,
-            SPRING_FLUID,
-            SPRING_GENTLE,
-            CRITICAL,
-            OVERDAMPED,
-        ] {
-            let mut spring = Spring::new(0.0, start, params);
-            spring.retarget(10.0, start);
-            assert!(
-                spring.value(start).abs() < 1e-3,
-                "spring 从当前值起步：{}",
-                spring.value(start)
-            );
-
-            let mut previous = 0.0;
-            let mut moved_forward = false;
-            for i in 1..=200 {
-                let now = start + Duration::from_millis(i * 5);
-                let value = spring.value(now);
-                assert!(
-                    value.is_finite(),
-                    "解析解不能产生 NaN/Inf：{params:?} t={}ms",
-                    i * 5
-                );
-                if value > previous + 0.1 {
-                    moved_forward = true;
-                }
-                assert!(
-                    value >= previous - 3.0,
-                    "轨迹不该突跳：{params:?} {previous} → {value}"
-                );
-                previous = value;
-            }
-            assert!(moved_forward, "spring 必须真的朝目标走：{params:?}");
-
-            let done = start + Duration::from_secs(2);
-            assert!((spring.value(done) - 10.0).abs() < 5e-4);
-            assert_eq!(spring.velocity(done), 0.0);
-            assert!(!spring.is_running(done), "落定后不能请求下一帧");
-        }
-        force_reduce_motion(false);
-    }
-
-    #[test]
-    fn spring_preserves_velocity_on_midflight_retarget() {
-        let _guard = motion_test_guard();
-        force_reduce_motion(false);
-        let start = Instant::now();
-        let mut spring = Spring::new(0.0, start, SPRING_SNAPPY);
-        spring.retarget(10.0, start);
-
-        let mid = start + Duration::from_millis(60);
-        let sampled = spring.value(mid);
-        let momentum = spring.velocity(mid);
-        assert!(momentum > 0.0, "中途必须还在朝目标运动：{momentum}");
-        spring.retarget(10.0, mid);
-        assert!(
-            (spring.value(mid) - sampled).abs() < 1e-4,
-            "打断瞬间位置不能跳"
-        );
-        let shortly_after = mid + Duration::from_millis(8);
-        let continuity = spring.value(shortly_after);
-        let mut restarted = Spring::new(sampled, mid, SPRING_SNAPPY);
-        restarted.retarget(10.0, mid);
-        let dropped = restarted.value(shortly_after);
-        assert!(
-            continuity > dropped + 0.01,
-            "速度必须保留：连续 {continuity}，丢弃速度 {dropped}"
-        );
-        force_reduce_motion(false);
-    }
-
-    #[test]
-    fn spring_snaps_instantly_when_reduce_motion_is_on() {
-        let _guard = motion_test_guard();
-        let start = Instant::now();
-        let mut spring = Spring::new(0.0, start, SPRING_SNAPPY);
-        spring.retarget(10.0, start);
         force_reduce_motion(true);
-        assert_eq!(spring.value(start), 10.0);
-        assert_eq!(spring.velocity(start), 0.0);
-        assert!(!spring.is_running(start));
-
-        force_reduce_motion(false);
-        let mid = start + Duration::from_millis(20);
-        assert!(spring.is_running(mid));
-        force_reduce_motion(true);
-        assert_eq!(spring.value(mid), 10.0);
-        assert!(!spring.is_running(mid));
-
         assert!(pulse().oneshot, "关动效后 pulse 不循环");
         assert_eq!((pulse().easing)(0.0), 0.5, "静态灯保持中点亮度");
         force_reduce_motion(false);
         assert!(!pulse().oneshot, "开动效时 pulse 循环");
         let easing = pulse().easing;
         assert!((easing(0.0)).abs() < 1e-3);
-        assert!((easing(0.5) - 1.0).abs() < 1e-3);
         assert!((easing(1.0)).abs() < 1e-3);
+        assert!(((easing(0.5) - 1.0).abs() < 1e-3));
     }
 
     #[test]

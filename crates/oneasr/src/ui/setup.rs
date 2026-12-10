@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::motion::spring;
 
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
@@ -344,29 +345,17 @@ fn footer(
                 .into_any_element()
         };
 
-    let now = cx.background_executor().now();
-    let mut pill_running = false;
     let mut dots = div().flex().items_center().gap(px(space::S2));
     for ix in 0..visible.len() {
         let target = if ix == current_ix { 22.0 } else { 6.0 };
-        let state = window.use_keyed_state(
-            ElementId::Name(format!("setup-step-pill-{ix}").into()),
+        // 官方 spring 驱动圆点宽度（与侧栏胶囊同一试点路线，参数走令牌）。
+        let width = spring(
+            format!("setup-step-pill-{ix}"),
+            target,
+            motion::spring_snappy(),
+            window,
             cx,
-            |_, _| {
-                motion::Spring::new(
-                    if ix == current_ix { 22.0 } else { 6.0 },
-                    now,
-                    motion::SPRING_SNAPPY,
-                )
-            },
         );
-        if (state.read(cx).value(now) - target).abs() > 5e-4
-            || state.read(cx).velocity(now).abs() > 5e-3
-        {
-            state.update(cx, |spring, _| spring.retarget(target, now));
-        }
-        let width = state.read(cx).value(now);
-        pill_running |= state.read(cx).is_running(now);
         dots = dots.child(
             div()
                 .w(px(width))
@@ -378,9 +367,6 @@ fn footer(
                     ink.border
                 }),
         );
-    }
-    if pill_running {
-        window.request_animation_frame();
     }
 
     let right = match step {

@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::motion::spring;
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -32,8 +33,6 @@ const SEG_INNER_RADIUS: f32 = radius::CONTROL - SEG_INSET - SEG_BORDER;
 
 struct SegThumbState {
     cells: Rc<RefCell<Vec<SegCell>>>,
-    pos: motion::Spring,
-    selected: usize,
 }
 
 struct SegFocus {
@@ -89,7 +88,6 @@ pub(crate) fn segmented_with(
     on_pick: impl Fn(&mut OneAsrApp, usize, &mut Context<OneAsrApp>) + Clone + 'static,
 ) -> AnyElement {
     let ink = ink(cx);
-    let now = cx.background_executor().now();
     let selected = selected.min(labels.len().saturating_sub(1));
     let focus: Rc<Vec<FocusHandle>> = Rc::new(
         window
@@ -110,27 +108,18 @@ pub(crate) fn segmented_with(
         cx,
         |_, _| SegThumbState {
             cells: Rc::new(RefCell::new(Vec::new())),
-            pos: motion::Spring::new(selected as f32, now, motion::SPRING_SNAPPY),
-            selected,
         },
     );
-    if state.read(cx).selected != selected {
-        state.update(cx, |state, _| {
-            state.pos.retarget(selected as f32, now);
-            state.selected = selected;
-        });
-    }
-    let (cells, pos, running) = {
-        let state = state.read(cx);
-        (
-            state.cells.clone(),
-            state.pos.value(now),
-            state.pos.is_running(now),
-        )
-    };
-    if running {
-        window.request_animation_frame();
-    }
+    let cells = state.read(cx).cells.clone();
+    // 官方 spring 驱动 thumb 位置（与侧栏胶囊同一试点路线）：静止零帧、
+    // 打断保速、reduce-motion 内置；参数走 design::motion 令牌。
+    let pos = spring(
+        format!("seg-thumb-spring-{id}"),
+        selected as f32,
+        motion::spring_snappy(),
+        window,
+        cx,
+    );
 
     let thumb = thumb_rect(&cells.borrow(), pos).map(|(x, w)| {
         div()
