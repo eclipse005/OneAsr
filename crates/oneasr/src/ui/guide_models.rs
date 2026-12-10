@@ -10,10 +10,12 @@ use oneasr_core::i18n::{UiLang, ui_lang};
 
 const NAME_COL: f32 = 180.0;
 
-// 精度列宽 = 标签列(72) + 间距 + 星块(64) + 间距 + 分数(28) + 注记，速度列无注记。
-const ACC_COL: f32 = 220.0;
+// 精度列宽 = 星块(64) + 间距 + 分数 + 注记（如「欧洲语言」），
+// 速度列无注记故更窄。表头标签与星块同从列左边缘起排（星行已
+// 无前导标签列），表头与内容同一左基线。
+const ACC_COL: f32 = 180.0;
 
-const SPEED_COL: f32 = 176.0;
+const SPEED_COL: f32 = 128.0;
 
 pub(super) fn models(
     _app: &OneAsrApp,

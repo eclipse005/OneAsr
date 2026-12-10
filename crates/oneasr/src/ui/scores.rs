@@ -220,20 +220,16 @@ pub(crate) fn star_block(id: ModelId, ink: &Ink) -> Div {
 }
 
 /// 精度块：每条精度一行（英文/中文等注记在分数后）。给说明书表格的精度列用，
-/// 列头已写明「精度」，这里第一行不再重复标签（时间精度类除外，标签即其名）。
+/// 列头已写明「精度」，行内不再带任何前导标签（对齐器的时间精度行
+/// 也不写「时间精度」二字，星块即全部信息）。
 pub(crate) fn accuracy_block(id: ModelId, ink: &Ink) -> Div {
     let Some(score) = rated(id) else {
         return div();
     };
     let mut block = div().flex().flex_col().gap(px(space::S1));
-    for (ix, (label, tenths)) in score.accuracy.iter().enumerate() {
-        let name = if ix == 0 && score.timing {
-            t(L::MODELS_SCORE_TIMING)
-        } else {
-            ""
-        };
+    for (label, tenths) in score.accuracy.iter() {
         let note = (!score.timing).then(|| t(*label));
-        block = block.child(star_line(name, *tenths, note, ink));
+        block = block.child(star_line(*tenths, note, ink));
     }
     block
 }
@@ -243,7 +239,7 @@ pub(crate) fn speed_block(id: ModelId, ink: &Ink) -> Div {
     let Some(score) = rated(id) else {
         return div();
     };
-    div().child(star_line("", score.speed, None, ink))
+    div().child(star_line(score.speed, None, ink))
 }
 
 /// 一行评分：标签 + 刻度 + 数字。
@@ -314,19 +310,11 @@ fn ruler_row(model: ModelId, slot: &str, label: &str, tenths: u8, ink: &Ink, sha
     }
 }
 
-fn star_line(label: &str, tenths: u8, note: Option<&str>, ink: &Ink) -> Div {
+fn star_line(tenths: u8, note: Option<&str>, ink: &Ink) -> Div {
     div()
         .flex()
         .items_center()
         .gap(px(space::S2))
-        .child(
-            div()
-                .w(px(72.0))
-                .flex_shrink_0()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(label.to_owned()),
-        )
         .child(
             div()
                 .flex()
