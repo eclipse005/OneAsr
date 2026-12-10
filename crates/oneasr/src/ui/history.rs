@@ -372,6 +372,10 @@ fn history_row(
         .id(ElementId::Name(format!("hist-row-{id}").into()))
         .test_support()
         .w_full()
+        // 高度必须等于列表槽位（ENTRY_LINE_H）：内容自然高度比槽位大，
+        // 不定高时行框溢出压住下一行，鼠标贴边界时两行同时命中 hover。
+        // 内容居中，定高后只是整体上移几像素，不裁字。
+        .h(px(ENTRY_LINE_H))
         .flex()
         .items_center()
         .gap(px(space::S3))

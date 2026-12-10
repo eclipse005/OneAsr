@@ -4747,6 +4747,67 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn history_rows_do_not_overlap_their_list_slots(cx: &mut TestAppContext) {
+        use crate::ui::Screen;
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let history = cx.update(|cx| app.read(cx).history_view().clone());
+        let dir = pin_data_root();
+        let entry = |id: &str| crate::history::HistoryEntry {
+            id: id.to_owned(),
+            created_at: "2026-11-25 12:00:00".to_owned(),
+            day: "2026-11-25".to_owned(),
+            name: format!("{id}.wav"),
+            stem: id.to_owned(),
+            source: PathBuf::from(format!("{id}.wav")),
+            language: "zh".to_owned(),
+            media_sec: 12.0,
+            process_sec: 2.0,
+            formats: ["srt".to_owned()].into_iter().collect(),
+            dir: dir.join("history").join(id),
+            has_timeline: false,
+            preset: "standard".to_owned(),
+            script: String::new(),
+            beautify: false,
+            has_transcript: false,
+            alignment: false,
+            asr_model: "0.6b".to_owned(),
+            aligner_model: "ultra".to_owned(),
+            size_bytes: 512,
+            stages: Vec::new(),
+        };
+        cx.update(|cx| {
+            history.update(cx, |view, cx| {
+                view.push_entry(entry("slot-a"), cx);
+                view.push_entry(entry("slot-b"), cx);
+            });
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = Screen::History;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let a = window.find("hist-row-slot-a").bounds();
+            let b = window.find("hist-row-slot-b").bounds();
+            // 条目按新→旧排，先 push 的在下面；按上下取，先看上行压不压下行。
+            let (top, bottom) = if a.origin.y <= b.origin.y { (a, b) } else { (b, a) };
+            let advance = f32::from(bottom.origin.y) - f32::from(top.origin.y);
+            let height = f32::from(top.size.height);
+            assert!(
+                height <= advance + 0.5,
+                "行框比列表槽位高（{height}px 高、槽位前进 {advance}px）会溢出压住下一行，边界处两行同时命中 hover"
+            );
+        })
+        .expect("量两行的行框");
+    }
+
+    #[gpui_kit::test]
     fn hotword_chip_and_tab_menus_keep_their_own_target(cx: &mut TestAppContext) {
         use crate::i18n::{L, t};
         use crate::ui::Screen;
