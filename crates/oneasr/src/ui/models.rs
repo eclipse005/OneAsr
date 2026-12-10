@@ -65,7 +65,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .pb(px(space::S4))
         .child(active_stack_bar(app, &ink, compact))
         .child(asr_group(app, width, &ink, &tip, window, cx))
-        .child(align_group(app, &ink, &tip, cx))
+        .child(align_group(app, width, &ink, &tip, cx))
         .child(hotword_group(app, &ink, &tip, cx));
 
     crate::ui::page_scroll("models-scroll", &app.models_scroll, width, body)
@@ -276,12 +276,36 @@ fn asr_group(
         .child(grid)
 }
 
-fn align_group(app: &OneAsrApp, ink: &Ink, tip: &TipHandler, cx: &mut Context<OneAsrApp>) -> Div {
+fn align_group(
+    app: &OneAsrApp,
+    width: layout::Width,
+    ink: &Ink,
+    tip: &TipHandler,
+    cx: &mut Context<OneAsrApp>,
+) -> Div {
     let order = [ModelId::QwenAlignUltra, ModelId::OmniAsrCtc300M];
-    let mut rows = div().w_full().flex().flex_col().gap(px(space::S2));
+    // 两个时间轴模型宽屏并排一行（与转写卡网格同一节奏），窄屏才堆叠。
+    let mut strips: Vec<AnyElement> = Vec::with_capacity(order.len());
     for id in order {
-        rows = rows.child(install_strip(app, id, true, ink, tip, cx));
+        strips.push(install_strip(app, id, true, ink, tip, cx));
     }
+    let rows = if width.is_wide() {
+        div()
+            .w_full()
+            .grid()
+            .grid_cols(2)
+            .gap(px(space::S3))
+            .children(strips)
+            .into_any_element()
+    } else {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(space::S2))
+            .children(strips)
+            .into_any_element()
+    };
     div()
         .flex()
         .flex_col()
