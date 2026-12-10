@@ -1554,7 +1554,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn models_wide_layout_centers_body_and_shows_the_status_strip(cx: &mut TestAppContext) {
+    fn models_wide_layout_fills_body_and_shows_the_status_strip(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
 
         let app = fresh_app(cx);
@@ -1585,8 +1585,8 @@ mod tests {
             );
             let body = window.find("models-body").bounds();
             assert!(
-                f32::from(body.size.width) <= crate::design::tokens::layout::SHELL_PAGE_MAX,
-                "模型页应有最大宽度"
+                f32::from(body.size.width) >= 1440.0,
+                "模型页应占满宽度（外壳不再限宽居中）"
             );
         })
         .expect("render wide models");
@@ -3469,6 +3469,47 @@ mod tests {
             );
         })
         .expect("measure queue list spine");
+    }
+
+    #[gpui_kit::test]
+    fn queue_header_aligns_with_body_at_extra_wide(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let media = dir.join("queue-wide.wav");
+        std::fs::write(&media, b"stub").ok();
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        // 全屏（1920）下标题行不能被 1440 限宽居中夹在中间：队列正文是全宽的，
+        // 标题左缘与卡片左缘、开始按钮右缘与正文右缘都必须对齐。
+        let handle = open_sized_window(cx, &app, 1920.0, 1080.0);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let title = window.find("page-title").bounds();
+            let card = window.find("queue-list-card").bounds();
+            assert!(
+                (f32::from(card.origin.x) - f32::from(title.origin.x)).abs() <= 1.0,
+                "全屏下标题应贴着正文左缘：card x={} title x={}",
+                card.origin.x,
+                title.origin.x
+            );
+            let start = window.find("start-all").bounds();
+            let start_right = f32::from(start.origin.x) + f32::from(start.size.width);
+            // 右缘对齐正文行右缘：窗口宽减去宽屏 gutter（S6=24）。
+            let expected_right = f32::from(window.viewport_size().width) - 24.0;
+            assert!(
+                (start_right - expected_right).abs() <= 1.0,
+                "全屏下开始按钮应贴着正文右缘：start_right={start_right} expected={expected_right}"
+            );
+        })
+        .expect("measure queue header at extra wide");
     }
 
     #[gpui_kit::test]

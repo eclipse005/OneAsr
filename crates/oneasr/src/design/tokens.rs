@@ -139,8 +139,6 @@ pub mod layout {
     pub const WIDE_MIN: f32 = 1280.0;
     pub const EXTRA_WIDE_MIN: f32 = 1800.0;
 
-    pub const SHELL_PAGE_MAX: f32 = 1440.0;
-
     pub const QUEUE_LIST_MIN_W: f32 = 520.0;
     pub const DETAIL_PANEL_W: f32 = 360.0;
     pub const DETAIL_PANEL_WIDE_W: f32 = 420.0;

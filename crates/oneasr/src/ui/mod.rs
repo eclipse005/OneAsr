@@ -116,8 +116,6 @@ pub(crate) fn page_scroll(
                 .child(
                     div()
                         .w_full()
-                        .max_w(px(layout::SHELL_PAGE_MAX))
-                        .self_center()
                         .pl(px(gutter))
                         .pr(px(right_gutter))
                         .pb(px(gutter))
@@ -264,12 +262,6 @@ impl Screen {
             Screen::Settings => "settings",
             Screen::Guide => "guide",
         }
-    }
-
-    pub fn page_max(self) -> f32 {
-        #[cfg(test)]
-        debug_assert!(Self::ALL.contains(&self));
-        layout::SHELL_PAGE_MAX
     }
 }
 
@@ -490,7 +482,6 @@ impl OneAsrApp {
     fn canvas(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = layout::Width::from_px(f32::from(window.viewport_size().width));
         let gutter = width.gutter();
-        let page_max = self.screen.page_max();
         div()
             .flex_1()
             .min_w_0()
@@ -501,7 +492,7 @@ impl OneAsrApp {
             .role(Role::Group)
             .aria_label(self.screen.nav_label())
             .accessibility_id("canvas")
-            .child(self.header(cx, gutter, page_max, width))
+            .child(self.header(cx, gutter, width))
             .child({
                 let content: AnyElement = match self.screen {
                     Screen::Queue => div()
@@ -523,37 +514,18 @@ impl OneAsrApp {
                     Screen::Guide => guide::render(self, window, cx),
                 };
 
-                let full_bleed = matches!(
-                    self.screen,
-                    Screen::Queue
-                        | Screen::Stats
-                        | Screen::Models
-                        | Screen::Settings
-                        | Screen::Guide
-                );
-                let content = if full_bleed {
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .child(content)
-                        .into_any_element()
-                } else {
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .max_w(px(page_max))
-                        .self_center()
-                        .px(px(gutter))
-                        .pb(px(gutter))
-                        .flex()
-                        .flex_col()
-                        .child(content)
-                        .into_any_element()
-                };
+                // 全页面统一全宽（外壳层不再限宽居中）：正文与标题行共用
+                // 同一条左右边距缝。阅读类页面需要限宽时在自己内部收窄内容列，
+                // 不再由外壳统一夹一层 1440 列——那会让宽窗口下每个页面
+                // 都出现「正文全宽、标题缩在中间」的错位。
+                let content = div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(content)
+                    .into_any_element();
 
                 div()
                     .flex_1()
@@ -579,7 +551,6 @@ impl OneAsrApp {
         &self,
         cx: &mut Context<Self>,
         gutter: f32,
-        page_max: f32,
         width: layout::Width,
     ) -> impl IntoElement {
         let ink = ink(cx);
@@ -663,10 +634,9 @@ impl OneAsrApp {
             )
             .child(left)
             .child(actions);
+        // 标题行全宽：与正文共用同一条左右边距缝。
         div()
             .w_full()
-            .max_w(px(page_max))
-            .self_center()
             .px(px(gutter))
             .child(row.id("page-title-row").test_support())
             .id("context-bar")

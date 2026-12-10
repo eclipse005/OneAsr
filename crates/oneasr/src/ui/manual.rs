@@ -357,14 +357,7 @@ pub fn render(
         .flex()
         .flex_col()
         .gap(px(space::S4))
-        .child(
-            div()
-                .w_full()
-                .max_w(px(layout::SHELL_PAGE_MAX))
-                .self_center()
-                .px(px(gutter))
-                .child(tabs),
-        )
+        .child(div().w_full().px(px(gutter)).child(tabs))
         .child(body)
         .into_any_element()
 }
