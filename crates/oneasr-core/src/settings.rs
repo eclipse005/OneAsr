@@ -60,6 +60,10 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_dirs: BTreeMap<String, PathBuf>,
 
+    /// 老配置缺字段时为空串哨兵：normalize 按本机实际装了哪个时间轴模型
+    /// 再决定（只装了 CTC 就选 CTC，见 decide_default_aligner），不是
+    /// 「没有时间轴模型」。全新 `Settings::default()` 则直接填默认对齐器。
+    /// 这两个来源故意不同，与 welcome_done 同类，有单测钉住。
     #[serde(default)]
     pub aligner_model: String,
 
@@ -165,6 +169,10 @@ pub struct Settings {
     #[serde(default)]
     pub vad_refine: bool,
 
+    /// 欢迎向导是否走过。两个来源故意不同：全新无文件走 `Default`
+    /// （false，向导要出现），老配置文件缺字段走 serde 默认（true，
+    /// 已经在用的人不该被拽回去看向导）。单测
+    /// `welcome_card_shows_only_on_fresh_installs` 钉住两条路径。
     #[serde(default = "default_welcome_done")]
     pub welcome_done: bool,
 
@@ -182,6 +190,10 @@ pub struct Settings {
 fn default_asr_model() -> String {
     // 新配置（以及老配置缺该字段）时的默认转写模型，与注册表同一出处。
     ModelId::default_asr().as_str().to_string()
+}
+
+fn default_aligner_model() -> String {
+    ModelId::default_aligner().as_str().to_string()
 }
 
 fn default_backend() -> String {
@@ -286,7 +298,7 @@ impl Default for Settings {
             asr_dirs: BTreeMap::new(),
             model_dirs: BTreeMap::new(),
 
-            aligner_model: ModelId::default_aligner().as_str().to_string(),
+            aligner_model: default_aligner_model(),
             aligner_model_dir: default_aligner_model_dir(),
             aligner_dirs: BTreeMap::new(),
             backend: default_backend(),
@@ -1383,6 +1395,24 @@ mod tests {
             Settings::default().selected_asr_id(),
             ModelId::CohereTranscribeNano
         );
+    }
+
+    #[test]
+    fn the_default_profile_is_cohere_nano_with_builtin_timing() {
+        let fresh = Settings::default();
+        let parsed: Settings = serde_json::from_str("{}").expect("empty config parses");
+        // ASR 两头同源（缺字段也落默认模型）；aligner_model 的空串是哨兵，
+        // 由 normalize 按在盘模型决定，不在此断言相等（见字段注释）。
+        assert_eq!(parsed.asr_model, fresh.asr_model);
+        assert_eq!(parsed.selected_asr_id(), ModelId::default_asr());
+        // 默认配置就是 Cohere Nano 那一套：自带时间轴（默认不加载外挂时间轴
+        // 模型）、分段走注册表自带的 180 秒而非全局 60 秒。
+        assert_eq!(
+            fresh.asr_timing_of(ModelId::default_asr()),
+            AsrTiming::Builtin
+        );
+        assert!(fresh.uses_native_timestamps());
+        assert_eq!(fresh.chunk_target_seconds_of(ModelId::default_asr()), 180);
     }
 
     #[test]
