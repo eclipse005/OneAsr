@@ -1672,8 +1672,8 @@ mod tests {
             .expect("render mid-slide");
         let progress = (mid.2 - mid.0) / (mid.1 - mid.0);
         assert!(
-            progress > 0.75 && progress < 0.99,
-            "60ms 处应走到 SPRING_SNAPPY 的 75%–99%，实际 {progress:.3}，位置 {mid:?}"
+            progress > 0.8 && progress < 1.25,
+            "60ms 处应在去往第三格的半路（约中点一格），实际 {progress:.3}，位置 {mid:?}"
         );
 
         executor.advance_clock(std::time::Duration::from_secs(1));

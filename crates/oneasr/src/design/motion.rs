@@ -21,11 +21,13 @@ pub const EASE_OUT: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);
 
 pub const EASE_IN: (f32, f32, f32, f32) = (0.32, 0.0, 0.67, 0.0);
 
-/// 官方 spring（gpui-base）版的 SNAPPY：与旧自研 SPRING_SNAPPY 同手感。
-/// ω=√520 → 周期≈275ms；阻尼比 ζ=36/(2√520)≈0.79。业务层只引这一个，
-/// 不许在 UI 里裸写 Duration/阻尼字面量（verify-motion 门禁）。
+/// 官方 spring（gpui-base）版的 SNAPPY：选中块类滑动指标专用手感。
+/// ω=√520 → 周期≈275ms；阻尼比 ζ=28/(2√520)≈0.62，约 9% 过冲——
+/// 滑过去再回弹半步才是弹簧感，ζ=0.79 的旧值基本看不出回弹，体感
+/// 和普通缓动无异。业务层只引这一个，不许在 UI 里裸写
+/// Duration/阻尼字面量（verify-motion 门禁）。
 const SPRING_STIFFNESS: f32 = 520.0;
-const SPRING_DAMPING_COEF: f32 = 36.0;
+const SPRING_DAMPING_COEF: f32 = 28.0;
 const SPRING_RESPONSE: Duration = Duration::from_millis(275);
 
 pub fn spring_snappy() -> gpui_kit::base::motion::Spring {
@@ -42,15 +44,15 @@ pub fn spring_pop_animation() -> gpui_kit::Animation {
     if reduce_motion() {
         return enter(DUR_POPOVER);
     }
-    gpui_kit::Animation::new(Duration::from_millis(300)).with_easing(spring_step_response)
+    gpui_kit::Animation::new(Duration::from_millis(400)).with_easing(spring_step_response)
 }
 
-/// 与 spring_snappy 同参数的单位阶跃响应（解析式）：x(0)=0，300ms 处
-/// 回到 1，中间带约 1.7% 过冲——浮层滑入时的轻微回弹就来自这里。
+/// 与 spring_snappy 同参数的单位阶跃响应（解析式）：x(0)=0，400ms 处
+/// 回到 1，中间带约 9% 过冲——浮层滑入时的轻微回弹就来自这里。
 fn spring_step_response(t: f32) -> f32 {
     let omega = SPRING_STIFFNESS.sqrt();
     let zeta = SPRING_DAMPING_COEF / (2.0 * omega);
-    let time = t.clamp(0.0, 1.0) * 0.300;
+    let time = t.clamp(0.0, 1.0) * 0.400;
     let wd = omega * (1.0 - zeta * zeta).sqrt();
     let envelope = (-zeta * omega * time).exp();
     1.0 - envelope * ((wd * time).cos() + (zeta * omega / wd) * (wd * time).sin())
@@ -567,7 +569,10 @@ mod tests {
         let peak = (1..=100)
             .map(|i| spring_step_response(i as f32 / 100.0))
             .fold(f32::MIN, f32::max);
-        assert!(peak > 1.005, "没有过冲，和普通 ease-out 无区别：{peak}");
+        assert!(
+            peak > 1.05,
+            "过冲太小，弹簧感会和普通 ease-out 无区别（ζ≈0.62 应约 1.09）：{peak}"
+        );
         // 前半段必须单调上升（回弹只发生在过冲之后）
         let mut prev = spring_step_response(0.0);
         for i in 1..=40 {

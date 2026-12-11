@@ -912,7 +912,7 @@ fn engine_chip(
             cx.listener(move |this, open: &bool, _, cx| this.set_engine_menu(role_key, *open, cx)),
         )
         .trigger(trigger)
-        .content(move |_, _, _| {
+        .content(move |_, window, cx| {
             div()
                 .id(ElementId::Name(
                     format!("engine-popover-panel-{role_key}").into(),
@@ -942,10 +942,43 @@ fn engine_chip(
                             .child(t(L::ENGINE_NO_READY)),
                     )
                 })
-                .children(panel_entries.iter().enumerate().map(|(ix, entry)| {
-                    let handler = panel_handlers[ix].clone();
-                    engine_row(role_key, entry, handler, &panel_ink)
-                }))
+                // 选中框在条目间滑动（官方 spring，保速重定向）；行高 26 + gap 1 = 步幅 27。
+                // 采样须留在浮层挂载期间，首帧直接落在选中行；无选中条目时不渲染。
+                .child({
+                    let checked_ix = panel_entries.iter().position(|entry| entry.checked);
+                    let indicator = checked_ix.map(|ix| {
+                        let pos = gpui_kit::base::motion::spring(
+                            format!("engine-popover-ind-{role_key}"),
+                            ix as f32,
+                            crate::design::motion::spring_snappy(),
+                            window,
+                            cx,
+                        );
+                        div()
+                            .id(ElementId::Name(
+                                format!("engine-popover-indicator-{role_key}").into(),
+                            ))
+                            .test_support()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top(px(pos * 27.0))
+                            .h(px(26.0))
+                            .rounded(px(radius::CONTROL))
+                            .bg(panel_ink.accent_soft)
+                            .into_any_element()
+                    });
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .when_some(indicator, |this, el| this.child(el))
+                        .children(panel_entries.iter().enumerate().map(|(ix, entry)| {
+                            let handler = panel_handlers[ix].clone();
+                            engine_row(role_key, entry, handler, &panel_ink)
+                        }))
+                })
                 .child(
                     div()
                         .h(px(1.0))
@@ -1014,11 +1047,8 @@ fn engine_row(
         .justify_between()
         .gap(px(6.0))
         .cursor_pointer()
-        .bg(if checked {
-            ink.accent_soft
-        } else {
-            gpui_kit::transparent_black()
-        })
+        // 选中底色归滑动指示框，行自身透明（hover 仍走 accent_soft）
+        .bg(gpui_kit::transparent_black())
         .hover(|style| style.bg(ink.accent_soft))
         .text_size(px(fs::META))
         .font_weight(FontWeight(if checked { 600.0 } else { 400.0 }))

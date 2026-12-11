@@ -43,7 +43,7 @@
 
 | token | 值（刚度, 阻尼, 质量） | 用途 |
 | --- | --- | --- |
-| `spring_snappy()` | 官方 Spring（response 275ms，阻尼比 0.79） | 分段控件选中块、侧栏魔法药丸、向导步骤胶囊：快而短 |
+| `spring_snappy()` | 官方 Spring（response 275ms，阻尼比 0.62，约 9% 过冲） | 分段控件选中块、侧栏魔法药丸、向导步骤胶囊、状态栏引擎浮层选中框：滑过去再回弹半步 |
 
 弹簧走 gpui-base 官方 `spring()`（策略由 `spring_snappy()` 给出），不再维护自研解析解：静止时零帧请求、打断保留速度、reduce-motion 由官方按 `cx` 接管。活跃状态灯的呼吸周期也留在 `motion.rs` 内部（`PULSE_PERIOD`），不进 `DUR_*` 表：它不是一次性的进场/退场，不适用 300 ms 上限。
 
