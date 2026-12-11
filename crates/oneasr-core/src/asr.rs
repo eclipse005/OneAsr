@@ -1579,6 +1579,7 @@ impl<'a> Pipeline<'a> {
         Ok(AsrOutput { transcripts })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn settle_chunk(
         &self,
         work: &mut WorkStore,
