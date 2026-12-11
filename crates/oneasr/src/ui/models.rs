@@ -485,7 +485,8 @@ fn model_select_card(
         // 选中态由网格上的滑动框表示，卡面本身不再瞬时变色。
         .border_color(if missing { ink.control } else { ink.border })
         .when(missing, |this| this.border_dashed())
-        .bg(if missing { ink.raised } else { ink.surface })
+        // 未下载只靠虚线框 + 状态字表达，底色与已就绪卡统一为 surface。
+        .bg(ink.surface)
         .hover(|style| style.bg(ink.hover))
         .role(Role::Button)
         .aria_label(crate::i18n::models_card_action(

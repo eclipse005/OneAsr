@@ -172,8 +172,9 @@ impl HotwordState {
             .collect();
         let mut added = 0usize;
         let mut duplicate = false;
+        // 输入框是单行：只按逗号（中英文）切分，不认换行。
         for word in raw
-            .split([',', '，', '\n'])
+            .split([',', '，'])
             .map(str::trim)
             .filter(|w| !w.is_empty())
         {
@@ -284,7 +285,10 @@ impl OneAsrApp {
             }
         });
         self.rename_sub = Some(sub);
-        self.hotword_rename = Some((id.to_owned(), state));
+        self.hotword_rename = Some((id.to_owned(), state.clone()));
+        // 点组名即原地编辑：焦点直接落进输入框，键入即可改名。
+        let handle = state.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
         cx.notify();
     }
 
@@ -483,12 +487,12 @@ mod tests {
 
     #[test]
     fn pasting_a_list_adds_all_words_and_skips_duplicates() {
-        let (merged, added, duplicate) = HotwordState::merge_hotwords("甲", "乙,丙，丁\n甲\n");
+        let (merged, added, duplicate) = HotwordState::merge_hotwords("甲", "乙,丙，丁,甲");
         assert_eq!(merged, "甲\n乙\n丙\n丁");
         assert_eq!(added, 3);
         assert!(duplicate, "重复词要被指出来");
 
-        let (same, added, duplicate) = HotwordState::merge_hotwords("甲", " , ，\n");
+        let (same, added, duplicate) = HotwordState::merge_hotwords("甲", " , ，");
         assert_eq!(same, "甲");
         assert_eq!(added, 0);
         assert!(!duplicate);

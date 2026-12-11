@@ -225,8 +225,8 @@ pub mod L {
     pub const HW_SAVE: Str = Str::new("保存", "Save");
     pub const HW_ADD_WORD: Str = Str::new("添加", "Add");
     pub const HW_ADD_WORD_PLACEHOLDER: Str = Str::new(
-        "输入热词，Enter 添加；可粘贴多个，用逗号或换行分隔",
-        "Type a word, Enter to add; paste several, comma or newline separated",
+        "输入热词，Enter 添加；可粘贴多个，用逗号分隔",
+        "Type a word, Enter to add; paste several, separated by commas",
     );
     pub const HW_WORD_ADDED: Str = Str::new("已加词（记得保存）", "Word added (save to apply)");
     pub const HW_WORD_DUPLICATE: Str =
@@ -820,8 +820,8 @@ pub mod L {
         "The star beside a group name marks the default that new tasks use.",
     );
     pub const M_F_HW_2: Str = Str::new(
-        "逗号或换行可批量粘贴；× 删单个词。",
-        "Paste comma or newline lists; × deletes one word.",
+        "用逗号批量粘贴；× 删单个词。",
+        "Paste comma-separated lists; × deletes one word.",
     );
     pub const M_F_HW_3: Str = Str::new(
         "保存才写盘；未保存会阻止退出。",

@@ -3,15 +3,14 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
-use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
 use crate::app::{DownloadTarget, OneAsrApp, hotword_group_is_default};
-use crate::design::ink;
 use crate::design::tokens::{fs, layout, radius, size, space};
+use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
@@ -277,15 +276,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex()
         .items_center()
         .gap(px(space::S2))
-        .child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .text_size(px(fs::CARD_TITLE))
-                .font_weight(FontWeight(600.0))
-                .text_color(ink.fg)
-                .child(name.clone()),
-        )
+        .child(group_name_editor(app, &group_id, &name, &ink, cx))
         .child(
             div()
                 .flex_shrink_0()
@@ -295,7 +286,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .child(count.to_string()),
         )
         .child(default_star(&group_id, is_default, cx))
-        .child(rename_popover(app, &group_id, &name, cx))
         .child(
             btn::ghost(ElementId::Name(
                 format!("hw-delete-group-{group_id}").into(),
@@ -711,83 +701,76 @@ fn word_entry(
         .into_any_element()
 }
 
-type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-
-fn rename_popover(app: &OneAsrApp, id: &str, name: &str, cx: &mut Context<OneAsrApp>) -> Popover {
-    let input = app
-        .hotword_rename
-        .as_ref()
-        .filter(|(group_id, _)| group_id == id)
-        .map(|(_, state)| state.clone());
-    let open = input.is_some();
-    let can_delete = app.hotword_store().groups.len() > 1;
-    let id_open = id.to_owned();
-    let on_open = cx.listener(move |this, open: &bool, window, cx| {
-        if *open {
-            this.begin_rename_hotword_group(&id_open, window, cx);
-        } else {
-            this.commit_rename_hotword_group(cx);
-        }
-    });
-    let id_delete = id.to_owned();
-    let delete: ClickHandler =
-        std::rc::Rc::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            cx.stop_propagation();
-            this.request_remove_hotword_group_of(&id_delete, window, cx);
-        }));
-    let escape = std::rc::Rc::new(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-        if ev.keystroke.key.eq_ignore_ascii_case("escape") {
-            this.cancel_rename_hotword_group(cx);
-        }
-    }));
-    let tip = i18n::hotword_rename_tip(name);
-    let trigger = btn::ghost(ElementId::Name(format!("hw-rename-trigger-{id}").into()))
-        .small()
-        .icon(IconName::PenLine)
-        .accessibility_label(tip.clone())
-        .tooltip(tip)
-        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()));
-    let pop_in_id = ElementId::Name(format!("hw-rename-pop-in-{id}").into());
-    Popover::new(ElementId::Name(format!("hw-rename-popover-{id}").into()))
-        .open(open)
-        .on_open_change(move |open, window, cx| on_open(open, window, cx))
-        .trigger(trigger)
-        .content(move |_, _, _cx| {
-            let Some(input) = input.as_ref() else {
-                return div().into_any_element();
-            };
-            let mut body = div()
-                .w(px(280.0))
-                .p(px(space::S3))
-                .flex()
-                .flex_col()
-                .gap(px(space::S2))
-                .on_key_down({
-                    let escape = escape.clone();
-                    move |ev: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                        escape(ev, window, cx)
-                    }
-                })
-                .child(Input::new(input).h(px(size::CONTROL_FIELD)));
-            if can_delete {
-                let delete = delete.clone();
-                body = body.child(
-                    div().flex().justify_end().child(
-                        btn::danger("hw-delete-group")
-                            .small()
-                            .icon(IconName::Trash)
-                            .label(t(L::HW_DELETE_GROUP))
-                            .tooltip(t(L::HW_DELETE_GROUP_TIP))
-                            .on_click(move |e, w, cx| delete(e, w, cx)),
-                    ),
-                );
-            }
-            // 受控 open 下官方外观动画看不见，补弹簧滑入（向下展开：自上方 10px 处滑入）。
-            body.with_animation(
-                pop_in_id.clone(),
-                crate::design::motion::spring_pop_animation(),
-                |this, p| this.opacity(p.clamp(0.0, 1.0)).top(px(-(1.0 - p) * 10.0)),
+/// 组名编辑：平时是标题文字，点击原地变输入框（Enter/失焦提交，Esc 取消）。
+/// 不再有独立编辑按钮和浮层；删组只走标题栏右侧的删除按钮（带确认）。
+fn group_name_editor(
+    app: &OneAsrApp,
+    group_id: &str,
+    name: &str,
+    ink: &Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    if let Some((_, state)) = app.hotword_rename.as_ref().filter(|(id, _)| id == group_id) {
+        let state = state.clone();
+        return div()
+            .flex_1()
+            .min_w_0()
+            .h(px(size::CONTROL_FIELD))
+            .px(px(space::S3))
+            .flex()
+            .items_center()
+            .rounded(px(radius::CONTROL))
+            .border_1()
+            .border_color(ink.accent)
+            .bg(ink.raised)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                    this.cancel_rename_hotword_group(cx);
+                }
+            }))
+            .child(
+                Input::new(&state)
+                    .appearance(false)
+                    .focus_bordered(false)
+                    .w_full()
+                    .h(px(size::CONTROL_FIELD_INNER)),
             )
-            .into_any_element()
+            .into_any_element();
+    }
+    let tip = i18n::hotword_rename_tip(name);
+    let id_click = group_id.to_owned();
+    div()
+        .id(ElementId::Name(
+            format!("hotword-group-name-{group_id}").into(),
+        ))
+        .test_support()
+        .flex_1()
+        .min_w_0()
+        .px(px(space::S2))
+        .py(px(2.0))
+        .flex()
+        .items_center()
+        .rounded(px(radius::CONTROL))
+        .cursor_pointer()
+        .role(Role::Button)
+        .aria_label(tip.clone())
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
         })
+        .hover(|s| s.bg(ink.hover))
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.begin_rename_hotword_group(&id_click, window, cx);
+        }))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(fs::CARD_TITLE))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.fg)
+                .child(name.to_owned()),
+        )
+        .into_any_element()
 }

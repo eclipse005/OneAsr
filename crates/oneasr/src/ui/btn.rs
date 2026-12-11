@@ -12,7 +12,3 @@ pub(crate) fn secondary(id: impl Into<ElementId>) -> Button {
 pub(crate) fn ghost(id: impl Into<ElementId>) -> Button {
     Button::new(id).ghost()
 }
-
-pub(crate) fn danger(id: impl Into<ElementId>) -> Button {
-    Button::new(id).danger()
-}
