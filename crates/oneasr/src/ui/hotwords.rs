@@ -711,6 +711,7 @@ fn rename_popover(app: &OneAsrApp, id: &str, name: &str, cx: &mut Context<OneAsr
         .accessibility_label(tip.clone())
         .tooltip(tip)
         .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()));
+    let pop_in_id = ElementId::Name(format!("hw-rename-pop-in-{id}").into());
     Popover::new(ElementId::Name(format!("hw-rename-popover-{id}").into()))
         .open(open)
         .on_open_change(move |open, window, cx| on_open(open, window, cx))
@@ -745,6 +746,12 @@ fn rename_popover(app: &OneAsrApp, id: &str, name: &str, cx: &mut Context<OneAsr
                     ),
                 );
             }
-            body.into_any_element()
+            // 受控 open 下官方外观动画看不见，补弹簧滑入（向下展开：自上方 10px 处滑入）。
+            body.with_animation(
+                pop_in_id.clone(),
+                crate::design::motion::spring_pop_animation(),
+                |this, p| this.opacity(p.clamp(0.0, 1.0)).top(px(-(1.0 - p) * 10.0)),
+            )
+            .into_any_element()
         })
 }

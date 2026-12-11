@@ -6,8 +6,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
+use crate::design::motion as design_motion;
 use crate::design::tokens::{fs, layout, radius, size, space};
-use crate::design::{Ink, ink, motion};
+use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 
 pub mod btn;
@@ -20,6 +21,7 @@ pub mod hotwords;
 pub(crate) mod lang_picker;
 pub mod manual;
 pub mod models;
+pub(crate) mod motion;
 pub mod queue;
 pub(crate) mod score_tip;
 pub(crate) mod scores;
@@ -268,41 +270,8 @@ pub fn init(cx: &mut App) {
     crate::design::theme::init(cx);
 }
 
-impl OneAsrApp {
-    fn update_progress_tween(&mut self, window: &Window, cx: &App) {
-        use crate::design::motion::Tween;
-        let current_task = self.running_task_id().map(str::to_owned);
-        if current_task != self.progress_task_id {
-            self.progress_tween = None;
-            self.progress_target = None;
-            self.progress_task_id = current_task;
-        }
-        let target = self.progress_fraction();
-        if target != self.progress_target {
-            let now = cx.background_executor().now();
-            if let Some(tween) = self.progress_tween.as_mut() {
-                if let Some(target) = target {
-                    tween.retarget(target, now);
-                } else {
-                    self.progress_tween = None;
-                }
-            } else if let Some(target) = target {
-                self.progress_tween = Some(Tween::new(target, now));
-            }
-            self.progress_target = target;
-        }
-        let now = cx.background_executor().now();
-        if let Some(tween) = self.progress_tween.as_ref()
-            && tween.is_running(now)
-        {
-            window.request_animation_frame();
-        }
-    }
-}
-
 impl Render for OneAsrApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.update_progress_tween(window, cx);
         let ink = ink(cx);
 
         if self.setup.is_some() {
@@ -534,7 +503,7 @@ impl OneAsrApp {
                     .flex_col()
                     .with_animation(
                         ElementId::Name(format!("screen-enter-{}", self.screen.nav_id()).into()),
-                        motion::enter(motion::DUR_MICRO),
+                        design_motion::enter(design_motion::DUR_MICRO),
                         |this, p| {
                             this.opacity(0.65 + 0.35 * p)
                                 .relative()

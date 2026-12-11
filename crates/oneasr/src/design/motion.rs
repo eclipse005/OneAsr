@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::App;
 
@@ -18,8 +18,6 @@ pub const DELAY_HOVER_OPEN: Duration = Duration::from_millis(400);
 pub const DELAY_HOVER_CLOSE: Duration = Duration::from_millis(100);
 
 pub const EASE_OUT: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);
-
-pub const EASE_IN: (f32, f32, f32, f32) = (0.32, 0.0, 0.67, 0.0);
 
 /// 官方 spring（gpui-base）版的 SNAPPY：选中块类滑动指标专用手感。
 /// ω=√520 → 周期≈275ms；阻尼比 ζ=28/(2√520)≈0.62，约 9% 过冲——
@@ -126,126 +124,8 @@ pub fn pulse() -> gpui_kit::Animation {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct Tween {
-    from: f32,
-    to: f32,
-    start: Instant,
-    dur: Duration,
-}
-
-impl Tween {
-    pub fn new(value: f32, now: Instant) -> Self {
-        Self::with_duration(value, now, DUR_LAYER)
-    }
-
-    pub fn with_duration(value: f32, now: Instant, dur: Duration) -> Self {
-        Self {
-            from: value,
-            to: value,
-            start: now,
-            dur,
-        }
-    }
-
-    pub fn retarget(&mut self, to: f32, now: Instant) {
-        let from = self.value(now);
-        self.from = from;
-        self.to = to;
-        self.start = now;
-    }
-
-    pub fn value(&self, now: Instant) -> f32 {
-        let dur = self.effective_duration();
-        if dur.is_zero() {
-            return self.to;
-        }
-        let elapsed = now.saturating_duration_since(self.start);
-        let t = elapsed.as_secs_f32() / dur.as_secs_f32();
-        self.from + (self.to - self.from) * bezier(EASE_OUT, t.clamp(0.0, 1.0))
-    }
-
-    pub fn is_running(&self, now: Instant) -> bool {
-        let dur = self.effective_duration();
-        !dur.is_zero() && now.saturating_duration_since(self.start) < dur
-    }
-
-    fn effective_duration(&self) -> Duration {
-        effective_duration(self.dur, reduce_motion())
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct Presence<T> {
-    current: Option<T>,
-    exiting: Option<(T, Instant)>,
-    hold: Duration,
-}
-
-impl<T: Clone> Default for Presence<T> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<T: Clone> Presence<T> {
-    pub fn new() -> Self {
-        Self {
-            current: None,
-            exiting: None,
-            hold: Duration::ZERO,
-        }
-    }
-
-    pub fn update(&mut self, next: Option<T>, now: Instant, hold: Duration) {
-        self.hold = hold;
-        if hold.is_zero() {
-            self.exiting = None;
-        }
-        match next {
-            Some(value) => {
-                self.current = Some(value);
-                self.exiting = None;
-            }
-            None => {
-                if self.exiting.is_none()
-                    && let Some(value) = self.current.take()
-                    && !self.hold.is_zero()
-                {
-                    self.exiting = Some((value, now));
-                }
-            }
-        }
-    }
-
-    pub fn visible(&self, now: Instant) -> Option<&T> {
-        if let Some(value) = self.current.as_ref() {
-            return Some(value);
-        }
-        let (value, at) = self.exiting.as_ref()?;
-        (now.saturating_duration_since(*at) < self.hold).then_some(value)
-    }
-
-    pub fn opacity(&self, now: Instant) -> f32 {
-        if self.current.is_some() {
-            return 1.0;
-        }
-        let Some((_, at)) = self.exiting.as_ref() else {
-            return 0.0;
-        };
-        if self.hold.is_zero() {
-            return 0.0;
-        }
-        let t = now.saturating_duration_since(*at).as_secs_f32() / self.hold.as_secs_f32();
-        1.0 - bezier(EASE_IN, t.clamp(0.0, 1.0))
-    }
-
-    pub fn is_exiting(&self, now: Instant) -> bool {
-        self.exiting
-            .as_ref()
-            .is_some_and(|(_, at)| now.saturating_duration_since(*at) < self.hold)
-    }
-}
+// 进度补间已迁 gpui-base `transition()`（见 app::displayed_fraction）：
+// 打断从当前采样值续算、反向按剩余距离缩短，不再自维护解析式补间。
 
 pub fn exit_hold() -> Duration {
     effective_duration(DUR_EXIT, reduce_motion())
@@ -369,65 +249,6 @@ mod tests {
     }
 
     #[test]
-    fn tween_is_monotonic_and_can_be_retargeted_midflight() {
-        let _guard = motion_test_guard();
-        force_reduce_motion(false);
-        let start = Instant::now();
-        let mut tween = Tween::new(0.0, start);
-        tween.retarget(1.0, start);
-        let mut previous = tween.value(start);
-        for i in 1..=10 {
-            let now = start + DUR_LAYER * i / 10;
-            let value = tween.value(now);
-            assert!(value >= previous, "补间不能回退：{previous} → {value}");
-            if i == 3 {
-                assert!(
-                    value > 0.55,
-                    "补间必须走 motion::EASE_OUT，实际 t=0.3 时仅 {value}"
-                );
-            }
-            previous = value;
-        }
-        assert!((tween.value(start + DUR_LAYER) - 1.0).abs() < 1e-3);
-        assert!(!tween.is_running(start + DUR_LAYER));
-
-        let halfway = start + DUR_LAYER / 2;
-        let mut tween = Tween::new(0.0, start);
-        tween.retarget(1.0, start);
-        let sampled = tween.value(halfway);
-        tween.retarget(0.6, halfway);
-        assert!((tween.value(halfway) - sampled).abs() < 1e-4);
-        assert!((tween.value(halfway + DUR_LAYER) - 0.6).abs() < 1e-3);
-    }
-
-    #[test]
-    fn tween_takes_its_duration_from_the_caller() {
-        let _guard = motion_test_guard();
-        force_reduce_motion(false);
-        let start = Instant::now();
-        let mut tween = Tween::with_duration(0.0, start, DUR_POPOVER);
-        tween.retarget(2.0, start);
-        assert!(tween.value(start + DUR_POPOVER / 2) < 2.0);
-        assert!((tween.value(start + DUR_POPOVER) - 2.0).abs() < 1e-3);
-        assert!(tween.is_running(start + DUR_POPOVER / 2));
-        assert!(!tween.is_running(start + DUR_POPOVER));
-    }
-
-    #[test]
-    fn zero_duration_tween_jumps_to_the_target() {
-        let start = Instant::now();
-        let mut tween = Tween {
-            from: 0.0,
-            to: 0.0,
-            start,
-            dur: Duration::ZERO,
-        };
-        tween.retarget(3.0, start);
-        assert_eq!(tween.value(start), 3.0, "0 时长必须直接落在终值");
-        assert!(!tween.is_running(start));
-    }
-
-    #[test]
     fn reduced_motion_collapses_durations() {
         assert_eq!(effective_duration(DUR_LAYER, true), Duration::ZERO);
         assert_eq!(effective_duration(DUR_LAYER, false), DUR_LAYER);
@@ -442,17 +263,12 @@ mod tests {
     fn reduce_motion_switch_makes_entering_instant() {
         let _guard = motion_test_guard();
         force_reduce_motion(true);
-        let start = Instant::now();
         let animation = enter(DUR_MICRO);
         assert_eq!(
             animation.duration,
             Duration::from_millis(1),
             "关掉动效后进场必须压到 1 ms（不是 0，gpui 拿时长做除数）"
         );
-        let mut tween = Tween::with_duration(0.0, start, DUR_POPOVER);
-        tween.retarget(1.0, start);
-        assert_eq!(tween.value(start), 1.0, "关掉动效后补间不再插值");
-        assert!(!tween.is_running(start));
         assert_eq!(
             enter_after(DUR_POPOVER, STAGGER_STATS * 4).duration,
             Duration::from_millis(1)
@@ -480,55 +296,6 @@ mod tests {
     }
 
     #[test]
-    fn presence_keeps_the_last_value_then_fades_out() {
-        let start = Instant::now();
-        let mut presence: Presence<&'static str> = Presence::new();
-        presence.update(Some("done"), start, DUR_EXIT);
-        assert_eq!(presence.visible(start), Some(&"done"));
-        assert_eq!(presence.opacity(start), 1.0);
-        assert!(!presence.is_exiting(start));
-
-        presence.update(None, start, DUR_EXIT);
-        assert_eq!(presence.visible(start), Some(&"done"));
-        assert!(presence.is_exiting(start));
-        assert!((presence.opacity(start) - 1.0).abs() < 1e-3);
-        let mid = start + DUR_EXIT / 2;
-        let mid_opacity = presence.opacity(mid);
-        assert!(
-            (0.0..0.9).contains(&mid_opacity),
-            "退场中段透明度应当明显下降，实际 {mid_opacity}"
-        );
-        assert!(presence.opacity(mid) <= presence.opacity(start));
-
-        let end = start + DUR_EXIT;
-        assert_eq!(presence.visible(end), None);
-        assert!(!presence.is_exiting(end));
-        assert_eq!(presence.opacity(end), 0.0);
-    }
-
-    #[test]
-    fn presence_swaps_without_a_gap_when_a_new_value_arrives() {
-        let start = Instant::now();
-        let mut presence: Presence<u8> = Presence::new();
-        presence.update(Some(1), start, DUR_EXIT);
-        presence.update(None, start, DUR_EXIT);
-        presence.update(Some(2), start + DUR_EXIT / 2, DUR_EXIT);
-        assert_eq!(presence.visible(start + DUR_EXIT / 2), Some(&2));
-        assert_eq!(presence.opacity(start + DUR_EXIT / 2), 1.0);
-    }
-
-    #[test]
-    fn presence_holds_nothing_when_motion_is_off() {
-        let start = Instant::now();
-        let mut presence: Presence<&'static str> = Presence::new();
-        presence.update(Some("done"), start, DUR_EXIT);
-        presence.update(None, start, Duration::ZERO);
-        assert_eq!(presence.visible(start), None, "关掉动效时不该留旧值");
-        assert!(!presence.is_exiting(start));
-        assert_eq!(presence.opacity(start), 0.0);
-    }
-
-    #[test]
     fn fraction_percent_maps_fraction_to_gpui_kit_scale() {
         assert_eq!(fraction_percent(0.0), 0.0);
         assert_eq!(fraction_percent(0.4), 40.0);
@@ -545,15 +312,6 @@ mod tests {
         for i in 1..=100 {
             let v = bezier(p, i as f32 / 100.0);
             assert!(v >= prev - 1e-3, "在 t={} 处回退", i as f32 / 100.0);
-            prev = v;
-        }
-
-        assert!(bezier(EASE_IN, 0.0).abs() < 1e-3);
-        assert!((bezier(EASE_IN, 1.0) - 1.0).abs() < 1e-3);
-        let mut prev = 1.0 - bezier(EASE_IN, 0.0);
-        for i in 1..=100 {
-            let v = 1.0 - bezier(EASE_IN, i as f32 / 100.0);
-            assert!(v <= prev + 1e-3, "退场在 t={} 处回弹", i as f32 / 100.0);
             prev = v;
         }
     }

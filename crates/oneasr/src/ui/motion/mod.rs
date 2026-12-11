@@ -1,0 +1,12 @@
+//! UI 动效组件：只组合官方原语（Base `spring`/`transition`、GPUI
+//! `AnimationExt`）并把位姿/数值采样转成样式，参数令牌统一在
+//! `crate::design::motion`（验证门禁 `verify-motion.py` 守裸字面量）。
+//!
+//! - `rolling`：逐位滚动数字（剩余时间等会跳变的数值）。
+//! - `indicator`：等高行之间的滑动选中框（引擎浮层条目等）。
+//!
+//! 分段控件、侧栏药丸、向导胶囊的指示物各自带几何测量逻辑（格子实测、
+//! 行高记录），不走这里的等高 helper，各自在原处采样官方 `spring()`。
+
+pub(crate) mod indicator;
+pub(crate) mod rolling;

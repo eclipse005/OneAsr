@@ -365,30 +365,49 @@ pub fn status_bar(
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
     let ink = ink(cx);
-    let now = cx.background_executor().now();
     let compact = matches!(
         layout::Width::from_px(f32::from(window.viewport_size().width)),
         layout::Width::Compact
     );
-    let bar = StatusBar::new().left(engines(app, &ink, compact, cx));
+    let bar = StatusBar::new().left(engines(app, &ink, compact, window, cx));
 
-    let presence = window.use_keyed_state(ElementId::Name("status-presence".into()), cx, |_, _| {
-        crate::design::motion::Presence::<StatusMessage>::new()
-    });
+    let last_message =
+        window.use_keyed_state(ElementId::Name("status-presence".into()), cx, |_, _| {
+            StatusLastMessage {
+                last: Rc::new(RefCell::new(None)),
+            }
+        });
 
     if let Some((current, total)) = app.batch_progress() {
-        presence.update(cx, |presence, _| {
-            presence.update(None, now, std::time::Duration::ZERO)
-        });
+        // 批量运行时提示位让给进度：Presence 按逻辑关采样，退场在批量期间播完。
+        let _ = gpui_kit::base::motion::Presence::new("status-presence", false)
+            .transition(
+                gpui_kit::base::motion::Transition::new(motion::exit_hold())
+                    .easing(gpui_kit::base::motion::Easing::EaseIn),
+            )
+            .sample(window, cx);
         let running = crate::i18n::status_running(current, total);
-        let fraction = app.displayed_fraction(cx).map(|part| {
+        let fraction = app.displayed_fraction(window, cx).map(|part| {
             let completed = current.saturating_sub(1);
             let safe_total = total.max(1) as f32;
             ((completed as f32 + part) / safe_total).clamp(0.0, 1.0)
         });
-        let text = match app.remaining_estimate() {
-            Some(remaining) => format!("{running} · {}", crate::i18n::remaining(remaining)),
-            None => running.clone(),
+        let text: AnyElement = match app.remaining_estimate() {
+            Some(remaining) => {
+                let remaining_text = crate::i18n::remaining(remaining);
+                div()
+                    .flex()
+                    .items_center()
+                    .child(format!("{running} · "))
+                    .child(crate::ui::motion::rolling::rolling_digits(
+                        "status-remaining",
+                        &remaining_text,
+                        window,
+                        cx,
+                    ))
+                    .into_any_element()
+            }
+            None => div().child(running.clone()).into_any_element(),
         };
         let mut progress = Progress::new("status-run-progress")
             .w(px(96.))
@@ -463,20 +482,24 @@ pub fn status_bar(
         })
     };
 
-    presence.update(cx, |presence, _| {
-        presence.update(message, now, motion::exit_hold())
-    });
-    let (shown, exiting, opacity) = {
-        let presence = presence.read(cx);
-        (
-            presence.visible(now).cloned(),
-            presence.is_exiting(now),
-            presence.opacity(now),
+    // 官方 Presence：逻辑开合决定采样目标，退场期间保持挂载播完。
+    let sample = gpui_kit::base::motion::Presence::new("status-presence", message.is_some())
+        .transition(
+            gpui_kit::base::motion::Transition::new(motion::exit_hold())
+                .easing(gpui_kit::base::motion::Easing::EaseIn),
         )
-    };
-    if exiting {
-        window.request_animation_frame();
+        .sample(window, cx);
+    let last = last_message.read(cx).last.clone();
+    if let Some(current) = &message {
+        *last.borrow_mut() = Some(current.clone());
     }
+    let shown = match (&message, sample.should_render()) {
+        (Some(message), _) => Some(message.clone()),
+        (None, true) => last.borrow().clone(),
+        (None, false) => None,
+    };
+    let exiting = message.is_none() && sample.should_render();
+    let opacity = sample.progress;
 
     let text = match &shown {
         Some(message) => message.text.clone(),
@@ -642,6 +665,11 @@ struct StatusMessage {
     anim: String,
 }
 
+/// 官方 Presence 只管进度不存内容：退场期间要继续渲染的最后一帧消息存这里。
+struct StatusLastMessage {
+    last: Rc<RefCell<Option<StatusMessage>>>,
+}
+
 fn status_message_row(
     message: &StatusMessage,
     exiting: bool,
@@ -711,6 +739,7 @@ pub(crate) fn engines(
     app: &OneAsrApp,
     ink: &Ink,
     compact: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     let (asr, _) = app.engine_status();
@@ -734,6 +763,7 @@ pub(crate) fn engines(
             compact,
             app,
             ink,
+            window,
             cx,
         ))
 }
@@ -789,6 +819,7 @@ fn engine_chip(
     compact: bool,
     app: &OneAsrApp,
     ink: &Ink,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
     let (dot, tail) = if let Some(skipped) = status.skipped.as_deref() {
@@ -902,12 +933,25 @@ fn engine_chip(
     let panel_entries = entries.clone();
     let panel_handlers = handlers.clone();
 
+    // 退场：逻辑关后保持挂载淡出（官方 Presence），播完才卸载。
+    let exit_sample = gpui_kit::base::motion::Presence::new(
+        format!("engine-popover-presence-{role_key}"),
+        is_open,
+    )
+    .transition(
+        gpui_kit::base::motion::Transition::new(crate::design::motion::exit_hold())
+            .easing(gpui_kit::base::motion::Easing::EaseIn),
+    )
+    .sample(window, cx);
+    let effective_open = is_open || exit_sample.should_render();
+    let exit_progress = exit_sample.progress;
+
     Popover::new(ElementId::Name(format!("engine-popover-{role_key}").into()))
         // 状态栏贴在窗口底边：浮层必须向上展开。TopLeft 会向下弹出
         // 直接溢出窗口（之前就是这个锚点，一直向下延伸出界）。
         .anchor(Anchor::BottomLeft)
         .offset(px(space::S2))
-        .open(is_open)
+        .open(effective_open)
         .on_open_change(
             cx.listener(move |this, open: &bool, _, cx| this.set_engine_menu(role_key, *open, cx)),
         )
@@ -943,31 +987,17 @@ fn engine_chip(
                     )
                 })
                 // 选中框在条目间滑动（官方 spring，保速重定向）；行高 26 + gap 1 = 步幅 27。
-                // 采样须留在浮层挂载期间，首帧直接落在选中行；无选中条目时不渲染。
                 .child({
                     let checked_ix = panel_entries.iter().position(|entry| entry.checked);
-                    let indicator = checked_ix.map(|ix| {
-                        let pos = gpui_kit::base::motion::spring(
-                            format!("engine-popover-ind-{role_key}"),
-                            ix as f32,
-                            crate::design::motion::spring_snappy(),
-                            window,
-                            cx,
-                        );
-                        div()
-                            .id(ElementId::Name(
-                                format!("engine-popover-indicator-{role_key}").into(),
-                            ))
-                            .test_support()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .top(px(pos * 27.0))
-                            .h(px(26.0))
-                            .rounded(px(radius::CONTROL))
-                            .bg(panel_ink.accent_soft)
-                            .into_any_element()
-                    });
+                    let indicator = crate::ui::motion::indicator::sliding_box(
+                        &format!("engine-popover-{role_key}"),
+                        checked_ix,
+                        26.0,
+                        27.0,
+                        panel_ink.accent_soft,
+                        window,
+                        cx,
+                    );
                     div()
                         .relative()
                         .flex()
@@ -1019,8 +1049,8 @@ fn engine_chip(
                 .with_animation(
                     ElementId::Name(format!("engine-popover-in-{role_key}").into()),
                     crate::design::motion::spring_pop_animation(),
-                    |this, p| {
-                        this.opacity(p.clamp(0.0, 1.0))
+                    move |this, p| {
+                        this.opacity((p * exit_progress).clamp(0.0, 1.0))
                             .relative()
                             .top(px((1.0 - p) * 10.0))
                     },

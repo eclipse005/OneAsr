@@ -1459,3 +1459,22 @@ fn vad_refine_single_chunk_with_leading_silence_native_words_are_sliced_too() {
         "原生首词应落在块起点+0.2s: {body}"
     );
 }
+
+#[test]
+fn aligning_progress_reports_completed_segments_only() {
+    // 对齐进度只能报已完成数：段还没算完不能先报满，否则剩余时间会被
+    // 外推成 0（「还没算就说剩余不到 1 分钟」）。单段时旧发射点为 (1, 1)。
+    let run = Run::new("align_reports_completed_only", false);
+    let provider = FakeProvider::new("你好世界。", tokens());
+    let (stages, result) = run.run(&provider);
+    result.expect("pipeline should succeed");
+    let aligning: Vec<(usize, usize)> = stages
+        .iter()
+        .filter(|s| s.stage == oneasr_core::AsrStage::Aligning)
+        .filter_map(|s| s.chunk)
+        .collect();
+    assert!(!aligning.is_empty(), "应有对齐进度事件");
+    for (done, total) in &aligning {
+        assert!(done < total, "对齐进度不能在段完成前先报满：{aligning:?}");
+    }
+}

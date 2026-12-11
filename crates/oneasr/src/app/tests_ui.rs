@@ -3259,6 +3259,9 @@ mod tests {
 
         assert_eq!(show(cx).as_deref(), Some("已保存"));
 
+        // 先让进场播完再清：官方 Presence 按剩余距离算退场，同一帧内清掉
+        // 没有可退的距离，会直接判 absent（进场还没可见时消失是合理的）。
+        executor.advance_clock(crate::design::motion::DUR_EXIT * 2);
         cx.update(|cx| {
             app.update(cx, |app, _| app.notice = None);
         });

@@ -34,8 +34,7 @@
 
 | token | 值 | 用途 |
 | --- | --- | --- |
-| `EASE_OUT` | `cubic-bezier(0.23, 1, 0.32, 1)` | `motion::enter`、`motion::enter_after` 与 `Tween` 的唯一曲线 |
-| `EASE_IN` | `cubic-bezier(0.32, 0, 0.67, 0)` | `Presence` 的退场：画的是 `1 - bezier(EASE_IN, t)`，从满到空 |
+| `EASE_OUT` | `cubic-bezier(0.23, 1, 0.32, 1)` | `motion::enter`、`motion::enter_after` 的唯一曲线（退场曲线走官方 `Easing::EaseIn`） |
 
 进场用 ease-out（先快后慢，像"落地"），退场用 ease-in（先慢后快，读完最后一眼才消失）。
 

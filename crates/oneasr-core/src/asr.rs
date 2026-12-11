@@ -1930,9 +1930,11 @@ impl<'a> Pipeline<'a> {
                 }));
                 continue;
             }
+            // 报已完成数（段开始约等于 i）：段还在算时不能让比例先到 100%，
+            // 否则剩余时间会被外推成 0。和转写「做完一块才报」同一语义。
             self.emit(StageUpdate::with_chunk(
                 AsrStage::Aligning,
-                i + 1,
+                i,
                 asr.transcripts.len(),
             ));
 

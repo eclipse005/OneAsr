@@ -63,7 +63,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .child(
             v_virtual_list(cx.entity(), "queue-list", item_sizes, {
                 let selected_start = selected_start.clone();
-                move |app, range, _window, cx| {
+                move |app, range, window, cx| {
                     let mut rows = Vec::with_capacity(range.len());
                     for ix in range {
                         if let Some(task) = app.tasks().get(ix) {
@@ -73,7 +73,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                                 }
                                 _ => StartAction::resolve(app, task),
                             };
-                            rows.push(row(app, task, start, compact, cx).into_any_element());
+                            rows.push(
+                                row(app, task, start, compact, window, cx).into_any_element(),
+                            );
                         }
                     }
                     rows
@@ -177,7 +179,14 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .overflow_hidden()
                     .bg(ink.surface),
             )
-            .child(detail_panel(app, &ink, selected_start.as_ref(), width, cx))
+            .child(detail_panel(
+                app,
+                &ink,
+                selected_start.as_ref(),
+                width,
+                window,
+                cx,
+            ))
             .with_animation(
                 ElementId::Name("queue-list-in".into()),
                 motion::enter(motion::DUR_MICRO),
@@ -193,7 +202,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex()
         .flex_col()
         .child(list_column);
-    if let Some(strip) = narrow_detail_strip(app, &ink, selected_start.as_ref(), cx) {
+    if let Some(strip) = narrow_detail_strip(app, &ink, selected_start.as_ref(), window, cx) {
         column = column.child(strip);
     }
     column
@@ -209,6 +218,7 @@ fn narrow_detail_strip(
     app: &OneAsrApp,
     ink: &Ink,
     start: Option<&StartAction>,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Option<AnyElement> {
     app.selected_task()?;
@@ -229,6 +239,7 @@ fn narrow_detail_strip(
                 start,
                 "queue-detail-strip-body",
                 true,
+                window,
                 cx,
             ))
             .with_animation(
@@ -397,6 +408,7 @@ fn detail_panel(
     ink: &Ink,
     start: Option<&StartAction>,
     width: layout::Width,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
     let detail_w = if matches!(width, layout::Width::ExtraWide) {
@@ -410,7 +422,15 @@ fn detail_panel(
         .min_h_0()
         .flex()
         .flex_col()
-        .child(detail_body(app, ink, start, "queue-detail", false, cx))
+        .child(detail_body(
+            app,
+            ink,
+            start,
+            "queue-detail",
+            false,
+            window,
+            cx,
+        ))
 }
 
 fn detail_body(
@@ -419,6 +439,7 @@ fn detail_body(
     start: Option<&StartAction>,
     id: &'static str,
     dismissible: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let panel = div()
@@ -574,7 +595,7 @@ fn detail_body(
         let label = app
             .progress()
             .unwrap_or_else(|| t(L::TASK_RUNNING).to_owned());
-        let fraction = app.displayed_fraction(cx);
+        let fraction = app.displayed_fraction(window, cx);
         let progress_label = label.clone();
         panel = panel.child(crate::ui::kv_section(
             t(L::QUEUE_PROGRESS),
@@ -593,18 +614,20 @@ fn detail_body(
                         .text_color(ink.fg)
                         .child(progress_label),
                 )
-                .children(
-                    app.remaining_estimate()
-                        .map(crate::i18n::remaining)
-                        .map(|text| {
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(fs::META))
-                                .text_color(ink.muted)
-                                .font_features(crate::design::tabular())
-                                .child(text)
-                        }),
-                ),
+                .children(app.remaining_estimate().map(|remaining| {
+                    let text = crate::i18n::remaining(remaining);
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(fs::META))
+                        .text_color(ink.muted)
+                        .font_features(crate::design::tabular())
+                        .child(crate::ui::motion::rolling::rolling_digits(
+                            "queue-detail-remaining",
+                            &text,
+                            window,
+                            cx,
+                        ))
+                })),
             ink,
         ));
         let mut bar = Progress::new("queue-detail-progress")
@@ -617,6 +640,12 @@ fn detail_body(
         panel = panel.child(bar);
     }
 
+    // 任务切换交叉淡入：动画 id 带任务序号，换任务重播、同一任务重渲染续播。
+    let task_ix = app
+        .tasks()
+        .iter()
+        .position(|t| t.id == task.id)
+        .unwrap_or(0);
     panel
         .child(
             div()
@@ -626,6 +655,11 @@ fn detail_body(
                 .child(run_button(task, &start, StartButtonPlace::Detail, cx))
                 .child(transcript_button(app, task, cx))
                 .child(row_actions(task, cx)),
+        )
+        .with_animation(
+            ElementId::Name(format!("{id}-in-{task_ix}").into()),
+            motion::enter(motion::DUR_POPOVER),
+            |this, p| this.opacity(p).top(px((1.0 - p) * 6.0)),
         )
         .into_any_element()
 }
@@ -785,6 +819,7 @@ fn row(
     task: &Task,
     start: StartAction,
     compact: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
     let ink = ink(cx);
@@ -857,7 +892,7 @@ fn row(
         })
         .when(task.status == TaskStatus::Processing, |this| {
             let fraction = app
-                .displayed_fraction(cx)
+                .displayed_fraction(window, cx)
                 .map(crate::design::motion::fraction_percent)
                 .unwrap_or(0.0);
             this.child(
@@ -938,7 +973,7 @@ fn row(
                         .flex()
                         .items_center()
                         .gap(px(space::S2))
-                        .child(language_chip(app, task, compact, cx))
+                        .child(language_chip(app, task, compact, window, cx))
                         .child(run_button(task, &start, StartButtonPlace::Row, cx))
                         .child(more_menu(task, &menu)),
                 ),
@@ -1186,6 +1221,11 @@ fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElem
                         .text_size(px(fs::META))
                         .text_color(ink.fg)
                         .child(message.to_owned()),
+                )
+                .with_animation(
+                    ElementId::Name(format!("err-card-in-{}", task.id).into()),
+                    motion::enter(motion::DUR_MICRO),
+                    |this, p| this.opacity(p).top(px((1.0 - p) * 6.0)),
                 ),
         )
         .into_any_element()
@@ -1263,6 +1303,7 @@ fn language_chip(
     app: &OneAsrApp,
     task: &Task,
     compact: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
     let ink = ink(cx);
@@ -1333,6 +1374,7 @@ fn language_chip(
             }
         },
         Some(footer),
+        window,
         cx,
     )
 }

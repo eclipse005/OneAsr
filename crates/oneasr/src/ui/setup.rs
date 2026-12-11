@@ -241,7 +241,7 @@ pub(crate) fn render(
                                     |this, p| this.opacity(p).relative().top(px((1.0 - p) * 8.0)),
                                 )
                                 .child(match step {
-                                    SetupStep::Language => language_step(app, cx),
+                                    SetupStep::Language => language_step(app, window, cx),
                                     SetupStep::Formats => formats_step(app, cx),
                                     SetupStep::AsrModel => asr_step(app, cx),
                                     SetupStep::AlignerModel => aligner_step(app, cx),
@@ -607,7 +607,7 @@ pub(crate) fn more_languages() -> oneasr_core::AvailableLanguages {
     }
 }
 
-fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+fn language_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let ui = oneasr_core::i18n::ui_lang();
     let current = app
@@ -720,6 +720,7 @@ fn language_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         trigger,
         OneAsrApp::setup_set_language,
         None,
+        window,
         cx,
     );
     grid = grid.child(picker);

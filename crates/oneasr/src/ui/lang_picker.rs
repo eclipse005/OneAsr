@@ -46,6 +46,7 @@ pub(crate) fn language_popover(
     trigger: impl gpui_kit::component::Selectable + IntoElement + 'static,
     on_select: impl Fn(&mut OneAsrApp, &'static str, &mut Context<OneAsrApp>) + Copy + 'static,
     footer: Option<LangPickerFooter>,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Popover {
     language_popover_with_mode(
@@ -58,6 +59,7 @@ pub(crate) fn language_popover(
         on_select,
         footer,
         LangPickerMode::Folded,
+        window,
         cx,
     )
 }
@@ -72,6 +74,7 @@ pub(crate) fn language_popover_flat(
     trigger: impl gpui_kit::component::Selectable + IntoElement + 'static,
     on_select: impl Fn(&mut OneAsrApp, &'static str, &mut Context<OneAsrApp>) + Copy + 'static,
     footer: Option<LangPickerFooter>,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Popover {
     language_popover_with_mode(
@@ -84,6 +87,7 @@ pub(crate) fn language_popover_flat(
         on_select,
         footer,
         LangPickerMode::Flat,
+        window,
         cx,
     )
 }
@@ -99,6 +103,7 @@ fn language_popover_with_mode(
     on_select: impl Fn(&mut OneAsrApp, &'static str, &mut Context<OneAsrApp>) + Copy + 'static,
     footer: Option<LangPickerFooter>,
     mode: LangPickerMode,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Popover {
     let ui = oneasr_core::i18n::ui_lang();
@@ -159,11 +164,22 @@ fn language_popover_with_mode(
         }
     }));
 
+    // 退场：逻辑关后保持挂载淡出（官方 Presence），播完才卸载。
+    let exit_sample =
+        gpui_kit::base::motion::Presence::new(format!("lang-popover-presence-{key}"), open)
+            .transition(
+                gpui_kit::base::motion::Transition::new(crate::design::motion::exit_hold())
+                    .easing(gpui_kit::base::motion::Easing::EaseIn),
+            )
+            .sample(window, cx);
+    let effective_open = open || exit_sample.should_render();
+    let exit_progress = exit_sample.progress;
+
     let key_popover = key.clone();
     Popover::new(ElementId::Name(
         format!("lang-popover-{key_popover}").into(),
     ))
-    .open(open)
+    .open(effective_open)
     .on_open_change(move |next_open, window, cx| on_open(next_open, window, cx))
     .trigger(trigger)
     .content(move |_, _, cx| {
@@ -300,8 +316,8 @@ fn language_popover_with_mode(
         panel.with_animation(
             ElementId::Name(format!("lang-panel-in-{key}").into()),
             crate::design::motion::spring_pop_animation(),
-            |this, p| {
-                this.opacity(p.clamp(0.0, 1.0))
+            move |this, p| {
+                this.opacity((p * exit_progress).clamp(0.0, 1.0))
                     .relative()
                     .top(px(-(1.0 - p) * 10.0))
             },

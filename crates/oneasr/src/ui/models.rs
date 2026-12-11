@@ -869,7 +869,13 @@ fn title_with_info_key(
                 .text_color(ink.fg)
                 .child(name),
         )
-        .content(move |_, _, _| info_card(id, active, &info_ink))
+        .content(move |_, _, _| {
+            info_card(id, active, &info_ink).with_animation(
+                ElementId::Name(format!("models-info-in-{}", id.as_str()).into()),
+                crate::design::motion::enter(crate::design::motion::DUR_MICRO),
+                |this, p| this.opacity(p).top(px((1.0 - p) * 6.0)),
+            )
+        })
 }
 
 fn status_display(percent: Option<u32>, status: ModelDirStatus, ink: &Ink) -> (String, Hsla) {

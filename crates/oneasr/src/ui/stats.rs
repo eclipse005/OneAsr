@@ -94,10 +94,16 @@ fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
 }
 
 fn reveal(el: Div, key: &'static str, ix: u32, animate: bool) -> AnyElement {
+    // 延迟由官方 Stagger 按序号算（First 原点），进场播放仍走 AnimationExt。
+    let delay = gpui_kit::base::motion::Stagger::new(
+        motion::STAGGER_STATS,
+        gpui_kit::base::motion::StaggerOrigin::First,
+    )
+    .delay(ix as usize, 5);
     once_in(
         el,
         ElementId::Name(format!("stats-enter-{key}").into()),
-        motion::enter_after_when(motion::DUR_POPOVER, motion::STAGGER_STATS * ix, animate),
+        motion::enter_after_when(motion::DUR_POPOVER, delay, animate),
     )
 }
 
@@ -829,7 +835,12 @@ fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink, animate: bool) -> Di
                         div()
                             .text_size(px(fs::META))
                             .text_color(ink.fg)
-                            .child(label.clone()),
+                            .child(label.clone())
+                            .with_animation(
+                                ElementId::Name(format!("heat-hover-in-{cell_key}").into()),
+                                motion::enter(motion::DUR_MICRO),
+                                |this, p| this.opacity(p).top(px((1.0 - p) * 6.0)),
+                            ),
                     ),
             );
         }

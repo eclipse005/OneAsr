@@ -152,7 +152,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 div()
                     .flex()
                     .items_center()
-                    .child(default_language_menu(app, s, cx)),
+                    .child(default_language_menu(app, s, window, cx)),
             ))
             .child(field(
                 &ink,
@@ -1015,6 +1015,7 @@ fn formats_control(s: &Settings, enabled: usize, cx: &mut Context<OneAsrApp>) ->
 fn default_language_menu(
     app: &OneAsrApp,
     s: &Settings,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
     let trigger = btn::secondary("settings-language")
@@ -1031,6 +1032,7 @@ fn default_language_menu(
             this.update_settings(cx, |s| s.language = id.to_owned());
         },
         None,
+        window,
         cx,
     )
 }

@@ -22,6 +22,9 @@ pub(crate) struct RunProgress {
     audio: Option<(f64, f64)>,
     stage_started: Instant,
     stage_seen: Instant,
+    /// 本阶段进度样本：(时刻, 阶段内比例)。速率只从样本算，
+    /// 单个样本（续跑首报）没有任何速度证据，不给估计。
+    samples: Vec<(Instant, f32)>,
 }
 
 const MIN_STAGE_WITHIN: f32 = 0.15;
@@ -33,13 +36,35 @@ impl RunProgress {
         chunk: Option<(usize, usize)>,
         now: Instant,
     ) -> Self {
-        Self {
+        let mut progress = Self {
             label,
             stage,
             chunk,
             audio: None,
             stage_started: now,
             stage_seen: now,
+            samples: Vec::new(),
+        };
+        progress.push_sample(now);
+        progress
+    }
+
+    fn push_sample(&mut self, now: Instant) {
+        let Some(within) = self.stage_ratio() else {
+            return;
+        };
+        if self
+            .samples
+            .last()
+            .is_some_and(|&(at, w)| at == now && w == within)
+        {
+            return;
+        }
+        self.samples.push((now, within));
+        // 只留最近一段的样本：速率看近期速度，不被阶段早期的慢块拖住。
+        const MAX_SAMPLES: usize = 16;
+        if self.samples.len() > MAX_SAMPLES {
+            self.samples.remove(0);
         }
     }
 
@@ -55,12 +80,14 @@ impl RunProgress {
             self.stage = stage;
             self.stage_started = now;
             self.stage_seen = now;
+            self.samples.clear();
         } else if chunk != self.chunk {
             self.stage_seen = now;
         }
         self.label = label;
         self.chunk = chunk;
         self.audio = audio;
+        self.push_sample(now);
     }
 
     fn chunk_ratio(&self) -> Option<f32> {
@@ -89,10 +116,24 @@ impl RunProgress {
         if within < MIN_STAGE_WITHIN {
             return None;
         }
-        let used = self
-            .stage_seen
-            .saturating_duration_since(self.stage_started);
-        let stage_left = used.mul_f64(((1.0 - within) / within) as f64);
+        if within >= 1.0 {
+            return Some(Duration::ZERO);
+        }
+        // 速率只从本阶段的完成样本量：两个以上样本、时间与完成量都在前进
+        // 才有速度可言。续跑首报（单个样本）天然无估计，不会把「还没量到
+        // 速度」误读成「马上做完」。
+        let (first_at, first_within) = self.samples.first()?;
+        let (last_at, last_within) = self.samples.last()?;
+        if self.samples.len() < 2 {
+            return None;
+        }
+        let elapsed = last_at.saturating_duration_since(*first_at);
+        let done_delta = (last_within - first_within) as f64;
+        if elapsed.is_zero() || done_delta <= 0.0 {
+            return None;
+        }
+        let rate = done_delta / elapsed.as_secs_f64();
+        let stage_left = Duration::from_secs_f64(((1.0 - within as f64) / rate).max(0.0));
         let tail = ((100.0 - band.base - band.span) / band.span).max(0.0);
         Some(stage_left.mul_f64(1.0 + tail as f64))
     }
@@ -806,9 +847,20 @@ impl OneAsrApp {
         self.runner.remaining()
     }
 
-    pub(crate) fn displayed_fraction(&self, cx: &App) -> Option<f32> {
-        let tween = self.progress_tween.as_ref()?;
-        Some(tween.value(cx.background_executor().now()).clamp(0.0, 1.0))
+    pub(crate) fn displayed_fraction(&self, window: &mut Window, cx: &mut App) -> Option<f32> {
+        // 官方 transition 采样：打断从当前值续算、反向按剩余距离缩短，
+        // 静止零帧。channel 按任务分键，新任务首帧直接落在目标上。
+        let target = self.progress_fraction()?;
+        let task_key = self.running_task_id().unwrap_or("none");
+        let value = gpui_kit::base::motion::transition(
+            format!("progress-fraction-{task_key}"),
+            target,
+            gpui_kit::base::motion::Transition::new(crate::design::motion::DUR_LAYER)
+                .easing(gpui_kit::base::motion::Easing::EaseOut),
+            window,
+            cx,
+        );
+        Some(value.clamp(0.0, 1.0))
     }
 
     pub(crate) fn batch_progress(&self) -> Option<(usize, usize)> {
@@ -1148,18 +1200,28 @@ mod tests {
     #[test]
     fn a_slow_convert_does_not_inflate_the_transcription_estimate() {
         let start = std::time::Instant::now();
-        let progress = super::RunProgress {
-            stage_started: start + Duration::from_secs(300),
-            stage_seen: start + Duration::from_secs(360),
-            ..super::RunProgress::new("转写".into(), "transcribing", Some((2, 10)), start)
-        };
+        // 解码花了 300s 才进转写；转写内两个样本给出本阶段速率
+        //（60s 完成 10%），剩余按该速率外推，不背解码的 5 分钟。
+        let mut progress = super::RunProgress::new(
+            "转写".into(),
+            "transcribing",
+            Some((1, 10)),
+            start + Duration::from_secs(300),
+        );
+        progress.advance(
+            "转写".into(),
+            "transcribing",
+            Some((2, 10)),
+            None,
+            start + Duration::from_secs(360),
+        );
 
         let remaining = progress
             .remaining(&super::plan_bands(&Settings::default()))
             .expect("2/10 已经能给出估计");
         assert!(
-            (Duration::from_secs(300)..Duration::from_secs(360)).contains(&remaining),
-            "按阶段外推应落在 5–6 分钟，实际 {remaining:?}"
+            (Duration::from_secs(600)..Duration::from_secs(720)).contains(&remaining),
+            "按本阶段速率外推应落在 10–12 分钟，实际 {remaining:?}"
         );
         assert!(
             remaining < Duration::from_secs(15 * 60),
@@ -1186,6 +1248,20 @@ mod tests {
             "10% 还没到门槛：第一块里常含着加载开销，不能拿它外推"
         );
         assert!(
+            at("transcribing", Some((5, 10)), 0)
+                .remaining(&plan)
+                .is_none(),
+            "阶段刚起步（已用 0 秒）外推必得 0：续跑首报不能说成马上做完"
+        );
+        let resumed = super::RunProgress {
+            audio: Some((400.0, 1000.0)),
+            ..at("transcribing", Some((2, 10)), 0)
+        };
+        assert!(
+            resumed.remaining(&plan).is_none(),
+            "续跑首报已有 40% 音频秒数也不能给估计：本阶段还没开始计时"
+        );
+        assert!(
             at("converting", None, 300).remaining(&plan).is_none(),
             "没有分块的阶段不给估计"
         );
@@ -1200,7 +1276,16 @@ mod tests {
             "未知阶段没有权重表"
         );
 
-        let aligning = at("aligning", Some((5, 20)), 120)
+        let mut aligning_progress =
+            super::RunProgress::new("对齐".into(), "aligning", Some((1, 20)), start);
+        aligning_progress.advance(
+            "对齐".into(),
+            "aligning",
+            Some((5, 20)),
+            None,
+            start + Duration::from_secs(120),
+        );
+        let aligning = aligning_progress
             .remaining(&plan)
             .expect("对齐 25% 应给出估计");
         assert!(

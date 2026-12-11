@@ -270,10 +270,6 @@ pub(crate) struct OneAsrApp {
     /// 跟着光标走的评分明细浮层。
     pub(crate) score_tip: ScoreTipState,
 
-    pub(crate) progress_tween: Option<crate::design::motion::Tween>,
-    pub(crate) progress_target: Option<f32>,
-    pub(crate) progress_task_id: Option<String>,
-
     motion_applied: Option<Option<bool>>,
 
     tx: Sender<Msg>,
@@ -461,9 +457,6 @@ impl OneAsrApp {
             lang_picker: None,
             engine_menu: None,
             score_tip: ScoreTipState::default(),
-            progress_tween: None,
-            progress_target: None,
-            progress_task_id: None,
             motion_applied: None,
             tx,
             rx,
