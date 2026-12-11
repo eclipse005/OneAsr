@@ -32,23 +32,23 @@ punkt = { git = "https://github.com/eclipse005/rust-punkt.git", rev = "ca9187276
 # 需要重新解析锁文件的时候（新 clone、CI 缓存未命中、`cargo update -p ...`）
 # 取默认分支当时的最新提交 —— 同样一份源码能构建出两套不同的引擎代码，
 # 出了问题也无法复现。rev 钉死在一次提交上，不跟默认分支漂。
-qwen3-asr-wgpu = { git = "https://github.com/eclipse005/qwen3-asr-wgpu.git", rev = "c91b68b05b93e57fb8b30e7e84bbd67df3a11e46" }
-qwen3-aligner-wgpu = { git = "https://github.com/eclipse005/qwen3-aligner-wgpu.git", rev = "1391a159dfaecc9a68ad1e798b8674c2d7ab0871" }
+qwen3-asr-wgpu = { git = "https://github.com/eclipse005/qwen3-asr-wgpu.git", rev = "b4b8a85ed813b6a8433ae5cf85c190f86db5194d" }
+qwen3-aligner-wgpu = { git = "https://github.com/eclipse005/qwen3-aligner-wgpu.git", rev = "9c8db0aca9af953553601ebb023bab846877777a" }
 # CTC 强制对齐（omniASR-CTC-300M-v2），与 Qwen 对齐器并存可选。
 # `AlignOutput::words` 已是成品对齐单元
 # （CJK 逐字、空格语言逐词），上层不再自己做分组。
-ctc-forced-aligner-wgpu = { git = "https://github.com/eclipse005/ctc-forced-aligner-wgpu.git", rev = "2ff37278e12519014924d3d524ca939c35a5b334" }
+ctc-forced-aligner-wgpu = { git = "https://github.com/eclipse005/ctc-forced-aligner-wgpu.git", rev = "c126e6418c70507a3ddefbda32eb2d7ab157df22" }
 fireredvad = { git = "https://github.com/eclipse005/FireRedVad.git", tag = "v1.1.0" }
 # 热词的第一趟粗转（SenseVoiceSmall，wgpu）。只服务「先粗转再召回」，不参与
 # 正式转写；钉 rev 不跟默认分支漂。
-sensevoice-small-wgpu = { git = "https://github.com/eclipse005/sensevoice-small-wgpu.git", rev = "4e0704026f70091284af5dacf5f757ab84e916da" }
+sensevoice-small-wgpu = { git = "https://github.com/eclipse005/sensevoice-small-wgpu.git", rev = "6423916d690395948888fe5a8a8b652aac038b85" }
 # Fluid Speech Pro（NeMo `.nemo` 单文件权重，25 种欧洲语言，自带词级时间轴）。
 # 与 Qwen 并列的另一种 ASR 架构，不是它的替代：由 `AdapterKind::FluidSpeech` 分派。
 fluid-speech-pro-wgpu = { git = "https://github.com/eclipse005/fluid-speech-pro-wgpu.git", rev = "6f44758b0bc61815633db75ace76cf13ed875938" }
 # Cohere Transcribe 2.0（nano 450M / 2B）：官方 safetensors 直接读，14 语种 + 自动检测，
 # 自带 10ms 词级时间轴，还能独立做强制对齐。与 Qwen / Fluid 并列的第三种 ASR 架构，
 # 不是它们的替代：由 `AdapterKind::CohereTranscribe` 分派。钉 rev 不跟默认分支漂。
-cohere-transcribe-wgpu = { git = "https://github.com/eclipse005/cohere-transcribe-wgpu.git", rev = "2748c8a016b013726b4055770acde237512f5e99" }
+cohere-transcribe-wgpu = { git = "https://github.com/eclipse005/cohere-transcribe-wgpu.git", rev = "9cc529299288b576600d844057411ec3e20c7622" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "system-proxy"] }
 
 [[bin]]
