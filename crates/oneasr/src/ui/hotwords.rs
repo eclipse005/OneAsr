@@ -166,13 +166,21 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         if let Some(banner) = banner {
             view = view.child(banner);
         }
+        // 零词组（删干净，或全新存储的初始态）：空态直接给新建入口，
+        // 否则这页就成了没有出口的死路。
+        let new_group = btn::secondary("hotwords-add-group")
+            .small()
+            .icon(IconName::Plus)
+            .label(t(L::HW_NEW_GROUP))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add_hotword_group(cx)))
+            .into_any_element();
         return centered(view.child(crate::ui::empty_state(
             &ink,
             "hotwords-empty",
             IconName::List,
             t(L::HW_EMPTY),
             "",
-            div().into_any_element(),
+            new_group,
         )));
     };
 
@@ -190,7 +198,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         group.name.clone()
     };
     let is_default = hotword_group_is_default(store, &group_id);
-    let can_delete = store.groups.len() > 1;
 
     // 飞行状态按词组分键：换组首帧只量测不飞。
     let fly_state = window.use_keyed_state(
@@ -296,7 +303,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .icon(IconName::Trash)
             .accessibility_label(t(L::HW_DELETE_GROUP))
             .tooltip(t(L::HW_DELETE_GROUP_TIP))
-            .disabled(!can_delete)
             .on_click(cx.listener({
                 let id = group_id.clone();
                 move |this, _: &ClickEvent, window, cx| {
@@ -423,7 +429,6 @@ fn hotword_word_menu_items(
 
 struct HotwordTabMenu {
     is_default: bool,
-    can_delete: bool,
     rename: crate::ui::MenuHandler,
     toggle_default: crate::ui::MenuHandler,
     delete: crate::ui::MenuHandler,
@@ -449,7 +454,6 @@ fn hotword_tab_menu(
     }));
     Rc::new(HotwordTabMenu {
         is_default: hotword_group_is_default(app.hotword_store(), group_id),
-        can_delete: app.hotword_store().groups.len() > 1,
         rename,
         toggle_default,
         delete,
@@ -486,7 +490,6 @@ fn hotword_tab_menu_items(
         PopupMenuItem::new(t(L::HW_DELETE_GROUP))
             .icon(IconName::Trash)
             .danger()
-            .disabled(!spec.can_delete)
             .on_click(move |e, w, cx| (*delete)(e, w, cx)),
     )
 }

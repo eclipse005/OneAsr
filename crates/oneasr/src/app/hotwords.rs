@@ -519,7 +519,9 @@ mod tests {
 
     #[test]
     fn hotword_dirty_follows_content_not_history() {
-        let saved = HotwordStore::default();
+        // 存储默认是空组，先放一组再谈「改内容」比对。
+        let mut saved = HotwordStore::default();
+        saved.add_group("");
 
         let mut added = saved.clone();
         added.groups[0].words = "北京".to_string();
@@ -594,6 +596,22 @@ mod tests {
                 .map(|g| g.words.as_str()),
             Some("布洛芬")
         );
+    }
+
+    #[test]
+    fn deleting_the_last_group_leaves_an_empty_but_usable_store() {
+        // 空存储起步（Default 不自带组），没有当前组也不炸。
+        let mut hw = HotwordState::from_store(HotwordStore::default());
+        assert_eq!(hw.current_id(), None);
+        hw.add_group("术语");
+        let id = hw.current_id().expect("selected");
+        hw.remove_group_now(&id);
+        assert!(hw.store.groups.is_empty(), "删干净就没组了，不要复活默认组");
+        assert_eq!(hw.current_id(), None);
+        // 删空之后还能再建（页面空态的「新建词组」走的就是这条路）。
+        hw.add_group("新组");
+        let id2 = hw.current_id().expect("selected again");
+        assert_eq!(hw.store.group(&id2).map(|g| g.name.as_str()), Some("新组"));
     }
 
     #[test]

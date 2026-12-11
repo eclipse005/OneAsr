@@ -90,7 +90,9 @@ fn default_threshold() -> f64 {
 impl Default for HotwordStore {
     fn default() -> Self {
         Self {
-            groups: vec![HotwordGroup::default()],
+            // 空组是合法的初始状态：用户可以删干净，全新安装也直接从
+            // 「还没有任何词组」开始，页面空态给新建入口，不预置一组。
+            groups: Vec::new(),
             default_group: None,
 
             default_group_enabled: false,
@@ -108,12 +110,6 @@ impl Default for HotwordGroup {
             words: String::new(),
             language: String::new(),
         }
-    }
-}
-
-impl HotwordGroup {
-    pub fn placeholder() -> Self {
-        Self::default()
     }
 }
 
@@ -239,10 +235,9 @@ impl HotwordStore {
     }
 
     fn normalize(&mut self, notes: &mut Vec<String>) {
-        if self.groups.is_empty() {
-            self.groups.push(HotwordGroup::placeholder());
-            notes.push("no hotword groups -> created the default one".into());
-        }
+        // 空组不复活：用户把最后一个词组删了就是删干净了，保存再加载
+        // 也保持空（加载侧同理）。曾经这里会自动塞回一个默认组，导致
+        // 最后一个组永远删不掉。
         dedupe_ids(&mut self.groups, notes);
 
         for group in &mut self.groups {
@@ -724,9 +719,9 @@ mod tests {
         assert_ne!(a, b);
         assert_ne!(a, DEFAULT_HOTWORD_GROUP_ID);
         assert_ne!(b, DEFAULT_HOTWORD_GROUP_ID);
-        assert_eq!(s.groups.len(), 3);
-        assert_eq!(s.groups[1].name, "甲");
-        assert!(s.groups[1].words.is_empty(), "新组不带词");
+        assert_eq!(s.groups.len(), 2, "空存储起步，加两个组就是两个");
+        assert_eq!(s.groups[0].name, "甲");
+        assert!(s.groups[0].words.is_empty(), "新组不带词");
     }
 
     #[test]
@@ -765,11 +760,20 @@ mod tests {
     }
 
     #[test]
-    fn removing_every_group_leaves_exactly_one_default_group() {
+    fn removing_the_last_group_leaves_the_store_empty() {
+        // 最后一个词组删掉就删干净：不留默认组，悬空的默认组指针清掉、
+        // 默认开关关掉。normalize_notes（save/remove 走的清理路）再跑一遍
+        // 也不许把组复活回来——曾经这里会自动塞回一个默认组。
         let mut s = HotwordStore::default();
-        s.remove_group(DEFAULT_HOTWORD_GROUP_ID);
-        assert_eq!(s.groups.len(), 1);
-        assert_eq!(s.groups[0].id, DEFAULT_HOTWORD_GROUP_ID);
+        let id = s.add_group("术语");
+        s.set_default_group(Some(&id));
+        s.set_default_group_enabled(true, Some(&id));
+        s.remove_group(&id);
+        assert!(s.groups.is_empty(), "删掉最后一个组应为空，一个都不要剩");
+        assert_eq!(s.default_group, None);
+        assert!(!s.default_group_enabled);
+        s.normalize_notes();
+        assert!(s.groups.is_empty(), "清理不得把删掉的默认组复活");
     }
 
     #[test]
@@ -1226,7 +1230,12 @@ mod tests {
 
     #[test]
     fn label_uses_the_placeholder_for_unnamed_groups() {
-        let s = HotwordStore::default();
+        // 「default」这个 id 的组若存在且没起名，显示名回占位「默认」；
+        // 存储默认不再自带这个组，所以显式放一组进来再断言。
+        let s = HotwordStore {
+            groups: vec![group(DEFAULT_HOTWORD_GROUP_ID, "", "")],
+            ..HotwordStore::default()
+        };
         assert_eq!(
             s.label(DEFAULT_HOTWORD_GROUP_ID, UiLang::Zh).as_deref(),
             Some("默认")

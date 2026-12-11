@@ -4386,6 +4386,14 @@ mod tests {
             });
         });
         let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+        // 存储默认不再自带词组，本测试需要一个可绑定的组，先建一个。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                if app.hotword_store().groups.is_empty() {
+                    app.add_hotword_group(cx);
+                }
+            });
+        });
         let group_id = cx.update(|cx| {
             app.read(cx)
                 .hotword_store()
@@ -5229,7 +5237,7 @@ mod tests {
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.setup = None;
-                if app.hotword_store().groups.len() < 2 {
+                while app.hotword_store().groups.len() < 2 {
                     app.add_hotword_group(cx);
                 }
                 let effects = app.hotwords.add_words(&format!("{keep},{drop}"));

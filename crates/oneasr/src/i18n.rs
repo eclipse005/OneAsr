@@ -231,10 +231,7 @@ pub mod L {
     pub const HW_WORD_ADDED: Str = Str::new("已加词（记得保存）", "Word added (save to apply)");
     pub const HW_WORD_DUPLICATE: Str =
         Str::new("这个词已经在组里了", "That word is already in this group");
-    pub const HW_EMPTY: Str = Str::new(
-        "还没有词组，点右上角的 + 新建一个",
-        "No groups yet; use + in the top right",
-    );
+    pub const HW_EMPTY: Str = Str::new("还没有词组", "No hotword groups yet");
     pub const HW_GROUP_EMPTY: Str = Str::new("这一组还没有词", "This group has no words yet");
     pub const HW_SET_DEFAULT: Str = Str::new(
         "设为默认组：新加入的任务自动用这组热词",
