@@ -617,9 +617,10 @@ transcribe options:
                            and English or digits, not beside punctuation;
                            default: settings.json)
   --no-srt                 Suppress the .srt file (requires --txt or --ass)
-  --no-timeline            Suppress the .timeline.json sidecar. With no timed output
+  --timeline               Also write the .timeline.json sidecar (default: off;
+                           --no-timeline still accepted). With no timed output
                            left the aligner is not loaded at all
-                           (--txt --no-srt --no-timeline = transcription only)
+                           (--txt --no-srt = transcription only)
   --script <original|simplified|traditional>
                            Chinese output script for zh / yue (default: original)
   --words-json <path>      Write ForcedAligner word/char tokens + timestamps (JSON)
@@ -664,7 +665,7 @@ align options:
   --output-json            Also write {stem}.json (subtitle JSON; default: settings.json)
   --no-srt                 Suppress the .srt file. Transcript matching needs a
                            timestamped output, so this is only valid with --ass
-  --no-timeline            Suppress the .timeline.json sidecar
+  --timeline               Also write the .timeline.json sidecar (default: off)
   --script <original|simplified|traditional>
                            Chinese output script for zh / yue (default: from
                            settings.json when present, else original)
@@ -901,8 +902,9 @@ transcribe 选项：
   --beautify               成稿字幕美化（标点；汉字与英文、数字之间加空格，标点旁边不加；
                            默认沿用 settings.json）
   --no-srt                 不写 .srt 文件（需配合 --txt 或 --ass）
-  --no-timeline            不写 .timeline.json 边车文件。只有没有任何定时产物时
-                           时间轴模型才不加载（--txt --no-srt --no-timeline = 纯转录）
+  --timeline               额外写出 .timeline.json 边车文件（默认不写，
+                           --no-timeline 仍可传、同义）。只有没有任何定时产物时
+                           时间轴模型才不加载（--txt --no-srt = 纯转录）
   --script <original|simplified|traditional>
                            zh / yue 的中文字形（默认 original）
   --words-json <路径>      写出 ForcedAligner 的词/字级时间轴（JSON）
@@ -943,7 +945,7 @@ align 选项：
   --output-json            额外写出 {stem}.json（字幕 JSON；默认沿用 settings.json）
   --no-srt                 不写 .srt 文件。文稿匹配需要带时间轴的产物，
                            所以它只能与 --ass 同用
-  --no-timeline            不写 .timeline.json 边车文件
+  --timeline               额外写出 .timeline.json 边车文件（默认不写）
   --script <original|simplified|traditional>
                            zh / yue 的中文字形（有 settings.json 时默认沿用，否则 original）
   --aligner-model-dir <目录>

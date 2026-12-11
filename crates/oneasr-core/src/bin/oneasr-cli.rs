@@ -113,7 +113,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
     let want_vtt = flag(args, "--vtt");
     let want_ass = flag(args, "--ass");
     let no_srt = flag(args, "--no-srt");
-    let no_timeline = flag(args, "--no-timeline");
+    let timeline = timeline_requested(args);
     let script = script_arg(args).map_err(|e| fail_event(&events, &e.1, e.0))?;
     let asr_dir_flag = arg(args, "--asr-model-dir").map(PathBuf::from);
     let aligner_dir_flag = arg(args, "--aligner-model-dir").map(PathBuf::from);
@@ -316,7 +316,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
     let export = ProcessExportOptions {
         words_json: words_json.clone(),
 
-        timeline_json: !no_timeline,
+        timeline_json: timeline,
 
         timeline_cache: None,
     };
@@ -368,7 +368,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
                 }
                 eprintln!("{}", i18n::cli_copied(&dst));
             }
-            let outputs = sibling_outputs(&primary, &settings, !no_timeline, words_json.as_deref());
+            let outputs = sibling_outputs(&primary, &settings, timeline, words_json.as_deref());
             if let Some(wj) = words_json {
                 eprintln!("{}", i18n::cli_words_written(&wj));
             }
@@ -1608,7 +1608,7 @@ fn run_align(args: &[String]) -> Result<(), i32> {
     let want_vtt = flag(args, "--vtt");
     let want_ass = flag(args, "--ass");
     let no_srt = flag(args, "--no-srt");
-    let no_timeline = flag(args, "--no-timeline");
+    let timeline = timeline_requested(args);
     if let Err(msg) = check_align_outputs(no_srt, want_vtt, want_ass) {
         return Err(fail_event(&events, msg, 2));
     }
@@ -1723,7 +1723,7 @@ fn run_align(args: &[String]) -> Result<(), i32> {
     };
     let export = ProcessExportOptions {
         words_json: None,
-        timeline_json: !no_timeline,
+        timeline_json: timeline,
         timeline_cache: None,
     };
     let mut sink = |update: StageUpdate| {
@@ -1762,7 +1762,7 @@ fn run_align(args: &[String]) -> Result<(), i32> {
                     timing.stages.len()
                 )
             );
-            let outputs = sibling_outputs(&primary, &settings, !no_timeline, None);
+            let outputs = sibling_outputs(&primary, &settings, timeline, None);
             events.finish(&timing);
             events.done(&primary, &outputs);
             Ok(())
@@ -2382,6 +2382,7 @@ const TRANSCRIBE_FLAGS: FlagSpec = FlagSpec {
         "--vtt",
         "--ass",
         "--no-srt",
+        "--timeline",
         "--no-timeline",
         "--clean-mode",
         "--no-native-timestamps",
@@ -2481,6 +2482,7 @@ const ALIGN_FLAGS: FlagSpec = FlagSpec {
         "--vtt",
         "--ass",
         "--no-srt",
+        "--timeline",
         "--no-timeline",
         "--save-next-to-source",
         "--beautify",
@@ -2584,6 +2586,12 @@ fn flag(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
 }
 
+/// timeline 边车默认不写：只有显式 `--timeline` 才写；`--no-timeline` 保留
+/// 兼容（老脚本还在传），且两者同传时以关为准（显式抑制优先）。
+fn timeline_requested(args: &[String]) -> bool {
+    flag(args, "--timeline") && !flag(args, "--no-timeline")
+}
+
 fn require_arg(args: &[String], name: &str) -> Result<String, CliError> {
     arg(args, name).ok_or_else(|| (2, i18n::cli_missing_required(name)))
 }
@@ -2597,6 +2605,18 @@ mod tests {
     use super::*;
     use oneasr_core::model::MODELS;
     use oneasr_core::sentence_boundary::SourceSentence;
+
+    #[test]
+    fn timeline_sidecar_is_opt_in_only() {
+        let none: Vec<String> = Vec::new();
+        assert!(!timeline_requested(&none), "默认不写边车");
+        assert!(timeline_requested(&["--timeline".to_owned()]));
+        assert!(!timeline_requested(&["--no-timeline".to_owned()]));
+        assert!(
+            !timeline_requested(&["--timeline".to_owned(), "--no-timeline".to_owned()]),
+            "同传以 --no-timeline 为准"
+        );
+    }
 
     fn root_with_all_asr_variants(tag: &str) -> std::path::PathBuf {
         let root = env::temp_dir().join(format!("oneasr-asr-pick-{}-{tag}", std::process::id()));
