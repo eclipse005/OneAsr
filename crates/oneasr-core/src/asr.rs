@@ -974,31 +974,39 @@ impl<'a> Pipeline<'a> {
         Ok(())
     }
 
-    /// 把粗对齐的词按中点归属到对齐块：块内的直接归属，块间空隙里的归最近的块
-    /// （等距时归下一块）。词序单调时分配结果块号也单调。无块时全归一组。
+    /// 把粗对齐的词按中点归属到对齐块。
+    ///
+    /// 中点落在块内的词是锚点；锚点之外的孤词归下一锚点块（在长静音里
+    /// 被粗对齐提前停放的词，其真实归属是随后的语音块），末尾孤词归最后一块。
+    /// 归属再按词序单调夹紧：不越过前一已归属块，也不越过下一锚点块。
     fn assign_words_to_blocks(words: &[WordToken], blocks: &[(f64, f64)]) -> Vec<Vec<usize>> {
         if blocks.is_empty() {
             return vec![(0..words.len()).collect()];
         }
-        let mut groups: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
-        for (wi, w) in words.iter().enumerate() {
-            let mid = (w.start + w.end) / 2.0;
-            let mut best = 0usize;
-            let mut best_dist = f64::INFINITY;
-            for (bi, (bs, be)) in blocks.iter().enumerate() {
-                let dist = if mid < *bs {
-                    bs - mid
-                } else if mid > *be {
-                    mid - be
-                } else {
-                    0.0
-                };
-                if dist <= best_dist {
-                    best = bi;
-                    best_dist = dist;
-                }
+        let anchors: Vec<Option<usize>> = words
+            .iter()
+            .map(|w| {
+                let mid = (w.start + w.end) / 2.0;
+                blocks.iter().position(|(bs, be)| mid >= *bs && mid <= *be)
+            })
+            .collect();
+        let mut next_anchor: Vec<Option<usize>> = vec![None; words.len()];
+        let mut nxt: Option<usize> = None;
+        for i in (0..words.len()).rev() {
+            next_anchor[i] = nxt;
+            if anchors[i].is_some() {
+                nxt = anchors[i];
             }
-            groups[best].push(wi);
+        }
+        let last = blocks.len() - 1;
+        let mut groups: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
+        let mut prev_block = 0usize;
+        for wi in 0..words.len() {
+            let desired = anchors[wi].or(next_anchor[wi]).unwrap_or(last);
+            let hi = next_anchor[wi].unwrap_or(last).max(prev_block);
+            let b = desired.clamp(prev_block, hi);
+            groups[b].push(wi);
+            prev_block = b;
         }
         groups
     }
@@ -2018,9 +2026,10 @@ impl<'a> Pipeline<'a> {
         Ok(AlignOutput { words: all_words })
     }
 
-    /// 精修二遍对齐：按精修规划把整段切成块，粗对齐的词按中点归属到块，
-    /// 每块用原始音频切片和块内文本重新对齐（路径每块重置、漂移被块界兜住），
-    /// 块对齐失败/为空时回落该块粗词并夹进块界。只有一块时直接用粗结果。
+    /// 精修二遍对齐：按 VAD 片段（<2s 间隔合并）逐块重对齐，粗对齐的词按锚点
+    /// 归属到块，每块用原始音频切片和块内文本重新对齐（路径每块重置、漂移被
+    /// 片段界兜住），块对齐失败/为空时回落该块粗词并夹进块界。超长片段先在
+    /// 内部停顿处切成 ≤180s 的子块；只有一个块时直接用粗结果。
     fn realign_transcript_blocks(
         &self,
         aligner: &dyn crate::engine::Aligner,
@@ -2028,34 +2037,57 @@ impl<'a> Pipeline<'a> {
         rough_words: Vec<WordToken>,
         speech_segments: &[(f64, f64)],
     ) -> Vec<WordToken> {
-        const BLOCK_CAP_SEC: f32 = 300.0;
-        let speech32: Vec<(f32, f32)> = speech_segments
-            .iter()
-            .map(|(s, e)| (*s as f32, *e as f32))
-            .collect();
-        let blocks = vad::plan_chunks_refined(conv.duration, &speech32, BLOCK_CAP_SEC);
+        let fragments = vad::merge_close_segments(speech_segments, vad::REFINE_MERGE_GAP_SEC);
+        if fragments.is_empty() {
+            return rough_words;
+        }
+        let mut blocks: Vec<(f64, f64)> = Vec::new();
+        for frag in fragments {
+            if frag.1 - frag.0 <= 180.0 {
+                blocks.push(frag);
+                continue;
+            }
+            let (fs, fe) = (frag.0 as f32, frag.1 as f32);
+            let shifted: Vec<(f32, f32)> = speech_segments
+                .windows(2)
+                .filter_map(|w| {
+                    let (s, e) = (w[0].1, w[1].0);
+                    (e > frag.0 && s < frag.1).then_some((
+                        (s - frag.0).max(0.0) as f32,
+                        (e - frag.0).min(frag.1 - frag.0) as f32,
+                    ))
+                })
+                .collect();
+            for sub in vad::plan_chunks_with_quiet(fe - fs, &shifted, 180.0, &mut |_| None) {
+                blocks.push((f64::from(sub.start + fs), f64::from(sub.end + fs)));
+            }
+        }
         if blocks.len() <= 1 {
             return rough_words;
         }
-        let bounds: Vec<(f64, f64)> = blocks
-            .iter()
-            .map(|c| (f64::from(c.start), f64::from(c.end)))
-            .collect();
-        let groups = Self::assign_words_to_blocks(&rough_words, &bounds);
+        let groups = Self::assign_words_to_blocks(&rough_words, &blocks);
         let chunk_tmp = conv.chunk_tmp();
         let mut out: Vec<WordToken> = Vec::with_capacity(rough_words.len());
         for (bi, idxs) in groups.iter().enumerate() {
             if idxs.is_empty() {
                 continue;
             }
-            let block = &blocks[bi];
+            let &(bs, be) = &blocks[bi];
+            let slice_start = (bs - vad::REFINE_PAD_SEC).max(0.0);
+            let slice_end = (be + vad::REFINE_PAD_SEC).min(f64::from(conv.duration));
             let text_b: String = idxs
                 .iter()
                 .map(|&wi| rough_words[wi].word.as_str())
                 .collect::<Vec<_>>()
                 .join(" ");
             let refined = (|| -> Option<Vec<WordToken>> {
-                slice_wav(&conv.wav_path, block.start, block.end, &chunk_tmp).ok()?;
+                slice_wav(
+                    &conv.wav_path,
+                    slice_start as f32,
+                    slice_end as f32,
+                    &chunk_tmp,
+                )
+                .ok()?;
                 let tokens = aligner
                     .align(
                         AlignRequest {
@@ -2080,12 +2112,7 @@ impl<'a> Pipeline<'a> {
                              }| {
                                 let word = text.trim();
                                 (!word.is_empty()).then(|| {
-                                    timeline::place_aligned(
-                                        word,
-                                        f64::from(block.start),
-                                        start_sec,
-                                        end_sec,
-                                    )
+                                    timeline::place_aligned(word, slice_start, start_sec, end_sec)
                                 })
                             },
                         )
@@ -2101,8 +2128,8 @@ impl<'a> Pipeline<'a> {
                     ));
                     for &wi in idxs {
                         let w = &rough_words[wi];
-                        let s = w.start.max(f64::from(block.start));
-                        let e = w.end.min(f64::from(block.end)).max(s);
+                        let s = w.start.max(bs);
+                        let e = w.end.min(be).max(s);
                         out.push(WordToken {
                             word: w.word.clone(),
                             start: s,
@@ -2457,6 +2484,37 @@ mod tests {
         // 无块时全归一组（调用方据此走整段路径）。
         let groups = Pipeline::assign_words_to_blocks(&words, &[]);
         assert_eq!(groups, vec![vec![0, 1, 2, 3]]);
+    }
+
+    #[test]
+    fn assign_words_to_blocks_clamps_unanchored_between_anchors() {
+        // 词序：a 锚在块0，m 粗时间落在块1但前后锚都在块0 → 夹回块0；
+        // n 锚在块1。孤立词（无锚）归下一锚点块。
+        let words = vec![
+            WordToken {
+                word: "a".into(),
+                start: 4.0,
+                end: 6.0,
+            },
+            WordToken {
+                word: "m".into(),
+                start: 21.0,
+                end: 22.0,
+            },
+            WordToken {
+                word: "n".into(),
+                start: 8.0,
+                end: 9.0,
+            },
+            WordToken {
+                word: "z".into(),
+                start: 100.0,
+                end: 101.0,
+            },
+        ];
+        let blocks = [(0.0, 10.0), (20.0, 30.0)];
+        let groups = Pipeline::assign_words_to_blocks(&words, &blocks);
+        assert_eq!(groups, vec![vec![0, 1, 2], vec![3]], "{groups:?}");
     }
 
     #[test]
