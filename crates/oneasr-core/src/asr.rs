@@ -974,6 +974,35 @@ impl<'a> Pipeline<'a> {
         Ok(())
     }
 
+    /// 把粗对齐的词按中点归属到对齐块：块内的直接归属，块间空隙里的归最近的块
+    /// （等距时归下一块）。词序单调时分配结果块号也单调。无块时全归一组。
+    fn assign_words_to_blocks(words: &[WordToken], blocks: &[(f64, f64)]) -> Vec<Vec<usize>> {
+        if blocks.is_empty() {
+            return vec![(0..words.len()).collect()];
+        }
+        let mut groups: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
+        for (wi, w) in words.iter().enumerate() {
+            let mid = (w.start + w.end) / 2.0;
+            let mut best = 0usize;
+            let mut best_dist = f64::INFINITY;
+            for (bi, (bs, be)) in blocks.iter().enumerate() {
+                let dist = if mid < *bs {
+                    bs - mid
+                } else if mid > *be {
+                    mid - be
+                } else {
+                    0.0
+                };
+                if dist <= best_dist {
+                    best = bi;
+                    best_dist = dist;
+                }
+            }
+            groups[best].push(wi);
+        }
+        groups
+    }
+
     /// 对齐器 token → 词时间：有压缩映射时先把压缩域时间映回原始域，无映射原样。
     fn aligned_tokens_to_words(
         tokens: Vec<AlignedToken>,
@@ -1989,6 +2018,103 @@ impl<'a> Pipeline<'a> {
         Ok(AlignOutput { words: all_words })
     }
 
+    /// 精修二遍对齐：按精修规划把整段切成块，粗对齐的词按中点归属到块，
+    /// 每块用原始音频切片和块内文本重新对齐（路径每块重置、漂移被块界兜住），
+    /// 块对齐失败/为空时回落该块粗词并夹进块界。只有一块时直接用粗结果。
+    fn realign_transcript_blocks(
+        &self,
+        aligner: &dyn crate::engine::Aligner,
+        conv: &ConvertedAudio,
+        rough_words: Vec<WordToken>,
+        speech_segments: &[(f64, f64)],
+    ) -> Vec<WordToken> {
+        const BLOCK_CAP_SEC: f32 = 300.0;
+        let speech32: Vec<(f32, f32)> = speech_segments
+            .iter()
+            .map(|(s, e)| (*s as f32, *e as f32))
+            .collect();
+        let blocks = vad::plan_chunks_refined(conv.duration, &speech32, BLOCK_CAP_SEC);
+        if blocks.len() <= 1 {
+            return rough_words;
+        }
+        let bounds: Vec<(f64, f64)> = blocks
+            .iter()
+            .map(|c| (f64::from(c.start), f64::from(c.end)))
+            .collect();
+        let groups = Self::assign_words_to_blocks(&rough_words, &bounds);
+        let chunk_tmp = conv.chunk_tmp();
+        let mut out: Vec<WordToken> = Vec::with_capacity(rough_words.len());
+        for (bi, idxs) in groups.iter().enumerate() {
+            if idxs.is_empty() {
+                continue;
+            }
+            let block = &blocks[bi];
+            let text_b: String = idxs
+                .iter()
+                .map(|&wi| rough_words[wi].word.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let refined = (|| -> Option<Vec<WordToken>> {
+                slice_wav(&conv.wav_path, block.start, block.end, &chunk_tmp).ok()?;
+                let tokens = aligner
+                    .align(
+                        AlignRequest {
+                            wav: chunk_tmp.as_path(),
+                            text: &text_b,
+                            language: &self.settings.language,
+                        },
+                        None,
+                    )
+                    .ok()?;
+                if tokens.is_empty() {
+                    return None;
+                }
+                Some(
+                    tokens
+                        .into_iter()
+                        .filter_map(
+                            |AlignedToken {
+                                 text,
+                                 start_sec,
+                                 end_sec,
+                             }| {
+                                let word = text.trim();
+                                (!word.is_empty()).then(|| {
+                                    timeline::place_aligned(
+                                        word,
+                                        f64::from(block.start),
+                                        start_sec,
+                                        end_sec,
+                                    )
+                                })
+                            },
+                        )
+                        .collect(),
+                )
+            })();
+            let _ = std::fs::remove_file(&chunk_tmp);
+            match refined {
+                Some(ws) if !ws.is_empty() => out.extend(ws),
+                _ => {
+                    trace_log(format!(
+                        "align#transcript block {bi} refine fallback to rough words"
+                    ));
+                    for &wi in idxs {
+                        let w = &rough_words[wi];
+                        let s = w.start.max(f64::from(block.start));
+                        let e = w.end.min(f64::from(block.end)).max(s);
+                        out.push(WordToken {
+                            word: w.word.clone(),
+                            start: s,
+                            end: e,
+                        });
+                    }
+                }
+            }
+        }
+        if out.is_empty() { rough_words } else { out }
+    }
+
     fn stage_align_transcript(
         &self,
         conv: &ConvertedAudio,
@@ -2015,23 +2141,11 @@ impl<'a> Pipeline<'a> {
         let mut sink = |done: usize, total: usize| {
             progress.send(StageUpdate::with_chunk(AsrStage::Aligning, done, total));
         };
-        let map = if self.settings.vad_refine {
-            vad::build_compression_map(0.0, f64::from(conv.duration), speech_segments)
-        } else {
-            None
-        };
-        let chunk_tmp = conv.chunk_tmp();
-        let wav_path = match &map {
-            Some(m) => {
-                Self::build_compressed_chunk_wav(&conv.wav_path, m, &chunk_tmp)?;
-                chunk_tmp.as_path()
-            }
-            None => conv.wav_path.as_path(),
-        };
-        let result = aligner
+        // 第一遍整段粗对齐只为给词定块归属（精修时），关时它就是最终结果。
+        let rough_result = aligner
             .align(
                 AlignRequest {
-                    wav: wav_path,
+                    wav: conv.wav_path.as_path(),
                     text: transcript,
                     language: &self.settings.language,
                 },
@@ -2040,12 +2154,16 @@ impl<'a> Pipeline<'a> {
             .map_err(|e| {
                 AsrError::AlignChunk(1, format!("{:.1}s", conv.duration), e.message().to_string())
             })?;
-        if map.is_some() {
-            let _ = std::fs::remove_file(&chunk_tmp);
-        }
-        trace_log(format!("align#transcript ok words={}", result.len()));
-
-        let words: Vec<WordToken> = Self::aligned_tokens_to_words(result, map.as_ref());
+        trace_log(format!(
+            "align#transcript rough words={}",
+            rough_result.len()
+        ));
+        let rough_words = Self::aligned_tokens_to_words(rough_result, None);
+        let words = if self.settings.vad_refine && !speech_segments.is_empty() {
+            self.realign_transcript_blocks(&*aligner, conv, rough_words, speech_segments)
+        } else {
+            rough_words
+        };
         if words.is_empty() {
             return Err(AsrError::EmptyAlignment);
         }
@@ -2306,6 +2424,39 @@ mod tests {
             None,
         );
         assert_eq!((words[0].start, words[0].end), (1.0, 2.0));
+    }
+
+    #[test]
+    fn assign_words_to_blocks_by_midpoint_with_nearest_orphans() {
+        let words = vec![
+            WordToken {
+                word: "a".into(),
+                start: 4.0,
+                end: 6.0,
+            },
+            WordToken {
+                word: "b".into(),
+                start: 14.0,
+                end: 16.0,
+            },
+            WordToken {
+                word: "c".into(),
+                start: 25.0,
+                end: 26.0,
+            },
+            WordToken {
+                word: "d".into(),
+                start: 100.0,
+                end: 101.0,
+            },
+        ];
+        let blocks = [(0.0, 10.0), (20.0, 30.0), (40.0, 50.0)];
+        let groups = Pipeline::assign_words_to_blocks(&words, &blocks);
+        // a 在块0内；b 落在块间空隙且与两块等距→归下一块；c 在块1内；d 远在最后归末块。
+        assert_eq!(groups, vec![vec![0], vec![1, 2], vec![3]]);
+        // 无块时全归一组（调用方据此走整段路径）。
+        let groups = Pipeline::assign_words_to_blocks(&words, &[]);
+        assert_eq!(groups, vec![vec![0, 1, 2, 3]]);
     }
 
     #[test]
