@@ -599,12 +599,21 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let dirty = app.hotword_dirty();
     let mut row = div().flex().items_center().gap(px(space::S2));
     if dirty {
-        row = row.child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.warn)
-                .child(t(L::S_UNSAVED)),
-        );
+        row = row
+            .child(
+                div()
+                    .text_size(px(fs::META))
+                    .text_color(ink.warn)
+                    .child(t(L::S_UNSAVED)),
+            )
+            .child(
+                btn::ghost("hotwords-discard")
+                    .small()
+                    .label(t(L::S_DISCARD))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.discard_hotwords(window, cx)
+                    })),
+            );
     }
     let save = btn::primary("hotwords-save")
         .icon(IconName::Save)

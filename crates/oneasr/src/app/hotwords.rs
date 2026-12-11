@@ -238,6 +238,16 @@ impl HotwordState {
             Err(err) => AppEffects::notice(Notice::error(err)),
         }
     }
+
+    pub(crate) fn discard(&mut self) -> AppEffects {
+        self.store = self.saved.clone();
+        self.dirty = false;
+        self.current_group = self
+            .store
+            .default_group_id()
+            .or_else(|| self.store.groups.first().map(|g| g.id.clone()));
+        AppEffects::notice(Notice::info(crate::i18n::t(L::SETTINGS_DISCARDED)))
+    }
 }
 
 impl OneAsrApp {
@@ -369,6 +379,15 @@ impl OneAsrApp {
 
     pub(crate) fn save_hotwords(&mut self, cx: &mut Context<Self>) {
         let effects = self.hotwords.save();
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn discard_hotwords(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_rename_hotword_group(cx);
+        if let Some(state) = self.hotword_new_word.clone() {
+            state.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        let effects = self.hotwords.discard();
         self.apply_effects(effects, cx);
     }
 }
@@ -574,6 +593,44 @@ mod tests {
                 .find(|g| g.id == id)
                 .map(|g| g.words.as_str()),
             Some("布洛芬")
+        );
+    }
+
+    #[test]
+    fn discard_restores_the_saved_baseline() {
+        let mut hw = HotwordState::from_store(HotwordStore::default());
+        hw.add_group("术语");
+        let id = hw.current_id().expect("selected");
+        hw.add_words("阿司匹林");
+        assert!(hw.is_dirty());
+        assert!(hw.save_raw().is_ok());
+        assert!(!hw.is_dirty());
+
+        hw.add_words("布洛芬");
+        hw.add_group("临时组");
+        assert!(hw.is_dirty());
+
+        let _ = hw.discard();
+        assert!(!hw.is_dirty(), "放弃后不应再脏");
+        assert_eq!(
+            hw.store
+                .groups
+                .iter()
+                .find(|g| g.id == id)
+                .map(|g| g.words.as_str()),
+            Some("阿司匹林"),
+            "放弃应恢复到上次保存的词表"
+        );
+        assert!(
+            hw.store.groups.iter().all(|g| g.name != "临时组"),
+            "保存后新建的组应一并丢弃"
+        );
+        assert!(
+            hw.store
+                .groups
+                .iter()
+                .any(|g| Some(&g.id) == hw.current_id().as_ref()),
+            "放弃后当前选中组必须落回现存的组"
         );
     }
 }
