@@ -771,6 +771,7 @@ struct VadPlan {
     chunks: Vec<vad::Chunk>,
     speech_segments: Vec<(f64, f64)>,
     multi_chunk: bool,
+    vad_refine: bool,
 }
 
 struct AsrOutput {
@@ -897,10 +898,13 @@ impl<'a> Pipeline<'a> {
             return output;
         }
         self.cancel.check()?;
-        let align = match plan.timing() {
+        let mut align = match plan.timing() {
             TimingSource::Native => self.native_timeline(&asr),
             TimingSource::Aligner(id) => self.stage_align_all(id, &conv, &vad, &asr, work)?,
         };
+        if vad.vad_refine {
+            align.words = Self::refine_words(align.words, &vad.speech_segments);
+        }
         let t = std::time::Instant::now();
         let output = self.stage_export(
             ExportInput {
@@ -915,6 +919,32 @@ impl<'a> Pipeline<'a> {
         );
         work.add_stage_ms(AsrStage::Exporting.key(), ms_of(t));
         output
+    }
+
+    /// VAD 精修（词级）：按规划阶段的语音段把词归属到窗口，丢弃落在长静音区
+    /// 的词（多为幻觉），保留词的时间戳夹进窗口。无语音段时原样保留。
+    fn refine_words(words: Vec<WordToken>, segments: &[(f64, f64)]) -> Vec<WordToken> {
+        let total = words.len();
+        let times: Vec<(f64, f64)> = words.iter().map(|w| (w.start, w.end)).collect();
+        let refined = vad::refine_word_times(&times, segments);
+        let kept: Vec<WordToken> = words
+            .into_iter()
+            .zip(refined)
+            .filter_map(|(w, t)| {
+                t.map(|(s, e)| WordToken {
+                    word: w.word,
+                    start: s,
+                    end: e,
+                })
+            })
+            .collect();
+        let dropped = total - kept.len();
+        if dropped > 0 {
+            trace_log(format!(
+                "vad refine: dropped {dropped} word(s) outside speech"
+            ));
+        }
+        kept
     }
 
     fn native_timeline(&self, asr: &AsrOutput) -> AlignOutput {
@@ -1101,13 +1131,15 @@ impl<'a> Pipeline<'a> {
                     .collect(),
                 speech_segments: plan.speech_segments,
                 multi_chunk: plan.multi_chunk,
+                vad_refine: plan.vad_refine,
             });
         }
 
         let energy_cuts = std::cell::Cell::new(0usize);
         let mut quiet = quiet_finder(&conv.wav_path, &energy_cuts);
 
-        let (chunks, speech_segments) = if conv.duration > conv.chunk_sec {
+        let refine = self.settings.vad_refine;
+        let (chunks, speech_segments) = if conv.duration > conv.chunk_sec || refine {
             match vad::run_vad(&conv.wav_path) {
                 Ok(speech) => {
                     let silences =
@@ -1176,11 +1208,13 @@ impl<'a> Pipeline<'a> {
             chunks: chunks.iter().map(|c| (c.start, c.end)).collect(),
             speech_segments: speech_segments.clone(),
             multi_chunk,
+            vad_refine: refine,
         });
         Ok(VadPlan {
             chunks,
             speech_segments,
             multi_chunk,
+            vad_refine: refine,
         })
     }
 
@@ -2042,6 +2076,44 @@ mod tests {
     use super::*;
     use crate::engine::StopReason;
     use crate::paths::output_srt_path;
+
+    #[test]
+    fn refine_words_drops_silence_words_and_clamps_stretched() {
+        let words = vec![
+            WordToken {
+                word: "hello".into(),
+                start: 10.2,
+                end: 10.8,
+            },
+            WordToken {
+                word: "ghost".into(),
+                start: 100.0,
+                end: 108.0,
+            },
+            WordToken {
+                word: "long".into(),
+                start: 11.0,
+                end: 15.0,
+            },
+        ];
+        let kept = Pipeline::refine_words(words, &[(10.0, 12.0), (20.0, 22.0)]);
+        let texts: Vec<&str> = kept.iter().map(|w| w.word.as_str()).collect();
+        assert_eq!(texts, vec!["hello", "long"]);
+        assert!(
+            (kept[1].end - 12.4).abs() < 0.01,
+            "拉长结尾应夹进窗口，实际 {}",
+            kept[1].end
+        );
+        // 无 VAD 段时原样保留（短音频/回落路径不能误删整份转录）。
+        let words = vec![WordToken {
+            word: "x".into(),
+            start: 100.0,
+            end: 200.0,
+        }];
+        let kept = Pipeline::refine_words(words, &[]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].start, kept[0].end), (100.0, 200.0));
+    }
 
     struct TmpDir(PathBuf);
     impl TmpDir {

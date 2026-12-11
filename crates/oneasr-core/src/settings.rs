@@ -160,6 +160,11 @@ pub struct Settings {
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
 
+    /// VAD 精修：按语音段收窗过滤/夹紧词时间戳（见 vad::refine_word_times）。
+    /// 默认关 = 现状管线行为逐字不变。
+    #[serde(default)]
+    pub vad_refine: bool,
+
     #[serde(default = "default_welcome_done")]
     pub welcome_done: bool,
 
@@ -310,6 +315,7 @@ impl Default for Settings {
             hotword_run: None,
             sound: default_sound(),
             close_to_tray: default_close_to_tray(),
+            vad_refine: false,
 
             welcome_done: false,
             legacy_ui_sound: None,
@@ -1347,6 +1353,16 @@ mod tests {
         let s: Settings = serde_json::from_str("{}").expect("empty settings object");
         assert!(!s.close_to_tray);
         assert!(!Settings::default().close_to_tray);
+    }
+
+    #[test]
+    fn vad_refine_defaults_off_and_round_trips() {
+        let s: Settings = serde_json::from_str("{}").expect("empty settings object");
+        assert!(!s.vad_refine, "精修默认关");
+        assert!(!Settings::default().vad_refine);
+        let s: Settings =
+            serde_json::from_str(r#"{"vad_refine":true}"#).expect("settings with vad_refine");
+        assert!(s.vad_refine);
     }
 
     #[test]

@@ -598,6 +598,9 @@ pub struct PlanRecord {
     pub chunks: Vec<(f32, f32)>,
     pub speech_segments: Vec<(f64, f64)>,
     pub multi_chunk: bool,
+    /// 建计划时用的 VAD 精修开关；续跑沿用它，不看当前设置，避免半程两种流程。
+    #[serde(default)]
+    pub vad_refine: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1143,6 +1146,7 @@ mod tests {
             chunks: vec![(0.0, 10.0)],
             speech_segments: vec![(0.0, 10.0)],
             multi_chunk: false,
+            vad_refine: false,
         });
         assert!(store.load_plan().is_some());
 
@@ -1232,6 +1236,7 @@ mod tests {
             chunks: vec![(0.0, 12.0)],
             speech_segments: vec![(0.0, 12.0)],
             multi_chunk: false,
+            vad_refine: false,
         });
 
         let reopened =
@@ -1312,6 +1317,7 @@ mod tests {
             ],
             speech_segments: vec![(0.0, 300.0)],
             multi_chunk: true,
+            vad_refine: false,
         });
         for i in 0..2 {
             store.commit_bytes(StageKey::chunk(i), &chunk(i), &Producer::default());
