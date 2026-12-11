@@ -6172,6 +6172,80 @@ mod tests {
         );
     }
 
+    #[gpui_kit::test]
+    fn setup_asr_featured_widget_crossfades_and_springs_height(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, _| app.enter_setup_for_test());
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+        let executor = cx.executor();
+        executor.advance_clock(std::time::Duration::from_millis(300));
+        for _ in 0..2 {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("setup-next", cx);
+            })
+            .expect("advance the setup wizard");
+            cx.run_until_parked();
+            executor.advance_clock(std::time::Duration::from_millis(300));
+        }
+
+        let rect_of = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let b = window.find(id).bounds();
+                (
+                    f32::from(b.origin.x),
+                    f32::from(b.origin.y),
+                    f32::from(b.size.width),
+                    f32::from(b.size.height),
+                )
+            })
+            .expect("measure setup asr element")
+        };
+
+        // 默认 Nano 置顶（原生时间轴+净化两行配置项）：槽高应落到 Nano 卡高。
+        let nano = rect_of(cx, "setup-model-cohere-transcribe-2.0-nano");
+        let slot0 = rect_of(cx, "setup-featured");
+        assert!(
+            (slot0.3 - nano.3).abs() <= 2.0,
+            "初始槽高应等于 Nano 卡高：slot={slot0:?} nano={nano:?}"
+        );
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("setup-asr-more", cx);
+        })
+        .expect("open more models");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("setup-model-Qwen3-ASR-0.6B-hf", cx);
+        })
+        .expect("pick Qwen 0.6B from the grid");
+        cx.run_until_parked();
+
+        // Qwen 只有规格行（一行配置），比 Nano 矮：60ms 时槽高应在半路。
+        executor.advance_clock(std::time::Duration::from_millis(60));
+        let mid = rect_of(cx, "setup-featured");
+        let qwen = rect_of(cx, "setup-model-Qwen3-ASR-0.6B-hf");
+        assert!(
+            mid.3 < slot0.3 - 2.0 && mid.3 > qwen.3 + 2.0,
+            "60ms 时槽高应在 Nano→Qwen 半路：mid={mid:?} slot0={slot0:?} qwen={qwen:?}"
+        );
+
+        executor.advance_clock(std::time::Duration::from_secs(1));
+        let settled = rect_of(cx, "setup-featured");
+        assert!(
+            (settled.3 - qwen.3).abs() <= 2.0,
+            "补间结束槽高必须落到 Qwen 卡高：settled={settled:?} qwen={qwen:?}"
+        );
+    }
+
     /// 英文全名比中文长得多：五枚色卡按英文全名排开要 580 px，而 Wide 双栏的控件区只剩
     /// 450–490 px，曾经被压成「Cela…」「P…」。现在 Wide 排 3 列 × 2 行等宽网格，
     /// 单栏（Compact / Medium）仍守一行；任何宽度下色卡都不得比自己的自然宽度更窄。

@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::motion::spring;
@@ -243,7 +245,7 @@ pub(crate) fn render(
                                 .child(match step {
                                     SetupStep::Language => language_step(app, window, cx),
                                     SetupStep::Formats => formats_step(app, cx),
-                                    SetupStep::AsrModel => asr_step(app, cx),
+                                    SetupStep::AsrModel => asr_step(app, window, cx),
                                     SetupStep::AlignerModel => aligner_step(app, window, cx),
                                     SetupStep::Download => download_step(app, cx),
                                     SetupStep::Done => done_step(app, cx),
@@ -950,7 +952,7 @@ fn asr_more_grid(
     grid
 }
 
-fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+fn asr_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let Some(setup) = app.setup.as_ref() else {
         return div().into_any_element();
@@ -1020,6 +1022,48 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         OneAsrApp::setup_set_asr,
         cx,
     );
+
+    // 置顶卡换卡：内容原地淡入上移（预览面保持稳定，见 motion.md）；
+    // 外层高度弹簧跟着量到的卡高走，选项行数变化时下方按钮与网格滑行不跳。
+    // 动画键只用基础卡 id：切规格（同卡 int8）不重播淡入。
+    let featured_h =
+        window.use_keyed_state(ElementId::Name("setup-featured-h".into()), cx, |_, _| {
+            Rc::new(Cell::new(0.0f32))
+        });
+    let h_cell = featured_h.read(cx).clone();
+    let measured_h = h_cell.get();
+    let crossfade = div()
+        .on_children_prepainted(move |bounds, window, _| {
+            let Some(first) = bounds.first() else {
+                return;
+            };
+            let h = f32::from(first.size.height);
+            if h > 0.0 && (h - h_cell.get()).abs() > 0.5 {
+                h_cell.set(h);
+                window.request_animation_frame();
+            }
+        })
+        .child(featured)
+        .with_animation(
+            ElementId::Name(format!("setup-featured-in-{}", selected.as_str()).into()),
+            motion::enter(motion::DUR_POPOVER),
+            |this, p| this.opacity(p).relative().top(px((1.0 - p) * 8.0)),
+        );
+    let mut featured_slot = div()
+        .id(ElementId::Name("setup-featured".into()))
+        .test_support()
+        .child(crossfade);
+    if measured_h > 0.0 {
+        let h = spring(
+            "setup-featured-h".to_string(),
+            measured_h,
+            motion::spring_snappy(),
+            window,
+            cx,
+        );
+        featured_slot = featured_slot.h(px(h)).overflow_hidden();
+    }
+    let featured = featured_slot.into_any_element();
 
     // 「更多」按钮：其余模型收在它后面。
     let more = div().w_full().flex().justify_center().child(
