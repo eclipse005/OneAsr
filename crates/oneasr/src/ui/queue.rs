@@ -55,7 +55,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex()
         .flex_col()
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_selection(cx)))
-        .border_t_1()
+        // 宽屏时列表在圆角卡片里，顶边框交给卡片自身的圆角边，内层直边会把顶角拉直
+        .when(!width.is_wide(), |this| this.border_t_1())
         .border_color(ink.border)
         .bg(ink.surface)
         .context_menu(move |menu, window, cx| queue_area_menu_items(&area_menu, menu, window, cx))
@@ -170,6 +171,10 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .border_1()
                     .border_color(ink.border)
                     .rounded(px(radius::CARD))
+                    // 满宽行从卡片顶边开始画会盖住圆角；留一截半径高的内边距，
+                    // 让首行从圆弧结束处开始，选中底色不再溢出方角。
+                    .pt(px(radius::CARD))
+                    .overflow_hidden()
                     .bg(ink.surface),
             )
             .child(detail_panel(app, &ink, selected_start.as_ref(), width, cx))
