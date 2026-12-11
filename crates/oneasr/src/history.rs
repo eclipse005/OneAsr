@@ -410,7 +410,6 @@ fn render_formats(
             json: formats.contains("json"),
             min_cue_duration_ms: None,
             beautify: entry.beautify,
-            vad_refine: false,
         },
     )?;
     let mut out = Vec::new();
@@ -609,6 +608,7 @@ mod tests {
             lang: "zh".into(),
             preset: "standard".into(),
             vad_speech_segments: vec![(0.0, 1.2)],
+            vad_refine: false,
             words: vec![
                 oneasr_core::TimelineWord {
                     text: "你好".into(),

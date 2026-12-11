@@ -85,6 +85,12 @@ pub struct Timeline {
 
     #[serde(default)]
     pub vad_speech_segments: Vec<(f64, f64)>,
+
+    /// 这张时间线是用 VAD 精修跑出来的。断句层靠它在大停顿处硬切，所以它必须
+    /// 跟词一起落盘：重渲染（历史 / CLI render）没有别的渠道知道这件事，靠调用
+    /// 方传参就会静默退回「大停顿并成一条」。
+    #[serde(default)]
+    pub vad_refine: bool,
     pub words: Vec<TimelineWord>,
 }
 
@@ -108,6 +114,7 @@ impl Timeline {
         lang: impl Into<String>,
         preset: impl Into<String>,
         vad_speech_segments: Vec<(f64, f64)>,
+        vad_refine: bool,
         words: Vec<WordToken>,
     ) -> Self {
         Self {
@@ -120,6 +127,7 @@ impl Timeline {
                 .into_iter()
                 .map(|(start, end)| (round_ms(start), round_ms(end)))
                 .collect(),
+            vad_refine,
             words: words
                 .into_iter()
                 .map(|w| TimelineWord {
@@ -176,9 +184,6 @@ pub struct RenderOptions {
     pub min_cue_duration_ms: Option<u64>,
 
     pub beautify: bool,
-
-    /// VAD 精修开时断句在大停顿处硬切（见 sentence_boundary）。
-    pub vad_refine: bool,
 }
 
 pub struct Rendered {
@@ -210,7 +215,7 @@ pub fn render(timeline: &Timeline, opts: &RenderOptions) -> Result<Rendered, Str
             })
             .collect(),
         vad_speech_segments: timeline.vad_speech_segments.clone(),
-        vad_refine: opts.vad_refine,
+        vad_refine: timeline.vad_refine,
     };
     let sentences = match opts.transcript.as_deref() {
         Some(text) => build_sentences_from_transcript(request, text)?,
@@ -366,9 +371,11 @@ mod tests {
             "zh",
             "standard",
             vec![(noisy, f64::from(4.06_f32))],
+            true,
             vec![word("你好", noisy, f64::from(0.39_f32))],
         );
         assert_eq!(timeline.vad_speech_segments[0], (0.07, 4.06));
+        assert!(timeline.vad_refine);
         assert_eq!(timeline.words[0].start, 0.07);
 
         let json = serde_json::to_string(&timeline).unwrap();
@@ -384,7 +391,14 @@ mod tests {
     }
 
     fn timeline_of(words: Vec<WordToken>) -> Timeline {
-        Timeline::from_words("clip.mp4", "zh", "standard", vec![(0.0, 60.0)], words)
+        Timeline::from_words(
+            "clip.mp4",
+            "zh",
+            "standard",
+            vec![(0.0, 60.0)],
+            false,
+            words,
+        )
     }
 
     fn all_options() -> RenderOptions {
@@ -397,9 +411,57 @@ mod tests {
             ass: false,
             json: false,
             beautify: false,
-            vad_refine: false,
             min_cue_duration_ms: None,
         }
+    }
+
+    #[test]
+    fn rerender_keeps_the_long_pause_split_only_on_refined_timelines() {
+        // 精修跑出的时间线里，一句话之后隔 27 s 才有下一句。精修开关存在时间线上，
+        // 所以重渲染（历史 / CLI render）不会再把它并回一条。
+        let words = vec![
+            word("I", 0.0, 0.3),
+            word("don't", 0.3, 0.6),
+            word("know", 27.0, 27.3),
+            word("this", 27.3, 27.9),
+        ];
+        let refined = Timeline::from_words(
+            "clip.mp4",
+            "en",
+            "standard",
+            vec![(0.0, 0.6), (27.0, 27.9)],
+            true,
+            words.clone(),
+        );
+        let plain = Timeline::from_words(
+            "clip.mp4",
+            "en",
+            "standard",
+            vec![(0.0, 0.6), (27.0, 27.9)],
+            false,
+            words,
+        );
+        let count = |tl: &Timeline| {
+            render(tl, &all_options())
+                .expect("render")
+                .sentences
+                .translation_sentences
+                .len()
+        };
+        assert_eq!(count(&refined), 2, "大停顿处必须断句");
+        assert_eq!(count(&plain), 1, "关精修时维持原有的合并行为");
+        // 开关跟着时间线走：序列化再读回仍能复现同样的切句。
+        let back: Timeline =
+            serde_json::from_str(&serde_json::to_string(&refined).unwrap()).unwrap();
+        assert!(back.vad_refine);
+        assert_eq!(count(&back), 2);
+        // 旧时间线没有该字段时读成 false（等于旧行为），不报错。
+        let legacy: Timeline = serde_json::from_str(
+            r#"{"version":1,"media":"m.mp4","lang":"en","preset":"standard",
+               "vad_speech_segments":[],"words":[{"text":"hi","start":0.0,"end":1.0}]}"#,
+        )
+        .expect("legacy timeline");
+        assert!(!legacy.vad_refine);
     }
 
     #[test]
@@ -723,6 +785,7 @@ mod tests {
             "en",
             "standard",
             vec![(0.0, 60.0)],
+            false,
             vec![word("Hello,", 0.0, 0.4), word("world.", 0.5, 1.0)],
         );
         let on = render(

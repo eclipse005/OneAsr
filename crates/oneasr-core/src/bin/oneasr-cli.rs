@@ -1309,7 +1309,6 @@ fn cmd_render(args: &[String]) -> Result<(), i32> {
             json: want_json,
             min_cue_duration_ms: None,
             beautify: want_beautify,
-            vad_refine: false,
         },
     )
     .map_err(|e| {

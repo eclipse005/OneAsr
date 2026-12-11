@@ -2230,6 +2230,7 @@ impl<'a> Pipeline<'a> {
             source_lang_key.clone(),
             self.settings.subtitle_length_preset.clone(),
             speech_segments,
+            vad_refine,
             words.clone(),
         );
         let rendered = timeline::render(
@@ -2249,7 +2250,6 @@ impl<'a> Pipeline<'a> {
                 json: self.settings.output_json,
                 min_cue_duration_ms: None,
                 beautify: self.settings.subtitle_beautify,
-                vad_refine,
             },
         )
         .map_err(AsrError::Other)?;
