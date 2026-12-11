@@ -275,7 +275,7 @@ mod tests {
             // 面板宽度随条目最长标签收紧，不再是写死的 248px 空宽。
             let panel_w = f32::from(panel.size.width);
             assert!(
-                panel_w > 100.0 && panel_w < 248.0,
+                panel_w > 100.0 && panel_w <= 240.0,
                 "浮层应包住内容而不是写死宽（panel_w={panel_w}）"
             );
         })

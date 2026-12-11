@@ -914,6 +914,8 @@ fn engine_chip(
                     format!("engine-popover-panel-{role_key}").into(),
                 ))
                 .test_support()
+                // 宽度随条目最长标签收紧；上限防空条目时浮层容器默认值过宽
+                .max_w(px(240.0))
                 .p(px(3.0))
                 .flex()
                 .flex_col()
@@ -1018,7 +1020,13 @@ fn engine_row(
         .font_weight(FontWeight(if checked { 600.0 } else { 400.0 }))
         .text_color(if checked { ink.accent_fg } else { ink.fg })
         .on_click(move |e, w, cx| (*handler)(e, w, cx))
-        .child(entry.label.clone())
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(entry.label.clone()),
+        )
         .when(checked, |this| {
             this.child(
                 Icon::new(IconName::Check)
