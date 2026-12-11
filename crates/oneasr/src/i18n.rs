@@ -264,7 +264,6 @@ pub mod L {
         "Group deleted (applies on save)",
     );
 
-    pub const STATS_EMPTY: Str = Str::new("还没有记录", "Nothing recorded yet");
     pub const STATS_YEAR_EMPTY: Str = Str::new("今年还没有任务", "No tasks this year yet");
     pub const STATS_YEAR_EMPTY_HINT: Str = Str::new(
         "跑完第一个任务后，这里会出现年度热力图",
@@ -757,10 +756,6 @@ pub mod L {
     );
     pub const GUIDE_RESTART_SETUP: Str = Str::new("重新引导", "Rerun setup");
 
-    pub const M_DESC: Str = Str::new(
-        "界面给不了的那部分：怎么用、默认多少、模型怎么选",
-        "What the interface cannot say: how it works, the defaults, how to choose",
-    );
     pub const M_TAB_FEATURES: Str = Str::new("功能", "Features");
     pub const M_TAB_SETTINGS: Str = Str::new("参数", "Settings");
     pub const M_TAB_MODELS: Str = Str::new("模型", "Models");
@@ -1552,19 +1547,6 @@ pub fn hotword_rename_tip(name: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("{name}（当前组，点一下改名）"),
         UiLang::En => format!("{name} (current group; click the name to rename)"),
-    }
-}
-
-pub fn hotword_context(name: &str, words: usize, ready: bool) -> String {
-    match (ui_lang(), ready) {
-        (UiLang::Zh, true) => format!("{name} · {words} 个词 · 热词模型就绪"),
-        (UiLang::Zh, false) => format!("{name} · {words} 个词 · 热词模型未就绪"),
-        (UiLang::En, true) if words == 1 => format!("{name} · 1 word · hotword model ready"),
-        (UiLang::En, true) => format!("{name} · {words} words · hotword model ready"),
-        (UiLang::En, false) if words == 1 => {
-            format!("{name} · 1 word · hotword model not ready")
-        }
-        (UiLang::En, false) => format!("{name} · {words} words · hotword model not ready"),
     }
 }
 

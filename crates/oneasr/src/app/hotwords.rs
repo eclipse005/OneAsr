@@ -79,11 +79,6 @@ impl HotwordState {
             .or_else(|| self.store.groups.first().map(|g| g.id.clone()))
     }
 
-    pub(crate) fn current_group(&self) -> Option<&oneasr_core::HotwordGroup> {
-        let id = self.current_id()?;
-        self.store.groups.iter().find(|g| g.id == id)
-    }
-
     pub(crate) fn ensure_selected_group(&mut self) {
         if self.current_group.is_none() {
             self.current_group = self.current_id();
@@ -256,10 +251,6 @@ impl OneAsrApp {
 
     pub fn hotword_current(&self) -> Option<String> {
         self.hotwords.current_id()
-    }
-
-    pub fn hotword_current_group(&self) -> Option<&oneasr_core::HotwordGroup> {
-        self.hotwords.current_group()
     }
 
     pub(crate) fn begin_rename_hotword_group(
@@ -557,17 +548,32 @@ mod tests {
 
         assert!(hw.commit_rename(&id, "  医疗术语  "));
         assert_eq!(
-            hw.current_group().map(|g| g.name.as_str()),
+            hw.store
+                .groups
+                .iter()
+                .find(|g| g.id == id)
+                .map(|g| g.name.as_str()),
             Some("医疗术语")
         );
 
         hw.add_words("阿司匹林, 布洛芬");
         assert_eq!(
-            hw.current_group().map(|g| g.words.as_str()),
+            hw.store
+                .groups
+                .iter()
+                .find(|g| g.id == id)
+                .map(|g| g.words.as_str()),
             Some("阿司匹林\n布洛芬")
         );
 
         hw.remove_word("阿司匹林");
-        assert_eq!(hw.current_group().map(|g| g.words.as_str()), Some("布洛芬"));
+        assert_eq!(
+            hw.store
+                .groups
+                .iter()
+                .find(|g| g.id == id)
+                .map(|g| g.words.as_str()),
+            Some("布洛芬")
+        );
     }
 }

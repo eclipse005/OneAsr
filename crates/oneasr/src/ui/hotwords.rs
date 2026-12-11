@@ -594,21 +594,6 @@ fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Any
     Some(bar.into_any_element())
 }
 
-pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
-    let ink = ink(cx);
-    let Some(group) = app.hotword_current_group() else {
-        return div().into_any_element();
-    };
-    let count = oneasr_core::hotword::count_group_words(&group.words);
-    let name = oneasr_core::hotword::display_name(group, oneasr_core::i18n::ui_lang());
-    let ready = app.sensevoice_status().ready;
-    div()
-        .text_size(px(fs::META))
-        .text_color(ink.muted)
-        .child(i18n::hotword_context(&name, count, ready))
-        .into_any_element()
-}
-
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let dirty = app.hotword_dirty();

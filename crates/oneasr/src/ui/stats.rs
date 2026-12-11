@@ -12,21 +12,6 @@ use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
-pub fn context(app: &OneAsrApp, cx: &App) -> AnyElement {
-    let ink = ink(cx);
-    let s = app.stats_summary();
-    let text = if s.is_empty() {
-        t(L::STATS_EMPTY).to_owned()
-    } else {
-        i18n::stats_range(s.first_day.as_deref().unwrap_or("—"), active_days(s))
-    };
-    div()
-        .text_size(px(fs::BODY))
-        .text_color(ink.muted)
-        .child(text)
-        .into_any_element()
-}
-
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let stats = app.stats_summary();
@@ -203,6 +188,15 @@ fn hero(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
                 .font_features(crate::design::tabular())
                 .text_color(ink.fg)
                 .child(human_secs(stats.media_sec)),
+        )
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .child(i18n::stats_range(
+                    stats.first_day.as_deref().unwrap_or("—"),
+                    active_days(stats),
+                )),
         );
 
     let facts = div()
@@ -222,48 +216,16 @@ fn hero(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
         .child(vdivider(ink))
         .child(quick_fact(t(L::STATS_SPEED), &speed, ink, Some(ink.accent)));
 
-    let mut content = div()
+    let content = div()
         .w_full()
         .flex()
         .items_center()
         .justify_between()
         .gap(px(space::S5))
-        .child(summary);
-
-    if !compact {
-        content = content.child(compression_bar(stats, process_sec, ink));
-    }
-
-    content = content.child(facts);
+        .child(summary)
+        .child(facts);
 
     card_in(ink, compact).w_full().child(content)
-}
-
-fn compression_bar(stats: &StatsSummary, process_sec: f64, ink: &Ink) -> AnyElement {
-    let ratio = if stats.media_sec > 0.0 {
-        (process_sec / stats.media_sec).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let fill = if ratio > 0.0 { ratio.max(0.02) } else { 0.0 };
-
-    let track = div()
-        .id("stats-compression-track")
-        .test_support()
-        .flex_1()
-        .min_w(px(120.0))
-        .max_w(px(560.0))
-        .h(px(8.0))
-        .rounded(px(radius::PILL))
-        .bg(ink.stats[1])
-        .child(
-            div()
-                .h_full()
-                .w(relative(fill as f32))
-                .rounded(px(radius::PILL))
-                .bg(ink.accent),
-        );
-    track.into_any_element()
 }
 
 fn stat_cell(

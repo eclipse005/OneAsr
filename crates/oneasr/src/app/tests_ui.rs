@@ -3438,7 +3438,10 @@ mod tests {
         cx.update_window(wide, |_, window, cx| {
             window.resize(size(px(1360.0), px(760.0)));
             window.render_frame(cx);
-            assert!(window.try_find("stats-compression-track").is_some());
+            assert!(
+                window.try_find("stats-compression-track").is_none(),
+                "汇总卡中间进度条已删除，不应再出现"
+            );
             assert!(
                 window
                     .within("oneasr-root")
@@ -5262,8 +5265,13 @@ mod tests {
         cx.run_until_parked();
 
         let words = cx.update(|cx| {
-            app.read(cx)
-                .hotword_current_group()
+            let app = app.read(cx);
+            let id = app.hotwords.current_id();
+            app.hotwords
+                .store()
+                .groups
+                .iter()
+                .find(|group| Some(&group.id) == id.as_ref())
                 .map(|group| group.words.clone())
                 .unwrap_or_default()
         });

@@ -2,8 +2,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
-use crate::design::ink;
-use crate::design::tokens::fs;
 use crate::i18n::{L, t};
 use crate::ui::btn;
 use crate::ui::manual;
@@ -138,15 +136,6 @@ pub(super) fn base_card(id: ModelId) -> &'static ModelCard {
 
 pub(super) fn library_ids() -> impl Iterator<Item = ModelId> {
     ModelId::all().filter(|id| model_card(*id).is_some())
-}
-
-pub fn context(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let ink = ink(cx);
-    div()
-        .text_size(px(fs::META))
-        .text_color(ink.muted)
-        .child(t(L::M_DESC))
-        .into_any_element()
 }
 
 pub fn actions(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {

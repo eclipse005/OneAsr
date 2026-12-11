@@ -528,10 +528,13 @@ impl OneAsrApp {
         let context: Option<AnyElement> = match self.screen {
             Screen::Transcript if transcript_has_task => Some(transcript::context(self, cx)),
             Screen::Transcript => None,
-            Screen::Hotwords => Some(hotwords::context(self, cx).into_any_element()),
-            Screen::Stats => Some(stats::context(self, cx)),
-            Screen::Guide => Some(guide::context(self, cx).into_any_element()),
-            Screen::Queue | Screen::History | Screen::Models | Screen::Settings => None,
+            Screen::Queue
+            | Screen::History
+            | Screen::Models
+            | Screen::Settings
+            | Screen::Hotwords
+            | Screen::Stats
+            | Screen::Guide => None,
         };
         let actions = match self.screen {
             Screen::Queue => queue::actions(self, cx).into_any_element(),
