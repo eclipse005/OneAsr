@@ -789,6 +789,8 @@ struct ExportInput<'a> {
     vad_refine: bool,
     transcript: Option<&'a TranscriptInput>,
 
+    /// 要不要 .txt（`None` = 这一趟不要）。转写路径只用它当开关，正文由句子流
+    /// 生成（与字幕同源）；文稿匹配路径照抄这里的内容，因为它就是用户原稿。
     txt_body: Option<String>,
 }
 
@@ -1084,12 +1086,22 @@ impl<'a> Pipeline<'a> {
         if !self.settings.output_txt {
             return None;
         }
-        Some(txt::body_from_chunks(
+        let body = txt::body_from_chunks(
             asr.transcripts.iter().map(|t| t.text.as_str()),
             self.settings
                 .text_script_for(&to_lang_key(&self.settings.language))
                 .unwrap_or(crate::text_script::TextScript::Original),
-        ))
+        );
+        if !self.settings.subtitle_beautify {
+            return Some(body);
+        }
+        // 美化作用于成稿文本，不该因为这条路径没有字幕就不生效。
+        let mut polished = String::with_capacity(body.len());
+        for line in body.lines() {
+            polished.push_str(&crate::subtitle::polish::polish_text(line));
+            polished.push('\n');
+        }
+        Some(polished)
     }
 
     fn stage_export_txt_only(
@@ -1174,10 +1186,12 @@ impl<'a> Pipeline<'a> {
         // 把后续条目整体拉长。块式对齐已把词压进片段，剩余越界只靠
         // 导出层的重叠钳制兜底。
 
+        // 文稿匹配只加时间轴：正文照抄原稿（行尾统一、补结尾换行），
+        // 不重排、不按句末标点重新断行，也不套美化。
         let txt_body = self
             .settings
             .output_txt
-            .then(|| txt::body(&transcript.text));
+            .then(|| txt::verbatim(&transcript.text));
 
         self.stage_export(
             ExportInput {
@@ -2191,6 +2205,11 @@ impl<'a> Pipeline<'a> {
         Ok(AlignOutput { words })
     }
 
+    /// 正文：断句后的句子文本按句末标点分行（一句一行），与字幕同源、同字符。
+    fn txt_from_sentence_texts<'w>(texts: impl Iterator<Item = &'w str>) -> String {
+        txt::body_from_parts(texts)
+    }
+
     fn stage_export(
         &self,
         src: ExportInput<'_>,
@@ -2246,6 +2265,20 @@ impl<'a> Pipeline<'a> {
         let vtt_body = rendered.vtt;
         let ass_body = rendered.ass;
         let json_body = rendered.json;
+        // 正文和字幕必须是同一份文本：有词流时 txt 也从断句后的句子流取（只是换行
+        // 按句末标点、一句一行），精修的删词、美化、字形转换因此两边一起生效。
+        // 文稿匹配路径的 txt 是用户原稿，纯转录模式没有词流，两者都不走这里。
+        let txt_body = if txt_body.is_some() && transcript.is_none() {
+            Some(Self::txt_from_sentence_texts(
+                rendered
+                    .sentences
+                    .translation_sentences
+                    .iter()
+                    .map(|sentence| sentence.text.as_str()),
+            ))
+        } else {
+            txt_body
+        };
         if srt_body.as_deref().is_some_and(|b| b.trim().is_empty())
             || ass_body.as_deref().is_some_and(|b| b.trim().is_empty())
         {
@@ -2989,16 +3022,18 @@ mod tests {
     }
 
     #[test]
-    fn mixed_export_empty_txt_body_returns_empty_txt_body_error() {
+    fn export_txt_takes_the_sentence_text_not_the_asr_body() {
+        let dir = TmpDir::new("txt_sentences");
         let settings = Settings {
-            output_srt: false,
-            output_ass: false,
+            output_srt: true,
             output_txt: true,
+            output_dir: dir.0.join("out"),
+            save_next_to_source: false,
             ..Settings::default()
         };
         let provider = crate::engine::testing::FakeProvider::new("", Vec::new());
         let pipeline = Pipeline::new(&settings, &provider, |_| {});
-        let err = pipeline
+        let written = pipeline
             .stage_export(
                 ExportInput {
                     input: Path::new("clip.mp4"),
@@ -3006,19 +3041,32 @@ mod tests {
                     speech_segments: Vec::new(),
                     vad_refine: false,
                     transcript: None,
-                    txt_body: Some(String::new()),
+                    txt_body: Some("旧的 ASR 原文".into()),
                 },
                 AlignOutput {
-                    words: vec![WordToken {
-                        start: 0.0,
-                        end: 1.0,
-                        word: "你好".into(),
-                    }],
+                    words: vec![
+                        WordToken {
+                            word: "你好".into(),
+                            start: 0.0,
+                            end: 0.5,
+                        },
+                        WordToken {
+                            word: "世界".into(),
+                            start: 0.5,
+                            end: 1.0,
+                        },
+                    ],
                 },
                 ProcessExportOptions::default(),
             )
-            .expect_err("空 TXT 正文必须报错");
-        assert!(matches!(err, AsrError::EmptyTxtBody), "{err:?}");
+            .expect("export");
+        let srt = std::fs::read_to_string(&written).expect("srt");
+        let txt = std::fs::read_to_string(written.with_file_name("clip.txt")).expect("txt");
+        assert!(srt.contains("你好世界"), "{srt}");
+        assert_eq!(
+            txt, "你好世界\n",
+            "正文必须来自句子流（与字幕同源），不是调用方塞进来的 ASR 原文"
+        );
     }
 
     #[test]

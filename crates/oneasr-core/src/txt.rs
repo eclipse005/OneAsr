@@ -85,6 +85,16 @@ pub fn body(text: &str) -> String {
     out
 }
 
+/// 原稿正文原样保留：只统一行尾并补结尾换行，不重排、不按句末标点重新切句。
+/// 文稿匹配路径用它——那里我们只给文本加时间轴，不改文本。
+pub fn verbatim(text: &str) -> String {
+    let mut out = text.replace("\r\n", "\n").replace('\r', "\n");
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
 pub fn body_from_parts<'a>(parts: impl Iterator<Item = &'a str>) -> String {
     body(&join_words(parts))
 }
@@ -97,6 +107,18 @@ pub fn body_from_chunks<'a>(chunks: impl Iterator<Item = &'a str>, script: TextS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verbatim_keeps_the_authors_lines_and_never_resplits() {
+        // 一行里有两句、带空行、CRLF：原稿怎么排就怎么写，只统一行尾并补结尾换行。
+        let manuscript = "第一句。第二句。\r\n\r\n第三段没有结尾标点";
+        assert_eq!(
+            verbatim(manuscript),
+            "第一句。第二句。\n\n第三段没有结尾标点\n"
+        );
+        assert_eq!(verbatim("已经换行\n"), "已经换行\n");
+        assert_eq!(verbatim(""), "");
+    }
 
     #[test]
     fn splits_on_cjk_terminators() {

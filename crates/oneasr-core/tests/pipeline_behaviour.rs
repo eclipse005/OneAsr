@@ -425,6 +425,30 @@ fn txt_only_writes_no_srt() {
 }
 
 #[test]
+fn txt_only_applies_the_same_beautify_as_subtitles() {
+    let mut run = Run::new("txt_only_beautify", false);
+    run.settings.output_srt = false;
+    run.settings.output_txt = true;
+    run.settings.subtitle_beautify = true;
+    let spoken = "价格３５元大家同意吗。";
+    let provider = FakeProvider::new(spoken, long_tokens(spoken));
+    let (stages, result) = run.run(&provider);
+    result.expect("pipeline should succeed");
+    assert!(
+        !stages
+            .iter()
+            .any(|s| s.stage == oneasr_core::AsrStage::Aligning),
+        "纯转录模式不该走打轴"
+    );
+
+    let txt = std::fs::read_to_string(run.app_root.join("output/sample.txt")).unwrap();
+    assert!(
+        txt.contains('3') && !txt.contains('３'),
+        "纯转录的 txt 也要按美化折半全角：{txt}"
+    );
+}
+
+#[test]
 fn txt_only_never_touches_the_aligner() {
     let mut run = Run::new("txt_no_align", false);
     run.settings.output_srt = false;
@@ -562,12 +586,60 @@ fn txt_keeps_punctuation_split_alongside_srt() {
     let mut run = Run::new("txt_with_srt", false);
     run.settings.output_srt = true;
     run.settings.output_txt = true;
-    let provider = FakeProvider::new("第一句。第二句。", tokens());
+    let spoken = "第一句。第二句。";
+    // 词表必须和 ASR 文本对得上：txt 现在也从词流取文本，喂一份不相干的词表
+    // 会让两边各说各话（这是本测试早先掩盖掉的夹具问题）。CTC 会吞掉标点，
+    // 所以令牌里不放标点，由 attach_transcript_punctuation 按 ASR 文本补回。
+    let provider = FakeProvider::new(spoken, long_tokens(&spoken.replace('。', "")));
     let (_stages, result) = run.run(&provider);
     result.expect("pipeline should succeed");
 
     let txt = std::fs::read_to_string(run.app_root.join("output/sample.txt")).unwrap();
     assert_eq!(txt, "第一句。\n第二句。\n");
+}
+
+#[test]
+fn txt_carries_the_same_text_as_the_subtitles() {
+    // 一份文本：字幕怎么切句、怎么美化（全角折半、CJK 加空格），txt 都跟着走；
+    // 精修删掉的词也就同时在两边消失。
+    let mut run = Run::new("txt_same_text", false);
+    run.settings.output_srt = true;
+    run.settings.output_txt = true;
+    run.settings.output_json = true;
+    run.settings.subtitle_beautify = true;
+    let spoken = "价格３５元大家同意吗";
+    let provider = FakeProvider::new(spoken, long_tokens(spoken));
+    let (_stages, result) = run.run(&provider);
+    result.expect("pipeline should succeed");
+
+    let txt = std::fs::read_to_string(run.app_root.join("output/sample.txt")).unwrap();
+    let srt = std::fs::read_to_string(run.app_root.join("output/sample.srt")).unwrap();
+    let json: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(run.app_root.join("output/sample.json")).unwrap(),
+    )
+    .unwrap();
+    let json_text = json["text"].as_str().unwrap().to_owned();
+
+    assert!(txt.contains('3'), "美化（全角折半）必须同样落到 txt：{txt}");
+    // JSON 文本是逐条 cue 的原文，与 txt 只差换行：字符必须一模一样。
+    let no_newlines = |s: &str| s.chars().filter(|c| *c != '\n').collect::<String>();
+    assert_eq!(
+        no_newlines(&txt),
+        no_newlines(&json_text),
+        "txt 与字幕文本必须是同一份"
+    );
+    // SRT 会把长条折行（折在空格处），所以只比非空白字符。
+    let srt_text: String = srt
+        .lines()
+        .filter(|line| !line.contains("-->") && line.trim().parse::<usize>().is_err())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    assert_eq!(
+        squash(&txt),
+        squash(&srt_text),
+        "txt 与 SRT 文本必须一致\n{txt}\n---\n{srt}"
+    );
 }
 
 #[test]
@@ -601,6 +673,44 @@ fn script_conversion_happens_after_alignment() {
     );
 
     assert_eq!(provider.align_inputs(), vec!["我们测试。".to_string()]);
+}
+
+#[test]
+fn transcript_matching_only_adds_timing_and_never_reflows_text() {
+    let mut run = Run::new("transcript_verbatim", false);
+    run.settings.output_srt = true;
+    run.settings.output_txt = true;
+    run.settings.subtitle_beautify = true;
+    // 一行里两句、中间空行、末尾没有标点：原稿怎么排，产物就怎么写。
+    let manuscript = "第一句。第二句。\n\n第三段没有结尾标点";
+    let spoken: String = manuscript.chars().filter(|c| !c.is_whitespace()).collect();
+    let provider = FakeProvider::new("unused", long_tokens(&spoken));
+    let (_stages, result) = run.run_with_transcript(&provider, manuscript);
+    let output = result.expect("transcript pipeline should succeed");
+    assert!(
+        output.ends_with("sample.aligned.srt"),
+        "got {}",
+        output.display()
+    );
+
+    let txt = std::fs::read_to_string(run.app_root.join("output/sample.aligned.txt")).unwrap();
+    assert_eq!(
+        txt,
+        format!("{manuscript}\n"),
+        "文稿匹配的正文必须原稿原样（不重排、不套美化）"
+    );
+
+    let srt = std::fs::read_to_string(&output).unwrap();
+    let cue_text: Vec<&str> = srt
+        .lines()
+        .filter(|line| !line.contains("-->") && line.trim().parse::<usize>().is_err())
+        .collect();
+    assert!(
+        cue_text
+            .iter()
+            .any(|line| line.trim() == "第一句。第二句。"),
+        "一行两句仍是同一条字幕，不许在句末标点处再切：{srt}"
+    );
 }
 
 #[test]

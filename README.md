@@ -106,8 +106,9 @@ Four main views at default window size:
 **Subtitles & Workflow**
 - **Word-level timing & smart segmentation**: accurate word timestamps instead of coarse segment estimates.
 - **Transcript matching**: attach a verified script to skip ASR and stamp real timestamps directly onto your text.
-- **Flexible exports**: any combination of `SRT`, `ASS` (with character/word-level karaoke highlighting), `VTT`, `TXT`, and optional `JSON` timelines.
+- **Flexible exports**: any combination of `SRT`, `ASS` (with character/word-level karaoke highlighting), `VTT`, `TXT`, and optional `JSON` timelines. `TXT` carries the same text as the subtitles, one sentence per line (transcription tasks); with transcript matching it is your manuscript, verbatim.
 - **Transcribe-only mode**: selecting `TXT` alone skips alignment completely — no aligner download required.
+- **Optional VAD refinement**: keeps long pauses out of the ASR/aligner window, drops words hallucinated in silence, and starts a new cue at long gaps. Off by default, toggle it in Settings or `--vad-refine`.
 
 ## Models & Selection
 
