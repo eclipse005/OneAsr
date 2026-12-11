@@ -762,13 +762,17 @@ fn asr_menu_entries(app: &OneAsrApp, current: ModelId) -> Vec<EngineMenuEntry> {
                 return None;
             }
             let timing_label = match timing {
-                oneasr_core::settings::AsrTiming::Builtin => t(L::MODELS_BADGE_NATIVE_TIMING),
-                oneasr_core::settings::AsrTiming::Aligner(aligner) => aligner.short_label(),
+                oneasr_core::settings::AsrTiming::Builtin => {
+                    t(L::MODELS_BADGE_NATIVE_TIMING).to_owned()
+                }
+                oneasr_core::settings::AsrTiming::Aligner(aligner) => {
+                    crate::i18n::short_label(aligner)
+                }
             };
             Some(EngineMenuEntry {
                 id,
                 checked: id.asr_base() == current.asr_base(),
-                label: format!("{} · {timing_label}", id.short_label()),
+                label: format!("{} · {timing_label}", crate::i18n::short_label(id)),
             })
         })
         .collect()

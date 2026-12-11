@@ -56,9 +56,9 @@ pub(crate) fn model_stack_label(
     let align_text = if native_timestamps {
         t(L::MODELS_BADGE_NATIVE_TIMING).to_owned()
     } else {
-        align.short_label().to_owned()
+        crate::i18n::short_label(align)
     };
-    format!("{} · {align_text}", asr.short_label())
+    format!("{} · {align_text}", crate::i18n::short_label(asr))
 }
 
 pub(crate) fn kv_section(label: &str, value: impl IntoElement, ink: &Ink) -> Div {

@@ -199,7 +199,7 @@ impl OneAsrApp {
 
         let align = if wants_timed && s.uses_native_timestamps() {
             EngineStatus {
-                label: asr_id.short_label().to_owned(),
+                label: crate::i18n::short_label(asr_id),
                 ready: asr_err.is_none(),
                 skipped: None,
                 reason: asr_err.as_ref().map(|e| e.to_string()),
@@ -207,14 +207,14 @@ impl OneAsrApp {
         } else if needs_aligner {
             let align_err = oneasr_core::check_model_dir(align_id, &s.aligner_model_dir).err();
             EngineStatus {
-                label: align_id.short_label().to_owned(),
+                label: crate::i18n::short_label(align_id),
                 ready: align_err.is_none(),
                 skipped: None,
                 reason: align_err.map(|e| e.to_string()),
             }
         } else {
             EngineStatus {
-                label: align_id.short_label().to_owned(),
+                label: crate::i18n::short_label(align_id),
                 ready: false,
                 skipped: Some(crate::i18n::t(L::ENGINE_SKIPPED).to_owned()),
                 reason: None,
@@ -222,7 +222,7 @@ impl OneAsrApp {
         };
         (
             EngineStatus {
-                label: asr_id.short_label().to_owned(),
+                label: crate::i18n::short_label(asr_id),
                 ready: asr_err.is_none(),
                 skipped: None,
                 reason: asr_err.map(|e| e.to_string()),

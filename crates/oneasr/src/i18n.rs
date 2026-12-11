@@ -1730,6 +1730,25 @@ pub fn variant_display_tag(variant: ModelId, lang: UiLang) -> &'static str {
     }
 }
 
+/// 界面简写名：量化版的描述词按界面语言拼（中文「量化」，英文「Quantized」），
+/// 其余模型与 core 的短标签一致（专有名词跨语言同形）。
+pub fn short_label_in(id: ModelId, lang: UiLang) -> String {
+    match id {
+        ModelId::Qwen3Asr06BInt8 | ModelId::Qwen3Asr17BInt8 | ModelId::CohereTranscribe2BInt8 => {
+            let base = id.asr_base().short_label();
+            match lang {
+                UiLang::Zh => format!("{base} 量化"),
+                UiLang::En => format!("{base} Quantized"),
+            }
+        }
+        _ => id.short_label().to_owned(),
+    }
+}
+
+pub fn short_label(id: ModelId) -> String {
+    short_label_in(id, ui_lang())
+}
+
 /// 规格切换的标题：Qwen 与 Cohere 2.0 共用「使用量化版」。
 pub fn setup_variant_label(variant: ModelId) -> String {
     match (variant, ui_lang()) {
@@ -2159,6 +2178,28 @@ mod tests {
         ] {
             assert_eq!(process_ms_in(lang, ms), want, "{lang:?} / {ms} ms");
         }
+    }
+
+    #[test]
+    fn model_short_label_localizes_quantized() {
+        // 量化版简写名在中文界面写作「量化」，不能漏出英文 Quantized；
+        // 基础版与专有名词简写名两语言一致。
+        assert_eq!(
+            short_label_in(ModelId::CohereTranscribe2BInt8, UiLang::Zh),
+            "Cohere 2B 量化"
+        );
+        assert_eq!(
+            short_label_in(ModelId::CohereTranscribe2BInt8, UiLang::En),
+            "Cohere 2B Quantized"
+        );
+        assert_eq!(
+            short_label_in(ModelId::Qwen3Asr17BInt8, UiLang::Zh),
+            "Qwen 1.7B 量化"
+        );
+        assert_eq!(
+            short_label_in(ModelId::CohereTranscribe2B, UiLang::Zh),
+            "Cohere 2B"
+        );
     }
 
     #[test]
