@@ -1,4 +1,5 @@
 use gpui_kit::assets::IconName;
+use gpui_kit::base::motion::spring;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
@@ -8,6 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
+use crate::design::motion;
 use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
@@ -17,7 +19,15 @@ use crate::ui::scores::TipHandler;
 use oneasr_core::asr::ModelDirStatus;
 use oneasr_core::i18n::UiLang;
 use oneasr_core::{ModelId, ModelKind};
+use std::cell::RefCell;
 use std::rc::Rc;
+
+/// 转写卡网格量测：每张卡相对网格原点的矩形，选中框弹簧飞行用。
+type CardRect = (f32, f32, f32, f32);
+
+struct AsrGridState {
+    rects: Rc<RefCell<Vec<(ModelId, CardRect)>>>,
+}
 
 pub fn actions(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     div()
@@ -239,32 +249,86 @@ fn asr_group(
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     let choices = ModelId::asr_choices();
-    let grid = if width.is_wide() {
-        // 宽屏排 3 列：卡片变多之后一行排开每张只剩两百来像素，选项区塞不下。
-        div()
-            .grid()
-            .grid_cols(3)
-            .w_full()
-            .gap(px(space::S3))
-            .children(
-                choices
-                    .iter()
-                    .map(|base| asr_family_card(app, *base, ink, tip, window, cx)),
+    let cols = if width.is_wide() { 3 } else { 2 };
+    // 选中框量测：卡片矩形由网格容器 prepaint 实测（与分段控件同一路子），
+    // 首帧量不到时不渲染，量到后弹簧首样本直接落在选中卡上。
+    let grid_state =
+        window.use_keyed_state(ElementId::Name("models-asr-grid".into()), cx, |_, _| {
+            AsrGridState {
+                rects: Rc::new(RefCell::new(Vec::new())),
+            }
+        });
+    let rects_rc = grid_state.read(cx).rects.clone();
+    let active_base = app.settings().selected_asr_id().asr_base();
+    let target_rect = rects_rc
+        .borrow()
+        .iter()
+        .find(|(id, _)| *id == active_base)
+        .map(|(_, rect)| *rect);
+    let frame = target_rect.map(|(tx, ty, tw, th)| {
+        let mut axis = |name: &str, value: f32| {
+            spring(
+                format!("model-frame-{cols}-{name}"),
+                value,
+                motion::spring_snappy(),
+                window,
+                cx,
             )
-    } else {
-        // 窄屏每行两张。用网格而不是分行拼：卡片数为奇数时最后一张仍占一格，
-        // 不会被拉成整条横幅（模型从六张减到五张后最容易出这个问题）。
+        };
+        let (x, y, w, h) = (axis("x", tx), axis("y", ty), axis("w", tw), axis("h", th));
         div()
-            .grid()
-            .grid_cols(2)
-            .w_full()
-            .gap(px(space::S3))
-            .children(
-                choices
-                    .iter()
-                    .map(|base| asr_family_card(app, *base, ink, tip, window, cx)),
-            )
-    };
+            .id(ElementId::Name("model-select-frame".into()))
+            .test_support()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w))
+            .h(px(h))
+            .rounded(px(radius::CARD))
+            .border_2()
+            .border_color(ink.accent)
+    });
+    let measured = rects_rc.clone();
+    let measured_choices = choices.clone();
+    // 宽屏 3 列 / 窄屏 2 列（用网格而不是分行拼：卡片数为奇数时最后一张仍占一格，
+    // 不会被拉成整条横幅——模型从六张减到五张后最容易出这个问题）。
+    let grid = div()
+        .on_children_prepainted(move |bounds, window, _| {
+            let Some((first, _)) = bounds.split_first() else {
+                return;
+            };
+            let (ox, oy) = (f32::from(first.origin.x), f32::from(first.origin.y));
+            let next: Vec<(ModelId, (f32, f32, f32, f32))> = measured_choices
+                .iter()
+                .zip(bounds.iter())
+                .map(|(id, bound)| {
+                    (
+                        *id,
+                        (
+                            f32::from(bound.origin.x) - ox,
+                            f32::from(bound.origin.y) - oy,
+                            f32::from(bound.size.width),
+                            f32::from(bound.size.height),
+                        ),
+                    )
+                })
+                .collect();
+            if *measured.borrow() != next {
+                *measured.borrow_mut() = next;
+                window.request_animation_frame();
+            }
+        })
+        .relative()
+        .grid()
+        .grid_cols(cols)
+        .w_full()
+        .gap(px(space::S3))
+        .children(
+            choices
+                .iter()
+                .map(|base| asr_family_card(app, *base, ink, tip, window, cx)),
+        )
+        .when_some(frame, |this, el| this.child(el));
     div()
         .flex()
         .flex_col()
@@ -346,7 +410,6 @@ fn asr_family_card(
 ) -> AnyElement {
     let effective = app.model_card_variant(base);
     let active_asr = app.settings().selected_asr_id();
-    let family_active = active_asr.asr_base() == base;
     let variant_active = active_asr == effective;
     let facts: &[&'static str] = match base {
         ModelId::Qwen3Asr06B | ModelId::Qwen3Asr17B => {
@@ -375,7 +438,6 @@ fn asr_family_card(
         app,
         base,
         effective,
-        family_active,
         variant_active,
         fact_line(facts, variant, ink),
         extra,
@@ -390,7 +452,6 @@ fn model_select_card(
     app: &OneAsrApp,
     card_id: ModelId,
     effective: ModelId,
-    highlighted: bool,
     selected: bool,
     facts: Div,
     extra: Option<AnyElement>,
@@ -421,28 +482,11 @@ fn model_select_card(
         .p(px(space::S4))
         .rounded(px(radius::CARD))
         .border_1()
-        .border_color(if highlighted {
-            ink.accent
-        } else if missing {
-            ink.control
-        } else {
-            ink.border
-        })
+        // 选中态由网格上的滑动框表示，卡面本身不再瞬时变色。
+        .border_color(if missing { ink.control } else { ink.border })
         .when(missing, |this| this.border_dashed())
-        .bg(if highlighted {
-            ink.accent_soft
-        } else if missing {
-            ink.raised
-        } else {
-            ink.surface
-        })
-        .hover(|style| {
-            style.bg(if highlighted {
-                ink.accent_soft
-            } else {
-                ink.hover
-            })
-        })
+        .bg(if missing { ink.raised } else { ink.surface })
+        .hover(|style| style.bg(ink.hover))
         .role(Role::Button)
         .aria_label(crate::i18n::models_card_action(
             lang,

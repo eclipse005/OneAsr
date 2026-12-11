@@ -1698,6 +1698,88 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn models_selection_frame_slides_to_the_clicked_card(cx: &mut TestAppContext) {
+        use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+        use gpui_kit::{MouseButton, point, px};
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Models;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+        let executor = cx.executor();
+        // 先播完页面入场（top 偏移 5px），再量坐标，避免入场偏移污染基线。
+        executor.advance_clock(std::time::Duration::from_millis(300));
+
+        let frame_rect = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let frame = window.find("model-select-frame").bounds();
+                (
+                    f32::from(frame.origin.x),
+                    f32::from(frame.origin.y),
+                    f32::from(frame.size.width),
+                    f32::from(frame.size.height),
+                )
+            })
+            .expect("render models frame")
+        };
+        let nano_rect = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let card = window
+                    .find("models-card-cohere-transcribe-2.0-nano")
+                    .bounds();
+                (
+                    f32::from(card.origin.x),
+                    f32::from(card.origin.y),
+                    f32::from(card.size.width),
+                    f32::from(card.size.height),
+                )
+            })
+            .expect("render nano card");
+
+        let start = frame_rect(cx);
+        assert!(
+            (start.2 - nano_rect.2).abs() > 1.0 || (start.1 - nano_rect.1).abs() > 20.0,
+            "初始选中框不应已在 Nano 卡上：start={start:?} nano={nano_rect:?}"
+        );
+
+        cx.update_window(handle, |_, window, cx| {
+            let bounds = window
+                .find("models-card-cohere-transcribe-2.0-nano")
+                .bounds();
+            let at = point(bounds.origin.x + px(8.0), bounds.origin.y + px(8.0));
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        })
+        .expect("click nano card");
+
+        executor.advance_clock(std::time::Duration::from_millis(60));
+        let mid = frame_rect(cx);
+        assert!(
+            mid.1 < start.1 - 15.0 && mid.1 > nano_rect.1 + 15.0,
+            "60ms 时选中框应在飞往 Nano 的半路（y {start:?} → {mid:?} → {nano_rect:?}）"
+        );
+
+        executor.advance_clock(std::time::Duration::from_secs(1));
+        let settled = frame_rect(cx);
+        assert!(
+            (settled.0 - nano_rect.0).abs() <= 2.0
+                && (settled.1 - nano_rect.1).abs() <= 2.0
+                && (settled.2 - nano_rect.2).abs() <= 2.0
+                && (settled.3 - nano_rect.3).abs() <= 2.0,
+            "补间结束后选中框必须落在 Nano 卡上：settled={settled:?} nano={nano_rect:?}"
+        );
+    }
+
+    #[gpui_kit::test]
     fn settings_vad_refine_switch_writes_the_setting(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
 
