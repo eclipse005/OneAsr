@@ -923,6 +923,57 @@ impl<'a> Pipeline<'a> {
         output
     }
 
+    /// 按压缩映射把一块音频拼成压缩 wav：保留片段照原样搬运，片段间填接缝静音。
+    fn build_compressed_chunk_wav(
+        src: &Path,
+        map: &vad::CompressionMap,
+        out_wav: &Path,
+    ) -> Result<(), MediaError> {
+        if let Some(parent) = out_wav.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut reader = hound::WavReader::open(src)
+            .map_err(|e| MediaError::Wav(format!("open {}: {e}", src.display())))?;
+        let spec = reader.spec();
+        if spec.sample_rate != 16_000
+            || spec.channels != 1
+            || spec.sample_format != hound::SampleFormat::Int
+            || spec.bits_per_sample != 16
+        {
+            return Err(MediaError::Wav(format!(
+                "compressed chunk expects 16000 Hz mono s16le, got {} Hz {}ch {}bit {:?}",
+                spec.sample_rate, spec.channels, spec.bits_per_sample, spec.sample_format
+            )));
+        }
+        let sr = f64::from(spec.sample_rate);
+        let mut writer = hound::WavWriter::create(out_wav, spec)
+            .map_err(|e| MediaError::Wav(format!("create {}: {e}", out_wav.display())))?;
+        for (idx, (os, oe, _cs)) in map.pieces().iter().enumerate() {
+            if idx > 0 {
+                for _ in 0..(vad::REFINE_SEAM_SEC * sr).round() as usize {
+                    writer
+                        .write_sample(0i16)
+                        .map_err(|e| MediaError::Wav(format!("write seam: {e}")))?;
+                }
+            }
+            let start_i = (os * sr).round() as u32;
+            let n = ((oe - os) * sr).round() as usize;
+            reader
+                .seek(start_i)
+                .map_err(|e| MediaError::Wav(format!("seek: {e}")))?;
+            for sample in reader.samples::<i16>().take(n) {
+                let sample = sample.map_err(|e| MediaError::Wav(format!("read sample: {e}")))?;
+                writer
+                    .write_sample(sample)
+                    .map_err(|e| MediaError::Wav(format!("write sample: {e}")))?;
+            }
+        }
+        writer
+            .finalize()
+            .map_err(|e| MediaError::Wav(format!("finalize: {e}")))?;
+        Ok(())
+    }
+
     /// VAD 精修（词级）：按规划阶段的语音段把词归属到窗口，丢弃落在长静音区
     /// 的词（多为幻觉），保留词的时间戳夹进窗口。无语音段时原样保留。
     fn refine_words(words: Vec<WordToken>, segments: &[(f64, f64)]) -> Vec<WordToken> {
@@ -1345,6 +1396,8 @@ impl<'a> Pipeline<'a> {
         let take = materialize_group_size(width);
         let mut empty_chunks: Vec<usize> = Vec::new();
         let mut settled = resumed;
+        // 精修压缩映射按块登记（下标=chunk 号），结算/修复时把压缩域时间映回原始域。
+        let mut maps: Vec<Option<vad::CompressionMap>> = vec![None; vad.chunks.len()];
 
         for group in todo.chunks(take) {
             self.cancel.check()?;
@@ -1355,8 +1408,27 @@ impl<'a> Pipeline<'a> {
             let mut contexts: Vec<Option<&str>> = Vec::with_capacity(group_total);
             for &i in group {
                 let chunk = &vad.chunks[i];
-                let path = if vad.multi_chunk {
-                    conv.work_dir.join(format!("chunk_{i}.wav"))
+                let map = if vad.vad_refine {
+                    vad::build_compression_map(
+                        f64::from(chunk.start),
+                        f64::from(chunk.end),
+                        &vad.speech_segments,
+                    )
+                } else {
+                    None
+                };
+                let path = if map.is_some() || vad.multi_chunk {
+                    let p = conv.work_dir.join(format!("chunk_{i}.wav"));
+                    let res = match &map {
+                        Some(m) => Self::build_compressed_chunk_wav(&conv.wav_path, m, &p),
+                        None => slice_wav(&conv.wav_path, chunk.start, chunk.end, &p).map(|_| ()),
+                    };
+                    if let Err(e) = res {
+                        let _ = std::fs::remove_file(&p);
+                        remove_owned_wavs(&wavs, &conv.wav_path);
+                        return Err(AsrError::from(e));
+                    }
+                    p
                 } else {
                     conv.wav_path.clone()
                 };
@@ -1369,13 +1441,7 @@ impl<'a> Pipeline<'a> {
                     chunk.end - chunk.start,
                     path.display(),
                 ));
-                if vad.multi_chunk
-                    && let Err(e) = slice_wav(&conv.wav_path, chunk.start, chunk.end, &path)
-                {
-                    let _ = std::fs::remove_file(&path);
-                    remove_owned_wavs(&wavs, &conv.wav_path);
-                    return Err(AsrError::from(e));
-                }
+                maps[i] = map;
                 wavs.push(path);
                 contexts.push(
                     hotword_contexts
@@ -1403,8 +1469,15 @@ impl<'a> Pipeline<'a> {
                         ChunkOutcome::Repair(report.clone(), had_context)
                     }
                     Ok(report) => {
-                        let segments =
-                            self.settle_chunk(work, &producer, i, chunk, &force_lang, report);
+                        let segments = self.settle_chunk(
+                            work,
+                            &producer,
+                            i,
+                            chunk,
+                            &force_lang,
+                            report,
+                            maps[i].as_ref(),
+                        );
                         if segments.is_empty() {
                             empty_chunks.push(i);
                         }
@@ -1453,6 +1526,7 @@ impl<'a> Pipeline<'a> {
                             report,
                             had_context,
                             &wavs[at],
+                            maps[i].as_ref(),
                         )?;
                         if segments.is_empty() {
                             empty_chunks.push(i);
@@ -1513,6 +1587,7 @@ impl<'a> Pipeline<'a> {
         chunk: &vad::Chunk,
         force_lang: &str,
         report: &Transcript,
+        map: Option<&vad::CompressionMap>,
     ) -> Vec<ChunkSegment> {
         let text = clean_asr_text(&report.text);
         if text.is_empty() {
@@ -1543,11 +1618,18 @@ impl<'a> Pipeline<'a> {
                     native
                         .iter()
                         .map(|token| {
+                            let (rel_s, rel_e) = match map {
+                                Some(m) => (
+                                    m.map_start(token.start_sec) - f64::from(chunk.start),
+                                    m.map_end(token.end_sec) - f64::from(chunk.start),
+                                ),
+                                None => (token.start_sec, token.end_sec),
+                            };
                             let placed = timeline::place_aligned(
                                 &token.text,
                                 chunk.start as f64,
-                                token.start_sec,
-                                token.end_sec,
+                                rel_s,
+                                rel_e,
                             );
                             TaskAlignToken {
                                 t: placed.word,
@@ -1598,6 +1680,7 @@ impl<'a> Pipeline<'a> {
         mut report: Transcript,
         had_context: bool,
         chunk_path: &Path,
+        map: Option<&vad::CompressionMap>,
     ) -> Result<Vec<ChunkSegment>, AsrError> {
         if had_context && degenerate_transcript(&report) {
             trace_log(format!(
@@ -1686,7 +1769,7 @@ impl<'a> Pipeline<'a> {
             );
         }
 
-        Ok(self.settle_chunk(work, producer, i, chunk, force_lang, &report))
+        Ok(self.settle_chunk(work, producer, i, chunk, force_lang, &report, map))
     }
 
     fn stage_align_all(
@@ -1768,7 +1851,16 @@ impl<'a> Pipeline<'a> {
                 }
             } else {
                 let chunk_tmp = conv.chunk_tmp();
-                let chunk_path = if vad.multi_chunk {
+                let map = if vad.vad_refine {
+                    vad::build_compression_map(seg.start_sec, seg.end_sec, &vad.speech_segments)
+                } else {
+                    None
+                };
+                let wrote_tmp = map.is_some() || vad.multi_chunk;
+                let chunk_path = if let Some(m) = &map {
+                    Self::build_compressed_chunk_wav(&conv.wav_path, m, &chunk_tmp)?;
+                    chunk_tmp.as_path()
+                } else if vad.multi_chunk {
                     slice_wav(
                         &conv.wav_path,
                         seg.start_sec as f32,
@@ -1798,7 +1890,7 @@ impl<'a> Pipeline<'a> {
                     })?;
                 trace_log(format!("align#{} ok words={}", i + 1, result.len()));
 
-                if vad.multi_chunk {
+                if wrote_tmp {
                     let _ = std::fs::remove_file(chunk_path);
                 }
 
@@ -1812,12 +1904,14 @@ impl<'a> Pipeline<'a> {
                     if word.is_empty() {
                         continue;
                     }
-                    segment_words.push(timeline::place_aligned(
-                        word,
-                        seg.start_sec,
-                        start_sec,
-                        end_sec,
-                    ));
+                    let (rel_s, rel_e) = match &map {
+                        Some(m) => (
+                            m.map_start(start_sec) - seg.start_sec,
+                            m.map_end(end_sec) - seg.start_sec,
+                        ),
+                        None => (start_sec, end_sec),
+                    };
+                    segment_words.push(timeline::place_aligned(word, seg.start_sec, rel_s, rel_e));
                 }
             }
 
@@ -2122,6 +2216,48 @@ mod tests {
         let kept = Pipeline::refine_words(words, &[]);
         assert_eq!(kept.len(), 1);
         assert_eq!((kept[0].start, kept[0].end), (100.0, 200.0));
+    }
+
+    #[test]
+    fn compressed_chunk_wav_keeps_pieces_and_seam_silence() {
+        let dir = TmpDir::new("compressed_wav");
+        let src = dir.0.join("src.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        // 源波形按原始时间分区填值：两个保留片段区分别填 1000/2000，其余静音 0。
+        let mut w = hound::WavWriter::create(&src, spec).unwrap();
+        for i in 0..(100 * 16_000) {
+            let t = i as f64 / 16_000.0;
+            let v: i16 = if (9.6..20.4).contains(&t) {
+                1000
+            } else if (29.6..40.4).contains(&t) {
+                2000
+            } else {
+                0
+            };
+            w.write_sample(v).unwrap();
+        }
+        w.finalize().unwrap();
+
+        let map = vad::build_compression_map(0.0, 100.0, &[(10.0, 20.0), (30.0, 40.0)]).unwrap();
+        let out = dir.0.join("out.wav");
+        Pipeline::build_compressed_chunk_wav(&src, &map, &out).unwrap();
+
+        let mut reader = hound::WavReader::open(&out).unwrap();
+        let samples: Vec<i16> = reader.samples::<i16>().map(|s| s.unwrap()).collect();
+        assert!(
+            (samples.len() as f64 / 16_000.0 - map.compressed_duration()).abs() < 0.01,
+            "压缩后总长 {} samples",
+            samples.len()
+        );
+        let at = |sec: f64| samples[(sec * 16_000.0) as usize];
+        assert_eq!(at(5.0), 1000, "第一片段内容原样搬运");
+        assert_eq!(at(10.95), 0, "接缝是静音");
+        assert_eq!(at(15.0), 2000, "第二片段内容原样搬运");
     }
 
     struct TmpDir(PathBuf);
