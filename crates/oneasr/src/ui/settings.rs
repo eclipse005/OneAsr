@@ -6,7 +6,7 @@ use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use oneasr_core::i18n::UiLang;
-use oneasr_core::settings::{MOTION_OFF, MOTION_ON, MOTION_SYSTEM, Settings};
+use oneasr_core::settings::Settings;
 
 use crate::app::{DirTarget, OneAsrApp};
 use crate::design::theme;
@@ -73,7 +73,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
 
     let lang = oneasr_core::i18n::ui_lang();
     let (ui_lang_labels, ui_lang_hints) = ui_lang_choices(lang);
-    let (motion_labels, motion_hints) = motion_choices(lang);
     let (backend_labels, backend_hints) = backend_choices(lang);
     let (segment_labels, segment_hints) = segment_choices(lang);
     let (han_labels, han_hints) = han_choices(lang);
@@ -133,34 +132,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 s.close_to_tray,
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.close_to_tray = on),
-            ))
-            .child(field(
-                &ink,
-                true,
-                t(L::S_MOTION),
-                None,
-                seg(
-                    "motion",
-                    motion_labels,
-                    motion_hints,
-                    &[],
-                    match s.motion.as_str() {
-                        MOTION_ON => 1,
-                        MOTION_OFF => 2,
-                        _ => 0,
-                    },
-                    window,
-                    cx,
-                    |this, ix, cx| {
-                        let value = match ix {
-                            1 => MOTION_ON,
-                            2 => MOTION_OFF,
-                            _ => MOTION_SYSTEM,
-                        };
-                        this.update_settings(cx, |s| s.motion = value.to_owned());
-                        this.apply_motion_preference(cx);
-                    },
-                ),
             )),
         cx,
     );
@@ -943,22 +914,6 @@ fn ui_lang_choices(lang: UiLang) -> ([&'static str; 3], [&'static str; 3]) {
     )
 }
 
-/// 动效这一组的选项与说明。
-fn motion_choices(lang: UiLang) -> ([&'static str; 3], [&'static str; 3]) {
-    (
-        [
-            L::S_MOTION_SYSTEM.get(lang),
-            L::S_MOTION_ON.get(lang),
-            L::S_MOTION_OFF.get(lang),
-        ],
-        [
-            L::S_OPT_MOTION_SYSTEM.get(lang),
-            L::S_OPT_MOTION_ON.get(lang),
-            L::S_OPT_MOTION_OFF.get(lang),
-        ],
-    )
-}
-
 /// 推理后端这一组的选项与说明。
 fn backend_choices(lang: UiLang) -> ([&'static str; 3], [&'static str; 3]) {
     (
@@ -1191,10 +1146,7 @@ fn _settings_ty(_: &Settings) {}
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        UI_LANG_ICONS, backend_choices, han_choices, motion_choices, segment_choices,
-        ui_lang_choices,
-    };
+    use super::{UI_LANG_ICONS, backend_choices, han_choices, segment_choices, ui_lang_choices};
     use crate::ui::segmented::SegIcon;
     use gpui_kit::assets::IconName;
     use oneasr_core::i18n::UiLang;
@@ -1207,13 +1159,11 @@ mod tests {
     fn every_choice_option_explains_itself() {
         for lang in [UiLang::Zh, UiLang::En] {
             let (lang_labels, lang_hints) = ui_lang_choices(lang);
-            let (motion_labels, motion_hints) = motion_choices(lang);
             let (backend_labels, backend_hints) = backend_choices(lang);
             let (segment_labels, segment_hints) = segment_choices(lang);
             let (han_labels, han_hints) = han_choices(lang);
-            let groups: [(&[&'static str], &[&'static str]); 5] = [
+            let groups: [(&[&'static str], &[&'static str]); 4] = [
                 (&lang_labels, &lang_hints),
-                (&motion_labels, &motion_hints),
                 (&backend_labels, &backend_hints),
                 (&segment_labels, &segment_hints),
                 (&han_labels, &han_hints),

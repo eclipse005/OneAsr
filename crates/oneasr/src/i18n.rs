@@ -357,10 +357,6 @@ pub mod L {
     pub const S_DEFAULT_LANG: Str = Str::new("默认识别语言", "Default source language");
     pub const S_SOUND: Str = Str::new("提示音", "Sounds");
     pub const S_TRAY: Str = Str::new("关闭时隐藏到托盘", "Hide to tray on close");
-    pub const S_MOTION: Str = Str::new("动态效果", "Motion");
-    pub const S_MOTION_SYSTEM: Str = Str::new("跟随系统", "Follow system");
-    pub const S_MOTION_ON: Str = Str::new("开", "On");
-    pub const S_MOTION_OFF: Str = Str::new("关", "Off");
 
     pub const S_ALONGSIDE: Str = Str::new("保存到源文件旁边", "Save next to the source file");
     pub const S_OUTPUT_DIR: Str = Str::new("输出目录", "Output folder");
@@ -403,9 +399,6 @@ pub mod L {
     );
     pub const S_OPT_UI_LANG_ZH: Str = Str::new("界面固定中文", "Chinese interface");
     pub const S_OPT_UI_LANG_EN: Str = Str::new("界面固定英文", "English interface");
-    pub const S_OPT_MOTION_SYSTEM: Str = Str::new("系统开了才动", "Animate when the system does");
-    pub const S_OPT_MOTION_ON: Str = Str::new("始终播放动画", "Always animate");
-    pub const S_OPT_MOTION_OFF: Str = Str::new("一律不动", "Never animate");
     pub const S_OPT_BACKEND_AUTO: Str = Str::new(
         "有显卡用显卡，出错回落 CPU",
         "GPU when there is one, CPU if it fails",
@@ -984,11 +977,6 @@ pub mod L {
         "A different palette; nothing about the output changes",
     );
     pub const M_META_THEME: Str = Str::new("青瓷 · 5 套", "Celadon · 5 palettes");
-    pub const M_SET_MOTION: Str = Str::new(
-        "界面动画；关掉更安静",
-        "Interface animation; turning it off is quieter",
-    );
-    pub const M_META_MOTION: Str = Str::new("跟随系统 · 开 / 关", "System · On / Off");
     pub const M_SET_FEEDBACK: Str = Str::new(
         "打开项目的反馈页；不收集任何信息",
         "Opens the project's issue page; nothing is collected",

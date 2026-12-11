@@ -168,11 +168,6 @@ const BLOCKS: &[FieldBlock] = &[
                 body: L::M_SET_TRAY,
                 meta: L::M_META_TRAY,
             },
-            ManualField {
-                label: L::S_MOTION,
-                body: L::M_SET_MOTION,
-                meta: L::M_META_MOTION,
-            },
         ],
     },
     FieldBlock {

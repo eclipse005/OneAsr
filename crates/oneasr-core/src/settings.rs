@@ -28,37 +28,6 @@ pub const ASR_BATCH_DEFAULT: usize = 1;
 
 pub const DEFAULT_THEME_ID: &str = "celadon";
 
-pub const MOTION_SYSTEM: &str = "system";
-pub const MOTION_ON: &str = "on";
-pub const MOTION_OFF: &str = "off";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MotionPolicy {
-    System,
-    On,
-    Off,
-}
-
-pub fn motion_policy(value: &str) -> MotionPolicy {
-    let value = value.trim();
-    let any = |words: &[&str]| words.iter().any(|word| value.eq_ignore_ascii_case(word));
-    if any(&["on", "true", "always"]) {
-        MotionPolicy::On
-    } else if any(&["off", "false", "never", "reduce"]) {
-        MotionPolicy::Off
-    } else {
-        MotionPolicy::System
-    }
-}
-
-pub fn normalize_motion(value: &str) -> String {
-    match motion_policy(value) {
-        MotionPolicy::On => MOTION_ON.into(),
-        MotionPolicy::Off => MOTION_OFF.into(),
-        MotionPolicy::System => MOTION_SYSTEM.into(),
-    }
-}
-
 pub const CHUNK_TARGET_PRESETS: &[(u32, &str)] = &[
     (30, "30"),
     (60, "60"),
@@ -191,9 +160,6 @@ pub struct Settings {
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
 
-    #[serde(default = "default_motion_preference")]
-    pub motion: String,
-
     #[serde(default = "default_welcome_done")]
     pub welcome_done: bool,
 
@@ -222,10 +188,6 @@ fn default_max_new_tokens() -> usize {
 
 fn default_ui_language() -> String {
     i18n::UI_LANGUAGE_SYSTEM.into()
-}
-
-fn default_motion_preference() -> String {
-    MOTION_SYSTEM.into()
 }
 
 fn default_theme_id() -> String {
@@ -348,7 +310,6 @@ impl Default for Settings {
             hotword_run: None,
             sound: default_sound(),
             close_to_tray: default_close_to_tray(),
-            motion: default_motion_preference(),
 
             welcome_done: false,
             legacy_ui_sound: None,
@@ -490,11 +451,6 @@ impl Settings {
         if ui_lang != self.ui_language {
             self.ui_language = ui_lang;
             notes.push(format!("invalid ui_language -> {}", self.ui_language));
-        }
-        let motion = normalize_motion(&self.motion);
-        if motion != self.motion {
-            self.motion = motion;
-            notes.push(format!("invalid motion -> {}", self.motion));
         }
         self.chunk_target_seconds = clamp_chunk_target_seconds(self.chunk_target_seconds);
         self.asr_batch = clamp_asr_batch(self.asr_batch);
@@ -653,14 +609,6 @@ impl Settings {
             i18n::UI_LANGUAGE_ZH => i18n::UiLang::Zh,
             i18n::UI_LANGUAGE_EN => i18n::UiLang::En,
             _ => i18n::detect_system_lang(),
-        }
-    }
-
-    pub fn motion_enabled(&self, system_allows_animations: Option<bool>) -> bool {
-        match motion_policy(&self.motion) {
-            MotionPolicy::On => true,
-            MotionPolicy::Off => false,
-            MotionPolicy::System => system_allows_animations.unwrap_or(true),
         }
     }
 
@@ -1402,75 +1350,13 @@ mod tests {
     }
 
     #[test]
-    fn motion_missing_key_defaults_to_system() {
-        let s: Settings = serde_json::from_str("{}").expect("empty settings object");
-        assert_eq!(s.motion, MOTION_SYSTEM);
-        assert_eq!(Settings::default().motion, MOTION_SYSTEM);
-    }
-
-    #[test]
-    fn motion_round_trips_through_json() {
+    fn legacy_motion_key_in_settings_json_is_ignored() {
+        // 旧存档带 motion 字段时应照常读入并忽略（设置项已删除，一律跟随系统），
+        // 且再写出时不把废字段带回来。
         let s: Settings =
-            serde_json::from_str(r#"{"motion":"off"}"#).expect("settings with motion");
-        assert_eq!(s.motion, MOTION_OFF);
+            serde_json::from_str(r#"{"motion":"off"}"#).expect("settings with legacy motion key");
         let text = serde_json::to_string(&s).expect("serialize settings");
-        let back: Settings = serde_json::from_str(&text).expect("deserialize settings");
-        assert_eq!(back.motion, MOTION_OFF);
-    }
-
-    #[test]
-    fn normalize_repairs_bad_motion_preference() {
-        let mut s = Settings {
-            motion: "sometimes".into(),
-            ..Settings::default()
-        };
-        let mut notes = Vec::new();
-        s.normalize_with_notes(&mut notes);
-        assert_eq!(s.motion, MOTION_SYSTEM);
-        assert!(notes.iter().any(|n| n.contains("motion")));
-    }
-
-    #[test]
-    fn motion_policy_matches_ignoring_case_and_padding() {
-        for (value, expected) in [
-            ("on", MotionPolicy::On),
-            (" TRUE ", MotionPolicy::On),
-            ("Always", MotionPolicy::On),
-            ("OFF", MotionPolicy::Off),
-            (" reduce\n", MotionPolicy::Off),
-            ("sometimes", MotionPolicy::System),
-            ("", MotionPolicy::System),
-            ("跟随系统", MotionPolicy::System),
-        ] {
-            assert_eq!(motion_policy(value), expected, "归一结果不对：{value:?}");
-        }
-        assert_eq!(normalize_motion(" Never "), MOTION_OFF);
-        assert_eq!(normalize_motion("  "), MOTION_SYSTEM);
-    }
-
-    #[test]
-    fn normalize_keeps_valid_motion_preference() {
-        let mut s = Settings {
-            motion: MOTION_OFF.into(),
-            ..Settings::default()
-        };
-        let mut notes = Vec::new();
-        s.normalize_with_notes(&mut notes);
-        assert_eq!(s.motion, MOTION_OFF);
-        assert!(!notes.iter().any(|n| n.contains("motion")));
-    }
-
-    #[test]
-    fn motion_policy_follows_system_unless_overridden() {
-        let mut s = Settings::default();
-        assert!(s.motion_enabled(Some(true)));
-        assert!(!s.motion_enabled(Some(false)));
-        assert!(s.motion_enabled(None), "读不到系统偏好时默认开着");
-
-        s.motion = MOTION_ON.into();
-        assert!(s.motion_enabled(Some(false)));
-        s.motion = MOTION_OFF.into();
-        assert!(!s.motion_enabled(Some(true)));
+        assert!(!text.contains("\"motion\""), "废字段不应再写回：{text}");
     }
 
     #[test]

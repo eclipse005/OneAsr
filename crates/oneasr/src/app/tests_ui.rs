@@ -1598,10 +1598,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn settings_segmented_controls_slide_and_write_the_motion_preference(cx: &mut TestAppContext) {
+    fn settings_segmented_controls_slide(cx: &mut TestAppContext) {
         use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
         use gpui_kit::{MouseButton, point, px};
-        use oneasr_core::settings::{MOTION_OFF, MOTION_SYSTEM};
 
         fn click_cell(
             handle: gpui_kit::AnyWindowHandle,
@@ -1646,7 +1645,7 @@ mod tests {
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 window.render_frame(cx);
-                thumb_offset(window, "motion-0", "seg-thumb-motion")
+                thumb_offset(window, "backend-0", "seg-thumb-backend")
             })
             .expect("render settings");
         assert!(
@@ -1683,36 +1682,13 @@ mod tests {
             "补间结束后选中块必须移到「CPU」格上，偏差 {moved:?}"
         );
 
-        click_cell(handle, cx, "motion-2");
-        cx.update(|cx| {
-            assert_eq!(
-                app.read(cx).settings().motion,
-                MOTION_OFF,
-                "点第三格必须把三态写成 off"
-            );
-        });
-        assert!(
-            crate::design::motion::reduce_motion(),
-            "选完必须立刻生效，不用先保存"
-        );
-        let snapped = cx
+        let has_motion_control = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
-                thumb_offset(window, "motion-2", "seg-thumb-motion")
+                window.try_find("motion-0").is_some()
             })
-            .expect("render with motion off");
-        assert!(
-            snapped.0.abs() <= 0.5 && snapped.1.abs() <= 0.5,
-            "关掉动效后选中块必须直接落到目标格，偏差 {snapped:?}"
-        );
-
-        cx.update(|cx| {
-            app.update(cx, |app, cx| {
-                app.update_settings(cx, |s| s.motion = MOTION_SYSTEM.to_owned());
-                app.apply_motion_preference(cx);
-            });
-        });
-        assert!(!crate::design::motion::reduce_motion());
+            .expect("render settings");
+        assert!(!has_motion_control, "动态效果设置项已删除，不应再出现");
     }
 
     #[gpui_kit::test]
@@ -2580,7 +2556,7 @@ mod tests {
                 window.find(format!("settings-manual-{}", part.id()));
             }
             // 一组取舍：每个选项都自带一句说明（读屏也念得到）。
-            for id in ["ui-lang", "motion", "backend", "preset"] {
+            for id in ["ui-lang", "backend", "preset"] {
                 for ix in 0..3 {
                     let hint = window
                         .find(format!("{id}-{ix}"))
@@ -4334,15 +4310,13 @@ mod tests {
     #[gpui_kit::test]
     fn segmented_controls_use_arrows_and_a_single_tab_stop(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
-        use oneasr_core::settings::{MOTION_ON, MOTION_SYSTEM};
 
         let app = fresh_app(cx);
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.setup = None;
                 app.screen = crate::ui::Screen::Settings;
-                app.update_settings(cx, |s| s.motion = MOTION_SYSTEM.to_owned());
-                app.apply_motion_preference(cx);
+                app.update_settings(cx, |s| s.backend = "auto".to_owned());
                 cx.notify();
             });
         });
@@ -4351,13 +4325,13 @@ mod tests {
 
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            window.click("motion-0", cx);
+            window.click("backend-0", cx);
         })
-        .expect("click the first motion cell");
+        .expect("click the first backend cell");
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(
-                window.find("motion-0").focused(),
+                window.find("backend-0").focused(),
                 Some(true),
                 "鼠标点中的那一格要拿到焦点"
             );
@@ -4368,8 +4342,8 @@ mod tests {
             .expect("press right");
         cx.update(|cx| {
             assert_eq!(
-                app.read(cx).settings().motion,
-                MOTION_ON,
+                app.read(cx).settings().backend,
+                "gpu",
                 "右方向键必须把选中项移到下一格"
             );
         });
@@ -4377,13 +4351,13 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(
-                window.find("motion-1").focused(),
+                window.find("backend-1").focused(),
                 Some(true),
                 "焦点跟随选中"
             );
-            assert_eq!(window.find("motion-0").focused(), Some(false));
-            let cell = window.find("motion-1").bounds();
-            let thumb = window.find("seg-thumb-motion").bounds();
+            assert_eq!(window.find("backend-0").focused(), Some(false));
+            let cell = window.find("backend-1").bounds();
+            let thumb = window.find("seg-thumb-backend").bounds();
             assert!(
                 (f32::from(thumb.origin.x) - f32::from(cell.origin.x)).abs() <= 0.5,
                 "选中块必须停在第二格上"
@@ -4395,7 +4369,7 @@ mod tests {
             .expect("press tab");
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            for id in ["motion-0", "motion-1", "motion-2"] {
+            for id in ["backend-0", "backend-1", "backend-2"] {
                 assert_ne!(
                     window.find(id).focused(),
                     Some(true),
@@ -4407,8 +4381,7 @@ mod tests {
 
         cx.update(|cx| {
             app.update(cx, |app, cx| {
-                app.update_settings(cx, |s| s.motion = MOTION_SYSTEM.to_owned());
-                app.apply_motion_preference(cx);
+                app.update_settings(cx, |s| s.backend = "auto".to_owned());
             });
         });
     }

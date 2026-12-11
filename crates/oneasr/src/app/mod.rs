@@ -274,7 +274,7 @@ pub(crate) struct OneAsrApp {
     pub(crate) progress_target: Option<f32>,
     pub(crate) progress_task_id: Option<String>,
 
-    motion_applied: Option<(String, Option<bool>)>,
+    motion_applied: Option<Option<bool>>,
 
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -597,17 +597,13 @@ impl OneAsrApp {
     }
 
     pub(crate) fn apply_motion_preference(&mut self, cx: &mut App) {
+        // 动效没有用户开关：一律跟随系统（读不到系统偏好时默认开着）。
         let system = crate::design::motion_pref::system_animations_enabled();
-        let settings = self.settings.current();
-        if self
-            .motion_applied
-            .as_ref()
-            .is_some_and(|(applied, seen)| applied == &settings.motion && *seen == system)
-        {
+        if self.motion_applied == Some(system) {
             return;
         }
-        let enabled = settings.motion_enabled(system);
-        self.motion_applied = Some((settings.motion.clone(), system));
+        let enabled = system.unwrap_or(true);
+        self.motion_applied = Some(system);
         crate::design::motion::set_reduce_motion(cx, !enabled);
     }
 
