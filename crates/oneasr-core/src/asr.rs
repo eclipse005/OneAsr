@@ -976,18 +976,23 @@ impl<'a> Pipeline<'a> {
 
     /// 把粗对齐的词按中点归属到对齐块。
     ///
-    /// 中点落在块内的词是锚点；锚点之外的孤词归下一锚点块（在长静音里
+    /// 中点落在块内（含垫边）算锚点；块间空隙里的孤词归下一锚点块（在长静音里
     /// 被粗对齐提前停放的词，其真实归属是随后的语音块），末尾孤词归最后一块。
     /// 归属再按词序单调夹紧：不越过前一已归属块，也不越过下一锚点块。
     fn assign_words_to_blocks(words: &[WordToken], blocks: &[(f64, f64)]) -> Vec<Vec<usize>> {
         if blocks.is_empty() {
             return vec![(0..words.len()).collect()];
         }
+        // 锚点：中点落在块垫边范围内的词。垫边是切块时给字头字尾留的上下文，
+        // 粗时间落在垫边区里的词仍属于该块，不能当孤词推给下一块（否则会被
+        // 强制对齐到下一块的音频上，条尾拉出整段静音）。
         let anchors: Vec<Option<usize>> = words
             .iter()
             .map(|w| {
                 let mid = (w.start + w.end) / 2.0;
-                blocks.iter().position(|(bs, be)| mid >= *bs && mid <= *be)
+                blocks.iter().position(|(bs, be)| {
+                    mid >= *bs - vad::REFINE_PAD_SEC && mid <= *be + vad::REFINE_PAD_SEC
+                })
             })
             .collect();
         let mut next_anchor: Vec<Option<usize>> = vec![None; words.len()];
@@ -1174,11 +1179,10 @@ impl<'a> Pipeline<'a> {
         } else {
             Vec::new()
         };
-        let mut align =
-            self.stage_align_transcript(&conv, &transcript.text, work, &speech_segments)?;
-        if self.settings.vad_refine {
-            align.words = Self::refine_words(align.words, &speech_segments);
-        }
+        let align = self.stage_align_transcript(&conv, &transcript.text, work, &speech_segments)?;
+        // 文稿路径不做删词式后过滤：删掉的词会让「文稿行↔词」对齐错位、
+        // 把后续条目整体拉长。块式对齐已把词压进片段，剩余越界只靠
+        // 导出层的重叠钳制兜底。
 
         let txt_body = self
             .settings
