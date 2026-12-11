@@ -244,7 +244,7 @@ pub(crate) fn render(
                                     SetupStep::Language => language_step(app, window, cx),
                                     SetupStep::Formats => formats_step(app, cx),
                                     SetupStep::AsrModel => asr_step(app, cx),
-                                    SetupStep::AlignerModel => aligner_step(app, cx),
+                                    SetupStep::AlignerModel => aligner_step(app, window, cx),
                                     SetupStep::Download => download_step(app, cx),
                                     SetupStep::Done => done_step(app, cx),
                                 }),
@@ -790,7 +790,7 @@ fn language_choice_card(
         .bg(ink.surface)
         .role(Role::RadioButton)
         .aria_selected(selected)
-        .hover(|style| style.bg(if selected { ink.accent_soft } else { ink.hover }))
+        .hover(|style| style.bg(ink.hover))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.setup_set_language(id, cx);
         }))
@@ -935,6 +935,7 @@ fn asr_more_grid(
             base,
             effective,
             false,
+            true,
             base == recommended,
             app.model_ready(effective),
             asr_card_desc(base),
@@ -1007,6 +1008,7 @@ fn asr_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let featured = model_choice_card(
         selected,
         setup.effective_asr(),
+        true,
         true,
         selected == recommended,
         app.model_ready(setup.effective_asr()),
@@ -1112,7 +1114,7 @@ fn option_row(title: &str, hint: &str, control: Switch, ink: &Ink, separated: bo
 
 const ALIGN_CARD_W: f32 = 322.0;
 
-fn aligner_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+fn aligner_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let Some(setup) = app.setup.as_ref() else {
         return div().into_any_element();
@@ -1120,13 +1122,30 @@ fn aligner_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let recommended = setup.recommended_aligner();
     let tip = OneAsrApp::score_tip_handler(cx);
     let order = [ModelId::QwenAlignUltra, ModelId::OmniAsrCtc300M];
+    // 滑动选框：与语言步同一套机制，弹簧跟随当前时间轴模型所在卡。
+    let rects = crate::ui::motion::frame::card_rects_state(window, cx, "setup-aligner");
+    let measured = rects.clone();
+    let target = order.iter().position(|id| *id == setup.aligner);
+    let frame = crate::ui::motion::frame::sliding_card_frame(
+        "setup-aligner",
+        &rects,
+        target,
+        &ink,
+        window,
+        cx,
+    );
     let mut cards = div()
+        .relative()
+        .on_children_prepainted(move |bounds, window, _| {
+            crate::ui::motion::frame::measure_card_rects(&measured, &bounds, order.len(), window);
+        })
         .w_full()
         .max_w(px(660.0))
         .flex()
         .flex_wrap()
         .justify_center()
         .gap(px(space::S4));
+    cards = cards.child(crate::ui::motion::frame::card_frame_anchor());
     for id in order {
         let desc = if id == ModelId::QwenAlignUltra {
             t(L::SETUP_ALIGN_QWEN_DESC)
@@ -1137,6 +1156,7 @@ fn aligner_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             id,
             id,
             setup.aligner == id,
+            false,
             id == recommended,
             app.model_ready(id),
             desc,
@@ -1148,6 +1168,7 @@ fn aligner_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             cx,
         ));
     }
+    cards = cards.when_some(frame, |this, el| this.child(el));
     let hint = if setup.needs_aligner() {
         t(L::SETUP_ALIGN_HINT)
     } else {
@@ -1364,6 +1385,7 @@ fn model_choice_card(
     base: ModelId,
     effective: ModelId,
     selected: bool,
+    paint_selected: bool,
     recommended: bool,
     ready: bool,
     desc: &'static str,
@@ -1376,12 +1398,10 @@ fn model_choice_card(
 ) -> AnyElement {
     let label = effective.label(oneasr_core::i18n::ui_lang());
     let size = i18n::format_size(oneasr_core::model::model_total_bytes(effective));
-    let border = if selected { ink.accent } else { ink.border };
-    let bg = if selected {
-        ink.accent_soft
-    } else {
-        ink.surface
-    };
+    // paint_selected=false 时选中态只由外层滑动选框表达（时间轴步）。
+    let paint = selected && paint_selected;
+    let border = if paint { ink.accent } else { ink.border };
+    let bg = if paint { ink.accent_soft } else { ink.surface };
     let id = ElementId::Name(format!("setup-model-{}", base.as_str()).into());
     let aria = format!("{label} · {size}");
 
@@ -1513,7 +1533,7 @@ fn model_choice_card(
         .border_2()
         .border_color(border)
         .bg(bg)
-        .hover(|style| style.bg(if selected { ink.accent_soft } else { ink.hover }))
+        .hover(|style| style.bg(if paint { ink.accent_soft } else { ink.hover }))
         .role(Role::RadioButton)
         .aria_label(aria)
         .aria_selected(selected)

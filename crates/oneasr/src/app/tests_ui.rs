@@ -6108,6 +6108,70 @@ mod tests {
         );
     }
 
+    #[gpui_kit::test]
+    fn setup_aligner_frame_slides_to_the_clicked_card(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.update_settings(cx, |s| {
+                    s.select_asr_model(oneasr_core::ModelId::Qwen3Asr06B);
+                });
+                app.settings_save(cx);
+                app.enter_setup_for_test();
+                if let Some(s) = app.setup.as_mut() {
+                    s.step = crate::ui::setup::SetupStep::AlignerModel;
+                }
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+        let executor = cx.executor();
+        executor.advance_clock(std::time::Duration::from_millis(300));
+
+        let rect_of = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let b = window.find(id).bounds();
+                (
+                    f32::from(b.origin.x),
+                    f32::from(b.origin.y),
+                    f32::from(b.size.width),
+                    f32::from(b.size.height),
+                )
+            })
+            .expect("measure setup aligner element")
+        };
+
+        let ultra = rect_of(cx, "setup-model-Qwen3-ForcedAligner-Ultra");
+        let ctc = rect_of(cx, "setup-model-omniASR-CTC-300M-v2-hf");
+        let start = rect_of(cx, "setup-aligner-frame");
+        assert!(
+            (start.0 - ultra.0).abs() <= 2.0 && (start.1 - ultra.1).abs() <= 2.0,
+            "初始选框应在 Ultra 卡上：start={start:?} ultra={ultra:?}"
+        );
+
+        cx.update_window(handle, |_, window, cx| {
+            window.click("setup-model-omniASR-CTC-300M-v2-hf", cx)
+        })
+        .expect("click CTC aligner card");
+        cx.run_until_parked();
+        executor.advance_clock(std::time::Duration::from_millis(60));
+        let mid = rect_of(cx, "setup-aligner-frame");
+        assert!(
+            mid.0 > ultra.0 + 5.0 && mid.0 < ctc.0 - 5.0,
+            "60ms 时选框应在 Ultra→CTC 半路：mid={mid:?} ultra={ultra:?} ctc={ctc:?}"
+        );
+
+        executor.advance_clock(std::time::Duration::from_secs(1));
+        let settled = rect_of(cx, "setup-aligner-frame");
+        assert!(
+            (settled.0 - ctc.0).abs() <= 2.0 && (settled.1 - ctc.1).abs() <= 2.0,
+            "补间结束选框必须落在 CTC 卡上：settled={settled:?} ctc={ctc:?}"
+        );
+    }
+
     /// 英文全名比中文长得多：五枚色卡按英文全名排开要 580 px，而 Wide 双栏的控件区只剩
     /// 450–490 px，曾经被压成「Cela…」「P…」。现在 Wide 排 3 列 × 2 行等宽网格，
     /// 单栏（Compact / Medium）仍守一行；任何宽度下色卡都不得比自己的自然宽度更窄。
