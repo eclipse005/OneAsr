@@ -11,6 +11,10 @@ pub const DUR_LAYER: Duration = Duration::from_millis(240);
 
 pub const DUR_EXIT: Duration = Duration::from_millis(100);
 
+/// 跨区飞行类运动（热词牌从输入框飞入词流）：位移远、要看得见轨迹，
+/// 比一次性进场多给一拍；与向上/向下展开的浮层滑入共用同一时长档。
+pub const DUR_FLY: Duration = Duration::from_millis(400);
+
 pub const STAGGER_STATS: Duration = Duration::from_millis(20);
 
 pub const DELAY_HOVER_OPEN: Duration = Duration::from_millis(400);
@@ -42,7 +46,7 @@ pub fn spring_pop_animation() -> gpui_kit::Animation {
     if reduce_motion() {
         return enter(DUR_POPOVER);
     }
-    gpui_kit::Animation::new(Duration::from_millis(400)).with_easing(spring_step_response)
+    gpui_kit::Animation::new(DUR_FLY).with_easing(spring_step_response)
 }
 
 /// 与 spring_snappy 同参数的单位阶跃响应（解析式）：x(0)=0，400ms 处
@@ -50,7 +54,7 @@ pub fn spring_pop_animation() -> gpui_kit::Animation {
 fn spring_step_response(t: f32) -> f32 {
     let omega = SPRING_STIFFNESS.sqrt();
     let zeta = SPRING_DAMPING_COEF / (2.0 * omega);
-    let time = t.clamp(0.0, 1.0) * 0.400;
+    let time = t.clamp(0.0, 1.0) * DUR_FLY.as_secs_f32();
     let wd = omega * (1.0 - zeta * zeta).sqrt();
     let envelope = (-zeta * omega * time).exp();
     1.0 - envelope * ((wd * time).cos() + (zeta * omega / wd) * (wd * time).sin())

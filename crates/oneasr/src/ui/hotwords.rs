@@ -193,12 +193,31 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let is_default = hotword_group_is_default(store, &group_id);
     let can_delete = store.groups.len() > 1;
 
-    let mut chips = div().flex().flex_wrap().items_center().gap(px(space::S2));
+    // 飞行状态按词组分键：换组首帧只量测不飞。
+    let fly_state = window.use_keyed_state(
+        ElementId::Name(format!("hotword-fly-{group_id}").into()),
+        cx,
+        |_, _| crate::ui::motion::fly::FlyState::new(),
+    );
+    let fly_store = fly_state.read(cx).store.clone();
+    let fly_now = cx.background_executor().now();
+    let fly_words: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+    let fly_chips_store = fly_store.clone();
+    let fly_chips_words = fly_words.clone();
+    let mut chips = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(space::S2))
+        .on_children_prepainted(move |bounds, _window, _cx| {
+            crate::ui::motion::fly::on_chips(&fly_chips_store, &fly_chips_words, bounds);
+        });
     for word in &words {
         let word_owned = (*word).to_owned();
         let for_click = word_owned.clone();
         let for_key = word_owned.clone();
         let spec = hotword_word_menu(&word_owned, cx);
+        let flying = crate::ui::motion::fly::is_flying(&fly_store, &word_owned, fly_now);
         chips = chips.child(
             div()
                 .id(ElementId::Name(format!("word-{word_owned}").into()))
@@ -213,6 +232,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .border_1()
                 .border_color(ink.border)
                 .bg(ink.raised)
+                .opacity(if flying { 0.0 } else { 1.0 })
                 .text_size(px(fs::META))
                 .text_color(ink.fg)
                 .context_menu(move |menu, window, cx| {
@@ -294,8 +314,14 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             })),
         );
 
+    let fly_area_store = fly_store.clone();
+    let fly_area_words = fly_words.clone();
     let chip_area = div()
+        .on_children_prepainted(move |bounds, window, cx| {
+            crate::ui::motion::fly::on_area(&fly_area_store, &fly_area_words, bounds, window, cx);
+        })
         .id("hotword-chips")
+        .relative()
         .flex_1()
         .min_h_0()
         .w_full()
@@ -305,7 +331,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex_col()
         .items_start()
         .gap(px(space::S3))
-        .child(word_entry(app, window, cx))
+        .child(word_entry(app, window, cx, &fly_store))
         .child(if words.is_empty() {
             div()
                 .text_size(px(fs::BODY))
@@ -314,7 +340,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .into_any_element()
         } else {
             chips.into_any_element()
-        });
+        })
+        .children(crate::ui::motion::fly::layer(&fly_store, fly_now, &ink));
 
     let editor = div()
         .id("hotword-editor")
@@ -617,7 +644,12 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     row.child(save).into_any_element()
 }
 
-fn word_entry(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
+fn word_entry(
+    app: &OneAsrApp,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+    fly_store: &crate::ui::motion::fly::FlyShared,
+) -> AnyElement {
     let ink = ink(cx);
     let Some(state) = app.hotword_new_word.as_ref() else {
         return btn::secondary("hotwords-add-word")
@@ -632,6 +664,7 @@ fn word_entry(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .into_any_element();
     };
     let focused = state.read(cx).focus_handle(cx).is_focused(window);
+    let fly_row_store = fly_store.clone();
     div()
         .w_full()
         .flex()
@@ -642,6 +675,9 @@ fn word_entry(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .flex()
                 .items_center()
                 .gap(px(space::S2))
+                .on_children_prepainted(move |bounds, _window, _cx| {
+                    crate::ui::motion::fly::on_input_row(&fly_row_store, bounds);
+                })
                 .child(
                     div()
                         .flex_1()

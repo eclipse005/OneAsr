@@ -4,9 +4,11 @@
 //!
 //! - `rolling`：逐位滚动数字（剩余时间等会跳变的数值）。
 //! - `indicator`：等高行之间的滑动选中框（引擎浮层条目等）。
+//! - `fly`：热词牌从输入框飞到词流（测量 + ghost 层）。
 //!
 //! 分段控件、侧栏药丸、向导胶囊的指示物各自带几何测量逻辑（格子实测、
 //! 行高记录），不走这里的等高 helper，各自在原处采样官方 `spring()`。
 
+pub(crate) mod fly;
 pub(crate) mod indicator;
 pub(crate) mod rolling;
