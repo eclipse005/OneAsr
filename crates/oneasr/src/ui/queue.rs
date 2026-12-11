@@ -557,10 +557,6 @@ fn detail_body(
         panel = panel.child(error_detail(task, message, &start, ink, cx));
     }
 
-    if let Some(hotwords) = row_hotwords(app, task, task.status.locks_row_actions(), cx) {
-        panel = panel.child(detail_hotwords(app, task, &hotwords, ink));
-    }
-
     panel = panel.child(crate::ui::kv_text(t(L::QUEUE_OUTPUT), formats, ink));
 
     if let Some(file) = output_file {
@@ -653,6 +649,11 @@ fn detail_body(
                 .flex_wrap()
                 .gap(px(space::S2))
                 .child(run_button(task, &start, StartButtonPlace::Detail, cx))
+                .children(
+                    row_hotwords(app, task, task.status.locks_row_actions(), cx)
+                        .as_ref()
+                        .map(|hotwords| detail_hotwords(app, task, hotwords, ink)),
+                )
                 .child(transcript_button(app, task, cx))
                 .child(row_actions(task, cx)),
         )
@@ -664,14 +665,15 @@ fn detail_body(
         .into_any_element()
 }
 
-/// 当前任务面板的热词组下拉：显示当前绑定（组名或「无热词」），点开切换。
-/// 门禁与行菜单一致（row_hotwords）：不支持的模型/语言整行不出现。
+/// 当前任务面板底部动作排里的热词组 chip（播放钮之后、文稿之前），
+/// 与任务列表的语言下拉同形态：显示当前组名或「无热词」，点开切换。
+/// 门禁与行菜单一致（row_hotwords）：不支持的模型/语言时不出现。
 fn detail_hotwords(
     app: &OneAsrApp,
     task: &Task,
     hotwords: &Rc<RowHotwords>,
     ink: &Ink,
-) -> AnyElement {
+) -> impl IntoElement {
     let lang = oneasr_core::i18n::ui_lang();
     let current = task
         .hotword_group
@@ -680,28 +682,24 @@ fn detail_hotwords(
         .map(|group| oneasr_core::hotword::display_name(group, lang))
         .unwrap_or_else(|| t(L::HW_CHIP_NONE).to_owned());
     let hotwords = hotwords.clone();
-    let trigger = crate::ui::dropdown_button(
+    crate::ui::dropdown_button(
         ink,
         Button::new(ElementId::Name(
             format!("task-detail-hotwords-{}", task.id).into(),
         ))
         .outline()
         .small()
-        .w_full()
-        .h(px(size::CONTROL_FIELD))
+        .compact()
+        .h(px(size::CONTROL_ROW))
         .icon(IconName::Tags)
         .label(current)
         .accessibility_label(t(L::QUEUE_HOTWORDS))
+        .tooltip(t(L::QUEUE_HOTWORDS))
         .disabled(hotwords.disabled),
-    );
-    crate::ui::kv_section(
-        t(L::QUEUE_HOTWORDS),
-        trigger.dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-            hotword_menu_items(&hotwords, menu)
-        }),
-        ink,
     )
-    .into_any_element()
+    .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+        hotword_menu_items(&hotwords, menu)
+    })
 }
 
 fn empty_detail_body(
