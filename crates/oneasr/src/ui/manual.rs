@@ -184,6 +184,11 @@ const BLOCKS: &[FieldBlock] = &[
                 meta: L::M_META_BACKEND,
             },
             ManualField {
+                label: L::S_VAD_REFINE,
+                body: L::M_SET_VAD_REFINE,
+                meta: L::M_META_VAD_REFINE,
+            },
+            ManualField {
                 label: L::S_BATCH,
                 body: L::M_SET_BATCH,
                 meta: L::M_META_BATCH,

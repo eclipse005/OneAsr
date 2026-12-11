@@ -357,6 +357,8 @@ pub mod L {
     pub const S_DEFAULT_LANG: Str = Str::new("默认识别语言", "Default source language");
     pub const S_SOUND: Str = Str::new("提示音", "Sounds");
     pub const S_TRAY: Str = Str::new("关闭时隐藏到托盘", "Hide to tray on close");
+    pub const S_VAD_REFINE: Str = Str::new("VAD 精修", "VAD refinement");
+    pub const S_HINT_VAD_REFINE: Str = Str::new("过滤静音段误识别", "Drops words in silence");
 
     pub const S_ALONGSIDE: Str = Str::new("保存到源文件旁边", "Save next to the source file");
     pub const S_OUTPUT_DIR: Str = Str::new("输出目录", "Output folder");
@@ -897,6 +899,10 @@ pub mod L {
         "自动 = 有显卡用显卡，否则回落 CPU。",
         "Auto = use the GPU when there is one, otherwise CPU.",
     );
+    pub const M_SET_VAD_REFINE: Str = Str::new(
+        "按语音段收窗过滤误识别词、夹紧漂移时间戳；极轻的耳语可能被漏掉。",
+        "Works within speech windows: drops false words in silence and clamps drifted times; very quiet whispers may be missed.",
+    );
     pub const M_SET_BATCH: Str = Str::new(
         "按显卡加大。一次转更多段，利用率更高。默认 1。",
         "Raise it for the GPU. More segments at once, higher utilization. Default 1.",
@@ -993,6 +999,7 @@ pub mod L {
     );
     pub const M_META_RESIDENT: Str = Str::new("关 · 开 / 关", "Off · On / Off");
     pub const M_META_BACKEND: Str = Str::new("自动 · 自动 / GPU / CPU", "Auto · Auto / GPU / CPU");
+    pub const M_META_VAD_REFINE: Str = Str::new("关 · 关 / 开", "Off · Off / On");
     pub const M_META_BATCH: Str = Str::new("1 · 1–32", "1 · 1–32");
     pub const M_META_ALONGSIDE: Str = Str::new("开", "On");
     pub const M_META_OUTPUT_DIR: Str =

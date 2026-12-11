@@ -763,6 +763,12 @@ fn apply_status_overrides(settings: &mut Settings, args: &[String]) -> Result<()
     if flag(args, "--clean-mode") {
         settings.set_clean_mode_for(settings.selected_asr_id(), true);
     }
+    if flag(args, "--vad-refine") {
+        settings.vad_refine = true;
+    }
+    if flag(args, "--no-vad-refine") {
+        settings.vad_refine = false;
+    }
     if flag(args, "--no-native-timestamps") {
         let base = settings.selected_asr_id().asr_base();
         let aligner = ModelId::try_parse_aligner(&settings.aligner_model)
@@ -2387,6 +2393,8 @@ const TRANSCRIBE_FLAGS: FlagSpec = FlagSpec {
         "--no-timeline",
         "--clean-mode",
         "--no-native-timestamps",
+        "--vad-refine",
+        "--no-vad-refine",
         "--save-next-to-source",
         "--beautify",
         "--output-json",

@@ -179,6 +179,14 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     },
                 ),
             ))
+            .child(switch_row(
+                false,
+                t(L::S_VAD_REFINE),
+                Some(t(L::S_HINT_VAD_REFINE)),
+                s.vad_refine,
+                cx,
+                |this, on, cx| this.update_settings(cx, |s| s.vad_refine = on),
+            ))
             .when(s.asr_supports_batch(), |this| {
                 this.child(field(
                     &ink,

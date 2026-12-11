@@ -1338,6 +1338,7 @@ mod tests {
             chunks: vec![(0.0, 60.0), (60.0, 120.0)],
             speech_segments: vec![(0.0, 120.0)],
             multi_chunk: true,
+            vad_refine: false,
         });
         assert!(store.commit_bytes(
             StageKey::chunk(0),
