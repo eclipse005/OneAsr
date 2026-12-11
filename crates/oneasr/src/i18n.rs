@@ -358,7 +358,8 @@ pub mod L {
     pub const S_SOUND: Str = Str::new("提示音", "Sounds");
     pub const S_TRAY: Str = Str::new("关闭时隐藏到托盘", "Hide to tray on close");
     pub const S_VAD_REFINE: Str = Str::new("VAD 精修", "VAD refinement");
-    pub const S_HINT_VAD_REFINE: Str = Str::new("过滤静音段误识别", "Drops words in silence");
+    pub const S_HINT_VAD_REFINE: Str =
+        Str::new("跳过非语音段，可能漏掉歌声等", "Skips non-speech spans");
 
     pub const S_ALONGSIDE: Str = Str::new("保存到源文件旁边", "Save next to the source file");
     pub const S_OUTPUT_DIR: Str = Str::new("输出目录", "Output folder");
@@ -900,8 +901,8 @@ pub mod L {
         "Auto = use the GPU when there is one, otherwise CPU.",
     );
     pub const M_SET_VAD_REFINE: Str = Str::new(
-        "按语音段收窗过滤误识别词、夹紧漂移时间戳；极轻的耳语可能被漏掉。",
-        "Works within speech windows: drops false words in silence and clamps drifted times; very quiet whispers may be missed.",
+        "非语音整段不进识别，唱段可能消失；耗时约两倍，耳语易漏。",
+        "Non-speech never reaches the ASR; singing may vanish. About 2x runtime; whispers may be missed.",
     );
     pub const M_SET_BATCH: Str = Str::new(
         "按显卡加大。一次转更多段，利用率更高。默认 1。",

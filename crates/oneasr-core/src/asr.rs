@@ -770,7 +770,6 @@ fn output_stem(media_stem: &str, transcript: Option<&TranscriptInput>) -> String
 struct VadPlan {
     chunks: Vec<vad::Chunk>,
     speech_segments: Vec<(f64, f64)>,
-    multi_chunk: bool,
     vad_refine: bool,
 }
 
@@ -925,6 +924,13 @@ impl<'a> Pipeline<'a> {
         output
     }
 
+    /// 这段时间跨度是否就是整个文件（`[0, duration]`）。精修规划会把首尾
+    /// 静音裁掉，一个块也可能整体平移；只有恰好覆盖全文件时，引擎拿到的
+    /// 时间才能不切片直接用，否则必须切片并按块起点回偏移。
+    fn span_is_whole_file(start_sec: f64, end_sec: f64, duration_sec: f64) -> bool {
+        start_sec <= 1e-4 && end_sec >= duration_sec - 1e-4
+    }
+
     /// 按压缩映射把一块音频拼成压缩 wav：保留片段照原样搬运，片段间填接缝静音。
     fn build_compressed_chunk_wav(
         src: &Path,
@@ -950,9 +956,12 @@ impl<'a> Pipeline<'a> {
         let sr = f64::from(spec.sample_rate);
         // 映射表按块界建，块界超过了音频尾（多出的垫边）时音频会比映射表短，
         // 回映射后的词时间就会飘到媒体之外。这里直接报错，不静默写短文件。
+        // 容差要跟块界的 f32 精度走：几小时的媒体上 f32 的 1 ulp 就超过 1ms，
+        // 固定 1e-3 会误报这种舍入误差；容差内的超出量在写出时直接截到尾。
         let audio_end = f64::from(reader.duration()) / sr;
+        let tol = (audio_end * f64::from(f32::EPSILON) * 4.0).max(1e-3);
         if let Some((_, oe, _)) = map.pieces().last()
-            && *oe > audio_end + 1e-3
+            && *oe > audio_end + tol
         {
             return Err(MediaError::Wav(format!(
                 "compressed chunk asks for {oe:.3}s but {} ends at {audio_end:.3}s",
@@ -961,6 +970,7 @@ impl<'a> Pipeline<'a> {
         }
         let mut writer = hound::WavWriter::create(out_wav, spec)
             .map_err(|e| MediaError::Wav(format!("create {}: {e}", out_wav.display())))?;
+        let total_samples = reader.duration();
         for (idx, (os, oe, _cs)) in map.pieces().iter().enumerate() {
             if idx > 0 {
                 for _ in 0..(vad::REFINE_SEAM_SEC * sr).round() as usize {
@@ -970,7 +980,8 @@ impl<'a> Pipeline<'a> {
                 }
             }
             let start_i = (os * sr).round() as u32;
-            let n = ((oe - os) * sr).round() as usize;
+            let remaining = total_samples.saturating_sub(start_i);
+            let n = (((oe - os) * sr).round() as usize).min(remaining as usize);
             reader
                 .seek(start_i)
                 .map_err(|e| MediaError::Wav(format!("seek: {e}")))?;
@@ -1275,7 +1286,6 @@ impl<'a> Pipeline<'a> {
                     .map(|(start, end)| vad::Chunk { start, end })
                     .collect(),
                 speech_segments: plan.speech_segments,
-                multi_chunk: plan.multi_chunk,
                 vad_refine: plan.vad_refine,
             });
         }
@@ -1362,7 +1372,6 @@ impl<'a> Pipeline<'a> {
         Ok(VadPlan {
             chunks,
             speech_segments,
-            multi_chunk,
             vad_refine: refine,
         })
     }
@@ -1508,7 +1517,15 @@ impl<'a> Pipeline<'a> {
                 } else {
                     None
                 };
-                let path = if map.is_some() || vad.multi_chunk {
+                // 块不等于整个文件（精修单块裁掉首尾静音、或恢复切分出的子段）
+                // 就必须切片：喂整文件时引擎的时间以文件头为原点，再加块起点
+                // 会把整条时间轴平移。不能再拿 multi_chunk 当「要不要切片」的代理。
+                let whole_file = Self::span_is_whole_file(
+                    f64::from(chunk.start),
+                    f64::from(chunk.end),
+                    f64::from(conv.duration),
+                );
+                let path = if map.is_some() || !whole_file {
                     let p = conv.work_dir.join(format!("chunk_{i}.wav"));
                     let res = match &map {
                         Some(m) => Self::build_compressed_chunk_wav(&conv.wav_path, m, &p),
@@ -1948,11 +1965,13 @@ impl<'a> Pipeline<'a> {
                 } else {
                     None
                 };
-                let wrote_tmp = map.is_some() || vad.multi_chunk;
+                let whole_file =
+                    Self::span_is_whole_file(seg.start_sec, seg.end_sec, f64::from(conv.duration));
+                let wrote_tmp = map.is_some() || !whole_file;
                 let chunk_path = if let Some(m) = &map {
                     Self::build_compressed_chunk_wav(&conv.wav_path, m, &chunk_tmp)?;
                     chunk_tmp.as_path()
-                } else if vad.multi_chunk {
+                } else if !whole_file {
                     slice_wav(
                         &conv.wav_path,
                         seg.start_sec as f32,
@@ -2049,6 +2068,7 @@ impl<'a> Pipeline<'a> {
         let groups = Self::assign_words_to_blocks(&rough_words, blocks);
         let chunk_tmp = conv.chunk_tmp();
         let mut out: Vec<WordToken> = Vec::with_capacity(rough_words.len());
+        let mut fallback_blocks = 0usize;
         for (bi, idxs) in groups.iter().enumerate() {
             self.cancel.check()?;
             if idxs.is_empty() {
@@ -2059,14 +2079,17 @@ impl<'a> Pipeline<'a> {
             let slice_end = (be + vad::REFINE_PAD_SEC).min(f64::from(conv.duration));
             // 块文本按文字系统拼：汉字上插空格会让对齐器看到原稿没有的字符。
             let text_b = Self::block_text(&rough_words, idxs);
-            let refined = (|| -> Option<Vec<WordToken>> {
+            // 错误不能在这里一律吞掉：切音频/对齐失败的原因要留痕，
+            // 设备丢失/显存不足这类 GPU 错误更要原样抛出去，让上层
+            // retry_on_cpu 能改用 CPU 重跑（和粗对齐失败同等对待）。
+            let refined: Result<Option<Vec<WordToken>>, String> = (|| {
                 slice_wav(
                     &conv.wav_path,
                     slice_start as f32,
                     slice_end as f32,
                     &chunk_tmp,
                 )
-                .ok()?;
+                .map_err(|e| e.to_string())?;
                 let tokens = aligner
                     .align(
                         AlignRequest {
@@ -2076,11 +2099,11 @@ impl<'a> Pipeline<'a> {
                         },
                         None,
                     )
-                    .ok()?;
+                    .map_err(|e| e.message().to_string())?;
                 if tokens.is_empty() {
-                    return None;
+                    return Ok(None);
                 }
-                Some(
+                Ok(Some(
                     tokens
                         .into_iter()
                         .filter_map(
@@ -2096,30 +2119,77 @@ impl<'a> Pipeline<'a> {
                             },
                         )
                         .collect(),
-                )
+                ))
             })();
             let _ = std::fs::remove_file(&chunk_tmp);
+            let mut use_rough = false;
             match refined {
-                Some(ws) if !ws.is_empty() => out.extend(ws),
-                _ => {
+                Ok(Some(ws)) if !ws.is_empty() => out.extend(ws),
+                Ok(_) => {
+                    fallback_blocks += 1;
                     trace_log(format!(
-                        "align#transcript block {bi} refine fallback to rough words"
+                        "align#transcript block {bi} refine returned no words; fallback to rough words"
                     ));
-                    for &wi in idxs {
-                        let w = &rough_words[wi];
-                        let s = w.start.max(bs);
-                        let e = w.end.min(be).max(s);
-                        out.push(WordToken {
-                            word: w.word.clone(),
-                            start: s,
-                            end: e,
-                        });
-                    }
+                    use_rough = true;
+                }
+                Err(msg)
+                    if crate::engine::is_device_lost(&msg)
+                        || crate::engine::is_out_of_device_memory(&msg) =>
+                {
+                    return Err(AsrError::AlignChunk(
+                        bi + 1,
+                        format!("{:.1}s", be - bs),
+                        msg,
+                    ));
+                }
+                Err(msg) => {
+                    fallback_blocks += 1;
+                    trace_log(format!(
+                        "align#transcript block {bi} refine failed ({msg}); fallback to rough words"
+                    ));
+                    use_rough = true;
+                }
+            }
+            if use_rough {
+                for &wi in idxs {
+                    let w = &rough_words[wi];
+                    let s = w.start.max(bs);
+                    let e = w.end.min(be).max(s);
+                    out.push(WordToken {
+                        word: w.word.clone(),
+                        start: s,
+                        end: e,
+                    });
                 }
             }
             sink(bi + 1);
         }
+        if fallback_blocks > 0 {
+            trace_log(format!(
+                "align#transcript refine fallback blocks={fallback_blocks}/{}",
+                blocks.len()
+            ));
+            self.emit(StageUpdate::new(AsrStage::Aligning).with_warning(
+                i18n::transcript_refine_fallback(fallback_blocks, blocks.len()),
+            ));
+        }
         Ok(if out.is_empty() { rough_words } else { out })
+    }
+
+    /// 文稿精修进度合成一根尺：粗对齐的 tick 占前 `rough_total` 格，
+    /// 逐块重对齐的每一块各占一格。粗对齐是最长的一遍，不能让它整段
+    /// 时间都钉在 `1/steps` 上。`rough_total` 还没出现（0）时退回旧口径。
+    fn transcript_refine_progress(
+        rough_done: usize,
+        rough_total: usize,
+        refine_done: usize,
+        blocks: usize,
+    ) -> (usize, usize) {
+        if rough_total == 0 || blocks == 0 {
+            return (1 + refine_done, 1 + blocks);
+        }
+        let total = rough_total + blocks;
+        ((rough_done + refine_done).clamp(1, total), total)
     }
 
     fn stage_align_transcript(
@@ -2151,13 +2221,20 @@ impl<'a> Pipeline<'a> {
         } else {
             Vec::new()
         };
-        let steps = 1 + blocks.len();
         let progress = &self.on_stage;
+        // 粗对齐的最新 tick 留下来，合成总进度时要用（见 transcript_refine_progress）。
+        // sink 要 Send，Cell 跨不了线程，用原子量。
+        let rough_done = std::sync::atomic::AtomicUsize::new(0);
+        let rough_total = std::sync::atomic::AtomicUsize::new(0);
         let mut sink = |done: usize, total: usize| {
             let update = if blocks.is_empty() {
                 StageUpdate::with_chunk(AsrStage::Aligning, done, total)
             } else {
-                StageUpdate::with_chunk(AsrStage::Aligning, 1, steps)
+                rough_done.store(done, std::sync::atomic::Ordering::Relaxed);
+                rough_total.store(total, std::sync::atomic::Ordering::Relaxed);
+                let (current, whole) =
+                    Self::transcript_refine_progress(done, total, 0, blocks.len());
+                StageUpdate::with_chunk(AsrStage::Aligning, current, whole)
             };
             progress.send(update);
         };
@@ -2191,9 +2268,20 @@ impl<'a> Pipeline<'a> {
                 },
             )
             .collect();
+        // 粗对齐跑完就把它的格数占满，逐块进度从这里往上加。
+        rough_done.store(
+            rough_total.load(std::sync::atomic::Ordering::Relaxed),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let words = if blocks.len() > 1 {
             self.realign_transcript_blocks(&*aligner, conv, rough_words, &blocks, &mut |done| {
-                progress.send(StageUpdate::with_chunk(AsrStage::Aligning, 1 + done, steps));
+                let (current, whole) = Self::transcript_refine_progress(
+                    rough_done.load(std::sync::atomic::Ordering::Relaxed),
+                    rough_total.load(std::sync::atomic::Ordering::Relaxed),
+                    done,
+                    blocks.len(),
+                );
+                progress.send(StageUpdate::with_chunk(AsrStage::Aligning, current, whole));
             })?
         } else {
             rough_words
@@ -2532,6 +2620,19 @@ mod tests {
             },
         ];
         assert_eq!(Pipeline::block_text(&latin, &[0, 1]), "don't know");
+    }
+
+    #[test]
+    fn transcript_refine_progress_spans_both_passes() {
+        // 粗对齐 4 格 + 重对齐 3 块 = 7 格：粗对齐期间进度要跟着 tick 走，
+        // 不是钉在 1/4（旧口径 steps=1+blocks）。
+        assert_eq!(Pipeline::transcript_refine_progress(0, 4, 0, 3), (1, 7));
+        assert_eq!(Pipeline::transcript_refine_progress(2, 4, 0, 3), (2, 7));
+        assert_eq!(Pipeline::transcript_refine_progress(4, 4, 0, 3), (4, 7));
+        assert_eq!(Pipeline::transcript_refine_progress(4, 4, 2, 3), (6, 7));
+        assert_eq!(Pipeline::transcript_refine_progress(4, 4, 3, 3), (7, 7));
+        // 还没有 tick 时退回旧口径。
+        assert_eq!(Pipeline::transcript_refine_progress(0, 0, 0, 3), (1, 4));
     }
 
     #[test]

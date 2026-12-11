@@ -168,6 +168,34 @@ impl Run {
     }
 }
 
+/// 预置一份单块精修计划：整文件 30s、唯一块被首尾静音裁成 [3.0, 28.4]、
+/// 语音 [3.4, 28.0]（垫边后正好盖满块 → 压缩映射返回 None）。块不等于
+/// [0, duration]，管线必须切片喂引擎——拿整文件喂、再加块起点偏移，
+/// 就是时间轴整体后移的那个 bug。数值特意选 f32 舍入不会把映射变成
+/// Some 的一组（起点 3.0 可精确表示），否则映射非 None、走压缩路，
+/// bug 分支根本走不到、测试会在坏代码上假绿。
+/// 计划直接落盘，是为了不依赖真 VAD 对合成正弦的检测结果（那会假绿）。
+fn seed_single_refine_chunk(run: &Run, duration: f64, chunk: (f32, f32), speech: (f64, f64)) {
+    let mut store = oneasr_core::task::WorkStore::open(
+        &run.app_root,
+        &run.input,
+        oneasr_core::task::TaskKind::Transcribe,
+        &run.settings,
+    )
+    .expect("open work store");
+    store.set_duration(duration);
+    store.save_plan(&oneasr_core::task::PlanRecord {
+        duration_secs: duration,
+        chunk_sec: run
+            .settings
+            .chunk_target_seconds_of(run.settings.selected_asr_id()),
+        chunks: vec![chunk],
+        speech_segments: vec![speech],
+        multi_chunk: false,
+        vad_refine: true,
+    });
+}
+
 fn tokens() -> Vec<AlignedToken> {
     vec![
         AlignedToken {
@@ -1364,5 +1392,70 @@ fn a_concrete_language_is_passed_through_without_detection() {
         provider.align_languages(),
         vec!["zh".to_string()],
         "指名语种时以用户的选择为准"
+    );
+}
+
+#[test]
+fn vad_refine_single_chunk_with_leading_silence_is_sliced_not_fed_whole_file() {
+    // 单块 + 开头静音：块 [3.0, 28.4] 不等于整文件时，ASR 与对齐器必须拿到
+    // 25.4s 的切片。修之前两边都拿 30s 整文件，词时间却仍加 3.0s 块起点，
+    // 整条时间轴后移——这里断言喂料的时长，坏代码上必红。
+    let mut run = Run::new("refine_single_leading_silence", false);
+    run.settings.vad_refine = true;
+    write_master_wav(&run.input, 30.0);
+    seed_single_refine_chunk(&run, 30.0, (3.0, 28.4), (3.4, 28.0));
+
+    let provider = FakeProvider::new("你好世界。", tokens());
+    let (_, result) = run.run(&provider);
+    let srt = result.expect("pipeline should succeed");
+
+    let asr_durs = provider.asr_wav_durations();
+    assert_eq!(asr_durs.len(), 1, "{asr_durs:?}");
+    assert!(
+        (asr_durs[0] - 25.4).abs() < 0.01,
+        "ASR 应拿到块切片而不是整文件: {asr_durs:?}"
+    );
+    let align_durs = provider.align_wav_durations();
+    assert_eq!(align_durs.len(), 1, "{align_durs:?}");
+    assert!(
+        (align_durs[0] - 25.4).abs() < 0.01,
+        "对齐器应拿到块切片而不是整文件: {align_durs:?}"
+    );
+
+    let body = std::fs::read_to_string(&srt).unwrap();
+    assert!(
+        body.contains("00:00:03,200"),
+        "首词应落在块起点+0.2s: {body}"
+    );
+    assert!(
+        body.contains("00:00:05,400"),
+        "末词应落在块起点+2.4s: {body}"
+    );
+}
+
+#[test]
+fn vad_refine_single_chunk_with_leading_silence_native_words_are_sliced_too() {
+    // ASR 自带时间戳走同一条 settle_chunk：喂整文件时原生词时间同样被加块起点。
+    let mut run = fluid_run("refine_native_leading_silence");
+    run.settings.vad_refine = true;
+    write_master_wav(&run.input, 30.0);
+    seed_single_refine_chunk(&run, 30.0, (3.0, 28.4), (3.4, 28.0));
+
+    let provider =
+        FakeProvider::new("Hello world.", english_tokens()).with_native_words(english_tokens());
+    let (_, result) = run.run(&provider);
+    let srt = result.expect("pipeline should succeed");
+
+    let asr_durs = provider.asr_wav_durations();
+    assert_eq!(asr_durs.len(), 1, "{asr_durs:?}");
+    assert!(
+        (asr_durs[0] - 25.4).abs() < 0.01,
+        "Native 路径也应拿到块切片: {asr_durs:?}"
+    );
+
+    let body = std::fs::read_to_string(&srt).unwrap();
+    assert!(
+        body.contains("00:00:03,200"),
+        "原生首词应落在块起点+0.2s: {body}"
     );
 }

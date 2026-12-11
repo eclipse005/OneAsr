@@ -284,12 +284,23 @@ pub fn refine_word_times(times: &[(f64, f64)], segments: &[(f64, f64)]) -> Vec<O
             None => out.push(None),
         }
     }
-    // 单调：前词结尾不超过后词开头（夹紧后若倒置就塌到起点）。
     let kept: Vec<usize> = out
         .iter()
         .enumerate()
         .filter_map(|(i, o)| o.map(|_| i))
         .collect();
+    // 起点单调先抬平：对齐器偶尔给出乱序起点时，只压词尾会留下倒序对
+    // （前词塌到自身起点后仍晚于后词开头）。
+    let mut prev_start: Option<f64> = None;
+    for &i in &kept {
+        let (s, e) = out[i].expect("kept");
+        let start = prev_start.map_or(s, |p| s.max(p));
+        if start != s {
+            out[i] = Some((start, e.max(start)));
+        }
+        prev_start = Some(start);
+    }
+    // 结尾再不超过下一个保留词的开头（夹紧后若倒置就塌到起点）。
     for pair in kept.windows(2) {
         let (i, j) = (pair[0], pair[1]);
         let next_start = out[j].expect("kept").0;
@@ -448,7 +459,9 @@ pub fn transcript_align_blocks(speech: &[(f64, f64)]) -> Vec<(f64, f64)> {
 /// - 片段间隔超过 `REFINE_BREAK_GAP_SEC`（长停顿）必断块，哪怕远低于目标；
 /// - 累积跨度超过 `chunk_sec` 也断块（正常连续说话时块长接近目标、不切开语音）；
 /// - 单片段本身超过目标时，在片段内部停顿处再切（沿用 `plan_chunks_with_quiet`）；
-/// - 块边界落在片段垫边上且不越过 `duration`，块首块尾的长静音不进 ASR/对齐窗口；
+///   子块内部分界留在停顿中点且相邻块共享，只给整个片段的首尾垫边；
+/// - 普通块边界落在片段垫边上，块首块尾的长静音不进 ASR/对齐窗口；
+///   块界不越过 `duration`；
 /// - 没有语音段时回落固定切块。
 pub fn plan_chunks_refined(duration: f32, speech: &[(f32, f32)], chunk_sec: f32) -> Vec<Chunk> {
     let pairs64: Vec<(f64, f64)> = speech
@@ -473,12 +486,24 @@ pub fn plan_chunks_refined(duration: f32, speech: &[(f32, f32)], chunk_sec: f32)
                 .filter(|(s, e)| *e > fs && *s < fe)
                 .map(|(s, e)| ((s - fs).max(0.0), (e - fs).min(fe - fs)))
                 .collect();
-            for sub in plan_chunks_with_quiet(fe - fs, &shifted, chunk_sec, &mut |_| None) {
-                chunks.push(Chunk {
-                    start: sub.start + fs,
-                    end: sub.end + fs,
-                });
+            let mut subs: Vec<Chunk> =
+                plan_chunks_with_quiet(fe - fs, &shifted, chunk_sec, &mut |_| None)
+                    .into_iter()
+                    .map(|sub| Chunk {
+                        start: sub.start + fs,
+                        end: sub.end + fs,
+                    })
+                    .collect();
+            // 只给片段首尾垫边：内部分界落在停顿中点、相邻子块共享同一边界，
+            // 再往里垫会让相邻子块重叠同一段音频。片段与相邻片段间隔 ≥2s
+            // （合并阈值），外侧垫边也不会与前后的块重叠。
+            if let Some(first) = subs.first_mut() {
+                first.start = (first.start - REFINE_PAD_SEC as f32).max(0.0);
             }
+            if let Some(last) = subs.last_mut() {
+                last.end += REFINE_PAD_SEC as f32;
+            }
+            chunks.extend(subs);
             continue;
         }
         match cur {
@@ -833,7 +858,7 @@ mod tests {
             "{got:?}"
         );
         assert!(
-            (got[1].0 - 40.5).abs() < 0.05 && (got[1].1 - 70.0).abs() < 0.01,
+            (got[1].0 - 40.5).abs() < 0.05 && (got[1].1 - 70.4).abs() < 0.05,
             "{got:?}"
         );
         assert!(
@@ -917,8 +942,8 @@ mod tests {
     }
 
     #[test]
-    fn refined_plan_trims_edge_silence_and_merges_short_tail() {
-        // 首尾长静音不进块；不足 15s 的尾块并入前块。
+    fn refined_plan_trims_edge_silence() {
+        // 首尾长静音不进块。
         let speech = [(30.0, 40.0)];
         let chunks = plan_chunks_refined(120.0, &speech, 60.0);
         let got = chunk_bounds(&chunks);
@@ -936,6 +961,43 @@ mod tests {
             (got[2].1 - 85.4).abs() < 0.01,
             "尾块独立保留（不跨长静音合并）: {got:?}"
         );
+    }
+
+    #[test]
+    fn refined_plan_pads_only_the_outer_edges_of_an_overlong_fragment() {
+        // 单片超过目标被内部切开：首块起点、末块终点各垫 0.4s（保住字头字尾），
+        // 内部分界仍共享同一切点、不重叠。
+        let speech = [(10.0, 50.0), (50.5, 90.0), (91.0, 110.0)];
+        let chunks = plan_chunks_refined(130.0, &speech, 30.0);
+        let got = chunk_bounds(&chunks);
+        assert!(got.len() >= 2, "{got:?}");
+        assert!((got[0].0 - 9.6).abs() < 0.01, "首块应垫到片段前: {got:?}");
+        assert!(
+            (got.last().unwrap().1 - 110.4).abs() < 0.01,
+            "末块应垫到片段后: {got:?}"
+        );
+        for w in got.windows(2) {
+            assert!(
+                (w[0].1 - w[1].0).abs() < 1e-6,
+                "内部分界应共享同一切点: {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn refine_word_times_flattens_out_of_order_starts() {
+        // 第二个词起点比第一个还早（对齐器乱序）：只压词尾救不回这一对，
+        // 起点必须按词序抬平，最终每对都是 前结尾 ≤ 后开头。
+        let segments = [(10.0, 20.0)];
+        let times = [(15.0, 16.0), (11.0, 12.0), (17.0, 18.0)];
+        let out = refine_word_times(&times, &segments);
+        let kept: Vec<(f64, f64)> = out.iter().map(|o| o.expect("kept")).collect();
+        for w in kept.windows(2) {
+            assert!(
+                w[0].1 <= w[1].0 + 1e-9 && w[0].0 <= w[1].0 + 1e-9,
+                "仍倒序: {kept:?}"
+            );
+        }
     }
 
     #[test]

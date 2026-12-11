@@ -227,6 +227,17 @@ pub fn asr_span_incomplete(start: f64, end: f64) -> String {
     }
 }
 
+pub fn transcript_refine_fallback(failed: usize, total: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => {
+            format!("文稿精修对齐有 {failed}/{total} 块失败，已回落到粗对齐时间（精度较低）")
+        }
+        UiLang::En => format!(
+            "{failed} of {total} refined transcript blocks failed; fell back to rough timing"
+        ),
+    }
+}
+
 pub fn model_dir_missing(role: Str, dir: &std::path::Path) -> String {
     let name = t(role);
     match ui_lang() {

@@ -44,6 +44,8 @@ pub struct FakeProvider {
     aligner_ids: Arc<Mutex<Vec<String>>>,
 
     asr_contexts: Arc<Mutex<Vec<Option<String>>>>,
+    asr_wav_durations: Arc<Mutex<Vec<f64>>>,
+    align_wav_durations: Arc<Mutex<Vec<f64>>>,
 
     asr_degeneration: Option<FakeDegeneration>,
     asr_fail_chunk: Option<usize>,
@@ -66,6 +68,8 @@ impl FakeProvider {
             align_languages: Arc::new(Mutex::new(Vec::new())),
             aligner_ids: Arc::new(Mutex::new(Vec::new())),
             asr_contexts: Arc::new(Mutex::new(Vec::new())),
+            asr_wav_durations: Arc::new(Mutex::new(Vec::new())),
+            align_wav_durations: Arc::new(Mutex::new(Vec::new())),
             asr_degeneration: None,
             asr_fail_chunk: None,
             asr_cancel_after: None,
@@ -125,6 +129,16 @@ impl FakeProvider {
         self.asr_contexts.lock().unwrap().clone()
     }
 
+    /// 每次转写实际拿到的 wav 时长（秒）：用来断言管线喂的是切片还是整文件。
+    pub fn asr_wav_durations(&self) -> Vec<f64> {
+        self.asr_wav_durations.lock().unwrap().clone()
+    }
+
+    /// 每次对齐实际拿到的 wav 时长（秒）。
+    pub fn align_wav_durations(&self) -> Vec<f64> {
+        self.align_wav_durations.lock().unwrap().clone()
+    }
+
     pub fn with_rough_text(mut self, text: impl Into<String>) -> Self {
         self.rough_text = text.into();
         self
@@ -138,6 +152,7 @@ impl EngineProvider for FakeProvider {
             log: self.log.clone(),
             text: self.transcript.clone(),
             contexts: self.asr_contexts.clone(),
+            wav_durations: self.asr_wav_durations.clone(),
             degeneration: self.asr_degeneration,
             fail_chunk: self.asr_fail_chunk,
             cancel_after: self.asr_cancel_after.clone(),
@@ -158,6 +173,7 @@ impl EngineProvider for FakeProvider {
             tokens: self.tokens.clone(),
             inputs: self.align_inputs.clone(),
             languages: self.align_languages.clone(),
+            wav_durations: self.align_wav_durations.clone(),
             progress_total: self.align_progress_total,
         }))
     }
@@ -191,10 +207,17 @@ impl crate::engine::RoughAsr for FakeRough {
     }
 }
 
+fn wav_duration_sec(path: &std::path::Path) -> f64 {
+    hound::WavReader::open(path).map_or(-1.0, |r| {
+        f64::from(r.duration()) / f64::from(r.spec().sample_rate.max(1))
+    })
+}
+
 struct FakeAsr {
     log: EngineLog,
     text: String,
     contexts: Arc<Mutex<Vec<Option<String>>>>,
+    wav_durations: Arc<Mutex<Vec<f64>>>,
     degeneration: Option<FakeDegeneration>,
     fail_chunk: Option<usize>,
     cancel_after: Option<(crate::asr::CancelToken, usize)>,
@@ -208,6 +231,10 @@ const FAKE_DEGENERATE_RAW: &str = "lower lower lower lower lower lower lower low
 impl AsrEngine for FakeAsr {
     fn transcribe(&self, req: TranscribeRequest<'_>) -> Result<Transcript, EngineError> {
         self.log.push("asr.transcribe");
+        self.wav_durations
+            .lock()
+            .unwrap()
+            .push(wav_duration_sec(req.wav));
         self.contexts
             .lock()
             .unwrap()
@@ -287,6 +314,7 @@ struct FakeAligner {
     tokens: Vec<AlignedToken>,
     inputs: Arc<Mutex<Vec<String>>>,
     languages: Arc<Mutex<Vec<String>>>,
+    wav_durations: Arc<Mutex<Vec<f64>>>,
 
     progress_total: usize,
 }
@@ -298,6 +326,10 @@ impl Aligner for FakeAligner {
         on_progress: Option<AlignProgress<'_>>,
     ) -> Result<Vec<AlignedToken>, EngineError> {
         self.log.push("aligner.align");
+        self.wav_durations
+            .lock()
+            .unwrap()
+            .push(wav_duration_sec(req.wav));
         self.inputs.lock().unwrap().push(req.text.to_string());
         self.languages
             .lock()
