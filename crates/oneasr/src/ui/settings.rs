@@ -118,6 +118,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 theme_chips(app, s, width, cx),
             ))
             .child(switch_row(
+                "sound",
                 false,
                 t(L::S_SOUND),
                 None,
@@ -126,6 +127,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 |this, on, cx| this.update_settings(cx, |s| s.sound = on),
             ))
             .child(switch_row(
+                "tray",
                 false,
                 t(L::S_TRAY),
                 None,
@@ -180,6 +182,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 ),
             ))
             .child(switch_row(
+                "vad-refine",
                 false,
                 t(L::S_VAD_REFINE),
                 Some(t(L::S_HINT_VAD_REFINE)),
@@ -197,6 +200,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 ))
             })
             .child(switch_row(
+                "resident",
                 true,
                 t(L::SETTINGS_RESIDENT),
                 Some(t(L::S_HINT_RESIDENT)),
@@ -225,6 +229,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .flex()
             .flex_col()
             .child(switch_row(
+                "alongside",
                 false,
                 t(L::S_ALONGSIDE),
                 None,
@@ -248,6 +253,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 formats_control(s, enabled_formats, cx),
             ))
             .child(switch_row(
+                "polish",
                 false,
                 t(L::S_POLISH),
                 Some(t(L::S_HINT_POLISH)),
@@ -794,6 +800,7 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
 }
 
 fn switch_row(
+    id: &'static str,
     is_last: bool,
     label: &'static str,
     hint: Option<&'static str>,
@@ -802,7 +809,8 @@ fn switch_row(
     on_change: impl Fn(&mut OneAsrApp, bool, &mut Context<OneAsrApp>) + 'static,
 ) -> Div {
     let ink = ink(cx);
-    let switch = Switch::new(ElementId::Name(format!("sw-{label}").into()))
+    // 元素 id 不跟界面语言走：测试、焦点与键盘定位都要一个稳定的名字。
+    let switch = Switch::new(ElementId::Name(format!("sw-{id}").into()))
         .checked(checked)
         .accessibility_label(label)
         .on_change(cx.listener(move |this, on: &bool, _, cx| on_change(this, *on, cx)));

@@ -1692,6 +1692,52 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn settings_vad_refine_switch_writes_the_setting(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Settings;
+                cx.notify();
+            });
+        });
+        // 引擎区在设置页第二块，窗口矮了会被滚动区裁掉、元素不挂载。
+        let handle = open_sized_window(cx, &app, 1280.0, 1600.0);
+
+        let label = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.find("sw-vad-refine").label().map(str::to_owned)
+            })
+            .expect("render settings");
+        assert!(
+            label.as_deref().is_some_and(|l| l.contains("VAD")),
+            "推理引擎区要有 VAD 精修开关，读屏标签带上名字：{label:?}"
+        );
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("sw-vad-refine", cx);
+        })
+        .expect("click vad refine switch");
+        cx.update(|cx| {
+            assert!(app.read(cx).settings().vad_refine, "点开关必须把精修打开");
+        });
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("sw-vad-refine", cx);
+        })
+        .expect("click again");
+        cx.update(|cx| {
+            assert!(!app.read(cx).settings().vad_refine, "再点一次必须关掉");
+            assert!(app.read(cx).settings_dirty(), "改了设置要标记未保存");
+        });
+    }
+
+    #[gpui_kit::test]
     fn settings_compact_layout_stacks_single_column(cx: &mut TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;
 
