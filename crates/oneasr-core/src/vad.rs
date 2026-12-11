@@ -203,6 +203,90 @@ fn merge_short_segments(chunks: &mut Vec<Chunk>) {
     }
 }
 
+/// VAD 精修窗口：间隔小于该值的语音片合并（句内呼吸不拆）。
+pub const REFINE_MERGE_GAP_SEC: f64 = 2.0;
+/// 窗口垫边（秒）：保住字头字尾和 ASR 需要的上下文。
+pub const REFINE_PAD_SEC: f64 = 0.4;
+/// 词归属容差（秒）：中点离窗口边缘在此距离内仍算属于该窗口。
+pub const REFINE_ATTACH_SEC: f64 = 1.0;
+
+/// 把原始 VAD 语音段整理成精修窗口：排序、合并近邻、每段垫边。
+/// 垫边后相邻窗口不会重叠（合并阈值 2.0 > 两侧垫边之和 0.8）。
+pub fn refine_windows(segments: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut sorted: Vec<(f64, f64)> = segments.iter().copied().filter(|(s, e)| e > s).collect();
+    sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut core: Vec<(f64, f64)> = Vec::new();
+    for (s, e) in sorted {
+        match core.last_mut() {
+            Some(last) if s - last.1 < REFINE_MERGE_GAP_SEC => {
+                if e > last.1 {
+                    last.1 = e;
+                }
+            }
+            _ => core.push((s, e)),
+        }
+    }
+    core.iter()
+        .map(|(s, e)| ((s - REFINE_PAD_SEC).max(0.0), e + REFINE_PAD_SEC))
+        .collect()
+}
+
+/// 精修词时间：按中点把每个词归属到最近的精修窗口。
+///
+/// - 无 VAD 段时原样保留（保护「VAD 没跑」路径，和关闭精修行为一致）；
+/// - 中点离最近窗口超过容差 → `None`（词在长静音区，多为幻觉，丢弃）；
+/// - 保留的词夹进所属窗口，结尾再不超过下一个保留词的开头。
+pub fn refine_word_times(times: &[(f64, f64)], segments: &[(f64, f64)]) -> Vec<Option<(f64, f64)>> {
+    if segments.is_empty() {
+        return times.iter().map(|t| Some(*t)).collect();
+    }
+    let windows = refine_windows(segments);
+    if windows.is_empty() {
+        return times.iter().map(|t| Some(*t)).collect();
+    }
+    let mut out: Vec<Option<(f64, f64)>> = Vec::with_capacity(times.len());
+    for &(s, e) in times {
+        let mid = (s + e) / 2.0;
+        let mut best: Option<(usize, f64)> = None;
+        for (i, (ws, we)) in windows.iter().enumerate() {
+            let dist = if mid < *ws {
+                ws - mid
+            } else if mid > *we {
+                mid - we
+            } else {
+                0.0
+            };
+            if dist <= REFINE_ATTACH_SEC && best.is_none_or(|(_, bd)| dist < bd) {
+                best = Some((i, dist));
+            }
+        }
+        match best {
+            Some((i, _)) => {
+                let (ws, we) = windows[i];
+                let start = s.max(ws);
+                let end = e.min(we).max(start);
+                out.push(Some((start, end)));
+            }
+            None => out.push(None),
+        }
+    }
+    // 单调：前词结尾不超过后词开头（夹紧后若倒置就塌到起点）。
+    let kept: Vec<usize> = out
+        .iter()
+        .enumerate()
+        .filter_map(|(i, o)| o.map(|_| i))
+        .collect();
+    for pair in kept.windows(2) {
+        let (i, j) = (pair[0], pair[1]);
+        let next_start = out[j].expect("kept").0;
+        let (s, e) = out[i].expect("kept");
+        if e > next_start {
+            out[i] = Some((s, next_start.max(s)));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,5 +508,81 @@ mod tests {
 
         let last = chunks.last().unwrap();
         assert!((last.end - 300.0).abs() < 0.01);
+    }
+
+    fn approx(pairs: &[(f64, f64)], expected: &[(f64, f64)]) {
+        assert_eq!(pairs.len(), expected.len(), "windows: {pairs:?}");
+        for ((s, e), (es, ee)) in pairs.iter().zip(expected) {
+            assert!(
+                (s - es).abs() < 0.01 && (e - ee).abs() < 0.01,
+                "{pairs:?} vs {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn refine_windows_merge_close_segments_and_pad() {
+        // 0.5s 间隔应合并；10s 远的另一段独立；每段垫边 0.4（起点不垫出负数）。
+        let wins = refine_windows(&[(0.0, 2.0), (2.5, 4.0), (10.0, 12.0)]);
+        approx(&wins, &[(0.0, 4.4), (9.6, 12.4)]);
+        // 恰好 2.0s 的间隔不合并；空输入保持空。
+        let wins = refine_windows(&[(0.0, 1.0), (3.0, 4.0)]);
+        approx(&wins, &[(0.0, 1.4), (2.6, 4.4)]);
+        assert!(refine_windows(&[]).is_empty());
+        // 乱序输入也能处理。
+        let wins = refine_windows(&[(10.0, 12.0), (0.0, 2.0)]);
+        approx(&wins, &[(0.0, 2.4), (9.6, 12.4)]);
+    }
+
+    #[test]
+    fn refine_word_times_drops_words_in_long_silence_and_clamps_stretched_ones() {
+        let segments = [(10.0, 12.0), (20.0, 22.0)];
+        let times = [
+            (5.0, 6.0),   // 远在静音区，丢弃
+            (8.0, 8.5),   // 离窗口太远，丢弃
+            (8.8, 9.5),   // 窗口垫边吸附区内，保留并夹到窗口头 9.6
+            (10.2, 10.8), // 段内，正常
+            (11.0, 15.0), // 结尾伸进静音，夹到窗口尾 12.4
+        ];
+        let out = refine_word_times(&times, &segments);
+        assert_eq!(out[0], None);
+        assert_eq!(out[1], None);
+        let (s, e) = out[2].expect("near-window word attaches");
+        assert!((s - 9.6).abs() < 0.01 && (e - 9.6).abs() < 0.01, "{s}-{e}");
+        assert_eq!(out[3], Some((10.2, 10.8)));
+        let (s, e) = out[4].expect("stretched word is clamped, not dropped");
+        assert!(
+            (s - 11.0).abs() < 0.01 && (e - 12.4).abs() < 0.01,
+            "{s}-{e}"
+        );
+    }
+
+    #[test]
+    fn refine_word_times_drops_hallucinated_sentence_in_noise_span() {
+        // 复刻 06:05 那条：词落在两段真实语音之间几十秒的无语音区时整句丢弃；
+        // 真语音在 411.7 才出现，411.9 的词保留。
+        let segments = [(300.0, 320.0), (411.7, 414.2)];
+        let times = [(365.96, 366.67), (374.12, 385.95), (411.9, 412.6)];
+        let out = refine_word_times(&times, &segments);
+        assert_eq!(out[0], None);
+        assert_eq!(out[1], None);
+        assert_eq!(out[2], Some((411.9, 412.6)));
+    }
+
+    #[test]
+    fn refine_word_times_clamps_end_to_next_word_start() {
+        let segments = [(10.0, 20.0)];
+        let times = [(11.5, 12.2), (12.1, 12.3)];
+        let out = refine_word_times(&times, &segments);
+        let (_, e0) = out[0].expect("first kept");
+        let (s1, _) = out[1].expect("second kept");
+        assert!(e0 <= s1 + 1e-9, "前词结尾 {e0} 不得越过后词开头 {s1}");
+    }
+
+    #[test]
+    fn refine_word_times_without_vad_is_a_no_op() {
+        let times = [(1.0, 2.0), (100.0, 200.0)];
+        let out = refine_word_times(&times, &[]);
+        assert_eq!(out, vec![Some((1.0, 2.0)), Some((100.0, 200.0))]);
     }
 }
