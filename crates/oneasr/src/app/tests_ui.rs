@@ -3874,6 +3874,7 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("popup-menu").is_some(), "右键应该打开菜单");
             for label in [
+                t(L::TASK_START),
                 t(L::QUEUE_HOTWORDS),
                 t(L::SCRIPT_ATTACH),
                 t(L::TASK_OPEN_DIR),
@@ -3920,6 +3921,13 @@ mod tests {
                     "「…」菜单里缺少 {label}"
                 );
             }
+            assert!(
+                window
+                    .within("popup-menu")
+                    .try_find_by_label(t(L::TASK_START))
+                    .is_none(),
+                "「…」菜单不该重复已常驻的开始按钮"
+            );
             window.within("popup-menu").press("escape", cx);
         })
         .expect("inspect the more menu");
@@ -4299,11 +4307,7 @@ mod tests {
         open_menu(cx);
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            for label in [
-                t(L::QUEUE_ERROR_RETRY),
-                t(L::COPY_ERROR),
-                t(L::TASK_OPEN_DIR),
-            ] {
+            for label in [t(L::COPY_ERROR), t(L::TASK_OPEN_DIR)] {
                 assert!(
                     window
                         .within("popup-menu")
@@ -4312,6 +4316,13 @@ mod tests {
                     "失败行菜单里缺少 {label}"
                 );
             }
+            assert!(
+                window
+                    .within("popup-menu")
+                    .try_find_by_label(t(L::QUEUE_ERROR_RETRY))
+                    .is_none(),
+                "失败行的「…」菜单不该重复已常驻的重试按钮"
+            );
             assert!(
                 window
                     .within("popup-menu")
@@ -4414,6 +4425,13 @@ mod tests {
                 .map(|group| group.id.clone())
                 .expect("至少有一个热词组")
         });
+        let group_name = cx.update(|cx| {
+            app.read(cx)
+                .hotword_store()
+                .group(&group_id)
+                .map(|group| group.name.clone())
+                .expect("group exists")
+        });
         cx.update(|cx| {
             app.update(cx, |app, cx| {
                 app.queue.find_task_mut(&id).expect("row").language = "zh".to_owned();
@@ -4465,6 +4483,55 @@ mod tests {
             );
         })
         .expect("measure the tag on a narrow row");
+
+        // 当前任务面板里同样能看到、能切换热词组（不只是行上那个小标记）。
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(900.0)));
+            window.render_frame(cx);
+            // 先点选行，右侧面板才进所选任务的详情（没选时是空态面板）。
+            window.click(format!("row-{id}"), cx);
+            window.render_frame(cx);
+            window.click(format!("task-detail-hotwords-{id}"), cx);
+        })
+        .expect("open the detail hotword picker");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            for label in [t(L::HW_CHIP_NONE), group_name.as_str()] {
+                assert!(
+                    window
+                        .within("popup-menu")
+                        .try_find_by_label(label)
+                        .is_some(),
+                    "面板热词菜单里缺少 {label}"
+                );
+            }
+            click_menu_label(window, cx, t(L::HW_CHIP_NONE));
+        })
+        .expect("clear the group from the detail panel");
+        cx.run_until_parked();
+        assert_eq!(
+            read_tag(cx, 1600.0, 900.0),
+            None,
+            "面板切到无热词后行标记应消失"
+        );
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(format!("task-detail-hotwords-{id}"), cx);
+        })
+        .expect("reopen the detail hotword picker");
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            click_menu_label(window, cx, group_name.as_str());
+        })
+        .expect("reselect the group from the detail panel");
+        cx.run_until_parked();
+        assert!(
+            read_tag(cx, 1600.0, 900.0).is_some(),
+            "面板选回组后行标记应回来"
+        );
     }
 
     #[gpui_kit::test]

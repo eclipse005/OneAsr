@@ -557,8 +557,8 @@ fn detail_body(
         panel = panel.child(error_detail(task, message, &start, ink, cx));
     }
 
-    if let Some(group) = task.hotword_group.as_ref() {
-        panel = panel.child(crate::ui::kv_text(t(L::QUEUE_HOTWORDS), group.clone(), ink));
+    if let Some(hotwords) = row_hotwords(app, task, task.status.locks_row_actions(), cx) {
+        panel = panel.child(detail_hotwords(app, task, &hotwords, ink));
     }
 
     panel = panel.child(crate::ui::kv_text(t(L::QUEUE_OUTPUT), formats, ink));
@@ -662,6 +662,46 @@ fn detail_body(
             |this, p| this.opacity(p).top(px((1.0 - p) * 6.0)),
         )
         .into_any_element()
+}
+
+/// 当前任务面板的热词组下拉：显示当前绑定（组名或「无热词」），点开切换。
+/// 门禁与行菜单一致（row_hotwords）：不支持的模型/语言整行不出现。
+fn detail_hotwords(
+    app: &OneAsrApp,
+    task: &Task,
+    hotwords: &Rc<RowHotwords>,
+    ink: &Ink,
+) -> AnyElement {
+    let lang = oneasr_core::i18n::ui_lang();
+    let current = task
+        .hotword_group
+        .as_deref()
+        .and_then(|id| app.hotword_store().group(id))
+        .map(|group| oneasr_core::hotword::display_name(group, lang))
+        .unwrap_or_else(|| t(L::HW_CHIP_NONE).to_owned());
+    let hotwords = hotwords.clone();
+    let trigger = crate::ui::dropdown_button(
+        ink,
+        Button::new(ElementId::Name(
+            format!("task-detail-hotwords-{}", task.id).into(),
+        ))
+        .outline()
+        .small()
+        .w_full()
+        .h(px(size::CONTROL_FIELD))
+        .icon(IconName::Tags)
+        .label(current)
+        .accessibility_label(t(L::QUEUE_HOTWORDS))
+        .disabled(hotwords.disabled),
+    );
+    crate::ui::kv_section(
+        t(L::QUEUE_HOTWORDS),
+        trigger.dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+            hotword_menu_items(&hotwords, menu)
+        }),
+        ink,
+    )
+    .into_any_element()
 }
 
 fn empty_detail_body(
@@ -984,7 +1024,7 @@ fn row(
     } else {
         row.hover(|s| s.bg(ink.hover))
     };
-    row.context_menu(move |menu, window, cx| row_menu_items(&context, menu, window, cx))
+    row.context_menu(move |menu, window, cx| row_menu_items(&context, true, menu, window, cx))
 }
 
 fn row_highlight(
@@ -1572,14 +1612,42 @@ fn row_hotwords(
     }))
 }
 
+/// 热词菜单项（无热词 + 各组）：行菜单子菜单与详情面板下拉共用一份构建。
+fn hotword_menu_items(hotwords: &Rc<RowHotwords>, menu: PopupMenu) -> PopupMenu {
+    let mut menu = menu.item(
+        PopupMenuItem::new(t(L::HW_CHIP_NONE))
+            .checked(hotwords.none_checked)
+            .disabled(hotwords.disabled)
+            .on_click({
+                let clear = hotwords.clear.clone();
+                move |e, w, cx| (*clear)(e, w, cx)
+            }),
+    );
+    for (name, checked, pick) in &hotwords.entries {
+        menu = menu.item(
+            PopupMenuItem::new(name.clone())
+                .checked(*checked)
+                .disabled(hotwords.disabled)
+                .on_click({
+                    let pick = pick.clone();
+                    move |e, w, cx| (*pick)(e, w, cx)
+                }),
+        );
+    }
+    menu
+}
+
 fn row_menu_items(
     spec: &Rc<RowMenuSpec>,
+    include_start: bool,
     menu: PopupMenu,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let mut menu = menu;
-    if let Some(start) = &spec.start {
+    // 「…」菜单只收行上没常驻的项：开始已是行上的播放钮，不重复；
+    // 右键菜单保留完整清单（含开始项）。
+    if include_start && let Some(start) = &spec.start {
         let handler = start.handler.clone();
         menu = menu.item(
             PopupMenuItem::new(start.label.clone())
@@ -1595,29 +1663,7 @@ fn row_menu_items(
             t(L::QUEUE_HOTWORDS),
             window,
             cx,
-            move |sub, _, _| {
-                let mut sub = sub.item(
-                    PopupMenuItem::new(t(L::HW_CHIP_NONE))
-                        .checked(hotwords.none_checked)
-                        .disabled(hotwords.disabled)
-                        .on_click({
-                            let clear = hotwords.clear.clone();
-                            move |e, w, cx| (*clear)(e, w, cx)
-                        }),
-                );
-                for (name, checked, pick) in &hotwords.entries {
-                    sub = sub.item(
-                        PopupMenuItem::new(name.clone())
-                            .checked(*checked)
-                            .disabled(hotwords.disabled)
-                            .on_click({
-                                let pick = pick.clone();
-                                move |e, w, cx| (*pick)(e, w, cx)
-                            }),
-                    );
-                }
-                sub
-            },
+            move |sub, _, _| hotword_menu_items(&hotwords, sub),
         );
     }
 
@@ -1677,7 +1723,7 @@ fn more_menu(task: &Task, spec: &Rc<RowMenuSpec>) -> impl IntoElement {
         .accessibility_label(label)
         .tooltip(label)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-            row_menu_items(&spec, menu, window, cx)
+            row_menu_items(&spec, false, menu, window, cx)
         })
 }
 
