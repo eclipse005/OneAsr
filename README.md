@@ -43,13 +43,13 @@ Everything runs locally on your machine — no cloud uploads, no accounts.
 
 ## Download
 
-Current release: **[v2.1.2](https://github.com/eclipse005/OneAsr/releases/tag/v2.1.2)**
+Current release: **[v2.1.3](https://github.com/eclipse005/OneAsr/releases/tag/v2.1.3)**
 
 | Platform | Desktop App | Command Line |
 | :--- | :--- | :--- |
-| **Windows (x64)** | [Installer (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.2/OneAsr_2.1.2_windows_setup.exe) · [Portable (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.2/OneAsr_2.1.2_windows_portable.zip) | [CLI (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.2/OneAsr_2.1.2_windows_cli.zip) |
-| **Linux (x64)** | [Debian Package (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.2/OneAsr_2.1.2_linux_x64.deb) · [Portable (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.2/OneAsr_2.1.2_linux_x64.tar.gz) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.2/OneAsr_2.1.2_linux_x64_cli.tar.gz) |
-| **macOS (Apple Silicon)** | [Disk Image (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.2/OneAsr_2.1.2_macos.dmg) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.2/OneAsr_2.1.2_macos_cli.tar.gz) |
+| **Windows (x64)** | [Installer (`.exe`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_windows_setup.exe) · [Portable (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_windows_portable.zip) | [CLI (`.zip`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_windows_cli.zip) |
+| **Linux (x64)** | [Debian Package (`.deb`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_linux_x64.deb) · [Portable (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_linux_x64.tar.gz) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_linux_x64_cli.tar.gz) |
+| **macOS (Apple Silicon)** | [Disk Image (`.dmg`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_macos.dmg) | [CLI (`.tar.gz`)](https://github.com/eclipse005/OneAsr/releases/download/v2.1.3/OneAsr_2.1.3_macos_cli.tar.gz) |
 
 > [!NOTE]
 > The desktop app and CLI are **separate downloads**. Installers and portable packages contain only the GUI; download the CLI archive separately if you need command-line automation.
