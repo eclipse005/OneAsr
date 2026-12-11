@@ -618,13 +618,39 @@ fn language_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
         .to_owned();
     let label = i18n::source_language_label(&current, ui);
 
+    // 滑动选框：量测六格（快捷卡 + 更多触发器），弹簧跟随当前语言所在格。
+    let rects = crate::ui::motion::frame::card_rects_state(window, cx, "setup-lang");
+    let measured = rects.clone();
+    let target = QUICK_LANGUAGES
+        .iter()
+        .position(|id| *id == current.as_str())
+        .or(Some(QUICK_LANGUAGES.len()));
+    let frame = crate::ui::motion::frame::sliding_card_frame(
+        "setup-lang",
+        &rects,
+        target,
+        &ink,
+        window,
+        cx,
+    );
+
     let mut grid = div()
+        .relative()
+        .on_children_prepainted(move |bounds, window, _| {
+            crate::ui::motion::frame::measure_card_rects(
+                &measured,
+                &bounds,
+                QUICK_LANGUAGES.len() + 1,
+                window,
+            );
+        })
         .w_full()
         .max_w(px(720.0))
         .flex()
         .flex_wrap()
         .justify_center()
         .gap(px(space::S3));
+    grid = grid.child(crate::ui::motion::frame::card_frame_anchor());
     for id in QUICK_LANGUAGES {
         grid = grid.child(language_choice_card(id, current.as_str(), ui, &ink, cx));
     }
@@ -661,10 +687,10 @@ fn language_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
                 // foreground（gpui-kit 的 border_color/text_color 对 Custom 的实现），
                 // hover/active 也走这里。不要再在 Button 上直写 .border_color/
                 // .text_color——那是把同一组值写第二遍，哪层生效靠样式层叠顺序。
-                // 描边色跟着选中态走：选中时是主色，平时是普通描边。
-                .color(if native { ink.accent } else { ink.border })
+                // 选中态由滑动选框表达，触发器本身不再自绘选中色。
+                .color(ink.border)
                 .foreground(ink.fg)
-                .hover(if native { ink.accent_soft } else { ink.hover })
+                .hover(ink.hover)
                 .active(ink.accent_soft),
         )
         .w(px(LANG_CARD_W))
@@ -676,7 +702,7 @@ fn language_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
         // 底色也必须直写：variant 常态底色是 color() 与透明的 80% 混色，
         // 界面要的是 surface / accent_soft，只能在实例层压一层；hover 与按压
         // 态仍由上面的 variant 提供，叠在这层之上。
-        .bg(if native { ink.accent_soft } else { ink.surface })
+        .bg(ink.surface)
         .accessibility_label(more_tip.clone())
         .tooltip(more_tip)
         .child(
@@ -724,6 +750,7 @@ fn language_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
         cx,
     );
     grid = grid.child(picker);
+    grid = grid.when_some(frame, |this, el| this.child(el));
 
     div()
         .w_full()
@@ -759,12 +786,8 @@ fn language_choice_card(
         .px(px(space::S3))
         .rounded(px(radius::CARD))
         .border_1()
-        .border_color(if selected { ink.accent } else { ink.border })
-        .bg(if selected {
-            ink.accent_soft
-        } else {
-            ink.surface
-        })
+        .border_color(ink.border)
+        .bg(ink.surface)
         .role(Role::RadioButton)
         .aria_selected(selected)
         .hover(|style| style.bg(if selected { ink.accent_soft } else { ink.hover }))

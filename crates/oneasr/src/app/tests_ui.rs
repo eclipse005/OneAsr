@@ -6041,6 +6041,73 @@ mod tests {
         );
     }
 
+    #[gpui_kit::test]
+    fn setup_language_frame_slides_to_the_clicked_card(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        cx.update(|cx| {
+            app.update(cx, |app, _| app.enter_setup_for_test());
+        });
+        let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+        let executor = cx.executor();
+        executor.advance_clock(std::time::Duration::from_millis(300));
+
+        let rect_of = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let b = window.find(id).bounds();
+                (
+                    f32::from(b.origin.x),
+                    f32::from(b.origin.y),
+                    f32::from(b.size.width),
+                    f32::from(b.size.height),
+                )
+            })
+            .expect("measure setup language element")
+        };
+
+        // 初始选中是默认语言 zh：选框首帧量到直接落位，不该飞入。
+        let zh = rect_of(cx, "setup-lang-zh");
+        let en = rect_of(cx, "setup-lang-en");
+        let start = rect_of(cx, "setup-lang-frame");
+        assert!(
+            (start.0 - zh.0).abs() <= 2.0 && (start.1 - zh.1).abs() <= 2.0,
+            "初始选框应在 zh 卡上：start={start:?} zh={zh:?}"
+        );
+
+        cx.update_window(handle, |_, window, cx| window.click("setup-lang-en", cx))
+            .expect("click English language card");
+        cx.run_until_parked();
+        executor.advance_clock(std::time::Duration::from_millis(60));
+        let mid = rect_of(cx, "setup-lang-frame");
+        assert!(
+            mid.0 > zh.0 + 5.0 && mid.0 < en.0 - 5.0,
+            "60ms 时选框应在 zh→en 半路：mid={mid:?} zh={zh:?} en={en:?}"
+        );
+
+        executor.advance_clock(std::time::Duration::from_secs(1));
+        let settled = rect_of(cx, "setup-lang-frame");
+        assert!(
+            (settled.0 - en.0).abs() <= 2.0 && (settled.1 - en.1).abs() <= 2.0,
+            "补间结束选框必须落在 en 卡上：settled={settled:?} en={en:?}"
+        );
+
+        // 选了「更多」里的语言时，选框落在触发器那一格。
+        cx.update(|cx| {
+            app.update(cx, |app, cx| app.setup_set_language("yue", cx));
+        });
+        cx.run_until_parked();
+        executor.advance_clock(std::time::Duration::from_secs(1));
+        let trigger = rect_of(cx, "setup-lang");
+        let settled = rect_of(cx, "setup-lang-frame");
+        assert!(
+            (settled.0 - trigger.0).abs() <= 2.0 && (settled.1 - trigger.1).abs() <= 2.0,
+            "更多语言时选框必须落在触发器格：settled={settled:?} trigger={trigger:?}"
+        );
+    }
+
     /// 英文全名比中文长得多：五枚色卡按英文全名排开要 580 px，而 Wide 双栏的控件区只剩
     /// 450–490 px，曾经被压成「Cela…」「P…」。现在 Wide 排 3 列 × 2 行等宽网格，
     /// 单栏（Compact / Medium）仍守一行；任何宽度下色卡都不得比自己的自然宽度更窄。
