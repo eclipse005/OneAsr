@@ -211,6 +211,8 @@ pub const REFINE_PAD_SEC: f64 = 0.4;
 pub const REFINE_ATTACH_SEC: f64 = 1.0;
 /// 精修规划的长停顿断块阈值（秒）：片段间隔超过它就在此处断块（哪怕远低于块目标）。
 pub const REFINE_BREAK_GAP_SEC: f64 = 5.0;
+/// 静音压缩时片段之间的接缝（秒）：留一点真静音让 ASR 不觉突兀。
+pub const REFINE_SEAM_SEC: f64 = 0.3;
 
 /// 把语音段按最大间隔合并成连续片段（已排序、去空段）。
 pub fn merge_close_segments(segments: &[(f64, f64)], max_gap: f64) -> Vec<(f64, f64)> {
@@ -293,6 +295,98 @@ pub fn refine_word_times(times: &[(f64, f64)], segments: &[(f64, f64)]) -> Vec<O
         }
     }
     out
+}
+
+/// 静音压缩映射：把一块音频里的长静音整段拿掉（片段间留接缝）后，
+/// 压缩时间 ↔ 原始时间 的分段线性对应。pieces 为 (原始起, 原始止, 压缩起)。
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompressionMap {
+    pieces: Vec<(f64, f64, f64)>,
+}
+
+/// 为一个块构建压缩映射。语音段先合并成片段并垫边，片段之外的长静音整段去掉。
+/// 没有可压缩的内容（无语音段、或语音已覆盖整块）时返回 `None`（走原路）。
+pub fn build_compression_map(
+    chunk_start: f64,
+    chunk_end: f64,
+    segments: &[(f64, f64)],
+) -> Option<CompressionMap> {
+    let fragments = merge_close_segments(segments, REFINE_MERGE_GAP_SEC);
+    let mut orig_pieces: Vec<(f64, f64)> = Vec::new();
+    for (s, e) in fragments {
+        let ps = (s - REFINE_PAD_SEC).max(chunk_start);
+        let pe = (e + REFINE_PAD_SEC).min(chunk_end);
+        if pe <= ps {
+            continue;
+        }
+        match orig_pieces.last_mut() {
+            Some(last) if ps <= last.1 => {
+                if pe > last.1 {
+                    last.1 = pe;
+                }
+            }
+            _ => orig_pieces.push((ps, pe)),
+        }
+    }
+    if orig_pieces.len() == 1 {
+        let (s, e) = orig_pieces[0];
+        if s <= chunk_start + 1e-9 && e >= chunk_end - 1e-9 {
+            return None;
+        }
+    }
+    if orig_pieces.is_empty() {
+        return None;
+    }
+    let mut pieces: Vec<(f64, f64, f64)> = Vec::with_capacity(orig_pieces.len());
+    let mut comp = 0.0;
+    for (i, (s, e)) in orig_pieces.iter().enumerate() {
+        if i > 0 {
+            comp += REFINE_SEAM_SEC;
+        }
+        pieces.push((*s, *e, comp));
+        comp += e - s;
+    }
+    Some(CompressionMap { pieces })
+}
+
+impl CompressionMap {
+    /// 压缩后保留的原始片段：(原始起, 原始止, 压缩起)。
+    pub fn pieces(&self) -> &[(f64, f64, f64)] {
+        &self.pieces
+    }
+
+    /// 压缩后音频的总时长（秒）。
+    pub fn compressed_duration(&self) -> f64 {
+        self.pieces
+            .last()
+            .map(|(s, e, cs)| cs + (e - s))
+            .unwrap_or(0.0)
+    }
+
+    /// 词开始时间（压缩域）→ 原始域。落在接缝里归下一片段起点。
+    pub fn map_start(&self, t: f64) -> f64 {
+        self.map_point(t, false)
+    }
+
+    /// 词结束时间（压缩域）→ 原始域。落在接缝里归上一片段尾。
+    pub fn map_end(&self, t: f64) -> f64 {
+        self.map_point(t, true)
+    }
+
+    fn map_point(&self, t: f64, is_end: bool) -> f64 {
+        let mut prev_end: Option<f64> = None;
+        for &(os, oe, cs) in &self.pieces {
+            let ce = cs + (oe - os);
+            if t < cs {
+                return if is_end { prev_end.unwrap_or(os) } else { os };
+            }
+            if t <= ce {
+                return os + (t - cs);
+            }
+            prev_end = Some(oe);
+        }
+        self.pieces.last().map(|p| p.1).unwrap_or(0.0)
+    }
 }
 
 fn push_padded(chunks: &mut Vec<Chunk>, (s, e): (f64, f64)) {
@@ -736,6 +830,47 @@ mod tests {
             (got[2].1 - 85.4).abs() < 0.01,
             "尾块独立保留（不跨长静音合并）: {got:?}"
         );
+    }
+
+    #[test]
+    fn compression_map_pieces_skip_long_silences_with_seams() {
+        // chunk 0..100，两段语音；中间静音被整段拿掉，片段间保留 0.3s 接缝。
+        let map = build_compression_map(0.0, 100.0, &[(10.0, 20.0), (30.0, 40.0)])
+            .expect("有压缩价值时应建图");
+        let pieces = map.pieces();
+        assert_eq!(pieces.len(), 2, "{pieces:?}");
+        assert!(
+            (pieces[0].0 - 9.6).abs() < 0.01 && (pieces[0].1 - 20.4).abs() < 0.01,
+            "{pieces:?}"
+        );
+        assert!(
+            (pieces[1].0 - 29.6).abs() < 0.01 && (pieces[1].1 - 40.4).abs() < 0.01,
+            "{pieces:?}"
+        );
+        assert!(
+            (map.compressed_duration() - 21.9).abs() < 0.01,
+            "{}",
+            map.compressed_duration()
+        );
+    }
+
+    #[test]
+    fn compression_map_round_trips_speech_times_and_folds_seams() {
+        let map = build_compression_map(0.0, 100.0, &[(10.0, 20.0), (30.0, 40.0)]).unwrap();
+        assert!((map.map_start(5.0) - 14.6).abs() < 0.01);
+        assert!((map.map_end(5.0) - 14.6).abs() < 0.01);
+        // 接缝区（压缩时间 10.8..11.1）：开始归下一片段、结束归上一片段。
+        assert!((map.map_start(11.0) - 29.6).abs() < 0.01);
+        assert!((map.map_end(11.0) - 20.4).abs() < 0.01);
+        assert!((map.map_end(999.0) - 40.4).abs() < 0.01);
+    }
+
+    #[test]
+    fn compression_map_none_when_nothing_to_compress() {
+        // 整块都是语音：恒等映射，不建图（走原路）。
+        assert!(build_compression_map(0.0, 100.0, &[(0.0, 100.0)]).is_none());
+        assert!(build_compression_map(0.0, 100.0, &[]).is_none());
+        assert!(build_compression_map(50.0, 60.0, &[(10.0, 20.0)]).is_none());
     }
 
     #[test]
