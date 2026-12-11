@@ -722,9 +722,8 @@ pub mod L {
     pub const MODEL_USAGE: Str = Str::new("用途", "Use");
     pub const MODEL_WHEN: Str = Str::new("何时下载", "When");
     pub const MODEL_USE_TRANSCRIBE: Str = Str::new("转写", "Transcribe");
-    pub const MODEL_USE_SCRIPT: Str =
-        Str::new("多语种时间轴 / 文稿匹配", "Multilingual timing / Scripts");
-    pub const MODEL_USE_ALIGN: Str = Str::new("逐字时间轴", "Per-character timing");
+    pub const MODEL_USE_SCRIPT: Str = Str::new("时间轴/文稿匹配", "Timing / Scripts");
+    pub const MODEL_USE_ALIGN: Str = Str::new("时间轴", "Timing");
     pub const MODEL_USE_HOTWORD: Str = Str::new("热词粗转", "Hotwords");
     pub const MODEL_WHEN_REQUIRED: Str = Str::new("必装一个", "Required");
     pub const MODEL_WHEN_SCRIPT: Str = Str::new("出字幕或挂文稿时", "For subtitles or scripts");
