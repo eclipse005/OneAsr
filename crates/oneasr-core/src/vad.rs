@@ -213,6 +213,8 @@ pub const REFINE_ATTACH_SEC: f64 = 1.0;
 pub const REFINE_BREAK_GAP_SEC: f64 = 5.0;
 /// 静音压缩时片段之间的接缝（秒）：留一点真静音让 ASR 不觉突兀。
 pub const REFINE_SEAM_SEC: f64 = 0.3;
+/// 文稿打轴的重对齐块上限（秒）：超长语音片段在内部停顿处再切。
+pub const TRANSCRIPT_BLOCK_MAX_SEC: f64 = 180.0;
 
 /// 把语音段按最大间隔合并成连续片段（已排序、去空段）。
 pub fn merge_close_segments(segments: &[(f64, f64)], max_gap: f64) -> Vec<(f64, f64)> {
@@ -273,8 +275,10 @@ pub fn refine_word_times(times: &[(f64, f64)], segments: &[(f64, f64)]) -> Vec<O
         match best {
             Some((i, _)) => {
                 let (ws, we) = windows[i];
-                let start = s.max(ws);
-                let end = e.min(we).max(start);
+                // 两端都夹进窗口：只夹词尾时，整体落在窗口尾部之外的词会留下
+                // 一个零长度、位置还在静音里的词（正是精修要消灭的那种）。
+                let start = s.clamp(ws, we);
+                let end = e.clamp(start, we);
                 out.push(Some((start, end)));
             }
             None => out.push(None),
@@ -396,12 +400,55 @@ fn push_padded(chunks: &mut Vec<Chunk>, (s, e): (f64, f64)) {
     });
 }
 
+/// 文稿打轴的重对齐块：语音段按 <2s 间隔合并成片段（与精修窗口同一套合并规则），
+/// 超长片段在内部停顿处切成 ≤ `TRANSCRIPT_BLOCK_MAX_SEC` 的子块。块不开垫边——
+/// 重对齐时切片会在两端另叠 `REFINE_PAD_SEC`。只有一个块时调用方直接用粗结果。
+pub fn transcript_align_blocks(speech: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let fragments = merge_close_segments(speech, REFINE_MERGE_GAP_SEC);
+    let mut sorted: Vec<(f64, f64)> = speech.iter().copied().filter(|(s, e)| e > s).collect();
+    sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let gaps: Vec<(f64, f64)> = sorted
+        .windows(2)
+        .filter_map(|w| {
+            let (s, e) = (w[0].1, w[1].0);
+            (e > s).then_some((s, e))
+        })
+        .collect();
+    let mut blocks: Vec<(f64, f64)> = Vec::new();
+    for (fs, fe) in fragments {
+        if fe - fs <= TRANSCRIPT_BLOCK_MAX_SEC {
+            blocks.push((fs, fe));
+            continue;
+        }
+        let local: Vec<(f32, f32)> = gaps
+            .iter()
+            .filter(|(gs, ge)| *ge > fs && *gs < fe)
+            .map(|(gs, ge)| {
+                (
+                    (gs - fs).max(0.0) as f32,
+                    (ge - fs).min(fe - fs).max(0.0) as f32,
+                )
+            })
+            .collect();
+        let (fsf, fef) = (fs as f32, fe as f32);
+        for sub in plan_chunks_with_quiet(
+            fef - fsf,
+            &local,
+            TRANSCRIPT_BLOCK_MAX_SEC as f32,
+            &mut |_| None,
+        ) {
+            blocks.push((f64::from(sub.start) + fs, f64::from(sub.end) + fs));
+        }
+    }
+    blocks
+}
+
 /// 精修规划：VAD 语音段先合并成片段（间隔 <2s），片段累积成块。
 ///
 /// - 片段间隔超过 `REFINE_BREAK_GAP_SEC`（长停顿）必断块，哪怕远低于目标；
 /// - 累积跨度超过 `chunk_sec` 也断块（正常连续说话时块长接近目标、不切开语音）；
 /// - 单片段本身超过目标时，在片段内部停顿处再切（沿用 `plan_chunks_with_quiet`）；
-/// - 块边界落在片段垫边上，块首块尾的长静音不进 ASR/对齐窗口；
+/// - 块边界落在片段垫边上且不越过 `duration`，块首块尾的长静音不进 ASR/对齐窗口；
 /// - 没有语音段时回落固定切块。
 pub fn plan_chunks_refined(duration: f32, speech: &[(f32, f32)], chunk_sec: f32) -> Vec<Chunk> {
     let pairs64: Vec<(f64, f64)> = speech
@@ -450,6 +497,11 @@ pub fn plan_chunks_refined(duration: f32, speech: &[(f32, f32)], chunk_sec: f32)
     }
     if let Some(c) = cur {
         push_padded(&mut chunks, c);
+    }
+    // 块不得越过媒体时长（末段的垫边会被截掉）：压缩映射与切音频都按块界走，
+    // 块界越过文件尾会让映射表比实际音频长，词时间随之偏到媒体之外。
+    for c in &mut chunks {
+        c.end = c.end.min(duration);
     }
     chunks.retain(|c| c.end > c.start);
     chunks
@@ -748,6 +800,16 @@ mod tests {
     }
 
     #[test]
+    fn refine_word_times_clamps_words_past_the_window_tail() {
+        // 窗口 9.6..12.4：整体落在窗口后的词要么塌到窗口尾，要么因超容差丢弃。
+        let segments = [(10.0, 12.0)];
+        let times = [(12.6, 12.8), (13.4, 13.6)];
+        let out = refine_word_times(&times, &segments);
+        assert_eq!(out[0], Some((12.4, 12.4)), "{out:?}");
+        assert_eq!(out[1], None, "{out:?}");
+    }
+
+    #[test]
     fn refine_word_times_without_vad_is_a_no_op() {
         let times = [(1.0, 2.0), (100.0, 200.0)];
         let out = refine_word_times(&times, &[]);
@@ -775,9 +837,53 @@ mod tests {
             "{got:?}"
         );
         assert!(
-            (got[2].0 - 71.6).abs() < 0.01 && (got[2].1 - 100.4).abs() < 0.01,
+            (got[2].0 - 71.6).abs() < 0.01 && (got[2].1 - 100.0).abs() < 0.01,
             "{got:?}"
         );
+    }
+
+    #[test]
+    fn refined_plan_never_extends_past_media_duration() {
+        // 语音贴到文件尾：垫边不得把末块推出时长（压缩映射与切音频都按块界走）。
+        let speech = [(0.0, 40.0), (60.0, 100.0)];
+        let chunks = plan_chunks_refined(100.0, &speech, 60.0);
+        for c in &chunks {
+            assert!(c.end <= 100.0 + 1e-6, "{:?}", chunk_bounds(&chunks));
+        }
+        assert!((chunks.last().unwrap().end - 100.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn transcript_blocks_tile_close_speech_as_one_block() {
+        // 间隔 <2s 的语音合成一块，块界就是片段本身（不加垫边）。
+        let blocks = transcript_align_blocks(&[(0.5, 3.0), (4.0, 9.0)]);
+        approx(&blocks, &[(0.5, 9.0)]);
+        assert!(transcript_align_blocks(&[]).is_empty());
+    }
+
+    #[test]
+    fn transcript_blocks_split_overlong_fragments_at_pauses() {
+        // 一段连续 400s 的语音（内部停顿 0.6s 都短于合并阈值）：块必须在内部停顿处
+        // 切开并首尾相接，单块不得超过 180s。
+        let mut speech = Vec::new();
+        let mut t = 0.0_f64;
+        while t + 10.0 < 400.0 {
+            speech.push((t, t + 9.4));
+            t += 10.0;
+        }
+        let blocks = transcript_align_blocks(&speech);
+        assert!(blocks.len() >= 3, "{blocks:?}");
+        assert!((blocks[0].0).abs() < 0.01, "{blocks:?}");
+        assert!(
+            (blocks.last().unwrap().1 - 389.4).abs() < 0.01,
+            "{blocks:?}"
+        );
+        for b in &blocks {
+            assert!(b.1 - b.0 <= TRANSCRIPT_BLOCK_MAX_SEC + 0.01, "{b:?}");
+        }
+        for w in blocks.windows(2) {
+            assert!((w[0].1 - w[1].0).abs() < 1e-6, "块必须首尾相接: {blocks:?}");
+        }
     }
 
     #[test]
