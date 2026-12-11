@@ -221,6 +221,12 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
     if clean_mode {
         settings.set_clean_mode_for(settings.selected_asr_id(), true);
     }
+    if flag(args, "--vad-refine") {
+        settings.vad_refine = true;
+    }
+    if flag(args, "--no-vad-refine") {
+        settings.vad_refine = false;
+    }
     if no_native_timestamps {
         let base = settings.selected_asr_id().asr_base();
         let aligner = ModelId::try_parse_aligner(&settings.aligner_model)
@@ -1398,6 +1404,7 @@ fn apply_saved_model_config(settings: &mut Settings, saved: &Settings) {
     settings.clean_modes = saved.clean_modes.clone();
     settings.output_json = saved.output_json;
     settings.subtitle_beautify = saved.subtitle_beautify;
+    settings.vad_refine = saved.vad_refine;
 }
 
 fn pin_saved_active_dirs(settings: &mut Settings) {
@@ -2625,6 +2632,23 @@ mod tests {
             !timeline_requested(&["--timeline".to_owned(), "--no-timeline".to_owned()]),
             "同传以 --no-timeline 为准"
         );
+    }
+
+    #[test]
+    fn vad_refine_flags_override_saved_setting() {
+        let mut s = Settings::default();
+        apply_status_overrides(&mut s, &["--vad-refine".to_owned()]).unwrap();
+        assert!(s.vad_refine, "--vad-refine 应把精修打开");
+        apply_status_overrides(&mut s, &["--no-vad-refine".to_owned()]).unwrap();
+        assert!(!s.vad_refine, "--no-vad-refine 应把精修关掉");
+
+        let saved = Settings {
+            vad_refine: true,
+            ..Settings::default()
+        };
+        let mut run = Settings::default();
+        apply_saved_model_config(&mut run, &saved);
+        assert!(run.vad_refine, "已保存的精修开关要带进转写路径");
     }
 
     fn root_with_all_asr_variants(tag: &str) -> std::path::PathBuf {
