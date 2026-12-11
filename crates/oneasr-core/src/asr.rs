@@ -1147,12 +1147,16 @@ impl<'a> Pipeline<'a> {
                 Ok(speech) => {
                     let silences =
                         vad::speech_to_silences(&speech, conv.duration, vad::MIN_SILENCE_MICRO);
-                    let planned = vad::plan_chunks_with_quiet(
-                        conv.duration,
-                        &silences,
-                        conv.chunk_sec,
-                        &mut quiet,
-                    );
+                    let planned = if refine {
+                        vad::plan_chunks_refined(conv.duration, &speech, conv.chunk_sec)
+                    } else {
+                        vad::plan_chunks_with_quiet(
+                            conv.duration,
+                            &silences,
+                            conv.chunk_sec,
+                            &mut quiet,
+                        )
+                    };
                     trace_log(format!(
                         "vad: duration={:.1}s speech={} silence_gaps={} chunks={}",
                         conv.duration,
