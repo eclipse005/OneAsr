@@ -246,7 +246,12 @@ mod tests {
         // 向下展开会直接溢出窗口底部。直接置开合状态（合成点击会被
         // Popover 的双路切换关掉）；这里测的是位置行为，不是点击链路。
         cx.update(|cx| {
-            app.update(cx, |app, cx| app.set_engine_menu("asr", true, cx));
+            app.update(cx, |app, cx| {
+                app.update_settings(cx, |s| {
+                    s.select_asr_model(oneasr_core::ModelId::Qwen3Asr06B);
+                });
+                app.set_engine_menu("asr", true, cx);
+            });
         });
         cx.run_until_parked();
         assert!(
@@ -467,6 +472,7 @@ mod tests {
                 app.setup = None;
                 app.screen = crate::ui::Screen::Queue;
                 app.update_settings(cx, |s| {
+                    s.select_asr_model(oneasr_core::ModelId::Qwen3Asr06B);
                     s.set_model_dir(oneasr_core::ModelId::Qwen3Asr06B, dir.join("missing-asr"));
                     s.set_model_dir(
                         oneasr_core::ModelId::QwenAlignUltra,
@@ -1707,6 +1713,12 @@ mod tests {
             app.update(cx, |app, cx| {
                 app.setup = None;
                 app.screen = crate::ui::Screen::Models;
+                // 起始选中框先停在 Qwen 卡上，再点 Nano 看滑动（默认 ASR 已是 Nano）。
+                // 预选要保存干净：设置处于未保存状态时点卡会被拦下。
+                app.update_settings(cx, |s| {
+                    s.select_asr_model(oneasr_core::ModelId::Qwen3Asr06B);
+                });
+                app.settings_save(cx);
                 cx.notify();
             });
         });

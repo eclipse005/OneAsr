@@ -1684,7 +1684,12 @@ mod tests {
     use oneasr_core::settings::Settings;
 
     fn state() -> SetupState {
-        SetupState::from_settings(&Settings::default())
+        // 样本用没有自带时间轴的 Qwen 0.6B（默认 ASR 已是 Cohere Nano，
+        // 它自带时间轴，向导的「要不要时间轴模型」判据测不出来）。
+        SetupState::from_settings(&Settings {
+            asr_model: ModelId::Qwen3Asr06B.as_str().into(),
+            ..Settings::default()
+        })
     }
 
     #[test]

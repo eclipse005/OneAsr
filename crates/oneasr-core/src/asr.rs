@@ -2832,6 +2832,7 @@ mod tests {
         let asr_dir =
             crate::model::testing::install_catalog_dir(crate::model::ModelId::Qwen3Asr06B, &dir.0);
         let settings = Settings {
+            asr_model: crate::model::QWEN3_ASR_06B.into(),
             language: "zh".into(),
             output_srt: true,
             save_next_to_source: true,

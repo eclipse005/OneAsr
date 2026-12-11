@@ -1008,12 +1008,20 @@ mod tests {
         );
     }
 
+    /// 阶段权重以「需要外挂对齐器」的模型为样本：显式选卡，不押默认 ASR
+    /// （默认已是自带时间轴的 Cohere Nano，阶段计划里没有对齐阶段）。
+    fn qwen_settings() -> oneasr_core::settings::Settings {
+        oneasr_core::settings::Settings {
+            asr_model: oneasr_core::QWEN3_ASR_06B.into(),
+            ..oneasr_core::settings::Settings::default()
+        }
+    }
+
     #[test]
     fn row_gate_feeds_the_bound_hotword_group_to_core() {
         use oneasr_core::HotwordStore;
         use oneasr_core::hotword::HotwordGroup;
         use oneasr_core::i18n::UiLang;
-        use oneasr_core::settings::Settings;
 
         let store = HotwordStore {
             groups: vec![HotwordGroup {
@@ -1028,19 +1036,19 @@ mod tests {
         row.language = "zh".into();
         row.hotword_group = Some("g1".into());
 
-        let s = settings_for_row(&Settings::default(), &store, &row, UiLang::Zh);
+        let s = settings_for_row(&qwen_settings(), &store, &row, UiLang::Zh);
         assert!(s.hotword_run.is_some(), "行绑定没进到门禁输入里");
         assert!(s.hotword_blocks_start(), "空词组的绑定必须挡开始");
 
         row.language = "ja".into();
-        let s = settings_for_row(&Settings::default(), &store, &row, UiLang::Zh);
+        let s = settings_for_row(&qwen_settings(), &store, &row, UiLang::Zh);
         assert!(!s.hotword_blocks_start(), "日文行不该被热词挡");
     }
 
     #[test]
     fn stage_fraction_uses_stable_keys_and_is_monotonic() {
-        // 默认设置（Qwen + 外挂对齐器，无热词粗转）：原始权重和 99，计划内归一化到 100。
-        let plan = super::plan_bands(&Settings::default());
+        // Qwen 样本（外挂对齐器、无热词粗转）：原始权重和 99，计划内归一化到 100。
+        let plan = super::plan_bands(&qwen_settings());
         let mut fraction = None;
         let sequence = [
             ("converting", Some((1, 2)), 0.0051),
@@ -1076,7 +1084,7 @@ mod tests {
 
     #[test]
     fn unknown_stage_keeps_the_last_known_fraction() {
-        let plan = super::plan_bands(&Settings::default());
+        let plan = super::plan_bands(&qwen_settings());
         let known = super::progress_fraction(&plan, None, "transcribing", Some(0.5));
         assert!(
             (known.unwrap() - 0.3939).abs() < 1e-4,
@@ -1217,7 +1225,7 @@ mod tests {
         );
 
         let remaining = progress
-            .remaining(&super::plan_bands(&Settings::default()))
+            .remaining(&super::plan_bands(&qwen_settings()))
             .expect("2/10 已经能给出估计");
         assert!(
             (Duration::from_secs(600)..Duration::from_secs(720)).contains(&remaining),
@@ -1240,7 +1248,7 @@ mod tests {
             }
         };
 
-        let plan = super::plan_bands(&Settings::default());
+        let plan = super::plan_bands(&qwen_settings());
         assert!(
             at("transcribing", Some((1, 10)), 30)
                 .remaining(&plan)

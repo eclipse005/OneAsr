@@ -921,7 +921,10 @@ mod tests {
     #[test]
     fn asr_model_clean_mode_and_timestamps_invalidate_the_work_store() {
         let root = temp_dir("fingerprint_asr");
-        let base_qwen = Settings::default();
+        let base_qwen = Settings {
+            asr_model: crate::model::QWEN3_ASR_06B.into(),
+            ..Settings::default()
+        };
         let base_fluid = Settings {
             asr_model: crate::model::FLUID_SPEECH_PRO.into(),
             ..Settings::default()

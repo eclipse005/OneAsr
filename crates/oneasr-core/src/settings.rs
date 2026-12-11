@@ -6,7 +6,7 @@ use crate::i18n;
 use crate::lang::{default_source_language, normalize_source_language};
 use crate::model::{
     AvailableLanguages, ModelId, ModelKind, OMNI_ASR_CTC_300M, QWEN_ALIGN_LEGACY, QWEN_ALIGN_ULTRA,
-    QWEN3_ASR_06B, default_aligner_model_dir, default_asr_model_dir, resolve_model_dir,
+    default_aligner_model_dir, default_asr_model_dir, resolve_model_dir,
 };
 use crate::paths;
 use crate::text_script::{self, TextScript};
@@ -180,7 +180,8 @@ pub struct Settings {
 }
 
 fn default_asr_model() -> String {
-    QWEN3_ASR_06B.into()
+    // 新配置（以及老配置缺该字段）时的默认转写模型，与注册表同一出处。
+    ModelId::default_asr().as_str().to_string()
 }
 
 fn default_backend() -> String {
@@ -1146,7 +1147,7 @@ fn is_layout_default_model_dir(dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{QWEN_ALIGN_LEGACY, QWEN3_ASR_17B, SENSEVOICE_SMALL};
+    use crate::model::{QWEN_ALIGN_LEGACY, QWEN3_ASR_06B, QWEN3_ASR_17B, SENSEVOICE_SMALL};
 
     #[test]
     fn model_dir_is_recorded_per_model_not_per_role() {
@@ -1262,7 +1263,7 @@ mod tests {
     #[test]
     fn default_dir_is_not_persisted() {
         let mut s = Settings::default();
-        s.set_model_dir(ModelId::Qwen3Asr06B, default_asr_model_dir());
+        s.set_model_dir(ModelId::default_asr(), default_asr_model_dir());
         assert!(
             s.model_dirs.is_empty(),
             "等于默认路径就不该写进 model_dirs: {:?}",
@@ -1378,7 +1379,10 @@ mod tests {
     #[test]
     fn default_language_and_asr_id() {
         assert_eq!(Settings::default().language, "zh");
-        assert_eq!(Settings::default().selected_asr_id(), ModelId::Qwen3Asr06B);
+        assert_eq!(
+            Settings::default().selected_asr_id(),
+            ModelId::CohereTranscribeNano
+        );
     }
 
     #[test]
@@ -1482,6 +1486,7 @@ mod tests {
         let sense = root.join("sensevoice-absent");
 
         let mut s = Settings {
+            asr_model: QWEN3_ASR_06B.into(),
             asr_model_dir: asr,
             aligner_model_dir: align,
             sensevoice_model_dir: sense.clone(),
@@ -1595,6 +1600,8 @@ mod tests {
     fn variant_selection_switches_spec_and_keeps_per_variant_dirs() {
         let mut s = Settings::default();
         assert!(!s.asr_variant());
+        // 本例走 Qwen 0.6B 的规格切换，显式选卡，不押默认模型。
+        s.select_asr_model(ModelId::Qwen3Asr06B);
 
         s.set_asr_variant(true);
         assert_eq!(s.selected_asr_id(), ModelId::Qwen3Asr06BInt8);
@@ -1652,6 +1659,7 @@ mod tests {
     #[test]
     fn each_asr_size_keeps_its_own_dir() {
         let mut s = Settings::default();
+        s.select_asr_model(ModelId::Qwen3Asr06B);
 
         let custom = std::env::temp_dir()
             .join("custom-models")
@@ -1696,6 +1704,7 @@ mod tests {
     #[test]
     fn set_asr_dir_is_verbatim_and_keeps_the_active_size() {
         let mut s = Settings::default();
+        s.select_asr_model(ModelId::Qwen3Asr06B);
         assert_eq!(s.selected_asr_id(), ModelId::Qwen3Asr06B);
         let picked = PathBuf::from(r"D:\my-models\Qwen3-ASR-1.7B-hf");
         let id = s.set_asr_dir(picked.clone());
@@ -1708,13 +1717,15 @@ mod tests {
     #[test]
     fn picking_the_install_layout_dir_clears_the_pick() {
         let mut s = Settings::default();
+        s.select_asr_model(ModelId::Qwen3Asr06B);
         let custom = PathBuf::from(r"D:\my-models\Qwen3-ASR-0.6B-hf");
         s.set_asr_dir(custom);
         assert!(s.asr_dirs.contains_key(QWEN3_ASR_06B));
 
-        s.set_asr_dir(default_asr_model_dir());
+        // 选回该模型自己的安装布局目录才算「清除自定义」，不是默认模型的目录。
+        s.set_asr_dir(resolve_model_dir(QWEN3_ASR_06B));
         assert!(!s.asr_dirs.contains_key(QWEN3_ASR_06B), "{:?}", s.asr_dirs);
-        assert_eq!(s.asr_model_dir, default_asr_model_dir());
+        assert_eq!(s.asr_model_dir, resolve_model_dir(QWEN3_ASR_06B));
     }
 
     #[test]
@@ -1724,7 +1735,10 @@ mod tests {
         let folder = root.join(QWEN3_ASR_06B);
         std::fs::create_dir_all(&folder).unwrap();
 
-        let mut s = Settings::default();
+        let mut s = Settings {
+            asr_model: QWEN3_ASR_06B.into(),
+            ..Settings::default()
+        };
         s.asr_dirs.insert(QWEN3_ASR_06B.to_string(), root.clone());
         s.asr_model_dir = folder.clone();
         s.normalize();
@@ -1740,7 +1754,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&custom);
         std::fs::create_dir_all(&custom).unwrap();
 
-        let mut s = Settings::default();
+        let mut s = Settings {
+            asr_model: QWEN3_ASR_06B.into(),
+            ..Settings::default()
+        };
         s.asr_dirs.clear();
         s.asr_model_dir = custom.clone();
         s.normalize();
@@ -1930,7 +1947,9 @@ mod tests {
 
     #[test]
     fn aligner_selection_keeps_per_model_dirs() {
+        // 选一张没有自带时间轴的 ASR：对齐器才有「当前生效」一说。
         let mut s = Settings {
+            asr_model: QWEN3_ASR_06B.into(),
             aligner_model: ModelId::OmniAsrCtc300M.as_str().into(),
             ..Settings::default()
         };
@@ -1959,17 +1978,17 @@ mod tests {
 
     #[test]
     fn default_settings_pair_the_aligner_id_with_its_dir() {
+        // 默认 ASR（Cohere Nano）自带时间戳，不需要外挂对齐器；
+        // aligner_model 字段仍应与默认对齐器的目录配对着放。
         let s = Settings::default();
-        let id = s
-            .effective_aligner()
-            .expect("默认的 ASR 没有自带时间戳，必须有对齐器");
-        assert_eq!(id, ModelId::default_aligner());
-        assert_eq!(s.aligner_model_dir, resolve_model_dir(id.as_str()));
-
+        assert!(s.uses_native_timestamps(), "默认模型自带时间轴");
+        assert_eq!(s.effective_aligner(), None);
+        assert_eq!(s.aligner_model, ModelId::default_aligner().as_str());
         assert_eq!(
-            s.aligner_strips_punctuation(),
-            id == ModelId::QwenAlignUltra
+            s.aligner_model_dir,
+            resolve_model_dir(ModelId::default_aligner().as_str())
         );
+        assert!(!s.aligner_strips_punctuation());
     }
 
     #[test]
@@ -2393,11 +2412,16 @@ mod tests {
 
     #[test]
     fn native_timestamps_decide_whether_an_aligner_is_needed() {
-        let s = Settings::default();
-        assert!(!s.uses_native_timestamps(), "现有 7 个模型都没有原生时间轴");
+        // 以没有原生时间轴的 Qwen 0.6B 为样本：判据本身与默认模型无关。
+        let s = Settings {
+            asr_model: QWEN3_ASR_06B.into(),
+            ..Settings::default()
+        };
+        assert!(!s.uses_native_timestamps(), "Qwen3-ASR 没有原生时间轴");
         assert!(s.needs_external_aligner(None), "默认要 SRT，就要打轴");
 
         let txt_only = Settings {
+            asr_model: QWEN3_ASR_06B.into(),
             output_srt: false,
             output_ass: false,
             output_txt: true,
@@ -2425,6 +2449,7 @@ mod tests {
         assert!(!txt_only.needs_external_aligner(Some(&plain)));
 
         let json_only = Settings {
+            asr_model: QWEN3_ASR_06B.into(),
             output_srt: false,
             output_txt: true,
             output_json: true,
@@ -2463,7 +2488,8 @@ mod tests {
 
     #[test]
     fn available_languages_follow_the_selected_models() {
-        let s = Settings::default();
+        let mut s = Settings::default();
+        s.select_asr_model(ModelId::Qwen3Asr06B);
         let langs = s.available_languages();
         assert_eq!(langs.ids, crate::lang::QWEN_ALIGN_LANGUAGE_IDS);
         assert!(
@@ -2473,7 +2499,6 @@ mod tests {
         assert!(langs.contains("zh"));
         assert!(!langs.contains("nl"), "Qwen 对齐模型不认识荷兰语");
 
-        let mut s = s;
         s.select_aligner_model(ModelId::OmniAsrCtc300M);
         let transcript = s.available_languages_for_transcript();
         assert_eq!(transcript.ids.len(), crate::lang::ALL_LANGUAGES.len());
@@ -2527,6 +2552,7 @@ mod tests {
             language: "uk".into(),
             ..Settings::default()
         };
+        s.select_asr_model(ModelId::Qwen3Asr06B);
         assert_eq!(
             s.reconcile_language_for_models(),
             Some("auto".to_string()),
@@ -2550,12 +2576,14 @@ mod tests {
             language: "nl".into(),
             ..Settings::default()
         };
+        nl.select_asr_model(ModelId::Qwen3Asr06B);
         assert_eq!(nl.reconcile_language_for_models(), Some("auto".to_string()));
 
         let mut nl_ctc = Settings {
             language: "nl".into(),
             ..Settings::default()
         };
+        nl_ctc.select_asr_model(ModelId::Qwen3Asr06B);
         nl_ctc.select_aligner_model(ModelId::OmniAsrCtc300M);
         assert_eq!(nl_ctc.reconcile_language_for_models(), None);
         assert_eq!(nl_ctc.language, "nl");
@@ -2588,6 +2616,7 @@ mod tests {
         let align = crate::model::testing::install_catalog_dir(ModelId::QwenAlignUltra, &root);
 
         let s = Settings {
+            asr_model: QWEN3_ASR_06B.into(),
             asr_model_dir: asr,
             aligner_model_dir: align,
             output_srt: true,

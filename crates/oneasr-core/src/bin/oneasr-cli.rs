@@ -3357,6 +3357,7 @@ mod tests {
 
     fn settings_with_all_models(asr: &Path, aligner: &Path, sensevoice: &Path) -> Settings {
         Settings {
+            asr_model: ModelId::Qwen3Asr06B.as_str().into(),
             asr_model_dir: asr.to_path_buf(),
             aligner_model_dir: aligner.to_path_buf(),
             sensevoice_model_dir: sensevoice.to_path_buf(),
@@ -3573,6 +3574,7 @@ mod tests {
         let _ = (&aligner, &sensevoice);
 
         let base = Settings {
+            asr_model: ModelId::Qwen3Asr06B.as_str().into(),
             asr_model_dir: asr.clone(),
             aligner_model_dir: root.join("no-aligner"),
             sensevoice_model_dir: root.join("no-sensevoice"),
@@ -3767,7 +3769,10 @@ mod tests {
         apply_app_root_paths(&mut scanned, &root, &root, None, None);
         assert_eq!(scanned.asr_model, ModelId::Qwen3Asr06B.as_str());
 
-        let mut with_pick = Settings::default();
+        let mut with_pick = Settings {
+            asr_model: ModelId::Qwen3Asr06B.as_str().into(),
+            ..Settings::default()
+        };
         with_pick.asr_dirs.insert(
             ModelId::Qwen3Asr06B.as_str().to_string(),
             root.join("picked-elsewhere"),
@@ -3893,7 +3898,9 @@ mod tests {
 
     #[test]
     fn stage_plan_counts_only_the_stages_this_run_will_have() {
+        // 以需要外挂对齐器、无原生时间轴的 Qwen 0.6B 为样本。
         let srt = Settings {
+            asr_model: ModelId::Qwen3Asr06B.as_str().into(),
             output_srt: true,
             ..Settings::default()
         };
@@ -3915,6 +3922,7 @@ mod tests {
         assert_eq!((progress.index, progress.total, progress.pct), (4, 7, 57));
 
         let full = Settings {
+            asr_model: ModelId::Qwen3Asr06B.as_str().into(),
             language: "zh".into(),
             hotword_run: Some(hotword_run("你好")),
             ..Settings::default()
@@ -3943,6 +3951,7 @@ mod tests {
         );
 
         let txt_only = Settings {
+            asr_model: ModelId::Qwen3Asr06B.as_str().into(),
             output_srt: false,
             output_txt: true,
             ..Settings::default()

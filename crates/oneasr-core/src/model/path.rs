@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::media::resolve_app_root;
 use crate::paths::{DataRootSource, MODELS_DIR, choose_model_dir, data_root};
 
-use super::catalog::{ModelId, QWEN3_ASR_06B};
+use super::catalog::ModelId;
 
 pub fn resolve_exe_dir() -> PathBuf {
     std::env::current_exe()
@@ -42,7 +42,7 @@ pub fn resolve_model_dir(model_name: &str) -> PathBuf {
 }
 
 pub fn default_asr_model_dir() -> PathBuf {
-    resolve_model_dir(QWEN3_ASR_06B)
+    resolve_model_dir(ModelId::default_asr().as_str())
 }
 
 pub fn default_aligner_model_dir() -> PathBuf {

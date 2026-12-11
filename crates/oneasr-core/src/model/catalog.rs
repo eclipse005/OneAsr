@@ -310,6 +310,12 @@ impl ModelId {
         Self::of_kind(ModelKind::Align).collect()
     }
 
+    /// 默认转写模型：没有配置（或配置里写了认不出的 id）时的落点。
+    /// settings 的默认函数、parse_asr 兜底、默认模型目录都只认这一处。
+    pub fn default_asr() -> Self {
+        Self::CohereTranscribeNano
+    }
+
     pub fn default_aligner() -> Self {
         Self::QwenAlignUltra
     }
@@ -343,7 +349,7 @@ impl ModelId {
     }
 
     pub fn parse_asr(raw: &str) -> Self {
-        Self::try_parse_asr(raw).unwrap_or(Self::Qwen3Asr06B)
+        Self::try_parse_asr(raw).unwrap_or(Self::default_asr())
     }
 
     pub fn try_parse_asr(raw: &str) -> Option<Self> {
@@ -1296,7 +1302,8 @@ mod tests {
         assert_eq!(ModelId::try_parse_asr("1.7"), None);
         assert_eq!(
             ModelId::parse_asr("something-1.7-else"),
-            ModelId::Qwen3Asr06B
+            ModelId::CohereTranscribeNano,
+            "认不出的 id 落到默认 ASR"
         );
         assert_eq!(
             ModelId::try_from_asr_dir(&std::path::Path::new("m").join("Qwen3-ASR-1.7B-hf")),

@@ -81,6 +81,8 @@ impl Run {
         write_master_wav(&input, 4.0);
 
         let mut settings = Settings {
+            // 夹具装的假模型是 Qwen 0.6B + Ultra，显式选中，不押默认 ASR。
+            asr_model: oneasr_core::QWEN3_ASR_06B.into(),
             asr_model_dir: asr.clone(),
 
             output_dir: app_root.join("output"),
