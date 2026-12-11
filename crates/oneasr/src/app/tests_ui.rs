@@ -272,6 +272,12 @@ mod tests {
                 "浮层应贴在状态栏上方（浮层底 {popover_bottom}，触发器顶 {trigger_top}）"
             );
             assert!(f32::from(panel.origin.y) >= 0.0, "浮层不许溢出窗口顶部");
+            // 面板宽度随条目最长标签收紧，不再是写死的 248px 空宽。
+            let panel_w = f32::from(panel.size.width);
+            assert!(
+                panel_w > 100.0 && panel_w < 248.0,
+                "浮层应包住内容而不是写死宽（panel_w={panel_w}）"
+            );
         })
         .expect("量状态栏浮层");
     }

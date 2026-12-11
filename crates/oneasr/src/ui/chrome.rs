@@ -914,7 +914,6 @@ fn engine_chip(
                     format!("engine-popover-panel-{role_key}").into(),
                 ))
                 .test_support()
-                .w(px(248.0))
                 .p(px(3.0))
                 .flex()
                 .flex_col()
