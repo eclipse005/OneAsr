@@ -946,6 +946,17 @@ impl<'a> Pipeline<'a> {
             )));
         }
         let sr = f64::from(spec.sample_rate);
+        // 映射表按块界建，块界超过了音频尾（多出的垫边）时音频会比映射表短，
+        // 回映射后的词时间就会飘到媒体之外。这里直接报错，不静默写短文件。
+        let audio_end = f64::from(reader.duration()) / sr;
+        if let Some((_, oe, _)) = map.pieces().last()
+            && *oe > audio_end + 1e-3
+        {
+            return Err(MediaError::Wav(format!(
+                "compressed chunk asks for {oe:.3}s but {} ends at {audio_end:.3}s",
+                src.display()
+            )));
+        }
         let mut writer = hound::WavWriter::create(out_wav, spec)
             .map_err(|e| MediaError::Wav(format!("create {}: {e}", out_wav.display())))?;
         for (idx, (os, oe, _cs)) in map.pieces().iter().enumerate() {
@@ -972,6 +983,11 @@ impl<'a> Pipeline<'a> {
             .finalize()
             .map_err(|e| MediaError::Wav(format!("finalize: {e}")))?;
         Ok(())
+    }
+
+    /// 块内文本：按文字系统拼接（汉字之间不插空格，拉丁词之间插空格）。
+    fn block_text(words: &[WordToken], idxs: &[usize]) -> String {
+        crate::sentence_boundary::join_words(idxs.iter().map(|&wi| words[wi].word.as_str()))
     }
 
     /// 把粗对齐的词按中点归属到对齐块。
@@ -1014,32 +1030,6 @@ impl<'a> Pipeline<'a> {
             prev_block = b;
         }
         groups
-    }
-
-    /// 对齐器 token → 词时间：有压缩映射时先把压缩域时间映回原始域，无映射原样。
-    fn aligned_tokens_to_words(
-        tokens: Vec<AlignedToken>,
-        map: Option<&vad::CompressionMap>,
-    ) -> Vec<WordToken> {
-        tokens
-            .into_iter()
-            .filter_map(
-                |AlignedToken {
-                     text,
-                     start_sec,
-                     end_sec,
-                 }| {
-                    let word = text.trim();
-                    (!word.is_empty()).then(|| {
-                        let (s, e) = match map {
-                            Some(m) => (m.map_start(start_sec), m.map_end(end_sec)),
-                            None => (start_sec, end_sec),
-                        };
-                        timeline::place_aligned(word, 0.0, s, e)
-                    })
-                },
-            )
-            .collect()
     }
 
     /// VAD 精修（词级）：按规划阶段的语音段把词归属到窗口，丢弃落在长静音区
@@ -2030,60 +2020,31 @@ impl<'a> Pipeline<'a> {
         Ok(AlignOutput { words: all_words })
     }
 
-    /// 精修二遍对齐：按 VAD 片段（<2s 间隔合并）逐块重对齐，粗对齐的词按锚点
-    /// 归属到块，每块用原始音频切片和块内文本重新对齐（路径每块重置、漂移被
-    /// 片段界兜住），块对齐失败/为空时回落该块粗词并夹进块界。超长片段先在
-    /// 内部停顿处切成 ≤180s 的子块；只有一个块时直接用粗结果。
+    /// 精修二遍对齐：粗对齐只用来定词序和块归属，每块用原始音频切片和块内文本
+    /// 重新对齐（路径每块重置、漂移被块界兜住），块对齐失败/为空时回落该块粗词
+    /// 并夹进块界。块由 `vad::transcript_align_blocks` 规划（调用方已处理
+    /// 「只有一个块就直接用粗结果」）。
     fn realign_transcript_blocks(
         &self,
         aligner: &dyn crate::engine::Aligner,
         conv: &ConvertedAudio,
         rough_words: Vec<WordToken>,
-        speech_segments: &[(f64, f64)],
-    ) -> Vec<WordToken> {
-        let fragments = vad::merge_close_segments(speech_segments, vad::REFINE_MERGE_GAP_SEC);
-        if fragments.is_empty() {
-            return rough_words;
-        }
-        let mut blocks: Vec<(f64, f64)> = Vec::new();
-        for frag in fragments {
-            if frag.1 - frag.0 <= 180.0 {
-                blocks.push(frag);
-                continue;
-            }
-            let (fs, fe) = (frag.0 as f32, frag.1 as f32);
-            let shifted: Vec<(f32, f32)> = speech_segments
-                .windows(2)
-                .filter_map(|w| {
-                    let (s, e) = (w[0].1, w[1].0);
-                    (e > frag.0 && s < frag.1).then_some((
-                        (s - frag.0).max(0.0) as f32,
-                        (e - frag.0).min(frag.1 - frag.0) as f32,
-                    ))
-                })
-                .collect();
-            for sub in vad::plan_chunks_with_quiet(fe - fs, &shifted, 180.0, &mut |_| None) {
-                blocks.push((f64::from(sub.start + fs), f64::from(sub.end + fs)));
-            }
-        }
-        if blocks.len() <= 1 {
-            return rough_words;
-        }
-        let groups = Self::assign_words_to_blocks(&rough_words, &blocks);
+        blocks: &[(f64, f64)],
+        sink: &mut dyn FnMut(usize),
+    ) -> Result<Vec<WordToken>, AsrError> {
+        let groups = Self::assign_words_to_blocks(&rough_words, blocks);
         let chunk_tmp = conv.chunk_tmp();
         let mut out: Vec<WordToken> = Vec::with_capacity(rough_words.len());
         for (bi, idxs) in groups.iter().enumerate() {
+            self.cancel.check()?;
             if idxs.is_empty() {
                 continue;
             }
             let &(bs, be) = &blocks[bi];
             let slice_start = (bs - vad::REFINE_PAD_SEC).max(0.0);
             let slice_end = (be + vad::REFINE_PAD_SEC).min(f64::from(conv.duration));
-            let text_b: String = idxs
-                .iter()
-                .map(|&wi| rough_words[wi].word.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
+            // 块文本按文字系统拼：汉字上插空格会让对齐器看到原稿没有的字符。
+            let text_b = Self::block_text(&rough_words, idxs);
             let refined = (|| -> Option<Vec<WordToken>> {
                 slice_wav(
                     &conv.wav_path,
@@ -2142,8 +2103,9 @@ impl<'a> Pipeline<'a> {
                     }
                 }
             }
+            sink(bi + 1);
         }
-        if out.is_empty() { rough_words } else { out }
+        Ok(if out.is_empty() { rough_words } else { out })
     }
 
     fn stage_align_transcript(
@@ -2168,11 +2130,23 @@ impl<'a> Pipeline<'a> {
         let t = std::time::Instant::now();
         self.emit(StageUpdate::new(AsrStage::Aligning));
 
+        // 精修时粗对齐只是第二遍（逐块重对齐）的起点，块数决定总步数；关精修时
+        // 它就是最终结果，进度原样转述对齐器自己的 tick。
+        let blocks = if self.settings.vad_refine && !speech_segments.is_empty() {
+            vad::transcript_align_blocks(speech_segments)
+        } else {
+            Vec::new()
+        };
+        let steps = 1 + blocks.len();
         let progress = &self.on_stage;
         let mut sink = |done: usize, total: usize| {
-            progress.send(StageUpdate::with_chunk(AsrStage::Aligning, done, total));
+            let update = if blocks.is_empty() {
+                StageUpdate::with_chunk(AsrStage::Aligning, done, total)
+            } else {
+                StageUpdate::with_chunk(AsrStage::Aligning, 1, steps)
+            };
+            progress.send(update);
         };
-        // 第一遍整段粗对齐只为给词定块归属（精修时），关时它就是最终结果。
         let rough_result = aligner
             .align(
                 AlignRequest {
@@ -2189,9 +2163,24 @@ impl<'a> Pipeline<'a> {
             "align#transcript rough words={}",
             rough_result.len()
         ));
-        let rough_words = Self::aligned_tokens_to_words(rough_result, None);
-        let words = if self.settings.vad_refine && !speech_segments.is_empty() {
-            self.realign_transcript_blocks(&*aligner, conv, rough_words, speech_segments)
+        let rough_words: Vec<WordToken> = rough_result
+            .into_iter()
+            .filter_map(
+                |AlignedToken {
+                     text,
+                     start_sec,
+                     end_sec,
+                 }| {
+                    let word = text.trim();
+                    (!word.is_empty())
+                        .then(|| timeline::place_aligned(word, 0.0, start_sec, end_sec))
+                },
+            )
+            .collect();
+        let words = if blocks.len() > 1 {
+            self.realign_transcript_blocks(&*aligner, conv, rough_words, &blocks, &mut |done| {
+                progress.send(StageUpdate::with_chunk(AsrStage::Aligning, 1 + done, steps));
+            })?
         } else {
             rough_words
         };
@@ -2419,45 +2408,6 @@ mod tests {
     }
 
     #[test]
-    fn aligned_tokens_map_back_through_compression() {
-        let map = vad::build_compression_map(0.0, 100.0, &[(10.0, 20.0), (30.0, 40.0)])
-            .expect("compression map");
-        let tokens = vec![
-            AlignedToken {
-                text: "hello".into(),
-                start_sec: 5.0,
-                end_sec: 6.0,
-            },
-            AlignedToken {
-                text: "world".into(),
-                start_sec: 11.0,
-                end_sec: 11.2,
-            },
-        ];
-        let words = Pipeline::aligned_tokens_to_words(tokens, Some(&map));
-        assert_eq!(words.len(), 2);
-        assert!(
-            (words[0].start - 14.6).abs() < 0.01 && (words[0].end - 15.6).abs() < 0.01,
-            "{words:?}"
-        );
-        // 起点落在接缝里归下一片段起点，终点已在下一片段内按偏移映射。
-        assert!(
-            (words[1].start - 29.6).abs() < 0.01 && (words[1].end - 29.7).abs() < 0.01,
-            "{words:?}"
-        );
-        // 无映射时原样通过。
-        let words = Pipeline::aligned_tokens_to_words(
-            vec![AlignedToken {
-                text: "x".into(),
-                start_sec: 1.0,
-                end_sec: 2.0,
-            }],
-            None,
-        );
-        assert_eq!((words[0].start, words[0].end), (1.0, 2.0));
-    }
-
-    #[test]
     fn assign_words_to_blocks_by_midpoint_with_nearest_orphans() {
         let words = vec![
             WordToken {
@@ -2519,6 +2469,99 @@ mod tests {
         let blocks = [(0.0, 10.0), (20.0, 30.0)];
         let groups = Pipeline::assign_words_to_blocks(&words, &blocks);
         assert_eq!(groups, vec![vec![0, 1, 2], vec![3]], "{groups:?}");
+    }
+
+    #[test]
+    fn block_text_keeps_cjk_tight_and_spaces_latin_words() {
+        let cjk = vec![
+            WordToken {
+                word: "我们".into(),
+                start: 0.0,
+                end: 0.4,
+            },
+            WordToken {
+                word: "去".into(),
+                start: 0.4,
+                end: 0.6,
+            },
+        ];
+        assert_eq!(Pipeline::block_text(&cjk, &[0, 1]), "我们去");
+        let latin = vec![
+            WordToken {
+                word: "don't".into(),
+                start: 0.0,
+                end: 0.3,
+            },
+            WordToken {
+                word: "know".into(),
+                start: 0.3,
+                end: 0.5,
+            },
+        ];
+        assert_eq!(Pipeline::block_text(&latin, &[0, 1]), "don't know");
+    }
+
+    #[test]
+    fn resume_plan_keeps_the_refine_flag_it_was_built_with() {
+        use crate::engine::testing::FakeProvider;
+        use crate::task::{PlanRecord, TaskKind, WorkStore};
+
+        let dir = TmpDir::new("plan_refine");
+        let src = dir.0.join("clip.mp4");
+        std::fs::write(&src, b"stub").unwrap();
+        let data_root = dir.0.join("data");
+        std::fs::create_dir_all(&data_root).unwrap();
+        // 当前设置是关，计划记录里是开：续跑必须沿用建计划时的值，不能两种流程混跑。
+        let settings = Settings::default();
+        let mut store = WorkStore::open(&data_root, &src, TaskKind::Transcribe, &settings).unwrap();
+        store.set_duration(10.0);
+        store.save_plan(&PlanRecord {
+            duration_secs: 10.0,
+            chunk_sec: settings.chunk_target_seconds_of(settings.selected_asr_id()),
+            chunks: vec![(0.0, 10.0)],
+            speech_segments: vec![(0.5, 9.5)],
+            multi_chunk: false,
+            vad_refine: true,
+        });
+
+        let provider = FakeProvider::new("", Vec::new());
+        let pipeline = Pipeline::new(&settings, &provider, |_| {});
+        let conv = ConvertedAudio {
+            work_dir: store.dir().join("conv"),
+            wav_path: dir.0.join("unused.wav"),
+            duration: 10.0,
+            chunk_sec: 60.0,
+            owns_scratch: false,
+        };
+        let plan = pipeline
+            .stage_vad_plan(&conv, &mut store)
+            .expect("resume from plan");
+        assert!(plan.vad_refine, "续跑必须沿用计划里的精修开关");
+        assert_eq!(plan.chunks.len(), 1);
+        assert_eq!(plan.speech_segments, vec![(0.5, 9.5)]);
+    }
+
+    #[test]
+    fn compressed_chunk_wav_refuses_a_map_past_the_audio_end() {
+        let dir = TmpDir::new("compressed_short");
+        let src = dir.0.join("src.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        // 只有 50 s 音频，映射表按 100 s 的块界建（第二片段到 60.4 s）。
+        let mut w = hound::WavWriter::create(&src, spec).unwrap();
+        for _ in 0..(50 * 16_000) {
+            w.write_sample(0i16).unwrap();
+        }
+        w.finalize().unwrap();
+        let map = vad::build_compression_map(0.0, 100.0, &[(10.0, 20.0), (30.0, 60.0)])
+            .expect("compression map");
+        let err = Pipeline::build_compressed_chunk_wav(&src, &map, &dir.0.join("out.wav"))
+            .expect_err("映射超出音频尾必须报错，不能静默写出短文件");
+        assert!(err.to_string().contains("60.400"), "{err}");
     }
 
     #[test]
