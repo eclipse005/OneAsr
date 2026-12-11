@@ -221,12 +221,7 @@ fn run_transcribe(args: &[String]) -> Result<(), i32> {
     if clean_mode {
         settings.set_clean_mode_for(settings.selected_asr_id(), true);
     }
-    if flag(args, "--vad-refine") {
-        settings.vad_refine = true;
-    }
-    if flag(args, "--no-vad-refine") {
-        settings.vad_refine = false;
-    }
+    apply_vad_refine_flags(&mut settings, args);
     if no_native_timestamps {
         let base = settings.selected_asr_id().asr_base();
         let aligner = ModelId::try_parse_aligner(&settings.aligner_model)
@@ -768,12 +763,6 @@ fn apply_status_overrides(settings: &mut Settings, args: &[String]) -> Result<()
     }
     if flag(args, "--clean-mode") {
         settings.set_clean_mode_for(settings.selected_asr_id(), true);
-    }
-    if flag(args, "--vad-refine") {
-        settings.vad_refine = true;
-    }
-    if flag(args, "--no-vad-refine") {
-        settings.vad_refine = false;
     }
     if flag(args, "--no-native-timestamps") {
         let base = settings.selected_asr_id().asr_base();
@@ -1691,12 +1680,7 @@ fn run_align(args: &[String]) -> Result<(), i32> {
     if flag(args, "--output-json") {
         settings.output_json = true;
     }
-    if flag(args, "--vad-refine") {
-        settings.vad_refine = true;
-    }
-    if flag(args, "--no-vad-refine") {
-        settings.vad_refine = false;
-    }
+    apply_vad_refine_flags(&mut settings, args);
     settings.normalize();
     if settings_found {
         pin_saved_active_dirs(&mut settings);
@@ -2609,6 +2593,17 @@ fn flag(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
 }
 
+/// `--vad-refine` / `--no-vad-refine` 覆盖本趟精修开关（同传以关为准）。
+/// 只写一份：转写与 align 两条路径都调它，别再各自抄一遍。
+fn apply_vad_refine_flags(settings: &mut Settings, args: &[String]) {
+    if flag(args, "--vad-refine") {
+        settings.vad_refine = true;
+    }
+    if flag(args, "--no-vad-refine") {
+        settings.vad_refine = false;
+    }
+}
+
 /// timeline 边车默认不写：只有显式 `--timeline` 才写；`--no-timeline` 保留
 /// 兼容（老脚本还在传），且两者同传时以关为准（显式抑制优先）。
 fn timeline_requested(args: &[String]) -> bool {
@@ -2644,10 +2639,17 @@ mod tests {
     #[test]
     fn vad_refine_flags_override_saved_setting() {
         let mut s = Settings::default();
-        apply_status_overrides(&mut s, &["--vad-refine".to_owned()]).unwrap();
+        apply_vad_refine_flags(&mut s, &["--vad-refine".to_owned()]);
         assert!(s.vad_refine, "--vad-refine 应把精修打开");
-        apply_status_overrides(&mut s, &["--no-vad-refine".to_owned()]).unwrap();
+        apply_vad_refine_flags(&mut s, &["--no-vad-refine".to_owned()]);
         assert!(!s.vad_refine, "--no-vad-refine 应把精修关掉");
+        // 同传以关为准（和 --timeline 同一套口径）。
+        let mut both = Settings::default();
+        apply_vad_refine_flags(
+            &mut both,
+            &["--vad-refine".to_owned(), "--no-vad-refine".to_owned()],
+        );
+        assert!(!both.vad_refine, "两个都传时以关为准");
 
         let saved = Settings {
             vad_refine: true,

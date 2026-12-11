@@ -594,7 +594,7 @@ transcribe options:
   --no-native-timestamps   Fluid / Cohere: disable built-in word timings and run the
                            external aligner instead
   --vad-refine             Drop words in silence and clamp times to speech (default: settings.json)
-  --no-vad-refine          Disable VAD refinement for this run
+  --no-vad-refine          Disable VAD refinement for this run (wins if both are given)
   --aligner <ctc|qwen>     Forced-aligner engine (settings.json selection when
                            the flag is absent; no settings -> scan the default
                            aligner first)
@@ -669,7 +669,7 @@ align options:
                            timestamped output, so this is only valid with --ass
   --timeline               Also write the .timeline.json sidecar (default: off)
   --vad-refine             Drop words in silence and clamp times to speech (default: settings.json)
-  --no-vad-refine          Disable VAD refinement for this run
+  --no-vad-refine          Disable VAD refinement for this run (wins if both are given)
   --script <original|simplified|traditional>
                            Chinese output script for zh / yue (default: from
                            settings.json when present, else original)
@@ -886,7 +886,7 @@ transcribe 选项：
   --clean-mode             Fluid / Cohere：开启精简口语模式（去除口头禅与重复词）
   --no-native-timestamps   Fluid / Cohere：关闭自带词级时间轴，改走外挂时间轴模型
   --vad-refine             丢弃静音段误识别词并把词时间夹回语音段（默认沿用 settings.json）
-  --no-vad-refine          这一趟关闭 VAD 精修
+  --no-vad-refine          这一趟关闭 VAD 精修（与 --vad-refine 同传时以关为准）
   --aligner <ctc|qwen>     时间轴引擎（不给时用 settings.json 的选择；没有配置才扫描，
                            默认引擎优先）
   --aligner-model-dir <目录>
@@ -953,7 +953,7 @@ align 选项：
                            所以它只能与 --ass 同用
   --timeline               额外写出 .timeline.json 边车文件（默认不写）
   --vad-refine             丢弃静音段误识别词并把词时间夹回语音段（默认沿用 settings.json）
-  --no-vad-refine          这一趟关闭 VAD 精修
+  --no-vad-refine          这一趟关闭 VAD 精修（与 --vad-refine 同传时以关为准）
   --script <original|simplified|traditional>
                            zh / yue 的中文字形（有 settings.json 时默认沿用，否则 original）
   --aligner-model-dir <目录>
