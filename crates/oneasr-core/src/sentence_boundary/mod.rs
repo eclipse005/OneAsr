@@ -24,7 +24,7 @@ use assembly::{
 use preset::subtitle_length_preset_from_id;
 use semantic::{build_split_points_from_hard_boundaries, split_points_to_spans};
 use subtitle_layout::build_subtitle_layout_split_points;
-use types::SourceSentenceStep2;
+use types::{SourceSentenceStep2, SplitReason};
 use util::{from_core_words, to_core_words};
 use watchability_merge::merge_watchability_spans;
 
@@ -39,6 +39,21 @@ pub(crate) use util::{join_words, spacing_pieces};
 
 pub use line_break::break_long_lines;
 pub(crate) use util::is_no_space_script;
+
+/// VAD 精修的词间大停顿阈值（秒）：超过它就必须断句、不许合并回去。
+const VAD_REFINE_GAP_SPLIT_SEC: f64 = 2.0;
+
+/// 精修开时在词间大停顿处产生硬切点（切在左词之后）。
+fn vad_gap_split_points(words: &[WordTokenDto]) -> Vec<(usize, SplitReason)> {
+    words
+        .windows(2)
+        .enumerate()
+        .filter_map(|(i, pair)| {
+            (pair[1].start - pair[0].end > VAD_REFINE_GAP_SPLIT_SEC)
+                .then_some((i, SplitReason::VadGap))
+        })
+        .collect()
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct WordTokenDto {
@@ -84,8 +99,13 @@ pub fn build_source_sentences_from_words(
         return Err("failed to build micro chunks".to_string());
     }
 
-    let hard_split_points =
+    let mut hard_split_points =
         build_split_points_from_hard_boundaries(&normalized_words[..], &*profile);
+    if request.vad_refine {
+        hard_split_points.extend(vad_gap_split_points(&normalized_words));
+        hard_split_points.sort_by_key(|(index, _)| *index);
+        hard_split_points.dedup_by_key(|(index, _)| *index);
+    }
     let hard_indices: std::collections::HashSet<usize> =
         hard_split_points.iter().map(|(index, _)| *index).collect();
     let semantic_spans = split_points_to_spans(normalized_words.len(), &hard_split_points);
@@ -206,6 +226,7 @@ fn merge_split_points(
 fn split_reason_priority(reason: types::SplitReason) -> u8 {
     match reason {
         types::SplitReason::TerminalPunctuation => 1,
+        types::SplitReason::VadGap => 1,
         types::SplitReason::SubtitleLayout => 2,
     }
 }

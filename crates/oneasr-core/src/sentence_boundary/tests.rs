@@ -51,7 +51,53 @@ fn request_with_vad(
         subtitle_length_preset: subtitle_length_preset.to_string(),
         words,
         vad_speech_segments,
+        vad_refine: false,
     }
+}
+
+#[test]
+fn vad_refine_splits_at_long_word_gaps_only_when_on() {
+    let words = vec![
+        WordTokenDto {
+            start: 0.0,
+            end: 0.3,
+            word: "I".into(),
+        },
+        WordTokenDto {
+            start: 0.3,
+            end: 0.6,
+            word: "don't".into(),
+        },
+        WordTokenDto {
+            start: 27.0,
+            end: 27.3,
+            word: "know".into(),
+        },
+        WordTokenDto {
+            start: 27.3,
+            end: 27.9,
+            word: "this".into(),
+        },
+    ];
+    // 纯函数：只有 >2s 的词间空白产出切点，且只在精修口径下使用。
+    let points = super::vad_gap_split_points(&words);
+    assert_eq!(points.len(), 1, "{points:?}");
+    assert_eq!(points[0].0, 1, "切在 don't 之后");
+
+    let mut req = request_with_lang_and_preset(words, "en", "standard");
+    req.vad_refine = true;
+    let on = build_source_sentences_from_words(req).expect("step2 with vad refine");
+    let texts: Vec<&str> = on
+        .translation_sentences
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(texts.len(), 2, "大停顿处必须断句: {texts:?}");
+    assert!(
+        on.translation_sentences[1].start_ms >= 27_000,
+        "第二句应从 27s 后开始: {:?}",
+        on.translation_sentences[1].start_ms
+    );
 }
 
 #[test]
@@ -1663,6 +1709,7 @@ fn replay_saved_asr_applies_digit_glue_and_blocks_open_genitive() {
         subtitle_length_preset: "standard".to_string(),
         words: dump.words,
         vad_speech_segments: dump.vad_speech_segments,
+        vad_refine: false,
     })
     .expect("replay step2");
     let texts: Vec<&str> = response
@@ -1776,6 +1823,7 @@ fn transcript_request(words: Vec<WordTokenDto>, lang: &str) -> super::SentenceBo
         words,
 
         vad_speech_segments: vec![(0.0, 600.0)],
+        vad_refine: false,
     }
 }
 

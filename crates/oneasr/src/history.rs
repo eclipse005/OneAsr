@@ -410,6 +410,7 @@ fn render_formats(
             json: formats.contains("json"),
             min_cue_duration_ms: None,
             beautify: entry.beautify,
+            vad_refine: false,
         },
     )?;
     let mut out = Vec::new();

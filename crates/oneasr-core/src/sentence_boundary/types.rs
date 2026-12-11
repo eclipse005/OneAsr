@@ -10,6 +10,8 @@ pub struct SentenceBoundaryRequest {
     pub subtitle_length_preset: String,
     pub words: Vec<WordTokenDto>,
     pub vad_speech_segments: Vec<(f64, f64)>,
+    /// VAD 精修开时，词间大停顿（>2s）强制断句且不许合并回去。
+    pub vad_refine: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -84,4 +86,5 @@ pub enum BoundaryDecisionKind {
 pub(super) enum SplitReason {
     TerminalPunctuation,
     SubtitleLayout,
+    VadGap,
 }

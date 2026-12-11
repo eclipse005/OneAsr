@@ -384,6 +384,7 @@ mod tests {
             subtitle_length_preset: "standard".into(),
             words,
             vad_speech_segments: vec![(0.0, 60.0)],
+            vad_refine: false,
         })
         .expect("sentences")
     }
@@ -471,6 +472,7 @@ mod tests {
                     subtitle_length_preset: "standard".into(),
                     words,
                     vad_speech_segments: vec![(0.0, 60.0)],
+                    vad_refine: false,
                 },
                 line,
             )

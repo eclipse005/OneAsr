@@ -786,6 +786,7 @@ struct ExportInput<'a> {
     input: &'a Path,
     media_name: &'a str,
     speech_segments: Vec<(f64, f64)>,
+    vad_refine: bool,
     transcript: Option<&'a TranscriptInput>,
 
     txt_body: Option<String>,
@@ -910,6 +911,7 @@ impl<'a> Pipeline<'a> {
             ExportInput {
                 input,
                 media_name,
+                vad_refine: vad.vad_refine,
                 speech_segments: vad.speech_segments,
                 transcript: None,
                 txt_body,
@@ -1054,6 +1056,7 @@ impl<'a> Pipeline<'a> {
                 input,
                 media_name,
                 speech_segments: Vec::new(),
+                vad_refine: false,
                 transcript: Some(transcript),
                 txt_body,
             },
@@ -1911,6 +1914,7 @@ impl<'a> Pipeline<'a> {
             input,
             media_name,
             speech_segments,
+            vad_refine,
             transcript,
             txt_body,
         } = src;
@@ -1947,6 +1951,7 @@ impl<'a> Pipeline<'a> {
                 json: self.settings.output_json,
                 min_cue_duration_ms: None,
                 beautify: self.settings.subtitle_beautify,
+                vad_refine,
             },
         )
         .map_err(AsrError::Other)?;
@@ -2513,6 +2518,7 @@ mod tests {
                     input: Path::new("clip.mp4"),
                     media_name: "clip.mp4",
                     speech_segments: Vec::new(),
+                    vad_refine: false,
                     transcript: None,
                     txt_body: Some(String::new()),
                 },

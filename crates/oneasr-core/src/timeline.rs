@@ -176,6 +176,9 @@ pub struct RenderOptions {
     pub min_cue_duration_ms: Option<u64>,
 
     pub beautify: bool,
+
+    /// VAD 精修开时断句在大停顿处硬切（见 sentence_boundary）。
+    pub vad_refine: bool,
 }
 
 pub struct Rendered {
@@ -207,6 +210,7 @@ pub fn render(timeline: &Timeline, opts: &RenderOptions) -> Result<Rendered, Str
             })
             .collect(),
         vad_speech_segments: timeline.vad_speech_segments.clone(),
+        vad_refine: opts.vad_refine,
     };
     let sentences = match opts.transcript.as_deref() {
         Some(text) => build_sentences_from_transcript(request, text)?,
@@ -393,6 +397,7 @@ mod tests {
             ass: false,
             json: false,
             beautify: false,
+            vad_refine: false,
             min_cue_duration_ms: None,
         }
     }

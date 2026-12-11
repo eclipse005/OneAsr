@@ -77,6 +77,7 @@ fn run(words_path: &str, preset: &str) -> Result<(), String> {
         subtitle_length_preset: preset.to_string(),
 
         vad_speech_segments: Vec::new(),
+        vad_refine: false,
         words,
     };
 
