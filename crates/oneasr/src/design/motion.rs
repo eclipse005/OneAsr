@@ -17,6 +17,15 @@ pub const DUR_FLY: Duration = Duration::from_millis(400);
 
 pub const STAGGER_STATS: Duration = Duration::from_millis(20);
 
+/// 热词牌批量飞行的起飞间隔：一个个地飞，就得每词错开数帧（20ms
+/// 不到两帧，眼睛看不出先后）。词多时按总预算压缩（见下），但不许
+/// 压平——起飞时刻必须随词序严格递增。
+pub const STAGGER_FLY: Duration = Duration::from_millis(60);
+
+/// 热词飞行起飞窗口总预算：最后一个词的起飞延迟不许超过它，
+/// 免得粘贴一大批词要等数秒；窗口内均分步长仍严格有序。
+pub const STAGGER_FLY_BUDGET: Duration = Duration::from_millis(1200);
+
 pub const DELAY_HOVER_OPEN: Duration = Duration::from_millis(400);
 
 pub const DELAY_HOVER_CLOSE: Duration = Duration::from_millis(100);
@@ -51,6 +60,20 @@ pub fn spring_pop_animation() -> gpui_kit::Animation {
 
 /// 与 spring_snappy 同参数的单位阶跃响应（解析式）：x(0)=0，400ms 处
 /// 回到 1，中间带约 9% 过冲——浮层滑入时的轻微回弹就来自这里。
+/// 热词飞行的归一化进度（t 为 0..1 的墙钟进度）：与 `spring_step_response`
+/// 同一条弹簧曲线，但除以它在 t=1 处的值——原始阶跃在 400ms 处只到
+/// 0.9955，ghost 会在离终点 0.45% 的地方被真实词牌接管、跳一小格；
+/// 归一化后交接帧精确落在终点。过冲峰值随除数同步放大，忽略不计。
+pub fn fly_progress(t: f32) -> f32 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    spring_step_response(t) / spring_step_response(1.0)
+}
+
 fn spring_step_response(t: f32) -> f32 {
     let omega = SPRING_STIFFNESS.sqrt();
     let zeta = SPRING_DAMPING_COEF / (2.0 * omega);
@@ -339,6 +362,31 @@ mod tests {
         let mut prev = spring_step_response(0.0);
         for i in 1..=40 {
             let v = spring_step_response(i as f32 / 100.0);
+            assert!(v >= prev - 1e-3, "t={} 处提前回退", i as f32 / 100.0);
+            prev = v;
+        }
+    }
+
+    #[test]
+    fn fly_progress_lands_exactly_on_the_target() {
+        assert_eq!(fly_progress(0.0), 0.0);
+        assert_eq!(fly_progress(-0.1), 0.0);
+        assert_eq!(fly_progress(1.0), 1.0, "交接帧必须精确落位");
+        assert_eq!(fly_progress(1.5), 1.0);
+        // 交接前最后一帧（t=0.999）离终点不足 0.1%：500px 飞行不足半像素。
+        // 原始阶跃在此处差 0.45%，被真实词牌接管时会跳一小格。
+        assert!(
+            (fly_progress(0.999) - 1.0).abs() < 1e-3,
+            "终点未归一化：{}",
+            fly_progress(0.999)
+        );
+        let peak = (1..=100)
+            .map(|i| fly_progress(i as f32 / 100.0))
+            .fold(f32::MIN, f32::max);
+        assert!(peak > 1.05, "过冲比原始阶跃还小了：{peak}");
+        let mut prev = fly_progress(0.0);
+        for i in 1..=40 {
+            let v = fly_progress(i as f32 / 100.0);
             assert!(v >= prev - 1e-3, "t={} 处提前回退", i as f32 / 100.0);
             prev = v;
         }

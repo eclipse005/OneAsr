@@ -216,7 +216,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         let for_click = word_owned.clone();
         let for_key = word_owned.clone();
         let spec = hotword_word_menu(&word_owned, cx);
-        let flying = crate::ui::motion::fly::is_flying(&fly_store, &word_owned, fly_now);
+        // 飞行中 / 排队中 / 刚出现还没登记的词牌都隐身（占位不占视觉）：
+        // 判定规则见 fly::chip_hidden——差这一步，新词牌会在落点先亮一帧。
+        let hidden = crate::ui::motion::fly::is_chip_hidden(&fly_store, &word_owned, fly_now);
         chips = chips.child(
             div()
                 .id(ElementId::Name(format!("word-{word_owned}").into()))
@@ -231,7 +233,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .border_1()
                 .border_color(ink.border)
                 .bg(ink.raised)
-                .opacity(if flying { 0.0 } else { 1.0 })
+                .opacity(if hidden { 0.0 } else { 1.0 })
                 .text_size(px(fs::META))
                 .text_color(ink.fg)
                 .context_menu(move |menu, window, cx| {
