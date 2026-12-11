@@ -974,6 +974,32 @@ impl<'a> Pipeline<'a> {
         Ok(())
     }
 
+    /// 对齐器 token → 词时间：有压缩映射时先把压缩域时间映回原始域，无映射原样。
+    fn aligned_tokens_to_words(
+        tokens: Vec<AlignedToken>,
+        map: Option<&vad::CompressionMap>,
+    ) -> Vec<WordToken> {
+        tokens
+            .into_iter()
+            .filter_map(
+                |AlignedToken {
+                     text,
+                     start_sec,
+                     end_sec,
+                 }| {
+                    let word = text.trim();
+                    (!word.is_empty()).then(|| {
+                        let (s, e) = match map {
+                            Some(m) => (m.map_start(start_sec), m.map_end(end_sec)),
+                            None => (start_sec, end_sec),
+                        };
+                        timeline::place_aligned(word, 0.0, s, e)
+                    })
+                },
+            )
+            .collect()
+    }
+
     /// VAD 精修（词级）：按规划阶段的语音段把词归属到窗口，丢弃落在长静音区
     /// 的词（多为幻觉），保留词的时间戳夹进窗口。无语音段时原样保留。
     fn refine_words(words: Vec<WordToken>, segments: &[(f64, f64)]) -> Vec<WordToken> {
@@ -1095,7 +1121,27 @@ impl<'a> Pipeline<'a> {
         let conv = self.stage_prepare(input, work)?;
         work.add_stage_ms(AsrStage::Converting.key(), ms_of(t));
         self.cancel.check()?;
-        let align = self.stage_align_transcript(&conv, &transcript.text, work)?;
+        let speech_segments: Vec<(f64, f64)> = if self.settings.vad_refine {
+            match vad::run_vad(&conv.wav_path) {
+                Ok(speech) => speech
+                    .iter()
+                    .map(|(s, e)| (f64::from(*s), f64::from(*e)))
+                    .collect(),
+                Err(e) => {
+                    trace_log(format!(
+                        "vad refine: VAD failed, transcript align falls back to plain: {e}"
+                    ));
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let mut align =
+            self.stage_align_transcript(&conv, &transcript.text, work, &speech_segments)?;
+        if self.settings.vad_refine {
+            align.words = Self::refine_words(align.words, &speech_segments);
+        }
 
         let txt_body = self
             .settings
@@ -1106,8 +1152,8 @@ impl<'a> Pipeline<'a> {
             ExportInput {
                 input,
                 media_name,
-                speech_segments: Vec::new(),
-                vad_refine: false,
+                speech_segments,
+                vad_refine: self.settings.vad_refine,
                 transcript: Some(transcript),
                 txt_body,
             },
@@ -1948,6 +1994,7 @@ impl<'a> Pipeline<'a> {
         conv: &ConvertedAudio,
         transcript: &str,
         work: &mut WorkStore,
+        speech_segments: &[(f64, f64)],
     ) -> Result<AlignOutput, AsrError> {
         self.emit(StageUpdate::new(AsrStage::LoadingAligner));
         check_model_dir(
@@ -1968,10 +2015,23 @@ impl<'a> Pipeline<'a> {
         let mut sink = |done: usize, total: usize| {
             progress.send(StageUpdate::with_chunk(AsrStage::Aligning, done, total));
         };
+        let map = if self.settings.vad_refine {
+            vad::build_compression_map(0.0, f64::from(conv.duration), speech_segments)
+        } else {
+            None
+        };
+        let chunk_tmp = conv.chunk_tmp();
+        let wav_path = match &map {
+            Some(m) => {
+                Self::build_compressed_chunk_wav(&conv.wav_path, m, &chunk_tmp)?;
+                chunk_tmp.as_path()
+            }
+            None => conv.wav_path.as_path(),
+        };
         let result = aligner
             .align(
                 AlignRequest {
-                    wav: conv.wav_path.as_path(),
+                    wav: wav_path,
                     text: transcript,
                     language: &self.settings.language,
                 },
@@ -1980,22 +2040,12 @@ impl<'a> Pipeline<'a> {
             .map_err(|e| {
                 AsrError::AlignChunk(1, format!("{:.1}s", conv.duration), e.message().to_string())
             })?;
+        if map.is_some() {
+            let _ = std::fs::remove_file(&chunk_tmp);
+        }
         trace_log(format!("align#transcript ok words={}", result.len()));
 
-        let words: Vec<WordToken> = result
-            .into_iter()
-            .filter_map(
-                |AlignedToken {
-                     text,
-                     start_sec,
-                     end_sec,
-                 }| {
-                    let word = text.trim();
-                    (!word.is_empty())
-                        .then(|| timeline::place_aligned(word, 0.0, start_sec, end_sec))
-                },
-            )
-            .collect();
+        let words: Vec<WordToken> = Self::aligned_tokens_to_words(result, map.as_ref());
         if words.is_empty() {
             return Err(AsrError::EmptyAlignment);
         }
@@ -2217,6 +2267,45 @@ mod tests {
         let kept = Pipeline::refine_words(words, &[]);
         assert_eq!(kept.len(), 1);
         assert_eq!((kept[0].start, kept[0].end), (100.0, 200.0));
+    }
+
+    #[test]
+    fn aligned_tokens_map_back_through_compression() {
+        let map = vad::build_compression_map(0.0, 100.0, &[(10.0, 20.0), (30.0, 40.0)])
+            .expect("compression map");
+        let tokens = vec![
+            AlignedToken {
+                text: "hello".into(),
+                start_sec: 5.0,
+                end_sec: 6.0,
+            },
+            AlignedToken {
+                text: "world".into(),
+                start_sec: 11.0,
+                end_sec: 11.2,
+            },
+        ];
+        let words = Pipeline::aligned_tokens_to_words(tokens, Some(&map));
+        assert_eq!(words.len(), 2);
+        assert!(
+            (words[0].start - 14.6).abs() < 0.01 && (words[0].end - 15.6).abs() < 0.01,
+            "{words:?}"
+        );
+        // 起点落在接缝里归下一片段起点，终点已在下一片段内按偏移映射。
+        assert!(
+            (words[1].start - 29.6).abs() < 0.01 && (words[1].end - 29.7).abs() < 0.01,
+            "{words:?}"
+        );
+        // 无映射时原样通过。
+        let words = Pipeline::aligned_tokens_to_words(
+            vec![AlignedToken {
+                text: "x".into(),
+                start_sec: 1.0,
+                end_sec: 2.0,
+            }],
+            None,
+        );
+        assert_eq!((words[0].start, words[0].end), (1.0, 2.0));
     }
 
     #[test]

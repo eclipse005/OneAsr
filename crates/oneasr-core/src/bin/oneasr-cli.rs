@@ -1692,6 +1692,12 @@ fn run_align(args: &[String]) -> Result<(), i32> {
     if flag(args, "--output-json") {
         settings.output_json = true;
     }
+    if flag(args, "--vad-refine") {
+        settings.vad_refine = true;
+    }
+    if flag(args, "--no-vad-refine") {
+        settings.vad_refine = false;
+    }
     settings.normalize();
     if settings_found {
         pin_saved_active_dirs(&mut settings);
@@ -2500,6 +2506,8 @@ const ALIGN_FLAGS: FlagSpec = FlagSpec {
         "--no-srt",
         "--timeline",
         "--no-timeline",
+        "--vad-refine",
+        "--no-vad-refine",
         "--save-next-to-source",
         "--beautify",
         "--output-json",

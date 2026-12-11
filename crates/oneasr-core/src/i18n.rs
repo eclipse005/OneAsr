@@ -668,6 +668,8 @@ align options:
   --no-srt                 Suppress the .srt file. Transcript matching needs a
                            timestamped output, so this is only valid with --ass
   --timeline               Also write the .timeline.json sidecar (default: off)
+  --vad-refine             Drop words in silence and clamp times to speech (default: settings.json)
+  --no-vad-refine          Disable VAD refinement for this run
   --script <original|simplified|traditional>
                            Chinese output script for zh / yue (default: from
                            settings.json when present, else original)
@@ -950,6 +952,8 @@ align 选项：
   --no-srt                 不写 .srt 文件。文稿匹配需要带时间轴的产物，
                            所以它只能与 --ass 同用
   --timeline               额外写出 .timeline.json 边车文件（默认不写）
+  --vad-refine             丢弃静音段误识别词并把词时间夹回语音段（默认沿用 settings.json）
+  --no-vad-refine          这一趟关闭 VAD 精修
   --script <original|simplified|traditional>
                            zh / yue 的中文字形（有 settings.json 时默认沿用，否则 original）
   --aligner-model-dir <目录>
