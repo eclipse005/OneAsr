@@ -209,23 +209,31 @@ pub const REFINE_MERGE_GAP_SEC: f64 = 2.0;
 pub const REFINE_PAD_SEC: f64 = 0.4;
 /// 词归属容差（秒）：中点离窗口边缘在此距离内仍算属于该窗口。
 pub const REFINE_ATTACH_SEC: f64 = 1.0;
+/// 精修规划的长停顿断块阈值（秒）：片段间隔超过它就在此处断块（哪怕远低于块目标）。
+pub const REFINE_BREAK_GAP_SEC: f64 = 5.0;
 
-/// 把原始 VAD 语音段整理成精修窗口：排序、合并近邻、每段垫边。
-/// 垫边后相邻窗口不会重叠（合并阈值 2.0 > 两侧垫边之和 0.8）。
-pub fn refine_windows(segments: &[(f64, f64)]) -> Vec<(f64, f64)> {
+/// 把语音段按最大间隔合并成连续片段（已排序、去空段）。
+pub fn merge_close_segments(segments: &[(f64, f64)], max_gap: f64) -> Vec<(f64, f64)> {
     let mut sorted: Vec<(f64, f64)> = segments.iter().copied().filter(|(s, e)| e > s).collect();
     sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    let mut core: Vec<(f64, f64)> = Vec::new();
+    let mut out: Vec<(f64, f64)> = Vec::new();
     for (s, e) in sorted {
-        match core.last_mut() {
-            Some(last) if s - last.1 < REFINE_MERGE_GAP_SEC => {
+        match out.last_mut() {
+            Some(last) if s - last.1 < max_gap => {
                 if e > last.1 {
                     last.1 = e;
                 }
             }
-            _ => core.push((s, e)),
+            _ => out.push((s, e)),
         }
     }
+    out
+}
+
+/// 把原始 VAD 语音段整理成精修窗口：排序、合并近邻、每段垫边。
+/// 垫边后相邻窗口不会重叠（合并阈值 2.0 > 两侧垫边之和 0.8）。
+pub fn refine_windows(segments: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let core = merge_close_segments(segments, REFINE_MERGE_GAP_SEC);
     core.iter()
         .map(|(s, e)| ((s - REFINE_PAD_SEC).max(0.0), e + REFINE_PAD_SEC))
         .collect()
@@ -285,6 +293,72 @@ pub fn refine_word_times(times: &[(f64, f64)], segments: &[(f64, f64)]) -> Vec<O
         }
     }
     out
+}
+
+fn push_padded(chunks: &mut Vec<Chunk>, (s, e): (f64, f64)) {
+    chunks.push(Chunk {
+        start: (s - REFINE_PAD_SEC).max(0.0) as f32,
+        end: (e + REFINE_PAD_SEC) as f32,
+    });
+}
+
+/// 精修规划：VAD 语音段先合并成片段（间隔 <2s），片段累积成块。
+///
+/// - 片段间隔超过 `REFINE_BREAK_GAP_SEC`（长停顿）必断块，哪怕远低于目标；
+/// - 累积跨度超过 `chunk_sec` 也断块（正常连续说话时块长接近目标、不切开语音）；
+/// - 单片段本身超过目标时，在片段内部停顿处再切（沿用 `plan_chunks_with_quiet`）；
+/// - 块边界落在片段垫边上，块首块尾的长静音不进 ASR/对齐窗口；
+/// - 没有语音段时回落固定切块。
+pub fn plan_chunks_refined(duration: f32, speech: &[(f32, f32)], chunk_sec: f32) -> Vec<Chunk> {
+    let pairs64: Vec<(f64, f64)> = speech
+        .iter()
+        .map(|(s, e)| (f64::from(*s), f64::from(*e)))
+        .collect();
+    let fragments = merge_close_segments(&pairs64, REFINE_MERGE_GAP_SEC);
+    if fragments.is_empty() {
+        return plan_chunks(duration, &[], chunk_sec);
+    }
+    let silences = speech_to_silences(speech, duration, MIN_SILENCE_MICRO);
+    let mut chunks: Vec<Chunk> = Vec::new();
+    let mut cur: Option<(f64, f64)> = None;
+    for frag in fragments {
+        if frag.1 - frag.0 > f64::from(chunk_sec) {
+            if let Some(c) = cur.take() {
+                push_padded(&mut chunks, c);
+            }
+            let (fs, fe) = (frag.0 as f32, frag.1 as f32);
+            let shifted: Vec<(f32, f32)> = silences
+                .iter()
+                .filter(|(s, e)| *e > fs && *s < fe)
+                .map(|(s, e)| ((s - fs).max(0.0), (e - fs).min(fe - fs)))
+                .collect();
+            for sub in plan_chunks_with_quiet(fe - fs, &shifted, chunk_sec, &mut |_| None) {
+                chunks.push(Chunk {
+                    start: sub.start + fs,
+                    end: sub.end + fs,
+                });
+            }
+            continue;
+        }
+        match cur {
+            None => cur = Some(frag),
+            Some(c) => {
+                let gap = frag.0 - c.1;
+                let span = frag.1 - c.0;
+                if gap > REFINE_BREAK_GAP_SEC || span > f64::from(chunk_sec) {
+                    push_padded(&mut chunks, c);
+                    cur = Some(frag);
+                } else {
+                    cur = Some((c.0, frag.1));
+                }
+            }
+        }
+    }
+    if let Some(c) = cur {
+        push_padded(&mut chunks, c);
+    }
+    chunks.retain(|c| c.end > c.start);
+    chunks
 }
 
 #[cfg(test)]
@@ -584,5 +658,91 @@ mod tests {
         let times = [(1.0, 2.0), (100.0, 200.0)];
         let out = refine_word_times(&times, &[]);
         assert_eq!(out, vec![Some((1.0, 2.0)), Some((100.0, 200.0))]);
+    }
+
+    fn chunk_bounds(chunks: &[Chunk]) -> Vec<(f32, f32)> {
+        chunks.iter().map(|c| (c.start, c.end)).collect()
+    }
+
+    #[test]
+    fn refined_plan_accumulates_fragments_to_target() {
+        // 正常连续说话（间隔 <2s 的段先合并成片段）：片段累积接近 60s 断块，
+        // 超长片段在内部停顿处切，块界不切开语音。
+        let speech = [(0.0, 20.0), (21.0, 40.0), (41.0, 70.0), (72.0, 100.0)];
+        let chunks = plan_chunks_refined(100.0, &speech, 60.0);
+        let got = chunk_bounds(&chunks);
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(
+            (got[0].0 - 0.0).abs() < 0.01 && (got[0].1 - 40.5).abs() < 0.05,
+            "{got:?}"
+        );
+        assert!(
+            (got[1].0 - 40.5).abs() < 0.05 && (got[1].1 - 70.0).abs() < 0.01,
+            "{got:?}"
+        );
+        assert!(
+            (got[2].0 - 71.6).abs() < 0.01 && (got[2].1 - 100.4).abs() < 0.01,
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn refined_plan_breaks_at_long_silence_below_target() {
+        // 12s 语音 + 10s 静音：远低于 60s 目标也要在此断块，静音不进窗口。
+        let speech = [(0.0, 12.0), (22.0, 30.0)];
+        let chunks = plan_chunks_refined(60.0, &speech, 60.0);
+        let got = chunk_bounds(&chunks);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!((got[0].1 - 12.4).abs() < 0.01, "{got:?}");
+        assert!((got[1].0 - 21.6).abs() < 0.01, "{got:?}");
+    }
+
+    #[test]
+    fn refined_plan_splits_single_overlong_fragment_at_internal_silence() {
+        let speech = [(0.0, 50.0), (50.5, 100.0), (101.0, 150.0)];
+        let chunks = plan_chunks_refined(150.0, &speech, 60.0);
+        assert!(chunks.len() >= 2, "{:?}", chunk_bounds(&chunks));
+        assert!((chunks[0].start - 0.0).abs() < 0.01);
+        assert!((chunks.last().unwrap().end - 150.0).abs() < 0.01);
+        for w in chunks.windows(2) {
+            assert!(
+                (w[0].end - w[1].start).abs() < 0.01,
+                "内部切点应连续: {:?}",
+                chunk_bounds(&chunks)
+            );
+        }
+        for c in &chunks {
+            assert!(c.end - c.start <= 110.0, "单块不应远超目标: {c:?}");
+        }
+    }
+
+    #[test]
+    fn refined_plan_trims_edge_silence_and_merges_short_tail() {
+        // 首尾长静音不进块；不足 15s 的尾块并入前块。
+        let speech = [(30.0, 40.0)];
+        let chunks = plan_chunks_refined(120.0, &speech, 60.0);
+        let got = chunk_bounds(&chunks);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            (got[0].0 - 29.6).abs() < 0.01 && (got[0].1 - 40.4).abs() < 0.01,
+            "{got:?}"
+        );
+
+        let speech = [(0.0, 55.0), (57.0, 62.0), (80.0, 85.0)];
+        let chunks = plan_chunks_refined(100.0, &speech, 60.0);
+        let got = chunk_bounds(&chunks);
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(
+            (got[2].1 - 85.4).abs() < 0.01,
+            "尾块独立保留（不跨长静音合并）: {got:?}"
+        );
+    }
+
+    #[test]
+    fn refined_plan_without_speech_falls_back_to_hard_chunks() {
+        let chunks = plan_chunks_refined(150.0, &[], 60.0);
+        assert!(chunks.len() >= 2, "{:?}", chunk_bounds(&chunks));
+        assert!((chunks[0].start).abs() < 0.01);
+        assert!((chunks.last().unwrap().end - 150.0).abs() < 0.01);
     }
 }
