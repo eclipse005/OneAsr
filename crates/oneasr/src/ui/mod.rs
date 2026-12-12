@@ -270,6 +270,32 @@ pub fn init(cx: &mut App) {
     crate::design::theme::init(cx);
 }
 
+/// FPS HUD（`--features fps` + `ONEASR_FPS=1`）的开关解析：只认显式开值，
+/// 空串/0/没设都关——诊断开关宁可难开，不可在用户构建里误亮。
+#[cfg(any(feature = "fps", test))]
+pub(crate) fn fps_flag_on(value: Option<&str>) -> bool {
+    matches!(value, Some("1") | Some("true"))
+}
+
+/// FPS HUD 挂点：官方要求 parent 是 `relative()`（根节点已满足）、每窗至多渲染
+/// 一次（多次调用内部复用同一 monitor）。正式构建（无 fps feature）恒为空。
+#[cfg(feature = "fps")]
+fn fps_overlay(window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    use std::sync::OnceLock;
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    let on = *ENABLED.get_or_init(|| fps_flag_on(std::env::var("ONEASR_FPS").ok().as_deref()));
+    if on {
+        gpui_fps::fps_monitor(window, cx).into_any_element()
+    } else {
+        div().into_any_element()
+    }
+}
+
+#[cfg(not(feature = "fps"))]
+fn fps_overlay(_window: &mut Window, _cx: &mut Context<OneAsrApp>) -> AnyElement {
+    div().into_any_element()
+}
+
 impl Render for OneAsrApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
@@ -398,6 +424,7 @@ impl Render for OneAsrApp {
                 // 子元素若用绝对定位，量到的行框仍是容器在流内的位置，对不上。
                 this.child(div().absolute().left(anchor.x).top(anchor.y).child(popover))
             })
+            .child(fps_overlay(window, cx))
             .into_any_element()
     }
 }
@@ -662,6 +689,15 @@ mod tests {
         assert_eq!(progress_percent(97), 97.0);
         assert_eq!(progress_percent(100), 100.0);
         assert_eq!(progress_percent(140), 100.0, "超过 100 时封顶在 100");
+    }
+
+    #[test]
+    fn fps_flag_only_accepts_explicit_on_values() {
+        assert!(super::fps_flag_on(Some("1")));
+        assert!(super::fps_flag_on(Some("true")));
+        assert!(!super::fps_flag_on(Some("0")));
+        assert!(!super::fps_flag_on(Some("")));
+        assert!(!super::fps_flag_on(None));
     }
 
     #[test]

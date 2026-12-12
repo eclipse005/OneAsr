@@ -24,6 +24,24 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 
+# 开发构建的运行时优化（官网 Installation 页专节）：debug 默认不优化 GPUI 栈，
+# 界面会慢得不像样、帧率测不准；只把框架依赖开到 opt-level=3，本 workspace
+# 代码仍保持 debug（断点照常）。代价是首次编译与 CI 编译时间变长。
+# gpui-fast 引擎下的包名与 gpui-pre 并存于 lockfile，两个家族都列上。
+[profile.dev.package]
+gpui-pre = { opt-level = 3 }
+gpui-pre-platform = { opt-level = 3 }
+gpui-fast = { opt-level = 3 }
+gpui-fast-platform = { opt-level = 3 }
+gpui-fast-wgpu = { opt-level = 3 }
+gpui-base = { opt-level = 3 }
+gpui-component = { opt-level = 3 }
+gpui-kit = { opt-level = 3 }
+gpui-kit-assets = { opt-level = 3 }
+rustybuzz = { opt-level = 3 }
+taffy = { opt-level = 3 }
+ttf-parser = { opt-level = 3 }
+
 [patch.crates-io]
 # Force windows 0.62 so gpu-allocator matches wgpu-hal 30 DX12 types (sysinfo
 # 0.31 via optional zed-scap would otherwise unify gpu-allocator onto 0.57).
