@@ -1397,10 +1397,13 @@ fn language_chip(
     };
     crate::ui::lang_picker::language_popover(
         app,
-        key,
-        avail,
-        &task.language,
-        locked,
+        crate::ui::lang_picker::LangPickerSpec {
+            key,
+            avail,
+            current: &task.language,
+            locked,
+            footer: Some(footer),
+        },
         trigger,
         move |this, lang, cx| {
             if let Some((active_key, _)) = this.lang_picker.as_ref()
@@ -1409,7 +1412,6 @@ fn language_chip(
                 this.set_language(&task_id, lang, cx);
             }
         },
-        Some(footer),
         window,
         cx,
     )

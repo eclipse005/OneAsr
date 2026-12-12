@@ -893,14 +893,16 @@ fn seg<const N: usize>(
     on_pick: impl Fn(&mut OneAsrApp, usize, &mut Context<OneAsrApp>) + Clone + 'static,
 ) -> AnyElement {
     crate::ui::segmented::segmented_with(
-        id,
-        None,
-        &labels,
-        &hints,
-        &[],
-        icons,
-        selected,
-        false,
+        crate::ui::segmented::SegmentedSpec {
+            id,
+            group: None,
+            labels: &labels,
+            hints: &hints,
+            marks: &[],
+            icons,
+            selected,
+            full: false,
+        },
         window,
         cx,
         on_pick,
@@ -1023,15 +1025,17 @@ fn default_language_menu(
         .label(lang_label(&s.language));
     crate::ui::lang_picker::language_popover(
         app,
-        "settings".to_owned(),
-        s.available_languages(),
-        &s.language,
-        false,
+        crate::ui::lang_picker::LangPickerSpec {
+            key: "settings".to_owned(),
+            avail: s.available_languages(),
+            current: &s.language,
+            locked: false,
+            footer: None,
+        },
         crate::ui::dropdown_button(&ink(cx), trigger),
         |this, id, cx| {
             this.update_settings(cx, |s| s.language = id.to_owned());
         },
-        None,
         window,
         cx,
     )

@@ -1248,37 +1248,48 @@ fn distribution_row(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn bucket_chart_card(
-    id: &'static str,
-    title: &'static str,
-    desc: &'static str,
-    keys: &[&'static str],
+/// 一张柱状图的全部数据：键、轴标签、悬停标签、数值同住一个结构体，
+/// 不再靠四个位置参数把它们数着对齐。
+struct ChartSeries<'a> {
+    keys: &'a [&'static str],
     labels: Vec<String>,
     hover_labels: Vec<String>,
     values: Vec<f64>,
+}
+
+struct BucketChartSpec<'a> {
+    id: &'static str,
+    title: &'static str,
+    desc: &'static str,
+    series: ChartSeries<'a>,
+    hover: Option<&'a StatsHover>,
+}
+
+fn bucket_chart_card(
+    spec: BucketChartSpec<'_>,
     ink: &Ink,
     animate: bool,
-    hover: Option<&StatsHover>,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    let max = values.iter().copied().fold(0.0_f64, f64::max).max(1.0);
+    let BucketChartSpec {
+        id,
+        title,
+        desc,
+        series,
+        hover,
+    } = spec;
+    let max = series
+        .values
+        .iter()
+        .copied()
+        .fold(0.0_f64, f64::max)
+        .max(1.0);
     card(ink)
         .flex_1()
         .min_w_0()
         .gap(px(space::S4))
         .child(card_header(None, title, desc, hover_text(hover, id), ink))
-        .child(column_chart(
-            id,
-            keys,
-            labels,
-            hover_labels,
-            values,
-            max,
-            ink,
-            animate,
-            cx,
-        ))
+        .child(column_chart(id, &series, max, ink, animate, cx))
 }
 
 fn month_card(
@@ -1293,16 +1304,20 @@ fn month_card(
         "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12",
     ];
     bucket_chart_card(
-        "stats-month",
-        t(L::STATS_BY_MONTH),
-        t(L::STATS_BY_MONTH_DESC),
-        &MONTH_KEYS,
-        (1..=12).map(|m| m.to_string()).collect(),
-        (1..=12).map(i18n::stats_month_tick).collect(),
-        month_buckets(stats, year).to_vec(),
+        BucketChartSpec {
+            id: "stats-month",
+            title: t(L::STATS_BY_MONTH),
+            desc: t(L::STATS_BY_MONTH_DESC),
+            series: ChartSeries {
+                keys: &MONTH_KEYS,
+                labels: (1..=12).map(|m| m.to_string()).collect(),
+                hover_labels: (1..=12).map(i18n::stats_month_tick).collect(),
+                values: month_buckets(stats, year).to_vec(),
+            },
+            hover,
+        },
         ink,
         animate,
-        hover,
         cx,
     )
 }
@@ -1317,32 +1332,38 @@ fn weekday_card(
     const WEEKDAY_KEYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
     let labels: Vec<String> = (0..7).map(i18n::stats_weekday).map(str::to_owned).collect();
     bucket_chart_card(
-        "stats-weekday",
-        t(L::STATS_BY_WEEKDAY),
-        t(L::STATS_BY_WEEKDAY_DESC),
-        &WEEKDAY_KEYS,
-        labels.clone(),
-        labels,
-        weekday_buckets(stats).to_vec(),
+        BucketChartSpec {
+            id: "stats-weekday",
+            title: t(L::STATS_BY_WEEKDAY),
+            desc: t(L::STATS_BY_WEEKDAY_DESC),
+            series: ChartSeries {
+                keys: &WEEKDAY_KEYS,
+                labels: labels.clone(),
+                hover_labels: labels,
+                values: weekday_buckets(stats).to_vec(),
+            },
+            hover,
+        },
         ink,
         animate,
-        hover,
         cx,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn column_chart(
     id: &'static str,
-    keys: &[&'static str],
-    labels: Vec<String>,
-    hover_labels: Vec<String>,
-    values: Vec<f64>,
+    series: &ChartSeries<'_>,
     max: f64,
     ink: &Ink,
     animate: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
+    let ChartSeries {
+        keys,
+        labels,
+        hover_labels,
+        values,
+    } = series;
     let labels_for_row = hover_labels.clone();
     const PLOT_H: f32 = 72.0;
     let mut plot = div()
@@ -1416,8 +1437,8 @@ fn column_chart(
         .gap(px(space::S1))
         .text_size(px(fs::META))
         .text_color(ink.faint);
-    for label in labels {
-        row = row.child(div().flex_1().min_w_0().text_center().child(label));
+    for label in labels.iter() {
+        row = row.child(div().flex_1().min_w_0().text_center().child(label.clone()));
     }
 
     div()

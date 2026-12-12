@@ -741,13 +741,15 @@ fn language_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
         );
     let picker = crate::ui::lang_picker::language_popover_flat(
         app,
-        "setup".to_owned(),
-        more_languages(),
-        &current,
-        false,
+        crate::ui::lang_picker::LangPickerSpec {
+            key: "setup".to_owned(),
+            avail: more_languages(),
+            current: &current,
+            locked: false,
+            footer: None,
+        },
         trigger,
         OneAsrApp::setup_set_language,
-        None,
         window,
         cx,
     );
@@ -934,17 +936,19 @@ fn asr_more_grid(
         }
         let effective = base.with_variant(setup.asr_variant);
         grid = grid.child(model_choice_card(
-            base,
-            effective,
-            false,
-            true,
-            base == recommended,
-            app.model_ready(effective),
-            asr_card_desc(base),
-            ASR_CARD_W,
+            ModelChoiceSpec {
+                base,
+                effective,
+                selected: false,
+                paint_selected: true,
+                recommended: base == recommended,
+                ready: app.model_ready(effective),
+                desc: asr_card_desc(base),
+                width: ASR_CARD_W,
+                footer: None,
+            },
             ink,
             tip,
-            None,
             OneAsrApp::setup_set_asr,
             cx,
         ));
@@ -1008,17 +1012,19 @@ fn asr_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -
     // 用户从「更多」里换了模型，顶部也跟着换成他选的那张——推荐与选择
     // 不再互相打架（以前会出现「上面写着推荐 Fluid、实际选中的是 Cohere」）。
     let featured = model_choice_card(
-        selected,
-        setup.effective_asr(),
-        true,
-        true,
-        selected == recommended,
-        app.model_ready(setup.effective_asr()),
-        asr_card_desc(selected),
-        FEATURED_CARD_W,
+        ModelChoiceSpec {
+            base: selected,
+            effective: setup.effective_asr(),
+            selected: true,
+            paint_selected: true,
+            recommended: selected == recommended,
+            ready: app.model_ready(setup.effective_asr()),
+            desc: asr_card_desc(selected),
+            width: FEATURED_CARD_W,
+            footer: options_footer,
+        },
         &ink,
         &tip,
-        options_footer,
         OneAsrApp::setup_set_asr,
         cx,
     );
@@ -1197,17 +1203,19 @@ fn aligner_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp
             t(L::SETUP_ALIGN_CTC_DESC)
         };
         cards = cards.child(model_choice_card(
-            id,
-            id,
-            setup.aligner == id,
-            false,
-            id == recommended,
-            app.model_ready(id),
-            desc,
-            ALIGN_CARD_W,
+            ModelChoiceSpec {
+                base: id,
+                effective: id,
+                selected: setup.aligner == id,
+                paint_selected: false,
+                recommended: id == recommended,
+                ready: app.model_ready(id),
+                desc,
+                width: ALIGN_CARD_W,
+                footer: None,
+            },
             &ink,
             &tip,
-            None,
             OneAsrApp::setup_set_aligner,
             cx,
         ));
@@ -1424,8 +1432,8 @@ fn format_card(
         )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn model_choice_card(
+/// 向导模型卡的静态规格：身份、选中、就绪、宽度与页脚同住一个结构体。
+struct ModelChoiceSpec {
     base: ModelId,
     effective: ModelId,
     selected: bool,
@@ -1434,12 +1442,27 @@ fn model_choice_card(
     ready: bool,
     desc: &'static str,
     width: f32,
+    footer: Option<AnyElement>,
+}
+
+fn model_choice_card(
+    spec: ModelChoiceSpec,
     ink: &Ink,
     tip: &crate::ui::scores::TipHandler,
-    footer: Option<AnyElement>,
     on_pick: fn(&mut OneAsrApp, ModelId, &mut Context<OneAsrApp>),
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
+    let ModelChoiceSpec {
+        base,
+        effective,
+        selected,
+        paint_selected,
+        recommended,
+        ready,
+        desc,
+        width,
+        footer,
+    } = spec;
     let label = effective.label(oneasr_core::i18n::ui_lang());
     let size = i18n::format_size(oneasr_core::model::model_total_bytes(effective));
     // paint_selected=false 时选中态只由外层滑动选框表达（时间轴步）。

@@ -435,30 +435,44 @@ fn asr_family_card(
     });
     let extra = Some(asr_options(app, base, effective, ink, window, cx));
     model_select_card(
+        ModelCardSpec {
+            card_id: base,
+            effective,
+            selected: variant_active,
+            facts: fact_line(facts, variant, ink),
+            extra,
+        },
         app,
-        base,
-        effective,
-        variant_active,
-        fact_line(facts, variant, ink),
-        extra,
         ink,
         tip,
         cx,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn model_select_card(
-    app: &OneAsrApp,
+/// 模型卡的静态内容（身份、生效规格、选中态、事实行与附加行）：
+/// 调用点按字段命名，渲染上下文（app/ink/tip/window/cx）仍直传。
+struct ModelCardSpec {
     card_id: ModelId,
     effective: ModelId,
     selected: bool,
     facts: Div,
     extra: Option<AnyElement>,
+}
+
+fn model_select_card(
+    spec: ModelCardSpec,
+    app: &OneAsrApp,
     ink: &Ink,
     tip: &TipHandler,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
+    let ModelCardSpec {
+        card_id,
+        effective,
+        selected,
+        facts,
+        extra,
+    } = spec;
     let lang = oneasr_core::i18n::ui_lang();
     let dir = app.model_home_dir(effective);
     let percent = app.download_percent(effective.as_str());
@@ -579,14 +593,16 @@ fn variant_segmented(
     let (labels, hints) = variant_choices(lang, base);
     div()
         .child(crate::ui::segmented::segmented_with(
-            &format!("models-var-{}", base.as_str()),
-            Some(L::MODELS_OPT_MODEL.get(lang)),
-            &labels,
-            &hints,
-            &ready,
-            &[],
-            usize::from(selected_variant),
-            true,
+            crate::ui::segmented::SegmentedSpec {
+                id: &format!("models-var-{}", base.as_str()),
+                group: Some(L::MODELS_OPT_MODEL.get(lang)),
+                labels: &labels,
+                hints: &hints,
+                marks: &ready,
+                icons: &[],
+                selected: usize::from(selected_variant),
+                full: true,
+            },
             window,
             cx,
             move |this, ix, cx| {
@@ -728,14 +744,16 @@ fn timing_segment(
     let (labels, hints) = timing_choices(lang, base);
     let selected = timing_ix_of(base, timing);
     crate::ui::segmented::segmented_with(
-        &format!("models-timing-{}", base.as_str()),
-        Some(L::MODELS_NATIVE_TS.get(lang)),
-        &labels,
-        &hints,
-        &[],
-        &[],
-        selected,
-        true,
+        crate::ui::segmented::SegmentedSpec {
+            id: &format!("models-timing-{}", base.as_str()),
+            group: Some(L::MODELS_NATIVE_TS.get(lang)),
+            labels: &labels,
+            hints: &hints,
+            marks: &[],
+            icons: &[],
+            selected,
+            full: true,
+        },
         window,
         cx,
         move |this, ix, cx| {

@@ -36,76 +36,70 @@ pub(crate) struct LangPickerFooter {
     pub on_click: LangClickHandler,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// 语言下拉的静态配置（键、候选语言、当前值、是否锁定、页脚）：
+/// 三个入口共用一份，模式（折叠/平铺）与触发器、回调仍分开传。
+pub(crate) struct LangPickerSpec<'a> {
+    pub key: String,
+    pub avail: AvailableLanguages,
+    pub current: &'a str,
+    pub locked: bool,
+    pub footer: Option<LangPickerFooter>,
+}
+
 pub(crate) fn language_popover(
     app: &OneAsrApp,
-    key: String,
-    avail: AvailableLanguages,
-    current: &str,
-    locked: bool,
+    spec: LangPickerSpec<'_>,
     trigger: impl gpui_kit::component::Selectable + IntoElement + 'static,
     on_select: impl Fn(&mut OneAsrApp, &'static str, &mut Context<OneAsrApp>) + Copy + 'static,
-    footer: Option<LangPickerFooter>,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Popover {
     language_popover_with_mode(
         app,
-        key,
-        avail,
-        current,
-        locked,
+        spec,
         trigger,
         on_select,
-        footer,
         LangPickerMode::Folded,
         window,
         cx,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn language_popover_flat(
     app: &OneAsrApp,
-    key: String,
-    avail: AvailableLanguages,
-    current: &str,
-    locked: bool,
+    spec: LangPickerSpec<'_>,
     trigger: impl gpui_kit::component::Selectable + IntoElement + 'static,
     on_select: impl Fn(&mut OneAsrApp, &'static str, &mut Context<OneAsrApp>) + Copy + 'static,
-    footer: Option<LangPickerFooter>,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Popover {
     language_popover_with_mode(
         app,
-        key,
-        avail,
-        current,
-        locked,
+        spec,
         trigger,
         on_select,
-        footer,
         LangPickerMode::Flat,
         window,
         cx,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn language_popover_with_mode(
     app: &OneAsrApp,
-    key: String,
-    avail: AvailableLanguages,
-    current: &str,
-    locked: bool,
+    spec: LangPickerSpec<'_>,
     trigger: impl gpui_kit::component::Selectable + IntoElement + 'static,
     on_select: impl Fn(&mut OneAsrApp, &'static str, &mut Context<OneAsrApp>) + Copy + 'static,
-    footer: Option<LangPickerFooter>,
     mode: LangPickerMode,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Popover {
+    let LangPickerSpec {
+        key,
+        avail,
+        current,
+        locked,
+        footer,
+    } = spec;
     let ui = oneasr_core::i18n::ui_lang();
     let (open, expanded) = app.lang_picker_open(&key);
     let (primary, rest) = partition_languages(&avail);

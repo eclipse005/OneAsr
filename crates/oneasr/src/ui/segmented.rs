@@ -59,34 +59,51 @@ pub(crate) fn segmented(
     on_pick: impl Fn(&mut OneAsrApp, usize, &mut Context<OneAsrApp>) + Clone + 'static,
 ) -> AnyElement {
     segmented_with(
-        id,
-        None,
-        labels,
-        &[],
-        marks,
-        &[],
-        selected,
-        false,
+        SegmentedSpec {
+            id,
+            group: None,
+            labels,
+            hints: &[],
+            marks,
+            icons: &[],
+            selected,
+            full: false,
+        },
         window,
         cx,
         on_pick,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+/// 分段控件的全部静态配置收成一个结构体：调用点写命名的字段，
+/// 不再靠位置数参数（以前 11 个位置参数排错一位就选错组名）。
+pub(crate) struct SegmentedSpec<'a> {
+    pub id: &'a str,
+    pub group: Option<&'a str>,
+    pub labels: &'a [&'static str],
+    pub hints: &'a [&'static str],
+    pub marks: &'a [bool],
+    pub icons: &'a [SegIcon],
+    pub selected: usize,
+    pub full: bool,
+}
+
 pub(crate) fn segmented_with(
-    id: &str,
-    group: Option<&str>,
-    labels: &[&'static str],
-    hints: &[&'static str],
-    marks: &[bool],
-    icons: &[SegIcon],
-    selected: usize,
-    full: bool,
+    spec: SegmentedSpec<'_>,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
     on_pick: impl Fn(&mut OneAsrApp, usize, &mut Context<OneAsrApp>) + Clone + 'static,
 ) -> AnyElement {
+    let SegmentedSpec {
+        id,
+        group,
+        labels,
+        hints,
+        marks,
+        icons,
+        selected,
+        full,
+    } = spec;
     let ink = ink(cx);
     let selected = selected.min(labels.len().saturating_sub(1));
     let focus: Rc<Vec<FocusHandle>> = Rc::new(
