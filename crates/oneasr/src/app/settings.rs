@@ -143,7 +143,6 @@ impl SettingsState {
 
     pub(crate) fn save_raw(&mut self) -> Result<(), String> {
         self.current.save()?;
-        oneasr_core::i18n::set_ui_lang(self.current.resolved_ui_language());
         self.snapshot = self.current.clone();
         self.dirty = false;
         Ok(())
@@ -282,15 +281,8 @@ impl SettingsState {
                 settings.select_aligner_model(id);
             }
             let adjusted = settings.reconcile_language_for_models();
-            let ui = oneasr_core::i18n::ui_lang();
-            let label = id.label(ui);
-            let msg = match adjusted {
-                Some(lang_id) => crate::i18n::models_default_set_with_lang(
-                    label,
-                    &crate::i18n::source_language_label(&lang_id, ui),
-                ),
-                None => crate::i18n::models_default_set(label),
-            };
+            let ui = settings.resolved_ui_language();
+            let msg = crate::i18n::models_default_set(id, adjusted.as_deref(), ui);
             TransactOutcome::notice(Notice::ok(msg))
         })
     }
@@ -307,10 +299,8 @@ impl SettingsState {
             settings.set_asr_timing(id, timing);
             let adjusted = settings.reconcile_language_for_models();
             let notice = adjusted.map(|lang_id| {
-                let ui = oneasr_core::i18n::ui_lang();
-                Notice::info(crate::i18n::models_lang_adjusted(
-                    &crate::i18n::source_language_label(&lang_id, ui),
-                ))
+                let ui = settings.resolved_ui_language();
+                Notice::info(crate::i18n::models_lang_adjusted(&lang_id, ui))
             });
             TransactOutcome { notice }
         })
@@ -723,50 +713,56 @@ mod tests {
 
     #[test]
     fn switching_to_fluid_and_toggling_native_timestamps_reconciles_language() {
-        let mut st = SettingsState::from_settings(Settings {
-            language: "zh".into(),
-            ..Settings::default()
-        });
-        let fx = st.set_default_model(ModelId::FluidSpeechPro);
-        assert_eq!(st.current().selected_asr_id(), ModelId::FluidSpeechPro);
-        assert_eq!(
-            st.current().language,
-            oneasr_core::lang::LANG_AUTO,
-            "切到支持自动检测的 Fluid 时，不受支持的 zh 必须自动回落到 auto"
-        );
-        let auto_label = crate::i18n::source_language_label(
-            oneasr_core::lang::LANG_AUTO,
-            oneasr_core::i18n::ui_lang(),
-        );
-        let msg = fx.notice.as_ref().map(|n| n.text.as_str()).unwrap_or("");
-        assert!(
-            msg.contains(&auto_label),
-            "语言被自动同步时必须在提示条明确告诉用户（含 {auto_label}），不能静默改掉：{msg}"
-        );
+        for (ui, expected_model, expected_timing) in [
+            (
+                "zh",
+                "默认模型已切到 Fluid Speech Pro，默认语言已同步为 自动检测",
+                "当前模型组合不支持原默认语言，已同步为 English",
+            ),
+            (
+                "en",
+                "Default model switched to Fluid Speech Pro; default language adjusted to Auto-detect",
+                "Default language adjusted to English for the active models",
+            ),
+        ] {
+            let mut st = SettingsState::from_settings(Settings {
+                ui_language: ui.into(),
+                language: "zh".into(),
+                ..Settings::default()
+            });
+            let fx = st.set_default_model(ModelId::FluidSpeechPro);
+            assert_eq!(st.current().selected_asr_id(), ModelId::FluidSpeechPro);
+            assert_eq!(
+                st.current().language,
+                oneasr_core::lang::LANG_AUTO,
+                "切到支持自动检测的 Fluid 时，不受支持的 zh 必须自动回落到 auto"
+            );
+            assert_eq!(
+                fx.notice.as_ref().map(|n| n.text.as_str()),
+                Some(expected_model)
+            );
 
-        st.current.language = "nl".into();
-        st.current.aligner_model = oneasr_core::model::QWEN_ALIGN_ULTRA.into();
-        let fx2 = st.set_asr_timing(
-            ModelId::FluidSpeechPro,
-            oneasr_core::settings::AsrTiming::Aligner(ModelId::QwenAlignUltra),
-        );
-        assert!(!st.current().uses_native_timestamps());
-        assert_eq!(
-            st.current().language,
-            "en",
-            "关闭自带时间轴并配 Qwen 时间轴模型时，不受支持的 nl 必须回落到 en"
-        );
-        assert_eq!(
-            fx2.notice.as_ref().map(|n| n.kind),
-            Some(NoticeKind::Info),
-            "关闭自带时间轴触发语言同步时必须给出 Info 提示"
-        );
-        assert!(
-            fx2.notice
-                .as_ref()
-                .is_some_and(|n| n.text.contains("English")),
-            "提示文案必须点名同步后的新语言：{:?}",
-            fx2.notice
-        );
+            st.current.language = "nl".into();
+            st.current.aligner_model = oneasr_core::model::QWEN_ALIGN_ULTRA.into();
+            let fx2 = st.set_asr_timing(
+                ModelId::FluidSpeechPro,
+                oneasr_core::settings::AsrTiming::Aligner(ModelId::QwenAlignUltra),
+            );
+            assert!(!st.current().uses_native_timestamps());
+            assert_eq!(
+                st.current().language,
+                "en",
+                "关闭自带时间轴并配 Qwen 时间轴模型时，不受支持的 nl 必须回落到 en"
+            );
+            assert_eq!(
+                fx2.notice.as_ref().map(|n| n.kind),
+                Some(NoticeKind::Info),
+                "关闭自带时间轴触发语言同步时必须给出 Info 提示"
+            );
+            assert_eq!(
+                fx2.notice.as_ref().map(|n| n.text.as_str()),
+                Some(expected_timing)
+            );
+        }
     }
 }

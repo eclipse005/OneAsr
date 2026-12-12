@@ -1361,7 +1361,7 @@ fn language_chip(
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
     let ink = ink(cx);
-    let ui = oneasr_core::i18n::ui_lang();
+    let ui = app.ui_lang();
     let avail = if task.has_script() {
         app.settings().available_languages_for_transcript()
     } else {
@@ -1372,9 +1372,9 @@ fn language_chip(
     let id = task.id.clone();
     let lang_display = i18n::source_language_label(&task.language, ui);
     let tip = if supported {
-        i18n::queue_language(&lang_display)
+        i18n::queue_language(&lang_display, ui)
     } else {
-        i18n::queue_language_unsupported(&lang_display)
+        i18n::queue_language_unsupported(&lang_display, ui)
     };
 
     let mut trigger = Button::new(ElementId::Name(format!("lang-{}", task.id).into()))

@@ -650,12 +650,14 @@ fn the_setup_language_cells_are_all_the_same_size(cx: &mut TestAppContext) {
         window.click("lang-opt-setup-yue", cx)
     })
     .expect("pick yue from the more-languages popover");
+    let ui = cx.update(|cx| app.read(cx).ui_lang());
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
             window.find("setup-lang").label().map(str::to_owned),
             Some(crate::i18n::queue_language(
-                &crate::i18n::source_language_label("yue", oneasr_core::i18n::ui_lang())
+                &crate::i18n::source_language_label("yue", ui),
+                ui
             )),
             "选了「更多」里的语言后，第 6 格要显示那个语言"
         );

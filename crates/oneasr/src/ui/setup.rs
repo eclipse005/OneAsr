@@ -611,7 +611,7 @@ pub(crate) fn more_languages() -> oneasr_core::AvailableLanguages {
 
 fn language_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    let ui = oneasr_core::i18n::ui_lang();
+    let ui = app.ui_lang();
     let current = app
         .setup
         .as_ref()
@@ -678,7 +678,7 @@ fn language_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
     };
     // 选了「更多」里的语言时，提示语说清是哪种语言；没选就只说「点开可选别的」。
     let more_tip = if native {
-        i18n::queue_language(&label)
+        i18n::queue_language(&label, ui)
     } else {
         t(L::SETUP_LANG_PICK_OTHER).to_owned()
     };

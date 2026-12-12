@@ -1427,18 +1427,15 @@ pub fn source_language_short(id: &str, ui: UiLang) -> String {
     }
 }
 
-pub fn queue_language(label: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("{}：{label}（点开选择）", t(L::QUEUE_LANG)),
-        UiLang::En => format!("{}: {label} (open to choose)", t(L::QUEUE_LANG)),
+pub fn queue_language(label: &str, ui: UiLang) -> String {
+    match ui {
+        UiLang::Zh => format!("{}：{label}（点开选择）", L::QUEUE_LANG.get(ui)),
+        UiLang::En => format!("{}: {label} (open to choose)", L::QUEUE_LANG.get(ui)),
     }
 }
 
-pub fn queue_language_unsupported(label: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("{label} · {}", t(L::QUEUE_LANG_UNSUPPORTED)),
-        UiLang::En => format!("{label} · {}", t(L::QUEUE_LANG_UNSUPPORTED)),
-    }
+pub fn queue_language_unsupported(label: &str, ui: UiLang) -> String {
+    format!("{label} · {}", L::QUEUE_LANG_UNSUPPORTED.get(ui))
 }
 
 pub fn lang_picker_more(count: usize) -> String {
@@ -1638,15 +1635,16 @@ pub fn model_download_done(label: &str) -> String {
     }
 }
 
-pub fn models_default_set(label: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("默认模型已切到 {label}"),
-        UiLang::En => format!("Default model switched to {label}"),
-    }
-}
-
-pub fn models_default_set_with_lang(label: &str, lang_label: &str) -> String {
-    match ui_lang() {
+pub fn models_default_set(id: oneasr_core::ModelId, adjusted: Option<&str>, ui: UiLang) -> String {
+    let label = id.label(ui);
+    let Some(lang_id) = adjusted else {
+        return match ui {
+            UiLang::Zh => format!("默认模型已切到 {label}"),
+            UiLang::En => format!("Default model switched to {label}"),
+        };
+    };
+    let lang_label = source_language_label(lang_id, ui);
+    match ui {
         UiLang::Zh => format!("默认模型已切到 {label}，默认语言已同步为 {lang_label}"),
         UiLang::En => {
             format!("Default model switched to {label}; default language adjusted to {lang_label}")
@@ -1654,8 +1652,9 @@ pub fn models_default_set_with_lang(label: &str, lang_label: &str) -> String {
     }
 }
 
-pub fn models_lang_adjusted(lang_label: &str) -> String {
-    match ui_lang() {
+pub fn models_lang_adjusted(lang_id: &str, ui: UiLang) -> String {
+    let lang_label = source_language_label(lang_id, ui);
+    match ui {
         UiLang::Zh => format!("当前模型组合不支持原默认语言，已同步为 {lang_label}"),
         UiLang::En => format!("Default language adjusted to {lang_label} for the active models"),
     }
