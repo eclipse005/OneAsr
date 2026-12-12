@@ -127,8 +127,7 @@ if presence.is_exiting(now) { window.request_animation_frame(); }
 - 引导向导选择类卡片（语言步、时间轴步）：选中态由滑动选框表达（`ui/motion/frame.rs`，与模型页同一机制：量测卡片位置、四通道 `spring_snappy()` 跟随、卡面不再自绘选中色），选框首帧量到直接落位、不飞入。
 - 引导向导 ASR 步置顶卡：换模型时内容原地淡入+上移 8px（动画键带基础卡 id，切规格不重播），外层高度随实测卡高弹簧（选项行数随模型能力 0–3 行变化），下方「更多」按钮与网格滑行而非跳变。
 - 队列行在**刚完成**或**刚加进来**时高亮一次：行内绝对定位的一层 `accent_soft` 用 `DUR_LAYER` 淡出，不占布局、不改行的元素路径（行上挂着点击、右键菜单与焦点）。判定看 `Task::status_changed_at` / `added_at` 两个时间戳（`ui/queue.rs` 的 `row_highlight`），**不许只靠元素 ID**：队列是虚拟列表，行滚出视口就卸载，滚回来重新挂载时 `with_animation` 会从 0 重播。启动时从 `index.json` 恢复的行没有这两个时间戳，所以不会整列闪一下。
-- 耗时卡淡入。模型卡没有位移动画；队列行除完成 / 加入高亮外，拖入新建的行有落位飞行（见下条），行上其余反馈只用悬停延迟。
-- 拖入文件落位飞行（`ui/motion/drop_fly.rs`）：松手落点在 `on_drag_move` 时 latch（`on_drop` 拿不到坐标）、新建 task id 由 `add_paths` 的 effects 带出；ghost 是「40px 媒体格＋文件名」的小卡（不克隆整行——行挂着点击/菜单/焦点），位置吃 `fly_progress` 弹簧过冲、宽高走钳过的 ease-out，从落点小卡撑到整行矩形，落位帧与真行同帧交接（真行飞行期 `opacity(0)` 保盒子、虚拟列表不跳）。终点每帧由行根部 `on_prepaint` 重测，不存死（队列会滚到底、是虚拟列表）；状态住 `OneAsrApp.drop_fly` 字段而非 keyed state——登记发生在 drop 事件处理里，`use_keyed_state` 要绘制阶段上下文会 panic。逐帧申请同样只能放在 ghost 容器的 `on_prepaint` 里。`DUR_FLY` 同一口墙钟、批量错峰上限 `MAX_GHOSTS=8`，reduce-motion 不建飞行；文件选择框添加没有落点、不起飞。
+- 耗时卡淡入。队列行与模型卡都没有位移动画（队列行只有上面那条完成 / 加入高亮），行上其余反馈只用悬停延迟。
 - 队列从空态切到有任务：整块内容换了一个挂载点，按 `DUR_MICRO` 淡入一次；空态分支不挂动画。行内的进度条读 `app.displayed_fraction(cx)`（`Tween` 平滑后的比例），与详情面板、状态栏同一条数据，不再自己取原始进度。
 - 文稿参考线：**悬停**与拖动都显示读数（悬停同样走 `motion::enter(DUR_MICRO)` 的淡入），读数是绝对定位在表头带里的一枚标签——它在行 1 之上，永远不会盖住第一行正文。抓取柄、线宽、行框描边都是静态的，只有颜色随悬停 / 拖动切换：状态不改几何（`docs/lessons.md` §1）。
 - 热词飞行（`ui/motion/fly.rs`）：新词牌从输入框逐个（间隔 `STAGGER_FLY`，整批窗口不超过 `STAGGER_FLY_BUDGET`）弹簧飞进词流里各自的位置。飞行有一口统一的墙钟：ghost 的位置（`fly_progress` 终点归一化为精确 1.0）、真实词牌的隐身窗（渲染期 `chip_hidden`：飞行中、排队中、以及刚出现未被量测登记的新词牌都隐身）与落位交接用同一个 `started + DUR_FLY` 判定，同一帧交接不跳格；更早的做法是 ghost 自带 `with_animation` 时钟 + 落位首帧先亮一帧的「闪一下」，不要回退。ghost 内层与真实词牌同形（含删除钮图标，只不挂事件），全程不透明，从输入框原地出发。

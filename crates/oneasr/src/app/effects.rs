@@ -55,9 +55,6 @@ pub(crate) struct AppEffects {
     pub(crate) sync_theme: Option<String>,
     pub(crate) jump_to_queue: bool,
     pub(crate) scroll_queue_to: Option<(usize, ScrollStrategy)>,
-    /// 本批新建任务的 id（按新建顺序）：拖入落位飞行只认这一批，
-    /// 其余入口（文件选择框）拿到也不起飞——判据是调用方有没有落点。
-    pub(crate) added_ids: Vec<String>,
     pub(crate) quit: bool,
     pub(crate) notify: bool,
     pub(crate) commands: Vec<AppCommand>,
@@ -127,7 +124,6 @@ impl AppEffects {
         }
         self.quit |= other.quit;
         self.notify |= other.notify;
-        self.added_ids.extend(other.added_ids);
         self.commands.extend(other.commands);
     }
 }

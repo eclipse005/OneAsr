@@ -92,7 +92,7 @@ pub(crate) fn on_chips(store: &FlyShared, words: &[String], bounds: Vec<Bounds<P
 /// 「总预算均分」中较小者——词少时按标准间隔一个个飞，词多时压缩
 /// 步长把最后一个词的起飞压进总预算，但绝不封顶压平（压平后尾部
 /// 的词会同一帧齐飞，重新变回「一团」而不是「一个个」）。
-pub(crate) fn flight_delay(index: usize, count: usize) -> std::time::Duration {
+fn flight_delay(index: usize, count: usize) -> std::time::Duration {
     if count <= 1 || index == 0 {
         return std::time::Duration::ZERO;
     }
