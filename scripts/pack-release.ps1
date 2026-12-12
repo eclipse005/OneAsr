@@ -417,6 +417,9 @@ if (Test-Path -LiteralPath $cliStage) {
 New-Item -ItemType Directory -Force -Path $cliStage | Out-Null
 Copy-Item -LiteralPath $cliSrc -Destination (Join-Path $cliStage "oneasr-cli.exe") -Force
 Assert-ConsoleSubsystem (Join-Path $cliStage "oneasr-cli.exe")
+# CLI 单独发布也必须自带 ffmpeg（与 GUI 同一枚已校验二进制），否则没装 GUI 就跑不起来。
+New-Item -ItemType Directory -Force -Path (Join-Path $cliStage "bin") | Out-Null
+Copy-Item -LiteralPath $ffmpeg -Destination (Join-Path $cliStage "bin\ffmpeg.exe") -Force
 
 "" | Set-Content -Path (Join-Path $stage "models\.keep") -Encoding ascii
 "" | Set-Content -Path (Join-Path $stage "output\.keep") -Encoding ascii
@@ -468,10 +471,10 @@ $cliReadme = @"
 OneAsr $Version - CLI
 =====================
 
-Extract oneasr-cli.exe into your OneAsr install folder, beside oneasr.exe and
-bin\ffmpeg.exe. Alternatively pass --app-root <folder> pointing at that install
-(or at a folder containing bin/ffmpeg and models/). Download models via the GUI
-first (or use 'oneasr-cli download --model 0.6b').
+This package is standalone: it already includes bin\ffmpeg.exe, so no GUI
+install is required. Download a model first with
+'oneasr-cli.exe download --model 0.6b', then run commands like below.
+Pass --app-root <folder> only if your models live in another install folder.
 
   oneasr-cli.exe transcribe --input video.mp4 --language zh --backend auto --output out.srt
 

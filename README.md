@@ -137,7 +137,7 @@ No weights are bundled with the installer. Download them on demand from the **Mo
 
 ## CLI
 
-Download `oneasr-cli` separately and extract it next to `oneasr.exe` / `oneasr` and `bin/ffmpeg`, or pass `--app-root`. Download models via the GUI or `oneasr-cli download --model 0.6b`, then run:
+Download `oneasr-cli` separately — the archive is standalone and already includes `bin/ffmpeg`, so no GUI install is required. Run `oneasr-cli download --model 0.6b` to fetch a model first (or point `--app-root` at an existing install to reuse its models), then:
 
 ```powershell
 oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --output "out.srt"

@@ -137,7 +137,7 @@
 
 ## CLI 命令行
 
-单独下载 `oneasr-cli` 后，解压到 OneAsr 安装目录（与 `oneasr.exe` / `oneasr` 及 `bin/ffmpeg` 同级），或通过 `--app-root` 指定目录。先在 GUI 下载模型（或执行 `oneasr-cli download --model 0.6b`），即可调用：
+单独下载 `oneasr-cli`（压缩包自带 `bin/ffmpeg`，无需先装 GUI）。先执行 `oneasr-cli download --model 0.6b` 下载模型（或用 `--app-root` 指向已有安装目录复用其模型），即可调用：
 
 ```powershell
 oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --output "out.srt"

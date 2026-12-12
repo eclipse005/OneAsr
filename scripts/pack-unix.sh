@@ -218,22 +218,25 @@ rm -rf "$CLI_STAGE"
 mkdir -p "$CLI_STAGE"
 cp "$CLI" "$CLI_STAGE/oneasr-cli"
 chmod +x "$CLI_STAGE/oneasr-cli"
+mkdir -p "$CLI_STAGE/bin"
+ASSET="$(ffmpeg_asset)"
+ARCHIVE="$(fetch_ffmpeg_archive "$ASSET")"
+extract_ffmpeg "$ARCHIVE" "$CLI_STAGE/bin/ffmpeg"
+chmod +x "$CLI_STAGE/bin/ffmpeg"
 cat > "$CLI_STAGE/README-cli.txt" <<EOF
 OneAsr $VERSION - CLI
 =====================
 
-Put oneasr-cli next to oneasr and bin/ffmpeg in your OneAsr install folder,
-or pass --app-root <folder> pointing at that install (or at a folder
-containing bin/ffmpeg and models/). Download models via the GUI first (or
-use 'oneasr-cli download --model 0.6b').
+This package is standalone: it already includes bin/ffmpeg, so no GUI
+install is required. Download a model first with
+'oneasr-cli download --model 0.6b', then run commands like below.
+Pass --app-root <folder> only if your models live in another install folder.
 
   ./oneasr-cli transcribe --input video.mp4 --language zh --backend auto --output out.srt
 
 See './oneasr-cli --help' for all commands.
 EOF
 
-ASSET="$(ffmpeg_asset)"
-ARCHIVE="$(fetch_ffmpeg_archive "$ASSET")"
 extract_ffmpeg "$ARCHIVE" "$STAGE/bin/ffmpeg"
 chmod +x "$STAGE/bin/ffmpeg"
 
