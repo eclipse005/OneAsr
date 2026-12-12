@@ -17,14 +17,6 @@ pub struct EngineStatus {
     pub reason: Option<String>,
 }
 
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DownloadTarget {
-    Asr,
-    Aligner,
-    SenseVoice,
-}
-
 #[derive(Default)]
 pub(crate) struct DownloadState {
     active: BTreeMap<String, u32>,
@@ -125,18 +117,6 @@ pub(crate) fn model_ready_in(settings: &Settings, id: ModelId) -> bool {
         return oneasr_core::check_hotword_model_dir(&dir).is_ok();
     }
     oneasr_core::check_model_dir(id, &dir).is_ok()
-}
-
-fn model_download_key(settings: &Settings, which: DownloadTarget) -> String {
-    model_download_id(settings, which).as_str().to_owned()
-}
-
-fn model_download_id(settings: &Settings, which: DownloadTarget) -> ModelId {
-    match which {
-        DownloadTarget::Asr => settings.selected_asr_id(),
-        DownloadTarget::Aligner => settings.timeline_aligner(),
-        DownloadTarget::SenseVoice => ModelId::SenseVoiceSmall,
-    }
 }
 
 impl OneAsrApp {
@@ -248,10 +228,6 @@ impl OneAsrApp {
         model_ready_in(self.settings.current(), id)
     }
 
-    pub(crate) fn download_key(&self, which: DownloadTarget) -> String {
-        model_download_key(self.settings.current(), which)
-    }
-
     pub(crate) fn model_home_dir(&self, id: ModelId) -> PathBuf {
         self.settings.current().model_dir(id)
     }
@@ -289,11 +265,6 @@ impl OneAsrApp {
         self.apply_effects(effects, cx);
     }
 
-    pub(crate) fn download_model(&mut self, which: DownloadTarget, cx: &mut Context<Self>) {
-        let id = model_download_id(self.settings.current(), which);
-        self.download_model_id(id, cx);
-    }
-
     pub(crate) fn set_default_model(&mut self, id: ModelId, cx: &mut Context<Self>) {
         let effects = self.settings.set_default_model(id);
         if id.has_role(ModelKind::Asr)
@@ -320,35 +291,15 @@ impl OneAsrApp {
         let effects = self.downloads.cancel_id(id);
         self.apply_effects(effects, cx);
     }
-
-    pub(crate) fn cancel_download(&mut self, which: DownloadTarget, cx: &mut Context<Self>) {
-        let id = model_download_id(self.settings.current(), which);
-        self.cancel_download_id(id, cx);
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DownloadState, DownloadTarget, model_download_key};
+    use super::DownloadState;
     use crate::app::NoticeKind;
     use crate::app::effects::AppCommand;
     use oneasr_core::ModelId;
-    use oneasr_core::settings::Settings;
     use std::path::PathBuf;
-
-    #[test]
-    fn download_keys_are_per_model_not_per_role() {
-        let mut s = Settings::default();
-        let asr_key = model_download_key(&s, DownloadTarget::Asr);
-        let align_key = model_download_key(&s, DownloadTarget::Aligner);
-        assert_ne!(asr_key, align_key, "两个角色必须是两个下载");
-        s.select_asr_model(ModelId::Qwen3Asr17B);
-        assert_ne!(
-            model_download_key(&s, DownloadTarget::Asr),
-            asr_key,
-            "换尺寸后仍是同一个 key，会把旧模型的下载状态算到新模型头上"
-        );
-    }
 
     #[test]
     fn download_state_tracks_progress_completion_and_dedupes_starts() {

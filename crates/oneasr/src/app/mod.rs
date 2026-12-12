@@ -27,7 +27,6 @@ pub mod worker;
 
 use confirm::{Confirm, ConfirmKind};
 pub(crate) use download::DownloadState;
-pub use download::DownloadTarget;
 use effects::{AppCommand, AppEffects};
 pub(crate) use history::{HistoryEvent, HistoryView};
 pub(crate) use hotwords::{HotwordState, hotword_group_is_default};

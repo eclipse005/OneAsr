@@ -20,11 +20,8 @@ pub(crate) enum UpdateState {
     Failed(oneasr_core::update::UpdateError),
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirTarget {
-    Asr,
-    Aligner,
     Output,
     Model(ModelId),
 }
@@ -32,8 +29,6 @@ pub enum DirTarget {
 impl DirTarget {
     pub fn label(self) -> &'static str {
         match self {
-            DirTarget::Asr => crate::i18n::t(L::S_ASR_DIR),
-            DirTarget::Aligner => crate::i18n::t(L::S_ALIGN_DIR),
             DirTarget::Model(id) => id.label(oneasr_core::i18n::ui_lang()),
             DirTarget::Output => crate::i18n::t(L::S_OUTPUT_DIR),
         }
@@ -42,12 +37,6 @@ impl DirTarget {
 
 pub(super) fn apply_dir_pick(settings: &mut Settings, target: DirTarget, path: PathBuf) {
     match target {
-        DirTarget::Asr => {
-            settings.set_asr_dir(path);
-        }
-        DirTarget::Aligner => {
-            settings.set_aligner_dir(path);
-        }
         DirTarget::Output => {
             settings.output_dir = path;
             settings.save_next_to_source = false;
@@ -605,12 +594,12 @@ mod tests {
         let large = ModelId::Qwen3Asr17B;
         s.select_asr_model(small);
         let small_dir = PathBuf::from("D:/models/asr-0.6b");
-        apply_dir_pick(&mut s, DirTarget::Asr, small_dir.clone());
+        apply_dir_pick(&mut s, DirTarget::Model(small), small_dir.clone());
         assert_eq!(s.dir_for(small), small_dir);
 
         s.select_asr_model(large);
         let large_dir = PathBuf::from("D:/models/asr-1.7b");
-        apply_dir_pick(&mut s, DirTarget::Asr, large_dir.clone());
+        apply_dir_pick(&mut s, DirTarget::Model(large), large_dir.clone());
         assert_eq!(s.dir_for(small), small_dir, "换尺寸后上一个尺寸的目录丢了");
         assert_eq!(s.dir_for(large), large_dir);
 
@@ -620,7 +609,7 @@ mod tests {
         let align = ModelId::QwenAlignUltra;
         s.select_aligner_model(align);
         let align_dir = PathBuf::from("D:/models/align");
-        apply_dir_pick(&mut s, DirTarget::Aligner, align_dir.clone());
+        apply_dir_pick(&mut s, DirTarget::Model(align), align_dir.clone());
         assert_eq!(s.dir_for(align), align_dir);
     }
 

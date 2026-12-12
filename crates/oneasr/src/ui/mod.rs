@@ -227,7 +227,7 @@ pub enum Screen {
 }
 
 impl Screen {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub const ALL: [Screen; 8] = [
         Screen::Queue,
         Screen::Transcript,

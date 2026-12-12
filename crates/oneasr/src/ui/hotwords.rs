@@ -8,7 +8,9 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::*;
 
-use crate::app::{DownloadTarget, OneAsrApp, hotword_group_is_default};
+use oneasr_core::ModelId;
+
+use crate::app::{OneAsrApp, hotword_group_is_default};
 use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
@@ -538,8 +540,8 @@ fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Any
         return None;
     }
     let ink = ink(cx);
-    let key = app.download_key(DownloadTarget::SenseVoice);
-    let busy = app.download_percent(&key);
+    let key = ModelId::SenseVoiceSmall.as_str();
+    let busy = app.download_percent(key);
 
     let mut bar = div()
         .id("hotword-model-banner")
@@ -581,7 +583,7 @@ fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Any
                     .icon(IconName::X)
                     .label(t(L::S_MODEL_CANCEL))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.cancel_download(DownloadTarget::SenseVoice, cx);
+                        this.cancel_download_id(ModelId::SenseVoiceSmall, cx);
                     })),
             );
     } else {
@@ -591,7 +593,7 @@ fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Any
                 .icon(IconName::Download)
                 .label(t(L::HW_MODEL_DOWNLOAD))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.download_model(DownloadTarget::SenseVoice, cx);
+                    this.download_model_id(ModelId::SenseVoiceSmall, cx);
                 })),
         );
     }
