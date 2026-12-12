@@ -1,5 +1,7 @@
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::rc::Rc;
 
 use gpui_kit::base::VirtualListScrollHandle;
 use gpui_kit::component::WindowExt as _;
@@ -36,6 +38,22 @@ pub(crate) struct HistoryState {
     checked: BTreeSet<String>,
     query: String,
     export: Option<HistoryExport>,
+    /// 每条条目的小写搜索面，与 entries 一一平行，条目增删时同步维护。
+    /// 原先 filtered() 每次对全部条目逐个 to_lowercase，页头渲染每帧都触发。
+    haystacks: Vec<String>,
+    /// entries 的修订号，只在条目增删时递增；filtered 缓存以 (query, revision) 为键。
+    revision: u64,
+    filtered_cache: RefCell<Option<(String, u64, Rc<Vec<usize>>)>>,
+}
+
+fn haystack_of(entry: &HistoryEntry) -> String {
+    format!(
+        "{}\n{}\n{}\n{}",
+        entry.name.to_lowercase(),
+        entry.source.to_string_lossy().to_lowercase(),
+        entry.day,
+        entry.created_at.to_lowercase(),
+    )
 }
 
 impl HistoryState {
@@ -44,11 +62,15 @@ impl HistoryState {
     }
 
     pub(crate) fn from_entries(entries: Vec<HistoryEntry>) -> Self {
+        let haystacks = entries.iter().map(haystack_of).collect();
         Self {
             entries,
             checked: BTreeSet::new(),
             query: String::new(),
             export: None,
+            haystacks,
+            revision: 0,
+            filtered_cache: RefCell::new(None),
         }
     }
 
@@ -78,21 +100,34 @@ impl HistoryState {
     }
 
     pub(crate) fn filtered(&self) -> Vec<&HistoryEntry> {
+        debug_assert_eq!(self.haystacks.len(), self.entries.len());
         let query = self.query.trim().to_lowercase();
-        self.entries
-            .iter()
-            .filter(|entry| {
-                query.is_empty()
-                    || entry.name.to_lowercase().contains(&query)
-                    || entry
-                        .source
-                        .to_string_lossy()
-                        .to_lowercase()
-                        .contains(&query)
-                    || entry.day.contains(&query)
-                    || entry.created_at.to_lowercase().contains(&query)
-            })
-            .collect()
+        let indices = {
+            let mut cache = self.filtered_cache.borrow_mut();
+            let hit = cache
+                .as_ref()
+                .filter(|(q, rev, _)| *q == query && *rev == self.revision)
+                .map(|(_, _, indices)| indices.clone());
+            match hit {
+                Some(indices) => indices,
+                None => {
+                    let indices: Vec<usize> = if query.is_empty() {
+                        (0..self.entries.len()).collect()
+                    } else {
+                        self.haystacks
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, haystack)| haystack.contains(&query))
+                            .map(|(ix, _)| ix)
+                            .collect()
+                    };
+                    let indices = Rc::new(indices);
+                    *cache = Some((query, self.revision, indices.clone()));
+                    indices
+                }
+            }
+        };
+        indices.iter().map(|&ix| &self.entries[ix]).collect()
     }
 
     pub(crate) fn toggle_checked(&mut self, id: &str, on: bool) {
@@ -158,6 +193,8 @@ impl HistoryState {
             }
         }
         self.entries = kept;
+        self.haystacks = self.entries.iter().map(haystack_of).collect();
+        self.revision += 1;
         self.checked.remove(id);
         AppEffects::notice(Notice::info(crate::i18n::history_deleted(removed)))
     }
@@ -197,6 +234,8 @@ impl HistoryState {
             }
         }
         self.entries = kept;
+        self.haystacks = self.entries.iter().map(haystack_of).collect();
+        self.revision += 1;
         self.checked.clear();
         AppEffects::notice(Notice::info(crate::i18n::history_deleted(removed)))
     }
@@ -291,7 +330,10 @@ impl HistoryState {
     }
 
     pub(crate) fn push_entry(&mut self, entry: HistoryEntry) {
+        let haystack = haystack_of(&entry);
         self.entries.insert(0, entry);
+        self.haystacks.insert(0, haystack);
+        self.revision += 1;
     }
 }
 
@@ -791,6 +833,36 @@ mod tests {
         st.toggle_all_filtered(true);
         assert_eq!(st.checked().len(), 1);
         assert!(st.checked().contains("1"));
+    }
+
+    #[test]
+    fn filtered_cache_tracks_query_and_entry_changes() {
+        let mut st = HistoryState::from_entries(vec![
+            entry("1", "会议一", &["srt"]),
+            entry("2", "访谈二", &["txt"]),
+        ]);
+        st.set_query("会议".into());
+        assert_eq!(st.filtered()[0].id, "1");
+        // 同 query 二次取用结果必须不变。
+        assert_eq!(st.filtered()[0].id, "1");
+
+        // query 变更必须绕过任何缓存。
+        st.set_query("访谈".into());
+        assert_eq!(st.filtered()[0].id, "2");
+
+        // 大小写不敏感：路径里的 /media/ 对大写 query 也要命中。
+        st.set_query("MEDIA".into());
+        assert_eq!(st.filtered().len(), 2);
+
+        // 新增条目后当前 query 的结果必须跟着变（缓存失效点）。
+        st.set_query("新会议".into());
+        assert!(st.filtered().is_empty());
+        st.push_entry(entry("3", "新会议三", &["srt"]));
+        assert_eq!(st.filtered().len(), 1);
+        assert_eq!(st.filtered()[0].id, "3");
+
+        st.clear_query();
+        assert_eq!(st.filtered().len(), 3);
     }
 
     #[test]
