@@ -431,6 +431,12 @@ fn detail_panel(
         ))
 }
 
+/// 详情入场动画的身份：跟任务稳定 ID 走，不跟队列位置走——删掉前面的任务
+/// 只改变序号显示，不该让同一任务的动画被当成新元素重播。
+fn detail_enter_id(panel_id: &str, task_id: &str) -> ElementId {
+    ElementId::Name(format!("{panel_id}-in-{task_id}").into())
+}
+
 fn detail_body(
     app: &OneAsrApp,
     ink: &Ink,
@@ -654,7 +660,7 @@ fn detail_body(
         panel = panel.child(bar);
     }
 
-    // 任务切换交叉淡入：动画 id 带任务序号，换任务重播、同一任务重渲染续播。
+    // 任务切换交叉淡入：动画 id 带任务稳定 ID，换任务重播、同一任务重渲染续播（删前面的任务不重播）。
     panel
         .child(
             div()
@@ -671,7 +677,7 @@ fn detail_body(
                 .child(row_actions(task, cx)),
         )
         .with_animation(
-            ElementId::Name(format!("{id}-in-{task_ix}").into()),
+            detail_enter_id(id, &task.id),
             motion::enter(motion::DUR_POPOVER),
             |this, p| this.opacity(p).top(px((1.0 - p) * 6.0)),
         )
@@ -1916,7 +1922,25 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 #[cfg(test)]
 mod tests {
 
-    use super::{QueuePrimary, queue_primary, row_highlight, timing_for_row};
+    use super::{QueuePrimary, detail_enter_id, queue_primary, row_highlight, timing_for_row};
+    use gpui_kit::ElementId;
+
+    #[test]
+    fn detail_enter_id_keys_on_task_identity_not_position() {
+        // 动画身份跟任务走：删掉前面的任务后同一任务的入场动画不该被当成新元素重播。
+        assert_eq!(
+            detail_enter_id("queue-detail", "t838"),
+            ElementId::Name("queue-detail-in-t838".into())
+        );
+        assert_ne!(
+            detail_enter_id("queue-detail", "t838"),
+            detail_enter_id("queue-detail", "t839")
+        );
+        assert_ne!(
+            detail_enter_id("queue-detail", "t838"),
+            detail_enter_id("queue-detail-strip-body", "t838")
+        );
+    }
     use crate::app::task::TaskStatus;
     use crate::design::motion;
     use std::time::Instant;
