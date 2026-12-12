@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::*;
@@ -189,11 +191,36 @@ pub(crate) struct QueueState {
     pub(super) selected: Option<String>,
     pub(super) undo: Option<UndoState>,
     clear_confirm: Option<Instant>,
+    /// 虚拟列表行高缓存，以任务数为键：渲染每帧调用、行高恒定，没必要每帧
+    /// 重建上千项的 Vec 再让列表内部逐项比较。
+    item_sizes_cache: RefCell<Option<(usize, Rc<Vec<Size<Pixels>>>)>>,
 }
 
 impl QueueState {
     pub(crate) fn tasks(&self) -> &[Task] {
         &self.tasks
+    }
+
+    /// 虚拟列表行高表：以任务数为键缓存（行高是编译期常量 ROW_2）。
+    pub(crate) fn item_sizes(&self) -> Rc<Vec<Size<Pixels>>> {
+        let len = self.tasks.len();
+        let mut cache = self.item_sizes_cache.borrow_mut();
+        let hit = cache
+            .as_ref()
+            .filter(|(n, _)| *n == len)
+            .map(|(_, sizes)| sizes.clone());
+        match hit {
+            Some(sizes) => sizes,
+            None => {
+                let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+                    (0..len)
+                        .map(|_| size(px(0.0), px(crate::design::tokens::size::ROW_2)))
+                        .collect(),
+                );
+                *cache = Some((len, sizes.clone()));
+                sizes
+            }
+        }
     }
 
     pub(crate) fn selected_id(&self) -> Option<&str> {
@@ -719,6 +746,10 @@ impl OneAsrApp {
         self.queue.tasks()
     }
 
+    pub(crate) fn queue_item_sizes(&self) -> Rc<Vec<Size<Pixels>>> {
+        self.queue.item_sizes()
+    }
+
     pub(crate) fn selected_id(&self) -> Option<&str> {
         self.queue.selected_id()
     }
@@ -915,6 +946,24 @@ mod tests {
         let mut task = Task::from_path(PathBuf::from(name), "zh");
         task.id = name.to_owned();
         task
+    }
+
+    #[test]
+    fn queue_item_sizes_cache_reuses_until_len_changes() {
+        let mut q = QueueState::default();
+        q.tasks = vec![task("a.wav"), task("b.wav")];
+        let first = q.item_sizes();
+        assert_eq!(first.len(), 2);
+        assert!(first.iter().all(|s| f32::from(s.height) == 56.0));
+        let again = q.item_sizes();
+        assert!(
+            std::rc::Rc::ptr_eq(&first, &again),
+            "len 未变时必须复用同一 Rc"
+        );
+        q.tasks.push(task("c.wav"));
+        let grown = q.item_sizes();
+        assert_eq!(grown.len(), 3, "len 变化后必须按新长度重建");
+        assert!(!std::rc::Rc::ptr_eq(&first, &grown));
     }
 
     #[test]

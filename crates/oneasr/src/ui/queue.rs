@@ -37,11 +37,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         return empty_state(app, &ink, cx, width);
     }
 
-    let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
-        (0..app.tasks().len())
-            .map(|_| size(px(0.0), px(size::ROW_2)))
-            .collect(),
-    );
+    // 行高表由队列状态按任务数缓存：渲染只借 Rc，不再每帧重建上千项。
+    let item_sizes = app.queue_item_sizes();
     let selected_start = app
         .selected_task()
         .map(|task| StartAction::resolve(app, task));
