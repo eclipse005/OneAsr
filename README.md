@@ -19,6 +19,7 @@
 </p>
 
 <p>
+  <a href="https://oneasr.pages.dev"><strong>Website</strong></a> ·
   <a href="#download">Download</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#screenshots">Screenshots</a> ·
