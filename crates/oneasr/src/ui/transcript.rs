@@ -491,10 +491,13 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let guide_x = app
         .transcript_guide()
         .unwrap_or_else(|| guide_offset(budget.display_chars as f32, budget.char_based));
-    let lines: Rc<Vec<String>> = Rc::new(staged.text().lines().map(ToOwned::to_owned).collect());
-    let over_budget_count = lines
+    // 派生行与行指标由 StagedTranscript 缓存（set_text 时重建）：这里只借 Rc，
+    // 不再逐帧克隆全部行字符串、也不再对全部行重扫字符数。
+    let lines = staged.lines().clone();
+    let metrics = staged.line_metrics().clone();
+    let over_budget_count = metrics
         .iter()
-        .filter(|line| line_exceeds_budget(line, budget))
+        .filter(|&&(chars, words)| line_exceeds_budget_count(chars, words, budget))
         .count();
     let body_width = window
         .use_keyed_state(
@@ -508,9 +511,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let drag = app.is_dragging_guide();
     let readout = (drag || app.is_hovering_guide()).then(|| {
         let units = (guide_x / guide_unit(budget.char_based)).round().max(0.0) as usize;
-        let over = lines
+        let over = metrics
             .iter()
-            .filter(|line| line_units(line, budget.char_based) > units)
+            .filter(|&&(chars, words)| line_units_count(chars, words, budget.char_based) > units)
             .count();
         i18n::guide_readout(units, over, budget.char_based, oneasr_core::i18n::ui_lang())
     });
@@ -521,14 +524,14 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .filter(|(id, _, _)| id == &task.id)
         .map(|(_, at, _)| *at);
     let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
-        lines
+        metrics
             .iter()
             .enumerate()
-            .map(|(ix, line)| {
+            .map(|(ix, &(chars, _))| {
                 size(
                     px(0.0),
-                    px(transcript_row_height(
-                        line,
+                    px(row_height_for(
+                        chars,
                         budget.char_based,
                         body_w,
                         edit_ix == Some(ix),
@@ -539,6 +542,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     );
     let task_id = task.id.clone();
     let body_width_for_rows = body_width.clone();
+    let metrics_for_rows = metrics.clone();
     let list = v_virtual_list(
         cx.entity(),
         "transcript-lines",
@@ -547,7 +551,12 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             let mut rows = Vec::with_capacity(range.len());
             for ix in range {
                 if let Some(line) = lines.get(ix) {
-                    let over_budget = line_exceeds_budget(line, budget);
+                    let (chars, over_budget) = match metrics_for_rows.get(ix) {
+                        Some(&(chars, words)) => {
+                            (chars, line_exceeds_budget_count(chars, words, budget))
+                        }
+                        None => (line.chars().count(), line_exceeds_budget(line, budget)),
+                    };
                     rows.push(
                         line_row(
                             app,
@@ -555,8 +564,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             ix,
                             line,
                             LineRowStyle {
-                                height: transcript_row_height(
-                                    line,
+                                height: row_height_for(
+                                    chars,
                                     budget.char_based,
                                     body_width_for_rows.get(),
                                     app.transcript_edit
@@ -958,14 +967,31 @@ fn line_units(line: &str, char_based: bool) -> usize {
     }
 }
 
+/// 计数版：字符数/词数由 StagedTranscript 预计算，渲染热路径走这里不重扫文本。
+fn line_units_count(chars: usize, words: usize, char_based: bool) -> usize {
+    if char_based { chars } else { words }
+}
+
+fn line_exceeds_budget_count(
+    chars: usize,
+    words: usize,
+    budget: oneasr_core::sentence_boundary::SubtitleLineBudget,
+) -> bool {
+    line_units_count(chars, words, budget.char_based) > budget.limit as usize
+}
+
 /// 一行文稿在给定正文宽度下折成几行视觉行。字符宽按 guide 的同一模型
 /// （char_based 每字一 em，西文每字半 em），只用来估行高，不参与排版本身。
 pub(crate) fn wrapped_visual_lines(line: &str, char_based: bool, text_w: f32) -> usize {
+    wrapped_visual_lines_count(line.chars().count(), char_based, text_w)
+}
+
+fn wrapped_visual_lines_count(chars: usize, char_based: bool, text_w: f32) -> usize {
     if text_w <= 0.0 {
         return 1;
     }
     let char_w = if char_based { fs::BODY } else { fs::BODY * 0.5 };
-    let est = line.chars().count() as f32 * char_w;
+    let est = chars as f32 * char_w;
     ((est / text_w).ceil() as usize).max(1)
 }
 
@@ -977,6 +1003,10 @@ pub(crate) fn transcript_row_height(
     body_width: f32,
     editing: bool,
 ) -> f32 {
+    row_height_for(line.chars().count(), char_based, body_width, editing)
+}
+
+fn row_height_for(chars: usize, char_based: bool, body_width: f32, editing: bool) -> f32 {
     if editing || body_width <= 0.0 {
         return TRANSCRIPT_ROW_H;
     }
@@ -984,7 +1014,7 @@ pub(crate) fn transcript_row_height(
     // 列间距、字数列 56 与右内边距，余下的才是文本列宽。
     let text_w =
         body_width - TEXT_COLUMN_LEFT - space::S4 - 56.0 - (size::SCROLLBAR_GUTTER + space::S1);
-    let lines = wrapped_visual_lines(line, char_based, text_w);
+    let lines = wrapped_visual_lines_count(chars, char_based, text_w);
     TRANSCRIPT_ROW_H + (lines - 1) as f32 * (fs::BODY * 1.6)
 }
 
@@ -1305,6 +1335,31 @@ mod tests {
             "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen",
             en
         ));
+    }
+
+    #[test]
+    fn row_height_for_matches_scanning_version() {
+        use super::{line_exceeds_budget_count, row_height_for, transcript_row_height};
+        let long = "字".repeat(120);
+        for line in ["短", long.as_str(), "one two three four five six seven"] {
+            let chars = line.chars().count();
+            let words = line.split_whitespace().count();
+            for char_based in [true, false] {
+                assert_eq!(
+                    row_height_for(chars, char_based, 480.0, false),
+                    transcript_row_height(line, char_based, 480.0, false)
+                );
+            }
+            let zh = oneasr_core::sentence_boundary::subtitle_line_budget("standard", "zh");
+            assert_eq!(
+                line_exceeds_budget_count(chars, words, zh),
+                super::line_exceeds_budget(line, zh)
+            );
+        }
+        assert_eq!(
+            row_height_for(999, true, 480.0, true),
+            transcript_row_height("x", true, 480.0, true)
+        );
     }
 
     #[test]

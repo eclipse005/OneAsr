@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -154,6 +155,17 @@ pub(crate) fn realtime_factor_label(
     })
 }
 
+/// 正文的派生行与行指标（每行字符数/词数）：渲染逐帧要读，原来每次都
+/// 克隆全部行字符串再逐行数数。只在 set_text 一处重建，其余地方借读。
+fn derive_lines(text: &str) -> (Rc<Vec<String>>, Rc<Vec<(usize, usize)>>) {
+    let lines: Vec<String> = text.lines().map(ToOwned::to_owned).collect();
+    let metrics = lines
+        .iter()
+        .map(|line| (line.chars().count(), line.split_whitespace().count()))
+        .collect();
+    (Rc::new(lines), Rc::new(metrics))
+}
+
 #[derive(Debug, Clone)]
 pub struct StagedTranscript {
     text: String,
@@ -165,6 +177,10 @@ pub struct StagedTranscript {
     original: String,
 
     saved_text: String,
+
+    cached_lines: Rc<Vec<String>>,
+
+    cached_metrics: Rc<Vec<(usize, usize)>>,
 }
 
 impl StagedTranscript {
@@ -172,17 +188,31 @@ impl StagedTranscript {
         let text = t.text.clone();
         let stats = oneasr_core::transcript::text_stats(&text);
         let original = t.original.clone();
+        let (cached_lines, cached_metrics) = derive_lines(&text);
         Self {
             text: text.clone(),
             stats,
             path,
             original,
             saved_text: text,
+            cached_lines,
+            cached_metrics,
         }
     }
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// 派生行（与 text 同步，set_text 时重建）。渲染借 Rc 克隆即可。
+    pub fn lines(&self) -> &Rc<Vec<String>> {
+        &self.cached_lines
+    }
+
+    /// 每行 (字符数, 词数)，与 lines() 平行同序。行高/超预算计数读这里，
+    /// 不再对全部行重扫文本。
+    pub fn line_metrics(&self) -> &Rc<Vec<(usize, usize)>> {
+        &self.cached_metrics
     }
 
     pub fn dirty(&self) -> bool {
@@ -191,6 +221,9 @@ impl StagedTranscript {
 
     pub fn set_text(&mut self, text: String) {
         self.stats = oneasr_core::transcript::text_stats(&text);
+        let (cached_lines, cached_metrics) = derive_lines(&text);
+        self.cached_lines = cached_lines;
+        self.cached_metrics = cached_metrics;
         self.text = text;
     }
 
@@ -512,6 +545,9 @@ mod tests {
         assert!(staged.dirty(), "改了正文却没标记未保存");
         assert!(staged.char_count() > before, "字数缓存没重算");
         assert!(staged.text().contains("第二句改长了很多"));
+        // 派生行与行指标必须与正文同步：渲染直接读缓存，不再逐帧重扫/克隆。
+        assert_eq!(staged.lines().as_slice(), ["第一句", "第二句改长了很多"]);
+        assert_eq!(staged.line_metrics().as_slice(), [(3, 1), (8, 1)]);
     }
 
     #[test]
