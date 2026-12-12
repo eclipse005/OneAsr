@@ -87,6 +87,11 @@ impl DownloadState {
         let Some(pct) = self.active.get_mut(key) else {
             return AppEffects::default();
         };
+        if *pct == percent {
+            // 同一整数百分比已通知过：core 按 0.35s 节流后长文件里同 percent
+            // 仍会连发，再发 notice 只会白触发一次全窗重渲染。
+            return AppEffects::default();
+        }
         *pct = percent;
         AppEffects::notice(Notice::live("download", message))
     }
@@ -318,8 +323,18 @@ mod tests {
         let fx_dup = dl.start(id, PathBuf::from("models"));
         assert!(fx_dup.commands.is_empty(), "同模型下载中不能重复发起");
 
-        dl.on_progress(key, 42, "42%".into());
+        let fx42 = dl.on_progress(key, 42, "42%".into());
         assert_eq!(dl.percent(key), Some(42));
+        assert!(fx42.notice.is_some() && fx42.notify, "percent 变化要通知");
+
+        let fx_same = dl.on_progress(key, 42, "42%".into());
+        assert!(
+            fx_same.notice.is_none() && !fx_same.notify,
+            "同 percent 重复回调不能再触发全窗重渲染"
+        );
+
+        let fx43 = dl.on_progress(key, 43, "43%".into());
+        assert!(fx43.notice.is_some(), "percent 再变要恢复通知");
 
         let fx_done = dl.on_done(key, false, true, "cancelled".into());
         assert!(!dl.is_active(key));
