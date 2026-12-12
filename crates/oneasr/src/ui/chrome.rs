@@ -878,6 +878,232 @@ fn engine_state_display(state: EngineRowState, ink: &Ink) -> (String, Hsla) {
     }
 }
 
+const ENGINE_ROLE: &str = "asr";
+
+fn engine_asr_chip_state(
+    ready: bool,
+    reason: Option<&str>,
+    held: bool,
+    lang: oneasr_core::i18n::UiLang,
+    ink: &Ink,
+) -> (Hsla, Option<(String, Hsla)>) {
+    if ready {
+        (if held { ink.accent } else { ink.success }, None)
+    } else {
+        let short = crate::i18n::engine_reason_in(lang, reason.unwrap_or("")).to_owned();
+        (ink.warn, Some((short, ink.warn)))
+    }
+}
+
+fn engine_timing_chip_state(
+    timing: oneasr_core::settings::AsrTiming,
+    asr_ready: bool,
+    align_ready: bool,
+    align_skipped: Option<&str>,
+    align_label: &str,
+    ink: &Ink,
+) -> (Hsla, String, Hsla) {
+    if let Some(skipped) = align_skipped {
+        (ink.faint, skipped.to_owned(), ink.faint)
+    } else if matches!(timing, oneasr_core::settings::AsrTiming::Builtin) {
+        (
+            if asr_ready { ink.success } else { ink.warn },
+            t(L::MODELS_BADGE_NATIVE_TIMING).to_owned(),
+            if asr_ready { ink.fg } else { ink.warn },
+        )
+    } else {
+        (
+            if align_ready { ink.success } else { ink.warn },
+            align_label.to_owned(),
+            if align_ready { ink.fg } else { ink.warn },
+        )
+    }
+}
+
+struct EngineTriggerSpec {
+    asr_dot: Hsla,
+    asr_tail: Option<(String, Hsla)>,
+    asr_label: String,
+    timing_dot: Hsla,
+    timing_text: String,
+    timing_fg: Hsla,
+    resident_badge: bool,
+    compact: bool,
+}
+
+fn engine_trigger(
+    spec: EngineTriggerSpec,
+    trigger_id: ElementId,
+    pulse_id: ElementId,
+    hint: String,
+    ink: &Ink,
+) -> impl gpui_kit::component::Selectable + IntoElement + 'static {
+    let ink = *ink;
+    btn::ghost(trigger_id)
+        .xsmall()
+        .compact()
+        .h(px(size::CONTROL_ROW))
+        .rounded(px(radius::CONTROL))
+        .accessibility_label(hint.clone())
+        .tooltip(hint)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .with_animation(pulse_id, motion::enter(motion::DUR_MICRO), |this, p| {
+                    this.opacity(0.62 + 0.38 * p)
+                })
+                .child(div().size(px(6.0)).rounded_full().bg(spec.asr_dot))
+                .when(!spec.compact, |this| {
+                    this.child(
+                        div()
+                            .text_size(px(fs::META))
+                            .text_color(ink.faint)
+                            .child(t(L::ENGINE_ASR)),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .font_weight(FontWeight(500.0))
+                        .text_color(ink.fg)
+                        .child(spec.asr_label),
+                )
+                .when_some(spec.asr_tail, |this, (text, fg)| {
+                    this.child(div().text_size(px(fs::META)).text_color(fg).child(text))
+                })
+                .when(!spec.compact, |this| {
+                    this.child(div().w(px(1.0)).h(px(12.0)).bg(ink.border))
+                })
+                .child(div().size(px(6.0)).rounded_full().bg(spec.timing_dot))
+                .when(!spec.compact, |this| {
+                    this.child(
+                        div()
+                            .text_size(px(fs::META))
+                            .text_color(ink.faint)
+                            .child(t(L::MODELS_NATIVE_TS)),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .font_weight(FontWeight(500.0))
+                        .text_color(spec.timing_fg)
+                        .child(spec.timing_text),
+                )
+                .when(spec.resident_badge, |this| {
+                    this.child(
+                        div()
+                            .px(px(space::S2))
+                            .py(px(1.0))
+                            .rounded(px(radius::PILL))
+                            .bg(ink.accent_soft)
+                            .text_size(px(fs::META))
+                            .text_color(ink.accent)
+                            .child(t(L::ENGINE_RESIDENT_BADGE)),
+                    )
+                })
+                .child(
+                    Icon::new(IconName::ChevronsUpDown)
+                        .size(px(11.0))
+                        .text_color(ink.faint),
+                ),
+        )
+}
+
+fn engine_panel_section(title: &str, ink: &Ink) -> impl IntoElement {
+    div()
+        .px(px(6.0))
+        .py(px(3.0))
+        .text_size(px(fs::META))
+        .text_color(ink.faint)
+        .child(title.to_owned())
+}
+
+fn engine_timing_strip(
+    options: &[EngineTimingOption],
+    labels: &[&'static str],
+    handlers: &[EngineMenuHandler],
+    ink: &Ink,
+) -> impl IntoElement {
+    let ink = *ink;
+    div()
+        .flex()
+        .gap(px(1.0))
+        .p(px(2.0))
+        .rounded(px(radius::CONTROL))
+        .border_1()
+        .border_color(ink.border)
+        .bg(ink.raised)
+        .children(options.iter().enumerate().map(|(ix, option)| {
+            let handler = handlers[ix].clone();
+            let (_, dot_fg) = engine_state_display(option.state, &ink);
+            div()
+                .id(ElementId::Name(format!("engine-timing-{ix}").into()))
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .h(px(26.0))
+                .px(px(space::S2))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.0))
+                .rounded(px(radius::CONTROL - 2.0))
+                .cursor_pointer()
+                .when(option.selected, |this| {
+                    this.bg(ink.surface)
+                        .border_1()
+                        .border_color(ink.border)
+                        .text_color(ink.fg)
+                })
+                .when(!option.selected, |this| {
+                    this.text_color(ink.muted)
+                        .hover(|style| style.bg(ink.hover))
+                })
+                .text_size(px(fs::META))
+                .font_weight(FontWeight(if option.selected { 600.0 } else { 400.0 }))
+                .on_click(move |e, w, cx| (*handler)(e, w, cx))
+                .child(div().size(px(6.0)).rounded_full().bg(dot_fg))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(labels[ix]),
+                )
+        }))
+}
+
+fn engine_open_models_row(handler: &EngineMenuHandler, ink: &Ink) -> impl IntoElement {
+    let handler = handler.clone();
+    div()
+        .id(ElementId::Name(
+            format!("engine-open-models-{ENGINE_ROLE}").into(),
+        ))
+        .test_support()
+        .h(px(26.0))
+        .px(px(6.0))
+        .rounded(px(radius::CONTROL))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(6.0))
+        .text_size(px(fs::META))
+        .text_color(ink.muted)
+        .cursor_pointer()
+        .hover(|style| style.bg(ink.accent_soft).text_color(ink.fg))
+        .on_click(move |e, w, cx| (*handler)(e, w, cx))
+        .child(t(L::ENGINE_OPEN_MODELS))
+        .child(
+            Icon::new(IconName::ArrowUpRight)
+                .size(px(12.0))
+                .text_color(ink.faint),
+        )
+}
+
 /// 左下角全局模型切换：一个芯片（转写＋时间轴两段状态）、一个浮层
 /// （模型全列区＋时间轴来源区），选完不关——两处要连着设。
 /// 未下载模型照样可选（行内徽章如实标出），下载动作仍只在模型页。
@@ -903,32 +1129,22 @@ fn engine_chip(
     let timing_options = engine_timing_options(app);
     let timing_labels = crate::ui::models::timing_choices(lang, current_base).0;
 
-    let (dot, tail) = if asr_status.ready {
-        (if held { ink.accent } else { ink.success }, None)
-    } else {
-        let reason = asr_status.reason.as_deref().unwrap_or("");
-        let short = crate::i18n::engine_reason_in(lang, reason).to_owned();
-        (ink.warn, Some((short, ink.warn)))
-    };
+    let (dot, tail) = engine_asr_chip_state(
+        asr_status.ready,
+        asr_status.reason.as_deref(),
+        held,
+        lang,
+        ink,
+    );
     let timing = settings.asr_timing_of(current);
-    let (timing_dot, timing_text, timing_fg) =
-        if let Some(skipped) = align_status.skipped.as_deref() {
-            (ink.faint, skipped.to_owned(), ink.faint)
-        } else if matches!(timing, oneasr_core::settings::AsrTiming::Builtin) {
-            let ready = asr_status.ready;
-            (
-                if ready { ink.success } else { ink.warn },
-                t(L::MODELS_BADGE_NATIVE_TIMING).to_owned(),
-                if ready { ink.fg } else { ink.warn },
-            )
-        } else {
-            let ready = align_status.ready;
-            (
-                if ready { ink.success } else { ink.warn },
-                align_status.label.clone(),
-                if ready { ink.fg } else { ink.warn },
-            )
-        };
+    let (timing_dot, timing_text, timing_fg) = engine_timing_chip_state(
+        timing,
+        asr_status.ready,
+        align_status.ready,
+        align_status.skipped.as_deref(),
+        &align_status.label,
+        ink,
+    );
 
     // 选完不关浮层：模型与时间轴要连着设，关了要重开一遍。
     let select_handlers: Vec<EngineMenuHandler> = rows
@@ -1003,81 +1219,23 @@ fn engine_chip(
         }
     };
     let pulse_id = ElementId::Name(format!("engine-pulse-{ROLE}-{}", current.as_str()).into());
-    let trigger_ink = *ink;
 
-    let trigger = btn::ghost(trigger_id)
-        .xsmall()
-        .compact()
-        .h(px(size::CONTROL_ROW))
-        .rounded(px(radius::CONTROL))
-        .accessibility_label(hint.clone())
-        .tooltip(hint)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .with_animation(pulse_id, motion::enter(motion::DUR_MICRO), |this, p| {
-                    this.opacity(0.62 + 0.38 * p)
-                })
-                .child(div().size(px(6.0)).rounded_full().bg(dot))
-                .when(!compact, |this| {
-                    this.child(
-                        div()
-                            .text_size(px(fs::META))
-                            .text_color(trigger_ink.faint)
-                            .child(t(L::ENGINE_ASR)),
-                    )
-                })
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .font_weight(FontWeight(500.0))
-                        .text_color(trigger_ink.fg)
-                        .child(asr_status.label.clone()),
-                )
-                .when_some(tail, |this, (text, fg)| {
-                    this.child(div().text_size(px(fs::META)).text_color(fg).child(text))
-                })
-                .when(!compact, |this| {
-                    this.child(div().w(px(1.0)).h(px(12.0)).bg(trigger_ink.border))
-                })
-                .child(div().size(px(6.0)).rounded_full().bg(timing_dot))
-                .when(!compact, |this| {
-                    this.child(
-                        div()
-                            .text_size(px(fs::META))
-                            .text_color(trigger_ink.faint)
-                            .child(t(L::MODELS_NATIVE_TS)),
-                    )
-                })
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .font_weight(FontWeight(500.0))
-                        .text_color(timing_fg)
-                        .child(timing_text),
-                )
-                .when(held && asr_status.ready, |this| {
-                    // 常驻用文字徽章：11px 图钉在状态栏高度上看不清是个什么，
-                    // 「常驻」二字一眼可读，样式与其它状态 pill 一致。
-                    this.child(
-                        div()
-                            .px(px(space::S2))
-                            .py(px(1.0))
-                            .rounded(px(radius::PILL))
-                            .bg(trigger_ink.accent_soft)
-                            .text_size(px(fs::META))
-                            .text_color(trigger_ink.accent)
-                            .child(t(L::ENGINE_RESIDENT_BADGE)),
-                    )
-                })
-                .child(
-                    Icon::new(IconName::ChevronsUpDown)
-                        .size(px(11.0))
-                        .text_color(trigger_ink.faint),
-                ),
-        );
+    let trigger = engine_trigger(
+        EngineTriggerSpec {
+            asr_dot: dot,
+            asr_tail: tail,
+            asr_label: asr_status.label.clone(),
+            timing_dot,
+            timing_text,
+            timing_fg,
+            resident_badge: held && asr_status.ready,
+            compact,
+        },
+        trigger_id,
+        pulse_id,
+        hint,
+        ink,
+    );
 
     let panel_ink = *ink;
     let open_models_row = open_models.clone();
@@ -1158,67 +1316,13 @@ fn engine_chip(
                         .my(px(4.0))
                         .bg(panel_ink.border),
                 )
-                .child(
-                    div()
-                        .px(px(6.0))
-                        .py(px(3.0))
-                        .text_size(px(fs::META))
-                        .text_color(panel_ink.faint)
-                        .child(t(L::MODELS_NATIVE_TS)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(1.0))
-                        .p(px(2.0))
-                        .rounded(px(radius::CONTROL))
-                        .border_1()
-                        .border_color(panel_ink.border)
-                        .bg(panel_ink.raised)
-                        .children(panel_timing.iter().enumerate().map(|(ix, option)| {
-                            let handler = panel_timing_handlers[ix].clone();
-                            let (_, dot_fg) = engine_state_display(option.state, &panel_ink);
-                            div()
-                                .id(ElementId::Name(format!("engine-timing-{ix}").into()))
-                                .test_support()
-                                .flex_1()
-                                .min_w_0()
-                                .h(px(26.0))
-                                .px(px(space::S2))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(6.0))
-                                .rounded(px(radius::CONTROL - 2.0))
-                                .cursor_pointer()
-                                .when(option.selected, |this| {
-                                    this.bg(panel_ink.surface)
-                                        .border_1()
-                                        .border_color(panel_ink.border)
-                                        .text_color(panel_ink.fg)
-                                })
-                                .when(!option.selected, |this| {
-                                    this.text_color(panel_ink.muted)
-                                        .hover(|style| style.bg(panel_ink.hover))
-                                })
-                                .text_size(px(fs::META))
-                                .font_weight(FontWeight(if option.selected {
-                                    600.0
-                                } else {
-                                    400.0
-                                }))
-                                .on_click(move |e, w, cx| (*handler)(e, w, cx))
-                                .child(div().size(px(6.0)).rounded_full().bg(dot_fg))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .whitespace_nowrap()
-                                        .child(panel_timing_labels[ix]),
-                                )
-                        })),
-                )
+                .child(engine_panel_section(t(L::MODELS_NATIVE_TS), &panel_ink))
+                .child(engine_timing_strip(
+                    &panel_timing,
+                    &panel_timing_labels,
+                    &panel_timing_handlers,
+                    &panel_ink,
+                ))
                 .child(
                     div()
                         .h(px(1.0))
@@ -1226,32 +1330,7 @@ fn engine_chip(
                         .my(px(4.0))
                         .bg(panel_ink.border),
                 )
-                .child(
-                    div()
-                        .id(ElementId::Name(format!("engine-open-models-{ROLE}").into()))
-                        .test_support()
-                        .h(px(26.0))
-                        .px(px(6.0))
-                        .rounded(px(radius::CONTROL))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.0))
-                        .text_size(px(fs::META))
-                        .text_color(panel_ink.muted)
-                        .cursor_pointer()
-                        .hover(|style| style.bg(panel_ink.accent_soft).text_color(panel_ink.fg))
-                        .on_click({
-                            let open = open_models_row.clone();
-                            move |e, w, cx| (*open)(e, w, cx)
-                        })
-                        .child(t(L::ENGINE_OPEN_MODELS))
-                        .child(
-                            Icon::new(IconName::ArrowUpRight)
-                                .size(px(12.0))
-                                .text_color(panel_ink.faint),
-                        ),
-                )
+                .child(engine_open_models_row(&open_models_row, &panel_ink))
                 // 入场弹簧（挂链尾：with_animation 会包掉后续样式方法）。
                 // 向上展开的浮层从触发器下方 10px 处滑入到位；官方外观
                 // 动画在受控 open 下看不见（挂载即终点帧），靠这层补。
