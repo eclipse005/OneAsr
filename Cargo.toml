@@ -45,3 +45,5 @@ ttf-parser = { opt-level = 3 }
 # Force windows 0.62 so gpu-allocator matches wgpu-hal 30 DX12 types (sysinfo
 # 0.31 via optional zed-scap would otherwise unify gpu-allocator onto 0.57).
 gpu-allocator = { path = "vendor/gpu-allocator" }
+# 让 tokenizers 的 C++ 依赖跟随目标的 CRT 选择，见 vendor/esaxx-rs/PATCHES.md。
+esaxx-rs = { path = "vendor/esaxx-rs" }
