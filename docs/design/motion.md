@@ -131,6 +131,7 @@ if presence.is_exiting(now) { window.request_animation_frame(); }
 - 队列从空态切到有任务：整块内容换了一个挂载点，按 `DUR_MICRO` 淡入一次；空态分支不挂动画。行内的进度条读 `app.displayed_fraction(cx)`（`Tween` 平滑后的比例），与详情面板、状态栏同一条数据，不再自己取原始进度。
 - 文稿参考线：**悬停**与拖动都显示读数（悬停同样走 `motion::enter(DUR_MICRO)` 的淡入），读数是绝对定位在表头带里的一枚标签——它在行 1 之上，永远不会盖住第一行正文。抓取柄、线宽、行框描边都是静态的，只有颜色随悬停 / 拖动切换：状态不改几何（`docs/lessons.md` §1）。
 - 热词飞行（`ui/motion/fly.rs`）：新词牌从输入框逐个（间隔 `STAGGER_FLY`，整批窗口不超过 `STAGGER_FLY_BUDGET`）弹簧飞进词流里各自的位置。飞行有一口统一的墙钟：ghost 的位置（`fly_progress` 终点归一化为精确 1.0）、真实词牌的隐身窗（渲染期 `chip_hidden`：飞行中、排队中、以及刚出现未被量测登记的新词牌都隐身）与落位交接用同一个 `started + DUR_FLY` 判定，同一帧交接不跳格；更早的做法是 ghost 自带 `with_animation` 时钟 + 落位首帧先亮一帧的「闪一下」，不要回退。ghost 内层与真实词牌同形（含删除钮图标，只不挂事件），全程不透明，从输入框原地出发。
+- 外部文件拖入遮罩（`ui/mod.rs` 的 `drop_overlay`）：根部一层绝对定位暗幕（`accent_soft` 半透明）＋居中 pill（下载图标＋「松开以添加文件」）。入场走 `spring_pop_animation()`（上移 8px＋淡入），退场走官方 `Presence`（`exit_hold()` 100ms 淡出后卸载，空闲不挂载）；空态卡不再挂 `drag_over` 高亮，拖入反馈只归这一处。遮罩全是绝对定位层，拖入前后根布局包围盒不变（`tests_ui` 钉死）。
 - 导航只有**新选中**的那一项播一次底色淡入（`bg` → `accent_soft`），未选中项不挂动画；同一组内的选中变化另由魔法药丸用弹簧滑行，跨组换到新组时药丸重新淡入。
 
 `crates/oneasr/src/ui` 里不要写 `Duration::from_millis`、`ease_in(`、`cubic_bezier(`。时长和曲线从 `motion.rs` 取。

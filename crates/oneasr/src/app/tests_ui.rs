@@ -133,6 +133,62 @@ mod tests {
         assert_eq!(before, after, "拖离后布局必须回到原处");
     }
 
+    #[gpui_kit::test]
+    fn external_drag_overlay_mounts_only_while_dragging_then_exits(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{FileDropEvent, InputEvent as _, point, px};
+
+        let app = fresh_app(cx);
+        clear_rows(cx, &app);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Queue;
+                cx.notify();
+            });
+        });
+        let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+        let executor = cx.executor();
+        let overlay_state = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find(id).is_some()
+            })
+            .expect("read drop overlay presence")
+        };
+
+        assert!(
+            !overlay_state(cx, "drop-overlay"),
+            "空闲时拖放遮罩不该挂载（常驻 opacity-0 层会先于退场把状态演完）"
+        );
+
+        start_external_file_drag(cx, handle, point(px(300.0), px(240.0)));
+        assert!(overlay_state(cx, "drop-overlay"), "拖入窗口必须挂载遮罩");
+        assert!(overlay_state(cx, "drop-overlay-scrim"), "遮罩必须有暗幕层");
+        assert!(
+            overlay_state(cx, "drop-overlay-icon"),
+            "遮罩 pill 必须带图标节点"
+        );
+
+        // 先让进场播完再离场：官方 Presence 按剩余距离算退场，逻辑关
+        // 在进场未可见时判 absent 是合理的（status bar 同款约束）。
+        executor.advance_clock(crate::design::motion::DUR_EXIT * 2);
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(FileDropEvent::Exited.to_platform_input(), cx);
+        })
+        .expect("leave drag");
+        assert!(
+            overlay_state(cx, "drop-overlay"),
+            "逻辑关后的第一帧遮罩必须还在退场中"
+        );
+
+        executor.advance_clock(crate::design::motion::DUR_EXIT * 2);
+        assert!(
+            !overlay_state(cx, "drop-overlay"),
+            "退场播完后遮罩必须卸载，不留常驻透明层"
+        );
+    }
+
     fn fresh_app(cx: &mut TestAppContext) -> gpui_kit::Entity<OneAsrApp> {
         pin_data_root();
         cx.update(gpui_kit::init);

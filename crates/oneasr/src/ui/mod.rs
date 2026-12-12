@@ -390,7 +390,7 @@ impl Render for OneAsrApp {
                     .child(self.canvas(window, cx)),
             )
             .child(chrome::status_bar(window, self, cx))
-            .child(drop_overlay(&ink, self.external_drag_over))
+            .child(drop_overlay(&ink, self.external_drag_over, window, cx))
             // 评分明细浮层：贴着光标，画在根上（根的原点就是窗口原点）。
             .when_some(self.score_tip.shown.clone(), |this, tip| this.child(tip))
             .when_some(export_popover, |this, (anchor, popover)| {
@@ -402,9 +402,26 @@ impl Render for OneAsrApp {
     }
 }
 
-fn drop_overlay(ink: &Ink, external_drag_over: bool) -> AnyElement {
+fn drop_overlay(
+    ink: &Ink,
+    external_drag_over: bool,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    // 官方 Presence：逻辑关后保留挂载播完 100ms 退场才卸载——常驻
+    // opacity-0 层没有退场可播，也会让「空闲无遮罩」不成立。
+    let sample = gpui_kit::base::motion::Presence::new("drop-overlay-presence", external_drag_over)
+        .transition(
+            gpui_kit::base::motion::Transition::new(design_motion::exit_hold())
+                .easing(gpui_kit::base::motion::Easing::EaseIn),
+        )
+        .sample(window, cx);
+    if !sample.should_render() {
+        return div().into_any_element();
+    }
+    let presence = sample.progress;
     let label = t(L::DROP_TO_ADD);
-    let overlay = div()
+    div()
         .id("drop-overlay")
         .test_support()
         .absolute()
@@ -412,38 +429,57 @@ fn drop_overlay(ink: &Ink, external_drag_over: bool) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .opacity(if external_drag_over { 1.0 } else { 0.0 })
+        .child(
+            div()
+                .id("drop-overlay-scrim")
+                .test_support()
+                .absolute()
+                .inset_0()
+                .bg(ink.accent_soft.alpha(0.55))
+                .opacity(presence),
+        )
         .child(
             div()
                 .border_2()
                 .border_dashed()
                 .border_color(ink.accent)
-                .bg(ink.accent_soft)
+                .bg(ink.surface)
                 .rounded(px(radius::CARD))
                 .px(px(space::S6))
                 .py(px(space::S5))
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
                 .text_size(px(fs::SECTION))
                 .font_weight(FontWeight(600.0))
                 .text_color(ink.accent_fg)
+                .child(
+                    div()
+                        .id("drop-overlay-icon")
+                        .test_support()
+                        .flex_shrink_0()
+                        .child(Icon::new(IconName::Download).small()),
+                )
                 .child(
                     div()
                         .id("drop-overlay-label")
                         .test_support()
                         .aria_label(label)
                         .child(label),
+                )
+                // 入场弹簧：上移 8px + 淡入，退场乘 Presence 进度淡出
+                //（lang_picker 同款组合：两口时钟各管一段，不混算）。
+                .with_animation(
+                    ElementId::Name("drop-overlay-in".into()),
+                    design_motion::spring_pop_animation(),
+                    move |this, p| {
+                        this.opacity((p * presence).clamp(0.0, 1.0))
+                            .relative()
+                            .top(px(-(1.0 - p) * 8.0))
+                    },
                 ),
-        );
-    if external_drag_over {
-        overlay
-            .with_animation(
-                ElementId::Name("drop-overlay-fade".into()),
-                crate::design::motion::enter(crate::design::motion::DUR_MICRO),
-                |this, p| this.opacity(p),
-            )
-            .into_any_element()
-    } else {
-        overlay.into_any_element()
-    }
+        )
+        .into_any_element()
 }
 
 impl OneAsrApp {

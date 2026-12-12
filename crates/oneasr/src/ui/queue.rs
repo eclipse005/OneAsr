@@ -268,10 +268,8 @@ fn empty_state(
         .rounded(px(radius::CARD))
         .bg(ink.surface)
         .p(px(space::S6))
-        .drag_over::<ExternalPaths>({
-            let ink = *ink;
-            move |style, _, _, _| style.border_color(ink.accent).bg(ink.accent_soft)
-        })
+        // 拖入高亮只归根部的 drop_overlay 一处：空态卡再挂 drag_over
+        // 会和全窗暗幕+pill 同时亮，三层抢戏（2.1.4 截图套娃的成因）。
         .child(crate::ui::empty_content(
             ink,
             "queue-empty-title",
