@@ -953,6 +953,35 @@ fn engine_chip(
             ) as EngineMenuHandler
         })
         .collect();
+    // 量化规格 duo：与模型卡同一语义（当前卡立即生效、其他卡只记预览），
+    // 走 set_model_card_variant，不另写一套生效规则。
+    let variant_ready: Vec<[bool; 2]> = rows
+        .iter()
+        .map(|row| {
+            [
+                app.model_ready(row.base),
+                app.model_ready(row.base.with_variant(true)),
+            ]
+        })
+        .collect();
+    let variant_handlers: Vec<Vec<EngineMenuHandler>> = rows
+        .iter()
+        .map(|row| {
+            if !row.base.has_variant() {
+                return Vec::new();
+            }
+            (0..2)
+                .map(|seg| {
+                    let base = row.base;
+                    Rc::new(
+                        cx.listener(move |this: &mut OneAsrApp, _: &ClickEvent, _, cx| {
+                            this.set_model_card_variant(base, seg == 1, cx);
+                        }),
+                    ) as EngineMenuHandler
+                })
+                .collect()
+        })
+        .collect();
     let open_models: EngineMenuHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
         this.open_models(cx);
         this.close_engine_menu(cx);
@@ -1057,6 +1086,8 @@ fn engine_chip(
     let panel_timing = timing_options.clone();
     let panel_timing_handlers = timing_handlers.clone();
     let panel_timing_labels = timing_labels.clone();
+    let panel_variant_handlers = variant_handlers.clone();
+    let panel_variant_ready = variant_ready.clone();
     let ready_count = rows
         .iter()
         .filter(|row| row.state == EngineRowState::Ready)
@@ -1111,99 +1142,14 @@ fn engine_chip(
                         ))),
                 )
                 .children(panel_rows.iter().enumerate().map(|(ix, row)| {
-                    let handler = panel_select[ix].clone();
-                    let (badge_text, badge_fg) = engine_state_display(row.state, &panel_ink);
-                    let timing_text = match row.timing {
-                        oneasr_core::settings::AsrTiming::Builtin => {
-                            t(L::MODELS_BADGE_NATIVE_TIMING).to_owned()
-                        }
-                        oneasr_core::settings::AsrTiming::Aligner(aligner) => {
-                            crate::i18n::short_label_in(aligner, lang)
-                        }
-                    };
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(space::S2))
-                        .px(px(space::S2))
-                        .py(px(5.0))
-                        .rounded(px(radius::CONTROL))
-                        .when(row.checked, |this| this.bg(panel_ink.accent_soft))
-                        .hover(|style| style.bg(panel_ink.accent_soft))
-                        .child(
-                            div()
-                                .id(ElementId::Name(
-                                    format!("engine-row-{}", row.base.as_str()).into(),
-                                ))
-                                .test_support()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(space::S2))
-                                .cursor_pointer()
-                                .on_click(move |e, w, cx| (*handler)(e, w, cx))
-                                .child(
-                                    div()
-                                        .w(px(16.0))
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .justify_center()
-                                        .when(row.checked, |this| {
-                                            this.child(
-                                                Icon::new(IconName::Check)
-                                                    .xsmall()
-                                                    .text_color(panel_ink.accent_fg),
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .text_ellipsis()
-                                                .whitespace_nowrap()
-                                                .font_weight(FontWeight(if row.checked {
-                                                    600.0
-                                                } else {
-                                                    400.0
-                                                }))
-                                                .text_color(panel_ink.fg)
-                                                .child(crate::i18n::short_label_in(row.base, lang)),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(fs::META))
-                                                .text_color(if row.timing_warn {
-                                                    panel_ink.warn
-                                                } else {
-                                                    panel_ink.faint
-                                                })
-                                                .child(timing_text),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.0))
-                                        .child(div().size(px(6.0)).rounded_full().bg(badge_fg))
-                                        .child(
-                                            div()
-                                                .text_size(px(fs::META))
-                                                .text_color(badge_fg)
-                                                .font_features(crate::design::tabular())
-                                                .child(badge_text),
-                                        ),
-                                ),
-                        )
+                    engine_asr_row(
+                        row,
+                        &panel_select[ix],
+                        &panel_variant_handlers[ix],
+                        panel_variant_ready[ix],
+                        lang,
+                        &panel_ink,
+                    )
                 }))
                 .child(
                     div()
@@ -1318,6 +1264,159 @@ fn engine_chip(
                             .top(px((1.0 - p) * 10.0))
                     },
                 )
+        })
+}
+
+/// 浮层模型行：选中区（勾、简写名、时间轴子标签、状态徽章）＋量化规格 duo。
+/// 规格 duo 与选中区是兄弟节点而不是子节点：点规格不触发整行选中，
+/// 也不用靠 stop_propagation 抢时序。
+fn engine_asr_row(
+    row: &EngineAsrRow,
+    select_handler: &EngineMenuHandler,
+    variant_handlers: &[EngineMenuHandler],
+    variant_ready: [bool; 2],
+    lang: oneasr_core::i18n::UiLang,
+    ink: &Ink,
+) -> impl IntoElement {
+    let handler = select_handler.clone();
+    let (badge_text, badge_fg) = engine_state_display(row.state, ink);
+    let timing_text = match row.timing {
+        oneasr_core::settings::AsrTiming::Builtin => t(L::MODELS_BADGE_NATIVE_TIMING).to_owned(),
+        oneasr_core::settings::AsrTiming::Aligner(aligner) => {
+            crate::i18n::short_label_in(aligner, lang)
+        }
+    };
+    let variant_labels = crate::ui::models::variant_choices(lang, row.base).0;
+    div()
+        .id(ElementId::Name(
+            format!("engine-opt-{}", row.base.as_str()).into(),
+        ))
+        .test_support()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .px(px(space::S2))
+        .py(px(5.0))
+        .rounded(px(radius::CONTROL))
+        .when(row.checked, |this| this.bg(ink.accent_soft))
+        .hover(|style| style.bg(ink.accent_soft))
+        .child(
+            div()
+                .id(ElementId::Name(
+                    format!("engine-row-{}", row.base.as_str()).into(),
+                ))
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .cursor_pointer()
+                .on_click(move |e, w, cx| (*handler)(e, w, cx))
+                .child(
+                    div()
+                        .w(px(16.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_center()
+                        .when(row.checked, |this| {
+                            this.child(
+                                Icon::new(IconName::Check)
+                                    .xsmall()
+                                    .text_color(ink.accent_fg),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .font_weight(FontWeight(if row.checked { 600.0 } else { 400.0 }))
+                                .text_color(ink.fg)
+                                .child(crate::i18n::short_label_in(row.base, lang)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(fs::META))
+                                .text_color(if row.timing_warn { ink.warn } else { ink.faint })
+                                .child(timing_text),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(div().size(px(6.0)).rounded_full().bg(badge_fg))
+                        .child(
+                            div()
+                                .text_size(px(fs::META))
+                                .text_color(badge_fg)
+                                .font_features(crate::design::tabular())
+                                .child(badge_text),
+                        ),
+                ),
+        )
+        .when(row.base.has_variant(), |this| {
+            this.child(
+                div()
+                    .flex()
+                    .gap(px(1.0))
+                    .flex_shrink_0()
+                    .children((0..2).map(|seg| {
+                        let selected = row.effective.is_variant() == (seg == 1);
+                        let seg_handler = variant_handlers[seg].clone();
+                        div()
+                            .id(ElementId::Name(
+                                format!("engine-var-{}-{seg}", row.base.as_str()).into(),
+                            ))
+                            .test_support()
+                            .h(px(22.0))
+                            .px(px(space::S2))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .rounded(px(radius::CONTROL))
+                            .border_1()
+                            .border_color(if selected {
+                                ink.border
+                            } else {
+                                gpui_kit::transparent_black()
+                            })
+                            .cursor_pointer()
+                            .when(selected, |this| {
+                                this.bg(ink.surface)
+                                    .text_color(ink.fg)
+                                    .font_weight(FontWeight(500.0))
+                            })
+                            .when(!selected, |this| {
+                                this.text_color(ink.muted)
+                                    .hover(|style| style.bg(ink.hover))
+                            })
+                            .text_size(px(fs::META))
+                            .on_click(move |e, w, cx| (*seg_handler)(e, w, cx))
+                            .child(
+                                div()
+                                    .size(px(5.0))
+                                    .rounded_full()
+                                    .bg(if variant_ready[seg] {
+                                        ink.success
+                                    } else {
+                                        ink.faint
+                                    }),
+                            )
+                            .child(div().child(variant_labels[seg]))
+                    })),
+            )
         })
 }
 

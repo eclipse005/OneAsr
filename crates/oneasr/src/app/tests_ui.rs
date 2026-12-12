@@ -442,6 +442,53 @@ mod tests {
             !has(cx, "engine-timing-2".to_owned()),
             "切到 Qwen 后三档应缩回两档（选项集跟随当前模型）"
         );
+
+        // 量化规格 duo：非当前卡点规格只记预览，不动当前模型（与模型卡同语义）。
+        render(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.click(
+                format!(
+                    "engine-var-{}-1",
+                    oneasr_core::ModelId::CohereTranscribe2B.as_str()
+                ),
+                cx,
+            );
+        })
+        .expect("click variant seg of inactive card");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| app.read(cx).settings().selected_asr_id()),
+            oneasr_core::ModelId::Qwen3Asr06B,
+            "点别的卡的规格不许顺手换当前模型"
+        );
+        assert!(
+            cx.update(|cx| {
+                app.read(cx)
+                    .model_card_variant(oneasr_core::ModelId::CohereTranscribe2B)
+                    .is_variant()
+            }),
+            "非当前卡的规格点击只记预览"
+        );
+
+        // 当前卡点量化：立即生效为默认模型的量化规格。
+        render(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.click(
+                format!(
+                    "engine-var-{}-1",
+                    oneasr_core::ModelId::Qwen3Asr06B.as_str()
+                ),
+                cx,
+            );
+        })
+        .expect("click variant seg of current card");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| app.read(cx).settings().selected_asr_id()),
+            oneasr_core::ModelId::Qwen3Asr06BInt8,
+            "当前卡点量化规格应立即生效"
+        );
+        assert!(cx.update(|cx| app.read(cx).engine_menu_open("asr")));
     }
 
     #[gpui_kit::test]

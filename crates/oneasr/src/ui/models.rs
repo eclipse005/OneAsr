@@ -601,7 +601,10 @@ fn variant_segmented(
 ///
 /// 组名（模型）+ 逐项说明：「原版 | 量化」光看两个词猜不出选的是什么，
 /// 说明是给悬停用的，也是这一组存在的理由。
-fn variant_choices(lang: UiLang, base: ModelId) -> ([&'static str; 2], [&'static str; 2]) {
+pub(crate) fn variant_choices(
+    lang: UiLang,
+    base: ModelId,
+) -> ([&'static str; 2], [&'static str; 2]) {
     let tag = base
         .variant()
         .map(|id| crate::i18n::variant_display_tag(id, lang))
