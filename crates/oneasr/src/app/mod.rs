@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -259,6 +260,11 @@ pub(crate) struct OneAsrApp {
         Entity<gpui_kit::component::input::InputState>,
     )>,
     pub(crate) external_drag_over: bool,
+    /// 外部拖拽的最新光标位置（窗口坐标）：`on_drop` 的监听拿不到
+    /// 坐标，只能在 drag_move 时 latch，松手时作落位飞行起点。
+    pub(crate) last_drop_pos: Option<Point<Pixels>>,
+    /// 拖入落位飞行的共享状态（登记/量测/渲染三方共用同一份 Rc）。
+    pub(crate) drop_fly: crate::ui::motion::drop_fly::DropFlyShared,
     edit_sub: Option<Subscription>,
     transcript_guide: Option<f32>,
     transcript_guide_hover: bool,
@@ -450,6 +456,10 @@ impl OneAsrApp {
             word_sub: None,
             transcript_edit: None,
             external_drag_over: false,
+            last_drop_pos: None,
+            drop_fly: Rc::new(std::cell::RefCell::new(
+                crate::ui::motion::drop_fly::DropFlyStore::default(),
+            )),
             edit_sub: None,
             transcript_guide: None,
             transcript_guide_hover: false,

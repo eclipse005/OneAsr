@@ -2,7 +2,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Scrollbar, v_virtual_list};
+use gpui_kit::base::{ElementExt as _, Scrollbar, v_virtual_list};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::hover_card::HoverCard;
@@ -45,6 +45,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let selected_start = app
         .selected_task()
         .map(|task| StartAction::resolve(app, task));
+    // 落位飞行：同一份 store 供行隐身判定与行根部量测（注册在 drop 时）。
+    let drop_fly_store = app.drop_fly.clone();
+    let drop_fly_now = cx.background_executor().now();
     let area_menu = queue_area_menu(app, cx);
     let list = div()
         .id("queue-list-wrap")
@@ -63,6 +66,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .child(
             v_virtual_list(cx.entity(), "queue-list", item_sizes, {
                 let selected_start = selected_start.clone();
+                let drop_fly_store = drop_fly_store.clone();
                 move |app, range, window, cx| {
                     let mut rows = Vec::with_capacity(range.len());
                     for ix in range {
@@ -73,8 +77,25 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                                 }
                                 _ => StartAction::resolve(app, task),
                             };
+                            let drop_hidden = crate::ui::motion::drop_fly::is_row_hidden(
+                                &drop_fly_store,
+                                &task.id,
+                                drop_fly_now,
+                            );
                             rows.push(
-                                row(app, task, start, compact, window, cx).into_any_element(),
+                                row(
+                                    app,
+                                    task,
+                                    start,
+                                    compact,
+                                    crate::ui::motion::drop_fly::RowDrop {
+                                        hidden: drop_hidden,
+                                        store: &drop_fly_store,
+                                    },
+                                    window,
+                                    cx,
+                                )
+                                .into_any_element(),
                             );
                         }
                     }
@@ -855,6 +876,7 @@ fn row(
     task: &Task,
     start: StartAction,
     compact: bool,
+    drop_fly: crate::ui::motion::drop_fly::RowDrop<'_>,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
@@ -910,6 +932,26 @@ fn row(
         .aria_label(format!("{} · {status}", task.name))
         .accessibility_id(format!("task-{}", task.id))
         .aria_selected(selected)
+        // 落位飞行终点量测：行根部每帧把 bounds 报给飞行 store
+        //（终点不存死——队列会滚、会重挂载，量到的才最新）。
+        .on_prepaint({
+            let store = drop_fly.store.clone();
+            let tid = id.clone();
+            move |bounds, _, _| {
+                crate::ui::motion::drop_fly::record_bounds(
+                    &store,
+                    &tid,
+                    (
+                        f32::from(bounds.origin.x),
+                        f32::from(bounds.origin.y),
+                        f32::from(bounds.size.width),
+                        f32::from(bounds.size.height),
+                    ),
+                )
+            }
+        })
+        // 飞行中的真行隐身只改透明度：盒子留着，虚拟列表不跳。
+        .when(drop_fly.hidden, |this| this.opacity(0.0))
         .when(highlight, |this| {
             this.child(div().absolute().inset_0().with_animation(
                 ElementId::Name(format!("row-flash-{}", task.id).into()),

@@ -1,5 +1,5 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::base::Scrollbar;
+use gpui_kit::base::{ElementExt as _, Scrollbar};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -309,6 +309,17 @@ impl Render for OneAsrApp {
             )
         });
 
+        // 落位飞行 ghost 层（与评分浮层同挂法，画在根上）：
+        // prune 只在渲染期跑；逐帧申请必须放进绘制阶段的回调里
+        //（request_animation_frame 要 paint 上下文，render 阶段调会 panic）。
+        let drop_fly_store = self.drop_fly.clone();
+        let drop_fly_now = cx.background_executor().now();
+        motion::drop_fly::prune(&drop_fly_store, drop_fly_now, &|id: &str| {
+            self.tasks().iter().any(|task| task.id == id)
+        });
+        let drop_fly_active = motion::drop_fly::is_active(&drop_fly_store, drop_fly_now);
+        let drop_fly_ghosts = motion::drop_fly::layer(&drop_fly_store, drop_fly_now, &ink);
+
         div()
             .id("oneasr-root")
             .relative()
@@ -357,12 +368,30 @@ impl Render for OneAsrApp {
             .bg(ink.bg)
             .text_color(ink.fg)
             .can_drop(|drag, _, _| drag.is::<ExternalPaths>())
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                this.add_paths(paths.paths().to_vec(), cx);
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let pos = this.last_drop_pos.take();
+                let items = this.add_dropped_paths(paths.paths().to_vec(), cx);
                 this.external_drag_over = false;
+                // 落位飞行：从松手落点弹簧飞进新建的队列行（latch 的
+                // 坐标是 drag_move 的最后一个采样，松手时光标不动）。
+                if let Some(pos) = pos {
+                    let store = this.drop_fly.clone();
+                    let size = window.viewport_size();
+                    motion::drop_fly::register(
+                        &store,
+                        &items,
+                        (f32::from(pos.x), f32::from(pos.y)),
+                        (f32::from(size.width), f32::from(size.height)),
+                        cx.background_executor().now(),
+                    );
+                    cx.notify();
+                }
             }))
             .on_drag_move::<ExternalPaths>(cx.listener(
                 |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    // 落点坐标只在 move 事件里出现，先 latch 住：
+                    // on_drop 只给 paths，松手那帧再想取已经晚了。
+                    this.last_drop_pos = Some(ev.event.position);
                     let inside = ev.bounds.contains(&ev.event.position);
                     if this.external_drag_over != inside {
                         this.external_drag_over = inside;
@@ -371,6 +400,7 @@ impl Render for OneAsrApp {
                 },
             ))
             .on_file_drop_exit(cx.listener(|this, _: &FileDropEvent, _, cx| {
+                this.last_drop_pos = None;
                 if this.external_drag_over {
                     this.external_drag_over = false;
                     cx.notify();
@@ -391,6 +421,15 @@ impl Render for OneAsrApp {
             )
             .child(chrome::status_bar(window, self, cx))
             .child(drop_overlay(&ink, self.external_drag_over, window, cx))
+            .when(drop_fly_active, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .on_prepaint(|_, window, _| window.request_animation_frame())
+                        .children(drop_fly_ghosts),
+                )
+            })
             // 评分明细浮层：贴着光标，画在根上（根的原点就是窗口原点）。
             .when_some(self.score_tip.shown.clone(), |this, tip| this.child(tip))
             .when_some(export_popover, |this, (anchor, popover)| {

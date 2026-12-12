@@ -460,6 +460,7 @@ impl QueueState {
             );
             let id = task.id.clone();
             let probe_path = task.path.clone();
+            effects.added_ids.push(id.clone());
             effects.commands.push(AppCommand::ProbeDuration {
                 id,
                 path: probe_path,
@@ -739,6 +740,35 @@ impl OneAsrApp {
             self.screen,
         );
         self.apply_effects(effects, cx);
+    }
+
+    /// 拖放入口：与 `add_paths` 同一条管线，只是把新建任务的
+    /// (id, 文件名, 是否视频) 带回给落位飞行登记（keyed by queue）。
+    pub(crate) fn add_dropped_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Vec<(String, String, bool)> {
+        let effects = self.queue.add_paths(
+            paths,
+            self.settings.current(),
+            self.hotwords.store(),
+            self.screen,
+        );
+        let added = effects.added_ids.clone();
+        self.apply_effects(effects, cx);
+        added
+            .iter()
+            .filter_map(|id| {
+                self.queue.find_task(id).map(|task| {
+                    (
+                        id.clone(),
+                        task.name.clone(),
+                        oneasr_core::media::is_video_ext(&task.format),
+                    )
+                })
+            })
+            .collect()
     }
 
     pub(crate) fn remove_task(&mut self, id: &str, cx: &mut Context<Self>) {
