@@ -194,6 +194,60 @@ fn queue_wide_layout_pairs_list_with_selected_task_details(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn queue_detail_position_tracks_display_order_after_deletion(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let paths: Vec<_> = ["pos-a.wav", "pos-b.wav", "pos-c.wav"]
+        .iter()
+        .map(|name| dir.join(name))
+        .collect();
+    for path in &paths {
+        std::fs::write(path, b"stub").ok();
+    }
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.add_paths(paths, cx);
+        });
+    });
+    let ids = cx.update(|cx| {
+        app.read(cx)
+            .tasks()
+            .iter()
+            .map(|task| task.id.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(ids.len(), 3, "测试要三条任务才有前移可验");
+    cx.update(|cx| app.update(cx, |app, cx| app.select(&ids[2], cx)));
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+    let position = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find("queue-detail-position")
+                .and_then(|snapshot| snapshot.label().map(str::to_owned))
+        })
+        .expect("read queue position")
+    };
+    assert_eq!(
+        position(cx).as_deref(),
+        Some(crate::i18n::queue_position(3, 3).as_str())
+    );
+
+    cx.update(|cx| app.update(cx, |app, cx| app.remove_task(&ids[0], cx)));
+    assert_eq!(
+        position(cx).as_deref(),
+        Some(crate::i18n::queue_position(2, 2).as_str()),
+        "删掉前面的任务后，当前任务必须前移且总数减少"
+    );
+}
+
+#[gpui_kit::test]
 fn queue_narrow_layout_opens_a_detail_strip_for_the_selected_row(cx: &mut TestAppContext) {
     use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
     use gpui_kit::{MouseButton, point, px};

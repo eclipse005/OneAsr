@@ -52,6 +52,7 @@ pub mod L {
         "Drop audio, video or script here, or click to add",
     );
     pub const QUEUE_DETAIL_TITLE: Str = Str::new("当前任务", "Current task");
+    pub const QUEUE_POSITION: Str = Str::new("队列位置", "Queue position");
     pub const CLOSE: Str = Str::new("关闭", "Close");
     pub const QUEUE_ERROR_TITLE: Str = Str::new("失败原因", "Why it failed");
     pub const QUEUE_ERROR_COPY: Str = Str::new("复制", "Copy");
@@ -1577,6 +1578,13 @@ pub fn tasks_added(n: usize) -> String {
         UiLang::Zh => format!("已加入 {n} 个任务"),
         UiLang::En if n == 1 => "1 task added".to_owned(),
         UiLang::En => format!("{n} tasks added"),
+    }
+}
+
+pub fn queue_position(position: usize, total: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("第 {position} 个 / 共 {total} 个"),
+        UiLang::En => format!("Task {position} of {total}"),
     }
 }
 

@@ -461,6 +461,13 @@ fn detail_body(
     };
 
     let status = status_text(task, app);
+    // 队列位置按当前显示顺序现算，不存永久编号：删掉前面的任务后，这一行会前移，
+    // 面板里的序号也跟着变小。状态不参与计算。
+    let task_ix = app
+        .tasks()
+        .iter()
+        .position(|t| t.id == task.id)
+        .unwrap_or(0);
     let start = start
         .cloned()
         .unwrap_or_else(|| StartAction::resolve(app, task));
@@ -501,6 +508,7 @@ fn detail_body(
         .as_ref()
         .and_then(|path| path.file_name())
         .map(|name| name.to_string_lossy().into_owned());
+    let position = i18n::queue_position(task_ix + 1, app.tasks().len());
 
     let mut panel = panel
         .child(
@@ -549,7 +557,19 @@ fn detail_body(
                 .text_color(ink.muted)
                 .child(facts),
         )
-        .child(crate::ui::kv_text(t(L::QUEUE_MODEL_STACK), stack, ink));
+        .child(crate::ui::kv_text(t(L::QUEUE_MODEL_STACK), stack, ink))
+        .child(crate::ui::kv_section(
+            t(L::QUEUE_POSITION),
+            div()
+                .id(ElementId::Name(format!("{id}-position").into()))
+                .test_support()
+                .text_size(px(fs::BODY))
+                .text_color(ink.fg)
+                .font_features(crate::design::tabular())
+                .aria_label(position.clone())
+                .child(position),
+            ink,
+        ));
 
     if let Some(message) = failure_message(task) {
         panel = panel.child(error_detail(task, message, &start, ink, cx));
@@ -635,11 +655,6 @@ fn detail_body(
     }
 
     // 任务切换交叉淡入：动画 id 带任务序号，换任务重播、同一任务重渲染续播。
-    let task_ix = app
-        .tasks()
-        .iter()
-        .position(|t| t.id == task.id)
-        .unwrap_or(0);
     panel
         .child(
             div()
