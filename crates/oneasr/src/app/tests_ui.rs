@@ -333,14 +333,115 @@ mod tests {
                 "浮层应贴在状态栏上方（浮层底 {popover_bottom}，触发器顶 {trigger_top}）"
             );
             assert!(f32::from(panel.origin.y) >= 0.0, "浮层不许溢出窗口顶部");
-            // 面板宽度随条目最长标签收紧，不再是写死的 248px 空宽。
+            // 面板放宽到容纳「名称＋状态徽章＋时间轴档位」三段（324），
+            // 上限 340 是护栏不是目标：再宽就是浪费状态栏上方空间。
             let panel_w = f32::from(panel.size.width);
             assert!(
-                panel_w > 100.0 && panel_w <= 240.0,
+                panel_w > 100.0 && panel_w <= 340.0,
                 "浮层应包住内容而不是写死宽（panel_w={panel_w}）"
             );
         })
         .expect("量状态栏浮层");
+    }
+
+    #[gpui_kit::test]
+    fn engine_popover_lists_unready_selects_without_closing_and_switches_timing(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let app = fresh_app(cx);
+        let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                // 走 set_default_model 本身（保存并同步快照）：
+                // update_settings 会标脏，后续点击会被 save_first 守卫挡掉。
+                app.set_default_model(oneasr_core::ModelId::Qwen3Asr06B, cx);
+                app.set_engine_menu("asr", true, cx);
+            });
+        });
+        cx.run_until_parked();
+        let render = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+            })
+            .expect("render engine popover frame");
+        };
+        let has = |cx: &mut TestAppContext, id: String| {
+            cx.update_window(handle, |_, window, _cx| window.try_find(id).is_some())
+                .expect("find engine popover element")
+        };
+        render(cx);
+
+        // 全部模型在列（pin 根下没有真模型文件，全部未就绪）——旧逻辑
+        // 会把整列过滤空只剩一句提示，这条在旧代码上必须红。
+        for base in oneasr_core::ModelId::asr_choices() {
+            assert!(
+                has(cx, format!("engine-row-{}", base.as_str())),
+                "{base:?} 未下载也必须出现在切换浮层里"
+            );
+        }
+        // Qwen 无内置时间轴：只有两档。
+        assert!(has(cx, "engine-timing-1".to_owned()));
+        assert!(!has(cx, "engine-timing-2".to_owned()));
+
+        // 点未下载行：直接选中（不跳模型页），浮层不关——时间轴要连着切。
+        cx.update_window(handle, |_, window, cx| {
+            window.click(
+                format!(
+                    "engine-row-{}",
+                    oneasr_core::ModelId::CohereTranscribe2B.as_str()
+                ),
+                cx,
+            );
+        })
+        .expect("click unready row");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| app.read(cx).settings().selected_asr_id().asr_base()),
+            oneasr_core::ModelId::CohereTranscribe2B,
+            "未下载模型点选后直接成为当前模型"
+        );
+        assert!(
+            cx.update(|cx| app.read(cx).engine_menu_open("asr")),
+            "选完模型浮层不许关（时间轴要连着设）"
+        );
+        render(cx);
+        // Cohere 自带时间轴：档位变三档，点第三档切 CTC。
+        assert!(
+            has(cx, "engine-timing-2".to_owned()),
+            "自带时间轴模型应有三档"
+        );
+        cx.update_window(handle, |_, window, cx| window.click("engine-timing-2", cx))
+            .expect("click timing option");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| {
+                app.read(cx)
+                    .settings()
+                    .asr_timing_of(oneasr_core::ModelId::CohereTranscribe2B)
+            }),
+            oneasr_core::settings::AsrTiming::Aligner(oneasr_core::ModelId::OmniAsrCtc300M),
+            "时间轴档位点击应落到设置里"
+        );
+        assert!(cx.update(|cx| app.read(cx).engine_menu_open("asr")));
+
+        // 切回无内置时间轴的模型：档位缩回两档。
+        render(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.click(
+                format!("engine-row-{}", oneasr_core::ModelId::Qwen3Asr06B.as_str()),
+                cx,
+            );
+        })
+        .expect("click back to qwen row");
+        cx.run_until_parked();
+        render(cx);
+        assert!(
+            !has(cx, "engine-timing-2".to_owned()),
+            "切到 Qwen 后三档应缩回两档（选项集跟随当前模型）"
+        );
     }
 
     #[gpui_kit::test]

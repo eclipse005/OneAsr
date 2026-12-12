@@ -742,134 +742,238 @@ pub(crate) fn engines(
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    let (asr, _) = app.engine_status();
-    let (asr_resident, align_resident) = app.resident();
-    let held = asr_resident || align_resident;
-    let settings = app.settings();
-    let asr_current = settings.selected_asr_id();
-    let asr_menu = asr_menu_entries(app, asr_current);
-
     div()
         .flex()
         .items_center()
         .gap(px(if compact { space::S2 } else { space::S3 }))
-        .child(engine_chip(
-            "asr",
-            t(L::ENGINE_ASR),
-            &asr,
-            held,
-            asr_current,
-            asr_menu,
-            compact,
-            app,
-            ink,
-            window,
-            cx,
-        ))
+        .child(engine_chip(app, ink, compact, window, cx))
 }
 
-#[derive(Clone)]
-struct EngineMenuEntry {
-    id: ModelId,
-    checked: bool,
-    label: String,
+/// 状态栏模型浮层的一行模型状态：就绪 / 不完整 / 未下载 / 下载中。
+/// 判定与模型页卡片同源（`model_dir_status` + 下载百分比），浮层只读不下载。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum EngineRowState {
+    Ready,
+    Incomplete,
+    Absent,
+    Downloading(u32),
 }
 
-fn asr_menu_entries(app: &OneAsrApp, current: ModelId) -> Vec<EngineMenuEntry> {
-    let settings = app.settings();
-    ModelId::asr_choices()
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct EngineAsrRow {
+    /// 注册表里的基础卡（`asr_choices` 顺序，永不按就绪重排）。
+    pub(crate) base: ModelId,
+    /// 这张卡当前生效的规格 id（预览规格感知，与模型卡同源）。
+    pub(crate) effective: ModelId,
+    pub(crate) checked: bool,
+    pub(crate) state: EngineRowState,
+    /// 这张卡记着的时间轴来源（子标签显示用）。
+    pub(crate) timing: oneasr_core::settings::AsrTiming,
+    /// 时间轴子标签要不要 warn 色：它要的对齐器还没就绪。
+    pub(crate) timing_warn: bool,
+}
+
+/// 浮层模型行（纯函数）：全列 choices、未下载也在列——浮层是全局
+/// 切换器不是“可用清单”，过滤掉未下载等于假装模型不存在。
+pub(crate) fn build_engine_asr_rows(
+    current: ModelId,
+    choices: &[ModelId],
+    effective_of: &dyn Fn(ModelId) -> ModelId,
+    state_of: &dyn Fn(ModelId) -> EngineRowState,
+    timing_of: &dyn Fn(ModelId) -> oneasr_core::settings::AsrTiming,
+) -> Vec<EngineAsrRow> {
+    use oneasr_core::settings::AsrTiming;
+    choices
         .iter()
-        .filter_map(|base| {
-            let keep_variant = current.is_variant() && current.asr_base() == *base;
-            let id = base.with_variant(keep_variant);
-            if !app.model_ready(id) {
-                return None;
-            }
-            let timing = settings.asr_timing_of(*base);
-            if let oneasr_core::settings::AsrTiming::Aligner(aligner) = timing
-                && !app.model_ready(aligner)
-            {
-                return None;
-            }
-            let timing_label = match timing {
-                oneasr_core::settings::AsrTiming::Builtin => {
-                    t(L::MODELS_BADGE_NATIVE_TIMING).to_owned()
-                }
-                oneasr_core::settings::AsrTiming::Aligner(aligner) => {
-                    crate::i18n::short_label(aligner)
-                }
+        .map(|&base| {
+            let timing = timing_of(base);
+            let timing_warn = match timing {
+                AsrTiming::Builtin => false,
+                AsrTiming::Aligner(aligner) => state_of(aligner) != EngineRowState::Ready,
             };
-            Some(EngineMenuEntry {
-                id,
-                checked: id.asr_base() == current.asr_base(),
-                label: format!("{} · {timing_label}", crate::i18n::short_label(id)),
-            })
+            EngineAsrRow {
+                base,
+                effective: effective_of(base),
+                checked: base == current.asr_base(),
+                state: state_of(effective_of(base)),
+                timing,
+                timing_warn,
+            }
         })
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct EngineTimingOption {
+    pub(crate) timing: oneasr_core::settings::AsrTiming,
+    pub(crate) selected: bool,
+    pub(crate) state: EngineRowState,
+}
+
+/// 当前 ASR 的时间轴选项（纯函数）：选项集与模型页 `timing_segment`
+/// 共用 `timing_options_of`，自带时间戳的模型多一档「内置」。
+pub(crate) fn build_engine_timing_options(
+    base: ModelId,
+    current_timing: oneasr_core::settings::AsrTiming,
+    asr_effective: ModelId,
+    state_of: &dyn Fn(ModelId) -> EngineRowState,
+) -> Vec<EngineTimingOption> {
+    use oneasr_core::settings::AsrTiming;
+    crate::ui::models::timing_options_of(base)
+        .into_iter()
+        .map(|timing| {
+            let state = match timing {
+                AsrTiming::Builtin => state_of(asr_effective),
+                AsrTiming::Aligner(aligner) => state_of(aligner),
+            };
+            EngineTimingOption {
+                timing,
+                selected: timing == current_timing,
+                state,
+            }
+        })
+        .collect()
+}
+
+/// 某一具体模型在浮层里的状态行读法（与模型卡 `status_display` 同源）。
+fn engine_row_state(app: &OneAsrApp, id: ModelId) -> EngineRowState {
+    if let Some(pct) = app.download_percent(id.as_str()) {
+        return EngineRowState::Downloading(pct);
+    }
+    match oneasr_core::asr::model_dir_status(id, &app.model_home_dir(id)) {
+        oneasr_core::asr::ModelDirStatus::Ready => EngineRowState::Ready,
+        oneasr_core::asr::ModelDirStatus::Incomplete => EngineRowState::Incomplete,
+        oneasr_core::asr::ModelDirStatus::Absent => EngineRowState::Absent,
+    }
+}
+
+fn engine_asr_rows(app: &OneAsrApp) -> Vec<EngineAsrRow> {
+    let settings = app.settings();
+    build_engine_asr_rows(
+        settings.selected_asr_id(),
+        &ModelId::asr_choices(),
+        &|base| app.model_card_variant(base),
+        &|id| engine_row_state(app, id),
+        &|base| settings.asr_timing_of(base),
+    )
+}
+
+fn engine_timing_options(app: &OneAsrApp) -> Vec<EngineTimingOption> {
+    let settings = app.settings();
+    let current = settings.selected_asr_id();
+    build_engine_timing_options(
+        current.asr_base(),
+        settings.asr_timing_of(current),
+        current,
+        &|id| engine_row_state(app, id),
+    )
+}
+
+fn engine_state_display(state: EngineRowState, ink: &Ink) -> (String, Hsla) {
+    match state {
+        EngineRowState::Ready => (t(L::MODELS_STATE_READY).to_owned(), ink.success),
+        EngineRowState::Incomplete => (t(L::MODELS_STATE_INCOMPLETE).to_owned(), ink.warn),
+        EngineRowState::Absent => (t(L::MODELS_STATE_ABSENT).to_owned(), ink.muted),
+        EngineRowState::Downloading(pct) => (crate::i18n::models_downloading(pct), ink.accent),
+    }
+}
+
+/// 左下角全局模型切换：一个芯片（转写＋时间轴两段状态）、一个浮层
+/// （模型全列区＋时间轴来源区），选完不关——两处要连着设。
+/// 未下载模型照样可选（行内徽章如实标出），下载动作仍只在模型页。
+/// 浮层 content 闭包里只有 `Context<PopoverState>`，建不了
+/// `segmented_with`（要 `Context<OneAsrApp>` 且会建实体），所以区内
+/// 选项与时间轴档位都是外层预建 handler 的纯 div 行。
 fn engine_chip(
-    role_key: &'static str,
-    kind: &'static str,
-    status: &crate::app::EngineStatus,
-    resident: bool,
-    current: ModelId,
-    entries: Vec<EngineMenuEntry>,
-    compact: bool,
     app: &OneAsrApp,
     ink: &Ink,
+    compact: bool,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
-    let (dot, tail) = if let Some(skipped) = status.skipped.as_deref() {
-        (ink.faint, Some((skipped.to_owned(), ink.faint)))
-    } else if resident && status.ready {
-        (ink.accent, None)
-    } else if status.ready {
-        (ink.success, None)
+    const ROLE: &str = "asr";
+    let settings = app.settings();
+    let current = settings.selected_asr_id();
+    let current_base = current.asr_base();
+    let lang = app.ui_lang();
+    let (asr_status, align_status) = app.engine_status();
+    let (asr_resident, align_resident) = app.resident();
+    let held = asr_resident || align_resident;
+    let rows = engine_asr_rows(app);
+    let timing_options = engine_timing_options(app);
+    let timing_labels = crate::ui::models::timing_choices(lang, current_base).0;
+
+    let (dot, tail) = if asr_status.ready {
+        (if held { ink.accent } else { ink.success }, None)
     } else {
-        let reason = status.reason.as_deref().unwrap_or("");
-        let short = crate::i18n::engine_reason_in(app.ui_lang(), reason).to_owned();
+        let reason = asr_status.reason.as_deref().unwrap_or("");
+        let short = crate::i18n::engine_reason_in(lang, reason).to_owned();
         (ink.warn, Some((short, ink.warn)))
     };
+    let timing = settings.asr_timing_of(current);
+    let (timing_dot, timing_text, timing_fg) =
+        if let Some(skipped) = align_status.skipped.as_deref() {
+            (ink.faint, skipped.to_owned(), ink.faint)
+        } else if matches!(timing, oneasr_core::settings::AsrTiming::Builtin) {
+            let ready = asr_status.ready;
+            (
+                if ready { ink.success } else { ink.warn },
+                t(L::MODELS_BADGE_NATIVE_TIMING).to_owned(),
+                if ready { ink.fg } else { ink.warn },
+            )
+        } else {
+            let ready = align_status.ready;
+            (
+                if ready { ink.success } else { ink.warn },
+                align_status.label.clone(),
+                if ready { ink.fg } else { ink.warn },
+            )
+        };
 
-    let handlers: Vec<EngineMenuHandler> = entries
+    // 选完不关浮层：模型与时间轴要连着设，关了要重开一遍。
+    let select_handlers: Vec<EngineMenuHandler> = rows
         .iter()
-        .map(|entry| {
-            let id = entry.id;
+        .map(|row| {
+            let effective = row.effective;
             Rc::new(
                 cx.listener(move |this: &mut OneAsrApp, _: &ClickEvent, _, cx| {
-                    this.set_default_model(id, cx);
-                    this.close_engine_menu(cx);
+                    this.set_default_model(effective, cx);
                 }),
             ) as EngineMenuHandler
         })
         .collect();
-
+    let timing_handlers: Vec<EngineMenuHandler> = timing_options
+        .iter()
+        .map(|option| {
+            let choice = option.timing;
+            Rc::new(
+                cx.listener(move |this: &mut OneAsrApp, _: &ClickEvent, _, cx| {
+                    this.set_asr_timing(current_base, choice, cx);
+                }),
+            ) as EngineMenuHandler
+        })
+        .collect();
     let open_models: EngineMenuHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
         this.open_models(cx);
         this.close_engine_menu(cx);
     }));
 
-    let is_open = app.engine_menu_open(role_key);
-    let trigger_id = ElementId::Name(format!("engine-{}-{}", role_key, current.as_str()).into());
+    let is_open = app.engine_menu_open(ROLE);
+    let trigger_id = ElementId::Name(format!("engine-{ROLE}-{}", current.as_str()).into());
     let config = crate::ui::model_stack_label(
         current,
-        app.settings().timeline_aligner(),
-        app.settings().uses_native_timestamps(),
+        settings.timeline_aligner(),
+        settings.uses_native_timestamps(),
     );
     let hint = {
-        let base = crate::i18n::engine_chip_hint(app.ui_lang(), &config, resident && status.ready);
+        let base = crate::i18n::engine_chip_hint(lang, &config, held && asr_status.ready);
         if compact {
-            format!("{kind} · {base}")
+            format!("{} · {base}", t(L::ENGINE_ASR))
         } else {
             base
         }
     };
-
-    let pulse_id =
-        ElementId::Name(format!("engine-pulse-{}-{}", role_key, current.as_str()).into());
+    let pulse_id = ElementId::Name(format!("engine-pulse-{ROLE}-{}", current.as_str()).into());
     let trigger_ink = *ink;
 
     let trigger = btn::ghost(trigger_id)
@@ -893,7 +997,7 @@ fn engine_chip(
                         div()
                             .text_size(px(fs::META))
                             .text_color(trigger_ink.faint)
-                            .child(kind),
+                            .child(t(L::ENGINE_ASR)),
                     )
                 })
                 .child(
@@ -901,12 +1005,31 @@ fn engine_chip(
                         .text_size(px(fs::META))
                         .font_weight(FontWeight(500.0))
                         .text_color(trigger_ink.fg)
-                        .child(status.label.clone()),
+                        .child(asr_status.label.clone()),
                 )
                 .when_some(tail, |this, (text, fg)| {
                     this.child(div().text_size(px(fs::META)).text_color(fg).child(text))
                 })
-                .when(resident && status.ready, |this| {
+                .when(!compact, |this| {
+                    this.child(div().w(px(1.0)).h(px(12.0)).bg(trigger_ink.border))
+                })
+                .child(div().size(px(6.0)).rounded_full().bg(timing_dot))
+                .when(!compact, |this| {
+                    this.child(
+                        div()
+                            .text_size(px(fs::META))
+                            .text_color(trigger_ink.faint)
+                            .child(t(L::MODELS_NATIVE_TS)),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .font_weight(FontWeight(500.0))
+                        .text_color(timing_fg)
+                        .child(timing_text),
+                )
+                .when(held && asr_status.ready, |this| {
                     // 常驻用文字徽章：11px 图钉在状态栏高度上看不清是个什么，
                     // 「常驻」二字一眼可读，样式与其它状态 pill 一致。
                     this.child(
@@ -928,87 +1051,160 @@ fn engine_chip(
         );
 
     let panel_ink = *ink;
-    let title = kind;
     let open_models_row = open_models.clone();
-    let panel_entries = entries.clone();
-    let panel_handlers = handlers.clone();
+    let panel_rows = rows.clone();
+    let panel_select = select_handlers.clone();
+    let panel_timing = timing_options.clone();
+    let panel_timing_handlers = timing_handlers.clone();
+    let panel_timing_labels = timing_labels.clone();
+    let ready_count = rows
+        .iter()
+        .filter(|row| row.state == EngineRowState::Ready)
+        .count();
+    let total_count = rows.len();
 
     // 退场：逻辑关后保持挂载淡出（官方 Presence），播完才卸载。
-    let exit_sample = gpui_kit::base::motion::Presence::new(
-        format!("engine-popover-presence-{role_key}"),
-        is_open,
-    )
-    .transition(
-        gpui_kit::base::motion::Transition::new(crate::design::motion::exit_hold())
-            .easing(gpui_kit::base::motion::Easing::EaseIn),
-    )
-    .sample(window, cx);
+    let exit_sample =
+        gpui_kit::base::motion::Presence::new(format!("engine-popover-presence-{ROLE}"), is_open)
+            .transition(
+                gpui_kit::base::motion::Transition::new(motion::exit_hold())
+                    .easing(gpui_kit::base::motion::Easing::EaseIn),
+            )
+            .sample(window, cx);
     let effective_open = is_open || exit_sample.should_render();
     let exit_progress = exit_sample.progress;
 
-    Popover::new(ElementId::Name(format!("engine-popover-{role_key}").into()))
+    Popover::new(ElementId::Name(format!("engine-popover-{ROLE}").into()))
         // 状态栏贴在窗口底边：浮层必须向上展开。TopLeft 会向下弹出
         // 直接溢出窗口（之前就是这个锚点，一直向下延伸出界）。
         .anchor(Anchor::BottomLeft)
         .offset(px(space::S2))
         .open(effective_open)
         .on_open_change(
-            cx.listener(move |this, open: &bool, _, cx| this.set_engine_menu(role_key, *open, cx)),
+            cx.listener(move |this, open: &bool, _, cx| this.set_engine_menu(ROLE, *open, cx)),
         )
         .trigger(trigger)
-        .content(move |_, window, cx| {
+        .content(move |_, _, _| {
             div()
                 .id(ElementId::Name(
-                    format!("engine-popover-panel-{role_key}").into(),
+                    format!("engine-popover-panel-{ROLE}").into(),
                 ))
                 .test_support()
-                // 宽度随条目最长标签收紧；上限防空条目时浮层容器默认值过宽
-                .max_w(px(240.0))
+                .w(px(324.0))
                 .p(px(3.0))
                 .flex()
                 .flex_col()
                 .gap(px(1.0))
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
                         .px(px(6.0))
                         .py(px(3.0))
                         .text_size(px(fs::META))
                         .text_color(panel_ink.faint)
-                        .child(title),
+                        .child(t(L::MODELS_GROUP_ASR))
+                        .child(div().font_features(crate::design::tabular()).child(format!(
+                            "{ready_count}/{total_count} · {}",
+                            t(L::MODELS_STATE_READY)
+                        ))),
                 )
-                .when(panel_entries.is_empty(), |this| {
-                    this.child(
-                        div()
-                            .px(px(6.0))
-                            .py(px(space::S1))
-                            .text_size(px(fs::META))
-                            .text_color(panel_ink.muted)
-                            .child(t(L::ENGINE_NO_READY)),
-                    )
-                })
-                // 选中框在条目间滑动（官方 spring，保速重定向）；行高 26 + gap 1 = 步幅 27。
-                .child({
-                    let checked_ix = panel_entries.iter().position(|entry| entry.checked);
-                    let indicator = crate::ui::motion::indicator::sliding_box(
-                        &format!("engine-popover-{role_key}"),
-                        checked_ix,
-                        26.0,
-                        27.0,
-                        panel_ink.accent_soft,
-                        window,
-                        cx,
-                    );
+                .children(panel_rows.iter().enumerate().map(|(ix, row)| {
+                    let handler = panel_select[ix].clone();
+                    let (badge_text, badge_fg) = engine_state_display(row.state, &panel_ink);
+                    let timing_text = match row.timing {
+                        oneasr_core::settings::AsrTiming::Builtin => {
+                            t(L::MODELS_BADGE_NATIVE_TIMING).to_owned()
+                        }
+                        oneasr_core::settings::AsrTiming::Aligner(aligner) => {
+                            crate::i18n::short_label_in(aligner, lang)
+                        }
+                    };
                     div()
-                        .relative()
                         .flex()
-                        .flex_col()
-                        .gap(px(1.0))
-                        .when_some(indicator, |this, el| this.child(el))
-                        .children(panel_entries.iter().enumerate().map(|(ix, entry)| {
-                            let handler = panel_handlers[ix].clone();
-                            engine_row(role_key, entry, handler, &panel_ink)
-                        }))
-                })
+                        .items_center()
+                        .gap(px(space::S2))
+                        .px(px(space::S2))
+                        .py(px(5.0))
+                        .rounded(px(radius::CONTROL))
+                        .when(row.checked, |this| this.bg(panel_ink.accent_soft))
+                        .hover(|style| style.bg(panel_ink.accent_soft))
+                        .child(
+                            div()
+                                .id(ElementId::Name(
+                                    format!("engine-row-{}", row.base.as_str()).into(),
+                                ))
+                                .test_support()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(space::S2))
+                                .cursor_pointer()
+                                .on_click(move |e, w, cx| (*handler)(e, w, cx))
+                                .child(
+                                    div()
+                                        .w(px(16.0))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .justify_center()
+                                        .when(row.checked, |this| {
+                                            this.child(
+                                                Icon::new(IconName::Check)
+                                                    .xsmall()
+                                                    .text_color(panel_ink.accent_fg),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .whitespace_nowrap()
+                                                .font_weight(FontWeight(if row.checked {
+                                                    600.0
+                                                } else {
+                                                    400.0
+                                                }))
+                                                .text_color(panel_ink.fg)
+                                                .child(crate::i18n::short_label_in(row.base, lang)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(fs::META))
+                                                .text_color(if row.timing_warn {
+                                                    panel_ink.warn
+                                                } else {
+                                                    panel_ink.faint
+                                                })
+                                                .child(timing_text),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .child(div().size(px(6.0)).rounded_full().bg(badge_fg))
+                                        .child(
+                                            div()
+                                                .text_size(px(fs::META))
+                                                .text_color(badge_fg)
+                                                .font_features(crate::design::tabular())
+                                                .child(badge_text),
+                                        ),
+                                ),
+                        )
+                }))
                 .child(
                     div()
                         .h(px(1.0))
@@ -1018,9 +1214,76 @@ fn engine_chip(
                 )
                 .child(
                     div()
-                        .id(ElementId::Name(
-                            format!("engine-open-models-{role_key}").into(),
-                        ))
+                        .px(px(6.0))
+                        .py(px(3.0))
+                        .text_size(px(fs::META))
+                        .text_color(panel_ink.faint)
+                        .child(t(L::MODELS_NATIVE_TS)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(1.0))
+                        .p(px(2.0))
+                        .rounded(px(radius::CONTROL))
+                        .border_1()
+                        .border_color(panel_ink.border)
+                        .bg(panel_ink.raised)
+                        .children(panel_timing.iter().enumerate().map(|(ix, option)| {
+                            let handler = panel_timing_handlers[ix].clone();
+                            let (_, dot_fg) = engine_state_display(option.state, &panel_ink);
+                            div()
+                                .id(ElementId::Name(format!("engine-timing-{ix}").into()))
+                                .test_support()
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(26.0))
+                                .px(px(space::S2))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(6.0))
+                                .rounded(px(radius::CONTROL - 2.0))
+                                .cursor_pointer()
+                                .when(option.selected, |this| {
+                                    this.bg(panel_ink.surface)
+                                        .border_1()
+                                        .border_color(panel_ink.border)
+                                        .text_color(panel_ink.fg)
+                                })
+                                .when(!option.selected, |this| {
+                                    this.text_color(panel_ink.muted)
+                                        .hover(|style| style.bg(panel_ink.hover))
+                                })
+                                .text_size(px(fs::META))
+                                .font_weight(FontWeight(if option.selected {
+                                    600.0
+                                } else {
+                                    400.0
+                                }))
+                                .on_click(move |e, w, cx| (*handler)(e, w, cx))
+                                .child(div().size(px(6.0)).rounded_full().bg(dot_fg))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .child(panel_timing_labels[ix]),
+                                )
+                        })),
+                )
+                .child(
+                    div()
+                        .h(px(1.0))
+                        .mx(px(4.0))
+                        .my(px(4.0))
+                        .bg(panel_ink.border),
+                )
+                .child(
+                    div()
+                        .id(ElementId::Name(format!("engine-open-models-{ROLE}").into()))
+                        .test_support()
                         .h(px(26.0))
                         .px(px(6.0))
                         .rounded(px(radius::CONTROL))
@@ -1047,8 +1310,8 @@ fn engine_chip(
                 // 向上展开的浮层从触发器下方 10px 处滑入到位；官方外观
                 // 动画在受控 open 下看不见（挂载即终点帧），靠这层补。
                 .with_animation(
-                    ElementId::Name(format!("engine-popover-in-{role_key}").into()),
-                    crate::design::motion::spring_pop_animation(),
+                    ElementId::Name(format!("engine-popover-in-{ROLE}").into()),
+                    motion::spring_pop_animation(),
                     move |this, p| {
                         this.opacity((p * exit_progress).clamp(0.0, 1.0))
                             .relative()
@@ -1058,52 +1321,11 @@ fn engine_chip(
         })
 }
 
-fn engine_row(
-    role_key: &'static str,
-    entry: &EngineMenuEntry,
-    handler: EngineMenuHandler,
-    ink: &Ink,
-) -> impl IntoElement {
-    let checked = entry.checked;
-    div()
-        .id(ElementId::Name(
-            format!("engine-opt-{}-{}", role_key, entry.id.as_str()).into(),
-        ))
-        .h(px(26.0))
-        .px(px(6.0))
-        .rounded(px(radius::CONTROL))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(6.0))
-        .cursor_pointer()
-        // 选中底色归滑动指示框，行自身透明（hover 仍走 accent_soft）
-        .bg(gpui_kit::transparent_black())
-        .hover(|style| style.bg(ink.accent_soft))
-        .text_size(px(fs::META))
-        .font_weight(FontWeight(if checked { 600.0 } else { 400.0 }))
-        .text_color(if checked { ink.accent_fg } else { ink.fg })
-        .on_click(move |e, w, cx| (*handler)(e, w, cx))
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .child(entry.label.clone()),
-        )
-        .when(checked, |this| {
-            this.child(
-                Icon::new(IconName::Check)
-                    .xsmall()
-                    .text_color(ink.accent_fg),
-            )
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::{nav_anim_spec, nav_pill_rect, notice_anim_id};
     use crate::app::Notice;
+    use oneasr_core::ModelId;
 
     #[test]
     fn only_the_active_nav_item_carries_an_animation() {
@@ -1157,6 +1379,137 @@ mod tests {
         let done = Notice::ok("Fluid Speech Pro 下载完成");
         let id_done = notice_anim_id(&done);
         assert_ne!(id_done, id_a, "下载完成后的新通知应当有独立动画 ID");
+    }
+
+    #[test]
+    fn engine_rows_list_every_choice_even_when_nothing_is_downloaded() {
+        use oneasr_core::settings::AsrTiming;
+        let choices = vec![
+            ModelId::Qwen3Asr06B,
+            ModelId::FluidSpeechPro,
+            ModelId::CohereTranscribe2B,
+        ];
+        let rows = super::build_engine_asr_rows(
+            ModelId::FluidSpeechPro,
+            &choices,
+            &|base| base,
+            &|_| super::EngineRowState::Absent,
+            &|_| AsrTiming::Aligner(ModelId::QwenAlignUltra),
+        );
+        assert_eq!(
+            rows.len(),
+            choices.len(),
+            "未下载模型必须在列（旧过滤逻辑会在这里只剩 0 行）"
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.base).collect::<Vec<_>>(),
+            choices,
+            "顺序即注册顺序，不按就绪重排"
+        );
+        assert_eq!(
+            rows.iter().filter(|row| row.checked).count(),
+            1,
+            "恰好当前模型一行打勾"
+        );
+        assert!(rows.iter().find(|row| row.checked).unwrap().base == ModelId::FluidSpeechPro);
+        assert!(
+            rows.iter()
+                .all(|row| row.state == super::EngineRowState::Absent),
+            "全未下载时状态如实报 Absent，不许粉饰"
+        );
+    }
+
+    #[test]
+    fn engine_rows_track_effective_variant_and_download_state() {
+        use oneasr_core::settings::AsrTiming;
+        let rows = super::build_engine_asr_rows(
+            ModelId::Qwen3Asr06BInt8,
+            &[ModelId::Qwen3Asr06B, ModelId::FluidSpeechPro],
+            &|base| {
+                if base == ModelId::Qwen3Asr06B {
+                    ModelId::Qwen3Asr06BInt8
+                } else {
+                    base
+                }
+            },
+            &|id| {
+                if id == ModelId::Qwen3Asr06BInt8 {
+                    super::EngineRowState::Downloading(42)
+                } else {
+                    super::EngineRowState::Ready
+                }
+            },
+            &|_| AsrTiming::Builtin,
+        );
+        let qwen = &rows[0];
+        assert_eq!(qwen.effective, ModelId::Qwen3Asr06BInt8, "行展示生效规格");
+        assert_eq!(qwen.state, super::EngineRowState::Downloading(42));
+        assert!(qwen.checked, "当前是 int8 时基础卡照样算选中");
+        assert!(!qwen.timing_warn, "内置时间轴没有可缺的对齐器");
+    }
+
+    #[test]
+    fn engine_row_timing_warns_only_when_its_aligner_is_not_ready() {
+        use oneasr_core::settings::AsrTiming;
+        let build = |aligner_state: super::EngineRowState| {
+            super::build_engine_asr_rows(
+                ModelId::Qwen3Asr06B,
+                &[ModelId::Qwen3Asr06B],
+                &|base| base,
+                &move |id| {
+                    if id == ModelId::OmniAsrCtc300M {
+                        aligner_state
+                    } else {
+                        super::EngineRowState::Ready
+                    }
+                },
+                &|_| AsrTiming::Aligner(ModelId::OmniAsrCtc300M),
+            )
+        };
+        assert!(build(super::EngineRowState::Absent)[0].timing_warn);
+        assert!(build(super::EngineRowState::Downloading(10))[0].timing_warn);
+        assert!(!build(super::EngineRowState::Ready)[0].timing_warn);
+    }
+
+    #[test]
+    fn engine_timing_options_follow_native_timestamps() {
+        use oneasr_core::settings::AsrTiming;
+        // Cohere 自带时间轴：三档，选中态跟随当前 timing。
+        let native = super::build_engine_timing_options(
+            ModelId::CohereTranscribe2B,
+            AsrTiming::Aligner(ModelId::OmniAsrCtc300M),
+            ModelId::CohereTranscribe2B,
+            &|_| super::EngineRowState::Ready,
+        );
+        assert_eq!(
+            native
+                .iter()
+                .map(|option| option.timing)
+                .collect::<Vec<_>>(),
+            vec![
+                AsrTiming::Builtin,
+                AsrTiming::Aligner(ModelId::QwenAlignUltra),
+                AsrTiming::Aligner(ModelId::OmniAsrCtc300M),
+            ]
+        );
+        assert_eq!(
+            native.iter().filter(|option| option.selected).count(),
+            1,
+            "恰好一档选中"
+        );
+        assert!(native[2].selected);
+        // Qwen 无内置时间轴：只有两个对齐器可选。
+        let external = super::build_engine_timing_options(
+            ModelId::Qwen3Asr06B,
+            AsrTiming::Aligner(ModelId::QwenAlignUltra),
+            ModelId::Qwen3Asr06B,
+            &|_| super::EngineRowState::Absent,
+        );
+        assert_eq!(external.len(), 2);
+        assert!(
+            external[0].selected
+                && external[0].timing == AsrTiming::Aligner(ModelId::QwenAlignUltra)
+        );
     }
 
     #[test]

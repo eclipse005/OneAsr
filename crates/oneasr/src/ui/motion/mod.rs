@@ -3,7 +3,6 @@
 //! `crate::design::motion`（验证门禁 `verify-motion.py` 守裸字面量）。
 //!
 //! - `rolling`：逐位滚动数字（剩余时间等会跳变的数值）。
-//! - `indicator`：等高行之间的滑动选中框（引擎浮层条目等）。
 //! - `fly`：热词牌从输入框飞到词流（测量 + ghost 层）。
 //! - `frame`：卡片组的滑动选中框（向导语言/时间轴步，模型页同一机制）。
 //!
@@ -12,5 +11,4 @@
 
 pub(crate) mod fly;
 pub(crate) mod frame;
-pub(crate) mod indicator;
 pub(crate) mod rolling;

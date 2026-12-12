@@ -598,10 +598,6 @@ pub mod L {
     );
     pub const ENGINE_RESIDENT_BADGE: Str = Str::new("常驻", "Resident");
     pub const ENGINE_SWITCH: Str = Str::new("点击切换模型", "Click to switch model");
-    pub const ENGINE_NO_READY: Str = Str::new(
-        "还没有可用模型，先去模型页下载",
-        "No models ready yet; download one first",
-    );
     pub const ENGINE_OPEN_MODELS: Str = Str::new("打开模型页…", "Open models…");
     pub const DOWNLOAD_CANCELLED: Str = Str::new("下载已取消", "Download cancelled");
     pub const SETTINGS_SAVED_OK: Str = Str::new("设置已保存", "Settings saved");

@@ -619,7 +619,10 @@ fn variant_choices(lang: UiLang, base: ModelId) -> ([&'static str; 2], [&'static
 }
 
 /// 时间轴组的选项与说明，一一对应。
-fn timing_choices(lang: UiLang, base: ModelId) -> (Vec<&'static str>, Vec<&'static str>) {
+pub(crate) fn timing_choices(
+    lang: UiLang,
+    base: ModelId,
+) -> (Vec<&'static str>, Vec<&'static str>) {
     if base.has_native_timestamps() {
         (
             vec![
@@ -677,6 +680,40 @@ fn asr_options(
     col.into_any_element()
 }
 
+/// 这张 ASR 卡的时间轴选项集（模型页分段控件与状态栏浮层共用一份，
+/// 别在两处各写一遍 2/3 档的分支——以前就是两处各写，改一处漏一处）。
+pub(crate) fn timing_options_of(base: ModelId) -> Vec<oneasr_core::settings::AsrTiming> {
+    use oneasr_core::settings::AsrTiming;
+    if base.has_native_timestamps() {
+        vec![
+            AsrTiming::Builtin,
+            AsrTiming::Aligner(ModelId::QwenAlignUltra),
+            AsrTiming::Aligner(ModelId::OmniAsrCtc300M),
+        ]
+    } else {
+        vec![
+            AsrTiming::Aligner(ModelId::QwenAlignUltra),
+            AsrTiming::Aligner(ModelId::OmniAsrCtc300M),
+        ]
+    }
+}
+
+/// 当前 timing 在选项集里的下标（找不到时落回首档——非原生卡解析不出
+/// Builtin，`asr_timing_of` 已保证不会出现单档之外的组合）。
+pub(crate) fn timing_ix_of(base: ModelId, timing: oneasr_core::settings::AsrTiming) -> usize {
+    timing_options_of(base)
+        .iter()
+        .position(|option| *option == timing)
+        .unwrap_or(0)
+}
+
+/// 下标对应的 timing（越界落回 Ultra，与旧分段控件的 `_` 分支同义）。
+pub(crate) fn timing_at_ix(base: ModelId, ix: usize) -> oneasr_core::settings::AsrTiming {
+    timing_options_of(base).into_iter().nth(ix).unwrap_or(
+        oneasr_core::settings::AsrTiming::Aligner(ModelId::QwenAlignUltra),
+    )
+}
+
 fn timing_segment(
     app: &OneAsrApp,
     base: ModelId,
@@ -686,18 +723,7 @@ fn timing_segment(
     let timing = app.settings().asr_timing_of(base);
     let lang = oneasr_core::i18n::ui_lang();
     let (labels, hints) = timing_choices(lang, base);
-    let selected: usize = if base.has_native_timestamps() {
-        match timing {
-            oneasr_core::settings::AsrTiming::Builtin => 0,
-            oneasr_core::settings::AsrTiming::Aligner(ModelId::OmniAsrCtc300M) => 2,
-            oneasr_core::settings::AsrTiming::Aligner(_) => 1,
-        }
-    } else {
-        match timing {
-            oneasr_core::settings::AsrTiming::Aligner(ModelId::OmniAsrCtc300M) => 1,
-            _ => 0,
-        }
-    };
+    let selected = timing_ix_of(base, timing);
     crate::ui::segmented::segmented_with(
         &format!("models-timing-{}", base.as_str()),
         Some(L::MODELS_NATIVE_TS.get(lang)),
@@ -711,18 +737,7 @@ fn timing_segment(
         cx,
         move |this, ix, cx| {
             cx.stop_propagation();
-            let choice = if base.has_native_timestamps() {
-                match ix {
-                    0 => oneasr_core::settings::AsrTiming::Builtin,
-                    2 => oneasr_core::settings::AsrTiming::Aligner(ModelId::OmniAsrCtc300M),
-                    _ => oneasr_core::settings::AsrTiming::Aligner(ModelId::QwenAlignUltra),
-                }
-            } else if ix == 1 {
-                oneasr_core::settings::AsrTiming::Aligner(ModelId::OmniAsrCtc300M)
-            } else {
-                oneasr_core::settings::AsrTiming::Aligner(ModelId::QwenAlignUltra)
-            };
-            this.set_asr_timing(base, choice, cx);
+            this.set_asr_timing(base, timing_at_ix(base, ix), cx);
         },
     )
 }
@@ -1233,7 +1248,30 @@ fn fact_line(items: &[&'static str], variant: Option<(String, &'static str)>, in
 
 #[cfg(test)]
 mod tests {
-    use super::{timing_choices, variant_choices};
+    use super::{timing_at_ix, timing_choices, timing_ix_of, timing_options_of, variant_choices};
+
+    #[test]
+    fn timing_option_helpers_round_trip_for_every_asr_choice() {
+        // 状态栏浮层与模型页分段共用这三个 helper：选项集随原生时间轴
+        // 变长（3/2 档），下标↔timing 必须互为逆映射，漏一档就选错对齐器。
+        for base in ModelId::asr_choices() {
+            let options = timing_options_of(base);
+            assert_eq!(
+                options.len(),
+                if base.has_native_timestamps() { 3 } else { 2 },
+                "{base:?} 的时间轴选项数应随原生时间轴能力变"
+            );
+            for (ix, timing) in options.iter().enumerate() {
+                assert_eq!(timing_ix_of(base, *timing), ix, "{base:?} 第 {ix} 档反查");
+                assert_eq!(timing_at_ix(base, ix), *timing, "{base:?} 第 {ix} 档正查");
+            }
+            // 越界落回 Ultra（旧分段控件 `_` 分支的语义），不许 panic。
+            assert_eq!(
+                timing_at_ix(base, 99),
+                oneasr_core::settings::AsrTiming::Aligner(ModelId::QwenAlignUltra)
+            );
+        }
+    }
     use oneasr_core::ModelId;
     use oneasr_core::i18n::UiLang;
     use oneasr_core::model::ModelKind;
