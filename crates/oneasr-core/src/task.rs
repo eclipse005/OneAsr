@@ -657,13 +657,15 @@ impl QueueRecord {
 
 pub fn load_index(data_root: &Path) -> Vec<QueueRecord> {
     let path = index_path(data_root);
-    let Ok(text) = fs::read_to_string(path) else {
+    let Ok(text) = fs::read_to_string(&path) else {
         return Vec::new();
     };
     let value: serde_json::Value = match serde_json::from_str(&text) {
         Ok(value) => value,
         Err(error) => {
             crate::diagnostics::trace_log(format!("queue index unreadable: {error}"));
+            // 回退空队列之前先留样本：下一次 save 会覆盖原档，没有这份副本就无从恢复。
+            crate::media::quarantine_corrupt(&path, text.as_bytes());
             return Vec::new();
         }
     };
@@ -706,9 +708,6 @@ pub fn finalize_history(
     ));
     let export_dir = dir.join(EXPORT_DIR);
     fs::create_dir_all(&export_dir)?;
-    let manifest_bytes = serde_json::to_vec_pretty(manifest)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    crate::media::write_atomic(&dir.join(MANIFEST), &manifest_bytes)?;
     for file in exports {
         if let Some(name) = file.file_name() {
             let target = export_dir.join(name);
@@ -721,6 +720,11 @@ pub fn finalize_history(
             }
         }
     }
+    // manifest 必须最后写：拷贝中途退出只留一个没有 manifest 的目录，
+    // 历史列表看不见它（半成品不可见），work 也还在可重试。
+    let manifest_bytes = serde_json::to_vec_pretty(manifest)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    crate::media::write_atomic(&dir.join(MANIFEST), &manifest_bytes)?;
     store.finish();
     Ok(dir)
 }
@@ -819,7 +823,9 @@ fn append_jsonl<T: Serialize>(path: &Path, record: &T) -> bool {
     let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) else {
         return false;
     };
-    file.write_all(line.as_bytes()).is_ok() && file.flush().is_ok()
+    // sync_all：账本行必须在 commit_bytes 返回前落盘，否则断电丢行后
+    // 产物与账本不一致只能靠重算兜底（贵且靠运气）。
+    file.write_all(line.as_bytes()).is_ok() && file.sync_all().is_ok()
 }
 
 #[cfg(test)]
@@ -1195,6 +1201,37 @@ mod tests {
     }
 
     #[test]
+    fn finalize_copy_failure_leaves_no_visible_manifest() {
+        let root = temp_dir("history_partial");
+        let source = source_file(&root);
+        let store =
+            WorkStore::open(&root, &source, TaskKind::Transcribe, &Settings::default()).unwrap();
+        let missing = root.join("missing.srt");
+        let identity = source_identity(&source);
+        let dir = history_root(&root).join(format!(
+            "20261118-130000-{}-{}",
+            media_stem(&source),
+            identity.hash
+        ));
+
+        let err = finalize_history(
+            &store,
+            &root,
+            "20261118-130000",
+            &serde_json::json!({"name": "demo"}),
+            std::slice::from_ref(&missing),
+        );
+        assert!(err.is_err(), "缺源文件必须失败");
+        assert!(
+            !dir.join(MANIFEST).exists(),
+            "拷贝失败不许留下可见的 manifest（半成品历史条目）"
+        );
+        assert!(store.dir().exists(), "失败必须保留 work 供重试");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn gc_keeps_referenced_and_fresh_work_dirs() {
         let root = temp_dir("gc");
         let a = root.join("input.wav");
@@ -1248,6 +1285,23 @@ mod tests {
         assert!(reopened.load_plan().is_some(), "规划必须仍然有效");
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn corrupt_index_bytes_are_quarantined_on_load() {
+        let root = temp_dir("index_corrupt");
+        fs::create_dir_all(root.join(TASKS_DIR)).unwrap();
+        fs::write(index_path(&root), b"{oops").unwrap();
+
+        assert!(load_index(&root).is_empty(), "既有语义：坏档读回空队列");
+        let backup = index_path(&root).with_file_name("index.json.corrupt");
+        assert_eq!(
+            fs::read(&backup).unwrap(),
+            b"{oops",
+            "损坏字节必须留一份样本，下次 save 才会覆盖原档"
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

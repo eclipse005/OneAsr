@@ -86,13 +86,27 @@ pub fn check_hotword_model_dir(dir: &Path) -> Result<(), AsrError> {
 fn check_model_dir_as(id: ModelId, role: i18n::Str, dir: &Path) -> Result<(), AsrError> {
     if let Ok(canonical) = std::fs::canonicalize(dir) {
         if cached_ready_hit(id, &canonical) {
-            return Ok(());
+            // 缓存只记「这个目录曾经就绪」；目录还在不等于文件还在。
+            // 权重文件被删/被换走时不许继续报 Ready——那和删目录后
+            // 重建空目录是同一种假绿。
+            if catalog_files_present(id, dir) {
+                return Ok(());
+            }
+            invalidate_model_check(dir);
         }
         check_against_catalog(role, dir, id)?;
         cached_ready_store(id, canonical);
         return Ok(());
     }
     check_against_catalog(role, dir, id)
+}
+
+fn catalog_files_present(id: ModelId, dir: &Path) -> bool {
+    let definition = crate::model::model_definition(id);
+    definition
+        .download_files
+        .iter()
+        .all(|file| dir.join(&file.file_name).is_file())
 }
 
 /// 只查「注册表登记的文件在不在」，不比大小也不看内容。
@@ -213,6 +227,24 @@ mod tests {
         assert!(
             check_model_dir(ModelId::Qwen3Asr06B, &dir).is_err(),
             "删掉并重建空目录后绝不能返回 Ready"
+        );
+    }
+
+    #[test]
+    fn ready_cache_does_not_mask_a_deleted_weight_file() {
+        let tmp = TempDir::new("cache_file_deleted");
+        let dir = install_catalog_dir(ModelId::Qwen3Asr06B, &tmp.0);
+        check_model_dir(ModelId::Qwen3Asr06B, &dir).expect("首次校验应通过并写入缓存");
+
+        // 目录还在、只是被删掉一个权重文件：缓存命中时若只看目录存在，
+        // 会继续报 Ready，直到引擎加载才爆出难懂的错。
+        let definition = crate::model::model_definition(ModelId::Qwen3Asr06B);
+        let victim = dir.join(&definition.download_files[0].file_name);
+        std::fs::remove_file(&victim).expect("删掉一个权重文件");
+
+        assert!(
+            check_model_dir(ModelId::Qwen3Asr06B, &dir).is_err(),
+            "缓存不许掩盖已删的权重文件"
         );
     }
 

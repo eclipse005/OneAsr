@@ -398,6 +398,8 @@ impl Settings {
                         }
                         Err(e) => {
                             report.parse_error = Some(e.to_string());
+                            // 回退默认设置之前先留样本：下一次 save 会覆盖原档。
+                            crate::media::quarantine_corrupt(path, text.as_bytes());
                             Self::default_normalized(report)
                         }
                     });
@@ -473,6 +475,16 @@ impl Settings {
         }
         self.chunk_target_seconds = clamp_chunk_target_seconds(self.chunk_target_seconds);
         self.asr_batch = clamp_asr_batch(self.asr_batch);
+        // backend 只许三值：无法识别的字符串在引擎里解析成 Auto（见
+        // resolve_compute_backend），但留在档里会让回退资格判断读不懂。
+        // 钳回 auto 并记一笔，与其他修复项同一惯例。
+        let backend = self.backend.trim().to_ascii_lowercase();
+        if matches!(backend.as_str(), "cpu" | "gpu" | "auto") {
+            self.backend = backend;
+        } else {
+            notes.push(format!("invalid backend {:?} -> auto", self.backend));
+            self.backend = "auto".into();
+        }
         self.normalize_output_dir();
 
         if self.sound
@@ -2230,6 +2242,48 @@ mod tests {
         assert!(report.found);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn corrupt_settings_bytes_are_quarantined() {
+        let (root, data, legacy) = scratch_settings_pair("settings_corrupt");
+        std::fs::create_dir_all(data.parent().unwrap()).unwrap();
+        std::fs::write(&data, b"{broken").unwrap();
+
+        let mut report = SettingsLoadReport::default();
+        let candidates = Settings::read_candidates(&Some(data.clone()), &legacy);
+        let _loaded = Settings::load_first_of(&candidates, &mut report).expect("回退默认值");
+        assert!(report.parse_error.is_some(), "解析失败必须记进报告");
+        let backup = data.with_file_name("settings.json.corrupt");
+        assert_eq!(
+            std::fs::read(&backup).unwrap(),
+            b"{broken",
+            "损坏的 settings 原字节必须留样本"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unknown_backend_normalizes_to_auto() {
+        let mut s = Settings {
+            backend: "gou".into(),
+            ..Settings::default()
+        };
+        let mut notes = Vec::new();
+        s.normalize_with_notes(&mut notes);
+        assert_eq!(s.backend, "auto", "无法识别的 backend 必须钳回 auto");
+        assert!(
+            notes.iter().any(|n| n.contains("backend")),
+            "钳制必须记进修复报告: {notes:?}"
+        );
+
+        let mut upper = Settings {
+            backend: " GPU ".into(),
+            ..Settings::default()
+        };
+        upper.normalize();
+        assert_eq!(upper.backend, "gpu", "合法值只做规范化不许改义");
     }
 
     #[test]

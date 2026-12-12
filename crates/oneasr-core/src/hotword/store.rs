@@ -159,6 +159,8 @@ impl HotwordStore {
                 }
                 Err(e) => {
                     report.parse_error = Some(e.to_string());
+                    // 回退空词库之前先留样本：下一次 save 会覆盖原档。
+                    crate::media::quarantine_corrupt(&path, text.as_bytes());
                     let mut store = Self::default();
                     store.normalize(&mut report.repairs);
                     (store, report)

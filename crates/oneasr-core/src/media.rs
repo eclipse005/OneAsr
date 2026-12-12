@@ -1,4 +1,4 @@
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Sender};
@@ -684,15 +684,48 @@ pub fn write_atomic(path: &Path, data: impl AsRef<[u8]>) -> std::io::Result<()> 
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "out".into());
     let tmp = parent.join(format!(".{file_name}.{}.tmp", atomic_tmp_suffix()));
-    std::fs::write(&tmp, data.as_ref())?;
+    {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(data.as_ref())?;
+        // rename 前必须落盘：否则断电时目录项可能已换成新名字、
+        // 内容却还是空洞/旧页（进程崩溃没事，断电会把半截文件留给恢复路径）。
+        file.sync_all()?;
+    }
 
     match std::fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            sync_parent_dir(parent);
+            Ok(())
+        }
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
             Err(e)
         }
     }
+}
+
+fn sync_parent_dir(parent: &Path) {
+    // 目录同步是 best-effort：Unix 上让 rename 的目录项落盘；
+    // Windows 的目录句柄语义不同，失败就当没同步（不阻断写入）。
+    if let Ok(dir) = std::fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+}
+
+/// 把解析失败的原始字节留一份 `.corrupt` 兄弟文件，再让调用方走既有回退。
+///
+/// 加载器对坏 JSON 回退默认/空值本身没问题，危险在下一次 save 把唯一副本
+/// 覆盖掉：留一份样本，用户至少能手工找回设置/队列原样。已有样本不覆盖
+/// （第一次损坏的样本最值得保留）。全程 best-effort，留存失败不阻断回退。
+pub fn quarantine_corrupt(path: &Path, bytes: &[u8]) {
+    let Some(name) = path.file_name() else {
+        return;
+    };
+    let backup = path.with_file_name(format!("{}.corrupt", name.to_string_lossy()));
+    if backup.exists() {
+        return;
+    }
+    let _ = write_atomic(&backup, bytes);
 }
 
 #[cfg(test)]
@@ -898,6 +931,22 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quarantine_keeps_the_first_corrupt_sample() {
+        let dir = TmpDir::new("quarantine");
+        let path = dir.0.join("settings.json");
+        quarantine_corrupt(&path, b"{broken");
+        let backup = dir.0.join("settings.json.corrupt");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"{broken");
+
+        quarantine_corrupt(&path, b"{second");
+        assert_eq!(
+            std::fs::read(&backup).unwrap(),
+            b"{broken",
+            "已有样本不许被第二次损坏覆盖"
+        );
     }
 
     #[test]

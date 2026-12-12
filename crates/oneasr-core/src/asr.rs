@@ -605,7 +605,12 @@ fn run_local_with_device_loss_retry<T>(
 }
 
 fn should_retry_on_cpu(message: &str, settings: &Settings) -> bool {
-    settings.backend.trim().eq_ignore_ascii_case("auto")
+    // 资格表必须和 resolve_compute_backend 同一张：只有 "cpu" / "gpu" 是
+    // 显式选择，其余（含 "auto" 与无法识别的字符串）都解析成 Auto。
+    // 只认字面 "auto" 会让手改写错的后端在设备丢失时等不到 CPU 回退。
+    let backend = settings.backend.trim().to_ascii_lowercase();
+    backend != "gpu"
+        && backend != "cpu"
         && (crate::engine::is_device_lost(message)
             || crate::engine::is_out_of_device_memory(message))
 }
@@ -3393,6 +3398,34 @@ mod tests {
             },
         );
         assert!(result.is_ok());
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn an_unrecognized_backend_resolves_to_auto_and_falls_back() {
+        // resolve_compute_backend 把无法识别的字符串解析成 Auto；回退资格
+        // 表必须与它同一张——否则手改 settings.json 写错一个字母，GPU
+        // 设备丢失就只会如实报错、永远等不到 CPU 回退。
+        let settings = Settings {
+            backend: "gou".into(),
+            ..Settings::default()
+        };
+        let mut on_stage = |_: StageUpdate| {};
+        let calls = std::cell::Cell::new(0usize);
+        let result = run_local_with_device_loss_retry::<()>(
+            &settings,
+            &mut on_stage,
+            &std::sync::Mutex::new(AsrStage::Aligning),
+            |settings, _| {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    return Err(AsrError::Other("dxgi_error_device_removed".into()));
+                }
+                assert_eq!(settings.backend, "cpu");
+                Ok(())
+            },
+        );
+        assert!(result.is_ok(), "解析成 Auto 的后端必须能走 CPU 回退");
         assert_eq!(calls.get(), 2);
     }
 
