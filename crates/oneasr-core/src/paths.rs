@@ -278,6 +278,24 @@ pub fn scoped_data_root() -> Option<PathBuf> {
     SCOPED_DATA_ROOT.with(|slot| slot.borrow().clone())
 }
 
+/// 在另一作用域里运行一段闭包，跑完把调用线程先前的作用域还回去。
+/// 后台线程没有发起方的线程本地作用域：spawn 点先在发起线程捕获
+/// `scoped_data_root()`，进线程后用本函数包住主体，线程池线程不会
+/// 被上一份工作留下的作用域污染。
+pub fn run_with_scoped_data_root<T>(root: Option<PathBuf>, f: impl FnOnce() -> T) -> T {
+    struct Guard(Option<PathBuf>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            set_scoped_data_root(self.0.take());
+        }
+    }
+    let guard = Guard(scoped_data_root());
+    set_scoped_data_root(root);
+    let out = f();
+    drop(guard);
+    out
+}
+
 pub fn data_dir() -> PathBuf {
     // 作用域优先：作用域里的落盘状态与进程级的互不可见。
     if let Some(dir) = scoped_data_root() {
@@ -572,6 +590,25 @@ mod tests {
 
         set_scoped_data_root(None);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn run_with_scoped_data_root_restores_the_previous_scope() {
+        let base = std::env::temp_dir().join("oneasr-paths-scope-restore");
+        let outer = base.join("outer");
+        let inner = base.join("inner");
+        set_scoped_data_root(Some(outer.clone()));
+        let seen = run_with_scoped_data_root(Some(inner.clone()), data_dir);
+        assert_eq!(seen, inner, "闭包内 data_dir 必须走新作用域");
+        assert_eq!(
+            scoped_data_root(),
+            Some(outer),
+            "跑完必须还回原来的作用域（线程池线程不许被污染）"
+        );
+        let seen_none = run_with_scoped_data_root(None, scoped_data_root);
+        assert_eq!(seen_none, None, "None 作用域 = 回落进程级");
+        assert!(scoped_data_root().is_some() && scoped_data_root() != Some(inner));
+        set_scoped_data_root(None);
     }
 
     #[test]

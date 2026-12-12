@@ -514,12 +514,17 @@ impl WorkerHandle {
         F: FnOnce() -> E + Send + 'static,
     {
         let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
+        // 发起线程的作用域在 spawn 边界捕获、进线程后注入：worker 线程
+        // 没有线程本地作用域，不注入就回落进程级根（测试里落到共享根）。
+        let scoped_root = oneasr_core::paths::scoped_data_root();
         let join = thread::Builder::new()
             .name("oneasr-worker".into())
             .spawn(move || {
-                let _guard = ExitGuard(tx.clone());
-                let mut executor = make();
-                worker_loop(&cmd_rx, &tx, idle, &mut executor);
+                oneasr_core::paths::run_with_scoped_data_root(scoped_root, || {
+                    let _guard = ExitGuard(tx.clone());
+                    let mut executor = make();
+                    worker_loop(&cmd_rx, &tx, idle, &mut executor);
+                });
             })?;
         Ok(Self {
             cmd_tx: Some(cmd_tx),
