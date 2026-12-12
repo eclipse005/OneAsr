@@ -81,6 +81,23 @@ pub(crate) struct SettingsState {
     update: UpdateState,
 }
 
+/// 一次「改＋存」事务的成功结局：除通知外一切归 `transact` 所有。
+struct TransactOutcome {
+    notice: Option<Notice>,
+}
+
+impl TransactOutcome {
+    fn notice(notice: Notice) -> Self {
+        Self {
+            notice: Some(notice),
+        }
+    }
+
+    fn silent() -> Self {
+        Self { notice: None }
+    }
+}
+
 impl SettingsState {
     pub(crate) fn load() -> (Self, Option<Notice>) {
         let (settings, report) = Settings::load_with_report();
@@ -198,27 +215,44 @@ impl SettingsState {
         effects
     }
 
+    /// 改＋存事务的唯一入口：脏标记守卫、改动前备份、保存失败回滚、
+    /// 成功后同步 snapshot 与 worker，全部收在这里；调用点只写改动本身
+    /// 与成功提示。以前五处各抄一遍这段，漏抄一处就是半截落盘。
+    fn transact(
+        &mut self,
+        beep: bool,
+        work: impl FnOnce(&mut Settings) -> TransactOutcome,
+    ) -> AppEffects {
+        if self.dirty {
+            return AppEffects::notice(Notice::save_first());
+        }
+        let backup = self.current.clone();
+        let outcome = work(&mut self.current);
+        let mut effects = AppEffects::notify();
+        match self.current.save() {
+            Ok(_) => {
+                self.snapshot = self.current.clone();
+                effects.sync_worker = true;
+                if beep {
+                    effects.beep = Some(crate::sfx::Sfx::Click);
+                }
+                effects.notice = outcome.notice;
+            }
+            Err(err) => {
+                self.current = backup;
+                effects.notice = Some(Notice::error(err));
+            }
+        }
+        effects
+    }
+
     pub(crate) fn apply_dir_pick(&mut self, target: DirTarget, path: PathBuf) -> AppEffects {
         let per_model = matches!(target, DirTarget::Model(_));
         if per_model {
-            if self.dirty {
-                return AppEffects::notice(Notice::save_first());
-            }
-            let backup = self.current.clone();
-            apply_dir_pick(&mut self.current, target, path);
-            let mut effects = AppEffects::notify();
-            match self.current.save() {
-                Ok(_) => {
-                    self.snapshot = self.current.clone();
-                    effects.sync_worker = true;
-                    effects.notice = Some(Notice::ok(crate::i18n::t(L::PATH_SAVED)));
-                }
-                Err(err) => {
-                    self.current = backup;
-                    effects.notice = Some(Notice::error(err));
-                }
-            }
-            effects
+            self.transact(false, |settings| {
+                apply_dir_pick(settings, target, path);
+                TransactOutcome::notice(Notice::ok(crate::i18n::t(L::PATH_SAVED)))
+            })
         } else {
             apply_dir_pick(&mut self.current, target, path);
             self.dirty = true;
@@ -227,24 +261,10 @@ impl SettingsState {
     }
 
     pub(crate) fn reset_model_dir(&mut self, id: ModelId) -> AppEffects {
-        if self.dirty {
-            return AppEffects::notice(Notice::save_first());
-        }
-        let backup = self.current.clone();
-        self.current.reset_model_dir(id);
-        let mut effects = AppEffects::notify();
-        match self.current.save() {
-            Ok(_) => {
-                self.snapshot = self.current.clone();
-                effects.sync_worker = true;
-                effects.notice = Some(Notice::ok(crate::i18n::t(L::MODELS_DIR_RESET)));
-            }
-            Err(err) => {
-                self.current = backup;
-                effects.notice = Some(Notice::error(err));
-            }
-        }
-        effects
+        self.transact(false, |settings| {
+            settings.reset_model_dir(id);
+            TransactOutcome::notice(Notice::ok(crate::i18n::t(L::MODELS_DIR_RESET)))
+        })
     }
 
     pub(crate) fn set_default_model(&mut self, id: ModelId) -> AppEffects {
@@ -253,41 +273,26 @@ impl SettingsState {
         if !asr && !align {
             return AppEffects::default();
         }
-        if self.dirty {
-            return AppEffects::notice(Notice::save_first());
-        }
-        let backup = self.current.clone();
-        // 一个模型可以同时是 ASR 和对齐器：两个位置都设成它。
-        if asr {
-            self.current.select_asr_model(id);
-        }
-        if align {
-            self.current.select_aligner_model(id);
-        }
-        let adjusted = self.current.reconcile_language_for_models();
-        let mut effects = AppEffects::notify();
-        match self.current.save() {
-            Ok(_) => {
-                self.snapshot = self.current.clone();
-                effects.sync_worker = true;
-                effects.beep = Some(crate::sfx::Sfx::Click);
-                let ui = oneasr_core::i18n::ui_lang();
-                let label = id.label(ui);
-                let msg = match adjusted {
-                    Some(lang_id) => crate::i18n::models_default_set_with_lang(
-                        label,
-                        &crate::i18n::source_language_label(&lang_id, ui),
-                    ),
-                    None => crate::i18n::models_default_set(label),
-                };
-                effects.notice = Some(Notice::ok(msg));
+        self.transact(true, |settings| {
+            // 一个模型可以同时是 ASR 和对齐器：两个位置都设成它。
+            if asr {
+                settings.select_asr_model(id);
             }
-            Err(err) => {
-                self.current = backup;
-                effects.notice = Some(Notice::error(err));
+            if align {
+                settings.select_aligner_model(id);
             }
-        }
-        effects
+            let adjusted = settings.reconcile_language_for_models();
+            let ui = oneasr_core::i18n::ui_lang();
+            let label = id.label(ui);
+            let msg = match adjusted {
+                Some(lang_id) => crate::i18n::models_default_set_with_lang(
+                    label,
+                    &crate::i18n::source_language_label(&lang_id, ui),
+                ),
+                None => crate::i18n::models_default_set(label),
+            };
+            TransactOutcome::notice(Notice::ok(msg))
+        })
     }
 
     pub(crate) fn set_asr_timing(
@@ -295,58 +300,30 @@ impl SettingsState {
         id: oneasr_core::ModelId,
         timing: oneasr_core::settings::AsrTiming,
     ) -> AppEffects {
-        if self.dirty {
-            return AppEffects::notice(Notice::save_first());
-        }
         if self.current.asr_timing_of(id) == timing {
             return AppEffects::default();
         }
-        let backup = self.current.clone();
-        self.current.set_asr_timing(id, timing);
-        let adjusted = self.current.reconcile_language_for_models();
-        let mut effects = AppEffects::notify();
-        match self.current.save() {
-            Ok(_) => {
-                self.snapshot = self.current.clone();
-                effects.sync_worker = true;
-                effects.beep = Some(crate::sfx::Sfx::Click);
-                if let Some(lang_id) = adjusted {
-                    let ui = oneasr_core::i18n::ui_lang();
-                    effects.notice = Some(Notice::info(crate::i18n::models_lang_adjusted(
-                        &crate::i18n::source_language_label(&lang_id, ui),
-                    )));
-                }
-            }
-            Err(err) => {
-                self.current = backup;
-                effects.notice = Some(Notice::error(err));
-            }
-        }
-        effects
+        self.transact(true, |settings| {
+            settings.set_asr_timing(id, timing);
+            let adjusted = settings.reconcile_language_for_models();
+            let notice = adjusted.map(|lang_id| {
+                let ui = oneasr_core::i18n::ui_lang();
+                Notice::info(crate::i18n::models_lang_adjusted(
+                    &crate::i18n::source_language_label(&lang_id, ui),
+                ))
+            });
+            TransactOutcome { notice }
+        })
     }
 
     pub(crate) fn set_clean_mode(&mut self, id: oneasr_core::ModelId, on: bool) -> AppEffects {
-        if self.dirty {
-            return AppEffects::notice(Notice::save_first());
-        }
         if self.current.clean_mode_of(id) == on {
             return AppEffects::default();
         }
-        let backup = self.current.clone();
-        self.current.set_clean_mode_for(id, on);
-        let mut effects = AppEffects::notify();
-        match self.current.save() {
-            Ok(_) => {
-                self.snapshot = self.current.clone();
-                effects.sync_worker = true;
-                effects.beep = Some(crate::sfx::Sfx::Click);
-            }
-            Err(err) => {
-                self.current = backup;
-                effects.notice = Some(Notice::error(err));
-            }
-        }
-        effects
+        self.transact(true, |settings| {
+            settings.set_clean_mode_for(id, on);
+            TransactOutcome::silent()
+        })
     }
 
     pub(crate) fn apply_setup_draft(&mut self, draft: &SetupState) -> Result<AppEffects, Notice> {
@@ -628,6 +605,32 @@ mod tests {
         );
         assert!(!state.dirty, "模型路径应即时保存，不留未保存标记");
         assert_eq!(state.current().dir_for(ModelId::Qwen3Asr06B), dir);
+    }
+
+    #[test]
+    fn failed_save_rolls_back_the_mutation() {
+        // 特征测试（重构前钉住）：改＋存事务保存失败必须回滚到改动前，
+        // 并给出错误通知，不许留半截状态在 current 里。
+        let root = crate::app::pin_test_data_root();
+        let mut state = SettingsState::from_settings(Settings::default());
+        // 让必然失败的保存：把 settings.json 换成同名目录，写入必炸。
+        let settings_path = root.join("settings.json");
+        std::fs::remove_file(&settings_path).ok();
+        std::fs::create_dir(&settings_path).ok();
+        let id = ModelId::FluidSpeechPro;
+        let before = state.current().clean_mode_of(id);
+        let fx = state.set_clean_mode(id, !before);
+        assert_eq!(
+            state.current().clean_mode_of(id),
+            before,
+            "保存失败必须回滚，current 不许留未落盘的改动"
+        );
+        let notice = fx.notice.expect("失败应有错误通知");
+        assert!(
+            matches!(notice.kind, NoticeKind::Error),
+            "保存失败的通知必须是 error 级"
+        );
+        assert!(!state.dirty, "回滚后不该标脏");
     }
 
     #[test]
