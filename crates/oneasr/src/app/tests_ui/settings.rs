@@ -1,0 +1,432 @@
+use gpui_kit::AppContext as _;
+use gpui_kit::TestAppContext;
+
+use super::shared::*;
+
+#[gpui_kit::test]
+fn settings_dirty_tracks_edit_and_save_updates_snapshot(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+
+    let dirty = cx.update(|cx| app.read(cx).settings_dirty());
+    assert!(!dirty, "新启动不该有未保存改动");
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| s.sound = !s.sound);
+        });
+    });
+    let dirty = cx.update(|cx| app.read(cx).settings_dirty());
+    assert!(dirty, "改过设置后必须标记未保存");
+
+    let sound_before = cx.update(|cx| app.read(cx).settings().sound);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.settings_save(cx));
+    });
+    cx.update(|cx| {
+        let app = app.read(cx);
+        assert!(!app.settings_dirty(), "保存后不该还是脏的");
+        assert_eq!(
+            app.settings_snapshot().sound,
+            sound_before,
+            "保存后快照必须等于当前值，否则放弃会跳回旧状态"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn the_app_reads_its_settings_from_its_own_scope(cx: &mut TestAppContext) {
+    let scope = pin_data_root();
+    // 作用域里写着「选中 Fluid」：App 必须读到它，证明设置确实来自本用例的
+    // 目录，而不是进程级的那一份。作用域没生效时，这里读到的会是默认值。
+    std::fs::write(
+        scope.join("settings.json"),
+        br#"{"asr_model":"fluid-speech-pro"}"#,
+    )
+    .unwrap();
+    let app = fresh_app(cx);
+    assert_eq!(
+        cx.update(|cx| app.read(cx).settings().selected_asr_id()),
+        oneasr_core::ModelId::FluidSpeechPro,
+        "App 的设置必须来自本用例的作用域目录"
+    );
+}
+
+#[gpui_kit::test]
+fn settings_segmented_controls_slide(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{MouseButton, point, px};
+
+    fn click_cell(handle: gpui_kit::AnyWindowHandle, cx: &mut TestAppContext, id: &'static str) {
+        cx.update_window(handle, move |_, window, cx| {
+            let bounds = window.find(id).bounds();
+            let at = point(bounds.origin.x + px(8.0), bounds.origin.y + px(8.0));
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        })
+        .expect("click a segmented cell");
+    }
+
+    fn thumb_offset(
+        window: &mut gpui_kit::Window,
+        cell: &'static str,
+        thumb: &'static str,
+    ) -> (f32, f32) {
+        let cell = window.find(cell).bounds();
+        let thumb = window.find(thumb).bounds();
+        (
+            f32::from(thumb.origin.x) - f32::from(cell.origin.x),
+            f32::from(thumb.size.width) - f32::from(cell.size.width),
+        )
+    }
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Settings;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1280.0, 720.0);
+    let executor = cx.executor();
+
+    let settled = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            thumb_offset(window, "backend-0", "seg-thumb-backend")
+        })
+        .expect("render settings");
+    assert!(
+        settled.0.abs() <= 0.5 && settled.1.abs() <= 0.5,
+        "静止时选中块必须正好盖住选中的那一格，偏差 {settled:?}"
+    );
+
+    click_cell(handle, cx, "backend-2");
+    executor.advance_clock(std::time::Duration::from_millis(60));
+    let mid = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let first = f32::from(window.find("backend-0").bounds().origin.x);
+            let second = f32::from(window.find("backend-1").bounds().origin.x);
+            let thumb = f32::from(window.find("seg-thumb-backend").bounds().origin.x);
+            (first, second, thumb)
+        })
+        .expect("render mid-slide");
+    let progress = (mid.2 - mid.0) / (mid.1 - mid.0);
+    assert!(
+        progress > 0.8 && progress < 1.25,
+        "60ms 处应在去往第三格的半路（约中点一格），实际 {progress:.3}，位置 {mid:?}"
+    );
+
+    executor.advance_clock(std::time::Duration::from_secs(1));
+    let moved = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            thumb_offset(window, "backend-2", "seg-thumb-backend")
+        })
+        .expect("render after the slide");
+    assert!(
+        moved.0.abs() <= 0.5 && moved.1.abs() <= 0.5,
+        "补间结束后选中块必须移到「CPU」格上，偏差 {moved:?}"
+    );
+
+    let has_motion_control = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("motion-0").is_some()
+        })
+        .expect("render settings");
+    assert!(!has_motion_control, "动态效果设置项已删除，不应再出现");
+}
+
+#[gpui_kit::test]
+fn settings_vad_refine_switch_writes_the_setting(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Settings;
+            cx.notify();
+        });
+    });
+    // 引擎区在设置页第二块，窗口矮了会被滚动区裁掉、元素不挂载。
+    let handle = open_sized_window(cx, &app, 1280.0, 1600.0);
+
+    let label = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.find("sw-vad-refine").label().map(str::to_owned)
+        })
+        .expect("render settings");
+    assert!(
+        label.as_deref().is_some_and(|l| l.contains("VAD")),
+        "推理引擎区要有 VAD 精修开关，读屏标签带上名字：{label:?}"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("sw-vad-refine", cx);
+    })
+    .expect("click vad refine switch");
+    cx.update(|cx| {
+        assert!(app.read(cx).settings().vad_refine, "点开关必须把精修打开");
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("sw-vad-refine", cx);
+    })
+    .expect("click again");
+    cx.update(|cx| {
+        assert!(!app.read(cx).settings().vad_refine, "再点一次必须关掉");
+        assert!(app.read(cx).settings_dirty(), "改了设置要标记未保存");
+    });
+}
+
+#[gpui_kit::test]
+fn settings_compact_layout_stacks_single_column(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Settings;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 880.0, 560.0);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.resize(gpui_kit::size(gpui_kit::px(880.0), gpui_kit::px(560.0)));
+        window.render_frame(cx);
+        assert!(window.try_find("settings-scroll").is_some());
+        assert!(window.try_find("settings-save").is_some());
+        assert!(window.try_find("theme-pick-celadon").is_some());
+    })
+    .expect("render compact settings");
+}
+
+#[gpui_kit::test]
+fn settings_cards_keep_every_row_inside_the_border(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Settings;
+            cx.notify();
+        });
+    });
+
+    for (width, height) in [(1920.0, 1080.0), (1180.0, 760.0), (880.0, 560.0)] {
+        let handle = open_sized_window(cx, &app, width, height);
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)));
+            window.render_frame(cx);
+            assert_settings_cards_inside_the_border(window);
+        })
+        .expect("render settings");
+    }
+}
+
+/// 设置页：一键到说明书 + 一组取舍的逐项说明。
+#[gpui_kit::test]
+fn the_settings_page_links_its_sections_and_explains_every_choice(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Settings;
+            cx.notify();
+        });
+    });
+
+    // 每个分区都要有分区说明和「看说明」入口。
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        for part in crate::ui::manual::ManualSection::SETTINGS {
+            window.find(format!("settings-block-{}", part.id()));
+            window.find(format!("settings-manual-{}", part.id()));
+        }
+        // 一组取舍：每个选项都自带一句说明（读屏也念得到）。
+        for id in ["ui-lang", "backend", "preset"] {
+            for ix in 0..3 {
+                let hint = window
+                    .find(format!("{id}-{ix}"))
+                    .description()
+                    .map(str::to_owned);
+                assert!(
+                    hint.is_some_and(|text| !text.trim().is_empty()),
+                    "{id}-{ix} 必须带一句说明"
+                );
+            }
+        }
+    })
+    .expect("渲染设置页");
+
+    // 点「看说明」→ 说明书里同名的那一节。
+    cx.update_window(handle, |_, window, cx| {
+        window.click("settings-manual-output", cx);
+    })
+    .expect("点击看说明");
+    assert_eq!(
+        cx.update(|cx| app.read(cx).manual_section),
+        crate::ui::manual::ManualSection::Output,
+        "必须落在同名的那一节"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.find("manual-block-output");
+    })
+    .expect("说明书渲染");
+}
+
+#[gpui_kit::test]
+fn a_blocked_action_replaces_the_dirty_line_instead_of_standing_next_to_it(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            // 改了设置没保存，又去动模型选项——两件事说的是同一件事。
+            app.update_settings(cx, |s| s.sound = !s.sound);
+            let fx = app
+                .settings
+                .set_default_model(oneasr_core::ModelId::FluidSpeechPro);
+            app.apply_effects(fx, cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+    let texts = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .within("status-right")
+                .elements()
+                .into_iter()
+                .filter_map(|element| {
+                    element
+                        .label()
+                        .map(str::to_owned)
+                        .or_else(|| element.value().map(str::to_owned))
+                })
+                .collect::<Vec<_>>()
+        })
+        .expect("read status bar labels");
+
+    let save_first = crate::i18n::t(crate::i18n::L::SAVE_FIRST);
+    assert!(
+        texts.iter().any(|text| text.contains(save_first)),
+        "被未保存挡住时，右下角必须说清要先保存：{texts:?}"
+    );
+    let dirty_hint = crate::i18n::dirty_settings_in(cx.update(|cx| app.read(cx).ui_lang()));
+    assert!(
+        !texts.iter().any(|text| text.contains(dirty_hint.as_str())),
+        "同一件事只能出现一处，不能再并排出现底栏那条：{texts:?}"
+    );
+    assert!(
+        cx.update_window(handle, |_, window, _| window
+            .try_find("status-unsaved")
+            .is_some())
+            .expect("read status bar"),
+        "这条提示也必须长成那颗可点的胶囊，而不是一条光秃秃的文字"
+    );
+}
+
+#[gpui_kit::test]
+fn discarding_the_unsaved_changes_closes_the_window_instead_of_just_quitting(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{MouseButton, point, px};
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            // 改了点没保存：退出前会先问「放弃并退出」。
+            app.update_settings(cx, |s| s.sound = !s.sound);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+    // 模拟右上角 X：先弹确认框。
+    cx.update(|cx| {
+        let confirm = app
+            .read_with(cx, |app, _| app.close_guard())
+            .expect("有未保存的改动时，退出前必须先问");
+        let weak = app.downgrade();
+        let _ = cx.update_window(handle, |_, window, cx| {
+            crate::app::open_confirm_dialog(window, cx, weak, confirm);
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .expect("render the quit dialog");
+
+    // 点「放弃并退出」。
+    cx.update_window(handle, |_, window, cx| {
+        let bounds = window.find("confirm-discard").bounds();
+        let at = point(bounds.origin.x + px(8.0), bounds.origin.y + px(8.0));
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("click discard and quit");
+
+    let mut still_open = false;
+    cx.update(|cx| {
+        let _ = handle.update(cx, |_root, _window, _| still_open = true);
+    });
+    assert!(
+        !still_open,
+        "「放弃并退出」必须先把窗口关掉：窗口还活着的话，原生窗口的销毁会拖到进程退出那一刻"
+    );
+}
+
+#[gpui_kit::test]
+fn go_dirty_target_navigates_away_from_current_dirty_screen(cx: &mut TestAppContext) {
+    use crate::ui::Screen;
+    use oneasr_core::i18n::UiLang;
+
+    let app = fresh_app(cx);
+    let handle = open_sized_window(cx, &app, 1280.0, 800.0);
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.go_screen(Screen::Settings, window, cx);
+            app.settings.mutate(|s| s.sound = !s.sound);
+            app.hotwords.add_group("测试组");
+
+            let hint = app.dirty_hint_text(UiLang::Zh);
+            assert_eq!(
+                hint,
+                Some(crate::i18n::dirty_count_in(UiLang::Zh, 2)),
+                "两处未保存时底栏必须报条数而不是单报设置"
+            );
+            app.go_dirty_target(window, cx);
+            assert_eq!(
+                app.screen,
+                Screen::Hotwords,
+                "已在设置页时点「去处理」必须跳到另一处未保存的热词页，不能原地空转"
+            );
+        });
+    })
+    .expect("check dirty target navigation");
+}

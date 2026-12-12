@@ -257,7 +257,10 @@ def check_copy_literals(problems: list[str], gui_src=None, skip=None) -> None:
     if not base.is_dir():
         raise FileNotFoundError(errno.ENOENT, "界面源码目录不存在", str(base))
     for path in sorted(base.rglob("*.rs")):
-        if path.name in skipped:
+        # tests_ui/ 整目录豁免：里面全是测试（父模块在 app/mod.rs 以
+        # #[cfg(test)] 门控），文件里没有 mod tests 包裹层，test_lines 的
+        # 花括号追踪认不出来；按路径豁免与 COPY_CHECK_SKIP 同属按位置豁免。
+        if path.name in skipped or "tests_ui" in path.parts:
             continue
         raw = path.read_text(encoding="utf-8")
         masked = test_lines(raw)

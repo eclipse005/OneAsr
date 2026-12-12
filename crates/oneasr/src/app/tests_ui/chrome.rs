@@ -1,0 +1,1452 @@
+use std::path::PathBuf;
+
+use gpui_kit::AppContext as _;
+use gpui_kit::TestAppContext;
+
+use super::shared::*;
+use crate::app::OneAsrApp;
+
+#[gpui_kit::test]
+fn status_bar_engine_popover_opens_upward_from_the_bar(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
+
+    // 左下角状态栏的模型切换浮层必须向上展开（触发器贴着窗口底），
+    // 向下展开会直接溢出窗口底部。直接置开合状态（合成点击会被
+    // Popover 的双路切换关掉）；这里测的是位置行为，不是点击链路。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| {
+                s.select_asr_model(oneasr_core::ModelId::Qwen3Asr06B);
+            });
+            app.set_engine_menu("asr", true, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.update(|cx| app.read(cx).engine_menu_open("asr")),
+        "状态应已打开"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        // 浮层内容在延迟层渲染，多走一帧等内容挂上。
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let trigger = window
+            .find(format!(
+                "engine-asr-{}",
+                oneasr_core::ModelId::Qwen3Asr06B.as_str()
+            ))
+            .bounds();
+        let panel = window.find("engine-popover-panel-asr").bounds();
+        let popover_bottom = f32::from(panel.origin.y) + f32::from(panel.size.height);
+        let trigger_top = f32::from(trigger.origin.y);
+        assert!(
+            popover_bottom <= trigger_top + 9.0,
+            "浮层应贴在状态栏上方（浮层底 {popover_bottom}，触发器顶 {trigger_top}）"
+        );
+        assert!(f32::from(panel.origin.y) >= 0.0, "浮层不许溢出窗口顶部");
+        // 面板放宽到容纳「名称＋状态徽章＋时间轴档位」三段（324），
+        // 上限 340 是护栏不是目标：再宽就是浪费状态栏上方空间。
+        let panel_w = f32::from(panel.size.width);
+        assert!(
+            panel_w > 100.0 && panel_w <= 340.0,
+            "浮层应包住内容而不是写死宽（panel_w={panel_w}）"
+        );
+    })
+    .expect("量状态栏浮层");
+}
+
+#[gpui_kit::test]
+fn engine_popover_lists_unready_selects_without_closing_and_switches_timing(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            // 走 set_default_model 本身（保存并同步快照）：
+            // update_settings 会标脏，后续点击会被 save_first 守卫挡掉。
+            app.set_default_model(oneasr_core::ModelId::Qwen3Asr06B, cx);
+            app.set_engine_menu("asr", true, cx);
+        });
+    });
+    cx.run_until_parked();
+    let render = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+        })
+        .expect("render engine popover frame");
+    };
+    let has = |cx: &mut TestAppContext, id: String| {
+        cx.update_window(handle, |_, window, _cx| window.try_find(id).is_some())
+            .expect("find engine popover element")
+    };
+    render(cx);
+
+    // 全部模型在列（pin 根下没有真模型文件，全部未就绪）——旧逻辑
+    // 会把整列过滤空只剩一句提示，这条在旧代码上必须红。
+    for base in oneasr_core::ModelId::asr_choices() {
+        assert!(
+            has(cx, format!("engine-row-{}", base.as_str())),
+            "{base:?} 未下载也必须出现在切换浮层里"
+        );
+    }
+    // Qwen 无内置时间轴：只有两档。
+    assert!(has(cx, "engine-timing-1".to_owned()));
+    assert!(!has(cx, "engine-timing-2".to_owned()));
+
+    // 点未下载行：直接选中（不跳模型页），浮层不关——时间轴要连着切。
+    cx.update_window(handle, |_, window, cx| {
+        window.click(
+            format!(
+                "engine-row-{}",
+                oneasr_core::ModelId::CohereTranscribe2B.as_str()
+            ),
+            cx,
+        );
+    })
+    .expect("click unready row");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| app.read(cx).settings().selected_asr_id().asr_base()),
+        oneasr_core::ModelId::CohereTranscribe2B,
+        "未下载模型点选后直接成为当前模型"
+    );
+    assert!(
+        cx.update(|cx| app.read(cx).engine_menu_open("asr")),
+        "选完模型浮层不许关（时间轴要连着设）"
+    );
+    render(cx);
+    // Cohere 自带时间轴：档位变三档，点第三档切 CTC。
+    assert!(
+        has(cx, "engine-timing-2".to_owned()),
+        "自带时间轴模型应有三档"
+    );
+    cx.update_window(handle, |_, window, cx| window.click("engine-timing-2", cx))
+        .expect("click timing option");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| {
+            app.read(cx)
+                .settings()
+                .asr_timing_of(oneasr_core::ModelId::CohereTranscribe2B)
+        }),
+        oneasr_core::settings::AsrTiming::Aligner(oneasr_core::ModelId::OmniAsrCtc300M),
+        "时间轴档位点击应落到设置里"
+    );
+    assert!(cx.update(|cx| app.read(cx).engine_menu_open("asr")));
+
+    // 切回无内置时间轴的模型：档位缩回两档。
+    render(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.click(
+            format!("engine-row-{}", oneasr_core::ModelId::Qwen3Asr06B.as_str()),
+            cx,
+        );
+    })
+    .expect("click back to qwen row");
+    cx.run_until_parked();
+    render(cx);
+    assert!(
+        !has(cx, "engine-timing-2".to_owned()),
+        "切到 Qwen 后三档应缩回两档（选项集跟随当前模型）"
+    );
+
+    // 量化规格 duo：非当前卡点规格只记预览，不动当前模型（与模型卡同语义）。
+    render(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.click(
+            format!(
+                "engine-var-{}-1",
+                oneasr_core::ModelId::CohereTranscribe2B.as_str()
+            ),
+            cx,
+        );
+    })
+    .expect("click variant seg of inactive card");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| app.read(cx).settings().selected_asr_id()),
+        oneasr_core::ModelId::Qwen3Asr06B,
+        "点别的卡的规格不许顺手换当前模型"
+    );
+    assert!(
+        cx.update(|cx| {
+            app.read(cx)
+                .model_card_variant(oneasr_core::ModelId::CohereTranscribe2B)
+                .is_variant()
+        }),
+        "非当前卡的规格点击只记预览"
+    );
+
+    // 当前卡点量化：立即生效为默认模型的量化规格。
+    render(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.click(
+            format!(
+                "engine-var-{}-1",
+                oneasr_core::ModelId::Qwen3Asr06B.as_str()
+            ),
+            cx,
+        );
+    })
+    .expect("click variant seg of current card");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| app.read(cx).settings().selected_asr_id()),
+        oneasr_core::ModelId::Qwen3Asr06BInt8,
+        "当前卡点量化规格应立即生效"
+    );
+    assert!(cx.update(|cx| app.read(cx).engine_menu_open("asr")));
+}
+
+#[gpui_kit::test]
+fn selecting_a_theme_updates_settings_and_active_theme(cx: &mut TestAppContext) {
+    use gpui_kit::component::Theme;
+
+    let app = fresh_app(cx);
+    let initial = cx.update(|cx| app.read(cx).settings().selected_theme.clone());
+    assert_eq!(initial, "celadon");
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| s.selected_theme = "pine-soot".to_owned());
+            crate::design::theme::apply_by_id("pine-soot", cx);
+        });
+    });
+
+    let selected = cx.update(|cx| app.read(cx).settings().selected_theme.clone());
+    assert_eq!(selected, "pine-soot");
+    cx.update(|cx| assert!(Theme::global(cx).is_dark()));
+}
+
+#[gpui_kit::test]
+fn switching_the_ui_language_leaves_no_chinese_in_the_status_bar(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let media = dir.join("status-lang.wav");
+    std::fs::write(&media, b"stub").ok();
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.update_settings(cx, |s| {
+                s.ui_language = "zh".to_owned();
+                s.language = "zh".to_owned();
+                s.asr_model_dir = dir.join("__no_such_asr__");
+            });
+            app.add_paths(vec![media], cx);
+        });
+    });
+
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+    let chinese_in_status = |cx: &mut TestAppContext| -> Vec<String> {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .within("status-right")
+                .elements()
+                .into_iter()
+                .filter_map(|element| {
+                    element
+                        .label()
+                        .map(str::to_owned)
+                        .or_else(|| element.value().map(str::to_owned))
+                })
+                .filter(|text| text.chars().any(is_cjk))
+                .collect::<Vec<_>>()
+        })
+        .expect("read status bar labels")
+    };
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let reason = app.start_blocker().expect("模型目录不存在时必须能拦住启动");
+            app.notice = Some(crate::app::blocked_notice(reason));
+            cx.notify();
+        });
+    });
+    let before = chinese_in_status(cx);
+    assert!(
+        !before.is_empty(),
+        "前提：中文态下底栏本来就有中文，否则这条用例证明不了任何事（实际 {before:?}）"
+    );
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| s.ui_language = "en".to_owned())
+        });
+    });
+    assert_eq!(
+        cx.update(|cx| app.read(cx).ui_lang()),
+        oneasr_core::i18n::UiLang::En,
+        "设置切到英文后 App 的语言必须立刻是英文"
+    );
+
+    let leftovers = chinese_in_status(cx);
+    assert!(
+        leftovers.is_empty(),
+        "切成英文后底栏仍有中文：{leftovers:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn queue_keeps_incompatible_task_language_and_blocks_start(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::ModelId;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let media = dir.join("zh-under-fluid.wav");
+    std::fs::write(&media, b"stub").ok();
+    clear_rows(cx, &app);
+
+    let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.set_default_model(ModelId::Qwen3Asr06B, cx);
+            app.add_paths(vec![media.clone()], cx);
+        });
+    });
+    let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.set_language(&id, "zh", cx);
+            app.set_default_model(ModelId::FluidSpeechPro, cx);
+        });
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .expect("render queue with incompatible language");
+
+    cx.update(|cx| {
+        let app = app.read(cx);
+        let task = app.tasks().iter().find(|t| t.id == id).expect("task");
+        assert_eq!(task.language, "zh", "切换模型时不能悄悄改写已有任务的语言");
+        assert!(
+            app.start_blocker_for(task).is_some(),
+            "当前 Fluid 模型不支持 zh，开跑门禁必须拦下"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn lang_picker_opens_collapsed_then_expands_in_place(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::ModelId;
+
+    let app = fresh_app(cx);
+    let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Settings;
+            app.set_default_model(ModelId::FluidSpeechPro, cx);
+            app.set_asr_timing(
+                ModelId::FluidSpeechPro,
+                oneasr_core::settings::AsrTiming::Builtin,
+                cx,
+            );
+            app.set_lang_picker_open("settings".into(), true, cx);
+        });
+    });
+
+    let (has_en, has_nl, has_toggle) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            (
+                window.try_find("lang-opt-settings-en").is_some(),
+                window.try_find("lang-opt-settings-nl").is_some(),
+                window.try_find("lang-picker-toggle").is_some(),
+            )
+        })
+        .expect("render collapsed lang picker");
+    assert!(has_en, "折叠态应渲染前 5 种主语言中的 en");
+    assert!(!has_nl, "折叠态不该提前渲染 5 项之外的 nl");
+    assert!(has_toggle, "超出 5 项时必须显示展开按钮");
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.toggle_lang_picker_expanded("settings", cx);
+        });
+    });
+
+    let nl_visible = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("lang-opt-settings-nl").is_some()
+        })
+        .expect("render expanded lang picker");
+    assert!(nl_visible, "点击更多后必须就地展开完整语言列表（含 nl）");
+    assert_eq!(
+        cx.update(|cx| app.read(cx).lang_picker_open("settings")),
+        (true, true),
+        "展开后浮层应保持打开态"
+    );
+}
+
+#[gpui_kit::test]
+fn status_bar_timing_slot_reports_the_real_provider(cx: &mut TestAppContext) {
+    use crate::i18n::{L, t};
+    use gpui_kit::Context;
+    use oneasr_core::ModelId;
+
+    let app = fresh_app(cx);
+    let fluid_dir = cx.update(|cx| app.read(cx).model_home_dir(ModelId::FluidSpeechPro));
+    let align_dir = cx.update(|cx| app.read(cx).model_home_dir(ModelId::QwenAlignUltra));
+
+    let set = |app: &mut OneAsrApp, cx: &mut Context<OneAsrApp>, fluid_on: bool, srt: bool| {
+        app.update_settings(cx, |s| {
+            s.asr_model = ModelId::FluidSpeechPro.as_str().into();
+            s.asr_model_dir = fluid_dir.clone();
+            s.aligner_model = ModelId::QwenAlignUltra.as_str().into();
+            s.aligner_model_dir = align_dir.clone();
+            s.set_asr_timing(
+                ModelId::FluidSpeechPro,
+                if fluid_on {
+                    oneasr_core::settings::AsrTiming::Builtin
+                } else {
+                    oneasr_core::settings::AsrTiming::Aligner(ModelId::QwenAlignUltra)
+                },
+            );
+            s.output_srt = srt;
+            s.output_ass = false;
+            s.output_txt = !srt;
+        });
+    };
+
+    cx.update(|cx| app.update(cx, |app, cx| set(app, cx, true, true)));
+    let (asr, align) = cx.update(|cx| app.read(cx).engine_status());
+    assert_eq!(align.label, ModelId::FluidSpeechPro.short_label());
+    assert_eq!(align.label, asr.label, "第二格报的就是这个转写模型本身");
+    assert!(
+        align.skipped.is_none(),
+        "自带时间轴不是「不参与」：时间轴有人在做"
+    );
+    assert_eq!(align.ready, asr.ready, "就绪与否跟着 ASR 自己");
+    assert_eq!(
+        align.reason, asr.reason,
+        "缺模型时给 ASR 的理由，不是对齐模型的"
+    );
+
+    cx.update(|cx| app.update(cx, |app, cx| set(app, cx, false, true)));
+    let (_, align) = cx.update(|cx| app.read(cx).engine_status());
+    assert_eq!(align.label, ModelId::QwenAlignUltra.short_label());
+    assert!(
+        align.skipped.is_none(),
+        "关掉自带时间轴后由对齐模型出时间轴"
+    );
+
+    cx.update(|cx| app.update(cx, |app, cx| set(app, cx, true, false)));
+    let (_, align) = cx.update(|cx| app.read(cx).engine_status());
+    assert_eq!(
+        align.skipped.as_deref(),
+        Some(t(L::ENGINE_SKIPPED)),
+        "纯 TXT 时第二格是「不参与」"
+    );
+    assert_eq!(
+        align.label,
+        ModelId::QwenAlignUltra.short_label(),
+        "不参与时仍报对齐模型名"
+    );
+    assert!(!align.ready);
+}
+
+#[gpui_kit::test]
+fn language_picker_offers_auto_for_qwen_with_the_forced_aligner(cx: &mut TestAppContext) {
+    use oneasr_core::ModelId;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.set_default_model(ModelId::Qwen3Asr06B, cx);
+            app.set_default_model(ModelId::QwenAlignUltra, cx);
+        });
+    });
+    let avail = cx.update(|cx| app.read(cx).settings().available_languages());
+    assert_eq!(avail.ids, oneasr_core::lang::QWEN_ALIGN_LANGUAGE_IDS);
+    assert!(avail.supports_auto, "Qwen 自己会检测，并交给对齐模型");
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| {
+                s.output_srt = false;
+                s.output_ass = false;
+                s.output_txt = true;
+            });
+        });
+    });
+    let avail = cx.update(|cx| app.read(cx).settings().available_languages());
+    assert_eq!(avail.ids, oneasr_core::lang::QWEN_ASR_LANGUAGE_IDS);
+    assert!(avail.supports_auto);
+}
+
+/// 评分明细浮层必须贴着光标显示，不能落在卡片中间。
+///
+/// 之前用 HoverCard：它贴着触发元素（横跨整张卡的刻度行）的盒子摆，
+/// 于是浮层落在卡片正中，离鼠标指着的那根刻度很远——看着像别的控件的提示。
+#[gpui_kit::test]
+fn the_score_tip_shows_up_at_the_cursor(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{point, px};
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.open_models(cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+    // 挑一个此刻确实看得见的刻度行：页面下半截的会被滚动区裁掉，悬停不到。
+    let meter_id = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            [
+                "models-meter-Qwen3-ASR-0.6B-hf",
+                "models-meter-Qwen3-ASR-1.7B-hf",
+                "models-meter-fluid-speech-pro",
+                "models-meter-cohere-transcribe-2.0",
+                "models-meter-SenseVoiceSmall",
+            ]
+            .into_iter()
+            .find(|id| window.try_find(*id).is_some_and(|snap| snap.visible()))
+            .map(str::to_owned)
+        })
+        .expect("找刻度行")
+        .expect("模型页应有看得见的刻度行");
+
+    // 把鼠标停在刻度行上。
+    let meter = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let bounds = window.find(meter_id.clone()).bounds();
+            window.hover(meter_id.clone(), cx);
+            bounds
+        })
+        .expect("悬停评分刻度");
+    let cursor = meter.center();
+
+    // 延时没到之前不许出现：鼠标扫过一排卡不该一路弹提示。
+    let early = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("score-tip").is_some()
+        })
+        .expect("渲染评分浮层");
+    assert!(!early, "延时没到，浮层不该出现");
+
+    // 延时到了浮层才出现。
+    //
+    // 推进时钟必须在 App 借用之外：`cx.update(...)` 会借住 App，
+    // 而被唤醒的前台任务还要再借一次，借重了直接 panic。
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    cx.run_until_parked();
+
+    let tip = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find("score-tip")
+                .map(|snapshot| snapshot.bounds())
+        })
+        .expect("渲染评分浮层")
+        .expect("悬停后应出现评分明细浮层");
+
+    // 浮层就在光标边上：不许落在卡片中间，也不许盖住指针。
+    let gap_x = (f32::from(tip.origin.x) - f32::from(cursor.x))
+        .max(0.0)
+        .max(f32::from(cursor.x) - f32::from(tip.right()));
+    let gap_y = (f32::from(tip.origin.y) - f32::from(cursor.y))
+        .max(0.0)
+        .max(f32::from(cursor.y) - f32::from(tip.bottom()));
+    assert!(
+        gap_x <= 60.0 && gap_y <= 60.0,
+        "浮层必须贴着光标显示：cursor={cursor:?} tip={tip:?}"
+    );
+    assert!(
+        !tip.contains(&cursor),
+        "浮层不许盖住指针：cursor={cursor:?} tip={tip:?}"
+    );
+    // 浮层得是一张写着明细的纸条，不是空壳：文字没写进去时它只剩 16×8 像素，
+    // 位置再对也看不见。
+    assert!(
+        f32::from(tip.size.width) >= 80.0 && f32::from(tip.size.height) >= 16.0,
+        "浮层要有明细文字，不能是空壳：tip={tip:?}"
+    );
+    let detail = cx.update(|cx| app.read(cx).score_tip.text.clone());
+    assert!(
+        detail.contains('·') && detail.chars().any(|c| c.is_ascii_digit()),
+        "浮层文字应写明各档评分：{detail:?}"
+    );
+
+    // 鼠标再动，浮层跟着走。
+    let moved = point(
+        (cursor.x - px(30.0)).max(meter.origin.x + px(1.0)),
+        cursor.y,
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.simulate_mouse_move(moved, cx);
+        window.render_frame(cx);
+    })
+    .expect("移动鼠标");
+    let tip_after = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find("score-tip")
+                .map(|snapshot| snapshot.bounds())
+        })
+        .expect("渲染评分浮层")
+        .expect("鼠标还在刻度上，浮层不该消失");
+    assert!(
+        f32::from(tip_after.origin.x) != f32::from(tip.origin.x)
+            || f32::from(tip_after.origin.y) != f32::from(tip.origin.y),
+        "鼠标移动后浮层必须跟着走：before={tip:?} after={tip_after:?}"
+    );
+
+    // 鼠标离开刻度行，浮层收起来。
+    cx.update_window(handle, |_, window, cx| {
+        window.simulate_mouse_move(point(px(5.0), px(5.0)), cx);
+        window.render_frame(cx);
+    })
+    .expect("移开鼠标");
+    let gone = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("score-tip").is_none()
+        })
+        .expect("渲染评分浮层");
+    assert!(gone, "鼠标离开刻度行后浮层必须收起来");
+}
+
+#[gpui_kit::test]
+fn status_bar_shows_queue_summary_on_queue_screen(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let media = dir.join("status-bar-queue.wav");
+    std::fs::write(&media, b"stub").ok();
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.clear_queue_for_test();
+            app.notice = None;
+            app.add_paths(vec![media.clone()], cx);
+            app.notice = None;
+            app.screen = crate::ui::Screen::Queue;
+        });
+    });
+    assert_eq!(cx.update(|cx| app.read(cx).tasks().len()), 1);
+    let expected = cx.update(|cx| app.read(cx).queue_summary());
+    assert!(expected.contains("1") && !expected.is_empty(), "汇总非空");
+
+    let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+    let label = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let status = window.find("status-message");
+            status.label().map(|s| s.to_owned())
+        })
+        .expect("render status bar");
+    assert_eq!(
+        label.as_deref(),
+        Some(expected.as_str()),
+        "队列页右下角必须显示队列汇总，而不是空白"
+    );
+}
+
+#[gpui_kit::test]
+fn the_dirty_state_is_one_clickable_chip_in_the_status_bar(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{MouseButton, point, px};
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            // 先清掉启动提示，这一例只测「有未保存改动」时的底栏。
+            app.notice = None;
+            app.update_settings(cx, |s| s.sound = !s.sound);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+    // 界面语言跟着应用走：渲染层用的是 app.ui_lang()，
+    // 这里写死中文就会在英文 runner 上拼出「中文 + 英文」的混合串。
+    let ui = cx.update(|cx| app.read(cx).ui_lang());
+    assert!(
+        cx.update(|cx| app.read(cx).settings_dirty()),
+        "前提：设置必须处于未保存状态（脏提示文本：{:?}）",
+        cx.update(|cx| app.read(cx).dirty_hint_text(ui))
+    );
+
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render status bar");
+    let texts = cx
+        .update_window(handle, |_, window, _| {
+            window
+                .within("status-right")
+                .elements()
+                .into_iter()
+                .filter_map(|element| {
+                    element
+                        .label()
+                        .map(str::to_owned)
+                        .or_else(|| element.value().map(str::to_owned))
+                })
+                .collect::<Vec<_>>()
+        })
+        .expect("read status bar labels");
+    assert!(
+        cx.update_window(handle, |_, window, _| window
+            .try_find("status-unsaved")
+            .is_some())
+            .expect("read status bar"),
+        "有未保存的改动时，右下角必须出现那颗可点的提示胶囊（底栏内容：{texts:?}）"
+    );
+    assert!(
+        cx.update_window(handle, |_, window, _| window
+            .try_find("status-dirty")
+            .is_none())
+            .expect("read status bar"),
+        "不能再单独摆一个脏状态胶囊：提示位只留一个"
+    );
+    let label = cx
+        .update_window(handle, |_, window, _| {
+            window.find("status-unsaved").label().map(str::to_owned)
+        })
+        .expect("read the unsaved chip");
+    let expected = format!(
+        "{} · {}",
+        crate::i18n::dirty_settings_in(ui),
+        crate::i18n::L::DIRTY_GO_SAVE.get(ui)
+    );
+    assert_eq!(
+        label.as_deref(),
+        Some(expected.as_str()),
+        "胶囊要同时说清是什么事和点了能去哪儿"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        let bounds = window.find("status-unsaved-go").bounds();
+        let at = point(bounds.origin.x + px(8.0), bounds.origin.y + px(8.0));
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("click the unsaved prompt");
+    assert_eq!(
+        cx.update(|cx| app.read(cx).screen),
+        crate::ui::Screen::Settings,
+        "点「去处理」必须跳到设置页"
+    );
+}
+
+#[gpui_kit::test]
+fn status_bar_notice_fades_out_instead_of_vanishing(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.notice = Some(crate::app::Notice::info("已保存"));
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+    let executor = cx.executor();
+
+    let show = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.find("status-message").label().map(|s| s.to_owned())
+        })
+        .expect("render status bar")
+    };
+
+    assert_eq!(show(cx).as_deref(), Some("已保存"));
+
+    // 先让进场播完再清：官方 Presence 按剩余距离算退场，同一帧内清掉
+    // 没有可退的距离，会直接判 absent（进场还没可见时消失是合理的）。
+    executor.advance_clock(crate::design::motion::DUR_EXIT * 2);
+    cx.update(|cx| {
+        app.update(cx, |app, _| app.notice = None);
+    });
+    assert_eq!(
+        show(cx).as_deref(),
+        Some("已保存"),
+        "清掉通知的那一帧必须还在画它"
+    );
+
+    executor.advance_clock(crate::design::motion::DUR_EXIT * 2);
+    let after = show(cx);
+    assert_ne!(
+        after.as_deref(),
+        Some("已保存"),
+        "退场结束后不该还把那条通知留在状态栏里"
+    );
+}
+
+#[gpui_kit::test]
+fn compact_context_bar_keeps_top_clearance(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1000.0, 700.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let bar = window.find("context-bar").bounds();
+        let add = window.find("add-media").bounds();
+        let top_clearance = f32::from(add.origin.y) - f32::from(bar.origin.y);
+        let bottom_clearance = f32::from(bar.origin.y) + f32::from(bar.size.height)
+            - f32::from(add.origin.y)
+            - f32::from(add.size.height);
+        assert!(
+            top_clearance >= 8.0,
+            "控件距 context-bar 顶部至少 8px，否则贴着标题栏底边：add={add:?} bar={bar:?}"
+        );
+        assert!(
+            bottom_clearance >= 8.0,
+            "上下内边距必须对称，否则顶栏只有单侧留白：add={add:?} bar={bar:?}"
+        );
+    })
+    .expect("measure compact context bar");
+}
+
+#[gpui_kit::test]
+fn stats_renders_cleanly_in_compact_and_wide_dark_theme(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{px, size};
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let ledger = dir.join(oneasr_core::stats::LEDGER_FILE);
+    let record = |day: &str| oneasr_core::stats::StatsRecord {
+        v: oneasr_core::stats::LEDGER_VERSION,
+        day: day.to_owned(),
+        media_sec: Some(600.0),
+        process_ms: 60_000,
+        lang: "zh".to_owned(),
+        transcript: true,
+        ok: true,
+        cues: 120,
+    };
+    std::fs::write(
+        &ledger,
+        serde_json::to_string(&record("2026-11-05")).unwrap()
+            + "\n"
+            + &serde_json::to_string(&record("2026-11-06")).unwrap()
+            + "\n",
+    )
+    .expect("write deterministic stats ledger");
+    cx.update(gpui_kit::init);
+    cx.update(crate::design::theme::init);
+    cx.update(|cx| crate::design::theme::apply_by_id("pine-soot", cx));
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.stats.reload();
+            app.screen = crate::ui::Screen::Stats;
+            cx.notify();
+        });
+    });
+
+    let wide = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(wide, |_, window, cx| {
+        window.resize(size(px(1360.0), px(760.0)));
+        window.render_frame(cx);
+        assert!(
+            window.try_find("stats-compression-track").is_none(),
+            "汇总卡中间进度条已删除，不应再出现"
+        );
+        assert!(
+            window
+                .within("oneasr-root")
+                .find("stats-hero-facts")
+                .bounds()
+                .size
+                .height
+                <= px(80.0)
+        );
+    })
+    .expect("render wide stats");
+
+    let compact = open_sized_window(cx, &app, 960.0, 620.0);
+    cx.update_window(compact, |_, window, cx| {
+        window.resize(size(px(960.0), px(620.0)));
+        window.render_frame(cx);
+        assert!(window.try_find("stats-compression-track").is_none());
+        let facts = window
+            .within("oneasr-root")
+            .find("stats-hero-facts")
+            .bounds();
+        let summary = window
+            .within("oneasr-root")
+            .find("stats-hero-summary")
+            .bounds();
+        assert!(
+            facts.size.height <= px(80.0),
+            "Compact Hero 必须保持水平，实际高度 {}",
+            facts.size.height
+        );
+        assert!(
+            facts.origin.x > summary.origin.x,
+            "Compact 的压缩事实应留在摘要右侧：facts={facts:?} summary={summary:?}"
+        );
+    })
+    .expect("render compact stats");
+}
+
+#[gpui_kit::test]
+fn stats_body_aligns_with_page_title_at_wide_viewport(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let ledger = dir.join(oneasr_core::stats::LEDGER_FILE);
+    let record = oneasr_core::stats::StatsRecord {
+        v: oneasr_core::stats::LEDGER_VERSION,
+        day: "2026-11-05".to_owned(),
+        media_sec: Some(600.0),
+        process_ms: 60_000,
+        lang: "zh".to_owned(),
+        transcript: true,
+        ok: true,
+        cues: 120,
+    };
+    let line = serde_json::to_string(&record).expect("serialize deterministic stats record");
+    std::fs::write(&ledger, line + "\n").expect("write deterministic stats ledger");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.stats.reload();
+            app.screen = crate::ui::Screen::Stats;
+            cx.notify();
+        });
+    });
+
+    let handle = open_sized_window(cx, &app, 1920.0, 1032.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let title = window.find("page-title").bounds();
+        let body = window.find("stats-body").bounds();
+        let scroll = window.find("stats-scroll").bounds();
+        assert!(
+            (f32::from(body.origin.x) - f32::from(title.origin.x)).abs() <= 1.0,
+            "统计内容左缘应与标题对齐：body={body:?} title={title:?}"
+        );
+        assert!(
+            f32::from(scroll.origin.x) + f32::from(scroll.size.width)
+                > f32::from(body.origin.x) + f32::from(body.size.width),
+            "统计滚动层应延伸到窗口最右缘，为滚动条留出通道：scroll={scroll:?} body={body:?}"
+        );
+    })
+    .expect("measure wide stats alignment");
+}
+
+#[gpui_kit::test]
+fn page_title_shares_one_spine_across_screens(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, _| app.setup = None);
+    });
+    let handle = open_sized_window(cx, &app, 1920.0, 1032.0);
+
+    let mut xs = Vec::new();
+    for screen in [
+        crate::ui::Screen::Queue,
+        crate::ui::Screen::Models,
+        crate::ui::Screen::Settings,
+        crate::ui::Screen::Stats,
+        crate::ui::Screen::History,
+        crate::ui::Screen::Guide,
+        crate::ui::Screen::Hotwords,
+    ] {
+        cx.update_window(handle, |_, window, cx| {
+            app.update(cx, |app, cx| {
+                app.screen = screen;
+                cx.notify();
+            });
+            window.render_frame(cx);
+        })
+        .expect("switch screen");
+        let x = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                f32::from(window.find("page-title").bounds().origin.x)
+            })
+            .expect("measure page title x");
+        xs.push((screen.nav_id(), x));
+    }
+    let first = xs[0].1;
+    for (screen, x) in &xs {
+        assert!(
+            (x - first).abs() <= 1.0,
+            "切页时标题横向跳动：{screen} x={x}, Queue x={first}; all={xs:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn queue_list_card_aligns_with_page_title(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let media = dir.join("queue-spine.wav");
+    std::fs::write(&media, b"stub").ok();
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.add_paths(vec![media], cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let title = window.find("page-title").bounds();
+        let card = window.find("queue-list-card").bounds();
+        assert!(
+            (f32::from(card.origin.x) - f32::from(title.origin.x)).abs() <= 1.0,
+            "Queue 列表卡片左缘应与标题对齐：card={card:?} title={title:?}"
+        );
+    })
+    .expect("measure queue list spine");
+}
+
+#[gpui_kit::test]
+fn page_title_scales_to_card_title_when_compact(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+
+    let wide_title = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let title = window.find("page-title").bounds();
+            let section = window.find("queue-empty-title").bounds();
+            assert_eq!(
+                title.size.height, section.size.height,
+                "页面标题必须与章节标题同级（fs::SECTION），不能是大标题 fs::PAGE"
+            );
+            title
+        })
+        .expect("measure the page title");
+
+    let compact = open_sized_window(cx, &app, 1000.0, 700.0);
+    cx.update_window(compact, |_, window, cx| {
+        window.render_frame(cx);
+        let compact_title = window
+            .try_find("page-title")
+            .expect("紧凑视口下必须保留页面标题，不能留左上空白")
+            .bounds();
+        assert!(
+            compact_title.size.height < wide_title.size.height,
+            "紧凑标题应缩到卡片标题级：compact={compact_title:?}, wide={wide_title:?}"
+        );
+        let add = window.find("add-media").bounds();
+        assert!(
+            compact_title.bottom() > add.top() && add.bottom() > compact_title.top(),
+            "紧凑标题必须与右侧操作落在同一水平页头行：title={compact_title:?}, add={add:?}"
+        );
+        assert!(
+            window.try_find("queue-empty-title").is_some(),
+            "内容本身仍在：标题与内容共存"
+        );
+    })
+    .expect("render compact page title");
+}
+
+#[gpui_kit::test]
+fn compact_sidebar_collapses_to_icon_rail_and_preserves_workspace(cx: &mut TestAppContext) {
+    use gpui_kit::px;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 960.0, 620.0);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let sidebar = window.find("sidebar").bounds();
+        assert_eq!(
+            sidebar.size.width,
+            px(crate::design::tokens::size::SIDEBAR_COMPACT),
+            "紧凑视口侧栏必须收拢为 56 px 图标轨：{sidebar:?}"
+        );
+        let pill = window.find("nav-magic-pill-top").bounds();
+        assert!(
+            pill.left() >= sidebar.left()
+                && pill.right() <= sidebar.right()
+                && pill.top() >= sidebar.top()
+                && pill.bottom() <= sidebar.bottom(),
+            "选中胶囊必须严格留在图标轨内部：pill={pill:?}, sidebar={sidebar:?}"
+        );
+    })
+    .expect("measure compact icon rail sidebar");
+
+    cx.simulate_window_resize(handle, gpui_kit::size(px(1360.0), px(760.0)));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let sidebar = window.find("sidebar").bounds();
+        assert!(
+            f32::from(sidebar.size.width) >= crate::design::tokens::size::SIDEBAR,
+            "宽窗侧栏必须自动展开回图标+文字宽度：{sidebar:?}"
+        );
+    })
+    .expect("measure expanded sidebar at wide width");
+}
+
+#[gpui_kit::test]
+fn sidebar_missing_model_dot_never_overlaps_models_label(cx: &mut TestAppContext) {
+    use gpui_kit::px;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.update_settings(cx, |s| {
+                s.asr_model_dir = dir.join("__no_such_asr__");
+            });
+        });
+    });
+
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    for ui_lang in ["zh", "en"] {
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.update_settings(cx, |s| s.ui_language = ui_lang.to_owned());
+            });
+        });
+        cx.simulate_window_resize(handle, gpui_kit::size(px(1360.0), px(760.0)));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let row = window.find("nav-models").bounds();
+            let icon = window.find("nav-models-icon").bounds();
+            let label = window.find("nav-models-label").bounds();
+            let dot = window.find("nav-models-dot").bounds();
+            assert!(
+                dot.right() < label.left(),
+                "{ui_lang} 缺失红点不能压在文字上：dot={dot:?}, label={label:?}"
+            );
+            assert!(
+                dot.left() >= row.left()
+                    && dot.right() <= row.right()
+                    && dot.top() >= row.top()
+                    && dot.bottom() <= row.bottom(),
+                "{ui_lang} 缺失红点应留在模型导航项内：dot={dot:?}, row={row:?}"
+            );
+            assert!(
+                dot.right() <= icon.right() + px(3.0),
+                "{ui_lang} 缺失红点应贴在图标右上角：dot={dot:?}, icon={icon:?}"
+            );
+        })
+        .expect("measure expanded sidebar dot");
+
+        cx.simulate_window_resize(handle, gpui_kit::size(px(960.0), px(620.0)));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let row = window.find("nav-models").bounds();
+            let icon = window.find("nav-models-icon").bounds();
+            let dot = window.find("nav-models-dot").bounds();
+            assert!(
+                dot.left() >= row.left()
+                    && dot.right() <= row.right()
+                    && dot.top() >= row.top()
+                    && dot.bottom() <= row.bottom(),
+                "{ui_lang} 紧凑图标轨下的红点应留在导航项内：dot={dot:?}, row={row:?}"
+            );
+            assert!(
+                dot.right() <= icon.right() + px(3.0) && dot.top() <= icon.top() + px(2.0),
+                "{ui_lang} 紧凑图标轨下红点应锚在图标右上角：dot={dot:?}, icon={icon:?}"
+            );
+        })
+        .expect("measure compact sidebar dot");
+    }
+    oneasr_core::i18n::set_ui_lang(oneasr_core::i18n::detect_system_lang());
+}
+
+#[gpui_kit::test]
+fn history_export_popover_opens_at_the_row_button_and_stays_compact(cx: &mut TestAppContext) {
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let history = cx.update(|cx| app.read(cx).history_view().clone());
+    let dir = pin_data_root();
+    let entry = |id: &str| crate::history::HistoryEntry {
+        id: id.to_owned(),
+        created_at: "2026-11-25 12:00:00".to_owned(),
+        day: "2026-11-25".to_owned(),
+        name: format!("{id}.wav"),
+        stem: id.to_owned(),
+        source: PathBuf::from(format!("{id}.wav")),
+        language: "zh".to_owned(),
+        media_sec: 12.0,
+        process_sec: 2.0,
+        formats: ["srt".to_owned()].into_iter().collect(),
+        dir: dir.join("history").join(id),
+        has_timeline: false,
+        preset: "standard".to_owned(),
+        script: String::new(),
+        beautify: false,
+        has_transcript: false,
+        alignment: false,
+        asr_model: "0.6b".to_owned(),
+        aligner_model: "ultra".to_owned(),
+        size_bytes: 512,
+        stages: Vec::new(),
+    };
+    let id = "export-anchor-target";
+    cx.update(|cx| {
+        history.update(cx, |view, cx| view.push_entry(entry(id), cx));
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::History;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+    // 点单行的导出按钮：浮层应贴着这个按钮展开，而不是跑到顶部工具栏。
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("hist-export-{id}"), cx);
+    })
+    .expect("点单行导出按钮");
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let button = window.find(format!("hist-export-{id}")).bounds();
+        let surface = window.find("history-export-panel").bounds();
+        let (sw, sh) = (
+            f32::from(surface.size.width),
+            f32::from(surface.size.height),
+        );
+        assert!(sw <= 232.0 && sh <= 210.0, "导出浮层又宽又空：{sw}x{sh}");
+        assert!(
+            f32::from(surface.origin.x) >= 0.0
+                && f32::from(surface.origin.y) >= 0.0
+                && f32::from(surface.origin.x) + sw <= 1600.0
+                && f32::from(surface.origin.y) + sh <= 900.0,
+            "导出浮层溢出窗口：origin=({:?},{:?}) size={sw}x{sh}",
+            surface.origin.x,
+            surface.origin.y
+        );
+        // 贴着按钮展开：浮层上缘在按钮下缘附近（下方弹出），或下缘贴着按钮上缘（向上翻转）。
+        let top = f32::from(surface.origin.y);
+        let btn_top = f32::from(button.origin.y);
+        let btn_bottom = btn_top + f32::from(button.size.height);
+        assert!(
+            (top >= btn_top - 8.0 && top <= btn_bottom + 24.0) || top + sh <= btn_top + 8.0,
+            "浮层应贴着单行导出按钮（按钮 y {btn_top}..{btn_bottom}，浮层 top {top} 高 {sh}）"
+        );
+        // 水平上也要贴着按钮（锚点在按钮上）：浮层左右缘不许离按钮一个浮层宽以上。
+        let left = f32::from(surface.origin.x);
+        let btn_left = f32::from(button.origin.x);
+        let btn_right = btn_left + f32::from(button.size.width);
+        assert!(
+            left >= btn_left - sw - 24.0 && left <= btn_right + 24.0,
+            "浮层应贴着单行导出按钮（按钮 x {btn_left}..{btn_right}，浮层 left {left} 宽 {sw}）"
+        );
+    })
+    .expect("量导出浮层");
+    cx.update(|cx| {
+        let view = history.read(cx);
+        let export = view.state().export().expect("导出状态应打开");
+        assert_eq!(export.ids, vec![id.to_owned()]);
+    });
+}
+
+#[gpui_kit::test]
+fn settings_enabled_formats_counts_json_and_theme_cards_switch_theme(cx: &mut TestAppContext) {
+    use gpui_kit::component::Theme;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.update_settings(cx, |s| {
+                s.ui_language = "zh".to_owned();
+                s.output_srt = false;
+                s.output_txt = false;
+                s.output_vtt = false;
+                s.output_ass = false;
+                s.output_json = true;
+            });
+            app.screen = crate::ui::Screen::Settings;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1180.0, 720.0);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("theme-pick-pine-soot", cx);
+    })
+    .expect("click theme swatch");
+    cx.update(|cx| {
+        assert_eq!(
+            app.read(cx).settings().selected_theme,
+            "pine-soot",
+            "点主题预览卡必须立刻切换草稿主题"
+        );
+        assert!(Theme::global(cx).is_dark(), "松烟应为暗色主题");
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let json = window.find("fmt-json");
+        assert_eq!(
+            json.disabled(),
+            Some(true),
+            "JSON 是唯一格式时不能被取消勾选（enabled_formats 必须算上 JSON）"
+        );
+    })
+    .expect("check JSON toggle");
+}
+
+/// 英文全名比中文长得多：五枚色卡按英文全名排开要 580 px，而 Wide 双栏的控件区只剩
+/// 450–490 px，曾经被压成「Cela…」「P…」。现在 Wide 排 3 列 × 2 行等宽网格，
+/// 单栏（Compact / Medium）仍守一行；任何宽度下色卡都不得比自己的自然宽度更窄。
+#[gpui_kit::test]
+fn settings_theme_chips_keep_full_labels_at_every_window_width(cx: &mut TestAppContext) {
+    use gpui_kit::px;
+    use gpui_kit::test::TestWindowExt as _;
+
+    const IDS: [&str; 5] = ["celadon", "paper", "moonlight", "pine-soot", "dusk-hill"];
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Settings;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1180.0, 760.0);
+
+    for ui_lang in ["zh", "en"] {
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.update_settings(cx, |s| s.ui_language = ui_lang.to_owned());
+            });
+        });
+
+        // 单栏 Medium 宽度充裕：这里量到的就是五枚色卡的自然宽度，作为「没被压窄」的基准。
+        cx.simulate_window_resize(handle, gpui_kit::size(px(1180.0), px(760.0)));
+        let natural = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                IDS.map(|id| f32::from(window.find(format!("theme-pick-{id}")).bounds().size.width))
+            })
+            .expect("measure natural theme card width");
+
+        for (w, h, label, grid) in [
+            (880.0_f32, 560.0_f32, "Compact 880", false),
+            (1280.0, 720.0, "Wide 1280", true),
+            (1360.0, 760.0, "Wide 1360", true),
+        ] {
+            cx.simulate_window_resize(handle, gpui_kit::size(px(w), px(h)));
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let card = window.find("settings-block-general").bounds();
+                let mut cards = Vec::new();
+                for (ix, id) in IDS.iter().enumerate() {
+                    let bounds = window.find(format!("theme-pick-{id}")).bounds();
+                    assert!(
+                        bounds.left() >= card.left() - px(0.5)
+                            && bounds.right() <= card.right() + px(0.5),
+                        "{ui_lang} {label}：{id} 越过通用卡片边界：{bounds:?} / {card:?}"
+                    );
+                    let width = f32::from(bounds.size.width);
+                    assert!(
+                        width >= natural[ix] - 0.5,
+                        "{ui_lang} {label}：{id} 被压窄到 {width}（单栏自然宽 {}），标签会变省略号",
+                        natural[ix]
+                    );
+                    cards.push((*id, f32::from(bounds.origin.y), width));
+                }
+                if grid {
+                    let widest = cards.iter().map(|c| c.2).fold(0.0_f32, f32::max);
+                    let narrowest = cards.iter().map(|c| c.2).fold(f32::MAX, f32::min);
+                    assert!(
+                        widest - narrowest <= 0.5,
+                        "{ui_lang} {label}：网格里的五枚色卡必须等宽：{cards:?}"
+                    );
+                    assert!(
+                        (cards[0].1 - cards[2].1).abs() <= 0.5
+                            && (cards[3].1 - cards[4].1).abs() <= 0.5
+                            && cards[3].1 > cards[0].1,
+                        "{ui_lang} {label}：应排成 3 + 2 两行：{cards:?}"
+                    );
+                } else {
+                    for (id, y, _) in &cards {
+                        assert!(
+                            (y - cards[0].1).abs() <= 1.0,
+                            "{ui_lang} {label}：单栏里五枚色卡必须单行排齐，{id} 掉到了另一行：{cards:?}"
+                        );
+                    }
+                }
+            })
+            .expect("measure theme chips row");
+        }
+    }
+}

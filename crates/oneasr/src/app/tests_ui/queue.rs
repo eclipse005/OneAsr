@@ -1,0 +1,981 @@
+use gpui_kit::AppContext as _;
+use gpui_kit::TestAppContext;
+
+use super::shared::*;
+
+#[gpui_kit::test]
+fn external_drag_overlay_never_shifts_root_layout(cx: &mut TestAppContext) {
+    use crate::i18n::t;
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{FileDropEvent, InputEvent as _, point, px};
+
+    let app = fresh_app(cx);
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::Queue;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+
+    let before = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let canvas = app_bounds(window, "canvas-wrap");
+            let empty = app_bounds(window, "queue-empty-add");
+            (canvas, empty)
+        })
+        .expect("measure idle layout");
+    assert!(cx.update(|cx| !app.read(cx).external_drag_over));
+
+    start_external_file_drag(cx, handle, point(px(300.0), px(240.0)));
+    let (dragging, during) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            (
+                app.read(cx).external_drag_over,
+                (
+                    app_bounds(window, "canvas-wrap"),
+                    app_bounds(window, "queue-empty-add"),
+                ),
+            )
+        })
+        .expect("measure drag layout");
+    assert!(dragging, "外部文件进入窗口必须点亮拖放遮罩");
+    assert_eq!(before, during, "拖入遮罩只改透明度，根节点与内容区不能位移");
+    assert_eq!(
+        overlay_label(cx, handle),
+        Some(t(crate::i18n::L::DROP_TO_ADD).to_owned()),
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.dispatch_event(FileDropEvent::Exited.to_platform_input(), cx);
+    })
+    .expect("leave drag");
+    let after = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            (
+                app_bounds(window, "canvas-wrap"),
+                app_bounds(window, "queue-empty-add"),
+            )
+        })
+        .expect("measure restored layout");
+    assert!(!cx.update(|cx| app.read(cx).external_drag_over));
+    assert_eq!(before, after, "拖离后布局必须回到原处");
+}
+
+#[gpui_kit::test]
+fn external_drag_overlay_mounts_only_while_dragging_then_exits(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{FileDropEvent, InputEvent as _, point, px};
+
+    let app = fresh_app(cx);
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+    let executor = cx.executor();
+    let overlay_state = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+        .expect("read drop overlay presence")
+    };
+
+    assert!(
+        !overlay_state(cx, "drop-overlay"),
+        "空闲时拖放遮罩不该挂载（常驻 opacity-0 层会先于退场把状态演完）"
+    );
+
+    start_external_file_drag(cx, handle, point(px(300.0), px(240.0)));
+    assert!(overlay_state(cx, "drop-overlay"), "拖入窗口必须挂载遮罩");
+    assert!(overlay_state(cx, "drop-overlay-scrim"), "遮罩必须有暗幕层");
+    assert!(
+        overlay_state(cx, "drop-overlay-icon"),
+        "遮罩 pill 必须带图标节点"
+    );
+
+    // 先让进场播完再离场：官方 Presence 按剩余距离算退场，逻辑关
+    // 在进场未可见时判 absent 是合理的（status bar 同款约束）。
+    executor.advance_clock(crate::design::motion::DUR_EXIT * 2);
+    cx.update_window(handle, |_, window, cx| {
+        window.dispatch_event(FileDropEvent::Exited.to_platform_input(), cx);
+    })
+    .expect("leave drag");
+    assert!(
+        overlay_state(cx, "drop-overlay"),
+        "逻辑关后的第一帧遮罩必须还在退场中"
+    );
+
+    executor.advance_clock(crate::design::motion::DUR_EXIT * 2);
+    assert!(
+        !overlay_state(cx, "drop-overlay"),
+        "退场播完后遮罩必须卸载，不留常驻透明层"
+    );
+}
+
+#[gpui_kit::test]
+fn queue_rows_can_be_removed_and_undone(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+
+    let media = dir.join("sample.wav");
+    std::fs::write(&media, b"stub").ok();
+    clear_rows(cx, &app);
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.add_paths(vec![media.clone()], cx));
+    });
+    let id = cx.update(|cx| {
+        let app = app.read(cx);
+        assert_eq!(app.tasks().len(), 1, "拖入一个文件应产生一行");
+        app.tasks()[0].id.clone()
+    });
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.remove_task(&id, cx));
+    });
+    assert_eq!(
+        cx.update(|cx| app.read(cx).tasks().len()),
+        0,
+        "删除后应为空"
+    );
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.undo_last(cx));
+    });
+    let restored = cx.update(|cx| app.read(cx).tasks().len());
+    assert_eq!(restored, 1, "撤销应恢复被删的那一行");
+}
+
+#[gpui_kit::test]
+fn queue_wide_layout_pairs_list_with_selected_task_details(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let media = dir.join("wide-queue.wav");
+    std::fs::write(&media, b"stub").ok();
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.add_paths(vec![media], cx);
+        });
+    });
+    let id = cx.update(|cx| {
+        let app = app.read(cx);
+        app.tasks()[0].id.clone()
+    });
+    cx.update(|cx| app.update(cx, |app, cx| app.select(&id, cx)));
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.resize(gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(900.0)));
+        window.render_frame(cx);
+        let list = window.find("queue-list-wrap").bounds();
+        let detail = window.find("queue-detail").bounds();
+        assert!(f32::from(list.size.width) >= 520.0);
+        assert!(f32::from(detail.size.width) >= 360.0);
+        assert!(detail.origin.x > list.origin.x + list.size.width);
+    })
+    .expect("render wide queue detail");
+}
+
+#[gpui_kit::test]
+fn queue_narrow_layout_opens_a_detail_strip_for_the_selected_row(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{MouseButton, point, px};
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let media = dir.join("narrow-detail.wav");
+    std::fs::write(&media, b"stub").ok();
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.add_paths(vec![media], cx);
+        });
+    });
+    let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+    let handle = open_sized_window(cx, &app, 1000.0, 700.0);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.resize(gpui_kit::size(px(1000.0), px(700.0)));
+        window.render_frame(cx);
+        assert!(
+            window.try_find("queue-detail-strip").is_none(),
+            "没选中行时底部不该留一条空详情带"
+        );
+    })
+    .expect("render narrow queue before selecting");
+
+    cx.update(|cx| app.update(cx, |app, cx| app.select(&id, cx)));
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let strip = window.find("queue-detail-strip").bounds();
+        assert!(
+            f32::from(strip.size.height) > 0.0,
+            "选中行后底部详情带必须出现：{strip:?}"
+        );
+        assert!(
+            f32::from(strip.size.height) <= 210.5,
+            "紧凑底部详情带不得超过 210 px：{strip:?}"
+        );
+        let bottom = f32::from(strip.origin.y) + f32::from(strip.size.height);
+        assert!(
+            bottom <= 700.0 + 0.5,
+            "详情带越出窗口：bottom={bottom} strip={strip:?}"
+        );
+        assert!(
+            window.try_find("queue-detail-strip-body").is_some(),
+            "详情带里要有真内容（复用右栏那份）"
+        );
+
+        let close = window.find("queue-detail-close").bounds();
+        let at = point(
+            close.origin.x + close.size.width / 2.0,
+            close.origin.y + close.size.height / 2.0,
+        );
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("queue-detail-strip").is_none(),
+            "点击关闭按钮后底部详情带必须收起"
+        );
+    })
+    .expect("render narrow queue after selecting and closing");
+    assert!(
+        cx.update(|cx| app.read(cx).selected_id().is_none()),
+        "点击关闭按钮后选中态必须清空"
+    );
+}
+
+#[gpui_kit::test]
+fn the_quit_request_takes_the_window_down_before_the_process_exits(cx: &mut TestAppContext) {
+    // 退出时如果窗口还活着，原生窗口的销毁会拖到进程退出那一刻：弹层宿主挂在线程
+    // 局部量上，它在析构里销毁弹层又要回调进自己，进程直接 abort（0xc0000409）。
+    // 所以退出请求必须先把窗口摘掉，进程退出再由「最后一个窗口关闭」带走。
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+    cx.update(|cx| {
+        app.update(cx, |_, cx| {
+            crate::app::request_quit(Some(handle), cx);
+        });
+    });
+
+    let mut still_open = false;
+    cx.update(|cx| {
+        let _ = handle.update(cx, |_root, _window, _| still_open = true);
+    });
+    assert!(
+        !still_open,
+        "退出请求必须先把窗口摘掉：窗口还活着的话，原生窗口的销毁就拖到进程退出那一刻，\
+         弹层宿主在析构里回调进自己，进程直接 abort（0xc0000409）"
+    );
+}
+
+#[gpui_kit::test]
+fn queue_header_aligns_with_body_at_extra_wide(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let media = dir.join("queue-wide.wav");
+    std::fs::write(&media, b"stub").ok();
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.add_paths(vec![media], cx);
+        });
+    });
+    // 全屏（1920）下标题行不能被 1440 限宽居中夹在中间：队列正文是全宽的，
+    // 标题左缘与卡片左缘、开始按钮右缘与正文右缘都必须对齐。
+    let handle = open_sized_window(cx, &app, 1920.0, 1080.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let title = window.find("page-title").bounds();
+        let card = window.find("queue-list-card").bounds();
+        assert!(
+            (f32::from(card.origin.x) - f32::from(title.origin.x)).abs() <= 1.0,
+            "全屏下标题应贴着正文左缘：card x={} title x={}",
+            card.origin.x,
+            title.origin.x
+        );
+        let start = window.find("start-all").bounds();
+        let start_right = f32::from(start.origin.x) + f32::from(start.size.width);
+        // 右缘对齐正文行右缘：窗口宽减去宽屏 gutter（S6=24）。
+        let expected_right = f32::from(window.viewport_size().width) - 24.0;
+        assert!(
+            (start_right - expected_right).abs() <= 1.0,
+            "全屏下开始按钮应贴着正文右缘：start_right={start_right} expected={expected_right}"
+        );
+    })
+    .expect("measure queue header at extra wide");
+}
+
+#[gpui_kit::test]
+fn queue_row_keeps_only_primary_controls_and_one_more_menu(cx: &mut TestAppContext) {
+    use crate::i18n::{L, t};
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let media = dir.join("row-controls.wav");
+    std::fs::write(&media, b"stub").ok();
+    clear_rows(cx, &app);
+    pin_row_controls_settings(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.add_paths(vec![media], cx);
+        });
+    });
+    let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.queue.find_task_mut(&id).expect("row").language = "zh".to_owned();
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.resize(gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(900.0)));
+        window.render_frame(cx);
+
+        assert_eq!(
+            window.find_all(format!("run-row-{id}")).len(),
+            1,
+            "开始/停止要常驻"
+        );
+        assert_eq!(window.find_all(format!("lang-{id}")).len(), 1, "语言要常驻");
+        let more = window.find(format!("more-{id}"));
+        assert_eq!(more.label(), Some(t(L::TASK_MORE)), "「…」必须有可读的名字");
+
+        window.right_click(format!("row-{id}"), cx);
+    })
+    .expect("right click the row");
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("popup-menu").is_some(), "右键应该打开菜单");
+        for label in [
+            t(L::TASK_START),
+            t(L::QUEUE_HOTWORDS),
+            t(L::SCRIPT_ATTACH),
+            t(L::TASK_OPEN_DIR),
+            t(L::TASK_REMOVE),
+        ] {
+            assert!(
+                window
+                    .within("popup-menu")
+                    .try_find_by_label(label)
+                    .is_some(),
+                "右键菜单里缺少 {label}"
+            );
+        }
+        window.within("popup-menu").press("escape", cx);
+    })
+    .expect("inspect the context menu");
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("popup-menu").is_none(),
+            "Esc 要能关掉右键菜单"
+        );
+
+        window.click(format!("more-{id}"), cx);
+    })
+    .expect("open the more menu");
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        for label in [
+            t(L::QUEUE_HOTWORDS),
+            t(L::SCRIPT_ATTACH),
+            t(L::TASK_OPEN_DIR),
+            t(L::TASK_REMOVE),
+        ] {
+            assert!(
+                window
+                    .within("popup-menu")
+                    .try_find_by_label(label)
+                    .is_some(),
+                "「…」菜单里缺少 {label}"
+            );
+        }
+        assert!(
+            window
+                .within("popup-menu")
+                .try_find_by_label(t(L::TASK_START))
+                .is_none(),
+            "「…」菜单不该重复已常驻的开始按钮"
+        );
+        window.within("popup-menu").press("escape", cx);
+    })
+    .expect("inspect the more menu");
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let row = window.within(format!("row-{id}"));
+        for gone in [
+            format!("hw-{id}"),
+            format!("tr-{id}"),
+            format!("open-{id}"),
+            format!("remove-{id}"),
+        ] {
+            assert!(
+                row.try_find(gone.clone()).is_none(),
+                "{gone} 不该再常驻在行上"
+            );
+        }
+    })
+    .expect("check the row controls");
+}
+
+#[gpui_kit::test]
+fn failed_row_shows_the_full_error_with_copy_and_retry(cx: &mut TestAppContext) {
+    use crate::app::task::TaskStatus;
+    use crate::i18n::{L, t};
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let media = dir.join("failed-row.wav");
+    std::fs::write(&media, b"stub").ok();
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.add_paths(vec![media], cx);
+        });
+    });
+    let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+    let message = "解码失败：ffmpeg 退出码 1（D:/tmp/broken.wav）".to_owned();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let task = app.queue.find_task_mut(&id).expect("row");
+            task.status = TaskStatus::Error;
+            task.error = Some(message.clone());
+            app.select(&id, cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+    let read = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(900.0)));
+            window.render_frame(cx);
+            (
+                window
+                    .try_find(format!("err-text-{id}"))
+                    .and_then(|snapshot| snapshot.label().map(str::to_owned)),
+                window.try_find(format!("err-copy-{id}")).is_some(),
+                window.try_find(format!("err-retry-{id}")).is_some(),
+            )
+        })
+        .expect("render detail panel")
+    };
+
+    let (text, copy, retry) = read(cx);
+    assert_eq!(text.as_deref(), Some(message.as_str()), "原文要完整展示");
+    assert!(copy, "失败块要有复制按钮");
+    assert!(retry, "失败块要有重试按钮");
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(
+            window.find(format!("err-retry-{id}")).label(),
+            Some(t(L::QUEUE_ERROR_RETRY)),
+            "失败（非中断）的行的动作叫「重试」，不是「开始」"
+        );
+        assert_eq!(
+            window
+                .within(format!("row-{id}"))
+                .find(format!("run-row-{id}"))
+                .label(),
+            Some(t(L::QUEUE_ERROR_RETRY)),
+            "行上的按钮与详情面板必须同一个动词"
+        );
+    })
+    .expect("read the retry verbs");
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.queue.find_task_mut(&id).expect("row").interrupted = true;
+            cx.notify();
+        });
+    });
+    let (text, copy, retry) = read(cx);
+    assert_eq!(text, None, "中断的任务不该显示错误块");
+    assert!(!copy && !retry);
+}
+
+#[gpui_kit::test]
+fn right_clicking_a_row_selects_it_before_the_menu_opens(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let first = dir.join("right-click-a.wav");
+    let second = dir.join("right-click-b.wav");
+    std::fs::write(&first, b"stub").ok();
+    std::fs::write(&second, b"stub").ok();
+    clear_rows(cx, &app);
+    pin_row_controls_settings(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.add_paths(vec![first, second], cx);
+        });
+    });
+    let ids: Vec<String> = cx.update(|cx| {
+        app.read(cx)
+            .tasks()
+            .iter()
+            .map(|task| task.id.clone())
+            .collect()
+    });
+    assert_eq!(ids.len(), 2, "两行才看得出「点哪行选哪行」");
+    cx.update(|cx| app.update(cx, |app, cx| app.select(&ids[0], cx)));
+
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.resize(gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(900.0)));
+        window.render_frame(cx);
+    })
+    .expect("render the queue");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.right_click(format!("row-{}", ids[1]), cx);
+    })
+    .expect("right click the second row");
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        assert_eq!(
+            app.read(cx).selected_id(),
+            Some(ids[1].as_str()),
+            "右键必须先选中被点的那一行，再开菜单"
+        );
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("popup-menu").is_some(),
+            "右键仍要能打开菜单（选中不能把事件吞掉）"
+        );
+        window.within("popup-menu").press("escape", cx);
+    })
+    .expect("inspect the context menu");
+}
+
+#[gpui_kit::test]
+fn row_menu_carries_retry_copy_error_and_the_output_folder(cx: &mut TestAppContext) {
+    use crate::app::task::TaskStatus;
+    use crate::i18n::{L, t};
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let media = dir.join("menu-items.wav");
+    std::fs::write(&media, b"stub").ok();
+    clear_rows(cx, &app);
+    pin_row_controls_settings(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.add_paths(vec![media], cx);
+        });
+    });
+    let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+    let message = "解码失败：ffmpeg 退出码 1".to_owned();
+    let output = dir.join("menu-items.srt");
+    std::fs::write(&output, b"1\n").ok();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let task = app.queue.find_task_mut(&id).expect("row");
+            task.status = TaskStatus::Error;
+            task.error = Some(message.clone());
+            cx.notify();
+        });
+    });
+
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+    let open_menu = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(900.0)));
+            window.render_frame(cx);
+            window.click(format!("more-{id}"), cx);
+        })
+        .expect("open the more menu");
+        cx.run_until_parked();
+    };
+
+    open_menu(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        for label in [t(L::COPY_ERROR), t(L::TASK_OPEN_DIR)] {
+            assert!(
+                window
+                    .within("popup-menu")
+                    .try_find_by_label(label)
+                    .is_some(),
+                "失败行菜单里缺少 {label}"
+            );
+        }
+        assert!(
+            window
+                .within("popup-menu")
+                .try_find_by_label(t(L::QUEUE_ERROR_RETRY))
+                .is_none(),
+            "失败行的「…」菜单不该重复已常驻的重试按钮"
+        );
+        assert!(
+            window
+                .within("popup-menu")
+                .try_find_by_label(t(L::TASK_OPEN_OUTPUT_DIR))
+                .is_none(),
+            "还没有输出文件，不该出现「打开输出所在文件夹」"
+        );
+        window.within("popup-menu").press("escape", cx);
+    })
+    .expect("inspect the failed row menu");
+    cx.run_until_parked();
+
+    open_menu(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        click_menu_label(window, cx, t(L::COPY_ERROR));
+    })
+    .expect("click copy error");
+    cx.run_until_parked();
+    let (copied, notice) = cx.update(|cx| {
+        (
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            app.read(cx).notice.as_ref().map(|n| n.text.clone()),
+        )
+    });
+    assert_eq!(
+        copied.as_deref(),
+        Some(message.as_str()),
+        "菜单里的复制必须给出错误原文"
+    );
+    assert_eq!(
+        notice.as_deref(),
+        Some(t(L::ERROR_COPIED)),
+        "复制之后要给一条确认"
+    );
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let task = app.queue.find_task_mut(&id).expect("row");
+            task.status = TaskStatus::Done;
+            task.error = None;
+            task.output_file = Some(output);
+            cx.notify();
+        });
+    });
+    open_menu(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .within("popup-menu")
+                .try_find_by_label(t(L::TASK_OPEN_OUTPUT_DIR))
+                .is_some(),
+            "已完成且有输出文件时必须能定位它"
+        );
+        assert!(
+            window
+                .within("popup-menu")
+                .try_find_by_label(t(L::COPY_ERROR))
+                .is_none(),
+            "已完成的行不再有「复制错误信息」"
+        );
+        window.within("popup-menu").press("escape", cx);
+    })
+    .expect("inspect the done row menu");
+}
+
+#[gpui_kit::test]
+fn segmented_controls_use_arrows_and_a_single_tab_stop(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Settings;
+            app.update_settings(cx, |s| s.backend = "auto".to_owned());
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1280.0, 720.0);
+    let executor = cx.executor();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("backend-0", cx);
+    })
+    .expect("click the first backend cell");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("backend-0").focused(),
+            Some(true),
+            "鼠标点中的那一格要拿到焦点"
+        );
+    })
+    .expect("check focus after click");
+
+    cx.update_window(handle, |_, window, cx| window.press("right", cx))
+        .expect("press right");
+    cx.update(|cx| {
+        assert_eq!(
+            app.read(cx).settings().backend,
+            "gpu",
+            "右方向键必须把选中项移到下一格"
+        );
+    });
+    executor.advance_clock(crate::design::motion::DUR_POPOVER * 2);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("backend-1").focused(),
+            Some(true),
+            "焦点跟随选中"
+        );
+        assert_eq!(window.find("backend-0").focused(), Some(false));
+        let cell = window.find("backend-1").bounds();
+        let thumb = window.find("seg-thumb-backend").bounds();
+        assert!(
+            (f32::from(thumb.origin.x) - f32::from(cell.origin.x)).abs() <= 0.5,
+            "选中块必须停在第二格上"
+        );
+    })
+    .expect("render after the arrow key");
+
+    cx.update_window(handle, |_, window, cx| window.press("tab", cx))
+        .expect("press tab");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        for id in ["backend-0", "backend-1", "backend-2"] {
+            assert_ne!(
+                window.find(id).focused(),
+                Some(true),
+                "Tab 不该停在组里的 {id} 上：整组只有一个停靠点"
+            );
+        }
+    })
+    .expect("check tab stop after leaving the group");
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| s.backend = "auto".to_owned());
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn queue_blank_area_menu_acts_on_the_whole_queue(cx: &mut TestAppContext) {
+    use crate::i18n::{L, t};
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{point, px};
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let media = dir.join("blank-area.wav");
+    std::fs::write(&media, b"stub").ok();
+    clear_rows(cx, &app);
+    pin_row_controls_settings(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::Queue;
+            app.add_paths(vec![media], cx);
+        });
+    });
+    let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let wrap = window.find("queue-list-wrap").bounds();
+        let offset = point(wrap.size.width / 2.0, wrap.size.height - px(12.0));
+        right_click_at(window, "queue-list-wrap", offset, cx);
+    })
+    .expect("right click the blank area");
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("popup-menu").is_some(),
+            "列表空白处右键要能打开菜单"
+        );
+        for label in [
+            t(L::QUEUE_ADD_MEDIA),
+            t(L::QUEUE_START_ALL),
+            t(L::QUEUE_CLEAR),
+        ] {
+            assert!(
+                window
+                    .within("popup-menu")
+                    .try_find_by_label(label)
+                    .is_some(),
+                "空白区菜单里缺少 {label}"
+            );
+        }
+        assert_eq!(
+            window
+                .within("popup-menu")
+                .find_by_label(t(L::QUEUE_START_ALL))
+                .disabled(),
+            window.within("oneasr-root").find("start-all").disabled(),
+            "空白区菜单的「全部开始」与工具栏按钮必须同一套禁用条件"
+        );
+        window.within("popup-menu").press("escape", cx);
+    })
+    .expect("inspect the blank area menu");
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("popup-menu").is_none(),
+            "Esc 要能关掉空白区菜单"
+        );
+        window.right_click(format!("row-{id}"), cx);
+    })
+    .expect("right click the row");
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .within("popup-menu")
+                .try_find_by_label(t(L::SCRIPT_ATTACH))
+                .is_some(),
+            "行的右键菜单必须仍然是行命令"
+        );
+        assert!(
+            window
+                .within("popup-menu")
+                .try_find_by_label(t(L::QUEUE_ADD_MEDIA))
+                .is_none(),
+            "行的右键不能落到空白区菜单上（最近的那一层先开）"
+        );
+        window.within("popup-menu").press("escape", cx);
+    })
+    .expect("inspect the row menu");
+}
+
+#[gpui_kit::test]
+fn queue_toolbar_puts_primary_start_rightmost_and_separates_clear(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let media = dir.join("toolbar-order.wav");
+    std::fs::write(&media, b"stub").ok();
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.add_paths(vec![media], cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1000.0, 700.0);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let clear = window.find("clear-all").bounds();
+        let add = window.find("add-media").bounds();
+        let start = window.find("start-all").bounds();
+        assert!(
+            clear.left() < add.left(),
+            "清空必须在添加之前：clear={clear:?} add={add:?}"
+        );
+        assert!(
+            add.left() < start.left(),
+            "全部开始必须在最右：add={add:?} start={start:?}"
+        );
+    })
+    .expect("measure queue toolbar order");
+}
+
+#[gpui_kit::test]
+fn page_level_scrollbars_stay_outside_the_content_cards_with_transparent_track(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::component::Theme;
+    use gpui_kit::px;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        assert_eq!(
+            Theme::global(cx).scrollbar.a,
+            0.0,
+            "悬浮滚动条轨道必须透明，避免画不透明色带切掉卡片边框与数字"
+        );
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Settings;
+            cx.notify();
+        });
+    });
+
+    let handle = open_sized_window(cx, &app, 880.0, 560.0);
+    let gutter = crate::design::tokens::size::SCROLLBAR_GUTTER;
+    for (w, h, label) in [(880.0, 560.0, "Compact 880"), (1360.0, 760.0, "Wide 1360")] {
+        cx.simulate_window_resize(handle, gpui_kit::size(px(w), px(h)));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let scroll = window.find("settings-scroll").bounds();
+            let card = window.find("settings-block-system").bounds();
+            assert!(
+                f32::from(scroll.right()) - f32::from(card.right()) >= gutter - 0.5,
+                "{label}：设置页卡片右侧必须给窗口边缘滚动条留出 ≥{gutter}px：scroll={scroll:?}, card={card:?}"
+            );
+        })
+        .expect("measure settings scrollbar clearance");
+    }
+}
