@@ -185,6 +185,9 @@ pub(super) fn assign_queue_positions(tasks: &mut [Task], mark_queued: bool) {
     }
 }
 
+/// (任务数, 行高表)。
+type ItemSizesCache = Option<(usize, Rc<Vec<Size<Pixels>>>)>;
+
 #[derive(Default)]
 pub(crate) struct QueueState {
     pub(super) tasks: Vec<Task>,
@@ -193,7 +196,7 @@ pub(crate) struct QueueState {
     clear_confirm: Option<Instant>,
     /// 虚拟列表行高缓存，以任务数为键：渲染每帧调用、行高恒定，没必要每帧
     /// 重建上千项的 Vec 再让列表内部逐项比较。
-    item_sizes_cache: RefCell<Option<(usize, Rc<Vec<Size<Pixels>>>)>>,
+    item_sizes_cache: RefCell<ItemSizesCache>,
 }
 
 impl QueueState {
@@ -950,8 +953,10 @@ mod tests {
 
     #[test]
     fn queue_item_sizes_cache_reuses_until_len_changes() {
-        let mut q = QueueState::default();
-        q.tasks = vec![task("a.wav"), task("b.wav")];
+        let mut q = QueueState {
+            tasks: vec![task("a.wav"), task("b.wav")],
+            ..Default::default()
+        };
         let first = q.item_sizes();
         assert_eq!(first.len(), 2);
         assert!(first.iter().all(|s| f32::from(s.height) == 56.0));

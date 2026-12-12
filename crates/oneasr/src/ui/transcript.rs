@@ -551,11 +551,30 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             let mut rows = Vec::with_capacity(range.len());
             for ix in range {
                 if let Some(line) = lines.get(ix) {
-                    let (chars, over_budget) = match metrics_for_rows.get(ix) {
-                        Some(&(chars, words)) => {
-                            (chars, line_exceeds_budget_count(chars, words, budget))
-                        }
-                        None => (line.chars().count(), line_exceeds_budget(line, budget)),
+                    let editing = app
+                        .transcript_edit
+                        .as_ref()
+                        .is_some_and(|(id, at, _)| id == &task_id && *at == ix);
+                    let (over_budget, height) = match metrics_for_rows.get(ix) {
+                        Some(&(chars, words)) => (
+                            line_exceeds_budget_count(chars, words, budget),
+                            row_height_for(
+                                chars,
+                                budget.char_based,
+                                body_width_for_rows.get(),
+                                editing,
+                            ),
+                        ),
+                        // 指标缺失（理论不可达：与行同源派生）时回落到扫描版，行为不变。
+                        None => (
+                            line_exceeds_budget(line, budget),
+                            transcript_row_height(
+                                line,
+                                budget.char_based,
+                                body_width_for_rows.get(),
+                                editing,
+                            ),
+                        ),
                     };
                     rows.push(
                         line_row(
@@ -564,14 +583,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             ix,
                             line,
                             LineRowStyle {
-                                height: row_height_for(
-                                    chars,
-                                    budget.char_based,
-                                    body_width_for_rows.get(),
-                                    app.transcript_edit
-                                        .as_ref()
-                                        .is_some_and(|(id, at, _)| id == &task_id && *at == ix),
-                                ),
+                                height,
                                 over_budget,
                                 dragging_guide: drag,
                             },
@@ -982,10 +994,6 @@ fn line_exceeds_budget_count(
 
 /// 一行文稿在给定正文宽度下折成几行视觉行。字符宽按 guide 的同一模型
 /// （char_based 每字一 em，西文每字半 em），只用来估行高，不参与排版本身。
-pub(crate) fn wrapped_visual_lines(line: &str, char_based: bool, text_w: f32) -> usize {
-    wrapped_visual_lines_count(line.chars().count(), char_based, text_w)
-}
-
 fn wrapped_visual_lines_count(chars: usize, char_based: bool, text_w: f32) -> usize {
     if text_w <= 0.0 {
         return 1;
@@ -1450,7 +1458,7 @@ mod tests {
             super::TRANSCRIPT_ROW_H
         );
         assert_eq!(
-            super::wrapped_visual_lines(&"字".repeat(90), true, fs::BODY * 30.0),
+            super::wrapped_visual_lines_count(90, true, fs::BODY * 30.0),
             3
         );
     }

@@ -32,6 +32,9 @@ pub(crate) fn history_query_active(query: &str) -> bool {
     !query.trim().is_empty()
 }
 
+/// (归一化 query, entries 修订号, 命中的条目索引)。
+type FilteredCache = Option<(String, u64, Rc<Vec<usize>>)>;
+
 #[derive(Default)]
 pub(crate) struct HistoryState {
     entries: Vec<HistoryEntry>,
@@ -43,7 +46,7 @@ pub(crate) struct HistoryState {
     haystacks: Vec<String>,
     /// entries 的修订号，只在条目增删时递增；filtered 缓存以 (query, revision) 为键。
     revision: u64,
-    filtered_cache: RefCell<Option<(String, u64, Rc<Vec<usize>>)>>,
+    filtered_cache: RefCell<FilteredCache>,
 }
 
 fn haystack_of(entry: &HistoryEntry) -> String {

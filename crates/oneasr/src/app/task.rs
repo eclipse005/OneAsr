@@ -157,7 +157,10 @@ pub(crate) fn realtime_factor_label(
 
 /// 正文的派生行与行指标（每行字符数/词数）：渲染逐帧要读，原来每次都
 /// 克隆全部行字符串再逐行数数。只在 set_text 一处重建，其余地方借读。
-fn derive_lines(text: &str) -> (Rc<Vec<String>>, Rc<Vec<(usize, usize)>>) {
+/// 每行 (字符数, 词数)，与派生行同序。
+type LineMetrics = Rc<Vec<(usize, usize)>>;
+
+fn derive_lines(text: &str) -> (Rc<Vec<String>>, LineMetrics) {
     let lines: Vec<String> = text.lines().map(ToOwned::to_owned).collect();
     let metrics = lines
         .iter()
@@ -180,7 +183,7 @@ pub struct StagedTranscript {
 
     cached_lines: Rc<Vec<String>>,
 
-    cached_metrics: Rc<Vec<(usize, usize)>>,
+    cached_metrics: LineMetrics,
 }
 
 impl StagedTranscript {
@@ -211,7 +214,7 @@ impl StagedTranscript {
 
     /// 每行 (字符数, 词数)，与 lines() 平行同序。行高/超预算计数读这里，
     /// 不再对全部行重扫文本。
-    pub fn line_metrics(&self) -> &Rc<Vec<(usize, usize)>> {
+    pub fn line_metrics(&self) -> &LineMetrics {
         &self.cached_metrics
     }
 
