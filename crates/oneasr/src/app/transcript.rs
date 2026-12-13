@@ -10,29 +10,17 @@ use crate::app::{Notice, OneAsrApp, UndoState};
 use crate::i18n::L;
 
 use gpui_kit::component::input::{
-    EditorState, InputEvent, LineDecoration, LineDecorationProvider, OverviewRulerDecoration,
-    OverviewRulerDecorationCollection, Position,
+    EditorState, InputEvent, LineDecoration, LineDecorationProvider, Position,
 };
 use oneasr_core::sentence_boundary::{count_line_units, subtitle_line_budget};
 use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc};
 
-pub(crate) fn over_budget_rows_and_ranges(
-    text: &str,
-    measure_lang: &str,
-    target: usize,
-) -> (Vec<usize>, Vec<Range<usize>>) {
-    let mut rows = Vec::new();
-    let mut ranges = Vec::new();
-    let mut offset = 0;
-    // 编辑器按换行符划分缓冲区行，空行也占行号，标尺位置按 UTF-8 字节计。
-    for (row, line) in text.split('\n').enumerate() {
-        if count_line_units(line, measure_lang) > target {
-            rows.push(row);
-            ranges.push(offset..offset + line.len());
-        }
-        offset += line.len() + 1;
-    }
-    (rows, ranges)
+pub(crate) fn over_budget_rows(text: &str, measure_lang: &str, target: usize) -> Vec<usize> {
+    // 编辑器按换行符划分缓冲区行，空行也占行号。
+    text.split('\n')
+        .enumerate()
+        .filter_map(|(row, line)| (count_line_units(line, measure_lang) > target).then_some(row))
+        .collect()
 }
 
 pub(crate) fn next_over_budget_row(rows: &[usize], current_row: usize) -> Option<usize> {
@@ -60,11 +48,9 @@ pub(crate) struct TranscriptEditorState {
     pub task_id: String,
     pub state: Entity<EditorState>,
     over_budget_rows: Rc<RefCell<HashSet<usize>>>,
-    overview_ruler: OverviewRulerDecorationCollection,
     synced_text: String,
     reset_history: bool,
     synced_budget: (String, String),
-    ruler_color: Hsla,
     pub cursor_line: usize,
     _change_sub: Subscription,
     _observe_sub: Subscription,
@@ -74,22 +60,14 @@ impl TranscriptEditorState {
         self.over_budget_rows.borrow().len()
     }
 
-    fn sync_decorations(&mut self, cx: &mut App) {
+    fn sync_decorations(&mut self) {
         let (preset, lang) = &self.synced_budget;
-        let (rows, ranges) = over_budget_rows_and_ranges(
+        let rows = over_budget_rows(
             &self.synced_text,
             lang,
             subtitle_line_budget(preset, lang).limit as usize,
         );
         *self.over_budget_rows.borrow_mut() = rows.into_iter().collect();
-        self.ruler_color = crate::design::ink(cx).warn;
-        self.overview_ruler.set(
-            ranges
-                .into_iter()
-                .map(|range| OverviewRulerDecoration::new(range).with_color(self.ruler_color))
-                .collect(),
-            cx,
-        );
     }
 }
 pub(crate) fn broken_text(input: &str, lang: &str, preset: &str) -> String {
@@ -331,7 +309,6 @@ impl OneAsrApp {
             self.settings.current().subtitle_length_preset.clone(),
             script.measure_language().to_owned(),
         );
-        let color = crate::design::ink(cx).warn;
         if let Some(ed) = self
             .transcript_editor
             .as_mut()
@@ -350,9 +327,9 @@ impl OneAsrApp {
                 });
                 ed.cursor_line = ed.state.read(cx).cursor_position().line as usize;
             }
-            if changed || ed.synced_budget != budget || ed.ruler_color != color {
+            if changed || ed.synced_budget != budget {
                 ed.synced_budget = budget;
-                ed.sync_decorations(cx);
+                ed.sync_decorations();
             }
             return;
         }
@@ -366,12 +343,11 @@ impl OneAsrApp {
                 .default_value(text.to_owned())
         });
         let rows = Rc::new(RefCell::new(HashSet::new()));
-        let overview_ruler = state.update(cx, |s, cx| {
+        state.update(cx, |s, cx| {
             s.create_line_decorations_collection(
                 Rc::new(OverBudgetLineProvider { rows: rows.clone() }),
                 cx,
             );
-            s.create_overview_ruler_decorations_collection(Vec::new(), cx)
         });
         let change = cx.subscribe(&state, |this, state, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change)
@@ -399,15 +375,13 @@ impl OneAsrApp {
             cursor_line: state.read(cx).cursor_position().line as usize,
             state,
             over_budget_rows: rows,
-            overview_ruler,
             synced_text: text.to_owned(),
             reset_history: false,
             synced_budget: budget,
-            ruler_color: color,
             _change_sub: change,
             _observe_sub: observe,
         };
-        ed.sync_decorations(cx);
+        ed.sync_decorations();
         self.transcript_editor = Some(ed);
     }
 
@@ -434,7 +408,7 @@ impl OneAsrApp {
         ed.cursor_line = ed.state.read(cx).cursor_position().line as usize;
         script.set_text(ed.synced_text.clone());
         ed.synced_budget.1 = script.measure_language().to_owned();
-        ed.sync_decorations(cx);
+        ed.sync_decorations();
         cx.notify();
     }
 
@@ -756,16 +730,10 @@ mod tests {
     }
 
     #[test]
-    fn over_budget_rows_and_ranges_preserve_blank_lines_and_utf8() {
+    fn over_budget_rows_preserve_blank_lines_and_language_units() {
         let text = "甲\n\n你好啊\n乙\n再见啦\n";
-        let (rows, ranges) = super::over_budget_rows_and_ranges(text, "zh", 2);
-        assert_eq!(rows, [2, 4]);
-        assert_eq!(ranges, [5..14, 19..28]);
-        assert_eq!(&text[ranges[1].clone()], "再见啦");
-        assert_eq!(
-            super::over_budget_rows_and_ranges("a b\nc d e\n", "en", 2).0,
-            [1]
-        );
+        assert_eq!(super::over_budget_rows(text, "zh", 2), [2, 4]);
+        assert_eq!(super::over_budget_rows("a b\nc d e\n", "en", 2), [1]);
     }
     #[test]
     fn next_over_budget_row_wraps_after_last() {

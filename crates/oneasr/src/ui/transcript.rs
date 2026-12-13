@@ -18,6 +18,9 @@ use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
 const TWO_PANE_MIN: f32 = 1080.;
+const LIST_HEADER_H: f32 = 36.;
+// 紧凑窗口顶栏列表恰好露出整 2 行，避免第 3 行被字中腰斩，同时把更多高度留给编辑器。
+const COMPACT_STRIP_H: f32 = LIST_HEADER_H + size::ROW_2 * 2. + 1.;
 
 type ActionHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -151,12 +154,12 @@ fn match_list_panel(
         .count();
     let header = div()
         .w_full()
+        .h(px(LIST_HEADER_H))
         .flex_shrink_0()
         .flex()
         .items_center()
         .gap(px(space::S2))
         .px(px(space::S3))
-        .py(px(space::S2))
         .border_b_1()
         .border_color(ink.border)
         .bg(ink.raised)
@@ -224,7 +227,7 @@ fn match_list_panel(
             d.w(px(if viewport >= 1280. { 344. } else { 312. }))
                 .border_r_1()
         })
-        .when(!wide, |d| d.w_full().h(px(172.)).border_b_1())
+        .when(!wide, |d| d.w_full().h(px(COMPACT_STRIP_H)).border_b_1())
         .flex_shrink_0()
         .min_h_0()
         .flex()
@@ -247,6 +250,24 @@ fn script_name(st: &StagedTranscript) -> String {
         .and_then(|p| p.file_name())
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| t(L::SCRIPT_LABEL).to_owned())
+}
+
+fn same_stem(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let key = |p: &std::path::Path| p.file_stem().map(|s| s.to_string_lossy().to_lowercase());
+    matches!((key(a), key(b)), (Some(x), Some(y)) if x == y)
+}
+
+/// 同名自动配对时只展示简短格式标（SRT / TXT），避免与上方媒体名逐字重复；
+/// 仅当挂载了不同名文稿时才展示完整文稿文件名。
+fn script_row_label(task: &Task, st: &StagedTranscript) -> String {
+    if let Some(path) = st.path.as_deref()
+        && same_stem(path, &task.path)
+        && let Some(ext) = path.extension().and_then(|e| e.to_str())
+        && !ext.is_empty()
+    {
+        return ext.to_ascii_uppercase();
+    }
+    script_name(st)
 }
 
 fn drop_target<E: InteractiveElement>(el: E, task: &Task, cx: &mut Context<OneAsrApp>) -> E {
@@ -325,7 +346,7 @@ fn match_row(
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .child(script_name(st))
+            .child(script_row_label(task, st))
     };
     let detail = if task.interrupted || task.status != TaskStatus::Pending {
         detail
@@ -619,60 +640,74 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             ))
             .into_any_element();
     }
-    let body = match app.match_selected_task() {
-        None => empty
-            .id("transcript-no-selection")
-            .test_support()
-            .child(super::empty_content(
-                &ink,
-                "tr-empty-title",
-                IconName::FileText,
-                t(L::TR_NO_TASK_TITLE),
-                t(L::TR_NO_TASK_EMPTY_HINT),
-                div().into_any_element(),
-            ))
-            .into_any_element(),
-        Some(task) => {
-            if let Some(st) = task.script() {
-                document(app, task, st, wide, cx)
-            } else {
-                let id = task.id.clone();
-                drop_target(
-                    empty
-                        .id("transcript-unpaired")
-                        .test_support()
-                        .gap(px(space::S3))
-                        .px(px(space::S6)),
-                    task,
-                    cx,
-                )
-                .child(
-                    div()
-                        .max_w(px(560.0))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(fs::META))
-                        .text_color(ink.muted)
-                        .child(task.name.clone()),
-                )
+    let body =
+        match app.match_selected_task() {
+            None => empty
+                .id("transcript-no-selection")
+                .test_support()
                 .child(super::empty_content(
                     &ink,
                     "tr-empty-title",
                     IconName::FileText,
-                    t(L::TR_NONE_ROW),
-                    t(L::TR_UNPAIRED_HINT),
-                    btn::primary("tr-pick-script")
-                        .icon(IconName::FileText)
-                        .label(t(L::TR_PICK))
-                        .disabled(task.status.locks_transcript_actions())
-                        .on_click(cx.listener(move |this, _, _, cx| this.pick_transcript(&id, cx)))
-                        .into_any_element(),
+                    t(L::TR_NO_TASK_TITLE),
+                    t(L::TR_NO_TASK_EMPTY_HINT),
+                    div().into_any_element(),
                 ))
-                .into_any_element()
+                .into_any_element(),
+            Some(task) => {
+                if let Some(st) = task.script() {
+                    document(app, task, st, wide, cx)
+                } else {
+                    let id = task.id.clone();
+                    drop_target(
+                        empty
+                            .id("transcript-unpaired")
+                            .test_support()
+                            .gap(px(space::S3))
+                            .px(px(space::S6)),
+                        task,
+                        cx,
+                    )
+                    .child(super::empty_content(
+                        &ink,
+                        "tr-empty-title",
+                        IconName::FileText,
+                        t(L::TR_NONE_ROW),
+                        t(L::TR_UNPAIRED_HINT),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(space::S3))
+                            .child(
+                                div()
+                                    .max_w(px(520.0))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .rounded(px(radius::PILL))
+                                    .px(px(space::S3))
+                                    .py(px(space::S1))
+                                    .bg(ink.raised)
+                                    .text_size(px(fs::META))
+                                    .text_color(ink.muted)
+                                    .child(task.name.clone()),
+                            )
+                            .child(
+                                btn::primary("tr-pick-script")
+                                    .icon(IconName::FileText)
+                                    .label(t(L::TR_PICK))
+                                    .disabled(task.status.locks_transcript_actions())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.pick_transcript(&id, cx)
+                                    })),
+                            )
+                            .into_any_element(),
+                    ))
+                    .into_any_element()
+                }
             }
-        }
-    };
+        };
     div()
         .flex_1()
         .w_full()
@@ -805,18 +840,18 @@ fn document(
         .transcript_editor
         .as_ref()
         .expect("mounted script editor");
-    let mut meta = format!(
-        "{} · {}",
-        script_name(st),
-        i18n::transcript_size(st.line_count(), st.unit_count(), st.is_char_based(), lang)
-    );
+    let script_file = script_name(st);
+    let mut stats =
+        i18n::transcript_size(st.line_count(), st.unit_count(), st.is_char_based(), lang);
     if let Some(rate) = task
         .duration_seconds()
         .and_then(|secs| st.speech_rate(secs))
     {
-        meta.push_str(" · ");
-        meta.push_str(&i18n::transcript_rate(rate.per_second, !rate.spaced));
+        stats.push_str(" · ");
+        stats.push_str(&i18n::transcript_rate(rate.per_second, !rate.spaced));
     }
+    let meta = format!("{script_file} · {stats}");
+    let header_script = script_row_label(task, st);
     let header = div()
         .id("transcript-doc-bar")
         .test_support()
@@ -862,23 +897,40 @@ fn document(
                         }),
                 )
                 .child(
+                    // 文件名先截断，行数 / 词数 / 语速固定不收缩，窄窗与英文按钮下也保持完整可读。
                     div()
                         .id("transcript-context-meta")
                         .test_support()
                         .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S1))
                         .text_size(px(fs::META))
                         .text_color(ink.muted)
-                        .text_ellipsis()
-                        .aria_label(meta.clone())
-                        .child(meta),
+                        .aria_label(meta)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(header_script),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .font_features(crate::design::tabular())
+                                .child(format!("· {stats}")),
+                        ),
                 ),
         )
         .child(document_actions(task, st, wide, cx));
 
     let budget = budget_for_transcript(&app.settings().subtitle_length_preset, st);
     let label = i18n::transcript_budget_pill(budget.limit as usize, budget.char_based, lang);
+    let out_formats =
+        i18n::transcript_output_format(&super::enabled_formats_label(app.settings()), lang);
     let over = ed.over_count();
     let strip = || {
         div()
@@ -904,52 +956,89 @@ fn document(
             div()
                 .flex()
                 .items_center()
-                .gap(px(space::S3))
+                .gap(px(space::S2))
                 .min_w_0()
                 .overflow_hidden()
                 .child(
                     div()
                         .id("transcript-budget-badge")
                         .test_support()
+                        .flex_shrink_0()
                         .aria_label(label.clone())
                         .child(label),
                 )
-                .child("·")
+                .child(div().flex_shrink_0().text_color(ink.faint).child("·"))
                 .child(
                     div()
                         .id("transcript-format-badge")
                         .test_support()
+                        .flex_shrink_0()
                         .text_color(ink.faint)
-                        .child(super::enabled_formats_label(app.settings())),
+                        .child(out_formats),
                 )
                 .when(st.is_srt_line_count_mismatch(), |d| {
-                    d.child(
-                        div()
-                            .id("transcript-srt-mismatch")
-                            .test_support()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(ink.warn)
-                            .child(t(L::TR_SRT_COUNT_CHANGED)),
-                    )
+                    d.child(div().flex_shrink_0().text_color(ink.faint).child("·"))
+                        .child(
+                            div()
+                                .id("transcript-srt-mismatch")
+                                .test_support()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_color(ink.warn)
+                                .child(t(L::TR_SRT_COUNT_CHANGED)),
+                        )
                 }),
         )
         .when(over > 0, |d| {
+            let jump_label = i18n::transcript_over_budget_jump(over, lang);
+            let jump_tip = t(L::TR_OVER_BUDGET_TIP);
             d.child(
-                btn::ghost("transcript-over-budget")
-                    .small()
+                // 独立琥珀语义按钮：悬停与聚焦仍保持琥珀警戒态，不被默认幽灵按钮刷成青色。
+                div()
+                    .id("transcript-over-budget")
+                    .test_support()
                     .flex_shrink_0()
+                    .h(px(24.))
+                    .px(px(space::S2))
                     .rounded(px(radius::PILL))
+                    .border_1()
+                    .border_color(ink.warn.alpha(0.28))
                     .bg(ink.warn_soft)
+                    .hover(|s| {
+                        s.bg(ink.warn.alpha(0.22))
+                            .border_color(ink.warn.alpha(0.45))
+                    })
+                    .focus_visible(|s| s.border_color(ink.warn))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(fs::META))
+                    .font_weight(FontWeight(500.))
                     .text_color(ink.warn)
-                    .icon(IconName::TriangleAlert)
-                    .label(i18n::transcript_over_budget_jump(over, lang))
-                    .tooltip(t(L::TR_OVER_BUDGET_TIP))
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label(jump_label.clone())
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(jump_tip).build(window, cx)
+                    })
+                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
+                            this.jump_next_over_budget_line(window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.jump_next_over_budget_line(window, cx)
-                    })),
+                    }))
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .xsmall()
+                            .text_color(ink.warn),
+                    )
+                    .child(jump_label),
             )
         });
     let editor = Editor::new(&ed.state)

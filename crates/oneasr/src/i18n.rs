@@ -141,8 +141,8 @@ pub mod L {
     );
     pub const TR_EDITOR_ARIA: Str = Str::new("文稿编辑器", "Script editor");
     pub const TR_SRT_COUNT_CHANGED: Str = Str::new(
-        "SRT 行数已变（打轴将用当前正文）",
-        "SRT line count changed (alignment uses current text)",
+        "行数已变（打轴将用当前正文）",
+        "Line count changed (alignment uses current text)",
     );
     pub const TR_SPLIT: Str = Str::new("智能断句", "Split long lines");
     pub const TR_SPLIT_TIP: Str = Str::new(
@@ -200,7 +200,7 @@ pub mod L {
     );
     pub const MATCH_ATTACH: Str = Str::new("挂载文稿", "Attach script");
     pub const MATCH_REPLACE: Str = Str::new("更换文稿", "Replace script");
-    pub const MATCH_LIST_TITLE: Str = Str::new("配对任务", "Matched tasks");
+    pub const MATCH_LIST_TITLE: Str = Str::new("文稿任务", "Script tasks");
     pub const MATCH_EMPTY: Str = Str::new("还没有配对任务", "No matched tasks yet");
     pub const WHY_NO_MATCHED: Str = Str::new(
         "先在文稿匹配添加配对任务",
@@ -2173,6 +2173,12 @@ pub fn transcript_budget_pill(target: usize, chars: bool, lang: UiLang) -> Strin
         UiLang::En => format!("Recommended ≤ {target} {unit} per line"),
     }
 }
+pub fn transcript_output_format(formats: &str, lang: UiLang) -> String {
+    match lang {
+        UiLang::Zh => format!("输出 {formats}"),
+        UiLang::En => format!("Output: {formats}"),
+    }
+}
 pub fn transcript_cursor_status(
     line: usize,
     units: usize,
@@ -2508,6 +2514,8 @@ mod tests {
             "Recommended ≤ 18 chars per line"
         );
         assert_eq!(transcript_over_budget_jump(1, UiLang::En), "1 long line");
+        assert_eq!(transcript_output_format("SRT", UiLang::Zh), "输出 SRT");
+        assert_eq!(transcript_output_format("SRT", UiLang::En), "Output: SRT");
     }
 
     #[test]
