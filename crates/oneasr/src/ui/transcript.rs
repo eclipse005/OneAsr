@@ -11,7 +11,9 @@ use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::app::task::{StagedTranscript, Task, TaskPageKind, TaskStatus};
+use crate::app::transcript::{PRESETS, TranscriptLengthRule, clamp_limit};
 use crate::design::ink;
+use gpui_kit::component::{input::Input, tooltip::Tooltip};
 
 use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::i18n::{self, L, t};
@@ -224,7 +226,7 @@ fn match_list_panel(
         })
         .test_support()
         .when(wide, |d| {
-            d.w(px(if viewport >= 1280. { 344. } else { 312. }))
+            d.w(px((viewport * 0.25).clamp(320., 460.).round()))
                 .border_r_1()
         })
         .when(!wide, |d| d.w_full().h(px(COMPACT_STRIP_H)).border_b_1())
@@ -598,14 +600,40 @@ fn match_row(
         })
         .into_any_element()
 }
-/// 预算直接用 StagedTranscript 缓存的整份计量语言（正文主导文字系统定下，
-/// 任务语言只兜底）：任务语言标错时这里已经是正文的语言，字/词上限与列头
-/// 计数、智能断句一致，日文/韩文/泰文也不会被套成中文的上限。
-pub(crate) fn budget_for_transcript(
-    preset: &str,
-    staged: &StagedTranscript,
-) -> oneasr_core::sentence_boundary::SubtitleLineBudget {
-    oneasr_core::sentence_boundary::subtitle_line_budget(preset, staged.measure_language())
+const GUIDE_GRAB_PX: f32 = 6.;
+const READOUT_MAX_W: f32 = 190.;
+const DOCUMENT_MAX: f32 = 920.;
+fn guide_unit(chars: bool) -> f32 {
+    if chars {
+        fs::BODY
+    } else {
+        fs::BODY * 0.5 * 5.5
+    }
+}
+fn guide_offset(n: u32, chars: bool) -> f32 {
+    n as f32 * guide_unit(chars)
+}
+fn clamped_guide_offset(raw: f32, w: f32, left: f32) -> f32 {
+    if w <= 0. {
+        return raw.max(0.);
+    }
+    raw.clamp(0., (w - left - GUIDE_GRAB_PX - 1.).max(0.))
+}
+fn snapped_guide_limit(raw: f32, chars: bool) -> u32 {
+    clamp_limit((raw / guide_unit(chars)).round() as u32, chars)
+}
+#[derive(Debug, PartialEq)]
+enum ReadoutAnchor {
+    After(f32),
+    Before(f32),
+}
+fn readout_anchor(x: f32, w: f32) -> ReadoutAnchor {
+    let gap = GUIDE_GRAB_PX + space::S1;
+    if x + gap + READOUT_MAX_W <= w {
+        ReadoutAnchor::After(x + gap)
+    } else {
+        ReadoutAnchor::Before((w - x + gap).clamp(0., (w - READOUT_MAX_W).max(0.)))
+    }
 }
 
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
@@ -719,7 +747,34 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .into_any_element()
 }
 
+// 工具栏点击不会自动让输入框失焦。先处理未提交的数字，避免延迟的 Blur 覆盖按钮选择。
+fn leave_length_input(
+    app: &mut OneAsrApp,
+    preset_limit: Option<u32>,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) {
+    let Some(ed) = app.transcript_editor.as_ref() else {
+        return;
+    };
+    let input = ed.len_input.clone();
+    if !input.read(cx).focus_handle(cx).is_focused(window) {
+        return;
+    }
+    let focus = ed.state.read(cx).focus_handle(cx);
+    if let Some(n) = preset_limit {
+        input.update(cx, |s, cx| s.set_value(n.to_string(), window, cx));
+    } else if let Ok(n) = input.read(cx).value().trim().parse::<u32>()
+        && let Some(st) = app.match_selected_task().and_then(|task| task.script())
+    {
+        let lang = st.measure_language().to_owned();
+        app.set_transcript_custom_limit(n, &lang, st.is_char_based(), cx);
+    }
+    window.focus(&focus, cx);
+}
+
 fn document_actions(
+    tip: String,
     task: &Task,
     st: &StagedTranscript,
     wide: bool,
@@ -733,13 +788,16 @@ fn document_actions(
         .icon(IconName::Scissors)
         .when(wide, |b| b.label(t(L::TR_SPLIT)))
         .accessibility_label(t(L::TR_SPLIT))
-        .tooltip(t(if locked {
-            L::WHY_LOCKED
+        .tooltip(if locked {
+            t(L::WHY_LOCKED).to_string()
         } else {
-            L::TR_SPLIT_TIP
-        }))
+            tip
+        })
         .disabled(locked)
-        .on_click(cx.listener(move |this, _, _, cx| this.smart_break(&id, cx)));
+        .on_click(cx.listener(move |this, _, window, cx| {
+            leave_length_input(this, None, window, cx);
+            this.smart_break(&id, cx)
+        }));
     let id = task.id.clone();
     let polish: ActionHandler =
         Rc::new(cx.listener(move |this, _, window, cx| this.request_polish(&id, window, cx)));
@@ -827,6 +885,295 @@ fn document_actions(
     )
 }
 
+fn length_controls(
+    app: &OneAsrApp,
+    st: &StagedTranscript,
+    wide: bool,
+    ed: &crate::app::transcript::TranscriptEditorState,
+    budget: oneasr_core::sentence_boundary::SubtitleLineBudget,
+    cx: &mut Context<OneAsrApp>,
+) -> (AnyElement, AnyElement) {
+    let ink = ink(cx);
+    let lang = app.ui_lang();
+    let chars = budget.char_based;
+    let mut presets = div()
+        .id("tr-len-presets")
+        .test_support()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .rounded(px(radius::PILL))
+        .bg(ink.surface)
+        .border_1()
+        .border_color(ink.border)
+        .px(px(2.))
+        .py(px(1.));
+    for (preset, (id, name)) in PRESETS.into_iter().zip([
+        ("tr-len-short", L::TR_SHORT),
+        ("tr-len-standard", L::TR_STANDARD),
+        ("tr-len-loose", L::TR_LOOSE),
+    ]) {
+        let input_focus = ed.len_input.read(cx).focus_handle(cx);
+        let rule = TranscriptLengthRule::Preset(preset);
+        let n = rule.budget(st.measure_language()).limit;
+        let active = app.transcript_rule(chars) == rule;
+        let title = format!("{} {n}", t(name));
+        let tip = format!(
+            "{title} · {}",
+            i18n::transcript_budget_pill(n as usize, chars, lang)
+        );
+        presets = presets.child(
+            div()
+                .id(id)
+                .test_support()
+                .aria_label(tip.clone())
+                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .cursor_pointer()
+                .role(Role::Button)
+                .tab_index(0)
+                // 鼠标按下时保留数字框焦点，点击确认后再交给正文。
+                .on_mouse_down(MouseButton::Left, move |_, window, _| {
+                    if input_focus.is_focused(window) {
+                        window.prevent_default();
+                    }
+                })
+                .focus_visible(|s| s.bg(ink.hover))
+                .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+                    if matches!(e.keystroke.key.as_str(), "enter" | " ") {
+                        this.set_transcript_preset(preset, chars, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .h(px(22.))
+                .px(px(space::S2))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(radius::PILL))
+                .text_color(ink.muted)
+                .font_weight(FontWeight(500.))
+                .when(active, |d| d.bg(ink.accent_soft).text_color(ink.accent_fg))
+                .when(!active, |d| d.hover(|d| d.bg(ink.hover)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    leave_length_input(this, Some(n), window, cx);
+                    this.set_transcript_preset(preset, chars, cx)
+                }))
+                .child(if wide { title } else { n.to_string() }),
+        );
+    }
+    let number = div()
+        .id("tr-len-input")
+        .test_support()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .w(px(44.))
+        .h(px(26.))
+        .font_features(crate::design::tabular())
+        .aria_label(t(L::TR_LEN_INPUT))
+        .tooltip(|w, cx| Tooltip::new(t(L::TR_LEN_INPUT)).build(w, cx))
+        .child(
+            // Input 自带的 h 只用于多行，单行高度通过 Styled 覆盖 xsmall 默认值。
+            Styled::h(Input::new(&ed.len_input).xsmall(), px(26.))
+                .w_full()
+                .bg(ink.surface)
+                .text_center()
+                .bordered(true)
+                .aria_label(t(L::TR_LEN_INPUT)),
+        );
+    (presets.into_any_element(), number.into_any_element())
+}
+
+fn editor_wrap(
+    task: &Task,
+    st: &StagedTranscript,
+    ed: &crate::app::transcript::TranscriptEditorState,
+    budget: oneasr_core::sentence_boundary::SubtitleLineBudget,
+    lang: oneasr_core::i18n::UiLang,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let ink = ink(cx);
+    let chars = budget.char_based;
+    let over = ed.over_count();
+    let editor = Editor::new(&ed.state)
+        .h_full()
+        .w_full()
+        .appearance(false)
+        .bordered(false)
+        .readonly(task.status.locks_transcript_actions())
+        .aria_label(t(L::TR_EDITOR_ARIA))
+        .font_family(cx.theme().font_family.clone())
+        .text_size(px(fs::BODY))
+        .line_height(relative(1.65))
+        .gutter_style(
+            GutterStyle::default()
+                .with_line_number_color(ink.faint)
+                .with_active_line_number_color(ink.fg)
+                .with_line_number_font_size(px(fs::META))
+                .with_gap(px(14.)),
+        );
+    let geo = ed.geometry.get();
+    let left = if geo.text_left > 0. {
+        geo.text_left
+    } else {
+        56.
+    };
+    let w = geo.editor_wrap_width;
+    let offset = clamped_guide_offset(guide_offset(budget.limit, chars), w, left);
+    let x = left + offset;
+    let drag = ed.guide_drag.is_some();
+    let show = drag || ed.guide_hover;
+    let color = if show { ink.accent } else { ink.control };
+    let guide = div()
+        .id("transcript-guide")
+        .test_support()
+        .occlude()
+        .cursor_col_resize()
+        .aria_label(t(L::TR_GUIDE_HANDLE))
+        .tooltip(|w, cx| Tooltip::new(t(L::TR_GUIDE_HANDLE)).build(w, cx))
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(x - GUIDE_GRAB_PX))
+        .w(px(GUIDE_GRAB_PX * 2. + 1.))
+        .flex()
+        .justify_center()
+        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+            if let Some(ed) = &mut this.transcript_editor {
+                ed.guide_hover = *h;
+                cx.notify();
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                if let Some(ed) = &mut this.transcript_editor {
+                    ed.guide_drag = Some((f32::from(e.position.x), offset));
+                    cx.notify();
+                }
+            }),
+        )
+        .child(div().h_full().w(px(1.)).bg(color))
+        .child(
+            div()
+                .absolute()
+                .id("transcript-guide-tab")
+                .test_support()
+                .top_0()
+                .left(px(GUIDE_GRAB_PX - 3.))
+                .w(px(6.))
+                .h(px(8.))
+                .rounded_b(px(radius::PILL))
+                .bg(color),
+        );
+    let state = ed.state.clone();
+    let geometry = ed.geometry.clone();
+    let measure = st.measure_language().to_owned();
+    let end_drag =
+        |this: &mut OneAsrApp, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<OneAsrApp>| {
+            if let Some(ed) = &mut this.transcript_editor
+                && ed.guide_drag.take().is_some()
+            {
+                cx.notify();
+            }
+        };
+    let wrap = drop_target(
+        div()
+            .on_children_prepainted(move |bounds, window, cx| {
+                let Some(first) = bounds.first() else { return };
+                let width = f32::from(first.size.width);
+                let ed = state.read(cx);
+                // 标尺相对编辑器外框定位。input_bounds 已经内缩了左侧的 6px。
+                let left = ed
+                    .range_to_bounds(&(0..1))
+                    .map(|b| f32::from(b.origin.x - first.origin.x))
+                    .or_else(|| {
+                        Some(
+                            f32::from(
+                                ed.text_bounds()?.origin.x - ed.input_bounds().origin.x
+                                    + ed.text_origin_offset()?,
+                            ) + 6.,
+                        )
+                    })
+                    .unwrap_or(56.);
+                let mut g = geometry.get();
+                if (g.editor_wrap_width - width).abs() > 0.5 || (g.text_left - left).abs() > 0.5 {
+                    g.editor_wrap_width = width;
+                    g.text_left = left;
+                    geometry.set(g);
+                    window.request_animation_frame();
+                }
+            })
+            .id("transcript-editor-wrap")
+            .relative()
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .bg(ink.surface),
+        task,
+        cx,
+    )
+    .child(editor)
+    .child(guide)
+    .when(show, |d| {
+        let text = i18n::guide_readout(budget.limit, over, chars, lang);
+        let pill = div()
+            .id("transcript-guide-readout")
+            .test_support()
+            .aria_label(text.clone())
+            .absolute()
+            .top(px(space::S2))
+            .rounded(px(radius::PILL))
+            .bg(ink.accent_soft)
+            .text_color(ink.accent_fg)
+            .text_size(px(fs::META))
+            .px(px(space::S2))
+            .py(px(space::S1))
+            .max_w(px(READOUT_MAX_W))
+            .whitespace_nowrap()
+            .child(text);
+        d.child(match readout_anchor(x, w) {
+            ReadoutAnchor::After(l) => pill.left(px(l)),
+            ReadoutAnchor::Before(r) => pill.right(px(r)),
+        })
+    })
+    .when(drag, |d| {
+        d.child(
+            div()
+                .id("transcript-guide-drag-shield")
+                .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+                    let Some((start, base)) =
+                        this.transcript_editor.as_ref().and_then(|ed| ed.guide_drag)
+                    else {
+                        return;
+                    };
+                    if e.pressed_button != Some(MouseButton::Left) {
+                        if let Some(ed) = &mut this.transcript_editor {
+                            ed.guide_drag = None;
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    let n = snapped_guide_limit(base + f32::from(e.position.x) - start, chars);
+                    if n != budget.limit {
+                        this.set_transcript_custom_limit(n, &measure, chars, cx);
+                    }
+                }))
+                .on_mouse_up(MouseButton::Left, cx.listener(end_drag))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(end_drag))
+                .test_support()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .cursor_col_resize(),
+        )
+    });
+    wrap.into_any_element()
+}
+
 fn document(
     app: &OneAsrApp,
     task: &Task,
@@ -840,6 +1187,7 @@ fn document(
         .transcript_editor
         .as_ref()
         .expect("mounted script editor");
+    let budget = app.transcript_budget_for(st);
     let script_file = script_name(st);
     let mut stats =
         i18n::transcript_size(st.line_count(), st.unit_count(), st.is_char_based(), lang);
@@ -925,9 +1273,14 @@ fn document(
                         ),
                 ),
         )
-        .child(document_actions(task, st, wide, cx));
+        .child(document_actions(
+            i18n::transcript_split_tip(budget.limit, budget.char_based, lang),
+            task,
+            st,
+            wide,
+            cx,
+        ));
 
-    let budget = budget_for_transcript(&app.settings().subtitle_length_preset, st);
     let label = i18n::transcript_budget_pill(budget.limit as usize, budget.char_based, lang);
     let out_formats =
         i18n::transcript_output_format(&super::enabled_formats_label(app.settings()), lang);
@@ -947,10 +1300,11 @@ fn document(
             .border_color(ink.border)
             .whitespace_nowrap()
     };
+    let (presets, number) = length_controls(app, st, wide, ed, budget, cx);
     let diag = strip()
         .id("transcript-diag-bar")
         .test_support()
-        .h(px(32.))
+        .h(px(36.))
         .border_b_1()
         .child(
             div()
@@ -959,13 +1313,19 @@ fn document(
                 .gap(px(space::S2))
                 .min_w_0()
                 .overflow_hidden()
+                .child(presets)
+                .child(number)
                 .child(
                     div()
                         .id("transcript-budget-badge")
                         .test_support()
                         .flex_shrink_0()
-                        .aria_label(label.clone())
-                        .child(label),
+                        .aria_label(label)
+                        .child(i18n::transcript_unit(
+                            budget.limit as usize,
+                            budget.char_based,
+                            lang,
+                        )),
                 )
                 .child(div().flex_shrink_0().text_color(ink.faint).child("·"))
                 .child(
@@ -1041,36 +1401,7 @@ fn document(
                     .child(jump_label),
             )
         });
-    let editor = Editor::new(&ed.state)
-        .h_full()
-        .w_full()
-        .appearance(false)
-        .bordered(false)
-        .readonly(task.status.locks_transcript_actions())
-        .aria_label(t(L::TR_EDITOR_ARIA))
-        .font_family(cx.theme().font_family.clone())
-        .text_size(px(fs::BODY))
-        .line_height(relative(1.65))
-        .gutter_style(
-            GutterStyle::default()
-                .with_line_number_color(ink.faint)
-                .with_active_line_number_color(ink.fg)
-                .with_line_number_font_size(px(fs::META))
-                .with_gap(px(14.)),
-        );
-    let wrap = drop_target(
-        div()
-            .id("transcript-editor-wrap")
-            .test_support()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_hidden()
-            .bg(ink.surface),
-        task,
-        cx,
-    )
-    .child(editor);
+    let wrap = editor_wrap(task, st, ed, budget, lang, cx);
     let row = ed.cursor_line.min(st.lines().len().saturating_sub(1));
     let line_text = st.lines().get(row).map(String::as_str).unwrap_or("");
     let units = oneasr_core::sentence_boundary::count_line_units(line_text, st.measure_language());
@@ -1108,18 +1439,69 @@ fn document(
                     .child(t(L::TR_EDITOR_HINTS)),
             )
         });
+    let geometry = ed.geometry.clone();
     div()
-        .id("transcript-document")
+        .on_children_prepainted(move |bounds, window, _| {
+            if let Some(b) = bounds.first() {
+                let mut g = geometry.get();
+                let w = f32::from(b.size.width);
+                if (g.workspace_width - w).abs() > 0.5 {
+                    g.workspace_width = w;
+                    geometry.set(g);
+                    window.request_animation_frame();
+                }
+            }
+        })
+        .id("transcript-workspace")
         .test_support()
         .flex_1()
         .min_w_0()
         .min_h_0()
         .flex()
-        .flex_col()
-        .bg(ink.surface)
-        .child(header)
-        .child(diag)
-        .child(wrap)
-        .child(footer)
+        .justify_center()
+        .bg(ink.bg)
+        .child(
+            div().w_full().h_full().flex().justify_center().child(
+                div()
+                    .id("transcript-document")
+                    .test_support()
+                    .w_full()
+                    .max_w(px(DOCUMENT_MAX))
+                    .when(ed.geometry.get().workspace_width > DOCUMENT_MAX, |d| {
+                        d.border_x_1().border_color(ink.border)
+                    })
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .bg(ink.surface)
+                    .child(header)
+                    .child(diag)
+                    .child(wrap)
+                    .child(footer),
+            ),
+        )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod guide_tests {
+    use super::{
+        ReadoutAnchor, clamped_guide_offset, fs, guide_offset, readout_anchor, snapped_guide_limit,
+    };
+    #[test]
+    fn guide_snaps_and_clamps() {
+        assert_eq!(guide_offset(10, true), fs::BODY * 10.);
+        assert_eq!(guide_offset(8, false), fs::BODY * 22.);
+        assert_eq!(snapped_guide_limit(17.6 * fs::BODY, true), 18);
+        assert_eq!(snapped_guide_limit(-2., false), 4);
+        assert_eq!(snapped_guide_limit(9000., false), 60);
+        assert_eq!(snapped_guide_limit(9000., true), 80);
+        assert_eq!(clamped_guide_offset(1000., 900., 42.), 851.);
+        assert!(matches!(
+            readout_anchor(100., 900.),
+            ReadoutAnchor::After(_)
+        ));
+        assert!(matches!(readout_anchor(880.,900.),ReadoutAnchor::Before(r) if r>=20.));
+    }
 }

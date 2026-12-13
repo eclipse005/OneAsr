@@ -25,7 +25,7 @@ pub(crate) enum AppCommand {
         id: String,
         input: String,
         lang: String,
-        preset: String,
+        limit: u32,
     },
     PickFiles,
     PickDir(DirTarget),

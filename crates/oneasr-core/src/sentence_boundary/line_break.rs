@@ -1,15 +1,23 @@
-use super::preset::{SubtitleLengthPreset, subtitle_length_preset_from_id};
 use super::profile::{LanguageProfile, profile_for_lang};
 use super::semantic::{build_split_points_from_hard_boundaries, split_points_to_spans};
-use super::subtitle_layout::build_subtitle_layout_split_points_text_only;
+use super::subtitle_layout::build_subtitle_layout_split_points_text_only_with_limit;
 use super::util::{is_no_space_script, join_words};
 
 const MAX_STABILIZE_PASSES: usize = 3;
 
 pub fn break_long_lines(text: &str, lang: &str, preset_id: &str) -> String {
-    let mut current = one_pass(text, lang, preset_id);
+    break_long_lines_with_limit(
+        text,
+        lang,
+        super::subtitle_line_budget(preset_id, lang).limit,
+    )
+}
+
+pub fn break_long_lines_with_limit(text: &str, lang: &str, limit: u32) -> String {
+    let limit = limit.max(1);
+    let mut current = one_pass(text, lang, limit);
     for _ in 1..MAX_STABILIZE_PASSES {
-        let next = one_pass(&current, lang, preset_id);
+        let next = one_pass(&current, lang, limit);
         if next == current {
             break;
         }
@@ -18,9 +26,9 @@ pub fn break_long_lines(text: &str, lang: &str, preset_id: &str) -> String {
     current
 }
 
-fn one_pass(text: &str, lang: &str, preset_id: &str) -> String {
+fn one_pass(text: &str, lang: &str, limit: u32) -> String {
     let profile = profile_for_lang(lang);
-    let preset = subtitle_length_preset_from_id(preset_id);
+
     let mut out: Vec<String> = Vec::new();
     for line in text.split('\n') {
         let units = layout_units(line);
@@ -28,7 +36,7 @@ fn one_pass(text: &str, lang: &str, preset_id: &str) -> String {
             out.push(String::new());
             continue;
         }
-        out.extend(split_line(line, &units, preset, profile.as_ref()));
+        out.extend(split_line(line, &units, limit, profile.as_ref()));
     }
     out.join("\n")
 }
@@ -83,25 +91,24 @@ fn push_word(word: &mut String, out: &mut Vec<String>) {
 fn split_line(
     line: &str,
     units: &[String],
-    preset: SubtitleLengthPreset,
+    limit: u32,
     profile: &dyn LanguageProfile,
 ) -> Vec<String> {
-    let limit = f64::from(profile.source_limit(preset));
     let total: f64 = units.iter().map(|u| profile.token_units(u)).sum();
-    if total <= limit {
+    if total <= f64::from(limit) {
         return vec![line.to_string()];
     }
     let views: Vec<&str> = units.iter().map(String::as_str).collect();
 
     let semantic = build_split_points_from_hard_boundaries(&views[..], profile);
     let semantic_spans = split_points_to_spans(units.len(), &semantic);
-    let layout =
-        build_subtitle_layout_split_points_text_only(&views[..], &semantic_spans, profile, preset);
+    let layout = build_subtitle_layout_split_points_text_only_with_limit(
+        &views[..],
+        &semantic_spans,
+        profile,
+        limit,
+    );
     let cuts = super::merge_split_points(semantic, layout);
-
-    if cuts.is_empty() {
-        return vec![line.to_string()];
-    }
 
     let ranges = unit_ranges(line, units);
     let piece = |start: usize, end: usize| -> Option<String> {
@@ -117,17 +124,31 @@ fn split_line(
         }
     };
 
+    // 语义切点可能避开受保护的短语。对剩余超长片段按完整计量单元兜底。
     let mut out: Vec<String> = Vec::new();
+    let mut emit = |mut start: usize, end: usize| {
+        let mut used = 0.;
+        for (i, unit) in units.iter().enumerate().take(end).skip(start) {
+            let cost = profile.token_units(unit);
+            if i > start && used + cost > f64::from(limit) {
+                out.extend(piece(start, i));
+                start = i;
+                used = 0.;
+            }
+            used += cost;
+        }
+        out.extend(piece(start, end));
+    };
     let mut start = 0usize;
     for (last_of_left, _) in cuts {
         let end = last_of_left + 1;
         if end > start && end <= units.len() {
-            out.extend(piece(start, end));
+            emit(start, end);
             start = end;
         }
     }
     if start < units.len() {
-        out.extend(piece(start, units.len()));
+        emit(start, units.len());
     }
 
     out.retain(|piece| !piece.trim().is_empty());
@@ -318,5 +339,46 @@ mod tests {
         let long_word = "a".repeat(40);
         let out = break_long_lines(&long_word, "en", "short");
         assert_eq!(out, long_word, "一个词不拆");
+    }
+}
+
+#[cfg(test)]
+mod custom_tests {
+    use super::*;
+    #[test]
+    fn custom_limits_preserve_content() {
+        for (lang, line, limits) in [
+            ("zh", "春夏秋冬".repeat(8), &[10, 18, 30][..]),
+            ("en", "one two three four ".repeat(5), &[8, 14][..]),
+        ] {
+            for &limit in limits {
+                let result = break_long_lines_with_limit(&line, lang, limit);
+                let compact = |s: &str| s.split_whitespace().collect::<String>();
+                assert_eq!(compact(&line), compact(&result));
+                assert!(result.lines().count() > 1);
+                for part in result.lines() {
+                    assert!(
+                        count_line_units(part, lang) <= limit as usize,
+                        "{limit}: {part}"
+                    );
+                    assert_eq!(break_long_lines_with_limit(part, lang, limit), part);
+                }
+                assert_eq!(break_long_lines_with_limit(&result, lang, limit), result);
+            }
+        }
+    }
+    #[test]
+    fn custom_budget_axes() {
+        for (lang, n, chars, display) in [
+            ("zh", 0, true, 1.),
+            ("ja", 18, true, 18.),
+            ("en", 9, false, 49.5),
+        ] {
+            let b = crate::sentence_boundary::subtitle_line_budget_for_limit(n, lang);
+            assert_eq!(
+                (b.limit, b.char_based, b.display_chars),
+                (n.max(1), chars, display)
+            );
+        }
     }
 }

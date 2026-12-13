@@ -145,10 +145,17 @@ pub mod L {
         "Line count changed (alignment uses current text)",
     );
     pub const TR_SPLIT: Str = Str::new("智能断句", "Split long lines");
-    pub const TR_SPLIT_TIP: Str = Str::new(
-        "智能断句：只拆过长的行，一个字都不动",
-        "Split: only breaks over-long lines, the wording stays untouched",
+    pub const TR_GUIDE_HANDLE: Str = Str::new(
+        "拖动调整智能断句的每行上限",
+        "Drag to set the line limit for Smart Break",
     );
+    pub const TR_LEN_INPUT: Str = Str::new(
+        "输入自定义每行上限，按 Enter 应用",
+        "Enter a custom line limit and press Enter",
+    );
+    pub const TR_SHORT: Str = Str::new("短", "Short");
+    pub const TR_STANDARD: Str = Str::new("标准", "Std");
+    pub const TR_LOOSE: Str = Str::new("长", "Long");
     pub const TR_POLISH: Str = Str::new("美化", "Beautify");
     pub const TR_POLISH_TIP: Str = Str::new(
         "美化：标点、全半角、中英文之间加空格（不改行）",
@@ -2156,7 +2163,21 @@ pub fn transcript_over_budget_jump(n: usize, lang: UiLang) -> String {
         UiLang::En => format!("{n} long lines"),
     }
 }
-fn transcript_unit(units: usize, char_based: bool, lang: UiLang) -> &'static str {
+pub fn transcript_split_tip(n: u32, chars: bool, lang: UiLang) -> String {
+    let unit = transcript_unit(n as usize, chars, lang);
+    match lang {
+        UiLang::Zh => format!("按每行最多 {n} {unit}智能断句，只拆过长的行，一个字都不动"),
+        UiLang::En => format!("Split lines over {n} {unit} without changing any wording"),
+    }
+}
+pub fn guide_readout(n: u32, over: usize, chars: bool, lang: UiLang) -> String {
+    format!(
+        "{n} {} · {}",
+        transcript_unit(n as usize, chars, lang),
+        transcript_over_budget_jump(over, lang)
+    )
+}
+pub fn transcript_unit(units: usize, char_based: bool, lang: UiLang) -> &'static str {
     match (lang, char_based, units) {
         (UiLang::Zh, true, _) => "字",
         (UiLang::Zh, false, _) => "词",

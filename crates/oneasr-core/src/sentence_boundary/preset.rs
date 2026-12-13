@@ -45,6 +45,16 @@ pub fn subtitle_line_budget(preset_id: &str, language: &str) -> SubtitleLineBudg
     }
 }
 
+pub fn subtitle_line_budget_for_limit(limit: u32, language: &str) -> SubtitleLineBudget {
+    let limit = limit.max(1);
+    let char_based = super::profile::profile_for_lang(language).is_char_based();
+    SubtitleLineBudget {
+        limit,
+        char_based,
+        display_chars: f64::from(limit) * if char_based { 1. } else { 5.5 },
+    }
+}
+
 #[cfg(test)]
 mod budget_tests {
     use super::*;

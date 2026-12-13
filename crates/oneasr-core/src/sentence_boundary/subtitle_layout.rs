@@ -401,6 +401,16 @@ pub(super) fn build_subtitle_layout_split_points(
         return Vec::new();
     };
 
+    split_with_budget(words, semantic_spans, profile, budget, vad_index)
+}
+
+fn split_with_budget(
+    words: &[WordTokenDto],
+    semantic_spans: &[(usize, usize)],
+    profile: &dyn LanguageProfile,
+    budget: SpanBudget,
+    vad_index: &SpeechSegmentIndex,
+) -> Vec<(usize, SplitReason)> {
     let mut out = Vec::<(usize, SplitReason)>::new();
     for &(span_start, span_end) in semantic_spans {
         if span_start >= words.len() || span_end >= words.len() || span_start >= span_end {
@@ -416,12 +426,30 @@ pub(super) fn build_subtitle_layout_split_points(
     out
 }
 
+#[cfg(test)]
 pub(super) fn build_subtitle_layout_split_points_text_only(
     units: &[&str],
     semantic_spans: &[(usize, usize)],
     profile: &dyn LanguageProfile,
     preset: SubtitleLengthPreset,
 ) -> Vec<(usize, SplitReason)> {
+    build_subtitle_layout_split_points_text_only_with_limit(
+        units,
+        semantic_spans,
+        profile,
+        profile.source_limit(preset),
+    )
+}
+
+pub(super) fn build_subtitle_layout_split_points_text_only_with_limit(
+    units: &[&str],
+    semantic_spans: &[(usize, usize)],
+    profile: &dyn LanguageProfile,
+    limit: u32,
+) -> Vec<(usize, SplitReason)> {
+    let Some(budget) = SpanBudget::for_custom_limit(profile, limit) else {
+        return vec![];
+    };
     if units.len() < 2 {
         return Vec::new();
     }
@@ -429,7 +457,7 @@ pub(super) fn build_subtitle_layout_split_points_text_only(
 
     let no_vad = SpeechSegmentIndex::new(Vec::new());
 
-    build_subtitle_layout_split_points(&words, semantic_spans, profile, preset, &no_vad)
+    split_with_budget(&words, semantic_spans, profile, budget, &no_vad)
 }
 
 struct DpCut {
@@ -474,6 +502,20 @@ struct SpanBudget {
 }
 
 impl SpanBudget {
+    fn for_custom_limit(profile: &dyn LanguageProfile, limit: u32) -> Option<Self> {
+        let limit = f64::from(limit);
+        (limit > 0.).then(|| Self {
+            limit,
+            char_limit: if profile.is_char_based() {
+                f64::INFINITY
+            } else {
+                limit * 5.5
+            },
+            grace: 0.,
+            force_ceiling: limit,
+        })
+    }
+
     fn for_profile(profile: &dyn LanguageProfile, preset: SubtitleLengthPreset) -> Option<Self> {
         let limit = f64::from(profile.source_limit(preset));
         if limit <= 0.0 {

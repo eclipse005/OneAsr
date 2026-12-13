@@ -28,7 +28,7 @@ pub(crate) mod subtitle_style;
 pub(crate) mod subtitle_timeline;
 pub(crate) mod subtitle_waveform;
 pub mod task;
-mod transcript;
+pub(crate) mod transcript;
 pub mod worker;
 
 use confirm::{Confirm, ConfirmKind};
@@ -314,6 +314,8 @@ pub(crate) struct OneAsrApp {
     rename_sub: Option<Subscription>,
     pub(crate) hotword_new_word: Option<Entity<gpui_kit::component::input::InputState>>,
     word_sub: Option<Subscription>,
+    pub(crate) transcript_char_rule: transcript::TranscriptLengthRule,
+    pub(crate) transcript_word_rule: transcript::TranscriptLengthRule,
     pub(crate) transcript_editor: Option<transcript::TranscriptEditorState>,
     transcript_editor_preserve_undo: bool,
     pub(crate) external_drag_over: bool,
@@ -526,6 +528,8 @@ impl OneAsrApp {
             rename_sub: None,
             hotword_new_word: None,
             word_sub: None,
+            transcript_char_rule: Default::default(),
+            transcript_word_rule: Default::default(),
             transcript_editor: None,
             transcript_editor_preserve_undo: false,
             external_drag_over: false,
@@ -775,12 +779,12 @@ impl OneAsrApp {
                 id,
                 input,
                 lang,
-                preset,
+                limit,
             } => {
                 let tx = self.tx.clone();
                 cx.background_executor()
                     .spawn(async move {
-                        let text = transcript::broken_text(&input, &lang, &preset);
+                        let text = transcript::broken_text(&input, &lang, limit);
                         let _ = tx.send(Msg::TranscriptBroken { id, input, text });
                     })
                     .detach();

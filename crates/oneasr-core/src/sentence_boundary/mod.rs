@@ -29,7 +29,9 @@ use util::{from_core_words, to_core_words};
 use watchability_merge::merge_watchability_spans;
 
 pub use assembly::{source_sentences_to_srt, source_sentences_to_vtt};
-pub use preset::{SubtitleLineBudget, subtitle_line_budget};
+pub use preset::{
+    SubtitleLengthPreset, SubtitleLineBudget, subtitle_line_budget, subtitle_line_budget_for_limit,
+};
 pub use types::{
     BoundaryDecisionKind, SentenceBoundaryRequest, SourceSentence,
     SourceSentenceStep2 as SourceSentences,
@@ -37,7 +39,9 @@ pub use types::{
 
 pub(crate) use util::{join_words, spacing_pieces};
 
-pub use line_break::{break_long_lines, count_line_units, count_text_units};
+pub use line_break::{
+    break_long_lines, break_long_lines_with_limit, count_line_units, count_text_units,
+};
 pub use profile::{TextMeasure, measure_text};
 pub(crate) use util::is_no_space_script;
 

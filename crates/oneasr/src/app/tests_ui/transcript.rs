@@ -228,7 +228,7 @@ fn transcript_top_bar_decoupled_and_fits_minimum_window(cx: &mut TestAppContext)
     let (_app, handle, _) = fixture(
         cx,
         "超长媒体文件名称用于检查最小窗口中的操作按钮是否被挤到窗口之外",
-        "正文",
+        "这是一段超过标准行长的文稿用来确保超长提示也在窗口内",
         "zh",
         880.,
         560.,
@@ -246,10 +246,12 @@ fn transcript_top_bar_decoupled_and_fits_minimum_window(cx: &mut TestAppContext)
             "tr-save",
             "tr-smart",
             "tr-more",
+            "tr-len-input",
+            "transcript-over-budget",
         ] {
             window.find(id);
         }
-        for id in ["context-bar", "transcript-doc-bar"] {
+        for id in ["context-bar", "transcript-doc-bar", "transcript-diag-bar"] {
             let bar = window.find(id).bounds();
             assert!(bar.right() <= px(880.5));
             for control in window.within(id).elements() {
@@ -269,8 +271,9 @@ fn transcript_wide_two_pane_layout_is_flush_without_inspector(cx: &mut TestAppCo
     assert_panes(cx, 1360., 760.);
 }
 #[gpui_kit::test]
-fn transcript_large_window_keeps_document_flush(cx: &mut TestAppContext) {
+fn transcript_large_window_centers_document(cx: &mut TestAppContext) {
     assert_panes(cx, 1600., 900.);
+    assert_panes(cx, 1920., 1080.);
 }
 #[gpui_kit::test]
 fn transcript_two_pane_breakpoint_uses_narrow_list(cx: &mut TestAppContext) {
@@ -283,15 +286,32 @@ fn assert_panes(cx: &mut TestAppContext, w: f32, h: f32) {
         assert_eq!(window.viewport_size(), size(px(w), px(h)));
         let list = window.find("match-list-panel").bounds();
         let doc = window.find("transcript-document").bounds();
-        assert_eq!(list.size.width, px(if w >= 1280. { 344. } else { 312. }));
-        assert_eq!(list.right(), doc.left());
+        assert_eq!(
+            list.size.width,
+            px(if w == 1920. {
+                460.
+            } else {
+                (w * 0.25).max(320.)
+            })
+        );
+        let workspace = window.find("transcript-workspace").bounds();
+        assert_eq!(workspace.left(), list.right());
+        if w <= 1360. {
+            assert_eq!(workspace, doc);
+        } else {
+            assert_eq!(doc.size.width, px(920.));
+            assert!((workspace.center().x - doc.center().x).abs() <= px(1.));
+        }
         assert_eq!(list.top(), doc.top());
         assert_eq!(list.bottom(), doc.bottom());
         assert_eq!(doc.bottom(), window.find("canvas-wrap").bounds().bottom());
         assert_eq!(doc.top(), window.find("context-bar").bounds().bottom());
         assert!(window.try_find("transcript-inspector").is_none());
         let editor = window.find("transcript-editor-wrap").bounds();
-        assert_eq!(editor.size.width, doc.size.width);
+        assert_eq!(
+            editor.size.width,
+            doc.size.width - px(if w > 1360. { 2. } else { 0. })
+        );
         if w >= 1360. {
             assert!(editor.size.width >= px(650.));
         }
@@ -562,4 +582,265 @@ fn transcript_dirty_drop_waits_for_confirmation(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn transcript_rules_are_independent(cx: &mut TestAppContext) {
+    use crate::app::task::StagedTranscript;
+    use oneasr_core::transcript::{TranscriptKind, parse_transcript};
+    let app = fresh_app(cx);
+    let staged = |text, lang| {
+        StagedTranscript::from_core_with_language(
+            &parse_transcript(TranscriptKind::Plain, text).unwrap(),
+            None,
+            lang,
+        )
+    };
+    let zh = staged("中文正文", "zh");
+    let en = staged("one two three", "en");
+    cx.update(|cx| {
+        app.update(cx, |a, cx| {
+            a.settings
+                .mutate(|s| s.subtitle_length_preset = "loose".into());
+            assert_eq!(a.transcript_budget_for(&zh).limit, 22);
+            a.set_transcript_custom_limit(18, "zh", true, cx);
+            assert_eq!(a.transcript_budget_for(&zh).limit, 18);
+            assert_eq!(a.transcript_budget_for(&en).limit, 16);
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn transcript_length_controls_drive_smart_break(cx: &mut TestAppContext) {
+    let body = "春夏秋冬".repeat(5);
+    let (app, handle, _) = fixture(cx, "limit-controls", &body, "zh", 1360., 760.);
+    cx.update(|cx| {
+        app.update(cx, |a, _| {
+            a.settings
+                .mutate(|s| s.subtitle_length_preset = "loose".into())
+        })
+    });
+    let mut previous = None;
+    for (id, n, count) in [
+        ("tr-len-short", 16, 1),
+        ("tr-len-loose", 28, 0),
+        ("tr-len-input", 10, 1),
+    ] {
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx);
+            if n == 10 {
+                w.render_frame(cx);
+                w.key_down(
+                    if cfg!(target_os = "macos") {
+                        "cmd-a"
+                    } else {
+                        "ctrl-a"
+                    },
+                    false,
+                    cx,
+                );
+                w.input("10", cx);
+                w.key_down("enter", false, cx);
+            }
+        })
+        .unwrap();
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let a = app.read(cx);
+            let ed = a.transcript_editor.as_ref().unwrap();
+            assert_eq!(ed.len_input.read(cx).value().as_ref(), n.to_string());
+            assert_eq!(ed.over_count(), count);
+            assert_eq!(w.try_find("transcript-over-budget").is_some(), count > 0);
+            assert_eq!(
+                a.match_selected_task().unwrap().script().unwrap().text(),
+                body
+            );
+            let guide = w.find("transcript-guide").bounds().left();
+            if let Some((x, last)) = previous {
+                assert_eq!(
+                    guide - x,
+                    px((n - last) as f32 * crate::design::tokens::fs::BODY)
+                );
+            }
+            previous = Some((guide, n));
+        })
+        .unwrap();
+        let lang = cx.update(|cx| app.read(cx).ui_lang());
+        assert_eq!(
+            element_label(cx, handle, "transcript-cursor-status").unwrap(),
+            crate::i18n::transcript_cursor_status(1, 20, n as usize, true, lang)
+        );
+    }
+    cx.update_window(handle, |_, w, cx| w.click("tr-smart", cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        app.update(cx, |a, cx| {
+            for msg in a.drain() {
+                a.apply(msg, cx);
+            }
+            let text = a.match_selected_task().unwrap().script().unwrap().text();
+            assert_eq!(text.replace('\n', ""), body);
+            assert!(
+                text.lines().all(|line| line.chars().count() <= 10),
+                "{text}"
+            );
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn transcript_guide_drag_updates_budget(cx: &mut TestAppContext) {
+    use gpui_kit::MouseButton::Left;
+    let (app, handle, _) = fixture(cx, "drag-guide", &"中文".repeat(10), "zh", 1920., 1080.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let mut pos = w.find("transcript-guide").bounds().center();
+        w.pointer_down(pos, Left, cx);
+        w.render_frame(cx);
+        let wrap = w.find("transcript-editor-wrap").bounds();
+        assert_eq!(w.find("transcript-guide-drag-shield").bounds(), wrap);
+        for (delta, n) in [(34., 56), (-38., 18)] {
+            pos.x += px(delta * crate::design::tokens::fs::BODY);
+            w.pointer_move(pos, Some(Left), cx);
+            w.render_frame(cx);
+            let pill = w.find("transcript-guide-readout").bounds();
+            assert!(pill.left() >= wrap.left() && pill.right() <= wrap.right());
+            let a = app.read(cx);
+            let ed = a.transcript_editor.as_ref().unwrap();
+            assert_eq!(ed.len_input.read(cx).value().as_ref(), n.to_string());
+            assert_eq!(ed.over_count(), usize::from(n == 18));
+        }
+        w.pointer_up(pos, Left, cx);
+        w.render_frame(cx);
+        assert!(w.try_find("transcript-guide-drag-shield").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn transcript_limit_blur_clamps_and_reverts_invalid_input(cx: &mut TestAppContext) {
+    let (app, handle, _) = fixture(cx, "limit-blur", "some short words", "en", 1360., 760.);
+    // 隐藏测试窗口默认未激活，GPUI 仅为活动窗口派发焦点路径变化。
+    cx.update_window(handle, |_, w, _| w.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    for (input, expected) in [("100", "60"), ("oops", "60"), ("1", "4")] {
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("tr-len-input", cx);
+            w.key_down(
+                if cfg!(target_os = "macos") {
+                    "cmd-a"
+                } else {
+                    "ctrl-a"
+                },
+                false,
+                cx,
+            );
+            w.input(input, cx);
+        })
+        .unwrap();
+        // 先完成输入框获得焦点的帧，再把焦点交还正文，触发真实 Blur。
+        cx.update_window(handle, |_, w, cx| {
+            use gpui_kit::Focusable as _;
+            w.render_frame(cx);
+            let ed = app.read(cx).transcript_editor.as_ref().unwrap();
+            assert!(ed.len_input.read(cx).focus_handle(cx).is_focused(w));
+            w.focus(&ed.state.read(cx).focus_handle(cx), cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            let ed = app.read(cx).transcript_editor.as_ref().unwrap();
+            assert_eq!(ed.len_input.read(cx).value().as_ref(), expected);
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn transcript_painted_guide_and_number_geometry(cx: &mut TestAppContext) {
+    let (app, handle, _) = fixture(
+        cx,
+        "guide-origin",
+        &"春夏秋冬\n".repeat(533),
+        "zh",
+        1920.,
+        1080.,
+    );
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        let ed = app.read(cx).transcript_editor.as_ref().unwrap();
+        let state = ed.state.read(cx);
+        let painted = state.range_to_bounds(&(0..1)).unwrap().left();
+        let input = w.find("tr-len-input").bounds();
+        let presets = w.find("tr-len-presets").bounds();
+        let guide = w.find("transcript-guide").bounds();
+        let wrap = w.find("transcript-editor-wrap").bounds();
+        // 测试字体与平台字体的数字宽度可以不同，始终对照实际绘制的首字。
+        assert!(
+            (guide.left() + px(6.) - painted - px(22. * crate::design::tokens::fs::BODY)).abs()
+                <= px(0.5)
+        );
+        assert_eq!(guide.size.width, px(13.));
+        assert_eq!(guide.size.height, wrap.size.height);
+        let tab = w.find("transcript-guide-tab").bounds();
+        assert_eq!(tab.top(), wrap.top());
+        assert_eq!(tab.size, size(px(6.), px(8.)));
+        let digits = ed.len_input.read(cx).range_to_bounds(&(0..2)).unwrap();
+        assert!((digits.center().x - input.center().x).abs() <= px(0.5));
+        assert!((digits.center().y - input.center().y).abs() <= px(0.5));
+        assert_eq!(input.size.height, px(26.));
+        assert_eq!(input.top(), presets.top());
+        assert_eq!(input.bottom(), presets.bottom());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn transcript_toolbar_returns_focus_to_editor(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+    let (app, handle, _) = fixture(cx, "toolbar-focus", "春夏秋冬", "zh", 1360., 760.);
+    cx.update_window(handle, |_, w, _| w.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    for id in [
+        "tr-smart",
+        "tr-len-short",
+        "tr-len-standard",
+        "tr-len-loose",
+    ] {
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("tr-len-input", cx);
+            w.render_frame(cx);
+            assert!(
+                app.read(cx)
+                    .transcript_editor
+                    .as_ref()
+                    .unwrap()
+                    .len_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(w)
+            );
+            w.click(id, cx);
+            w.render_frame(cx);
+            assert!(
+                app.read(cx)
+                    .transcript_editor
+                    .as_ref()
+                    .unwrap()
+                    .state
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(w),
+                "{id}"
+            );
+        })
+        .unwrap();
+    }
 }

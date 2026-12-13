@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::time::Instant;
+use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc};
 
 use gpui_kit::*;
 
@@ -9,11 +10,108 @@ use crate::app::queue::{QueueState, UndoKind};
 use crate::app::{Notice, OneAsrApp, UndoState};
 use crate::i18n::L;
 
+use super::task::StagedTranscript;
 use gpui_kit::component::input::{
-    EditorState, InputEvent, LineDecoration, LineDecorationProvider, Position,
+    EditorState, InputEvent, InputState, LineDecoration, LineDecorationProvider, Position,
 };
-use oneasr_core::sentence_boundary::{count_line_units, subtitle_line_budget};
-use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc};
+use oneasr_core::sentence_boundary::{
+    SubtitleLengthPreset, SubtitleLineBudget, count_line_units, subtitle_line_budget,
+    subtitle_line_budget_for_limit,
+};
+
+// 文稿按计量方式分别记住选择，切换任务时按正文语言重新解析预设。
+pub const PRESETS: [SubtitleLengthPreset; 3] = [
+    SubtitleLengthPreset::Short,
+    SubtitleLengthPreset::Standard,
+    SubtitleLengthPreset::Loose,
+];
+pub const MIN_LIMIT: u32 = 4;
+pub const MAX_CHAR_LIMIT: u32 = 80;
+pub const MAX_WORD_LIMIT: u32 = 60;
+pub fn clamp_limit(n: u32, chars: bool) -> u32 {
+    n.clamp(
+        MIN_LIMIT,
+        if chars {
+            MAX_CHAR_LIMIT
+        } else {
+            MAX_WORD_LIMIT
+        },
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TranscriptLengthRule {
+    Preset(SubtitleLengthPreset),
+    Custom(u32),
+}
+impl Default for TranscriptLengthRule {
+    fn default() -> Self {
+        Self::Preset(SubtitleLengthPreset::Standard)
+    }
+}
+impl TranscriptLengthRule {
+    pub fn budget(self, lang: &str) -> SubtitleLineBudget {
+        use SubtitleLengthPreset::*;
+        match self {
+            Self::Preset(p) => subtitle_line_budget(
+                match p {
+                    Short => "short",
+                    Standard => "standard",
+                    Loose => "loose",
+                },
+                lang,
+            ),
+            Self::Custom(n) => subtitle_line_budget_for_limit(n, lang),
+        }
+    }
+    fn normalized(n: u32, lang: &str, chars: bool) -> Self {
+        let n = clamp_limit(n, chars);
+        PRESETS
+            .into_iter()
+            .map(Self::Preset)
+            .find(|p| p.budget(lang).limit == n)
+            .unwrap_or(Self::Custom(n))
+    }
+}
+
+impl OneAsrApp {
+    pub fn transcript_rule(&self, chars: bool) -> TranscriptLengthRule {
+        if chars {
+            self.transcript_char_rule
+        } else {
+            self.transcript_word_rule
+        }
+    }
+    pub fn transcript_budget_for(&self, st: &StagedTranscript) -> SubtitleLineBudget {
+        self.transcript_rule(st.is_char_based())
+            .budget(st.measure_language())
+    }
+    fn set_length_rule(&mut self, rule: TranscriptLengthRule, chars: bool, cx: &mut Context<Self>) {
+        if chars {
+            self.transcript_char_rule = rule
+        } else {
+            self.transcript_word_rule = rule
+        }
+        cx.notify();
+    }
+    pub fn set_transcript_preset(
+        &mut self,
+        p: SubtitleLengthPreset,
+        chars: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_length_rule(TranscriptLengthRule::Preset(p), chars, cx);
+    }
+    pub fn set_transcript_custom_limit(
+        &mut self,
+        n: u32,
+        lang: &str,
+        chars: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_length_rule(TranscriptLengthRule::normalized(n, lang, chars), chars, cx);
+    }
+}
 
 pub(crate) fn over_budget_rows(text: &str, measure_lang: &str, target: usize) -> Vec<usize> {
     // 编辑器按换行符划分缓冲区行，空行也占行号。
@@ -44,13 +142,25 @@ impl LineDecorationProvider for OverBudgetLineProvider {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct EditorGeometry {
+    pub editor_wrap_width: f32,
+    pub text_left: f32,
+    pub workspace_width: f32,
+}
+
 pub(crate) struct TranscriptEditorState {
     pub task_id: String,
     pub state: Entity<EditorState>,
     over_budget_rows: Rc<RefCell<HashSet<usize>>>,
     synced_text: String,
     reset_history: bool,
-    synced_budget: (String, String),
+    synced_budget: (u32, String),
+    pub len_input: Entity<InputState>,
+    _len_sub: Subscription,
+    pub geometry: Rc<std::cell::Cell<EditorGeometry>>,
+    pub guide_hover: bool,
+    pub guide_drag: Option<(f32, f32)>,
     pub cursor_line: usize,
     _change_sub: Subscription,
     _observe_sub: Subscription,
@@ -61,17 +171,13 @@ impl TranscriptEditorState {
     }
 
     fn sync_decorations(&mut self) {
-        let (preset, lang) = &self.synced_budget;
-        let rows = over_budget_rows(
-            &self.synced_text,
-            lang,
-            subtitle_line_budget(preset, lang).limit as usize,
-        );
+        let (limit, lang) = &self.synced_budget;
+        let rows = over_budget_rows(&self.synced_text, lang, *limit as usize);
         *self.over_budget_rows.borrow_mut() = rows.into_iter().collect();
     }
 }
-pub(crate) fn broken_text(input: &str, lang: &str, preset: &str) -> String {
-    oneasr_core::sentence_boundary::break_long_lines(input, lang, preset)
+pub(crate) fn broken_text(input: &str, lang: &str, limit: u32) -> String {
+    oneasr_core::sentence_boundary::break_long_lines_with_limit(input, lang, limit)
 }
 
 pub(crate) enum RereadOutcome {
@@ -144,7 +250,7 @@ impl QueueState {
         AppEffects::notify().with_save_queue()
     }
 
-    pub(crate) fn prepare_smart_break(&self, id: &str, preset: &str) -> AppEffects {
+    pub(crate) fn prepare_smart_break(&self, id: &str, limit: u32) -> AppEffects {
         // 断句语言用文稿定下的计量语言（正文主导），不用任务语言：任务标中文、
         // 正文英文时按英文 16 词切，与预算和列头计数同口径。
         let Some((input, lang)) = self.find_task(id).and_then(|t| {
@@ -158,7 +264,7 @@ impl QueueState {
                 id: id.to_owned(),
                 input,
                 lang,
-                preset: preset.to_owned(),
+                limit,
             },
         )
     }
@@ -306,7 +412,7 @@ impl OneAsrApp {
         };
         let text = script.text();
         let budget = (
-            self.settings.current().subtitle_length_preset.clone(),
+            self.transcript_budget_for(script).limit,
             script.measure_language().to_owned(),
         );
         if let Some(ed) = self
@@ -328,6 +434,10 @@ impl OneAsrApp {
                 ed.cursor_line = ed.state.read(cx).cursor_position().line as usize;
             }
             if changed || ed.synced_budget != budget {
+                if ed.synced_budget != budget {
+                    ed.len_input
+                        .update(cx, |s, cx| s.set_value(budget.0.to_string(), window, cx));
+                }
                 ed.synced_budget = budget;
                 ed.sync_decorations();
             }
@@ -370,7 +480,50 @@ impl OneAsrApp {
                 cx.notify();
             }
         });
+        let len_input =
+            cx.new(|cx| InputState::new(window, cx).default_value(budget.0.to_string()));
+        let sub = cx.subscribe_in(
+            &len_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    return;
+                }
+                let Some(ed) = this
+                    .transcript_editor
+                    .as_ref()
+                    .filter(|ed| ed.len_input == *input)
+                else {
+                    return;
+                };
+                let Some(st) = this
+                    .queue
+                    .match_selected_task()
+                    .filter(|t| t.id == ed.task_id)
+                    .and_then(|t| t.script())
+                else {
+                    return;
+                };
+                let lang = st.measure_language().to_owned();
+                let chars = st.is_char_based();
+                let value = input.read(cx).value();
+                if let Ok(n) = value.trim().parse::<u32>()
+                    && value.as_ref() != ed.synced_budget.0.to_string()
+                {
+                    this.set_transcript_custom_limit(n, &lang, chars, cx);
+                }
+                let canonical = this.transcript_rule(chars).budget(&lang).limit.to_string();
+                if value.as_ref() != canonical {
+                    input.update(cx, |s, cx| s.set_value(canonical, window, cx));
+                }
+            },
+        );
         let mut ed = TranscriptEditorState {
+            len_input,
+            _len_sub: sub,
+            geometry: Default::default(),
+            guide_hover: false,
+            guide_drag: None,
             task_id: id.clone(),
             cursor_line: state.read(cx).cursor_position().line as usize,
             state,
@@ -533,8 +686,12 @@ impl OneAsrApp {
 
     pub(crate) fn smart_break(&mut self, id: &str, cx: &mut Context<Self>) {
         self.sync_from_transcript_editor(cx);
-        let preset = self.settings.current().subtitle_length_preset.clone();
-        let effects = self.queue.prepare_smart_break(id, &preset);
+        let Some(st) = self.queue.find_task(id).and_then(|task| task.script()) else {
+            return;
+        };
+        let effects = self
+            .queue
+            .prepare_smart_break(id, self.transcript_budget_for(st).limit);
         self.apply_effects(effects, cx);
     }
 
@@ -614,7 +771,7 @@ mod tests {
     #[test]
     fn smart_break_splits_only_long_lines() {
         let input = "大家好，今天我想聊聊我们团队最近在做的一个事情，就是把整个音频转写流程从原来的方案迁移到全新的架构上，中间踩了不少坑\n第三行：短句。";
-        let out = broken_text(input, "zh", "standard");
+        let out = broken_text(input, "zh", 22);
         assert!(
             out.lines().count() > input.lines().count(),
             "长行没有被拆开: {out}"
@@ -628,9 +785,9 @@ mod tests {
     #[test]
     fn smart_break_is_idempotent() {
         let input = "第一句很短。\n第二句也很短。";
-        let once = broken_text(input, "zh", "standard");
+        let once = broken_text(input, "zh", 22);
         assert_eq!(once, input);
-        assert_eq!(broken_text(&once, "zh", "standard"), once);
+        assert_eq!(broken_text(&once, "zh", 22), once);
     }
 
     #[test]
@@ -741,5 +898,24 @@ mod tests {
         assert_eq!(super::next_over_budget_row(&[2, 5, 7], 3), Some(5));
         assert_eq!(super::next_over_budget_row(&[2, 5, 7], 5), Some(7));
         assert_eq!(super::next_over_budget_row(&[2, 5, 7], 7), Some(2));
+    }
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::{SubtitleLengthPreset, TranscriptLengthRule};
+    #[test]
+    fn transcript_custom_normalizes_after_clamping() {
+        use TranscriptLengthRule::*;
+        assert_eq!(
+            TranscriptLengthRule::normalized(16, "zh", true),
+            Preset(SubtitleLengthPreset::Short)
+        );
+        assert_eq!(TranscriptLengthRule::normalized(18, "zh", true), Custom(18));
+        assert_eq!(
+            TranscriptLengthRule::normalized(99, "en", false),
+            Custom(60)
+        );
+        assert_eq!(TranscriptLengthRule::normalized(0, "zh", true), Custom(4));
     }
 }
