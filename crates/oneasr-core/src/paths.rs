@@ -315,6 +315,10 @@ pub fn default_output_dir() -> PathBuf {
     data_dir().join(OUTPUT_DIR)
 }
 
+pub fn subtitle_presets_path() -> PathBuf {
+    data_dir().join("subtitle_presets.json")
+}
+
 pub fn settings_path() -> PathBuf {
     data_dir().join(SETTINGS_FILE)
 }

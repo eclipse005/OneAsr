@@ -339,6 +339,82 @@ pub const PRESETS: &[AssPreset] = &[
         id: "top",
         style: preset_top,
     },
+    AssPreset {
+        id: "cinema",
+        style: || AssStyle {
+            font_size: 54.0,
+            bold: false,
+            primary: [0xF7, 0xF7, 0xF5, 0xFF],
+            outline_color: [0x14, 0x14, 0x14, 0xFF],
+            outline_width: 2.0,
+            shadow: 2.5,
+            shadow_color: SHADOW_DARK,
+            margin_v: 52.0,
+            ..AssStyle::default()
+        },
+    },
+    AssPreset {
+        id: "variety",
+        style: || AssStyle {
+            font_size: 82.0,
+            bold: true,
+            primary: [0xFF, 0xE6, 0x2B, 0xFF],
+            outline_color: [0x14, 0x18, 0x24, 0xFF],
+            outline_width: 6.0,
+            shadow: 3.0,
+            shadow_color: [0, 0, 0, 0xCC],
+            margin_v: 76.0,
+            ..AssStyle::default()
+        },
+    },
+    AssPreset {
+        id: "neon",
+        style: || AssStyle {
+            font_size: 68.0,
+            bold: true,
+            primary: [0x7D, 0xF9, 0xFF, 0xFF],
+            outline_color: [0x12, 0x1E, 0x4A, 0xFF],
+            outline_width: 4.5,
+            shadow: 3.0,
+            shadow_color: [0, 0xC8, 0xFF, 0xB3],
+            margin_v: 64.0,
+            ..AssStyle::default()
+        },
+    },
+    AssPreset {
+        id: "doc",
+        style: || AssStyle {
+            font_size: 50.0,
+            bold: false,
+            primary: WHITE,
+            background: AssBackground {
+                enabled: true,
+                color: [0x10, 0x14, 0x18, 0x80],
+                padding_x: 22.,
+                padding_y: 10.,
+                radius: 6.,
+            },
+            outline_width: 0.0,
+            shadow: 0.0,
+            shadow_color: SHADOW_DARK,
+            margin_v: 44.0,
+            ..AssStyle::default()
+        },
+    },
+    AssPreset {
+        id: "vertical",
+        style: || AssStyle {
+            font_size: 88.0,
+            bold: true,
+            primary: WHITE,
+            outline_color: [0x12, 0x12, 0x12, 0xFF],
+            outline_width: 5.5,
+            shadow: 2.5,
+            shadow_color: SHADOW_DARK,
+            margin_v: 180.0,
+            ..AssStyle::default()
+        },
+    },
 ];
 
 pub fn preset_by_id(id: &str) -> Option<AssStyle> {
@@ -577,14 +653,9 @@ fn karaoke_body(cue: &Cue, segments: &[KaraokeSegment]) -> Option<String> {
     Some(out)
 }
 
-/// 样式的专有元数据注释行：`; OneAsrStyle: <紧凑 JSON>`，写进本应用 ASS
-/// 导出的 `[Script Info]` 段。ASS 里以 `;` 起头的行是注释，播放器忽略、
-/// 但随文件往返保留——重导入时由 [`parse_oneasr_style`] 读回完整样式参数
-/// （含背景盒等 `Style:` 行装不下的部分）。只写钳制后的值，字体已过安全门。
-/// JSON 构造只用基本类型，序列化不会失败；失败时宁可不写也不写坏标记。
-pub(crate) fn oneasr_style_comment(style: &AssStyle) -> String {
+pub(crate) fn style_to_json(style: &AssStyle) -> serde_json::Value {
     let style = style.clone().clamped();
-    let value = serde_json::json!({
+    serde_json::json!({
         "font_name": style.font_name,
         "font_size": style.font_size,
         "bold": style.bold,
@@ -605,7 +676,16 @@ pub(crate) fn oneasr_style_comment(style: &AssStyle) -> String {
             "padding_y": style.background.padding_y,
             "radius": style.background.radius,
         },
-    });
+    })
+}
+
+/// 样式的专有元数据注释行：`; OneAsrStyle: <紧凑 JSON>`，写进本应用 ASS
+/// 导出的 `[Script Info]` 段。ASS 里以 `;` 起头的行是注释，播放器忽略、
+/// 但随文件往返保留——重导入时由 [`parse_oneasr_style`] 读回完整样式参数
+/// （含背景盒等 `Style:` 行装不下的部分）。只写钳制后的值，字体已过安全门。
+/// JSON 构造只用基本类型，序列化不会失败；失败时宁可不写也不写坏标记。
+pub(crate) fn oneasr_style_comment(style: &AssStyle) -> String {
+    let value = style_to_json(style);
     match serde_json::to_string(&value) {
         Ok(json) => format!("; OneAsrStyle: {json}\n"),
         Err(_) => String::new(),
@@ -800,6 +880,10 @@ pub fn parse_oneasr_style(text: &str) -> Option<AssStyle> {
             .or_else(|| line.strip_prefix(";OneAsrStyle:"))
     })?;
     let value: serde_json::Value = serde_json::from_str(payload.trim()).ok()?;
+    style_from_json(&value)
+}
+
+pub(crate) fn style_from_json(value: &serde_json::Value) -> Option<AssStyle> {
     let object = value.as_object()?;
     let number = |key: &str| -> Option<f32> {
         let number = object.get(key)?.as_f64()?;
@@ -1260,19 +1344,22 @@ mod tests {
     #[test]
     fn presets_are_clamped_unique_and_cover_the_documented_set() {
         let mut ids = std::collections::HashSet::new();
+        let mut styles = Vec::new();
         for preset in PRESETS {
-            assert_eq!(matched_preset_id(&(preset.style)()), Some(preset.id));
-            assert!(ids.insert(preset.id), "重复预设 id: {}", preset.id);
-            let style = (preset.style)().clamped();
+            let style = (preset.style)();
             assert_eq!(
                 style,
-                (preset.style)().clamped(),
+                style.clone().clamped(),
                 "{} 应已在合法域内",
                 preset.id
             );
+            assert!(!styles.contains(&style), "重复样式 {}", preset.id);
+            assert_eq!(matched_preset_id(&style), Some(preset.id));
+            assert!(ids.insert(preset.id), "重复预设 id: {}", preset.id);
             assert!(style.font_size >= FONT_SIZE_MIN && style.font_size <= FONT_SIZE_MAX);
+            styles.push(style);
         }
-        assert_eq!(PRESETS.len(), 5);
+        assert_eq!(PRESETS.len(), 10);
         assert!(preset_by_id("box").is_some());
         assert!(preset_by_id("nope").is_none());
         let plain = preset_by_id("classic").unwrap();

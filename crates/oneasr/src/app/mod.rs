@@ -471,6 +471,13 @@ impl OneAsrApp {
         let (settings, settings_notice) = SettingsState::load();
         crate::design::theme::apply_by_id(&settings.current().selected_theme, cx);
         let (hotwords, hotword_notice) = HotwordState::load();
+        let (user_presets, preset_error) =
+            oneasr_core::subtitle::presets::UserStylePresetStore::load();
+        if let Some(err) = preset_error {
+            eprintln!("subtitle_presets.json: {err}");
+        }
+        let mut subtitle_style = subtitle_style::SubtitleStyleState::default();
+        subtitle_style.user_presets = user_presets;
         let startup_notice = settings_notice.or(hotword_notice);
         let (tx, rx) = mpsc::channel();
 
@@ -499,7 +506,7 @@ impl OneAsrApp {
             stats_scroll: ScrollHandle::new(),
             subtitle_scroll: VirtualListScrollHandle::new(),
             subtitle: None,
-            subtitle_style: subtitle_style::SubtitleStyleState::default(),
+            subtitle_style,
             subtitle_edit: None,
             subtitle_edit_subs: Vec::new(),
             subtitle_edit_dirty: false,
@@ -1336,6 +1343,11 @@ impl OneAsrApp {
     pub(crate) fn dismiss_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.preview_fullscreen() {
             self.exit_preview_fullscreen(window, cx);
+            return;
+        }
+        if self.subtitle_style.renaming_preset_id.is_some() {
+            self.cancel_rename_user_preset(cx);
+            self.subtitle_focus.focus(window, cx);
             return;
         }
         let mut changed = self.history.update(cx, |view, cx| view.dismiss_export(cx));

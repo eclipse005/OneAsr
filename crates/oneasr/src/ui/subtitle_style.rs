@@ -847,6 +847,173 @@ fn caps_status_line(app: &OneAsrApp, ink: &crate::design::Ink) -> (&'static str,
     }
 }
 
+fn preset_swatch(style: &oneasr_core::subtitle::styled::AssStyle) -> AnyElement {
+    use crate::app::subtitle_style::hsla_of;
+    let base = if style.background_visible() {
+        hsla_of(style.background.color)
+    } else {
+        rgba(0x181c20ff).into()
+    };
+    let edge = if style.outline_width > 0. && style.outline_color[3] > 0 {
+        hsla_of(style.outline_color)
+    } else {
+        rgba(0xbfc6ceaa).into()
+    };
+    div()
+        .w(px(14.))
+        .h(px(14.))
+        .rounded(px(3.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(base)
+        .border_1()
+        .border_color(edge)
+        .child(div().size(px(6.)).rounded_full().bg(hsla_of(style.primary)))
+        .into_any_element()
+}
+
+fn user_preset_rows(
+    state: &crate::app::subtitle_style::SubtitleStyleState,
+    controls: &crate::app::subtitle_style::StyleControls,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let ink = ink(cx);
+    let row = || {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(space::S1))
+            .h(px(30.))
+            .flex_shrink_0()
+    };
+    let save = t(L::SE_PRESET_SAVE);
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .gap(px(space::S1))
+        .border_t_1()
+        .border_color(ink.border)
+        .pt(px(space::S2))
+        .flex_shrink_0()
+        .child(field_label(&ink, t(L::SE_USER_PRESETS)))
+        .child(
+            row()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(controls.preset_name_input()).small()),
+                )
+                .child(
+                    btn::secondary("se-user-preset-save")
+                        .small()
+                        .icon(IconName::Plus)
+                        .label(save)
+                        .accessibility_label(save)
+                        .tooltip(save)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.save_current_as_user_preset(window, cx)
+                        })),
+                ),
+        );
+    let current = state.user_presets.matched_id(&state.style);
+    for preset in state.user_presets.presets() {
+        let id = &preset.id;
+        let item = if state.renaming_preset_id.as_deref() == Some(id.as_str()) {
+            row()
+                .child(preset_swatch(&preset.style))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                            if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                                cx.stop_propagation();
+                                this.cancel_rename_user_preset(cx);
+                                this.subtitle_focus.focus(window, cx);
+                            }
+                        }))
+                        .child(Input::new(controls.preset_rename_input()).small()),
+                )
+                .child(
+                    btn::ghost("se-user-preset-rename-ok")
+                        .small()
+                        .icon(IconName::Check)
+                        .accessibility_label(t(L::SE_PRESET_RENAME_OK))
+                        .tooltip(t(L::SE_PRESET_RENAME_OK))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.commit_rename_user_preset(window, cx)
+                        })),
+                )
+                .child(
+                    btn::ghost("se-user-preset-rename-cancel")
+                        .small()
+                        .icon(IconName::X)
+                        .accessibility_label(t(L::SE_PRESET_RENAME_CANCEL))
+                        .tooltip(t(L::SE_PRESET_RENAME_CANCEL))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.cancel_rename_user_preset(cx);
+                            this.subtitle_focus.focus(window, cx);
+                        })),
+                )
+        } else {
+            let apply = id.clone();
+            let rename = id.clone();
+            let delete = id.clone();
+            let is_current = current == Some(id.as_str());
+            row()
+                .child(
+                    btn::secondary(ElementId::Name(format!("se-user-preset-{id}").into()))
+                        .small()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(preset_swatch(&preset.style))
+                        .child(div().min_w_0().truncate().child(preset.name.clone()))
+                        .accessibility_label(preset.name.clone())
+                        .tooltip(preset.name.clone())
+                        .selected(is_current)
+                        .toggled(is_current)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.apply_user_style_preset(&apply, window, cx)
+                        })),
+                )
+                .child(
+                    btn::ghost(ElementId::Name(
+                        format!("se-user-preset-rename-{id}").into(),
+                    ))
+                    .small()
+                    .icon(IconName::PenLine)
+                    .accessibility_label(t(L::SE_PRESET_RENAME))
+                    .tooltip(t(L::SE_PRESET_RENAME))
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.begin_rename_user_preset(rename.clone(), window, cx)
+                        },
+                    )),
+                )
+                .child(
+                    btn::ghost(ElementId::Name(
+                        format!("se-user-preset-delete-{id}").into(),
+                    ))
+                    .small()
+                    .icon(IconName::Trash)
+                    .accessibility_label(t(L::SE_PRESET_DELETE))
+                    .tooltip(t(L::SE_PRESET_DELETE))
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.delete_user_style_preset(&delete, cx)
+                        },
+                    )),
+                )
+        };
+        list = list.child(item);
+    }
+    list.into_any_element()
+}
+
 fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let state = app.style_state();
@@ -863,7 +1030,8 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         preset_row = preset_row.child(
             btn::secondary(ElementId::Name(format!("se-preset-{id}").into()))
                 .small()
-                .label(i18n::se_preset_label(id))
+                .child(preset_swatch(&(preset.style)()))
+                .child(i18n::se_preset_label(id))
                 .accessibility_label(i18n::se_preset_label(id))
                 .tooltip(i18n::se_preset_label(id))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -903,6 +1071,7 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let bg_on = style.background.enabled;
     let mut children: Vec<AnyElement> = vec![
         preset_row.into_any_element(),
+        user_preset_rows(state, controls, cx),
         field_label(&ink, t(L::SE_FONT)),
         font_row.into_any_element(),
         hint_line(&ink, t(L::SE_FONT_HINT)),

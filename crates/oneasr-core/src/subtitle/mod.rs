@@ -4,6 +4,7 @@ pub mod beautify;
 pub mod burn;
 pub mod finished;
 pub mod polish;
+pub mod presets;
 pub mod segmenter;
 pub mod srt;
 pub mod styled;

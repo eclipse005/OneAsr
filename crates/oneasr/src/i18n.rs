@@ -331,6 +331,24 @@ pub mod L {
         Str::new("已删除这一条，可以撤销", "Cue deleted; undo is available");
     pub const SE_STYLE_TOGGLE: Str = Str::new("样式与压制", "Style & burn-in");
     pub const SE_STYLE_TITLE: Str = Str::new("字幕样式", "Subtitle style");
+    pub const SE_PRESET_CINEMA: Str = Str::new("电影白字", "Cinema");
+    pub const SE_PRESET_VARIETY: Str = Str::new("综艺撞色", "Variety");
+    pub const SE_PRESET_NEON: Str = Str::new("霓虹青光", "Neon cyan");
+    pub const SE_PRESET_DOC: Str = Str::new("纪录片细黑", "Documentary");
+    pub const SE_PRESET_VERTICAL: Str = Str::new("竖屏大字", "Vertical bold");
+    pub const SE_USER_PRESETS: Str = Str::new("自定义预设", "Custom presets");
+    pub const SE_PRESET_SAVE: Str = Str::new("存为预设", "Save preset");
+    pub const SE_PRESET_NAME_PH: Str = Str::new("输入预设名称", "Preset name");
+    pub const SE_PRESET_NAME_EMPTY: Str = Str::new("请先输入预设名称", "Enter a preset name first");
+    pub const SE_PRESET_LIMIT: Str =
+        Str::new("自定义预设数量已达上限", "Custom preset limit reached");
+    pub const SE_PRESET_SAVED: Str = Str::new("自定义预设已保存", "Custom preset saved");
+    pub const SE_PRESET_SAVE_FAILED: Str =
+        Str::new("保存自定义预设失败", "Could not save custom preset");
+    pub const SE_PRESET_RENAME: Str = Str::new("重命名预设", "Rename preset");
+    pub const SE_PRESET_DELETE: Str = Str::new("删除预设", "Delete preset");
+    pub const SE_PRESET_RENAME_OK: Str = Str::new("确认重命名", "Confirm rename");
+    pub const SE_PRESET_RENAME_CANCEL: Str = Str::new("取消重命名", "Cancel rename");
     pub const SE_PRESET_CLASSIC: Str = Str::new("经典描边", "Classic outline");
     pub const SE_PRESET_BOX: Str = Str::new("黑底圆角", "Rounded box");
     pub const SE_PRESET_GOLD: Str = Str::new("金字黑底", "Gold on dark");
@@ -2127,6 +2145,11 @@ pub fn se_preset_label(id: &str) -> &'static str {
         "gold" => t(L::SE_PRESET_GOLD),
         "large" => t(L::SE_PRESET_LARGE),
         "top" => t(L::SE_PRESET_TOP),
+        "cinema" => t(L::SE_PRESET_CINEMA),
+        "variety" => t(L::SE_PRESET_VARIETY),
+        "neon" => t(L::SE_PRESET_NEON),
+        "doc" => t(L::SE_PRESET_DOC),
+        "vertical" => t(L::SE_PRESET_VERTICAL),
         _ => t(L::SE_PRESET_CLASSIC),
     }
 }

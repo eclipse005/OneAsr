@@ -22,6 +22,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::*;
 use oneasr_core::subtitle::burn::{BurnCaps, BurnError};
+use oneasr_core::subtitle::presets::UserStylePresetStore;
 use oneasr_core::subtitle::styled::{AssAlignment, AssStyle, MARGIN_MAX, Rgba8};
 
 use crate::app::effects::AppCommand;
@@ -85,6 +86,8 @@ pub(crate) struct StyleControls {
     shadow_picker: Entity<ColorPickerState>,
     background_picker: Entity<ColorPickerState>,
     font_input: Entity<InputState>,
+    preset_name_input: Entity<InputState>,
+    preset_rename_input: Entity<InputState>,
     // 订阅对象必须活着：先声明「只持有、不读取」防误删（clippy dead_code 豁免）。
     _subs: Vec<Subscription>,
 }
@@ -109,6 +112,8 @@ pub(crate) struct BurnRun {
 }
 
 pub(crate) struct SubtitleStyleState {
+    pub(crate) user_presets: UserStylePresetStore,
+    pub(crate) renaming_preset_id: Option<String>,
     /// 文档样式（`FinishedDoc::style`）的界面镜像：检查器控件与样例都读它；
     /// 预览/导出以文档为准（见 `effective_style`）。无文档时即当前样式本身。
     pub(crate) style: AssStyle,
@@ -172,6 +177,8 @@ impl Default for SubtitleStyleState {
         Self {
             style: AssStyle::default(),
             style_controls_stale: false,
+            user_presets: Default::default(),
+            renaming_preset_id: None,
             inspector_open: false,
             scroll: ScrollHandle::new(),
             controls: None,
@@ -641,7 +648,28 @@ impl OneAsrApp {
             }),
         );
 
+        let preset_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t(L::SE_PRESET_NAME_PH)));
+        let preset_rename_input = cx.new(|cx| InputState::new(window, cx));
+        subs.push(
+            cx.subscribe_in(&preset_name_input, window, |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.save_current_as_user_preset(window, cx);
+                }
+            }),
+        );
+        subs.push(cx.subscribe_in(
+            &preset_rename_input,
+            window,
+            |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.commit_rename_user_preset(window, cx);
+                }
+            },
+        ));
         self.subtitle_style.controls = Some(StyleControls {
+            preset_name_input,
+            preset_rename_input,
             font_size,
             outline_width,
             shadow,
@@ -766,6 +794,113 @@ impl OneAsrApp {
         }
         self.sync_style_controls(window, cx);
         cx.notify();
+    }
+
+    // 只在原子写入成功后替换列表，失败时保留原预设和输入，方便重试。
+    fn persist_user_presets(&mut self, next: UserStylePresetStore, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        if let Err(err) = next.save() {
+            self.notice = Some(Notice::error(t(L::SE_PRESET_SAVE_FAILED)).with_detail(err));
+            return false;
+        }
+        self.subtitle_style.user_presets = next;
+        true
+    }
+    pub(crate) fn save_current_as_user_preset(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(controls) = self.subtitle_style.controls() else {
+            return;
+        };
+        let input = controls.preset_name_input.clone();
+        let name = input.read(cx).value().to_string();
+        let mut next = self.subtitle_style.user_presets.clone();
+        if let Err(err) = next.add(&name, self.effective_style()) {
+            self.notice = Some(Notice::warn(t(if err == "empty-name" {
+                L::SE_PRESET_NAME_EMPTY
+            } else {
+                L::SE_PRESET_LIMIT
+            })));
+            cx.notify();
+            return;
+        }
+        if self.persist_user_presets(next, cx) {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+            self.notice = Some(Notice::ok(t(L::SE_PRESET_SAVED)));
+        }
+    }
+    pub(crate) fn apply_user_style_preset(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(preset) = self.subtitle_style.user_presets.get(id) else {
+            return;
+        };
+        if self.apply_style_change(preset.style.clone()) {
+            self.sync_style_controls(window, cx);
+            cx.notify();
+        }
+    }
+    pub(crate) fn begin_rename_user_preset(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(preset) = self.subtitle_style.user_presets.get(&id) else {
+            return;
+        };
+        let Some(controls) = self.subtitle_style.controls() else {
+            return;
+        };
+        let input = &controls.preset_rename_input;
+        input.update(cx, |state, cx| {
+            state.set_value(preset.name.clone(), window, cx)
+        });
+        let handle = input.read(cx).focus_handle(cx);
+        self.subtitle_style.renaming_preset_id = Some(id);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+    pub(crate) fn commit_rename_user_preset(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.subtitle_style.renaming_preset_id.as_deref() else {
+            return;
+        };
+        let Some(controls) = self.subtitle_style.controls() else {
+            return;
+        };
+        let name = controls.preset_rename_input.read(cx).value();
+        let mut next = self.subtitle_style.user_presets.clone();
+        if next.rename(id, &name).is_err() {
+            self.notice = Some(Notice::warn(t(L::SE_PRESET_NAME_EMPTY)));
+            cx.notify();
+            return;
+        }
+        if self.persist_user_presets(next, cx) {
+            self.cancel_rename_user_preset(cx);
+            self.subtitle_focus.focus(window, cx);
+        }
+    }
+    pub(crate) fn cancel_rename_user_preset(&mut self, cx: &mut Context<Self>) {
+        self.subtitle_style.renaming_preset_id = None;
+        cx.notify();
+    }
+    pub(crate) fn delete_user_style_preset(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.subtitle_style.renaming_preset_id.as_deref() == Some(id) {
+            self.cancel_rename_user_preset(cx);
+        }
+        let mut next = self.subtitle_style.user_presets.clone();
+        if next.remove(id) {
+            self.persist_user_presets(next, cx);
+        }
     }
 
     pub(crate) fn reset_style_to_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2034,6 +2169,13 @@ impl SubtitleStyleState {
 }
 
 impl StyleControls {
+    pub(crate) fn preset_name_input(&self) -> &Entity<InputState> {
+        &self.preset_name_input
+    }
+    pub(crate) fn preset_rename_input(&self) -> &Entity<InputState> {
+        &self.preset_rename_input
+    }
+
     pub(crate) fn slider(&self, kind: StyleSliderKind) -> &Entity<SliderState> {
         match kind {
             StyleSliderKind::FontSize => &self.font_size,

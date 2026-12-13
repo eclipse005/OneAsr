@@ -727,3 +727,182 @@ fn fullscreen_hud_resets_on_activity(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn builtin_templates_and_custom_presets_persist_end_to_end(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::StyleToggleKind;
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::subtitle::{
+        presets::UserStylePresetStore,
+        styled::{self, AssStyle},
+    };
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "样式字幕.srt",
+        "1\n00:00:00,020 --> 00:00:01,040\n嗯。\n\n2\n00:00:01,200 --> 00:00:02,500\n好的。\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt.clone()), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+    cx.update(|cx| cx.bind_keys([gpui_kit::KeyBinding::new("ctrl-z", crate::UndoLast, None)]));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("se-style-toggle", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let before = cx.update(|cx| app.read(cx).style_state().preview_frame_gen());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        for preset in styled::PRESETS {
+            assert!(
+                window
+                    .try_find(gpui_kit::ElementId::Name(
+                        format!("se-preset-{}", preset.id).into()
+                    ))
+                    .is_some(),
+                "{}",
+                preset.id
+            );
+        }
+    })
+    .unwrap();
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let scroll = &app.read(cx).subtitle_style.scroll;
+            let top = window.find("se-inspector-scroll").bounds().origin.y;
+            let mut offset = scroll.offset();
+            offset.y += top + gpui_kit::px(100.) - window.find(id).bounds().origin.y;
+            scroll.set_offset(offset);
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    for (key, id) in [
+        ("variety", "se-preset-variety"),
+        ("neon", "se-preset-neon"),
+        ("vertical", "se-preset-vertical"),
+    ] {
+        click(cx, id);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                app.read(cx).effective_style(),
+                styled::preset_by_id(key).unwrap()
+            );
+            assert_eq!(window.find(id).checked(), Some(true));
+            assert_eq!(app.read(cx).style_state().preview_frame_gen(), before);
+        })
+        .unwrap();
+    }
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.set_style_toggle(StyleToggleKind::Underline, true, cx)
+        });
+        let input = app
+            .read(cx)
+            .style_state()
+            .controls()
+            .unwrap()
+            .preset_name_input()
+            .clone();
+        input.update(cx, |s, cx| s.set_value("我的预设", window, cx));
+    })
+    .unwrap();
+    let custom = cx.update(|cx| app.read(cx).effective_style());
+    assert!(custom.underline);
+    click(cx, "se-user-preset-save");
+    let user = "se-user-preset-user-1";
+    assert!(dir.join("subtitle_presets.json").is_file());
+    assert_eq!(
+        UserStylePresetStore::load().0.get("user-1").unwrap().style,
+        custom
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(user).checked(), Some(true));
+    })
+    .unwrap();
+    click(cx, "se-style-reset");
+    assert_eq!(
+        cx.update(|cx| app.read(cx).effective_style()),
+        AssStyle::default()
+    );
+    click(cx, user);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(app.read(cx).effective_style(), custom);
+        assert_eq!(app.read(cx).style_state().preview_frame_gen(), before);
+        app.read(cx).subtitle_focus.clone().focus(window, cx);
+        window.key_down("ctrl-z", false, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| app.read(cx).effective_style()),
+        AssStyle::default()
+    );
+    click(cx, "se-user-preset-rename-user-1");
+    cx.update_window(handle, |_, window, cx| {
+        let input = app
+            .read(cx)
+            .style_state()
+            .controls()
+            .unwrap()
+            .preset_rename_input()
+            .clone();
+        assert_eq!(input.read(cx).value().as_ref(), "我的预设");
+        input.update(cx, |s, cx| s.set_value("新名字", window, cx));
+    })
+    .unwrap();
+    click(cx, "se-user-preset-rename-ok");
+    assert_eq!(
+        UserStylePresetStore::load().0.get("user-1").unwrap().name,
+        "新名字"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(user).label(), Some("新名字"));
+    })
+    .unwrap();
+    // 新建应用实例，确认启动时从同一数据根恢复改名后的预设。
+    cx.update(|cx| {
+        let reopened = cx.new(|cx| crate::app::OneAsrApp::new(cx, Vec::new()));
+        let saved = reopened
+            .read(cx)
+            .style_state()
+            .user_presets
+            .get("user-1")
+            .unwrap();
+        assert_eq!(saved.name, "新名字");
+        assert_eq!(saved.style, custom);
+    });
+    click(cx, "se-user-preset-rename-user-1");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.key_down("escape", false, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.update(|cx| app.read(cx).style_state().renaming_preset_id.is_none()));
+    click(cx, "se-user-preset-delete-user-1");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(user).is_none());
+    })
+    .unwrap();
+    assert_eq!(
+        UserStylePresetStore::load(),
+        (UserStylePresetStore::default(), None)
+    );
+}
