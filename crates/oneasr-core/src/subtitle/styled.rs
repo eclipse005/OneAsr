@@ -573,16 +573,21 @@ fn char_width_em(ch: char) -> f32 {
     }
 }
 
-/// 一行文本的估算宽度（PlayRes 单位）。多行文本只量最宽的一行在 `measure_cue_box`。
+/// libass/VSFilter 中 ASS `Fontsize` 按字体完整单元高度（ascent + descent，常见
+/// CJK/无衬线约 1.25–1.32× em）缩放，字形实际前进宽约为 `0.76–0.80 × em × font_size`。
+/// 取 0.82 兼顾 CJK 与粗斜体拉丁字宽，既不裁字也不让背景盒两侧虚胖。
+const LIBASS_EM_SCALE: f32 = 0.82;
+
+/// 一行文本的估算宽度（PlayRes 单位）。多行文本只量最宽的一行在 `measure_box`。
 pub fn measure_text_width(text: &str, font_size: f32) -> f32 {
     let em: f32 = text.chars().map(char_width_em).sum();
-    em * font_size
+    em * font_size * LIBASS_EM_SCALE
 }
 
-/// 一行字幕的行高（PlayRes）：字号 × 1.25，覆盖 libass 默认行距并留一口气，
-/// 背景盒按这个高度算，文字超框就只可能出现在第一行上沿与框对齐的 ±几像素。
+/// 一行字幕的行高（PlayRes）：libass 单元高与 `Fontsize` 基本 1:1（实测 64px 下
+/// 行距 ~65px、单行墨迹高 ~52px），旧值 1.25× 会让多行背景盒明显偏高。
 pub fn line_height(font_size: f32) -> f32 {
-    font_size * 1.25
+    font_size
 }
 
 /// 文本块尺寸（不含内边距）：宽 = 最宽一行，高 = 行数 × 行高。
@@ -675,8 +680,9 @@ fn ass_colour_alpha(alpha: u8) -> String {
     format!("&H{:02X}&", 255u16.saturating_sub(u16::from(alpha)))
 }
 
-/// 文字事件在背景盒下的定位标签：以盒内边距内角为原点，按对齐选锚点，
-/// 让 libass 把多行按水平对齐居中/靠边（锚点 8/5/2 是上中/正中/下中）。
+/// 文字事件在背景盒下的定位标签：盒子本身已由 `box_origin` 贴到画布对应边，
+/// 盒内文字统一用垂直居中锚点（4/5/6）落在盒高正中，水平方向按左/中/右对齐，
+/// 保证不同字体度量下上下内边距对称（不再在底部对齐时把多余高度全堆到上方）。
 fn text_tags(
     box_x: f32,
     box_y: f32,
@@ -686,21 +692,14 @@ fn text_tags(
     anim: &str,
 ) -> String {
     let inner_x = box_x + style.background.padding_x;
-    let inner_y = box_y + style.background.padding_y;
     let inner_w = (box_w - 2.0 * style.background.padding_x).max(0.0);
-    let inner_h = (box_h - 2.0 * style.background.padding_y).max(0.0);
-    let (anchor, px, py) = match (style.alignment.horizontal(), style.alignment.vertical()) {
-        (0, 0) => (7, inner_x, inner_y),
-        (1, 0) => (8, inner_x + inner_w / 2.0, inner_y),
-        (2, 0) => (9, inner_x + inner_w, inner_y),
-        (0, 1) => (4, inner_x, inner_y + inner_h / 2.0),
-        (1, 1) => (5, inner_x + inner_w / 2.0, inner_y + inner_h / 2.0),
-        (2, 1) => (6, inner_x + inner_w, inner_y + inner_h / 2.0),
-        (0, 2) => (1, inner_x, inner_y + inner_h),
-        (1, 2) => (2, inner_x + inner_w / 2.0, inner_y + inner_h),
-        _ => (3, inner_x + inner_w, inner_y + inner_h),
+    let center_y = box_y + box_h / 2.0;
+    let (anchor, px) = match style.alignment.horizontal() {
+        0 => (4, inner_x),
+        2 => (6, inner_x + inner_w),
+        _ => (5, box_x + box_w / 2.0),
     };
-    format!("{{\\pos({px:.0},{py:.0})\\an{anchor}{anim}}}")
+    format!("{{\\pos({px:.0},{center_y:.0})\\an{anchor}{anim}}}")
 }
 
 /// 正文进 ASS 事件：换行 `\n` → `\N`，其余 `{`/`}` 转义掉（条目文字里出现
@@ -1696,16 +1695,45 @@ mod tests {
             "BorderStyle=1, Outline=0, Shadow=0, Alignment=2：{ass}"
         );
         // 两行文字的盒子高 = 2 行高 + 内边距*2 + 安全量：路径最高点应到这个高度。
-        let (_, box_h) = measure_box("第一行\n第二行更长", &style);
-        let path = rounded_rect_path(box_w_of(&style), box_h, 14.0);
+        let (box_w, box_h) = measure_box("第一行\n第二行更长", &style);
+        let (box_x, box_y) = box_origin(box_w, box_h, &style);
+        let path = rounded_rect_path(box_w, box_h, 14.0);
         assert!(
             path.contains(&format!("l 14 {}", box_h.round() as i64)),
             "下边应到盒高：{path}"
         );
+        // 盒内文字应按垂直居中锚点落在盒子正中，避免底部对齐时上方留空黑带。
+        let expected_pos = format!(
+            "\\pos({:.0},{:.0})\\an5",
+            box_x + box_w / 2.0,
+            box_y + box_h / 2.0
+        );
+        assert!(
+            ass.contains(&expected_pos),
+            "盒内居中文字应使用 \\an5 落在盒正中（期望 {expected_pos}）：{ass}"
+        );
     }
 
-    fn box_w_of(style: &AssStyle) -> f32 {
-        measure_box("第一行\n第二行更长", style).0
+    #[test]
+    fn boxed_text_tags_center_vertically_across_all_alignments() {
+        for (align, expect_an) in [
+            (AssAlignment::TopLeft, "\\an4"),
+            (AssAlignment::BottomLeft, "\\an4"),
+            (AssAlignment::TopCenter, "\\an5"),
+            (AssAlignment::Center, "\\an5"),
+            (AssAlignment::BottomCenter, "\\an5"),
+            (AssAlignment::TopRight, "\\an6"),
+            (AssAlignment::BottomRight, "\\an6"),
+        ] {
+            let mut style = preset_box();
+            style.alignment = align;
+            let tags = text_tags(100.0, 200.0, 400.0, 120.0, &style, "");
+            assert!(tags.contains(expect_an), "{align:?} -> {tags}");
+            assert!(
+                tags.contains(",260)"),
+                "{align:?} 纵坐标应在盒高正中 260：{tags}"
+            );
+        }
     }
 
     #[test]
