@@ -26,6 +26,9 @@ use oneasr_core::subtitle::burn::{BurnCaps, BurnError};
 use oneasr_core::subtitle::styled::{AssAlignment, AssStyle, Rgba8};
 
 use crate::app::effects::AppCommand;
+use crate::app::subtitle_timeline::{
+    CueDragKind, CueDragSolveParams, CueDragState, snap_threshold_ms, solve_cue_drag,
+};
 use crate::app::{AppEffects, Msg, Notice, OneAsrApp};
 use crate::i18n::{self, L, t};
 
@@ -874,6 +877,8 @@ impl OneAsrApp {
         state.audio.pause();
         state.scrub = None;
         state.timeline.pan_drag = None;
+        // 切页/停播不能遗留拖拽预览态。
+        state.timeline.cue_drag = None;
     }
 
     pub(crate) fn finish_scrub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1060,6 +1065,179 @@ impl OneAsrApp {
                 .ensure_playhead_visible(pos, dur, false);
         }
         cx.notify();
+    }
+
+    /// 磁吸开关：切页面/切文件不重置（见 `TimelineViewport::reset`）。
+    pub(crate) fn toggle_timeline_snap(&mut self, cx: &mut Context<Self>) {
+        let snap = &mut self.subtitle_style.timeline.snap_enabled;
+        *snap = !*snap;
+        cx.notify();
+    }
+
+    /// 开始一次字幕块拖拽：先提交行内编辑（原输入不合法则拒绝启动），
+    /// 抓下原始时间作为唯一基准；过程态只住在 `timeline.cue_drag`。
+    pub(crate) fn begin_cue_drag(
+        &mut self,
+        ix: usize,
+        kind: CueDragKind,
+        anchor_x: f32,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_subtitle_edit(cx);
+        if self.subtitle_edit.is_some() {
+            return;
+        }
+        let Some(cue) = self
+            .subtitle
+            .as_ref()
+            .and_then(|state| state.doc.get(ix))
+            .cloned()
+        else {
+            return;
+        };
+        self.subtitle_style.timeline.pan_drag = None;
+        self.subtitle_style.timeline.cue_drag = Some(CueDragState {
+            ix,
+            kind,
+            anchor_x,
+            orig_start_ms: cue.start_ms,
+            orig_end_ms: cue.end_ms,
+            preview_start_ms: cue.start_ms,
+            preview_end_ms: cue.end_ms,
+            moved: false,
+            snap: None,
+        });
+        cx.notify();
+    }
+
+    /// 拖拽过程中更新预览：Move 有 3px 死区（短点击留给 `finish_cue_drag`），
+    /// 修边 1px 即进入；一旦进入 moved 就走纯函数重算预览与磁吸命中。
+    pub(crate) fn update_cue_drag(
+        &mut self,
+        pointer_x: f32,
+        track_width: f32,
+        bypass_snap: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut drag) = self.subtitle_style.timeline.cue_drag else {
+            return;
+        };
+        let dx_px = pointer_x - drag.anchor_x;
+        if !drag.moved {
+            let deadzone = if drag.kind == CueDragKind::Move {
+                3.0
+            } else {
+                1.0
+            };
+            if dx_px.abs() < deadzone {
+                return;
+            }
+            drag.moved = true;
+        }
+        let span = self
+            .subtitle_style
+            .timeline
+            .resolved_span(self.transport_duration());
+        let delta_ms =
+            (dx_px as f64 / track_width.max(1.0) as f64 * span.len as f64).round() as i64;
+        let threshold_ms = snap_threshold_ms(span, track_width);
+        let cues = self.style_cues_snapshot();
+        let boundaries = if bypass_snap || !self.subtitle_style.timeline.snap_enabled {
+            Vec::new()
+        } else {
+            // 按本次位移后的目标区间（而非上一帧旧预览）加磁吸半径查询语音边界，
+            // 快速拖动或大视口宽阈值下都不会漏检。
+            let shifted = |base: u64| {
+                if delta_ms >= 0 {
+                    base.saturating_add(delta_ms as u64)
+                } else {
+                    base.saturating_sub(delta_ms.unsigned_abs())
+                }
+            };
+            let (raw_lo, raw_hi) = match drag.kind {
+                CueDragKind::Move => (shifted(drag.orig_start_ms), shifted(drag.orig_end_ms)),
+                CueDragKind::TrimStart => {
+                    let s = shifted(drag.orig_start_ms);
+                    (s, s)
+                }
+                CueDragKind::TrimEnd => {
+                    let e = shifted(drag.orig_end_ms);
+                    (e, e)
+                }
+            };
+            let pad = threshold_ms.max(200);
+            let from = raw_lo.saturating_sub(pad);
+            let to = raw_hi.saturating_add(pad);
+            self.subtitle_style
+                .audio
+                .waveform()
+                .speech_boundaries_in(from, to)
+        };
+        let (start, end, snap) = solve_cue_drag(CueDragSolveParams {
+            drag: &drag,
+            delta_ms,
+            cues: &cues,
+            duration_ms: self.transport_duration(),
+            playhead_ms: self.subtitle_style.position_ms,
+            threshold_ms,
+            speech_boundaries: &boundaries,
+            allow_snap: !bypass_snap && self.subtitle_style.timeline.snap_enabled,
+        });
+        drag.preview_start_ms = start;
+        drag.preview_end_ms = end;
+        drag.snap = snap;
+        self.subtitle_style.timeline.cue_drag = Some(drag);
+        cx.notify();
+    }
+
+    /// 松手：短点击走既有选中+seek；真实拖拽只提交一次 `set_times`，
+    /// 保证一次 `Ctrl+Z` 撤销整次操作（预览态从不进撤销栈）。
+    pub(crate) fn finish_cue_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(drag) = self.subtitle_style.timeline.cue_drag.take() else {
+            return false;
+        };
+        if drag.kind == CueDragKind::Move && !drag.moved {
+            self.commit_subtitle_edit(cx);
+            if self.subtitle_edit.is_some() {
+                cx.notify();
+                return true;
+            }
+            self.select_subtitle_cue(drag.ix, cx);
+            self.subtitle_scroll
+                .scroll_to_item(drag.ix, ScrollStrategy::Center);
+            self.seek_to_ms(drag.orig_start_ms as i64, window, cx);
+            cx.notify();
+            return true;
+        }
+        let unchanged =
+            drag.preview_start_ms == drag.orig_start_ms && drag.preview_end_ms == drag.orig_end_ms;
+        if !unchanged {
+            let valid = self.subtitle.as_ref().is_some_and(|state| {
+                state.doc.get(drag.ix).is_some_and(|cue| {
+                    cue.start_ms == drag.orig_start_ms && cue.end_ms == drag.orig_end_ms
+                })
+            });
+            if valid {
+                if let Some(state) = self.subtitle.as_mut() {
+                    let _ =
+                        state
+                            .doc
+                            .set_times(drag.ix, drag.preview_start_ms, drag.preview_end_ms);
+                    state.refresh_measurement();
+                    state.selected = Some(drag.ix);
+                }
+                self.schedule_frame(cx);
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    /// Esc 取消：直接丢弃预览态，文档与撤销栈丝毫不动。
+    pub(crate) fn cancel_cue_drag(&mut self, cx: &mut Context<Self>) {
+        if self.subtitle_style.timeline.cue_drag.take().is_some() {
+            cx.notify();
+        }
     }
 
     // ---- 预览帧（异步、防过期） ----

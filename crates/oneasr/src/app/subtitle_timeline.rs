@@ -6,6 +6,50 @@
 
 use std::ops::Range;
 
+/// 修边时条目最短时长：常规条目不能压到 100ms 以下；既有极短导入条目
+/// 按下限 `orig_len` 处理，不强行拉长。
+pub(crate) const MIN_CUE_DURATION_MS: u64 = 100;
+/// 磁吸判定半径（屏幕像素）。
+pub(crate) const SNAP_THRESHOLD_PX: f32 = 8.0;
+
+/// 字幕块的拖拽种类：整块平移 / 左端修边 / 右端修边。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CueDragKind {
+    Move,
+    TrimStart,
+    TrimEnd,
+}
+
+/// 磁吸命中的来源，决定同距时的确定性优先级。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SnapSource {
+    Playhead,
+    NeighborCue,
+    SpeechBoundary,
+}
+
+/// 一次磁吸命中：目标时刻与来源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SnapHit {
+    pub ms: u64,
+    pub source: SnapSource,
+}
+
+/// 一次字幕块拖拽的全过程状态：按下时抓原始时间，过程中只改预览，
+/// 松手才由 App 层一次写回文档。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CueDragState {
+    pub ix: usize,
+    pub kind: CueDragKind,
+    pub anchor_x: f32,
+    pub orig_start_ms: u64,
+    pub orig_end_ms: u64,
+    pub preview_start_ms: u64,
+    pub preview_end_ms: u64,
+    pub moved: bool,
+    pub snap: Option<SnapHit>,
+}
+
 /// 一段左闭右闭的可见时间范围（毫秒）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TimelineSpan {
@@ -36,13 +80,16 @@ impl TimelineSpan {
     }
 }
 
-/// 时间轴视口：起点、长度、跟随开关与平移条的拖拽状态。
+/// 时间轴视口：起点、长度、跟随开关、平移条与字幕块的拖拽状态。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct TimelineViewport {
     pub(crate) view_start_ms: u64,
     pub(crate) view_len_ms: Option<u64>,
     pub(crate) follow_playhead: bool,
     pub(crate) pan_drag: Option<(f32, u64)>,
+    pub(crate) cue_drag: Option<CueDragState>,
+    /// 磁吸开关：用户偏好，reset() 切文件时不重置，避免开关被悄悄改掉。
+    pub(crate) snap_enabled: bool,
 }
 
 impl Default for TimelineViewport {
@@ -52,6 +99,8 @@ impl Default for TimelineViewport {
             view_len_ms: None,
             follow_playhead: true,
             pan_drag: None,
+            cue_drag: None,
+            snap_enabled: true,
         }
     }
 }
@@ -84,6 +133,8 @@ impl TimelineViewport {
         self.view_len_ms = None;
         self.follow_playhead = true;
         self.pan_drag = None;
+        self.cue_drag = None;
+        // snap_enabled 是有意保留的：它是用户偏好，不是视口状态。
     }
 
     pub fn can_zoom_in(&self, duration_ms: u64) -> bool {
@@ -210,6 +261,182 @@ impl TimelineViewport {
         }
         self.view_start_ms = new_start;
         true
+    }
+}
+
+/// 8px 磁吸半径换算成毫秒：视口越窄（每像素代表的时间越多），
+/// 阈值越大，用户手感始终保持约 8 像素的吸附距离。
+pub(crate) fn snap_threshold_ms(span: TimelineSpan, track_width: f32) -> u64 {
+    ((SNAP_THRESHOLD_PX / track_width.max(1.0)) as f64 * span.len as f64)
+        .round()
+        .max(1.0) as u64
+}
+
+/// `solve_cue_drag` 的入参打包：参数多但各司其职，打包成一个只读视图
+/// 既守住 clippy 的参数上限，也让调用方一眼看出「纯函数只读这些状态」。
+pub(crate) struct CueDragSolveParams<'a> {
+    pub drag: &'a CueDragState,
+    pub delta_ms: i64,
+    pub cues: &'a [oneasr_core::Cue],
+    pub duration_ms: u64,
+    pub playhead_ms: u64,
+    pub threshold_ms: u64,
+    pub speech_boundaries: &'a [u64],
+    pub allow_snap: bool,
+}
+
+/// 把带符号位移加到时间基点，饱和钳到 0/u64::MAX，不绕回。
+fn shifted(base: u64, delta_ms: i64) -> u64 {
+    if delta_ms >= 0 {
+        base.saturating_add(delta_ms as u64)
+    } else {
+        base.saturating_sub(delta_ms.unsigned_abs())
+    }
+}
+
+/// 磁吸来源的确定性优先级：同距时播放头 > 邻块 > 语音边界。
+fn snap_rank(source: SnapSource) -> u8 {
+    match source {
+        SnapSource::Playhead => 0,
+        SnapSource::NeighborCue => 1,
+        SnapSource::SpeechBoundary => 2,
+    }
+}
+
+/// 在所有磁吸候选中取离 `target` 最近的一枚；距离相同按
+/// `snap_rank` 的固定优先级。`valid` 负责过滤落点不合法（越界、重叠）的候选。
+fn best_snap(
+    target: u64,
+    params: &CueDragSolveParams<'_>,
+    valid: impl Fn(u64) -> bool,
+) -> Option<SnapHit> {
+    if !params.allow_snap {
+        return None;
+    }
+    let mut best: Option<SnapHit> = None;
+    let mut consider = |ms: u64, source: SnapSource| {
+        if !valid(ms) {
+            return;
+        }
+        let dist = ms.abs_diff(target);
+        if dist > params.threshold_ms {
+            return;
+        }
+        let replace = best.is_none_or(|hit| {
+            (dist, snap_rank(source)) < (hit.ms.abs_diff(target), snap_rank(hit.source))
+        });
+        if replace {
+            best = Some(SnapHit { ms, source });
+        }
+    };
+    consider(params.playhead_ms, SnapSource::Playhead);
+    for (ix, cue) in params.cues.iter().enumerate() {
+        if ix == params.drag.ix {
+            continue;
+        }
+        consider(cue.end_ms, SnapSource::NeighborCue);
+        consider(cue.start_ms, SnapSource::NeighborCue);
+    }
+    for &ms in params.speech_boundaries {
+        consider(ms, SnapSource::SpeechBoundary);
+    }
+    best
+}
+
+/// 字幕块拖拽的纯算法：给定原始时间、位移与邻块/媒体边界，算出预览
+/// 起止时间与磁吸命中。全程无副作用，预览态不碰文档。
+pub(crate) fn solve_cue_drag(params: CueDragSolveParams<'_>) -> (u64, u64, Option<SnapHit>) {
+    let drag = params.drag;
+    let orig_len = drag.orig_end_ms.saturating_sub(drag.orig_start_ms);
+    // 常规条目修边下限 100ms；极短导入条目维持原长，不强行拉长也不塌成 0。
+    let min_len = orig_len.clamp(1, MIN_CUE_DURATION_MS);
+
+    // 只认「本来就排在两侧、且不反向交叠」的邻块；外部字幕原本重叠时
+    // 不强按它跳位，仍以媒体边界为限。
+    let min_bound = params
+        .cues
+        .get(drag.ix.wrapping_sub(1))
+        .filter(|prev| drag.ix > 0 && prev.end_ms <= drag.orig_start_ms)
+        .map_or(0, |prev| prev.end_ms);
+    let cap = if params.duration_ms > 0 {
+        params.duration_ms.max(drag.orig_end_ms)
+    } else {
+        u64::MAX
+    };
+    let max_bound = params
+        .cues
+        .get(drag.ix.saturating_add(1))
+        .filter(|next| next.start_ms >= drag.orig_end_ms)
+        .map_or(cap, |next| next.start_ms.min(cap));
+
+    match drag.kind {
+        CueDragKind::Move => {
+            let high = max_bound.saturating_sub(orig_len);
+            let raw_start = if high < min_bound {
+                min_bound
+            } else {
+                shifted(drag.orig_start_ms, params.delta_ms).clamp(min_bound, high)
+            };
+            // 左右两条边各自就近尝试磁吸，落点必须仍能装下整条且不越界。
+            let left_hit = best_snap(raw_start, &params, |ms| {
+                ms >= min_bound && ms.saturating_add(orig_len) <= max_bound
+            });
+            let right_hit = best_snap(raw_start.saturating_add(orig_len), &params, |ms| {
+                ms >= min_bound.saturating_add(orig_len) && ms <= max_bound
+            });
+            let pick = match (left_hit, right_hit) {
+                (Some(left), Some(right)) => {
+                    let left_dist = left.ms.abs_diff(raw_start);
+                    let right_dist = right.ms.abs_diff(raw_start.saturating_add(orig_len));
+                    Some(
+                        if (right_dist, snap_rank(right.source))
+                            < (left_dist, snap_rank(left.source))
+                        {
+                            (right.ms.saturating_sub(orig_len), right)
+                        } else {
+                            (left.ms, left)
+                        },
+                    )
+                }
+                (Some(left), None) => Some((left.ms, left)),
+                (None, Some(right)) => Some((right.ms.saturating_sub(orig_len), right)),
+                (None, None) => None,
+            };
+            match pick {
+                Some((start, hit))
+                    if start >= min_bound && start.saturating_add(orig_len) <= max_bound =>
+                {
+                    (start, start.saturating_add(orig_len), Some(hit))
+                }
+                _ => (raw_start, raw_start.saturating_add(orig_len), None),
+            }
+        }
+        CueDragKind::TrimStart => {
+            let high = drag.orig_end_ms.saturating_sub(min_len);
+            let raw_start = if high < min_bound {
+                min_bound
+            } else {
+                shifted(drag.orig_start_ms, params.delta_ms).clamp(min_bound, high)
+            };
+            let hit = best_snap(raw_start, &params, |ms| ms >= min_bound && ms <= high);
+            match hit {
+                Some(hit) if hit.ms <= high => (hit.ms, drag.orig_end_ms, Some(hit)),
+                _ => (raw_start, drag.orig_end_ms, None),
+            }
+        }
+        CueDragKind::TrimEnd => {
+            let low = drag.orig_start_ms.saturating_add(min_len);
+            let raw_end = if low > max_bound {
+                max_bound
+            } else {
+                shifted(drag.orig_end_ms, params.delta_ms).clamp(low, max_bound)
+            };
+            let hit = best_snap(raw_end, &params, |ms| ms >= low && ms <= max_bound);
+            match hit {
+                Some(hit) if hit.ms >= low => (drag.orig_start_ms, hit.ms, Some(hit)),
+                _ => (drag.orig_start_ms, raw_end, None),
+            }
+        }
     }
 }
 
@@ -454,5 +681,190 @@ mod tests {
             .into_iter()
             .collect();
         assert_eq!(actual, expected, "乱序交叠条目走线性路径也不漏");
+    }
+
+    fn dragging(ix: usize, kind: CueDragKind, start: u64, end: u64) -> CueDragState {
+        CueDragState {
+            ix,
+            kind,
+            anchor_x: 0.0,
+            orig_start_ms: start,
+            orig_end_ms: end,
+            preview_start_ms: start,
+            preview_end_ms: end,
+            moved: true,
+            snap: None,
+        }
+    }
+
+    fn solve(
+        drag: &CueDragState,
+        cues: &[oneasr_core::Cue],
+        delta_ms: i64,
+        playhead_ms: u64,
+        threshold_ms: u64,
+        speech: &[u64],
+        allow_snap: bool,
+    ) -> (u64, u64, Option<SnapHit>) {
+        solve_cue_drag(CueDragSolveParams {
+            drag,
+            delta_ms,
+            cues,
+            duration_ms: 10_000,
+            playhead_ms,
+            threshold_ms,
+            speech_boundaries: speech,
+            allow_snap,
+        })
+    }
+
+    #[test]
+    fn snap_threshold_scales_pixels_to_time_and_defaults_keep_user_preference() {
+        let span = TimelineSpan {
+            from: 0,
+            len: 10_000,
+        };
+        assert_eq!(snap_threshold_ms(span, 1_000.0), 80);
+        assert_eq!(snap_threshold_ms(span, 0.0), 80_000);
+        // NaN 经 f32::max 忽略后同样收敛到 1px 分母 → 8px = 80_000ms。
+        assert_eq!(snap_threshold_ms(span, f32::NAN), 80_000);
+        let mut viewport = TimelineViewport::default();
+        assert!(viewport.snap_enabled && viewport.cue_drag.is_none());
+        viewport.snap_enabled = false;
+        viewport.pan_drag = Some((1.0, 2));
+        viewport.reset();
+        assert!(!viewport.snap_enabled, "切文件不该重置用户的磁吸开关");
+        assert!(viewport.pan_drag.is_none() && viewport.cue_drag.is_none());
+    }
+
+    #[test]
+    fn move_keeps_duration_clamps_to_neighbors_and_snaps_to_closest_edge() {
+        let cues = vec![cue(0, 1_000), cue(2_000, 3_000), cue(5_000, 6_000)];
+        let drag = dragging(1, CueDragKind::Move, 2_000, 3_000);
+
+        // 无磁吸：保持 1000ms 时长，精确落在 raw 位置。
+        let (s, e, hit) = solve(&drag, &cues, 500, 9_999, 50, &[], false);
+        assert_eq!((s, e, hit), (2_500, 3_500, None));
+        // 左邻封住：不能拖到前一条内部（下界 = 前条结束 1000ms）。
+        let (s, e, _) = solve(&drag, &cues, -2_000, 9_999, 50, &[], false);
+        assert_eq!((s, e), (1_000, 2_000));
+        // 右邻封住：整条右端不能越过下一条开始 5000ms。
+        let (s, e, _) = solve(&drag, &cues, 5_000, 9_999, 50, &[], false);
+        assert_eq!((s, e), (4_000, 5_000));
+
+        // 左边缘离播放头更近：整条左端吸附到播放头。
+        let (s, e, hit) = solve(&drag, &cues, 450, 2_480, 50, &[], true);
+        assert_eq!(s, 2_480, "左边缘应吸附到播放头");
+        assert_eq!(e, 3_480, "整块平移保持原时长");
+        assert_eq!(
+            hit,
+            Some(SnapHit {
+                ms: 2_480,
+                source: SnapSource::Playhead
+            })
+        );
+        // 右边缘离语音边界更近：整条右端吸附，起点相应回退。
+        let (s, e, hit) = solve(&drag, &cues, 450, 9_999, 50, &[3_480], true);
+        assert_eq!((s, e), (2_480, 3_480));
+        assert_eq!(
+            hit,
+            Some(SnapHit {
+                ms: 3_480,
+                source: SnapSource::SpeechBoundary
+            })
+        );
+        // 距播放头与语音边界完全相等：无论哪侧命中，播放头优先级高于语音边界。
+        let (s, _, hit) = solve(&drag, &cues, 480, 2_480, 50, &[3_480], true);
+        assert_eq!(s, 2_480);
+        assert_eq!(hit.expect("应命中").source, SnapSource::Playhead);
+        let (s, e, hit) = solve(&drag, &cues, 480, 3_490, 50, &[2_470], true);
+        assert_eq!((s, e), (2_490, 3_490));
+        assert_eq!(
+            hit,
+            Some(SnapHit {
+                ms: 3_490,
+                source: SnapSource::Playhead
+            }),
+            "左右同距 10ms 时，右侧播放头应胜过左侧语音边界"
+        );
+        // 磁吸落点若越界，必须放弃磁吸，退回合法自由位置。此处用一条
+        // 无邻块的短媒体（媒体上限 2500ms 小于原右端，按原右端 3000ms 兜底），
+        // 播放头 2050 距左边缘仅 50ms 但会把整条推出上限。
+        let no_cues: Vec<oneasr_core::Cue> = Vec::new();
+        let (s, e, hit) = solve_cue_drag(CueDragSolveParams {
+            drag: &drag,
+            delta_ms: 2_000,
+            cues: &no_cues,
+            duration_ms: 2_500,
+            playhead_ms: 2_050,
+            threshold_ms: 100,
+            speech_boundaries: &[],
+            allow_snap: true,
+        });
+        assert_eq!((s, e), (2_000, 3_000), "越界磁吸应退回钳制后的自由位置");
+        assert_eq!(hit, None, "唯一候选会把整条推出媒体上限，必须否决");
+    }
+
+    #[test]
+    fn trim_start_and_end_hold_the_other_edge_and_minimum_duration() {
+        let cues = vec![cue(0, 1_000), cue(1_000, 4_000), cue(6_000, 7_000)];
+        let head = dragging(1, CueDragKind::TrimStart, 1_000, 4_000);
+        let (s, e, _) = solve(&head, &cues, 500, 9_999, 50, &[], false);
+        assert_eq!((s, e), (1_500, 4_000), "修左边时右端不动");
+        let (s, _, _) = solve(&head, &cues, 5_000, 9_999, 50, &[], false);
+        assert_eq!(s, 3_900, "左修边要留 100ms 最小时长");
+        let (s, _, hit) = solve(&head, &cues, 520, 1_480, 50, &[], true);
+        assert_eq!(s, 1_480);
+        assert_eq!(
+            hit,
+            Some(SnapHit {
+                ms: 1_480,
+                source: SnapSource::Playhead
+            })
+        );
+
+        let tail = dragging(1, CueDragKind::TrimEnd, 1_000, 4_000);
+        let (s, e, _) = solve(&tail, &cues, -500, 9_999, 50, &[], false);
+        assert_eq!((s, e), (1_000, 3_500), "修右边时左端不动");
+        let (_, e, _) = solve(&tail, &cues, -5_000, 9_999, 50, &[], false);
+        assert_eq!(e, 1_100, "右修边要留 100ms 最小时长");
+        // 让 raw 末端落在播放头 3480 附近（原末端 4000 - 520）才会触发吸附。
+        let (_, e, hit) = solve(&tail, &cues, -520, 3_480, 50, &[], true);
+        assert_eq!(e, 3_480);
+        assert_eq!(
+            hit,
+            Some(SnapHit {
+                ms: 3_480,
+                source: SnapSource::Playhead
+            })
+        );
+
+        // 极短导入条目：下限按原长算，不强行拉长到 100ms，也不塌成 0。
+        let tiny = [cue(0, 20)];
+        let short_tail = dragging(0, CueDragKind::TrimEnd, 0, 20);
+        let (s, e, _) = solve(&short_tail, &tiny, -5_000, 9_999, 10, &[], false);
+        assert_eq!((s, e), (0, 20), "20ms 条目修边后仍是 20ms，不塌成 0");
+        let short_head = dragging(0, CueDragKind::TrimStart, 0, 20);
+        let (s, e, _) = solve(&short_head, &tiny, 5_000, 9_999, 10, &[], false);
+        assert_eq!((s, e), (0, 20));
+
+        // 同距时邻块边界优先于语音边界。
+        let (_, e, hit) = solve(&tail, &cues, 1_980, 9_999, 50, &[6_000], true);
+        assert_eq!(e, 6_000);
+        assert_eq!(hit.expect("应命中").source, SnapSource::NeighborCue);
+    }
+
+    #[test]
+    fn bypass_snap_lands_exactly_and_overlapping_neighbors_do_not_jump() {
+        let cues = vec![cue(0, 1_000), cue(2_000, 3_000), cue(5_000, 6_000)];
+        let drag = dragging(1, CueDragKind::Move, 2_000, 3_000);
+        let (s, _, hit) = solve(&drag, &cues, 487, 2_490, 50, &[3_490], false);
+        assert_eq!(s, 2_487, "Alt 绕过磁吸后应精确落在自由位置");
+        assert_eq!(hit, None);
+
+        // 外部字幕本来就重叠：不强行跳到邻块边界，只受媒体时长约束。
+        let overlapping = vec![cue(0, 2_500), cue(2_000, 3_000)];
+        let (s, e, _) = solve(&drag, &overlapping, -1_500, 9_999, 50, &[], false);
+        assert_eq!((s, e), (500, 1_500), "交叠邻块不该把条目硬推到 2500ms");
     }
 }

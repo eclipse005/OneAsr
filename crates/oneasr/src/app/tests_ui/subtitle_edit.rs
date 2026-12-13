@@ -2147,3 +2147,270 @@ fn subtitle_waveform_renders_at_multiple_zoom_levels(cx: &mut TestAppContext) {
         );
     }
 }
+
+/// 供拖拽用例共用的编辑页场景：12s 媒体 + 3 条字幕 + 固定 12s 视口。
+fn drag_scene(
+    cx: &mut TestAppContext,
+) -> (
+    gpui_kit::Entity<crate::app::OneAsrApp>,
+    gpui_kit::AnyWindowHandle,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "拖拽.srt",
+        "1\n00:00:00,200 --> 00:00:01,200\n第一句\n\n\
+         2\n00:00:02,000 --> 00:00:03,000\n第二句\n\n\
+         3\n00:00:04,000 --> 00:00:05,000\n第三句\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
+                path: dir.join("clip.mp4"),
+                duration_sec: Some(12.),
+            });
+            app.subtitle_style.position_ms = 0;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        // 测试窗口 focus=false：显式聚焦字幕页，键事件才能进 on_key_down。
+        app.update(cx, |app, cx| {
+            app.subtitle_focus.clone().focus(window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .expect("render drag scene");
+    (app, handle)
+}
+
+fn cue_times(
+    app: &gpui_kit::Entity<crate::app::OneAsrApp>,
+    cx: &TestAppContext,
+) -> Vec<(u64, u64)> {
+    cx.read(|cx| {
+        app.read(cx)
+            .subtitle_state()
+            .expect("doc")
+            .doc
+            .cues()
+            .iter()
+            .map(|cue| (cue.start_ms, cue.end_ms))
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn cue_drag_move_snaps_commits_once_and_undoes_in_one_step(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{Modifiers, MouseButton, point, px};
+
+    let (app, handle) = drag_scene(cx);
+    let original = cue_times(&app, cx);
+    assert_eq!(original[1], (2_000, 3_000));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let snap = window.find("se-snap").bounds();
+        let timeline = window.find("se-timeline").bounds();
+        assert!(
+            snap.right() <= timeline.left(),
+            "se-snap 应完整落在左侧工具栏内（120px）：{snap:?} / {timeline:?}"
+        );
+        assert!(
+            app.read(cx).style_state().timeline.snap_enabled,
+            "磁吸默认开启"
+        );
+
+        // 把播放头放到第二块左边缘附近（2300ms）作为磁吸目标。注意必须在
+        // pointer_down 之前：按下起手会走短点击分支预提交。
+        app.update(cx, |app, cx| {
+            app.subtitle_style.position_ms = 2_300;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let block = window.find("se-block-1").bounds();
+        let start = point(block.origin.x + px(8.), block.origin.y + px(16.));
+        window.pointer_move(start, None, cx);
+        window.pointer_down(start, MouseButton::Left, cx);
+        // 8px / ~1240px 轨宽 ≈ 77ms 磁吸半径；逐步拖近播放头，命中即验参考线。
+        let mut hit_with_guide = None;
+        for dx in [20., 24., 28., 32., 36., 40.] {
+            let at = point(start.x + px(dx), start.y);
+            window.pointer_move(at, Some(MouseButton::Left), cx);
+            window.render_frame(cx);
+            let drag = app
+                .read(cx)
+                .style_state()
+                .timeline
+                .cue_drag
+                .expect("dragging");
+            if drag.snap.is_some() {
+                hit_with_guide = Some((dx, drag.preview_start_ms, drag.snap));
+                assert!(
+                    window.try_find("se-snap-guide").is_some(),
+                    "磁吸命中且参考时刻在视口内时要画 se-snap-guide（dx={dx}）"
+                );
+                break;
+            }
+        }
+        let (dx, preview_start, snap) = hit_with_guide.expect("拖过多个步长后应至少命中一次磁吸");
+        let drag = app
+            .read(cx)
+            .style_state()
+            .timeline
+            .cue_drag
+            .expect("dragging");
+        assert!(drag.moved, "超过 3px 死区必须进入拖拽态");
+        assert_eq!(drag.orig_start_ms, 2_000, "预览不污染文档原始时间");
+        assert_eq!(
+            app.read(cx).subtitle_state().expect("doc").doc.cues()[1].start_ms,
+            2_000,
+            "松手前文档时间必须原样"
+        );
+        assert_eq!(
+            snap,
+            Some(crate::app::subtitle_timeline::SnapHit {
+                ms: 2_300,
+                source: crate::app::subtitle_timeline::SnapSource::Playhead,
+            }),
+            "dx={dx} 时左边缘应磁吸到播放头 2300ms（预览起点 {preview_start}）"
+        );
+        let end = point(start.x + px(dx), start.y);
+        window.pointer_up(end, MouseButton::Left, cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).style_state().timeline.cue_drag.is_none());
+        assert_eq!(
+            app.read(cx).style_state().position_ms,
+            2_300,
+            "拖拽字幕块不应移动播放头（短点击才 seek）"
+        );
+    })
+    .expect("drag cue block");
+    cx.run_until_parked();
+    let moved = cue_times(&app, cx);
+    let moved_len = moved[1].1 - moved[1].0;
+    assert_eq!(moved_len, 1_000, "整块平移保持原时长");
+    assert_eq!(moved[1].0, 2_300, "落点应为磁吸时刻");
+
+    cx.update(|cx| app.update(cx, |app, cx| app.subtitle_undo(cx)));
+    assert_eq!(
+        cue_times(&app, cx),
+        original,
+        "一次 Ctrl+Z 必须还原整次拖拽"
+    );
+
+    // 短点击（不超死区）仍选中并 seek，不走拖拽提交。
+    cx.update_window(handle, |_, window, cx| {
+        window.change_modifiers(Modifiers::default(), cx);
+        window.click("se-block-2", cx);
+    })
+    .expect("short click block");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| app.read(cx).style_state().position_ms),
+        4_000,
+        "短点击应保留既有 seek 行为"
+    );
+    assert_eq!(
+        cx.update(|cx| app.read(cx).subtitle_state().and_then(|s| s.selected)),
+        Some(2),
+        "短点击应保留既有选中行为"
+    );
+}
+
+#[gpui_kit::test]
+fn cue_trim_alt_bypass_and_escape_cancel(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{Modifiers, MouseButton, point, px};
+
+    let (app, handle) = drag_scene(cx);
+    let original = cue_times(&app, cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let grip = window.find("se-block-0-trim-end").bounds();
+        let y = grip.origin.y + grip.size.height * 0.5;
+        let x = grip.origin.x + grip.size.width * 0.5;
+        let start = point(x, y);
+        window.pointer_move(start, None, cx);
+        window.pointer_down(start, MouseButton::Left, cx);
+        let end = point(x + px(48.), y);
+        window.pointer_move(end, Some(MouseButton::Left), cx);
+        window.render_frame(cx);
+        let drag = app
+            .read(cx)
+            .style_state()
+            .timeline
+            .cue_drag
+            .expect("trimming");
+        assert_eq!(drag.orig_start_ms, 200, "修右边时左端固定");
+        assert!(drag.preview_end_ms > 1_200, "右拖应延长结束时间");
+        window.pointer_up(end, MouseButton::Left, cx);
+        window.render_frame(cx);
+    })
+    .expect("trim cue end");
+    cx.run_until_parked();
+    let trimmed = cue_times(&app, cx);
+    assert_ne!(trimmed, original, "右手柄拖拽应改结束时间");
+    assert_eq!(trimmed[0].0, original[0].0, "修右边不动开始时间");
+
+    // Alt 绕过磁吸：先把播放头放在左手柄附近的 500ms（无 Alt 时本会吸附），
+    // 再按住 Alt 拖，检查无吸附参考线、落点精确。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.subtitle_style.position_ms = 500;
+            cx.notify();
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.change_modifiers(Modifiers::alt(), cx);
+        window.render_frame(cx);
+        let grip = window.find("se-block-0-trim-start").bounds();
+        let y = grip.origin.y + grip.size.height * 0.5;
+        let x = grip.origin.x + grip.size.width * 0.5;
+        let start = point(x, y);
+        window.pointer_move(start, None, cx);
+        window.pointer_down(start, MouseButton::Left, cx);
+        let end = point(x + px(32.), y);
+        window.pointer_move(end, Some(MouseButton::Left), cx);
+        window.render_frame(cx);
+        let drag = app
+            .read(cx)
+            .style_state()
+            .timeline
+            .cue_drag
+            .expect("alt trimming");
+        assert_eq!(drag.snap, None, "Alt 按住时不允许任何磁吸命中");
+        assert!(
+            drag.preview_start_ms.abs_diff(500) > 8,
+            "Alt 绕磁吸后落点不该精确贴到播放头 500ms：{}",
+            drag.preview_start_ms
+        );
+        assert!(
+            window.try_find("se-snap-guide").is_none(),
+            "Alt 绕磁吸时不画参考线"
+        );
+        // Esc 取消：预览丢掉，文档与撤销栈丝毫不动。
+        window.key_down("escape", false, cx);
+        window.render_frame(cx);
+        assert!(
+            app.read(cx).style_state().timeline.cue_drag.is_none(),
+            "Esc 应立刻清掉拖拽预览"
+        );
+        window.pointer_up(end, MouseButton::Left, cx);
+        window.change_modifiers(Modifiers::default(), cx);
+        window.render_frame(cx);
+    })
+    .expect("alt trim and escape");
+    cx.run_until_parked();
+    assert_eq!(cue_times(&app, cx), trimmed, "Esc 取消后文档时间不能变");
+    // 拖拽中按 Esc 后，之前那次成功修边仍只需一步撤销。
+    cx.update(|cx| app.update(cx, |app, cx| app.subtitle_undo(cx)));
+    assert_eq!(cue_times(&app, cx), original, "Esc 不该在撤销栈里留一步");
+}

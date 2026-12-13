@@ -507,6 +507,14 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .key_context("SubtitleEdit")
         .child(toolbar)
         .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            // Esc 优先：拖拽中放弃预览，文档与撤销栈丝毫不动。
+            if ev.keystroke.key.eq_ignore_ascii_case("escape")
+                && this.style_state().timeline.cue_drag.is_some()
+            {
+                this.cancel_cue_drag(cx);
+                cx.stop_propagation();
+                return;
+            }
             if this.subtitle_edit.is_none()
                 && !this.style_state().inspector_open
                 && ev.keystroke.key == "space"

@@ -133,6 +133,8 @@ impl WaveformBuilder {
                 bucket.push(acc.seal());
             }
         }
+        // 顺手记下 10ms 层的最大 RMS，拖拽磁吸可零解码开销地找语音边界。
+        let max_rms_10ms = b1.iter().map(|b| b.rms).max().unwrap_or(0);
         WaveformPyramid {
             levels: [
                 b0.into_boxed_slice(),
@@ -141,6 +143,7 @@ impl WaveformBuilder {
                 b3.into_boxed_slice(),
             ],
             samples,
+            max_rms_10ms,
         }
     }
 }
@@ -150,6 +153,8 @@ impl WaveformBuilder {
 pub(crate) struct WaveformPyramid {
     levels: [Box<[WaveBucket]>; 4],
     samples: u64,
+    /// 10ms 层的最大 RMS（定点数），语音边界检测用的全局响度基准。
+    max_rms_10ms: u16,
 }
 
 impl WaveformPyramid {
@@ -167,6 +172,58 @@ impl WaveformPyramid {
     pub(crate) fn level(&self, index: usize) -> (&[WaveBucket], u64) {
         assert!(index < LEVEL_BUCKET_MS.len(), "波形层级越界");
         (&self.levels[index], LEVEL_BUCKET_MS[index])
+    }
+
+    /// 从 10ms RMS 层提取 `[start_ms, end_ms]` 窗口内的语音起止/静音边界。
+    /// 向前多看 200ms 建立稳定初始态，用双阈值滞回消抖：连续 20ms 超进入阈值
+    /// 才算起音，连续 30ms 低于退出阈值才算收音。只吐落在窗口内的边界。
+    pub(crate) fn speech_boundaries_in(&self, start_ms: u64, end_ms: u64) -> Vec<u64> {
+        const BUCKET_MS: u64 = 10;
+        if self.max_rms_10ms == 0 || self.levels[1].is_empty() || end_ms < start_ms {
+            return Vec::new();
+        }
+        let max_rms = decode_unit(self.max_rms_10ms);
+        let enter_speech = (max_rms * 0.12).clamp(0.02, 0.08);
+        let leave_speech = enter_speech * 0.5;
+        let scan_from = (start_ms.saturating_sub(200) / BUCKET_MS) as usize;
+        let scan_to = ((end_ms / BUCKET_MS) as usize + 4).min(self.levels[1].len());
+        if scan_from >= scan_to {
+            return Vec::new();
+        }
+
+        let mut out = Vec::new();
+        let mut in_speech = false;
+        let mut run_start = scan_from;
+        let mut run = 0usize;
+        for i in scan_from..scan_to {
+            let rms = self.levels[1][i].rms_f32();
+            // 静音态找连续 2 桶超进入阈值，语音态找连续 3 桶低于退出阈值。
+            // 中间滞回带不算任何一边，连跑被打断就从头计时。
+            let crossing = if in_speech {
+                rms <= leave_speech
+            } else {
+                rms >= enter_speech
+            };
+            if !crossing {
+                run = 0;
+                continue;
+            }
+            if run == 0 {
+                run_start = i;
+            }
+            run += 1;
+            let needed = if in_speech { 3 } else { 2 };
+            if run >= needed {
+                let boundary = (run_start as u64) * BUCKET_MS;
+                if (start_ms..=end_ms).contains(&boundary) {
+                    out.push(boundary);
+                }
+                in_speech = !in_speech;
+                run = 0;
+            }
+        }
+        out.dedup();
+        out
     }
 
     /// 选出满足 `bucket_ms <= ms_per_column` 的最粗层；不足 1ms/非有限值用最细层。
@@ -481,5 +538,54 @@ mod tests {
         }
         let (buckets, _) = pyramid.level(0);
         assert!(buckets.is_empty(), "空金字塔只有最细层为空是合法空态");
+    }
+
+    /// 100ms 静音 → 200ms 语音 → 200ms 静音：起音/收音都落在 10ms 桶上。
+    fn silence_speech_silence() -> WaveformPyramid {
+        let mut builder = WaveformBuilder::new();
+        fill(&mut builder, 100 * SAMPLES_PER_MS, 0.0);
+        fill(&mut builder, 200 * SAMPLES_PER_MS, 0.8);
+        fill(&mut builder, 200 * SAMPLES_PER_MS, 0.0);
+        builder.finish()
+    }
+
+    #[test]
+    fn speech_boundaries_find_onset_and_offset_within_20ms() {
+        let pyramid = silence_speech_silence();
+        let found = pyramid.speech_boundaries_in(0, 500);
+        assert_eq!(found.len(), 2, "静音→语音→静音应吐出两条边界：{found:?}");
+        assert!(found[0].abs_diff(100) <= 20, "起音应约 100ms：{found:?}");
+        assert!(found[1].abs_diff(300) <= 20, "收音应约 300ms：{found:?}");
+
+        // 向前多看 200ms 建立初始态：从语音中段开始查，收音边界仍要吐出。
+        let inside = pyramid.speech_boundaries_in(200, 400);
+        assert_eq!(inside.len(), 1, "窗口从语音中段开始时只剩收音：{inside:?}");
+        assert!(inside[0].abs_diff(300) <= 20);
+    }
+
+    #[test]
+    fn speech_boundaries_filter_outside_windows_and_silence() {
+        let pyramid = silence_speech_silence();
+        assert!(
+            pyramid.speech_boundaries_in(150, 250).is_empty(),
+            "纯语音窗口内无边界，不该泄漏窗口外的起音/收音"
+        );
+        assert_eq!(pyramid.speech_boundaries_in(280, 320), vec![300]);
+        assert!(pyramid.speech_boundaries_in(500, 100).is_empty());
+        assert!(pyramid.speech_boundaries_in(10_000, 20_000).is_empty());
+
+        let mut silent = WaveformBuilder::new();
+        fill(&mut silent, 500 * SAMPLES_PER_MS, 0.0);
+        let silent = silent.finish();
+        assert!(
+            silent.speech_boundaries_in(0, 500).is_empty(),
+            "全静音（max_rms=0）不该有语音边界"
+        );
+        assert!(
+            WaveformBuilder::new()
+                .finish()
+                .speech_boundaries_in(0, 500)
+                .is_empty()
+        );
     }
 }

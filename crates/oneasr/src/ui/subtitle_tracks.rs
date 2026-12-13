@@ -1,6 +1,6 @@
 //! 标尺、字幕块、音频波形与播放头共用同一段可平移/缩放的可见时间。
 use super::btn;
-use crate::app::subtitle_timeline::{TimelineSpan, visible_cue_indices};
+use crate::app::subtitle_timeline::{CueDragKind, TimelineSpan, visible_cue_indices};
 use crate::app::subtitle_waveform::WaveSample;
 use crate::app::{OneAsrApp, subtitle_style::format_clock};
 use crate::design::{
@@ -303,14 +303,31 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
     let mut blocks = div().relative().h(px(38.)).w_full().overflow_hidden();
     if let Some(doc) = app.subtitle_state() {
         let cues = doc.doc.cues();
-        for ix in visible_cue_indices(cues, span, doc.cues_monotonic()) {
+        let mut indices: Vec<usize> = visible_cue_indices(cues, span, doc.cues_monotonic())
+            .into_iter()
+            .collect();
+        // 被拖的块即使预览区间已不在原可见集合里（或乱序），也要保持渲染。
+        if let Some(drag) = state.timeline.cue_drag
+            && drag.ix < cues.len()
+            && !indices.contains(&drag.ix)
+            && drag.preview_end_ms > span.from
+            && drag.preview_start_ms < span.end()
+        {
+            indices.push(drag.ix);
+        }
+        for ix in indices {
             let cue = &cues[ix];
-            let left = span.fraction(cue.start_ms);
-            let right = span.fraction(cue.end_ms);
+            let drag = state.timeline.cue_drag.filter(|drag| drag.ix == ix);
+            // 拖拽期间一律按预览时间画；预览态不碰文档。
+            let (cue_start, cue_end) = drag
+                .map(|d| (d.preview_start_ms, d.preview_end_ms))
+                .unwrap_or((cue.start_ms, cue.end_ms));
+            let left = span.fraction(cue_start);
+            let right = span.fraction(cue_end);
             if right <= left {
                 continue;
             }
-            let active = cue.start_ms <= now && now < cue.end_ms;
+            let active = cue_start <= now && now < cue_end;
             // 卡拉OK块与列表同节奏：已唱与当前词同色、只文字变色（不加粗、
             // 词不设背景）；普通块无逐字（空表）。整块活动底色保持不变。
             let block_highlights: Vec<(Range<usize>, HighlightStyle)> = doc
@@ -326,55 +343,89 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
                     )]
                 })
                 .unwrap_or_default();
-            let start = cue.start_ms;
-            blocks = blocks.child(
-                div()
-                    .absolute()
-                    .left(relative(left))
-                    .w(relative(right - left))
-                    .top(px(3.))
-                    .h(px(32.))
-                    .pr(px(2.))
-                    .child(
-                        div()
-                            .id(ElementId::Name(format!("se-block-{ix}").into()))
-                            .test_support()
-                            .cursor_pointer()
-                            .size_full()
-                            .rounded(px(radius::CONTROL))
-                            .bg(if active { ink.accent } else { ink.accent_soft })
-                            .border_1()
-                            .border_color(if active || doc.selected == Some(ix) {
-                                ink.accent
-                            } else {
-                                ink.accent.alpha(0.25)
-                            })
-                            .hover(|el| el.border_color(ink.accent))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(if active { ink.on_accent } else { ink.accent_fg })
-                            .text_size(px(fs::BODY))
-                            .line_height(px(30.))
-                            .px(px(space::S2))
-                            .child(
-                                StyledText::new(cue.text.replace('\n', " "))
-                                    .with_highlights(block_highlights),
-                            )
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                cx.stop_propagation();
-                                this.commit_subtitle_edit(cx);
-                                if this.subtitle_editing_ix().is_some() {
-                                    return;
-                                }
-                                this.select_subtitle_cue(ix, cx);
-                                this.subtitle_scroll
-                                    .scroll_to_item(ix, ScrollStrategy::Center);
-                                this.seek_to_ms(start as i64, window, cx);
-                            })),
+            let is_dragging = drag.is_some();
+            let mut pill = div()
+                .id(ElementId::Name(format!("se-block-{ix}").into()))
+                .test_support()
+                .relative()
+                .when_else(
+                    is_dragging,
+                    |el| el.cursor_grabbing(),
+                    |el| el.cursor_grab(),
+                )
+                .size_full()
+                .rounded(px(radius::CONTROL))
+                .bg(if active { ink.accent } else { ink.accent_soft })
+                .border_1()
+                .border_color(if active || doc.selected == Some(ix) {
+                    ink.accent
+                } else {
+                    ink.accent.alpha(0.25)
+                })
+                .hover(|el| el.border_color(ink.accent))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(if active { ink.on_accent } else { ink.accent_fg })
+                .text_size(px(fs::BODY))
+                .line_height(px(30.))
+                .px(px(space::S2))
+                .child(
+                    StyledText::new(cue.text.replace('\n', " ")).with_highlights(block_highlights),
+                );
+            // 修边手柄放在圆角块内部（紧贴内容边缘并随圆角裁切，不伸进块间 2px 缝隙），
+            // 只在块足够宽（占视口 2.5% 以上）时出现；悬停仅改透明度，不改边框/尺寸。
+            if right - left >= 0.025 {
+                for (kind, id, side) in [
+                    (
+                        CueDragKind::TrimStart,
+                        ElementId::Name(format!("se-block-{ix}-trim-start").into()),
+                        true,
                     ),
+                    (
+                        CueDragKind::TrimEnd,
+                        ElementId::Name(format!("se-block-{ix}-trim-end").into()),
+                        false,
+                    ),
+                ] {
+                    let grip = div()
+                        .id(id)
+                        .test_support()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .when(side, |el| el.left_0())
+                        .when(!side, |el| el.right_0())
+                        .w(px(6.))
+                        .cursor_ew_resize()
+                        .hover(|el| el.bg(ink.accent.alpha(0.35)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.begin_cue_drag(ix, kind, f32::from(e.position.x), cx);
+                            }),
+                        );
+                    pill = pill.child(grip);
+                }
+            }
+            // 手柄的 stop_propagation 保证按下左右边缘不会冒泡到块体平移。
+            pill = pill.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.begin_cue_drag(ix, CueDragKind::Move, f32::from(e.position.x), cx);
+                }),
             );
+            let block = div()
+                .absolute()
+                .left(relative(left))
+                .w(relative(right - left))
+                .top(px(3.))
+                .h(px(32.))
+                .pr(px(2.))
+                .child(pill);
+            blocks = blocks.child(block);
         }
     }
     let waveform = div()
@@ -416,6 +467,8 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
                     ),
             )
         });
+    // 拖拽更新也要读轨道宽度：先克隆一份给 mouse_move 闭包。
+    let drag_geometry = geometry.clone();
     let scrub_time = {
         let geometry = geometry.clone();
         move |x: Pixels| {
@@ -504,7 +557,39 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
                 cx.notify();
             }),
         )
+        .when(
+            state.timeline.cue_drag.is_some_and(|drag| {
+                drag.moved && drag.snap.is_some_and(|hit| span.contains(hit.ms))
+            }),
+            |el| {
+                let Some(hit) = state.timeline.cue_drag.and_then(|drag| drag.snap) else {
+                    return el;
+                };
+                el.child(
+                    div()
+                        .id("se-snap-guide")
+                        .test_support()
+                        .absolute()
+                        .top_0()
+                        .bottom(px(PAN_BAR_HEIGHT))
+                        .left(relative(span.fraction(hit.ms)))
+                        .w(px(1.))
+                        .bg(ink.warn),
+                )
+            },
+        )
         .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+            if this.subtitle_style.timeline.cue_drag.is_some() {
+                if e.pressed_button != Some(MouseButton::Left) {
+                    // 左键已松开却没收到 mouse_up（失焦/出窗）：放弃预览。
+                    this.cancel_cue_drag(cx);
+                } else {
+                    let (_, w) = drag_geometry.get();
+                    this.update_cue_drag(f32::from(e.position.x), w, e.modifiers.alt, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
             if this.subtitle_style.scrub.is_some() && e.pressed_button == Some(MouseButton::Left) {
                 this.subtitle_style.position_ms = scrub_time_move(e.position.x);
                 this.schedule_frame(cx);
@@ -513,11 +598,19 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
         }))
         .on_mouse_up(
             MouseButton::Left,
-            cx.listener(|this, _: &MouseUpEvent, window, cx| this.finish_scrub(window, cx)),
+            cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                if !this.finish_cue_drag(window, cx) {
+                    this.finish_scrub(window, cx);
+                }
+            }),
         )
         .on_mouse_up_out(
             MouseButton::Left,
-            cx.listener(|this, _: &MouseUpEvent, window, cx| this.finish_scrub(window, cx)),
+            cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                if !this.finish_cue_drag(window, cx) {
+                    this.finish_scrub(window, cx);
+                }
+            }),
         );
     let mut tools = div()
         .h(px(26.))
@@ -559,6 +652,19 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
                 this.toggle_timeline_follow(cx);
             })),
     );
+    let snap_tip = t(L::SE_SNAP_TOGGLE);
+    tools = tools.child(
+        btn::ghost("se-snap")
+            .small()
+            .icon(IconName::Magnet)
+            .accessibility_label(snap_tip)
+            .tooltip(snap_tip)
+            .toggled(state.timeline.snap_enabled)
+            .selected(state.timeline.snap_enabled)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.toggle_timeline_snap(cx);
+            })),
+    );
     let label = |icon, text: &'static str, height| {
         div()
             .flex()
@@ -581,7 +687,7 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
         .child(
             div()
                 .flex_shrink_0()
-                .w(px(100.))
+                .w(px(120.))
                 .bg(ink.raised)
                 .border_r_1()
                 .border_color(ink.border)
