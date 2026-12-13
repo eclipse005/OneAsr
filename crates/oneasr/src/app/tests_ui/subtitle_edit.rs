@@ -2414,3 +2414,87 @@ fn cue_trim_alt_bypass_and_escape_cancel(cx: &mut TestAppContext) {
     cx.update(|cx| app.update(cx, |app, cx| app.subtitle_undo(cx)));
     assert_eq!(cue_times(&app, cx), original, "Esc 不该在撤销栈里留一步");
 }
+
+#[gpui_kit::test]
+fn precise_playhead_shortcuts(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestEventExt as _;
+    let (app, handle) = drag_scene(cx);
+    let original = cue_times(&app, cx);
+    let press = |cx: &mut TestAppContext, key: &str, ms: u64| {
+        cx.update_window(handle, |_, window, cx| {
+            app.update(cx, |app, cx| {
+                app.select_subtitle_cue(1, cx);
+                app.subtitle_style.position_ms = ms;
+            });
+            window.key_down(key, false, cx);
+        })
+        .unwrap();
+    };
+    press(cx, "ctrl-s", 2350);
+    assert_eq!(cue_times(&app, cx), original);
+    press(cx, "s", 2000);
+    assert_eq!(cue_times(&app, cx), original);
+    press(cx, "s", 2350);
+    assert_eq!(&cue_times(&app, cx)[1..3], &[(2000, 2350), (2350, 3000)]);
+    cx.update(|cx| app.update(cx, |app, cx| app.subtitle_undo(cx)));
+    assert_eq!(cue_times(&app, cx), original);
+    for (key, ms, expected) in [
+        ("[", 2250, (2250, 3000)),
+        ("]", 2750, (2000, 2750)),
+        ("[", 50, (1200, 3000)),
+        ("]", 5000, (2000, 4000)),
+    ] {
+        press(cx, key, ms);
+        assert_eq!(cue_times(&app, cx)[1], expected);
+        cx.update(|cx| app.update(cx, |app, cx| app.subtitle_undo(cx)));
+        assert_eq!(cue_times(&app, cx), original);
+    }
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.subtitle_style.position_ms = 2500;
+            app.begin_subtitle_edit(1, window, cx);
+            app.subtitle_focus.clone().focus(window, cx);
+        });
+        for key in ["[", "]", "s", "l"] {
+            window.key_down(key, false, cx);
+        }
+        assert!(app.read(cx).subtitle_edit.is_some());
+        assert!(!app.read(cx).subtitle_style.timeline.loop_cue);
+    })
+    .unwrap();
+    assert_eq!(cue_times(&app, cx), original);
+}
+
+#[gpui_kit::test]
+fn precise_loop_controls(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    let (app, handle) = drag_scene(cx);
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.select_subtitle_cue(1, cx));
+        window.render_frame(cx);
+        assert!(window.try_find("se-loop-region").is_none());
+        window.click("se-loop-cue", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).subtitle_style.timeline.loop_cue);
+        assert!(window.try_find("se-loop-region").is_some());
+        app.update(cx, |app, cx| app.subtitle_focus.clone().focus(window, cx));
+        window.key_down("l", false, cx);
+        assert!(!app.read(cx).subtitle_style.timeline.loop_cue);
+        assert!(window.try_find("se-loop-region").is_none());
+        window.key_down("l", false, cx);
+        app.update(cx, |app, cx| {
+            app.subtitle_style.position_ms = 5000;
+            app.toggle_play(cx);
+            assert_eq!(app.subtitle_style.position_ms, 2000);
+            app.subtitle_style.position_ms = 2750;
+            assert!(app.subtitle_align_cue_edge_to_playhead(false, cx));
+            assert!(!app.wrap_preview_tick(2749, 12000, cx));
+            assert!(app.wrap_preview_tick(2750, 12000, cx));
+            assert_eq!(app.subtitle_style.position_ms, 2000);
+            assert!(app.subtitle_style.playing);
+            app.reset_preview(None, cx);
+            assert!(!app.subtitle_style.timeline.loop_cue);
+        });
+    })
+    .unwrap();
+}

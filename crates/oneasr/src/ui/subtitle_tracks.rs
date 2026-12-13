@@ -268,6 +268,22 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
         .h(px(26.))
         .border_b_1()
         .border_color(ink.border);
+    if let Some((ls, le)) = app.active_loop_bounds()
+        && ls < span.end()
+        && le > span.from
+    {
+        ruler = ruler.child(
+            div()
+                .id("se-loop-region")
+                .test_support()
+                .absolute()
+                .top_0()
+                .left(relative(span.fraction(ls)))
+                .w(relative(span.fraction(le) - span.fraction(ls)))
+                .h(px(2.))
+                .bg(ink.accent),
+        );
+    }
     for i in 0..50 {
         let pos = i as f32 / 50.;
         let major = i % 5 == 0;

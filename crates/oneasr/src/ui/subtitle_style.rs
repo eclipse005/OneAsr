@@ -14,7 +14,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable, Icon, Sizable};
+use gpui_kit::component::{Disableable, Icon, Selectable as _, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -309,6 +309,7 @@ pub(super) fn preview(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElemen
     } else {
         t(L::SE_PLAY)
     };
+    let loop_tip = t(L::SE_LOOP_CUE);
     let transport = div()
         .flex()
         .items_center()
@@ -359,6 +360,17 @@ pub(super) fn preview(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElemen
             cx,
             |this, _w, cx| this.seek_by_ms(5_000, _w, cx),
         ))
+        .child(
+            btn::ghost("se-loop-cue")
+                .small()
+                .icon(IconName::Repeat1)
+                .accessibility_label(loop_tip)
+                .tooltip(loop_tip)
+                .disabled(duration_ms == 0)
+                .toggled(state.timeline.loop_cue)
+                .selected(state.timeline.loop_cue)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_loop_cue(cx))),
+        )
         .child(
             div()
                 .flex_1()

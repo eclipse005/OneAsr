@@ -250,6 +250,9 @@ pub mod L {
     pub const SE_EXPORT_ASS: Str = Str::new("导出 ASS", "Export ASS");
     pub const SE_ADD_CUE: Str = Str::new("添加条目", "Add cue");
     pub const SE_DELETE_CUE: Str = Str::new("删除条目", "Delete cue");
+    pub const SE_ALIGN_START: Str = Str::new("起点对齐播放头 [", "Align start to playhead [");
+    pub const SE_ALIGN_END: Str = Str::new("终点对齐播放头 ]", "Align end to playhead ]");
+    pub const SE_LOOP_CUE: Str = Str::new("单条循环试听 (L)", "Loop selected cue (L)");
     pub const SE_SPLIT_CUE: Str = Str::new("拆分条目", "Split cue");
     pub const SE_MERGE_CUE: Str = Str::new("合并下一条", "Merge with next");
     pub const SE_REDO: Str = Str::new("重做", "Redo");

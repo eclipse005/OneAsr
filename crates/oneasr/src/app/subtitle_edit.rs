@@ -1025,26 +1025,79 @@ impl OneAsrApp {
     }
 
     pub(crate) fn subtitle_split_cue(&mut self, cx: &mut Context<Self>) {
-        if self.subtitle_edit.is_some() {
-            self.commit_subtitle_edit(cx);
-            if self.subtitle_edit.is_some() {
-                return;
-            }
+        self.split_subtitle(true, cx);
+    }
+
+    pub(crate) fn subtitle_split_at_playhead(&mut self, cx: &mut Context<Self>) -> bool {
+        self.split_subtitle(false, cx)
+    }
+
+    fn split_subtitle(&mut self, allow_midpoint: bool, cx: &mut Context<Self>) -> bool {
+        if !self.try_commit_subtitle_edit(cx) {
+            return false;
         }
-        let selected = self.subtitle_state().and_then(|state| state.selected);
-        let mut split_done = false;
-        if let Some(ix) = selected
-            && let Some(state) = self.subtitle.as_mut()
-            && state.doc.split(ix).is_some()
+        self.cancel_cue_drag(cx);
+        let now = self.subtitle_style.position_ms;
+        let Some(state) = self.subtitle.as_mut() else {
+            return false;
+        };
+        let inside = |c: &oneasr_core::Cue| c.start_ms < now && now < c.end_ms;
+        // 工具栏只处理选中行，快捷键只处理播放头所在行。
+        let selected = state.selected;
+        let ix = if allow_midpoint {
+            selected
+        } else {
+            selected
+                .filter(|&ix| state.doc.get(ix).is_some_and(inside))
+                .or_else(|| state.doc.cues().iter().position(inside))
+        };
+        let Some(ix) = ix else {
+            return false;
+        };
+        if state.doc.split_at(ix, now).is_none()
+            && (!allow_midpoint || state.doc.split(ix).is_none())
         {
-            state.refresh_measurement();
-            state.selected = Some(ix);
-            split_done = true;
+            return false;
         }
-        if split_done {
-            self.schedule_frame(cx);
-        }
+        state.refresh_measurement();
+        state.selected = Some(ix);
+        self.schedule_frame(cx);
         cx.notify();
+        true
+    }
+
+    pub(crate) fn subtitle_align_cue_edge_to_playhead(
+        &mut self,
+        align_start: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.try_commit_subtitle_edit(cx) {
+            return false;
+        }
+        self.cancel_cue_drag(cx);
+        let duration = self.transport_duration();
+        let Some(state) = self.subtitle.as_mut() else {
+            return false;
+        };
+        let Some(ix) = state.selected else {
+            return false;
+        };
+        let Some((start, end)) = super::subtitle_timeline::aligned_cue_edge(
+            state.doc.cues(),
+            ix,
+            align_start,
+            self.subtitle_style.position_ms,
+            duration,
+        ) else {
+            return false;
+        };
+        if state.doc.set_times(ix, start, end).is_err() {
+            return false;
+        }
+        state.refresh_measurement();
+        self.schedule_frame(cx);
+        cx.notify();
+        true
     }
 
     pub(crate) fn subtitle_merge_cue(&mut self, cx: &mut Context<Self>) {

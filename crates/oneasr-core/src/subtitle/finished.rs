@@ -300,6 +300,28 @@ impl FinishedDoc {
         let half = chars.len() / 2;
         let left: String = chars[..half].iter().collect::<String>().trim().to_string();
         let right: String = chars[half..].iter().collect::<String>().trim().to_string();
+        self.apply_split(ix, cue, mid_ms, left, right)
+    }
+
+    /// 只允许在条目内部切分，两段文字和时间共用一条撤销记录。
+    pub fn split_at(&mut self, ix: usize, at_ms: u64) -> Option<usize> {
+        let cue = self.cues.get(ix)?;
+        if at_ms <= cue.start_ms || at_ms >= cue.end_ms {
+            return None;
+        }
+        let ratio = (at_ms - cue.start_ms) as f64 / (cue.end_ms - cue.start_ms) as f64;
+        let (left, right) = split_text_at_ratio(&cue.text, ratio);
+        self.apply_split(ix, cue.clone(), at_ms, left, right)
+    }
+
+    fn apply_split(
+        &mut self,
+        ix: usize,
+        cue: Cue,
+        at_ms: u64,
+        left: String,
+        right: String,
+    ) -> Option<usize> {
         self.apply_patch(Patch::new(
             ix,
             vec![cue.clone()],
@@ -307,12 +329,12 @@ impl FinishedDoc {
                 Cue {
                     index: cue.index,
                     start_ms: cue.start_ms,
-                    end_ms: mid_ms,
+                    end_ms: at_ms,
                     text: left,
                 },
                 Cue {
                     index: ix + 2,
-                    start_ms: mid_ms,
+                    start_ms: at_ms,
                     end_ms: cue.end_ms,
                     text: right,
                 },
@@ -392,6 +414,30 @@ fn renumbered(mut cues: Vec<Cue>) -> Vec<Cue> {
         cue.index = ix + 1;
     }
     cues
+}
+
+fn split_text_at_ratio(text: &str, ratio: f64) -> (String, String) {
+    let chars: Vec<_> = text.chars().collect();
+    if chars.len() < 2 {
+        let trimmed = text.trim();
+        return if ratio < 0.5 {
+            (String::new(), trimmed.into())
+        } else {
+            (trimmed.into(), String::new())
+        };
+    }
+    let target = (chars.len() as f64 * ratio).round() as usize;
+    // 排除首尾空白，避免为保留单词而切出空白行。
+    let first = chars.iter().position(|c| !c.is_whitespace()).unwrap_or(0);
+    let last = chars.iter().rposition(|c| !c.is_whitespace()).unwrap_or(0);
+    let cut = (first + 1..last)
+        .filter(|&j| chars[j].is_whitespace())
+        .min_by_key(|j| j.abs_diff(target))
+        .unwrap_or(target.clamp(1, chars.len() - 1));
+    (
+        chars[..cut].iter().collect::<String>().trim().to_string(),
+        chars[cut..].iter().collect::<String>().trim().to_string(),
+    )
 }
 
 /// 两段文字的拼接规则：拉丁字母相邻时补一个空格（否则单词粘连），
@@ -1335,6 +1381,32 @@ mod tests {
         );
         assert!(!doc.can_undo(), "被拒绝的修改不该留下撤销步");
         assert!(!doc.is_dirty());
+    }
+
+    #[test]
+    fn split_at_precise_time_and_text() {
+        let mut doc = FinishedDoc::new(vec![
+            cue(100, 1100, "hello world"),
+            cue(1200, 2200, "春夏秋冬"),
+        ]);
+        let before = doc.cues().to_vec();
+        for (ix, at) in [(0, 99), (0, 100), (0, 1100), (0, 1101), (2, 350)] {
+            assert_eq!(doc.split_at(ix, at), None);
+        }
+        assert!(!doc.undo());
+        assert_eq!(doc.split_at(0, 350), Some(1));
+        assert_eq!(doc.cues()[0].end_ms, 350);
+        assert_eq!(doc.cues()[1].start_ms, 350);
+        assert_eq!(doc.cues()[0].text, "hello");
+        assert_eq!(doc.cues()[1].text, "world");
+        assert!(doc.undo());
+        assert_eq!(doc.cues(), before);
+        assert_eq!(doc.split_at(1, 1950), Some(2));
+        assert_eq!(doc.cues()[1].text, "春夏秋");
+        assert_eq!(doc.cues()[2].text, "冬");
+        assert_eq!(split_text_at_ratio("", 0.2), Default::default());
+        assert_eq!(split_text_at_ratio("字", 0.2).1, "字");
+        assert_eq!(split_text_at_ratio("字", 0.5).0, "字");
     }
 
     #[test]

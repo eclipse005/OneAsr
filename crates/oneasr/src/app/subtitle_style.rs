@@ -890,6 +890,55 @@ impl OneAsrApp {
         }
     }
 
+    pub(crate) fn active_loop_bounds(&self) -> Option<(u64, u64)> {
+        if !self.subtitle_style.timeline.loop_cue {
+            return None;
+        }
+        let doc = self.subtitle.as_ref()?;
+        super::subtitle_timeline::loop_cue_bounds(
+            doc.doc.cues(),
+            doc.selected,
+            self.subtitle_style.position_ms,
+        )
+    }
+
+    fn loop_entry(&self) -> Option<u64> {
+        let (start, end) = self.active_loop_bounds()?;
+        (!(start..end).contains(&self.subtitle_style.position_ms)).then_some(start)
+    }
+
+    pub(crate) fn toggle_loop_cue(&mut self, cx: &mut Context<Self>) {
+        self.subtitle_style.timeline.loop_cue = !self.subtitle_style.timeline.loop_cue;
+        if self.subtitle_style.playing
+            && let Some(start) = self.loop_entry()
+        {
+            self.restart_loop(start, self.transport_duration(), cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn wrap_preview_tick(&mut self, now: u64, end: u64, cx: &mut Context<Self>) -> bool {
+        // 先用上一帧的位置确定未选中时的试听条目，越过末尾也不会丢掉它。
+        if self.subtitle_style.scrub.is_none()
+            && let Some(bounds) = self.active_loop_bounds()
+            && let Some(start) = super::subtitle_timeline::loop_wrap_target(now, bounds)
+        {
+            self.restart_loop(start, end, cx);
+            return true;
+        }
+        false
+    }
+
+    fn restart_loop(&mut self, start: u64, duration: u64, cx: &mut Context<Self>) {
+        let state = &mut self.subtitle_style;
+        state.position_ms = start;
+        state.audio.play(start);
+        state
+            .timeline
+            .ensure_playhead_visible(start, duration, true);
+        self.schedule_frame_now(cx);
+    }
+
     pub(crate) fn toggle_play(&mut self, cx: &mut Context<Self>) {
         if self.subtitle_style.playing {
             self.stop_preview();
@@ -901,8 +950,12 @@ impl OneAsrApp {
         if end == 0 {
             return;
         }
+        let entry = self.loop_entry();
         let state = &mut self.subtitle_style;
-        if state.position_ms >= end {
+        if let Some(start) = entry {
+            state.position_ms = start;
+            state.timeline.ensure_playhead_visible(start, end, true);
+        } else if state.position_ms >= end {
             state.position_ms = 0;
         }
         state.playing = true;
@@ -941,6 +994,11 @@ impl OneAsrApp {
                             })
                             .unwrap_or_else(|| state.position_ms.saturating_add(elapsed))
                             .min(end);
+                        if this.wrap_preview_tick(now, end, cx) {
+                            cx.notify();
+                            return true;
+                        }
+                        let state = &mut this.subtitle_style;
                         state.position_ms = now;
                         if state.scrub.is_none() {
                             state.timeline.ensure_playhead_visible(now, end, true);

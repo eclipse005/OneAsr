@@ -515,11 +515,25 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 cx.stop_propagation();
                 return;
             }
-            if this.subtitle_edit.is_none()
-                && !this.style_state().inspector_open
-                && ev.keystroke.key == "space"
-            {
-                this.toggle_play(cx);
+            if this.subtitle_edit.is_none() && !this.style_state().inspector_open {
+                let m = &ev.keystroke.modifiers;
+                if ev.keystroke.key != "space" && (m.control || m.alt || m.platform || m.shift) {
+                    return;
+                }
+                match ev.keystroke.key.as_str() {
+                    "space" => this.toggle_play(cx),
+                    "[" => {
+                        this.subtitle_align_cue_edge_to_playhead(true, cx);
+                    }
+                    "]" => {
+                        this.subtitle_align_cue_edge_to_playhead(false, cx);
+                    }
+                    "s" | "S" => {
+                        this.subtitle_split_at_playhead(cx);
+                    }
+                    "l" | "L" => this.toggle_loop_cue(cx),
+                    _ => return,
+                }
                 cx.stop_propagation();
             }
         }))
@@ -824,6 +838,14 @@ fn cue_row(
         this.select_subtitle_cue(merge_at, cx);
         this.subtitle_merge_cue(cx);
     }));
+    let align_handler = |start| -> MenuHandler {
+        Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.select_subtitle_cue(ix, cx);
+            this.subtitle_align_cue_edge_to_playhead(start, cx);
+        }))
+    };
+    let align_start = align_handler(true);
+    let align_end = align_handler(false);
     let delete_at = ix;
     let delete_handler: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
         this.select_subtitle_cue(delete_at, cx);
@@ -835,6 +857,8 @@ fn cue_row(
         let split = split_handler.clone();
         let merge = merge_handler.clone();
         let delete = delete_handler.clone();
+        let start = align_start.clone();
+        let end = align_end.clone();
         menu.item(
             PopupMenuItem::new(t(L::TR_EDIT_LINE))
                 .icon(IconName::PenLine)
@@ -850,6 +874,8 @@ fn cue_row(
                 .disabled(!has_next)
                 .on_click(move |e, w, cx| (*merge)(e, w, cx)),
         )
+        .item(PopupMenuItem::new(t(L::SE_ALIGN_START)).on_click(move |e, w, cx| (*start)(e, w, cx)))
+        .item(PopupMenuItem::new(t(L::SE_ALIGN_END)).on_click(move |e, w, cx| (*end)(e, w, cx)))
         .item(PopupMenuItem::separator())
         .item(
             PopupMenuItem::new(t(L::SE_DELETE_CUE))

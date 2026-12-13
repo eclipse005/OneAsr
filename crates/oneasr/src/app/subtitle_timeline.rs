@@ -90,6 +90,7 @@ pub(crate) struct TimelineViewport {
     pub(crate) cue_drag: Option<CueDragState>,
     /// 磁吸开关：用户偏好，reset() 切文件时不重置，避免开关被悄悄改掉。
     pub(crate) snap_enabled: bool,
+    pub(crate) loop_cue: bool,
 }
 
 impl Default for TimelineViewport {
@@ -101,6 +102,7 @@ impl Default for TimelineViewport {
             pan_drag: None,
             cue_drag: None,
             snap_enabled: true,
+            loop_cue: false,
         }
     }
 }
@@ -132,6 +134,7 @@ impl TimelineViewport {
         self.view_start_ms = 0;
         self.view_len_ms = None;
         self.follow_playhead = true;
+        self.loop_cue = false;
         self.pan_drag = None;
         self.cue_drag = None;
         // snap_enabled 是有意保留的：它是用户偏好，不是视口状态。
@@ -343,6 +346,76 @@ fn best_snap(
     best
 }
 
+fn cue_bounds(
+    cues: &[oneasr_core::Cue],
+    ix: usize,
+    start: u64,
+    end: u64,
+    duration_ms: u64,
+) -> (u64, u64) {
+    // 只认「本来就排在两侧、且不反向交叠」的邻块；外部字幕原本重叠时
+    // 不强按它跳位，仍以媒体边界为限。
+    let min_bound = cues
+        .get(ix.wrapping_sub(1))
+        .filter(|prev| ix > 0 && prev.end_ms <= start)
+        .map_or(0, |prev| prev.end_ms);
+    let cap = if duration_ms > 0 {
+        duration_ms.max(end)
+    } else {
+        u64::MAX
+    };
+    let max_bound = cues
+        .get(ix.saturating_add(1))
+        .filter(|next| next.start_ms >= end)
+        .map_or(cap, |next| next.start_ms.min(cap));
+
+    (min_bound, max_bound)
+}
+
+pub(crate) fn aligned_cue_edge(
+    cues: &[oneasr_core::Cue],
+    ix: usize,
+    align_start: bool,
+    playhead_ms: u64,
+    duration_ms: u64,
+) -> Option<(u64, u64)> {
+    let cue = cues.get(ix)?;
+    let (start, end) = (cue.start_ms, cue.end_ms);
+    let min_len = end.saturating_sub(start).clamp(1, MIN_CUE_DURATION_MS);
+    let (lo, hi) = cue_bounds(cues, ix, start, end, duration_ms);
+    if align_start {
+        if playhead_ms > end.saturating_sub(min_len) {
+            return None;
+        }
+        let new_start = playhead_ms.max(lo);
+        (new_start != start).then_some((new_start, end))
+    } else {
+        if playhead_ms < start.saturating_add(min_len) {
+            return None;
+        }
+        let new_end = playhead_ms.min(hi);
+        (new_end != end).then_some((start, new_end))
+    }
+}
+
+pub(crate) fn loop_cue_bounds(
+    cues: &[oneasr_core::Cue],
+    selected: Option<usize>,
+    position_ms: u64,
+) -> Option<(u64, u64)> {
+    let cue = match selected {
+        Some(ix) => cues.get(ix)?,
+        None => cues
+            .iter()
+            .find(|c| c.start_ms <= position_ms && position_ms < c.end_ms)?,
+    };
+    (cue.end_ms > cue.start_ms).then_some((cue.start_ms, cue.end_ms))
+}
+
+pub(crate) fn loop_wrap_target(now_ms: u64, bounds: (u64, u64)) -> Option<u64> {
+    (bounds.1 > bounds.0 && now_ms >= bounds.1).then_some(bounds.0)
+}
+
 /// 字幕块拖拽的纯算法：给定原始时间、位移与邻块/媒体边界，算出预览
 /// 起止时间与磁吸命中。全程无副作用，预览态不碰文档。
 pub(crate) fn solve_cue_drag(params: CueDragSolveParams<'_>) -> (u64, u64, Option<SnapHit>) {
@@ -351,24 +424,13 @@ pub(crate) fn solve_cue_drag(params: CueDragSolveParams<'_>) -> (u64, u64, Optio
     // 常规条目修边下限 100ms；极短导入条目维持原长，不强行拉长也不塌成 0。
     let min_len = orig_len.clamp(1, MIN_CUE_DURATION_MS);
 
-    // 只认「本来就排在两侧、且不反向交叠」的邻块；外部字幕原本重叠时
-    // 不强按它跳位，仍以媒体边界为限。
-    let min_bound = params
-        .cues
-        .get(drag.ix.wrapping_sub(1))
-        .filter(|prev| drag.ix > 0 && prev.end_ms <= drag.orig_start_ms)
-        .map_or(0, |prev| prev.end_ms);
-    let cap = if params.duration_ms > 0 {
-        params.duration_ms.max(drag.orig_end_ms)
-    } else {
-        u64::MAX
-    };
-    let max_bound = params
-        .cues
-        .get(drag.ix.saturating_add(1))
-        .filter(|next| next.start_ms >= drag.orig_end_ms)
-        .map_or(cap, |next| next.start_ms.min(cap));
-
+    let (min_bound, max_bound) = cue_bounds(
+        params.cues,
+        drag.ix,
+        drag.orig_start_ms,
+        drag.orig_end_ms,
+        params.duration_ms,
+    );
     match drag.kind {
         CueDragKind::Move => {
             let high = max_bound.saturating_sub(orig_len);
@@ -866,5 +928,38 @@ mod tests {
         let overlapping = vec![cue(0, 2_500), cue(2_000, 3_000)];
         let (s, e, _) = solve(&drag, &overlapping, -1_500, 9_999, 50, &[], false);
         assert_eq!((s, e), (500, 1_500), "交叠邻块不该把条目硬推到 2500ms");
+    }
+
+    #[test]
+    fn precise_edge_limits() {
+        let cues = [cue(0, 500), cue(600, 1000), cue(1200, 1230)];
+        let edge = |start, ms| aligned_cue_edge(&cues, 1, start, ms, 1500);
+        assert_eq!(edge(true, 750), Some((750, 1000)));
+        assert_eq!(edge(false, 850), Some((600, 850)));
+        assert_eq!(edge(true, 0), Some((500, 1000)));
+        assert_eq!(edge(false, 1400), Some((600, 1200)));
+        for ms in [600, 901, 1100] {
+            assert_eq!(edge(true, ms), None);
+        }
+        for ms in [1000, 699, 400] {
+            assert_eq!(edge(false, ms), None);
+        }
+        assert_eq!(aligned_cue_edge(&cues, 2, true, 1201, 0), None);
+        assert_eq!(
+            aligned_cue_edge(&cues, 2, false, 1500, 1300),
+            Some((1200, 1300))
+        );
+    }
+    #[test]
+    fn precise_loop_bounds_and_wrap() {
+        let cues = [cue(10, 20), cue(30, 40), cue(50, 50)];
+        assert_eq!(loop_cue_bounds(&cues, Some(0), 32), Some((10, 20)));
+        assert_eq!(loop_cue_bounds(&cues, None, 30), Some((30, 40)));
+        assert_eq!(loop_cue_bounds(&cues, None, 40), None);
+        assert_eq!(loop_cue_bounds(&cues, Some(2), 32), None);
+        assert_eq!(loop_wrap_target(19, (10, 20)), None);
+        assert_eq!(loop_wrap_target(20, (10, 20)), Some(10));
+        assert_eq!(loop_wrap_target(21, (10, 20)), Some(10));
+        assert_eq!(loop_wrap_target(50, (50, 50)), None);
     }
 }
