@@ -253,6 +253,12 @@ pub mod L {
     pub const SE_ALIGN_START: Str = Str::new("起点对齐播放头 [", "Align start to playhead [");
     pub const SE_ALIGN_END: Str = Str::new("终点对齐播放头 ]", "Align end to playhead ]");
     pub const SE_PLAYBACK_SPEED: Str = Str::new("播放倍速", "Playback speed");
+    pub const SE_PLAYBACK_SPEED_TIP: Str = Str::new(
+        "播放倍速（- / = 调速，Shift+J/K/L 穿梭，滚轮可调）",
+        "Playback speed (- / = adjust, Shift+J/K/L shuttle, scroll to step)",
+    );
+    pub const SE_PREV_FRAME: Str = Str::new("上一帧 (,)", "Previous frame (,)");
+    pub const SE_NEXT_FRAME: Str = Str::new("下一帧 (.)", "Next frame (.)");
     pub const SE_MUTE: Str = Str::new("静音", "Mute");
     pub const SE_UNMUTE: Str = Str::new("取消静音", "Unmute");
     pub const SE_FULLSCREEN: Str = Str::new("全屏预览 (F)", "Fullscreen preview (F)");
@@ -2052,6 +2058,19 @@ pub fn transcript_over_budget(lines: usize) -> String {
     }
 }
 
+pub fn se_volume_tooltip(muted: bool, pct: u32) -> String {
+    se_volume_tooltip_in(ui_lang(), muted, pct)
+}
+
+pub fn se_volume_tooltip_in(lang: UiLang, muted: bool, pct: u32) -> String {
+    match (lang, muted) {
+        (UiLang::Zh, true) => format!("取消静音 (M) · 滚轮调音量（{pct}%）"),
+        (UiLang::Zh, false) => format!("静音 (M) · 滚轮调音量（{pct}%）"),
+        (UiLang::En, true) => format!("Unmute (M) · Scroll for volume ({pct}%)"),
+        (UiLang::En, false) => format!("Mute (M) · Scroll for volume ({pct}%)"),
+    }
+}
+
 /// 工具栏字幕规模：条数 + 计量单位总数（按字语言报字、按词语言报词），
 /// 与文稿匹配页的 `transcript_size` 同口径。
 pub fn se_cue_summary(cues: usize, units: usize, char_based: bool) -> String {
@@ -2382,6 +2401,26 @@ mod tests {
         assert_eq!(transcript_size(1, 1, true, UiLang::En), "1 line · 1 char");
         assert_eq!(transcript_size(2, 1, false, UiLang::En), "2 lines · 1 word");
         assert_eq!(transcript_size(1, 9, true, UiLang::En), "1 line · 9 chars");
+    }
+
+    #[test]
+    fn se_volume_tooltip_bilingual() {
+        assert_eq!(
+            se_volume_tooltip_in(UiLang::Zh, true, 75),
+            "取消静音 (M) · 滚轮调音量（75%）"
+        );
+        assert_eq!(
+            se_volume_tooltip_in(UiLang::Zh, false, 50),
+            "静音 (M) · 滚轮调音量（50%）"
+        );
+        assert_eq!(
+            se_volume_tooltip_in(UiLang::En, true, 75),
+            "Unmute (M) · Scroll for volume (75%)"
+        );
+        assert_eq!(
+            se_volume_tooltip_in(UiLang::En, false, 50),
+            "Mute (M) · Scroll for volume (50%)"
+        );
     }
 
     #[test]

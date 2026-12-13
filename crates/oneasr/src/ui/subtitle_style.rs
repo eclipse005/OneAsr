@@ -345,125 +345,156 @@ fn transport_controls(
     let speed_aria = format!("{} {speed_label}", t(L::SE_PLAYBACK_SPEED));
     let muted = state.audio.muted();
     let mute_tip = t(if muted { L::SE_UNMUTE } else { L::SE_MUTE });
-    let transport = div()
-        .flex()
-        .items_center()
-        .flex_shrink_0()
-        .h(px(42.))
-        .px(px(space::S3))
-        .gap(px(space::S1))
-        .child(transport_btn(
-            "se-seek-back",
-            IconName::RotateCcw,
-            t(L::SE_SEEK_BACK),
-            duration_ms == 0,
-            cx,
-            |this, _w, cx| this.seek_by_ms(-5_000, _w, cx),
-        ))
-        .child(transport_btn(
-            "se-prev-cue",
-            IconName::SkipBack,
-            t(L::SE_PREV_CUE),
-            duration_ms == 0,
-            cx,
-            |this, _w, cx| this.seek_to_neighbor_cue(false, _w, cx),
-        ))
-        .child(transport_btn(
-            "se-play-toggle",
-            play_icon,
-            play_label,
-            duration_ms == 0,
-            cx,
-            |this, _w, cx| {
-                let _ = _w;
-                this.toggle_play(cx);
-            },
-        ))
-        .child(transport_btn(
-            "se-next-cue",
-            IconName::SkipForward,
-            t(L::SE_NEXT_CUE),
-            duration_ms == 0,
-            cx,
-            |this, _w, cx| this.seek_to_neighbor_cue(true, _w, cx),
-        ))
-        .child(transport_btn(
-            "se-seek-fwd",
-            IconName::RotateCw,
-            t(L::SE_SEEK_FWD),
-            duration_ms == 0,
-            cx,
-            |this, _w, cx| this.seek_by_ms(5_000, _w, cx),
-        ))
-        .child(
-            btn::ghost("se-loop-cue")
-                .small()
-                .icon(IconName::Repeat1)
-                .accessibility_label(loop_tip)
-                .tooltip(loop_tip)
-                .disabled(duration_ms == 0)
-                .toggled(state.timeline.loop_cue)
-                .selected(state.timeline.loop_cue)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_loop_cue(cx))),
-        )
-        .child(
-            btn::ghost("se-speed-toggle")
-                .small()
-                .w(px(48.))
-                .font_features(crate::design::tabular())
-                .label(speed_label)
-                .accessibility_label(speed_aria)
-                .tooltip(t(L::SE_PLAYBACK_SPEED))
-                .disabled(duration_ms == 0)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cycle_playback_speed(cx))),
-        )
-        .child(
-            div()
-                .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
-                    if duration_ms > 0 {
+    let transport =
+        div()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .h(px(42.))
+            .px(px(space::S3))
+            .gap(px(space::S1))
+            .child(transport_btn(
+                "se-seek-back",
+                IconName::RotateCcw,
+                t(L::SE_SEEK_BACK),
+                duration_ms == 0,
+                cx,
+                |this, _w, cx| this.seek_by_ms(-5_000, _w, cx),
+            ))
+            .child(transport_btn(
+                "se-prev-cue",
+                IconName::SkipBack,
+                t(L::SE_PREV_CUE),
+                duration_ms == 0,
+                cx,
+                |this, _w, cx| this.seek_to_neighbor_cue(false, _w, cx),
+            ))
+            .when(fullscreen, |bar| {
+                bar.child(transport_btn(
+                    "se-prev-frame",
+                    IconName::ChevronLeft,
+                    t(L::SE_PREV_FRAME),
+                    duration_ms == 0,
+                    cx,
+                    |this, w, cx| this.step_frame(false, w, cx),
+                ))
+            })
+            .child(transport_btn(
+                "se-play-toggle",
+                play_icon,
+                play_label,
+                duration_ms == 0,
+                cx,
+                |this, _w, cx| {
+                    let _ = _w;
+                    this.toggle_play(cx);
+                },
+            ))
+            .when(fullscreen, |bar| {
+                bar.child(transport_btn(
+                    "se-next-frame",
+                    IconName::ChevronRight,
+                    t(L::SE_NEXT_FRAME),
+                    duration_ms == 0,
+                    cx,
+                    |this, w, cx| this.step_frame(true, w, cx),
+                ))
+            })
+            .child(transport_btn(
+                "se-next-cue",
+                IconName::SkipForward,
+                t(L::SE_NEXT_CUE),
+                duration_ms == 0,
+                cx,
+                |this, _w, cx| this.seek_to_neighbor_cue(true, _w, cx),
+            ))
+            .child(transport_btn(
+                "se-seek-fwd",
+                IconName::RotateCw,
+                t(L::SE_SEEK_FWD),
+                duration_ms == 0,
+                cx,
+                |this, _w, cx| this.seek_by_ms(5_000, _w, cx),
+            ))
+            .child(
+                btn::ghost("se-loop-cue")
+                    .small()
+                    .icon(IconName::Repeat1)
+                    .accessibility_label(loop_tip)
+                    .tooltip(loop_tip)
+                    .disabled(duration_ms == 0)
+                    .toggled(state.timeline.loop_cue)
+                    .selected(state.timeline.loop_cue)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_loop_cue(cx))),
+            )
+            .child(
+                div()
+                    .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
                         let dy = f32::from(e.delta.pixel_delta(px(24.)).y);
-                        this.set_playback_volume(
-                            this.subtitle_style.audio.volume() + dy / 480.,
-                            cx,
-                        );
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(
-                    btn::ghost("se-mute-toggle")
-                        .small()
-                        .icon(if muted {
-                            IconName::VolumeX
-                        } else {
-                            IconName::Volume2
-                        })
-                        .accessibility_label(mute_tip)
-                        .tooltip(mute_tip)
-                        .disabled(duration_ms == 0)
-                        .toggled(muted)
-                        .selected(muted)
-                        .on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if duration_ms > 0 && dy != 0. {
+                            this.step_playback_speed_by(dy > 0., cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(
+                        btn::ghost("se-speed-toggle")
+                            .small()
+                            .w(px(48.))
+                            .font_features(crate::design::tabular())
+                            .label(speed_label)
+                            .accessibility_label(speed_aria)
+                            .tooltip(t(L::SE_PLAYBACK_SPEED_TIP))
+                            .disabled(duration_ms == 0)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.cycle_playback_speed(cx)
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
+                        if duration_ms > 0 {
+                            let dy = f32::from(e.delta.pixel_delta(px(24.)).y);
+                            this.step_playback_volume_by(dy / 480., cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(
+                        btn::ghost("se-mute-toggle")
+                            .small()
+                            .icon(if muted {
+                                IconName::VolumeX
+                            } else {
+                                IconName::Volume2
+                            })
+                            .accessibility_label(mute_tip)
+                            .tooltip(i18n::se_volume_tooltip(
+                                muted,
+                                (state.audio.volume() * 100.).round() as u32,
+                            ))
+                            .disabled(duration_ms == 0)
+                            .toggled(muted)
+                            .selected(muted)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.toggle_playback_mute(cx)
-                            }),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .flex_1()
-                .flex()
-                .justify_end()
-                .text_size(px(fs::META))
-                .text_color(ink.muted)
-                .font_features(crate::design::tabular())
-                .child(format!(
-                    "{}.{:03} / {}",
-                    format_clock(state.position_ms),
-                    state.position_ms % 1000,
-                    format_clock(duration_ms)
-                )),
-        );
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_end()
+                    .text_size(px(fs::META))
+                    .text_color(ink.muted)
+                    .font_features(crate::design::tabular())
+                    .child(format!(
+                        "{}.{:03} / {}",
+                        format_clock(state.position_ms),
+                        state.position_ms % 1000,
+                        format_clock(duration_ms)
+                    )),
+            );
 
     transport
         .child(transport_btn(
@@ -692,24 +723,9 @@ pub(crate) fn fullscreen_preview(
                 cx.stop_propagation();
                 return;
             }
-            let m = &k.modifiers;
-            if this.style_state().inspector_open
-                || (k.key != "space" && (m.control || m.alt || m.platform || m.shift))
-            {
-                return;
+            if this.handle_player_key(&e.keystroke, w, cx) {
+                cx.stop_propagation();
             }
-            match k.key.as_str() {
-                "f" | "F" => this.toggle_preview_fullscreen(w, cx),
-                "space" => this.toggle_play(cx),
-                "left" => this.seek_by_ms(-5000, w, cx),
-                "right" => this.seek_by_ms(5000, w, cx),
-                "l" | "L" => this.toggle_loop_cue(cx),
-                _ => return,
-            }
-            if this.preview_fullscreen() {
-                this.bump_fullscreen_hud(cx);
-            }
-            cx.stop_propagation();
         }))
         .child(stage)
         .when(open, |row| row.child(inspector(app, window, cx)))

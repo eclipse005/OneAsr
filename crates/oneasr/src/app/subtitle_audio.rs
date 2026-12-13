@@ -32,6 +32,20 @@ pub(crate) fn next_playback_speed(current: f32) -> f32 {
         .unwrap_or(PLAYBACK_SPEEDS[0])
 }
 
+pub(crate) fn step_playback_speed(current: f32, faster: bool) -> f32 {
+    if faster {
+        PLAYBACK_SPEEDS
+            .into_iter()
+            .find(|s| *s > current + 1e-4)
+            .unwrap_or(*PLAYBACK_SPEEDS.last().unwrap())
+    } else {
+        PLAYBACK_SPEEDS
+            .into_iter()
+            .rfind(|s| *s < current - 1e-4)
+            .unwrap_or(PLAYBACK_SPEEDS[0])
+    }
+}
+
 pub(crate) fn format_playback_speed(speed: f32) -> String {
     format!("{speed}x")
 }
@@ -1064,6 +1078,25 @@ impl Drop for SubtitleAudio {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn step_playback_speed_clamps_without_wrapping() {
+        for (current, slower, faster) in [
+            (0.5, 0.5, 0.75),
+            (0.6, 0.5, 0.75),
+            (0.75, 0.5, 1.0),
+            (1.0, 0.75, 1.25),
+            (1.00005, 0.75, 1.25),
+            (0.99995, 0.75, 1.25),
+            (1.1, 1.0, 1.25),
+            (1.25, 1.0, 1.5),
+            (1.5, 1.25, 2.0),
+            (2.0, 1.5, 2.0),
+        ] {
+            assert_eq!(super::step_playback_speed(current, true), faster);
+            assert_eq!(super::step_playback_speed(current, false), slower);
+        }
+    }
+
     use std::sync::Arc;
 
     use super::{SAMPLE_RATE, Shared, clamp_position_ms, duration_ms_of_samples, wav_header};

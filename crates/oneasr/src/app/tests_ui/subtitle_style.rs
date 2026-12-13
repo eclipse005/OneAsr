@@ -310,6 +310,156 @@ fn style_changes_write_into_doc_and_sync_from_doc_restores_mirror(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn frame_step_and_shuttle_shortcuts_end_to_end(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::LinkedVideo;
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::subtitle::video_stream::{FULLSCREEN_MAX_WIDTH, PREVIEW_MAX_WIDTH};
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "shuttle.srt",
+        "1\n00:00:00,000 --> 00:00:06,000\n影院字幕\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(LinkedVideo {
+                path: dir.join("shuttle.mp4"),
+                dimensions: Some((16, 9)),
+                duration_sec: Some(10.),
+                fps: Some(24.),
+            });
+        })
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.read(cx).subtitle_focus.clone().focus(window, cx);
+        for id in ["se-prev-frame", "se-next-frame"] {
+            assert!(window.try_find(id).is_none());
+        }
+        for (key, ms) in [
+            (".", 42),
+            (",", 0),
+            ("right", 1000),
+            ("left", 0),
+            ("shift-right", 5000),
+            ("shift-left", 0),
+            ("right", 1000),
+        ] {
+            window.key_down(key, false, cx);
+            assert_eq!(app.read(cx).style_state().position_ms, ms, "{key}");
+        }
+        window.key_down("space", false, cx);
+        assert!(app.read(cx).style_state().playing);
+        window.key_down(".", false, cx);
+        assert!(!app.read(cx).style_state().playing);
+        assert_eq!(app.read(cx).style_state().position_ms, 1042);
+        for (key, speed) in [
+            ("=", 1.25),
+            ("=", 1.5),
+            ("=", 2.),
+            ("=", 2.),
+            ("-", 1.5),
+            ("-", 1.25),
+            ("-", 1.),
+            ("-", 0.75),
+            ("-", 0.5),
+            ("-", 0.5),
+            ("=", 0.75),
+            ("=", 1.),
+        ] {
+            window.key_down(key, false, cx);
+            assert_eq!(app.read(cx).style_state().audio.speed(), speed, "{key}");
+        }
+        for enabled in [true, false] {
+            window.key_down("m", false, cx);
+            assert_eq!(app.read(cx).style_state().audio.muted(), enabled);
+            window.key_down("l", false, cx);
+            assert_eq!(app.read(cx).style_state().timeline.loop_cue, enabled);
+        }
+        window.key_down("right", false, cx);
+        let start = app.read(cx).style_state().position_ms;
+        assert!(start >= 1000);
+        for (key, speed) in [
+            ("shift-l", 1.),
+            ("shift-l", 1.25),
+            ("shift-l", 1.5),
+            ("shift-j", 1.25),
+            ("shift-j", 1.),
+        ] {
+            window.key_down(key, false, cx);
+            let state = app.read(cx).style_state();
+            assert!(state.playing);
+            assert_eq!(state.audio.speed(), speed);
+            assert_eq!(state.position_ms, start);
+            assert!(!state.timeline.loop_cue);
+        }
+        window.key_down("shift-j", false, cx);
+        assert_eq!(app.read(cx).style_state().position_ms, start - 1000);
+        window.key_down("shift-k", false, cx);
+        assert!(!app.read(cx).style_state().playing);
+
+        window.key_down("f", false, cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).preview_fullscreen());
+        assert_eq!(
+            app.read(cx).style_state().preview_max_width,
+            FULLSCREEN_MAX_WIDTH
+        );
+        let pos = app.read(cx).style_state().position_ms;
+        for (id, ms) in [("se-next-frame", pos + 42), ("se-prev-frame", pos)] {
+            assert!(window.try_find(id).is_some());
+            window.click(id, cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).style_state().position_ms, ms);
+        }
+        let volume = app.read(cx).style_state().audio.volume();
+        for (key, expected) in [("down", volume - 0.1), ("up", volume)] {
+            window.key_down(key, false, cx);
+            assert!((app.read(cx).style_state().audio.volume() - expected).abs() < 1e-5);
+        }
+        window.key_down("shift-l", false, cx);
+        assert!(app.read(cx).style_state().playing);
+        window.key_down(".", false, cx);
+        assert!(!app.read(cx).style_state().playing);
+        assert_eq!(app.read(cx).style_state().position_ms, pos + 42);
+        window.render_frame(cx);
+        let generation = app.read(cx).style_state().preview_frame_gen();
+        window.click("se-fs-style-toggle", cx);
+        window.render_frame(cx);
+        window.key_down(".", false, cx);
+        assert_eq!(app.read(cx).style_state().position_ms, pos + 42);
+        assert!(!app.read(cx).effective_style().background.enabled);
+        window.click("se-preset-box", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).effective_style().background.enabled);
+        assert_eq!(app.read(cx).style_state().preview_frame_gen(), generation);
+        window.key_down("escape", false, cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).preview_fullscreen());
+        assert_eq!(
+            app.read(cx).style_state().preview_max_width,
+            PREVIEW_MAX_WIDTH
+        );
+
+        // 退出全屏保留检查器，关闭后才恢复播放器快捷键。
+        window.click("se-style-toggle", cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).style_state().inspector_open);
+        app.update(cx, |app, _| {
+            app.subtitle_style.video.as_mut().unwrap().fps = None
+        });
+        window.key_down(".", false, cx);
+        assert_eq!(app.read(cx).style_state().position_ms, pos + 42 + 33);
+    })
+    .expect("播放器快捷键联调");
+}
+
+#[gpui_kit::test]
 fn fullscreen_preview_lifecycle(cx: &mut TestAppContext) {
     use crate::app::subtitle_style::LinkedVideo;
     use gpui_kit::test::TestWindowExt as _;

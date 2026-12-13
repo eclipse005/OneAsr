@@ -516,13 +516,15 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 return;
             }
             if this.subtitle_edit.is_none() && !this.style_state().inspector_open {
+                if this.handle_player_key(&ev.keystroke, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 let m = &ev.keystroke.modifiers;
-                if ev.keystroke.key != "space" && (m.control || m.alt || m.platform || m.shift) {
+                if m.control || m.alt || m.platform || m.shift {
                     return;
                 }
                 match ev.keystroke.key.as_str() {
-                    "f" | "F" => this.toggle_preview_fullscreen(window, cx),
-                    "space" => this.toggle_play(cx),
                     "[" => {
                         this.subtitle_align_cue_edge_to_playhead(true, cx);
                     }
@@ -532,7 +534,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     "s" | "S" => {
                         this.subtitle_split_at_playhead(cx);
                     }
-                    "l" | "L" => this.toggle_loop_cue(cx),
                     _ => return,
                 }
                 cx.stop_propagation();

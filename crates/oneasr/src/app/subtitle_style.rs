@@ -297,6 +297,15 @@ pub(crate) fn fullscreen_scrub_ms(pointer_x: f32, left: f32, width: f32, duratio
     ((ratio * duration_ms as f64).round() as u64).min(duration_ms)
 }
 
+pub(crate) fn frame_step_ms(fps: Option<f64>) -> u64 {
+    match fps {
+        Some(f) if f.is_finite() && (1.0..=240.0).contains(&f) => {
+            (1000.0 / f).round().max(1.0) as u64
+        }
+        _ => 33,
+    }
+}
+
 impl OneAsrApp {
     pub(crate) fn preview_fullscreen(&self) -> bool {
         self.subtitle_style.fullscreen_preview
@@ -1091,6 +1100,120 @@ impl OneAsrApp {
         self.schedule_frame_now(cx);
     }
 
+    pub(crate) fn step_frame(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.transport_duration() == 0 {
+            return;
+        }
+        if self.subtitle_style.playing {
+            self.stop_preview();
+        }
+        let step = frame_step_ms(self.subtitle_style.video.as_ref().and_then(|v| v.fps)) as i64;
+        self.seek_by_ms(if forward { step } else { -step }, window, cx);
+        if self.preview_fullscreen() {
+            self.bump_fullscreen_hud(cx);
+        }
+    }
+
+    pub(crate) fn shuttle_pause(&mut self, cx: &mut Context<Self>) {
+        if self.subtitle_style.playing {
+            self.stop_preview();
+            self.schedule_frame(cx);
+            cx.notify();
+        }
+        if self.preview_fullscreen() {
+            self.bump_fullscreen_hud(cx);
+        }
+    }
+
+    pub(crate) fn shuttle_forward(&mut self, cx: &mut Context<Self>) {
+        if self.transport_duration() == 0 {
+            return;
+        }
+        if self.subtitle_style.playing {
+            self.step_playback_speed_by(true, cx);
+        } else {
+            self.toggle_play(cx);
+        }
+    }
+
+    pub(crate) fn shuttle_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.transport_duration() == 0 {
+            return;
+        }
+        if self.subtitle_style.playing && self.subtitle_style.audio.speed() > 1.0 + 1e-4 {
+            self.step_playback_speed_by(false, cx);
+        } else {
+            self.seek_by_ms(-1_000, window, cx);
+            if self.preview_fullscreen() {
+                self.bump_fullscreen_hud(cx);
+            }
+        }
+    }
+
+    pub(crate) fn step_playback_speed_by(&mut self, faster: bool, cx: &mut Context<Self>) {
+        let speed =
+            super::subtitle_audio::step_playback_speed(self.subtitle_style.audio.speed(), faster);
+        self.set_playback_speed(speed, cx);
+        if self.preview_fullscreen() {
+            self.bump_fullscreen_hud(cx);
+        }
+    }
+
+    pub(crate) fn step_playback_volume_by(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.set_playback_volume(self.subtitle_style.audio.volume() + delta, cx);
+        if self.preview_fullscreen() {
+            self.bump_fullscreen_hud(cx);
+        }
+    }
+
+    pub(crate) fn handle_player_key(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let m = &keystroke.modifiers;
+        if self.subtitle_edit.is_some()
+            || self.subtitle_style.inspector_open
+            || m.control
+            || m.alt
+            || m.platform
+        {
+            return false;
+        }
+        // 部分操作已刷新浮层，避免一次按键启动两次隐藏计时。
+        let hud_gen = self.subtitle_style.fullscreen_hud_gen;
+        match (m.shift, keystroke.key.as_str()) {
+            (_, "space") => self.toggle_play(cx),
+            (true, "j" | "J") => self.shuttle_back(window, cx),
+            (true, "k" | "K") => self.shuttle_pause(cx),
+            (true, "l" | "L") => self.shuttle_forward(cx),
+            (true, "left") => self.seek_by_ms(-5_000, window, cx),
+            (true, "right") => self.seek_by_ms(5_000, window, cx),
+            (false, "f" | "F") => self.toggle_preview_fullscreen(window, cx),
+            (false, "l" | "L") => self.toggle_loop_cue(cx),
+            (false, "m" | "M") => self.toggle_playback_mute(cx),
+            (false, ",") => self.step_frame(false, window, cx),
+            (false, ".") => self.step_frame(true, window, cx),
+            (false, "-") => self.step_playback_speed_by(false, cx),
+            (false, "=") => self.step_playback_speed_by(true, cx),
+            (false, "left") => self.seek_by_ms(-1_000, window, cx),
+            (false, "right") => self.seek_by_ms(1_000, window, cx),
+            (false, "up") if self.preview_fullscreen() => self.step_playback_volume_by(0.1, cx),
+            (false, "down") if self.preview_fullscreen() => self.step_playback_volume_by(-0.1, cx),
+            _ => return false,
+        }
+        if self.preview_fullscreen() && hud_gen == self.subtitle_style.fullscreen_hud_gen {
+            self.bump_fullscreen_hud(cx);
+        }
+        true
+    }
+
     pub(crate) fn cycle_playback_speed(&mut self, cx: &mut Context<Self>) {
         self.set_playback_speed(
             super::subtitle_audio::next_playback_speed(self.subtitle_style.audio.speed()),
@@ -1851,6 +1974,31 @@ impl StyleControls {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn frame_step_ms_computes_from_fps_with_fallback() {
+        for (fps, ms) in [
+            (1., 1000),
+            (24., 42),
+            (25., 40),
+            (29.97, 33),
+            (30., 33),
+            (60., 17),
+            (240., 4),
+        ] {
+            assert_eq!(super::frame_step_ms(Some(fps)), ms);
+        }
+        for fps in [
+            None,
+            Some(0.),
+            Some(0.99),
+            Some(241.),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+        ] {
+            assert_eq!(super::frame_step_ms(fps), 33);
+        }
+    }
+
     // 不要 `use super::*`：gpui_kit::* 里导出的 `test` 过程宏会遮蔽内置
     // #[test] 属性，展开直接无限递归（rustc 栈溢出）。显式列需要的项。
     use std::path::Path;
