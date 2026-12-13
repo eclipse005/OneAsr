@@ -1759,3 +1759,307 @@ fn subtitle_editor_edit_and_undo_flip_unit_display_between_chars_and_words(
         "撤销回中文后工具栏应按字汇总"
     );
 }
+
+#[gpui_kit::test]
+fn timeline_pan_and_follow_toggle_cull_offscreen_cues(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "视口裁剪.srt",
+        "1\n00:00:00,000 --> 00:00:00,900\n首条\n\n\
+         2\n00:00:01,000 --> 00:00:01,800\n第二条\n\n\
+         3\n00:00:01,900 --> 00:00:02,700\n第三条\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            // 无媒体时把时长钉到 3s，便于精确控制可见窗口。
+            app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
+                path: dir.join("clip.mp4"),
+                duration_sec: Some(3.),
+            });
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("se-playhead").is_some());
+        assert!(window.try_find("se-block-0").is_some());
+        assert!(window.try_find("se-timeline-pan").is_some());
+    })
+    .expect("render initial timeline");
+
+    // 放大到 750ms 后把视口平移到末尾：播放头为 0，首条在 100~900ms，都应移出 DOM。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.timeline_zoom_step(true, cx);
+            app.timeline_zoom_step(true, cx);
+            app.timeline_pan_by_ms(3_000, cx);
+            assert_eq!(
+                app.style_state()
+                    .timeline
+                    .resolved_span(app.transport_duration())
+                    .from,
+                2_250
+            );
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("se-block-0").is_none(), "首条应被裁剪");
+        assert!(window.try_find("se-block-1").is_none(), "第二条应被裁剪");
+        assert!(window.try_find("se-block-2").is_some(), "第三条应可见");
+        assert!(
+            window.try_find("se-playhead").is_none(),
+            "播放头在视口外不应渲染"
+        );
+    })
+    .expect("render panned timeline");
+
+    // 关闭再打开跟随：重新打开时应立即把播放头摆回中央，两条元素都回来。
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.find("se-follow").label().is_some());
+        window.click("se-follow", cx);
+        window.click("se-follow", cx);
+    })
+    .expect("toggle follow off then on");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("se-block-0").is_some(),
+            "回中后首条应重新挂载"
+        );
+        assert!(
+            window.try_find("se-playhead").is_some(),
+            "回中后播放头应回来"
+        );
+    })
+    .expect("render recentered timeline");
+    assert!(cx.update(|cx| app.read(cx).style_state().timeline.follow_playhead));
+}
+
+#[gpui_kit::test]
+fn wheel_zoom_is_anchored_and_does_not_move_playhead(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{InputEvent as _, Modifiers, ScrollDelta, point, px};
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "滚轮缩放.srt",
+        "1\n00:00:00,100 --> 00:00:00,900\n首条\n\n\
+         2\n00:00:01,000 --> 00:00:01,800\n第二条\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
+                path: dir.join("clip.mp4"),
+                duration_sec: Some(12.),
+            });
+            app.subtitle_style.position_ms = 4_000;
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let before = app.read(cx).style_state().timeline.resolved_span(12_000);
+        assert_eq!(before.from, 0);
+        assert_eq!(before.len, 12_000);
+
+        // Ctrl+滚轮向上：以时间轴中点为锚点缩放，验证 bounds 测量与锚点钉住。
+        window.change_modifiers(Modifiers::control(), cx);
+        let bounds = window.find("se-timeline").bounds();
+        let center = point(
+            bounds.origin.x + bounds.size.width * 0.5,
+            bounds.origin.y + px(16.),
+        );
+        window.dispatch_event(
+            gpui_kit::ScrollEvent {
+                position: center,
+                delta: ScrollDelta::Pixels(point(px(0.), px(24.))),
+                modifiers: Modifiers::control(),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.change_modifiers(Modifiers::default(), cx);
+        window.render_frame(cx);
+        let after = app.read(cx).style_state().timeline.resolved_span(12_000);
+        assert_eq!(after.len, 9_600, "Ctrl+滚轮应把视口缩到 80%");
+        assert_eq!(after.from, 1_200, "锚点在中点 6000ms 时应左右各收 1200ms");
+        assert_eq!(
+            app.read(cx).style_state().position_ms,
+            4_000,
+            "缩放不应移动播放头"
+        );
+
+        // 普通滚轮（带轻微横向抖动）按主轴纵向平移视口，且不动播放头。
+        window.dispatch_event(
+            gpui_kit::ScrollEvent {
+                position: center,
+                delta: ScrollDelta::Pixels(point(px(0.5), px(-120.))),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+        let panned = app.read(cx).style_state().timeline.resolved_span(12_000);
+        assert!(panned.from > after.from, "向下滚轮应向时间后方平移");
+        assert_eq!(panned.len, after.len, "平移不应改变缩放比例");
+        assert_eq!(
+            app.read(cx).style_state().position_ms,
+            4_000,
+            "滚轮平移不应移动播放头"
+        );
+    })
+    .expect("wheel zoom timeline");
+}
+
+#[gpui_kit::test]
+fn pan_bar_drag_and_track_click_pan_linearly_without_scrubbing_playhead(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point,
+    };
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "概览条拖拽.srt",
+        "1\n00:00:00,100 --> 00:00:01,000\n首条\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
+                path: dir.join("clip.mp4"),
+                duration_sec: Some(100.),
+            });
+            app.subtitle_style.position_ms = 5_000;
+            // 视口固定到 20s，从 0ms 开始：滑块占 [0%, 20%]。
+            app.timeline_zoom_at(0.0, 20_000.0 / 30_000.0, cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // 左侧工具栏三枚按钮不得越界盖到右侧轨道。
+        let follow_bounds = window.find("se-follow").bounds();
+        let timeline_bounds = window.find("se-timeline").bounds();
+        assert!(
+            follow_bounds.right() <= timeline_bounds.left(),
+            "跟随按钮应完整落在左侧 100px 栏内"
+        );
+
+        let bar = window.find("se-timeline-pan").bounds();
+        let y = bar.origin.y + bar.size.height * 0.5;
+        let start_x = bar.origin.x + bar.size.width * 0.1;
+        // 在滑块内部按下：不应跳变起点，也不应触发时间轴 scrub。
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(start_x, y),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx)
+                .style_state()
+                .timeline
+                .resolved_span(100_000)
+                .from,
+            0,
+            "点中滑块内部不应把起点跳到点击处"
+        );
+        assert_eq!(app.read(cx).style_state().position_ms, 5_000);
+
+        // 分 5 步共右拖 10% 轨宽：10% / 80% * 80_000ms = 10_000ms（线性不累加漂移）。
+        for step in 1..=5 {
+            let x = start_x + bar.size.width * (0.02 * step as f32);
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(x, y),
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+        }
+        window.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(start_x + bar.size.width * 0.1, y),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+        let after_drag = app.read(cx).style_state().timeline.resolved_span(100_000);
+        assert!(
+            after_drag.from.abs_diff(10_000) <= 500,
+            "多步拖拽应线性落到 ~10_000ms，实际 {}ms",
+            after_drag.from
+        );
+        assert_eq!(
+            app.read(cx).style_state().position_ms,
+            5_000,
+            "拖拽概览条不应移动播放头"
+        );
+        assert!(app.read(cx).style_state().timeline.pan_drag.is_none());
+
+        // 点击滑块外空白轨道 70% 处：滑块居中到 [60%, 80%] -> 起点约 60_000ms。
+        let click_x = bar.origin.x + bar.size.width * 0.7;
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(click_x, y),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(click_x, y),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+        let after_click = app.read(cx).style_state().timeline.resolved_span(100_000);
+        assert!(
+            after_click.from.abs_diff(60_000) <= 500,
+            "点击空白轨道应把滑块居中到 ~60_000ms，实际 {}ms",
+            after_click.from
+        );
+        assert_eq!(
+            app.read(cx).style_state().position_ms,
+            5_000,
+            "点击概览条空白轨道不应触发 scrub"
+        );
+    })
+    .expect("pan bar drag and track click");
+}

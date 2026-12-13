@@ -346,6 +346,8 @@ pub mod L {
     pub const SE_WAVE_MISSING: Str = Str::new("音频不可用", "Audio unavailable");
     pub const SE_ZOOM_IN: Str = Str::new("放大时间轴", "Zoom in");
     pub const SE_ZOOM_OUT: Str = Str::new("缩小时间轴", "Zoom out");
+    pub const SE_FOLLOW_PLAYHEAD: Str = Str::new("跟随播放头", "Follow playhead");
+    pub const SE_TIMELINE_PAN: Str = Str::new("拖动平移时间轴", "Drag to pan timeline");
     pub const SE_PREVIEW_TITLE: Str = Str::new("预览", "Preview");
     pub const SE_VIDEO_TITLE: Str = Str::new("关联视频", "Linked video");
     pub const SE_VIDEO_PICK: Str = Str::new("关联音视频…", "Link media…");

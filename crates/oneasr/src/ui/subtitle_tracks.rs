@@ -1,5 +1,6 @@
-//! 播放头、标尺、字幕块与音频峰值共用同一段可见时间。
+//! 标尺、字幕块、音频峰值与播放头共用同一段可平移/缩放的可见时间。
 use super::btn;
+use crate::app::subtitle_timeline::{TimelineSpan, visible_cue_indices};
 use crate::app::{OneAsrApp, subtitle_style::format_clock};
 use crate::design::{
     ink,
@@ -7,50 +8,185 @@ use crate::design::{
 };
 use crate::i18n::{L, t};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{Disableable, Icon, Sizable};
+use gpui_kit::component::{Disableable, Icon, Selectable as _, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
-/// 某档缩放下的可见时长：基数是 `min(总时长, 30s)`，每放大一档减半、
-/// 每缩小一档翻倍，结果夹在 `[1, 总时长]`。短片（不足 30s）的第一档放大
-/// 因此真的减半，而不是先被总长截断成不变。
-fn zoom_len(total_ms: u64, zoom: i32) -> u64 {
-    let total = total_ms.max(1);
-    let base = total.min(30_000) as f64;
-    ((base * 2_f64.powi(-zoom)) as u64).clamp(1, total)
+/// 概览条恒占位：缩放只改变滑块宽度，绝不改变轨道总高度。
+const PAN_BAR_HEIGHT: f32 = 10.;
+/// 全览时滑块缩到最小可见宽度，避免 10px 细条完全消失。
+const MIN_THUMB_FRACTION: f32 = 0.06;
+
+/// 概览条滑块的归一化位置与宽度 `(left, width)`，均在 `[0, 1]` 内。
+/// 极长媒体深度放大时滑块保底 `MIN_THUMB_FRACTION`，且在右端保持恒宽不压扁。
+fn pan_thumb_layout(duration: u64, span: TimelineSpan) -> Option<(f32, f32)> {
+    if duration == 0 {
+        return None;
+    }
+    let total = duration as f64;
+    let width = ((span.len as f64 / total) as f32).clamp(MIN_THUMB_FRACTION, 1.);
+    let max_start = duration.saturating_sub(span.len);
+    let left = if max_start == 0 {
+        0.
+    } else {
+        ((span.from as f64 / max_start as f64) * (1. - width as f64)) as f32
+    };
+    Some((left.clamp(0., 1. - width), width))
 }
 
-/// 放大是否真改可见范围（无媒体/无文档时恒禁用，点了不变的档位也禁用）。
-fn zoom_in_enabled(total_ms: u64, zoom: i32) -> bool {
-    total_ms > 0 && zoom < 4 && zoom_len(total_ms, zoom + 1) < zoom_len(total_ms, zoom)
+/// 概览条水平拖拽位移 `dx_px` 对应的视口新起点：以按下瞬间记录的
+/// `drag_start_view_ms` 为基准算绝对落点，多次 `mouse_move` 不会累加漂移。
+fn pan_drag_target_ms(
+    drag_start_view_ms: u64,
+    dx_px: f32,
+    bar_width: f32,
+    duration: u64,
+    span_len: u64,
+) -> u64 {
+    let max_start = duration.saturating_sub(span_len);
+    if duration == 0 || max_start == 0 {
+        return 0;
+    }
+    let thumb_width = ((span_len as f64 / duration as f64) as f32).clamp(MIN_THUMB_FRACTION, 1.);
+    let travel_px = (bar_width * (1. - thumb_width)).max(1.);
+    let delta_ms = (dx_px as f64 / travel_px as f64 * max_start as f64).round() as i64;
+    if delta_ms >= 0 {
+        drag_start_view_ms
+            .saturating_add(delta_ms as u64)
+            .min(max_start)
+    } else {
+        drag_start_view_ms.saturating_sub(delta_ms.unsigned_abs())
+    }
 }
 
-/// 缩小是否真改可见范围（无媒体/无文档时恒禁用，点了不变的档位也禁用）。
-fn zoom_out_enabled(total_ms: u64, zoom: i32) -> bool {
-    total_ms > 0 && zoom > -10 && zoom_len(total_ms, zoom - 1) > zoom_len(total_ms, zoom)
+/// 点击概览条空白轨道时，把滑块中心对准点击比例 `fraction` 对应的视口起点。
+fn pan_click_start_ms(fraction: f32, duration: u64, span_len: u64) -> u64 {
+    let max_start = duration.saturating_sub(span_len);
+    if duration == 0 || max_start == 0 {
+        return 0;
+    }
+    let thumb_width = ((span_len as f64 / duration as f64) as f32).clamp(MIN_THUMB_FRACTION, 1.);
+    let usable = (1. - thumb_width).max(f32::EPSILON);
+    let desired_left = (fraction.clamp(0., 1.) - thumb_width * 0.5).clamp(0., usable);
+    ((desired_left as f64 / usable as f64) * max_start as f64).round() as u64
 }
 
-#[derive(Clone, Copy)]
-struct Span {
-    from: u64,
-    len: u64,
-}
-impl Span {
-    fn new(now: u64, duration: u64, zoom: i32) -> Self {
-        let total = if duration == 0 { 30_000 } else { duration };
-        let len = zoom_len(total, zoom);
-        let from = now.saturating_sub(len / 2).min(total - len);
-        Self { from, len }
-    }
-    fn fraction(self, ms: u64) -> f32 {
-        (ms.saturating_sub(self.from) as f32 / self.len as f32).min(1.)
-    }
-    fn time(self, x: f32) -> u64 {
-        self.from + (x.clamp(0., 1.) * self.len as f32).round() as u64
-    }
+/// 概览条：整段媒体做底，当前视口做滑块。点击/拖动都只改视口，
+/// 事件在此截断，不触发下面时间轴的 scrub。
+fn build_pan_bar(
+    ink: crate::design::Ink,
+    duration: u64,
+    span: TimelineSpan,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let geometry = Rc::new(Cell::new((0f32, 1f32)));
+    let measured = geometry.clone();
+    let bar = div()
+        .id("se-timeline-pan")
+        .test_support()
+        .relative()
+        .w_full()
+        .h(px(PAN_BAR_HEIGHT))
+        .bg(ink.raised)
+        .border_t_1()
+        .border_color(ink.border)
+        .cursor_ew_resize()
+        .child(
+            canvas(
+                move |bounds, _, _| {
+                    measured.set((bounds.origin.x.into(), bounds.size.width.into()));
+                },
+                |_, _, _, _| {},
+            )
+            .size_full(),
+        );
+    let bar = if let Some((left, width)) = pan_thumb_layout(duration, span) {
+        bar.child(
+            div()
+                .id("se-timeline-pan-thumb")
+                .test_support()
+                .absolute()
+                .top(px(1.))
+                .bottom(px(1.))
+                .left(relative(left))
+                .w(relative(width.max(0.001)))
+                .rounded(px(2.))
+                .bg(if span.len >= duration {
+                    ink.accent_soft
+                } else {
+                    ink.accent
+                }),
+        )
+    } else {
+        bar
+    };
+    let down_geometry = geometry.clone();
+    bar.on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            if duration == 0 {
+                return;
+            }
+            if this.subtitle_style.playing {
+                this.subtitle_style.timeline.follow_playhead = false;
+            }
+            let (origin, width) = down_geometry.get();
+            let fraction = ((f32::from(e.position.x) - origin) / width.max(1.)).clamp(0., 1.);
+            let current = this.subtitle_style.timeline.resolved_span(duration);
+            let hit_thumb = pan_thumb_layout(duration, current)
+                .is_some_and(|(left, thumb_w)| fraction >= left && fraction <= left + thumb_w);
+            let anchor_start = if hit_thumb {
+                current.from
+            } else {
+                let target = pan_click_start_ms(fraction, duration, current.len);
+                this.timeline_pan_to_start_ms(target, cx);
+                this.subtitle_style.timeline.resolved_span(duration).from
+            };
+            this.subtitle_style.timeline.pan_drag = Some((f32::from(e.position.x), anchor_start));
+        }),
+    )
+    .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+        let Some((drag_x, drag_start_ms)) = this.subtitle_style.timeline.pan_drag else {
+            return;
+        };
+        if e.pressed_button != Some(MouseButton::Left) {
+            this.subtitle_style.timeline.pan_drag = None;
+            return;
+        }
+        cx.stop_propagation();
+        let (_, width) = geometry.get();
+        let current_len = this.subtitle_style.timeline.resolved_span(duration).len;
+        let target = pan_drag_target_ms(
+            drag_start_ms,
+            f32::from(e.position.x) - drag_x,
+            width,
+            duration,
+            current_len,
+        );
+        this.timeline_pan_to_start_ms(target, cx);
+    }))
+    .on_mouse_up(
+        MouseButton::Left,
+        cx.listener(|this, _: &MouseUpEvent, _, cx| {
+            if this.subtitle_style.timeline.pan_drag.take().is_some() {
+                cx.stop_propagation();
+            }
+        }),
+    )
+    .aria_label(t(L::SE_TIMELINE_PAN))
+    .on_mouse_up_out(
+        MouseButton::Left,
+        cx.listener(|this, _: &MouseUpEvent, _, cx| {
+            if this.subtitle_style.timeline.pan_drag.take().is_some() {
+                cx.stop_propagation();
+            }
+        }),
+    )
+    .into_any_element()
 }
 
 pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
@@ -58,8 +194,9 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
     let state = app.style_state();
     let now = state.position_ms;
     let duration = app.transport_duration();
-    let span = Span::new(state.scrub.map_or(now, |(at, _)| at), duration, state.zoom);
-    let x = span.fraction(now);
+    // 视口由 TimelineViewport 独占：scrub 时 seek/播放时钟都不改 view_start_ms，
+    // 所以这里只需读当前视口，不用在拖动中重算中心。
+    let span = state.timeline.resolved_span(duration);
     let compact = f32::from(window.viewport_size().height) < 690.;
     let h = if compact { 44. } else { 74. };
     let peaks = state.audio.peaks();
@@ -90,7 +227,15 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
                     point(bounds.origin.x + px(i as f32), mid - amp),
                     size(px(1.5), amp * 2.),
                 );
-                window.paint_quad(fill(rect, if f < x { wave_played } else { wave_color }));
+                // 按时间判已播：播放头移出视口时整条波形统一亮/暗，不按屏幕比例。
+                window.paint_quad(fill(
+                    rect,
+                    if span.time(f) < now {
+                        wave_played
+                    } else {
+                        wave_color
+                    },
+                ));
             }
         },
     )
@@ -135,7 +280,9 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
     }
     let mut blocks = div().relative().h(px(38.)).w_full().overflow_hidden();
     if let Some(doc) = app.subtitle_state() {
-        for (ix, cue) in doc.doc.cues().iter().enumerate() {
+        let cues = doc.doc.cues();
+        for ix in visible_cue_indices(cues, span, doc.cues_monotonic()) {
+            let cue = &cues[ix];
             let left = span.fraction(cue.start_ms);
             let right = span.fraction(cue.end_ms);
             if right <= left {
@@ -270,24 +417,55 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
         .child(ruler)
         .child(blocks)
         .child(waveform)
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(relative(x))
-                .w(px(2.))
-                .bg(ink.accent)
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(-4.))
-                        .w(px(10.))
-                        .h(px(9.))
-                        .rounded(px(2.))
-                        .bg(ink.accent),
-                ),
-        )
+        .child(build_pan_bar(ink, duration, span, cx))
+        .when(span.contains(now), |el| {
+            el.child(
+                div()
+                    .id("se-playhead")
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .bottom(px(PAN_BAR_HEIGHT))
+                    .left(relative(span.fraction(now)))
+                    .w(px(2.))
+                    .bg(ink.accent)
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(-4.))
+                            .w(px(10.))
+                            .h(px(9.))
+                            .rounded(px(2.))
+                            .bg(ink.accent),
+                    ),
+            )
+        })
+        .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
+            if duration == 0 {
+                return;
+            }
+            let delta = e.delta.pixel_delta(px(24.));
+            let (origin, w) = geometry.get();
+            if e.modifiers.control || e.modifiers.platform {
+                let anchor = ((f32::from(e.position.x) - origin) / w.max(1.)).clamp(0., 1.);
+                let dy = f32::from(delta.y);
+                let factor = if dy.abs() <= 0.01 {
+                    return;
+                } else if dy > 0. {
+                    0.8
+                } else {
+                    1.25
+                };
+                this.timeline_zoom_at(anchor, factor, cx);
+            } else {
+                let dx = f32::from(delta.x);
+                let dy = f32::from(delta.y);
+                let px_delta = if dx.abs() >= dy.abs() { dx } else { dy };
+                let delta_ms = (-(px_delta / w.max(1.)) as f64 * span.len as f64).round() as i64;
+                this.timeline_pan_by_ms(delta_ms, cx);
+            }
+            cx.stop_propagation();
+        }))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -323,27 +501,40 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
         .items_center()
         .justify_center()
         .gap(px(space::S1));
-    for (id, label, tip, step) in [
-        ("se-zoom-out", "−", t(L::SE_ZOOM_OUT), -1),
-        ("se-zoom-in", "+", t(L::SE_ZOOM_IN), 1),
+    let follow_tip = t(L::SE_FOLLOW_PLAYHEAD);
+    for (id, label, tip, zoom_in) in [
+        ("se-zoom-out", "−", t(L::SE_ZOOM_OUT), false),
+        ("se-zoom-in", "+", t(L::SE_ZOOM_IN), true),
     ] {
+        let enabled = if zoom_in {
+            state.timeline.can_zoom_in(duration)
+        } else {
+            state.timeline.can_zoom_out(duration)
+        };
         tools = tools.child(
             btn::ghost(id)
                 .small()
                 .label(label)
                 .accessibility_label(tip)
                 .tooltip(tip)
-                .disabled(if step > 0 {
-                    !zoom_in_enabled(duration, state.zoom)
-                } else {
-                    !zoom_out_enabled(duration, state.zoom)
-                })
+                .disabled(!enabled)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.subtitle_style.zoom = (this.subtitle_style.zoom + step).clamp(-10, 4);
-                    cx.notify();
+                    this.timeline_zoom_step(zoom_in, cx);
                 })),
         );
     }
+    tools = tools.child(
+        btn::ghost("se-follow")
+            .small()
+            .icon(IconName::LocateFixed)
+            .accessibility_label(follow_tip)
+            .tooltip(follow_tip)
+            .toggled(state.timeline.follow_playhead)
+            .selected(state.timeline.follow_playhead)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.toggle_timeline_follow(cx);
+            })),
+    );
     let label = |icon, text: &'static str, height| {
         div()
             .flex()
@@ -372,7 +563,9 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
                 .border_color(ink.border)
                 .child(tools)
                 .child(label(IconName::Captions, t(L::NAV_SUBTITLE_EDIT), 38.))
-                .child(label(IconName::AudioLines, t(L::SE_AUDIO_TRACK), h)),
+                .child(label(IconName::AudioLines, t(L::SE_AUDIO_TRACK), h))
+                // 与右侧概览条等高：两端共用固定的 10px 底栏，缩放不改布局高度。
+                .child(div().h(px(PAN_BAR_HEIGHT)).w_full()),
         )
         .child(track)
         .into_any_element()
@@ -380,82 +573,79 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
 
 #[cfg(test)]
 mod tests {
-    use super::{Span, zoom_in_enabled, zoom_len, zoom_out_enabled};
-    #[test]
-    fn empty_media_span_falls_back_to_a_usable_ruler() {
-        let span = Span::new(0, 0, 0);
-        assert_eq!(span.len, 30_000);
-        assert_eq!(span.time(0.), 0);
-        assert_eq!(span.time(1.), 30_000);
-    }
-    #[test]
-    fn short_media_first_zoom_in_halves_span_around_playhead() {
-        let whole = Span::new(5_000, 8_000, 0);
-        assert_eq!(whole.len, 8_000);
-        assert_eq!(whole.from, 0);
+    use super::{
+        MIN_THUMB_FRACTION, PAN_BAR_HEIGHT, pan_click_start_ms, pan_drag_target_ms,
+        pan_thumb_layout,
+    };
+    use crate::app::subtitle_timeline::{TimelineSpan, TimelineViewport};
 
-        let zoomed = Span::new(5_000, 8_000, 1);
-        assert_eq!(zoomed.len, 4_000);
-        assert_eq!(zoomed.from + zoomed.len / 2, 5_000, "5 秒处应居中");
-        assert_eq!(zoomed.fraction(5_000), 0.5);
-
-        let restored = Span::new(5_000, 8_000, 0);
-        assert_eq!((restored.from, restored.len), (whole.from, whole.len));
+    #[test]
+    fn pan_bar_layout_reserves_a_constant_height() {
+        assert_eq!(PAN_BAR_HEIGHT, 10.);
+        assert_eq!(MIN_THUMB_FRACTION, 0.06);
     }
 
     #[test]
-    fn very_short_media_span_stays_usable_when_zoomed() {
-        let span = Span::new(400, 800, 2);
-        assert_eq!(span.len, 200);
-        assert_eq!(span.time(span.fraction(400)), 400);
+    fn pan_thumb_keeps_min_width_at_end_and_drag_tracks_linearly() {
+        // 极长片深度放大到 1% 视口时滑块保底 6%，移到右端仍保持完整宽度不压扁。
+        let span = TimelineSpan {
+            from: 99_000,
+            len: 1_000,
+        };
+        let (left, width) = pan_thumb_layout(100_000, span).expect("non-empty duration");
+        assert!((width - MIN_THUMB_FRACTION).abs() < 1e-6);
+        assert!((left + width - 1.).abs() < 1e-6);
+
+        // 连续多步拖拽以按下起点算绝对目标，100px 总位移在 1000px 轨道上
+        // 对应精确的 10s 增量（无累加漂移）。
+        assert_eq!(
+            pan_drag_target_ms(20_000, 100., 1_000., 100_000, 20_000),
+            30_000
+        );
+        assert_eq!(
+            pan_drag_target_ms(20_000, -100., 1_000., 100_000, 20_000),
+            10_000
+        );
+        assert_eq!(
+            pan_drag_target_ms(20_000, -9_000., 1_000., 100_000, 20_000),
+            0
+        );
+        assert_eq!(
+            pan_drag_target_ms(20_000, 9_000., 1_000., 100_000, 20_000),
+            80_000
+        );
+
+        // 点击空白轨道 0.7 处应把 20% 宽的滑块居中在 [0.6, 0.8] -> 起点 60_000ms。
+        assert_eq!(pan_click_start_ms(0.7, 100_000, 20_000), 60_000);
+        assert_eq!(pan_thumb_layout(0, span), None);
     }
 
     #[test]
-    fn zoom_len_scales_from_short_media_base() {
-        assert_eq!(zoom_len(8_000, 0), 8_000);
-        assert_eq!(zoom_len(8_000, 1), 4_000);
-        assert_eq!(zoom_len(8_000, 2), 2_000);
-        assert_eq!(zoom_len(8_000, -1), 8_000, "放大回来应还原到全长");
-        // 长片仍以 30s 为基数，范围不回归。
-        assert_eq!(zoom_len(100_000, 0), 30_000);
-        assert_eq!(zoom_len(100_000, 1), 15_000);
-        assert_eq!(zoom_len(100_000, -1), 60_000);
-        assert_eq!(zoom_len(100_000, -2), 100_000);
-    }
+    fn zoom_step_pins_a_visible_playhead_and_centers_when_offscreen() {
+        let mut viewport = TimelineViewport::default();
+        let duration = 100_000;
+        assert!(viewport.zoom_step(true, 10_000, duration));
+        assert_eq!(
+            viewport.resolved_span(duration),
+            TimelineSpan {
+                from: 5_000,
+                len: 15_000
+            }
+        );
 
-    #[test]
-    fn zoom_buttons_disable_when_the_step_would_not_change_anything() {
-        // 无文档无媒体：两头都禁。
-        assert!(!zoom_in_enabled(0, 0));
-        assert!(!zoom_out_enabled(0, 0));
-        // 短片在最外档缩小无变化、放大有变化；放大回全长后恢复。
-        assert!(zoom_in_enabled(8_000, 0));
-        assert!(!zoom_out_enabled(8_000, 0));
-        assert!(zoom_out_enabled(8_000, 1));
-        // 长片缩小时可见范围真的变长，直到顶到全长为止；顶满后是无变化档。
-        assert!(zoom_out_enabled(100_000, 0));
-        assert!(zoom_out_enabled(100_000, 1));
-        assert!(!zoom_out_enabled(100_000, -2));
-        // 已到缩放上限：即便长度还能变，也停在边界。
-        assert!(!zoom_in_enabled(100_000, 4));
-        assert!(!zoom_out_enabled(100_000, -10));
-    }
+        // 视口右端 20000 可见；以该处为播放头放大，应把它钉在右端。
+        assert!(viewport.zoom_step(true, 20_000, duration));
+        let span = viewport.resolved_span(duration);
+        assert!((span.fraction(20_000) - 1.).abs() <= 1. / span.len as f32);
 
-    #[test]
-    fn zoom_len_never_collapses_on_tiny_totals() {
-        assert_eq!(zoom_len(3, 0), 3);
-        assert_eq!(zoom_len(3, 1), 1);
-        assert_eq!(zoom_len(3, 4), 1);
-        // 长度已到底时再放大是无变化档，应禁用。
-        assert!(!zoom_in_enabled(3, 1));
-        assert!(zoom_out_enabled(3, 1));
-    }
-
-    #[test]
-    fn zoomed_tracks_share_clock_at_both_ends() {
-        let s = Span::new(97_000, 100_000, 1);
-        assert_eq!(s.time(0.), 85_000);
-        assert_eq!(s.time(s.fraction(97_000)), 97_000);
-        assert_eq!(s.time(1.), 100_000);
+        // 平移到视口末端，播放头 0 已不可见；缩小应以视口中心为锚点。
+        assert!(viewport.pan_by_ms(100_000, duration));
+        let before = viewport.resolved_span(duration);
+        assert!(viewport.zoom_step(false, 0, duration));
+        let span = viewport.resolved_span(duration);
+        // 播放头不可见时锚点取 0.5；末尾夹紧后中心点会落在右侧 0.75 处，
+        // 但镜头仍停在原地而不是跳回播放头。
+        let anchor_ms = before.time(0.5);
+        assert!((span.fraction(anchor_ms) - 0.75).abs() <= 2. / span.len as f32);
     }
 }

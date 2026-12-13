@@ -139,6 +139,7 @@ fn compute_cue_measurement(
     oneasr_core::sentence_boundary::TextMeasure,
     Vec<usize>,
     usize,
+    bool,
 ) {
     let mut joined = String::new();
     for (ix, cue) in cues.iter().enumerate() {
@@ -155,7 +156,10 @@ fn compute_cue_measurement(
         total_units += units;
         cue_units.push(units);
     }
-    (measure, cue_units, total_units)
+    let cues_monotonic = cues
+        .windows(2)
+        .all(|w| w[0].start_ms <= w[1].start_ms && w[0].end_ms <= w[1].end_ms);
+    (measure, cue_units, total_units, cues_monotonic)
 }
 
 pub(crate) struct SubtitleDocState {
@@ -181,6 +185,9 @@ pub(crate) struct SubtitleDocState {
     measure: oneasr_core::sentence_boundary::TextMeasure,
     cue_units: Vec<usize>,
     total_units: usize,
+    /// 条目起止时间是否均非递减：渲染热路径据此选 O(log N) 裁剪或保底线性
+    /// 筛选（乱序或嵌套条目退回线性）。与计量表一起在每次载入/改动时刷新。
+    cues_monotonic: bool,
 }
 
 /// 逐字高亮进度：`(已唱字节区间, 当前段区间)`。没有真实计时（普通条目）
@@ -318,7 +325,8 @@ fn doc_from_parsed_text_with_language(
     } else {
         FinishedDoc::new(cues)
     };
-    let (measure, cue_units, total_units) = compute_cue_measurement(doc.cues(), fallback_language);
+    let (measure, cue_units, total_units, cues_monotonic) =
+        compute_cue_measurement(doc.cues(), fallback_language);
     Ok(SubtitleDocState {
         doc,
         karaoke,
@@ -333,6 +341,7 @@ fn doc_from_parsed_text_with_language(
         measure,
         cue_units,
         total_units,
+        cues_monotonic,
     })
 }
 
@@ -360,7 +369,7 @@ fn doc_from_history_entry(
                 return Err(crate::i18n::t(L::SE_OPEN_FAILED).to_owned());
             }
             let doc = FinishedDoc::new(cues);
-            let (measure, cue_units, total_units) =
+            let (measure, cue_units, total_units, cues_monotonic) =
                 compute_cue_measurement(doc.cues(), &entry.language);
             SubtitleDocState {
                 doc,
@@ -376,6 +385,7 @@ fn doc_from_history_entry(
                 measure,
                 cue_units,
                 total_units,
+                cues_monotonic,
             }
         }
     };
@@ -1386,11 +1396,16 @@ impl SubtitleDocState {
     }
 
     pub(crate) fn refresh_measurement(&mut self) {
-        let (measure, cue_units, total_units) =
+        let (measure, cue_units, total_units, cues_monotonic) =
             compute_cue_measurement(self.doc.cues(), &self.fallback_language);
         self.measure = measure;
         self.cue_units = cue_units;
         self.total_units = total_units;
+        self.cues_monotonic = cues_monotonic;
+    }
+
+    pub(crate) fn cues_monotonic(&self) -> bool {
+        self.cues_monotonic
     }
 
     pub(crate) fn set_fallback_language(&mut self, language: &str) {

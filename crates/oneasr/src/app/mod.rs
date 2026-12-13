@@ -24,6 +24,7 @@ mod stats;
 mod subtitle_audio;
 pub(crate) mod subtitle_edit;
 pub(crate) mod subtitle_style;
+pub(crate) mod subtitle_timeline;
 pub mod task;
 mod transcript;
 pub mod worker;

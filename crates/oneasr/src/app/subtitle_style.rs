@@ -107,7 +107,8 @@ pub(crate) struct SubtitleStyleState {
     pub(crate) ffmpeg_path: Option<PathBuf>,
     pub(crate) caps: CapsState,
     pub(crate) audio: super::subtitle_audio::SubtitleAudio,
-    pub(crate) zoom: i32,
+    /// 可独立播放头平移/缩放的视口：手动平移后播放不再抢回镜头。
+    pub(crate) timeline: super::subtitle_timeline::TimelineViewport,
     pub(crate) scrub: Option<(u64, bool)>,
     stream: Option<FrameStream>,
     media_gen: u64,
@@ -154,7 +155,7 @@ impl Default for SubtitleStyleState {
             ffmpeg_path: None,
             caps: CapsState::Unknown,
             audio: Default::default(),
-            zoom: 0,
+            timeline: Default::default(),
             scrub: None,
             stream: None,
             media_gen: 0,
@@ -659,7 +660,7 @@ impl OneAsrApp {
         let state = &mut self.subtitle_style;
         state.audio.clear();
         state.scrub = None;
-        state.zoom = 0;
+        state.timeline.reset();
         state.media_gen = state.media_gen.wrapping_add(1);
         state.stream = None;
         state.playing = false;
@@ -686,6 +687,7 @@ impl OneAsrApp {
         self.subtitle_style.stream = None;
         self.subtitle_style.audio.load(path.clone());
         self.subtitle_style.scrub = None;
+        self.subtitle_style.timeline.reset();
         self.subtitle_style.media_gen = self.subtitle_style.media_gen.wrapping_add(1);
         let media_gen = self.subtitle_style.media_gen;
         let app = cx.entity().downgrade();
@@ -802,6 +804,13 @@ impl OneAsrApp {
         self.subtitle_style
             .audio
             .seek(self.subtitle_style.position_ms);
+        if self.subtitle_style.scrub.is_none() {
+            let dur = self.transport_duration();
+            let pos = self.subtitle_style.position_ms;
+            self.subtitle_style
+                .timeline
+                .ensure_playhead_visible(pos, dur, false);
+        }
         // 定位是离散跳变：立即换帧，不吃播放中的短防抖。
         // 定位后列表跟随到当前行（编辑中不抢焦点、不打断输入）：
         // 播放头、列表、预览与底部块共用这一个 position_ms。
@@ -864,6 +873,7 @@ impl OneAsrApp {
         state.stream = None;
         state.audio.pause();
         state.scrub = None;
+        state.timeline.pan_drag = None;
     }
 
     pub(crate) fn finish_scrub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -927,6 +937,9 @@ impl OneAsrApp {
                             .unwrap_or_else(|| state.position_ms.saturating_add(elapsed))
                             .min(end);
                         state.position_ms = now;
+                        if state.scrub.is_none() {
+                            state.timeline.ensure_playhead_visible(now, end, true);
+                        }
                         // 跟随音频时钟，落后时只显示最新一帧，避免积压。
                         if let Some(stream) = &mut state.stream {
                             let target = now.saturating_sub(stream.start)
@@ -979,6 +992,73 @@ impl OneAsrApp {
             }
         })
         .detach();
+        cx.notify();
+    }
+
+    // ---- 时间轴视口（与播放头解耦） ----
+
+    pub(crate) fn timeline_zoom_step(&mut self, zoom_in: bool, cx: &mut Context<Self>) {
+        let duration = self.transport_duration();
+        let playhead = self.subtitle_style.position_ms;
+        if self
+            .subtitle_style
+            .timeline
+            .zoom_step(zoom_in, playhead, duration)
+        {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn timeline_zoom_at(
+        &mut self,
+        anchor_fraction: f32,
+        factor: f64,
+        cx: &mut Context<Self>,
+    ) {
+        let duration = self.transport_duration();
+        if self
+            .subtitle_style
+            .timeline
+            .zoom_around(anchor_fraction, factor, duration)
+        {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn timeline_pan_by_ms(&mut self, delta_ms: i64, cx: &mut Context<Self>) {
+        let duration = self.transport_duration();
+        if self.subtitle_style.timeline.pan_by_ms(delta_ms, duration) {
+            if self.subtitle_style.playing {
+                self.subtitle_style.timeline.follow_playhead = false;
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn timeline_pan_to_start_ms(&mut self, start_ms: u64, cx: &mut Context<Self>) {
+        let duration = self.transport_duration();
+        if self
+            .subtitle_style
+            .timeline
+            .pan_to_start_ms(start_ms, duration)
+        {
+            if self.subtitle_style.playing {
+                self.subtitle_style.timeline.follow_playhead = false;
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_timeline_follow(&mut self, cx: &mut Context<Self>) {
+        let follow = &mut self.subtitle_style.timeline.follow_playhead;
+        *follow = !*follow;
+        if *follow {
+            let dur = self.transport_duration();
+            let pos = self.subtitle_style.position_ms;
+            self.subtitle_style
+                .timeline
+                .ensure_playhead_visible(pos, dur, false);
+        }
         cx.notify();
     }
 
