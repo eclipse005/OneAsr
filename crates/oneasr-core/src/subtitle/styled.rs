@@ -809,13 +809,105 @@ pub fn render_styled_ass_with_karaoke(
     style: &AssStyle,
     karaoke: &dyn Fn(&Cue) -> Option<Arc<[KaraokeSegment]>>,
 ) -> String {
-    let style = style.clone().clamped();
+    render_styled_ass_with_overrides(cues, style, &[], karaoke)
+}
+
+fn format_style_line(name: &str, style: &AssStyle) -> String {
+    let (outline_w, shadow) = style.visible_outline_and_shadow();
+    format!(
+        "Style: {name},{},{},{},{},{},{},{},{},{},0,100,100,0,0,1,{},{},{},{},{},{},1\n",
+        style.font_name,
+        style.font_size.round() as i64,
+        ass_colour(style.primary),
+        ass_colour(style.primary),
+        ass_colour(style.outline_color),
+        ass_colour(style.shadow_color),
+        if style.bold { -1 } else { 0 },
+        if style.italic { -1 } else { 0 },
+        if style.underline { -1 } else { 0 },
+        outline_w,
+        shadow,
+        style.alignment.code(),
+        style.margin_h.round() as i64,
+        style.margin_h.round() as i64,
+        style.margin_v.round() as i64,
+    )
+}
+
+fn emitted(cues: &[Cue]) -> impl Iterator<Item = (usize, &Cue)> {
+    cues.iter()
+        .enumerate()
+        .filter(|(_, cue)| !cue.text.trim().is_empty())
+}
+
+fn intern_style(styles: &mut Vec<AssStyle>, style: AssStyle) -> usize {
+    styles.iter().position(|s| *s == style).unwrap_or_else(|| {
+        styles.push(style);
+        styles.len() - 1
+    })
+}
+
+pub fn oneasr_cue_styles_comment(cues: &[Cue], cue_styles: &[Option<AssStyle>]) -> String {
+    let mut styles = Vec::new();
+    let mut map = serde_json::Map::new();
+    for (n, (ix, _)) in emitted(cues).enumerate() {
+        if let Some(Some(style)) = cue_styles.get(ix) {
+            map.insert(
+                n.to_string(),
+                intern_style(&mut styles, style.clone().clamped()).into(),
+            );
+        }
+    }
+    if map.is_empty() {
+        return String::new();
+    }
+    let json = serde_json::json!({"styles":styles.iter().map(style_to_json).collect::<Vec<_>>(),"cues":map});
+    format!("; OneAsrCueStyles: {json}\n")
+}
+
+pub fn parse_oneasr_cue_styles(text: &str, cue_count: usize) -> Vec<Option<AssStyle>> {
+    let mut result = vec![None; cue_count];
+    let Some(value) = text
+        .lines()
+        .find_map(|line| {
+            let line = line.trim_start();
+            line.strip_prefix("; OneAsrCueStyles:")
+                .or_else(|| line.strip_prefix(";OneAsrCueStyles:"))
+        })
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+    else {
+        return result;
+    };
+    if let (Some(styles), Some(map)) = (value["styles"].as_array(), value["cues"].as_object()) {
+        let styles: Vec<_> = styles.iter().map(style_from_json).collect();
+        for (key, id) in map {
+            if let Some(slot) = key.parse::<usize>().ok().and_then(|ix| result.get_mut(ix)) {
+                *slot = id
+                    .as_u64()
+                    .and_then(|id| usize::try_from(id).ok())
+                    .and_then(|id| styles.get(id))
+                    .cloned()
+                    .flatten();
+            }
+        }
+    }
+    result
+}
+
+pub fn render_styled_ass_with_overrides(
+    cues: &[Cue],
+    default_style: &AssStyle,
+    cue_styles: &[Option<AssStyle>],
+    karaoke: &dyn Fn(&Cue) -> Option<Arc<[KaraokeSegment]>>,
+) -> String {
+    let style = default_style.clone().clamped();
     let mut out = String::new();
     out.push_str("[Script Info]\n");
     out.push_str("Title: OneAsr\n");
     // 专有样式元数据（注释行，播放器忽略）：重导入时靠它恢复完整样式，
     // 不从 Style 行反推（Style 行有背景清零描边等展示口径差异）。
     out.push_str(&oneasr_style_comment(&style));
+    out.push_str(&oneasr_cue_styles_comment(cues, cue_styles));
     out.push_str("ScriptType: v4.00+\n");
     out.push_str(&format!("PlayResX: {PLAY_RES_X}\n"));
     out.push_str(&format!("PlayResY: {PLAY_RES_Y}\n"));
@@ -832,57 +924,63 @@ pub fn render_styled_ass_with_karaoke(
          ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, \
          Alignment, MarginL, MarginR, MarginV, Encoding\n",
     );
-    let (outline_w, shadow) = style.visible_outline_and_shadow();
-    out.push_str(&format!(
-        "Style: Default,{},{},{},{},{},{},{},{},{},0,100,100,0,0,1,{},{},{},{},{},{},1\n",
-        style.font_name,
-        style.font_size.round() as i64,
-        ass_colour(style.primary),
-        ass_colour(style.primary),
-        ass_colour(style.outline_color),
-        ass_colour(style.shadow_color),
-        if style.bold { -1 } else { 0 },
-        if style.italic { -1 } else { 0 },
-        if style.underline { -1 } else { 0 },
-        outline_w,
-        shadow,
-        style.alignment.code(),
-        style.margin_h.round() as i64,
-        style.margin_h.round() as i64,
-        style.margin_v.round() as i64,
-    ));
+
+    out.push_str(&format_style_line("Default", &style));
+    let mut styles = vec![style];
+    let ids: Vec<_> = emitted(cues)
+        .map(|(ix, _)| match cue_styles.get(ix) {
+            Some(Some(s)) => intern_style(&mut styles, s.clone().clamped()),
+            _ => 0,
+        })
+        .collect();
+    let mut names = vec![String::from("Default")];
+    for (id, s) in styles.iter().enumerate().skip(1) {
+        let name = format!("Cue{id}");
+        out.push_str(&format_style_line(&name, s));
+        names.push(name);
+    }
     out.push_str("\n[Events]\n");
     out.push_str(
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
     );
-    for cue in cues {
-        if cue.text.trim().is_empty() {
-            continue;
-        }
+    for ((_, cue), id) in emitted(cues).zip(ids) {
+        let style = &styles[id];
+        let name = &names[id];
+        let q = match (wrap, style.background_visible()) {
+            (0, true) => r"\q2",
+            (2, false) => r"\q0",
+            _ => "",
+        };
         let start = crate::subtitle::ass::fmt_ass_time(cue.start_ms);
         let end = crate::subtitle::ass::fmt_ass_time(cue.end_ms);
         let cue_len_ms = cue.end_ms.saturating_sub(cue.start_ms);
-        let anim_tags = animation_ass_tags(style.animation, style.animation_ms, cue_len_ms);
+        let anim_tags = format!(
+            "{q}{}",
+            animation_ass_tags(style.animation, style.animation_ms, cue_len_ms)
+        );
         let body = karaoke(cue)
             .filter(|segments| !segments.is_empty())
-            .and_then(|segments| karaoke_body(cue, &segments, &style))
+            .and_then(|segments| karaoke_body(cue, &segments, style))
             .unwrap_or_else(|| ass_body(&cue.text));
         if style.background_visible() {
-            let (box_w, box_h) = measure_box(cue.text.trim(), &style);
-            let (box_x, box_y) = box_origin(box_w, box_h, &style);
-            let box_anim = animation_box_ass_tags(style.animation, style.animation_ms, cue_len_ms);
+            let (box_w, box_h) = measure_box(cue.text.trim(), style);
+            let (box_x, box_y) = box_origin(box_w, box_h, style);
+            let box_anim = format!(
+                "{q}{}",
+                animation_box_ass_tags(style.animation, style.animation_ms, cue_len_ms)
+            );
             let path = rounded_rect_path(box_w, box_h, style.background.radius);
             out.push_str(&format!(
-                "Dialogue: 0,{start},{end},Default,,0,0,0,,{}{path}{{\\p0}}\n",
-                drawing_tags(box_x, box_y, &style, &box_anim)
+                "Dialogue: 0,{start},{end},{name},,0,0,0,,{}{path}{{\\p0}}\n",
+                drawing_tags(box_x, box_y, style, &box_anim)
             ));
             out.push_str(&format!(
-                "Dialogue: 1,{start},{end},Default,,0,0,0,,{}{body}\n",
-                text_tags(box_x, box_y, box_w, box_h, &style, &anim_tags)
+                "Dialogue: 1,{start},{end},{name},,0,0,0,,{}{body}\n",
+                text_tags(box_x, box_y, box_w, box_h, style, &anim_tags)
             ));
         } else {
             out.push_str(&format!(
-                "Dialogue: 0,{start},{end},Default,,0,0,0,,{}{body}\n",
+                "Dialogue: 0,{start},{end},{name},,0,0,0,,{}{body}\n",
                 if anim_tags.is_empty() {
                     String::new()
                 } else {
@@ -1091,6 +1189,81 @@ mod tests {
                 },
             ]))
         })
+    }
+
+    #[test]
+    fn cue_override_ass() {
+        let base = AssStyle::default();
+        let mut boxed = preset_box();
+        boxed.animation = AssAnimation::Fade;
+        boxed.karaoke_color = [255, 0, 0, 255];
+        let plain = AssStyle {
+            font_size: 84.,
+            ..base.clone()
+        };
+        let cues = [
+            cue(0, 100, " "),
+            cue(100, 1100, "甲乙"),
+            cue(1100, 2100, "乙"),
+            cue(2100, 3100, "丙"),
+            cue(3100, 4100, "丁"),
+        ];
+        let styles = [
+            Some(plain.clone()),
+            Some(boxed.clone()),
+            Some(boxed.clone()),
+            Some(plain.clone()),
+            Some(base.clone()),
+        ];
+        let render = |styles: &[Option<AssStyle>]| {
+            render_styled_ass_with_overrides(&cues, &base, styles, &|_| None)
+        };
+        assert_eq!(
+            render(&[None, None]),
+            render_styled_ass_with_karaoke(&cues, &base, &|_| None)
+        );
+        let ass = render(&styles);
+        assert_eq!(ass.matches("Style: Cue1,").count(), 1);
+        assert_eq!(ass.matches("Style: Cue2,").count(), 1);
+        let lines: Vec<_> = ass.lines().filter(|l| l.starts_with("Dialogue:")).collect();
+        assert_eq!(lines.len(), 6);
+        for line in &lines[..4] {
+            assert!(line.contains(",Cue1,") && line.contains(r"\q2") && line.contains(r"\fad"));
+        }
+        assert!(lines[0].contains(r"\p1") && lines[1].starts_with("Dialogue: 1,"));
+        assert!(lines[4].contains(",Cue2,") && lines[5].contains(",Default,"));
+        let parsed = crate::subtitle::finished::parse_ass(&ass);
+        assert_eq!(parsed.len(), 4);
+        assert_eq!(parse_oneasr_style(&ass), Some(base.clone()));
+        assert_eq!(parse_oneasr_cue_styles(&ass, parsed.len()), styles[1..]);
+        let reverse =
+            render_styled_ass_with_overrides(&cues[1..2], &boxed, &[Some(base)], &|_| None);
+        assert!(reverse.contains("WrapStyle: 2") && reverse.contains(r"\q0"));
+        let song = render_styled_ass_with_overrides(&cues[1..2], &plain, &styles[1..], &|_| {
+            Some(Arc::from([
+                KaraokeSegment {
+                    text: "甲".into(),
+                    duration_ms: 370,
+                },
+                KaraokeSegment {
+                    text: "乙".into(),
+                    duration_ms: 630,
+                },
+            ]))
+        });
+        assert!(song.contains(r"\1c&H000000FF&"));
+    }
+    #[test]
+    fn cue_override_invalid_metadata() {
+        for raw in ["", "; OneAsrCueStyles: {", "; OneAsrCueStyles: []"] {
+            assert_eq!(parse_oneasr_cue_styles(raw, 1), [None]);
+        }
+        let raw = r#";OneAsrCueStyles: {"styles":[null,{"font_name":"Bad,Font\nDialogue:","font_size":9999}],"cues":{"0":1,"1":0,"2":9,"3":-1,"x":1,"999":1}}"#;
+        let parsed = parse_oneasr_cue_styles(raw, 4);
+        let style = parsed[0].as_ref().unwrap();
+        assert!(!style.font_name.contains([',', '\n']));
+        assert!(style.font_size < 9999.);
+        assert_eq!(parsed[1..], [None, None, None]);
     }
     #[test]
     fn karaoke_customization_and_disable_in_ass() {

@@ -428,6 +428,19 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
                 }
             }
             // 手柄的 stop_propagation 保证按下左右边缘不会冒泡到块体平移。
+            if let Some(ov) = doc.doc.cue_style(ix) {
+                pill = pill.child(
+                    div()
+                        .absolute()
+                        .top(px(3.))
+                        .right(px(4.))
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(crate::app::subtitle_style::hsla_of(ov.primary))
+                        .border_1()
+                        .border_color(gpui_kit::rgba(0x00000088)),
+                );
+            }
             pill = pill.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {

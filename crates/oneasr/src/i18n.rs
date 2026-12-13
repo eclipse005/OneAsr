@@ -369,6 +369,17 @@ pub mod L {
     pub const SE_SHADOW_COLOR: Str = Str::new("阴影颜色", "Shadow color");
     pub const SE_MARGIN_H: Str = Str::new("水平边距", "Horizontal margin");
     pub const SE_MARGIN_V: Str = Str::new("垂直边距", "Vertical margin");
+    pub const SE_SCOPE_GLOBAL: Str = Str::new("全局样式", "Global");
+    pub const SE_SCOPE_CUE: Str = Str::new("当前条", "Cue");
+    pub const SE_CUE_STYLE_CUSTOM: Str = Str::new("本条独立样式", "Custom cue style");
+    pub const SE_CUE_STYLE_EDIT: Str = Str::new("设置独立样式", "Customize style");
+    pub const SE_CUE_STYLE_CLEAR: Str = Str::new("恢复跟随全局样式", "Reset to global style");
+    pub const SE_CUE_RESET: Str = Str::new("恢复跟随全局", "Reset to global");
+    pub const SE_CUE_CLEAR_ALL: Str = Str::new("清除覆盖", "Clear all");
+    pub const SE_CUE_INHERITS: Str = Str::new(
+        "跟随全局 · 修改任意项即为本条设独立样式",
+        "Inherits global · edits apply to this cue only",
+    );
     pub const SE_STYLE_RESET: Str = Str::new("恢复默认", "Reset");
     pub const SE_ITALIC: Str = Str::new("斜体", "Italic");
     pub const SE_BG_ENABLE: Str = Str::new("背景盒", "Background box");
@@ -2370,6 +2381,20 @@ pub fn elapsed(label: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("用时 {label}"),
         UiLang::En => format!("took {label}"),
+    }
+}
+
+pub(crate) fn se_scope_cue(lang: UiLang, n: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("当前条 #{n}"),
+        UiLang::En => format!("Cue #{n}"),
+    }
+}
+pub(crate) fn se_custom_count(lang: UiLang, n: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("已有 {n} 条独立样式"),
+        UiLang::En if n == 1 => "1 custom cue".into(),
+        UiLang::En => format!("{n} custom cues"),
     }
 }
 

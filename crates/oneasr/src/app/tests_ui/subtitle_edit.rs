@@ -1024,6 +1024,21 @@ fn subtitle_and_style_edits_update_live_overlay_without_restarting_video_decode(
             before,
             "编辑重启了解码"
         );
+        // 播放第 1 条、选中第 2 条时，画面仍按第 1 条的独立样式定位。
+        app.update(cx, |app, cx| {
+            app.select_subtitle_cue(0, cx);
+            app.set_style_edit_scope(
+                crate::app::subtitle_style::StyleEditScope::SelectedCue,
+                window,
+                cx,
+            );
+            app.set_style_alignment(AssAlignment::BottomCenter, cx);
+            app.select_subtitle_cue(1, cx);
+            assert_eq!(app.inspector_style().alignment, AssAlignment::TopCenter);
+        });
+        window.render_frame(cx);
+        assert_eq!(window.find(id).bounds().origin.y, bottom);
+        assert_eq!(app.read(cx).style_state().preview_frame_gen(), before);
         app.update(cx, |app, cx| app.seek_to_ms(5000, window, cx));
         window.render_frame(cx);
         assert!(app.read(cx).style_state().preview_frame_gen() > before);
@@ -2603,6 +2618,72 @@ fn precise_loop_controls(cx: &mut TestAppContext) {
             assert!(app.subtitle_style.playing);
             app.reset_preview(None, cx);
             assert!(!app.subtitle_style.timeline.loop_cue);
+        });
+    })
+    .unwrap();
+}
+#[gpui_kit::test]
+fn cue_override_scope(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "独立.srt",
+        "1\n00:00:00,000 --> 00:00:02,000\n第一句很长很长\n\n2\n00:00:03,000 --> 00:00:04,000\n第二句\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt.clone()), cx);
+        });
+    });
+
+    use crate::app::subtitle_style::StyleEditScope;
+    use oneasr_core::subtitle::styled::{AssAlignment, parse_oneasr_cue_styles};
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            let base = app.effective_style();
+            let generation = app.style_state().preview_frame_gen();
+            app.open_cue_style_override(0, window, cx);
+            // 仅切到单条作用域或收到未变化的同值事件，不应误建独立覆盖或标脏。
+            app.set_style_alignment(base.alignment, cx);
+            assert!(app.subtitle_state().unwrap().doc.cue_style(0).is_none());
+            assert!(!app.subtitle_state().unwrap().doc.is_dirty());
+            app.set_style_alignment(AssAlignment::TopCenter, cx);
+            assert_eq!(app.effective_style().alignment, base.alignment);
+            let custom = app.inspector_style();
+            assert_ne!(custom, base);
+            app.move_subtitle_selection(1, cx);
+            assert_eq!(app.style_state().style, base);
+            assert_eq!(app.inspector_style(), base);
+            app.select_subtitle_cue(0, cx);
+            assert_eq!(app.style_state().style, custom);
+            app.clear_selected_cue_style(window, cx);
+            assert_eq!(app.inspector_style(), base);
+            app.subtitle_undo(cx);
+            assert_eq!(app.inspector_style(), custom);
+            app.set_style_edit_scope(StyleEditScope::Global, window, cx);
+            app.clear_all_cue_styles(window, cx);
+            assert_eq!(app.effective_style_for_cue(0), base);
+            app.subtitle_undo(cx);
+            assert_eq!(app.effective_style_for_cue(0), custom);
+            assert_eq!(app.style_state().preview_frame_gen(), generation);
+            let export = app.styled_ass_with_karaoke(app.subtitle_state().unwrap().doc.cues());
+            assert_eq!(
+                parse_oneasr_cue_styles(&export, 2),
+                [Some(custom.clone()), None]
+            );
+            app.subtitle_save_as_picked(Some(dir.join("plain.srt")), cx);
+            assert!(app.subtitle_state().unwrap().doc.style_dirty());
+            let path = dir.join("custom.ass");
+            app.subtitle_save_as_picked(Some(path.clone()), cx);
+            app.load_subtitle(SubtitleOpenRequest::External(path), cx);
+            let doc = &app.subtitle_state().unwrap().doc;
+            assert!(!doc.is_dirty() && !doc.can_undo());
+            assert_eq!(doc.style(), &base);
+            assert_eq!(doc.cue_styles(), [Some(custom), None]);
         });
     })
     .unwrap();

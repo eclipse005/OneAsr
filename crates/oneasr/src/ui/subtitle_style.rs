@@ -20,8 +20,8 @@ use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::app::subtitle_style::{
-    CapsState, StyleColorKind, StyleSliderKind, StyleToggleKind, cue_ix_at, format_clock,
-    fullscreen_scrub_ms,
+    CapsState, StyleColorKind, StyleEditScope, StyleSliderKind, StyleToggleKind, cue_ix_at,
+    format_clock, fullscreen_scrub_ms,
 };
 use crate::design::ink;
 use crate::design::tokens::{fs, radius, space};
@@ -209,7 +209,8 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         doc.doc
             .cues()
             .iter()
-            .find(|c| c.start_ms <= now && now < c.end_ms)
+            .enumerate()
+            .find(|(_, c)| c.start_ms <= now && now < c.end_ms)
     });
     let stage = div()
         .id("se-preview-frame")
@@ -302,7 +303,7 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .inset_0()
             .size_full(),
         )
-        .when_some(active, |el, cue| {
+        .when_some(active, |el, (ix, cue)| {
             let (w, h) = state.preview_stage_size.get();
             let dims = state.video.as_ref().and_then(|v| v.dimensions).or_else(|| {
                 state.frame_image.as_ref().map(|frame| {
@@ -319,7 +320,7 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             let ranges = app
                 .subtitle_state()
                 .and_then(|doc| doc.highlight_ranges(cue, now));
-            let style = app.effective_style();
+            let style = app.effective_style_for_cue(ix);
             el.child(super::subtitle_overlay::render_subtitle_overlay(
                 &style, rect, insets, cue, now, ranges,
             ))
@@ -1014,6 +1015,101 @@ fn user_preset_rows(
     list.into_any_element()
 }
 
+fn scope_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
+    let lang = oneasr_core::i18n::ui_lang();
+    let doc = app.subtitle_state();
+    let selected = doc.and_then(|s| s.selected);
+    let local = app.style_state().edit_scope == StyleEditScope::SelectedCue;
+    let label = selected.map_or_else(
+        || t(L::SE_SCOPE_CUE).to_owned(),
+        |ix| i18n::se_scope_cue(lang, ix + 1),
+    );
+    let chips = div()
+        .flex()
+        .gap(px(space::S1))
+        .child(
+            btn::secondary("se-scope-global")
+                .small()
+                .child(t(L::SE_SCOPE_GLOBAL))
+                .accessibility_label(t(L::SE_SCOPE_GLOBAL))
+                .selected(!local)
+                .toggled(!local)
+                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                    this.set_style_edit_scope(StyleEditScope::Global, w, cx)
+                })),
+        )
+        .child(
+            btn::secondary("se-scope-cue")
+                .small()
+                .child(label.clone())
+                .accessibility_label(label)
+                .disabled(selected.is_none())
+                .selected(local)
+                .toggled(local)
+                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                    this.set_style_edit_scope(StyleEditScope::SelectedCue, w, cx)
+                })),
+        );
+    let status = if local {
+        if doc.and_then(|s| s.doc.cue_style(s.selected?)).is_some() {
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .min_h(px(26.))
+                    .text_size(px(fs::META))
+                    .text_color(ink.muted)
+                    .child(t(L::SE_CUE_STYLE_CUSTOM))
+                    .child(
+                        btn::ghost("se-cue-style-clear")
+                            .small()
+                            .child(t(L::SE_CUE_RESET))
+                            .accessibility_label(t(L::SE_CUE_RESET))
+                            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                                this.clear_selected_cue_style(w, cx)
+                            })),
+                    )
+                    .into_any_element(),
+            )
+        } else {
+            Some(hint_line(&ink, t(L::SE_CUE_INHERITS)))
+        }
+    } else {
+        doc.map(|s| s.doc.cue_style_override_count())
+            .filter(|&n| n > 0)
+            .map(|n| {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .min_h(px(26.))
+                    .text_size(px(fs::META))
+                    .text_color(ink.muted)
+                    .child(i18n::se_custom_count(lang, n))
+                    .child(
+                        btn::ghost("se-cue-style-clear-all")
+                            .small()
+                            .child(t(L::SE_CUE_CLEAR_ALL))
+                            .accessibility_label(t(L::SE_CUE_CLEAR_ALL))
+                            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                                this.clear_all_cue_styles(w, cx)
+                            })),
+                    )
+                    .into_any_element()
+            })
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(space::S1))
+        .flex_shrink_0()
+        .child(chips)
+        .when_some(status, |el, s| el.child(s))
+        .into_any_element()
+}
+
 fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let state = app.style_state();
@@ -1070,6 +1166,7 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 
     let bg_on = style.background.enabled;
     let mut children: Vec<AnyElement> = vec![
+        scope_bar(app, cx),
         preset_row.into_any_element(),
         user_preset_rows(state, controls, cx),
         field_label(&ink, t(L::SE_FONT)),
@@ -1565,6 +1662,12 @@ fn sample_text_at(app: &OneAsrApp) -> String {
     let state = app.style_state();
     let position = state.position_ms;
     if let Some(doc) = app.subtitle_state() {
+        if state.edit_scope == StyleEditScope::SelectedCue
+            && let Some(cue) = doc.selected.and_then(|ix| doc.doc.get(ix))
+            && !cue.text.trim().is_empty()
+        {
+            return cue.text.clone();
+        }
         let ix = cue_ix_at(doc.doc.cues(), position).or(doc.selected);
         if let Some(ix) = ix
             && let Some(cue) = doc.doc.get(ix)

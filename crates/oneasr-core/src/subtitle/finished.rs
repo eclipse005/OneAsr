@@ -79,6 +79,10 @@ pub struct FinishedDoc {
     saved: Vec<Cue>,
     style: AssStyle,
     saved_style: AssStyle,
+    cue_styles: Vec<Option<AssStyle>>,
+    saved_cue_styles: Vec<Option<AssStyle>>,
+    // 纯文本另存改变条数时保留完整的 ASS 基线，避免截掉末尾覆盖。
+    ass_baseline: Option<Vec<Option<AssStyle>>>,
     history: History,
 }
 
@@ -94,10 +98,24 @@ impl FinishedDoc {
     /// `parse_oneasr_style` 的结果带进来，而不是新建后再改一遍（那会
     /// 留一步假的样式撤销并把文档标脏）。
     pub fn new_with_style(cues: Vec<Cue>, style: AssStyle) -> Self {
+        Self::new_with_styles(cues, style, Vec::new())
+    }
+    pub fn new_with_styles(
+        cues: Vec<Cue>,
+        style: AssStyle,
+        mut cue_styles: Vec<Option<AssStyle>>,
+    ) -> Self {
+        cue_styles.resize(cues.len(), None);
+        for item in &mut cue_styles {
+            *item = item.take().map(AssStyle::clamped);
+        }
         let cues = renumbered(cues);
         let style = style.clamped();
         Self {
             saved: cues.clone(),
+            saved_cue_styles: cue_styles.clone(),
+            cue_styles,
+            ass_baseline: None,
             cues,
             saved_style: style.clone(),
             style,
@@ -118,11 +136,70 @@ impl FinishedDoc {
             return true;
         }
         let patch = Patch::style(self.style.clone(), after);
-        patch.apply_forward(&mut self.cues, &mut self.style);
+        patch.apply_forward(&mut self.cues, &mut self.style, &mut self.cue_styles);
         self.history.record(patch);
         true
     }
 
+    pub fn cue_styles(&self) -> &[Option<AssStyle>] {
+        &self.cue_styles
+    }
+    pub fn cue_style(&self, ix: usize) -> Option<&AssStyle> {
+        self.cue_styles.get(ix)?.as_ref()
+    }
+    pub fn effective_style_for(&self, ix: usize) -> &AssStyle {
+        self.cue_style(ix).unwrap_or(&self.style)
+    }
+    pub fn cue_style_override_count(&self) -> usize {
+        self.cue_styles.iter().flatten().count()
+    }
+    pub fn has_cue_style_overrides(&self) -> bool {
+        self.cue_styles.iter().any(Option::is_some)
+    }
+    pub fn set_cue_style(&mut self, ix: usize, style: Option<AssStyle>) -> bool {
+        let Some(before) = self.cue_styles.get(ix) else {
+            return false;
+        };
+        let after = style.map(AssStyle::clamped);
+        if *before != after {
+            self.apply_patch(Patch::CueStyle {
+                ix,
+                before: before.clone(),
+                after,
+            });
+        }
+        true
+    }
+    pub fn clear_cue_style(&mut self, ix: usize) -> bool {
+        self.set_cue_style(ix, None)
+    }
+    pub fn clear_all_cue_styles(&mut self) -> bool {
+        if self.has_cue_style_overrides() {
+            self.apply_patch(Patch::AllCueStyles {
+                before: self.cue_styles.clone(),
+                after: vec![None; self.len()],
+            });
+        }
+        true
+    }
+
+    fn edit_cues(
+        &mut self,
+        start: usize,
+        before: Vec<Cue>,
+        after: Vec<Cue>,
+        after_styles: Vec<Option<AssStyle>>,
+    ) {
+        debug_assert_eq!(after.len(), after_styles.len());
+        let before_styles = self.cue_styles[start..start + before.len()].to_vec();
+        self.apply_patch(Patch::Cues {
+            start,
+            before,
+            after,
+            before_styles,
+            after_styles,
+        });
+    }
     pub fn cues(&self) -> &[Cue] {
         &self.cues
     }
@@ -145,10 +222,12 @@ impl FinishedDoc {
         self.cues != self.saved || self.style_dirty()
     }
 
-    /// 样式与上次保存基线不一致才脏：只改了条目的文档样式不脏，
+    /// 样式基线包含逐条覆盖表，改字或改时间不改变样式，
     /// 只改了样式的文档条目不脏（看各自维度时用这条）。
+    /// 当当前与基线均无任何逐条覆盖时，单纯增删拆合条目不触发样式脏。
     pub fn style_dirty(&self) -> bool {
-        self.style != self.saved_style
+        let baseline = self.ass_baseline.as_ref().unwrap_or(&self.saved_cue_styles);
+        self.style != self.saved_style || !cue_styles_equal(&self.cue_styles, baseline)
     }
 
     /// 把当前条目表与样式一并记为已保存基线（写盘成功后调用，如保存为
@@ -156,12 +235,19 @@ impl FinishedDoc {
     pub fn mark_saved(&mut self) {
         self.saved = self.cues.clone();
         self.saved_style = self.style.clone();
+        self.saved_cue_styles.clone_from(&self.cue_styles);
+        self.ass_baseline = None;
     }
 
     /// 只把条目表记为已保存基线，样式基线不动：保存为不写样式的格式
     /// （SRT/VTT）后调用——条目维度清脏，样式维度仍如实报脏。
     pub fn mark_cues_saved(&mut self) {
         self.saved = self.cues.clone();
+        if self.saved.len() != self.saved_cue_styles.len() {
+            self.ass_baseline
+                .get_or_insert_with(|| self.saved_cue_styles.clone());
+            self.saved_cue_styles.resize(self.saved.len(), None);
+        }
     }
 
     pub fn can_undo(&self) -> bool {
@@ -173,11 +259,13 @@ impl FinishedDoc {
     }
 
     pub fn undo(&mut self) -> bool {
-        self.history.undo(&mut self.cues, &mut self.style)
+        self.history
+            .undo(&mut self.cues, &mut self.style, &mut self.cue_styles)
     }
 
     pub fn redo(&mut self) -> bool {
-        self.history.redo(&mut self.cues, &mut self.style)
+        self.history
+            .redo(&mut self.cues, &mut self.style, &mut self.cue_styles)
     }
 
     /// 执行一处已组装好的局部补丁并记入历史：应用与记录走同一条路，
@@ -185,7 +273,7 @@ impl FinishedDoc {
     /// 无效 / 无变化的编辑必须在到达这里之前返回——它们不留痕、也不作废
     /// 重做线（与旧整表实现一致）。
     fn apply_patch(&mut self, patch: Patch) {
-        patch.apply_forward(&mut self.cues, &mut self.style);
+        patch.apply_forward(&mut self.cues, &mut self.style, &mut self.cue_styles);
         self.history.record(patch);
     }
 
@@ -200,7 +288,12 @@ impl FinishedDoc {
         }
         let mut after = before.clone();
         after.text = text;
-        self.apply_patch(Patch::new(ix, vec![before], vec![after]));
+        self.edit_cues(
+            ix,
+            vec![before],
+            vec![after],
+            vec![self.cue_styles[ix].clone()],
+        );
         true
     }
 
@@ -220,7 +313,12 @@ impl FinishedDoc {
         let mut after = before.clone();
         after.start_ms = start_ms;
         after.end_ms = end_ms;
-        self.apply_patch(Patch::new(ix, vec![before], vec![after]));
+        self.edit_cues(
+            ix,
+            vec![before],
+            vec![after],
+            vec![self.cue_styles[ix].clone()],
+        );
         Ok(())
     }
 
@@ -248,7 +346,12 @@ impl FinishedDoc {
         after.start_ms = start_ms;
         after.end_ms = end_ms;
         after.text = text;
-        self.apply_patch(Patch::new(ix, vec![before], vec![after]));
+        self.edit_cues(
+            ix,
+            vec![before],
+            vec![after],
+            vec![self.cue_styles[ix].clone()],
+        );
         Ok(())
     }
 
@@ -270,7 +373,7 @@ impl FinishedDoc {
             };
             (start_ms, end_ms)
         };
-        self.apply_patch(Patch::new(
+        self.edit_cues(
             at,
             Vec::new(),
             vec![Cue {
@@ -279,7 +382,8 @@ impl FinishedDoc {
                 end_ms,
                 text: String::new(),
             }],
-        ));
+            vec![None],
+        );
         Some(at)
     }
 
@@ -287,7 +391,7 @@ impl FinishedDoc {
         let Some(before) = self.cues.get(ix).cloned() else {
             return false;
         };
-        self.apply_patch(Patch::new(ix, vec![before], Vec::new()));
+        self.edit_cues(ix, vec![before], Vec::new(), vec![]);
         true
     }
 
@@ -322,7 +426,7 @@ impl FinishedDoc {
         left: String,
         right: String,
     ) -> Option<usize> {
-        self.apply_patch(Patch::new(
+        self.edit_cues(
             ix,
             vec![cue.clone()],
             vec![
@@ -339,7 +443,8 @@ impl FinishedDoc {
                     text: right,
                 },
             ],
-        ));
+            vec![self.cue_styles[ix].clone(); 2],
+        );
         Some(ix + 1)
     }
 
@@ -357,7 +462,16 @@ impl FinishedDoc {
             end_ms: left.end_ms.max(right.end_ms),
             text: join_texts(&left.text, &right.text),
         };
-        self.apply_patch(Patch::new(ix, vec![left, right], vec![merged]));
+        self.edit_cues(
+            ix,
+            vec![left, right],
+            vec![merged],
+            vec![
+                self.cue_styles[ix]
+                    .clone()
+                    .or_else(|| self.cue_styles[ix + 1].clone()),
+            ],
+        );
         true
     }
 
@@ -367,7 +481,8 @@ impl FinishedDoc {
     /// 一步（与旧整表实现一致：它无条件压栈）。
     pub fn replace_all(&mut self, cues: Vec<Cue>) {
         let before = self.cues.clone();
-        self.apply_patch(Patch::new(0, before, renumbered(cues)));
+        let new_len = cues.len();
+        self.edit_cues(0, before, renumbered(cues), vec![None; new_len]);
     }
 
     pub fn to_srt(&self) -> String {
@@ -382,6 +497,7 @@ impl FinishedDoc {
         insert_oneasr_style_marker(
             render_finished(&self.cues, FinishedFormat::Ass),
             &self.style,
+            &super::styled::oneasr_cue_styles_comment(&self.cues, &self.cue_styles),
         )
     }
 
@@ -398,15 +514,20 @@ impl FinishedDoc {
 /// 对白本身是成品导出的逐字直写、没有样式通道，样式靠这行注释随文件
 /// 往返（`styled::parse_oneasr_style` 读）。找不到换行就原样返回，宁可
 /// 没有标记也不拼坏文本。
-fn insert_oneasr_style_marker(rendered: String, style: &AssStyle) -> String {
+fn insert_oneasr_style_marker(rendered: String, style: &AssStyle, extra: &str) -> String {
     let Some(split) = rendered.find('\n') else {
         return rendered;
     };
     let mut out = String::with_capacity(rendered.len() + 512);
     out.push_str(&rendered[..=split]);
     out.push_str(&oneasr_style_comment(style));
+    out.push_str(extra);
     out.push_str(&rendered[split + 1..]);
     out
+}
+
+fn cue_styles_equal(a: &[Option<AssStyle>], b: &[Option<AssStyle>]) -> bool {
+    (a.iter().all(Option::is_none) && b.iter().all(Option::is_none)) || a == b
 }
 
 fn renumbered(mut cues: Vec<Cue>) -> Vec<Cue> {
@@ -1072,6 +1193,112 @@ mod tests {
             end_ms,
             text: text.to_string(),
         }
+    }
+
+    #[test]
+    fn cue_override_dirty_history() {
+        let mut d = FinishedDoc::new(vec![cue(0, 1000, "甲乙")]);
+        assert!(!d.to_ass().contains("OneAsrCueStyles:"));
+        let raw = AssStyle {
+            font_size: 9999.,
+            ..Default::default()
+        };
+        let valid = raw.clone().clamped();
+        assert!(!d.set_cue_style(1, Some(raw.clone())));
+        assert!(d.set_cue_style(0, Some(raw.clone())));
+        assert_eq!(d.cue_style(0), Some(&valid));
+        assert!(d.style_dirty());
+        d.mark_cues_saved();
+        assert!(d.style_dirty());
+        assert!(d.to_ass().contains("; OneAsrCueStyles:"));
+        d.set_text(0, "改");
+        d.set_times(0, 100, 900).unwrap();
+        d.set_style(valid.clone());
+        assert_eq!(d.cue_style(0), Some(&valid));
+        assert!(d.undo() && d.undo() && d.undo());
+        assert_eq!(d.get(0).unwrap().text, "甲乙");
+        assert_eq!(d.get(0).unwrap().start_ms, 0);
+        assert!(d.set_cue_style(0, Some(raw)) && d.can_redo());
+        assert!(d.undo() && !d.is_dirty());
+        assert!(d.clear_all_cue_styles() && d.can_redo());
+        assert!(d.redo() && d.redo() && d.redo() && d.redo());
+        assert_eq!(d.style(), &valid);
+        d.mark_saved();
+        assert!(!d.is_dirty());
+    }
+
+    #[test]
+    fn cue_override_structure() {
+        let raw = AssStyle {
+            font_size: 9999.,
+            ..Default::default()
+        };
+        let a = Some(raw.clone().clamped());
+        let b = Some(AssStyle::default());
+        let mut d = FinishedDoc::new_with_styles(
+            vec![cue(0, 1000, "甲乙"), cue(1000, 2000, "丙丁")],
+            raw.clone(),
+            vec![Some(raw)],
+        );
+        assert_eq!(d.style(), a.as_ref().unwrap());
+        assert_eq!(d.cue_styles(), [a.clone(), None]);
+        assert!(!d.is_dirty() && !d.can_undo());
+        d.set_cue_style(1, b.clone());
+        let orig = d.cue_styles.clone();
+        for at in [None, Some(300)] {
+            let ix = match at {
+                None => d.split(0),
+                Some(ms) => d.split_at(0, ms),
+            };
+            assert_eq!(ix, Some(1));
+            assert_eq!(d.cue_style(1), a.as_ref());
+            assert_eq!(d.cue_styles(), [a.clone(), a.clone(), b.clone()]);
+            assert!(d.undo());
+            assert_eq!(d.cue_styles(), orig);
+        }
+        d.insert_after(Some(0));
+        assert_eq!(d.cue_styles(), [a.clone(), None, b.clone()]);
+        assert!(d.undo() && d.delete(0));
+        assert_eq!(d.cue_styles(), std::slice::from_ref(&b));
+        assert!(d.undo() && d.merge_with_next(0));
+        assert_eq!(d.cue_styles(), std::slice::from_ref(&a));
+        assert!(d.undo());
+        assert_eq!(d.cue_styles(), orig);
+        d.clear_cue_style(0);
+        assert!(d.merge_with_next(0));
+        assert_eq!(d.cue_styles(), [b]);
+        assert!(d.undo() && d.undo());
+        d.replace_all(vec![cue(0, 2000, "新")]);
+        assert_eq!(d.cue_styles(), [None]);
+        assert!(d.undo());
+        assert_eq!(d.cue_styles(), orig);
+        d.clear_all_cue_styles();
+        assert_eq!(d.cue_styles(), [None, None]);
+        assert!(d.undo());
+        assert_eq!(d.cue_styles(), orig);
+        d.mark_saved();
+        d.delete(1);
+        d.mark_cues_saved();
+        assert_eq!(d.saved.len(), d.saved_cue_styles.len());
+        assert!(d.style_dirty() && d.undo() && !d.style_dirty());
+    }
+
+    #[test]
+    fn plain_doc_structural_edits_keep_style_clean() {
+        let mut d = FinishedDoc::new(vec![cue(0, 1000, "甲乙"), cue(1000, 2000, "丙丁")]);
+        assert!(!d.style_dirty());
+        d.insert_after(Some(0));
+        assert!(!d.style_dirty(), "无样式覆盖时插入条目不应标脏样式");
+        d.split(0);
+        assert!(!d.style_dirty(), "无样式覆盖时拆分条目不应标脏样式");
+        d.delete(1);
+        assert!(!d.style_dirty(), "无样式覆盖时删除条目不应标脏样式");
+        d.merge_with_next(0);
+        assert!(!d.style_dirty(), "无样式覆盖时合并条目不应标脏样式");
+        d.replace_all(vec![cue(0, 500, "重排")]);
+        assert!(!d.style_dirty(), "无样式覆盖时重新生成不应标脏样式");
+        d.mark_cues_saved();
+        assert!(!d.style_dirty());
     }
 
     #[test]

@@ -118,10 +118,18 @@ pub(crate) struct BurnRun {
     pub(crate) cancel: Arc<AtomicBool>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum StyleEditScope {
+    #[default]
+    Global,
+    SelectedCue,
+}
+
 pub(crate) struct SubtitleStyleState {
+    pub(crate) edit_scope: StyleEditScope,
     pub(crate) user_presets: UserStylePresetStore,
     pub(crate) renaming_preset_id: Option<String>,
-    /// 文档样式（`FinishedDoc::style`）的界面镜像：检查器控件与样例都读它；
+    /// 当前编辑范围样式的界面镜像：检查器控件与样例都读它；
     /// 预览/导出以文档为准（见 `effective_style`）。无文档时即当前样式本身。
     pub(crate) style: AssStyle,
     /// 镜像已由 `sync_style_from_doc` 更新、但控件实体还没刷过（该同步没有
@@ -186,6 +194,7 @@ impl Default for SubtitleStyleState {
             style_controls_stale: false,
             user_presets: Default::default(),
             renaming_preset_id: None,
+            edit_scope: StyleEditScope::Global,
             inspector_open: false,
             scroll: ScrollHandle::new(),
             controls: None,
@@ -518,14 +527,91 @@ impl OneAsrApp {
             .unwrap_or_else(|| self.subtitle_style.style.clone())
     }
 
+    pub(crate) fn effective_style_for_cue(&self, ix: usize) -> AssStyle {
+        self.subtitle.as_ref().map_or_else(
+            || self.effective_style(),
+            |s| s.doc.effective_style_for(ix).clone(),
+        )
+    }
+    fn selected_style_ix(&self) -> Option<usize> {
+        let s = self.subtitle.as_ref()?;
+        s.selected.filter(|&ix| ix < s.doc.len())
+    }
+    pub(crate) fn inspector_style(&self) -> AssStyle {
+        if self.subtitle_style.edit_scope == StyleEditScope::SelectedCue
+            && let Some(ix) = self.selected_style_ix()
+        {
+            return self.effective_style_for_cue(ix);
+        }
+        self.effective_style()
+    }
+    pub(crate) fn set_style_edit_scope(
+        &mut self,
+        scope: StyleEditScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.subtitle_style.edit_scope = if self.selected_style_ix().is_some() {
+            scope
+        } else {
+            StyleEditScope::Global
+        };
+        self.subtitle_style.style = self.inspector_style();
+        self.sync_style_controls(window, cx);
+        cx.notify();
+    }
+    pub(crate) fn open_cue_style_override(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_subtitle_cue(ix, cx);
+        if self.selected_style_ix() != Some(ix) {
+            return;
+        }
+        if !self.subtitle_style.inspector_open {
+            self.toggle_style_inspector(window, cx);
+        }
+        self.set_style_edit_scope(StyleEditScope::SelectedCue, window, cx);
+    }
+    pub(crate) fn clear_cue_style_override(
+        &mut self,
+        ix: usize,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(s) = self.subtitle.as_mut() {
+            s.doc.clear_cue_style(ix);
+        }
+        self.sync_style_from_doc(cx);
+        if let Some(window) = window {
+            self.sync_style_controls(window, cx);
+        }
+        cx.notify();
+    }
+    pub(crate) fn clear_selected_cue_style(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.selected_style_ix() {
+            self.clear_cue_style_override(ix, Some(window), cx);
+        }
+    }
+    pub(crate) fn clear_all_cue_styles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(s) = self.subtitle.as_mut() {
+            s.doc.clear_all_cue_styles();
+        }
+        self.sync_style_from_doc(cx);
+        self.sync_style_controls(window, cx);
+        cx.notify();
+    }
     /// 样式页的 ASS 输出（预览帧、压制、样式导出共用）：带上当前文档的
     /// 卡拉OK逐字计时，已唱黄、待唱走样式主色，与所见一致。
     pub(crate) fn styled_ass_with_karaoke(&self, cues: &[oneasr_core::Cue]) -> String {
         let karaoke = self.subtitle.as_ref().map(|state| state.karaoke.clone());
         let style = self.effective_style();
-        oneasr_core::subtitle::styled::render_styled_ass_with_karaoke(
+        oneasr_core::subtitle::styled::render_styled_ass_with_overrides(
             cues,
             &style,
+            self.subtitle.as_ref().map_or(&[], |s| s.doc.cue_styles()),
             &move |cue: &oneasr_core::Cue| {
                 karaoke.as_ref().and_then(|map| {
                     map.get(&(cue.start_ms, cue.end_ms, cue.text.clone()))
@@ -774,9 +860,16 @@ impl OneAsrApp {
     /// 无文档时镜像即源头，本地比较。程序回填（`sync_style_controls`）不走这里，
     /// 且控件回声事件进来时下一份值与文档相同、`set_style` 返回 false 不入栈。
     fn apply_style_change(&mut self, next: AssStyle) -> bool {
-        let changed = match self.subtitle.as_mut() {
-            Some(state) => state.doc.set_style(next.clone()),
-            None => self.subtitle_style.style != next,
+        let next = next.clamped();
+        let changed = match (self.selected_style_ix(), self.subtitle.as_mut()) {
+            (Some(ix), Some(state))
+                if self.subtitle_style.edit_scope == StyleEditScope::SelectedCue =>
+            {
+                state.doc.cue_style(ix) != Some(&next)
+                    && state.doc.set_cue_style(ix, Some(next.clone()))
+            }
+            (_, Some(state)) => state.doc.style() != &next && state.doc.set_style(next.clone()),
+            (_, None) => self.subtitle_style.style != next,
         };
         if changed {
             self.subtitle_style.style = next;
@@ -789,13 +882,10 @@ impl OneAsrApp {
     /// 时 `flush_stale_style_controls` 兑现；镜像一变预览/样例立刻跟上）。
     /// 无文档时无可同步、保留镜像；样式没变时跳过刷新。
     pub(crate) fn sync_style_from_doc(&mut self, cx: &mut Context<Self>) {
-        let Some(doc_style) = self
-            .subtitle
-            .as_ref()
-            .map(|state| state.doc.style().clone())
-        else {
-            return;
-        };
+        if self.selected_style_ix().is_none() {
+            self.subtitle_style.edit_scope = StyleEditScope::Global;
+        }
+        let doc_style = self.inspector_style();
         if doc_style == self.subtitle_style.style {
             return;
         }
@@ -841,7 +931,7 @@ impl OneAsrApp {
         let input = controls.preset_name_input.clone();
         let name = input.read(cx).value().to_string();
         let mut next = self.subtitle_style.user_presets.clone();
-        if let Err(err) = next.add(&name, self.effective_style()) {
+        if let Err(err) = next.add(&name, self.inspector_style()) {
             self.notice = Some(Notice::warn(t(if err == "empty-name" {
                 L::SE_PRESET_NAME_EMPTY
             } else {
@@ -934,19 +1024,26 @@ impl OneAsrApp {
         }
     }
 
+    fn mutate_inspector_style(&mut self, edit: impl FnOnce(&mut AssStyle)) -> bool {
+        let before = self.inspector_style();
+        let mut next = before.clone();
+        edit(&mut next);
+        let next = next.clamped();
+        if next == before {
+            return false;
+        }
+        self.apply_style_change(next)
+    }
+
     pub(crate) fn set_style_alignment(&mut self, alignment: AssAlignment, cx: &mut Context<Self>) {
-        let mut next = self.effective_style();
-        next.alignment = alignment;
-        if !self.apply_style_change(next) {
+        if !self.mutate_inspector_style(|style| style.alignment = alignment) {
             return;
         }
         cx.notify();
     }
 
     pub(crate) fn set_style_animation(&mut self, animation: AssAnimation, cx: &mut Context<Self>) {
-        let mut next = self.effective_style();
-        next.animation = animation;
-        if self.apply_style_change(next) {
+        if self.mutate_inspector_style(|style| style.animation = animation) {
             cx.notify();
         }
     }
@@ -957,9 +1054,7 @@ impl OneAsrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut next = self.effective_style();
-        next.font_name = name;
-        if !self.apply_style_change(next) {
+        if !self.mutate_inspector_style(|style| style.font_name = name) {
             return;
         }
         self.sync_style_controls(window, cx);
@@ -967,12 +1062,7 @@ impl OneAsrApp {
     }
 
     fn style_font_typed(&mut self, name: String, cx: &mut Context<Self>) {
-        let mut next = self.effective_style();
-        if name == next.font_name {
-            return;
-        }
-        next.font_name = name;
-        if !self.apply_style_change(next) {
+        if !self.mutate_inspector_style(|style| style.font_name = name) {
             return;
         }
         cx.notify();
@@ -984,15 +1074,13 @@ impl OneAsrApp {
         on: bool,
         cx: &mut Context<Self>,
     ) {
-        let mut next = self.effective_style();
-        match which {
-            StyleToggleKind::Karaoke => next.karaoke_enabled = on,
-            StyleToggleKind::Background => next.background.enabled = on,
-            StyleToggleKind::Bold => next.bold = on,
-            StyleToggleKind::Italic => next.italic = on,
-            StyleToggleKind::Underline => next.underline = on,
-        }
-        if !self.apply_style_change(next) {
+        if !self.mutate_inspector_style(|style| match which {
+            StyleToggleKind::Karaoke => style.karaoke_enabled = on,
+            StyleToggleKind::Background => style.background.enabled = on,
+            StyleToggleKind::Bold => style.bold = on,
+            StyleToggleKind::Italic => style.italic = on,
+            StyleToggleKind::Underline => style.underline = on,
+        }) {
             return;
         }
         cx.notify();
@@ -1005,29 +1093,32 @@ impl OneAsrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut next = self.effective_style();
-        match kind {
-            StyleSliderKind::FontSize => next.font_size = value,
-            StyleSliderKind::OutlineWidth => next.outline_width = value,
-            StyleSliderKind::Shadow => next.shadow = value,
-            StyleSliderKind::MarginH => next.margin_h = value,
-            StyleSliderKind::MarginV => next.margin_v = value,
-            StyleSliderKind::PaddingX => next.background.padding_x = value,
-            StyleSliderKind::PaddingY => next.background.padding_y = value,
-            StyleSliderKind::AnimationMs => next.animation_ms = value.round() as u32,
-            StyleSliderKind::Radius => next.background.radius = value,
+        let mut synced_bg = None;
+        let changed = self.mutate_inspector_style(|style| match kind {
+            StyleSliderKind::FontSize => style.font_size = value,
+            StyleSliderKind::OutlineWidth => style.outline_width = value,
+            StyleSliderKind::Shadow => style.shadow = value,
+            StyleSliderKind::MarginH => style.margin_h = value,
+            StyleSliderKind::MarginV => style.margin_v = value,
+            StyleSliderKind::PaddingX => style.background.padding_x = value,
+            StyleSliderKind::PaddingY => style.background.padding_y = value,
+            StyleSliderKind::AnimationMs => style.animation_ms = value.round() as u32,
+            StyleSliderKind::Radius => style.background.radius = value,
             StyleSliderKind::Opacity => {
-                next.background.color[3] = alpha_of_pct(value);
-                // 取色器里的背景色同步（不发事件，免得自己触发自己）。
-                if let Some(controls) = self.subtitle_style.controls.as_ref() {
-                    let bg = hsla_of(next.background.color);
-                    let picker = controls.background_picker.clone();
-                    picker.update(cx, |state, cx| state.set_value(bg, window, cx));
-                }
+                style.background.color[3] = alpha_of_pct(value);
+                synced_bg = Some(style.background.color);
             }
-        }
-        if !self.apply_style_change(next.clamped()) {
+        });
+        if !changed {
             return;
+        }
+        if let Some(bg_rgba) = synced_bg
+            && let Some(controls) = self.subtitle_style.controls.as_ref()
+        {
+            // 取色器里的背景色同步（不发事件，免得自己触发自己）。
+            let bg = hsla_of(bg_rgba);
+            let picker = controls.background_picker.clone();
+            picker.update(cx, |state, cx| state.set_value(bg, window, cx));
         }
         cx.notify();
     }
@@ -1040,24 +1131,23 @@ impl OneAsrApp {
         cx: &mut Context<Self>,
     ) {
         let rgba = rgba_of(hsla);
-        let mut next = self.effective_style();
-        match kind {
-            StyleColorKind::Primary => next.primary = rgba,
-            StyleColorKind::Karaoke => next.karaoke_color = rgba,
-            StyleColorKind::Outline => next.outline_color = rgba,
-            StyleColorKind::Shadow => next.shadow_color = rgba,
-            StyleColorKind::Background => {
-                next.background.color = rgba;
-                if let Some(controls) = self.subtitle_style.controls.as_ref() {
-                    let opacity = controls.opacity.clone();
-                    opacity.update(cx, |state, cx| {
-                        state.set_value(opacity_pct(rgba[3]), window, cx)
-                    });
-                }
-            }
-        }
-        if !self.apply_style_change(next) {
+        let changed = self.mutate_inspector_style(|style| match kind {
+            StyleColorKind::Primary => style.primary = rgba,
+            StyleColorKind::Karaoke => style.karaoke_color = rgba,
+            StyleColorKind::Outline => style.outline_color = rgba,
+            StyleColorKind::Shadow => style.shadow_color = rgba,
+            StyleColorKind::Background => style.background.color = rgba,
+        });
+        if !changed {
             return;
+        }
+        if matches!(kind, StyleColorKind::Background)
+            && let Some(controls) = self.subtitle_style.controls.as_ref()
+        {
+            let opacity = controls.opacity.clone();
+            opacity.update(cx, |state, cx| {
+                state.set_value(opacity_pct(rgba[3]), window, cx)
+            });
         }
         cx.notify();
     }
@@ -1832,6 +1922,7 @@ impl OneAsrApp {
                     .set_times(drag.ix, drag.preview_start_ms, drag.preview_end_ms);
                 state.refresh_measurement();
                 state.selected = Some(drag.ix);
+                self.sync_style_from_doc(cx);
             }
         }
         cx.notify();

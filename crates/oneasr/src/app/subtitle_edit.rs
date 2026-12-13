@@ -237,9 +237,10 @@ fn render_document(
     style: &oneasr_core::subtitle::styled::AssStyle,
 ) -> String {
     if format == FinishedFormat::Ass {
-        oneasr_core::subtitle::styled::render_styled_ass_with_karaoke(
+        oneasr_core::subtitle::styled::render_styled_ass_with_overrides(
             state.doc.cues(),
             style,
+            state.doc.cue_styles(),
             &|cue| state.karaoke_for(cue),
         )
     } else {
@@ -318,10 +319,9 @@ fn doc_from_parsed_text_with_language(
     // 保存基线（new_with_style）；没有标记的外部 ASS 不猜样式。恢复样式不改变
     // 回写判定：ASS 原件仍不可覆写（见上方 writable_source），只能另存。
     let doc = if format == FinishedFormat::Ass {
-        match oneasr_core::subtitle::styled::parse_oneasr_style(text) {
-            Some(style) => FinishedDoc::new_with_style(cues, style),
-            None => FinishedDoc::new(cues),
-        }
+        use oneasr_core::subtitle::styled::{parse_oneasr_cue_styles, parse_oneasr_style};
+        let styles = parse_oneasr_cue_styles(text, cues.len());
+        FinishedDoc::new_with_styles(cues, parse_oneasr_style(text).unwrap_or_default(), styles)
     } else {
         FinishedDoc::new(cues)
     };
@@ -596,6 +596,7 @@ impl OneAsrApp {
                     self.subtitle.is_none() && matches!(request, SubtitleOpenRequest::External(_));
                 self.subtitle = Some(state);
                 // 成功载入（含换文档）后把文档样式同步回界面镜像。
+                self.subtitle_style.edit_scope = super::subtitle_style::StyleEditScope::Global;
                 self.sync_style_from_doc(cx);
                 let media = match &request {
                     SubtitleOpenRequest::External(_) => None,
@@ -764,6 +765,7 @@ impl OneAsrApp {
                     state.doc.replace_all(cues);
                     state.refresh_measurement();
                     state.selected = Some(0);
+                    self.sync_style_from_doc(cx);
                 }
                 self.subtitle_scroll
                     .scroll_to_item(0, ScrollStrategy::Center);
@@ -794,6 +796,7 @@ impl OneAsrApp {
             && ix < state.doc.len()
         {
             state.selected = Some(ix);
+            self.sync_style_from_doc(cx);
         }
         cx.notify();
     }
@@ -815,6 +818,7 @@ impl OneAsrApp {
         let current = state.selected.unwrap_or(0) as isize;
         let next = (current + delta).clamp(0, state.doc.len() as isize - 1) as usize;
         state.selected = Some(next);
+        self.sync_style_from_doc(cx);
         self.subtitle_scroll
             .scroll_to_item(next, ScrollStrategy::Center);
         cx.notify();
@@ -829,6 +833,7 @@ impl OneAsrApp {
         if self.subtitle_editing_ix() == Some(ix) {
             if let Some(state) = self.subtitle.as_mut() {
                 state.selected = Some(ix);
+                self.sync_style_from_doc(cx);
             }
             cx.notify();
             return;
@@ -848,6 +853,7 @@ impl OneAsrApp {
         };
         if let Some(state) = self.subtitle.as_mut() {
             state.selected = Some(ix);
+            self.sync_style_from_doc(cx);
         }
         let mut make_input = |value: String, cx: &mut Context<Self>| {
             cx.new(|cx| {
@@ -961,7 +967,7 @@ impl OneAsrApp {
         }
     }
 
-    fn clamp_subtitle_selection(&mut self) {
+    fn clamp_subtitle_selection(&mut self, cx: &mut Context<Self>) {
         if let Some(state) = self.subtitle.as_mut() {
             state.selected = match (state.selected, state.doc.is_empty()) {
                 (_, true) => None,
@@ -969,6 +975,7 @@ impl OneAsrApp {
                 (None, false) => Some(0),
             };
         }
+        self.sync_style_from_doc(cx);
     }
 
     pub(crate) fn subtitle_add_cue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -986,6 +993,7 @@ impl OneAsrApp {
             if let Some(state) = self.subtitle.as_mut() {
                 state.refresh_measurement();
                 state.selected = Some(ix);
+                self.sync_style_from_doc(cx);
             }
             self.subtitle_scroll
                 .scroll_to_item(ix, ScrollStrategy::Center);
@@ -1012,7 +1020,7 @@ impl OneAsrApp {
             if let Some(state) = self.subtitle.as_mut() {
                 state.refresh_measurement();
             }
-            self.clamp_subtitle_selection();
+            self.clamp_subtitle_selection(cx);
             self.notice = Some(Notice::info(crate::i18n::t(L::SE_CUE_DELETED)));
         }
         cx.notify();
@@ -1055,6 +1063,7 @@ impl OneAsrApp {
         }
         state.refresh_measurement();
         state.selected = Some(ix);
+        self.sync_style_from_doc(cx);
         cx.notify();
         true
     }
@@ -1106,6 +1115,7 @@ impl OneAsrApp {
         {
             state.refresh_measurement();
             state.selected = Some(ix);
+            self.sync_style_from_doc(cx);
         }
         cx.notify();
     }
@@ -1122,8 +1132,7 @@ impl OneAsrApp {
             state.refresh_measurement();
         }
         // 撤销可能回退样式：同步镜像，预览/检查器立刻跟上文档。
-        self.sync_style_from_doc(cx);
-        self.clamp_subtitle_selection();
+        self.clamp_subtitle_selection(cx);
         cx.notify();
     }
 
@@ -1145,8 +1154,7 @@ impl OneAsrApp {
             state.refresh_measurement();
         }
         // 重做可能恢复样式：同步镜像（同撤销）。
-        self.sync_style_from_doc(cx);
-        self.clamp_subtitle_selection();
+        self.clamp_subtitle_selection(cx);
         cx.notify();
     }
 

@@ -43,15 +43,29 @@ pub(super) enum Patch {
         start: usize,
         before: Vec<Cue>,
         after: Vec<Cue>,
+        before_styles: Vec<Option<AssStyle>>,
+        after_styles: Vec<Option<AssStyle>>,
+    },
+    CueStyle {
+        ix: usize,
+        before: Option<AssStyle>,
+        after: Option<AssStyle>,
+    },
+    AllCueStyles {
+        before: Vec<Option<AssStyle>>,
+        after: Vec<Option<AssStyle>>,
     },
     /// 样式整体替换：参数是固定大小标量，整份记账即局部。
     Style { before: AssStyle, after: AssStyle },
 }
 
 impl Patch {
+    #[cfg(test)]
     pub(super) fn new(start: usize, before: Vec<Cue>, after: Vec<Cue>) -> Self {
         Self::Cues {
             start,
+            before_styles: vec![None; before.len()],
+            after_styles: vec![None; after.len()],
             before,
             after,
         }
@@ -62,25 +76,49 @@ impl Patch {
     }
 
     /// 正向应用（编辑当下与重做共用同一条路）。
-    pub(super) fn apply_forward(&self, cues: &mut Vec<Cue>, style: &mut AssStyle) {
+    pub(super) fn apply_forward(
+        &self,
+        cues: &mut Vec<Cue>,
+        style: &mut AssStyle,
+        styles: &mut Vec<Option<AssStyle>>,
+    ) {
         match self {
             Self::Cues {
                 start,
                 before,
                 after,
-            } => Self::apply_cues(cues, *start, before, after),
+                after_styles,
+                ..
+            } => {
+                styles.splice(*start..*start + before.len(), after_styles.iter().cloned());
+                Self::apply_cues(cues, *start, before, after);
+            }
+            Self::CueStyle { ix, after, .. } => styles[*ix] = after.clone(),
+            Self::AllCueStyles { after, .. } => styles.clone_from(after),
             Self::Style { after, .. } => *style = after.clone(),
         }
     }
 
     /// 反向应用（撤销）。
-    pub(super) fn apply_inverse(&self, cues: &mut Vec<Cue>, style: &mut AssStyle) {
+    pub(super) fn apply_inverse(
+        &self,
+        cues: &mut Vec<Cue>,
+        style: &mut AssStyle,
+        styles: &mut Vec<Option<AssStyle>>,
+    ) {
         match self {
             Self::Cues {
                 start,
                 before,
                 after,
-            } => Self::apply_cues(cues, *start, after, before),
+                before_styles,
+                ..
+            } => {
+                styles.splice(*start..*start + after.len(), before_styles.iter().cloned());
+                Self::apply_cues(cues, *start, after, before);
+            }
+            Self::CueStyle { ix, before, .. } => styles[*ix] = before.clone(),
+            Self::AllCueStyles { before, .. } => styles.clone_from(before),
             Self::Style { before, .. } => *style = before.clone(),
         }
     }
@@ -144,22 +182,32 @@ impl History {
 
     /// 退一步：栈顶补丁反向应用，补丁本身搬到重做栈供正向重放。
     /// 不分条目/样式——栈顶是什么就退什么，保证编辑过的交叉顺序原样逆放。
-    pub(super) fn undo(&mut self, cues: &mut Vec<Cue>, style: &mut AssStyle) -> bool {
+    pub(super) fn undo(
+        &mut self,
+        cues: &mut Vec<Cue>,
+        style: &mut AssStyle,
+        styles: &mut Vec<Option<AssStyle>>,
+    ) -> bool {
         let Some(patch) = self.undo.pop_back() else {
             return false;
         };
-        patch.apply_inverse(cues, style);
+        patch.apply_inverse(cues, style, styles);
         self.redo.push(patch);
         true
     }
 
     /// 前进一步：栈顶补丁正向应用，补丁压回撤销栈（上限与新编辑同口径：
     /// 超限丢最旧一步，与旧整表栈经 `push_undo` 回压的行为一致）。
-    pub(super) fn redo(&mut self, cues: &mut Vec<Cue>, style: &mut AssStyle) -> bool {
+    pub(super) fn redo(
+        &mut self,
+        cues: &mut Vec<Cue>,
+        style: &mut AssStyle,
+        styles: &mut Vec<Option<AssStyle>>,
+    ) -> bool {
         let Some(patch) = self.redo.pop() else {
             return false;
         };
-        patch.apply_forward(cues, style);
+        patch.apply_forward(cues, style, styles);
         self.push_undo(patch);
         true
     }
@@ -203,17 +251,18 @@ mod tests {
             },
         ];
         let mut style = AssStyle::default();
+        let mut styles = vec![None; cues.len()];
         // 1 条换 2 条（拆分形状）：其后每条序号顺延一位。
         let split = Patch::new(
             1,
             vec![cues[1].clone()],
             vec![cue(1_000, 1_500, "二上"), cue(1_500, 2_000, "二下")],
         );
-        split.apply_forward(&mut cues, &mut style);
+        split.apply_forward(&mut cues, &mut style, &mut styles);
         assert_eq!(texts(&cues), ["一", "二上", "二下", "三"]);
         assert_eq!(indexes(&cues), [1, 2, 3, 4], "插入后全表重新编号");
         // 反向应用必须逐条逐序号回到原样，样式不受条目补丁扰动。
-        split.apply_inverse(&mut cues, &mut style);
+        split.apply_inverse(&mut cues, &mut style, &mut styles);
         assert_eq!(texts(&cues), ["一", "二", "三"]);
         assert_eq!(indexes(&cues), [1, 2, 3]);
         assert_eq!(cues[1].start_ms, 1_000);
@@ -221,10 +270,10 @@ mod tests {
 
         // 0 条换 1 条（插入形状）再 1 条换 0 条（删除形状）。
         let insert = Patch::new(2, Vec::new(), vec![cue(2_000, 2_500, "插")]);
-        insert.apply_forward(&mut cues, &mut style);
+        insert.apply_forward(&mut cues, &mut style, &mut styles);
         assert_eq!(texts(&cues), ["一", "二", "插", "三"]);
         assert_eq!(indexes(&cues), [1, 2, 3, 4]);
-        insert.apply_inverse(&mut cues, &mut style);
+        insert.apply_inverse(&mut cues, &mut style, &mut styles);
         assert_eq!(texts(&cues), ["一", "二", "三"]);
         assert_eq!(indexes(&cues), [1, 2, 3]);
     }
@@ -246,11 +295,12 @@ mod tests {
             },
         ];
         let mut style = AssStyle::default();
+        let mut styles = vec![None; cues.len()];
         let patch = Patch::new(0, vec![cues[0].clone()], vec![cue(0, 900, "一改")]);
-        patch.apply_forward(&mut cues, &mut style);
+        patch.apply_forward(&mut cues, &mut style, &mut styles);
         assert_eq!(texts(&cues), ["一改", "二", "三"]);
         assert_eq!(indexes(&cues), [1, 2, 3]);
-        patch.apply_inverse(&mut cues, &mut style);
+        patch.apply_inverse(&mut cues, &mut style, &mut styles);
         assert_eq!(texts(&cues), ["一", "二", "三"]);
         assert_eq!(cues[0].end_ms, 1_000);
     }
@@ -262,15 +312,16 @@ mod tests {
             ..cue(0, 1_000, "一")
         }];
         let mut style = AssStyle::default();
+        let mut styles = vec![None; cues.len()];
         let before = style.clone();
         let mut after = before.clone();
         after.font_size = 96.0;
         after.bold = true;
         let patch = Patch::style(before.clone(), after.clone());
-        patch.apply_forward(&mut cues, &mut style);
+        patch.apply_forward(&mut cues, &mut style, &mut styles);
         assert_eq!(style, after);
         assert_eq!(texts(&cues), ["一"]);
-        patch.apply_inverse(&mut cues, &mut style);
+        patch.apply_inverse(&mut cues, &mut style, &mut styles);
         assert_eq!(style, before);
         assert_eq!(texts(&cues), ["一"]);
     }
@@ -282,37 +333,41 @@ mod tests {
             ..cue(0, 1_000, "一")
         }];
         let mut style = AssStyle::default();
+        let mut styles = vec![None; cues.len()];
         let mut history = History::new();
         assert!(!history.can_undo() && !history.can_redo());
-        assert!(!history.undo(&mut cues, &mut style), "空栈撤销是 no-op");
+        assert!(
+            !history.undo(&mut cues, &mut style, &mut styles),
+            "空栈撤销是 no-op"
+        );
 
         let first = Patch::new(0, vec![cues[0].clone()], vec![cue(0, 1_000, "二")]);
-        first.apply_forward(&mut cues, &mut style);
+        first.apply_forward(&mut cues, &mut style, &mut styles);
         history.record(first);
         let second = Patch::new(0, vec![cues[0].clone()], vec![cue(0, 1_000, "三")]);
-        second.apply_forward(&mut cues, &mut style);
+        second.apply_forward(&mut cues, &mut style, &mut styles);
         history.record(second);
         assert!(history.can_undo());
 
-        assert!(history.undo(&mut cues, &mut style));
+        assert!(history.undo(&mut cues, &mut style, &mut styles));
         assert_eq!(texts(&cues), ["二"]);
-        assert!(history.undo(&mut cues, &mut style));
+        assert!(history.undo(&mut cues, &mut style, &mut styles));
         assert_eq!(texts(&cues), ["一"]);
         assert!(!history.can_undo());
         assert!(history.can_redo());
 
-        assert!(history.redo(&mut cues, &mut style));
+        assert!(history.redo(&mut cues, &mut style, &mut styles));
         assert_eq!(texts(&cues), ["二"]);
 
         // 退到「二」之后走一条新编辑：旧的「三」重做线必须作废，
         // 且新撤销只能回到「二」、不能跳进旧未来。
         let branch = Patch::new(0, vec![cues[0].clone()], vec![cue(0, 1_000, "二改")]);
-        branch.apply_forward(&mut cues, &mut style);
+        branch.apply_forward(&mut cues, &mut style, &mut styles);
         history.record(branch);
         assert!(!history.can_redo(), "新编辑之后不许再 redo 到旧未来");
-        assert!(history.undo(&mut cues, &mut style));
+        assert!(history.undo(&mut cues, &mut style, &mut styles));
         assert_eq!(texts(&cues), ["二"]);
-        assert!(history.redo(&mut cues, &mut style));
+        assert!(history.redo(&mut cues, &mut style, &mut styles));
         assert_eq!(texts(&cues), ["二改"]);
     }
 
@@ -325,16 +380,17 @@ mod tests {
             ..cue(0, 1_000, "一")
         }];
         let mut style = AssStyle::default();
+        let mut styles = vec![None; cues.len()];
         let mut history = History::new();
 
         let text_patch = Patch::new(0, vec![cues[0].clone()], vec![cue(0, 1_000, "二")]);
-        text_patch.apply_forward(&mut cues, &mut style);
+        text_patch.apply_forward(&mut cues, &mut style, &mut styles);
         history.record(text_patch);
 
         let mut styled = style.clone();
         styled.font_size = 96.0;
         let style_patch = Patch::style(style.clone(), styled.clone());
-        style_patch.apply_forward(&mut cues, &mut style);
+        style_patch.apply_forward(&mut cues, &mut style, &mut styles);
         history.record(style_patch);
 
         let time_patch = Patch::new(
@@ -345,28 +401,37 @@ mod tests {
             }],
             vec![cue(100, 900, "二")],
         );
-        time_patch.apply_forward(&mut cues, &mut style);
+        time_patch.apply_forward(&mut cues, &mut style, &mut styles);
         history.record(time_patch);
 
-        assert!(history.undo(&mut cues, &mut style), "第一退应只退时间步");
+        assert!(
+            history.undo(&mut cues, &mut style, &mut styles),
+            "第一退应只退时间步"
+        );
         assert_eq!((cues[0].start_ms, cues[0].end_ms), (0, 1_000));
         assert_eq!(style.font_size, 96.0, "样式步还没退到");
         assert_eq!(texts(&cues), ["二"]);
 
-        assert!(history.undo(&mut cues, &mut style), "第二退应只退样式步");
+        assert!(
+            history.undo(&mut cues, &mut style, &mut styles),
+            "第二退应只退样式步"
+        );
         assert_eq!(style.font_size, 64.0);
         assert_eq!(texts(&cues), ["二"], "文字步还没退到");
 
-        assert!(history.undo(&mut cues, &mut style), "第三退应只退文字步");
+        assert!(
+            history.undo(&mut cues, &mut style, &mut styles),
+            "第三退应只退文字步"
+        );
         assert_eq!(texts(&cues), ["一"]);
         assert!(!history.can_undo());
 
         // 重做同样按正序走满三步。
-        assert!(history.redo(&mut cues, &mut style));
+        assert!(history.redo(&mut cues, &mut style, &mut styles));
         assert_eq!(texts(&cues), ["二"]);
-        assert!(history.redo(&mut cues, &mut style));
+        assert!(history.redo(&mut cues, &mut style, &mut styles));
         assert_eq!(style.font_size, 96.0);
-        assert!(history.redo(&mut cues, &mut style));
+        assert!(history.redo(&mut cues, &mut style, &mut styles));
         assert_eq!((cues[0].start_ms, cues[0].end_ms), (100, 900));
         assert!(!history.can_redo());
     }
@@ -375,20 +440,21 @@ mod tests {
     fn history_is_capped_and_drops_the_oldest_patches() {
         let mut cues: Vec<Cue> = Vec::new();
         let mut style = AssStyle::default();
+        let mut styles = vec![None; cues.len()];
         let mut history = History::new();
         // 空补丁只占栈位不改表；要验的是「超过上限后能退的步数恰为上限」。
         for _ in 0..(MAX_HISTORY + 5) {
             history.record(Patch::new(0, Vec::new(), Vec::new()));
         }
         let mut steps = 0;
-        while history.undo(&mut cues, &mut style) {
+        while history.undo(&mut cues, &mut style, &mut styles) {
             steps += 1;
         }
         assert_eq!(steps, MAX_HISTORY, "超限的最旧步必须已被丢弃");
         assert!(!history.can_undo());
         // 退出的步数全部进了重做栈，且重做同样能走满上限步。
         let mut redone = 0;
-        while history.redo(&mut cues, &mut style) {
+        while history.redo(&mut cues, &mut style, &mut styles) {
             redone += 1;
         }
         assert_eq!(redone, MAX_HISTORY);
