@@ -1,9 +1,9 @@
-//! 字幕工作台的真实音频播放与波形后端：后台解码、rodio 播放、全片峰值。
+//! 字幕工作台的真实音频播放与波形后端：后台解码、rodio 播放、多级波形。
 //!
 //! 解码走应用自带的 ffmpeg（`oneasr_core::media::ffmpeg_source`），输出单声道
-//! 16 kHz s16le 原始采样：播放时落成临时 WAV 文件供 rodio 随机定位，峰值在同
-//! 一遍解码里顺带算出。全程不把整段音频存进内存——长视频只留每 10 ms 一个
-//! 峰值（`f32`）和一个临时文件，解码线程逐块读取、逐块落盘。
+//! 16 kHz s16le 原始采样：播放时落成临时 WAV 文件供 rodio 随机定位，波形金字塔
+//! 在同一遍解码里顺带算出。全程不把整段音频存进内存——长视频只留 1/10/100/1000 ms
+//! 四级紧凑桶和一个临时文件，解码线程逐块读取、逐块落盘。
 //!
 //! 播放放在独立工作线程里（同 `sfx.rs` 的做法）：设备打开与 `Player` 都不碰
 //! 界面线程，界面侧只通过命令通道与共享快照通信。每隔约 100 ms 轮询的getter
@@ -18,6 +18,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use super::subtitle_waveform::{WaveformBuilder, WaveformPyramid};
 use rodio::cpal::traits::HostTrait;
 use rodio::stream::MixerDeviceSink;
 use rodio::{Decoder, DeviceSinkBuilder, Player};
@@ -27,9 +28,6 @@ use rodio::{Decoder, DeviceSinkBuilder, Player};
 const SAMPLE_RATE: u32 = 16_000;
 const CHANNELS: u16 = 1;
 const BITS_PER_SAMPLE: u16 = 16;
-/// 波形桶宽：全片按等宽分桶，每 10 ms 一个峰值。
-const BUCKET_MS: u64 = 10;
-const SAMPLES_PER_BUCKET: usize = (SAMPLE_RATE as usize * BUCKET_MS as usize) / 1_000;
 const READ_CHUNK: usize = 64 * 1024;
 /// 播放工作线程的空转节拍：位置快照每 50 ms 至多刷新一次（界面以约 100 ms 轮询）。
 const WORKER_TICK: Duration = Duration::from_millis(20);
@@ -69,58 +67,13 @@ fn wav_header(data_size: u32) -> [u8; 44] {
     header
 }
 
-/// 逐采样累积峰值：每 `SAMPLES_PER_BUCKET` 个采样收成一个桶，值域 `[0, 1]`。
-struct PeakBuilder {
-    peaks: Vec<f32>,
-    current: f32,
-    in_bucket: usize,
-    samples: u64,
-}
-
-impl PeakBuilder {
-    fn new() -> Self {
-        Self {
-            peaks: Vec::new(),
-            current: 0.0,
-            in_bucket: 0,
-            samples: 0,
-        }
-    }
-
-    fn push(&mut self, sample: f32) {
-        let magnitude = sample.abs();
-        let magnitude = if magnitude.is_nan() {
-            0.0
-        } else {
-            magnitude.min(1.0)
-        };
-        if self.in_bucket == 0 || magnitude > self.current {
-            self.current = magnitude;
-        }
-        self.in_bucket += 1;
-        self.samples += 1;
-        if self.in_bucket == SAMPLES_PER_BUCKET {
-            self.peaks.push(self.current);
-            self.current = 0.0;
-            self.in_bucket = 0;
-        }
-    }
-
-    fn finish(mut self) -> Vec<f32> {
-        if self.in_bucket > 0 {
-            self.peaks.push(self.current);
-        }
-        self.peaks
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Status {
     /// 没有文件（初始或 `clear` 后）。
     Empty,
     /// 解码线程工作中，结果还没收割。
     Loading,
-    /// 解码完成，临时文件与峰值就绪。
+    /// 解码完成，临时文件与波形就绪。
     Ready,
     /// 解码失败（缺 ffmpeg / 文件不可读 / 无音频轨等）。
     Failed,
@@ -132,7 +85,7 @@ struct Shared {
     generation: u64,
     status: Status,
     duration_ms: Option<u64>,
-    peaks: Arc<[f32]>,
+    waveform: Arc<WaveformPyramid>,
     /// Ready 时的当前播放位置；就绪瞬间为落点，之后由播放线程以 rodio
     /// 实际位置校准，播放/定位命令先乐观写入、随后被真实位置覆盖。
     position_ms: Option<u64>,
@@ -150,7 +103,7 @@ impl Shared {
             generation: 0,
             status: Status::Empty,
             duration_ms: None,
-            peaks: Arc::default(),
+            waveform: Arc::default(),
             position_ms: None,
             pending_ms: None,
             playing: false,
@@ -162,7 +115,7 @@ impl Shared {
         self.generation = generation;
         self.status = status;
         self.duration_ms = None;
-        self.peaks = Arc::default();
+        self.waveform = Arc::default();
         self.position_ms = None;
         self.pending_ms = None;
         self.playing = false;
@@ -178,14 +131,19 @@ impl Shared {
     }
 
     /// 就绪落点：没按过播放就从头（0），按过则用落点并夹到时长内。
-    fn apply_ready(&mut self, generation: u64, duration_ms: u64, peaks: Arc<[f32]>) -> bool {
+    fn apply_ready(
+        &mut self,
+        generation: u64,
+        duration_ms: u64,
+        waveform: Arc<WaveformPyramid>,
+    ) -> bool {
         if generation != self.generation {
             return false;
         }
         let start = clamp_position_ms(self.pending_ms.unwrap_or(0), Some(duration_ms));
         self.status = Status::Ready;
         self.duration_ms = Some(duration_ms);
-        self.peaks = peaks;
+        self.waveform = waveform;
         self.position_ms = Some(start);
         self.pending_ms = None;
         true
@@ -197,7 +155,7 @@ impl Shared {
         }
         self.status = Status::Failed;
         self.duration_ms = None;
-        self.peaks = Arc::default();
+        self.waveform = Arc::default();
         self.position_ms = None;
         self.pending_ms = None;
         self.playing = false;
@@ -288,7 +246,7 @@ fn lock_shared(shared: &Arc<Mutex<Shared>>) -> MutexGuard<'_, Shared> {
 struct Decoded {
     temp_path: PathBuf,
     duration_ms: u64,
-    peaks: Arc<[f32]>,
+    waveform: Arc<WaveformPyramid>,
 }
 
 enum DecodeOutcome {
@@ -643,7 +601,7 @@ fn decode_to_temp_file(
         return Err(false);
     }
 
-    let mut peaks = PeakBuilder::new();
+    let mut waveform = WaveformBuilder::new();
     let mut pending_byte: Option<u8> = None;
     let mut buffer = [0u8; READ_CHUNK];
     loop {
@@ -671,7 +629,7 @@ fn decode_to_temp_file(
             match pending_byte.take() {
                 Some(low) => {
                     let sample = i16::from_le_bytes([low, byte]);
-                    peaks.push(f32::from(sample) / 32768.0);
+                    waveform.push(f32::from(sample) / 32768.0);
                 }
                 None => pending_byte = Some(byte),
             }
@@ -689,9 +647,10 @@ fn decode_to_temp_file(
         remove_temp_file(temp_path);
         return Err(true);
     }
-    let data_size = u32::try_from(peaks.samples.saturating_mul(2));
+    let samples = waveform.samples();
+    let data_size = u32::try_from(samples.saturating_mul(2));
     match (status.success(), data_size) {
-        (true, Ok(data_size)) if peaks.samples > 0 => {
+        (true, Ok(data_size)) if samples > 0 => {
             let patched = file.seek(SeekFrom::Start(0)).is_ok()
                 && file.write_all(&wav_header(data_size)).is_ok();
             drop(file);
@@ -709,8 +668,8 @@ fn decode_to_temp_file(
 
     Ok(Decoded {
         temp_path: temp_path.to_path_buf(),
-        duration_ms: duration_ms_of_samples(peaks.samples),
-        peaks: Arc::from(peaks.finish()),
+        duration_ms: duration_ms_of_samples(samples),
+        waveform: Arc::new(waveform.finish()),
     })
 }
 
@@ -786,10 +745,10 @@ impl SubtitleAudio {
                     let Decoded {
                         temp_path,
                         duration_ms,
-                        peaks,
+                        waveform,
                     } = decoded;
                     let applied =
-                        lock_shared(&self.shared).apply_ready(generation, duration_ms, peaks);
+                        lock_shared(&self.shared).apply_ready(generation, duration_ms, waveform);
                     if applied {
                         self.send_cmd(Cmd::LoadSource {
                             generation,
@@ -886,10 +845,19 @@ impl SubtitleAudio {
         lock_shared(&self.shared).visible_position()
     }
 
-    /// 全片等宽波形：每 10 ms 一个峰值，值域 `[0, 1]`；未就绪时为空切片。
-    pub(crate) fn peaks(&self) -> Arc<[f32]> {
+    /// 当前音频的多级波形金字塔；未就绪时为空。
+    pub(crate) fn waveform(&self) -> Arc<WaveformPyramid> {
         self.harvest();
-        lock_shared(&self.shared).peaks.clone()
+        lock_shared(&self.shared).waveform.clone()
+    }
+
+    /// 仅供 UI 测试注入合成波形，不依赖外部 ffmpeg 解码。
+    #[cfg(test)]
+    pub(crate) fn set_test_waveform(&self, duration_ms: u64, waveform: Arc<WaveformPyramid>) {
+        let mut shared = lock_shared(&self.shared);
+        let generation = shared.generation;
+        shared.begin_loading(generation);
+        shared.apply_ready(generation, duration_ms, waveform);
     }
 
     pub(crate) fn duration_ms(&self) -> Option<u64> {
@@ -964,48 +932,20 @@ impl Drop for SubtitleAudio {
 mod tests {
     use std::sync::Arc;
 
-    use super::{
-        PeakBuilder, SAMPLE_RATE, SAMPLES_PER_BUCKET, Shared, clamp_position_ms,
-        duration_ms_of_samples, wav_header,
-    };
+    use super::{SAMPLE_RATE, Shared, clamp_position_ms, duration_ms_of_samples, wav_header};
+    use crate::app::subtitle_waveform::{WaveformBuilder, WaveformPyramid};
 
-    fn ready_shared(duration_ms: u64, peaks: Arc<[f32]>) -> Shared {
+    fn test_waveform(peak: f32) -> Arc<WaveformPyramid> {
+        let mut builder = WaveformBuilder::new();
+        builder.push(peak);
+        Arc::new(builder.finish())
+    }
+
+    fn ready_shared(duration_ms: u64, waveform: Arc<WaveformPyramid>) -> Shared {
         let mut shared = Shared::new();
         shared.begin_loading(1);
-        assert!(shared.apply_ready(1, duration_ms, peaks));
+        assert!(shared.apply_ready(1, duration_ms, waveform));
         shared
-    }
-
-    #[test]
-    fn peaks_bucket_by_ten_milliseconds_and_clamp_to_one() {
-        let mut builder = PeakBuilder::new();
-        for _ in 0..SAMPLES_PER_BUCKET {
-            builder.push(0.0);
-        }
-        // 第二桶混入负峰值与超限值：负数取绝对值，超限夹到 1。
-        builder.push(-0.75);
-        builder.push(1.5);
-        for _ in 0..SAMPLES_PER_BUCKET - 2 {
-            builder.push(0.25);
-        }
-        // 第三桶是残缺尾桶（只喂 3 个采样），收尾时照样成桶。
-        builder.push(0.0);
-        builder.push(-0.5);
-        builder.push(0.0);
-        assert_eq!(builder.samples, 2 * SAMPLES_PER_BUCKET as u64 + 3);
-        assert_eq!(builder.finish(), [0.0, 1.0, 0.5]);
-    }
-
-    #[test]
-    fn peaks_of_silence_and_empty_input() {
-        let builder = PeakBuilder::new();
-        assert!(builder.finish().is_empty());
-
-        let mut silent = PeakBuilder::new();
-        for _ in 0..SAMPLES_PER_BUCKET * 2 {
-            silent.push(0.0);
-        }
-        assert_eq!(silent.finish(), [0.0, 0.0]);
     }
 
     #[test]
@@ -1050,10 +990,10 @@ mod tests {
         assert!(shared.playing);
         assert_eq!(shared.visible_position(), Some(999_999));
 
-        assert!(shared.apply_ready(1, 60_000, Arc::from([0.5f32, 1.0])));
+        assert!(shared.apply_ready(1, 60_000, test_waveform(0.5)));
         assert_eq!(shared.visible_position(), Some(60_000));
         assert_eq!(shared.duration_ms, Some(60_000));
-        assert_eq!(shared.peaks.as_ref(), [0.5, 1.0]);
+        assert!(!shared.waveform.is_empty());
     }
 
     #[test]
@@ -1096,13 +1036,13 @@ mod tests {
 
     #[test]
     fn clear_and_new_load_reset_everything() {
-        let mut shared = ready_shared(60_000, Arc::from([1.0f32]));
+        let mut shared = ready_shared(60_000, test_waveform(1.0));
         shared.apply_play(2_000);
 
         shared.clear(2);
         assert_eq!(shared.visible_position(), None);
         assert_eq!(shared.duration_ms, None);
-        assert!(shared.peaks.is_empty());
+        assert!(shared.waveform.is_empty());
         assert!(!shared.playing);
         assert!(!shared.failed());
 

@@ -1,6 +1,7 @@
-//! 标尺、字幕块、音频峰值与播放头共用同一段可平移/缩放的可见时间。
+//! 标尺、字幕块、音频波形与播放头共用同一段可平移/缩放的可见时间。
 use super::btn;
 use crate::app::subtitle_timeline::{TimelineSpan, visible_cue_indices};
+use crate::app::subtitle_waveform::WaveSample;
 use crate::app::{OneAsrApp, subtitle_style::format_clock};
 use crate::design::{
     ink,
@@ -19,6 +20,19 @@ use std::rc::Rc;
 const PAN_BAR_HEIGHT: f32 = 10.;
 /// 全览时滑块缩到最小可见宽度，避免 10px 细条完全消失。
 const MIN_THUMB_FRACTION: f32 = 0.06;
+
+/// 单列波形的两层半高：外层 Peak 包络、内层 RMS 能量核。
+fn wave_bar_half_heights(sample: WaveSample, half_h: f32) -> (f32, Option<f32>) {
+    let peak = sample.peak.clamp(0.0, 1.0);
+    let rms = sample.rms.clamp(0.0, 1.0);
+    let peak_amp = (peak.sqrt() * half_h).max(0.65);
+    let rms_amp = if rms > 0.0 {
+        Some((rms.sqrt() * half_h).max(0.65).min(peak_amp))
+    } else {
+        None
+    };
+    (peak_amp, rms_amp)
+}
 
 /// 概览条滑块的归一化位置与宽度 `(left, width)`，均在 `[0, 1]` 内。
 /// 极长媒体深度放大时滑块保底 `MIN_THUMB_FRACTION`，且在右端保持恒宽不压扁。
@@ -199,10 +213,12 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
     let span = state.timeline.resolved_span(duration);
     let compact = f32::from(window.viewport_size().height) < 690.;
     let h = if compact { 44. } else { 74. };
-    let peaks = state.audio.peaks();
-    let empty = peaks.is_empty();
-    let wave_color = ink.accent.alpha(0.66);
-    let wave_played = ink.accent;
+    let waveform = state.audio.waveform();
+    let empty = waveform.is_empty();
+    let peak_color = ink.accent.alpha(0.32);
+    let peak_played = ink.accent.alpha(0.50);
+    let rms_color = ink.accent.alpha(0.72);
+    let rms_played = ink.accent;
     let geometry = Rc::new(Cell::new((0f32, 1f32)));
     let measured = geometry.clone();
     let wave = canvas(
@@ -210,32 +226,38 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
             measured.set((bounds.origin.x.into(), bounds.size.width.into()));
         },
         move |bounds, _, window, _| {
+            if waveform.is_empty() {
+                return;
+            }
             let w = f32::from(bounds.size.width).max(1.);
             let mid = bounds.origin.y + bounds.size.height * 0.5;
+            let half_h = (h - 8.) * 0.5;
+            let ms_per_col = (span.len as f64) * 2.0 / w as f64;
+            let level = waveform.select_level(ms_per_col);
             for i in (0..w as usize).step_by(2) {
                 let f = i as f32 / w;
-                let a = (span.time(f) / 10) as usize;
-                let b = ((span.time((i + 2) as f32 / w) / 10) as usize)
-                    .max(a + 1)
-                    .min(peaks.len());
-                if a >= b {
+                let t0 = span.time(f);
+                let t1 = span.time((i + 2) as f32 / w);
+                let Some(sample) = level.sample(t0, t1) else {
                     continue;
-                }
-                let level = peaks[a..b].iter().copied().fold(0f32, f32::max);
-                let amp = px((level.sqrt() * (h - 8.) * 0.5).max(0.65));
-                let rect = Bounds::new(
-                    point(bounds.origin.x + px(i as f32), mid - amp),
-                    size(px(1.5), amp * 2.),
-                );
-                // 按时间判已播：播放头移出视口时整条波形统一亮/暗，不按屏幕比例。
+                };
+                let (peak_amp, rms_amp) = wave_bar_half_heights(sample, half_h);
+                let x = bounds.origin.x + px(i as f32);
+                let played = t0 < now;
+                // 外层 Peak 半透明包络，内层 RMS 实心能量核；两层共用同一轴与列宽。
                 window.paint_quad(fill(
-                    rect,
-                    if span.time(f) < now {
-                        wave_played
-                    } else {
-                        wave_color
-                    },
+                    Bounds::new(
+                        point(x, mid - px(peak_amp)),
+                        size(px(1.5), px(peak_amp) * 2.),
+                    ),
+                    if played { peak_played } else { peak_color },
                 ));
+                if let Some(rms_amp) = rms_amp {
+                    window.paint_quad(fill(
+                        Bounds::new(point(x, mid - px(rms_amp)), size(px(1.5), px(rms_amp) * 2.)),
+                        if played { rms_played } else { rms_color },
+                    ));
+                }
             }
         },
     )
@@ -373,6 +395,8 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
         .when(empty && state.video.is_some(), |el| {
             el.child(
                 div()
+                    .id("se-wave-empty")
+                    .test_support()
                     .absolute()
                     .inset_0()
                     .flex()
@@ -575,9 +599,10 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
 mod tests {
     use super::{
         MIN_THUMB_FRACTION, PAN_BAR_HEIGHT, pan_click_start_ms, pan_drag_target_ms,
-        pan_thumb_layout,
+        pan_thumb_layout, wave_bar_half_heights,
     };
     use crate::app::subtitle_timeline::{TimelineSpan, TimelineViewport};
+    use crate::app::subtitle_waveform::WaveSample;
 
     #[test]
     fn pan_bar_layout_reserves_a_constant_height() {
@@ -618,6 +643,40 @@ mod tests {
         // 点击空白轨道 0.7 处应把 20% 宽的滑块居中在 [0.6, 0.8] -> 起点 60_000ms。
         assert_eq!(pan_click_start_ms(0.7, 100_000, 20_000), 60_000);
         assert_eq!(pan_thumb_layout(0, span), None);
+    }
+
+    #[test]
+    fn wave_bar_clamps_rms_within_peak_and_hides_silence_core() {
+        let (peak, rms) = wave_bar_half_heights(
+            WaveSample {
+                peak: 0.0,
+                rms: 0.0,
+            },
+            33.0,
+        );
+        assert_eq!(peak, 0.65);
+        assert_eq!(rms, None, "纯静音不该画内层实心条");
+
+        let (peak, rms) = wave_bar_half_heights(
+            WaveSample {
+                peak: 0.25,
+                rms: 0.09,
+            },
+            40.0,
+        );
+        let rms = rms.expect("非静音应有 RMS 核");
+        assert!(rms <= peak, "RMS 半高必须不超过 Peak 半高");
+        assert!(rms > 0.65, "非静音 RMS 应高于最小可见半高");
+
+        let (peak, rms) = wave_bar_half_heights(
+            WaveSample {
+                peak: 1.0,
+                rms: 1.0,
+            },
+            40.0,
+        );
+        assert_eq!(peak, 40.0, "满幅 Peak 不应超出 half_h");
+        assert_eq!(rms, Some(40.0), "满幅 RMS 不应超出 half_h");
     }
 
     #[test]

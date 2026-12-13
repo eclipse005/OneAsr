@@ -3,6 +3,7 @@ use gpui_kit::TestAppContext;
 
 use super::shared::*;
 use crate::app::subtitle_edit::SubtitleOpenRequest;
+use crate::app::subtitle_waveform::WaveformBuilder;
 use crate::ui::Screen;
 
 /// 三格式导入用例：(文件名, 合成内容, 期望的 (开始, 结束, 正文) x2)。
@@ -2062,4 +2063,87 @@ fn pan_bar_drag_and_track_click_pan_linearly_without_scrubbing_playhead(cx: &mut
         );
     })
     .expect("pan bar drag and track click");
+}
+
+#[gpui_kit::test]
+fn subtitle_waveform_renders_at_multiple_zoom_levels(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "波形缩放.srt",
+        "1\n00:00:00,100 --> 00:00:01,000\n第一句\n",
+    );
+    let mut builder = WaveformBuilder::new();
+    for i in 0..12_000 * 16 {
+        builder.push(0.5 * ((i % 32) as f32 / 32.0));
+    }
+    let waveform = std::sync::Arc::new(builder.finish());
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
+                path: dir.join("clip.mp4"),
+                duration_sec: Some(12.),
+            });
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    // 波形尚未就绪时应显示缺波形占位。
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("se-wave-empty").is_some(),
+            "有视频但无波形时应显示占位提示"
+        );
+    })
+    .expect("render empty waveform placeholder");
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.subtitle_style.audio.set_test_waveform(12_000, waveform);
+            cx.notify();
+        });
+    });
+
+    // 从 12s 全览逐步放大到 500ms：每档都应画波形，不得退回缺波形占位。
+    for view_len in [12_000_u64, 1_500, 500] {
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.subtitle_style.timeline.view_len_ms = Some(view_len);
+                app.subtitle_style.timeline.view_start_ms = 0;
+                cx.notify();
+            });
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("se-timeline").is_some(),
+                "视口 {view_len}ms 应渲染时间轴"
+            );
+            assert!(
+                window.try_find("se-wave-empty").is_none(),
+                "视口 {view_len}ms 已注入波形，不应显示缺波形占位"
+            );
+        })
+        .expect("render waveform at zoom level");
+        assert_eq!(
+            cx.update(|cx| app
+                .read(cx)
+                .style_state()
+                .timeline
+                .resolved_span(12_000)
+                .len),
+            view_len
+                .min(12_000)
+                .max(crate::app::subtitle_timeline::TimelineViewport::min_len_ms(
+                    12_000
+                )),
+            "视口 {view_len}ms 应生效"
+        );
+    }
 }
