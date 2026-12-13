@@ -32,7 +32,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(if compact { space::S3 } else { space::S4 }))
+        .gap(px(if compact { space::S4 } else { space::S5 }))
         .child(reveal(hero(stats, &ink, compact), "hero", 0, animate))
         .child(reveal(kpi_row(stats, &ink, compact), "kpi", 1, animate))
         .child(reveal(
@@ -62,20 +62,35 @@ fn entrance_span() -> std::time::Duration {
 }
 
 fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
-    crate::ui::empty_state(
-        ink,
-        "stats-empty-title",
-        IconName::ChartColumn,
-        t(L::STATS_YEAR_EMPTY),
-        t(L::STATS_YEAR_EMPTY_HINT),
-        btn::secondary("stats-empty-queue")
-            .icon(IconName::ListChecks)
-            .label(t(L::GUIDE_GO_QUEUE))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.go_screen(crate::ui::Screen::Queue, window, cx);
-            }))
-            .into_any_element(),
-    )
+    // 空态不套白卡：页面已经告诉你「数据统计」，再套一层 surface 卡
+    // 只是在空画布上再造一个框。居中放标题与提示，唯一操作提为主按钮。
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(space::S4))
+        .child(
+            div()
+                .min_w_0()
+                .max_w(px(480.0))
+                .child(crate::ui::empty_content(
+                    ink,
+                    "stats-empty-title",
+                    IconName::ChartColumn,
+                    t(L::STATS_YEAR_EMPTY),
+                    t(L::STATS_YEAR_EMPTY_HINT),
+                    btn::primary("stats-empty-queue")
+                        .icon(IconName::ListChecks)
+                        .label(t(L::GUIDE_GO_QUEUE))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.go_screen(crate::ui::Screen::Queue, window, cx);
+                        }))
+                        .into_any_element(),
+                )),
+        )
 }
 
 fn reveal(el: Div, key: &'static str, ix: u32, animate: bool) -> AnyElement {
@@ -105,7 +120,8 @@ fn card_in(ink: &Ink, compact: bool) -> Div {
     div()
         .flex()
         .flex_col()
-        .p(px(if compact { space::S3 } else { space::S4 }))
+        // 图表卡适当留白：内边距比控件区大一档，图与卡边不贴着长。
+        .p(px(if compact { space::S4 } else { space::S5 }))
         .rounded(px(radius::CARD))
         .bg(ink.surface)
         .border_1()

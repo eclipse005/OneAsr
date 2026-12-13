@@ -1,8 +1,11 @@
 pub mod alignment;
 pub mod ass;
 pub mod beautify;
+pub mod burn;
+pub mod finished;
 pub mod polish;
 pub mod segmenter;
 pub mod srt;
+pub mod styled;
 pub mod text_rules;
 pub mod vtt;

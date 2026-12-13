@@ -82,6 +82,11 @@ impl HistoryState {
         &self.entries
     }
 
+    /// 全部条目（新→旧，与历史页列表同序）：字幕编辑页挑历史结果时用。
+    pub(crate) fn all_entries(&self) -> &[HistoryEntry] {
+        &self.entries
+    }
+
     pub(crate) fn checked(&self) -> &BTreeSet<String> {
         &self.checked
     }

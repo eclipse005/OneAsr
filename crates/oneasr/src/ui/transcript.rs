@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
-use crate::app::task::{StagedTranscript, Task};
+use crate::app::task::{StagedTranscript, Task, TaskPageKind, TaskStatus};
 use crate::design::ink;
 use crate::design::motion;
 use crate::design::tokens::{fs, layout, radius, size, space};
@@ -19,8 +19,8 @@ use crate::ui::btn;
 
 pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    let task = app.selected_task();
-    let can_step = app.tasks().len() > 1;
+    let task = app.match_selected_task();
+    let can_step = app.queue_view_indices(TaskPageKind::Script).len() > 1;
 
     let (title, second) = match task {
         None => (
@@ -154,6 +154,674 @@ pub fn actions(app: &OneAsrApp, width: layout::Width, cx: &mut Context<OneAsrApp
     row.into_any_element()
 }
 
+/// 文稿匹配页的布局壳：宽屏时配对列表在左、编辑区在右，工作区贴边
+/// 铺满、无沟槽，相邻面板以 1px 细线分隔；窄屏时配对列表收成顶部条带。
+/// 空态与编辑态共用，保证切任务时框架不跳。
+fn with_match_list(
+    app: &OneAsrApp,
+    width: layout::Width,
+    cx: &mut Context<OneAsrApp>,
+    body: AnyElement,
+) -> AnyElement {
+    let ink = ink(cx);
+    if width.is_wide() {
+        return div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .bg(ink.bg)
+            .child(match_list_panel(app, &ink, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            )
+            .into_any_element();
+    }
+    let mut column = div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .bg(ink.bg);
+    if let Some(strip) = match_strip(app, &ink, cx) {
+        column = column.child(strip);
+    }
+    column.child(body).into_any_element()
+}
+
+/// 宽屏头部（匹配页级批量动作）：清空本页、挂载文稿、添加配对、全部开始，
+/// 与自动页同构但只作用于文稿任务；原稿级动作留在右侧检查器。
+pub fn match_actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let matched: Vec<&Task> = app
+        .queue_view_indices(TaskPageKind::Script)
+        .into_iter()
+        .map(|ix| &app.tasks()[ix])
+        .collect();
+    let has_matched = !matched.is_empty();
+    let first_pending = matched.iter().find(|t| t.status == TaskStatus::Pending);
+    let blocked = first_pending
+        .and_then(|task| app.start_blocker_for(task))
+        .map(|reason| i18n::short_reason_in(app.ui_lang(), &reason));
+    let can_start = first_pending.is_some() && blocked.is_none();
+
+    let armed = app.clear_armed_for(TaskPageKind::Script);
+    let mut clear = btn::ghost("match-clear")
+        .icon(IconName::Trash)
+        .label(if armed {
+            t(L::QUEUE_CLEAR_CONFIRM)
+        } else {
+            t(L::QUEUE_CLEAR)
+        })
+        .min_w(px(88.0))
+        .disabled(!has_matched)
+        .tooltip(if has_matched {
+            t(L::QUEUE_CLEAR)
+        } else {
+            t(L::WHY_NO_MATCHED)
+        })
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx)));
+    if armed && has_matched {
+        clear = clear.danger();
+    }
+
+    let mut start = btn::primary("match-start-all")
+        .icon(IconName::Play)
+        .label(t(L::QUEUE_START_ALL))
+        .min_w(px(104.0))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_all(cx)));
+    start = match blocked {
+        Some(short) => start.disabled(true).tooltip(short),
+        None if can_start => start,
+        None if has_matched => start.disabled(true).tooltip(t(L::WHY_NO_PENDING)),
+        None => start.disabled(true).tooltip(t(L::WHY_NO_MATCHED)),
+    };
+
+    // 与自动页同一套主键（同槽位、同尺寸）：本页有在跑/排队的行就显示停止，
+    // 否则全部开始。判定只看文稿页任务——自动页在跑时这里照样能开始本页。
+    let primary: AnyElement =
+        match crate::ui::queue::queue_primary(matched.iter().map(|task| task.status)) {
+            crate::ui::queue::QueuePrimary::Stop => btn::secondary("match-stop-all")
+                .icon(Icon::default().data(btn::STOP_GLYPH))
+                .label(t(L::QUEUE_STOP_ALL))
+                .min_w(px(104.0))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_all(cx)))
+                .into_any_element(),
+            crate::ui::queue::QueuePrimary::Start { .. } => start.into_any_element(),
+        };
+
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .child(clear)
+        .child(attach_menu_button(app, "match-attach", true, cx))
+        .child(
+            btn::secondary("match-add")
+                .icon(IconName::Plus)
+                .label(t(L::MATCH_ADD_PAIR))
+                .accessibility_label(t(L::MATCH_ADD_PAIR))
+                .tooltip(t(L::MATCH_ADD_PAIR))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.pick_files(cx);
+                })),
+        )
+        .child(primary)
+        .into_any_element()
+}
+
+/// 「挂载文稿」下拉：列出还没挂文稿的任务，选中即打开文件选择挂上去。
+/// 没有可挂的任务时按钮禁用并说明原因，不给一个点了没反应的入口。
+fn attach_menu_button(
+    app: &OneAsrApp,
+    id: &'static str,
+    expanded: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let ink = ink(cx);
+    let unmatched: Vec<&Task> = app
+        .queue_view_indices(TaskPageKind::Auto)
+        .into_iter()
+        .map(|ix| &app.tasks()[ix])
+        .collect();
+    let has_unmatched = !unmatched.is_empty();
+    let items: Vec<(String, ActionHandler)> = unmatched
+        .iter()
+        .map(|task| {
+            let task_id = task.id.clone();
+            let handler: ActionHandler =
+                Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.pick_transcript(&task_id, cx)
+                }));
+            (task.name.clone(), handler)
+        })
+        .collect();
+    let empty_label = t(L::MATCH_NO_MEDIA_TO_ATTACH);
+    let tooltip = if has_unmatched {
+        t(L::MATCH_ATTACH).to_owned()
+    } else {
+        empty_label.to_owned()
+    };
+
+    let button = if expanded {
+        let button = btn::secondary(id)
+            .icon(IconName::FileText)
+            .label(t(L::MATCH_ATTACH))
+            .accessibility_label(t(L::MATCH_ATTACH))
+            .tooltip(tooltip)
+            .disabled(!has_unmatched);
+        crate::ui::dropdown_button(&ink, button)
+    } else {
+        btn::ghost(id)
+            .small()
+            .h(px(size::CONTROL_ROW))
+            .icon(IconName::FileText)
+            .accessibility_label(t(L::MATCH_ATTACH))
+            .tooltip(tooltip)
+            .disabled(!has_unmatched)
+    };
+    button
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            let mut menu = menu;
+            if items.is_empty() {
+                return menu.item(PopupMenuItem::new(empty_label).disabled(true));
+            }
+            for (label, handler) in &items {
+                let handler = handler.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(label.clone())
+                        .on_click(move |e, w, cx| (*handler)(e, w, cx)),
+                );
+            }
+            menu
+        })
+        .into_any_element()
+}
+
+fn match_list_panel(
+    app: &OneAsrApp,
+    ink: &crate::design::Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let indices = app.queue_view_indices(TaskPageKind::Script);
+    let count = indices.len();
+    let header = div()
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(space::S2))
+        .px(px(space::S3))
+        .py(px(space::S2))
+        .border_b_1()
+        .border_color(ink.border)
+        .bg(ink.raised)
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.fg)
+                .child(t(L::MATCH_LIST_TITLE)),
+        )
+        .child(
+            div()
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .font_features(crate::design::tabular())
+                .child(count.to_string()),
+        );
+
+    let body: AnyElement = if indices.is_empty() {
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(space::S4))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(space::S2))
+                    .child(
+                        div()
+                            .text_size(px(fs::BODY))
+                            .font_weight(FontWeight(600.0))
+                            .text_color(ink.fg)
+                            .child(t(L::MATCH_EMPTY)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(fs::META))
+                            .text_color(ink.muted)
+                            .child(t(L::MATCH_EMPTY_HINT)),
+                    ),
+            )
+            .into_any_element()
+    } else {
+        let sizes = app.queue_item_sizes_for(TaskPageKind::Script);
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                v_virtual_list(cx.entity(), "match-list", sizes, {
+                    let indices = indices.clone();
+                    move |app, range, _window, cx| {
+                        let mut rows = Vec::with_capacity(range.len());
+                        for view_ix in range {
+                            if let Some(&task_ix) = indices.get(view_ix)
+                                && let Some(task) = app.tasks().get(task_ix)
+                            {
+                                let selected = app.match_selected_id() == Some(task.id.as_str());
+                                rows.push(match_row(app, task, selected, cx));
+                            }
+                        }
+                        rows
+                    }
+                })
+                .track_scroll(&app.match_scroll),
+            )
+            .child(Scrollbar::vertical(&app.match_scroll))
+            .into_any_element()
+    };
+
+    div()
+        .id("match-list-panel")
+        .test_support()
+        .w(px(284.0))
+        .flex_shrink_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        // 左栏贴边直角，只以右边一条 1px 细线贴着编辑区。
+        .border_r_1()
+        .border_color(ink.border)
+        .bg(ink.surface)
+        .overflow_hidden()
+        .track_focus(&app.match_focus)
+        .key_context("Transcript")
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_match_selection(cx)))
+        .child(header)
+        .child(body)
+        .into_any_element()
+}
+
+fn match_strip(
+    app: &OneAsrApp,
+    ink: &crate::design::Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> Option<AnyElement> {
+    let indices = app.queue_view_indices(TaskPageKind::Script);
+    if indices.is_empty() {
+        return None;
+    }
+    let sizes = app.queue_item_sizes_for(TaskPageKind::Script);
+    let strip_primary =
+        crate::ui::queue::queue_primary(indices.iter().map(|&ix| app.tasks()[ix].status));
+    let toolbar = div()
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .px(px(space::S3))
+        .py(px(space::S2))
+        .border_b_1()
+        .border_color(ink.border)
+        .bg(ink.raised)
+        .child(
+            div()
+                .text_size(px(fs::BODY))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.fg)
+                .child(t(L::MATCH_LIST_TITLE)),
+        )
+        .child(div().flex_1())
+        .child(attach_menu_button(app, "match-strip-attach", false, cx))
+        .child(
+            btn::ghost("match-strip-add")
+                .small()
+                .icon(IconName::Plus)
+                .label(t(L::MATCH_ADD_PAIR))
+                .accessibility_label(t(L::MATCH_ADD_PAIR))
+                .tooltip(t(L::MATCH_ADD_PAIR))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.pick_files(cx);
+                })),
+        )
+        .child(match strip_primary {
+            crate::ui::queue::QueuePrimary::Stop => btn::ghost("match-strip-stop")
+                .small()
+                .icon(Icon::default().data(btn::STOP_GLYPH))
+                .label(t(L::QUEUE_STOP_ALL))
+                .accessibility_label(t(L::QUEUE_STOP_ALL))
+                .tooltip(t(L::QUEUE_STOP_ALL))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_all(cx)))
+                .into_any_element(),
+            crate::ui::queue::QueuePrimary::Start { .. } => btn::ghost("match-strip-start")
+                .small()
+                .icon(IconName::Play)
+                .label(t(L::QUEUE_START_ALL))
+                .accessibility_label(t(L::QUEUE_START_ALL))
+                .tooltip(t(L::QUEUE_START_ALL))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_all(cx)))
+                .into_any_element(),
+        });
+
+    Some(
+        div()
+            .id("match-strip")
+            .test_support()
+            .w_full()
+            .h(px(184.0))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .border_b_1()
+            .border_color(ink.border)
+            .bg(ink.surface)
+            .track_focus(&app.match_focus)
+            .key_context("Transcript")
+            .child(toolbar)
+            .child(
+                div()
+                    .id("match-strip-list-wrap")
+                    .test_support()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.clear_match_selection(cx)),
+                    )
+                    .child(
+                        v_virtual_list(cx.entity(), "match-strip-list", sizes, {
+                            let indices = indices.clone();
+                            move |app, range, _window, cx| {
+                                let mut rows = Vec::with_capacity(range.len());
+                                for view_ix in range {
+                                    if let Some(&task_ix) = indices.get(view_ix)
+                                        && let Some(task) = app.tasks().get(task_ix)
+                                    {
+                                        let selected =
+                                            app.match_selected_id() == Some(task.id.as_str());
+                                        rows.push(match_row(app, task, selected, cx));
+                                    }
+                                }
+                                rows
+                            }
+                        })
+                        .track_scroll(&app.match_scroll),
+                    )
+                    .child(Scrollbar::vertical(&app.match_scroll)),
+            )
+            .into_any_element(),
+    )
+}
+
+fn match_status_label(task: &Task) -> &'static str {
+    if task.interrupted {
+        return t(L::TASK_INTERRUPTED);
+    }
+    match task.status {
+        TaskStatus::Pending => t(L::TASK_PENDING),
+        TaskStatus::Queued => t(L::TASK_QUEUED),
+        TaskStatus::Processing => t(L::TASK_RUNNING),
+        TaskStatus::Done => t(L::TASK_DONE),
+        TaskStatus::Error => t(L::TASK_FAILED),
+    }
+}
+
+fn match_row(
+    app: &OneAsrApp,
+    task: &Task,
+    selected: bool,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let ink = ink(cx);
+    let id = task.id.clone();
+    let script_locked = task.status.locks_transcript_actions();
+    let row_locked = task.status.locks_row_actions();
+    let (script_label, dirty) = match task.script() {
+        Some(staged) => {
+            let name = staged
+                .path
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| t(L::SCRIPT_LABEL).to_owned());
+            let detail = if staged.dirty() {
+                format!("{name} · {}", i18n::script_unsaved(staged.line_count()))
+            } else {
+                format!("{name} · {}", i18n::script_lines(staged.line_count()))
+            };
+            (detail, staged.dirty())
+        }
+        None => (t(L::TR_NONE_ROW).to_owned(), false),
+    };
+    let status = match_status_label(task);
+    let icon = if oneasr_core::media::is_video_ext(&task.format) {
+        IconName::Video
+    } else {
+        IconName::AudioLines
+    };
+
+    // 执行 / 停止：与队列行同一套语义（排队中或运行中点按即停止）。
+    let run_id = id.clone();
+    let run_button: AnyElement =
+        if matches!(task.status, TaskStatus::Processing | TaskStatus::Queued) {
+            let label = t(L::TASK_STOP_ALIGN);
+            btn::ghost(ElementId::Name(format!("match-stop-{run_id}").into()))
+                .small()
+                .h(px(32.0))
+                .w(px(32.0))
+                .icon(Icon::default().data(btn::STOP_GLYPH))
+                .accessibility_label(label)
+                .tooltip(label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.stop_task(&run_id, cx);
+                }))
+                .into_any_element()
+        } else {
+            let blocked = app.start_blocker_for(task);
+            let verb = t(L::TASK_START_ALIGN);
+            let mut button = btn::ghost(ElementId::Name(format!("match-run-{run_id}").into()))
+                .small()
+                .h(px(32.0))
+                .w(px(32.0))
+                .icon(IconName::Play)
+                .accessibility_label(verb)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.start_task(&run_id, cx);
+                }));
+            button = match &blocked {
+                Some(reason) => button
+                    .disabled(true)
+                    .tooltip(i18n::short_reason_in(app.ui_lang(), reason)),
+                None => button.tooltip(verb),
+            };
+            button.into_any_element()
+        };
+
+    // 更多菜单：更换 / 移除文稿、打开文件夹、删除任务（更换走脏检查入口）。
+    let replace_id = id.clone();
+    let replace: ActionHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        this.replace_transcript_for(&replace_id, window, cx);
+    }));
+    let remove_script_id = id.clone();
+    let remove_script: ActionHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.remove_transcript(&remove_script_id, cx)
+    }));
+    let open_path = task.path.clone();
+    let open_folder: ActionHandler = Rc::new(
+        cx.listener(move |this, _: &ClickEvent, _, cx| this.open_task_folder(&open_path, cx)),
+    );
+    let remove_task_id = id.clone();
+    let remove_task: ActionHandler = Rc::new(
+        cx.listener(move |this, _: &ClickEvent, _, cx| this.remove_task(&remove_task_id, cx)),
+    );
+    let more_label = t(L::TASK_MORE);
+    let menu_button = btn::ghost(ElementId::Name(format!("match-more-{id}").into()))
+        .small()
+        .h(px(32.0))
+        .w(px(32.0))
+        .icon(IconName::Ellipsis)
+        .accessibility_label(more_label)
+        .tooltip(more_label)
+        .dropdown_menu_with_anchor(Anchor::TopRight, {
+            let replace = replace.clone();
+            let remove_script = remove_script.clone();
+            let open_folder = open_folder.clone();
+            let remove_task = remove_task.clone();
+            move |menu, _, _| {
+                let replace = replace.clone();
+                let remove_script = remove_script.clone();
+                let open_folder = open_folder.clone();
+                let remove_task = remove_task.clone();
+                menu.item(
+                    PopupMenuItem::new(t(L::MATCH_REPLACE))
+                        .icon(IconName::FileText)
+                        .disabled(script_locked)
+                        .on_click(move |e, w, cx| (*replace)(e, w, cx)),
+                )
+                .item(
+                    PopupMenuItem::new(t(L::TR_REMOVE))
+                        .icon(IconName::Trash)
+                        .disabled(script_locked)
+                        .on_click(move |e, w, cx| (*remove_script)(e, w, cx)),
+                )
+                .item(
+                    PopupMenuItem::new(t(L::TASK_OPEN_DIR))
+                        .icon(IconName::Folder)
+                        .on_click(move |e, w, cx| (*open_folder)(e, w, cx)),
+                )
+                .item(PopupMenuItem::separator())
+                .item(
+                    PopupMenuItem::new(t(L::TASK_REMOVE))
+                        .icon(IconName::Trash)
+                        .danger()
+                        .disabled(row_locked)
+                        .on_click(move |e, w, cx| (*remove_task)(e, w, cx)),
+                )
+            }
+        });
+
+    let click_id = id.clone();
+    let right_click_id = id.clone();
+    let mut row = div()
+        .id(ElementId::Name(format!("match-row-{id}").into()))
+        .test_support()
+        .h(px(size::ROW_2))
+        .w_full()
+        .flex_shrink_0()
+        .relative()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .px(px(space::S3))
+        .border_b_1()
+        .border_color(ink.border)
+        .bg(if selected {
+            ink.accent_soft
+        } else {
+            ink.surface
+        })
+        .role(Role::ListItem)
+        .aria_label(format!("{} · {status}", task.name))
+        .accessibility_id(format!("match-task-{id}"))
+        .aria_selected(selected)
+        .when(selected, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_color(ink.accent.alpha(0.45)),
+            )
+        })
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            this.select_match(&click_id, cx);
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                this.select_match(&right_click_id, cx);
+            }),
+        )
+        .child(
+            div()
+                .w(px(40.0))
+                .h(px(40.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(radius::CONTROL))
+                .bg(ink.raised)
+                .child(Icon::new(icon).small().text_color(ink.muted)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(fs::BODY))
+                        .font_weight(FontWeight(500.0))
+                        .text_color(ink.fg)
+                        .child(task.name.clone()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(fs::META))
+                        .text_color(if dirty { ink.warn } else { ink.muted })
+                        .child(script_label),
+                ),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .whitespace_nowrap()
+                .child(status),
+        )
+        .child(run_button)
+        .child(menu_button);
+    if !selected {
+        row = row.hover(|style| style.bg(ink.hover));
+    }
+    row.into_any_element()
+}
+
 fn inspector_actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let specs = script_action_specs(app, cx);
     let save = specs.iter().find(|spec| spec.action == ScriptAction::Save);
@@ -242,7 +910,7 @@ struct ScriptActionSpec {
 }
 
 fn script_action_specs(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Vec<ScriptActionSpec> {
-    let task = app.selected_task();
+    let task = app.match_selected_task();
     let script = task.and_then(|t| t.script());
     let has_script = script.is_some();
     let locked = task.is_some_and(|t| t.status.locks_transcript_actions());
@@ -476,11 +1144,18 @@ pub(crate) fn readout_anchor(guide_x: f32, content_w: f32) -> ReadoutAnchor {
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let width = layout::Width::from_px(f32::from(window.viewport_size().width));
-    let Some(task) = app.selected_task() else {
-        return empty_state(app, cx, None);
-    };
-    let Some(staged) = task.script() else {
-        return empty_state(app, cx, Some(task.id.clone()));
+    let task_opt = app.match_selected_task();
+    let staged_opt = task_opt.and_then(|task| task.script());
+    let (Some(task), Some(staged)) = (task_opt, staged_opt) else {
+        let empty_task_id = match (task_opt, staged_opt) {
+            (Some(task), None) => Some(task.id.clone()),
+            _ => None,
+        };
+        let body = empty_state(app, cx, empty_task_id);
+        if app.queue_view_indices(TaskPageKind::Script).is_empty() {
+            return body;
+        }
+        return with_match_list(app, width, cx, body);
     };
 
     let budget = budget_for_transcript(
@@ -681,8 +1356,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex_1()
         .min_h_0()
         .w_full()
-        .border_t_1()
-        .border_color(ink.border)
         .child(header(&ink, readout))
         .child(
             div()
@@ -754,23 +1427,15 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         );
 
     if width.is_wide() {
+        // 三栏贴边铺满：列表右细线、检查器左细线分隔，不留外边距与沟槽。
         return div()
             .flex_1()
             .min_h_0()
             .w_full()
             .flex()
-            .gap(px(space::S4))
-            .p(px(space::S4))
             .bg(ink.bg)
-            .child(
-                document
-                    .flex_1()
-                    .min_w_0()
-                    .border_1()
-                    .border_color(ink.border)
-                    .rounded(px(radius::CARD))
-                    .bg(ink.surface),
-            )
+            .child(match_list_panel(app, &ink, cx))
+            .child(document.flex_1().min_w_0().bg(ink.surface))
             .child(inspector_panel(
                 app,
                 task,
@@ -783,7 +1448,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .into_any_element();
     }
 
-    document.into_any_element()
+    let mut column = div().flex_1().min_h_0().w_full().flex().flex_col();
+    if let Some(strip) = match_strip(app, &ink, cx) {
+        column = column.child(strip);
+    }
+    column.child(document).into_any_element()
 }
 
 struct LineRowStyle {
@@ -1066,9 +1735,9 @@ fn inspector_panel(
         .gap(px(space::S4))
         .p(px(space::S5))
         .bg(ink.raised)
-        .border_1()
+        // 右栏贴边直角，只以左边一条 1px 细线贴着编辑区。
+        .border_l_1()
         .border_color(ink.border)
-        .rounded(px(radius::CARD))
         .overflow_y_scroll()
         .child(
             div()
@@ -1193,112 +1862,155 @@ fn header(ink: &crate::design::Ink, readout: Option<impl IntoElement>) -> Div {
     .children(readout)
 }
 
+fn picker_row(
+    task: &Task,
+    trailing: AnyElement,
+    cx: &mut Context<OneAsrApp>,
+    on_click: impl Fn(&mut OneAsrApp, &mut Context<OneAsrApp>) + 'static,
+) -> AnyElement {
+    let ink = ink(cx);
+    let id = task.id.clone();
+    let ext = task.path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let icon = if oneasr_core::media::is_video_ext(ext) {
+        IconName::Video
+    } else {
+        IconName::AudioLines
+    };
+    div()
+        .id(format!("tr-pick-{id}"))
+        .test_support()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .px(px(space::S2))
+        .py(px(space::S1))
+        .rounded(px(radius::CONTROL))
+        .hover(|s| s.bg(ink.hover))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_click(this, cx)))
+        .child(Icon::new(icon).small().text_color(ink.muted))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(fs::BODY))
+                .text_color(ink.fg)
+                .child(task.name.clone()),
+        )
+        .child(trailing)
+        .into_any_element()
+}
+
 fn empty_state(
     app: &OneAsrApp,
     cx: &mut Context<OneAsrApp>,
     task_id: Option<String>,
 ) -> AnyElement {
     let ink = ink(cx);
-    let has_task = task_id.is_some();
+    let matched: Vec<&Task> = app
+        .queue_view_indices(TaskPageKind::Script)
+        .into_iter()
+        .map(|ix| &app.tasks()[ix])
+        .collect();
+    let unmatched: Vec<&Task> = app
+        .queue_view_indices(TaskPageKind::Auto)
+        .into_iter()
+        .map(|ix| &app.tasks()[ix])
+        .collect();
+
     let mut actions = div().flex().items_center().gap(px(space::S2));
+    let mut block;
+    let mut pickers: Vec<AnyElement> = Vec::new();
+
     if let Some(id) = task_id {
+        // 选中了任务但它还没挂文稿：直接给挂载入口。
         actions = actions.child(
-            btn::secondary("tr-pick")
+            btn::primary("tr-pick")
                 .icon(IconName::FileText)
                 .label(t(L::TR_PICK))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.pick_transcript(&id, cx);
                 })),
         );
+        block = crate::ui::empty_content(
+            &ink,
+            "tr-empty-title",
+            IconName::FileText,
+            t(L::TR_NONE_ROW),
+            t(L::TR_PAIR_HINT),
+            actions.into_any_element(),
+        );
+    } else if !matched.is_empty() {
+        actions = actions.child(
+            btn::primary("tr-add-pair")
+                .icon(IconName::Plus)
+                .label(t(L::MATCH_ADD_PAIR))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.pick_files(cx);
+                })),
+        );
+        // 已有配对任务、尚未选中时，唯一任务列表已由外壳在宽屏左侧 / 窄屏顶部条
+        // 渲染（可滚动、可切换）；这里只留简洁引导，不再把同一批任务重复列一遍——
+        // 窄窗高度有限，重复 picker 会把空态挤得截断。
+        block = crate::ui::empty_content(
+            &ink,
+            "tr-empty-title",
+            IconName::FileText,
+            t(L::TR_NO_TASK_EMPTY),
+            t(L::TR_NO_TASK_EMPTY_HINT),
+            actions.into_any_element(),
+        );
     } else {
         actions = actions.child(
-            btn::secondary("tr-go-queue")
-                .icon(IconName::ArrowLeft)
-                .label(t(L::GUIDE_GO_QUEUE))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_to_queue(cx))),
+            btn::primary("tr-add-pair")
+                .icon(IconName::Plus)
+                .label(t(L::MATCH_ADD_PAIR))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.pick_files(cx);
+                })),
         );
+        block = crate::ui::empty_content(
+            &ink,
+            "tr-empty-title",
+            IconName::FileText,
+            t(L::MATCH_EMPTY),
+            t(L::MATCH_EMPTY_HINT),
+            actions.into_any_element(),
+        );
+        for task in unmatched.iter().take(6) {
+            let task_id = task.id.clone();
+            pickers.push(picker_row(
+                task,
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(fs::META))
+                    .text_color(ink.accent_fg)
+                    .child(t(L::MATCH_ATTACH))
+                    .into_any_element(),
+                cx,
+                move |this, cx| this.pick_transcript(&task_id, cx),
+            ));
+        }
     }
 
-    let mut card = crate::ui::empty_card(
-        &ink,
-        "tr-empty-title",
-        IconName::FileText,
-        if has_task {
-            t(L::TR_NONE_ROW)
-        } else {
-            t(L::TR_NO_TASK_EMPTY)
-        },
-        if has_task {
-            t(L::TR_PAIR_HINT)
-        } else {
-            t(L::TR_NO_TASK_EMPTY_HINT)
-        },
-        actions.into_any_element(),
-    );
-
-    if !has_task {
-        let pickers: Vec<AnyElement> = app
-            .tasks()
-            .iter()
-            .take(4)
-            .map(|task| {
-                let id = task.id.clone();
-                let ext = task.path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                let icon = if oneasr_core::media::is_video_ext(ext) {
-                    IconName::Video
-                } else {
-                    IconName::AudioLines
-                };
-                div()
-                    .id(format!("tr-pick-{id}"))
-                    .test_support()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S2))
-                    .px(px(space::S2))
-                    .py(px(space::S1))
-                    .rounded(px(radius::CONTROL))
-                    .hover(|s| s.bg(ink.hover))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.select(&id, cx);
-                    }))
-                    .child(Icon::new(icon).small().text_color(ink.muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(fs::BODY))
-                            .text_color(ink.fg)
-                            .child(task.name.clone()),
-                    )
-                    .child(
-                        Icon::new(IconName::ChevronRight)
-                            .size(px(12.0))
-                            .text_color(ink.faint),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-        if !pickers.is_empty() {
-            card = card.child(
-                div()
-                    .id("transcript-pickers")
-                    .test_support()
-                    .w_full()
-                    .mt(px(space::S3))
-                    .border_t_1()
-                    .border_color(ink.border)
-                    .pt(px(space::S3))
-                    .flex()
-                    .flex_col()
-                    .gap(px(space::S1))
-                    .children(pickers),
-            );
-        }
+    if !pickers.is_empty() {
+        block = block.child(
+            div()
+                .id("transcript-pickers")
+                .test_support()
+                .w_full()
+                .mt(px(space::S3))
+                .border_t_1()
+                .border_color(ink.border)
+                .pt(px(space::S3))
+                .flex()
+                .flex_col()
+                .gap(px(space::S1))
+                .children(pickers),
+        );
     }
 
     div()
@@ -1308,8 +2020,10 @@ fn empty_state(
         .flex()
         .items_center()
         .justify_center()
-        .p(px(space::S4))
-        .child(card)
+        .px(px(space::S4))
+        .py(px(space::S6))
+        .bg(ink.bg)
+        .child(block)
         .into_any_element()
 }
 

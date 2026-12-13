@@ -15,7 +15,6 @@ pub(crate) enum AppCommand {
         path: PathBuf,
     },
     StopTask(String),
-    HaltRun,
     StartDownload {
         model_id: ModelId,
         label: String,
@@ -32,6 +31,21 @@ pub(crate) enum AppCommand {
     PickDir(DirTarget),
     PickTranscript {
         id: String,
+    },
+    PickSubtitleOpen,
+    PickSubtitleSaveAs {
+        name: String,
+    },
+    PickSubtitleExport {
+        name: String,
+        format: oneasr_core::subtitle::finished::FinishedFormat,
+    },
+    PickLinkVideo,
+    PickBurnOutput {
+        name: String,
+    },
+    PickStyledAssExport {
+        name: String,
     },
     PickHistoryExportDir {
         formats: BTreeSet<String>,
@@ -54,7 +68,9 @@ pub(crate) struct AppEffects {
     pub(crate) sync_ui_lang: bool,
     pub(crate) sync_theme: Option<String>,
     pub(crate) jump_to_queue: bool,
+    pub(crate) jump_to_transcript: bool,
     pub(crate) scroll_queue_to: Option<(usize, ScrollStrategy)>,
+    pub(crate) scroll_match_to: Option<usize>,
     pub(crate) quit: bool,
     pub(crate) notify: bool,
     pub(crate) commands: Vec<AppCommand>,
@@ -119,6 +135,10 @@ impl AppEffects {
             self.sync_theme = other.sync_theme;
         }
         self.jump_to_queue |= other.jump_to_queue;
+        self.jump_to_transcript |= other.jump_to_transcript;
+        if other.scroll_match_to.is_some() {
+            self.scroll_match_to = other.scroll_match_to;
+        }
         if other.scroll_queue_to.is_some() {
             self.scroll_queue_to = other.scroll_queue_to;
         }

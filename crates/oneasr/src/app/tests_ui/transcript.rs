@@ -185,6 +185,80 @@ fn transcript_wide_layout_shows_inspector_and_keeps_guide_in_document(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn transcript_wide_workspace_is_flush_between_panels(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let media = dir.join("flush-transcript.wav");
+    std::fs::write(&media, b"stub").ok();
+    let script = dir.join("flush-transcript.txt");
+    std::fs::write(&script, "第一行\n第二行\n").ok();
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.add_paths(vec![media], cx);
+        });
+    });
+    let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.attach_transcript(&id, script, cx);
+            app.screen = crate::ui::Screen::Transcript;
+            app.select(&id, cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.resize(gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(900.0)));
+        window.render_frame(cx);
+        let panel = window.find("match-list-panel").bounds();
+        let document = window.find("transcript-document").bounds();
+        let inspector = window.find("transcript-inspector").bounds();
+        let context_bar = window.find("context-bar").bounds();
+        let panel_right = f32::from(panel.origin.x) + f32::from(panel.size.width);
+        let document_right =
+            f32::from(document.origin.x) + f32::from(document.size.width);
+        assert!(
+            (f32::from(document.origin.x) - panel_right).abs() <= 1.0,
+            "列表与编辑区之间不该留沟槽：document x={} panel_right={panel_right}",
+            document.origin.x
+        );
+        assert!(
+            (f32::from(inspector.origin.x) - document_right).abs() <= 1.0,
+            "编辑区与检查器之间不该留沟槽：inspector x={} document_right={document_right}",
+            inspector.origin.x
+        );
+        let context_bottom =
+            f32::from(context_bar.origin.y) + f32::from(context_bar.size.height);
+        for (name, bounds) in [
+            ("panel", &panel),
+            ("document", &document),
+            ("inspector", &inspector),
+        ] {
+            assert!(
+                (f32::from(bounds.origin.y) - context_bottom).abs() <= 1.0,
+                "{name} 顶部应贴标题壳底边：y={} context底={context_bottom}",
+                bounds.origin.y
+            );
+        }
+        let panel_bottom = f32::from(panel.origin.y) + f32::from(panel.size.height);
+        let document_bottom =
+            f32::from(document.origin.y) + f32::from(document.size.height);
+        let inspector_bottom =
+            f32::from(inspector.origin.y) + f32::from(inspector.size.height);
+        assert!(
+            (panel_bottom - document_bottom).abs() <= 1.0
+                && (document_bottom - inspector_bottom).abs() <= 1.0,
+            "三栏应同高贴满工作区：panel底={panel_bottom} document底={document_bottom} inspector底={inspector_bottom}"
+        );
+    })
+    .expect("measure flush transcript workspace");
+}
+
+#[gpui_kit::test]
 fn transcript_compact_layout_keeps_actions_in_top_bar(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
 
@@ -819,9 +893,108 @@ fn transcript_empty_state_lets_user_pick_existing_queue_task(cx: &mut TestAppCon
     cx.update_window(handle, |_, window, cx| window.click(picker, cx))
         .expect("click the task picker");
     assert_eq!(
-        cx.update(|cx| app.read(cx).selected_id().map(str::to_owned)),
-        Some(id),
-        "点空状态里的任务行必须直接选中它"
+        cx.update(|cx| app.read(cx).transcript_picker_target.clone()),
+        Some(id)
+    );
+    assert!(
+        cx.update(|cx| app.read(cx).picking),
+        "点空状态里未挂文稿的任务行必须直接发起挂载选择"
+    );
+}
+
+/// 已有配对任务但未选中时，唯一任务列表已经在窄窗顶部条（宽窗左栏）渲染，
+/// 空态只留引导、不再重复列同一批任务；且窄窗里点唯一列表第一条、再用
+/// 「下一条」切换，必须真的能选中 / 切走——picker 删了不能把选择入口删没。
+#[gpui_kit::test]
+fn transcript_paired_unselected_hides_duplicate_picker_at_narrow_size(cx: &mut TestAppContext) {
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    clear_rows(cx, &app);
+    let mut ids = Vec::new();
+    for i in 0..3 {
+        let media = dir.join(format!("paired-dup-{i}.wav"));
+        let script = dir.join(format!("paired-dup-{i}.txt"));
+        std::fs::write(&media, b"stub").ok();
+        std::fs::write(&script, "第一行\n第二行\n").ok();
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.add_paths(vec![media], cx);
+            });
+        });
+        let id = cx.update(|cx| {
+            app.read(cx)
+                .tasks()
+                .last()
+                .expect("刚添加的任务")
+                .id
+                .clone()
+        });
+        cx.update(|cx| {
+            app.update(cx, |app, cx| app.attach_transcript(&id, script, cx));
+        });
+        ids.push(id);
+    }
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.screen = Screen::Transcript;
+            app.clear_match_selection(cx);
+        });
+    });
+    assert_eq!(
+        cx.update(|cx| app.read(cx).match_selected_id().map(str::to_owned)),
+        None,
+        "前提：配对任务存在但未选中"
+    );
+    let handle = open_sized_window(cx, &app, 960.0, 620.0);
+    let first_row: &'static str = Box::leak(format!("match-row-{}", ids[0]).into_boxed_str());
+    let dup_picker: &'static str = Box::leak(format!("tr-pick-{}", ids[0]).into_boxed_str());
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("match-strip").is_some(),
+            "窄窗顶部应有唯一配对任务列表"
+        );
+        assert!(
+            window.try_find("transcript-pickers").is_none(),
+            "已有配对任务未选中时，空态不应再重复列一份 picker"
+        );
+        assert!(
+            window.try_find(dup_picker).is_none(),
+            "重复 picker 的任务行不应出现：{dup_picker}"
+        );
+        assert!(
+            window.try_find("tr-empty-title").is_some(),
+            "未选中时仍要保留简洁选择引导"
+        );
+        assert!(
+            window.try_find(first_row).is_some(),
+            "唯一列表里应能找到配对行：{first_row}"
+        );
+    })
+    .expect("render narrow transcript with pairs unselected");
+
+    cx.update_window(handle, |_, window, cx| window.click(first_row, cx))
+        .expect("click the only paired list row");
+    assert_eq!(
+        cx.update(|cx| app.read(cx).match_selected_id().map(str::to_owned)),
+        Some(ids[0].clone()),
+        "窄窗唯一列表的行必须可选中"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("tr-next", cx)
+    })
+    .expect("click next paired task");
+    assert_eq!(
+        cx.update(|cx| app.read(cx).match_selected_id().map(str::to_owned)),
+        Some(ids[1].clone()),
+        "选中后应能用下一条切换到下一条配对任务"
     );
 }
 

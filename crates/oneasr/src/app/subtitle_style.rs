@@ -1,0 +1,1477 @@
+//! 字幕页样式与视频的状态层：检查器控件实体、播放时钟、预览帧与压制任务。
+//!
+//! 独立于 `app/subtitle_edit.rs` 的文档打开/保存保护逻辑——本模块只读文档
+//! 条目（快照给后台），不改条目一条。样式参数现已归文档所有（core
+//! `FinishedDoc::set_style` 记入撤销栈），本模块的 `style` 只是它的界面
+//! 镜像：用户修改经 `apply_style_change` 唯一落点写回文档，载入/撤销/重做
+//! 后由 `sync_style_from_doc` 反向同步（无 Window，控件值懒刷新）。改样式
+//! 后预览帧与导出/压制读文档样式（core 的 `render_styled_ass`），不各算一份。
+//!
+//! 并发模型：
+//! - 控件事件（滑块/取色器/字体输入）只改内存里的参数，并给预览帧编号
+//!   （`frame_gen`）后延迟 250ms 再真正抽帧；连拖时只会发最后一次，
+//!   回来的帧按编号对齐，过期帧直接丢——参数改变不阻塞 UI，也不会闪回旧帧。
+//! - 抽帧与压制都在 `background_executor` 上跑，靠 `Msg` 通道回主线程。
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::slider::{SliderEvent, SliderState};
+use gpui_kit::*;
+use oneasr_core::subtitle::burn::{BurnCaps, BurnError};
+use oneasr_core::subtitle::styled::{AssAlignment, AssStyle, Rgba8};
+
+use crate::app::effects::AppCommand;
+use crate::app::{AppEffects, Msg, Notice, OneAsrApp};
+use crate::i18n::{self, L, t};
+
+/// 预览帧防抖：拖滑块时每次变化都重编号，停手 250ms 才真的抽一次帧。
+const FRAME_DEBOUNCE: Duration = Duration::from_millis(250);
+/// 播放中的短防抖：连续改样式时先让旧流继续播，停手 120ms 才换流，
+/// 不再每次变化都立刻杀掉解码进程重起（定位走 `schedule_frame_now`，不吃这个延迟）。
+const PLAYING_FRAME_DEBOUNCE: Duration = Duration::from_millis(120);
+/// 播放时钟步进。
+const PLAY_TICK: Duration = Duration::from_millis(24);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum StyleSliderKind {
+    FontSize,
+    OutlineWidth,
+    Shadow,
+    PaddingX,
+    PaddingY,
+    Radius,
+    Opacity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StyleColorKind {
+    Primary,
+    Outline,
+    Background,
+}
+
+/// 控件实体：检查器打开时才建（需要窗口造输入框），关了不销毁——值还在，
+/// 再打开不用重建。订阅存在 `subs` 里，实体活着订阅就活着。
+pub(crate) struct StyleControls {
+    font_size: Entity<SliderState>,
+    outline_width: Entity<SliderState>,
+    shadow: Entity<SliderState>,
+    padding_x: Entity<SliderState>,
+    padding_y: Entity<SliderState>,
+    radius: Entity<SliderState>,
+    opacity: Entity<SliderState>,
+    primary_picker: Entity<ColorPickerState>,
+    outline_picker: Entity<ColorPickerState>,
+    background_picker: Entity<ColorPickerState>,
+    font_input: Entity<InputState>,
+    // 订阅对象必须活着：先声明「只持有、不读取」防误删（clippy dead_code 豁免）。
+    _subs: Vec<Subscription>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum CapsState {
+    Unknown,
+    Checking,
+    Ready(BurnCaps),
+}
+
+pub(crate) struct LinkedVideo {
+    pub(crate) path: PathBuf,
+    pub(crate) duration_sec: Option<f64>,
+}
+
+pub(crate) struct BurnRun {
+    pub(crate) output: PathBuf,
+    pub(crate) cancel: Arc<AtomicBool>,
+}
+
+pub(crate) struct SubtitleStyleState {
+    /// 文档样式（`FinishedDoc::style`）的界面镜像：检查器控件与样例都读它；
+    /// 预览/导出以文档为准（见 `effective_style`）。无文档时即当前样式本身。
+    pub(crate) style: AssStyle,
+    /// 镜像已由 `sync_style_from_doc` 更新、但控件实体还没刷过（该同步没有
+    /// Window）：下一次带 Window 的入口（开检查器）flush 后清掉。滑块拖动中
+    /// 不 flush，避免回填值跟手打架。
+    pub(crate) style_controls_stale: bool,
+    pub(crate) inspector_open: bool,
+    pub(crate) scroll: ScrollHandle,
+    pub(crate) controls: Option<StyleControls>,
+    /// 系统字体表（打开检查器时枚举一次；枚举失败就只剩手输）。
+    pub(crate) system_fonts: Vec<String>,
+    pub(crate) video: Option<LinkedVideo>,
+    pub(crate) ffmpeg_path: Option<PathBuf>,
+    pub(crate) caps: CapsState,
+    pub(crate) audio: super::subtitle_audio::SubtitleAudio,
+    pub(crate) zoom: i32,
+    pub(crate) scrub: Option<(u64, bool)>,
+    stream: Option<FrameStream>,
+    media_gen: u64,
+    pub(crate) position_ms: u64,
+    pub(crate) playing: bool,
+    play_gen: u64,
+    frame_gen: u64,
+    pub(crate) frame_image: Option<Arc<RenderImage>>,
+    pub(crate) frame_loading: bool,
+    pub(crate) frame_error: bool,
+    pub(crate) burn: Option<BurnRun>,
+}
+
+struct FrameStream {
+    start: u64,
+    next: u64,
+    receiver: std::sync::mpsc::Receiver<Arc<RenderImage>>,
+}
+
+impl SubtitleStyleState {
+    pub(crate) fn audio_only(&self) -> bool {
+        self.video
+            .as_ref()
+            .and_then(|v| v.path.extension())
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                oneasr_core::media::AUDIO_EXTS
+                    .iter()
+                    .any(|candidate| candidate.eq_ignore_ascii_case(ext))
+            })
+    }
+}
+
+impl Default for SubtitleStyleState {
+    fn default() -> Self {
+        Self {
+            style: AssStyle::default(),
+            style_controls_stale: false,
+            inspector_open: false,
+            scroll: ScrollHandle::new(),
+            controls: None,
+            system_fonts: Vec::new(),
+            video: None,
+            ffmpeg_path: None,
+            caps: CapsState::Unknown,
+            audio: Default::default(),
+            zoom: 0,
+            scrub: None,
+            stream: None,
+            media_gen: 0,
+            position_ms: 0,
+            playing: false,
+            play_gen: 0,
+            frame_gen: 0,
+            frame_image: None,
+            frame_loading: false,
+            frame_error: false,
+            burn: None,
+        }
+    }
+}
+
+/// alpha 字节 ↔ 不透明度百分比（滑块用）。
+pub(crate) fn opacity_pct(alpha: u8) -> f32 {
+    f32::from(alpha) * 100.0 / 255.0
+}
+
+pub(crate) fn alpha_of_pct(pct: f32) -> u8 {
+    (pct.clamp(0.0, 100.0) * 255.0 / 100.0).round() as u8
+}
+
+/// Rgba8 → Hsla（取色器用）。gpui 有现成互转，走那边不手算 HSL。
+pub(crate) fn hsla_of(rgba: Rgba8) -> Hsla {
+    Hsla::from(gpui_kit::Rgba {
+        r: f32::from(rgba[0]) / 255.0,
+        g: f32::from(rgba[1]) / 255.0,
+        b: f32::from(rgba[2]) / 255.0,
+        a: f32::from(rgba[3]) / 255.0,
+    })
+}
+
+pub(crate) fn rgba_of(hsla: Hsla) -> Rgba8 {
+    let rgba: gpui_kit::Rgba = hsla.into();
+    [
+        (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba.a.clamp(0.0, 1.0) * 255.0).round() as u8,
+    ]
+}
+
+/// 播放位置钳制：负数回 0、上界按时长（未知时长时不钳上界）。
+pub(crate) fn clamp_position(ms: i64, duration: Option<f64>) -> u64 {
+    let ms = ms.max(0);
+    (match duration {
+        Some(d) if d.is_finite() && d > 0.0 => ms.min((d * 1000.0) as i64),
+        _ => ms,
+    }) as u64
+}
+
+/// 找包含 `ms` 的条目；没有则退回开始时间不晚于 `ms` 的最后一条，
+/// 再没有就是第一条（检查器样例、安全兜底用）。
+pub(crate) fn cue_ix_at(cues: &[oneasr_core::Cue], ms: u64) -> Option<usize> {
+    if cues.is_empty() {
+        return None;
+    }
+    if let Some(ix) = cues
+        .iter()
+        .position(|cue| cue.start_ms <= ms && ms < cue.end_ms)
+    {
+        return Some(ix);
+    }
+    let mut best: Option<usize> = None;
+    for (ix, cue) in cues.iter().enumerate() {
+        if cue.start_ms <= ms {
+            best = Some(ix);
+        }
+    }
+    best.or(Some(0))
+}
+
+/// 上一条/下一条的跳转点：从当前条目（按位置找）的邻居开始时间跳。
+pub(crate) fn neighbor_cue_start(cues: &[oneasr_core::Cue], ms: u64, forward: bool) -> Option<u64> {
+    let at = cue_ix_at(cues, ms)?;
+    if forward {
+        cues.get(at + 1).map(|cue| cue.start_ms)
+    } else if ms > cues[at].start_ms + 1_000 {
+        // 已在条中间偏后时，先回本条开头——像播放器再点上一首回开头那样。
+        Some(cues[at].start_ms)
+    } else {
+        at.checked_sub(1).map(|ix| cues[ix].start_ms)
+    }
+}
+
+/// 毫米值格式化成 m:ss（进度标签用；语言中立，只有数字与冒号）。
+pub(crate) fn format_clock(ms: u64) -> String {
+    let secs = ms / 1_000;
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+fn make_slider(
+    cx: &mut Context<OneAsrApp>,
+    window: &mut Window,
+    min: f32,
+    max: f32,
+    step: f32,
+    value: f32,
+) -> Entity<SliderState> {
+    cx.new(|_cx| {
+        let mut state = SliderState::new()
+            .min(min)
+            .max(max)
+            .step(step)
+            .default_value(value);
+        state.set_value(value, window, _cx);
+        state
+    })
+}
+
+impl OneAsrApp {
+    pub(crate) fn style_state(&self) -> &SubtitleStyleState {
+        &self.subtitle_style
+    }
+
+    /// 当前生效样式：有文档以文档为准（镜像可能还没被
+    /// `sync_style_from_doc` 追上，预览/导出不能因此用旧样式）；无文档用镜像。
+    pub(crate) fn effective_style(&self) -> AssStyle {
+        self.subtitle
+            .as_ref()
+            .map(|state| state.doc.style().clone())
+            .unwrap_or_else(|| self.subtitle_style.style.clone())
+    }
+
+    /// 样式页的 ASS 输出（预览帧、压制、样式导出共用）：带上当前文档的
+    /// 卡拉OK逐字计时，已唱黄、待唱走样式主色，与所见一致。
+    pub(crate) fn styled_ass_with_karaoke(&self, cues: &[oneasr_core::Cue]) -> String {
+        let karaoke = self.subtitle.as_ref().map(|state| state.karaoke.clone());
+        let style = self.effective_style();
+        oneasr_core::subtitle::styled::render_styled_ass_with_karaoke(
+            cues,
+            &style,
+            &move |cue: &oneasr_core::Cue| {
+                karaoke.as_ref().and_then(|map| {
+                    map.get(&(cue.start_ms, cue.end_ms, cue.text.clone()))
+                        .cloned()
+                })
+            },
+        )
+    }
+
+    pub(crate) fn style_cues_snapshot(&self) -> Vec<oneasr_core::Cue> {
+        self.subtitle
+            .as_ref()
+            .map(|state| state.doc.cues().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// 检查器开关：开的时候顺手建控件实体、枚举系统字体（一次）。
+    pub(crate) fn toggle_style_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = !self.subtitle_style.inspector_open;
+        self.subtitle_style.inspector_open = open;
+        if open {
+            // 文档样式可能在上次关检查器后被载入/撤销/重做改过：先追镜像，
+            // 再（懒）建/刷控件，保证开着的检查器永远对着当前文档说话。
+            self.sync_style_from_doc(cx);
+            self.ensure_style_controls(window, cx);
+            self.flush_stale_style_controls(window, cx);
+            if self.subtitle_style.video.is_some() {
+                self.schedule_frame(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn ensure_style_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.subtitle_style.controls.is_some() {
+            self.flush_stale_style_controls(window, cx);
+            return;
+        }
+        if self.subtitle_style.system_fonts.is_empty() {
+            self.subtitle_style.system_fonts = window.text_system().all_font_names();
+        }
+        let style = &self.subtitle_style.style;
+        let font_size = make_slider(cx, window, 24.0, 160.0, 1.0, style.font_size);
+        let outline_width = make_slider(cx, window, 0.0, 12.0, 0.5, style.outline_width);
+        let shadow = make_slider(cx, window, 0.0, 8.0, 0.5, style.shadow);
+        let padding_x = make_slider(cx, window, 0.0, 80.0, 1.0, style.background.padding_x);
+        let padding_y = make_slider(cx, window, 0.0, 40.0, 1.0, style.background.padding_y);
+        let radius = make_slider(cx, window, 0.0, 40.0, 1.0, style.background.radius);
+        let opacity = make_slider(
+            cx,
+            window,
+            0.0,
+            100.0,
+            1.0,
+            opacity_pct(style.background.color[3]),
+        );
+        let primary_picker =
+            cx.new(|cx| ColorPickerState::new(window, cx).default_value(hsla_of(style.primary)));
+        let outline_picker = cx.new(|cx| {
+            ColorPickerState::new(window, cx).default_value(hsla_of(style.outline_color))
+        });
+        let background_picker = cx.new(|cx| {
+            ColorPickerState::new(window, cx).default_value(hsla_of(style.background.color))
+        });
+        let font_input =
+            cx.new(|cx| InputState::new(window, cx).default_value(style.font_name.clone()));
+
+        let mut subs = Vec::new();
+        let slider_sub = |subs: &mut Vec<Subscription>,
+                          entity: &Entity<SliderState>,
+                          kind: StyleSliderKind,
+                          cx: &mut Context<Self>| {
+            subs.push(
+                cx.subscribe_in(entity, window, move |this, _, event, window, cx| {
+                    if let SliderEvent::Change(value) = event {
+                        this.style_slider_changed(kind, value.start(), window, cx);
+                    }
+                }),
+            );
+        };
+        slider_sub(&mut subs, &font_size, StyleSliderKind::FontSize, cx);
+        slider_sub(&mut subs, &outline_width, StyleSliderKind::OutlineWidth, cx);
+        slider_sub(&mut subs, &shadow, StyleSliderKind::Shadow, cx);
+        slider_sub(&mut subs, &padding_x, StyleSliderKind::PaddingX, cx);
+        slider_sub(&mut subs, &padding_y, StyleSliderKind::PaddingY, cx);
+        slider_sub(&mut subs, &radius, StyleSliderKind::Radius, cx);
+        slider_sub(&mut subs, &opacity, StyleSliderKind::Opacity, cx);
+
+        let picker_sub = |subs: &mut Vec<Subscription>,
+                          entity: &Entity<ColorPickerState>,
+                          kind: StyleColorKind,
+                          cx: &mut Context<Self>| {
+            subs.push(
+                cx.subscribe_in(entity, window, move |this, _, event, window, cx| {
+                    if let ColorPickerEvent::Change(Some(hsla)) = event {
+                        this.style_color_picked(kind, *hsla, window, cx);
+                    }
+                }),
+            );
+        };
+        picker_sub(&mut subs, &primary_picker, StyleColorKind::Primary, cx);
+        picker_sub(&mut subs, &outline_picker, StyleColorKind::Outline, cx);
+        picker_sub(
+            &mut subs,
+            &background_picker,
+            StyleColorKind::Background,
+            cx,
+        );
+
+        subs.push(
+            cx.subscribe_in(&font_input, window, |this, input, event, _, cx| {
+                if let InputEvent::Change = event {
+                    let name = input.read(cx).value().to_string();
+                    this.style_font_typed(name, cx);
+                }
+            }),
+        );
+
+        self.subtitle_style.controls = Some(StyleControls {
+            font_size,
+            outline_width,
+            shadow,
+            padding_x,
+            padding_y,
+            radius,
+            opacity,
+            primary_picker,
+            outline_picker,
+            background_picker,
+            font_input,
+            _subs: subs,
+        });
+        // 新控件直接按镜像建值，刚才的 stale 已兑现。
+        self.subtitle_style.style_controls_stale = false;
+    }
+
+    /// 把当前参数写进全部控件实体（预设/字体下拉/颜色同步后调用；
+    /// 滑块正在拖时不要调，值会跟手打架）。
+    fn sync_style_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(controls) = self.subtitle_style.controls.as_ref() else {
+            return;
+        };
+        let style = self.subtitle_style.style.clone();
+        let mut set = |entity: &Entity<SliderState>, value: f32, cx: &mut Context<Self>| {
+            entity.update(cx, |state, cx| state.set_value(value, window, cx));
+        };
+        set(&controls.font_size, style.font_size, cx);
+        set(&controls.outline_width, style.outline_width, cx);
+        set(&controls.shadow, style.shadow, cx);
+        set(&controls.padding_x, style.background.padding_x, cx);
+        set(&controls.padding_y, style.background.padding_y, cx);
+        set(&controls.radius, style.background.radius, cx);
+        set(
+            &controls.opacity,
+            opacity_pct(style.background.color[3]),
+            cx,
+        );
+        let mut set_color =
+            |entity: &Entity<ColorPickerState>, value: Hsla, cx: &mut Context<Self>| {
+                entity.update(cx, |state, cx| state.set_value(value, window, cx));
+            };
+        set_color(&controls.primary_picker, hsla_of(style.primary), cx);
+        set_color(&controls.outline_picker, hsla_of(style.outline_color), cx);
+        set_color(
+            &controls.background_picker,
+            hsla_of(style.background.color),
+            cx,
+        );
+        controls.font_input.update(cx, |state, cx| {
+            state.set_value(style.font_name.clone(), window, cx)
+        });
+        self.subtitle_style.style_controls_stale = false;
+    }
+
+    /// 把 `sync_style_from_doc` 攒下的控件刷新兑现（需要 Window 的场合才调：
+    /// 开检查器、已存在控件的 ensure、主泵 tick）。仅当检查器开着且 stale 时
+    /// 才写控件实体——关着时攒着，等下次打开 flush，免得无谓地动实体。
+    /// 滑块事件路径不调本函数：拖动中的值直接来自手势，不走回填。
+    pub(crate) fn flush_stale_style_controls(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.subtitle_style.inspector_open && self.subtitle_style.style_controls_stale {
+            self.sync_style_controls(window, cx);
+        }
+    }
+
+    /// 用户改样式的唯一落点：先写文档（core 的 `set_style` 只对真实变化入栈），
+    /// 有真实变化才同步镜像并返回 `true`，调用方据此刷新预览/通知界面。
+    /// 无文档时镜像即源头，本地比较。程序回填（`sync_style_controls`）不走这里，
+    /// 且控件回声事件进来时下一份值与文档相同、`set_style` 返回 false 不入栈。
+    fn apply_style_change(&mut self, next: AssStyle) -> bool {
+        let changed = match self.subtitle.as_mut() {
+            Some(state) => state.doc.set_style(next.clone()),
+            None => self.subtitle_style.style != next,
+        };
+        if changed {
+            self.subtitle_style.style = next;
+        }
+        changed
+    }
+
+    /// 文档样式反向同步到界面镜像：载入成功、撤销、重做之后由调用方调用
+    /// （本函数没有 Window，控件实体值不立刻刷，只标记 stale，下次开检查器
+    /// 时 `flush_stale_style_controls` 兑现；镜像一变预览/样例立刻跟上）。
+    /// 无文档时无可同步、保留镜像；样式没变时不 schedule，避免无谓重启抽帧。
+    pub(crate) fn sync_style_from_doc(&mut self, cx: &mut Context<Self>) {
+        let Some(doc_style) = self
+            .subtitle
+            .as_ref()
+            .map(|state| state.doc.style().clone())
+        else {
+            return;
+        };
+        if doc_style == self.subtitle_style.style {
+            return;
+        }
+        self.subtitle_style.style = doc_style;
+        self.subtitle_style.style_controls_stale = true;
+        self.schedule_frame(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn apply_style_preset(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(style) = oneasr_core::subtitle::styled::preset_by_id(id) else {
+            return;
+        };
+        if !self.apply_style_change(style) {
+            return;
+        }
+        self.sync_style_controls(window, cx);
+        self.schedule_frame(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_style_alignment(&mut self, alignment: AssAlignment, cx: &mut Context<Self>) {
+        let mut next = self.effective_style();
+        next.alignment = alignment;
+        if !self.apply_style_change(next) {
+            return;
+        }
+        self.schedule_frame(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_style_font(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut next = self.effective_style();
+        next.font_name = name;
+        if !self.apply_style_change(next) {
+            return;
+        }
+        self.sync_style_controls(window, cx);
+        self.schedule_frame(cx);
+        cx.notify();
+    }
+
+    fn style_font_typed(&mut self, name: String, cx: &mut Context<Self>) {
+        let mut next = self.effective_style();
+        if name == next.font_name {
+            return;
+        }
+        next.font_name = name;
+        if !self.apply_style_change(next) {
+            return;
+        }
+        self.schedule_frame(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_style_toggle(&mut self, which: u8, on: bool, cx: &mut Context<Self>) {
+        let mut next = self.effective_style();
+        match which {
+            0 => next.background.enabled = on,
+            1 => next.bold = on,
+            _ => next.italic = on,
+        }
+        if !self.apply_style_change(next) {
+            return;
+        }
+        self.schedule_frame(cx);
+        cx.notify();
+    }
+
+    fn style_slider_changed(
+        &mut self,
+        kind: StyleSliderKind,
+        value: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut next = self.effective_style();
+        match kind {
+            StyleSliderKind::FontSize => next.font_size = value,
+            StyleSliderKind::OutlineWidth => next.outline_width = value,
+            StyleSliderKind::Shadow => next.shadow = value,
+            StyleSliderKind::PaddingX => next.background.padding_x = value,
+            StyleSliderKind::PaddingY => next.background.padding_y = value,
+            StyleSliderKind::Radius => next.background.radius = value,
+            StyleSliderKind::Opacity => {
+                next.background.color[3] = alpha_of_pct(value);
+                // 取色器里的背景色同步（不发事件，免得自己触发自己）。
+                if let Some(controls) = self.subtitle_style.controls.as_ref() {
+                    let bg = hsla_of(next.background.color);
+                    let picker = controls.background_picker.clone();
+                    picker.update(cx, |state, cx| state.set_value(bg, window, cx));
+                }
+            }
+        }
+        if !self.apply_style_change(next.clamped()) {
+            return;
+        }
+        self.schedule_frame(cx);
+        cx.notify();
+    }
+
+    fn style_color_picked(
+        &mut self,
+        kind: StyleColorKind,
+        hsla: Hsla,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rgba = rgba_of(hsla);
+        let mut next = self.effective_style();
+        match kind {
+            StyleColorKind::Primary => next.primary = rgba,
+            StyleColorKind::Outline => next.outline_color = rgba,
+            StyleColorKind::Background => {
+                next.background.color = rgba;
+                if let Some(controls) = self.subtitle_style.controls.as_ref() {
+                    let opacity = controls.opacity.clone();
+                    opacity.update(cx, |state, cx| {
+                        state.set_value(opacity_pct(rgba[3]), window, cx)
+                    });
+                }
+            }
+        }
+        if !self.apply_style_change(next) {
+            return;
+        }
+        self.schedule_frame(cx);
+        cx.notify();
+    }
+
+    // ---- 视频与播放 ----
+
+    pub(crate) fn pick_link_video(&mut self, cx: &mut Context<Self>) {
+        if self.picking {
+            return;
+        }
+        self.picking = true;
+        self.apply_effects(AppEffects::command(AppCommand::PickLinkVideo), cx);
+    }
+
+    // 文档切换必须丢弃旧画面与迟到的探测结果，避免把新字幕烧到上一个视频。
+    pub(super) fn reset_preview(&mut self, media: Option<PathBuf>, cx: &mut Context<Self>) {
+        let state = &mut self.subtitle_style;
+        state.audio.clear();
+        state.scrub = None;
+        state.zoom = 0;
+        state.media_gen = state.media_gen.wrapping_add(1);
+        state.stream = None;
+        state.playing = false;
+        state.play_gen = state.play_gen.wrapping_add(1);
+        state.frame_gen = state.frame_gen.wrapping_add(1);
+        state.frame_loading = false;
+        state.position_ms = 0;
+        if let Some(old) = state.frame_image.take() {
+            cx.drop_image(old, None);
+        }
+        state.frame_error = false;
+        state.video = None;
+        if let Some(path) = media.filter(|path| path.is_file()) {
+            self.link_video_picked(Some(path), cx);
+        }
+    }
+
+    pub(crate) fn link_video_picked(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.picking = false;
+        let Some(path) = path else {
+            cx.notify();
+            return;
+        };
+        self.subtitle_style.stream = None;
+        self.subtitle_style.audio.load(path.clone());
+        self.subtitle_style.scrub = None;
+        self.subtitle_style.media_gen = self.subtitle_style.media_gen.wrapping_add(1);
+        let media_gen = self.subtitle_style.media_gen;
+        let app = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                if !app
+                    .update(cx, |this, cx| {
+                        if media_gen != this.subtitle_style.media_gen {
+                            return false;
+                        }
+                        cx.notify();
+                        this.subtitle_style.audio.loading()
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        self.subtitle_style.playing = false;
+        self.subtitle_style.play_gen = self.subtitle_style.play_gen.wrapping_add(1);
+        self.subtitle_style.position_ms = 0;
+        if let Some(old) = self.subtitle_style.frame_image.take() {
+            cx.drop_image(old, None);
+        }
+        self.subtitle_style.frame_error = false;
+        self.subtitle_style.video = Some(LinkedVideo {
+            path: path.clone(),
+            duration_sec: None,
+        });
+        // 时长与 ffmpeg 能力都在后台探，回主线程一次性落状态。
+        let need_caps = !matches!(self.subtitle_style.caps, CapsState::Ready(_))
+            || self.subtitle_style.ffmpeg_path.is_none();
+        let known_ffmpeg = self.subtitle_style.ffmpeg_path.clone();
+        if need_caps {
+            self.subtitle_style.caps = CapsState::Checking;
+        }
+        let tx = self.tx.clone();
+        let probe_path = path.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let duration = oneasr_core::media::probe_duration_sec(&probe_path);
+                let (ffmpeg, caps) = if need_caps {
+                    // 随包完整版 + PATH 全部候选按能力择优：精简音频版排在
+                    // 前面也遮不住后面的完整版；无 libass 但有帧能力的会被
+                    // 选来做普通预览（request_frame 按 caps 分流）。
+                    match oneasr_core::subtitle::burn::resolve_video_ffmpeg() {
+                        Some(candidate) => (Some(candidate.path), candidate.caps),
+                        None => (None, None),
+                    }
+                } else {
+                    (known_ffmpeg, None)
+                };
+                let _ = tx.send(Msg::StyleVideoReady {
+                    path: probe_path,
+                    duration,
+                    ffmpeg,
+                    caps,
+                });
+            })
+            .detach();
+        self.schedule_frame(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn style_video_ready(
+        &mut self,
+        duration: Option<f64>,
+        ffmpeg: Option<PathBuf>,
+        caps: Option<BurnCaps>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(video) = self.subtitle_style.video.as_mut() {
+            video.duration_sec = duration;
+        }
+        if let Some(found) = ffmpeg {
+            self.subtitle_style.ffmpeg_path = Some(found);
+        }
+        if let Some(resolved) = caps {
+            self.subtitle_style.caps = CapsState::Ready(resolved);
+        } else if self.subtitle_style.ffmpeg_path.is_none()
+            && matches!(self.subtitle_style.caps, CapsState::Checking)
+        {
+            // 探完了确实没找到系统 ffmpeg：落成 Ready(全缺) 让界面能显示双语提示，
+            //而不是一直转圈。Unknown 态只出现在还没关联视频时。
+            self.subtitle_style.caps = CapsState::Ready(BurnCaps::NONE);
+        }
+        // 位置滑块的范围（min/max/step）在渲染侧按已知时长同步——消息处理
+        // 没有 Window，set_min/set_max 需要它；渲染每帧比对一次，设过即止。
+        self.schedule_frame(cx);
+        cx.notify();
+    }
+
+    /// ffmpeg 能力是否就绪（界面按钮与提示共用这一句判定）。
+    pub(crate) fn burn_caps(&self) -> Option<BurnCaps> {
+        match self.subtitle_style.caps {
+            CapsState::Ready(caps) => Some(caps),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn seek_to_ms(&mut self, ms: i64, _window: &mut Window, cx: &mut Context<Self>) {
+        let duration = self
+            .subtitle_style
+            .video
+            .as_ref()
+            .and_then(|v| v.duration_sec);
+        let target = clamp_position(ms, duration);
+        self.subtitle_style.position_ms = target.min(self.transport_duration());
+        self.subtitle_style
+            .audio
+            .seek(self.subtitle_style.position_ms);
+        // 定位是离散跳变：立即换帧，不吃播放中的短防抖。
+        // 定位后列表跟随到当前行（编辑中不抢焦点、不打断输入）：
+        // 播放头、列表、预览与底部块共用这一个 position_ms。
+        if self.subtitle_edit.is_none()
+            && let Some(ix) = self.subtitle.as_ref().and_then(|doc| {
+                let now = self.subtitle_style.position_ms;
+                doc.doc
+                    .cues()
+                    .iter()
+                    .position(|cue| cue.start_ms <= now && now < cue.end_ms)
+            })
+        {
+            self.subtitle_scroll
+                .scroll_to_item(ix, ScrollStrategy::Center);
+        }
+        self.schedule_frame_now(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn seek_by_ms(&mut self, delta: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.subtitle_style.position_ms as i64;
+        self.seek_to_ms(now + delta, window, cx);
+    }
+
+    pub(crate) fn seek_to_neighbor_cue(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cues = self.style_cues_snapshot();
+        let Some(start) = neighbor_cue_start(&cues, self.subtitle_style.position_ms, forward)
+        else {
+            return;
+        };
+        self.seek_to_ms(start as i64, window, cx);
+    }
+
+    pub(crate) fn transport_duration(&self) -> u64 {
+        let state = &self.subtitle_style;
+        state
+            .video
+            .as_ref()
+            .and_then(|v| v.duration_sec)
+            .filter(|d| *d > 0.)
+            .map(|d| (d * 1000.) as u64)
+            .or_else(|| state.audio.duration_ms())
+            .unwrap_or_else(|| {
+                self.subtitle
+                    .as_ref()
+                    .and_then(|s| s.doc.cues().iter().map(|c| c.end_ms).max())
+                    .unwrap_or(0)
+            })
+    }
+
+    pub(crate) fn stop_preview(&mut self) {
+        let state = &mut self.subtitle_style;
+        state.playing = false;
+        state.play_gen = state.play_gen.wrapping_add(1);
+        state.stream = None;
+        state.audio.pause();
+        state.scrub = None;
+    }
+
+    pub(crate) fn finish_scrub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, resume)) = self.subtitle_style.scrub.take() {
+            self.seek_to_ms(self.subtitle_style.position_ms as i64, window, cx);
+            if resume {
+                self.toggle_play(cx);
+            }
+        }
+    }
+
+    pub(crate) fn toggle_play(&mut self, cx: &mut Context<Self>) {
+        if self.subtitle_style.playing {
+            self.stop_preview();
+            self.schedule_frame(cx);
+            cx.notify();
+            return;
+        }
+        let end = self.transport_duration();
+        if end == 0 {
+            return;
+        }
+        let state = &mut self.subtitle_style;
+        if state.position_ms >= end {
+            state.position_ms = 0;
+        }
+        state.playing = true;
+        state.play_gen = state.play_gen.wrapping_add(1);
+        let generation = state.play_gen;
+        state.audio.play(state.position_ms);
+        self.schedule_frame_now(cx);
+        let app = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let mut last = std::time::Instant::now();
+            let mut active = None;
+            loop {
+                cx.background_executor().timer(PLAY_TICK).await;
+                let elapsed = last.elapsed().as_millis() as u64;
+                last = std::time::Instant::now();
+                let keep = app
+                    .update(cx, |this, cx| {
+                        if this.subtitle_style.play_gen != generation {
+                            return false;
+                        }
+                        if this.screen != crate::ui::Screen::SubtitleEdit {
+                            this.stop_preview();
+                            return false;
+                        }
+                        let end = this.transport_duration();
+                        let state = &mut this.subtitle_style;
+                        let now = state
+                            .audio
+                            .position_ms()
+                            .filter(|ms| {
+                                !state.audio.failed()
+                                    && !state
+                                        .audio
+                                        .duration_ms()
+                                        .is_some_and(|len| *ms >= len && len < end)
+                            })
+                            .unwrap_or_else(|| state.position_ms.saturating_add(elapsed))
+                            .min(end);
+                        state.position_ms = now;
+                        // 跟随音频时钟，落后时只显示最新一帧，避免积压。
+                        if let Some(stream) = &mut state.stream {
+                            let target = now.saturating_sub(stream.start)
+                                * oneasr_core::subtitle::burn::PREVIEW_FPS
+                                / 1000;
+                            let mut last_frame = None;
+                            while stream.next <= target {
+                                match stream.receiver.try_recv() {
+                                    Ok(png) => {
+                                        last_frame = Some(png);
+                                        stream.next += 1;
+                                    }
+                                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                                    Err(_) => {
+                                        state.frame_error = stream.next == 0;
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Some(frame) = last_frame {
+                                if let Some(old) = state.frame_image.replace(frame) {
+                                    cx.drop_image(old, None);
+                                }
+                                state.frame_error = false;
+                            }
+                        }
+                        let current = this.subtitle.as_ref().and_then(|s| {
+                            s.doc
+                                .cues()
+                                .iter()
+                                .position(|c| c.start_ms <= now && now < c.end_ms)
+                        });
+                        if current != active && this.subtitle_edit.is_none() {
+                            if let Some(ix) = current {
+                                this.subtitle_scroll
+                                    .scroll_to_item(ix, ScrollStrategy::Center);
+                            }
+                            active = current;
+                        }
+                        if now >= end {
+                            this.stop_preview();
+                        }
+                        cx.notify();
+                        now < end
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    // ---- 预览帧（异步、防过期） ----
+
+    /// 参数变了就调这里：编号 +1 后延迟发抽帧，过期编号自然被丢。
+    /// 播放中用短防抖且**保留旧 stream 继续播**（`request_frame` 换流时才
+    /// 丢旧接收端）：连拖滑块不再每次变化都起一个新 ffmpeg 进程；定位与
+    /// 开播走 `schedule_frame_now` 立即换帧，不吃这个延迟。
+    pub(crate) fn schedule_frame(&mut self, cx: &mut Context<Self>) {
+        self.subtitle_style.frame_gen = self.subtitle_style.frame_gen.wrapping_add(1);
+        let frame_gen = self.subtitle_style.frame_gen;
+        self.subtitle_style.frame_loading = false;
+        if self.subtitle_style.video.is_none() || self.subtitle_style.audio_only() {
+            self.subtitle_style.stream = None;
+            return;
+        }
+        let (delay, keep_stream) = if self.subtitle_style.playing {
+            (PLAYING_FRAME_DEBOUNCE, true)
+        } else {
+            (FRAME_DEBOUNCE, false)
+        };
+        if !keep_stream {
+            self.subtitle_style.stream = None;
+        }
+        let app = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = app.update(cx, |this, cx| this.request_frame(frame_gen, cx));
+        })
+        .detach();
+    }
+
+    /// 立即换帧（定位跳转、开播）：编号 +1 后直接起流/抽帧，不走防抖。
+    fn schedule_frame_now(&mut self, cx: &mut Context<Self>) {
+        self.subtitle_style.frame_gen = self.subtitle_style.frame_gen.wrapping_add(1);
+        let frame_gen = self.subtitle_style.frame_gen;
+        self.subtitle_style.frame_loading = false;
+        self.subtitle_style.stream = None;
+        if self.subtitle_style.video.is_none() || self.subtitle_style.audio_only() {
+            return;
+        }
+        self.request_frame(frame_gen, cx);
+    }
+
+    fn request_frame(&mut self, frame_gen: u64, cx: &mut Context<Self>) {
+        if frame_gen != self.subtitle_style.frame_gen {
+            return;
+        }
+        let Some(ffmpeg) = self.subtitle_style.ffmpeg_path.clone() else {
+            return;
+        };
+        let Some(caps) = self.burn_caps() else {
+            return;
+        };
+        // 纯音频版在候选选择阶段就已被排除；这里只放行能出帧的：有 ass+帧
+        // 能力烧字幕预览，只有帧能力时出普通帧（界面明示样式未渲染）。
+        if !caps.can_preview_plain() {
+            return;
+        }
+        let ass_text = if caps.can_preview_styled() {
+            let cues = self.style_cues_snapshot();
+            Some(self.styled_ass_with_karaoke(&cues))
+        } else {
+            None
+        };
+        let Some(video) = self.subtitle_style.video.as_ref().map(|v| v.path.clone()) else {
+            return;
+        };
+        if self.subtitle_style.playing {
+            let start = self.subtitle_style.position_ms;
+            let encoded = match &ass_text {
+                Some(ass) => {
+                    oneasr_core::subtitle::burn::preview_stream(ffmpeg, video, ass.clone(), start)
+                }
+                None => oneasr_core::subtitle::burn::preview_stream_plain(ffmpeg, video, start),
+            };
+            let renderer = cx.svg_renderer();
+            let (tx, receiver) = std::sync::mpsc::sync_channel(2);
+            std::thread::spawn(move || {
+                for bytes in encoded {
+                    let Ok(frame) = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, bytes)
+                        .to_image_data(renderer.clone())
+                    else {
+                        break;
+                    };
+                    if tx.send(frame).is_err() {
+                        break;
+                    }
+                }
+            });
+            self.subtitle_style.stream = Some(FrameStream {
+                start,
+                next: 0,
+                receiver,
+            });
+            return;
+        }
+        let at_sec = self.subtitle_style.position_ms as f64 / 1_000.0;
+        self.subtitle_style.frame_loading = true;
+        self.subtitle_style.frame_error = false;
+        let tx = self.tx.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let result = match &ass_text {
+                    Some(ass) => oneasr_core::subtitle::burn::extract_burned_frame(
+                        &ffmpeg,
+                        &video,
+                        ass,
+                        at_sec,
+                        &|| false,
+                    ),
+                    None => oneasr_core::subtitle::burn::extract_plain_frame(
+                        &ffmpeg,
+                        &video,
+                        at_sec,
+                        &|| false,
+                    ),
+                }
+                .map_err(|err| match err {
+                    BurnError::Cancelled => "cancelled".to_string(),
+                    BurnError::Failed(msg) | BurnError::Io(msg) => msg,
+                });
+                let _ = tx.send(Msg::StyleFrame {
+                    frame_gen,
+                    frame: result,
+                });
+            })
+            .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn on_style_frame(
+        &mut self,
+        frame_gen: u64,
+        frame: Result<Vec<u8>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if frame_gen != self.subtitle_style.frame_gen {
+            return;
+        }
+        self.subtitle_style.frame_loading = false;
+        match frame {
+            Ok(bytes) => {
+                let Ok(image) = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, bytes)
+                    .to_image_data(cx.svg_renderer())
+                else {
+                    self.subtitle_style.frame_error = true;
+                    cx.notify();
+                    return;
+                };
+                if let Some(old) = self.subtitle_style.frame_image.replace(image) {
+                    cx.drop_image(old, None);
+                }
+                self.subtitle_style.frame_error = false;
+            }
+            Err(_) => {
+                self.subtitle_style.frame_error = true;
+            }
+        }
+        cx.notify();
+    }
+
+    // ---- 压制与 styled ASS 导出 ----
+
+    pub(crate) fn pick_burn_output(&mut self, cx: &mut Context<Self>) {
+        if self.picking || self.subtitle_style.burn.is_some() {
+            return;
+        }
+        // 压制用的是文档快照：落盘选择前必须先把正在编辑的行提交，
+        // 提交失败（坏时间）保持编辑态并直接拦下，不压未提交的旧内容。
+        self.commit_subtitle_edit(cx);
+        if self.subtitle_edit.is_some() {
+            return;
+        }
+        let Some(video) = self.subtitle_style.video.as_ref() else {
+            self.notice = Some(Notice::warn(t(L::SE_BURN_NO_VIDEO)));
+            cx.notify();
+            return;
+        };
+        let name = burn_output_name(&video.path);
+        self.picking = true;
+        self.apply_effects(AppEffects::command(AppCommand::PickBurnOutput { name }), cx);
+    }
+
+    pub(crate) fn cancel_burn(&mut self, cx: &mut Context<Self>) {
+        if let Some(run) = self.subtitle_style.burn.as_ref() {
+            run.cancel.store(true, Ordering::Relaxed);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn burn_output_picked(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.picking = false;
+        let Some(output) = path else {
+            cx.notify();
+            return;
+        };
+        // 回调同样先提交再快照：选路径期间又改了字幕也不能压旧内容；
+        // 提交失败保持编辑态拦下（与 pick_burn_output 同一口径）。
+        self.commit_subtitle_edit(cx);
+        if self.subtitle_edit.is_some() {
+            return;
+        }
+        let Some(video) = self.subtitle_style.video.as_ref().map(|v| v.path.clone()) else {
+            self.notice = Some(Notice::warn(t(L::SE_BURN_NO_VIDEO)));
+            cx.notify();
+            return;
+        };
+        // 写新路径、禁覆盖源媒体在 core 里挡死（纯函数，单测钉着）。
+        if let Err(code) = oneasr_core::subtitle::burn::validate_burn_output(&video, &output) {
+            self.notice = Some(Notice::error(i18n::se_burn_code(code)));
+            cx.notify();
+            return;
+        }
+        let Some(ffmpeg) = self.subtitle_style.ffmpeg_path.clone() else {
+            self.notice = Some(Notice::error(t(L::SE_FFMPEG_MISSING)));
+            cx.notify();
+            return;
+        };
+        // 选中的 ffmpeg 压制能力不足时在这里明确拦下（无 libx264 只挡硬压，
+        // 普通预览照常），不把半路映射的失败留给子进程报错。
+        if !self.burn_caps().is_some_and(|caps| caps.ready())
+            && let Some(reason) = self.burn_block_reason()
+        {
+            self.notice = Some(Notice::error(reason));
+            cx.notify();
+            return;
+        }
+        let cues = self.style_cues_snapshot();
+        if cues.iter().all(|cue| cue.text.trim().is_empty()) {
+            self.notice = Some(Notice::warn(t(L::SE_BURN_NO_CUES)));
+            cx.notify();
+            return;
+        }
+        let ass_text = self.styled_ass_with_karaoke(&cues);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.subtitle_style.burn = Some(BurnRun {
+            output: output.clone(),
+            cancel: cancel.clone(),
+        });
+        let tx = self.tx.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let cancelled_flag = cancel.clone();
+                let result = oneasr_core::subtitle::burn::burn_mp4(
+                    &ffmpeg,
+                    &video,
+                    &ass_text,
+                    &output,
+                    &move || cancelled_flag.load(Ordering::Relaxed),
+                )
+                .map_err(|err| match err {
+                    BurnError::Cancelled => "cancelled".to_string(),
+                    BurnError::Failed(msg) | BurnError::Io(msg) => msg,
+                });
+                let _ = tx.send(Msg::StyleBurnDone {
+                    output: output.clone(),
+                    result,
+                });
+            })
+            .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn on_burn_done(
+        &mut self,
+        output: PathBuf,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.subtitle_style.burn = None;
+        match result {
+            Ok(()) => {
+                let _ = output;
+                self.notice = Some(Notice::ok(t(L::SE_BURN_DONE)));
+            }
+            Err(msg) if msg == "cancelled" => {
+                self.notice = Some(Notice::info(t(L::SE_BURN_CANCELLED)));
+            }
+            Err(msg) => {
+                let code = i18n::se_burn_code(&msg);
+                self.notice = Some(Notice::error(code).with_detail(msg));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn pick_styled_ass_export(&mut self, cx: &mut Context<Self>) {
+        if self.picking || self.subtitle.is_none() {
+            return;
+        }
+        self.commit_subtitle_edit(cx);
+        if self.subtitle_edit.is_some() {
+            self.picking = false;
+            return;
+        }
+        self.picking = true;
+        let stem = self
+            .subtitle_state()
+            .map(|state| state.title.clone())
+            .and_then(|title| {
+                Path::new(&title)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+            })
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or_else(|| "subtitles".to_string());
+        self.apply_effects(
+            AppEffects::command(AppCommand::PickStyledAssExport {
+                name: format!("{stem}.ass"),
+            }),
+            cx,
+        );
+    }
+
+    pub(crate) fn styled_ass_export_picked(
+        &mut self,
+        path: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.picking = false;
+        let Some(path) = path else {
+            cx.notify();
+            return;
+        };
+        let cues = self.style_cues_snapshot();
+        let text = self.styled_ass_with_karaoke(&cues);
+        match oneasr_core::media::write_atomic(&path, text.as_bytes()) {
+            Ok(()) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                self.notice = Some(Notice::ok(i18n::se_exported(&name)));
+            }
+            Err(err) => {
+                self.notice = Some(Notice::error(err.to_string()));
+            }
+        }
+        cx.notify();
+    }
+
+    /// 压制按钮能不能点、点不了时提示什么——判定集中一处，按钮与提示同源。
+    pub(crate) fn burn_block_reason(&self) -> Option<&'static str> {
+        if self.subtitle_style.burn.is_some() {
+            return Some(t(L::SE_BURN_RUNNING));
+        }
+        if self.subtitle_style.video.is_none() || self.subtitle_style.audio_only() {
+            return Some(t(L::SE_BURN_NO_VIDEO));
+        }
+        match self.subtitle_style.caps {
+            CapsState::Unknown | CapsState::Checking => Some(t(L::SE_FFMPEG_CHECKING)),
+            CapsState::Ready(caps) if !caps.has_ass_filter => Some(t(L::SE_FFMPEG_NO_ASS)),
+            CapsState::Ready(caps) if !caps.has_libx264 => Some(t(L::SE_FFMPEG_NO_X264)),
+            CapsState::Ready(_) => None,
+        }
+    }
+}
+
+/// 压制默认名：源名 + `-hardsub.mp4`。纯函数好测，文件名不进双语（ASCII 安全）。
+pub(crate) fn burn_output_name(video: &Path) -> String {
+    let stem = video
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "video".to_string());
+    format!("{stem}-hardsub.mp4")
+}
+
+/// 给 UI 渲染用的控件只读借用口：渲染代码不该伸手进 app 结构体里翻实体。
+impl SubtitleStyleState {
+    pub(crate) fn controls(&self) -> Option<&StyleControls> {
+        self.controls.as_ref()
+    }
+}
+
+impl StyleControls {
+    pub(crate) fn slider(&self, kind: StyleSliderKind) -> &Entity<SliderState> {
+        match kind {
+            StyleSliderKind::FontSize => &self.font_size,
+            StyleSliderKind::OutlineWidth => &self.outline_width,
+            StyleSliderKind::Shadow => &self.shadow,
+            StyleSliderKind::PaddingX => &self.padding_x,
+            StyleSliderKind::PaddingY => &self.padding_y,
+            StyleSliderKind::Radius => &self.radius,
+            StyleSliderKind::Opacity => &self.opacity,
+        }
+    }
+
+    pub(crate) fn picker(&self, kind: StyleColorKind) -> &Entity<ColorPickerState> {
+        match kind {
+            StyleColorKind::Primary => &self.primary_picker,
+            StyleColorKind::Outline => &self.outline_picker,
+            StyleColorKind::Background => &self.background_picker,
+        }
+    }
+
+    pub(crate) fn font_input(&self) -> &Entity<InputState> {
+        &self.font_input
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // 不要 `use super::*`：gpui_kit::* 里导出的 `test` 过程宏会遮蔽内置
+    // #[test] 属性，展开直接无限递归（rustc 栈溢出）。显式列需要的项。
+    use std::path::Path;
+
+    use super::{
+        alpha_of_pct, burn_output_name, clamp_position, cue_ix_at, format_clock, hsla_of,
+        neighbor_cue_start, opacity_pct, rgba_of,
+    };
+    use oneasr_core::subtitle::styled::Rgba8;
+
+    fn cue(start_ms: u64, end_ms: u64) -> oneasr_core::Cue {
+        oneasr_core::Cue {
+            index: 0,
+            start_ms,
+            end_ms,
+            text: "x".into(),
+        }
+    }
+
+    #[test]
+    fn opacity_converts_both_ways() {
+        assert_eq!(alpha_of_pct(0.0), 0);
+        assert_eq!(alpha_of_pct(100.0), 255);
+        assert_eq!(alpha_of_pct(50.0), 128);
+        assert!((opacity_pct(128) - 50.2).abs() < 0.1);
+        assert_eq!(alpha_of_pct(opacity_pct(179)), 179);
+        // 越界钳制：滑块超 100 或负数不许溢出成别的字节。
+        assert_eq!(alpha_of_pct(150.0), 255);
+        assert_eq!(alpha_of_pct(-5.0), 0);
+    }
+
+    #[test]
+    fn hsla_round_trip_keeps_rgb_and_alpha() {
+        let rgba: Rgba8 = [0x11, 0x80, 0xF0, 0x99];
+        assert_eq!(rgba_of(hsla_of(rgba)), rgba);
+        let hsla = hsla_of([255, 255, 255, 255]);
+        assert!((hsla.a - 1.0).abs() < 0.001);
+        assert_eq!(rgba_of(hsla_of(WHITE_FOR_TEST)), WHITE_FOR_TEST);
+    }
+    const WHITE_FOR_TEST: Rgba8 = [0xFF, 0xFF, 0xFF, 0xFF];
+
+    #[test]
+    fn clamp_position_respects_duration() {
+        assert_eq!(clamp_position(-100, Some(10.0)), 0);
+        assert_eq!(clamp_position(5_000, Some(10.0)), 5_000);
+        assert_eq!(clamp_position(99_000, Some(10.0)), 10_000);
+        assert_eq!(clamp_position(99_000, None), 99_000);
+        assert_eq!(
+            clamp_position(99_000, Some(0.0)),
+            99_000,
+            "时长 0 按未知处理"
+        );
+    }
+
+    #[test]
+    fn cue_search_hits_containment_then_previous_then_first() {
+        let cues = vec![cue(0, 1_000), cue(1_000, 3_000), cue(5_000, 6_000)];
+        assert_eq!(cue_ix_at(&cues, 500), Some(0));
+        assert_eq!(cue_ix_at(&cues, 2_500), Some(1));
+        assert_eq!(cue_ix_at(&cues, 4_000), Some(1), "间隙里用上一条");
+        assert_eq!(cue_ix_at(&cues, 9_000), Some(2));
+        assert_eq!(cue_ix_at(&[], 0), None);
+    }
+
+    #[test]
+    fn neighbor_cue_jumps_rewind_then_previous() {
+        let cues = vec![cue(0, 1_000), cue(2_000, 4_000), cue(6_000, 7_000)];
+        assert_eq!(neighbor_cue_start(&cues, 2_500, true), Some(6_000));
+        // 条中间偏后（本条始后 >1s）回本条开头。
+        assert_eq!(neighbor_cue_start(&cues, 3_500, false), Some(2_000));
+        // 本条靠初则跳上一条。
+        assert_eq!(neighbor_cue_start(&cues, 2_200, false), Some(0));
+        assert_eq!(neighbor_cue_start(&cues, 100, false), None);
+        assert_eq!(neighbor_cue_start(&cues, 9_000, true), None);
+    }
+
+    #[test]
+    fn burn_output_name_appends_hardsub_mp4() {
+        assert_eq!(burn_output_name(Path::new("clip.mp4")), "clip-hardsub.mp4");
+        assert_eq!(burn_output_name(Path::new("a.b.mkv")), "a.b-hardsub.mp4");
+        assert_eq!(burn_output_name(Path::new("noext")), "noext-hardsub.mp4");
+    }
+
+    #[test]
+    fn format_clock_is_minutes_colon_seconds() {
+        assert_eq!(format_clock(0), "0:00");
+        assert_eq!(format_clock(5_000), "0:05");
+        assert_eq!(format_clock(65_000), "1:05");
+        assert_eq!(format_clock(3_600_000), "60:00");
+    }
+}

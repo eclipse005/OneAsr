@@ -1,0 +1,1309 @@
+//! 字幕页的 ASS 样式：参数、预设、成品条目 → 带样式 ASS（圆角背景矢量绘制）。
+//!
+//! 与 `ass::KaraokeStyle`（管线卡拉OK）的分工：那条管线生成路径不动；
+//! 本模块只服务字幕页——条目是已经断好的成品（见 `finished`），样式是用户
+//! 在检查器里调的字体/颜色/描边/背景。导出 ASS 与压制硬字幕、视频预览帧
+//! 共用 `render_styled_ass` 的输出，保证所见即所得。
+//!
+//! 圆角背景为什么走矢量绘制：ASS 的 BorderStyle 3 只有直角盒，libass 没有
+//! 圆角盒。做法是每条字幕多发一条绘制事件——`\p1` 画圆角矩形路径垫在文字
+//! 事件下面，两条事件同起止时间、同 `\pos` 锚点系，PlayRes 坐标 1:1
+//! （2026-12-12 本机 ffmpeg 7.1.2 + libass 实测标定：路径 200×80 在
+//! `\pos(100,80)\an7` 下 bbox 为 100..300×80..160，描边 4 时整体外扩 4px）。
+//! 背景框尺寸由 `measure_cue_box` 量文本得出（多行逐行取最宽，高度按行数累加）。
+//! 字幕本身仍由 libass 按同一对齐/字体排版；框与字共用锚点，估算偏差只可能
+//! 出现在框的内边距宽窄上，文字不会被框裁掉（内边距另加少量安全量）。
+
+use std::sync::Arc;
+
+use crate::subtitle::finished::KaraokeSegment;
+use crate::timeline::Cue;
+
+/// 样式编辑的画布分辨率：与管线 `KaraokeStyle` 同口径（1920×1080），
+/// 字号等参数就以这个空间计量，压制时 libass 按视频分辨率等比缩放。
+pub const PLAY_RES_X: i64 = 1920;
+pub const PLAY_RES_Y: i64 = 1080;
+
+/// 字号下限/上限（PlayRes 单位）。64 是既有 ASS 的默认值。
+pub const FONT_SIZE_MIN: f32 = 24.0;
+pub const FONT_SIZE_MAX: f32 = 160.0;
+/// 描边宽上限（PlayRes 单位）。
+pub const OUTLINE_MAX: f32 = 12.0;
+/// 阴影上限。
+pub const SHADOW_MAX: f32 = 8.0;
+/// 背景内边距上限。
+pub const PADDING_MAX: f32 = 80.0;
+/// 背景圆角半径上限。
+pub const RADIUS_MAX: f32 = 40.0;
+
+/// 一条颜色：RGBA 字节（alpha 255 = 不透明；ASS 落盘时取反，见 `ass_colour`）。
+pub type Rgba8 = [u8; 4];
+
+pub const WHITE: Rgba8 = [0xFF, 0xFF, 0xFF, 0xFF];
+/// 卡拉OK已唱（及当前）段的颜色：libass 里已唱走 PrimaryColour、
+/// 待唱走 SecondaryColour。仅在带 `\k` 的事件内用 `\1c` 临时指定为黄色，
+/// 不动样式行——普通行与用户自选主色都不受影响，待唱部分用白色。
+pub const KARAOKE_SUNG: Rgba8 = [0xFF, 0xFF, 0x00, 0xFF];
+pub const BLACK: Rgba8 = [0x00, 0x00, 0x00, 0xFF];
+pub const OUTLINE_DARK: Rgba8 = [0x20, 0x20, 0x20, 0xFF];
+
+/// ASS 对齐（九宫格）：1 左下、2 下中、3 右下、4 左中、5 正中、6 右中、
+/// 7 左上、8 上中、9 右上。与 ASS 规范的 Alignment 编号一致。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssAlignment {
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+    MiddleLeft,
+    Center,
+    MiddleRight,
+    TopLeft,
+    TopCenter,
+    TopRight,
+}
+
+impl AssAlignment {
+    pub fn code(self) -> i64 {
+        match self {
+            Self::BottomLeft => 1,
+            Self::BottomCenter => 2,
+            Self::BottomRight => 3,
+            Self::MiddleLeft => 4,
+            Self::Center => 5,
+            Self::MiddleRight => 6,
+            Self::TopLeft => 7,
+            Self::TopCenter => 8,
+            Self::TopRight => 9,
+        }
+    }
+
+    pub fn from_code(code: i64) -> Option<Self> {
+        Some(match code {
+            1 => Self::BottomLeft,
+            2 => Self::BottomCenter,
+            3 => Self::BottomRight,
+            4 => Self::MiddleLeft,
+            5 => Self::Center,
+            6 => Self::MiddleRight,
+            7 => Self::TopLeft,
+            8 => Self::TopCenter,
+            9 => Self::TopRight,
+            _ => return None,
+        })
+    }
+
+    /// 水平分量：0 左、1 中、2 右。九宫格 UI 与背景框定位共用。
+    pub fn horizontal(self) -> u8 {
+        match self {
+            Self::BottomLeft | Self::MiddleLeft | Self::TopLeft => 0,
+            Self::BottomCenter | Self::Center | Self::TopCenter => 1,
+            Self::BottomRight | Self::MiddleRight | Self::TopRight => 2,
+        }
+    }
+
+    /// 垂直分量：0 上、1 中、2 下。
+    pub fn vertical(self) -> u8 {
+        match self {
+            Self::TopLeft | Self::TopCenter | Self::TopRight => 0,
+            Self::MiddleLeft | Self::Center | Self::MiddleRight => 1,
+            Self::BottomLeft | Self::BottomCenter | Self::BottomRight => 2,
+        }
+    }
+
+    pub const ALL: [Self; 9] = [
+        Self::TopLeft,
+        Self::TopCenter,
+        Self::TopRight,
+        Self::MiddleLeft,
+        Self::Center,
+        Self::MiddleRight,
+        Self::BottomLeft,
+        Self::BottomCenter,
+        Self::BottomRight,
+    ];
+}
+
+/// 背景盒（ BorderStyle 直角盒之外的矢量圆角盒）：开关、颜色、不透明度、
+/// 内边距、圆角。alpha=0 或关闭时不发绘制事件，退回纯描边字幕。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AssBackground {
+    pub enabled: bool,
+    /// 背景色 RGBA；alpha 在这里就是盒子的不透明度（0=全透明，255=全不透明）。
+    pub color: Rgba8,
+    /// 文字与背景盒四边的空隙（PlayRes 单位）。
+    pub padding_x: f32,
+    pub padding_y: f32,
+    /// 圆角半径（PlayRes 单位），大到一半边高时在生成路径时钳到半高。
+    pub radius: f32,
+}
+
+impl Default for AssBackground {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            color: [0x00, 0x00, 0x00, 0x8C],
+            padding_x: 28.0,
+            padding_y: 14.0,
+            radius: 12.0,
+        }
+    }
+}
+
+/// 字幕页样式参数。字号/描边/内边距/圆角都以 PlayRes（1920×1080）计量。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AssStyle {
+    pub font_name: String,
+    pub font_size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub primary: Rgba8,
+    pub outline_color: Rgba8,
+    pub outline_width: f32,
+    pub shadow: f32,
+    pub background: AssBackground,
+    pub alignment: AssAlignment,
+    /// 距画布左边/右边的留白（PlayRes），水平左/右对齐时用。
+    pub margin_h: f32,
+    /// 距画布上边/下边的留白（PlayRes），垂直上/下对齐时用。
+    pub margin_v: f32,
+}
+
+impl Default for AssStyle {
+    fn default() -> Self {
+        Self {
+            font_name: default_font_name(std::env::consts::OS).to_string(),
+            font_size: 64.0,
+            bold: false,
+            italic: false,
+            primary: WHITE,
+            outline_color: OUTLINE_DARK,
+            outline_width: 3.2,
+            shadow: 1.0,
+            background: AssBackground::default(),
+            alignment: AssAlignment::BottomCenter,
+            margin_h: 80.0,
+            margin_v: 60.0,
+        }
+    }
+}
+
+/// 系统默认字体名（按操作系统）：只挑各平台必然装着的字体，不下载、不打包。
+/// 这是写进 ASS 的 Fontname，libass 在压制机上按名找字体；找不到时由
+/// fontconfig/directwrite 回退，字形会变但排版不崩。
+pub fn default_font_name(os: &str) -> &'static str {
+    match os {
+        "windows" => "Microsoft YaHei",
+        "macos" => "PingFang SC",
+        _ => "Noto Sans CJK SC",
+    }
+}
+
+/// 字体名是否可安全落进 ASS `Style:` 行（逗号分隔的字段）与专有元数据：
+/// 只收字母/数字（Unicode）与常见的字体名标点（空格、`-_ . ' ( ) + # ·`），
+/// 长度上限 80 字。逗号、换行、花括号、分号、控制字符等会腐蚀 ASS 结构
+/// （字段错位、伪造对白行）的字符一律拒收，调用方回落默认字体。
+fn sanitized_font_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 80 {
+        return None;
+    }
+    let safe = name.chars().all(|c| {
+        c.is_alphanumeric()
+            || matches!(
+                c,
+                ' ' | '-' | '_' | '.' | '\'' | '(' | ')' | '+' | '#' | '·'
+            )
+    });
+    safe.then(|| name.to_string())
+}
+
+/// 非有限浮点（NaN/±∞，可能来自外部元数据）回落默认值，不让它进 clamp
+/// 后继续以 NaN 扩散或被 `serde_json` 写成 null。
+fn finite_or(value: f32, fallback: f32) -> f32 {
+    if value.is_finite() { value } else { fallback }
+}
+
+impl AssStyle {
+    /// 把各参数钳进合法区间（UI 滑块与预设共用一条钳法，不然预设里一个
+    /// 300 号字能把钳制绕过去）。字体名为空或不安全（见 `sanitized_font_name`）
+    /// 时回落到本机默认字体；非有限浮点回落到各自默认值再钳位。
+    pub fn clamped(mut self) -> Self {
+        self.font_size = finite_or(self.font_size, 64.0).clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
+        self.outline_width = finite_or(self.outline_width, 3.2).clamp(0.0, OUTLINE_MAX);
+        self.shadow = finite_or(self.shadow, 1.0).clamp(0.0, SHADOW_MAX);
+        self.background.padding_x =
+            finite_or(self.background.padding_x, 28.0).clamp(0.0, PADDING_MAX);
+        self.background.padding_y =
+            finite_or(self.background.padding_y, 14.0).clamp(0.0, PADDING_MAX);
+        self.background.radius = finite_or(self.background.radius, 12.0).clamp(0.0, RADIUS_MAX);
+        self.margin_h = finite_or(self.margin_h, 80.0).clamp(0.0, 400.0);
+        self.margin_v = finite_or(self.margin_v, 60.0).clamp(0.0, 400.0);
+        // 含首尾空白的字体名钳成修掉空白后的形式（比较与落盘一致）；
+        // 为空或不安全则回落本机默认字体。
+        self.font_name = sanitized_font_name(&self.font_name)
+            .unwrap_or_else(|| default_font_name(std::env::consts::OS).to_string());
+        self
+    }
+
+    /// 背景盒是否真的要画：开着且不全透明（全透明画了也看不见，白费事件）。
+    pub fn background_visible(&self) -> bool {
+        self.background.enabled && self.background.color[3] > 0
+    }
+}
+
+/// 预设：字幕页检查器里的一排快捷样式。id 稳定（界面文案按 id 查双语表，
+/// 不把中文名写进 core）。
+#[derive(Debug, Clone, Copy)]
+pub struct AssPreset {
+    pub id: &'static str,
+    pub style: fn() -> AssStyle,
+}
+
+fn preset_classic() -> AssStyle {
+    AssStyle::default()
+}
+
+fn preset_box() -> AssStyle {
+    AssStyle {
+        background: AssBackground {
+            enabled: true,
+            color: [0x00, 0x00, 0x00, 0xB3],
+            padding_x: 30.0,
+            padding_y: 16.0,
+            radius: 14.0,
+        },
+        outline_width: 0.0,
+        shadow: 0.0,
+        ..AssStyle::default()
+    }
+}
+
+fn preset_gold() -> AssStyle {
+    let mut style = preset_box();
+    style.primary = [0xFF, 0xD9, 0x4D, 0xFF];
+    style.background.color = [0x00, 0x00, 0x00, 0x99];
+    style.font_size = 72.0;
+    style.bold = true;
+    style
+}
+
+fn preset_large() -> AssStyle {
+    AssStyle {
+        font_size: 96.0,
+        outline_width: 5.0,
+        shadow: 2.0,
+        ..AssStyle::default()
+    }
+}
+
+fn preset_top() -> AssStyle {
+    let mut style = preset_box();
+    style.alignment = AssAlignment::TopCenter;
+    style.background.radius = 10.0;
+    style
+}
+
+pub const PRESETS: &[AssPreset] = &[
+    AssPreset {
+        id: "classic",
+        style: preset_classic,
+    },
+    AssPreset {
+        id: "box",
+        style: preset_box,
+    },
+    AssPreset {
+        id: "gold",
+        style: preset_gold,
+    },
+    AssPreset {
+        id: "large",
+        style: preset_large,
+    },
+    AssPreset {
+        id: "top",
+        style: preset_top,
+    },
+];
+
+pub fn preset_by_id(id: &str) -> Option<AssStyle> {
+    PRESETS
+        .iter()
+        .find(|p| p.id == id)
+        .map(|p| (p.style)().clamped())
+}
+
+/// RGBA → ASS 颜色 `&HAABBGGRR`（alpha 在 ASS 里是「透明度」，0=不透明，须取反）。
+pub fn ass_colour(rgba: Rgba8) -> String {
+    let alpha = 255u16.saturating_sub(u16::from(rgba[3]));
+    format!(
+        "&H{:02X}{:02X}{:02X}{:02X}",
+        alpha, rgba[2], rgba[1], rgba[0]
+    )
+}
+
+/// `&HAABBGGRR` → RGBA（alpha 取反回来）。解析不出返回 `None`。
+pub fn parse_ass_colour(raw: &str) -> Option<Rgba8> {
+    let hex = raw.trim().trim_start_matches("&H").trim_start_matches("&h");
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    let alpha = 255u8.saturating_sub(((value >> 24) & 0xFF) as u8);
+    Some([
+        (value & 0xFF) as u8,
+        ((value >> 8) & 0xFF) as u8,
+        ((value >> 16) & 0xFF) as u8,
+        alpha,
+    ])
+}
+
+/// 单字宽度估算（单位：em，乘字号得 PlayRes 宽）。
+///
+/// 没有把字体度量表搬进来（那要按字体逐字查 cmap/advance，是另一个量级）。
+/// 这里按可写性切分：全角（CJK/假名/谚文）1.0em、空格 0.3em、窄字符
+/// （i l j .,:;!'|）0.28em、宽拉丁字母（m w M W）0.85em、其余 0.55em。
+/// 只用来量背景盒——偏差只会让盒子的内边距宽窄几像素，文字本身由 libass
+/// 按真实字体排版、不会被裁（内边距另有安全量垫底）。界面预览侧的量测另走
+/// GPUI 文本布局量真值（见 GUI 预览），两边都不是拿字符数冒充像素宽。
+fn char_width_em(ch: char) -> f32 {
+    if ch == ' ' || ch == '\t' {
+        return 0.30;
+    }
+    let cp = ch as u32;
+    // 全角区段：CJK 统一表意、假名、谚文、全角标点与全角 ASCII。
+    if (0x1100..=0x11FF).contains(&cp)
+        || (0x2E80..=0x9FFF).contains(&cp)
+        || (0xAC00..=0xD7AF).contains(&cp)
+        || (0xF900..=0xFAFF).contains(&cp)
+        || (0xFF00..=0xFF60).contains(&cp)
+        || (0xFFE0..=0xFFE6).contains(&cp)
+    {
+        return 1.0;
+    }
+    match ch {
+        'i' | 'l' | 'j' | '.' | ',' | ':' | ';' | '\'' | '!' | '|' | '(' | ')' | '[' | ']' => 0.28,
+        'm' | 'w' | 'M' | 'W' => 0.85,
+        _ => 0.55,
+    }
+}
+
+/// 一行文本的估算宽度（PlayRes 单位）。多行文本只量最宽的一行在 `measure_cue_box`。
+pub fn measure_text_width(text: &str, font_size: f32) -> f32 {
+    let em: f32 = text.chars().map(char_width_em).sum();
+    em * font_size
+}
+
+/// 一行字幕的行高（PlayRes）：字号 × 1.25，覆盖 libass 默认行距并留一口气，
+/// 背景盒按这个高度算，文字超框就只可能出现在第一行上沿与框对齐的 ±几像素。
+pub fn line_height(font_size: f32) -> f32 {
+    font_size * 1.25
+}
+
+/// 文本块尺寸（不含内边距）：宽 = 最宽一行，高 = 行数 × 行高。
+/// 空行也算一行（条目正文为空时不发事件，走到这里的是非空条目）。
+pub fn measure_text_block(text: &str, font_size: f32) -> (f32, f32) {
+    let mut width = 0.0f32;
+    let mut lines = 0usize;
+    for line in text.split('\n') {
+        lines += 1;
+        width = width.max(measure_text_width(line, font_size));
+    }
+    let lines = lines.max(1);
+    (width, lines as f32 * line_height(font_size))
+}
+
+/// 背景盒尺寸：文本块 + 两侧内边距。安全量（每侧 +2、上下 +2）垫在估算误差
+/// 之下——估算偏窄时盒子会贴着字、偏宽时只是空隙大一点，都不裁字。
+fn measure_box(text: &str, style: &AssStyle) -> (f32, f32) {
+    let (tw, th) = measure_text_block(text, style.font_size);
+    (
+        tw + 2.0 * style.background.padding_x + 4.0,
+        th + 2.0 * style.background.padding_y + 4.0,
+    )
+}
+
+/// 背景盒左上角（PlayRes）：按对齐把盒子贴到画布对应边（留白吃 margin_*）。
+fn box_origin(box_w: f32, box_h: f32, style: &AssStyle) -> (f32, f32) {
+    let x = match style.alignment.horizontal() {
+        0 => style.margin_h,
+        2 => PLAY_RES_X as f32 - style.margin_h - box_w,
+        _ => (PLAY_RES_X as f32 - box_w) / 2.0,
+    };
+    let y = match style.alignment.vertical() {
+        0 => style.margin_v,
+        2 => PLAY_RES_Y as f32 - style.margin_v - box_h,
+        _ => (PLAY_RES_Y as f32 - box_h) / 2.0,
+    };
+    (
+        x.clamp(0.0, (PLAY_RES_X as f32 - box_w).max(0.0)),
+        y.clamp(0.0, (PLAY_RES_Y as f32 - box_h).max(0.0)),
+    )
+}
+
+/// 圆角矩形绘制路径（`\p1` 命令，坐标以盒子左上角为原点，PlayRes 1:1）。
+/// 圆角用三次贝塞尔近似圆弧（κ≈0.5523）。半径超过半边高时钳到半高，
+/// 不然路径自交、libass 填充结果不可预期。
+pub fn rounded_rect_path(width: f32, height: f32, radius: f32) -> String {
+    let w = width.max(0.0).round() as i64;
+    let h = height.max(0.0).round() as i64;
+    let r = radius.clamp(0.0, (w.min(h) as f32) / 2.0).round() as i64;
+    if r <= 0 || w == 0 || h == 0 {
+        return format!("m 0 0 l {w} 0 l {w} {h} l 0 {h}");
+    }
+    let c = (r as f64 * 0.5523).round() as i64;
+    // 顺时针一圈：上边 → 右上圆角 → 右边 → 右下圆角 → 下边 → 左下圆角 → 左边 → 左上圆角。
+    let mut path = String::new();
+    path.push_str(&format!("m {r} 0 l {} 0", w - r));
+    path.push_str(&format!(" b {} 0 {} {} {} {}", w - r + c, w, r - c, w, r));
+    path.push_str(&format!(" l {w} {}", h - r));
+    path.push_str(&format!(
+        " b {w} {} {} {} {} {}",
+        h - r + c,
+        w - r + c,
+        h,
+        w - r,
+        h
+    ));
+    path.push_str(&format!(" l {r} {h}"));
+    path.push_str(&format!(" b {} {h} 0 {} 0 {}", r - c, h - r + c, h - r));
+    path.push_str(&format!(" l 0 {r}"));
+    path.push_str(&format!(" b 0 {} {} 0 {r} 0", r - c, r - c));
+    path
+}
+
+/// 绘制事件的填充色标签：固定用背景色（不含透明度取反时最容易写错的
+/// 那一侧单独走 `ass_colour`，两条事件共用同一转换）。
+fn drawing_tags(x: f32, y: f32, style: &AssStyle) -> String {
+    // 注意：\p1 开绘制后，\p0 必须放在路径之后的第二个标签块里（见
+    // render_styled_ass），写回本块会当场关掉绘制、路径被当正文画出来。
+    format!(
+        "{{\\pos({:.0},{:.0})\\an7\\p1\\1c{}&\\alpha{}}}",
+        x,
+        y,
+        ass_colour(style.background.color),
+        ass_colour_alpha(style.background.color[3])
+    )
+}
+
+fn ass_colour_alpha(alpha: u8) -> String {
+    format!("&H{:02X}&", 255u16.saturating_sub(u16::from(alpha)))
+}
+
+/// 文字事件在背景盒下的定位标签：以盒内边距内角为原点，按对齐选锚点，
+/// 让 libass 把多行按水平对齐居中/靠边（锚点 8/5/2 是上中/正中/下中）。
+fn text_tags(box_x: f32, box_y: f32, box_w: f32, box_h: f32, style: &AssStyle) -> String {
+    let inner_x = box_x + style.background.padding_x;
+    let inner_y = box_y + style.background.padding_y;
+    let inner_w = (box_w - 2.0 * style.background.padding_x).max(0.0);
+    let inner_h = (box_h - 2.0 * style.background.padding_y).max(0.0);
+    let (anchor, px, py) = match (style.alignment.horizontal(), style.alignment.vertical()) {
+        (0, 0) => (7, inner_x, inner_y),
+        (1, 0) => (8, inner_x + inner_w / 2.0, inner_y),
+        (2, 0) => (9, inner_x + inner_w, inner_y),
+        (0, 1) => (4, inner_x, inner_y + inner_h / 2.0),
+        (1, 1) => (5, inner_x + inner_w / 2.0, inner_y + inner_h / 2.0),
+        (2, 1) => (6, inner_x + inner_w, inner_y + inner_h / 2.0),
+        (0, 2) => (1, inner_x, inner_y + inner_h),
+        (1, 2) => (2, inner_x + inner_w / 2.0, inner_y + inner_h),
+        _ => (3, inner_x + inner_w, inner_y + inner_h),
+    };
+    format!("{{\\pos({px:.0},{py:.0})\\an{anchor}}}")
+}
+
+/// 正文进 ASS 事件：换行 `\n` → `\N`，其余 `{`/`}` 转义掉（条目文字里出现
+/// 花括号会被 libass 当样式标签吃掉，得用全角或直接去掉——这里去掉，不改字义）。
+fn ass_body(text: &str) -> String {
+    ass_body_piece(text.trim())
+}
+
+/// 不做首尾裁剪的正文转义（卡拉OK逐段拼装时段间的空格不能被 trim 掉）。
+fn ass_body_piece(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\n' => out.push_str("\\N"),
+            '{' | '}' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// 带逐字时机的正文：开头临时指定双色（`\1c` 已唱黄、`\2c` 待唱白），
+/// 每段前写它自己的 `\k` 时长（厘秒）。
+///
+/// 写回必须与解析口径一一对应：`finished::ass_karaoke_segments` 把每个
+/// `\k` 标签的值记到它后面的那一段，所以这里的标签只能写该段自身时长。
+/// 从前把时长前移一段（首段 0、其后记前一段）会把最后一段的时长整段丢掉，
+/// 每保存再导入一轮便漂移一段、总时长持续缩水；现在逐段写回自身时长，
+/// 反复保存/导入的时间原样稳定。拼接文本与条目正文不一致时返回 `None`
+/// 让调用方退回纯文本，错位标签比没有更糟。
+fn karaoke_body(cue: &Cue, segments: &[KaraokeSegment]) -> Option<String> {
+    let joined: String = segments.iter().map(|seg| seg.text.as_str()).collect();
+    if joined.trim() != cue.text.trim() {
+        return None;
+    }
+    let mut out = format!(
+        "{{\\1c{}&\\2c{}&}}",
+        ass_colour(KARAOKE_SUNG),
+        ass_colour(WHITE)
+    );
+    for seg in segments {
+        out.push_str(&format!("{{\\k{}}}", seg.duration_ms / 10));
+        out.push_str(&ass_body_piece(&seg.text));
+    }
+    Some(out)
+}
+
+/// 样式的专有元数据注释行：`; OneAsrStyle: <紧凑 JSON>`，写进本应用 ASS
+/// 导出的 `[Script Info]` 段。ASS 里以 `;` 起头的行是注释，播放器忽略、
+/// 但随文件往返保留——重导入时由 [`parse_oneasr_style`] 读回完整样式参数
+/// （含背景盒等 `Style:` 行装不下的部分）。只写钳制后的值，字体已过安全门。
+/// JSON 构造只用基本类型，序列化不会失败；失败时宁可不写也不写坏标记。
+pub(crate) fn oneasr_style_comment(style: &AssStyle) -> String {
+    let style = style.clone().clamped();
+    let value = serde_json::json!({
+        "font_name": style.font_name,
+        "font_size": style.font_size,
+        "bold": style.bold,
+        "italic": style.italic,
+        "primary": style.primary,
+        "outline_color": style.outline_color,
+        "outline_width": style.outline_width,
+        "shadow": style.shadow,
+        "alignment": style.alignment.code(),
+        "margin_h": style.margin_h,
+        "margin_v": style.margin_v,
+        "background": {
+            "enabled": style.background.enabled,
+            "color": style.background.color,
+            "padding_x": style.background.padding_x,
+            "padding_y": style.background.padding_y,
+            "radius": style.background.radius,
+        },
+    });
+    match serde_json::to_string(&value) {
+        Ok(json) => format!("; OneAsrStyle: {json}\n"),
+        Err(_) => String::new(),
+    }
+}
+
+/// 成品条目 + 样式 → 完整 ASS 文档。空正文条目跳过（与 `finished` 导出同口径）。
+/// 时间格式与既有 ASS 共用 `ass::fmt_ass_time`。
+pub fn render_styled_ass(cues: &[Cue], style: &AssStyle) -> String {
+    render_styled_ass_with_karaoke(cues, style, &|_| None)
+}
+
+/// 同上，但条目若带逐字计时（`karaoke` 按条目现查，查不到按纯文本），
+/// 对白正文写回 `\k` 标签并在事件内临时指定已唱黄/待唱白双色（样式行的
+/// 主色保持不变，普通行不受影响）。
+/// 预览、保存、导出、压制共用这一份输出，保证所见即所得。
+pub fn render_styled_ass_with_karaoke(
+    cues: &[Cue],
+    style: &AssStyle,
+    karaoke: &dyn Fn(&Cue) -> Option<Arc<[KaraokeSegment]>>,
+) -> String {
+    let style = style.clone().clamped();
+    let mut out = String::new();
+    out.push_str("[Script Info]\n");
+    out.push_str("Title: OneAsr\n");
+    // 专有样式元数据（注释行，播放器忽略）：重导入时靠它恢复完整样式，
+    // 不从 Style 行反推（Style 行有背景清零描边等展示口径差异）。
+    out.push_str(&oneasr_style_comment(&style));
+    out.push_str("ScriptType: v4.00+\n");
+    out.push_str(&format!("PlayResX: {PLAY_RES_X}\n"));
+    out.push_str(&format!("PlayResY: {PLAY_RES_Y}\n"));
+    // 有背景盒时文字不许 libass 自动换行（盒子是按原样行量出来的，
+    // 自动换行会让字跑出盒）；纯描边时放开由 libass 断行。
+    let wrap = if style.background_visible() { 2 } else { 0 };
+    out.push_str(&format!("WrapStyle: {wrap}\n"));
+    out.push_str("ScaledBorderAndShadow: yes\n");
+    out.push_str("YCbCr Matrix: TV.709\n\n");
+    out.push_str("[V4+ Styles]\n");
+    out.push_str(
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, \
+         OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, \
+         ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, \
+         Alignment, MarginL, MarginR, MarginV, Encoding\n",
+    );
+    let (outline_w, shadow) = if style.background_visible() {
+        // 背景盒在，用户描边再叠一层只会糊字（盒子本身已经托底可读性）。
+        (0.0, 0.0)
+    } else {
+        (style.outline_width, style.shadow)
+    };
+    out.push_str(&format!(
+        "Style: Default,{},{},{},{},{},{},{},{},0,0,100,100,0,0,1,{},{},{},{},{},{},1\n",
+        style.font_name,
+        style.font_size.round() as i64,
+        ass_colour(style.primary),
+        ass_colour(style.primary),
+        ass_colour(style.outline_color),
+        ass_colour(style.background.color),
+        if style.bold { -1 } else { 0 },
+        if style.italic { -1 } else { 0 },
+        outline_w,
+        shadow,
+        style.alignment.code(),
+        style.margin_h.round() as i64,
+        style.margin_h.round() as i64,
+        style.margin_v.round() as i64,
+    ));
+    out.push_str("\n[Events]\n");
+    out.push_str(
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+    );
+    for cue in cues {
+        if cue.text.trim().is_empty() {
+            continue;
+        }
+        let start = crate::subtitle::ass::fmt_ass_time(cue.start_ms);
+        let end = crate::subtitle::ass::fmt_ass_time(cue.end_ms);
+        let body = karaoke(cue)
+            .filter(|segments| !segments.is_empty())
+            .and_then(|segments| karaoke_body(cue, &segments))
+            .unwrap_or_else(|| ass_body(&cue.text));
+        if style.background_visible() {
+            let (box_w, box_h) = measure_box(cue.text.trim(), &style);
+            let (box_x, box_y) = box_origin(box_w, box_h, &style);
+            let path = rounded_rect_path(box_w, box_h, style.background.radius);
+            out.push_str(&format!(
+                "Dialogue: 0,{start},{end},Default,,0,0,0,,{}{path}{{\\p0}}\n",
+                drawing_tags(box_x, box_y, &style)
+            ));
+            out.push_str(&format!(
+                "Dialogue: 1,{start},{end},Default,,0,0,0,,{}{body}\n",
+                text_tags(box_x, box_y, box_w, box_h, &style)
+            ));
+        } else {
+            out.push_str(&format!(
+                "Dialogue: 0,{start},{end},Default,,0,0,0,,{body}\n"
+            ));
+        }
+    }
+    out
+}
+
+/// 解析本模块生成的 `Style:` 行回参数（回读校验与「打开 ASS 恢复样式」共用
+/// 解析路径时，只认本模块的 Default 行；字段解不出就用默认顶上，不整份拒绝）。
+pub fn parse_styled_style_line(line: &str) -> Option<AssStyle> {
+    let rest = line.trim().strip_prefix("Style:")?;
+    let fields: Vec<&str> = rest.split(',').collect();
+    if fields.len() < 23 {
+        return None;
+    }
+    let text = |ix: usize| fields.get(ix).map(|s| s.trim().to_string());
+    let num = |ix: usize| text(ix).and_then(|s| s.parse::<f32>().ok());
+    let colour = |ix: usize| text(ix).and_then(|s| parse_ass_colour(&s)).unwrap_or(WHITE);
+    let mut style = AssStyle::default();
+    if let Some(font) = text(1).filter(|font| !font.is_empty()) {
+        style.font_name = font;
+    }
+    style.font_size = num(2).unwrap_or(style.font_size);
+    style.primary = colour(3);
+    style.outline_color = colour(5);
+    style.bold = text(7).as_deref() == Some("-1");
+    style.italic = text(8).as_deref() == Some("-1");
+    style.outline_width = num(16).unwrap_or(style.outline_width);
+    style.shadow = num(17).unwrap_or(style.shadow);
+    style.alignment = text(18)
+        .and_then(|s| s.parse::<i64>().ok())
+        .and_then(AssAlignment::from_code)
+        .unwrap_or(style.alignment);
+    style.margin_h = num(19).unwrap_or(style.margin_h);
+    style.margin_v = num(21).unwrap_or(style.margin_v);
+    Some(style.clamped())
+}
+
+/// 从本应用 ASS 导出的专有注释 `; OneAsrStyle: ...` 读回完整样式。
+///
+/// 没有这行标记（外部 ASS、旧文件、手工改坏的 JSON）返回 `None`——不从
+/// `Style:` 行猜测恢复（背景盒存在时描边/阴影在 Style 行被清零，反推会
+/// 得到错误样式），调用方应回默认样式。标记在场时逐字段容错：字段缺失或
+/// 类型不对就用默认值顶上，字体过 [`sanitized_font_name`] 安全门（不安全
+/// 字符/超长回默认字体），数值最后统一过 [`AssStyle::clamped`] 钳位（非
+/// 有限浮点不采纳）。只认第一条标记行，它坏了就返回 `None`，不扫后面的
+/// 行碰运气。
+fn rgba_from_json(value: &serde_json::Value) -> Option<Rgba8> {
+    let parts = value.as_array()?;
+    if parts.len() != 4 {
+        return None;
+    }
+    let mut rgba = [0u8; 4];
+    for (slot, part) in rgba.iter_mut().zip(parts) {
+        let channel = part.as_u64()?;
+        if channel > 255 {
+            return None;
+        }
+        *slot = channel as u8;
+    }
+    Some(rgba)
+}
+
+fn apply_background_json(
+    style: &mut AssStyle,
+    object: &serde_json::Map<String, serde_json::Value>,
+) {
+    let Some(background) = object.get("background").and_then(|value| value.as_object()) else {
+        return;
+    };
+    if let Some(enabled) = background
+        .get("enabled")
+        .and_then(serde_json::Value::as_bool)
+    {
+        style.background.enabled = enabled;
+    }
+    if let Some(color) = background.get("color").and_then(rgba_from_json) {
+        style.background.color = color;
+    }
+    let number = |key: &str| -> Option<f32> {
+        let number = background.get(key)?.as_f64()?;
+        number.is_finite().then_some(number as f32)
+    };
+    if let Some(padding_x) = number("padding_x") {
+        style.background.padding_x = padding_x;
+    }
+    if let Some(padding_y) = number("padding_y") {
+        style.background.padding_y = padding_y;
+    }
+    if let Some(radius) = number("radius") {
+        style.background.radius = radius;
+    }
+}
+
+pub fn parse_oneasr_style(text: &str) -> Option<AssStyle> {
+    let payload = text.lines().find_map(|line| {
+        let line = line.trim_start();
+        line.strip_prefix("; OneAsrStyle:")
+            .or_else(|| line.strip_prefix(";OneAsrStyle:"))
+    })?;
+    let value: serde_json::Value = serde_json::from_str(payload.trim()).ok()?;
+    let object = value.as_object()?;
+    let number = |key: &str| -> Option<f32> {
+        let number = object.get(key)?.as_f64()?;
+        number.is_finite().then_some(number as f32)
+    };
+    let flag = |key: &str| object.get(key).and_then(serde_json::Value::as_bool);
+    let mut style = AssStyle::default();
+    if let Some(font) = object
+        .get("font_name")
+        .and_then(serde_json::Value::as_str)
+        .and_then(sanitized_font_name)
+    {
+        style.font_name = font;
+    }
+    if let Some(font_size) = number("font_size") {
+        style.font_size = font_size;
+    }
+    if let Some(bold) = flag("bold") {
+        style.bold = bold;
+    }
+    if let Some(italic) = flag("italic") {
+        style.italic = italic;
+    }
+    if let Some(primary) = object.get("primary").and_then(rgba_from_json) {
+        style.primary = primary;
+    }
+    if let Some(outline) = object.get("outline_color").and_then(rgba_from_json) {
+        style.outline_color = outline;
+    }
+    if let Some(outline_width) = number("outline_width") {
+        style.outline_width = outline_width;
+    }
+    if let Some(shadow) = number("shadow") {
+        style.shadow = shadow;
+    }
+    if let Some(code) = object.get("alignment").and_then(serde_json::Value::as_i64)
+        && let Some(alignment) = AssAlignment::from_code(code)
+    {
+        style.alignment = alignment;
+    }
+    if let Some(margin_h) = number("margin_h") {
+        style.margin_h = margin_h;
+    }
+    if let Some(margin_v) = number("margin_v") {
+        style.margin_v = margin_v;
+    }
+    apply_background_json(&mut style, object);
+    Some(style.clamped())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cue(start_ms: u64, end_ms: u64, text: &str) -> Cue {
+        Cue {
+            index: 0,
+            start_ms,
+            end_ms,
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn styled_karaoke_output_sings_yellow_and_keeps_k_tags() {
+        use crate::subtitle::finished::KaraokeSegment;
+        use std::sync::Arc;
+
+        let style = AssStyle::default();
+        let cue = cue(0, 1_560, "Hello there now.");
+        let segments: Arc<[KaraokeSegment]> = Arc::from([
+            KaraokeSegment {
+                duration_ms: 470,
+                text: "Hello ".into(),
+            },
+            KaraokeSegment {
+                duration_ms: 170,
+                text: "there ".into(),
+            },
+            KaraokeSegment {
+                duration_ms: 920,
+                text: "now.".into(),
+            },
+        ]);
+        let ass = render_styled_ass_with_karaoke(std::slice::from_ref(&cue), &style, &|_| {
+            Some(segments.clone())
+        });
+        // 双色标签逐色以 & 闭合；每段 \k 写自身时长（470/170/920ms →
+        // 47/17/92cs），最后一段 92 不许丢——前移写法会把它整段吞掉。
+        assert!(
+            ass.contains("{\\1c&H0000FFFF&\\2c&H00FFFFFF&}{\\k47}Hello {\\k17}there {\\k92}now."),
+            "对白应保留闭合双色标签与逐段自身时长的卡拉OK标签: {ass}"
+        );
+        // 没有逐字计时时不写标签、不写双色，普通行不受卡拉OK配色影响。
+        let plain = render_styled_ass(&[cue], &style);
+        assert!(!plain.contains("\\k"), "普通行不该带卡拉OK标签: {plain}");
+        assert!(
+            !plain.contains("&H0000FFFF") && !plain.contains("\\1c"),
+            "普通行不该带卡拉OK黄色双色标签: {plain}"
+        );
+    }
+
+    #[test]
+    fn karaoke_durations_survive_repeated_save_and_reimport_without_drift() {
+        use crate::subtitle::finished::{KaraokeSegment, parse_ass_karaoke};
+        use std::sync::Arc;
+
+        let style = AssStyle::default();
+        let cue = cue(0, 1_560, "Hello there now.");
+        let segments: Arc<[KaraokeSegment]> = Arc::from([
+            KaraokeSegment {
+                duration_ms: 470,
+                text: "Hello ".into(),
+            },
+            KaraokeSegment {
+                duration_ms: 170,
+                text: "there ".into(),
+            },
+            KaraokeSegment {
+                duration_ms: 920,
+                text: "now.".into(),
+            },
+        ]);
+        // 反复「渲染保存 → 解析导入」三轮：旧的前移写法每轮把末段时长
+        // 推给前一段并丢掉新末段（920 → 170 → …），时间会持续漂移。
+        let mut current: Arc<[KaraokeSegment]> = segments;
+        for round in 1..=3 {
+            let ass = render_styled_ass_with_karaoke(std::slice::from_ref(&cue), &style, &|_| {
+                Some(current.clone())
+            });
+            let parsed = parse_ass_karaoke(&ass);
+            assert_eq!(parsed.len(), 1, "第 {round} 轮应解析出一条: {ass}");
+            assert_eq!(parsed[0].0.text, cue.text, "第 {round} 轮正文");
+            assert_eq!(
+                parsed[0].1,
+                current.as_ref(),
+                "第 {round} 轮逐字时长必须逐段原样回来，不许漂移: {ass}"
+            );
+            assert_eq!(
+                parsed[0].1.iter().map(|seg| seg.duration_ms).sum::<u64>(),
+                cue.end_ms - cue.start_ms,
+                "第 {round} 轮段时长之和应等于条目时长: {ass}"
+            );
+            current = Arc::from(parsed[0].1.clone().into_boxed_slice());
+        }
+    }
+
+    #[test]
+    fn oneasr_style_marker_round_trips_a_full_style_through_render() {
+        let style = AssStyle {
+            font_name: "Source Han Sans CN".into(),
+            font_size: 72.5,
+            bold: true,
+            primary: [0x11, 0x22, 0x33, 0x44],
+            outline_color: [0xAA, 0xBB, 0xCC, 0xDD],
+            outline_width: 4.5,
+            shadow: 2.5,
+            alignment: AssAlignment::TopRight,
+            margin_h: 123.0,
+            margin_v: 45.0,
+            background: AssBackground {
+                enabled: true,
+                color: [0x01, 0x02, 0x03, 0xB3],
+                padding_x: 31.0,
+                padding_y: 17.0,
+                radius: 9.0,
+            },
+            ..Default::default()
+        };
+        let ass = render_styled_ass(&[cue(0, 1_000, "字")], &style);
+        assert!(ass.contains("; OneAsrStyle: "), "导出应带专有标记: {ass}");
+        let back = parse_oneasr_style(&ass).expect("marker must parse");
+        assert_eq!(back, style.clone().clamped(), "样式往返应逐项一致");
+    }
+
+    #[test]
+    fn parse_oneasr_style_returns_none_without_marker_or_on_bad_json() {
+        // 外部 ASS（哪怕带完整 Style 行）没有标记就不猜测恢复。
+        let external = "[Script Info]\nTitle: Other\n\n[V4+ Styles]\nStyle: Default,Arial,72,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,4,2,9,10,10,20,1\n";
+        assert_eq!(parse_oneasr_style(external), None);
+        assert_eq!(parse_oneasr_style(""), None);
+        // 标记在但 JSON 坏掉：返回 None 而不是拿默认值冒充读到了标记。
+        assert_eq!(parse_oneasr_style("; OneAsrStyle: {坏了}\n"), None);
+        assert_eq!(parse_oneasr_style("; OneAsrStyle: [1,2,3]\n"), None);
+    }
+
+    #[test]
+    fn parse_oneasr_style_clamps_numbers_and_rejects_unsafe_font() {
+        let raw = "; OneAsrStyle: {\"font_name\":\"Bad,Font\\nDialogue: 0,x\",\"font_size\":9999,\"outline_width\":-50,\"alignment\":99,\"margin_h\":123456,\"primary\":[255,0,0],\"background\":{\"enabled\":true,\"padding_x\":999}}\n";
+        let style = parse_oneasr_style(raw).expect("marker parses");
+        assert_eq!(
+            style.font_name,
+            AssStyle::default().font_name,
+            "含逗号/换行的字体名不安全，应回落默认字体"
+        );
+        assert_eq!(style.font_size, FONT_SIZE_MAX, "超限字号钳到上限");
+        assert_eq!(style.outline_width, 0.0, "负描边钳到 0");
+        assert_eq!(style.margin_h, 400.0, "超大边距钳到上限");
+        assert_eq!(
+            style.alignment,
+            AssStyle::default().alignment,
+            "未知对齐代码不采纳，用默认"
+        );
+        assert_eq!(
+            style.primary,
+            AssStyle::default().primary,
+            "长度不对的颜色数组不采纳，用默认"
+        );
+        assert!(style.background.enabled, "背景开关独立字段仍读到");
+        assert_eq!(style.background.padding_x, PADDING_MAX);
+    }
+
+    #[test]
+    fn clamped_rejects_unsafe_font_and_nonfinite_numbers() {
+        let mut style = AssStyle {
+            font_name: "Evil,Font\nDialogue: 0,0,0,Default".into(),
+            font_size: f32::NAN,
+            outline_width: f32::INFINITY,
+            shadow: f32::NEG_INFINITY,
+            ..AssStyle::default()
+        };
+        style.background.radius = f32::NAN;
+        let clamped = style.clamped();
+        assert_eq!(clamped.font_name, AssStyle::default().font_name);
+        assert_eq!(clamped.font_size, 64.0, "NaN 字号回落默认值而非扩散");
+        assert_eq!(clamped.outline_width, 3.2, "+∞ 描边是非有限值，回落默认值");
+        assert_eq!(clamped.shadow, 1.0, "-∞ 阴影同样是非有限值，回落默认值");
+        assert_eq!(clamped.background.radius, 12.0, "NaN 半径回落默认值");
+        // 正常字体（空格/连字符/中文）不被误杀，且首尾空白修掉。
+        let ok = AssStyle {
+            font_name: "  Source Han Sans-Medium  ".into(),
+            ..AssStyle::default()
+        }
+        .clamped();
+        assert_eq!(ok.font_name, "Source Han Sans-Medium");
+    }
+
+    #[test]
+    fn styled_background_output_reimports_without_drawing_pollution() {
+        use crate::subtitle::finished::{parse_ass, parse_ass_karaoke};
+        let style = preset_by_id("box").expect("box preset");
+        let cues = vec![
+            cue(500, 2_500, "第一行\n第二行更长"),
+            cue(3_000, 4_000, "第二条"),
+        ];
+        let ass = render_styled_ass(&cues, &style);
+        assert!(ass.contains("\\p1"), "前提：确有圆角绘图行: {ass}");
+        let parsed = parse_ass(&ass);
+        assert_eq!(
+            parsed.len(),
+            cues.len(),
+            "绘图行不该变成正文、文字行不该被吞: {parsed:?}"
+        );
+        for (got, want) in parsed.iter().zip(&cues) {
+            assert_eq!(got.text, want.text);
+            assert_eq!((got.start_ms, got.end_ms), (want.start_ms, want.end_ms));
+        }
+        // 带卡拉OK的口径同样只剩文字行（本例无 \k，段列表应为空排序一致）。
+        let parsed_k = parse_ass_karaoke(&ass);
+        assert_eq!(parsed_k.len(), cues.len());
+        assert!(parsed_k.iter().all(|(_, segments)| segments.is_empty()));
+    }
+
+    #[test]
+    fn colour_round_trips_and_alpha_is_inverted() {
+        // alpha 0x80 半透明 → ASS 的 AA 应是 0x7F（255-128），BGR 顺序别写反。
+        assert_eq!(ass_colour([0x11, 0x22, 0x33, 0x80]), "&H7F332211");
+        assert_eq!(ass_colour(WHITE), "&H00FFFFFF");
+        assert_eq!(
+            parse_ass_colour("&H7F332211"),
+            Some([0x11, 0x22, 0x33, 0x80])
+        );
+        assert_eq!(parse_ass_colour("&H00FFFFFF"), Some(WHITE));
+        assert_eq!(parse_ass_colour("garbage"), None);
+        assert_eq!(parse_ass_colour(""), None);
+        // 断骨点：alpha 不取反时上面全错位——白色会写出 &HFFFFFFFF。
+        assert_ne!(ass_colour([0xFF, 0xFF, 0xFF, 0xFF]), "&HFFFFFFFF");
+    }
+
+    #[test]
+    fn style_clamps_every_knob_and_restores_empty_font() {
+        let mut style = AssStyle {
+            font_size: 900.0,
+            outline_width: -3.0,
+            shadow: 99.0,
+            font_name: "   ".into(),
+            ..AssStyle::default()
+        };
+        style.background.padding_x = 500.0;
+        style.background.padding_y = -1.0;
+        style.background.radius = 200.0;
+        let style = style.clamped();
+        assert_eq!(style.font_size, FONT_SIZE_MAX);
+        assert_eq!(style.outline_width, 0.0);
+        assert_eq!(style.shadow, SHADOW_MAX);
+        assert_eq!(style.background.padding_x, PADDING_MAX);
+        assert_eq!(style.background.padding_y, 0.0);
+        assert_eq!(style.background.radius, RADIUS_MAX);
+        assert!(!style.font_name.trim().is_empty(), "空字体名必须被默认顶上");
+    }
+
+    #[test]
+    fn default_font_is_a_real_system_font_per_os() {
+        assert_eq!(default_font_name("windows"), "Microsoft YaHei");
+        assert_eq!(default_font_name("macos"), "PingFang SC");
+        assert_eq!(default_font_name("linux"), "Noto Sans CJK SC");
+        assert_eq!(default_font_name("plan9"), "Noto Sans CJK SC");
+    }
+
+    #[test]
+    fn alignment_codes_match_ass_and_nine_grid_factors() {
+        for alignment in AssAlignment::ALL {
+            assert_eq!(
+                AssAlignment::from_code(alignment.code()),
+                Some(alignment),
+                "{alignment:?} 编号往返"
+            );
+        }
+        assert_eq!(AssAlignment::from_code(0), None);
+        assert_eq!(AssAlignment::from_code(10), None);
+        assert_eq!(AssAlignment::BottomCenter.code(), 2);
+        assert_eq!(AssAlignment::TopLeft.horizontal(), 0);
+        assert_eq!(AssAlignment::TopLeft.vertical(), 0);
+        assert_eq!(AssAlignment::Center.horizontal(), 1);
+        assert_eq!(AssAlignment::Center.vertical(), 1);
+        assert_eq!(AssAlignment::BottomRight.horizontal(), 2);
+        assert_eq!(AssAlignment::BottomRight.vertical(), 2);
+    }
+
+    #[test]
+    fn text_measurement_cjk_is_wider_than_latin_and_multiline_grows() {
+        let cjk = measure_text_width("你好世界", 64.0);
+        let latin = measure_text_width("abcd", 64.0);
+        assert!(cjk > latin, "四汉字（{cjk}）应宽于四拉丁字母（{latin}）");
+
+        let (w1, h1) = measure_text_block("一行字", 64.0);
+        let (w2, h2) = measure_text_block("一行字\n第二行更长一些", 64.0);
+        assert!(w2 > w1, "多行取最宽一行：{w1} -> {w2}");
+        assert!(h2 > h1, "两行高过一行：{h1} -> {h2}");
+        assert!((h2 - 2.0 * line_height(64.0)).abs() < 0.01);
+        assert_eq!(
+            measure_text_block("", 64.0).1,
+            line_height(64.0),
+            "空文本按一行"
+        );
+        // 空格比窄字符宽、宽字母 m 比普通字母宽（估算规则本身的回归守卫）。
+        assert!(measure_text_width("m", 10.0) > measure_text_width("i", 10.0));
+        assert!(measure_text_width(" ", 10.0) > measure_text_width(".", 10.0));
+    }
+
+    #[test]
+    fn rounded_rect_path_clamps_radius_and_stays_in_box() {
+        let path = rounded_rect_path(200.0, 80.0, 12.0);
+        assert!(path.starts_with("m 12 0"), "{path}");
+        assert!(path.contains("l 188 0"), "上边到 w-r：{path}");
+        assert!(path.contains("l 200 68"), "右边到 h-r：{path}");
+        // 半径超上限钳到半高（40），路径不再自交出界。
+        let capped = rounded_rect_path(200.0, 80.0, 999.0);
+        assert!(capped.starts_with("m 40 0"), "半径钳到半高：{capped}");
+        // 零半径退化成直角矩形，四角齐全。
+        let square = rounded_rect_path(100.0, 50.0, 0.0);
+        assert_eq!(square, "m 0 0 l 100 0 l 100 50 l 0 50");
+    }
+
+    #[test]
+    fn styled_ass_without_background_is_a_plain_outline_document() {
+        let style = AssStyle::default();
+        let ass = render_styled_ass(&[cue(0, 1_000, "你好\n世界")], &style);
+        assert!(ass.contains("PlayResX: 1920"), "{ass}");
+        let expect_style = format!("Style: Default,{},64,", style.font_name);
+        assert!(ass.contains(&expect_style), "字体字号进 Style 行：{ass}");
+        assert!(ass.contains("&H00FFFFFF"), "白色主色不取反出错：{ass}");
+        assert!(ass.contains("\\N"), "多行保留成 \\N：{ass}");
+        assert!(!ass.contains("\\p1"), "无背景不发绘制事件：{ass}");
+        assert!(
+            !ass.contains("\\pos"),
+            "无背景不强定位，交给 libass 按 Style 对齐：{ass}"
+        );
+        assert_eq!(ass.matches("Dialogue:").count(), 1);
+    }
+
+    #[test]
+    fn styled_ass_with_background_draws_rounded_box_behind_text() {
+        let mut style = AssStyle::default();
+        style.background.enabled = true;
+        style.background.color = [0x00, 0x00, 0x00, 0xB3];
+        style.background.radius = 14.0;
+        let ass = render_styled_ass(&[cue(500, 2_500, "第一行\n第二行更长")], &style);
+        assert_eq!(
+            ass.matches("Dialogue:").count(),
+            2,
+            "背景+文字各一条：{ass}"
+        );
+        assert!(ass.contains("\\p1"), "发绘制事件：{ass}");
+        // \p0 必须在路径之后：写回 \p1 同一块会关掉绘制，路径被当正文画出、盒子消失（2026-12-12 像素验抓到的真 bug，测试按 contains 蒙混放过了）。
+        let p1 = ass.find("\\p1").expect("p1");
+        let path_at = ass.find("m 14 0").expect("path");
+        let p0 = ass.find("\\p0").expect("p0");
+        assert!(
+            p1 < path_at && path_at < p0,
+            "p1 < 路径 < p0 顺序不能乱：{ass}"
+        );
+        assert!(
+            ass.contains("\\1c&H4C000000"),
+            "背景色 alpha 取反（255-179=76=0x4C）：{ass}"
+        );
+        assert!(ass.contains("m 14 0"), "圆角半径进路径：{ass}");
+        assert!(
+            ass.contains("WrapStyle: 2"),
+            "有盒时禁自动换行防跑框：{ass}"
+        );
+        // 文字事件的描边被清零（盒子托底，不叠描边糊字）。
+        assert!(
+            ass.contains(",1,0,0,2,"),
+            "BorderStyle=1, Outline=0, Shadow=0, Alignment=2：{ass}"
+        );
+        // 两行文字的盒子高 = 2 行高 + 内边距*2 + 安全量：路径最高点应到这个高度。
+        let (_, box_h) = measure_box("第一行\n第二行更长", &style);
+        let path = rounded_rect_path(box_w_of(&style), box_h, 14.0);
+        assert!(
+            path.contains(&format!("l 14 {}", box_h.round() as i64)),
+            "下边应到盒高：{path}"
+        );
+    }
+
+    fn box_w_of(style: &AssStyle) -> f32 {
+        measure_box("第一行\n第二行更长", style).0
+    }
+
+    #[test]
+    fn styled_ass_skips_empty_cues_and_strips_braces() {
+        let style = AssStyle::default();
+        let ass = render_styled_ass(&[cue(0, 1_000, "  "), cue(1_000, 2_000, "a{b}c")], &style);
+        assert_eq!(ass.matches("Dialogue:").count(), 1, "空条目不落盘：{ass}");
+        assert!(ass.contains("abc"), "花括号剥掉不改字义：{ass}");
+        assert!(
+            !ass.contains("a{b}"),
+            "正文里的 {{ 不许漏进事件（会被当标签）：{ass}"
+        );
+    }
+
+    #[test]
+    fn transparent_background_is_treated_as_no_background() {
+        let mut style = preset_box();
+        style.background.color[3] = 0;
+        assert!(!style.background_visible());
+        let ass = render_styled_ass(&[cue(0, 1_000, "字")], &style);
+        assert!(!ass.contains("\\p1"), "全透明盒不发绘制事件：{ass}");
+    }
+
+    #[test]
+    fn presets_are_clamped_unique_and_cover_the_documented_set() {
+        let mut ids = std::collections::HashSet::new();
+        for preset in PRESETS {
+            assert!(ids.insert(preset.id), "重复预设 id: {}", preset.id);
+            let style = (preset.style)().clamped();
+            assert_eq!(
+                style,
+                (preset.style)().clamped(),
+                "{} 应已在合法域内",
+                preset.id
+            );
+            assert!(style.font_size >= FONT_SIZE_MIN && style.font_size <= FONT_SIZE_MAX);
+        }
+        assert_eq!(PRESETS.len(), 5);
+        assert!(preset_by_id("box").is_some());
+        assert!(preset_by_id("nope").is_none());
+        let plain = preset_by_id("classic").unwrap();
+        assert!(!plain.background.enabled, "经典预设无背景盒");
+        assert!(preset_by_id("box").unwrap().background.enabled);
+        assert_eq!(
+            preset_by_id("top").unwrap().alignment,
+            AssAlignment::TopCenter
+        );
+    }
+
+    #[test]
+    fn generated_style_line_parses_back_to_the_same_style() {
+        let style = AssStyle {
+            font_name: "Noto Sans CJK SC".into(),
+            font_size: 80.0,
+            bold: true,
+            italic: true,
+            primary: [0xFF, 0xD9, 0x4D, 0xFF],
+            outline_width: 4.5,
+            shadow: 2.0,
+            margin_h: 100.0,
+            margin_v: 70.0,
+            ..AssStyle::default()
+        };
+        let ass = render_styled_ass(&[cue(0, 1_000, "字")], &style);
+        let line = ass
+            .lines()
+            .find(|l| l.starts_with("Style: Default,"))
+            .expect("style line");
+        let back = parse_styled_style_line(line).expect("parse back");
+        assert_eq!(back.font_name, style.font_name);
+        assert_eq!(back.font_size, 80.0);
+        assert!(back.bold && back.italic);
+        assert_eq!(back.primary, style.primary);
+        assert_eq!(back.outline_width, 4.5);
+        assert_eq!(back.shadow, 2.0);
+        assert_eq!(back.margin_h, 100.0);
+        assert_eq!(back.margin_v, 70.0);
+        assert_eq!(parse_styled_style_line("Dialogue: 0,x"), None);
+        assert_eq!(parse_styled_style_line("Style: TooShort,Arial"), None);
+    }
+
+    #[test]
+    fn box_origin_honours_alignment_and_margins() {
+        let mut style = AssStyle::default();
+        style.background.enabled = true;
+        // 下中：水平居中、盒底贴 margin_v。
+        let (x, y) = box_origin(400.0, 100.0, &style);
+        assert_eq!(x, (PLAY_RES_X as f32 - 400.0) / 2.0);
+        assert_eq!(y, PLAY_RES_Y as f32 - style.margin_v - 100.0);
+        // 右上：右边贴 margin_h、上边贴 margin_v。
+        style.alignment = AssAlignment::TopRight;
+        let (x, y) = box_origin(400.0, 100.0, &style);
+        assert_eq!(x, PLAY_RES_X as f32 - style.margin_h - 400.0);
+        assert_eq!(y, style.margin_v);
+        // 左中：左边贴 margin_h、垂直居中。
+        style.alignment = AssAlignment::MiddleLeft;
+        let (x, y) = box_origin(400.0, 100.0, &style);
+        assert_eq!(x, style.margin_h);
+        assert_eq!(y, (PLAY_RES_Y as f32 - 100.0) / 2.0);
+        // 超宽盒子钳进画布，不许出界。
+        let (x, _) = box_origin(5000.0, 100.0, &style);
+        assert_eq!(x, 0.0);
+    }
+}

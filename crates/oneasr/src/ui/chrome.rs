@@ -21,7 +21,8 @@ type EngineMenuHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 fn screen_icon(screen: Screen) -> IconName {
     match screen {
         Screen::Queue => IconName::ListChecks,
-        Screen::Transcript => IconName::Captions,
+        Screen::Transcript => IconName::FileText,
+        Screen::SubtitleEdit => IconName::Captions,
         Screen::Hotwords => IconName::Languages,
         Screen::Stats => IconName::ChartColumn,
         Screen::History => IconName::FolderClock,
@@ -35,39 +36,96 @@ use crate::ui::Screen;
 
 pub const APP_VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
-pub fn titlebar(cx: &App) -> impl IntoElement {
-    let ink = ink(cx);
-    TitleBar::new().child(product_mark(&ink))
+/// 左栏当前的实际收起态：手动覆盖优先，没点过切换按钮时跟随窄窗。
+fn sidebar_collapsed_now(app: &OneAsrApp, window: &Window) -> bool {
+    let window_compact = matches!(
+        layout::Width::from_px(f32::from(window.viewport_size().width)),
+        layout::Width::Compact
+    );
+    app.sidebar_collapsed.unwrap_or(window_compact)
 }
 
-fn product_mark(ink: &Ink) -> Div {
-    const H: f32 = 18.0;
-    const K: f32 = H / 164.0;
-    const W: f32 = 174.0 * K;
+pub fn titlebar(
+    app: &OneAsrApp,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+    show_toggle: bool,
+) -> impl IntoElement {
+    let ink = ink(cx);
+    let toggle = show_toggle.then(|| {
+        // hover 交叉淡化与按压回弹都走官方 spring 采样：打断时从当前值续算，
+        // 静止不请求帧，reduce-motion 由 spring 内部接管（直接落到目标）。
+        let hover_t = spring(
+            "sidebar-toggle-hover",
+            if app.sidebar_toggle_hovered {
+                1.0_f32
+            } else {
+                0.0
+            },
+            motion::spring_snappy(),
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+        let press_t = spring(
+            "sidebar-toggle-press",
+            if app.sidebar_toggle_pressed {
+                1.0_f32
+            } else {
+                0.0
+            },
+            motion::spring_snappy(),
+            window,
+            cx,
+        );
+        sidebar_toggle(
+            sidebar_collapsed_now(app, window),
+            &ink,
+            &app.sidebar_focus,
+            app.sidebar_toggle_hovered,
+            hover_t,
+            press_t,
+            cx,
+        )
+        .into_any_element()
+    });
+    TitleBar::new().child(product_mark(&ink, toggle))
+}
+
+/// OneAsr 图形本体：静态标题栏与 Logo 开关共用同一份几何。
+/// scale 只缩放整体尺寸（按压回弹用）；本版本 GPUI 无 element scale API，
+/// 按像素重算一次是最稳的做法。
+fn logo_glyph(ink: &Ink, scale: f32) -> Div {
+    const H0: f32 = 18.0;
+    let h = H0 * scale;
+    let k = h / 164.0;
+    let w = 174.0 * k;
     let part = |x0: f32, y0: f32, x1: f32, y1: f32, r: f32| {
         div()
             .absolute()
-            .left(px((x0 - 38.0) * K))
-            .top(px((y0 - 40.0) * K))
-            .w(px((x1 - x0) * K))
-            .h(px((y1 - y0) * K))
-            .rounded(px(r * K))
+            .left(px((x0 - 38.0) * k))
+            .top(px((y0 - 40.0) * k))
+            .w(px((x1 - x0) * k))
+            .h(px((y1 - y0) * k))
+            .rounded(px(r * k))
             .bg(ink.fg)
     };
 
     div()
+        .relative()
+        .w(px(w))
+        .h(px(h))
+        .child(part(82.0, 40.0, 128.0, 204.0, 8.0))
+        .child(part(38.0, 40.0, 128.0, 80.0, 14.0))
+        .child(part(38.0, 176.0, 212.0, 204.0, 14.0))
+}
+
+fn product_mark(ink: &Ink, toggle: Option<AnyElement>) -> Div {
+    div()
         .flex()
         .items_center()
         .gap(px(space::S2))
-        .child(
-            div()
-                .relative()
-                .w(px(W))
-                .h(px(H))
-                .child(part(82.0, 40.0, 128.0, 204.0, 8.0))
-                .child(part(38.0, 40.0, 128.0, 80.0, 14.0))
-                .child(part(38.0, 176.0, 212.0, 204.0, 14.0)),
-        )
+        .child(toggle.unwrap_or_else(|| logo_glyph(ink, 1.0).into_any_element()))
         .child(
             div()
                 .text_size(px(fs::BODY))
@@ -77,6 +135,8 @@ fn product_mark(ink: &Ink) -> Div {
         )
         .child(
             div()
+                .id("app-version")
+                .test_support()
                 .pl(px(space::S1))
                 .text_size(px(fs::META))
                 .text_color(ink.faint)
@@ -90,40 +150,71 @@ pub fn sidebar(
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
     let ink = ink(cx);
-    let compact = matches!(
+    let window_compact = matches!(
         layout::Width::from_px(f32::from(window.viewport_size().width)),
         layout::Width::Compact
     );
-    const TOP: &[Screen] = &[
-        Screen::Queue,
-        Screen::Transcript,
-        Screen::Hotwords,
-        Screen::Stats,
-        Screen::History,
-    ];
+    let collapsed = sidebar_collapsed_now(app, window);
+    const MAIN: &[Screen] = &[Screen::Queue, Screen::Transcript, Screen::SubtitleEdit];
+    const SECONDARY: &[Screen] = &[Screen::Hotwords, Screen::Stats, Screen::History];
     const BOTTOM: &[Screen] = &[Screen::Models, Screen::Settings, Screen::Guide];
-    let top_active = TOP.iter().position(|s| *s == app.screen);
+    let main_active = MAIN.iter().position(|s| *s == app.screen);
+    let secondary_active = SECONDARY.iter().position(|s| *s == app.screen);
     let bottom_active = BOTTOM.iter().position(|s| *s == app.screen);
-    let top_col = nav_group("top", TOP, top_active, compact, app, window, cx)
+    let main_col = nav_group("top", MAIN, main_active, collapsed, app, window, cx)
         .px(px(space::S2))
         .pt(px(space::S3));
-    let bottom_col = nav_group("bottom", BOTTOM, bottom_active, compact, app, window, cx)
+    let secondary_col = nav_group(
+        "middle",
+        SECONDARY,
+        secondary_active,
+        collapsed,
+        app,
+        window,
+        cx,
+    )
+    .px(px(space::S2))
+    .pt(px(space::S2))
+    .mt(px(space::S2))
+    .border_t_1()
+    .border_color(ink.border);
+    let bottom_col = nav_group("bottom", BOTTOM, bottom_active, collapsed, app, window, cx)
         .px(px(space::S2))
         .pt(px(space::S3))
         .mt(px(space::S2))
         .border_t_1()
         .border_color(ink.border);
 
-    let labels: Vec<&str> = TOP
+    let labels: Vec<&str> = MAIN
         .iter()
+        .chain(SECONDARY.iter())
         .chain(BOTTOM.iter())
         .map(|s| s.nav_label())
         .collect();
-    let sidebar_w = if compact {
-        size::SIDEBAR_COMPACT
+    let expanded_w = size::sidebar_width(&labels);
+    // 手动切换的宽度走 spring 短过渡（进度常量采样，静止时官方实现不请求帧）；
+    // 窗宽自动收起/语言切换保持即时换宽，免得拖窗口时整栏追尾。
+    // 过冲夹在 [0,1] 内，宽度不会冲出展开宽或收起宽之外。
+    let manual = spring(
+        "sidebar-width",
+        if app.sidebar_collapsed.unwrap_or(false) {
+            1.0_f32
+        } else {
+            0.0_f32
+        },
+        motion::spring_snappy(),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+    let progress = if app.sidebar_collapsed.is_some() {
+        manual
+    } else if window_compact {
+        1.0
     } else {
-        size::sidebar_width(&labels)
+        0.0
     };
+    let sidebar_w = expanded_w + (size::SIDEBAR_COMPACT - expanded_w) * progress;
     div()
         .id("sidebar")
         .test_support()
@@ -136,10 +227,151 @@ pub fn sidebar(
         .border_r_1()
         .border_color(ink.border)
         .pt(px(space::S3))
-        .child(top_col)
+        .child(main_col)
+        .child(secondary_col)
         .child(div().flex_1())
         .child(bottom_col)
         .child(div().h(px(space::S3)))
+}
+
+/// 标题栏最左的 OneAsr 图形本身就是左栏开关（热区 28px）：常态是原图形、无底无框；
+/// 悬停时与 PanelLeftClose/Open 图标交叉淡化并加一层 hover 底色，按住时图形缩到约 90%
+/// 松开回弹（hover_t/press_t 由 titlebar 的 spring 采样驱动，reduce-motion 时直接落位）。
+/// 它坐在 TitleBar 的拖动区里：聚焦元素按下时 GPUI 先 prevent_default，
+/// TitleBar 的 on_mouse_down 见状不记 should_move，点击不会被拖动吞掉；
+/// 双击再显式 stop_propagation，免得被标题栏当成双击最大化。
+fn sidebar_toggle(
+    collapsed: bool,
+    ink: &Ink,
+    focus: &FocusHandle,
+    hovered: bool,
+    hover_t: f32,
+    press_t: f32,
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
+    let label = if collapsed {
+        t(L::SIDEBAR_EXPAND)
+    } else {
+        t(L::SIDEBAR_COLLAPSE)
+    };
+    let icon = if collapsed {
+        IconName::PanelLeftOpen
+    } else {
+        IconName::PanelLeftClose
+    };
+    let tooltip_label = label;
+    // 按压回弹：松开时 spring 冲过 0 的部分让 scale 略大于 1（回弹感），两端夹住防跑偏。
+    let scale = (1.0 - 0.1 * press_t).clamp(0.88, 1.02);
+    use gpui_kit::base::InteractiveElementExt as _;
+    div()
+        .id("sidebar-toggle")
+        .on_double_click(|_, _, cx| cx.stop_propagation())
+        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            let changed = this.sidebar_toggle_hovered != *hovered
+                || (!*hovered && this.sidebar_toggle_pressed);
+            if changed {
+                this.sidebar_toggle_hovered = *hovered;
+                if !*hovered {
+                    this.sidebar_toggle_pressed = false;
+                }
+                cx.notify();
+            }
+        }))
+        .test_support()
+        .track_focus(focus)
+        .size(px(28.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(radius::CONTROL))
+        .when(hovered, |this| this.bg(ink.hover))
+        .text_color(ink.muted)
+        .role(Role::Button)
+        .aria_label(label)
+        .accessibility_id("sidebar-toggle")
+        .tab_index(0)
+        .focus_visible(|style| style.bg(ink.accent_soft))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                if !this.sidebar_toggle_pressed {
+                    this.sidebar_toggle_pressed = true;
+                    cx.notify();
+                }
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                if this.sidebar_toggle_pressed {
+                    this.sidebar_toggle_pressed = false;
+                    cx.notify();
+                }
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                if this.sidebar_toggle_pressed {
+                    this.sidebar_toggle_pressed = false;
+                    cx.notify();
+                }
+            }),
+        )
+        // 键盘激活走 GPUI 原生路径：聚焦元素在 Enter/Space 松开时合成 ClickEvent，
+        // 再在 key_down 里 toggle 会叠成两次（净零）。故这里只挂 on_click。
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.toggle_sidebar(collapsed, cx);
+        }))
+        .child(
+            div()
+                .relative()
+                .size(px(28.0))
+                .child(
+                    div()
+                        .id("sidebar-toggle-glyph")
+                        .test_support()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(1.0 - hover_t)
+                        .child(
+                            div()
+                                .id("sidebar-toggle-glyph-box")
+                                .test_support()
+                                .relative()
+                                .child(logo_glyph(ink, scale)),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("sidebar-toggle-icon")
+                        .test_support()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(hover_t)
+                        .child(
+                            Icon::new(icon)
+                                .with_size(CompSize::Size(px(16.0 * scale)))
+                                .text_color(ink.muted),
+                        ),
+                ),
+        )
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tooltip_label).build(window, cx)
+        })
 }
 
 type NavRow = (f32, f32);
@@ -337,6 +569,8 @@ fn nav_item(
                         format!("nav-{}-label", screen.nav_id()).into(),
                     ))
                     .test_support()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .child(screen.nav_label()),
             )
         })

@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{HistoryView, OneAsrApp};
-use crate::design::tokens::{fs, radius, size, space};
+use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::history::HistoryEntry;
 use crate::i18n::{self, L, t};
@@ -111,6 +111,10 @@ pub(crate) fn render_view(
             )
     });
 
+    // 内缩缝与页眉标题同一条响应式 gutter：搜索框左缘、日期标题与行首复选框
+    // 落在同一竖线上；工具条底色与底边框仍铺满整行，列表通宽不套卡片。
+    let gutter = layout::Width::from_px(f32::from(window.viewport_size().width)).gutter();
+
     let empty = entries.is_empty();
     let body: AnyElement = if empty {
         if state.search_active() {
@@ -119,10 +123,11 @@ pub(crate) fn render_view(
             empty_body(&ink, cx)
         }
     } else {
-        history_list(view, entries, cx)
+        history_list(view, entries, gutter, cx)
     };
 
     // 计数紧跟在搜索框右边（筛选时能立刻看到条数）；以前 justify_between 把它推到最右端，宽窗口下孤零零挂在边缘还会被裁掉。
+    // 工具条本身通宽铺满（底色与 1px 底边框满行），只有内容按 gutter 内缩与标题对齐。
     let mut toolbar = div()
         .id("history-toolbar")
         .test_support()
@@ -130,7 +135,13 @@ pub(crate) fn render_view(
         .flex()
         .items_center()
         .gap(px(space::S3))
-        .flex_shrink_0();
+        .flex_shrink_0()
+        .px(px(gutter))
+        .pt(px(space::S4))
+        .pb(px(space::S3))
+        .bg(ink.bg)
+        .border_b_1()
+        .border_color(ink.border);
     if let Some(search) = search {
         toolbar = toolbar.child(search);
     }
@@ -152,36 +163,13 @@ pub(crate) fn render_view(
     );
     toolbar = toolbar.child(div().flex_1());
 
-    let body = if empty {
-        body
-    } else {
-        div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .flex()
-            .flex_col()
-            .border_1()
-            .border_color(ink.border)
-            .rounded(px(radius::CARD))
-            .bg(ink.surface)
-            .child(body)
-            .into_any_element()
-    };
-
-    // 与其它页面同一条边距规则：根容器吃 gutter 横向内边距，工具条与列表卡片
-    // 离窗口边缘一个 gutter（之前整页贴边，计数被顶到最右边裁掉）。
-    let gutter =
-        crate::design::tokens::layout::Width::from_px(f32::from(window.viewport_size().width))
-            .gutter();
+    // 列表通宽不套卡片，直接与工具条的分隔线相接（列表自带 surface 底）；
+    // 内容只按 gutter 内缩与标题对齐。空态在页面底上居中，不套卡片。
     div()
         .size_full()
         .min_h_0()
-        .px(px(gutter))
-        .pb(px(gutter))
         .flex()
         .flex_col()
-        .gap(px(space::S4))
         .child(toolbar)
         .child(body)
         .into_any_element()
@@ -192,7 +180,8 @@ enum Line {
     Day {
         label: String,
         meta: String,
-        first: bool,
+        /// 非首组：与上一组之间画一条 1px 分隔线（首组由工具条的底线分隔）。
+        separated: bool,
     },
     Entry(Box<HistoryEntry>),
 }
@@ -209,7 +198,7 @@ fn build_lines(entries: &[&HistoryEntry]) -> Vec<Line> {
         lines.push(Line::Day {
             label: crate::i18n::history_day_label(&day),
             meta: crate::i18n::history_day_count(group.len()),
-            first: ix > 0,
+            separated: ix > 0,
         });
         for entry in group {
             lines.push(Line::Entry(Box::new(entry.clone())));
@@ -221,6 +210,7 @@ fn build_lines(entries: &[&HistoryEntry]) -> Vec<Line> {
 fn history_list(
     view: &HistoryView,
     entries: Vec<&HistoryEntry>,
+    gutter: f32,
     cx: &mut Context<HistoryView>,
 ) -> AnyElement {
     let lines: Rc<Vec<Line>> = Rc::new(build_lines(&entries));
@@ -245,6 +235,7 @@ fn history_list(
         .w_full()
         .flex()
         .flex_col()
+        .bg(ink(cx).surface)
         .child(
             v_virtual_list(
                 cx.entity(),
@@ -256,10 +247,13 @@ fn history_list(
                     for ix in range {
                         if let Some(line) = for_rows.get(ix) {
                             rows.push(match line {
-                                Line::Day { label, meta, first } => {
-                                    day_header(label, meta, *first, &ink, cx).into_any_element()
-                                }
-                                Line::Entry(entry) => history_row(view, entry, &ink, cx),
+                                Line::Day {
+                                    label,
+                                    meta,
+                                    separated,
+                                } => day_header(label, meta, *separated, gutter, &ink, cx)
+                                    .into_any_element(),
+                                Line::Entry(entry) => history_row(view, entry, gutter, &ink, cx),
                             });
                         }
                     }
@@ -275,25 +269,27 @@ fn history_list(
 fn day_header(
     label: &str,
     meta: &str,
-    first: bool,
+    separated: bool,
+    gutter: f32,
     ink: &Ink,
     cx: &mut Context<HistoryView>,
 ) -> Div {
     div()
         .w_full()
         .h(px(DAY_LINE_H))
-        .pl(px(space::S3))
+        // 左缘与工具条搜索框、行内复选框共用同一条 gutter 内缩缝；日期组之间一条满宽 1px 线。
+        .pl(px(gutter))
         .pr(px(size::SCROLLBAR_GUTTER + space::S1))
         .flex()
         .items_center()
         .justify_between()
         .gap(px(space::S3))
+        .when(separated, |this| this.border_t_1().border_color(ink.border))
         // 菜单开着时点日头等于点在菜单外：收起目标行高亮（菜单本身由其屏障层处理关闭）。
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _: &MouseDownEvent, _, cx| this.clear_menu_target(cx)),
         )
-        .when(first, |this| this.pt(px(space::S3)))
         .child(
             div()
                 .text_size(px(fs::BODY))
@@ -309,9 +305,30 @@ fn day_header(
         )
 }
 
+/// 行底色的优先级：右键菜单打开期间目标行最优先（hover 路径被菜单屏障截走，
+/// 它只能靠常驻底色指方向），其次是已勾选（accent_soft 常驻），其余只有 hover 轻反馈。
+/// 三种状态都只改底色，不碰边框宽度与内边距，布局不会跳。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowTone {
+    MenuTarget,
+    Checked,
+    Idle,
+}
+
+fn row_tone(checked: bool, menu_active: bool) -> RowTone {
+    if menu_active {
+        RowTone::MenuTarget
+    } else if checked {
+        RowTone::Checked
+    } else {
+        RowTone::Idle
+    }
+}
+
 fn history_row(
     view: &HistoryView,
     entry: &HistoryEntry,
+    gutter: f32,
     ink: &Ink,
     cx: &mut Context<HistoryView>,
 ) -> AnyElement {
@@ -386,13 +403,25 @@ fn history_row(
         .flex()
         .items_center()
         .gap(px(space::S3))
-        .pl(px(space::S3))
+        // 左缘与工具条搜索框、日期头共用同一条 gutter 内缩缝，复选框与日期标题同线。
+        .pl(px(gutter))
         .pr(px(size::SCROLLBAR_GUTTER + space::S1))
         .py(px(space::S3))
         .rounded(px(radius::CONTROL))
-        // 菜单打开时 hover 路径被屏障层截走，目标行靠常驻底色保持「正被指着」。
-        .when(menu_active, |this| this.bg(ink.raised))
-        .hover(|style| style.bg(ink.raised))
+        // 底色优先级见 row_tone：菜单目标行 raised、已勾选行 accent_soft；
+        // 只有闲置行吃 hover 轻反馈，已勾选行 hover 时不被 raised 盖掉。
+        .when(
+            matches!(row_tone(checked, menu_active), RowTone::MenuTarget),
+            |this| this.bg(ink.raised),
+        )
+        .when(
+            matches!(row_tone(checked, menu_active), RowTone::Checked),
+            |this| this.bg(ink.accent_soft),
+        )
+        .when(
+            matches!(row_tone(checked, menu_active), RowTone::Idle),
+            |this| this.hover(|style| style.bg(ink.raised)),
+        )
         .on_mouse_down(
             MouseButton::Right,
             cx.listener({
@@ -680,8 +709,22 @@ pub(crate) fn export_popover(
         })
 }
 
+/// 空态不套大卡片：图标、标题、一行必要提示与主操作在页面底上居中即可。
+fn centered_empty(content: Div) -> AnyElement {
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(px(space::S4))
+        .child(content)
+        .into_any_element()
+}
+
 fn empty_body(ink: &crate::design::Ink, cx: &mut Context<HistoryView>) -> AnyElement {
-    crate::ui::empty_state(
+    centered_empty(crate::ui::empty_content(
         ink,
         "history-empty-title",
         IconName::FolderClock,
@@ -694,12 +737,11 @@ fn empty_body(ink: &crate::design::Ink, cx: &mut Context<HistoryView>) -> AnyEle
                 this.on_go_queue(cx);
             }))
             .into_any_element(),
-    )
-    .into_any_element()
+    ))
 }
 
 fn no_match_body(ink: &crate::design::Ink, cx: &mut Context<HistoryView>) -> AnyElement {
-    crate::ui::empty_state(
+    centered_empty(crate::ui::empty_content(
         ink,
         "history-no-match-title",
         IconName::Search,
@@ -712,8 +754,7 @@ fn no_match_body(ink: &crate::design::Ink, cx: &mut Context<HistoryView>) -> Any
                 this.on_clear_search(window, cx);
             }))
             .into_any_element(),
-    )
-    .into_any_element()
+    ))
 }
 
 fn short_stamp(stamp: &str) -> String {
@@ -725,11 +766,66 @@ fn short_stamp(stamp: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::short_stamp;
+    use super::{Line, RowTone, build_lines, row_tone, short_stamp};
+    use crate::history::HistoryEntry;
+    use std::path::PathBuf;
+
+    fn entry(id: &str, day: &str) -> HistoryEntry {
+        HistoryEntry {
+            id: id.to_owned(),
+            created_at: format!("{day} 12:00:00"),
+            day: day.to_owned(),
+            name: format!("{id}.wav"),
+            stem: id.to_owned(),
+            source: PathBuf::from(format!("{id}.wav")),
+            language: "zh".to_owned(),
+            media_sec: 12.0,
+            process_sec: 2.0,
+            formats: Vec::new(),
+            dir: PathBuf::from(id),
+            has_timeline: false,
+            preset: "standard".to_owned(),
+            script: String::new(),
+            beautify: false,
+            has_transcript: false,
+            alignment: false,
+            asr_model: "0.6b".to_owned(),
+            aligner_model: "ultra".to_owned(),
+            size_bytes: 512,
+            stages: Vec::new(),
+        }
+    }
 
     #[test]
     fn row_stamp_drops_the_year() {
         assert_eq!(short_stamp("2026-11-07 15:23:43"), "11-07 15:23");
         assert_eq!(short_stamp("nonsense"), "nonsense");
+    }
+
+    #[test]
+    fn menu_target_outranks_checked_and_idle_stays_plain() {
+        assert_eq!(row_tone(false, true), RowTone::MenuTarget);
+        assert_eq!(row_tone(true, true), RowTone::MenuTarget);
+        assert_eq!(row_tone(true, false), RowTone::Checked);
+        assert_eq!(row_tone(false, false), RowTone::Idle);
+    }
+
+    #[test]
+    fn only_later_day_groups_are_separated_by_a_hairline() {
+        let today = entry("today", "2026-11-25");
+        let yesterday = entry("yesterday", "2026-11-24");
+        let lines = build_lines(&[&today, &yesterday]);
+        let separated: Vec<bool> = lines
+            .iter()
+            .filter_map(|line| match line {
+                Line::Day { separated, .. } => Some(*separated),
+                Line::Entry(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            separated,
+            vec![false, true],
+            "首组由工具条底线分隔、不该再叠一条；后续组才画满宽 1px 分隔线"
+        );
     }
 }

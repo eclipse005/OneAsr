@@ -1043,9 +1043,26 @@ fn queue_list_card_aligns_with_page_title(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let title = window.find("page-title").bounds();
         let card = window.find("queue-list-card").bounds();
+        let sidebar = window.find("sidebar").bounds();
+        let context_bar = window.find("context-bar").bounds();
+        // 贴边新布局：列表左缘紧贴 sidebar 右缘（外边距归零，不再与标题同线），
+        // 标题仍保留响应式 gutter 内缩；列表顶缘与 context-bar 底缘贴合。
+        let sidebar_right = f32::from(sidebar.origin.x) + f32::from(sidebar.size.width);
+        let gutter =
+            crate::design::tokens::layout::Width::from_px(1360.0).gutter();
         assert!(
-            (f32::from(card.origin.x) - f32::from(title.origin.x)).abs() <= 1.0,
-            "Queue 列表卡片左缘应与标题对齐：card={card:?} title={title:?}"
+            (f32::from(card.origin.x) - sidebar_right).abs() <= 1.0,
+            "Queue 列表左缘应紧贴 sidebar 右缘：card={card:?} sidebar={sidebar:?}"
+        );
+        assert!(
+            (f32::from(title.origin.x) - sidebar_right - gutter).abs() <= 1.0,
+            "页面标题应距 sidebar 右缘一个 gutter：title={title:?} sidebar={sidebar:?} gutter={gutter}"
+        );
+        let context_bottom =
+            f32::from(context_bar.origin.y) + f32::from(context_bar.size.height);
+        assert!(
+            (f32::from(card.origin.y) - context_bottom).abs() <= 1.0,
+            "Queue 列表顶缘应与 context-bar 底缘贴合：card={card:?} context_bar={context_bar:?}"
         );
     })
     .expect("measure queue list spine");
@@ -1148,6 +1165,247 @@ fn compact_sidebar_collapses_to_icon_rail_and_preserves_workspace(cx: &mut TestA
         );
     })
     .expect("measure expanded sidebar at wide width");
+}
+
+#[gpui_kit::test]
+fn sidebar_toggle_collapses_to_centered_icons_and_expands_back(cx: &mut TestAppContext) {
+    use gpui_kit::px;
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.sidebar_collapsed = None;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    let executor = cx.executor();
+    let settle = |cx: &mut TestAppContext| {
+        executor.advance_clock(std::time::Duration::from_secs(1));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+        })
+        .expect("render sidebar toggle frame");
+    };
+
+    // 默认展开：有文字标签，切换按钮的无障碍名是「收起导航」，主区宽度记基线。
+    // 开关就是标题栏最左的 OneAsr 图形本身（28px 热区，在 OneAsr 文字与版本号左侧，
+    // 整颗在侧栏顶边之上）；常态只见图形，PanelLeft 图层完全透明。
+    let (expanded_bar_w, expanded_toggle_left, rest_glyph_w) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let sidebar = window.find("sidebar").bounds();
+            assert!(
+                f32::from(sidebar.size.width) > crate::design::tokens::size::SIDEBAR_COMPACT + 10.0,
+                "默认侧栏必须展开：{sidebar:?}"
+            );
+            assert_eq!(
+                window.find("sidebar-toggle").label(),
+                Some(crate::i18n::t(crate::i18n::L::SIDEBAR_COLLAPSE)),
+                "展开时切换按钮名必须是收起导航"
+            );
+            assert!(window.try_find("nav-queue-label").is_some(), "展开时标签在");
+            let toggle = window.find("sidebar-toggle").bounds();
+            assert!(
+                (f32::from(toggle.size.width) - 28.0).abs() <= 1.0
+                    && (f32::from(toggle.size.height) - 28.0).abs() <= 1.0,
+                "切换按钮热区必须是 28px：{toggle:?}"
+            );
+            let version = window.find("app-version").bounds();
+            assert!(
+                toggle.left() <= px(24.0) && toggle.right() + px(8.0) <= version.left(),
+                "开关必须是标题栏最左的图形、且不与 OneAsr 文字/版本号重叠：toggle={toggle:?} version={version:?}"
+            );
+            assert!(
+                toggle.bottom() <= sidebar.top() + px(1.0),
+                "切换按钮必须整颗留在标题栏（侧栏顶边之上）：toggle={toggle:?} sidebar={sidebar:?}"
+            );
+            assert!(
+                window.find("sidebar-toggle-glyph").visible(),
+                "常态必须只见 OneAsr 图形"
+            );
+            assert!(
+                !window.find("sidebar-toggle-icon").visible(),
+                "常态 PanelLeft 图层必须完全透明（不单独占位成另一个按钮）"
+            );
+            (
+                window.find("context-bar").bounds().size.width,
+                f32::from(toggle.left()),
+                f32::from(window.find("sidebar-toggle-glyph-box").bounds().size.width),
+            )
+        })
+        .expect("measure expanded sidebar");
+
+    // 悬停在图形上：交叉淡化到 PanelLeft 图标（spring 落定后图标可见、图形不可见）。
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover("sidebar-toggle", cx);
+    })
+    .expect("hover sidebar toggle glyph");
+    cx.update(|cx| {
+        assert!(
+            app.read(cx).sidebar_toggle_hovered,
+            "悬停图形必须置 hovered 状态"
+        );
+    });
+    settle(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.find("sidebar-toggle-icon").visible(),
+            "悬停落定后必须看见 PanelLeft 图标"
+        );
+        assert!(
+            !window.find("sidebar-toggle-glyph").visible(),
+            "悬停落定后 OneAsr 图形必须完全淡出"
+        );
+    })
+    .expect("measure hovered glyph");
+
+    // 按住图形：几何缩到约九成；移出松开回弹，且移出松开不算点击（不切换侧栏）。
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let at = window.find("sidebar-toggle").bounds().center();
+        window.pointer_down(at, gpui_kit::MouseButton::Left, cx);
+    })
+    .expect("press sidebar toggle glyph");
+    cx.update(|cx| {
+        assert!(
+            app.read(cx).sidebar_toggle_pressed,
+            "按住图形必须置 pressed 状态"
+        );
+    });
+    settle(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let glyph_w = f32::from(window.find("sidebar-toggle-glyph-box").bounds().size.width);
+        assert!(
+            glyph_w < rest_glyph_w * 0.94 && glyph_w > rest_glyph_w * 0.84,
+            "按住时图形必须缩到约九成：rest={rest_glyph_w} pressed={glyph_w}"
+        );
+    })
+    .expect("measure pressed glyph");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let at = window.find("sidebar-toggle").bounds().center();
+        let outside = gpui_kit::point(at.x + px(80.0), at.y);
+        window.pointer_move(outside, None, cx);
+        window.pointer_up(outside, gpui_kit::MouseButton::Left, cx);
+    })
+    .expect("release sidebar toggle glyph outside");
+    cx.update(|cx| {
+        let app = app.read(cx);
+        assert!(!app.sidebar_toggle_pressed, "移出松开必须清除 pressed");
+        assert_eq!(
+            app.sidebar_collapsed, None,
+            "移出松开不算点击，不得切换侧栏"
+        );
+    });
+    settle(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let glyph_w = f32::from(window.find("sidebar-toggle-glyph-box").bounds().size.width);
+        assert!(
+            (glyph_w - rest_glyph_w).abs() <= rest_glyph_w * 0.04,
+            "松开后图形必须回弹到原尺寸：rest={rest_glyph_w} released={glyph_w}"
+        );
+    })
+    .expect("measure released glyph");
+
+    // 点切换按钮：收成 56px 窄栏，只剩居中图标，标签消失，主区回收宽度。
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("sidebar-toggle", cx);
+    })
+    .expect("click sidebar toggle");
+    settle(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let sidebar = window.find("sidebar").bounds();
+        assert!(
+            (f32::from(sidebar.size.width) - crate::design::tokens::size::SIDEBAR_COMPACT).abs()
+                <= 1.5,
+            "点切换后侧栏必须收成图标轨宽：{sidebar:?}"
+        );
+        assert!(
+            window.try_find("nav-queue-label").is_none(),
+            "收起时导航标签必须不在（只留图标）"
+        );
+        let icon = window.find("nav-queue-icon").bounds();
+        let icon_center = f32::from(icon.origin.x) + f32::from(icon.size.width) / 2.0;
+        let sidebar_center = f32::from(sidebar.origin.x) + f32::from(sidebar.size.width) / 2.0;
+        assert!(
+            (icon_center - sidebar_center).abs() <= 2.0,
+            "收起时图标必须居中：icon={icon:?} sidebar={sidebar:?}"
+        );
+        assert_eq!(
+            window.find("sidebar-toggle").label(),
+            Some(crate::i18n::t(crate::i18n::L::SIDEBAR_EXPAND)),
+            "收起时切换按钮名必须是展开导航"
+        );
+        assert_eq!(
+            window.find("sidebar-toggle").focused(),
+            Some(true),
+            "切换按钮必须能拿到键盘焦点"
+        );
+        // 按钮位置固定在标题栏，不随侧栏收起而横移。
+        let toggle_left = f32::from(window.find("sidebar-toggle").bounds().left());
+        assert!(
+            (toggle_left - expanded_toggle_left).abs() <= 1.0,
+            "切换按钮位置必须固定：展开时左缘 {expanded_toggle_left}，收起后 {toggle_left}"
+        );
+        let bar_w = window.find("context-bar").bounds().size.width;
+        assert!(
+            bar_w > expanded_bar_w + px(30.0),
+            "收起后主区必须回收宽度：{bar_w:?} vs 展开时 {expanded_bar_w:?}"
+        );
+    })
+    .expect("measure collapsed sidebar");
+    cx.update(|cx| {
+        assert_eq!(
+            app.read(cx).sidebar_collapsed,
+            Some(true),
+            "点击必须记下手动收起覆盖"
+        );
+    });
+
+    // 键盘：焦点留在切换按钮上，Enter 展开回来且手动覆盖翻成展开。
+    cx.update_window(handle, |_, window, cx| window.press("enter", cx))
+        .expect("press enter on sidebar toggle");
+    cx.update(|cx| {
+        assert_eq!(
+            app.read(cx).sidebar_collapsed,
+            Some(false),
+            "Enter 必须把手动覆盖翻成展开"
+        );
+    });
+    settle(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let sidebar = window.find("sidebar").bounds();
+        assert!(
+            f32::from(sidebar.size.width) >= crate::design::tokens::size::SIDEBAR,
+            "Enter 展开后侧栏必须回到图标+文字宽度：{sidebar:?}"
+        );
+        assert!(
+            window.try_find("nav-queue-label").is_some(),
+            "展开后导航标签必须回来"
+        );
+        // 分组顺序：主区（转录）与次区（热词）与底部（模型）纵向依次排下。
+        let queue_row = window.find("nav-queue").bounds();
+        let hotwords_row = window.find("nav-hotwords").bounds();
+        let models_row = window.find("nav-models").bounds();
+        assert!(
+            queue_row.origin.y < hotwords_row.origin.y
+                && hotwords_row.origin.y < models_row.origin.y,
+            "导航分组顺序应为主区→次区→底部：queue={queue_row:?} hotwords={hotwords_row:?} models={models_row:?}"
+        );
+    })
+    .expect("measure re-expanded sidebar");
 }
 
 #[gpui_kit::test]

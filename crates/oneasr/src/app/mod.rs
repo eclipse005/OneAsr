@@ -21,6 +21,9 @@ pub mod session;
 mod settings;
 mod setup;
 mod stats;
+mod subtitle_audio;
+pub(crate) mod subtitle_edit;
+pub(crate) mod subtitle_style;
 pub mod task;
 mod transcript;
 pub mod worker;
@@ -199,6 +202,38 @@ pub enum Msg {
         path: Option<PathBuf>,
     },
 
+    SubtitlePicked(Option<PathBuf>),
+
+    StyleVideoPicked(Option<PathBuf>),
+
+    StyleBurnPicked(Option<PathBuf>),
+
+    StyleAssExportPicked(Option<PathBuf>),
+
+    StyleFrame {
+        frame_gen: u64,
+        frame: Result<Vec<u8>, String>,
+    },
+
+    StyleVideoReady {
+        path: PathBuf,
+        duration: Option<f64>,
+        ffmpeg: Option<PathBuf>,
+        caps: Option<oneasr_core::subtitle::burn::BurnCaps>,
+    },
+
+    StyleBurnDone {
+        output: PathBuf,
+        result: Result<(), String>,
+    },
+
+    SubtitleSavePicked(Option<PathBuf>),
+
+    SubtitleExportPicked {
+        path: Option<PathBuf>,
+        format: oneasr_core::subtitle::finished::FinishedFormat,
+    },
+
     HistoryDirPicked {
         path: Option<PathBuf>,
         formats: std::collections::BTreeSet<String>,
@@ -224,20 +259,46 @@ pub enum Msg {
 
 pub(crate) struct OneAsrApp {
     pub(crate) focus: FocusHandle,
+    pub(crate) sidebar_focus: FocusHandle,
     pub(crate) queue_focus: FocusHandle,
     pub(crate) queue_scroll: VirtualListScrollHandle,
+    pub(crate) match_focus: FocusHandle,
+    pub(crate) match_scroll: VirtualListScrollHandle,
+    pub(crate) subtitle_focus: FocusHandle,
     pub(crate) transcript_scroll: VirtualListScrollHandle,
     pub(crate) settings_scroll: ScrollHandle,
     pub(crate) models_scroll: ScrollHandle,
     pub(crate) manual_scroll: ScrollHandle,
     pub(crate) stats_scroll: ScrollHandle,
+    pub(crate) subtitle_scroll: VirtualListScrollHandle,
+    pub(crate) subtitle: Option<subtitle_edit::SubtitleDocState>,
+    pub(crate) subtitle_style: subtitle_style::SubtitleStyleState,
+    pub(crate) subtitle_edit: Option<subtitle_edit::SubtitleEditState>,
+    subtitle_edit_subs: Vec<Subscription>,
+    /// 活动编辑输入是否偏离条目原文（还没回车也算未保存）；由输入的
+    /// Change 事件维护，让无 cx 的守卫（has_unsaved/close_guard）也能读。
+    pub(crate) subtitle_edit_dirty: bool,
+    /// 文件选择回调在脏文档时暂存的打开请求：消息泵拿到窗口句柄后
+    /// 经 present_pending_subtitle_open 走放弃确认。
+    pub(crate) subtitle_pending_open: Option<subtitle_edit::SubtitleOpenRequest>,
 
     pub(crate) screen: crate::ui::Screen,
+    /// 左栏收起的手动覆盖：None 跟随窗宽自动收起（窄窗图标轨），
+    /// Some(true/false) 是用户点过切换按钮后的选择，本次会话内记住，
+    /// 不落盘（设置文件不跟着变）。
+    pub(crate) sidebar_collapsed: Option<bool>,
+    /// 标题栏 Logo 开关的悬停/按住态（仅驱动图形与 PanelLeft 图标的交叉淡化与按压回弹）。
+    pub(crate) sidebar_toggle_hovered: bool,
+    pub(crate) sidebar_toggle_pressed: bool,
     pub(crate) setup: Option<crate::ui::setup::SetupState>,
     pub(crate) manual_tab: crate::ui::manual::ManualTab,
     /// 说明书「参数」页签当前讲的分区。
     pub(crate) manual_section: crate::ui::manual::ManualSection,
     pub(crate) picking: bool,
+    #[cfg(test)]
+    transcript_picker_target: Option<String>,
+    #[cfg(test)]
+    subtitle_picker_name: Option<String>,
     pub(crate) notice: Option<Notice>,
 
     queue: QueueState,
@@ -422,19 +483,37 @@ impl OneAsrApp {
 
         let mut app = Self {
             focus: cx.focus_handle(),
+            sidebar_focus: cx.focus_handle(),
             queue_focus: cx.focus_handle(),
             queue_scroll: VirtualListScrollHandle::new(),
+            match_focus: cx.focus_handle(),
+            match_scroll: VirtualListScrollHandle::new(),
+            subtitle_focus: cx.focus_handle(),
             transcript_scroll: VirtualListScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),
             models_scroll: ScrollHandle::new(),
             manual_scroll: ScrollHandle::new(),
             stats_scroll: ScrollHandle::new(),
+            subtitle_scroll: VirtualListScrollHandle::new(),
+            subtitle: None,
+            subtitle_style: subtitle_style::SubtitleStyleState::default(),
+            subtitle_edit: None,
+            subtitle_edit_subs: Vec::new(),
+            subtitle_edit_dirty: false,
+            subtitle_pending_open: None,
             screen: crate::ui::Screen::Queue,
+            sidebar_collapsed: None,
+            sidebar_toggle_hovered: false,
+            sidebar_toggle_pressed: false,
             setup: in_setup
                 .then(|| crate::ui::setup::SetupState::from_settings(settings.current())),
             manual_tab: crate::ui::manual::ManualTab::Features,
             manual_section: crate::ui::manual::ManualSection::General,
             picking: false,
+            #[cfg(test)]
+            transcript_picker_target: None,
+            #[cfg(test)]
+            subtitle_picker_name: None,
             notice: startup_notice,
             queue,
             runner: RunnerState::default(),
@@ -565,8 +644,14 @@ impl OneAsrApp {
         if effects.jump_to_queue {
             self.screen = crate::ui::Screen::Queue;
         }
+        if effects.jump_to_transcript {
+            self.screen = crate::ui::Screen::Transcript;
+        }
         if let Some((ix, strategy)) = effects.scroll_queue_to {
             self.queue_scroll.scroll_to_item(ix, strategy);
+        }
+        if let Some(ix) = effects.scroll_match_to {
+            self.match_scroll.scroll_to_item(ix, ScrollStrategy::Center);
         }
         if effects.save_queue {
             self.queue.save_index();
@@ -633,10 +718,6 @@ impl OneAsrApp {
                 if let Some(notice) = fx.notice {
                     self.notice = Some(notice);
                 }
-            }
-            AppCommand::HaltRun => {
-                self.runner.halt_run(&mut self.queue);
-                self.queue.save_index();
             }
             AppCommand::StartDownload {
                 model_id,
@@ -732,6 +813,14 @@ impl OneAsrApp {
                     })
                     .detach();
             }
+            // 测试只记录请求对象，避免原生对话框阻塞无人值守的测试；
+            // 同时按「取消选择」投递消息，让处理分支在测试里同样被走到。
+            #[cfg(test)]
+            AppCommand::PickTranscript { id } => {
+                self.transcript_picker_target = Some(id.clone());
+                let _ = self.tx.send(Msg::TranscriptPicked { id, path: None });
+            }
+            #[cfg(not(test))]
             AppCommand::PickTranscript { id } => {
                 let tx = self.tx.clone();
                 let exts = oneasr_core::transcript::TRANSCRIPT_EXTS;
@@ -741,6 +830,131 @@ impl OneAsrApp {
                             .add_filter("Transcript", exts)
                             .pick_file();
                         let _ = tx.send(Msg::TranscriptPicked { id, path });
+                    })
+                    .detach();
+            }
+            #[cfg(test)]
+            AppCommand::PickSubtitleOpen => {
+                let _ = self.tx.send(Msg::SubtitlePicked(None));
+            }
+            #[cfg(not(test))]
+            AppCommand::PickSubtitleOpen => {
+                let tx = self.tx.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        let path = rfd::FileDialog::new()
+                            .set_title(crate::i18n::t(L::SE_IMPORT_SUBTITLES))
+                            .add_filter("Subtitles", &["srt", "vtt", "ass"])
+                            .pick_file();
+                        let _ = tx.send(Msg::SubtitlePicked(path));
+                    })
+                    .detach();
+            }
+            #[cfg(test)]
+            AppCommand::PickSubtitleSaveAs { name } => {
+                self.subtitle_picker_name = Some(name.clone());
+                let _ = self.tx.send(Msg::SubtitleSavePicked(None));
+            }
+            #[cfg(not(test))]
+            AppCommand::PickSubtitleSaveAs { name } => {
+                let tx = self.tx.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        // 默认名是 .ass（样式未存时）就先选 ASS 过滤器，
+                        // 让对话框一打开就对着 ASS，别让用户顺手存成 SRT 丢样式。
+                        let mut dialog = rfd::FileDialog::new()
+                            .set_title(crate::i18n::t(L::SE_SAVE_AS))
+                            .set_file_name(name.clone());
+                        dialog = if name.to_ascii_lowercase().ends_with(".ass") {
+                            dialog
+                                .add_filter("ASS", &["ass"])
+                                .add_filter("SRT", &["srt"])
+                                .add_filter("VTT", &["vtt"])
+                        } else {
+                            dialog
+                                .add_filter("SRT", &["srt"])
+                                .add_filter("VTT", &["vtt"])
+                                .add_filter("ASS", &["ass"])
+                        };
+                        let path = dialog.save_file();
+                        let _ = tx.send(Msg::SubtitleSavePicked(path));
+                    })
+                    .detach();
+            }
+            #[cfg(test)]
+            AppCommand::PickSubtitleExport { name, format } => {
+                self.subtitle_picker_name = Some(name);
+                let _ = self
+                    .tx
+                    .send(Msg::SubtitleExportPicked { path: None, format });
+            }
+            #[cfg(not(test))]
+            AppCommand::PickSubtitleExport { name, format } => {
+                let tx = self.tx.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        let title = match format {
+                            oneasr_core::subtitle::finished::FinishedFormat::Srt => {
+                                crate::i18n::t(L::SE_EXPORT_SRT)
+                            }
+                            oneasr_core::subtitle::finished::FinishedFormat::Vtt => {
+                                crate::i18n::t(L::SE_EXPORT_VTT)
+                            }
+                            oneasr_core::subtitle::finished::FinishedFormat::Ass => {
+                                crate::i18n::t(L::SE_EXPORT_ASS)
+                            }
+                        };
+                        let path = rfd::FileDialog::new()
+                            .set_title(title)
+                            .set_file_name(name)
+                            .add_filter(format.extension(), &[format.extension()])
+                            .save_file();
+                        let _ = tx.send(Msg::SubtitleExportPicked { path, format });
+                    })
+                    .detach();
+            }
+            AppCommand::PickLinkVideo => {
+                let tx = self.tx.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        let path = rfd::FileDialog::new()
+                            .set_title(crate::i18n::t(L::SE_VIDEO_PICK))
+                            .add_filter(
+                                crate::i18n::t(L::SE_VIDEO_PICK),
+                                &[
+                                    oneasr_core::media::VIDEO_EXTS,
+                                    oneasr_core::media::AUDIO_EXTS,
+                                ]
+                                .concat(),
+                            )
+                            .pick_file();
+                        let _ = tx.send(Msg::StyleVideoPicked(path));
+                    })
+                    .detach();
+            }
+            AppCommand::PickBurnOutput { name } => {
+                let tx = self.tx.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        let path = rfd::FileDialog::new()
+                            .set_title(crate::i18n::t(L::SE_BURN))
+                            .set_file_name(name)
+                            .add_filter("MP4", &["mp4"])
+                            .save_file();
+                        let _ = tx.send(Msg::StyleBurnPicked(path));
+                    })
+                    .detach();
+            }
+            AppCommand::PickStyledAssExport { name } => {
+                let tx = self.tx.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        let path = rfd::FileDialog::new()
+                            .set_title(crate::i18n::t(L::SE_EXPORT_STYLED))
+                            .set_file_name(name)
+                            .add_filter("ASS", &["ass"])
+                            .save_file();
+                        let _ = tx.send(Msg::StyleAssExportPicked(path));
                     })
                     .detach();
             }
@@ -866,6 +1080,36 @@ impl OneAsrApp {
                 });
                 for msg in messages {
                     let _ = this.update(cx, |this, cx| this.apply(msg, cx));
+                    // 文件选择回调在脏文档时把打开请求暂存了（apply 无窗口
+                    // 上下文），现在经窗口句柄回头走 request_open_subtitle
+                    // 的放弃确认，与托盘退出确认同一条路。
+                    let pending = this.update(cx, |this, _cx| this.subtitle_pending_open.is_some());
+                    if matches!(pending, Ok(true))
+                        && let Some(handle) = crate::tray::window_handle()
+                    {
+                        let app = this.clone();
+                        let _ = handle.update(cx, move |_root, window, cx| {
+                            let _ = app.update(cx, |app, cx| {
+                                app.present_pending_subtitle_open(window, cx);
+                            });
+                        });
+                    }
+                }
+                // 样式控件滞后刷新：撤销/重做/载入时 sync_style_from_doc 无
+                // Window 只标 stale；检查器开着时在此借窗口句柄把值刷到控件
+                // 实体（约 100ms 内，滑块拇指不再长时间对着旧值）。
+                let stale_style = this.update(cx, |this, _cx| {
+                    this.subtitle_style.inspector_open && this.subtitle_style.style_controls_stale
+                });
+                if matches!(stale_style, Ok(true))
+                    && let Some(handle) = crate::tray::window_handle()
+                {
+                    let app = this.clone();
+                    let _ = handle.update(cx, move |_root, window, cx| {
+                        let _ = app.update(cx, |app, cx| {
+                            app.flush_stale_style_controls(window, cx);
+                        });
+                    });
                 }
             }
         })
@@ -929,6 +1173,46 @@ impl OneAsrApp {
                 let fx = self.settings.apply_dir_pick(target, path);
                 self.apply_effects(fx, cx);
             }
+            Msg::SubtitlePicked(path) => {
+                self.subtitle_picked(path, cx);
+            }
+            Msg::SubtitleSavePicked(path) => {
+                self.subtitle_save_as_picked(path, cx);
+            }
+            Msg::SubtitleExportPicked { path, format } => {
+                self.subtitle_export_picked(path, format, cx);
+            }
+            Msg::StyleVideoPicked(path) => {
+                // 先清真正在跑的播放循环再换视频（link_video_picked 里也会兜）。
+                self.link_video_picked(path, cx);
+            }
+            Msg::StyleBurnPicked(path) => {
+                self.burn_output_picked(path, cx);
+            }
+            Msg::StyleAssExportPicked(path) => {
+                self.styled_ass_export_picked(path, cx);
+            }
+            Msg::StyleFrame { frame_gen, frame } => {
+                self.on_style_frame(frame_gen, frame, cx);
+            }
+            Msg::StyleVideoReady {
+                path,
+                duration,
+                ffmpeg,
+                caps,
+            } => {
+                if self
+                    .subtitle_style
+                    .video
+                    .as_ref()
+                    .is_some_and(|v| v.path == path)
+                {
+                    self.style_video_ready(duration, ffmpeg, caps, cx);
+                }
+            }
+            Msg::StyleBurnDone { output, result } => {
+                self.on_burn_done(output, result, cx);
+            }
             Msg::HistoryDirPicked {
                 path,
                 formats,
@@ -961,6 +1245,12 @@ impl OneAsrApp {
         }
     }
 
+    /// 左栏收起/展开切换：按当前实际收起状态取反，记为手动覆盖。
+    pub(crate) fn toggle_sidebar(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = Some(!collapsed);
+        cx.notify();
+    }
+
     pub(crate) fn go_screen(
         &mut self,
         screen: crate::ui::Screen,
@@ -970,9 +1260,18 @@ impl OneAsrApp {
         if self.screen == screen {
             return;
         }
+        if self.screen == crate::ui::Screen::SubtitleEdit {
+            self.stop_preview();
+        }
         self.screen = screen;
         if screen == crate::ui::Screen::Queue {
             self.queue_focus.focus(window, cx);
+        }
+        if screen == crate::ui::Screen::Transcript {
+            self.match_focus.focus(window, cx);
+        }
+        if screen == crate::ui::Screen::SubtitleEdit {
+            self.subtitle_focus.focus(window, cx);
         }
         match screen {
             crate::ui::Screen::Hotwords => {
@@ -1036,6 +1335,12 @@ impl OneAsrApp {
             self.edit_sub = None;
             changed = true;
         }
+        if self.subtitle_edit.is_some() {
+            // 关浮层不吞编辑输入：先校验提交（失败保留输入并报错），
+            // 合法则进文档计 dirty，由关闭保护接手。
+            self.commit_subtitle_edit(cx);
+            changed = true;
+        }
         if changed {
             cx.notify();
         }
@@ -1052,11 +1357,19 @@ impl OneAsrApp {
         for name in self.queue.dirty_script_names() {
             parts.push(crate::i18n::dirty_script_of(&name));
         }
+        if self.subtitle_dirty()
+            && let Some(state) = self.subtitle.as_ref()
+        {
+            parts.push(crate::i18n::se_dirty_of(&state.title));
+        }
         parts
     }
 
     pub(crate) fn has_unsaved(&self) -> bool {
-        self.settings.is_dirty() || self.hotwords.is_dirty() || self.queue.has_dirty_script()
+        self.settings.is_dirty()
+            || self.hotwords.is_dirty()
+            || self.queue.has_dirty_script()
+            || self.subtitle_dirty()
     }
 
     pub(crate) fn dirty_hint_text(&self, lang: oneasr_core::i18n::UiLang) -> Option<String> {
@@ -1069,9 +1382,10 @@ impl OneAsrApp {
             crate::ui::Screen::Hotwords => self.hotwords.is_dirty(),
             crate::ui::Screen::Transcript => self
                 .queue
-                .selected_task()
+                .match_selected_task()
                 .and_then(|t| t.script())
                 .is_some_and(|s| s.dirty()),
+            crate::ui::Screen::SubtitleEdit => self.subtitle_dirty(),
             _ => false,
         };
         if owned_here && parts.len() <= 1 {
@@ -1085,6 +1399,11 @@ impl OneAsrApp {
         }
         if self.hotwords.is_dirty() {
             return Some(crate::i18n::dirty_hotwords_in(lang));
+        }
+        if self.subtitle_dirty()
+            && let Some(state) = self.subtitle.as_ref()
+        {
+            return Some(crate::i18n::se_dirty_of(&state.title));
         }
         self.queue
             .dirty_script_names()
@@ -1101,27 +1420,44 @@ impl OneAsrApp {
             self.go_screen(crate::ui::Screen::Settings, window, cx);
         } else if self.hotwords.is_dirty() && self.screen != crate::ui::Screen::Hotwords {
             self.go_screen(crate::ui::Screen::Hotwords, window, cx);
+        } else if self.subtitle_dirty() && self.screen != crate::ui::Screen::SubtitleEdit {
+            self.go_screen(crate::ui::Screen::SubtitleEdit, window, cx);
         } else if let Some((id, _)) = self.queue.first_dirty_script()
             && (self.screen != crate::ui::Screen::Transcript
-                || self.queue.selected_id() != Some(id))
+                || self.queue.match_selected_id() != Some(id))
         {
             let id = id.to_owned();
-            self.queue.set_selected(Some(id));
+            self.queue.set_match_selected(Some(id));
             self.go_screen(crate::ui::Screen::Transcript, window, cx);
         } else if self.settings.is_dirty() {
             self.go_screen(crate::ui::Screen::Settings, window, cx);
         } else if self.hotwords.is_dirty() {
             self.go_screen(crate::ui::Screen::Hotwords, window, cx);
+        } else if self.subtitle_dirty() {
+            self.go_screen(crate::ui::Screen::SubtitleEdit, window, cx);
         } else if let Some((id, _)) = self.queue.first_dirty_script() {
             let id = id.to_owned();
-            self.queue.set_selected(Some(id));
+            self.queue.set_match_selected(Some(id));
             self.go_screen(crate::ui::Screen::Transcript, window, cx);
         }
     }
 
     pub(crate) fn save_all_dirty(&mut self, cx: &mut Context<Self>) -> Result<usize, String> {
+        self.save_all_dirty_inner(cx, false)
+    }
+
+    /// route_subtitle_save_as=true（Ctrl+S）时，满足 subtitle_save_as_needed
+    /// 的字幕脏文档（无回写来源，或已关联 SRT 但样式未存）不报错误，而在
+    /// 其它部分存好后走另存为（样式未存时默认名给 ASS）；退出路径传 false，
+    /// 保持「存不下就别退」不误丢。
+    fn save_all_dirty_inner(
+        &mut self,
+        cx: &mut Context<Self>,
+        route_subtitle_save_as: bool,
+    ) -> Result<usize, String> {
         self.commit_transcript_line(cx);
         let mut saved = 0usize;
+        let mut subtitle_save_as = false;
         let mut errors: Vec<String> = Vec::new();
         let mut sync_worker = false;
         if self.settings.is_dirty() {
@@ -1142,8 +1478,26 @@ impl OneAsrApp {
         let (scripts_saved, script_errors) = self.queue.save_dirty_scripts();
         saved += scripts_saved;
         errors.extend(script_errors);
+        if self.subtitle_edit.is_some() {
+            self.commit_subtitle_edit(cx);
+        }
+        if self.subtitle_edit.is_some() {
+            // 编辑行还没提交成功（时间格式不对）时不谎称已保存。
+            errors.push(crate::i18n::t(L::SE_BAD_TIME).to_owned());
+        } else if self.subtitle_dirty() {
+            match self.save_subtitle_now() {
+                Ok(()) => saved += 1,
+                Err(_err) if route_subtitle_save_as && self.subtitle_save_as_needed() => {
+                    subtitle_save_as = true;
+                }
+                Err(err) => errors.push(format!("{}：{err}", crate::i18n::t(L::NAV_SUBTITLE_EDIT))),
+            }
+        }
         if sync_worker {
             self.runner.sync_settings(self.settings.current());
+        }
+        if subtitle_save_as && errors.is_empty() {
+            self.pick_subtitle_save_as(cx);
         }
         if errors.is_empty() {
             if saved > 0 {
@@ -1159,10 +1513,14 @@ impl OneAsrApp {
     }
 
     pub(crate) fn save_shortcut(&mut self, cx: &mut Context<Self>) {
+        // 同步刷新未回车输入的 dirty 标记（Change 事件正常已维护，
+        // 这里兜底任何未发事件的输入变化），再走统一保存。
+        self.refresh_subtitle_edit_dirty(cx);
         if !self.has_unsaved() {
             return;
         }
-        if let Err(err) = self.save_all_dirty(cx) {
+        // Ctrl+S：无回写来源的字幕走另存为（退出路径不走，见 save_all_dirty）。
+        if let Err(err) = self.save_all_dirty_inner(cx, true) {
             self.notice = Some(Notice::error(err));
             cx.notify();
         }
@@ -1238,6 +1596,9 @@ impl OneAsrApp {
             ConfirmKind::ResetSettings => self.settings_reset_default(window, cx),
             ConfirmKind::ClearTaskLog => self.clear_task_log(cx),
             ConfirmKind::DeleteHistory => self.delete_history_now(cx),
+            ConfirmKind::DiscardSubtitle { open } => self.load_subtitle(open, cx),
+            ConfirmKind::RegenerateSubtitle => self.do_regenerate_subtitle(cx),
+            ConfirmKind::ReplaceTranscript { task } => self.pick_transcript(&task, cx),
         }
     }
 

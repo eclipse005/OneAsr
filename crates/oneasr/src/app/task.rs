@@ -6,6 +6,15 @@ use std::time::Instant;
 use oneasr_core::i18n::UiLang;
 use oneasr_core::normalize_source_language;
 
+/// 任务属于哪个页面：挂了文稿的是「文稿匹配」，没挂的是「自动转写」。
+/// 两页共享同一份任务表与调度，页面只是视图与操作的范围——归属随
+/// 文稿挂载 / 移除实时变化，不另存一份标记（存了就会和文稿状态漂移）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskPageKind {
+    Auto,
+    Script,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskStatus {
     Pending,
@@ -324,6 +333,14 @@ impl Task {
 
     pub fn has_script(&self) -> bool {
         self.transcript.is_some()
+    }
+
+    pub fn page_kind(&self) -> TaskPageKind {
+        if self.has_script() {
+            TaskPageKind::Script
+        } else {
+            TaskPageKind::Auto
+        }
     }
 
     pub fn script_mut(&mut self) -> Option<&mut StagedTranscript> {

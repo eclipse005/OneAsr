@@ -1,0 +1,1704 @@
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gpui_kit::*;
+use oneasr_core::subtitle::finished::{
+    FinishedDoc, FinishedFormat, KaraokeSegment, cues_from_timeline, format_srt_timestamp,
+    parse_ass_karaoke, parse_finished, parse_timestamp, srt_safe_to_overwrite,
+};
+
+use crate::app::confirm::Confirm;
+use crate::app::effects::AppCommand;
+use crate::app::task::{Task, TaskStatus};
+use crate::app::{AppEffects, Notice, OneAsrApp};
+use crate::history::HistoryEntry;
+use crate::i18n::L;
+use crate::ui::Screen;
+
+/// 这份成品字幕的来历（界面只展示，不参与编辑逻辑）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubtitleSourceKind {
+    External,
+    Task,
+    History,
+}
+
+/// 打开一份成品字幕的请求：外部文件、队列完成任务、历史结果三条路。
+/// 放在独立枚举里是因为「有未保存修改」时要先弹确认、确认后还要原样执行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SubtitleOpenRequest {
+    External(PathBuf),
+    TaskDone(String),
+    HistoryDone(String),
+}
+
+/// 一条历史成功记录能否打开成带时间的字幕：有原始时间轴（可由时间轴 +
+/// 转录文稿重新生成，见 `doc_from_history_entry`）或有现成 SRT/VTT/ASS 成品。
+pub(crate) fn entry_has_timed_subtitle(entry: &HistoryEntry) -> bool {
+    entry.has_timeline
+        || entry
+            .formats
+            .iter()
+            .any(|format| format == "srt" || format == "vtt" || format == "ass")
+}
+
+/// 空态「最近完成」：取历史成功记录（启动时由 `HistoryState::load` 载入、
+/// 新任务完成时 `push_entry` 前插到最前，均已是新→旧序）中能打开字幕的
+/// 前 `limit` 条，按条目 id 去重。纯函数，只读传入切片，不做 IO。
+pub(crate) fn recent_timed_history(entries: &[HistoryEntry], limit: usize) -> Vec<&HistoryEntry> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut out: Vec<&HistoryEntry> = Vec::new();
+    for entry in entries {
+        if out.len() >= limit {
+            break;
+        }
+        if !entry_has_timed_subtitle(entry) || seen.contains(&entry.id.as_str()) {
+            continue;
+        }
+        seen.push(&entry.id);
+        out.push(entry);
+    }
+    out
+}
+
+/// 完成任务与历史记录是否同源：判据与 `doc_from_task` 找历史副本时一致
+/// （绝对路径 + 是否挂文稿）。同一媒体多次转录会产生多条同源历史，
+/// 它们靠 id 区分，不能用这个判据反查——反查只能命中首条（最新）。
+fn task_matches_history(task: &Task, entry: &HistoryEntry) -> bool {
+    std::path::absolute(&task.path).unwrap_or_else(|_| task.path.clone()) == entry.source
+        && task.has_script() == entry.alignment
+}
+
+/// 空态「最近完成」每行打开的请求：历史行一律按确切历史 id 走 `HistoryDone`；
+/// 只有历史行凑不满 `limit` 时，才用没有对应历史记录的已完成任务以
+/// `TaskDone` 补足（任务行排在历史行之后，任务本身无完成时刻串可显示）。
+/// 纯函数，只读传入切片，不做文件 IO。
+pub(crate) fn recent_open_requests(
+    entries: &[HistoryEntry],
+    tasks: &[Task],
+    limit: usize,
+) -> Vec<(SubtitleOpenRequest, String, String)> {
+    let mut out: Vec<(SubtitleOpenRequest, String, String)> = recent_timed_history(entries, limit)
+        .into_iter()
+        .map(|entry| {
+            (
+                SubtitleOpenRequest::HistoryDone(entry.id.clone()),
+                entry.name.clone(),
+                entry.created_at.clone(),
+            )
+        })
+        .collect();
+    if out.len() >= limit {
+        return out;
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for task in tasks.iter().rev() {
+        if out.len() >= limit {
+            break;
+        }
+        if task.status != TaskStatus::Done || seen.contains(&task.id.as_str()) {
+            continue;
+        }
+        if entries
+            .iter()
+            .any(|entry| task_matches_history(task, entry))
+        {
+            continue;
+        }
+        seen.push(&task.id);
+        out.push((
+            SubtitleOpenRequest::TaskDone(task.id.clone()),
+            task.name.clone(),
+            String::new(),
+        ));
+    }
+    out
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SubtitleRegenInfo {
+    pub(crate) timeline_path: PathBuf,
+    pub(crate) preset: Option<String>,
+    pub(crate) script: oneasr_core::TextScript,
+    pub(crate) transcript_path: Option<PathBuf>,
+    pub(crate) beautify: bool,
+}
+
+/// 卡拉OK计时表：条目精确键 → 逐字段。
+pub(crate) type KaraokeMap = HashMap<(u64, u64, String), Arc<[KaraokeSegment]>>;
+
+pub(crate) struct SubtitleDocState {
+    pub(crate) doc: FinishedDoc,
+    pub(crate) title: String,
+    pub(crate) kind: SubtitleSourceKind,
+    /// 可回写的文件（仅外部打开 / 另存为之后有；任务与历史来源没有，
+    /// 走「另存为」落盘，不直接覆写任务输出或历史副本）。
+    pub(crate) source_path: Option<PathBuf>,
+    /// 有损 SRT 的原文件路径：只用来提示另存、并让另存默认名避开原件
+    /// （加 `-edited` 后缀），不做回写。往返无损的 SRT 与其它来源为 None。
+    pub(crate) blocked_source_path: Option<PathBuf>,
+    pub(crate) source_format: FinishedFormat,
+    /// 原始 timeline 的再生成凭据；没有就不能「重新生成」。
+    pub(crate) regen: Option<SubtitleRegenInfo>,
+    pub(crate) selected: Option<usize>,
+    /// ASS 卡拉OK逐字计时：按条目的 `(起, 止, 正文)` 精确键存放，与条目文本
+    /// 分开。改掉任一条的文字/时间后键自然不命中（只失效受影响条目），
+    /// 撤销恢复原文后又重新命中；查表是哈希命中，不按下标串行、不是 O(n²)。
+    pub(crate) karaoke: Arc<KaraokeMap>,
+}
+
+/// 逐字高亮进度：`(已唱字节区间, 当前段区间)`。没有真实计时（普通条目）
+/// 返回 `None`；播放头不在条目时间窗内（间隙、未开始、已结束）也返回 `None`，
+/// 绝不按字数估算进度。零时长段（首标签前的文字）开始瞬间即唱完。
+pub(crate) fn karaoke_ranges(
+    segments: &[KaraokeSegment],
+    cue_start: u64,
+    cue_end: u64,
+    now: u64,
+) -> Option<(Range<usize>, Option<Range<usize>>)> {
+    if segments.is_empty() || now < cue_start || now >= cue_end {
+        return None;
+    }
+    let mut sung_end = 0usize;
+    let mut current = None;
+    let mut at = cue_start;
+    let mut offset = 0usize;
+    for seg in segments {
+        let seg_end = at.saturating_add(seg.duration_ms);
+        let range = offset..offset + seg.text.len();
+        if seg.duration_ms > 0 && current.is_none() && now >= at && now < seg_end {
+            current = Some(range.clone());
+        }
+        if now >= seg_end {
+            sung_end = range.end;
+        }
+        at = seg_end;
+        offset = range.end;
+    }
+    Some((0..sung_end, current))
+}
+
+/// 编辑中的一条：(条目下标, 开始输入, 结束输入, 正文输入)。
+/// 正文是多行输入：Enter 提交、Shift+Enter 换行，原文换行原样保留。
+pub(crate) type SubtitleEditState = (
+    usize,
+    Entity<gpui_kit::component::input::InputState>,
+    Entity<gpui_kit::component::input::InputState>,
+    Entity<gpui_kit::component::input::TextareaState>,
+);
+
+// 工具栏导出、保存和右侧预览必须使用同一套 ASS 样式。
+fn render_document(
+    state: &SubtitleDocState,
+    format: FinishedFormat,
+    style: &oneasr_core::subtitle::styled::AssStyle,
+) -> String {
+    if format == FinishedFormat::Ass {
+        oneasr_core::subtitle::styled::render_styled_ass_with_karaoke(
+            state.doc.cues(),
+            style,
+            &|cue| state.karaoke_for(cue),
+        )
+    } else {
+        state.doc.export(format)
+    }
+}
+
+fn file_name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn stem_of(path: &Path) -> String {
+    path.file_stem()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file_name_of(path))
+}
+
+fn write_subtitle_file(path: &Path, text: &str) -> Result<(), String> {
+    oneasr_core::media::write_atomic(path, text.as_bytes()).map_err(|err| err.to_string())
+}
+
+fn doc_from_parsed_text(
+    text: &str,
+    format: FinishedFormat,
+    title: String,
+    kind: SubtitleSourceKind,
+    source_path: Option<PathBuf>,
+) -> Result<SubtitleDocState, String> {
+    let (cues, karaoke) = if format == FinishedFormat::Ass {
+        let parsed = parse_ass_karaoke(text);
+        if parsed.is_empty() {
+            return Err("no cues found in subtitle text".to_string());
+        }
+        let mut map: KaraokeMap = HashMap::new();
+        let cues = parsed
+            .into_iter()
+            .map(|(cue, segments)| {
+                if !segments.is_empty() {
+                    map.insert(
+                        (cue.start_ms, cue.end_ms, cue.text.clone()),
+                        Arc::from(segments),
+                    );
+                }
+                cue
+            })
+            .collect();
+        (cues, Arc::new(map))
+    } else {
+        (parse_finished(text, format)?, Arc::new(HashMap::new()))
+    };
+    let selected = (!cues.is_empty()).then_some(0);
+    // VTT 的注释、定位和 ASS 的样式、特效不在条目中，只允许另存；
+    // SRT 只有往返无损（srt_safe_to_overwrite）才可原地回写，有损的
+    // 原件路径只留作 blocked 提示与另存默认名避让，强制走另存为。
+    let (writable_source, blocked_source) = match (format, &source_path) {
+        (FinishedFormat::Srt, Some(path)) if srt_safe_to_overwrite(text) => {
+            (Some(path.clone()), None)
+        }
+        (FinishedFormat::Srt, Some(path)) => (None, Some(path.clone())),
+        _ => (None, None),
+    };
+    // ASS 导入：本应用的 ASS 带 OneAsrStyle 专有注释，恢复完整样式并记为
+    // 保存基线（new_with_style）；没有标记的外部 ASS 不猜样式。恢复样式不改变
+    // 回写判定：ASS 原件仍不可覆写（见上方 writable_source），只能另存。
+    let doc = if format == FinishedFormat::Ass {
+        match oneasr_core::subtitle::styled::parse_oneasr_style(text) {
+            Some(style) => FinishedDoc::new_with_style(cues, style),
+            None => FinishedDoc::new(cues),
+        }
+    } else {
+        FinishedDoc::new(cues)
+    };
+    Ok(SubtitleDocState {
+        doc,
+        karaoke,
+        title,
+        kind,
+        source_path: writable_source,
+        blocked_source_path: blocked_source,
+        source_format: format,
+        regen: None,
+        selected,
+    })
+}
+
+fn doc_from_history_entry(
+    entry: &HistoryEntry,
+    kind: SubtitleSourceKind,
+    title: String,
+) -> Result<SubtitleDocState, String> {
+    let timeline_path = entry.dir.join(format!("{}.timeline.json", entry.stem));
+    let regen = (entry.has_timeline && timeline_path.is_file()).then(|| SubtitleRegenInfo {
+        timeline_path,
+        preset: (!entry.preset.is_empty()).then(|| entry.preset.clone()),
+        script: oneasr_core::TextScript::from_id(&entry.script),
+        transcript_path: entry
+            .has_transcript
+            .then(|| entry.dir.join("transcript.txt")),
+        beautify: entry.beautify,
+    });
+    // 打开时以归档成品为准。只有缺少成品或用户请求重新生成才运行断句。
+    let mut state = match doc_from_history_files(entry, kind, title.clone()) {
+        Ok(state) => state,
+        Err(err) => {
+            let cues = regen.as_ref().ok_or(err)?.generate()?;
+            if cues.is_empty() {
+                return Err(crate::i18n::t(L::SE_OPEN_FAILED).to_owned());
+            }
+            SubtitleDocState {
+                doc: FinishedDoc::new(cues),
+                title,
+                kind,
+                source_path: None,
+                blocked_source_path: None,
+                source_format: FinishedFormat::Srt,
+                regen: None,
+                selected: Some(0),
+                karaoke: Arc::new(HashMap::new()),
+            }
+        }
+    };
+    state.regen = regen;
+    Ok(state)
+}
+
+impl SubtitleRegenInfo {
+    fn generate(&self) -> Result<Vec<oneasr_core::Cue>, String> {
+        let timeline = oneasr_core::read_timeline(&self.timeline_path)?;
+        let transcript = match &self.transcript_path {
+            Some(path) => Some(
+                std::fs::read_to_string(path)
+                    .map_err(|err| format!("{}: {err}", path.display()))?,
+            ),
+            None => None,
+        };
+        cues_from_timeline(
+            &timeline,
+            self.preset.as_deref(),
+            self.script,
+            transcript.as_deref(),
+            self.beautify,
+        )
+    }
+}
+
+fn doc_from_history_files(
+    entry: &HistoryEntry,
+    kind: SubtitleSourceKind,
+    title: String,
+) -> Result<SubtitleDocState, String> {
+    // 解析历史里存下的带时间成品文件（SRT 优先）。
+    for format in [
+        FinishedFormat::Srt,
+        FinishedFormat::Vtt,
+        FinishedFormat::Ass,
+    ] {
+        let candidate = entry
+            .dir
+            .join(format!("{}.{}", entry.stem, format.extension()));
+        if candidate.is_file() {
+            let bytes = std::fs::read(&candidate)
+                .map_err(|err| format!("{}: {err}", candidate.display()))?;
+            let decoded =
+                oneasr_core::text_decode::decode(&bytes).map_err(|err| format!("{err:?}"))?;
+            return doc_from_parsed_text(&decoded.text, format, title, kind, None);
+        }
+    }
+    Err("no timed subtitle file in this history entry".to_string())
+}
+
+/// 放弃未保存字幕修改、打开另一份的确认框（request_open 与拾取回调共用）。
+fn discard_subtitle_confirm(request: SubtitleOpenRequest) -> Confirm {
+    Confirm {
+        kind: crate::app::confirm::ConfirmKind::DiscardSubtitle { open: request },
+        title: crate::i18n::t(L::SE_DISCARD_TITLE).to_owned(),
+        body: crate::i18n::t(L::SE_DISCARD_DESC).to_owned(),
+        primary: crate::i18n::t(L::SE_DISCARD_OK).to_owned(),
+        secondary: None,
+        cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
+        primary_danger: true,
+        secondary_danger: false,
+    }
+}
+
+/// 另存建议文件名：以标题词干派生；有损 SRT 的原件在 blocked 里时加
+/// `-edited` 后缀，避免用户顺手接受默认名就覆写原件。
+fn suggested_name_for(
+    title: Option<&str>,
+    blocked_source: Option<&Path>,
+    extension: &str,
+) -> String {
+    let stem = title
+        .map(|title| stem_of(Path::new(title)))
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or_else(|| "subtitles".to_owned());
+    if blocked_source.is_some() {
+        format!("{stem}-edited.{extension}")
+    } else {
+        format!("{stem}.{extension}")
+    }
+}
+
+/// 这份文档当前是否可原地覆写 ASS（只有另存为 ASS 之后成立）：
+/// 只有它装得下未保存样式，保存时才能标记全保存。
+fn can_overwrite_ass(state: &SubtitleDocState) -> bool {
+    state.source_format == FinishedFormat::Ass && state.source_path.is_some()
+}
+
+impl OneAsrApp {
+    pub(crate) fn subtitle_state(&self) -> Option<&SubtitleDocState> {
+        self.subtitle.as_ref()
+    }
+
+    /// 空态「最近完成」的行与打开请求：只读内存中的历史/队列状态，不做 IO。
+    /// 历史行按确切 id 打开（见 `recent_open_requests`），绝不按路径反查任务——
+    /// 同一媒体转录多次时反查只会命中最新一条，旧行会打开错版本。
+    pub(crate) fn subtitle_recent_opens(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Vec<(SubtitleOpenRequest, String, String)> {
+        let entries = self.history.read(cx).state().all_entries();
+        recent_open_requests(entries, self.tasks(), 3)
+    }
+
+    pub(crate) fn subtitle_dirty(&self) -> bool {
+        // 未回车的活动编辑输入也算未保存（subtitle_edit_dirty 由输入
+        // Change 事件实时维护，见 begin_subtitle_edit 的订阅）。
+        self.subtitle_edit_dirty
+            || self
+                .subtitle
+                .as_ref()
+                .is_some_and(|state| state.doc.is_dirty())
+    }
+
+    /// 活动编辑输入是否已偏离条目原文（比较原样值：正文不 trim，
+    /// 时间与编辑框展示格式比较）。无编辑时为 false。
+    pub(crate) fn refresh_subtitle_edit_dirty(&mut self, cx: &mut Context<Self>) {
+        let Some((ix, start_state, end_state, text_state)) = self.subtitle_edit.as_ref() else {
+            self.subtitle_edit_dirty = false;
+            return;
+        };
+        let (ix, start_state, end_state, text_state) = (
+            *ix,
+            start_state.clone(),
+            end_state.clone(),
+            text_state.clone(),
+        );
+        let Some(cue) = self
+            .subtitle_state()
+            .and_then(|state| state.doc.get(ix).cloned())
+        else {
+            self.subtitle_edit_dirty = false;
+            return;
+        };
+        self.subtitle_edit_dirty = start_state.read(cx).value().trim()
+            != format_srt_timestamp(cue.start_ms)
+            || end_state.read(cx).value().trim() != format_srt_timestamp(cue.end_ms)
+            || text_state.read(cx).value() != cue.text;
+    }
+
+    /// 先校验提交活动编辑行：通过返回 true；校验失败保持编辑态并报错
+    /// （commit_subtitle_edit 已置 notice），调用方停在原地保留输入，
+    /// 不许静默取消或覆盖。
+    fn try_commit_subtitle_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.subtitle_edit.is_none() {
+            return true;
+        }
+        self.commit_subtitle_edit(cx);
+        self.subtitle_edit.is_none()
+    }
+
+    /// 文件选择回调在脏文档时把打开请求暂存（subtitle_picked）；
+    /// 泵循环拿到窗口句柄后调这里，统一走 request_open_subtitle 的确认。
+    pub(crate) fn present_pending_subtitle_open(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(request) = self.subtitle_pending_open.take() {
+            self.request_open_subtitle(request, window, cx);
+        }
+    }
+
+    pub(crate) fn subtitle_editing_ix(&self) -> Option<usize> {
+        self.subtitle_edit.as_ref().map(|(ix, _, _, _)| *ix)
+    }
+
+    /// 打开入口：当前文档有未保存修改时先确认，确认后原请求继续执行。
+    pub(crate) fn request_open_subtitle(
+        &mut self,
+        request: SubtitleOpenRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 未回车的输入先校验提交：不合法就停在原地保留输入，不弹确认。
+        if !self.try_commit_subtitle_edit(cx) {
+            return;
+        }
+        if self.subtitle_dirty() {
+            self.present_confirm(window, cx, discard_subtitle_confirm(request));
+            return;
+        }
+        self.load_subtitle(request, cx);
+    }
+
+    pub(crate) fn load_subtitle(&mut self, request: SubtitleOpenRequest, cx: &mut Context<Self>) {
+        let outcome = match &request {
+            SubtitleOpenRequest::External(path) => self.doc_from_external(path),
+            SubtitleOpenRequest::TaskDone(id) => self.doc_from_task(id, cx),
+            SubtitleOpenRequest::HistoryDone(id) => self.doc_from_history(id, cx),
+        };
+        match outcome {
+            Ok(state) => {
+                let title = state.title.clone();
+                let blocked = state.blocked_source_path.clone();
+                let has_cues = !state.doc.is_empty();
+                self.cancel_subtitle_edit(cx);
+                let keep_media =
+                    self.subtitle.is_none() && matches!(request, SubtitleOpenRequest::External(_));
+                self.subtitle = Some(state);
+                // 成功载入（含换文档）后把文档样式同步回界面镜像。
+                self.sync_style_from_doc(cx);
+                let media = match &request {
+                    SubtitleOpenRequest::External(_) => None,
+                    SubtitleOpenRequest::TaskDone(id) => {
+                        self.queue.find_task(id).map(|task| task.path.clone())
+                    }
+                    SubtitleOpenRequest::HistoryDone(id) => self
+                        .history
+                        .read(cx)
+                        .state()
+                        .all_entries()
+                        .iter()
+                        .find(|entry| entry.id == *id)
+                        .map(|entry| entry.source.clone()),
+                };
+                if keep_media {
+                    self.schedule_frame(cx);
+                } else {
+                    self.reset_preview(media, cx);
+                }
+                if has_cues {
+                    self.subtitle_scroll
+                        .scroll_to_item(0, ScrollStrategy::Center);
+                }
+                self.notice = Some(if let Some(blocked) = &blocked {
+                    Notice::warn(crate::i18n::t(L::SE_SRT_SAVE_AS_ONLY))
+                        .with_detail(blocked.display().to_string())
+                } else {
+                    Notice::ok(crate::i18n::se_opened(&title))
+                });
+            }
+            Err(err) => {
+                self.notice =
+                    Some(Notice::error(crate::i18n::t(L::SE_OPEN_FAILED)).with_detail(err));
+            }
+        }
+        cx.notify();
+    }
+
+    fn doc_from_external(&self, path: &Path) -> Result<SubtitleDocState, String> {
+        let format = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .and_then(FinishedFormat::from_extension)
+            .ok_or_else(|| format!("{}: unsupported subtitle extension", path.display()))?;
+        let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let decoded = oneasr_core::text_decode::decode(&bytes).map_err(|err| format!("{err:?}"))?;
+        doc_from_parsed_text(
+            &decoded.text,
+            format,
+            file_name_of(path),
+            SubtitleSourceKind::External,
+            Some(path.to_path_buf()),
+        )
+    }
+
+    fn doc_from_history(
+        &self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<SubtitleDocState, String> {
+        let entries = self.history.read(cx).state().all_entries();
+        let entry = entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .cloned()
+            .ok_or_else(|| "history entry not found".to_string())?;
+        let title = entry.stem.clone();
+        doc_from_history_entry(&entry, SubtitleSourceKind::History, title)
+    }
+
+    fn doc_from_task(&self, id: &str, cx: &mut Context<Self>) -> Result<SubtitleDocState, String> {
+        let task = self
+            .queue
+            .find_task(id)
+            .cloned()
+            .ok_or_else(|| "task not found".to_string())?;
+        // 完成的任务在历史里有同一跑的副本（含原始时间轴）：优先用它，
+        // 与历史打开同一条路；找不到副本再解析任务输出旁的带时间文件。
+        let absolute = std::path::absolute(&task.path).unwrap_or_else(|_| task.path.clone());
+        let entries = self.history.read(cx).state().all_entries();
+        let matched = entries
+            .iter()
+            .find(|entry| entry.source == absolute && entry.alignment == task.has_script());
+        if let Some(entry) = matched {
+            let entry = entry.clone();
+            if let Ok(state) =
+                doc_from_history_entry(&entry, SubtitleSourceKind::Task, task.name.clone())
+            {
+                return Ok(state);
+            }
+            // 历史副本不可用时继续往下，用任务输出旁的成品文件。
+        }
+        if let Some(output) = &task.output_file {
+            for format in [
+                FinishedFormat::Srt,
+                FinishedFormat::Vtt,
+                FinishedFormat::Ass,
+            ] {
+                let candidate = output.with_extension(format.extension());
+                if candidate.is_file() {
+                    return self.doc_from_external(&candidate).map(|mut state| {
+                        state.kind = SubtitleSourceKind::Task;
+                        // 任务输出的原地只读引用：保存走另存为，不覆写跑批产物。
+                        state.source_path = None;
+                        state
+                    });
+                }
+            }
+        }
+        Err("no timed subtitle output for this task".to_string())
+    }
+
+    /// 「重新生成」：脏文档先确认（确认后仍可撤销），干净时直接按原始
+    /// 时间轴整表替换条目。替换只经 `replace_all`，留一步撤销。
+    pub(crate) fn regenerate_subtitle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.subtitle.is_none() {
+            return;
+        }
+        // 未回车输入先校验提交；不合法保留输入并停下，不进入重新生成。
+        if !self.try_commit_subtitle_edit(cx) {
+            return;
+        }
+        let Some(state) = self.subtitle.as_ref() else {
+            return;
+        };
+        if state.regen.is_none() {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SE_NO_TIMELINE_TIP)));
+            cx.notify();
+            return;
+        }
+        if state.doc.is_dirty() {
+            self.present_confirm(
+                window,
+                cx,
+                Confirm {
+                    kind: crate::app::confirm::ConfirmKind::RegenerateSubtitle,
+                    title: crate::i18n::t(L::SE_REGEN_TITLE).to_owned(),
+                    body: crate::i18n::t(L::SE_REGEN_DESC).to_owned(),
+                    primary: crate::i18n::t(L::SE_REGENERATE).to_owned(),
+                    secondary: None,
+                    cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
+                    primary_danger: false,
+                    secondary_danger: false,
+                },
+            );
+            return;
+        }
+        self.do_regenerate_subtitle(cx);
+    }
+
+    pub(super) fn do_regenerate_subtitle(&mut self, cx: &mut Context<Self>) {
+        if !self.try_commit_subtitle_edit(cx) {
+            return;
+        }
+        let Some(info) = self.subtitle.as_ref().and_then(|state| state.regen.clone()) else {
+            return;
+        };
+        let outcome = info.generate();
+        match outcome {
+            Ok(cues) if !cues.is_empty() => {
+                self.cancel_subtitle_edit(cx);
+                if let Some(state) = self.subtitle.as_mut() {
+                    state.doc.replace_all(cues);
+                    state.selected = Some(0);
+                }
+                self.schedule_frame(cx);
+                self.subtitle_scroll
+                    .scroll_to_item(0, ScrollStrategy::Center);
+                self.notice = Some(Notice::info(crate::i18n::t(L::SE_REGENERATE)));
+            }
+            Ok(_) => {
+                self.notice = Some(Notice::error(crate::i18n::t(L::SE_OPEN_FAILED)));
+            }
+            Err(err) => {
+                self.notice =
+                    Some(Notice::error(crate::i18n::t(L::SE_OPEN_FAILED)).with_detail(err));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn select_subtitle_cue(&mut self, ix: usize, cx: &mut Context<Self>) {
+        // 选中别的条目前先校验提交正在编辑的那条；不通过就停在原地。
+        if self
+            .subtitle_editing_ix()
+            .is_some_and(|editing| editing != ix)
+            && !self.try_commit_subtitle_edit(cx)
+        {
+            cx.notify();
+            return;
+        }
+        if let Some(state) = self.subtitle.as_mut()
+            && ix < state.doc.len()
+        {
+            state.selected = Some(ix);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn move_subtitle_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        // 键盘上下移动选条：先提交正在编辑的那条，提交不通过就停在原地。
+        if self.subtitle_edit.is_some() {
+            self.commit_subtitle_edit(cx);
+            if self.subtitle_edit.is_some() {
+                return;
+            }
+        }
+        let Some(state) = self.subtitle.as_mut() else {
+            return;
+        };
+        if state.doc.is_empty() {
+            return;
+        }
+        let current = state.selected.unwrap_or(0) as isize;
+        let next = (current + delta).clamp(0, state.doc.len() as isize - 1) as usize;
+        state.selected = Some(next);
+        self.subtitle_scroll
+            .scroll_to_item(next, ScrollStrategy::Center);
+        cx.notify();
+    }
+
+    pub(crate) fn begin_subtitle_edit(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.subtitle_editing_ix() == Some(ix) {
+            if let Some(state) = self.subtitle.as_mut() {
+                state.selected = Some(ix);
+            }
+            cx.notify();
+            return;
+        }
+        if self.subtitle_edit.is_some() {
+            self.commit_subtitle_edit(cx);
+            if self.subtitle_edit.is_some() {
+                return;
+            }
+        }
+        let Some(cue) = self
+            .subtitle_state()
+            .and_then(|state| state.doc.get(ix))
+            .cloned()
+        else {
+            return;
+        };
+        if let Some(state) = self.subtitle.as_mut() {
+            state.selected = Some(ix);
+        }
+        let mut make_input = |value: String, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                gpui_kit::component::input::InputState::new(window, cx).default_value(value)
+            })
+        };
+        let start_state = make_input(format_srt_timestamp(cue.start_ms), cx);
+        let end_state = make_input(format_srt_timestamp(cue.end_ms), cx);
+        // 正文是多行输入（submit_on_enter：Enter 提交、Shift+Enter 换行），
+        // cue.text 原样带入不压换行；时间仍是单行输入。
+        let text_state = cx.new(|cx| {
+            gpui_kit::component::input::TextareaState::new(window, cx)
+                .default_value(cue.text.clone())
+                .submit_on_enter(true)
+        });
+        let mut subs = Vec::new();
+        subs.push(
+            cx.subscribe_in(&start_state, window, |this, _, event, _, cx| {
+                use gpui_kit::component::input::InputEvent;
+                match event {
+                    InputEvent::Change => this.refresh_subtitle_edit_dirty(cx),
+                    InputEvent::PressEnter { shift: false, .. } => this.commit_subtitle_edit(cx),
+                    _ => {}
+                }
+            }),
+        );
+        subs.push(
+            cx.subscribe_in(&end_state, window, |this, _, event, _, cx| {
+                use gpui_kit::component::input::InputEvent;
+                match event {
+                    InputEvent::Change => this.refresh_subtitle_edit_dirty(cx),
+                    InputEvent::PressEnter { shift: false, .. } => this.commit_subtitle_edit(cx),
+                    _ => {}
+                }
+            }),
+        );
+        subs.push(
+            cx.subscribe_in(&text_state, window, |this, _, event, _, cx| {
+                use gpui_kit::component::input::InputEvent;
+                match event {
+                    InputEvent::Change => this.refresh_subtitle_edit_dirty(cx),
+                    InputEvent::PressEnter { shift: false, .. } => this.commit_subtitle_edit(cx),
+                    _ => {}
+                }
+            }),
+        );
+        self.subtitle_edit_subs = subs;
+        self.subtitle_edit_dirty = false;
+        self.subtitle_edit = Some((ix, start_state.clone(), end_state, text_state.clone()));
+        text_state.read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// 提交编辑行：时间解析不过或结束早于开始时保持编辑态并报错，
+    /// 不把半成品写进文档；通过才一次写入文字与时间。
+    pub(crate) fn commit_subtitle_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.subtitle_edit.take() else {
+            return;
+        };
+        let subs = std::mem::take(&mut self.subtitle_edit_subs);
+        let (ix, start_state, end_state, text_state) = edit;
+        let start_raw = start_state.read(cx).value().trim().to_owned();
+        let end_raw = end_state.read(cx).value().trim().to_owned();
+        // 正文原样提交（不 trim）：只调时间时输入值与原文逐字相同，
+        // set_cue 不会顺带改掉正文（多行、首尾空白都保留）。
+        let text = text_state.read(cx).value().to_string();
+        let restore = |this: &mut Self| {
+            this.subtitle_edit = Some((ix, start_state, end_state, text_state));
+            this.subtitle_edit_subs = subs;
+        };
+        let Some(start_ms) = parse_timestamp(&start_raw) else {
+            restore(self);
+            self.refresh_subtitle_edit_dirty(cx);
+            self.notice = Some(Notice::error(crate::i18n::se_bad_time(&start_raw)));
+            cx.notify();
+            return;
+        };
+        let Some(end_ms) = parse_timestamp(&end_raw) else {
+            restore(self);
+            self.refresh_subtitle_edit_dirty(cx);
+            self.notice = Some(Notice::error(crate::i18n::se_bad_time(&end_raw)));
+            cx.notify();
+            return;
+        };
+        let outcome = self
+            .subtitle
+            .as_mut()
+            .map(|state| state.doc.set_cue(ix, text, start_ms, end_ms));
+        match outcome {
+            Some(Ok(())) => {
+                self.subtitle_edit_dirty = false;
+                self.schedule_frame(cx);
+            }
+            Some(Err(_)) => {
+                restore(self);
+                self.refresh_subtitle_edit_dirty(cx);
+                self.notice = Some(Notice::error(crate::i18n::t(L::SE_TIME_ORDER)));
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_subtitle_edit(&mut self, cx: &mut Context<Self>) {
+        if self.subtitle_edit.take().is_some() {
+            self.subtitle_edit_subs.clear();
+            self.subtitle_edit_dirty = false;
+            cx.notify();
+        }
+    }
+
+    fn clamp_subtitle_selection(&mut self) {
+        if let Some(state) = self.subtitle.as_mut() {
+            state.selected = match (state.selected, state.doc.is_empty()) {
+                (_, true) => None,
+                (Some(ix), false) => Some(ix.min(state.doc.len() - 1)),
+                (None, false) => Some(0),
+            };
+        }
+    }
+
+    pub(crate) fn subtitle_add_cue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.subtitle_edit.is_some() {
+            self.commit_subtitle_edit(cx);
+            if self.subtitle_edit.is_some() {
+                return;
+            }
+        }
+        let inserted = self
+            .subtitle
+            .as_mut()
+            .and_then(|state| state.doc.insert_after(state.selected));
+        if let Some(ix) = inserted {
+            if let Some(state) = self.subtitle.as_mut() {
+                state.selected = Some(ix);
+            }
+            self.schedule_frame(cx);
+            self.subtitle_scroll
+                .scroll_to_item(ix, ScrollStrategy::Center);
+            self.begin_subtitle_edit(ix, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn subtitle_delete_cue(&mut self, cx: &mut Context<Self>) {
+        // 先校验提交活动编辑：不合法就保留输入停下，不静默丢弃后删除。
+        if !self.try_commit_subtitle_edit(cx) {
+            cx.notify();
+            return;
+        }
+        let selected = self.subtitle_state().and_then(|state| state.selected);
+        let Some(ix) = selected else {
+            return;
+        };
+        let deleted = self
+            .subtitle
+            .as_mut()
+            .is_some_and(|state| state.doc.delete(ix));
+        if deleted {
+            self.clamp_subtitle_selection();
+            self.schedule_frame(cx);
+            self.notice = Some(Notice::info(crate::i18n::t(L::SE_CUE_DELETED)));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn subtitle_split_cue(&mut self, cx: &mut Context<Self>) {
+        if self.subtitle_edit.is_some() {
+            self.commit_subtitle_edit(cx);
+            if self.subtitle_edit.is_some() {
+                return;
+            }
+        }
+        let selected = self.subtitle_state().and_then(|state| state.selected);
+        let mut split_done = false;
+        if let Some(ix) = selected
+            && let Some(state) = self.subtitle.as_mut()
+            && state.doc.split(ix).is_some()
+        {
+            state.selected = Some(ix);
+            split_done = true;
+        }
+        if split_done {
+            self.schedule_frame(cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn subtitle_merge_cue(&mut self, cx: &mut Context<Self>) {
+        if self.subtitle_edit.is_some() {
+            self.commit_subtitle_edit(cx);
+            if self.subtitle_edit.is_some() {
+                return;
+            }
+        }
+        let selected = self.subtitle_state().and_then(|state| state.selected);
+        let mut merge_done = false;
+        if let Some(ix) = selected
+            && let Some(state) = self.subtitle.as_mut()
+            && state.doc.merge_with_next(ix)
+        {
+            state.selected = Some(ix);
+            merge_done = true;
+        }
+        if merge_done {
+            self.schedule_frame(cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn subtitle_undo(&mut self, cx: &mut Context<Self>) {
+        // 先校验提交活动编辑：不合法就保留输入停下，不静默丢弃后撤销。
+        if !self.try_commit_subtitle_edit(cx) {
+            cx.notify();
+            return;
+        }
+        if let Some(state) = self.subtitle.as_mut() {
+            state.doc.undo();
+        }
+        // 撤销可能回退样式：同步镜像，预览/检查器立刻跟上文档。
+        self.sync_style_from_doc(cx);
+        self.clamp_subtitle_selection();
+        self.schedule_frame(cx);
+        cx.notify();
+    }
+
+    /// 全局重做（Ctrl+Shift+Z）：只在字幕编辑页有对象；队列没有重做栈。
+    pub(crate) fn redo_last(&mut self, cx: &mut Context<Self>) {
+        if self.screen == Screen::SubtitleEdit {
+            self.subtitle_redo(cx);
+        }
+    }
+
+    pub(crate) fn subtitle_redo(&mut self, cx: &mut Context<Self>) {
+        if !self.try_commit_subtitle_edit(cx) {
+            cx.notify();
+            return;
+        }
+        if let Some(state) = self.subtitle.as_mut() {
+            state.doc.redo();
+        }
+        // 重做可能恢复样式：同步镜像（同撤销）。
+        self.sync_style_from_doc(cx);
+        self.clamp_subtitle_selection();
+        self.schedule_frame(cx);
+        cx.notify();
+    }
+
+    /// 需走另存为的统一条件（工具栏保存与 Ctrl+S 全局保存共用）：
+    /// 无回写来源，或样式未存且当前来源装不下样式（非可覆写 ASS）。
+    /// 已关联 SRT 但样式未存时为 true；另存默认名由 pick_subtitle_save_as
+    /// 在样式未存时给 .ass。退出路径不经此路由，仍靠 save_subtitle_now
+    /// 的 Err 拦下不误退。
+    pub(crate) fn subtitle_save_as_needed(&self) -> bool {
+        self.subtitle.as_ref().is_some_and(|state| {
+            state.source_path.is_none() || (state.doc.style_dirty() && !can_overwrite_ass(state))
+        })
+    }
+
+    /// 写回可回写文件并清脏（保存按钮与全局保存共用）。返回错误详情。
+    pub(crate) fn save_subtitle_now(&mut self) -> Result<(), String> {
+        let Some(state) = self.subtitle.as_mut() else {
+            return Ok(());
+        };
+        if !state.doc.is_dirty() {
+            return Ok(());
+        }
+        let Some(path) = state.source_path.clone() else {
+            return Err(crate::i18n::t(L::SE_NO_SOURCE_TIP).to_owned());
+        };
+        // 样式还没进任何文件、原地目标又不是可覆写 ASS 时，写下去会丢样式
+        // 还误清脏：拒绝写入并双语提示另存 ASS。退出保存靠这条 Err 停留
+        // 在编辑页；Ctrl+S 无来源时由上层路由到另存（默认名给 .ass）。
+        if state.doc.style_dirty() && state.source_format != FinishedFormat::Ass {
+            return Err(crate::i18n::t(L::SE_STYLE_NOT_SAVED_SAVE_AS_ASS).to_owned());
+        }
+        let style = state.doc.style().clone();
+        let text = render_document(state, state.source_format, &style);
+        write_subtitle_file(&path, &text)?;
+        state.doc.mark_saved();
+        Ok(())
+    }
+
+    pub(crate) fn save_subtitle(&mut self, cx: &mut Context<Self>) {
+        self.commit_subtitle_edit(cx);
+        if self.subtitle_edit.is_some() || !self.subtitle_dirty() {
+            cx.notify();
+            return;
+        }
+        // 无回写来源，或样式未存且当前来源装不下样式（非可覆写 ASS）：
+        // 都走另存为；样式未存时另存默认名/无扩展名都落到 ASS。
+        if self.subtitle_save_as_needed() {
+            self.pick_subtitle_save_as(cx);
+            return;
+        }
+        match self.save_subtitle_now() {
+            Ok(()) => {
+                self.beep(crate::sfx::Sfx::Click);
+                self.notice = Some(Notice::ok(crate::i18n::t(L::SE_SAVED)));
+            }
+            Err(err) => {
+                self.notice = Some(Notice::error(err));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn subtitle_picked(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.picking = false;
+        let Some(path) = path else {
+            cx.notify();
+            return;
+        };
+        let request = SubtitleOpenRequest::External(path);
+        // 先校验提交未回车输入：失败保留输入，不打开。
+        if !self.try_commit_subtitle_edit(cx) {
+            cx.notify();
+            return;
+        }
+        if self.subtitle_dirty() {
+            // 有未保存修改：不在这里径直 load。暂存请求，泵循环拿到
+            // 窗口句柄后 present_pending_subtitle_open 会走
+            // request_open_subtitle 的放弃确认（见 app/mod.rs start_pump）。
+            self.subtitle_pending_open = Some(request);
+            cx.notify();
+            return;
+        }
+        self.load_subtitle(request, cx);
+    }
+
+    pub(crate) fn subtitle_save_as_picked(
+        &mut self,
+        path: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.picking = false;
+        let Some(path) = path else {
+            cx.notify();
+            return;
+        };
+        // 统一先校验提交活动编辑：失败保留输入，本次另存不执行。
+        if !self.try_commit_subtitle_edit(cx) {
+            cx.notify();
+            return;
+        }
+        // 无扩展名时：样式还没存进文件就默认 ASS（唯一装得下样式的格式），
+        // 否则维持原来的默认 SRT；未知扩展名维持原行为（默认 SRT）。
+        let style_dirty = self
+            .subtitle
+            .as_ref()
+            .is_some_and(|state| state.doc.style_dirty());
+        let format = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .and_then(FinishedFormat::from_extension)
+            .unwrap_or(if style_dirty && path.extension().is_none() {
+                FinishedFormat::Ass
+            } else {
+                FinishedFormat::Srt
+            });
+        let target = if path.extension().is_some() {
+            path
+        } else {
+            path.with_extension(format.extension())
+        };
+        // 回报「样式仍未存」给外层的提示判定：只有 ASS 写回了样式元数据。
+        let outcome = self.subtitle.as_mut().map(|state| {
+            let style_pending = state.doc.style_dirty() && format != FinishedFormat::Ass;
+            let style = state.doc.style().clone();
+            let text = render_document(state, format, &style);
+            write_subtitle_file(&target, &text)?;
+            state.source_path = Some(target.clone());
+            state.blocked_source_path = None;
+            state.source_format = format;
+            if format == FinishedFormat::Ass {
+                state.doc.mark_saved();
+            } else {
+                // SRT/VTT 不写样式：只清条目脏，样式脏如实保留。
+                state.doc.mark_cues_saved();
+            }
+            Ok::<bool, String>(style_pending)
+        });
+        match outcome {
+            Some(Ok(true)) => {
+                self.notice = Some(Notice::warn(crate::i18n::t(
+                    L::SE_STYLE_NOT_SAVED_AFTER_SAVE_AS,
+                )));
+            }
+            Some(Ok(false)) => {
+                self.notice = Some(Notice::ok(crate::i18n::t(L::SE_SAVED)));
+            }
+            Some(Err(err)) => {
+                self.notice = Some(Notice::error(err));
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn subtitle_export_picked(
+        &mut self,
+        path: Option<PathBuf>,
+        format: FinishedFormat,
+        cx: &mut Context<Self>,
+    ) {
+        self.picking = false;
+        let Some(path) = path else {
+            cx.notify();
+            return;
+        };
+        // 统一先校验提交活动编辑：失败保留输入，本次导出不执行。
+        if !self.try_commit_subtitle_edit(cx) {
+            cx.notify();
+            return;
+        }
+        let Some(state) = self.subtitle.as_ref() else {
+            return;
+        };
+        // 导出用文档样式（镜像可能还没同步到），且不改变当前文档的
+        // 来源、格式与脏状态——导出只是写一份副本。
+        let style = state.doc.style().clone();
+        let text = render_document(state, format, &style);
+        match write_subtitle_file(&path, &text) {
+            Ok(()) => {
+                self.notice = Some(Notice::ok(crate::i18n::se_exported(&file_name_of(&path))));
+            }
+            Err(err) => {
+                self.notice = Some(Notice::error(err));
+            }
+        }
+        cx.notify();
+    }
+
+    fn suggested_subtitle_name(&self, extension: &str) -> String {
+        let state = self.subtitle_state();
+        suggested_name_for(
+            state.map(|state| state.title.as_str()),
+            state.and_then(|state| state.blocked_source_path.as_deref()),
+            extension,
+        )
+    }
+
+    pub(crate) fn pick_subtitle_open(&mut self, cx: &mut Context<Self>) {
+        if self.picking {
+            return;
+        }
+        self.picking = true;
+        self.apply_effects(AppEffects::command(AppCommand::PickSubtitleOpen), cx);
+    }
+
+    pub(crate) fn pick_subtitle_save_as(&mut self, cx: &mut Context<Self>) {
+        if self.picking || self.subtitle.is_none() {
+            return;
+        }
+        self.commit_subtitle_edit(cx);
+        if self.subtitle_edit.is_some() {
+            self.picking = false;
+            return;
+        }
+        self.picking = true;
+        // 样式还没存进任何文件时默认名给 ASS：SRT 默认名会让用户顺手接受
+        // 一个装不下样式的副本；样式干净时维持原来的 SRT 默认。
+        let extension = if self
+            .subtitle
+            .as_ref()
+            .is_some_and(|state| state.doc.style_dirty())
+        {
+            FinishedFormat::Ass.extension()
+        } else {
+            FinishedFormat::Srt.extension()
+        };
+        let name = self.suggested_subtitle_name(extension);
+        self.apply_effects(
+            AppEffects::command(AppCommand::PickSubtitleSaveAs { name }),
+            cx,
+        );
+    }
+
+    pub(crate) fn pick_subtitle_export(&mut self, format: FinishedFormat, cx: &mut Context<Self>) {
+        if self.picking || self.subtitle.is_none() {
+            return;
+        }
+        self.commit_subtitle_edit(cx);
+        if self.subtitle_edit.is_some() {
+            self.picking = false;
+            return;
+        }
+        self.picking = true;
+        let name = self.suggested_subtitle_name(format.extension());
+        self.apply_effects(
+            AppEffects::command(AppCommand::PickSubtitleExport { name, format }),
+            cx,
+        );
+    }
+}
+
+impl SubtitleDocState {
+    /// 按 `(起, 止, 正文)` 精确键查这条的卡拉OK计时；文字或时间被改过就查不到。
+    pub(crate) fn karaoke_for(&self, cue: &oneasr_core::Cue) -> Option<Arc<[KaraokeSegment]>> {
+        self.karaoke
+            .get(&(cue.start_ms, cue.end_ms, cue.text.clone()))
+            .cloned()
+    }
+
+    /// 这条在 `now` 时刻的逐字高亮范围；普通条目或播放头不在条目内时为 `None`。
+    pub(crate) fn highlight_ranges(
+        &self,
+        cue: &oneasr_core::Cue,
+        now: u64,
+    ) -> Option<(Range<usize>, Option<Range<usize>>)> {
+        let segments = self.karaoke_for(cue)?;
+        karaoke_ranges(&segments, cue.start_ms, cue.end_ms, now)
+    }
+
+    /// 同色高亮的单一区间：已唱与当前段合并为 `0..当前段尾`，界面只给这段
+    /// 文字变色（不加粗、词不设背景）。段开始瞬间即包含该段（与 ASS 普通
+    /// `\k` 在音节开始点亮同步）；无词级计时或播放头不在窗内时为 `None`。
+    pub(crate) fn highlight_range(&self, cue: &oneasr_core::Cue, now: u64) -> Option<Range<usize>> {
+        let (sung, current) = self.highlight_ranges(cue, now)?;
+        let end = current.map(|current| current.end).unwrap_or(sung.end);
+        (end > 0).then_some(0..end)
+    }
+
+    pub(crate) fn source_kind_label(&self) -> &'static str {
+        match self.kind {
+            SubtitleSourceKind::External => crate::i18n::t(L::SE_FROM_FILE),
+            SubtitleSourceKind::Task => crate::i18n::t(L::SE_FROM_TASK),
+            SubtitleSourceKind::History => crate::i18n::t(L::SE_FROM_HISTORY),
+        }
+    }
+}
+
+#[cfg(test)]
+mod safety_tests {
+    use super::{
+        FinishedFormat, HistoryEntry, KaraokeSegment, PathBuf, SubtitleOpenRequest,
+        SubtitleSourceKind, Task, TaskStatus, doc_from_parsed_text, entry_has_timed_subtitle,
+        karaoke_ranges, recent_open_requests, recent_timed_history, render_document,
+        suggested_name_for,
+    };
+
+    fn seg(duration_ms: u64, text: &str) -> KaraokeSegment {
+        KaraokeSegment {
+            duration_ms,
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn karaoke_ranges_follow_real_nonuniform_segments_and_gaps() {
+        let segments = [seg(470, "Hello "), seg(170, "there "), seg(920, "now.")];
+        let (start, end) = (1_000, 2_560);
+        // 间隙与条目外：不亮任何段。
+        assert_eq!(karaoke_ranges(&segments, start, end, 900), None);
+        assert_eq!(karaoke_ranges(&segments, start, end, 2_560), None);
+        // 普通条目（无计时）中途也无高亮，绝不按字数估算。
+        assert_eq!(karaoke_ranges(&[], start, end, 1_500), None);
+        // 起点：当前第一段，已唱为空。
+        assert_eq!(
+            karaoke_ranges(&segments, start, end, 1_000),
+            Some((0..0, Some(0..6)))
+        );
+        // 段内（非匀速第一段 470ms 内任意点都还在第一段）。
+        assert_eq!(
+            karaoke_ranges(&segments, start, end, 1_469),
+            Some((0..0, Some(0..6)))
+        );
+        // 恰在段界：第一段已唱完、第二段成为当前段。
+        assert_eq!(
+            karaoke_ranges(&segments, start, end, 1_470),
+            Some((0..6, Some(6..12)))
+        );
+        // 跨段定位：直接跳到第三段，前两段全唱、第三段为当前段。
+        assert_eq!(
+            karaoke_ranges(&segments, start, end, 2_000),
+            Some((0..12, Some(12..16)))
+        );
+        assert_eq!(
+            karaoke_ranges(&segments, start, end, 2_559),
+            Some((0..12, Some(12..16)))
+        );
+    }
+
+    #[test]
+    fn karaoke_ranges_use_byte_offsets_for_cjk_and_spaces() {
+        let segments = [seg(300, "你好 "), seg(200, "world")];
+        let text = "你好 world";
+        let (sung, current) = karaoke_ranges(&segments, 0, 500, 300).expect("boundary");
+        assert_eq!(&text[sung], "你好 ", "已唱字节区间须落在字符边界上");
+        assert_eq!(&text[current.expect("current")], "world");
+        let (early_sung, early_current) = karaoke_ranges(&segments, 0, 500, 100).expect("early");
+        assert!(early_sung.is_empty());
+        assert_eq!(&text[early_current.expect("current")], "你好 ");
+    }
+
+    const KARAOKE_ASS: &str = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.56,Default,,0,0,0,,{\\k47}Hello {\\k17}there {\\k92}now.\nDialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\k50}台词行\n";
+
+    #[test]
+    fn plain_formats_have_no_karaoke_timing() {
+        for (text, format) in [
+            (
+                "1\n00:00:01,000 --> 00:00:02,000\n普通行\n",
+                FinishedFormat::Srt,
+            ),
+            (
+                "WEBVTT\n\n00:01.000 --> 00:02.000\n普通行\n",
+                FinishedFormat::Vtt,
+            ),
+            (
+                "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,没有卡拉OK标签的ASS行\n",
+                FinishedFormat::Ass,
+            ),
+        ] {
+            let state = doc_from_parsed_text(
+                text,
+                format,
+                "plain".into(),
+                SubtitleSourceKind::External,
+                None,
+            )
+            .expect("plain doc");
+            let cue = state.doc.get(0).expect("cue").clone();
+            assert!(state.karaoke_for(&cue).is_none(), "{format:?} 不应有时机");
+            assert_eq!(
+                state.highlight_ranges(&cue, 1_500),
+                None,
+                "{format:?} 普通行无逐字高亮"
+            );
+        }
+    }
+
+    #[test]
+    fn editing_text_invalidates_only_that_cue_and_undo_restores_timing() {
+        let mut state = doc_from_parsed_text(
+            KARAOKE_ASS,
+            FinishedFormat::Ass,
+            "k.ass".into(),
+            SubtitleSourceKind::External,
+            None,
+        )
+        .expect("karaoke doc");
+        let cue0 = state.doc.get(0).expect("cue0").clone();
+        let cue1 = state.doc.get(1).expect("cue1").clone();
+        assert!(state.karaoke_for(&cue0).is_some(), "打开时计时在");
+        assert!(state.karaoke_for(&cue1).is_some());
+
+        // 改掉第一条文字：只它失效，邻条计时不受影响（精确键，不按下标串行）。
+        state
+            .doc
+            .set_cue(0, "改掉的文字", cue0.start_ms, cue0.end_ms)
+            .expect("set cue");
+        let edited = state.doc.get(0).expect("edited").clone();
+        assert!(state.karaoke_for(&edited).is_none(), "改字后该条失效");
+        assert!(state.karaoke_for(&cue1).is_some(), "邻条不受影响");
+
+        // 撤销恢复原文后，精确键重新命中，计时回来。
+        assert!(state.doc.undo());
+        let restored = state.doc.get(0).expect("restored").clone();
+        assert_eq!(restored.text, cue0.text);
+        assert!(state.karaoke_for(&restored).is_some(), "撤销后计时恢复");
+
+        // 只改时间（文字不变）：三元键不命中，同样失效。
+        state
+            .doc
+            .set_cue(0, cue0.text.clone(), cue0.start_ms + 10, cue0.end_ms)
+            .expect("set times");
+        assert!(
+            state
+                .karaoke_for(state.doc.get(0).expect("shifted"))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn ass_export_through_render_document_keeps_karaoke_tags() {
+        let state = doc_from_parsed_text(
+            KARAOKE_ASS,
+            FinishedFormat::Ass,
+            "k.ass".into(),
+            SubtitleSourceKind::External,
+            None,
+        )
+        .expect("karaoke doc");
+        let out = render_document(
+            &state,
+            FinishedFormat::Ass,
+            &oneasr_core::subtitle::styled::AssStyle::default(),
+        );
+        assert!(
+            out.contains("{\\1c&H0000FFFF&\\2c&H00FFFFFF&}"),
+            "导出应保留事件内双色标签: {out}"
+        );
+        assert!(
+            out.contains("{\\k47}Hello {\\k17}there {\\k92}now."),
+            "导出逐字标签应写每段自身时长（不前移、不丢末段）: {out}"
+        );
+        assert!(
+            out.contains("{\\k50}台词行"),
+            "第二条标签应为自身时长: {out}"
+        );
+    }
+
+    fn hist_entry(
+        id: &str,
+        formats: &[&str],
+        has_timeline: bool,
+        has_transcript: bool,
+    ) -> HistoryEntry {
+        HistoryEntry {
+            id: id.into(),
+            created_at: "2026-11-25 10:00:00".into(),
+            day: "2026-11-25".into(),
+            name: id.into(),
+            stem: id.into(),
+            source: PathBuf::from(format!("/media/{id}.wav")),
+            language: "zh".into(),
+            media_sec: 12.0,
+            process_sec: 3.0,
+            formats: formats.iter().map(|s| (*s).to_owned()).collect(),
+            dir: PathBuf::from(format!("/history/{id}")),
+            has_timeline,
+            preset: "standard".into(),
+            script: String::new(),
+            beautify: false,
+            has_transcript,
+            alignment: false,
+            asr_model: "0.6b".into(),
+            aligner_model: "ultra".into(),
+            size_bytes: 1024,
+            stages: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn recent_timed_history_filters_ineligible_caps_and_dedups() {
+        // 新→旧序：纯文稿（无时间轴、无成品）不能打开成字幕，必须被过滤掉；
+        // 有时间轴+转录文稿的记录可重新生成，算合格。
+        let entries = vec![
+            hist_entry("txt-only", &["txt"], false, true),
+            hist_entry("timeline", &[], true, true),
+            hist_entry("srt-a", &["srt"], false, false),
+            hist_entry("srt-a", &["srt"], false, false),
+            hist_entry("ass-b", &["ass"], false, false),
+            hist_entry("vtt-c", &["vtt"], false, false),
+        ];
+        let ids: Vec<&str> = recent_timed_history(&entries, 3)
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["timeline", "srt-a", "ass-b"],
+            "只留可打开字幕的至多 3 条、按原顺序、id 不重复"
+        );
+        assert!(
+            recent_timed_history(&entries, 0).is_empty(),
+            "limit 0 应为空"
+        );
+        assert!(
+            !entry_has_timed_subtitle(&hist_entry("x", &["txt"], false, true)),
+            "只有转录文稿、没有时间轴与成品时不可打开为带时间字幕"
+        );
+        assert!(
+            entry_has_timed_subtitle(&hist_entry("y", &[], true, true)),
+            "有时间轴与转录文稿时可重新生成字幕"
+        );
+    }
+
+    #[test]
+    fn recent_open_requests_open_same_source_by_exact_history_id() {
+        // 同一媒体转过两次：两条历史同源、不同 id。按路径反查任务再打开只会
+        // 命中最新一条，旧行必须按自己的确切 id 打开；已覆盖的任务也不能
+        // 再以 TaskDone 补一行重复行，无对应历史时才补足到上限。
+        let source = std::path::absolute("/media/same.wav").expect("absolute source");
+        let mut newer = hist_entry("ep-new", &["srt"], false, false);
+        newer.source = source.clone();
+        newer.name = "same-new".into();
+        let mut older = hist_entry("ep-old", &["srt"], false, false);
+        older.source = source.clone();
+        older.name = "same-old".into();
+        let entries = vec![newer, older];
+
+        let mut covered = Task::from_path("/media/same.wav", "zh");
+        covered.id = "task-covered".into();
+        covered.path = PathBuf::from("/media/same.wav");
+        covered.status = TaskStatus::Done;
+        let mut orphan = Task::from_path("/media/orphan.wav", "zh");
+        orphan.id = "task-orphan".into();
+        orphan.path = PathBuf::from("/media/orphan.wav");
+        orphan.status = TaskStatus::Done;
+        let mut pending = Task::from_path("/media/pending.wav", "zh");
+        pending.id = "task-pending".into();
+        pending.path = PathBuf::from("/media/pending.wav");
+        let tasks = vec![covered, orphan, pending];
+
+        let requests = recent_open_requests(&entries, &tasks, 3);
+        assert_eq!(
+            requests,
+            [
+                (
+                    SubtitleOpenRequest::HistoryDone("ep-new".into()),
+                    "same-new".to_owned(),
+                    "2026-11-25 10:00:00".to_owned(),
+                ),
+                (
+                    SubtitleOpenRequest::HistoryDone("ep-old".into()),
+                    "same-old".to_owned(),
+                    "2026-11-25 10:00:00".to_owned(),
+                ),
+                (
+                    SubtitleOpenRequest::TaskDone("task-orphan".into()),
+                    "orphan.wav".to_owned(),
+                    String::new(),
+                ),
+            ],
+            "历史行按确切 id、覆盖任务不重复占位、无历史的完成任务才补足、未完成不补"
+        );
+        let capped = recent_open_requests(&entries, &tasks, 2);
+        assert_eq!(capped.len(), 2, "历史已满上限时不留补足行");
+        assert!(
+            capped
+                .iter()
+                .all(|(request, _, _)| matches!(request, SubtitleOpenRequest::HistoryDone(_))),
+            "满上限的两行都应是按 id 打开的历史行"
+        );
+    }
+
+    #[test]
+    fn lossy_ass_import_requires_save_as() {
+        let state = doc_from_parsed_text(
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\b1}Title",
+            FinishedFormat::Ass, "title.ass".into(), SubtitleSourceKind::External,
+            Some(PathBuf::from("title.ass")),
+        ).unwrap();
+        assert!(
+            state.source_path.is_none(),
+            "不能用已去除标签的对白覆盖原始 ASS"
+        );
+    }
+
+    #[test]
+    fn lossy_srt_import_requires_save_as_and_plain_srt_may_overwrite() {
+        // 时间行带定位参数：宽容解析能打开，但重渲染会丢掉参数，
+        // 原地覆写有损，必须强制另存（source_path 置空）。
+        let lossy = "1\n00:00:00,000 --> 00:00:01,000 align:center\n定位行\n\n";
+        let state = doc_from_parsed_text(
+            lossy,
+            FinishedFormat::Srt,
+            "定位.srt".into(),
+            SubtitleSourceKind::External,
+            Some(PathBuf::from("定位.srt")),
+        )
+        .expect("lossy srt still opens");
+        assert!(
+            state.source_path.is_none(),
+            "有损 SRT 不得原地覆写原件: {:?}",
+            state.source_path
+        );
+        assert_eq!(state.doc.get(0).expect("cue").text, "定位行");
+        // 规范 SRT 往返无损：保留回写路径。
+        let plain = "1\n00:00:00,000 --> 00:00:01,000\n普通行\n\n";
+        let state = doc_from_parsed_text(
+            plain,
+            FinishedFormat::Srt,
+            "普通.srt".into(),
+            SubtitleSourceKind::External,
+            Some(PathBuf::from("普通.srt")),
+        )
+        .expect("plain srt");
+        assert_eq!(
+            state.source_path,
+            Some(PathBuf::from("普通.srt")),
+            "往返无损的 SRT 应可原地保存"
+        );
+    }
+
+    #[test]
+    fn suggested_save_as_name_avoids_blocked_original() {
+        let blocked = PathBuf::from("原片.srt");
+        assert_eq!(
+            suggested_name_for(Some("原片.srt"), Some(&blocked), "srt"),
+            "原片-edited.srt",
+            "有损 SRT 另存默认名不该指向原件"
+        );
+        assert_eq!(
+            suggested_name_for(Some("原片.srt"), None, "srt"),
+            "原片.srt",
+            "无阻挡来源时默认名照常派生"
+        );
+        assert_eq!(
+            suggested_name_for(None, None, "vtt"),
+            "subtitles.vtt",
+            "无标题时回退到通用名"
+        );
+    }
+
+    #[test]
+    fn highlight_range_merges_sung_and_current_and_lights_at_segment_start() {
+        let state = doc_from_parsed_text(
+            KARAOKE_ASS,
+            FinishedFormat::Ass,
+            "k.ass".into(),
+            SubtitleSourceKind::External,
+            None,
+        )
+        .expect("karaoke doc");
+        let cue = state.doc.get(0).expect("cue").clone();
+        // 音节开始即亮：now==条目起点时第一段整段已在单一高亮区间内。
+        assert_eq!(state.highlight_range(&cue, 1_000), Some(0..6));
+        assert_eq!(state.highlight_range(&cue, 1_469), Some(0..6));
+        // 段界：第二段开始瞬间即亮，已唱与当前词合成一整段（同色渲染用，
+        // 不再区分已唱/当前两段样式）。
+        assert_eq!(state.highlight_range(&cue, 1_470), Some(0..12));
+        assert_eq!(state.highlight_range(&cue, 2_000), Some(0..16));
+        // 窗口外没有高亮区间。
+        assert_eq!(state.highlight_range(&cue, 900), None);
+        assert_eq!(state.highlight_range(&cue, 2_560), None);
+        // 无词时间（SRT）恒无区间：靠整行活动底色提示，不按字数猜进度。
+        let plain = doc_from_parsed_text(
+            "1\n00:00:01,000 --> 00:00:02,000\n普通行\n",
+            FinishedFormat::Srt,
+            "p.srt".into(),
+            SubtitleSourceKind::External,
+            None,
+        )
+        .expect("plain doc");
+        let plain_cue = plain.doc.get(0).expect("plain cue").clone();
+        assert_eq!(plain.highlight_range(&plain_cue, 1_500), None);
+    }
+}

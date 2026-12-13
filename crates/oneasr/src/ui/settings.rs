@@ -135,6 +135,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.close_to_tray = on),
             )),
+        section_top_rule(0, width.is_wide()),
         cx,
     );
 
@@ -208,6 +209,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.resident_models = on),
             )),
+        section_top_rule(1, width.is_wide()),
         cx,
     );
 
@@ -311,6 +313,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     },
                 ),
             )),
+        section_top_rule(2, width.is_wide()),
         cx,
     );
 
@@ -459,6 +462,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         this.request_reset_default(window, cx);
                     })),
             )),
+        section_top_rule(3, width.is_wide()),
         cx,
     );
 
@@ -482,13 +486,13 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(space::S4));
+            .gap(px(space::S5));
         let mut right = div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(space::S4));
+            .gap(px(space::S5));
         for (ix, (_, panel)) in panels.into_iter().enumerate() {
             if ix < 2 {
                 left = left.child(panel);
@@ -500,7 +504,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .w_full()
             .flex()
             .items_start()
-            .gap(px(space::S4))
+            // 双栏中缝比组内间距宽一档（32px）：左右两列是两个独立分组，
+            // 中缝太窄时右列像左列的续行，分组关系读不出来。
+            .gap(px(space::S7))
             .child(left)
             .child(right)
     } else {
@@ -509,7 +515,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .max_w(px(SINGLE_COL_MAX))
             .flex()
             .flex_col()
-            .gap(px(space::S4));
+            .gap(px(space::S5));
         for (_, panel) in panels.into_iter() {
             col = col.child(panel);
         }
@@ -519,14 +525,27 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     crate::ui::page_scroll("settings-scroll", &app.settings_scroll, width, body)
 }
 
+/// 分组顶部的轻分隔线：每列首组不挂，其余组挂一条发丝线。
+///
+/// 宽屏双栏时列首是第 0、2 组，单栏时只有第 0 组。以前四组各套一张
+/// 带边框圆角的卡，分隔靠卡与卡的间距；现在分组平铺，组与组之间只剩
+/// 一条线和标题层级——双栏里若把第 2 组也挂上线，右栏顶部会多一条
+/// 无主的横线。序号即 `render` 里建分区的顺序，与双栏分配同源。
+fn section_top_rule(index: usize, wide: bool) -> bool {
+    index != 0 && !(wide && index == 2)
+}
+
 /// 一个设置分区：标题 + 「看说明」入口 + 内容。
 ///
 /// 标题下面不挂解释：字段就摆在下面，再补一句「这一节决定什么」只是噪音。
 /// 「看说明」一键到说明书里同名的那一节（概念、流程、默认值都在那边）。
+/// 分区本身不套卡：组内行与行之间已有发丝线，再套一层边框卡就是
+/// 卡在卡里（列表行画在卡面、外面再包一圈分隔，两层线抢戏）。
 fn section<T: IntoElement>(
     ink: &Ink,
     part: ManualSection,
     panel: T,
+    top_rule: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let title = t(part.title());
@@ -538,11 +557,9 @@ fn section<T: IntoElement>(
         .test_support()
         .w_full()
         .min_w_0()
-        .p(px(space::S4))
-        .bg(ink.surface)
-        .border_1()
-        .border_color(ink.border)
-        .rounded(px(radius::CARD))
+        .when(top_rule, |this| {
+            this.border_t_1().border_color(ink.border).pt(px(space::S4))
+        })
         .child(
             div().flex().flex_col().gap(px(space::S1)).child(
                 div()
@@ -1168,7 +1185,29 @@ fn _settings_ty(_: &Settings) {}
 
 #[cfg(test)]
 mod tests {
-    use super::{UI_LANG_ICONS, backend_choices, han_choices, segment_choices, ui_lang_choices};
+    use super::{
+        UI_LANG_ICONS, backend_choices, han_choices, section_top_rule, segment_choices,
+        ui_lang_choices,
+    };
+
+    #[test]
+    fn section_top_rule_skips_only_column_heads() {
+        for wide in [false, true] {
+            assert!(
+                !section_top_rule(0, wide),
+                "第 0 组是任何排布的列首，不挂线"
+            );
+        }
+        assert!(section_top_rule(1, false), "单栏第 1 组要与第 0 组分开");
+        assert!(section_top_rule(2, false), "单栏第 2 组要与第 1 组分开");
+        assert!(section_top_rule(3, false), "单栏第 3 组要分开");
+        assert!(section_top_rule(1, true), "宽屏左栏第 1 组要分开");
+        assert!(
+            !section_top_rule(2, true),
+            "宽屏第 2 组是右栏列首，挂线会在栏顶多一条无主横线"
+        );
+        assert!(section_top_rule(3, true), "宽屏右栏第 3 组要分开");
+    }
     use crate::ui::segmented::SegIcon;
     use gpui_kit::assets::IconName;
     use oneasr_core::i18n::UiLang;

@@ -137,6 +137,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .label(t(L::HW_NEW_GROUP))
         .w_full()
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add_hotword_group(cx)));
+    // 左轨贴窗口左缘：无圆角、无四边描边，只在与编辑区交界处留一条 1px 分隔线
+    // （与侧边栏同一画法）；轨宽仍由响应式档位钉住，滚动条通道由列表的右内边距留出。
     let rail = div()
         .id("hotword-rail")
         .test_support()
@@ -145,8 +147,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .min_h_0()
         .flex()
         .flex_col()
-        .rounded(px(radius::CARD))
-        .border_1()
+        .border_r_1()
         .border_color(ink.border)
         .bg(ink.raised)
         .pl(px(space::S3))
@@ -156,34 +157,37 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .child(rows);
 
     let Some(group) = current_group else {
-        let mut view = div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .px(px(width.gutter()))
-            .pb(px(width.gutter()))
-            .flex()
-            .flex_col()
-            .gap(px(space::S4));
-        if let Some(banner) = banner {
-            view = view.child(banner);
-        }
         // 零词组（删干净，或全新存储的初始态）：空态直接给新建入口，
-        // 否则这页就成了没有出口的死路。
-        let new_group = btn::secondary("hotwords-add-group")
-            .small()
+        // 否则这页就成了没有出口的死路。空态只居中放标题与主操作，不再套白卡片。
+        let new_group = btn::primary("hotwords-add-group")
             .icon(IconName::Plus)
             .label(t(L::HW_NEW_GROUP))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add_hotword_group(cx)))
             .into_any_element();
-        return centered(view.child(crate::ui::empty_state(
-            &ink,
-            "hotwords-empty",
-            IconName::List,
-            t(L::HW_EMPTY),
-            "",
-            new_group,
-        )));
+        let mut view = div().flex_1().min_h_0().w_full().flex().flex_col();
+        if let Some(banner) = banner {
+            view = view.child(banner);
+        }
+        return view
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(px(space::S4))
+                    .child(crate::ui::empty_content(
+                        &ink,
+                        "hotwords-empty",
+                        IconName::List,
+                        t(L::HW_EMPTY),
+                        "",
+                        new_group,
+                    )),
+            )
+            .into_any_element();
     };
 
     let group_id = group.id.clone();
@@ -343,6 +347,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         })
         .children(crate::ui::motion::fly::layer(&fly_store, fly_now, &ink));
 
+    // 编辑区与左轨一样贴边直角：外边距归零，靠左轨的 1px 右边框分栏；
+    // 内容只在内部留 16px 呼吸（标题行与词牌区右缘再让出滚动条通道）。
     let editor = div()
         .id("hotword-editor")
         .test_support()
@@ -351,41 +357,29 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .min_h_0()
         .flex()
         .flex_col()
-        .rounded(px(radius::CARD))
-        .border_1()
-        .border_color(ink.border)
         .bg(ink.surface)
-        .pl(px(space::S5))
-        .py(px(space::S5))
+        .pl(px(space::S4))
+        .pt(px(space::S4))
+        .pb(px(space::S3))
         .gap(px(space::S4))
         .child(header)
         .child(chip_area);
 
-    let mut view = div()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .px(px(width.gutter()))
-        .pb(px(width.gutter()))
-        .flex()
-        .flex_col()
-        .gap(px(space::S4));
+    let mut view = div().flex_1().min_h_0().w_full().flex().flex_col();
     if let Some(banner) = banner {
         view = view.child(banner);
     }
-    centered(
-        view.child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .items_stretch()
-                .gap(px(space::S4))
-                .child(rail)
-                .child(editor),
-        ),
+    view.child(
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .items_stretch()
+            .child(rail)
+            .child(editor),
     )
+    .into_any_element()
 }
 
 struct HotwordWordMenu {
@@ -522,18 +516,6 @@ fn default_star(group_id: &str, is_default: bool, cx: &mut Context<OneAsrApp>) -
         .into_any_element()
 }
 
-fn centered(view: Div) -> AnyElement {
-    div()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .child(view)
-        .into_any_element()
-}
-
 fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<AnyElement> {
     let status = app.sensevoice_status();
     if status.ready {
@@ -543,20 +525,23 @@ fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Any
     let key = ModelId::SenseVoiceSmall.as_str();
     let busy = app.download_percent(key);
 
+    // 警告只是一条贴边的轻量提示条：全宽满边、一条下分隔线，不再是浮起的圆角块。
     let mut bar = div()
         .id("hotword-model-banner")
-        .h(px(size::BANNER))
         .w_full()
+        .flex_shrink_0()
         .flex()
         .items_center()
         .gap(px(space::S3))
-        .px(px(space::S3))
-        .rounded(px(radius::CONTROL))
-        .bg(ink.accent_soft)
+        .px(px(space::S4))
+        .py(px(space::S2))
+        .border_b_1()
+        .border_color(ink.border)
+        .bg(ink.warn_soft)
         .child(
             Icon::new(IconName::TriangleAlert)
-                .with_size(Size::Size(px(16.0)))
-                .text_color(ink.accent_fg),
+                .with_size(Size::Size(px(14.0)))
+                .text_color(ink.warn),
         )
         .child(
             div()
@@ -564,8 +549,8 @@ fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Any
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(fs::BODY))
-                .text_color(ink.accent_fg)
+                .text_size(px(fs::META))
+                .text_color(ink.warn)
                 .child(t(L::HW_MODEL_MISSING)),
         )
         .child(div().flex_1());

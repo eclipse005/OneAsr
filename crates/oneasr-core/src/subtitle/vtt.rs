@@ -16,7 +16,7 @@ pub fn to_vtt_from_cues(cues: &[Cue]) -> String {
     out
 }
 
-fn format_ms_to_vtt_time(total_ms: u64) -> String {
+pub(crate) fn format_ms_to_vtt_time(total_ms: u64) -> String {
     let hours = total_ms / 3_600_000;
     let minutes = (total_ms % 3_600_000) / 60_000;
     let seconds = (total_ms % 60_000) / 1_000;

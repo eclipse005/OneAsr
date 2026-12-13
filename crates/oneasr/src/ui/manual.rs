@@ -4,7 +4,7 @@ use gpui_kit::*;
 use oneasr_core::i18n::Str;
 
 use crate::app::OneAsrApp;
-use crate::design::tokens::{fs, layout, radius, space};
+use crate::design::tokens::{fs, layout, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 
@@ -43,7 +43,7 @@ struct Feature {
 const FEATURES: &[Feature] = &[
     Feature {
         icon: IconName::ListChecks,
-        title: L::NAV_QUEUE,
+        title: L::SCR_QUEUE,
         body: L::M_F_QUEUE_BODY,
         points: &[
             L::M_F_QUEUE_1,
@@ -54,25 +54,36 @@ const FEATURES: &[Feature] = &[
     },
     Feature {
         icon: IconName::FileText,
-        title: L::NAV_TRANSCRIPT,
+        title: L::SCR_TRANSCRIPT,
         body: L::M_F_TR_BODY,
         points: &[L::M_F_TR_1, L::M_F_TR_2, L::M_F_TR_3, L::M_F_TR_4],
     },
     Feature {
+        icon: IconName::Captions,
+        title: L::SCR_SUBTITLE_EDIT,
+        body: L::M_F_SUBEDIT_BODY,
+        points: &[
+            L::M_F_SUBEDIT_1,
+            L::M_F_SUBEDIT_2,
+            L::M_F_SUBEDIT_3,
+            L::M_F_SUBEDIT_4,
+        ],
+    },
+    Feature {
         icon: IconName::Languages,
-        title: L::NAV_HOTWORDS,
+        title: L::SCR_HOTWORDS,
         body: L::M_F_HW_BODY,
         points: &[L::M_F_HW_1, L::M_F_HW_2, L::M_F_HW_3, L::M_F_HW_4],
     },
     Feature {
         icon: IconName::ChartColumn,
-        title: L::NAV_STATS,
+        title: L::SCR_STATS,
         body: L::M_F_STATS_BODY,
         points: &[L::M_F_STATS_1, L::M_F_STATS_2, L::M_F_STATS_3],
     },
     Feature {
         icon: IconName::FolderClock,
-        title: L::NAV_HISTORY,
+        title: L::SCR_HISTORY,
         body: L::M_F_HIST_BODY,
         points: &[L::M_F_HIST_1, L::M_F_HIST_2, L::M_F_HIST_3],
     },
@@ -350,14 +361,15 @@ pub fn render(
         ),
     };
 
+    // 页签区同样吃响应式阅读边距：顶部与正文同一条 gutter 缝，页签与
+    // 内容之间不另加 gap——page_scroll 的顶部留白已经是正文的呼吸口。
     div()
         .flex_1()
         .min_h_0()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(space::S4))
-        .child(div().w_full().px(px(gutter)).child(tabs))
+        .child(div().w_full().px(px(gutter)).pt(px(gutter)).child(tabs))
         .child(body)
         .into_any_element()
 }
@@ -410,6 +422,11 @@ fn features(app: &OneAsrApp, width: crate::design::tokens::layout::Width, ink: &
         for feature in chunk {
             row = row.child(card_slot(feature, ink));
         }
+        // 末行不足一整列时用空格补齐槽宽：不补的话最后一张会被 flex_1
+        // 拉成整行横幅（七节功能在三列下就是 3+3+1）。
+        for _ in chunk.len()..columns {
+            row = row.child(div().flex_1().min_w_0());
+        }
         grid = grid.child(row);
     }
     scroll(app, "features", width, grid)
@@ -424,17 +441,14 @@ fn card_slot(feature: &Feature, ink: &Ink) -> Div {
 }
 
 fn feature_card(feature: &Feature, ink: &Ink) -> Div {
+    // 功能块不再套卡：网格的间距本身就是分隔，再套一层边框底色只是把
+    // 说明文字包进一排空盒子。图标留一格槽位与标题对齐，不再垫底盒。
     let mut col = div()
         .w_full()
         .h_full()
         .flex()
         .flex_col()
         .gap(px(space::S2))
-        .p(px(space::S4))
-        .bg(ink.surface)
-        .border_1()
-        .border_color(ink.border)
-        .rounded(px(radius::CARD))
         .child(
             div()
                 .flex()
@@ -447,11 +461,9 @@ fn feature_card(feature: &Feature, ink: &Ink) -> Div {
                         .justify_center()
                         .size(px(28.0))
                         .flex_shrink_0()
-                        .rounded(px(radius::CONTROL))
-                        .bg(ink.accent_soft)
                         .child(
                             Icon::new(feature.icon)
-                                .size(px(16.0))
+                                .size(px(20.0))
                                 .text_color(ink.accent),
                         ),
                 )
@@ -839,7 +851,16 @@ mod tests {
 
     #[test]
     fn manual_features_cover_the_product() {
-        assert_eq!(FEATURES.len(), 6);
+        assert_eq!(FEATURES.len(), 7);
+        // 字幕编辑是导航里的一页，说明书里必须有对应的一节（标题与导航同名）。
+        assert_eq!(
+            FEATURES
+                .iter()
+                .filter(|f| f.title.zh == crate::i18n::L::SCR_SUBTITLE_EDIT.zh)
+                .count(),
+            1,
+            "缺字幕编辑那一节说明"
+        );
         for feature in FEATURES {
             assert!(!feature.body.zh.is_empty() && !feature.body.en.is_empty());
             assert!(feature.points.len() >= 3);

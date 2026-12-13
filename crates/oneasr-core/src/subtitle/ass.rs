@@ -293,7 +293,7 @@ fn push_separator_char(body: &mut String, ch: char) {
     }
 }
 
-fn header(out: &mut String, st: &KaraokeStyle) {
+pub(crate) fn header(out: &mut String, st: &KaraokeStyle) {
     out.push_str("[Script Info]\n");
     out.push_str(&format!("Title: {}\n", st.title));
     out.push_str("ScriptType: v4.00+\n");
@@ -334,7 +334,7 @@ fn ass_colour(v: u32) -> String {
     format!("&H{v:08X}")
 }
 
-fn fmt_ass_time(total_ms: u64) -> String {
+pub(crate) fn fmt_ass_time(total_ms: u64) -> String {
     let cs = (total_ms / 10) as i64;
     let (cs, s) = (cs % 100, cs / 100);
     let (s, m) = (s % 60, s / 60);

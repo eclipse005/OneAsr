@@ -1,12 +1,27 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ConfirmKind {
-    Quit { running: bool },
-    Polish { task: String },
-    RereadTranscript { task: String },
-    DeleteHotword { group: String },
+    Quit {
+        running: bool,
+    },
+    Polish {
+        task: String,
+    },
+    RereadTranscript {
+        task: String,
+    },
+    DeleteHotword {
+        group: String,
+    },
     ResetSettings,
     ClearTaskLog,
     DeleteHistory,
+    DiscardSubtitle {
+        open: crate::app::subtitle_edit::SubtitleOpenRequest,
+    },
+    RegenerateSubtitle,
+    ReplaceTranscript {
+        task: String,
+    },
 }
 
 #[derive(Clone, Debug)]

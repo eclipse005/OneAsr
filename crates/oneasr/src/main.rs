@@ -31,6 +31,7 @@ actions!(
         StartAllRows,
         SaveDirty,
         UndoLast,
+        RedoLast,
     ]
 );
 
@@ -58,6 +59,16 @@ fn main() {
                 KeyBinding::new("ctrl-shift-a", StartAllRows, Some("Queue")),
                 KeyBinding::new("ctrl-s", SaveDirty, None),
                 KeyBinding::new("ctrl-z", UndoLast, None),
+                KeyBinding::new("ctrl-shift-z", RedoLast, None),
+                // 文稿页左侧配对列表与队列同一套键盘契约（上下文随页走）。
+                KeyBinding::new("up", SelectPrevRow, Some("Transcript")),
+                KeyBinding::new("down", SelectNextRow, Some("Transcript")),
+                KeyBinding::new("enter", StartSelectedRow, Some("Transcript")),
+                KeyBinding::new("delete", DeleteSelectedRow, Some("Transcript")),
+                KeyBinding::new("ctrl-o", AddMedia, Some("Transcript")),
+                KeyBinding::new("ctrl-shift-a", StartAllRows, Some("Transcript")),
+                KeyBinding::new("up", SelectPrevRow, Some("SubtitleEdit")),
+                KeyBinding::new("down", SelectNextRow, Some("SubtitleEdit")),
             ]);
             ui::init(cx);
 
@@ -83,7 +94,9 @@ fn main() {
                 }
                 if take_screen {
                     screen = Some(match arg.to_string_lossy().as_ref() {
-                        "transcript" | "subtitle" => ui::Screen::Transcript,
+                        "transcript" | "match" | "script" | "subtitle" => ui::Screen::Transcript,
+                        "subtitle-edit" | "editor" => ui::Screen::SubtitleEdit,
+                        "queue" | "auto" => ui::Screen::Queue,
                         "hotwords" => ui::Screen::Hotwords,
                         "stats" => ui::Screen::Stats,
                         "history" => ui::Screen::History,

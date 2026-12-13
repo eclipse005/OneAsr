@@ -323,6 +323,24 @@ fn hotword_rail_keeps_many_groups_inside_bounds_without_clipping(cx: &mut TestAp
                 rail.right() <= editor.left(),
                 "左轨右边缘必须在编辑器左边缘之前：rail={rail:?}, editor={editor:?}"
             );
+            // 全局统一：工作区外边距归零、面板贴边直角。左轨左缘贴画布左缘
+            // （画布左缘即侧边栏右缘）、编辑区右缘贴画布右缘（即 canvas-wrap 右缘），
+            // 两栏之间无沟槽——只许一条 1px 分隔线，即轨右缘与编辑区左缘相接
+            //（旧布局这里有 gutter 边距 + 16px 间隙）。
+            let sidebar = window.find("sidebar").bounds();
+            let canvas_wrap = window.find("canvas-wrap").bounds();
+            assert!(
+                (f32::from(rail.origin.x) - f32::from(sidebar.right())).abs() <= 0.5,
+                "{label}：左轨左缘必须贴画布左缘（外边距归零）：rail={rail:?}, sidebar={sidebar:?}"
+            );
+            assert!(
+                (f32::from(editor.right()) - f32::from(canvas_wrap.right())).abs() <= 0.5,
+                "{label}：编辑区右缘必须贴画布右缘：editor={editor:?}, canvas_wrap={canvas_wrap:?}"
+            );
+            assert!(
+                (f32::from(editor.origin.x) - f32::from(rail.right())).abs() <= 0.5,
+                "{label}：两栏必须直接相接、不留沟槽：rail={rail:?}, editor={editor:?}"
+            );
 
             let add = window.find("hotwords-add-group").bounds();
             assert!(

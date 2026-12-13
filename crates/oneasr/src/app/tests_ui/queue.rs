@@ -188,7 +188,13 @@ fn queue_wide_layout_pairs_list_with_selected_task_details(cx: &mut TestAppConte
         let detail = window.find("queue-detail").bounds();
         assert!(f32::from(list.size.width) >= 520.0);
         assert!(f32::from(detail.size.width) >= 360.0);
-        assert!(detail.origin.x > list.origin.x + list.size.width);
+        // 详情与列表相邻贴边：只隔详情左边一条 1px 细线，不留沟槽也不重叠。
+        let list_right = f32::from(list.origin.x) + f32::from(list.size.width);
+        assert!(
+            (f32::from(detail.origin.x) - list_right).abs() <= 1.0,
+            "详情应贴着列表右缘：detail x={} list_right={list_right}",
+            detail.origin.x
+        );
     })
     .expect("render wide queue detail");
 }
@@ -353,7 +359,7 @@ fn the_quit_request_takes_the_window_down_before_the_process_exits(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn queue_header_aligns_with_body_at_extra_wide(cx: &mut TestAppContext) {
+fn queue_wide_workspace_is_flush_between_panels(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
 
     let app = fresh_app(cx);
@@ -368,29 +374,38 @@ fn queue_header_aligns_with_body_at_extra_wide(cx: &mut TestAppContext) {
             app.add_paths(vec![media], cx);
         });
     });
-    // 全屏（1920）下标题行不能被 1440 限宽居中夹在中间：队列正文是全宽的，
-    // 标题左缘与卡片左缘、开始按钮右缘与正文右缘都必须对齐。
+    // 全屏（1920）下工作区必须贴边铺满：顶部贴标题壳底边，列表与详情
+    // 相邻只隔一条 1px 细线，不留外边距与面板沟槽，两栏同高同底。
+    // 标题/工具栏的内缩归外壳，这里只验工作区自身贴边。
     let handle = open_sized_window(cx, &app, 1920.0, 1080.0);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let title = window.find("page-title").bounds();
         let card = window.find("queue-list-card").bounds();
+        let detail = window.find("queue-detail").bounds();
+        let context_bar = window.find("context-bar").bounds();
+        let card_right = f32::from(card.origin.x) + f32::from(card.size.width);
+        let gap = f32::from(detail.origin.x) - card_right;
         assert!(
-            (f32::from(card.origin.x) - f32::from(title.origin.x)).abs() <= 1.0,
-            "全屏下标题应贴着正文左缘：card x={} title x={}",
-            card.origin.x,
-            title.origin.x
+            gap.abs() <= 1.0,
+            "列表与详情之间不该留沟槽：detail x={} card_right={card_right}",
+            detail.origin.x
         );
-        let start = window.find("start-all").bounds();
-        let start_right = f32::from(start.origin.x) + f32::from(start.size.width);
-        // 右缘对齐正文行右缘：窗口宽减去宽屏 gutter（S6=24）。
-        let expected_right = f32::from(window.viewport_size().width) - 24.0;
+        let context_bottom = f32::from(context_bar.origin.y) + f32::from(context_bar.size.height);
+        let top_gap = f32::from(card.origin.y) - context_bottom;
         assert!(
-            (start_right - expected_right).abs() <= 1.0,
-            "全屏下开始按钮应贴着正文右缘：start_right={start_right} expected={expected_right}"
+            top_gap.abs() <= 1.0,
+            "工作区顶部应贴标题壳底边：card y={} context底={context_bottom}",
+            card.origin.y
+        );
+        let card_bottom = f32::from(card.origin.y) + f32::from(card.size.height);
+        let detail_bottom = f32::from(detail.origin.y) + f32::from(detail.size.height);
+        assert!(
+            (f32::from(card.origin.y) - f32::from(detail.origin.y)).abs() <= 1.0
+                && (card_bottom - detail_bottom).abs() <= 1.0,
+            "两栏应同高贴满工作区：card={card:?} detail={detail:?}"
         );
     })
-    .expect("measure queue header at extra wide");
+    .expect("measure flush queue workspace at extra wide");
 }
 
 #[gpui_kit::test]
@@ -444,7 +459,6 @@ fn queue_row_keeps_only_primary_controls_and_one_more_menu(cx: &mut TestAppConte
         for label in [
             t(L::TASK_START),
             t(L::QUEUE_HOTWORDS),
-            t(L::SCRIPT_ATTACH),
             t(L::TASK_OPEN_DIR),
             t(L::TASK_REMOVE),
         ] {
@@ -456,6 +470,13 @@ fn queue_row_keeps_only_primary_controls_and_one_more_menu(cx: &mut TestAppConte
                 "右键菜单里缺少 {label}"
             );
         }
+        assert!(
+            window
+                .within("popup-menu")
+                .try_find_by_label(t(L::SCRIPT_ATTACH))
+                .is_none(),
+            "自动页行菜单不该有挂文稿入口，挂载在文稿匹配页"
+        );
         window.within("popup-menu").press("escape", cx);
     })
     .expect("inspect the context menu");
@@ -475,12 +496,7 @@ fn queue_row_keeps_only_primary_controls_and_one_more_menu(cx: &mut TestAppConte
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        for label in [
-            t(L::QUEUE_HOTWORDS),
-            t(L::SCRIPT_ATTACH),
-            t(L::TASK_OPEN_DIR),
-            t(L::TASK_REMOVE),
-        ] {
+        for label in [t(L::QUEUE_HOTWORDS), t(L::TASK_OPEN_DIR), t(L::TASK_REMOVE)] {
             assert!(
                 window
                     .within("popup-menu")
@@ -944,9 +960,16 @@ fn queue_blank_area_menu_acts_on_the_whole_queue(cx: &mut TestAppContext) {
         assert!(
             window
                 .within("popup-menu")
-                .try_find_by_label(t(L::SCRIPT_ATTACH))
+                .try_find_by_label(t(L::TASK_REMOVE))
                 .is_some(),
             "行的右键菜单必须仍然是行命令"
+        );
+        assert!(
+            window
+                .within("popup-menu")
+                .try_find_by_label(t(L::SCRIPT_ATTACH))
+                .is_none(),
+            "自动页行菜单不该有挂文稿入口"
         );
         assert!(
             window

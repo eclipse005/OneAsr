@@ -29,6 +29,9 @@ pub(crate) mod segmented;
 pub mod settings;
 pub(crate) mod setup;
 pub mod stats;
+pub mod subtitle_edit;
+pub(crate) mod subtitle_style;
+mod subtitle_tracks;
 pub mod timing;
 pub mod transcript;
 
@@ -119,6 +122,9 @@ pub(crate) fn page_scroll(
                         .w_full()
                         .pl(px(gutter))
                         .pr(px(right_gutter))
+                        // 顶部留白在内容里：分隔线之后先呼吸一口再进正文，
+                        // 滚动时这段留白跟着内容走，不在滚动框边上留死条。
+                        .pt(px(gutter))
                         .pb(px(gutter))
                         .flex()
                         .flex_col()
@@ -147,8 +153,11 @@ pub(crate) fn empty_content(
     hint: &str,
     actions: AnyElement,
 ) -> Div {
+    // 空态内容本体：各页共用的唯一空态长相——居中、适度限宽，标题与提示
+    // 居中。调用方只管把这块放进自己居中的容器，不再往外套卡。
     div()
         .w_full()
+        .max_w(px(560.0))
         .flex()
         .flex_col()
         .items_center()
@@ -162,6 +171,7 @@ pub(crate) fn empty_content(
             div()
                 .id(ElementId::Name(title_id.into()))
                 .test_support()
+                .text_center()
                 .text_size(px(fs::SECTION))
                 .font_weight(FontWeight(600.0))
                 .text_color(ink.fg)
@@ -169,6 +179,7 @@ pub(crate) fn empty_content(
         )
         .child(
             div()
+                .text_center()
                 .text_size(px(fs::BODY))
                 .text_color(ink.muted)
                 .child(hint.to_owned()),
@@ -176,48 +187,11 @@ pub(crate) fn empty_content(
         .child(actions)
 }
 
-pub(crate) fn empty_card(
-    ink: &Ink,
-    title_id: &'static str,
-    icon: IconName,
-    title: &str,
-    hint: &str,
-    actions: AnyElement,
-) -> Div {
-    div()
-        .w_full()
-        .max_w(px(560.0))
-        .p(px(space::S6))
-        .rounded(px(radius::CARD))
-        .border_1()
-        .border_color(ink.border)
-        .bg(ink.surface)
-        .child(empty_content(ink, title_id, icon, title, hint, actions))
-}
-
-pub(crate) fn empty_state(
-    ink: &Ink,
-    title_id: &'static str,
-    icon: IconName,
-    title: &str,
-    hint: &str,
-    actions: AnyElement,
-) -> Div {
-    div()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(px(space::S4))
-        .child(empty_card(ink, title_id, icon, title, hint, actions))
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
     Queue,
     Transcript,
+    SubtitleEdit,
     Hotwords,
     Stats,
     History,
@@ -228,9 +202,10 @@ pub enum Screen {
 
 impl Screen {
     #[cfg(test)]
-    pub const ALL: [Screen; 8] = [
+    pub const ALL: [Screen; 9] = [
         Screen::Queue,
         Screen::Transcript,
+        Screen::SubtitleEdit,
         Screen::Hotwords,
         Screen::Stats,
         Screen::History,
@@ -241,14 +216,15 @@ impl Screen {
 
     pub fn nav_label(self) -> &'static str {
         match self {
-            Screen::Queue => t(L::NAV_QUEUE),
-            Screen::Transcript => t(L::NAV_TRANSCRIPT),
-            Screen::Hotwords => t(L::NAV_HOTWORDS),
-            Screen::Stats => t(L::NAV_STATS),
-            Screen::History => t(L::NAV_HISTORY),
-            Screen::Models => t(L::NAV_MODELS),
-            Screen::Settings => t(L::NAV_SETTINGS),
-            Screen::Guide => t(L::NAV_GUIDE),
+            Screen::Queue => t(L::SCR_QUEUE),
+            Screen::Transcript => t(L::SCR_TRANSCRIPT),
+            Screen::SubtitleEdit => t(L::SCR_SUBTITLE_EDIT),
+            Screen::Hotwords => t(L::SCR_HOTWORDS),
+            Screen::Stats => t(L::SCR_STATS),
+            Screen::History => t(L::SCR_HISTORY),
+            Screen::Models => t(L::SCR_MODELS),
+            Screen::Settings => t(L::SCR_SETTINGS),
+            Screen::Guide => t(L::SCR_GUIDE),
         }
     }
 
@@ -256,6 +232,7 @@ impl Screen {
         match self {
             Screen::Queue => "queue",
             Screen::Transcript => "transcript",
+            Screen::SubtitleEdit => "subtitle-edit",
             Screen::Hotwords => "hotwords",
             Screen::Stats => "stats",
             Screen::History => "history",
@@ -264,6 +241,13 @@ impl Screen {
             Screen::Guide => "guide",
         }
     }
+}
+
+/// 切页进场的透明度：纯淡入，没有位移、没有亮起跳。以前从 0.65 起亮
+/// 再加 5px 上移，切页会先闪一下再滑进位——淡入只负责「页面换了」，
+/// 不负责表演。`design::motion::enter` 在减少动态时已把时长压到 1ms。
+pub(crate) fn screen_enter_opacity(progress: f32) -> f32 {
+    progress.clamp(0.0, 1.0)
 }
 
 pub fn init(cx: &mut App) {
@@ -310,7 +294,7 @@ impl Render for OneAsrApp {
                 .flex_col()
                 .bg(ink.bg)
                 .text_color(ink.fg)
-                .child(chrome::titlebar(cx))
+                .child(chrome::titlebar(self, window, cx, false))
                 .child(setup::render(self, window, cx))
                 // 评分明细浮层：贴着光标，画在根上（根的原点就是窗口原点）。
                 .when_some(self.score_tip.shown.clone(), |this, tip| this.child(tip))
@@ -360,6 +344,7 @@ impl Render for OneAsrApp {
             .on_action(cx.listener(|this, _: &crate::StartAllRows, _, cx| this.start_all(cx)))
             .on_action(cx.listener(|this, _: &crate::SaveDirty, _, cx| this.save_shortcut(cx)))
             .on_action(cx.listener(|this, _: &crate::UndoLast, _, cx| this.undo_last(cx)))
+            .on_action(cx.listener(|this, _: &crate::RedoLast, _, cx| this.redo_last(cx)))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let k = &ev.keystroke;
                 if k.modifiers.control
@@ -403,7 +388,7 @@ impl Render for OneAsrApp {
                 }
             }))
             .group("oneasr-drop-target")
-            .child(chrome::titlebar(cx))
+            .child(chrome::titlebar(self, window, cx, true))
             .child(
                 div()
                     .id("canvas-wrap")
@@ -537,6 +522,7 @@ impl OneAsrApp {
                         .child(queue::render(self, window, cx))
                         .into_any_element(),
                     Screen::Transcript => transcript::render(self, window, cx),
+                    Screen::SubtitleEdit => subtitle_edit::render(self, window, cx),
                     Screen::Settings => settings::render(self, window, cx),
                     Screen::Hotwords => hotwords::render(self, window, cx),
                     Screen::Stats => stats::render(self, window, cx),
@@ -567,11 +553,7 @@ impl OneAsrApp {
                     .with_animation(
                         ElementId::Name(format!("screen-enter-{}", self.screen.nav_id()).into()),
                         design_motion::enter(design_motion::DUR_MICRO),
-                        |this, p| {
-                            this.opacity(0.65 + 0.35 * p)
-                                .relative()
-                                .top(px((1.0 - p) * 5.0))
-                        },
+                        |this, p| this.opacity(screen_enter_opacity(p)),
                     )
                     .child(content)
                     .into_any_element()
@@ -587,11 +569,12 @@ impl OneAsrApp {
         let ink = ink(cx);
         let compact = matches!(width, layout::Width::Compact);
         let transcript_has_task =
-            self.screen == Screen::Transcript && self.selected_task().is_some();
+            self.screen == Screen::Transcript && self.match_selected_task().is_some();
         let context: Option<AnyElement> = match self.screen {
             Screen::Transcript if transcript_has_task => Some(transcript::context(self, cx)),
             Screen::Transcript => None,
             Screen::Queue
+            | Screen::SubtitleEdit
             | Screen::History
             | Screen::Models
             | Screen::Settings
@@ -604,10 +587,12 @@ impl OneAsrApp {
             Screen::Transcript if !width.is_wide() => {
                 transcript::actions(self, width, cx).into_any_element()
             }
-            Screen::Transcript => div().into_any_element(),
+            // 宽屏时原稿动作在右侧检查器里，头部放匹配页的批量动作。
+            Screen::Transcript => transcript::match_actions(self, cx),
             Screen::Settings => settings::actions(self, cx),
             Screen::Hotwords => hotwords::actions(self, cx).into_any_element(),
             Screen::Models => models::actions(self, cx),
+            Screen::SubtitleEdit => subtitle_edit::actions(self, width, cx),
             Screen::History => history::actions(self, cx).into_any_element(),
             Screen::Guide => guide::actions(self, cx).into_any_element(),
             _ => div().into_any_element(),
@@ -662,17 +647,20 @@ impl OneAsrApp {
             .gap(px(space::S4))
             .pt(px(if compact { space::S3 } else { space::S4 }))
             .pb(px(space::S3))
-            .when(
-                matches!(self.screen, Screen::Stats | Screen::Models),
-                |this| this.border_b_1().border_color(ink.border),
-            )
             .child(left)
             .child(actions);
-        // 标题行全宽：与正文共用同一条左右边距缝。
+        // 分隔线挂外层通宽的一层：线通到窗口两边，标题内容才在里面用
+        // 响应式内边距，与正文共用同一条左右边距缝。
         div()
             .w_full()
-            .px(px(gutter))
-            .child(row.id("page-title-row").test_support())
+            .border_b_1()
+            .border_color(ink.border)
+            .child(
+                div()
+                    .w_full()
+                    .px(px(gutter))
+                    .child(row.id("page-title-row").test_support()),
+            )
             .id("context-bar")
             .test_support()
     }
@@ -680,7 +668,20 @@ impl OneAsrApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{Screen, progress_percent};
+    use super::{Screen, progress_percent, screen_enter_opacity};
+
+    #[test]
+    fn screen_enter_is_a_plain_fade_from_dark() {
+        assert_eq!(screen_enter_opacity(0.0), 0.0, "进场第一帧不许亮起跳");
+        assert_eq!(screen_enter_opacity(1.0), 1.0);
+        assert_eq!(screen_enter_opacity(-0.5), 0.0, "越界钳在 0");
+        assert_eq!(screen_enter_opacity(1.5), 1.0, "越界钳在 1");
+        let mid = screen_enter_opacity(0.5);
+        assert!(
+            (mid - 0.5).abs() < 1e-6,
+            "中点透明度应是线性淡入的一半：{mid}"
+        );
+    }
 
     #[test]
     fn progress_percent_matches_gpui_kit_hundred_scale() {

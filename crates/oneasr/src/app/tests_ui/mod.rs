@@ -6,4 +6,6 @@ mod queue;
 mod settings;
 mod setup;
 mod shared;
+mod subtitle_edit;
+mod subtitle_style;
 mod transcript;

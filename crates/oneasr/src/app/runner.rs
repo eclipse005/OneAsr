@@ -9,7 +9,7 @@ use oneasr_core::settings::Settings;
 use crate::app::effects::AppEffects;
 use crate::app::queue::QueueState;
 use crate::app::session::{EventDecision, JobSession};
-use crate::app::task::{Task, TaskStatus};
+use crate::app::task::{Task, TaskPageKind, TaskStatus};
 use crate::app::worker::{RunEvent, WorkerHandle, WorkerMsg};
 use crate::app::{Msg, Notice, OneAsrApp, blocked_notice};
 use crate::i18n::L;
@@ -438,26 +438,48 @@ impl RunnerState {
         }
     }
 
-    pub(crate) fn start_all(
+    /// 按页批量开始：只把本页待处理的任务排进共享队列（调度仍是同一条
+    /// 队列、同一批序），另一页的待处理任务原地不动。
+    pub(crate) fn start_all_for(
         &mut self,
         queue: &mut QueueState,
         settings: &Settings,
         hotwords: &HotwordStore,
         tx: &Sender<Msg>,
+        page: Option<TaskPageKind>,
     ) -> AppEffects {
-        if let Some(reason) = Self::start_blocker(settings) {
-            return AppEffects::notice(Notice::warn(reason));
-        }
-        let has_pending = queue
-            .tasks()
-            .iter()
-            .any(|t| t.status == TaskStatus::Pending);
-        if !has_pending {
+        let first_pending = queue.tasks().iter().find(|t| {
+            t.status == TaskStatus::Pending && page.is_none_or(|want| t.page_kind() == want)
+        });
+        let Some(first_pending) = first_pending else {
             return AppEffects::notice(Notice::info(crate::i18n::t(L::NO_PENDING)));
+        };
+        // 拦截原因按页取：自动页看全局就绪，文稿页只看这一行要的对齐器等条件。
+        let blocked = match page {
+            Some(TaskPageKind::Script) => {
+                Self::start_blocker_for(settings, hotwords, first_pending)
+            }
+            _ => Self::start_blocker(settings),
+        };
+        if let Some(reason) = blocked {
+            return AppEffects::notice(Notice::warn(reason));
         }
 
         self.batch.get_or_insert(BatchState::default());
-        queue.assign_positions(true);
+        match page {
+            None => queue.assign_positions(true),
+            Some(want) => {
+                let pending_ids: Vec<String> = queue
+                    .tasks()
+                    .iter()
+                    .filter(|t| t.status == TaskStatus::Pending && t.page_kind() == want)
+                    .map(|t| t.id.clone())
+                    .collect();
+                for id in &pending_ids {
+                    queue.enqueue(id);
+                }
+            }
+        }
         let mut effects = AppEffects::notify().with_save_queue();
         if !self.in_flight()
             && let Some(first) = queue.next_queued_id()
@@ -574,8 +596,40 @@ impl RunnerState {
         self.resident = (false, false);
     }
 
-    pub(crate) fn stop_all(&mut self, queue: &mut QueueState) -> AppEffects {
-        self.halt_run(queue);
+    /// 按页停全部：只取消本页的运行行并把本页排队行打回待处理，另一页正在
+    /// 跑的行、它的排队顺序与批进度都不动——调度仍是同一条共享队列，它跑
+    /// 完后自然取到下一条排队任务。
+    pub(crate) fn stop_all_for(
+        &mut self,
+        queue: &mut QueueState,
+        page: Option<TaskPageKind>,
+    ) -> AppEffects {
+        let running_on_page = self
+            .running_id
+            .as_ref()
+            .and_then(|id| queue.find_task(id))
+            .is_some_and(|t| page.is_none_or(|want| t.page_kind() == want));
+        if running_on_page {
+            if self.session.is_idle() {
+                if let Some(worker) = self.worker.as_ref() {
+                    worker.release();
+                }
+                self.resident = (false, false);
+            } else {
+                self.session.request_cancel();
+                self.halt_release = true;
+                self.progress = Some(RunProgress::new(
+                    crate::i18n::t(L::TASK_STOPPING).to_owned(),
+                    "unknown",
+                    None,
+                    Instant::now(),
+                ));
+            }
+        }
+        queue.reset_queued_to_pending_for(page);
+        if running_on_page && queue.next_queued_id().is_none() {
+            self.batch = None;
+        }
         AppEffects::notice(Notice::info(crate::i18n::t(L::TASK_CANCELLED))).with_save_queue()
     }
 
@@ -873,11 +927,18 @@ impl OneAsrApp {
 
     pub(crate) fn start_all(&mut self, cx: &mut Context<Self>) {
         self.commit_transcript_line(cx);
-        let effects = self.runner.start_all(
+        // 批量开始按当前页收口：在文稿页按「全部开始」只排文稿任务。
+        let page = match self.screen {
+            crate::ui::Screen::Transcript => Some(TaskPageKind::Script),
+            crate::ui::Screen::Queue => Some(TaskPageKind::Auto),
+            _ => None,
+        };
+        let effects = self.runner.start_all_for(
             &mut self.queue,
             self.settings.current(),
             self.hotwords.store(),
             &self.tx,
+            page,
         );
         self.apply_effects(effects, cx);
     }
@@ -911,7 +972,14 @@ impl OneAsrApp {
     }
 
     pub(crate) fn stop_all(&mut self, cx: &mut Context<Self>) {
-        let effects = self.runner.stop_all(&mut self.queue);
+        // 按页停：当前页的「全部停止」只停本页的运行/排队行，无关页在跑的行
+        // 不受影响；在无关页按开始仍能把本页行排进同一条共享队列。
+        let page = match self.screen {
+            crate::ui::Screen::Transcript => Some(TaskPageKind::Script),
+            crate::ui::Screen::Queue => Some(TaskPageKind::Auto),
+            _ => None,
+        };
+        let effects = self.runner.stop_all_for(&mut self.queue, page);
         self.apply_effects(effects, cx);
     }
 
@@ -1366,6 +1434,72 @@ mod tests {
         assert!(runner.progress().is_some());
         assert_eq!(queue.tasks()[1].status, TaskStatus::Pending);
         assert_eq!(queue.tasks()[1].queue_seq, None);
+    }
+
+    #[test]
+    fn cross_page_stop_all_only_stops_current_page() {
+        use crate::app::task::{StagedTranscript, TaskPageKind};
+        use oneasr_core::transcript::{Transcript, TranscriptKind};
+
+        fn scripted(name: &str) -> Task {
+            let mut row = task(name);
+            row.transcript = Some(StagedTranscript::from_core(
+                &Transcript {
+                    text: "台词".into(),
+                    kind: TranscriptKind::Plain,
+                    original: "台词".into(),
+                    encoding: None,
+                },
+                None,
+            ));
+            row
+        }
+
+        let mut runner = RunnerState::default();
+        let mut queue = QueueState::default();
+        let mut auto_queued = task("a.wav");
+        auto_queued.status = TaskStatus::Queued;
+        auto_queued.queue_seq = Some(1);
+        let mut script_running = scripted("s.wav");
+        script_running.status = TaskStatus::Processing;
+        let mut script_queued = scripted("t.wav");
+        script_queued.status = TaskStatus::Queued;
+        script_queued.queue_seq = Some(2);
+        queue.tasks = vec![auto_queued, script_running, script_queued];
+
+        let started = runner.session.try_start("s.wav").expect("start");
+        runner.running_id = Some("s.wav".into());
+
+        // 停在自动页：文稿页正在跑的行不能被误停，自动排队行回待处理。
+        let _ = runner.stop_all_for(&mut queue, Some(TaskPageKind::Auto));
+        assert!(
+            !started.cancel.is_cancelled(),
+            "停自动页不该取消文稿页正在跑的行"
+        );
+        assert!(!runner.halt_release);
+        assert_eq!(
+            queue.find_task("a.wav").map(|t| (t.status, t.queue_seq)),
+            Some((TaskStatus::Pending, None)),
+            "本页排队行回待处理"
+        );
+        assert_eq!(
+            queue.find_task("t.wav").map(|t| (t.status, t.queue_seq)),
+            Some((TaskStatus::Queued, Some(2))),
+            "另一页排队顺序不动"
+        );
+        assert_eq!(
+            queue.find_task("s.wav").map(|t| t.status),
+            Some(TaskStatus::Processing)
+        );
+
+        // 切到文稿页停：这才取消正在跑的行，另一页已回待处理的行不被回滚。
+        let _ = runner.stop_all_for(&mut queue, Some(TaskPageKind::Script));
+        assert!(started.cancel.is_cancelled(), "停本页必须真正取消运行行");
+        assert!(runner.halt_release);
+        assert_eq!(
+            queue.find_task("t.wav").map(|t| (t.status, t.queue_seq)),
+            Some((TaskStatus::Pending, None))
+        );
     }
 
     #[test]

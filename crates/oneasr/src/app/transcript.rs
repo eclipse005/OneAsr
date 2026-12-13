@@ -39,6 +39,8 @@ impl QueueState {
                 if let Some(task) = self.find_task_mut(id) {
                     task.transcript = Some(staged);
                 }
+                // 挂载改变任务归属页：自动页选中若还指着这条，拨到本页下一条。
+                self.reconcile_selections();
                 AppEffects::notice(Notice::ok(crate::i18n::t(L::SCRIPT_ATTACHED_OK)))
                     .with_save_queue()
             }
@@ -53,28 +55,24 @@ impl QueueState {
         {
             return AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED)));
         }
-        let before = std::mem::take(&mut self.tasks);
-        let mut after = before.clone();
-        if let Some(t) = after.iter_mut().find(|t| t.id == id) {
+        // 撤销只还这一行的文稿：快照只存这行移除前的文稿，其余行与本行
+        // 期间的进度都不进凭据，撤销也不会把整表回滚到移除那一刻。
+        let staged = self.find_task(id).and_then(|t| t.transcript.clone());
+        let selected_before = self.selected.clone();
+        let match_before = self.match_selected.clone();
+        if let Some(t) = self.find_task_mut(id) {
             t.transcript = None;
         }
-        let snapshot: Vec<crate::app::task::Task> = before
-            .into_iter()
-            .map(|mut task| {
-                if matches!(
-                    task.status,
-                    crate::app::task::TaskStatus::Processing | crate::app::task::TaskStatus::Queued
-                ) {
-                    task.set_status(crate::app::task::TaskStatus::Pending);
-                    task.queue_seq = None;
-                }
-                task
-            })
-            .collect();
-        self.tasks = after;
+        // 移除文稿后该任务归自动页：文稿页选中拨正，任务本身留在队列里。
+        self.reconcile_selections();
         self.undo = Some(UndoState {
-            tasks: snapshot,
-            selected: self.selected.clone(),
+            tasks: Vec::new(),
+            positions: Vec::new(),
+            script_restore: Some((id.to_owned(), staged)),
+            selected: selected_before,
+            match_selected: match_before,
+            after_selected: self.selected.clone(),
+            after_match_selected: self.match_selected.clone(),
             removed: 0,
             kind: UndoKind::Script,
             at: now,
@@ -251,7 +249,46 @@ impl OneAsrApp {
             self.edit_sub = None;
         }
         let effects = self.queue.attach_transcript(id, path);
+        // 挂上了就把文稿页选中停在这条上：切过去立刻能继续处理这份原稿。
+        if self.queue.find_task(id).is_some_and(|t| t.has_script()) {
+            self.queue.set_match_selected(Some(id.to_owned()));
+        }
         self.apply_effects(effects, cx);
+    }
+
+    /// 更换文稿：当前原稿有未保存修改时先确认（更换没有撤销快照，
+    /// 不确认就会静默吞掉编辑结果）。
+    pub(crate) fn replace_transcript_for(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dirty = self
+            .queue
+            .find_task(id)
+            .and_then(|t| t.script())
+            .is_some_and(|script| script.dirty());
+        if dirty {
+            self.present_confirm(
+                window,
+                cx,
+                Confirm {
+                    kind: ConfirmKind::ReplaceTranscript {
+                        task: id.to_owned(),
+                    },
+                    title: crate::i18n::t(L::TR_REPLACE_TITLE).to_owned(),
+                    body: crate::i18n::t(L::TR_REPLACE_DESC).to_owned(),
+                    primary: crate::i18n::t(L::TR_REPLACE_OK).to_owned(),
+                    secondary: None,
+                    cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
+                    primary_danger: true,
+                    secondary_danger: false,
+                },
+            );
+            return;
+        }
+        self.pick_transcript(id, cx);
     }
 
     pub(crate) fn pick_transcript(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -465,6 +502,7 @@ mod tests {
     use crate::app::task::{StagedTranscript, Task, TaskStatus};
     use oneasr_core::transcript::{Transcript, TranscriptKind};
     use std::path::PathBuf;
+    use std::time::{Duration, Instant};
 
     fn task_with_script(id: &str, path: PathBuf, text: &str) -> Task {
         let mut task = Task::from_path(PathBuf::from(format!("{id}.wav")), "zh");
@@ -543,5 +581,58 @@ mod tests {
         let (clear, fx) = q.save_transcript("t1");
         assert!(!clear);
         assert_eq!(fx.notice.as_ref().map(|n| n.kind), Some(NoticeKind::Warn));
+    }
+
+    #[test]
+    fn cross_page_remove_script_undo_restores_only_that_row() {
+        let t0 = Instant::now();
+        let mut a = Task::from_path(PathBuf::from("a.wav"), "zh");
+        a.id = "a.wav".to_owned();
+        a.status = TaskStatus::Processing;
+        let b = task_with_script("b.wav", PathBuf::from("b.txt"), "台词");
+        let mut q = QueueState::default();
+        q.tasks = vec![a, b];
+        q.select("a.wav");
+        q.select_match("b.wav");
+
+        let _ = q.remove_transcript("b.wav", t0);
+        assert!(
+            q.find_task("b.wav").is_some_and(|t| !t.has_script()),
+            "移除文稿后该行回自动页且不再带文稿"
+        );
+
+        // 交错：行本身开始跑、另一行跑完，用户新增一行并改了自动页选中。
+        q.tasks[0].status = TaskStatus::Done;
+        if let Some(row) = q.find_task_mut("b.wav") {
+            row.status = TaskStatus::Processing;
+        }
+        let mut c = Task::from_path(PathBuf::from("c.wav"), "zh");
+        c.id = "c.wav".to_owned();
+        q.tasks.push(c);
+        q.select("c.wav");
+
+        let _ = q.undo_last(t0 + Duration::from_secs(1), Some("b.wav"));
+        let restored = q.find_task("b.wav").expect("被改行必须还在");
+        assert!(restored.has_script(), "撤销应把文稿恢复到这一行");
+        assert_eq!(
+            restored.status,
+            TaskStatus::Processing,
+            "撤销只恢复文稿，不该把这行期间的进度打回待处理"
+        );
+        assert_eq!(
+            q.find_task("a.wav").map(|t| t.status),
+            Some(TaskStatus::Done),
+            "另一行的新进度不能被撤销覆盖"
+        );
+        assert_eq!(
+            q.selected_id(),
+            Some("c.wav"),
+            "期间在自动页新选的行不该被撤销写回旧选中"
+        );
+        assert_eq!(
+            q.match_selected_id(),
+            Some("b.wav"),
+            "文稿恢复后匹配页选相应回到这一行"
+        );
     }
 }

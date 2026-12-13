@@ -13,7 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
-use crate::app::task::{Task, TaskStatus};
+use crate::app::task::{Task, TaskPageKind, TaskStatus};
 use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink, motion};
 use crate::i18n::{self, L, t};
@@ -33,12 +33,18 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let ink = ink(cx);
     let width = layout::Width::from_px(f32::from(window.viewport_size().width));
     let compact = matches!(width, layout::Width::Compact);
-    if app.tasks().is_empty() {
-        return empty_state(app, &ink, cx, width);
+    // 自动转写页只展示自动任务（没挂文稿的）；挂了文稿的归文稿匹配页，
+    // 两页共享同一份任务表与调度，靠 page_kind 分视图。
+    let indices = app.queue_view_indices(TaskPageKind::Auto);
+    if indices.is_empty() {
+        if app.tasks().is_empty() {
+            return empty_state(app, &ink, cx);
+        }
+        return matched_only_empty(app, &ink, cx);
     }
 
-    // 行高表由队列状态按任务数缓存：渲染只借 Rc，不再每帧重建上千项。
-    let item_sizes = app.queue_item_sizes();
+    // 行高表由队列状态按视图任务数缓存：渲染只借 Rc，不再每帧重建上千项。
+    let item_sizes = app.queue_item_sizes_for(TaskPageKind::Auto);
     let selected_start = app
         .selected_task()
         .map(|task| StartAction::resolve(app, task));
@@ -52,9 +58,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex()
         .flex_col()
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_selection(cx)))
-        // 宽屏时列表在圆角卡片里，顶边框交给卡片自身的圆角边，内层直边会把顶角拉直
-        .when(!width.is_wide(), |this| this.border_t_1())
-        .border_color(ink.border)
         .bg(ink.surface)
         .context_menu(move |menu, window, cx| queue_area_menu_items(&area_menu, menu, window, cx))
         .child(
@@ -62,8 +65,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 let selected_start = selected_start.clone();
                 move |app, range, window, cx| {
                     let mut rows = Vec::with_capacity(range.len());
-                    for ix in range {
-                        if let Some(task) = app.tasks().get(ix) {
+                    for view_ix in range {
+                        if let Some(task) = indices.get(view_ix).and_then(|&ix| app.tasks().get(ix))
+                        {
                             let start = match &selected_start {
                                 Some(start) if Some(task.id.as_str()) == app.selected_id() => {
                                     start.clone()
@@ -95,7 +99,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .gap(px(space::S2))
                     .border_t_1()
                     .border_color(ink.border)
-                    .when(width.is_wide(), |this| this.rounded_b(px(radius::CARD)))
                     .bg(ink.raised)
                     .text_size(px(fs::META))
                     .text_color(ink.muted)
@@ -153,27 +156,18 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let list_column = list_column.child(list);
 
     if width.is_wide() {
+        // 工作区贴边铺满：无外边距、无面板间沟槽，列表与详情之间只留
+        // 详情面板左边的一条 1px 细线（见 detail_body）。
         return div()
             .flex_1()
             .min_h_0()
             .w_full()
             .flex()
-            .gap(px(space::S4))
-            .px(px(width.gutter()))
-            .pb(px(width.gutter()))
-            .pt(px(space::S1))
             .bg(ink.bg)
             .child(
                 list_column
                     .id("queue-list-card")
                     .test_support()
-                    .border_1()
-                    .border_color(ink.border)
-                    .rounded(px(radius::CARD))
-                    // 满宽行从卡片顶边开始画会盖住圆角；留一截半径高的内边距，
-                    // 让首行从圆弧结束处开始，选中底色不再溢出方角。
-                    .pt(px(radius::CARD))
-                    .overflow_hidden()
                     .bg(ink.surface),
             )
             .child(detail_panel(
@@ -184,11 +178,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 window,
                 cx,
             ))
-            .with_animation(
-                ElementId::Name("queue-list-in".into()),
-                motion::enter(motion::DUR_MICRO),
-                |this, p| this.opacity(p),
-            )
             .into_any_element();
     }
 
@@ -202,13 +191,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     if let Some(strip) = narrow_detail_strip(app, &ink, selected_start.as_ref(), window, cx) {
         column = column.child(strip);
     }
-    column
-        .with_animation(
-            ElementId::Name("queue-list-in".into()),
-            motion::enter(motion::DUR_MICRO),
-            |this, p| this.opacity(p),
-        )
-        .into_any_element()
+    column.into_any_element()
 }
 
 fn narrow_detail_strip(
@@ -228,8 +211,9 @@ fn narrow_detail_strip(
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .p(px(space::S3))
-            .bg(ink.bg)
+            .border_t_1()
+            .border_color(ink.border)
+            .bg(ink.raised)
             .child(detail_body(
                 app,
                 ink,
@@ -250,32 +234,7 @@ fn narrow_detail_strip(
 
 const NARROW_DETAIL_H: f32 = 210.0;
 
-fn empty_state(
-    app: &OneAsrApp,
-    ink: &Ink,
-    cx: &mut Context<OneAsrApp>,
-    width: layout::Width,
-) -> AnyElement {
-    let zone = div()
-        .w_full()
-        .max_w(px(560.0))
-        .border_2()
-        .border_dashed()
-        .border_color(ink.control)
-        .rounded(px(radius::CARD))
-        .bg(ink.surface)
-        .p(px(space::S6))
-        // 拖入高亮只归根部的 drop_overlay 一处：空态卡再挂 drag_over
-        // 会和全窗暗幕+pill 同时亮，三层抢戏（2.1.4 截图套娃的成因）。
-        .child(crate::ui::empty_content(
-            ink,
-            "queue-empty-title",
-            IconName::AudioLines,
-            t(L::QUEUE_EMPTY),
-            t(L::QUEUE_EMPTY_HINT),
-            empty_actions(cx),
-        ));
-
+fn empty_state(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> AnyElement {
     div()
         .flex_1()
         .min_h_0()
@@ -285,9 +244,17 @@ fn empty_state(
         .items_center()
         .justify_center()
         .gap(px(space::S4))
-        .p(px(width.gutter()))
+        .px(px(space::S4))
+        .py(px(space::S6))
         .bg(ink.bg)
-        .child(zone)
+        .child(crate::ui::empty_content(
+            ink,
+            "queue-empty-title",
+            IconName::AudioLines,
+            t(L::QUEUE_EMPTY),
+            t(L::QUEUE_EMPTY_HINT),
+            empty_actions(cx),
+        ))
         .children(readiness_panel(app, ink, cx))
         .into_any_element()
 }
@@ -313,6 +280,53 @@ fn empty_actions(cx: &mut Context<OneAsrApp>) -> AnyElement {
                     this.go_screen(crate::ui::Screen::Guide, window, cx);
                 })),
         )
+        .into_any_element()
+}
+
+fn matched_only_empty(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let block = crate::ui::empty_content(
+        ink,
+        "queue-auto-empty-title",
+        IconName::AudioLines,
+        t(L::QUEUE_EMPTY_AUTO_ONLY),
+        t(L::QUEUE_EMPTY_AUTO_ONLY_HINT),
+        div()
+            .flex()
+            .items_center()
+            .gap(px(space::S2))
+            .child(
+                btn::primary("queue-auto-empty-add")
+                    .icon(IconName::Plus)
+                    .label(t(L::QUEUE_ADD))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.pick_files(cx);
+                    })),
+            )
+            .child(
+                btn::secondary("queue-auto-empty-match")
+                    .icon(IconName::FileText)
+                    .label(t(L::NAV_TRANSCRIPT))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.go_screen(crate::ui::Screen::Transcript, window, cx);
+                    })),
+            )
+            .into_any_element(),
+    );
+
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(space::S4))
+        .px(px(space::S4))
+        .py(px(space::S6))
+        .bg(ink.bg)
+        .child(block)
+        .children(readiness_panel(app, ink, cx))
         .into_any_element()
 }
 
@@ -343,9 +357,6 @@ fn readiness_panel(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> O
             .px(px(space::S4))
             .py(px(space::S3))
             .bg(ink.raised)
-            .border_1()
-            .border_color(ink.border)
-            .rounded(px(radius::CARD))
             .child(
                 div()
                     .min_w_0()
@@ -454,9 +465,10 @@ fn detail_body(
         .gap(px(if dismissible { space::S3 } else { space::S4 }))
         .p(px(if dismissible { space::S4 } else { space::S5 }))
         .bg(ink.raised)
-        .border_1()
+        // 宽屏详情是工作区右栏：不画四周框，只以左边一条 1px 细线贴着列表；
+        // 窄屏详情带已由外层 border_t 分隔，这里不再画框。
+        .when(!dismissible, |this| this.border_l_1())
         .border_color(ink.border)
-        .rounded(px(radius::CARD))
         .overflow_y_scroll();
 
     let Some(task) = app.selected_task() else {
@@ -466,10 +478,10 @@ fn detail_body(
     let status = status_text(task, app);
     // 队列位置按当前显示顺序现算，不存永久编号：删掉前面的任务后，这一行会前移，
     // 面板里的序号也跟着变小。状态不参与计算。
-    let task_ix = app
-        .tasks()
+    let auto_indices = app.queue_view_indices(TaskPageKind::Auto);
+    let task_ix = auto_indices
         .iter()
-        .position(|t| t.id == task.id)
+        .position(|&ix| app.tasks()[ix].id == task.id)
         .unwrap_or(0);
     let start = start
         .cloned()
@@ -511,7 +523,7 @@ fn detail_body(
         .as_ref()
         .and_then(|path| path.file_name())
         .map(|name| name.to_string_lossy().into_owned());
-    let position = i18n::queue_position(task_ix + 1, app.tasks().len());
+    let position = i18n::queue_position(task_ix + 1, auto_indices.len());
 
     let mut panel = panel
         .child(
@@ -670,7 +682,6 @@ fn detail_body(
                         .as_ref()
                         .map(|hotwords| detail_hotwords(app, task, hotwords, ink)),
                 )
-                .child(transcript_button(app, task, cx))
                 .child(row_actions(task, cx)),
         )
         .with_animation(
@@ -1328,7 +1339,7 @@ fn run_button(
             .small()
             .h(px(hit_height(place)))
             .w(px(hit_height(place)))
-            .icon(Icon::default().data(STOP_GLYPH))
+            .icon(Icon::default().data(btn::STOP_GLYPH))
             .accessibility_label(label)
             .tooltip(label)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1444,7 +1455,11 @@ struct QueueAreaMenu {
 }
 
 fn queue_area_menu(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Rc<QueueAreaMenu> {
-    let no_pending = match queue_primary(app.tasks().iter().map(|t| t.status)) {
+    let no_pending = match queue_primary(
+        app.queue_view_indices(TaskPageKind::Auto)
+            .into_iter()
+            .map(|ix| app.tasks()[ix].status),
+    ) {
         QueuePrimary::Stop => true,
         QueuePrimary::Start { enabled } => !enabled,
     };
@@ -1453,7 +1468,7 @@ fn queue_area_menu(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Rc<QueueArea
     let clear = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx)));
     Rc::new(QueueAreaMenu {
         start_disabled: no_pending || app.start_blocker().is_some(),
-        clear_armed: app.clear_armed(),
+        clear_armed: app.clear_armed_for(TaskPageKind::Auto),
         add,
         start,
         clear,
@@ -1497,7 +1512,6 @@ fn queue_area_menu_items(
 struct RowMenuSpec {
     start: Option<RowMenuItem>,
     hotwords: Option<Rc<RowHotwords>>,
-    transcript: RowMenuItem,
     copy_error: Option<RowMenuItem>,
     open: MenuHandler,
     open_output: Option<MenuHandler>,
@@ -1566,22 +1580,9 @@ fn row_menu_spec(
         })),
     };
 
-    let transcript_id = task.id.clone();
-    let transcript = RowMenuItem {
-        label: match task.transcript.as_ref() {
-            Some(staged) => i18n::script_lines(staged.line_count()),
-            None => t(L::SCRIPT_ATTACH).to_owned(),
-        },
-        disabled: task.status.locks_transcript_actions(),
-        handler: Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.open_transcript_for(&transcript_id, cx);
-        })),
-    };
-
     Rc::new(RowMenuSpec {
         start: start_item,
         hotwords: row_hotwords(app, task, locked, cx),
-        transcript,
         copy_error,
         open,
         open_output,
@@ -1683,14 +1684,6 @@ fn row_menu_items(
         );
     }
 
-    let transcript = spec.transcript.handler.clone();
-    menu = menu.item(
-        PopupMenuItem::new(spec.transcript.label.clone())
-            .icon(IconName::FileText)
-            .disabled(spec.transcript.disabled)
-            .on_click(move |e, w, cx| (*transcript)(e, w, cx)),
-    );
-
     if let Some(copy_error) = &spec.copy_error {
         let handler = copy_error.handler.clone();
         menu = menu.item(
@@ -1743,83 +1736,13 @@ fn more_menu(task: &Task, spec: &Rc<RowMenuSpec>) -> impl IntoElement {
         })
 }
 
-fn transcript_button(
-    app: &OneAsrApp,
-    task: &Task,
-    cx: &mut Context<OneAsrApp>,
-) -> impl IntoElement {
-    let ink = ink(cx);
-    let attached = task.transcript.is_some();
-    let locked = task.status.locks_transcript_actions();
-    let id = task.id.clone();
-    let dirty = task.transcript.as_ref().is_some_and(|t| t.dirty());
-
-    let (bg, fg) = if dirty {
-        (Some(ink.accent_soft), Some(ink.warn))
-    } else if attached {
-        (Some(ink.accent_soft), Some(ink.accent_fg))
-    } else {
-        (None, None)
-    };
-    let lines = task
-        .transcript
-        .as_ref()
-        .map(|t| t.line_count())
-        .unwrap_or_default();
-    let label = if attached {
-        t(L::SCRIPT_LABEL).to_owned()
-    } else {
-        t(L::SCRIPT_ATTACH).to_owned()
-    };
-
-    let detail = if dirty {
-        format!("{} · {}", t(L::SCRIPT_LABEL), i18n::script_unsaved(lines))
-    } else if attached {
-        i18n::script_lines(lines)
-    } else {
-        t(L::TR_PICK).to_owned()
-    };
-
-    let slot = match oneasr_core::i18n::ui_lang() {
-        oneasr_core::i18n::UiLang::Zh => 78.0,
-        oneasr_core::i18n::UiLang::En => 104.0,
-    };
-
-    let _ = app;
-
-    let button = Button::new(ElementId::Name(format!("tr-{}", task.id).into()))
-        .outline()
-        .small()
-        .compact()
-        .h(px(size::CONTROL_ROW))
-        .w(px(slot))
-        .icon(IconName::FileText)
-        .label(label)
-        .accessibility_label(detail.clone())
-        .tooltip(detail)
-        .disabled(locked)
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.open_transcript_for(&id, cx);
-        }));
-    let button = match bg {
-        Some(color) => button.bg(color),
-        None => button,
-    };
-    match fg {
-        Some(color) => button.text_color(color),
-        None => button,
-    }
-}
-
-const STOP_GLYPH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>"#;
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum QueuePrimary {
+pub(crate) enum QueuePrimary {
     Stop,
     Start { enabled: bool },
 }
 
-fn queue_primary(statuses: impl IntoIterator<Item = TaskStatus>) -> QueuePrimary {
+pub(crate) fn queue_primary(statuses: impl IntoIterator<Item = TaskStatus>) -> QueuePrimary {
     let mut pending = false;
     let mut active = false;
     for status in statuses {
@@ -1837,11 +1760,17 @@ fn queue_primary(statuses: impl IntoIterator<Item = TaskStatus>) -> QueuePrimary
 }
 
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let has_tasks = !app.tasks().is_empty();
+    // 头部批量动作按页收口：自动页的开始 / 清空只作用于自动任务。
+    let auto_statuses: Vec<TaskStatus> = app
+        .queue_view_indices(TaskPageKind::Auto)
+        .into_iter()
+        .map(|ix| app.tasks()[ix].status)
+        .collect();
+    let has_tasks = !auto_statuses.is_empty();
 
-    let primary = match queue_primary(app.tasks().iter().map(|t| t.status)) {
+    let primary = match queue_primary(auto_statuses.iter().copied()) {
         QueuePrimary::Stop => btn::secondary("stop-all")
-            .icon(Icon::default().data(STOP_GLYPH))
+            .icon(Icon::default().data(btn::STOP_GLYPH))
             .label(t(L::QUEUE_STOP_ALL))
             .min_w(px(104.0))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_all(cx))),
@@ -1876,7 +1805,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .items_center()
         .gap(px(space::S2))
         .child({
-            let armed = app.clear_armed();
+            let armed = app.clear_armed_for(TaskPageKind::Auto);
             let clear = btn::ghost("clear-all")
                 .icon(IconName::Trash)
                 .label(if armed {

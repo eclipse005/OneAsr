@@ -71,8 +71,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex()
         .flex_col()
         .gap(px(space::S5))
-        .pt(px(space::S1))
-        .pb(px(space::S4))
         .child(active_stack_bar(app, &ink, compact))
         .child(asr_group(app, width, &ink, &tip, window, cx))
         .child(align_group(app, width, &ink, &tip, cx))
@@ -131,8 +129,7 @@ fn active_stack_bar(app: &OneAsrApp, ink: &Ink, compact: bool) -> impl IntoEleme
         .gap(px(space::S3))
         .px(px(space::S4))
         .rounded(px(radius::CONTROL))
-        .border_1()
-        .border_color(ink.border)
+        // 摘要条不再描边：底色已与页面底色分开，边框只是第二层强调。
         .bg(ink.surface)
         .when(!compact, |this| {
             this.child(stack_segment(
@@ -495,10 +492,12 @@ fn model_select_card(
         .gap(px(space::S3))
         .p(px(space::S4))
         .rounded(px(radius::CARD))
-        .border_1()
-        // 选中态由网格上的滑动框表示，卡面本身不再瞬时变色。
-        .border_color(if missing { ink.control } else { ink.border })
-        .when(missing, |this| this.border_dashed())
+        // 边框精简：已就绪卡不描边，靠底色与页面分开（选中态由网格上的
+        // 滑动框表示，不靠卡面变色）；未下载卡保留虚线框——那是状态，
+        // 不是装饰，拿掉它「还没下」就只剩状态字在说。
+        .when(missing, |this| {
+            this.border_1().border_color(ink.control).border_dashed()
+        })
         // 未下载只靠虚线框 + 状态字表达，底色与已就绪卡统一为 surface。
         .bg(ink.surface)
         .hover(|style| style.bg(ink.hover))
@@ -845,8 +844,7 @@ fn install_strip(
         .px(px(space::S4))
         .py(px(space::S3))
         .rounded(px(radius::CARD))
-        .border_1()
-        .border_color(ink.border)
+        // 与转写卡同一口径：底色分层，不再逐卡描边。
         .bg(ink.surface)
         .hover(|style| style.bg(ink.hover))
         .child(

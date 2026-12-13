@@ -1,0 +1,964 @@
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::base::{Scrollbar, v_virtual_list};
+use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
+use gpui_kit::component::{Disableable, Sizable};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::app::OneAsrApp;
+use crate::app::subtitle_edit::SubtitleOpenRequest;
+use crate::design::ink;
+use crate::design::motion;
+use crate::design::tokens::{fs, layout, radius, size, space};
+use crate::i18n::{self, L, t};
+use crate::ui::MenuHandler;
+use crate::ui::btn;
+use crate::ui::subtitle_style;
+
+const NUM_W: f32 = 28.0;
+const TIME_W: f32 = 92.0;
+const TIME_W_COMPACT: f32 = 92.0;
+const COUNT_W: f32 = 30.0;
+const CUE_ROW_H: f32 = 40.0;
+const CUE_ROW_EXTRA_LINE_H: f32 = 22.0;
+
+fn time_w(width: layout::Width) -> f32 {
+    if matches!(width, layout::Width::Compact) {
+        TIME_W_COMPACT
+    } else {
+        TIME_W
+    }
+}
+
+fn dropdown_items(
+    items: Vec<(String, MenuHandler)>,
+    empty_label: &'static str,
+) -> impl Fn(
+    gpui_kit::component::menu::PopupMenu,
+    &mut Window,
+    &mut Context<gpui_kit::component::menu::PopupMenu>,
+) -> gpui_kit::component::menu::PopupMenu {
+    move |menu, _, _| {
+        let mut menu = menu;
+        if items.is_empty() {
+            return menu.item(PopupMenuItem::new(empty_label).disabled(true));
+        }
+        for (label, handler) in &items {
+            let handler = handler.clone();
+            menu = menu.item(
+                PopupMenuItem::new(label.clone()).on_click(move |e, w, cx| (*handler)(e, w, cx)),
+            );
+        }
+        menu
+    }
+}
+
+pub fn actions(app: &OneAsrApp, width: layout::Width, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
+    let state = app.subtitle_state();
+    let has_doc = state.is_some();
+    if !has_doc {
+        return div().into_any_element();
+    }
+    let dirty = app.subtitle_dirty();
+    let can_undo = state.is_some_and(|state| state.doc.can_undo());
+    let can_redo = state.is_some_and(|state| state.doc.can_redo());
+    // 无回写来源时保存同样可用：save_subtitle 会走另存为，不在按钮上拦。
+    let can_save = dirty;
+    let save_tip = if state.is_some_and(|state| state.source_path.is_none()) {
+        t(L::SE_NO_SOURCE_TIP).to_owned()
+    } else if dirty {
+        t(L::S_SAVE).to_owned()
+    } else {
+        t(L::S_NO_CHANGES).to_owned()
+    };
+    let has_regen = state.is_some_and(|state| state.regen.is_some());
+    let regen_tip = if has_regen {
+        t(L::SE_REGENERATE_TIP).to_owned()
+    } else {
+        t(L::SE_NO_TIMELINE_TIP).to_owned()
+    };
+
+    let import_subtitles = btn::secondary("se-import-subtitles")
+        .small()
+        .icon(IconName::FolderOpen)
+        .label(t(L::SE_IMPORT_SUBTITLES))
+        .accessibility_label(t(L::SE_IMPORT_SUBTITLES))
+        .tooltip(t(L::SE_IMPORT_HINT))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.pick_subtitle_open(cx);
+        }));
+
+    let save_button = btn::secondary("se-save")
+        .small()
+        .icon(IconName::Save)
+        .label(t(L::S_SAVE))
+        .accessibility_label(t(L::S_SAVE))
+        .tooltip(save_tip)
+        .disabled(!can_save)
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_subtitle(cx)));
+
+    let export_items: Vec<(String, MenuHandler)> = [
+        (
+            t(L::SE_EXPORT_SRT),
+            oneasr_core::subtitle::finished::FinishedFormat::Srt,
+        ),
+        (
+            t(L::SE_EXPORT_VTT),
+            oneasr_core::subtitle::finished::FinishedFormat::Vtt,
+        ),
+        (
+            t(L::SE_EXPORT_ASS),
+            oneasr_core::subtitle::finished::FinishedFormat::Ass,
+        ),
+    ]
+    .into_iter()
+    .map(|(label, format)| {
+        let handler: MenuHandler =
+            Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.pick_subtitle_export(format, cx)
+            }));
+        (label.to_owned(), handler)
+    })
+    .collect();
+    let export_button = crate::ui::dropdown_button(
+        &ink,
+        btn::secondary("se-export")
+            .small()
+            .icon(IconName::Download)
+            .label(t(L::SE_EXPORT))
+            .accessibility_label(t(L::SE_EXPORT))
+            .tooltip(t(L::SE_EXPORT))
+            .disabled(!has_doc),
+    )
+    .dropdown_menu_with_anchor(
+        Anchor::TopRight,
+        dropdown_items(export_items, t(L::SE_NO_CUE)),
+    );
+
+    if width.is_wide() {
+        return div()
+            .flex()
+            .items_center()
+            .gap(px(space::S2))
+            .child(import_subtitles)
+            .child(
+                btn::ghost("se-undo")
+                    .small()
+                    .label(t(L::UNDO))
+                    .accessibility_label(t(L::UNDO))
+                    .tooltip(t(L::UNDO))
+                    .disabled(!can_undo)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.subtitle_undo(cx))),
+            )
+            .child(
+                btn::ghost("se-redo")
+                    .small()
+                    .label(t(L::SE_REDO))
+                    .accessibility_label(t(L::SE_REDO))
+                    .tooltip(t(L::SE_REDO))
+                    .disabled(!can_redo)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.subtitle_redo(cx))),
+            )
+            .child(save_button)
+            .child(
+                btn::secondary("se-save-as")
+                    .small()
+                    .label(t(L::SE_SAVE_AS))
+                    .accessibility_label(t(L::SE_SAVE_AS))
+                    .tooltip(t(L::SE_SAVE_AS))
+                    .disabled(!has_doc)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.pick_subtitle_save_as(cx);
+                    })),
+            )
+            .child(export_button)
+            .child(
+                btn::ghost("se-regenerate")
+                    .small()
+                    .icon(IconName::RefreshCw)
+                    .label(t(L::SE_REGENERATE))
+                    .accessibility_label(t(L::SE_REGENERATE))
+                    .tooltip(regen_tip)
+                    .disabled(!has_regen)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.regenerate_subtitle(window, cx);
+                    })),
+            )
+            .into_any_element();
+    }
+
+    // 紧凑窗：头部只留高频项，其余收进「更多」菜单（都真执行、都有键盘路径）。
+    let more_items: Vec<(String, Option<IconName>, bool, MenuHandler)> = vec![
+        (
+            t(L::SE_SAVE_AS).to_owned(),
+            Some(IconName::Save),
+            !has_doc,
+            Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.pick_subtitle_save_as(cx);
+            })),
+        ),
+        (
+            t(L::UNDO).to_owned(),
+            None,
+            !can_undo,
+            Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.subtitle_undo(cx))),
+        ),
+        (
+            t(L::SE_REDO).to_owned(),
+            None,
+            !can_redo,
+            Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.subtitle_redo(cx))),
+        ),
+        (
+            t(L::SE_REGENERATE).to_owned(),
+            Some(IconName::RefreshCw),
+            !has_regen,
+            Rc::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.regenerate_subtitle(window, cx);
+            })),
+        ),
+    ];
+    let more_label = t(L::TASK_MORE);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .child(import_subtitles)
+        .child(save_button)
+        .child(export_button)
+        .child(
+            btn::ghost("se-more")
+                .small()
+                .h(px(size::CONTROL_ROW))
+                .icon(IconName::Ellipsis)
+                .accessibility_label(more_label)
+                .tooltip(more_label)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    let mut menu = menu;
+                    for (label, icon, disabled, handler) in &more_items {
+                        let handler = handler.clone();
+                        let item = PopupMenuItem::new(label.clone()).disabled(*disabled);
+                        let item = match icon {
+                            Some(icon) => item.icon(*icon),
+                            None => item,
+                        };
+                        menu = menu.item(item.on_click(move |e, w, cx| (*handler)(e, w, cx)));
+                    }
+                    menu
+                }),
+        )
+        .into_any_element()
+}
+
+pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
+    let ink = ink(cx);
+    let width = layout::Width::from_px(f32::from(window.viewport_size().width));
+    let tw = time_w(width);
+    let Some(state) = app.subtitle_state() else {
+        return div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .w(relative(0.44))
+                            .child(subtitle_style::preview(app, cx)),
+                    )
+                    .child(empty_body(app, &ink, cx)),
+            )
+            .child(super::subtitle_tracks::tracks(app, window, cx))
+            .into_any_element();
+    };
+
+    let title = state.title.clone();
+    let kind_label = state.source_kind_label().to_owned();
+    let cue_count = i18n::se_cue_count(state.doc.len());
+    // dirty 含未回车的活动编辑输入（app.subtitle_dirty）。
+    let dirty = app.subtitle_dirty();
+    let selected = state.selected;
+    let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+        state
+            .doc
+            .cues()
+            .iter()
+            .map(|cue| {
+                // 编辑态与展示态同口径按原文折行算高，多行条目不缩行。
+                let lines = wrapped_line_count(&cue.text, cue_text_width_px(app, window, tw));
+                size(px(0.0), px(cue_row_height(lines)))
+            })
+            .collect(),
+    );
+
+    let toolbar = div()
+        .id("subtitle-toolbar")
+        .test_support()
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .px(px(space::S4))
+        .py(px(space::S2))
+        .border_b_1()
+        .border_color(ink.border)
+        .bg(ink.raised)
+        .child(
+            div()
+                .id("subtitle-doc-title")
+                .test_support()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(fs::BODY))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(ink.fg)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(fs::META))
+                        .text_color(ink.muted)
+                        .child(format!("{kind_label} · {cue_count}")),
+                ),
+        )
+        .when(dirty, |this| {
+            this.child(
+                div()
+                    .id("subtitle-dirty")
+                    .test_support()
+                    .flex_shrink_0()
+                    .px(px(space::S2))
+                    .rounded(px(radius::PILL))
+                    .bg(ink.warn_soft)
+                    .text_size(px(fs::META))
+                    .text_color(ink.warn)
+                    .child(t(L::TR_UNSAVED)),
+            )
+        })
+        .child(
+            btn::secondary("se-style-toggle")
+                .small()
+                .icon(IconName::SlidersHorizontal)
+                .label(t(L::SE_STYLE_TOGGLE))
+                .accessibility_label(t(L::SE_STYLE_TOGGLE))
+                .tooltip(t(L::SE_STYLE_TOGGLE))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.toggle_style_inspector(window, cx);
+                })),
+        )
+        .child(
+            btn::secondary("se-add-cue")
+                .small()
+                .icon(IconName::Plus)
+                .label(t(L::SE_ADD_CUE))
+                .accessibility_label(t(L::SE_ADD_CUE))
+                .tooltip(t(L::SE_ADD_CUE))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.subtitle_add_cue(window, cx);
+                })),
+        )
+        .child(cue_op_button(
+            "se-delete-cue",
+            t(L::SE_DELETE_CUE),
+            IconName::Trash,
+            selected.is_none(),
+            cx,
+            |this, cx| this.subtitle_delete_cue(cx),
+        ))
+        .child(cue_op_button(
+            "se-split-cue",
+            t(L::SE_SPLIT_CUE),
+            IconName::Scissors,
+            selected.is_none(),
+            cx,
+            |this, cx| this.subtitle_split_cue(cx),
+        ))
+        .child(cue_op_button(
+            "se-merge-cue",
+            t(L::SE_MERGE_CUE),
+            IconName::FileText,
+            selected.is_none() || selected.is_some_and(|ix| ix + 1 >= state.doc.len()),
+            cx,
+            |this, cx| this.subtitle_merge_cue(cx),
+        ));
+
+    let list_area: AnyElement = if state.doc.is_empty() {
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(space::S4))
+            .child(
+                btn::secondary("se-add-first-cue")
+                    .icon(IconName::Plus)
+                    .label(t(L::SE_ADD_CUE))
+                    .tooltip(t(L::SE_ADD_CUE))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.subtitle_add_cue(window, cx);
+                    })),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .id("subtitle-list-wrap")
+            .test_support()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(header_row(&ink, tw))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        v_virtual_list(cx.entity(), "subtitle-cues", item_sizes, {
+                            move |app, range, window, cx| {
+                                let mut rows = Vec::with_capacity(range.len());
+                                for ix in range {
+                                    rows.push(cue_row(app, ix, tw, window, cx));
+                                }
+                                rows
+                            }
+                        })
+                        .track_scroll(&app.subtitle_scroll)
+                        .bg(ink.surface),
+                    )
+                    .child(Scrollbar::vertical(&app.subtitle_scroll)),
+            )
+            .into_any_element()
+    };
+
+    let inspector_open = app.style_state().inspector_open;
+    let wide = f32::from(window.viewport_size().width) >= 1430.;
+    let body_row = div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .child(
+            div()
+                .h_full()
+                .w(relative(if inspector_open && wide { 0.33 } else { 0.44 }))
+                .flex_shrink_0()
+                .child(subtitle_style::preview(app, cx)),
+        )
+        .when(!inspector_open || wide, |row| {
+            row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(list_area),
+            )
+        })
+        .when(inspector_open, |row| {
+            row.child(subtitle_style::inspector(app, window, cx))
+        });
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .track_focus(&app.subtitle_focus)
+        .key_context("SubtitleEdit")
+        .child(toolbar)
+        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            if this.subtitle_edit.is_none()
+                && !this.style_state().inspector_open
+                && ev.keystroke.key == "space"
+            {
+                this.toggle_play(cx);
+                cx.stop_propagation();
+            }
+        }))
+        .child(body_row)
+        .child(super::subtitle_tracks::tracks(app, window, cx))
+        .into_any_element()
+}
+
+fn cue_op_button(
+    id: &'static str,
+    label: &'static str,
+    icon: IconName,
+    disabled: bool,
+    cx: &mut Context<OneAsrApp>,
+    on_click: impl Fn(&mut OneAsrApp, &mut Context<OneAsrApp>) + 'static,
+) -> AnyElement {
+    btn::ghost(id)
+        .small()
+        .icon(icon)
+        .label(label)
+        .accessibility_label(label)
+        .tooltip(if disabled { t(L::SE_NO_CUE) } else { label })
+        .disabled(disabled)
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_click(this, cx)))
+        .into_any_element()
+}
+
+/// 正文可用宽度：窗口宽减去预览列与固定列（序号/两段时间/字数/间隔），
+/// 给长英文行估算折行行数用——行高宁高勿低，截断比多一行难看。
+fn cue_text_width_px(app: &OneAsrApp, window: &Window, tw: f32) -> f32 {
+    let vw = f32::from(window.viewport_size().width);
+    let preview_frac = if app.style_state().inspector_open && vw >= 1430. {
+        0.33
+    } else {
+        0.44
+    };
+    (vw * (1.0 - preview_frac)
+        - (space::S4
+            + NUM_W
+            + tw * 2.0
+            + COUNT_W
+            + size::SCROLLBAR_GUTTER
+            + space::S1
+            + space::S3 * 4.0))
+        .max(40.0)
+}
+
+/// 按可用宽度估算折行数：CJK 按全角、ASCII 按约半角计宽，硬换行逐段累加。
+fn wrapped_line_count(text: &str, avail_px: f32) -> usize {
+    if avail_px <= 0.0 {
+        return text.lines().count().max(1);
+    }
+    text.lines()
+        .map(|line| {
+            let width: f32 = line
+                .chars()
+                .map(|ch| {
+                    if ch.is_ascii() {
+                        fs::BODY * 0.55
+                    } else {
+                        fs::BODY
+                    }
+                })
+                .sum();
+            ((width / avail_px).ceil() as usize).max(1)
+        })
+        .sum::<usize>()
+        .max(1)
+}
+
+fn cue_row_height(lines: usize) -> f32 {
+    CUE_ROW_H + (lines.saturating_sub(1) as f32) * CUE_ROW_EXTRA_LINE_H
+}
+
+fn header_row(ink: &crate::design::Ink, tw: f32) -> AnyElement {
+    div()
+        .id("subtitle-header")
+        .test_support()
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(space::S3))
+        .pl(px(space::S4))
+        .pr(px(size::SCROLLBAR_GUTTER + space::S1))
+        .py(px(space::S2))
+        .border_b_1()
+        .border_color(ink.border)
+        .bg(ink.raised)
+        .text_size(px(fs::META))
+        .text_color(ink.faint)
+        .child(div().w(px(NUM_W)).flex_shrink_0().child(t(L::TR_COL_INDEX)))
+        .child(div().w(px(tw)).flex_shrink_0().child(t(L::SE_COL_START)))
+        .child(div().w(px(tw)).flex_shrink_0().child(t(L::SE_COL_END)))
+        .child(div().flex_1().min_w_0().child(t(L::TR_COL_TEXT)))
+        .child(
+            div()
+                .w(px(COUNT_W))
+                .flex_shrink_0()
+                .flex()
+                .justify_end()
+                .child(t(L::TR_COL_CHARS)),
+        )
+        .into_any_element()
+}
+
+fn cue_row(
+    app: &OneAsrApp,
+    ix: usize,
+    tw: f32,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let ink = ink(cx);
+    let Some(state) = app.subtitle_state() else {
+        return div().into_any_element();
+    };
+    let Some(cue) = state.doc.get(ix) else {
+        return div().into_any_element();
+    };
+    let cue = cue.clone();
+    let selected = state.selected == Some(ix);
+    let now = app.style_state().position_ms;
+    let active = cue.start_ms <= now && now < cue.end_ms;
+    // 只有带真实卡拉OK计时的条目才有逐字高亮；普通条目只靠行底色示意播放行，
+    // 绝不按字数估算进度。已唱与当前词同色、只文字变色（不加粗、词不设
+    // 背景——移动小色块即原来的当前词底色）。
+    let highlights: Vec<(Range<usize>, HighlightStyle)> = state
+        .highlight_range(&cue, now)
+        .map(|range| {
+            vec![(
+                range,
+                HighlightStyle {
+                    color: Some(ink.warn),
+                    ..Default::default()
+                },
+            )]
+        })
+        .unwrap_or_default();
+    let editing = app
+        .subtitle_edit
+        .as_ref()
+        .filter(|(at, _, _, _)| *at == ix)
+        .map(|(_, start, end, text)| (start.clone(), end.clone(), text.clone()));
+    let height = cue_row_height(wrapped_line_count(
+        &cue.text,
+        cue_text_width_px(app, window, tw),
+    ));
+
+    let mut row = div()
+        .id(ElementId::Name(format!("cue-{ix}").into()))
+        .test_support()
+        .w_full()
+        .h(px(height))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(space::S3))
+        .pl(px(space::S4))
+        .pr(px(size::SCROLLBAR_GUTTER + space::S1))
+        .border_b_1()
+        .border_color(ink.border)
+        .bg(if editing.is_some() {
+            ink.raised
+        } else if active {
+            ink.accent_soft
+        } else {
+            ink.surface
+        })
+        .when(active, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(3.))
+                    .bg(ink.accent),
+            )
+        })
+        .child(
+            div()
+                .w(px(NUM_W))
+                .flex_shrink_0()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .font_features(crate::design::tabular())
+                .child(format!("{}", ix + 1)),
+        );
+
+    if let Some((start_state, end_state, text_state)) = editing {
+        let focused = start_state.read(cx).focus_handle(cx).is_focused(window)
+            || end_state.read(cx).focus_handle(cx).is_focused(window)
+            || text_state.read(cx).focus_handle(cx).is_focused(window);
+        row = row
+            .child(time_input(&start_state, tw))
+            .child(time_input(&end_state, tw))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                        if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                            cx.stop_propagation();
+                            this.cancel_subtitle_edit(cx);
+                        }
+                    }))
+                    .child(
+                        Textarea::new(&text_state)
+                            .appearance(false)
+                            .bordered(false)
+                            .h(px((height - 12.0).max(28.0))),
+                    ),
+            )
+            .child(count_cell(cue.text.chars().count(), ink.muted))
+            .when(focused, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_1()
+                        .border_color(ink.accent),
+                )
+            });
+        return row.into_any_element();
+    }
+
+    let aria_label = format!("{} · {}", cue.text.replace('\n', " "), t(L::SE_EDIT_TIP));
+    row = row
+        .role(Role::Button)
+        .aria_label(aria_label)
+        .accessibility_id(format!("cue-{ix}"))
+        .aria_selected(selected)
+        .tab_index(0)
+        .focus_visible(|style| style.border_color(ink.accent))
+        .hover(|style| style.bg(if selected { ink.accent_soft } else { ink.hover }))
+        .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+            match ev.keystroke.key.as_str() {
+                "enter" | " " => this.begin_subtitle_edit(ix, window, cx),
+                "delete" => this.subtitle_delete_cue(cx),
+                _ => {}
+            }
+        }))
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            // 未选中先选中并定位（无媒体也定位到该条开始），已选中再点才进编辑——
+            // 跟随时第一次点击不该被编辑框抢走。
+            if selected {
+                this.begin_subtitle_edit(ix, window, cx);
+            } else {
+                this.commit_subtitle_edit(cx);
+                if this.subtitle_edit.is_some() {
+                    return;
+                }
+                this.select_subtitle_cue(ix, cx);
+                this.seek_to_ms(cue.start_ms as i64, window, cx);
+            }
+        }))
+        .when(selected, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_color(ink.accent.alpha(0.45)),
+            )
+        })
+        .child(time_cell(cue.start_ms, tw, ink.muted))
+        .child(time_cell(cue.end_ms, tw, ink.muted))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(fs::BODY))
+                .text_color(ink.fg)
+                .overflow_hidden()
+                .child(StyledText::new(cue.text.clone()).with_highlights(highlights)),
+        )
+        .child(count_cell(cue.text.chars().count(), ink.muted));
+
+    let edit_at = ix;
+    let edit_handler: MenuHandler =
+        Rc::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.begin_subtitle_edit(edit_at, window, cx)
+        }));
+    let split_at = ix;
+    let split_handler: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.select_subtitle_cue(split_at, cx);
+        this.subtitle_split_cue(cx);
+    }));
+    let merge_at = ix;
+    let merge_handler: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.select_subtitle_cue(merge_at, cx);
+        this.subtitle_merge_cue(cx);
+    }));
+    let delete_at = ix;
+    let delete_handler: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        this.select_subtitle_cue(delete_at, cx);
+        this.subtitle_delete_cue(cx);
+    }));
+    let has_next = state.doc.get(ix + 1).is_some();
+    row.context_menu(move |menu, _, _| {
+        let edit = edit_handler.clone();
+        let split = split_handler.clone();
+        let merge = merge_handler.clone();
+        let delete = delete_handler.clone();
+        menu.item(
+            PopupMenuItem::new(t(L::TR_EDIT_LINE))
+                .icon(IconName::PenLine)
+                .on_click(move |e, w, cx| (*edit)(e, w, cx)),
+        )
+        .item(
+            PopupMenuItem::new(t(L::SE_SPLIT_CUE))
+                .icon(IconName::Scissors)
+                .on_click(move |e, w, cx| (*split)(e, w, cx)),
+        )
+        .item(
+            PopupMenuItem::new(t(L::SE_MERGE_CUE))
+                .disabled(!has_next)
+                .on_click(move |e, w, cx| (*merge)(e, w, cx)),
+        )
+        .item(PopupMenuItem::separator())
+        .item(
+            PopupMenuItem::new(t(L::SE_DELETE_CUE))
+                .icon(IconName::Trash)
+                .danger()
+                .on_click(move |e, w, cx| (*delete)(e, w, cx)),
+        )
+    })
+    .into_any_element()
+}
+
+fn time_cell(ms: u64, tw: f32, color: gpui_kit::Hsla) -> Div {
+    div()
+        .w(px(tw))
+        .flex_shrink_0()
+        .text_size(px(fs::META))
+        .text_color(color)
+        .font_features(crate::design::tabular())
+        .child(oneasr_core::subtitle::finished::format_srt_timestamp(ms))
+}
+
+fn time_input(state: &Entity<gpui_kit::component::input::InputState>, tw: f32) -> Div {
+    div().w(px(tw)).flex_shrink_0().child(
+        Input::new(state)
+            .appearance(false)
+            .focus_bordered(false)
+            .h(px(28.0)),
+    )
+}
+
+fn count_cell(count: usize, color: gpui_kit::Hsla) -> Div {
+    div()
+        .w(px(COUNT_W))
+        .flex_shrink_0()
+        .flex()
+        .justify_end()
+        .text_size(px(fs::META))
+        .text_color(color)
+        .font_features(crate::design::tabular())
+        .child(count.to_string())
+}
+
+/// 最近一条完成记录的行：整行可点直接打开（走原 `request_open_subtitle`），
+/// 名字单行截断、时间靠右静默；状态只改底色（hover/focus），不改几何。
+fn recent_row(
+    ix: usize,
+    request: SubtitleOpenRequest,
+    name: String,
+    created_at: String,
+    ink: &crate::design::Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    div()
+        .id(ElementId::Name(format!("se-recent-{ix}").into()))
+        .test_support()
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(space::S3))
+        .px(px(space::S3))
+        .py(px(space::S2))
+        .rounded(px(radius::CONTROL))
+        .role(Role::Button)
+        .aria_label(name.clone())
+        .accessibility_id(format!("se-recent-{ix}"))
+        .tab_index(0)
+        .focus_visible(|style| style.bg(ink.hover))
+        .hover(|style| style.bg(ink.hover))
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.request_open_subtitle(request.clone(), window, cx);
+        }))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(fs::BODY))
+                .text_color(ink.fg)
+                .child(name),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .font_features(crate::design::tabular())
+                .child(created_at),
+        )
+        .into_any_element()
+}
+
+fn empty_body(
+    app: &OneAsrApp,
+    ink: &crate::design::Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    // 只读内存里的历史状态（启动载入 / 新完成前插），render 不做 IO。
+    let recent = app.subtitle_recent_opens(cx);
+    let mut column = div()
+        .id(ElementId::Name("se-empty-enter".into()))
+        .w_full()
+        .max_w(px(360.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(space::S3))
+        .child(
+            btn::primary("se-empty-open")
+                .icon(IconName::FolderOpen)
+                .label(t(L::SE_IMPORT_SUBTITLES))
+                .accessibility_label(t(L::SE_IMPORT_SUBTITLES))
+                .tooltip(t(L::SE_IMPORT_HINT))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.pick_subtitle_open(cx);
+                })),
+        );
+    for (ix, (request, name, created_at)) in recent.into_iter().enumerate() {
+        column = column.child(recent_row(ix, request, name, created_at, ink, cx));
+    }
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(space::S4))
+        .child(column.with_animation(
+            ElementId::Name("se-empty-enter".into()),
+            motion::enter(motion::DUR_MICRO),
+            |this, p| this.opacity(p),
+        ))
+        .into_any_element()
+}

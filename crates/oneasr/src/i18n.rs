@@ -7,14 +7,24 @@ pub use oneasr_core::i18n::t;
 pub mod L {
     use super::Str;
 
-    pub const NAV_QUEUE: Str = Str::new("队列", "Queue");
-    pub const NAV_TRANSCRIPT: Str = Str::new("字幕", "Subtitles");
+    pub const NAV_TRANSCRIPT: Str = Str::new("文稿", "Scripts");
+    pub const NAV_SUBTITLE_EDIT: Str = Str::new("字幕", "Subtitles");
     pub const NAV_HOTWORDS: Str = Str::new("热词", "Hotwords");
-    pub const NAV_STATS: Str = Str::new("统计", "Stats");
-    pub const NAV_HISTORY: Str = Str::new("历史", "History");
-    pub const NAV_MODELS: Str = Str::new("模型", "Models");
     pub const NAV_SETTINGS: Str = Str::new("设置", "Settings");
     pub const NAV_GUIDE: Str = Str::new("说明", "Manual");
+    // 左栏导航与页面主标题共用（Screen::nav_label）：文案比上面的 NAV_* 长一档。
+    // NAV_* 留给说明书章节标题、未保存来源提示、队列空态按钮等处用短名，不跟着改。
+    pub const SCR_QUEUE: Str = Str::new("语音转录", "Transcription");
+    pub const SCR_TRANSCRIPT: Str = Str::new("文稿匹配", "Script matching");
+    pub const SCR_SUBTITLE_EDIT: Str = Str::new("字幕编辑", "Subtitle editing");
+    pub const SCR_HOTWORDS: Str = Str::new("热词管理", "Hotwords");
+    pub const SCR_STATS: Str = Str::new("数据统计", "Statistics");
+    pub const SCR_HISTORY: Str = Str::new("历史记录", "History");
+    pub const SCR_MODELS: Str = Str::new("模型管理", "Models");
+    pub const SCR_SETTINGS: Str = Str::new("偏好设置", "Preferences");
+    pub const SCR_GUIDE: Str = Str::new("使用说明", "User guide");
+    pub const SIDEBAR_COLLAPSE: Str = Str::new("收起导航", "Collapse sidebar");
+    pub const SIDEBAR_EXPAND: Str = Str::new("展开导航", "Expand sidebar");
 
     pub const TRAY_SHOW: Str = Str::new("显示窗口", "Show window");
     pub const TRAY_QUIT: Str = Str::new("退出", "Quit");
@@ -37,8 +47,8 @@ pub mod L {
 
     pub const QUEUE_EMPTY: Str = Str::new("还没有任务", "No tasks yet");
     pub const QUEUE_EMPTY_HINT: Str = Str::new(
-        "添加音视频或 TXT / SRT 文稿，也可以直接拖进窗口",
-        "Add media with an optional TXT / SRT script, or drop files into the window",
+        "添加音频或视频文件，也可以直接拖进窗口",
+        "Add audio or video files, or drop them here",
     );
     pub const QUEUE_START_ALL: Str = Str::new("全部开始", "Start all");
     pub const QUEUE_CLEAR: Str = Str::new("清空", "Clear");
@@ -109,10 +119,15 @@ pub mod L {
     pub const SCRIPT_REMOVED_UNDO: Str =
         Str::new("已移除文稿，可以撤销", "Script removed, undo is available");
     pub const HW_CHIP_NONE: Str = Str::new("无热词", "No hotwords");
+    // 仅测试用来断言自动转写页菜单里不再出现挂文稿入口。
+    #[cfg(test)]
     pub const SCRIPT_ATTACH: Str = Str::new("加文稿", "Add script");
 
-    pub const TR_BACK: Str = Str::new("队列", "Queue");
-    pub const TR_BACK_TIP: Str = Str::new("返回队列（选中行不变）", "Back to the queue");
+    pub const TR_BACK: Str = Str::new("转录", "Transcribe");
+    pub const TR_BACK_TIP: Str = Str::new(
+        "返回语音转录（各页选中互不影响）",
+        "Back to Transcription (selections stay per page)",
+    );
     pub const TR_PREV: Str = Str::new("上一条任务", "Previous task");
     pub const TR_NEXT: Str = Str::new("下一条任务", "Next task");
     pub const TR_SPLIT: Str = Str::new("智能断句", "Split long lines");
@@ -149,15 +164,15 @@ pub mod L {
     pub const TR_COL_TEXT: Str = Str::new("正文", "Text");
     pub const TR_COL_CHARS: Str = Str::new("字数", "Chars");
     pub const TR_NONE_ROW: Str = Str::new("这一行还没有挂文稿", "This row has no script yet");
-    pub const TR_NO_TASK_EMPTY: Str = Str::new("还没有可编辑的文稿", "Nothing to edit yet");
+    pub const TR_NO_TASK_EMPTY: Str = Str::new("选择配对任务", "Select a pair");
     pub const TR_NO_TASK_EMPTY_HINT: Str = Str::new(
-        "这里编辑的文本会用于生成时间轴；也可以把 txt / srt 拖进来",
-        "Text edited here is used for alignment; you can also drop a txt / srt",
+        "选择一条任务即可编辑文稿",
+        "Select a task to edit its script.",
     );
     pub const TR_NO_TASK_TITLE: Str = Str::new("未选择任务", "No task selected");
     pub const TR_NO_TASK_HINT: Str = Str::new(
-        "在队列里选一行就能编辑它的文稿",
-        "Pick a queue row to edit its script",
+        "在左侧选一条配对任务，或先挂一份文稿",
+        "Pick a matched task on the left, or attach a script first",
     );
     pub const TR_PAIR_HINT: Str = Str::new(
         "点「选择文稿」挑一份，或把它和音视频一起拖进窗口",
@@ -193,6 +208,193 @@ pub mod L {
         "这份 SRT 里找不到时间码，没法安全回写",
         "No timecodes found in this SRT; refusing to write it back",
     );
+    pub const MATCH_ADD_PAIR: Str = Str::new("添加配对", "Add pair");
+    pub const MATCH_ATTACH: Str = Str::new("挂载文稿", "Attach script");
+    pub const MATCH_REPLACE: Str = Str::new("更换文稿", "Replace script");
+    pub const MATCH_LIST_TITLE: Str = Str::new("配对任务", "Matched tasks");
+    pub const MATCH_EMPTY: Str = Str::new("还没有配对任务", "No matched tasks yet");
+    pub const MATCH_EMPTY_HINT: Str = Str::new(
+        "添加媒体时带上同名文稿，或把文稿挂到已有任务上",
+        "Add media together with a same-name script, or attach a script to an existing task",
+    );
+    pub const MATCH_NO_MEDIA_TO_ATTACH: Str =
+        Str::new("没有等待挂载文稿的任务", "No task is waiting for a script");
+    pub const WHY_NO_MATCHED: Str = Str::new(
+        "先在文稿匹配添加配对任务",
+        "Add a matched task on the Script matching page first",
+    );
+    pub const QUEUE_EMPTY_AUTO_ONLY: Str = Str::new("没有自动转写任务", "No auto-transcribe tasks");
+    pub const QUEUE_EMPTY_AUTO_ONLY_HINT: Str = Str::new(
+        "队列里的任务都挂了文稿，去文稿匹配处理",
+        "Every task here has a script; see the Script matching page",
+    );
+    pub const TR_REPLACE_TITLE: Str = Str::new(
+        "更换文稿会丢掉未保存的修改？",
+        "Replace script and discard unsaved changes?",
+    );
+    pub const TR_REPLACE_DESC: Str = Str::new(
+        "更换后会读入新文件，这次编辑的改动不会保留。",
+        "The new file will be read in; edits made here will not be kept.",
+    );
+    pub const TR_REPLACE_OK: Str = Str::new("更换文稿", "Replace script");
+    pub const SE_IMPORT_SUBTITLES: Str = Str::new("导入字幕…", "Import subtitles…");
+    pub const SE_IMPORT_HINT: Str = Str::new(
+        "支持 SRT、VTT 与 ASS 卡拉OK（保留逐字时间）；ASS 其它复杂特效不保留",
+        "Supports SRT, VTT, and ASS karaoke (word timing kept); other ASS effects are not kept",
+    );
+    pub const SE_SAVE_AS: Str = Str::new("另存为…", "Save as…");
+    pub const SE_EXPORT: Str = Str::new("导出", "Export");
+    pub const SE_EXPORT_SRT: Str = Str::new("导出 SRT", "Export SRT");
+    pub const SE_EXPORT_VTT: Str = Str::new("导出 VTT", "Export VTT");
+    pub const SE_EXPORT_ASS: Str = Str::new("导出 ASS", "Export ASS");
+    pub const SE_ADD_CUE: Str = Str::new("添加条目", "Add cue");
+    pub const SE_DELETE_CUE: Str = Str::new("删除条目", "Delete cue");
+    pub const SE_SPLIT_CUE: Str = Str::new("拆分条目", "Split cue");
+    pub const SE_MERGE_CUE: Str = Str::new("合并下一条", "Merge with next");
+    pub const SE_REDO: Str = Str::new("重做", "Redo");
+    pub const SE_REGENERATE: Str = Str::new("重新生成", "Regenerate");
+    pub const SE_REGENERATE_TIP: Str = Str::new(
+        "用原始时间轴重新生成条目（替换当前编辑，可撤销）",
+        "Regenerate cues from the original timeline (replaces edits; undoable)",
+    );
+    pub const SE_NO_TIMELINE_TIP: Str = Str::new(
+        "这份字幕没有原始时间轴，没法重新生成",
+        "This subtitle has no original timeline to regenerate from",
+    );
+    pub const SE_NO_SOURCE_TIP: Str = Str::new(
+        "这份字幕没有可回写的文件，请用「另存为」",
+        "No file to save back to; use Save as",
+    );
+    pub const SE_SRT_SAVE_AS_ONLY: Str = Str::new(
+        "已打开，但原 SRT 不能原地保存，请用「另存为」",
+        "Opened, but the original SRT can't be saved in place — use Save as",
+    );
+    pub const SE_STYLE_NOT_SAVED_SAVE_AS_ASS: Str = Str::new(
+        "样式还没保存，写入当前格式会丢失样式，请用「另存为」保存为 ASS",
+        "The style isn't saved yet and this format would drop it — use Save as to save an ASS file",
+    );
+    pub const SE_STYLE_NOT_SAVED_AFTER_SAVE_AS: Str = Str::new(
+        "字幕已另存，但样式未保存（SRT/VTT 不写样式），请另存为 ASS 保存样式",
+        "Subtitles saved as a copy, but the style wasn't saved (SRT/VTT don't store styles) — Save as ASS to keep it",
+    );
+    pub const SE_COL_START: Str = Str::new("开始", "Start");
+    pub const SE_COL_END: Str = Str::new("结束", "End");
+    pub const SE_EDIT_TIP: Str = Str::new(
+        "点一下编辑这条（Enter 提交，Esc 取消）",
+        "Click to edit this cue (Enter commits, Esc cancels)",
+    );
+    pub const SE_BAD_TIME: Str = Str::new("时间格式不对", "Invalid time format");
+    pub const SE_TIME_ORDER: Str = Str::new(
+        "结束时间不能早于开始时间",
+        "End time cannot be before start time",
+    );
+    pub const SE_SAVED: Str = Str::new("字幕已保存", "Subtitles saved");
+    pub const SE_OPEN_FAILED: Str = Str::new("字幕打开失败", "Could not open subtitles");
+    pub const SE_DISCARD_TITLE: Str = Str::new(
+        "放弃未保存的字幕修改？",
+        "Discard unsaved subtitle changes?",
+    );
+    pub const SE_DISCARD_DESC: Str = Str::new(
+        "打开另一份字幕会丢掉这次编辑。",
+        "Opening another subtitle will discard these edits.",
+    );
+    pub const SE_DISCARD_OK: Str = Str::new("放弃并打开", "Discard and open");
+    pub const SE_REGEN_TITLE: Str = Str::new(
+        "重新生成会替换当前编辑？",
+        "Regenerate and replace current edits?",
+    );
+    pub const SE_REGEN_DESC: Str = Str::new(
+        "条目将按原始时间轴重新生成；这次编辑可以撤销回来。",
+        "Cues will be regenerated from the original timeline; these edits can be brought back with Undo.",
+    );
+    pub const SE_FROM_FILE: Str = Str::new("外部文件", "External file");
+    pub const SE_FROM_TASK: Str = Str::new("完成任务", "Finished task");
+    pub const SE_FROM_HISTORY: Str = Str::new("历史结果", "History");
+    pub const SE_NO_CUE: Str = Str::new("选中一条字幕再操作", "Select a cue first");
+    pub const SE_CUE_DELETED: Str =
+        Str::new("已删除这一条，可以撤销", "Cue deleted; undo is available");
+    pub const SE_STYLE_TOGGLE: Str = Str::new("样式与压制", "Style & burn-in");
+    pub const SE_STYLE_TITLE: Str = Str::new("字幕样式", "Subtitle style");
+    pub const SE_PRESET_CLASSIC: Str = Str::new("经典描边", "Classic outline");
+    pub const SE_PRESET_BOX: Str = Str::new("黑底圆角", "Rounded box");
+    pub const SE_PRESET_GOLD: Str = Str::new("金字黑底", "Gold on dark");
+    pub const SE_PRESET_LARGE: Str = Str::new("大字", "Large text");
+    pub const SE_PRESET_TOP: Str = Str::new("顶部字幕", "Top subtitle");
+    pub const SE_FONT: Str = Str::new("字体", "Font");
+    pub const SE_FONT_HINT: Str = Str::new(
+        "系统字体；找不到时由系统回退",
+        "System fonts; falls back if missing",
+    );
+    pub const SE_FONT_SIZE: Str = Str::new("字号", "Font size");
+    pub const SE_TEXT_COLOR: Str = Str::new("文字颜色", "Text color");
+    pub const SE_OUTLINE_COLOR: Str = Str::new("描边颜色", "Outline color");
+    pub const SE_OUTLINE_WIDTH: Str = Str::new("描边粗细", "Outline width");
+    pub const SE_SHADOW: Str = Str::new("阴影", "Shadow");
+    pub const SE_BOLD: Str = Str::new("粗体", "Bold");
+    pub const SE_ITALIC: Str = Str::new("斜体", "Italic");
+    pub const SE_BG_ENABLE: Str = Str::new("背景盒", "Background box");
+    pub const SE_BG_COLOR: Str = Str::new("背景颜色", "Background color");
+    pub const SE_BG_OPACITY: Str = Str::new("背景透明度", "Background opacity");
+    pub const SE_PAD_X: Str = Str::new("左右内边距", "Horizontal padding");
+    pub const SE_PAD_Y: Str = Str::new("上下内边距", "Vertical padding");
+    pub const SE_RADIUS: Str = Str::new("圆角", "Corner radius");
+    pub const SE_ALIGN: Str = Str::new("对齐", "Alignment");
+    pub const SE_SAMPLE: Str = Str::new("样例文字", "Sample text");
+    pub const SE_AUDIO_TRACK: Str = Str::new("音频", "Audio");
+    pub const SE_WAVE_LOADING: Str = Str::new("正在分析音频…", "Analyzing audio…");
+    pub const SE_WAVE_MISSING: Str = Str::new("音频不可用", "Audio unavailable");
+    pub const SE_ZOOM_IN: Str = Str::new("放大时间轴", "Zoom in");
+    pub const SE_ZOOM_OUT: Str = Str::new("缩小时间轴", "Zoom out");
+    pub const SE_PREVIEW_TITLE: Str = Str::new("预览", "Preview");
+    pub const SE_VIDEO_TITLE: Str = Str::new("关联视频", "Linked video");
+    pub const SE_VIDEO_PICK: Str = Str::new("关联音视频…", "Link media…");
+    pub const SE_VIDEO_NONE: Str = Str::new("尚未关联视频", "No video linked yet");
+    pub const SE_VIDEO_HINT: Str = Str::new(
+        "关联音视频，跟随播放校对字幕",
+        "Link media to review subtitles during playback",
+    );
+    pub const SE_PLAY: Str = Str::new("播放", "Play");
+    pub const SE_PAUSE: Str = Str::new("暂停", "Pause");
+    pub const SE_PREV_CUE: Str = Str::new("上一条", "Previous cue");
+    pub const SE_NEXT_CUE: Str = Str::new("下一条", "Next cue");
+    pub const SE_SEEK_BACK: Str = Str::new("后退 5 秒", "Back 5 seconds");
+    pub const SE_SEEK_FWD: Str = Str::new("前进 5 秒", "Forward 5 seconds");
+    pub const SE_FRAME_LOADING: Str = Str::new("正在载入当前帧…", "Loading current frame…");
+    pub const SE_FRAME_FAILED: Str = Str::new("当前帧载入失败", "Could not load the frame");
+    pub const SE_FFMPEG_CHECKING: Str = Str::new("正在检测本机 ffmpeg…", "Checking for ffmpeg…");
+    pub const SE_FFMPEG_MISSING: Str = Str::new(
+        "未找到系统 ffmpeg（需要带 libass 与 libx264 的完整版，PATH 中搜索）",
+        "No system ffmpeg found (needs libass + libx264; searched on PATH)",
+    );
+    pub const SE_FFMPEG_NO_ASS: Str = Str::new(
+        "系统 ffmpeg 缺少 ass 滤镜（libass），无法烧字幕",
+        "System ffmpeg has no ass filter (libass); cannot burn subtitles",
+    );
+    pub const SE_FFMPEG_NO_X264: Str = Str::new(
+        "系统 ffmpeg 缺少 libx264 编码器，无法输出 MP4",
+        "System ffmpeg has no libx264 encoder; cannot write MP4",
+    );
+    pub const SE_FFMPEG_READY: Str = Str::new(
+        "系统 ffmpeg 可用（libass + libx264）",
+        "System ffmpeg ready (libass + libx264)",
+    );
+    pub const SE_BURN: Str = Str::new("压制硬字幕 MP4…", "Burn hard subtitles (MP4)…");
+    pub const SE_BURN_RUNNING: Str = Str::new("正在压制…", "Burning…");
+    pub const SE_BURN_CANCEL: Str = Str::new("取消压制", "Cancel burn");
+    pub const SE_BURN_DONE: Str = Str::new("硬字幕已输出", "Hard-subtitled video written");
+    pub const SE_BURN_CANCELLED: Str = Str::new("压制已取消", "Burn cancelled");
+    pub const SE_BURN_FAILED: Str = Str::new("压制失败", "Burn failed");
+    pub const SE_BURN_BAD_EXT: Str = Str::new("输出必须是 MP4 文件", "Output must be an MP4 file");
+    pub const SE_BURN_IS_SOURCE: Str = Str::new(
+        "输出不能覆盖原视频，请换一个新文件名",
+        "Output cannot overwrite the source video; pick a new name",
+    );
+    pub const SE_BURN_NO_DIR: Str = Str::new("输出目录不存在", "Output folder does not exist");
+    pub const SE_BURN_NO_VIDEO: Str = Str::new("先关联一个视频再压制", "Link a video first");
+    pub const SE_BURN_NO_CUES: Str = Str::new("字幕还没有可用的条目", "No cues to burn yet");
+    pub const SE_EXPORT_STYLED: Str =
+        Str::new("导出 ASS（当前样式）…", "Export ASS (current style)…");
+    pub const SE_OPEN_FONTS: Str = Str::new("选择系统字体", "Choose a system font");
 
     pub const HISTORY_EMPTY: Str = Str::new("还没有历史记录", "No history yet");
     pub const HISTORY_EMPTY_HINT: Str = Str::new(
@@ -312,7 +514,7 @@ pub mod L {
     pub const STATS_TREND_DESC: Str = Str::new("每天处理的媒体时长", "Media processed each day");
     pub const STATS_TREND_FULL: Str = Str::new("满格 ≥1 小时", "Full bar ≥ 1h");
 
-    pub const GUIDE_GO_QUEUE: Str = Str::new("去队列", "Go to queue");
+    pub const GUIDE_GO_QUEUE: Str = Str::new("前往语音转录", "Go to transcription");
     pub const WELCOME_DONE: Str = Str::new(
         "引导已完成，下次不再自动打开",
         "Guide finished; it will not open automatically again",
@@ -764,8 +966,8 @@ pub mod L {
         "One row per file; one task runs at a time.",
     );
     pub const M_F_QUEUE_1: Str = Str::new(
-        "拖入音视频、文件夹、TXT 或 SRT；同名文稿自动配对。",
-        "Drop media, folders, TXT or SRT; same-name scripts pair up.",
+        "拖入音视频或文件夹，或点「添加」。",
+        "Drop in media or folders, or click Add.",
     );
     pub const M_F_QUEUE_2: Str = Str::new(
         "每行可改语言与热词组；运行中锁定。",
@@ -780,12 +982,12 @@ pub mod L {
         "↑↓ selects, Enter starts or stops, Ctrl+O adds.",
     );
     pub const M_F_TR_BODY: Str = Str::new(
-        "打磨字幕文本：预览、编辑、断句、美化，存回源文件。",
-        "Polish subtitle text: preview, edit, split, tidy, save back.",
+        "配对媒体与文稿，编辑原稿，再生成时间轴字幕。",
+        "Pair media with a script, edit it, then make timed subtitles.",
     );
     pub const M_F_TR_1: Str = Str::new(
-        "从队列行的「文稿」进入；没有就先选 TXT 或 SRT。",
-        "Open it from a row's Script button; pick a TXT or SRT first.",
+        "在文稿匹配点「添加配对」，选媒体与 TXT 或 SRT。",
+        "On Script matching, use Add pair for media plus TXT or SRT.",
     );
     pub const M_F_TR_2: Str = Str::new(
         "点行编辑，Enter 提交，Esc 取消。",
@@ -798,6 +1000,26 @@ pub mod L {
     pub const M_F_TR_4: Str = Str::new(
         "写回 SRT 要求行数与时间码对得上。",
         "Writing SRT requires the line count to match the timecodes.",
+    );
+    pub const M_F_SUBEDIT_BODY: Str = Str::new(
+        "逐条改字幕文字与起止时间，再导出成品文件。",
+        "Edit each cue's text and timings, then export the finished file.",
+    );
+    pub const M_F_SUBEDIT_1: Str = Str::new(
+        "导入字幕，或点击最近完成的任务。",
+        "Import subtitles or select a recent task.",
+    );
+    pub const M_F_SUBEDIT_2: Str = Str::new(
+        "可添加、删除、拆分与合并条目；Ctrl+Z 撤销。",
+        "Add, delete, split and merge cues; Ctrl+Z undoes.",
+    );
+    pub const M_F_SUBEDIT_3: Str = Str::new(
+        "导出 SRT、VTT 或 ASS；有时间轴可重新生成。",
+        "Export SRT, VTT or ASS; regenerate when a timeline is available.",
+    );
+    pub const M_F_SUBEDIT_4: Str = Str::new(
+        "样式与压制面板可调字体、颜色与背景盒。",
+        "Style & burn-in panel sets font, colors and background box.",
     );
     pub const M_F_HW_BODY: Str = Str::new(
         "用拼音召回同音词，提升中文专有名词识别（仅中文/粤语）。",
@@ -820,8 +1042,8 @@ pub mod L {
         "A quick first pass with SenseVoice finds the sound-alikes; download it first.",
     );
     pub const M_F_KEYS_BODY: Str = Str::new(
-        "键盘走完常用操作，少在队列与文稿之间来回切。",
-        "Keyboard shortcuts cover the common moves between queue and subtitles.",
+        "语音转录、文稿匹配与字幕编辑都可用键盘走完常用操作。",
+        "Keyboard moves work across Transcription, Script matching and Subtitle editing.",
     );
     pub const M_F_KEYS_1: Str = Str::new(
         "↑↓ 选行；Enter 开始或停止；Delete 删除。",
@@ -1794,6 +2016,63 @@ pub fn transcript_over_budget(lines: usize) -> String {
         UiLang::Zh => format!("{lines} 行超出字幕预算"),
         UiLang::En if lines == 1 => "1 line over subtitle budget".to_owned(),
         UiLang::En => format!("{lines} lines over subtitle budget"),
+    }
+}
+
+pub fn se_cue_count(count: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{count} 条"),
+        UiLang::En if count == 1 => "1 cue".to_owned(),
+        UiLang::En => format!("{count} cues"),
+    }
+}
+
+pub fn se_opened(name: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("已打开 {name}"),
+        UiLang::En => format!("Opened {name}"),
+    }
+}
+
+pub fn se_exported(name: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("已导出 {name}"),
+        UiLang::En => format!("Exported {name}"),
+    }
+}
+
+pub fn se_dirty_of(name: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{name}的字幕"),
+        UiLang::En => format!("subtitles for {name}"),
+    }
+}
+
+/// 预设名按稳定的预设 id 查双语表（core 里只有 id 和参数，不带文案）。
+pub fn se_preset_label(id: &str) -> &'static str {
+    match id {
+        "box" => t(L::SE_PRESET_BOX),
+        "gold" => t(L::SE_PRESET_GOLD),
+        "large" => t(L::SE_PRESET_LARGE),
+        "top" => t(L::SE_PRESET_TOP),
+        _ => t(L::SE_PRESET_CLASSIC),
+    }
+}
+
+/// 压制输出校验的错误码（core 的纯函数）→ 界面短句。未知码给通用失败句。
+pub fn se_burn_code(code: &str) -> &'static str {
+    match code {
+        "output-ext" => t(L::SE_BURN_BAD_EXT),
+        "output-is-source" => t(L::SE_BURN_IS_SOURCE),
+        "output-dir-missing" => t(L::SE_BURN_NO_DIR),
+        _ => t(L::SE_BURN_FAILED),
+    }
+}
+
+pub fn se_bad_time(value: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("{}：{value}", t(L::SE_BAD_TIME)),
+        UiLang::En => format!("{}: {value}", t(L::SE_BAD_TIME)),
     }
 }
 

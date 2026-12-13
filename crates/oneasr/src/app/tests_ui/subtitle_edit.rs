@@ -1,0 +1,1540 @@
+use gpui_kit::AppContext as _;
+use gpui_kit::TestAppContext;
+
+use super::shared::*;
+use crate::app::subtitle_edit::SubtitleOpenRequest;
+use crate::ui::Screen;
+
+/// 三格式导入用例：(文件名, 合成内容, 期望的 (开始, 结束, 正文) x2)。
+type ImportCase = (&'static str, &'static str, [(u64, u64, &'static str); 2]);
+
+fn write_srt(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, body).ok();
+    path
+}
+
+#[gpui_kit::test]
+fn subtitle_editor_empty_state_without_document(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    pin_data_root();
+    cx.update(|cx| {
+        app.update(cx, |app, _cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("se-empty-open").is_some(),
+            "空态应只留一个导入字幕主按钮"
+        );
+        assert!(
+            window.try_find("se-empty-title").is_none(),
+            "空态大白卡标题应已去掉"
+        );
+        assert!(
+            window.try_find("se-empty-task").is_none()
+                && window.try_find("se-empty-history").is_none(),
+            "空态不应再有从任务/从历史两个入口"
+        );
+        assert!(
+            window.try_find("se-recent-0").is_none(),
+            "没有完成记录时空态只留按钮、不留最近行"
+        );
+        assert!(
+            window.try_find("subtitle-toolbar").is_none(),
+            "没文档时不该画条目工具栏"
+        );
+    })
+    .expect("render subtitle empty state");
+}
+
+fn history_entry_with_srt(
+    dir: &std::path::Path,
+    id: &str,
+    stem: &str,
+    line: &str,
+) -> crate::history::HistoryEntry {
+    let entry_dir = dir.join("history").join(id);
+    std::fs::create_dir_all(&entry_dir).ok();
+    std::fs::write(
+        entry_dir.join(format!("{stem}.srt")),
+        format!("1\n00:00:00,000 --> 00:00:01,000\n{line}\n"),
+    )
+    .ok();
+    crate::history::HistoryEntry {
+        id: id.into(),
+        created_at: "2026-11-25 10:00:00".into(),
+        day: "2026-11-25".into(),
+        name: stem.into(),
+        stem: stem.into(),
+        source: dir.join(format!("{stem}.wav")),
+        language: "zh".into(),
+        media_sec: 12.0,
+        process_sec: 2.0,
+        formats: ["srt".to_owned()].into_iter().collect(),
+        dir: entry_dir,
+        has_timeline: false,
+        preset: "standard".into(),
+        script: String::new(),
+        beautify: false,
+        has_transcript: false,
+        alignment: false,
+        asr_model: "0.6b".into(),
+        aligner_model: "ultra".into(),
+        size_bytes: 512,
+        stages: Vec::new(),
+    }
+}
+
+#[gpui_kit::test]
+fn subtitle_editor_recent_rows_cap_at_three_and_open_on_click(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let history = cx.update(|cx| app.read(cx).history_view().clone());
+    // 依次 push：内部前插，最终新→旧为 [txt-only(不合格), 第四集, 第三集, 第二集, 第一集]。
+    cx.update(|cx| {
+        history.update(cx, |view, cx| {
+            view.push_entry(
+                history_entry_with_srt(&dir, "ep1", "第一集", "第一集台词"),
+                cx,
+            );
+            view.push_entry(
+                history_entry_with_srt(&dir, "ep2", "第二集", "第二集台词"),
+                cx,
+            );
+            view.push_entry(
+                history_entry_with_srt(&dir, "ep3", "第三集", "第三集台词"),
+                cx,
+            );
+            view.push_entry(
+                history_entry_with_srt(&dir, "ep4", "第四集", "第四集台词"),
+                cx,
+            );
+            let mut txt_only = history_entry_with_srt(&dir, "ep5", "纯文稿", "纯文稿台词");
+            txt_only.formats = vec!["txt".to_owned()];
+            view.push_entry(txt_only, cx);
+        });
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("se-empty-open").is_some(), "导入主按钮应在");
+        assert!(window.try_find("se-recent-0").is_some(), "最近第 1 条应在");
+        assert!(window.try_find("se-recent-1").is_some(), "最近第 2 条应在");
+        assert!(window.try_find("se-recent-2").is_some(), "最近第 3 条应在");
+        assert!(
+            window.try_find("se-recent-3").is_none(),
+            "最近列表至多 3 条，且纯 txt 记录不占位"
+        );
+    })
+    .expect("render recent rows");
+
+    cx.update_window(handle, |_, window, cx| window.click("se-recent-0", cx))
+        .expect("click first recent row");
+    cx.run_until_parked();
+    let (title, first_line) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_state().map(|state| state.title.clone()),
+            app.subtitle_state()
+                .and_then(|state| state.doc.get(0).map(|cue| cue.text.clone())),
+        )
+    });
+    assert_eq!(
+        title.as_deref(),
+        Some("第四集"),
+        "最近行应直接打开最新一条合格记录"
+    );
+    assert_eq!(
+        first_line.as_deref(),
+        Some("第四集台词"),
+        "打开的应是该条字幕正文"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("se-import-subtitles").is_some(),
+            "打开文档后工具栏仍保留导入"
+        );
+        assert!(
+            window.try_find("se-open-task").is_none()
+                && window.try_find("se-open-history").is_none(),
+            "打开文档的工具栏不应再有从任务/从历史入口"
+        );
+    })
+    .expect("render opened doc chrome");
+}
+
+#[gpui_kit::test]
+fn subtitle_editor_recent_same_source_rows_open_by_exact_history_id(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let history = cx.update(|cx| app.read(cx).history_view().clone());
+    let media = dir.join("同源.wav");
+    std::fs::write(&media, b"stub").ok();
+    // 同一媒体转过两次：两条历史同源、不同 id；队列里再放一个同源的完成任务。
+    // 若按路径+alignment 反查 TaskDone，两行都会命中同一任务并打开最新版。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.add_paths(vec![media.clone()], cx);
+            let task_id = app.tasks()[0].id.clone();
+            let task = app.queue.find_task_mut(&task_id).expect("queued task");
+            task.status = crate::app::task::TaskStatus::Done;
+            app.screen = Screen::SubtitleEdit;
+        });
+        history.update(cx, |view, cx| {
+            let mut older = history_entry_with_srt(&dir, "same-old", "同源旧版", "旧版台词");
+            older.source = media.clone();
+            view.push_entry(older, cx);
+            let mut newer = history_entry_with_srt(&dir, "same-new", "同源新版", "新版台词");
+            newer.source = media.clone();
+            view.push_entry(newer, cx);
+        });
+        app.update(cx, |_app, cx| cx.notify());
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("se-recent-0").is_some(), "最新一条应在");
+        assert!(
+            window.try_find("se-recent-1").is_some(),
+            "第二条（旧版）应在"
+        );
+        assert!(
+            window.try_find("se-recent-2").is_none(),
+            "已有同源历史时完成任务不应再补一行"
+        );
+    })
+    .expect("render same-source recent rows");
+
+    cx.update_window(handle, |_, window, cx| window.click("se-recent-1", cx))
+        .expect("click older same-source row");
+    cx.run_until_parked();
+    let (title, first_line) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_state().map(|state| state.title.clone()),
+            app.subtitle_state()
+                .and_then(|state| state.doc.get(0).map(|cue| cue.text.clone())),
+        )
+    });
+    assert_eq!(
+        title.as_deref(),
+        Some("同源旧版"),
+        "点第二行应按其确切历史 id 打开旧版，而不是同源最新版"
+    );
+    assert_eq!(
+        first_line.as_deref(),
+        Some("旧版台词"),
+        "打开的应是旧版历史记录的字幕正文"
+    );
+}
+
+#[gpui_kit::test]
+fn subtitle_editor_opens_external_srt_edits_and_undoes(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "成品字幕.srt",
+        "1\n00:00:00,020 --> 00:00:01,040\n嗯。\n\n2\n00:00:01,200 --> 00:00:02,500\n好的。\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt.clone()), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("subtitle-toolbar").is_some(),
+            "打开后工具栏应在"
+        );
+        assert!(window.try_find("cue-0").is_some(), "第一条应渲染");
+        assert!(window.try_find("cue-1").is_some(), "第二条应渲染");
+    })
+    .expect("render opened subtitles");
+
+    // 点第一条进编辑态，改文字后 Enter 提交。
+    cx.update_window(handle, |_, window, cx| window.click("cue-0", cx))
+        .expect("click first cue");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| app.read(cx).subtitle_editing_ix()),
+        Some(0),
+        "点条目应直接进入编辑态"
+    );
+    // 把编辑中的正文输入改掉并回车提交（输入实体从应用状态里取）。
+    cx.update_window(handle, |_, window, cx| {
+        let edit = app.read(cx).subtitle_edit.clone().expect("editing");
+        edit.3
+            .update(cx, |input, cx| input.set_value("嗯，改好了。", window, cx));
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .expect("commit cue edit");
+    cx.run_until_parked();
+    let (text_after_edit, editing_after) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_state()
+                .and_then(|state| state.doc.get(0).map(|cue| cue.text.clone())),
+            app.subtitle_editing_ix(),
+        )
+    });
+    assert_eq!(
+        text_after_edit.as_deref(),
+        Some("嗯，改好了。"),
+        "提交后正文应更新"
+    );
+    assert_eq!(editing_after, None, "提交后应退出编辑态");
+    assert!(
+        cx.update(|cx| app.read(cx).subtitle_dirty()),
+        "编辑后文档应未保存"
+    );
+
+    // 删除当前条目（工具栏），计数减一；撤销后恢复。
+    cx.update_window(handle, |_, window, cx| window.click("se-delete-cue", cx))
+        .expect("delete cue");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| { app.read(cx).subtitle_state().map(|state| state.doc.len()) }),
+        Some(1),
+        "删除后只剩一条"
+    );
+    cx.update_window(handle, |_, window, cx| window.click("se-undo", cx))
+        .expect("undo delete");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| { app.read(cx).subtitle_state().map(|state| state.doc.len()) }),
+        Some(2),
+        "撤销删除应恢复条目数"
+    );
+    assert_eq!(
+        cx.update(|cx| {
+            app.read(cx)
+                .subtitle_state()
+                .and_then(|state| state.doc.get(0).map(|cue| cue.text.clone()))
+        })
+        .as_deref(),
+        Some("嗯，改好了。"),
+        "撤销的是删除动作，不该吞掉先前的文字编辑"
+    );
+}
+
+#[gpui_kit::test]
+fn subtitle_block_click_seeks_and_selects_without_style_panel(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "块点击.srt",
+        "1\n00:00:00,020 --> 00:00:01,040\n嗯。\n\n2\n00:00:01,200 --> 00:00:02,500\n好的。\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt.clone()), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+    // 样式面板默认关闭时，预览与底部时间轴仍应存在，字幕块可被点到。
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            !app.read(cx).style_state().inspector_open,
+            "样式面板应处于关闭态"
+        );
+        assert!(
+            window.try_find("se-preview-frame").is_some(),
+            "不开样式面板也应有预览画面"
+        );
+        assert!(
+            window.try_find("se-timeline").is_some(),
+            "不开样式面板也应有下方时间轴"
+        );
+        assert!(
+            window.try_find("se-block-1").is_some(),
+            "第二条字幕块应渲染在时间轴上"
+        );
+    })
+    .expect("render tracks without inspector");
+
+    // 真点击第二条字幕块：选中它并把播放头定位到它的开始时间。
+    cx.update_window(handle, |_, window, cx| window.click("se-block-1", cx))
+        .expect("click second subtitle block");
+    cx.run_until_parked();
+    let (selected, position_ms) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_state().and_then(|state| state.selected),
+            app.style_state().position_ms,
+        )
+    });
+    assert_eq!(selected, Some(1), "点击字幕块应选中该条");
+    assert_eq!(position_ms, 1_200, "点击字幕块应定位到该条开始时间");
+}
+
+#[gpui_kit::test]
+fn subtitle_row_first_click_seeks_second_click_edits(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "行点击.srt",
+        "1\n00:00:00,020 --> 00:00:01,040\n嗯。\n\n2\n00:00:01,200 --> 00:00:02,500\n好的。\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt.clone()), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("render rows");
+
+    // 无媒体时点未选中行：选中并定位到该行开始，不进编辑（跟随不被抢焦点）。
+    cx.update_window(handle, |_, window, cx| window.click("cue-1", cx))
+        .expect("click unselected row");
+    cx.run_until_parked();
+    let (selected, position_ms, editing) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_state().and_then(|state| state.selected),
+            app.style_state().position_ms,
+            app.subtitle_editing_ix(),
+        )
+    });
+    assert_eq!(selected, Some(1), "第一次点击应选中该行");
+    assert_eq!(position_ms, 1_200, "无媒体也应定位到该行开始时间");
+    assert_eq!(editing, None, "第一次点击不该进编辑态");
+
+    // 再点已选中行：进入编辑态。
+    cx.update_window(handle, |_, window, cx| window.click("cue-1", cx))
+        .expect("click selected row again");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| app.read(cx).subtitle_editing_ix()),
+        Some(1),
+        "已选中行再次点击应进编辑"
+    );
+}
+
+#[gpui_kit::test]
+fn subtitle_editor_imports_external_srt_vtt_and_ass(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    // (文件名, 合成文件内容, 期望的 (开始, 结束, 正文) 列表)
+    // 三份的期望值互不相同：某格式加载失败时上一份文档必须露馅，不能冒充通过。
+    let cases: [ImportCase; 3] = [
+        (
+            "导入.srt",
+            "1\n00:00:01,000 --> 00:00:02,500\nSRT 第一句。\n\n2\n00:00:03,000 --> 00:00:04,250\nSRT 第二句。\n",
+            [
+                (1_000, 2_500, "SRT 第一句。"),
+                (3_000, 4_250, "SRT 第二句。"),
+            ],
+        ),
+        (
+            "导入.vtt",
+            "WEBVTT\n\n00:00:05.000 --> 00:00:06.500\nVTT 第一句。\n\n00:00:07.000 --> 00:00:08.250\nVTT 第二句。\n",
+            [
+                (5_000, 6_500, "VTT 第一句。"),
+                (7_000, 8_250, "VTT 第二句。"),
+            ],
+        ),
+        (
+            "导入.ass",
+            "[Script Info]\nTitle: synthetic\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,20,&Hffffff,&Hffffff,&H0,&H0,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:09.00,0:00:10.50,Default,,0,0,0,,ASS 第一句。\nDialogue: 0,0:00:11.00,0:00:12.25,Default,,0,0,0,,ASS 第二句。\n",
+            [
+                (9_000, 10_500, "ASS 第一句。"),
+                (11_000, 12_250, "ASS 第二句。"),
+            ],
+        ),
+    ];
+    for (name, body, expected) in cases {
+        let path = write_srt(&dir, name, body);
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = Screen::SubtitleEdit;
+                app.load_subtitle(SubtitleOpenRequest::External(path), cx);
+            });
+        });
+        let (title, cues) = cx.update(|cx| {
+            app.read(cx)
+                .subtitle_state()
+                .map(|state| {
+                    (
+                        state.title.clone(),
+                        state
+                            .doc
+                            .cues()
+                            .iter()
+                            .map(|cue| (cue.start_ms, cue.end_ms, cue.text.clone()))
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .expect("external subtitle should load")
+        });
+        assert_eq!(title, name, "{name} 应 loaded 成当前文档而非上一份残留");
+        assert_eq!(cues.len(), expected.len(), "{name} 条数");
+        for (cue, want) in cues.iter().zip(expected.iter()) {
+            assert_eq!(
+                (cue.0, cue.1, cue.2.as_str()),
+                (want.0, want.1, want.2),
+                "{name} 起止时间与正文"
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn subtitle_open_is_blocked_by_unsaved_edits(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let first = write_srt(&dir, "第一份.srt", "1\n00:00:00,000 --> 00:00:01,000\n一\n");
+    let second = write_srt(&dir, "第二份.srt", "1\n00:00:00,000 --> 00:00:01,000\n二\n");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(first.clone()), cx);
+            app.subtitle
+                .as_mut()
+                .expect("doc")
+                .doc
+                .set_text(0, "改过还没保存");
+            assert!(app.subtitle_dirty());
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+
+    // 有未保存修改时请求打开另一份：必须先弹确认，文档保持原样。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.request_open_subtitle(SubtitleOpenRequest::External(second.clone()), window, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            window.has_active_dialog(cx),
+            "未保存时打开另一份字幕必须先确认"
+        );
+    })
+    .expect("request open while dirty");
+    assert_eq!(
+        cx.update(|cx| {
+            app.read(cx)
+                .subtitle_state()
+                .map(|state| state.title.clone())
+        })
+        .as_deref(),
+        Some("第一份.srt"),
+        "确认前不该换文档"
+    );
+
+    // 确认放弃后才切换。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.apply_confirm(
+                window,
+                cx,
+                crate::app::confirm::ConfirmKind::DiscardSubtitle {
+                    open: SubtitleOpenRequest::External(second.clone()),
+                },
+            );
+        });
+        window.render_frame(cx);
+    })
+    .expect("confirm discard and open");
+    assert_eq!(
+        cx.update(|cx| {
+            app.read(cx)
+                .subtitle_state()
+                .map(|state| state.title.clone())
+        })
+        .as_deref(),
+        Some("第二份.srt"),
+        "确认后应打开第二份"
+    );
+    assert!(
+        !cx.update(|cx| app.read(cx).subtitle_dirty()),
+        "新打开的文档应是干净的"
+    );
+}
+
+#[gpui_kit::test]
+fn paired_add_lands_on_match_page_and_pages_show_disjoint_tasks(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let paired_media = dir.join("paired.wav");
+    let paired_script = dir.join("paired.txt");
+    let solo_media = dir.join("solo.wav");
+    std::fs::write(&paired_media, b"stub").ok();
+    std::fs::write(&paired_script, "第一句台词\n第二句台词\n").ok();
+    std::fs::write(&solo_media, b"stub").ok();
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::Queue;
+            app.add_paths(
+                vec![paired_media.clone(), paired_script.clone(), solo_media],
+                cx,
+            );
+        });
+    });
+    let (matched_id, solo_id) = cx.update(|cx| {
+        let app = app.read(cx);
+        let matched = app
+            .tasks()
+            .iter()
+            .find(|task| task.name == "paired.wav")
+            .expect("paired task")
+            .id
+            .clone();
+        let solo = app
+            .tasks()
+            .iter()
+            .find(|task| task.name == "solo.wav")
+            .expect("solo task")
+            .id
+            .clone();
+        (matched, solo)
+    });
+    assert_eq!(
+        cx.update(|cx| app.read(cx).screen),
+        Screen::Transcript,
+        "同名成对加入应直接落到文稿匹配页"
+    );
+    assert_eq!(
+        cx.update(|cx| app.read(cx).match_selected_id().map(str::to_owned)),
+        Some(matched_id.clone()),
+        "匹配页选中应停在刚配对的任务上"
+    );
+
+    let matched_match_row: &'static str =
+        Box::leak(format!("match-row-{matched_id}").into_boxed_str());
+    let solo_match_row: &'static str = Box::leak(format!("match-row-{solo_id}").into_boxed_str());
+    let matched_line: &'static str = Box::leak(format!("line-{matched_id}-0").into_boxed_str());
+    let solo_queue_row: &'static str = Box::leak(format!("row-{solo_id}").into_boxed_str());
+    let matched_queue_row: &'static str = Box::leak(format!("row-{matched_id}").into_boxed_str());
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.resize(gpui_kit::size(gpui_kit::px(1600.0), gpui_kit::px(900.0)));
+        window.render_frame(cx);
+        assert!(
+            window.try_find(matched_match_row).is_some(),
+            "匹配页左侧应有配对任务行"
+        );
+        assert!(
+            window.try_find(solo_match_row).is_none(),
+            "没挂文稿的任务不该出现在匹配页列表"
+        );
+        assert!(
+            window.try_find(matched_line).is_some(),
+            "右侧应是配对任务的原稿编辑行"
+        );
+    })
+    .expect("render match page");
+
+    cx.update(|cx| {
+        app.update(cx, |app, _cx| {
+            app.screen = Screen::Queue;
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find(solo_queue_row).is_some(),
+            "自动页应有自动任务行"
+        );
+        assert!(
+            window.try_find(matched_queue_row).is_none(),
+            "已挂文稿的任务不该出现在自动页列表"
+        );
+    })
+    .expect("render auto page");
+}
+
+#[gpui_kit::test]
+fn subtitle_picked_while_dirty_waits_for_confirm(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let first = write_srt(&dir, "第一份.srt", "1\n00:00:00,000 --> 00:00:01,000\n一\n");
+    let second = write_srt(&dir, "第二份.srt", "1\n00:00:00,000 --> 00:00:01,000\n二\n");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(first.clone()), cx);
+            app.subtitle
+                .as_mut()
+                .expect("doc")
+                .doc
+                .set_text(0, "改过还没保存");
+            assert!(app.subtitle_dirty());
+            // 实际文件选择回调到达时也必须先问过未保存修改，不能径直换文档。
+            app.subtitle_picked(Some(second.clone()), cx);
+        });
+    });
+    assert_eq!(
+        cx.update(|cx| {
+            app.read(cx)
+                .subtitle_state()
+                .map(|state| state.title.clone())
+        })
+        .as_deref(),
+        Some("第一份.srt"),
+        "有未保存修改时文件选择回调不该径直换文档"
+    );
+    // 请求被暂存：泵循环拿到窗口后会经 request_open_subtitle 弹放弃确认。
+    assert_eq!(
+        cx.update(|cx| app.read(cx).subtitle_pending_open.clone()),
+        Some(SubtitleOpenRequest::External(second.clone())),
+        "脏文档时拾取请求应暂存待确认，而不是径直加载"
+    );
+}
+
+#[gpui_kit::test]
+fn subtitle_uncommitted_input_counts_dirty_and_blocks_open(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let first = write_srt(
+        &dir,
+        "第一份.srt",
+        "1\n00:00:00,000 --> 00:00:01,000\n一\n\n2\n00:00:02,000 --> 00:00:03,000\n二\n",
+    );
+    let second = write_srt(&dir, "第二份.srt", "1\n00:00:00,000 --> 00:00:01,000\n二\n");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(first.clone()), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| window.click("cue-0", cx))
+        .expect("click first cue");
+    cx.run_until_parked();
+    // 只改输入框、还没回车：活动编辑输入须计入未保存，关闭与打开都要拦。
+    // 逐字按键走真实输入路径（set_value 不发 Change 事件，不足以模拟打字）。
+    cx.update_window(handle, |_, window, cx| {
+        for key in ["x", "y"] {
+            window.press(key, cx);
+        }
+    })
+    .expect("type without enter");
+    cx.run_until_parked();
+    let (dirty, unsaved, guard) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_dirty(),
+            app.has_unsaved(),
+            app.close_guard().is_some(),
+        )
+    });
+    assert!(dirty, "未回车的输入应计入 dirty");
+    assert!(unsaved, "未回车的输入应计入 has_unsaved");
+    assert!(guard, "只有未回车输入未保存时关闭也应受保护");
+    // 请求打开另一份：先提交校验，合法则进入放弃确认，确认前不换文档。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.request_open_subtitle(SubtitleOpenRequest::External(second.clone()), window, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            window.has_active_dialog(cx),
+            "未回车输入合法时应先弹放弃确认"
+        );
+    })
+    .expect("request open with uncommitted edit");
+    assert_eq!(
+        cx.update(|cx| {
+            app.read(cx)
+                .subtitle_state()
+                .map(|state| state.title.clone())
+        })
+        .as_deref(),
+        Some("第一份.srt"),
+        "确认前不该换文档"
+    );
+}
+
+#[gpui_kit::test]
+fn subtitle_multiline_text_survives_time_only_edit_and_shift_enter(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "多行.srt",
+        "1\n00:00:00,000 --> 00:00:02,000\n第一行\n第二行\n\n2\n00:00:03,000 --> 00:00:04,000\n另一条\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt.clone()), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| window.click("cue-0", cx))
+        .expect("click first cue");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        let edit = app.read(cx).subtitle_edit.clone().expect("editing");
+        assert_eq!(
+            edit.3.read(cx).value().to_string(),
+            "第一行\n第二行",
+            "多行正文进编辑框应原样保留，不该被压成空格"
+        );
+        assert!(
+            edit.3.read(cx).is_multi_line(),
+            "正文输入应支持多行（Shift+Enter 换行）"
+        );
+        // 只调开始时间：提交不该顺带改正文。
+        edit.1
+            .update(cx, |input, cx| input.set_value("00:00:00,500", window, cx));
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .expect("commit time-only edit");
+    cx.run_until_parked();
+    let (text, start_ms) = cx.update(|cx| {
+        let cue = app
+            .read(cx)
+            .subtitle_state()
+            .and_then(|state| state.doc.get(0).cloned())
+            .expect("cue");
+        (cue.text, cue.start_ms)
+    });
+    assert_eq!(text, "第一行\n第二行", "只调时间不该改正文");
+    assert_eq!(start_ms, 500, "开始时间应已更新");
+    // Shift+Enter 在正文里换行而不是提交。
+    cx.update_window(handle, |_, window, cx| window.click("cue-0", cx))
+        .expect("re-enter edit");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.press("shift-enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).subtitle_editing_ix(),
+            Some(0),
+            "Shift+Enter 应换行而非提交"
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .expect("shift-enter then commit");
+    cx.run_until_parked();
+    let text = cx.update(|cx| {
+        app.read(cx)
+            .subtitle_state()
+            .and_then(|state| state.doc.get(0).map(|cue| cue.text.clone()))
+            .expect("cue")
+    });
+    assert!(text.contains('\n'), "提交后应保留换行: {text:?}");
+}
+
+#[gpui_kit::test]
+fn subtitle_invalid_edit_survives_delete_and_undo(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "坏时间.srt",
+        "1\n00:00:00,000 --> 00:00:01,000\n一\n\n2\n00:00:02,000 --> 00:00:03,000\n二\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt.clone()), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| window.click("cue-0", cx))
+        .expect("click first cue");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        let edit = app.read(cx).subtitle_edit.clone().expect("editing");
+        edit.1
+            .update(cx, |input, cx| input.set_value("坏时间", window, cx));
+        edit.3
+            .update(cx, |input, cx| input.set_value("新字", window, cx));
+        window.render_frame(cx);
+    })
+    .expect("type invalid time");
+    cx.run_until_parked();
+    // 校验失败时删除/撤销必须保留正在编辑的输入，不能静默丢弃。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.subtitle_delete_cue(cx));
+    });
+    let (editing, len, start_value) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_editing_ix(),
+            app.subtitle_state().map(|state| state.doc.len()),
+            app.subtitle_edit
+                .as_ref()
+                .map(|edit| edit.1.read(cx).value().to_string()),
+        )
+    });
+    assert_eq!(editing, Some(0), "校验失败时删除不该吞掉编辑输入");
+    assert_eq!(len, Some(2), "校验失败时不该删除条目");
+    assert_eq!(
+        start_value.as_deref(),
+        Some("坏时间"),
+        "校验失败时输入应原样保留"
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.subtitle_undo(cx));
+    });
+    assert_eq!(
+        cx.update(|cx| app.read(cx).subtitle_editing_ix()),
+        Some(0),
+        "校验失败时撤销不该吞掉编辑输入"
+    );
+}
+
+#[gpui_kit::test]
+fn subtitle_structural_ops_schedule_preview_frame(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "结构.srt",
+        "1\n00:00:00,000 --> 00:00:02,000\n第一句很长很长\n\n2\n00:00:03,000 --> 00:00:04,000\n第二句\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt.clone()), cx);
+        });
+    });
+    // schedule_frame 会把 frame_loading 置 false（帧号同时递增防过期）；
+    // 先置 true 当标记，操作后应被刷新动作清掉，否则预览停在旧条目表。
+    cx.update(|cx| {
+        app.update(cx, |app, _cx| app.subtitle_style.frame_loading = true);
+    });
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.subtitle_split_cue(cx));
+    });
+    assert!(
+        !cx.update(|cx| app.read(cx).style_state().frame_loading),
+        "拆分应刷新预览帧"
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, _cx| app.subtitle_style.frame_loading = true);
+    });
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.subtitle_merge_cue(cx));
+    });
+    assert!(
+        !cx.update(|cx| app.read(cx).style_state().frame_loading),
+        "合并应刷新预览帧"
+    );
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update(|cx| {
+        app.update(cx, |app, _cx| app.subtitle_style.frame_loading = true);
+    });
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.subtitle_add_cue(window, cx));
+    })
+    .expect("add cue");
+    cx.run_until_parked();
+    assert!(
+        !cx.update(|cx| app.read(cx).style_state().frame_loading),
+        "添加应刷新预览帧"
+    );
+}
+
+#[gpui_kit::test]
+fn subtitle_save_shortcut_without_source_routes_to_save_as(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let history = cx.update(|cx| app.read(cx).history_view().clone());
+    cx.update(|cx| {
+        history.update(cx, |view, cx| {
+            view.push_entry(
+                history_entry_with_srt(&dir, "ep1", "第一集", "第一集台词"),
+                cx,
+            );
+        });
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::HistoryDone("ep1".into()), cx);
+            // 历史来源无回写文件：Ctrl+S 不能只报「没来源」，须走另存为。
+            app.subtitle
+                .as_mut()
+                .expect("doc")
+                .doc
+                .set_text(0, "改过还没保存");
+            assert!(app.subtitle_state().expect("doc").source_path.is_none());
+            app.save_shortcut(cx);
+        });
+    });
+    cx.run_until_parked();
+    let (picker_name, source) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_picker_name.clone(),
+            app.subtitle_state()
+                .and_then(|state| state.source_path.clone()),
+        )
+    });
+    assert_eq!(
+        picker_name.as_deref(),
+        Some("第一集.srt"),
+        "无来源字幕 Ctrl+S 应走另存为并以标题派生默认名"
+    );
+    assert_eq!(source, None, "另存未完成（测试中取消）时来源不应被伪造");
+}
+
+// ---- 样式生命周期回归（尾部追加，不动上文既有用例） ----
+
+fn style_lifecycle_style() -> oneasr_core::subtitle::styled::AssStyle {
+    use oneasr_core::subtitle::styled::AssStyle;
+    AssStyle {
+        font_size: 88.0,
+        bold: true,
+        ..AssStyle::default()
+    }
+    .clamped()
+}
+
+fn style_lifecycle_load(
+    app: &gpui_kit::Entity<crate::app::OneAsrApp>,
+    cx: &mut TestAppContext,
+    path: std::path::PathBuf,
+) {
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(path), cx);
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn style_lifecycle_ass_import_restores_marker_and_protects_original(cx: &mut TestAppContext) {
+    use oneasr_core::subtitle::styled::{AssStyle, render_styled_ass};
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let custom = style_lifecycle_style();
+    // 无标记的外部 ASS：不从 Style 行猜样式，文档样式应是默认，且原件不可回写。
+    let plain_ass = write_srt(
+        &dir,
+        "外部原件.ass",
+        "[Script Info]\nTitle: other\n\n[V4+ Styles]\nStyle: Default,Arial,72,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,4,2,9,10,10,20,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,外部行\n",
+    );
+    style_lifecycle_load(&app, cx, plain_ass.clone());
+    let (style, source) = cx.update(|cx| {
+        let app = app.read(cx);
+        let state = app.subtitle_state().expect("doc");
+        (state.doc.style().clone(), state.source_path.clone())
+    });
+    assert_eq!(
+        style,
+        AssStyle::default(),
+        "外部 ASS 无本应用标记不应猜样式"
+    );
+    assert_eq!(source, None, "外部 ASS 原件仍不可原地回写");
+
+    // 本应用渲染的 ASS（带 OneAsrStyle 注释）：载入应恢复完整样式并同步镜像。
+    let body = render_styled_ass(
+        &[oneasr_core::Cue {
+            index: 1,
+            start_ms: 0,
+            end_ms: 1_000,
+            text: "样式行".into(),
+        }],
+        &custom,
+    );
+    assert!(
+        body.contains("; OneAsrStyle:"),
+        "前提：渲染应带专有标记: {body}"
+    );
+    let stamped = write_srt(&dir, "本应用样式.ass", &body);
+    style_lifecycle_load(&app, cx, stamped);
+    let (doc_style, mirror, source, dirty) = cx.update(|cx| {
+        let app = app.read(cx);
+        let state = app.subtitle_state().expect("doc");
+        (
+            state.doc.style().clone(),
+            app.subtitle_style.style.clone(),
+            state.source_path.clone(),
+            app.subtitle_dirty(),
+        )
+    });
+    assert_eq!(doc_style, custom, "ASS 专有元数据应恢复为文档样式");
+    assert_eq!(mirror, custom, "载入成功后镜像应同步到新文档样式");
+    assert_eq!(source, None, "恢复样式不等于可覆写外部 ASS 原件");
+    assert!(!dirty, "刚载入的文档应干净（样式是基线的一部分）");
+}
+
+#[gpui_kit::test]
+fn style_lifecycle_second_load_syncs_mirror(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let custom = style_lifecycle_style();
+    let first = write_srt(
+        &dir,
+        "第一份样式.srt",
+        "1\n00:00:00,000 --> 00:00:01,000\n一\n",
+    );
+    let second = write_srt(
+        &dir,
+        "第二份样式.srt",
+        "1\n00:00:00,000 --> 00:00:01,000\n二\n",
+    );
+    style_lifecycle_load(&app, cx, first);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.subtitle
+                .as_mut()
+                .expect("doc")
+                .doc
+                .set_style(custom.clone());
+            app.sync_style_from_doc(cx);
+        });
+    });
+    assert_eq!(
+        cx.update(|cx| app.read(cx).subtitle_style.style.clone()),
+        custom,
+        "前提：镜像已跟到第一份文档的样式"
+    );
+    // 换文档（直接载入走成功路径）：镜像必须跟到新文档，而不是残留旧样式。
+    style_lifecycle_load(&app, cx, second);
+    let (doc_style, mirror) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_state().expect("doc").doc.style().clone(),
+            app.subtitle_style.style.clone(),
+        )
+    });
+    assert_eq!(mirror, doc_style, "换文档后镜像应同步到新文档样式");
+    assert_eq!(
+        doc_style,
+        oneasr_core::subtitle::styled::AssStyle::default(),
+        "普通 SRT 新文档应是默认样式"
+    );
+}
+
+#[gpui_kit::test]
+fn style_lifecycle_undo_redo_sync_mirror_and_dirty(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let custom = style_lifecycle_style();
+    let srt = write_srt(
+        &dir,
+        "撤销样式.srt",
+        "1\n00:00:00,000 --> 00:00:01,000\n一\n",
+    );
+    style_lifecycle_load(&app, cx, srt);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.subtitle
+                .as_mut()
+                .expect("doc")
+                .doc
+                .set_style(custom.clone());
+            app.sync_style_from_doc(cx);
+        });
+    });
+    let (dirty, unsaved, guard) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_dirty(),
+            app.has_unsaved(),
+            app.close_guard().is_some(),
+        )
+    });
+    assert!(
+        dirty && unsaved && guard,
+        "仅样式变更应计入未保存并受关闭保护"
+    );
+
+    cx.update(|cx| app.update(cx, |app, cx| app.subtitle_undo(cx)));
+    let (after_undo, mirror_undo, dirty_undo) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_state().expect("doc").doc.style().clone(),
+            app.subtitle_style.style.clone(),
+            app.subtitle_dirty(),
+        )
+    });
+    assert_eq!(
+        after_undo,
+        oneasr_core::subtitle::styled::AssStyle::default(),
+        "撤销应回退文档样式"
+    );
+    assert_eq!(mirror_undo, after_undo, "撤销后镜像应同步回文档样式");
+    assert!(!dirty_undo, "撤销回基线后应干净");
+
+    cx.update(|cx| app.update(cx, |app, cx| app.subtitle_redo(cx)));
+    let (after_redo, mirror_redo, style_dirty) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_state().expect("doc").doc.style().clone(),
+            app.subtitle_style.style.clone(),
+            app.subtitle_state().expect("doc").doc.style_dirty(),
+        )
+    });
+    assert_eq!(after_redo, custom, "重做应恢复文档样式");
+    assert_eq!(mirror_redo, after_redo, "重做后镜像应同步到文档样式");
+    assert!(style_dirty, "重做后样式应重新计为未保存");
+}
+
+#[gpui_kit::test]
+fn style_lifecycle_save_now_refuses_to_drop_style_on_srt(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt_body = "1\n00:00:00,000 --> 00:00:01,000\n普通行\n";
+    let srt = write_srt(&dir, "可回写.srt", srt_body);
+    style_lifecycle_load(&app, cx, srt.clone());
+    assert_eq!(
+        cx.update(|cx| app
+            .read(cx)
+            .subtitle_state()
+            .expect("doc")
+            .source_path
+            .clone()),
+        Some(srt.clone()),
+        "前提：规范 SRT 可原地回写"
+    );
+    let result = cx.update(|cx| {
+        app.update(cx, |app, _cx| {
+            app.subtitle
+                .as_mut()
+                .expect("doc")
+                .doc
+                .set_style(style_lifecycle_style());
+            app.save_subtitle_now()
+        })
+    });
+    let err = result.expect_err("样式未存时原地保存不得静默成功");
+    assert!(err.contains("ASS"), "错误应提示另存 ASS: {err}");
+    assert_eq!(
+        std::fs::read_to_string(&srt).expect("read back"),
+        srt_body,
+        "拒绝时不得把样式悄悄丢在 SRT 里"
+    );
+    let (style_dirty, dirty) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_state().expect("doc").doc.style_dirty(),
+            app.subtitle_dirty(),
+        )
+    });
+    assert!(style_dirty && dirty, "拒绝保存后样式脏必须保留");
+    // 退出保存（无自动另存路由）同样须失败停留，不能假装已保存后退出。
+    let quit_result = cx.update(|cx| app.update(cx, |app, cx| app.save_all_dirty(cx)));
+    assert!(
+        quit_result.is_err(),
+        "退出保存无 ASS 来源时应失败并保持打开"
+    );
+    assert!(
+        cx.update(|cx| app
+            .read(cx)
+            .subtitle_state()
+            .expect("doc")
+            .doc
+            .style_dirty()),
+        "退出保存失败后样式仍应为未保存"
+    );
+}
+
+#[gpui_kit::test]
+fn style_lifecycle_save_as_non_ass_keeps_style_dirty(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "另存源.srt",
+        "1\n00:00:00,000 --> 00:00:01,000\n普通行\n",
+    );
+    style_lifecycle_load(&app, cx, srt);
+    let target = dir.join("另存为行.srt");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.subtitle
+                .as_mut()
+                .expect("doc")
+                .doc
+                .set_style(style_lifecycle_style());
+            app.subtitle_save_as_picked(Some(target.clone()), cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(target.is_file(), "非 ASS 另存文件应写出");
+    let (style_dirty, dirty, source_format) = cx.update(|cx| {
+        let app = app.read(cx);
+        let state = app.subtitle_state().expect("doc");
+        (
+            state.doc.style_dirty(),
+            app.subtitle_dirty(),
+            state.source_format,
+        )
+    });
+    assert!(style_dirty, "另存非 ASS 后样式维度仍应未保存");
+    assert!(dirty, "另存非 ASS 后文档整体仍未保存（只欠样式）");
+    assert_eq!(
+        source_format,
+        oneasr_core::subtitle::finished::FinishedFormat::Srt,
+        "另存目标格式应记为 SRT"
+    );
+    let notice = cx
+        .update(|cx| app.read(cx).notice.clone())
+        .expect("应有提示");
+    assert_eq!(
+        notice.kind,
+        crate::app::NoticeKind::Warn,
+        "非 ASS 另存应明确警告样式未存"
+    );
+    assert!(
+        notice.text.contains("ASS"),
+        "警告应提示样式需另存 ASS: {}",
+        notice.text
+    );
+}
+
+#[gpui_kit::test]
+fn style_lifecycle_save_as_ass_no_extension_and_overwrite(cx: &mut TestAppContext) {
+    use oneasr_core::subtitle::styled::parse_oneasr_style;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let custom = style_lifecycle_style();
+    let srt = write_srt(
+        &dir,
+        "样式另存源.srt",
+        "1\n00:00:00,000 --> 00:00:01,000\n普通行\n",
+    );
+    style_lifecycle_load(&app, cx, srt);
+    // 无扩展名 + 样式未存：应默认落 ASS（才装得下样式），并标记全保存。
+    let no_ext = dir.join("样式版");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.subtitle
+                .as_mut()
+                .expect("doc")
+                .doc
+                .set_style(custom.clone());
+            app.subtitle_save_as_picked(Some(no_ext.clone()), cx);
+        })
+    });
+    cx.run_until_parked();
+    let ass_path = dir.join("样式版.ass");
+    assert!(ass_path.is_file(), "无扩展名且样式未存时应默认另存为 ASS");
+    let written = std::fs::read_to_string(&ass_path).expect("read ass");
+    assert_eq!(
+        parse_oneasr_style(&written),
+        Some(custom.clone()),
+        "ASS 应写回完整样式元数据"
+    );
+    let (dirty, source, format) = cx.update(|cx| {
+        let app = app.read(cx);
+        let state = app.subtitle_state().expect("doc");
+        (
+            app.subtitle_dirty(),
+            state.source_path.clone(),
+            state.source_format,
+        )
+    });
+    assert!(!dirty, "ASS 另存成功才应标记全保存");
+    assert_eq!(source, Some(ass_path.clone()));
+    assert_eq!(format, oneasr_core::subtitle::finished::FinishedFormat::Ass);
+    // 此后它就是可覆盖 ASS：再改样式可原地保存并清脏。
+    let mut next = custom.clone();
+    next.font_size = 99.0;
+    let result = cx.update(|cx| {
+        app.update(cx, |app, _cx| {
+            app.subtitle
+                .as_mut()
+                .expect("doc")
+                .doc
+                .set_style(next.clone());
+            app.save_subtitle_now()
+        })
+    });
+    assert!(result.is_ok(), "可覆盖 ASS 原地保存应成功: {result:?}");
+    let rewritten = std::fs::read_to_string(&ass_path).expect("read ass again");
+    assert_eq!(parse_oneasr_style(&rewritten), Some(next.clamped()));
+    assert!(
+        !cx.update(|cx| app.read(cx).subtitle_dirty()),
+        "ASS 原地保存后应干净"
+    );
+}
+
+#[gpui_kit::test]
+fn style_lifecycle_ctrl_s_with_style_routes_to_ass_save_as(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let history = cx.update(|cx| app.read(cx).history_view().clone());
+    cx.update(|cx| {
+        history.update(cx, |view, cx| {
+            view.push_entry(
+                history_entry_with_srt(&dir, "ep1", "第一集", "第一集台词"),
+                cx,
+            );
+        });
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::HistoryDone("ep1".into()), cx);
+            assert!(app.subtitle_state().expect("doc").source_path.is_none());
+            app.subtitle
+                .as_mut()
+                .expect("doc")
+                .doc
+                .set_style(style_lifecycle_style());
+            app.save_shortcut(cx);
+        });
+    });
+    cx.run_until_parked();
+    let picker_name = cx.update(|cx| app.read(cx).subtitle_picker_name.clone());
+    assert_eq!(
+        picker_name.as_deref(),
+        Some("第一集.ass"),
+        "Ctrl+S 时样式未存应走另存 ASS 并给 .ass 默认名"
+    );
+}
+
+#[gpui_kit::test]
+fn style_lifecycle_export_does_not_change_doc_state(cx: &mut TestAppContext) {
+    use oneasr_core::subtitle::styled::parse_oneasr_style;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let custom = style_lifecycle_style();
+    let srt = write_srt(
+        &dir,
+        "导出源.srt",
+        "1\n00:00:00,000 --> 00:00:01,000\n普通行\n",
+    );
+    style_lifecycle_load(&app, cx, srt.clone());
+    let out = dir.join("导出.ass");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let state = app.subtitle.as_mut().expect("doc");
+            state.doc.set_text(0, "改过未存");
+            state.doc.set_style(custom.clone());
+            app.subtitle_export_picked(
+                Some(out.clone()),
+                oneasr_core::subtitle::finished::FinishedFormat::Ass,
+                cx,
+            );
+        })
+    });
+    cx.run_until_parked();
+    let written = std::fs::read_to_string(&out).expect("exported ass");
+    assert_eq!(
+        parse_oneasr_style(&written),
+        Some(custom.clone()),
+        "导出应使用文档样式（不是未同步的镜像）"
+    );
+    let (dirty, style_dirty, source, format) = cx.update(|cx| {
+        let app = app.read(cx);
+        let state = app.subtitle_state().expect("doc");
+        (
+            app.subtitle_dirty(),
+            state.doc.style_dirty(),
+            state.source_path.clone(),
+            state.source_format,
+        )
+    });
+    assert!(dirty && style_dirty, "导出不应清掉当前文档的未保存状态");
+    assert_eq!(source, Some(srt), "导出不应改变当前文档来源");
+    assert_eq!(format, oneasr_core::subtitle::finished::FinishedFormat::Srt);
+}
+
+#[gpui_kit::test]
+fn subtitle_save_shortcut_with_style_dirty_srt_routes_to_save_as_ass(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "样式字幕.srt",
+        "1\n00:00:00,000 --> 00:00:01,000\n一\n",
+    );
+    let original = std::fs::read_to_string(&srt).expect("srt");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt.clone()), cx);
+            // 只改样式（条目不动）：已关联 SRT 时样式原地保存会丢，须走另存 ASS。
+            let mut style = app.subtitle_state().expect("doc").doc.style().clone();
+            style.font_size = 72.0;
+            app.subtitle.as_mut().expect("doc").doc.set_style(style);
+            let state = app.subtitle_state().expect("doc");
+            assert!(state.doc.style_dirty(), "样式应未保存");
+            assert!(state.source_path.is_some(), "应已关联原 SRT");
+            app.save_shortcut(cx);
+        });
+    });
+    cx.run_until_parked();
+    let picker_name = cx.update(|cx| app.read(cx).subtitle_picker_name.clone());
+    assert_eq!(
+        picker_name.as_deref(),
+        Some("样式字幕.ass"),
+        "Ctrl+S 与工具栏保存应同口径：样式未存的 SRT 直接建议另存 ASS"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&srt).expect("srt"),
+        original,
+        "另存完成前不该覆写原 SRT"
+    );
+    // 退出保存仍受保护：样式存不下时不谎称已保存、不动原件。
+    let res = cx.update(|cx| app.update(cx, |app, cx| app.save_all_dirty(cx)));
+    assert!(res.is_err(), "退出路径样式存不下时不应放行: {res:?}");
+    assert_eq!(std::fs::read_to_string(&srt).expect("srt"), original);
+}
