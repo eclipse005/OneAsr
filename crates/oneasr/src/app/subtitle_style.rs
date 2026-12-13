@@ -22,7 +22,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::*;
 use oneasr_core::subtitle::burn::{BurnCaps, BurnError};
-use oneasr_core::subtitle::styled::{AssAlignment, AssStyle, Rgba8};
+use oneasr_core::subtitle::styled::{AssAlignment, AssStyle, MARGIN_MAX, Rgba8};
 
 use crate::app::effects::AppCommand;
 use crate::app::subtitle_timeline::{
@@ -44,6 +44,8 @@ pub(crate) enum StyleSliderKind {
     FontSize,
     OutlineWidth,
     Shadow,
+    MarginH,
+    MarginV,
     PaddingX,
     PaddingY,
     Radius,
@@ -54,7 +56,16 @@ pub(crate) enum StyleSliderKind {
 pub(crate) enum StyleColorKind {
     Primary,
     Outline,
+    Shadow,
     Background,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StyleToggleKind {
+    Background,
+    Bold,
+    Italic,
+    Underline,
 }
 
 /// 控件实体：检查器打开时才建（需要窗口造输入框），关了不销毁——值还在，
@@ -63,12 +74,15 @@ pub(crate) struct StyleControls {
     font_size: Entity<SliderState>,
     outline_width: Entity<SliderState>,
     shadow: Entity<SliderState>,
+    margin_h: Entity<SliderState>,
+    margin_v: Entity<SliderState>,
     padding_x: Entity<SliderState>,
     padding_y: Entity<SliderState>,
     radius: Entity<SliderState>,
     opacity: Entity<SliderState>,
     primary_picker: Entity<ColorPickerState>,
     outline_picker: Entity<ColorPickerState>,
+    shadow_picker: Entity<ColorPickerState>,
     background_picker: Entity<ColorPickerState>,
     font_input: Entity<InputState>,
     // 订阅对象必须活着：先声明「只持有、不读取」防误删（clippy dead_code 豁免）。
@@ -547,6 +561,8 @@ impl OneAsrApp {
         let font_size = make_slider(cx, window, 24.0, 160.0, 1.0, style.font_size);
         let outline_width = make_slider(cx, window, 0.0, 12.0, 0.5, style.outline_width);
         let shadow = make_slider(cx, window, 0.0, 8.0, 0.5, style.shadow);
+        let margin_h = make_slider(cx, window, 0.0, MARGIN_MAX, 2.0, style.margin_h);
+        let margin_v = make_slider(cx, window, 0.0, MARGIN_MAX, 2.0, style.margin_v);
         let padding_x = make_slider(cx, window, 0.0, 80.0, 1.0, style.background.padding_x);
         let padding_y = make_slider(cx, window, 0.0, 40.0, 1.0, style.background.padding_y);
         let radius = make_slider(cx, window, 0.0, 40.0, 1.0, style.background.radius);
@@ -560,6 +576,8 @@ impl OneAsrApp {
         );
         let primary_picker =
             cx.new(|cx| ColorPickerState::new(window, cx).default_value(hsla_of(style.primary)));
+        let shadow_picker = cx
+            .new(|cx| ColorPickerState::new(window, cx).default_value(hsla_of(style.shadow_color)));
         let outline_picker = cx.new(|cx| {
             ColorPickerState::new(window, cx).default_value(hsla_of(style.outline_color))
         });
@@ -585,6 +603,8 @@ impl OneAsrApp {
         slider_sub(&mut subs, &font_size, StyleSliderKind::FontSize, cx);
         slider_sub(&mut subs, &outline_width, StyleSliderKind::OutlineWidth, cx);
         slider_sub(&mut subs, &shadow, StyleSliderKind::Shadow, cx);
+        slider_sub(&mut subs, &margin_h, StyleSliderKind::MarginH, cx);
+        slider_sub(&mut subs, &margin_v, StyleSliderKind::MarginV, cx);
         slider_sub(&mut subs, &padding_x, StyleSliderKind::PaddingX, cx);
         slider_sub(&mut subs, &padding_y, StyleSliderKind::PaddingY, cx);
         slider_sub(&mut subs, &radius, StyleSliderKind::Radius, cx);
@@ -604,6 +624,7 @@ impl OneAsrApp {
         };
         picker_sub(&mut subs, &primary_picker, StyleColorKind::Primary, cx);
         picker_sub(&mut subs, &outline_picker, StyleColorKind::Outline, cx);
+        picker_sub(&mut subs, &shadow_picker, StyleColorKind::Shadow, cx);
         picker_sub(
             &mut subs,
             &background_picker,
@@ -624,12 +645,15 @@ impl OneAsrApp {
             font_size,
             outline_width,
             shadow,
+            margin_h,
+            margin_v,
             padding_x,
             padding_y,
             radius,
             opacity,
             primary_picker,
             outline_picker,
+            shadow_picker,
             background_picker,
             font_input,
             _subs: subs,
@@ -651,6 +675,8 @@ impl OneAsrApp {
         set(&controls.font_size, style.font_size, cx);
         set(&controls.outline_width, style.outline_width, cx);
         set(&controls.shadow, style.shadow, cx);
+        set(&controls.margin_h, style.margin_h, cx);
+        set(&controls.margin_v, style.margin_v, cx);
         set(&controls.padding_x, style.background.padding_x, cx);
         set(&controls.padding_y, style.background.padding_y, cx);
         set(&controls.radius, style.background.radius, cx);
@@ -665,6 +691,7 @@ impl OneAsrApp {
             };
         set_color(&controls.primary_picker, hsla_of(style.primary), cx);
         set_color(&controls.outline_picker, hsla_of(style.outline_color), cx);
+        set_color(&controls.shadow_picker, hsla_of(style.shadow_color), cx);
         set_color(
             &controls.background_picker,
             hsla_of(style.background.color),
@@ -741,6 +768,13 @@ impl OneAsrApp {
         cx.notify();
     }
 
+    pub(crate) fn reset_style_to_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.apply_style_change(AssStyle::default()) {
+            self.sync_style_controls(window, cx);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn set_style_alignment(&mut self, alignment: AssAlignment, cx: &mut Context<Self>) {
         let mut next = self.effective_style();
         next.alignment = alignment;
@@ -777,12 +811,18 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    pub(crate) fn set_style_toggle(&mut self, which: u8, on: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_style_toggle(
+        &mut self,
+        which: StyleToggleKind,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
         let mut next = self.effective_style();
         match which {
-            0 => next.background.enabled = on,
-            1 => next.bold = on,
-            _ => next.italic = on,
+            StyleToggleKind::Background => next.background.enabled = on,
+            StyleToggleKind::Bold => next.bold = on,
+            StyleToggleKind::Italic => next.italic = on,
+            StyleToggleKind::Underline => next.underline = on,
         }
         if !self.apply_style_change(next) {
             return;
@@ -802,6 +842,8 @@ impl OneAsrApp {
             StyleSliderKind::FontSize => next.font_size = value,
             StyleSliderKind::OutlineWidth => next.outline_width = value,
             StyleSliderKind::Shadow => next.shadow = value,
+            StyleSliderKind::MarginH => next.margin_h = value,
+            StyleSliderKind::MarginV => next.margin_v = value,
             StyleSliderKind::PaddingX => next.background.padding_x = value,
             StyleSliderKind::PaddingY => next.background.padding_y = value,
             StyleSliderKind::Radius => next.background.radius = value,
@@ -833,6 +875,7 @@ impl OneAsrApp {
         match kind {
             StyleColorKind::Primary => next.primary = rgba,
             StyleColorKind::Outline => next.outline_color = rgba,
+            StyleColorKind::Shadow => next.shadow_color = rgba,
             StyleColorKind::Background => {
                 next.background.color = rgba;
                 if let Some(controls) = self.subtitle_style.controls.as_ref() {
@@ -1996,6 +2039,8 @@ impl StyleControls {
             StyleSliderKind::FontSize => &self.font_size,
             StyleSliderKind::OutlineWidth => &self.outline_width,
             StyleSliderKind::Shadow => &self.shadow,
+            StyleSliderKind::MarginH => &self.margin_h,
+            StyleSliderKind::MarginV => &self.margin_v,
             StyleSliderKind::PaddingX => &self.padding_x,
             StyleSliderKind::PaddingY => &self.padding_y,
             StyleSliderKind::Radius => &self.radius,
@@ -2007,6 +2052,7 @@ impl StyleControls {
         match kind {
             StyleColorKind::Primary => &self.primary_picker,
             StyleColorKind::Outline => &self.outline_picker,
+            StyleColorKind::Shadow => &self.shadow_picker,
             StyleColorKind::Background => &self.background_picker,
         }
     }

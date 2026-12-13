@@ -50,6 +50,11 @@ pub(crate) struct OverlayMetrics {
 }
 pub(crate) fn overlay_metrics(style: &AssStyle, rect: VideoViewportRect) -> OverlayMetrics {
     let scale = (rect.height / PLAY_RES_Y as f32).max(0.);
+    scaled_metrics(style, scale)
+}
+
+pub(super) fn scaled_metrics(style: &AssStyle, scale: f32) -> OverlayMetrics {
+    let (outline, shadow) = style.visible_outline_and_shadow();
     OverlayMetrics {
         scale,
         font_size: (style.font_size * scale).clamp(8., 220.),
@@ -58,8 +63,8 @@ pub(crate) fn overlay_metrics(style: &AssStyle, rect: VideoViewportRect) -> Over
         padding_x: style.background.padding_x * scale,
         padding_y: style.background.padding_y * scale,
         radius: style.background.radius * scale,
-        outline_px: (style.outline_width * scale).clamp(0., 12.),
-        shadow_px: (style.shadow * scale).clamp(0., 12.),
+        outline_px: (outline * scale).clamp(0., 12.),
+        shadow_px: (shadow * scale).clamp(0., 12.),
     }
 }
 
@@ -85,6 +90,43 @@ pub(crate) fn hud_overlay_insets(
     let bottom_letterbox = (stage_h - (rect.top + rect.height)).max(0.);
     let bottom_inset = (BOTTOM_HUD_CLEARANCE - bottom_letterbox).max(0.);
     (top_inset, bottom_inset)
+}
+
+/// 样例与视频共用文字层，前景由调用方追加（视频还要标记卡拉 OK 进度）。
+pub(super) fn styled_text_layers(style: &AssStyle, content: &str, m: OverlayMetrics) -> Div {
+    let mut text = div()
+        .relative()
+        .text_size(px(m.font_size))
+        .line_height(px(m.font_size * 1.2))
+        .font_family(style.font_name.clone())
+        .font_weight(if style.bold {
+            FontWeight::BOLD
+        } else {
+            FontWeight::NORMAL
+        })
+        .when(style.italic, |el| el.italic())
+        .when(style.underline, |el| el.underline())
+        .text_color(hsla_of(style.primary));
+    let copy = |x: f32, y: f32, color: Hsla| {
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w_full()
+            .text_color(color)
+            .child(content.to_owned())
+    };
+    let outline = hsla_of(style.outline_color);
+    if m.shadow_px > 0. {
+        text = text.child(copy(m.shadow_px, m.shadow_px, hsla_of(style.shadow_color)));
+    }
+    if m.outline_px > 0. {
+        for i in 0..8 {
+            let (y, x) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            text = text.child(copy(x * m.outline_px, y * m.outline_px, outline));
+        }
+    }
+    text
 }
 
 pub(crate) fn render_subtitle_overlay(
@@ -141,41 +183,7 @@ pub(crate) fn render_subtitle_overlay(
             ));
         }
     }
-    let mut text = div()
-        .relative()
-        .text_size(px(m.font_size))
-        .line_height(px(m.font_size * 1.2))
-        .font_family(style.font_name.clone())
-        .font_weight(if style.bold {
-            FontWeight::BOLD
-        } else {
-            FontWeight::NORMAL
-        })
-        .when(style.italic, |el| el.italic())
-        .text_color(hsla_of(style.primary));
-    let copy = |x: f32, y: f32, color: Hsla| {
-        div()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w_full()
-            .text_color(color)
-            .child(cue.text.clone())
-    };
-    let outline = hsla_of(style.outline_color);
-    if m.shadow_px >= 0.4 {
-        text = text.child(copy(
-            m.shadow_px,
-            m.shadow_px,
-            outline.alpha(outline.a * 0.65),
-        ));
-    }
-    if m.outline_px >= 0.4 {
-        for i in 0..8 {
-            let (y, x) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-            text = text.child(copy(x * m.outline_px, y * m.outline_px, outline));
-        }
-    }
+    let text = styled_text_layers(style, &cue.text, m);
     let foreground = div()
         .id("se-subtitle-overlay-text")
         .test_support()
@@ -286,6 +294,20 @@ mod tests {
         assert_eq!(
             (large.font_size, large.outline_px, large.shadow_px),
             (220., 12., 12.)
+        );
+    }
+
+    #[test]
+    fn visible_box_suppresses_text_effects() {
+        let mut style = AssStyle::default();
+        style.background.enabled = true;
+        let boxed = super::scaled_metrics(&style, 1.);
+        assert_eq!((boxed.outline_px, boxed.shadow_px), (0., 0.));
+        style.background.color[3] = 0;
+        let clear = super::scaled_metrics(&style, 1.);
+        assert_eq!(
+            (clear.outline_px, clear.shadow_px),
+            (style.outline_width, style.shadow)
         );
     }
 

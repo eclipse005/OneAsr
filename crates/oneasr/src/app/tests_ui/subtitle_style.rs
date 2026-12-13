@@ -70,15 +70,93 @@ fn style_inspector_opens_and_preset_applies(cx: &mut TestAppContext) {
     let enabled = cx.update(|cx| app.read(cx).subtitle_style.style.background.enabled);
     assert!(enabled, "黑底圆角预设后背景盒应开启");
 
-    // 检查器是滚动列，对齐格在折行以下：先滚到底再点（真实用户路径同样要滚）。
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("se-preset-box").checked(), Some(true));
+    })
+    .unwrap();
+
+    // 由控件发事件，覆盖订阅、文档和预览镜像之间的同步。
+    use crate::app::subtitle_style::{StyleColorKind, StyleSliderKind, StyleToggleKind, hsla_of};
+    use gpui_kit::component::color_picker::ColorPickerEvent;
+    use gpui_kit::component::slider::{SliderEvent, SliderValue};
+    use oneasr_core::subtitle::styled::AssStyle;
     cx.update(|cx| {
-        app.update(cx, |app, _cx| {
-            app.subtitle_style
-                .scroll
-                .set_offset(gpui_kit::point(gpui_kit::px(0.0), gpui_kit::px(-1600.0)));
+        cx.bind_keys([gpui_kit::KeyBinding::new("ctrl-z", crate::UndoLast, None)]);
+        app.update(cx, |app, cx| {
+            app.set_style_toggle(StyleToggleKind::Underline, true, cx)
+        });
+        for (kind, value) in [
+            (StyleSliderKind::MarginH, 132.),
+            (StyleSliderKind::MarginV, 84.),
+        ] {
+            let slider = app
+                .read(cx)
+                .style_state()
+                .controls()
+                .unwrap()
+                .slider(kind)
+                .clone();
+            slider.update(cx, |_, cx| {
+                cx.emit(SliderEvent::Change(SliderValue::Single(value)))
+            });
+        }
+        let picker = app
+            .read(cx)
+            .style_state()
+            .controls()
+            .unwrap()
+            .picker(StyleColorKind::Shadow)
+            .clone();
+        picker.update(cx, |_, cx| {
+            cx.emit(ColorPickerEvent::Change(Some(hsla_of([255, 0, 0, 128]))))
         });
     });
+    cx.run_until_parked();
+    let custom = cx.update(|cx| app.read(cx).effective_style());
+    assert!(custom.underline);
+    assert_eq!((custom.margin_h, custom.margin_v), (132., 84.));
+    assert_eq!(custom.shadow_color, [255, 0, 0, 128]);
+    assert_eq!(
+        cx.update(|cx| app.read(cx).style_state().preview_frame_gen()),
+        before
+    );
     cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("se-preset-box").checked(), Some(false));
+        for id in [
+            "se-toggle-underline",
+            "se-color-shadow",
+            "se-slider-margin-h",
+            "se-slider-margin-v",
+        ] {
+            window.find(id);
+        }
+        window.click("se-style-reset", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).effective_style(), AssStyle::default());
+        assert_eq!(window.find("se-preset-classic").checked(), Some(true));
+        assert_eq!(window.find("se-style-reset").disabled(), Some(true));
+        app.read(cx).subtitle_focus.clone().focus(window, cx);
+        window.key_down("ctrl-z", false, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| app.read(cx).effective_style()), custom);
+
+    // 按实际布局滚到九宫格，避免依赖检查器内容高度。
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let scroll = &app.read(cx).subtitle_style.scroll;
+        let top = window.find("se-inspector-scroll").bounds().origin.y;
+        let target = window.find("se-align-8").bounds().origin.y;
+        let mut offset = scroll.offset();
+        offset.y += top + gpui_kit::px(40.) - target;
+        scroll.set_offset(offset);
         window.render_frame(cx);
     })
     .expect("render scrolled inspector");

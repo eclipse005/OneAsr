@@ -20,7 +20,8 @@ use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::app::subtitle_style::{
-    CapsState, StyleColorKind, StyleSliderKind, cue_ix_at, format_clock, fullscreen_scrub_ms,
+    CapsState, StyleColorKind, StyleSliderKind, StyleToggleKind, cue_ix_at, format_clock,
+    fullscreen_scrub_ms,
 };
 use crate::design::ink;
 use crate::design::tokens::{fs, radius, space};
@@ -855,8 +856,9 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     };
 
     let mut preset_row = div().flex().flex_wrap().gap(px(space::S1));
+    let current = oneasr_core::subtitle::styled::matched_preset_id(style);
     for preset in oneasr_core::subtitle::styled::PRESETS {
-        let is_current = preset_by_id_style(preset.id) == Some(style.clone());
+        let is_current = current == Some(preset.id);
         let id = preset.id;
         preset_row = preset_row.child(
             btn::secondary(ElementId::Name(format!("se-preset-{id}").into()))
@@ -867,9 +869,24 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.apply_style_preset(id, window, cx);
                 }))
-                .when(is_current, |btn| btn),
+                .selected(is_current)
+                .toggled(is_current),
         );
     }
+
+    let reset = t(L::SE_STYLE_RESET);
+    preset_row = preset_row.child(
+        btn::ghost("se-style-reset")
+            .small()
+            .icon(IconName::RotateCcw)
+            .label(reset)
+            .accessibility_label(reset)
+            .tooltip(reset)
+            .disabled(style == &oneasr_core::subtitle::styled::AssStyle::default())
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.reset_style_to_default(window, cx);
+            })),
+    );
 
     let font_row = div()
         .flex()
@@ -915,9 +932,29 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             false,
             cx,
         ),
-        toggle_row(app, 1, t(L::SE_BOLD), style.bold, cx),
-        toggle_row(app, 2, t(L::SE_ITALIC), style.italic, cx),
-        toggle_row(app, 0, t(L::SE_BG_ENABLE), bg_on, cx),
+        color_row(app, StyleColorKind::Shadow, t(L::SE_SHADOW_COLOR), cx),
+        toggle_row(app, StyleToggleKind::Bold, t(L::SE_BOLD), style.bold, cx),
+        toggle_row(
+            app,
+            StyleToggleKind::Italic,
+            t(L::SE_ITALIC),
+            style.italic,
+            cx,
+        ),
+        toggle_row(
+            app,
+            StyleToggleKind::Underline,
+            t(L::SE_UNDERLINE),
+            style.underline,
+            cx,
+        ),
+        toggle_row(
+            app,
+            StyleToggleKind::Background,
+            t(L::SE_BG_ENABLE),
+            bg_on,
+            cx,
+        ),
     ];
     if bg_on {
         children.push(color_row(
@@ -964,11 +1001,20 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     ));
     children.push(field_label(&ink, t(L::SE_ALIGN)));
     children.push(alignment_grid(app, cx));
+    for (kind, label, margin) in [
+        (StyleSliderKind::MarginH, L::SE_MARGIN_H, style.margin_h),
+        (StyleSliderKind::MarginV, L::SE_MARGIN_V, style.margin_v),
+    ] {
+        children.push(slider_row(
+            app,
+            kind,
+            t(label),
+            &format!("{margin:.0}"),
+            false,
+            cx,
+        ));
+    }
     card("se-style-card", t(L::SE_STYLE_TITLE), &ink, children)
-}
-
-fn preset_by_id_style(id: &str) -> Option<oneasr_core::subtitle::styled::AssStyle> {
-    oneasr_core::subtitle::styled::preset_by_id(id)
 }
 
 fn font_menu_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
@@ -1091,6 +1137,8 @@ fn slider_name(kind: StyleSliderKind) -> &'static str {
         StyleSliderKind::FontSize => "font-size",
         StyleSliderKind::OutlineWidth => "outline-width",
         StyleSliderKind::Shadow => "shadow",
+        StyleSliderKind::MarginH => "margin-h",
+        StyleSliderKind::MarginV => "margin-v",
         StyleSliderKind::PaddingX => "pad-x",
         StyleSliderKind::PaddingY => "pad-y",
         StyleSliderKind::Radius => "radius",
@@ -1109,6 +1157,13 @@ fn color_row(
         return div().into_any_element();
     };
     div()
+        .id(match kind {
+            StyleColorKind::Primary => "se-color-primary",
+            StyleColorKind::Outline => "se-color-outline",
+            StyleColorKind::Shadow => "se-color-shadow",
+            StyleColorKind::Background => "se-color-background",
+        })
+        .test_support()
         .flex()
         .items_center()
         .justify_between()
@@ -1129,7 +1184,7 @@ fn color_row(
 
 fn toggle_row(
     app: &OneAsrApp,
-    which: u8,
+    which: StyleToggleKind,
     label: &'static str,
     checked: bool,
     cx: &mut Context<OneAsrApp>,
@@ -1137,9 +1192,10 @@ fn toggle_row(
     let _ = app;
     let ink = ink(cx);
     let id = match which {
-        0 => "se-toggle-bg",
-        1 => "se-toggle-bold",
-        _ => "se-toggle-italic",
+        StyleToggleKind::Background => "se-toggle-bg",
+        StyleToggleKind::Bold => "se-toggle-bold",
+        StyleToggleKind::Italic => "se-toggle-italic",
+        StyleToggleKind::Underline => "se-toggle-underline",
     };
     div()
         .flex()
@@ -1244,39 +1300,20 @@ fn sample_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let sample_text = sample_text_at(app);
     // 样例按面板尺度缩：字号/内边距/圆角同 AssStyle 的四分之一，
     // 盒子宽高由 GPUI 布局量文本真实测得（不是拿字符数冒充）。
-    let font_px = (style.font_size / 4.0).clamp(11.0, 40.0);
-    let pad_x = (style.background.padding_x / 4.0).clamp(2.0, 24.0);
-    let pad_y = (style.background.padding_y / 4.0).clamp(1.0, 12.0);
-    let rad = (style.background.radius / 4.0).clamp(0.0, 12.0);
-    let bg: Option<Hsla> = if style.background_visible() {
-        Some(crate::app::subtitle_style::hsla_of(style.background.color))
-    } else {
-        None
-    };
-    let fg = crate::app::subtitle_style::hsla_of(style.primary);
-
-    let mut text_el = div()
-        .font_family(style.font_name.clone())
-        .text_size(px(font_px))
-        .text_color(fg)
-        .child(sample_text);
-    if style.bold {
-        text_el = text_el.font_weight(FontWeight(700.0));
-    }
-    if style.italic {
-        text_el = text_el.italic();
-    }
-    let mut sample_box = div()
+    let metrics = super::subtitle_overlay::scaled_metrics(style, 0.25);
+    let text_el = super::subtitle_overlay::styled_text_layers(style, &sample_text, metrics)
+        .child(div().relative().child(sample_text));
+    let sample_box = div()
         .id("se-sample-box")
         .test_support()
         .max_w(px(252.0))
-        .px(px(pad_x))
-        .py(px(pad_y))
-        .rounded(px(rad))
+        .when(style.background_visible(), |el| {
+            el.px(px(metrics.padding_x))
+                .py(px(metrics.padding_y))
+                .rounded(px(metrics.radius))
+                .bg(crate::app::subtitle_style::hsla_of(style.background.color))
+        })
         .child(text_el);
-    if let Some(color) = bg {
-        sample_box = sample_box.bg(color);
-    }
 
     // 舞台层按横向对齐摆盒（左/中/右），盒子宽高由布局量文本得来。
     let stage = div()

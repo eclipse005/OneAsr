@@ -347,6 +347,11 @@ pub mod L {
     pub const SE_OUTLINE_WIDTH: Str = Str::new("描边粗细", "Outline width");
     pub const SE_SHADOW: Str = Str::new("阴影", "Shadow");
     pub const SE_BOLD: Str = Str::new("粗体", "Bold");
+    pub const SE_UNDERLINE: Str = Str::new("下划线", "Underline");
+    pub const SE_SHADOW_COLOR: Str = Str::new("阴影颜色", "Shadow color");
+    pub const SE_MARGIN_H: Str = Str::new("水平边距", "Horizontal margin");
+    pub const SE_MARGIN_V: Str = Str::new("垂直边距", "Vertical margin");
+    pub const SE_STYLE_RESET: Str = Str::new("恢复默认", "Reset");
     pub const SE_ITALIC: Str = Str::new("斜体", "Italic");
     pub const SE_BG_ENABLE: Str = Str::new("背景盒", "Background box");
     pub const SE_BG_COLOR: Str = Str::new("背景颜色", "Background color");

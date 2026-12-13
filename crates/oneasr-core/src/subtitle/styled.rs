@@ -31,6 +31,7 @@ pub const FONT_SIZE_MAX: f32 = 160.0;
 pub const OUTLINE_MAX: f32 = 12.0;
 /// 阴影上限。
 pub const SHADOW_MAX: f32 = 8.0;
+pub const MARGIN_MAX: f32 = 400.0;
 /// 背景内边距上限。
 pub const PADDING_MAX: f32 = 80.0;
 /// 背景圆角半径上限。
@@ -39,6 +40,7 @@ pub const RADIUS_MAX: f32 = 40.0;
 /// 一条颜色：RGBA 字节（alpha 255 = 不透明；ASS 落盘时取反，见 `ass_colour`）。
 pub type Rgba8 = [u8; 4];
 
+pub const SHADOW_DARK: Rgba8 = [0x00, 0x00, 0x00, 0xA6];
 pub const WHITE: Rgba8 = [0xFF, 0xFF, 0xFF, 0xFF];
 /// 卡拉OK已唱（及当前）段的颜色：libass 里已唱走 PrimaryColour、
 /// 待唱走 SecondaryColour。仅在带 `\k` 的事件内用 `\1c` 临时指定为黄色，
@@ -156,6 +158,8 @@ pub struct AssStyle {
     pub font_size: f32,
     pub bold: bool,
     pub italic: bool,
+    pub underline: bool,
+    pub shadow_color: Rgba8,
     pub primary: Rgba8,
     pub outline_color: Rgba8,
     pub outline_width: f32,
@@ -175,6 +179,8 @@ impl Default for AssStyle {
             font_size: 64.0,
             bold: false,
             italic: false,
+            underline: false,
+            shadow_color: SHADOW_DARK,
             primary: WHITE,
             outline_color: OUTLINE_DARK,
             outline_width: 3.2,
@@ -236,13 +242,22 @@ impl AssStyle {
         self.background.padding_y =
             finite_or(self.background.padding_y, 14.0).clamp(0.0, PADDING_MAX);
         self.background.radius = finite_or(self.background.radius, 12.0).clamp(0.0, RADIUS_MAX);
-        self.margin_h = finite_or(self.margin_h, 80.0).clamp(0.0, 400.0);
-        self.margin_v = finite_or(self.margin_v, 60.0).clamp(0.0, 400.0);
+        self.margin_h = finite_or(self.margin_h, 80.0).clamp(0.0, MARGIN_MAX);
+        self.margin_v = finite_or(self.margin_v, 60.0).clamp(0.0, MARGIN_MAX);
         // 含首尾空白的字体名钳成修掉空白后的形式（比较与落盘一致）；
         // 为空或不安全则回落本机默认字体。
         self.font_name = sanitized_font_name(&self.font_name)
             .unwrap_or_else(|| default_font_name(std::env::consts::OS).to_string());
         self
+    }
+
+    /// 背景盒已托底时，预览和 ASS 都省去文字描边与阴影。
+    pub fn visible_outline_and_shadow(&self) -> (f32, f32) {
+        if self.background_visible() {
+            (0.0, 0.0)
+        } else {
+            (self.outline_width, self.shadow)
+        }
     }
 
     /// 背景盒是否真的要画：开着且不全透明（全透明画了也看不见，白费事件）。
@@ -331,6 +346,15 @@ pub fn preset_by_id(id: &str) -> Option<AssStyle> {
         .iter()
         .find(|p| p.id == id)
         .map(|p| (p.style)().clamped())
+}
+
+/// 只高亮钳制后所有字段都相同的预设。
+pub fn matched_preset_id(style: &AssStyle) -> Option<&'static str> {
+    let style = style.clone().clamped();
+    PRESETS
+        .iter()
+        .find(|p| (p.style)().clamped() == style)
+        .map(|p| p.id)
 }
 
 /// RGBA → ASS 颜色 `&HAABBGGRR`（alpha 在 ASS 里是「透明度」，0=不透明，须取反）。
@@ -565,6 +589,8 @@ pub(crate) fn oneasr_style_comment(style: &AssStyle) -> String {
         "font_size": style.font_size,
         "bold": style.bold,
         "italic": style.italic,
+        "underline": style.underline,
+        "shadow_color": style.shadow_color,
         "primary": style.primary,
         "outline_color": style.outline_color,
         "outline_width": style.outline_width,
@@ -624,22 +650,18 @@ pub fn render_styled_ass_with_karaoke(
          ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, \
          Alignment, MarginL, MarginR, MarginV, Encoding\n",
     );
-    let (outline_w, shadow) = if style.background_visible() {
-        // 背景盒在，用户描边再叠一层只会糊字（盒子本身已经托底可读性）。
-        (0.0, 0.0)
-    } else {
-        (style.outline_width, style.shadow)
-    };
+    let (outline_w, shadow) = style.visible_outline_and_shadow();
     out.push_str(&format!(
-        "Style: Default,{},{},{},{},{},{},{},{},0,0,100,100,0,0,1,{},{},{},{},{},{},1\n",
+        "Style: Default,{},{},{},{},{},{},{},{},{},0,100,100,0,0,1,{},{},{},{},{},{},1\n",
         style.font_name,
         style.font_size.round() as i64,
         ass_colour(style.primary),
         ass_colour(style.primary),
         ass_colour(style.outline_color),
-        ass_colour(style.background.color),
+        ass_colour(style.shadow_color),
         if style.bold { -1 } else { 0 },
         if style.italic { -1 } else { 0 },
+        if style.underline { -1 } else { 0 },
         outline_w,
         shadow,
         style.alignment.code(),
@@ -692,14 +714,16 @@ pub fn parse_styled_style_line(line: &str) -> Option<AssStyle> {
     }
     let text = |ix: usize| fields.get(ix).map(|s| s.trim().to_string());
     let num = |ix: usize| text(ix).and_then(|s| s.parse::<f32>().ok());
-    let colour = |ix: usize| text(ix).and_then(|s| parse_ass_colour(&s)).unwrap_or(WHITE);
+    let colour = |ix: usize| text(ix).and_then(|s| parse_ass_colour(&s));
     let mut style = AssStyle::default();
     if let Some(font) = text(1).filter(|font| !font.is_empty()) {
         style.font_name = font;
     }
     style.font_size = num(2).unwrap_or(style.font_size);
-    style.primary = colour(3);
-    style.outline_color = colour(5);
+    style.primary = colour(3).unwrap_or(WHITE);
+    style.outline_color = colour(5).unwrap_or(WHITE);
+    style.shadow_color = colour(6).unwrap_or(SHADOW_DARK);
+    style.underline = text(9).as_deref() == Some("-1");
     style.bold = text(7).as_deref() == Some("-1");
     style.italic = text(8).as_deref() == Some("-1");
     style.outline_width = num(16).unwrap_or(style.outline_width);
@@ -796,6 +820,11 @@ pub fn parse_oneasr_style(text: &str) -> Option<AssStyle> {
     if let Some(bold) = flag("bold") {
         style.bold = bold;
     }
+    style.underline = flag("underline").unwrap_or(false);
+    style.shadow_color = object
+        .get("shadow_color")
+        .and_then(rgba_from_json)
+        .unwrap_or(SHADOW_DARK);
     if let Some(italic) = flag("italic") {
         style.italic = italic;
     }
@@ -933,6 +962,8 @@ mod tests {
             outline_color: [0xAA, 0xBB, 0xCC, 0xDD],
             outline_width: 4.5,
             shadow: 2.5,
+            underline: true,
+            shadow_color: [1, 2, 3, 4],
             alignment: AssAlignment::TopRight,
             margin_h: 123.0,
             margin_v: 45.0,
@@ -1230,6 +1261,7 @@ mod tests {
     fn presets_are_clamped_unique_and_cover_the_documented_set() {
         let mut ids = std::collections::HashSet::new();
         for preset in PRESETS {
+            assert_eq!(matched_preset_id(&(preset.style)()), Some(preset.id));
             assert!(ids.insert(preset.id), "重复预设 id: {}", preset.id);
             let style = (preset.style)().clamped();
             assert_eq!(
@@ -1253,12 +1285,45 @@ mod tests {
     }
 
     #[test]
+    fn fine_style_columns_and_defaults() {
+        let style = AssStyle {
+            underline: true,
+            shadow_color: [1, 2, 3, 4],
+            ..Default::default()
+        };
+        let ass = render_styled_ass(&[cue(0, 1000, "字")], &style);
+        let line = ass
+            .lines()
+            .find(|l| l.starts_with("Style: Default,"))
+            .unwrap();
+        let fields: Vec<_> = line.split(',').collect();
+        assert_eq!(fields[6], "&HFB030201");
+        assert_eq!(fields[9], "-1");
+        let bad = line.replace(fields[6], "bad-color");
+        assert_eq!(
+            parse_styled_style_line(&bad).unwrap().shadow_color,
+            SHADOW_DARK
+        );
+        let old = parse_oneasr_style(r#"; OneAsrStyle: {"italic":true}"#).unwrap();
+        assert!(!old.underline);
+        assert_eq!(old.shadow_color, SHADOW_DARK);
+        assert_eq!(matched_preset_id(&style), None);
+        let classic = AssStyle {
+            margin_h: f32::NAN,
+            ..Default::default()
+        };
+        assert_eq!(matched_preset_id(&classic), Some(PRESETS[0].id));
+    }
+
+    #[test]
     fn generated_style_line_parses_back_to_the_same_style() {
         let style = AssStyle {
             font_name: "Noto Sans CJK SC".into(),
             font_size: 80.0,
             bold: true,
             italic: true,
+            underline: true,
+            shadow_color: [1, 2, 3, 4],
             primary: [0xFF, 0xD9, 0x4D, 0xFF],
             outline_width: 4.5,
             shadow: 2.0,
@@ -1275,6 +1340,8 @@ mod tests {
         assert_eq!(back.font_name, style.font_name);
         assert_eq!(back.font_size, 80.0);
         assert!(back.bold && back.italic);
+        assert!(back.underline);
+        assert_eq!(back.shadow_color, [1, 2, 3, 4]);
         assert_eq!(back.primary, style.primary);
         assert_eq!(back.outline_width, 4.5);
         assert_eq!(back.shadow, 2.0);
