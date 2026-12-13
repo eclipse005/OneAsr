@@ -310,12 +310,17 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 })
             });
             let rect = super::subtitle_overlay::contained_video_rect(w, h, dims);
+            let insets = super::subtitle_overlay::hud_overlay_insets(
+                h,
+                rect,
+                app.preview_fullscreen() && app.fullscreen_hud_visible(),
+            );
             let ranges = app
                 .subtitle_state()
                 .and_then(|doc| doc.highlight_ranges(cue, now));
             let style = app.effective_style();
             el.child(super::subtitle_overlay::render_subtitle_overlay(
-                &style, rect, cue, ranges,
+                &style, rect, insets, cue, ranges,
             ))
         });
 
@@ -566,7 +571,7 @@ fn fullscreen_scrubber(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyEleme
                 .w_full()
                 .h(px(4.))
                 .rounded_full()
-                .bg(ink.border)
+                .bg(ink.fg.alpha(0.22))
                 .child(
                     div()
                         .h_full()
@@ -623,7 +628,7 @@ pub(crate) fn fullscreen_preview(
             .right_0()
             .m(px(space::S3))
             .flex()
-            .bg(ink.surface.alpha(0.92))
+            .bg(ink.surface.alpha(0.96))
             .border_1()
             .border_color(ink.border)
             .rounded(px(radius::CARD))
@@ -702,7 +707,8 @@ pub(crate) fn fullscreen_preview(
         .flex()
         .bg(black())
         .track_focus(&app.subtitle_focus)
-        .key_context("SubtitleEdit")
+        // 独立上下文，避免 main.rs 绑给 SubtitleEdit 的 Up/Down 行选择劫持全屏音量快捷键。
+        .key_context("SubtitleFullscreen")
         .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
             if this.style_state().scrub.is_some() {
                 if e.pressed_button == Some(MouseButton::Left) {
@@ -996,7 +1002,6 @@ fn font_menu_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement 
         .collect();
     let button = btn::secondary("se-font-menu")
         .small()
-        .icon(IconName::ChevronDown)
         .accessibility_label(open_label)
         .tooltip(open_label);
     crate::ui::dropdown_button(&ink, button)
@@ -1170,12 +1175,6 @@ fn alignment_grid(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             let selected = alignment == current;
             let h = alignment.horizontal();
             let v = alignment.vertical();
-            let justify = match col {
-                0 => "justify-start",
-                1 => "justify-center",
-                _ => "justify-end",
-            };
-            let _ = (h, v, justify);
             let cell = div()
                 .id(ElementId::Name(
                     format!("se-align-{}", alignment.code()).into(),
@@ -1183,9 +1182,18 @@ fn alignment_grid(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .test_support()
                 .w(px(34.0))
                 .h(px(26.0))
+                .p(px(4.0))
                 .flex()
-                .items_center()
-                .justify_center()
+                .map(|el| match v {
+                    0 => el.items_start(),
+                    1 => el.items_center(),
+                    _ => el.items_end(),
+                })
+                .map(|el| match h {
+                    0 => el.justify_start(),
+                    1 => el.justify_center(),
+                    _ => el.justify_end(),
+                })
                 .rounded(px(radius::CONTROL))
                 .border_1()
                 .border_color(if selected { ink.accent } else { ink.border })

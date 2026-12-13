@@ -63,9 +63,34 @@ pub(crate) fn overlay_metrics(style: &AssStyle, rect: VideoViewportRect) -> Over
     }
 }
 
+/// 全屏悬浮顶栏/底栏可见且压到视频画面内接矩形时，抬高字幕上下边距避免遮挡；
+/// 浮层隐藏或画幅留黑足够容纳浮层时返回 `(0., 0.)`，字幕严格回到 ASS 原位。
+pub(crate) fn hud_overlay_insets(
+    stage_h: f32,
+    rect: VideoViewportRect,
+    hud_visible: bool,
+) -> (f32, f32) {
+    if !hud_visible
+        || !stage_h.is_finite()
+        || stage_h <= 0.
+        || rect.height <= 0.
+        || !rect.top.is_finite()
+        || !rect.height.is_finite()
+    {
+        return (0., 0.);
+    }
+    const TOP_HUD_CLEARANCE: f32 = 62.;
+    const BOTTOM_HUD_CLEARANCE: f32 = 88.;
+    let top_inset = (TOP_HUD_CLEARANCE - rect.top.max(0.)).max(0.);
+    let bottom_letterbox = (stage_h - (rect.top + rect.height)).max(0.);
+    let bottom_inset = (BOTTOM_HUD_CLEARANCE - bottom_letterbox).max(0.);
+    (top_inset, bottom_inset)
+}
+
 pub(crate) fn render_subtitle_overlay(
     style: &AssStyle,
     rect: VideoViewportRect,
+    insets: (f32, f32),
     cue: &Cue,
     ranges: Option<(Range<usize>, Option<Range<usize>>)>,
 ) -> AnyElement {
@@ -82,7 +107,8 @@ pub(crate) fn render_subtitle_overlay(
         .flex()
         .flex_col()
         .px(px(m.margin_h))
-        .py(px(m.margin_v));
+        .pt(px(m.margin_v.max(insets.0)))
+        .pb(px(m.margin_v.max(insets.1)));
     let layer = match style.alignment.vertical() {
         0 => layer.justify_start(),
         1 => layer.justify_center(),
@@ -260,6 +286,25 @@ mod tests {
         assert_eq!(
             (large.font_size, large.outline_px, large.shadow_px),
             (220., 12., 12.)
+        );
+    }
+
+    #[test]
+    fn hud_insets_clear_fullbleed_and_ignore_letterbox() {
+        let full = contained_video_rect(1920., 1080., Some((1920, 1080)));
+        assert_eq!(super::hud_overlay_insets(1080., full, true), (62., 88.));
+        assert_eq!(super::hud_overlay_insets(1080., full, false), (0., 0.));
+        // 全屏展开 300px 样式栏后舞台剩 1620x1080，16:9 画面上下各留 ~84.375px 黑边。
+        let with_panel = contained_video_rect(1620., 1080., Some((1920, 1080)));
+        let (top, bottom) = super::hud_overlay_insets(1080., with_panel, true);
+        assert_eq!(top, 0.);
+        assert!(
+            bottom < 4.,
+            "黑边已容纳大部分底栏，额外退让应很小：{bottom}"
+        );
+        assert_eq!(
+            super::hud_overlay_insets(0., VideoViewportRect::default(), true),
+            (0., 0.)
         );
     }
 }

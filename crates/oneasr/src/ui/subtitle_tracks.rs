@@ -278,10 +278,12 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
                 .test_support()
                 .absolute()
                 .top_0()
+                .bottom_0()
                 .left(relative(span.fraction(ls)))
                 .w(relative(span.fraction(le) - span.fraction(ls)))
-                .h(px(2.))
-                .bg(ink.accent),
+                .bg(ink.accent.alpha(0.14))
+                .border_t_2()
+                .border_color(ink.accent),
         );
     }
     for i in 0..50 {
@@ -517,19 +519,21 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
                     .id("se-playhead")
                     .test_support()
                     .absolute()
-                    .top_0()
+                    // 播放头从标尺底缘刻度区向下贯通字幕块与波形，完全避开顶部时间戳文字。
+                    .top(px(18.))
                     .bottom(px(PAN_BAR_HEIGHT))
                     .left(relative(span.fraction(now)))
                     .w(px(2.))
-                    .bg(ink.accent)
+                    .bg(ink.warn)
                     .child(
                         div()
                             .absolute()
+                            .top_0()
                             .left(px(-4.))
                             .w(px(10.))
-                            .h(px(9.))
+                            .h(px(8.))
                             .rounded(px(2.))
-                            .bg(ink.accent),
+                            .bg(ink.warn),
                     ),
             )
         })
