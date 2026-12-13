@@ -1700,12 +1700,14 @@ fn run_align(args: &[String]) -> Result<(), i32> {
 
     eprintln!("{}", i18n::cli_align_banner());
     eprintln!("{}", i18n::cli_kv(i18n::CLI_KV_INPUT, &audio));
+    let align_stats = transcript.stats_with_language(&settings.language);
     eprintln!(
         "{} {}",
         i18n::cli_kv(i18n::CLI_KV_TRANSCRIPT, &text_path),
         i18n::cli_transcript_loaded(
-            transcript.line_count(),
-            transcript.char_count(),
+            align_stats.lines,
+            align_stats.units,
+            !align_stats.spaced,
             transcript.dropped_timecodes()
         )
     );
@@ -1873,11 +1875,13 @@ fn cmd_transcript_inspect(args: &[String]) -> Result<(), i32> {
     if flag(args, "--json") {
         println!("{}", transcript_json(&transcript, audio_seconds));
     } else {
+        let stats = transcript.stats();
         eprintln!(
             "{}",
             i18n::cli_transcript_loaded(
-                transcript.line_count(),
-                transcript.char_count(),
+                stats.lines,
+                stats.units,
+                !stats.spaced,
                 transcript.dropped_timecodes()
             )
         );
@@ -1901,7 +1905,14 @@ fn cmd_transcript_split(args: &[String]) -> Result<(), i32> {
     }
     let audio_seconds = audio_seconds_arg(args)?;
     let transcript = read_transcript_or_exit(Path::new(&input)).map_err(report_err)?;
-    let text = oneasr_core::sentence_boundary::break_long_lines(&transcript.text, &lang, &preset);
+    // 断句语言按整份文稿计量（正文主导、--lang 兜底），与 inspect 的语速口径、
+    // GUI 的预算上限同源；JSON 字段不变。
+    let measure = oneasr_core::sentence_boundary::measure_text(&transcript.text, &lang);
+    let text = oneasr_core::sentence_boundary::break_long_lines(
+        &transcript.text,
+        &measure.language,
+        &preset,
+    );
     if flag(args, "--json") {
         println!(
             "{}",

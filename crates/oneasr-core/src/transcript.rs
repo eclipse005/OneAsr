@@ -45,6 +45,10 @@ impl Transcript {
         text_stats(&self.text)
     }
 
+    pub fn stats_with_language(&self, task_language: &str) -> TextStats {
+        text_stats_with_language(&self.text, task_language)
+    }
+
     pub fn char_count(&self) -> usize {
         self.stats().chars
     }
@@ -87,59 +91,20 @@ impl TextStats {
 }
 
 pub fn text_stats(text: &str) -> TextStats {
-    let mut chars = 0usize;
-    let mut alnum_chars = 0usize;
-    let mut alnum_words = 0usize;
-    let mut cjk = 0usize;
-    let mut latin = 0usize;
-    let mut lines = 0usize;
-    let mut line_has_text = false;
-    let mut word_has_alnum = false;
-    let mut saw_any = false;
-    for c in text.chars() {
-        saw_any = true;
-        let ws = c.is_whitespace();
-        if !ws {
-            chars += 1;
-            line_has_text = true;
-        }
-        if c.is_alphanumeric() {
-            alnum_chars += 1;
-            word_has_alnum = true;
-        }
-        let cp = c as u32;
-        if matches!(cp, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xAC00..=0xD7AF)
-        {
-            cjk += 1;
-        } else if c.is_ascii_alphabetic() {
-            latin += 1;
-        }
-        if ws {
-            if c == '\n' && line_has_text {
-                lines += 1;
-            }
-            if c == '\n' {
-                line_has_text = false;
-            }
-            if word_has_alnum {
-                alnum_words += 1;
-            }
-            word_has_alnum = false;
-        }
-    }
-    if saw_any && line_has_text {
-        lines += 1;
-    }
-    if word_has_alnum {
-        alnum_words += 1;
-    }
-    let cjk_dominant = cjk * 4 >= latin;
-    let spaced = !cjk_dominant;
+    text_stats_with_language(text, "")
+}
+
+/// 带任务语言兜底的计量：整份文稿先由 `measure_text` 按主导文字系统定一次
+/// 字/词口径（正文与任务语言相反时以正文为准），再逐行用断句同一套
+/// `layout_units` + `token_units` 数单位。`chars` 仍是非空白原始字符数
+/// （视觉宽度与 CLI 字段口径不变），`units` 才是与显示/预算/断句同源的计量。
+pub fn text_stats_with_language(text: &str, task_language: &str) -> TextStats {
+    let measure = crate::sentence_boundary::measure_text(text, task_language);
     TextStats {
-        lines,
-        chars,
-        spaced,
-        units: if spaced { alnum_words } else { alnum_chars },
+        lines: text.lines().filter(|l| !l.trim().is_empty()).count(),
+        chars: text.chars().filter(|c| !c.is_whitespace()).count(),
+        spaced: measure.spaced(),
+        units: crate::sentence_boundary::count_text_units(text, &measure.language),
     }
 }
 
@@ -329,6 +294,119 @@ mod tests {
     }
 
     #[test]
+    fn english_acceptance_sample_counts_words_even_when_task_language_is_chinese() {
+        use crate::sentence_boundary::{count_line_units, measure_text};
+
+        let text = "Everybody has problems, even you.\n\
+            But you have nice ocean and don't feel now.\n\
+            But you will feel it in the future. God bless.";
+        let s = text_stats_with_language(text, "zh");
+        assert!(
+            s.spaced,
+            "英文文稿必须按词计，任务语言是中文也不例外: {s:?}"
+        );
+        assert_eq!(s.units, 24, "共 24 词");
+        assert_eq!(s.lines, 3);
+        let m = measure_text(text, "zh");
+        assert_eq!(m.language, "en");
+        assert!(!m.char_based);
+        let per_line: Vec<usize> = text
+            .lines()
+            .map(|l| count_line_units(l, &m.language))
+            .collect();
+        assert_eq!(per_line, [5, 9, 10], "逐行词数必须与智能断句预算同口径");
+    }
+
+    #[test]
+    fn non_latin_spaced_scripts_count_words_not_characters() {
+        let ru = text_stats("Привет мир это русский текст.");
+        assert!(ru.spaced, "俄文不许因 ascii 少而误判中文按字数: {ru:?}");
+        assert_eq!(ru.units, 5);
+
+        let ar = text_stats("مرحبا بالعالم هذا نص عربي.");
+        assert!(ar.spaced, "阿拉伯文是空格分词语言，按词计: {ar:?}");
+        assert_eq!(ar.units, 5);
+    }
+
+    #[test]
+    fn chinese_with_english_terms_uses_profile_char_units() {
+        let s = text_stats_with_language("我们聊聊 Whisper 模型", "en");
+        assert!(!s.spaced, "主体是中文就按字计，任务语言英文也不例外: {s:?}");
+        // 6 个汉字 + Whisper 一串拉丁字符计 1（沿用 count_char_units 的字预算语义）
+        assert_eq!(s.units, 7);
+    }
+
+    #[test]
+    fn digits_and_lone_punctuation_do_not_swing_the_unit_or_count() {
+        let s = text_stats("今年是2025年我们聊聊");
+        assert!(!s.spaced, "数字不带偏中文计量: {s:?}");
+        assert_eq!(s.units, 9, "今年是(3) + 2025 计 1 + 年我们聊聊(5)");
+
+        let en = text_stats("Hello , world . don't stop!");
+        assert!(en.spaced);
+        assert_eq!(en.units, 4, "标点不单独计词，don't 是 1 词");
+
+        assert_eq!(text_stats("don't").units, 1);
+        assert_eq!(text_stats("...").units, 0);
+    }
+
+    #[test]
+    fn letterless_text_falls_back_to_the_task_language() {
+        let zh = text_stats_with_language("2025 1500", "zh");
+        assert!(
+            !zh.spaced,
+            "纯数字无信号时用任务语言兜底（中文按字）: {zh:?}"
+        );
+        assert_eq!(zh.units, 2);
+        let en = text_stats_with_language("2025 1500", "en");
+        assert!(
+            en.spaced,
+            "纯数字无信号时用任务语言兜底（英文按词）: {en:?}"
+        );
+        assert_eq!(en.units, 2);
+
+        assert_eq!(text_stats_with_language("", "zh").units, 0);
+        assert_eq!(text_stats_with_language("。。。？！", "zh").units, 0);
+        assert_eq!(speech_rate("。。。？！", 10.0), None);
+    }
+
+    #[test]
+    fn measure_picks_the_dominant_script_and_keeps_ja_ko_th_profiles() {
+        use crate::sentence_boundary::{measure_text, subtitle_line_budget};
+
+        let ja = "日本語の字幕を分割します";
+        let m = measure_text(ja, "auto");
+        assert_eq!(m.language, "ja", "假名主导必须是日文 profile，不能套中文");
+        assert!(m.char_based);
+        assert_eq!(subtitle_line_budget("standard", &m.language).limit, 22);
+
+        let ko = "이것은 한국어 자막 텍스트입니다";
+        let m = measure_text(ko, "auto");
+        assert_eq!(m.language, "ko", "谚文主导必须是韩文 profile");
+        assert_eq!(
+            subtitle_line_budget("standard", &m.language).limit,
+            20,
+            "韩文标准档是 20，不是中文的 22"
+        );
+
+        let th = "นี่คือข้อความภาษาไทย";
+        let m = measure_text(th, "auto");
+        assert_eq!(m.language, "th", "泰语沿用自己的 profile");
+        assert!(m.char_based);
+        assert_eq!(subtitle_line_budget("standard", &m.language).limit, 32);
+
+        assert_eq!(
+            measure_text("hello world this is english", "zh").language,
+            "en"
+        );
+        assert_eq!(measure_text("我们聊聊字幕这件事", "en").language, "zh");
+        assert_eq!(
+            measure_text("bonjour tout le monde amis", "fr").language,
+            "fr"
+        );
+    }
+
+    #[test]
     fn nothing_countable_means_no_rate_at_all() {
         assert_eq!(speech_rate("", 10.0), None);
         assert_eq!(speech_rate("   \n  \n", 10.0), None);
@@ -406,64 +484,42 @@ mod tests {
         text.lines().filter(|l| !l.trim().is_empty()).count()
     }
 
-    fn old_speech_rate(text: &str, audio_seconds: f64) -> Option<SpeechRate> {
-        if audio_seconds <= 0.0 {
-            return None;
-        }
-        let cjk = text
-            .chars()
-            .filter(|c| {
-                let cp = *c as u32;
-                matches!(cp, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xAC00..=0xD7AF)
-            })
-            .count();
-        let latin = text.chars().filter(char::is_ascii_alphabetic).count();
-        let cjk_dominant = cjk * 4 >= latin;
-        let spaced = !cjk_dominant;
-        let units: usize = if spaced {
-            text.split_whitespace()
-                .filter(|w| w.chars().any(|c| c.is_alphanumeric()))
-                .count()
-        } else {
-            text.chars().filter(|c| c.is_alphanumeric()).count()
-        };
-        (units > 0).then(|| SpeechRate {
-            per_second: units as f64 / audio_seconds,
-            spaced,
-        })
-    }
-
+    /// 显式期望表（旧实现口径已变）：`chars`/`lines` 定义不变；`units`/`spaced`
+    /// 按整份主导文字系统定一次，逐行与断句的 `layout_units`+`token_units` 同口径。
+    /// 混排条目 "中英 mixed 混排 Whisper OneAsr" 英文字母占多按词数：中/英/混/排
+    /// 在按词口径下逐字各计 1，共 7（旧扫描数空格分段得 5，与断句预算对不上）。
     #[test]
-    fn one_scan_reproduces_every_old_scan() {
-        let corpus = [
-            "这是第一句。\n这是第二句。",
-            "hello there my friend how are you doing tonight",
-            "中英 mixed 混排 Whisper OneAsr",
-            "第一行。\r\n\r\n   \r\n第三行。",
-            "尾行没有换行",
-            "尾行有换行\n",
-            "\n只有一个换行",
-            "。。。？！",
-            "全角空格\u{a0}夹着\u{a0}文字\u{a0}",
-            "日文とカタカナと漢字",
-            "한국어 한 줄",
-            "a  b\tc\u{b}\u{c}d",
-            "   leading spaces",
-            "trailing spaces   ",
+    fn stats_match_the_measured_unit_table() {
+        let corpus: &[(&str, bool, usize)] = &[
+            ("这是第一句。\n这是第二句。", false, 10),
+            ("hello there my friend how are you doing tonight", true, 9),
+            ("中英 mixed 混排 Whisper OneAsr", true, 7),
+            ("第一行。\r\n\r\n   \r\n第三行。", false, 6),
+            ("尾行没有换行", false, 6),
+            ("尾行有换行\n", false, 5),
+            ("\n只有一个换行", false, 6),
+            ("。。。？！", true, 0),
+            ("全角空格\u{a0}夹着\u{a0}文字\u{a0}", false, 8),
+            ("日文とカタカナと漢字", false, 10),
+            ("한국어 한 줄", false, 5),
+            ("a  b\tc\u{b}\u{c}d", true, 4),
+            ("   leading spaces", true, 2),
+            ("trailing spaces   ", true, 2),
         ];
-        for text in corpus {
+        for &(text, spaced, units) in corpus {
             let s = text_stats(text);
             assert_eq!(s.chars, old_char_count(text), "字数: {text:?}");
             assert_eq!(s.lines, old_line_count(text), "行数: {text:?}");
+            assert_eq!((s.spaced, s.units), (spaced, units), "计量口径: {text:?}");
             for audio in [0.0, 0.5, 2.0, 6.0, 120.0] {
-                assert_eq!(
-                    s.rate(audio),
-                    old_speech_rate(text, audio),
-                    "语速 {audio}s: {text:?}"
-                );
+                let expected = (audio > 0.0 && units > 0).then(|| SpeechRate {
+                    per_second: units as f64 / audio,
+                    spaced,
+                });
+                assert_eq!(s.rate(audio), expected, "语速 {audio}s: {text:?}");
                 assert_eq!(
                     speech_rate(text, audio),
-                    old_speech_rate(text, audio),
+                    expected,
                     "speech_rate {audio}s: {text:?}"
                 );
             }

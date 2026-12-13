@@ -33,6 +33,30 @@ fn one_pass(text: &str, lang: &str, preset_id: &str) -> String {
     out.join("\n")
 }
 
+/// 一行的计量单位数，与智能断句 `split_line` 的预算计数完全同口径：
+/// 先切 `layout_units`（空格分词、无空格脚本逐字），再逐个 `token_units` 相加。
+/// 标点独立成段时计 0，`don't` 计 1；按字语言下空白不计、拉丁/数字串沿用
+/// `count_char_units` 的字预算语义（一串 ASCII 计 1）。
+pub fn count_line_units(line: &str, lang: &str) -> usize {
+    let profile = profile_for_lang(lang);
+    count_line_units_with(line, profile.as_ref())
+}
+
+/// 整份文本的计量单位总数（逐行之和），与 `count_line_units` 同口径。
+pub fn count_text_units(text: &str, lang: &str) -> usize {
+    let profile = profile_for_lang(lang);
+    text.lines()
+        .map(|l| count_line_units_with(l, profile.as_ref()))
+        .sum()
+}
+
+fn count_line_units_with(line: &str, profile: &dyn LanguageProfile) -> usize {
+    layout_units(line)
+        .iter()
+        .map(|u| profile.token_units(u) as usize)
+        .sum()
+}
+
 fn layout_units(line: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut latin = String::new();
@@ -264,6 +288,29 @@ mod tests {
     fn paragraph_structure_survives() {
         let text = "第一段。\n\n第二段。";
         assert_eq!(break_long_lines(text, "zh", "short"), text);
+    }
+
+    #[test]
+    fn breaking_with_the_measured_language_respects_the_word_budget() {
+        use crate::sentence_boundary::measure_text;
+
+        // 任务语言标的是中文、正文却是英文：断句必须用正文定出的英文计量（16 词上限）。
+        let text = "this is a fairly long english sentence that has to be split somewhere sensible for subtitles today";
+        let m = measure_text(text, "zh");
+        assert_eq!(m.language, "en");
+        let out = break_long_lines(text, &m.language, "standard");
+        assert!(out.lines().count() > 1, "必须被切开：{out:?}");
+        for l in out.lines() {
+            assert!(
+                super::count_line_units(l, &m.language) <= 16,
+                "每行不超过 16 词（与预算/列头同口径）：{l:?}"
+            );
+        }
+        assert_eq!(
+            super::count_text_units(&out, &m.language),
+            super::count_text_units(text, &m.language),
+            "断句只挪换行，计量总数不变"
+        );
     }
 
     #[test]

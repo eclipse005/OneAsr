@@ -33,9 +33,17 @@ impl QueueState {
         {
             return AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED)));
         }
+        let task_language = self
+            .find_task(id)
+            .map(|t| t.language.clone())
+            .unwrap_or_default();
         match oneasr_core::transcript::read_transcript(&path) {
             Ok(t) => {
-                let staged = crate::app::task::StagedTranscript::from_core(&t, Some(path));
+                let staged = crate::app::task::StagedTranscript::from_core_with_language(
+                    &t,
+                    Some(path),
+                    &task_language,
+                );
                 if let Some(task) = self.find_task_mut(id) {
                     task.transcript = Some(staged);
                 }
@@ -81,9 +89,11 @@ impl QueueState {
     }
 
     pub(crate) fn prepare_smart_break(&self, id: &str, preset: &str) -> AppEffects {
+        // 断句语言用文稿定下的计量语言（正文主导），不用任务语言：任务标中文、
+        // 正文英文时按英文 16 词切，与预算和列头计数同口径。
         let Some((input, lang)) = self.find_task(id).and_then(|t| {
             t.script()
-                .map(|s| (s.text().to_owned(), t.language.clone()))
+                .map(|s| (s.text().to_owned(), s.measure_language().to_owned()))
         }) else {
             return AppEffects::default();
         };
@@ -183,12 +193,19 @@ impl QueueState {
         {
             return AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED)));
         }
-        let Some(path) = self.find_task(id).and_then(|t| t.script()?.path.clone()) else {
+        let Some((path, task_language)) = self
+            .find_task(id)
+            .and_then(|t| t.script()?.path.clone().map(|p| (p, t.language.clone())))
+        else {
             return AppEffects::default();
         };
         match oneasr_core::transcript::read_transcript(&path) {
             Ok(parsed) => {
-                let staged = crate::app::task::StagedTranscript::from_core(&parsed, Some(path));
+                let staged = crate::app::task::StagedTranscript::from_core_with_language(
+                    &parsed,
+                    Some(path),
+                    &task_language,
+                );
                 if let Some(task) = self.find_task_mut(id) {
                     task.transcript = Some(staged);
                 }
@@ -248,6 +265,8 @@ impl OneAsrApp {
             self.transcript_edit = None;
             self.edit_sub = None;
         }
+        // 换了文稿量尺就可能变（字↔词、预算不同）：旧像素偏移作废，回到本页预算。
+        self.clear_transcript_guide();
         let effects = self.queue.attach_transcript(id, path);
         // 挂上了就把文稿页选中停在这条上：切过去立刻能继续处理这份原稿。
         if self.queue.find_task(id).is_some_and(|t| t.has_script()) {
@@ -307,6 +326,7 @@ impl OneAsrApp {
             self.transcript_edit = None;
             self.edit_sub = None;
         }
+        self.clear_transcript_guide();
         let effects = self.queue.remove_transcript(id, Instant::now());
         self.apply_effects(effects, cx);
     }
@@ -342,7 +362,10 @@ impl OneAsrApp {
     ) {
         match self.queue.reread_transcript(id) {
             RereadOutcome::Confirm(confirm) => self.present_confirm(window, cx, confirm),
-            RereadOutcome::Effects(effects) => self.apply_effects(effects, cx),
+            RereadOutcome::Effects(effects) => {
+                self.clear_transcript_guide();
+                self.apply_effects(effects, cx);
+            }
             RereadOutcome::Noop => {}
         }
     }
@@ -351,6 +374,7 @@ impl OneAsrApp {
         if self.is_editing_task(id) {
             self.cancel_transcript_line(cx);
         }
+        self.clear_transcript_guide();
         let effects = self.queue.reread_transcript_now(id);
         self.apply_effects(effects, cx);
     }
@@ -428,6 +452,15 @@ impl OneAsrApp {
             self.edit_sub = None;
         }
         self.apply_effects(effects, cx);
+    }
+
+    /// 参考线偏移是按当前任务的量尺（字/词预算）拖出来的像素值：切任务或
+    /// 换文稿后量尺可能完全不同，必须清掉回预算线，不能把中文任务拖出的
+    /// 字像素带到英文任务上。
+    pub(crate) fn clear_transcript_guide(&mut self) {
+        self.transcript_guide = None;
+        self.transcript_guide_drag = None;
+        self.transcript_guide_hover = false;
     }
 
     pub(crate) fn transcript_guide(&self) -> Option<f32> {

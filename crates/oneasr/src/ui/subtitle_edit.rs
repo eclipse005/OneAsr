@@ -22,7 +22,8 @@ use crate::ui::subtitle_style;
 const NUM_W: f32 = 28.0;
 const TIME_W: f32 = 92.0;
 const TIME_W_COMPACT: f32 = 92.0;
-const COUNT_W: f32 = 30.0;
+// 英文表头 "Words"/"Chars" 在 META 字号下宽于 30px，给 48px 避免表头折行或裁切。
+const COUNT_W: f32 = 48.0;
 const CUE_ROW_H: f32 = 40.0;
 const CUE_ROW_EXTRA_LINE_H: f32 = 22.0;
 
@@ -283,7 +284,10 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
 
     let title = state.title.clone();
     let kind_label = state.source_kind_label().to_owned();
-    let cue_count = i18n::se_cue_count(state.doc.len());
+    let cue_summary =
+        i18n::se_cue_summary(state.doc.len(), state.total_units(), state.is_char_based());
+    let doc_meta = format!("{kind_label} · {cue_summary}");
+    let char_based = state.is_char_based();
     // dirty 含未回车的活动编辑输入（app.subtitle_dirty）。
     let dirty = app.subtitle_dirty();
     let selected = state.selected;
@@ -335,13 +339,16 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 )
                 .child(
                     div()
+                        .id("subtitle-doc-meta")
+                        .test_support()
+                        .aria_label(doc_meta.clone())
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
                         .text_size(px(fs::META))
                         .text_color(ink.muted)
-                        .child(format!("{kind_label} · {cue_count}")),
+                        .child(doc_meta),
                 ),
         )
         .when(dirty, |this| {
@@ -434,7 +441,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .w_full()
             .flex()
             .flex_col()
-            .child(header_row(&ink, tw))
+            .child(header_row(&ink, tw, char_based))
             .child(
                 div()
                     .relative()
@@ -579,7 +586,12 @@ fn cue_row_height(lines: usize) -> f32 {
     CUE_ROW_H + (lines.saturating_sub(1) as f32) * CUE_ROW_EXTRA_LINE_H
 }
 
-fn header_row(ink: &crate::design::Ink, tw: f32) -> AnyElement {
+fn header_row(ink: &crate::design::Ink, tw: f32, char_based: bool) -> AnyElement {
+    let unit_col = t(if char_based {
+        L::TR_COL_CHARS
+    } else {
+        L::TR_COL_WORDS
+    });
     div()
         .id("subtitle-header")
         .test_support()
@@ -602,11 +614,15 @@ fn header_row(ink: &crate::design::Ink, tw: f32) -> AnyElement {
         .child(div().flex_1().min_w_0().child(t(L::TR_COL_TEXT)))
         .child(
             div()
+                .id("subtitle-col-units")
+                .test_support()
+                .aria_label(unit_col)
                 .w(px(COUNT_W))
                 .flex_shrink_0()
                 .flex()
                 .justify_end()
-                .child(t(L::TR_COL_CHARS)),
+                .whitespace_nowrap()
+                .child(unit_col),
         )
         .into_any_element()
 }
@@ -626,6 +642,7 @@ fn cue_row(
         return div().into_any_element();
     };
     let cue = cue.clone();
+    let units = state.cue_units(ix);
     let selected = state.selected == Some(ix);
     let now = app.style_state().position_ms;
     let active = cue.start_ms <= now && now < cue.end_ms;
@@ -719,7 +736,7 @@ fn cue_row(
                             .h(px((height - 12.0).max(28.0))),
                     ),
             )
-            .child(count_cell(cue.text.chars().count(), ink.muted))
+            .child(count_cell(ix, units, ink.muted))
             .when(focused, |this| {
                 this.child(
                     div()
@@ -782,7 +799,7 @@ fn cue_row(
                 .overflow_hidden()
                 .child(StyledText::new(cue.text.clone()).with_highlights(highlights)),
         )
-        .child(count_cell(cue.text.chars().count(), ink.muted));
+        .child(count_cell(ix, units, ink.muted));
 
     let edit_at = ix;
     let edit_handler: MenuHandler =
@@ -855,8 +872,12 @@ fn time_input(state: &Entity<gpui_kit::component::input::InputState>, tw: f32) -
     )
 }
 
-fn count_cell(count: usize, color: gpui_kit::Hsla) -> Div {
+fn count_cell(ix: usize, count: usize, color: gpui_kit::Hsla) -> impl IntoElement {
+    let label = count.to_string();
     div()
+        .id(ElementId::Name(format!("cue-units-{ix}").into()))
+        .test_support()
+        .aria_label(label.clone())
         .w(px(COUNT_W))
         .flex_shrink_0()
         .flex()
@@ -864,7 +885,7 @@ fn count_cell(count: usize, color: gpui_kit::Hsla) -> Div {
         .text_size(px(fs::META))
         .text_color(color)
         .font_features(crate::design::tabular())
-        .child(count.to_string())
+        .child(label)
 }
 
 /// 最近一条完成记录的行：整行可点直接打开（走原 `request_open_subtitle`），

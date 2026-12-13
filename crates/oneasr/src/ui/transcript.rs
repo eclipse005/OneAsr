@@ -35,7 +35,12 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .map(|n| n.to_string_lossy().into_owned());
             let stats = match task.script() {
                 Some(st) => {
-                    let mut s = i18n::transcript_size(st.line_count(), st.char_count());
+                    let mut s = i18n::transcript_size(
+                        st.line_count(),
+                        st.unit_count(),
+                        st.is_char_based(),
+                        oneasr_core::i18n::ui_lang(),
+                    );
                     if let Some(rate) = task
                         .duration_seconds()
                         .and_then(|secs| st.speech_rate(secs))
@@ -73,6 +78,9 @@ pub fn context(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         )
         .child(
             div()
+                .id("transcript-context-meta")
+                .test_support()
+                .aria_label(second.clone())
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -1086,22 +1094,14 @@ const READOUT_MAX_W: f32 = 220.0;
 
 const LATIN_CHARS_PER_WORD: f32 = 5.5;
 
+/// 预算直接用 StagedTranscript 缓存的整份计量语言（正文主导文字系统定下，
+/// 任务语言只兜底）：任务语言标错时这里已经是正文的语言，字/词上限与列头
+/// 计数、智能断句一致，日文/韩文/泰文也不会被套成中文的上限。
 pub(crate) fn budget_for_transcript(
     preset: &str,
-    task_language: &str,
     staged: &StagedTranscript,
 ) -> oneasr_core::sentence_boundary::SubtitleLineBudget {
-    let budget = oneasr_core::sentence_boundary::subtitle_line_budget(preset, task_language);
-    if staged.char_count() == 0 {
-        return budget;
-    }
-    if !budget.char_based && !staged.is_spaced() {
-        oneasr_core::sentence_boundary::subtitle_line_budget(preset, "zh")
-    } else if budget.char_based && staged.is_spaced() {
-        oneasr_core::sentence_boundary::subtitle_line_budget(preset, "en")
-    } else {
-        budget
-    }
+    oneasr_core::sentence_boundary::subtitle_line_budget(preset, staged.measure_language())
 }
 
 pub(crate) fn guide_offset(limit_chars: f32, char_based: bool) -> f32 {
@@ -1158,11 +1158,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         return with_match_list(app, width, cx, body);
     };
 
-    let budget = budget_for_transcript(
-        &app.settings().subtitle_length_preset,
-        &task.language,
-        staged,
-    );
+    let budget = budget_for_transcript(&app.settings().subtitle_length_preset, staged);
     let guide_x = app
         .transcript_guide()
         .unwrap_or_else(|| guide_offset(budget.display_chars as f32, budget.char_based));
@@ -1172,7 +1168,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let metrics = staged.line_metrics().clone();
     let over_budget_count = metrics
         .iter()
-        .filter(|&&(chars, words)| line_exceeds_budget_count(chars, words, budget))
+        .filter(|&&(_, units)| line_exceeds_budget_count(units, budget))
         .count();
     let body_width = window
         .use_keyed_state(
@@ -1188,7 +1184,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         let units = (guide_x / guide_unit(budget.char_based)).round().max(0.0) as usize;
         let over = metrics
             .iter()
-            .filter(|&&(chars, words)| line_units_count(chars, words, budget.char_based) > units)
+            .filter(|&&(_, line_units)| line_units > units)
             .count();
         i18n::guide_readout(units, over, budget.char_based, oneasr_core::i18n::ui_lang())
     });
@@ -1230,15 +1226,16 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         .transcript_edit
                         .as_ref()
                         .is_some_and(|(id, at, _)| id == &task_id && *at == ix);
-                    let (over_budget, height) = match metrics_for_rows.get(ix) {
-                        Some(&(chars, words)) => (
-                            line_exceeds_budget_count(chars, words, budget),
+                    let (over_budget, height, units) = match metrics_for_rows.get(ix) {
+                        Some(&(chars, units)) => (
+                            line_exceeds_budget_count(units, budget),
                             row_height_for(
                                 chars,
                                 budget.char_based,
                                 body_width_for_rows.get(),
                                 editing,
                             ),
+                            units,
                         ),
                         // 指标缺失（理论不可达：与行同源派生）时回落到扫描版，行为不变。
                         None => (
@@ -1249,6 +1246,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                                 body_width_for_rows.get(),
                                 editing,
                             ),
+                            line_units(line, budget.char_based),
                         ),
                     };
                     rows.push(
@@ -1261,6 +1259,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                                 height,
                                 over_budget,
                                 dragging_guide: drag,
+                                units,
                             },
                             window,
                             cx,
@@ -1356,7 +1355,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex_1()
         .min_h_0()
         .w_full()
-        .child(header(&ink, readout))
+        .child(header(&ink, readout, budget.char_based))
         .child(
             div()
                 .relative()
@@ -1459,6 +1458,8 @@ struct LineRowStyle {
     height: f32,
     over_budget: bool,
     dragging_guide: bool,
+    /// 本行计量单位数（按词语言是词数、按字语言是字数），右侧数字与列头同口径。
+    units: usize,
 }
 
 fn line_row(
@@ -1474,6 +1475,7 @@ fn line_row(
         height,
         over_budget,
         dragging_guide,
+        units,
     } = style;
     let ink = ink(cx);
     let editing = app
@@ -1534,13 +1536,16 @@ fn line_row(
             )
             .child(
                 div()
+                    .id(ElementId::Name(format!("line-units-{task_id}-{ix}").into()))
+                    .test_support()
+                    .aria_label(units.to_string())
                     .w(px(56.0))
                     .flex()
                     .justify_end()
                     .text_size(px(fs::META))
                     .text_color(ink.faint)
                     .font_features(crate::design::tabular())
-                    .child(line.chars().count().to_string()),
+                    .child(units.to_string()),
             )
             .when(focused, |this| {
                 this.child(
@@ -1600,13 +1605,16 @@ fn line_row(
             )
             .child(
                 div()
+                    .id(ElementId::Name(format!("line-units-{task_id}-{ix}").into()))
+                    .test_support()
+                    .aria_label(units.to_string())
                     .w(px(56.0))
                     .flex()
                     .justify_end()
                     .text_size(px(fs::META))
                     .text_color(ink.faint)
                     .font_features(crate::design::tabular())
-                    .child(line.chars().count().to_string()),
+                    .child(units.to_string()),
             );
         let edit: crate::ui::MenuHandler = Rc::new(cx.listener({
             let edit_id = task_id.clone();
@@ -1640,25 +1648,19 @@ fn line_row(
     row.into_any_element()
 }
 
+/// 扫描版行单位（只在缓存指标缺失时回落）：与缓存版同口径走 core 的
+/// `count_line_units`；同族 profile 的 `token_units` 相同，按字/按词各用
+/// 一个代表语言即可。
 fn line_units(line: &str, char_based: bool) -> usize {
-    if char_based {
-        line.chars().count()
-    } else {
-        line.split_whitespace().count()
-    }
+    oneasr_core::sentence_boundary::count_line_units(line, if char_based { "zh" } else { "en" })
 }
 
-/// 计数版：字符数/词数由 StagedTranscript 预计算，渲染热路径走这里不重扫文本。
-fn line_units_count(chars: usize, words: usize, char_based: bool) -> usize {
-    if char_based { chars } else { words }
-}
-
+/// 计数版：单位数由 StagedTranscript 预计算，渲染热路径走这里不重扫文本。
 fn line_exceeds_budget_count(
-    chars: usize,
-    words: usize,
+    units: usize,
     budget: oneasr_core::sentence_boundary::SubtitleLineBudget,
 ) -> bool {
-    line_units_count(chars, words, budget.char_based) > budget.limit as usize
+    units > budget.limit as usize
 }
 
 /// 一行文稿在给定正文宽度下折成几行视觉行。字符宽按 guide 的同一模型
@@ -1722,7 +1724,12 @@ fn inspector_panel(
             t(L::TR_WORDS)
         }
     );
-    let stats = i18n::transcript_size(staged.line_count(), staged.char_count());
+    let stats = i18n::transcript_size(
+        staged.line_count(),
+        staged.unit_count(),
+        staged.is_char_based(),
+        oneasr_core::i18n::ui_lang(),
+    );
 
     let mut panel = div()
         .id("transcript-inspector")
@@ -1755,11 +1762,19 @@ fn inspector_panel(
         )
         .child(
             div()
+                .id("transcript-inspector-stats")
+                .test_support()
+                .aria_label(stats.clone())
                 .text_size(px(fs::META))
                 .text_color(ink.muted)
                 .child(stats),
         )
-        .child(crate::ui::kv_text(t(L::TR_LINE_BUDGET), budget_value, ink))
+        .child(
+            crate::ui::kv_text(t(L::TR_LINE_BUDGET), budget_value.clone(), ink)
+                .id("transcript-inspector-budget")
+                .test_support()
+                .aria_label(budget_value),
+        )
         .child(crate::ui::kv_text(t(L::S_FORMATS), formats, ink));
 
     if over_budget_count > 0 {
@@ -1823,7 +1838,7 @@ fn guide_readout_label(
     )
 }
 
-fn header(ink: &crate::design::Ink, readout: Option<impl IntoElement>) -> Div {
+fn header(ink: &crate::design::Ink, readout: Option<impl IntoElement>, char_based: bool) -> Div {
     let head = div()
         .relative()
         .flex()
@@ -1852,12 +1867,23 @@ fn header(ink: &crate::design::Ink, readout: Option<impl IntoElement>) -> Div {
     )
     .child(
         div()
+            .id("transcript-col-units")
+            .test_support()
+            .aria_label(t(if char_based {
+                L::TR_COL_CHARS
+            } else {
+                L::TR_COL_WORDS
+            }))
             .w(px(56.0))
             .flex()
             .justify_end()
             .text_size(px(fs::META))
             .text_color(ink.faint)
-            .child(t(L::TR_COL_CHARS)),
+            .child(t(if char_based {
+                L::TR_COL_CHARS
+            } else {
+                L::TR_COL_WORDS
+            })),
     )
     .children(readout)
 }
@@ -2065,7 +2091,6 @@ mod tests {
         let long = "字".repeat(120);
         for line in ["短", long.as_str(), "one two three four five six seven"] {
             let chars = line.chars().count();
-            let words = line.split_whitespace().count();
             for char_based in [true, false] {
                 assert_eq!(
                     row_height_for(chars, char_based, 480.0, false),
@@ -2074,7 +2099,7 @@ mod tests {
             }
             let zh = oneasr_core::sentence_boundary::subtitle_line_budget("standard", "zh");
             assert_eq!(
-                line_exceeds_budget_count(chars, words, zh),
+                line_exceeds_budget_count(super::line_units(line, true), zh),
                 super::line_exceeds_budget(line, zh)
             );
         }
@@ -2111,33 +2136,46 @@ mod tests {
         use crate::app::task::StagedTranscript;
         use oneasr_core::transcript::{Transcript, TranscriptKind};
 
-        let zh_staged = StagedTranscript::from_core(
-            &Transcript {
-                text: "预计投资总额达到375亿。\n自2011年转型以来，华谊".into(),
-                kind: TranscriptKind::Plain,
-                original: String::new(),
-                encoding: None,
-            },
-            None,
-        );
+        let staged = |text: &str, task_language: &str| {
+            StagedTranscript::from_core_with_language(
+                &Transcript {
+                    text: text.into(),
+                    kind: TranscriptKind::Plain,
+                    original: String::new(),
+                    encoding: None,
+                },
+                None,
+                task_language,
+            )
+        };
+
+        // 任务语言标错（en/auto）时，中文文稿仍按字计、上限取中文的 22。
         for lang in ["auto", "en"] {
-            let b = super::budget_for_transcript("standard", lang, &zh_staged);
+            let zh_staged = staged("预计投资总额达到375亿。\n自2011年转型以来，华谊", lang);
+            let b = super::budget_for_transcript("standard", &zh_staged);
             assert!(b.char_based, "lang={lang} 下中文文稿必须按字计");
             assert_eq!(b.limit, 22);
+            assert_eq!(zh_staged.measure_language(), "zh");
         }
 
-        let en_staged = StagedTranscript::from_core(
-            &Transcript {
-                text: "This is an English subtitle line with enough words.".into(),
-                kind: TranscriptKind::Plain,
-                original: String::new(),
-                encoding: None,
-            },
-            None,
-        );
-        let b = super::budget_for_transcript("standard", "zh", &en_staged);
+        // 任务语言是 zh、英文文稿按词计、上限 16。
+        let en_staged = staged("This is an English subtitle line with enough words.", "zh");
+        let b = super::budget_for_transcript("standard", &en_staged);
         assert!(!b.char_based, "英文文稿应按词计");
         assert_eq!(b.limit, 16);
+        assert_eq!(en_staged.measure_language(), "en");
+
+        // 自动任务下韩文不套中文上限：标准档 20，不是 22。
+        let ko_staged = staged("이것은 한국어 자막 텍스트입니다", "auto");
+        assert_eq!(ko_staged.measure_language(), "ko");
+        let b = super::budget_for_transcript("standard", &ko_staged);
+        assert!(b.char_based);
+        assert_eq!(b.limit, 20);
+
+        // 自动任务下日文认自己的 profile（计量语言是 ja，不是 zh）。
+        let ja_staged = staged("日本語の字幕を分割します", "auto");
+        assert_eq!(ja_staged.measure_language(), "ja");
+        assert!(super::budget_for_transcript("standard", &ja_staged).char_based);
     }
 
     #[test]

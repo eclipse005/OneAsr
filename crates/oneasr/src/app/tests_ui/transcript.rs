@@ -1075,3 +1075,314 @@ fn dragging_transcript_guide_mounts_shield_and_never_opens_row_editor(cx: &mut T
         "拖动参考竖线并在字幕行上松手后，不能误选/打开任何一行的编辑器"
     );
 }
+
+const EN_SAMPLE: &str = "Everybody has problems, even you.\n\
+    But you have nice ocean and don't feel now.\n\
+    But you will feel it in the future. God bless.";
+const ZH_SAMPLE: &str = "你好世界这是一个测试\n第二行继续补充测试内容呀";
+
+fn paired_task_id(
+    cx: &mut TestAppContext,
+    app: &gpui_kit::Entity<crate::app::OneAsrApp>,
+    dir: &std::path::Path,
+    media_name: &str,
+    script_name: &str,
+    text: &str,
+    language: &str,
+) -> String {
+    let media = dir.join(media_name);
+    let script = dir.join(script_name);
+    std::fs::write(&media, b"stub").ok();
+    std::fs::write(&script, text).ok();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.add_paths(vec![media], cx);
+        });
+    });
+    let id = cx.update(|cx| {
+        app.read(cx)
+            .tasks()
+            .iter()
+            .find(|t| t.name == media_name)
+            .expect("task added")
+            .id
+            .clone()
+    });
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.queue.find_task_mut(&id).expect("row").language = language.to_owned();
+            app.attach_transcript(&id, script, cx);
+            app.screen = crate::ui::Screen::Transcript;
+            app.select_match(&id, cx);
+        });
+    });
+    id
+}
+
+fn element_label(
+    cx: &mut TestAppContext,
+    handle: gpui_kit::AnyWindowHandle,
+    id: &str,
+) -> Option<String> {
+    use gpui_kit::test::TestWindowExt as _;
+    let leaked: &'static str = Box::leak(id.to_owned().into_boxed_str());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(leaked)
+            .and_then(|snapshot| snapshot.label().map(str::to_owned))
+    })
+    .expect("render transcript screen")
+}
+
+fn guide_origin_x(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) -> f32 {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        f32::from(window.find("transcript-guide").bounds().origin.x)
+    })
+    .expect("render transcript screen")
+}
+
+#[gpui_kit::test]
+fn english_script_under_chinese_task_shows_words(cx: &mut TestAppContext) {
+    use crate::i18n::{L, t};
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{point, px};
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    clear_rows(cx, &app);
+    pin_row_controls_settings(cx, &app);
+    let id = paired_task_id(
+        cx,
+        &app,
+        &dir,
+        "units-en-under-zh.wav",
+        "units-en-under-zh.txt",
+        EN_SAMPLE,
+        "zh",
+    );
+    // 宽窗：让英文默认参考线（88 个半角字符宽）不被正文宽度钳回预算内。
+    let handle = open_sized_window(cx, &app, 1800.0, 800.0);
+    let lang = oneasr_core::i18n::ui_lang();
+
+    assert_eq!(
+        element_label(cx, handle, "transcript-col-units").as_deref(),
+        Some(t(L::TR_COL_WORDS)),
+        "英文文稿在中文任务下应显示词数列头"
+    );
+    for (ix, want) in [(0, "5"), (1, "9"), (2, "10")] {
+        let cell = format!("line-units-{id}-{ix}");
+        assert_eq!(
+            element_label(cx, handle, &cell).as_deref(),
+            Some(want),
+            "第 {} 行应是词数 {want}",
+            ix + 1
+        );
+    }
+    let want_size = crate::i18n::transcript_size(3, 24, false, lang);
+    let context_meta =
+        element_label(cx, handle, "transcript-context-meta").expect("context meta rendered");
+    assert!(
+        context_meta.contains(&want_size),
+        "上下文条应含 {want_size:?}，实际 {context_meta:?}"
+    );
+    assert_eq!(
+        element_label(cx, handle, "transcript-inspector-stats").as_deref(),
+        Some(want_size.as_str()),
+        "检查器应报 3 行 24 词（按界面语言）"
+    );
+    assert_eq!(
+        element_label(cx, handle, "transcript-inspector-budget").as_deref(),
+        Some(format!("16 {}", t(L::TR_WORDS)).as_str()),
+        "英文预算应是 16 词"
+    );
+
+    // 参考线读数按词计：默认线停在 16 词预算、没有行超长。
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let guide = window.find("transcript-guide").bounds();
+        let at = point(
+            guide.origin.x + guide.size.width / 2.0,
+            guide.origin.y + px(160.0),
+        );
+        window.pointer_move(at, None, cx);
+        window.render_frame(cx);
+    })
+    .expect("hover the guide");
+    assert_eq!(
+        element_label(cx, handle, "transcript-guide-readout").as_deref(),
+        Some(crate::i18n::guide_readout(16, 0, false, lang).as_str()),
+        "参考线读数应是按词的预算"
+    );
+}
+
+#[gpui_kit::test]
+fn chinese_script_under_english_task_shows_chars(cx: &mut TestAppContext) {
+    use crate::i18n::{L, t};
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    clear_rows(cx, &app);
+    pin_row_controls_settings(cx, &app);
+    let id = paired_task_id(
+        cx,
+        &app,
+        &dir,
+        "units-zh-under-en.wav",
+        "units-zh-under-en.txt",
+        ZH_SAMPLE,
+        "en",
+    );
+    let handle = open_sized_window(cx, &app, 1400.0, 800.0);
+    let lang = oneasr_core::i18n::ui_lang();
+
+    assert_eq!(
+        element_label(cx, handle, "transcript-col-units").as_deref(),
+        Some(t(L::TR_COL_CHARS)),
+        "中文文稿在英文任务下应显示字数列头"
+    );
+    for (ix, want) in [(0, "10"), (1, "12")] {
+        let cell = format!("line-units-{id}-{ix}");
+        assert_eq!(
+            element_label(cx, handle, &cell).as_deref(),
+            Some(want),
+            "第 {} 行应是字数 {want}",
+            ix + 1
+        );
+    }
+    let want_size = crate::i18n::transcript_size(2, 22, true, lang);
+    let context_meta =
+        element_label(cx, handle, "transcript-context-meta").expect("context meta rendered");
+    assert!(
+        context_meta.contains(&want_size),
+        "上下文条应含 {want_size:?}，实际 {context_meta:?}"
+    );
+    assert_eq!(
+        element_label(cx, handle, "transcript-inspector-stats").as_deref(),
+        Some(want_size.as_str())
+    );
+    assert_eq!(
+        element_label(cx, handle, "transcript-inspector-budget").as_deref(),
+        Some(format!("22 {}", t(L::TR_UNIT_CHARS)).as_str()),
+        "中文预算应是 22 字"
+    );
+}
+
+#[gpui_kit::test]
+fn switching_match_task_resets_dragged_guide(cx: &mut TestAppContext) {
+    use crate::i18n::{L, t};
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{MouseButton, point, px};
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    clear_rows(cx, &app);
+    pin_row_controls_settings(cx, &app);
+    let zh_id = paired_task_id(
+        cx,
+        &app,
+        &dir,
+        "guide-reset-zh.wav",
+        "guide-reset-zh.txt",
+        ZH_SAMPLE,
+        "zh",
+    );
+    let en_id = paired_task_id(
+        cx,
+        &app,
+        &dir,
+        "guide-reset-en.wav",
+        "guide-reset-en.txt",
+        EN_SAMPLE,
+        "en",
+    );
+    let handle = open_sized_window(cx, &app, 1800.0, 800.0);
+
+    // 先记英文任务默认线的位置（paired_task_id 最后挂的是英文任务）。
+    let en_guide_x = guide_origin_x(cx, handle);
+    assert_eq!(
+        element_label(cx, handle, "transcript-col-units").as_deref(),
+        Some(t(L::TR_COL_WORDS)),
+        "前提：当前是英文任务的词数列头"
+    );
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.select_match(&zh_id, cx));
+    });
+    let zh_guide_x = guide_origin_x(cx, handle);
+    assert_eq!(
+        element_label(cx, handle, "transcript-col-units").as_deref(),
+        Some(t(L::TR_COL_CHARS)),
+        "切到中文任务应显示字数列头"
+    );
+
+    // 在中文任务上把参考线往右拖一段并松手。
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let guide = window.find("transcript-guide").bounds();
+        let start_x = guide.origin.x;
+        let start = point(
+            guide.origin.x + guide.size.width / 2.0,
+            guide.origin.y + px(24.0),
+        );
+        window.pointer_move(start, None, cx);
+        window.pointer_down(start, MouseButton::Left, cx);
+        window.render_frame(cx);
+        let end = point(start.x + px(48.0), start.y);
+        window.pointer_move(end, Some(MouseButton::Left), cx);
+        window.render_frame(cx);
+        let moved = window.find("transcript-guide").bounds().origin.x;
+        assert!(
+            moved > start_x + px(20.0),
+            "前提：中文任务上参考线已拖离默认预算位置（start={start_x:?}, moved={moved:?}）"
+        );
+        window.pointer_up(end, MouseButton::Left, cx);
+        window.render_frame(cx);
+    })
+    .expect("drag guide on chinese task");
+    assert!(
+        cx.update(|cx| app.read(cx).transcript_guide().is_some()),
+        "前提：拖完后 guide 偏移应已存下"
+    );
+    assert!(
+        (zh_guide_x - en_guide_x).abs() > 1.0,
+        "前提：中英默认线位置不同（zh={zh_guide_x}, en={en_guide_x}），否则本测没有区分度"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("tr-next", cx)
+    })
+    .expect("click next paired task");
+
+    assert_eq!(
+        cx.update(|cx| app.read(cx).match_selected_id().map(str::to_owned)),
+        Some(en_id.clone()),
+        "下一条应切到英文任务"
+    );
+    assert_eq!(
+        cx.update(|cx| app.read(cx).transcript_guide()),
+        None,
+        "切任务必须清掉中文任务拖出的像素偏移"
+    );
+    let reset_x = guide_origin_x(cx, handle);
+    assert!(
+        (reset_x - en_guide_x).abs() <= 0.5,
+        "英文任务参考线应回到英文默认预算位置：{reset_x} vs {en_guide_x}"
+    );
+    assert_eq!(
+        element_label(cx, handle, "transcript-col-units").as_deref(),
+        Some(t(L::TR_COL_WORDS)),
+        "切到英文任务应显示词数列头"
+    );
+    let cell = format!("line-units-{en_id}-0");
+    assert_eq!(
+        element_label(cx, handle, &cell).as_deref(),
+        Some("5"),
+        "英文任务首行应按词计"
+    );
+}

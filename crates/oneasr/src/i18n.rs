@@ -163,6 +163,7 @@ pub mod L {
     pub const TR_COL_INDEX: Str = Str::new("序号", "No.");
     pub const TR_COL_TEXT: Str = Str::new("正文", "Text");
     pub const TR_COL_CHARS: Str = Str::new("字数", "Chars");
+    pub const TR_COL_WORDS: Str = Str::new("词数", "Words");
     pub const TR_NONE_ROW: Str = Str::new("这一行还没有挂文稿", "This row has no script yet");
     pub const TR_NO_TASK_EMPTY: Str = Str::new("选择配对任务", "Select a pair");
     pub const TR_NO_TASK_EMPTY_HINT: Str = Str::new(
@@ -1469,9 +1470,14 @@ pub fn hotword_delete_body(name: &str, n: usize) -> String {
 }
 
 pub fn script_unsaved(lines: usize) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("{lines} 行 · {}", t(L::TR_UNSAVED)),
-        UiLang::En => format!("{lines} lines · {}", t(L::TR_UNSAVED)),
+    script_unsaved_in(ui_lang(), lines)
+}
+
+pub fn script_unsaved_in(lang: UiLang, lines: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("{lines} 行 · {}", L::TR_UNSAVED.get(lang)),
+        UiLang::En if lines == 1 => format!("1 line · {}", L::TR_UNSAVED.get(lang)),
+        UiLang::En => format!("{lines} lines · {}", L::TR_UNSAVED.get(lang)),
     }
 }
 
@@ -1620,8 +1626,13 @@ pub fn update_failed(reason: &oneasr_core::update::UpdateError, lang: UiLang) ->
 }
 
 pub fn script_lines(lines: usize) -> String {
-    match ui_lang() {
+    script_lines_in(ui_lang(), lines)
+}
+
+pub fn script_lines_in(lang: UiLang, lines: usize) -> String {
+    match lang {
         UiLang::Zh => format!("文稿 · {lines} 行"),
+        UiLang::En if lines == 1 => "Script · 1 line".to_owned(),
         UiLang::En => format!("Script · {lines} lines"),
     }
 }
@@ -1992,13 +2003,20 @@ pub fn model_download_start(label: &str) -> String {
     }
 }
 
-pub fn transcript_size(lines: usize, chars: usize) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("{lines} 行 · {chars} 字"),
-        UiLang::En if lines == 1 && chars == 1 => "1 line · 1 char".to_owned(),
-        UiLang::En if lines == 1 => format!("1 line · {chars} chars"),
-        UiLang::En if chars == 1 => format!("{lines} lines · 1 char"),
-        UiLang::En => format!("{lines} lines · {chars} chars"),
+/// 第二段是计量单位总数（按词语言是词数、按字语言是字数），与逐行计数、
+/// 预算上限同口径；原始字符数只管视觉宽度，不再进这个摘要。
+pub fn transcript_size(lines: usize, units: usize, char_based: bool, lang: UiLang) -> String {
+    match (lang, char_based, lines, units) {
+        (UiLang::Zh, true, _, _) => format!("{lines} 行 · {units} 字"),
+        (UiLang::Zh, false, _, _) => format!("{lines} 行 · {units} 词"),
+        (UiLang::En, true, 1, 1) => "1 line · 1 char".to_owned(),
+        (UiLang::En, true, 1, _) => format!("1 line · {units} chars"),
+        (UiLang::En, true, _, 1) => format!("{lines} lines · 1 char"),
+        (UiLang::En, true, _, _) => format!("{lines} lines · {units} chars"),
+        (UiLang::En, false, 1, 1) => "1 line · 1 word".to_owned(),
+        (UiLang::En, false, 1, _) => format!("1 line · {units} words"),
+        (UiLang::En, false, _, 1) => format!("{lines} lines · 1 word"),
+        (UiLang::En, false, _, _) => format!("{lines} lines · {units} words"),
     }
 }
 
@@ -2019,11 +2037,26 @@ pub fn transcript_over_budget(lines: usize) -> String {
     }
 }
 
-pub fn se_cue_count(count: usize) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("{count} 条"),
-        UiLang::En if count == 1 => "1 cue".to_owned(),
-        UiLang::En => format!("{count} cues"),
+/// 工具栏字幕规模：条数 + 计量单位总数（按字语言报字、按词语言报词），
+/// 与文稿匹配页的 `transcript_size` 同口径。
+pub fn se_cue_summary(cues: usize, units: usize, char_based: bool) -> String {
+    se_cue_summary_in(ui_lang(), cues, units, char_based)
+}
+
+pub fn se_cue_summary_in(lang: UiLang, cues: usize, units: usize, char_based: bool) -> String {
+    match lang {
+        UiLang::Zh if char_based => format!("{cues} 条 · {units} 字"),
+        UiLang::Zh => format!("{cues} 条 · {units} 词"),
+        UiLang::En => {
+            let cue_word = if cues == 1 { "cue" } else { "cues" };
+            let unit_word = match (char_based, units == 1) {
+                (true, true) => "char",
+                (true, false) => "chars",
+                (false, true) => "word",
+                (false, false) => "words",
+            };
+            format!("{cues} {cue_word} · {units} {unit_word}")
+        }
     }
 }
 
@@ -2320,6 +2353,49 @@ mod tests {
 
         assert!(!zh.contains("network unavailable"), "{zh}");
         assert!(!http.contains("GitHub responded"), "{http}");
+    }
+
+    #[test]
+    fn transcript_size_names_the_measured_unit_with_plurals() {
+        assert_eq!(
+            transcript_size(3, 24, false, UiLang::En),
+            "3 lines · 24 words"
+        );
+        assert_eq!(transcript_size(3, 24, false, UiLang::Zh), "3 行 · 24 词");
+        assert_eq!(transcript_size(3, 57, true, UiLang::Zh), "3 行 · 57 字");
+        assert_eq!(transcript_size(1, 1, false, UiLang::En), "1 line · 1 word");
+        assert_eq!(transcript_size(1, 1, true, UiLang::En), "1 line · 1 char");
+        assert_eq!(transcript_size(2, 1, false, UiLang::En), "2 lines · 1 word");
+        assert_eq!(transcript_size(1, 9, true, UiLang::En), "1 line · 9 chars");
+    }
+
+    #[test]
+    fn se_cue_summary_names_the_measured_unit_with_plurals() {
+        assert_eq!(
+            se_cue_summary_in(UiLang::En, 3, 24, false),
+            "3 cues · 24 words"
+        );
+        assert_eq!(se_cue_summary_in(UiLang::Zh, 3, 24, false), "3 条 · 24 词");
+        assert_eq!(se_cue_summary_in(UiLang::Zh, 3, 57, true), "3 条 · 57 字");
+        assert_eq!(se_cue_summary_in(UiLang::En, 1, 1, false), "1 cue · 1 word");
+        assert_eq!(se_cue_summary_in(UiLang::En, 1, 1, true), "1 cue · 1 char");
+        assert_eq!(
+            se_cue_summary_in(UiLang::En, 2, 1, false),
+            "2 cues · 1 word"
+        );
+        assert_eq!(se_cue_summary_in(UiLang::En, 1, 9, true), "1 cue · 9 chars");
+    }
+
+    #[test]
+    fn script_lines_and_unsaved_use_singular_for_one_line() {
+        assert_eq!(script_lines_in(UiLang::En, 1), "Script · 1 line");
+        assert_eq!(script_lines_in(UiLang::En, 3), "Script · 3 lines");
+        assert_eq!(script_lines_in(UiLang::Zh, 1), "文稿 · 1 行");
+        assert_eq!(script_lines_in(UiLang::Zh, 3), "文稿 · 3 行");
+        assert_eq!(script_unsaved_in(UiLang::En, 1), "1 line · Unsaved");
+        assert_eq!(script_unsaved_in(UiLang::En, 3), "3 lines · Unsaved");
+        assert_eq!(script_unsaved_in(UiLang::Zh, 1), "1 行 · 未保存");
+        assert_eq!(script_unsaved_in(UiLang::Zh, 3), "3 行 · 未保存");
     }
 
     #[test]

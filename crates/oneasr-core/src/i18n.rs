@@ -1075,15 +1075,41 @@ pub fn cli_align_banner() -> &'static str {
     }
 }
 
-pub fn cli_transcript_loaded(lines: usize, chars: usize, ignored: bool) -> String {
-    let dropped = match (ui_lang(), ignored) {
+pub fn cli_transcript_loaded(
+    lines: usize,
+    units: usize,
+    char_based: bool,
+    ignored: bool,
+) -> String {
+    cli_transcript_loaded_in(ui_lang(), lines, units, char_based, ignored)
+}
+
+/// 第二段按文稿计量口径报单位总数：按字语言报字、按词语言报词（英文带单复数）。
+pub fn cli_transcript_loaded_in(
+    lang: UiLang,
+    lines: usize,
+    units: usize,
+    char_based: bool,
+    ignored: bool,
+) -> String {
+    let dropped = match (lang, ignored) {
         (UiLang::Zh, true) => "（已忽略原时间轴，将重新生成）",
         (UiLang::En, true) => " (original timings ignored; re-aligning)",
         _ => "",
     };
-    match ui_lang() {
-        UiLang::Zh => format!("— {lines} 行 · {chars} 字{dropped}"),
-        UiLang::En => format!("— {lines} lines · {chars} chars{dropped}"),
+    match lang {
+        UiLang::Zh if char_based => format!("— {lines} 行 · {units} 字{dropped}"),
+        UiLang::Zh => format!("— {lines} 行 · {units} 词{dropped}"),
+        UiLang::En => {
+            let line_word = if lines == 1 { "line" } else { "lines" };
+            let unit_word = match (char_based, units == 1) {
+                (true, true) => "char",
+                (true, false) => "chars",
+                (false, true) => "word",
+                (false, false) => "words",
+            };
+            format!("— {lines} {line_word} · {units} {unit_word}{dropped}")
+        }
     }
 }
 
@@ -1814,6 +1840,42 @@ pub fn with_ui_lang<R>(lang: UiLang, f: impl FnOnce() -> R) -> R {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_transcript_loaded_names_the_measured_unit() {
+        assert_eq!(
+            cli_transcript_loaded_in(UiLang::Zh, 3, 24, false, false),
+            "— 3 行 · 24 词"
+        );
+        assert_eq!(
+            cli_transcript_loaded_in(UiLang::Zh, 3, 57, true, false),
+            "— 3 行 · 57 字"
+        );
+        assert_eq!(
+            cli_transcript_loaded_in(UiLang::En, 3, 24, false, false),
+            "— 3 lines · 24 words"
+        );
+        assert_eq!(
+            cli_transcript_loaded_in(UiLang::En, 1, 1, false, false),
+            "— 1 line · 1 word"
+        );
+        assert_eq!(
+            cli_transcript_loaded_in(UiLang::En, 1, 9, true, false),
+            "— 1 line · 9 chars"
+        );
+        assert_eq!(
+            cli_transcript_loaded_in(UiLang::En, 2, 1, true, false),
+            "— 2 lines · 1 char"
+        );
+        assert_eq!(
+            cli_transcript_loaded_in(UiLang::En, 1, 1, true, true),
+            "— 1 line · 1 char (original timings ignored; re-aligning)"
+        );
+        assert_eq!(
+            cli_transcript_loaded_in(UiLang::Zh, 1, 1, false, true),
+            "— 1 行 · 1 词（已忽略原时间轴，将重新生成）"
+        );
+    }
 
     #[test]
     fn from_code_maps_zh_and_rest_to_en() {

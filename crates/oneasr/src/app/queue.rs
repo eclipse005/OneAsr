@@ -615,10 +615,12 @@ impl QueueState {
             if let Some(raw) = record.transcript.as_ref().map(PathBuf::from)
                 && let Ok(transcript) = oneasr_core::transcript::read_transcript(&raw)
             {
-                task.transcript = Some(crate::app::task::StagedTranscript::from_core(
-                    &transcript,
-                    Some(raw),
-                ));
+                task.transcript =
+                    Some(crate::app::task::StagedTranscript::from_core_with_language(
+                        &transcript,
+                        Some(raw),
+                        &task.language,
+                    ));
             }
             task.output_file = record.output_file.as_ref().map(PathBuf::from);
             if let (Some(asr), Some(aligner)) =
@@ -709,9 +711,13 @@ impl QueueState {
             match target {
                 Some(ix) => {
                     if let Ok(t) = oneasr_core::transcript::read_transcript(&script) {
-                        self.tasks[ix].transcript = Some(
-                            crate::app::task::StagedTranscript::from_core(&t, Some(script.clone())),
-                        );
+                        let task_language = self.tasks[ix].language.clone();
+                        self.tasks[ix].transcript =
+                            Some(crate::app::task::StagedTranscript::from_core_with_language(
+                                &t,
+                                Some(script.clone()),
+                                &task_language,
+                            ));
                         paired += 1;
                         last_attached = Some(self.tasks[ix].id.clone());
                     }
@@ -970,6 +976,9 @@ impl QueueState {
     ) -> AppEffects {
         if let Some(t) = self.find_task_mut(id) {
             t.language = lang.to_owned();
+            if let Some(staged) = t.script_mut() {
+                staged.set_task_language(lang);
+            }
             t.hotword_group =
                 reconcile_hotword_group(hotwords, asr, &t.language, t.hotword_group.clone());
         }
@@ -1008,6 +1017,9 @@ impl QueueState {
                 continue;
             }
             row.language = language.clone();
+            if let Some(staged) = row.script_mut() {
+                staged.set_task_language(&language);
+            }
             row.hotword_group =
                 reconcile_hotword_group(hotwords, asr, &row.language, row.hotword_group.take());
             changed += 1;
@@ -1064,12 +1076,16 @@ impl OneAsrApp {
     }
 
     pub(crate) fn add_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let match_before = self.queue.match_selected_id().map(str::to_owned);
         let effects = self.queue.add_paths(
             paths,
             self.settings.current(),
             self.hotwords.store(),
             self.screen,
         );
+        if self.queue.match_selected_id() != match_before.as_deref() {
+            self.clear_transcript_guide();
+        }
         self.apply_effects(effects, cx);
     }
 
@@ -1077,7 +1093,11 @@ impl OneAsrApp {
         if self.is_editing_task(id) {
             self.cancel_transcript_line(cx);
         }
+        let match_before = self.queue.match_selected_id().map(str::to_owned);
         let effects = self.queue.remove_task(id, Instant::now());
+        if self.queue.match_selected_id() != match_before.as_deref() {
+            self.clear_transcript_guide();
+        }
         self.apply_effects(effects, cx);
     }
 
@@ -1103,6 +1123,7 @@ impl OneAsrApp {
             .running_id()
             .and_then(|id| self.queue.find_task(id))
             .is_some_and(|t| t.page_kind() == page);
+        let match_before = self.queue.match_selected_id().map(str::to_owned);
         let effects = self.queue.clear_page(Instant::now(), page);
         if effects.save_queue {
             if editing_on_page {
@@ -1111,6 +1132,9 @@ impl OneAsrApp {
             if running_on_page && self.queue.next_queued_id().is_none() {
                 self.runner.clear_batch();
             }
+        }
+        if self.queue.match_selected_id() != match_before.as_deref() {
+            self.clear_transcript_guide();
         }
         self.apply_effects(effects, cx);
     }
@@ -1135,13 +1159,21 @@ impl OneAsrApp {
         if editing_restored {
             self.cancel_transcript_line(cx);
         }
+        let match_before = self.queue.match_selected_id().map(str::to_owned);
         let running = self.runner.running_id().map(str::to_owned);
         let effects = self.queue.undo_last(Instant::now(), running.as_deref());
+        if self.queue.match_selected_id() != match_before.as_deref() {
+            self.clear_transcript_guide();
+        }
         self.apply_effects(effects, cx);
     }
 
     pub(crate) fn select(&mut self, id: &str, cx: &mut Context<Self>) {
+        let match_before = self.queue.match_selected_id().map(str::to_owned);
         self.queue.select(id);
+        if self.queue.match_selected_id() != match_before.as_deref() {
+            self.clear_transcript_guide();
+        }
         cx.notify();
     }
 
@@ -1155,6 +1187,9 @@ impl OneAsrApp {
         {
             self.commit_transcript_line(cx);
         }
+        if self.queue.match_selected_id() != Some(id) {
+            self.clear_transcript_guide();
+        }
         self.queue.select_match(id);
         cx.notify();
     }
@@ -1167,6 +1202,7 @@ impl OneAsrApp {
 
     pub(crate) fn clear_match_selection(&mut self, cx: &mut Context<Self>) {
         if self.queue.clear_match_selection() {
+            self.clear_transcript_guide();
             cx.notify();
         }
     }
@@ -1201,7 +1237,11 @@ impl OneAsrApp {
                 }
             }
             Screen::Transcript => {
+                let before = self.queue.match_selected_id().map(str::to_owned);
                 if let Some(ix) = self.queue.move_selection(TaskPageKind::Script, delta) {
+                    if self.queue.match_selected_id() != before.as_deref() {
+                        self.clear_transcript_guide();
+                    }
                     self.match_scroll.scroll_to_item(ix, ScrollStrategy::Center);
                     cx.notify();
                 }
@@ -1247,13 +1287,21 @@ impl OneAsrApp {
 
     pub(crate) fn select_next_task(&mut self, cx: &mut Context<Self>) {
         // 文稿头部的上一条 / 下一条只在文稿匹配页内步进。
+        let before = self.queue.match_selected_id().map(str::to_owned);
         if self.queue.step_selection(TaskPageKind::Script, 1) {
+            if self.queue.match_selected_id() != before.as_deref() {
+                self.clear_transcript_guide();
+            }
             cx.notify();
         }
     }
 
     pub(crate) fn select_prev_task(&mut self, cx: &mut Context<Self>) {
+        let before = self.queue.match_selected_id().map(str::to_owned);
         if self.queue.step_selection(TaskPageKind::Script, -1) {
+            if self.queue.match_selected_id() != before.as_deref() {
+                self.clear_transcript_guide();
+            }
             cx.notify();
         }
     }
@@ -1846,6 +1894,51 @@ mod tests {
             "匹配页应用全部不应改到自动页行"
         );
         assert_eq!(q.tasks()[0].language, "zh");
+    }
+
+    #[test]
+    fn set_language_and_apply_to_all_refresh_staged_measurement() {
+        // 纯数字文稿的计量只靠任务语言兜底：队列层改语言必须把已缓存的
+        // 量尺/单位数一起刷新，否则列头与预算会停在旧任务语言上。
+        let numeric = |name: &str, language: &str| {
+            let mut t = task(name);
+            t.language = language.into();
+            t.transcript = Some(crate::app::task::StagedTranscript::from_core_with_language(
+                &oneasr_core::transcript::Transcript {
+                    text: "2025 1500".into(),
+                    kind: oneasr_core::transcript::TranscriptKind::Plain,
+                    original: "2025 1500".into(),
+                    encoding: None,
+                },
+                None,
+                language,
+            ));
+            t
+        };
+        let mut q = QueueState {
+            tasks: vec![numeric("a.wav", "zh"), numeric("b.wav", "zh")],
+            ..Default::default()
+        };
+        let store = HotwordStore::default();
+        let asr = oneasr_core::ModelId::Qwen3Asr06B;
+
+        q.set_language("a.wav", "en", asr, &store);
+        let a = q.find_task("a.wav").expect("a");
+        assert_eq!(a.language, "en");
+        let a_script = a.script().expect("script");
+        assert_eq!(a_script.measure_language(), "en");
+        assert!(!a_script.is_char_based(), "set_language 后应按词计");
+
+        // b 还是 zh；源行 a（已挂文稿、同页）应用全部时兄弟行的缓存也要刷新。
+        q.apply_language_to_all("a.wav", asr, &store);
+        let b = q.find_task("b.wav").expect("b");
+        assert_eq!(b.language, "en");
+        let b_script = b.script().expect("script");
+        assert_eq!(b_script.measure_language(), "en");
+        assert!(
+            !b_script.is_char_based(),
+            "apply_language_to_all 后应按词计"
+        );
     }
 
     #[test]

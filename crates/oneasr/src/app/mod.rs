@@ -1427,6 +1427,9 @@ impl OneAsrApp {
                 || self.queue.match_selected_id() != Some(id))
         {
             let id = id.to_owned();
+            if self.queue.match_selected_id() != Some(id.as_str()) {
+                self.clear_transcript_guide();
+            }
             self.queue.set_match_selected(Some(id));
             self.go_screen(crate::ui::Screen::Transcript, window, cx);
         } else if self.settings.is_dirty() {
@@ -1437,6 +1440,9 @@ impl OneAsrApp {
             self.go_screen(crate::ui::Screen::SubtitleEdit, window, cx);
         } else if let Some((id, _)) = self.queue.first_dirty_script() {
             let id = id.to_owned();
+            if self.queue.match_selected_id() != Some(id.as_str()) {
+                self.clear_transcript_guide();
+            }
             self.queue.set_match_selected(Some(id));
             self.go_screen(crate::ui::Screen::Transcript, window, cx);
         }

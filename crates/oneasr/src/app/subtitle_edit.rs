@@ -129,6 +129,35 @@ pub(crate) struct SubtitleRegenInfo {
 /// 卡拉OK计时表：条目精确键 → 逐字段。
 pub(crate) type KaraokeMap = HashMap<(u64, u64, String), Arc<[KaraokeSegment]>>;
 
+/// 一次算清整份成品字幕的计量口径与逐条单位数：与文稿匹配页共享 core 的
+/// `measure_text` + `count_text_units`（单行/多行条目均同口径），只在打开与
+/// 条目变动时刷新，渲染热路径 O(1) 借读。
+fn compute_cue_measurement(
+    cues: &[oneasr_core::Cue],
+    fallback_language: &str,
+) -> (
+    oneasr_core::sentence_boundary::TextMeasure,
+    Vec<usize>,
+    usize,
+) {
+    let mut joined = String::new();
+    for (ix, cue) in cues.iter().enumerate() {
+        if ix > 0 {
+            joined.push('\n');
+        }
+        joined.push_str(&cue.text);
+    }
+    let measure = oneasr_core::sentence_boundary::measure_text(&joined, fallback_language);
+    let mut cue_units = Vec::with_capacity(cues.len());
+    let mut total_units = 0usize;
+    for cue in cues {
+        let units = oneasr_core::sentence_boundary::count_text_units(&cue.text, &measure.language);
+        total_units += units;
+        cue_units.push(units);
+    }
+    (measure, cue_units, total_units)
+}
+
 pub(crate) struct SubtitleDocState {
     pub(crate) doc: FinishedDoc,
     pub(crate) title: String,
@@ -147,6 +176,11 @@ pub(crate) struct SubtitleDocState {
     /// 分开。改掉任一条的文字/时间后键自然不命中（只失效受影响条目），
     /// 撤销恢复原文后又重新命中；查表是哈希命中，不按下标串行、不是 O(n²)。
     pub(crate) karaoke: Arc<KaraokeMap>,
+    /// 来源任务或历史的语言兜底（外部打开为空）；无字母信号时用于定字/词。
+    fallback_language: String,
+    measure: oneasr_core::sentence_boundary::TextMeasure,
+    cue_units: Vec<usize>,
+    total_units: usize,
 }
 
 /// 逐字高亮进度：`(已唱字节区间, 当前段区间)`。没有真实计时（普通条目）
@@ -229,6 +263,17 @@ fn doc_from_parsed_text(
     kind: SubtitleSourceKind,
     source_path: Option<PathBuf>,
 ) -> Result<SubtitleDocState, String> {
+    doc_from_parsed_text_with_language(text, format, title, kind, source_path, "")
+}
+
+fn doc_from_parsed_text_with_language(
+    text: &str,
+    format: FinishedFormat,
+    title: String,
+    kind: SubtitleSourceKind,
+    source_path: Option<PathBuf>,
+    fallback_language: &str,
+) -> Result<SubtitleDocState, String> {
     let (cues, karaoke) = if format == FinishedFormat::Ass {
         let parsed = parse_ass_karaoke(text);
         if parsed.is_empty() {
@@ -273,6 +318,7 @@ fn doc_from_parsed_text(
     } else {
         FinishedDoc::new(cues)
     };
+    let (measure, cue_units, total_units) = compute_cue_measurement(doc.cues(), fallback_language);
     Ok(SubtitleDocState {
         doc,
         karaoke,
@@ -283,6 +329,10 @@ fn doc_from_parsed_text(
         source_format: format,
         regen: None,
         selected,
+        fallback_language: fallback_language.to_owned(),
+        measure,
+        cue_units,
+        total_units,
     })
 }
 
@@ -309,8 +359,11 @@ fn doc_from_history_entry(
             if cues.is_empty() {
                 return Err(crate::i18n::t(L::SE_OPEN_FAILED).to_owned());
             }
+            let doc = FinishedDoc::new(cues);
+            let (measure, cue_units, total_units) =
+                compute_cue_measurement(doc.cues(), &entry.language);
             SubtitleDocState {
-                doc: FinishedDoc::new(cues),
+                doc,
                 title,
                 kind,
                 source_path: None,
@@ -319,6 +372,10 @@ fn doc_from_history_entry(
                 regen: None,
                 selected: Some(0),
                 karaoke: Arc::new(HashMap::new()),
+                fallback_language: entry.language.clone(),
+                measure,
+                cue_units,
+                total_units,
             }
         }
     };
@@ -365,7 +422,14 @@ fn doc_from_history_files(
                 .map_err(|err| format!("{}: {err}", candidate.display()))?;
             let decoded =
                 oneasr_core::text_decode::decode(&bytes).map_err(|err| format!("{err:?}"))?;
-            return doc_from_parsed_text(&decoded.text, format, title, kind, None);
+            return doc_from_parsed_text_with_language(
+                &decoded.text,
+                format,
+                title,
+                kind,
+                None,
+                &entry.language,
+            );
         }
     }
     Err("no timed subtitle file in this history entry".to_string())
@@ -608,9 +672,12 @@ impl OneAsrApp {
             .find(|entry| entry.source == absolute && entry.alignment == task.has_script());
         if let Some(entry) = matched {
             let entry = entry.clone();
-            if let Ok(state) =
+            if let Ok(mut state) =
                 doc_from_history_entry(&entry, SubtitleSourceKind::Task, task.name.clone())
             {
+                if state.fallback_language.trim().is_empty() && !task.language.trim().is_empty() {
+                    state.set_fallback_language(&task.language);
+                }
                 return Ok(state);
             }
             // 历史副本不可用时继续往下，用任务输出旁的成品文件。
@@ -627,6 +694,7 @@ impl OneAsrApp {
                         state.kind = SubtitleSourceKind::Task;
                         // 任务输出的原地只读引用：保存走另存为，不覆写跑批产物。
                         state.source_path = None;
+                        state.set_fallback_language(&task.language);
                         state
                     });
                 }
@@ -686,6 +754,7 @@ impl OneAsrApp {
                 self.cancel_subtitle_edit(cx);
                 if let Some(state) = self.subtitle.as_mut() {
                     state.doc.replace_all(cues);
+                    state.refresh_measurement();
                     state.selected = Some(0);
                 }
                 self.schedule_frame(cx);
@@ -862,6 +931,9 @@ impl OneAsrApp {
             .map(|state| state.doc.set_cue(ix, text, start_ms, end_ms));
         match outcome {
             Some(Ok(())) => {
+                if let Some(state) = self.subtitle.as_mut() {
+                    state.refresh_measurement();
+                }
                 self.subtitle_edit_dirty = false;
                 self.schedule_frame(cx);
             }
@@ -906,6 +978,7 @@ impl OneAsrApp {
             .and_then(|state| state.doc.insert_after(state.selected));
         if let Some(ix) = inserted {
             if let Some(state) = self.subtitle.as_mut() {
+                state.refresh_measurement();
                 state.selected = Some(ix);
             }
             self.schedule_frame(cx);
@@ -931,6 +1004,9 @@ impl OneAsrApp {
             .as_mut()
             .is_some_and(|state| state.doc.delete(ix));
         if deleted {
+            if let Some(state) = self.subtitle.as_mut() {
+                state.refresh_measurement();
+            }
             self.clamp_subtitle_selection();
             self.schedule_frame(cx);
             self.notice = Some(Notice::info(crate::i18n::t(L::SE_CUE_DELETED)));
@@ -951,6 +1027,7 @@ impl OneAsrApp {
             && let Some(state) = self.subtitle.as_mut()
             && state.doc.split(ix).is_some()
         {
+            state.refresh_measurement();
             state.selected = Some(ix);
             split_done = true;
         }
@@ -973,6 +1050,7 @@ impl OneAsrApp {
             && let Some(state) = self.subtitle.as_mut()
             && state.doc.merge_with_next(ix)
         {
+            state.refresh_measurement();
             state.selected = Some(ix);
             merge_done = true;
         }
@@ -988,8 +1066,10 @@ impl OneAsrApp {
             cx.notify();
             return;
         }
-        if let Some(state) = self.subtitle.as_mut() {
-            state.doc.undo();
+        if let Some(state) = self.subtitle.as_mut()
+            && state.doc.undo()
+        {
+            state.refresh_measurement();
         }
         // 撤销可能回退样式：同步镜像，预览/检查器立刻跟上文档。
         self.sync_style_from_doc(cx);
@@ -1010,8 +1090,10 @@ impl OneAsrApp {
             cx.notify();
             return;
         }
-        if let Some(state) = self.subtitle.as_mut() {
-            state.doc.redo();
+        if let Some(state) = self.subtitle.as_mut()
+            && state.doc.redo()
+        {
+            state.refresh_measurement();
         }
         // 重做可能恢复样式：同步镜像（同撤销）。
         self.sync_style_from_doc(cx);
@@ -1301,6 +1383,49 @@ impl SubtitleDocState {
             SubtitleSourceKind::Task => crate::i18n::t(L::SE_FROM_TASK),
             SubtitleSourceKind::History => crate::i18n::t(L::SE_FROM_HISTORY),
         }
+    }
+
+    pub(crate) fn refresh_measurement(&mut self) {
+        let (measure, cue_units, total_units) =
+            compute_cue_measurement(self.doc.cues(), &self.fallback_language);
+        self.measure = measure;
+        self.cue_units = cue_units;
+        self.total_units = total_units;
+    }
+
+    pub(crate) fn set_fallback_language(&mut self, language: &str) {
+        if self.fallback_language == language {
+            return;
+        }
+        self.fallback_language = language.to_owned();
+        self.refresh_measurement();
+    }
+
+    pub(crate) fn is_char_based(&self) -> bool {
+        self.measure.char_based
+    }
+
+    #[cfg(test)]
+    pub(crate) fn measure_language(&self) -> &str {
+        &self.measure.language
+    }
+
+    pub(crate) fn total_units(&self) -> usize {
+        self.total_units
+    }
+
+    pub(crate) fn cue_units(&self, ix: usize) -> usize {
+        self.cue_units.get(ix).copied().unwrap_or_else(|| {
+            self.doc
+                .get(ix)
+                .map(|cue| {
+                    oneasr_core::sentence_boundary::count_text_units(
+                        &cue.text,
+                        &self.measure.language,
+                    )
+                })
+                .unwrap_or(0)
+        })
     }
 }
 
@@ -1700,5 +1825,151 @@ mod safety_tests {
         .expect("plain doc");
         let plain_cue = plain.doc.get(0).expect("plain cue").clone();
         assert_eq!(plain.highlight_range(&plain_cue, 1_500), None);
+    }
+
+    #[test]
+    fn english_and_chinese_subtitles_measure_words_and_chars_including_multiline_cues() {
+        let en_srt = "\
+1
+00:00:00,000 --> 00:00:02,000
+Everybody has problems, even you.
+
+2
+00:00:02,000 --> 00:00:04,000
+But you have nice ocean and don't feel now.
+
+3
+00:00:04,000 --> 00:00:06,000
+But you will feel it in the future.
+God bless.
+";
+        let en = doc_from_parsed_text(
+            en_srt,
+            FinishedFormat::Srt,
+            "en.srt".into(),
+            SubtitleSourceKind::External,
+            None,
+        )
+        .expect("en srt");
+        assert!(!en.is_char_based(), "英文字幕必须按词计");
+        assert_eq!(en.measure_language(), "en");
+        assert_eq!(en.cue_units(0), 5);
+        assert_eq!(en.cue_units(1), 9, "don't 计 1 词，标点不计");
+        assert_eq!(en.cue_units(2), 10, "多行条目逐行累加且不计换行/标点");
+        assert_eq!(en.total_units(), 24);
+
+        let zh_srt = "\
+1
+00:00:00,000 --> 00:00:02,000
+你好世界，这是一个测试。
+
+2
+00:00:02,000 --> 00:00:04,000
+第二行继续
+补充测试内容呀！
+";
+        let zh = doc_from_parsed_text(
+            zh_srt,
+            FinishedFormat::Srt,
+            "zh.srt".into(),
+            SubtitleSourceKind::External,
+            None,
+        )
+        .expect("zh srt");
+        assert!(zh.is_char_based(), "中文字幕必须按字计");
+        assert_eq!(zh.measure_language(), "zh");
+        assert_eq!(zh.cue_units(0), 10, "标点不计，与文稿匹配页同口径");
+        assert_eq!(zh.cue_units(1), 12, "多行条目不计换行与标点");
+        assert_eq!(zh.total_units(), 22);
+    }
+
+    #[test]
+    fn letterless_subtitles_fall_back_to_source_language() {
+        let numeric_srt = "1\n00:00:00,000 --> 00:00:01,000\n2025 1500\n";
+        let zh = super::doc_from_parsed_text_with_language(
+            numeric_srt,
+            FinishedFormat::Srt,
+            "num.srt".into(),
+            SubtitleSourceKind::History,
+            None,
+            "zh",
+        )
+        .expect("zh fallback");
+        assert!(zh.is_char_based());
+        assert_eq!(zh.measure_language(), "zh");
+        assert_eq!(zh.cue_units(0), 2);
+        assert_eq!(zh.total_units(), 2);
+
+        let mut en = zh;
+        en.set_fallback_language("en");
+        assert!(!en.is_char_based());
+        assert_eq!(en.measure_language(), "en");
+        assert_eq!(en.cue_units(0), 2);
+        assert_eq!(en.total_units(), 2);
+    }
+
+    #[test]
+    fn cue_mutations_keep_cached_measurement_in_sync() {
+        let srt = "\
+1
+00:00:00,000 --> 00:00:02,000
+你好世界
+
+2
+00:00:02,000 --> 00:00:04,000
+继续测试
+";
+        let mut state = doc_from_parsed_text(
+            srt,
+            FinishedFormat::Srt,
+            "mut.srt".into(),
+            SubtitleSourceKind::External,
+            None,
+        )
+        .expect("doc");
+        assert!(state.is_char_based());
+        assert_eq!(
+            (state.cue_units(0), state.cue_units(1), state.total_units()),
+            (4, 4, 8)
+        );
+
+        // 合并后条数变 1，总数不变。
+        assert!(state.doc.merge_with_next(0));
+        state.refresh_measurement();
+        assert_eq!(state.doc.len(), 1);
+        assert_eq!((state.cue_units(0), state.total_units()), (8, 8));
+
+        // 改写成英文：量尺自动翻成按词计。
+        state
+            .doc
+            .set_cue(0, "Hello world from subtitles", 0, 4_000)
+            .expect("set cue");
+        state.refresh_measurement();
+        assert!(!state.is_char_based());
+        assert_eq!(state.measure_language(), "en");
+        assert_eq!((state.cue_units(0), state.total_units()), (4, 4));
+
+        // 拆分后各条与总词数同步。
+        assert!(state.doc.split(0).is_some());
+        state.refresh_measurement();
+        assert_eq!(state.doc.len(), 2);
+        assert_eq!(state.cue_units(0) + state.cue_units(1), state.total_units());
+
+        // 连续撤销回到英文单条、再回到中文合并前，量尺与总数跟着还原。
+        assert!(state.doc.undo());
+        state.refresh_measurement();
+        assert!(!state.is_char_based());
+        assert_eq!(state.total_units(), 4);
+
+        assert!(state.doc.undo());
+        state.refresh_measurement();
+        assert!(state.is_char_based());
+        assert_eq!(state.total_units(), 8);
+
+        // 重做再翻回英文。
+        assert!(state.doc.redo());
+        state.refresh_measurement();
+        assert!(!state.is_char_based());
+        assert_eq!(state.total_units(), 4);
     }
 }

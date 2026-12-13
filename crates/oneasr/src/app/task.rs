@@ -164,18 +164,47 @@ pub(crate) fn realtime_factor_label(
     })
 }
 
-/// 正文的派生行与行指标（每行字符数/词数）：渲染逐帧要读，原来每次都
-/// 克隆全部行字符串再逐行数数。只在 set_text 一处重建，其余地方借读。
-/// 每行 (字符数, 词数)，与派生行同序。
+/// 正文的派生行与行指标：渲染逐帧要读，原来每次都克隆全部行字符串再
+/// 逐行数数。只在 set_text 一处重建，其余地方借读。
+/// 每行 (原始字符数, 计量单位数)：字符数只管视觉宽度估算，单位数与
+/// core 的总计量、预算、智能断句同口径（整份文稿定一次的字/词）。
 type LineMetrics = Rc<Vec<(usize, usize)>>;
 
-fn derive_lines(text: &str) -> (Rc<Vec<String>>, LineMetrics) {
+/// 一次算清整份文稿的计量：量尺（`measure_text`）定一次，逐行单位数
+/// （`count_line_units`）扫一遍，`stats.units` 直接取逐行之和——与
+/// `text_stats_with_language` 逐行同口径（它对整份文本求和，逐行求和一致），
+/// 不再对同一文本调两遍计量。`chars`/`lines` 的定义与 core 保持一致。
+fn compute_measurement(
+    text: &str,
+    task_language: &str,
+) -> (
+    oneasr_core::sentence_boundary::TextMeasure,
+    oneasr_core::transcript::TextStats,
+    Rc<Vec<String>>,
+    LineMetrics,
+) {
+    let measure = oneasr_core::sentence_boundary::measure_text(text, task_language);
     let lines: Vec<String> = text.lines().map(ToOwned::to_owned).collect();
-    let metrics = lines
-        .iter()
-        .map(|line| (line.chars().count(), line.split_whitespace().count()))
-        .collect();
-    (Rc::new(lines), Rc::new(metrics))
+    let mut metrics: Vec<(usize, usize)> = Vec::with_capacity(lines.len());
+    let mut chars = 0usize;
+    let mut line_count = 0usize;
+    let mut units = 0usize;
+    for line in &lines {
+        let line_units = oneasr_core::sentence_boundary::count_line_units(line, &measure.language);
+        units += line_units;
+        chars += line.chars().filter(|c| !c.is_whitespace()).count();
+        if !line.trim().is_empty() {
+            line_count += 1;
+        }
+        metrics.push((line.chars().count(), line_units));
+    }
+    let stats = oneasr_core::transcript::TextStats {
+        lines: line_count,
+        chars,
+        spaced: measure.spaced(),
+        units,
+    };
+    (measure, stats, Rc::new(lines), Rc::new(metrics))
 }
 
 #[derive(Debug, Clone)]
@@ -193,22 +222,38 @@ pub struct StagedTranscript {
     cached_lines: Rc<Vec<String>>,
 
     cached_metrics: LineMetrics,
+
+    /// 整份文稿的计量口径（主导文字系统定字/词，任务语言兜底），set_text 时
+    /// 与文本一起重算；任务语言存下来，编辑后仍按同一兜底重定。
+    measure: oneasr_core::sentence_boundary::TextMeasure,
+
+    task_language: String,
 }
 
 impl StagedTranscript {
+    #[cfg(test)]
     pub fn from_core(t: &oneasr_core::transcript::Transcript, path: Option<PathBuf>) -> Self {
+        Self::from_core_with_language(t, path, "")
+    }
+
+    pub fn from_core_with_language(
+        t: &oneasr_core::transcript::Transcript,
+        path: Option<PathBuf>,
+        task_language: &str,
+    ) -> Self {
         let text = t.text.clone();
-        let stats = oneasr_core::transcript::text_stats(&text);
-        let original = t.original.clone();
-        let (cached_lines, cached_metrics) = derive_lines(&text);
+        let (measure, stats, cached_lines, cached_metrics) =
+            compute_measurement(&text, task_language);
         Self {
             text: text.clone(),
             stats,
             path,
-            original,
+            original: t.original.clone(),
             saved_text: text,
             cached_lines,
             cached_metrics,
+            measure,
+            task_language: task_language.to_owned(),
         }
     }
 
@@ -221,8 +266,8 @@ impl StagedTranscript {
         &self.cached_lines
     }
 
-    /// 每行 (字符数, 词数)，与 lines() 平行同序。行高/超预算计数读这里，
-    /// 不再对全部行重扫文本。
+    /// 每行 (原始字符数, 计量单位数)，与 lines() 平行同序。字符数管行高估算，
+    /// 单位数管右侧计数/超预算/参考线读数，不再对全部行重扫文本。
     pub fn line_metrics(&self) -> &LineMetrics {
         &self.cached_metrics
     }
@@ -232,11 +277,28 @@ impl StagedTranscript {
     }
 
     pub fn set_text(&mut self, text: String) {
-        self.stats = oneasr_core::transcript::text_stats(&text);
-        let (cached_lines, cached_metrics) = derive_lines(&text);
+        let (measure, stats, cached_lines, cached_metrics) =
+            compute_measurement(&text, &self.task_language);
+        self.measure = measure;
+        self.stats = stats;
         self.cached_lines = cached_lines;
         self.cached_metrics = cached_metrics;
         self.text = text;
+    }
+
+    /// 任务语言变了：量尺只在无信号/同脚本语言间兜底时才受影响，但缓存
+    /// 必须跟着刷新——否则纯数字文稿切任务语言后列头/预算还停在旧口径。
+    pub fn set_task_language(&mut self, task_language: &str) {
+        if self.task_language == task_language {
+            return;
+        }
+        let (measure, stats, cached_lines, cached_metrics) =
+            compute_measurement(&self.text, task_language);
+        self.task_language = task_language.to_owned();
+        self.measure = measure;
+        self.stats = stats;
+        self.cached_lines = cached_lines;
+        self.cached_metrics = cached_metrics;
     }
 
     pub fn set_line(&mut self, index: usize, value: String) {
@@ -270,6 +332,7 @@ impl StagedTranscript {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn char_count(&self) -> usize {
         self.stats.chars
     }
@@ -278,8 +341,19 @@ impl StagedTranscript {
         self.stats.lines
     }
 
-    pub fn is_spaced(&self) -> bool {
-        self.stats.spaced
+    /// 整份文稿定下的计量语言键（`en`/`zh`/`ja`/`ko`/`th`/`fr`…/`default`），
+    /// 预算与智能断句都拿它喂 core，任务语言与正文相反时这里已经是正文的语言。
+    pub fn measure_language(&self) -> &str {
+        &self.measure.language
+    }
+
+    pub fn is_char_based(&self) -> bool {
+        self.measure.char_based
+    }
+
+    /// 计量单位总数（按词语言是词数、按字语言是字数），与逐行单位数之和一致。
+    pub fn unit_count(&self) -> usize {
+        self.stats.units
     }
 
     pub fn speech_rate(&self, audio_seconds: f64) -> Option<oneasr_core::transcript::SpeechRate> {
@@ -567,7 +641,7 @@ mod tests {
         assert!(staged.text().contains("第二句改长了很多"));
         // 派生行与行指标必须与正文同步：渲染直接读缓存，不再逐帧重扫/克隆。
         assert_eq!(staged.lines().as_slice(), ["第一句", "第二句改长了很多"]);
-        assert_eq!(staged.line_metrics().as_slice(), [(3, 1), (8, 1)]);
+        assert_eq!(staged.line_metrics().as_slice(), [(3, 3), (8, 8)]);
     }
 
     #[test]
@@ -721,6 +795,112 @@ mod transcript_tests {
             .expect("4 chars over 2 s");
         assert!((r.per_second - 2.0).abs() < 1e-9, "{r:?}");
         assert!(!r.spaced, "中文按字算");
+    }
+
+    #[test]
+    fn english_script_is_cached_as_words_even_for_a_chinese_task() {
+        let text = "Everybody has problems, even you.\n\
+            But you have nice ocean and don't feel now.\n\
+            But you will feel it in the future. God bless.";
+        let t = parse_transcript(TranscriptKind::Plain, text).expect("transcript");
+        let st = StagedTranscript::from_core_with_language(&t, None, "zh");
+        assert!(!st.is_char_based(), "任务语言是中文但正文英文必须按词计");
+        assert_eq!(st.measure_language(), "en");
+        assert_eq!(st.unit_count(), 24, "右侧总数与三行词数之和一致");
+        // 第一栏是原始字符数（只管视觉宽度），第二栏是计量单位数。
+        assert_eq!(st.line_metrics().as_slice(), [(33, 5), (43, 9), (46, 10)]);
+        // char_count 是非空白原始字符（122 个整行字符减 21 个行内空格）。
+        assert_eq!(st.char_count(), 101, "char_count 仍是原始字符口径");
+    }
+
+    fn staged_with_language(text: &str, task_language: &str) -> StagedTranscript {
+        let t = parse_transcript(TranscriptKind::Plain, text).expect("transcript");
+        StagedTranscript::from_core_with_language(&t, None, task_language)
+    }
+
+    fn assert_matches_core(st: &StagedTranscript, text: &str, task_language: &str) {
+        let core = oneasr_core::transcript::text_stats_with_language(text, task_language);
+        assert_eq!(st.line_count(), core.lines, "{text:?} {task_language}");
+        assert_eq!(st.char_count(), core.chars, "{text:?} {task_language}");
+        assert_eq!(st.unit_count(), core.units, "{text:?} {task_language}");
+        assert_eq!(st.is_char_based(), !core.spaced, "{text:?} {task_language}");
+    }
+
+    #[test]
+    fn set_task_language_refreshes_letterless_measurement() {
+        // 纯数字没有字母信号：计量完全靠任务语言兜底，切语言必须真刷新缓存。
+        let mut st = staged_with_language("2025 1500", "zh");
+        assert_eq!(st.measure_language(), "zh");
+        assert!(st.is_char_based());
+        assert_eq!(st.unit_count(), 2);
+        assert_matches_core(&st, "2025 1500", "zh");
+
+        st.set_task_language("en");
+        assert_eq!(st.measure_language(), "en", "zh 切 en 后必须按词计");
+        assert!(!st.is_char_based());
+        assert_eq!(st.unit_count(), 2);
+        assert_eq!(st.line_metrics().as_slice(), [(9, 2)]);
+        assert_matches_core(&st, "2025 1500", "en");
+
+        st.set_task_language("zh");
+        assert_eq!(st.measure_language(), "zh");
+        assert!(st.is_char_based());
+        assert_matches_core(&st, "2025 1500", "zh");
+
+        // 同值再设不改变任何缓存。
+        let before = (st.unit_count(), st.measure_language().to_owned());
+        st.set_task_language("zh");
+        assert_eq!((st.unit_count(), st.measure_language().to_owned()), before);
+    }
+
+    #[test]
+    fn set_task_language_distinguishes_pure_kanji_zh_from_ja() {
+        let text = "纯汉字文本内容";
+        let mut st = staged_with_language(text, "zh");
+        assert_eq!(st.measure_language(), "zh");
+        assert!(st.is_char_based());
+        assert_matches_core(&st, text, "zh");
+
+        st.set_task_language("ja");
+        assert_eq!(st.measure_language(), "ja", "纯汉字靠任务语言分中/日");
+        assert!(st.is_char_based());
+        assert_matches_core(&st, text, "ja");
+    }
+
+    #[test]
+    fn set_task_language_switches_latin_budget_en_to_fr() {
+        let text = "hello there my friend how are you doing";
+        let mut st = staged_with_language(text, "en");
+        assert_eq!(st.measure_language(), "en");
+        assert_eq!(
+            oneasr_core::sentence_boundary::subtitle_line_budget("standard", st.measure_language())
+                .limit,
+            16,
+            "英文标准档 16 词"
+        );
+        assert_matches_core(&st, text, "en");
+
+        st.set_task_language("fr");
+        assert_eq!(st.measure_language(), "fr");
+        assert!(!st.is_char_based());
+        assert_eq!(
+            oneasr_core::sentence_boundary::subtitle_line_budget("standard", st.measure_language())
+                .limit,
+            14,
+            "切到法语后标准档应是 14 词，不是英文的 16"
+        );
+        assert_eq!(st.unit_count(), 8);
+        assert_matches_core(&st, text, "fr");
+    }
+
+    #[test]
+    fn set_text_after_language_switch_uses_the_new_language() {
+        let mut st = staged_with_language("2025 1500", "zh");
+        st.set_task_language("en");
+        st.set_text("2026 2000".to_string());
+        assert_eq!(st.measure_language(), "en");
+        assert!(!st.is_char_based());
+        assert_matches_core(&st, "2026 2000", "en");
     }
 
     #[test]

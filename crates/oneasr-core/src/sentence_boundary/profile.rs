@@ -109,6 +109,149 @@ fn language_key(lang: &str) -> String {
     trimmed[..end].to_ascii_lowercase()
 }
 
+/// 整份文稿定一次的计量方式：主导文字系统决定，任务语言只兜底。
+/// `language` 是喂给 profile / 预算 / 断句的语言键（`zh`/`ja`/`ko`/`th`/`en`/`fr`…/`default`），
+/// `char_based` 与对应 profile 的 `is_char_based` 一致。显示、预算、智能断句、语速共用这一份。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextMeasure {
+    pub language: String,
+    pub char_based: bool,
+}
+
+impl TextMeasure {
+    pub fn new(language: impl Into<String>, char_based: bool) -> Self {
+        Self {
+            language: language.into(),
+            char_based,
+        }
+    }
+
+    pub fn spaced(&self) -> bool {
+        !self.char_based
+    }
+}
+
+fn is_han_char(cp: u32) -> bool {
+    matches!(cp, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2FA1F)
+}
+
+fn is_kana_char(cp: u32) -> bool {
+    matches!(cp, 0x3040..=0x30FF | 0xFF66..=0xFF9D)
+}
+
+fn is_hangul_char(cp: u32) -> bool {
+    matches!(cp, 0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x3130..=0x318F)
+}
+
+fn is_thai_char(cp: u32) -> bool {
+    matches!(cp, 0x0E00..=0x0E7F) && !matches!(cp, 0x0E50..=0x0E59)
+}
+
+fn is_arabic_char(cp: u32) -> bool {
+    matches!(cp, 0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF)
+}
+
+fn is_latin_char(cp: u32) -> bool {
+    matches!(
+        cp,
+        0x0041..=0x005A
+            | 0x0061..=0x007A
+            | 0x00AA
+            | 0x00BA
+            | 0x00C0..=0x00FF
+            | 0x0100..=0x024F
+            | 0x1E00..=0x1EFF
+            | 0x2C60..=0x2C7F
+            | 0xA720..=0xA7FF
+            | 0xAB30..=0xAB6F
+            | 0xFF21..=0xFF3A
+            | 0xFF41..=0xFF5A
+    )
+}
+
+/// 按整份文稿的主导文字系统定计量，任务语言只在没有字母信号（纯数字/标点/空白）
+/// 或拉丁语种本身无法靠脚本区分时兜底。正文与任务语言相反时以正文为准。
+///
+/// 计数只数字母（数字不参与主导判断，免得 `2025年…` 被数字带偏）；「主导」沿用
+/// 旧 `text_stats` 的四倍门槛：某脚本的字母数 ≥ 空格分词语言字母数的四分之一
+/// 且不被汉字压过。俄/阿/希伯来等非拉丁空格语言一律按词，不再因 ASCII 字母少
+/// 被误判成中文按字。仅汉字的日文（无假名）靠任务语言 `ja` 兜底区分，自动模式
+/// 下按中文处理（两者预算上限相同，只差断句连接词）。
+pub fn measure_text(text: &str, task_language: &str) -> TextMeasure {
+    let (mut han, mut kana, mut hangul, mut thai, mut latin, mut arabic, mut other_letters) =
+        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    for ch in text.chars() {
+        let cp = ch as u32;
+        if is_kana_char(cp) {
+            kana += 1;
+        } else if is_hangul_char(cp) {
+            hangul += 1;
+        } else if is_thai_char(cp) {
+            thai += 1;
+        } else if is_han_char(cp) {
+            han += 1;
+        } else if ch.is_alphabetic() {
+            if is_latin_char(cp) {
+                latin += 1;
+            } else if is_arabic_char(cp) {
+                arabic += 1;
+            } else {
+                other_letters += 1;
+            }
+        }
+    }
+    let spaced_letters = latin + arabic + other_letters;
+    let task_key = language_key(task_language);
+    let task_profile = profile_for_lang(task_language);
+
+    if kana > 0 && kana * 4 >= han && kana * 4 >= spaced_letters && kana >= hangul && kana >= thai {
+        return TextMeasure::new("ja", true);
+    }
+    if hangul > 0
+        && hangul * 4 >= han
+        && hangul * 4 >= spaced_letters
+        && hangul > kana
+        && hangul >= thai
+    {
+        return TextMeasure::new("ko", true);
+    }
+    if thai > 0 && thai * 4 >= han && thai * 4 >= spaced_letters {
+        return TextMeasure::new("th", true);
+    }
+    if han > 0 && han * 4 >= spaced_letters {
+        // 纯汉字分不出中/日：任务语言是日语才按日文走，其余（中文/粤语/自动）按中文。
+        return TextMeasure::new(if task_key == "ja" { "ja" } else { "zh" }, true);
+    }
+    if spaced_letters > 0 {
+        // 空格分词语言按词，但计量语言键必须由正文脚本决定、任务语言只在
+        // 拉丁语种内部区分：拉丁正文 + 专用拉丁 profile 用任务语言，拉丁正文
+        // + 拉丁脚本的 DefaultProfile 语言保持 default（其连接词/功能词表
+        // 是为这些语言准备的，不能改写成 en），其余一律 en；阿拉伯脚本正文
+        // 用 ar（波斯语 fa 用 default），西里尔/希伯来等其余脚本用 default。
+        // 反过来也一样：拉丁正文不能因任务语言是 ar/ru 就套用其 profile。
+        if latin >= arabic && latin >= other_letters {
+            let language = match task_key.as_str() {
+                "en" | "fr" | "de" | "es" | "pt" | "it" => task_key.as_str(),
+                "nl" | "pl" | "cs" | "sv" | "da" | "fi" | "hu" | "ro" | "hr" | "et" | "lv"
+                | "lt" | "mt" | "sk" | "sl" | "id" | "vi" | "tr" | "ms" | "fil" => "default",
+                _ => "en",
+            };
+            return TextMeasure::new(language, false);
+        }
+        if arabic >= other_letters {
+            return TextMeasure::new(if task_key == "fa" { "default" } else { "ar" }, false);
+        }
+        return TextMeasure::new("default", false);
+    }
+    // 没有任何字母信号（空、纯数字、纯标点）：整份没有主导文字系统，用任务语言兜底。
+    let language = if task_key.is_empty() || task_key == "auto" {
+        "en".to_owned()
+    } else {
+        task_key
+    };
+    TextMeasure::new(language, task_profile.is_char_based())
+}
+
 const U35_SPACED_CONNECTORS: &[&str] = &[
     "y",
     "o",
@@ -1125,6 +1268,93 @@ mod tests {
         assert_eq!(count_char_units("GDP"), 1);
         assert_eq!(count_char_units("你好"), 2);
         assert_eq!(count_char_units("GDP增长率"), 4);
+    }
+
+    #[test]
+    fn spaced_measure_follows_script_not_task_language() {
+        let latin = "hello world this is english text";
+        // 拉丁正文 + 专用拉丁任务语言：保留任务语言（同脚本分不出语种）。
+        for lang in ["en", "fr", "de", "es", "pt", "it"] {
+            assert_eq!(measure_text(latin, lang).language, lang, "{lang}");
+        }
+        // 拉丁正文 + 非拉丁/自动任务语言：回落 en，不套 ar/ru 等的预算与连接词。
+        for lang in ["auto", "zh", "ja", "ko", "th", "ar", "ru", "", "fa"] {
+            let m = measure_text(latin, lang);
+            assert_eq!(m.language, "en", "{lang:?} + 拉丁正文");
+            assert!(!m.char_based);
+        }
+        // 拉丁正文 + 拉丁脚本 DefaultProfile 语言：保持 default，不改写成 en。
+        for lang in [
+            "nl", "pl", "cs", "sv", "da", "fi", "hu", "ro", "hr", "et", "lv", "lt", "mt", "sk",
+            "sl", "id", "vi", "tr", "ms", "fil",
+        ] {
+            assert_eq!(measure_text(latin, lang).language, "default", "{lang}");
+        }
+        assert_eq!(measure_text(latin, "vi-VN").language, "default");
+        assert_eq!(measure_text(latin, "nl_NL").language, "default");
+
+        // 西里尔/希腊/希伯来正文：与任务语言无关，一律 default（不套 fr/de 的 14 词上限）。
+        for text in [
+            "Привет мир это русский текст",
+            "Γεια σου κόσμε αυτό είναι ελληνικό κείμενο",
+            "שלום עולם זה טקסט בעברית",
+        ] {
+            for lang in ["fr", "de", "en", "ru", "auto", "zh"] {
+                let m = measure_text(text, lang);
+                assert_eq!(m.language, "default", "{lang} + {text:?}");
+                assert!(!m.char_based);
+            }
+        }
+    }
+
+    #[test]
+    fn arabic_measure_uses_arabic_profile_except_persian() {
+        let arabic = "مرحبا بالعالم هذا نص عربي اليوم";
+        for lang in ["ar", "auto", "zh", "fr", "de", "en", ""] {
+            let m = measure_text(arabic, lang);
+            assert_eq!(m.language, "ar", "{lang:?} + 阿拉伯文正文");
+            assert!(!m.char_based);
+        }
+        // 波斯语同为阿拉伯脚本但走 default profile（连接词/功能词不同）。
+        assert_eq!(measure_text(arabic, "fa").language, "default");
+        assert_eq!(measure_text(arabic, "fa-IR").language, "default");
+    }
+
+    #[test]
+    fn measure_language_profile_agrees_on_char_based() {
+        let texts = [
+            "hello world this is english",
+            "bonjour tout le monde amis",
+            "مرحبا بالعالم هذا نص عربي",
+            "Привет мир это русский текст",
+            "Γεια σου κόσμε αυτό είναι ελληνικό",
+            "שלום עולם זה טקסט בעברית",
+            "我们聊聊字幕这件事",
+            "日本語の字幕を分割します",
+            "이것은 한국어 자막 텍스트입니다",
+            "นี่คือข้อความภาษาไทย",
+            "2025 1500",
+            "",
+            "纯汉字文本",
+        ];
+        let langs = [
+            "en", "fr", "de", "es", "pt", "it", "ar", "fa", "ru", "zh", "ja", "ko", "th", "vi",
+            "nl", "auto", "", "yue",
+        ];
+        for text in texts {
+            for lang in langs {
+                let m = measure_text(text, lang);
+                assert_eq!(
+                    profile_for_lang(&m.language).is_char_based(),
+                    m.char_based,
+                    "text={text:?} lang={lang:?} -> {:?}",
+                    m.language
+                );
+                if m.char_based {
+                    assert!(!m.spaced(), "{text:?} {lang:?}");
+                }
+            }
+        }
     }
 
     #[test]

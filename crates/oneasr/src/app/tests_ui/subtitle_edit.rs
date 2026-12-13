@@ -1538,3 +1538,224 @@ fn subtitle_save_shortcut_with_style_dirty_srt_routes_to_save_as_ass(cx: &mut Te
     assert!(res.is_err(), "退出路径样式存不下时不应放行: {res:?}");
     assert_eq!(std::fs::read_to_string(&srt).expect("srt"), original);
 }
+
+fn subtitle_element_label(
+    cx: &mut TestAppContext,
+    handle: gpui_kit::AnyWindowHandle,
+    id: &str,
+) -> Option<String> {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(gpui_kit::ElementId::Name(id.to_owned().into()))
+            .and_then(|snapshot| snapshot.label().map(str::to_owned))
+    })
+    .expect("render subtitle editor")
+}
+
+#[gpui_kit::test]
+fn subtitle_editor_english_srt_shows_word_header_per_cue_words_and_total(cx: &mut TestAppContext) {
+    use crate::i18n::{L, t};
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "english-units.srt",
+        "\
+1
+00:00:00,000 --> 00:00:02,000
+Everybody has problems, even you.
+
+2
+00:00:02,000 --> 00:00:04,000
+But you have nice ocean and don't feel now.
+
+3
+00:00:04,000 --> 00:00:06,000
+But you will feel it in the future.
+God bless.
+",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    let lang = oneasr_core::i18n::ui_lang();
+
+    assert_eq!(
+        subtitle_element_label(cx, handle, "subtitle-col-units").as_deref(),
+        Some(t(L::TR_COL_WORDS)),
+        "英文字幕右列表头应显示词数/Words"
+    );
+    for (ix, want) in [(0, "5"), (1, "9"), (2, "10")] {
+        let cell = format!("cue-units-{ix}");
+        assert_eq!(
+            subtitle_element_label(cx, handle, &cell).as_deref(),
+            Some(want),
+            "第 {} 条应按词计为 {want}",
+            ix + 1
+        );
+    }
+    let want_summary = crate::i18n::se_cue_summary_in(lang, 3, 24, false);
+    let meta = subtitle_element_label(cx, handle, "subtitle-doc-meta").expect("toolbar doc meta");
+    assert!(
+        meta.contains(&want_summary),
+        "工具栏摘要应含 {want_summary:?}，实际 {meta:?}"
+    );
+    let col_w = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            f32::from(window.find("subtitle-col-units").bounds().size.width)
+        })
+        .expect("measure unit col");
+    assert!(
+        col_w >= 44.0,
+        "计数列宽应足以容纳英文 Words/Chars 表头（实际 {col_w}px）"
+    );
+}
+
+#[gpui_kit::test]
+fn subtitle_editor_chinese_srt_shows_char_header_and_units(cx: &mut TestAppContext) {
+    use crate::i18n::{L, t};
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "chinese-units.srt",
+        "\
+1
+00:00:00,000 --> 00:00:02,000
+你好世界，这是一个测试。
+
+2
+00:00:02,000 --> 00:00:04,000
+第二行继续补充测试内容呀。
+",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    let lang = oneasr_core::i18n::ui_lang();
+
+    assert_eq!(
+        subtitle_element_label(cx, handle, "subtitle-col-units").as_deref(),
+        Some(t(L::TR_COL_CHARS)),
+        "中文字幕右列表头应显示字数/Chars"
+    );
+    assert_eq!(
+        subtitle_element_label(cx, handle, "cue-units-0").as_deref(),
+        Some("10"),
+        "中文条目标点不计，与文稿匹配页同口径"
+    );
+    assert_eq!(
+        subtitle_element_label(cx, handle, "cue-units-1").as_deref(),
+        Some("12")
+    );
+    let want_summary = crate::i18n::se_cue_summary_in(lang, 2, 22, true);
+    let meta = subtitle_element_label(cx, handle, "subtitle-doc-meta").expect("toolbar doc meta");
+    assert!(
+        meta.contains(&want_summary),
+        "工具栏摘要应含 {want_summary:?}，实际 {meta:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn subtitle_editor_edit_and_undo_flip_unit_display_between_chars_and_words(
+    cx: &mut TestAppContext,
+) {
+    use crate::i18n::{L, t};
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "flip-units.srt",
+        "1\n00:00:00,000 --> 00:00:02,000\n你好世界\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    let lang = oneasr_core::i18n::ui_lang();
+
+    assert_eq!(
+        subtitle_element_label(cx, handle, "subtitle-col-units").as_deref(),
+        Some(t(L::TR_COL_CHARS))
+    );
+    assert_eq!(
+        subtitle_element_label(cx, handle, "cue-units-0").as_deref(),
+        Some("4")
+    );
+
+    // 进编辑态改写为英文并回车提交：表头翻成词数，条目计数与工具栏汇总同步按词计。
+    cx.update_window(handle, |_, window, cx| window.click("cue-0", cx))
+        .expect("enter edit");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        let edit = app.read(cx).subtitle_edit.clone().expect("editing");
+        edit.3.update(cx, |input, cx| {
+            input.set_value("Hello world today.", window, cx)
+        });
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .expect("commit english text");
+    cx.run_until_parked();
+
+    assert_eq!(
+        subtitle_element_label(cx, handle, "subtitle-col-units").as_deref(),
+        Some(t(L::TR_COL_WORDS)),
+        "改为英文后表头应切换为词数/Words"
+    );
+    assert_eq!(
+        subtitle_element_label(cx, handle, "cue-units-0").as_deref(),
+        Some("3")
+    );
+    let en_summary = crate::i18n::se_cue_summary_in(lang, 1, 3, false);
+    assert!(
+        subtitle_element_label(cx, handle, "subtitle-doc-meta")
+            .expect("meta")
+            .contains(&en_summary),
+        "改写为英文后工具栏应按词汇总"
+    );
+
+    // 撤销后恢复中文：表头切回字数，条目计数与工具栏汇总还原。
+    cx.update_window(handle, |_, window, cx| window.click("se-undo", cx))
+        .expect("undo edit");
+    cx.run_until_parked();
+
+    assert_eq!(
+        subtitle_element_label(cx, handle, "subtitle-col-units").as_deref(),
+        Some(t(L::TR_COL_CHARS)),
+        "撤销回中文后表头应切回字数/Chars"
+    );
+    assert_eq!(
+        subtitle_element_label(cx, handle, "cue-units-0").as_deref(),
+        Some("4")
+    );
+    let zh_summary = crate::i18n::se_cue_summary_in(lang, 1, 4, true);
+    assert!(
+        subtitle_element_label(cx, handle, "subtitle-doc-meta")
+            .expect("meta")
+            .contains(&zh_summary),
+        "撤销回中文后工具栏应按字汇总"
+    );
+}

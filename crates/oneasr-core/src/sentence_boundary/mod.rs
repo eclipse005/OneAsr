@@ -37,7 +37,8 @@ pub use types::{
 
 pub(crate) use util::{join_words, spacing_pieces};
 
-pub use line_break::break_long_lines;
+pub use line_break::{break_long_lines, count_line_units, count_text_units};
+pub use profile::{TextMeasure, measure_text};
 pub(crate) use util::is_no_space_script;
 
 /// VAD 精修的词间大停顿阈值（秒）：超过它就必须断句、不许合并回去。
