@@ -317,8 +317,27 @@ pub fn wav_duration_sec(path: &Path) -> Option<f64> {
 }
 
 pub fn probe_duration_sec(input: &Path) -> Option<f64> {
+    probe_video_info(input).duration_sec
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct VideoProbeInfo {
+    pub duration_sec: Option<f64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub fps: Option<f64>,
+}
+
+pub fn probe_video_info(input: &Path) -> VideoProbeInfo {
+    probe_info(input).unwrap_or_default()
+}
+
+fn probe_info(input: &Path) -> Option<VideoProbeInfo> {
     if let Some(d) = wav_duration_sec(input) {
-        return Some(d);
+        return Some(VideoProbeInfo {
+            duration_sec: Some(d),
+            ..Default::default()
+        });
     }
     let ffmpeg = resolve_ffmpeg().ok()?;
     let mut cmd = ffmpeg_command(&ffmpeg);
@@ -333,7 +352,72 @@ pub fn probe_duration_sec(input: &Path) -> Option<f64> {
     .arg(input);
 
     let (_success, stderr) = run_capture_stderr(&mut cmd, PROBE_TIMEOUT)?;
-    parse_duration_from_ffmpeg_stderr(&stderr)
+    Some(parse_video_info_from_ffmpeg_stderr(&stderr))
+}
+
+fn parse_video_info_from_ffmpeg_stderr(stderr: &str) -> VideoProbeInfo {
+    let mut info = VideoProbeInfo {
+        duration_sec: parse_duration_from_ffmpeg_stderr(stderr),
+        ..Default::default()
+    };
+    let mut lines = stderr.lines().map(str::trim);
+    let Some(video) = lines
+        .by_ref()
+        .filter(|line| line.starts_with("Stream "))
+        .find_map(|line| line.split_once("Video:").map(|(_, video)| video))
+    else {
+        return info;
+    };
+    // 尺寸是独立字段，跳过编码标签中的 0x... 和色彩空间括号。
+    let fields = video.split(',').map(str::trim);
+    if let Some((w, h)) = fields
+        .clone()
+        .flat_map(str::split_whitespace)
+        .find_map(|field| {
+            let (w, h) = field.split_once('x')?;
+            Some((
+                w.parse::<u32>().ok().filter(|v| *v > 0)?,
+                h.parse::<u32>().ok().filter(|v| *v > 0)?,
+            ))
+        })
+    {
+        info.width = Some(w);
+        info.height = Some(h);
+    }
+    let rate = |unit: &str| {
+        fields.clone().find_map(|field| {
+            field
+                .strip_suffix(unit)?
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && *n > 0.)
+        })
+    };
+    info.fps = rate(" fps").or_else(|| rate(" tbr"));
+    // ffmpeg 默认自动旋转。只读取该流的附属元数据，遇到下一流即停止。
+    let rotated = lines
+        .take_while(|line| !line.starts_with("Stream "))
+        .any(|line| {
+            let Some((key, value)) = line.split_once(':') else {
+                return false;
+            };
+            let angle = match key.trim() {
+                "rotate" => Some(value.trim()),
+                "displaymatrix" => value
+                    .trim()
+                    .strip_prefix("rotation of ")
+                    .and_then(|s| s.strip_suffix(" degrees")),
+                _ => None,
+            };
+            angle
+                .and_then(|s| s.parse::<f64>().ok())
+                .is_some_and(|a| a.abs() % 180.0 == 90.0)
+        });
+    if rotated {
+        std::mem::swap(&mut info.width, &mut info.height);
+    }
+    info
 }
 
 fn parse_duration_from_ffmpeg_stderr(stderr: &str) -> Option<f64> {
@@ -880,6 +964,64 @@ mod tests {
         assert!(ensure_executable(&fake));
         assert_eq!(find_ffmpeg_in_path(dir.as_os_str()), Some(fake));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn video_probe_formats() {
+        let info = parse_video_info_from_ffmpeg_stderr(
+            "Duration: 00:01:30.05, start: 0\n Stream #0:0: Video: h264 (avc1 / 0x31637661), yuv420p(tv, bt709), 1920x1080 [SAR 1:1], 24 fps, 25 tbr",
+        );
+        assert_eq!(
+            info,
+            VideoProbeInfo {
+                duration_sec: Some(90.05),
+                width: Some(1920),
+                height: Some(1080),
+                fps: Some(24.)
+            }
+        );
+        let info = parse_video_info_from_ffmpeg_stderr(
+            "Stream #0:0: Video: hevc, 3840x2160, 29.97 fps\nStream #0:1: Video: h264, 10x20\nrotate : 90",
+        );
+        assert_eq!(
+            (info.width, info.height, info.fps),
+            (Some(3840), Some(2160), Some(29.97))
+        );
+        assert_eq!(
+            parse_video_info_from_ffmpeg_stderr("Duration: 00:00:10.0\nStream #0:0: Audio: aac"),
+            VideoProbeInfo {
+                duration_sec: Some(10.),
+                ..Default::default()
+            }
+        );
+        for s in [
+            "",
+            "异常",
+            "Stream #0:0: Video: 0x123, 0x456, NaN fps, -1 tbr",
+        ] {
+            assert_eq!(
+                parse_video_info_from_ffmpeg_stderr(s),
+                VideoProbeInfo::default()
+            );
+        }
+    }
+
+    #[test]
+    fn video_probe_rotation() {
+        for meta in [
+            "displaymatrix: rotation of -90.00 degrees",
+            "displaymatrix: rotation of 90.00 degrees",
+            "rotate : 90",
+            "rotate : 270",
+        ] {
+            let info = parse_video_info_from_ffmpeg_stderr(&format!(
+                "Stream #0:0: Video: h264, 1920x1080, 0 fps, 30 tbr\n  {meta}"
+            ));
+            assert_eq!(
+                (info.width, info.height, info.fps),
+                (Some(1080), Some(1920), Some(30.))
+            );
+        }
     }
 
     #[test]

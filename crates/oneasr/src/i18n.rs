@@ -252,6 +252,9 @@ pub mod L {
     pub const SE_DELETE_CUE: Str = Str::new("删除条目", "Delete cue");
     pub const SE_ALIGN_START: Str = Str::new("起点对齐播放头 [", "Align start to playhead [");
     pub const SE_ALIGN_END: Str = Str::new("终点对齐播放头 ]", "Align end to playhead ]");
+    pub const SE_PLAYBACK_SPEED: Str = Str::new("播放倍速", "Playback speed");
+    pub const SE_MUTE: Str = Str::new("静音", "Mute");
+    pub const SE_UNMUTE: Str = Str::new("取消静音", "Unmute");
     pub const SE_LOOP_CUE: Str = Str::new("单条循环试听 (L)", "Loop selected cue (L)");
     pub const SE_SPLIT_CUE: Str = Str::new("拆分条目", "Split cue");
     pub const SE_MERGE_CUE: Str = Str::new("合并下一条", "Merge with next");

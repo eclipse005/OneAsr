@@ -6183,6 +6183,7 @@ version = "2.1.3"
 dependencies = [
  "gpui-fps",
  "gpui-kit",
+ "image",
  "objc2-app-kit 0.3.2",
  "oneasr-core",
  "png",

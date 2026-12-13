@@ -93,7 +93,7 @@ fn is_runnable_file(path: &Path) -> bool {
     }
 }
 
-fn ffmpeg_command(ffmpeg: &Path) -> Command {
+pub(crate) fn ffmpeg_command(ffmpeg: &Path) -> Command {
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cmd = Command::new(ffmpeg);
     #[cfg(windows)]

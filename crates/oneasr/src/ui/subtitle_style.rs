@@ -310,6 +310,11 @@ pub(super) fn preview(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElemen
         t(L::SE_PLAY)
     };
     let loop_tip = t(L::SE_LOOP_CUE);
+    let speed = state.audio.speed();
+    let speed_label = crate::app::subtitle_audio::format_playback_speed(speed);
+    let speed_aria = format!("{} {speed_label}", t(L::SE_PLAYBACK_SPEED));
+    let muted = state.audio.muted();
+    let mute_tip = t(if muted { L::SE_UNMUTE } else { L::SE_MUTE });
     let transport = div()
         .flex()
         .items_center()
@@ -370,6 +375,49 @@ pub(super) fn preview(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElemen
                 .toggled(state.timeline.loop_cue)
                 .selected(state.timeline.loop_cue)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_loop_cue(cx))),
+        )
+        .child(
+            btn::ghost("se-speed-toggle")
+                .small()
+                .w(px(48.))
+                .font_features(crate::design::tabular())
+                .label(speed_label)
+                .accessibility_label(speed_aria)
+                .tooltip(t(L::SE_PLAYBACK_SPEED))
+                .disabled(duration_ms == 0)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cycle_playback_speed(cx))),
+        )
+        .child(
+            div()
+                .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
+                    if duration_ms > 0 {
+                        let dy = f32::from(e.delta.pixel_delta(px(24.)).y);
+                        this.set_playback_volume(
+                            this.subtitle_style.audio.volume() + dy / 480.,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(
+                    btn::ghost("se-mute-toggle")
+                        .small()
+                        .icon(if muted {
+                            IconName::VolumeX
+                        } else {
+                            IconName::Volume2
+                        })
+                        .accessibility_label(mute_tip)
+                        .tooltip(mute_tip)
+                        .disabled(duration_ms == 0)
+                        .toggled(muted)
+                        .selected(muted)
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.toggle_playback_mute(cx)
+                            }),
+                        ),
+                ),
         )
         .child(
             div()

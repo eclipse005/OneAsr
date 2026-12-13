@@ -1782,6 +1782,8 @@ fn timeline_pan_and_follow_toggle_cull_offscreen_cues(cx: &mut TestAppContext) {
             // 无媒体时把时长钉到 3s，便于精确控制可见窗口。
             app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
                 path: dir.join("clip.mp4"),
+                dimensions: None,
+                fps: None,
                 duration_sec: Some(3.),
             });
         });
@@ -1865,6 +1867,8 @@ fn wheel_zoom_is_anchored_and_does_not_move_playhead(cx: &mut TestAppContext) {
             app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
             app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
                 path: dir.join("clip.mp4"),
+                dimensions: None,
+                fps: None,
                 duration_sec: Some(12.),
             });
             app.subtitle_style.position_ms = 4_000;
@@ -1949,6 +1953,8 @@ fn pan_bar_drag_and_track_click_pan_linearly_without_scrubbing_playhead(cx: &mut
             app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
             app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
                 path: dir.join("clip.mp4"),
+                dimensions: None,
+                fps: None,
                 duration_sec: Some(100.),
             });
             app.subtitle_style.position_ms = 5_000;
@@ -2088,6 +2094,8 @@ fn subtitle_waveform_renders_at_multiple_zoom_levels(cx: &mut TestAppContext) {
             app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
             app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
                 path: dir.join("clip.mp4"),
+                dimensions: None,
+                fps: None,
                 duration_sec: Some(12.),
             });
         });
@@ -2173,6 +2181,8 @@ fn drag_scene(
             app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
             app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
                 path: dir.join("clip.mp4"),
+                dimensions: None,
+                fps: None,
                 duration_sec: Some(12.),
             });
             app.subtitle_style.position_ms = 0;
@@ -2463,6 +2473,67 @@ fn precise_playhead_shortcuts(cx: &mut TestAppContext) {
     })
     .unwrap();
     assert_eq!(cue_times(&app, cx), original);
+}
+
+#[gpui_kit::test]
+fn playback_controls_cycle_and_reset(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let (app, handle) = drag_scene(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // 固定宽度 + 无障碍名带当前倍速：既核验渲染标签更新，又守住切换不抖动布局。
+        let normal_width = window.find("se-speed-toggle").bounds().size.width;
+        for (speed, label) in [
+            (1.25, "1.25x"),
+            (1.5, "1.5x"),
+            (2., "2x"),
+            (0.5, "0.5x"),
+            (0.75, "0.75x"),
+            (1., "1x"),
+            (1.25, "1.25x"),
+        ] {
+            window.click("se-speed-toggle", cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).subtitle_style.audio.speed(), speed);
+            assert_eq!(
+                crate::app::subtitle_audio::format_playback_speed(
+                    app.read(cx).subtitle_style.audio.speed()
+                ),
+                label
+            );
+            let node = window.find("se-speed-toggle");
+            assert!(
+                node.label().is_some_and(|text| text.contains(label)),
+                "倍速按钮标签应包含 {label}，实际 {:?}",
+                node.label()
+            );
+            assert_eq!(
+                node.bounds().size.width,
+                normal_width,
+                "切换倍速不应抖动播控栏宽度：{label}"
+            );
+        }
+        window.scroll(
+            "se-mute-toggle",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-192.))),
+            cx,
+        );
+        assert_eq!(app.read(cx).subtitle_style.audio.volume(), 0.6);
+        for muted in [true, false, true] {
+            window.click("se-mute-toggle", cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).subtitle_style.audio.muted(), muted);
+        }
+        app.update(cx, |app, cx| {
+            app.reset_preview(None, cx);
+        });
+        let audio = &app.read(cx).subtitle_style.audio;
+        assert_eq!(
+            (audio.speed(), audio.volume(), audio.muted()),
+            (1.25, 0.6, true)
+        );
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

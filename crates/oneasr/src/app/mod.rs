@@ -21,8 +21,9 @@ pub mod session;
 mod settings;
 mod setup;
 mod stats;
-mod subtitle_audio;
+pub(crate) mod subtitle_audio;
 pub(crate) mod subtitle_edit;
+mod subtitle_player;
 pub(crate) mod subtitle_style;
 pub(crate) mod subtitle_timeline;
 pub(crate) mod subtitle_waveform;
@@ -219,7 +220,7 @@ pub enum Msg {
 
     StyleVideoReady {
         path: PathBuf,
-        duration: Option<f64>,
+        info: oneasr_core::media::VideoProbeInfo,
         ffmpeg: Option<PathBuf>,
         caps: Option<oneasr_core::subtitle::burn::BurnCaps>,
     },
@@ -1199,7 +1200,7 @@ impl OneAsrApp {
             }
             Msg::StyleVideoReady {
                 path,
-                duration,
+                info,
                 ffmpeg,
                 caps,
             } => {
@@ -1209,7 +1210,7 @@ impl OneAsrApp {
                     .as_ref()
                     .is_some_and(|v| v.path == path)
                 {
-                    self.style_video_ready(duration, ffmpeg, caps, cx);
+                    self.style_video_ready(info, ffmpeg, caps, cx);
                 }
             }
             Msg::StyleBurnDone { output, result } => {

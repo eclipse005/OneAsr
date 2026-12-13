@@ -128,6 +128,8 @@ fn burn_pick_commits_pending_edit_and_invalid_edit_blocks_it(cx: &mut TestAppCon
             app.load_subtitle(SubtitleOpenRequest::External(srt.clone()), cx);
             app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
                 path: video.clone(),
+                dimensions: None,
+                fps: None,
                 duration_sec: Some(5.0),
             });
         });

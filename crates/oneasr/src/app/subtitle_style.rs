@@ -86,6 +86,8 @@ pub(crate) enum CapsState {
 pub(crate) struct LinkedVideo {
     pub(crate) path: PathBuf,
     pub(crate) duration_sec: Option<f64>,
+    pub(crate) dimensions: Option<(u32, u32)>,
+    pub(crate) fps: Option<f64>,
 }
 
 pub(crate) struct BurnRun {
@@ -724,6 +726,8 @@ impl OneAsrApp {
         self.subtitle_style.video = Some(LinkedVideo {
             path: path.clone(),
             duration_sec: None,
+            dimensions: None,
+            fps: None,
         });
         // 时长与 ffmpeg 能力都在后台探，回主线程一次性落状态。
         let need_caps = !matches!(self.subtitle_style.caps, CapsState::Ready(_))
@@ -736,7 +740,7 @@ impl OneAsrApp {
         let probe_path = path.clone();
         cx.background_executor()
             .spawn(async move {
-                let duration = oneasr_core::media::probe_duration_sec(&probe_path);
+                let info = oneasr_core::media::probe_video_info(&probe_path);
                 let (ffmpeg, caps) = if need_caps {
                     // 随包完整版 + PATH 全部候选按能力择优：精简音频版排在
                     // 前面也遮不住后面的完整版；无 libass 但有帧能力的会被
@@ -750,7 +754,7 @@ impl OneAsrApp {
                 };
                 let _ = tx.send(Msg::StyleVideoReady {
                     path: probe_path,
-                    duration,
+                    info,
                     ffmpeg,
                     caps,
                 });
@@ -762,13 +766,15 @@ impl OneAsrApp {
 
     pub(crate) fn style_video_ready(
         &mut self,
-        duration: Option<f64>,
+        info: oneasr_core::media::VideoProbeInfo,
         ffmpeg: Option<PathBuf>,
         caps: Option<BurnCaps>,
         cx: &mut Context<Self>,
     ) {
         if let Some(video) = self.subtitle_style.video.as_mut() {
-            video.duration_sec = duration;
+            video.duration_sec = info.duration_sec;
+            video.dimensions = info.width.zip(info.height);
+            video.fps = info.fps;
         }
         if let Some(found) = ffmpeg {
             self.subtitle_style.ffmpeg_path = Some(found);
@@ -939,6 +945,28 @@ impl OneAsrApp {
         self.schedule_frame_now(cx);
     }
 
+    pub(crate) fn cycle_playback_speed(&mut self, cx: &mut Context<Self>) {
+        self.set_playback_speed(
+            super::subtitle_audio::next_playback_speed(self.subtitle_style.audio.speed()),
+            cx,
+        );
+    }
+
+    pub(crate) fn set_playback_speed(&mut self, speed: f32, cx: &mut Context<Self>) {
+        self.subtitle_style.audio.set_speed(speed);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_playback_mute(&mut self, cx: &mut Context<Self>) {
+        self.subtitle_style.audio.toggle_muted();
+        cx.notify();
+    }
+
+    pub(crate) fn set_playback_volume(&mut self, volume: f32, cx: &mut Context<Self>) {
+        self.subtitle_style.audio.set_volume(volume);
+        cx.notify();
+    }
+
     pub(crate) fn toggle_play(&mut self, cx: &mut Context<Self>) {
         if self.subtitle_style.playing {
             self.stop_preview();
@@ -969,7 +997,7 @@ impl OneAsrApp {
             let mut active = None;
             loop {
                 cx.background_executor().timer(PLAY_TICK).await;
-                let elapsed = last.elapsed().as_millis() as u64;
+                let elapsed = last.elapsed().as_secs_f64() * 1000.;
                 last = std::time::Instant::now();
                 let keep = app
                     .update(cx, |this, cx| {
@@ -992,7 +1020,11 @@ impl OneAsrApp {
                                         .duration_ms()
                                         .is_some_and(|len| *ms >= len && len < end)
                             })
-                            .unwrap_or_else(|| state.position_ms.saturating_add(elapsed))
+                            .unwrap_or_else(|| {
+                                state.position_ms.saturating_add(
+                                    (elapsed * f64::from(state.audio.speed())).round() as u64,
+                                )
+                            })
                             .min(end);
                         if this.wrap_preview_tick(now, end, cx) {
                             cx.notify();

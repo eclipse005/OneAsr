@@ -21,7 +21,62 @@ use std::time::Duration;
 use super::subtitle_waveform::{WaveformBuilder, WaveformPyramid};
 use rodio::cpal::traits::HostTrait;
 use rodio::stream::MixerDeviceSink;
-use rodio::{Decoder, DeviceSinkBuilder, Player};
+use rodio::{Decoder, DeviceSinkBuilder, Player, Source};
+
+pub(crate) const PLAYBACK_SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+
+pub(crate) fn next_playback_speed(current: f32) -> f32 {
+    PLAYBACK_SPEEDS
+        .into_iter()
+        .find(|s| *s > current)
+        .unwrap_or(PLAYBACK_SPEEDS[0])
+}
+
+pub(crate) fn format_playback_speed(speed: f32) -> String {
+    format!("{speed}x")
+}
+
+// rodio 的播放位置在变速之后计时。直接数单声道 WAV 的源采样，切速无需重新定位。
+struct MediaClockSource<S> {
+    inner: S,
+    sample_pos: Arc<AtomicU64>,
+}
+
+impl<S: Source> Iterator for MediaClockSource<S> {
+    type Item = rodio::Sample;
+    fn next(&mut self) -> Option<Self::Item> {
+        let sample = self.inner.next()?;
+        self.sample_pos.fetch_add(1, Ordering::Relaxed);
+        Some(sample)
+    }
+}
+
+impl<S: Source> Source for MediaClockSource<S> {
+    fn channels(&self) -> rodio::ChannelCount {
+        self.inner.channels()
+    }
+
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.inner.sample_rate()
+    }
+
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        self.inner.try_seek(pos)?;
+        self.sample_pos.store(
+            (pos.as_secs_f64() * SAMPLE_RATE as f64).round() as u64,
+            Ordering::Relaxed,
+        );
+        Ok(())
+    }
+}
 
 /// 解码目标规格：单声道 16 kHz，与转写用的目标规格一致，字幕回听足够清晰，
 /// 且临时文件体积只有原始立体声的一半以下。
@@ -82,6 +137,9 @@ enum Status {
 /// 界面线程与两个后台线程共享的状态快照，本身不含任何线程与设备句柄，
 /// 状态迁移写成纯方法，单测可以直接驱动它。
 struct Shared {
+    speed: f32,
+    volume: f32,
+    muted: bool,
     generation: u64,
     status: Status,
     duration_ms: Option<u64>,
@@ -98,8 +156,15 @@ struct Shared {
 }
 
 impl Shared {
+    fn effective_volume(&self) -> f32 {
+        if self.muted { 0. } else { self.volume }
+    }
+
     fn new() -> Self {
         Self {
+            speed: 1.,
+            volume: 1.,
+            muted: false,
             generation: 0,
             status: Status::Empty,
             duration_ms: None,
@@ -261,6 +326,8 @@ enum Cmd {
         path: PathBuf,
         duration_ms: u64,
     },
+    SetSpeed(f32),
+    SetVolume(f32),
     Play(u64),
     Pause,
     Seek(u64),
@@ -271,6 +338,9 @@ enum Cmd {
 
 /// 播放工作线程：独占输出设备与 `Player`（同 `sfx.rs` 的线程模型）。
 struct Worker {
+    speed: f32,
+    volume: f32,
+    sample_pos: Arc<AtomicU64>,
     cmd_rx: Receiver<Cmd>,
     shared: Arc<Mutex<Shared>>,
     stream_fault: Arc<AtomicBool>,
@@ -319,7 +389,7 @@ impl Worker {
             }
             Cmd::Pause => {
                 if let Some(player) = &self.player {
-                    let pos_ms = duration_to_ms(player.get_pos());
+                    let pos_ms = self.media_position_ms();
                     player.pause();
                     lock_shared(&self.shared).sync_position(self.source_gen, pos_ms);
                 }
@@ -330,21 +400,39 @@ impl Worker {
                     self.start_at(ms, playing);
                 }
             }
+            Cmd::SetSpeed(speed) => {
+                self.speed = speed;
+                if let Some(player) = &self.player {
+                    player.set_speed(speed);
+                }
+            }
+            Cmd::SetVolume(volume) => {
+                self.volume = volume;
+                if let Some(player) = &self.player {
+                    player.set_volume(volume);
+                }
+            }
             Cmd::Stop => self.teardown_source(),
             Cmd::Shutdown => {}
         }
     }
 
     /// 找准位置并按要求播放或暂停；设备打不开时如实标失败、不假装在播。
+    fn media_position_ms(&self) -> u64 {
+        duration_ms_of_samples(self.sample_pos.load(Ordering::Relaxed))
+    }
+
     fn start_at(&mut self, ms: u64, play: bool) {
         if !self.ensure_player() {
             return;
         }
         let target = clamp_position_ms(ms, Some(self.duration_ms));
+        // Speed::try_seek 会再乘上当前倍速。
+        let seek_pos = Duration::from_secs_f64(target as f64 / 1000. / self.speed as f64);
         let seek_failed = self
             .player
             .as_ref()
-            .is_some_and(|player| player.try_seek(Duration::from_millis(target)).is_err());
+            .is_some_and(|player| player.try_seek(seek_pos).is_err());
         if seek_failed {
             // 定位失败就整源重建再定位一次（临时 WAV 本应可定位，这只是兜底）。
             if let Some(old) = self.player.take() {
@@ -354,7 +442,7 @@ impl Worker {
                 return;
             }
             if let Some(player) = &self.player {
-                let _ = player.try_seek(Duration::from_millis(target));
+                let _ = player.try_seek(seek_pos);
             }
         }
         match &self.player {
@@ -410,7 +498,14 @@ impl Worker {
         let player = Player::connect_new(sink.mixer());
         // 先暂停再装源：装源后立刻定位/起播由 `start_at` 决定，避免漏出半秒音频。
         player.pause();
-        player.append(decoder);
+        player.set_speed(self.speed);
+        player.set_volume(self.volume);
+        // 每次重建都换计数器，防止旧源尾部的采样污染新时钟。
+        self.sample_pos = Arc::default();
+        player.append(MediaClockSource {
+            inner: decoder,
+            sample_pos: self.sample_pos.clone(),
+        });
         self.player = Some(player);
         true
     }
@@ -425,8 +520,8 @@ impl Worker {
     fn tick(&mut self) {
         if self.stream_fault.swap(false, Ordering::SeqCst) {
             // 设备流中断：保住当前位置与源文件，等下次播放命令再重开设备。
-            if let Some(player) = &self.player {
-                let pos_ms = duration_to_ms(player.get_pos());
+            if self.player.is_some() {
+                let pos_ms = self.media_position_ms();
                 lock_shared(&self.shared).sync_position(self.source_gen, pos_ms);
             }
             if let Some(player) = self.player.take() {
@@ -439,7 +534,7 @@ impl Worker {
         let Some(player) = &self.player else {
             return;
         };
-        let pos_ms = clamp_position_ms(duration_to_ms(player.get_pos()), Some(self.duration_ms));
+        let pos_ms = clamp_position_ms(self.media_position_ms(), Some(self.duration_ms));
         let mut shared = lock_shared(&self.shared);
         if shared.generation != self.source_gen || shared.status != Status::Ready {
             return;
@@ -461,10 +556,6 @@ impl Worker {
         }
         self.duration_ms = 0;
     }
-}
-
-fn duration_to_ms(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// 打开默认输出设备（同 `sfx.rs`）：固定小缓冲，流错误只标记、不在回调里重入。
@@ -712,6 +803,46 @@ pub(crate) struct SubtitleAudio {
 }
 
 impl SubtitleAudio {
+    pub(crate) fn speed(&self) -> f32 {
+        lock_shared(&self.shared).speed
+    }
+
+    pub(crate) fn set_speed(&mut self, speed: f32) {
+        if speed.is_nan() {
+            return;
+        }
+        let speed = speed.clamp(0.5, 2.);
+        lock_shared(&self.shared).speed = speed;
+        self.send_cmd(Cmd::SetSpeed(speed));
+    }
+
+    pub(crate) fn volume(&self) -> f32 {
+        lock_shared(&self.shared).volume
+    }
+
+    pub(crate) fn set_volume(&mut self, volume: f32) {
+        if volume.is_nan() {
+            return;
+        }
+        let mut state = lock_shared(&self.shared);
+        state.volume = volume.clamp(0., 1.);
+        self.send_cmd(Cmd::SetVolume(state.effective_volume()));
+    }
+
+    pub(crate) fn muted(&self) -> bool {
+        lock_shared(&self.shared).muted
+    }
+
+    pub(crate) fn set_muted(&mut self, muted: bool) {
+        let mut state = lock_shared(&self.shared);
+        state.muted = muted;
+        self.send_cmd(Cmd::SetVolume(state.effective_volume()));
+    }
+
+    pub(crate) fn toggle_muted(&mut self) {
+        self.set_muted(!self.muted());
+    }
+
     fn send_cmd(&self, cmd: Cmd) {
         if let Some(tx) = &self.cmd_tx {
             let _ = tx.send(cmd);
@@ -882,6 +1013,9 @@ impl Default for SubtitleAudio {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (outcome_tx, outcome_rx) = mpsc::channel();
         let worker = Worker {
+            speed: 1.,
+            volume: 1.,
+            sample_pos: Arc::default(),
             cmd_rx,
             shared: shared.clone(),
             stream_fault: Arc::new(AtomicBool::new(false)),
@@ -934,6 +1068,63 @@ mod tests {
 
     use super::{SAMPLE_RATE, Shared, clamp_position_ms, duration_ms_of_samples, wav_header};
     use crate::app::subtitle_waveform::{WaveformBuilder, WaveformPyramid};
+
+    #[test]
+    fn media_clock_samples() {
+        use rodio::Source;
+        use std::sync::atomic::Ordering;
+        let inner = rodio::buffer::SamplesBuffer::new(
+            1.try_into().unwrap(),
+            SAMPLE_RATE.try_into().unwrap(),
+            vec![0.; 16000],
+        );
+        let mut source = super::MediaClockSource {
+            inner,
+            sample_pos: Arc::default(),
+        };
+        let pos = source.sample_pos.clone();
+        assert_eq!(source.by_ref().take(32).count(), 32);
+        assert_eq!(pos.load(Ordering::Relaxed), 32);
+        let mut fast = source.speed(2.);
+        fast.try_seek(std::time::Duration::from_millis(250))
+            .unwrap();
+        assert_eq!(duration_ms_of_samples(pos.load(Ordering::Relaxed)), 500);
+        fast.set_factor(0.5);
+        fast.next().unwrap();
+        assert_eq!(pos.load(Ordering::Relaxed), 8001);
+        assert_eq!(fast.count(), 7999);
+        assert_eq!(pos.load(Ordering::Relaxed), 16000);
+    }
+
+    #[test]
+    fn playback_preferences() {
+        let mut audio = super::SubtitleAudio::default();
+        assert_eq!(
+            (audio.speed(), audio.volume(), audio.muted()),
+            (1., 1., false)
+        );
+        for label in ["1.25x", "1.5x", "2x", "0.5x", "0.75x", "1x"] {
+            audio.set_speed(super::next_playback_speed(audio.speed()));
+            assert_eq!(super::format_playback_speed(audio.speed()), label);
+        }
+        audio.set_speed(-1.);
+        audio.set_volume(3.);
+        assert_eq!((audio.speed(), audio.volume()), (0.5, 1.));
+        audio.set_speed(3.);
+        audio.set_volume(-1.);
+        assert_eq!((audio.speed(), audio.volume()), (2., 0.));
+        audio.toggle_muted();
+        audio.set_volume(0.4);
+        audio.clear();
+        super::lock_shared(&audio.shared).begin_loading(5);
+        assert_eq!(
+            (audio.speed(), audio.volume(), audio.muted()),
+            (2., 0.4, true)
+        );
+        assert_eq!(super::lock_shared(&audio.shared).effective_volume(), 0.);
+        audio.toggle_muted();
+        assert_eq!(super::lock_shared(&audio.shared).effective_volume(), 0.4);
+    }
 
     fn test_waveform(peak: f32) -> Arc<WaveformPyramid> {
         let mut builder = WaveformBuilder::new();

@@ -8,4 +8,5 @@ pub mod segmenter;
 pub mod srt;
 pub mod styled;
 pub mod text_rules;
+pub mod video_stream;
 pub mod vtt;
