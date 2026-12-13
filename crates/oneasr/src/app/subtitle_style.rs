@@ -1747,18 +1747,17 @@ impl OneAsrApp {
         }
     }
 
-    pub(crate) fn timeline_pan_to_start_ms(&mut self, start_ms: u64, cx: &mut Context<Self>) {
+    /// 平移到绝对起点并关闭播放跟随；返回视口是否变化，由调用方按帧合并重绘。
+    pub(crate) fn timeline_pan_to_start_ms(&mut self, start_ms: u64) -> bool {
         let duration = self.transport_duration();
-        if self
+        let changed = self
             .subtitle_style
             .timeline
-            .pan_to_start_ms(start_ms, duration)
-        {
-            if self.subtitle_style.playing {
-                self.subtitle_style.timeline.follow_playhead = false;
-            }
-            cx.notify();
+            .pan_to_start_ms(start_ms, duration);
+        if changed && self.subtitle_style.playing {
+            self.subtitle_style.timeline.follow_playhead = false;
         }
+        changed
     }
 
     pub(crate) fn toggle_timeline_follow(&mut self, cx: &mut Context<Self>) {
@@ -1819,16 +1818,18 @@ impl OneAsrApp {
 
     /// 拖拽过程中更新预览：Move 有 3px 死区（短点击留给 `finish_cue_drag`），
     /// 修边 1px 即进入；一旦进入 moved 就走纯函数重算预览与磁吸命中。
+    /// 只改过程态，不在这里 `notify`：调用方按帧合并重绘，每个指针事件都写进最新预览。
+    /// 返回预览、磁吸或是否越过死区相对上一状态有变化。
     pub(crate) fn update_cue_drag(
         &mut self,
         pointer_x: f32,
         track_width: f32,
         bypass_snap: bool,
-        cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(mut drag) = self.subtitle_style.timeline.cue_drag else {
-            return;
+            return false;
         };
+        let before = drag;
         let dx_px = pointer_x - drag.anchor_x;
         if !drag.moved {
             let deadzone = if drag.kind == CueDragKind::Move {
@@ -1837,7 +1838,7 @@ impl OneAsrApp {
                 1.0
             };
             if dx_px.abs() < deadzone {
-                return;
+                return false;
             }
             drag.moved = true;
         }
@@ -1893,8 +1894,9 @@ impl OneAsrApp {
         drag.preview_start_ms = start;
         drag.preview_end_ms = end;
         drag.snap = snap;
+        let changed = drag != before;
         self.subtitle_style.timeline.cue_drag = Some(drag);
-        cx.notify();
+        changed
     }
 
     /// 松手：短点击走既有选中+seek；真实拖拽只提交一次 `set_times`，

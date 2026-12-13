@@ -2123,6 +2123,299 @@ fn pan_bar_drag_and_track_click_pan_linearly_without_scrubbing_playhead(cx: &mut
 }
 
 #[gpui_kit::test]
+fn pan_bar_drag_stays_responsive_outside_bounds_and_under_rapid_whip_moves(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point, px,
+    };
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "概览条甩动.srt",
+        "1\n00:00:00,100 --> 00:00:01,000\n首条\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
+                path: dir.join("clip.mp4"),
+                dimensions: None,
+                fps: None,
+                duration_sec: Some(100.),
+            });
+            app.subtitle_style.position_ms = 5_000;
+            app.timeline_zoom_at(0.0, 20_000.0 / 30_000.0, cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let bar = window.find("se-timeline-pan").bounds();
+        let width = f32::from(bar.size.width);
+        let y = bar.origin.y + bar.size.height * 0.5;
+        let start_x = bar.origin.x + bar.size.width * 0.1;
+        let above = y - px(150.);
+        let playhead = |cx: &gpui_kit::App| app.read(cx).style_state().position_ms;
+        let view_from = |cx: &gpui_kit::App| {
+            app.read(cx)
+                .style_state()
+                .timeline
+                .resolved_span(100_000)
+                .from
+        };
+
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(start_x, y),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert!(
+            app.read(cx).style_state().timeline.pan_drag.is_some(),
+            "按下滑块应立刻进入拖拽"
+        );
+        assert_eq!(view_from(cx), 0, "点中滑块内部不应跳变起点");
+        assert_eq!(playhead(cx), 5_000);
+
+        // 不插入 render_frame：连发的移动必须用上一帧已经登记的窗口捕获，
+        // 并且每一下都写进最新视口，不能停在第一次移动。
+        let move_to = |window: &mut gpui_kit::Window, x, cx: &mut gpui_kit::App| {
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(x, above),
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+        };
+        move_to(window, bar.right() + px(200.), cx);
+        assert_eq!(view_from(cx), 80_000, "冲出右缘应把视口夹到 max_start");
+        assert!(
+            app.read(cx).style_state().timeline.pan_drag.is_some(),
+            "指针离开概览条后拖拽不能中断"
+        );
+        let mid_x = start_x + bar.size.width * 0.4;
+        move_to(window, mid_x, cx);
+        let mid = view_from(cx);
+        let travel = width * 0.8;
+        let expected_mid = ((0.4 * width) as f64 / travel as f64 * 80_000.).round() as u64;
+        assert!(
+            mid.abs_diff(expected_mid) <= 2,
+            "回到轨道中段应线性落到 ~{expected_mid}ms，实际 {mid}ms"
+        );
+        move_to(window, bar.left() - px(200.), cx);
+        assert_eq!(view_from(cx), 0, "冲出左缘应把视口夹到 0，而不是停在半路");
+        assert_eq!(playhead(cx), 5_000, "甩动概览条不应移动播放头");
+
+        window.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(bar.left() - px(200.), above),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert_eq!(view_from(cx), 0, "在条外松开应落到左端，而不是丢掉最后位置");
+        assert!(
+            app.read(cx).style_state().timeline.pan_drag.is_none(),
+            "在离概览条 200px 处松开应清掉 pan_drag"
+        );
+        assert_eq!(playhead(cx), 5_000);
+
+        // 失焦：左键已经不按着，哪怕指针在条外也要取消，不能把视口继续粘住。
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(start_x, y),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            MouseMoveEvent {
+                position: point(start_x + bar.size.width * 0.2, above),
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert!(app.read(cx).style_state().timeline.pan_drag.is_some());
+        assert!(view_from(cx) > 0, "恢复拖拽后视口应跟着走");
+        window.dispatch_event(
+            MouseMoveEvent {
+                position: point(bar.right() + px(200.), above),
+                pressed_button: None,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert!(
+            app.read(cx).style_state().timeline.pan_drag.is_none(),
+            "条外收到未按键的移动应取消 pan_drag"
+        );
+
+        assert!(app.read(cx).style_state().timeline.snap_enabled);
+        window.click("se-snap", cx);
+        assert!(
+            !app.read(cx).style_state().timeline.snap_enabled,
+            "拖拽结束后其它按钮仍要能点"
+        );
+    })
+    .expect("pan bar whip drag");
+}
+
+#[gpui_kit::test]
+fn cue_drag_and_scrub_continue_outside_timeline_bounds(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point, px,
+    };
+
+    let (app, handle) = drag_scene(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.subtitle_style.timeline.snap_enabled = false;
+            cx.notify();
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let timeline = window.find("se-timeline").bounds();
+        let block = window.find("se-block-1").bounds();
+        let start = point(block.origin.x + px(8.), block.origin.y + px(16.));
+        let above = timeline.origin.y - px(120.);
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert!(app.read(cx).style_state().timeline.cue_drag.is_some());
+        let mut previews = Vec::new();
+        for dx in [20., 50., 90.] {
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(start.x + px(dx), above),
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            let drag = app
+                .read(cx)
+                .style_state()
+                .timeline
+                .cue_drag
+                .expect("指针在时间轴上方时拖拽预览要继续更新");
+            previews.push(drag.preview_start_ms);
+        }
+        assert!(
+            previews[0] > 2_000 && previews[1] > previews[0] && previews[2] > previews[1],
+            "连续移动要跟上最新指针，实际预览 {previews:?}"
+        );
+        assert_eq!(
+            app.read(cx).subtitle_state().expect("doc").doc.cues()[1].start_ms,
+            2_000,
+            "松手前文档时间必须原样"
+        );
+        let commit_at = point(start.x + px(90.), above);
+        window.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: commit_at,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert!(app.read(cx).style_state().timeline.cue_drag.is_none());
+        assert_eq!(
+            app.read(cx).subtitle_state().expect("doc").doc.cues()[1].start_ms,
+            previews[2],
+            "在时间轴外松开应提交最后一次预览"
+        );
+
+        window.render_frame(cx);
+        let y_wave = timeline.bottom() - px(24.);
+        let x_of = |fraction: f32| timeline.origin.x + timeline.size.width * fraction;
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(x_of(0.2), y_wave),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert!(
+            app.read(cx).style_state().scrub.is_some(),
+            "按下波形应开始 scrub"
+        );
+        let mut positions = Vec::new();
+        for fraction in [0.45, 0.8] {
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: point(x_of(fraction), above),
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            positions.push(app.read(cx).style_state().position_ms);
+        }
+        assert!(
+            positions[1] > positions[0] && positions[0] > 1_000,
+            "时间轴上方的 scrub 要连续跟上指针，实际 {positions:?}"
+        );
+        assert!(
+            positions[1].abs_diff(9_600) < positions[1].abs_diff(2_400),
+            "最后一下落点应靠近 80% 而不是停在按下处，实际 {}ms",
+            positions[1]
+        );
+        window.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(x_of(0.8), above),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert!(
+            app.read(cx).style_state().scrub.is_none(),
+            "在时间轴外松开应结束 scrub"
+        );
+        assert_eq!(
+            app.read(cx).style_state().position_ms,
+            positions[1],
+            "结束 scrub 应留在最后指针对应的时刻"
+        );
+    })
+    .expect("cue drag and scrub outside timeline");
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
 fn subtitle_waveform_renders_at_multiple_zoom_levels(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
 

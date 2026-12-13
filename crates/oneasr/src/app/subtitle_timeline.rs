@@ -80,13 +80,22 @@ impl TimelineSpan {
     }
 }
 
+/// 概览条一次按下锁住的基准。`bar_width` 是按下时的轨道宽度，
+/// 移动中优先读持续测量的实时宽度，它只在测量还没就绪时兜底。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PanDragState {
+    pub(crate) anchor_x: f32,
+    pub(crate) anchor_start_ms: u64,
+    pub(crate) bar_width: f32,
+}
+
 /// 时间轴视口：起点、长度、跟随开关、平移条与字幕块的拖拽状态。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct TimelineViewport {
     pub(crate) view_start_ms: u64,
     pub(crate) view_len_ms: Option<u64>,
     pub(crate) follow_playhead: bool,
-    pub(crate) pan_drag: Option<(f32, u64)>,
+    pub(crate) pan_drag: Option<PanDragState>,
     pub(crate) cue_drag: Option<CueDragState>,
     /// 磁吸开关：用户偏好，reset() 切文件时不重置，避免开关被悄悄改掉。
     pub(crate) snap_enabled: bool,
@@ -793,7 +802,11 @@ mod tests {
         let mut viewport = TimelineViewport::default();
         assert!(viewport.snap_enabled && viewport.cue_drag.is_none());
         viewport.snap_enabled = false;
-        viewport.pan_drag = Some((1.0, 2));
+        viewport.pan_drag = Some(PanDragState {
+            anchor_x: 1.0,
+            anchor_start_ms: 2,
+            bar_width: 1.0,
+        });
         viewport.reset();
         assert!(!viewport.snap_enabled, "切文件不该重置用户的磁吸开关");
         assert!(viewport.pan_drag.is_none() && viewport.cue_drag.is_none());

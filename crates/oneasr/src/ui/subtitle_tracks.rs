@@ -1,6 +1,6 @@
 //! 标尺、字幕块、音频波形与播放头共用同一段可平移/缩放的可见时间。
 use super::btn;
-use crate::app::subtitle_timeline::{CueDragKind, TimelineSpan, visible_cue_indices};
+use crate::app::subtitle_timeline::{CueDragKind, PanDragState, TimelineSpan, visible_cue_indices};
 use crate::app::subtitle_waveform::WaveSample;
 use crate::app::{OneAsrApp, subtitle_style::format_clock};
 use crate::design::{
@@ -17,9 +17,20 @@ use std::ops::Range;
 use std::rc::Rc;
 
 /// 概览条恒占位：缩放只改变滑块宽度，绝不改变轨道总高度。
-const PAN_BAR_HEIGHT: f32 = 10.;
-/// 全览时滑块缩到最小可见宽度，避免 10px 细条完全消失。
+/// 14px 是这条概览的物理点按高度（滑块上下各留 2px，拇指 10px），
+/// 不跟界面缩放走，才能和左侧 120px 栏的等高占位保持同一条边。
+const PAN_BAR_HEIGHT: f32 = 14.;
+/// 全览时滑块缩到最小可见宽度，避免深度放大后窄到看不见。
 const MIN_THUMB_FRACTION: f32 = 0.06;
+
+/// 时间轴拖拽跨帧保留的几何与「这一帧已经要过重绘」门闩。
+/// 每帧新建 `Cell` 会在 prepaint 之前读到 1px 宽，快速移动把视口甩到两端。
+#[derive(Clone, Default)]
+struct TimelineInteractionState {
+    pan_bounds: Rc<Cell<Bounds<Pixels>>>,
+    track_bounds: Rc<Cell<Bounds<Pixels>>>,
+    drag_repaint_pending: Rc<Cell<bool>>,
+}
 
 /// 单列波形的两层半高：外层 Peak 包络、内层 RMS 能量核。
 fn wave_bar_half_heights(sample: WaveSample, half_h: f32) -> (f32, Option<f32>) {
@@ -89,15 +100,17 @@ fn pan_click_start_ms(fraction: f32, duration: u64, span_len: u64) -> u64 {
 }
 
 /// 概览条：整段媒体做底，当前视口做滑块。点击/拖动都只改视口，
-/// 事件在此截断，不触发下面时间轴的 scrub。
+/// 按下在此截断，移动与松开交给窗口级捕获，避免指针离开 14px 细条就停住。
 fn build_pan_bar(
     ink: crate::design::Ink,
     duration: u64,
     span: TimelineSpan,
+    dragging: bool,
+    pan_bounds: Rc<Cell<Bounds<Pixels>>>,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
-    let geometry = Rc::new(Cell::new((0f32, 1f32)));
-    let measured = geometry.clone();
+    let measured = pan_bounds.clone();
+    let pannable = duration > 0 && span.len < duration;
     let bar = div()
         .id("se-timeline-pan")
         .test_support()
@@ -107,49 +120,56 @@ fn build_pan_bar(
         .bg(ink.raised)
         .border_t_1()
         .border_color(ink.border)
-        .cursor_ew_resize()
+        .when(dragging, |el| el.cursor_grabbing())
+        .when(!dragging && pannable, |el| el.cursor_pointer())
         .child(
             canvas(
                 move |bounds, _, _| {
-                    measured.set((bounds.origin.x.into(), bounds.size.width.into()));
+                    measured.set(bounds);
                 },
                 |_, _, _, _| {},
             )
             .size_full(),
         );
     let bar = if let Some((left, width)) = pan_thumb_layout(duration, span) {
+        let thumb_bg = if dragging {
+            ink.accent
+        } else if pannable {
+            ink.accent.alpha(0.72)
+        } else {
+            ink.control.alpha(0.55)
+        };
         bar.child(
             div()
                 .id("se-timeline-pan-thumb")
                 .test_support()
                 .absolute()
-                .top(px(1.))
-                .bottom(px(1.))
+                .top(px(2.))
+                .bottom(px(2.))
                 .left(relative(left))
                 .w(relative(width.max(0.001)))
-                .rounded(px(2.))
-                .bg(if span.len >= duration {
-                    ink.accent_soft
-                } else {
-                    ink.accent
-                }),
+                .rounded(px(radius::PILL))
+                .bg(thumb_bg)
+                .when(pannable && !dragging, |el| el.hover(|s| s.bg(ink.accent))),
         )
     } else {
         bar
     };
-    let down_geometry = geometry.clone();
+    let down_bounds = pan_bounds;
     bar.on_mouse_down(
         MouseButton::Left,
         cx.listener(move |this, e: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
-            if duration == 0 {
+            if !pannable {
                 return;
             }
             if this.subtitle_style.playing {
                 this.subtitle_style.timeline.follow_playhead = false;
             }
-            let (origin, width) = down_geometry.get();
-            let fraction = ((f32::from(e.position.x) - origin) / width.max(1.)).clamp(0., 1.);
+            let bounds = down_bounds.get();
+            let origin = f32::from(bounds.origin.x);
+            let bar_width = f32::from(bounds.size.width).max(1.);
+            let fraction = ((f32::from(e.position.x) - origin) / bar_width).clamp(0., 1.);
             let current = this.subtitle_style.timeline.resolved_span(duration);
             let hit_thumb = pan_thumb_layout(duration, current)
                 .is_some_and(|(left, thumb_w)| fraction >= left && fraction <= left + thumb_w);
@@ -157,53 +177,206 @@ fn build_pan_bar(
                 current.from
             } else {
                 let target = pan_click_start_ms(fraction, duration, current.len);
-                this.timeline_pan_to_start_ms(target, cx);
+                let _ = this.timeline_pan_to_start_ms(target);
                 this.subtitle_style.timeline.resolved_span(duration).from
             };
-            this.subtitle_style.timeline.pan_drag = Some((f32::from(e.position.x), anchor_start));
-        }),
-    )
-    .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
-        let Some((drag_x, drag_start_ms)) = this.subtitle_style.timeline.pan_drag else {
-            return;
-        };
-        if e.pressed_button != Some(MouseButton::Left) {
-            this.subtitle_style.timeline.pan_drag = None;
-            return;
-        }
-        cx.stop_propagation();
-        let (_, width) = geometry.get();
-        let current_len = this.subtitle_style.timeline.resolved_span(duration).len;
-        let target = pan_drag_target_ms(
-            drag_start_ms,
-            f32::from(e.position.x) - drag_x,
-            width,
-            duration,
-            current_len,
-        );
-        this.timeline_pan_to_start_ms(target, cx);
-    }))
-    .on_mouse_up(
-        MouseButton::Left,
-        cx.listener(|this, _: &MouseUpEvent, _, cx| {
-            if this.subtitle_style.timeline.pan_drag.take().is_some() {
-                cx.stop_propagation();
-            }
+            this.subtitle_style.timeline.pan_drag = Some(PanDragState {
+                anchor_x: f32::from(e.position.x),
+                anchor_start_ms: anchor_start,
+                bar_width,
+            });
+            cx.notify();
         }),
     )
     .aria_label(t(L::SE_TIMELINE_PAN))
-    .on_mouse_up_out(
-        MouseButton::Left,
-        cx.listener(|this, _: &MouseUpEvent, _, cx| {
-            if this.subtitle_style.timeline.pan_drag.take().is_some() {
-                cx.stop_propagation();
-            }
-        }),
-    )
     .into_any_element()
 }
 
-pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
+/// 窗口级捕获必须在 paint 里登记：监听只活到下一帧，且 MouseDown 后
+/// 紧接着的 MouseMove 不会再等一次绘制。没在拖的时候不截断事件。
+fn register_timeline_pointer_capture(
+    window: &mut Window,
+    view: Entity<OneAsrApp>,
+    interaction: TimelineInteractionState,
+) {
+    window.on_mouse_event({
+        let view = view.clone();
+        let interaction = interaction.clone();
+        move |event: &MouseMoveEvent, phase, window, cx| {
+            if !phase.capture() {
+                return;
+            }
+            view.update(cx, |this, cx| {
+                on_timeline_drag_move(this, event, window, cx, &interaction);
+            });
+        }
+    });
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+        if !phase.capture() || event.button != MouseButton::Left {
+            return;
+        }
+        view.update(cx, |this, cx| {
+            on_timeline_drag_up(this, event, window, cx, &interaction);
+        });
+    });
+}
+
+fn live_bar_width(bounds: Bounds<Pixels>, fallback: f32) -> f32 {
+    let live = f32::from(bounds.size.width);
+    if live > 0. { live } else { fallback }
+}
+
+fn request_drag_repaint(pending: &Cell<bool>, changed: bool, cx: &mut Context<OneAsrApp>) {
+    if changed && !pending.replace(true) {
+        cx.notify();
+    }
+}
+
+fn on_timeline_drag_move(
+    this: &mut OneAsrApp,
+    event: &MouseMoveEvent,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+    interaction: &TimelineInteractionState,
+) {
+    if this.subtitle_style.timeline.pan_drag.is_some() {
+        on_pan_drag_move(this, event, cx, interaction);
+        return;
+    }
+    if this.subtitle_style.timeline.cue_drag.is_some() {
+        on_cue_drag_move(this, event, cx, interaction);
+        return;
+    }
+    if this.subtitle_style.scrub.is_some() {
+        on_scrub_drag_move(this, event, window, cx, interaction);
+    }
+}
+
+fn on_pan_drag_move(
+    this: &mut OneAsrApp,
+    event: &MouseMoveEvent,
+    cx: &mut Context<OneAsrApp>,
+    interaction: &TimelineInteractionState,
+) {
+    let Some(drag) = this.subtitle_style.timeline.pan_drag else {
+        return;
+    };
+    if event.pressed_button != Some(MouseButton::Left) {
+        this.subtitle_style.timeline.pan_drag = None;
+        interaction.drag_repaint_pending.set(false);
+        cx.notify();
+        cx.stop_propagation();
+        return;
+    }
+    cx.stop_propagation();
+    let bar_width = live_bar_width(interaction.pan_bounds.get(), drag.bar_width);
+    let duration = this.transport_duration();
+    let span_len = this.subtitle_style.timeline.resolved_span(duration).len;
+    let target = pan_drag_target_ms(
+        drag.anchor_start_ms,
+        f32::from(event.position.x) - drag.anchor_x,
+        bar_width,
+        duration,
+        span_len,
+    );
+    let changed = this.timeline_pan_to_start_ms(target);
+    request_drag_repaint(&interaction.drag_repaint_pending, changed, cx);
+}
+
+fn on_cue_drag_move(
+    this: &mut OneAsrApp,
+    event: &MouseMoveEvent,
+    cx: &mut Context<OneAsrApp>,
+    interaction: &TimelineInteractionState,
+) {
+    if event.pressed_button != Some(MouseButton::Left) {
+        interaction.drag_repaint_pending.set(false);
+        this.cancel_cue_drag(cx);
+        cx.stop_propagation();
+        return;
+    }
+    cx.stop_propagation();
+    let width = f32::from(interaction.track_bounds.get().size.width);
+    let changed = this.update_cue_drag(f32::from(event.position.x), width, event.modifiers.alt);
+    request_drag_repaint(&interaction.drag_repaint_pending, changed, cx);
+}
+
+fn on_scrub_drag_move(
+    this: &mut OneAsrApp,
+    event: &MouseMoveEvent,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+    interaction: &TimelineInteractionState,
+) {
+    if event.pressed_button != Some(MouseButton::Left) {
+        interaction.drag_repaint_pending.set(false);
+        this.finish_scrub(window, cx);
+        cx.stop_propagation();
+        return;
+    }
+    cx.stop_propagation();
+    let bounds = interaction.track_bounds.get();
+    let origin = f32::from(bounds.origin.x);
+    let width = f32::from(bounds.size.width).max(1.);
+    let duration = this.transport_duration();
+    let span = this.subtitle_style.timeline.resolved_span(duration);
+    let next = span.time((f32::from(event.position.x) - origin) / width);
+    let changed = this.subtitle_style.position_ms != next;
+    this.subtitle_style.position_ms = next;
+    this.schedule_frame(cx);
+    request_drag_repaint(&interaction.drag_repaint_pending, changed, cx);
+}
+
+fn on_timeline_drag_up(
+    this: &mut OneAsrApp,
+    event: &MouseUpEvent,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+    interaction: &TimelineInteractionState,
+) {
+    if let Some(drag) = this.subtitle_style.timeline.pan_drag.take() {
+        let bar_width = live_bar_width(interaction.pan_bounds.get(), drag.bar_width);
+        let duration = this.transport_duration();
+        let span_len = this.subtitle_style.timeline.resolved_span(duration).len;
+        let target = pan_drag_target_ms(
+            drag.anchor_start_ms,
+            f32::from(event.position.x) - drag.anchor_x,
+            bar_width,
+            duration,
+            span_len,
+        );
+        let _ = this.timeline_pan_to_start_ms(target);
+        interaction.drag_repaint_pending.set(false);
+        cx.notify();
+        cx.stop_propagation();
+        return;
+    }
+    if this.subtitle_style.timeline.cue_drag.is_some() {
+        interaction.drag_repaint_pending.set(false);
+        this.finish_cue_drag(window, cx);
+        cx.stop_propagation();
+        return;
+    }
+    if this.subtitle_style.scrub.is_some() {
+        interaction.drag_repaint_pending.set(false);
+        this.finish_scrub(window, cx);
+        cx.stop_propagation();
+    }
+}
+
+pub(super) fn tracks(
+    app: &OneAsrApp,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let interaction = window
+        .use_keyed_state("se-timeline-interaction", cx, |_, _| {
+            TimelineInteractionState::default()
+        })
+        .read(cx)
+        .clone();
+    // 这一帧开始画了：上一帧合并掉的重绘名额放开，下一次指针事件才能再要一帧。
+    interaction.drag_repaint_pending.set(false);
     let ink = ink(cx);
     let state = app.style_state();
     let now = state.position_ms;
@@ -219,13 +392,16 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
     let peak_played = ink.accent.alpha(0.50);
     let rms_color = ink.accent.alpha(0.72);
     let rms_played = ink.accent;
-    let geometry = Rc::new(Cell::new((0f32, 1f32)));
-    let measured = geometry.clone();
+    let track_bounds = interaction.track_bounds.clone();
+    let view = cx.entity();
+    let capture = interaction.clone();
     let wave = canvas(
         move |bounds, _, _| {
-            measured.set((bounds.origin.x.into(), bounds.size.width.into()));
+            track_bounds.set(bounds);
         },
         move |bounds, _, window, _| {
+            // 每帧都登记，拖拽还没开始时也在：否则按下后的第一下移动赶在重绘之前就丢了。
+            register_timeline_pointer_capture(window, view, capture);
             if waveform.is_empty() {
                 return;
             }
@@ -498,22 +674,8 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
                     ),
             )
         });
-    // 拖拽更新也要读轨道宽度：先克隆一份给 mouse_move 闭包。
-    let drag_geometry = geometry.clone();
-    let scrub_time = {
-        let geometry = geometry.clone();
-        move |x: Pixels| {
-            let (origin, w) = geometry.get();
-            span.time((f32::from(x) - origin) / w.max(1.))
-        }
-    };
-    let scrub_time_move = {
-        let geometry = geometry.clone();
-        move |x: Pixels| {
-            let (origin, w) = geometry.get();
-            span.time((f32::from(x) - origin) / w.max(1.))
-        }
-    };
+    let scroll_bounds = interaction.track_bounds.clone();
+    let scrub_bounds = interaction.track_bounds.clone();
     let track = div()
         .id("se-timeline")
         .test_support()
@@ -525,7 +687,14 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
         .child(ruler)
         .child(blocks)
         .child(waveform)
-        .child(build_pan_bar(ink, duration, span, cx))
+        .child(build_pan_bar(
+            ink,
+            duration,
+            span,
+            state.timeline.pan_drag.is_some(),
+            interaction.pan_bounds.clone(),
+            cx,
+        ))
         .when(span.contains(now), |el| {
             el.child(
                 div()
@@ -555,7 +724,9 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
                 return;
             }
             let delta = e.delta.pixel_delta(px(24.));
-            let (origin, w) = geometry.get();
+            let bounds = scroll_bounds.get();
+            let origin = f32::from(bounds.origin.x);
+            let w = f32::from(bounds.size.width);
             if e.modifiers.control || e.modifiers.platform {
                 let anchor = ((f32::from(e.position.x) - origin) / w.max(1.)).clamp(0., 1.);
                 let dy = f32::from(delta.y);
@@ -584,8 +755,12 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
                 }
                 let resume = this.subtitle_style.playing;
                 this.stop_preview();
+                let bounds = scrub_bounds.get();
+                let origin = f32::from(bounds.origin.x);
+                let w = f32::from(bounds.size.width).max(1.);
+                let span = this.subtitle_style.timeline.resolved_span(duration);
                 this.subtitle_style.scrub = Some((now, resume));
-                this.subtitle_style.position_ms = scrub_time(e.position.x);
+                this.subtitle_style.position_ms = span.time((f32::from(e.position.x) - origin) / w);
                 this.schedule_frame(cx);
                 cx.notify();
             }),
@@ -610,40 +785,6 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
                         .bg(ink.warn),
                 )
             },
-        )
-        .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
-            if this.subtitle_style.timeline.cue_drag.is_some() {
-                if e.pressed_button != Some(MouseButton::Left) {
-                    // 左键已松开却没收到 mouse_up（失焦/出窗）：放弃预览。
-                    this.cancel_cue_drag(cx);
-                } else {
-                    let (_, w) = drag_geometry.get();
-                    this.update_cue_drag(f32::from(e.position.x), w, e.modifiers.alt, cx);
-                }
-                cx.stop_propagation();
-                return;
-            }
-            if this.subtitle_style.scrub.is_some() && e.pressed_button == Some(MouseButton::Left) {
-                this.subtitle_style.position_ms = scrub_time_move(e.position.x);
-                this.schedule_frame(cx);
-                cx.notify();
-            }
-        }))
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|this, _: &MouseUpEvent, window, cx| {
-                if !this.finish_cue_drag(window, cx) {
-                    this.finish_scrub(window, cx);
-                }
-            }),
-        )
-        .on_mouse_up_out(
-            MouseButton::Left,
-            cx.listener(|this, _: &MouseUpEvent, window, cx| {
-                if !this.finish_cue_drag(window, cx) {
-                    this.finish_scrub(window, cx);
-                }
-            }),
         );
     let mut tools = div()
         .h(px(26.))
@@ -727,7 +868,7 @@ pub(super) fn tracks(app: &OneAsrApp, window: &Window, cx: &mut Context<OneAsrAp
                 .child(tools)
                 .child(label(IconName::Captions, t(L::NAV_SUBTITLE_EDIT), 38.))
                 .child(label(IconName::AudioLines, t(L::SE_AUDIO_TRACK), h))
-                // 与右侧概览条等高：两端共用固定的 10px 底栏，缩放不改布局高度。
+                // 与右侧概览条等高：两端共用固定的底栏高度，缩放不改布局高度。
                 .child(div().h(px(PAN_BAR_HEIGHT)).w_full()),
         )
         .child(track)
@@ -745,7 +886,7 @@ mod tests {
 
     #[test]
     fn pan_bar_layout_reserves_a_constant_height() {
-        assert_eq!(PAN_BAR_HEIGHT, 10.);
+        assert_eq!(PAN_BAR_HEIGHT, 14.);
         assert_eq!(MIN_THUMB_FRACTION, 0.06);
     }
 
