@@ -718,7 +718,8 @@ pub(crate) fn fullscreen_preview(
                     this.bump_fullscreen_hud(cx);
                 }
             } else {
-                this.bump_fullscreen_hud(cx);
+                let viewport_h = f32::from(w.viewport_size().height);
+                this.on_fullscreen_pointer_move(f32::from(e.position.y), viewport_h, cx);
             }
         }))
         .on_mouse_up(MouseButton::Left, cx.listener(end_scrub))

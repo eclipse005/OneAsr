@@ -579,6 +579,7 @@ fn fullscreen_preview_lifecycle(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn fullscreen_hud_resets_on_activity(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{point, px};
     use std::time::Duration;
     let app = fresh_app(cx);
     let srt = write_srt(
@@ -599,33 +600,52 @@ fn fullscreen_hud_resets_on_activity(cx: &mut TestAppContext) {
         window.double_click("se-preview-frame", cx);
         window.render_frame(cx);
         assert!(app.read(cx).preview_fullscreen());
-        // 只模拟播放态，避免媒体时钟参与虚拟计时。
-        app.update(cx, |app, cx| {
-            app.subtitle_style.playing = true;
-            app.bump_fullscreen_hud(cx);
-        });
+        assert!(!app.read(cx).style_state().playing);
+        assert!(window.try_find("se-fs-controls").is_some());
     })
     .unwrap();
     let executor = cx.executor();
     cx.run_until_parked();
-    executor.advance_clock(Duration::from_secs(2));
-    cx.update(|cx| app.update(cx, |app, cx| app.bump_fullscreen_hud(cx)));
-    cx.run_until_parked();
-    executor.advance_clock(Duration::from_secs(1));
-    cx.run_until_parked();
-    assert!(cx.update(|cx| app.read(cx).fullscreen_hud_visible()));
-    executor.advance_clock(Duration::from_millis(1501));
+    // 暂停态 2.5s 后同样自动隐藏，便于静帧看纯净字幕效果。
+    executor.advance_clock(Duration::from_millis(2501));
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("se-fs-controls").is_none());
-        window.hover("se-preview-frame", cx);
+        // 在画面中央晃动鼠标不打扰、不唤出浮层。
+        window.pointer_move(point(px(640.), px(380.)), None, cx);
+        assert!(window.try_find("se-fs-controls").is_none());
+        // 移入底部热区立刻唤出。
+        window.pointer_move(point(px(640.), px(740.)), None, cx);
+        assert!(window.try_find("se-fs-controls").is_some());
+        assert!(window.try_find("se-fs-topbar").is_some());
+    })
+    .unwrap();
+    // 鼠标停在底部热区超过 2.5s 也不自动隐藏。
+    executor.advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("se-fs-controls").is_some());
+        // 移回画面中央后重新计时，2s 仍可见，满 2.5s 后隐藏。
+        window.pointer_move(point(px(640.), px(380.)), None, cx);
+    })
+    .unwrap();
+    executor.advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert!(cx.update(|cx| app.read(cx).fullscreen_hud_visible()));
+    executor.advance_clock(Duration::from_millis(501));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("se-fs-controls").is_none());
+        // 单击画面可临时唤出，双击退出全屏。
+        window.click("se-preview-frame", cx);
         window.render_frame(cx);
         assert!(window.try_find("se-fs-topbar").is_some());
         window.double_click("se-preview-frame", cx);
         window.render_frame(cx);
         assert!(!app.read(cx).preview_fullscreen());
-        app.update(cx, |app, _| app.stop_preview());
     })
     .unwrap();
 }

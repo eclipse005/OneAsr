@@ -119,6 +119,7 @@ pub(crate) struct SubtitleStyleState {
     /// 仅当影院模式主动切入原生全屏时，退出才负责还原。
     fullscreen_entered_native: bool,
     pub(crate) fullscreen_chrome_visible: bool,
+    fullscreen_hud_hovered: bool,
     fullscreen_hud_gen: u64,
     pub(crate) fs_scrub_bounds: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     pub(crate) preview_max_width: u32,
@@ -171,6 +172,7 @@ impl Default for SubtitleStyleState {
             fullscreen_preview: false,
             fullscreen_entered_native: false,
             fullscreen_chrome_visible: true,
+            fullscreen_hud_hovered: false,
             fullscreen_hud_gen: 0,
             fs_scrub_bounds: Default::default(),
             preview_max_width: PREVIEW_MAX_WIDTH,
@@ -306,6 +308,15 @@ pub(crate) fn frame_step_ms(fps: Option<f64>) -> u64 {
     }
 }
 
+pub(crate) fn in_fullscreen_hud_hotzone(pointer_y: f32, viewport_h: f32) -> bool {
+    if !pointer_y.is_finite() || !viewport_h.is_finite() || viewport_h <= 0. {
+        return false;
+    }
+    const TOP_HOTZONE: f32 = 72.;
+    const BOTTOM_HOTZONE: f32 = 110.;
+    pointer_y <= TOP_HOTZONE || pointer_y >= (viewport_h - BOTTOM_HOTZONE).max(0.)
+}
+
 impl OneAsrApp {
     pub(crate) fn preview_fullscreen(&self) -> bool {
         self.subtitle_style.fullscreen_preview
@@ -313,22 +324,21 @@ impl OneAsrApp {
 
     fn hud_can_hide(&self) -> bool {
         let s = &self.subtitle_style;
-        s.playing && !s.inspector_open && s.scrub.is_none()
+        !s.inspector_open && s.scrub.is_none() && !s.fullscreen_hud_hovered
     }
 
     pub(crate) fn fullscreen_hud_visible(&self) -> bool {
         !self.hud_can_hide() || self.subtitle_style.fullscreen_chrome_visible
     }
 
-    pub(crate) fn bump_fullscreen_hud(&mut self, cx: &mut Context<Self>) {
+    fn arm_fullscreen_hud_hide(&mut self, cx: &mut Context<Self>) {
         let s = &mut self.subtitle_style;
         s.fullscreen_hud_gen = s.fullscreen_hud_gen.wrapping_add(1);
         let generation = s.fullscreen_hud_gen;
-        if !s.fullscreen_chrome_visible {
-            s.fullscreen_chrome_visible = true;
-            cx.notify();
-        }
-        if self.preview_fullscreen() && self.hud_can_hide() {
+        if self.preview_fullscreen()
+            && self.hud_can_hide()
+            && self.subtitle_style.fullscreen_chrome_visible
+        {
             cx.spawn(async move |app, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(2500))
@@ -344,6 +354,37 @@ impl OneAsrApp {
                 });
             })
             .detach();
+        }
+    }
+
+    pub(crate) fn bump_fullscreen_hud(&mut self, cx: &mut Context<Self>) {
+        if !self.subtitle_style.fullscreen_chrome_visible {
+            self.subtitle_style.fullscreen_chrome_visible = true;
+            cx.notify();
+        }
+        self.arm_fullscreen_hud_hide(cx);
+    }
+
+    /// 只有鼠标移入顶部/底部边缘热区才唤出并保持悬浮栏，在画面中部晃动不打扰观影；
+    /// 移出热区后重新开启 2.5 秒自动隐藏计时。
+    pub(crate) fn on_fullscreen_pointer_move(
+        &mut self,
+        pointer_y: f32,
+        viewport_h: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if in_fullscreen_hud_hotzone(pointer_y, viewport_h) {
+            let s = &mut self.subtitle_style;
+            let changed = !s.fullscreen_hud_hovered || !s.fullscreen_chrome_visible;
+            s.fullscreen_hud_hovered = true;
+            s.fullscreen_chrome_visible = true;
+            s.fullscreen_hud_gen = s.fullscreen_hud_gen.wrapping_add(1);
+            if changed {
+                cx.notify();
+            }
+        } else if self.subtitle_style.fullscreen_hud_hovered {
+            self.subtitle_style.fullscreen_hud_hovered = false;
+            self.arm_fullscreen_hud_hide(cx);
         }
     }
 
@@ -370,6 +411,7 @@ impl OneAsrApp {
         let s = &mut self.subtitle_style;
         s.fullscreen_preview = true;
         s.fullscreen_chrome_visible = true;
+        s.fullscreen_hud_hovered = false;
         s.fullscreen_entered_native = !window.is_fullscreen();
         if s.fullscreen_entered_native {
             window.toggle_fullscreen();
@@ -393,6 +435,7 @@ impl OneAsrApp {
         let s = &mut self.subtitle_style;
         s.fullscreen_preview = false;
         s.fullscreen_chrome_visible = true;
+        s.fullscreen_hud_hovered = false;
         s.fullscreen_hud_gen = s.fullscreen_hud_gen.wrapping_add(1);
         s.preview_max_width = PREVIEW_MAX_WIDTH;
     }
@@ -476,10 +519,11 @@ impl OneAsrApp {
         let open = !self.subtitle_style.inspector_open;
         self.subtitle_style.inspector_open = open;
         if self.preview_fullscreen() {
-            self.bump_fullscreen_hud(cx);
             if !open {
+                self.subtitle_style.fullscreen_hud_hovered = false;
                 self.subtitle_focus.focus(window, cx);
             }
+            self.bump_fullscreen_hud(cx);
         }
         if open {
             // 文档样式可能在上次关检查器后被载入/撤销/重做改过：先追镜像，
@@ -1974,6 +2018,31 @@ impl StyleControls {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fullscreen_hud_hotzone_matches_top_and_bottom_edges() {
+        for (y, expected) in [
+            (0., true),
+            (40., true),
+            (72., true),
+            (73., false),
+            (540., false),
+            (969., false),
+            (970., true),
+            (1060., true),
+            (1080., true),
+            (f32::NAN, false),
+            (f32::INFINITY, false),
+        ] {
+            assert_eq!(
+                super::in_fullscreen_hud_hotzone(y, 1080.),
+                expected,
+                "y={y}"
+            );
+        }
+        assert!(!super::in_fullscreen_hud_hotzone(10., 0.));
+        assert!(!super::in_fullscreen_hud_hotzone(10., -100.));
+    }
+
     #[test]
     fn frame_step_ms_computes_from_fps_with_fallback() {
         for (fps, ms) in [
