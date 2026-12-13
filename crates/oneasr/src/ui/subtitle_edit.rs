@@ -506,7 +506,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .track_focus(&app.subtitle_focus)
         .key_context("SubtitleEdit")
         .child(toolbar)
-        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
             // Esc 优先：拖拽中放弃预览，文档与撤销栈丝毫不动。
             if ev.keystroke.key.eq_ignore_ascii_case("escape")
                 && this.style_state().timeline.cue_drag.is_some()
@@ -521,6 +521,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     return;
                 }
                 match ev.keystroke.key.as_str() {
+                    "f" | "F" => this.toggle_preview_fullscreen(window, cx),
                     "space" => this.toggle_play(cx),
                     "[" => {
                         this.subtitle_align_cue_edge_to_playhead(true, cx);

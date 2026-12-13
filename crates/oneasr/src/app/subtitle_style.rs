@@ -9,8 +9,8 @@
 
 use super::subtitle_player::{PollFrame, VideoFrameStream, decoded_frame_to_render_image};
 use oneasr_core::subtitle::video_stream::{
-    DEFAULT_PREVIEW_FPS, DecodedVideoFrame, PREVIEW_MAX_WIDTH, clean_video_stream,
-    extract_clean_frame, preferred_frame_transport,
+    DEFAULT_PREVIEW_FPS, DecodedVideoFrame, FULLSCREEN_MAX_WIDTH, PREVIEW_MAX_WIDTH,
+    clean_video_stream, extract_clean_frame, preferred_frame_transport,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -115,6 +115,12 @@ pub(crate) struct SubtitleStyleState {
     pub(crate) timeline: super::subtitle_timeline::TimelineViewport,
     pub(crate) scrub: Option<(u64, bool)>,
     stream: Option<VideoFrameStream>,
+    pub(crate) fullscreen_preview: bool,
+    /// 仅当影院模式主动切入原生全屏时，退出才负责还原。
+    fullscreen_entered_native: bool,
+    pub(crate) fullscreen_chrome_visible: bool,
+    fullscreen_hud_gen: u64,
+    pub(crate) fs_scrub_bounds: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     pub(crate) preview_max_width: u32,
     pub(crate) preview_stage_size: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     media_gen: u64,
@@ -162,6 +168,11 @@ impl Default for SubtitleStyleState {
             timeline: Default::default(),
             scrub: None,
             stream: None,
+            fullscreen_preview: false,
+            fullscreen_entered_native: false,
+            fullscreen_chrome_visible: true,
+            fullscreen_hud_gen: 0,
+            fs_scrub_bounds: Default::default(),
             preview_max_width: PREVIEW_MAX_WIDTH,
             preview_stage_size: std::rc::Rc::new(std::cell::Cell::new((600., 340.))),
             media_gen: 0,
@@ -274,7 +285,146 @@ fn make_slider(
     })
 }
 
+pub(crate) fn fullscreen_scrub_ms(pointer_x: f32, left: f32, width: f32, duration_ms: u64) -> u64 {
+    if width <= 0. || duration_ms == 0 || ![pointer_x, left, width].into_iter().all(f32::is_finite)
+    {
+        return 0;
+    }
+    let ratio = ((pointer_x as f64 - left as f64) / width as f64).clamp(0., 1.);
+    if ratio == 1. {
+        return duration_ms;
+    }
+    ((ratio * duration_ms as f64).round() as u64).min(duration_ms)
+}
+
 impl OneAsrApp {
+    pub(crate) fn preview_fullscreen(&self) -> bool {
+        self.subtitle_style.fullscreen_preview
+    }
+
+    fn hud_can_hide(&self) -> bool {
+        let s = &self.subtitle_style;
+        s.playing && !s.inspector_open && s.scrub.is_none()
+    }
+
+    pub(crate) fn fullscreen_hud_visible(&self) -> bool {
+        !self.hud_can_hide() || self.subtitle_style.fullscreen_chrome_visible
+    }
+
+    pub(crate) fn bump_fullscreen_hud(&mut self, cx: &mut Context<Self>) {
+        let s = &mut self.subtitle_style;
+        s.fullscreen_hud_gen = s.fullscreen_hud_gen.wrapping_add(1);
+        let generation = s.fullscreen_hud_gen;
+        if !s.fullscreen_chrome_visible {
+            s.fullscreen_chrome_visible = true;
+            cx.notify();
+        }
+        if self.preview_fullscreen() && self.hud_can_hide() {
+            cx.spawn(async move |app, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(2500))
+                    .await;
+                let _ = app.update(cx, |this, cx| {
+                    if this.subtitle_style.fullscreen_hud_gen == generation
+                        && this.preview_fullscreen()
+                        && this.hud_can_hide()
+                    {
+                        this.subtitle_style.fullscreen_chrome_visible = false;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn refresh_preview_width(&mut self, cx: &mut Context<Self>) {
+        if self.subtitle_style.video.is_some() && !self.subtitle_style.audio_only() {
+            self.schedule_frame_now(cx);
+        }
+    }
+
+    pub(crate) fn enter_preview_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screen != crate::ui::Screen::SubtitleEdit || self.preview_fullscreen() {
+            return;
+        }
+        if self.subtitle_edit.is_some() {
+            self.commit_subtitle_edit(cx);
+            if self.subtitle_edit.is_some() {
+                return;
+            }
+        }
+        if self.subtitle.is_none() && self.subtitle_style.video.is_none() {
+            return;
+        }
+        self.sync_native_fullscreen_exit(window);
+        let s = &mut self.subtitle_style;
+        s.fullscreen_preview = true;
+        s.fullscreen_chrome_visible = true;
+        s.fullscreen_entered_native = !window.is_fullscreen();
+        if s.fullscreen_entered_native {
+            window.toggle_fullscreen();
+        }
+        s.preview_max_width = FULLSCREEN_MAX_WIDTH;
+        self.refresh_preview_width(cx);
+        self.subtitle_focus.focus(window, cx);
+        self.bump_fullscreen_hud(cx);
+        cx.notify();
+    }
+
+    // 无窗口的切页路径先清理播放状态，下一次渲染再归还原生窗口。
+    pub(crate) fn leave_preview_page(&mut self) {
+        if self.preview_fullscreen() {
+            self.reset_fullscreen();
+            self.stop_preview();
+        }
+    }
+
+    fn reset_fullscreen(&mut self) {
+        let s = &mut self.subtitle_style;
+        s.fullscreen_preview = false;
+        s.fullscreen_chrome_visible = true;
+        s.fullscreen_hud_gen = s.fullscreen_hud_gen.wrapping_add(1);
+        s.preview_max_width = PREVIEW_MAX_WIDTH;
+    }
+
+    pub(crate) fn sync_native_fullscreen_exit(&mut self, window: &mut Window) {
+        if !self.preview_fullscreen()
+            && std::mem::take(&mut self.subtitle_style.fullscreen_entered_native)
+            && window.is_fullscreen()
+        {
+            window.toggle_fullscreen();
+        }
+    }
+
+    pub(crate) fn exit_preview_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.preview_fullscreen() {
+            return;
+        }
+        self.reset_fullscreen();
+        self.sync_native_fullscreen_exit(window);
+        if self.subtitle_style.scrub.is_some() {
+            // 松手定位本身就会按恢复后的宽度换帧。
+            self.finish_scrub(window, cx);
+        } else {
+            self.refresh_preview_width(cx);
+        }
+        self.subtitle_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_preview_fullscreen(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preview_fullscreen() {
+            self.exit_preview_fullscreen(window, cx);
+        } else {
+            self.enter_preview_fullscreen(window, cx);
+        }
+    }
+
     pub(crate) fn style_state(&self) -> &SubtitleStyleState {
         &self.subtitle_style
     }
@@ -316,6 +466,12 @@ impl OneAsrApp {
     pub(crate) fn toggle_style_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = !self.subtitle_style.inspector_open;
         self.subtitle_style.inspector_open = open;
+        if self.preview_fullscreen() {
+            self.bump_fullscreen_hud(cx);
+            if !open {
+                self.subtitle_focus.focus(window, cx);
+            }
+        }
         if open {
             // 文档样式可能在上次关检查器后被载入/撤销/重做改过：先追镜像，
             // 再（懒）建/刷控件，保证开着的检查器永远对着当前文档说话。
@@ -980,6 +1136,9 @@ impl OneAsrApp {
         state.play_gen = state.play_gen.wrapping_add(1);
         let generation = state.play_gen;
         state.audio.play(state.position_ms);
+        if self.preview_fullscreen() {
+            self.bump_fullscreen_hud(cx);
+        }
         self.schedule_frame_now(cx);
         let app = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
@@ -1697,11 +1856,30 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        alpha_of_pct, burn_output_name, clamp_position, cue_ix_at, format_clock, hsla_of,
-        neighbor_cue_start, opacity_pct, rgba_of,
+        alpha_of_pct, burn_output_name, clamp_position, cue_ix_at, format_clock,
+        fullscreen_scrub_ms, hsla_of, neighbor_cue_start, opacity_pct, rgba_of,
     };
     use oneasr_core::subtitle::styled::Rgba8;
 
+    #[test]
+    fn fullscreen_scrub_ms_clamps_and_maps() {
+        for (x, expected) in [
+            (-5., 0),
+            (10., 0),
+            (60., 500),
+            (110., 1000),
+            (120., 1000),
+            (f32::INFINITY, 0),
+            (f32::NAN, 0),
+        ] {
+            assert_eq!(fullscreen_scrub_ms(x, 10., 100., 1000), expected, "x={x}");
+        }
+        for width in [0., -1., f32::NAN, f32::INFINITY] {
+            assert_eq!(fullscreen_scrub_ms(60., 10., width, 1000), 0);
+        }
+        assert_eq!(fullscreen_scrub_ms(60., f32::NEG_INFINITY, 100., 1000), 0);
+        assert_eq!(fullscreen_scrub_ms(60., 10., 100., 0), 0);
+    }
     fn cue(start_ms: u64, end_ms: u64) -> oneasr_core::Cue {
         oneasr_core::Cue {
             index: 0,

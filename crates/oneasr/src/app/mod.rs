@@ -645,9 +645,11 @@ impl OneAsrApp {
             self.runner.sync_settings(self.settings.current());
         }
         if effects.jump_to_queue {
+            self.leave_preview_page();
             self.screen = crate::ui::Screen::Queue;
         }
         if effects.jump_to_transcript {
+            self.leave_preview_page();
             self.screen = crate::ui::Screen::Transcript;
         }
         if let Some((ix, strategy)) = effects.scroll_queue_to {
@@ -1264,6 +1266,7 @@ impl OneAsrApp {
             return;
         }
         if self.screen == crate::ui::Screen::SubtitleEdit {
+            self.exit_preview_fullscreen(window, cx);
             self.stop_preview();
         }
         self.screen = screen;
@@ -1288,6 +1291,7 @@ impl OneAsrApp {
     }
 
     pub(crate) fn go_to_queue(&mut self, cx: &mut Context<Self>) {
+        self.leave_preview_page();
         self.screen = crate::ui::Screen::Queue;
         cx.notify();
     }
@@ -1297,6 +1301,7 @@ impl OneAsrApp {
         tab: crate::ui::manual::ManualTab,
         cx: &mut Context<Self>,
     ) {
+        self.leave_preview_page();
         self.screen = crate::ui::Screen::Guide;
         self.manual_tab = tab;
         self.manual_scroll.set_offset(point(px(0.0), px(0.0)));
@@ -1312,6 +1317,7 @@ impl OneAsrApp {
         section: crate::ui::manual::ManualSection,
         cx: &mut Context<Self>,
     ) {
+        self.leave_preview_page();
         self.screen = crate::ui::Screen::Guide;
         self.manual_tab = crate::ui::manual::ManualTab::Settings;
         self.set_manual_section(section, cx);
@@ -1327,7 +1333,11 @@ impl OneAsrApp {
         cx.notify();
     }
 
-    pub(crate) fn dismiss_overlays(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview_fullscreen() {
+            self.exit_preview_fullscreen(window, cx);
+            return;
+        }
         let mut changed = self.history.update(cx, |view, cx| view.dismiss_export(cx));
         if self.hotword_rename.is_some() {
             self.commit_rename_hotword_group(cx);

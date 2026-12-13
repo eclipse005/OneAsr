@@ -283,6 +283,10 @@ fn fps_overlay(_window: &mut Window, _cx: &mut Context<OneAsrApp>) -> AnyElement
 
 impl Render for OneAsrApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.screen != Screen::SubtitleEdit {
+            self.leave_preview_page();
+        }
+        self.sync_native_fullscreen_exit(window);
         let ink = ink(cx);
 
         if self.setup.is_some() {
@@ -389,19 +393,25 @@ impl Render for OneAsrApp {
                 }
             }))
             .group("oneasr-drop-target")
-            .child(chrome::titlebar(self, window, cx, true))
-            .child(
-                div()
-                    .id("canvas-wrap")
-                    .test_support()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .child(chrome::sidebar(self, window, cx))
-                    .child(self.canvas(window, cx)),
-            )
-            .child(chrome::status_bar(window, self, cx))
+            .map(|root| {
+                if self.screen == Screen::SubtitleEdit && self.preview_fullscreen() {
+                    root.child(subtitle_style::fullscreen_preview(self, window, cx))
+                } else {
+                    root.child(chrome::titlebar(self, window, cx, true))
+                        .child(
+                            div()
+                                .id("canvas-wrap")
+                                .test_support()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .flex()
+                                .child(chrome::sidebar(self, window, cx))
+                                .child(self.canvas(window, cx)),
+                        )
+                        .child(chrome::status_bar(window, self, cx))
+                }
+            })
             .child(drop_overlay(&ink, self.external_drag_over, window, cx))
             // 评分明细浮层：贴着光标，画在根上（根的原点就是窗口原点）。
             .when_some(self.score_tip.shown.clone(), |this, tip| this.child(tip))

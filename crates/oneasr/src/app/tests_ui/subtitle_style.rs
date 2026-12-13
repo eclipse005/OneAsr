@@ -1,5 +1,6 @@
 use gpui_kit::AppContext as _;
 use gpui_kit::TestAppContext;
+use gpui_kit::test::TestEventExt as _;
 
 use super::shared::*;
 use crate::app::subtitle_edit::SubtitleOpenRequest;
@@ -306,4 +307,175 @@ fn style_changes_write_into_doc_and_sync_from_doc_restores_mirror(cx: &mut TestA
         );
     })
     .expect("render after flush");
+}
+
+#[gpui_kit::test]
+fn fullscreen_preview_lifecycle(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::LinkedVideo;
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::subtitle::video_stream::{FULLSCREEN_MAX_WIDTH, PREVIEW_MAX_WIDTH};
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "fullscreen.srt",
+        "1\n00:00:00,000 --> 00:00:06,000\n影院字幕\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(LinkedVideo {
+                path: dir.join("fullscreen.mp4"),
+                dimensions: Some((16, 9)),
+                duration_sec: Some(6.),
+                fps: Some(24.),
+            });
+        })
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let before = app.read(cx).style_state().preview_frame_gen();
+        window.click("se-fullscreen-toggle", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).preview_fullscreen());
+        assert!(window.is_fullscreen());
+        let state = app.read(cx).style_state();
+        assert_eq!(state.preview_max_width, FULLSCREEN_MAX_WIDTH);
+        let generation = state.preview_frame_gen();
+        assert!(generation > before);
+        for id in [
+            "se-fullscreen-view",
+            "se-fs-topbar",
+            "se-fs-controls",
+            "se-subtitle-overlay",
+            "se-fs-scrubber",
+        ] {
+            assert!(window.try_find(id).is_some(), "{id}");
+        }
+        assert!(window.try_find("canvas-wrap").is_none());
+        window.key_down("escape", false, cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).preview_fullscreen());
+        assert!(!window.is_fullscreen());
+        assert_eq!(
+            app.read(cx).style_state().preview_max_width,
+            PREVIEW_MAX_WIDTH
+        );
+        assert!(app.read(cx).style_state().preview_frame_gen() > generation);
+        assert!(window.try_find("se-fullscreen-view").is_none());
+
+        window.toggle_fullscreen();
+        window.key_down("f", false, cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).preview_fullscreen());
+        window.key_down("f", false, cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).preview_fullscreen());
+        assert!(window.is_fullscreen(), "保留用户原有的系统全屏");
+        window.toggle_fullscreen();
+
+        window.key_down("f", false, cx);
+        window.render_frame(cx);
+        window.click("se-fs-scrubber", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).style_state().position_ms.abs_diff(3000) < 20);
+        assert!(app.read(cx).style_state().scrub.is_none());
+        let bar = window.find("se-fs-scrubber").bounds();
+        let mut end = bar.center();
+        end.x += bar.size.width * 0.25;
+        window.drag(bar.center(), end, cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).style_state().position_ms.abs_diff(4500) < 20);
+        assert!(app.read(cx).style_state().scrub.is_none());
+        let generation = app.read(cx).style_state().preview_frame_gen();
+        window.click("se-fs-style-toggle", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("se-inspector").is_some());
+        assert!(!app.read(cx).effective_style().background.enabled);
+        window.click("se-preset-box", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).effective_style().background.enabled);
+        assert!(window.try_find("se-subtitle-overlay").is_some());
+        assert_eq!(app.read(cx).style_state().preview_frame_gen(), generation);
+        window.key_down("escape", false, cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).preview_fullscreen());
+        assert!(app.read(cx).effective_style().background.enabled);
+
+        for with_window in [true, false] {
+            app.update(cx, |app, cx| {
+                app.go_screen(Screen::SubtitleEdit, window, cx);
+                app.enter_preview_fullscreen(window, cx);
+                assert!(window.is_fullscreen());
+                if with_window {
+                    app.go_screen(Screen::Queue, window, cx);
+                } else {
+                    app.go_to_queue(cx);
+                }
+                assert!(!app.preview_fullscreen());
+                assert_eq!(app.style_state().preview_max_width, PREVIEW_MAX_WIDTH);
+            });
+            window.render_frame(cx);
+            assert!(!window.is_fullscreen());
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn fullscreen_hud_resets_on_activity(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use std::time::Duration;
+    let app = fresh_app(cx);
+    let srt = write_srt(
+        &pin_data_root(),
+        "fullscreen-hud.srt",
+        "1\n00:00:00,000 --> 00:00:10,000\n字幕\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        })
+    });
+    let handle = open_sized_window(cx, &app, 1280., 760.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.double_click("se-preview-frame", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).preview_fullscreen());
+        // 只模拟播放态，避免媒体时钟参与虚拟计时。
+        app.update(cx, |app, cx| {
+            app.subtitle_style.playing = true;
+            app.bump_fullscreen_hud(cx);
+        });
+    })
+    .unwrap();
+    let executor = cx.executor();
+    cx.run_until_parked();
+    executor.advance_clock(Duration::from_secs(2));
+    cx.update(|cx| app.update(cx, |app, cx| app.bump_fullscreen_hud(cx)));
+    cx.run_until_parked();
+    executor.advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(cx.update(|cx| app.read(cx).fullscreen_hud_visible()));
+    executor.advance_clock(Duration::from_millis(1501));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("se-fs-controls").is_none());
+        window.hover("se-preview-frame", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("se-fs-topbar").is_some());
+        window.double_click("se-preview-frame", cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).preview_fullscreen());
+        app.update(cx, |app, _| app.stop_preview());
+    })
+    .unwrap();
 }

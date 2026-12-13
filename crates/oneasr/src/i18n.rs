@@ -255,6 +255,9 @@ pub mod L {
     pub const SE_PLAYBACK_SPEED: Str = Str::new("播放倍速", "Playback speed");
     pub const SE_MUTE: Str = Str::new("静音", "Mute");
     pub const SE_UNMUTE: Str = Str::new("取消静音", "Unmute");
+    pub const SE_FULLSCREEN: Str = Str::new("全屏预览 (F)", "Fullscreen preview (F)");
+    pub const SE_EXIT_FULLSCREEN: Str = Str::new("退出全屏 (Esc)", "Exit fullscreen (Esc)");
+    pub const SE_FS_PROGRESS: Str = Str::new("拖动调整播放进度", "Drag to seek playback position");
     pub const SE_LOOP_CUE: Str = Str::new("单条循环试听 (L)", "Loop selected cue (L)");
     pub const SE_SPLIT_CUE: Str = Str::new("拆分条目", "Split cue");
     pub const SE_MERGE_CUE: Str = Str::new("合并下一条", "Merge with next");
