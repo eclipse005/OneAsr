@@ -906,3 +906,120 @@ fn builtin_templates_and_custom_presets_persist_end_to_end(cx: &mut TestAppConte
         (UserStylePresetStore::default(), None)
     );
 }
+
+#[gpui_kit::test]
+fn karaoke_and_animation_controls_update_style_without_restarting_video(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::{StyleColorKind, StyleSliderKind, hsla_of};
+    use gpui_kit::component::color_picker::ColorPickerEvent;
+    use gpui_kit::component::slider::{SliderEvent, SliderValue};
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::subtitle::styled::AssAnimation;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let path = dir.join("karaoke.ass");
+    std::fs::write(&path,"[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\\k40}甲{\\k60}乙\n").unwrap();
+    cx.update(|cx| {
+        cx.bind_keys([gpui_kit::KeyBinding::new("ctrl-z", crate::UndoLast, None)]);
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(path), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("se-style-toggle", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let before = cx.update(|cx| app.read(cx).style_state().preview_frame_gen());
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let scroll = &app.read(cx).subtitle_style.scroll;
+            let top = window.find("se-inspector-scroll").bounds().origin.y;
+            let mut offset = scroll.offset();
+            offset.y += top + gpui_kit::px(100.) - window.find(id).bounds().origin.y;
+            scroll.set_offset(offset);
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+
+    click(cx, "se-toggle-karaoke");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!app.read(cx).effective_style().karaoke_enabled);
+        assert!(window.try_find("se-color-karaoke").is_none());
+    })
+    .unwrap();
+    click(cx, "se-toggle-karaoke");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.find("se-color-karaoke");
+        let picker = app
+            .read(cx)
+            .style_state()
+            .controls()
+            .unwrap()
+            .picker(StyleColorKind::Karaoke)
+            .clone();
+        picker.update(cx, |_, cx| {
+            cx.emit(ColorPickerEvent::Change(Some(hsla_of([255, 0, 0, 255]))))
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    for (id, anim) in [
+        ("se-anim-fade", AssAnimation::Fade),
+        ("se-anim-pop", AssAnimation::Pop),
+    ] {
+        click(cx, id);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(id).checked(), Some(true));
+            assert_eq!(app.read(cx).effective_style().animation, anim);
+        })
+        .unwrap();
+    }
+    cx.update_window(handle, |_, window, cx| {
+        window.find("se-slider-anim-ms");
+        let slider = app
+            .read(cx)
+            .style_state()
+            .controls()
+            .unwrap()
+            .slider(StyleSliderKind::AnimationMs)
+            .clone();
+        slider.update(cx, |_, cx| {
+            cx.emit(SliderEvent::Change(SliderValue::Single(320.)))
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        let state = app.read(cx);
+        let style = state.effective_style();
+        assert_eq!(style.animation_ms, 320);
+        assert_eq!(style.karaoke_color, [255, 0, 0, 255]);
+        assert_eq!(state.style_state().preview_frame_gen(), before);
+        let ass = state.styled_ass_with_karaoke(&state.style_cues_snapshot());
+        assert!(ass.contains(r"\fad(320,320)\fscx88\fscy88\t(0,320,\fscx100\fscy100)"));
+        assert!(
+            ass.contains(r"\1c&H000000FF&\2c&H00FFFFFF&}{\k40}甲{\k60}乙"),
+            "{ass}"
+        );
+        state.subtitle_focus.clone().focus(window, cx);
+        window.key_down("ctrl-z", false, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let state = app.read(cx);
+        assert_eq!(state.effective_style().animation_ms, 180);
+        assert_eq!(state.style_state().preview_frame_gen(), before);
+    });
+}

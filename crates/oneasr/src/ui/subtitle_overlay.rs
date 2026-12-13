@@ -3,7 +3,7 @@ use crate::app::subtitle_style::hsla_of;
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use oneasr_core::{
     Cue,
-    subtitle::styled::{AssStyle, KARAOKE_SUNG, PLAY_RES_Y},
+    subtitle::styled::{AssStyle, PLAY_RES_Y, animation_sample},
 };
 use std::ops::Range;
 
@@ -134,9 +134,23 @@ pub(crate) fn render_subtitle_overlay(
     rect: VideoViewportRect,
     insets: (f32, f32),
     cue: &Cue,
+    now_ms: u64,
     ranges: Option<(Range<usize>, Option<Range<usize>>)>,
 ) -> AnyElement {
-    let m = overlay_metrics(style, rect);
+    let (opacity, scale) = animation_sample(
+        style.animation,
+        style.animation_ms,
+        cue.start_ms,
+        cue.end_ms,
+        now_ms,
+    );
+    let base = overlay_metrics(style, rect);
+    // 留白由画布决定，轻弹时保持锚点固定。
+    let m = OverlayMetrics {
+        margin_h: base.margin_h,
+        margin_v: base.margin_v,
+        ..scaled_metrics(style, base.scale * scale)
+    };
     let layer = div()
         .id("se-subtitle-overlay")
         .test_support()
@@ -162,13 +176,13 @@ pub(crate) fn render_subtitle_overlay(
         _ => layer.items_end().text_right(),
     };
     let mut highlights = Vec::new();
-    if let Some((sung, current)) = ranges {
-        let yellow = hsla_of(KARAOKE_SUNG);
+    if let Some((sung, current)) = ranges.filter(|_| style.karaoke_enabled) {
+        let highlight = hsla_of(style.karaoke_color);
         if !sung.is_empty() {
             highlights.push((
                 sung,
                 HighlightStyle {
-                    color: Some(yellow),
+                    color: Some(highlight),
                     ..Default::default()
                 },
             ));
@@ -177,7 +191,7 @@ pub(crate) fn render_subtitle_overlay(
             highlights.push((
                 current,
                 HighlightStyle {
-                    background_color: Some(yellow.alpha(0.25)),
+                    background_color: Some(highlight.alpha(0.25)),
                     ..Default::default()
                 },
             ));
@@ -191,6 +205,7 @@ pub(crate) fn render_subtitle_overlay(
         .relative()
         .child(StyledText::new(cue.text.clone()).with_highlights(highlights));
     let panel = div()
+        .when(opacity < 1., |panel| panel.opacity(opacity))
         .max_w_full()
         .flex_shrink_0()
         .when(style.background_visible(), |el| {

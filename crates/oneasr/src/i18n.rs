@@ -376,6 +376,13 @@ pub mod L {
     pub const SE_BG_OPACITY: Str = Str::new("背景透明度", "Background opacity");
     pub const SE_PAD_X: Str = Str::new("左右内边距", "Horizontal padding");
     pub const SE_PAD_Y: Str = Str::new("上下内边距", "Vertical padding");
+    pub const SE_KARAOKE_ENABLE: Str = Str::new("逐字高亮（卡拉OK）", "Word highlight (karaoke)");
+    pub const SE_KARAOKE_COLOR: Str = Str::new("高亮颜色", "Highlight color");
+    pub const SE_ANIMATION: Str = Str::new("字幕动效", "Subtitle animation");
+    pub const SE_ANIM_NONE: Str = Str::new("无", "None");
+    pub const SE_ANIM_FADE: Str = Str::new("淡入淡出", "Fade");
+    pub const SE_ANIM_POP: Str = Str::new("轻弹缩放", "Pop");
+    pub const SE_ANIM_DURATION: Str = Str::new("动效时长", "Animation duration");
     pub const SE_RADIUS: Str = Str::new("圆角", "Corner radius");
     pub const SE_ALIGN: Str = Str::new("对齐", "Alignment");
     pub const SE_SAMPLE: Str = Str::new("样例文字", "Sample text");

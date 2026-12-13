@@ -321,7 +321,7 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .and_then(|doc| doc.highlight_ranges(cue, now));
             let style = app.effective_style();
             el.child(super::subtitle_overlay::render_subtitle_overlay(
-                &style, rect, insets, cue, ranges,
+                &style, rect, insets, cue, now, ranges,
             ))
         });
 
@@ -1168,6 +1168,63 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         !bg_on,
         cx,
     ));
+    let divider = || {
+        div()
+            .w_full()
+            .h(px(1.))
+            .flex_shrink_0()
+            .bg(ink.border)
+            .into_any_element()
+    };
+    children.push(divider());
+    children.push(toggle_row(
+        app,
+        StyleToggleKind::Karaoke,
+        t(L::SE_KARAOKE_ENABLE),
+        style.karaoke_enabled,
+        cx,
+    ));
+    if style.karaoke_enabled {
+        children.push(color_row(
+            app,
+            StyleColorKind::Karaoke,
+            t(L::SE_KARAOKE_COLOR),
+            cx,
+        ));
+    }
+    children.push(divider());
+    children.push(field_label(&ink, t(L::SE_ANIMATION)));
+    let mut chips = div().flex().gap(px(space::S1));
+    use oneasr_core::subtitle::styled::AssAnimation;
+    for anim in AssAnimation::ALL {
+        let label = t(match anim {
+            AssAnimation::None => L::SE_ANIM_NONE,
+            AssAnimation::Fade => L::SE_ANIM_FADE,
+            AssAnimation::Pop => L::SE_ANIM_POP,
+        });
+        let is_cur = style.animation == anim;
+        chips = chips.child(
+            btn::secondary(ElementId::Name(format!("se-anim-{}", anim.id()).into()))
+                .small()
+                .child(label)
+                .accessibility_label(label)
+                .selected(is_cur)
+                .toggled(is_cur)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_style_animation(anim, cx)
+                })),
+        );
+    }
+    children.push(chips.into_any_element());
+    children.push(slider_row(
+        app,
+        StyleSliderKind::AnimationMs,
+        t(L::SE_ANIM_DURATION),
+        &format!("{} ms", style.animation_ms),
+        style.animation == AssAnimation::None,
+        cx,
+    ));
+    children.push(divider());
     children.push(field_label(&ink, t(L::SE_ALIGN)));
     children.push(alignment_grid(app, cx));
     for (kind, label, margin) in [
@@ -1309,6 +1366,7 @@ fn slider_name(kind: StyleSliderKind) -> &'static str {
         StyleSliderKind::MarginH => "margin-h",
         StyleSliderKind::MarginV => "margin-v",
         StyleSliderKind::PaddingX => "pad-x",
+        StyleSliderKind::AnimationMs => "anim-ms",
         StyleSliderKind::PaddingY => "pad-y",
         StyleSliderKind::Radius => "radius",
         StyleSliderKind::Opacity => "opacity",
@@ -1330,6 +1388,7 @@ fn color_row(
             StyleColorKind::Primary => "se-color-primary",
             StyleColorKind::Outline => "se-color-outline",
             StyleColorKind::Shadow => "se-color-shadow",
+            StyleColorKind::Karaoke => "se-color-karaoke",
             StyleColorKind::Background => "se-color-background",
         })
         .test_support()
@@ -1361,6 +1420,7 @@ fn toggle_row(
     let _ = app;
     let ink = ink(cx);
     let id = match which {
+        StyleToggleKind::Karaoke => "se-toggle-karaoke",
         StyleToggleKind::Background => "se-toggle-bg",
         StyleToggleKind::Bold => "se-toggle-bold",
         StyleToggleKind::Italic => "se-toggle-italic",

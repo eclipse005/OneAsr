@@ -218,6 +218,10 @@ mod tests {
         let style = AssStyle {
             underline: true,
             shadow_color: [4, 5, 6, 77],
+            karaoke_enabled: false,
+            karaoke_color: [9, 8, 7, 255],
+            animation: super::super::styled::AssAnimation::Pop,
+            animation_ms: 320,
             margin_h: 88.,
             margin_v: 99.,
             ..super::super::styled::preset_by_id("doc").unwrap()

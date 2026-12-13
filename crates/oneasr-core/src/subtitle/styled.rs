@@ -42,9 +42,7 @@ pub type Rgba8 = [u8; 4];
 
 pub const SHADOW_DARK: Rgba8 = [0x00, 0x00, 0x00, 0xA6];
 pub const WHITE: Rgba8 = [0xFF, 0xFF, 0xFF, 0xFF];
-/// 卡拉OK已唱（及当前）段的颜色：libass 里已唱走 PrimaryColour、
-/// 待唱走 SecondaryColour。仅在带 `\k` 的事件内用 `\1c` 临时指定为黄色，
-/// 不动样式行——普通行与用户自选主色都不受影响，待唱部分用白色。
+/// 卡拉OK默认高亮色，待唱部分沿用样式主色。
 pub const KARAOKE_SUNG: Rgba8 = [0xFF, 0xFF, 0x00, 0xFF];
 pub const BLACK: Rgba8 = [0x00, 0x00, 0x00, 0xFF];
 pub const OUTLINE_DARK: Rgba8 = [0x20, 0x20, 0x20, 0xFF];
@@ -151,6 +149,87 @@ impl Default for AssBackground {
     }
 }
 
+pub const ANIMATION_MS_MIN: u32 = 50;
+pub const ANIMATION_MS_MAX: u32 = 800;
+pub const DEFAULT_ANIMATION_MS: u32 = 180;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AssAnimation {
+    #[default]
+    None,
+    /// 淡入淡出。
+    Fade,
+    /// 入场轻弹放大，同时淡入淡出。
+    Pop,
+}
+impl AssAnimation {
+    pub const ALL: [Self; 3] = [Self::None, Self::Fade, Self::Pop];
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Fade => "fade",
+            Self::Pop => "pop",
+        }
+    }
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.id() == id)
+    }
+}
+
+// 两端各占至多半句，短于两个 ASS 时间刻度时不做动效。
+fn effective_fade_ms(duration_ms: u32, cue_len_ms: u64) -> u64 {
+    if cue_len_ms < 20 {
+        return 0;
+    }
+    u64::from(duration_ms.clamp(ANIMATION_MS_MIN, ANIMATION_MS_MAX)).min(cue_len_ms / 2)
+}
+
+pub fn animation_box_ass_tags(
+    animation: AssAnimation,
+    duration_ms: u32,
+    cue_len_ms: u64,
+) -> String {
+    let fade_ms = effective_fade_ms(duration_ms, cue_len_ms);
+    if animation == AssAnimation::None || fade_ms == 0 {
+        return String::new();
+    }
+    format!("\\fad({fade_ms},{fade_ms})")
+}
+
+pub fn animation_ass_tags(animation: AssAnimation, duration_ms: u32, cue_len_ms: u64) -> String {
+    let mut tags = animation_box_ass_tags(animation, duration_ms, cue_len_ms);
+    if animation == AssAnimation::Pop && !tags.is_empty() {
+        let fade_ms = effective_fade_ms(duration_ms, cue_len_ms);
+        tags.push_str(&format!(
+            "\\fscx88\\fscy88\\t(0,{fade_ms},\\fscx100\\fscy100)"
+        ));
+    }
+    tags
+}
+
+/// 按播放时刻采样（透明度系数、缩放倍数），拖动播放头时无需保留状态。
+pub fn animation_sample(
+    animation: AssAnimation,
+    duration_ms: u32,
+    cue_start_ms: u64,
+    cue_end_ms: u64,
+    now_ms: u64,
+) -> (f32, f32) {
+    let fade_ms = effective_fade_ms(duration_ms, cue_end_ms.saturating_sub(cue_start_ms));
+    if animation == AssAnimation::None || fade_ms == 0 {
+        return (1., 1.);
+    }
+    let progress = |ms: u64| (ms as f32 / fade_ms as f32).clamp(0., 1.);
+    let fade_in = progress(now_ms.saturating_sub(cue_start_ms));
+    let fade_out = progress(cue_end_ms.saturating_sub(now_ms));
+    let scale = if animation == AssAnimation::Pop {
+        0.88 + 0.12 * fade_in
+    } else {
+        1.
+    };
+    (fade_in.min(fade_out), scale)
+}
+
 /// 字幕页样式参数。字号/描边/内边距/圆角都以 PlayRes（1920×1080）计量。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AssStyle {
@@ -161,6 +240,10 @@ pub struct AssStyle {
     pub underline: bool,
     pub shadow_color: Rgba8,
     pub primary: Rgba8,
+    pub karaoke_enabled: bool,
+    pub karaoke_color: Rgba8,
+    pub animation: AssAnimation,
+    pub animation_ms: u32,
     pub outline_color: Rgba8,
     pub outline_width: f32,
     pub shadow: f32,
@@ -182,6 +265,10 @@ impl Default for AssStyle {
             underline: false,
             shadow_color: SHADOW_DARK,
             primary: WHITE,
+            karaoke_enabled: true,
+            karaoke_color: KARAOKE_SUNG,
+            animation: AssAnimation::None,
+            animation_ms: DEFAULT_ANIMATION_MS,
             outline_color: OUTLINE_DARK,
             outline_width: 3.2,
             shadow: 1.0,
@@ -234,6 +321,7 @@ impl AssStyle {
     /// 300 号字能把钳制绕过去）。字体名为空或不安全（见 `sanitized_font_name`）
     /// 时回落到本机默认字体；非有限浮点回落到各自默认值再钳位。
     pub fn clamped(mut self) -> Self {
+        self.animation_ms = self.animation_ms.clamp(ANIMATION_MS_MIN, ANIMATION_MS_MAX);
         self.font_size = finite_or(self.font_size, 64.0).clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
         self.outline_width = finite_or(self.outline_width, 3.2).clamp(0.0, OUTLINE_MAX);
         self.shadow = finite_or(self.shadow, 1.0).clamp(0.0, SHADOW_MAX);
@@ -571,11 +659,11 @@ pub fn rounded_rect_path(width: f32, height: f32, radius: f32) -> String {
 
 /// 绘制事件的填充色标签：固定用背景色（不含透明度取反时最容易写错的
 /// 那一侧单独走 `ass_colour`，两条事件共用同一转换）。
-fn drawing_tags(x: f32, y: f32, style: &AssStyle) -> String {
+fn drawing_tags(x: f32, y: f32, style: &AssStyle, anim: &str) -> String {
     // 注意：\p1 开绘制后，\p0 必须放在路径之后的第二个标签块里（见
     // render_styled_ass），写回本块会当场关掉绘制、路径被当正文画出来。
     format!(
-        "{{\\pos({:.0},{:.0})\\an7\\p1\\1c{}&\\alpha{}}}",
+        "{{\\pos({:.0},{:.0})\\an7\\p1\\1c{}&\\alpha{}{anim}}}",
         x,
         y,
         ass_colour(style.background.color),
@@ -589,7 +677,14 @@ fn ass_colour_alpha(alpha: u8) -> String {
 
 /// 文字事件在背景盒下的定位标签：以盒内边距内角为原点，按对齐选锚点，
 /// 让 libass 把多行按水平对齐居中/靠边（锚点 8/5/2 是上中/正中/下中）。
-fn text_tags(box_x: f32, box_y: f32, box_w: f32, box_h: f32, style: &AssStyle) -> String {
+fn text_tags(
+    box_x: f32,
+    box_y: f32,
+    box_w: f32,
+    box_h: f32,
+    style: &AssStyle,
+    anim: &str,
+) -> String {
     let inner_x = box_x + style.background.padding_x;
     let inner_y = box_y + style.background.padding_y;
     let inner_w = (box_w - 2.0 * style.background.padding_x).max(0.0);
@@ -605,7 +700,7 @@ fn text_tags(box_x: f32, box_y: f32, box_w: f32, box_h: f32, style: &AssStyle) -
         (1, 2) => (2, inner_x + inner_w / 2.0, inner_y + inner_h),
         _ => (3, inner_x + inner_w, inner_y + inner_h),
     };
-    format!("{{\\pos({px:.0},{py:.0})\\an{anchor}}}")
+    format!("{{\\pos({px:.0},{py:.0})\\an{anchor}{anim}}}")
 }
 
 /// 正文进 ASS 事件：换行 `\n` → `\N`，其余 `{`/`}` 转义掉（条目文字里出现
@@ -636,15 +731,18 @@ fn ass_body_piece(text: &str) -> String {
 /// 每保存再导入一轮便漂移一段、总时长持续缩水；现在逐段写回自身时长，
 /// 反复保存/导入的时间原样稳定。拼接文本与条目正文不一致时返回 `None`
 /// 让调用方退回纯文本，错位标签比没有更糟。
-fn karaoke_body(cue: &Cue, segments: &[KaraokeSegment]) -> Option<String> {
+fn karaoke_body(cue: &Cue, segments: &[KaraokeSegment], style: &AssStyle) -> Option<String> {
+    if !style.karaoke_enabled {
+        return None;
+    }
     let joined: String = segments.iter().map(|seg| seg.text.as_str()).collect();
     if joined.trim() != cue.text.trim() {
         return None;
     }
     let mut out = format!(
         "{{\\1c{}&\\2c{}&}}",
-        ass_colour(KARAOKE_SUNG),
-        ass_colour(WHITE)
+        ass_colour(style.karaoke_color),
+        ass_colour(style.primary)
     );
     for seg in segments {
         out.push_str(&format!("{{\\k{}}}", seg.duration_ms / 10));
@@ -663,6 +761,10 @@ pub(crate) fn style_to_json(style: &AssStyle) -> serde_json::Value {
         "underline": style.underline,
         "shadow_color": style.shadow_color,
         "primary": style.primary,
+        "karaoke_enabled": style.karaoke_enabled,
+        "karaoke_color": style.karaoke_color,
+        "animation": style.animation.id(),
+        "animation_ms": style.animation_ms,
         "outline_color": style.outline_color,
         "outline_width": style.outline_width,
         "shadow": style.shadow,
@@ -759,25 +861,33 @@ pub fn render_styled_ass_with_karaoke(
         }
         let start = crate::subtitle::ass::fmt_ass_time(cue.start_ms);
         let end = crate::subtitle::ass::fmt_ass_time(cue.end_ms);
+        let cue_len_ms = cue.end_ms.saturating_sub(cue.start_ms);
+        let anim_tags = animation_ass_tags(style.animation, style.animation_ms, cue_len_ms);
         let body = karaoke(cue)
             .filter(|segments| !segments.is_empty())
-            .and_then(|segments| karaoke_body(cue, &segments))
+            .and_then(|segments| karaoke_body(cue, &segments, &style))
             .unwrap_or_else(|| ass_body(&cue.text));
         if style.background_visible() {
             let (box_w, box_h) = measure_box(cue.text.trim(), &style);
             let (box_x, box_y) = box_origin(box_w, box_h, &style);
+            let box_anim = animation_box_ass_tags(style.animation, style.animation_ms, cue_len_ms);
             let path = rounded_rect_path(box_w, box_h, style.background.radius);
             out.push_str(&format!(
                 "Dialogue: 0,{start},{end},Default,,0,0,0,,{}{path}{{\\p0}}\n",
-                drawing_tags(box_x, box_y, &style)
+                drawing_tags(box_x, box_y, &style, &box_anim)
             ));
             out.push_str(&format!(
                 "Dialogue: 1,{start},{end},Default,,0,0,0,,{}{body}\n",
-                text_tags(box_x, box_y, box_w, box_h, &style)
+                text_tags(box_x, box_y, box_w, box_h, &style, &anim_tags)
             ));
         } else {
             out.push_str(&format!(
-                "Dialogue: 0,{start},{end},Default,,0,0,0,,{body}\n"
+                "Dialogue: 0,{start},{end},Default,,0,0,0,,{}{body}\n",
+                if anim_tags.is_empty() {
+                    String::new()
+                } else {
+                    format!("{{{anim_tags}}}")
+                }
             ));
         }
     }
@@ -904,6 +1014,22 @@ pub(crate) fn style_from_json(value: &serde_json::Value) -> Option<AssStyle> {
     if let Some(bold) = flag("bold") {
         style.bold = bold;
     }
+    style.karaoke_enabled = flag("karaoke_enabled").unwrap_or(style.karaoke_enabled);
+    style.karaoke_color = object
+        .get("karaoke_color")
+        .and_then(rgba_from_json)
+        .unwrap_or(style.karaoke_color);
+    style.animation = object
+        .get("animation")
+        .and_then(serde_json::Value::as_str)
+        .and_then(AssAnimation::from_id)
+        .unwrap_or_default();
+    if let Some(ms) = object
+        .get("animation_ms")
+        .and_then(serde_json::Value::as_u64)
+    {
+        style.animation_ms = u32::try_from(ms).unwrap_or(u32::MAX);
+    }
     style.underline = flag("underline").unwrap_or(false);
     style.shadow_color = object
         .get("shadow_color")
@@ -950,6 +1076,95 @@ mod tests {
             end_ms,
             text: text.to_string(),
         }
+    }
+
+    fn animated_line(style: &AssStyle) -> String {
+        render_styled_ass_with_karaoke(&[cue(100, 1100, "甲乙")], style, &|_| {
+            Some(std::sync::Arc::from([
+                KaraokeSegment {
+                    duration_ms: 370,
+                    text: "甲".into(),
+                },
+                KaraokeSegment {
+                    duration_ms: 630,
+                    text: "乙".into(),
+                },
+            ]))
+        })
+    }
+    #[test]
+    fn karaoke_customization_and_disable_in_ass() {
+        let mut style = AssStyle {
+            karaoke_color: [255, 0, 0, 255],
+            primary: [0, 0, 255, 255],
+            ..Default::default()
+        };
+        assert!(animated_line(&style).contains(r"{\1c&H000000FF&\2c&H00FF0000&}{\k37}甲{\k63}乙"));
+        style.karaoke_enabled = false;
+        let plain = animated_line(&style);
+        assert!(
+            plain.contains("甲乙")
+                && !plain.contains(r"\k")
+                && !plain.contains(r"\1c")
+                && !plain.contains(r"\2c")
+        );
+    }
+    #[test]
+    fn animation_tags_sample_and_reimport() {
+        use AssAnimation::{Fade, Pop};
+        let pop = r"\fad(180,180)\fscx88\fscy88\t(0,180,\fscx100\fscy100)";
+        assert_eq!(animation_ass_tags(Pop, 180, 1000), pop);
+        assert_eq!(animation_ass_tags(Fade, 180, 101), r"\fad(50,50)");
+        assert_eq!(animation_ass_tags(Pop, 180, 19), "");
+        assert_eq!(animation_ass_tags(Fade, 900, 2000), r"\fad(800,800)");
+        assert_eq!(animation_ass_tags(Fade, 1, 2000), r"\fad(50,50)");
+        let sample = |now| animation_sample(Pop, 180, 100, 1100, now);
+        assert_eq!(sample(100), (0., 0.88));
+        assert_eq!(sample(190), (0.5, 0.94));
+        assert_eq!(sample(600), (1., 1.));
+        assert_eq!(sample(1010), (0.5, 1.));
+        assert_eq!(sample(1100), (0., 1.));
+        assert_eq!(animation_sample(Fade, 180, 0, 100, 25), (0.5, 1.));
+        assert_eq!(animation_sample(Pop, 180, 100, 90, 100), (1., 1.));
+        assert_eq!(
+            style_from_json(&serde_json::json!({})),
+            Some(AssStyle::default())
+        );
+        let mut style = AssStyle {
+            animation: Pop,
+            karaoke_color: [1, 2, 3, 255],
+            ..Default::default()
+        };
+        assert!(animated_line(&style).contains(&format!("{{{pop}}}")));
+        style.background.enabled = true;
+        for animation in [Pop, Fade] {
+            style.animation = animation;
+            let ass = animated_line(&style);
+            assert_eq!(parse_oneasr_style(&ass), Some(style.clone()));
+            let mut events = ass.lines().filter(|l| l.starts_with("Dialogue:"));
+            let drawing = events.next().unwrap();
+            assert!(drawing.contains(r"\fad(180,180)") && !drawing.contains(r"\fsc"));
+            assert!(
+                events
+                    .next()
+                    .unwrap()
+                    .contains(&animation_ass_tags(animation, 180, 1000))
+            );
+            let parsed = crate::subtitle::finished::parse_ass_karaoke(&ass);
+            assert_eq!(parsed.len(), 1);
+            assert_eq!(parsed[0].0.text, "甲乙");
+            assert_eq!(
+                parsed[0]
+                    .1
+                    .iter()
+                    .map(|seg| (seg.text.as_str(), seg.duration_ms))
+                    .collect::<Vec<_>>(),
+                [("甲", 370), ("乙", 630)]
+            );
+        }
+        style.karaoke_enabled = false;
+        style.animation_ms = 330;
+        assert_eq!(style_from_json(&style_to_json(&style)), Some(style));
     }
 
     #[test]

@@ -23,7 +23,9 @@ use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::*;
 use oneasr_core::subtitle::burn::{BurnCaps, BurnError};
 use oneasr_core::subtitle::presets::UserStylePresetStore;
-use oneasr_core::subtitle::styled::{AssAlignment, AssStyle, MARGIN_MAX, Rgba8};
+use oneasr_core::subtitle::styled::{
+    ANIMATION_MS_MAX, ANIMATION_MS_MIN, AssAlignment, AssAnimation, AssStyle, MARGIN_MAX, Rgba8,
+};
 
 use crate::app::effects::AppCommand;
 use crate::app::subtitle_timeline::{
@@ -48,6 +50,7 @@ pub(crate) enum StyleSliderKind {
     MarginH,
     MarginV,
     PaddingX,
+    AnimationMs,
     PaddingY,
     Radius,
     Opacity,
@@ -58,11 +61,13 @@ pub(crate) enum StyleColorKind {
     Primary,
     Outline,
     Shadow,
+    Karaoke,
     Background,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StyleToggleKind {
+    Karaoke,
     Background,
     Bold,
     Italic,
@@ -79,9 +84,11 @@ pub(crate) struct StyleControls {
     margin_v: Entity<SliderState>,
     padding_x: Entity<SliderState>,
     padding_y: Entity<SliderState>,
+    animation_ms: Entity<SliderState>,
     radius: Entity<SliderState>,
     opacity: Entity<SliderState>,
     primary_picker: Entity<ColorPickerState>,
+    karaoke_picker: Entity<ColorPickerState>,
     outline_picker: Entity<ColorPickerState>,
     shadow_picker: Entity<ColorPickerState>,
     background_picker: Entity<ColorPickerState>,
@@ -572,6 +579,14 @@ impl OneAsrApp {
         let margin_v = make_slider(cx, window, 0.0, MARGIN_MAX, 2.0, style.margin_v);
         let padding_x = make_slider(cx, window, 0.0, 80.0, 1.0, style.background.padding_x);
         let padding_y = make_slider(cx, window, 0.0, 40.0, 1.0, style.background.padding_y);
+        let animation_ms = make_slider(
+            cx,
+            window,
+            ANIMATION_MS_MIN as f32,
+            ANIMATION_MS_MAX as f32,
+            10.0,
+            style.animation_ms as f32,
+        );
         let radius = make_slider(cx, window, 0.0, 40.0, 1.0, style.background.radius);
         let opacity = make_slider(
             cx,
@@ -581,6 +596,9 @@ impl OneAsrApp {
             1.0,
             opacity_pct(style.background.color[3]),
         );
+        let karaoke_picker = cx.new(|cx| {
+            ColorPickerState::new(window, cx).default_value(hsla_of(style.karaoke_color))
+        });
         let primary_picker =
             cx.new(|cx| ColorPickerState::new(window, cx).default_value(hsla_of(style.primary)));
         let shadow_picker = cx
@@ -614,6 +632,7 @@ impl OneAsrApp {
         slider_sub(&mut subs, &margin_v, StyleSliderKind::MarginV, cx);
         slider_sub(&mut subs, &padding_x, StyleSliderKind::PaddingX, cx);
         slider_sub(&mut subs, &padding_y, StyleSliderKind::PaddingY, cx);
+        slider_sub(&mut subs, &animation_ms, StyleSliderKind::AnimationMs, cx);
         slider_sub(&mut subs, &radius, StyleSliderKind::Radius, cx);
         slider_sub(&mut subs, &opacity, StyleSliderKind::Opacity, cx);
 
@@ -630,6 +649,7 @@ impl OneAsrApp {
             );
         };
         picker_sub(&mut subs, &primary_picker, StyleColorKind::Primary, cx);
+        picker_sub(&mut subs, &karaoke_picker, StyleColorKind::Karaoke, cx);
         picker_sub(&mut subs, &outline_picker, StyleColorKind::Outline, cx);
         picker_sub(&mut subs, &shadow_picker, StyleColorKind::Shadow, cx);
         picker_sub(
@@ -677,9 +697,11 @@ impl OneAsrApp {
             margin_v,
             padding_x,
             padding_y,
+            animation_ms,
             radius,
             opacity,
             primary_picker,
+            karaoke_picker,
             outline_picker,
             shadow_picker,
             background_picker,
@@ -707,6 +729,7 @@ impl OneAsrApp {
         set(&controls.margin_v, style.margin_v, cx);
         set(&controls.padding_x, style.background.padding_x, cx);
         set(&controls.padding_y, style.background.padding_y, cx);
+        set(&controls.animation_ms, style.animation_ms as f32, cx);
         set(&controls.radius, style.background.radius, cx);
         set(
             &controls.opacity,
@@ -718,6 +741,7 @@ impl OneAsrApp {
                 entity.update(cx, |state, cx| state.set_value(value, window, cx));
             };
         set_color(&controls.primary_picker, hsla_of(style.primary), cx);
+        set_color(&controls.karaoke_picker, hsla_of(style.karaoke_color), cx);
         set_color(&controls.outline_picker, hsla_of(style.outline_color), cx);
         set_color(&controls.shadow_picker, hsla_of(style.shadow_color), cx);
         set_color(
@@ -919,6 +943,14 @@ impl OneAsrApp {
         cx.notify();
     }
 
+    pub(crate) fn set_style_animation(&mut self, animation: AssAnimation, cx: &mut Context<Self>) {
+        let mut next = self.effective_style();
+        next.animation = animation;
+        if self.apply_style_change(next) {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn set_style_font(
         &mut self,
         name: String,
@@ -954,6 +986,7 @@ impl OneAsrApp {
     ) {
         let mut next = self.effective_style();
         match which {
+            StyleToggleKind::Karaoke => next.karaoke_enabled = on,
             StyleToggleKind::Background => next.background.enabled = on,
             StyleToggleKind::Bold => next.bold = on,
             StyleToggleKind::Italic => next.italic = on,
@@ -981,6 +1014,7 @@ impl OneAsrApp {
             StyleSliderKind::MarginV => next.margin_v = value,
             StyleSliderKind::PaddingX => next.background.padding_x = value,
             StyleSliderKind::PaddingY => next.background.padding_y = value,
+            StyleSliderKind::AnimationMs => next.animation_ms = value.round() as u32,
             StyleSliderKind::Radius => next.background.radius = value,
             StyleSliderKind::Opacity => {
                 next.background.color[3] = alpha_of_pct(value);
@@ -1009,6 +1043,7 @@ impl OneAsrApp {
         let mut next = self.effective_style();
         match kind {
             StyleColorKind::Primary => next.primary = rgba,
+            StyleColorKind::Karaoke => next.karaoke_color = rgba,
             StyleColorKind::Outline => next.outline_color = rgba,
             StyleColorKind::Shadow => next.shadow_color = rgba,
             StyleColorKind::Background => {
@@ -2185,6 +2220,7 @@ impl StyleControls {
             StyleSliderKind::MarginV => &self.margin_v,
             StyleSliderKind::PaddingX => &self.padding_x,
             StyleSliderKind::PaddingY => &self.padding_y,
+            StyleSliderKind::AnimationMs => &self.animation_ms,
             StyleSliderKind::Radius => &self.radius,
             StyleSliderKind::Opacity => &self.opacity,
         }
@@ -2193,6 +2229,7 @@ impl StyleControls {
     pub(crate) fn picker(&self, kind: StyleColorKind) -> &Entity<ColorPickerState> {
         match kind {
             StyleColorKind::Primary => &self.primary_picker,
+            StyleColorKind::Karaoke => &self.karaoke_picker,
             StyleColorKind::Outline => &self.outline_picker,
             StyleColorKind::Shadow => &self.shadow_picker,
             StyleColorKind::Background => &self.background_picker,
