@@ -45,6 +45,7 @@ impl QueueState {
                     &task_language,
                 );
                 if let Some(task) = self.find_task_mut(id) {
+                    task.page = crate::app::task::TaskPageKind::Script;
                     task.transcript = Some(staged);
                 }
                 // 挂载改变任务归属页：自动页选中若还指着这条，拨到本页下一条。
@@ -71,7 +72,7 @@ impl QueueState {
         if let Some(t) = self.find_task_mut(id) {
             t.transcript = None;
         }
-        // 移除文稿后该任务归自动页：文稿页选中拨正，任务本身留在队列里。
+        // 移除只解除挂载，任务和选中仍留在文稿匹配页。
         self.reconcile_selections();
         self.undo = Some(UndoState {
             tasks: Vec::new(),
@@ -207,6 +208,7 @@ impl QueueState {
                     &task_language,
                 );
                 if let Some(task) = self.find_task_mut(id) {
+                    task.page = crate::app::task::TaskPageKind::Script;
                     task.transcript = Some(staged);
                 }
                 AppEffects::notify()
@@ -540,6 +542,7 @@ mod tests {
     fn task_with_script(id: &str, path: PathBuf, text: &str) -> Task {
         let mut task = Task::from_path(PathBuf::from(format!("{id}.wav")), "zh");
         task.id = id.to_owned();
+        task.page = crate::app::task::TaskPageKind::Script;
         task.transcript = Some(StagedTranscript::from_core(
             &Transcript {
                 text: text.into(),
@@ -630,8 +633,10 @@ mod tests {
 
         let _ = q.remove_transcript("b.wav", t0);
         assert!(
-            q.find_task("b.wav").is_some_and(|t| !t.has_script()),
-            "移除文稿后该行回自动页且不再带文稿"
+            q.find_task("b.wav").is_some_and(
+                |t| !t.has_script() && t.page_kind() == crate::app::task::TaskPageKind::Script
+            ),
+            "移除后保留未配对的文稿匹配任务"
         );
 
         // 交错：行本身开始跑、另一行跑完，用户新增一行并改了自动页选中。

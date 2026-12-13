@@ -430,6 +430,9 @@ impl RunnerState {
         hotwords: &HotwordStore,
         task: &Task,
     ) -> Option<String> {
+        if task.needs_script() {
+            return Some(crate::i18n::t(L::WHY_NO_SCRIPT).to_owned());
+        }
         let row = settings_for_row(settings, hotwords, task, oneasr_core::i18n::ui_lang());
         if task.has_script() {
             row.can_start_transcript().err()
@@ -449,9 +452,19 @@ impl RunnerState {
         page: Option<TaskPageKind>,
     ) -> AppEffects {
         let first_pending = queue.tasks().iter().find(|t| {
-            t.status == TaskStatus::Pending && page.is_none_or(|want| t.page_kind() == want)
+            t.status == TaskStatus::Pending
+                && !t.needs_script()
+                && page.is_none_or(|want| t.page_kind() == want)
         });
         let Some(first_pending) = first_pending else {
+            if page == Some(TaskPageKind::Script)
+                && queue
+                    .tasks()
+                    .iter()
+                    .any(|t| t.status == TaskStatus::Pending && t.needs_script())
+            {
+                return AppEffects::notice(Notice::warn(crate::i18n::t(L::WHY_NO_SCRIPT)));
+            }
             return AppEffects::notice(Notice::info(crate::i18n::t(L::NO_PENDING)));
         };
         // 拦截原因按页取：自动页看全局就绪，文稿页只看这一行要的对齐器等条件。
@@ -472,7 +485,11 @@ impl RunnerState {
                 let pending_ids: Vec<String> = queue
                     .tasks()
                     .iter()
-                    .filter(|t| t.status == TaskStatus::Pending && t.page_kind() == want)
+                    .filter(|t| {
+                        t.status == TaskStatus::Pending
+                            && !t.needs_script()
+                            && t.page_kind() == want
+                    })
                     .map(|t| t.id.clone())
                     .collect();
                 for id in &pending_ids {
@@ -505,7 +522,11 @@ impl RunnerState {
         {
             return AppEffects::default();
         }
-        let needs_save = row.transcript.as_ref().is_some_and(|s| s.dirty());
+        // SRT 拆并行后只能用内存正文打轴，保留脏标记和源文件时间戳。
+        let needs_save = row
+            .transcript
+            .as_ref()
+            .is_some_and(|s| s.dirty() && !s.is_srt_line_count_mismatch());
         if needs_save
             && let Some(Err(err)) = queue
                 .find_task_mut(id)
@@ -1038,6 +1059,89 @@ mod tests {
         task
     }
 
+    fn alignment_settings(root: &std::path::Path) -> Settings {
+        let mut settings = Settings {
+            output_srt: true,
+            ..Settings::default()
+        };
+        let id = oneasr_core::ModelId::OmniAsrCtc300M;
+        settings.set_model_dir(
+            id,
+            oneasr_core::model::testing::install_catalog_dir(id, root),
+        );
+        settings
+    }
+
+    #[test]
+    fn page_batch_skips_unpaired_and_warns_when_none_ready() {
+        use super::{L, TaskPageKind::Script};
+        let dir = crate::app::task::TaskTestDir::new();
+        let settings = alignment_settings(&dir.0);
+        let store = HotwordStore::default();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut runner = RunnerState::default();
+        runner.running_id = Some("active".into());
+        let mut queue = QueueState::default();
+        let mut empty = task("empty.wav");
+        empty.page = Script;
+        let why = crate::i18n::t(L::WHY_NO_SCRIPT);
+        assert_eq!(
+            RunnerState::start_blocker_for(&settings, &store, &empty).as_deref(),
+            Some(why)
+        );
+        queue.tasks.push(empty);
+        let notice = runner
+            .start_all_for(&mut queue, &settings, &store, &tx, Some(Script))
+            .notice
+            .unwrap();
+        assert_eq!(notice.kind, NoticeKind::Warn);
+        assert_eq!(notice.text, why);
+        let path = dir.0.join("ready.txt");
+        std::fs::write(&path, "ready").unwrap();
+        queue.tasks.push(task("ready.wav"));
+        queue.attach_transcript("ready.wav", path);
+        runner.start_all_for(&mut queue, &settings, &store, &tx, Some(Script));
+        assert_eq!(queue.tasks[0].status, TaskStatus::Pending);
+        assert_eq!(queue.tasks[1].status, TaskStatus::Queued);
+        queue.assign_positions(true);
+        assert_eq!(queue.tasks[0].status, TaskStatus::Pending);
+    }
+
+    #[test]
+    fn page_srt_split_queues_without_overwriting_source() {
+        let dir = crate::app::task::TaskTestDir::new();
+        let settings = alignment_settings(&dir.0);
+        let path = dir.0.join("clip.SRT");
+        let original = "1\r\n00:00:00,000 --> 00:00:01,000\r\none two\r\n\r\n";
+        std::fs::write(&path, original).unwrap();
+        let mut queue = QueueState::default();
+        queue.tasks.push(task("clip.wav"));
+        queue.attach_transcript("clip.wav", path.clone());
+        let staged = queue.tasks[0].script_mut().unwrap();
+        assert!(!staged.is_srt_line_count_mismatch());
+        staged.set_text("one\n  \ntwo".into());
+        assert!(staged.is_srt_line_count_mismatch());
+        assert!(staged.save().is_err());
+        staged.path = Some(dir.0.join("clip.txt"));
+        assert!(!staged.is_srt_line_count_mismatch());
+        staged.path = Some(path.clone());
+        let mut runner = RunnerState::default();
+        runner.running_id = Some("active".into());
+        let (tx, _rx) = std::sync::mpsc::channel();
+        runner.start_task(
+            &mut queue,
+            "clip.wav",
+            &settings,
+            &HotwordStore::default(),
+            &tx,
+        );
+        assert_eq!(queue.tasks[0].status, TaskStatus::Queued);
+        let staged = queue.tasks[0].script().unwrap();
+        assert!(staged.dirty());
+        assert_eq!(staged.text(), "one\n  \ntwo");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    }
+
     #[test]
     fn a_row_with_a_script_leaves_the_timeline_aligner_alone() {
         use oneasr_core::HotwordStore;
@@ -1054,6 +1158,7 @@ mod tests {
             "没挂文稿时不该改用户选的时间轴模型"
         );
 
+        row.page = crate::app::task::TaskPageKind::Script;
         row.transcript = Some(crate::app::task::StagedTranscript::from_core(
             &Transcript {
                 text: "x".into(),
@@ -1443,6 +1548,7 @@ mod tests {
 
         fn scripted(name: &str) -> Task {
             let mut row = task(name);
+            row.page = crate::app::task::TaskPageKind::Script;
             row.transcript = Some(StagedTranscript::from_core(
                 &Transcript {
                     text: "台词".into(),

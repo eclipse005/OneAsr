@@ -6,9 +6,7 @@ use std::time::Instant;
 use oneasr_core::i18n::UiLang;
 use oneasr_core::normalize_source_language;
 
-/// 任务属于哪个页面：挂了文稿的是「文稿匹配」，没挂的是「自动转写」。
-/// 两页共享同一份任务表与调度，页面只是视图与操作的范围——归属随
-/// 文稿挂载 / 移除实时变化，不另存一份标记（存了就会和文稿状态漂移）。
+/// 文稿匹配页可以先添加媒体，移除文稿也保留页面归属。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskPageKind {
     Auto,
@@ -106,6 +104,7 @@ pub struct Task {
 
     pub models: Option<TaskModels>,
 
+    pub page: TaskPageKind,
     pub transcript: Option<StagedTranscript>,
 }
 
@@ -310,6 +309,14 @@ impl StagedTranscript {
         self.set_text(lines.join("\n"));
     }
 
+    pub fn is_srt_line_count_mismatch(&self) -> bool {
+        self.path
+            .as_deref()
+            .and_then(|p| p.extension())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("srt"))
+            && srt_lines(&self.text).count() != srt_blocks(&normalize_srt(&self.original)).count()
+    }
+
     pub fn save(&mut self) -> Result<(), String> {
         let Some(path) = self.path.clone() else {
             return Err(crate::i18n::t(crate::i18n::L::TR_SAVE_NO_PATH).to_owned());
@@ -361,15 +368,25 @@ impl StagedTranscript {
     }
 }
 
+fn normalize_srt(original: &str) -> String {
+    original
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+}
+
+fn srt_blocks(norm: &str) -> impl Iterator<Item = &str> {
+    norm.split("\n\n").map(str::trim).filter(|b| !b.is_empty())
+}
+
+fn srt_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter(|l| !l.trim().is_empty())
+}
+
 pub fn rewrite_srt(original: &str, text: &str) -> Result<String, String> {
-    let original = original.trim_start_matches('\u{feff}');
-    let norm = original.replace("\r\n", "\n").replace('\r', "\n");
-    let cues: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let blocks: Vec<&str> = norm
-        .split("\n\n")
-        .map(str::trim)
-        .filter(|b| !b.is_empty())
-        .collect();
+    let norm = normalize_srt(original);
+    let cues: Vec<_> = srt_lines(text).collect();
+    let blocks: Vec<_> = srt_blocks(&norm).collect();
     if blocks.len() != cues.len() {
         return Err(crate::i18n::transcript_cue_mismatch(
             cues.len(),
@@ -409,12 +426,12 @@ impl Task {
         self.transcript.is_some()
     }
 
+    pub fn needs_script(&self) -> bool {
+        self.page_kind() == TaskPageKind::Script && !self.has_script()
+    }
+
     pub fn page_kind(&self) -> TaskPageKind {
-        if self.has_script() {
-            TaskPageKind::Script
-        } else {
-            TaskPageKind::Auto
-        }
+        self.page
     }
 
     pub fn script_mut(&mut self) -> Option<&mut StagedTranscript> {
@@ -458,6 +475,7 @@ impl Task {
             output_file: None,
             timing: None,
             models: None,
+            page: TaskPageKind::Auto,
             transcript: None,
         }
     }
@@ -560,6 +578,27 @@ pub fn accept_input_path(path: &Path) -> bool {
     std::fs::metadata(path)
         .map(|m| m.is_file())
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+pub(crate) struct TaskTestDir(pub PathBuf);
+
+#[cfg(test)]
+impl TaskTestDir {
+    pub fn new() -> Self {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("oneasr-page-{}-{n}", std::process::id(),));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+#[cfg(test)]
+impl Drop for TaskTestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 #[cfg(test)]

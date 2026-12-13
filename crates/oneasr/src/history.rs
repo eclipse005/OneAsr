@@ -867,6 +867,7 @@ mod tests {
             encoding: None,
         };
         let mut task = task("sample.wav");
+        task.page = crate::app::task::TaskPageKind::Script;
         task.transcript = Some(crate::app::task::StagedTranscript::from_core(&core, None));
         let entry = record_success(
             &task,

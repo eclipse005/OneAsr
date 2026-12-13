@@ -14,6 +14,7 @@ use crate::app::task::{Task, TaskPageKind, TaskStatus, accept_input_path};
 use crate::app::{Notice, OneAsrApp};
 use crate::i18n::L;
 use crate::ui::Screen;
+use oneasr_core::task::QueuePageKind;
 
 pub(crate) const UNDO_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 pub(crate) const CLEAR_CONFIRM_WINDOW: std::time::Duration = std::time::Duration::from_secs(4);
@@ -57,6 +58,14 @@ fn insert_removed(tasks: &mut Vec<Task>, positions: &[usize], removed: Vec<Task>
             continue;
         }
         tasks.insert(ix.min(tasks.len()), task);
+    }
+}
+
+fn restored_page(page: Option<QueuePageKind>, had_path: bool, loaded: bool) -> TaskPageKind {
+    if loaded || page == Some(QueuePageKind::Script) || (page.is_none() && had_path) {
+        TaskPageKind::Script
+    } else {
+        TaskPageKind::Auto
     }
 }
 
@@ -266,7 +275,7 @@ pub(crate) fn stem_key(path: &std::path::Path) -> Option<String> {
 }
 
 pub(super) fn jumps_to_queue(screen: Screen, added: usize) -> bool {
-    added > 0 && screen != Screen::Queue
+    added > 0 && !matches!(screen, Screen::Queue | Screen::Transcript)
 }
 
 pub(crate) fn expand_dropped_dirs(paths: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -307,7 +316,7 @@ fn collect_dropped_files(dir: &std::path::Path, depth: usize, out: &mut Vec<Path
 pub(super) fn assign_queue_positions(tasks: &mut [Task], mark_queued: bool) {
     let mut next = 0u64;
     for task in tasks.iter_mut() {
-        if matches!(task.status, TaskStatus::Pending | TaskStatus::Queued) {
+        if matches!(task.status, TaskStatus::Pending | TaskStatus::Queued) && !task.needs_script() {
             task.queue_seq = Some(next);
             if mark_queued {
                 task.set_status(TaskStatus::Queued);
@@ -397,7 +406,7 @@ impl QueueState {
         }
     }
 
-    /// 任务在两页之间的归属变了（挂上 / 移走文稿）时，把两页选中拨正：
+    /// 任务在两页之间的归属变了（挂上文稿）时，把两页选中拨正：
     /// 选中行若已不在本页，落到本页第一条，没有则无选中。
     pub(crate) fn reconcile_selections(&mut self) {
         // 先记下两页是否还指着本页任务，再拨正失效的一侧。
@@ -555,6 +564,10 @@ impl QueueState {
             .iter()
             .filter(|task| task.status != TaskStatus::Done)
             .map(|task| oneasr_core::task::QueueRecord {
+                page_kind: Some(match task.page_kind() {
+                    TaskPageKind::Auto => QueuePageKind::Auto,
+                    TaskPageKind::Script => QueuePageKind::Script,
+                }),
                 id: task.id.clone(),
                 path: task.path.display().to_string(),
                 name: task.name.clone(),
@@ -622,6 +635,11 @@ impl QueueState {
                         &task.language,
                     ));
             }
+            task.page = restored_page(
+                record.page_kind,
+                record.transcript.is_some(),
+                task.has_script(),
+            );
             task.output_file = record.output_file.as_ref().map(PathBuf::from);
             if let (Some(asr), Some(aligner)) =
                 (record.asr_model.as_deref(), record.aligner_model.as_deref())
@@ -671,6 +689,11 @@ impl QueueState {
         let paths = expand_dropped_dirs(paths);
         let (media, scripts) = split_dropped(&paths);
 
+        let default_page = if screen == Screen::Transcript {
+            TaskPageKind::Script
+        } else {
+            TaskPageKind::Auto
+        };
         let first_new = self.tasks.len();
         let mut added = 0usize;
         let mut effects = AppEffects::notify().with_save_queue();
@@ -678,11 +701,16 @@ impl QueueState {
             if !accept_input_path(&path) {
                 continue;
             }
-            if self.tasks.iter().any(|t| t.path == path) {
+            if self
+                .tasks
+                .iter()
+                .any(|t| t.path == path && t.page_kind() == default_page)
+            {
                 continue;
             }
             let asr = settings.selected_asr_id();
             let mut task = Task::from_path(path, settings.language.clone());
+            task.page = default_page;
             task.hotword_group = reconcile_hotword_group(
                 hotwords,
                 asr,
@@ -707,35 +735,28 @@ impl QueueState {
                 .iter()
                 .map(|t| (t.path.clone(), t.transcript.is_some()))
                 .collect();
-            let target = script_target(&rows, &script).map(|ix| first_new + ix);
-            match target {
-                Some(ix) => {
-                    if let Ok(t) = oneasr_core::transcript::read_transcript(&script) {
-                        let task_language = self.tasks[ix].language.clone();
-                        self.tasks[ix].transcript =
-                            Some(crate::app::task::StagedTranscript::from_core_with_language(
-                                &t,
-                                Some(script.clone()),
-                                &task_language,
-                            ));
-                        paired += 1;
-                        last_attached = Some(self.tasks[ix].id.clone());
-                    }
-                }
-                None => match self.selected.clone() {
-                    Some(id) => {
-                        let attach_fx = self.attach_transcript(&id, script.clone());
-                        effects.merge(attach_fx);
-                        if self.find_task(&id).is_some_and(|t| t.has_script()) {
-                            paired += 1;
-                            last_attached = Some(id);
-                        }
-                    }
-                    None => {
-                        effects.notice = Some(Notice::error(crate::i18n::t(L::SCRIPT_NO_MEDIA)));
-                    }
-                },
+            let target = script_target(&rows, &script)
+                .map(|ix| &self.tasks[first_new + ix])
+                .or_else(|| {
+                    let stem = stem_key(&script)?;
+                    self.tasks[..first_new].iter().find(|t| {
+                        t.page_kind() == TaskPageKind::Script
+                            && !t.has_script()
+                            && stem_key(&t.path).as_ref() == Some(&stem)
+                    })
+                })
+                .map(|t| t.id.clone())
+                .or_else(|| self.selected_for(default_page).map(str::to_owned));
+            let Some(id) = target else {
+                effects.notice = Some(Notice::error(crate::i18n::t(L::SCRIPT_NO_MEDIA)));
+                continue;
+            };
+            let attached = self.attach_transcript(&id, script);
+            if attached.save_queue {
+                paired += 1;
+                last_attached = Some(id);
             }
+            effects.merge(attached);
         }
         self.reconcile_selections();
         if let Some(attached_id) = last_attached.clone() {
@@ -751,7 +772,11 @@ impl QueueState {
             } else {
                 crate::i18n::tasks_added(added)
             }));
-            if last_attached.is_none() {
+            if last_attached.is_none() && screen == Screen::Transcript {
+                let id = self.tasks[first_new].id.clone();
+                effects.scroll_match_to = self.view_position(TaskPageKind::Script, &id);
+                self.match_selected = Some(id);
+            } else if last_attached.is_none() {
                 effects.jump_to_queue = jumps_to_queue(screen, added);
                 // 自动页虚拟列表按视图下标滚动：滚到最后一条自动任务。
                 let last_auto = self
@@ -871,9 +896,12 @@ impl QueueState {
 
     pub(crate) fn select(&mut self, id: &str) {
         self.selected = Some(id.to_owned());
-        // 选中一条已挂文稿的任务时，文稿页的选中也跟着停在这条上：
+        // 选中一条文稿匹配任务时，文稿页的选中也跟着停在这条上：
         // 从队列点开它的文稿、在匹配页回看时，落点一致。
-        if self.find_task(id).is_some_and(|t| t.has_script()) {
+        if self
+            .find_task(id)
+            .is_some_and(|t| t.page_kind() == TaskPageKind::Script)
+        {
             self.match_selected = Some(id.to_owned());
         }
     }
@@ -1420,9 +1448,9 @@ mod tests {
     }
 
     #[test]
-    fn adding_files_jumps_back_to_the_queue_from_any_other_screen() {
+    fn adding_files_jumps_to_queue_outside_task_pages() {
+        assert!(!jumps_to_queue(Screen::Transcript, 1));
         for screen in [
-            Screen::Transcript,
             Screen::Hotwords,
             Screen::Stats,
             Screen::History,
@@ -1652,6 +1680,48 @@ mod tests {
     }
 
     #[test]
+    fn page_restore_preserves_missing_scripts_and_migrates_old_records() {
+        use super::{QueuePageKind as Stored, restored_page};
+        use TaskPageKind::{Auto, Script};
+        assert_eq!(restored_page(Some(Stored::Script), false, false), Script);
+        assert_eq!(restored_page(Some(Stored::Script), true, false), Script);
+        assert_eq!(restored_page(Some(Stored::Auto), true, false), Auto);
+        assert_eq!(restored_page(Some(Stored::Auto), true, true), Script);
+        assert_eq!(restored_page(None, false, false), Auto);
+        assert_eq!(restored_page(None, true, false), Script);
+        assert_eq!(restored_page(None, true, true), Script);
+    }
+
+    #[test]
+    fn page_media_first_pairs_later_by_stem() {
+        let dir = crate::app::task::TaskTestDir::new();
+        let a = dir.0.join("a.wav");
+        let b = dir.0.join("b.wav");
+        let script = dir.0.join("B.txt");
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        std::fs::write(&script, "words").unwrap();
+        let mut q = QueueState::default();
+        let settings = Settings::default();
+        let store = HotwordStore::default();
+        q.add_paths(vec![a.clone()], &settings, &store, Screen::Queue);
+        let fx = q.add_paths(vec![a.clone(), a, b], &settings, &store, Screen::Transcript);
+        assert_eq!(q.tasks.len(), 3);
+        assert_eq!(q.view_indices(TaskPageKind::Script), vec![1, 2]);
+        assert!(!q.tasks[1].has_script());
+        assert!(!fx.jump_to_queue);
+        assert_eq!(fx.scroll_match_to, Some(0));
+        assert_eq!(q.match_selected_id(), Some(q.tasks[1].id.as_str()));
+        let records = q.records();
+        assert_eq!(records[0].page_kind, Some(super::QueuePageKind::Auto));
+        assert_eq!(records[1].page_kind, Some(super::QueuePageKind::Script));
+        q.add_paths(vec![script], &settings, &store, Screen::Transcript);
+        assert!(!q.tasks[0].has_script() && !q.tasks[1].has_script());
+        assert!(q.tasks[2].has_script());
+        assert_eq!(q.match_selected_id(), Some(q.tasks[2].id.as_str()));
+    }
+
+    #[test]
     fn queue_state_add_paths_pairs_matching_script_and_emits_probe() {
         let dir = std::env::temp_dir().join(format!("oneasr-qstate-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
@@ -1735,6 +1805,7 @@ mod tests {
         let mut a = task("a.wav");
         a.status = TaskStatus::Processing;
         let mut b = task("b.wav");
+        b.page = crate::app::task::TaskPageKind::Script;
         b.transcript = Some(crate::app::task::StagedTranscript::from_core(
             &oneasr_core::transcript::Transcript {
                 text: "测试".into(),
@@ -1765,6 +1836,7 @@ mod tests {
 
     fn scripted(name: &str) -> Task {
         let mut task = task(name);
+        task.page = crate::app::task::TaskPageKind::Script;
         task.transcript = Some(crate::app::task::StagedTranscript::from_core(
             &oneasr_core::transcript::Transcript {
                 text: "台词".into(),
@@ -1903,6 +1975,7 @@ mod tests {
         let numeric = |name: &str, language: &str| {
             let mut t = task(name);
             t.language = language.into();
+            t.page = crate::app::task::TaskPageKind::Script;
             t.transcript = Some(crate::app::task::StagedTranscript::from_core_with_language(
                 &oneasr_core::transcript::Transcript {
                     text: "2025 1500".into(),

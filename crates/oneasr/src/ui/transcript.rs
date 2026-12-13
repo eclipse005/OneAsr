@@ -213,11 +213,13 @@ pub fn match_actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement
         .map(|ix| &app.tasks()[ix])
         .collect();
     let has_matched = !matched.is_empty();
-    let first_pending = matched.iter().find(|t| t.status == TaskStatus::Pending);
-    let blocked = first_pending
+    let first_ready_pending = matched
+        .iter()
+        .find(|t| t.status == TaskStatus::Pending && t.has_script());
+    let blocked = first_ready_pending
         .and_then(|task| app.start_blocker_for(task))
         .map(|reason| i18n::short_reason_in(app.ui_lang(), &reason));
-    let can_start = first_pending.is_some() && blocked.is_none();
+    let can_start = first_ready_pending.is_some() && blocked.is_none();
 
     let armed = app.clear_armed_for(TaskPageKind::Script);
     let mut clear = btn::ghost("match-clear")
@@ -247,6 +249,12 @@ pub fn match_actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement
     start = match blocked {
         Some(short) => start.disabled(true).tooltip(short),
         None if can_start => start,
+        None if matched
+            .iter()
+            .any(|t| t.status == TaskStatus::Pending && t.needs_script()) =>
+        {
+            start.disabled(true).tooltip(t(L::WHY_NO_SCRIPT))
+        }
         None if has_matched => start.disabled(true).tooltip(t(L::WHY_NO_PENDING)),
         None => start.disabled(true).tooltip(t(L::WHY_NO_MATCHED)),
     };

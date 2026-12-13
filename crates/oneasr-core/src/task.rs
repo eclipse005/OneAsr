@@ -603,8 +603,17 @@ pub struct PlanRecord {
     pub vad_refine: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueuePageKind {
+    Auto,
+    Script,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueueRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_kind: Option<QueuePageKind>,
     pub id: String,
     pub path: String,
     pub name: String,
@@ -1305,10 +1314,33 @@ mod tests {
     }
 
     #[test]
+    fn queue_page_kind_wire_format() {
+        let mut record: QueueRecord =
+            serde_json::from_str(r#"{"id":"a","path":"a.wav","name":"a.wav"}"#).unwrap();
+        assert_eq!(record.page_kind, None);
+        assert!(
+            serde_json::to_value(&record)
+                .unwrap()
+                .get("page_kind")
+                .is_none()
+        );
+        for (page, name) in [
+            (QueuePageKind::Script, "script"),
+            (QueuePageKind::Auto, "auto"),
+        ] {
+            record.page_kind = Some(page);
+            let json = serde_json::to_value(&record).unwrap();
+            assert_eq!(json["page_kind"], name);
+            assert_eq!(serde_json::from_value::<QueueRecord>(json).unwrap(), record);
+        }
+    }
+
+    #[test]
     fn queue_index_restores_running_as_interrupted() {
         let root = temp_dir("index");
         let records = vec![
             QueueRecord {
+                page_kind: None,
                 id: "a".into(),
                 path: "C:/a.mp4".into(),
                 name: "a.mp4".into(),
@@ -1325,6 +1357,7 @@ mod tests {
                 native_timestamps: Some(false),
             },
             QueueRecord {
+                page_kind: None,
                 id: "b".into(),
                 path: "C:/b.mp4".into(),
                 name: "b.mp4".into(),

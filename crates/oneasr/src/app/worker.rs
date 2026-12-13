@@ -988,6 +988,7 @@ mod tests {
 
         let mut with_script = Task::from_path(std::path::PathBuf::from("a.wav"), "zh");
         with_script.id = "b".into();
+        with_script.page = crate::app::task::TaskPageKind::Script;
         with_script.transcript = Some(crate::app::task::StagedTranscript::from_core(
             &oneasr_core::transcript::Transcript {
                 text: "第一行".into(),
