@@ -12,7 +12,30 @@ use gpui_kit::*;
 use crate::app::OneAsrApp;
 use crate::app::task::{StagedTranscript, Task, TaskPageKind, TaskStatus};
 use crate::app::transcript::{PRESETS, TranscriptLengthRule, clamp_limit};
-use crate::design::ink;
+use crate::design::{ink, motion};
+use gpui_kit::base::motion::{Easing, Presence, PresenceSample, Transition, spring};
+mod search;
+
+fn presence(id: &'static str, show: bool, window: &mut Window, cx: &mut App) -> PresenceSample {
+    Presence::new(id, show)
+        .transition(Transition::new(motion::exit_hold()).easing(Easing::EaseIn))
+        .sample(window, cx)
+}
+
+fn cached_label(
+    id: &'static str,
+    label: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+) -> String {
+    let cache = window.use_keyed_state(id, cx, |_, _| std::cell::RefCell::new(String::new()));
+    let mut last = cache.read(cx).borrow_mut();
+    if let Some(text) = label {
+        *last = text;
+    }
+    last.clone()
+}
+
 use gpui_kit::component::{input::Input, tooltip::Tooltip};
 
 use crate::design::tokens::{fs, layout, radius, size, space};
@@ -240,6 +263,12 @@ fn match_list_panel(
         .overflow_hidden()
         .track_focus(&app.match_focus)
         .key_context("Transcript")
+        .on_action(cx.listener(|this, _: &crate::TranscriptFind, w, cx| {
+            this.open_transcript_search(false, w, cx)
+        }))
+        .on_action(cx.listener(|this, _: &crate::TranscriptReplace, w, cx| {
+            this.open_transcript_search(true, w, cx)
+        }))
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_match_selection(cx)))
         .child(header)
         .child(body)
@@ -507,7 +536,13 @@ fn match_row(
                     .absolute()
                     .inset_0()
                     .border_1()
-                    .border_color(ink.accent.alpha(0.45)),
+                    .id(ElementId::Name(
+                        format!("match-sel-frame-{}", task.id).into(),
+                    ))
+                    .border_color(ink.accent.alpha(0.45))
+                    .with_animation("match-sel-in", motion::enter(motion::DUR_MICRO), |d, p| {
+                        d.opacity(p)
+                    }),
             )
         })
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -684,7 +719,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .into_any_element(),
             Some(task) => {
                 if let Some(st) = task.script() {
-                    document(app, task, st, wide, cx)
+                    document(window, app, task, st, wide, cx)
                 } else {
                     let id = task.id.clone();
                     drop_target(
@@ -775,6 +810,7 @@ fn leave_length_input(
 
 fn document_actions(
     tip: String,
+    search_open: bool,
     task: &Task,
     st: &StagedTranscript,
     wide: bool,
@@ -809,6 +845,17 @@ fn document_actions(
         .flex_shrink_0()
         .items_center()
         .gap(px(space::S2))
+        .child(
+            btn::ghost("tr-find")
+                .small()
+                .icon(IconName::Search)
+                .when(search_open, |b| {
+                    b.bg(ink(cx).accent_soft).text_color(ink(cx).accent_fg)
+                })
+                .accessibility_label(t(L::TR_FIND_TIP))
+                .tooltip(t(L::TR_FIND_TIP))
+                .on_click(cx.listener(|this, _, w, cx| this.open_transcript_search(false, w, cx))),
+        )
         .child(smart);
     if wide {
         actions = actions
@@ -886,6 +933,7 @@ fn document_actions(
 }
 
 fn length_controls(
+    window: &mut Window,
     app: &OneAsrApp,
     st: &StagedTranscript,
     wide: bool,
@@ -896,7 +944,29 @@ fn length_controls(
     let ink = ink(cx);
     let lang = app.ui_lang();
     let chars = budget.char_based;
-    let mut presets = div()
+    let active_ix = PRESETS
+        .iter()
+        .position(|p| app.transcript_rule(chars) == TranscriptLengthRule::Preset(*p));
+    let thumb = presence("tr-len-thumb-presence", active_ix.is_some(), window, cx);
+    let last = window.use_keyed_state("tr-last-preset", cx, |_, _| std::cell::Cell::new(1));
+    if let Some(ix) = active_ix {
+        last.read(cx).set(ix);
+    }
+    let pos = spring(
+        "tr-preset-pos",
+        last.read(cx).get() as f32,
+        motion::spring_snappy(),
+        window,
+        cx,
+    );
+    let cells = window
+        .use_keyed_state("tr-preset-cells", cx, |_, _| {
+            Rc::new(std::cell::RefCell::new(Vec::new()))
+        })
+        .read(cx)
+        .clone();
+    let rect = super::segmented::thumb_rect(&cells.borrow(), pos);
+    let presets = div()
         .id("tr-len-presets")
         .test_support()
         .flex()
@@ -908,6 +978,10 @@ fn length_controls(
         .border_color(ink.border)
         .px(px(2.))
         .py(px(1.));
+    let mut row = div()
+        .flex()
+        .items_center()
+        .on_children_prepainted(super::segmented::measure_cells(cells));
     for (preset, (id, name)) in PRESETS.into_iter().zip([
         ("tr-len-short", L::TR_SHORT),
         ("tr-len-standard", L::TR_STANDARD),
@@ -922,7 +996,7 @@ fn length_controls(
             "{title} · {}",
             i18n::transcript_budget_pill(n as usize, chars, lang)
         );
-        presets = presets.child(
+        row = row.child(
             div()
                 .id(id)
                 .test_support()
@@ -952,7 +1026,7 @@ fn length_controls(
                 .rounded(px(radius::PILL))
                 .text_color(ink.muted)
                 .font_weight(FontWeight(500.))
-                .when(active, |d| d.bg(ink.accent_soft).text_color(ink.accent_fg))
+                .when(active, |d| d.text_color(ink.accent_fg))
                 .when(!active, |d| d.hover(|d| d.bg(ink.hover)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     leave_length_input(this, Some(n), window, cx);
@@ -961,6 +1035,26 @@ fn length_controls(
                 .child(if wide { title } else { n.to_string() }),
         );
     }
+    let presets = presets.child(
+        div()
+            .relative()
+            .when(thumb.should_render(), |d| {
+                d.children(rect.map(|(x, w)| {
+                    div()
+                        .id("tr-len-thumb")
+                        .test_support()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(x))
+                        .w(px(w))
+                        .rounded(px(radius::PILL))
+                        .bg(ink.accent_soft)
+                        .opacity(thumb.progress)
+                }))
+            })
+            .child(row),
+    );
     let number = div()
         .id("tr-len-input")
         .test_support()
@@ -985,6 +1079,7 @@ fn length_controls(
 }
 
 fn editor_wrap(
+    window: &mut Window,
     task: &Task,
     st: &StagedTranscript,
     ed: &crate::app::transcript::TranscriptEditorState,
@@ -1019,9 +1114,20 @@ fn editor_wrap(
         56.
     };
     let w = geo.editor_wrap_width;
-    let offset = clamped_guide_offset(guide_offset(budget.limit, chars), w, left);
-    let x = left + offset;
+    // 拖动时保留像素位置，只有数字读数取整。松手后从当前位置吸附到整数刻度。
+    let raw = ed
+        .guide_drag
+        .map_or_else(|| guide_offset(budget.limit, chars), |(_, raw)| raw);
+    let offset = clamped_guide_offset(raw, w, left);
     let drag = ed.guide_drag.is_some();
+    let offset = spring(
+        "transcript-guide-offset",
+        offset,
+        motion::spring_snappy().with_epsilon(0.5).with_travel(!drag),
+        window,
+        cx,
+    );
+    let x = left + offset;
     let show = drag || ed.guide_hover;
     let color = if show { ink.accent } else { ink.control };
     let guide = div()
@@ -1049,7 +1155,7 @@ fn editor_wrap(
             cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
                 if let Some(ed) = &mut this.transcript_editor {
-                    ed.guide_drag = Some((f32::from(e.position.x), offset));
+                    ed.guide_drag = Some((f32::from(e.position.x) - offset, offset));
                     cx.notify();
                 }
             }),
@@ -1078,6 +1184,7 @@ fn editor_wrap(
                 cx.notify();
             }
         };
+    let readout = presence("transcript-guide-readout-presence", show, window, cx);
     let wrap = drop_target(
         div()
             .on_children_prepainted(move |bounds, window, cx| {
@@ -1118,8 +1225,13 @@ fn editor_wrap(
     )
     .child(editor)
     .child(guide)
-    .when(show, |d| {
-        let text = i18n::guide_readout(budget.limit, over, chars, lang);
+    .when(readout.should_render(), |d| {
+        let text = cached_label(
+            "tr-readout-text",
+            show.then(|| i18n::guide_readout(budget.limit, over, chars, lang)),
+            window,
+            cx,
+        );
         let pill = div()
             .id("transcript-guide-readout")
             .test_support()
@@ -1135,29 +1247,47 @@ fn editor_wrap(
             .max_w(px(READOUT_MAX_W))
             .whitespace_nowrap()
             .child(text);
-        d.child(match readout_anchor(x, w) {
-            ReadoutAnchor::After(l) => pill.left(px(l)),
-            ReadoutAnchor::Before(r) => pill.right(px(r)),
-        })
+        d.child(
+            match readout_anchor(x, w) {
+                ReadoutAnchor::After(l) => pill.left(px(l)),
+                ReadoutAnchor::Before(r) => pill.right(px(r)),
+            }
+            .with_animation(
+                "tr-guide-in",
+                motion::spring_pop_animation(),
+                move |d, p| {
+                    d.opacity((p * readout.progress).clamp(0., 1.))
+                        .top(px(space::S2 + (p - 1.) * 8.))
+                },
+            ),
+        )
     })
+    .children(search::card(
+        ed,
+        task.status.locks_transcript_actions(),
+        window,
+        cx,
+    ))
     .when(drag, |d| {
         d.child(
             div()
                 .id("transcript-guide-drag-shield")
                 .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
-                    let Some((start, base)) =
-                        this.transcript_editor.as_ref().and_then(|ed| ed.guide_drag)
-                    else {
+                    let Some(ed) = &mut this.transcript_editor else {
+                        return;
+                    };
+                    let Some((delta, _)) = ed.guide_drag else {
                         return;
                     };
                     if e.pressed_button != Some(MouseButton::Left) {
-                        if let Some(ed) = &mut this.transcript_editor {
-                            ed.guide_drag = None;
-                            cx.notify();
-                        }
+                        ed.guide_drag = None;
+                        cx.notify();
                         return;
                     }
-                    let n = snapped_guide_limit(base + f32::from(e.position.x) - start, chars);
+                    let raw = f32::from(e.position.x) - delta;
+                    ed.guide_drag = Some((delta, raw));
+                    cx.notify();
+                    let n = snapped_guide_limit(raw, chars);
                     if n != budget.limit {
                         this.set_transcript_custom_limit(n, &measure, chars, cx);
                     }
@@ -1175,6 +1305,7 @@ fn editor_wrap(
 }
 
 fn document(
+    window: &mut Window,
     app: &OneAsrApp,
     task: &Task,
     st: &StagedTranscript,
@@ -1199,6 +1330,8 @@ fn document(
         stats.push_str(&i18n::transcript_rate(rate.per_second, !rate.spaced));
     }
     let meta = format!("{script_file} · {stats}");
+    let dirty = presence("tr-dirty-presence", st.dirty(), window, cx);
+    let warning = presence("tr-over-presence", ed.over_count() > 0, window, cx);
     let header_script = script_row_label(task, st);
     let header = div()
         .id("transcript-doc-bar")
@@ -1240,8 +1373,22 @@ fn document(
                                 .text_color(ink.fg)
                                 .child(task.name.clone()),
                         )
-                        .when(st.dirty(), |d| {
-                            d.child(pill("transcript-dirty-badge", t(L::TR_UNSAVED), &ink))
+                        .when(dirty.should_render(), |d| {
+                            let label = cached_label(
+                                "tr-dirty-text",
+                                st.dirty().then(|| t(L::TR_UNSAVED).to_string()),
+                                window,
+                                cx,
+                            );
+                            d.child(
+                                div()
+                                    .child(pill("transcript-dirty-badge", label, &ink))
+                                    .with_animation(
+                                        "tr-dirty-in",
+                                        motion::enter(motion::DUR_MICRO),
+                                        move |d, p| d.opacity(p * dirty.progress),
+                                    ),
+                            )
                         }),
                 )
                 .child(
@@ -1275,6 +1422,7 @@ fn document(
         )
         .child(document_actions(
             i18n::transcript_split_tip(budget.limit, budget.char_based, lang),
+            ed.search_open,
             task,
             st,
             wide,
@@ -1300,7 +1448,7 @@ fn document(
             .border_color(ink.border)
             .whitespace_nowrap()
     };
-    let (presets, number) = length_controls(app, st, wide, ed, budget, cx);
+    let (presets, number) = length_controls(window, app, st, wide, ed, budget, cx);
     let diag = strip()
         .id("transcript-diag-bar")
         .test_support()
@@ -1351,8 +1499,13 @@ fn document(
                         )
                 }),
         )
-        .when(over > 0, |d| {
-            let jump_label = i18n::transcript_over_budget_jump(over, lang);
+        .when(warning.should_render(), |d| {
+            let jump_label = cached_label(
+                "tr-warning-text",
+                (over > 0).then(|| i18n::transcript_over_budget_jump(over, lang)),
+                window,
+                cx,
+            );
             let jump_tip = t(L::TR_OVER_BUDGET_TIP);
             d.child(
                 // 独立琥珀语义按钮：悬停与聚焦仍保持琥珀警戒态，不被默认幽灵按钮刷成青色。
@@ -1398,10 +1551,15 @@ fn document(
                             .xsmall()
                             .text_color(ink.warn),
                     )
-                    .child(jump_label),
+                    .child(jump_label)
+                    .with_animation(
+                        "tr-warning-in",
+                        motion::enter(motion::DUR_MICRO),
+                        move |d, p| d.opacity(p * warning.progress),
+                    ),
             )
         });
-    let wrap = editor_wrap(task, st, ed, budget, lang, cx);
+    let wrap = editor_wrap(window, task, st, ed, budget, lang, cx);
     let row = ed.cursor_line.min(st.lines().len().saturating_sub(1));
     let line_text = st.lines().get(row).map(String::as_str).unwrap_or("");
     let units = oneasr_core::sentence_boundary::count_line_units(line_text, st.measure_language());
@@ -1464,6 +1622,13 @@ fn document(
             div().w_full().h_full().flex().justify_center().child(
                 div()
                     .id("transcript-document")
+                    .key_context("TranscriptDoc")
+                    .on_action(cx.listener(|this, _: &crate::TranscriptFind, w, cx| {
+                        this.open_transcript_search(false, w, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &crate::TranscriptReplace, w, cx| {
+                        this.open_transcript_search(true, w, cx)
+                    }))
                     .test_support()
                     .w_full()
                     .max_w(px(DOCUMENT_MAX))

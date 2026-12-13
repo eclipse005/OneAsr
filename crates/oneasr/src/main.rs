@@ -22,6 +22,9 @@ use crate::design::tokens::size as sz;
 actions!(
     oneasr,
     [
+        TranscriptCycleField,
+        TranscriptFind,
+        TranscriptReplace,
         DismissOverlays,
         SelectPrevRow,
         SelectNextRow,
@@ -36,6 +39,29 @@ actions!(
 );
 
 fn bind_app_keys(cx: &mut App) {
+    for key in ["tab", "shift-tab"] {
+        cx.bind_keys([KeyBinding::new(
+            key,
+            TranscriptCycleField,
+            Some("TranscriptReplaceFields > Input"),
+        )]);
+    }
+    let (find, replace) = if cfg!(target_os = "macos") {
+        ("cmd-f", "cmd-shift-f")
+    } else {
+        ("ctrl-f", "ctrl-h")
+    };
+    for context in [
+        "TranscriptDoc",
+        "TranscriptDoc && Input",
+        "TranscriptDoc > Input",
+        "Transcript",
+    ] {
+        cx.bind_keys([
+            KeyBinding::new(find, TranscriptFind, Some(context)),
+            KeyBinding::new(replace, TranscriptReplace, Some(context)),
+        ]);
+    }
     cx.bind_keys([
         KeyBinding::new("up", SelectPrevRow, Some("Queue")),
         KeyBinding::new("down", SelectNextRow, Some("Queue")),

@@ -49,6 +49,31 @@ pub(crate) fn thumb_rect(cells: &[SegCell], pos: f32) -> Option<(f32, f32)> {
     Some((from.x + (to.x - from.x) * t, from.w + (to.w - from.w) * t))
 }
 
+pub(crate) fn measure_cells(
+    measured: Rc<RefCell<Vec<SegCell>>>,
+) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) {
+    move |bounds: Vec<Bounds<Pixels>>, window, _| {
+        let Some((first, rest)) = bounds.split_first() else {
+            return;
+        };
+        let mut next = Vec::with_capacity(bounds.len());
+        next.push(SegCell {
+            x: 0.0,
+            w: f32::from(first.size.width),
+        });
+        for bound in rest {
+            next.push(SegCell {
+                x: f32::from(bound.origin.x - first.origin.x),
+                w: f32::from(bound.size.width),
+            });
+        }
+        if *measured.borrow() != next {
+            *measured.borrow_mut() = next;
+            window.request_animation_frame();
+        }
+    }
+}
+
 pub(crate) fn segmented(
     id: &str,
     labels: &[&'static str],
@@ -159,26 +184,7 @@ pub(crate) fn segmented_with(
         .items_center()
         .h_full()
         .when(full, |this| this.w_full())
-        .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, window, _| {
-            let Some((first, rest)) = bounds.split_first() else {
-                return;
-            };
-            let mut next = Vec::with_capacity(bounds.len());
-            next.push(SegCell {
-                x: 0.0,
-                w: f32::from(first.size.width),
-            });
-            for bound in rest {
-                next.push(SegCell {
-                    x: f32::from(bound.origin.x - first.origin.x),
-                    w: f32::from(bound.size.width),
-                });
-            }
-            if *measured.borrow() != next {
-                *measured.borrow_mut() = next;
-                window.request_animation_frame();
-            }
-        });
+        .on_children_prepainted(measure_cells(measured));
 
     let cell_count = labels.len() as isize;
     for (ix, label) in labels.iter().enumerate() {

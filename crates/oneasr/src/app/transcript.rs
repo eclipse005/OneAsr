@@ -8,11 +8,12 @@ use crate::app::confirm::{Confirm, ConfirmKind};
 use crate::app::effects::{AppCommand, AppEffects};
 use crate::app::queue::{QueueState, UndoKind};
 use crate::app::{Notice, OneAsrApp, UndoState};
-use crate::i18n::L;
+use crate::i18n::{L, t};
 
 use super::task::StagedTranscript;
 use gpui_kit::component::input::{
     EditorState, InputEvent, InputState, LineDecoration, LineDecorationProvider, Position,
+    RangeDecoration, RangeDecorationCollection, RangeDecorationStyle,
 };
 use oneasr_core::sentence_boundary::{
     SubtitleLengthPreset, SubtitleLineBudget, count_line_units, subtitle_line_budget,
@@ -159,7 +160,18 @@ pub(crate) struct TranscriptEditorState {
     pub len_input: Entity<InputState>,
     _len_sub: Subscription,
     pub geometry: Rc<std::cell::Cell<EditorGeometry>>,
+    pub search_decorations: RangeDecorationCollection,
+    search_colors: Option<(Hsla, Hsla)>,
+    pub search_open: bool,
+    pub search_replace: bool,
+    pub search_case_sensitive: bool,
+    pub search_input: Entity<InputState>,
+    pub replace_input: Entity<InputState>,
+    search_lang: oneasr_core::i18n::UiLang,
+    _search_sub: Subscription,
+    _replace_sub: Subscription,
     pub guide_hover: bool,
+    // 鼠标横坐标与标尺偏移量的差值、当前未取整的标尺偏移量。
     pub guide_drag: Option<(f32, f32)>,
     pub cursor_line: usize,
     _change_sub: Subscription,
@@ -168,6 +180,35 @@ pub(crate) struct TranscriptEditorState {
 impl TranscriptEditorState {
     pub fn over_count(&self) -> usize {
         self.over_budget_rows.borrow().len()
+    }
+
+    fn sync_search_decorations(&mut self, cx: &mut App) {
+        let ink = crate::design::ink(cx);
+        self.search_colors = Some((ink.accent, ink.warn));
+        let matcher = &self.state.read(cx).search_session().matcher;
+        let ranges = matcher.matched_ranges();
+        let current = matcher.current_match_index();
+        let mut marks = Vec::with_capacity(ranges.len() + 1);
+        for (ix, range) in ranges.iter().enumerate() {
+            let color = if ix == current {
+                ink.accent.alpha(0.24)
+            } else {
+                ink.warn.alpha(0.22)
+            };
+            marks.push(
+                RangeDecoration::new(range.clone())
+                    .with_style(RangeDecorationStyle::Fill)
+                    .with_color(color),
+            );
+            if ix == current {
+                marks.push(
+                    RangeDecoration::new(range.clone())
+                        .with_style(RangeDecorationStyle::Frame)
+                        .with_color(ink.accent),
+                );
+            }
+        }
+        self.search_decorations.set(marks, cx);
     }
 
     fn sync_decorations(&mut self) {
@@ -420,6 +461,15 @@ impl OneAsrApp {
             .as_mut()
             .filter(|ed| ed.task_id == *id)
         {
+            if ed.search_lang != oneasr_core::i18n::ui_lang() {
+                ed.search_lang = oneasr_core::i18n::ui_lang();
+                ed.search_input.update(cx, |s, cx| {
+                    s.set_placeholder(t(L::TR_SEARCH_PLACEHOLDER), window, cx)
+                });
+                ed.replace_input.update(cx, |s, cx| {
+                    s.set_placeholder(t(L::TR_REPLACE_PLACEHOLDER), window, cx)
+                });
+            }
             let reset = std::mem::take(&mut ed.reset_history);
             let changed = reset || ed.synced_text != text;
             if changed {
@@ -432,6 +482,12 @@ impl OneAsrApp {
                     }
                 });
                 ed.cursor_line = ed.state.read(cx).cursor_position().line as usize;
+            }
+            if ed.search_open {
+                let ink = crate::design::ink(cx);
+                if changed || ed.search_colors != Some((ink.accent, ink.warn)) {
+                    ed.sync_search_decorations(cx);
+                }
             }
             if changed || ed.synced_budget != budget {
                 if ed.synced_budget != budget {
@@ -449,8 +505,11 @@ impl OneAsrApp {
                 .soft_wrap(true)
                 .folding(false)
                 .auto_close(false)
-                .searchable(true)
+                .searchable(false)
                 .default_value(text.to_owned())
+        });
+        let search_decorations = state.update(cx, |s, cx| {
+            s.create_range_decorations_collection(Vec::new(), cx)
         });
         let rows = Rc::new(RefCell::new(HashSet::new()));
         state.update(cx, |s, cx| {
@@ -518,7 +577,55 @@ impl OneAsrApp {
                 }
             },
         );
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t(L::TR_SEARCH_PLACEHOLDER)));
+        let replace_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t(L::TR_REPLACE_PLACEHOLDER)));
+        let search_sub = cx.subscribe(&search_input, |this, input, event: &InputEvent, cx| {
+            if !this
+                .transcript_editor
+                .as_ref()
+                .is_some_and(|ed| ed.search_open && ed.search_input == input)
+            {
+                return;
+            }
+            match event {
+                InputEvent::Change => this.sync_transcript_search_query(cx),
+                InputEvent::PressEnter { shift, .. } => this.navigate_transcript_search(*shift, cx),
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            }
+        });
+        let replace_sub = cx.subscribe_in(
+            &replace_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                if !this
+                    .transcript_editor
+                    .as_ref()
+                    .is_some_and(|ed| ed.search_open && ed.replace_input == *input)
+                {
+                    return;
+                }
+                match event {
+                    InputEvent::PressEnter { secondary, .. } => {
+                        this.replace_transcript_matches(*secondary, window, cx)
+                    }
+                    InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                    _ => {}
+                }
+            },
+        );
         let mut ed = TranscriptEditorState {
+            search_decorations,
+            search_colors: None,
+            search_input,
+            replace_input,
+            search_open: false,
+            search_replace: false,
+            search_case_sensitive: false,
+            search_lang: oneasr_core::i18n::ui_lang(),
+            _search_sub: search_sub,
+            _replace_sub: replace_sub,
             len_input,
             _len_sub: sub,
             geometry: Default::default(),
@@ -538,10 +645,123 @@ impl OneAsrApp {
         self.transcript_editor = Some(ed);
     }
 
+    pub(crate) fn is_transcript_search_open(&self) -> bool {
+        self.transcript_editor
+            .as_ref()
+            .is_some_and(|ed| ed.search_open)
+    }
+
+    pub(crate) fn open_transcript_search(
+        &mut self,
+        replace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ensure_transcript_editor(window, cx);
+        let Some(task) = self.match_selected_task() else {
+            return;
+        };
+        let locked = task.status.locks_transcript_actions();
+        let Some(ed) = &mut self.transcript_editor else {
+            return;
+        };
+        ed.search_open = true;
+        ed.search_replace = replace && !locked;
+        let sel = ed.state.read(cx).selected_value();
+        if !sel.is_empty() && !sel.contains(['\r', '\n']) {
+            ed.search_input
+                .update(cx, |s, cx| s.set_value(sel, window, cx));
+        }
+        let input = if ed.search_replace && !ed.search_input.read(cx).value().is_empty() {
+            &ed.replace_input
+        } else {
+            &ed.search_input
+        };
+        input.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+        self.sync_transcript_search_query(cx);
+    }
+
+    pub(crate) fn close_transcript_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ed) = &mut self.transcript_editor {
+            ed.search_open = false;
+            ed.search_decorations.clear(cx);
+            ed.state.update(cx, |s, cx| {
+                s.close_search(cx);
+                s.focus(window, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn sync_transcript_search_query(&mut self, cx: &mut Context<Self>) {
+        if let Some(ed) = &mut self.transcript_editor
+            && ed.search_open
+        {
+            let query = ed.search_input.read(cx).value().to_string();
+            ed.state.update(cx, |s, cx| {
+                s.set_search_query(query, !ed.search_case_sensitive, cx)
+            });
+            ed.sync_search_decorations(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn navigate_transcript_search(&mut self, previous: bool, cx: &mut Context<Self>) {
+        if let Some(ed) = &mut self.transcript_editor
+            && ed.search_open
+        {
+            ed.state.update(cx, |s, cx| {
+                if previous {
+                    s.previous_search_match(cx)
+                } else {
+                    s.next_search_match(cx)
+                }
+            });
+            ed.sync_search_decorations(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn replace_transcript_matches(
+        &mut self,
+        all: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ed) = &self.transcript_editor else {
+            return;
+        };
+        if !ed.search_open
+            || !ed.search_replace
+            || !self
+                .match_selected_task()
+                .is_some_and(|t| t.id == ed.task_id && !t.status.locks_transcript_actions())
+        {
+            return;
+        }
+        let replacement = ed.replace_input.read(cx).value();
+        if ed.state.update(cx, |s, cx| {
+            if all {
+                s.replace_all_search_matches(&replacement, window, cx) > 0
+            } else {
+                s.replace_current_search_match(&replacement, window, cx)
+            }
+        }) {
+            self.sync_from_transcript_editor(cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn sync_from_transcript_editor(&mut self, cx: &mut Context<Self>) {
         let Some(ed) = &mut self.transcript_editor else {
             return;
         };
+        if ed.search_open {
+            ed.sync_search_decorations(cx);
+        }
         let text = ed.state.read(cx).value();
         if ed.synced_text == text.as_ref() {
             return;

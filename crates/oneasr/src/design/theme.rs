@@ -352,7 +352,11 @@ fn apply_palette(p: Palette, mode: ThemeMode, cx: &mut App) {
         theme.tab_active = p.accent_soft;
         theme.tab_active_foreground = p.accent_ink;
         theme.tab_foreground = p.muted;
-        theme.selection = p.accent_soft;
+        theme.selection = p.accent.alpha(if matches!(mode, ThemeMode::Dark) {
+            0.32
+        } else {
+            0.22
+        });
         theme.scrollbar = gpui_kit::transparent_black();
         theme.scrollbar_thumb = p.control;
         theme.scrollbar_thumb_hover = p.muted;

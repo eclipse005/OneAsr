@@ -1336,6 +1336,10 @@ impl OneAsrApp {
     }
 
     pub(crate) fn dismiss_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screen == crate::ui::Screen::Transcript && self.is_transcript_search_open() {
+            self.close_transcript_search(window, cx);
+            return;
+        }
         if self.preview_fullscreen() {
             self.exit_preview_fullscreen(window, cx);
             return;

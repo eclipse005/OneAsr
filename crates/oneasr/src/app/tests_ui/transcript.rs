@@ -402,6 +402,8 @@ fn transcript_over_budget_pill_jumps_cursor_to_next_long_line(cx: &mut TestAppCo
         760.,
     );
     cx.update_window(handle, |_, window, cx| {
+        cx.set_reduce_motion(true);
+        window.render_frame(cx);
         let state = app
             .read(cx)
             .transcript_editor
@@ -612,6 +614,7 @@ fn transcript_rules_are_independent(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn transcript_length_controls_drive_smart_break(cx: &mut TestAppContext) {
+    // 本例检查目标位置和最终挂载状态，跳过弹簧中间帧。
     let body = "春夏秋冬".repeat(5);
     let (app, handle, _) = fixture(cx, "limit-controls", &body, "zh", 1360., 760.);
     cx.update(|cx| {
@@ -620,6 +623,7 @@ fn transcript_length_controls_drive_smart_break(cx: &mut TestAppContext) {
                 .mutate(|s| s.subtitle_length_preset = "loose".into())
         })
     });
+    cx.update(|cx| cx.set_reduce_motion(true));
     let mut previous = None;
     for (id, n, count) in [
         ("tr-len-short", 16, 1),
@@ -701,6 +705,10 @@ fn transcript_guide_drag_updates_budget(cx: &mut TestAppContext) {
         w.render_frame(cx);
         let wrap = w.find("transcript-editor-wrap").bounds();
         assert_eq!(w.find("transcript-guide-drag-shield").bounds(), wrap);
+        let initial = w.find("transcript-guide").bounds().left();
+        w.pointer_move(gpui_kit::point(pos.x + px(3.), pos.y), Some(Left), cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("transcript-guide").bounds().left(), initial + px(3.));
         for (delta, n) in [(34., 56), (-38., 18)] {
             pos.x += px(delta * crate::design::tokens::fs::BODY);
             w.pointer_move(pos, Some(Left), cx);
@@ -843,4 +851,280 @@ fn transcript_toolbar_returns_focus_to_editor(cx: &mut TestAppContext) {
         })
         .unwrap();
     }
+}
+
+const FIND_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-f"
+} else {
+    "ctrl-f"
+};
+const REPLACE_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-f"
+} else {
+    "ctrl-h"
+};
+
+#[gpui_kit::test]
+fn transcript_search_card_navigates_and_restores_focus(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+    let (app, h, _) = fixture(cx, "search-card", "Cat cat cat", "en", 1360., 760.);
+    cx.update_window(h, |_, w, cx| {
+        cx.set_reduce_motion(true);
+        app.read(cx)
+            .transcript_editor
+            .as_ref()
+            .unwrap()
+            .state
+            .read(cx)
+            .focus_handle(cx)
+            .focus(w, cx);
+        w.render_frame(cx);
+        w.key_down(FIND_KEY, false, cx);
+        w.render_frame(cx);
+        w.find("transcript-search-bar");
+        assert!(w.try_find("search-panel").is_none());
+        assert!(w.try_find("tr-search-count").is_none());
+        w.input("cat", cx);
+    })
+    .unwrap();
+    for (action, count) in [
+        ("", "1 / 3"),
+        ("tr-search-next", "2 / 3"),
+        ("tr-search-prev", "1 / 3"),
+        ("tr-search-prev", "3 / 3"),
+        ("tr-search-case", "1 / 2"),
+    ] {
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            if !action.is_empty() {
+                w.click(action, cx);
+            }
+        })
+        .unwrap();
+        assert_eq!(
+            element_label(cx, h, "tr-search-count").as_deref(),
+            Some(count)
+        );
+    }
+    cx.update_window(h, |_, w, cx| {
+        let state = app
+            .read(cx)
+            .transcript_editor
+            .as_ref()
+            .unwrap()
+            .state
+            .clone();
+        assert!(state.read(cx).search_session().is_active());
+        w.key_down("escape", false, cx);
+        w.render_frame(cx);
+        assert!(w.try_find("transcript-search-bar").is_none());
+        assert!(!state.read(cx).search_session().is_active());
+        assert!(state.read(cx).focus_handle(cx).is_focused(w));
+        w.click("tr-find", cx);
+        w.render_frame(cx);
+        w.find("transcript-search-bar");
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn transcript_search_replace_syncs_staged(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+    let (app, h, _) = fixture(cx, "search-replace", "cat cat cat", "en", 960., 660.);
+    cx.update_window(h, |_, w, cx| {
+        cx.set_reduce_motion(true);
+        w.render_frame(cx);
+        w.click("tr-len-input", cx);
+        w.render_frame(cx);
+        w.key_down(REPLACE_KEY, false, cx);
+        w.render_frame(cx);
+        for id in ["tr-replace-one", "tr-replace-all"] {
+            let width = w.find(id).bounds().size.width;
+            assert!(width >= px(48.), "{id}: {width:?}");
+        }
+        w.click("tr-search-replace-toggle", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("tr-replace-one").is_none());
+        w.input("cat", cx);
+    })
+    .unwrap();
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("tr-search-replace-toggle", cx);
+        w.render_frame(cx);
+        assert!(
+            app.read(cx)
+                .transcript_editor
+                .as_ref()
+                .unwrap()
+                .replace_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(w),
+            "展开后替换框应获得焦点"
+        );
+        w.key_down("shift-tab", false, cx);
+        w.render_frame(cx);
+        assert!(
+            app.read(cx)
+                .transcript_editor
+                .as_ref()
+                .unwrap()
+                .search_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(w)
+        );
+        w.key_down("tab", false, cx);
+        w.render_frame(cx);
+        w.input("dog", cx);
+    })
+    .unwrap();
+    for (id, expected) in [
+        ("tr-replace-one", "dog cat cat"),
+        ("tr-replace-all", "dog dog dog"),
+    ] {
+        cx.update_window(h, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx);
+            w.render_frame(cx);
+            let a = app.read(cx);
+            let st = a.match_selected_task().unwrap().script().unwrap();
+            assert_eq!(st.text(), expected);
+            assert!(st.dirty());
+            assert_eq!(
+                a.transcript_editor
+                    .as_ref()
+                    .unwrap()
+                    .state
+                    .read(cx)
+                    .value()
+                    .as_ref(),
+                expected
+            );
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn transcript_preset_thumb_hides_for_custom_limit(cx: &mut TestAppContext) {
+    let (_, h, _) = fixture(cx, "preset-thumb", "春夏秋冬", "zh", 1360., 760.);
+    cx.update_window(h, |_, w, cx| {
+        cx.set_reduce_motion(true);
+        w.render_frame(cx);
+        w.find("tr-len-presets");
+        w.click("tr-len-short", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("tr-len-thumb").bounds(),
+            w.find("tr-len-short").bounds()
+        );
+        crate::design::motion::set_reduce_motion(cx, false);
+        w.click("tr-len-input", cx);
+        w.render_frame(cx);
+        w.key_down(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            false,
+            cx,
+        );
+        w.input("14", cx);
+        w.key_down("enter", false, cx);
+    })
+    .unwrap();
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.find("tr-len-thumb");
+    })
+    .unwrap();
+    cx.executor().advance_clock(crate::design::motion::DUR_EXIT);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        cx.set_reduce_motion(true);
+        assert!(w.try_find("tr-len-thumb").is_none());
+        w.click("tr-len-loose", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("tr-len-thumb").bounds(),
+            w.find("tr-len-loose").bounds()
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn transcript_search_from_list_uses_selection_and_enter(cx: &mut TestAppContext) {
+    let (app, h, _) = fixture(cx, "search-selection", "cat cat cat", "en", 1360., 760.);
+    cx.update_window(h, |_, w, cx| {
+        cx.set_reduce_motion(true);
+        let a = app.read(cx);
+        let state = a.transcript_editor.as_ref().unwrap().state.clone();
+        a.match_focus.clone().focus(w, cx);
+        state.update(cx, |s, cx| s.set_selections(vec![(0..3, false)], cx));
+        w.render_frame(cx);
+        w.key_down(FIND_KEY, false, cx);
+    })
+    .unwrap();
+    assert_eq!(
+        element_label(cx, h, "tr-search-count").as_deref(),
+        Some("1 / 3")
+    );
+    for (key, count) in [("shift-enter", "3 / 3"), ("enter", "1 / 3")] {
+        cx.update_window(h, |_, w, cx| w.key_down(key, false, cx))
+            .unwrap();
+        assert_eq!(
+            element_label(cx, h, "tr-search-count").as_deref(),
+            Some(count)
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn transcript_search_exit_keeps_count_and_clears_decorations(cx: &mut TestAppContext) {
+    let (app, h, _) = fixture(cx, "search-fade", "cat cat", "en", 880., 560.);
+    cx.update_window(h, |_, w, cx| {
+        crate::design::motion::set_reduce_motion(cx, false);
+        w.render_frame(cx);
+        w.click("tr-find", cx);
+        w.render_frame(cx);
+        w.input("cat", cx);
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    assert_eq!(
+        element_label(cx, h, "tr-search-count").as_deref(),
+        Some("1 / 2")
+    );
+    cx.update_window(h, |_, w, cx| {
+        let ed = app.read(cx).transcript_editor.as_ref().unwrap();
+        assert_eq!(ed.search_decorations.get_ranges(cx), vec![0..3, 0..3, 4..7]);
+        w.click("tr-search-next", cx);
+        w.render_frame(cx);
+        let ed = app.read(cx).transcript_editor.as_ref().unwrap();
+        assert_eq!(ed.search_decorations.get_ranges(cx), vec![0..3, 4..7, 4..7]);
+        w.key_down("escape", false, cx);
+        w.render_frame(cx);
+        let ed = app.read(cx).transcript_editor.as_ref().unwrap();
+        assert!(!ed.search_open);
+        assert!(ed.search_decorations.get_ranges(cx).is_empty());
+        // 模拟退场期间底层匹配被清空，计数必须来自关闭前的快照。
+        ed.state.clone().update(cx, |s, cx| {
+            s.set_search_query("", true, cx);
+            s.close_search(cx);
+        });
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(crate::design::motion::DUR_EXIT / 2);
+    assert_eq!(
+        element_label(cx, h, "tr-search-count").as_deref(),
+        Some("2 / 2")
+    );
+    cx.executor().advance_clock(crate::design::motion::DUR_EXIT);
+    assert_eq!(element_label(cx, h, "tr-search-count"), None);
 }

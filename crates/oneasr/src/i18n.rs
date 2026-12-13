@@ -181,6 +181,19 @@ pub mod L {
     pub const TR_NO_TASK_TITLE: Str = Str::new("未选择任务", "No task selected");
     pub const SCRIPT_LABEL: Str = Str::new("文稿", "Script");
     pub const TR_SAVE: Str = Str::new("保存文稿", "Save script");
+    pub const TR_FIND_TIP: Str = Str::new("查找与替换 (Ctrl+F)", "Find & replace (Ctrl+F)");
+    pub const TR_SEARCH_PLACEHOLDER: Str = Str::new("查找正文…", "Find in script…");
+    pub const TR_REPLACE_PLACEHOLDER: Str = Str::new("替换为…", "Replace with…");
+    pub const TR_CASE_SENSITIVE: Str = Str::new("区分大小写", "Match case");
+    pub const TR_SEARCH_PREV: Str =
+        Str::new("上一处 (Shift+Enter)", "Previous match (Shift+Enter)");
+    pub const TR_SEARCH_NEXT: Str = Str::new("下一处 (Enter)", "Next match (Enter)");
+    pub const TR_SEARCH_CLOSE: Str = Str::new("关闭 (Esc)", "Close (Esc)");
+    pub const TR_SEARCH_NO_MATCH: Str = Str::new("无匹配", "No match");
+    pub const TR_REPLACE_TOGGLE_TIP: Str =
+        Str::new("展开/收起替换 (Ctrl+H)", "Toggle replace (Ctrl+H)");
+    pub const TR_REPLACE_ONE: Str = Str::new("替换", "Replace");
+    pub const TR_REPLACE_ALL: Str = Str::new("全部", "All");
     pub const TR_UNSAVED: Str = Str::new("未保存", "Unsaved");
     pub const TR_REREAD_TITLE: Str = Str::new("放弃未保存的修改？", "Discard unsaved changes?");
     pub const TR_REREAD_DESC: Str = Str::new(
