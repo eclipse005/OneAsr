@@ -3,14 +3,14 @@
 
 背景
 ----
-打包脚本从上游 `Tyrrrz/FFmpegBin` 的**版本化 tag**（tag 名就是 ffmpeg 版本号）
-下载预编译归档：
+打包脚本从本项目的 FFmpeg 构建仓库 `eclipse005/oneasr-ffmpeg` 的**版本化 tag**
+（`7.1.2-gpl`，统一 GPL 预编译构建）下载预编译归档，只解出随包分发的那单个 ffmpeg：
 
-    https://github.com/Tyrrrz/FFmpegBin/releases/download/<版本>/<平台>.zip
+    https://github.com/eclipse005/oneasr-ffmpeg/releases/download/7.1.2-gpl/<平台>.zip
 
-我们不自己托管 ffmpeg。FFmpeg 官方只发布源码，预编译二进制都由第三方构建，
-FFmpegBin 是其中被广泛使用的一家；钉它的版本化 tag（而不是 latest）是为了让
-历史版本可以原样重新打包 —— 浮动 tag 随时可能被删掉重建。
+FFmpeg 官方只发布源码，预编译二进制都由第三方构建；随包分发的是该仓库统一 GPL
+预编译版的单个 ffmpeg（不混入 ffplay/ffprobe）。钉版本化 tag（而不是 latest）是为
+了让历史版本可以原样重新打包 —— 浮动 tag 随时可能被删掉重建。
 
 GitHub 的 release 资产默认仍可被重新上传（该 release 的 `immutable` 当前为
 false），所以真正的信任锚点是**内容哈希**，不是 URL：`scripts/ffmpeg-checksums.txt`

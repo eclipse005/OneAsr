@@ -160,7 +160,7 @@ Run `oneasr-cli --help` for the complete reference.
 - **OS**: Windows 10/11 (x64), Linux (x64), macOS (Apple Silicon)
 - **GPU**: 4 GB+ VRAM recommended for `0.6B`, 6 GB+ for `1.7B` and `Cohere Transcribe 2.0` (`2B`); CPU fallback works automatically
 - **Network**: Only required for the initial model download
-- **FFmpeg**: Bundled in all releases. Building from source? Either place `ffmpeg` from [ffmpeg 7.1.2](https://github.com/Tyrrrz/FFmpegBin/releases/tag/7.1.2) into `bin/`, or use a system-wide `ffmpeg` on `PATH` (`bin/` takes priority).
+- **FFmpeg**: A single prebuilt GPL `ffmpeg` is bundled in all releases. Building from source? Either place `ffmpeg` from [ffmpeg 7.1.2-gpl](https://github.com/eclipse005/oneasr-ffmpeg/releases/tag/7.1.2-gpl) into `bin/`, or use a system-wide `ffmpeg` on `PATH` (`bin/` takes priority).
 
 ## Tips
 

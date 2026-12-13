@@ -15,7 +15,7 @@
       bin/ffmpeg.exe
       dxcompiler.dll      # DX12 着色器编译器（不带它 = 退 FXC，装载慢两个数量级）
       dxil.dll            # 上面那枚的 DXIL 签名器
-      licenses/           # 第三方许可文本（DXC）
+      licenses/           # 第三方许可文本（DXC、FFmpeg GPL；FFmpeg 来源见 FFMPEG-SOURCE.txt）
       models/ output/ runs/
 
   No assets/ folder — SVG/WAV are compile-time embedded.
@@ -25,9 +25,11 @@
 产物名、README 下载链接、git tag 可以互相对不上而没人察觉。现在改版本 =
 改 Cargo.toml 一处，CI 再断言 tag / 两份 README 与它一致。）
 
-ffmpeg 来自上游 Tyrrrz/FFmpegBin 的版本化 tag（tag 名 = ffmpeg 版本），URL 与哈希都只
-声明在 scripts/ffmpeg-checksums.txt 里。这里下的是**归档**，放进产物前会强制校验归档
-的 sha256，再只解出需要的那枚 ffmpeg（不匹配直接失败，绝不放行）。
+ffmpeg 来自本项目 FFmpeg 构建仓库 eclipse005/oneasr-ffmpeg 的版本化 tag（7.1.2-gpl
+统一 GPL 预编译版），URL 与哈希都只声明在 scripts/ffmpeg-checksums.txt 里。这里下的
+是**归档**，放进产物前会强制校验归档的 sha256，再只解出需要的那枚 ffmpeg（不匹配
+直接失败，绝不放行）。直接使用该 Release 的预编译归档，不重编译、不二次下载；
+GPL 文本（licenses\FFMPEG-GPLv2.txt）与来源说明随 GUI、CLI 两份产物一起分发。
 
 .PARAMETER SkipBuild
   Re-use existing target\release\oneasr.exe (and oneasr-cli.exe).
@@ -159,6 +161,51 @@ function Expand-Ffmpeg([string]$Archive, [string]$Dest) {
   } finally {
     Remove-Item -Recurse -Force -LiteralPath $extractDir -ErrorAction SilentlyContinue
   }
+}
+
+# 把 FFmpeg 的 GPL 文本与来源说明放进产物 licenses/（GUI 与 CLI 都要）。
+# 说明里的 Release 链接从清单 base-url 推导（/releases/download/<tag> 换成
+# /releases/tag/<tag>），不另写一份 URL —— 清单是唯一出处，换 tag 只改清单。
+# GPL 文本缺失直接失败：GPL 二进制不带许可文本不能分发，静默跳过等于漏带。
+function Copy-FfmpegLicense([string]$StageDir, [string]$Asset) {
+  $src = Join-Path $Root "licenses\FFMPEG-GPLv2.txt"
+  if (-not (Test-Path -LiteralPath $src)) {
+    throw "FFmpeg GPL text missing: $src (extract COPYING.GPLv2 from the FFmpeg source tarball)"
+  }
+  $base = Get-FfmpegBase
+  if ($base -notmatch '^(.+)/releases/download/([^/]+)$') {
+    throw "Unexpected ffmpeg base-url shape: $base"
+  }
+  $repoUrl = $Matches[1]
+  $tag = $Matches[2]
+  $version = ($tag -split '-')[0]
+  $destDir = Join-Path $StageDir "licenses"
+  New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+  Copy-Item -LiteralPath $src -Destination (Join-Path $destDir "FFMPEG-GPLv2.txt") -Force
+  $note = @"
+FFmpeg source note
+==================
+
+This package includes a prebuilt FFmpeg binary (bin\ffmpeg.exe), distributed
+under the GNU General Public License version 2. The full licence text is
+FFMPEG-GPLv2.txt in this folder.
+
+OneAsr does not build FFmpeg. At pack time it downloads the prebuilt archive
+below, verifies its SHA-256 against scripts/ffmpeg-checksums.txt, and
+extracts only the ffmpeg binary from it:
+
+  Archive: $base/$Asset
+
+Release (derived from the same manifest base-url):
+  $repoUrl/releases/tag/$tag
+
+Corresponding FFmpeg source (ffmpeg-$version.tar.xz, published on that
+release page):
+  $base/ffmpeg-$version.tar.xz
+"@
+  $utf8NoBomLocal = New-Object System.Text.UTF8Encoding $false
+  [System.IO.File]::WriteAllText((Join-Path $destDir "FFMPEG-SOURCE.txt"), $note, $utf8NoBomLocal)
+  Write-Host "    ffmpeg license + source note -> $destDir"
 }
 
 # DXC（DirectX Shader Compiler）的来源同样只声明在清单里（scripts/dxc-checksums.txt）。
@@ -339,7 +386,8 @@ if ($Version -notmatch '^\d+\.\d+\.\d+([\-+][0-9A-Za-z\.-]+)?$') {
 }
 Write-Host "==> OneAsr pack-release  version=$Version  (from Cargo.toml; single installer)"
 
-# ffmpeg 是随产物分发的第三方二进制，来自上游 Tyrrrz/FFmpegBin 的版本化 tag ——
+# ffmpeg 是随产物分发的第三方二进制，来自本项目 FFmpeg 构建仓库
+# eclipse005/oneasr-ffmpeg 的 7.1.2-gpl 版本化 tag（统一 GPL 预编译版）——
 # 归档下多少次都不保证内容，所以信任锚点是 scripts/ffmpeg-checksums.txt 里的 sha256。
 #
 # 产物里那枚 ffmpeg **一律从已校验的归档现场解出**，不复用 bin\ffmpeg.exe：这样
@@ -407,6 +455,7 @@ Copy-Item -LiteralPath $ffmpeg -Destination (Join-Path $stage "bin\ffmpeg.exe") 
 # DX12 用到的着色器编译器（含许可文本）。wgpu 找不到它就会退到 Windows 自带的
 # FXC，首次装载从几秒变成十几分钟，所以它跟 exe 必须同层。
 Expand-Dxc $dxcPackage $stage
+Copy-FfmpegLicense $stage $ffmpegAsset
 Assert-GuiSubsystem (Join-Path $stage "oneasr.exe")
 
 # CLI 是单独发布的资产，不进主安装目录（也不进 setup.exe / portable.zip）。
@@ -420,6 +469,7 @@ Assert-ConsoleSubsystem (Join-Path $cliStage "oneasr-cli.exe")
 # CLI 单独发布也必须自带 ffmpeg（与 GUI 同一枚已校验二进制），否则没装 GUI 就跑不起来。
 New-Item -ItemType Directory -Force -Path (Join-Path $cliStage "bin") | Out-Null
 Copy-Item -LiteralPath $ffmpeg -Destination (Join-Path $cliStage "bin\ffmpeg.exe") -Force
+Copy-FfmpegLicense $cliStage $ffmpegAsset
 
 "" | Set-Content -Path (Join-Path $stage "models\.keep") -Encoding ascii
 "" | Set-Content -Path (Join-Path $stage "output\.keep") -Encoding ascii
@@ -437,7 +487,7 @@ Layout
   bin\ffmpeg.exe  media convert
   dxcompiler.dll  HLSL shader compiler for the DX12 backend (keep next to the exes)
   dxil.dll        DXIL signing for the above
-  licenses\       third-party licence texts (DXC)
+  licenses\       third-party licence texts (DXC, FFmpeg - see FFMPEG-SOURCE.txt)
   models\         ASR / Aligner weights (Settings -> download models)
   output\         exported *.srt
   runs\           intermediate work files (safe to delete)
@@ -475,6 +525,7 @@ This package is standalone: it already includes bin\ffmpeg.exe, so no GUI
 install is required. Download a model first with
 'oneasr-cli.exe download --model 0.6b', then run commands like below.
 Pass --app-root <folder> only if your models live in another install folder.
+The FFmpeg GPL licence text and source note ship in licenses\FFMPEG-SOURCE.txt.
 
   oneasr-cli.exe transcribe --input video.mp4 --language zh --backend auto --output out.srt
 

@@ -8,9 +8,12 @@
 # 以前这里会把传入的版本号改写进 Cargo.toml，产物名、README 链接、git tag
 # 因此可以各自为政。现在版本只有一个出处，CI 负责断言三者一致。
 #
-# ffmpeg 来自上游 Tyrrrz/FFmpegBin 的版本化 tag（tag 名 = ffmpeg 版本），URL 与哈希
-# 都只声明在 scripts/ffmpeg-checksums.txt 里。这里下的是**归档**，放进产物前强制校验
+# ffmpeg 来自本项目 FFmpeg 构建仓库 eclipse005/oneasr-ffmpeg 的版本化 tag
+# （7.1.2-gpl 统一 GPL 预编译版），URL 与哈希都只声明在
+# scripts/ffmpeg-checksums.txt 里。这里下的是**归档**，放进产物前强制校验
 # 归档的 sha256，再只解出需要的那枚 ffmpeg（不匹配直接失败，绝不降级放行）。
+# 直接使用该 Release 的预编译归档，不重编译、不二次下载；GPL 文本
+# （licenses/FFMPEG-GPLv2.txt）与来源说明随 GUI、CLI 两份产物一起分发。
 #
 # Linux:  OneAsr_<ver>_linux_<arch>.tar.gz  +  OneAsr_<ver>_linux_<arch>.deb
 #         OneAsr_<ver>_linux_<arch>_cli.tar.gz (separate CLI download)
@@ -169,6 +172,45 @@ extract_ffmpeg() {
   echo "    extracted $entry -> $dest" >&2
 }
 
+# 把 FFmpeg 的 GPL 文本与来源说明放进 $1/licenses/（GUI 与 CLI 产物都要）。
+# 说明里的 Release 链接从清单 base-url 推导（/releases/download/<tag> 换成
+# /releases/tag/<tag>），不另写一份 URL —— 清单是唯一出处，换 tag 只改清单。
+# GPL 文本缺失直接失败：GPL 二进制不带许可文本不能分发，静默跳过等于漏带。
+copy_ffmpeg_license() {
+  local stage="$1" asset="$2"
+  local src="$ROOT/licenses/FFMPEG-GPLv2.txt"
+  [[ -f "$src" ]] || { echo "FFmpeg GPL text missing: $src" >&2; exit 1; }
+  local repo_url="${FFMPEG_BASE%/releases/download/*}"
+  local tag="${FFMPEG_BASE##*/}"
+  [[ -n "$repo_url" && "$repo_url" != "$FFMPEG_BASE" && -n "$tag" ]] || {
+    echo "unexpected ffmpeg base-url shape: $FFMPEG_BASE" >&2; exit 1; }
+  local version="${tag%%-*}"
+  mkdir -p "$stage/licenses"
+  cp "$src" "$stage/licenses/FFMPEG-GPLv2.txt"
+  cat > "$stage/licenses/FFMPEG-SOURCE.txt" <<EOF
+FFmpeg source note
+==================
+
+This package includes a prebuilt FFmpeg binary (bin/ffmpeg), distributed
+under the GNU General Public License version 2. The full licence text is
+FFMPEG-GPLv2.txt in this folder.
+
+OneAsr does not build FFmpeg. At pack time it downloads the prebuilt archive
+below, verifies its SHA-256 against scripts/ffmpeg-checksums.txt, and
+extracts only the ffmpeg binary from it:
+
+  Archive: $FFMPEG_BASE/$asset
+
+Release (derived from the same manifest base-url):
+  $repo_url/releases/tag/$tag
+
+Corresponding FFmpeg source (ffmpeg-$version.tar.xz, published on that
+release page):
+  $FFMPEG_BASE/ffmpeg-$version.tar.xz
+EOF
+  echo "    ffmpeg license + source note -> $stage/licenses" >&2
+}
+
 ffmpeg_asset() {
   case "$OS-$ARCH" in
     linux-x64) echo "ffmpeg-linux-x64.zip" ;;
@@ -223,6 +265,7 @@ ASSET="$(ffmpeg_asset)"
 ARCHIVE="$(fetch_ffmpeg_archive "$ASSET")"
 extract_ffmpeg "$ARCHIVE" "$CLI_STAGE/bin/ffmpeg"
 chmod +x "$CLI_STAGE/bin/ffmpeg"
+copy_ffmpeg_license "$CLI_STAGE" "$ASSET"
 cat > "$CLI_STAGE/README-cli.txt" <<EOF
 OneAsr $VERSION - CLI
 =====================
@@ -231,6 +274,7 @@ This package is standalone: it already includes bin/ffmpeg, so no GUI
 install is required. Download a model first with
 'oneasr-cli download --model 0.6b', then run commands like below.
 Pass --app-root <folder> only if your models live in another install folder.
+The FFmpeg GPL licence text and source note ship in licenses/ (FFMPEG-SOURCE.txt).
 
   ./oneasr-cli transcribe --input video.mp4 --language zh --backend auto --output out.srt
 
@@ -239,6 +283,7 @@ EOF
 
 extract_ffmpeg "$ARCHIVE" "$STAGE/bin/ffmpeg"
 chmod +x "$STAGE/bin/ffmpeg"
+copy_ffmpeg_license "$STAGE" "$ASSET"
 
 LINUX_LAYOUT=""
 LINUX_ICON_NOTE=""
@@ -295,6 +340,7 @@ Layout
 ------
   oneasr        main app
   bin/ffmpeg    media convert
+  licenses/     FFmpeg GPL text + source note (FFMPEG-SOURCE.txt)
   models/       ASR / Aligner weights (download in Settings)
   output/       exported *.srt
   runs/         intermediate work files (safe to delete)
@@ -405,10 +451,13 @@ if [[ "$OS" == "macos" ]]; then
     "$APP/Contents/MacOS/models" \
     "$APP/Contents/MacOS/output" \
     "$APP/Contents/MacOS/runs" \
-    "$APP/Contents/Resources"
+    "$APP/Contents/Resources" \
+    "$APP/Contents/Resources/licenses"
   cp "$STAGE/oneasr" "$APP/Contents/MacOS/oneasr"
   cp "$STAGE/bin/ffmpeg" "$APP/Contents/MacOS/bin/ffmpeg"
   cp "$STAGE/README.txt" "$APP/Contents/Resources/README.txt"
+  cp "$STAGE/licenses/FFMPEG-GPLv2.txt" "$STAGE/licenses/FFMPEG-SOURCE.txt" \
+    "$APP/Contents/Resources/licenses/"
   chmod +x "$APP/Contents/MacOS/oneasr" \
     "$APP/Contents/MacOS/bin/ffmpeg"
 

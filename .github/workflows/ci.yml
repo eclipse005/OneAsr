@@ -132,8 +132,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
-      # ffmpeg 来自上游 Tyrrrz/FFmpegBin 的版本化 tag，归档仍可被重新上传，
-      # 所以用哈希清单锁内容：资产被换掉时在这里就红，而不是等打包或用户下载后才发现。
+      # ffmpeg 来自本项目 FFmpeg 构建仓库 eclipse005/oneasr-ffmpeg 的版本化 tag
+      # （7.1.2-gpl 统一 GPL 预编译版，归档仍可被重新上传），所以用哈希清单锁内容：
+      # 资产被换掉时在这里就红，而不是等打包或用户下载后才发现。
       # 来源（base-url）与哈希都由 scripts/ffmpeg-checksums.txt 声明，本步骤不含硬编码 URL。
       - name: Verify bundled ffmpeg digests
         env:

@@ -215,12 +215,14 @@ CI 只在 `push: master` 与 PR 上跑，直接提交到 `master` 同样会拿�
   `bash` 加空格，把脚本拖进终端窗口，回车；右键打开降级为旧版本上的
   「方式二 / Method 2」兜底。`docs/release-notes/v1.1.0.md` 与两份 README 的
   macOS 安装段落口径与之一致（终端方式排在前）
-- ffmpeg 来自独立的精简构建仓库 `eclipse005/oneasr-ffmpeg` 的版本化 tag（现钉 `7.1.2-lite`，
-  纯 LGPL、按需裁剪静态编译），**不再用本仓库那个 `tools` release**。打包脚本下的是**归档**，
-  进产物前强制校验 `scripts/ffmpeg-checksums.txt` 里那个归档的 sha256（不匹配直接失败），
-  再只解出需要的 ffmpeg。换 ffmpeg 只改清单里的 `base-url`（tag）一行，再跑
-  `python3 scripts/verify-ffmpeg-manifest.py --print-manifest` 更新哈希，**不要**改脚本里的 URL。
-  为什么钉 tag 之外还要钉哈希：GitHub 的 release 资产默认仍可被重传，信任锚点是内容不是 URL
+- ffmpeg 来自独立的 FFmpeg 构建仓库 `eclipse005/oneasr-ffmpeg` 的版本化 tag（现钉 `7.1.2-gpl`，
+  统一 GPL 预编译构建，直接使用该 Release 的预编译归档），**不再用本仓库那个 `tools` release**。
+  打包脚本下的是**归档**，进产物前强制校验 `scripts/ffmpeg-checksums.txt` 里那个归档的 sha256
+  （不匹配直接失败），再只解出需要的 ffmpeg。GPL 文本（仓库根 `licenses/FFMPEG-GPLv2.txt`）与
+  来源说明随 GUI、CLI 两份产物分发，说明里的 Release 链接由清单 `base-url` 推导。换 ffmpeg 只改
+  清单里的 `base-url`（tag）一行，再跑 `python3 scripts/verify-ffmpeg-manifest.py --print-manifest`
+  更新哈希，**不要**改脚本里的 URL。为什么钉 tag 之外还要钉哈希：GitHub 的 release 资产默认仍可被
+  重传，信任锚点是内容不是 URL
 - 老的 `tools` release **留在原地别删**：≤v1.1.0 的打包脚本指向它，删掉历史版本就没法重新打包了。
   新脚本不再读它
 - 上面这套「来源声明 + 哈希」在 `scripts/ffmpeg-checksums.txt` 里是**单一出处**（`# base-url <URL>`

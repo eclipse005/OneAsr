@@ -160,7 +160,7 @@ oneasr-cli.exe transcribe --input "video.mp4" --language zh --backend auto --out
 - **操作系统**：Windows 10 / 11 (x64)、Linux (x64)、macOS (Apple Silicon)
 - **显卡显存**：`0.6B` 推荐 4 GB+ 显存，`1.7B` 与 `Cohere Transcribe 2.0`（`2B`）建议 6 GB+；无独显自动回退 CPU（较慢但可用）
 - **网络**：仅首次下载模型需要联网
-- **FFmpeg**：所有发布包均已内置。从源码编译时，可将 [ffmpeg 7.1.2](https://github.com/Tyrrrz/FFmpegBin/releases/tag/7.1.2) 对应平台的二进制放入 `bin/`，或直接使用系统 `PATH` 中的 `ffmpeg`（优先读取 `bin/`）。
+- **FFmpeg**：所有发布包均内置单个预编译 GPL 版 `ffmpeg`。从源码编译时，可将 [ffmpeg 7.1.2-gpl](https://github.com/eclipse005/oneasr-ffmpeg/releases/tag/7.1.2-gpl) 对应平台的二进制放入 `bin/`，或直接使用系统 `PATH` 中的 `ffmpeg`（优先读取 `bin/`）。
 
 ## 使用提示
 
