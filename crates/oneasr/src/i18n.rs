@@ -123,13 +123,27 @@ pub mod L {
     #[cfg(test)]
     pub const SCRIPT_ATTACH: Str = Str::new("加文稿", "Add script");
 
-    pub const TR_BACK: Str = Str::new("转录", "Transcribe");
-    pub const TR_BACK_TIP: Str = Str::new(
-        "返回语音转录（各页选中互不影响）",
-        "Back to Transcription (selections stay per page)",
+    pub const MATCH_ADD_TASK: Str = Str::new("添加任务", "Add tasks");
+    pub const MATCH_ADD_TASK_TIP: Str = Str::new(
+        "拖入或选择媒体和同名 .txt 或 .srt 文稿即可自动配对，也可以先添加媒体，稍后挂载文稿。",
+        "Drop or select media with matching .txt or .srt files to pair them by name. You can also add media first and attach scripts later.",
     );
-    pub const TR_PREV: Str = Str::new("上一条任务", "Previous task");
-    pub const TR_NEXT: Str = Str::new("下一条任务", "Next task");
+    pub const MATCH_UNPAIRED: Str = Str::new("未挂载文稿", "No script attached");
+    pub const TR_UNPAIRED_HINT: Str = Str::new(
+        "将 .txt 或 .srt 文稿拖到这里，或点击下方按钮选择文稿。",
+        "Drop a .txt or .srt file here or choose a script below.",
+    );
+    pub const TR_OVER_BUDGET_TIP: Str =
+        Str::new("跳到下一行超长字幕", "Jump to the next long line");
+    pub const TR_EDITOR_HINTS: Str = Str::new(
+        "Enter 断行 · Backspace 合并 · Ctrl+F 查找 · Ctrl+S 保存",
+        "Enter split · Backspace merge · Ctrl+F find · Ctrl+S save",
+    );
+    pub const TR_EDITOR_ARIA: Str = Str::new("文稿编辑器", "Script editor");
+    pub const TR_SRT_COUNT_CHANGED: Str = Str::new(
+        "SRT 行数已变（打轴将用当前正文）",
+        "SRT line count changed (alignment uses current text)",
+    );
     pub const TR_SPLIT: Str = Str::new("智能断句", "Split long lines");
     pub const TR_SPLIT_TIP: Str = Str::new(
         "智能断句：只拆过长的行，一个字都不动",
@@ -146,39 +160,18 @@ pub mod L {
         "Reload: drops the staged edits and goes back to the file",
     );
     pub const TR_REMOVE: Str = Str::new("移除文稿", "Remove script");
-    pub const TR_REMOVE_TIP: Str = Str::new(
-        "移除文稿：只解除绑定，不改动文件",
-        "Remove: unbinds the script, the file itself is untouched",
-    );
-    pub const TR_DETAIL_TITLE: Str = Str::new("校对与导出", "Review and export");
-    pub const TR_LINE_BUDGET: Str = Str::new("每行最多", "Max per line");
-    pub const TR_UNIT_CHARS: Str = Str::new("字", "chars");
-    pub const TR_WORDS: Str = Str::new("词", "words");
     pub const TR_EDIT_LINE: Str = Str::new("编辑这一行", "Edit line");
-    pub const TR_COPY_LINE: Str = Str::new("复制这一行", "Copy line");
-    pub const TR_LINE_COPIED: Str = Str::new("已复制这一行", "Line copied");
-    pub const TR_OVER_BUDGET: Str = Str::new("超出字幕预算", "Over subtitle budget");
-    pub const TR_GUIDE_HANDLE: Str = Str::new("拖动调整每行长度", "Drag to set the line length");
     pub const TR_PICK: Str = Str::new("选择文稿", "Choose a script");
     pub const TR_COL_INDEX: Str = Str::new("序号", "No.");
     pub const TR_COL_TEXT: Str = Str::new("正文", "Text");
     pub const TR_COL_CHARS: Str = Str::new("字数", "Chars");
     pub const TR_COL_WORDS: Str = Str::new("词数", "Words");
-    pub const TR_NONE_ROW: Str = Str::new("这一行还没有挂文稿", "This row has no script yet");
-    pub const TR_NO_TASK_EMPTY: Str = Str::new("选择配对任务", "Select a pair");
+    pub const TR_NONE_ROW: Str = Str::new("还未挂载文稿", "No script attached");
     pub const TR_NO_TASK_EMPTY_HINT: Str = Str::new(
         "选择一条任务即可编辑文稿",
         "Select a task to edit its script.",
     );
     pub const TR_NO_TASK_TITLE: Str = Str::new("未选择任务", "No task selected");
-    pub const TR_NO_TASK_HINT: Str = Str::new(
-        "在左侧选一条配对任务，或先挂一份文稿",
-        "Pick a matched task on the left, or attach a script first",
-    );
-    pub const TR_PAIR_HINT: Str = Str::new(
-        "点「选择文稿」挑一份，或把它和音视频一起拖进窗口",
-        "Use Choose a script, or drop it together with the audio/video",
-    );
     pub const SCRIPT_LABEL: Str = Str::new("文稿", "Script");
     pub const TR_SAVE: Str = Str::new("保存文稿", "Save script");
     pub const TR_UNSAVED: Str = Str::new("未保存", "Unsaved");
@@ -197,10 +190,6 @@ pub mod L {
         "这份文稿没有源文件，没法保存回去",
         "This script has no source file to save back to",
     );
-    pub const TR_EDIT_TIP: Str = Str::new(
-        "点一下改这一行（Enter 提交）",
-        "Click to edit this line (Enter commits)",
-    );
     pub const TR_EDIT_LOCKED: Str = Str::new(
         "排队 / 运行中的文稿不能改",
         "A queued or running script is locked",
@@ -209,17 +198,10 @@ pub mod L {
         "这份 SRT 里找不到时间码，没法安全回写",
         "No timecodes found in this SRT; refusing to write it back",
     );
-    pub const MATCH_ADD_PAIR: Str = Str::new("添加配对", "Add pair");
     pub const MATCH_ATTACH: Str = Str::new("挂载文稿", "Attach script");
     pub const MATCH_REPLACE: Str = Str::new("更换文稿", "Replace script");
     pub const MATCH_LIST_TITLE: Str = Str::new("配对任务", "Matched tasks");
     pub const MATCH_EMPTY: Str = Str::new("还没有配对任务", "No matched tasks yet");
-    pub const MATCH_EMPTY_HINT: Str = Str::new(
-        "添加媒体时带上同名文稿，或把文稿挂到已有任务上",
-        "Add media together with a same-name script, or attach a script to an existing task",
-    );
-    pub const MATCH_NO_MEDIA_TO_ATTACH: Str =
-        Str::new("没有等待挂载文稿的任务", "No task is waiting for a script");
     pub const WHY_NO_MATCHED: Str = Str::new(
         "先在文稿匹配添加配对任务",
         "Add a matched task on the Script matching page first",
@@ -587,16 +569,11 @@ pub mod L {
     pub const S_SAVE: Str = Str::new("保存", "Save");
     pub const S_NO_CHANGES: Str = Str::new("没有未保存的更改", "No unsaved changes");
 
-    pub const WHY_NO_TASK: Str = Str::new("先在队列里选一行", "Select a row in the queue first");
     pub const WHY_LOCKED: Str = Str::new(
         "这一行正在跑，先停下再改",
         "This row is running; stop it first",
     );
-    pub const WHY_NO_SCRIPT: Str = Str::new("这一行还没有文稿", "This row has no script yet");
-    pub const WHY_NO_INPUT: Str = Str::new(
-        "这一行没有挂文稿或文稿输入",
-        "No script or text input on this row",
-    );
+    pub const WHY_NO_SCRIPT: Str = Str::new("这一行还没有文稿", "No script attached");
     pub const WHY_QUEUE_EMPTY: Str = Str::new("队列里还没有任务", "The queue is empty");
     pub const WHY_NO_PENDING: Str = Str::new("没有待处理的任务", "Nothing pending to start");
     pub const WHY_NO_SELECTION: Str = Str::new("先勾选条目", "Select some entries first");
@@ -1049,16 +1026,16 @@ pub mod L {
         "Pair media with a script, edit it, then make timed subtitles.",
     );
     pub const M_F_TR_1: Str = Str::new(
-        "在文稿匹配点「添加配对」，选媒体与 TXT 或 SRT。",
-        "On Script matching, use Add pair for media plus TXT or SRT.",
+        "在文稿匹配点「添加任务」，可同时选择媒体与同名 TXT 或 SRT。",
+        "Use Add tasks to select media and matching TXT or SRT files.",
     );
     pub const M_F_TR_2: Str = Str::new(
-        "点行编辑，Enter 提交，Esc 取消。",
-        "Click a line to edit; Enter commits, Esc cancels.",
+        "点击正文编辑，Enter 断行，行首按 Backspace 合并。",
+        "Click to edit. Enter splits a line and Backspace at the start joins it to the previous line.",
     );
     pub const M_F_TR_3: Str = Str::new(
-        "竖线是目标字幕长度，拖动按整字吸附，仅本次会话。",
-        "The vertical line marks the target line length; dragging snaps to whole characters (this session only).",
+        "超长行会高亮，点击超长行数可跳到下一处。",
+        "Long lines are highlighted. Click the count to jump to the next one.",
     );
     pub const M_F_TR_4: Str = Str::new(
         "写回 SRT 要求行数与时间码对得上。",
@@ -1531,18 +1508,6 @@ pub fn hotword_delete_body(name: &str, n: usize) -> String {
     }
 }
 
-pub fn script_unsaved(lines: usize) -> String {
-    script_unsaved_in(ui_lang(), lines)
-}
-
-pub fn script_unsaved_in(lang: UiLang, lines: usize) -> String {
-    match lang {
-        UiLang::Zh => format!("{lines} 行 · {}", L::TR_UNSAVED.get(lang)),
-        UiLang::En if lines == 1 => format!("1 line · {}", L::TR_UNSAVED.get(lang)),
-        UiLang::En => format!("{lines} lines · {}", L::TR_UNSAVED.get(lang)),
-    }
-}
-
 pub fn is_model_reason(reason: &str) -> bool {
     let lower = reason.to_ascii_lowercase();
     reason.contains("模型")
@@ -1687,15 +1652,11 @@ pub fn update_failed(reason: &oneasr_core::update::UpdateError, lang: UiLang) ->
     }
 }
 
-pub fn script_lines(lines: usize) -> String {
-    script_lines_in(ui_lang(), lines)
-}
-
 pub fn script_lines_in(lang: UiLang, lines: usize) -> String {
     match lang {
-        UiLang::Zh => format!("文稿 · {lines} 行"),
-        UiLang::En if lines == 1 => "Script · 1 line".to_owned(),
-        UiLang::En => format!("Script · {lines} lines"),
+        UiLang::Zh => format!("{lines} 行"),
+        UiLang::En if lines == 1 => "1 line".to_owned(),
+        UiLang::En => format!("{lines} lines"),
     }
 }
 
@@ -2091,14 +2052,6 @@ pub fn transcript_rate(rate: f64, cjk: bool) -> String {
     }
 }
 
-pub fn transcript_over_budget(lines: usize) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("{lines} 行超出字幕预算"),
-        UiLang::En if lines == 1 => "1 line over subtitle budget".to_owned(),
-        UiLang::En => format!("{lines} lines over subtitle budget"),
-    }
-}
-
 pub fn se_volume_tooltip(muted: bool, pct: u32) -> String {
     se_volume_tooltip_in(ui_lang(), muted, pct)
 }
@@ -2189,19 +2142,55 @@ pub fn se_bad_time(value: &str) -> String {
     }
 }
 
-pub fn guide_readout(units: usize, over: usize, char_based: bool, lang: UiLang) -> String {
-    let unit = match (lang, char_based, units) {
+pub fn match_unpaired_count(n: usize, lang: UiLang) -> String {
+    match lang {
+        UiLang::Zh => format!("{n} 待挂载"),
+        UiLang::En if n == 1 => "1 needs script".into(),
+        UiLang::En => format!("{n} need script"),
+    }
+}
+pub fn transcript_over_budget_jump(n: usize, lang: UiLang) -> String {
+    match lang {
+        UiLang::Zh => format!("{n} 行超长"),
+        UiLang::En if n == 1 => "1 long line".into(),
+        UiLang::En => format!("{n} long lines"),
+    }
+}
+fn transcript_unit(units: usize, char_based: bool, lang: UiLang) -> &'static str {
+    match (lang, char_based, units) {
         (UiLang::Zh, true, _) => "字",
         (UiLang::Zh, false, _) => "词",
         (UiLang::En, true, 1) => "char",
         (UiLang::En, true, _) => "chars",
         (UiLang::En, false, 1) => "word",
         (UiLang::En, false, _) => "words",
-    };
-    match (lang, over) {
-        (UiLang::Zh, _) => format!("{units} {unit} · {over} 行超长"),
-        (UiLang::En, 1) => format!("{units} {unit} · 1 line over"),
-        (UiLang::En, _) => format!("{units} {unit} · {over} lines over"),
+    }
+}
+pub fn transcript_budget_pill(target: usize, chars: bool, lang: UiLang) -> String {
+    let unit = transcript_unit(target, chars, lang);
+    match lang {
+        UiLang::Zh => format!("每行建议 ≤ {target} {unit}"),
+        UiLang::En => format!("Recommended ≤ {target} {unit} per line"),
+    }
+}
+pub fn transcript_cursor_status(
+    line: usize,
+    units: usize,
+    target: usize,
+    chars: bool,
+    lang: UiLang,
+) -> String {
+    let unit = transcript_unit(target, chars, lang);
+    let over = units > target;
+    match lang {
+        UiLang::Zh => format!(
+            "第 {line} 行 · {units} / {target} {unit}{}",
+            if over { " · 超出建议" } else { "" }
+        ),
+        UiLang::En => format!(
+            "Line {line} · {units} / {target} {unit}{}",
+            if over { " · Over limit" } else { "" }
+        ),
     }
 }
 
@@ -2501,41 +2490,24 @@ mod tests {
     }
 
     #[test]
-    fn script_lines_and_unsaved_use_singular_for_one_line() {
-        assert_eq!(script_lines_in(UiLang::En, 1), "Script · 1 line");
-        assert_eq!(script_lines_in(UiLang::En, 3), "Script · 3 lines");
-        assert_eq!(script_lines_in(UiLang::Zh, 1), "文稿 · 1 行");
-        assert_eq!(script_lines_in(UiLang::Zh, 3), "文稿 · 3 行");
-        assert_eq!(script_unsaved_in(UiLang::En, 1), "1 line · Unsaved");
-        assert_eq!(script_unsaved_in(UiLang::En, 3), "3 lines · Unsaved");
-        assert_eq!(script_unsaved_in(UiLang::Zh, 1), "1 行 · 未保存");
-        assert_eq!(script_unsaved_in(UiLang::Zh, 3), "3 行 · 未保存");
+    fn script_lines_use_singular_for_one_line() {
+        assert_eq!(script_lines_in(UiLang::En, 1), "1 line");
+        assert_eq!(script_lines_in(UiLang::En, 3), "3 lines");
+        assert_eq!(script_lines_in(UiLang::Zh, 1), "1 行");
+        assert_eq!(script_lines_in(UiLang::Zh, 3), "3 行");
     }
 
     #[test]
-    fn guide_readout_names_the_unit_and_counts_overlong_lines() {
-        assert_eq!(guide_readout(18, 7, true, UiLang::Zh), "18 字 · 7 行超长");
-        assert_eq!(guide_readout(88, 0, false, UiLang::Zh), "88 词 · 0 行超长");
+    fn transcript_diagnostics_use_the_measured_unit() {
         assert_eq!(
-            guide_readout(18, 7, true, UiLang::En),
-            "18 chars · 7 lines over"
+            transcript_cursor_status(3, 19, 16, false, UiLang::Zh),
+            "第 3 行 · 19 / 16 词 · 超出建议"
         );
         assert_eq!(
-            guide_readout(88, 0, false, UiLang::En),
-            "88 words · 0 lines over"
+            transcript_budget_pill(18, true, UiLang::En),
+            "Recommended ≤ 18 chars per line"
         );
-        assert_eq!(
-            guide_readout(1, 1, true, UiLang::En),
-            "1 char · 1 line over"
-        );
-        assert_eq!(
-            guide_readout(1, 1, false, UiLang::En),
-            "1 word · 1 line over"
-        );
-        assert_eq!(guide_readout(1, 1, true, UiLang::Zh), "1 字 · 1 行超长");
-        assert_eq!(guide_readout(1, 1, false, UiLang::Zh), "1 词 · 1 行超长");
-        assert!(!guide_readout(18, 7, true, UiLang::Zh).contains("char"));
-        assert!(!guide_readout(18, 7, true, UiLang::En).contains('字'));
+        assert_eq!(transcript_over_budget_jump(1, UiLang::En), "1 long line");
     }
 
     #[test]

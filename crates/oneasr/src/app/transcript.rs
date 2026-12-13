@@ -9,12 +9,89 @@ use crate::app::queue::{QueueState, UndoKind};
 use crate::app::{Notice, OneAsrApp, UndoState};
 use crate::i18n::L;
 
-pub(crate) struct GuideDrag {
-    pub start_offset: f32,
-    pub start_x: f32,
-    pub unit: f32,
+use gpui_kit::component::input::{
+    EditorState, InputEvent, LineDecoration, LineDecorationProvider, OverviewRulerDecoration,
+    OverviewRulerDecorationCollection, Position,
+};
+use oneasr_core::sentence_boundary::{count_line_units, subtitle_line_budget};
+use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc};
+
+pub(crate) fn over_budget_rows_and_ranges(
+    text: &str,
+    measure_lang: &str,
+    target: usize,
+) -> (Vec<usize>, Vec<Range<usize>>) {
+    let mut rows = Vec::new();
+    let mut ranges = Vec::new();
+    let mut offset = 0;
+    // 编辑器按换行符划分缓冲区行，空行也占行号，标尺位置按 UTF-8 字节计。
+    for (row, line) in text.split('\n').enumerate() {
+        if count_line_units(line, measure_lang) > target {
+            rows.push(row);
+            ranges.push(offset..offset + line.len());
+        }
+        offset += line.len() + 1;
+    }
+    (rows, ranges)
 }
 
+pub(crate) fn next_over_budget_row(rows: &[usize], current_row: usize) -> Option<usize> {
+    rows.iter()
+        .copied()
+        .find(|&row| row > current_row)
+        .or_else(|| rows.first().copied())
+}
+
+struct OverBudgetLineProvider {
+    rows: Rc<RefCell<HashSet<usize>>>,
+}
+
+impl LineDecorationProvider for OverBudgetLineProvider {
+    fn line_decorations(&self, rows: Range<usize>, cx: &App) -> Vec<LineDecoration> {
+        let color = crate::design::ink(cx).warn_soft;
+        let over = self.rows.borrow();
+        rows.filter(|row| over.contains(row))
+            .map(|row| LineDecoration::new(row).with_background(color))
+            .collect()
+    }
+}
+
+pub(crate) struct TranscriptEditorState {
+    pub task_id: String,
+    pub state: Entity<EditorState>,
+    over_budget_rows: Rc<RefCell<HashSet<usize>>>,
+    overview_ruler: OverviewRulerDecorationCollection,
+    synced_text: String,
+    reset_history: bool,
+    synced_budget: (String, String),
+    ruler_color: Hsla,
+    pub cursor_line: usize,
+    _change_sub: Subscription,
+    _observe_sub: Subscription,
+}
+impl TranscriptEditorState {
+    pub fn over_count(&self) -> usize {
+        self.over_budget_rows.borrow().len()
+    }
+
+    fn sync_decorations(&mut self, cx: &mut App) {
+        let (preset, lang) = &self.synced_budget;
+        let (rows, ranges) = over_budget_rows_and_ranges(
+            &self.synced_text,
+            lang,
+            subtitle_line_budget(preset, lang).limit as usize,
+        );
+        *self.over_budget_rows.borrow_mut() = rows.into_iter().collect();
+        self.ruler_color = crate::design::ink(cx).warn;
+        self.overview_ruler.set(
+            ranges
+                .into_iter()
+                .map(|range| OverviewRulerDecoration::new(range).with_color(self.ruler_color))
+                .collect(),
+            cx,
+        );
+    }
+}
 pub(crate) fn broken_text(input: &str, lang: &str, preset: &str) -> String {
     oneasr_core::sentence_boundary::break_long_lines(input, lang, preset)
 }
@@ -217,61 +294,185 @@ impl QueueState {
         }
     }
 
-    pub(crate) fn commit_transcript_line(&mut self, id: &str, index: usize, value: String) {
-        if let Some(task) = self.find_task_mut(id)
-            && !task.status.locks_transcript_actions()
-            && let Some(st) = task.script_mut()
-        {
-            st.set_line(index, value);
-        }
-    }
-
-    pub(crate) fn save_transcript(&mut self, id: &str) -> (bool, AppEffects) {
-        let locked = self
-            .find_task(id)
-            .is_none_or(|t| t.status.locks_transcript_actions());
-        if locked {
-            return (
-                false,
-                AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED))),
-            );
-        }
-        let outcome = self
+    pub(crate) fn save_transcript(&mut self, id: &str) -> AppEffects {
+        let Some(task) = self
             .find_task_mut(id)
-            .and_then(|t| t.script_mut())
-            .map(|st| st.save());
-        match outcome {
-            Some(Ok(())) => (
-                true,
-                AppEffects::notice(Notice::ok(crate::i18n::t(L::TR_SAVED)))
-                    .with_beep(crate::sfx::Sfx::Click),
-            ),
-            Some(Err(err)) => (false, AppEffects::notice(Notice::error(err))),
-            None => (
-                false,
-                AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_SAVE_NO_PATH))),
-            ),
+            .filter(|t| !t.status.locks_transcript_actions())
+        else {
+            return AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED)));
+        };
+        match task.script_mut().map(|st| st.save()) {
+            Some(Ok(())) => AppEffects::notice(Notice::ok(crate::i18n::t(L::TR_SAVED)))
+                .with_beep(crate::sfx::Sfx::Click),
+            Some(Err(err)) => AppEffects::notice(Notice::error(err)),
+            None => AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_SAVE_NO_PATH))),
         }
     }
 }
 
 impl OneAsrApp {
-    pub(super) fn is_editing_task(&self, id: &str) -> bool {
-        self.transcript_edit
-            .as_ref()
-            .is_some_and(|(task_id, _, _)| task_id == id)
+    pub(crate) fn clear_transcript_editor(&mut self) {
+        self.transcript_editor = None;
+        self.transcript_editor_preserve_undo = false;
+    }
+
+    pub(crate) fn ensure_transcript_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let preserve = std::mem::take(&mut self.transcript_editor_preserve_undo);
+        let Some((id, script)) = self
+            .queue
+            .match_selected_task()
+            .and_then(|task| Some((&task.id, task.script()?)))
+        else {
+            self.clear_transcript_editor();
+            return;
+        };
+        let text = script.text();
+        let budget = (
+            self.settings.current().subtitle_length_preset.clone(),
+            script.measure_language().to_owned(),
+        );
+        let color = crate::design::ink(cx).warn;
+        if let Some(ed) = self
+            .transcript_editor
+            .as_mut()
+            .filter(|ed| ed.task_id == *id)
+        {
+            let reset = std::mem::take(&mut ed.reset_history);
+            let changed = reset || ed.synced_text != text;
+            if changed {
+                ed.synced_text = text.to_owned();
+                ed.state.update(cx, |s, cx| {
+                    if preserve && !reset {
+                        s.replace_all(text.to_owned(), window, cx)
+                    } else {
+                        s.set_value(text.to_owned(), window, cx)
+                    }
+                });
+                ed.cursor_line = ed.state.read(cx).cursor_position().line as usize;
+            }
+            if changed || ed.synced_budget != budget || ed.ruler_color != color {
+                ed.synced_budget = budget;
+                ed.sync_decorations(cx);
+            }
+            return;
+        }
+        let state = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .line_number(true)
+                .soft_wrap(true)
+                .folding(false)
+                .auto_close(false)
+                .searchable(true)
+                .default_value(text.to_owned())
+        });
+        let rows = Rc::new(RefCell::new(HashSet::new()));
+        let overview_ruler = state.update(cx, |s, cx| {
+            s.create_line_decorations_collection(
+                Rc::new(OverBudgetLineProvider { rows: rows.clone() }),
+                cx,
+            );
+            s.create_overview_ruler_decorations_collection(Vec::new(), cx)
+        });
+        let change = cx.subscribe(&state, |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && this
+                    .transcript_editor
+                    .as_ref()
+                    .is_some_and(|ed| ed.state == state)
+            {
+                this.sync_from_transcript_editor(cx);
+            }
+        });
+        let observe = cx.observe(&state, |this, state, cx| {
+            // 光标闪烁也会触发观察者，仅跨行才刷新页脚。
+            let line = state.read(cx).cursor_position().line as usize;
+            if let Some(ed) = &mut this.transcript_editor
+                && ed.state == state
+                && ed.cursor_line != line
+            {
+                ed.cursor_line = line;
+                cx.notify();
+            }
+        });
+        let mut ed = TranscriptEditorState {
+            task_id: id.clone(),
+            cursor_line: state.read(cx).cursor_position().line as usize,
+            state,
+            over_budget_rows: rows,
+            overview_ruler,
+            synced_text: text.to_owned(),
+            reset_history: false,
+            synced_budget: budget,
+            ruler_color: color,
+            _change_sub: change,
+            _observe_sub: observe,
+        };
+        ed.sync_decorations(cx);
+        self.transcript_editor = Some(ed);
+    }
+
+    pub(super) fn sync_from_transcript_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(ed) = &mut self.transcript_editor else {
+            return;
+        };
+        let text = ed.state.read(cx).value();
+        if ed.synced_text == text.as_ref() {
+            return;
+        }
+        let Some(script) = self
+            .queue
+            .find_task_mut(&ed.task_id)
+            .filter(|t| !t.status.locks_transcript_actions())
+            .and_then(|t| t.script_mut())
+        else {
+            return;
+        };
+        if script.text() != ed.synced_text {
+            return;
+        }
+        ed.synced_text = text.to_string();
+        ed.cursor_line = ed.state.read(cx).cursor_position().line as usize;
+        script.set_text(ed.synced_text.clone());
+        ed.synced_budget.1 = script.measure_language().to_owned();
+        ed.sync_decorations(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn jump_next_over_budget_line(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ed) = &mut self.transcript_editor else {
+            return;
+        };
+        let mut rows: Vec<_> = ed.over_budget_rows.borrow().iter().copied().collect();
+        rows.sort_unstable();
+        let current = ed.state.read(cx).cursor_position().line as usize;
+        if let Some(row) = next_over_budget_row(&rows, current) {
+            ed.state.update(cx, |s, cx| {
+                s.set_cursor_position(Position::new(row as u32, 0), window, cx)
+            });
+            ed.cursor_line = row;
+            cx.notify();
+        }
+    }
+
+    // 即使新文件与编辑区文字相同，也不能把旧文件的撤销历史带过去。
+    fn reset_script_history(&mut self, id: &str) {
+        if let Some(ed) = &mut self.transcript_editor
+            && ed.task_id == id
+        {
+            ed.reset_history = true;
+        }
     }
 
     pub(crate) fn attach_transcript(&mut self, id: &str, path: PathBuf, cx: &mut Context<Self>) {
-        if self.is_editing_task(id) {
-            self.transcript_edit = None;
-            self.edit_sub = None;
-        }
-        // 换了文稿量尺就可能变（字↔词、预算不同）：旧像素偏移作废，回到本页预算。
-        self.clear_transcript_guide();
+        self.transcript_editor_preserve_undo = false;
         let effects = self.queue.attach_transcript(id, path);
         // 挂上了就把文稿页选中停在这条上：切过去立刻能继续处理这份原稿。
-        if self.queue.find_task(id).is_some_and(|t| t.has_script()) {
+        if effects.save_queue {
+            self.reset_script_history(id);
             self.queue.set_match_selected(Some(id.to_owned()));
         }
         self.apply_effects(effects, cx);
@@ -285,6 +486,28 @@ impl OneAsrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.request_replace(id, None, window, cx);
+    }
+
+    pub(crate) fn attach_dropped_transcript(
+        &mut self,
+        id: &str,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_match(id, cx);
+        self.request_replace(id, Some(path), window, cx);
+    }
+
+    fn request_replace(
+        &mut self,
+        id: &str,
+        path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_from_transcript_editor(cx);
         let dirty = self
             .queue
             .find_task(id)
@@ -297,6 +520,7 @@ impl OneAsrApp {
                 Confirm {
                     kind: ConfirmKind::ReplaceTranscript {
                         task: id.to_owned(),
+                        path,
                     },
                     title: crate::i18n::t(L::TR_REPLACE_TITLE).to_owned(),
                     body: crate::i18n::t(L::TR_REPLACE_DESC).to_owned(),
@@ -309,7 +533,11 @@ impl OneAsrApp {
             );
             return;
         }
-        self.pick_transcript(id, cx);
+        if let Some(path) = path {
+            self.attach_transcript(id, path, cx)
+        } else {
+            self.pick_transcript(id, cx)
+        }
     }
 
     pub(crate) fn pick_transcript(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -324,19 +552,13 @@ impl OneAsrApp {
     }
 
     pub(crate) fn remove_transcript(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.is_editing_task(id) {
-            self.transcript_edit = None;
-            self.edit_sub = None;
-        }
-        self.clear_transcript_guide();
+        self.transcript_editor_preserve_undo = false;
         let effects = self.queue.remove_transcript(id, Instant::now());
         self.apply_effects(effects, cx);
     }
 
     pub(crate) fn smart_break(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.is_editing_task(id) {
-            self.commit_transcript_line(cx);
-        }
+        self.sync_from_transcript_editor(cx);
         let preset = self.settings.current().subtitle_length_preset.clone();
         let effects = self.queue.prepare_smart_break(id, &preset);
         self.apply_effects(effects, cx);
@@ -349,9 +571,7 @@ impl OneAsrApp {
     }
 
     pub(super) fn polish_now(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.is_editing_task(id) {
-            self.cancel_transcript_line(cx);
-        }
+        self.transcript_editor_preserve_undo = self.match_selected_id() == Some(id);
         let effects = self.queue.polish_now(id);
         self.apply_effects(effects, cx);
     }
@@ -365,7 +585,10 @@ impl OneAsrApp {
         match self.queue.reread_transcript(id) {
             RereadOutcome::Confirm(confirm) => self.present_confirm(window, cx, confirm),
             RereadOutcome::Effects(effects) => {
-                self.clear_transcript_guide();
+                if effects.notice.is_none() {
+                    self.reset_script_history(id);
+                }
+                self.transcript_editor_preserve_undo = false;
                 self.apply_effects(effects, cx);
             }
             RereadOutcome::Noop => {}
@@ -373,161 +596,20 @@ impl OneAsrApp {
     }
 
     pub(super) fn reread_transcript_now(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.is_editing_task(id) {
-            self.cancel_transcript_line(cx);
-        }
-        self.clear_transcript_guide();
+        self.transcript_editor_preserve_undo = false;
         let effects = self.queue.reread_transcript_now(id);
+        if effects.notice.is_none() {
+            self.reset_script_history(id);
+        }
         self.apply_effects(effects, cx);
-    }
-
-    pub(crate) fn begin_edit_transcript_line(
-        &mut self,
-        id: &str,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.transcript_edit.is_some() {
-            self.commit_transcript_line(cx);
-        }
-        let Some((locked, line)) = self.queue.find_task(id).and_then(|t| {
-            t.script().map(|st| {
-                (
-                    t.status.locks_transcript_actions(),
-                    st.text().lines().nth(index).unwrap_or("").to_owned(),
-                )
-            })
-        }) else {
-            return;
-        };
-        if locked {
-            self.apply_effects(
-                AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED))),
-                cx,
-            );
-            return;
-        }
-        let state = cx
-            .new(|cx| gpui_kit::component::input::InputState::new(window, cx).default_value(line));
-        let sub = cx.subscribe_in(&state, window, |this, _, event, _, cx| {
-            use gpui_kit::component::input::InputEvent;
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                this.commit_transcript_line(cx);
-            }
-        });
-        self.edit_sub = Some(sub);
-        self.transcript_edit = Some((id.to_owned(), index, state));
-        cx.notify();
-    }
-
-    pub(crate) fn commit_transcript_line(&mut self, cx: &mut Context<Self>) {
-        let Some((id, index, state)) = self.transcript_edit.take() else {
-            return;
-        };
-        self.edit_sub = None;
-        let value = state.read(cx).value().trim().to_owned();
-        self.queue.commit_transcript_line(&id, index, value);
-        cx.notify();
-    }
-
-    pub(crate) fn cancel_transcript_line(&mut self, cx: &mut Context<Self>) {
-        if self.transcript_edit.take().is_some() {
-            self.edit_sub = None;
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn copy_transcript_line(&mut self, text: &str, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-        self.notice = Some(Notice::ok(crate::i18n::t(L::TR_LINE_COPIED).to_owned()));
-        cx.notify();
     }
 
     pub(crate) fn save_transcript(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.is_editing_task(id) {
-            self.commit_transcript_line(cx);
-        }
-        let (clear_edit, effects) = self.queue.save_transcript(id);
-        if clear_edit {
-            self.transcript_edit = None;
-            self.edit_sub = None;
-        }
+        self.sync_from_transcript_editor(cx);
+        let effects = self.queue.save_transcript(id);
         self.apply_effects(effects, cx);
     }
-
-    /// 参考线偏移是按当前任务的量尺（字/词预算）拖出来的像素值：切任务或
-    /// 换文稿后量尺可能完全不同，必须清掉回预算线，不能把中文任务拖出的
-    /// 字像素带到英文任务上。
-    pub(crate) fn clear_transcript_guide(&mut self) {
-        self.transcript_guide = None;
-        self.transcript_guide_drag = None;
-        self.transcript_guide_hover = false;
-    }
-
-    pub(crate) fn transcript_guide(&self) -> Option<f32> {
-        self.transcript_guide
-    }
-
-    pub(crate) fn is_dragging_guide(&self) -> bool {
-        self.transcript_guide_drag.is_some()
-    }
-
-    pub(crate) fn is_hovering_guide(&self) -> bool {
-        self.transcript_guide_hover
-    }
-
-    pub(crate) fn set_guide_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        if self.transcript_guide_hover != hovered {
-            self.transcript_guide_hover = hovered;
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn start_guide_drag(
-        &mut self,
-        start_offset: f32,
-        start_x: f32,
-        unit: f32,
-        cx: &mut Context<Self>,
-    ) {
-        self.transcript_guide_drag = Some(GuideDrag {
-            start_offset,
-            start_x,
-            unit,
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn move_guide_drag(
-        &mut self,
-        pressed_left: bool,
-        now_x: f32,
-        snap: impl FnOnce(f32, f32) -> f32,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(drag) = self.transcript_guide_drag.as_mut() else {
-            return;
-        };
-        if !pressed_left {
-            self.transcript_guide_drag = None;
-            cx.notify();
-            return;
-        }
-        let snapped = snap(drag.start_offset + (now_x - drag.start_x), drag.unit);
-        if self.transcript_guide != Some(snapped) {
-            self.transcript_guide = Some(snapped);
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn end_guide_drag(&mut self, cx: &mut Context<Self>) {
-        if self.transcript_guide_drag.take().is_some() {
-            cx.notify();
-        }
-    }
 }
-
 #[cfg(test)]
 mod tests {
     use super::{RereadOutcome, broken_text};
@@ -594,7 +676,7 @@ mod tests {
             _ => panic!("未改动的文稿应直接重读"),
         }
 
-        q.commit_transcript_line("t1", 0, "已修改".into());
+        q.tasks[0].script_mut().unwrap().set_text("已修改".into());
         match q.reread_transcript("t1") {
             RereadOutcome::Confirm(confirm) => {
                 assert_eq!(
@@ -614,8 +696,7 @@ mod tests {
         t.status = TaskStatus::Queued;
         q.tasks.push(t);
 
-        let (clear, fx) = q.save_transcript("t1");
-        assert!(!clear);
+        let fx = q.save_transcript("t1");
         assert_eq!(fx.notice.as_ref().map(|n| n.kind), Some(NoticeKind::Warn));
     }
 
@@ -672,5 +753,25 @@ mod tests {
             Some("b.wav"),
             "文稿恢复后匹配页选相应回到这一行"
         );
+    }
+
+    #[test]
+    fn over_budget_rows_and_ranges_preserve_blank_lines_and_utf8() {
+        let text = "甲\n\n你好啊\n乙\n再见啦\n";
+        let (rows, ranges) = super::over_budget_rows_and_ranges(text, "zh", 2);
+        assert_eq!(rows, [2, 4]);
+        assert_eq!(ranges, [5..14, 19..28]);
+        assert_eq!(&text[ranges[1].clone()], "再见啦");
+        assert_eq!(
+            super::over_budget_rows_and_ranges("a b\nc d e\n", "en", 2).0,
+            [1]
+        );
+    }
+    #[test]
+    fn next_over_budget_row_wraps_after_last() {
+        assert_eq!(super::next_over_budget_row(&[], 1), None);
+        assert_eq!(super::next_over_budget_row(&[2, 5, 7], 3), Some(5));
+        assert_eq!(super::next_over_budget_row(&[2, 5, 7], 5), Some(7));
+        assert_eq!(super::next_over_budget_row(&[2, 5, 7], 7), Some(2));
     }
 }

@@ -947,7 +947,7 @@ impl OneAsrApp {
     }
 
     pub(crate) fn start_all(&mut self, cx: &mut Context<Self>) {
-        self.commit_transcript_line(cx);
+        self.sync_from_transcript_editor(cx);
         // 批量开始按当前页收口：在文稿页按「全部开始」只排文稿任务。
         let page = match self.screen {
             crate::ui::Screen::Transcript => Some(TaskPageKind::Script),
@@ -979,9 +979,7 @@ impl OneAsrApp {
     }
 
     pub(crate) fn start_task(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.is_editing_task(id) {
-            self.commit_transcript_line(cx);
-        }
+        self.sync_from_transcript_editor(cx);
         let effects = self.runner.start_task(
             &mut self.queue,
             id,

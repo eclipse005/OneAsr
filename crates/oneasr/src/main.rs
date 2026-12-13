@@ -35,6 +35,38 @@ actions!(
     ]
 );
 
+fn bind_app_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("up", SelectPrevRow, Some("Queue")),
+        KeyBinding::new("down", SelectNextRow, Some("Queue")),
+        KeyBinding::new("enter", StartSelectedRow, Some("Queue")),
+        KeyBinding::new("delete", DeleteSelectedRow, Some("Queue")),
+        KeyBinding::new("ctrl-o", AddMedia, Some("Queue")),
+        KeyBinding::new("ctrl-shift-a", StartAllRows, Some("Queue")),
+        KeyBinding::new("ctrl-s", SaveDirty, None),
+        KeyBinding::new("ctrl-z", UndoLast, None),
+        KeyBinding::new("ctrl-shift-z", RedoLast, None),
+        // 同一按键后注册的绑定优先，输入框里的撤销不能被全局队列撤销抢走。
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-z", gpui_kit::component::input::Undo, Some("Input")),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new(
+            "ctrl-shift-z",
+            gpui_kit::component::input::Redo,
+            Some("Input"),
+        ),
+        // 文稿页左侧配对列表与队列同一套键盘契约（上下文随页走）。
+        KeyBinding::new("up", SelectPrevRow, Some("Transcript")),
+        KeyBinding::new("down", SelectNextRow, Some("Transcript")),
+        KeyBinding::new("enter", StartSelectedRow, Some("Transcript")),
+        KeyBinding::new("delete", DeleteSelectedRow, Some("Transcript")),
+        KeyBinding::new("ctrl-o", AddMedia, Some("Transcript")),
+        KeyBinding::new("ctrl-shift-a", StartAllRows, Some("Transcript")),
+        KeyBinding::new("up", SelectPrevRow, Some("SubtitleEdit")),
+        KeyBinding::new("down", SelectNextRow, Some("SubtitleEdit")),
+    ]);
+}
+
 fn main() {
     oneasr_core::init_runtime();
     crashlog::install_panic_hook();
@@ -50,26 +82,7 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
-            cx.bind_keys([
-                KeyBinding::new("up", SelectPrevRow, Some("Queue")),
-                KeyBinding::new("down", SelectNextRow, Some("Queue")),
-                KeyBinding::new("enter", StartSelectedRow, Some("Queue")),
-                KeyBinding::new("delete", DeleteSelectedRow, Some("Queue")),
-                KeyBinding::new("ctrl-o", AddMedia, Some("Queue")),
-                KeyBinding::new("ctrl-shift-a", StartAllRows, Some("Queue")),
-                KeyBinding::new("ctrl-s", SaveDirty, None),
-                KeyBinding::new("ctrl-z", UndoLast, None),
-                KeyBinding::new("ctrl-shift-z", RedoLast, None),
-                // 文稿页左侧配对列表与队列同一套键盘契约（上下文随页走）。
-                KeyBinding::new("up", SelectPrevRow, Some("Transcript")),
-                KeyBinding::new("down", SelectNextRow, Some("Transcript")),
-                KeyBinding::new("enter", StartSelectedRow, Some("Transcript")),
-                KeyBinding::new("delete", DeleteSelectedRow, Some("Transcript")),
-                KeyBinding::new("ctrl-o", AddMedia, Some("Transcript")),
-                KeyBinding::new("ctrl-shift-a", StartAllRows, Some("Transcript")),
-                KeyBinding::new("up", SelectPrevRow, Some("SubtitleEdit")),
-                KeyBinding::new("down", SelectNextRow, Some("SubtitleEdit")),
-            ]);
+            bind_app_keys(cx);
             ui::init(cx);
 
             let mut background = false;

@@ -20,6 +20,7 @@ pub(crate) enum ConfirmKind {
     },
     RegenerateSubtitle,
     ReplaceTranscript {
+        path: Option<std::path::PathBuf>,
         task: String,
     },
 }

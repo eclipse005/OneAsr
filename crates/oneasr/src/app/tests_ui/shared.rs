@@ -47,19 +47,6 @@ pub(crate) fn overlay_label(
     .expect("read drop overlay label")
 }
 
-pub(crate) fn transcript_line_bounds(
-    cx: &mut TestAppContext,
-    window: gpui_kit::AnyWindowHandle,
-    id: &'static str,
-) -> gpui_kit::Bounds<gpui_kit::Pixels> {
-    use gpui_kit::test::TestWindowExt as _;
-    cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        window.find(id).bounds()
-    })
-    .expect("measure transcript line bounds")
-}
-
 pub(crate) fn app_bounds(
     window: &mut gpui_kit::Window,
     id: &'static str,

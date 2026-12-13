@@ -42,7 +42,6 @@ use score_tip::ScoreTipState;
 pub use settings::DirTarget;
 pub(crate) use settings::{SettingsState, UpdateState};
 pub(crate) use stats::{StatsHover, StatsState};
-use transcript::GuideDrag;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NoticeKind {
@@ -268,7 +267,6 @@ pub(crate) struct OneAsrApp {
     pub(crate) match_focus: FocusHandle,
     pub(crate) match_scroll: VirtualListScrollHandle,
     pub(crate) subtitle_focus: FocusHandle,
-    pub(crate) transcript_scroll: VirtualListScrollHandle,
     pub(crate) settings_scroll: ScrollHandle,
     pub(crate) models_scroll: ScrollHandle,
     pub(crate) manual_scroll: ScrollHandle,
@@ -316,16 +314,9 @@ pub(crate) struct OneAsrApp {
     rename_sub: Option<Subscription>,
     pub(crate) hotword_new_word: Option<Entity<gpui_kit::component::input::InputState>>,
     word_sub: Option<Subscription>,
-    pub(crate) transcript_edit: Option<(
-        String,
-        usize,
-        Entity<gpui_kit::component::input::InputState>,
-    )>,
+    pub(crate) transcript_editor: Option<transcript::TranscriptEditorState>,
+    transcript_editor_preserve_undo: bool,
     pub(crate) external_drag_over: bool,
-    edit_sub: Option<Subscription>,
-    transcript_guide: Option<f32>,
-    transcript_guide_hover: bool,
-    transcript_guide_drag: Option<GuideDrag>,
     pub(crate) lang_picker: Option<(String, bool)>,
 
     pub(crate) engine_menu: Option<String>,
@@ -499,7 +490,6 @@ impl OneAsrApp {
             match_focus: cx.focus_handle(),
             match_scroll: VirtualListScrollHandle::new(),
             subtitle_focus: cx.focus_handle(),
-            transcript_scroll: VirtualListScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),
             models_scroll: ScrollHandle::new(),
             manual_scroll: ScrollHandle::new(),
@@ -536,12 +526,9 @@ impl OneAsrApp {
             rename_sub: None,
             hotword_new_word: None,
             word_sub: None,
-            transcript_edit: None,
+            transcript_editor: None,
+            transcript_editor_preserve_undo: false,
             external_drag_over: false,
-            edit_sub: None,
-            transcript_guide: None,
-            transcript_guide_hover: false,
-            transcript_guide_drag: None,
             lang_picker: None,
             engine_menu: None,
             score_tip: ScoreTipState::default(),
@@ -1248,6 +1235,9 @@ impl OneAsrApp {
             }
             Msg::TranscriptBroken { id, input, text } => {
                 let fx = self.queue.apply_broken_transcript(&id, &input, text);
+                if fx.notice.is_some() && self.match_selected_id() == Some(&id) {
+                    self.transcript_editor_preserve_undo = true;
+                }
                 self.apply_effects(fx, cx);
             }
             Msg::Duration { id, secs } => {
@@ -1297,6 +1287,7 @@ impl OneAsrApp {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub(crate) fn go_to_queue(&mut self, cx: &mut Context<Self>) {
         self.leave_preview_page();
         self.screen = crate::ui::Screen::Queue;
@@ -1353,11 +1344,6 @@ impl OneAsrApp {
         let mut changed = self.history.update(cx, |view, cx| view.dismiss_export(cx));
         if self.hotword_rename.is_some() {
             self.commit_rename_hotword_group(cx);
-            changed = true;
-        }
-        if self.transcript_edit.is_some() {
-            self.transcript_edit = None;
-            self.edit_sub = None;
             changed = true;
         }
         if self.subtitle_edit.is_some() {
@@ -1452,9 +1438,6 @@ impl OneAsrApp {
                 || self.queue.match_selected_id() != Some(id))
         {
             let id = id.to_owned();
-            if self.queue.match_selected_id() != Some(id.as_str()) {
-                self.clear_transcript_guide();
-            }
             self.queue.set_match_selected(Some(id));
             self.go_screen(crate::ui::Screen::Transcript, window, cx);
         } else if self.settings.is_dirty() {
@@ -1465,9 +1448,6 @@ impl OneAsrApp {
             self.go_screen(crate::ui::Screen::SubtitleEdit, window, cx);
         } else if let Some((id, _)) = self.queue.first_dirty_script() {
             let id = id.to_owned();
-            if self.queue.match_selected_id() != Some(id.as_str()) {
-                self.clear_transcript_guide();
-            }
             self.queue.set_match_selected(Some(id));
             self.go_screen(crate::ui::Screen::Transcript, window, cx);
         }
@@ -1486,7 +1466,7 @@ impl OneAsrApp {
         cx: &mut Context<Self>,
         route_subtitle_save_as: bool,
     ) -> Result<usize, String> {
-        self.commit_transcript_line(cx);
+        self.sync_from_transcript_editor(cx);
         let mut saved = 0usize;
         let mut subtitle_save_as = false;
         let mut errors: Vec<String> = Vec::new();
@@ -1547,6 +1527,7 @@ impl OneAsrApp {
         // 同步刷新未回车输入的 dirty 标记（Change 事件正常已维护，
         // 这里兜底任何未发事件的输入变化），再走统一保存。
         self.refresh_subtitle_edit_dirty(cx);
+        self.sync_from_transcript_editor(cx);
         if !self.has_unsaved() {
             return;
         }
@@ -1629,7 +1610,10 @@ impl OneAsrApp {
             ConfirmKind::DeleteHistory => self.delete_history_now(cx),
             ConfirmKind::DiscardSubtitle { open } => self.load_subtitle(open, cx),
             ConfirmKind::RegenerateSubtitle => self.do_regenerate_subtitle(cx),
-            ConfirmKind::ReplaceTranscript { task } => self.pick_transcript(&task, cx),
+            ConfirmKind::ReplaceTranscript { task, path } => match path {
+                Some(path) => self.attach_transcript(&task, path, cx),
+                None => self.pick_transcript(&task, cx),
+            },
         }
     }
 

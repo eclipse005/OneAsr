@@ -653,7 +653,6 @@ fn paired_add_lands_on_match_page_and_pages_show_disjoint_tasks(cx: &mut TestApp
     let matched_match_row: &'static str =
         Box::leak(format!("match-row-{matched_id}").into_boxed_str());
     let solo_match_row: &'static str = Box::leak(format!("match-row-{solo_id}").into_boxed_str());
-    let matched_line: &'static str = Box::leak(format!("line-{matched_id}-0").into_boxed_str());
     let solo_queue_row: &'static str = Box::leak(format!("row-{solo_id}").into_boxed_str());
     let matched_queue_row: &'static str = Box::leak(format!("row-{matched_id}").into_boxed_str());
     let handle = open_sized_window(cx, &app, 1600.0, 900.0);
@@ -669,7 +668,7 @@ fn paired_add_lands_on_match_page_and_pages_show_disjoint_tasks(cx: &mut TestApp
             "没挂文稿的任务不该出现在匹配页列表"
         );
         assert!(
-            window.try_find(matched_line).is_some(),
+            window.try_find("transcript-editor-wrap").is_some(),
             "右侧应是配对任务的原稿编辑行"
         );
     })

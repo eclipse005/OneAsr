@@ -145,11 +145,6 @@ impl UndoState {
             TaskPageKind::Script,
         );
     }
-
-    /// 这次撤销会改哪一行的文稿（只有移除文稿的撤销有）。
-    pub(crate) fn script_target(&self) -> Option<&str> {
-        self.script_restore.as_ref().map(|(id, _)| id.as_str())
-    }
 }
 
 #[cfg(test)]
@@ -957,22 +952,6 @@ impl QueueState {
         Some(view_ix)
     }
 
-    /// 在一页里环形步进选中（文稿头部的上一条 / 下一条只在本页内走）。
-    pub(crate) fn step_selection(&mut self, page: TaskPageKind, delta: isize) -> bool {
-        let indices = self.view_indices(page);
-        if indices.is_empty() {
-            return false;
-        }
-        let current = self
-            .selected_for(page)
-            .and_then(|id| indices.iter().position(|&ix| self.tasks[ix].id == id))
-            .unwrap_or(0) as isize;
-        let next = (current + delta).rem_euclid(indices.len() as isize) as usize;
-        let id = self.tasks[indices[next]].id.clone();
-        self.set_selected_for(page, Some(id));
-        true
-    }
-
     pub(crate) fn summary(&self) -> String {
         if self.tasks.is_empty() {
             return crate::i18n::t(L::QUEUE_EMPTY).into();
@@ -1104,28 +1083,17 @@ impl OneAsrApp {
     }
 
     pub(crate) fn add_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let match_before = self.queue.match_selected_id().map(str::to_owned);
         let effects = self.queue.add_paths(
             paths,
             self.settings.current(),
             self.hotwords.store(),
             self.screen,
         );
-        if self.queue.match_selected_id() != match_before.as_deref() {
-            self.clear_transcript_guide();
-        }
         self.apply_effects(effects, cx);
     }
 
     pub(crate) fn remove_task(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.is_editing_task(id) {
-            self.cancel_transcript_line(cx);
-        }
-        let match_before = self.queue.match_selected_id().map(str::to_owned);
         let effects = self.queue.remove_task(id, Instant::now());
-        if self.queue.match_selected_id() != match_before.as_deref() {
-            self.clear_transcript_guide();
-        }
         self.apply_effects(effects, cx);
     }
 
@@ -1139,30 +1107,14 @@ impl OneAsrApp {
             Screen::Transcript => TaskPageKind::Script,
             _ => TaskPageKind::Auto,
         };
-        // 编辑态与批进度只在本页受牵连时才收拾：正在编的是本页行才取消
-        // 编辑；批进度在另一页还有排队行时继续跟着共享队列算，不清。
-        let editing_on_page = self.transcript_edit.as_ref().is_some_and(|(id, _, _)| {
-            self.queue
-                .find_task(id)
-                .is_some_and(|t| t.page_kind() == page)
-        });
         let running_on_page = self
             .runner
             .running_id()
             .and_then(|id| self.queue.find_task(id))
             .is_some_and(|t| t.page_kind() == page);
-        let match_before = self.queue.match_selected_id().map(str::to_owned);
         let effects = self.queue.clear_page(Instant::now(), page);
-        if effects.save_queue {
-            if editing_on_page {
-                self.cancel_transcript_line(cx);
-            }
-            if running_on_page && self.queue.next_queued_id().is_none() {
-                self.runner.clear_batch();
-            }
-        }
-        if self.queue.match_selected_id() != match_before.as_deref() {
-            self.clear_transcript_guide();
+        if effects.save_queue && running_on_page && self.queue.next_queued_id().is_none() {
+            self.runner.clear_batch();
         }
         self.apply_effects(effects, cx);
     }
@@ -1177,47 +1129,19 @@ impl OneAsrApp {
             self.subtitle_undo(cx);
             return;
         }
-        // 只有「被还文稿的那一行」正在编辑时才打断编辑：撤销只动那一行，
-        // 另一页正在编的行不该被顺手丢掉未提交的改动。
-        let editing_restored = self.transcript_edit.as_ref().is_some_and(|(id, _, _)| {
-            self.queue
-                .undo_live(Instant::now())
-                .is_some_and(|state| state.script_target() == Some(id.as_str()))
-        });
-        if editing_restored {
-            self.cancel_transcript_line(cx);
-        }
-        let match_before = self.queue.match_selected_id().map(str::to_owned);
+        self.transcript_editor_preserve_undo = false;
         let running = self.runner.running_id().map(str::to_owned);
         let effects = self.queue.undo_last(Instant::now(), running.as_deref());
-        if self.queue.match_selected_id() != match_before.as_deref() {
-            self.clear_transcript_guide();
-        }
         self.apply_effects(effects, cx);
     }
 
     pub(crate) fn select(&mut self, id: &str, cx: &mut Context<Self>) {
-        let match_before = self.queue.match_selected_id().map(str::to_owned);
         self.queue.select(id);
-        if self.queue.match_selected_id() != match_before.as_deref() {
-            self.clear_transcript_guide();
-        }
         cx.notify();
     }
 
-    /// 文稿页选中：切任务前先把正在编辑的那一行提交掉，
-    /// 未保存的改动落在原任务上，不会因为换页丢掉。
     pub(crate) fn select_match(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self
-            .transcript_edit
-            .as_ref()
-            .is_some_and(|(task_id, _, _)| task_id != id)
-        {
-            self.commit_transcript_line(cx);
-        }
-        if self.queue.match_selected_id() != Some(id) {
-            self.clear_transcript_guide();
-        }
+        self.sync_from_transcript_editor(cx);
         self.queue.select_match(id);
         cx.notify();
     }
@@ -1229,8 +1153,8 @@ impl OneAsrApp {
     }
 
     pub(crate) fn clear_match_selection(&mut self, cx: &mut Context<Self>) {
+        self.sync_from_transcript_editor(cx);
         if self.queue.clear_match_selection() {
-            self.clear_transcript_guide();
             cx.notify();
         }
     }
@@ -1265,11 +1189,7 @@ impl OneAsrApp {
                 }
             }
             Screen::Transcript => {
-                let before = self.queue.match_selected_id().map(str::to_owned);
                 if let Some(ix) = self.queue.move_selection(TaskPageKind::Script, delta) {
-                    if self.queue.match_selected_id() != before.as_deref() {
-                        self.clear_transcript_guide();
-                    }
                     self.match_scroll.scroll_to_item(ix, ScrollStrategy::Center);
                     cx.notify();
                 }
@@ -1311,27 +1231,6 @@ impl OneAsrApp {
             return;
         };
         self.remove_task(&id, cx);
-    }
-
-    pub(crate) fn select_next_task(&mut self, cx: &mut Context<Self>) {
-        // 文稿头部的上一条 / 下一条只在文稿匹配页内步进。
-        let before = self.queue.match_selected_id().map(str::to_owned);
-        if self.queue.step_selection(TaskPageKind::Script, 1) {
-            if self.queue.match_selected_id() != before.as_deref() {
-                self.clear_transcript_guide();
-            }
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn select_prev_task(&mut self, cx: &mut Context<Self>) {
-        let before = self.queue.match_selected_id().map(str::to_owned);
-        if self.queue.step_selection(TaskPageKind::Script, -1) {
-            if self.queue.match_selected_id() != before.as_deref() {
-                self.clear_transcript_guide();
-            }
-            cx.notify();
-        }
     }
 
     pub fn queue_summary(&self) -> String {

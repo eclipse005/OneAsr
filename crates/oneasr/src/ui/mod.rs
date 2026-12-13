@@ -283,6 +283,11 @@ fn fps_overlay(_window: &mut Window, _cx: &mut Context<OneAsrApp>) -> AnyElement
 
 impl Render for OneAsrApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.screen == Screen::Transcript {
+            self.ensure_transcript_editor(window, cx);
+        } else {
+            self.clear_transcript_editor();
+        }
         if self.screen != Screen::SubtitleEdit {
             self.leave_preview_page();
         }
@@ -579,27 +584,9 @@ impl OneAsrApp {
     ) -> impl IntoElement {
         let ink = ink(cx);
         let compact = matches!(width, layout::Width::Compact);
-        let transcript_has_task =
-            self.screen == Screen::Transcript && self.match_selected_task().is_some();
-        let context: Option<AnyElement> = match self.screen {
-            Screen::Transcript if transcript_has_task => Some(transcript::context(self, cx)),
-            Screen::Transcript => None,
-            Screen::Queue
-            | Screen::SubtitleEdit
-            | Screen::History
-            | Screen::Models
-            | Screen::Settings
-            | Screen::Hotwords
-            | Screen::Stats
-            | Screen::Guide => None,
-        };
         let actions = match self.screen {
             Screen::Queue => queue::actions(self, cx).into_any_element(),
-            Screen::Transcript if !width.is_wide() => {
-                transcript::actions(self, width, cx).into_any_element()
-            }
-            // 宽屏时原稿动作在右侧检查器里，头部放匹配页的批量动作。
-            Screen::Transcript => transcript::match_actions(self, cx),
+            Screen::Transcript => transcript::match_actions(self, width, cx),
             Screen::Settings => settings::actions(self, cx),
             Screen::Hotwords => hotwords::actions(self, cx).into_any_element(),
             Screen::Models => models::actions(self, cx),
@@ -609,46 +596,15 @@ impl OneAsrApp {
             _ => div().into_any_element(),
         };
 
-        let left: AnyElement = if transcript_has_task {
-            context.unwrap_or_else(|| div().into_any_element())
-        } else if compact {
-            div()
-                .flex()
-                .items_baseline()
-                .min_w_0()
-                .when(context.is_some(), |this| this.gap(px(space::S2)))
-                .child(
-                    div()
-                        .id("page-title")
-                        .test_support()
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .text_size(px(fs::CARD_TITLE))
-                        .font_weight(FontWeight(650.0))
-                        .text_color(ink.fg)
-                        .child(self.screen.nav_label()),
-                )
-                .children(context)
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .when(context.is_some(), |this| this.gap(px(2.0)))
-                .child(
-                    div()
-                        .id("page-title")
-                        .test_support()
-                        .text_size(px(fs::SECTION))
-                        .font_weight(FontWeight(650.0))
-                        .text_color(ink.fg)
-                        .child(self.screen.nav_label()),
-                )
-                .children(context)
-                .into_any_element()
-        };
-
+        let left = div()
+            .id("page-title")
+            .test_support()
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .text_size(px(if compact { fs::CARD_TITLE } else { fs::SECTION }))
+            .font_weight(FontWeight(650.0))
+            .text_color(ink.fg)
+            .child(self.screen.nav_label());
         let row: Div = div()
             .w_full()
             .min_w_0()
