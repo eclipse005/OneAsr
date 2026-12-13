@@ -682,9 +682,9 @@ impl QueueState {
         screen: Screen,
     ) -> AppEffects {
         let paths = expand_dropped_dirs(paths);
-        let (media, scripts) = split_dropped(&paths);
-
-        let default_page = if screen == Screen::Transcript {
+        let (media, mut scripts) = split_dropped(&paths);
+        let allow_scripts = screen == Screen::Transcript;
+        let default_page = if allow_scripts {
             TaskPageKind::Script
         } else {
             TaskPageKind::Auto
@@ -723,6 +723,12 @@ impl QueueState {
             added += 1;
         }
 
+        if !allow_scripts && !scripts.is_empty() {
+            if added == 0 {
+                effects.notice = Some(Notice::info(crate::i18n::t(L::QUEUE_MEDIA_ONLY_NOTICE)));
+            }
+            scripts.clear();
+        }
         let mut paired = 0usize;
         let mut last_attached: Option<String> = None;
         for script in scripts {
@@ -741,7 +747,13 @@ impl QueueState {
                     })
                 })
                 .map(|t| t.id.clone())
-                .or_else(|| self.selected_for(default_page).map(str::to_owned));
+                .or_else(|| {
+                    if media.is_empty() {
+                        self.match_selected_id().map(str::to_owned)
+                    } else {
+                        None
+                    }
+                });
             let Some(id) = target else {
                 effects.notice = Some(Notice::error(crate::i18n::t(L::SCRIPT_NO_MEDIA)));
                 continue;
@@ -755,10 +767,7 @@ impl QueueState {
         }
         self.reconcile_selections();
         if let Some(attached_id) = last_attached.clone() {
-            // 有文稿挂上了：任务归文稿匹配页，落地页也跟着去匹配页，
-            // 并把匹配页选中停在刚挂上的那条上。
             self.match_selected = Some(attached_id.clone());
-            effects.jump_to_transcript = screen != Screen::Transcript;
             effects.scroll_match_to = self.view_position(TaskPageKind::Script, &attached_id);
         }
         if added > 0 {
@@ -1079,7 +1088,12 @@ impl OneAsrApp {
             return;
         }
         self.picking = true;
-        self.apply_effects(AppEffects::command(AppCommand::PickFiles), cx);
+        self.apply_effects(
+            AppEffects::command(AppCommand::PickFiles {
+                include_scripts: self.screen == Screen::Transcript,
+            }),
+            cx,
+        );
     }
 
     pub(crate) fn add_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -1596,10 +1610,14 @@ mod tests {
         let dir = crate::app::task::TaskTestDir::new();
         let a = dir.0.join("a.wav");
         let b = dir.0.join("b.wav");
-        let script = dir.0.join("B.txt");
+        let script = dir.0.join("B.ass");
         std::fs::write(&a, b"a").unwrap();
         std::fs::write(&b, b"b").unwrap();
-        std::fs::write(&script, "words").unwrap();
+        std::fs::write(
+            &script,
+            "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,words",
+        )
+        .unwrap();
         let mut q = QueueState::default();
         let settings = Settings::default();
         let store = HotwordStore::default();
@@ -1621,6 +1639,67 @@ mod tests {
     }
 
     #[test]
+    fn match_pairs_subtitles_by_stem() {
+        let dir = crate::app::task::TaskTestDir::new();
+        let mut paths = Vec::new();
+        for (file, text) in [
+            ("a.wav", "stub"),
+            ("b.wav", "stub"),
+            ("c.wav", "stub"),
+            (
+                "b.ass",
+                "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,second",
+            ),
+            ("a.vtt", "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nfirst\n"),
+        ] {
+            let path = dir.0.join(file);
+            std::fs::write(&path, text).unwrap();
+            paths.push(path);
+        }
+        let mut q = QueueState::default();
+        q.add_paths(
+            paths,
+            &Settings::default(),
+            &HotwordStore::default(),
+            Screen::Transcript,
+        );
+        assert_eq!(q.view_indices(TaskPageKind::Script), vec![0, 1, 2]);
+        assert_eq!(q.tasks[0].script().unwrap().text(), "first");
+        assert_eq!(q.tasks[1].script().unwrap().text(), "second");
+        assert!(!q.tasks[2].has_script());
+    }
+
+    #[test]
+    fn queue_ignores_dropped_scripts() {
+        let dir = crate::app::task::TaskTestDir::new();
+        let media = dir.0.join("clip.wav");
+        let script = dir.0.join("clip.txt");
+        std::fs::write(&media, b"stub").unwrap();
+        std::fs::write(&script, "words").unwrap();
+        let mut q = QueueState::default();
+        let settings = Settings::default();
+        let store = HotwordStore::default();
+        let fx = q.add_paths(
+            vec![media, script.clone()],
+            &settings,
+            &store,
+            Screen::Queue,
+        );
+        assert_eq!(q.tasks.len(), 1);
+        assert_eq!(q.tasks[0].page_kind(), TaskPageKind::Auto);
+        assert!(!q.tasks[0].has_script());
+        assert!(!fx.jump_to_transcript);
+        let fx = q.add_paths(vec![script], &settings, &store, Screen::Queue);
+        assert_eq!(q.tasks.len(), 1);
+        assert!(!q.tasks[0].has_script());
+        assert!(!fx.jump_to_transcript);
+        assert_eq!(
+            fx.notice.unwrap().text,
+            crate::i18n::t(crate::i18n::L::QUEUE_MEDIA_ONLY_NOTICE)
+        );
+    }
+
+    #[test]
     fn queue_state_add_paths_pairs_matching_script_and_emits_probe() {
         let dir = std::env::temp_dir().join(format!("oneasr-qstate-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
@@ -1634,7 +1713,7 @@ mod tests {
             vec![media.clone(), script.clone()],
             &Settings::default(),
             &HotwordStore::default(),
-            Screen::Settings,
+            Screen::Transcript,
         );
         let _ = std::fs::remove_dir_all(&dir);
 
@@ -1645,7 +1724,7 @@ mod tests {
             "同名文稿应自动挂接"
         );
         assert!(!fx.jump_to_queue, "成对挂上文稿后不应跳回自动页");
-        assert!(fx.jump_to_transcript, "成对任务应跳去文稿匹配页");
+        assert!(!fx.jump_to_transcript);
         assert_eq!(
             q.match_selected_id(),
             Some(q.tasks()[0].id.as_str()),

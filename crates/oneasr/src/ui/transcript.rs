@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::input::{Editor, GutterStyle};
+use gpui_kit::component::input::{Editor, GutterStyle, Redo, Undo};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -11,7 +11,9 @@ use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::app::task::{StagedTranscript, Task, TaskPageKind, TaskStatus};
-use crate::app::transcript::{PRESETS, TranscriptLengthRule, clamp_limit};
+use crate::app::transcript::{
+    HistoryOp, PRESETS, TranscriptEditorState, TranscriptLengthRule, clamp_limit,
+};
 use crate::design::{ink, motion};
 use gpui_kit::base::motion::{Easing, Presence, PresenceSample, Transition, spring};
 mod search;
@@ -43,9 +45,8 @@ use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
 const TWO_PANE_MIN: f32 = 1080.;
-const LIST_HEADER_H: f32 = 36.;
 // 紧凑窗口顶栏列表恰好露出整 2 行，避免第 3 行被字中腰斩，同时把更多高度留给编辑器。
-const COMPACT_STRIP_H: f32 = LIST_HEADER_H + size::ROW_2 * 2. + 1.;
+const COMPACT_STRIP_H: f32 = size::ROW_2 * 2. + 1.;
 
 type ActionHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -136,8 +137,8 @@ pub fn match_actions(
         .child(
             btn::secondary("match-add")
                 .icon(IconName::Plus)
-                .label(t(L::MATCH_ADD_TASK))
-                .accessibility_label(t(L::MATCH_ADD_TASK))
+                .label(L::MATCH_ADD_TASK.get(app.ui_lang()))
+                .accessibility_label(L::MATCH_ADD_TASK.get(app.ui_lang()))
                 .tooltip(t(L::MATCH_ADD_TASK_TIP))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.pick_files(cx);
@@ -171,46 +172,7 @@ fn match_list_panel(
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let indices = app.queue_view_indices(TaskPageKind::Script);
-    let count = indices.len();
     let wide = viewport >= TWO_PANE_MIN;
-    let unpaired = indices
-        .iter()
-        .filter(|&&ix| !app.tasks()[ix].has_script())
-        .count();
-    let header = div()
-        .w_full()
-        .h(px(LIST_HEADER_H))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(space::S2))
-        .px(px(space::S3))
-        .border_b_1()
-        .border_color(ink.border)
-        .bg(ink.raised)
-        .child(
-            div()
-                .flex_1()
-                .text_size(px(fs::BODY))
-                .font_weight(FontWeight(600.0))
-                .text_color(ink.fg)
-                .child(t(L::MATCH_LIST_TITLE)),
-        )
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.muted)
-                .font_features(crate::design::tabular())
-                .child(count.to_string()),
-        )
-        .when(unpaired > 0, |d| {
-            d.child(pill(
-                "match-unpaired-badge",
-                i18n::match_unpaired_count(unpaired, app.ui_lang()),
-                ink,
-            ))
-        });
-
     let body = {
         let sizes = app.queue_item_sizes_for(TaskPageKind::Script);
         div()
@@ -241,7 +203,7 @@ fn match_list_panel(
             .into_any_element()
     };
 
-    div()
+    list_drop_target(div(), cx)
         .id(if wide {
             "match-list-panel"
         } else {
@@ -249,8 +211,7 @@ fn match_list_panel(
         })
         .test_support()
         .when(wide, |d| {
-            d.w(px((viewport * 0.25).clamp(320., 460.).round()))
-                .border_r_1()
+            d.w(relative(1. / 3.)).min_w(px(320.)).border_r_1()
         })
         .when(!wide, |d| d.w_full().h(px(COMPACT_STRIP_H)).border_b_1())
         .flex_shrink_0()
@@ -270,7 +231,6 @@ fn match_list_panel(
             this.open_transcript_search(true, w, cx)
         }))
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_match_selection(cx)))
-        .child(header)
         .child(body)
         .into_any_element()
 }
@@ -299,6 +259,16 @@ fn script_row_label(task: &Task, st: &StagedTranscript) -> String {
         return ext.to_ascii_uppercase();
     }
     script_name(st)
+}
+
+fn list_drop_target<E: InteractiveElement>(el: E, cx: &mut Context<OneAsrApp>) -> E {
+    el.can_drop(|drag, _, _| drag.is::<ExternalPaths>())
+        .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+            cx.stop_propagation();
+            this.external_drag_over = false;
+            this.add_paths(paths.paths().to_vec(), cx);
+            cx.notify();
+        }))
 }
 
 fn drop_target<E: InteractiveElement>(el: E, task: &Task, cx: &mut Context<OneAsrApp>) -> E {
@@ -637,7 +607,6 @@ fn match_row(
 }
 const GUIDE_GRAB_PX: f32 = 6.;
 const READOUT_MAX_W: f32 = 190.;
-const DOCUMENT_MAX: f32 = 920.;
 fn guide_unit(chars: bool) -> f32 {
     if chars {
         fs::BODY
@@ -686,7 +655,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .justify_center()
         .bg(ink.surface);
     if app.queue_view_indices(TaskPageKind::Script).is_empty() {
-        return empty
+        return list_drop_target(empty, cx)
             .id("match-empty")
             .test_support()
             .child(super::empty_content(
@@ -697,7 +666,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 t(L::MATCH_ADD_TASK_TIP),
                 btn::primary("match-empty-add")
                     .icon(IconName::Plus)
-                    .label(t(L::MATCH_ADD_TASK))
+                    .label(L::MATCH_ADD_TASK.get(app.ui_lang()))
                     .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))
                     .into_any_element(),
             ))
@@ -808,21 +777,50 @@ fn leave_length_input(
     window.focus(&focus, cx);
 }
 
+fn capture_history(
+    app: &mut OneAsrApp,
+    op: HistoryOp,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) {
+    if let Some(ed) = &mut app.transcript_editor
+        && ed.state.read(cx).focus_handle(cx).is_focused(window)
+    {
+        ed.history.pending_history = Some(op);
+    }
+}
+
+// 只有空栈动作会从正文编辑器冒泡，其他输入框的动作继续传递。
+fn empty_history(app: &mut OneAsrApp, op: HistoryOp, cx: &mut Context<OneAsrApp>) {
+    if let Some(ed) = &mut app.transcript_editor
+        && ed.history.pending_history == Some(op)
+    {
+        ed.history.pending_history = None;
+        match op {
+            HistoryOp::Undo => ed.history.can_undo = false,
+            HistoryOp::Redo => ed.history.can_redo = false,
+        }
+        cx.notify();
+        cx.stop_propagation();
+    } else {
+        cx.propagate();
+    }
+}
+
 fn document_actions(
     tip: String,
-    search_open: bool,
+    ed: &TranscriptEditorState,
     task: &Task,
     st: &StagedTranscript,
     wide: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     let locked = task.status.locks_transcript_actions();
-    let can_save = !locked && st.dirty() && st.path.is_some();
+    let can_save = !locked && st.dirty() && st.can_save_in_place();
     let id = task.id.clone();
     let smart = btn::ghost("tr-smart")
         .small()
         .icon(IconName::Scissors)
-        .when(wide, |b| b.label(t(L::TR_SPLIT)))
         .accessibility_label(t(L::TR_SPLIT))
         .tooltip(if locked {
             t(L::WHY_LOCKED).to_string()
@@ -840,16 +838,55 @@ fn document_actions(
     let id = task.id.clone();
     let reload: ActionHandler =
         Rc::new(cx.listener(move |this, _, window, cx| this.reread_transcript(&id, window, cx)));
-    let mut actions = div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(space::S2))
+    let cluster = || {
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(space::S1))
+    };
+    let mut history = cluster();
+    for (id, icon, tip, op, enabled) in [
+        (
+            "tr-undo",
+            IconName::Undo2,
+            L::TR_UNDO_TIP,
+            HistoryOp::Undo,
+            ed.history.can_undo,
+        ),
+        (
+            "tr-redo",
+            IconName::Redo2,
+            L::TR_REDO_TIP,
+            HistoryOp::Redo,
+            ed.history.can_redo,
+        ),
+    ] {
+        history = history.child(
+            btn::ghost(id)
+                .small()
+                .icon(icon)
+                .accessibility_label(t(tip))
+                .tooltip(t(if locked { L::WHY_LOCKED } else { tip }))
+                .disabled(locked || !enabled)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    leave_length_input(this, None, window, cx);
+                    if let Some(ed) = &this.transcript_editor {
+                        window.focus(&ed.state.read(cx).focus_handle(cx), cx);
+                        match op {
+                            HistoryOp::Undo => window.dispatch_action(Box::new(Undo), cx),
+                            HistoryOp::Redo => window.dispatch_action(Box::new(Redo), cx),
+                        }
+                    }
+                })),
+        );
+    }
+    let mut actions = cluster()
         .child(
             btn::ghost("tr-find")
                 .small()
                 .icon(IconName::Search)
-                .when(search_open, |b| {
+                .when(ed.search_open, |b| {
                     b.bg(ink(cx).accent_soft).text_color(ink(cx).accent_fg)
                 })
                 .accessibility_label(t(L::TR_FIND_TIP))
@@ -863,7 +900,7 @@ fn document_actions(
                 btn::ghost("tr-polish")
                     .small()
                     .icon(IconName::WandSparkles)
-                    .label(t(L::TR_POLISH))
+                    .accessibility_label(t(L::TR_POLISH))
                     .tooltip(t(if locked {
                         L::WHY_LOCKED
                     } else {
@@ -916,20 +953,36 @@ fn document_actions(
     } else {
         btn::secondary("tr-save")
     };
-    actions.child(
-        save.small()
-            .icon(IconName::Save)
-            .label(t(if wide { L::TR_SAVE } else { L::S_SAVE }))
-            .disabled(!can_save)
-            .tooltip(t(if locked {
-                L::WHY_LOCKED
-            } else if can_save {
-                L::TR_SAVE_TIP
-            } else {
-                L::S_NO_CHANGES
-            }))
-            .on_click(cx.listener(move |this, _, _, cx| this.save_transcript(&id, cx))),
-    )
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(space::S2))
+        .child(history)
+        .child(
+            div()
+                .h(px(14.))
+                .w(px(1.))
+                .bg(ink(cx).border)
+                .flex_shrink_0(),
+        )
+        .child(actions)
+        .child(
+            save.small()
+                .icon(IconName::Save)
+                .label(t(if wide { L::TR_SAVE } else { L::S_SAVE }))
+                .disabled(!can_save)
+                .tooltip(t(if locked {
+                    L::WHY_LOCKED
+                } else if st.path.is_some() && !st.can_save_in_place() {
+                    L::TR_SAVE_READONLY_FORMAT
+                } else if can_save {
+                    L::TR_SAVE_TIP
+                } else {
+                    L::S_NO_CHANGES
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.save_transcript(&id, cx))),
+        )
 }
 
 fn length_controls(
@@ -1422,7 +1475,7 @@ fn document(
         )
         .child(document_actions(
             i18n::transcript_split_tip(budget.limit, budget.char_based, lang),
-            ed.search_open,
+            ed,
             task,
             st,
             wide,
@@ -1597,54 +1650,49 @@ fn document(
                     .child(t(L::TR_EDITOR_HINTS)),
             )
         });
-    let geometry = ed.geometry.clone();
     div()
-        .on_children_prepainted(move |bounds, window, _| {
-            if let Some(b) = bounds.first() {
-                let mut g = geometry.get();
-                let w = f32::from(b.size.width);
-                if (g.workspace_width - w).abs() > 0.5 {
-                    g.workspace_width = w;
-                    geometry.set(g);
-                    window.request_animation_frame();
-                }
-            }
-        })
         .id("transcript-workspace")
         .test_support()
         .flex_1()
         .min_w_0()
         .min_h_0()
         .flex()
-        .justify_center()
-        .bg(ink.bg)
+        .flex_col()
+        .bg(ink.surface)
         .child(
-            div().w_full().h_full().flex().justify_center().child(
-                div()
-                    .id("transcript-document")
-                    .key_context("TranscriptDoc")
-                    .on_action(cx.listener(|this, _: &crate::TranscriptFind, w, cx| {
-                        this.open_transcript_search(false, w, cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &crate::TranscriptReplace, w, cx| {
-                        this.open_transcript_search(true, w, cx)
-                    }))
-                    .test_support()
-                    .w_full()
-                    .max_w(px(DOCUMENT_MAX))
-                    .when(ed.geometry.get().workspace_width > DOCUMENT_MAX, |d| {
-                        d.border_x_1().border_color(ink.border)
-                    })
-                    .min_w_0()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .bg(ink.surface)
-                    .child(header)
-                    .child(diag)
-                    .child(wrap)
-                    .child(footer),
-            ),
+            div()
+                .id("transcript-document")
+                .key_context("TranscriptDoc")
+                .capture_action(cx.listener(|this, _: &Undo, w, cx| {
+                    capture_history(this, HistoryOp::Undo, w, cx)
+                }))
+                .capture_action(cx.listener(|this, _: &Redo, w, cx| {
+                    capture_history(this, HistoryOp::Redo, w, cx)
+                }))
+                .on_action(
+                    cx.listener(|this, _: &Undo, _, cx| empty_history(this, HistoryOp::Undo, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &Redo, _, cx| empty_history(this, HistoryOp::Redo, cx)),
+                )
+                .on_action(cx.listener(|this, _: &crate::TranscriptFind, w, cx| {
+                    this.open_transcript_search(false, w, cx)
+                }))
+                .on_action(cx.listener(|this, _: &crate::TranscriptReplace, w, cx| {
+                    this.open_transcript_search(true, w, cx)
+                }))
+                .test_support()
+                .flex_1()
+                .w_full()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .bg(ink.surface)
+                .child(header)
+                .child(diag)
+                .child(wrap)
+                .child(footer),
         )
         .into_any_element()
 }

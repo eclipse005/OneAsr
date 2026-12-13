@@ -271,7 +271,7 @@ fn transcript_wide_two_pane_layout_is_flush_without_inspector(cx: &mut TestAppCo
     assert_panes(cx, 1360., 760.);
 }
 #[gpui_kit::test]
-fn transcript_large_window_centers_document(cx: &mut TestAppContext) {
+fn transcript_large_window_keeps_one_third_two_thirds_ratio(cx: &mut TestAppContext) {
     assert_panes(cx, 1600., 900.);
     assert_panes(cx, 1920., 1080.);
 }
@@ -284,34 +284,25 @@ fn assert_panes(cx: &mut TestAppContext, w: f32, h: f32) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.viewport_size(), size(px(w), px(h)));
+        let canvas = window.find("canvas-wrap").bounds();
+        let content = window.find("context-bar").bounds();
         let list = window.find("match-list-panel").bounds();
         let doc = window.find("transcript-document").bounds();
-        assert_eq!(
-            list.size.width,
-            px(if w == 1920. {
-                460.
-            } else {
-                (w * 0.25).max(320.)
-            })
-        );
         let workspace = window.find("transcript-workspace").bounds();
+        let expected_list = (content.size.width / 3.).max(px(320.));
+        assert!((list.size.width - expected_list).abs() <= px(1.));
+        assert_eq!(list.left(), content.left());
         assert_eq!(workspace.left(), list.right());
-        if w <= 1360. {
-            assert_eq!(workspace, doc);
-        } else {
-            assert_eq!(doc.size.width, px(920.));
-            assert!((workspace.center().x - doc.center().x).abs() <= px(1.));
-        }
+        assert_eq!(workspace, doc);
+        assert_eq!(doc.right(), content.right());
+        assert!((doc.size.width - (content.size.width - list.size.width)).abs() <= px(1.));
         assert_eq!(list.top(), doc.top());
         assert_eq!(list.bottom(), doc.bottom());
-        assert_eq!(doc.bottom(), window.find("canvas-wrap").bounds().bottom());
-        assert_eq!(doc.top(), window.find("context-bar").bounds().bottom());
+        assert_eq!(doc.bottom(), canvas.bottom());
+        assert_eq!(doc.top(), content.bottom());
         assert!(window.try_find("transcript-inspector").is_none());
         let editor = window.find("transcript-editor-wrap").bounds();
-        assert_eq!(
-            editor.size.width,
-            doc.size.width - px(if w > 1360. { 2. } else { 0. })
-        );
+        assert_eq!(editor.size.width, doc.size.width);
         if w >= 1360. {
             assert!(editor.size.width >= px(650.));
         }
@@ -335,7 +326,10 @@ fn transcript_row_has_three_direct_buttons_and_no_ellipsis(cx: &mut TestAppConte
         );
         window.find("transcript-unpaired");
         window.find("tr-pick-script");
-        window.find("match-unpaired-badge");
+        assert!(window.try_find("match-unpaired-badge").is_none());
+        let panel = window.find("match-list-panel").bounds();
+        let row = window.find(format!("match-row-{id}")).bounds();
+        assert_eq!(row.origin.y, panel.origin.y);
     })
     .unwrap();
 }
@@ -451,6 +445,124 @@ fn chinese_script_under_english_task_shows_chars(cx: &mut TestAppContext) {
     check_units(cx, true)
 }
 
+fn assert_history(
+    cx: &mut TestAppContext,
+    app: &Entity<OneAsrApp>,
+    h: AnyWindowHandle,
+    expected: &str,
+    undo: bool,
+    redo: bool,
+) {
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        let app = app.read(cx);
+        let ed = app.transcript_editor.as_ref().unwrap();
+        assert_eq!(ed.state.read(cx).value().as_ref(), expected);
+        assert_eq!(
+            app.match_selected_task().unwrap().script().unwrap().text(),
+            expected
+        );
+        for (id, enabled) in [("tr-undo", undo), ("tr-redo", redo)] {
+            assert_eq!(
+                w.find(id).disabled() == Some(true),
+                !enabled,
+                "{id} {expected}"
+            );
+        }
+    })
+    .unwrap();
+}
+
+fn history_roundtrip(
+    cx: &mut TestAppContext,
+    app: &Entity<OneAsrApp>,
+    h: AnyWindowHandle,
+    old: &str,
+    new: &str,
+) {
+    assert_ne!(old, new);
+    assert_history(cx, app, h, new, true, false);
+    for (id, text, undo) in [("tr-undo", old, false), ("tr-redo", new, true)] {
+        cx.update_window(h, |_, w, cx| w.click(id, cx)).unwrap();
+        assert_history(cx, app, h, text, undo, !undo);
+    }
+}
+
+#[gpui_kit::test]
+fn transcript_history_toolbar_geometry(cx: &mut TestAppContext) {
+    for width in [1360., 880.] {
+        let (_app, h, _) = fixture(cx, "geometry", "abc", "en", width, 760.);
+        cx.update_window(h, |_, w, _| {
+            let save = w.find("tr-save").bounds();
+            let mut ids = vec!["tr-undo", "tr-redo", "tr-find", "tr-smart"];
+            if width > 1000. {
+                ids.extend(["tr-polish", "tr-reread"]);
+            } else {
+                ids.push("tr-more");
+            }
+            for id in ids {
+                let b = w.find(id).bounds();
+                assert_eq!(b.size.width, b.size.height, "{id}");
+                assert!(b.size.width <= px(32.));
+                assert_eq!(
+                    (b.origin.y, b.size.height),
+                    (save.origin.y, save.size.height),
+                    "{id}"
+                );
+            }
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn transcript_history_typing(cx: &mut TestAppContext) {
+    let (app, h, _) = fixture(cx, "typing", "abc", "en", 1360., 760.);
+    assert_history(cx, &app, h, "abc", false, false);
+    cx.update_window(h, |_, w, cx| {
+        let state = app
+            .read(cx)
+            .transcript_editor
+            .as_ref()
+            .unwrap()
+            .state
+            .clone();
+        state.update(cx, |s, cx| {
+            s.set_cursor_position(gpui_kit::component::input::Position::new(0, 3), w, cx)
+        });
+        w.render_frame(cx);
+        w.key_down(
+            if cfg!(target_os = "macos") {
+                "cmd-z"
+            } else {
+                "ctrl-z"
+            },
+            false,
+            cx,
+        );
+        w.render_frame(cx);
+        assert!(
+            app.read(cx)
+                .transcript_editor
+                .as_ref()
+                .unwrap()
+                .history
+                .pending_history
+                .is_none()
+        );
+        w.input("x", cx);
+    })
+    .unwrap();
+    history_roundtrip(cx, &app, h, "abc", "abcx");
+}
+
+#[gpui_kit::test]
+fn transcript_history_polish(cx: &mut TestAppContext) {
+    let (app, h, id) = fixture(cx, "polish", "真的!!", "zh", 1360., 760.);
+    cx.update(|cx| app.update(cx, |a, cx| a.polish_now(&id, cx)));
+    history_roundtrip(cx, &app, h, "真的!!", "真的！");
+}
+
 #[gpui_kit::test]
 fn transcript_smart_break_is_undoable_and_redoable(cx: &mut TestAppContext) {
     let (app, handle, id) = fixture(cx, "undo-break", "abcdef", "en", 1360., 760.);
@@ -492,18 +604,60 @@ fn transcript_smart_break_is_undoable_and_redoable(cx: &mut TestAppContext) {
             window.key_down(key, false, cx);
         })
         .unwrap();
+        let undone = expected == "abcdef";
+        assert_history(cx, &app, handle, expected, !undone, undone);
+    }
+}
+
+#[gpui_kit::test]
+fn match_panel_accepts_media_and_subtitles(cx: &mut TestAppContext) {
+    use gpui_kit::{ExternalPaths, FileDropEvent, InputEvent as _};
+    let (app, handle, _) = fixture(cx, "panel", "原稿", "zh", 1360., 760.);
+    let dir = crate::app::task::TaskTestDir::new();
+    for (lang, label, ext, raw) in [
+        (
+            "zh",
+            "添加",
+            "vtt",
+            "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nwords\n",
+        ),
+        (
+            "en",
+            "Add",
+            "ass",
+            "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,words",
+        ),
+    ] {
         cx.update(|cx| {
-            assert_eq!(
-                app.read(cx)
-                    .match_selected_task()
-                    .unwrap()
-                    .script()
-                    .unwrap()
-                    .text(),
-                expected,
-                "{key}"
-            )
+            app.update(cx, |app, cx| {
+                app.update_settings(cx, |s| s.ui_language = lang.to_owned())
+            })
         });
+        assert_eq!(
+            element_label(cx, handle, "match-add").as_deref(),
+            Some(label)
+        );
+        let media = dir.0.join(format!("{lang}.wav"));
+        let script = media.with_extension(ext);
+        std::fs::write(&media, b"stub").unwrap();
+        std::fs::write(&script, raw).unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            let position = window.find("match-list-panel").bounds().center();
+            let paths = ExternalPaths(vec![media.clone(), script].into());
+            for ev in [
+                FileDropEvent::Entered { position, paths },
+                FileDropEvent::Pending { position },
+                FileDropEvent::Submit { position },
+            ] {
+                window.dispatch_event(ev.to_platform_input(), cx);
+                window.render_frame(cx);
+            }
+            let task = app.read(cx).match_selected_task().unwrap();
+            assert_eq!(task.path, media);
+            assert_eq!(task.script().unwrap().text(), "words");
+            assert_eq!(window.find("tr-save").disabled(), Some(true));
+        })
+        .unwrap();
     }
 }
 
@@ -692,6 +846,16 @@ fn transcript_length_controls_drive_smart_break(cx: &mut TestAppContext) {
             );
         })
     });
+    let new = cx.update(|cx| {
+        app.read(cx)
+            .match_selected_task()
+            .unwrap()
+            .script()
+            .unwrap()
+            .text()
+            .to_owned()
+    });
+    history_roundtrip(cx, &app, handle, &body, &new);
 }
 
 #[gpui_kit::test]
@@ -1004,6 +1168,9 @@ fn transcript_search_replace_syncs_staged(cx: &mut TestAppContext) {
             );
         })
         .unwrap();
+        if id == "tr-replace-one" {
+            history_roundtrip(cx, &app, h, "cat cat cat", expected);
+        }
     }
 }
 

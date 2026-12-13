@@ -285,21 +285,28 @@ impl StagedTranscript {
             && srt_lines(&self.text).count() != srt_blocks(&normalize_srt(&self.original)).count()
     }
 
+    pub fn can_save_in_place(&self) -> bool {
+        use oneasr_core::transcript::TranscriptKind;
+        matches!(
+            self.path.as_deref().and_then(TranscriptKind::from_path),
+            Some(TranscriptKind::Plain | TranscriptKind::SubRip)
+        )
+    }
+
     pub fn save(&mut self) -> Result<(), String> {
-        let Some(path) = self.path.clone() else {
+        use oneasr_core::transcript::TranscriptKind;
+        let Some(path) = self.path.as_deref() else {
             return Err(crate::i18n::t(crate::i18n::L::TR_SAVE_NO_PATH).to_owned());
         };
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default();
-        let payload = match ext.as_str() {
-            "txt" => self.text.clone(),
-            "srt" => rewrite_srt(&self.original, &self.text)?,
-            _ => return Err(crate::i18n::t(crate::i18n::L::TR_SAVE_NO_PATH).to_owned()),
+        let payload = match TranscriptKind::from_path(path) {
+            Some(TranscriptKind::Plain) => self.text.clone(),
+            Some(TranscriptKind::SubRip) => rewrite_srt(&self.original, &self.text)?,
+            Some(TranscriptKind::WebVtt | TranscriptKind::Ass) => {
+                return Err(crate::i18n::t(crate::i18n::L::TR_SAVE_READONLY_FORMAT).to_owned());
+            }
+            None => return Err(crate::i18n::t(crate::i18n::L::TR_SAVE_NO_PATH).to_owned()),
         };
-        oneasr_core::media::write_atomic(&path, payload.as_bytes())
+        oneasr_core::media::write_atomic(path, payload.as_bytes())
             .map_err(|e| crate::i18n::transcript_save_failed(&e.to_string()))?;
 
         self.original = payload;
@@ -744,6 +751,31 @@ mod tests {
 mod transcript_tests {
     use super::*;
     use oneasr_core::transcript::{TranscriptKind, parse_transcript};
+
+    #[test]
+    fn staged_save_protects_styled_sources() {
+        let dir = super::TaskTestDir::new();
+        let mut st = staged("original");
+        assert!(!st.can_save_in_place());
+        for ext in ["TXT", "srt", "VtT", "ass"] {
+            let path = dir.0.join(format!("source.{ext}"));
+            st.path = Some(path.clone());
+            if matches!(ext, "TXT" | "srt") {
+                assert!(st.can_save_in_place());
+                continue;
+            }
+            std::fs::write(&path, "source").unwrap();
+            st.set_text("edited".into());
+            assert!(!st.can_save_in_place());
+            assert_eq!(
+                st.save().unwrap_err(),
+                crate::i18n::t(crate::i18n::L::TR_SAVE_READONLY_FORMAT)
+            );
+            assert!(st.dirty());
+            assert_eq!(st.text(), "edited");
+            assert_eq!(std::fs::read_to_string(path).unwrap(), "source");
+        }
+    }
 
     fn staged(text: &str) -> StagedTranscript {
         let t = parse_transcript(TranscriptKind::Plain, text).expect("transcript");

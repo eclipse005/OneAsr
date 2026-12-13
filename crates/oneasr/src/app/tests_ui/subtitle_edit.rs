@@ -599,7 +599,7 @@ fn subtitle_open_is_blocked_by_unsaved_edits(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn paired_add_lands_on_match_page_and_pages_show_disjoint_tasks(cx: &mut TestAppContext) {
+fn paired_add_stays_on_match_page_and_pages_show_disjoint_tasks(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
 
     let app = fresh_app(cx);
@@ -615,10 +615,9 @@ fn paired_add_lands_on_match_page_and_pages_show_disjoint_tasks(cx: &mut TestApp
         app.update(cx, |app, cx| {
             app.setup = None;
             app.screen = Screen::Queue;
-            app.add_paths(
-                vec![paired_media.clone(), paired_script.clone(), solo_media],
-                cx,
-            );
+            app.add_paths(vec![solo_media], cx);
+            app.screen = Screen::Transcript;
+            app.add_paths(vec![paired_media, paired_script], cx);
         });
     });
     let (matched_id, solo_id) = cx.update(|cx| {
@@ -642,7 +641,7 @@ fn paired_add_lands_on_match_page_and_pages_show_disjoint_tasks(cx: &mut TestApp
     assert_eq!(
         cx.update(|cx| app.read(cx).screen),
         Screen::Transcript,
-        "同名成对加入应直接落到文稿匹配页"
+        "同名成对加入应留在文稿匹配页"
     );
     assert_eq!(
         cx.update(|cx| app.read(cx).match_selected_id().map(str::to_owned)),
@@ -665,7 +664,7 @@ fn paired_add_lands_on_match_page_and_pages_show_disjoint_tasks(cx: &mut TestApp
         );
         assert!(
             window.try_find(solo_match_row).is_none(),
-            "没挂文稿的任务不该出现在匹配页列表"
+            "自动页任务不该出现在匹配页列表"
         );
         assert!(
             window.try_find("transcript-editor-wrap").is_some(),

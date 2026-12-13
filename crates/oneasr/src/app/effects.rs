@@ -27,7 +27,9 @@ pub(crate) enum AppCommand {
         lang: String,
         limit: u32,
     },
-    PickFiles,
+    PickFiles {
+        include_scripts: bool,
+    },
     PickDir(DirTarget),
     PickTranscript {
         id: String,

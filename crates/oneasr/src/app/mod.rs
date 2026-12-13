@@ -789,12 +789,17 @@ impl OneAsrApp {
                     })
                     .detach();
             }
-            AppCommand::PickFiles => {
+            AppCommand::PickFiles { include_scripts } => {
                 let tx = self.tx.clone();
                 let mut exts = oneasr_core::media::supported_exts();
-                exts.extend_from_slice(oneasr_core::transcript::TRANSCRIPT_EXTS);
-                let title = crate::i18n::t(L::ADD_FILE_TITLE);
-                let filter = crate::i18n::t(L::ADD_FILE_FILTER);
+                let (title, filter) = if include_scripts {
+                    exts.extend_from_slice(oneasr_core::transcript::TRANSCRIPT_EXTS);
+                    (L::ADD_FILE_TITLE, L::ADD_FILE_FILTER)
+                } else {
+                    (L::QUEUE_ADD_MEDIA, L::ADD_MEDIA_FILTER)
+                };
+                let title = crate::i18n::t(title);
+                let filter = crate::i18n::t(filter);
                 cx.background_executor()
                     .spawn(async move {
                         let picked = rfd::FileDialog::new()

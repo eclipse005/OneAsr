@@ -6,13 +6,14 @@ use crate::sentence_boundary::join_words;
 pub use crate::text_decode::TextEncoding;
 use crate::text_decode::{self, DecodeError};
 
-pub const TRANSCRIPT_EXTS: &[&str] = &["txt", "srt"];
+pub const TRANSCRIPT_EXTS: &[&str] = &["txt", "srt", "vtt", "ass"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TranscriptKind {
     Plain,
-
     SubRip,
+    WebVtt,
+    Ass,
 }
 
 impl TranscriptKind {
@@ -25,6 +26,8 @@ impl TranscriptKind {
         {
             Some("txt") => Some(Self::Plain),
             Some("srt") => Some(Self::SubRip),
+            Some("vtt") => Some(Self::WebVtt),
+            Some("ass") => Some(Self::Ass),
             _ => None,
         }
     }
@@ -58,7 +61,7 @@ impl Transcript {
     }
 
     pub fn dropped_timecodes(&self) -> bool {
-        self.kind == TranscriptKind::SubRip
+        !matches!(self.kind, TranscriptKind::Plain)
     }
 
     pub fn speech_rate(&self, audio_seconds: f64) -> Option<SpeechRate> {
@@ -155,6 +158,12 @@ fn build(
     let text = match kind {
         TranscriptKind::Plain => normalize_lines(raw),
         TranscriptKind::SubRip => normalize_lines(&srt_to_lines(raw)?),
+        TranscriptKind::WebVtt => {
+            normalize_lines(&cue_lines(crate::subtitle::finished::parse_vtt(raw))?)
+        }
+        TranscriptKind::Ass => {
+            normalize_lines(&cue_lines(crate::subtitle::finished::parse_ass(raw))?)
+        }
     };
     if text.trim().is_empty() {
         return Err(TranscriptError::Empty);
@@ -223,6 +232,18 @@ fn normalize_lines(raw: &str) -> String {
         lines.pop();
     }
     lines.join("\n")
+}
+
+fn cue_lines(cues: Vec<crate::timeline::Cue>) -> Result<String, TranscriptError> {
+    let lines: Vec<_> = cues
+        .iter()
+        .map(|cue| join_words(cue.text.lines().map(str::trim).filter(|l| !l.is_empty())))
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return Err(TranscriptError::NoCues);
+    }
+    Ok(lines.join("\n"))
 }
 
 fn srt_to_lines(raw: &str) -> Result<String, TranscriptError> {
@@ -425,6 +446,36 @@ mod tests {
         assert!(!rate(14.2, false).plausible());
     }
 
+    #[test]
+    fn webvtt_extracts_only_cue_text() {
+        let raw = "WEBVTT\n\nNOTE ignore\nnotes\n\n00:00:01.000 --> 00:00:02.000\nHello\nworld\n\n00:00:03.000 --> 00:00:04.000\n你\n好\n";
+        let t = parse_transcript(TranscriptKind::WebVtt, raw).unwrap();
+        assert_eq!(t.text, "Hello world\n你好");
+        assert!(t.dropped_timecodes());
+        assert!(matches!(
+            parse_transcript(TranscriptKind::WebVtt, "WEBVTT\n\nNOTE ignore\n"),
+            Err(TranscriptError::NoCues)
+        ));
+    }
+
+    #[test]
+    fn ass_extracts_only_dialogue_text() {
+        let raw = r"[Script Info]
+Title: demo
+[V4+ Styles]
+[Events]
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\k10}你\N好
+Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\an8}Hello\Nworld
+Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\p1}m 0 0 l 1 1{\p0}";
+        let t = parse_transcript(TranscriptKind::Ass, raw).unwrap();
+        assert_eq!(t.text, "你好\nHello world");
+        assert!(t.dropped_timecodes());
+        assert!(matches!(
+            parse_transcript(TranscriptKind::Ass, "[Events]\n"),
+            Err(TranscriptError::NoCues)
+        ));
+    }
+
     const SRT: &str = "1\r\n00:00:04,240 --> 00:00:07,440\r\n原版 Whisper，\r\n表现并不像可靠。\r\n\r\n2\r\n00:00:07,440 --> 00:00:09,680\r\n接下来是第二句。\r\n";
 
     #[test]
@@ -571,12 +622,20 @@ mod tests {
     #[test]
     fn only_supported_extensions_are_transcripts() {
         assert_eq!(
-            TranscriptKind::from_path(Path::new("a.txt")),
+            TranscriptKind::from_path(Path::new("a.TxT")),
             Some(TranscriptKind::Plain)
         );
         assert_eq!(
             TranscriptKind::from_path(Path::new("a.SRT")),
             Some(TranscriptKind::SubRip)
+        );
+        assert_eq!(
+            TranscriptKind::from_path(Path::new("a.VtT")),
+            Some(TranscriptKind::WebVtt)
+        );
+        assert_eq!(
+            TranscriptKind::from_path(Path::new("a.AsS")),
+            Some(TranscriptKind::Ass)
         );
         assert_eq!(TranscriptKind::from_path(Path::new("a.mp4")), None);
 

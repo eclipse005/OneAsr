@@ -58,8 +58,8 @@ pub mod L {
     pub const QUEUE_ADD_MEDIA: Str = Str::new("添加音视频", "Add media");
     pub const DROP_TO_ADD: Str = Str::new("松开以添加文件", "Drop to add files");
     pub const QUEUE_DROP_FOOTER: Str = Str::new(
-        "拖入音视频或同名文稿，或点击添加",
-        "Drop audio, video or script here, or click to add",
+        "拖入音视频文件，或点击添加",
+        "Drop audio or video files here, or click to add",
     );
     pub const QUEUE_DETAIL_TITLE: Str = Str::new("当前任务", "Current task");
     pub const QUEUE_POSITION: Str = Str::new("队列位置", "Queue position");
@@ -123,15 +123,15 @@ pub mod L {
     #[cfg(test)]
     pub const SCRIPT_ATTACH: Str = Str::new("加文稿", "Add script");
 
-    pub const MATCH_ADD_TASK: Str = Str::new("添加任务", "Add tasks");
+    pub const MATCH_ADD_TASK: Str = Str::new("添加", "Add");
     pub const MATCH_ADD_TASK_TIP: Str = Str::new(
-        "拖入或选择媒体和同名 .txt 或 .srt 文稿即可自动配对，也可以先添加媒体，稍后挂载文稿。",
-        "Drop or select media with matching .txt or .srt files to pair them by name. You can also add media first and attach scripts later.",
+        "拖入或选择音视频与同名文稿（txt/srt/vtt/ass）自动配对，也可先添音视频",
+        "Drop or pick media with matching scripts (txt/srt/vtt/ass) to auto-pair, or add media first",
     );
     pub const MATCH_UNPAIRED: Str = Str::new("未挂载文稿", "No script attached");
     pub const TR_UNPAIRED_HINT: Str = Str::new(
-        "将 .txt 或 .srt 文稿拖到这里，或点击下方按钮选择文稿。",
-        "Drop a .txt or .srt file here or choose a script below.",
+        "拖入 .txt / .srt / .vtt / .ass 文稿，或点击下方选择",
+        "Drop a .txt / .srt / .vtt / .ass script here, or choose one below.",
     );
     pub const TR_OVER_BUDGET_TIP: Str =
         Str::new("跳到下一行超长字幕", "Jump to the next long line");
@@ -157,14 +157,12 @@ pub mod L {
     pub const TR_STANDARD: Str = Str::new("标准", "Std");
     pub const TR_LOOSE: Str = Str::new("长", "Long");
     pub const TR_POLISH: Str = Str::new("美化", "Beautify");
-    pub const TR_POLISH_TIP: Str = Str::new(
-        "美化：标点、全半角、中英文之间加空格（不改行）",
-        "Beautify: punctuation, full/half width, spacing between CJK and Latin (lines stay as they are)",
-    );
+    pub const TR_POLISH_TIP: Str =
+        Str::new("美化标点与空格（不改行）", "Beautify punctuation & spacing");
     pub const TR_RELOAD: Str = Str::new("重新读取", "Reload");
     pub const TR_RELOAD_TIP: Str = Str::new(
-        "重新读取：丢掉暂存改动，回到文件里的内容",
-        "Reload: drops the staged edits and goes back to the file",
+        "重新读取源文件（放弃改动）",
+        "Reload from file (discard edits)",
     );
     pub const TR_REMOVE: Str = Str::new("移除文稿", "Remove script");
     pub const TR_EDIT_LINE: Str = Str::new("编辑这一行", "Edit line");
@@ -181,6 +179,8 @@ pub mod L {
     pub const TR_NO_TASK_TITLE: Str = Str::new("未选择任务", "No task selected");
     pub const SCRIPT_LABEL: Str = Str::new("文稿", "Script");
     pub const TR_SAVE: Str = Str::new("保存文稿", "Save script");
+    pub const TR_UNDO_TIP: Str = Str::new("撤销 (Ctrl+Z)", "Undo (Ctrl+Z)");
+    pub const TR_REDO_TIP: Str = Str::new("重做 (Ctrl+Shift+Z)", "Redo (Ctrl+Shift+Z)");
     pub const TR_FIND_TIP: Str = Str::new("查找与替换 (Ctrl+F)", "Find & replace (Ctrl+F)");
     pub const TR_SEARCH_PLACEHOLDER: Str = Str::new("查找正文…", "Find in script…");
     pub const TR_REPLACE_PLACEHOLDER: Str = Str::new("替换为…", "Replace with…");
@@ -202,8 +202,8 @@ pub mod L {
     );
     pub const TR_REREAD_OK: Str = Str::new("放弃并重读", "Discard and re-read");
     pub const TR_SAVE_TIP: Str = Str::new(
-        "写回源文件；SRT 保留原时间码，只换字幕正文",
-        "Write back to the source file; SRT keeps its timings and only swaps the cue text",
+        "保存到源文件（SRT 保留时间码）",
+        "Save to file (keeps SRT timings)",
     );
     pub const TR_SAVED: Str = Str::new("文稿已保存", "Script saved");
     pub const TR_SAVE_NO_PATH: Str = Str::new(
@@ -220,7 +220,6 @@ pub mod L {
     );
     pub const MATCH_ATTACH: Str = Str::new("挂载文稿", "Attach script");
     pub const MATCH_REPLACE: Str = Str::new("更换文稿", "Replace script");
-    pub const MATCH_LIST_TITLE: Str = Str::new("文稿任务", "Script tasks");
     pub const MATCH_EMPTY: Str = Str::new("还没有配对任务", "No matched tasks yet");
     pub const WHY_NO_MATCHED: Str = Str::new(
         "先在文稿匹配添加配对任务",
@@ -781,8 +780,20 @@ pub mod L {
         "Unsupported by the active models; pick another language or switch models",
     );
 
+    pub const ADD_MEDIA_FILTER: Str = Str::new("音视频", "Media");
+    pub const QUEUE_MEDIA_ONLY_NOTICE: Str = Str::new(
+        "语音转录仅支持音视频；文稿请到「文稿匹配」添加",
+        "Transcribe accepts media only; add scripts in Script Match",
+    );
+    pub const TR_SAVE_READONLY_FORMAT: Str = Str::new(
+        "VTT / ASS 仅提取正文用于打轴，不回写原文件",
+        "VTT / ASS text is staged for alignment; source file isn't overwritten",
+    );
     pub const ADD_FILE_TITLE: Str = Str::new("添加音视频或文稿", "Add media or script");
-    pub const ADD_FILE_FILTER: Str = Str::new("音视频 / TXT / SRT", "Media / TXT / SRT");
+    pub const ADD_FILE_FILTER: Str = Str::new(
+        "音视频 / TXT / SRT / VTT / ASS",
+        "Media / TXT / SRT / VTT / ASS",
+    );
 
     pub const S_ASR_MODEL: Str = Str::new("转写模型", "Recognition model");
     pub const S_ASR_DIR: Str = Str::new("转写模型目录", "Recognition folder");
@@ -1046,8 +1057,8 @@ pub mod L {
         "Pair media with a script, edit it, then make timed subtitles.",
     );
     pub const M_F_TR_1: Str = Str::new(
-        "在文稿匹配点「添加任务」，可同时选择媒体与同名 TXT 或 SRT。",
-        "Use Add tasks to select media and matching TXT or SRT files.",
+        "点「添加」选音视频与同名 TXT、SRT、VTT 或 ASS。",
+        "Use Add to select media and matching TXT, SRT, VTT or ASS files.",
     );
     pub const M_F_TR_2: Str = Str::new(
         "点击正文编辑，Enter 断行，行首按 Backspace 合并。",
@@ -2162,13 +2173,6 @@ pub fn se_bad_time(value: &str) -> String {
     }
 }
 
-pub fn match_unpaired_count(n: usize, lang: UiLang) -> String {
-    match lang {
-        UiLang::Zh => format!("{n} 待挂载"),
-        UiLang::En if n == 1 => "1 needs script".into(),
-        UiLang::En => format!("{n} need script"),
-    }
-}
 pub fn transcript_over_budget_jump(n: usize, lang: UiLang) -> String {
     match lang {
         UiLang::Zh => format!("{n} 行超长"),
@@ -2179,8 +2183,8 @@ pub fn transcript_over_budget_jump(n: usize, lang: UiLang) -> String {
 pub fn transcript_split_tip(n: u32, chars: bool, lang: UiLang) -> String {
     let unit = transcript_unit(n as usize, chars, lang);
     match lang {
-        UiLang::Zh => format!("按每行最多 {n} {unit}智能断句，只拆过长的行，一个字都不动"),
-        UiLang::En => format!("Split lines over {n} {unit} without changing any wording"),
+        UiLang::Zh => format!("智能断句（≤{n} {unit}，仅拆长行）"),
+        UiLang::En => format!("Smart split (≤{n} {unit}, wrap only)"),
     }
 }
 pub fn guide_readout(n: u32, over: usize, chars: bool, lang: UiLang) -> String {

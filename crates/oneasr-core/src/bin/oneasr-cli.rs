@@ -1812,16 +1812,23 @@ fn transcript_speech_rate(rate: Option<oneasr_core::transcript::SpeechRate>) -> 
     }
 }
 
+fn transcript_kind_name(kind: oneasr_core::transcript::TranscriptKind) -> &'static str {
+    use oneasr_core::transcript::TranscriptKind;
+    match kind {
+        TranscriptKind::Plain => "plain",
+        TranscriptKind::SubRip => "subrip",
+        TranscriptKind::WebVtt => "webvtt",
+        TranscriptKind::Ass => "ass",
+    }
+}
+
 fn transcript_json(
     transcript: &oneasr_core::transcript::Transcript,
     audio_seconds: Option<f64>,
 ) -> serde_json::Value {
     let stats = transcript.stats();
     json!({
-        "kind": match transcript.kind {
-            oneasr_core::transcript::TranscriptKind::Plain => "plain",
-            oneasr_core::transcript::TranscriptKind::SubRip => "subrip",
-        },
+        "kind": transcript_kind_name(transcript.kind),
         "text": &transcript.text,
         "lines": stats.lines,
         "chars": stats.chars,
@@ -1851,14 +1858,11 @@ fn transcript_text_json(
 ) -> serde_json::Value {
     let stats = oneasr_core::transcript::text_stats(text);
     json!({
-        "kind": match kind {
-            oneasr_core::transcript::TranscriptKind::Plain => "plain",
-            oneasr_core::transcript::TranscriptKind::SubRip => "subrip",
-        },
+        "kind": transcript_kind_name(kind),
         "text": text,
         "lines": stats.lines,
         "chars": stats.chars,
-        "dropped_timecodes": kind == oneasr_core::transcript::TranscriptKind::SubRip,
+        "dropped_timecodes": kind != oneasr_core::transcript::TranscriptKind::Plain,
         "speech_rate": transcript_speech_rate(audio_seconds.and_then(|s| stats.rate(s))),
     })
 }

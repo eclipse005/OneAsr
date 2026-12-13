@@ -147,10 +147,66 @@ impl LineDecorationProvider for OverBudgetLineProvider {
 pub(crate) struct EditorGeometry {
     pub editor_wrap_width: f32,
     pub text_left: f32,
-    pub workspace_width: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HistoryOp {
+    Undo,
+    Redo,
+}
+
+// 编辑器持有唯一的历史栈。两端的计数排除途中再次出现的相同文本。
+#[derive(Default)]
+pub(crate) struct TranscriptHistory {
+    baseline_text: String,
+    baseline_visits: usize,
+    tip_text: String,
+    tip_visits: usize,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub pending_history: Option<HistoryOp>,
+}
+
+impl TranscriptHistory {
+    fn new(text: &str) -> Self {
+        Self {
+            baseline_text: text.into(),
+            tip_text: text.into(),
+            ..Self::default()
+        }
+    }
+
+    fn change(&mut self, old: &str, text: &str) {
+        match self.pending_history.take() {
+            None => {
+                self.can_undo = true;
+                self.can_redo = false;
+                self.baseline_visits += usize::from(text == self.baseline_text);
+                text.clone_into(&mut self.tip_text);
+                self.tip_visits = 0;
+            }
+            Some(HistoryOp::Undo) => {
+                self.can_redo = true;
+                self.baseline_visits = self
+                    .baseline_visits
+                    .saturating_sub(usize::from(old == self.baseline_text));
+                self.can_undo = text != self.baseline_text || self.baseline_visits > 0;
+                self.tip_visits += usize::from(text == self.tip_text);
+            }
+            Some(HistoryOp::Redo) => {
+                self.can_undo = true;
+                self.tip_visits = self
+                    .tip_visits
+                    .saturating_sub(usize::from(old == self.tip_text));
+                self.can_redo = text != self.tip_text || self.tip_visits > 0;
+                self.baseline_visits += usize::from(text == self.baseline_text);
+            }
+        }
+    }
 }
 
 pub(crate) struct TranscriptEditorState {
+    pub history: TranscriptHistory,
     pub task_id: String,
     pub state: Entity<EditorState>,
     over_budget_rows: Rc<RefCell<HashSet<usize>>>,
@@ -473,6 +529,11 @@ impl OneAsrApp {
             let reset = std::mem::take(&mut ed.reset_history);
             let changed = reset || ed.synced_text != text;
             if changed {
+                if preserve && !reset {
+                    ed.history.change(&ed.synced_text, text);
+                } else {
+                    ed.history = TranscriptHistory::new(text);
+                }
                 ed.synced_text = text.to_owned();
                 ed.state.update(cx, |s, cx| {
                     if preserve && !reset {
@@ -635,6 +696,7 @@ impl OneAsrApp {
             cursor_line: state.read(cx).cursor_position().line as usize,
             state,
             over_budget_rows: rows,
+            history: TranscriptHistory::new(text),
             synced_text: text.to_owned(),
             reset_history: false,
             synced_budget: budget,
@@ -777,6 +839,7 @@ impl OneAsrApp {
         if script.text() != ed.synced_text {
             return;
         }
+        ed.history.change(&ed.synced_text, text.as_ref());
         ed.synced_text = text.to_string();
         ed.cursor_line = ed.state.read(cx).cursor_position().line as usize;
         script.set_text(ed.synced_text.clone());
@@ -963,7 +1026,33 @@ impl OneAsrApp {
 }
 #[cfg(test)]
 mod tests {
-    use super::{RereadOutcome, broken_text};
+    use super::{HistoryOp, RereadOutcome, TranscriptHistory, broken_text};
+
+    #[test]
+    fn transcript_history_repeated_endpoints_and_branch() {
+        use HistoryOp::{Redo, Undo};
+        let mut h = TranscriptHistory::new("a");
+        assert!(!h.can_undo && !h.can_redo);
+        for (old, new) in [("a", "b"), ("b", "a"), ("a", "b")] {
+            h.change(old, new);
+            assert!(h.can_undo && !h.can_redo);
+        }
+        for (op, old, new, undo, redo) in [
+            (Undo, "b", "a", true, true),
+            (Undo, "a", "b", true, true),
+            (Undo, "b", "a", false, true),
+            (Redo, "a", "b", true, true),
+            (Redo, "b", "a", true, true),
+            (Redo, "a", "b", true, false),
+            (Undo, "b", "a", true, true),
+        ] {
+            h.pending_history = Some(op);
+            h.change(old, new);
+            assert_eq!((h.can_undo, h.can_redo), (undo, redo));
+        }
+        h.change("a", "c");
+        assert!(h.can_undo && !h.can_redo);
+    }
     use crate::app::NoticeKind;
     use crate::app::confirm::ConfirmKind;
     use crate::app::queue::QueueState;

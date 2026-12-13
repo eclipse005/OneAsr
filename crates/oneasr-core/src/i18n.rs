@@ -126,8 +126,10 @@ pub const ERR_EMPTY_ALIGNMENT: Str =
 
 pub const ERR_EMPTY_TRANSCRIPT: Str = Str::new("文稿是空的", "Transcript is empty");
 
-pub const ERR_TRANSCRIPT_NO_CUES: Str =
-    Str::new("SRT 里没有可用的字幕行", "SRT has no usable subtitle lines");
+pub const ERR_TRANSCRIPT_NO_CUES: Str = Str::new(
+    "字幕文件里没有可用的字幕行",
+    "Subtitle file has no usable subtitle lines",
+);
 pub const ERR_TRANSCRIPT_REQUIRES_TIMED_OUTPUT: Str = Str::new(
     "文稿匹配需要至少启用 SRT 或 ASS 输出",
     "Transcript matching requires SRT or ASS output",
@@ -527,7 +529,7 @@ status options:
                              available_languages: {ids, supports_auto},
                              media_exts: [\"wav\", \"mp3\", ...]  (lowercase, no
                                       dot; the same table probe's kind comes from),
-                             transcript_exts: [\"txt\", \"srt\"]
+                             transcript_exts: [\"txt\", \"srt\", \"vtt\", \"ass\"]
                                       (same table transcript reading / pairing uses),
                              models: {asr, aligner, sensevoice}
                                      each {id, dir, ready, error},
@@ -664,8 +666,8 @@ asr-chunk options:
 
 align options:
   --audio <path>           Media file (required)
-  --text <path>            Transcript .txt / .srt (required). One line = one
-                           subtitle line; an .srt's own timings are ignored
+  --text <path>            Transcript .txt / .srt / .vtt / .ass (required). One line = one
+                           subtitle line; source timings are ignored
   --app-root <dir>         App root with bin/ffmpeg
   --data-root <dir>        Where models/, output/ and runs/ live
   --language <code>        zh|en|yue|ja|ko|...  (default: zh)
@@ -707,7 +709,7 @@ render options:
   --timeline <path>        Measured timeline written by transcribe (required)
   --output <dir>           Where to write  (default: the timeline's own directory)
   --transcript <path>      Re-present with THIS transcript's line breaks instead of
-                           the layout DP's. Reads a .txt / .srt, ignores its timings
+                           the layout DP's. Reads a .txt / .srt / .vtt / .ass, ignores its timings
   --preset <id>            Segment length: short|standard|loose
                            (default: the one the timeline was measured with)
   --script <original|simplified|traditional>
@@ -832,7 +834,7 @@ status 选项：
                              available_languages: {ids, supports_auto}、
                              media_exts: [\"wav\", \"mp3\", ...]（全小写、不带点；
                                       与 probe 的 kind 是同一张表），
-                             transcript_exts: [\"txt\", \"srt\"]
+                             transcript_exts: [\"txt\", \"srt\", \"vtt\", \"ass\"]
                                       （文稿读取 / 配对用的同一张表），
                              models: {asr, aligner, sensevoice}
                                      各是 {id, dir, ready, error}，
@@ -949,8 +951,8 @@ asr-chunk 选项：
 
 align 选项：
   --audio <路径>           音视频文件（必填）
-  --text <路径>            文稿 .txt / .srt（必填）。一行 = 一条字幕行；
-                           .srt 自带的时间轴会被忽略
+  --text <路径>            文稿 .txt / .srt / .vtt / .ass（必填）。一行 = 一条字幕行；
+                           字幕自带的时间轴会被忽略
   --app-root <目录>        应用目录（含 bin/ffmpeg）
   --data-root <目录>       数据目录（放 models/、output/、runs/）
   --language <代码>        zh|en|yue|ja|ko|...（默认 zh）
@@ -986,7 +988,7 @@ render 选项：
   --timeline <路径>        transcribe 写出的已测时间轴（必填）
   --output <目录>          输出目录（默认与时间轴同目录）
   --transcript <路径>      改用这份文稿自己的分行，而不是排版 DP 的结果。
-                           读 .txt / .srt，忽略它原有的时间轴
+                           读 .txt / .srt / .vtt / .ass，忽略它原有的时间轴
   --preset <id>            分段时长：short|standard|loose
                            （默认沿用测量时的那个）
   --script <original|simplified|traditional>
