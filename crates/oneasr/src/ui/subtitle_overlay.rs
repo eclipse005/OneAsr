@@ -129,21 +129,37 @@ pub(super) fn styled_text_layers(style: &AssStyle, content: &str, m: OverlayMetr
     text
 }
 
+/// 暂停定位到条目精确起点时（点字幕行 / 块 / 上一条下一条）保持全可见，
+/// 避免用户选条调样式时字幕因入场动效第 0ms 透明而看不见；
+/// 播放中或暂停步进到条目内部时仍按真实动效曲线采样，方便逐帧检查。
+pub(crate) fn overlay_animation_sample(
+    style: &AssStyle,
+    cue: &Cue,
+    now_ms: u64,
+    playing: bool,
+) -> (f32, f32) {
+    if !playing && now_ms == cue.start_ms {
+        return (1.0, 1.0);
+    }
+    animation_sample(
+        style.animation,
+        style.animation_ms,
+        cue.start_ms,
+        cue.end_ms,
+        now_ms,
+    )
+}
+
 pub(crate) fn render_subtitle_overlay(
     style: &AssStyle,
     rect: VideoViewportRect,
     insets: (f32, f32),
     cue: &Cue,
     now_ms: u64,
+    playing: bool,
     ranges: Option<(Range<usize>, Option<Range<usize>>)>,
 ) -> AnyElement {
-    let (opacity, scale) = animation_sample(
-        style.animation,
-        style.animation_ms,
-        cue.start_ms,
-        cue.end_ms,
-        now_ms,
-    );
+    let (opacity, scale) = overlay_animation_sample(style, cue, now_ms, playing);
     let base = overlay_metrics(style, rect);
     // 留白由画布决定，轻弹时保持锚点固定。
     let m = OverlayMetrics {
@@ -343,5 +359,33 @@ mod tests {
             super::hud_overlay_insets(0., VideoViewportRect::default(), true),
             (0., 0.)
         );
+    }
+
+    #[test]
+    fn paused_cue_start_stays_visible_with_enter_animation() {
+        use oneasr_core::Cue;
+        use oneasr_core::subtitle::styled::AssAnimation;
+        let cue = Cue {
+            index: 1,
+            start_ms: 6_450,
+            end_ms: 9_000,
+            text: "hello".into(),
+        };
+        let style = AssStyle {
+            animation: AssAnimation::Pop,
+            animation_ms: 180,
+            ..Default::default()
+        };
+        assert_eq!(
+            super::overlay_animation_sample(&style, &cue, 6_450, false),
+            (1.0, 1.0),
+            "暂停停在条目起点时必须保持可见以便预览样式"
+        );
+        let (op_play, sc_play) = super::overlay_animation_sample(&style, &cue, 6_450, true);
+        assert_eq!(op_play, 0.0);
+        assert!((sc_play - 0.88).abs() < 1e-4);
+        let (op_mid, sc_mid) = super::overlay_animation_sample(&style, &cue, 6_540, false);
+        assert!((op_mid - 0.5).abs() < 1e-4);
+        assert!((sc_mid - 0.94).abs() < 1e-4);
     }
 }

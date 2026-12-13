@@ -322,7 +322,13 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .and_then(|doc| doc.highlight_ranges(cue, now));
             let style = app.effective_style_for_cue(ix);
             el.child(super::subtitle_overlay::render_subtitle_overlay(
-                &style, rect, insets, cue, now, ranges,
+                &style,
+                rect,
+                insets,
+                cue,
+                now,
+                state.playing,
+                ranges,
             ))
         });
 
@@ -775,13 +781,29 @@ fn video_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .map(|d| format!(" · {}", format_clock((d * 1_000.0) as u64)))
                 .unwrap_or_default();
             div()
+                .flex()
+                .items_center()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
                 .text_size(px(fs::BODY))
-                .text_color(ink.fg)
-                .child(format!("{name}{detail}"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(ink.fg)
+                        .child(name),
+                )
+                .when(!detail.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(ink.muted)
+                            .font_features(crate::design::tabular())
+                            .child(detail),
+                    )
+                })
                 .into_any_element()
         }
         None => div()
@@ -1065,7 +1087,8 @@ fn scope_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     .child(
                         btn::ghost("se-cue-style-clear")
                             .small()
-                            .child(t(L::SE_CUE_RESET))
+                            .icon(IconName::RotateCcw)
+                            .label(t(L::SE_CUE_RESET))
                             .accessibility_label(t(L::SE_CUE_RESET))
                             .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
                                 this.clear_selected_cue_style(w, cx)
@@ -1091,7 +1114,8 @@ fn scope_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     .child(
                         btn::ghost("se-cue-style-clear-all")
                             .small()
-                            .child(t(L::SE_CUE_CLEAR_ALL))
+                            .icon(IconName::X)
+                            .label(t(L::SE_CUE_CLEAR_ALL))
                             .accessibility_label(t(L::SE_CUE_CLEAR_ALL))
                             .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
                                 this.clear_all_cue_styles(w, cx)
@@ -1229,42 +1253,42 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             t(L::SE_BG_COLOR),
             cx,
         ));
+        children.push(slider_row(
+            app,
+            StyleSliderKind::Opacity,
+            t(L::SE_BG_OPACITY),
+            &format!(
+                "{:.0}%",
+                crate::app::subtitle_style::opacity_pct(style.background.color[3])
+            ),
+            false,
+            cx,
+        ));
+        children.push(slider_row(
+            app,
+            StyleSliderKind::PaddingX,
+            t(L::SE_PAD_X),
+            &format!("{}", style.background.padding_x.round() as i64),
+            false,
+            cx,
+        ));
+        children.push(slider_row(
+            app,
+            StyleSliderKind::PaddingY,
+            t(L::SE_PAD_Y),
+            &format!("{}", style.background.padding_y.round() as i64),
+            false,
+            cx,
+        ));
+        children.push(slider_row(
+            app,
+            StyleSliderKind::Radius,
+            t(L::SE_RADIUS),
+            &format!("{}", style.background.radius.round() as i64),
+            false,
+            cx,
+        ));
     }
-    children.push(slider_row(
-        app,
-        StyleSliderKind::Opacity,
-        t(L::SE_BG_OPACITY),
-        &format!(
-            "{:.0}%",
-            crate::app::subtitle_style::opacity_pct(style.background.color[3])
-        ),
-        !bg_on,
-        cx,
-    ));
-    children.push(slider_row(
-        app,
-        StyleSliderKind::PaddingX,
-        t(L::SE_PAD_X),
-        &format!("{}", style.background.padding_x.round() as i64),
-        !bg_on,
-        cx,
-    ));
-    children.push(slider_row(
-        app,
-        StyleSliderKind::PaddingY,
-        t(L::SE_PAD_Y),
-        &format!("{}", style.background.padding_y.round() as i64),
-        !bg_on,
-        cx,
-    ));
-    children.push(slider_row(
-        app,
-        StyleSliderKind::Radius,
-        t(L::SE_RADIUS),
-        &format!("{}", style.background.radius.round() as i64),
-        !bg_on,
-        cx,
-    ));
     let divider = || {
         div()
             .w_full()
@@ -1428,6 +1452,7 @@ fn slider_row(
         .flex()
         .flex_col()
         .gap(px(1.0))
+        .when(disabled, |el| el.opacity(0.45))
         .child(
             div()
                 .flex()

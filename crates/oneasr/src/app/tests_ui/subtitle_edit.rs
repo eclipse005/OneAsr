@@ -2670,6 +2670,15 @@ fn cue_override_scope(cx: &mut TestAppContext) {
             app.subtitle_undo(cx);
             assert_eq!(app.effective_style_for_cue(0), custom);
             assert_eq!(app.style_state().preview_frame_gen(), generation);
+            // 通过「上一条/下一条」跳条也应同步选条与检查器作用域。
+            app.set_style_edit_scope(StyleEditScope::SelectedCue, window, cx);
+            app.seek_to_ms(0, window, cx);
+            app.seek_to_neighbor_cue(true, window, cx);
+            assert_eq!(app.subtitle_state().unwrap().selected, Some(1));
+            assert_eq!(app.inspector_style(), base);
+            app.seek_to_neighbor_cue(false, window, cx);
+            assert_eq!(app.subtitle_state().unwrap().selected, Some(0));
+            assert_eq!(app.inspector_style(), custom);
             let export = app.styled_ass_with_karaoke(app.subtitle_state().unwrap().doc.cues());
             assert_eq!(
                 parse_oneasr_cue_styles(&export, 2),

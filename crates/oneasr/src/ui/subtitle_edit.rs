@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, Sizable};
+use gpui_kit::component::{Disableable, Selectable as _, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -372,6 +372,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .label(t(L::SE_STYLE_TOGGLE))
                 .accessibility_label(t(L::SE_STYLE_TOGGLE))
                 .tooltip(t(L::SE_STYLE_TOGGLE))
+                .selected(app.style_state().inspector_open)
+                .toggled(app.style_state().inspector_open)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.toggle_style_inspector(window, cx);
                 })),

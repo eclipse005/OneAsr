@@ -1357,6 +1357,14 @@ impl OneAsrApp {
         else {
             return;
         };
+        if self.subtitle_edit.is_none()
+            && let Some(ix) = cues
+                .iter()
+                .position(|c| c.start_ms == start)
+                .or_else(|| cue_ix_at(&cues, start))
+        {
+            self.select_subtitle_cue(ix, cx);
+        }
         self.seek_to_ms(start as i64, window, cx);
     }
 
