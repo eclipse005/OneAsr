@@ -30,6 +30,7 @@ pub mod settings;
 pub(crate) mod setup;
 pub mod stats;
 pub mod subtitle_edit;
+mod subtitle_overlay;
 pub(crate) mod subtitle_style;
 mod subtitle_tracks;
 pub mod timing;

@@ -155,7 +155,6 @@ pub(super) fn preview(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElemen
         .as_ref()
         .and_then(|v| v.path.file_name())
         .map(|n| n.to_string_lossy().into_owned());
-    let style = &state.style;
     let now = state.position_ms;
     let active = app.subtitle_state().and_then(|doc| {
         doc.doc
@@ -184,35 +183,12 @@ pub(super) fn preview(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElemen
     } else {
         ink.muted
     };
-    // 无 libass 只有普通帧时：画面照播，但必须明示是降级——样式没有被
-    // 烧进帧里，不能让用户误以为预览即压制效果。absolute 角标不占布局。
-    let plain_only = app
-        .burn_caps()
-        .is_some_and(|caps| caps.can_preview_plain() && !caps.has_ass_filter);
     let stage = if let Some(frame) = state.frame_image.clone() {
-        stage
-            .child(
-                img(ImageSource::Render(frame))
-                    .object_fit(ObjectFit::Contain)
-                    .size_full(),
-            )
-            .when(plain_only, |el| {
-                el.child(
-                    div()
-                        .id("se-preview-plain-note")
-                        .test_support()
-                        .absolute()
-                        .top(px(space::S2))
-                        .left(px(space::S2))
-                        .px(px(space::S2))
-                        .py(px(space::S1))
-                        .rounded(px(radius::CONTROL))
-                        .bg(black().alpha(0.65))
-                        .text_size(px(fs::META))
-                        .text_color(white().alpha(0.9))
-                        .child(t(L::SE_FFMPEG_NO_ASS)),
-                )
-            })
+        stage.child(
+            img(ImageSource::Render(frame))
+                .object_fit(ObjectFit::Contain)
+                .size_full(),
+        )
     } else {
         let hint = if state.audio_only() {
             t(L::SE_AUDIO_TRACK)
@@ -224,9 +200,6 @@ pub(super) fn preview(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElemen
                 .is_some_and(|caps| !caps.can_preview_plain())
         {
             t(L::SE_FRAME_FAILED)
-        } else if app.burn_caps().is_some_and(|caps| !caps.has_ass_filter) {
-            // 普通帧预览中：点名缺 libass，样式未渲染（见画面角标）。
-            t(L::SE_FFMPEG_NO_ASS)
         } else {
             t(L::SE_FRAME_LOADING)
         };
@@ -250,55 +223,46 @@ pub(super) fn preview(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElemen
                         .child(hint),
                 )
             })
-            .when_some(active, |el, cue| {
-                el.child(
-                    div()
-                        .max_w(relative(0.94))
-                        .px(px(style.background.padding_x * 0.3))
-                        .py(px(style.background.padding_y * 0.3))
-                        .rounded(px(style.background.radius * 0.3))
-                        .when(style.background_visible(), |el| {
-                            el.bg(crate::app::subtitle_style::hsla_of(style.background.color))
-                        })
-                        .text_size(px((style.font_size * 0.32).clamp(13., 38.)))
-                        .text_color(crate::app::subtitle_style::hsla_of(style.primary))
-                        .font_family(style.font_name.clone())
-                        // 无视频时预览文本与有视频(libass)同规则：卡拉OK逐字高亮，
-                        // 普通条目不估算进度。
-                        .child(
-                            StyledText::new(cue.text.clone()).with_highlights(
-                                app.subtitle_state()
-                                    .and_then(|doc| doc.highlight_ranges(cue, now))
-                                    .map(|(sung, current)| {
-                                        let mut out = Vec::new();
-                                        if !sung.is_empty() {
-                                            out.push((
-                                                sung,
-                                                HighlightStyle {
-                                                    // 深色背景上 warn 太暗：亮黄与左侧 libass 已唱同色。
-                                                    color: Some(yellow()),
-                                                    font_weight: Some(FontWeight(700.)),
-                                                    ..Default::default()
-                                                },
-                                            ));
-                                        }
-                                        if let Some(current) = current {
-                                            out.push((
-                                                current,
-                                                HighlightStyle {
-                                                    background_color: Some(white().alpha(0.25)),
-                                                    ..Default::default()
-                                                },
-                                            ));
-                                        }
-                                        out
-                                    })
-                                    .unwrap_or_default(),
-                            ),
-                        ),
-                )
-            })
     };
+    let measured = state.preview_stage_size.clone();
+    let entity = cx.entity_id();
+    let stage = stage
+        .child(
+            canvas(
+                move |bounds, _, cx| {
+                    let size: (f32, f32) = (bounds.size.width.into(), bounds.size.height.into());
+                    let old = measured.get();
+                    if size.0 > 0.
+                        && size.1 > 0.
+                        && ((size.0 - old.0).abs() > 0.5 || (size.1 - old.1).abs() > 0.5)
+                    {
+                        measured.set(size);
+                        cx.notify(entity);
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0()
+            .size_full(),
+        )
+        .when_some(active, |el, cue| {
+            let (w, h) = state.preview_stage_size.get();
+            let dims = state.video.as_ref().and_then(|v| v.dimensions).or_else(|| {
+                state.frame_image.as_ref().map(|frame| {
+                    let size = frame.size(0);
+                    (size.width.0 as u32, size.height.0 as u32)
+                })
+            });
+            let rect = super::subtitle_overlay::contained_video_rect(w, h, dims);
+            let ranges = app
+                .subtitle_state()
+                .and_then(|doc| doc.highlight_ranges(cue, now));
+            let style = app.effective_style();
+            el.child(super::subtitle_overlay::render_subtitle_overlay(
+                &style, rect, cue, ranges,
+            ))
+        });
     let play_icon = if state.playing {
         IconName::Pause
     } else {

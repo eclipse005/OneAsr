@@ -31,7 +31,7 @@ fn style_inspector_opens_and_preset_applies(cx: &mut TestAppContext) {
         });
     });
     let handle = open_sized_window(cx, &app, 1360.0, 760.0);
-
+    let before = cx.update(|cx| app.read(cx).style_state().preview_frame_gen());
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(
@@ -104,6 +104,11 @@ fn style_inspector_opens_and_preset_applies(cx: &mut TestAppContext) {
         );
     })
     .expect("render collapsed again");
+    assert_eq!(
+        cx.update(|cx| app.read(cx).style_state().preview_frame_gen()),
+        before,
+        "样式变更重启了解码"
+    );
 }
 
 #[gpui_kit::test]

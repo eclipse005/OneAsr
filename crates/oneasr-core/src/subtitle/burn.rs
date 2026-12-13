@@ -105,15 +105,15 @@ pub(crate) fn ffmpeg_command(ffmpeg: &Path) -> Command {
     cmd
 }
 
-/// 一台 ffmpeg 的能力：ass 滤镜（libass 渲染）、libx264 编码器、视频解码出帧
-/// （scale+fps 滤镜与 png 编码器——预览单帧与连续流都要）。压制要 ass+x264，
-/// 带字幕预览要 ass+帧能力，普通预览只要帧能力；三者分开判，界面才不会拿
-/// 「不可用」笼统挡住还能播普通帧的机器。
+/// 压制需要 ass 和 libx264；GPUI 预览只需要纯净帧（scale+fps 配 rawvideo 或 png）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BurnCaps {
     pub has_ass_filter: bool,
     pub has_libx264: bool,
+    /// `scale` + `fps` + `png` 编码器（支持 PNG 单帧/流与 libass 烧帧）。
     pub has_video_frame: bool,
+    /// `scale` + `fps` + `rawvideo` 编码器（支持零 PNG 直读 BGRA 帧）。
+    pub has_rawvideo: bool,
 }
 
 impl BurnCaps {
@@ -121,6 +121,7 @@ impl BurnCaps {
         has_ass_filter: false,
         has_libx264: false,
         has_video_frame: false,
+        has_rawvideo: false,
     };
 
     /// 能压制硬字幕 MP4（与帧能力无关：压制不走 png）。
@@ -133,12 +134,12 @@ impl BurnCaps {
         self.has_ass_filter && self.has_video_frame
     }
 
-    /// 能做普通视频帧预览（无 ass 时只显示画面，样式没有被渲染）。
+    /// 能输出纯净帧（rawvideo 或 png 任一可用），预览字幕由 GPUI 叠加。
     pub fn can_preview_plain(self) -> bool {
-        self.has_video_frame
+        self.has_video_frame || self.has_rawvideo
     }
 
-    /// 完整能力：既能压制（ass+libx264）又能带字幕预览（ass+帧能力含 png）。
+    /// 完整能力：既能压制（ass+libx264）又能输出预览帧。
     /// 探测到这种候选即可提前返回——后面的候选再完整也不会更好。
     pub fn is_complete(self) -> bool {
         self.ready() && self.can_preview_styled()
@@ -174,7 +175,7 @@ pub fn pick_preview_candidate(candidates: &[FfmpegCandidate]) -> Option<&FfmpegC
 
 /// 界面统一用的一台：先找完整能力的（能压制又能带字幕预览），再按现有降级
 /// 走——能压制的、能带字幕预览的、能播普通帧的。完整候选必须排在降级之前：
-/// 只按压制能力选会先挑中 ass+libx264 但没有 png 帧能力的候选，它对压制够
+/// 只按压制能力选会先挑中 ass+libx264 但没有出帧能力的候选，它对压制够
 /// 用，却遮挡后面能预览的完整候选。没有 libx264 的完整版仍可入选做预览，
 /// 只被 `ready()` 挡在压制外（降级链不变）。
 pub fn pick_ffmpeg_candidate(candidates: &[FfmpegCandidate]) -> Option<&FfmpegCandidate> {
@@ -211,14 +212,20 @@ pub fn parse_encoders_has_png(output: &str) -> bool {
     line_second_field_is(output, "png")
 }
 
+pub fn parse_encoders_has_rawvideo(output: &str) -> bool {
+    line_second_field_is(output, "rawvideo")
+}
+
 /// 由两份探测输出纯函数算出一台 ffmpeg 的全部能力（单测直接喂构造输出）。
 pub fn burn_caps_from_probe_outputs(filters: &str, encoders: &str) -> BurnCaps {
+    let has_scale_fps =
+        line_second_field_is(filters, "scale") && line_second_field_is(filters, "fps");
+    let raw = parse_encoders_has_rawvideo(encoders);
     BurnCaps {
         has_ass_filter: parse_filters_has_ass(filters),
         has_libx264: parse_encoders_has_libx264(encoders),
-        has_video_frame: line_second_field_is(filters, "scale")
-            && line_second_field_is(filters, "fps")
-            && parse_encoders_has_png(encoders),
+        has_rawvideo: has_scale_fps && raw,
+        has_video_frame: has_scale_fps && parse_encoders_has_png(encoders),
     }
 }
 
@@ -638,7 +645,7 @@ fn preview_stream_inner(
 }
 
 // 按 PNG 块长度分帧，避免把压缩数据里碰巧出现的签名当成下一张图。
-fn next_png(reader: &mut impl Read) -> Option<Vec<u8>> {
+pub(crate) fn next_png(reader: &mut impl Read) -> Option<Vec<u8>> {
     let mut frame = vec![0; 8];
     reader.read_exact(&mut frame).ok()?;
     if frame != b"\x89PNG\r\n\x1a\n" {
@@ -870,6 +877,7 @@ mod tests {
                 has_ass_filter: true,
                 has_libx264: true,
                 has_video_frame: true,
+                has_rawvideo: false,
             }
             .ready()
         );
@@ -878,6 +886,7 @@ mod tests {
                 has_ass_filter: true,
                 has_libx264: false,
                 has_video_frame: true,
+                has_rawvideo: false,
             }
             .ready()
         );
@@ -886,11 +895,21 @@ mod tests {
                 has_ass_filter: false,
                 has_libx264: true,
                 has_video_frame: true,
+                has_rawvideo: false,
             }
             .ready()
         );
     }
 
+    #[test]
+    fn rawvideo_capability() {
+        let enc = " V..... rawvideo raw video";
+        assert!(parse_encoders_has_rawvideo(enc));
+        assert!(!parse_encoders_has_rawvideo(" V..... other rawvideo"));
+        let caps = burn_caps_from_probe_outputs(" ... scale x\n ... fps x", enc);
+        assert!(caps.has_rawvideo && caps.can_preview_plain());
+        assert!(!burn_caps_from_probe_outputs(" ... scale x", enc).has_rawvideo);
+    }
     #[test]
     fn burn_caps_from_probe_outputs_classifies_full_and_audio_only() {
         let full_filters = " ... ass               V->V       x\n ... scale             V->V       x\n ... fps               V->V       x\n";
@@ -926,16 +945,19 @@ mod tests {
             has_ass_filter: false,
             has_libx264: false,
             has_video_frame: true,
+            has_rawvideo: false,
         };
         let styled_no_x264 = BurnCaps {
             has_ass_filter: true,
             has_libx264: false,
             has_video_frame: true,
+            has_rawvideo: false,
         };
         let full = BurnCaps {
             has_ass_filter: true,
             has_libx264: true,
             has_video_frame: true,
+            has_rawvideo: false,
         };
         let picked = |candidate: Option<&FfmpegCandidate>| candidate.map(|c| c.path.clone());
         // 精简版排最前也不遮挡：压制选完整版，预览选第一个能烧字幕的。
@@ -985,6 +1007,7 @@ mod tests {
             has_ass_filter: true,
             has_libx264: true,
             has_video_frame: false,
+            has_rawvideo: false,
         };
         let v = vec![cand("no-frame", Some(no_frame))];
         assert_eq!(
@@ -992,7 +1015,7 @@ mod tests {
             Some(PathBuf::from("no-frame"))
         );
         assert_eq!(pick_preview_candidate(&v), None);
-        // 回归：只按压制能力选会先挑中 ass+libx264 但没有 png 帧能力的
+        // 回归：只按压制能力选会先挑中 ass+libx264 但没有出帧能力的
         // 候选（no_frame 即此形状），统一用的一台被它遮挡后就播不了带字幕
         // 预览——完整候选必须优先于「只能压制」的降级候选。
         let shielded = vec![
@@ -1066,16 +1089,19 @@ mod tests {
             has_ass_filter: true,
             has_libx264: true,
             has_video_frame: false,
+            has_rawvideo: false,
         };
         let plain = BurnCaps {
             has_ass_filter: false,
             has_libx264: false,
             has_video_frame: true,
+            has_rawvideo: false,
         };
         let full = BurnCaps {
             has_ass_filter: true,
             has_libx264: true,
             has_video_frame: true,
+            has_rawvideo: false,
         };
         let bundled = PathBuf::from("root").join("bin").join(FFMPEG_NAME);
         let on_path = PathBuf::from("sysbin").join(FFMPEG_NAME);

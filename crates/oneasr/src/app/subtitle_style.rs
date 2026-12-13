@@ -5,14 +5,13 @@
 //! `FinishedDoc::set_style` 记入撤销栈），本模块的 `style` 只是它的界面
 //! 镜像：用户修改经 `apply_style_change` 唯一落点写回文档，载入/撤销/重做
 //! 后由 `sync_style_from_doc` 反向同步（无 Window，控件值懒刷新）。改样式
-//! 后预览帧与导出/压制读文档样式（core 的 `render_styled_ass`），不各算一份。
-//!
-//! 并发模型：
-//! - 控件事件（滑块/取色器/字体输入）只改内存里的参数，并给预览帧编号
-//!   （`frame_gen`）后延迟 250ms 再真正抽帧；连拖时只会发最后一次，
-//!   回来的帧按编号对齐，过期帧直接丢——参数改变不阻塞 UI，也不会闪回旧帧。
-//! - 抽帧与压制都在 `background_executor` 上跑，靠 `Msg` 通道回主线程。
+//! 后直接重绘 GPUI 字幕层。视频帧只按媒体和播放位置解码，过期静帧按编号丢弃。
 
+use super::subtitle_player::{PollFrame, VideoFrameStream, decoded_frame_to_render_image};
+use oneasr_core::subtitle::video_stream::{
+    DEFAULT_PREVIEW_FPS, DecodedVideoFrame, PREVIEW_MAX_WIDTH, clean_video_stream,
+    extract_clean_frame, preferred_frame_transport,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,7 +33,7 @@ use crate::i18n::{self, L, t};
 
 /// 预览帧防抖：拖滑块时每次变化都重编号，停手 250ms 才真的抽一次帧。
 const FRAME_DEBOUNCE: Duration = Duration::from_millis(250);
-/// 播放中的短防抖：连续改样式时先让旧流继续播，停手 120ms 才换流，
+/// 播放中的短防抖：媒体信息更新时先让旧流继续播，停手 120ms 才换流，
 /// 不再每次变化都立刻杀掉解码进程重起（定位走 `schedule_frame_now`，不吃这个延迟）。
 const PLAYING_FRAME_DEBOUNCE: Duration = Duration::from_millis(120);
 /// 播放时钟步进。
@@ -115,7 +114,9 @@ pub(crate) struct SubtitleStyleState {
     /// 可独立播放头平移/缩放的视口：手动平移后播放不再抢回镜头。
     pub(crate) timeline: super::subtitle_timeline::TimelineViewport,
     pub(crate) scrub: Option<(u64, bool)>,
-    stream: Option<FrameStream>,
+    stream: Option<VideoFrameStream>,
+    pub(crate) preview_max_width: u32,
+    pub(crate) preview_stage_size: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     media_gen: u64,
     pub(crate) position_ms: u64,
     pub(crate) playing: bool,
@@ -127,13 +128,11 @@ pub(crate) struct SubtitleStyleState {
     pub(crate) burn: Option<BurnRun>,
 }
 
-struct FrameStream {
-    start: u64,
-    next: u64,
-    receiver: std::sync::mpsc::Receiver<Arc<RenderImage>>,
-}
-
 impl SubtitleStyleState {
+    #[cfg(test)]
+    pub(crate) fn preview_frame_gen(&self) -> u64 {
+        self.frame_gen
+    }
     pub(crate) fn audio_only(&self) -> bool {
         self.video
             .as_ref()
@@ -163,6 +162,8 @@ impl Default for SubtitleStyleState {
             timeline: Default::default(),
             scrub: None,
             stream: None,
+            preview_max_width: PREVIEW_MAX_WIDTH,
+            preview_stage_size: std::rc::Rc::new(std::cell::Cell::new((600., 340.))),
             media_gen: 0,
             position_ms: 0,
             playing: false,
@@ -321,9 +322,6 @@ impl OneAsrApp {
             self.sync_style_from_doc(cx);
             self.ensure_style_controls(window, cx);
             self.flush_stale_style_controls(window, cx);
-            if self.subtitle_style.video.is_some() {
-                self.schedule_frame(cx);
-            }
         }
         cx.notify();
     }
@@ -501,7 +499,7 @@ impl OneAsrApp {
     /// 文档样式反向同步到界面镜像：载入成功、撤销、重做之后由调用方调用
     /// （本函数没有 Window，控件实体值不立刻刷，只标记 stale，下次开检查器
     /// 时 `flush_stale_style_controls` 兑现；镜像一变预览/样例立刻跟上）。
-    /// 无文档时无可同步、保留镜像；样式没变时不 schedule，避免无谓重启抽帧。
+    /// 无文档时无可同步、保留镜像；样式没变时跳过刷新。
     pub(crate) fn sync_style_from_doc(&mut self, cx: &mut Context<Self>) {
         let Some(doc_style) = self
             .subtitle
@@ -515,7 +513,6 @@ impl OneAsrApp {
         }
         self.subtitle_style.style = doc_style;
         self.subtitle_style.style_controls_stale = true;
-        self.schedule_frame(cx);
         cx.notify();
     }
 
@@ -532,7 +529,6 @@ impl OneAsrApp {
             return;
         }
         self.sync_style_controls(window, cx);
-        self.schedule_frame(cx);
         cx.notify();
     }
 
@@ -542,7 +538,6 @@ impl OneAsrApp {
         if !self.apply_style_change(next) {
             return;
         }
-        self.schedule_frame(cx);
         cx.notify();
     }
 
@@ -558,7 +553,6 @@ impl OneAsrApp {
             return;
         }
         self.sync_style_controls(window, cx);
-        self.schedule_frame(cx);
         cx.notify();
     }
 
@@ -571,7 +565,6 @@ impl OneAsrApp {
         if !self.apply_style_change(next) {
             return;
         }
-        self.schedule_frame(cx);
         cx.notify();
     }
 
@@ -585,7 +578,6 @@ impl OneAsrApp {
         if !self.apply_style_change(next) {
             return;
         }
-        self.schedule_frame(cx);
         cx.notify();
     }
 
@@ -617,7 +609,6 @@ impl OneAsrApp {
         if !self.apply_style_change(next.clamped()) {
             return;
         }
-        self.schedule_frame(cx);
         cx.notify();
     }
 
@@ -646,7 +637,6 @@ impl OneAsrApp {
         if !self.apply_style_change(next) {
             return;
         }
-        self.schedule_frame(cx);
         cx.notify();
     }
 
@@ -1037,28 +1027,18 @@ impl OneAsrApp {
                         }
                         // 跟随音频时钟，落后时只显示最新一帧，避免积压。
                         if let Some(stream) = &mut state.stream {
-                            let target = now.saturating_sub(stream.start)
-                                * oneasr_core::subtitle::burn::PREVIEW_FPS
-                                / 1000;
-                            let mut last_frame = None;
-                            while stream.next <= target {
-                                match stream.receiver.try_recv() {
-                                    Ok(png) => {
-                                        last_frame = Some(png);
-                                        stream.next += 1;
+                            match stream.poll_frame_for(now) {
+                                PollFrame::Ready(frame) => {
+                                    if let Some(old) = state.frame_image.replace(frame.image) {
+                                        cx.drop_image(old, None);
                                     }
-                                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                                    Err(_) => {
-                                        state.frame_error = stream.next == 0;
-                                        break;
-                                    }
+                                    state.frame_error = false;
                                 }
-                            }
-                            if let Some(frame) = last_frame {
-                                if let Some(old) = state.frame_image.replace(frame) {
-                                    cx.drop_image(old, None);
+                                PollFrame::Pending => {}
+                                PollFrame::Closed => {
+                                    state.frame_error = !stream.received_any;
+                                    state.stream = None;
                                 }
-                                state.frame_error = false;
                             }
                         }
                         let current = this.subtitle.as_ref().and_then(|s| {
@@ -1307,16 +1287,12 @@ impl OneAsrApp {
                     cue.start_ms == drag.orig_start_ms && cue.end_ms == drag.orig_end_ms
                 })
             });
-            if valid {
-                if let Some(state) = self.subtitle.as_mut() {
-                    let _ =
-                        state
-                            .doc
-                            .set_times(drag.ix, drag.preview_start_ms, drag.preview_end_ms);
-                    state.refresh_measurement();
-                    state.selected = Some(drag.ix);
-                }
-                self.schedule_frame(cx);
+            if valid && let Some(state) = self.subtitle.as_mut() {
+                let _ = state
+                    .doc
+                    .set_times(drag.ix, drag.preview_start_ms, drag.preview_end_ms);
+                state.refresh_measurement();
+                state.selected = Some(drag.ix);
             }
         }
         cx.notify();
@@ -1332,7 +1308,7 @@ impl OneAsrApp {
 
     // ---- 预览帧（异步、防过期） ----
 
-    /// 参数变了就调这里：编号 +1 后延迟发抽帧，过期编号自然被丢。
+    /// 媒体或拖动位置变了就调这里：编号 +1 后延迟发抽帧，过期编号自然被丢。
     /// 播放中用短防抖且**保留旧 stream 继续播**（`request_frame` 换流时才
     /// 丢旧接收端）：连拖滑块不再每次变化都起一个新 ffmpeg 进程；定位与
     /// 开播走 `schedule_frame_now` 立即换帧，不吃这个延迟。
@@ -1382,35 +1358,32 @@ impl OneAsrApp {
         let Some(caps) = self.burn_caps() else {
             return;
         };
-        // 纯音频版在候选选择阶段就已被排除；这里只放行能出帧的：有 ass+帧
-        // 能力烧字幕预览，只有帧能力时出普通帧（界面明示样式未渲染）。
-        if !caps.can_preview_plain() {
+        let Some(link) = self.subtitle_style.video.as_ref() else {
             return;
-        }
-        let ass_text = if caps.can_preview_styled() {
-            let cues = self.style_cues_snapshot();
-            Some(self.styled_ass_with_karaoke(&cues))
-        } else {
-            None
         };
-        let Some(video) = self.subtitle_style.video.as_ref().map(|v| v.path.clone()) else {
+        let dimensions = link.dimensions;
+        let video = link.path.clone();
+        let width = self.subtitle_style.preview_max_width;
+        let Some(transport) = preferred_frame_transport(caps, dimensions.is_some()) else {
+            self.subtitle_style.frame_error = true;
+            cx.notify();
             return;
         };
         if self.subtitle_style.playing {
-            let start = self.subtitle_style.position_ms;
-            let encoded = match &ass_text {
-                Some(ass) => {
-                    oneasr_core::subtitle::burn::preview_stream(ffmpeg, video, ass.clone(), start)
-                }
-                None => oneasr_core::subtitle::burn::preview_stream_plain(ffmpeg, video, start),
-            };
+            let encoded = clean_video_stream(
+                ffmpeg,
+                video,
+                self.subtitle_style.position_ms,
+                dimensions,
+                width,
+                DEFAULT_PREVIEW_FPS,
+                transport,
+            );
             let renderer = cx.svg_renderer();
             let (tx, receiver) = std::sync::mpsc::sync_channel(2);
             std::thread::spawn(move || {
-                for bytes in encoded {
-                    let Ok(frame) = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, bytes)
-                        .to_image_data(renderer.clone())
-                    else {
+                for decoded in encoded {
+                    let Some(frame) = decoded_frame_to_render_image(decoded, &renderer) else {
                         break;
                     };
                     if tx.send(frame).is_err() {
@@ -1418,11 +1391,7 @@ impl OneAsrApp {
                     }
                 }
             });
-            self.subtitle_style.stream = Some(FrameStream {
-                start,
-                next: 0,
-                receiver,
-            });
+            self.subtitle_style.stream = Some(VideoFrameStream::new(receiver));
             return;
         }
         let at_sec = self.subtitle_style.position_ms as f64 / 1_000.0;
@@ -1431,21 +1400,15 @@ impl OneAsrApp {
         let tx = self.tx.clone();
         cx.background_executor()
             .spawn(async move {
-                let result = match &ass_text {
-                    Some(ass) => oneasr_core::subtitle::burn::extract_burned_frame(
-                        &ffmpeg,
-                        &video,
-                        ass,
-                        at_sec,
-                        &|| false,
-                    ),
-                    None => oneasr_core::subtitle::burn::extract_plain_frame(
-                        &ffmpeg,
-                        &video,
-                        at_sec,
-                        &|| false,
-                    ),
-                }
+                let result = extract_clean_frame(
+                    &ffmpeg,
+                    &video,
+                    at_sec,
+                    dimensions,
+                    width,
+                    transport,
+                    &|| false,
+                )
                 .map_err(|err| match err {
                     BurnError::Cancelled => "cancelled".to_string(),
                     BurnError::Failed(msg) | BurnError::Io(msg) => msg,
@@ -1462,28 +1425,25 @@ impl OneAsrApp {
     pub(crate) fn on_style_frame(
         &mut self,
         frame_gen: u64,
-        frame: Result<Vec<u8>, String>,
+        frame: Result<DecodedVideoFrame, String>,
         cx: &mut Context<Self>,
     ) {
         if frame_gen != self.subtitle_style.frame_gen {
             return;
         }
         self.subtitle_style.frame_loading = false;
-        match frame {
-            Ok(bytes) => {
-                let Ok(image) = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, bytes)
-                    .to_image_data(cx.svg_renderer())
-                else {
-                    self.subtitle_style.frame_error = true;
-                    cx.notify();
-                    return;
-                };
+        match frame
+            .ok()
+            .and_then(|f| decoded_frame_to_render_image(f, &cx.svg_renderer()))
+        {
+            Some(frame) => {
+                let image = frame.image;
                 if let Some(old) = self.subtitle_style.frame_image.replace(image) {
                     cx.drop_image(old, None);
                 }
                 self.subtitle_style.frame_error = false;
             }
-            Err(_) => {
+            None => {
                 self.subtitle_style.frame_error = true;
             }
         }

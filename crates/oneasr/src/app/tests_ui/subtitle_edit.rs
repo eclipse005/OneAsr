@@ -942,7 +942,9 @@ fn subtitle_invalid_edit_survives_delete_and_undo(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn subtitle_structural_ops_schedule_preview_frame(cx: &mut TestAppContext) {
+fn subtitle_and_style_edits_update_live_overlay_without_restarting_video_decode(
+    cx: &mut TestAppContext,
+) {
     let app = fresh_app(cx);
     let dir = pin_data_root();
     let srt = write_srt(
@@ -957,41 +959,77 @@ fn subtitle_structural_ops_schedule_preview_frame(cx: &mut TestAppContext) {
             app.load_subtitle(SubtitleOpenRequest::External(srt.clone()), cx);
         });
     });
-    // schedule_frame 会把 frame_loading 置 false（帧号同时递增防过期）；
-    // 先置 true 当标记，操作后应被刷新动作清掉，否则预览停在旧条目表。
-    cx.update(|cx| {
-        app.update(cx, |app, _cx| app.subtitle_style.frame_loading = true);
-    });
-    cx.update(|cx| {
-        app.update(cx, |app, cx| app.subtitle_split_cue(cx));
-    });
-    assert!(
-        !cx.update(|cx| app.read(cx).style_state().frame_loading),
-        "拆分应刷新预览帧"
-    );
-    cx.update(|cx| {
-        app.update(cx, |app, _cx| app.subtitle_style.frame_loading = true);
-    });
-    cx.update(|cx| {
-        app.update(cx, |app, cx| app.subtitle_merge_cue(cx));
-    });
-    assert!(
-        !cx.update(|cx| app.read(cx).style_state().frame_loading),
-        "合并应刷新预览帧"
-    );
-    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
-    cx.update(|cx| {
-        app.update(cx, |app, _cx| app.subtitle_style.frame_loading = true);
-    });
+    use crate::app::subtitle_style::{CapsState, LinkedVideo};
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::subtitle::{
+        burn::BurnCaps,
+        styled::{AssAlignment, PRESETS},
+        video_stream::RawVideoFrame,
+    };
+    let handle = open_sized_window(cx, &app, 1360., 760.);
     cx.update_window(handle, |_, window, cx| {
-        app.update(cx, |app, cx| app.subtitle_add_cue(window, cx));
+        let before = app.update(cx, |app, _| {
+            let state = &mut app.subtitle_style;
+            state.video = Some(LinkedVideo {
+                path: dir.join("preview.mp4"),
+                dimensions: Some((16, 9)),
+                duration_sec: Some(6.),
+                fps: Some(24.),
+            });
+            state.caps = CapsState::Ready(BurnCaps {
+                has_video_frame: true,
+                ..BurnCaps::NONE
+            });
+            state.frame_image =
+                crate::app::subtitle_player::raw_frame_to_render_image(RawVideoFrame {
+                    width: 16,
+                    height: 9,
+                    pts_ms: 0,
+                    bgra: vec![255; 16 * 9 * 4],
+                });
+            state.preview_frame_gen()
+        });
+        let id = "se-subtitle-overlay-text";
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("se-subtitle-overlay").is_some());
+        assert!(window.try_find("se-preview-plain-note").is_none());
+        assert_eq!(window.find(id).label(), Some("第一句很长很长"));
+        app.update(cx, |app, cx| app.subtitle_split_cue(cx));
+        window.render_frame(cx);
+        let split = window.find(id).label().unwrap().to_owned();
+        assert!(!split.is_empty() && split.len() < "第一句很长很长".len());
+        app.update(cx, |app, cx| app.subtitle_merge_cue(cx));
+        window.render_frame(cx);
+        assert_eq!(window.find(id).label(), Some("第一句很长很长"));
+        app.update(cx, |app, cx| {
+            app.subtitle_add_cue(window, cx);
+            assert_eq!(app.subtitle_state().unwrap().doc.len(), 3);
+            app.apply_style_preset(PRESETS[1].id, window, cx);
+            app.set_style_alignment(AssAlignment::BottomCenter, cx);
+        });
+        window.render_frame(cx);
+        let bottom = window.find(id).bounds().origin.y;
+        app.update(cx, |app, cx| {
+            app.set_style_alignment(AssAlignment::TopCenter, cx)
+        });
+        window.render_frame(cx);
+        let top = window.find(id).bounds().origin.y;
+        assert!(
+            top + gpui_kit::px(40.) < bottom,
+            "top={top:?}, bottom={bottom:?}"
+        );
+        assert_eq!(
+            app.read(cx).style_state().preview_frame_gen(),
+            before,
+            "编辑重启了解码"
+        );
+        app.update(cx, |app, cx| app.seek_to_ms(5000, window, cx));
+        window.render_frame(cx);
+        assert!(app.read(cx).style_state().preview_frame_gen() > before);
+        assert!(window.try_find(id).is_none());
     })
-    .expect("add cue");
-    cx.run_until_parked();
-    assert!(
-        !cx.update(|cx| app.read(cx).style_state().frame_loading),
-        "添加应刷新预览帧"
-    );
+    .expect("预览叠层");
 }
 
 #[gpui_kit::test]

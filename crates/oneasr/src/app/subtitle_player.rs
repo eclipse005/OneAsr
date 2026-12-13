@@ -1,12 +1,11 @@
-//! 按源媒体时钟非阻塞取帧。第二阶段任务 2 切换原生播放管线时接入。
+//! 按源媒体时钟非阻塞取帧。
 use gpui_kit::RenderImage;
-use oneasr_core::subtitle::video_stream::RawVideoFrame;
+use oneasr_core::subtitle::video_stream::{DecodedVideoFrame, RawVideoFrame};
 use std::sync::{
     Arc,
     mpsc::{Receiver, TryRecvError},
 };
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn raw_frame_to_render_image(frame: RawVideoFrame) -> Option<Arc<RenderImage>> {
     let len = (frame.width as usize)
         .checked_mul(frame.height as usize)?
@@ -19,27 +18,54 @@ pub(crate) fn raw_frame_to_render_image(frame: RawVideoFrame) -> Option<Arc<Rend
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-#[derive(Debug)]
-pub(crate) enum PollFrame {
-    Ready(RawVideoFrame),
+pub(crate) struct ReadyVideoFrame {
+    pub pts_ms: u64,
+    pub image: Arc<RenderImage>,
+}
+pub(crate) fn decoded_frame_to_render_image(
+    frame: DecodedVideoFrame,
+    renderer: &gpui_kit::SvgRenderer,
+) -> Option<ReadyVideoFrame> {
+    let pts_ms = frame.pts_ms();
+    let image = match frame {
+        DecodedVideoFrame::Raw(raw) => raw_frame_to_render_image(raw)?,
+        DecodedVideoFrame::Png { bytes, .. } => {
+            gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, bytes)
+                .to_image_data(renderer.clone())
+                .ok()?
+        }
+    };
+    Some(ReadyVideoFrame { pts_ms, image })
+}
+
+pub(crate) enum PollFrame<T> {
+    Ready(T),
     Pending,
     Closed,
 }
-
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) struct RawFrameStream {
-    rx: Receiver<RawVideoFrame>,
-    peeked: Option<RawVideoFrame>,
+pub(crate) type VideoFrameStream = FrameQueue<ReadyVideoFrame>;
+pub(crate) struct FrameQueue<T> {
+    rx: Receiver<T>,
+    peeked: Option<T>,
+    pub received_any: bool,
 }
-
-#[cfg_attr(not(test), allow(dead_code))]
-impl RawFrameStream {
-    pub(crate) fn new(rx: Receiver<RawVideoFrame>) -> Self {
-        Self { rx, peeked: None }
+pub(crate) trait TimedFrame {
+    fn pts(&self) -> u64;
+}
+impl TimedFrame for ReadyVideoFrame {
+    fn pts(&self) -> u64 {
+        self.pts_ms
     }
-
-    pub(crate) fn poll_frame_for(&mut self, now_ms: u64) -> PollFrame {
+}
+impl<T: TimedFrame> FrameQueue<T> {
+    pub(crate) fn new(rx: Receiver<T>) -> Self {
+        Self {
+            rx,
+            peeked: None,
+            received_any: false,
+        }
+    }
+    pub(crate) fn poll_frame_for(&mut self, now_ms: u64) -> PollFrame<T> {
         let mut latest = PollFrame::Pending;
         loop {
             let frame = match self
@@ -54,10 +80,11 @@ impl RawFrameStream {
                 }
                 Err(_) => return latest,
             };
-            if frame.pts_ms > now_ms {
+            if frame.pts() > now_ms {
                 self.peeked = Some(frame);
                 return latest;
             }
+            self.received_any = true;
             latest = PollFrame::Ready(frame);
         }
     }
@@ -66,6 +93,12 @@ impl RawFrameStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    type RawFrameStream = FrameQueue<RawVideoFrame>;
+    impl TimedFrame for RawVideoFrame {
+        fn pts(&self) -> u64 {
+            self.pts_ms
+        }
+    }
     fn frame(pts_ms: u64) -> RawVideoFrame {
         RawVideoFrame {
             width: 2,

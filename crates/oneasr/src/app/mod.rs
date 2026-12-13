@@ -215,7 +215,7 @@ pub enum Msg {
 
     StyleFrame {
         frame_gen: u64,
-        frame: Result<Vec<u8>, String>,
+        frame: Result<oneasr_core::subtitle::video_stream::DecodedVideoFrame, String>,
     },
 
     StyleVideoReady {

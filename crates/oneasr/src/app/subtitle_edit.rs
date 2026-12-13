@@ -611,9 +611,7 @@ impl OneAsrApp {
                         .find(|entry| entry.id == *id)
                         .map(|entry| entry.source.clone()),
                 };
-                if keep_media {
-                    self.schedule_frame(cx);
-                } else {
+                if !keep_media {
                     self.reset_preview(media, cx);
                 }
                 if has_cues {
@@ -767,7 +765,6 @@ impl OneAsrApp {
                     state.refresh_measurement();
                     state.selected = Some(0);
                 }
-                self.schedule_frame(cx);
                 self.subtitle_scroll
                     .scroll_to_item(0, ScrollStrategy::Center);
                 self.notice = Some(Notice::info(crate::i18n::t(L::SE_REGENERATE)));
@@ -945,7 +942,6 @@ impl OneAsrApp {
                     state.refresh_measurement();
                 }
                 self.subtitle_edit_dirty = false;
-                self.schedule_frame(cx);
             }
             Some(Err(_)) => {
                 restore(self);
@@ -991,7 +987,6 @@ impl OneAsrApp {
                 state.refresh_measurement();
                 state.selected = Some(ix);
             }
-            self.schedule_frame(cx);
             self.subtitle_scroll
                 .scroll_to_item(ix, ScrollStrategy::Center);
             self.begin_subtitle_edit(ix, window, cx);
@@ -1018,7 +1013,6 @@ impl OneAsrApp {
                 state.refresh_measurement();
             }
             self.clamp_subtitle_selection();
-            self.schedule_frame(cx);
             self.notice = Some(Notice::info(crate::i18n::t(L::SE_CUE_DELETED)));
         }
         cx.notify();
@@ -1061,7 +1055,6 @@ impl OneAsrApp {
         }
         state.refresh_measurement();
         state.selected = Some(ix);
-        self.schedule_frame(cx);
         cx.notify();
         true
     }
@@ -1095,7 +1088,6 @@ impl OneAsrApp {
             return false;
         }
         state.refresh_measurement();
-        self.schedule_frame(cx);
         cx.notify();
         true
     }
@@ -1108,17 +1100,12 @@ impl OneAsrApp {
             }
         }
         let selected = self.subtitle_state().and_then(|state| state.selected);
-        let mut merge_done = false;
         if let Some(ix) = selected
             && let Some(state) = self.subtitle.as_mut()
             && state.doc.merge_with_next(ix)
         {
             state.refresh_measurement();
             state.selected = Some(ix);
-            merge_done = true;
-        }
-        if merge_done {
-            self.schedule_frame(cx);
         }
         cx.notify();
     }
@@ -1137,7 +1124,6 @@ impl OneAsrApp {
         // 撤销可能回退样式：同步镜像，预览/检查器立刻跟上文档。
         self.sync_style_from_doc(cx);
         self.clamp_subtitle_selection();
-        self.schedule_frame(cx);
         cx.notify();
     }
 
@@ -1161,7 +1147,6 @@ impl OneAsrApp {
         // 重做可能恢复样式：同步镜像（同撤销）。
         self.sync_style_from_doc(cx);
         self.clamp_subtitle_selection();
-        self.schedule_frame(cx);
         cx.notify();
     }
 
