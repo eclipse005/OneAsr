@@ -1,6 +1,5 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Scrollbar;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -136,7 +135,7 @@ pub(crate) fn page_scroll(
         .into_any_element()
 }
 
-pub(crate) fn dropdown_button(ink: &Ink, button: Button) -> Button {
+pub(crate) fn dropdown_button(ink: &Ink, button: btn::OneAsrButton) -> btn::OneAsrButton {
     button.child(
         Icon::new(IconName::ChevronDown)
             .size(px(12.0))

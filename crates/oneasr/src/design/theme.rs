@@ -246,6 +246,12 @@ pub fn preview(id: &str) -> ThemePreview {
     }
 }
 
+/// 保持色相与饱和度，让实心按钮按下时比悬停时更深。
+fn deeper(mut color: gpui_kit::Hsla, amount: f32) -> gpui_kit::Hsla {
+    color.l *= 1.0 - amount;
+    color
+}
+
 fn apply_palette(p: Palette, mode: ThemeMode, cx: &mut App) {
     use crate::design::AppColors;
 
@@ -282,7 +288,7 @@ fn apply_palette(p: Palette, mode: ThemeMode, cx: &mut App) {
         theme.tokens.primary_foreground = p.surface.into();
         theme.tokens.button_primary = p.accent.into();
         theme.tokens.button_primary_hover = p.accent_ink.into();
-        theme.tokens.button_primary_active = p.accent_ink.into();
+        theme.tokens.button_primary_active = deeper(p.accent_ink, 0.12).into();
         theme.tokens.button_primary_foreground = p.surface.into();
         theme.tokens.button_active = p.accent_soft.into();
 
@@ -295,8 +301,8 @@ fn apply_palette(p: Palette, mode: ThemeMode, cx: &mut App) {
         theme.tokens.button_secondary_active = p.accent_soft.into();
         theme.tokens.button_danger = p.negative.into();
         theme.tokens.button_danger_foreground = p.surface.into();
-        theme.tokens.button_danger_hover = p.negative.into();
-        theme.tokens.button_danger_active = p.negative.into();
+        theme.tokens.button_danger_hover = deeper(p.negative, 0.08).into();
+        theme.tokens.button_danger_active = deeper(p.negative, 0.17).into();
         theme.tokens.accent = p.accent_soft.into();
         theme.tokens.accent_foreground = p.accent_ink.into();
 

@@ -2,7 +2,6 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
-use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
@@ -61,7 +60,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 })),
         )
         .child(
-            btn::ghost("history-delete")
+            btn::danger_ghost("history-delete")
                 .icon(IconName::Trash)
                 .label(t(L::HISTORY_DELETE))
                 .disabled(selected == 0)
@@ -359,38 +358,41 @@ fn history_row(
 
     let open_dir = entry.dir.clone();
     let export_id = id.clone();
-    let export = btn::ghost(ElementId::Name(format!("hist-export-{id}").into()))
-        .small()
-        .icon(IconName::Download)
-        .accessibility_label(t(L::HISTORY_EXPORT_ONE))
-        .tooltip(t(L::HISTORY_EXPORT_ONE))
-        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-            // 按钮点击已在各自处理函数里停传播，能到行上的都是空白处（或复选框）。
-            cx.stop_propagation();
-            let _ = this.begin_export_one(&export_id, ev.position(), cx);
-        }));
+    let export = btn::icon(
+        ElementId::Name(format!("hist-export-{id}").into()),
+        IconName::Download,
+        t(L::HISTORY_EXPORT_ONE),
+    )
+    .small()
+    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+        // 按钮点击已在各自处理函数里停传播，能到行上的都是空白处（或复选框）。
+        cx.stop_propagation();
+        let _ = this.begin_export_one(&export_id, ev.position(), cx);
+    }));
     let delete_id = id.clone();
-    let reveal = btn::ghost(ElementId::Name(format!("hist-reveal-{id}").into()))
-        .small()
-        .icon(IconName::Folder)
-        .accessibility_label(t(L::TASK_OPEN_OUTPUT_DIR))
-        .tooltip(t(L::TASK_OPEN_OUTPUT_DIR))
-        .on_click(cx.listener({
-            let open_dir = open_dir.clone();
-            move |this, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                this.on_open_dir(&open_dir, cx);
-            }
-        }));
-    let remove = btn::ghost(ElementId::Name(format!("hist-remove-{id}").into()))
-        .small()
-        .icon(IconName::Trash)
-        .accessibility_label(t(L::HISTORY_DELETE))
-        .tooltip(t(L::HISTORY_DELETE))
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+    let reveal = btn::icon(
+        ElementId::Name(format!("hist-reveal-{id}").into()),
+        IconName::Folder,
+        t(L::TASK_OPEN_OUTPUT_DIR),
+    )
+    .small()
+    .on_click(cx.listener({
+        let open_dir = open_dir.clone();
+        move |this, _: &ClickEvent, _, cx| {
             cx.stop_propagation();
-            this.on_delete_entry(&delete_id, window, cx);
-        }));
+            this.on_open_dir(&open_dir, cx);
+        }
+    }));
+    let remove = btn::danger_icon(
+        ElementId::Name(format!("hist-remove-{id}").into()),
+        IconName::Trash,
+        t(L::HISTORY_DELETE),
+    )
+    .small()
+    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        cx.stop_propagation();
+        this.on_delete_entry(&delete_id, window, cx);
+    }));
 
     div()
         .id(ElementId::Name(format!("hist-row-{id}").into()))
@@ -651,7 +653,7 @@ pub(crate) fn export_popover(
             .open(effective_open)
             .on_open_change(move |open, window, cx| on_open(open, window, cx))
             .trigger(
-                Button::new("history-export-anchor")
+                btn::secondary("history-export-anchor")
                     .w(px(1.))
                     .h(px(1.))
                     .p(px(0.))

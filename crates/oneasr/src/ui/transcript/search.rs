@@ -87,14 +87,11 @@ pub(super) fn card(
     }
     let (show_count, count, empty) = cache.read(cx).borrow().clone();
     let icon = |id: &'static str, name, tip: &'static str| {
-        btn::ghost(id)
+        btn::icon(id, Icon::new(name).small(), tip)
             .small()
-            .icon(Icon::new(name).small())
             .w(px(24.))
             .h(px(24.))
-            .accessibility_label(tip)
             .disabled(card_exiting)
-            .when(!card_exiting, |b| b.tooltip(tip))
     };
     let toggle = icon(
         "tr-search-replace-toggle",
@@ -129,9 +126,8 @@ pub(super) fn card(
     .h(px(20.))
     .rounded(px(radius::CONTROL))
     .text_color(ink.muted)
-    .when(ed.search_case_sensitive, |b| {
-        b.bg(ink.accent_soft).text_color(ink.accent_fg)
-    })
+    .toggled(ed.search_case_sensitive)
+    .selected(ed.search_case_sensitive)
     .when(!card_exiting, |el| {
         el.on_click(cx.listener(|this, _, _, cx| {
             if let Some(ed) = &mut this.transcript_editor {
@@ -279,8 +275,6 @@ pub(super) fn card(
                                 .px(px(10.))
                                 .min_w(px(48.))
                                 .flex_shrink_0()
-                                .border_1()
-                                .border_color(ink.border)
                                 .label(t(L::TR_REPLACE_ONE))
                                 .disabled(empty || locked || replace_exiting)
                                 .when(!replace_exiting, |el| {
@@ -291,14 +285,11 @@ pub(super) fn card(
                         )
                         .child(
                             btn::secondary("tr-replace-all")
-                                .outline()
                                 .xsmall()
                                 .h(px(28.))
                                 .px(px(10.))
                                 .min_w(px(48.))
                                 .flex_shrink_0()
-                                .border_1()
-                                .border_color(ink.border)
                                 .label(t(L::TR_REPLACE_ALL))
                                 .disabled(empty || locked || replace_exiting)
                                 .when(!replace_exiting, |el| {

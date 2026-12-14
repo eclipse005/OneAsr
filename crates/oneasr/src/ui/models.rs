@@ -34,23 +34,25 @@ pub fn actions(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .items_center()
         .gap(px(space::S2))
         .child(
-            btn::ghost("models-open-root")
-                .small()
-                .icon(IconName::FolderOpen)
-                .accessibility_label(t(L::MODELS_OPEN_ROOT))
-                .tooltip(t(L::MODELS_OPEN_ROOT))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_models_root(cx))),
+            btn::icon(
+                "models-open-root",
+                IconName::FolderOpen,
+                t(L::MODELS_OPEN_ROOT),
+            )
+            .small()
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_models_root(cx))),
         )
         // 「模型怎么选」是界面给不了的部分：一键到说明书的模型页签。
         .child(
-            btn::ghost("models-manual")
-                .small()
-                .icon(IconName::CircleQuestionMark)
-                .accessibility_label(t(L::M_OPEN_MANUAL))
-                .tooltip(t(L::M_OPEN_MANUAL))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.open_manual(crate::ui::manual::ManualTab::Models, cx);
-                })),
+            btn::icon(
+                "models-manual",
+                IconName::CircleQuestionMark,
+                t(L::M_OPEN_MANUAL),
+            )
+            .small()
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.open_manual(crate::ui::manual::ManualTab::Models, cx);
+            })),
         )
         .into_any_element()
 }
@@ -1071,14 +1073,15 @@ fn card_icon_actions(
 
     if downloading {
         actions = actions.child(
-            btn::ghost(format!("models-cancel-{}", id.as_str()))
-                .small()
-                .icon(IconName::X)
-                .accessibility_label(t(L::MODELS_ACT_CANCEL))
-                .tooltip(t(L::MODELS_ACT_CANCEL))
-                .on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| this.cancel_download_id(id, cx)),
-                ),
+            btn::danger_icon(
+                format!("models-cancel-{}", id.as_str()),
+                IconName::X,
+                t(L::MODELS_ACT_CANCEL),
+            )
+            .small()
+            .on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.cancel_download_id(id, cx)),
+            ),
         );
     } else if status != ModelDirStatus::Ready {
         let size = crate::i18n::format_size(oneasr_core::model::model_total_bytes(id));
@@ -1098,14 +1101,15 @@ fn card_icon_actions(
     let label = t(L::MODELS_ACT_MORE);
     let menu_spec = spec.clone();
     actions.child(
-        btn::ghost(format!("models-more-{}", id.as_str()))
-            .small()
-            .icon(IconName::Ellipsis)
-            .accessibility_label(label)
-            .tooltip(label)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-                model_card_menu_items(&menu_spec, menu, window, cx)
-            }),
+        btn::icon(
+            format!("models-more-{}", id.as_str()),
+            IconName::Ellipsis,
+            label,
+        )
+        .small()
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+            model_card_menu_items(&menu_spec, menu, window, cx)
+        }),
     )
 }
 

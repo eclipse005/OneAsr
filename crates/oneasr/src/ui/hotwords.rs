@@ -304,12 +304,12 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         )
         .child(default_star(&group_id, is_default, cx))
         .child(
-            btn::ghost(ElementId::Name(
-                format!("hw-delete-group-{group_id}").into(),
-            ))
+            btn::danger_icon(
+                ElementId::Name(format!("hw-delete-group-{group_id}").into()),
+                IconName::Trash,
+                t(L::HW_DELETE_GROUP),
+            )
             .small()
-            .icon(IconName::Trash)
-            .accessibility_label(t(L::HW_DELETE_GROUP))
             .tooltip(t(L::HW_DELETE_GROUP_TIP))
             .on_click(cx.listener({
                 let id = group_id.clone();
@@ -509,17 +509,19 @@ fn default_star(group_id: &str, is_default: bool, cx: &mut Context<OneAsrApp>) -
         t(L::HW_SET_DEFAULT)
     };
     let id = group_id.to_owned();
-    btn::ghost(ElementId::Name(format!("hw-default-{group_id}").into()))
-        .small()
-        .icon(icon)
-        .toggled(is_default)
-        .accessibility_label(t(L::HW_DEFAULT_BADGE))
-        .tooltip(tip)
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            cx.stop_propagation();
-            this.toggle_default_hotword_group_of(&id, cx);
-        }))
-        .into_any_element()
+    btn::icon(
+        ElementId::Name(format!("hw-default-{group_id}").into()),
+        icon,
+        t(L::HW_DEFAULT_BADGE),
+    )
+    .small()
+    .toggled(is_default)
+    .tooltip(tip)
+    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        cx.stop_propagation();
+        this.toggle_default_hotword_group_of(&id, cx);
+    }))
+    .into_any_element()
 }
 
 fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<AnyElement> {
@@ -569,7 +571,7 @@ fn sensevoice_banner(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Any
                     .w(px(140.0)),
             )
             .child(
-                btn::ghost("hotword-model-cancel")
+                btn::danger_ghost("hotword-model-cancel")
                     .small()
                     .icon(IconName::X)
                     .label(t(L::S_MODEL_CANCEL))
@@ -605,7 +607,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     .child(t(L::S_UNSAVED)),
             )
             .child(
-                btn::ghost("hotwords-discard")
+                btn::danger_ghost("hotwords-discard")
                     .small()
                     .label(t(L::S_DISCARD))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {

@@ -387,8 +387,10 @@ pub(crate) fn open_confirm_dialog(
         secondary_danger,
     } = confirm;
     window.open_alert_dialog(cx, move |alert, _, _| {
-        use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+        use crate::ui::btn;
+        use gpui_kit::component::button::ButtonVariant;
         use gpui_kit::component::dialog::{DialogEntrance, DialogFooter};
+        use gpui_kit::prelude::FluentBuilder as _;
 
         let alert = alert
             .centered()
@@ -400,18 +402,12 @@ pub(crate) fn open_confirm_dialog(
             let discard_app = app.clone();
             let commit_app = app.clone();
             let commit_kind = kind.clone();
-            let mut commit = Button::new("confirm-commit").label(primary.clone());
-            commit = if primary_danger {
-                commit.danger()
-            } else {
-                commit.primary()
-            };
-            let mut discard = Button::new("confirm-discard").label(secondary_label);
-            discard = if secondary_danger {
-                discard.danger()
-            } else {
-                discard.secondary()
-            };
+            let commit = btn::primary("confirm-commit")
+                .label(primary.clone())
+                .when(primary_danger, |b| b.danger());
+            let discard = btn::secondary("confirm-discard")
+                .label(secondary_label)
+                .when(secondary_danger, |b| b.danger());
             alert.close_button(true).footer(
                 DialogFooter::new()
                     .child(discard.on_click(move |_, window, cx| {

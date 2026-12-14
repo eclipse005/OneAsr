@@ -1,5 +1,4 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable};
@@ -27,14 +26,15 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let dirty = app.settings_dirty();
     let mut row = div().flex().items_center().gap(px(space::S2)).child(
-        btn::ghost("settings-manual")
-            .small()
-            .icon(IconName::CircleQuestionMark)
-            .accessibility_label(t(L::M_OPEN_MANUAL))
-            .tooltip(t(L::M_OPEN_MANUAL))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.open_manual(crate::ui::manual::ManualTab::Settings, cx);
-            })),
+        btn::icon(
+            "settings-manual",
+            IconName::CircleQuestionMark,
+            t(L::M_OPEN_MANUAL),
+        )
+        .small()
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.open_manual(crate::ui::manual::ManualTab::Settings, cx);
+        })),
     );
     if dirty {
         row = row
@@ -45,7 +45,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     .child(t(L::S_UNSAVED)),
             )
             .child(
-                btn::ghost("settings-discard")
+                btn::danger_ghost("settings-discard")
                     .label(t(L::S_DISCARD))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.settings_discard(window, cx)
@@ -352,24 +352,24 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             ),
                     )
                     .child(
-                        btn::ghost("settings-copy-path")
+                        btn::icon("settings-copy-path", IconName::Copy, t(L::S_COPY_PATH))
                             .small()
-                            .icon(IconName::Copy)
-                            .accessibility_label(t(L::S_COPY_PATH))
-                            .tooltip(t(L::S_COPY_PATH))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.copy_config_path(cx);
                             })),
                     )
                     .child(
-                        btn::ghost("settings-reveal-config")
-                            .small()
-                            .icon(IconName::Folder)
-                            .accessibility_label(t(L::S_REVEAL_PATH))
-                            .tooltip(t(L::S_REVEAL_PATH))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        btn::icon(
+                            "settings-reveal-config",
+                            IconName::Folder,
+                            t(L::S_REVEAL_PATH),
+                        )
+                        .small()
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
                                 this.reveal_config_path(cx);
-                            })),
+                            },
+                        )),
                     ),
             ))
             .child(field(
@@ -399,11 +399,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             }),
                     )
                     .child(
-                        btn::ghost("log-copy")
+                        btn::icon("log-copy", IconName::Copy, t(L::S_LOG_COPY))
                             .small()
-                            .icon(IconName::Copy)
-                            .accessibility_label(t(L::S_LOG_COPY))
-                            .tooltip(t(L::S_LOG_COPY))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.copy_task_log_path(cx);
                             })),
@@ -418,22 +415,16 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             })),
                     )
                     .child(
-                        btn::ghost("log-reveal")
+                        btn::icon("log-reveal", IconName::Folder, t(L::S_LOG_REVEAL))
                             .small()
-                            .icon(IconName::Folder)
-                            .accessibility_label(t(L::S_LOG_REVEAL))
-                            .tooltip(t(L::S_LOG_REVEAL))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.reveal_task_log(cx);
                             })),
                     )
                     .child(div().w(px(1.0)).h(px(18.0)).bg(ink.border))
                     .child(
-                        btn::ghost("log-clear")
+                        btn::danger_icon("log-clear", IconName::Trash, t(L::S_LOG_CLEAR))
                             .small()
-                            .icon(IconName::Trash)
-                            .accessibility_label(t(L::S_LOG_CLEAR))
-                            .tooltip(t(L::S_LOG_CLEAR))
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.request_clear_task_log(window, cx);
                             })),
@@ -577,14 +568,17 @@ fn section<T: IntoElement>(
                             .child(title),
                     )
                     .child(
-                        btn::ghost(ElementId::Name(format!("settings-manual-{id}").into()))
-                            .small()
-                            .icon(IconName::CircleQuestionMark)
-                            .accessibility_label(t(L::S_SECTION_MANUAL))
-                            .tooltip(t(L::S_SECTION_MANUAL))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        btn::icon(
+                            ElementId::Name(format!("settings-manual-{id}").into()),
+                            IconName::CircleQuestionMark,
+                            t(L::S_SECTION_MANUAL),
+                        )
+                        .small()
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
                                 this.open_manual_section(part, cx);
-                            })),
+                            },
+                        )),
                     ),
             ),
         )
@@ -761,15 +755,15 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
 
     // 更新动作只留图标：刷新图标在版本行里人人看得懂，文字交给
     // tooltip 与可达名（与旁边的 GitHub 图标钮同规格、同排）。
-    let mut button = Button::new("update-action")
-        .disabled(!enabled)
-        .accessibility_label(label.clone())
-        .tooltip(label);
-    button = if primary {
-        button.small().secondary().icon(IconName::Download)
+    let action_icon = if primary {
+        IconName::Download
     } else {
-        button.small().ghost().icon(IconName::RefreshCw)
+        IconName::RefreshCw
     };
+    let button = btn::icon("update-action", action_icon, label)
+        .small()
+        .when(primary, |button| button.secondary())
+        .disabled(!enabled);
     let button = button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
         if available {
             this.open_release_page(&url, cx);
@@ -804,11 +798,8 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
             )
             .child(button)
             .child(
-                btn::ghost("update-github")
+                btn::icon("update-github", IconName::Github, t(L::S_REPO_PAGE))
                     .small()
-                    .icon(IconName::Github)
-                    .accessibility_label(t(L::S_REPO_PAGE))
-                    .tooltip(t(L::S_REPO_PAGE))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.open_release_page(oneasr_core::update::REPO_PAGE, cx);
                     })),

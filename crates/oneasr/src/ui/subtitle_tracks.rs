@@ -815,11 +815,8 @@ pub(super) fn tracks(
         );
     }
     tools = tools.child(
-        btn::ghost("se-follow")
+        btn::icon("se-follow", IconName::LocateFixed, follow_tip)
             .small()
-            .icon(IconName::LocateFixed)
-            .accessibility_label(follow_tip)
-            .tooltip(follow_tip)
             .toggled(state.timeline.follow_playhead)
             .selected(state.timeline.follow_playhead)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -828,11 +825,8 @@ pub(super) fn tracks(
     );
     let snap_tip = t(L::SE_SNAP_TOGGLE);
     tools = tools.child(
-        btn::ghost("se-snap")
+        btn::icon("se-snap", IconName::Magnet, snap_tip)
             .small()
-            .icon(IconName::Magnet)
-            .accessibility_label(snap_tip)
-            .tooltip(snap_tip)
             .toggled(state.timeline.snap_enabled)
             .selected(state.timeline.snap_enabled)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {

@@ -60,11 +60,8 @@ pub fn inspector(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
                 .child(t(L::SE_STYLE_TITLE)),
         )
         .child(
-            btn::ghost("se-inspector-close")
+            btn::icon("se-inspector-close", IconName::X, t(L::SE_STYLE_TOGGLE))
                 .small()
-                .icon(IconName::X)
-                .accessibility_label(t(L::SE_STYLE_TOGGLE))
-                .tooltip(t(L::SE_STYLE_TOGGLE))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.toggle_style_inspector(window, cx);
                 })),
@@ -358,156 +355,156 @@ fn transport_controls(
     let speed_aria = format!("{} {speed_label}", t(L::SE_PLAYBACK_SPEED));
     let muted = state.audio.muted();
     let mute_tip = t(if muted { L::SE_UNMUTE } else { L::SE_MUTE });
-    let transport =
-        div()
-            .flex()
-            .items_center()
-            .flex_shrink_0()
-            .h(px(42.))
-            .px(px(space::S3))
-            .gap(px(space::S1))
-            .child(transport_btn(
-                "se-seek-back",
-                IconName::RotateCcw,
-                t(L::SE_SEEK_BACK),
+    let transport = div()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .h(px(42.))
+        .px(px(space::S3))
+        .gap(px(space::S1))
+        .child(transport_btn(
+            "se-seek-back",
+            IconName::RotateCcw,
+            t(L::SE_SEEK_BACK),
+            duration_ms == 0,
+            cx,
+            |this, _w, cx| this.seek_by_ms(-5_000, _w, cx),
+        ))
+        .child(transport_btn(
+            "se-prev-cue",
+            IconName::SkipBack,
+            t(L::SE_PREV_CUE),
+            duration_ms == 0,
+            cx,
+            |this, _w, cx| this.seek_to_neighbor_cue(false, _w, cx),
+        ))
+        .when(fullscreen, |bar| {
+            bar.child(transport_btn(
+                "se-prev-frame",
+                IconName::ChevronLeft,
+                t(L::SE_PREV_FRAME),
                 duration_ms == 0,
                 cx,
-                |this, _w, cx| this.seek_by_ms(-5_000, _w, cx),
+                |this, w, cx| this.step_frame(false, w, cx),
             ))
-            .child(transport_btn(
-                "se-prev-cue",
-                IconName::SkipBack,
-                t(L::SE_PREV_CUE),
+        })
+        .child(transport_btn(
+            "se-play-toggle",
+            play_icon,
+            play_label,
+            duration_ms == 0,
+            cx,
+            |this, _w, cx| {
+                let _ = _w;
+                this.toggle_play(cx);
+            },
+        ))
+        .when(fullscreen, |bar| {
+            bar.child(transport_btn(
+                "se-next-frame",
+                IconName::ChevronRight,
+                t(L::SE_NEXT_FRAME),
                 duration_ms == 0,
                 cx,
-                |this, _w, cx| this.seek_to_neighbor_cue(false, _w, cx),
+                |this, w, cx| this.step_frame(true, w, cx),
             ))
-            .when(fullscreen, |bar| {
-                bar.child(transport_btn(
-                    "se-prev-frame",
-                    IconName::ChevronLeft,
-                    t(L::SE_PREV_FRAME),
-                    duration_ms == 0,
-                    cx,
-                    |this, w, cx| this.step_frame(false, w, cx),
-                ))
-            })
-            .child(transport_btn(
-                "se-play-toggle",
-                play_icon,
-                play_label,
-                duration_ms == 0,
-                cx,
-                |this, _w, cx| {
-                    let _ = _w;
-                    this.toggle_play(cx);
-                },
-            ))
-            .when(fullscreen, |bar| {
-                bar.child(transport_btn(
-                    "se-next-frame",
-                    IconName::ChevronRight,
-                    t(L::SE_NEXT_FRAME),
-                    duration_ms == 0,
-                    cx,
-                    |this, w, cx| this.step_frame(true, w, cx),
-                ))
-            })
-            .child(transport_btn(
-                "se-next-cue",
-                IconName::SkipForward,
-                t(L::SE_NEXT_CUE),
-                duration_ms == 0,
-                cx,
-                |this, _w, cx| this.seek_to_neighbor_cue(true, _w, cx),
-            ))
-            .child(transport_btn(
-                "se-seek-fwd",
-                IconName::RotateCw,
-                t(L::SE_SEEK_FWD),
-                duration_ms == 0,
-                cx,
-                |this, _w, cx| this.seek_by_ms(5_000, _w, cx),
-            ))
-            .child(
-                btn::ghost("se-loop-cue")
-                    .small()
-                    .icon(IconName::Repeat1)
-                    .accessibility_label(loop_tip)
-                    .tooltip(loop_tip)
-                    .disabled(duration_ms == 0)
-                    .toggled(state.timeline.loop_cue)
-                    .selected(state.timeline.loop_cue)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_loop_cue(cx))),
-            )
-            .child(
-                div()
-                    .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
-                        let dy = f32::from(e.delta.pixel_delta(px(24.)).y);
-                        if duration_ms > 0 && dy != 0. {
-                            this.step_playback_speed_by(dy > 0., cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .child(
-                        btn::ghost("se-speed-toggle")
-                            .small()
-                            .w(px(48.))
-                            .font_features(crate::design::tabular())
-                            .label(speed_label)
-                            .accessibility_label(speed_aria)
-                            .tooltip(t(L::SE_PLAYBACK_SPEED_TIP))
-                            .disabled(duration_ms == 0)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+        })
+        .child(transport_btn(
+            "se-next-cue",
+            IconName::SkipForward,
+            t(L::SE_NEXT_CUE),
+            duration_ms == 0,
+            cx,
+            |this, _w, cx| this.seek_to_neighbor_cue(true, _w, cx),
+        ))
+        .child(transport_btn(
+            "se-seek-fwd",
+            IconName::RotateCw,
+            t(L::SE_SEEK_FWD),
+            duration_ms == 0,
+            cx,
+            |this, _w, cx| this.seek_by_ms(5_000, _w, cx),
+        ))
+        .child(
+            btn::icon("se-loop-cue", IconName::Repeat1, loop_tip)
+                .small()
+                .disabled(duration_ms == 0)
+                .toggled(state.timeline.loop_cue)
+                .selected(state.timeline.loop_cue)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_loop_cue(cx))),
+        )
+        .child(
+            div()
+                .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
+                    let dy = f32::from(e.delta.pixel_delta(px(24.)).y);
+                    if duration_ms > 0 && dy != 0. {
+                        this.step_playback_speed_by(dy > 0., cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(
+                    btn::ghost("se-speed-toggle")
+                        .small()
+                        .w(px(48.))
+                        .font_features(crate::design::tabular())
+                        .label(speed_label)
+                        .accessibility_label(speed_aria)
+                        .tooltip(t(L::SE_PLAYBACK_SPEED_TIP))
+                        .disabled(duration_ms == 0)
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.cycle_playback_speed(cx)
-                            })),
+                            }),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
+                    if duration_ms > 0 {
+                        let dy = f32::from(e.delta.pixel_delta(px(24.)).y);
+                        this.step_playback_volume_by(dy / 480., cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(
+                    btn::icon(
+                        "se-mute-toggle",
+                        if muted {
+                            IconName::VolumeX
+                        } else {
+                            IconName::Volume2
+                        },
+                        mute_tip,
+                    )
+                    .small()
+                    .tooltip(i18n::se_volume_tooltip(
+                        muted,
+                        (state.audio.volume() * 100.).round() as u32,
+                    ))
+                    .disabled(duration_ms == 0)
+                    .toggled(muted)
+                    .selected(muted)
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_playback_mute(cx)),
                     ),
-            )
-            .child(
-                div()
-                    .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
-                        if duration_ms > 0 {
-                            let dy = f32::from(e.delta.pixel_delta(px(24.)).y);
-                            this.step_playback_volume_by(dy / 480., cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .child(
-                        btn::ghost("se-mute-toggle")
-                            .small()
-                            .icon(if muted {
-                                IconName::VolumeX
-                            } else {
-                                IconName::Volume2
-                            })
-                            .accessibility_label(mute_tip)
-                            .tooltip(i18n::se_volume_tooltip(
-                                muted,
-                                (state.audio.volume() * 100.).round() as u32,
-                            ))
-                            .disabled(duration_ms == 0)
-                            .toggled(muted)
-                            .selected(muted)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.toggle_playback_mute(cx)
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .justify_end()
-                    .text_size(px(fs::META))
-                    .text_color(ink.muted)
-                    .font_features(crate::design::tabular())
-                    .child(format!(
-                        "{}.{:03} / {}",
-                        format_clock(state.position_ms),
-                        state.position_ms % 1000,
-                        format_clock(duration_ms)
-                    )),
-            );
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .justify_end()
+                .text_size(px(fs::META))
+                .text_color(ink.muted)
+                .font_features(crate::design::tabular())
+                .child(format!(
+                    "{}.{:03} / {}",
+                    format_clock(state.position_ms),
+                    state.position_ms % 1000,
+                    format_clock(duration_ms)
+                )),
+        );
 
     transport
         .child(transport_btn(
@@ -756,11 +753,8 @@ fn transport_btn(
     cx: &mut Context<OneAsrApp>,
     action: TransportAction,
 ) -> AnyElement {
-    btn::ghost(id)
+    btn::icon(id, icon, label)
         .small()
-        .icon(icon)
-        .accessibility_label(label)
-        .tooltip(label)
         .disabled(disabled)
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| action(this, window, cx)))
         .into_any_element()
@@ -961,25 +955,31 @@ fn user_preset_rows(
                         .child(Input::new(controls.preset_rename_input()).small()),
                 )
                 .child(
-                    btn::ghost("se-user-preset-rename-ok")
-                        .small()
-                        .icon(IconName::Check)
-                        .accessibility_label(t(L::SE_PRESET_RENAME_OK))
-                        .tooltip(t(L::SE_PRESET_RENAME_OK))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    btn::icon(
+                        "se-user-preset-rename-ok",
+                        IconName::Check,
+                        t(L::SE_PRESET_RENAME_OK),
+                    )
+                    .small()
+                    .on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| {
                             this.commit_rename_user_preset(window, cx)
-                        })),
+                        },
+                    )),
                 )
                 .child(
-                    btn::ghost("se-user-preset-rename-cancel")
-                        .small()
-                        .icon(IconName::X)
-                        .accessibility_label(t(L::SE_PRESET_RENAME_CANCEL))
-                        .tooltip(t(L::SE_PRESET_RENAME_CANCEL))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    btn::icon(
+                        "se-user-preset-rename-cancel",
+                        IconName::X,
+                        t(L::SE_PRESET_RENAME_CANCEL),
+                    )
+                    .small()
+                    .on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| {
                             this.cancel_rename_user_preset(cx);
                             this.subtitle_focus.focus(window, cx);
-                        })),
+                        },
+                    )),
                 )
         } else {
             let apply = id.clone();
@@ -1004,13 +1004,12 @@ fn user_preset_rows(
                         })),
                 )
                 .child(
-                    btn::ghost(ElementId::Name(
-                        format!("se-user-preset-rename-{id}").into(),
-                    ))
+                    btn::icon(
+                        ElementId::Name(format!("se-user-preset-rename-{id}").into()),
+                        IconName::PenLine,
+                        t(L::SE_PRESET_RENAME),
+                    )
                     .small()
-                    .icon(IconName::PenLine)
-                    .accessibility_label(t(L::SE_PRESET_RENAME))
-                    .tooltip(t(L::SE_PRESET_RENAME))
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, window, cx| {
                             this.begin_rename_user_preset(rename.clone(), window, cx)
@@ -1018,13 +1017,12 @@ fn user_preset_rows(
                     )),
                 )
                 .child(
-                    btn::ghost(ElementId::Name(
-                        format!("se-user-preset-delete-{id}").into(),
-                    ))
+                    btn::danger_icon(
+                        ElementId::Name(format!("se-user-preset-delete-{id}").into()),
+                        IconName::Trash,
+                        t(L::SE_PRESET_DELETE),
+                    )
                     .small()
-                    .icon(IconName::Trash)
-                    .accessibility_label(t(L::SE_PRESET_DELETE))
-                    .tooltip(t(L::SE_PRESET_DELETE))
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
                             this.delete_user_style_preset(&delete, cx)
@@ -1085,7 +1083,7 @@ fn scope_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     .text_color(ink.muted)
                     .child(t(L::SE_CUE_STYLE_CUSTOM))
                     .child(
-                        btn::ghost("se-cue-style-clear")
+                        btn::danger_ghost("se-cue-style-clear")
                             .small()
                             .icon(IconName::RotateCcw)
                             .label(t(L::SE_CUE_RESET))
@@ -1112,7 +1110,7 @@ fn scope_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     .text_color(ink.muted)
                     .child(i18n::se_custom_count(lang, n))
                     .child(
-                        btn::ghost("se-cue-style-clear-all")
+                        btn::danger_ghost("se-cue-style-clear-all")
                             .small()
                             .icon(IconName::X)
                             .label(t(L::SE_CUE_CLEAR_ALL))
@@ -1164,7 +1162,7 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 
     let reset = t(L::SE_STYLE_RESET);
     preset_row = preset_row.child(
-        btn::ghost("se-style-reset")
+        btn::danger_ghost("se-style-reset")
             .small()
             .icon(IconName::RotateCcw)
             .label(reset)
@@ -1749,7 +1747,7 @@ fn output_card(
                         .child(format!("{} · {}", t(L::SE_BURN_RUNNING), out_name)),
                 )
                 .child(
-                    btn::ghost("se-burn-cancel")
+                    btn::danger_ghost("se-burn-cancel")
                         .small()
                         .icon(IconName::X)
                         .label(t(L::SE_BURN_CANCEL))

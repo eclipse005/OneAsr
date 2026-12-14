@@ -4,7 +4,6 @@ use std::time::Instant;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
@@ -555,11 +554,8 @@ fn detail_body(
                         .child(status_tag(task, &status, cx))
                         .when(dismissible, |this| {
                             this.child(
-                                btn::ghost("queue-detail-close")
+                                btn::icon("queue-detail-close", IconName::X, t(L::CLOSE))
                                     .xsmall()
-                                    .icon(IconName::X)
-                                    .accessibility_label(t(L::CLOSE))
-                                    .tooltip(t(L::CLOSE))
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.clear_selection(cx);
                                     })),
@@ -721,10 +717,9 @@ fn detail_hotwords(
     let hotwords = hotwords.clone();
     crate::ui::dropdown_button(
         ink,
-        Button::new(ElementId::Name(
+        btn::secondary(ElementId::Name(
             format!("task-detail-hotwords-{}", task.id).into(),
         ))
-        .outline()
         .small()
         .compact()
         .h(px(size::CONTROL_ROW))
@@ -1162,26 +1157,28 @@ fn row_actions(task: &Task, cx: &mut Context<OneAsrApp>) -> impl IntoElement {
     let locked = task.status.locks_row_actions();
 
     let row = div().flex().items_center().gap(px(space::S1)).child(
-        btn::ghost(ElementId::Name(format!("open-{}", task.id).into()))
-            .small()
-            .icon(IconName::Folder)
-            .accessibility_label(t(L::TASK_OPEN_DIR))
-            .tooltip(t(L::TASK_OPEN_DIR))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.open_task_folder(&open_path, cx);
-            })),
+        btn::icon(
+            ElementId::Name(format!("open-{}", task.id).into()),
+            IconName::Folder,
+            t(L::TASK_OPEN_DIR),
+        )
+        .small()
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.open_task_folder(&open_path, cx);
+        })),
     );
 
     row.child(
-        btn::ghost(ElementId::Name(format!("remove-{}", task.id).into()))
-            .small()
-            .icon(IconName::Trash)
-            .accessibility_label(t(L::TASK_REMOVE))
-            .tooltip(t(L::TASK_REMOVE))
-            .disabled(locked)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.remove_task(&remove_id, cx);
-            })),
+        btn::danger_icon(
+            ElementId::Name(format!("remove-{}", task.id).into()),
+            IconName::Trash,
+            t(L::TASK_REMOVE),
+        )
+        .small()
+        .disabled(locked)
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.remove_task(&remove_id, cx);
+        })),
     )
 }
 
@@ -1327,28 +1324,27 @@ fn run_button(
             } else {
                 t(L::TASK_STOP)
             };
-            btn::ghost(ElementId::Name(
-                format!("stop-{place_key}-{}", task.id).into(),
-            ))
+            btn::icon(
+                ElementId::Name(format!("stop-{place_key}-{}", task.id).into()),
+                Icon::default().data(btn::STOP_GLYPH),
+                label,
+            )
             .small()
             .h(px(hit_height(place)))
             .w(px(hit_height(place)))
-            .icon(Icon::default().data(btn::STOP_GLYPH))
-            .accessibility_label(label)
-            .tooltip(label)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.stop_task(&id, cx);
             }))
             .into_any_element()
         }
-        _ => btn::ghost(ElementId::Name(
-            format!("run-{place_key}-{}", task.id).into(),
-        ))
+        _ => btn::icon(
+            ElementId::Name(format!("run-{place_key}-{}", task.id).into()),
+            IconName::Play,
+            start.verb,
+        )
         .small()
         .h(px(hit_height(place)))
         .w(px(hit_height(place)))
-        .icon(IconName::Play)
-        .accessibility_label(start.verb)
         .disabled(start.blocked)
         .tooltip(start.why.clone())
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1382,8 +1378,7 @@ fn language_chip(
         i18n::queue_language_unsupported(&lang_display, ui)
     };
 
-    let mut trigger = Button::new(ElementId::Name(format!("lang-{}", task.id).into()))
-        .outline()
+    let mut trigger = btn::secondary(ElementId::Name(format!("lang-{}", task.id).into()))
         .small()
         .compact()
         .h(px(size::CONTROL_ROW))
@@ -1718,16 +1713,17 @@ fn row_menu_items(
 fn more_menu(task: &Task, spec: &Rc<RowMenuSpec>) -> impl IntoElement {
     let label = t(L::TASK_MORE);
     let spec = spec.clone();
-    btn::ghost(ElementId::Name(format!("more-{}", task.id).into()))
-        .small()
-        .h(px(32.0))
-        .w(px(32.0))
-        .icon(IconName::Ellipsis)
-        .accessibility_label(label)
-        .tooltip(label)
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-            row_menu_items(&spec, false, menu, window, cx)
-        })
+    btn::icon(
+        ElementId::Name(format!("more-{}", task.id).into()),
+        IconName::Ellipsis,
+        label,
+    )
+    .small()
+    .h(px(32.0))
+    .w(px(32.0))
+    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+        row_menu_items(&spec, false, menu, window, cx)
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1800,31 +1796,28 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .gap(px(space::S2))
         .child({
             let armed = app.clear_armed_for(TaskPageKind::Auto);
-            let clear = btn::ghost("clear-all")
-                .icon(IconName::Trash)
-                .label(if armed {
-                    t(L::QUEUE_CLEAR_CONFIRM)
-                } else {
-                    t(L::QUEUE_CLEAR)
-                })
-                .min_w(px(88.0))
-                .disabled(!has_tasks)
-                .tooltip(if has_tasks {
-                    t(L::QUEUE_CLEAR)
-                } else {
-                    t(L::WHY_QUEUE_EMPTY)
-                })
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx)));
-            if !has_tasks {
-                clear
-            } else if armed {
-                clear.danger()
+            (if armed && has_tasks {
+                btn::danger("clear-all")
             } else {
-                clear
-            }
+                btn::danger_ghost("clear-all")
+            })
+            .icon(IconName::Trash)
+            .label(if armed {
+                t(L::QUEUE_CLEAR_CONFIRM)
+            } else {
+                t(L::QUEUE_CLEAR)
+            })
+            .min_w(px(88.0))
+            .disabled(!has_tasks)
+            .tooltip(if has_tasks {
+                t(L::QUEUE_CLEAR)
+            } else {
+                t(L::WHY_QUEUE_EMPTY)
+            })
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx)))
         })
         .child({
-            let add = Button::new("add-media")
+            let add = btn::secondary("add-media")
                 .icon(IconName::Plus)
                 .label(t(L::QUEUE_ADD))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx)));

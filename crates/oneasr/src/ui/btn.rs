@@ -1,17 +1,830 @@
-use gpui_kit::ElementId;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use std::cell::Cell;
+use std::rc::Rc;
 
-pub(crate) fn primary(id: impl Into<ElementId>) -> Button {
-    Button::new(id).primary()
+use gpui_kit::base::motion::{Transition, spring, transition};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, Size};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{
+    AnyElement, App, Bounds, ClickEvent, Element, ElementId, GlobalElementId, Hitbox, Hsla,
+    InspectorElementId, InteractiveElement, Interactivity, IntoElement, LayoutId, MouseButton,
+    ParentElement, Pixels, RenderOnce, Rgba, SharedString, StyleRefinement, Styled, Window, px,
+    transparent_black,
+};
+
+use crate::design::{ink, motion};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BtnRole {
+    Primary,
+    Secondary,
+    Ghost,
+    Danger,
+    DangerGhost,
 }
 
-pub(crate) fn secondary(id: impl Into<ElementId>) -> Button {
-    Button::new(id).secondary()
+#[derive(Clone, Copy)]
+struct Paint {
+    bg: Hsla,
+    border: Hsla,
+    fg: Hsla,
 }
 
-pub(crate) fn ghost(id: impl Into<ElementId>) -> Button {
-    Button::new(id).ghost()
+fn lerp_color(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    if t <= 0. || a == b {
+        return a;
+    }
+    if t >= 1. {
+        return b;
+    }
+    let (a, b) = (Rgba::from(a), Rgba::from(b));
+    let mix = |x: f32, y: f32| x + (y - x) * t;
+    Rgba {
+        r: mix(a.r, b.r),
+        g: mix(a.g, b.g),
+        b: mix(a.b, b.b),
+        a: mix(a.a, b.a),
+    }
+    .into()
+}
+
+impl Paint {
+    fn blend(self, other: Self, t: f32) -> Self {
+        Self {
+            bg: lerp_color(self.bg, other.bg, t),
+            border: lerp_color(self.border, other.border, t),
+            fg: lerp_color(self.fg, other.fg, t),
+        }
+    }
+}
+
+impl BtnRole {
+    fn states(self, cx: &App) -> [Paint; 3] {
+        let p = ink(cx);
+        let t = &cx.theme().tokens;
+        let clear = transparent_black();
+        let solid = |bg| Paint {
+            bg,
+            border: clear,
+            fg: p.on_accent,
+        };
+        let quiet = |bg, fg| Paint {
+            bg,
+            border: clear,
+            fg,
+        };
+        match self {
+            Self::Primary => [
+                t.button_primary,
+                t.button_primary_hover,
+                t.button_primary_active,
+            ]
+            .map(|bg| solid(bg.into())),
+            Self::Danger => [
+                t.button_danger,
+                t.button_danger_hover,
+                t.button_danger_active,
+            ]
+            .map(|bg| Paint {
+                fg: t.button_danger_foreground.into(),
+                ..solid(bg.into())
+            }),
+            Self::Secondary => [
+                Paint {
+                    bg: p.raised,
+                    border: p.border,
+                    fg: p.fg,
+                },
+                Paint {
+                    bg: p.hover,
+                    border: p.border,
+                    fg: p.fg,
+                },
+                Paint {
+                    bg: p.accent_soft,
+                    border: p.accent.alpha(0.45),
+                    fg: p.accent_fg,
+                },
+            ],
+            Self::Ghost => [
+                quiet(p.hover.opacity(0.), p.fg),
+                quiet(p.hover, p.fg),
+                quiet(p.accent_soft, p.accent_fg),
+            ],
+            Self::DangerGhost => [
+                quiet(p.danger_soft.opacity(0.), p.muted),
+                quiet(p.danger_soft, p.danger),
+                quiet(lerp_color(p.danger_soft, p.danger, 0.17), p.danger),
+            ],
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_paint(
+        self,
+        style: &StyleRefinement,
+        disabled: bool,
+        selected: bool,
+        outline: bool,
+        hover: f32,
+        press: f32,
+        cx: &App,
+    ) -> Paint {
+        let [mut normal, mut over, mut active] = self.states(cx);
+        if let Some(border) = style.border_color {
+            normal.border = border;
+            over.border = border;
+            active.border = border;
+        }
+        if let Some(fg) = style.text.color {
+            normal.fg = fg;
+        }
+        let mut paint = if disabled {
+            let p = ink(cx);
+            Paint {
+                fg: p.muted,
+                bg: if normal.bg.a == 0. {
+                    normal.bg
+                } else {
+                    p.raised
+                },
+                ..normal
+            }
+        } else if selected {
+            active
+        } else {
+            normal.blend(over, hover).blend(active, press)
+        };
+        if outline && style.border_color.is_none() {
+            paint.border = ink(cx).border;
+        }
+        paint
+    }
+}
+
+#[derive(Default)]
+struct Interaction {
+    hovered: Cell<bool>,
+    pressed: Cell<bool>,
+}
+
+impl Interaction {
+    fn sample(
+        &self,
+        id: ElementId,
+        blocked: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (f32, f32) {
+        if blocked {
+            self.hovered.set(false);
+            self.pressed.set(false);
+        }
+        let tokens = cx.theme().motion_tokens();
+        let policy = Transition::new(if blocked {
+            std::time::Duration::ZERO
+        } else {
+            tokens.duration_fast
+        })
+        .easing(tokens.easing_move.clone());
+        let hover = transition(
+            (id.clone(), "btn-hover"),
+            f32::from(self.hovered.get()),
+            policy,
+            window,
+            cx,
+        );
+        let control = motion::spring_control(cx);
+        let press = spring(
+            (id, "btn-press"),
+            f32::from(self.pressed.get()),
+            if blocked {
+                control.with_travel(false)
+            } else {
+                control
+            },
+            window,
+            cx,
+        );
+        (hover, press)
+    }
+}
+
+type HoverHandler = Box<dyn Fn(&bool, &mut Window, &mut App)>;
+
+/// 保留原生按钮的焦点、键盘、辅助功能和菜单触发行为，只接管配色和位移。
+#[derive(IntoElement)]
+pub(crate) struct OneAsrButton {
+    #[cfg(test)]
+    probe: Option<Rc<Cell<(f32, f32)>>>,
+    id: ElementId,
+    inner: Button,
+    role: BtnRole,
+    disabled: bool,
+    loading: bool,
+    outline: bool,
+    custom: bool,
+    on_hover: Option<HoverHandler>,
+}
+
+fn button(id: impl Into<ElementId>, role: BtnRole) -> OneAsrButton {
+    let id = id.into();
+    OneAsrButton {
+        #[cfg(test)]
+        probe: None,
+        id: id.clone(),
+        inner: Button::new(id),
+        role,
+        disabled: false,
+        loading: false,
+        outline: false,
+        custom: false,
+        on_hover: None,
+    }
+}
+
+pub(crate) fn primary(id: impl Into<ElementId>) -> OneAsrButton {
+    button(id, BtnRole::Primary)
+}
+pub(crate) fn secondary(id: impl Into<ElementId>) -> OneAsrButton {
+    button(id, BtnRole::Secondary)
+}
+pub(crate) fn ghost(id: impl Into<ElementId>) -> OneAsrButton {
+    button(id, BtnRole::Ghost)
+}
+pub(crate) fn danger(id: impl Into<ElementId>) -> OneAsrButton {
+    button(id, BtnRole::Danger)
+}
+pub(crate) fn danger_ghost(id: impl Into<ElementId>) -> OneAsrButton {
+    button(id, BtnRole::DangerGhost)
+}
+pub(crate) fn icon(
+    id: impl Into<ElementId>,
+    icon: impl Into<Icon>,
+    tip: impl Into<SharedString>,
+) -> OneAsrButton {
+    let tip = tip.into();
+    ghost(id)
+        .icon(icon)
+        .accessibility_label(tip.clone())
+        .tooltip(tip)
+}
+pub(crate) fn danger_icon(
+    id: impl Into<ElementId>,
+    icon: impl Into<Icon>,
+    tip: impl Into<SharedString>,
+) -> OneAsrButton {
+    let tip = tip.into();
+    danger_ghost(id)
+        .icon(icon)
+        .accessibility_label(tip.clone())
+        .tooltip(tip)
+}
+
+impl gpui_kit::component::menu::DropdownMenu for OneAsrButton {}
+impl Styled for OneAsrButton {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.inner.style()
+    }
+}
+impl InteractiveElement for OneAsrButton {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.inner.interactivity()
+    }
+}
+impl ParentElement for OneAsrButton {
+    fn extend(&mut self, children: impl IntoIterator<Item = AnyElement>) {
+        self.inner.extend(children)
+    }
+}
+impl Sizable for OneAsrButton {
+    fn with_size(mut self, size: impl Into<Size>) -> Self {
+        self.inner = self.inner.with_size(size);
+        self
+    }
+}
+impl Disableable for OneAsrButton {
+    fn disabled(mut self, value: bool) -> Self {
+        self.disabled = value;
+        self.inner = self.inner.disabled(value);
+        self
+    }
+}
+impl Selectable for OneAsrButton {
+    fn selected(mut self, value: bool) -> Self {
+        self.inner = self.inner.selected(value);
+        self
+    }
+    fn is_selected(&self) -> bool {
+        self.inner.is_selected()
+    }
+    fn open(mut self, value: bool) -> Self {
+        self.inner = self.inner.open(value);
+        self
+    }
+    fn is_open(&self) -> bool {
+        self.inner.is_open()
+    }
+}
+
+macro_rules! delegate {
+    ($name:ident($($arg:ident: $ty:ty)?)) => {
+        pub(crate) fn $name(mut self, $($arg: $ty)?) -> Self {
+            self.inner = self.inner.$name($($arg)?);
+            self
+        }
+    };
+}
+
+impl OneAsrButton {
+    delegate!(label(value: impl Into<SharedString>));
+    delegate!(tooltip(value: impl Into<SharedString>));
+    delegate!(accessibility_label(value: impl Into<SharedString>));
+    delegate!(on_click(handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static));
+    delegate!(compact());
+    delegate!(rounded(value: impl Into<ButtonRounded>));
+    delegate!(aria_expanded(value: bool));
+    delegate!(toggled(value: bool));
+    pub(crate) fn icon(mut self, value: impl Into<Icon>) -> Self {
+        self.inner = self.inner.icon(value.into());
+        self
+    }
+    pub(crate) fn custom(mut self, value: ButtonCustomVariant) -> Self {
+        self.custom = true;
+        self.inner = self.inner.custom(value);
+        self
+    }
+    pub(crate) fn secondary(mut self) -> Self {
+        self.role = BtnRole::Secondary;
+        self
+    }
+    pub(crate) fn ghost(mut self) -> Self {
+        self.role = BtnRole::Ghost;
+        self
+    }
+    pub(crate) fn danger(mut self) -> Self {
+        self.role = BtnRole::Danger;
+        self
+    }
+}
+
+// 与原生 Button 保持一致的可选构建方法，部分目前只由交互测试使用。
+#[allow(dead_code)]
+impl OneAsrButton {
+    delegate!(dropdown_caret(value: bool));
+    delegate!(tab_stop(value: bool));
+    pub(crate) fn loading(mut self, value: bool) -> Self {
+        self.loading = value;
+        self.inner = self.inner.loading(value);
+        self
+    }
+    pub(crate) fn on_hover(
+        mut self,
+        handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_hover = Some(Box::new(handler));
+        self
+    }
+    pub(crate) fn outline(mut self) -> Self {
+        self.outline = true;
+        self
+    }
+    pub(crate) fn primary(mut self) -> Self {
+        self.role = BtnRole::Primary;
+        self
+    }
+}
+
+impl RenderOnce for OneAsrButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let blocked = self.disabled || self.loading;
+        let state = window
+            .use_keyed_state(self.id.clone(), cx, |_, _| Rc::new(Interaction::default()))
+            .read(cx)
+            .clone();
+        let (hover, press) = state.sample(self.id.clone(), blocked, window, cx);
+        #[cfg(test)]
+        if let Some(probe) = &self.probe {
+            probe.set((hover, press));
+        }
+        let selected = self.is_selected() || self.is_open();
+        let mut b = self.inner;
+        if self.custom {
+            b = b.when(self.outline, |b| b.outline());
+        } else {
+            let caller_bg = b.style().background.is_some();
+            let Paint { bg, border, fg } = self.role.resolve_paint(
+                b.style(),
+                self.disabled,
+                selected,
+                self.outline,
+                hover,
+                press,
+                cx,
+            );
+            let outlined = self.outline || self.role == BtnRole::Secondary;
+            b = b
+                .custom(
+                    ButtonCustomVariant::new(cx)
+                        // Custom 的悬停与按下边框均取 color；底色由实例和两个状态分别指定。
+                        .color(if outlined { border } else { bg })
+                        .foreground(fg)
+                        .hover_foreground(fg)
+                        .hover(bg)
+                        .active(bg)
+                        .shadow(false),
+                )
+                .when(!caller_bg, |b| b.bg(bg))
+                .border_color(border)
+                .text_color(fg)
+                .when(outlined, |b| b.border_1());
+        }
+        if blocked {
+            return b.into_any_element();
+        }
+        if !cx.reduce_motion() && press > 0.001 {
+            b = b.relative().top(px(press));
+        }
+        let down = state.clone();
+        let up = state.clone();
+        let outside = state.clone();
+        let mut listener = Interactivity::default();
+        listener.on_hover(move |value, w, cx| {
+            state.hovered.set(*value);
+            if let Some(handler) = &self.on_hover {
+                handler(value, w, cx)
+            }
+            w.refresh();
+        });
+        let inner = b
+            .on_mouse_down(MouseButton::Left, move |_, w, _| {
+                down.pressed.set(true);
+                w.refresh();
+            })
+            .on_mouse_up(MouseButton::Left, move |_, w, _| {
+                if up.pressed.replace(false) {
+                    w.refresh();
+                }
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, w, _| {
+                if outside.pressed.replace(false) {
+                    w.refresh();
+                }
+            })
+            .into_any_element();
+        HoverSurface {
+            id: ElementId::NamedChild(self.id.into(), "btn-pointer".into()),
+            inner,
+            listener,
+        }
+        .into_any_element()
+    }
+}
+
+/// Kit 的托管提示独占按钮的 on_hover 槽。复用按钮布局和命中范围，
+/// 让动效单独监听悬停；不添加布局节点，也不改变原按钮的辅助功能路径。
+struct HoverSurface {
+    id: ElementId,
+    inner: AnyElement,
+    listener: Interactivity,
+}
+
+impl Element for HoverSurface {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<Hitbox>;
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.inner.request_layout(w, cx), ())
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Option<Hitbox> {
+        let hit = w.with_global_id(self.id.clone(), |id, w| {
+            self.listener.prepaint(
+                Some(id),
+                None,
+                bounds,
+                bounds.size,
+                w,
+                cx,
+                |_, _, hit, _, _| hit,
+            )
+        });
+        self.inner.prepaint(w, cx);
+        hit
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        hit: &mut Option<Hitbox>,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        w.with_global_id(self.id.clone(), |id, w| {
+            self.listener
+                .paint(Some(id), None, bounds, hit.as_ref(), w, cx, |_, _, _| {})
+        });
+        self.inner.paint(w, cx);
+    }
 }
 
 /// 停止按钮的方块图标（队列行 / 详情 / 匹配页共用同一份，不各抄一遍）。
 pub(crate) const STOP_GLYPH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::design::theme;
+    use gpui_kit::base::test_support::find;
+    use gpui_kit::component::{IconName, menu::DropdownMenu, popover::Popover};
+    use gpui_kit::{Context, Render, Role, TestAppContext, VisualTestContext, div, point, rgb};
+    use std::time::Duration;
+
+    #[test]
+    fn lerp_color_interpolates_linearly_in_rgb() {
+        let a: Hsla = rgb(0x808080).into();
+        let b: Hsla = rgb(0x1060d0).into();
+        assert_eq!(lerp_color(a, b, 0.), a);
+        assert_eq!(lerp_color(a, b, 1.), b);
+        let mid = Rgba::from(lerp_color(a, b, 0.5));
+        let expected = rgb(0x4870a8);
+        for (x, y) in [
+            (mid.r, expected.r),
+            (mid.g, expected.g),
+            (mid.b, expected.b),
+        ] {
+            assert!((x - y).abs() < 0.00001, "{mid:?}");
+        }
+        assert_eq!(lerp_color(a.opacity(0.), b, 0.5).a, 0.5);
+    }
+
+    #[gpui_kit::test]
+    fn all_button_roles_have_distinct_interaction_states_in_light_and_dark_themes(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            for theme in theme::ALL {
+                theme::apply_by_id(theme.id, cx);
+                let p = ink(cx);
+                for role in [
+                    BtnRole::Primary,
+                    BtnRole::Danger,
+                    BtnRole::Secondary,
+                    BtnRole::Ghost,
+                    BtnRole::DangerGhost,
+                ] {
+                    let [normal, hover, active] = role.states(cx);
+                    assert_ne!(normal.bg, hover.bg, "{}", theme.id);
+                    assert_ne!(hover.bg, active.bg, "{}", theme.id);
+                    match role {
+                        BtnRole::Secondary => {
+                            assert!(normal.border.a > 0.);
+                            assert_eq!(normal.border, p.border);
+                        }
+                        BtnRole::Ghost => {
+                            assert_eq!(normal.bg.a, 0.);
+                            assert_eq!(hover.bg, p.hover);
+                            assert_eq!(active.bg, p.accent_soft);
+                        }
+                        BtnRole::DangerGhost => {
+                            assert_eq!(normal.bg.a, 0.);
+                            assert_eq!(hover.bg, p.danger_soft);
+                            assert_eq!(hover.fg, p.danger);
+                        }
+                        _ => assert!(active.bg.l < hover.bg.l),
+                    }
+                }
+            }
+        });
+    }
+
+    #[derive(Default)]
+    struct Harness {
+        sample: Rc<Cell<(f32, f32)>>,
+        clicks: Rc<Cell<usize>>,
+        hovered: Rc<Cell<bool>>,
+        disabled: bool,
+        loading: bool,
+    }
+    impl Render for Harness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            let hovered = self.hovered.clone();
+            let mut b = secondary("probe")
+                .label("Run")
+                .accessibility_label("Start")
+                .on_hover(move |v, _, _| hovered.set(*v))
+                .disabled(self.disabled)
+                .loading(self.loading)
+                .on_click(move |_, _, _| clicks.set(clicks.get() + 1));
+            b.probe = Some(self.sample.clone());
+            div().size_full().p(px(20.)).child(b)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn tactile_motion_lifecycle(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(theme::init);
+        let fast = cx.update(|cx| {
+            cx.set_reduce_motion(false);
+            cx.theme().motion_tokens().duration_fast
+        });
+        let sample = Rc::new(Cell::new((0., 0.)));
+        let hovered = Rc::new(Cell::new(false));
+        let (view, cx) = cx.add_window_view(|_, _| Harness {
+            hovered: hovered.clone(),
+            sample: sample.clone(),
+            ..Default::default()
+        });
+        let pos = point(px(30.), px(30.));
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|w, cx| {
+                // 先执行上一次绘制排队的回调，只计本帧新提交的请求。
+                w.simulate_next_frame(cx);
+                w.refresh();
+                w.draw(cx).clear(cx);
+                w.simulate_next_frame(cx)
+            })
+        };
+        assert_eq!(draw(cx), 0);
+        cx.simulate_mouse_move(pos, None, Default::default());
+        assert!(draw(cx) > 0);
+        assert!(hovered.get());
+        cx.executor().advance_clock(fast / 2);
+        draw(cx);
+        assert!(
+            sample.get().0 > 0. && sample.get().0 < 1.,
+            "{:?}",
+            sample.get()
+        );
+        cx.executor().advance_clock(fast);
+        assert_eq!(draw(cx), 0);
+        assert_eq!(sample.get(), (1., 0.));
+        cx.simulate_mouse_down(pos, MouseButton::Left, Default::default());
+        draw(cx);
+        cx.executor().advance_clock(fast / 2);
+        draw(cx);
+        assert!(sample.get().1 > 0.);
+        let out = point(px(200.), px(200.));
+        cx.simulate_mouse_move(out, Some(MouseButton::Left), Default::default());
+        cx.simulate_mouse_up(out, MouseButton::Left, Default::default());
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_secs(2));
+        assert_eq!(draw(cx), 0);
+        assert_eq!(sample.get(), (0., 0.));
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        cx.simulate_mouse_move(pos, None, Default::default());
+        cx.simulate_mouse_down(pos, MouseButton::Left, Default::default());
+        assert_eq!(draw(cx), 0);
+        assert_eq!(sample.get(), (1., 1.));
+        cx.update(|_, cx| {
+            cx.set_reduce_motion(false);
+            view.update(cx, |v, cx| {
+                v.disabled = true;
+                cx.notify()
+            })
+        });
+        assert_eq!(draw(cx), 0);
+        assert_eq!(sample.get(), (0., 0.));
+    }
+
+    #[gpui_kit::test]
+    fn loading_clears_held_press_and_blocks_click(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let sample = Rc::new(Cell::new((0., 0.)));
+        let clicks = Rc::new(Cell::new(0));
+        let (view, cx) = cx.add_window_view(|_, _| Harness {
+            sample: sample.clone(),
+            clicks: clicks.clone(),
+            ..Default::default()
+        });
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        let pos = point(px(30.), px(30.));
+        cx.simulate_mouse_move(pos, None, Default::default());
+        cx.simulate_mouse_down(pos, MouseButton::Left, Default::default());
+        cx.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx)
+        });
+        assert_eq!(sample.get(), (1., 1.));
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.loading = true;
+                cx.notify()
+            });
+            w.refresh();
+            w.draw(cx).clear(cx);
+        });
+        assert_eq!(sample.get(), (0., 0.));
+        cx.simulate_mouse_up(pos, MouseButton::Left, Default::default());
+        cx.simulate_click(pos, Default::default());
+        assert_eq!(clicks.get(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn native_button_semantics_and_click(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let clicks = Rc::new(Cell::new(0));
+        let (view, cx) = cx.add_window_view(|_, _| Harness {
+            clicks: clicks.clone(),
+            ..Default::default()
+        });
+        for disabled in [false, true] {
+            let b = cx.update(|w, cx| {
+                view.update(cx, |v, cx| {
+                    v.disabled = disabled;
+                    cx.notify()
+                });
+                w.draw(cx).clear(cx);
+                find(w, &[], &"probe".into()).unwrap()
+            });
+            assert_eq!(b.role(), Some(Role::Button));
+            assert_eq!(b.label(), Some("Start"));
+            assert_eq!(b.disabled().unwrap_or(false), disabled);
+            cx.simulate_click(b.bounds().center(), Default::default());
+            assert_eq!(clicks.get(), 1);
+        }
+    }
+
+    struct Trigger(bool, Rc<Cell<bool>>);
+    impl Render for Trigger {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let opened = self.1.clone();
+            let trigger = icon("trigger", IconName::Ellipsis, "More");
+            if self.0 {
+                trigger
+                    .dropdown_menu(move |menu, _, _| {
+                        opened.set(true);
+                        menu
+                    })
+                    .into_any_element()
+            } else {
+                Popover::new("popup")
+                    .trigger(trigger)
+                    .content(|_, _, _| div())
+                    .on_open_change(move |v, _, _| opened.set(*v))
+                    .into_any_element()
+            }
+        }
+    }
+    #[gpui_kit::test]
+    fn native_popover_and_dropdown_triggers(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        for dropdown in [false, true] {
+            let opened = Rc::new(Cell::new(false));
+            let (_, cx) = cx.add_window_view(|_, _| Trigger(dropdown, opened.clone()));
+            let b = cx.update(|w, cx| {
+                w.draw(cx).clear(cx);
+                find(w, &[], &"trigger".into()).unwrap()
+            });
+            assert_eq!(b.label(), Some("More"));
+            assert_eq!(b.description(), Some("More"));
+            assert_eq!(b.bounds().size.width, b.bounds().size.height);
+            cx.simulate_click(b.bounds().center(), Default::default());
+            cx.run_until_parked();
+            assert!(opened.get(), "dropdown={dropdown}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn caller_color_overrides_are_preserved_in_resolved_paint(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(theme::init);
+        let custom_fg: Hsla = rgb(0x336699).into();
+        let custom_border: Hsla = rgb(0x4488aa).into();
+        let mut style = StyleRefinement::default();
+        style.text.color = Some(custom_fg);
+        style.border_color = Some(custom_border);
+        cx.update(|cx| {
+            let rest = BtnRole::Ghost.resolve_paint(&style, false, false, false, 0., 0., cx);
+            assert_eq!(rest.fg, custom_fg);
+            assert_eq!(rest.border, custom_border);
+            let hovered = BtnRole::Ghost.resolve_paint(&style, false, false, false, 1., 0., cx);
+            assert_eq!(hovered.fg, ink(cx).fg);
+            assert_eq!(hovered.border, custom_border);
+        });
+    }
+}

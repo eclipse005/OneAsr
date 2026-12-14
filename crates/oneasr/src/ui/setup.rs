@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::motion::spring;
 
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
+use gpui_kit::component::button::{ButtonCustomVariant, ButtonRounded};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -691,7 +691,7 @@ fn language_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
     } else {
         t(L::SETUP_LANG_PICK_OTHER).to_owned()
     };
-    let trigger = Button::new("setup-lang")
+    let trigger = btn::secondary("setup-lang")
         .custom(
             ButtonCustomVariant::new(cx)
                 // 状态色只住这一层：variant 的常态边框取 color()、常态字色取
@@ -1716,15 +1716,16 @@ fn download_row(
     let action: AnyElement = if !required {
         div().into_any_element()
     } else if pct.is_some() {
-        btn::ghost(ElementId::Name(format!("setup-cancel-{key}").into()))
-            .small()
-            .icon(IconName::X)
-            .accessibility_label(t(L::SETUP_CANCEL))
-            .tooltip(t(L::SETUP_CANCEL))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.setup_cancel_download_by_key(&key, cx)
-            }))
-            .into_any_element()
+        btn::danger_icon(
+            ElementId::Name(format!("setup-cancel-{key}").into()),
+            IconName::X,
+            t(L::SETUP_CANCEL),
+        )
+        .small()
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.setup_cancel_download_by_key(&key, cx)
+        }))
+        .into_any_element()
     } else if ready {
         div().into_any_element()
     } else {
@@ -1742,24 +1743,26 @@ fn download_row(
             .items_center()
             .gap(px(space::S1))
             .child(
-                btn::ghost(ElementId::Name(format!("setup-dir-{key}").into()))
-                    .small()
-                    .icon(IconName::FolderOpen)
-                    .accessibility_label(t(L::SETUP_PICK_DIR_TIP))
-                    .tooltip(t(L::SETUP_PICK_DIR_TIP))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.pick_dir(DirTarget::Model(id), cx)
-                    })),
+                btn::icon(
+                    ElementId::Name(format!("setup-dir-{key}").into()),
+                    IconName::FolderOpen,
+                    t(L::SETUP_PICK_DIR_TIP),
+                )
+                .small()
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.pick_dir(DirTarget::Model(id), cx)
+                })),
             )
             .child(
-                btn::ghost(ElementId::Name(format!("setup-dl-{key}").into()))
-                    .small()
-                    .icon(IconName::Download)
-                    .accessibility_label(dl_tip)
-                    .tooltip(dl_tip)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.download_model_id(id, cx)
-                    })),
+                btn::icon(
+                    ElementId::Name(format!("setup-dl-{key}").into()),
+                    IconName::Download,
+                    dl_tip,
+                )
+                .small()
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.download_model_id(id, cx)),
+                ),
             )
             .into_any_element()
     };

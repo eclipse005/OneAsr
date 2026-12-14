@@ -1,8 +1,8 @@
+use gpui_kit::component::Selectable as _;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
-use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Editor, GutterStyle, Redo, Undo};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Sizable};
@@ -74,7 +74,7 @@ pub fn match_actions(
     let can_start = first_ready_pending.is_some() && blocked.is_none();
 
     let armed = app.clear_armed_for(TaskPageKind::Script);
-    let mut clear = btn::ghost("match-clear")
+    let mut clear = btn::danger_ghost("match-clear")
         .icon(IconName::Trash)
         .accessibility_label(if armed {
             t(L::QUEUE_CLEAR_CONFIRM)
@@ -442,31 +442,34 @@ fn match_row(
     let run_button: AnyElement =
         if matches!(task.status, TaskStatus::Processing | TaskStatus::Queued) {
             let label = t(L::TASK_STOP_ALIGN);
-            btn::ghost(ElementId::Name(format!("match-stop-{run_id}").into()))
-                .small()
-                .h(px(28.0))
-                .w(px(28.0))
-                .icon(Icon::default().data(btn::STOP_GLYPH))
-                .accessibility_label(label)
-                .tooltip(label)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.stop_task(&run_id, cx);
-                }))
-                .into_any_element()
+            btn::icon(
+                ElementId::Name(format!("match-stop-{run_id}").into()),
+                Icon::default().data(btn::STOP_GLYPH),
+                label,
+            )
+            .small()
+            .h(px(28.0))
+            .w(px(28.0))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.stop_task(&run_id, cx);
+            }))
+            .into_any_element()
         } else {
             let blocked = app.start_blocker_for(task);
             let verb = t(L::TASK_START_ALIGN);
-            let mut button = btn::ghost(ElementId::Name(format!("match-run-{run_id}").into()))
-                .small()
-                .h(px(28.0))
-                .w(px(28.0))
-                .icon(IconName::Play)
-                .accessibility_label(verb)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.start_task(&run_id, cx);
-                }));
+            let mut button = btn::icon(
+                ElementId::Name(format!("match-run-{run_id}").into()),
+                IconName::Play,
+                verb,
+            )
+            .small()
+            .h(px(28.0))
+            .w(px(28.0))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.start_task(&run_id, cx);
+            }));
             button = match &blocked {
                 Some(reason) => button
                     .disabled(true)
@@ -500,37 +503,40 @@ fn match_row(
         this.remove_task(&remove_task_id, cx)
     }));
 
-    let attach = btn::ghost(ElementId::Name(format!("match-attach-{id}").into()))
-        .small()
-        .size(px(28.))
-        .icon(IconName::FileText)
-        .when(!has_script, |b| b.text_color(ink.warn))
-        .accessibility_label(label)
-        .tooltip(if script_locked {
-            t(L::WHY_LOCKED)
-        } else {
-            label
-        })
-        .disabled(script_locked)
-        .on_click({
-            let f = replace.clone();
-            move |e, w, c| f(e, w, c)
-        });
-    let delete = btn::ghost(ElementId::Name(format!("match-delete-{id}").into()))
-        .small()
-        .size(px(28.))
-        .icon(IconName::Trash)
-        .accessibility_label(t(L::TASK_REMOVE))
-        .tooltip(if row_locked {
-            t(L::WHY_LOCKED)
-        } else {
-            t(L::TASK_REMOVE)
-        })
-        .disabled(row_locked)
-        .on_click({
-            let f = remove_task.clone();
-            move |e, w, c| f(e, w, c)
-        });
+    let attach = btn::icon(
+        ElementId::Name(format!("match-attach-{id}").into()),
+        Icon::new(IconName::FileText).when(!has_script, |b| b.text_color(ink.warn)),
+        label,
+    )
+    .small()
+    .size(px(28.))
+    .tooltip(if script_locked {
+        t(L::WHY_LOCKED)
+    } else {
+        label
+    })
+    .disabled(script_locked)
+    .on_click({
+        let f = replace.clone();
+        move |e, w, c| f(e, w, c)
+    });
+    let delete = btn::danger_icon(
+        ElementId::Name(format!("match-delete-{id}").into()),
+        IconName::Trash,
+        t(L::TASK_REMOVE),
+    )
+    .small()
+    .size(px(28.))
+    .tooltip(if row_locked {
+        t(L::WHY_LOCKED)
+    } else {
+        t(L::TASK_REMOVE)
+    })
+    .disabled(row_locked)
+    .on_click({
+        let f = remove_task.clone();
+        move |e, w, c| f(e, w, c)
+    });
     let click_id = id.clone();
     let right_click_id = id.clone();
     let mut row = div()
@@ -871,10 +877,8 @@ fn document_actions(
     let locked = task.status.locks_transcript_actions();
     let can_save = !locked && st.dirty() && st.can_save_in_place();
     let id = task.id.clone();
-    let smart = btn::ghost("tr-smart")
+    let smart = btn::icon("tr-smart", IconName::Scissors, t(L::TR_SPLIT))
         .small()
-        .icon(IconName::Scissors)
-        .accessibility_label(t(L::TR_SPLIT))
         .tooltip(if locked {
             t(L::WHY_LOCKED).to_string()
         } else {
@@ -916,10 +920,8 @@ fn document_actions(
         ),
     ] {
         history = history.child(
-            btn::ghost(id)
+            btn::icon(id, icon, t(tip))
                 .small()
-                .icon(icon)
-                .accessibility_label(t(tip))
                 .tooltip(t(if locked { L::WHY_LOCKED } else { tip }))
                 .disabled(locked || !enabled)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -936,24 +938,17 @@ fn document_actions(
     }
     let mut actions = cluster()
         .child(
-            btn::ghost("tr-find")
+            btn::icon("tr-find", IconName::Search, t(L::TR_FIND_TIP))
                 .small()
-                .icon(IconName::Search)
-                .when(ed.search_open, |b| {
-                    b.bg(ink(cx).accent_soft).text_color(ink(cx).accent_fg)
-                })
-                .accessibility_label(t(L::TR_FIND_TIP))
-                .tooltip(t(L::TR_FIND_TIP))
+                .selected(ed.search_open)
                 .on_click(cx.listener(|this, _, w, cx| this.open_transcript_search(false, w, cx))),
         )
         .child(smart);
     if wide {
         actions = actions
             .child(
-                btn::ghost("tr-polish")
+                btn::icon("tr-polish", IconName::WandSparkles, t(L::TR_POLISH))
                     .small()
-                    .icon(IconName::WandSparkles)
-                    .accessibility_label(t(L::TR_POLISH))
                     .tooltip(t(if locked {
                         L::WHY_LOCKED
                     } else {
@@ -963,10 +958,8 @@ fn document_actions(
                     .on_click(move |e, w, c| polish(e, w, c)),
             )
             .child(
-                btn::ghost("tr-reread")
+                btn::icon("tr-reread", IconName::RefreshCw, t(L::TR_RELOAD))
                     .small()
-                    .icon(IconName::RefreshCw)
-                    .accessibility_label(t(L::TR_RELOAD))
                     .tooltip(t(if locked {
                         L::WHY_LOCKED
                     } else {
@@ -977,11 +970,8 @@ fn document_actions(
             );
     } else {
         actions = actions.child(
-            btn::ghost("tr-more")
+            btn::icon("tr-more", IconName::Ellipsis, t(L::TASK_MORE))
                 .small()
-                .icon(IconName::Ellipsis)
-                .accessibility_label(t(L::TASK_MORE))
-                .tooltip(t(L::TASK_MORE))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                     let polish = polish.clone();
                     let reload = reload.clone();

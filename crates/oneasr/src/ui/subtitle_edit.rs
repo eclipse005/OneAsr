@@ -234,12 +234,9 @@ pub fn actions(app: &OneAsrApp, width: layout::Width, cx: &mut Context<OneAsrApp
         .child(save_button)
         .child(export_button)
         .child(
-            btn::ghost("se-more")
+            btn::icon("se-more", IconName::Ellipsis, more_label)
                 .small()
                 .h(px(size::CONTROL_ROW))
-                .icon(IconName::Ellipsis)
-                .accessibility_label(more_label)
-                .tooltip(more_label)
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                     let mut menu = menu;
                     for (label, icon, disabled, handler) in &more_items {
