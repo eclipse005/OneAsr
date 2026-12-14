@@ -1538,6 +1538,63 @@ fn history_run(dir: &std::path::Path, id: &str) -> crate::history::HistoryEntry 
 }
 
 #[gpui_kit::test]
+fn history_inspector_switch_stays_steady(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let ids = ["first", "second"];
+    cx.update(|cx| {
+        app.read(cx).history_view().clone().update(cx, |view, cx| {
+            for id in ids {
+                view.push_entry(history_run(&dir, id), cx);
+            }
+        });
+        app.update(cx, |a, cx| {
+            a.setup = None;
+            a.screen = crate::ui::Screen::History;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click(format!("hist-row-{}", ids[0]), cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.update_window(handle, |_, w, cx| {
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        super::queue::assert_inspector_steady(w, "history-detail", |w| {
+            w.click(format!("hist-row-{}", ids[1]), cx);
+            w.render_frame(cx);
+            assert_eq!(
+                app.read(cx)
+                    .history_view()
+                    .read(cx)
+                    .state()
+                    .selected_entries()[0]
+                    .id,
+                ids[1]
+            );
+        });
+        w.simulate_next_frame(cx);
+    })
+    .unwrap();
+    // 整窗还包含行选中反馈，等它结束并清掉此前排队的回调。
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.update_window(handle, |_, w, cx| {
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert_eq!(w.simulate_next_frame(cx), 0);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn history_inspector_follows_selection_and_opens_exact_run(cx: &mut TestAppContext) {
     use crate::ui::Screen;
     use gpui_kit::test::TestWindowExt as _;

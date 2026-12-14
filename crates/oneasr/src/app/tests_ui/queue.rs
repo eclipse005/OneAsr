@@ -191,6 +191,98 @@ fn queue_rows_can_be_removed_and_undone(cx: &mut TestAppContext) {
     assert_eq!(restored, 1, "撤销应恢复被删的那一行");
 }
 
+// 同构记录切换的首帧就要保持底色、边框和内部控件的几何与透明度。
+pub(super) fn assert_inspector_steady(
+    w: &mut gpui_kit::Window,
+    id: &'static str,
+    switch: impl FnOnce(&mut gpui_kit::Window),
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    let bounds = w.find(id).bounds();
+    let panel = bounds.scale(w.scale_factor());
+    let paint = |w: &gpui_kit::Window| {
+        w.painted_quads()
+            .into_iter()
+            .filter(|q| {
+                q.bounds.left() >= panel.left()
+                    && q.bounds.top() >= panel.top()
+                    && q.bounds.right() <= panel.right()
+                    && q.bounds.bottom() <= panel.bottom()
+            })
+            .map(|q| (q.bounds, q.background.as_solid(), q.border_color))
+            .collect::<Vec<_>>()
+    };
+    let settled = paint(w);
+    assert!(settled.len() > 1);
+    switch(w);
+    assert_eq!(w.find(id).bounds(), bounds);
+    assert_eq!(paint(w), settled);
+}
+
+#[gpui_kit::test]
+fn queue_inspector_switch_stays_steady(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    clear_rows(cx, &app);
+    let files = ["t1.wav", "t2.wav"].map(|name| {
+        let file = dir.join(name);
+        std::fs::write(&file, b"stub").unwrap();
+        file
+    });
+    let ids = cx.update(|cx| {
+        app.update(cx, |a, cx| {
+            a.setup = None;
+            a.screen = crate::ui::Screen::Queue;
+            a.add_paths(files.to_vec(), cx);
+            a.tasks().iter().map(|t| t.id.clone()).collect::<Vec<_>>()
+        })
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click(format!("row-{}", ids[0]), cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.update_window(handle, |_, w, cx| {
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert_inspector_steady(w, "queue-detail", |w| {
+            w.click(format!("row-{}", ids[1]), cx);
+            w.render_frame(cx);
+            assert_eq!(app.read(cx).selected_id(), Some(ids[1].as_str()));
+        });
+        w.simulate_next_frame(cx);
+    })
+    .unwrap();
+    // 整窗还包含行选中反馈，等它结束并清掉此前排队的回调。
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.update_window(handle, |_, w, cx| {
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert_eq!(w.simulate_next_frame(cx), 0);
+        let bounds = w.find("queue-detail").bounds();
+        let surface = |w: &gpui_kit::Window| {
+            let panel = w
+                .painted_quads()
+                .into_iter()
+                .find(|q| q.bounds == bounds.scale(w.scale_factor()))
+                .unwrap();
+            (panel.background.as_solid(), panel.border_color)
+        };
+        let single = surface(w);
+        w.click(format!("queue-check-{}", ids[0]), cx);
+        w.render_frame(cx);
+        w.find("queue-detail-multi");
+        assert_eq!(surface(w), single);
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn queue_wide_layout_pairs_list_with_selected_task_details(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;

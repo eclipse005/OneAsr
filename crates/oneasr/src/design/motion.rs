@@ -103,6 +103,29 @@ pub fn spring_bounded_px(cx: &App) -> gpui_kit::base::motion::Spring {
     cx.theme().motion_tokens().spring_move.with_damping(1.0)
 }
 
+/// 同一面板只按选择模式入场，逐行浏览时复用已完成的序列。
+pub fn detail_mode_key(panel_id: &str, count: usize) -> gpui_kit::ElementId {
+    let mode = match count {
+        0 => "empty",
+        1 => "single",
+        _ => "multi",
+    };
+    gpui_kit::ElementId::Name(format!("{panel_id}-{mode}-enter").into())
+}
+
+pub fn inspector_mode_opacity(progress: f32) -> f32 {
+    0.72 + 0.28 * progress.clamp(0.0, 1.0)
+}
+
+pub fn inspector_opacity(panel_id: &str, count: usize, window: &mut Window, cx: &mut App) -> f32 {
+    inspector_mode_opacity(enter_progress(
+        detail_mode_key(panel_id, count),
+        cx.theme().motion_tokens().duration_fast,
+        window,
+        cx,
+    ))
+}
+
 pub fn enter_progress(
     id: impl Into<TransitionId>,
     duration: Duration,
@@ -254,6 +277,36 @@ pub fn fraction_percent(fraction: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspector_opacity_is_bounded_and_monotone() {
+        assert_eq!(inspector_mode_opacity(-1.), 0.72);
+        let mut previous = inspector_mode_opacity(0.);
+        assert!(previous >= 0.7);
+        for step in 1..=100 {
+            let value = inspector_mode_opacity(step as f32 / 100.);
+            assert!(value >= previous);
+            previous = value;
+        }
+        assert_eq!(previous, 1.);
+        assert_eq!(inspector_mode_opacity(2.), 1.);
+    }
+
+    #[gpui_kit::test]
+    fn inspector_modes_replay_only_after_leaving(cx: &mut gpui_kit::TestAppContext) {
+        let probe = motion_probe(cx, |count, window, cx| {
+            inspector_opacity("detail", count.into(), window, cx)
+        });
+        assert_eq!(probe(cx, 1, 0).0, 0.72);
+        assert_eq!(probe(cx, 1, 120).0, 1.);
+        assert_eq!(probe(cx, 1, 0), (1., 0));
+        assert_eq!(probe(cx, 2, 0).0, 0.72);
+        assert!((0.72..1.).contains(&probe(cx, 3, 60).0));
+        assert_eq!(probe(cx, 3, 60).0, 1.);
+        assert_eq!(probe(cx, 1, 0).0, 0.72);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        assert_eq!(probe(cx, 2, 0).0, 1.);
+    }
 
     #[gpui_kit::test]
     fn spring_tolerances_follow_target_units(cx: &mut gpui_kit::TestAppContext) {

@@ -772,21 +772,6 @@ fn detail(
     let selected = view.state().selected_entries();
     let n = selected.len();
     let lang = oneasr_core::i18n::ui_lang();
-    let p = match selected.as_slice() {
-        [] => 1.,
-        [entry] => motion::enter_progress(
-            ElementId::Name(format!("{id}-in-{}", entry.id).into()),
-            cx.theme().motion_tokens().duration_normal,
-            window,
-            cx,
-        ),
-        _ => motion::enter_progress(
-            "history-detail-multi-enter",
-            cx.theme().motion_tokens().duration_normal,
-            window,
-            cx,
-        ),
-    };
     let body = div()
         .w_full()
         .min_w_0()
@@ -803,13 +788,7 @@ fn detail(
         .gap(px(space::S3))
         .text_color(ink.fg)
         .text_size(px(fs::BODY))
-        .relative()
-        .opacity(p)
-        .top(motion::slide_offset(
-            p,
-            cx.theme().motion_tokens().distance_short,
-            window,
-        ));
+        .opacity(motion::inspector_opacity(id, n, window, cx));
     let title = div()
         .text_size(px(fs::CARD_TITLE))
         .font_weight(FontWeight(600.))

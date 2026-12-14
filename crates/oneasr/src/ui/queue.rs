@@ -453,12 +453,6 @@ fn detail_panel(
         ))
 }
 
-/// 详情入场动画的身份：跟任务稳定 ID 走，不跟队列位置走——删掉前面的任务
-/// 只改变序号显示，不该让同一任务的动画被当成新元素重播。
-fn detail_enter_id(panel_id: &str, task_id: &str) -> ElementId {
-    ElementId::Name(format!("{panel_id}-in-{task_id}").into())
-}
-
 fn detail_body(
     app: &OneAsrApp,
     ink: &Ink,
@@ -476,7 +470,6 @@ fn detail_body(
         .min_h_0()
         .flex()
         .flex_col()
-        .gap(px(if dismissible { space::S3 } else { space::S4 }))
         .p(px(if dismissible { space::S4 } else { space::S5 }))
         .bg(ink.raised)
         // 宽屏详情是工作区右栏：不画四周框，只以左边一条 1px 细线贴着列表；
@@ -485,19 +478,25 @@ fn detail_body(
         .border_color(ink.border)
         .overflow_y_scroll();
 
-    if app.selected_count_for(TaskPageKind::Auto) >= 2 {
-        return multi_detail_body(app, panel, ink, window, cx);
+    let count = app.selected_count_for(TaskPageKind::Auto);
+    let content = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .gap(px(if dismissible { space::S3 } else { space::S4 }))
+        .opacity(motion::inspector_opacity(id, count, window, cx));
+    if count >= 2 {
+        return panel
+            .child(multi_detail_body(app, content, ink, cx))
+            .into_any_element();
     }
-
     let Some(task) = app.selected_task() else {
-        return empty_detail_body(app, panel, ink);
+        return panel
+            .child(empty_detail_body(app, content, ink))
+            .into_any_element();
     };
-    let p = motion::enter_progress(
-        detail_enter_id(id, &task.id),
-        cx.theme().motion_tokens().duration_normal,
-        window,
-        cx,
-    );
 
     let status = status_text(task, app);
     // 队列位置按当前显示顺序现算，不存永久编号：删掉前面的任务后，这一行会前移，
@@ -549,7 +548,7 @@ fn detail_body(
         .map(|name| name.to_string_lossy().into_owned());
     let position = i18n::queue_position(task_ix + 1, auto_indices.len());
 
-    let mut panel = panel
+    let mut content = content
         .child(
             div()
                 .flex()
@@ -608,17 +607,17 @@ fn detail_body(
         ));
 
     if let Some(message) = failure_message(task) {
-        panel = panel.child(error_detail(task, message, &start, ink, cx));
+        content = content.child(error_detail(task, message, &start, ink, cx));
     }
 
-    panel = panel.child(crate::ui::kv_text(t(L::QUEUE_OUTPUT), formats, ink));
+    content = content.child(crate::ui::kv_text(t(L::QUEUE_OUTPUT), formats, ink));
 
     if let Some(file) = output_file {
-        panel = panel.child(crate::ui::kv_text(t(L::QUEUE_OUTPUT_FILE), file, ink));
+        content = content.child(crate::ui::kv_text(t(L::QUEUE_OUTPUT_FILE), file, ink));
     }
 
     if total_ms > 0 {
-        panel = panel.child(crate::ui::kv_section(
+        content = content.child(crate::ui::kv_section(
             t(L::QUEUE_TIME),
             div()
                 .flex()
@@ -647,7 +646,7 @@ fn detail_body(
             .unwrap_or_else(|| t(L::TASK_RUNNING).to_owned());
         let fraction = app.progress_fraction();
         let progress_label = label.clone();
-        panel = panel.child(crate::ui::kv_section(
+        content = content.child(crate::ui::kv_section(
             t(L::QUEUE_PROGRESS),
             div()
                 .flex()
@@ -687,32 +686,23 @@ fn detail_body(
             Some(value) => bar.value(crate::design::motion::fraction_percent(value)),
             None => bar.loading(true),
         };
-        panel = panel.child(bar);
+        content = content.child(bar);
     }
 
-    // 任务切换交叉淡入：动画 id 带任务稳定 ID，换任务重播、同一任务重渲染续播（删前面的任务不重播）。
-    panel
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(space::S2))
-                .child(run_button(task, &start, StartButtonPlace::Detail, cx))
-                .children(
-                    row_hotwords(app, task, task.status.locks_row_actions(), cx)
-                        .as_ref()
-                        .map(|hotwords| detail_hotwords(app, task, hotwords, ink)),
-                )
-                .child(row_actions(task, cx)),
-        )
-        .opacity(p)
-        .relative()
-        .top(motion::slide_offset(
-            p,
-            cx.theme().motion_tokens().distance_short,
-            window,
-        ))
-        .into_any_element()
+    let content = content.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(space::S2))
+            .child(run_button(task, &start, StartButtonPlace::Detail, cx))
+            .children(
+                row_hotwords(app, task, task.status.locks_row_actions(), cx)
+                    .as_ref()
+                    .map(|hotwords| detail_hotwords(app, task, hotwords, ink)),
+            )
+            .child(row_actions(task, cx)),
+    );
+    panel.child(content).into_any_element()
 }
 
 /// 当前任务面板底部动作排里的热词组 chip（播放钮之后、文稿之前），
@@ -795,7 +785,6 @@ fn multi_detail_body(
     app: &OneAsrApp,
     panel: impl ParentElement + IntoElement,
     ink: &Ink,
-    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let lang = app.ui_lang();
@@ -837,13 +826,6 @@ fn multi_detail_body(
     let has_active = queued > 0 || running > 0;
     let removable = tasks.iter().any(|t| !t.status.locks_row_actions());
 
-    let p = motion::enter_progress(
-        "queue-detail-multi-enter",
-        cx.theme().motion_tokens().duration_normal,
-        window,
-        cx,
-    );
-
     let mut chips = div().flex().flex_wrap().gap(px(space::S2));
     for (n, label, bg, fg) in [
         (pending, t(L::TASK_PENDING), ink.surface, ink.muted),
@@ -876,7 +858,6 @@ fn multi_detail_body(
                 .flex()
                 .flex_col()
                 .gap(px(space::S4))
-                .opacity(p)
                 .child(
                     div()
                         .flex()
@@ -2584,28 +2565,25 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 #[cfg(test)]
 mod tests {
 
-    use super::{QueuePrimary, detail_enter_id, queue_primary, row_highlight, timing_for_row};
-    use gpui_kit::ElementId;
-
-    #[test]
-    fn detail_enter_id_keys_on_task_identity_not_position() {
-        // 动画身份跟任务走：删掉前面的任务后同一任务的入场动画不该被当成新元素重播。
-        assert_eq!(
-            detail_enter_id("queue-detail", "t838"),
-            ElementId::Name("queue-detail-in-t838".into())
-        );
-        assert_ne!(
-            detail_enter_id("queue-detail", "t838"),
-            detail_enter_id("queue-detail", "t839")
-        );
-        assert_ne!(
-            detail_enter_id("queue-detail", "t838"),
-            detail_enter_id("queue-detail-strip-body", "t838")
-        );
-    }
+    use super::{QueuePrimary, queue_primary, row_highlight, timing_for_row};
     use crate::app::task::TaskStatus;
     use crate::design::motion;
     use std::time::Instant;
+
+    #[test]
+    fn detail_mode_key_only_tracks_panel_and_selection_mode() {
+        use motion::detail_mode_key;
+        let key = |count| detail_mode_key("queue-detail", count);
+        assert_eq!(
+            key(1),
+            gpui_kit::ElementId::Name("queue-detail-single-enter".into())
+        );
+        assert_ne!(key(0), key(1));
+        assert_ne!(key(0), key(2));
+        assert_ne!(key(1), key(2));
+        assert_eq!(key(2), key(5));
+        assert_ne!(key(1), detail_mode_key("queue-detail-strip-body", 1));
+    }
 
     #[test]
     fn motion_event_fade() {
