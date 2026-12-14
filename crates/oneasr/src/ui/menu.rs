@@ -31,7 +31,6 @@ pub struct OneAsrMenuItem {
     separator: bool,
     handler: Option<MenuHandler>,
     submenu: Option<Rc<OneAsrMenu>>,
-    back: bool,
 }
 
 impl OneAsrMenuItem {
@@ -105,9 +104,7 @@ impl OneAsrMenu {
     ) -> Self {
         let mut item = OneAsrMenuItem::new(label);
         item.icon = icon;
-        let mut back = OneAsrMenuItem::new(item.label.clone()).icon(IconName::ChevronLeft);
-        back.back = true;
-        item.submenu = Some(Rc::new(build(Self::default().item(back), w, cx)));
+        item.submenu = Some(Rc::new(build(Self::default(), w, cx)));
         self.item(item)
     }
     fn next(&self, from: Option<usize>, down: bool) -> Option<usize> {
@@ -124,24 +121,291 @@ impl OneAsrMenu {
     }
 }
 
+struct MenuPane {
+    menu: Rc<OneAsrMenu>,
+    selected: Option<usize>,
+    rows: Rc<Cell<Vec<Bounds<Pixels>>>>,
+    panel_bounds: Rc<Cell<Bounds<Pixels>>>,
+    scroll: ScrollHandle,
+    pill: Option<(Pixels, Pixels, Hsla)>,
+    scrollbar_mounted: bool,
+    generation: usize,
+}
+
+impl MenuPane {
+    fn new(menu: Rc<OneAsrMenu>) -> Self {
+        Self {
+            menu,
+            selected: None,
+            rows: Default::default(),
+            panel_bounds: Rc::new(Cell::new(Bounds::default())),
+            scroll: ScrollHandle::new(),
+            pill: None,
+            scrollbar_mounted: false,
+            generation: next_generation(),
+        }
+    }
+
+    fn row_bounds(&self, ix: usize) -> Option<Bounds<Pixels>> {
+        let rows = self.rows.take();
+        let out = rows.get(ix).copied();
+        self.rows.set(rows);
+        out
+    }
+
+    fn highlight(&mut self, active: bool, w: &mut Window, cx: &mut App) -> Option<Div> {
+        if active {
+            let rows = self.rows.take();
+            let target = self.selected.and_then(|ix| {
+                Some((
+                    rows.get(ix)?.top() - rows.first()?.top(),
+                    rows[ix].size.height,
+                    self.menu.items[ix].danger,
+                ))
+            });
+            self.rows.set(rows);
+            self.pill = target.map(|(top, height, danger)| {
+                let id = self.generation;
+                let top = spring((id, "menu-top"), top, motion::spring_snappy_px(), w, cx);
+                let height = spring(
+                    (id, "menu-height"),
+                    height,
+                    motion::spring_snappy_px(),
+                    w,
+                    cx,
+                );
+                let tint = transition(
+                    (id, "menu-tint"),
+                    if danger { 1_f32 } else { 0. },
+                    Transition::new(cx.theme().motion_tokens().duration_fast),
+                    w,
+                    cx,
+                );
+                let palette = ink(cx);
+                (
+                    top,
+                    height,
+                    super::btn::lerp_color(palette.hover, palette.danger_soft, tint),
+                )
+            });
+        }
+        self.pill.map(|(top, h, color)| {
+            div()
+                .absolute()
+                .top(top)
+                .left_0()
+                .right_0()
+                .h(h)
+                .rounded(px(5.))
+                .bg(color)
+        })
+    }
+
+    fn render_panel(
+        &mut self,
+        is_submenu: bool,
+        active: bool,
+        opacity: f32,
+        max_size: Size<Pixels>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        let palette = ink(cx);
+        let width = max_size.width;
+        let height = max_size.height;
+        let limit = (self.menu.max_height.unwrap_or(height).min(height) - px(10.)).max(px(1.));
+        let rows = self.rows.clone();
+        let scroll = self.scroll.clone();
+        let count = self.menu.items.len();
+        let has_icons = self.menu.items.iter().any(|i| i.icon.is_some());
+        let estimated_h: Pixels = self
+            .menu
+            .items
+            .iter()
+            .map(|item| if item.separator { px(9.) } else { px(30.) })
+            .fold(px(0.), |acc, h| acc + h);
+        let scrollable = estimated_h > limit;
+        self.scrollbar_mounted = active && scrollable;
+        let mut list = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .when(scrollable, |d| d.pr(px(10.)))
+            // 用等高裁切层兜住高亮胶囊：弹簧滑向首尾项过冲时不会撑大滚动内容高度，
+            // 也不会让未溢出的短菜单闪出滚动条。
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .overflow_hidden()
+                    .children(self.highlight(active, w, cx)),
+            );
+        for (ix, item) in self.menu.items.iter().enumerate() {
+            if item.separator {
+                list = list.child(
+                    div()
+                        .flex_none()
+                        .h(px(9.))
+                        .flex()
+                        .items_center()
+                        .child(div().h(px(1.)).w_full().bg(palette.border)),
+                );
+                continue;
+            }
+            let mut row = div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(px(30.))
+                .px(px(8.))
+                .gap(px(8.))
+                .text_size(px(13.))
+                .text_color(if item.disabled {
+                    palette.faint
+                } else if item.danger {
+                    palette.danger
+                } else {
+                    palette.fg
+                })
+                .when(has_icons, |r| {
+                    r.child(
+                        div()
+                            .size(px(16.))
+                            .flex_none()
+                            .children(item.icon.clone().map(|i| i.size(px(16.)))),
+                    )
+                })
+                .child(div().flex_1().truncate().child(item.label.clone()));
+            if item.checked || item.submenu.is_some() {
+                row = row.child(
+                    Icon::new(if item.checked {
+                        IconName::Check
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(px(14.)),
+                );
+            }
+            if active {
+                let row_id = if is_submenu {
+                    ("submenu-row", ix)
+                } else {
+                    ("menu-row", ix)
+                };
+                list = list.child(
+                    row.id(row_id)
+                        .test_support()
+                        .role(Role::MenuItem)
+                        .aria_label(item.label.clone())
+                        .when(item.checked, |r| r.aria_toggled(accesskit::Toggled::True))
+                        .when(!item.disabled, |r| {
+                            r.on_mouse_move(move |_, w, cx| {
+                                if is_submenu {
+                                    hover_submenu_item(ix, w, cx);
+                                } else {
+                                    hover_root_item(ix, w, cx);
+                                }
+                            })
+                            .on_click(move |e, w, cx| {
+                                cx.stop_propagation();
+                                if is_submenu {
+                                    activate_submenu(ix, e, w, cx);
+                                } else {
+                                    activate_root(ix, e, w, cx);
+                                }
+                            })
+                        })
+                        .a11y_disabled(item.disabled),
+                );
+            } else {
+                list = list.child(row)
+            }
+        }
+        let panel_bounds = self.panel_bounds.clone();
+        let panel = div()
+            .relative()
+            .min_w(self.menu.min_width.max(px(180.)).min(width))
+            .max_w(width)
+            .p(px(4.))
+            .rounded(px(9.))
+            .bg(palette.surface)
+            .border_1()
+            .border_color(palette.border)
+            .shadow_lg()
+            .opacity(opacity)
+            .child(
+                canvas(move |b, _, _| panel_bounds.set(b), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+            );
+        if active {
+            let scroll_id = if is_submenu {
+                "submenu-scroll"
+            } else {
+                "menu-scroll"
+            };
+            let bar_id = if is_submenu {
+                "submenu-scrollbar"
+            } else {
+                "menu-scrollbar"
+            };
+            panel.child(
+                div()
+                    .relative()
+                    .child(
+                        // 绑定 ScrollHandle 后，Kit 把子项边界交给滚动句柄，回调参数为空。
+                        list.on_children_prepainted(move |_, _, _| {
+                            rows.set(
+                                (1..=count)
+                                    .filter_map(|ix| scroll.bounds_for_item(ix))
+                                    .collect(),
+                            )
+                        })
+                        .max_h(limit)
+                        .id(scroll_id)
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll),
+                    )
+                    .when(scrollable, |d| {
+                        d.child(
+                            Scrollbar::vertical(&self.scroll)
+                                .id(bar_id)
+                                .mode(ScrollbarMode::Always),
+                        )
+                    }),
+            )
+        } else {
+            panel.child(
+                div()
+                    .max_h(limit)
+                    .overflow_hidden()
+                    .child(list.top(self.scroll.offset().y)),
+            )
+        }
+    }
+}
+
+struct SubmenuPane {
+    owner_ix: usize,
+    anchor_bounds: Bounds<Pixels>,
+    open: bool,
+    focused: bool,
+    pane: MenuPane,
+}
+
 #[derive(Default)]
 struct Menus(HashMap<WindowId, Session>);
 impl Global for Menus {}
 struct Session {
-    menu: Rc<OneAsrMenu>,
-    parent: Option<Rc<OneAsrMenu>>,
+    root: MenuPane,
+    submenu: Option<SubmenuPane>,
     trigger: Option<ElementId>,
     bounds: Bounds<Pixels>,
     anchor: Anchor,
     focus: FocusHandle,
     restore: Option<FocusHandle>,
     open: bool,
-    selected: Option<usize>,
-    rows: Rc<Cell<Vec<Bounds<Pixels>>>>,
-    scroll: ScrollHandle,
-    pill: Option<(Pixels, Pixels, Hsla)>,
-    scrollbar_mounted: bool,
-    generation: usize,
 }
 
 fn current<'a>(w: &Window, cx: &'a App) -> Option<&'a Session> {
@@ -185,35 +449,23 @@ fn open(
         .map(|s| s.restore.clone())
         .unwrap_or_else(|| w.focused(cx));
     focus.focus(w, cx);
-    let generation = next_generation();
     cx.global_mut::<Menus>().0.insert(
         w.window_handle().window_id(),
         Session {
-            menu: Rc::new(menu),
-            parent: None,
+            root: MenuPane::new(Rc::new(menu)),
+            submenu: None,
             trigger,
             bounds,
             anchor,
             focus,
             restore,
             open: true,
-            selected: None,
-            scroll: ScrollHandle::new(),
-            rows: Default::default(),
-            pill: None,
-            scrollbar_mounted: false,
-            generation,
         },
     );
     w.refresh();
 }
 fn cancel(w: &mut Window, cx: &mut App) {
-    let handler = current(w, cx).and_then(|s| {
-        s.menu
-            .cancel
-            .clone()
-            .or_else(|| s.parent.as_ref().and_then(|p| p.cancel.clone()))
-    });
+    let handler = current(w, cx).and_then(|s| s.root.menu.cancel.clone());
     close(w, cx);
     if let Some(handler) = handler {
         handler(w, cx)
@@ -224,7 +476,13 @@ fn close(w: &mut Window, cx: &mut App) {
     let Some(s) = current(w, cx) else { return };
     let focused = s.focus.is_focused(w);
     let restore = s.restore.clone();
-    change(w, cx, |s| s.open = false);
+    change(w, cx, |s| {
+        s.open = false;
+        if let Some(sub) = s.submenu.as_mut() {
+            sub.open = false;
+            sub.focused = false;
+        }
+    });
     if focused {
         if let Some(f) = restore {
             f.focus(w, cx)
@@ -232,6 +490,93 @@ fn close(w: &mut Window, cx: &mut App) {
             w.blur(cx)
         }
     }
+}
+
+fn open_submenu_for(s: &mut Session, ix: usize, focus_first: bool) {
+    let Some(child) = s.root.menu.items.get(ix).and_then(|i| i.submenu.clone()) else {
+        return;
+    };
+    let anchor_bounds = s
+        .root
+        .row_bounds(ix)
+        .or_else(|| s.root.scroll.bounds_for_item(ix + 1))
+        .unwrap_or(s.root.panel_bounds.get());
+    if let Some(sub) = s.submenu.as_mut()
+        && sub.open
+        && sub.owner_ix == ix
+    {
+        sub.anchor_bounds = anchor_bounds;
+        if focus_first {
+            sub.focused = true;
+            if sub.pane.selected.is_none() {
+                sub.pane.selected = sub.pane.menu.next(None, true);
+            }
+        }
+        return;
+    }
+    let mut pane = MenuPane::new(child);
+    if focus_first {
+        pane.selected = pane.menu.next(None, true);
+    }
+    s.submenu = Some(SubmenuPane {
+        owner_ix: ix,
+        anchor_bounds,
+        open: true,
+        focused: focus_first,
+        pane,
+    });
+}
+
+fn hover_root_item(ix: usize, w: &mut Window, cx: &mut App) {
+    let Some(s) = current(w, cx) else { return };
+    let is_sub_trigger = s
+        .root
+        .menu
+        .items
+        .get(ix)
+        .is_some_and(|i| i.submenu.is_some());
+    let sub_matches = s
+        .submenu
+        .as_ref()
+        .is_some_and(|sub| sub.open && sub.owner_ix == ix);
+    let sub_needs_close = !is_sub_trigger && s.submenu.as_ref().is_some_and(|sub| sub.open);
+    let sub_focused = s.submenu.as_ref().is_some_and(|sub| sub.focused);
+    if s.root.selected == Some(ix)
+        && (!is_sub_trigger || sub_matches)
+        && !sub_needs_close
+        && !sub_focused
+    {
+        return;
+    }
+    change(w, cx, |s| {
+        s.root.selected = Some(ix);
+        if is_sub_trigger {
+            open_submenu_for(s, ix, false);
+            if let Some(sub) = s.submenu.as_mut() {
+                sub.focused = false;
+            }
+        } else if let Some(sub) = s.submenu.as_mut() {
+            sub.open = false;
+            sub.focused = false;
+        }
+    });
+}
+
+fn hover_submenu_item(ix: usize, w: &mut Window, cx: &mut App) {
+    let Some(s) = current(w, cx) else { return };
+    let Some(sub) = s.submenu.as_ref().filter(|sub| sub.open) else {
+        return;
+    };
+    if sub.pane.selected == Some(ix) && sub.focused && s.root.selected == Some(sub.owner_ix) {
+        return;
+    }
+    change(w, cx, |s| {
+        if let Some(sub) = s.submenu.as_mut().filter(|sub| sub.open) {
+            s.root.selected = Some(sub.owner_ix);
+            sub.focused = true;
+            sub.pane.selected = Some(ix);
+        }
+    });
 }
 
 pub trait ContextMenuExt: StatefulInteractiveElement {
@@ -317,24 +662,15 @@ impl RenderOnce for Dropdown {
     }
 }
 
-fn activate(ix: usize, event: &ClickEvent, w: &mut Window, cx: &mut App) {
+fn activate_root(ix: usize, event: &ClickEvent, w: &mut Window, cx: &mut App) {
     let Some(s) = current(w, cx) else { return };
-    let Some(item) = s.menu.items.get(ix).filter(|i| !i.disabled) else {
+    let Some(item) = s.root.menu.items.get(ix).filter(|i| !i.disabled) else {
         return;
     };
-    if item.back || item.submenu.is_some() {
-        let child = item.submenu.clone();
+    if item.submenu.is_some() {
         change(w, cx, |s| {
-            if let Some(child) = child {
-                s.parent = Some(std::mem::replace(&mut s.menu, child));
-            } else if let Some(parent) = s.parent.take() {
-                s.menu = parent;
-            }
-            s.scroll = ScrollHandle::new();
-            s.rows = Default::default();
-            s.pill = None;
-            s.selected = None;
-            s.generation = next_generation();
+            s.root.selected = Some(ix);
+            open_submenu_for(s, ix, true);
         });
         return;
     }
@@ -344,34 +680,89 @@ fn activate(ix: usize, event: &ClickEvent, w: &mut Window, cx: &mut App) {
         handler(event, w, cx)
     }
 }
+
+fn activate_submenu(ix: usize, event: &ClickEvent, w: &mut Window, cx: &mut App) {
+    let Some(s) = current(w, cx) else { return };
+    let Some(sub) = s.submenu.as_ref().filter(|sub| sub.open) else {
+        return;
+    };
+    let Some(item) = sub.pane.menu.items.get(ix).filter(|i| !i.disabled) else {
+        return;
+    };
+    let handler = item.handler.clone();
+    close(w, cx);
+    if let Some(handler) = handler {
+        handler(event, w, cx)
+    }
+}
+
 fn key(ev: &KeyDownEvent, w: &mut Window, cx: &mut App) {
     let Some(s) = current(w, cx) else { return };
+    let sub_focused = s
+        .submenu
+        .as_ref()
+        .is_some_and(|sub| sub.open && sub.focused);
     let key = ev.keystroke.key.as_str();
     match key {
         "escape" => cancel(w, cx),
-        "up" | "down" | "arrowup" | "arrowdown" => change(w, cx, |s| {
-            s.selected = s.menu.next(s.selected, key.ends_with("down"));
-            if let Some(ix) = s.selected {
-                s.scroll.scroll_to_item(ix + 1)
+        "up" | "down" | "arrowup" | "arrowdown" => {
+            let down = key.ends_with("down");
+            change(w, cx, |s| {
+                if let Some(sub) = s.submenu.as_mut().filter(|sub| sub.open && sub.focused) {
+                    sub.pane.selected = sub.pane.menu.next(sub.pane.selected, down);
+                    if let Some(ix) = sub.pane.selected {
+                        sub.pane.scroll.scroll_to_item(ix + 1);
+                    }
+                } else {
+                    s.root.selected = s.root.menu.next(s.root.selected, down);
+                    if let Some(ix) = s.root.selected {
+                        s.root.scroll.scroll_to_item(ix + 1);
+                        if s.submenu
+                            .as_ref()
+                            .is_some_and(|sub| sub.open && sub.owner_ix != ix)
+                            && let Some(sub) = s.submenu.as_mut()
+                        {
+                            sub.open = false;
+                            sub.focused = false;
+                        }
+                    }
+                }
+            });
+        }
+        "left" | "arrowleft" if sub_focused => change(w, cx, |s| {
+            if let Some(sub) = s.submenu.as_mut() {
+                sub.open = false;
+                sub.focused = false;
             }
         }),
-        "enter" | "space" | "right" | "left" => {
-            let ix = if key == "left" && s.parent.is_some() {
-                Some(0)
-            } else {
-                s.selected
-            };
-            if let Some(ix) = ix
-                && (key != "right" || s.menu.items[ix].submenu.is_some())
-                && (key != "left" || s.parent.is_some())
+        "right" | "arrowright" if !sub_focused => {
+            if let Some(ix) = s.root.selected
+                && s.root.menu.items[ix].submenu.is_some()
             {
-                let button = if key == "space" {
-                    KeyboardButton::Space
-                } else {
-                    KeyboardButton::Enter
-                };
-                let bounds = s.scroll.bounds_for_item(ix + 1).unwrap_or_default();
-                activate(
+                change(w, cx, |s| open_submenu_for(s, ix, true));
+            }
+        }
+        "enter" | "space" => {
+            let button = if key == "space" {
+                KeyboardButton::Space
+            } else {
+                KeyboardButton::Enter
+            };
+            if sub_focused {
+                if let Some(sub) = s.submenu.as_ref()
+                    && let Some(ix) = sub.pane.selected
+                {
+                    let bounds = sub.pane.scroll.bounds_for_item(ix + 1).unwrap_or_default();
+                    activate_submenu(
+                        ix,
+                        &ClickEvent::Keyboard(KeyboardClickEvent { button, bounds }),
+                        w,
+                        cx,
+                    );
+                }
+            } else if let Some(ix) = s.root.selected {
+                let bounds = s.root.scroll.bounds_for_item(ix + 1).unwrap_or_default();
+                activate_root(
                     ix,
                     &ClickEvent::Keyboard(KeyboardClickEvent { button, bounds }),
                     w,
@@ -384,176 +775,33 @@ fn key(ev: &KeyDownEvent, w: &mut Window, cx: &mut App) {
     cx.stop_propagation();
 }
 
-impl Session {
-    fn highlight(&mut self, w: &mut Window, cx: &mut App) -> Option<Div> {
-        if self.open {
-            let rows = self.rows.take();
-            let target = self.selected.and_then(|ix| {
-                Some((
-                    rows.get(ix)?.top() - rows.first()?.top(),
-                    rows[ix].size.height,
-                    self.menu.items[ix].danger,
-                ))
-            });
-            self.rows.set(rows);
-            self.pill = target.map(|(top, height, danger)| {
-                let id = self.generation;
-                let top = spring((id, "menu-top"), top, motion::spring_snappy_px(), w, cx);
-                let height = spring(
-                    (id, "menu-height"),
-                    height,
-                    motion::spring_snappy_px(),
-                    w,
-                    cx,
-                );
-                let tint = transition(
-                    (id, "menu-tint"),
-                    if danger { 1_f32 } else { 0. },
-                    Transition::new(cx.theme().motion_tokens().duration_fast),
-                    w,
-                    cx,
-                );
-                let palette = ink(cx);
-                (
-                    top,
-                    height,
-                    super::btn::lerp_color(palette.hover, palette.danger_soft, tint),
-                )
-            });
-        }
-        self.pill.map(|(top, h, color)| {
-            div()
-                .absolute()
-                .top(top)
-                .left_0()
-                .right_0()
-                .h(h)
-                .rounded(px(5.))
-                .bg(color)
-        })
-    }
+struct SurfaceMotion {
+    opacity: f32,
+    offset: Pixels,
+    sub_opacity: f32,
+    sub_slide_x: Pixels,
+    render_submenu: bool,
+}
 
-    fn surface(
-        &mut self,
-        opacity: f32,
-        offset: Pixels,
-        w: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
-        let palette = ink(cx);
+impl Session {
+    fn surface(&mut self, m: SurfaceMotion, w: &mut Window, cx: &mut App) -> Vec<AnyElement> {
         let margin = px(8.);
         let viewport = w.viewport_size();
-        let width = (viewport.width - margin * 2.).max(px(1.));
-        let height = (viewport.height - margin * 2.).max(px(1.));
-        let limit = (self.menu.max_height.unwrap_or(height).min(height) - px(10.)).max(px(1.));
-        let rows = self.rows.clone();
-        let scroll = self.scroll.clone();
-        let count = self.menu.items.len();
-        let has_icons = self.menu.items.iter().any(|i| i.icon.is_some());
-        let estimated_h: Pixels = self
-            .menu
-            .items
-            .iter()
-            .map(|item| if item.separator { px(9.) } else { px(30.) })
-            .fold(px(0.), |acc, h| acc + h);
-        let scrollable = estimated_h > limit;
-        self.scrollbar_mounted = self.open && scrollable;
-        let mut list = div()
-            .relative()
-            .flex()
-            .flex_col()
-            .when(scrollable, |d| d.pr(px(10.)))
-            // 用等高裁切层兜住高亮胶囊：弹簧滑向首尾项过冲时不会撑大滚动内容高度，
-            // 也不会让未溢出的短菜单闪出滚动条。
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .overflow_hidden()
-                    .children(self.highlight(w, cx)),
-            );
-        for (ix, item) in self.menu.items.iter().enumerate() {
-            if item.separator {
-                list = list.child(
-                    div()
-                        .flex_none()
-                        .h(px(9.))
-                        .flex()
-                        .items_center()
-                        .child(div().h(px(1.)).w_full().bg(palette.border)),
-                );
-                continue;
-            }
-            let mut row = div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .h(px(30.))
-                .px(px(8.))
-                .gap(px(8.))
-                .text_size(px(13.))
-                .text_color(if item.disabled {
-                    palette.faint
-                } else if item.danger {
-                    palette.danger
-                } else {
-                    palette.fg
-                })
-                .when(has_icons, |r| {
-                    r.child(
-                        div()
-                            .size(px(16.))
-                            .flex_none()
-                            .children(item.icon.clone().map(|i| i.size(px(16.)))),
-                    )
-                })
-                .child(div().flex_1().truncate().child(item.label.clone()));
-            if item.checked || item.submenu.is_some() {
-                row = row.child(
-                    Icon::new(if item.checked {
-                        IconName::Check
-                    } else {
-                        IconName::ChevronRight
-                    })
-                    .size(px(14.)),
-                );
-            }
-            if self.open {
-                list = list.child(
-                    row.id(("menu-row", ix))
-                        .test_support()
-                        .role(Role::MenuItem)
-                        .aria_label(item.label.clone())
-                        .when(item.checked, |r| r.aria_toggled(accesskit::Toggled::True))
-                        .when(!item.disabled, |r| {
-                            r.on_mouse_move(move |_, w, cx| {
-                                if current(w, cx).is_some_and(|s| s.selected != Some(ix)) {
-                                    change(w, cx, |s| s.selected = Some(ix))
-                                }
-                            })
-                            .on_click(move |e, w, cx| {
-                                cx.stop_propagation();
-                                activate(ix, e, w, cx)
-                            })
-                        })
-                        .a11y_disabled(item.disabled),
-                );
-            } else {
-                list = list.child(row)
-            }
-        }
-        let panel = div()
-            .min_w(self.menu.min_width.max(px(180.)).min(width))
-            .max_w(width)
-            .p(px(4.))
-            .rounded(px(9.))
-            .bg(palette.surface)
-            .border_1()
-            .border_color(palette.border)
-            .shadow_lg()
-            .opacity(opacity);
+        let max_size = size(
+            (viewport.width - margin * 2.).max(px(1.)),
+            (viewport.height - margin * 2.).max(px(1.)),
+        );
+        let width = max_size.width;
+        let panel = self
+            .root
+            .render_panel(false, self.open, m.opacity, max_size, w, cx);
         let panel = if self.open {
             let trigger = self.trigger.as_ref().map(|_| self.bounds);
+            let sub_bounds = self
+                .submenu
+                .as_ref()
+                .filter(|sub| sub.open)
+                .map(|sub| sub.pane.panel_bounds.clone());
             panel
                 .id("popup-menu")
                 .test_support()
@@ -562,50 +810,29 @@ impl Session {
                 .track_focus(&self.focus)
                 .on_key_down(key)
                 .on_mouse_down_out(move |e, w, cx| {
+                    if let Some(bounds) = sub_bounds.as_ref()
+                        && bounds.get().contains(&e.position)
+                    {
+                        return;
+                    }
                     if e.button != MouseButton::Left
                         || !trigger.is_some_and(|b| b.contains(&e.position))
                     {
                         cancel(w, cx)
                     }
                 })
-                .child(
-                    div()
-                        .relative()
-                        .child(
-                            // 绑定 ScrollHandle 后，Kit 把子项边界交给滚动句柄，回调参数为空。
-                            list.on_children_prepainted(move |_, _, _| {
-                                rows.set(
-                                    (1..=count)
-                                        .filter_map(|ix| scroll.bounds_for_item(ix))
-                                        .collect(),
-                                )
-                            })
-                            .max_h(limit)
-                            .id("menu-scroll")
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll),
-                        )
-                        .when(scrollable, |d| {
-                            d.child(
-                                Scrollbar::vertical(&self.scroll)
-                                    .id("menu-scrollbar")
-                                    .mode(ScrollbarMode::Always),
-                            )
-                        }),
-                )
+                .into_any_element()
         } else {
-            panel.id("popup-menu-exiting").test_support().child(
-                div()
-                    .max_h(limit)
-                    .overflow_hidden()
-                    .child(list.top(self.scroll.offset().y)),
-            )
+            panel
+                .id("popup-menu-exiting")
+                .test_support()
+                .into_any_element()
         };
         // Kit 仅越界时才应用 snap 边距。把安全区计入测量，贴边时也能留白。
         let inset = Bounds::new(point(px(0.), px(0.)), size(margin * 2., margin * 2.))
             .corner(self.anchor)
             - point(margin, margin);
-        let gap = self.menu.anchor_gap.unwrap_or_else(|| {
+        let gap = self.root.menu.anchor_gap.unwrap_or_else(|| {
             if self.trigger.is_some() {
                 px(4.)
             } else {
@@ -617,23 +844,94 @@ impl Session {
         } else {
             gap
         };
-        deferred(
-            anchored()
-                .anchor(self.anchor)
-                .attach(self.bounds, self.anchor.other_side_along(Axis::Vertical))
-                .offset(inset + point(px(0.), offset + gap_y))
-                .snap_to_window()
-                .child(div().p(margin).child(panel)),
-        )
-        .with_priority(1000)
-        .into_any_element()
+        let mut out = vec![
+            deferred(
+                anchored()
+                    .anchor(self.anchor)
+                    .attach(self.bounds, self.anchor.other_side_along(Axis::Vertical))
+                    .offset(inset + point(px(0.), m.offset + gap_y))
+                    .snap_to_window()
+                    .child(div().p(margin).child(panel)),
+            )
+            .with_priority(1000)
+            .into_any_element(),
+        ];
+
+        if m.render_submenu
+            && let Some(sub) = self.submenu.as_mut()
+        {
+            let parent_bounds = self.root.panel_bounds.get();
+            let row_top = self
+                .root
+                .row_bounds(sub.owner_ix)
+                .map(|b| b.top())
+                .unwrap_or(sub.anchor_bounds.top());
+            let est_sub_w = sub
+                .pane
+                .panel_bounds
+                .get()
+                .size
+                .width
+                .max(sub.pane.menu.min_width)
+                .max(px(180.))
+                .min(width);
+            let right_space =
+                (viewport.width - margin - (parent_bounds.right() + px(4.))).max(px(0.));
+            let left_space = ((parent_bounds.left() - px(4.)) - margin).max(px(0.));
+            let flip_left = right_space < est_sub_w && left_space >= right_space;
+            let (sub_anchor, attach_x, slide_dir) = if flip_left {
+                (Anchor::TopRight, parent_bounds.left() - px(4.), 1.0_f32)
+            } else {
+                (Anchor::TopLeft, parent_bounds.right() + px(4.), -1.0_f32)
+            };
+            // 顶部上移 5px（4px 内边距 + 1px 边框），让子菜单首行与父菜单触发行平齐。
+            let attach = Bounds::new(
+                point(attach_x, (row_top - px(5.)).max(margin)),
+                size(px(0.), px(0.)),
+            );
+            let sub_inset = Bounds::new(point(px(0.), px(0.)), size(margin * 2., margin * 2.))
+                .corner(sub_anchor)
+                - point(margin, margin);
+            let sub_active = self.open && sub.open;
+            let sub_panel = sub
+                .pane
+                .render_panel(true, sub_active, m.sub_opacity, max_size, w, cx);
+            let sub_panel = if sub_active {
+                sub_panel
+                    .id("popup-submenu")
+                    .test_support()
+                    .role(Role::Menu)
+                    .occlude()
+                    .into_any_element()
+            } else {
+                sub_panel
+                    .id("popup-submenu-exiting")
+                    .test_support()
+                    .into_any_element()
+            };
+            out.push(
+                deferred(
+                    anchored()
+                        .anchor(sub_anchor)
+                        .attach(attach, sub_anchor)
+                        .offset(sub_inset + point(m.sub_slide_x * slide_dir, px(0.)))
+                        .snap_to_window()
+                        .child(div().p(margin).child(sub_panel)),
+                )
+                .with_priority(1001)
+                .into_any_element(),
+            );
+        }
+        out
     }
 }
 
-pub(super) fn layer(w: &mut Window, cx: &mut App) -> Option<AnyElement> {
+pub(super) fn layer(w: &mut Window, cx: &mut App) -> Vec<AnyElement> {
     let id = w.window_handle().window_id();
     let open = current(w, cx).is_some();
+    let sub_open = current(w, cx).is_some_and(|s| s.submenu.as_ref().is_some_and(|sub| sub.open));
     let tokens = cx.theme().motion_tokens();
+    let duration_fast = tokens.duration_fast;
     let distance = tokens.distance_short.to_pixels(w.rem_size());
     let slide = cx
         .try_global::<Menus>()
@@ -645,19 +943,41 @@ pub(super) fn layer(w: &mut Window, cx: &mut App) -> Option<AnyElement> {
                 -distance
             }
         });
-    let sample = motion::presence_sample("window-menu", open, tokens.duration_fast, w, cx);
+    let sample = motion::presence_sample("window-menu", open, duration_fast, w, cx);
     let offset =
         motion::overlay_slide_offset("window-menu", open, sample.should_render(), slide, w, cx);
+    let sub_sample = motion::presence_sample("window-submenu", sub_open, duration_fast, w, cx);
+    let sub_slide = motion::overlay_slide_offset(
+        "window-submenu",
+        sub_open,
+        sub_sample.should_render(),
+        distance,
+        w,
+        cx,
+    );
     if !cx.has_global::<Menus>() {
-        return None;
+        return Vec::new();
     }
-    let mut s = cx.global_mut::<Menus>().0.remove(&id)?;
+    let Some(mut s) = cx.global_mut::<Menus>().0.remove(&id) else {
+        return Vec::new();
+    };
     if !open && (!sample.should_render() || cx.reduce_motion()) {
-        return None;
+        return Vec::new();
     }
-    let panel = s.surface(sample.progress, offset, w, cx);
+    let render_submenu = sub_open || (sub_sample.should_render() && !cx.reduce_motion());
+    let panels = s.surface(
+        SurfaceMotion {
+            opacity: sample.progress,
+            offset,
+            sub_opacity: sub_sample.progress,
+            sub_slide_x: sub_slide,
+            render_submenu,
+        },
+        w,
+        cx,
+    );
     cx.global_mut::<Menus>().0.insert(id, s);
-    Some(panel)
+    panels
 }
 
 #[cfg(test)]
@@ -666,13 +986,14 @@ mod tests {
     use core::prelude::v1::test;
     use gpui_kit::test::{TestEventExt, TestWindowExt};
     use std::time::Duration;
-    struct Fixture(Rc<Cell<usize>>, FocusHandle);
+    struct Fixture(Rc<Cell<usize>>, Rc<Cell<usize>>, FocusHandle);
     impl Render for Fixture {
         fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let count = self.0.clone();
+            let sub_count = self.1.clone();
             div()
                 .id("fixture")
-                .track_focus(&self.1)
+                .track_focus(&self.2)
                 .size_full()
                 .relative()
                 .child(
@@ -688,9 +1009,25 @@ mod tests {
                                 .right_0()
                                 .bottom_0()
                                 .size(px(20.))
-                                .context_menu(move |m, _, _| {
+                                .context_menu(move |m, w, cx| {
                                     let count = count.clone();
+                                    let sub_count = sub_count.clone();
                                     m.item(OneAsrMenuItem::new("first").checked(true))
+                                        .submenu_with_icon(
+                                            None,
+                                            "langs",
+                                            w,
+                                            cx,
+                                            move |sub, _, _| {
+                                                let sub_count = sub_count.clone();
+                                                sub.item(OneAsrMenuItem::new("zh").on_click(
+                                                    move |_, _, _| {
+                                                        sub_count.set(sub_count.get() + 1)
+                                                    },
+                                                ))
+                                                .item(OneAsrMenuItem::new("en"))
+                                            },
+                                        )
                                         .item(OneAsrMenuItem::separator())
                                         .item(OneAsrMenuItem::new("disabled").disabled(true))
                                         .item(
@@ -700,6 +1037,34 @@ mod tests {
                                         )
                                 }),
                         ),
+                )
+                .child(
+                    div()
+                        .id("left-row")
+                        .test_support()
+                        .absolute()
+                        .left(px(12.))
+                        .top(px(60.))
+                        .size(px(20.))
+                        .context_menu({
+                            let sub_count = self.1.clone();
+                            move |m, w, cx| {
+                                let sub_count = sub_count.clone();
+                                m.item(OneAsrMenuItem::new("first")).submenu_with_icon(
+                                    None,
+                                    "langs",
+                                    w,
+                                    cx,
+                                    move |sub, _, _| {
+                                        let sub_count = sub_count.clone();
+                                        sub.item(OneAsrMenuItem::new("zh").on_click(
+                                            move |_, _, _| sub_count.set(sub_count.get() + 1),
+                                        ))
+                                        .item(OneAsrMenuItem::new("en"))
+                                    },
+                                )
+                            }
+                        }),
                 )
                 .child(
                     div().absolute().top_0().left_0().child(
@@ -722,7 +1087,7 @@ mod tests {
         let handle = cx.open_window(size(px(480.), px(320.)), |w, cx| {
             let focus = cx.focus_handle();
             focus.focus(w, cx);
-            Fixture(Default::default(), focus)
+            Fixture(Default::default(), Default::default(), focus)
         });
         cx.run_until_parked();
         handle
@@ -739,7 +1104,7 @@ mod tests {
     #[gpui_kit::test]
     fn nested_menu_keyboard_and_replacement(cx: &mut TestAppContext) {
         let h = fixture(cx);
-        let (count, focus) = h.update(cx, |v, _, _| (v.0.clone(), v.1.clone())).unwrap();
+        let (count, focus) = h.update(cx, |v, _, _| (v.0.clone(), v.2.clone())).unwrap();
         cx.update_window(h.into(), |_, w, cx| {
             w.right_click("row", cx);
             let panel = w.find("popup-menu");
@@ -758,9 +1123,15 @@ mod tests {
                 w.within("popup-menu").find_by_label("disabled").disabled(),
                 Some(true)
             );
-            for (k, ix) in [("down", 0), ("down", 3), ("down", 0), ("up", 3)] {
+            for (k, ix) in [
+                ("down", 0),
+                ("down", 1),
+                ("down", 4),
+                ("down", 0),
+                ("up", 4),
+            ] {
                 w.within("popup-menu").press(k, cx);
-                assert_eq!(current(w, cx).unwrap().selected, Some(ix));
+                assert_eq!(current(w, cx).unwrap().root.selected, Some(ix));
             }
             w.within("popup-menu").press("enter", cx);
             assert_eq!(count.get(), 1);
@@ -768,7 +1139,7 @@ mod tests {
             assert!(w.try_find("popup-menu").is_none());
             w.right_click("row", cx);
             w.click("drop", cx);
-            assert_eq!(current(w, cx).unwrap().menu.items[0].label, "dropdown");
+            assert_eq!(current(w, cx).unwrap().root.menu.items[0].label, "dropdown");
             w.within("popup-menu").press("escape", cx);
             assert!(w.try_find("popup-menu").is_none());
         })
@@ -783,7 +1154,7 @@ mod tests {
             let panel = w.find("popup-menu").bounds();
             assert!(panel.size.height <= px(120.));
             let last = w.within("popup-menu").find_by_label("23").bounds();
-            assert!(current(w, cx).unwrap().scroll.offset().y < px(-500.));
+            assert!(current(w, cx).unwrap().root.scroll.offset().y < px(-500.));
             assert!(
                 panel.contains(&last.center()),
                 "panel={panel:?}, last={last:?}"
@@ -814,7 +1185,7 @@ mod tests {
                 w.render_frame(cx);
                 let d = last.top() - first.top();
                 assert_eq!(
-                    current(w, cx).unwrap().pill,
+                    current(w, cx).unwrap().root.pill,
                     Some((d, last.size.height, ink(cx).danger_soft))
                 );
                 w.pointer_move(first.center(), None, cx);
@@ -824,7 +1195,7 @@ mod tests {
             .unwrap();
         advance(cx, h, motion::DUR_EXIT / 2);
         cx.update_window(h.into(), |_, w, cx| {
-            let (y, _, tint) = current(w, cx).unwrap().pill.unwrap();
+            let (y, _, tint) = current(w, cx).unwrap().root.pill.unwrap();
             assert!(y > px(0.) && y < distance, "y={y:?}");
             assert_ne!(tint, ink(cx).danger_soft);
             assert_ne!(tint, ink(cx).hover);
@@ -832,7 +1203,7 @@ mod tests {
         .unwrap();
         advance(cx, h, Duration::from_secs(1));
         cx.update_window(h.into(), |_, w, cx| {
-            let (y, _, tint) = current(w, cx).unwrap().pill.unwrap();
+            let (y, _, tint) = current(w, cx).unwrap().root.pill.unwrap();
             assert_eq!((y, tint), (px(0.), ink(cx).hover));
             assert_eq!(w.simulate_next_frame(cx), 0);
         })
@@ -897,15 +1268,15 @@ mod tests {
             advance(cx, h, motion::DUR_EXIT / 4);
             cx.update_window(h.into(), |_, w, cx| {
                 let s = current(w, cx).unwrap();
-                if s.pill.is_some_and(|(y, _, _)| y > last_top) {
+                if s.root.pill.is_some_and(|(y, _, _)| y > last_top) {
                     saw_overshoot = true;
                 }
                 assert_eq!(
-                    s.scroll.max_offset().y,
+                    s.root.scroll.max_offset().y,
                     px(0.),
                     "短菜单的高亮胶囊过冲不该撑大滚动内容高度"
                 );
-                assert!(!s.scrollbar_mounted, "未溢出的短菜单不该挂载滚动条");
+                assert!(!s.root.scrollbar_mounted, "未溢出的短菜单不该挂载滚动条");
             })
             .unwrap();
         }
@@ -916,8 +1287,109 @@ mod tests {
             w.click("drop", cx);
             w.render_frame(cx);
             let s = current(w, cx).unwrap();
-            assert!(s.scrollbar_mounted, "溢出的长菜单必须挂载滚动条");
-            assert!(s.scroll.max_offset().y > px(0.));
+            assert!(s.root.scrollbar_mounted, "溢出的长菜单必须挂载滚动条");
+            assert!(s.root.scroll.max_offset().y > px(0.));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn cascading_submenu_opens_on_hover_flips_and_clicks_without_cancelling(
+        cx: &mut TestAppContext,
+    ) {
+        let h = fixture(cx);
+        let sub_count = h.update(cx, |v, _, _| v.1.clone()).unwrap();
+
+        // 1) 右侧空间充足时，悬停带 > 的子菜单项直接向右展开，留出 4px 间距，不替换父菜单。
+        cx.update_window(h.into(), |_, w, cx| w.right_click("left-row", cx))
+            .unwrap();
+        advance(cx, h, Duration::from_secs(1));
+        cx.update_window(h.into(), |_, w, cx| {
+            let trigger = w.within("popup-menu").find_by_label("langs").bounds();
+            w.pointer_move(trigger.center(), None, cx);
+            w.render_frame(cx);
+            assert!(w.try_find("popup-menu").is_some());
+            assert!(w.try_find("popup-submenu").is_some());
+        })
+        .unwrap();
+        advance(cx, h, Duration::from_secs(1));
+        cx.update_window(h.into(), |_, w, cx| {
+            let sub = w.find("popup-submenu").bounds();
+            let parent = w.find("popup-menu").bounds();
+            assert!(
+                sub.left() >= parent.right() + px(3.),
+                "右侧空间充足时子菜单应向右展开并留白：parent={parent:?}, sub={sub:?}"
+            );
+            assert!(sub.left() >= px(7.) && sub.right() <= px(473.), "{sub:?}");
+
+            // 点选子菜单项不会被父菜单的 on_mouse_down_out 提前取消。
+            let zh = w.within("popup-submenu").find_by_label("zh").bounds();
+            w.pointer_move(zh.center(), None, cx);
+            w.pointer_down(zh.center(), MouseButton::Left, cx);
+            w.pointer_up(zh.center(), MouseButton::Left, cx);
+            w.render_frame(cx);
+            assert_eq!(sub_count.get(), 1);
+            assert!(w.try_find("popup-menu").is_none());
+            assert!(w.try_find("popup-submenu").is_none());
+        })
+        .unwrap();
+
+        // 2) 贴在窗口右侧边缘时自动向左翻出，不越界也不重叠父菜单。
+        cx.update_window(h.into(), |_, w, cx| w.right_click("row", cx))
+            .unwrap();
+        advance(cx, h, Duration::from_secs(1));
+        cx.update_window(h.into(), |_, w, cx| {
+            let trigger = w.within("popup-menu").find_by_label("langs").bounds();
+            w.pointer_move(trigger.center(), None, cx);
+            w.render_frame(cx);
+            assert!(w.try_find("popup-menu").is_some());
+            assert!(w.try_find("popup-submenu").is_some());
+        })
+        .unwrap();
+        advance(cx, h, Duration::from_secs(1));
+        cx.update_window(h.into(), |_, w, cx| {
+            let sub = w.find("popup-submenu").bounds();
+            let parent = w.find("popup-menu").bounds();
+            assert!(
+                sub.right() <= parent.left() - px(3.),
+                "贴右边缘时子菜单应向左翻出并留白：parent={parent:?}, sub={sub:?}"
+            );
+            assert!(sub.left() >= px(7.) && sub.right() <= px(473.), "{sub:?}");
+
+            let zh = w.within("popup-submenu").find_by_label("zh").bounds();
+            w.pointer_move(zh.center(), None, cx);
+            w.pointer_down(zh.center(), MouseButton::Left, cx);
+            w.pointer_up(zh.center(), MouseButton::Left, cx);
+            w.render_frame(cx);
+            assert_eq!(sub_count.get(), 2);
+            assert!(w.try_find("popup-menu").is_none());
+            assert!(w.try_find("popup-submenu").is_none());
+        })
+        .unwrap();
+
+        // 3) 键盘 → 进入子菜单，← 退回父菜单。
+        cx.update_window(h.into(), |_, w, cx| {
+            w.right_click("row", cx);
+            w.render_frame(cx);
+            w.within("popup-menu").press("down", cx);
+            w.within("popup-menu").press("down", cx);
+            w.within("popup-menu").press("right", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("popup-submenu").is_some());
+            assert_eq!(
+                current(w, cx)
+                    .unwrap()
+                    .submenu
+                    .as_ref()
+                    .unwrap()
+                    .pane
+                    .selected,
+                Some(0)
+            );
+            w.within("popup-menu").press("left", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("popup-submenu").is_none());
+            assert!(w.try_find("popup-menu").is_some());
         })
         .unwrap();
     }

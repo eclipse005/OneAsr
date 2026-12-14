@@ -2216,7 +2216,7 @@ fn batch_menu_items(
         window,
         cx,
         move |sub, _, _| {
-            let mut sub = sub.max_h(px(300.0)).min_w(px(180.0));
+            let mut sub = sub.max_h(px(280.0)).min_w(px(196.0));
             for (label, handler) in &languages {
                 let handler = handler.clone();
                 sub = sub.item(
