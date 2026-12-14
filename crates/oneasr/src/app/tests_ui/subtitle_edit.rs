@@ -3019,24 +3019,51 @@ fn precise_playhead_shortcuts(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn playback_controls_cycle_and_reset(cx: &mut TestAppContext) {
+fn playback_controls_menu_and_reset(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
     let (app, handle) = drag_scene(cx);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        // 固定宽度 + 无障碍名带当前倍速：既核验渲染标签更新，又守住切换不抖动布局。
+        // 固定宽度 + 菜单直选倍速：既能完整放下 0.75x / 1.25x + 箭头，切换也不抖动播控栏。
         let normal_width = window.find("se-speed-toggle").bounds().size.width;
-        for (speed, label) in [
-            (1.25, "1.25x"),
-            (1.5, "1.5x"),
-            (2., "2x"),
-            (0.5, "0.5x"),
-            (0.75, "0.75x"),
-            (1., "1x"),
-            (1.25, "1.25x"),
+        assert!(
+            f32::from(normal_width) >= 70.0,
+            "倍速按钮宽度应足以完整显示 0.75x 与下拉箭头，实际 {:?}",
+            normal_width
+        );
+        for (opt_ix, speed, label) in [
+            (1, 0.75, "0.75x"),
+            (4, 1.5, "1.5x"),
+            (5, 2., "2x"),
+            (0, 0.5, "0.5x"),
+            (2, 1., "1x"),
+            (3, 1.25, "1.25x"),
         ] {
             window.click("se-speed-toggle", cx);
             window.render_frame(cx);
+            let popover = window
+                .try_find("se-speed-popover")
+                .expect("点击倍速按钮应展开横向倍速胶囊");
+            assert!(
+                f32::from(popover.bounds().size.height) <= 40.0,
+                "横向倍速胶囊应紧凑不遮挡视频，实际高度 {:?}",
+                popover.bounds().size.height
+            );
+            for opt in ["0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"] {
+                assert!(
+                    window
+                        .within("se-speed-popover")
+                        .try_find_by_label(opt)
+                        .is_some(),
+                    "倍速胶囊缺少档位 {opt}"
+                );
+            }
+            window.click(format!("se-speed-opt-{opt_ix}"), cx);
+            window.render_frame(cx);
+            assert!(
+                window.try_find("se-speed-popover").is_none(),
+                "选定倍速 {label} 后胶囊应收起"
+            );
             assert_eq!(app.read(cx).subtitle_style.audio.speed(), speed);
             assert_eq!(
                 crate::app::subtitle_audio::format_playback_speed(
@@ -3056,6 +3083,14 @@ fn playback_controls_cycle_and_reset(cx: &mut TestAppContext) {
                 "切换倍速不应抖动播控栏宽度：{label}"
             );
         }
+        // Esc 关闭已展开的倍速胶囊，不改动当前倍速。
+        window.click("se-speed-toggle", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("se-speed-popover").is_some());
+        app.update(cx, |app, cx| app.subtitle_focus.clone().focus(window, cx));
+        gpui_kit::test::TestEventExt::key_down(window, "escape", false, cx);
+        window.render_frame(cx);
+        assert!(window.try_find("se-speed-popover").is_none());
         window.scroll(
             "se-mute-toggle",
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-192.))),

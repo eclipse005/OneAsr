@@ -25,13 +25,6 @@ use rodio::{Decoder, DeviceSinkBuilder, Player, Source};
 
 pub(crate) const PLAYBACK_SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
-pub(crate) fn next_playback_speed(current: f32) -> f32 {
-    PLAYBACK_SPEEDS
-        .into_iter()
-        .find(|s| *s > current)
-        .unwrap_or(PLAYBACK_SPEEDS[0])
-}
-
 pub(crate) fn step_playback_speed(current: f32, faster: bool) -> f32 {
     if faster {
         PLAYBACK_SPEEDS
@@ -1136,10 +1129,19 @@ mod tests {
             (audio.speed(), audio.volume(), audio.muted()),
             (1., 1., false)
         );
-        for label in ["1.25x", "1.5x", "2x", "0.5x", "0.75x", "1x"] {
-            audio.set_speed(super::next_playback_speed(audio.speed()));
+        for (speed, label) in [
+            (0.5, "0.5x"),
+            (0.75, "0.75x"),
+            (1., "1x"),
+            (1.25, "1.25x"),
+            (1.5, "1.5x"),
+            (2., "2x"),
+        ] {
+            audio.set_speed(speed);
             assert_eq!(super::format_playback_speed(audio.speed()), label);
         }
+        assert_eq!(super::step_playback_speed(1., true), 1.25);
+        assert_eq!(super::step_playback_speed(1., false), 0.75);
         audio.set_speed(-1.);
         audio.set_volume(3.);
         assert_eq!((audio.speed(), audio.volume()), (0.5, 1.));

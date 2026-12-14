@@ -266,10 +266,6 @@ pub mod L {
     pub const SE_ALIGN_START: Str = Str::new("起点对齐播放头 [", "Align start to playhead [");
     pub const SE_ALIGN_END: Str = Str::new("终点对齐播放头 ]", "Align end to playhead ]");
     pub const SE_PLAYBACK_SPEED: Str = Str::new("播放倍速", "Playback speed");
-    pub const SE_PLAYBACK_SPEED_TIP: Str = Str::new(
-        "播放倍速（- / = 调速，Shift+J/K/L 穿梭，滚轮可调）",
-        "Playback speed (- / = adjust, Shift+J/K/L shuttle, scroll to step)",
-    );
     pub const SE_PREV_FRAME: Str = Str::new("上一帧 (,)", "Previous frame (,)");
     pub const SE_NEXT_FRAME: Str = Str::new("下一帧 (.)", "Next frame (.)");
     pub const SE_MUTE: Str = Str::new("静音", "Mute");

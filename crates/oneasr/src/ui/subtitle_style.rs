@@ -14,7 +14,7 @@ use gpui_kit::component::color_picker::ColorPicker;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable, Icon, Selectable as _, Sizable};
+use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Selectable as _, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -23,8 +23,8 @@ use crate::app::subtitle_style::{
     CapsState, StyleColorKind, StyleEditScope, StyleSliderKind, StyleToggleKind, cue_ix_at,
     format_clock, fullscreen_scrub_ms,
 };
-use crate::design::ink;
 use crate::design::tokens::{fs, radius, size, space};
+use crate::design::{ink, motion};
 use crate::i18n::{self, L, t};
 use crate::ui::MenuHandler;
 use crate::ui::btn;
@@ -145,7 +145,11 @@ fn card(
         .into_any_element()
 }
 
-pub(super) fn preview(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+pub(super) fn preview(
+    app: &OneAsrApp,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
     let ink = ink(cx);
     let name = video_name(app);
     div()
@@ -190,7 +194,7 @@ pub(super) fn preview(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElemen
                 ),
         )
         .child(preview_stage(app, cx))
-        .child(transport_controls(app, false, cx))
+        .child(transport_controls(app, false, window, cx))
         .into_any_element()
 }
 
@@ -341,6 +345,7 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 fn transport_controls(
     app: &OneAsrApp,
     fullscreen: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let ink = ink(cx);
@@ -360,6 +365,10 @@ fn transport_controls(
     let speed = state.audio.speed();
     let speed_label = crate::app::subtitle_audio::format_playback_speed(speed);
     let speed_aria = format!("{} {speed_label}", t(L::SE_PLAYBACK_SPEED));
+    let speed_open = state.speed_popover_open && duration_ms > 0;
+    let speed_modified = (speed - 1.0).abs() > 1e-4;
+    let trigger_bounds = state.speed_trigger_bounds.clone();
+    let popover = speed_popover(app, speed_open, window, cx);
     let muted = state.audio.muted();
     let mute_tip = t(if muted { L::SE_UNMUTE } else { L::SE_MUTE });
     let transport = div()
@@ -446,6 +455,7 @@ fn transport_controls(
         )
         .child(
             div()
+                .relative()
                 .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
                     let dy = f32::from(e.delta.pixel_delta(px(24.)).y);
                     if duration_ms > 0 && dy != 0. {
@@ -454,20 +464,45 @@ fn transport_controls(
                     }
                 }))
                 .child(
+                    canvas(move |b, _, _| trigger_bounds.set(b), |_, _, _, _| {})
+                        .absolute()
+                        .inset_0()
+                        .size_full(),
+                )
+                .child(
                     btn::ghost("se-speed-toggle")
                         .small()
-                        .w(px(48.))
+                        .w(px(70.))
+                        .px(px(space::S2))
                         .font_features(crate::design::tabular())
                         .label(speed_label)
                         .accessibility_label(speed_aria)
-                        .tooltip(t(L::SE_PLAYBACK_SPEED_TIP))
+                        .tooltip(t(L::SE_PLAYBACK_SPEED))
                         .disabled(duration_ms == 0)
+                        .open(speed_open)
+                        .aria_expanded(speed_open)
+                        .when(speed_modified && !speed_open, |b| b.text_color(ink.accent))
+                        .child(
+                            Icon::new(if speed_open {
+                                IconName::ChevronUp
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .size(px(12.0))
+                            .text_color(
+                                if speed_open || speed_modified {
+                                    ink.accent
+                                } else {
+                                    ink.faint
+                                },
+                            ),
+                        )
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            if this.commit_and_focus_subtitles(window, cx) {
-                                this.cycle_playback_speed(cx);
-                            }
+                            cx.stop_propagation();
+                            this.toggle_speed_popover(window, cx);
                         })),
-                ),
+                )
+                .when_some(popover, |el, pop| el.child(pop)),
         )
         .child(
             div()
@@ -539,6 +574,155 @@ fn transport_controls(
             OneAsrApp::toggle_preview_fullscreen,
         ))
         .into_any_element()
+}
+
+/// 贴着播控栏向上浮出的横向倍速胶囊：仅占一行高度，不遮挡视频与字幕，
+/// 当前档位由弹簧滑块承载。
+fn speed_popover(
+    app: &OneAsrApp,
+    open: bool,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> Option<AnyElement> {
+    const SEG_W: f32 = 46.0;
+    const SEG_H: f32 = 26.0;
+    const SEG_GAP: f32 = 2.0;
+    const PAD: f32 = 4.0;
+    const SPEEDS: [f32; 6] = crate::app::subtitle_audio::PLAYBACK_SPEEDS;
+    const CAPSULE_W: f32 =
+        SPEEDS.len() as f32 * SEG_W + (SPEEDS.len() - 1) as f32 * SEG_GAP + PAD * 2.0 + 2.0;
+
+    let duration_fast = cx.theme().motion_tokens().duration_fast;
+    let sample = motion::presence_sample("se-speed-popover", open, duration_fast, window, cx);
+    let slide = motion::overlay_slide_offset(
+        "se-speed-popover",
+        open,
+        sample.should_render(),
+        px(6.),
+        window,
+        cx,
+    );
+    if !open && (!sample.should_render() || cx.reduce_motion()) {
+        return None;
+    }
+
+    let ink = ink(cx);
+    let state = app.style_state();
+    let speed = state.audio.speed();
+    let active_ix = SPEEDS
+        .iter()
+        .position(|s| (speed - s).abs() < 1e-4)
+        .unwrap_or(2);
+    let pill_x = gpui_kit::base::motion::spring(
+        "se-speed-pill-x",
+        px(active_ix as f32 * (SEG_W + SEG_GAP)),
+        motion::spring_snappy_px(),
+        window,
+        cx,
+    );
+
+    let trigger_bounds = state.speed_trigger_bounds.clone();
+    let trigger = trigger_bounds.get();
+    let margin = px(8.);
+    let max_x = (window.viewport_size().width - px(CAPSULE_W) - margin).max(margin);
+    let x = (trigger.center().x - px(CAPSULE_W * 0.5)).clamp(margin, max_x);
+    let attach = Bounds::new(point(x, trigger.top()), size(px(0.), px(0.)));
+
+    let segments: Vec<AnyElement> = SPEEDS
+        .into_iter()
+        .enumerate()
+        .map(|(ix, preset)| {
+            let label = crate::app::subtitle_audio::format_playback_speed(preset);
+            let is_current = ix == active_ix;
+            div()
+                .id(ElementId::Name(format!("se-speed-opt-{ix}").into()))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .aria_selected(is_current)
+                .relative()
+                .w(px(SEG_W))
+                .h(px(SEG_H))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(fs::META))
+                .font_features(crate::design::tabular())
+                .font_weight(FontWeight(if is_current { 600.0 } else { 500.0 }))
+                .text_color(if is_current { ink.accent } else { ink.muted })
+                .when(!is_current && open, |el| {
+                    el.hover(|s| s.bg(ink.hover).text_color(ink.fg))
+                })
+                .when(open, |el| {
+                    el.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.pick_playback_speed(preset, window, cx);
+                    }))
+                })
+                .child(label)
+                .into_any_element()
+        })
+        .collect();
+
+    let capsule = div()
+        .id(if open {
+            "se-speed-popover"
+        } else {
+            "se-speed-popover-exiting"
+        })
+        .test_support()
+        .role(Role::Group)
+        .aria_label(t(L::SE_PLAYBACK_SPEED))
+        .occlude()
+        .p(px(PAD))
+        .rounded_full()
+        .bg(ink.surface)
+        .border_1()
+        .border_color(ink.control)
+        .shadow_lg()
+        .opacity(sample.progress)
+        .when(open, |el| {
+            let trigger_bounds = trigger_bounds.clone();
+            el.on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                if e.button != MouseButton::Left || !trigger_bounds.get().contains(&e.position) {
+                    this.close_speed_popover(false, window, cx);
+                }
+            }))
+        })
+        .child(
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(SEG_GAP))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(pill_x)
+                        .w(px(SEG_W))
+                        .h(px(SEG_H))
+                        .rounded_full()
+                        .bg(ink.accent_soft)
+                        .border_1()
+                        .border_color(ink.accent.alpha(0.32)),
+                )
+                .children(segments),
+        );
+
+    Some(
+        deferred(
+            anchored()
+                .anchor(Anchor::BottomLeft)
+                .attach(attach, Anchor::TopLeft)
+                .offset(point(px(0.), slide - px(6.)))
+                .snap_to_window()
+                .child(capsule),
+        )
+        .with_priority(1000)
+        .into_any_element(),
+    )
 }
 
 fn scrub_to(app: &mut OneAsrApp, x: Pixels, cx: &mut Context<OneAsrApp>) {
@@ -715,7 +899,7 @@ pub(crate) fn fullscreen_preview(
                         .bottom_0()
                         .flex_col()
                         .child(fullscreen_scrubber(app, cx))
-                        .child(transport_controls(app, true, cx)),
+                        .child(transport_controls(app, true, window, cx)),
                 )
         });
     div()

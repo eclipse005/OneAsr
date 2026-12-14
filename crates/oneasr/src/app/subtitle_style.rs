@@ -158,6 +158,8 @@ pub(crate) struct SubtitleStyleState {
     fullscreen_hud_hovered: bool,
     fullscreen_hud_gen: u64,
     pub(crate) fs_scrub_bounds: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    pub(crate) speed_popover_open: bool,
+    pub(crate) speed_trigger_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     pub(crate) preview_max_width: u32,
     pub(crate) preview_stage_size: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     media_gen: u64,
@@ -214,6 +216,8 @@ impl Default for SubtitleStyleState {
             fullscreen_hud_hovered: false,
             fullscreen_hud_gen: 0,
             fs_scrub_bounds: Default::default(),
+            speed_popover_open: false,
+            speed_trigger_bounds: Default::default(),
             preview_max_width: PREVIEW_MAX_WIDTH,
             preview_stage_size: std::rc::Rc::new(std::cell::Cell::new((600., 340.))),
             media_gen: 0,
@@ -509,6 +513,7 @@ impl OneAsrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.subtitle_style.speed_popover_open = false;
         if self.preview_fullscreen() {
             self.exit_preview_fullscreen(window, cx);
         } else {
@@ -1174,6 +1179,7 @@ impl OneAsrApp {
         let state = &mut self.subtitle_style;
         state.audio.clear();
         state.scrub = None;
+        state.speed_popover_open = false;
         state.timeline.reset();
         state.media_gen = state.media_gen.wrapping_add(1);
         state.stream = None;
@@ -1521,9 +1527,6 @@ impl OneAsrApp {
         let speed =
             super::subtitle_audio::step_playback_speed(self.subtitle_style.audio.speed(), faster);
         self.set_playback_speed(speed, cx);
-        if self.preview_fullscreen() {
-            self.bump_fullscreen_hud(cx);
-        }
     }
 
     pub(crate) fn step_playback_volume_by(&mut self, delta: f32, cx: &mut Context<Self>) {
@@ -1554,6 +1557,10 @@ impl OneAsrApp {
         }
         // 部分操作已刷新浮层，避免一次按键启动两次隐藏计时。
         let hud_gen = self.subtitle_style.fullscreen_hud_gen;
+        if self.subtitle_style.speed_popover_open && keystroke.key.eq_ignore_ascii_case("escape") {
+            self.close_speed_popover(true, window, cx);
+            return true;
+        }
         match (m.shift, keystroke.key.as_str()) {
             (_, "space" | " ") => self.toggle_play(cx),
             (true, "j" | "J") => self.shuttle_back(window, cx),
@@ -1580,15 +1587,57 @@ impl OneAsrApp {
         true
     }
 
-    pub(crate) fn cycle_playback_speed(&mut self, cx: &mut Context<Self>) {
-        self.set_playback_speed(
-            super::subtitle_audio::next_playback_speed(self.subtitle_style.audio.speed()),
-            cx,
-        );
+    pub(crate) fn toggle_speed_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.transport_duration() == 0 {
+            self.subtitle_style.speed_popover_open = false;
+            return;
+        }
+        if self.subtitle_style.speed_popover_open {
+            self.close_speed_popover(true, window, cx);
+            return;
+        }
+        if !self.commit_and_focus_subtitles(window, cx) {
+            return;
+        }
+        self.subtitle_style.speed_popover_open = true;
+        if self.preview_fullscreen() {
+            self.bump_fullscreen_hud(cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn close_speed_popover(
+        &mut self,
+        focus_subtitles: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.subtitle_style.speed_popover_open {
+            return;
+        }
+        self.subtitle_style.speed_popover_open = false;
+        if focus_subtitles {
+            self.subtitle_focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn pick_playback_speed(
+        &mut self,
+        speed: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.subtitle_style.speed_popover_open = false;
+        self.set_playback_speed(speed, cx);
+        self.subtitle_focus.focus(window, cx);
     }
 
     pub(crate) fn set_playback_speed(&mut self, speed: f32, cx: &mut Context<Self>) {
         self.subtitle_style.audio.set_speed(speed);
+        if self.preview_fullscreen() {
+            self.bump_fullscreen_hud(cx);
+        }
         cx.notify();
     }
 

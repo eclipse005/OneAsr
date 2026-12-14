@@ -268,7 +268,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .child(
                         div()
                             .w(relative(0.44))
-                            .child(subtitle_style::preview(app, cx)),
+                            .child(subtitle_style::preview(app, window, cx)),
                     )
                     .child(empty_body(app, &ink, window, cx)),
             )
@@ -503,7 +503,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 .h_full()
                 .w(relative(if inspector_open && wide { 0.33 } else { 0.44 }))
                 .flex_shrink_0()
-                .child(subtitle_style::preview(app, cx)),
+                .child(subtitle_style::preview(app, window, cx)),
         )
         .when(!inspector_open || wide, |row| {
             row.child(
