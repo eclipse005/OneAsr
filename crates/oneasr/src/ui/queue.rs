@@ -1,3 +1,4 @@
+use gpui_kit::component::ActiveTheme as _;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -223,11 +224,12 @@ fn narrow_detail_strip(
                 window,
                 cx,
             ))
-            .with_animation(
-                ElementId::Name("queue-detail-strip-in".into()),
-                motion::enter(motion::DUR_POPOVER, cx.reduce_motion()),
-                |this, p| this.opacity(p),
-            )
+            .opacity(motion::enter_progress(
+                "queue-narrow-detail",
+                cx.theme().motion_tokens().duration_normal,
+                window,
+                cx,
+            ))
             .into_any_element(),
     )
 }
@@ -474,6 +476,12 @@ fn detail_body(
     let Some(task) = app.selected_task() else {
         return empty_detail_body(app, panel, ink);
     };
+    let p = motion::enter_progress(
+        detail_enter_id(id, &task.id),
+        cx.theme().motion_tokens().duration_normal,
+        window,
+        cx,
+    );
 
     let status = status_text(task, app);
     // 队列位置按当前显示顺序现算，不存永久编号：删掉前面的任务后，这一行会前移，
@@ -684,11 +692,13 @@ fn detail_body(
                 )
                 .child(row_actions(task, cx)),
         )
-        .with_animation(
-            detail_enter_id(id, &task.id),
-            motion::enter(motion::DUR_POPOVER, cx.reduce_motion()),
-            |this, p| this.opacity(p).top(px((1.0 - p) * 6.0)),
-        )
+        .opacity(p)
+        .relative()
+        .top(motion::slide_offset(
+            p,
+            cx.theme().motion_tokens().distance_short,
+            window,
+        ))
         .into_any_element()
 }
 
@@ -921,7 +931,8 @@ fn row(
         task.status,
         task.status_changed_at,
         task.added_at,
-    );
+    )
+    .and_then(|elapsed| motion::event_fade_alpha(elapsed, motion::DUR_LAYER, cx));
     let row = div()
         .id(ElementId::Name(format!("row-{}", task.id).into()))
         .test_support()
@@ -939,12 +950,9 @@ fn row(
         .aria_label(format!("{} · {status}", task.name))
         .accessibility_id(format!("task-{}", task.id))
         .aria_selected(selected)
-        .when(highlight, |this| {
-            this.child(div().absolute().inset_0().with_animation(
-                ElementId::Name(format!("row-flash-{}", task.id).into()),
-                motion::enter(motion::DUR_LAYER, cx.reduce_motion()),
-                move |this, p| this.bg(ink.accent_soft.alpha(1.0 - p)),
-            ))
+        .when_some(highlight, |this, alpha| {
+            window.request_animation_frame();
+            this.child(div().absolute().inset_0().bg(ink.accent_soft.alpha(alpha)))
         })
         .when(selected, |this| {
             this.child(
@@ -991,7 +999,7 @@ fn row(
                 .rounded(px(radius::CONTROL))
                 .bg(ink.raised)
                 .child(if task.status == TaskStatus::Processing {
-                    processing_equalizer(&task.id, &ink, cx.reduce_motion())
+                    processing_equalizer(&task.id, &ink, window, cx)
                 } else {
                     Icon::new(icon)
                         .small()
@@ -1016,11 +1024,7 @@ fn row(
                         .text_ellipsis()
                         .child(task.name.clone()),
                 )
-                .child(
-                    div()
-                        .min_w_0()
-                        .child(row_facts(app, task, &ink, cx.reduce_motion())),
-                ),
+                .child(div().min_w_0().child(row_facts(app, task, &ink))),
         )
         .child(
             div()
@@ -1061,14 +1065,13 @@ fn row_highlight(
     status: TaskStatus,
     status_changed_at: Option<Instant>,
     added_at: Option<Instant>,
-) -> bool {
-    let fresh = |at: Option<Instant>| {
-        at.is_some_and(|at| now.saturating_duration_since(at) < motion::DUR_LAYER)
-    };
-    (status == TaskStatus::Done && fresh(status_changed_at)) || fresh(added_at)
+) -> Option<std::time::Duration> {
+    let since = added_at.max(status_changed_at.filter(|_| status == TaskStatus::Done))?;
+    let elapsed = now.saturating_duration_since(since);
+    (elapsed < motion::DUR_LAYER).then_some(elapsed)
 }
 
-fn row_facts(app: &OneAsrApp, task: &Task, ink: &Ink, reduce: bool) -> AnyElement {
+fn row_facts(app: &OneAsrApp, task: &Task, ink: &Ink) -> AnyElement {
     let facts = format!("{} · {}", task.size_label(), task.duration.label());
     let (stages, total_ms) = timing_for_row(task.status, task.timing.as_ref());
     let timing = crate::ui::timing::facts_with_timing(
@@ -1078,7 +1081,6 @@ fn row_facts(app: &OneAsrApp, task: &Task, ink: &Ink, reduce: bool) -> AnyElemen
         &stages,
         total_ms,
         task.duration_seconds(),
-        reduce,
     );
     match hotword_tag(app, task, ink) {
         None => timing,
@@ -1193,7 +1195,8 @@ fn status_label(status: TaskStatus) -> &'static str {
     }
 }
 
-fn processing_equalizer(id: &str, ink: &Ink, reduce: bool) -> AnyElement {
+fn processing_equalizer(id: &str, ink: &Ink, window: &mut Window, cx: &mut App) -> AnyElement {
+    let phase = motion::equalizer_phase(("row-eq", id.to_owned()), window, cx);
     let mut bars = div()
         .relative()
         .w(px(18.0))
@@ -1202,21 +1205,14 @@ fn processing_equalizer(id: &str, ink: &Ink, reduce: bool) -> AnyElement {
         .items_end()
         .justify_center()
         .gap(px(3.0));
-    for (ix, phase) in [0.0_f32, 1.0 / 3.0, 2.0 / 3.0].into_iter().enumerate() {
+    for (ix, offset) in [0.0_f32, 1.0 / 3.0, 2.0 / 3.0].into_iter().enumerate() {
         bars = bars.child(
             div()
                 .id(ElementId::Name(format!("row-eq-{id}-{ix}").into()))
                 .w(px(2.5))
                 .rounded(px(2.0))
                 .bg(ink.accent)
-                .with_animation(
-                    ElementId::Name(format!("row-eq-pulse-{id}-{ix}").into()),
-                    motion::pulse(reduce),
-                    move |this, p| {
-                        let wave = 0.5 - 0.5 * (std::f32::consts::TAU * (p + phase)).cos();
-                        this.h(px(5.0 + 9.0 * wave))
-                    },
-                ),
+                .h(px(5.0 + 9.0 * motion::equalizer_bar_wave(phase, offset))),
         );
     }
     bars.into_any_element()
@@ -1250,17 +1246,6 @@ fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElem
     }
 
     let dot_el = div().size(px(6.0)).rounded_full().bg(dot);
-    let dot_el = if state == TaskStatus::Processing {
-        dot_el
-            .with_animation(
-                ElementId::Name(format!("row-status-pulse-{}", task.id).into()),
-                motion::pulse(cx.reduce_motion()),
-                |this, p| this.opacity(0.45 + 0.55 * p),
-            )
-            .into_any_element()
-    } else {
-        dot_el.into_any_element()
-    };
     let content = div()
         .flex_shrink_0()
         .flex()
@@ -1275,12 +1260,20 @@ fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElem
         return content;
     };
 
+    let message = message.to_owned();
+    let err_id = task.id.clone();
     HoverCard::new(ElementId::Name(format!("err-{}", task.id).into()))
         .anchor(Anchor::TopLeft)
         .open_delay(motion::DELAY_HOVER_OPEN)
         .close_delay(motion::DELAY_HOVER_CLOSE)
         .trigger(content)
-        .child(
+        .content(move |_, window, cx| {
+            let p = motion::enter_progress(
+                ("queue-err-in", err_id.clone()),
+                cx.theme().motion_tokens().duration_fast,
+                window,
+                cx,
+            );
             div()
                 .w(px(360.0))
                 .flex()
@@ -1292,12 +1285,8 @@ fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElem
                         .text_color(ink.fg)
                         .child(message.to_owned()),
                 )
-                .with_animation(
-                    ElementId::Name(format!("err-card-in-{}", task.id).into()),
-                    motion::enter(motion::DUR_MICRO, cx.reduce_motion()),
-                    |this, p| this.opacity(p).top(px((1.0 - p) * 6.0)),
-                ),
-        )
+                .opacity(p)
+        })
         .into_any_element()
 }
 
@@ -1877,51 +1866,84 @@ mod tests {
     use std::time::Instant;
 
     #[test]
+    fn motion_event_fade() {
+        let now = Instant::now();
+        let tail = motion::DUR_LAYER * 3 / 4;
+        assert_eq!(
+            row_highlight(
+                now + tail,
+                TaskStatus::Done,
+                Some(now),
+                Some(now - motion::DUR_LAYER)
+            ),
+            Some(tail)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn motion_event_alpha(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let fade = |cx: &gpui_kit::App, elapsed| {
+                motion::event_fade_alpha(elapsed, motion::DUR_LAYER, cx)
+            };
+            let alpha = fade(cx, motion::DUR_LAYER * 3 / 4).unwrap();
+            assert!(alpha > 0. && alpha < 0.35, "alpha={alpha}");
+            assert_eq!(fade(cx, motion::DUR_LAYER), None);
+            cx.set_reduce_motion(true);
+            assert_eq!(fade(cx, std::time::Duration::ZERO), None);
+        });
+    }
+
+    #[test]
     fn a_finished_row_highlights_only_while_the_change_is_fresh() {
         let changed = Instant::now();
-        assert!(row_highlight(
-            changed,
-            TaskStatus::Done,
-            Some(changed),
-            None
-        ));
-        assert!(row_highlight(
-            changed + motion::DUR_LAYER / 2,
-            TaskStatus::Done,
-            Some(changed),
-            None
-        ));
+        assert!(row_highlight(changed, TaskStatus::Done, Some(changed), None).is_some());
         assert!(
-            !row_highlight(
+            row_highlight(
+                changed + motion::DUR_LAYER / 2,
+                TaskStatus::Done,
+                Some(changed),
+                None
+            )
+            .is_some()
+        );
+        assert!(
+            row_highlight(
                 changed + motion::DUR_LAYER,
                 TaskStatus::Done,
                 Some(changed),
                 None
-            ),
+            )
+            .is_none(),
             "过期的高亮不能重播：判定不许只看元素是不是刚挂载"
         );
-        assert!(!row_highlight(
-            changed + std::time::Duration::from_secs(60),
-            TaskStatus::Done,
-            Some(changed),
-            None
-        ));
+        assert!(
+            row_highlight(
+                changed + std::time::Duration::from_secs(60),
+                TaskStatus::Done,
+                Some(changed),
+                None
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn a_new_row_highlights_once_then_stops() {
         let added = Instant::now();
-        assert!(row_highlight(added, TaskStatus::Pending, None, Some(added)));
+        assert!(row_highlight(added, TaskStatus::Pending, None, Some(added)).is_some());
         assert!(
-            !row_highlight(
+            row_highlight(
                 added + motion::DUR_LAYER,
                 TaskStatus::Pending,
                 None,
                 Some(added)
-            ),
+            )
+            .is_none(),
             "启动时从 index.json 恢复的行没有 added_at，本来就不闪；活下来的行也不能一直闪"
         );
-        assert!(!row_highlight(added, TaskStatus::Pending, None, None));
+        assert!(row_highlight(added, TaskStatus::Pending, None, None).is_none());
     }
 
     #[test]
@@ -1934,7 +1956,7 @@ mod tests {
             TaskStatus::Error,
         ] {
             assert!(
-                !row_highlight(changed, status, Some(changed), None),
+                row_highlight(changed, status, Some(changed), None).is_none(),
                 "{status:?} 的变化不该播完成高亮"
             );
         }

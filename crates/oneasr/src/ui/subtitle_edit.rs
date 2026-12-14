@@ -1,3 +1,4 @@
+use gpui_kit::component::ActiveTheme as _;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -276,7 +277,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             .w(relative(0.44))
                             .child(subtitle_style::preview(app, cx)),
                     )
-                    .child(empty_body(app, &ink, cx)),
+                    .child(empty_body(app, &ink, window, cx)),
             )
             .child(super::subtitle_tracks::tracks(app, window, cx))
             .into_any_element();
@@ -1020,6 +1021,7 @@ fn recent_row(
 fn empty_body(
     app: &OneAsrApp,
     ink: &crate::design::Ink,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     // 只读内存里的历史状态（启动载入 / 新完成前插），render 不做 IO。
@@ -1053,10 +1055,11 @@ fn empty_body(
         .items_center()
         .justify_center()
         .p(px(space::S4))
-        .child(column.with_animation(
-            ElementId::Name("se-empty-enter".into()),
-            motion::enter(motion::DUR_MICRO, cx.reduce_motion()),
-            |this, p| this.opacity(p),
-        ))
+        .child(column.opacity(motion::enter_progress(
+            "se-empty-enter",
+            cx.theme().motion_tokens().duration_fast,
+            window,
+            cx,
+        )))
         .into_any_element()
 }

@@ -1,4 +1,8 @@
+use std::time::Duration;
+
 use gpui_kit::assets::IconName;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::prelude::FluentBuilder as _;
 
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::{Icon, Sizable};
@@ -24,7 +28,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let compact = matches!(width, layout::Width::Compact);
     let heat_side = width.is_wide();
     let year = year_of(stats);
-    let animate = app.stats_entrance(cx.background_executor().now(), entrance_span());
+    let animate = mounted_entrance(
+        app.stats_entrance(cx.background_executor().now(), entrance_span(cx)),
+        window,
+        cx,
+    );
 
     let body = div()
         .id("stats-body")
@@ -38,50 +46,66 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             "hero",
             0,
             animate,
-            cx.reduce_motion(),
+            window,
+            cx,
         ))
         .child(reveal(
             kpi_row(stats, &ink, compact),
             "kpi",
             1,
             animate,
-            cx.reduce_motion(),
+            window,
+            cx,
         ))
         .child(reveal(
-            year_card(
-                stats,
-                year,
-                &ink,
-                !heat_side,
-                compact,
-                animate,
-                cx.reduce_motion(),
-            ),
+            year_card(stats, year, &ink, !heat_side, compact, animate, window, cx),
             "year",
             2,
             animate,
-            cx.reduce_motion(),
+            window,
+            cx,
         ))
         .child(reveal(
-            trend_session_row(app, stats, &ink, compact, animate, cx),
+            trend_session_row(app, stats, &ink, compact, animate, window, cx),
             "trend",
             3,
             animate,
-            cx.reduce_motion(),
+            window,
+            cx,
         ))
         .child(reveal(
-            distribution_row(stats, year, &ink, compact, animate, app.stats_hover(), cx),
+            distribution_row(
+                stats,
+                year,
+                &ink,
+                compact,
+                animate,
+                app.stats_hover(),
+                window,
+                cx,
+            ),
             "dist",
             4,
             animate,
-            cx.reduce_motion(),
+            window,
+            cx,
         ));
 
     crate::ui::page_scroll("stats-scroll", &app.stats_scroll, width, body)
 }
 
-fn entrance_span() -> std::time::Duration {
-    motion::DUR_POPOVER + motion::STAGGER_STATS * 4
+// 不再采样后 Sequence 会随帧释放。当前页面一旦落位，数据刷新也不重新入场。
+fn mounted_entrance(animate: bool, window: &mut Window, cx: &mut App) -> bool {
+    let playing = window.use_keyed_state("stats-playing", cx, |_, _| std::cell::Cell::new(true));
+    let playing = playing.read(cx);
+    if !animate {
+        playing.set(false);
+    }
+    playing.get()
+}
+
+fn entrance_span(cx: &App) -> std::time::Duration {
+    cx.theme().motion_tokens().duration_normal + motion::STAGGER_STATS * 4
 }
 
 fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
@@ -116,23 +140,88 @@ fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
         )
 }
 
-fn reveal(el: Div, key: &'static str, ix: u32, animate: bool, reduce: bool) -> AnyElement {
-    // 延迟由官方 Stagger 按序号算（First 原点），进场播放仍走 AnimationExt。
+fn reveal(
+    el: Div,
+    key: &'static str,
+    ix: u32,
+    animate: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let delay = gpui_kit::base::motion::Stagger::new(
         motion::STAGGER_STATS,
         gpui_kit::base::motion::StaggerOrigin::First,
     )
     .delay(ix as usize, 5);
-    once_in(
-        el,
-        ElementId::Name(format!("stats-enter-{key}").into()),
-        motion::enter_after_when(motion::DUR_POPOVER, delay, animate, reduce),
+    let p = motion::enter_after_progress(
+        ("stats-card", key),
+        cx.theme().motion_tokens().duration_normal,
+        delay,
+        animate,
+        window,
+        cx,
+    );
+    el.opacity(p).into_any_element()
+}
+
+fn chart_progress(
+    channel: &'static str,
+    key: &'static str,
+    animate: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    motion::enter_after_progress(
+        (channel, key),
+        motion::DUR_LAYER,
+        Duration::ZERO,
+        animate,
+        window,
+        cx,
     )
 }
 
-fn once_in(el: Div, id: ElementId, animation: Animation) -> AnyElement {
-    el.with_animation(id, animation, |this, p| this.opacity(p))
-        .into_any_element()
+#[cfg(test)]
+mod motion_tests {
+    use super::{entrance_span, motion};
+    use gpui_kit::component::ActiveTheme as _;
+    #[gpui_kit::test]
+    fn motion_stats_entrance(cx: &mut gpui_kit::TestAppContext) {
+        let probe = motion::motion_probe(cx, |mode, w, cx| {
+            assert_eq!(entrance_span(cx).as_millis(), 260);
+            let animate = if mode == 2 {
+                true
+            } else {
+                super::mounted_entrance(mode != 1, w, cx)
+            };
+            motion::enter_after_progress(
+                (
+                    "stats-card",
+                    match mode {
+                        2 => "reduced",
+                        1 => "revisit",
+                        _ => "year",
+                    },
+                ),
+                cx.theme().motion_tokens().duration_normal,
+                motion::STAGGER_STATS,
+                animate,
+                w,
+                cx,
+            )
+        });
+        assert_eq!(probe(cx, 0, 0).0, 0.);
+        let mid = probe(cx, 0, 90).0;
+        assert!(mid > 0. && mid < 1.);
+        assert_eq!(probe(cx, 0, 120).0, 1.);
+        assert_eq!(probe(cx, 0, 0), (1., 0));
+        assert_eq!(probe(cx, 1, 0), (1., 0));
+        // 进场结束后重绘数帧，数据指纹改变也不能让当前页面重新进场。
+        assert_eq!(probe(cx, 1, 0), (1., 0));
+        assert_eq!(probe(cx, 0, 0), (1., 0));
+        cx.update(|cx| cx.set_reduce_motion(true));
+        assert_eq!(probe(cx, 2, 0), (1., 0));
+    }
 }
 
 fn card(ink: &Ink) -> Div {
@@ -553,6 +642,7 @@ fn success_rate(stats: &StatsSummary) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn year_card(
     stats: &StatsSummary,
     year: i32,
@@ -560,10 +650,11 @@ fn year_card(
     stacked: bool,
     compact: bool,
     animate: bool,
-    reduce: bool,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Div {
     let overview = year_overview(stats, year);
-    let heat = year_heatmap(year, stats, ink, animate, reduce);
+    let heat = year_heatmap(year, stats, ink, animate, window, cx);
     let legend = heat_legend(ink);
 
     let body = if stacked {
@@ -752,7 +843,14 @@ fn fact_row(label: &'static str, value: &str, ink: &Ink) -> Div {
         )
 }
 
-fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink, animate: bool, reduce: bool) -> Div {
+fn year_heatmap(
+    year: i32,
+    stats: &StatsSummary,
+    ink: &Ink,
+    animate: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
     let grid = year_grid(year, stats);
 
     let mut month_row = div().w_full().pl(px(28.0)).flex().gap(px(2.0));
@@ -816,6 +914,8 @@ fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink, animate: bool, reduc
                 (Some(day), _) => i18n::stats_day_empty(day),
                 (None, _) => t(L::STATS_NOT_THIS_YEAR).to_owned(),
             };
+            let fg = ink.fg;
+            let day = day.clone().unwrap_or_else(|| cell_key.clone());
             col = col.child(
                 HoverCard::new(ElementId::Name(format!("heat-hover-{cell_key}").into()))
                     .open_delay(motion::DELAY_HOVER_OPEN)
@@ -833,27 +933,30 @@ fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink, animate: bool, reduc
                             .bg(bg)
                             .hover(|s| s.border_color(ink.accent)),
                     )
-                    .child(
+                    .content(move |_, window, cx| {
                         div()
                             .text_size(px(fs::META))
-                            .text_color(ink.fg)
+                            .text_color(fg)
                             .child(label.clone())
-                            .with_animation(
-                                ElementId::Name(format!("heat-hover-in-{cell_key}").into()),
-                                motion::enter(motion::DUR_MICRO, reduce),
-                                |this, p| this.opacity(p).top(px((1.0 - p) * 6.0)),
-                            ),
-                    ),
+                            .opacity(motion::enter_progress(
+                                ("stats-heat-in", day.clone()),
+                                cx.theme().motion_tokens().duration_fast,
+                                window,
+                                cx,
+                            ))
+                    }),
             );
         }
         cells = cells.child(col);
     }
 
-    let cells = once_in(
-        cells,
-        ElementId::Name("stats-heatmap".into()),
-        motion::enter_when(motion::DUR_LAYER, animate, reduce),
-    );
+    let cells = cells.opacity(chart_progress(
+        "stats-chart",
+        "heatmap",
+        animate,
+        window,
+        cx,
+    ));
 
     div()
         .flex()
@@ -919,9 +1022,10 @@ fn trend_session_row(
     ink: &Ink,
     compact: bool,
     animate: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    let trend = trend_card(stats, ink, app.stats_hover(), animate, cx);
+    let trend = trend_card(stats, ink, app.stats_hover(), animate, window, cx);
     let recent = recent_card(app, ink, cx);
     if compact {
         div()
@@ -953,6 +1057,7 @@ fn trend_card(
     ink: &Ink,
     hover: Option<&StatsHover>,
     animate: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     let days = trend_days(stats);
@@ -1001,11 +1106,15 @@ fn trend_card(
             );
         }
 
-        let plot = plot.child(once_in(
-            trend_bars(&days, ink, animate, cx),
-            ElementId::Name("stats-trend-bars".into()),
-            motion::enter_when(motion::DUR_LAYER, animate, cx.reduce_motion()),
-        ));
+        let plot = plot.child(
+            trend_bars(&days, ink, animate, window, cx).opacity(chart_progress(
+                "stats-chart",
+                "trend",
+                animate,
+                window,
+                cx,
+            )),
+        );
 
         let labels = [0usize, 7, 14, 21, 29]
             .iter()
@@ -1063,8 +1172,10 @@ fn trend_bars(
     days: &[(String, f64)],
     ink: &Ink,
     animate: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
+    let grow = chart_progress("stats-bars", "trend", animate, window, cx);
     const FULL_SECS: f64 = 3600.0;
     const PLOT_H: f32 = 120.0;
     let mut bars = div()
@@ -1099,16 +1210,7 @@ fn trend_bars(
         } else {
             bar
         };
-        let bar = if *secs > 0.0 {
-            bar.with_animation(
-                ElementId::Name(format!("trend-grow-{day}").into()),
-                motion::enter_when(motion::DUR_LAYER, animate, cx.reduce_motion()),
-                move |this, p| this.h(px(2.0 + (height - 2.0) * p)),
-            )
-            .into_any_element()
-        } else {
-            bar.into_any_element()
-        };
+        let bar = bar.when(*secs > 0.0, |bar| bar.h(px(2.0 + (height - 2.0) * grow)));
 
         let slot = div()
             .id(ElementId::Name(format!("trend-slot-{day}").into()))
@@ -1255,6 +1357,7 @@ fn recent_card(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
         .child(body)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn distribution_row(
     stats: &StatsSummary,
     year: i32,
@@ -1262,10 +1365,11 @@ fn distribution_row(
     compact: bool,
     animate: bool,
     hover: Option<&StatsHover>,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
-    let month = month_card(stats, year, ink, animate, hover, cx);
-    let weekday = weekday_card(stats, ink, animate, hover, cx);
+    let month = month_card(stats, year, ink, animate, hover, window, cx);
+    let weekday = weekday_card(stats, ink, animate, hover, window, cx);
     let lang = lang_card(stats, ink);
     if compact {
         div()
@@ -1309,6 +1413,7 @@ fn bucket_chart_card(
     spec: BucketChartSpec<'_>,
     ink: &Ink,
     animate: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     let BucketChartSpec {
@@ -1329,7 +1434,7 @@ fn bucket_chart_card(
         .min_w_0()
         .gap(px(space::S4))
         .child(card_header(None, title, desc, hover_text(hover, id), ink))
-        .child(column_chart(id, &series, max, ink, animate, cx))
+        .child(column_chart(id, &series, max, ink, animate, window, cx))
 }
 
 fn month_card(
@@ -1338,6 +1443,7 @@ fn month_card(
     ink: &Ink,
     animate: bool,
     hover: Option<&StatsHover>,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     const MONTH_KEYS: [&str; 12] = [
@@ -1358,6 +1464,7 @@ fn month_card(
         },
         ink,
         animate,
+        window,
         cx,
     )
 }
@@ -1367,6 +1474,7 @@ fn weekday_card(
     ink: &Ink,
     animate: bool,
     hover: Option<&StatsHover>,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     const WEEKDAY_KEYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -1386,6 +1494,7 @@ fn weekday_card(
         },
         ink,
         animate,
+        window,
         cx,
     )
 }
@@ -1396,8 +1505,10 @@ fn column_chart(
     max: f64,
     ink: &Ink,
     animate: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
+    let grow = chart_progress("stats-bars", id, animate, window, cx);
     let ChartSeries {
         keys,
         labels,
@@ -1442,16 +1553,7 @@ fn column_chart(
         } else {
             bar
         };
-        let bar = if *secs > 0.0 {
-            bar.with_animation(
-                ElementId::Name(format!("{id}-grow-{key}").into()),
-                motion::enter_when(motion::DUR_LAYER, animate, cx.reduce_motion()),
-                move |this, p| this.h(px(2.0 + (height - 2.0) * p)),
-            )
-            .into_any_element()
-        } else {
-            bar.into_any_element()
-        };
+        let bar = bar.when(*secs > 0.0, |bar| bar.h(px(2.0 + (height - 2.0) * grow)));
         let slot = div()
             .id(ElementId::Name(format!("{id}-slot-{key}").into()))
             .w_full()
@@ -1466,11 +1568,7 @@ fn column_chart(
         };
         plot = plot.child(slot);
     }
-    let plot = once_in(
-        plot,
-        ElementId::Name(format!("{id}-bars").into()),
-        motion::enter_when(motion::DUR_LAYER, animate, cx.reduce_motion()),
-    );
+    let plot = plot.opacity(chart_progress("stats-chart", id, animate, window, cx));
 
     let mut row = div()
         .flex()

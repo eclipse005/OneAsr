@@ -551,11 +551,12 @@ impl OneAsrApp {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .with_animation(
-                        ElementId::Name(format!("screen-enter-{}", self.screen.nav_id()).into()),
-                        design_motion::enter(design_motion::DUR_MICRO, cx.reduce_motion()),
-                        |this, p| this.opacity(screen_enter_opacity(p)),
-                    )
+                    .opacity(screen_enter_opacity(design_motion::enter_progress(
+                        ("screen-enter", self.screen.nav_id()),
+                        cx.theme().motion_tokens().duration_fast,
+                        window,
+                        cx,
+                    )))
                     .child(content)
                     .into_any_element()
             })

@@ -1,3 +1,4 @@
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::*;
 
@@ -33,7 +34,6 @@ pub(crate) fn facts_with_timing(
     stages: &[(String, u64)],
     total_ms: u64,
     media_sec: Option<f64>,
-    reduce: bool,
 ) -> AnyElement {
     let total = crate::i18n::process_ms(total_ms);
     let elapsed = crate::i18n::elapsed(&total);
@@ -48,6 +48,10 @@ pub(crate) fn facts_with_timing(
 
     let speed =
         crate::app::task::realtime_factor_label(media_sec, total_ms, oneasr_core::i18n::ui_lang());
+    let ink = *ink;
+    let id = id.to_owned();
+    let busiest_ix = busiest_stage(stages);
+    let stages = stages.to_vec();
     let card = HoverCard::new(ElementId::Name(format!("timing-{id}").into()))
         .anchor(Anchor::TopLeft)
         .open_delay(motion::DELAY_HOVER_OPEN)
@@ -61,7 +65,13 @@ pub(crate) fn facts_with_timing(
                 .hover(|style| style.text_color(ink.fg).text_decoration_color(ink.fg))
                 .child(elapsed),
         )
-        .child(
+        .content(move |_, window, cx| {
+            let p = motion::enter_progress(
+                ("timing-in", id.clone()),
+                cx.theme().motion_tokens().duration_fast,
+                window,
+                cx,
+            );
             div()
                 .id(ElementId::Name(format!("timing-card-{id}").into()))
                 .w(px(180.0))
@@ -86,7 +96,7 @@ pub(crate) fn facts_with_timing(
                                 .flex()
                                 .items_center()
                                 .gap(px(space::S2))
-                                .children(speed.map(|speed| {
+                                .children(speed.clone().map(|speed| {
                                     div()
                                         .px(px(space::S2))
                                         .rounded(px(radius::CONTROL))
@@ -101,13 +111,13 @@ pub(crate) fn facts_with_timing(
                                         .font_weight(FontWeight(600.0))
                                         .font_features(crate::design::tabular())
                                         .text_color(ink.accent)
-                                        .child(total),
+                                        .child(total.clone()),
                                 ),
                         ),
                 )
                 .child(div().flex().flex_col().gap(px(space::S1)).children(
                     stages.iter().enumerate().map(|(ix, (label, ms))| {
-                        let busiest = Some(ix) == busiest_stage(stages);
+                        let busiest = Some(ix) == busiest_ix;
                         let weight = if busiest {
                             FontWeight(600.0)
                         } else {
@@ -135,12 +145,8 @@ pub(crate) fn facts_with_timing(
                             )
                     }),
                 ))
-                .with_animation(
-                    ElementId::Name(format!("timing-in-{id}").into()),
-                    motion::enter(motion::DUR_MICRO, reduce),
-                    |card, p| card.opacity(p),
-                ),
-        );
+                .opacity(p)
+        });
 
     div()
         .flex()

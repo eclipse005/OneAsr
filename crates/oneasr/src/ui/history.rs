@@ -543,7 +543,6 @@ fn history_row(
                                 .sum::<u64>()
                                 .max((entry.process_sec * 1000.0) as u64),
                             Some(entry.media_sec),
-                            cx.reduce_motion(),
                         )),
                 ),
         )

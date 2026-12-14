@@ -1,3 +1,4 @@
+use gpui_kit::component::ActiveTheme as _;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -208,6 +209,12 @@ pub(crate) fn render(
     let step = setup.step;
     let step_id = format!("setup-step-{step:?}");
 
+    let p = motion::enter_progress(
+        ("setup-step", step_id),
+        cx.theme().motion_tokens().duration_normal,
+        window,
+        cx,
+    );
     let body = div()
         .flex_1()
         .min_h_0()
@@ -237,11 +244,13 @@ pub(crate) fn render(
                         .gap(px(space::S3))
                         .child(
                             div()
-                                .with_animation(
-                                    ElementId::Name(step_id.clone().into()),
-                                    motion::enter(motion::DUR_POPOVER, cx.reduce_motion()),
-                                    |this, p| this.opacity(p).relative().top(px((1.0 - p) * 8.0)),
-                                )
+                                .opacity(p)
+                                .relative()
+                                .top(motion::slide_offset(
+                                    p,
+                                    cx.theme().motion_tokens().distance_medium,
+                                    window,
+                                ))
                                 .child(match step {
                                     SetupStep::Language => language_step(app, window, cx),
                                     SetupStep::Formats => formats_step(app, cx),
@@ -1038,6 +1047,12 @@ fn asr_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -
         });
     let h_cell = featured_h.read(cx).clone();
     let measured_h = h_cell.get();
+    let p = motion::enter_progress(
+        ("setup-featured-in", selected.as_str()),
+        cx.theme().motion_tokens().duration_normal,
+        window,
+        cx,
+    );
     let crossfade = div()
         .on_children_prepainted(move |bounds, window, _| {
             let Some(first) = bounds.first() else {
@@ -1050,11 +1065,13 @@ fn asr_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -
             }
         })
         .child(featured)
-        .with_animation(
-            ElementId::Name(format!("setup-featured-in-{}", selected.as_str()).into()),
-            motion::enter(motion::DUR_POPOVER, cx.reduce_motion()),
-            |this, p| this.opacity(p).relative().top(px((1.0 - p) * 8.0)),
-        );
+        .opacity(p)
+        .relative()
+        .top(motion::slide_offset(
+            p,
+            cx.theme().motion_tokens().distance_medium,
+            window,
+        ));
     let mut featured_slot = div()
         .id(ElementId::Name("setup-featured".into()))
         .test_support()

@@ -1,11 +1,16 @@
 use std::time::Duration;
 
-use gpui_kit::base::motion::{Presence, PresenceSample, Transition, TransitionId};
+use gpui_kit::base::motion::{
+    Easing, IterationCount, Keyframe, Keyframes, Presence, PresenceSample, Sequence, Timing,
+    Transition, TransitionId, animate_keyframes,
+};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, Pixels, Rems, Window};
 
+#[allow(dead_code)]
 pub const DUR_MICRO: Duration = Duration::from_millis(120);
 
+#[allow(dead_code)]
 pub const DUR_POPOVER: Duration = Duration::from_millis(180);
 
 pub const DUR_LAYER: Duration = Duration::from_millis(240);
@@ -31,6 +36,7 @@ pub const DELAY_HOVER_OPEN: Duration = Duration::from_millis(400);
 
 pub const DELAY_HOVER_CLOSE: Duration = Duration::from_millis(100);
 
+#[allow(dead_code)]
 pub const EASE_OUT: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);
 
 /// 官方 spring（gpui-base）版的 SNAPPY：选中块类滑动指标专用手感。
@@ -61,6 +67,80 @@ pub fn spring_control(cx: &App) -> gpui_kit::base::motion::Spring {
 /// 有界高度沿用主题位移的响应时间与像素容差，临界阻尼避免过冲。
 pub fn spring_bounded_px(cx: &App) -> gpui_kit::base::motion::Spring {
     cx.theme().motion_tokens().spring_move.with_damping(1.0)
+}
+
+pub fn enter_progress(
+    id: impl Into<TransitionId>,
+    duration: Duration,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    enter_after_progress(id, duration, Duration::ZERO, true, window, cx)
+}
+
+pub fn enter_after_progress(
+    id: impl Into<TransitionId>,
+    duration: Duration,
+    delay: Duration,
+    animate: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    if !animate {
+        return 1.0;
+    }
+    *Sequence::new(id, 0.0_f32)
+        .with_step(1.0, enter_transition(duration, cx).delay(delay))
+        .sample(window, cx)
+        .value()
+}
+
+pub fn equalizer_phase(
+    id: impl Into<TransitionId>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<f32> {
+    if cx.reduce_motion() {
+        return None;
+    }
+    thread_local! {
+        static TRACK: Keyframes<f32> = Keyframes::try_new([
+            Keyframe::new(0.0, 0.0).ease(Easing::Linear),
+            Keyframe::new(1.0, 1.0),
+        ]).expect("valid linear keyframes");
+    }
+    TRACK.with(|track| {
+        Some(
+            animate_keyframes(
+                id,
+                track,
+                Timing::new(PULSE_PERIOD)
+                    .iterations(IterationCount::Infinite)
+                    .ease(Easing::Linear),
+                window,
+                cx,
+            )
+            .value,
+        )
+    })
+}
+
+pub fn equalizer_bar_wave(phase: Option<f32>, bar_offset: f32) -> f32 {
+    phase.map_or(0.5, |p| {
+        0.5 - 0.5 * (std::f32::consts::TAU * (p + bar_offset)).cos()
+    })
+}
+
+pub fn event_fade_alpha(elapsed: Duration, duration: Duration, cx: &App) -> Option<f32> {
+    if cx.reduce_motion() {
+        return None;
+    }
+    let sample = Timing::new(duration)
+        .ease(cx.theme().motion_tokens().easing_enter.clone())
+        .sample(elapsed);
+    sample
+        .active
+        .then(|| (1.0 - sample.directed_progress).clamp(0.0, 1.0))
 }
 
 pub fn enter_transition(duration: Duration, cx: &App) -> Transition {
@@ -137,14 +217,17 @@ pub fn effective_duration(dur: Duration, reduce: bool) -> Duration {
     if reduce { Duration::ZERO } else { dur }
 }
 
+#[allow(dead_code)]
 pub fn instant() -> Duration {
     Duration::from_millis(1)
 }
 
+#[allow(dead_code)]
 fn animation_duration(dur: Duration, reduce: bool) -> Duration {
     effective_duration(dur, reduce).max(instant())
 }
 
+#[allow(dead_code)]
 pub fn bezier(p: (f32, f32, f32, f32), t: f32) -> f32 {
     let (x1, y1, x2, y2) = p;
     let t = t.clamp(0.0, 1.0);
@@ -166,11 +249,13 @@ pub fn bezier(p: (f32, f32, f32, f32), t: f32) -> f32 {
     cubic(y1, y2, u)
 }
 
+#[allow(dead_code)]
 fn cubic(p1: f32, p2: f32, u: f32) -> f32 {
     let v = 1.0 - u;
     3.0 * v * v * u * p1 + 3.0 * v * u * u * p2 + u * u * u
 }
 
+#[allow(dead_code)]
 pub fn enter(duration: Duration, reduce: bool) -> gpui_kit::Animation {
     gpui_kit::Animation::new(animation_duration(duration, reduce))
         .with_easing(move |t| bezier(EASE_OUT, t))
@@ -178,6 +263,7 @@ pub fn enter(duration: Duration, reduce: bool) -> gpui_kit::Animation {
 
 const PULSE_PERIOD: Duration = Duration::from_millis(1200);
 
+#[allow(dead_code)]
 pub fn pulse(reduce: bool) -> gpui_kit::Animation {
     if reduce {
         gpui_kit::Animation::new(instant()).with_easing(|_| 0.5)
@@ -200,6 +286,7 @@ pub fn fraction_percent(fraction: f32) -> f32 {
     fraction.clamp(0.0, 1.0) * 100.0
 }
 
+#[allow(dead_code)]
 pub fn enter_after(duration: Duration, delay: Duration, reduce: bool) -> gpui_kit::Animation {
     if reduce {
         return enter(duration, reduce);
@@ -217,10 +304,12 @@ pub fn enter_after(duration: Duration, delay: Duration, reduce: bool) -> gpui_ki
     })
 }
 
+#[allow(dead_code)]
 pub fn enter_when(duration: Duration, animate: bool, reduce: bool) -> gpui_kit::Animation {
     enter(if animate { duration } else { instant() }, reduce)
 }
 
+#[allow(dead_code)]
 pub fn enter_after_when(
     duration: Duration,
     delay: Duration,
@@ -426,4 +515,56 @@ mod tests {
             prev = v;
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn motion_probe<F: FnMut(u8, &mut Window, &mut App) -> f32 + 'static>(
+    cx: &mut gpui_kit::TestAppContext,
+    sample: F,
+) -> impl Fn(&mut gpui_kit::TestAppContext, u8, u64) -> (f32, usize) + use<F> {
+    use gpui_kit::{Context, IntoElement, Render, div, px, size};
+    struct Probe<F>(u8, F, f32);
+    impl<F: FnMut(u8, &mut Window, &mut App) -> f32 + 'static> Render for Probe<F> {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.2 = (self.1)(self.0, window, cx);
+            div()
+        }
+    }
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(100.), px(100.)), move |_, _| Probe(0, sample, 0.));
+    cx.run_until_parked();
+    move |cx, mode, ms| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        handle
+            .update(cx, |view, window, _| {
+                view.0 = mode;
+                window.refresh()
+            })
+            .unwrap();
+        cx.run_until_parked();
+        handle
+            .update(cx, |view, window, cx| {
+                (view.2, window.simulate_next_frame(cx))
+            })
+            .unwrap()
+    }
+}
+
+#[gpui_kit::test]
+fn motion_equalizer_clock(cx: &mut gpui_kit::TestAppContext) {
+    let probe = motion_probe(cx, |_, window, cx| {
+        equalizer_phase("eq", window, cx).unwrap_or(-1.)
+    });
+    assert_eq!(probe(cx, 0, 0).0, 0.);
+    let (p, frames) = probe(cx, 0, 150);
+    assert!((p - 0.125).abs() < 0.001, "phase={p}");
+    assert!(frames > 0);
+    for (offset, expected) in [(0., 0.146447), (1. / 3., 0.982963), (2. / 3., 0.370590)] {
+        let wave = equalizer_bar_wave(Some(p), offset);
+        assert!((wave - expected).abs() < 0.001, "wave={wave}");
+    }
+    cx.update(|cx| cx.set_reduce_motion(true));
+    probe(cx, 0, 0);
+    assert_eq!(probe(cx, 0, 0), (-1., 0));
+    assert_eq!(equalizer_bar_wave(None, 0.), 0.5);
 }

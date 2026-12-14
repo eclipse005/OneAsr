@@ -1108,6 +1108,7 @@ impl OneAsrApp {
 
     pub(crate) fn remove_task(&mut self, id: &str, cx: &mut Context<Self>) {
         let effects = self.queue.remove_task(id, Instant::now());
+        self.match_borders.get_mut().remove(id);
         self.apply_effects(effects, cx);
     }
 
@@ -1127,6 +1128,17 @@ impl OneAsrApp {
             .and_then(|id| self.queue.find_task(id))
             .is_some_and(|t| t.page_kind() == page);
         let effects = self.queue.clear_page(Instant::now(), page);
+        if effects.save_queue {
+            let live: std::collections::HashSet<_> = self
+                .queue
+                .tasks()
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect();
+            self.match_borders
+                .get_mut()
+                .retain(|id, _| live.contains(id.as_str()));
+        }
         if effects.save_queue && running_on_page && self.queue.next_queued_id().is_none() {
             self.runner.clear_batch();
         }

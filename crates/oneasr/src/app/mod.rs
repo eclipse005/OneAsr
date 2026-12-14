@@ -264,6 +264,9 @@ pub(crate) struct OneAsrApp {
     pub(crate) sidebar_focus: FocusHandle,
     pub(crate) queue_focus: FocusHandle,
     pub(crate) queue_scroll: VirtualListScrollHandle,
+    pub(crate) match_borders: std::cell::RefCell<
+        std::collections::HashMap<String, gpui_kit::base::motion::TransitionState<f32>>,
+    >,
     pub(crate) match_focus: FocusHandle,
     pub(crate) match_scroll: VirtualListScrollHandle,
     pub(crate) subtitle_focus: FocusHandle,
@@ -487,6 +490,7 @@ impl OneAsrApp {
             sidebar_focus: cx.focus_handle(),
             queue_focus: cx.focus_handle(),
             queue_scroll: VirtualListScrollHandle::new(),
+            match_borders: Default::default(),
             match_focus: cx.focus_handle(),
             match_scroll: VirtualListScrollHandle::new(),
             subtitle_focus: cx.focus_handle(),

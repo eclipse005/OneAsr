@@ -41,7 +41,7 @@ MD = """| `DUR_KEYBOARD` | **0 ms** | 键盘 |
 """
 
 UI_A = """fn row() {
-    row.with_animation("x", crate::design::motion::enter(crate::design::motion::DUR_ROW_ENTER), |d, p| d.opacity(p))
+    row.opacity(crate::design::motion::enter_progress("x", duration, window, cx))
 }
 """
 UI_B = """let d = crate::design::motion::DUR_MICRO;
@@ -113,11 +113,9 @@ def main() -> int:
                 "Stagger::new()", "animate_keyframes()", "MotionReveal::new()"):
         case(f"直接使用 {api} → 绿", None, ui_a=api)
     case("两个文件都用门面 → 绿", None, ui_a=UI_B)
-    calls = "row.with_animation();" * 9
-    other = calls + "row.with_animation();"
-    case("跨文件累计 19 次 → 绿", None, ui_a=UI_B + calls, ui_b=UI_B + other)
-    case("跨文件累计 20 次 → 红", ".with_animation 调用 20 次，超过上限 19",
-         ui_a=UI_B + calls, ui_b=UI_B + other + "row.with_animation\n();")
+    case("跨文件累计 0 次 → 绿", None, ui_a=UI_B, ui_b=UI_B)
+    case("跨文件累计 1 次 → 红", ".with_animation 调用 1 次，超过上限 0",
+         ui_a=UI_B, ui_b=UI_B + "row.with_animation\n();")
     for token in ("REDUCE_MOTION", "motion_pref", "SPI_GETCLIENTAREAANIMATION",
                   "accessibilityDisplayShouldReduceMotion", "org.gnome.desktop.interface", "enable-animations"):
         case(f"设计层重复探测 {token} → 红", f"禁止重复探测动效偏好：{token}", rs=RS + token)

@@ -188,14 +188,14 @@ fn match_list_panel(
             .flex_col()
             .child(
                 v_virtual_list(cx.entity(), "match-list", sizes, {
-                    move |app, range, _window, cx| {
+                    move |app, range, window, cx| {
                         let mut rows = Vec::with_capacity(range.len());
                         for view_ix in range {
                             if let Some(&task_ix) = indices.get(view_ix)
                                 && let Some(task) = app.tasks().get(task_ix)
                             {
                                 let selected = app.match_selected_id() == Some(task.id.as_str());
-                                rows.push(match_row(app, task, selected, cx));
+                                rows.push(match_row(app, task, selected, window, cx));
                             }
                         }
                         rows
@@ -312,14 +312,65 @@ fn match_status_label(task: &Task) -> &'static str {
     }
 }
 
+fn border_alpha(
+    states: &mut std::collections::HashMap<String, gpui_kit::base::motion::TransitionState<f32>>,
+    id: &str,
+    selected: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    states
+        .entry(id.to_owned())
+        .or_default()
+        .sample(
+            if selected { 1.0 } else { 0.0 },
+            if selected {
+                motion::enter_transition(cx.theme().motion_tokens().duration_fast, cx)
+            } else {
+                motion::exit_transition(cx)
+            },
+            window,
+            cx,
+        )
+        .value
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::{border_alpha, motion};
+    #[gpui_kit::test]
+    fn motion_match_remount(cx: &mut gpui_kit::TestAppContext) {
+        let mut states = Default::default();
+        let probe = motion::motion_probe(cx, move |mode, w, cx| {
+            if mode == 2 {
+                return border_alpha(&mut states, "other", false, w, cx);
+            }
+            border_alpha(&mut states, "selected", mode == 1, w, cx)
+        });
+        assert_eq!(probe(cx, 0, 0).0, 0.);
+        assert_eq!(probe(cx, 1, 0).0, 0.);
+        assert_eq!(probe(cx, 1, 150).0, 1.);
+        probe(cx, 2, 0);
+        assert_eq!(probe(cx, 1, 0), (1., 0));
+    }
+}
+
 fn match_row(
     app: &OneAsrApp,
     task: &Task,
     selected: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let ink = ink(cx);
     let id = task.id.clone();
+    let alpha = border_alpha(
+        &mut app.match_borders.borrow_mut(),
+        &task.id,
+        selected,
+        window,
+        cx,
+    );
     let script_locked = task.status.locks_transcript_actions();
     let row_locked = task.status.locks_row_actions();
 
@@ -504,7 +555,7 @@ fn match_row(
         .aria_label(format!("{} · {status}", task.name))
         .accessibility_id(format!("match-task-{id}"))
         .aria_selected(selected)
-        .when(selected, |this| {
+        .when(alpha > 0.001, |this| {
             this.child(
                 div()
                     .absolute()
@@ -514,11 +565,7 @@ fn match_row(
                         format!("match-sel-frame-{}", task.id).into(),
                     ))
                     .border_color(ink.accent.alpha(0.45))
-                    .with_animation(
-                        "match-sel-in",
-                        motion::enter(motion::DUR_MICRO, cx.reduce_motion()),
-                        |d, p| d.opacity(p),
-                    ),
+                    .opacity(alpha),
             )
         })
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {

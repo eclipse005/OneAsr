@@ -440,11 +440,12 @@ fn nav_group(
                 .border_1()
                 .border_color(ink.accent.alpha(0.30))
                 .bg(ink.accent_soft)
-                .with_animation(
-                    ElementId::Name(anim_id.into()),
-                    motion::enter(motion::DUR_MICRO, cx.reduce_motion()),
-                    |this, p| this.opacity(p),
-                )
+                .opacity(motion::enter_progress(
+                    ("nav-on", anim_id),
+                    cx.theme().motion_tokens().duration_fast,
+                    window,
+                    cx,
+                ))
                 .into_any_element(),
         )
     });
@@ -1141,10 +1142,9 @@ struct EngineTriggerSpec {
 fn engine_trigger(
     spec: EngineTriggerSpec,
     trigger_id: ElementId,
-    pulse_id: ElementId,
+    p: f32,
     hint: String,
     ink: &Ink,
-    reduce: bool,
 ) -> impl gpui_kit::component::Selectable + IntoElement + 'static {
     let ink = *ink;
     btn::ghost(trigger_id)
@@ -1159,11 +1159,7 @@ fn engine_trigger(
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .with_animation(
-                    pulse_id,
-                    motion::enter(motion::DUR_MICRO, reduce),
-                    |this, p| this.opacity(0.62 + 0.38 * p),
-                )
+                .opacity(0.62 + 0.38 * p)
                 .child(div().size(px(6.0)).rounded_full().bg(spec.asr_dot))
                 .when(!spec.compact, |this| {
                     this.child(
@@ -1451,10 +1447,14 @@ fn engine_chip(
             compact,
         },
         trigger_id,
-        pulse_id,
+        motion::enter_progress(
+            pulse_id,
+            cx.theme().motion_tokens().duration_fast,
+            window,
+            cx,
+        ),
         hint,
         ink,
-        cx.reduce_motion(),
     );
 
     let panel_ink = *ink;
