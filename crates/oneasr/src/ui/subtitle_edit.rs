@@ -502,7 +502,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .track_focus(&app.subtitle_focus)
         .key_context("SubtitleEdit")
         .child(toolbar)
-        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+        .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
             // Esc 优先：拖拽中放弃预览，文档与撤销栈丝毫不动。
             if ev.keystroke.key.eq_ignore_ascii_case("escape")
                 && this.style_state().timeline.cue_drag.is_some()
@@ -511,29 +511,53 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 cx.stop_propagation();
                 return;
             }
-            if this.subtitle_edit.is_none() && !this.style_state().inspector_open {
-                if this.handle_player_key(&ev.keystroke, window, cx) {
-                    cx.stop_propagation();
-                    return;
-                }
-                let m = &ev.keystroke.modifiers;
-                if m.control || m.alt || m.platform || m.shift {
-                    return;
-                }
-                match ev.keystroke.key.as_str() {
-                    "[" => {
-                        this.subtitle_align_cue_edge_to_playhead(true, cx);
-                    }
-                    "]" => {
-                        this.subtitle_align_cue_edge_to_playhead(false, cx);
-                    }
-                    "s" | "S" => {
-                        this.subtitle_split_at_playhead(cx);
-                    }
-                    _ => return,
-                }
-                cx.stop_propagation();
+            if this.subtitle_text_input_focused(window, cx) {
+                return;
             }
+            // 播放键在捕获阶段处理，避免空格同时激活子按钮。
+            if this.handle_player_key(&ev.keystroke, window, cx) {
+                cx.stop_propagation();
+                return;
+            }
+            let m = &ev.keystroke.modifiers;
+            let list_focused = this.subtitle_focus.is_focused(window);
+            if m.control
+                || m.alt
+                || m.platform
+                || m.shift
+                || (!list_focused && this.style_state().inspector_open)
+            {
+                return;
+            }
+            match ev.keystroke.key.as_str() {
+                "enter" | "f2" if list_focused => {
+                    if let Some(ix) = this.subtitle_state().and_then(|state| state.selected) {
+                        this.begin_subtitle_edit(ix, window, cx);
+                    }
+                }
+                "up" | "down" if list_focused => {
+                    let delta = if ev.keystroke.key == "down" { 1 } else { -1 };
+                    this.move_subtitle_selection(delta, cx);
+                    if let Some(ms) = this
+                        .subtitle_state()
+                        .and_then(|s| s.selected.and_then(|ix| s.doc.get(ix)).map(|c| c.start_ms))
+                    {
+                        this.seek_to_ms(ms as i64, window, cx);
+                    }
+                }
+                "delete" if list_focused => this.subtitle_delete_cue(cx),
+                "[" => {
+                    this.subtitle_align_cue_edge_to_playhead(true, cx);
+                }
+                "]" => {
+                    this.subtitle_align_cue_edge_to_playhead(false, cx);
+                }
+                "s" | "S" => {
+                    this.subtitle_split_at_playhead(cx);
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
         }))
         .child(body_row)
         .child(super::subtitle_tracks::tracks(app, window, cx))
@@ -756,24 +780,22 @@ fn cue_row(
             || end_state.read(cx).focus_handle(cx).is_focused(window)
             || text_state.read(cx).focus_handle(cx).is_focused(window);
         row = row
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                    cx.stop_propagation();
+                    this.cancel_subtitle_edit(cx);
+                    this.subtitle_focus.focus(window, cx);
+                }
+            }))
             .child(time_input(&start_state, tw))
             .child(time_input(&end_state, tw))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                        if ev.keystroke.key.eq_ignore_ascii_case("escape") {
-                            cx.stop_propagation();
-                            this.cancel_subtitle_edit(cx);
-                        }
-                    }))
-                    .child(
-                        Textarea::new(&text_state)
-                            .appearance(false)
-                            .bordered(false)
-                            .h(px((height - 12.0).max(28.0))),
-                    ),
+                div().flex_1().min_w_0().child(
+                    Textarea::new(&text_state)
+                        .appearance(false)
+                        .bordered(false)
+                        .h(px((height - 12.0).max(28.0))),
+                ),
             )
             .child(count_cell(ix, units, ink.muted))
             .when(focused, |this| {
@@ -799,23 +821,25 @@ fn cue_row(
         .hover(|style| style.bg(if selected { ink.accent_soft } else { ink.hover }))
         .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
             match ev.keystroke.key.as_str() {
-                "enter" | " " => this.begin_subtitle_edit(ix, window, cx),
-                "delete" => this.subtitle_delete_cue(cx),
-                _ => {}
-            }
-        }))
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            // 未选中先选中并定位（无媒体也定位到该条开始），已选中再点才进编辑——
-            // 跟随时第一次点击不该被编辑框抢走。
-            if selected {
-                this.begin_subtitle_edit(ix, window, cx);
-            } else {
-                this.commit_subtitle_edit(cx);
-                if this.subtitle_edit.is_some() {
-                    return;
+                "enter" | "f2" => this.begin_subtitle_edit(ix, window, cx),
+                "delete" => {
+                    this.select_subtitle_cue(ix, cx);
+                    this.subtitle_delete_cue(cx);
                 }
-                this.select_subtitle_cue(ix, cx);
-                this.seek_to_ms(cue.start_ms as i64, window, cx);
+                _ => return,
+            }
+            cx.stop_propagation();
+        }))
+        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+            if matches!(ev,ClickEvent::Keyboard(k) if k.button==KeyboardButton::Space)
+                || !this.commit_and_focus_subtitles(window, cx)
+            {
+                return;
+            }
+            this.select_subtitle_cue(ix, cx);
+            this.seek_to_ms(cue.start_ms as i64, window, cx);
+            if ev.click_count() >= 2 {
+                this.begin_subtitle_edit(ix, window, cx);
             }
         }))
         .when(selected, |this| {

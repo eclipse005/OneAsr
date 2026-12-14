@@ -309,8 +309,8 @@ pub mod L {
     pub const SE_COL_START: Str = Str::new("开始", "Start");
     pub const SE_COL_END: Str = Str::new("结束", "End");
     pub const SE_EDIT_TIP: Str = Str::new(
-        "点一下编辑这条（Enter 提交，Esc 取消）",
-        "Click to edit this cue (Enter commits, Esc cancels)",
+        "双击或按 Enter 编辑（Enter 提交，Esc 取消）",
+        "Double-click or press Enter to edit (Enter commits, Esc cancels)",
     );
     pub const SE_BAD_TIME: Str = Str::new("时间格式不对", "Invalid time format");
     pub const SE_TIME_ORDER: Str = Str::new(

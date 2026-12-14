@@ -1324,7 +1324,7 @@ impl OneAsrApp {
         if self.subtitle_edit.is_some() {
             // 关浮层不吞编辑输入：先校验提交（失败保留输入并报错），
             // 合法则进文档计 dirty，由关闭保护接手。
-            self.commit_subtitle_edit(cx);
+            self.commit_and_focus_subtitles(window, cx);
             changed = true;
         }
         if !changed && self.screen == crate::ui::Screen::History {

@@ -279,14 +279,14 @@ fn subtitle_editor_opens_external_srt_edits_and_undoes(cx: &mut TestAppContext) 
     })
     .expect("render opened subtitles");
 
-    // 点第一条进编辑态，改文字后 Enter 提交。
-    cx.update_window(handle, |_, window, cx| window.click("cue-0", cx))
+    // 双击第一条进编辑态，改文字后 Enter 提交。
+    cx.update_window(handle, |_, window, cx| window.double_click("cue-0", cx))
         .expect("click first cue");
     cx.run_until_parked();
     assert_eq!(
         cx.update(|cx| app.read(cx).subtitle_editing_ix()),
         Some(0),
-        "点条目应直接进入编辑态"
+        "双击条目应直接进入编辑态"
     );
     // 把编辑中的正文输入改掉并回车提交（输入实体从应用状态里取）。
     cx.update_window(handle, |_, window, cx| {
@@ -403,15 +403,19 @@ fn subtitle_block_click_seeks_and_selects_without_style_panel(cx: &mut TestAppCo
     assert_eq!(position_ms, 1_200, "点击字幕块应定位到该条开始时间");
 }
 
-#[gpui_kit::test]
-fn subtitle_row_first_click_seeks_second_click_edits(cx: &mut TestAppContext) {
+pub(super) fn keyboard_editor(
+    cx: &mut TestAppContext,
+    name: &str,
+) -> (
+    gpui_kit::Entity<crate::app::OneAsrApp>,
+    gpui_kit::AnyWindowHandle,
+) {
     use gpui_kit::test::TestWindowExt as _;
-
     let app = fresh_app(cx);
     let dir = pin_data_root();
     let srt = write_srt(
         &dir,
-        "行点击.srt",
+        name,
         "1\n00:00:00,020 --> 00:00:01,040\n嗯。\n\n2\n00:00:01,200 --> 00:00:02,500\n好的。\n",
     );
     cx.update(|cx| {
@@ -425,6 +429,13 @@ fn subtitle_row_first_click_seeks_second_click_edits(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .expect("render rows");
 
+    (app, handle)
+}
+
+#[gpui_kit::test]
+fn subtitle_keyboard_row_space(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let (app, handle) = keyboard_editor(cx, "行点击.srt");
     // 无媒体时点未选中行：选中并定位到该行开始，不进编辑（跟随不被抢焦点）。
     cx.update_window(handle, |_, window, cx| window.click("cue-1", cx))
         .expect("click unselected row");
@@ -441,15 +452,120 @@ fn subtitle_row_first_click_seeks_second_click_edits(cx: &mut TestAppContext) {
     assert_eq!(position_ms, 1_200, "无媒体也应定位到该行开始时间");
     assert_eq!(editing, None, "第一次点击不该进编辑态");
 
-    // 再点已选中行：进入编辑态。
-    cx.update_window(handle, |_, window, cx| window.click("cue-1", cx))
-        .expect("click selected row again");
-    cx.run_until_parked();
-    assert_eq!(
-        cx.update(|cx| app.read(cx).subtitle_editing_ix()),
-        Some(1),
-        "已选中行再次点击应进编辑"
-    );
+    cx.update_window(handle, |_, window, cx| {
+        for playing in [true, false] {
+            window.press("space", cx);
+            assert_eq!(app.read(cx).style_state().playing, playing);
+            assert_eq!(app.read(cx).subtitle_editing_ix(), None);
+        }
+        assert_eq!(
+            app.read(cx)
+                .subtitle_state()
+                .unwrap()
+                .doc
+                .get(1)
+                .unwrap()
+                .text,
+            "好的。"
+        );
+        window.press("right", cx);
+        assert_ne!(app.read(cx).style_state().position_ms, 1200);
+        window.render_frame(cx);
+        window.click("cue-1", cx);
+        assert_eq!(app.read(cx).subtitle_editing_ix(), None);
+        assert_eq!(app.read(cx).style_state().position_ms, 1200);
+        for (key, ix) in [("up", 0), ("down", 1)] {
+            window.press(key, cx);
+            assert_eq!(app.read(cx).subtitle_state().unwrap().selected, Some(ix));
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_keyboard_edit_return(cx: &mut TestAppContext) {
+    use gpui_kit::{Focusable as _, test::TestWindowExt as _};
+    let (app, handle) = keyboard_editor(cx, "编辑焦点.srt");
+    cx.update_window(handle, |_, window, cx| {
+        window.click("cue-1", cx);
+    })
+    .unwrap();
+    for (key, field, exit) in [
+        ("enter", 0, "escape"),
+        ("f2", 1, "escape"),
+        ("enter", 2, "escape"),
+        ("f2", 0, "enter"),
+        ("enter", 1, "enter"),
+        ("enter", 2, "enter"),
+    ] {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.press(key, cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).subtitle_editing_ix(), Some(1));
+            let (_, start, end, text) = app.read(cx).subtitle_edit.clone().unwrap();
+            if field == 0 {
+                window.press("space", cx);
+                assert!(!app.read(cx).style_state().playing);
+                assert!(text.read(cx).value().contains(' '));
+            } else {
+                let input = if field == 1 { start } else { end };
+                input.read(cx).focus_handle(cx).focus(window, cx);
+            }
+            window.press(exit, cx);
+        })
+        .unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).subtitle_editing_ix(), None, "{field} {exit}");
+            assert!(app.read(cx).subtitle_focus.is_focused(window));
+            window.press("space", cx);
+            assert!(app.read(cx).style_state().playing);
+            window.press("space", cx);
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn subtitle_keyboard_transport_and_canvas(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let (app, handle) = keyboard_editor(cx, "播放焦点.srt");
+    cx.update_window(handle, |_, window, cx| {
+        window.click("se-play-toggle", cx);
+        assert!(app.read(cx).style_state().playing);
+        assert!(app.read(cx).subtitle_focus.is_focused(window));
+        window.press("space", cx);
+        assert!(!app.read(cx).style_state().playing);
+        for id in [
+            "se-preview-frame",
+            "se-timeline",
+            "se-block-0",
+            "se-timeline-pan",
+            "se-play-toggle",
+        ] {
+            window.render_frame(cx);
+            window.double_click("cue-0", cx);
+            window.render_frame(cx);
+            let edit = app.read(cx).subtitle_edit.clone().unwrap();
+            edit.3
+                .update(cx, |input, cx| input.set_value(id, window, cx));
+            window.click(id, cx);
+            assert_eq!(app.read(cx).subtitle_editing_ix(), None, "{id}");
+            assert_eq!(
+                app.read(cx)
+                    .subtitle_state()
+                    .unwrap()
+                    .doc
+                    .get(0)
+                    .unwrap()
+                    .text,
+                id
+            );
+            assert!(app.read(cx).subtitle_focus.is_focused(window), "{id}");
+        }
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -752,7 +868,7 @@ fn subtitle_uncommitted_input_counts_dirty_and_blocks_open(cx: &mut TestAppConte
         });
     });
     let handle = open_sized_window(cx, &app, 1360.0, 760.0);
-    cx.update_window(handle, |_, window, cx| window.click("cue-0", cx))
+    cx.update_window(handle, |_, window, cx| window.double_click("cue-0", cx))
         .expect("click first cue");
     cx.run_until_parked();
     // 只改输入框、还没回车：活动编辑输入须计入未保存，关闭与打开都要拦。
@@ -818,7 +934,7 @@ fn subtitle_multiline_text_survives_time_only_edit_and_shift_enter(cx: &mut Test
         });
     });
     let handle = open_sized_window(cx, &app, 1360.0, 760.0);
-    cx.update_window(handle, |_, window, cx| window.click("cue-0", cx))
+    cx.update_window(handle, |_, window, cx| window.double_click("cue-0", cx))
         .expect("click first cue");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
@@ -851,7 +967,7 @@ fn subtitle_multiline_text_survives_time_only_edit_and_shift_enter(cx: &mut Test
     assert_eq!(text, "第一行\n第二行", "只调时间不该改正文");
     assert_eq!(start_ms, 500, "开始时间应已更新");
     // Shift+Enter 在正文里换行而不是提交。
-    cx.update_window(handle, |_, window, cx| window.click("cue-0", cx))
+    cx.update_window(handle, |_, window, cx| window.double_click("cue-0", cx))
         .expect("re-enter edit");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
@@ -895,7 +1011,7 @@ fn subtitle_invalid_edit_survives_delete_and_undo(cx: &mut TestAppContext) {
         });
     });
     let handle = open_sized_window(cx, &app, 1360.0, 760.0);
-    cx.update_window(handle, |_, window, cx| window.click("cue-0", cx))
+    cx.update_window(handle, |_, window, cx| window.double_click("cue-0", cx))
         .expect("click first cue");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
@@ -1758,7 +1874,7 @@ fn subtitle_editor_edit_and_undo_flip_unit_display_between_chars_and_words(
     );
 
     // 进编辑态改写为英文并回车提交：表头翻成词数，条目计数与工具栏汇总同步按词计。
-    cx.update_window(handle, |_, window, cx| window.click("cue-0", cx))
+    cx.update_window(handle, |_, window, cx| window.double_click("cue-0", cx))
         .expect("enter edit");
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {

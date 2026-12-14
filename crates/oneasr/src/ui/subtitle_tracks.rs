@@ -158,7 +158,11 @@ fn build_pan_bar(
     let down_bounds = pan_bounds;
     bar.on_mouse_down(
         MouseButton::Left,
-        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+        cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+            if !this.commit_and_focus_subtitles(window, cx) {
+                cx.stop_propagation();
+                return;
+            }
             cx.stop_propagation();
             if !pannable {
                 return;
@@ -595,7 +599,11 @@ pub(super) fn tracks(
                         .hover(|el| el.bg(ink.accent.alpha(0.35)))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                                if !this.commit_and_focus_subtitles(window, cx) {
+                                    cx.stop_propagation();
+                                    return;
+                                }
                                 cx.stop_propagation();
                                 this.begin_cue_drag(ix, kind, f32::from(e.position.x), cx);
                             }),
@@ -619,7 +627,11 @@ pub(super) fn tracks(
             }
             pill = pill.on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    if !this.commit_and_focus_subtitles(window, cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
                     cx.stop_propagation();
                     this.begin_cue_drag(ix, CueDragKind::Move, f32::from(e.position.x), cx);
                 }),
@@ -749,7 +761,11 @@ pub(super) fn tracks(
         }))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                if !this.commit_and_focus_subtitles(window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if duration == 0 {
                     return;
                 }

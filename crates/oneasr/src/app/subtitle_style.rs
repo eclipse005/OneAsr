@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
@@ -77,6 +78,7 @@ pub(crate) enum StyleToggleKind {
 /// 控件实体：检查器打开时才建（需要窗口造输入框），关了不销毁——值还在，
 /// 再打开不用重建。订阅存在 `subs` 里，实体活着订阅就活着。
 pub(crate) struct StyleControls {
+    pub(crate) focus: FocusHandle,
     font_size: Entity<SliderState>,
     outline_width: Entity<SliderState>,
     shadow: Entity<SliderState>,
@@ -635,7 +637,6 @@ impl OneAsrApp {
         if self.preview_fullscreen() {
             if !open {
                 self.subtitle_style.fullscreen_hud_hovered = false;
-                self.subtitle_focus.focus(window, cx);
             }
             self.bump_fullscreen_hud(cx);
         }
@@ -645,6 +646,11 @@ impl OneAsrApp {
             self.sync_style_from_doc(cx);
             self.ensure_style_controls(window, cx);
             self.flush_stale_style_controls(window, cx);
+            if let Some(controls) = self.subtitle_style.controls() {
+                controls.focus.focus(window, cx);
+            }
+        } else {
+            self.subtitle_focus.focus(window, cx);
         }
         cx.notify();
     }
@@ -774,6 +780,7 @@ impl OneAsrApp {
             },
         ));
         self.subtitle_style.controls = Some(StyleControls {
+            focus: cx.focus_handle(),
             preset_name_input,
             preset_rename_input,
             font_size,
@@ -1526,6 +1533,15 @@ impl OneAsrApp {
         }
     }
 
+    pub(crate) fn subtitle_text_input_focused(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.subtitle_edit.is_some()
+            || self
+                .subtitle_style
+                .controls()
+                .is_some_and(|c| c.text_input_focused(window, cx))
+            || window.has_active_dialog(cx)
+    }
+
     pub(crate) fn handle_player_key(
         &mut self,
         keystroke: &Keystroke,
@@ -1533,18 +1549,13 @@ impl OneAsrApp {
         cx: &mut Context<Self>,
     ) -> bool {
         let m = &keystroke.modifiers;
-        if self.subtitle_edit.is_some()
-            || self.subtitle_style.inspector_open
-            || m.control
-            || m.alt
-            || m.platform
-        {
+        if self.subtitle_text_input_focused(window, cx) || m.control || m.alt || m.platform {
             return false;
         }
         // 部分操作已刷新浮层，避免一次按键启动两次隐藏计时。
         let hud_gen = self.subtitle_style.fullscreen_hud_gen;
         match (m.shift, keystroke.key.as_str()) {
-            (_, "space") => self.toggle_play(cx),
+            (_, "space" | " ") => self.toggle_play(cx),
             (true, "j" | "J") => self.shuttle_back(window, cx),
             (true, "k" | "K") => self.shuttle_pause(cx),
             (true, "l" | "L") => self.shuttle_forward(cx),
@@ -2305,6 +2316,28 @@ impl SubtitleStyleState {
 }
 
 impl StyleControls {
+    pub(crate) fn text_input_focused(&self, window: &Window, cx: &App) -> bool {
+        [
+            &self.font_input,
+            &self.preset_name_input,
+            &self.preset_rename_input,
+        ]
+        .iter()
+        .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
+            || [
+                &self.primary_picker,
+                &self.karaoke_picker,
+                &self.outline_picker,
+                &self.shadow_picker,
+                &self.background_picker,
+            ]
+            .iter()
+            .any(|picker| {
+                let picker = picker.read(cx);
+                picker.is_open() || picker.focus_handle(cx).contains_focused(window, cx)
+            })
+    }
+
     pub(crate) fn preset_name_input(&self) -> &Entity<InputState> {
         &self.preset_name_input
     }

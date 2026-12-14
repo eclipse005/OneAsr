@@ -34,9 +34,9 @@ pub(crate) const PANEL_W: f32 = 300.0;
 pub fn inspector(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let state = app.style_state();
-    if state.controls().is_none() {
+    let Some(controls) = state.controls() else {
         return div().into_any_element();
-    }
+    };
     let has_doc = app.subtitle_state().is_some();
     let burn_reason = app.burn_block_reason();
 
@@ -96,6 +96,7 @@ pub fn inspector(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
     let fixed = state.fullscreen_preview || f32::from(window.viewport_size().width) >= 1430.;
     div()
         .id("se-inspector")
+        .track_focus(&controls.focus)
         .test_support()
         .when(fixed, |el| el.w(px(PANEL_W)))
         .when(!fixed, |el| el.flex_1())
@@ -214,8 +215,11 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
             if ev.click_count() == 2 {
                 this.toggle_preview_fullscreen(window, cx);
-            } else if ev.click_count() == 1 && this.preview_fullscreen() {
-                this.bump_fullscreen_hud(cx);
+            } else if ev.click_count() == 1 {
+                this.commit_and_focus_subtitles(window, cx);
+                if this.preview_fullscreen() {
+                    this.bump_fullscreen_hud(cx);
+                }
             }
         }))
         .test_support()
@@ -431,7 +435,11 @@ fn transport_controls(
                 .disabled(duration_ms == 0)
                 .toggled(state.timeline.loop_cue)
                 .selected(state.timeline.loop_cue)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_loop_cue(cx))),
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    if this.commit_and_focus_subtitles(window, cx) {
+                        this.toggle_loop_cue(cx);
+                    }
+                })),
         )
         .child(
             div()
@@ -451,11 +459,11 @@ fn transport_controls(
                         .accessibility_label(speed_aria)
                         .tooltip(t(L::SE_PLAYBACK_SPEED_TIP))
                         .disabled(duration_ms == 0)
-                        .on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.cycle_playback_speed(cx)
-                            }),
-                        ),
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            if this.commit_and_focus_subtitles(window, cx) {
+                                this.cycle_playback_speed(cx);
+                            }
+                        })),
                 ),
         )
         .child(
@@ -485,9 +493,13 @@ fn transport_controls(
                     .disabled(duration_ms == 0)
                     .toggled(muted)
                     .selected(muted)
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_playback_mute(cx)),
-                    ),
+                    .on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| {
+                            if this.commit_and_focus_subtitles(window, cx) {
+                                this.toggle_playback_mute(cx);
+                            }
+                        },
+                    )),
                 ),
         )
         .child(
@@ -728,7 +740,10 @@ pub(crate) fn fullscreen_preview(
             }
         }))
         .on_mouse_up(MouseButton::Left, cx.listener(end_scrub))
-        .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+        .capture_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+            if this.subtitle_text_input_focused(w, cx) {
+                return;
+            }
             let k = &e.keystroke;
             if k.key.eq_ignore_ascii_case("escape") {
                 this.exit_preview_fullscreen(w, cx);
@@ -756,7 +771,11 @@ fn transport_btn(
     btn::icon(id, icon, label)
         .small()
         .disabled(disabled)
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| action(this, window, cx)))
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            if this.commit_and_focus_subtitles(window, cx) {
+                action(this, window, cx);
+            }
+        }))
         .into_any_element()
 }
 

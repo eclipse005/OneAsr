@@ -13,6 +13,51 @@ fn write_srt(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBu
 }
 
 #[gpui_kit::test]
+fn subtitle_keyboard_inspector(cx: &mut TestAppContext) {
+    use gpui_kit::{Focusable as _, test::TestWindowExt as _};
+    let (app, handle) = super::subtitle_edit::keyboard_editor(cx, "样式焦点.srt");
+    cx.update_window(handle, |_, window, cx| {
+        window.click("se-style-toggle", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).style_state().inspector_open);
+        window.press("space", cx);
+        assert!(app.read(cx).style_state().playing);
+        window.press("space", cx);
+        assert!(!app.read(cx).style_state().playing);
+        window.click("se-preset-box", cx);
+        window.render_frame(cx);
+        window.press("delete", cx);
+        assert_eq!(app.read(cx).subtitle_state().unwrap().doc.len(), 2);
+        window.press("space", cx);
+        assert!(app.read(cx).style_state().playing);
+        window.press("space", cx);
+        assert!(!app.read(cx).style_state().playing);
+        let picker = app
+            .read(cx)
+            .style_state()
+            .controls()
+            .unwrap()
+            .picker(crate::app::subtitle_style::StyleColorKind::Primary)
+            .clone();
+        picker.update(cx, |picker, cx| picker.set_open(true, cx));
+        window.press("space", cx);
+        assert!(!app.read(cx).style_state().playing);
+        picker.update(cx, |picker, cx| picker.set_open(false, cx));
+        let font = app
+            .read(cx)
+            .style_state()
+            .controls()
+            .unwrap()
+            .font_input()
+            .clone();
+        font.read(cx).focus_handle(cx).focus(window, cx);
+        window.press("space", cx);
+        assert!(!app.read(cx).style_state().playing);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn style_inspector_opens_and_preset_applies(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
     use oneasr_core::subtitle::styled::AssAlignment;
@@ -221,7 +266,7 @@ fn burn_pick_commits_pending_edit_and_invalid_edit_blocks_it(cx: &mut TestAppCon
     let handle = open_sized_window(cx, &app, 1360.0, 760.0);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("cue-0", cx)
+        window.double_click("cue-0", cx)
     })
     .expect("enter first cue edit");
     cx.run_until_parked();
@@ -506,11 +551,12 @@ fn frame_step_and_shuttle_shortcuts_end_to_end(cx: &mut TestAppContext) {
         assert!(!app.read(cx).style_state().playing);
         assert_eq!(app.read(cx).style_state().position_ms, pos + 42);
         window.render_frame(cx);
-        let generation = app.read(cx).style_state().preview_frame_gen();
         window.click("se-fs-style-toggle", cx);
         window.render_frame(cx);
         window.key_down(".", false, cx);
-        assert_eq!(app.read(cx).style_state().position_ms, pos + 42);
+        assert_eq!(app.read(cx).style_state().position_ms, pos + 84);
+        let generation = app.read(cx).style_state().preview_frame_gen();
+
         assert!(!app.read(cx).effective_style().background.enabled);
         window.click("se-preset-box", cx);
         window.render_frame(cx);
@@ -524,7 +570,7 @@ fn frame_step_and_shuttle_shortcuts_end_to_end(cx: &mut TestAppContext) {
             PREVIEW_MAX_WIDTH
         );
 
-        // 退出全屏保留检查器，关闭后才恢复播放器快捷键。
+        // 退出全屏保留检查器，关闭前后都能使用播放器快捷键。
         window.click("se-style-toggle", cx);
         window.render_frame(cx);
         assert!(!app.read(cx).style_state().inspector_open);
@@ -532,7 +578,7 @@ fn frame_step_and_shuttle_shortcuts_end_to_end(cx: &mut TestAppContext) {
             app.subtitle_style.video.as_mut().unwrap().fps = None
         });
         window.key_down(".", false, cx);
-        assert_eq!(app.read(cx).style_state().position_ms, pos + 42 + 33);
+        assert_eq!(app.read(cx).style_state().position_ms, pos + 84 + 33);
     })
     .expect("播放器快捷键联调");
 }

@@ -871,31 +871,37 @@ impl OneAsrApp {
         });
         let mut subs = Vec::new();
         subs.push(
-            cx.subscribe_in(&start_state, window, |this, _, event, _, cx| {
+            cx.subscribe_in(&start_state, window, |this, _, event, window, cx| {
                 use gpui_kit::component::input::InputEvent;
                 match event {
                     InputEvent::Change => this.refresh_subtitle_edit_dirty(cx),
-                    InputEvent::PressEnter { shift: false, .. } => this.commit_subtitle_edit(cx),
+                    InputEvent::PressEnter { shift: false, .. } => {
+                        this.commit_and_focus_subtitles(window, cx);
+                    }
                     _ => {}
                 }
             }),
         );
         subs.push(
-            cx.subscribe_in(&end_state, window, |this, _, event, _, cx| {
+            cx.subscribe_in(&end_state, window, |this, _, event, window, cx| {
                 use gpui_kit::component::input::InputEvent;
                 match event {
                     InputEvent::Change => this.refresh_subtitle_edit_dirty(cx),
-                    InputEvent::PressEnter { shift: false, .. } => this.commit_subtitle_edit(cx),
+                    InputEvent::PressEnter { shift: false, .. } => {
+                        this.commit_and_focus_subtitles(window, cx);
+                    }
                     _ => {}
                 }
             }),
         );
         subs.push(
-            cx.subscribe_in(&text_state, window, |this, _, event, _, cx| {
+            cx.subscribe_in(&text_state, window, |this, _, event, window, cx| {
                 use gpui_kit::component::input::InputEvent;
                 match event {
                     InputEvent::Change => this.refresh_subtitle_edit_dirty(cx),
-                    InputEvent::PressEnter { shift: false, .. } => this.commit_subtitle_edit(cx),
+                    InputEvent::PressEnter { shift: false, .. } => {
+                        this.commit_and_focus_subtitles(window, cx);
+                    }
                     _ => {}
                 }
             }),
@@ -905,6 +911,19 @@ impl OneAsrApp {
         self.subtitle_edit = Some((ix, start_state.clone(), end_state, text_state.clone()));
         text_state.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
+    }
+
+    /// 校验失败时保留输入，阻止切换到其他行或播放控件。
+    pub(crate) fn commit_and_focus_subtitles(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.try_commit_subtitle_edit(cx) {
+            return false;
+        }
+        self.subtitle_focus.focus(window, cx);
+        true
     }
 
     /// 提交编辑行：时间解析不过或结束早于开始时保持编辑态并报错，
