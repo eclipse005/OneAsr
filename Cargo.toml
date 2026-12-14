@@ -24,6 +24,25 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 
+# 本地高速验证构建：全部依赖与 oneasr-core 开满 opt-level=3（界面与推理都是正式版速度），
+# 仅 oneasr(bin) 自身保持 opt-level=0 + 增量 + 256 并发单元 + 无 LTO + 无 PDB，
+# 首次缓存依赖后，改 UI 代码的重编速度与 debug 相当（Windows 下因不写 PDB 往往更快）。
+# 用法：cargo run -p oneasr --profile release-fast
+[profile.release-fast]
+inherits = "release"
+opt-level = 0
+lto = "off"
+codegen-units = 256
+incremental = true
+debug = false
+strip = "none"
+
+[profile.release-fast.package."*"]
+opt-level = 3
+
+[profile.release-fast.package.oneasr-core]
+opt-level = 3
+
 # 开发构建的运行时优化（官网 Installation 页专节）：debug 默认不优化 GPUI 栈，
 # 界面会慢得不像样、帧率测不准；只把框架依赖开到 opt-level=3，本 workspace
 # 代码仍保持 debug（断点照常）。代价是首次编译与 CI 编译时间变长。
