@@ -1868,6 +1868,7 @@ impl OneAsrApp {
         match self.screen {
             Screen::Queue => self.select_all_on_page(TaskPageKind::Auto, cx),
             Screen::Transcript => self.select_all_on_page(TaskPageKind::Script, cx),
+            Screen::History => self.toggle_all_history(true, cx),
             _ => {}
         }
     }
@@ -2035,7 +2036,11 @@ impl OneAsrApp {
         }
     }
 
-    pub(crate) fn delete_selected_row(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn delete_selected_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screen == Screen::History {
+            self.confirm_delete_history(window, cx);
+            return;
+        }
         let page = match self.screen {
             Screen::Transcript => TaskPageKind::Script,
             _ => TaskPageKind::Auto,

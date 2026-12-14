@@ -684,3 +684,121 @@ fn history_left_mouse_drag_swipe_checks_and_unchecks(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn history_multi_select_shift_ctrl_a_esc_batch_menu_and_search_isolation(cx: &mut TestAppContext) {
+    use crate::i18n;
+    use gpui_kit::Focusable as _;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(crate::bind_app_keys);
+    let history = cx.update(|cx| app.read(cx).history_view().clone());
+    let dir = pin_data_root();
+    cx.update(|cx| {
+        history.update(cx, |view, cx| {
+            for (ix, id) in ["hm-c", "hm-b", "hm-a"].into_iter().enumerate() {
+                view.push_entry(
+                    crate::history::HistoryEntry {
+                        id: id.into(),
+                        created_at: format!("2026-11-25 12:0{ix}:00"),
+                        day: "2026-11-25".into(),
+                        name: format!("{id}.wav"),
+                        stem: id.into(),
+                        source: dir.join(format!("{id}.wav")),
+                        language: "zh".into(),
+                        media_sec: 10.0,
+                        process_sec: 1.0,
+                        formats: ["srt".to_owned()].into_iter().collect(),
+                        dir: dir.join("history").join(id),
+                        has_timeline: false,
+                        preset: "standard".into(),
+                        script: String::new(),
+                        beautify: false,
+                        has_transcript: false,
+                        alignment: false,
+                        asr_model: "0.6b".into(),
+                        aligner_model: "ultra".into(),
+                        size_bytes: 512,
+                        stages: Vec::new(),
+                    },
+                    cx,
+                );
+            }
+        });
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::History;
+            cx.notify();
+        });
+    });
+
+    let select_all_key = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.ensure_history_search(window, cx));
+        window.render_frame(cx);
+
+        // 先单击 hm-a，再 Shift+点击 hm-c -> 三行全勾选。
+        window.click("hist-row-hm-a", cx);
+        window.render_frame(cx);
+        history.update(cx, |view, cx| view.on_row_click("hm-c", true, cx));
+        window.render_frame(cx);
+        assert_eq!(history.read(cx).state().selected_entries().len(), 3);
+
+        // 右键已勾选行 -> 弹出批量导出/删除菜单。
+        window.right_click("hist-row-hm-b", cx);
+        window.render_frame(cx);
+        let lang = app.read(cx).ui_lang();
+        assert!(
+            window
+                .within("popup-menu")
+                .try_find_by_label(&i18n::export_selected_in(lang, 3))
+                .is_some()
+        );
+        assert!(
+            window
+                .within("popup-menu")
+                .try_find_by_label(&i18n::delete_selected_in(lang, 3))
+                .is_some()
+        );
+        window.within("popup-menu").press("escape", cx);
+        window.render_frame(cx);
+
+        // 列表聚焦下按 Esc 清空全部勾选。
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(history.read(cx).state().checked().is_empty());
+
+        // 列表聚焦下按 Ctrl/Cmd+A 全选。
+        let list_focus = history.read(cx).focus().clone();
+        list_focus.focus(window, cx);
+        window.render_frame(cx);
+        window.press(select_all_key, cx);
+        window.render_frame(cx);
+        assert_eq!(history.read(cx).state().selected_entries().len(), 3);
+
+        // Esc 清空后聚焦搜索框再按 Ctrl/Cmd+A，绝不能抢成全选列表行。
+        window.press("escape", cx);
+        window.render_frame(cx);
+        let search_focus = history
+            .read(cx)
+            .search_input()
+            .unwrap()
+            .read(cx)
+            .focus_handle(cx);
+        search_focus.focus(window, cx);
+        window.render_frame(cx);
+        window.press(select_all_key, cx);
+        window.render_frame(cx);
+        assert!(
+            history.read(cx).state().checked().is_empty(),
+            "历史搜索框内的 Ctrl/Cmd+A 不能劫持为列表全选"
+        );
+    })
+    .unwrap();
+}

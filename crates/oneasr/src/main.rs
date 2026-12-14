@@ -104,6 +104,8 @@ pub(crate) fn bind_app_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-a", StartAllRows, Some("Transcript")),
         KeyBinding::new("up", SelectPrevRow, Some("SubtitleEdit")),
         KeyBinding::new("down", SelectNextRow, Some("SubtitleEdit")),
+        KeyBinding::new(select_all, SelectAllRows, Some("History")),
+        KeyBinding::new("delete", DeleteSelectedRow, Some("History")),
     ]);
 }
 

@@ -475,7 +475,7 @@ impl OneAsrApp {
         let mut queue = QueueState::default();
         let restore_fx = queue.restore(settings.current());
 
-        let history = cx.new(|_| HistoryView::new());
+        let history = cx.new(HistoryView::new);
         cx.subscribe(&history, |this, _, event: &HistoryEvent, cx| {
             this.on_history_event(event, cx);
         })
@@ -1329,6 +1329,9 @@ impl OneAsrApp {
             // 合法则进文档计 dirty，由关闭保护接手。
             self.commit_subtitle_edit(cx);
             changed = true;
+        }
+        if !changed && self.screen == crate::ui::Screen::History {
+            changed = self.history.update(cx, |view, cx| view.clear_checked(cx));
         }
         if !changed && self.collapse_multi_selection_on_current_page() {
             changed = true;

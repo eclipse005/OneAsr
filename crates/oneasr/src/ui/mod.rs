@@ -344,8 +344,8 @@ impl Render for OneAsrApp {
                 cx.listener(|this, _: &crate::StartSelectedRow, _, cx| this.start_selected_row(cx)),
             )
             .on_action(
-                cx.listener(|this, _: &crate::DeleteSelectedRow, _, cx| {
-                    this.delete_selected_row(cx)
+                cx.listener(|this, _: &crate::DeleteSelectedRow, window, cx| {
+                    this.delete_selected_row(window, cx)
                 }),
             )
             .on_action(cx.listener(|this, _: &crate::AddMedia, _, cx| this.pick_files(cx)))

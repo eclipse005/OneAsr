@@ -229,6 +229,8 @@ fn history_list(
 
     div()
         .id("history-list-wrap")
+        .track_focus(view.focus())
+        .key_context("History")
         .flex_1()
         .min_h_0()
         .w_full()
@@ -341,6 +343,8 @@ fn history_row(
 ) -> AnyElement {
     let id = entry.id.clone();
     let checked = view.state().checked().contains(&entry.id);
+    let selected_count = view.state().selected_entries().len();
+    let batch_menu = checked && selected_count >= 2;
     let menu_active = view.menu_target() == Some(entry.id.as_str());
     // 复选框只显示勾选态，不接点击：整行的点击才是开关（与向导格式卡同一先例）。
     // 两处都接的话，点复选框会触发两次、互相抵消。
@@ -405,6 +409,7 @@ fn history_row(
     div()
         .id(ElementId::Name(format!("hist-row-{id}").into()))
         .test_support()
+        .relative()
         .w_full()
         // 高度必须等于列表槽位（ENTRY_LINE_H）：内容自然高度比槽位大，
         // 不定高时行框溢出压住下一行，鼠标贴边界时两行同时命中 hover。
@@ -428,6 +433,17 @@ fn history_row(
             matches!(row_tone(checked, menu_active), RowTone::Checked),
             |this| this.bg(ink.accent_soft),
         )
+        .when(checked, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(px(3.0))
+                    .bg(ink.accent),
+            )
+        })
         .when(
             matches!(row_tone(checked, menu_active), RowTone::Idle),
             |this| this.hover(|style| style.bg(ink.raised)),
@@ -436,8 +452,9 @@ fn history_row(
             MouseButton::Right,
             cx.listener({
                 let id = id.clone();
-                move |this, ev: &MouseDownEvent, _, cx| {
-                    this.on_row_context_down(&id, ev.position, cx)
+                move |this, ev: &MouseDownEvent, window, cx| {
+                    this.focus().focus(window, cx);
+                    this.on_row_context_down(&id, ev.position, cx);
                 }
             }),
         )
@@ -445,7 +462,12 @@ fn history_row(
             MouseButton::Left,
             cx.listener({
                 let id = id.clone();
-                move |this, _: &MouseDownEvent, _, cx| this.on_row_swipe_down(&id, cx)
+                move |this, ev: &MouseDownEvent, window, cx| {
+                    this.focus().focus(window, cx);
+                    if !ev.modifiers.shift {
+                        this.on_row_swipe_down(&id, cx);
+                    }
+                }
             }),
         )
         .on_mouse_move(cx.listener({
@@ -456,10 +478,24 @@ fn history_row(
         }))
         .on_click(cx.listener({
             let id = id.clone();
-            move |this, _: &ClickEvent, _, cx| this.on_toggle_row_checked(&id, !checked, cx)
+            move |this, ev: &ClickEvent, window, cx| {
+                this.focus().focus(window, cx);
+                this.on_row_click(&id, ev.modifiers().shift, cx);
+            }
         }))
         .context_menu({
             let cancel = Rc::new(cx.listener(|this, _: &(), _, cx| this.clear_menu_target(cx)));
+            let export_many: crate::ui::MenuHandler =
+                Rc::new(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    let at = this.menu_target_point().unwrap_or_else(|| ev.position());
+                    this.clear_menu_target(cx);
+                    let _ = this.begin_export_checked_at(at, cx);
+                }));
+            let remove_many: crate::ui::MenuHandler =
+                Rc::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.clear_menu_target(cx);
+                    this.on_delete_checked(window, cx);
+                }));
             let export: crate::ui::MenuHandler = Rc::new(cx.listener({
                 let id = id.clone();
                 move |this, ev: &ClickEvent, _, cx| {
@@ -492,33 +528,51 @@ fn history_row(
             }));
             move |menu, _, _| {
                 let cancel = cancel.clone();
+                let menu = menu.on_cancel(move |w, cx| cancel(&(), w, cx));
+                if batch_menu {
+                    let lang = oneasr_core::i18n::ui_lang();
+                    let export_many = export_many.clone();
+                    let remove_many = remove_many.clone();
+                    return menu
+                        .item(
+                            OneAsrMenuItem::new(i18n::export_selected_in(lang, selected_count))
+                                .icon(IconName::Download)
+                                .on_click(move |e, w, cx| (*export_many)(e, w, cx)),
+                        )
+                        .item(OneAsrMenuItem::separator())
+                        .item(
+                            OneAsrMenuItem::new(i18n::delete_selected_in(lang, selected_count))
+                                .icon(IconName::Trash)
+                                .danger()
+                                .on_click(move |e, w, cx| (*remove_many)(e, w, cx)),
+                        );
+                }
                 let export = export.clone();
                 let reveal = reveal.clone();
                 let copy = copy.clone();
                 let remove = remove.clone();
-                menu.on_cancel(move |w, cx| cancel(&(), w, cx))
-                    .item(
-                        OneAsrMenuItem::new(t(L::HISTORY_EXPORT_ONE))
-                            .icon(IconName::Download)
-                            .on_click(move |e, w, cx| (*export)(e, w, cx)),
-                    )
-                    .item(
-                        OneAsrMenuItem::new(t(L::TASK_OPEN_OUTPUT_DIR))
-                            .icon(IconName::Folder)
-                            .on_click(move |e, w, cx| (*reveal)(e, w, cx)),
-                    )
-                    .item(
-                        OneAsrMenuItem::new(t(L::S_COPY_PATH))
-                            .icon(IconName::Copy)
-                            .on_click(move |e, w, cx| (*copy)(e, w, cx)),
-                    )
-                    .item(OneAsrMenuItem::separator())
-                    .item(
-                        OneAsrMenuItem::new(t(L::HISTORY_DELETE))
-                            .icon(IconName::Trash)
-                            .danger()
-                            .on_click(move |e, w, cx| (*remove)(e, w, cx)),
-                    )
+                menu.item(
+                    OneAsrMenuItem::new(t(L::HISTORY_EXPORT_ONE))
+                        .icon(IconName::Download)
+                        .on_click(move |e, w, cx| (*export)(e, w, cx)),
+                )
+                .item(
+                    OneAsrMenuItem::new(t(L::TASK_OPEN_OUTPUT_DIR))
+                        .icon(IconName::Folder)
+                        .on_click(move |e, w, cx| (*reveal)(e, w, cx)),
+                )
+                .item(
+                    OneAsrMenuItem::new(t(L::S_COPY_PATH))
+                        .icon(IconName::Copy)
+                        .on_click(move |e, w, cx| (*copy)(e, w, cx)),
+                )
+                .item(OneAsrMenuItem::separator())
+                .item(
+                    OneAsrMenuItem::new(t(L::HISTORY_DELETE))
+                        .icon(IconName::Trash)
+                        .danger()
+                        .on_click(move |e, w, cx| (*remove)(e, w, cx)),
+                )
             }
         })
         .child(check)

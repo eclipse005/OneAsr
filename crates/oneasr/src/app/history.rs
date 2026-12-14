@@ -369,6 +369,7 @@ struct HistorySwipe {
 
 pub(crate) struct HistoryView {
     state: HistoryState,
+    focus: FocusHandle,
     scroll: VirtualListScrollHandle,
     search_input: Option<Entity<gpui_kit::component::input::InputState>>,
     search_sub: Option<Subscription>,
@@ -381,24 +382,31 @@ pub(crate) struct HistoryView {
     /// 导出浮层展开点（窗口坐标）：单行按钮、右键菜单、工具栏按钮的点击位置。
     /// 浮层触发器是根上的隐形锚点，靠它定位，而不是固定挂在工具栏按钮上。
     export_anchor: Option<Point<Pixels>>,
+    anchor: Option<(String, bool)>,
     swipe: Option<HistorySwipe>,
 }
 
 impl HistoryView {
-    pub(crate) fn new() -> Self {
-        Self::from_state(HistoryState::load())
+    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+        Self::from_state(HistoryState::load(), cx)
     }
 
-    pub(crate) fn from_state(state: HistoryState) -> Self {
+    pub(crate) fn from_state(state: HistoryState, cx: &mut Context<Self>) -> Self {
         Self {
             state,
+            focus: cx.focus_handle(),
             scroll: VirtualListScrollHandle::new(),
             search_input: None,
             search_sub: None,
             menu_target: None,
             export_anchor: None,
+            anchor: None,
             swipe: None,
         }
+    }
+
+    pub(crate) fn focus(&self) -> &FocusHandle {
+        &self.focus
     }
 
     pub(crate) fn state(&self) -> &HistoryState {
@@ -493,6 +501,21 @@ impl HistoryView {
         fx
     }
 
+    pub(crate) fn begin_export_checked_at(
+        &mut self,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AppEffects {
+        self.export_anchor = Some(at);
+        let fx = self.state.begin_export();
+        if let Some(notice) = fx.notice.clone() {
+            cx.emit(HistoryEvent::Notice(notice));
+        }
+        cx.notify();
+        cx.emit(HistoryEvent::SyncChrome);
+        fx
+    }
+
     pub(crate) fn prepare_delete_checked(&self) -> Option<Confirm> {
         self.state.prepare_delete_checked()
     }
@@ -518,20 +541,66 @@ impl HistoryView {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub(crate) fn on_toggle_row_checked(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
         if self.consume_row_swipe_click() {
             return;
         }
         self.menu_target = None;
         self.state.toggle_checked(id, on);
+        self.anchor = Some((id.to_owned(), on));
         cx.emit(HistoryEvent::SyncChrome);
         cx.notify();
+    }
+
+    pub(crate) fn on_row_click(&mut self, id: &str, shift: bool, cx: &mut Context<Self>) {
+        if self.consume_row_swipe_click() {
+            return;
+        }
+        self.menu_target = None;
+        let next = !self.state.checked().contains(id);
+        if shift && let Some((anchor_id, anchor_on)) = self.anchor.clone() {
+            let ordered: Vec<String> = self
+                .state
+                .filtered()
+                .into_iter()
+                .map(|entry| entry.id.clone())
+                .collect();
+            if let (Some(a), Some(b)) = (
+                ordered.iter().position(|x| x == &anchor_id),
+                ordered.iter().position(|x| x == id),
+            ) {
+                let (lo, hi) = (a.min(b), a.max(b));
+                for item_id in &ordered[lo..=hi] {
+                    self.state.toggle_checked(item_id, anchor_on);
+                }
+                cx.emit(HistoryEvent::SyncChrome);
+                cx.notify();
+                return;
+            }
+        }
+        self.state.toggle_checked(id, next);
+        self.anchor = Some((id.to_owned(), next));
+        cx.emit(HistoryEvent::SyncChrome);
+        cx.notify();
+    }
+
+    pub(crate) fn clear_checked(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.state.checked().is_empty() {
+            return false;
+        }
+        self.state.set_checked(BTreeSet::new());
+        self.anchor = None;
+        cx.emit(HistoryEvent::SyncChrome);
+        cx.notify();
+        true
     }
 
     pub(crate) fn on_row_swipe_down(&mut self, id: &str, cx: &mut Context<Self>) {
         self.clear_menu_target(cx);
         let base_checked = self.state.checked().clone();
         let target_checked = !base_checked.contains(id);
+        self.anchor = Some((id.to_owned(), target_checked));
         self.swipe = Some(HistorySwipe {
             anchor_id: id.to_owned(),
             last_id: id.to_owned(),
@@ -684,6 +753,37 @@ impl HistoryView {
                     let target_id = target_id.clone();
                     let _ = weak.update(cx, |this, cx| {
                         let fx = this.state.delete_single_now(&target_id);
+                        if let Some(notice) = fx.notice {
+                            cx.emit(HistoryEvent::Notice(notice));
+                        }
+                        cx.emit(HistoryEvent::SyncChrome);
+                        cx.notify();
+                    });
+                    true
+                })
+        });
+    }
+
+    pub(crate) fn on_delete_checked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(confirm) = self.state.prepare_delete_checked() else {
+            return;
+        };
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let weak = weak.clone();
+            alert
+                .confirm()
+                .title(confirm.title.clone())
+                .description(confirm.body.clone())
+                .ok_text(confirm.primary.clone())
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                .cancel_text(confirm.cancel.clone())
+                .on_ok(move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        let fx = this.state.delete_checked_now();
                         if let Some(notice) = fx.notice {
                             cx.emit(HistoryEvent::Notice(notice));
                         }

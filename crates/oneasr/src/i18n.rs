@@ -1800,6 +1800,20 @@ pub fn remove_selected_in(lang: UiLang, n: usize) -> String {
     }
 }
 
+pub fn export_selected_in(lang: UiLang, n: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("导出所选 ({n})"),
+        UiLang::En => format!("Export selected ({n})"),
+    }
+}
+
+pub fn delete_selected_in(lang: UiLang, n: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("删除所选 ({n})"),
+        UiLang::En => format!("Delete selected ({n})"),
+    }
+}
+
 pub fn rows_removed_undo_in(lang: UiLang, n: usize) -> String {
     if n <= 1 {
         return L::ROW_REMOVED.get(lang).to_owned();
