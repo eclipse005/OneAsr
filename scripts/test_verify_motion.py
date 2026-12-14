@@ -24,34 +24,26 @@ assert _spec is not None and _spec.loader is not None, "读不到 verify-motion.
 v = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(v)
 
-RS = """pub const DUR_KEYBOARD: Duration = Duration::from_millis(0);
-pub const DUR_MICRO: Duration = Duration::from_millis(120);
-pub const DUR_ROW_ENTER: Duration = Duration::from_millis(140);
-pub const DELAY_HOVER_OPEN: Duration = Duration::from_millis(400);
-pub const EASE_OUT: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);
-pub const SPRING_NAV: (f32, f32, f32) = (520.0, 34.0, 1.0);
-"""
-
-MD = """| `DUR_KEYBOARD` | **0 ms** | 键盘 |
-| `DUR_MICRO` | 120 ms | 悬停 |
-| `DUR_ROW_ENTER` | 140 ms | 行到达 |
-| `DELAY_HOVER_OPEN` | 400 ms | 悬停卡打开 |
-| `EASE_OUT` | 曲线 | 进场 |
-| `SPRING_NAV` | (520, 34, 1.0) | 指示器 |
-"""
+TIMINGS = {"DUR_EXIT": 100, "DELAY_HOVER_OPEN": 400, "STAGGER_STATS": 20, "PULSE_PERIOD": 1200}
+RS = "".join(
+    f"pub const {name}: Duration = Duration::from_millis({ms});\n"
+    for name, ms in TIMINGS.items()
+)
+MD = "".join(f"| `{name}` | {ms} ms |\n" for name, ms in TIMINGS.items())
 
 UI_A = """fn row() {
     row.opacity(crate::design::motion::enter_progress("x", duration, window, cx))
 }
 """
-UI_B = """let d = crate::design::motion::DUR_MICRO;
+UI_B = """let d = crate::design::motion::DUR_EXIT;
 """
 
 
 def scan(rs: str = RS, md: str = MD, ui_a: str = UI_A, ui_b: str = UI_B, missing_md: bool = False) -> list[str]:
     with tempfile.TemporaryDirectory() as td:
         root = pathlib.Path(td)
-        rs_path = root / "motion.rs"
+        rs_path = root / "design" / "motion.rs"
+        rs_path.parent.mkdir()
         md_path = root / "motion.md"
         ui = root / "ui"
         ui.mkdir()
@@ -76,50 +68,33 @@ def case(name: str, expect_problem: str | None, **kwargs) -> None:
 def main() -> int:
     # 诊断里的「→」/中文在 cp936 管道下会抛 UnicodeEncodeError，用例明明过了却报红。
     utf8_when_redirected()
-    case("常量与文档一致 + 动画已接线 → 绿", None)
-    case(
-        "文档少一行 → 红",
-        "DUR_MICRO 在 motion.md",
-        md=MD.replace("| `DUR_MICRO` | 120 ms | 悬停 |\n", ""),
-    )
-    case("文档值写错 → 红", "代码 120ms，文档 200ms", md=MD.replace("120 ms", "200 ms"))
-    # 延迟是第二张表（§2.2），同样要逐行对上：漏一行就等于新 token 没人对账。
-    case(
-        "延迟 token 少一行文档 → 红",
-        "DELAY_HOVER_OPEN 在 motion.md",
-        md=MD.replace("| `DELAY_HOVER_OPEN` | 400 ms | 悬停卡打开 |\n", ""),
-    )
-    case("延迟 token 值写错 → 红", "代码 400ms，文档 300ms", md=MD.replace("400 ms", "300 ms"))
-    case("文档整个读不到 → 红（不静默放行）", "读不到 motion.md", missing_md=True)
-    case(
-        "业务层裸写毫秒 → 红",
-        "业务层裸写了时长/曲线字面量",
-        ui_a=UI_A + "\nlet x = Duration::from_millis(42);\n",
-    )
-    case(
-        "业务层裸写曲线 → 红",
-        "业务层裸写了时长/曲线字面量",
-        ui_a=UI_A + "\nlet e = ease_in(0.5);\n",
-    )
-    case(
-        "没有任何文件引用 motion:: → 红",
-        "动效规范疑似又脱节",
-        ui_a="fn row() {}\n",
-        ui_b="fn bar() {}\n",
-    )
-    case("只有一个文件接线 → 红", "只有 1 个", ui_b="// motion::enter()\n")
-    case("纯 GPUI Kit → 绿", None, ui_a="gpui_kit::base::motion::spring();", ui_b="Presence::new();")
+    case("文档一致，两个文件使用门面，无旧动画", None)
+    for name, ms in TIMINGS.items():
+        row = f"| `{name}` | {ms} ms |\n"
+        case(f"{name} 缺行", f"{name} 在 motion.md", md=MD.replace(row, ""))
+        case(f"{name} 错值", f"{name}：代码 {ms}ms，文档 999ms",
+             md=MD.replace(row, f"| `{name}` | 999 ms |\n"))
+        case(f"{name} 多行", f"{name}，代码里没有",
+             rs="".join(line for line in RS.splitlines(True) if name not in line))
+    case("文档缺失", "读不到 motion.md", missing_md=True)
+    for call in ("Duration::from_millis(", "ease_in(", "cubic_bezier(", "Animation::new("):
+        case(f"禁止 {call}", f"a.rs:4 业务层禁止裸写时长、曲线或旧动画：{call}",
+             ui_a=UI_A + call + "42);")
+    case("零文件接线", "只有 0 个", ui_a="", ui_b="")
+    case("单文件多次调用，忽略行注释", "只有 1 个", ui_a=UI_A * 2,
+         ui_b="// motion::enter_progress() Timing::new() spring() TransitionState")
     for api in ("spring()", "transition()", "Presence::new()", "Sequence::new()",
-                "Stagger::new()", "animate_keyframes()", "MotionReveal::new()"):
-        case(f"直接使用 {api} → 绿", None, ui_a=api)
-    case("两个文件都用门面 → 绿", None, ui_a=UI_B)
-    case("跨文件累计 0 次 → 绿", None, ui_a=UI_B, ui_b=UI_B)
-    case("跨文件累计 1 次 → 红", ".with_animation 调用 1 次，超过上限 0",
-         ui_a=UI_B, ui_b=UI_B + "row.with_animation\n();")
+                "Stagger::new()", "animate_keyframes()", "MotionReveal::new()",
+                "Timing::new()", "let state: TransitionState<f32>;"):
+        case(f"纯 GPUI Kit 接线 {api}", None, ui_a=api, ui_b="Presence::new()")
+    case("注释不算旧调用", None, ui_b=UI_B + "// row.with_animation();")
+    for call in ("row.with_animation();", "row.with_animation\n();"):
+        case(f"旧动画定位 {call!r}", "b.rs:2 禁止 .with_animation", ui_b=UI_B + call)
     for token in ("REDUCE_MOTION", "motion_pref", "SPI_GETCLIENTAREAANIMATION",
                   "accessibilityDisplayShouldReduceMotion", "org.gnome.desktop.interface", "enable-animations"):
-        case(f"设计层重复探测 {token} → 红", f"禁止重复探测动效偏好：{token}", rs=RS + token)
-    case("UI 内重复探测 → 红", "禁止重复探测动效偏好：motion_pref", ui_b=UI_B + "mod motion_pref;")
+        diagnostic = f"禁止重复探测动效偏好：{token}"
+        case(f"设计层重复探测 {token}", diagnostic, rs=RS + token)
+        case(f"UI 重复探测 {token}", diagnostic, ui_b=UI_B + token)
     print("verify-motion 自测全绿")
     return 0
 

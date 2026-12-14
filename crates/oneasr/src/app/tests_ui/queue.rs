@@ -874,7 +874,11 @@ fn segmented_controls_use_arrows_and_a_single_tab_stop(cx: &mut TestAppContext) 
             "右方向键必须把选中项移到下一格"
         );
     });
-    executor.advance_clock(crate::design::motion::DUR_POPOVER * 2);
+    let duration = cx.update(|cx| {
+        use gpui_kit::component::ActiveTheme as _;
+        cx.theme().motion_tokens().duration_normal
+    });
+    executor.advance_clock(duration * 2);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(

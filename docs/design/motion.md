@@ -1,136 +1,85 @@
-# 动效常量
+# OneAsr 动效
 
-界面怎么动，以 `crates/oneasr/src/ui/` 为准。本文只锁 `crates/oneasr/src/design/motion.rs` 里的常量。`scripts/verify-motion.py` 核对下面 §2.1 的时长、§2.2 的延迟与代码同名同值，§2.3 的曲线与弹簧必须在本文出现（值由 `motion.rs` 的单测守）。
+## 1. 设计原则与官方依据
 
-颜色、字号、间距在 `design/tokens.rs`，不在这里。
+遵循 [GPUI Kit Design Guides §Motion](https://gpui-kit.com/docs/design-guides.md#motion)。动效用来解释变化，例如选中了哪一项、浮层从哪里展开、热词落到了哪里。静止画面也要能读懂状态，不给所有组件默认加动效。
 
-## 2. 常量
+`gpui-base` 管采样、打断和生命周期。主题 `MotionTokens` 提供通用策略，`crates/oneasr/src/design/motion.rs` 集中产品参数并封装官方原语。每个独立变化的值用稳定的 ID，改向从当前位置继续。
 
-### 2.1 时长
+## 2. 动效常量与弹簧策略
 
-| token | 值 | 现在用在 |
+### 2.1 通用主题令牌
+
+通过 `cx.theme().motion_tokens()` 读取，以下是默认值。业务代码直接用令牌，不复制数值。
+
+- 时长分为 `duration_fast`（120 ms）、`duration_normal`（180 ms）和 `duration_slow`（280 ms）。
+- 进场、退场、移动分别用 `easing_enter`、`easing_exit`、`easing_move`。
+- 控件和位移弹簧取 `spring_control`、`spring_move`。滑入距离取 `distance_short` 或 `distance_medium`，由 `slide_offset` 换算成像素。
+
+### 2.2 OneAsr 产品专属常量
+
+| 常量 | 时长 | 用途 |
+| --- | ---: | --- |
+| `DUR_EXIT` | 100 ms | 浮层退场 |
+| `DUR_LAYER` | 240 ms | 统计图表生长/淡入、队列行事件高亮消退、剩余时间数字滚动 |
+| `DUR_FLY` | 400 ms | 单枚热词牌飞行 |
+| `DELAY_HOVER_OPEN` | 400 ms | 悬停后等待打开 |
+| `DELAY_HOVER_CLOSE` | 100 ms | 移出后等待关闭 |
+| `STAGGER_STATS` | 20 ms | 统计项依次进场的间隔 |
+| `STAGGER_FLY` | 60 ms | 相邻热词牌的默认起飞间隔 |
+| `STAGGER_FLY_BUDGET` | 1200 ms | 首末两枚词牌起飞的最大时间差 |
+| `PULSE_PERIOD` | 1200 ms | 均衡器循环周期 |
+
+### 2.3 弹簧混合策略（1B）
+
+按目标值的单位确定停止容差。归一化进度和索引用 `0.001`，像素选框、胶囊和有界高度用 `0.1`，避免亚像素尾差持续请求帧。
+
+- 普通控件用 `spring_control`。有界高度用 `spring_bounded_px`，沿用主题位移弹簧的响应时间，以临界阻尼避免越界。
+- 归一化或按索引滑动的指示器用 `spring_snappy`，像素选框和胶囊用 `spring_snappy_px`，允许轻微回弹。
+- 拖拽时用 `.with_travel(false)` 直接跟手。文稿引导线单独采用半像素容差。
+
+## 3. 场景 → 官方原语选型表
+
+| 场景 | 原语 | 使用约定 |
 | --- | --- | --- |
-| `DUR_MICRO` | 120 ms | 状态栏普通通知淡入；导航选中底色淡入；耗时卡淡入；队列从空态切到有任务时整块淡入；参考线读数淡入 |
-| `DUR_EXIT` | 100 ms | 状态栏通知与撤销条的淡出（`Presence`） |
-| `DUR_POPOVER` | 180 ms | 状态栏撤销条淡入；统计卡片进场；分段控件（设置页与模型卡「原版 / 量化」共用）的选中块滑动 |
-| `DUR_LAYER` | 240 ms | 统计柱、趋势、热力图一次性淡入；队列行完成 / 新加入的高亮淡出；进度条数值补间的默认时长 |
-| `DUR_FLY` | 400 ms | 跨区飞行（热词牌从输入框飞入词流）与浮层滑入共用同一时长档 |
+| 数字滚动、状态渐变 | `transition` | 同一目标持续采样，更新时从当前值接续 |
+| 虚拟列表持续选中 | `TransitionState` | 状态跟随业务条目，跨行元素重挂保留 |
+| 选框、胶囊、展开高度 | `spring` | 几何分量独立采样，首次量到直接落位 |
+| 浮层开合 | `Presence` | 通过 `presence_sample` 共用进退场进度，退场结束再卸载 |
+| 一次性进场、延迟进场 | `Sequence` | 用 `enter_progress` 或 `enter_after_progress` 读取进度 |
+| 统计项依次出现 | `Stagger` | 按顺序计算各项延迟 |
+| 事件高亮 | `Timing` | 根据事件已过去的时间采样 |
+| 均衡器循环 | `animate_keyframes` | 各柱共享相位，按偏移取波形 |
+| 任务进度条 | `Progress` | 传入真实百分比，由组件做唯一一次补间，业务层禁止重复补间 |
 
-统计卡片的错开是 `STAGGER_STATS` = 20 ms，叠在 `DUR_POPOVER` 上，最多 4 步。三条进场 `DUR_*` 各自不超过 300 ms，退场比进场最短的一档还短（`DUR_EXIT` < 其余三档）：进场值得看一眼，退场拖长只会挡住后面该出现的内容。
+锁定的 `gpui-base 0.13.0` 在反向首帧用传入的缓动重采上一段。`presence_sample` 用 `phase-direction` 记录前一方向。改向帧沿用上一段缓动，时长取新段，避免位置跳变。后续帧使用新方向的缓动。
 
-### 2.2 延迟
+`ui/motion/frame.rs` 量测卡片并驱动选框的横纵位置和宽高。`rolling.rs` 按字符位置逐位滚动数字。`fly.rs` 量测起终点、安排起飞并绘制飞行中的词牌。轨迹与真实词牌的显隐共用起飞时间，`fly_progress` 保证交接帧精确落位。
 
-延迟不是时长：它决定"什么时候开始"，而不是"用多久变完"，所以不归 300 ms 的动画上限管（`motion.rs` 的上限单测只跑 `DUR_*`）。延迟必须长于所有进场时长，否则等于没有延迟。
+## 4. 生命周期、虚拟列表与退场交互边界
 
-| token | 值 | 现在用在 |
-| --- | --- | --- |
-| `DELAY_HOVER_OPEN` | 400 ms | 所有 `HoverCard` 的打开延迟：队列行错误卡、耗时卡、模型信息卡、统计热力图格子 |
-| `DELAY_HOVER_CLOSE` | 100 ms | 同一批卡片的关闭延迟 |
-| `STAGGER_FLY` | 60 ms | 热词牌批量飞行的起飞间隔：逐词错开数帧，一个个地飞 |
-| `STAGGER_FLY_BUDGET` | 1200 ms | 热词飞行起飞窗口总预算：词再多只压缩间隔（最后一个词的延迟不超过它），间隔仍随词序严格递增，不压平 |
+逻辑关闭时立即撤掉点击、键盘处理、焦点和 `Role::Button`，退场期间只保留绘制。静止后停止请求动画帧。
 
-悬停延迟不要复用 `DUR_*`：它们当初混用（120 / 180 ms）时，鼠标纵向扫过一列行，卡片会一个接一个弹出来又消失，看起来像闪烁。
+虚拟列表不能用元素挂载时刻计时。短暂高亮由 `event_fade_alpha` 按事件绝对时间计算，滚回视口时过期就消失。持续选中的 `TransitionState` 由 GUI 按条目持有。
 
-"预热"（刚关掉一张卡后 300 ms 内，下一张按 0 延迟打开）暂未实现：gpui-kit 的 `HoverCard` 在**渲染时**把 `open_delay` 快照进内部状态（`HoverCardState::sync`），指针进入触发点时用的还是上一帧的值，按"距上次关闭多久"算出来的延迟会滞留（该按 0 时仍是 400 ms，或反过来），而这种时延不可控的卡片比没有预热更糟。
+统计页由 `EntranceMemo` 记录进场依据，`stats-playing` 标记本次挂载是否仍在播放。落位后即使闲置期间释放了序列，刷新数据也不会重播。
 
-### 2.3 曲线
+## 5. 系统减少动态效果与领域内容边界
 
-| token | 值 | 用途 |
-| --- | --- | --- |
-| `EASE_OUT` | `cubic-bezier(0.23, 1, 0.32, 1)` | `motion::enter`、`motion::enter_after` 的唯一曲线（退场曲线走官方 `Easing::EaseIn`） |
+`gpui_kit::init` 接入系统偏好，应用始终读 `cx.reduce_motion()`。不提供独立设置项，不重复探测平台。启用减少动态效果时直接呈现目标状态。热词飞行途中切换时，同一帧清空飞行记录、撤掉飞行层并显示真实词牌。
 
-进场用 ease-out（先快后慢，像"落地"），退场用 ease-in（先慢后快，读完最后一眼才消失）。
+字幕编辑器的 ASS Fade、Pop、卡拉 OK 属于作品效果。视频播放帧调度、音轨波形和播放头跟随媒体时间。这些内容由作品或媒体时钟驱动，不受 UI 的 `reduce_motion` 干涉。
 
-### 2.4 弹簧
+## 6. 测试与门禁
 
-| token | 值（刚度, 阻尼, 质量） | 用途 |
-| --- | --- | --- |
-| `spring_snappy()` | 官方 Spring（response 275ms，阻尼比 0.62，约 9% 过冲） | 分段控件选中块、侧栏魔法药丸、向导步骤胶囊：滑过去再回弹半步 |
+`python3 scripts/verify-motion.py` 执行五项检查，`python3 scripts/test_verify_motion.py` 用临时夹具验证门禁。
 
-弹簧走 gpui-base 官方 `spring()`（策略由 `spring_snappy()` 给出），不再维护自研解析解：静止时零帧请求、打断保留速度、reduce-motion 由官方按 `cx` 接管。活跃状态灯的呼吸周期也留在 `motion.rs` 内部（`PULSE_PERIOD`），不进 `DUR_*` 表：它不是一次性的进场/退场，不适用 300 ms 上限。
+1. 双向核对 §2.2 与源码中四类产品时长的名称和毫秒值。
+2. UI 禁止裸写 `Duration::from_millis(`、`ease_in(`、`cubic_bezier(` 和 `Animation::new(`。
+3. 至少两个 UI 文件使用官方原语或 `motion::` 门面，行注释不计。
+4. UI 禁止任何 `.with_animation(` 调用，违规定位到文件和行号。
+5. 整个 GUI 源码禁止另存减少动态效果偏好或重复探测系统。
 
-## 3. 动效形态
+Rust 单元与 UI 测试覆盖弹簧容差、时长顺序、静止零帧、退场非交互、反向连续、虚拟列表重挂和减少动态效果。
 
-常量之外，`motion.rs` 提供 `enter` / `enter_after`、`Tween`、`Presence`，以及连续的 `Spring` 与 `pulse()`。**UI 层只许用这些入口**，不要在渲染代码里自己算时间差或写曲线。
-
-### 3.1 `enter(duration)` / `enter_after(duration, delay)`
-
-一次性进场，交给 gpui 的 `with_animation`。元素按 **ElementId** 记起始时刻，所以：
-
-- 同一个 ID 只播一次。想让动画重播，就得让元素换 ID（导航选中项的 `nav-{id}-on`、下载频道的 `status-channel-{name}` 都是这个道理）。
-- 持续刷新的内容（下载百分比）必须复用稳定 ID，否则每次刷新都会从 0 淡入，看起来一闪一闪。
-
-`enter_when(duration, animate)` / `enter_after_when(duration, delay, animate)` 是同一件事的“按需”版本：`animate` 为假时换成 `instant()`（1 ms），元素照样包在 `with_animation` 里。统计页靠它在“这一次不播”时保留元素状态，而不是把元素卸下来——卸下再挂就是一个全新的起始时刻，下一帧会从 0 淡入。
-
-### 3.2 `Tween`
-
-连续量的插值，可打断：
-
-```rust
-let mut tween = Tween::with_duration(current, now, DUR_POPOVER);
-tween.retarget(target, now);      // 从当前采样值继续，不从旧端点重来
-if tween.is_running(now) { window.request_animation_frame(); }
-```
-
-- 目标变了就从**当前采样值**重新起步，进度条不会回退，选中块不会先跳回起点。
-- 默认时长 `DUR_LAYER`（进度数值），分段控件的选中块显式传 `DUR_POPOVER`。
-- `dur` 是**请求**时长：真正动不动、走多久，由采样那一刻的动效开关决定。所以用户在滑块滑到一半把动效关掉，它会立刻落到终值，而不是把这一趋走完。
-- `value(now)` 的 `now` 由调用方传（渲染侧用 `cx.background_executor().now()`）：测试可以注入假时钟，不与内部时钟打架。
-- **只有还在补间时才请求下一帧**，静止或空闲时一帧都不排。
-
-### 3.3 官方 `spring()` / `pulse()`
-
-```rust
-let p = spring("nav-pill-asr", selected as f32, motion::spring_snappy(), window, cx);
-```
-
-- 物理弹簧：目标中途变更保留当前速度继续，不会从旧端点重来；落定后不排帧。
-- `reduce_motion()` 时官方实现直接落到终值，不需要调用方分支。
-- `pulse()` 是正弦的 `0 → 1 → 0` easing（`repeat()`），用于活跃任务灯；关掉动效时换成静态中点且 `instant()`，GPUI 的 reduce-motion 分支不会把循环动画冻结在 0。
-
-### 3.4 `Presence<T>`
-
-退场。gpui 的元素没有卸载动画——元素一从树里拿掉就没了，`with_animation` 也不会为"消失"补帧。所以退场只能由调用方把上一帧的值留着：
-
-```rust
-presence.update(next_value, now, motion::exit_hold());   // 每帧喂一次
-let shown = presence.visible(now);                        // 含退场中的旧值
-let alpha = presence.opacity(now);                        // 在场 1，退场 1→0
-if presence.is_exiting(now) { window.request_animation_frame(); }
-```
-
-`exit_hold()` 就是 `DUR_EXIT`（关掉动效时是 0：什么也不留）。退场中的那一条不要再画按钮——点下去已经没有对应动作了。
-
-## 4. 减少动态效果
-
-OneAsr 始终跟随系统，没有单独的动效设置。启动时 `gpui_kit::init(cx)` 初始化 gpui-base 的减少动态效果偏好，支持 Windows、macOS 和 Linux（XDG 桌面门户），并持续接收系统变化。界面统一通过 `cx.reduce_motion()` 读取当前值。
-
-系统开启「减少动态效果」时：
-
-- `enter` / `enter_after` 返回 **1 ms** 的动画，不是 0——gpui 拿时长做除数，0 会算出 NaN，也不该在这里留一个"除零"的坑。`enter_when` / `enter_after_when` 的“这一次不播”档也是这同一个 1 ms（`motion::instant()`），并且丢掉错开的延迟：留延迟的话元素会先隐身几十毫秒再出现。
-- `Tween` 直接把采样值短路到终值（时长是 0，不做插值）；`Spring` 同理，`value`/`velocity` 立刻到终值/0，`is_running` 为假。
-- `pulse()` 不再循环，换成静态中点且不排帧。
-- `exit_hold()` 是 0，`Presence` 不保留旧值，退场那一段根本不播。
-- 热词立即显示真实词牌，取消正在飞行和排队的动画，不再绘制飞行层或请求下一帧。
-
-## 接到界面上的地方
-
-- 状态栏通知淡入、退场淡出。同一下载频道复用稳定动画 ID，百分比更新不重新从 0 淡入；撤销条与通知被清掉时按 `Presence` 再留 `DUR_EXIT` 淡出。
-- 分段控件（`ui/segmented.rs`，设置页 `seg2` / `seg3` 与模型卡的「原版 / 量化」共用）：容器 + 绝对定位的选中块 + 上面的文字格子，选中块的位置在格子之间用官方 `spring`（`motion::spring_snappy()`）滑动。格子宽度由文案决定，所以位置和宽度是 **换算不出来的**，只能由 `on_children_prepainted` 量出来；量到变化时补一帧。内外圆角按设计指南取 `inner = outer − gap`，选中块与容器同一个轮廓。模型卡给每一格传一个「已下载」标记：那一格末尾常驻 12 px 槽位，标记出现/消失都 **不改格子宽度**，所以下载完成不会让选中块跟着跳。
-- 侧栏导航（`ui/chrome.rs`）：`TOP` / `BOTTOM` 各挂一枚绝对定位的 `nav-magic-pill`，用官方 `spring`（`motion::spring_snappy()`）在同一组内纵向滑行；跨组切换时新组的药丸按 `DUR_MICRO` 淡入。行几何由 `on_children_prepainted` 量出，只改药丸的 `top` / `height`，不改行布局。
-- 切屏（`ui/mod.rs`）：内容容器按屏幕身份用 `DUR_MICRO` 淡入，并用 `relative().top` 做 5px → 0 的落位；`top` 不占 Taffy 布局流，静止与关动效时归零。
-- 首启向导（`ui/setup.rs`）：每一步内容按步号用 `DUR_POPOVER` 淡入并上移 8px → 0；底部步骤胶囊宽 6 ↔ 22 px 用官方 `spring`（`motion::spring_snappy()`）平滑伸缩。
-- 队列运行中（`ui/queue.rs`）：媒体格里的三根 2.5px 均衡器柱与状态点用 `pulse()` 呼吸；关掉动效时保留可见的中间亮度。
-- 统计图（`ui/stats.rs`）：趋势柱与分布柱用 `DUR_LAYER` 的 `enter_when` 从基线向上长出，不再只是原地淡入。
-- 统计卡片按组错开淡入（`DUR_POPOVER` + `STAGGER_STATS`），柱状图、趋势、热力图整张淡入（`DUR_LAYER`）。**只在数据变了之后重新挂载（切回这一页）时播一次**：gpui 的元素状态不跨挂载保留（每帧结束 `Frame::finish` 只把这一帧访问过的状态交给下一帧，`next_frame.clear()` 随后清掉其余），切到别的页再回来必然是一次全新挂载——把数据指纹写进动画 ID 拦不住重播，得由挂载之外的应用状态记住「上次给哪份指纹播过」（`app/stats.rs` 的 `EntranceMemo`）。元素自身**永远**包在 `with_animation` 里（`motion::enter_after_when`：不播的那几帧只把时长换成 1 ms，不换 ID、也不卸载），`AnimationState::start` 因此一直保留：正看着这一页时数据变了不会重播（起始时刻还是旧的），也就不会整页闪一下。指纹变了之后的 `DUR_POPOVER + STAGGER_STATS × 4` 之内仍然按完整时长算，否则期间任何一次重渲染（进度补间、悬停图表、改窗口尺寸）都会把时长掉到 1 ms，已经过的时长立刻超过它，淡入会在一帧内跳到终值。
-- 引导向导选择类卡片（语言步、时间轴步）：选中态由滑动选框表达（`ui/motion/frame.rs`，与模型页同一机制：量测卡片位置、四通道 `spring_snappy()` 跟随、卡面不再自绘选中色），选框首帧量到直接落位、不飞入。
-- 引导向导 ASR 步置顶卡：换模型时内容原地淡入+上移 8px（动画键带基础卡 id，切规格不重播），外层高度随实测卡高弹簧（选项行数随模型能力 0–3 行变化），下方「更多」按钮与网格滑行而非跳变。
-- 队列行在**刚完成**或**刚加进来**时高亮一次：行内绝对定位的一层 `accent_soft` 用 `DUR_LAYER` 淡出，不占布局、不改行的元素路径（行上挂着点击、右键菜单与焦点）。判定看 `Task::status_changed_at` / `added_at` 两个时间戳（`ui/queue.rs` 的 `row_highlight`），**不许只靠元素 ID**：队列是虚拟列表，行滚出视口就卸载，滚回来重新挂载时 `with_animation` 会从 0 重播。启动时从 `index.json` 恢复的行没有这两个时间戳，所以不会整列闪一下。
-- 耗时卡淡入。队列行与模型卡都没有位移动画（队列行只有上面那条完成 / 加入高亮），行上其余反馈只用悬停延迟。
-- 队列从空态切到有任务：整块内容换了一个挂载点，按 `DUR_MICRO` 淡入一次；空态分支不挂动画。行内的进度条读 `app.displayed_fraction(cx)`（`Tween` 平滑后的比例），与详情面板、状态栏同一条数据，不再自己取原始进度。
-- 文稿参考线：**悬停**与拖动都显示读数（悬停同样走 `motion::enter(DUR_MICRO)` 的淡入），读数是绝对定位在表头带里的一枚标签——它在行 1 之上，永远不会盖住第一行正文。抓取柄、线宽、行框描边都是静态的，只有颜色随悬停 / 拖动切换：状态不改几何（`docs/lessons.md` §1）。
-- 热词飞行（`ui/motion/fly.rs`）：新词牌从输入框逐个（间隔 `STAGGER_FLY`，整批窗口不超过 `STAGGER_FLY_BUDGET`）弹簧飞进词流里各自的位置。飞行有一口统一的墙钟：ghost 的位置（`fly_progress` 终点归一化为精确 1.0）、真实词牌的隐身窗（渲染期 `chip_hidden`：飞行中、排队中、以及刚出现未被量测登记的新词牌都隐身）与落位交接用同一个 `started + DUR_FLY` 判定，同一帧交接不跳格；更早的做法是 ghost 自带 `with_animation` 时钟 + 落位首帧先亮一帧的「闪一下」，不要回退。ghost 内层与真实词牌同形（含删除钮图标，只不挂事件），全程不透明，从输入框原地出发。
-- 外部文件拖入遮罩（`ui/mod.rs` 的 `drop_overlay`）：根部一层绝对定位暗幕（`accent_soft` 半透明）＋居中 pill（下载图标＋「松开以添加文件」）。入场走 `spring_pop_animation()`（上移 8px＋淡入），退场走官方 `Presence`（`exit_hold()` 100ms 淡出后卸载，空闲不挂载）；空态卡不再挂 `drag_over` 高亮，拖入反馈只归这一处。遮罩全是绝对定位层，拖入前后根布局包围盒不变（`tests_ui` 钉死）。
-- 导航只有**新选中**的那一项播一次底色淡入（`bg` → `accent_soft`），未选中项不挂动画；同一组内的选中变化另由魔法药丸用弹簧滑行，跨组换到新组时药丸重新淡入。
-
-`crates/oneasr/src/ui` 里不要写 `Duration::from_millis`、`ease_in(`、`cubic_bezier(`。时长和曲线从 `motion.rs` 取。
+改动界面后用 `cargo build -p oneasr --features driver` 构建调试版。Windows 下设置 `GPUI_KIT_DRIVER=stdin`，启动 `target/debug/oneasr.exe`，用 `click`、`wait`、`screenshot` 对照开合、快速反向和最终落位，再开启系统减少动态效果复验。
