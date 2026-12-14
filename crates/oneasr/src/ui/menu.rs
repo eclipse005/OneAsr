@@ -140,6 +140,7 @@ struct Session {
     rows: Rc<Cell<Vec<Bounds<Pixels>>>>,
     scroll: ScrollHandle,
     pill: Option<(Pixels, Pixels, Hsla)>,
+    scrollbar_mounted: bool,
     generation: usize,
 }
 
@@ -200,6 +201,7 @@ fn open(
             scroll: ScrollHandle::new(),
             rows: Default::default(),
             pill: None,
+            scrollbar_mounted: false,
             generation,
         },
     );
@@ -455,12 +457,21 @@ impl Session {
             .map(|item| if item.separator { px(9.) } else { px(30.) })
             .fold(px(0.), |acc, h| acc + h);
         let scrollable = estimated_h > limit;
+        self.scrollbar_mounted = self.open && scrollable;
         let mut list = div()
             .relative()
             .flex()
             .flex_col()
             .when(scrollable, |d| d.pr(px(10.)))
-            .child(self.highlight(w, cx).unwrap_or_else(|| div().absolute()));
+            // 用等高裁切层兜住高亮胶囊：弹簧滑向首尾项过冲时不会撑大滚动内容高度，
+            // 也不会让未溢出的短菜单闪出滚动条。
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .overflow_hidden()
+                    .children(self.highlight(w, cx)),
+            );
         for (ix, item) in self.menu.items.iter().enumerate() {
             if item.separator {
                 list = list.child(
@@ -574,7 +585,13 @@ impl Session {
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll),
                         )
-                        .child(Scrollbar::vertical(&self.scroll).mode(ScrollbarMode::Always)),
+                        .when(scrollable, |d| {
+                            d.child(
+                                Scrollbar::vertical(&self.scroll)
+                                    .id("menu-scrollbar")
+                                    .mode(ScrollbarMode::Always),
+                            )
+                        }),
                 )
         } else {
             panel.id("popup-menu-exiting").test_support().child(
@@ -848,6 +865,59 @@ mod tests {
             w.within("popup-menu").press("escape", cx);
             assert!(w.try_find("popup-menu-exiting").is_none());
             assert_eq!(w.simulate_next_frame(cx), 0);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn short_menu_hovering_last_item_never_overflows_or_shows_scrollbar(cx: &mut TestAppContext) {
+        let h = fixture(cx);
+        cx.update_window(h.into(), |_, w, cx| w.right_click("row", cx))
+            .unwrap();
+        advance(cx, h, Duration::from_secs(1));
+        cx.update_window(h.into(), |_, w, cx| {
+            let first = w.within("popup-menu").find_by_label("first").bounds();
+            let last = w.within("popup-menu").find_by_label("last").bounds();
+            w.pointer_move(first.center(), None, cx);
+            w.render_frame(cx);
+            w.pointer_move(last.center(), None, cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        // 扫描弹簧过冲窗口：胶囊短暂滑过最后一项底沿时，短菜单绝不能溢出或挂出滚动条。
+        let mut saw_overshoot = false;
+        let last_top = cx
+            .update_window(h.into(), |_, w, _| {
+                let first = w.within("popup-menu").find_by_label("first").bounds();
+                let last = w.within("popup-menu").find_by_label("last").bounds();
+                last.top() - first.top()
+            })
+            .unwrap();
+        for _ in 0..8 {
+            advance(cx, h, motion::DUR_EXIT / 4);
+            cx.update_window(h.into(), |_, w, cx| {
+                let s = current(w, cx).unwrap();
+                if s.pill.is_some_and(|(y, _, _)| y > last_top) {
+                    saw_overshoot = true;
+                }
+                assert_eq!(
+                    s.scroll.max_offset().y,
+                    px(0.),
+                    "短菜单的高亮胶囊过冲不该撑大滚动内容高度"
+                );
+                assert!(!s.scrollbar_mounted, "未溢出的短菜单不该挂载滚动条");
+            })
+            .unwrap();
+        }
+        assert!(saw_overshoot, "测试必须真的命中弹簧过冲帧");
+
+        // 长菜单溢出时，滚动条必须挂载且产生可滚动余量。
+        cx.update_window(h.into(), |_, w, cx| {
+            w.click("drop", cx);
+            w.render_frame(cx);
+            let s = current(w, cx).unwrap();
+            assert!(s.scrollbar_mounted, "溢出的长菜单必须挂载滚动条");
+            assert!(s.scroll.max_offset().y > px(0.));
         })
         .unwrap();
     }
