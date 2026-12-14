@@ -239,7 +239,7 @@ pub(crate) fn render(
                             div()
                                 .with_animation(
                                     ElementId::Name(step_id.clone().into()),
-                                    motion::enter(motion::DUR_POPOVER),
+                                    motion::enter(motion::DUR_POPOVER, cx.reduce_motion()),
                                     |this, p| this.opacity(p).relative().top(px((1.0 - p) * 8.0)),
                                 )
                                 .child(match step {
@@ -1052,7 +1052,7 @@ fn asr_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -
         .child(featured)
         .with_animation(
             ElementId::Name(format!("setup-featured-in-{}", selected.as_str()).into()),
-            motion::enter(motion::DUR_POPOVER),
+            motion::enter(motion::DUR_POPOVER, cx.reduce_motion()),
             |this, p| this.opacity(p).relative().top(px((1.0 - p) * 8.0)),
         );
     let mut featured_slot = div()

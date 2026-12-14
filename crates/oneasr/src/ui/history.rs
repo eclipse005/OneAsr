@@ -543,6 +543,7 @@ fn history_row(
                                 .sum::<u64>()
                                 .max((entry.process_sec * 1000.0) as u64),
                             Some(entry.media_sec),
+                            cx.reduce_motion(),
                         )),
                 ),
         )
@@ -703,7 +704,7 @@ pub(crate) fn export_popover(
                 // 受控 open 下官方外观动画看不见，补弹簧滑入（向下展开：自上方 10px 处滑入）。
                 .with_animation(
                     ElementId::Name("history-export-pop-in".into()),
-                    crate::design::motion::spring_pop_animation(),
+                    crate::design::motion::spring_pop_animation(cx.reduce_motion()),
                     |this, p| this.opacity(p.clamp(0.0, 1.0)).top(px(-(1.0 - p) * 10.0)),
                 )
         })

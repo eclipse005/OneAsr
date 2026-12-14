@@ -529,6 +529,7 @@ fn model_select_card(
                             effective,
                             selected,
                             ink,
+                            cx.reduce_motion(),
                         ))
                         .child(status_pill(state_text, state_fg)),
                 )
@@ -865,6 +866,7 @@ fn install_strip(
                             false,
                             ink,
                             format!("models-hotword-info-{}", id.as_str()),
+                            cx.reduce_motion(),
                         ))
                         .child(fact_line(&facts, None, ink)),
                 )
@@ -919,13 +921,20 @@ fn strip_facts(id: ModelId) -> Vec<&'static str> {
     }
 }
 
-fn title_with_info(name: &'static str, id: ModelId, active: bool, ink: &Ink) -> HoverCard {
+fn title_with_info(
+    name: &'static str,
+    id: ModelId,
+    active: bool,
+    ink: &Ink,
+    reduce: bool,
+) -> HoverCard {
     title_with_info_key(
         name,
         id,
         active,
         ink,
         format!("models-info-{}", id.as_str()),
+        reduce,
     )
 }
 
@@ -935,6 +944,7 @@ fn title_with_info_key(
     active: bool,
     ink: &Ink,
     key: String,
+    reduce: bool,
 ) -> HoverCard {
     let info_ink = *ink;
     HoverCard::new(ElementId::Name(key.into()))
@@ -951,7 +961,7 @@ fn title_with_info_key(
         .content(move |_, _, _| {
             info_card(id, active, &info_ink).with_animation(
                 ElementId::Name(format!("models-info-in-{}", id.as_str()).into()),
-                crate::design::motion::enter(crate::design::motion::DUR_MICRO),
+                crate::design::motion::enter(crate::design::motion::DUR_MICRO, reduce),
                 |this, p| this.opacity(p).top(px((1.0 - p) * 6.0)),
             )
         })

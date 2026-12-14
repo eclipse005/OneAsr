@@ -440,7 +440,7 @@ fn drop_overlay(
     // opacity-0 层没有退场可播，也会让「空闲无遮罩」不成立。
     let sample = gpui_kit::base::motion::Presence::new("drop-overlay-presence", external_drag_over)
         .transition(
-            gpui_kit::base::motion::Transition::new(design_motion::exit_hold())
+            gpui_kit::base::motion::Transition::new(design_motion::exit_hold(cx.reduce_motion()))
                 .easing(gpui_kit::base::motion::Easing::EaseIn),
         )
         .sample(window, cx);
@@ -499,7 +499,7 @@ fn drop_overlay(
                 //（lang_picker 同款组合：两口时钟各管一段，不混算）。
                 .with_animation(
                     ElementId::Name("drop-overlay-in".into()),
-                    design_motion::spring_pop_animation(),
+                    design_motion::spring_pop_animation(cx.reduce_motion()),
                     move |this, p| {
                         this.opacity((p * presence).clamp(0.0, 1.0))
                             .relative()
@@ -568,7 +568,7 @@ impl OneAsrApp {
                     .flex_col()
                     .with_animation(
                         ElementId::Name(format!("screen-enter-{}", self.screen.nav_id()).into()),
-                        design_motion::enter(design_motion::DUR_MICRO),
+                        design_motion::enter(design_motion::DUR_MICRO, cx.reduce_motion()),
                         |this, p| this.opacity(screen_enter_opacity(p)),
                     )
                     .child(content)

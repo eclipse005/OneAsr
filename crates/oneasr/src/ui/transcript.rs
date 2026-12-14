@@ -20,7 +20,7 @@ mod search;
 
 fn presence(id: &'static str, show: bool, window: &mut Window, cx: &mut App) -> PresenceSample {
     Presence::new(id, show)
-        .transition(Transition::new(motion::exit_hold()).easing(Easing::EaseIn))
+        .transition(Transition::new(motion::exit_hold(cx.reduce_motion())).easing(Easing::EaseIn))
         .sample(window, cx)
 }
 
@@ -510,9 +510,11 @@ fn match_row(
                         format!("match-sel-frame-{}", task.id).into(),
                     ))
                     .border_color(ink.accent.alpha(0.45))
-                    .with_animation("match-sel-in", motion::enter(motion::DUR_MICRO), |d, p| {
-                        d.opacity(p)
-                    }),
+                    .with_animation(
+                        "match-sel-in",
+                        motion::enter(motion::DUR_MICRO, cx.reduce_motion()),
+                        |d, p| d.opacity(p),
+                    ),
             )
         })
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -1307,7 +1309,7 @@ fn editor_wrap(
             }
             .with_animation(
                 "tr-guide-in",
-                motion::spring_pop_animation(),
+                motion::spring_pop_animation(cx.reduce_motion()),
                 move |d, p| {
                     d.opacity((p * readout.progress).clamp(0., 1.))
                         .top(px(space::S2 + (p - 1.) * 8.))
@@ -1438,7 +1440,7 @@ fn document(
                                     .child(pill("transcript-dirty-badge", label, &ink))
                                     .with_animation(
                                         "tr-dirty-in",
-                                        motion::enter(motion::DUR_MICRO),
+                                        motion::enter(motion::DUR_MICRO, cx.reduce_motion()),
                                         move |d, p| d.opacity(p * dirty.progress),
                                     ),
                             )
@@ -1607,7 +1609,7 @@ fn document(
                     .child(jump_label)
                     .with_animation(
                         "tr-warning-in",
-                        motion::enter(motion::DUR_MICRO),
+                        motion::enter(motion::DUR_MICRO, cx.reduce_motion()),
                         move |d, p| d.opacity(p * warning.progress),
                     ),
             )

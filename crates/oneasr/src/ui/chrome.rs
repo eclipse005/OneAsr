@@ -444,7 +444,7 @@ fn nav_group(
                 .bg(ink.accent_soft)
                 .with_animation(
                     ElementId::Name(anim_id.into()),
-                    motion::enter(motion::DUR_MICRO),
+                    motion::enter(motion::DUR_MICRO, cx.reduce_motion()),
                     |this, p| this.opacity(p),
                 )
                 .into_any_element(),
@@ -616,7 +616,7 @@ pub fn status_bar(
         // 批量运行时提示位让给进度：Presence 按逻辑关采样，退场在批量期间播完。
         let _ = gpui_kit::base::motion::Presence::new("status-presence", false)
             .transition(
-                gpui_kit::base::motion::Transition::new(motion::exit_hold())
+                gpui_kit::base::motion::Transition::new(motion::exit_hold(cx.reduce_motion()))
                     .easing(gpui_kit::base::motion::Easing::EaseIn),
             )
             .sample(window, cx);
@@ -719,7 +719,7 @@ pub fn status_bar(
     // 官方 Presence：逻辑开合决定采样目标，退场期间保持挂载播完。
     let sample = gpui_kit::base::motion::Presence::new("status-presence", message.is_some())
         .transition(
-            gpui_kit::base::motion::Transition::new(motion::exit_hold())
+            gpui_kit::base::motion::Transition::new(motion::exit_hold(cx.reduce_motion()))
                 .easing(gpui_kit::base::motion::Easing::EaseIn),
         )
         .sample(window, cx);
@@ -763,7 +763,7 @@ pub fn status_bar(
                 let (anim_id, duration) = status_anim_spec(message);
                 row.with_animation(
                     ElementId::Name(anim_id.into()),
-                    crate::design::motion::enter(duration),
+                    crate::design::motion::enter(duration, cx.reduce_motion()),
                     |this, p| this.opacity(p),
                 )
                 .into_any_element()
@@ -783,7 +783,7 @@ pub fn status_bar(
                 let (anim_id, duration) = status_anim_spec(message);
                 row.with_animation(
                     ElementId::Name(anim_id.into()),
-                    crate::design::motion::enter(duration),
+                    crate::design::motion::enter(duration, cx.reduce_motion()),
                     |this, p| this.opacity(p),
                 )
                 .into_any_element()
@@ -1171,6 +1171,7 @@ fn engine_trigger(
     pulse_id: ElementId,
     hint: String,
     ink: &Ink,
+    reduce: bool,
 ) -> impl gpui_kit::component::Selectable + IntoElement + 'static {
     let ink = *ink;
     btn::ghost(trigger_id)
@@ -1185,9 +1186,11 @@ fn engine_trigger(
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .with_animation(pulse_id, motion::enter(motion::DUR_MICRO), |this, p| {
-                    this.opacity(0.62 + 0.38 * p)
-                })
+                .with_animation(
+                    pulse_id,
+                    motion::enter(motion::DUR_MICRO, reduce),
+                    |this, p| this.opacity(0.62 + 0.38 * p),
+                )
                 .child(div().size(px(6.0)).rounded_full().bg(spec.asr_dot))
                 .when(!spec.compact, |this| {
                     this.child(
@@ -1469,6 +1472,7 @@ fn engine_chip(
         pulse_id,
         hint,
         ink,
+        cx.reduce_motion(),
     );
 
     let panel_ink = *ink;
@@ -1490,7 +1494,7 @@ fn engine_chip(
     let exit_sample =
         gpui_kit::base::motion::Presence::new(format!("engine-popover-presence-{ROLE}"), is_open)
             .transition(
-                gpui_kit::base::motion::Transition::new(motion::exit_hold())
+                gpui_kit::base::motion::Transition::new(motion::exit_hold(cx.reduce_motion()))
                     .easing(gpui_kit::base::motion::Easing::EaseIn),
             )
             .sample(window, cx);
@@ -1507,7 +1511,7 @@ fn engine_chip(
             cx.listener(move |this, open: &bool, _, cx| this.set_engine_menu(ROLE, *open, cx)),
         )
         .trigger(trigger)
-        .content(move |_, _, _| {
+        .content(move |_, _, cx| {
             div()
                 .id(ElementId::Name(
                     format!("engine-popover-panel-{ROLE}").into(),
@@ -1570,7 +1574,7 @@ fn engine_chip(
                 // 动画在受控 open 下看不见（挂载即终点帧），靠这层补。
                 .with_animation(
                     ElementId::Name(format!("engine-popover-in-{ROLE}").into()),
-                    motion::spring_pop_animation(),
+                    motion::spring_pop_animation(cx.reduce_motion()),
                     move |this, p| {
                         this.opacity((p * exit_progress).clamp(0.0, 1.0))
                             .relative()

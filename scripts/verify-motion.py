@@ -7,12 +7,13 @@
 但 2.0.0 评审时发现：业务代码一次都没引用过它们 —— UI 全是瞬时切换，
 规范成了纸面文章。单测守的是"常量自身合法"，守不住"有没有被用"。
 
-三道检查：
+五道检查：
   1. motion.rs 的 DUR_* / DELAY_* 与 docs/design/motion.md §2.1 / §2.2 表格逐行同名同值；
   2. UI 层不许裸写 Duration::from_millis / ease_in( / cubic_bezier( 字面量
      （时长与曲线只能来自 motion.rs，否则两处真相迟早分叉）；
-  3. UI 层必须至少两个文件引用 motion::，且真的出现 with_animation / motion::enter
-     （把"规范与实现脱节"变成红灯，而不是靠人记得）。
+  3. 至少两个 UI 文件使用 GPUI Kit 动效或 motion:: 门面；
+  4. 限制 .with_animation 调用总数；
+  5. 全部 GUI 源码只从 GPUI 读取减少动态效果偏好。
 
 用法
 ----
@@ -41,6 +42,18 @@ SPRING_RE = re.compile(r"pub const (SPRING_\w+): \(f32, f32, f32\) = \(([^)]+)\)
 MD_DUR_RE = re.compile(r"\|\s*`((?:DUR|DELAY)_\w+)`\s*\|\s*\*{0,2}(\d+)\s*ms\*{0,2}\s*\|")
 BARE_MS_RE = re.compile(r"Duration::from_millis\(")
 BARE_CURVE_RE = re.compile(r"\b(?:ease_in|cubic_bezier)\(")
+
+
+MAX_LEGACY_WITH_ANIMATION = 30
+LEGACY_RE = re.compile(r"\.\s*with_animation\s*\(")
+WIRED_RE = re.compile(
+    r"\b(?:motion|Presence|Sequence|Stagger|MotionReveal)\s*::"
+    r"|\b(?:spring|transition|animate_keyframes)\s*\("
+)
+FORBIDDEN = (
+    "REDUCE_MOTION", "motion_pref", "SPI_GETCLIENTAREAANIMATION",
+    "accessibilityDisplayShouldReduceMotion", "org.gnome.desktop.interface", "enable-animations",
+)
 
 
 def _read(path: pathlib.Path, problems: list[str]) -> str:
@@ -89,16 +102,24 @@ def scan(motion_rs: pathlib.Path, motion_md: pathlib.Path, ui_dir: pathlib.Path)
             if BARE_MS_RE.search(line) or BARE_CURVE_RE.search(line):
                 problems.append(f"{path.name}:{i} 业务层裸写了时长/曲线字面量：{line.strip()}")
 
-    # 3. 规范必须真的接进 UI（2.0.0 的教训）。
-    wired = [p for p, src in sources.items() if "motion::" in src]
-    with_anim = any("with_animation(" in src for src in sources.values())
-    uses_enter = any("motion::enter(" in src for src in sources.values())
-    if len(wired) < 2:
-        problems.append(f"只有 {len(wired)} 个 UI 文件引用 motion::，动效规范疑似又脱节了")
-    if not with_anim:
-        problems.append("UI 层没有 with_animation，动效没有真正播放")
-    if not uses_enter:
-        problems.append("UI 层没有 motion::enter，时长与曲线没有走规范常量")
+    # 3. 行注释中的示例不计入接线或调用数。
+    code = [re.sub(r"//[^\n]*", "", src) for src in sources.values()]
+    wired = sum(bool(WIRED_RE.search(src)) for src in code)
+    if wired < 2:
+        problems.append(f"只有 {wired} 个 UI 文件使用动效，动效规范疑似又脱节了")
+
+    # 4. 跨文件累计，同一行的多次调用也分别计数。
+    legacy = sum(len(LEGACY_RE.findall(src)) for src in code)
+    if legacy > MAX_LEGACY_WITH_ANIMATION:
+        problems.append(f".with_animation 调用 {legacy} 次，超过上限 {MAX_LEGACY_WITH_ANIMATION}")
+
+    # 5. 从注入的 UI 目录定位整个 src，包含启动和设计代码。
+    src_dir = ui_dir.parent
+    for path in sorted(src_dir.rglob("*.rs")):
+        src = sources[path] if path in sources else _read(path, problems)
+        for token in FORBIDDEN:
+            if token in src or token == path.stem:
+                problems.append(f"{path.relative_to(src_dir)} 禁止重复探测动效偏好：{token}，请用 cx.reduce_motion()")
     return problems
 
 
@@ -113,7 +134,7 @@ def main() -> int:
             print(f"  - {line}", file=sys.stderr)
         print("动效规范校验失败", file=sys.stdout)
         return 1
-    print("动效规范校验通过（常量与文档对齐、业务层无裸字面量、动画已接线）")
+    print("动效规范校验通过（常量与文档对齐、业务层无裸字面量、动画已接线、旧调用未超限、偏好来源唯一）")
     return 0
 
 

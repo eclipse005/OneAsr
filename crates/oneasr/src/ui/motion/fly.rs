@@ -105,67 +105,61 @@ pub(crate) fn on_area(
     store: &FlyShared,
     words: &[String],
     bounds: Vec<Bounds<Pixels>>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+    cx: &App,
+) -> bool {
+    let mut store = store.borrow_mut();
+    if cx.reduce_motion() {
+        store.flights.clear();
+        store.known = words.iter().cloned().collect();
+        store.primed = true;
+        return false;
+    }
     let Some(first) = bounds.first() else {
-        return;
+        return false;
     };
     let origin = (f32::from(first.origin.x), f32::from(first.origin.y));
     let now = cx.background_executor().now();
-    let has_flights = {
-        let mut store = store.borrow_mut();
-        // 过期飞行清掉（真实词牌已接管显示）；飞行途中被删的词也清掉，
-        // 不让 ghost 飞向一个已经不存在的落点。
-        store.flights.retain(|flight| {
-            now < flight.started + motion::DUR_FLY && words.contains(&flight.word)
-        });
+    store
+        .flights
+        .retain(|flight| now < flight.started + motion::DUR_FLY && words.contains(&flight.word));
 
-        if !store.primed {
-            // 首帧只登记、不飞行：这一屏的词一个都别藏（见 chip_hidden）。
-            store.known = words.iter().cloned().collect();
-            store.primed = true;
-            false
-        } else {
-            let fresh: Vec<&String> = words
-                .iter()
-                .filter(|word| !store.known.contains(*word))
-                .collect();
-            store.known = words.iter().cloned().collect();
-            if !motion::reduce_motion()
-                && let Some(input) = store.input_bounds
-            {
-                let count = fresh.len();
-                for (ix, word) in fresh.iter().enumerate() {
-                    let Some(to) = store.chip_bounds.get(*word).copied() else {
-                        continue;
-                    };
-                    // 出发点对齐输入框里文字的起始处（左内边距 S3、垂直居中），
-                    // 不是输入框的左上角：词牌在原地「变成」词牌再出发，
-                    // 交接的那一帧文字与牌身重合，眼睛才认得出是同一个词。
-                    let from = (
-                        input.0 + (space::S3 - space::S2) - origin.0,
-                        input.1 + (input.3 - to.3) / 2.0 - origin.1,
-                    );
-                    store.next_generation += 1;
-                    let generation = store.next_generation;
-                    store.flights.push(Flight {
-                        word: (*word).clone(),
-                        from,
-                        to: (to.0 - origin.0, to.1 - origin.1),
-                        size: (to.2, to.3),
-                        started: now + flight_delay(ix, count),
-                        generation,
-                    });
-                }
+    if !store.primed {
+        // 首帧只登记、不飞行：这一屏的词一个都别藏（见 chip_hidden）。
+        store.known = words.iter().cloned().collect();
+        store.primed = true;
+        false
+    } else {
+        let fresh: Vec<&String> = words
+            .iter()
+            .filter(|word| !store.known.contains(*word))
+            .collect();
+        store.known = words.iter().cloned().collect();
+        if let Some(input) = store.input_bounds {
+            let count = fresh.len();
+            for (ix, word) in fresh.iter().enumerate() {
+                let Some(to) = store.chip_bounds.get(*word).copied() else {
+                    continue;
+                };
+                // 出发点对齐输入框里文字的起始处（左内边距 S3、垂直居中），
+                // 不是输入框的左上角：词牌在原地「变成」词牌再出发，
+                // 交接的那一帧文字与牌身重合，眼睛才认得出是同一个词。
+                let from = (
+                    input.0 + (space::S3 - space::S2) - origin.0,
+                    input.1 + (input.3 - to.3) / 2.0 - origin.1,
+                );
+                store.next_generation += 1;
+                let generation = store.next_generation;
+                store.flights.push(Flight {
+                    word: (*word).clone(),
+                    from,
+                    to: (to.0 - origin.0, to.1 - origin.1),
+                    size: (to.2, to.3),
+                    started: now + flight_delay(ix, count),
+                    generation,
+                });
             }
-            !store.flights.is_empty()
         }
-    };
-    // 只要还有飞行（在飞或排队起飞），就请求下一帧：ghost 的位置按墙钟
-    // 在渲染期采样，靠逐帧重渲染推进；排队中的词也要等到自己的时刻。
-    if has_flights {
-        window.request_animation_frame();
+        !store.flights.is_empty()
     }
 }
 
@@ -191,11 +185,16 @@ pub(crate) fn chip_hidden(
 }
 
 /// [`chip_hidden`] 的状态封装：渲染期对每个词牌调用一次。
-pub(crate) fn is_chip_hidden(store: &FlyShared, word: &str, now: Instant) -> bool {
+pub(crate) fn is_chip_hidden(
+    store: &FlyShared,
+    word: &str,
+    now: Instant,
+    reduce_motion: bool,
+) -> bool {
     let store = store.borrow();
     chip_hidden(
         store.primed,
-        motion::reduce_motion(),
+        reduce_motion,
         store.input_bounds.is_some(),
         store.known.contains(word),
         store
@@ -219,7 +218,15 @@ pub(crate) fn flight_point(from: (f32, f32), to: (f32, f32), p: f32) -> (f32, f3
 /// 在同一帧交接。ghost 全程不透明——出生帧就在输入框原地，是「出发」，
 /// 不是淡入浮现；内层与真实词牌同形（含删除钮图标、只不挂事件），
 /// 落位交接时没有元素凭空出现或消失。
-pub(crate) fn layer(store: &FlyShared, now: Instant, ink: &Ink) -> Vec<AnyElement> {
+pub(crate) fn layer(
+    store: &FlyShared,
+    now: Instant,
+    ink: &Ink,
+    reduce_motion: bool,
+) -> Vec<AnyElement> {
+    if reduce_motion {
+        return Vec::new();
+    }
     let flights: Vec<Flight> = store
         .borrow()
         .flights
@@ -277,6 +284,54 @@ mod tests {
 
     use super::{chip_hidden, flight_delay, flight_point};
     use crate::design::motion;
+
+    #[gpui_kit::test]
+    fn mid_flight_reduce_motion_stops_active_and_queued_chips(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(false);
+            let ink = crate::design::ink(cx);
+            let store = super::FlyState::new().store;
+            let mut words = vec![String::from("甲"), String::from("乙")];
+            let area = || vec![gpui_kit::Bounds::default()];
+            super::on_input_row(&store, area());
+            assert!(!super::on_area(&store, &[], area(), cx));
+            super::on_chips(&store, &words, vec![gpui_kit::Bounds::default(); 2]);
+            assert!(super::on_area(&store, &words, area(), cx));
+            let now = cx.background_executor().now();
+            assert_eq!(store.borrow().flights.len(), 2);
+            assert_eq!(super::layer(&store, now, &ink, false).len(), 1);
+            assert!(
+                words
+                    .iter()
+                    .all(|word| super::is_chip_hidden(&store, word, now, false))
+            );
+
+            cx.set_reduce_motion(true);
+            words.push(String::from("丙"));
+            let reduce = cx.reduce_motion();
+            assert!(
+                words
+                    .iter()
+                    .all(|word| !super::is_chip_hidden(&store, word, now, reduce))
+            );
+            assert!(
+                super::layer(&store, now, &ink, reduce).is_empty(),
+                "残留飞行层"
+            );
+            assert!(
+                !super::on_area(&store, &words, area(), cx),
+                "仍在请求动画帧"
+            );
+            assert!(store.borrow().flights.is_empty());
+            assert_eq!(
+                store.borrow().known,
+                words.iter().cloned().collect::<super::HashSet<_>>()
+            );
+            cx.set_reduce_motion(false);
+            assert!(!super::on_area(&store, &words, area(), cx));
+        });
+    }
 
     #[test]
     fn flight_point_interpolates_and_overshoots() {

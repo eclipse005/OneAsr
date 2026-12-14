@@ -103,16 +103,15 @@ if presence.is_exiting(now) { window.request_animation_frame(); }
 
 ## 4. 减少动态效果
 
-三态设置 `motion`（`system` / `on` / `off`，见 `oneasr-core/src/settings.rs`）加上系统偏好，算出一个布尔值，由 `motion::set_reduce_motion` 一处写进静态量与 gpui 的 `App::reduce_motion`。
+OneAsr 始终跟随系统，没有单独的动效设置。启动时 `gpui_kit::init(cx)` 初始化 gpui-base 的减少动态效果偏好，支持 Windows、macOS 和 Linux（XDG 桌面门户），并持续接收系统变化。界面统一通过 `cx.reduce_motion()` 读取当前值。
 
-关掉之后：
+系统开启「减少动态效果」时：
 
 - `enter` / `enter_after` 返回 **1 ms** 的动画，不是 0——gpui 拿时长做除数，0 会算出 NaN，也不该在这里留一个"除零"的坑。`enter_when` / `enter_after_when` 的“这一次不播”档也是这同一个 1 ms（`motion::instant()`），并且丢掉错开的延迟：留延迟的话元素会先隐身几十毫秒再出现。
 - `Tween` 直接把采样值短路到终值（时长是 0，不做插值）；`Spring` 同理，`value`/`velocity` 立刻到终值/0，`is_running` 为假。
 - `pulse()` 不再循环，换成静态中点且不排帧。
 - `exit_hold()` 是 0，`Presence` 不保留旧值，退场那一段根本不播。
-
-系统偏好的读法在 `design/motion_pref.rs`：Windows 用 `SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION)`，macOS 用 `NSWorkspace.accessibilityDisplayShouldReduceMotion`，Linux 调 `gsettings get org.gnome.desktop.interface enable-animations`。**读不到一律返回 `None`，按"动效开着"处理**：猜错的方向不能是让人忽然失去所有动效。
+- 热词立即显示真实词牌，取消正在飞行和排队的动画，不再绘制飞行层或请求下一帧。
 
 ## 接到界面上的地方
 

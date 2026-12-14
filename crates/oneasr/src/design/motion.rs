@@ -1,7 +1,4 @@
-use std::cell::Cell;
 use std::time::Duration;
-
-use gpui_kit::App;
 
 pub const DUR_MICRO: Duration = Duration::from_millis(120);
 
@@ -51,9 +48,9 @@ pub fn spring_snappy() -> gpui_kit::base::motion::Spring {
 /// 滑入 + 淡入。官方 Popover 自带的外观动画在受控 open 下基本看不
 /// 见（挂载即终点帧），所以不依赖它；位移方向由调用点用 top 偏移
 /// 的符号决定（向上展开的浮层从下方偏移滑入，向下的反之）。
-pub fn spring_pop_animation() -> gpui_kit::Animation {
-    if reduce_motion() {
-        return enter(DUR_POPOVER);
+pub fn spring_pop_animation(reduce: bool) -> gpui_kit::Animation {
+    if reduce {
+        return enter(DUR_POPOVER, reduce);
     }
     gpui_kit::Animation::new(DUR_FLY).with_easing(spring_step_response)
 }
@@ -81,19 +78,6 @@ fn spring_step_response(t: f32) -> f32 {
     let wd = omega * (1.0 - zeta * zeta).sqrt();
     let envelope = (-zeta * omega * time).exp();
     1.0 - envelope * ((wd * time).cos() + (zeta * omega / wd) * (wd * time).sin())
-}
-
-thread_local! {
-    static REDUCE_MOTION: Cell<bool> = const { Cell::new(false) };
-}
-
-pub fn reduce_motion() -> bool {
-    REDUCE_MOTION.with(Cell::get)
-}
-
-pub fn set_reduce_motion(cx: &mut App, reduce: bool) {
-    REDUCE_MOTION.with(|flag| flag.set(reduce));
-    cx.set_reduce_motion(reduce);
 }
 
 pub fn effective_duration(dur: Duration, reduce: bool) -> Duration {
@@ -134,15 +118,15 @@ fn cubic(p1: f32, p2: f32, u: f32) -> f32 {
     3.0 * v * v * u * p1 + 3.0 * v * u * u * p2 + u * u * u
 }
 
-pub fn enter(duration: Duration) -> gpui_kit::Animation {
-    gpui_kit::Animation::new(animation_duration(duration, reduce_motion()))
+pub fn enter(duration: Duration, reduce: bool) -> gpui_kit::Animation {
+    gpui_kit::Animation::new(animation_duration(duration, reduce))
         .with_easing(move |t| bezier(EASE_OUT, t))
 }
 
 const PULSE_PERIOD: Duration = Duration::from_millis(1200);
 
-pub fn pulse() -> gpui_kit::Animation {
-    if reduce_motion() {
+pub fn pulse(reduce: bool) -> gpui_kit::Animation {
+    if reduce {
         gpui_kit::Animation::new(instant()).with_easing(|_| 0.5)
     } else {
         gpui_kit::Animation::new(PULSE_PERIOD)
@@ -154,17 +138,17 @@ pub fn pulse() -> gpui_kit::Animation {
 // 进度补间已迁 gpui-base `transition()`（见 app::displayed_fraction）：
 // 打断从当前采样值续算、反向按剩余距离缩短，不再自维护解析式补间。
 
-pub fn exit_hold() -> Duration {
-    effective_duration(DUR_EXIT, reduce_motion())
+pub fn exit_hold(reduce: bool) -> Duration {
+    effective_duration(DUR_EXIT, reduce)
 }
 
 pub fn fraction_percent(fraction: f32) -> f32 {
     fraction.clamp(0.0, 1.0) * 100.0
 }
 
-pub fn enter_after(duration: Duration, delay: Duration) -> gpui_kit::Animation {
-    if reduce_motion() {
-        return enter(duration);
+pub fn enter_after(duration: Duration, delay: Duration, reduce: bool) -> gpui_kit::Animation {
+    if reduce {
+        return enter(duration, reduce);
     }
     let total = duration + delay;
     let dur = duration.as_secs_f32().max(f32::EPSILON);
@@ -179,30 +163,26 @@ pub fn enter_after(duration: Duration, delay: Duration) -> gpui_kit::Animation {
     })
 }
 
-pub fn enter_when(duration: Duration, animate: bool) -> gpui_kit::Animation {
-    enter(if animate { duration } else { instant() })
+pub fn enter_when(duration: Duration, animate: bool, reduce: bool) -> gpui_kit::Animation {
+    enter(if animate { duration } else { instant() }, reduce)
 }
 
-pub fn enter_after_when(duration: Duration, delay: Duration, animate: bool) -> gpui_kit::Animation {
+pub fn enter_after_when(
+    duration: Duration,
+    delay: Duration,
+    animate: bool,
+    reduce: bool,
+) -> gpui_kit::Animation {
     if animate {
-        enter_after(duration, delay)
+        enter_after(duration, delay, reduce)
     } else {
-        enter(instant())
+        enter(instant(), reduce)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn motion_test_guard() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|err| err.into_inner())
-    }
-
-    fn force_reduce_motion(reduce: bool) {
-        REDUCE_MOTION.with(|flag| flag.set(reduce));
-    }
 
     const UI_DURATIONS: &[(&str, Duration)] = &[
         ("DUR_MICRO", DUR_MICRO),
@@ -213,13 +193,10 @@ mod tests {
 
     #[test]
     fn pulse_collapses_when_reduce_motion_is_on() {
-        let _guard = motion_test_guard();
-        force_reduce_motion(true);
-        assert!(pulse().oneshot, "关动效后 pulse 不循环");
-        assert_eq!((pulse().easing)(0.0), 0.5, "静态灯保持中点亮度");
-        force_reduce_motion(false);
-        assert!(!pulse().oneshot, "开动效时 pulse 循环");
-        let easing = pulse().easing;
+        assert!(pulse(true).oneshot, "关动效后 pulse 不循环");
+        assert_eq!((pulse(true).easing)(0.0), 0.5, "静态灯保持中点亮度");
+        assert!(!pulse(false).oneshot, "开动效时 pulse 循环");
+        let easing = pulse(false).easing;
         assert!((easing(0.0)).abs() < 1e-3);
         assert!((easing(1.0)).abs() < 1e-3);
         assert!(((easing(0.5) - 1.0).abs() < 1e-3));
@@ -265,9 +242,7 @@ mod tests {
 
     #[test]
     fn enter_after_holds_then_reaches_one() {
-        let _guard = motion_test_guard();
-        force_reduce_motion(false);
-        let a = enter_after(DUR_POPOVER, STAGGER_STATS * 4);
+        let a = enter_after(DUR_POPOVER, STAGGER_STATS * 4, false);
         assert_eq!(a.duration, DUR_POPOVER + STAGGER_STATS * 4);
         assert!(a.duration <= Duration::from_millis(300));
         assert_eq!((a.easing)(0.0), 0.0);
@@ -288,38 +263,35 @@ mod tests {
 
     #[test]
     fn reduce_motion_switch_makes_entering_instant() {
-        let _guard = motion_test_guard();
-        force_reduce_motion(true);
-        let animation = enter(DUR_MICRO);
+        let animation = enter(DUR_MICRO, true);
         assert_eq!(
             animation.duration,
             Duration::from_millis(1),
             "关掉动效后进场必须压到 1 ms（不是 0，gpui 拿时长做除数）"
         );
         assert_eq!(
-            enter_after(DUR_POPOVER, STAGGER_STATS * 4).duration,
+            enter_after(DUR_POPOVER, STAGGER_STATS * 4, true).duration,
             Duration::from_millis(1)
         );
-        assert_eq!(exit_hold(), Duration::ZERO);
-        force_reduce_motion(false);
+        assert_eq!(exit_hold(true), Duration::ZERO);
+        assert_eq!(exit_hold(false), DUR_EXIT);
+        assert_eq!(spring_pop_animation(true).duration, instant());
+        assert_eq!(spring_pop_animation(false).duration, DUR_FLY);
     }
 
     #[test]
     fn enter_when_collapses_to_instant_without_dropping_the_wrapper() {
-        let _guard = motion_test_guard();
-        force_reduce_motion(false);
-        assert_eq!(enter_when(DUR_POPOVER, true).duration, DUR_POPOVER);
+        assert_eq!(enter_when(DUR_POPOVER, true, false).duration, DUR_POPOVER);
         assert_eq!(
-            enter_after_when(DUR_POPOVER, STAGGER_STATS * 4, true).duration,
+            enter_after_when(DUR_POPOVER, STAGGER_STATS * 4, true, false).duration,
             DUR_POPOVER + STAGGER_STATS * 4
         );
-        assert_eq!(enter_when(DUR_POPOVER, false).duration, instant());
+        assert_eq!(enter_when(DUR_POPOVER, false, false).duration, instant());
         assert_eq!(
-            enter_after_when(DUR_POPOVER, STAGGER_STATS * 4, false).duration,
+            enter_after_when(DUR_POPOVER, STAGGER_STATS * 4, false, false).duration,
             instant()
         );
         assert_eq!(instant(), Duration::from_millis(1));
-        force_reduce_motion(false);
     }
 
     #[test]

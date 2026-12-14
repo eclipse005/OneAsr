@@ -258,14 +258,14 @@ pub(super) fn card(
                         )
                         .with_animation(
                             "tr-replace-in",
-                            motion::enter(motion::DUR_MICRO),
+                            motion::enter(motion::DUR_MICRO, cx.reduce_motion()),
                             move |d, p| d.opacity(p * row.progress),
                         ),
                 )
             })
             .with_animation(
                 "tr-search-in",
-                motion::spring_pop_animation(),
+                motion::spring_pop_animation(cx.reduce_motion()),
                 move |d, p| {
                     d.opacity((p * sample.progress).clamp(0., 1.))
                         .top(px(space::S3 + (p - 1.) * 8.))

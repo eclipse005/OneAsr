@@ -6184,7 +6184,6 @@ dependencies = [
  "gpui-fps",
  "gpui-kit",
  "image",
- "objc2-app-kit 0.3.2",
  "oneasr-core",
  "png",
  "raw-window-handle",

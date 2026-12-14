@@ -33,6 +33,7 @@ pub(crate) fn facts_with_timing(
     stages: &[(String, u64)],
     total_ms: u64,
     media_sec: Option<f64>,
+    reduce: bool,
 ) -> AnyElement {
     let total = crate::i18n::process_ms(total_ms);
     let elapsed = crate::i18n::elapsed(&total);
@@ -136,7 +137,7 @@ pub(crate) fn facts_with_timing(
                 ))
                 .with_animation(
                     ElementId::Name(format!("timing-in-{id}").into()),
-                    motion::enter(motion::DUR_MICRO),
+                    motion::enter(motion::DUR_MICRO, reduce),
                     |card, p| card.opacity(p),
                 ),
         );

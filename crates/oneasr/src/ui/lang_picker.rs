@@ -162,8 +162,10 @@ fn language_popover_with_mode(
     let exit_sample =
         gpui_kit::base::motion::Presence::new(format!("lang-popover-presence-{key}"), open)
             .transition(
-                gpui_kit::base::motion::Transition::new(crate::design::motion::exit_hold())
-                    .easing(gpui_kit::base::motion::Easing::EaseIn),
+                gpui_kit::base::motion::Transition::new(crate::design::motion::exit_hold(
+                    cx.reduce_motion(),
+                ))
+                .easing(gpui_kit::base::motion::Easing::EaseIn),
             )
             .sample(window, cx);
     let effective_open = open || exit_sample.should_render();
@@ -309,7 +311,7 @@ fn language_popover_with_mode(
         // 看不见（挂载即终点帧），靠这层补。
         panel.with_animation(
             ElementId::Name(format!("lang-panel-in-{key}").into()),
-            crate::design::motion::spring_pop_animation(),
+            crate::design::motion::spring_pop_animation(cx.reduce_motion()),
             move |this, p| {
                 this.opacity((p * exit_progress).clamp(0.0, 1.0))
                     .relative()

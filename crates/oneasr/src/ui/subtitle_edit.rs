@@ -1055,7 +1055,7 @@ fn empty_body(
         .p(px(space::S4))
         .child(column.with_animation(
             ElementId::Name("se-empty-enter".into()),
-            motion::enter(motion::DUR_MICRO),
+            motion::enter(motion::DUR_MICRO, cx.reduce_motion()),
             |this, p| this.opacity(p),
         ))
         .into_any_element()

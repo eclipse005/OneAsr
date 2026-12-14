@@ -107,18 +107,21 @@ def main() -> int:
         ui_a="fn row() {}\n",
         ui_b="fn bar() {}\n",
     )
-    case(
-        "引用了常量但没播动画 → 红",
-        "没有 with_animation",
-        ui_a="let d = crate::design::motion::DUR_MICRO;\n",
-        ui_b="let e = crate::design::motion::DUR_ROW_ENTER;\n",
-    )
-    case(
-        "没走 motion::enter → 红",
-        "没有 motion::enter",
-        ui_a=UI_A.replace("crate::design::motion::enter(crate::design::motion::DUR_ROW_ENTER)", "make_animation()"),
-    )
-    print("verify-motion 自测全绿（11 条，含断骨验证）")
+    case("只有一个文件接线 → 红", "只有 1 个", ui_b="// motion::enter()\n")
+    case("纯 GPUI Kit → 绿", None, ui_a="gpui_kit::base::motion::spring();", ui_b="Presence::new();")
+    for api in ("spring()", "transition()", "Presence::new()", "Sequence::new()",
+                "Stagger::new()", "animate_keyframes()", "MotionReveal::new()"):
+        case(f"直接使用 {api} → 绿", None, ui_a=api)
+    case("两个文件都用门面 → 绿", None, ui_a=UI_B)
+    calls = "row.with_animation();" * 15
+    case("跨文件累计 30 次 → 绿", None, ui_a=UI_B + calls, ui_b=UI_B + calls)
+    case("跨文件累计 31 次 → 红", ".with_animation 调用 31 次，超过上限 30",
+         ui_a=UI_B + calls, ui_b=UI_B + calls + "row.with_animation\n();")
+    for token in ("REDUCE_MOTION", "motion_pref", "SPI_GETCLIENTAREAANIMATION",
+                  "accessibilityDisplayShouldReduceMotion", "org.gnome.desktop.interface", "enable-animations"):
+        case(f"设计层重复探测 {token} → 红", f"禁止重复探测动效偏好：{token}", rs=RS + token)
+    case("UI 内重复探测 → 红", "禁止重复探测动效偏好：motion_pref", ui_b=UI_B + "mod motion_pref;")
+    print("verify-motion 自测全绿")
     return 0
 
 

@@ -213,6 +213,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     );
     let fly_store = fly_state.read(cx).store.clone();
     let fly_now = cx.background_executor().now();
+    let reduce = cx.reduce_motion();
     let fly_words: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
     let fly_chips_store = fly_store.clone();
     let fly_chips_words = fly_words.clone();
@@ -231,7 +232,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         let spec = hotword_word_menu(&word_owned, cx);
         // 飞行中 / 排队中 / 刚出现还没登记的词牌都隐身（占位不占视觉）：
         // 判定规则见 fly::chip_hidden——差这一步，新词牌会在落点先亮一帧。
-        let hidden = crate::ui::motion::fly::is_chip_hidden(&fly_store, &word_owned, fly_now);
+        let hidden =
+            crate::ui::motion::fly::is_chip_hidden(&fly_store, &word_owned, fly_now, reduce);
         chips = chips.child(
             div()
                 .id(ElementId::Name(format!("word-{word_owned}").into()))
@@ -322,7 +324,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let fly_area_words = fly_words.clone();
     let chip_area = div()
         .on_children_prepainted(move |bounds, window, cx| {
-            crate::ui::motion::fly::on_area(&fly_area_store, &fly_area_words, bounds, window, cx);
+            if crate::ui::motion::fly::on_area(&fly_area_store, &fly_area_words, bounds, cx) {
+                window.request_animation_frame();
+            }
         })
         .id("hotword-chips")
         .relative()
@@ -345,7 +349,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         } else {
             chips.into_any_element()
         })
-        .children(crate::ui::motion::fly::layer(&fly_store, fly_now, &ink));
+        .children(crate::ui::motion::fly::layer(
+            &fly_store, fly_now, &ink, reduce,
+        ));
 
     // 编辑区与左轨一样贴边直角：外边距归零，靠左轨的 1px 右边框分栏；
     // 内容只在内部留 16px 呼吸（标题行与词牌区右缘再让出滚动条通道）。

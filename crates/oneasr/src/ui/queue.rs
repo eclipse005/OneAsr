@@ -225,7 +225,7 @@ fn narrow_detail_strip(
             ))
             .with_animation(
                 ElementId::Name("queue-detail-strip-in".into()),
-                motion::enter(motion::DUR_POPOVER),
+                motion::enter(motion::DUR_POPOVER, cx.reduce_motion()),
                 |this, p| this.opacity(p),
             )
             .into_any_element(),
@@ -686,7 +686,7 @@ fn detail_body(
         )
         .with_animation(
             detail_enter_id(id, &task.id),
-            motion::enter(motion::DUR_POPOVER),
+            motion::enter(motion::DUR_POPOVER, cx.reduce_motion()),
             |this, p| this.opacity(p).top(px((1.0 - p) * 6.0)),
         )
         .into_any_element()
@@ -942,7 +942,7 @@ fn row(
         .when(highlight, |this| {
             this.child(div().absolute().inset_0().with_animation(
                 ElementId::Name(format!("row-flash-{}", task.id).into()),
-                motion::enter(motion::DUR_LAYER),
+                motion::enter(motion::DUR_LAYER, cx.reduce_motion()),
                 move |this, p| this.bg(ink.accent_soft.alpha(1.0 - p)),
             ))
         })
@@ -991,7 +991,7 @@ fn row(
                 .rounded(px(radius::CONTROL))
                 .bg(ink.raised)
                 .child(if task.status == TaskStatus::Processing {
-                    processing_equalizer(&task.id, &ink)
+                    processing_equalizer(&task.id, &ink, cx.reduce_motion())
                 } else {
                     Icon::new(icon)
                         .small()
@@ -1016,7 +1016,11 @@ fn row(
                         .text_ellipsis()
                         .child(task.name.clone()),
                 )
-                .child(div().min_w_0().child(row_facts(app, task, &ink))),
+                .child(
+                    div()
+                        .min_w_0()
+                        .child(row_facts(app, task, &ink, cx.reduce_motion())),
+                ),
         )
         .child(
             div()
@@ -1064,7 +1068,7 @@ fn row_highlight(
     (status == TaskStatus::Done && fresh(status_changed_at)) || fresh(added_at)
 }
 
-fn row_facts(app: &OneAsrApp, task: &Task, ink: &Ink) -> AnyElement {
+fn row_facts(app: &OneAsrApp, task: &Task, ink: &Ink, reduce: bool) -> AnyElement {
     let facts = format!("{} · {}", task.size_label(), task.duration.label());
     let (stages, total_ms) = timing_for_row(task.status, task.timing.as_ref());
     let timing = crate::ui::timing::facts_with_timing(
@@ -1074,6 +1078,7 @@ fn row_facts(app: &OneAsrApp, task: &Task, ink: &Ink) -> AnyElement {
         &stages,
         total_ms,
         task.duration_seconds(),
+        reduce,
     );
     match hotword_tag(app, task, ink) {
         None => timing,
@@ -1188,7 +1193,7 @@ fn status_label(status: TaskStatus) -> &'static str {
     }
 }
 
-fn processing_equalizer(id: &str, ink: &Ink) -> AnyElement {
+fn processing_equalizer(id: &str, ink: &Ink, reduce: bool) -> AnyElement {
     let mut bars = div()
         .relative()
         .w(px(18.0))
@@ -1206,7 +1211,7 @@ fn processing_equalizer(id: &str, ink: &Ink) -> AnyElement {
                 .bg(ink.accent)
                 .with_animation(
                     ElementId::Name(format!("row-eq-pulse-{id}-{ix}").into()),
-                    motion::pulse(),
+                    motion::pulse(reduce),
                     move |this, p| {
                         let wave = 0.5 - 0.5 * (std::f32::consts::TAU * (p + phase)).cos();
                         this.h(px(5.0 + 9.0 * wave))
@@ -1249,7 +1254,7 @@ fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElem
         dot_el
             .with_animation(
                 ElementId::Name(format!("row-status-pulse-{}", task.id).into()),
-                motion::pulse(),
+                motion::pulse(cx.reduce_motion()),
                 |this, p| this.opacity(0.45 + 0.55 * p),
             )
             .into_any_element()
@@ -1289,7 +1294,7 @@ fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElem
                 )
                 .with_animation(
                     ElementId::Name(format!("err-card-in-{}", task.id).into()),
-                    motion::enter(motion::DUR_MICRO),
+                    motion::enter(motion::DUR_MICRO, cx.reduce_motion()),
                     |this, p| this.opacity(p).top(px((1.0 - p) * 6.0)),
                 ),
         )

@@ -326,8 +326,6 @@ pub(crate) struct OneAsrApp {
     /// 跟着光标走的评分明细浮层。
     pub(crate) score_tip: ScoreTipState,
 
-    motion_applied: Option<Option<bool>>,
-
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
 }
@@ -536,7 +534,6 @@ impl OneAsrApp {
             lang_picker: None,
             engine_menu: None,
             score_tip: ScoreTipState::default(),
-            motion_applied: None,
             tx,
             rx,
         };
@@ -550,8 +547,6 @@ impl OneAsrApp {
         }
         app.start_pump(cx);
         app.apply_effects(restore_fx, cx);
-        app.apply_motion_preference(cx);
-        app.sample_system_motion_preference(cx);
         if !initial.is_empty() {
             app.add_paths(initial, cx);
         }
@@ -632,7 +627,6 @@ impl OneAsrApp {
     }
 
     pub(crate) fn apply_effects(&mut self, effects: AppEffects, cx: &mut Context<Self>) {
-        self.apply_motion_preference(cx);
         if effects.sync_ui_lang {
             oneasr_core::i18n::set_ui_lang(self.settings.current().resolved_ui_language());
         }
@@ -674,35 +668,6 @@ impl OneAsrApp {
         if effects.notify {
             cx.notify();
         }
-    }
-
-    pub(crate) fn apply_motion_preference(&mut self, cx: &mut App) {
-        // 动效没有用户开关：一律跟随系统（读不到系统偏好时默认开着）。
-        let system = crate::design::motion_pref::system_animations_enabled();
-        if self.motion_applied == Some(system) {
-            return;
-        }
-        let enabled = system.unwrap_or(true);
-        self.motion_applied = Some(system);
-        crate::design::motion::set_reduce_motion(cx, !enabled);
-    }
-
-    fn sample_system_motion_preference(&mut self, cx: &mut Context<Self>) {
-        if !crate::design::motion_pref::claim_background_probe() {
-            return;
-        }
-        let app = cx.entity().downgrade();
-        cx.spawn(async move |_, cx| {
-            let sampled = cx
-                .background_executor()
-                .spawn(async { crate::design::motion_pref::probe_in_background() })
-                .await;
-            if sampled.is_some() {
-                app.update(cx, |app, cx| app.apply_motion_preference(cx))
-                    .ok();
-            }
-        })
-        .detach();
     }
 
     fn execute_command(&mut self, cmd: AppCommand, cx: &mut Context<Self>) {

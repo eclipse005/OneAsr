@@ -33,25 +33,48 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex()
         .flex_col()
         .gap(px(if compact { space::S4 } else { space::S5 }))
-        .child(reveal(hero(stats, &ink, compact), "hero", 0, animate))
-        .child(reveal(kpi_row(stats, &ink, compact), "kpi", 1, animate))
         .child(reveal(
-            year_card(stats, year, &ink, !heat_side, compact, animate),
+            hero(stats, &ink, compact),
+            "hero",
+            0,
+            animate,
+            cx.reduce_motion(),
+        ))
+        .child(reveal(
+            kpi_row(stats, &ink, compact),
+            "kpi",
+            1,
+            animate,
+            cx.reduce_motion(),
+        ))
+        .child(reveal(
+            year_card(
+                stats,
+                year,
+                &ink,
+                !heat_side,
+                compact,
+                animate,
+                cx.reduce_motion(),
+            ),
             "year",
             2,
             animate,
+            cx.reduce_motion(),
         ))
         .child(reveal(
             trend_session_row(app, stats, &ink, compact, animate, cx),
             "trend",
             3,
             animate,
+            cx.reduce_motion(),
         ))
         .child(reveal(
             distribution_row(stats, year, &ink, compact, animate, app.stats_hover(), cx),
             "dist",
             4,
             animate,
+            cx.reduce_motion(),
         ));
 
     crate::ui::page_scroll("stats-scroll", &app.stats_scroll, width, body)
@@ -93,7 +116,7 @@ fn empty_state(ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
         )
 }
 
-fn reveal(el: Div, key: &'static str, ix: u32, animate: bool) -> AnyElement {
+fn reveal(el: Div, key: &'static str, ix: u32, animate: bool, reduce: bool) -> AnyElement {
     // 延迟由官方 Stagger 按序号算（First 原点），进场播放仍走 AnimationExt。
     let delay = gpui_kit::base::motion::Stagger::new(
         motion::STAGGER_STATS,
@@ -103,7 +126,7 @@ fn reveal(el: Div, key: &'static str, ix: u32, animate: bool) -> AnyElement {
     once_in(
         el,
         ElementId::Name(format!("stats-enter-{key}").into()),
-        motion::enter_after_when(motion::DUR_POPOVER, delay, animate),
+        motion::enter_after_when(motion::DUR_POPOVER, delay, animate, reduce),
     )
 }
 
@@ -537,9 +560,10 @@ fn year_card(
     stacked: bool,
     compact: bool,
     animate: bool,
+    reduce: bool,
 ) -> Div {
     let overview = year_overview(stats, year);
-    let heat = year_heatmap(year, stats, ink, animate);
+    let heat = year_heatmap(year, stats, ink, animate, reduce);
     let legend = heat_legend(ink);
 
     let body = if stacked {
@@ -728,7 +752,7 @@ fn fact_row(label: &'static str, value: &str, ink: &Ink) -> Div {
         )
 }
 
-fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink, animate: bool) -> Div {
+fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink, animate: bool, reduce: bool) -> Div {
     let grid = year_grid(year, stats);
 
     let mut month_row = div().w_full().pl(px(28.0)).flex().gap(px(2.0));
@@ -816,7 +840,7 @@ fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink, animate: bool) -> Di
                             .child(label.clone())
                             .with_animation(
                                 ElementId::Name(format!("heat-hover-in-{cell_key}").into()),
-                                motion::enter(motion::DUR_MICRO),
+                                motion::enter(motion::DUR_MICRO, reduce),
                                 |this, p| this.opacity(p).top(px((1.0 - p) * 6.0)),
                             ),
                     ),
@@ -828,7 +852,7 @@ fn year_heatmap(year: i32, stats: &StatsSummary, ink: &Ink, animate: bool) -> Di
     let cells = once_in(
         cells,
         ElementId::Name("stats-heatmap".into()),
-        motion::enter_when(motion::DUR_LAYER, animate),
+        motion::enter_when(motion::DUR_LAYER, animate, reduce),
     );
 
     div()
@@ -980,7 +1004,7 @@ fn trend_card(
         let plot = plot.child(once_in(
             trend_bars(&days, ink, animate, cx),
             ElementId::Name("stats-trend-bars".into()),
-            motion::enter_when(motion::DUR_LAYER, animate),
+            motion::enter_when(motion::DUR_LAYER, animate, cx.reduce_motion()),
         ));
 
         let labels = [0usize, 7, 14, 21, 29]
@@ -1078,7 +1102,7 @@ fn trend_bars(
         let bar = if *secs > 0.0 {
             bar.with_animation(
                 ElementId::Name(format!("trend-grow-{day}").into()),
-                motion::enter_when(motion::DUR_LAYER, animate),
+                motion::enter_when(motion::DUR_LAYER, animate, cx.reduce_motion()),
                 move |this, p| this.h(px(2.0 + (height - 2.0) * p)),
             )
             .into_any_element()
@@ -1421,7 +1445,7 @@ fn column_chart(
         let bar = if *secs > 0.0 {
             bar.with_animation(
                 ElementId::Name(format!("{id}-grow-{key}").into()),
-                motion::enter_when(motion::DUR_LAYER, animate),
+                motion::enter_when(motion::DUR_LAYER, animate, cx.reduce_motion()),
                 move |this, p| this.h(px(2.0 + (height - 2.0) * p)),
             )
             .into_any_element()
@@ -1445,7 +1469,7 @@ fn column_chart(
     let plot = once_in(
         plot,
         ElementId::Name(format!("{id}-bars").into()),
-        motion::enter_when(motion::DUR_LAYER, animate),
+        motion::enter_when(motion::DUR_LAYER, animate, cx.reduce_motion()),
     );
 
     let mut row = div()

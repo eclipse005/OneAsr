@@ -1187,7 +1187,7 @@ fn transcript_preset_thumb_hides_for_custom_limit(cx: &mut TestAppContext) {
             w.find("tr-len-thumb").bounds(),
             w.find("tr-len-short").bounds()
         );
-        crate::design::motion::set_reduce_motion(cx, false);
+        cx.set_reduce_motion(false);
         w.click("tr-len-input", cx);
         w.render_frame(cx);
         w.key_down(
@@ -1254,7 +1254,7 @@ fn transcript_search_from_list_uses_selection_and_enter(cx: &mut TestAppContext)
 fn transcript_search_exit_keeps_count_and_clears_decorations(cx: &mut TestAppContext) {
     let (app, h, _) = fixture(cx, "search-fade", "cat cat", "en", 880., 560.);
     cx.update_window(h, |_, w, cx| {
-        crate::design::motion::set_reduce_motion(cx, false);
+        cx.set_reduce_motion(false);
         w.render_frame(cx);
         w.click("tr-find", cx);
         w.render_frame(cx);
