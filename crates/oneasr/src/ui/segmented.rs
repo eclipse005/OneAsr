@@ -321,6 +321,7 @@ fn group_label(id: &str, name: &str, ink: Ink) -> impl IntoElement {
         .id(ElementId::Name(format!("seg-group-{id}").into()))
         .test_support()
         .flex_shrink_0()
+        .min_w(px(44.0))
         .text_size(px(fs::META))
         .text_color(ink.faint)
         .child(name.to_owned())

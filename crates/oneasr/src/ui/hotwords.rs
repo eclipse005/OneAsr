@@ -745,7 +745,6 @@ fn group_name_editor(
         .flex()
         .items_center()
         .rounded(px(radius::CONTROL))
-        .cursor_pointer()
         .role(Role::Button)
         .aria_label(tip.clone())
         .tooltip(move |window, cx| {

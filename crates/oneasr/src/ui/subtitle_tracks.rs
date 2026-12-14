@@ -121,7 +121,7 @@ fn build_pan_bar(
         .border_t_1()
         .border_color(ink.border)
         .when(dragging, |el| el.cursor_grabbing())
-        .when(!dragging && pannable, |el| el.cursor_pointer())
+        .when(!dragging && pannable, |el| el.cursor_grab())
         .child(
             canvas(
                 move |bounds, _, _| {

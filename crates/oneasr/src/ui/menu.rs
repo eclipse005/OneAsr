@@ -1,7 +1,7 @@
 //! 菜单由窗口根节点绘制，触发它的虚拟列表行可以随时回收。
 use super::{MenuHandler, btn::OneAsrButton};
 use crate::design::{ink, motion};
-use gpui_kit::base::A11yDisabledExt;
+use gpui_kit::base::{A11yDisabledExt, Scrollbar, ScrollbarMode};
 use gpui_kit::{
     base::motion::{Transition, spring, transition},
     component::{ActiveTheme, Icon, IconName, Selectable},
@@ -18,6 +18,7 @@ pub struct OneAsrMenu {
     items: Vec<OneAsrMenuItem>,
     min_width: Pixels,
     max_height: Option<Pixels>,
+    anchor_gap: Option<Pixels>,
 }
 
 #[derive(Default)]
@@ -88,6 +89,10 @@ impl OneAsrMenu {
     }
     pub fn min_w(mut self, width: Pixels) -> Self {
         self.min_width = width;
+        self
+    }
+    pub fn anchor_gap(mut self, gap: Pixels) -> Self {
+        self.anchor_gap = Some(gap);
         self
     }
     pub fn submenu_with_icon(
@@ -443,10 +448,18 @@ impl Session {
         let scroll = self.scroll.clone();
         let count = self.menu.items.len();
         let has_icons = self.menu.items.iter().any(|i| i.icon.is_some());
+        let estimated_h: Pixels = self
+            .menu
+            .items
+            .iter()
+            .map(|item| if item.separator { px(9.) } else { px(30.) })
+            .fold(px(0.), |acc, h| acc + h);
+        let scrollable = estimated_h > limit;
         let mut list = div()
             .relative()
             .flex()
             .flex_col()
+            .when(scrollable, |d| d.pr(px(10.)))
             .child(self.highlight(w, cx).unwrap_or_else(|| div().absolute()));
         for (ix, item) in self.menu.items.iter().enumerate() {
             if item.separator {
@@ -545,18 +558,23 @@ impl Session {
                     }
                 })
                 .child(
-                    // 绑定 ScrollHandle 后，Kit 把子项边界交给滚动句柄，回调参数为空。
-                    list.on_children_prepainted(move |_, _, _| {
-                        rows.set(
-                            (1..=count)
-                                .filter_map(|ix| scroll.bounds_for_item(ix))
-                                .collect(),
+                    div()
+                        .relative()
+                        .child(
+                            // 绑定 ScrollHandle 后，Kit 把子项边界交给滚动句柄，回调参数为空。
+                            list.on_children_prepainted(move |_, _, _| {
+                                rows.set(
+                                    (1..=count)
+                                        .filter_map(|ix| scroll.bounds_for_item(ix))
+                                        .collect(),
+                                )
+                            })
+                            .max_h(limit)
+                            .id("menu-scroll")
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll),
                         )
-                    })
-                    .max_h(limit)
-                    .id("menu-scroll")
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll),
+                        .child(Scrollbar::vertical(&self.scroll).mode(ScrollbarMode::Always)),
                 )
         } else {
             panel.id("popup-menu-exiting").test_support().child(
@@ -570,11 +588,23 @@ impl Session {
         let inset = Bounds::new(point(px(0.), px(0.)), size(margin * 2., margin * 2.))
             .corner(self.anchor)
             - point(margin, margin);
+        let gap = self.menu.anchor_gap.unwrap_or_else(|| {
+            if self.trigger.is_some() {
+                px(4.)
+            } else {
+                px(0.)
+            }
+        });
+        let gap_y = if matches!(self.anchor, Anchor::BottomLeft | Anchor::BottomRight) {
+            -gap
+        } else {
+            gap
+        };
         deferred(
             anchored()
                 .anchor(self.anchor)
                 .attach(self.bounds, self.anchor.other_side_along(Axis::Vertical))
-                .offset(inset + point(px(0.), offset))
+                .offset(inset + point(px(0.), offset + gap_y))
                 .snap_to_window()
                 .child(div().p(margin).child(panel)),
         )

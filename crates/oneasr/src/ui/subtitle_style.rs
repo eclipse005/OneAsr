@@ -1608,7 +1608,11 @@ fn alignment_grid(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 } else {
                     ink.surface
                 })
-                .cursor_pointer()
+                .role(Role::Button)
+                .aria_selected(selected)
+                .when(!selected, |el| {
+                    el.hover(|s| s.bg(ink.hover).border_color(ink.control))
+                })
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.set_style_alignment(alignment, cx);
                 }))

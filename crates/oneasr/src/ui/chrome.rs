@@ -1258,7 +1258,6 @@ fn engine_timing_strip(
                 .justify_center()
                 .gap(px(6.0))
                 .rounded(px(radius::CONTROL - 2.0))
-                .when(interactive, |el| el.cursor_pointer())
                 .when(option.selected, |this| {
                     this.bg(ink.surface)
                         .border_1()
@@ -1308,7 +1307,7 @@ fn engine_open_models_row(
         .text_color(ink.muted)
         .when(interactive, |el| {
             el.cursor_pointer()
-                .hover(|style| style.bg(ink.accent_soft).text_color(ink.fg))
+                .hover(|style| style.bg(ink.hover).text_color(ink.fg))
                 .on_click(move |e, w, cx| (*handler)(e, w, cx))
         })
         .child(t(L::ENGINE_OPEN_MODELS))
@@ -1622,8 +1621,7 @@ fn engine_asr_row(
                 .items_center()
                 .gap(px(space::S2))
                 .when(interactive, |el| {
-                    el.cursor_pointer()
-                        .on_click(move |e, w, cx| (*handler)(e, w, cx))
+                    el.on_click(move |e, w, cx| (*handler)(e, w, cx))
                 })
                 .child(
                     div()
@@ -1704,7 +1702,6 @@ fn engine_asr_row(
                             } else {
                                 gpui_kit::transparent_black()
                             })
-                            .when(interactive, |el| el.cursor_pointer())
                             .when(selected, |this| {
                                 this.bg(ink.surface)
                                     .text_color(ink.fg)

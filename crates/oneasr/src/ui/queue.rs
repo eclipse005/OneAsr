@@ -936,6 +936,7 @@ fn multi_detail_body(
                                 .icon(IconName::Trash)
                                 .label(t(L::TASK_REMOVE))
                                 .disabled(!removable)
+                                .when(removable, |b| b.text_color(ink.danger))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.remove_selected_on_page(TaskPageKind::Auto, cx);
                                 })),
@@ -944,6 +945,7 @@ fn multi_detail_body(
                             btn::ghost("queue-detail-multi-clear")
                                 .small()
                                 .label(t(L::QUEUE_CLEAR_SELECTION))
+                                .text_color(ink.muted)
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.clear_selection(cx);
                                 })),
@@ -1180,7 +1182,7 @@ fn queue_batch_bar(
                     .label(t(L::QUEUE_BATCH_LANG))
                     .disabled(!snap.removable)
                     .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                        let mut menu = menu.max_h(px(300.0)).min_w(px(180.0));
+                        let mut menu = menu.max_h(px(280.0)).min_w(px(196.0)).anchor_gap(px(12.0));
                         for (label, handler) in &lang_items {
                             let handler = handler.clone();
                             menu = menu.item(
@@ -1198,7 +1200,7 @@ fn queue_batch_bar(
                         .icon(IconName::Tags)
                         .label(t(L::QUEUE_BATCH_HOTWORDS))
                         .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                            hotword_menu_items(&hw, menu)
+                            hotword_menu_items(&hw, menu.anchor_gap(px(12.0)))
                         }),
                 )
             })
@@ -1435,13 +1437,24 @@ fn row(
             window.request_animation_frame();
             this.child(div().absolute().inset_0().bg(ink.accent_soft.alpha(alpha)))
         })
-        .when(selected, |this| {
+        .when(selected && !multi_mode, |this| {
             this.child(
                 div()
                     .absolute()
                     .inset_0()
                     .border_1()
                     .border_color(ink.accent.alpha(0.45)),
+            )
+        })
+        .when(selected && multi_mode, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(px(3.0))
+                    .bg(ink.accent),
             )
         })
         .when(task.status == TaskStatus::Processing, |this| {
@@ -1497,6 +1510,7 @@ fn row(
                 } else {
                     ink.raised
                 })
+                .when(!(selected && multi_mode), |d| d.hover(|s| s.bg(ink.hover)))
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     this.queue_focus.focus(window, cx);

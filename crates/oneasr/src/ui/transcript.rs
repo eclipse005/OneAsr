@@ -880,6 +880,7 @@ fn match_row(
                 } else {
                     ink.raised
                 })
+                .when(!(selected && multi_mode), |d| d.hover(|s| s.bg(ink.hover)))
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     this.match_focus.focus(window, cx);
                     cx.stop_propagation();
@@ -1449,7 +1450,6 @@ fn length_controls(
                 .test_support()
                 .aria_label(tip.clone())
                 .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                .cursor_pointer()
                 .role(Role::Button)
                 .tab_index(0)
                 // 鼠标按下时保留数字框焦点，点击确认后再交给正文。
@@ -1995,7 +1995,6 @@ fn document(
                                 .border_color(ink.warn.alpha(0.45))
                         })
                         .focus_visible(|s| s.border_color(ink.warn))
-                        .cursor_pointer()
                         .role(Role::Button)
                         .tab_index(0)
                         .tooltip(move |window, cx| {

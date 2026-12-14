@@ -489,6 +489,7 @@ fn model_select_card(
         // 未下载只靠虚线框 + 状态字表达，底色与已就绪卡统一为 surface。
         .bg(ink.surface)
         .hover(|style| style.bg(ink.hover))
+        .focus_visible(|style| style.border_1().border_color(ink.accent))
         .role(Role::Button)
         .aria_label(crate::i18n::models_card_action(
             lang,
