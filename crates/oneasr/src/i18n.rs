@@ -379,17 +379,6 @@ pub mod L {
     pub const SE_SHADOW_COLOR: Str = Str::new("阴影颜色", "Shadow color");
     pub const SE_MARGIN_H: Str = Str::new("水平边距", "Horizontal margin");
     pub const SE_MARGIN_V: Str = Str::new("垂直边距", "Vertical margin");
-    pub const SE_SCOPE_GLOBAL: Str = Str::new("全局样式", "Global");
-    pub const SE_SCOPE_CUE: Str = Str::new("当前条", "Cue");
-    pub const SE_CUE_STYLE_CUSTOM: Str = Str::new("本条独立样式", "Custom cue style");
-    pub const SE_CUE_STYLE_EDIT: Str = Str::new("设置独立样式", "Customize style");
-    pub const SE_CUE_STYLE_CLEAR: Str = Str::new("恢复跟随全局样式", "Reset to global style");
-    pub const SE_CUE_RESET: Str = Str::new("恢复跟随全局", "Reset to global");
-    pub const SE_CUE_CLEAR_ALL: Str = Str::new("清除覆盖", "Clear all");
-    pub const SE_CUE_INHERITS: Str = Str::new(
-        "跟随全局 · 修改任意项即为本条设独立样式",
-        "Inherits global · edits apply to this cue only",
-    );
     pub const SE_STYLE_RESET: Str = Str::new("恢复默认", "Reset");
     pub const SE_ITALIC: Str = Str::new("斜体", "Italic");
     pub const SE_BG_ENABLE: Str = Str::new("背景盒", "Background box");
@@ -399,11 +388,10 @@ pub mod L {
     pub const SE_PAD_Y: Str = Str::new("上下内边距", "Vertical padding");
     pub const SE_KARAOKE_ENABLE: Str = Str::new("逐字高亮（卡拉OK）", "Word highlight (karaoke)");
     pub const SE_KARAOKE_COLOR: Str = Str::new("高亮颜色", "Highlight color");
-    pub const SE_ANIMATION: Str = Str::new("字幕动效", "Subtitle animation");
-    pub const SE_ANIM_NONE: Str = Str::new("无", "None");
-    pub const SE_ANIM_FADE: Str = Str::new("淡入淡出", "Fade");
-    pub const SE_ANIM_POP: Str = Str::new("轻弹缩放", "Pop");
-    pub const SE_ANIM_DURATION: Str = Str::new("动效时长", "Animation duration");
+    pub const SE_KARAOKE_NEEDS_TIMESTAMPS: Str = Str::new(
+        "仅本机转录或文稿打轴生成的带逐字时间戳字幕可用",
+        "Only available for subtitles with word timestamps from local transcription or alignment",
+    );
     pub const SE_RADIUS: Str = Str::new("圆角", "Corner radius");
     pub const SE_ALIGN: Str = Str::new("对齐", "Alignment");
     pub const SE_SAMPLE: Str = Str::new("样例文字", "Sample text");
@@ -2532,20 +2520,6 @@ pub fn elapsed(label: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("用时 {label}"),
         UiLang::En => format!("took {label}"),
-    }
-}
-
-pub(crate) fn se_scope_cue(lang: UiLang, n: usize) -> String {
-    match lang {
-        UiLang::Zh => format!("当前条 #{n}"),
-        UiLang::En => format!("Cue #{n}"),
-    }
-}
-pub(crate) fn se_custom_count(lang: UiLang, n: usize) -> String {
-    match lang {
-        UiLang::Zh => format!("已有 {n} 条独立样式"),
-        UiLang::En if n == 1 => "1 custom cue".into(),
-        UiLang::En => format!("{n} custom cues"),
     }
 }
 

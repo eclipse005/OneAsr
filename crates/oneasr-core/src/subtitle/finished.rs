@@ -1145,6 +1145,73 @@ pub fn parse_timestamp(raw: &str) -> Option<u64> {
     total_ms.checked_mul(1_000)?.checked_add(millis)
 }
 
+/// 用原始 timeline 重新生成成品条目，并附带每条字幕的卡拉OK逐字计时
+/// （经同一套 `timeline::render` ASS 路径，壳层不复制分字规则）。
+/// 时间戳保留与 `.srt` 一致的毫秒精度（ASS 仅 10ms 精度），确保加载已保存
+/// `.srt` 历史结果时可直接按 `(start_ms, end_ms, text)` 挂上逐字计时。
+pub fn cues_and_karaoke_from_timeline(
+    timeline: &Timeline,
+    preset: Option<&str>,
+    script: TextScript,
+    transcript: Option<&str>,
+    beautify: bool,
+) -> Result<Vec<(Cue, Vec<KaraokeSegment>)>, String> {
+    let rendered = crate::timeline::render(
+        timeline,
+        &crate::timeline::RenderOptions {
+            preset: preset.map(str::to_owned),
+            script,
+            transcript: transcript.map(str::to_owned),
+            srt: false,
+            vtt: false,
+            ass: true,
+            json: false,
+            min_cue_duration_ms: None,
+            beautify,
+        },
+    )?;
+    let mut cues: Vec<Cue> = rendered
+        .sentences
+        .translation_sentences
+        .iter()
+        .map(|sentence| Cue {
+            index: sentence.sentence_id,
+            start_ms: sentence.start_ms,
+            end_ms: sentence.end_ms,
+            text: sentence.text.clone(),
+        })
+        .collect();
+    crate::timeline::enforce_monotonic(&mut cues);
+
+    let mut ass_cues = rendered
+        .ass
+        .as_deref()
+        .map(parse_ass_karaoke)
+        .unwrap_or_default()
+        .into_iter()
+        .peekable();
+
+    let mut out = Vec::with_capacity(cues.len());
+    for cue in cues {
+        let mut segments = Vec::new();
+        while let Some((ass_cue, _)) = ass_cues.peek() {
+            let near = ass_cue.start_ms.abs_diff(cue.start_ms) <= 20
+                && ass_cue.end_ms.abs_diff(cue.end_ms) <= 20;
+            if near && ass_cue.text == cue.text {
+                segments = ass_cues.next().map(|(_, s)| s).unwrap_or_default();
+                break;
+            }
+            if ass_cue.start_ms + 20 < cue.start_ms {
+                ass_cues.next();
+            } else {
+                break;
+            }
+        }
+        out.push((cue, segments));
+    }
+    Ok(out)
+}
+
 /// 用原始 timeline 重新生成成品条目：这是本模块与 `timeline::render`
 /// 之间唯一的交界（打开完成任务 / 历史、或编辑器里显式「重新生成」）。
 /// 生成后条目就是成品文档，之后的编辑与导出不再回 timeline。
@@ -1155,31 +1222,12 @@ pub fn cues_from_timeline(
     transcript: Option<&str>,
     beautify: bool,
 ) -> Result<Vec<Cue>, String> {
-    let rendered = crate::timeline::render(
-        timeline,
-        &crate::timeline::RenderOptions {
-            preset: preset.map(str::to_owned),
-            script,
-            transcript: transcript.map(str::to_owned),
-            srt: false,
-            vtt: false,
-            ass: false,
-            json: false,
-            min_cue_duration_ms: None,
-            beautify,
-        },
-    )?;
-    Ok(rendered
-        .sentences
-        .translation_sentences
-        .iter()
-        .map(|sentence| Cue {
-            index: sentence.sentence_id,
-            start_ms: sentence.start_ms,
-            end_ms: sentence.end_ms,
-            text: sentence.text.clone(),
-        })
-        .collect())
+    Ok(
+        cues_and_karaoke_from_timeline(timeline, preset, script, transcript, beautify)?
+            .into_iter()
+            .map(|(cue, _)| cue)
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -2012,5 +2060,46 @@ mod tests {
             !srt.contains(&original_first),
             "导出必须只用编辑后的文档，不许回到 timeline 重新生成：{srt}"
         );
+    }
+
+    #[test]
+    fn timeline_provides_karaoke_segments_aligned_with_millisecond_cues() {
+        let timeline = Timeline::from_words(
+            "clip.wav",
+            "zh",
+            "standard",
+            vec![(0.0, 2.4)],
+            false,
+            vec![
+                crate::subtitle::segmenter::WordToken {
+                    word: "你好".into(),
+                    start: 0.005,
+                    end: 0.605,
+                },
+                crate::subtitle::segmenter::WordToken {
+                    word: "世界".into(),
+                    start: 0.605,
+                    end: 1.205,
+                },
+            ],
+        );
+        let pairs = cues_and_karaoke_from_timeline(
+            &timeline,
+            Some("standard"),
+            TextScript::Original,
+            None,
+            false,
+        )
+        .expect("render with karaoke");
+        assert_eq!(pairs.len(), 1);
+        let (cue, segments) = &pairs[0];
+        assert_eq!(cue.start_ms, 5);
+        assert_eq!(cue.end_ms, 1205);
+        assert!(
+            segments.len() >= 2,
+            "带词级时间戳的 timeline 必须产出逐词卡拉 OK 分段：{segments:?}"
+        );
+        let joined: String = segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(joined, cue.text);
     }
 }

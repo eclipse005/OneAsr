@@ -953,13 +953,27 @@ fn builtin_templates_and_custom_presets_persist_end_to_end(cx: &mut TestAppConte
     );
 }
 
-#[gpui_kit::test]
-fn karaoke_and_animation_controls_update_style_without_restarting_video(cx: &mut TestAppContext) {
-    use crate::app::subtitle_style::{StyleColorKind, StyleSliderKind, hsla_of};
-    use gpui_kit::component::color_picker::ColorPickerEvent;
-    use gpui_kit::component::slider::{SliderEvent, SliderValue};
+fn assert_style_scope_and_animation_gone(window: &gpui_kit::Window) {
     use gpui_kit::test::TestWindowExt as _;
-    use oneasr_core::subtitle::styled::AssAnimation;
+    for id in [
+        "se-anim-none",
+        "se-anim-fade",
+        "se-anim-pop",
+        "se-slider-anim-ms",
+        "se-scope-global",
+        "se-scope-cue",
+        "se-cue-style-clear",
+        "se-cue-style-clear-all",
+    ] {
+        assert!(window.try_find(id).is_none(), "样式检查器不应再画出 {id}");
+    }
+}
+
+#[gpui_kit::test]
+fn karaoke_controls_update_style_without_restarting_video(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::{StyleColorKind, hsla_of};
+    use gpui_kit::component::color_picker::ColorPickerEvent;
+    use gpui_kit::test::TestWindowExt as _;
     let app = fresh_app(cx);
     let dir = pin_data_root();
     let path = dir.join("karaoke.ass");
@@ -995,16 +1009,27 @@ fn karaoke_and_animation_controls_update_style_without_restarting_video(cx: &mut
         cx.run_until_parked();
     };
 
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(app.read(cx).subtitle_has_karaoke_words());
+        assert_style_scope_and_animation_gone(window);
+        assert!(window.try_find("se-karaoke-hint").is_none());
+        assert_eq!(window.find("se-toggle-karaoke").disabled(), None);
+    })
+    .unwrap();
+
     click(cx, "se-toggle-karaoke");
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(!app.read(cx).effective_style().karaoke_enabled);
         assert!(window.try_find("se-color-karaoke").is_none());
+        assert!(window.try_find("se-karaoke-hint").is_none());
     })
     .unwrap();
     click(cx, "se-toggle-karaoke");
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        assert!(app.read(cx).effective_style().karaoke_enabled);
         window.find("se-color-karaoke");
         let picker = app
             .read(cx)
@@ -1019,41 +1044,16 @@ fn karaoke_and_animation_controls_update_style_without_restarting_video(cx: &mut
     })
     .unwrap();
     cx.run_until_parked();
-    for (id, anim) in [
-        ("se-anim-fade", AssAnimation::Fade),
-        ("se-anim-pop", AssAnimation::Pop),
-    ] {
-        click(cx, id);
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            assert_eq!(window.find(id).checked(), Some(true));
-            assert_eq!(app.read(cx).effective_style().animation, anim);
-        })
-        .unwrap();
-    }
-    cx.update_window(handle, |_, window, cx| {
-        window.find("se-slider-anim-ms");
-        let slider = app
-            .read(cx)
-            .style_state()
-            .controls()
-            .unwrap()
-            .slider(StyleSliderKind::AnimationMs)
-            .clone();
-        slider.update(cx, |_, cx| {
-            cx.emit(SliderEvent::Change(SliderValue::Single(320.)))
-        });
-    })
-    .unwrap();
-    cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         let state = app.read(cx);
         let style = state.effective_style();
-        assert_eq!(style.animation_ms, 320);
         assert_eq!(style.karaoke_color, [255, 0, 0, 255]);
         assert_eq!(state.style_state().preview_frame_gen(), before);
         let ass = state.styled_ass_with_karaoke(&state.style_cues_snapshot());
-        assert!(ass.contains(r"\fad(320,320)\fscx88\fscy88\t(0,320,\fscx100\fscy100)"));
+        assert!(
+            !ass.contains("OneAsrCueStyles:"),
+            "样式导出只写全局样式: {ass}"
+        );
         assert!(
             ass.contains(r"\1c&H000000FF&\2c&H00FFFFFF&}{\k40}甲{\k60}乙"),
             "{ass}"
@@ -1065,7 +1065,184 @@ fn karaoke_and_animation_controls_update_style_without_restarting_video(cx: &mut
     cx.run_until_parked();
     cx.update(|cx| {
         let state = app.read(cx);
-        assert_eq!(state.effective_style().animation_ms, 180);
+        assert_eq!(
+            state.effective_style().karaoke_color,
+            [255, 255, 0, 255],
+            "撤销应退回高亮色，而不是动效时长"
+        );
+        assert!(state.effective_style().karaoke_enabled);
         assert_eq!(state.style_state().preview_frame_gen(), before);
     });
+}
+
+#[gpui_kit::test]
+fn karaoke_toggle_follows_word_timestamps(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::StyleToggleKind;
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "外部无逐字.srt",
+        "1\n00:00:00,000 --> 00:00:01,000\n没有逐字时间戳\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("se-style-toggle", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!app.read(cx).subtitle_has_karaoke_words());
+        assert_style_scope_and_animation_gone(window);
+        assert!(window.try_find("se-karaoke-hint").is_some());
+        assert!(window.try_find("se-color-karaoke").is_none());
+        assert_eq!(window.find("se-toggle-karaoke").disabled(), Some(true));
+        assert_eq!(
+            window.find("se-toggle-karaoke").checked(),
+            Some(false),
+            "无逐字时间戳时禁用的卡拉 OK 开关视觉上应保持关闭态"
+        );
+        // 关掉永远允许；没有时间戳时再打开必须被忽略。
+        app.update(cx, |app, cx| {
+            app.set_style_toggle(StyleToggleKind::Karaoke, false, cx);
+        });
+        assert!(!app.read(cx).effective_style().karaoke_enabled);
+        app.update(cx, |app, cx| {
+            app.set_style_toggle(StyleToggleKind::Karaoke, true, cx);
+        });
+        assert!(!app.read(cx).effective_style().karaoke_enabled);
+        let scroll = &app.read(cx).subtitle_style.scroll;
+        let top = window.find("se-inspector-scroll").bounds().origin.y;
+        let mut offset = scroll.offset();
+        offset.y += top + gpui_kit::px(100.) - window.find("se-toggle-karaoke").bounds().origin.y;
+        scroll.set_offset(offset);
+        window.render_frame(cx);
+        window.click("se-toggle-karaoke", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!app.read(cx).effective_style().karaoke_enabled);
+        assert!(window.try_find("se-karaoke-hint").is_some());
+        assert!(window.try_find("se-color-karaoke").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn history_srt_with_timeline_enables_karaoke_toggle(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let entry_dir = dir.join("history-karaoke");
+    std::fs::create_dir_all(&entry_dir).unwrap();
+    let timeline = oneasr_core::Timeline::from_words(
+        "demo.mp4",
+        "zh",
+        "standard",
+        vec![(0.0, 2.0)],
+        false,
+        vec![
+            oneasr_core::subtitle::segmenter::WordToken {
+                word: "你好".into(),
+                start: 0.0,
+                end: 0.8,
+            },
+            oneasr_core::subtitle::segmenter::WordToken {
+                word: "世界".into(),
+                start: 0.8,
+                end: 1.6,
+            },
+        ],
+    );
+    let rendered = oneasr_core::timeline::render(
+        &timeline,
+        &oneasr_core::timeline::RenderOptions {
+            preset: Some("standard".into()),
+            script: oneasr_core::TextScript::Original,
+            transcript: None,
+            srt: true,
+            vtt: false,
+            ass: false,
+            json: false,
+            min_cue_duration_ms: None,
+            beautify: false,
+        },
+    )
+    .unwrap();
+    let stem = "demo";
+    std::fs::write(
+        entry_dir.join(format!("{stem}.srt")),
+        rendered.srt.as_deref().unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        entry_dir.join(format!("{stem}.timeline.json")),
+        serde_json::to_string(&timeline).unwrap(),
+    )
+    .unwrap();
+
+    let entry = crate::history::HistoryEntry {
+        id: "hist-karaoke".into(),
+        created_at: "2026-11-25 10:00:00".into(),
+        day: "2026-11-25".into(),
+        name: stem.into(),
+        stem: stem.into(),
+        source: dir.join(format!("{stem}.wav")),
+        language: "zh".into(),
+        media_sec: 12.0,
+        process_sec: 2.0,
+        formats: ["srt".to_owned()].into_iter().collect(),
+        dir: entry_dir,
+        has_timeline: true,
+        preset: "standard".into(),
+        script: String::new(),
+        beautify: false,
+        has_transcript: false,
+        alignment: false,
+        asr_model: "0.6b".into(),
+        aligner_model: "ultra".into(),
+        size_bytes: 512,
+        stages: Vec::new(),
+    };
+    let history = cx.update(|cx| app.read(cx).history_view().clone());
+    cx.update(|cx| {
+        history.update(cx, |view, cx| view.push_entry(entry, cx));
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::HistoryDone("hist-karaoke".into()), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("se-style-toggle", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            app.read(cx).subtitle_has_karaoke_words(),
+            "带 timeline.json 的本机历史 SRT 必须恢复逐字卡拉 OK 时间戳"
+        );
+        assert_eq!(window.find("se-toggle-karaoke").disabled(), None);
+        assert_eq!(window.find("se-toggle-karaoke").checked(), Some(true));
+        assert!(window.try_find("se-karaoke-hint").is_none());
+        assert!(window.try_find("se-color-karaoke").is_some());
+    })
+    .unwrap();
 }

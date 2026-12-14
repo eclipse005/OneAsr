@@ -797,24 +797,6 @@ fn cue_row(
                     .bg(ink.accent),
             )
         })
-        .when_some(state.doc.cue_style(ix), |el, ov| {
-            el.child(
-                div()
-                    .id(ElementId::Name(format!("se-cue-style-dot-{ix}").into()))
-                    .absolute()
-                    .left(px(5.))
-                    .top(px(((height - 8.0) * 0.5).max(0.0)))
-                    .size(px(8.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(ink.accent)
-                    .bg(crate::app::subtitle_style::hsla_of(ov.primary))
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(t(L::SE_CUE_STYLE_CUSTOM))
-                            .build(window, cx)
-                    }),
-            )
-        })
         .child(
             div()
                 .w(px(NUM_W))
@@ -990,16 +972,7 @@ fn cue_row(
         this.subtitle_delete_cue(cx);
     }));
     let has_next = state.doc.get(ix + 1).is_some();
-    let has_override = state.doc.cue_style(ix).is_some();
-    let customize: MenuHandler = Rc::new(
-        cx.listener(move |this, _: &ClickEvent, w, cx| this.open_cue_style_override(ix, w, cx)),
-    );
-    let clear: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, w, cx| {
-        this.clear_cue_style_override(ix, Some(w), cx)
-    }));
     row.context_menu(move |menu, _, _| {
-        let customize = customize.clone();
-        let clear = clear.clone();
         let edit = edit_handler.clone();
         let split = split_handler.clone();
         let merge = merge_handler.clone();
@@ -1032,19 +1005,6 @@ fn cue_row(
                 .icon(IconName::ArrowRightToLine)
                 .on_click(move |e, w, cx| (*end)(e, w, cx)),
         )
-        .item(OneAsrMenuItem::separator())
-        .item(
-            OneAsrMenuItem::new(t(L::SE_CUE_STYLE_EDIT))
-                .icon(IconName::Palette)
-                .on_click(move |e, w, cx| (*customize)(e, w, cx)),
-        )
-        .when(has_override, |menu| {
-            menu.item(
-                OneAsrMenuItem::new(t(L::SE_CUE_STYLE_CLEAR))
-                    .icon(IconName::Eraser)
-                    .on_click(move |e, w, cx| (*clear)(e, w, cx)),
-            )
-        })
         .item(OneAsrMenuItem::separator())
         .item(
             OneAsrMenuItem::new(t(L::SE_DELETE_CUE))

@@ -20,8 +20,7 @@ use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::app::subtitle_style::{
-    CapsState, StyleColorKind, StyleEditScope, StyleSliderKind, StyleToggleKind, cue_ix_at,
-    format_clock, fullscreen_scrub_ms,
+    CapsState, StyleColorKind, StyleSliderKind, StyleToggleKind, format_clock, fullscreen_scrub_ms,
 };
 use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{ink, motion};
@@ -311,7 +310,7 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .inset_0()
             .size_full(),
         )
-        .when_some(active, |el, (ix, cue)| {
+        .when_some(active, |el, (_, cue)| {
             let (w, h) = state.preview_stage_size.get();
             let dims = state.video.as_ref().and_then(|v| v.dimensions).or_else(|| {
                 state.frame_image.as_ref().map(|frame| {
@@ -328,15 +327,9 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             let ranges = app
                 .subtitle_state()
                 .and_then(|doc| doc.highlight_ranges(cue, now));
-            let style = app.effective_style_for_cue(ix);
+            let style = app.effective_style();
             el.child(super::subtitle_overlay::render_subtitle_overlay(
-                &style,
-                rect,
-                insets,
-                cue,
-                now,
-                state.playing,
-                ranges,
+                &style, rect, insets, cue, ranges,
             ))
         });
 
@@ -1242,105 +1235,6 @@ fn user_preset_rows(
     list.into_any_element()
 }
 
-fn scope_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    let ink = ink(cx);
-    let lang = oneasr_core::i18n::ui_lang();
-    let doc = app.subtitle_state();
-    let selected = doc.and_then(|s| s.selected);
-    let local = app.style_state().edit_scope == StyleEditScope::SelectedCue;
-    let label = selected.map_or_else(
-        || t(L::SE_SCOPE_CUE).to_owned(),
-        |ix| i18n::se_scope_cue(lang, ix + 1),
-    );
-    let chips = div()
-        .flex()
-        .gap(px(space::S1))
-        .child(
-            btn::secondary("se-scope-global")
-                .small()
-                .child(t(L::SE_SCOPE_GLOBAL))
-                .accessibility_label(t(L::SE_SCOPE_GLOBAL))
-                .selected(!local)
-                .toggled(!local)
-                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                    this.set_style_edit_scope(StyleEditScope::Global, w, cx)
-                })),
-        )
-        .child(
-            btn::secondary("se-scope-cue")
-                .small()
-                .child(label.clone())
-                .accessibility_label(label)
-                .disabled(selected.is_none())
-                .selected(local)
-                .toggled(local)
-                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                    this.set_style_edit_scope(StyleEditScope::SelectedCue, w, cx)
-                })),
-        );
-    let status = if local {
-        if doc.and_then(|s| s.doc.cue_style(s.selected?)).is_some() {
-            Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .min_h(px(26.))
-                    .text_size(px(fs::META))
-                    .text_color(ink.muted)
-                    .child(t(L::SE_CUE_STYLE_CUSTOM))
-                    .child(
-                        btn::danger_ghost("se-cue-style-clear")
-                            .text_color(ink.danger)
-                            .small()
-                            .icon(IconName::RotateCcw)
-                            .label(t(L::SE_CUE_RESET))
-                            .accessibility_label(t(L::SE_CUE_RESET))
-                            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                                this.clear_selected_cue_style(w, cx)
-                            })),
-                    )
-                    .into_any_element(),
-            )
-        } else {
-            Some(hint_line(&ink, t(L::SE_CUE_INHERITS)))
-        }
-    } else {
-        doc.map(|s| s.doc.cue_style_override_count())
-            .filter(|&n| n > 0)
-            .map(|n| {
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .min_h(px(26.))
-                    .text_size(px(fs::META))
-                    .text_color(ink.muted)
-                    .child(i18n::se_custom_count(lang, n))
-                    .child(
-                        btn::danger_ghost("se-cue-style-clear-all")
-                            .text_color(ink.danger)
-                            .small()
-                            .icon(IconName::X)
-                            .label(t(L::SE_CUE_CLEAR_ALL))
-                            .accessibility_label(t(L::SE_CUE_CLEAR_ALL))
-                            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                                this.clear_all_cue_styles(w, cx)
-                            })),
-                    )
-                    .into_any_element()
-            })
-    };
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(space::S1))
-        .flex_shrink_0()
-        .child(chips)
-        .when_some(status, |el, s| el.child(s))
-        .into_any_element()
-}
-
 fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let state = app.style_state();
@@ -1399,7 +1293,6 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 
     let bg_on = style.background.enabled;
     let mut children: Vec<AnyElement> = vec![
-        scope_bar(app, cx),
         preset_row.into_any_element(),
         user_preset_rows(state, controls, cx),
         field_label(&ink, t(L::SE_FONT)),
@@ -1432,12 +1325,20 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             cx,
         ),
         color_row(app, StyleColorKind::Shadow, t(L::SE_SHADOW_COLOR), cx),
-        toggle_row(app, StyleToggleKind::Bold, t(L::SE_BOLD), style.bold, cx),
+        toggle_row(
+            app,
+            StyleToggleKind::Bold,
+            t(L::SE_BOLD),
+            style.bold,
+            false,
+            cx,
+        ),
         toggle_row(
             app,
             StyleToggleKind::Italic,
             t(L::SE_ITALIC),
             style.italic,
+            false,
             cx,
         ),
         toggle_row(
@@ -1445,6 +1346,7 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             StyleToggleKind::Underline,
             t(L::SE_UNDERLINE),
             style.underline,
+            false,
             cx,
         ),
         toggle_row(
@@ -1452,6 +1354,7 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             StyleToggleKind::Background,
             t(L::SE_BG_ENABLE),
             bg_on,
+            false,
             cx,
         ),
     ];
@@ -1507,53 +1410,35 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .into_any_element()
     };
     children.push(divider());
+    let has_karaoke = app.subtitle_has_karaoke_words();
     children.push(toggle_row(
         app,
         StyleToggleKind::Karaoke,
         t(L::SE_KARAOKE_ENABLE),
-        style.karaoke_enabled,
+        has_karaoke && style.karaoke_enabled,
+        !has_karaoke,
         cx,
     ));
-    if style.karaoke_enabled {
+    if has_karaoke && style.karaoke_enabled {
         children.push(color_row(
             app,
             StyleColorKind::Karaoke,
             t(L::SE_KARAOKE_COLOR),
             cx,
         ));
-    }
-    children.push(divider());
-    children.push(field_label(&ink, t(L::SE_ANIMATION)));
-    let mut chips = div().flex().gap(px(space::S1));
-    use oneasr_core::subtitle::styled::AssAnimation;
-    for anim in AssAnimation::ALL {
-        let label = t(match anim {
-            AssAnimation::None => L::SE_ANIM_NONE,
-            AssAnimation::Fade => L::SE_ANIM_FADE,
-            AssAnimation::Pop => L::SE_ANIM_POP,
-        });
-        let is_cur = style.animation == anim;
-        chips = chips.child(
-            btn::secondary(ElementId::Name(format!("se-anim-{}", anim.id()).into()))
-                .small()
-                .child(label)
-                .accessibility_label(label)
-                .selected(is_cur)
-                .toggled(is_cur)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.set_style_animation(anim, cx)
-                })),
+    } else if !has_karaoke {
+        children.push(
+            div()
+                .id("se-karaoke-hint")
+                .test_support()
+                .w_full()
+                .text_size(px(fs::META))
+                .text_color(ink.faint)
+                .whitespace_normal()
+                .child(t(L::SE_KARAOKE_NEEDS_TIMESTAMPS).to_owned())
+                .into_any_element(),
         );
     }
-    children.push(chips.into_any_element());
-    children.push(slider_row(
-        app,
-        StyleSliderKind::AnimationMs,
-        t(L::SE_ANIM_DURATION),
-        &format!("{} ms", style.animation_ms),
-        style.animation == AssAnimation::None,
-        cx,
-    ));
     children.push(divider());
     children.push(field_label(&ink, t(L::SE_ALIGN)));
     children.push(alignment_grid(app, cx));
@@ -1697,7 +1582,6 @@ fn slider_name(kind: StyleSliderKind) -> &'static str {
         StyleSliderKind::MarginH => "margin-h",
         StyleSliderKind::MarginV => "margin-v",
         StyleSliderKind::PaddingX => "pad-x",
-        StyleSliderKind::AnimationMs => "anim-ms",
         StyleSliderKind::PaddingY => "pad-y",
         StyleSliderKind::Radius => "radius",
         StyleSliderKind::Opacity => "opacity",
@@ -1746,6 +1630,7 @@ fn toggle_row(
     which: StyleToggleKind,
     label: &'static str,
     checked: bool,
+    disabled: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let _ = app;
@@ -1765,12 +1650,13 @@ fn toggle_row(
         .child(
             div()
                 .text_size(px(fs::META))
-                .text_color(ink.muted)
+                .text_color(if disabled { ink.faint } else { ink.muted })
                 .child(label.to_owned()),
         )
         .child(
             Switch::new(ElementId::Name(id.into()))
                 .checked(checked)
+                .disabled(disabled)
                 .accessibility_label(label)
                 .on_change(cx.listener(move |this, on: &bool, _, cx| {
                     this.set_style_toggle(which, *on, cx);
@@ -1897,23 +1783,25 @@ fn sample_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 }
 
 fn sample_text_at(app: &OneAsrApp) -> String {
-    let state = app.style_state();
-    let position = state.position_ms;
+    let position = app.style_state().position_ms;
     if let Some(doc) = app.subtitle_state() {
-        if state.edit_scope == StyleEditScope::SelectedCue
-            && let Some(cue) = doc.selected.and_then(|ix| doc.doc.get(ix))
-            && !cue.text.trim().is_empty()
+        let nonempty = |cue: &oneasr_core::Cue| !cue.text.trim().is_empty();
+        if let Some(cue) = doc
+            .doc
+            .cues()
+            .iter()
+            .find(|cue| cue.start_ms <= position && position < cue.end_ms && nonempty(cue))
         {
             return cue.text.clone();
         }
-        let ix = cue_ix_at(doc.doc.cues(), position).or(doc.selected);
-        if let Some(ix) = ix
-            && let Some(cue) = doc.doc.get(ix)
-            && !cue.text.trim().is_empty()
+        if let Some(cue) = doc
+            .selected
+            .and_then(|ix| doc.doc.get(ix))
+            .filter(|cue| nonempty(cue))
         {
             return cue.text.clone();
         }
-        if let Some(cue) = doc.doc.cues().iter().find(|c| !c.text.trim().is_empty()) {
+        if let Some(cue) = doc.doc.cues().iter().find(|cue| nonempty(cue)) {
             return cue.text.clone();
         }
     }

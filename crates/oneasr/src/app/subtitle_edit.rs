@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use gpui_kit::*;
 use oneasr_core::subtitle::finished::{
-    FinishedDoc, FinishedFormat, KaraokeSegment, cues_from_timeline, format_srt_timestamp,
-    parse_ass_karaoke, parse_finished, parse_timestamp, srt_safe_to_overwrite,
+    FinishedDoc, FinishedFormat, KaraokeSegment, cues_and_karaoke_from_timeline,
+    format_srt_timestamp, parse_ass_karaoke, parse_finished, parse_timestamp,
+    srt_safe_to_overwrite,
 };
 
 use crate::app::confirm::Confirm;
@@ -230,7 +231,7 @@ pub(crate) type SubtitleEditState = (
     Entity<gpui_kit::component::input::TextareaState>,
 );
 
-// 工具栏导出、保存和右侧预览必须使用同一套 ASS 样式。
+// 工具栏导出、保存与样式页输出共用全局样式，不写逐条覆盖。
 fn render_document(
     state: &SubtitleDocState,
     format: FinishedFormat,
@@ -240,7 +241,7 @@ fn render_document(
         oneasr_core::subtitle::styled::render_styled_ass_with_overrides(
             state.doc.cues(),
             style,
-            state.doc.cue_styles(),
+            &[],
             &|cue| state.karaoke_for(cue),
         )
     } else {
@@ -319,9 +320,8 @@ fn doc_from_parsed_text_with_language(
     // 保存基线（new_with_style）；没有标记的外部 ASS 不猜样式。恢复样式不改变
     // 回写判定：ASS 原件仍不可覆写（见上方 writable_source），只能另存。
     let doc = if format == FinishedFormat::Ass {
-        use oneasr_core::subtitle::styled::{parse_oneasr_cue_styles, parse_oneasr_style};
-        let styles = parse_oneasr_cue_styles(text, cues.len());
-        FinishedDoc::new_with_styles(cues, parse_oneasr_style(text).unwrap_or_default(), styles)
+        use oneasr_core::subtitle::styled::parse_oneasr_style;
+        FinishedDoc::new_with_style(cues, parse_oneasr_style(text).unwrap_or_default())
     } else {
         FinishedDoc::new(cues)
     };
@@ -360,11 +360,21 @@ fn doc_from_history_entry(
             .then(|| entry.dir.join("transcript.txt")),
         beautify: entry.beautify,
     });
-    // 打开时以归档成品为准。只有缺少成品或用户请求重新生成才运行断句。
+    // 打开时以归档成品为准。只有缺少成品或用户请求重新生成才运行断句；
+    // 若归档成品是 SRT/VTT（不含 \k 标记），顺带从同目录 timeline.json 补齐逐字卡拉OK计时。
     let mut state = match doc_from_history_files(entry, kind, title.clone()) {
-        Ok(state) => state,
+        Ok(mut state) => {
+            if state.karaoke.is_empty()
+                && let Some(info) = regen.as_ref()
+                && let Ok((_, karaoke)) = info.generate_with_karaoke()
+                && !karaoke.is_empty()
+            {
+                state.karaoke = Arc::new(karaoke);
+            }
+            state
+        }
         Err(err) => {
-            let cues = regen.as_ref().ok_or(err)?.generate()?;
+            let (cues, karaoke) = regen.as_ref().ok_or(err)?.generate_with_karaoke()?;
             if cues.is_empty() {
                 return Err(crate::i18n::t(L::SE_OPEN_FAILED).to_owned());
             }
@@ -380,7 +390,7 @@ fn doc_from_history_entry(
                 source_format: FinishedFormat::Srt,
                 regen: None,
                 selected: Some(0),
-                karaoke: Arc::new(HashMap::new()),
+                karaoke: Arc::new(karaoke),
                 fallback_language: entry.language.clone(),
                 measure,
                 cue_units,
@@ -394,7 +404,7 @@ fn doc_from_history_entry(
 }
 
 impl SubtitleRegenInfo {
-    fn generate(&self) -> Result<Vec<oneasr_core::Cue>, String> {
+    fn generate_with_karaoke(&self) -> Result<(Vec<oneasr_core::Cue>, KaraokeMap), String> {
         let timeline = oneasr_core::read_timeline(&self.timeline_path)?;
         let transcript = match &self.transcript_path {
             Some(path) => Some(
@@ -403,13 +413,27 @@ impl SubtitleRegenInfo {
             ),
             None => None,
         };
-        cues_from_timeline(
+        let pairs = cues_and_karaoke_from_timeline(
             &timeline,
             self.preset.as_deref(),
             self.script,
             transcript.as_deref(),
             self.beautify,
-        )
+        )?;
+        let mut map: KaraokeMap = HashMap::new();
+        let cues = pairs
+            .into_iter()
+            .map(|(cue, segments)| {
+                if !segments.is_empty() {
+                    map.insert(
+                        (cue.start_ms, cue.end_ms, cue.text.clone()),
+                        Arc::from(segments),
+                    );
+                }
+                cue
+            })
+            .collect();
+        Ok((cues, map))
     }
 }
 
@@ -596,7 +620,6 @@ impl OneAsrApp {
                     self.subtitle.is_none() && matches!(request, SubtitleOpenRequest::External(_));
                 self.subtitle = Some(state);
                 // 成功载入（含换文档）后把文档样式同步回界面镜像。
-                self.subtitle_style.edit_scope = super::subtitle_style::StyleEditScope::Global;
                 self.sync_style_from_doc(cx);
                 let media = match &request {
                     SubtitleOpenRequest::External(_) => None,
@@ -757,12 +780,13 @@ impl OneAsrApp {
         let Some(info) = self.subtitle.as_ref().and_then(|state| state.regen.clone()) else {
             return;
         };
-        let outcome = info.generate();
+        let outcome = info.generate_with_karaoke();
         match outcome {
-            Ok(cues) if !cues.is_empty() => {
+            Ok((cues, karaoke)) if !cues.is_empty() => {
                 self.cancel_subtitle_edit(cx);
                 if let Some(state) = self.subtitle.as_mut() {
                     state.doc.replace_all(cues);
+                    state.karaoke = Arc::new(karaoke);
                     state.refresh_measurement();
                     state.selected = Some(0);
                     self.sync_style_from_doc(cx);
