@@ -235,6 +235,14 @@ fn history_list(
         .flex()
         .flex_col()
         .bg(ink(cx).surface)
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _: &MouseUpEvent, _, _| this.end_row_swipe()),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|this, _: &MouseUpEvent, _, _| this.end_row_swipe()),
+        )
         .child(
             v_virtual_list(
                 cx.entity(),
@@ -435,8 +443,17 @@ fn history_row(
         )
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, _: &MouseDownEvent, _, cx| this.clear_menu_target(cx)),
+            cx.listener({
+                let id = id.clone();
+                move |this, _: &MouseDownEvent, _, cx| this.on_row_swipe_down(&id, cx)
+            }),
         )
+        .on_mouse_move(cx.listener({
+            let id = id.clone();
+            move |this, ev: &MouseMoveEvent, _, cx| {
+                this.on_row_swipe_move(&id, ev.pressed_button == Some(MouseButton::Left), cx)
+            }
+        }))
         .on_click(cx.listener({
             let id = id.clone();
             move |this, _: &ClickEvent, _, cx| this.on_toggle_row_checked(&id, !checked, cx)
@@ -558,9 +575,16 @@ fn history_row(
                 .text_color(ink.faint)
                 .child(short_stamp(&entry.created_at)),
         )
-        .child(export)
-        .child(reveal)
-        .child(remove)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S3))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(export)
+                .child(reveal)
+                .child(remove),
+        )
         .into_any_element()
 }
 

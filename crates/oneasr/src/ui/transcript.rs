@@ -252,7 +252,12 @@ fn match_list_panel(
         .on_action(cx.listener(|this, _: &crate::TranscriptReplace, w, cx| {
             this.open_transcript_search(true, w, cx)
         }))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_match_selection(cx)))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            if this.consume_row_swipe_click() {
+                return;
+            }
+            this.clear_match_selection(cx);
+        }))
         .context_menu(move |menu, _, _| {
             let add = area_add.clone();
             let select_all = area_select_all.clone();
@@ -769,7 +774,10 @@ fn match_row(
         move |e, w, c| f(e, w, c)
     });
     let click_id = id.clone();
+    let down_id = id.clone();
+    let move_id = id.clone();
     let check_id = id.clone();
+    let check_down_id = id.clone();
     let right_click_id = id.clone();
     let row_group: SharedString = format!("match-row-{id}").into();
     let batch_ctx = (multi_mode && selected).then(|| {
@@ -842,9 +850,34 @@ fn match_row(
                     .opacity(alpha),
             )
         })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                if ev.modifiers.shift {
+                    return;
+                }
+                this.match_focus.focus(window, cx);
+                this.begin_row_swipe(
+                    TaskPageKind::Script,
+                    &down_id,
+                    false,
+                    ev.modifiers.control || ev.modifiers.platform,
+                );
+            }),
+        )
+        .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+            if ev.pressed_button == Some(MouseButton::Left) {
+                this.update_row_swipe(TaskPageKind::Script, &move_id, cx);
+            } else {
+                this.end_row_swipe();
+            }
+        }))
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
             this.match_focus.focus(window, cx);
             cx.stop_propagation();
+            if this.consume_row_swipe_click() {
+                return;
+            }
             let mods = ev.modifiers();
             if mods.shift {
                 this.range_select_row(TaskPageKind::Script, &click_id, cx);
@@ -881,9 +914,28 @@ fn match_row(
                     ink.raised
                 })
                 .when(!(selected && multi_mode), |d| d.hover(|s| s.bg(ink.hover)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        if ev.modifiers.shift {
+                            return;
+                        }
+                        this.match_focus.focus(window, cx);
+                        this.begin_row_swipe(
+                            TaskPageKind::Script,
+                            &check_down_id,
+                            true,
+                            ev.modifiers.control || ev.modifiers.platform,
+                        );
+                    }),
+                )
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     this.match_focus.focus(window, cx);
                     cx.stop_propagation();
+                    if this.consume_row_swipe_click() {
+                        return;
+                    }
                     if ev.modifiers().shift {
                         this.range_select_row(TaskPageKind::Script, &check_id, cx);
                     } else {
@@ -941,6 +993,7 @@ fn match_row(
                 .items_center()
                 .gap(px(2.))
                 .flex_shrink_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(attach)
                 .child(run_button)
                 .child(delete),

@@ -370,6 +370,14 @@ impl Render for OneAsrApp {
                     cx.stop_propagation();
                 }
             }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| this.end_row_swipe()),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| this.end_row_swipe()),
+            )
             .size_full()
             .flex()
             .flex_col()

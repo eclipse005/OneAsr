@@ -62,8 +62,8 @@ pub mod L {
     pub const QUEUE_BATCH_LANG: Str = Str::new("语言", "Language");
     pub const QUEUE_BATCH_HOTWORDS: Str = Str::new("热词", "Hotwords");
     pub const QUEUE_MULTI_HINT: Str = Str::new(
-        "按住 Ctrl/Cmd 点击增减 · Shift 点击连选 · Esc 退出多选",
-        "Ctrl/Cmd+click to toggle · Shift+click for range · Esc to exit",
+        "按住左键滑选 · Ctrl/Cmd 点击增减 · Shift 连选 · Esc 退出",
+        "Drag to multi-select · Ctrl/Cmd+click toggle · Shift range · Esc exit",
     );
     pub const QUEUE_MULTI_STATUS_TITLE: Str = Str::new("状态分布", "Status breakdown");
     pub const QUEUE_ADD: Str = Str::new("添加", "Add");

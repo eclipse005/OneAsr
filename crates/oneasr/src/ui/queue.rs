@@ -59,7 +59,12 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .w_full()
         .flex()
         .flex_col()
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_selection(cx)))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            if this.consume_row_swipe_click() {
+                return;
+            }
+            this.clear_selection(cx);
+        }))
         .bg(ink.surface)
         .context_menu(move |menu, window, cx| queue_area_menu_items(&area_menu, menu, window, cx))
         .child(
@@ -1393,7 +1398,10 @@ fn row(
         ink.surface
     };
     let id = task.id.clone();
+    let down_id = task.id.clone();
+    let move_id = task.id.clone();
     let check_id = task.id.clone();
+    let check_down_id = task.id.clone();
     let right_click_id = task.id.clone();
     let row_group: SharedString = format!("queue-row-{}", task.id).into();
     let status = status_text(task, app);
@@ -1472,8 +1480,33 @@ fn row(
                     .bg(ink.accent),
             )
         })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                if ev.modifiers.shift {
+                    return;
+                }
+                this.queue_focus.focus(window, cx);
+                this.begin_row_swipe(
+                    TaskPageKind::Auto,
+                    &down_id,
+                    false,
+                    ev.modifiers.control || ev.modifiers.platform,
+                );
+            }),
+        )
+        .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+            if ev.pressed_button == Some(MouseButton::Left) {
+                this.update_row_swipe(TaskPageKind::Auto, &move_id, cx);
+            } else {
+                this.end_row_swipe();
+            }
+        }))
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
             cx.stop_propagation();
+            if this.consume_row_swipe_click() {
+                return;
+            }
             this.queue_focus.focus(window, cx);
             let mods = ev.modifiers();
             if mods.shift {
@@ -1511,8 +1544,27 @@ fn row(
                     ink.raised
                 })
                 .when(!(selected && multi_mode), |d| d.hover(|s| s.bg(ink.hover)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        if ev.modifiers.shift {
+                            return;
+                        }
+                        this.queue_focus.focus(window, cx);
+                        this.begin_row_swipe(
+                            TaskPageKind::Auto,
+                            &check_down_id,
+                            true,
+                            ev.modifiers.control || ev.modifiers.platform,
+                        );
+                    }),
+                )
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     cx.stop_propagation();
+                    if this.consume_row_swipe_click() {
+                        return;
+                    }
                     this.queue_focus.focus(window, cx);
                     if ev.modifiers().shift {
                         this.range_select_row(TaskPageKind::Auto, &check_id, cx);
@@ -1593,6 +1645,7 @@ fn row(
                         .flex()
                         .items_center()
                         .gap(px(space::S2))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(language_chip(app, task, compact, window, cx))
                         .child(run_button(task, &start, StartButtonPlace::Row, cx))
                         .child(more_menu(task, &menu)),

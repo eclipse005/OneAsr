@@ -1326,3 +1326,85 @@ fn queue_multi_select_floating_bar_batch_actions_and_undo(cx: &mut TestAppContex
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn queue_left_mouse_drag_swipe_selects_backtracks_and_unchecks(cx: &mut TestAppContext) {
+    use crate::app::task::TaskPageKind;
+    use gpui_kit::MouseButton;
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let files: Vec<_> = ["sw-a.wav", "sw-b.wav", "sw-c.wav", "sw-d.wav"]
+        .into_iter()
+        .map(|name| {
+            let p = dir.join(name);
+            std::fs::write(&p, b"stub").ok();
+            p
+        })
+        .collect();
+    clear_rows(cx, &app);
+    pin_row_controls_settings(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.add_paths(files, cx);
+        });
+    });
+    let ids: Vec<String> =
+        cx.update(|cx| app.read(cx).tasks().iter().map(|t| t.id.clone()).collect());
+    assert_eq!(ids.len(), 4);
+
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let row_pt = |window: &mut gpui_kit::Window, id: &str| {
+            let b = window.find(format!("row-{id}")).bounds();
+            gpui_kit::point(b.origin.x + gpui_kit::px(120.0), b.center().y)
+        };
+        let p0 = row_pt(window, &ids[0]);
+        let p1 = row_pt(window, &ids[1]);
+        let p2 = row_pt(window, &ids[2]);
+        let p3 = row_pt(window, &ids[3]);
+
+        // 按住左键从第 0 行滑到第 3 行，再回退到第 2 行后松开。
+        window.pointer_move(p0, None, cx);
+        window.pointer_down(p0, MouseButton::Left, cx);
+        window.pointer_move(p1, Some(MouseButton::Left), cx);
+        window.pointer_move(p3, Some(MouseButton::Left), cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).selected_ids_for(TaskPageKind::Auto), ids);
+
+        window.pointer_move(p2, Some(MouseButton::Left), cx);
+        window.pointer_up(p2, MouseButton::Left, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).selected_ids_for(TaskPageKind::Auto),
+            vec![ids[0].clone(), ids[1].clone(), ids[2].clone()],
+            "松开左键后必须保留滑选范围，不能被单击事件清空或塌缩"
+        );
+        assert!(window.try_find("queue-batch-bar").is_some());
+
+        // 从已选中的第 2 行复选框向上滑到第 1 行复选框：批量取消这两行，只留第 0 行。
+        let c2 = window
+            .find(format!("queue-check-{}", ids[2]))
+            .bounds()
+            .center();
+        let c1 = window
+            .find(format!("queue-check-{}", ids[1]))
+            .bounds()
+            .center();
+        window.pointer_move(c2, None, cx);
+        window.pointer_down(c2, MouseButton::Left, cx);
+        window.pointer_move(c1, Some(MouseButton::Left), cx);
+        window.pointer_up(c1, MouseButton::Left, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).selected_ids_for(TaskPageKind::Auto),
+            vec![ids[0].clone()],
+            "从已选复选框滑动必须批量反选划过的行"
+        );
+    })
+    .unwrap();
+}

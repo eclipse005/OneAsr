@@ -606,3 +606,81 @@ fn history_toolbar_caps_search_width_and_keeps_count_on_compact_and_wide(cx: &mu
         .expect("measure history toolbar");
     }
 }
+
+#[gpui_kit::test]
+fn history_left_mouse_drag_swipe_checks_and_unchecks(cx: &mut TestAppContext) {
+    use gpui_kit::MouseButton;
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+
+    let app = fresh_app(cx);
+    let history = cx.update(|cx| app.read(cx).history_view().clone());
+    let dir = pin_data_root();
+    cx.update(|cx| {
+        history.update(cx, |view, cx| {
+            for (ix, id) in ["hs-c", "hs-b", "hs-a"].into_iter().enumerate() {
+                view.push_entry(
+                    crate::history::HistoryEntry {
+                        id: id.into(),
+                        created_at: format!("2026-11-25 12:0{ix}:00"),
+                        day: "2026-11-25".into(),
+                        name: format!("{id}.wav"),
+                        stem: id.into(),
+                        source: dir.join(format!("{id}.wav")),
+                        language: "zh".into(),
+                        media_sec: 10.0,
+                        process_sec: 1.0,
+                        formats: ["srt".to_owned()].into_iter().collect(),
+                        dir: dir.join("history").join(id),
+                        has_timeline: false,
+                        preset: "standard".into(),
+                        script: String::new(),
+                        beautify: false,
+                        has_transcript: false,
+                        alignment: false,
+                        asr_model: "0.6b".into(),
+                        aligner_model: "ultra".into(),
+                        size_bytes: 512,
+                        stages: Vec::new(),
+                    },
+                    cx,
+                );
+            }
+        });
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::History;
+            cx.notify();
+        });
+    });
+
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let row_pt = |window: &mut gpui_kit::Window, id: &str| {
+            let b = window.find(format!("hist-row-{id}")).bounds();
+            gpui_kit::point(b.origin.x + gpui_kit::px(120.0), b.center().y)
+        };
+        let pa = row_pt(window, "hs-a");
+        let pb = row_pt(window, "hs-b");
+        let pc = row_pt(window, "hs-c");
+
+        // 从未勾选的 hs-a 拖过 hs-c 再回退到 hs-b 松开 -> 只勾选 hs-a、hs-b。
+        window.pointer_move(pa, None, cx);
+        window.pointer_down(pa, MouseButton::Left, cx);
+        window.pointer_move(pc, Some(MouseButton::Left), cx);
+        window.pointer_move(pb, Some(MouseButton::Left), cx);
+        window.pointer_up(pb, MouseButton::Left, cx);
+        window.render_frame(cx);
+        let checked = history.read(cx).state().checked();
+        assert!(checked.contains("hs-a") && checked.contains("hs-b") && !checked.contains("hs-c"));
+
+        // 从已勾选的 hs-b 向上拖回 hs-a 松开 -> 批量取消勾选。
+        window.pointer_move(pb, None, cx);
+        window.pointer_down(pb, MouseButton::Left, cx);
+        window.pointer_move(pa, Some(MouseButton::Left), cx);
+        window.pointer_up(pa, MouseButton::Left, cx);
+        window.render_frame(cx);
+        assert!(history.read(cx).state().checked().is_empty());
+    })
+    .unwrap();
+}

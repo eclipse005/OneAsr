@@ -146,6 +146,10 @@ impl HistoryState {
         }
     }
 
+    pub(crate) fn set_checked(&mut self, checked: BTreeSet<String>) {
+        self.checked = checked;
+    }
+
     pub(crate) fn toggle_all_filtered(&mut self, on: bool) {
         let ids: Vec<String> = self
             .filtered()
@@ -354,6 +358,15 @@ pub(crate) enum HistoryEvent {
 
 impl EventEmitter<HistoryEvent> for HistoryView {}
 
+#[derive(Clone, Debug)]
+struct HistorySwipe {
+    anchor_id: String,
+    last_id: String,
+    base_checked: BTreeSet<String>,
+    target_checked: bool,
+    active: bool,
+}
+
 pub(crate) struct HistoryView {
     state: HistoryState,
     scroll: VirtualListScrollHandle,
@@ -368,6 +381,7 @@ pub(crate) struct HistoryView {
     /// 导出浮层展开点（窗口坐标）：单行按钮、右键菜单、工具栏按钮的点击位置。
     /// 浮层触发器是根上的隐形锚点，靠它定位，而不是固定挂在工具栏按钮上。
     export_anchor: Option<Point<Pixels>>,
+    swipe: Option<HistorySwipe>,
 }
 
 impl HistoryView {
@@ -383,6 +397,7 @@ impl HistoryView {
             search_sub: None,
             menu_target: None,
             export_anchor: None,
+            swipe: None,
         }
     }
 
@@ -504,10 +519,80 @@ impl HistoryView {
     }
 
     pub(crate) fn on_toggle_row_checked(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+        if self.consume_row_swipe_click() {
+            return;
+        }
         self.menu_target = None;
         self.state.toggle_checked(id, on);
         cx.emit(HistoryEvent::SyncChrome);
         cx.notify();
+    }
+
+    pub(crate) fn on_row_swipe_down(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.clear_menu_target(cx);
+        let base_checked = self.state.checked().clone();
+        let target_checked = !base_checked.contains(id);
+        self.swipe = Some(HistorySwipe {
+            anchor_id: id.to_owned(),
+            last_id: id.to_owned(),
+            base_checked,
+            target_checked,
+            active: false,
+        });
+    }
+
+    pub(crate) fn on_row_swipe_move(
+        &mut self,
+        id: &str,
+        pressed_left: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !pressed_left {
+            self.swipe = None;
+            return;
+        }
+        let Some(swipe) = self.swipe.as_mut() else {
+            return;
+        };
+        if swipe.last_id == id {
+            return;
+        }
+        let ordered: Vec<String> = self
+            .state
+            .filtered()
+            .into_iter()
+            .map(|entry| entry.id.clone())
+            .collect();
+        let Some(anchor_ix) = ordered.iter().position(|x| x == &swipe.anchor_id) else {
+            self.swipe = None;
+            return;
+        };
+        let Some(target_ix) = ordered.iter().position(|x| x == id) else {
+            return;
+        };
+        swipe.last_id = id.to_owned();
+        swipe.active = true;
+        let lo = anchor_ix.min(target_ix);
+        let hi = anchor_ix.max(target_ix);
+        let mut next = swipe.base_checked.clone();
+        for item_id in &ordered[lo..=hi] {
+            if swipe.target_checked {
+                next.insert(item_id.clone());
+            } else {
+                next.remove(item_id);
+            }
+        }
+        self.state.set_checked(next);
+        cx.emit(HistoryEvent::SyncChrome);
+        cx.notify();
+    }
+
+    pub(crate) fn consume_row_swipe_click(&mut self) -> bool {
+        self.swipe.take().is_some_and(|s| s.active)
+    }
+
+    pub(crate) fn end_row_swipe(&mut self) {
+        self.swipe = None;
     }
 
     /// 当前右键菜单指着的行（没有打开菜单时为 `None`）。

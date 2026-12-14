@@ -425,6 +425,17 @@ pub(super) fn assign_queue_positions(tasks: &mut [Task], mark_queued: bool) {
 
 type ViewItemSizesCache = Option<((u8, usize), Rc<Vec<Size<Pixels>>>)>;
 
+#[derive(Clone, Debug)]
+struct RowSwipeSelect {
+    page: TaskPageKind,
+    anchor_id: String,
+    last_id: String,
+    base_selected: HashSet<String>,
+    select_value: bool,
+    additive: bool,
+    active: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct QueueState {
     pub(super) tasks: Vec<Task>,
@@ -439,6 +450,8 @@ pub(crate) struct QueueState {
     /// Shift 连续框选锚点（按页独立）。
     selection_anchor: Option<String>,
     match_selection_anchor: Option<String>,
+    /// 鼠标左键按住滑选状态（像相册一样拖过多行连选/反选）。
+    row_swipe: Option<RowSwipeSelect>,
     pub(super) undo: Option<UndoState>,
     /// 清空二次确认绑页：内层 `None` 是整表清空（仅测试入口）。
     clear_confirm: Option<(Option<TaskPageKind>, Instant)>,
@@ -1361,6 +1374,7 @@ impl QueueState {
 
     /// 右键命中行时：若该行已在多选集合内则保留多选，否则单选该行。
     pub(crate) fn prepare_context_menu_selection(&mut self, page: TaskPageKind, id: &str) {
+        self.row_swipe = None;
         if self.selected_count(page) >= 2 && self.is_selected(page, id) {
             return;
         }
@@ -1368,6 +1382,108 @@ impl QueueState {
             TaskPageKind::Auto => self.select(id),
             TaskPageKind::Script => self.select_match(id),
         }
+    }
+
+    /// 鼠标左键在某行（或其复选框格）按下：记下起点，滑入第二行时才正式进入滑选。
+    pub(crate) fn begin_row_swipe(
+        &mut self,
+        page: TaskPageKind,
+        id: &str,
+        from_check_tile: bool,
+        ctrl_or_cmd: bool,
+    ) {
+        if !self.find_task(id).is_some_and(|t| t.page_kind() == page) {
+            self.row_swipe = None;
+            return;
+        }
+        let base_selected: HashSet<String> = self.selected_ids(page).into_iter().collect();
+        let additive = from_check_tile || ctrl_or_cmd;
+        let select_value = if additive {
+            !base_selected.contains(id)
+        } else {
+            true
+        };
+        self.row_swipe = Some(RowSwipeSelect {
+            page,
+            anchor_id: id.to_owned(),
+            last_id: id.to_owned(),
+            base_selected,
+            select_value,
+            additive,
+            active: false,
+        });
+    }
+
+    /// 鼠标左键按住划过某行：按「起点行..=当前行」实时更新选中，往回划自动退选。
+    pub(crate) fn update_row_swipe(&mut self, page: TaskPageKind, id: &str) -> bool {
+        let Some(swipe) = self.row_swipe.as_mut() else {
+            return false;
+        };
+        if swipe.page != page || swipe.last_id == id {
+            return false;
+        }
+        let ordered: Vec<String> = self
+            .tasks
+            .iter()
+            .filter(|t| t.page_kind() == page)
+            .map(|t| t.id.clone())
+            .collect();
+        let Some(anchor_ix) = ordered.iter().position(|x| x == &swipe.anchor_id) else {
+            self.row_swipe = None;
+            return false;
+        };
+        let Some(target_ix) = ordered.iter().position(|x| x == id) else {
+            return false;
+        };
+        swipe.last_id = id.to_owned();
+        swipe.active = true;
+        let lo = anchor_ix.min(target_ix);
+        let hi = anchor_ix.max(target_ix);
+        let mut next_set = if swipe.additive {
+            swipe.base_selected.clone()
+        } else {
+            HashSet::new()
+        };
+        for item_id in &ordered[lo..=hi] {
+            if swipe.select_value {
+                next_set.insert(item_id.clone());
+            } else {
+                next_set.remove(item_id);
+            }
+        }
+        let anchor_id = swipe.anchor_id.clone();
+        let next_primary = if next_set.contains(id) {
+            Some(id.to_owned())
+        } else {
+            ordered.iter().find(|x| next_set.contains(*x)).cloned()
+        };
+        let next_anchor = if next_set.contains(&anchor_id) {
+            Some(anchor_id)
+        } else {
+            next_primary.clone()
+        };
+        match page {
+            TaskPageKind::Auto => {
+                self.multi_selected = next_set;
+                self.selected = next_primary;
+                self.selection_anchor = next_anchor;
+            }
+            TaskPageKind::Script => {
+                self.match_multi_selected = next_set;
+                self.match_selected = next_primary;
+                self.match_selection_anchor = next_anchor;
+            }
+        }
+        true
+    }
+
+    /// 结束滑选；若是真正划过多行的滑选，返回 `true` 通知随后的 click 别覆盖多选。
+    pub(crate) fn consume_row_swipe_click(&mut self) -> bool {
+        self.row_swipe.take().is_some_and(|s| s.active)
+    }
+
+    pub(crate) fn end_row_swipe(&mut self) {
+        self.row_swipe = None;
     }
 
     /// 在一页的视图里移动选中（键盘上下键）；返回视图下标供滚动定位。
@@ -1545,6 +1661,7 @@ impl QueueState {
         self.match_multi_selected.clear();
         self.selection_anchor = None;
         self.match_selection_anchor = None;
+        self.row_swipe = None;
         self.undo = None;
         self.clear_confirm = None;
     }
@@ -1774,6 +1891,39 @@ impl OneAsrApp {
         }
         self.queue.prepare_context_menu_selection(page, id);
         cx.notify();
+    }
+
+    pub(crate) fn begin_row_swipe(
+        &mut self,
+        page: TaskPageKind,
+        id: &str,
+        from_check_tile: bool,
+        ctrl_or_cmd: bool,
+    ) {
+        self.queue
+            .begin_row_swipe(page, id, from_check_tile, ctrl_or_cmd);
+    }
+
+    pub(crate) fn update_row_swipe(
+        &mut self,
+        page: TaskPageKind,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if page == TaskPageKind::Script {
+            self.sync_from_transcript_editor(cx);
+        }
+        if self.queue.update_row_swipe(page, id) {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn consume_row_swipe_click(&mut self) -> bool {
+        self.queue.consume_row_swipe_click()
+    }
+
+    pub(crate) fn end_row_swipe(&mut self) {
+        self.queue.end_row_swipe();
     }
 
     pub(crate) fn selected_task(&self) -> Option<&Task> {
@@ -3031,5 +3181,49 @@ mod tests {
 
         q.prepare_context_menu_selection(TaskPageKind::Auto, "c.wav");
         assert_eq!(q.selected_ids(TaskPageKind::Auto), vec!["c.wav"]);
+    }
+
+    #[test]
+    fn row_swipe_selects_range_reverses_on_backtrack_and_checkbox_unchecks() {
+        let mut q = QueueState {
+            tasks: vec![
+                task("a.wav"),
+                task("b.wav"),
+                task("c.wav"),
+                task("d.wav"),
+                task("e.wav"),
+            ],
+            ..QueueState::default()
+        };
+
+        // 仅按下未拖入第二行：不激活滑选，click 正常走单击。
+        q.begin_row_swipe(TaskPageKind::Auto, "a.wav", false, false);
+        assert!(!q.consume_row_swipe_click());
+
+        // 从行正文按住滑过 a -> d，再往回退到 b：范围实时伸缩。
+        q.begin_row_swipe(TaskPageKind::Auto, "a.wav", false, false);
+        assert!(q.update_row_swipe(TaskPageKind::Auto, "d.wav"));
+        assert_eq!(
+            q.selected_ids(TaskPageKind::Auto),
+            vec!["a.wav", "b.wav", "c.wav", "d.wav"]
+        );
+        assert!(q.update_row_swipe(TaskPageKind::Auto, "b.wav"));
+        assert_eq!(q.selected_ids(TaskPageKind::Auto), vec!["a.wav", "b.wav"]);
+        assert!(q.consume_row_swipe_click());
+
+        // 从未选复选框 d 滑到 e：保留原有 {a, b} 并叠加 {d, e}。
+        q.begin_row_swipe(TaskPageKind::Auto, "d.wav", true, false);
+        assert!(q.update_row_swipe(TaskPageKind::Auto, "e.wav"));
+        assert_eq!(
+            q.selected_ids(TaskPageKind::Auto),
+            vec!["a.wav", "b.wav", "d.wav", "e.wav"]
+        );
+        assert!(q.consume_row_swipe_click());
+
+        // 从已选复选框 a 滑到 b：批量取消勾选 a、b，保留 d、e。
+        q.begin_row_swipe(TaskPageKind::Auto, "a.wav", true, false);
+        assert!(q.update_row_swipe(TaskPageKind::Auto, "b.wav"));
+        assert_eq!(q.selected_ids(TaskPageKind::Auto), vec!["d.wav", "e.wav"]);
+        assert!(q.consume_row_swipe_click());
     }
 }
