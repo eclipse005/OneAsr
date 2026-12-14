@@ -291,6 +291,9 @@ impl Render for OneAsrApp {
         if self.screen != Screen::SubtitleEdit {
             self.leave_preview_page();
         }
+        if matches!(self.screen, Screen::History) {
+            self.ensure_history_sub(window, cx);
+        }
         self.sync_native_fullscreen_exit(window);
         let ink = ink(cx);
 
@@ -603,7 +606,7 @@ impl OneAsrApp {
             Screen::Hotwords => hotwords::actions(self, cx).into_any_element(),
             Screen::Models => models::actions(self, cx),
             Screen::SubtitleEdit => subtitle_edit::actions(self, width, cx),
-            Screen::History => history::actions(self, cx).into_any_element(),
+            Screen::History => history::actions().into_any_element(),
             Screen::Guide => guide::actions(self, cx).into_any_element(),
             _ => div().into_any_element(),
         };

@@ -221,6 +221,7 @@ fn history_row_menu_targets_the_row_it_was_opened_on(cx: &mut TestAppContext) {
             "历史行右键应开菜单"
         );
         for label in [
+            t(L::HISTORY_EDIT),
             t(L::HISTORY_EXPORT_ONE),
             t(L::TASK_OPEN_OUTPUT_DIR),
             t(L::S_COPY_PATH),
@@ -259,7 +260,7 @@ fn history_row_menu_targets_the_row_it_was_opened_on(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn history_row_clicks_toggle_checked_from_anywhere_on_the_row(cx: &mut TestAppContext) {
+fn history_body_selects_and_checkbox_toggles_once(cx: &mut TestAppContext) {
     use crate::ui::Screen;
     use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
     use gpui_kit::{MouseButton, point, px};
@@ -322,8 +323,8 @@ fn history_row_clicks_toggle_checked_from_anywhere_on_the_row(cx: &mut TestAppCo
         .expect("再点行空白处");
     cx.run_until_parked();
     assert!(
-        !cx.update(|cx| history.read(cx).state().checked().contains(id)),
-        "再点一次行空白处应取消勾选"
+        cx.update(|cx| history.read(cx).state().checked().contains(id)),
+        "重复单击行仍应选中"
     );
 
     // 点复选框本身：只切一次。行点击与复选框自己的点击若叠加，会互相抵消。
@@ -334,8 +335,8 @@ fn history_row_clicks_toggle_checked_from_anywhere_on_the_row(cx: &mut TestAppCo
     .expect("点复选框");
     cx.run_until_parked();
     assert!(
-        cx.update(|cx| history.read(cx).state().checked().contains(id)),
-        "点复选框应勾上（且仅一次）"
+        !cx.update(|cx| history.read(cx).state().checked().contains(id)),
+        "点复选框应取消勾选（且仅一次）"
     );
 
     // 点导出按钮：导出浮层打开，勾选不变——按钮的点击不许冒泡到行。
@@ -350,7 +351,7 @@ fn history_row_clicks_toggle_checked_from_anywhere_on_the_row(cx: &mut TestAppCo
         let export = view.state().export().expect("点导出按钮应打开导出浮层");
         assert_eq!(export.ids, vec![id.to_owned()], "导出只作用于点中的那一行");
         assert!(
-            view.state().checked().contains(id),
+            !view.state().checked().contains(id),
             "点导出按钮不许把行勾选切掉（点击不得冒泡）"
         );
     });
@@ -664,6 +665,8 @@ fn history_left_mouse_drag_swipe_checks_and_unchecks(cx: &mut TestAppContext) {
         let pb = row_pt(window, "hs-b");
         let pc = row_pt(window, "hs-c");
 
+        window.click("hist-row-hs-c", cx);
+        window.render_frame(cx);
         // 从未勾选的 hs-a 拖过 hs-c 再回退到 hs-b 松开 -> 只勾选 hs-a、hs-b。
         window.pointer_move(pa, None, cx);
         window.pointer_down(pa, MouseButton::Left, cx);
@@ -743,10 +746,27 @@ fn history_multi_select_shift_ctrl_a_esc_batch_menu_and_search_isolation(cx: &mu
         app.update(cx, |app, cx| app.ensure_history_search(window, cx));
         window.render_frame(cx);
 
-        // 先单击 hm-a，再 Shift+点击 hm-c -> 三行全勾选。
+        // 复选框保留已有选择，单击行恢复单选，键盘和 Shift 点击共用锚点。
         window.click("hist-row-hm-a", cx);
         window.render_frame(cx);
-        history.update(cx, |view, cx| view.on_row_click("hm-c", true, cx));
+        window.click("hist-check-hm-b", cx);
+        window.render_frame(cx);
+        assert_eq!(history.read(cx).state().checked().len(), 2);
+        window.find("history-detail-multi");
+        window.find("history-batch-bar");
+        window.click("hist-row-hm-a", cx);
+        window.render_frame(cx);
+        assert_eq!(history.read(cx).state().checked().len(), 1);
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert!(history.read(cx).state().checked().contains("hm-b"));
+        window.press("up", cx);
+        window.render_frame(cx);
+        assert!(history.read(cx).state().checked().contains("hm-a"));
+        window.press("shift-down", cx);
+        window.render_frame(cx);
+        assert_eq!(history.read(cx).state().checked().len(), 2);
+        window.click_with_modifiers("hist-row-hm-c", gpui_kit::Modifiers::shift(), cx);
         window.render_frame(cx);
         assert_eq!(history.read(cx).state().selected_entries().len(), 3);
 

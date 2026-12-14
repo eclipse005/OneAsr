@@ -1511,16 +1511,8 @@ fn sidebar_missing_model_dot_never_overlaps_models_label(cx: &mut TestAppContext
     oneasr_core::i18n::set_ui_lang(oneasr_core::i18n::detect_system_lang());
 }
 
-#[gpui_kit::test]
-fn history_export_popover_opens_at_the_row_button_and_stays_compact(cx: &mut TestAppContext) {
-    use crate::ui::Screen;
-    use gpui_kit::test::TestWindowExt as _;
-
-    cx.update(|cx| cx.set_reduce_motion(false));
-    let app = fresh_app(cx);
-    let history = cx.update(|cx| app.read(cx).history_view().clone());
-    let dir = pin_data_root();
-    let entry = |id: &str| crate::history::HistoryEntry {
+fn history_run(dir: &std::path::Path, id: &str) -> crate::history::HistoryEntry {
+    crate::history::HistoryEntry {
         id: id.to_owned(),
         created_at: "2026-11-25 12:00:00".to_owned(),
         day: "2026-11-25".to_owned(),
@@ -1542,10 +1534,137 @@ fn history_export_popover_opens_at_the_row_button_and_stays_compact(cx: &mut Tes
         aligner_model: "ultra".to_owned(),
         size_bytes: 512,
         stages: Vec::new(),
-    };
+    }
+}
+
+#[gpui_kit::test]
+fn history_inspector_follows_selection_and_opens_exact_run(cx: &mut TestAppContext) {
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let history = cx.update(|cx| app.read(cx).history_view().clone());
+    let dir = pin_data_root().join("inspector-fixture");
+    cx.update(|cx| {
+        history.update(cx, |view, cx| {
+            for id in ["first", "second"] {
+                let mut entry = history_run(&dir, id);
+                entry.stages = vec![(id.into(), 1200)];
+                std::fs::create_dir_all(&entry.dir).unwrap();
+                std::fs::write(
+                    entry.dir.join(format!("{id}.srt")),
+                    format!("1\n00:00:00,000 --> 00:00:01,000\n{id}\n"),
+                )
+                .unwrap();
+                view.push_entry(entry, cx);
+            }
+        });
+        app.update(cx, |a, cx| {
+            a.setup = None;
+            a.screen = Screen::History;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, w, cx| {
+        app.update(cx, |a, cx| a.ensure_history_search(w, cx));
+        w.render_frame(cx);
+        w.find("history-detail-empty");
+        app.update(cx, |a, cx| {
+            a.set_history_query_for_test("unmatched-inspector", cx)
+        });
+        w.render_frame(cx);
+        w.find("history-no-match-title");
+        w.find("history-detail-empty");
+        w.find("history-toolbar");
+        w.click("history-clear-search", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("history-toolbar").bounds().right(),
+            w.find("history-detail").bounds().left()
+        );
+        for id in ["second", "first"] {
+            w.click(format!("hist-row-{id}"), cx);
+            w.render_frame(cx);
+            w.find("history-detail-preview");
+            w.find("history-detail-stages");
+            assert_eq!(history.read(cx).preview().unwrap().lines, [id]);
+        }
+        w.click("history-detail-edit", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(app.read(cx).screen, Screen::SubtitleEdit);
+        assert_eq!(app.read(cx).subtitle_state().unwrap().title, "first");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui_kit::test]
+fn history_strip_yields_to_batch_bar(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let history = cx.update(|cx| app.read(cx).history_view().clone());
+    cx.update(|cx| {
+        cx.set_reduce_motion(false);
+        history.update(cx, |view, cx| {
+            for id in ["strip-a", "strip-b"] {
+                view.push_entry(history_run(&pin_data_root(), id), cx);
+            }
+        });
+        app.update(cx, |a, cx| {
+            a.setup = None;
+            a.screen = crate::ui::Screen::History;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 960., 620.);
+    cx.update_window(handle, |_, w, cx| {
+        app.update(cx, |a, cx| a.ensure_history_search(w, cx));
+        w.render_frame(cx);
+        assert!(w.try_find("history-detail").is_none());
+        w.click("hist-row-strip-a", cx);
+        w.render_frame(cx);
+        w.find("history-detail-strip");
+        w.click("hist-check-strip-b", cx);
+        w.render_frame(cx);
+        w.find("history-batch-bar");
+        assert!(w.try_find("history-detail-strip").is_none());
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(crate::design::motion::DUR_EXIT * 2);
+    cx.update_window(handle, |_, w, cx| {
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        w.click("history-batch-clear", cx);
+        w.render_frame(cx);
+        w.find("history-batch-bar-exiting");
+        assert!(w.try_find("history-batch-bar").is_none());
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(crate::design::motion::DUR_EXIT * 2);
+    cx.update_window(handle, |_, w, cx| {
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert!(w.try_find("history-batch-bar-exiting").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn history_export_popover_opens_at_the_row_button_and_stays_compact(cx: &mut TestAppContext) {
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let app = fresh_app(cx);
+    let history = cx.update(|cx| app.read(cx).history_view().clone());
+    let dir = pin_data_root();
     let id = "export-anchor-target";
     cx.update(|cx| {
-        history.update(cx, |view, cx| view.push_entry(entry(id), cx));
+        history.update(cx, |view, cx| view.push_entry(history_run(&dir, id), cx));
         app.update(cx, |app, cx| {
             app.setup = None;
             app.screen = Screen::History;

@@ -1950,6 +1950,9 @@ impl OneAsrApp {
 
     fn move_queue_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         match self.screen {
+            Screen::History => self
+                .history
+                .update(cx, |view, cx| view.move_selection(delta, false, cx)),
             Screen::Queue => {
                 if let Some(ix) = self.queue.move_selection(TaskPageKind::Auto, delta) {
                     self.queue_scroll.scroll_to_item(ix, ScrollStrategy::Center);
@@ -1977,6 +1980,9 @@ impl OneAsrApp {
 
     fn extend_queue_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         match self.screen {
+            Screen::History => self
+                .history
+                .update(cx, |view, cx| view.move_selection(delta, true, cx)),
             Screen::Queue => {
                 if let Some(ix) = self.queue.extend_selection(TaskPageKind::Auto, delta) {
                     self.queue_scroll.scroll_to_item(ix, ScrollStrategy::Center);

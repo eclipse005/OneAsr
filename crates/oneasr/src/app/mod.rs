@@ -312,6 +312,7 @@ pub(crate) struct OneAsrApp {
     downloads: DownloadState,
     stats: StatsState,
     history: Entity<HistoryView>,
+    history_sub: Option<Subscription>,
 
     pub(crate) hotword_rename: Option<(String, Entity<gpui_kit::component::input::InputState>)>,
     rename_sub: Option<Subscription>,
@@ -476,11 +477,6 @@ impl OneAsrApp {
         let restore_fx = queue.restore(settings.current());
 
         let history = cx.new(HistoryView::new);
-        cx.subscribe(&history, |this, _, event: &HistoryEvent, cx| {
-            this.on_history_event(event, cx);
-        })
-        .detach();
-
         let mut app = Self {
             focus: cx.focus_handle(),
             sidebar_focus: cx.focus_handle(),
@@ -522,6 +518,7 @@ impl OneAsrApp {
             downloads: DownloadState::default(),
             stats: StatsState::load(),
             history,
+            history_sub: None,
             hotword_rename: None,
             rename_sub: None,
             hotword_new_word: None,

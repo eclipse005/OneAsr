@@ -105,6 +105,10 @@ pub(crate) fn bind_app_keys(cx: &mut App) {
         KeyBinding::new("up", SelectPrevRow, Some("SubtitleEdit")),
         KeyBinding::new("down", SelectNextRow, Some("SubtitleEdit")),
         KeyBinding::new(select_all, SelectAllRows, Some("History")),
+        KeyBinding::new("up", SelectPrevRow, Some("History")),
+        KeyBinding::new("down", SelectNextRow, Some("History")),
+        KeyBinding::new("shift-up", ExtendPrevRow, Some("History")),
+        KeyBinding::new("shift-down", ExtendNextRow, Some("History")),
         KeyBinding::new("delete", DeleteSelectedRow, Some("History")),
     ]);
 }

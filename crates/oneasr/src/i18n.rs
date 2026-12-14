@@ -472,6 +472,37 @@ pub mod L {
         Str::new("导出 ASS（当前样式）…", "Export ASS (current style)…");
     pub const SE_OPEN_FONTS: Str = Str::new("选择系统字体", "Choose a system font");
 
+    pub const HISTORY_CLEAR: Str = Str::new("清空选择", "Clear selection");
+    pub const HISTORY_BATCH_DELETE: Str = Str::new("删除所选", "Delete selected");
+    pub const HISTORY_BATCH_EXPORT: Str = Str::new("导出所选", "Export selected");
+    pub const HISTORY_EXPORT_MORE: Str = Str::new("导出…", "Export…");
+    pub const HISTORY_DURATION: Str = Str::new("媒体总时长", "Total duration");
+    pub const HISTORY_VISIBLE: Str = Str::new("可见记录", "Visible records");
+    pub const HISTORY_SOURCE: Str = Str::new("源文件", "Source file");
+    pub const HISTORY_STAGES: Str = Str::new("耗时与阶段", "Processing time and stages");
+    pub const HISTORY_REGEN: Str = Str::new(
+        "可从时间轴重新生成所有格式",
+        "All formats can be regenerated from the timeline",
+    );
+    pub const HISTORY_COMMON: Str = Str::new("共同可用格式", "Common formats");
+    pub const HISTORY_FORMATS: Str = Str::new("可用格式", "Available formats");
+    pub const HISTORY_PARAMS: Str = Str::new("字幕参数", "Subtitle settings");
+    pub const HISTORY_COPY_FAILED: Str =
+        Str::new("无法读取字幕文本", "Could not read subtitle text");
+    pub const HISTORY_COPIED: Str = Str::new("字幕文本已复制", "Subtitle text copied");
+    pub const HISTORY_COPY: Str = Str::new("复制文本", "Copy text");
+    pub const HISTORY_PREVIEW: Str = Str::new("字幕预览", "Subtitle preview");
+    pub const HISTORY_NO_EDIT: Str = Str::new(
+        "没有可编辑的时间轴或字幕文件",
+        "No editable timeline or subtitle file",
+    );
+    pub const HISTORY_EDIT: Str = Str::new("编辑字幕", "Edit subtitles");
+    pub const HISTORY_ALIGN: Str = Str::new("文稿打轴", "Script alignment");
+    pub const HISTORY_GUIDE: Str = Str::new(
+        "选择一条记录，查看字幕和任务信息。",
+        "Select a record to see its subtitles and task details.",
+    );
+    pub const HISTORY_DETAIL: Str = Str::new("任务详情", "Task details");
     pub const HISTORY_EMPTY: Str = Str::new("还没有历史记录", "No history yet");
     pub const HISTORY_EMPTY_HINT: Str = Str::new(
         "转写成功后会留一份副本在这里；失败的记录不留",
@@ -486,7 +517,7 @@ pub mod L {
     pub const HISTORY_SEARCH: Str = Str::new("搜索文件名或日期", "Search name or date");
     pub const HISTORY_SELECT_ALL: Str = Str::new("全选", "Select all");
     pub const HISTORY_EXPORT: Str = Str::new("导出", "Export");
-    pub const HISTORY_EXPORT_ONE: Str = Str::new("导出这一条", "Export this one");
+    pub const HISTORY_EXPORT_ONE: Str = Str::new("导出这一行…", "Export this row…");
     pub const HISTORY_DELETE: Str = Str::new("删除", "Delete");
     pub const HISTORY_DELETE_DESC: Str = Str::new(
         "会同时删除磁盘上的历史文件，无法撤销。",
@@ -607,7 +638,6 @@ pub mod L {
     pub const WHY_NO_SCRIPT: Str = Str::new("这一行还没有文稿", "No script attached");
     pub const WHY_QUEUE_EMPTY: Str = Str::new("队列里还没有任务", "The queue is empty");
     pub const WHY_NO_PENDING: Str = Str::new("没有待处理的任务", "Nothing pending to start");
-    pub const WHY_NO_SELECTION: Str = Str::new("先勾选条目", "Select some entries first");
     pub const S_DISCARD: Str = Str::new("放弃", "Discard");
     pub const S_TAB_GENERAL: Str = Str::new("通用", "General");
     pub const S_TAB_OUTPUT: Str = Str::new("输出", "Output");
@@ -1873,6 +1903,13 @@ pub fn half_commit_hotwords_failed(reason: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("设置已保存，但热词未保存：{reason}"),
         UiLang::En => format!("Settings saved, but hotwords were not: {reason}"),
+    }
+}
+
+pub fn history_selection_title(lang: UiLang, n: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("已选 {n} 条记录"),
+        UiLang::En => format!("{n} records selected"),
     }
 }
 

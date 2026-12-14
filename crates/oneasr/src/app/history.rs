@@ -97,6 +97,10 @@ impl HistoryState {
 
     pub(crate) fn set_query(&mut self, query: String) {
         self.query = query;
+        if !self.checked.is_empty() {
+            let visible: BTreeSet<_> = self.filtered().into_iter().map(|e| e.id.clone()).collect();
+            self.checked.retain(|id| visible.contains(id));
+        }
     }
 
     pub(crate) fn clear_query(&mut self) {
@@ -353,6 +357,7 @@ impl HistoryState {
 pub(crate) enum HistoryEvent {
     Notice(Notice),
     GoToQueue,
+    OpenSubtitle(String),
     SyncChrome,
 }
 
@@ -371,6 +376,7 @@ pub(crate) struct HistoryView {
     state: HistoryState,
     focus: FocusHandle,
     scroll: VirtualListScrollHandle,
+    detail_scroll: ScrollHandle,
     search_input: Option<Entity<gpui_kit::component::input::InputState>>,
     search_sub: Option<Subscription>,
     /// 右键菜单正指着的那一行（行 id 与按下时的指针位置）。
@@ -382,8 +388,12 @@ pub(crate) struct HistoryView {
     /// 导出浮层展开点（窗口坐标）：单行按钮、右键菜单、工具栏按钮的点击位置。
     /// 浮层触发器是根上的隐形锚点，靠它定位，而不是固定挂在工具栏按钮上。
     export_anchor: Option<Point<Pixels>>,
-    anchor: Option<(String, bool)>,
+    anchor: Option<String>,
+    cursor: Option<String>,
+    preview_cache: Option<(String, Option<crate::history::HistoryPreview>)>,
+    editable: bool,
     swipe: Option<HistorySwipe>,
+    suppress_click: bool,
 }
 
 impl HistoryView {
@@ -396,12 +406,17 @@ impl HistoryView {
             state,
             focus: cx.focus_handle(),
             scroll: VirtualListScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
             search_input: None,
             search_sub: None,
             menu_target: None,
             export_anchor: None,
             anchor: None,
+            cursor: None,
+            preview_cache: None,
+            editable: false,
             swipe: None,
+            suppress_click: false,
         }
     }
 
@@ -415,6 +430,10 @@ impl HistoryView {
 
     pub(crate) fn scroll(&self) -> &VirtualListScrollHandle {
         &self.scroll
+    }
+
+    pub(crate) fn detail_scroll(&self) -> &ScrollHandle {
+        &self.detail_scroll
     }
 
     pub(crate) fn search_input(&self) -> Option<&Entity<gpui_kit::component::input::InputState>> {
@@ -449,9 +468,12 @@ impl HistoryView {
 
     pub(crate) fn toggle_all(&mut self, on: bool, cx: &mut Context<Self>) {
         self.state.toggle_all_filtered(on);
+        self.anchor = None;
+        self.cursor = None;
         cx.notify();
     }
 
+    #[cfg(test)]
     pub(crate) fn begin_export(&mut self, cx: &mut Context<Self>) -> AppEffects {
         let fx = self.state.begin_export();
         cx.notify();
@@ -496,6 +518,9 @@ impl HistoryView {
     ) -> AppEffects {
         self.export_anchor = Some(at);
         let fx = self.state.begin_export_one(id);
+        if let Some(notice) = fx.notice.clone() {
+            cx.emit(HistoryEvent::Notice(notice));
+        }
         cx.notify();
         cx.emit(HistoryEvent::SyncChrome);
         fx
@@ -521,6 +546,7 @@ impl HistoryView {
     }
 
     pub(crate) fn delete_checked_now(&mut self, cx: &mut Context<Self>) -> AppEffects {
+        self.preview_cache = None;
         let fx = self.state.delete_checked_now();
         cx.notify();
         fx
@@ -548,41 +574,101 @@ impl HistoryView {
         }
         self.menu_target = None;
         self.state.toggle_checked(id, on);
-        self.anchor = Some((id.to_owned(), on));
+        self.anchor = Some(id.to_owned());
         cx.emit(HistoryEvent::SyncChrome);
         cx.notify();
     }
 
-    pub(crate) fn on_row_click(&mut self, id: &str, shift: bool, cx: &mut Context<Self>) {
-        if self.consume_row_swipe_click() {
-            return;
+    pub(crate) fn on_row_click(
+        &mut self,
+        id: &str,
+        shift: bool,
+        toggle: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.consume_row_swipe_click() {
+            self.select(id, shift, toggle, cx);
         }
+    }
+
+    fn select(&mut self, id: &str, shift: bool, toggle: bool, cx: &mut Context<Self>) {
         self.menu_target = None;
-        let next = !self.state.checked().contains(id);
-        if shift && let Some((anchor_id, anchor_on)) = self.anchor.clone() {
-            let ordered: Vec<String> = self
-                .state
-                .filtered()
-                .into_iter()
-                .map(|entry| entry.id.clone())
-                .collect();
-            if let (Some(a), Some(b)) = (
-                ordered.iter().position(|x| x == &anchor_id),
-                ordered.iter().position(|x| x == id),
-            ) {
-                let (lo, hi) = (a.min(b), a.max(b));
-                for item_id in &ordered[lo..=hi] {
-                    self.state.toggle_checked(item_id, anchor_on);
-                }
-                cx.emit(HistoryEvent::SyncChrome);
-                cx.notify();
-                return;
+        self.cursor = Some(id.to_owned());
+        let range = if shift {
+            let rows = self.state.filtered();
+            let a = rows
+                .iter()
+                .position(|e| Some(&e.id) == self.anchor.as_ref());
+            let b = rows.iter().position(|e| e.id == id);
+            a.zip(b).map(|(a, b)| {
+                rows[a.min(b)..=a.max(b)]
+                    .iter()
+                    .map(|e| e.id.clone())
+                    .collect()
+            })
+        } else {
+            None
+        };
+        if let Some(range) = range {
+            self.state.set_checked(range);
+        } else {
+            self.anchor = Some(id.to_owned());
+            if toggle && !shift {
+                self.state
+                    .toggle_checked(id, !self.state.checked.contains(id));
+            } else {
+                self.state.set_checked(BTreeSet::from([id.to_owned()]));
             }
         }
-        self.state.toggle_checked(id, next);
-        self.anchor = Some((id.to_owned(), next));
         cx.emit(HistoryEvent::SyncChrome);
         cx.notify();
+    }
+
+    pub(crate) fn move_selection(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+        let rows = self.state.filtered();
+        let current = rows
+            .iter()
+            .position(|e| Some(&e.id) == self.cursor.as_ref());
+        let Some(next) = super::queue::next_selection(current, rows.len(), delta) else {
+            return;
+        };
+        let ix = if extend && let Some(i) = current {
+            i.saturating_add_signed(delta).min(rows.len() - 1)
+        } else {
+            next
+        };
+        // 每组前都有日期标题，包括首组。
+        let headers = 1 + rows[..=ix]
+            .windows(2)
+            .filter(|pair| pair[0].day != pair[1].day)
+            .count();
+        let id = rows[ix].id.clone();
+        self.select(&id, extend, false, cx);
+        self.scroll
+            .scroll_to_item(ix + headers, ScrollStrategy::Center);
+    }
+
+    pub(crate) fn preview(&self) -> Option<&crate::history::HistoryPreview> {
+        self.preview_cache.as_ref()?.1.as_ref()
+    }
+    pub(crate) fn editable(&self) -> bool {
+        self.editable
+    }
+
+    pub(crate) fn copy_text(&self, id: &str, cx: &mut Context<Self>) {
+        let text = self
+            .state
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(crate::history::read_plain_text);
+        let notice = if let Some(text) = text {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            Notice::ok(crate::i18n::t(L::HISTORY_COPIED))
+        } else {
+            Notice::warn(crate::i18n::t(L::HISTORY_COPY_FAILED))
+        };
+        cx.emit(HistoryEvent::Notice(notice));
     }
 
     pub(crate) fn clear_checked(&mut self, cx: &mut Context<Self>) -> bool {
@@ -591,16 +677,22 @@ impl HistoryView {
         }
         self.state.set_checked(BTreeSet::new());
         self.anchor = None;
+        self.cursor = None;
         cx.emit(HistoryEvent::SyncChrome);
         cx.notify();
         true
     }
 
-    pub(crate) fn on_row_swipe_down(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn on_row_swipe_down(&mut self, id: &str, preserve: bool, cx: &mut Context<Self>) {
         self.clear_menu_target(cx);
-        let base_checked = self.state.checked().clone();
+        self.suppress_click = false;
+        let base_checked = if preserve || self.state.checked.contains(id) {
+            self.state.checked.clone()
+        } else {
+            BTreeSet::new()
+        };
         let target_checked = !base_checked.contains(id);
-        self.anchor = Some((id.to_owned(), target_checked));
+        self.anchor = Some(id.to_owned());
         self.swipe = Some(HistorySwipe {
             anchor_id: id.to_owned(),
             last_id: id.to_owned(),
@@ -617,6 +709,7 @@ impl HistoryView {
         cx: &mut Context<Self>,
     ) {
         if !pressed_left {
+            self.suppress_click = false;
             self.swipe = None;
             return;
         }
@@ -641,6 +734,7 @@ impl HistoryView {
         };
         swipe.last_id = id.to_owned();
         swipe.active = true;
+        self.cursor = Some(id.to_owned());
         let lo = anchor_ix.min(target_ix);
         let hi = anchor_ix.max(target_ix);
         let mut next = swipe.base_checked.clone();
@@ -657,11 +751,11 @@ impl HistoryView {
     }
 
     pub(crate) fn consume_row_swipe_click(&mut self) -> bool {
-        self.swipe.take().is_some_and(|s| s.active)
+        std::mem::take(&mut self.suppress_click) || self.swipe.take().is_some_and(|s| s.active)
     }
 
     pub(crate) fn end_row_swipe(&mut self) {
-        self.swipe = None;
+        self.suppress_click = self.swipe.take().is_some_and(|s| s.active);
     }
 
     /// 当前右键菜单指着的行（没有打开菜单时为 `None`）。
@@ -691,14 +785,6 @@ impl HistoryView {
     /// 导出浮层的展开点；从没打开过时在窗口原点（浮层不渲染，无所谓）。
     pub(crate) fn export_anchor(&self) -> Point<Pixels> {
         self.export_anchor.unwrap_or_else(|| point(px(0.), px(0.)))
-    }
-
-    /// 记住下次导出浮层从哪展开（工具栏按钮按它自己的点击位置调用）。
-    pub(crate) fn set_export_anchor(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.export_anchor != Some(at) {
-            self.export_anchor = Some(at);
-            cx.notify();
-        }
     }
 
     /// 菜单目标收起（菜单项被点、日头被点等收尾路径共用）。
@@ -752,6 +838,7 @@ impl HistoryView {
                 .on_ok(move |_, _, cx| {
                     let target_id = target_id.clone();
                     let _ = weak.update(cx, |this, cx| {
+                        this.preview_cache = None;
                         let fx = this.state.delete_single_now(&target_id);
                         if let Some(notice) = fx.notice {
                             cx.emit(HistoryEvent::Notice(notice));
@@ -783,6 +870,7 @@ impl HistoryView {
                 .cancel_text(confirm.cancel.clone())
                 .on_ok(move |_, _, cx| {
                     let _ = weak.update(cx, |this, cx| {
+                        this.preview_cache = None;
                         let fx = this.state.delete_checked_now();
                         if let Some(notice) = fx.notice {
                             cx.emit(HistoryEvent::Notice(notice));
@@ -798,6 +886,16 @@ impl HistoryView {
 
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let [entry] = self.state.selected_entries().as_slice()
+            && self
+                .preview_cache
+                .as_ref()
+                .is_none_or(|(id, _)| id != &entry.id)
+        {
+            self.editable = crate::history::can_open_in_editor(entry);
+            self.preview_cache = Some((entry.id.clone(), crate::history::load_preview(entry, 4)));
+            self.detail_scroll.set_offset(point(px(0.), px(0.)));
+        }
         crate::ui::history::render_view(self, window, cx)
     }
 }
@@ -807,11 +905,24 @@ impl OneAsrApp {
         &self.history
     }
 
-    pub(super) fn on_history_event(&mut self, event: &HistoryEvent, cx: &mut Context<Self>) {
+    pub(super) fn on_history_event(
+        &mut self,
+        event: &HistoryEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             HistoryEvent::Notice(notice) => {
                 self.notice = Some(notice.clone());
                 cx.notify();
+            }
+            HistoryEvent::OpenSubtitle(id) => {
+                self.go_screen(crate::ui::Screen::SubtitleEdit, window, cx);
+                self.request_open_subtitle(
+                    super::subtitle_edit::SubtitleOpenRequest::HistoryDone(id.clone()),
+                    window,
+                    cx,
+                );
             }
             HistoryEvent::GoToQueue => {
                 self.screen = crate::ui::Screen::Queue;
@@ -823,7 +934,18 @@ impl OneAsrApp {
         }
     }
 
+    pub(crate) fn ensure_history_sub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history_sub.is_none() {
+            self.history_sub = Some(cx.subscribe_in(
+                &self.history,
+                window,
+                |this, _, event, window, cx| this.on_history_event(event, window, cx),
+            ));
+        }
+    }
+
     pub(crate) fn ensure_history_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_history_sub(window, cx);
         self.history
             .update(cx, |view, cx| view.ensure_search(window, cx));
     }
@@ -833,22 +955,11 @@ impl OneAsrApp {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub(crate) fn begin_history_export(&mut self, cx: &mut Context<Self>) {
         let effects = self.history.update(cx, |view, cx| view.begin_export(cx));
         self.apply_effects(effects, cx);
         cx.notify();
-    }
-
-    /// 工具栏「导出」按钮：没开就在点击位置展开浮层，开着就收起。
-    /// 锚点先记下，浮层挂在应用根上按它定位。
-    pub(crate) fn toggle_history_export_at(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.history_view().read(cx).state().export().is_some() {
-            self.dismiss_history_export(cx);
-            return;
-        }
-        self.history
-            .update(cx, |view, cx| view.set_export_anchor(at, cx));
-        self.begin_history_export(cx);
     }
 
     pub(crate) fn dismiss_history_export(&mut self, cx: &mut Context<Self>) {
@@ -1019,7 +1130,9 @@ mod tests {
             entry("1", "会议一", &["srt"]),
             entry("2", "访谈二", &["txt"]),
         ]);
+        st.toggle_all_filtered(true);
         st.set_query("会议".into());
+        assert!(!st.checked().contains("2"));
         assert_eq!(st.filtered().len(), 1);
         assert_eq!(st.filtered()[0].id, "1");
 

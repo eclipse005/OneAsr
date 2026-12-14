@@ -448,6 +448,71 @@ fn derived_text(entry: &HistoryEntry) -> Option<String> {
     None
 }
 
+#[derive(Debug)]
+pub struct HistoryPreview {
+    pub lines: Vec<String>,
+    pub truncated: bool,
+    pub format: String,
+}
+
+pub fn can_open_in_editor(entry: &HistoryEntry) -> bool {
+    entry.has_timeline
+        || ["srt", "vtt", "ass"].iter().any(|ext| {
+            entry.formats.iter().any(|f| f.eq_ignore_ascii_case(ext))
+                || entry.dir.join(format!("{}.{ext}", entry.stem)).is_file()
+        })
+}
+
+fn subtitle_text(bytes: &[u8], ext: &str) -> String {
+    let raw = oneasr_core::text_decode::decode(bytes)
+        .map(|d| d.text)
+        .unwrap_or_else(|_| String::from_utf8_lossy(bytes).into_owned());
+    match ext {
+        "srt" => text_from_srt(&raw),
+        "ass" => text_from_ass(&raw),
+        "vtt" => raw
+            .replace("\r\n", "\n")
+            .split("\n\n")
+            .filter_map(|block| {
+                let mut lines = block.lines();
+                lines.find(|line| line.contains("-->"))?;
+                Some(lines.map(str::trim).collect::<Vec<_>>().join(" "))
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => raw,
+    }
+}
+
+pub fn load_preview(entry: &HistoryEntry, max_lines: usize) -> Option<HistoryPreview> {
+    use std::io::Read;
+    const LIMIT: u64 = 16 * 1024;
+    for ext in ["srt", "vtt", "ass", "txt"] {
+        let Ok(file) = std::fs::File::open(entry.dir.join(format!("{}.{ext}", entry.stem))) else {
+            continue;
+        };
+        let clipped = file.metadata().ok()?.len() > LIMIT;
+        let mut bytes = Vec::new();
+        file.take(LIMIT).read_to_end(&mut bytes).ok()?;
+        let text = subtitle_text(&bytes, ext);
+        let mut cues = text.lines().map(str::trim).filter(|s| !s.is_empty());
+        let lines = cues.by_ref().take(max_lines).map(str::to_owned).collect();
+        return Some(HistoryPreview {
+            lines,
+            truncated: clipped || cues.next().is_some(),
+            format: ext.to_uppercase(),
+        });
+    }
+    None
+}
+
+pub fn read_plain_text(entry: &HistoryEntry) -> Option<String> {
+    ["txt", "srt", "vtt", "ass"].into_iter().find_map(|ext| {
+        let bytes = std::fs::read(entry.dir.join(format!("{}.{ext}", entry.stem))).ok()?;
+        Some(subtitle_text(&bytes, ext)).filter(|s| !s.trim().is_empty())
+    })
+}
+
 pub fn text_from_srt(raw: &str) -> String {
     let normalized = raw
         .trim_start_matches('\u{feff}')
@@ -630,6 +695,61 @@ mod tests {
             serde_json::to_vec(&timeline()).unwrap(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn preview_and_copy_follow_subtitle_formats() {
+        let dir = temp_dir("preview");
+        let mut e=entry_from_meta(&json!({"created_at":"","day":"","name":"run","source":"","stem":"run","language":"en","formats":[]}),&dir).unwrap();
+        assert!(!can_open_in_editor(&e));
+        for (ext, raw) in [
+            ("txt", "one\n\ntwo"),
+            ("ass", "Dialogue: 0,1,2,3,4,5,6,7,8,{\\b1}one\\Ntwo"),
+            (
+                "vtt",
+                "WEBVTT\n\ncue-a\n00:00.000 --> 00:01.000\none\n\n00:01.000 --> 00:02.000\ntwo",
+            ),
+            (
+                "srt",
+                "1\n00:00:00,000 --> 00:00:01,000\none\n\n2\n00:00:01,000 --> 00:00:02,000\ntwo",
+            ),
+        ] {
+            std::fs::write(dir.join(format!("run.{ext}")), raw).unwrap();
+            let p = load_preview(&e, 1).unwrap();
+            assert_eq!(p.format, ext.to_uppercase());
+            assert_eq!(p.lines, ["one"]);
+            assert!(p.truncated);
+            assert!(!load_preview(&e, 2).unwrap().truncated);
+            assert_eq!(can_open_in_editor(&e), ext != "txt");
+            assert_eq!(
+                read_plain_text(&e).unwrap().replace("\n\n", "\n"),
+                "one\ntwo"
+            );
+            std::fs::remove_file(dir.join(format!("run.{ext}"))).unwrap();
+        }
+        std::fs::write(dir.join("run.txt"), "x".repeat(20000)).unwrap();
+        let p = load_preview(&e, 5).unwrap();
+        assert!(p.truncated);
+        assert_eq!(p.lines[0].len(), 16384);
+        assert_eq!(read_plain_text(&e).unwrap().len(), 20000);
+        std::fs::write(dir.join("run.txt"), [0xff, 0x61, 0x80]).unwrap();
+        assert!(load_preview(&e, 5).is_some());
+        std::fs::write(
+            dir.join("run.srt"),
+            "1\n00:00:00,000 --> 00:00:01,000\npreview",
+        )
+        .unwrap();
+        std::fs::write(dir.join("run.txt"), "copy").unwrap();
+        assert_eq!(load_preview(&e, 5).unwrap().lines, ["preview"]);
+        assert_eq!(read_plain_text(&e).as_deref(), Some("copy"));
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(load_preview(&e, 5).is_none());
+        assert!(read_plain_text(&e).is_none());
+        e.formats.push("vtt".into());
+        assert!(can_open_in_editor(&e));
+        e.formats.clear();
+        e.has_timeline = true;
+        assert!(can_open_in_editor(&e));
     }
 
     #[test]

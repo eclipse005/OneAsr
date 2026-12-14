@@ -10,70 +10,15 @@ use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::{HistoryView, OneAsrApp};
+use crate::app::{HistoryEvent, HistoryView, OneAsrApp};
 use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink, motion};
 use crate::history::HistoryEntry;
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
-pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
-    // 导出浮层不在这里渲染（它按点击位置挂在根上，见 ui::render），
-    // 这里只需要勾选计数与开合态。
-    let (filtered_empty, all_checked, selected, export_open) = {
-        let view = app.history_view().read(cx);
-        let state = view.state();
-        let filtered = state.filtered();
-        let all_checked = !filtered.is_empty()
-            && filtered
-                .iter()
-                .all(|entry| state.checked().contains(&entry.id));
-        let selected_entries = state.selected_entries();
-        (
-            filtered.is_empty(),
-            all_checked,
-            selected_entries.len(),
-            state.export().is_some(),
-        )
-    };
-
+pub fn actions() -> Div {
     div()
-        .flex()
-        .items_center()
-        .gap(px(space::S2))
-        .child(
-            Checkbox::new("history-select-all")
-                .checked(all_checked)
-                .label(t(L::HISTORY_SELECT_ALL))
-                .disabled(filtered_empty)
-                .on_change(
-                    cx.listener(move |this, on: &bool, _, cx| this.toggle_all_history(*on, cx)),
-                ),
-        )
-        .child(
-            btn::secondary("history-export")
-                .icon(IconName::Download)
-                .label(t(L::HISTORY_EXPORT))
-                .disabled(selected == 0 && !export_open)
-                .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                    this.toggle_history_export_at(ev.position(), cx)
-                })),
-        )
-        .child(
-            btn::danger_ghost("history-delete")
-                .icon(IconName::Trash)
-                .label(t(L::HISTORY_DELETE))
-                .disabled(selected == 0)
-                .tooltip(if selected == 0 {
-                    t(L::WHY_NO_SELECTION)
-                } else {
-                    t(L::HISTORY_DELETE)
-                })
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.confirm_delete_history(window, cx)
-                })),
-        )
-        .into_any_element()
 }
 
 pub(crate) fn render_view(
@@ -112,17 +57,18 @@ pub(crate) fn render_view(
 
     // 内缩缝与页眉标题同一条响应式 gutter：搜索框左缘、日期标题与行首复选框
     // 落在同一竖线上；工具条底色与底边框仍铺满整行，列表通宽不套卡片。
-    let gutter = layout::Width::from_px(f32::from(window.viewport_size().width)).gutter();
+    let width = layout::Width::from_px(f32::from(window.viewport_size().width));
+    let gutter = width.gutter();
 
     let empty = entries.is_empty();
     let body: AnyElement = if empty {
         if state.search_active() {
             no_match_body(&ink, cx)
         } else {
-            empty_body(&ink, cx)
+            return empty_body(&ink, cx);
         }
     } else {
-        history_list(view, entries, gutter, cx)
+        history_list(view, &entries, selected >= 2, gutter, cx)
     };
 
     // 计数紧跟在搜索框右边（筛选时能立刻看到条数）；以前 justify_between 把它推到最右端，宽窗口下孤零零挂在边缘还会被裁掉。
@@ -160,18 +106,61 @@ pub(crate) fn render_view(
             .aria_label(summary.clone())
             .child(summary),
     );
-    toolbar = toolbar.child(div().flex_1());
-
-    // 列表通宽不套卡片，直接与工具条的分隔线相接（列表自带 surface 底）；
-    // 内容只按 gutter 内缩与标题对齐。空态在页面底上居中，不套卡片。
-    div()
-        .size_full()
+    let all_checked = !empty && entries.iter().all(|e| state.checked().contains(&e.id));
+    toolbar = toolbar.child(div().flex_1()).child(
+        Checkbox::new("history-select-all")
+            .checked(all_checked)
+            .label(t(L::HISTORY_SELECT_ALL))
+            .disabled(empty)
+            .on_change(cx.listener(|this, on: &bool, window, cx| {
+                this.focus().focus(window, cx);
+                this.toggle_all(*on, cx);
+            })),
+    );
+    let list = div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .when(width.is_wide(), |d| d.min_w(px(layout::QUEUE_LIST_MIN_W)))
         .min_h_0()
         .flex()
         .flex_col()
+        .bg(ink.surface)
         .child(toolbar)
         .child(body)
-        .into_any_element()
+        .children(batch_bar(
+            selected,
+            !empty && !all_checked,
+            &ink,
+            window,
+            cx,
+        ));
+    let workbench = div().size_full().min_h_0().flex().child(list);
+    if width.is_wide() {
+        let detail_w = if matches!(width, layout::Width::ExtraWide) {
+            layout::DETAIL_PANEL_WIDE_W
+        } else {
+            layout::DETAIL_PANEL_W
+        };
+        workbench
+            .child(
+                div()
+                    .w(px(detail_w))
+                    .flex_shrink_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(detail(view, &entries, false, &ink, window, cx)),
+            )
+            .into_any_element()
+    } else {
+        workbench
+            .flex_col()
+            .when(selected == 1, |d| {
+                d.child(detail(view, &entries, true, &ink, window, cx))
+            })
+            .into_any_element()
+    }
 }
 
 #[derive(Clone)]
@@ -183,13 +172,16 @@ enum Line {
         separated: bool,
     },
     Entry(Box<HistoryEntry>),
+    /// 多选底部悬浮批量栏可见时的尾留白，避免长列表滚到底后末行被批量栏遮挡。
+    Spacer,
 }
 
 const DAY_LINE_H: f32 = 40.0;
 const ENTRY_LINE_H: f32 = 56.0;
+const BATCH_BAR_SPACER_H: f32 = 72.0;
 
-fn build_lines(entries: &[&HistoryEntry]) -> Vec<Line> {
-    let mut lines = Vec::with_capacity(entries.len() + 4);
+fn build_lines(entries: &[&HistoryEntry], batch_clearance: bool) -> Vec<Line> {
+    let mut lines = Vec::with_capacity(entries.len() + 5);
     for (ix, (day, group)) in crate::history::group_by_day(entries)
         .into_iter()
         .enumerate()
@@ -203,16 +195,20 @@ fn build_lines(entries: &[&HistoryEntry]) -> Vec<Line> {
             lines.push(Line::Entry(Box::new(entry.clone())));
         }
     }
+    if batch_clearance && !entries.is_empty() {
+        lines.push(Line::Spacer);
+    }
     lines
 }
 
 fn history_list(
     view: &HistoryView,
-    entries: Vec<&HistoryEntry>,
+    entries: &[&HistoryEntry],
+    batch_clearance: bool,
     gutter: f32,
     cx: &mut Context<HistoryView>,
 ) -> AnyElement {
-    let lines: Rc<Vec<Line>> = Rc::new(build_lines(&entries));
+    let lines: Rc<Vec<Line>> = Rc::new(build_lines(entries, batch_clearance));
     let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
         lines
             .iter()
@@ -220,6 +216,7 @@ fn history_list(
                 let height = match line {
                     Line::Day { .. } => DAY_LINE_H,
                     Line::Entry(_) => ENTRY_LINE_H,
+                    Line::Spacer => BATCH_BAR_SPACER_H,
                 };
                 size(px(0.0), px(height))
             })
@@ -263,6 +260,9 @@ fn history_list(
                                 } => day_header(label, meta, *separated, gutter, &ink, cx)
                                     .into_any_element(),
                                 Line::Entry(entry) => history_row(view, entry, gutter, &ink, cx),
+                                Line::Spacer => {
+                                    div().w_full().h(px(BATCH_BAR_SPACER_H)).into_any_element()
+                                }
                             });
                         }
                     }
@@ -286,9 +286,9 @@ fn day_header(
     div()
         .w_full()
         .h(px(DAY_LINE_H))
-        // 左缘与工具条搜索框、行内复选框共用同一条 gutter 内缩缝；日期组之间一条满宽 1px 线。
+        // 左右内缩与工具条共用同一条 gutter 竖线，确保「全选」「N 条」与行尾操作同缘对齐。
         .pl(px(gutter))
-        .pr(px(size::SCROLLBAR_GUTTER + space::S1))
+        .pr(px(gutter))
         .flex()
         .items_center()
         .justify_between()
@@ -343,12 +343,34 @@ fn history_row(
 ) -> AnyElement {
     let id = entry.id.clone();
     let checked = view.state().checked().contains(&entry.id);
-    let selected_count = view.state().selected_entries().len();
+    let selected_count = view.state().checked().len();
     let batch_menu = checked && selected_count >= 2;
     let menu_active = view.menu_target() == Some(entry.id.as_str());
-    // 复选框只显示勾选态，不接点击：整行的点击才是开关（与向导格式卡同一先例）。
-    // 两处都接的话，点复选框会触发两次、互相抵消。
-    let check = Checkbox::new(ElementId::Name(format!("hist-check-{id}").into())).checked(checked);
+    let check = div()
+        .id(ElementId::Name(format!("hist-check-{id}").into()))
+        .test_support()
+        .flex_shrink_0()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener({
+                let id = id.clone();
+                move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.focus().focus(window, cx);
+                    if !ev.modifiers.shift {
+                        this.on_row_swipe_down(&id, true, cx);
+                    }
+                }
+            }),
+        )
+        .on_click(cx.listener({
+            let id = id.clone();
+            move |this, ev: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.on_row_click(&id, ev.modifiers().shift, true, cx);
+            }
+        }))
+        .child(Checkbox::new(ElementId::Name(format!("hist-mark-{id}").into())).checked(checked));
 
     let ext = entry
         .source
@@ -377,35 +399,9 @@ fn history_row(
     )
     .small()
     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-        // 按钮点击已在各自处理函数里停传播，能到行上的都是空白处（或复选框）。
         cx.stop_propagation();
         let _ = this.begin_export_one(&export_id, ev.position(), cx);
     }));
-    let delete_id = id.clone();
-    let reveal = btn::icon(
-        ElementId::Name(format!("hist-reveal-{id}").into()),
-        IconName::Folder,
-        t(L::TASK_OPEN_OUTPUT_DIR),
-    )
-    .small()
-    .on_click(cx.listener({
-        let open_dir = open_dir.clone();
-        move |this, _: &ClickEvent, _, cx| {
-            cx.stop_propagation();
-            this.on_open_dir(&open_dir, cx);
-        }
-    }));
-    let remove = btn::danger_icon(
-        ElementId::Name(format!("hist-remove-{id}").into()),
-        IconName::Trash,
-        t(L::HISTORY_DELETE),
-    )
-    .small()
-    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-        cx.stop_propagation();
-        this.on_delete_entry(&delete_id, window, cx);
-    }));
-
     div()
         .id(ElementId::Name(format!("hist-row-{id}").into()))
         .test_support()
@@ -418,11 +414,11 @@ fn history_row(
         .flex()
         .items_center()
         .gap(px(space::S3))
-        // 左缘与工具条搜索框、日期头共用同一条 gutter 内缩缝，复选框与日期标题同线。
+        // 左右内缩与工具条、日期头共用同一条 gutter 竖线；贴边全宽行不加外圆角，
+        // 避免与左侧 3px 强调竖条和右侧分隔线出现缺口。
         .pl(px(gutter))
-        .pr(px(size::SCROLLBAR_GUTTER + space::S1))
+        .pr(px(gutter))
         .py(px(space::S3))
-        .rounded(px(radius::CONTROL))
         // 底色优先级见 row_tone：菜单目标行 raised、已勾选行 accent_soft；
         // 只有闲置行吃 hover 轻反馈，已勾选行 hover 时不被 raised 盖掉。
         .when(
@@ -465,7 +461,11 @@ fn history_row(
                 move |this, ev: &MouseDownEvent, window, cx| {
                     this.focus().focus(window, cx);
                     if !ev.modifiers.shift {
-                        this.on_row_swipe_down(&id, cx);
+                        this.on_row_swipe_down(
+                            &id,
+                            ev.modifiers.control || ev.modifiers.platform,
+                            cx,
+                        );
                     }
                 }
             }),
@@ -480,7 +480,12 @@ fn history_row(
             let id = id.clone();
             move |this, ev: &ClickEvent, window, cx| {
                 this.focus().focus(window, cx);
-                this.on_row_click(&id, ev.modifiers().shift, cx);
+                this.on_row_click(
+                    &id,
+                    ev.modifiers().shift,
+                    ev.modifiers().control || ev.modifiers().platform,
+                    cx,
+                );
             }
         }))
         .context_menu({
@@ -526,6 +531,12 @@ fn history_row(
                     this.on_delete_entry(&id, window, cx)
                 }
             }));
+            let target = entry.clone();
+            let edit: crate::ui::MenuHandler =
+                Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.clear_menu_target(cx);
+                    cx.emit(HistoryEvent::OpenSubtitle(id.clone()));
+                }));
             move |menu, _, _| {
                 let cancel = cancel.clone();
                 let menu = menu.on_cancel(move |w, cx| cancel(&(), w, cx));
@@ -551,7 +562,14 @@ fn history_row(
                 let reveal = reveal.clone();
                 let copy = copy.clone();
                 let remove = remove.clone();
+                let edit = edit.clone();
                 menu.item(
+                    OneAsrMenuItem::new(t(L::HISTORY_EDIT))
+                        .icon(IconName::FileText)
+                        .disabled(!crate::history::can_open_in_editor(&target))
+                        .on_click(move |e, w, cx| (*edit)(e, w, cx)),
+                )
+                .item(
                     OneAsrMenuItem::new(t(L::HISTORY_EXPORT_ONE))
                         .icon(IconName::Download)
                         .on_click(move |e, w, cx| (*export)(e, w, cx)),
@@ -635,11 +653,764 @@ fn history_row(
                 .items_center()
                 .gap(px(space::S3))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(export)
-                .child(reveal)
-                .child(remove),
+                .child(export),
         )
         .into_any_element()
+}
+
+fn pill(text: String, ink: &Ink) -> Div {
+    div()
+        .px(px(space::S2))
+        .py(px(2.))
+        .bg(ink.surface)
+        .border_1()
+        .border_color(ink.border)
+        .rounded(px(radius::PILL))
+        .text_size(px(fs::META))
+        .text_color(ink.muted)
+        .flex_shrink_0()
+        .child(text)
+}
+
+fn accent_pill(text: String, ink: &Ink) -> Div {
+    div()
+        .px(px(space::S2))
+        .py(px(2.))
+        .bg(ink.accent_soft)
+        .rounded(px(radius::PILL))
+        .text_size(px(fs::META))
+        .font_weight(FontWeight(500.))
+        .text_color(ink.accent_fg)
+        .flex_shrink_0()
+        .child(text)
+}
+
+fn speed_pill(text: String, ink: &Ink) -> Div {
+    div()
+        .px(px(space::S1))
+        .py(px(1.))
+        .bg(ink.hover)
+        .rounded(px(radius::PILL))
+        .text_size(px(fs::META))
+        .text_color(ink.muted)
+        .flex_shrink_0()
+        .child(text)
+}
+
+fn formats(rows: &[&HistoryEntry], regen_note: bool, ink: &Ink) -> Div {
+    // 导出菜单允许跳过缺少格式的记录，摘要只展示每条都能导出的格式。
+    let mut common = crate::history::available_formats(rows);
+    for entry in rows {
+        let available = crate::history::available_formats(&[entry]);
+        common.retain(|ext| available.contains(ext));
+    }
+    let label = if rows.len() == 1 {
+        L::HISTORY_FORMATS
+    } else {
+        L::HISTORY_COMMON
+    };
+    let pills = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(space::S1))
+        .when(common.is_empty(), |d| d.child(chip("—".into(), ink)))
+        .children(common.into_iter().map(|ext| pill(ext.to_uppercase(), ink)));
+    let content = div()
+        .flex()
+        .flex_col()
+        .gap(px(space::S1))
+        .child(pills)
+        .when(regen_note, |d| {
+            d.child(chip(t(L::HISTORY_REGEN).into(), ink))
+        });
+    crate::ui::kv_section(t(label), content, ink)
+}
+
+fn detail(
+    view: &HistoryView,
+    visible: &[&HistoryEntry],
+    strip: bool,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut Context<HistoryView>,
+) -> AnyElement {
+    use crate::app::task::{format_bytes, format_duration};
+    let id = if strip {
+        "history-detail-strip"
+    } else {
+        "history-detail"
+    };
+    let detail_scroll = view.detail_scroll();
+    let wrap = |content: AnyElement| {
+        div()
+            .id(id)
+            .test_support()
+            .relative()
+            .w_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .when(strip, |d| d.max_h(px(210.)).flex_shrink_0().border_t_1())
+            .when(!strip, |d| d.flex_1().border_l_1())
+            .border_color(ink.border)
+            .bg(ink.raised)
+            .child(
+                div()
+                    .id("history-detail-scroll")
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .track_scroll(detail_scroll)
+                    .child(content),
+            )
+            .child(Scrollbar::vertical(detail_scroll))
+            .into_any_element()
+    };
+    let selected = view.state().selected_entries();
+    let n = selected.len();
+    let lang = oneasr_core::i18n::ui_lang();
+    let p = match selected.as_slice() {
+        [] => 1.,
+        [entry] => motion::enter_progress(
+            ElementId::Name(format!("{id}-in-{}", entry.id).into()),
+            cx.theme().motion_tokens().duration_normal,
+            window,
+            cx,
+        ),
+        _ => motion::enter_progress(
+            "history-detail-multi-enter",
+            cx.theme().motion_tokens().duration_normal,
+            window,
+            cx,
+        ),
+    };
+    let body = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .pl(px(if strip { space::S3 } else { space::S4 }))
+        .pr(px(if strip {
+            space::S3
+        } else {
+            size::SCROLLBAR_GUTTER + space::S2
+        }))
+        .py(px(if strip { space::S3 } else { space::S4 }))
+        .gap(px(space::S3))
+        .text_color(ink.fg)
+        .text_size(px(fs::BODY))
+        .relative()
+        .opacity(p)
+        .top(motion::slide_offset(
+            p,
+            cx.theme().motion_tokens().distance_short,
+            window,
+        ));
+    let title = div()
+        .text_size(px(fs::CARD_TITLE))
+        .font_weight(FontWeight(600.))
+        .text_color(ink.fg)
+        .child(if n > 1 {
+            i18n::history_selection_title(lang, n)
+        } else {
+            t(L::HISTORY_DETAIL).to_owned()
+        });
+    if let [e] = selected.as_slice() {
+        let kind_badge = if e.alignment {
+            accent_pill(t(L::HISTORY_ALIGN).into(), ink)
+        } else {
+            pill(t(L::SCR_QUEUE).into(), ink)
+        };
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(space::S2))
+            .child(title)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S2))
+                    .child(kind_badge)
+                    .when(strip, |d| {
+                        d.child(
+                            btn::icon("history-detail-close", IconName::X, t(L::CLOSE))
+                                .xsmall()
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.clear_checked(cx);
+                                })),
+                        )
+                    }),
+            );
+        let facts = format!(
+            "{} · {} · {}",
+            facts_line(e),
+            i18n::source_language_short(&e.language, lang),
+            e.created_at
+        );
+        let body = body
+            .child(header)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::S1))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_size(px(fs::BODY))
+                            .font_weight(FontWeight(500.))
+                            .text_color(ink.fg)
+                            .child(e.name.clone()),
+                    )
+                    .child(chip(facts, ink).font_features(crate::design::tabular())),
+            )
+            .child(single_actions(e, view.editable(), ink, cx));
+        return wrap(
+            if strip {
+                body
+            } else {
+                run_details(body, e, view.preview(), ink, cx)
+            }
+            .into_any_element(),
+        );
+    }
+    let rows = if n == 0 { visible } else { &selected };
+    let aligned = rows.iter().filter(|e| e.alignment).count();
+    let transcribed = rows.len() - aligned;
+    let kinds = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(space::S2))
+        .when(transcribed > 0, |d| {
+            d.child(pill(format!("{} {transcribed}", t(L::SCR_QUEUE)), ink))
+        })
+        .when(aligned > 0, |d| {
+            d.child(accent_pill(
+                format!("{} {aligned}", t(L::HISTORY_ALIGN)),
+                ink,
+            ))
+        });
+    let duration = format_duration(rows.iter().map(|e| e.media_sec).sum());
+    if n == 0 {
+        return wrap(
+            body.id("history-detail-empty")
+                .test_support()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(space::S1))
+                        .child(title)
+                        .child(chip(t(L::HISTORY_GUIDE).into(), ink)),
+                )
+                .child(crate::ui::kv_section(
+                    t(L::HISTORY_VISIBLE),
+                    div()
+                        .text_size(px(fs::BODY))
+                        .text_color(ink.fg)
+                        .font_features(crate::design::tabular())
+                        .child(rows.len().to_string()),
+                    ink,
+                ))
+                .child(crate::ui::kv_section(
+                    t(L::HISTORY_DURATION),
+                    div()
+                        .text_size(px(fs::BODY))
+                        .text_color(ink.fg)
+                        .font_features(crate::design::tabular())
+                        .child(duration),
+                    ink,
+                ))
+                .child(kinds)
+                .into_any_element(),
+        );
+    }
+    let bytes = rows
+        .iter()
+        .fold(0u64, |sum, e| sum.saturating_add(e.size_bytes));
+    wrap(
+        body.id("history-detail-multi")
+            .test_support()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::S1))
+                    .child(title)
+                    .child(
+                        chip(format!("{} · {duration}", format_bytes(bytes)), ink)
+                            .font_features(crate::design::tabular()),
+                    ),
+            )
+            .child(kinds)
+            .child(formats(rows, false, ink))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(space::S2))
+                    .child(
+                        btn::secondary("history-detail-multi-export")
+                            .small()
+                            .icon(IconName::Download)
+                            .bg(ink.surface)
+                            .border_color(ink.control)
+                            .label(i18n::export_selected_in(lang, n))
+                            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                                this.begin_export_checked_at(ev.position(), cx);
+                            })),
+                    )
+                    .child(
+                        btn::danger_ghost("history-detail-multi-delete")
+                            .small()
+                            .icon(IconName::Trash)
+                            .text_color(ink.danger)
+                            .label(i18n::delete_selected_in(lang, n))
+                            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                                this.on_delete_checked(w, cx)
+                            })),
+                    )
+                    .child(
+                        btn::ghost("history-detail-multi-clear")
+                            .small()
+                            .text_color(ink.muted)
+                            .label(t(L::HISTORY_CLEAR))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.clear_checked(cx);
+                            })),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
+fn single_actions(
+    e: &HistoryEntry,
+    editable: bool,
+    ink: &Ink,
+    cx: &mut Context<HistoryView>,
+) -> Div {
+    let export = e.id.clone();
+    let edit = e.id.clone();
+    let delete = e.id.clone();
+    let dir = e.dir.clone();
+    let path = dir.clone();
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(space::S1))
+        .child(
+            btn::primary("history-detail-export")
+                .small()
+                .icon(IconName::Download)
+                .label(t(L::HISTORY_EXPORT_MORE))
+                .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    this.begin_export_one(&export, ev.position(), cx);
+                })),
+        )
+        .child(
+            btn::secondary("history-detail-edit")
+                .small()
+                .icon(IconName::FileText)
+                .bg(ink.surface)
+                .border_color(ink.control)
+                .label(t(L::HISTORY_EDIT))
+                .disabled(!editable)
+                .when(!editable, |b| b.tooltip(t(L::HISTORY_NO_EDIT)))
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.emit(HistoryEvent::OpenSubtitle(edit.clone()))
+                })),
+        )
+        .child(
+            btn::icon(
+                "history-detail-reveal",
+                IconName::Folder,
+                t(L::TASK_OPEN_OUTPUT_DIR),
+            )
+            .small()
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.on_open_dir(&dir, cx))),
+        )
+        .child(
+            btn::icon(
+                "history-detail-copy-path",
+                IconName::Copy,
+                t(L::S_COPY_PATH),
+            )
+            .small()
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.on_copy_path(&path, cx))),
+        )
+        .child(
+            btn::danger_icon(
+                "history-detail-delete",
+                IconName::Trash,
+                t(L::HISTORY_DELETE),
+            )
+            .small()
+            .text_color(ink.danger)
+            .on_click(
+                cx.listener(move |this, _: &ClickEvent, w, cx| {
+                    this.on_delete_entry(&delete, w, cx)
+                }),
+            ),
+        )
+}
+
+fn run_details(
+    mut body: Div,
+    e: &HistoryEntry,
+    preview: Option<&crate::history::HistoryPreview>,
+    ink: &Ink,
+    cx: &mut Context<HistoryView>,
+) -> Div {
+    use oneasr_core::ModelId;
+    let lang = oneasr_core::i18n::ui_lang();
+    if let Some(p) = preview.filter(|p| !p.lines.is_empty()) {
+        let id = e.id.clone();
+        body =
+            body.child(
+                div()
+                    .id("history-detail-preview")
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::S1))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(space::S2))
+                            .child(chip(t(L::HISTORY_PREVIEW).into(), ink))
+                            .child(pill(p.format.clone(), ink))
+                            .child(div().flex_1())
+                            .child(
+                                btn::icon(
+                                    "history-detail-copy-text",
+                                    IconName::Copy,
+                                    t(L::HISTORY_COPY),
+                                )
+                                .xsmall()
+                                .on_click(cx.listener(
+                                    move |this, _: &ClickEvent, _, cx| this.copy_text(&id, cx),
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .bg(ink.surface)
+                            .border_1()
+                            .border_color(ink.border)
+                            .rounded(px(radius::CONTROL))
+                            .p(px(space::S3))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .text_size(px(fs::META))
+                            .line_height(relative(fs::LINE_META))
+                            .text_color(ink.fg)
+                            .children(p.lines.iter().map(|line| {
+                                div().w_full().min_w_0().truncate().child(line.clone())
+                            }))
+                            .when(p.truncated, |d| d.child(chip("…".into(), ink))),
+                    ),
+            );
+    }
+    let asr_label = if e.alignment {
+        ""
+    } else {
+        match e.asr_model.to_ascii_lowercase().as_str() {
+            "0.6b" => Some(ModelId::Qwen3Asr06B),
+            "1.7b" => Some(ModelId::Qwen3Asr17B),
+            _ => ModelId::try_parse_asr(&e.asr_model),
+        }
+        .map(|m| m.label(lang))
+        .unwrap_or(&e.asr_model)
+    };
+    let aligner_label = match e.aligner_model.to_ascii_lowercase().as_str() {
+        "ultra" => Some(ModelId::QwenAlignUltra),
+        "ctc" => Some(ModelId::OmniAsrCtc300M),
+        _ => ModelId::try_parse_aligner(&e.aligner_model),
+    }
+    .map(|m| m.label(lang))
+    .unwrap_or(&e.aligner_model);
+    let stack = [asr_label, aligner_label]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let params = [
+        match e.preset.as_str() {
+            "short" => t(L::S_SEG_SHORT),
+            "loose" => t(L::S_SEG_LOOSE),
+            "standard" => t(L::S_SEG_NORMAL),
+            v => v,
+        },
+        match e.script.as_str() {
+            "simplified" => t(L::S_HAN_SIMPLIFIED),
+            "traditional" => t(L::S_HAN_TRADITIONAL),
+            "original" => "",
+            v => v,
+        },
+        if e.beautify { t(L::POLISHED) } else { "" },
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let ms = e
+        .stages
+        .iter()
+        .map(|(_, ms)| *ms)
+        .sum::<u64>()
+        .max((e.process_sec * 1000.).round() as u64);
+    let peak = e.stages.iter().map(|(_, ms)| *ms).max().unwrap_or(0).max(1);
+    let total = div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .child(i18n::process_ms(ms))
+        .children(
+            crate::app::task::realtime_factor_label(Some(e.media_sec), ms, lang)
+                .map(|s| speed_pill(s, ink)),
+        );
+    let stages = div()
+        .id("history-detail-stages")
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap(px(space::S2))
+        .font_features(crate::design::tabular())
+        .child(total)
+        .children(e.stages.iter().map(|(label, time)| {
+            let busiest = *time == peak && *time > 0;
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(space::S1))
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .text_size(px(fs::META))
+                        .child(
+                            div()
+                                .text_color(if busiest { ink.fg } else { ink.muted })
+                                .font_weight(if busiest {
+                                    FontWeight(500.)
+                                } else {
+                                    FontWeight(400.)
+                                })
+                                .child(label.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(if busiest { ink.accent } else { ink.fg })
+                                .font_weight(if busiest {
+                                    FontWeight(600.)
+                                } else {
+                                    FontWeight(400.)
+                                })
+                                .child(i18n::process_ms(*time)),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(3.))
+                        .rounded_full()
+                        .bg(ink.hover)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .w(relative(*time as f32 / peak as f32))
+                                .bg(if busiest {
+                                    ink.accent
+                                } else {
+                                    ink.muted.alpha(0.35)
+                                }),
+                        ),
+                )
+        }));
+    body.when(!stack.is_empty(), |d| {
+        d.child(crate::ui::kv_text(t(L::QUEUE_MODEL_STACK), stack, ink))
+    })
+    .when(!params.is_empty(), |d| {
+        d.child(crate::ui::kv_text(t(L::HISTORY_PARAMS), params, ink))
+    })
+    .child(formats(&[e], e.has_timeline, ink))
+    .when(ms > 0 || !e.stages.is_empty(), |d| {
+        d.child(crate::ui::kv_section(t(L::HISTORY_STAGES), stages, ink))
+    })
+    .child(crate::ui::kv_section(
+        t(L::HISTORY_SOURCE),
+        div()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(px(fs::META))
+            .text_color(ink.muted)
+            .child(e.source.display().to_string()),
+        ink,
+    ))
+}
+
+fn batch_bar(
+    count: usize,
+    can_select_all: bool,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut Context<HistoryView>,
+) -> Option<AnyElement> {
+    let visible = count >= 2;
+    let sample = motion::presence_sample(
+        "history-batch-bar-presence",
+        visible,
+        cx.theme().motion_tokens().duration_normal,
+        window,
+        cx,
+    );
+    let offset = motion::overlay_slide_offset(
+        "history-batch-bar-presence",
+        visible,
+        sample.should_render(),
+        cx.theme()
+            .motion_tokens()
+            .distance_medium
+            .to_pixels(window.rem_size()),
+        window,
+        cx,
+    );
+    let cache = window.use_keyed_state("history-batch-bar-snapshot", cx, |_, _| {
+        std::cell::RefCell::new((0usize, false))
+    });
+    if visible {
+        *cache.read(cx).borrow_mut() = (count, can_select_all);
+    }
+    if !sample.should_render() {
+        return None;
+    }
+    let (count, can_select_all) = *cache.read(cx).borrow();
+    let count_label = i18n::history_selected(count);
+
+    let bar_base = div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .px(px(space::S3))
+        .py(px(6.0))
+        .rounded(px(radius::PANEL))
+        .bg(ink.surface)
+        .border_1()
+        .border_color(ink.border)
+        .shadow_lg()
+        .opacity(sample.progress)
+        .relative()
+        .top(offset);
+
+    let bar: AnyElement = if visible {
+        bar_base
+            .id("history-batch-bar")
+            .test_support()
+            .occlude()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("history-batch-count")
+                    .test_support()
+                    .px(px(space::S2))
+                    .py(px(2.0))
+                    .rounded(px(radius::PILL))
+                    .bg(ink.accent_soft)
+                    .text_size(px(fs::META))
+                    .font_weight(FontWeight(600.0))
+                    .text_color(ink.accent_fg)
+                    .child(count_label),
+            )
+            .when(can_select_all, |d| {
+                d.child(
+                    btn::ghost("history-batch-select-all")
+                        .small()
+                        .label(t(L::QUEUE_SELECT_ALL))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.toggle_all(true, cx);
+                        })),
+                )
+            })
+            .child(div().w(px(1.0)).h(px(16.0)).bg(ink.border))
+            .child(
+                btn::primary("history-batch-export")
+                    .small()
+                    .label(t(L::HISTORY_BATCH_EXPORT))
+                    .icon(IconName::Download)
+                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                        this.begin_export_checked_at(ev.position(), cx);
+                    })),
+            )
+            .child(
+                btn::danger_ghost("history-batch-delete")
+                    .small()
+                    .text_color(ink.danger)
+                    .label(t(L::HISTORY_BATCH_DELETE))
+                    .icon(IconName::Trash)
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, w, cx| this.on_delete_checked(w, cx)),
+                    ),
+            )
+            .child(
+                btn::icon(
+                    "history-batch-clear",
+                    IconName::X,
+                    t(L::QUEUE_CLEAR_SELECTION),
+                )
+                .small()
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.clear_checked(cx);
+                })),
+            )
+            .into_any_element()
+    } else {
+        // 退场期间只绘制静态影子，不挂交互或角色，避免拦下鼠标与键盘事件。
+        bar_base
+            .id("history-batch-bar-exiting")
+            .test_support()
+            .child(
+                div()
+                    .px(px(space::S2))
+                    .py(px(2.0))
+                    .rounded(px(radius::PILL))
+                    .bg(ink.accent_soft)
+                    .text_size(px(fs::META))
+                    .font_weight(FontWeight(600.0))
+                    .text_color(ink.accent_fg)
+                    .child(count_label),
+            )
+            .into_any_element()
+    };
+
+    Some(
+        div()
+            .absolute()
+            .bottom(px(20.0))
+            .left(px(space::S4))
+            .right(px(space::S4))
+            .flex()
+            .justify_center()
+            .child(bar)
+            .into_any_element(),
+    )
 }
 
 fn facts_line(entry: &HistoryEntry) -> String {
@@ -945,12 +1716,12 @@ mod tests {
     fn only_later_day_groups_are_separated_by_a_hairline() {
         let today = entry("today", "2026-11-25");
         let yesterday = entry("yesterday", "2026-11-24");
-        let lines = build_lines(&[&today, &yesterday]);
+        let lines = build_lines(&[&today, &yesterday], false);
         let separated: Vec<bool> = lines
             .iter()
             .filter_map(|line| match line {
                 Line::Day { separated, .. } => Some(*separated),
-                Line::Entry(_) => None,
+                Line::Entry(_) | Line::Spacer => None,
             })
             .collect();
         assert_eq!(
