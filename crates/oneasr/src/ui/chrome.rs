@@ -1480,9 +1480,19 @@ fn engine_chip(
         window,
         cx,
     );
+    let offset = motion::overlay_slide_offset(
+        format!("engine-popover-presence-{ROLE}"),
+        is_open,
+        sample.should_render(),
+        cx.theme()
+            .motion_tokens()
+            .distance_medium
+            .to_pixels(window.rem_size()),
+        window,
+        cx,
+    );
     let effective_open = is_open || sample.should_render();
     let progress = sample.progress;
-    let offset = motion::slide_offset(progress, cx.theme().motion_tokens().distance_medium, window);
 
     Popover::new(ElementId::Name(format!("engine-popover-{ROLE}").into()))
         // 状态栏贴在窗口底边：浮层必须向上展开。TopLeft 会向下弹出

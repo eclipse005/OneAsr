@@ -1,8 +1,8 @@
+use crate::ui::menu::{ContextMenuExt, DropdownMenuExt, OneAsrMenu, OneAsrMenuItem};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::hover_card::HoverCard;
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1015,15 +1015,15 @@ fn model_card_menu_spec(
 
 fn model_card_menu_items(
     spec: &Rc<ModelCardMenuSpec>,
-    menu: PopupMenu,
+    menu: OneAsrMenu,
     _window: &mut Window,
-    _cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
+    _cx: &mut App,
+) -> OneAsrMenu {
     let mut menu = menu;
     if spec.can_default {
         let set_default = spec.set_default.clone();
         menu = menu.item(
-            PopupMenuItem::new(t(L::MODELS_ACT_SET_DEFAULT))
+            OneAsrMenuItem::new(t(L::MODELS_ACT_SET_DEFAULT))
                 .icon(IconName::Check)
                 .checked(spec.active)
                 .disabled(spec.active)
@@ -1034,19 +1034,19 @@ fn model_card_menu_items(
     let pick = spec.pick.clone();
     menu = menu
         .item(
-            PopupMenuItem::new(t(L::MODELS_ACT_OPEN_DIR))
+            OneAsrMenuItem::new(t(L::MODELS_ACT_OPEN_DIR))
                 .icon(IconName::FolderOpen)
                 .on_click(move |e, w, cx| (*open)(e, w, cx)),
         )
         .item(
-            PopupMenuItem::new(t(L::MODELS_ACT_PICK_DIR))
+            OneAsrMenuItem::new(t(L::MODELS_ACT_PICK_DIR))
                 .icon(IconName::FolderInput)
                 .on_click(move |e, w, cx| (*pick)(e, w, cx)),
         );
     if spec.can_reset {
         let reset = spec.reset.clone();
-        menu = menu.item(PopupMenuItem::separator()).item(
-            PopupMenuItem::new(t(L::MODELS_ACT_RESET_DIR))
+        menu = menu.item(OneAsrMenuItem::separator()).item(
+            OneAsrMenuItem::new(t(L::MODELS_ACT_RESET_DIR))
                 .icon(IconName::RotateCcw)
                 .on_click(move |e, w, cx| (*reset)(e, w, cx)),
         );

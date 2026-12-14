@@ -19,6 +19,7 @@ pub mod history;
 pub mod hotwords;
 pub(crate) mod lang_picker;
 pub mod manual;
+pub mod menu;
 pub mod models;
 pub(crate) mod motion;
 pub mod queue;
@@ -305,6 +306,7 @@ impl Render for OneAsrApp {
                 .text_color(ink.fg)
                 .child(chrome::titlebar(self, window, cx, false))
                 .child(setup::render(self, window, cx))
+                .children(menu::layer(window, cx))
                 // 评分明细浮层：贴着光标，画在根上（根的原点就是窗口原点）。
                 .when_some(self.score_tip.shown.clone(), |this, tip| this.child(tip))
                 .into_any_element();
@@ -413,6 +415,7 @@ impl Render for OneAsrApp {
                 this.child(div().absolute().left(anchor.x).top(anchor.y).child(popover))
             })
             .child(fps_overlay(window, cx))
+            .children(menu::layer(window, cx))
             .into_any_element()
     }
 }
@@ -429,6 +432,17 @@ fn drop_overlay(
         "drop-overlay-presence",
         external_drag_over,
         cx.theme().motion_tokens().duration_normal,
+        window,
+        cx,
+    );
+    let offset = design_motion::overlay_slide_offset(
+        "drop-overlay-presence",
+        external_drag_over,
+        sample.should_render(),
+        -cx.theme()
+            .motion_tokens()
+            .distance_medium
+            .to_pixels(window.rem_size()),
         window,
         cx,
     );
@@ -485,11 +499,7 @@ fn drop_overlay(
                 )
                 .opacity(presence)
                 .relative()
-                .top(-design_motion::slide_offset(
-                    presence,
-                    cx.theme().motion_tokens().distance_medium,
-                    window,
-                )),
+                .top(offset),
         )
         .into_any_element()
 }

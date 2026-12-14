@@ -2,11 +2,11 @@ use gpui_kit::component::ActiveTheme as _;
 use std::rc::Rc;
 use std::time::Instant;
 
+use crate::ui::menu::{ContextMenuExt, DropdownMenuExt, OneAsrMenu, OneAsrMenuItem};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::hover_card::HoverCard;
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -729,9 +729,7 @@ fn detail_hotwords(
         .tooltip(t(L::QUEUE_HOTWORDS))
         .disabled(hotwords.disabled),
     )
-    .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-        hotword_menu_items(&hotwords, menu)
-    })
+    .dropdown_menu(move |menu, _, _| hotword_menu_items(&hotwords, menu))
 }
 
 fn empty_detail_body(
@@ -1466,28 +1464,28 @@ fn queue_area_menu(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Rc<QueueArea
 
 fn queue_area_menu_items(
     spec: &Rc<QueueAreaMenu>,
-    menu: PopupMenu,
+    menu: OneAsrMenu,
     _window: &mut Window,
-    _cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
+    _cx: &mut App,
+) -> OneAsrMenu {
     let add = spec.add.clone();
     let start = spec.start.clone();
     let clear = spec.clear.clone();
     let start_disabled = spec.start_disabled;
     menu.item(
-        PopupMenuItem::new(t(L::QUEUE_ADD_MEDIA))
+        OneAsrMenuItem::new(t(L::QUEUE_ADD_MEDIA))
             .icon(IconName::Plus)
             .on_click(move |e, w, cx| (*add)(e, w, cx)),
     )
     .item(
-        PopupMenuItem::new(t(L::QUEUE_START_ALL))
+        OneAsrMenuItem::new(t(L::QUEUE_START_ALL))
             .icon(IconName::Play)
             .disabled(start_disabled)
             .on_click(move |e, w, cx| (*start)(e, w, cx)),
     )
-    .item(PopupMenuItem::separator())
+    .item(OneAsrMenuItem::separator())
     .item(
-        PopupMenuItem::new(if spec.clear_armed {
+        OneAsrMenuItem::new(if spec.clear_armed {
             t(L::QUEUE_CLEAR_CONFIRM)
         } else {
             t(L::QUEUE_CLEAR)
@@ -1619,9 +1617,9 @@ fn row_hotwords(
 }
 
 /// 热词菜单项（无热词 + 各组）：行菜单子菜单与详情面板下拉共用一份构建。
-fn hotword_menu_items(hotwords: &Rc<RowHotwords>, menu: PopupMenu) -> PopupMenu {
+fn hotword_menu_items(hotwords: &Rc<RowHotwords>, menu: OneAsrMenu) -> OneAsrMenu {
     let mut menu = menu.item(
-        PopupMenuItem::new(t(L::HW_CHIP_NONE))
+        OneAsrMenuItem::new(t(L::HW_CHIP_NONE))
             .checked(hotwords.none_checked)
             .disabled(hotwords.disabled)
             .on_click({
@@ -1631,7 +1629,7 @@ fn hotword_menu_items(hotwords: &Rc<RowHotwords>, menu: PopupMenu) -> PopupMenu 
     );
     for (name, checked, pick) in &hotwords.entries {
         menu = menu.item(
-            PopupMenuItem::new(name.clone())
+            OneAsrMenuItem::new(name.clone())
                 .checked(*checked)
                 .disabled(hotwords.disabled)
                 .on_click({
@@ -1646,17 +1644,17 @@ fn hotword_menu_items(hotwords: &Rc<RowHotwords>, menu: PopupMenu) -> PopupMenu 
 fn row_menu_items(
     spec: &Rc<RowMenuSpec>,
     include_start: bool,
-    menu: PopupMenu,
+    menu: OneAsrMenu,
     window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
+    cx: &mut App,
+) -> OneAsrMenu {
     let mut menu = menu;
     // 「…」菜单只收行上没常驻的项：开始已是行上的播放钮，不重复；
     // 右键菜单保留完整清单（含开始项）。
     if include_start && let Some(start) = &spec.start {
         let handler = start.handler.clone();
         menu = menu.item(
-            PopupMenuItem::new(start.label.clone())
+            OneAsrMenuItem::new(start.label.clone())
                 .icon(IconName::Play)
                 .disabled(start.disabled)
                 .on_click(move |e, w, cx| (*handler)(e, w, cx)),
@@ -1676,7 +1674,7 @@ fn row_menu_items(
     if let Some(copy_error) = &spec.copy_error {
         let handler = copy_error.handler.clone();
         menu = menu.item(
-            PopupMenuItem::new(copy_error.label.clone())
+            OneAsrMenuItem::new(copy_error.label.clone())
                 .icon(IconName::Clipboard)
                 .disabled(copy_error.disabled)
                 .on_click(move |e, w, cx| (*handler)(e, w, cx)),
@@ -1685,24 +1683,24 @@ fn row_menu_items(
 
     let open = spec.open.clone();
     menu = menu.item(
-        PopupMenuItem::new(t(L::TASK_OPEN_DIR))
+        OneAsrMenuItem::new(t(L::TASK_OPEN_DIR))
             .icon(IconName::Folder)
             .on_click(move |e, w, cx| (*open)(e, w, cx)),
     );
 
     if let Some(open_output) = spec.open_output.clone() {
         menu = menu.item(
-            PopupMenuItem::new(t(L::TASK_OPEN_OUTPUT_DIR))
+            OneAsrMenuItem::new(t(L::TASK_OPEN_OUTPUT_DIR))
                 .icon(IconName::FolderOpen)
                 .on_click(move |e, w, cx| (*open_output)(e, w, cx)),
         );
     }
 
-    menu = menu.item(PopupMenuItem::separator());
+    menu = menu.item(OneAsrMenuItem::separator());
 
     let remove = spec.remove.handler.clone();
     menu.item(
-        PopupMenuItem::new(spec.remove.label.clone())
+        OneAsrMenuItem::new(spec.remove.label.clone())
             .icon(IconName::Trash)
             .danger()
             .disabled(spec.remove.disabled)

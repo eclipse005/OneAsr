@@ -2,10 +2,10 @@ use gpui_kit::component::ActiveTheme as _;
 use std::ops::Range;
 use std::rc::Rc;
 
+use crate::ui::menu::{ContextMenuExt, DropdownMenuExt, OneAsrMenu, OneAsrMenuItem};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::input::{Input, Textarea};
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Selectable as _, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -39,20 +39,16 @@ fn time_w(width: layout::Width) -> f32 {
 fn dropdown_items(
     items: Vec<(String, MenuHandler)>,
     empty_label: &'static str,
-) -> impl Fn(
-    gpui_kit::component::menu::PopupMenu,
-    &mut Window,
-    &mut Context<gpui_kit::component::menu::PopupMenu>,
-) -> gpui_kit::component::menu::PopupMenu {
+) -> impl Fn(OneAsrMenu, &mut Window, &mut App) -> OneAsrMenu {
     move |menu, _, _| {
         let mut menu = menu;
         if items.is_empty() {
-            return menu.item(PopupMenuItem::new(empty_label).disabled(true));
+            return menu.item(OneAsrMenuItem::new(empty_label).disabled(true));
         }
         for (label, handler) in &items {
             let handler = handler.clone();
             menu = menu.item(
-                PopupMenuItem::new(label.clone()).on_click(move |e, w, cx| (*handler)(e, w, cx)),
+                OneAsrMenuItem::new(label.clone()).on_click(move |e, w, cx| (*handler)(e, w, cx)),
             );
         }
         menu
@@ -241,7 +237,7 @@ pub fn actions(app: &OneAsrApp, width: layout::Width, cx: &mut Context<OneAsrApp
                     let mut menu = menu;
                     for (label, icon, disabled, handler) in &more_items {
                         let handler = handler.clone();
-                        let item = PopupMenuItem::new(label.clone()).disabled(*disabled);
+                        let item = OneAsrMenuItem::new(label.clone()).disabled(*disabled);
                         let item = match icon {
                             Some(icon) => item.icon(*icon),
                             None => item,
@@ -890,36 +886,38 @@ fn cue_row(
         let start = align_start.clone();
         let end = align_end.clone();
         menu.item(
-            PopupMenuItem::new(t(L::TR_EDIT_LINE))
+            OneAsrMenuItem::new(t(L::TR_EDIT_LINE))
                 .icon(IconName::PenLine)
                 .on_click(move |e, w, cx| (*edit)(e, w, cx)),
         )
         .item(
-            PopupMenuItem::new(t(L::SE_SPLIT_CUE))
+            OneAsrMenuItem::new(t(L::SE_SPLIT_CUE))
                 .icon(IconName::Scissors)
                 .on_click(move |e, w, cx| (*split)(e, w, cx)),
         )
         .item(
-            PopupMenuItem::new(t(L::SE_MERGE_CUE))
+            OneAsrMenuItem::new(t(L::SE_MERGE_CUE))
                 .disabled(!has_next)
                 .on_click(move |e, w, cx| (*merge)(e, w, cx)),
         )
-        .item(PopupMenuItem::new(t(L::SE_ALIGN_START)).on_click(move |e, w, cx| (*start)(e, w, cx)))
-        .item(PopupMenuItem::new(t(L::SE_ALIGN_END)).on_click(move |e, w, cx| (*end)(e, w, cx)))
-        .item(PopupMenuItem::separator())
         .item(
-            PopupMenuItem::new(t(L::SE_CUE_STYLE_EDIT))
+            OneAsrMenuItem::new(t(L::SE_ALIGN_START)).on_click(move |e, w, cx| (*start)(e, w, cx)),
+        )
+        .item(OneAsrMenuItem::new(t(L::SE_ALIGN_END)).on_click(move |e, w, cx| (*end)(e, w, cx)))
+        .item(OneAsrMenuItem::separator())
+        .item(
+            OneAsrMenuItem::new(t(L::SE_CUE_STYLE_EDIT))
                 .on_click(move |e, w, cx| (*customize)(e, w, cx)),
         )
         .when(has_override, |menu| {
             menu.item(
-                PopupMenuItem::new(t(L::SE_CUE_STYLE_CLEAR))
+                OneAsrMenuItem::new(t(L::SE_CUE_STYLE_CLEAR))
                     .on_click(move |e, w, cx| (*clear)(e, w, cx)),
             )
         })
-        .item(PopupMenuItem::separator())
+        .item(OneAsrMenuItem::separator())
         .item(
-            PopupMenuItem::new(t(L::SE_DELETE_CUE))
+            OneAsrMenuItem::new(t(L::SE_DELETE_CUE))
                 .icon(IconName::Trash)
                 .danger()
                 .on_click(move |e, w, cx| (*delete)(e, w, cx)),

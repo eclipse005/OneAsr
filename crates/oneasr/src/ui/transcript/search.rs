@@ -54,6 +54,17 @@ pub(super) fn card(
         window,
         cx,
     );
+    let offset = motion::overlay_slide_offset(
+        "transcript-search-presence",
+        ed.search_open,
+        sample.should_render(),
+        -cx.theme()
+            .motion_tokens()
+            .distance_medium
+            .to_pixels(window.rem_size()),
+        window,
+        cx,
+    );
     if !sample.should_render() {
         return None;
     }
@@ -211,14 +222,7 @@ pub(super) fn card(
             .test_support()
             .absolute()
             .opacity(sample.progress)
-            .top(
-                px(space::S3)
-                    - motion::slide_offset(
-                        sample.progress,
-                        cx.theme().motion_tokens().distance_medium,
-                        window,
-                    ),
-            )
+            .top(px(space::S3) + offset)
             .right(px(space::S3))
             .w(px(if wide { 388. } else { 360. }))
             .max_w_full()

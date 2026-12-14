@@ -1,10 +1,10 @@
 use gpui_kit::component::Selectable as _;
 use std::rc::Rc;
 
+use crate::ui::menu::{ContextMenuExt, DropdownMenuExt, OneAsrMenuItem};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::input::{Editor, GutterStyle, Redo, Undo};
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -637,25 +637,25 @@ fn match_row(
             let open_folder = open_folder.clone();
             let remove_task = remove_task.clone();
             menu.item(
-                PopupMenuItem::new(label)
+                OneAsrMenuItem::new(label)
                     .icon(IconName::FileText)
                     .disabled(script_locked)
                     .on_click(move |e, w, cx| (*replace)(e, w, cx)),
             )
             .item(
-                PopupMenuItem::new(t(L::TR_REMOVE))
+                OneAsrMenuItem::new(t(L::TR_REMOVE))
                     .icon(IconName::Trash)
                     .disabled(script_locked || !has_script)
                     .on_click(move |e, w, cx| (*remove_script)(e, w, cx)),
             )
             .item(
-                PopupMenuItem::new(t(L::TASK_OPEN_DIR))
+                OneAsrMenuItem::new(t(L::TASK_OPEN_DIR))
                     .icon(IconName::Folder)
                     .on_click(move |e, w, cx| (*open_folder)(e, w, cx)),
             )
-            .item(PopupMenuItem::separator())
+            .item(OneAsrMenuItem::separator())
             .item(
-                PopupMenuItem::new(t(L::TASK_REMOVE))
+                OneAsrMenuItem::new(t(L::TASK_REMOVE))
                     .icon(IconName::Trash)
                     .danger()
                     .disabled(row_locked)
@@ -976,13 +976,13 @@ fn document_actions(
                     let polish = polish.clone();
                     let reload = reload.clone();
                     menu.item(
-                        PopupMenuItem::new(t(L::TR_POLISH))
+                        OneAsrMenuItem::new(t(L::TR_POLISH))
                             .icon(IconName::WandSparkles)
                             .disabled(locked)
                             .on_click(move |e, w, c| polish(e, w, c)),
                     )
                     .item(
-                        PopupMenuItem::new(t(L::TR_RELOAD))
+                        OneAsrMenuItem::new(t(L::TR_RELOAD))
                             .icon(IconName::RefreshCw)
                             .disabled(locked)
                             .on_click(move |e, w, c| reload(e, w, c)),
@@ -1293,6 +1293,17 @@ fn editor_wrap(
         window,
         cx,
     );
+    let offset = motion::overlay_slide_offset(
+        "transcript-guide-readout-presence",
+        show,
+        readout.should_render(),
+        -cx.theme()
+            .motion_tokens()
+            .distance_medium
+            .to_pixels(window.rem_size()),
+        window,
+        cx,
+    );
     let wrap = drop_target(
         div()
             .on_children_prepainted(move |bounds, window, cx| {
@@ -1346,14 +1357,7 @@ fn editor_wrap(
             .aria_label(text.clone())
             .absolute()
             .opacity(readout.progress)
-            .top(
-                px(space::S2)
-                    - motion::slide_offset(
-                        readout.progress,
-                        cx.theme().motion_tokens().distance_medium,
-                        window,
-                    ),
-            )
+            .top(px(space::S2) + offset)
             .rounded(px(radius::PILL))
             .bg(ink.accent_soft)
             .text_color(ink.accent_fg)

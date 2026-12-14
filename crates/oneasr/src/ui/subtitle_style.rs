@@ -7,11 +7,11 @@
 
 use std::rc::Rc;
 
+use crate::ui::menu::{DropdownMenuExt, OneAsrMenuItem};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Scrollbar;
 use gpui_kit::component::color_picker::ColorPicker;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, Selectable as _, Sizable};
@@ -1398,14 +1398,14 @@ fn font_menu_button(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement 
         .tooltip(open_label);
     crate::ui::dropdown_button(&ink, button)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            let mut menu = menu;
+            let mut menu = menu.max_h(px(360.)).min_w(px(200.));
             if items.is_empty() {
-                return menu.item(PopupMenuItem::new(open_label).disabled(true));
+                return menu.item(OneAsrMenuItem::new(open_label).disabled(true));
             }
             for (name, handler) in &items {
                 let handler = handler.clone();
                 menu = menu.item(
-                    PopupMenuItem::new(name.clone()).on_click(move |e, w, c| (*handler)(e, w, c)),
+                    OneAsrMenuItem::new(name.clone()).on_click(move |e, w, c| (*handler)(e, w, c)),
                 );
             }
             menu

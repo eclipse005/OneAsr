@@ -1,10 +1,10 @@
 use std::rc::Rc;
 
+use crate::ui::menu::{ContextMenuExt, OneAsrMenuItem};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -442,6 +442,7 @@ fn history_row(
             move |this, _: &ClickEvent, _, cx| this.on_toggle_row_checked(&id, !checked, cx)
         }))
         .context_menu({
+            let cancel = Rc::new(cx.listener(|this, _: &(), _, cx| this.clear_menu_target(cx)));
             let export: crate::ui::MenuHandler = Rc::new(cx.listener({
                 let id = id.clone();
                 move |this, ev: &ClickEvent, _, cx| {
@@ -473,32 +474,34 @@ fn history_row(
                 }
             }));
             move |menu, _, _| {
+                let cancel = cancel.clone();
                 let export = export.clone();
                 let reveal = reveal.clone();
                 let copy = copy.clone();
                 let remove = remove.clone();
-                menu.item(
-                    PopupMenuItem::new(t(L::HISTORY_EXPORT_ONE))
-                        .icon(IconName::Download)
-                        .on_click(move |e, w, cx| (*export)(e, w, cx)),
-                )
-                .item(
-                    PopupMenuItem::new(t(L::TASK_OPEN_OUTPUT_DIR))
-                        .icon(IconName::Folder)
-                        .on_click(move |e, w, cx| (*reveal)(e, w, cx)),
-                )
-                .item(
-                    PopupMenuItem::new(t(L::S_COPY_PATH))
-                        .icon(IconName::Copy)
-                        .on_click(move |e, w, cx| (*copy)(e, w, cx)),
-                )
-                .item(PopupMenuItem::separator())
-                .item(
-                    PopupMenuItem::new(t(L::HISTORY_DELETE))
-                        .icon(IconName::Trash)
-                        .danger()
-                        .on_click(move |e, w, cx| (*remove)(e, w, cx)),
-                )
+                menu.on_cancel(move |w, cx| cancel(&(), w, cx))
+                    .item(
+                        OneAsrMenuItem::new(t(L::HISTORY_EXPORT_ONE))
+                            .icon(IconName::Download)
+                            .on_click(move |e, w, cx| (*export)(e, w, cx)),
+                    )
+                    .item(
+                        OneAsrMenuItem::new(t(L::TASK_OPEN_OUTPUT_DIR))
+                            .icon(IconName::Folder)
+                            .on_click(move |e, w, cx| (*reveal)(e, w, cx)),
+                    )
+                    .item(
+                        OneAsrMenuItem::new(t(L::S_COPY_PATH))
+                            .icon(IconName::Copy)
+                            .on_click(move |e, w, cx| (*copy)(e, w, cx)),
+                    )
+                    .item(OneAsrMenuItem::separator())
+                    .item(
+                        OneAsrMenuItem::new(t(L::HISTORY_DELETE))
+                            .icon(IconName::Trash)
+                            .danger()
+                            .on_click(move |e, w, cx| (*remove)(e, w, cx)),
+                    )
             }
         })
         .child(check)
@@ -602,9 +605,19 @@ pub(crate) fn export_popover(
         window,
         cx,
     );
+    let offset = motion::overlay_slide_offset(
+        "history-export-presence",
+        open,
+        sample.should_render(),
+        -cx.theme()
+            .motion_tokens()
+            .distance_medium
+            .to_pixels(window.rem_size()),
+        window,
+        cx,
+    );
     let effective_open = open || sample.should_render();
     let progress = sample.progress;
-    let offset = motion::slide_offset(progress, cx.theme().motion_tokens().distance_medium, window);
     if !effective_open {
         return None;
     }
@@ -744,7 +757,7 @@ pub(crate) fn export_popover(
                     )
                     .opacity(progress)
                     .relative()
-                    .top(-offset)
+                    .top(offset)
             }),
     ))
 }

@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
+use crate::ui::menu::{ContextMenuExt, OneAsrMenu, OneAsrMenuItem};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
@@ -409,20 +409,20 @@ fn hotword_word_menu(word: &str, cx: &mut Context<OneAsrApp>) -> Rc<HotwordWordM
 
 fn hotword_word_menu_items(
     spec: &Rc<HotwordWordMenu>,
-    menu: PopupMenu,
+    menu: OneAsrMenu,
     _window: &mut Window,
-    _cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
+    _cx: &mut App,
+) -> OneAsrMenu {
     let copy = spec.copy.clone();
     let remove = spec.remove.clone();
     menu.item(
-        PopupMenuItem::new(t(L::HW_COPY_WORD))
+        OneAsrMenuItem::new(t(L::HW_COPY_WORD))
             .icon(IconName::Copy)
             .on_click(move |e, w, cx| (*copy)(e, w, cx)),
     )
-    .item(PopupMenuItem::separator())
+    .item(OneAsrMenuItem::separator())
     .item(
-        PopupMenuItem::new(t(L::HW_REMOVE_WORD))
+        OneAsrMenuItem::new(t(L::HW_REMOVE_WORD))
             .icon(IconName::X)
             .danger()
             .on_click(move |e, w, cx| (*remove)(e, w, cx)),
@@ -464,10 +464,10 @@ fn hotword_tab_menu(
 
 fn hotword_tab_menu_items(
     spec: &Rc<HotwordTabMenu>,
-    menu: PopupMenu,
+    menu: OneAsrMenu,
     _window: &mut Window,
-    _cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
+    _cx: &mut App,
+) -> OneAsrMenu {
     let rename = spec.rename.clone();
     let toggle_default = spec.toggle_default.clone();
     let delete = spec.delete.clone();
@@ -477,19 +477,19 @@ fn hotword_tab_menu_items(
         t(L::HW_DEFAULT_SET)
     };
     menu.item(
-        PopupMenuItem::new(t(L::HW_RENAME))
+        OneAsrMenuItem::new(t(L::HW_RENAME))
             .icon(IconName::PenLine)
             .on_click(move |e, w, cx| (*rename)(e, w, cx)),
     )
     .item(
-        PopupMenuItem::new(default_label)
+        OneAsrMenuItem::new(default_label)
             .icon(IconName::Star)
             .checked(spec.is_default)
             .on_click(move |e, w, cx| (*toggle_default)(e, w, cx)),
     )
-    .item(PopupMenuItem::separator())
+    .item(OneAsrMenuItem::separator())
     .item(
-        PopupMenuItem::new(t(L::HW_DELETE_GROUP))
+        OneAsrMenuItem::new(t(L::HW_DELETE_GROUP))
             .icon(IconName::Trash)
             .danger()
             .on_click(move |e, w, cx| (*delete)(e, w, cx)),

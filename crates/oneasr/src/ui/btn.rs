@@ -30,7 +30,7 @@ struct Paint {
     fg: Hsla,
 }
 
-fn lerp_color(a: Hsla, b: Hsla, t: f32) -> Hsla {
+pub(super) fn lerp_color(a: Hsla, b: Hsla, t: f32) -> Hsla {
     if t <= 0. || a == b {
         return a;
     }
@@ -217,7 +217,8 @@ type HoverHandler = Box<dyn Fn(&bool, &mut Window, &mut App)>;
 pub(crate) struct OneAsrButton {
     #[cfg(test)]
     probe: Option<Rc<Cell<(f32, f32)>>>,
-    id: ElementId,
+    pub(super) id: ElementId,
+    pub(super) anchor_bounds: Option<Rc<Cell<Bounds<Pixels>>>>,
     inner: Button,
     role: BtnRole,
     disabled: bool,
@@ -232,6 +233,7 @@ fn button(id: impl Into<ElementId>, role: BtnRole) -> OneAsrButton {
     OneAsrButton {
         #[cfg(test)]
         probe: None,
+        anchor_bounds: None,
         id: id.clone(),
         inner: Button::new(id),
         role,
@@ -281,7 +283,6 @@ pub(crate) fn danger_icon(
         .tooltip(tip)
 }
 
-impl gpui_kit::component::menu::DropdownMenu for OneAsrButton {}
 impl Styled for OneAsrButton {
     fn style(&mut self) -> &mut StyleRefinement {
         self.inner.style()
@@ -473,6 +474,7 @@ impl RenderOnce for OneAsrButton {
             })
             .into_any_element();
         HoverSurface {
+            anchor_bounds: self.anchor_bounds,
             id: ElementId::NamedChild(self.id.into(), "btn-pointer".into()),
             inner,
             listener,
@@ -484,6 +486,7 @@ impl RenderOnce for OneAsrButton {
 /// Kit 的托管提示独占按钮的 on_hover 槽。复用按钮布局和命中范围，
 /// 让动效单独监听悬停；不添加布局节点，也不改变原按钮的辅助功能路径。
 struct HoverSurface {
+    anchor_bounds: Option<Rc<Cell<Bounds<Pixels>>>>,
     id: ElementId,
     inner: AnyElement,
     listener: Interactivity,
@@ -516,6 +519,9 @@ impl Element for HoverSurface {
         w: &mut Window,
         cx: &mut App,
     ) -> Option<Hitbox> {
+        if let Some(anchor) = &self.anchor_bounds {
+            anchor.set(bounds);
+        }
         let hit = w.with_global_id(self.id.clone(), |id, w| {
             self.listener.prepaint(
                 Some(id),
@@ -555,8 +561,9 @@ pub(crate) const STOP_GLYPH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg"
 mod tests {
     use super::*;
     use crate::design::theme;
+    use crate::ui::menu::DropdownMenuExt;
     use gpui_kit::base::test_support::find;
-    use gpui_kit::component::{IconName, menu::DropdownMenu, popover::Popover};
+    use gpui_kit::component::{IconName, popover::Popover};
     use gpui_kit::{Context, Render, Role, TestAppContext, VisualTestContext, div, point, rgb};
     use std::time::Duration;
 

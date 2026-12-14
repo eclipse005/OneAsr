@@ -52,6 +52,47 @@ pub fn spring_snappy_px() -> gpui_kit::base::motion::Spring {
     spring_snappy().with_epsilon(0.1)
 }
 
+/// 浮层进场略过冲，位移与控制挂载的透明度分开采样。
+const OVERLAY_SPRING_RESPONSE: Duration = Duration::from_millis(210);
+const OVERLAY_SPRING_DAMPING: f32 = 0.76;
+
+pub fn spring_overlay() -> gpui_kit::base::motion::Spring {
+    gpui_kit::base::motion::Spring::new(OVERLAY_SPRING_RESPONSE)
+        .with_damping(OVERLAY_SPRING_DAMPING)
+}
+
+pub fn spring_overlay_px() -> gpui_kit::base::motion::Spring {
+    spring_overlay().with_epsilon(0.1)
+}
+
+/// 关闭时也要采样，为下次展开保留起点和速度；彻底卸载后立即复位，
+/// 不再为不可见的弹簧尾段请求动画帧。
+pub fn overlay_slide_offset(
+    id: impl Into<TransitionId>,
+    open: bool,
+    mounted: bool,
+    closed_offset: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> Pixels {
+    let spring = if open || mounted {
+        spring_overlay_px()
+    } else {
+        spring_overlay_px().with_travel(false)
+    };
+    gpui_kit::base::motion::spring(
+        (id.into(), "slide"),
+        if open {
+            gpui_kit::px(0.)
+        } else {
+            closed_offset
+        },
+        spring,
+        window,
+        cx,
+    )
+}
+
 /// 普通控件的归一化进度沿用主题的临界阻尼。
 pub fn spring_control(cx: &App) -> gpui_kit::base::motion::Spring {
     cx.theme().motion_tokens().spring_control
@@ -254,6 +295,44 @@ mod tests {
         let exiting = probe(cx, 0, 40).0;
         assert!(exiting > 0.0 && exiting < entering);
         assert_eq!(probe(cx, 1, 0).0, exiting);
+    }
+
+    #[gpui_kit::test]
+    fn overlay_spring_lifecycle(cx: &mut gpui_kit::TestAppContext) {
+        assert!(spring_overlay().epsilon() < 0.01);
+        assert_eq!(spring_overlay_px().epsilon(), 0.1);
+        // mode: 0 = 卸载静止，1 = 打开，2 = 退场挂载中。
+        let probe = motion_probe(cx, |mode, w, cx| {
+            f32::from(overlay_slide_offset(
+                "panel",
+                mode == 1,
+                mode != 0,
+                gpui_kit::px(100.),
+                w,
+                cx,
+            ))
+        });
+        assert_eq!(probe(cx, 0, 0), (100., 0));
+        assert_eq!(probe(cx, 1, 0).0, 100.);
+        let peak = probe(cx, 1, 162).0;
+        assert!((-3.0..-2.0).contains(&peak), "peak={peak}");
+        probe(cx, 1, 1000);
+        assert_eq!(probe(cx, 1, 0), (0., 0));
+        probe(cx, 2, 0);
+        let mid = probe(cx, 2, 40).0;
+        assert!(mid > 0. && mid < 100.);
+        assert_eq!(probe(cx, 1, 0).0, mid);
+        assert!(probe(cx, 1, 1).0 > mid);
+        // 退场结束后立即卸载：弹簧归位且不再为不可见尾段请求帧。
+        probe(cx, 2, 0);
+        let exiting = probe(cx, 2, 40).0;
+        assert!(exiting > 0. && exiting < 100.);
+        assert_eq!(probe(cx, 0, 0).0, 100.);
+        assert_eq!(probe(cx, 0, 0), (100., 0));
+        assert_eq!(probe(cx, 1, 0).0, 100.);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        probe(cx, 0, 0);
+        assert_eq!(probe(cx, 1, 0), (0., 0));
     }
 
     #[test]

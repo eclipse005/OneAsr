@@ -166,9 +166,19 @@ fn language_popover_with_mode(
         window,
         cx,
     );
+    let offset = motion::overlay_slide_offset(
+        format!("lang-popover-presence-{key}"),
+        open,
+        sample.should_render(),
+        -cx.theme()
+            .motion_tokens()
+            .distance_medium
+            .to_pixels(window.rem_size()),
+        window,
+        cx,
+    );
     let effective_open = open || sample.should_render();
     let progress = sample.progress;
-    let offset = motion::slide_offset(progress, cx.theme().motion_tokens().distance_medium, window);
 
     let key_popover = key.clone();
     Popover::new(ElementId::Name(
@@ -311,7 +321,7 @@ fn language_popover_with_mode(
             );
         }
 
-        panel.opacity(progress).relative().top(-offset)
+        panel.opacity(progress).relative().top(offset)
     })
 }
 
