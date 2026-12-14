@@ -6,6 +6,7 @@ fn field(
     input: &Entity<InputState>,
     label: &'static str,
     find: bool,
+    disabled: bool,
     window: &Window,
     cx: &App,
 ) -> Div {
@@ -30,6 +31,7 @@ fn field(
         .child(
             div().flex_1().min_w_0().child(
                 Input::new(input)
+                    .disabled(disabled)
                     .appearance(false)
                     .focus_bordered(false)
                     .small()
@@ -45,12 +47,26 @@ pub(super) fn card(
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Option<AnyElement> {
-    let sample = presence("transcript-search-presence", ed.search_open, window, cx);
+    let sample = presence(
+        "transcript-search-presence",
+        ed.search_open,
+        cx.theme().motion_tokens().duration_normal,
+        window,
+        cx,
+    );
     if !sample.should_render() {
         return None;
     }
     let expanded = ed.search_replace && !locked;
-    let row = presence("transcript-replace-presence", expanded, window, cx);
+    let row = presence(
+        "transcript-replace-presence",
+        expanded,
+        cx.theme().motion_tokens().duration_fast,
+        window,
+        cx,
+    );
+    let card_exiting = !ed.search_open && sample.should_render();
+    let replace_exiting = card_exiting || (!expanded && row.should_render());
     let ink = ink(cx);
     // 卡片退场时继续显示最后一帧的计数和颜色，避免读取已关闭的搜索会话。
     let cache = window.use_keyed_state("tr-search-count-cache", cx, |_, _| {
@@ -77,7 +93,8 @@ pub(super) fn card(
             .w(px(24.))
             .h(px(24.))
             .accessibility_label(tip)
-            .tooltip(tip)
+            .disabled(card_exiting)
+            .when(!card_exiting, |b| b.tooltip(tip))
     };
     let toggle = icon(
         "tr-search-replace-toggle",
@@ -88,19 +105,21 @@ pub(super) fn card(
         },
         t(L::TR_REPLACE_TOGGLE_TIP),
     )
-    .disabled(locked)
-    .on_click(cx.listener(|this, _, window, cx| {
-        if let Some(ed) = &mut this.transcript_editor {
-            ed.search_replace = !ed.search_replace;
-            let target = if ed.search_replace {
-                &ed.replace_input
-            } else {
-                &ed.search_input
-            };
-            target.update(cx, |s, cx| s.focus(window, cx));
-            cx.notify();
-        }
-    }));
+    .disabled(locked || card_exiting)
+    .when(!card_exiting, |el| {
+        el.on_click(cx.listener(|this, _, window, cx| {
+            if let Some(ed) = &mut this.transcript_editor {
+                ed.search_replace = !ed.search_replace;
+                let target = if ed.search_replace {
+                    &ed.replace_input
+                } else {
+                    &ed.search_input
+                };
+                target.update(cx, |s, cx| s.focus(window, cx));
+                cx.notify();
+            }
+        }))
+    });
     let case = icon(
         "tr-search-case",
         IconName::CaseSensitive,
@@ -113,12 +132,14 @@ pub(super) fn card(
     .when(ed.search_case_sensitive, |b| {
         b.bg(ink.accent_soft).text_color(ink.accent_fg)
     })
-    .on_click(cx.listener(|this, _, _, cx| {
-        if let Some(ed) = &mut this.transcript_editor {
-            ed.search_case_sensitive = !ed.search_case_sensitive;
-            this.sync_transcript_search_query(cx);
-        }
-    }));
+    .when(!card_exiting, |el| {
+        el.on_click(cx.listener(|this, _, _, cx| {
+            if let Some(ed) = &mut this.transcript_editor {
+                ed.search_case_sensitive = !ed.search_case_sensitive;
+                this.sync_transcript_search_query(cx);
+            }
+        }))
+    });
     let actions = div()
         .flex()
         .items_center()
@@ -126,8 +147,12 @@ pub(super) fn card(
         .flex_shrink_0()
         .child(
             icon("tr-search-prev", IconName::ChevronUp, t(L::TR_SEARCH_PREV))
-                .disabled(empty)
-                .on_click(cx.listener(|this, _, _, cx| this.navigate_transcript_search(true, cx))),
+                .disabled(empty || card_exiting)
+                .when(!card_exiting, |el| {
+                    el.on_click(
+                        cx.listener(|this, _, _, cx| this.navigate_transcript_search(true, cx)),
+                    )
+                }),
         )
         .child(
             icon(
@@ -135,12 +160,21 @@ pub(super) fn card(
                 IconName::ChevronDown,
                 t(L::TR_SEARCH_NEXT),
             )
-            .disabled(empty)
-            .on_click(cx.listener(|this, _, _, cx| this.navigate_transcript_search(false, cx))),
+            .disabled(empty || card_exiting)
+            .when(!card_exiting, |el| {
+                el.on_click(
+                    cx.listener(|this, _, _, cx| this.navigate_transcript_search(false, cx)),
+                )
+            }),
         )
         .child(
-            icon("tr-search-close", IconName::Close, t(L::TR_SEARCH_CLOSE)).on_click(
-                cx.listener(|this, _, window, cx| this.close_transcript_search(window, cx)),
+            icon("tr-search-close", IconName::Close, t(L::TR_SEARCH_CLOSE)).when(
+                !card_exiting,
+                |b| {
+                    b.on_click(
+                        cx.listener(|this, _, window, cx| this.close_transcript_search(window, cx)),
+                    )
+                },
             ),
         );
     let find = div()
@@ -153,6 +187,7 @@ pub(super) fn card(
                 &ed.search_input,
                 t(L::TR_SEARCH_PLACEHOLDER),
                 true,
+                card_exiting,
                 window,
                 cx,
             )
@@ -179,7 +214,15 @@ pub(super) fn card(
             .id("transcript-search-bar")
             .test_support()
             .absolute()
-            .top(px(space::S3))
+            .opacity(sample.progress)
+            .top(
+                px(space::S3)
+                    - motion::slide_offset(
+                        sample.progress,
+                        cx.theme().motion_tokens().distance_medium,
+                        window,
+                    ),
+            )
             .right(px(space::S3))
             .w(px(if wide { 388. } else { 360. }))
             .max_w_full()
@@ -192,24 +235,27 @@ pub(super) fn card(
             .flex()
             .flex_col()
             .gap(px(space::S2))
-            .occlude()
-            // Input 已为 Tab 注册缩进动作，须在当前卡片上下文优先分派。
-            .when(expanded, |d| d.key_context("TranscriptReplaceFields"))
-            .on_action(
-                cx.listener(|this, _: &crate::TranscriptCycleField, window, cx| {
-                    if let Some(ed) = &this.transcript_editor {
-                        let target = if ed.search_input.read(cx).focus_handle(cx).is_focused(window)
-                        {
-                            &ed.replace_input
-                        } else {
-                            &ed.search_input
-                        };
-                        target.update(cx, |s, cx| s.focus(window, cx));
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    }
-                }),
-            )
+            .when(!card_exiting, |el| {
+                el.occlude()
+                    // Input 已为 Tab 注册缩进动作，须在当前卡片上下文优先分派。
+                    .when(expanded, |d| d.key_context("TranscriptReplaceFields"))
+                    .on_action(
+                        cx.listener(|this, _: &crate::TranscriptCycleField, window, cx| {
+                            if let Some(ed) = &this.transcript_editor {
+                                let target =
+                                    if ed.search_input.read(cx).focus_handle(cx).is_focused(window)
+                                    {
+                                        &ed.replace_input
+                                    } else {
+                                        &ed.search_input
+                                    };
+                                target.update(cx, |s, cx| s.focus(window, cx));
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            }
+                        }),
+                    )
+            })
             .child(find)
             .when(row.should_render(), |d| {
                 d.child(
@@ -222,6 +268,7 @@ pub(super) fn card(
                             &ed.replace_input,
                             t(L::TR_REPLACE_PLACEHOLDER),
                             false,
+                            replace_exiting,
                             window,
                             cx,
                         ))
@@ -235,10 +282,12 @@ pub(super) fn card(
                                 .border_1()
                                 .border_color(ink.border)
                                 .label(t(L::TR_REPLACE_ONE))
-                                .disabled(empty || locked)
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.replace_transcript_matches(false, w, cx)
-                                })),
+                                .disabled(empty || locked || replace_exiting)
+                                .when(!replace_exiting, |el| {
+                                    el.on_click(cx.listener(|this, _, w, cx| {
+                                        this.replace_transcript_matches(false, w, cx)
+                                    }))
+                                }),
                         )
                         .child(
                             btn::secondary("tr-replace-all")
@@ -251,26 +300,16 @@ pub(super) fn card(
                                 .border_1()
                                 .border_color(ink.border)
                                 .label(t(L::TR_REPLACE_ALL))
-                                .disabled(empty || locked)
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.replace_transcript_matches(true, w, cx)
-                                })),
+                                .disabled(empty || locked || replace_exiting)
+                                .when(!replace_exiting, |el| {
+                                    el.on_click(cx.listener(|this, _, w, cx| {
+                                        this.replace_transcript_matches(true, w, cx)
+                                    }))
+                                }),
                         )
-                        .with_animation(
-                            "tr-replace-in",
-                            motion::enter(motion::DUR_MICRO, cx.reduce_motion()),
-                            move |d, p| d.opacity(p * row.progress),
-                        ),
+                        .opacity(row.progress),
                 )
             })
-            .with_animation(
-                "tr-search-in",
-                motion::spring_pop_animation(cx.reduce_motion()),
-                move |d, p| {
-                    d.opacity((p * sample.progress).clamp(0., 1.))
-                        .top(px(space::S3 + (p - 1.) * 8.))
-                },
-            )
             .into_any_element(),
     )
 }

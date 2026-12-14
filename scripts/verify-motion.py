@@ -44,7 +44,7 @@ BARE_MS_RE = re.compile(r"Duration::from_millis\(")
 BARE_CURVE_RE = re.compile(r"\b(?:ease_in|cubic_bezier)\(")
 
 
-MAX_LEGACY_WITH_ANIMATION = 30
+MAX_LEGACY_WITH_ANIMATION = 19
 LEGACY_RE = re.compile(r"\.\s*with_animation\s*\(")
 WIRED_RE = re.compile(
     r"\b(?:motion|Presence|Sequence|Stagger|MotionReveal)\s*::"

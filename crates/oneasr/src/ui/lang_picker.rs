@@ -3,14 +3,14 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use oneasr_core::AvailableLanguages;
 
 use crate::app::OneAsrApp;
 use crate::design::tokens::{fs, radius, size, space};
-use crate::design::{Ink, ink};
+use crate::design::{Ink, ink, motion};
 use crate::i18n::{self, L, t};
 
 pub(crate) const PRIMARY_LANG_LIMIT: usize = 5;
@@ -159,17 +159,16 @@ fn language_popover_with_mode(
     }));
 
     // 退场：逻辑关后保持挂载淡出（官方 Presence），播完才卸载。
-    let exit_sample =
-        gpui_kit::base::motion::Presence::new(format!("lang-popover-presence-{key}"), open)
-            .transition(
-                gpui_kit::base::motion::Transition::new(crate::design::motion::exit_hold(
-                    cx.reduce_motion(),
-                ))
-                .easing(gpui_kit::base::motion::Easing::EaseIn),
-            )
-            .sample(window, cx);
-    let effective_open = open || exit_sample.should_render();
-    let exit_progress = exit_sample.progress;
+    let sample = motion::presence_sample(
+        format!("lang-popover-presence-{key}"),
+        open,
+        cx.theme().motion_tokens().duration_normal,
+        window,
+        cx,
+    );
+    let effective_open = open || sample.should_render();
+    let progress = sample.progress;
+    let offset = motion::slide_offset(progress, cx.theme().motion_tokens().distance_medium, window);
 
     let key_popover = key.clone();
     Popover::new(ElementId::Name(
@@ -188,6 +187,7 @@ fn language_popover_with_mode(
                 label,
                 *checked,
                 handler.clone(),
+                open,
                 &ink,
             ));
         }
@@ -216,11 +216,13 @@ fn language_popover_with_mode(
             .flex()
             .flex_col()
             .gap(px(space::S1))
-            .on_key_down({
-                let on_escape = on_escape.clone();
-                move |ev: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                    on_escape(ev, window, cx)
-                }
+            .when(open, |el| {
+                el.on_key_down({
+                    let on_escape = on_escape.clone();
+                    move |ev: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                        on_escape(ev, window, cx)
+                    }
+                })
             })
             .child(list_container);
 
@@ -254,8 +256,10 @@ fn language_popover_with_mode(
                             } else {
                                 ink.muted
                             })
-                            .hover(|style| style.bg(ink.hover))
-                            .on_click(move |ev, window, cx| toggle(ev, window, cx))
+                            .when(open, |el| {
+                                el.hover(|style| style.bg(ink.hover))
+                                    .on_click(move |ev, window, cx| toggle(ev, window, cx))
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -298,26 +302,16 @@ fn language_popover_with_mode(
                             .items_center()
                             .text_size(px(fs::META))
                             .text_color(ink.muted)
-                            .hover(|style| style.bg(ink.hover).text_color(ink.fg))
-                            .on_click(move |ev, window, cx| handler(ev, window, cx))
+                            .when(open, |el| {
+                                el.hover(|style| style.bg(ink.hover).text_color(ink.fg))
+                                    .on_click(move |ev, window, cx| handler(ev, window, cx))
+                            })
                             .child(footer.label),
                     ),
             );
         }
 
-        // 入场弹簧（挂链尾：with_animation 会包掉后续样式方法）。
-        // 向下展开的下拉从触发器上方 10px 处滑入到位，方向与向上
-        // 展开的状态栏引擎浮层相反；官方外观动画在受控 open 下
-        // 看不见（挂载即终点帧），靠这层补。
-        panel.with_animation(
-            ElementId::Name(format!("lang-panel-in-{key}").into()),
-            crate::design::motion::spring_pop_animation(cx.reduce_motion()),
-            move |this, p| {
-                this.opacity((p * exit_progress).clamp(0.0, 1.0))
-                    .relative()
-                    .top(px(-(1.0 - p) * 10.0))
-            },
-        )
+        panel.opacity(progress).relative().top(-offset)
     })
 }
 
@@ -327,6 +321,7 @@ fn lang_option_row(
     label: &str,
     checked: bool,
     on_click: LangClickHandler,
+    interactive: bool,
     ink: &Ink,
 ) -> impl IntoElement {
     div()
@@ -347,8 +342,10 @@ fn lang_option_row(
         .text_size(px(fs::BODY))
         .font_weight(FontWeight(if checked { 600.0 } else { 400.0 }))
         .text_color(if checked { ink.accent_fg } else { ink.fg })
-        .hover(|style| style.bg(if checked { ink.accent_soft } else { ink.hover }))
-        .on_click(move |ev, window, cx| on_click(ev, window, cx))
+        .when(interactive, |el| {
+            el.hover(|style| style.bg(if checked { ink.accent_soft } else { ink.hover }))
+                .on_click(move |ev, window, cx| on_click(ev, window, cx))
+        })
         .child(
             div()
                 .min_w_0()

@@ -6,7 +6,7 @@ use gpui_kit::base::motion::spring;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::{Icon, Sizable, Size as CompSize, TitleBar};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable, Size as CompSize, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use oneasr_core::ModelId;
@@ -612,12 +612,13 @@ pub fn status_bar(
 
     if let Some((current, total)) = app.batch_progress() {
         // 批量运行时提示位让给进度：Presence 按逻辑关采样，退场在批量期间播完。
-        let _ = gpui_kit::base::motion::Presence::new("status-presence", false)
-            .transition(
-                gpui_kit::base::motion::Transition::new(motion::exit_hold(cx.reduce_motion()))
-                    .easing(gpui_kit::base::motion::Easing::EaseIn),
-            )
-            .sample(window, cx);
+        motion::presence_sample(
+            "status-presence",
+            false,
+            cx.theme().motion_tokens().duration_fast,
+            window,
+            cx,
+        );
         let running = crate::i18n::status_running(current, total);
         let fraction = app.progress_fraction().map(|part| {
             let completed = current.saturating_sub(1);
@@ -676,10 +677,6 @@ pub fn status_bar(
     // 「被未保存挡住」的通知与底栏的未保存提示说的是同一件事，所以它们共用同一个
     // 位置、同一个外观、同一个跳转入口——不再并排出现两遍。
     // 别的通知（下载进度、模型缺失……）说的是另一件事，照旧与未保存提示并存。
-    let unsaved_notice = app
-        .notice
-        .as_ref()
-        .filter(|notice| notice.action == Some(NoticeAction::GoUnsaved));
     let message = if let Some(state) = undo {
         Some(StatusMessage {
             tone: ink.warn,
@@ -715,12 +712,14 @@ pub fn status_bar(
     };
 
     // 官方 Presence：逻辑开合决定采样目标，退场期间保持挂载播完。
-    let sample = gpui_kit::base::motion::Presence::new("status-presence", message.is_some())
-        .transition(
-            gpui_kit::base::motion::Transition::new(motion::exit_hold(cx.reduce_motion()))
-                .easing(gpui_kit::base::motion::Easing::EaseIn),
-        )
-        .sample(window, cx);
+    let tokens = cx.theme().motion_tokens();
+    let enter_dur = if undo.is_some() {
+        tokens.duration_normal
+    } else {
+        tokens.duration_fast
+    };
+    let sample =
+        motion::presence_sample("status-presence", message.is_some(), enter_dur, window, cx);
     let last = last_message.read(cx).last.clone();
     if let Some(current) = &message {
         *last.borrow_mut() = Some(current.clone());
@@ -731,7 +730,16 @@ pub fn status_bar(
         (None, false) => None,
     };
     let exiting = message.is_none() && sample.should_render();
-    let opacity = sample.progress;
+    // 同一通道更新文案时保留序列；换消息时只取两条曲线的较小值。
+    let opacity = if let Some(current) = &message {
+        let seq =
+            gpui_kit::base::motion::Sequence::new(("status-msg-in", current.anim.clone()), 0.0_f32)
+                .with_step(1.0, motion::enter_transition(enter_dur, cx))
+                .sample(window, cx);
+        sample.progress.min(*seq.value())
+    } else {
+        sample.progress
+    };
 
     let text = match &shown {
         Some(message) => message.text.clone(),
@@ -741,51 +749,24 @@ pub fn status_bar(
 
     // 未保存提示：被未保存挡住的那条通知自己就长成这颗胶囊，此时不再另摆一条。
     let unsaved_slot: Option<AnyElement> = dirty
-        .filter(|_| unsaved_notice.is_none())
-        .map(|hint| unsaved_pill(hint, lang, &ink, cx));
+        .filter(|_| !shown.as_ref().is_some_and(|m| m.go_unsaved))
+        .map(|hint| unsaved_pill(hint, lang, &ink, false, cx));
 
     let message_slot: AnyElement = match &shown {
-        Some(message) if message.go_unsaved => {
-            // 未保存提示：它自己就是入口——点「去处理」跳到该保存的地方。
-            let row = div()
-                .id("status-message")
+        Some(message) => {
+            let row = if message.go_unsaved {
+                div().child(unsaved_pill(message.text.clone(), lang, &ink, exiting, cx))
+            } else {
+                status_message_row(message, exiting, lang, &ink, cx)
+            };
+            row.id("status-message")
                 .test_support()
                 .min_w_0()
                 .role(Role::Status)
                 .aria_label(message.text.clone())
                 .accessibility_id("status-bar")
-                .child(unsaved_pill(message.text.clone(), lang, &ink, cx));
-            if exiting {
-                row.opacity(opacity).into_any_element()
-            } else {
-                let (anim_id, duration) = status_anim_spec(message);
-                row.with_animation(
-                    ElementId::Name(anim_id.into()),
-                    crate::design::motion::enter(duration, cx.reduce_motion()),
-                    |this, p| this.opacity(p),
-                )
+                .opacity(opacity)
                 .into_any_element()
-            }
-        }
-        Some(message) => {
-            let row = status_message_row(message, exiting, lang, &ink, cx)
-                .id("status-message")
-                .test_support()
-                .min_w_0()
-                .role(Role::Status)
-                .aria_label(message.text.clone())
-                .accessibility_id("status-bar");
-            if exiting {
-                row.opacity(opacity).into_any_element()
-            } else {
-                let (anim_id, duration) = status_anim_spec(message);
-                row.with_animation(
-                    ElementId::Name(anim_id.into()),
-                    crate::design::motion::enter(duration, cx.reduce_motion()),
-                    |this, p| this.opacity(p),
-                )
-                .into_any_element()
-            }
         }
         None => div()
             .id("status-message")
@@ -841,6 +822,7 @@ fn unsaved_pill(
     hint: String,
     lang: oneasr_core::i18n::UiLang,
     ink: &Ink,
+    exiting: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let label = L::DIRTY_GO_SAVE.get(lang);
@@ -871,17 +853,17 @@ fn unsaved_pill(
                 .text_color(ink.warn)
                 .child(hint),
         )
-        .child(
-            btn::ghost("status-unsaved-go")
-                .xsmall()
-                .label(label)
-                .accessibility_label(label)
-                .on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| {
+        .when(!exiting, |el| {
+            el.child(
+                btn::ghost("status-unsaved-go")
+                    .xsmall()
+                    .label(label)
+                    .accessibility_label(label)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.go_dirty_target(window, cx)
-                    }),
-                ),
-        )
+                    })),
+            )
+        })
         .into_any_element()
 }
 
@@ -950,13 +932,6 @@ fn status_message_row(
             .child(message.text.clone()),
     );
     row
-}
-
-fn status_anim_spec(message: &StatusMessage) -> (String, std::time::Duration) {
-    if message.undo {
-        return ("status-undo".to_owned(), crate::design::motion::DUR_POPOVER);
-    }
-    (message.anim.clone(), crate::design::motion::DUR_MICRO)
 }
 
 /// 通知的动画身份：同一条渠道的连续通知共用一个身份，滚动更新不重播动画。
@@ -1260,6 +1235,7 @@ fn engine_timing_strip(
     options: &[EngineTimingOption],
     labels: &[&'static str],
     handlers: &[EngineMenuHandler],
+    interactive: bool,
     ink: &Ink,
 ) -> impl IntoElement {
     let ink = *ink;
@@ -1286,7 +1262,7 @@ fn engine_timing_strip(
                 .justify_center()
                 .gap(px(6.0))
                 .rounded(px(radius::CONTROL - 2.0))
-                .cursor_pointer()
+                .when(interactive, |el| el.cursor_pointer())
                 .when(option.selected, |this| {
                     this.bg(ink.surface)
                         .border_1()
@@ -1295,11 +1271,13 @@ fn engine_timing_strip(
                 })
                 .when(!option.selected, |this| {
                     this.text_color(ink.muted)
-                        .hover(|style| style.bg(ink.hover))
+                        .when(interactive, |el| el.hover(|style| style.bg(ink.hover)))
                 })
                 .text_size(px(fs::META))
                 .font_weight(FontWeight(if option.selected { 600.0 } else { 400.0 }))
-                .on_click(move |e, w, cx| (*handler)(e, w, cx))
+                .when(interactive, |el| {
+                    el.on_click(move |e, w, cx| (*handler)(e, w, cx))
+                })
                 .child(div().size(px(6.0)).rounded_full().bg(dot_fg))
                 .child(
                     div()
@@ -1312,7 +1290,11 @@ fn engine_timing_strip(
         }))
 }
 
-fn engine_open_models_row(handler: &EngineMenuHandler, ink: &Ink) -> impl IntoElement {
+fn engine_open_models_row(
+    handler: &EngineMenuHandler,
+    interactive: bool,
+    ink: &Ink,
+) -> impl IntoElement {
     let handler = handler.clone();
     div()
         .id(ElementId::Name(
@@ -1328,9 +1310,11 @@ fn engine_open_models_row(handler: &EngineMenuHandler, ink: &Ink) -> impl IntoEl
         .gap(px(6.0))
         .text_size(px(fs::META))
         .text_color(ink.muted)
-        .cursor_pointer()
-        .hover(|style| style.bg(ink.accent_soft).text_color(ink.fg))
-        .on_click(move |e, w, cx| (*handler)(e, w, cx))
+        .when(interactive, |el| {
+            el.cursor_pointer()
+                .hover(|style| style.bg(ink.accent_soft).text_color(ink.fg))
+                .on_click(move |e, w, cx| (*handler)(e, w, cx))
+        })
         .child(t(L::ENGINE_OPEN_MODELS))
         .child(
             Icon::new(IconName::ArrowUpRight)
@@ -1489,15 +1473,16 @@ fn engine_chip(
     let total_count = rows.len();
 
     // 退场：逻辑关后保持挂载淡出（官方 Presence），播完才卸载。
-    let exit_sample =
-        gpui_kit::base::motion::Presence::new(format!("engine-popover-presence-{ROLE}"), is_open)
-            .transition(
-                gpui_kit::base::motion::Transition::new(motion::exit_hold(cx.reduce_motion()))
-                    .easing(gpui_kit::base::motion::Easing::EaseIn),
-            )
-            .sample(window, cx);
-    let effective_open = is_open || exit_sample.should_render();
-    let exit_progress = exit_sample.progress;
+    let sample = motion::presence_sample(
+        format!("engine-popover-presence-{ROLE}"),
+        is_open,
+        cx.theme().motion_tokens().duration_normal,
+        window,
+        cx,
+    );
+    let effective_open = is_open || sample.should_render();
+    let progress = sample.progress;
+    let offset = motion::slide_offset(progress, cx.theme().motion_tokens().distance_medium, window);
 
     Popover::new(ElementId::Name(format!("engine-popover-{ROLE}").into()))
         // 状态栏贴在窗口底边：浮层必须向上展开。TopLeft 会向下弹出
@@ -1509,7 +1494,7 @@ fn engine_chip(
             cx.listener(move |this, open: &bool, _, cx| this.set_engine_menu(ROLE, *open, cx)),
         )
         .trigger(trigger)
-        .content(move |_, _, cx| {
+        .content(move |_, _, _| {
             div()
                 .id(ElementId::Name(
                     format!("engine-popover-panel-{ROLE}").into(),
@@ -1542,6 +1527,7 @@ fn engine_chip(
                         &panel_variant_handlers[ix],
                         panel_variant_ready[ix],
                         lang,
+                        is_open,
                         &panel_ink,
                     )
                 }))
@@ -1557,6 +1543,7 @@ fn engine_chip(
                     &panel_timing,
                     &panel_timing_labels,
                     &panel_timing_handlers,
+                    is_open,
                     &panel_ink,
                 ))
                 .child(
@@ -1566,19 +1553,14 @@ fn engine_chip(
                         .my(px(4.0))
                         .bg(panel_ink.border),
                 )
-                .child(engine_open_models_row(&open_models_row, &panel_ink))
-                // 入场弹簧（挂链尾：with_animation 会包掉后续样式方法）。
-                // 向上展开的浮层从触发器下方 10px 处滑入到位；官方外观
-                // 动画在受控 open 下看不见（挂载即终点帧），靠这层补。
-                .with_animation(
-                    ElementId::Name(format!("engine-popover-in-{ROLE}").into()),
-                    motion::spring_pop_animation(cx.reduce_motion()),
-                    move |this, p| {
-                        this.opacity((p * exit_progress).clamp(0.0, 1.0))
-                            .relative()
-                            .top(px((1.0 - p) * 10.0))
-                    },
-                )
+                .child(engine_open_models_row(
+                    &open_models_row,
+                    is_open,
+                    &panel_ink,
+                ))
+                .opacity(progress)
+                .relative()
+                .top(offset)
         })
 }
 
@@ -1591,6 +1573,7 @@ fn engine_asr_row(
     variant_handlers: &[EngineMenuHandler],
     variant_ready: [bool; 2],
     lang: oneasr_core::i18n::UiLang,
+    interactive: bool,
     ink: &Ink,
 ) -> impl IntoElement {
     let handler = select_handler.clone();
@@ -1614,7 +1597,9 @@ fn engine_asr_row(
         .py(px(5.0))
         .rounded(px(radius::CONTROL))
         .when(row.checked, |this| this.bg(ink.accent_soft))
-        .hover(|style| style.bg(ink.accent_soft))
+        .when(interactive, |el| {
+            el.hover(|style| style.bg(ink.accent_soft))
+        })
         .child(
             div()
                 .id(ElementId::Name(
@@ -1626,8 +1611,10 @@ fn engine_asr_row(
                 .flex()
                 .items_center()
                 .gap(px(space::S2))
-                .cursor_pointer()
-                .on_click(move |e, w, cx| (*handler)(e, w, cx))
+                .when(interactive, |el| {
+                    el.cursor_pointer()
+                        .on_click(move |e, w, cx| (*handler)(e, w, cx))
+                })
                 .child(
                     div()
                         .w(px(16.0))
@@ -1707,7 +1694,7 @@ fn engine_asr_row(
                             } else {
                                 gpui_kit::transparent_black()
                             })
-                            .cursor_pointer()
+                            .when(interactive, |el| el.cursor_pointer())
                             .when(selected, |this| {
                                 this.bg(ink.surface)
                                     .text_color(ink.fg)
@@ -1715,10 +1702,12 @@ fn engine_asr_row(
                             })
                             .when(!selected, |this| {
                                 this.text_color(ink.muted)
-                                    .hover(|style| style.bg(ink.hover))
+                                    .when(interactive, |el| el.hover(|style| style.bg(ink.hover)))
                             })
                             .text_size(px(fs::META))
-                            .on_click(move |e, w, cx| (*seg_handler)(e, w, cx))
+                            .when(interactive, |el| {
+                                el.on_click(move |e, w, cx| (*seg_handler)(e, w, cx))
+                            })
                             .child(
                                 div()
                                     .size(px(5.0))

@@ -385,6 +385,41 @@ fn transcript_continuous_editor_enter_split_updates_staged_and_dirty(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn exiting_over_budget_warning_is_inert(cx: &mut TestAppContext) {
+    let (app, h, _) = fixture(
+        cx,
+        "warning-exit",
+        &format!("短\n{}", "春夏秋冬".repeat(5)),
+        "zh",
+        1360.,
+        760.,
+    );
+    cx.update_window(h, |_, w, cx| {
+        cx.set_reduce_motion(true);
+        w.render_frame(cx);
+        w.click("tr-len-short", cx);
+        w.render_frame(cx);
+        let id = "transcript-over-budget";
+        assert_eq!(w.find(id).role(), Some(gpui_kit::Role::Button));
+        cx.set_reduce_motion(false);
+        w.click("tr-len-loose", cx);
+        w.render_frame(cx);
+        assert_ne!(w.find(id).role(), Some(gpui_kit::Role::Button));
+        let state = app
+            .read(cx)
+            .transcript_editor
+            .as_ref()
+            .unwrap()
+            .state
+            .clone();
+        let before = state.read(cx).cursor_position();
+        w.click(id, cx);
+        w.key_down("enter", false, cx);
+        assert_eq!(state.read(cx).cursor_position(), before);
+    })
+    .unwrap();
+}
+#[gpui_kit::test]
 fn transcript_over_budget_pill_jumps_cursor_to_next_long_line(cx: &mut TestAppContext) {
     let long = "长".repeat(50);
     let (app, handle, _) = fixture(
@@ -1292,6 +1327,30 @@ fn transcript_search_exit_keeps_count_and_clears_decorations(cx: &mut TestAppCon
         element_label(cx, h, "tr-search-count").as_deref(),
         Some("2 / 2")
     );
+    cx.update_window(h, |_, w, cx| {
+        let expanded = app
+            .read(cx)
+            .transcript_editor
+            .as_ref()
+            .unwrap()
+            .search_replace;
+        for id in [
+            "tr-search-close",
+            "tr-search-next",
+            "tr-search-replace-toggle",
+            "tr-search-prev",
+            "tr-search-case",
+        ] {
+            assert_eq!(w.find(id).disabled(), Some(true), "{id}");
+            w.click(id, cx);
+            w.render_frame(cx);
+            let ed = app.read(cx).transcript_editor.as_ref().unwrap();
+            assert!(!ed.search_open && ed.search_replace == expanded);
+            assert!(ed.search_decorations.get_ranges(cx).is_empty());
+            assert_eq!(w.find("tr-search-count").label(), Some("2 / 2"));
+        }
+    })
+    .unwrap();
     cx.executor().advance_clock(crate::design::motion::DUR_EXIT);
     assert_eq!(element_label(cx, h, "tr-search-count"), None);
 }

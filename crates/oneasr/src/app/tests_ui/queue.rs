@@ -108,6 +108,14 @@ fn external_drag_overlay_mounts_only_while_dragging_then_exits(cx: &mut TestAppC
     // 先让进场播完再离场：官方 Presence 按剩余距离算退场，逻辑关
     // 在进场未可见时判 absent 是合理的（status bar 同款约束）。
     executor.advance_clock(crate::design::motion::DUR_EXIT * 2);
+    let icon_y = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.find("drop-overlay-icon").bounds().origin.y
+        })
+        .unwrap()
+    };
+    let resting = icon_y(cx);
     cx.update_window(handle, |_, window, cx| {
         window.dispatch_event(FileDropEvent::Exited.to_platform_input(), cx);
     })
@@ -117,11 +125,36 @@ fn external_drag_overlay_mounts_only_while_dragging_then_exits(cx: &mut TestAppC
         "逻辑关后的第一帧遮罩必须还在退场中"
     );
 
+    let exit = crate::design::motion::DUR_EXIT;
+    executor.advance_clock(exit / 2);
+    assert!(overlay_state(cx, "drop-overlay"));
+    let midway = icon_y(cx);
+    assert!(midway < resting, "退场时应向上滑动");
+    start_external_file_drag(cx, handle, point(px(300.), px(240.)));
+    assert!(overlay_state(cx, "drop-overlay"));
+    assert_eq!(icon_y(cx), midway, "反向首帧应连续");
+    executor.advance_clock(exit * 2);
+    assert!(overlay_state(cx, "drop-overlay"));
+    assert_eq!(icon_y(cx), resting);
+    cx.update_window(handle, |_, w, cx| {
+        w.dispatch_event(FileDropEvent::Exited.to_platform_input(), cx);
+    })
+    .unwrap();
+    assert!(overlay_state(cx, "drop-overlay"));
     executor.advance_clock(crate::design::motion::DUR_EXIT * 2);
     assert!(
         !overlay_state(cx, "drop-overlay"),
         "退场播完后遮罩必须卸载，不留常驻透明层"
     );
+    cx.update(|cx| cx.set_reduce_motion(true));
+    start_external_file_drag(cx, handle, point(px(300.), px(240.)));
+    assert!(overlay_state(cx, "drop-overlay"));
+    assert_eq!(icon_y(cx), resting);
+    cx.update_window(handle, |_, w, cx| {
+        w.dispatch_event(FileDropEvent::Exited.to_platform_input(), cx);
+    })
+    .unwrap();
+    assert!(!overlay_state(cx, "drop-overlay"));
 }
 
 #[gpui_kit::test]

@@ -7,13 +7,13 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{Disableable, Icon, Sizable};
+use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{HistoryView, OneAsrApp};
 use crate::design::tokens::{fs, layout, radius, size, space};
-use crate::design::{Ink, ink};
+use crate::design::{Ink, ink, motion};
 use crate::history::HistoryEntry;
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
@@ -580,16 +580,44 @@ fn chip(text: String, ink: &Ink) -> Div {
 /// 历史导出浮层：在展开点处长出来。外层容器（见 ui::render）钉在
 /// 展开点上，这里只管内容与开合；触发器是 1px 隐形按钮，Popover 按它定位。
 pub(crate) fn export_popover(
-    open: bool,
-    current_formats: Option<std::collections::BTreeSet<String>>,
-    available: std::collections::BTreeSet<String>,
-    selected: usize,
+    app: &OneAsrApp,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
-) -> Popover {
+) -> Option<(Point<Pixels>, Popover)> {
+    let view = app.history_view().read(cx);
+    let current = view.state().export().map(|e| {
+        (
+            view.export_anchor(),
+            e.formats.clone(),
+            e.available.clone(),
+            e.ids.len(),
+        )
+    });
+    let open = current.is_some();
+    let sample = motion::presence_sample(
+        "history-export-presence",
+        open,
+        cx.theme().motion_tokens().duration_normal,
+        window,
+        cx,
+    );
+    let effective_open = open || sample.should_render();
+    let progress = sample.progress;
+    let offset = motion::slide_offset(progress, cx.theme().motion_tokens().distance_medium, window);
+    if !effective_open {
+        return None;
+    }
+    // 关闭后业务状态已清空，退场继续显示最后一次选择与锚点。
+    let cache = window.use_keyed_state("history-export-snapshot", cx, |_, _| {
+        std::cell::RefCell::new(None)
+    });
+    if current.is_some() {
+        cache.read(cx).replace(current);
+    }
+    let (anchor, formats, available, selected) = cache.read(cx).borrow().clone()?;
     type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
     type BoolHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
     type OpenHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
-    let formats = current_formats.unwrap_or_else(|| available.clone());
     let items: Vec<(String, bool, BoolHandler)> = ["srt", "vtt", "txt", "ass", "json"]
         .into_iter()
         .filter(|f| available.contains(*f))
@@ -618,96 +646,106 @@ pub(crate) fn export_popover(
             this.dismiss_history_export(cx);
         }
     }));
-    Popover::new("history-export-popover")
-        .open(open)
-        .on_open_change(move |open, window, cx| on_open(open, window, cx))
-        .trigger(
-            Button::new("history-export-anchor")
-                .w(px(1.))
-                .h(px(1.))
-                .p(px(0.))
-                .opacity(0.),
-        )
-        .content(move |_, _, cx| {
-            let ink = ink(cx);
-            // 格式两列排：一列清单又高又窄，浮层显得空。
-            let mut grid = div().grid().grid_cols(2).gap(px(space::S1));
-            for (format, checked, handler) in &items {
-                let name = format.to_ascii_uppercase();
-                let handler = handler.clone();
-                grid = grid.child(
-                    Checkbox::new(ElementId::Name(format!("history-fmt-{format}").into()))
-                        .checked(*checked)
-                        .label(name)
-                        .on_change(move |on, window, cx| handler(on, window, cx)),
-                );
-            }
-            div()
-                .id("history-export-panel")
-                .test_support()
-                // 不再自带内边距：Popover 表面已有 p_3，双层内边距是又宽又空的来源。
-                .w(px(184.0))
-                .flex()
-                .flex_col()
-                .gap(px(space::S2))
-                .on_key_down({
-                    let escape = escape.clone();
-                    move |ev: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                        escape(ev, window, cx)
-                    }
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(space::S2))
-                        .child(
-                            div()
-                                .text_size(px(fs::BODY))
-                                .font_weight(FontWeight(600.0))
-                                .text_color(ink.fg)
-                                .child(t(L::HISTORY_EXPORT_TITLE)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(fs::META))
-                                .text_color(ink.faint)
-                                .child(i18n::history_selected(selected)),
-                        ),
-                )
-                .child(grid)
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(space::S2))
-                        .child(
-                            btn::ghost("history-export-cancel")
-                                .small()
-                                .label(t(L::HISTORY_EXPORT_CANCEL))
-                                .on_click({
-                                    let cancel = cancel.clone();
-                                    move |e, w, cx| cancel(e, w, cx)
-                                }),
-                        )
-                        .child(
-                            btn::primary("history-export-confirm")
-                                .small()
-                                .label(t(L::HISTORY_EXPORT))
-                                .disabled(formats.is_empty())
-                                .on_click({
-                                    let confirm = confirm.clone();
-                                    move |e, w, cx| confirm(e, w, cx)
-                                }),
-                        ),
-                )
-                // 受控 open 下官方外观动画看不见，补弹簧滑入（向下展开：自上方 10px 处滑入）。
-                .with_animation(
-                    ElementId::Name("history-export-pop-in".into()),
-                    crate::design::motion::spring_pop_animation(cx.reduce_motion()),
-                    |this, p| this.opacity(p.clamp(0.0, 1.0)).top(px(-(1.0 - p) * 10.0)),
-                )
-        })
+    Some((
+        anchor,
+        Popover::new("history-export-popover")
+            .open(effective_open)
+            .on_open_change(move |open, window, cx| on_open(open, window, cx))
+            .trigger(
+                Button::new("history-export-anchor")
+                    .w(px(1.))
+                    .h(px(1.))
+                    .p(px(0.))
+                    .opacity(0.),
+            )
+            .content(move |_, _, cx| {
+                let ink = ink(cx);
+                // 格式两列排：一列清单又高又窄，浮层显得空。
+                let mut grid = div().grid().grid_cols(2).gap(px(space::S1));
+                for (format, checked, handler) in &items {
+                    let name = format.to_ascii_uppercase();
+                    let handler = handler.clone();
+                    grid = grid.child(
+                        Checkbox::new(ElementId::Name(format!("history-fmt-{format}").into()))
+                            .checked(*checked)
+                            .label(name)
+                            .disabled(!open)
+                            .when(open, |el| {
+                                el.on_change(move |on, window, cx| handler(on, window, cx))
+                            }),
+                    );
+                }
+                div()
+                    .id("history-export-panel")
+                    .test_support()
+                    // 不再自带内边距：Popover 表面已有 p_3，双层内边距是又宽又空的来源。
+                    .w(px(184.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::S2))
+                    .when(open, |el| {
+                        el.on_key_down({
+                            let escape = escape.clone();
+                            move |ev: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                                escape(ev, window, cx)
+                            }
+                        })
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(space::S2))
+                            .child(
+                                div()
+                                    .text_size(px(fs::BODY))
+                                    .font_weight(FontWeight(600.0))
+                                    .text_color(ink.fg)
+                                    .child(t(L::HISTORY_EXPORT_TITLE)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(fs::META))
+                                    .text_color(ink.faint)
+                                    .child(i18n::history_selected(selected)),
+                            ),
+                    )
+                    .child(grid)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(space::S2))
+                            .child(
+                                btn::ghost("history-export-cancel")
+                                    .small()
+                                    .label(t(L::HISTORY_EXPORT_CANCEL))
+                                    .disabled(!open)
+                                    .when(open, |el| {
+                                        el.on_click({
+                                            let cancel = cancel.clone();
+                                            move |e, w, cx| cancel(e, w, cx)
+                                        })
+                                    }),
+                            )
+                            .child(
+                                btn::primary("history-export-confirm")
+                                    .small()
+                                    .label(t(L::HISTORY_EXPORT))
+                                    .disabled(!open || formats.is_empty())
+                                    .when(open, |el| {
+                                        el.on_click({
+                                            let confirm = confirm.clone();
+                                            move |e, w, cx| confirm(e, w, cx)
+                                        })
+                                    }),
+                            ),
+                    )
+                    .opacity(progress)
+                    .relative()
+                    .top(-offset)
+            }),
+    ))
 }
 
 /// 空态不套大卡片：图标、标题、一行必要提示与主操作在页面底上居中即可。

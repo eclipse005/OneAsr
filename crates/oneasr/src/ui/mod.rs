@@ -1,7 +1,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Scrollbar;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -313,21 +313,9 @@ impl Render for OneAsrApp {
 
         // 历史导出浮层：挂在根上按点击位置展开（根的原点即窗口原点，
         // 与评分浮层同一挂法），不再固定在工具栏按钮上。
-        let export_popover = if matches!(self.screen, Screen::History) {
-            let hv = self.history_view().read(cx);
-            let anchor = hv.export_anchor();
-            hv.state()
-                .export()
-                .map(|e| (anchor, e.formats.clone(), e.available.clone(), e.ids.len()))
-        } else {
-            None
-        }
-        .map(|(anchor, formats, available, count)| {
-            (
-                anchor,
-                crate::ui::history::export_popover(true, Some(formats), available, count, cx),
-            )
-        });
+        let export_popover = matches!(self.screen, Screen::History)
+            .then(|| history::export_popover(self, window, cx))
+            .flatten();
 
         div()
             .id("oneasr-root")
@@ -438,12 +426,13 @@ fn drop_overlay(
 ) -> AnyElement {
     // 官方 Presence：逻辑关后保留挂载播完 100ms 退场才卸载——常驻
     // opacity-0 层没有退场可播，也会让「空闲无遮罩」不成立。
-    let sample = gpui_kit::base::motion::Presence::new("drop-overlay-presence", external_drag_over)
-        .transition(
-            gpui_kit::base::motion::Transition::new(design_motion::exit_hold(cx.reduce_motion()))
-                .easing(gpui_kit::base::motion::Easing::EaseIn),
-        )
-        .sample(window, cx);
+    let sample = design_motion::presence_sample(
+        "drop-overlay-presence",
+        external_drag_over,
+        cx.theme().motion_tokens().duration_normal,
+        window,
+        cx,
+    );
     if !sample.should_render() {
         return div().into_any_element();
     }
@@ -495,17 +484,13 @@ fn drop_overlay(
                         .aria_label(label)
                         .child(label),
                 )
-                // 入场弹簧：上移 8px + 淡入，退场乘 Presence 进度淡出
-                //（lang_picker 同款组合：两口时钟各管一段，不混算）。
-                .with_animation(
-                    ElementId::Name("drop-overlay-in".into()),
-                    design_motion::spring_pop_animation(cx.reduce_motion()),
-                    move |this, p| {
-                        this.opacity((p * presence).clamp(0.0, 1.0))
-                            .relative()
-                            .top(px(-(1.0 - p) * 8.0))
-                    },
-                ),
+                .opacity(presence)
+                .relative()
+                .top(-design_motion::slide_offset(
+                    presence,
+                    cx.theme().motion_tokens().distance_medium,
+                    window,
+                )),
         )
         .into_any_element()
 }

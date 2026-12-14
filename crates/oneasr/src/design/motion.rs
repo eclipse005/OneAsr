@@ -1,7 +1,8 @@
 use std::time::Duration;
 
-use gpui_kit::App;
+use gpui_kit::base::motion::{Presence, PresenceSample, Transition, TransitionId};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::{App, Pixels, Rems, Window};
 
 pub const DUR_MICRO: Duration = Duration::from_millis(120);
 
@@ -62,19 +63,53 @@ pub fn spring_bounded_px(cx: &App) -> gpui_kit::base::motion::Spring {
     cx.theme().motion_tokens().spring_move.with_damping(1.0)
 }
 
-/// 浮层入场动画（状态栏引擎菜单、语言下拉）：内容根自己补一层弹簧
-/// 滑入 + 淡入。官方 Popover 自带的外观动画在受控 open 下基本看不
-/// 见（挂载即终点帧），所以不依赖它；位移方向由调用点用 top 偏移
-/// 的符号决定（向上展开的浮层从下方偏移滑入，向下的反之）。
-pub fn spring_pop_animation(reduce: bool) -> gpui_kit::Animation {
-    if reduce {
-        return enter(DUR_POPOVER, reduce);
-    }
-    gpui_kit::Animation::new(DUR_FLY).with_easing(spring_step_response)
+pub fn enter_transition(duration: Duration, cx: &App) -> Transition {
+    Transition::new(duration).easing(cx.theme().motion_tokens().easing_enter.clone())
 }
 
-/// 与 spring_snappy 同参数的单位阶跃响应（解析式）：x(0)=0，400ms 处
-/// 回到 1，中间带约 9% 过冲——浮层滑入时的轻微回弹就来自这里。
+pub fn exit_transition(cx: &App) -> Transition {
+    Transition::new(DUR_EXIT).easing(cx.theme().motion_tokens().easing_exit.clone())
+}
+
+/// 进退场共用同一份进度，反向时从当前位置继续。
+pub fn presence_sample(
+    id: impl Into<TransitionId>,
+    present: bool,
+    enter_duration: Duration,
+    window: &mut Window,
+    cx: &mut App,
+) -> PresenceSample {
+    let id = id.into();
+    // 锁定版 Presence 在改向帧用传入的缓动重采上一段，再从零开始新段。
+    // 该帧沿用上一段的缓动以免跳位，时长始终取新段；只记方向，不另计时。
+    let key = gpui_kit::ElementId::NamedChild(
+        gpui_kit::ElementId::from(id.clone()).into(),
+        "phase-direction".into(),
+    );
+    let direction = window.use_keyed_state(key, cx, |_, _| std::cell::Cell::new(present));
+    let previous = direction.read(cx).replace(present);
+    let mut transition = if present {
+        enter_transition(enter_duration, cx)
+    } else {
+        exit_transition(cx)
+    };
+    if previous != present {
+        let tokens = cx.theme().motion_tokens();
+        transition = transition.easing(if previous {
+            tokens.easing_enter.clone()
+        } else {
+            tokens.easing_exit.clone()
+        });
+    }
+    Presence::new(id, present)
+        .transition(transition)
+        .sample(window, cx)
+}
+
+pub fn slide_offset(progress: f32, distance: Rems, window: &Window) -> Pixels {
+    distance.to_pixels(window.rem_size()) * (1.0 - progress.clamp(0.0, 1.0))
+}
+
 /// 热词飞行的归一化进度（t 为 0..1 的墙钟进度）：与 `spring_step_response`
 /// 同一条弹簧曲线，但除以它在 t=1 处的值——原始阶跃在 400ms 处只到
 /// 0.9955，ghost 会在离终点 0.45% 的地方被真实词牌接管、跳一小格；
@@ -156,6 +191,7 @@ pub fn pulse(reduce: bool) -> gpui_kit::Animation {
 // 进度补间已迁 gpui-base `transition()`（见 app::displayed_fraction）：
 // 打断从当前采样值续算、反向按剩余距离缩短，不再自维护解析式补间。
 
+#[allow(dead_code)] // 保留到后续动效迁移完成。
 pub fn exit_hold(reduce: bool) -> Duration {
     effective_duration(DUR_EXIT, reduce)
 }
@@ -304,8 +340,6 @@ mod tests {
         );
         assert_eq!(exit_hold(true), Duration::ZERO);
         assert_eq!(exit_hold(false), DUR_EXIT);
-        assert_eq!(spring_pop_animation(true).duration, instant());
-        assert_eq!(spring_pop_animation(false).duration, DUR_FLY);
     }
 
     #[test]

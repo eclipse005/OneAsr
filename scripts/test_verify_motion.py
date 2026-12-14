@@ -113,10 +113,11 @@ def main() -> int:
                 "Stagger::new()", "animate_keyframes()", "MotionReveal::new()"):
         case(f"直接使用 {api} → 绿", None, ui_a=api)
     case("两个文件都用门面 → 绿", None, ui_a=UI_B)
-    calls = "row.with_animation();" * 15
-    case("跨文件累计 30 次 → 绿", None, ui_a=UI_B + calls, ui_b=UI_B + calls)
-    case("跨文件累计 31 次 → 红", ".with_animation 调用 31 次，超过上限 30",
-         ui_a=UI_B + calls, ui_b=UI_B + calls + "row.with_animation\n();")
+    calls = "row.with_animation();" * 9
+    other = calls + "row.with_animation();"
+    case("跨文件累计 19 次 → 绿", None, ui_a=UI_B + calls, ui_b=UI_B + other)
+    case("跨文件累计 20 次 → 红", ".with_animation 调用 20 次，超过上限 19",
+         ui_a=UI_B + calls, ui_b=UI_B + other + "row.with_animation\n();")
     for token in ("REDUCE_MOTION", "motion_pref", "SPI_GETCLIENTAREAANIMATION",
                   "accessibilityDisplayShouldReduceMotion", "org.gnome.desktop.interface", "enable-animations"):
         case(f"设计层重复探测 {token} → 红", f"禁止重复探测动效偏好：{token}", rs=RS + token)

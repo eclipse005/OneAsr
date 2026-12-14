@@ -766,6 +766,38 @@ fn the_dirty_state_is_one_clickable_chip_in_the_status_bar(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn exiting_unsaved_notice_has_no_action(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        cx.set_reduce_motion(false);
+        app.update(cx, |a, _| {
+            a.setup = None;
+            a.screen = crate::ui::Screen::Queue;
+            a.notice = Some(crate::app::Notice::warn_go_unsaved("未保存"));
+        });
+    });
+    let h = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        w.find("status-unsaved-go");
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(crate::design::motion::DUR_EXIT * 2);
+    cx.update_window(h, |_, w, cx| {
+        w.render_frame(cx);
+        app.update(cx, |a, cx| {
+            a.notice = None;
+            cx.notify();
+        });
+        w.render_frame(cx);
+        w.find("status-unsaved");
+        assert!(w.try_find("status-unsaved-go").is_none());
+    })
+    .unwrap();
+}
+#[gpui_kit::test]
 fn status_bar_notice_fades_out_instead_of_vanishing(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
 
@@ -1484,6 +1516,7 @@ fn history_export_popover_opens_at_the_row_button_and_stays_compact(cx: &mut Tes
     use crate::ui::Screen;
     use gpui_kit::test::TestWindowExt as _;
 
+    cx.update(|cx| cx.set_reduce_motion(false));
     let app = fresh_app(cx);
     let history = cx.update(|cx| app.read(cx).history_view().clone());
     let dir = pin_data_root();
@@ -1570,6 +1603,34 @@ fn history_export_popover_opens_at_the_row_button_and_stays_compact(cx: &mut Tes
         let export = view.state().export().expect("导出状态应打开");
         assert_eq!(export.ids, vec![id.to_owned()]);
     });
+    let exit = crate::design::motion::DUR_EXIT;
+    cx.executor().advance_clock(exit * 2);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("history-export-cancel", cx);
+        w.render_frame(cx);
+        assert!(history.read(cx).state().export().is_none());
+    })
+    .unwrap();
+    cx.executor().advance_clock(exit / 2);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        w.find("history-export-panel");
+        for id in [
+            "history-fmt-srt",
+            "history-export-cancel",
+            "history-export-confirm",
+        ] {
+            assert_eq!(w.find(id).disabled(), Some(true), "{id}");
+        }
+    })
+    .unwrap();
+    cx.executor().advance_clock(exit / 2);
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("history-export-panel").is_none());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

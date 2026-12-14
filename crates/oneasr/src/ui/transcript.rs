@@ -15,13 +15,17 @@ use crate::app::transcript::{
     HistoryOp, PRESETS, TranscriptEditorState, TranscriptLengthRule, clamp_limit,
 };
 use crate::design::{ink, motion};
-use gpui_kit::base::motion::{Easing, Presence, PresenceSample, Transition, spring};
+use gpui_kit::base::motion::{PresenceSample, spring};
 mod search;
 
-fn presence(id: &'static str, show: bool, window: &mut Window, cx: &mut App) -> PresenceSample {
-    Presence::new(id, show)
-        .transition(Transition::new(motion::exit_hold(cx.reduce_motion())).easing(Easing::EaseIn))
-        .sample(window, cx)
+fn presence(
+    id: &'static str,
+    show: bool,
+    enter_duration: std::time::Duration,
+    window: &mut Window,
+    cx: &mut App,
+) -> PresenceSample {
+    motion::presence_sample(id, show, enter_duration, window, cx)
 }
 
 fn cached_label(
@@ -1002,7 +1006,13 @@ fn length_controls(
     let active_ix = PRESETS
         .iter()
         .position(|p| app.transcript_rule(chars) == TranscriptLengthRule::Preset(*p));
-    let thumb = presence("tr-len-thumb-presence", active_ix.is_some(), window, cx);
+    let thumb = presence(
+        "tr-len-thumb-presence",
+        active_ix.is_some(),
+        cx.theme().motion_tokens().duration_fast,
+        window,
+        cx,
+    );
     let last = window.use_keyed_state("tr-last-preset", cx, |_, _| std::cell::Cell::new(1));
     if let Some(ix) = active_ix {
         last.read(cx).set(ix);
@@ -1239,7 +1249,13 @@ fn editor_wrap(
                 cx.notify();
             }
         };
-    let readout = presence("transcript-guide-readout-presence", show, window, cx);
+    let readout = presence(
+        "transcript-guide-readout-presence",
+        show,
+        cx.theme().motion_tokens().duration_normal,
+        window,
+        cx,
+    );
     let wrap = drop_target(
         div()
             .on_children_prepainted(move |bounds, window, cx| {
@@ -1292,7 +1308,15 @@ fn editor_wrap(
             .test_support()
             .aria_label(text.clone())
             .absolute()
-            .top(px(space::S2))
+            .opacity(readout.progress)
+            .top(
+                px(space::S2)
+                    - motion::slide_offset(
+                        readout.progress,
+                        cx.theme().motion_tokens().distance_medium,
+                        window,
+                    ),
+            )
             .rounded(px(radius::PILL))
             .bg(ink.accent_soft)
             .text_color(ink.accent_fg)
@@ -1302,20 +1326,10 @@ fn editor_wrap(
             .max_w(px(READOUT_MAX_W))
             .whitespace_nowrap()
             .child(text);
-        d.child(
-            match readout_anchor(x, w) {
-                ReadoutAnchor::After(l) => pill.left(px(l)),
-                ReadoutAnchor::Before(r) => pill.right(px(r)),
-            }
-            .with_animation(
-                "tr-guide-in",
-                motion::spring_pop_animation(cx.reduce_motion()),
-                move |d, p| {
-                    d.opacity((p * readout.progress).clamp(0., 1.))
-                        .top(px(space::S2 + (p - 1.) * 8.))
-                },
-            ),
-        )
+        d.child(match readout_anchor(x, w) {
+            ReadoutAnchor::After(l) => pill.left(px(l)),
+            ReadoutAnchor::Before(r) => pill.right(px(r)),
+        })
     })
     .children(search::card(
         ed,
@@ -1385,8 +1399,20 @@ fn document(
         stats.push_str(&i18n::transcript_rate(rate.per_second, !rate.spaced));
     }
     let meta = format!("{script_file} · {stats}");
-    let dirty = presence("tr-dirty-presence", st.dirty(), window, cx);
-    let warning = presence("tr-over-presence", ed.over_count() > 0, window, cx);
+    let dirty = presence(
+        "tr-dirty-presence",
+        st.dirty(),
+        cx.theme().motion_tokens().duration_fast,
+        window,
+        cx,
+    );
+    let warning = presence(
+        "tr-over-presence",
+        ed.over_count() > 0,
+        cx.theme().motion_tokens().duration_fast,
+        window,
+        cx,
+    );
     let header_script = script_row_label(task, st);
     let header = div()
         .id("transcript-doc-bar")
@@ -1438,11 +1464,7 @@ fn document(
                             d.child(
                                 div()
                                     .child(pill("transcript-dirty-badge", label, &ink))
-                                    .with_animation(
-                                        "tr-dirty-in",
-                                        motion::enter(motion::DUR_MICRO, cx.reduce_motion()),
-                                        move |d, p| d.opacity(p * dirty.progress),
-                                    ),
+                                    .opacity(dirty.progress),
                             )
                         }),
                 )
@@ -1574,44 +1596,42 @@ fn document(
                     .border_1()
                     .border_color(ink.warn.alpha(0.28))
                     .bg(ink.warn_soft)
-                    .hover(|s| {
-                        s.bg(ink.warn.alpha(0.22))
-                            .border_color(ink.warn.alpha(0.45))
-                    })
-                    .focus_visible(|s| s.border_color(ink.warn))
-                    .cursor_pointer()
                     .flex()
                     .items_center()
                     .gap(px(4.))
                     .text_size(px(fs::META))
                     .font_weight(FontWeight(500.))
                     .text_color(ink.warn)
-                    .role(Role::Button)
-                    .tab_index(0)
                     .aria_label(jump_label.clone())
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(jump_tip).build(window, cx)
+                    .when(over > 0, |d| {
+                        d.hover(|s| {
+                            s.bg(ink.warn.alpha(0.22))
+                                .border_color(ink.warn.alpha(0.45))
+                        })
+                        .focus_visible(|s| s.border_color(ink.warn))
+                        .cursor_pointer()
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(jump_tip).build(window, cx)
+                        })
+                        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                            if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
+                                this.jump_next_over_budget_line(window, cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.jump_next_over_budget_line(window, cx)
+                        }))
                     })
-                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                        if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
-                            this.jump_next_over_budget_line(window, cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.jump_next_over_budget_line(window, cx)
-                    }))
                     .child(
                         Icon::new(IconName::TriangleAlert)
                             .xsmall()
                             .text_color(ink.warn),
                     )
                     .child(jump_label)
-                    .with_animation(
-                        "tr-warning-in",
-                        motion::enter(motion::DUR_MICRO, cx.reduce_motion()),
-                        move |d, p| d.opacity(p * warning.progress),
-                    ),
+                    .opacity(warning.progress),
             )
         });
     let wrap = editor_wrap(window, task, st, ed, budget, lang, cx);
