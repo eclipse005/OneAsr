@@ -751,3 +751,47 @@ fn models_asr_uses_two_per_row_grid_on_compact_and_medium(cx: &mut TestAppContex
         .expect("measure models cards");
     }
 }
+
+#[gpui_kit::test]
+fn sliding_frame_stops_requesting_frames_at_pixel_tolerance(cx: &mut TestAppContext) {
+    use gpui_kit::{Context, IntoElement, Render, Window, px, size};
+
+    // 单独挂载选框，避免页面入场等其他动画的帧请求干扰计数。
+    struct Frame(f32);
+    impl Render for Frame {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            crate::ui::motion::frame::sliding_rect_frame(
+                "probe",
+                "probe-frame",
+                (self.0, self.0, 100.0 + self.0, 60.0 + self.0),
+                &crate::design::ink(cx),
+                window,
+                cx,
+            )
+        }
+    }
+
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(300.), px(200.)), |_, _| Frame(0.0));
+    cx.run_until_parked();
+    let pending = |cx: &mut TestAppContext| {
+        handle
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap()
+    };
+    pending(cx);
+    handle
+        .update(cx, |view, window, _| {
+            view.0 = 16.0;
+            window.refresh();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(pending(cx) > 0);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    cx.run_until_parked();
+    pending(cx);
+    cx.run_until_parked();
+    assert_eq!(pending(cx), 0, "选框落位后仍请求帧");
+}

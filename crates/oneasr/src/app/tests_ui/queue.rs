@@ -1056,3 +1056,101 @@ fn page_level_scrollbars_stay_outside_the_content_cards_with_transparent_track(
         .expect("measure settings scrollbar clearance");
     }
 }
+
+#[gpui_kit::test]
+fn progress_components_expose_raw_targets_and_loading(cx: &mut TestAppContext) {
+    use crate::app::task::TaskStatus;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    clear_rows(cx, &app);
+    let media = pin_data_root().join("progress-motion.wav");
+    std::fs::write(&media, b"stub").unwrap();
+    let id = cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.add_paths(vec![media], cx);
+            let id = app.tasks()[0].id.clone();
+            app.select(&id, cx);
+            app.queue.find_task_mut(&id).unwrap().status = TaskStatus::Processing;
+            app.runner.set_test_progress(&id, None);
+            id
+        })
+    });
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+    gpui_kit::VisualTestContext::from_window(handle, cx).simulate_accessibility_activation();
+    cx.run_until_parked();
+    // Progress 的无障碍值是传入的目标，加载态没有数值。切换目标时不推进时钟。
+    for fraction in [None, Some(0.25), Some(0.75)] {
+        cx.update_window(handle, |_, window, cx| {
+            app.update(cx, |app, _| app.runner.set_test_progress(&id, fraction));
+            window.render_frame(cx);
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let bars: Vec<_> = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|node| node["aria"]["role"] == "ProgressIndicator")
+                .collect();
+            assert_eq!(bars.len(), 2, "{bars:?}");
+            for key in [
+                "status-run-progress".to_owned(),
+                format!("queue-detail-progress-{id}"),
+            ] {
+                let bar = bars
+                    .iter()
+                    .find(|bar| {
+                        bar["element_id"]
+                            .as_str()
+                            .is_some_and(|name| name.contains(&key))
+                    })
+                    .unwrap_or_else(|| panic!("缺少进度条 {key}"));
+                assert_eq!(
+                    bar["aria"]["numeric_value"].as_f64(),
+                    fraction.map(|f| f64::from(f) * 100.0),
+                    "{bar}"
+                );
+            }
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn row_progress_tracks_theme_transition(cx: &mut TestAppContext) {
+    use gpui_kit::component::ActiveTheme as _;
+    use gpui_kit::{Context, Empty, Entity, IntoElement, Render, Window, px, size};
+
+    struct Row(Entity<crate::app::OneAsrApp>, Option<f32>);
+    impl Render for Row {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.1 = self
+                .0
+                .update(cx, |app, cx| app.displayed_fraction(window, cx));
+            Empty
+        }
+    }
+
+    let app = fresh_app(cx);
+    let (duration, midpoint) = cx.update(|cx| {
+        app.update(cx, |app, _| app.runner.set_test_progress("row", Some(0.0)));
+        let motion = cx.theme().motion_tokens();
+        (motion.duration_normal, motion.easing_move.sample(0.5))
+    });
+    let handle = cx.open_window(size(px(100.), px(100.)), |_, _| Row(app.clone(), None));
+    cx.run_until_parked();
+    cx.update(|cx| app.update(cx, |app, _| app.runner.set_test_progress("row", Some(1.0))));
+    let sample = |cx: &mut TestAppContext| {
+        handle.update(cx, |_, window, _| window.refresh()).unwrap();
+        cx.run_until_parked();
+        handle.update(cx, |row, _, _| row.1.unwrap()).unwrap()
+    };
+    assert_eq!(sample(cx), 0.0);
+    cx.executor().advance_clock(duration / 2);
+    let mid = sample(cx);
+    assert!((mid - midpoint).abs() < 0.001, "{mid} != {midpoint}");
+    cx.executor().advance_clock(duration / 2);
+    assert_eq!(sample(cx), 1.0);
+}

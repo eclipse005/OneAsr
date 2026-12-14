@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use oneasr_core::HotwordStore;
 use oneasr_core::settings::Settings;
@@ -358,6 +359,12 @@ impl RunnerState {
 
     pub(crate) fn progress(&self) -> Option<String> {
         self.progress.as_ref().map(RunProgress::text)
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_test_progress(&mut self, id: &str, fraction: Option<f32>) {
+        self.running_id = Some(id.to_owned());
+        self.fraction = fraction;
     }
 
     pub(crate) fn fraction(&self) -> Option<f32> {
@@ -927,11 +934,13 @@ impl OneAsrApp {
         // 静止零帧。channel 按任务分键，新任务首帧直接落在目标上。
         let target = self.progress_fraction()?;
         let task_key = self.running_task_id().unwrap_or("none");
+        // 仅自绘行条在这里补间，详情与状态栏由 Progress 内部按同一主题曲线补间。
+        let motion = cx.theme().motion_tokens();
         let value = gpui_kit::base::motion::transition(
             format!("progress-fraction-{task_key}"),
             target,
-            gpui_kit::base::motion::Transition::new(crate::design::motion::DUR_LAYER)
-                .easing(gpui_kit::base::motion::Easing::EaseOut),
+            gpui_kit::base::motion::Transition::new(motion.duration_normal)
+                .easing(motion.easing_move.clone()),
             window,
             cx,
         );

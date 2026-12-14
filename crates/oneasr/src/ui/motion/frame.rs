@@ -83,29 +83,41 @@ pub(crate) fn sliding_card_frame(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let (tx, ty, tw, th) = target.and_then(|ix| rects.borrow().get(ix).copied())?;
+    let rect = target.and_then(|ix| rects.borrow().get(ix).copied())?;
+    let key = format!("{id}-frame");
+    Some(sliding_rect_frame(&key, &key, rect, ink, window, cx))
+}
+
+/// 通道可按网格列数分组，选框元素本身保持稳定标识。
+pub(crate) fn sliding_rect_frame(
+    channel_prefix: &str,
+    element_id: &str,
+    rect: Rect,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let (tx, ty, tw, th) = rect;
     let mut axis = |name: &str, value: f32| {
         spring(
-            format!("{id}-frame-{name}"),
+            format!("{channel_prefix}-{name}"),
             value,
-            motion::spring_snappy(),
+            motion::spring_snappy_px(),
             window,
             cx,
         )
     };
     let (x, y, w, h) = (axis("x", tx), axis("y", ty), axis("w", tw), axis("h", th));
-    Some(
-        div()
-            .id(ElementId::Name(format!("{id}-frame").into()))
-            .test_support()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w(px(w))
-            .h(px(h))
-            .rounded(px(radius::CARD))
-            .border_2()
-            .border_color(ink.accent)
-            .into_any_element(),
-    )
+    div()
+        .id(ElementId::Name(element_id.to_owned().into()))
+        .test_support()
+        .absolute()
+        .left(px(x))
+        .top(px(y))
+        .w(px(w))
+        .h(px(h))
+        .rounded(px(radius::CARD))
+        .border_2()
+        .border_color(ink.accent)
+        .into_any_element()
 }

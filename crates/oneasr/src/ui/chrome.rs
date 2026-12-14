@@ -62,7 +62,7 @@ pub fn titlebar(
             } else {
                 0.0
             },
-            motion::spring_snappy(),
+            motion::spring_control(cx),
             window,
             cx,
         )
@@ -74,7 +74,7 @@ pub fn titlebar(
             } else {
                 0.0
             },
-            motion::spring_snappy(),
+            motion::spring_control(cx),
             window,
             cx,
         );
@@ -194,7 +194,6 @@ pub fn sidebar(
     let expanded_w = size::sidebar_width(&labels);
     // 手动切换的宽度走 spring 短过渡（进度常量采样，静止时官方实现不请求帧）；
     // 窗宽自动收起/语言切换保持即时换宽，免得拖窗口时整栏追尾。
-    // 过冲夹在 [0,1] 内，宽度不会冲出展开宽或收起宽之外。
     let manual = spring(
         "sidebar-width",
         if app.sidebar_collapsed.unwrap_or(false) {
@@ -202,7 +201,7 @@ pub fn sidebar(
         } else {
             0.0_f32
         },
-        motion::spring_snappy(),
+        motion::spring_control(cx),
         window,
         cx,
     )
@@ -260,7 +259,6 @@ fn sidebar_toggle(
         IconName::PanelLeftClose
     };
     let tooltip_label = label;
-    // 按压回弹：松开时 spring 冲过 0 的部分让 scale 略大于 1（回弹感），两端夹住防跑偏。
     let scale = (1.0 - 0.1 * press_t).clamp(0.88, 1.02);
     use gpui_kit::base::InteractiveElementExt as _;
     div()
@@ -621,7 +619,7 @@ pub fn status_bar(
             )
             .sample(window, cx);
         let running = crate::i18n::status_running(current, total);
-        let fraction = app.displayed_fraction(window, cx).map(|part| {
+        let fraction = app.progress_fraction().map(|part| {
             let completed = current.saturating_sub(1);
             let safe_total = total.max(1) as f32;
             ((completed as f32 + part) / safe_total).clamp(0.0, 1.0)

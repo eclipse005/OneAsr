@@ -356,7 +356,7 @@ fn footer(
         let width = spring(
             format!("setup-step-pill-{ix}"),
             target,
-            motion::spring_snappy(),
+            motion::spring_snappy_px(),
             window,
             cx,
         );
@@ -1063,7 +1063,7 @@ fn asr_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -
         let h = spring(
             "setup-featured-h".to_string(),
             measured_h,
-            motion::spring_snappy(),
+            motion::spring_bounded_px(cx),
             window,
             cx,
         );

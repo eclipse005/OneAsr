@@ -624,7 +624,7 @@ fn detail_body(
         let label = app
             .progress()
             .unwrap_or_else(|| t(L::TASK_RUNNING).to_owned());
-        let fraction = app.displayed_fraction(window, cx);
+        let fraction = app.progress_fraction();
         let progress_label = label.clone();
         panel = panel.child(crate::ui::kv_section(
             t(L::QUEUE_PROGRESS),
@@ -659,7 +659,7 @@ fn detail_body(
                 })),
             ink,
         ));
-        let mut bar = Progress::new("queue-detail-progress")
+        let mut bar = Progress::new(format!("queue-detail-progress-{}", task.id))
             .w_full()
             .accessibility_label(label);
         bar = match fraction {

@@ -1,5 +1,8 @@
 use std::time::Duration;
 
+use gpui_kit::App;
+use gpui_kit::component::ActiveTheme as _;
+
 pub const DUR_MICRO: Duration = Duration::from_millis(120);
 
 pub const DUR_POPOVER: Duration = Duration::from_millis(180);
@@ -32,7 +35,7 @@ pub const EASE_OUT: (f32, f32, f32, f32) = (0.23, 1.0, 0.32, 1.0);
 /// 官方 spring（gpui-base）版的 SNAPPY：选中块类滑动指标专用手感。
 /// ω=√520 → 周期≈275ms；阻尼比 ζ=28/(2√520)≈0.62，约 9% 过冲——
 /// 滑过去再回弹半步才是弹簧感，ζ=0.79 的旧值基本看不出回弹，体感
-/// 和普通缓动无异。业务层只引这一个，不许在 UI 里裸写
+/// 和普通缓动无异。业务层按用途选用下方函数，不许在 UI 里裸写
 /// Duration/阻尼字面量（verify-motion 门禁）。
 const SPRING_STIFFNESS: f32 = 520.0;
 const SPRING_DAMPING_COEF: f32 = 28.0;
@@ -42,6 +45,21 @@ pub fn spring_snappy() -> gpui_kit::base::motion::Spring {
     let omega = SPRING_STIFFNESS.sqrt();
     gpui_kit::base::motion::Spring::new(SPRING_RESPONSE)
         .with_damping(SPRING_DAMPING_COEF / (2.0 * omega))
+}
+
+/// 卡片选框与胶囊宽度以像素计，亚像素尾差无需继续请求帧。
+pub fn spring_snappy_px() -> gpui_kit::base::motion::Spring {
+    spring_snappy().with_epsilon(0.1)
+}
+
+/// 普通控件的归一化进度沿用主题的临界阻尼。
+pub fn spring_control(cx: &App) -> gpui_kit::base::motion::Spring {
+    cx.theme().motion_tokens().spring_control
+}
+
+/// 有界高度沿用主题位移的响应时间与像素容差，临界阻尼避免过冲。
+pub fn spring_bounded_px(cx: &App) -> gpui_kit::base::motion::Spring {
+    cx.theme().motion_tokens().spring_move.with_damping(1.0)
 }
 
 /// 浮层入场动画（状态栏引擎菜单、语言下拉）：内容根自己补一层弹簧
@@ -183,6 +201,17 @@ pub fn enter_after_when(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn spring_tolerances_follow_target_units(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            assert!(spring_snappy().epsilon() < 0.01);
+            assert_eq!(spring_snappy_px().epsilon(), 0.1);
+            assert!(spring_control(cx).epsilon() < 0.01);
+            assert_eq!(spring_bounded_px(cx).epsilon(), 0.1);
+        });
+    }
 
     const UI_DURATIONS: &[(&str, Duration)] = &[
         ("DUR_MICRO", DUR_MICRO),

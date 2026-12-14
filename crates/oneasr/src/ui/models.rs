@@ -1,5 +1,4 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::base::motion::spring;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
@@ -9,7 +8,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::OneAsrApp;
-use crate::design::motion;
 use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
@@ -262,28 +260,15 @@ fn asr_group(
         .iter()
         .find(|(id, _)| *id == active_base)
         .map(|(_, rect)| *rect);
-    let frame = target_rect.map(|(tx, ty, tw, th)| {
-        let mut axis = |name: &str, value: f32| {
-            spring(
-                format!("model-frame-{cols}-{name}"),
-                value,
-                motion::spring_snappy(),
-                window,
-                cx,
-            )
-        };
-        let (x, y, w, h) = (axis("x", tx), axis("y", ty), axis("w", tw), axis("h", th));
-        div()
-            .id(ElementId::Name("model-select-frame".into()))
-            .test_support()
-            .absolute()
-            .left(px(x))
-            .top(px(y))
-            .w(px(w))
-            .h(px(h))
-            .rounded(px(radius::CARD))
-            .border_2()
-            .border_color(ink.accent)
+    let frame = target_rect.map(|rect| {
+        crate::ui::motion::frame::sliding_rect_frame(
+            &format!("model-frame-{cols}"),
+            "model-select-frame",
+            rect,
+            ink,
+            window,
+            cx,
+        )
     });
     let measured = rects_rc.clone();
     let measured_choices = choices.clone();
