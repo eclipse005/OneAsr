@@ -483,6 +483,89 @@ fn subtitle_keyboard_row_space(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn subtitle_polish_tab_cycle(cx: &mut TestAppContext) {
+    use gpui_kit::{Focusable as _, test::TestWindowExt as _};
+    let (app, handle) = keyboard_editor(cx, "字段循环.srt");
+    cx.update_window(handle, |_, w, cx| {
+        w.double_click("cue-0", cx);
+        w.render_frame(cx);
+        let (_, start, end, text) = app.read(cx).subtitle_edit.clone().unwrap();
+        let fields = [
+            start.read(cx).focus_handle(cx),
+            end.read(cx).focus_handle(cx),
+            text.read(cx).focus_handle(cx),
+        ];
+        assert!(fields[2].is_focused(w));
+        for (key, order) in [("tab", [0, 1, 2]), ("shift-tab", [1, 0, 2])] {
+            for index in order {
+                w.press(key, cx);
+                w.render_frame(cx);
+                assert!(fields[index].is_focused(w), "{key} 应聚焦字段 {index}");
+            }
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_polish_edit_hint(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let (_app, handle) = keyboard_editor(cx, "编辑提示.srt");
+    for exit in ["enter", "escape"] {
+        cx.update_window(handle, |_, w, cx| {
+            assert!(w.try_find("subtitle-edit-hint").is_none());
+            w.double_click("cue-0", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("subtitle-edit-hint").is_some());
+            w.press(exit, cx);
+        })
+        .unwrap();
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("subtitle-edit-hint").is_none(), "{exit}");
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn subtitle_polish_row_backgrounds(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (app, handle) = keyboard_editor(cx, "选中与播放.srt");
+    cx.update_window(handle, |_, w, cx| {
+        app.update(cx, |app, cx| {
+            app.select_subtitle_cue(1, cx);
+            app.subtitle_style.position_ms = 0;
+        });
+        w.render_frame(cx);
+        let background = |w: &gpui_kit::Window, id: &'static str| {
+            let bounds = w.find(id).bounds().scale(w.scale_factor());
+            w.painted_quads()
+                .into_iter()
+                .find(|q| q.bounds == bounds)
+                .unwrap()
+                .background
+                .as_solid()
+                .unwrap()
+        };
+        let idle = background(w, "cue-0");
+        let selected = background(w, "cue-1");
+        assert_ne!(selected, idle, "选中行与普通行底色相同");
+        app.update(cx, |app, cx| {
+            app.subtitle_style.position_ms = 500;
+            cx.notify();
+        });
+        w.render_frame(cx);
+        let active = background(w, "cue-0");
+        assert_ne!(active, idle);
+        assert_ne!(active, selected);
+        assert_eq!(background(w, "cue-1"), selected);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn subtitle_keyboard_edit_return(cx: &mut TestAppContext) {
     use gpui_kit::{Focusable as _, test::TestWindowExt as _};
     let (app, handle) = keyboard_editor(cx, "编辑焦点.srt");

@@ -24,7 +24,7 @@ use crate::app::subtitle_style::{
     format_clock, fullscreen_scrub_ms,
 };
 use crate::design::ink;
-use crate::design::tokens::{fs, radius, space};
+use crate::design::tokens::{fs, radius, size, space};
 use crate::i18n::{self, L, t};
 use crate::ui::MenuHandler;
 use crate::ui::btn;
@@ -44,12 +44,12 @@ pub fn inspector(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
         .id("se-inspector-header")
         .test_support()
         .w_full()
+        .h(px(34.))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_between()
         .px(px(space::S3))
-        .py(px(space::S2))
         .border_b_1()
         .border_color(ink.border)
         .child(
@@ -57,7 +57,7 @@ pub fn inspector(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
                 .text_size(px(fs::BODY))
                 .font_weight(FontWeight(600.0))
                 .text_color(ink.fg)
-                .child(t(L::SE_STYLE_TITLE)),
+                .child(t(L::SE_STYLE_TOGGLE)),
         )
         .child(
             btn::icon("se-inspector-close", IconName::X, t(L::SE_STYLE_TOGGLE))
@@ -68,6 +68,7 @@ pub fn inspector(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
         );
 
     let body = div()
+        .relative()
         .flex_1()
         .min_h_0()
         .w_full()
@@ -83,7 +84,9 @@ pub fn inspector(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
                 .flex()
                 .flex_col()
                 .gap(px(space::S3))
-                .p(px(space::S3))
+                .pl(px(space::S3))
+                .py(px(space::S3))
+                .pr(px(size::SCROLLBAR_GUTTER + space::S1))
                 .track_scroll(&state.scroll)
                 .overflow_y_scroll()
                 .when(state.video.is_some(), |el| el.child(video_card(app, cx)))
@@ -791,11 +794,12 @@ fn video_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 .unwrap_or_else(|| video.path.display().to_string());
             let detail = video
                 .duration_sec
-                .map(|d| format!(" · {}", format_clock((d * 1_000.0) as u64)))
+                .map(|d| format_clock((d * 1_000.0) as u64))
                 .unwrap_or_default();
             div()
                 .flex()
                 .items_center()
+                .gap(px(space::S2))
                 .min_w_0()
                 .text_size(px(fs::BODY))
                 .child(
@@ -1103,6 +1107,7 @@ fn scope_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     .child(t(L::SE_CUE_STYLE_CUSTOM))
                     .child(
                         btn::danger_ghost("se-cue-style-clear")
+                            .text_color(ink.danger)
                             .small()
                             .icon(IconName::RotateCcw)
                             .label(t(L::SE_CUE_RESET))
@@ -1130,6 +1135,7 @@ fn scope_bar(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     .child(i18n::se_custom_count(lang, n))
                     .child(
                         btn::danger_ghost("se-cue-style-clear-all")
+                            .text_color(ink.danger)
                             .small()
                             .icon(IconName::X)
                             .label(t(L::SE_CUE_CLEAR_ALL))
@@ -1180,6 +1186,7 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     }
 
     let reset = t(L::SE_STYLE_RESET);
+    let reset_disabled = style == &oneasr_core::subtitle::styled::AssStyle::default();
     preset_row = preset_row.child(
         btn::danger_ghost("se-style-reset")
             .small()
@@ -1187,7 +1194,8 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .label(reset)
             .accessibility_label(reset)
             .tooltip(reset)
-            .disabled(style == &oneasr_core::subtitle::styled::AssStyle::default())
+            .disabled(reset_disabled)
+            .when(!reset_disabled, |b| b.text_color(ink.danger))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.reset_style_to_default(window, cx);
             })),

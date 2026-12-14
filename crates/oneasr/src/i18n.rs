@@ -279,6 +279,7 @@ pub mod L {
     pub const SE_FS_PROGRESS: Str = Str::new("拖动调整播放进度", "Drag to seek playback position");
     pub const SE_LOOP_CUE: Str = Str::new("单条循环试听 (L)", "Loop selected cue (L)");
     pub const SE_SPLIT_CUE: Str = Str::new("拆分条目", "Split cue");
+    pub const SE_EDITING_HINT: Str = Str::new("Enter 保存 · Esc 取消", "Enter save · Esc cancel");
     pub const SE_MERGE_CUE: Str = Str::new("合并下一条", "Merge with next");
     pub const SE_REDO: Str = Str::new("重做", "Redo");
     pub const SE_REGENERATE: Str = Str::new("重新生成", "Regenerate");

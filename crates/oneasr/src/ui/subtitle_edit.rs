@@ -5,7 +5,7 @@ use std::rc::Rc;
 use crate::ui::menu::{ContextMenuExt, DropdownMenuExt, OneAsrMenu, OneAsrMenuItem};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
-use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::component::input::{IndentInline, Input, OutdentInline, Textarea};
 use gpui_kit::component::{Disableable, Selectable as _, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -21,8 +21,8 @@ use crate::ui::btn;
 use crate::ui::subtitle_style;
 
 const NUM_W: f32 = 28.0;
-const TIME_W: f32 = 92.0;
-const TIME_W_COMPACT: f32 = 92.0;
+const TIME_W: f32 = 98.0;
+const TIME_W_COMPACT: f32 = 96.0;
 // 英文表头 "Words"/"Chars" 在 META 字号下宽于 30px，给 48px 避免表头折行或裁切。
 const COUNT_W: f32 = 48.0;
 const CUE_ROW_H: f32 = 40.0;
@@ -345,6 +345,24 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         .child(doc_meta),
                 ),
         )
+        .when(app.subtitle_edit.is_some(), |this| {
+            this.child(
+                div()
+                    .id("subtitle-edit-hint")
+                    .test_support()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .px(px(space::S2))
+                    .py(px(2.0))
+                    .rounded(px(radius::PILL))
+                    .border_1()
+                    .border_color(ink.border)
+                    .bg(ink.surface)
+                    .text_size(px(fs::META))
+                    .text_color(ink.muted)
+                    .child(t(L::SE_EDITING_HINT)),
+            )
+        })
         .when(dirty, |this| {
             this.child(
                 div()
@@ -352,6 +370,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .test_support()
                     .flex_shrink_0()
                     .px(px(space::S2))
+                    .py(px(2.0))
                     .rounded(px(radius::PILL))
                     .bg(ink.warn_soft)
                     .text_size(px(fs::META))
@@ -361,6 +380,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         })
         .child(
             btn::secondary("se-style-toggle")
+                .when(!app.style_state().inspector_open, |b| {
+                    b.bg(ink.surface).border_color(ink.control)
+                })
                 .small()
                 .icon(IconName::SlidersHorizontal)
                 .label(t(L::SE_STYLE_TOGGLE))
@@ -372,8 +394,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     this.toggle_style_inspector(window, cx);
                 })),
         )
+        .child(div().flex_shrink_0().w(px(1.0)).h(px(16.0)).bg(ink.control))
         .child(
             btn::secondary("se-add-cue")
+                .bg(ink.surface)
+                .border_color(ink.control)
                 .small()
                 .icon(IconName::Plus)
                 .label(t(L::SE_ADD_CUE))
@@ -384,7 +409,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 })),
         )
         .child(cue_op_button(
-            "se-delete-cue",
+            btn::danger_ghost("se-delete-cue")
+                .when(selected.is_some(), |b| b.text_color(ink.danger)),
             t(L::SE_DELETE_CUE),
             IconName::Trash,
             selected.is_none(),
@@ -392,7 +418,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             |this, cx| this.subtitle_delete_cue(cx),
         ))
         .child(cue_op_button(
-            "se-split-cue",
+            btn::ghost("se-split-cue"),
             t(L::SE_SPLIT_CUE),
             IconName::Scissors,
             selected.is_none(),
@@ -400,9 +426,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             |this, cx| this.subtitle_split_cue(cx),
         ))
         .child(cue_op_button(
-            "se-merge-cue",
+            btn::ghost("se-merge-cue"),
             t(L::SE_MERGE_CUE),
-            IconName::FileText,
+            IconName::Merge,
             selected.is_none() || selected.is_some_and(|ix| ix + 1 >= state.doc.len()),
             cx,
             |this, cx| this.subtitle_merge_cue(cx),
@@ -565,14 +591,14 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
 }
 
 fn cue_op_button(
-    id: &'static str,
+    button: btn::OneAsrButton,
     label: &'static str,
     icon: IconName,
     disabled: bool,
     cx: &mut Context<OneAsrApp>,
     on_click: impl Fn(&mut OneAsrApp, &mut Context<OneAsrApp>) + 'static,
 ) -> AnyElement {
-    btn::ghost(id)
+    button
         .small()
         .icon(icon)
         .label(label)
@@ -671,6 +697,28 @@ fn header_row(ink: &crate::design::Ink, tw: f32, char_based: bool) -> AnyElement
         .into_any_element()
 }
 
+fn cycle_edit_field(
+    app: &OneAsrApp,
+    backwards: bool,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) {
+    let Some((_, start, end, text)) = &app.subtitle_edit else {
+        return;
+    };
+    let fields = [
+        start.read(cx).focus_handle(cx),
+        end.read(cx).focus_handle(cx),
+        text.read(cx).focus_handle(cx),
+    ];
+    if let Some(current) = fields.iter().position(|field| field.is_focused(window)) {
+        cx.stop_propagation();
+        let step = if backwards { fields.len() - 1 } else { 1 };
+        fields[(current + step) % fields.len()].focus(window, cx);
+        cx.notify();
+    }
+}
+
 fn cue_row(
     app: &OneAsrApp,
     ix: usize,
@@ -733,6 +781,8 @@ fn cue_row(
             ink.raised
         } else if active {
             ink.accent_soft
+        } else if selected {
+            ink.raised
         } else {
             ink.surface
         })
@@ -771,42 +821,87 @@ fn cue_row(
                 .flex_shrink_0()
                 .text_size(px(fs::META))
                 .text_color(ink.faint)
+                .when(selected && !active, |el| {
+                    el.text_color(ink.fg).font_weight(FontWeight(600.0))
+                })
                 .font_features(crate::design::tabular())
                 .child(format!("{}", ix + 1)),
         );
 
     if let Some((start_state, end_state, text_state)) = editing {
-        let focused = start_state.read(cx).focus_handle(cx).is_focused(window)
-            || end_state.read(cx).focus_handle(cx).is_focused(window)
-            || text_state.read(cx).focus_handle(cx).is_focused(window);
+        let fields = [
+            start_state.read(cx).focus_handle(cx),
+            end_state.read(cx).focus_handle(cx),
+            text_state.read(cx).focus_handle(cx),
+        ];
+        let field = |index: usize| {
+            div()
+                .bg(ink.surface)
+                .rounded(px(radius::CONTROL))
+                .border_1()
+                .border_color(if fields[index].is_focused(window) {
+                    ink.accent
+                } else {
+                    ink.control
+                })
+        };
+        let time_input = |index, state: &Entity<gpui_kit::component::input::InputState>| {
+            field(index)
+                .w(px(tw))
+                .flex_shrink_0()
+                .px(px(space::S1))
+                .child(
+                    Input::new(state)
+                        .px(px(0.))
+                        .text_size(px(fs::META))
+                        .appearance(false)
+                        .focus_bordered(false)
+                        .h(px(28.0)),
+                )
+        };
         row = row
-            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if ev.keystroke.key.eq_ignore_ascii_case("escape") {
-                    cx.stop_propagation();
-                    this.cancel_subtitle_edit(cx);
-                    this.subtitle_focus.focus(window, cx);
-                }
-            }))
-            .child(time_input(&start_state, tw))
-            .child(time_input(&end_state, tw))
+            .child(time_input(0, &start_state))
+            .child(time_input(1, &end_state))
             .child(
-                div().flex_1().min_w_0().child(
+                field(2).flex_1().min_w_0().child(
                     Textarea::new(&text_state)
+                        .small()
+                        .text_size(px(fs::BODY))
+                        .pt(px(2.0))
                         .appearance(false)
                         .bordered(false)
                         .h(px((height - 12.0).max(28.0))),
                 ),
             )
             .child(count_cell(ix, units, ink.muted))
-            .when(focused, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .border_1()
-                        .border_color(ink.accent),
-                )
-            });
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_color(ink.accent.alpha(0.35)),
+            )
+            // Kit 输入框优先分发缩进动作；未绑定动作时由原始按键处理。
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                cycle_edit_field(this, false, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
+                cycle_edit_field(this, true, window, cx)
+            }))
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let key = &ev.keystroke;
+                if key.key.eq_ignore_ascii_case("escape") {
+                    cx.stop_propagation();
+                    this.cancel_subtitle_edit(cx);
+                    this.subtitle_focus.focus(window, cx);
+                } else if key.key == "tab"
+                    && !key.modifiers.control
+                    && !key.modifiers.platform
+                    && !key.modifiers.alt
+                {
+                    cycle_edit_field(this, key.modifiers.shift, window, cx);
+                }
+            }));
         return row.into_any_element();
     }
 
@@ -818,7 +913,9 @@ fn cue_row(
         .aria_selected(selected)
         .tab_index(0)
         .focus_visible(|style| style.border_color(ink.accent))
-        .hover(|style| style.bg(if selected { ink.accent_soft } else { ink.hover }))
+        .when(!active && !selected, |el| {
+            el.hover(|style| style.bg(ink.hover))
+        })
         .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
             match ev.keystroke.key.as_str() {
                 "enter" | "f2" => this.begin_subtitle_edit(ix, window, cx),
@@ -848,7 +945,7 @@ fn cue_row(
                     .absolute()
                     .inset_0()
                     .border_1()
-                    .border_color(ink.accent.alpha(0.45)),
+                    .border_color(ink.accent.alpha(0.55)),
             )
         })
         .child(time_cell(cue.start_ms, tw, ink.muted))
@@ -921,21 +1018,30 @@ fn cue_row(
         )
         .item(
             OneAsrMenuItem::new(t(L::SE_MERGE_CUE))
+                .icon(IconName::Merge)
                 .disabled(!has_next)
                 .on_click(move |e, w, cx| (*merge)(e, w, cx)),
         )
         .item(
-            OneAsrMenuItem::new(t(L::SE_ALIGN_START)).on_click(move |e, w, cx| (*start)(e, w, cx)),
+            OneAsrMenuItem::new(t(L::SE_ALIGN_START))
+                .icon(IconName::ArrowLeftToLine)
+                .on_click(move |e, w, cx| (*start)(e, w, cx)),
         )
-        .item(OneAsrMenuItem::new(t(L::SE_ALIGN_END)).on_click(move |e, w, cx| (*end)(e, w, cx)))
+        .item(
+            OneAsrMenuItem::new(t(L::SE_ALIGN_END))
+                .icon(IconName::ArrowRightToLine)
+                .on_click(move |e, w, cx| (*end)(e, w, cx)),
+        )
         .item(OneAsrMenuItem::separator())
         .item(
             OneAsrMenuItem::new(t(L::SE_CUE_STYLE_EDIT))
+                .icon(IconName::Palette)
                 .on_click(move |e, w, cx| (*customize)(e, w, cx)),
         )
         .when(has_override, |menu| {
             menu.item(
                 OneAsrMenuItem::new(t(L::SE_CUE_STYLE_CLEAR))
+                    .icon(IconName::Eraser)
                     .on_click(move |e, w, cx| (*clear)(e, w, cx)),
             )
         })
@@ -958,15 +1064,6 @@ fn time_cell(ms: u64, tw: f32, color: gpui_kit::Hsla) -> Div {
         .text_color(color)
         .font_features(crate::design::tabular())
         .child(oneasr_core::subtitle::finished::format_srt_timestamp(ms))
-}
-
-fn time_input(state: &Entity<gpui_kit::component::input::InputState>, tw: f32) -> Div {
-    div().w(px(tw)).flex_shrink_0().child(
-        Input::new(state)
-            .appearance(false)
-            .focus_bordered(false)
-            .h(px(28.0)),
-    )
 }
 
 fn count_cell(ix: usize, count: usize, color: gpui_kit::Hsla) -> impl IntoElement {

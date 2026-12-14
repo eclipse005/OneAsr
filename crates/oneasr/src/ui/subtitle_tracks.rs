@@ -695,7 +695,6 @@ pub(super) fn tracks(
         .overflow_hidden()
         .flex_1()
         .min_w_0()
-        .cursor_pointer()
         .child(ruler)
         .child(blocks)
         .child(waveform)
