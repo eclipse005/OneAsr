@@ -1330,6 +1330,9 @@ impl OneAsrApp {
             self.commit_subtitle_edit(cx);
             changed = true;
         }
+        if !changed && self.collapse_multi_selection_on_current_page() {
+            changed = true;
+        }
         if changed {
             cx.notify();
         }

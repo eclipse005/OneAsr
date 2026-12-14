@@ -5,6 +5,7 @@ use std::time::Instant;
 use crate::ui::menu::{ContextMenuExt, DropdownMenuExt, OneAsrMenu, OneAsrMenuItem};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::progress::Progress;
@@ -36,6 +37,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     // 自动转写页只展示自动任务（没挂文稿的）；挂了文稿的归文稿匹配页，
     // 两页共享同一份任务表与调度，靠 page_kind 分视图。
     let indices = app.queue_view_indices(TaskPageKind::Auto);
+    let total_rows = indices.len();
     if indices.is_empty() {
         if app.tasks().is_empty() {
             return empty_state(app, &ink, cx);
@@ -142,6 +144,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     });
 
     let mut list_column = div()
+        .relative()
         .flex_1()
         .min_w_0()
         .min_h_0()
@@ -153,7 +156,9 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     if let Some(banner) = banner {
         list_column = list_column.child(banner);
     }
-    let list_column = list_column.child(list);
+    let list_column = list_column
+        .child(list)
+        .children(queue_batch_bar(app, &ink, total_rows, window, cx));
 
     if width.is_wide() {
         // 工作区贴边铺满：无外边距、无面板间沟槽，列表与详情之间只留
@@ -201,6 +206,9 @@ fn narrow_detail_strip(
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Option<AnyElement> {
+    if app.selected_count_for(TaskPageKind::Auto) >= 2 {
+        return None;
+    }
     app.selected_task()?;
     Some(
         div()
@@ -471,6 +479,10 @@ fn detail_body(
         .when(!dismissible, |this| this.border_l_1())
         .border_color(ink.border)
         .overflow_y_scroll();
+
+    if app.selected_count_for(TaskPageKind::Auto) >= 2 {
+        return multi_detail_body(app, panel, ink, window, cx);
+    }
 
     let Some(task) = app.selected_task() else {
         return empty_detail_body(app, panel, ink);
@@ -774,6 +786,476 @@ fn empty_detail_body(
         .into_any_element()
 }
 
+fn multi_detail_body(
+    app: &OneAsrApp,
+    panel: impl ParentElement + IntoElement,
+    ink: &Ink,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> AnyElement {
+    let lang = app.ui_lang();
+    let ids = app.selected_ids_for(TaskPageKind::Auto);
+    let tasks: Vec<&Task> = ids
+        .iter()
+        .filter_map(|id| app.tasks().iter().find(|t| t.id == *id))
+        .collect();
+    let count = tasks.len();
+    let total_bytes: u64 = tasks.iter().map(|t| t.size_bytes).sum();
+    let total_secs: f64 = tasks.iter().filter_map(|t| t.duration_seconds()).sum();
+    let facts = if total_secs > 0.0 {
+        format!(
+            "{} · {}",
+            crate::app::task::format_bytes(total_bytes),
+            crate::app::task::format_duration(total_secs)
+        )
+    } else {
+        crate::app::task::format_bytes(total_bytes)
+    };
+    let mut pending = 0usize;
+    let mut queued = 0usize;
+    let mut running = 0usize;
+    let mut done = 0usize;
+    let mut failed = 0usize;
+    for task in &tasks {
+        match task.status {
+            TaskStatus::Pending => pending += 1,
+            TaskStatus::Queued => queued += 1,
+            TaskStatus::Processing => running += 1,
+            TaskStatus::Done => done += 1,
+            TaskStatus::Error => failed += 1,
+        }
+    }
+    let can_start = tasks
+        .iter()
+        .any(|t| !matches!(t.status, TaskStatus::Processing | TaskStatus::Queued))
+        && app.start_blocker().is_none();
+    let has_active = queued > 0 || running > 0;
+    let removable = tasks.iter().any(|t| !t.status.locks_row_actions());
+
+    let p = motion::enter_progress(
+        "queue-detail-multi-enter",
+        cx.theme().motion_tokens().duration_normal,
+        window,
+        cx,
+    );
+
+    let mut chips = div().flex().flex_wrap().gap(px(space::S2));
+    for (n, label, bg, fg) in [
+        (pending, t(L::TASK_PENDING), ink.surface, ink.muted),
+        (queued, t(L::TASK_QUEUED), ink.surface, ink.fg),
+        (running, t(L::TASK_RUNNING), ink.accent_soft, ink.accent_fg),
+        (done, t(L::TASK_DONE), ink.success.alpha(0.12), ink.success),
+        (failed, t(L::TASK_FAILED), ink.danger_soft, ink.danger),
+    ] {
+        if n > 0 {
+            chips = chips.child(
+                div()
+                    .px(px(space::S2))
+                    .py(px(3.0))
+                    .rounded(px(radius::PILL))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(ink.border)
+                    .text_size(px(fs::META))
+                    .text_color(fg)
+                    .child(format!("{label} {n}")),
+            );
+        }
+    }
+
+    panel
+        .child(
+            div()
+                .id("queue-detail-multi")
+                .test_support()
+                .flex()
+                .flex_col()
+                .gap(px(space::S4))
+                .opacity(p)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(space::S1))
+                        .child(
+                            div()
+                                .text_size(px(fs::CARD_TITLE))
+                                .font_weight(FontWeight(600.0))
+                                .text_color(ink.fg)
+                                .child(i18n::selected_tasks_title_in(lang, count)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(fs::META))
+                                .text_color(ink.muted)
+                                .child(facts),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(space::S2))
+                        .child(
+                            div()
+                                .text_size(px(fs::META))
+                                .text_color(ink.muted)
+                                .child(t(L::QUEUE_MULTI_STATUS_TITLE)),
+                        )
+                        .child(chips),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(space::S2))
+                        .child(
+                            btn::primary("queue-detail-multi-start")
+                                .small()
+                                .icon(IconName::Play)
+                                .label(t(L::QUEUE_BATCH_START))
+                                .disabled(!can_start)
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.start_selected_on_page(TaskPageKind::Auto, cx);
+                                })),
+                        )
+                        .when(has_active, |row| {
+                            row.child(
+                                btn::secondary("queue-detail-multi-stop")
+                                    .small()
+                                    .icon(Icon::default().data(btn::STOP_GLYPH))
+                                    .label(t(L::QUEUE_BATCH_STOP))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.stop_selected_on_page(TaskPageKind::Auto, cx);
+                                    })),
+                            )
+                        })
+                        .child(
+                            btn::danger_ghost("queue-detail-multi-remove")
+                                .small()
+                                .icon(IconName::Trash)
+                                .label(t(L::TASK_REMOVE))
+                                .disabled(!removable)
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.remove_selected_on_page(TaskPageKind::Auto, cx);
+                                })),
+                        )
+                        .child(
+                            btn::ghost("queue-detail-multi-clear")
+                                .small()
+                                .label(t(L::QUEUE_CLEAR_SELECTION))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.clear_selection(cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .pt(px(space::S2))
+                        .border_t_1()
+                        .border_color(ink.border)
+                        .text_size(px(fs::META))
+                        .text_color(ink.muted)
+                        .child(t(L::QUEUE_MULTI_HINT)),
+                ),
+        )
+        .into_any_element()
+}
+
+#[derive(Clone, Default)]
+struct BatchBarSnapshot {
+    count: usize,
+    total: usize,
+    can_start: bool,
+    has_active: bool,
+    removable: bool,
+}
+
+fn batch_hotword_options(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Option<Rc<RowHotwords>> {
+    let asr = app.settings().selected_asr_id();
+    let selected: Vec<&Task> = app
+        .selected_ids_for(TaskPageKind::Auto)
+        .into_iter()
+        .filter_map(|id| app.tasks().iter().find(|t| t.id == id))
+        .collect();
+    let supported: Vec<&Task> = selected
+        .iter()
+        .copied()
+        .filter(|t| !t.status.locks_row_actions() && asr.supports_hotwords(&t.language))
+        .collect();
+    let first = supported.first()?;
+    let lang = app.ui_lang();
+    let mut seen = std::collections::HashSet::new();
+    let mut options: Vec<(String, String)> = Vec::new();
+    for task in &supported {
+        for (group_id, name) in
+            app.hotword_store()
+                .menu_options_for_model(asr, &task.language, lang)
+        {
+            if seen.insert(group_id.clone()) {
+                options.push((group_id, name));
+            }
+        }
+    }
+    let all_same_group = supported
+        .iter()
+        .all(|t| t.hotword_group == first.hotword_group);
+    let current = all_same_group
+        .then(|| first.hotword_group.clone())
+        .flatten();
+    let none_checked = all_same_group && first.hotword_group.is_none();
+    let entries: Vec<(String, bool, MenuHandler)> = options
+        .into_iter()
+        .map(|(group_id, name)| {
+            let checked = current.as_deref() == Some(group_id.as_str());
+            let pick: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.set_hotword_group_for_selected(TaskPageKind::Auto, Some(group_id.clone()), cx);
+            }));
+            (name, checked, pick)
+        })
+        .collect();
+    let clear: MenuHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+        this.set_hotword_group_for_selected(TaskPageKind::Auto, None, cx);
+    }));
+    Some(Rc::new(RowHotwords {
+        disabled: false,
+        none_checked,
+        entries,
+        clear,
+    }))
+}
+
+fn queue_batch_bar(
+    app: &OneAsrApp,
+    ink: &Ink,
+    total: usize,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> Option<AnyElement> {
+    let ids = app.selected_ids_for(TaskPageKind::Auto);
+    let visible = ids.len() >= 2;
+    let sample = motion::presence_sample(
+        "queue-batch-bar-presence",
+        visible,
+        cx.theme().motion_tokens().duration_normal,
+        window,
+        cx,
+    );
+    let offset = motion::overlay_slide_offset(
+        "queue-batch-bar-presence",
+        visible,
+        sample.should_render(),
+        cx.theme()
+            .motion_tokens()
+            .distance_medium
+            .to_pixels(window.rem_size()),
+        window,
+        cx,
+    );
+    let cache = window.use_keyed_state("queue-batch-bar-snapshot", cx, |_, _| {
+        std::cell::RefCell::new(BatchBarSnapshot::default())
+    });
+    let hotwords = if visible {
+        batch_hotword_options(app, cx)
+    } else {
+        None
+    };
+    if visible {
+        let tasks: Vec<&Task> = ids
+            .iter()
+            .filter_map(|id| app.tasks().iter().find(|t| t.id == *id))
+            .collect();
+        let can_start = tasks
+            .iter()
+            .any(|t| !matches!(t.status, TaskStatus::Processing | TaskStatus::Queued))
+            && app.start_blocker().is_none();
+        let has_active = tasks
+            .iter()
+            .any(|t| matches!(t.status, TaskStatus::Processing | TaskStatus::Queued));
+        let removable = tasks.iter().any(|t| !t.status.locks_row_actions());
+        *cache.read(cx).borrow_mut() = BatchBarSnapshot {
+            count: tasks.len(),
+            total,
+            can_start,
+            has_active,
+            removable,
+        };
+    }
+    if !sample.should_render() {
+        return None;
+    }
+    let snap = cache.read(cx).borrow().clone();
+    let lang = app.ui_lang();
+    let count_label = i18n::selected_count_in(lang, snap.count);
+
+    let bar_base = div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .px(px(space::S3))
+        .py(px(6.0))
+        .rounded(px(radius::PANEL))
+        .bg(ink.surface)
+        .border_1()
+        .border_color(ink.border)
+        .shadow_lg()
+        .opacity(sample.progress)
+        .relative()
+        .top(offset);
+
+    let bar: AnyElement = if visible {
+        let avail = app.settings().available_languages();
+        let lang_items: Vec<(String, MenuHandler)> = {
+            let mut ids: Vec<&'static str> =
+                Vec::with_capacity(avail.ids.len() + usize::from(avail.supports_auto));
+            if avail.supports_auto {
+                ids.push(oneasr_core::lang::LANG_AUTO);
+            }
+            ids.extend(avail.ids);
+            ids.into_iter()
+                .map(|lang_id| {
+                    let label = i18n::source_language_label(lang_id, lang);
+                    let handler: MenuHandler =
+                        Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.set_language_for_selected(TaskPageKind::Auto, lang_id, cx);
+                        }));
+                    (label, handler)
+                })
+                .collect()
+        };
+        bar_base
+            .id("queue-batch-bar")
+            .test_support()
+            .occlude()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("queue-batch-count")
+                    .test_support()
+                    .px(px(space::S2))
+                    .py(px(2.0))
+                    .rounded(px(radius::PILL))
+                    .bg(ink.accent_soft)
+                    .text_size(px(fs::META))
+                    .font_weight(FontWeight(600.0))
+                    .text_color(ink.accent_fg)
+                    .child(count_label),
+            )
+            .when(snap.count < snap.total, |d| {
+                d.child(
+                    btn::ghost("queue-batch-select-all")
+                        .small()
+                        .label(t(L::QUEUE_SELECT_ALL))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.select_all_on_page(TaskPageKind::Auto, cx);
+                        })),
+                )
+            })
+            .child(div().w(px(1.0)).h(px(16.0)).bg(ink.border))
+            .child(
+                btn::primary("queue-batch-start")
+                    .small()
+                    .icon(IconName::Play)
+                    .label(t(L::QUEUE_BATCH_START))
+                    .disabled(!snap.can_start)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.start_selected_on_page(TaskPageKind::Auto, cx);
+                    })),
+            )
+            .when(snap.has_active, |d| {
+                d.child(
+                    btn::secondary("queue-batch-stop")
+                        .small()
+                        .icon(Icon::default().data(btn::STOP_GLYPH))
+                        .label(t(L::QUEUE_BATCH_STOP))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.stop_selected_on_page(TaskPageKind::Auto, cx);
+                        })),
+                )
+            })
+            .child(
+                btn::secondary("queue-batch-lang")
+                    .small()
+                    .icon(IconName::Languages)
+                    .label(t(L::QUEUE_BATCH_LANG))
+                    .disabled(!snap.removable)
+                    .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                        let mut menu = menu.max_h(px(300.0)).min_w(px(180.0));
+                        for (label, handler) in &lang_items {
+                            let handler = handler.clone();
+                            menu = menu.item(
+                                OneAsrMenuItem::new(label.clone())
+                                    .on_click(move |e, w, c| (*handler)(e, w, c)),
+                            );
+                        }
+                        menu
+                    }),
+            )
+            .when_some(hotwords, |d, hw| {
+                d.child(
+                    btn::secondary("queue-batch-hotwords")
+                        .small()
+                        .icon(IconName::Tags)
+                        .label(t(L::QUEUE_BATCH_HOTWORDS))
+                        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                            hotword_menu_items(&hw, menu)
+                        }),
+                )
+            })
+            .child(
+                btn::danger_ghost("queue-batch-remove")
+                    .small()
+                    .icon(IconName::Trash)
+                    .label(t(L::TASK_REMOVE))
+                    .disabled(!snap.removable)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.remove_selected_on_page(TaskPageKind::Auto, cx);
+                    })),
+            )
+            .child(
+                btn::icon(
+                    "queue-batch-clear",
+                    IconName::X,
+                    t(L::QUEUE_CLEAR_SELECTION),
+                )
+                .small()
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.clear_selection(cx);
+                })),
+            )
+            .into_any_element()
+    } else {
+        // 退场期间只绘制静态影子，不挂交互或角色，避免拦下鼠标与键盘事件。
+        bar_base
+            .id("queue-batch-bar-exiting")
+            .test_support()
+            .child(
+                div()
+                    .px(px(space::S2))
+                    .py(px(2.0))
+                    .rounded(px(radius::PILL))
+                    .bg(ink.accent_soft)
+                    .text_size(px(fs::META))
+                    .font_weight(FontWeight(600.0))
+                    .text_color(ink.accent_fg)
+                    .child(count_label),
+            )
+            .into_any_element()
+    };
+
+    Some(
+        div()
+            .absolute()
+            .bottom(px(52.0))
+            .left(px(space::S4))
+            .right(px(space::S4))
+            .flex()
+            .justify_center()
+            .child(bar)
+            .into_any_element(),
+    )
+}
+
 fn failure_message(task: &Task) -> Option<&str> {
     (task.status == TaskStatus::Error && !task.interrupted)
         .then_some(task.error.as_deref())
@@ -901,17 +1383,22 @@ fn row(
     } else {
         STATUS_GAP
     };
-    let selected = app.selected_id() == Some(task.id.as_str());
+    let selected = app.is_row_selected(TaskPageKind::Auto, &task.id);
+    let multi_mode = app.selected_count_for(TaskPageKind::Auto) >= 2;
     let bg = if selected {
         ink.accent_soft
     } else {
         ink.surface
     };
     let id = task.id.clone();
+    let check_id = task.id.clone();
     let right_click_id = task.id.clone();
+    let row_group: SharedString = format!("queue-row-{}", task.id).into();
     let status = status_text(task, app);
     let menu = row_menu_spec(app, task, &start, cx);
     let context = menu.clone();
+    let batch_menu =
+        (multi_mode && selected).then(|| batch_row_menu_spec(app, TaskPageKind::Auto, cx));
 
     let icon = if oneasr_core::media::is_video_ext(&task.format) {
         IconName::Video
@@ -929,6 +1416,7 @@ fn row(
     let row = div()
         .id(ElementId::Name(format!("row-{}", task.id).into()))
         .test_support()
+        .group(row_group.clone())
         .h(px(size::ROW_2))
         .w_full()
         .relative()
@@ -971,18 +1459,32 @@ fn row(
                     .bg(ink.accent),
             )
         })
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
             cx.stop_propagation();
-            this.select(&id, cx);
+            this.queue_focus.focus(window, cx);
+            let mods = ev.modifiers();
+            if mods.shift {
+                this.range_select_row(TaskPageKind::Auto, &id, cx);
+            } else if mods.control || mods.platform {
+                this.toggle_select_row(TaskPageKind::Auto, &id, cx);
+            } else {
+                this.select(&id, cx);
+            }
         }))
         .on_mouse_down(
             MouseButton::Right,
-            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                this.select(&right_click_id, cx);
+            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                this.queue_focus.focus(window, cx);
+                this.prepare_context_menu_selection(TaskPageKind::Auto, &right_click_id, cx);
             }),
         )
-        .child(
+        .child({
+            let show_check = multi_mode;
             div()
+                .id(ElementId::Name(format!("queue-check-{}", task.id).into()))
+                .test_support()
+                .aria_label(t(L::QUEUE_TOGGLE_SELECT))
+                .relative()
                 .w(px(40.0))
                 .h(px(40.0))
                 .flex_shrink_0()
@@ -990,16 +1492,54 @@ fn row(
                 .items_center()
                 .justify_center()
                 .rounded(px(radius::CONTROL))
-                .bg(ink.raised)
-                .child(if task.status == TaskStatus::Processing {
-                    processing_equalizer(&task.id, &ink, window, cx)
+                .bg(if selected && multi_mode {
+                    ink.accent_soft
                 } else {
-                    Icon::new(icon)
-                        .small()
-                        .text_color(ink.muted)
-                        .into_any_element()
-                }),
-        )
+                    ink.raised
+                })
+                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.queue_focus.focus(window, cx);
+                    if ev.modifiers().shift {
+                        this.range_select_row(TaskPageKind::Auto, &check_id, cx);
+                    } else {
+                        this.toggle_select_row(TaskPageKind::Auto, &check_id, cx);
+                    }
+                }))
+                .child(
+                    div()
+                        .opacity(if show_check { 0.0 } else { 1.0 })
+                        .when(!show_check, |d| {
+                            d.group_hover(row_group.clone(), |s| s.opacity(0.0))
+                        })
+                        .child(if task.status == TaskStatus::Processing {
+                            processing_equalizer(&task.id, &ink, window, cx)
+                        } else {
+                            Icon::new(icon)
+                                .small()
+                                .text_color(ink.muted)
+                                .into_any_element()
+                        }),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(if show_check { 1.0 } else { 0.0 })
+                        .when(!show_check, |d| {
+                            d.group_hover(row_group.clone(), |s| s.opacity(1.0))
+                        })
+                        .child(
+                            Checkbox::new(ElementId::Name(
+                                format!("queue-checkbox-{}", task.id).into(),
+                            ))
+                            .checked(selected),
+                        ),
+                )
+        })
         .child(
             div()
                 .flex_1()
@@ -1050,7 +1590,10 @@ fn row(
     } else {
         row.hover(|s| s.bg(ink.hover))
     };
-    row.context_menu(move |menu, window, cx| row_menu_items(&context, true, menu, window, cx))
+    row.context_menu(move |menu, window, cx| match &batch_menu {
+        Some(batch) => batch_menu_items(batch, menu, window, cx),
+        None => row_menu_items(&context, true, menu, window, cx),
+    })
 }
 
 fn row_highlight(
@@ -1435,29 +1978,33 @@ fn language_chip(
 
 struct QueueAreaMenu {
     start_disabled: bool,
+    select_all_disabled: bool,
     clear_armed: bool,
     add: MenuHandler,
     start: MenuHandler,
+    select_all: MenuHandler,
     clear: MenuHandler,
 }
 
 fn queue_area_menu(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Rc<QueueAreaMenu> {
-    let no_pending = match queue_primary(
-        app.queue_view_indices(TaskPageKind::Auto)
-            .into_iter()
-            .map(|ix| app.tasks()[ix].status),
-    ) {
+    let indices = app.queue_view_indices(TaskPageKind::Auto);
+    let no_pending = match queue_primary(indices.iter().map(|&ix| app.tasks()[ix].status)) {
         QueuePrimary::Stop => true,
         QueuePrimary::Start { enabled } => !enabled,
     };
     let start = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.start_all(cx)));
     let add = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx)));
+    let select_all = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+        this.select_all_on_page(TaskPageKind::Auto, cx);
+    }));
     let clear = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx)));
     Rc::new(QueueAreaMenu {
         start_disabled: no_pending || app.start_blocker().is_some(),
+        select_all_disabled: indices.is_empty() || app.all_selected_for(TaskPageKind::Auto),
         clear_armed: app.clear_armed_for(TaskPageKind::Auto),
         add,
         start,
+        select_all,
         clear,
     })
 }
@@ -1470,8 +2017,10 @@ fn queue_area_menu_items(
 ) -> OneAsrMenu {
     let add = spec.add.clone();
     let start = spec.start.clone();
+    let select_all = spec.select_all.clone();
     let clear = spec.clear.clone();
     let start_disabled = spec.start_disabled;
+    let select_all_disabled = spec.select_all_disabled;
     menu.item(
         OneAsrMenuItem::new(t(L::QUEUE_ADD_MEDIA))
             .icon(IconName::Plus)
@@ -1483,6 +2032,12 @@ fn queue_area_menu_items(
             .disabled(start_disabled)
             .on_click(move |e, w, cx| (*start)(e, w, cx)),
     )
+    .item(
+        OneAsrMenuItem::new(t(L::QUEUE_SELECT_ALL))
+            .icon(IconName::Check)
+            .disabled(select_all_disabled)
+            .on_click(move |e, w, cx| (*select_all)(e, w, cx)),
+    )
     .item(OneAsrMenuItem::separator())
     .item(
         OneAsrMenuItem::new(if spec.clear_armed {
@@ -1493,6 +2048,135 @@ fn queue_area_menu_items(
         .icon(IconName::Trash)
         .danger()
         .on_click(move |e, w, cx| (*clear)(e, w, cx)),
+    )
+}
+
+struct BatchRowMenuSpec {
+    count: usize,
+    start_disabled: bool,
+    has_active: bool,
+    remove_disabled: bool,
+    start: MenuHandler,
+    stop: MenuHandler,
+    remove: MenuHandler,
+    languages: Vec<(String, MenuHandler)>,
+    hotwords: Option<Rc<RowHotwords>>,
+}
+
+fn batch_row_menu_spec(
+    app: &OneAsrApp,
+    page: TaskPageKind,
+    cx: &mut Context<OneAsrApp>,
+) -> Rc<BatchRowMenuSpec> {
+    let ids = app.selected_ids_for(page);
+    let tasks: Vec<&Task> = ids
+        .iter()
+        .filter_map(|id| app.tasks().iter().find(|t| t.id == *id))
+        .collect();
+    let count = tasks.len();
+    let has_startable = tasks
+        .iter()
+        .any(|t| !matches!(t.status, TaskStatus::Processing | TaskStatus::Queued));
+    let has_active = tasks
+        .iter()
+        .any(|t| matches!(t.status, TaskStatus::Processing | TaskStatus::Queued));
+    let removable = tasks.iter().any(|t| !t.status.locks_row_actions());
+    let avail = app.settings().available_languages();
+    let ui = app.ui_lang();
+    let mut lang_ids: Vec<&'static str> =
+        Vec::with_capacity(avail.ids.len() + usize::from(avail.supports_auto));
+    if avail.supports_auto {
+        lang_ids.push(oneasr_core::lang::LANG_AUTO);
+    }
+    lang_ids.extend(avail.ids);
+    let languages = lang_ids
+        .into_iter()
+        .map(|lang_id| {
+            let label = i18n::source_language_label(lang_id, ui);
+            let handler: MenuHandler = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.set_language_for_selected(page, lang_id, cx);
+            }));
+            (label, handler)
+        })
+        .collect();
+
+    Rc::new(BatchRowMenuSpec {
+        count,
+        start_disabled: !has_startable || app.start_blocker().is_some(),
+        has_active,
+        remove_disabled: !removable,
+        start: Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.start_selected_on_page(page, cx);
+        })),
+        stop: Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.stop_selected_on_page(page, cx);
+        })),
+        remove: Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.remove_selected_on_page(page, cx);
+        })),
+        languages,
+        hotwords: batch_hotword_options(app, cx),
+    })
+}
+
+fn batch_menu_items(
+    spec: &Rc<BatchRowMenuSpec>,
+    menu: OneAsrMenu,
+    window: &mut Window,
+    cx: &mut App,
+) -> OneAsrMenu {
+    let lang = oneasr_core::i18n::ui_lang();
+    let start = spec.start.clone();
+    let mut menu = menu.item(
+        OneAsrMenuItem::new(i18n::start_selected_in(lang, spec.count))
+            .icon(IconName::Play)
+            .disabled(spec.start_disabled)
+            .on_click(move |e, w, cx| (*start)(e, w, cx)),
+    );
+    if spec.has_active {
+        let stop = spec.stop.clone();
+        menu = menu.item(
+            OneAsrMenuItem::new(i18n::stop_selected_in(lang, spec.count))
+                .icon(Icon::default().data(btn::STOP_GLYPH))
+                .on_click(move |e, w, cx| (*stop)(e, w, cx)),
+        );
+    }
+    let languages = spec.languages.clone();
+    let lang_disabled = spec.remove_disabled;
+    menu = menu.submenu_with_icon(
+        Some(IconName::Languages.into()),
+        t(L::QUEUE_LANG),
+        window,
+        cx,
+        move |sub, _, _| {
+            let mut sub = sub.max_h(px(300.0)).min_w(px(180.0));
+            for (label, handler) in &languages {
+                let handler = handler.clone();
+                sub = sub.item(
+                    OneAsrMenuItem::new(label.clone())
+                        .disabled(lang_disabled)
+                        .on_click(move |e, w, cx| (*handler)(e, w, cx)),
+                );
+            }
+            sub
+        },
+    );
+    if let Some(hotwords) = spec.hotwords.clone() {
+        menu = menu.submenu_with_icon(
+            Some(IconName::Tags.into()),
+            t(L::QUEUE_HOTWORDS),
+            window,
+            cx,
+            move |sub, _, _| hotword_menu_items(&hotwords, sub),
+        );
+    }
+    let remove = spec.remove.clone();
+    menu.item(OneAsrMenuItem::separator()).item(
+        OneAsrMenuItem::new(i18n::remove_selected_in(lang, spec.count))
+            .icon(IconName::Trash)
+            .danger()
+            .disabled(spec.remove_disabled)
+            .on_click(move |e, w, cx| (*remove)(e, w, cx)),
     )
 }
 

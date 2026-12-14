@@ -327,6 +327,8 @@ impl QueueState {
         let staged = self.find_task(id).and_then(|t| t.transcript.clone());
         let selected_before = self.selected.clone();
         let match_before = self.match_selected.clone();
+        let multi_before = self.multi_selected.clone();
+        let match_multi_before = self.match_multi_selected.clone();
         if let Some(t) = self.find_task_mut(id) {
             t.transcript = None;
         }
@@ -340,6 +342,10 @@ impl QueueState {
             match_selected: match_before,
             after_selected: self.selected.clone(),
             after_match_selected: self.match_selected.clone(),
+            multi_selected: multi_before,
+            match_multi_selected: match_multi_before,
+            after_multi_selected: self.multi_selected.clone(),
+            after_match_multi_selected: self.match_multi_selected.clone(),
             removed: 0,
             kind: UndoKind::Script,
             at: now,

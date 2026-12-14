@@ -687,7 +687,7 @@ pub fn status_bar(
             anim: "status-undo".to_owned(),
             text: match state.kind {
                 UndoKind::Clear => crate::i18n::cleared_undo_in(lang, state.removed),
-                UndoKind::Remove => L::ROW_REMOVED.get(lang).to_owned(),
+                UndoKind::Remove => crate::i18n::rows_removed_undo_in(lang, state.removed),
                 UndoKind::Script => L::SCRIPT_REMOVED_UNDO.get(lang).to_owned(),
             },
         })

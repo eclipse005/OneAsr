@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
@@ -47,6 +48,10 @@ pub(crate) struct UndoState {
     pub(super) match_selected: Option<String>,
     pub(super) after_selected: Option<String>,
     pub(super) after_match_selected: Option<String>,
+    pub(super) multi_selected: HashSet<String>,
+    pub(super) match_multi_selected: HashSet<String>,
+    pub(super) after_multi_selected: HashSet<String>,
+    pub(super) after_match_multi_selected: HashSet<String>,
     pub(crate) removed: usize,
     pub(crate) kind: UndoKind,
     pub(super) at: Instant,
@@ -98,6 +103,28 @@ fn restore_selection_for(
     *current = if valid { before.clone() } else { after.clone() };
 }
 
+fn restore_multi_selection_for(
+    current: &mut HashSet<String>,
+    after: &HashSet<String>,
+    before: &HashSet<String>,
+    primary: &Option<String>,
+    tasks: &[Task],
+    page: TaskPageKind,
+) {
+    if current == after {
+        *current = before
+            .iter()
+            .filter(|id| tasks.iter().any(|t| &t.id == *id && t.page_kind() == page))
+            .cloned()
+            .collect();
+    }
+    if let Some(id) = primary
+        && tasks.iter().any(|t| &t.id == id && t.page_kind() == page)
+    {
+        current.insert(id.clone());
+    }
+}
+
 impl UndoState {
     pub(crate) fn live(&self, now: Instant) -> bool {
         now.duration_since(self.at) < UNDO_WINDOW
@@ -124,6 +151,8 @@ impl UndoState {
         tasks: &mut Vec<Task>,
         selected: &mut Option<String>,
         match_selected: &mut Option<String>,
+        multi_selected: &mut HashSet<String>,
+        match_multi_selected: &mut HashSet<String>,
     ) {
         if let Some(target) = &self.script_restore {
             restore_script_row(tasks, target);
@@ -141,6 +170,22 @@ impl UndoState {
             match_selected,
             &self.after_match_selected,
             &self.match_selected,
+            tasks,
+            TaskPageKind::Script,
+        );
+        restore_multi_selection_for(
+            multi_selected,
+            &self.after_multi_selected,
+            &self.multi_selected,
+            selected,
+            tasks,
+            TaskPageKind::Auto,
+        );
+        restore_multi_selection_for(
+            match_multi_selected,
+            &self.after_match_multi_selected,
+            &self.match_multi_selected,
+            match_selected,
             tasks,
             TaskPageKind::Script,
         );
@@ -170,6 +215,7 @@ pub(super) fn snapshot_before_destructive(
 /// 按页销毁的快照：`remove` 命中的任务离开列表，两页选中各自在
 /// 「自己的页面还剩任务」里找落点——自动页选中被删就落到下一条自动任务，
 /// 文稿页选中被删就落到下一条匹配任务，互不干扰。
+#[cfg(test)]
 pub(super) fn snapshot_before_destructive_paged(
     tasks: Vec<Task>,
     selected: Option<String>,
@@ -178,19 +224,68 @@ pub(super) fn snapshot_before_destructive_paged(
     now: Instant,
     kind: UndoKind,
 ) -> (Vec<Task>, Option<String>, Option<String>, UndoState) {
+    let multi = selected.iter().cloned().collect();
+    let match_multi = match_selected.iter().cloned().collect();
+    let (kept, next_selected, next_match_selected, _, _, undo) =
+        snapshot_before_destructive_with_multi(
+            tasks,
+            selected,
+            match_selected,
+            multi,
+            match_multi,
+            remove,
+            now,
+            kind,
+        );
+    (kept, next_selected, next_match_selected, undo)
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn snapshot_before_destructive_with_multi(
+    tasks: Vec<Task>,
+    selected: Option<String>,
+    match_selected: Option<String>,
+    multi_selected: HashSet<String>,
+    match_multi_selected: HashSet<String>,
+    remove: &dyn Fn(&Task) -> bool,
+    now: Instant,
+    kind: UndoKind,
+) -> (
+    Vec<Task>,
+    Option<String>,
+    Option<String>,
+    HashSet<String>,
+    HashSet<String>,
+    UndoState,
+) {
     let kept: Vec<Task> = tasks.iter().filter(|t| !remove(t)).cloned().collect();
-    let pick_after = |current: &Option<String>, page: TaskPageKind| -> Option<String> {
-        let current = current.as_ref()?;
-        if kept.iter().any(|t| &t.id == current) {
-            return Some(current.clone());
-        }
-        if tasks.iter().any(|t| &t.id == current && remove(t)) {
-            return kept
+    let pick_after = |current: &Option<String>,
+                      before_set: &HashSet<String>,
+                      page: TaskPageKind|
+     -> (Option<String>, HashSet<String>) {
+        let mut next_set: HashSet<String> = before_set
+            .iter()
+            .filter(|id| kept.iter().any(|t| &t.id == *id && t.page_kind() == page))
+            .cloned()
+            .collect();
+        let next_primary = match current {
+            None => None,
+            Some(cur) if kept.iter().any(|t| &t.id == cur) => Some(cur.clone()),
+            Some(cur) if tasks.iter().any(|t| &t.id == cur && remove(t)) => kept
                 .iter()
-                .find(|t| t.page_kind() == page)
-                .map(|t| t.id.clone());
+                .find(|t| t.page_kind() == page && next_set.contains(&t.id))
+                .or_else(|| kept.iter().find(|t| t.page_kind() == page))
+                .map(|t| t.id.clone()),
+            Some(cur) => Some(cur.clone()),
+        };
+        if let Some(id) = &next_primary
+            && kept.iter().any(|t| &t.id == id && t.page_kind() == page)
+        {
+            next_set.insert(id.clone());
+        } else if next_primary.is_none() {
+            next_set.clear();
         }
-        Some(current.clone())
+        (next_primary, next_set)
     };
     // 快照只存被删的行（副本消毒：永不还原出 Processing/Queued）：撤销时
     // 只插回这些行，留在表里的行连同它们期间的全部进度原样不动。
@@ -208,13 +303,16 @@ pub(super) fn snapshot_before_destructive_paged(
         snapshot.push(copy);
         positions.push(ix);
     }
-    let next_selected = pick_after(&selected, TaskPageKind::Auto);
-    let next_match_selected = pick_after(&match_selected, TaskPageKind::Script);
+    let (next_selected, next_multi) = pick_after(&selected, &multi_selected, TaskPageKind::Auto);
+    let (next_match_selected, next_match_multi) =
+        pick_after(&match_selected, &match_multi_selected, TaskPageKind::Script);
     let removed = tasks.len() - kept.len();
     (
         kept,
         next_selected.clone(),
         next_match_selected.clone(),
+        next_multi.clone(),
+        next_match_multi.clone(),
         UndoState {
             tasks: snapshot,
             positions,
@@ -223,6 +321,10 @@ pub(super) fn snapshot_before_destructive_paged(
             after_match_selected: next_match_selected,
             selected,
             match_selected,
+            after_multi_selected: next_multi,
+            after_match_multi_selected: next_match_multi,
+            multi_selected,
+            match_multi_selected,
             removed,
             kind,
             at: now,
@@ -330,6 +432,13 @@ pub(crate) struct QueueState {
     pub(super) selected: Option<String>,
     /// 文稿匹配页的选中行。
     pub(super) match_selected: Option<String>,
+    /// 自动转写页的多选集合（单选时仅含 `selected`）。
+    pub(super) multi_selected: HashSet<String>,
+    /// 文稿匹配页的多选集合（单选时仅含 `match_selected`）。
+    pub(super) match_multi_selected: HashSet<String>,
+    /// Shift 连续框选锚点（按页独立）。
+    selection_anchor: Option<String>,
+    match_selection_anchor: Option<String>,
     pub(super) undo: Option<UndoState>,
     /// 清空二次确认绑页：内层 `None` 是整表清空（仅测试入口）。
     clear_confirm: Option<(Option<TaskPageKind>, Instant)>,
@@ -351,7 +460,12 @@ impl QueueState {
     }
 
     pub(crate) fn set_match_selected(&mut self, id: Option<String>) {
-        self.match_selected = id;
+        self.match_selected = id.clone();
+        self.match_selection_anchor = id.clone();
+        self.match_multi_selected.clear();
+        if let Some(id) = id {
+            self.match_multi_selected.insert(id);
+        }
     }
 
     /// 某页在全量任务表中的下标序列（虚拟列表按它渲染，行号不进领域状态）。
@@ -404,26 +518,49 @@ impl QueueState {
     /// 任务在两页之间的归属变了（挂上文稿）时，把两页选中拨正：
     /// 选中行若已不在本页，落到本页第一条，没有则无选中。
     pub(crate) fn reconcile_selections(&mut self) {
-        // 先记下两页是否还指着本页任务，再拨正失效的一侧。
-        let auto_valid = self
-            .selected_task()
-            .is_some_and(|t| t.page_kind() == TaskPageKind::Auto);
-        let match_valid = self
-            .match_selected_task()
-            .is_some_and(|t| t.page_kind() == TaskPageKind::Script);
-        if !auto_valid && self.selected.is_some() {
-            self.selected = self
+        self.reconcile_page_selection(TaskPageKind::Auto);
+        self.reconcile_page_selection(TaskPageKind::Script);
+    }
+
+    fn reconcile_page_selection(&mut self, page: TaskPageKind) {
+        let valid_ids: HashSet<String> = self
+            .tasks
+            .iter()
+            .filter(|t| t.page_kind() == page)
+            .map(|t| t.id.clone())
+            .collect();
+        let (primary, set, anchor) = match page {
+            TaskPageKind::Auto => (
+                &mut self.selected,
+                &mut self.multi_selected,
+                &mut self.selection_anchor,
+            ),
+            TaskPageKind::Script => (
+                &mut self.match_selected,
+                &mut self.match_multi_selected,
+                &mut self.match_selection_anchor,
+            ),
+        };
+        set.retain(|id| valid_ids.contains(id));
+        let primary_valid = primary.as_ref().is_some_and(|id| valid_ids.contains(id));
+        if !primary_valid && primary.is_some() {
+            *primary = self
                 .tasks
                 .iter()
-                .find(|t| t.page_kind() == TaskPageKind::Auto)
+                .find(|t| t.page_kind() == page && set.contains(&t.id))
+                .or_else(|| self.tasks.iter().find(|t| t.page_kind() == page))
                 .map(|t| t.id.clone());
         }
-        if !match_valid && self.match_selected.is_some() {
-            self.match_selected = self
-                .tasks
-                .iter()
-                .find(|t| t.page_kind() == TaskPageKind::Script)
-                .map(|t| t.id.clone());
+        if let Some(id) = primary.as_ref() {
+            set.insert(id.clone());
+        } else {
+            set.clear();
+        }
+        if anchor
+            .as_ref()
+            .is_some_and(|id| !valid_ids.contains(id) || !set.contains(id))
+        {
+            *anchor = primary.clone();
         }
     }
 
@@ -767,7 +904,7 @@ impl QueueState {
         }
         self.reconcile_selections();
         if let Some(attached_id) = last_attached.clone() {
-            self.match_selected = Some(attached_id.clone());
+            self.set_match_selected(Some(attached_id.clone()));
             effects.scroll_match_to = self.view_position(TaskPageKind::Script, &attached_id);
         }
         if added > 0 {
@@ -779,7 +916,7 @@ impl QueueState {
             if last_attached.is_none() && screen == Screen::Transcript {
                 let id = self.tasks[first_new].id.clone();
                 effects.scroll_match_to = self.view_position(TaskPageKind::Script, &id);
-                self.match_selected = Some(id);
+                self.set_match_selected(Some(id));
             } else if last_attached.is_none() {
                 effects.jump_to_queue = jumps_to_queue(screen, added);
                 // 自动页虚拟列表按视图下标滚动：滚到最后一条自动任务。
@@ -798,23 +935,65 @@ impl QueueState {
             .tasks
             .iter()
             .any(|t| t.id == id && t.status == TaskStatus::Processing);
-        let (kept, selected, match_selected, snapshot) = snapshot_before_destructive_paged(
-            std::mem::take(&mut self.tasks),
-            self.selected.take(),
-            self.match_selected.take(),
-            &|task| task.id == id,
-            now,
-            UndoKind::Remove,
-        );
+        let (kept, selected, match_selected, multi, match_multi, snapshot) =
+            snapshot_before_destructive_with_multi(
+                std::mem::take(&mut self.tasks),
+                self.selected.take(),
+                self.match_selected.take(),
+                std::mem::take(&mut self.multi_selected),
+                std::mem::take(&mut self.match_multi_selected),
+                &|task| task.id == id,
+                now,
+                UndoKind::Remove,
+            );
         self.tasks = kept;
         self.selected = selected;
         self.match_selected = match_selected;
+        self.multi_selected = multi;
+        self.match_multi_selected = match_multi;
+        self.reconcile_selections();
         self.undo = Some(snapshot);
         let mut effects = AppEffects::notify().with_save_queue();
         if running {
             effects.commands.push(AppCommand::StopTask(id.to_owned()));
         }
         effects
+    }
+
+    /// 批量删除多选行：运行中任务跳过（避免误杀转写），其余行一次入撤销快照。
+    pub(crate) fn remove_tasks(&mut self, ids: &[String], now: Instant) -> AppEffects {
+        let target: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        if target.is_empty() {
+            return AppEffects::default();
+        }
+        let removable: HashSet<String> = self
+            .tasks
+            .iter()
+            .filter(|t| target.contains(t.id.as_str()) && !t.status.locks_row_actions())
+            .map(|t| t.id.clone())
+            .collect();
+        if removable.is_empty() {
+            return AppEffects::notice(Notice::warn(crate::i18n::t(L::WHY_LOCKED)));
+        }
+        let (kept, selected, match_selected, multi, match_multi, snapshot) =
+            snapshot_before_destructive_with_multi(
+                std::mem::take(&mut self.tasks),
+                self.selected.take(),
+                self.match_selected.take(),
+                std::mem::take(&mut self.multi_selected),
+                std::mem::take(&mut self.match_multi_selected),
+                &|task| removable.contains(&task.id),
+                now,
+                UndoKind::Remove,
+            );
+        self.tasks = kept;
+        self.selected = selected;
+        self.match_selected = match_selected;
+        self.multi_selected = multi;
+        self.match_multi_selected = match_multi;
+        self.reconcile_selections();
+        self.undo = Some(snapshot);
+        AppEffects::notify().with_save_queue()
     }
 
     #[cfg(test)]
@@ -849,17 +1028,23 @@ impl QueueState {
             .filter(|t| t.status == TaskStatus::Processing)
             .map(|t| t.id.clone())
             .collect();
-        let (kept, selected, match_selected, snapshot) = snapshot_before_destructive_paged(
-            std::mem::take(&mut self.tasks),
-            self.selected.take(),
-            self.match_selected.take(),
-            remove,
-            now,
-            UndoKind::Clear,
-        );
+        let (kept, selected, match_selected, multi, match_multi, snapshot) =
+            snapshot_before_destructive_with_multi(
+                std::mem::take(&mut self.tasks),
+                self.selected.take(),
+                self.match_selected.take(),
+                std::mem::take(&mut self.multi_selected),
+                std::mem::take(&mut self.match_multi_selected),
+                remove,
+                now,
+                UndoKind::Clear,
+            );
         self.tasks = kept;
         self.selected = selected;
         self.match_selected = match_selected;
+        self.multi_selected = multi;
+        self.match_multi_selected = match_multi;
+        self.reconcile_selections();
         self.undo = Some(snapshot);
         let mut effects = AppEffects::notify().with_save_queue();
         // 只定点停被清走的运行行（与删单行同一条路）：另一页正在跑的行、
@@ -878,6 +1063,8 @@ impl QueueState {
                     &mut self.tasks,
                     &mut self.selected,
                     &mut self.match_selected,
+                    &mut self.multi_selected,
+                    &mut self.match_multi_selected,
                 );
                 // 增量恢复不碰活行；这一笔只兜「恢复行恰好就是正在跑的那条」：
                 // 它的消毒副本是 Pending，换回活副本才不把它打回待处理。
@@ -900,36 +1087,37 @@ impl QueueState {
 
     pub(crate) fn select(&mut self, id: &str) {
         self.selected = Some(id.to_owned());
+        self.selection_anchor = Some(id.to_owned());
+        self.multi_selected.clear();
+        self.multi_selected.insert(id.to_owned());
         // 选中一条文稿匹配任务时，文稿页的选中也跟着停在这条上：
         // 从队列点开它的文稿、在匹配页回看时，落点一致。
         if self
             .find_task(id)
             .is_some_and(|t| t.page_kind() == TaskPageKind::Script)
         {
-            self.match_selected = Some(id.to_owned());
+            self.set_match_selected(Some(id.to_owned()));
         }
     }
 
     pub(crate) fn select_match(&mut self, id: &str) {
-        self.match_selected = Some(id.to_owned());
+        self.set_match_selected(Some(id.to_owned()));
     }
 
     pub(crate) fn clear_selection(&mut self) -> bool {
-        if self.selected.is_some() {
-            self.selected = None;
-            true
-        } else {
-            false
-        }
+        let had = self.selected.is_some() || !self.multi_selected.is_empty();
+        self.selected = None;
+        self.selection_anchor = None;
+        self.multi_selected.clear();
+        had
     }
 
     pub(crate) fn clear_match_selection(&mut self) -> bool {
-        if self.match_selected.is_some() {
-            self.match_selected = None;
-            true
-        } else {
-            false
-        }
+        let had = self.match_selected.is_some() || !self.match_multi_selected.is_empty();
+        self.match_selected = None;
+        self.match_selection_anchor = None;
+        self.match_multi_selected.clear();
+        had
     }
 
     fn selected_for(&self, page: TaskPageKind) -> Option<&str> {
@@ -941,8 +1129,244 @@ impl QueueState {
 
     fn set_selected_for(&mut self, page: TaskPageKind, id: Option<String>) {
         match page {
-            TaskPageKind::Auto => self.selected = id,
-            TaskPageKind::Script => self.match_selected = id,
+            TaskPageKind::Auto => {
+                self.selected = id.clone();
+                self.selection_anchor = id.clone();
+                self.multi_selected.clear();
+                if let Some(id) = id {
+                    self.multi_selected.insert(id);
+                }
+            }
+            TaskPageKind::Script => self.set_match_selected(id),
+        }
+    }
+
+    fn multi_set(&self, page: TaskPageKind) -> &HashSet<String> {
+        match page {
+            TaskPageKind::Auto => &self.multi_selected,
+            TaskPageKind::Script => &self.match_multi_selected,
+        }
+    }
+
+    pub(crate) fn is_selected(&self, page: TaskPageKind, id: &str) -> bool {
+        self.selected_for(page) == Some(id) || self.multi_set(page).contains(id)
+    }
+
+    pub(crate) fn selected_ids(&self, page: TaskPageKind) -> Vec<String> {
+        let set = self.multi_set(page);
+        let primary = self.selected_for(page);
+        self.tasks
+            .iter()
+            .filter(|t| {
+                t.page_kind() == page && (set.contains(&t.id) || primary == Some(t.id.as_str()))
+            })
+            .map(|t| t.id.clone())
+            .collect()
+    }
+
+    pub(crate) fn selected_count(&self, page: TaskPageKind) -> usize {
+        self.selected_ids(page).len()
+    }
+
+    pub(crate) fn all_selected(&self, page: TaskPageKind) -> bool {
+        let total = self.view_len(page);
+        total > 0 && self.selected_count(page) == total
+    }
+
+    /// Ctrl/Cmd+点击或点击行复选框：增删单条选中，保持主选中和锚点有效。
+    pub(crate) fn toggle_select(&mut self, page: TaskPageKind, id: &str) {
+        if !self.find_task(id).is_some_and(|t| t.page_kind() == page) {
+            return;
+        }
+        let ordered: Vec<String> = self
+            .view_indices(page)
+            .into_iter()
+            .map(|ix| self.tasks[ix].id.clone())
+            .collect();
+        let (primary, set, anchor) = match page {
+            TaskPageKind::Auto => (
+                &mut self.selected,
+                &mut self.multi_selected,
+                &mut self.selection_anchor,
+            ),
+            TaskPageKind::Script => (
+                &mut self.match_selected,
+                &mut self.match_multi_selected,
+                &mut self.match_selection_anchor,
+            ),
+        };
+        if let Some(cur) = primary.as_ref()
+            && ordered.iter().any(|x| x == cur)
+        {
+            set.insert(cur.clone());
+        }
+        if set.remove(id) {
+            if primary.as_deref() == Some(id) {
+                let removed_pos = ordered.iter().position(|x| x == id).unwrap_or(0);
+                *primary = ordered[removed_pos..]
+                    .iter()
+                    .find(|x| set.contains(*x))
+                    .or_else(|| {
+                        ordered[..removed_pos]
+                            .iter()
+                            .rev()
+                            .find(|x| set.contains(*x))
+                    })
+                    .cloned();
+            }
+            if anchor.as_deref() == Some(id) {
+                *anchor = primary.clone();
+            }
+        } else {
+            set.insert(id.to_owned());
+            *primary = Some(id.to_owned());
+            *anchor = Some(id.to_owned());
+        }
+    }
+
+    /// Shift+点击：从本页锚点到目标行连续框选（保留锚点方便继续调范围）。
+    pub(crate) fn range_select(&mut self, page: TaskPageKind, id: &str) {
+        let indices = self.view_indices(page);
+        let Some(target_ix) = indices.iter().position(|&ix| self.tasks[ix].id == id) else {
+            return;
+        };
+        let ordered: Vec<String> = indices
+            .iter()
+            .map(|&ix| self.tasks[ix].id.clone())
+            .collect();
+        let (primary, set, anchor) = match page {
+            TaskPageKind::Auto => (
+                &mut self.selected,
+                &mut self.multi_selected,
+                &mut self.selection_anchor,
+            ),
+            TaskPageKind::Script => (
+                &mut self.match_selected,
+                &mut self.match_multi_selected,
+                &mut self.match_selection_anchor,
+            ),
+        };
+        let anchor_ix = anchor
+            .as_deref()
+            .or(primary.as_deref())
+            .and_then(|aid| ordered.iter().position(|x| x == aid))
+            .unwrap_or_else(|| {
+                *anchor = Some(id.to_owned());
+                target_ix
+            });
+        if anchor.is_none() {
+            *anchor = Some(ordered[anchor_ix].clone());
+        }
+        let lo = anchor_ix.min(target_ix);
+        let hi = anchor_ix.max(target_ix);
+        set.clear();
+        for item_id in &ordered[lo..=hi] {
+            set.insert(item_id.clone());
+        }
+        *primary = Some(id.to_owned());
+    }
+
+    /// Shift+↑/↓：向指定方向扩选（到首尾夹紧不回绕），返回视图下标供滚动定位。
+    pub(crate) fn extend_selection(&mut self, page: TaskPageKind, delta: isize) -> Option<usize> {
+        let indices = self.view_indices(page);
+        if indices.is_empty() {
+            return None;
+        }
+        let ordered: Vec<String> = indices
+            .iter()
+            .map(|&ix| self.tasks[ix].id.clone())
+            .collect();
+        let cur_ix = self
+            .selected_for(page)
+            .and_then(|id| ordered.iter().position(|x| x == id));
+        let (start_ix, next_ix) = match cur_ix {
+            Some(ix) => {
+                let target = (ix as isize + delta).clamp(0, ordered.len() as isize - 1) as usize;
+                (ix, target)
+            }
+            None if delta < 0 => (ordered.len() - 1, ordered.len() - 1),
+            None => (0, 0),
+        };
+        let anchor_missing = match page {
+            TaskPageKind::Auto => self
+                .selection_anchor
+                .as_deref()
+                .is_none_or(|a| !ordered.iter().any(|x| x == a)),
+            TaskPageKind::Script => self
+                .match_selection_anchor
+                .as_deref()
+                .is_none_or(|a| !ordered.iter().any(|x| x == a)),
+        };
+        if anchor_missing {
+            let start_id = ordered[start_ix].clone();
+            match page {
+                TaskPageKind::Auto => self.selection_anchor = Some(start_id),
+                TaskPageKind::Script => self.match_selection_anchor = Some(start_id),
+            }
+        }
+        let target_id = ordered[next_ix].clone();
+        self.range_select(page, &target_id);
+        Some(next_ix)
+    }
+
+    pub(crate) fn select_all(&mut self, page: TaskPageKind) -> bool {
+        let ordered: Vec<String> = self
+            .view_indices(page)
+            .into_iter()
+            .map(|ix| self.tasks[ix].id.clone())
+            .collect();
+        if ordered.is_empty() {
+            return false;
+        }
+        let (primary, set, anchor) = match page {
+            TaskPageKind::Auto => (
+                &mut self.selected,
+                &mut self.multi_selected,
+                &mut self.selection_anchor,
+            ),
+            TaskPageKind::Script => (
+                &mut self.match_selected,
+                &mut self.match_multi_selected,
+                &mut self.match_selection_anchor,
+            ),
+        };
+        set.clear();
+        for id in &ordered {
+            set.insert(id.clone());
+        }
+        if primary
+            .as_deref()
+            .is_none_or(|id| !ordered.iter().any(|x| x == id))
+        {
+            *primary = Some(ordered[0].clone());
+        }
+        if anchor
+            .as_deref()
+            .is_none_or(|id| !ordered.iter().any(|x| x == id))
+        {
+            *anchor = primary.clone();
+        }
+        true
+    }
+
+    /// Esc 退出多选：只保留当前主选中行，不丢文档或详情焦点。
+    pub(crate) fn collapse_multi_selection(&mut self, page: TaskPageKind) -> bool {
+        if self.selected_count(page) <= 1 {
+            return false;
+        }
+        let keep = self.selected_for(page).map(str::to_owned);
+        self.set_selected_for(page, keep);
+        true
+    }
+
+    /// 右键命中行时：若该行已在多选集合内则保留多选，否则单选该行。
+    pub(crate) fn prepare_context_menu_selection(&mut self, page: TaskPageKind, id: &str) {
+        if self.selected_count(page) >= 2 && self.is_selected(page, id) {
+            return;
+        }
+        match page {
+            TaskPageKind::Auto => self.select(id),
+            TaskPageKind::Script => self.select_match(id),
         }
     }
 
@@ -1043,6 +1467,66 @@ impl QueueState {
         AppEffects::notice(Notice::info(crate::i18n::applied_to_all(changed))).with_save_queue()
     }
 
+    pub(crate) fn set_language_for_many(
+        &mut self,
+        ids: &[String],
+        lang: &str,
+        asr: ModelId,
+        hotwords: &HotwordStore,
+    ) -> AppEffects {
+        let target: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut changed = 0usize;
+        for row in &mut self.tasks {
+            if !target.contains(row.id.as_str()) || row.status.locks_row_actions() {
+                continue;
+            }
+            row.language = lang.to_owned();
+            if let Some(staged) = row.script_mut() {
+                staged.set_task_language(lang);
+            }
+            row.hotword_group =
+                reconcile_hotword_group(hotwords, asr, &row.language, row.hotword_group.take());
+            changed += 1;
+        }
+        if changed == 0 {
+            return AppEffects::default();
+        }
+        AppEffects::notice(Notice::info(crate::i18n::applied_to_selected(changed)))
+            .with_save_queue()
+    }
+
+    pub(crate) fn set_hotword_group_for_many(
+        &mut self,
+        ids: &[String],
+        group: Option<String>,
+        asr: ModelId,
+        hotwords: &HotwordStore,
+    ) -> AppEffects {
+        let target: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut changed = 0usize;
+        for row in &mut self.tasks {
+            if !target.contains(row.id.as_str())
+                || row.status.locks_row_actions()
+                || !asr.supports_hotwords(&row.language)
+            {
+                continue;
+            }
+            if let Some(group_id) = group.as_deref()
+                && !hotwords.group_matches_language(group_id, &row.language)
+            {
+                continue;
+            }
+            row.hotword_group =
+                reconcile_hotword_group(hotwords, asr, &row.language, group.clone());
+            changed += 1;
+        }
+        if changed == 0 {
+            return AppEffects::default();
+        }
+        AppEffects::notice(Notice::info(crate::i18n::applied_to_selected(changed)))
+            .with_save_queue()
+    }
+
     pub(crate) fn set_duration(&mut self, id: &str, secs: Option<f64>) {
         if let Some(task) = self.find_task_mut(id) {
             task.duration = match secs {
@@ -1057,6 +1541,10 @@ impl QueueState {
         self.tasks.clear();
         self.selected = None;
         self.match_selected = None;
+        self.multi_selected.clear();
+        self.match_multi_selected.clear();
+        self.selection_anchor = None;
+        self.match_selection_anchor = None;
         self.undo = None;
         self.clear_confirm = None;
     }
@@ -1081,6 +1569,22 @@ impl OneAsrApp {
 
     pub(crate) fn match_selected_id(&self) -> Option<&str> {
         self.queue.match_selected_id()
+    }
+
+    pub(crate) fn is_row_selected(&self, page: TaskPageKind, id: &str) -> bool {
+        self.queue.is_selected(page, id)
+    }
+
+    pub(crate) fn selected_count_for(&self, page: TaskPageKind) -> usize {
+        self.queue.selected_count(page)
+    }
+
+    pub(crate) fn selected_ids_for(&self, page: TaskPageKind) -> Vec<String> {
+        self.queue.selected_ids(page)
+    }
+
+    pub(crate) fn all_selected_for(&self, page: TaskPageKind) -> bool {
+        self.queue.all_selected(page)
     }
 
     pub(crate) fn pick_files(&mut self, cx: &mut Context<Self>) {
@@ -1109,6 +1613,29 @@ impl OneAsrApp {
     pub(crate) fn remove_task(&mut self, id: &str, cx: &mut Context<Self>) {
         let effects = self.queue.remove_task(id, Instant::now());
         self.match_borders.get_mut().remove(id);
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn remove_selected_on_page(&mut self, page: TaskPageKind, cx: &mut Context<Self>) {
+        let ids = self.queue.selected_ids(page);
+        if ids.is_empty() {
+            return;
+        }
+        if page == TaskPageKind::Script {
+            self.sync_from_transcript_editor(cx);
+        }
+        let effects = self.queue.remove_tasks(&ids, Instant::now());
+        if effects.save_queue {
+            let live: HashSet<&str> = self
+                .queue
+                .tasks()
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect();
+            self.match_borders
+                .get_mut()
+                .retain(|id, _| live.contains(id.as_str()));
+        }
         self.apply_effects(effects, cx);
     }
 
@@ -1185,6 +1712,70 @@ impl OneAsrApp {
         }
     }
 
+    pub(crate) fn toggle_select_row(
+        &mut self,
+        page: TaskPageKind,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if page == TaskPageKind::Script {
+            self.sync_from_transcript_editor(cx);
+        }
+        self.queue.toggle_select(page, id);
+        cx.notify();
+    }
+
+    pub(crate) fn range_select_row(
+        &mut self,
+        page: TaskPageKind,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if page == TaskPageKind::Script {
+            self.sync_from_transcript_editor(cx);
+        }
+        self.queue.range_select(page, id);
+        cx.notify();
+    }
+
+    pub(crate) fn select_all_on_page(&mut self, page: TaskPageKind, cx: &mut Context<Self>) {
+        if page == TaskPageKind::Script {
+            self.sync_from_transcript_editor(cx);
+        }
+        if self.queue.select_all(page) {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn select_all_rows(&mut self, cx: &mut Context<Self>) {
+        match self.screen {
+            Screen::Queue => self.select_all_on_page(TaskPageKind::Auto, cx),
+            Screen::Transcript => self.select_all_on_page(TaskPageKind::Script, cx),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn collapse_multi_selection_on_current_page(&mut self) -> bool {
+        match self.screen {
+            Screen::Queue => self.queue.collapse_multi_selection(TaskPageKind::Auto),
+            Screen::Transcript => self.queue.collapse_multi_selection(TaskPageKind::Script),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn prepare_context_menu_selection(
+        &mut self,
+        page: TaskPageKind,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if page == TaskPageKind::Script {
+            self.sync_from_transcript_editor(cx);
+        }
+        self.queue.prepare_context_menu_selection(page, id);
+        cx.notify();
+    }
+
     pub(crate) fn selected_task(&self) -> Option<&Task> {
         self.queue.selected_task()
     }
@@ -1233,7 +1824,53 @@ impl OneAsrApp {
         self.move_queue_selection(1, cx);
     }
 
+    fn extend_queue_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        match self.screen {
+            Screen::Queue => {
+                if let Some(ix) = self.queue.extend_selection(TaskPageKind::Auto, delta) {
+                    self.queue_scroll.scroll_to_item(ix, ScrollStrategy::Center);
+                    cx.notify();
+                }
+            }
+            Screen::Transcript => {
+                self.sync_from_transcript_editor(cx);
+                if let Some(ix) = self.queue.extend_selection(TaskPageKind::Script, delta) {
+                    self.match_scroll.scroll_to_item(ix, ScrollStrategy::Center);
+                    cx.notify();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn extend_prev_row(&mut self, cx: &mut Context<Self>) {
+        self.extend_queue_selection(-1, cx);
+    }
+
+    pub(crate) fn extend_next_row(&mut self, cx: &mut Context<Self>) {
+        self.extend_queue_selection(1, cx);
+    }
+
     pub(crate) fn start_selected_row(&mut self, cx: &mut Context<Self>) {
+        let page = match self.screen {
+            Screen::Transcript => TaskPageKind::Script,
+            _ => TaskPageKind::Auto,
+        };
+        if self.queue.selected_count(page) >= 2 {
+            let ids = self.queue.selected_ids(page);
+            let any_startable = ids.iter().any(|id| {
+                self.queue.find_task(id).is_some_and(|t| {
+                    !matches!(t.status, TaskStatus::Processing | TaskStatus::Queued)
+                        && !t.needs_script()
+                })
+            });
+            if any_startable {
+                self.start_selected_on_page(page, cx);
+            } else {
+                self.stop_selected_on_page(page, cx);
+            }
+            return;
+        }
         let task = match self.screen {
             Screen::Transcript => self.match_selected_task().cloned(),
             _ => self.selected_task().cloned(),
@@ -1249,6 +1886,14 @@ impl OneAsrApp {
     }
 
     pub(crate) fn delete_selected_row(&mut self, cx: &mut Context<Self>) {
+        let page = match self.screen {
+            Screen::Transcript => TaskPageKind::Script,
+            _ => TaskPageKind::Auto,
+        };
+        if self.queue.selected_count(page) >= 2 {
+            self.remove_selected_on_page(page, cx);
+            return;
+        }
         let id = match self.screen {
             Screen::Transcript => self.queue.match_selected_id().map(str::to_owned),
             _ => self.queue.selected_id().map(str::to_owned),
@@ -1279,6 +1924,34 @@ impl OneAsrApp {
     ) {
         let asr = self.settings.current().selected_asr_id();
         let effects = self.queue.set_hotword_group(id, group, asr);
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn set_language_for_selected(
+        &mut self,
+        page: TaskPageKind,
+        lang: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let ids = self.queue.selected_ids(page);
+        let asr = self.settings.current().selected_asr_id();
+        let effects = self
+            .queue
+            .set_language_for_many(&ids, lang, asr, self.hotwords.store());
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn set_hotword_group_for_selected(
+        &mut self,
+        page: TaskPageKind,
+        group: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let ids = self.queue.selected_ids(page);
+        let asr = self.settings.current().selected_asr_id();
+        let effects =
+            self.queue
+                .set_hotword_group_for_many(&ids, group, asr, self.hotwords.store());
         self.apply_effects(effects, cx);
     }
 
@@ -2188,5 +2861,175 @@ mod tests {
             Some("f.wav"),
             "期间改过的选中不该被撤销写回旧值"
         );
+    }
+
+    #[test]
+    fn multi_select_toggle_range_extend_select_all_and_collapse() {
+        let mut q = QueueState {
+            tasks: vec![
+                task("a.wav"),
+                task("b.wav"),
+                task("c.wav"),
+                task("d.wav"),
+                scripted("s1.wav"),
+                scripted("s2.wav"),
+            ],
+            ..QueueState::default()
+        };
+
+        q.select("b.wav");
+        q.select_match("s1.wav");
+        assert_eq!(q.selected_ids(TaskPageKind::Auto), vec!["b.wav"]);
+        assert_eq!(q.selected_ids(TaskPageKind::Script), vec!["s1.wav"]);
+
+        // Ctrl+Click 切换增加与移除，移除主选中时自动落到剩余选中项。
+        q.toggle_select(TaskPageKind::Auto, "d.wav");
+        assert_eq!(q.selected_ids(TaskPageKind::Auto), vec!["b.wav", "d.wav"]);
+        assert_eq!(q.selected_id(), Some("d.wav"));
+        q.toggle_select(TaskPageKind::Auto, "d.wav");
+        assert_eq!(q.selected_ids(TaskPageKind::Auto), vec!["b.wav"]);
+        assert_eq!(q.selected_id(), Some("b.wav"));
+
+        // Shift+Click 围绕固定锚点前后框选。
+        q.range_select(TaskPageKind::Auto, "d.wav");
+        assert_eq!(
+            q.selected_ids(TaskPageKind::Auto),
+            vec!["b.wav", "c.wav", "d.wav"]
+        );
+        q.range_select(TaskPageKind::Auto, "a.wav");
+        assert_eq!(q.selected_ids(TaskPageKind::Auto), vec!["a.wav", "b.wav"]);
+
+        // Shift+↑/↓ 扩选到首尾夹紧不回绕。
+        q.select("b.wav");
+        assert_eq!(q.extend_selection(TaskPageKind::Auto, 1), Some(2));
+        assert_eq!(q.selected_ids(TaskPageKind::Auto), vec!["b.wav", "c.wav"]);
+        assert_eq!(q.extend_selection(TaskPageKind::Auto, 1), Some(3));
+        assert_eq!(
+            q.selected_ids(TaskPageKind::Auto),
+            vec!["b.wav", "c.wav", "d.wav"]
+        );
+        assert_eq!(q.extend_selection(TaskPageKind::Auto, 1), Some(3));
+        assert_eq!(q.selected_count(TaskPageKind::Auto), 3);
+
+        // 全选只影响本页，不影响另一页。
+        assert!(q.select_all(TaskPageKind::Auto));
+        assert!(q.all_selected(TaskPageKind::Auto));
+        assert_eq!(q.selected_count(TaskPageKind::Auto), 4);
+        assert_eq!(q.selected_ids(TaskPageKind::Script), vec!["s1.wav"]);
+
+        // Esc 折叠回主选中。
+        assert!(q.collapse_multi_selection(TaskPageKind::Auto));
+        assert_eq!(q.selected_count(TaskPageKind::Auto), 1);
+        assert_eq!(q.selected_id(), Some("d.wav"));
+        assert!(!q.collapse_multi_selection(TaskPageKind::Auto));
+    }
+
+    #[test]
+    fn batch_remove_skips_running_and_undo_restores_rows_and_multi_selection() {
+        let t0 = Instant::now();
+        let mut running = task("b.wav");
+        running.status = TaskStatus::Processing;
+        let mut q = QueueState {
+            tasks: vec![task("a.wav"), running, task("c.wav"), task("d.wav")],
+            ..QueueState::default()
+        };
+        q.select("a.wav");
+        q.toggle_select(TaskPageKind::Auto, "b.wav");
+        q.toggle_select(TaskPageKind::Auto, "c.wav");
+
+        let selected = q.selected_ids(TaskPageKind::Auto);
+        let fx = q.remove_tasks(&selected, t0);
+        assert!(fx.save_queue);
+        assert_eq!(
+            q.tasks().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["b.wav", "d.wav"],
+            "批量删除必须跳过运行中的任务"
+        );
+        assert_eq!(q.undo_live(t0).map(|u| u.removed), Some(2));
+        assert_eq!(q.selected_ids(TaskPageKind::Auto), vec!["b.wav"]);
+
+        let _ = q.undo_last(t0 + Duration::from_secs(1), Some("b.wav"));
+        assert_eq!(
+            q.tasks().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["a.wav", "b.wav", "c.wav", "d.wav"]
+        );
+        assert_eq!(
+            q.find_task("b.wav").map(|t| t.status),
+            Some(TaskStatus::Processing),
+            "撤销不能打断运行中任务"
+        );
+        assert_eq!(
+            q.selected_ids(TaskPageKind::Auto),
+            vec!["a.wav", "b.wav", "c.wav"],
+            "撤销后应恢复删除前的多选集合"
+        );
+    }
+
+    #[test]
+    fn batch_language_and_hotword_respect_locks_and_compatibility() {
+        let mut locked = task("a.wav");
+        locked.status = TaskStatus::Processing;
+        locked.language = "zh".into();
+        let mut t2 = task("b.wav");
+        t2.language = "zh".into();
+        let mut t3 = task("c.wav");
+        t3.language = "en".into();
+        let mut q = QueueState {
+            tasks: vec![locked, t2, t3],
+            ..QueueState::default()
+        };
+        let zh_group = "zh-only".to_owned();
+        let store = HotwordStore {
+            groups: vec![HotwordGroup {
+                id: zh_group.clone(),
+                name: "中文组".into(),
+                words: "一词".into(),
+                language: "zh".into(),
+            }],
+            ..Default::default()
+        };
+        let ids = vec!["a.wav".into(), "b.wav".into(), "c.wav".into()];
+
+        let _ = q.set_hotword_group_for_many(
+            &ids,
+            Some(zh_group.clone()),
+            oneasr_core::ModelId::Qwen3Asr06B,
+            &store,
+        );
+        assert_eq!(q.find_task("a.wav").unwrap().hotword_group, None);
+        assert_eq!(
+            q.find_task("b.wav").unwrap().hotword_group.as_deref(),
+            Some(zh_group.as_str())
+        );
+        assert_eq!(
+            q.find_task("c.wav").unwrap().hotword_group,
+            None,
+            "中文限定热词组不能绑到英文行"
+        );
+
+        let _ = q.set_language_for_many(&ids, "en", oneasr_core::ModelId::Qwen3Asr06B, &store);
+        assert_eq!(q.find_task("a.wav").unwrap().language, "zh");
+        assert_eq!(q.find_task("b.wav").unwrap().language, "en");
+        assert_eq!(
+            q.find_task("b.wav").unwrap().hotword_group,
+            None,
+            "切到英文后不兼容的中文热词组必须自动清掉"
+        );
+    }
+
+    #[test]
+    fn context_menu_selection_keeps_multi_selection_only_for_selected_rows() {
+        let mut q = QueueState {
+            tasks: vec![task("a.wav"), task("b.wav"), task("c.wav")],
+            ..QueueState::default()
+        };
+        q.select("a.wav");
+        q.toggle_select(TaskPageKind::Auto, "b.wav");
+
+        q.prepare_context_menu_selection(TaskPageKind::Auto, "b.wav");
+        assert_eq!(q.selected_ids(TaskPageKind::Auto), vec!["a.wav", "b.wav"]);
+
+        q.prepare_context_menu_selection(TaskPageKind::Auto, "c.wav");
+        assert_eq!(q.selected_ids(TaskPageKind::Auto), vec!["c.wav"]);
     }
 }

@@ -54,6 +54,18 @@ pub mod L {
     pub const QUEUE_CLEAR: Str = Str::new("清空", "Clear");
     pub const QUEUE_CLEAR_CONFIRM: Str = Str::new("确认清空", "Confirm clear");
     pub const QUEUE_STOP_ALL: Str = Str::new("全部停止", "Stop all");
+    pub const QUEUE_SELECT_ALL: Str = Str::new("全选", "Select all");
+    pub const QUEUE_CLEAR_SELECTION: Str = Str::new("取消选择", "Clear selection");
+    pub const QUEUE_TOGGLE_SELECT: Str = Str::new("选择或取消选择任务", "Select or deselect task");
+    pub const QUEUE_BATCH_START: Str = Str::new("开始", "Start");
+    pub const QUEUE_BATCH_STOP: Str = Str::new("停止", "Stop");
+    pub const QUEUE_BATCH_LANG: Str = Str::new("语言", "Language");
+    pub const QUEUE_BATCH_HOTWORDS: Str = Str::new("热词", "Hotwords");
+    pub const QUEUE_MULTI_HINT: Str = Str::new(
+        "按住 Ctrl/Cmd 点击增减 · Shift 点击连选 · Esc 退出多选",
+        "Ctrl/Cmd+click to toggle · Shift+click for range · Esc to exit",
+    );
+    pub const QUEUE_MULTI_STATUS_TITLE: Str = Str::new("状态分布", "Status breakdown");
     pub const QUEUE_ADD: Str = Str::new("添加", "Add");
     pub const QUEUE_ADD_MEDIA: Str = Str::new("添加音视频", "Add media");
     pub const DROP_TO_ADD: Str = Str::new("松开以添加文件", "Drop to add files");
@@ -1737,6 +1749,64 @@ pub fn applied_to_all(n: usize) -> String {
         UiLang::Zh => format!("已套用到 {n} 行"),
         UiLang::En if n == 1 => "Applied to 1 row".to_owned(),
         UiLang::En => format!("Applied to {n} rows"),
+    }
+}
+
+pub fn applied_to_selected_in(lang: UiLang, n: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("已应用到 {n} 个任务"),
+        UiLang::En if n == 1 => "Applied to 1 task".to_owned(),
+        UiLang::En => format!("Applied to {n} tasks"),
+    }
+}
+
+pub fn applied_to_selected(n: usize) -> String {
+    applied_to_selected_in(ui_lang(), n)
+}
+
+pub fn selected_count_in(lang: UiLang, n: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("已选 {n} 项"),
+        UiLang::En => format!("{n} selected"),
+    }
+}
+
+pub fn selected_tasks_title_in(lang: UiLang, n: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("已选择 {n} 项任务"),
+        UiLang::En if n == 1 => "1 task selected".to_owned(),
+        UiLang::En => format!("{n} tasks selected"),
+    }
+}
+
+pub fn start_selected_in(lang: UiLang, n: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("开始所选 ({n})"),
+        UiLang::En => format!("Start selected ({n})"),
+    }
+}
+
+pub fn stop_selected_in(lang: UiLang, n: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("停止所选 ({n})"),
+        UiLang::En => format!("Stop selected ({n})"),
+    }
+}
+
+pub fn remove_selected_in(lang: UiLang, n: usize) -> String {
+    match lang {
+        UiLang::Zh => format!("删除所选 ({n})"),
+        UiLang::En => format!("Remove selected ({n})"),
+    }
+}
+
+pub fn rows_removed_undo_in(lang: UiLang, n: usize) -> String {
+    if n <= 1 {
+        return L::ROW_REMOVED.get(lang).to_owned();
+    }
+    match lang {
+        UiLang::Zh => format!("已删除 {n} 行，可以撤销"),
+        UiLang::En => format!("Removed {n} rows, undo is available"),
     }
 }
 

@@ -1191,3 +1191,138 @@ fn row_progress_tracks_theme_transition(cx: &mut TestAppContext) {
     cx.executor().advance_clock(duration / 2);
     assert_eq!(sample(cx), 1.0);
 }
+
+#[gpui_kit::test]
+fn queue_multi_select_floating_bar_batch_actions_and_undo(cx: &mut TestAppContext) {
+    use crate::app::task::TaskPageKind;
+    use crate::i18n::{self, L, t};
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(crate::bind_app_keys);
+    let dir = pin_data_root();
+    let files: Vec<_> = ["ms-a.wav", "ms-b.wav", "ms-c.wav"]
+        .into_iter()
+        .map(|name| {
+            let p = dir.join(name);
+            std::fs::write(&p, b"stub").ok();
+            p
+        })
+        .collect();
+    clear_rows(cx, &app);
+    pin_row_controls_settings(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.add_paths(files, cx);
+        });
+    });
+    let ids: Vec<String> =
+        cx.update(|cx| app.read(cx).tasks().iter().map(|t| t.id.clone()).collect());
+    assert_eq!(ids.len(), 3);
+
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("queue-batch-bar").is_none());
+        window.click(format!("queue-check-{}", ids[0]), cx);
+        window.click(format!("queue-check-{}", ids[2]), cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).selected_count_for(TaskPageKind::Auto), 2);
+        assert!(window.try_find("queue-batch-bar").is_some());
+        assert!(window.try_find("queue-detail-multi").is_some());
+        assert!(window.try_find("queue-batch-select-all").is_some());
+
+        // 右键已多选行：保留多选并弹出批量菜单。
+        window.right_click(format!("row-{}", ids[2]), cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).selected_count_for(TaskPageKind::Auto), 2);
+        let lang = app.read(cx).ui_lang();
+        assert!(
+            window
+                .within("popup-menu")
+                .try_find_by_label(&i18n::start_selected_in(lang, 2))
+                .is_some()
+        );
+        assert!(
+            window
+                .within("popup-menu")
+                .try_find_by_label(&i18n::remove_selected_in(lang, 2))
+                .is_some()
+        );
+        window.within("popup-menu").press("escape", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    // 先让批量栏进场可见，再切回单选验证 100ms 退场影子和零尾帧。
+    cx.executor()
+        .advance_clock(crate::design::motion::DUR_EXIT * 2);
+    cx.update_window(handle, |_, window, cx| {
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+
+        // 右键未选中行：切换为单选，浮动批量栏立刻退场。
+        window.right_click(format!("row-{}", ids[1]), cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).selected_count_for(TaskPageKind::Auto), 1);
+        assert_eq!(app.read(cx).selected_id(), Some(ids[1].as_str()));
+        window.within("popup-menu").press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("queue-batch-bar").is_none());
+        assert!(window.try_find("queue-batch-bar-exiting").is_some());
+    })
+    .unwrap();
+
+    // 退场结束后卸载且 0 尾帧。
+    cx.executor()
+        .advance_clock(crate::design::motion::DUR_EXIT * 2);
+    cx.update_window(handle, |_, window, cx| {
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("queue-batch-bar-exiting").is_none());
+    })
+    .unwrap();
+
+    // Ctrl/Cmd+A 全选、浮动栏批量改语言、Delete 批量删 + Ctrl+Z 撤销恢复、Esc 退出多选。
+    let select_all_key = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    cx.update_window(handle, |_, window, cx| {
+        window.click(format!("row-{}", ids[0]), cx);
+        window.render_frame(cx);
+        window.press(select_all_key, cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).selected_count_for(TaskPageKind::Auto), 3);
+        assert!(window.try_find("queue-batch-bar").is_some());
+        assert!(window.try_find("queue-batch-select-all").is_none());
+
+        // 批量设置语言为英语。
+        window.click("queue-batch-lang", cx);
+        window.render_frame(cx);
+        let en_label = i18n::source_language_label("en", app.read(cx).ui_lang());
+        click_menu_label(window, cx, &en_label);
+        window.render_frame(cx);
+        assert!(app.read(cx).tasks().iter().all(|t| t.language == "en"));
+
+        // Delete 批量删除并 Ctrl+Z 一次性撤销。
+        window.press("delete", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).tasks().is_empty());
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).tasks().len(), 3);
+        assert_eq!(app.read(cx).selected_count_for(TaskPageKind::Auto), 3);
+
+        // Esc 折叠回单选，浮动栏卸载。
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).selected_count_for(TaskPageKind::Auto), 1);
+        assert!(window.try_find("queue-batch-bar").is_none());
+        let _ = t(L::QUEUE_SELECT_ALL);
+    })
+    .unwrap();
+}

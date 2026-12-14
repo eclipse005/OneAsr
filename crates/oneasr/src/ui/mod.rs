@@ -332,6 +332,15 @@ impl Render for OneAsrApp {
                 cx.listener(|this, _: &crate::SelectNextRow, _, cx| this.select_next_row(cx)),
             )
             .on_action(
+                cx.listener(|this, _: &crate::ExtendPrevRow, _, cx| this.extend_prev_row(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::ExtendNextRow, _, cx| this.extend_next_row(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::SelectAllRows, _, cx| this.select_all_rows(cx)),
+            )
+            .on_action(
                 cx.listener(|this, _: &crate::StartSelectedRow, _, cx| this.start_selected_row(cx)),
             )
             .on_action(

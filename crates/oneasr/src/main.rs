@@ -28,6 +28,9 @@ actions!(
         DismissOverlays,
         SelectPrevRow,
         SelectNextRow,
+        ExtendPrevRow,
+        ExtendNextRow,
+        SelectAllRows,
         StartSelectedRow,
         DeleteSelectedRow,
         AddMedia,
@@ -38,7 +41,7 @@ actions!(
     ]
 );
 
-fn bind_app_keys(cx: &mut App) {
+pub(crate) fn bind_app_keys(cx: &mut App) {
     for key in ["tab", "shift-tab"] {
         cx.bind_keys([KeyBinding::new(
             key,
@@ -62,9 +65,17 @@ fn bind_app_keys(cx: &mut App) {
             KeyBinding::new(replace, TranscriptReplace, Some(context)),
         ]);
     }
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
     cx.bind_keys([
         KeyBinding::new("up", SelectPrevRow, Some("Queue")),
         KeyBinding::new("down", SelectNextRow, Some("Queue")),
+        KeyBinding::new("shift-up", ExtendPrevRow, Some("Queue")),
+        KeyBinding::new("shift-down", ExtendNextRow, Some("Queue")),
+        KeyBinding::new(select_all, SelectAllRows, Some("Queue")),
         KeyBinding::new("enter", StartSelectedRow, Some("Queue")),
         KeyBinding::new("delete", DeleteSelectedRow, Some("Queue")),
         KeyBinding::new("ctrl-o", AddMedia, Some("Queue")),
@@ -84,6 +95,9 @@ fn bind_app_keys(cx: &mut App) {
         // 文稿页左侧配对列表与队列同一套键盘契约（上下文随页走）。
         KeyBinding::new("up", SelectPrevRow, Some("Transcript")),
         KeyBinding::new("down", SelectNextRow, Some("Transcript")),
+        KeyBinding::new("shift-up", ExtendPrevRow, Some("Transcript")),
+        KeyBinding::new("shift-down", ExtendNextRow, Some("Transcript")),
+        KeyBinding::new(select_all, SelectAllRows, Some("Transcript")),
         KeyBinding::new("enter", StartSelectedRow, Some("Transcript")),
         KeyBinding::new("delete", DeleteSelectedRow, Some("Transcript")),
         KeyBinding::new("ctrl-o", AddMedia, Some("Transcript")),

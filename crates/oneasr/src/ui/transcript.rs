@@ -4,6 +4,7 @@ use std::rc::Rc;
 use crate::ui::menu::{ContextMenuExt, DropdownMenuExt, OneAsrMenuItem};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, GutterStyle, Redo, Undo};
 use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -173,9 +174,11 @@ fn match_list_panel(
     viewport: f32,
     app: &OneAsrApp,
     ink: &crate::design::Ink,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let indices = app.queue_view_indices(TaskPageKind::Script);
+    let total = indices.len();
     let wide = viewport >= TWO_PANE_MIN;
     let body = {
         let sizes = app.queue_item_sizes_for(TaskPageKind::Script);
@@ -189,13 +192,14 @@ fn match_list_panel(
             .child(
                 v_virtual_list(cx.entity(), "match-list", sizes, {
                     move |app, range, window, cx| {
+                        let multi_mode = app.selected_count_for(TaskPageKind::Script) >= 2;
                         let mut rows = Vec::with_capacity(range.len());
                         for view_ix in range {
                             if let Some(&task_ix) = indices.get(view_ix)
                                 && let Some(task) = app.tasks().get(task_ix)
                             {
-                                let selected = app.match_selected_id() == Some(task.id.as_str());
-                                rows.push(match_row(app, task, selected, window, cx));
+                                let selected = app.is_row_selected(TaskPageKind::Script, &task.id);
+                                rows.push(match_row(app, task, selected, multi_mode, window, cx));
                             }
                         }
                         rows
@@ -204,8 +208,22 @@ fn match_list_panel(
                 .track_scroll(&app.match_scroll),
             )
             .child(Scrollbar::vertical(&app.match_scroll))
+            .children(match_batch_bar(app, ink, total, window, cx))
             .into_any_element()
     };
+
+    let area_add: ActionHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+        this.pick_files(cx);
+    }));
+    let area_select_all: ActionHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+        this.select_all_on_page(TaskPageKind::Script, cx);
+    }));
+    let area_clear: ActionHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+        this.clear_all(cx);
+    }));
+    let select_all_disabled = total == 0 || app.all_selected_for(TaskPageKind::Script);
+    let clear_armed = app.clear_armed_for(TaskPageKind::Script);
+    let clear_disabled = total == 0;
 
     list_drop_target(div(), cx)
         .id(if wide {
@@ -235,8 +253,220 @@ fn match_list_panel(
             this.open_transcript_search(true, w, cx)
         }))
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_match_selection(cx)))
+        .context_menu(move |menu, _, _| {
+            let add = area_add.clone();
+            let select_all = area_select_all.clone();
+            let clear = area_clear.clone();
+            menu.item(
+                OneAsrMenuItem::new(t(L::MATCH_ADD_TASK))
+                    .icon(IconName::Plus)
+                    .on_click(move |e, w, c| (*add)(e, w, c)),
+            )
+            .item(
+                OneAsrMenuItem::new(t(L::QUEUE_SELECT_ALL))
+                    .icon(IconName::Check)
+                    .disabled(select_all_disabled)
+                    .on_click(move |e, w, c| (*select_all)(e, w, c)),
+            )
+            .item(OneAsrMenuItem::separator())
+            .item(
+                OneAsrMenuItem::new(if clear_armed {
+                    t(L::QUEUE_CLEAR_CONFIRM)
+                } else {
+                    t(L::QUEUE_CLEAR)
+                })
+                .icon(IconName::Trash)
+                .danger()
+                .disabled(clear_disabled)
+                .on_click(move |e, w, c| (*clear)(e, w, c)),
+            )
+        })
         .child(body)
         .into_any_element()
+}
+
+#[derive(Clone, Default)]
+struct MatchBatchSnapshot {
+    count: usize,
+    total: usize,
+    can_start: bool,
+    has_active: bool,
+    removable: bool,
+}
+
+fn match_batch_bar(
+    app: &OneAsrApp,
+    ink: &crate::design::Ink,
+    total: usize,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> Option<AnyElement> {
+    let ids = app.selected_ids_for(TaskPageKind::Script);
+    let visible = ids.len() >= 2;
+    let sample = presence(
+        "match-batch-bar-presence",
+        visible,
+        cx.theme().motion_tokens().duration_normal,
+        window,
+        cx,
+    );
+    let offset = motion::overlay_slide_offset(
+        "match-batch-bar-presence",
+        visible,
+        sample.should_render(),
+        cx.theme()
+            .motion_tokens()
+            .distance_medium
+            .to_pixels(window.rem_size()),
+        window,
+        cx,
+    );
+    let cache = window.use_keyed_state("match-batch-bar-snapshot", cx, |_, _| {
+        std::cell::RefCell::new(MatchBatchSnapshot::default())
+    });
+    if visible {
+        let tasks: Vec<&Task> = ids
+            .iter()
+            .filter_map(|id| app.tasks().iter().find(|t| t.id == *id))
+            .collect();
+        let first_startable = tasks.iter().find(|t| {
+            !matches!(t.status, TaskStatus::Processing | TaskStatus::Queued) && t.has_script()
+        });
+        let can_start = first_startable.is_some_and(|task| app.start_blocker_for(task).is_none());
+        let has_active = tasks
+            .iter()
+            .any(|t| matches!(t.status, TaskStatus::Processing | TaskStatus::Queued));
+        let removable = tasks.iter().any(|t| !t.status.locks_row_actions());
+        *cache.read(cx).borrow_mut() = MatchBatchSnapshot {
+            count: tasks.len(),
+            total,
+            can_start,
+            has_active,
+            removable,
+        };
+    }
+    if !sample.should_render() {
+        return None;
+    }
+    let snap = cache.read(cx).borrow().clone();
+    let count_label = i18n::selected_count_in(app.ui_lang(), snap.count);
+    let bar_base = div()
+        .flex()
+        .items_center()
+        .gap(px(space::S1))
+        .px(px(space::S2))
+        .py(px(5.0))
+        .rounded(px(radius::PANEL))
+        .bg(ink.surface)
+        .border_1()
+        .border_color(ink.border)
+        .shadow_lg()
+        .opacity(sample.progress)
+        .relative()
+        .top(offset);
+
+    let bar: AnyElement = if visible {
+        bar_base
+            .id("match-batch-bar")
+            .test_support()
+            .occlude()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("match-batch-count")
+                    .test_support()
+                    .px(px(space::S2))
+                    .py(px(2.0))
+                    .rounded(px(radius::PILL))
+                    .bg(ink.accent_soft)
+                    .text_size(px(fs::META))
+                    .font_weight(FontWeight(600.0))
+                    .text_color(ink.accent_fg)
+                    .child(count_label),
+            )
+            .when(snap.count < snap.total, |d| {
+                d.child(
+                    btn::ghost("match-batch-select-all")
+                        .small()
+                        .label(t(L::QUEUE_SELECT_ALL))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.select_all_on_page(TaskPageKind::Script, cx);
+                        })),
+                )
+            })
+            .child(div().w(px(1.0)).h(px(16.0)).bg(ink.border))
+            .child(
+                btn::primary("match-batch-start")
+                    .small()
+                    .icon(IconName::Play)
+                    .accessibility_label(t(L::TASK_START_ALIGN))
+                    .tooltip(t(L::TASK_START_ALIGN))
+                    .disabled(!snap.can_start)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.start_selected_on_page(TaskPageKind::Script, cx);
+                    })),
+            )
+            .when(snap.has_active, |d| {
+                d.child(
+                    btn::secondary("match-batch-stop")
+                        .small()
+                        .icon(Icon::default().data(btn::STOP_GLYPH))
+                        .accessibility_label(t(L::TASK_STOP_ALIGN))
+                        .tooltip(t(L::TASK_STOP_ALIGN))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.stop_selected_on_page(TaskPageKind::Script, cx);
+                        })),
+                )
+            })
+            .child(
+                btn::danger_icon("match-batch-remove", IconName::Trash, t(L::TASK_REMOVE))
+                    .small()
+                    .disabled(!snap.removable)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.remove_selected_on_page(TaskPageKind::Script, cx);
+                    })),
+            )
+            .child(
+                btn::icon(
+                    "match-batch-clear",
+                    IconName::X,
+                    t(L::QUEUE_CLEAR_SELECTION),
+                )
+                .small()
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.clear_match_selection(cx);
+                })),
+            )
+            .into_any_element()
+    } else {
+        bar_base
+            .id("match-batch-bar-exiting")
+            .test_support()
+            .child(
+                div()
+                    .px(px(space::S2))
+                    .py(px(2.0))
+                    .rounded(px(radius::PILL))
+                    .bg(ink.accent_soft)
+                    .text_size(px(fs::META))
+                    .font_weight(FontWeight(600.0))
+                    .text_color(ink.accent_fg)
+                    .child(count_label),
+            )
+            .into_any_element()
+    };
+
+    Some(
+        div()
+            .absolute()
+            .bottom(px(space::S3))
+            .left(px(space::S2))
+            .right(px(space::S2))
+            .flex()
+            .justify_center()
+            .child(bar)
+            .into_any_element(),
+    )
 }
 
 fn script_name(st: &StagedTranscript) -> String {
@@ -359,6 +589,7 @@ fn match_row(
     app: &OneAsrApp,
     task: &Task,
     selected: bool,
+    multi_mode: bool,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
@@ -538,10 +769,47 @@ fn match_row(
         move |e, w, c| f(e, w, c)
     });
     let click_id = id.clone();
+    let check_id = id.clone();
     let right_click_id = id.clone();
+    let row_group: SharedString = format!("match-row-{id}").into();
+    let batch_ctx = (multi_mode && selected).then(|| {
+        let sel_ids = app.selected_ids_for(TaskPageKind::Script);
+        let sel_tasks: Vec<&Task> = sel_ids
+            .iter()
+            .filter_map(|sid| app.tasks().iter().find(|t| t.id == *sid))
+            .collect();
+        let count = sel_tasks.len();
+        let first_startable = sel_tasks.iter().find(|t| {
+            !matches!(t.status, TaskStatus::Processing | TaskStatus::Queued) && t.has_script()
+        });
+        let start_disabled = !first_startable.is_some_and(|t| app.start_blocker_for(t).is_none());
+        let has_active = sel_tasks
+            .iter()
+            .any(|t| matches!(t.status, TaskStatus::Processing | TaskStatus::Queued));
+        let remove_disabled = !sel_tasks.iter().any(|t| !t.status.locks_row_actions());
+        let start: ActionHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.start_selected_on_page(TaskPageKind::Script, cx);
+        }));
+        let stop: ActionHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.stop_selected_on_page(TaskPageKind::Script, cx);
+        }));
+        let remove: ActionHandler = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.remove_selected_on_page(TaskPageKind::Script, cx);
+        }));
+        (
+            count,
+            start_disabled,
+            has_active,
+            remove_disabled,
+            start,
+            stop,
+            remove,
+        )
+    });
     let mut row = div()
         .id(ElementId::Name(format!("match-row-{id}").into()))
         .test_support()
+        .group(row_group.clone())
         .h(px(size::ROW_2))
         .w_full()
         .flex_shrink_0()
@@ -574,19 +842,32 @@ fn match_row(
                     .opacity(alpha),
             )
         })
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
             this.match_focus.focus(window, cx);
             cx.stop_propagation();
-            this.select_match(&click_id, cx);
+            let mods = ev.modifiers();
+            if mods.shift {
+                this.range_select_row(TaskPageKind::Script, &click_id, cx);
+            } else if mods.control || mods.platform {
+                this.toggle_select_row(TaskPageKind::Script, &click_id, cx);
+            } else {
+                this.select_match(&click_id, cx);
+            }
         }))
         .on_mouse_down(
             MouseButton::Right,
-            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                this.select_match(&right_click_id, cx);
+            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                this.match_focus.focus(window, cx);
+                this.prepare_context_menu_selection(TaskPageKind::Script, &right_click_id, cx);
             }),
         )
-        .child(
+        .child({
+            let show_check = multi_mode;
             div()
+                .id(ElementId::Name(format!("match-check-{id}").into()))
+                .test_support()
+                .aria_label(t(L::QUEUE_TOGGLE_SELECT))
+                .relative()
                 .w(px(36.0))
                 .h(px(36.0))
                 .flex_shrink_0()
@@ -594,9 +875,45 @@ fn match_row(
                 .items_center()
                 .justify_center()
                 .rounded(px(radius::CONTROL))
-                .bg(ink.raised)
-                .child(Icon::new(icon).small().text_color(color)),
-        )
+                .bg(if selected && multi_mode {
+                    ink.accent_soft
+                } else {
+                    ink.raised
+                })
+                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    this.match_focus.focus(window, cx);
+                    cx.stop_propagation();
+                    if ev.modifiers().shift {
+                        this.range_select_row(TaskPageKind::Script, &check_id, cx);
+                    } else {
+                        this.toggle_select_row(TaskPageKind::Script, &check_id, cx);
+                    }
+                }))
+                .child(
+                    div()
+                        .opacity(if show_check { 0.0 } else { 1.0 })
+                        .when(!show_check, |d| {
+                            d.group_hover(row_group.clone(), |s| s.opacity(0.0))
+                        })
+                        .child(Icon::new(icon).small().text_color(color)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(if show_check { 1.0 } else { 0.0 })
+                        .when(!show_check, |d| {
+                            d.group_hover(row_group.clone(), |s| s.opacity(1.0))
+                        })
+                        .child(
+                            Checkbox::new(ElementId::Name(format!("match-checkbox-{id}").into()))
+                                .checked(selected),
+                        ),
+                )
+        })
         .child(
             div()
                 .flex_1()
@@ -632,6 +949,34 @@ fn match_row(
     }
     drop_target(row, task, cx)
         .context_menu(move |menu, _, _| {
+            if let Some((count, start_disabled, has_active, remove_disabled, start, stop, remove)) =
+                &batch_ctx
+            {
+                let lang = oneasr_core::i18n::ui_lang();
+                let start = start.clone();
+                let mut menu = menu.item(
+                    OneAsrMenuItem::new(i18n::start_selected_in(lang, *count))
+                        .icon(IconName::Play)
+                        .disabled(*start_disabled)
+                        .on_click(move |e, w, cx| (*start)(e, w, cx)),
+                );
+                if *has_active {
+                    let stop = stop.clone();
+                    menu = menu.item(
+                        OneAsrMenuItem::new(i18n::stop_selected_in(lang, *count))
+                            .icon(Icon::default().data(btn::STOP_GLYPH))
+                            .on_click(move |e, w, cx| (*stop)(e, w, cx)),
+                    );
+                }
+                let remove = remove.clone();
+                return menu.item(OneAsrMenuItem::separator()).item(
+                    OneAsrMenuItem::new(i18n::remove_selected_in(lang, *count))
+                        .icon(IconName::Trash)
+                        .danger()
+                        .disabled(*remove_disabled)
+                        .on_click(move |e, w, cx| (*remove)(e, w, cx)),
+                );
+            }
             let replace = replace.clone();
             let remove_script = remove_script.clone();
             let open_folder = open_folder.clone();
@@ -805,7 +1150,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .min_h_0()
         .flex()
         .when(!wide, |d| d.flex_col())
-        .child(match_list_panel(viewport, app, &ink, cx))
+        .child(match_list_panel(viewport, app, &ink, window, cx))
         .child(body)
         .into_any_element()
 }

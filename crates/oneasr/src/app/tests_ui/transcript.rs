@@ -1354,3 +1354,92 @@ fn transcript_search_exit_keeps_count_and_clears_decorations(cx: &mut TestAppCon
     cx.executor().advance_clock(crate::design::motion::DUR_EXIT);
     assert_eq!(element_label(cx, h, "tr-search-count"), None);
 }
+
+#[gpui_kit::test]
+fn transcript_multi_select_floating_bar_and_editor_ctrl_a_isolation(cx: &mut TestAppContext) {
+    use crate::app::task::TaskPageKind;
+    use gpui_kit::Focusable as _;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let (app, h, id0) = fixture(cx, "ms-script-a", "第一段文稿", "zh", 1360., 760.);
+    cx.update(crate::bind_app_keys);
+    let dir = pin_data_root();
+    let extra: Vec<_> = ["ms-script-b", "ms-script-c"]
+        .into_iter()
+        .flat_map(|stem| {
+            let wav = dir.join(format!("{stem}.wav"));
+            let txt = dir.join(format!("{stem}.txt"));
+            std::fs::write(&wav, b"stub").ok();
+            std::fs::write(&txt, "配套文稿内容").ok();
+            [wav, txt]
+        })
+        .collect();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.add_paths(extra, cx));
+    });
+    let ids: Vec<String> = cx.update(|cx| {
+        app.read(cx)
+            .queue_view_indices(TaskPageKind::Script)
+            .into_iter()
+            .map(|ix| app.read(cx).tasks()[ix].id.clone())
+            .collect()
+    });
+    assert_eq!(ids.len(), 3);
+    assert_eq!(ids[0], id0);
+
+    let select_all_key = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    cx.update_window(h, |_, window, cx| {
+        window.render_frame(cx);
+        let panel_top = window.find("match-list-panel").bounds().origin.y;
+        // add_paths 后默认已选中最后一个挂入的文稿行 ids[2]；再勾 ids[0] 进入 2 项多选。
+        window.click(format!("match-check-{}", ids[0]), cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).selected_count_for(TaskPageKind::Script), 2);
+        assert!(window.try_find("match-batch-bar").is_some());
+        assert_eq!(
+            window
+                .find(format!("match-row-{}", ids[0]))
+                .bounds()
+                .origin
+                .y,
+            panel_top,
+            "浮动批量栏不能挤动列表首行位置"
+        );
+
+        // 点击全选按钮选中全部 3 行。
+        window.click("match-batch-select-all", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).selected_count_for(TaskPageKind::Script), 3);
+
+        // Esc 退出多选，保留文稿编辑区不闪空态。
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).selected_count_for(TaskPageKind::Script), 1);
+        assert!(window.try_find("match-batch-bar").is_none());
+        assert!(window.try_find("transcript-document").is_some());
+
+        // 焦点在文稿编辑器时，Ctrl/Cmd+A 不能抢走变成列表全选。
+        let editor_focus = app
+            .read(cx)
+            .transcript_editor
+            .as_ref()
+            .unwrap()
+            .state
+            .read(cx)
+            .focus_handle(cx);
+        editor_focus.focus(window, cx);
+        window.render_frame(cx);
+        window.press(select_all_key, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).selected_count_for(TaskPageKind::Script),
+            1,
+            "文稿编辑器内的全选不能被列表 SelectAllRows 劫持"
+        );
+    })
+    .unwrap();
+}

@@ -555,6 +555,64 @@ impl RunnerState {
         self.spawn_task(queue, id, settings, hotwords, tx)
     }
 
+    /// 批量启动选中的多条任务（按列表顺序排队，跳过已在运行/排队或未挂文稿的行）。
+    pub(crate) fn start_tasks(
+        &mut self,
+        queue: &mut QueueState,
+        ids: &[String],
+        settings: &Settings,
+        hotwords: &HotwordStore,
+        tx: &Sender<Msg>,
+    ) -> AppEffects {
+        let eligible: Vec<Task> = ids
+            .iter()
+            .filter_map(|id| queue.find_task(id).cloned())
+            .filter(|t| {
+                !matches!(t.status, TaskStatus::Processing | TaskStatus::Queued)
+                    && self.running_id.as_deref() != Some(t.id.as_str())
+                    && !t.needs_script()
+            })
+            .collect();
+        let Some(first) = eligible.first() else {
+            if ids
+                .iter()
+                .filter_map(|id| queue.find_task(id))
+                .any(Task::needs_script)
+            {
+                return AppEffects::notice(Notice::warn(crate::i18n::t(L::WHY_NO_SCRIPT)));
+            }
+            return AppEffects::notice(Notice::info(crate::i18n::t(L::NO_PENDING)));
+        };
+        if let Some(reason) = Self::start_blocker_for(settings, hotwords, first) {
+            return AppEffects::notice(blocked_notice(reason));
+        }
+        for row in &eligible {
+            let needs_save = row
+                .transcript
+                .as_ref()
+                .is_some_and(|s| s.dirty() && !s.is_srt_line_count_mismatch());
+            if needs_save
+                && let Some(Err(err)) = queue
+                    .find_task_mut(&row.id)
+                    .and_then(|t| t.transcript.as_mut())
+                    .map(|s| s.save())
+            {
+                return AppEffects::notice(Notice::error(crate::i18n::script_save_blocked(&err)));
+            }
+        }
+        self.batch.get_or_insert(BatchState::default());
+        for row in &eligible {
+            queue.enqueue(&row.id);
+        }
+        let mut effects = AppEffects::notify().with_save_queue();
+        if !self.in_flight()
+            && let Some(next) = queue.next_queued_id()
+        {
+            effects.merge(self.spawn_task(queue, &next, settings, hotwords, tx));
+        }
+        effects
+    }
+
     fn spawn_task(
         &mut self,
         queue: &mut QueueState,
@@ -681,6 +739,42 @@ impl RunnerState {
             effects.notice = Some(Notice::info(crate::i18n::t(L::TASK_CANCELLED)));
         }
         effects
+    }
+
+    /// 批量停止选中的多条任务（正在运行则请求取消，排队中打回待处理）。
+    pub(crate) fn stop_tasks(&mut self, queue: &mut QueueState, ids: &[String]) -> AppEffects {
+        let mut stopped_any = false;
+        let mut stopped_running = false;
+        for id in ids {
+            let status = queue.find_task(id).map(|t| t.status);
+            if self.running_id.as_deref() == Some(id.as_str())
+                || status == Some(TaskStatus::Processing)
+            {
+                stopped_any = true;
+                stopped_running = true;
+                if self.session.request_cancel() {
+                    self.progress = Some(RunProgress::new(
+                        crate::i18n::t(L::TASK_STOPPING).to_owned(),
+                        "unknown",
+                        None,
+                        Instant::now(),
+                    ));
+                }
+            } else if status == Some(TaskStatus::Queued) {
+                stopped_any = true;
+                if let Some(t) = queue.find_task_mut(id) {
+                    t.set_status(TaskStatus::Pending);
+                    t.queue_seq = None;
+                }
+            }
+        }
+        if !stopped_any {
+            return AppEffects::default();
+        }
+        if stopped_running && queue.next_queued_id().is_none() {
+            self.batch = None;
+        }
+        AppEffects::notice(Notice::info(crate::i18n::t(L::TASK_CANCELLED))).with_save_queue()
     }
 
     pub(crate) fn on_worker_msg(
@@ -1013,6 +1107,27 @@ impl OneAsrApp {
 
     pub(crate) fn stop_task(&mut self, id: &str, cx: &mut Context<Self>) {
         let effects = self.runner.stop_task(&mut self.queue, id);
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn start_selected_on_page(&mut self, page: TaskPageKind, cx: &mut Context<Self>) {
+        if page == TaskPageKind::Script {
+            self.sync_from_transcript_editor(cx);
+        }
+        let ids = self.queue.selected_ids(page);
+        let effects = self.runner.start_tasks(
+            &mut self.queue,
+            &ids,
+            self.settings.current(),
+            self.hotwords.store(),
+            &self.tx,
+        );
+        self.apply_effects(effects, cx);
+    }
+
+    pub(crate) fn stop_selected_on_page(&mut self, page: TaskPageKind, cx: &mut Context<Self>) {
+        let ids = self.queue.selected_ids(page);
+        let effects = self.runner.stop_tasks(&mut self.queue, &ids);
         self.apply_effects(effects, cx);
     }
 
@@ -1849,5 +1964,56 @@ mod tests {
             "已删除任务的迟到 Done 不能发绿色完成通知"
         );
         assert!(!timeline.exists(), "已删除任务的孤立时间轴缓存必须被清理");
+    }
+
+    #[test]
+    fn start_tasks_and_stop_tasks_act_only_on_selected_rows() {
+        let mut runner = RunnerState::default();
+        let mut queue = QueueState::default();
+        let mut a = task("a.wav");
+        let b = task("b.wav");
+        let c = task("c.wav");
+        let d = task("d.wav");
+        a.status = TaskStatus::Processing;
+        queue.tasks = vec![a, b, c, d];
+        let _ = runner.session.try_start("a.wav");
+        runner.running_id = Some("a.wav".into());
+
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let dir = crate::app::task::TaskTestDir::new();
+        let mut settings = qwen_settings();
+        settings.output_srt = true;
+        let asr_id = oneasr_core::ModelId::Qwen3Asr06B;
+        let align_id = settings.timeline_aligner();
+        settings.set_model_dir(
+            asr_id,
+            oneasr_core::model::testing::install_catalog_dir(asr_id, &dir.0),
+        );
+        settings.set_model_dir(
+            align_id,
+            oneasr_core::model::testing::install_catalog_dir(align_id, &dir.0),
+        );
+
+        let fx = runner.start_tasks(
+            &mut queue,
+            &["b.wav".into(), "d.wav".into()],
+            &settings,
+            &HotwordStore::default(),
+            &tx,
+        );
+        assert!(fx.save_queue);
+        assert_eq!(queue.find_task("b.wav").unwrap().status, TaskStatus::Queued);
+        assert_eq!(
+            queue.find_task("c.wav").unwrap().status,
+            TaskStatus::Pending
+        );
+        assert_eq!(queue.find_task("d.wav").unwrap().status, TaskStatus::Queued);
+
+        let _ = runner.stop_tasks(&mut queue, &["d.wav".into()]);
+        assert_eq!(queue.find_task("b.wav").unwrap().status, TaskStatus::Queued);
+        assert_eq!(
+            queue.find_task("d.wav").unwrap().status,
+            TaskStatus::Pending
+        );
     }
 }
