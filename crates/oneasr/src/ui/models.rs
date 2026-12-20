@@ -13,7 +13,7 @@ use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 use crate::ui::btn;
-use crate::ui::guide::base_card;
+use crate::ui::model_catalog::base_card;
 use crate::ui::scores::TipHandler;
 use oneasr_core::asr::ModelDirStatus;
 use oneasr_core::i18n::UiLang;
@@ -41,18 +41,6 @@ pub fn actions(_app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             )
             .small()
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_models_root(cx))),
-        )
-        // 「模型怎么选」是界面给不了的部分：一键到说明书的模型页签。
-        .child(
-            btn::icon(
-                "models-manual",
-                IconName::CircleQuestionMark,
-                t(L::M_OPEN_MANUAL),
-            )
-            .small()
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.open_manual(crate::ui::manual::ManualTab::Models, cx);
-            })),
         )
         .into_any_element()
 }

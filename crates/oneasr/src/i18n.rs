@@ -11,9 +11,8 @@ pub mod L {
     pub const NAV_SUBTITLE_EDIT: Str = Str::new("字幕", "Subtitles");
     pub const NAV_HOTWORDS: Str = Str::new("热词", "Hotwords");
     pub const NAV_SETTINGS: Str = Str::new("设置", "Settings");
-    pub const NAV_GUIDE: Str = Str::new("说明", "Manual");
     // 左栏导航名（Screen::nav_label）。侧栏展开时顶栏不再复读这一句，
-    // 只在收成图标轨时把它放回 #page-title。NAV_* 是更短的名字，留给说明书和空态按钮。
+    // 只在收成图标轨时把它放回 #page-title。NAV_* 是更短的名字，留给空态和状态文案。
     pub const SCR_QUEUE: Str = Str::new("语音转录", "Transcription");
     pub const SCR_TRANSCRIPT: Str = Str::new("文稿匹配", "Script matching");
     pub const SCR_SUBTITLE_EDIT: Str = Str::new("字幕编辑", "Subtitle editing");
@@ -22,9 +21,9 @@ pub mod L {
     pub const SCR_HISTORY: Str = Str::new("历史记录", "History");
     pub const SCR_MODELS: Str = Str::new("模型管理", "Models");
     pub const SCR_SETTINGS: Str = Str::new("偏好设置", "Preferences");
-    pub const SCR_GUIDE: Str = Str::new("使用说明", "User guide");
     pub const SIDEBAR_COLLAPSE: Str = Str::new("收起导航", "Collapse sidebar");
     pub const SIDEBAR_EXPAND: Str = Str::new("展开导航", "Expand sidebar");
+    pub const OPEN_HOMEPAGE: Str = Str::new("打开主页 · oneasr.app", "Open homepage · oneasr.app");
 
     pub const TRAY_SHOW: Str = Str::new("显示窗口", "Show window");
     pub const TRAY_QUIT: Str = Str::new("退出", "Quit");
@@ -635,7 +634,6 @@ pub mod L {
     pub const S_DISCARD: Str = Str::new("放弃", "Discard");
     pub const S_TAB_GENERAL: Str = Str::new("通用", "General");
     pub const S_TAB_OUTPUT: Str = Str::new("输出", "Output");
-    pub const S_TAB_MODELS: Str = Str::new("模型", "Models");
     pub const S_TAB_SYSTEM: Str = Str::new("系统", "System");
 
     pub const S_TAB_ENGINE: Str = Str::new("推理引擎", "Inference");
@@ -670,8 +668,6 @@ pub mod L {
     pub const S_SEG_LOOSE: Str = Str::new("宽松", "Loose");
     pub const S_BROWSE: Str = Str::new("选择…", "Browse…");
 
-    // 分区说明的入口：每个分区都能一键到说明书里对应的那一节。
-    pub const S_SECTION_MANUAL: Str = Str::new("看这一节的说明", "Read about this section");
     // 行内说明：只给「标签看不出会改变什么」的那几行，不给每一行都挂一句。
     pub const S_HINT_DEFAULT_LANG: Str = Str::new(
         "「自动」按每段音频分别判断语种",
@@ -688,6 +684,22 @@ pub mod L {
     pub const S_HINT_POLISH: Str = Str::new(
         "只改标点与空格，不动文字",
         "Touches punctuation and spacing only, never the words",
+    );
+    pub const S_HINT_TRAY: Str = Str::new(
+        "关掉窗口后，任务仍在后台继续",
+        "Tasks keep running after the window closes",
+    );
+    pub const S_HINT_ALONGSIDE: Str = Str::new(
+        "关掉后改写到下面的输出目录",
+        "Off writes to the output folder below",
+    );
+    pub const S_HINT_FORMATS: Str = Str::new(
+        "SRT 和 ASS 需要时间轴，纯 TXT 不用",
+        "SRT and ASS need timing; TXT does not",
+    );
+    pub const S_HINT_SEGMENT: Str = Str::new(
+        "中文按字数、英文按词数切行",
+        "Chinese by characters, English by words",
     );
     // 一组取舍：每个选项一句「选它会怎样」。
     pub const S_OPT_UI_LANG_SYSTEM: Str = Str::new(
@@ -831,14 +843,6 @@ pub mod L {
         "Media / TXT / SRT / VTT / ASS",
     );
 
-    pub const S_ASR_MODEL: Str = Str::new("转写模型", "Recognition model");
-    pub const S_ASR_DIR: Str = Str::new("转写模型目录", "Recognition folder");
-    pub const S_ALIGN_MODEL: Str = Str::new("时间轴模型", "Aligner model");
-    pub const S_ALIGN_DIR: Str = Str::new("时间轴模型目录", "Aligner folder");
-    pub const S_SENSEVOICE_DIR: Str = Str::new("热词模型目录", "Hotword model folder");
-    pub const S_ASR_STATE: Str = Str::new("转写状态", "Recognition status");
-    pub const S_ALIGN_STATE: Str = Str::new("时间轴状态", "Alignment status");
-    pub const S_SENSEVOICE_STATE: Str = Str::new("热词状态", "Hotword status");
     pub const S_MODEL_CANCEL: Str = Str::new("取消下载", "Cancel download");
 
     pub const S_BACKEND: Str = Str::new("推理后端", "Backend");
@@ -853,6 +857,7 @@ pub mod L {
     pub const S_COPY_PATH: Str = Str::new("复制路径", "Copy path");
     pub const S_RESET: Str = Str::new("恢复默认", "Restore defaults");
     pub const S_RESET_LABEL: Str = Str::new("重置所有设置", "Reset all settings");
+    pub const S_RESTART_SETUP: Str = Str::new("初始引导", "Setup");
     pub const S_TASK_LOG: Str = Str::new("任务日志", "Task log");
     pub const S_LOG_OPEN: Str = Str::new("打开", "Open");
     pub const S_LOG_REVEAL: Str = Str::new("定位", "Show in folder");
@@ -877,6 +882,7 @@ pub mod L {
 
     pub const S_UPDATE: Str = Str::new("版本与更新", "Version and updates");
     pub const S_REPO_PAGE: Str = Str::new("打开 GitHub 项目页", "Open the GitHub repository");
+    pub const S_HOMEPAGE: Str = Str::new("打开主页 · oneasr.app", "Open homepage · oneasr.app");
     pub const UPDATE_CHECK: Str = Str::new("检查更新", "Check for updates");
     pub const UPDATE_CHECKING: Str = Str::new("检查中…", "Checking…");
     pub const UPDATE_RECHECK: Str = Str::new("重新检查", "Check again");
@@ -964,17 +970,9 @@ pub mod L {
     pub const TASK_START_ALIGN: Str = Str::new("开始时间轴", "Start aligning");
     pub const TASK_STOP_ALIGN: Str = Str::new("停止时间轴", "Stop aligning");
 
-    pub const MODEL_STAGE_TITLE: Str = Str::new("模型", "Models");
-    pub const MODEL_STAGE_HINT: Str = Str::new(
-        "七个模型，各管一件事；体积是下载大小，不是显存占用。",
-        "Seven models, one job each; sizes are downloads, not VRAM.",
-    );
     pub const MODEL_TYPE_ASR: Str = Str::new("语音识别", "Speech recognition");
     pub const MODEL_TYPE_ALIGN: Str = Str::new("时间轴", "Alignment");
 
-    pub const MODEL_COL_NAME: Str = Str::new("模型", "Model");
-    pub const MODEL_COL_TRAIT: Str = Str::new("特点", "What stands out");
-    pub const MODEL_LANGS: Str = Str::new("语言", "Languages");
     pub const MODEL_LANGS_ASR: Str = Str::new(
         "30 种语言（中英粤日韩及欧亚多语种）",
         "30 languages (zh en yue ja ko & Eurasian)",
@@ -1024,9 +1022,6 @@ pub mod L {
         "内置 10ms 词级时间轴，长音频一段转完",
         "Built-in 10 ms word timings, long audio in one pass",
     );
-    pub const MODEL_SIZE: Str = Str::new("体积", "Size");
-    pub const MODEL_USAGE: Str = Str::new("用途", "Use");
-    pub const MODEL_WHEN: Str = Str::new("何时下载", "When");
     pub const MODEL_USE_TRANSCRIBE: Str = Str::new("转写", "Transcribe");
     pub const MODEL_USE_SCRIPT: Str = Str::new("时间轴/文稿匹配", "Timing / Scripts");
     pub const MODEL_USE_ALIGN: Str = Str::new("时间轴", "Timing");
@@ -1057,300 +1052,6 @@ pub mod L {
         "Long audio in one pass, with word timings",
     );
     pub const GUIDE_RESTART_SETUP: Str = Str::new("重新引导", "Rerun setup");
-
-    pub const M_TAB_FEATURES: Str = Str::new("功能", "Features");
-    pub const M_TAB_SETTINGS: Str = Str::new("参数", "Settings");
-    pub const M_TAB_MODELS: Str = Str::new("模型", "Models");
-    pub const M_TAB_SHORTCUTS: Str = Str::new("快捷键", "Shortcuts");
-    pub const M_OPEN_MANUAL: Str = Str::new("打开说明书", "Open the manual");
-
-    pub const M_COL_NAME: Str = Str::new("参数", "Setting");
-    pub const M_COL_BODY: Str = Str::new("说明", "What it does");
-    pub const M_COL_DEFAULT: Str = Str::new("默认 · 范围", "Default · Range");
-
-    pub const M_F_QUEUE_BODY: Str = Str::new(
-        "每个音视频一行，同一时刻只跑一个任务。",
-        "One row per file; one task runs at a time.",
-    );
-    pub const M_F_QUEUE_1: Str = Str::new(
-        "拖入音视频或文件夹，或点「添加」。",
-        "Drop in media or folders, or click Add.",
-    );
-    pub const M_F_QUEUE_2: Str = Str::new(
-        "每行可改语言与热词组；运行中锁定。",
-        "Each row sets language and hotwords; locked while running.",
-    );
-    pub const M_F_QUEUE_3: Str = Str::new(
-        "「全部开始」只跑待处理行；删行与清空可撤销。",
-        "\"Start all\" runs every pending row; removing rows can be undone.",
-    );
-    pub const M_F_QUEUE_4: Str = Str::new(
-        "↑↓ 选行，Enter 开始或停止，Ctrl+O 添加。",
-        "↑↓ selects, Enter starts or stops, Ctrl+O adds.",
-    );
-    pub const M_F_TR_BODY: Str = Str::new(
-        "配对媒体与文稿，编辑原稿，再生成时间轴字幕。",
-        "Pair media with a script, edit it, then make timed subtitles.",
-    );
-    pub const M_F_TR_1: Str = Str::new(
-        "点「添加」选音视频与同名 TXT、SRT、VTT 或 ASS。",
-        "Use Add to select media and matching TXT, SRT, VTT or ASS files.",
-    );
-    pub const M_F_TR_2: Str = Str::new(
-        "点击正文编辑，Enter 断行，行首按 Backspace 合并。",
-        "Click to edit. Enter splits a line and Backspace at the start joins it to the previous line.",
-    );
-    pub const M_F_TR_3: Str = Str::new(
-        "超长行会高亮，点击超长行数可跳到下一处。",
-        "Long lines are highlighted. Click the count to jump to the next one.",
-    );
-    pub const M_F_TR_4: Str = Str::new(
-        "写回 SRT 要求行数与时间码对得上。",
-        "Writing SRT requires the line count to match the timecodes.",
-    );
-    pub const M_F_SUBEDIT_BODY: Str = Str::new(
-        "逐条改字幕文字与起止时间，再导出成品文件。",
-        "Edit each cue's text and timings, then export the finished file.",
-    );
-    pub const M_F_SUBEDIT_1: Str = Str::new(
-        "导入字幕，或点击最近完成的任务。",
-        "Import subtitles or select a recent task.",
-    );
-    pub const M_F_SUBEDIT_2: Str = Str::new(
-        "可添加、删除、拆分与合并条目；Ctrl+Z 撤销。",
-        "Add, delete, split and merge cues; Ctrl+Z undoes.",
-    );
-    pub const M_F_SUBEDIT_3: Str = Str::new(
-        "导出 SRT、VTT 或 ASS；有时间轴可重新生成。",
-        "Export SRT, VTT or ASS; regenerate when a timeline is available.",
-    );
-    pub const M_F_SUBEDIT_4: Str = Str::new(
-        "样式与压制面板可调字体、颜色与背景盒。",
-        "Style & burn-in panel sets font, colors and background box.",
-    );
-    pub const M_F_HW_BODY: Str = Str::new(
-        "用拼音召回同音词，提升中文专有名词识别（仅中文/粤语）。",
-        "Pinyin recall catches Chinese proper nouns that sound alike (Chinese/Cantonese only).",
-    );
-    pub const M_F_HW_1: Str = Str::new(
-        "组名旁的星标设默认组；新加入的任务自动用它。",
-        "The star beside a group name marks the default that new tasks use.",
-    );
-    pub const M_F_HW_2: Str = Str::new(
-        "用逗号批量粘贴；× 删单个词。",
-        "Paste comma-separated lists; × deletes one word.",
-    );
-    pub const M_F_HW_3: Str = Str::new(
-        "保存才写盘；未保存会阻止退出。",
-        "Only Save writes to disk; unsaved changes block quitting.",
-    );
-    pub const M_F_HW_4: Str = Str::new(
-        "先用 SenseVoice 听一遍找同音词；没装先下载。",
-        "A quick first pass with SenseVoice finds the sound-alikes; download it first.",
-    );
-    pub const M_F_KEYS_BODY: Str = Str::new(
-        "语音转录与文稿匹配共用快捷键，字幕编辑另有一套。",
-        "Transcription and Script matching share one shortcut list; Subtitle editing has its own.",
-    );
-    pub const M_F_KEYS_1: Str = Str::new(
-        "语音转录与文稿匹配：↑↓ 选行；Enter 开始或停止；Delete 删除。",
-        "Transcription and Script matching: ↑↓ selects a row; Enter starts or stops; Delete removes it.",
-    );
-    pub const M_F_KEYS_2: Str = Str::new(
-        "这两页：Ctrl+O 添加文件；Ctrl+Shift+A 全部开始。",
-        "On those two pages: Ctrl+O adds files; Ctrl+Shift+A starts all.",
-    );
-    pub const M_F_KEYS_3: Str = Str::new(
-        "字幕编辑：↑↓ 选中并跳转；Enter 编辑条目；Delete 删除；Space 播放或暂停；Esc 取消编辑。Ctrl+S 保存未写盘的改动；Ctrl+Z 在字幕页撤销条目，在其他页撤销最近一次清空、删除或卸下文稿。",
-        "Subtitle editing: ↑↓ selects and seeks; Enter edits the cue; Delete deletes it; Space plays or pauses; Esc cancels the edit. Ctrl+S saves unsaved changes; Ctrl+Z undoes a cue edit on the subtitle page, and a recent clear, removal, or script detach elsewhere.",
-    );
-    pub const M_F_HIST_BODY: Str = Str::new(
-        "只留成功任务的本地副本，源文件移走也能再导出。",
-        "Only successful tasks are copied locally, so export survives moves.",
-    );
-    pub const M_F_HIST_1: Str = Str::new(
-        "可搜文件名、路径或日期；全选后批量导出或删除。",
-        "Search name, path or date; select all to export or delete.",
-    );
-    pub const M_F_HIST_2: Str = Str::new(
-        "只列真实存在或能派生的格式；重名加 (2)。",
-        "Only formats that exist or can be derived; duplicates get (2).",
-    );
-    pub const M_F_HIST_3: Str = Str::new(
-        "删除会连磁盘副本一起删，不可撤销。",
-        "Delete removes the local copies too; it cannot be undone.",
-    );
-    pub const M_F_STATS_BODY: Str = Str::new(
-        "来自本地账本，成功与失败都记；产出统计只算成功。",
-        "From the local ledger; output figures count successes only.",
-    );
-    pub const M_F_STATS_1: Str = Str::new(
-        "热力图按绝对时长分档，不按当前最大值归一。",
-        "The heatmap uses absolute bands, not a moving maximum.",
-    );
-    pub const M_F_STATS_2: Str = Str::new(
-        "按月、星期与语言分布，另有 30 天趋势。",
-        "Distribution by month, weekday and language; a 30-day trend.",
-    );
-    pub const M_F_STATS_3: Str = Str::new(
-        "没有数据显示 0；不适用显示 —；会话只列最近完成。",
-        "Missing data prints 0; not-applicable prints —; the session lists recent work.",
-    );
-
-    pub const M_SET_UI_LANG: Str = Str::new(
-        "切换即时生效，其它设置仍要保存。",
-        "Applies immediately; other settings still need Save.",
-    );
-    pub const M_SET_DEFAULT_LANG: Str = Str::new(
-        "新任务默认用它，行上仍可单独改。",
-        "New tasks start with it; each row can still override.",
-    );
-    pub const M_SET_SOUND: Str = Str::new(
-        "点击音与完成提示音一起开关。",
-        "Turns click and completion cues on or off together.",
-    );
-    pub const M_SET_TRAY: Str = Str::new(
-        "关闭窗口时收进托盘，任务继续跑。",
-        "Closing hides to the tray and keeps tasks running.",
-    );
-    pub const M_SET_BACKEND: Str = Str::new(
-        "自动 = 有显卡用显卡，否则回落 CPU。",
-        "Auto = use the GPU when there is one, otherwise CPU.",
-    );
-    pub const M_SET_VAD_REFINE: Str = Str::new(
-        "非语音整段不进识别，唱段可能消失；耗时约两倍，耳语易漏。",
-        "Non-speech never reaches the ASR; singing may vanish. About 2x runtime; whispers may be missed.",
-    );
-    pub const M_SET_BATCH: Str = Str::new(
-        "按显卡加大。一次转更多段，利用率更高。默认 1。",
-        "Raise it for the GPU. More segments at once, higher utilization. Default 1.",
-    );
-    pub const M_SET_ALONGSIDE: Str = Str::new(
-        "字幕写在源文件旁边；关闭后写到指定目录。",
-        "Subtitles land next to the source; off writes to the folder below.",
-    );
-    pub const M_SET_OUTPUT_DIR: Str = Str::new(
-        "不同源保存时，字幕写到这里。",
-        "Where subtitles go when not saving next to the source.",
-    );
-    pub const M_SET_FORMATS: Str = Str::new(
-        "可多选；SRT/ASS 要时间轴，纯 TXT 不用。",
-        "Any combination; SRT/ASS need alignment, TXT does not.",
-    );
-    pub const M_SET_POLISH: Str = Str::new(
-        "只改标点与空格，不动文字。",
-        "Touches punctuation and spacing only, never the words.",
-    );
-    pub const M_SET_HAN: Str = Str::new(
-        "只对中文/粤语生效：保留原文、简体或繁体。",
-        "Applies to Chinese/Cantonese only: keep original, Simplified or Traditional.",
-    );
-    pub const M_SET_SEGMENT: Str = Str::new(
-        "目标行长：中文 16 / 22 / 28 字，英文按词。",
-        "Target line length: 16 / 22 / 28 CJK chars, or words in English.",
-    );
-    pub const M_SET_ASR_MODEL: Str = Str::new(
-        "尺寸与规格决定速度、精度与显存。",
-        "Size and spec set speed, accuracy and VRAM.",
-    );
-    pub const M_SET_ASR_DIR: Str = Str::new(
-        "每个转写模型各记一个目录；选完原样记住。",
-        "Each recognition model keeps its own folder; picks are used as-is.",
-    );
-    pub const M_SET_ASR_STATE: Str = Str::new(
-        "模型文件不全时，这里给下载入口。",
-        "Shows a download button when model files are missing.",
-    );
-    pub const M_SET_ALIGN_MODEL: Str = Str::new(
-        "Qwen 逐字生成时间轴；CTC 帧同步，文稿匹配固定用它。",
-        "Qwen aligns per character; CTC is frame-synchronous and used for scripts.",
-    );
-    pub const M_SET_ALIGN_DIR: Str = Str::new(
-        "每个时间轴模型各记一个目录；选完原样记住。",
-        "Each aligner keeps its own folder; picks are used as-is.",
-    );
-    pub const M_SET_ALIGN_STATE: Str =
-        Str::new("纯 TXT 输出用不到它。", "Not needed for TXT-only runs.");
-    pub const M_SET_HW_DIR: Str = Str::new(
-        "热词粗转用，只有中文任务需要。",
-        "Used by the hotword first pass; Chinese tasks only.",
-    );
-    pub const M_SET_HW_STATE: Str = Str::new(
-        "模型文件不全时先下载。",
-        "Download first when files are missing.",
-    );
-    pub const M_SET_UPDATE: Str = Str::new(
-        "只检查不下载；有新版本时打开发布页。",
-        "Only checks; opens the release page when a newer version exists.",
-    );
-    pub const M_SET_CONFIG: Str = Str::new(
-        "全部设置写在这一个文件里。",
-        "Every setting lives in this one file.",
-    );
-    pub const M_SET_LOG: Str = Str::new(
-        "错误日志；可打开、定位或清空。",
-        "The error log: open, reveal or clear it.",
-    );
-    pub const M_SET_RESET: Str = Str::new(
-        "全部设置回到出厂值，界面语言保留。",
-        "Every setting returns to its factory value; the locale stays.",
-    );
-
-    pub const M_SET_THEME: Str = Str::new(
-        "换一套配色；不动任何输出",
-        "A different palette; nothing about the output changes",
-    );
-    pub const M_META_THEME: Str = Str::new("青瓷 · 5 套", "Celadon · 5 palettes");
-    pub const M_SET_FEEDBACK: Str = Str::new(
-        "打开项目的反馈页；不收集任何信息",
-        "Opens the project's issue page; nothing is collected",
-    );
-    pub const M_META_FEEDBACK: Str = Str::new("外链 · GitHub", "External · GitHub");
-    pub const M_META_UI_LANG: Str = Str::new("跟随系统 · 三档", "System · 3 choices");
-    pub const M_META_DEFAULT_LANG: Str =
-        Str::new("中文普通话 · 11 种", "Mandarin Chinese · 11 options");
-    pub const M_META_SOUND: Str = Str::new("开", "On");
-    pub const M_META_TRAY: Str = Str::new("关", "Off");
-    pub const M_SET_RESIDENT: Str = Str::new(
-        "加速批量任务：模型留在显存，不反复加载。需 8 GB 显存",
-        "Speeds up batches: models stay in VRAM instead of reloading. Needs 8 GB VRAM",
-    );
-    pub const M_META_RESIDENT: Str = Str::new("关 · 开 / 关", "Off · On / Off");
-    pub const M_META_BACKEND: Str = Str::new("自动 · 自动 / GPU / CPU", "Auto · Auto / GPU / CPU");
-    pub const M_META_VAD_REFINE: Str = Str::new("关 · 关 / 开", "Off · Off / On");
-    pub const M_META_BATCH: Str = Str::new("1 · 1–32", "1 · 1–32");
-    pub const M_META_ALONGSIDE: Str = Str::new("开", "On");
-    pub const M_META_OUTPUT_DIR: Str =
-        Str::new("默认：<app_root>/output", "Default: <app_root>/output");
-    pub const M_META_FORMATS: Str = Str::new("SRT · 至少保留一种", "SRT · keep at least one");
-    pub const M_META_POLISH: Str = Str::new("关", "Off");
-    pub const M_META_HAN: Str = Str::new(
-        "跟随识别器 · 仅中文 / 粤语",
-        "Recognizer output · zh / yue only",
-    );
-    pub const M_META_SEGMENT: Str = Str::new("标准 · 中文 22 字", "Normal · 22 CJK characters");
-    pub const M_META_ASR_MODEL: Str =
-        Str::new("0.6B / 1.7B / Fluid Pro", "0.6B / 1.7B / Fluid Pro");
-    pub const M_META_ASR_DIR: Str = Str::new("models/Qwen3-ASR-…", "models/Qwen3-ASR-…");
-    pub const M_META_ASR_STATE: Str = Str::new("缺文件 → 可下载", "Missing → download");
-    pub const M_META_ALIGN_MODEL: Str = Str::new(
-        "Qwen3-ForcedAligner-Ultra · CTC 可选",
-        "Qwen3-ForcedAligner-Ultra · CTC available",
-    );
-    pub const M_META_ALIGN_DIR: Str = Str::new(
-        "models/Qwen3-ForcedAligner-Ultra",
-        "models/Qwen3-ForcedAligner-Ultra",
-    );
-    pub const M_META_ALIGN_STATE: Str = Str::new("纯 TXT 可跳过", "Skipped for TXT-only");
-    pub const M_META_HW_DIR: Str = Str::new("models/SenseVoiceSmall", "models/SenseVoiceSmall");
-    pub const M_META_HW_STATE: Str = Str::new("缺文件 → 先下载", "Missing → download first");
-    pub const M_META_UPDATE: Str = Str::new("手动检查 · 不自动更新", "Manual · never auto-updates");
-    pub const M_META_CONFIG: Str = Str::new("JSON · 随保存写入", "JSON · written on save");
-    pub const M_META_LOG: Str = Str::new(
-        "oneasr-error.log · 保留 1 份 .old",
-        "oneasr-error.log · one .old kept",
-    );
-    pub const M_META_RESET: Str = Str::new("界面语言保留", "Locale is kept");
 
     pub const SETUP_SKIP: Str = Str::new("暂时跳过", "Skip for now");
     pub const SETUP_BACK: Str = Str::new("返回", "Back");

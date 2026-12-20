@@ -91,42 +91,18 @@ fn section_titles_carry_no_subtitle_line(cx: &mut TestAppContext) {
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        for part in crate::ui::manual::ManualSection::SETTINGS {
-            let head = window
-                .find(format!("settings-block-{}-title", part.id()))
-                .bounds();
-            let body = window
-                .find(format!("settings-block-{}-panel", part.id()))
-                .bounds();
+        for id in ["general", "engine", "output", "system"] {
+            let head = window.find(format!("settings-block-{id}-title")).bounds();
+            let body = window.find(format!("settings-block-{id}-panel")).bounds();
             let gap =
                 f32::from(body.origin.y) - (f32::from(head.origin.y) + f32::from(head.size.height));
             assert!(
                 gap <= 20.0,
-                "{} 的标题下面又挂了一句解释（间距 {gap} 像素）",
-                part.id()
+                "{id} 的标题下面又挂了一句解释（间距 {gap} 像素）"
             );
         }
     })
     .expect("渲染设置页");
-
-    // 说明书里也一样：分区名下面直接就是那张表。
-    cx.update(|cx| {
-        app.update(cx, |app, cx| {
-            app.open_manual(crate::ui::manual::ManualTab::Settings, cx);
-        });
-    });
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        let head = window.find("manual-block-general-title").bounds();
-        let table = window.find("manual-block-general-table").bounds();
-        let gap =
-            f32::from(table.origin.y) - (f32::from(head.origin.y) + f32::from(head.size.height));
-        assert!(
-            gap <= 20.0,
-            "说明书的分区名下面又挂了一句解释（间距 {gap} 像素）"
-        );
-    })
-    .expect("渲染说明书");
 }
 
 const EN_SAMPLE: &str = "Everybody has problems, even you.\n\

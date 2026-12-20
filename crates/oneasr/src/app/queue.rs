@@ -2281,7 +2281,6 @@ mod tests {
             Screen::Stats,
             Screen::History,
             Screen::Settings,
-            Screen::Guide,
         ] {
             assert!(
                 jumps_to_queue(screen, 1),

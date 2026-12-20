@@ -235,29 +235,59 @@ fn settings_cards_keep_every_row_inside_the_border(cx: &mut TestAppContext) {
     }
 }
 
-/// 设置页：一键到说明书 + 一组取舍的逐项说明。
+/// 设置页：官网与 GitHub 并排、系统区可以重跑引导，不再有问号入口。
 #[gpui_kit::test]
-fn the_settings_page_links_its_sections_and_explains_every_choice(cx: &mut TestAppContext) {
+fn the_settings_page_links_home_and_explains_nonobvious_rows(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
 
     let app = fresh_app(cx);
-    let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
     cx.update(|cx| {
         app.update(cx, |app, cx| {
             app.setup = None;
             app.screen = crate::ui::Screen::Settings;
+            app.update_settings(cx, |s| s.ui_language = "zh".to_owned());
             cx.notify();
         });
     });
 
-    // 每个分区都要有分区说明和「看说明」入口。
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        for part in crate::ui::manual::ManualSection::SETTINGS {
-            window.find(format!("settings-block-{}", part.id()));
-            window.find(format!("settings-manual-{}", part.id()));
+        for id in ["general", "engine", "output", "system"] {
+            window.find(format!("settings-block-{id}"));
+            assert!(
+                window.try_find(format!("settings-manual-{id}")).is_none(),
+                "分区 {id} 不该再有问号"
+            );
         }
-        // 一组取舍：每个选项都自带一句说明（读屏也念得到）。
+        assert!(window.try_find("settings-manual").is_none());
+        assert!(window.try_find("nav-guide").is_none());
+        window.find("update-homepage");
+        window.find("update-github");
+        window.find("settings-restart-setup");
+        assert_eq!(
+            window.find("update-homepage").label(),
+            Some(crate::i18n::t(crate::i18n::L::S_HOMEPAGE))
+        );
+        for (id, hint) in [
+            ("tray", crate::i18n::t(crate::i18n::L::S_HINT_TRAY)),
+            (
+                "alongside",
+                crate::i18n::t(crate::i18n::L::S_HINT_ALONGSIDE),
+            ),
+            ("formats", crate::i18n::t(crate::i18n::L::S_HINT_FORMATS)),
+            ("segment", crate::i18n::t(crate::i18n::L::S_HINT_SEGMENT)),
+        ] {
+            assert!(
+                hint.chars().count() <= 40,
+                "行内说明超过一行能读完的长度：{hint}"
+            );
+            assert_eq!(
+                window.find(format!("settings-hint-{id}")).label(),
+                Some(hint),
+                "设置页没画出这句说明：{id} -> {hint}"
+            );
+        }
         for id in ["ui-lang", "backend", "preset"] {
             for ix in 0..3 {
                 let hint = window
@@ -273,21 +303,39 @@ fn the_settings_page_links_its_sections_and_explains_every_choice(cx: &mut TestA
     })
     .expect("渲染设置页");
 
-    // 点「看说明」→ 说明书里同名的那一节。
     cx.update_window(handle, |_, window, cx| {
-        window.click("settings-manual-output", cx);
+        window.click("update-homepage", cx);
     })
-    .expect("点击看说明");
+    .expect("点击官网");
     assert_eq!(
-        cx.update(|cx| app.read(cx).manual_section),
-        crate::ui::manual::ManualSection::Output,
-        "必须落在同名的那一节"
+        cx.update(|cx| app.read(cx).last_opened_url.clone()),
+        Some(oneasr_core::update::HOMEPAGE.to_owned())
     );
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.screen = crate::ui::Screen::Models;
+            cx.notify();
+        });
+    });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.find("manual-block-output");
+        assert!(window.try_find("models-manual").is_none());
     })
-    .expect("说明书渲染");
+    .expect("渲染模型页");
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.screen = crate::ui::Screen::Queue;
+            cx.notify();
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.find("queue-empty-add");
+        assert!(window.try_find("queue-empty-guide").is_none());
+    })
+    .expect("渲染空队列");
 }
 
 #[gpui_kit::test]

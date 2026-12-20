@@ -74,32 +74,6 @@ pub(crate) fn measure_cells(
     }
 }
 
-pub(crate) fn segmented(
-    id: &str,
-    labels: &[&'static str],
-    marks: &[bool],
-    selected: usize,
-    window: &mut Window,
-    cx: &mut Context<OneAsrApp>,
-    on_pick: impl Fn(&mut OneAsrApp, usize, &mut Context<OneAsrApp>) + Clone + 'static,
-) -> AnyElement {
-    segmented_with(
-        SegmentedSpec {
-            id,
-            group: None,
-            labels,
-            hints: &[],
-            marks,
-            icons: &[],
-            selected,
-            full: false,
-        },
-        window,
-        cx,
-        on_pick,
-    )
-}
-
 /// 分段控件的全部静态配置收成一个结构体：调用点写命名的字段，
 /// 不再靠位置数参数（以前 11 个位置参数排错一位就选错组名）。
 pub(crate) struct SegmentedSpec<'a> {

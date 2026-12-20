@@ -301,14 +301,6 @@ fn empty_actions(cx: &mut Context<OneAsrApp>) -> AnyElement {
                 this.pick_files(cx);
             })),
         )
-        .child(
-            btn::ghost("queue-empty-guide")
-                .icon(IconName::Compass)
-                .label(t(L::NAV_GUIDE))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.go_screen(crate::ui::Screen::Guide, window, cx);
-                })),
-        )
         .into_any_element()
 }
 

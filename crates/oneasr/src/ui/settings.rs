@@ -13,7 +13,6 @@ use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{L, t};
 use crate::ui::btn;
-use crate::ui::manual::ManualSection;
 use crate::ui::segmented::SegIcon;
 
 const SINGLE_COL_MAX: f32 = 760.0;
@@ -25,17 +24,7 @@ const HINT_COL: f32 = 300.0;
 pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let dirty = app.settings_dirty();
-    let mut row = div().flex().items_center().gap(px(space::S2)).child(
-        btn::icon(
-            "settings-manual",
-            IconName::CircleQuestionMark,
-            t(L::M_OPEN_MANUAL),
-        )
-        .small()
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.open_manual(crate::ui::manual::ManualTab::Settings, cx);
-        })),
-    );
+    let mut row = div().flex().items_center().gap(px(space::S2));
     if dirty {
         row = row
             .child(
@@ -79,7 +68,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
 
     let general = section(
         &ink,
-        ManualSection::General,
+        "general",
+        t(L::S_TAB_GENERAL),
         div()
             .flex()
             .flex_col()
@@ -130,18 +120,18 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 "tray",
                 false,
                 t(L::S_TRAY),
-                None,
+                Some(t(L::S_HINT_TRAY)),
                 s.close_to_tray,
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.close_to_tray = on),
             )),
         section_top_rule(0, width.is_wide()),
-        cx,
     );
 
     let engine = section(
         &ink,
-        ManualSection::Engine,
+        "engine",
+        t(L::S_TAB_ENGINE),
         div()
             .flex()
             .flex_col()
@@ -210,7 +200,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 |this, on, cx| this.update_settings(cx, |s| s.resident_models = on),
             )),
         section_top_rule(1, width.is_wide()),
-        cx,
     );
 
     let enabled_formats = [
@@ -226,7 +215,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
 
     let output = section(
         &ink,
-        ManualSection::Output,
+        "output",
+        t(L::S_TAB_OUTPUT),
         div()
             .flex()
             .flex_col()
@@ -234,7 +224,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 "alongside",
                 false,
                 t(L::S_ALONGSIDE),
-                None,
+                Some(t(L::S_HINT_ALONGSIDE)),
                 s.save_next_to_source,
                 cx,
                 |this, on, cx| this.update_settings(cx, |s| s.save_next_to_source = on),
@@ -247,11 +237,12 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     cx,
                 ))
             })
-            .child(field(
+            .child(form_row(
                 &ink,
                 false,
+                Some("formats"),
                 t(L::S_FORMATS),
-                None,
+                Some(t(L::S_HINT_FORMATS)),
                 formats_control(s, enabled_formats, cx),
             ))
             .child(switch_row(
@@ -286,11 +277,12 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     ),
                 ))
             })
-            .child(field(
+            .child(form_row(
                 &ink,
                 true,
+                Some("segment"),
                 t(L::S_SEGMENT),
-                None,
+                Some(t(L::S_HINT_SEGMENT)),
                 seg(
                     "preset",
                     segment_labels,
@@ -314,13 +306,13 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 ),
             )),
         section_top_rule(2, width.is_wide()),
-        cx,
     );
 
     let config_path = oneasr_core::paths::settings_path();
     let system = section(
         &ink,
-        ManualSection::System,
+        "system",
+        t(L::S_TAB_SYSTEM),
         div()
             .flex()
             .flex_col()
@@ -433,6 +425,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .child(form_row(
                 &ink,
                 false,
+                None,
                 t(L::FEEDBACK),
                 None,
                 btn::secondary("settings-feedback")
@@ -444,7 +437,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             ))
             .child(form_row(
                 &ink,
-                true,
+                false,
+                None,
                 t(L::S_RESET_LABEL),
                 None,
                 btn::secondary("settings-reset")
@@ -452,24 +446,24 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.request_reset_default(window, cx);
                     })),
+            ))
+            .child(form_row(
+                &ink,
+                true,
+                None,
+                t(L::S_RESTART_SETUP),
+                None,
+                btn::secondary("settings-restart-setup")
+                    .icon(IconName::WandSparkles)
+                    .label(t(L::GUIDE_RESTART_SETUP))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.restart_setup(window, cx);
+                    })),
             )),
         section_top_rule(3, width.is_wide()),
-        cx,
     );
 
-    // 分区顺序只住一处：说明书「参数」页签的清单就是设置页的分区清单。
-    // 两边各写一份，改了一边忘了另一边，顺序就悄悄对不上了。
-    let panels: Vec<(ManualSection, AnyElement)> = vec![
-        (ManualSection::General, general),
-        (ManualSection::Engine, engine),
-        (ManualSection::Output, output),
-        (ManualSection::System, system),
-    ];
-    debug_assert_eq!(
-        panels.iter().map(|(part, _)| *part).collect::<Vec<_>>(),
-        ManualSection::SETTINGS.to_vec(),
-        "settings sections must follow the manual section list",
-    );
+    let panels: Vec<AnyElement> = vec![general, engine, output, system];
 
     let body = if width.is_wide() {
         let mut left = div()
@@ -484,7 +478,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .flex()
             .flex_col()
             .gap(px(space::S5));
-        for (ix, (_, panel)) in panels.into_iter().enumerate() {
+        for (ix, panel) in panels.into_iter().enumerate() {
             if ix < 2 {
                 left = left.child(panel);
             } else {
@@ -507,7 +501,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .flex()
             .flex_col()
             .gap(px(space::S5));
-        for (_, panel) in panels.into_iter() {
+        for panel in panels.into_iter() {
             col = col.child(panel);
         }
         div().w_full().flex().flex_col().items_center().child(col)
@@ -526,21 +520,18 @@ fn section_top_rule(index: usize, wide: bool) -> bool {
     index != 0 && !(wide && index == 2)
 }
 
-/// 一个设置分区：标题 + 「看说明」入口 + 内容。
+/// 一个设置分区：标题 + 内容。
 ///
 /// 标题下面不挂解释：字段就摆在下面，再补一句「这一节决定什么」只是噪音。
-/// 「看说明」一键到说明书里同名的那一节（概念、流程、默认值都在那边）。
 /// 分区本身不套卡：组内行与行之间已有发丝线，再套一层边框卡就是
 /// 卡在卡里（列表行画在卡面、外面再包一圈分隔，两层线抢戏）。
 fn section<T: IntoElement>(
     ink: &Ink,
-    part: ManualSection,
+    id: &'static str,
+    title: &'static str,
     panel: T,
     top_rule: bool,
-    cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
-    let title = t(part.title());
-    let id = part.id();
     div()
         .id(ElementId::Name(format!("settings-block-{id}").into()))
         .role(Role::Section)
@@ -552,35 +543,13 @@ fn section<T: IntoElement>(
             this.border_t_1().border_color(ink.border).pt(px(space::S4))
         })
         .child(
-            div().flex().flex_col().gap(px(space::S1)).child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(space::S2))
-                    .child(
-                        div()
-                            .id(ElementId::Name(format!("settings-block-{id}-title").into()))
-                            .test_support()
-                            .text_size(px(fs::CARD_TITLE))
-                            .font_weight(FontWeight(600.0))
-                            .text_color(ink.fg)
-                            .child(title),
-                    )
-                    .child(
-                        btn::icon(
-                            ElementId::Name(format!("settings-manual-{id}").into()),
-                            IconName::CircleQuestionMark,
-                            t(L::S_SECTION_MANUAL),
-                        )
-                        .small()
-                        .on_click(cx.listener(
-                            move |this, _: &ClickEvent, _, cx| {
-                                this.open_manual_section(part, cx);
-                            },
-                        )),
-                    ),
-            ),
+            div()
+                .id(ElementId::Name(format!("settings-block-{id}-title").into()))
+                .test_support()
+                .text_size(px(fs::CARD_TITLE))
+                .font_weight(FontWeight(600.0))
+                .text_color(ink.fg)
+                .child(title),
         )
         .child(
             div()
@@ -600,6 +569,7 @@ fn section<T: IntoElement>(
 fn form_row(
     ink: &Ink,
     is_last: bool,
+    hint_id: Option<&'static str>,
     label: &'static str,
     hint: Option<&'static str>,
     control: impl IntoElement,
@@ -627,13 +597,20 @@ fn form_row(
                         .child(label),
                 )
                 .when_some(hint, |this, hint| {
-                    this.child(
-                        div()
-                            .text_size(px(fs::META))
-                            .line_height(crate::design::line_meta())
-                            .text_color(ink.faint)
-                            .child(hint),
-                    )
+                    let row = div()
+                        .text_size(px(fs::META))
+                        .line_height(crate::design::line_meta())
+                        .text_color(ink.faint)
+                        .child(hint);
+                    let row = if let Some(id) = hint_id {
+                        row.id(ElementId::Name(format!("settings-hint-{id}").into()))
+                            .test_support()
+                            .aria_label(hint)
+                            .into_any_element()
+                    } else {
+                        row.into_any_element()
+                    };
+                    this.child(row)
                 }),
         )
         .child(
@@ -654,7 +631,7 @@ fn field(
     hint: Option<&'static str>,
     control: impl IntoElement,
 ) -> Div {
-    form_row(ink, is_last, label, hint, control)
+    form_row(ink, is_last, None, label, hint, control)
 }
 
 fn batch_stepper(value: usize, cx: &mut Context<OneAsrApp>) -> Div {
@@ -798,6 +775,13 @@ fn update_row(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Div {
             )
             .child(button)
             .child(
+                btn::icon("update-homepage", IconName::Globe, t(L::S_HOMEPAGE))
+                    .small()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.open_release_page(oneasr_core::update::HOMEPAGE, cx);
+                    })),
+            )
+            .child(
                 btn::icon("update-github", IconName::Github, t(L::S_REPO_PAGE))
                     .small()
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -825,6 +809,7 @@ fn switch_row(
     form_row(
         &ink,
         is_last,
+        Some(id),
         label,
         hint,
         div().flex().items_center().child(switch),
@@ -848,6 +833,7 @@ fn path_row(
     form_row(
         &ink,
         false,
+        None,
         label,
         None,
         div()

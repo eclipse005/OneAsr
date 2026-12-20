@@ -122,44 +122,6 @@ fn history_view_renders_and_routes_events_without_reentrancy(cx: &mut TestAppCon
     });
 }
 
-/// 说明书按分区列参数：点分区切换到对应的那一节。
-#[gpui_kit::test]
-fn the_manual_lists_settings_by_partition(cx: &mut TestAppContext) {
-    use gpui_kit::test::TestWindowExt as _;
-
-    let app = fresh_app(cx);
-    let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
-    cx.update(|cx| {
-        app.update(cx, |app, cx| {
-            app.setup = None;
-            app.open_manual(crate::ui::manual::ManualTab::Settings, cx);
-        });
-    });
-
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        // 分区切换器：参数按分区列，一次只讲一个分区。
-        window.find("manual-sections-0");
-        window.find("manual-block-general");
-    })
-    .expect("渲染说明书");
-
-    cx.update_window(handle, |_, window, cx| {
-        window.click("manual-sections-2", cx);
-    })
-    .expect("切换分区");
-
-    assert_eq!(
-        cx.update(|cx| app.read(cx).manual_section),
-        crate::ui::manual::ManualSection::Output
-    );
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.find("manual-block-output");
-    })
-    .expect("渲染输出分区");
-}
-
 #[gpui_kit::test]
 fn history_row_menu_targets_the_row_it_was_opened_on(cx: &mut TestAppContext) {
     use crate::i18n::{L, t};

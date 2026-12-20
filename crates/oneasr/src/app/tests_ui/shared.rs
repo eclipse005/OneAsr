@@ -221,6 +221,17 @@ pub(crate) fn assert_settings_cards_inside_the_border(window: &mut gpui_kit::Win
         "GitHub 图标按钮只能是图标宽：{:?}",
         github.bounds()
     );
+    let homepage = window.find("update-homepage");
+    assert_eq!(
+        homepage.label(),
+        Some(crate::i18n::t(crate::i18n::L::S_HOMEPAGE)),
+        "官网图标按钮要有可达名称说明去向"
+    );
+    assert!(
+        f32::from(homepage.bounds().size.width) <= 40.0,
+        "官网图标按钮只能是图标宽：{:?}",
+        homepage.bounds()
+    );
 
     let reset = window.find("settings-reset").bounds();
     let gap = f32::from(reset.origin.y)

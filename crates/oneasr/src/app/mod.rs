@@ -262,6 +262,7 @@ pub enum Msg {
 pub(crate) struct OneAsrApp {
     pub(crate) focus: FocusHandle,
     pub(crate) sidebar_focus: FocusHandle,
+    pub(crate) titlebar_logo_focus: FocusHandle,
     pub(crate) queue_focus: FocusHandle,
     pub(crate) queue_scroll: VirtualListScrollHandle,
     pub(crate) match_borders: std::cell::RefCell<
@@ -272,7 +273,6 @@ pub(crate) struct OneAsrApp {
     pub(crate) subtitle_focus: FocusHandle,
     pub(crate) settings_scroll: ScrollHandle,
     pub(crate) models_scroll: ScrollHandle,
-    pub(crate) manual_scroll: ScrollHandle,
     pub(crate) stats_scroll: ScrollHandle,
     pub(crate) subtitle_scroll: VirtualListScrollHandle,
     pub(crate) subtitle: Option<subtitle_edit::SubtitleDocState>,
@@ -291,13 +291,13 @@ pub(crate) struct OneAsrApp {
     /// Some(true/false) 是用户点过切换按钮后的选择，本次会话内记住，
     /// 不落盘（设置文件不跟着变）。
     pub(crate) sidebar_collapsed: Option<bool>,
-    /// 标题栏 Logo 开关的悬停/按住态（仅驱动图形与 PanelLeft 图标的交叉淡化与按压回弹）。
-    pub(crate) sidebar_toggle_hovered: bool,
-    pub(crate) sidebar_toggle_pressed: bool,
+    /// 标题栏标志的悬停/按住态（只驱动底色淡入与按压回弹，不改布局）。
+    pub(crate) titlebar_logo_hovered: bool,
+    pub(crate) titlebar_logo_pressed: bool,
+    /// 测试里最近一次要打开的外部地址。生产构建不记这一项，直接拉起浏览器。
+    #[cfg(test)]
+    pub(crate) last_opened_url: Option<String>,
     pub(crate) setup: Option<crate::ui::setup::SetupState>,
-    pub(crate) manual_tab: crate::ui::manual::ManualTab,
-    /// 说明书「参数」页签当前讲的分区。
-    pub(crate) manual_section: crate::ui::manual::ManualSection,
     pub(crate) picking: bool,
     #[cfg(test)]
     transcript_picker_target: Option<String>,
@@ -494,6 +494,7 @@ impl OneAsrApp {
         let mut app = Self {
             focus: cx.focus_handle(),
             sidebar_focus: cx.focus_handle(),
+            titlebar_logo_focus: cx.focus_handle(),
             queue_focus: cx.focus_handle(),
             queue_scroll: VirtualListScrollHandle::new(),
             match_borders: Default::default(),
@@ -502,7 +503,6 @@ impl OneAsrApp {
             subtitle_focus: cx.focus_handle(),
             settings_scroll: ScrollHandle::new(),
             models_scroll: ScrollHandle::new(),
-            manual_scroll: ScrollHandle::new(),
             stats_scroll: ScrollHandle::new(),
             subtitle_scroll: VirtualListScrollHandle::new(),
             subtitle: None,
@@ -513,12 +513,12 @@ impl OneAsrApp {
             subtitle_pending_open: None,
             screen: crate::ui::Screen::Queue,
             sidebar_collapsed: None,
-            sidebar_toggle_hovered: false,
-            sidebar_toggle_pressed: false,
+            titlebar_logo_hovered: false,
+            titlebar_logo_pressed: false,
+            #[cfg(test)]
+            last_opened_url: None,
             setup: in_setup
                 .then(|| crate::ui::setup::SetupState::from_settings(settings.current())),
-            manual_tab: crate::ui::manual::ManualTab::Features,
-            manual_section: crate::ui::manual::ManualSection::General,
             picking: false,
             #[cfg(test)]
             transcript_picker_target: None,
@@ -966,6 +966,12 @@ impl OneAsrApp {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
             AppCommand::OpenUrl(url) => {
+                // 界面测试不能拉起系统浏览器。地址记在应用上，断言读它。
+                #[cfg(test)]
+                {
+                    self.last_opened_url = Some(url);
+                }
+                #[cfg(not(test))]
                 if let Err(err) = crate::shell::open_url(&url) {
                     self.notice = Some(Notice::error(err));
                 }
@@ -1282,43 +1288,6 @@ impl OneAsrApp {
     pub(crate) fn go_to_queue(&mut self, cx: &mut Context<Self>) {
         self.leave_preview_page();
         self.screen = crate::ui::Screen::Queue;
-        cx.notify();
-    }
-
-    pub(crate) fn open_manual(
-        &mut self,
-        tab: crate::ui::manual::ManualTab,
-        cx: &mut Context<Self>,
-    ) {
-        self.leave_preview_page();
-        self.screen = crate::ui::Screen::Guide;
-        self.manual_tab = tab;
-        self.manual_scroll.set_offset(point(px(0.0), px(0.0)));
-        cx.notify();
-    }
-
-    /// 一键送达：设置页的某个分区 → 说明书里同名的那一节。
-    ///
-    /// 「界面给不了的那部分」放在说明书里，但说明书不该是另一条路——
-    /// 想知道这个分区到底怎么用，在原地一键就能到。
-    pub(crate) fn open_manual_section(
-        &mut self,
-        section: crate::ui::manual::ManualSection,
-        cx: &mut Context<Self>,
-    ) {
-        self.leave_preview_page();
-        self.screen = crate::ui::Screen::Guide;
-        self.manual_tab = crate::ui::manual::ManualTab::Settings;
-        self.set_manual_section(section, cx);
-    }
-
-    pub(crate) fn set_manual_section(
-        &mut self,
-        section: crate::ui::manual::ManualSection,
-        cx: &mut Context<Self>,
-    ) {
-        self.manual_section = section;
-        self.manual_scroll.set_offset(point(px(0.0), px(0.0)));
         cx.notify();
     }
 

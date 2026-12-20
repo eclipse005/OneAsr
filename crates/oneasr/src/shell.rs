@@ -35,6 +35,7 @@ pub fn open_dir(dir: &Path) -> Result<(), String> {
     launch(open_dir_plan(host(), dir), open_folder_failed)
 }
 
+#[cfg(not(test))]
 pub fn open_url(url: &str) -> Result<(), String> {
     match url_open_plan(host(), url) {
         UrlPlan::Shell(target) => shell_execute(&target),
@@ -57,7 +58,7 @@ fn url_open_plan(platform: Platform, url: &str) -> UrlPlan {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 fn shell_execute(url: &str) -> Result<(), String> {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -80,7 +81,7 @@ fn shell_execute(url: &str) -> Result<(), String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(test)))]
 fn shell_execute(url: &str) -> Result<(), String> {
     launch(open_target_plan(host(), OsStr::new(url)), open_failed)
 }

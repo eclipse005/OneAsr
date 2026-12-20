@@ -168,7 +168,6 @@ fn main() {
                         "history" => ui::Screen::History,
                         "models" => ui::Screen::Models,
                         "settings" => ui::Screen::Settings,
-                        "guide" => ui::Screen::Guide,
                         "setup" => {
                             force_setup = true;
                             ui::Screen::Queue

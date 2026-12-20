@@ -10,6 +10,9 @@ pub const RELEASES_PAGE: &str = "https://github.com/eclipse005/OneAsr/releases/l
 /// 项目仓库主页（设置页 GitHub 图标按钮的去向）。
 pub const REPO_PAGE: &str = "https://github.com/eclipse005/OneAsr";
 
+/// 产品官网。标题栏标志与设置页地球图标都打开这一页。
+pub const HOMEPAGE: &str = "https://oneasr.app/";
+
 const TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Clone, PartialEq, Eq)]

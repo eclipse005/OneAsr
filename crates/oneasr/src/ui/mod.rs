@@ -13,13 +13,11 @@ use crate::i18n::{L, t};
 pub mod btn;
 pub mod chrome;
 pub(crate) mod flags;
-pub mod guide;
-mod guide_models;
 pub mod history;
 pub mod hotwords;
 pub(crate) mod lang_picker;
-pub mod manual;
 pub mod menu;
+mod model_catalog;
 pub mod models;
 pub(crate) mod motion;
 pub(crate) mod policy;
@@ -199,12 +197,11 @@ pub enum Screen {
     History,
     Models,
     Settings,
-    Guide,
 }
 
 impl Screen {
     #[cfg(test)]
-    pub const ALL: [Screen; 9] = [
+    pub const ALL: [Screen; 8] = [
         Screen::Queue,
         Screen::Transcript,
         Screen::SubtitleEdit,
@@ -213,7 +210,6 @@ impl Screen {
         Screen::History,
         Screen::Models,
         Screen::Settings,
-        Screen::Guide,
     ];
 
     /// 左栏标签的双语条目。宽度计算要按指定语言取字，不能读全局 `ui_lang`
@@ -228,7 +224,6 @@ impl Screen {
             Screen::History => L::SCR_HISTORY,
             Screen::Models => L::SCR_MODELS,
             Screen::Settings => L::SCR_SETTINGS,
-            Screen::Guide => L::SCR_GUIDE,
         }
     }
 
@@ -246,7 +241,6 @@ impl Screen {
             Screen::History => "history",
             Screen::Models => "models",
             Screen::Settings => "settings",
-            Screen::Guide => "guide",
         }
     }
 }
@@ -314,7 +308,7 @@ impl Render for OneAsrApp {
                 .flex_col()
                 .bg(ink.bg)
                 .text_color(ink.fg)
-                .child(chrome::titlebar(self, window, cx, false))
+                .child(chrome::titlebar(self, window, cx))
                 .child(setup::render(self, window, cx))
                 .children(menu::layer(window, cx))
                 // 评分明细浮层：贴着光标，画在根上（根的原点就是窗口原点）。
@@ -418,7 +412,7 @@ impl Render for OneAsrApp {
                 if self.screen == Screen::SubtitleEdit && self.preview_fullscreen() {
                     root.child(subtitle_style::fullscreen_preview(self, window, cx))
                 } else {
-                    root.child(chrome::titlebar(self, window, cx, true))
+                    root.child(chrome::titlebar(self, window, cx))
                         .child(
                             div()
                                 .id("canvas-wrap")
@@ -565,7 +559,6 @@ impl OneAsrApp {
                     Screen::Stats => stats::render(self, window, cx),
                     Screen::History => self.history_view().clone().into_any_element(),
                     Screen::Models => models::render(self, window, cx),
-                    Screen::Guide => guide::render(self, window, cx),
                 };
 
                 // 全页面统一全宽（外壳层不再限宽居中）：正文与标题行共用
@@ -598,7 +591,7 @@ impl OneAsrApp {
             })
     }
 
-    /// 展开顶栏只写当前对象。文稿、字幕、热词、统计、模型、设置、说明
+    /// 展开顶栏只写当前对象。文稿、字幕、热词、统计、模型、设置
     /// 页内已经有标题，这里留空，避免和侧栏、状态栏、文档标题各说一遍。
     fn context_object(&self, cx: &App) -> policy::ContextObject {
         match self.screen {
@@ -621,8 +614,7 @@ impl OneAsrApp {
             | Screen::Hotwords
             | Screen::Stats
             | Screen::Models
-            | Screen::Settings
-            | Screen::Guide => policy::ContextObject::Quiet,
+            | Screen::Settings => policy::ContextObject::Quiet,
         }
     }
 
@@ -653,7 +645,6 @@ impl OneAsrApp {
             Screen::Models => models::actions(self, cx),
             Screen::SubtitleEdit => subtitle_edit::actions(self, width, cx),
             Screen::History => history::actions().into_any_element(),
-            Screen::Guide => guide::actions(self, cx).into_any_element(),
             _ => div().into_any_element(),
         };
 
