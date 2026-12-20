@@ -1455,7 +1455,7 @@ fn sidebar_toggle_collapses_to_centered_icons_and_expands_back(cx: &mut TestAppC
             assert_eq!(
                 toggle.label(),
                 Some(crate::i18n::t(crate::i18n::L::SIDEBAR_COLLAPSE)),
-                "展开时切换按钮名必须是收起导航"
+                "展开时切换按钮名必须是收起"
             );
             assert_ne!(
                 toggle.selected(),
@@ -1521,7 +1521,7 @@ fn sidebar_toggle_collapses_to_centered_icons_and_expands_back(cx: &mut TestAppC
         assert_eq!(
             window.find("sidebar-toggle").label(),
             Some(crate::i18n::t(crate::i18n::L::SIDEBAR_EXPAND)),
-            "收起时切换按钮名必须是展开导航"
+            "收起时切换按钮名必须是展开"
         );
         assert_ne!(window.find("sidebar-toggle").selected(), Some(true));
         assert_eq!(

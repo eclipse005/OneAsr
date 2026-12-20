@@ -21,8 +21,8 @@ pub mod L {
     pub const SCR_HISTORY: Str = Str::new("历史记录", "History");
     pub const SCR_MODELS: Str = Str::new("模型管理", "Models");
     pub const SCR_SETTINGS: Str = Str::new("偏好设置", "Preferences");
-    pub const SIDEBAR_COLLAPSE: Str = Str::new("收起导航", "Collapse sidebar");
-    pub const SIDEBAR_EXPAND: Str = Str::new("展开导航", "Expand sidebar");
+    pub const SIDEBAR_COLLAPSE: Str = Str::new("收起", "Collapse");
+    pub const SIDEBAR_EXPAND: Str = Str::new("展开", "Expand");
     pub const OPEN_HOMEPAGE: Str = Str::new("打开主页 · oneasr.app", "Open homepage · oneasr.app");
 
     pub const TRAY_SHOW: Str = Str::new("显示窗口", "Show window");
