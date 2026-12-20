@@ -326,9 +326,9 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 rect,
                 app.preview_fullscreen() && app.fullscreen_hud_visible(),
             );
-            let ranges = app
+            let highlight = app
                 .subtitle_state()
-                .and_then(|doc| doc.highlight_ranges(cue, now));
+                .and_then(|doc| doc.highlight_range(cue, now));
             let style = app.effective_style();
             let preview_family = app.preview_font_family(&style.font_name);
             el.child(super::subtitle_overlay::render_subtitle_overlay(
@@ -336,7 +336,7 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                 rect,
                 insets,
                 cue,
-                ranges,
+                highlight,
                 &preview_family,
             ))
         });

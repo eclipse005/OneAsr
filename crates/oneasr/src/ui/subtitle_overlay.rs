@@ -139,12 +139,29 @@ pub(super) fn styled_text_layers(
     text
 }
 
+/// 与字幕列表、时间轴块及 ASS `\k` 同步：只给已唱与当前词上文字高亮色，不画底色方块。
+pub(crate) fn karaoke_highlight_styles(
+    style: &AssStyle,
+    range: Option<Range<usize>>,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let Some(range) = range.filter(|r| style.karaoke_enabled && !r.is_empty()) else {
+        return Vec::new();
+    };
+    vec![(
+        range,
+        HighlightStyle {
+            color: Some(hsla_of(style.karaoke_color)),
+            ..Default::default()
+        },
+    )]
+}
+
 pub(crate) fn render_subtitle_overlay(
     style: &AssStyle,
     rect: VideoViewportRect,
     insets: (f32, f32),
     cue: &Cue,
-    ranges: Option<(Range<usize>, Option<Range<usize>>)>,
+    range: Option<Range<usize>>,
     preview_family: &str,
 ) -> AnyElement {
     let m = overlay_metrics(style, rect);
@@ -172,28 +189,7 @@ pub(crate) fn render_subtitle_overlay(
         1 => layer.items_center().text_center(),
         _ => layer.items_end().text_right(),
     };
-    let mut highlights = Vec::new();
-    if let Some((sung, current)) = ranges.filter(|_| style.karaoke_enabled) {
-        let highlight = hsla_of(style.karaoke_color);
-        if !sung.is_empty() {
-            highlights.push((
-                sung,
-                HighlightStyle {
-                    color: Some(highlight),
-                    ..Default::default()
-                },
-            ));
-        }
-        if let Some(current) = current {
-            highlights.push((
-                current,
-                HighlightStyle {
-                    background_color: Some(highlight.alpha(0.25)),
-                    ..Default::default()
-                },
-            ));
-        }
-    }
+    let highlights = karaoke_highlight_styles(style, range);
     let text = styled_text_layers(style, &cue.text, m, preview_family);
     let foreground = div()
         .id("se-subtitle-overlay-text")
@@ -339,5 +335,23 @@ mod tests {
             super::hud_overlay_insets(0., VideoViewportRect::default(), true),
             (0., 0.)
         );
+    }
+
+    #[test]
+    fn karaoke_overlay_colors_text_without_background_box() {
+        let style = AssStyle::default();
+        let out = super::karaoke_highlight_styles(&style, Some(0..12));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].0, 0..12);
+        assert_eq!(out[0].1.color, Some(super::hsla_of(style.karaoke_color)));
+        assert_eq!(out[0].1.background_color, None);
+
+        let disabled = AssStyle {
+            karaoke_enabled: false,
+            ..Default::default()
+        };
+        assert!(super::karaoke_highlight_styles(&disabled, Some(0..12)).is_empty());
+        assert!(super::karaoke_highlight_styles(&style, Some(0..0)).is_empty());
+        assert!(super::karaoke_highlight_styles(&style, None).is_empty());
     }
 }
