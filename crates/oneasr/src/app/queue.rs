@@ -423,7 +423,11 @@ pub(super) fn assign_queue_positions(tasks: &mut [Task], mark_queued: bool) {
     }
 }
 
-type ViewItemSizesCache = Option<((u8, usize), Rc<Vec<Size<Pixels>>>)>;
+/// 多选悬浮条盖住列表底部时的尾留白，与历史页同一高度。
+/// 这是为了对齐那条绝对定位的栏，不是一条间距刻度。
+pub(crate) const BATCH_BAR_CLEARANCE: f32 = 72.0;
+
+type ViewItemSizesCache = Option<((u8, usize, bool), Rc<Vec<Size<Pixels>>>)>;
 
 #[derive(Clone, Debug)]
 struct RowSwipeSelect {
@@ -502,30 +506,42 @@ impl QueueState {
             .position(|&ix| self.tasks[ix].id == id)
     }
 
-    /// 按页行高表：以视图内任务数为键缓存，模式与全量版一致。
+    /// 按页行高表：以「页 + 视图任务数 + 是否带批量栏尾留白」为键缓存。
+    /// 无尾调用的复用合同与以前一致（同一长度连续调用返回同一 `Rc`）。
+    /// 界面走 [`Self::item_sizes_with_tail`]；这个无尾入口只留给缓存合同的单测。
+    #[cfg(test)]
     pub(crate) fn item_sizes_for(&self, page: TaskPageKind) -> Rc<Vec<Size<Pixels>>> {
+        self.item_sizes_with_tail(page, false)
+    }
+
+    /// `tail` 且本页有行时，在末尾多一条 [`BATCH_BAR_CLEARANCE`] 高的留白。
+    /// 空列表不加：没有末行就不存在被栏挡住的问题。
+    pub(crate) fn item_sizes_with_tail(
+        &self,
+        page: TaskPageKind,
+        tail: bool,
+    ) -> Rc<Vec<Size<Pixels>>> {
         let len = self.view_len(page);
+        let with_tail = tail && len > 0;
         let key_page = match page {
             TaskPageKind::Auto => 0u8,
             TaskPageKind::Script => 1u8,
         };
+        let key = (key_page, len, with_tail);
         let mut cache = self.view_item_sizes_cache.borrow_mut();
-        let hit = cache
-            .as_ref()
-            .filter(|(key, _)| *key == (key_page, len))
-            .map(|(_, sizes)| sizes.clone());
-        match hit {
-            Some(sizes) => sizes,
-            None => {
-                let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
-                    (0..len)
-                        .map(|_| size(px(0.0), px(crate::design::tokens::size::ROW_2)))
-                        .collect(),
-                );
-                *cache = Some(((key_page, len), sizes.clone()));
-                sizes
-            }
+        if let Some((cached, sizes)) = cache.as_ref()
+            && *cached == key
+        {
+            return sizes.clone();
         }
+        let mut rows = Vec::with_capacity(len + usize::from(with_tail));
+        rows.extend((0..len).map(|_| size(px(0.0), px(crate::design::tokens::size::ROW_2))));
+        if with_tail {
+            rows.push(size(px(0.0), px(BATCH_BAR_CLEARANCE)));
+        }
+        let sizes = Rc::new(rows);
+        *cache = Some((key, sizes.clone()));
+        sizes
     }
 
     /// 任务在两页之间的归属变了（挂上文稿）时，把两页选中拨正：
@@ -1673,7 +1689,9 @@ impl OneAsrApp {
     }
 
     pub(crate) fn queue_item_sizes_for(&self, page: TaskPageKind) -> Rc<Vec<Size<Pixels>>> {
-        self.queue.item_sizes_for(page)
+        // 批量栏出现（本页选中 ≥2）时才留尾，退场期间选中已经不满 2，与历史页同一条件。
+        let tail = self.selected_count_for(page) >= 2;
+        self.queue.item_sizes_with_tail(page, tail)
     }
 
     pub(crate) fn queue_view_indices(&self, page: TaskPageKind) -> Vec<usize> {
@@ -1728,6 +1746,21 @@ impl OneAsrApp {
     }
 
     pub(crate) fn remove_task(&mut self, id: &str, cx: &mut Context<Self>) {
+        // 用户发起的单行删除（行尾垃圾桶、行菜单、文稿页垃圾桶、Delete）
+        // 都进这里。正在跑的行与 `remove_tasks`、禁用的垃圾桶同一条锁：
+        // 不删、也不把 `StopTask` 发给 worker。`QueueState::remove_task`
+        // 仍会在行被强制摘掉时取消会话，那条路径不经过这里。
+        if self
+            .queue
+            .find_task(id)
+            .is_some_and(|task| task.status.locks_row_actions())
+        {
+            self.apply_effects(
+                AppEffects::notice(Notice::warn(crate::i18n::t(L::WHY_LOCKED))),
+                cx,
+            );
+            return;
+        }
         let effects = self.queue.remove_task(id, Instant::now());
         self.match_borders.get_mut().remove(id);
         self.apply_effects(effects, cx);
@@ -2164,6 +2197,40 @@ mod tests {
         let grown = q.item_sizes_for(crate::app::task::TaskPageKind::Auto);
         assert_eq!(grown.len(), 3, "len 变化后必须按新长度重建");
         assert!(!std::rc::Rc::ptr_eq(&first, &grown));
+    }
+
+    #[test]
+    fn queue_item_sizes_tail_is_its_own_cache_key() {
+        use crate::app::task::TaskPageKind;
+
+        let q = QueueState {
+            tasks: vec![task("a.wav"), task("b.wav")],
+            ..Default::default()
+        };
+        let plain = q.item_sizes_for(TaskPageKind::Auto);
+        let tailed = q.item_sizes_with_tail(TaskPageKind::Auto, true);
+        assert_eq!(tailed.len(), plain.len() + 1);
+        assert_eq!(f32::from(tailed[2].height), super::BATCH_BAR_CLEARANCE);
+        assert!(!std::rc::Rc::ptr_eq(&plain, &tailed));
+        let tailed_again = q.item_sizes_with_tail(TaskPageKind::Auto, true);
+        assert!(
+            std::rc::Rc::ptr_eq(&tailed, &tailed_again),
+            "尾留白开关没变时必须复用同一 Rc"
+        );
+        // 单槽缓存：插过带尾的表之后，无尾调用要按自己的键重建，长度仍是任务数。
+        let plain_again = q.item_sizes_for(TaskPageKind::Auto);
+        assert_eq!(plain_again.len(), 2);
+        assert!(plain_again.iter().all(|s| f32::from(s.height) == 56.0));
+        let plain_third = q.item_sizes_for(TaskPageKind::Auto);
+        assert!(std::rc::Rc::ptr_eq(&plain_again, &plain_third));
+
+        let empty = QueueState::default();
+        assert!(
+            empty
+                .item_sizes_with_tail(TaskPageKind::Auto, true)
+                .is_empty(),
+            "空列表没有末行，不追加留白"
+        );
     }
 
     #[test]

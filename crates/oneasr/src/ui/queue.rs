@@ -71,20 +71,32 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             v_virtual_list(cx.entity(), "queue-list", item_sizes, {
                 let selected_start = selected_start.clone();
                 move |app, range, window, cx| {
+                    // 行高表在多选时多一条尾留白。回调必须按可见下标逐个返回，
+                    // 虚拟列表是按下标 zip 的，少返回一项后面的行就会错位。
+                    let row_count = indices.len();
                     let mut rows = Vec::with_capacity(range.len());
                     for view_ix in range {
-                        if let Some(task) = indices.get(view_ix).and_then(|&ix| app.tasks().get(ix))
-                        {
-                            let start = match &selected_start {
-                                Some(start) if Some(task.id.as_str()) == app.selected_id() => {
-                                    start.clone()
-                                }
-                                _ => StartAction::resolve(app, task),
-                            };
+                        if view_ix >= row_count {
                             rows.push(
-                                row(app, task, start, compact, window, cx).into_any_element(),
+                                div()
+                                    .w_full()
+                                    .h(px(crate::app::BATCH_BAR_CLEARANCE))
+                                    .into_any_element(),
                             );
+                            continue;
                         }
+                        let Some(task) = indices.get(view_ix).and_then(|&ix| app.tasks().get(ix))
+                        else {
+                            rows.push(div().w_full().h(px(size::ROW_2)).into_any_element());
+                            continue;
+                        };
+                        let start = match &selected_start {
+                            Some(start) if Some(task.id.as_str()) == app.selected_id() => {
+                                start.clone()
+                            }
+                            _ => StartAction::resolve(app, task),
+                        };
+                        rows.push(row(app, task, start, compact, window, cx).into_any_element());
                     }
                     rows
                 }

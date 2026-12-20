@@ -401,6 +401,71 @@ fn discarding_the_unsaved_changes_closes_the_window_instead_of_just_quitting(
 }
 
 #[gpui_kit::test]
+fn cancelling_the_three_button_quit_dialog_keeps_the_window_and_the_edits(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{MouseButton, point, px};
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.update_settings(cx, |s| s.sound = !s.sound);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update(|cx| {
+        let confirm = app
+            .read_with(cx, |app, _| app.close_guard())
+            .expect("有未保存的改动时，退出前必须先问");
+        let weak = app.downgrade();
+        let _ = cx.update_window(handle, |_, window, cx| {
+            crate::app::open_confirm_dialog(window, cx, weak, confirm);
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        for id in ["confirm-cancel", "confirm-discard", "confirm-commit"] {
+            assert!(window.try_find(id).is_some(), "三按钮确认框缺少 {id}");
+        }
+        let cancel = window.find("confirm-cancel").bounds();
+        let discard = window.find("confirm-discard").bounds();
+        let commit = window.find("confirm-commit").bounds();
+        assert!(
+            f32::from(cancel.right()) <= f32::from(discard.origin.x) + 1.0
+                && f32::from(discard.right()) <= f32::from(commit.origin.x) + 1.0,
+            "页脚从左到右应是取消、放弃、提交：{cancel:?} {discard:?} {commit:?}"
+        );
+        assert!(
+            (f32::from(cancel.origin.y) - f32::from(commit.origin.y)).abs() < 8.0,
+            "三个按钮应在同一行，不能挤成两行：{cancel:?} {commit:?}"
+        );
+        let at = point(cancel.origin.x + px(8.0), cancel.origin.y + px(8.0));
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("click keep editing");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("confirm-cancel").is_none());
+        assert!(window.try_find("confirm-discard").is_none());
+        assert!(window.try_find("confirm-commit").is_none());
+    })
+    .expect("dialog closed");
+
+    let mut still_open = false;
+    cx.update(|cx| {
+        let _ = handle.update(cx, |_root, _window, _| still_open = true);
+        let app = app.read(cx);
+        assert!(still_open, "取消只关对话框，窗口还在");
+        assert!(app.has_unsaved(), "取消不得放弃未保存的修改");
+        assert!(app.close_guard().is_some(), "取消不得走保存并退出");
+    });
+}
+
+#[gpui_kit::test]
 fn go_dirty_target_navigates_away_from_current_dirty_screen(cx: &mut TestAppContext) {
     use crate::ui::Screen;
     use oneasr_core::i18n::UiLang;

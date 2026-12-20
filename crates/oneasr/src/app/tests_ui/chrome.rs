@@ -11,7 +11,8 @@ fn status_bar_engine_popover_opens_upward_from_the_bar(cx: &mut TestAppContext) 
     use gpui_kit::test::TestWindowExt as _;
 
     let app = fresh_app(cx);
-    let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
+    // 紧凑窗是浮层高度的下限：两行模型卡也不许顶出窗口。
+    let handle = open_sized_window(cx, &app, 1024.0, 700.0);
 
     // 左下角状态栏的模型切换浮层必须向上展开（触发器贴着窗口底），
     // 向下展开会直接溢出窗口底部。直接置开合状态（合成点击会被
@@ -48,15 +49,220 @@ fn status_bar_engine_popover_opens_upward_from_the_bar(cx: &mut TestAppContext) 
             "浮层应贴在状态栏上方（浮层底 {popover_bottom}，触发器顶 {trigger_top}）"
         );
         assert!(f32::from(panel.origin.y) >= 0.0, "浮层不许溢出窗口顶部");
-        // 面板放宽到容纳「名称＋状态徽章＋时间轴档位」三段（324），
-        // 上限 340 是护栏不是目标：再宽就是浪费状态栏上方空间。
+        let panel_bottom = f32::from(panel.origin.y) + f32::from(panel.size.height);
+        assert!(
+            panel_bottom <= 700.0,
+            "浮层底不许贴出 700 高的窗口（bottom={panel_bottom}）"
+        );
+        // 内容宽 364：上行名称+状态，下行时间轴+规格。2px 容差给边框。
         let panel_w = f32::from(panel.size.width);
         assert!(
-            panel_w > 100.0 && panel_w <= 340.0,
-            "浮层应包住内容而不是写死宽（panel_w={panel_w}）"
+            (panel_w - 364.0).abs() <= 2.0,
+            "两行模型卡的浮层内容宽是 364（panel_w={panel_w}）"
         );
     })
     .expect("量状态栏浮层");
+}
+
+#[gpui_kit::test]
+fn engine_popover_rows_keep_english_names_on_one_line_above_the_batch_bar(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::ModelId;
+    use oneasr_core::i18n::UiLang;
+
+    /// 按这一帧的字体把整段字符串排成一行，得到不截断时的宽度。
+    fn ink_width(window: &gpui_kit::Window, text: &str, size_px: f32, weight: f32) -> f32 {
+        let mut style = window.text_style();
+        style.font_size = gpui_kit::px(size_px).into();
+        style.font_weight = gpui_kit::FontWeight(weight);
+        let shaped = window.text_system().shape_line(
+            text.to_owned().into(),
+            gpui_kit::px(size_px),
+            &[style.to_run(text.len())],
+            None,
+        );
+        f32::from(shaped.width())
+    }
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let files: Vec<_> = ["popover-a.wav", "popover-b.wav"]
+        .into_iter()
+        .map(|name| {
+            let path = dir.join(name);
+            std::fs::write(&path, b"stub").unwrap();
+            path
+        })
+        .collect();
+    clear_rows(cx, &app);
+    // 目录必须不存在：空目录会被读成「文件不完整」，测不到更长的 “Not downloaded”。
+    let empty = dir.join("absent-models");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.set_ui_language("en", cx);
+            app.update_settings(cx, |settings| {
+                for id in ModelId::all() {
+                    settings.set_model_dir(id, empty.clone());
+                }
+            });
+            app.add_paths(files, cx);
+        });
+    });
+    let ids: Vec<String> = cx.update(|cx| {
+        app.read(cx)
+            .tasks()
+            .iter()
+            .map(|task| task.id.clone())
+            .collect()
+    });
+
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    let check = |cx: &mut TestAppContext, width: f32, height: f32| {
+        cx.simulate_window_resize(
+            handle,
+            gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
+        );
+        // 批量栏和浮层都有入场位移。位移结束前绘制坐标和布局盒子对不上。
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let panel = window.find("engine-popover-panel-asr").bounds();
+            let panel_top = f32::from(panel.origin.y);
+            let panel_left = f32::from(panel.origin.x);
+            let panel_right = panel_left + f32::from(panel.size.width);
+            let panel_bottom = panel_top + f32::from(panel.size.height);
+            assert!(
+                panel_top >= 0.0 && panel_bottom <= height && panel_right <= width,
+                "{width}×{height} 浮层必须整块落在窗口内：{panel:?}"
+            );
+            assert!(
+                (f32::from(panel.size.width) - 364.0).abs() <= 2.0,
+                "内容宽应保持 364"
+            );
+
+            // 盒子比整段字符串窄，nowrap + ellipsis 就会截断。高度超过一行则是折行。
+            let fits = |id: String, text: &str, size_px: f32, weight: f32, max_h: f32| {
+                let bounds = window.find(id).bounds();
+                let left = f32::from(bounds.origin.x);
+                let top = f32::from(bounds.origin.y);
+                let w = f32::from(bounds.size.width);
+                let h = f32::from(bounds.size.height);
+                let need = ink_width(window, text, size_px, weight);
+                assert!(
+                    h <= max_h && w + 1.0 >= need,
+                    "{width}×{height} {text:?} 被折行或截断：box={w}×{h} need={need}"
+                );
+                assert!(
+                    left >= panel_left - 1.0
+                        && left + w <= panel_right + 1.0
+                        && top >= panel_top - 1.0
+                        && top + h <= panel_bottom + 1.0,
+                    "{text:?} 超出浮层：left={left} right={} top={top} bottom={}",
+                    left + w,
+                    top + h
+                );
+            };
+
+            let lang = UiLang::En;
+            let absent = crate::i18n::t(crate::i18n::L::MODELS_STATE_ABSENT);
+            let builtin = crate::i18n::t(crate::i18n::L::MODELS_BADGE_NATIVE_TIMING);
+            let (variants, _) = crate::ui::models::variant_choices(lang, ModelId::Qwen3Asr06B);
+            for id in [
+                ModelId::Qwen3Asr06B,
+                ModelId::Qwen3Asr17B,
+                ModelId::CohereTranscribe2B,
+            ] {
+                let slug = id.as_str();
+                fits(
+                    format!("engine-name-{slug}"),
+                    &crate::i18n::short_label_in(id, lang),
+                    crate::design::tokens::fs::BODY,
+                    400.0,
+                    28.0,
+                );
+                fits(
+                    format!("engine-state-{slug}"),
+                    absent,
+                    crate::design::tokens::fs::META,
+                    400.0,
+                    22.0,
+                );
+            }
+            fits(
+                format!("engine-time-{}", ModelId::CohereTranscribe2B.as_str()),
+                builtin,
+                crate::design::tokens::fs::META,
+                400.0,
+                22.0,
+            );
+            fits(
+                format!("engine-time-{}", ModelId::Qwen3Asr06B.as_str()),
+                &crate::i18n::short_label_in(ModelId::default_aligner(), lang),
+                crate::design::tokens::fs::META,
+                400.0,
+                22.0,
+            );
+            fits(
+                format!("engine-var-{}-0", ModelId::Qwen3Asr06B.as_str()),
+                variants[0],
+                crate::design::tokens::fs::META,
+                500.0,
+                24.0,
+            );
+            fits(
+                format!("engine-var-{}-1", ModelId::Qwen3Asr06B.as_str()),
+                variants[1],
+                crate::design::tokens::fs::META,
+                400.0,
+                24.0,
+            );
+
+            let name = window
+                .find(format!("engine-name-{}", ModelId::Qwen3Asr06B.as_str()))
+                .bounds();
+            let timing = window
+                .find(format!("engine-time-{}", ModelId::Qwen3Asr06B.as_str()))
+                .bounds();
+            let name_left = f32::from(name.origin.x);
+            let timing_left = f32::from(timing.origin.x);
+            assert!(
+                (name_left - timing_left).abs() <= 1.5,
+                "时间轴应落在名称正下方：name={name_left} timing={timing_left}"
+            );
+
+            // 四边形按绘制顺序排列。浮层是延迟层，最后画到浮层里的块必须晚于批量栏。
+            let bar = window.find("queue-batch-bar").bounds();
+            let quads = window.painted_quads();
+            let scale = window.scale_factor();
+            let last_in = |bounds: gpui_kit::Bounds<gpui_kit::Pixels>| {
+                let scaled = bounds.scale(scale);
+                quads
+                    .iter()
+                    .rposition(|quad| scaled.contains(&quad.bounds.center()))
+            };
+            let batch_at = last_in(bar);
+            let popover_at = last_in(panel);
+            assert!(
+                batch_at.is_some() && popover_at.is_some() && popover_at > batch_at,
+                "{width}×{height} 引擎浮层必须画在批量栏之后（命中测试才点得到浮层）：batch={batch_at:?} popover={popover_at:?}"
+            );
+        })
+        .expect("measure engine rows");
+    };
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("queue-check-{}", ids[0]), cx);
+        window.click(format!("queue-check-{}", ids[1]), cx);
+        app.update(cx, |app, cx| app.set_engine_menu("asr", true, cx));
+    })
+    .expect("open the engine popover over a multi-selection");
+    check(cx, 1360.0, 760.0);
+    check(cx, 1024.0, 700.0);
 }
 
 #[gpui_kit::test]

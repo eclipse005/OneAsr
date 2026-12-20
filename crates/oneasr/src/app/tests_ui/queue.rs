@@ -1500,3 +1500,126 @@ fn queue_left_mouse_drag_swipe_selects_backtracks_and_unchecks(cx: &mut TestAppC
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn processing_row_survives_remove_and_delete_without_stopping(cx: &mut TestAppContext) {
+    use crate::app::session::JobState;
+    use crate::app::task::TaskStatus;
+    use crate::i18n::{L, t};
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(crate::bind_app_keys);
+    let media = pin_data_root().join("locked-run.wav");
+    std::fs::write(&media, b"stub").unwrap();
+    clear_rows(cx, &app);
+    let id = cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.add_paths(vec![media], cx);
+            let id = app.tasks()[0].id.clone();
+            app.queue.find_task_mut(&id).unwrap().status = TaskStatus::Processing;
+            app.select(&id, cx);
+            assert!(
+                app.runner.arm_session_for_test(&id),
+                "测试要先把会话拨到 Running，否则 StopTask 不会留下 Cancelling"
+            );
+            id
+        })
+    });
+
+    let still_running = |cx: &mut TestAppContext, why: &str| {
+        cx.update(|cx| {
+            let app = app.read(cx);
+            assert_eq!(app.tasks().len(), 1, "{why}：行必须还在");
+            assert_eq!(app.tasks()[0].id, id);
+            assert_eq!(app.tasks()[0].status, TaskStatus::Processing);
+            assert!(
+                matches!(
+                    app.runner.session_state_for_test(),
+                    JobState::Running { .. }
+                ),
+                "{why}：不得发出 StopTask，会话应仍是 Running，实际 {:?}",
+                app.runner.session_state_for_test()
+            );
+            assert_eq!(
+                app.notice.as_ref().map(|notice| notice.text.as_str()),
+                Some(t(L::WHY_LOCKED)),
+                "{why}：拒绝删除时要用和批量删除同一句原因"
+            );
+        });
+    };
+
+    cx.update(|cx| app.update(cx, |app, cx| app.remove_task(&id, cx)));
+    still_running(cx, "remove_task");
+
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("delete", cx);
+    })
+    .expect("press delete");
+    still_running(cx, "Delete");
+}
+
+#[gpui_kit::test]
+fn queue_batch_bar_leaves_the_last_row_clear_when_scrolled_to_the_end(cx: &mut TestAppContext) {
+    use crate::app::task::TaskPageKind;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let files: Vec<_> = (0..18)
+        .map(|ix| {
+            let path = dir.join(format!("tail-{ix}.wav"));
+            std::fs::write(&path, b"stub").unwrap();
+            path
+        })
+        .collect();
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.add_paths(files, cx);
+        });
+    });
+    let ids: Vec<String> = cx.update(|cx| {
+        app.read(cx)
+            .tasks()
+            .iter()
+            .map(|task| task.id.clone())
+            .collect()
+    });
+    assert!(ids.len() >= 18);
+
+    // 加入文件会把列表滚到最后一条，开头的行不在虚拟列表里，点不到。
+    // 直接选中末尾两行，再滚到底，量的就是被批量栏挡住的那一条。
+    let last = ids.len() - 1;
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.toggle_select_row(TaskPageKind::Auto, &ids[last - 1], cx);
+            app.toggle_select_row(TaskPageKind::Auto, &ids[last], cx);
+        });
+    });
+
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("queue-batch-bar").is_some());
+        app.update(cx, |app, _| app.queue_scroll.scroll_to_bottom());
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let row = window.find(format!("row-{}", ids[last])).bounds();
+        let bar = window.find("queue-batch-bar").bounds();
+        let row_bottom = f32::from(row.origin.y) + f32::from(row.size.height);
+        let bar_top = f32::from(bar.origin.y);
+        assert!(
+            row_bottom <= bar_top + 1.0,
+            "滚到底后末行必须停在批量栏上方：row_bottom={row_bottom} bar_top={bar_top}"
+        );
+        assert_eq!(app.read(cx).selected_count_for(TaskPageKind::Auto), 2);
+    })
+    .expect("scroll queue to the end");
+}

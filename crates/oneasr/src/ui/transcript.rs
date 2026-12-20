@@ -193,14 +193,29 @@ fn match_list_panel(
                 v_virtual_list(cx.entity(), "match-list", sizes, {
                     move |app, range, window, cx| {
                         let multi_mode = app.selected_count_for(TaskPageKind::Script) >= 2;
+                        // 与队列页同一条尾留白：行高表多出来的下标要还一个空行，
+                        // 否则虚拟列表按下标 zip 时后面的行会错位。
+                        let row_count = indices.len();
                         let mut rows = Vec::with_capacity(range.len());
                         for view_ix in range {
-                            if let Some(&task_ix) = indices.get(view_ix)
-                                && let Some(task) = app.tasks().get(task_ix)
-                            {
-                                let selected = app.is_row_selected(TaskPageKind::Script, &task.id);
-                                rows.push(match_row(app, task, selected, multi_mode, window, cx));
+                            if view_ix >= row_count {
+                                rows.push(
+                                    div()
+                                        .w_full()
+                                        .h(px(crate::app::BATCH_BAR_CLEARANCE))
+                                        .into_any_element(),
+                                );
+                                continue;
                             }
+                            let Some(task) = indices
+                                .get(view_ix)
+                                .and_then(|&task_ix| app.tasks().get(task_ix))
+                            else {
+                                rows.push(div().w_full().h(px(size::ROW_2)).into_any_element());
+                                continue;
+                            };
+                            let selected = app.is_row_selected(TaskPageKind::Script, &task.id);
+                            rows.push(match_row(app, task, selected, multi_mode, window, cx));
                         }
                         rows
                     }

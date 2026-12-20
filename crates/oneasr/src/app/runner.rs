@@ -367,6 +367,19 @@ impl RunnerState {
         self.fraction = fraction;
     }
 
+    /// 把会话拨到 Running，用来证明某条路径有没有发出 `StopTask`：
+    /// `stop_task` 只有在会话已 Running 时才会把它改成 Cancelling。
+    #[cfg(test)]
+    pub(super) fn arm_session_for_test(&mut self, id: &str) -> bool {
+        self.running_id = Some(id.to_owned());
+        self.session.try_start(id).is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn session_state_for_test(&self) -> crate::app::session::JobState {
+        self.session.state().clone()
+    }
+
     pub(crate) fn fraction(&self) -> Option<f32> {
         self.fraction
     }

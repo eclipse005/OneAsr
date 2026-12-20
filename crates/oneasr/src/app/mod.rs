@@ -36,7 +36,7 @@ pub(crate) use download::DownloadState;
 use effects::{AppCommand, AppEffects};
 pub(crate) use history::{HistoryEvent, HistoryView};
 pub(crate) use hotwords::{HotwordState, hotword_group_is_default};
-pub(crate) use queue::{QueueState, UndoKind, UndoState};
+pub(crate) use queue::{BATCH_BAR_CLEARANCE, QueueState, UndoKind, UndoState};
 pub(crate) use runner::RunnerState;
 use score_tip::ScoreTipState;
 pub use settings::DirTarget;
@@ -403,6 +403,9 @@ pub(crate) fn open_confirm_dialog(
             let discard_app = app.clone();
             let commit_app = app.clone();
             let commit_kind = kind.clone();
+            // 右对齐页脚的阅读顺序：安静的取消、危险的放弃、主提交。
+            // 与两按钮 `.confirm()` 一样，取消只关对话框，不走放弃也不走提交。
+            let stay = btn::ghost("confirm-cancel").label(cancel.clone());
             let commit = btn::primary("confirm-commit")
                 .label(primary.clone())
                 .when(primary_danger, |b| b.danger());
@@ -411,6 +414,9 @@ pub(crate) fn open_confirm_dialog(
                 .when(secondary_danger, |b| b.danger());
             alert.close_button(true).footer(
                 DialogFooter::new()
+                    .child(stay.on_click(|_, window, cx| {
+                        window.close_dialog(cx);
+                    }))
                     .child(discard.on_click(move |_, window, cx| {
                         let app = discard_app.clone();
                         window.defer(cx, move |window, cx| {
