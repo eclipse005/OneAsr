@@ -965,3 +965,88 @@ fn setup_asr_featured_widget_crossfades_and_springs_height(cx: &mut TestAppConte
         "补间结束槽高必须落到 Qwen 卡高：settled={settled:?} qwen={qwen:?}"
     );
 }
+
+#[gpui_kit::test]
+fn setup_last_format_card_stays_disabled(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let handle = open_sized_window(cx, &app, 1280.0, 760.0);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.enter_setup_for_test();
+            let setup = app.setup.as_mut().expect("向导应在打开状态");
+            setup.step = crate::ui::setup::SetupStep::Formats;
+            setup.output_srt = true;
+            setup.output_txt = false;
+            setup.output_vtt = false;
+            setup.output_ass = false;
+            cx.notify();
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let checkbox = window.find("setup-fmt-srt");
+        assert_eq!(
+            checkbox.disabled(),
+            Some(true),
+            "只剩 SRT 时这枚复选框必须禁用"
+        );
+        if let Some(description) = checkbox.description() {
+            assert_eq!(description, crate::i18n::t(crate::i18n::L::S_ONE_FORMAT));
+        }
+        window.click("setup-fmt-card-srt", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("setup-fmt-srt").disabled(), Some(true));
+    })
+    .expect("lock the last format");
+    assert_eq!(
+        cx.update(|cx| app.read(cx).setup.as_ref().map(|s| s.output_srt)),
+        Some(true),
+        "点最后一张已选格式卡不能把它关掉"
+    );
+}
+
+#[gpui_kit::test]
+fn setup_language_cards_accept_keyboard(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, _| app.enter_setup_for_test());
+    });
+    let handle = open_sized_window(cx, &app, 1280.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("setup-lang-zh", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("setup-lang-zh").focused(),
+            Some(true),
+            "语言卡应能获得键盘焦点"
+        );
+        window.focus_next(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("setup-lang-en").focused(),
+            Some(true),
+            "Tab 应从中文卡走到英文卡"
+        );
+        window.press("enter", cx);
+        assert_eq!(
+            app.read(cx).setup.as_ref().map(|s| s.language.clone()),
+            Some("en".to_owned()),
+            "Enter 应选中当前语言卡"
+        );
+        window.focus_next(cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("setup-lang-ja").focused(), Some(true));
+        window.press("space", cx);
+        assert_eq!(
+            app.read(cx).setup.as_ref().map(|s| s.language.clone()),
+            Some("ja".to_owned()),
+            "空格应选中当前语言卡"
+        );
+    })
+    .unwrap();
+}

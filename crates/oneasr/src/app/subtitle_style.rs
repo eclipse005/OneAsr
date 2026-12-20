@@ -1537,6 +1537,24 @@ impl OneAsrApp {
             || window.has_active_dialog(cx)
     }
 
+    /// 检查器里某个控件（不是检查器容器本身）正拿着键盘。
+    fn inspector_control_owns_focus(&self, window: &Window, cx: &App) -> bool {
+        self.subtitle_style.controls().is_some_and(|controls| {
+            controls.focus.contains_focused(window, cx) && !controls.focus.is_focused(window)
+        })
+    }
+
+    /// 播放键的归属：字幕列表、预览或走带条。文本输入、对话框、
+    /// 检查器里的具体控件都不算。
+    fn player_surface_owns_keys(&self, window: &mut Window, cx: &mut App) -> bool {
+        if self.subtitle_text_input_focused(window, cx)
+            || self.inspector_control_owns_focus(window, cx)
+        {
+            return false;
+        }
+        self.subtitle_focus.is_focused(window) || self.subtitle_focus.contains_focused(window, cx)
+    }
+
     pub(crate) fn handle_player_key(
         &mut self,
         keystroke: &Keystroke,
@@ -1552,6 +1570,11 @@ impl OneAsrApp {
         if self.subtitle_style.speed_popover_open && keystroke.key.eq_ignore_ascii_case("escape") {
             self.close_speed_popover(true, window, cx);
             return true;
+        }
+        // 播放键只归播放面。检查器里真正聚焦的滑条、开关、按钮要自己收键；
+        // 刚打开检查器时焦点在容器上，仍算播放面，空格继续播放。
+        if !self.player_surface_owns_keys(window, cx) {
+            return false;
         }
         match (m.shift, keystroke.key.as_str()) {
             (_, "space" | " ") => self.toggle_play(cx),

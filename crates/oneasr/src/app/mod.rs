@@ -1266,7 +1266,13 @@ impl OneAsrApp {
                 self.hotwords.ensure_selected_group();
                 self.ensure_hotword_input(window, cx);
             }
-            crate::ui::Screen::History => self.ensure_history_search(window, cx),
+            // 搜索框只建输入，不拿焦点。列表句柄必须排在它后面，
+            // 进历史页就能用方向键，不必先点一行。
+            crate::ui::Screen::History => {
+                self.ensure_history_search(window, cx);
+                let focus = self.history.read(cx).focus().clone();
+                focus.focus(window, cx);
+            }
             _ => {}
         }
         cx.notify();

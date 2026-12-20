@@ -233,6 +233,11 @@ fn main() {
                     if !app.in_setup() && app.screen == ui::Screen::Queue {
                         app.queue_focus.focus(window, cx);
                     }
+                    // 与 go_screen 同一顺序：先建搜索框，再把焦点交给列表。
+                    if !app.in_setup() && app.screen == ui::Screen::History {
+                        let focus = app.history_view().read(cx).focus().clone();
+                        focus.focus(window, cx);
+                    }
                     app
                 });
                 let weak = app.downgrade();

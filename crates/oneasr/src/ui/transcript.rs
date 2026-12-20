@@ -1156,6 +1156,10 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         return list_drop_target(empty, cx)
             .id("match-empty")
             .test_support()
+            // 空页没有左栏列表，快捷键上下文得挂在这一页上，
+            // 否则第一行出现之前 Ctrl+O 等绑定没有落点。
+            .track_focus(&app.match_focus)
+            .key_context("Transcript")
             .child(super::empty_content(
                 &ink,
                 "match-empty-title",

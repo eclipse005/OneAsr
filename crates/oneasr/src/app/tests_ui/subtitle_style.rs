@@ -58,6 +58,63 @@ fn subtitle_keyboard_inspector(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn subtitle_inspector_control_does_not_take_playback_keys(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let (app, handle) = super::subtitle_edit::keyboard_editor(cx, "检查器抢键.srt");
+    cx.update_window(handle, |_, window, cx| {
+        window.click("se-style-toggle", cx);
+        window.render_frame(cx);
+        // 粗体开关在样式卡下半截，先滚进检查器视口再点。
+        let toggle = window.find("se-toggle-bold").bounds();
+        let viewport = window.find("se-inspector-scroll").bounds();
+        let delta = f32::from(toggle.origin.y) - f32::from(viewport.origin.y);
+        app.read(cx)
+            .style_state()
+            .scroll
+            .set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-delta)));
+        window.render_frame(cx);
+        window.click("se-toggle-bold", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("se-toggle-bold").focused(),
+            Some(true),
+            "点中的开关应拿到键盘"
+        );
+        let position = app.read(cx).style_state().position_ms;
+        let playing = app.read(cx).style_state().playing;
+        window.press("space", cx);
+        window.press("right", cx);
+        window.press("left", cx);
+        assert_eq!(
+            app.read(cx).style_state().playing,
+            playing,
+            "检查器开关聚焦时空格不能改播放"
+        );
+        assert_eq!(
+            app.read(cx).style_state().position_ms,
+            position,
+            "检查器开关聚焦时方向键不能快进"
+        );
+        app.update(cx, |app, cx| {
+            app.subtitle_focus.clone().focus(window, cx);
+        });
+        window.render_frame(cx);
+        window.press("space", cx);
+        assert!(
+            app.read(cx).style_state().playing,
+            "焦点回到字幕列表后空格应播放"
+        );
+        window.press("right", cx);
+        assert_ne!(
+            app.read(cx).style_state().position_ms,
+            position,
+            "焦点回到字幕列表后右方向键应快进"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn style_inspector_opens_and_preset_applies(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
     use oneasr_core::subtitle::styled::AssAlignment;

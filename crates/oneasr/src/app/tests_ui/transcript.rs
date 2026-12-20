@@ -1552,3 +1552,48 @@ fn transcript_last_line_stays_above_the_footer(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn transcript_empty_page_keeps_transcript_key_context(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(crate::bind_app_keys);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.go_screen(crate::ui::Screen::Transcript, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            window.try_find("match-empty").is_some(),
+            "没有文稿任务时应停在空页"
+        );
+        assert!(
+            app.read(cx).match_focus.is_focused(window),
+            "空文稿页应持有文稿列表的焦点"
+        );
+        assert!(
+            window.context_stack().iter().any(|ctx| {
+                ctx.primary()
+                    .is_some_and(|entry| entry.key.as_ref() == "Transcript")
+            }),
+            "空页必须挂上 Transcript 快捷键上下文"
+        );
+        assert!(
+            window
+                .available_actions(cx)
+                .iter()
+                .any(|action| action.as_any().is::<crate::AddMedia>()),
+            "空页上 Ctrl+O 的添加媒体动作应可分发"
+        );
+    })
+    .unwrap();
+}

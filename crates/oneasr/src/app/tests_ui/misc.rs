@@ -822,3 +822,82 @@ fn history_multi_select_shift_ctrl_a_esc_batch_menu_and_search_isolation(cx: &mu
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn history_entry_down_moves_selection_without_a_prior_click(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(crate::bind_app_keys);
+    let history = cx.update(|cx| app.read(cx).history_view().clone());
+    let dir = pin_data_root();
+    cx.update(|cx| {
+        history.update(cx, |view, cx| {
+            for (ix, id) in ["hd-b", "hd-a"].into_iter().enumerate() {
+                view.push_entry(
+                    crate::history::HistoryEntry {
+                        id: id.into(),
+                        created_at: format!("2026-11-26 12:0{ix}:00"),
+                        day: "2026-11-26".into(),
+                        name: format!("{id}.wav"),
+                        stem: id.into(),
+                        source: dir.join(format!("{id}.wav")),
+                        language: "zh".into(),
+                        media_sec: 10.0,
+                        process_sec: 1.0,
+                        formats: ["srt".to_owned()].into_iter().collect(),
+                        dir: dir.join("history").join(id),
+                        has_timeline: false,
+                        preset: "standard".into(),
+                        script: String::new(),
+                        beautify: false,
+                        has_transcript: false,
+                        alignment: false,
+                        asr_model: "0.6b".into(),
+                        aligner_model: "ultra".into(),
+                        size_bytes: 512,
+                        stages: Vec::new(),
+                    },
+                    cx,
+                );
+            }
+        });
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            cx.notify();
+        });
+    });
+
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.go_screen(crate::ui::Screen::History, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            history.read(cx).focus().is_focused(window),
+            "进入历史页应把焦点放在列表上"
+        );
+        let search_focused = history
+            .read(cx)
+            .search_input()
+            .expect("搜索框应已建好")
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        assert!(!search_focused, "搜索框不应抢走刚进历史页的焦点");
+        assert!(
+            history.read(cx).state().checked().is_empty(),
+            "还没按方向键时不应有选中行"
+        );
+        window.press("down", cx);
+        let first: Vec<_> = history.read(cx).state().checked().iter().cloned().collect();
+        assert_eq!(first, vec!["hd-a".to_owned()], "第一次向下应选中最新一条");
+        window.press("down", cx);
+        let second: Vec<_> = history.read(cx).state().checked().iter().cloned().collect();
+        assert_eq!(second, vec!["hd-b".to_owned()], "再按一次向下应移到下一条");
+    })
+    .unwrap();
+}

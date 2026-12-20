@@ -989,7 +989,13 @@ pub(crate) fn engines(
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
+    // 状态栏左槽自己 overflow hidden，内容宽的芯片会被裁成半个字。
+    // min_w_0 让芯片跟着槽变窄，文字在槽内用省略号收尾。
     div()
+        .min_w_0()
+        .w_full()
+        .flex_shrink_1()
+        .overflow_hidden()
         .flex()
         .items_center()
         .gap(px(if compact { space::S2 } else { space::S3 }))
@@ -1178,6 +1184,20 @@ struct EngineTriggerSpec {
     compact: bool,
 }
 
+/// 芯片里可以变窄的那一段字。圆点、短角色词、箭头不参与收缩。
+fn chip_label(text: impl Into<String>, color: Hsla, weight: f32) -> Div {
+    div()
+        .min_w_0()
+        .flex_shrink_1()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_size(px(fs::META))
+        .font_weight(FontWeight(weight))
+        .text_color(color)
+        .child(text.into())
+}
+
 fn engine_trigger(
     spec: EngineTriggerSpec,
     trigger_id: ElementId,
@@ -1190,56 +1210,73 @@ fn engine_trigger(
         .xsmall()
         .compact()
         .h(px(size::CONTROL_ROW))
+        .min_w_0()
+        .w_full()
+        .overflow_hidden()
         .rounded(px(radius::CONTROL))
         .accessibility_label(hint.clone())
         .tooltip(hint)
         .child(
             div()
+                .min_w_0()
+                .w_full()
+                .overflow_hidden()
                 .flex()
                 .items_center()
                 .gap(px(6.0))
                 .opacity(0.62 + 0.38 * p)
-                .child(div().size(px(6.0)).rounded_full().bg(spec.asr_dot))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .size(px(6.0))
+                        .rounded_full()
+                        .bg(spec.asr_dot),
+                )
                 .when(!spec.compact, |this| {
                     this.child(
                         div()
+                            .flex_shrink_0()
                             .text_size(px(fs::META))
                             .text_color(ink.faint)
                             .child(t(L::ENGINE_ASR)),
                     )
                 })
                 .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .font_weight(FontWeight(500.0))
-                        .text_color(ink.fg)
-                        .child(spec.asr_label),
+                    chip_label(spec.asr_label, ink.fg, 500.0)
+                        .id("engine-chip-asr")
+                        .test_support(),
                 )
                 .when_some(spec.asr_tail, |this, (text, fg)| {
-                    this.child(div().text_size(px(fs::META)).text_color(fg).child(text))
+                    this.child(chip_label(text, fg, 400.0))
                 })
                 .when(!spec.compact, |this| {
-                    this.child(div().w(px(1.0)).h(px(12.0)).bg(ink.border))
+                    this.child(div().flex_shrink_0().w(px(1.0)).h(px(12.0)).bg(ink.border))
                 })
-                .child(div().size(px(6.0)).rounded_full().bg(spec.timing_dot))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .size(px(6.0))
+                        .rounded_full()
+                        .bg(spec.timing_dot),
+                )
                 .when(!spec.compact, |this| {
                     this.child(
                         div()
+                            .flex_shrink_0()
                             .text_size(px(fs::META))
                             .text_color(ink.faint)
                             .child(t(L::MODELS_NATIVE_TS)),
                     )
                 })
                 .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .font_weight(FontWeight(500.0))
-                        .text_color(spec.timing_fg)
-                        .child(spec.timing_text),
+                    chip_label(spec.timing_text, spec.timing_fg, 500.0)
+                        .id("engine-chip-timing")
+                        .test_support(),
                 )
                 .when(spec.resident_badge, |this| {
                     this.child(
                         div()
+                            .flex_shrink_0()
                             .px(px(space::S2))
                             .py(px(1.0))
                             .rounded(px(radius::PILL))
@@ -1250,9 +1287,11 @@ fn engine_trigger(
                     )
                 })
                 .child(
-                    Icon::new(IconName::ChevronsUpDown)
-                        .size(px(11.0))
-                        .text_color(ink.faint),
+                    div().flex_shrink_0().child(
+                        Icon::new(IconName::ChevronsUpDown)
+                            .size(px(11.0))
+                            .text_color(ink.faint),
+                    ),
                 ),
         )
 }
@@ -1540,6 +1579,15 @@ fn engine_chip(
         .open(effective_open)
         .on_open_change(
             cx.listener(move |this, open: &bool, _, cx| this.set_engine_menu(ROLE, *open, cx)),
+        )
+        // 浮层的触发器容器才是父级排版的那一层。宽度写在内层按钮上
+        // 只会相对内容宽的外壳解析，窄窗里仍然按整段文字撑开。
+        .trigger_style(
+            StyleRefinement::default()
+                .min_w(px(0.))
+                .w_full()
+                .flex_shrink_1()
+                .overflow_hidden(),
         )
         .trigger(trigger)
         .content(move |_, _, _| {

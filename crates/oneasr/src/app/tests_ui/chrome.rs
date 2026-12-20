@@ -2160,3 +2160,109 @@ fn settings_theme_chips_keep_full_labels_at_every_window_width(cx: &mut TestAppC
         }
     }
 }
+
+#[gpui_kit::test]
+fn compact_status_chip_ellipsis_keeps_full_hint(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::ModelId;
+    use oneasr_core::settings::AsrTiming;
+
+    fn ink_width(window: &gpui_kit::Window, text: &str, size_px: f32, weight: f32) -> f32 {
+        let mut style = window.text_style();
+        style.font_size = gpui_kit::px(size_px).into();
+        style.font_weight = gpui_kit::FontWeight(weight);
+        let shaped = window.text_system().shape_line(
+            text.to_owned().into(),
+            gpui_kit::px(size_px),
+            &[style.to_run(text.len())],
+            None,
+        );
+        f32::from(shaped.width())
+    }
+
+    let app = fresh_app(cx);
+    let absent = pin_data_root().join("absent-chip-models");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.notice = Some(crate::app::Notice::info(
+                "The model folder is not on this machine, so the status line stays long.",
+            ));
+            app.update_settings(cx, |settings| {
+                settings.select_asr_model(ModelId::CohereTranscribe2B);
+                settings.set_asr_timing(
+                    ModelId::CohereTranscribe2B,
+                    AsrTiming::Aligner(ModelId::QwenAlignUltra),
+                );
+                settings.set_model_dir(ModelId::CohereTranscribe2B, absent.clone());
+                settings.set_model_dir(ModelId::QwenAlignUltra, absent.clone());
+            });
+        });
+    });
+
+    let handle = open_sized_window(cx, &app, 1024.0, 700.0);
+    let trigger_id = format!("engine-asr-{}", ModelId::CohereTranscribe2B.as_str());
+    let mut ellipsized = false;
+    for width in [1024.0_f32, 880.0, 760.0, 720.0, 640.0] {
+        cx.simulate_window_resize(
+            handle,
+            gpui_kit::size(gpui_kit::px(width), gpui_kit::px(700.0)),
+        );
+        let clipped = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let trigger = window.find(trigger_id.clone()).bounds();
+                let right = window.find("status-right").bounds();
+                let trigger_right = f32::from(trigger.origin.x) + f32::from(trigger.size.width);
+                let right_left = f32::from(right.origin.x);
+                assert!(
+                    trigger_right <= right_left + 1.0,
+                    "{width} 芯片压到了右侧状态槽：trigger_right={trigger_right} right_left={right_left}"
+                );
+                let hint = window
+                    .find(trigger_id.clone())
+                    .label()
+                    .unwrap_or("")
+                    .to_owned();
+                assert!(
+                    hint.contains("Cohere 2B") && hint.contains("Qwen FA"),
+                    "{width} 悬停全文应保留模型名，实际 {hint}"
+                );
+                let inside = |bounds: gpui_kit::Bounds<gpui_kit::Pixels>, name: &str| {
+                    let left = f32::from(bounds.origin.x);
+                    let top = f32::from(bounds.origin.y);
+                    let box_right = left + f32::from(bounds.size.width);
+                    let bottom = top + f32::from(bounds.size.height);
+                    let outer_left = f32::from(trigger.origin.x);
+                    let outer_top = f32::from(trigger.origin.y);
+                    let outer_right = outer_left + f32::from(trigger.size.width);
+                    let outer_bottom = outer_top + f32::from(trigger.size.height);
+                    assert!(
+                        left >= outer_left - 1.0
+                            && box_right <= outer_right + 1.0
+                            && top >= outer_top - 1.0
+                            && bottom <= outer_bottom + 1.0,
+                        "{width} {name} 画出了芯片：box={bounds:?} trigger={trigger:?}"
+                    );
+                };
+                let asr = window.find("engine-chip-asr").bounds();
+                let timing = window.find("engine-chip-timing").bounds();
+                inside(asr, "engine-chip-asr");
+                inside(timing, "engine-chip-timing");
+                let need = ink_width(window, "Cohere 2B", 12.0, 500.0);
+                let asr_w = f32::from(asr.size.width);
+                asr_w + 1.0 < need
+            })
+            .expect("measure status chip");
+        if clipped {
+            ellipsized = true;
+            break;
+        }
+    }
+    assert!(
+        ellipsized,
+        "收窄到 640 后「Cohere 2B」仍按整词宽度排版，省略号没有生效"
+    );
+}

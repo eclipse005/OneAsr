@@ -663,7 +663,14 @@ fn language_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
         .gap(px(space::S3));
     grid = grid.child(crate::ui::motion::frame::card_frame_anchor());
     for id in QUICK_LANGUAGES {
-        grid = grid.child(language_choice_card(id, current.as_str(), ui, &ink, cx));
+        grid = grid.child(language_choice_card(
+            id,
+            current.as_str(),
+            ui,
+            &ink,
+            window,
+            cx,
+        ));
     }
 
     // 第 6 格：跟语言卡一样大的下拉触发器。
@@ -785,12 +792,24 @@ fn language_choice_card(
     current: &str,
     ui: oneasr_core::i18n::UiLang,
     ink: &Ink,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let selected = id == current;
+    // 显式句柄才能被测试看见焦点。tab_index 单独用时 GPUI 会另建一个
+    // 观察不到的隐式句柄，Enter 和空格对不上这张卡。
+    let focus = window.use_keyed_state(
+        ElementId::Name(format!("setup-lang-focus-{id}").into()),
+        cx,
+        |_, cx| cx.focus_handle().tab_stop(true).tab_index(0),
+    );
+    let focus = focus.read(cx).clone();
     div()
         .id(ElementId::Name(format!("setup-lang-{id}").into()))
         .test_support()
+        .track_focus(&focus)
+        .tab_index(0)
+        .focus_visible(|style| style.border_color(ink.accent))
         .w(px(LANG_CARD_W))
         .h(px(LANG_CARD_H))
         .flex()
@@ -803,9 +822,16 @@ fn language_choice_card(
         .bg(ink.surface)
         .role(Role::RadioButton)
         .aria_selected(selected)
+        .aria_label(i18n::source_language_label(id, ui))
         .hover(|style| style.bg(ink.hover))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.setup_set_language(id, cx);
+        }))
+        .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+            if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
+                this.setup_set_language(id, cx);
+                cx.stop_propagation();
+            }
         }))
         .child(
             div()
@@ -851,6 +877,7 @@ fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .as_ref()
         .map(|s| (s.output_srt, s.output_txt, s.output_vtt, s.output_ass))
         .unwrap_or((true, false, false, false));
+    let enabled = [srt, txt, vtt, ass].into_iter().filter(|on| *on).count();
     let cards = div()
         .flex()
         .flex_wrap()
@@ -861,6 +888,7 @@ fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             t(L::SETUP_FMT_SRT),
             t(L::SETUP_FMT_SRT_DESC),
             srt,
+            srt && enabled == 1,
             &ink,
             cx.listener(|this, on: &bool, _, cx| this.setup_set_format("srt", *on, cx)),
         ))
@@ -869,6 +897,7 @@ fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             t(L::SETUP_FMT_VTT),
             t(L::SETUP_FMT_VTT_DESC),
             vtt,
+            vtt && enabled == 1,
             &ink,
             cx.listener(|this, on: &bool, _, cx| this.setup_set_format("vtt", *on, cx)),
         ))
@@ -877,6 +906,7 @@ fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             t(L::SETUP_FMT_ASS),
             t(L::SETUP_FMT_ASS_DESC),
             ass,
+            ass && enabled == 1,
             &ink,
             cx.listener(|this, on: &bool, _, cx| this.setup_set_format("ass", *on, cx)),
         ))
@@ -885,6 +915,7 @@ fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             t(L::SETUP_FMT_TXT),
             t(L::SETUP_FMT_TXT_DESC),
             txt,
+            txt && enabled == 1,
             &ink,
             cx.listener(|this, on: &bool, _, cx| this.setup_set_format("txt", *on, cx)),
         ));
@@ -1416,14 +1447,20 @@ fn format_card(
     title: &'static str,
     desc: &'static str,
     checked: bool,
+    only_one: bool,
     ink: &Ink,
     handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
+) -> impl IntoElement {
+    // 最后一种格式：复选框禁用，悬停文案与设置页同一句。
+    // 禁用的复选框会把点击冒泡到卡片，卡片这里也必须空操作。
     let check = Checkbox::new(ElementId::Name(format!("setup-fmt-{id}").into()))
         .checked(checked)
-        .label(title);
+        .disabled(only_one)
+        .label(title)
+        .tooltip(if only_one { t(L::S_ONE_FORMAT) } else { title });
     div()
         .id(ElementId::Name(format!("setup-fmt-card-{id}").into()))
+        .test_support()
         .w(px(220.0))
         .flex()
         .flex_col()
@@ -1438,7 +1475,12 @@ fn format_card(
             ink.surface
         })
         .hover(|style| style.bg(if checked { ink.accent_soft } else { ink.hover }))
-        .on_click(move |_, window, cx| handler(&!checked, window, cx))
+        .on_click(move |_, window, cx| {
+            if only_one {
+                return;
+            }
+            handler(&!checked, window, cx);
+        })
         .child(check)
         .child(
             div()

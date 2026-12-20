@@ -230,6 +230,8 @@ fn history_list(
 
     div()
         .id("history-list-wrap")
+        // test_support 必须写在 track_focus 前面，观察层才能看见这个句柄。
+        .test_support()
         .track_focus(view.focus())
         .key_context("History")
         .flex_1()
