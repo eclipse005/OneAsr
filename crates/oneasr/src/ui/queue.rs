@@ -291,12 +291,15 @@ fn empty_actions(cx: &mut Context<OneAsrApp>) -> AnyElement {
         .items_center()
         .gap(px(space::S2))
         .child(
-            btn::primary("queue-empty-add")
-                .icon(IconName::Plus)
-                .label(t(L::QUEUE_ADD))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.pick_files(cx);
-                })),
+            btn::commit(
+                "queue-empty-add",
+                crate::ui::policy::queue_primaries(0, 0).empty_add,
+            )
+            .icon(IconName::Plus)
+            .label(t(L::QUEUE_ADD))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.pick_files(cx);
+            })),
         )
         .child(
             btn::ghost("queue-empty-guide")
@@ -321,12 +324,15 @@ fn matched_only_empty(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -
             .items_center()
             .gap(px(space::S2))
             .child(
-                btn::primary("queue-auto-empty-add")
-                    .icon(IconName::Plus)
-                    .label(t(L::QUEUE_ADD))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.pick_files(cx);
-                    })),
+                btn::commit(
+                    "queue-auto-empty-add",
+                    crate::ui::policy::queue_primaries(0, 0).empty_add,
+                )
+                .icon(IconName::Plus)
+                .label(t(L::QUEUE_ADD))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.pick_files(cx);
+                })),
             )
             .child(
                 btn::secondary("queue-auto-empty-match")
@@ -908,14 +914,19 @@ fn multi_detail_body(
                         .flex_wrap()
                         .gap(px(space::S2))
                         .child(
-                            btn::primary("queue-detail-multi-start")
-                                .small()
-                                .icon(IconName::Play)
-                                .label(t(L::QUEUE_BATCH_START))
-                                .disabled(!can_start)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            btn::commit(
+                                "queue-detail-multi-start",
+                                crate::ui::policy::queue_primaries(count, count).detail_multi_start,
+                            )
+                            .small()
+                            .icon(IconName::Play)
+                            .label(t(L::QUEUE_BATCH_START))
+                            .disabled(!can_start)
+                            .on_click(cx.listener(
+                                |this, _: &ClickEvent, _, cx| {
                                     this.start_selected_on_page(TaskPageKind::Auto, cx);
-                                })),
+                                },
+                            )),
                         )
                         .when(has_active, |row| {
                             row.child(
@@ -934,7 +945,6 @@ fn multi_detail_body(
                                 .icon(IconName::Trash)
                                 .label(t(L::TASK_REMOVE))
                                 .disabled(!removable)
-                                .when(removable, |b| b.text_color(ink.danger))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.remove_selected_on_page(TaskPageKind::Auto, cx);
                                 })),
@@ -1153,14 +1163,17 @@ fn queue_batch_bar(
             })
             .child(div().w(px(1.0)).h(px(16.0)).bg(ink.border))
             .child(
-                btn::primary("queue-batch-start")
-                    .small()
-                    .icon(IconName::Play)
-                    .label(t(L::QUEUE_BATCH_START))
-                    .disabled(!snap.can_start)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.start_selected_on_page(TaskPageKind::Auto, cx);
-                    })),
+                btn::commit(
+                    "queue-batch-start",
+                    crate::ui::policy::queue_primaries(total, ids.len()).batch_start,
+                )
+                .small()
+                .icon(IconName::Play)
+                .label(t(L::QUEUE_BATCH_START))
+                .disabled(!snap.can_start)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.start_selected_on_page(TaskPageKind::Auto, cx);
+                })),
             )
             .when(snap.has_active, |d| {
                 d.child(
@@ -1385,7 +1398,9 @@ fn row(
     };
     let selected = app.is_row_selected(TaskPageKind::Auto, &task.id);
     let multi_mode = app.selected_count_for(TaskPageKind::Auto) >= 2;
-    let bg = if selected {
+    // 单选和多选同一套框：浅强调底 + 1px 内描边。复选框仍在行首，不再另画一条色条。
+    let row_chrome = crate::ui::policy::list_row_chrome(selected);
+    let bg = if row_chrome.accent_fill {
         ink.accent_soft
     } else {
         ink.surface
@@ -1438,7 +1453,7 @@ fn row(
             window.request_animation_frame();
             this.child(div().absolute().inset_0().bg(ink.accent_soft.alpha(alpha)))
         })
-        .when(selected && !multi_mode, |this| {
+        .when(row_chrome.inset_border, |this| {
             this.child(
                 div()
                     .absolute()
@@ -1447,14 +1462,14 @@ fn row(
                     .border_color(ink.accent.alpha(0.45)),
             )
         })
-        .when(selected && multi_mode, |this| {
+        .when(row_chrome.leading_bar_px > 0.0, |this| {
             this.child(
                 div()
                     .absolute()
                     .top_0()
                     .bottom_0()
                     .left_0()
-                    .w(px(3.0))
+                    .w(px(row_chrome.leading_bar_px))
                     .bg(ink.accent),
             )
         })
@@ -2499,6 +2514,11 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .map(|ix| app.tasks()[ix].status)
         .collect();
     let has_tasks = !auto_statuses.is_empty();
+    let header_owns = crate::ui::policy::queue_primaries(
+        auto_statuses.len(),
+        app.selected_count_for(TaskPageKind::Auto),
+    )
+    .header_start;
 
     let primary = match queue_primary(auto_statuses.iter().copied()) {
         QueuePrimary::Stop => btn::secondary("stop-all")
@@ -2508,7 +2528,7 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_all(cx))),
         QueuePrimary::Start { enabled } => {
             let blocked = app.start_blocker();
-            let mut button = btn::primary("start-all")
+            let mut button = btn::commit("start-all", header_owns)
                 .icon(IconName::Play)
                 .label(t(L::QUEUE_START_ALL))
                 .min_w(px(104.0))

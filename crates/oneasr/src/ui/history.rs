@@ -181,14 +181,18 @@ const ENTRY_LINE_H: f32 = 56.0;
 const BATCH_BAR_SPACER_H: f32 = 72.0;
 
 fn build_lines(entries: &[&HistoryEntry], batch_clearance: bool) -> Vec<Line> {
+    let groups = crate::history::group_by_day(entries);
+    // 只有一天时，工具条上的「N 条」和日头是同一句，日头不再复读。
+    let show_count = groups.len() > 1;
     let mut lines = Vec::with_capacity(entries.len() + 5);
-    for (ix, (day, group)) in crate::history::group_by_day(entries)
-        .into_iter()
-        .enumerate()
-    {
+    for (ix, (day, group)) in groups.into_iter().enumerate() {
         lines.push(Line::Day {
             label: crate::i18n::history_day_label(&day),
-            meta: crate::i18n::history_day_count(group.len()),
+            meta: if show_count {
+                crate::i18n::history_day_count(group.len())
+            } else {
+                String::new()
+            },
             separated: ix > 0,
         });
         for entry in group {
@@ -306,12 +310,14 @@ fn day_header(
                 .text_color(ink.fg)
                 .child(label.to_owned()),
         )
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(meta.to_owned()),
-        )
+        .when(!meta.is_empty(), |this| {
+            this.child(
+                div()
+                    .text_size(px(fs::META))
+                    .text_color(ink.faint)
+                    .child(meta.to_owned()),
+            )
+        })
 }
 
 /// 行底色的优先级：右键菜单打开期间目标行最优先（hover 路径被菜单屏障截走，
@@ -343,6 +349,7 @@ fn history_row(
 ) -> AnyElement {
     let id = entry.id.clone();
     let checked = view.state().checked().contains(&entry.id);
+    let row_chrome = crate::ui::policy::list_row_chrome(checked);
     let selected_count = view.state().checked().len();
     let batch_menu = checked && selected_count >= 2;
     let menu_active = view.menu_target() == Some(entry.id.as_str());
@@ -414,8 +421,8 @@ fn history_row(
         .flex()
         .items_center()
         .gap(px(space::S3))
-        // 左右内缩与工具条、日期头共用同一条 gutter 竖线；贴边全宽行不加外圆角，
-        // 避免与左侧 3px 强调竖条和右侧分隔线出现缺口。
+        // 左右内缩与工具条、日期头共用同一条 gutter 竖线。
+        // 已勾选行用浅强调底加 1px 内描边（与队列行同一套），不再画左侧色条。
         .pl(px(gutter))
         .pr(px(gutter))
         .py(px(space::S3))
@@ -429,14 +436,23 @@ fn history_row(
             matches!(row_tone(checked, menu_active), RowTone::Checked),
             |this| this.bg(ink.accent_soft),
         )
-        .when(checked, |this| {
+        .when(row_chrome.inset_border, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_color(ink.accent.alpha(0.45)),
+            )
+        })
+        .when(row_chrome.leading_bar_px > 0.0, |this| {
             this.child(
                 div()
                     .absolute()
                     .top_0()
                     .bottom_0()
                     .left_0()
-                    .w(px(3.0))
+                    .w(px(row_chrome.leading_bar_px))
                     .bg(ink.accent),
             )
         })
@@ -850,7 +866,13 @@ fn detail(
                     )
                     .child(chip(facts, ink).font_features(crate::design::tabular())),
             )
-            .child(single_actions(e, view.editable(), ink, cx));
+            .child(single_actions(
+                e,
+                view.editable(),
+                ink,
+                crate::ui::policy::history_primaries(visible.len(), n).detail_export,
+                cx,
+            ));
         return wrap(
             if strip {
                 body
@@ -950,7 +972,6 @@ fn detail(
                         btn::danger_ghost("history-detail-multi-delete")
                             .small()
                             .icon(IconName::Trash)
-                            .text_color(ink.danger)
                             .label(i18n::delete_selected_in(lang, n))
                             .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
                                 this.on_delete_checked(w, cx)
@@ -974,6 +995,7 @@ fn single_actions(
     e: &HistoryEntry,
     editable: bool,
     ink: &Ink,
+    export_primary: bool,
     cx: &mut Context<HistoryView>,
 ) -> Div {
     let export = e.id.clone();
@@ -987,7 +1009,7 @@ fn single_actions(
         .items_center()
         .gap(px(space::S1))
         .child(
-            btn::primary("history-detail-export")
+            btn::commit("history-detail-export", export_primary)
                 .small()
                 .icon(IconName::Download)
                 .label(t(L::HISTORY_EXPORT_MORE))
@@ -1033,7 +1055,6 @@ fn single_actions(
                 t(L::HISTORY_DELETE),
             )
             .small()
-            .text_color(ink.danger)
             .on_click(
                 cx.listener(move |this, _: &ClickEvent, w, cx| {
                     this.on_delete_entry(&delete, w, cx)
@@ -1330,18 +1351,20 @@ fn batch_bar(
             })
             .child(div().w(px(1.0)).h(px(16.0)).bg(ink.border))
             .child(
-                btn::primary("history-batch-export")
-                    .small()
-                    .label(t(L::HISTORY_BATCH_EXPORT))
-                    .icon(IconName::Download)
-                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                        this.begin_export_checked_at(ev.position(), cx);
-                    })),
+                btn::commit(
+                    "history-batch-export",
+                    crate::ui::policy::history_primaries(count, count).batch_export,
+                )
+                .small()
+                .label(t(L::HISTORY_BATCH_EXPORT))
+                .icon(IconName::Download)
+                .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                    this.begin_export_checked_at(ev.position(), cx);
+                })),
             )
             .child(
                 btn::danger_ghost("history-batch-delete")
                     .small()
-                    .text_color(ink.danger)
                     .label(t(L::HISTORY_BATCH_DELETE))
                     .icon(IconName::Trash)
                     .on_click(
@@ -1707,6 +1730,37 @@ mod tests {
             separated,
             vec![false, true],
             "首组由工具条底线分隔、不该再叠一条；后续组才画满宽 1px 分隔线"
+        );
+    }
+
+    #[test]
+    fn a_single_day_group_does_not_repeat_the_toolbar_count() {
+        let today = entry("today", "2026-11-25");
+        let yesterday = entry("yesterday", "2026-11-24");
+        let one_day = build_lines(&[&today], false);
+        let meta = |lines: &[Line]| {
+            lines.iter().find_map(|line| match line {
+                Line::Day { meta, .. } => Some(meta.clone()),
+                Line::Entry(_) | Line::Spacer => None,
+            })
+        };
+        assert_eq!(
+            meta(&one_day).as_deref(),
+            Some(""),
+            "只有一天时工具条已经写了条数，日头不能再写一遍"
+        );
+        let two_days = build_lines(&[&today, &yesterday], false);
+        let counts: Vec<&str> = two_days
+            .iter()
+            .filter_map(|line| match line {
+                Line::Day { meta, .. } => Some(meta.as_str()),
+                Line::Entry(_) | Line::Spacer => None,
+            })
+            .collect();
+        assert_eq!(counts.len(), 2);
+        assert!(
+            counts.iter().all(|meta| !meta.is_empty()),
+            "跨天时每一天自己的条数仍然要留着：{counts:?}"
         );
     }
 }

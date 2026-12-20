@@ -1441,7 +1441,6 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .accessibility_label(reset)
             .tooltip(reset)
             .disabled(reset_disabled)
-            .when(!reset_disabled, |b| b.text_color(ink.danger))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.reset_style_to_default(window, cx);
             })),

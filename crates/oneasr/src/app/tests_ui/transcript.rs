@@ -649,16 +649,14 @@ fn match_panel_accepts_media_and_subtitles(cx: &mut TestAppContext) {
     use gpui_kit::{ExternalPaths, FileDropEvent, InputEvent as _};
     let (app, handle, _) = fixture(cx, "panel", "原稿", "zh", 1360., 760.);
     let dir = crate::app::task::TaskTestDir::new();
-    for (lang, label, ext, raw) in [
+    for (lang, ext, raw) in [
         (
             "zh",
-            "添加",
             "vtt",
             "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nwords\n",
         ),
         (
             "en",
-            "Add",
             "ass",
             "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,words",
         ),
@@ -667,6 +665,12 @@ fn match_panel_accepts_media_and_subtitles(cx: &mut TestAppContext) {
             app.update(cx, |app, cx| {
                 app.update_settings(cx, |s| s.ui_language = lang.to_owned())
             })
+        });
+        // 添加会先打开文件框，按钮文案跟双语表走（带省略号）。
+        let label = crate::i18n::L::MATCH_ADD_TASK.get(if lang == "zh" {
+            oneasr_core::i18n::UiLang::Zh
+        } else {
+            oneasr_core::i18n::UiLang::En
         });
         assert_eq!(
             element_label(cx, handle, "match-add").as_deref(),

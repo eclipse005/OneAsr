@@ -112,7 +112,7 @@ impl BtnRole {
                 quiet(p.accent_soft, p.accent_fg),
             ],
             Self::DangerGhost => [
-                quiet(p.danger_soft.opacity(0.), p.muted),
+                quiet(p.danger_soft.opacity(0.), p.danger),
                 quiet(p.danger_soft, p.danger),
                 quiet(lerp_color(p.danger_soft, p.danger, 0.17), p.danger),
             ],
@@ -247,6 +247,12 @@ fn button(id: impl Into<ElementId>, role: BtnRole) -> OneAsrButton {
 
 pub(crate) fn primary(id: impl Into<ElementId>) -> OneAsrButton {
     button(id, BtnRole::Primary)
+}
+
+/// 同一决策面只有一个主按钮。`owns` 为真时画主按钮，否则降为次按钮。
+/// 标识、文案、提示和点击仍由调用方接上。
+pub(crate) fn commit(id: impl Into<ElementId>, owns: bool) -> OneAsrButton {
+    if owns { primary(id) } else { secondary(id) }
 }
 pub(crate) fn secondary(id: impl Into<ElementId>) -> OneAsrButton {
     button(id, BtnRole::Secondary)
@@ -616,8 +622,20 @@ mod tests {
                         }
                         BtnRole::DangerGhost => {
                             assert_eq!(normal.bg.a, 0.);
+                            assert_eq!(normal.fg, p.danger, "静止时就要看得出是危险操作");
                             assert_eq!(hover.bg, p.danger_soft);
                             assert_eq!(hover.fg, p.danger);
+                            let disabled = role.resolve_paint(
+                                &StyleRefinement::default(),
+                                true,
+                                false,
+                                false,
+                                0.,
+                                0.,
+                                cx,
+                            );
+                            assert_eq!(disabled.fg, p.muted, "禁用仍是弱化色，不保持危险色");
+                            assert_eq!(disabled.bg.a, 0.);
                         }
                         _ => assert!(active.bg.l < hover.bg.l),
                     }

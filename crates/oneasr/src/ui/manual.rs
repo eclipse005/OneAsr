@@ -1005,8 +1005,14 @@ mod tests {
             }
         }
         for feature in FEATURES {
+            // 快捷键那一节要按页面写实。键帽是拉丁文，34 字装不下三页各自的绑定。
+            let max_zh = if feature.title.zh == L::M_TAB_SHORTCUTS.zh {
+                120
+            } else {
+                MAX_ZH
+            };
             assert!(
-                feature.body.zh.chars().count() <= MAX_ZH,
+                feature.body.zh.chars().count() <= max_zh,
                 "功能说明太长（{} 字）：{} — {}",
                 feature.body.zh.chars().count(),
                 feature.title.zh,
@@ -1014,7 +1020,7 @@ mod tests {
             );
             for point in feature.points {
                 assert!(
-                    point.zh.chars().count() <= MAX_ZH,
+                    point.zh.chars().count() <= max_zh,
                     "功能要点太长（{} 字）：{}",
                     point.zh.chars().count(),
                     point.zh
@@ -1203,6 +1209,57 @@ mod tests {
         }));
         assert_round_trip(L::M_F_KEYS_2.zh);
         assert_round_trip(L::M_F_KEYS_2.en);
+    }
+
+    #[test]
+    fn guide_shortcut_copy_is_honest_per_screen() {
+        assert!(
+            !L::M_F_KEYS_BODY.zh.contains("都可用键盘走完常用操作"),
+            "不能再说三页共用同一套键"
+        );
+        assert!(!L::M_F_KEYS_BODY.en.contains("work across"));
+        assert!(L::M_F_KEYS_BODY.zh.contains("字幕编辑"));
+        assert!(L::M_F_KEYS_BODY.en.contains("Subtitle editing"));
+        assert!(L::M_F_KEYS_1.zh.contains("语音转录") && L::M_F_KEYS_1.zh.contains("文稿匹配"));
+        assert!(!L::M_F_KEYS_1.zh.contains("字幕编辑"));
+        assert!(!L::M_F_KEYS_1.en.contains("Subtitle"));
+        assert!(L::M_F_KEYS_1.zh.contains("Enter") && L::M_F_KEYS_1.zh.contains("Delete"));
+        assert!(L::M_F_KEYS_2.zh.contains("Ctrl+O") && L::M_F_KEYS_2.zh.contains("Ctrl+Shift+A"));
+        // 「Ctrl+S」是「Ctrl+Shift+A」的前缀，不能对原文做 contains。
+        let keys2 = split_guide_pieces(L::M_F_KEYS_2.en);
+        assert!(keys2.iter().any(|piece| {
+            matches!(
+                piece,
+                GuidePiece::Keycap {
+                    token: "Ctrl+Shift+A",
+                    ..
+                }
+            )
+        }));
+        assert!(!keys2.iter().any(|piece| {
+            matches!(
+                piece,
+                GuidePiece::Keycap {
+                    token: "Ctrl+S",
+                    ..
+                }
+            )
+        }));
+        assert!(L::M_F_KEYS_3.zh.contains("字幕编辑"));
+        assert!(L::M_F_KEYS_3.zh.contains("Space") && L::M_F_KEYS_3.en.contains("plays"));
+        assert!(L::M_F_KEYS_3.en.contains("seeks") && L::M_F_KEYS_3.en.contains("edits the cue"));
+        assert!(L::M_F_KEYS_3.zh.contains("Ctrl+S") && L::M_F_KEYS_3.zh.contains("Ctrl+Z"));
+        assert!(L::M_F_KEYS_3.en.contains("Esc") && L::M_F_KEYS_3.en.contains("cue edit"));
+        for src in [
+            L::M_F_KEYS_BODY.zh,
+            L::M_F_KEYS_BODY.en,
+            L::M_F_KEYS_1.zh,
+            L::M_F_KEYS_1.en,
+            L::M_F_KEYS_3.zh,
+            L::M_F_KEYS_3.en,
+        ] {
+            assert_round_trip(src);
+        }
     }
 
     #[test]

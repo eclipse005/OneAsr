@@ -415,8 +415,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 })),
         )
         .child(cue_op_button(
-            btn::danger_ghost("se-delete-cue")
-                .when(selected.is_some(), |b| b.text_color(ink.danger)),
+            btn::danger_ghost("se-delete-cue"),
             t(L::SE_DELETE_CUE),
             IconName::Trash,
             selected.is_none(),
@@ -792,6 +791,21 @@ fn cue_row(
         cue_text_width_px(app, window, tw),
     ));
 
+    // 播放中、选中、两者同时：填充、描边和序号各不相同，且都不用左侧色条。
+    // 描边绝对定位，行高不跟着状态跳。
+    let chrome = crate::ui::policy::cue_chrome(editing.is_some(), active, selected);
+    let bg = match chrome.fill {
+        crate::ui::policy::CueFill::Raised => ink.raised,
+        crate::ui::policy::CueFill::AccentSoft => ink.accent_soft,
+        crate::ui::policy::CueFill::Surface => ink.surface,
+    };
+    let index_color = if chrome.index_accent {
+        ink.accent
+    } else if chrome.index_bold {
+        ink.fg
+    } else {
+        ink.faint
+    };
     let mut row = div()
         .id(ElementId::Name(format!("cue-{ix}").into()))
         .test_support()
@@ -806,23 +820,15 @@ fn cue_row(
         .pr(px(size::SCROLLBAR_GUTTER + space::S1))
         .border_b_1()
         .border_color(ink.border)
-        .bg(if editing.is_some() {
-            ink.raised
-        } else if active {
-            ink.accent_soft
-        } else if selected {
-            ink.raised
-        } else {
-            ink.surface
-        })
-        .when(active, |el| {
+        .bg(bg)
+        .when(chrome.leading_bar_px > 0.0, |el| {
             el.child(
                 div()
                     .absolute()
                     .left_0()
                     .top_0()
                     .bottom_0()
-                    .w(px(3.))
+                    .w(px(chrome.leading_bar_px))
                     .bg(ink.accent),
             )
         })
@@ -831,10 +837,8 @@ fn cue_row(
                 .w(px(NUM_W))
                 .flex_shrink_0()
                 .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .when(selected && !active, |el| {
-                    el.text_color(ink.fg).font_weight(FontWeight(600.0))
-                })
+                .text_color(index_color)
+                .when(chrome.index_bold, |el| el.font_weight(FontWeight(600.0)))
                 .font_features(crate::design::tabular())
                 .whitespace_nowrap()
                 .child(format!("{}", ix + 1)),
@@ -951,15 +955,18 @@ fn cue_row(
                 this.begin_subtitle_edit(ix, window, cx);
             }
         }))
-        .when(selected, |this| {
-            this.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .border_1()
-                    .border_color(ink.accent.alpha(0.55)),
-            )
-        })
+        .when(
+            chrome.border == crate::ui::policy::CueBorder::Accent,
+            |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_1()
+                        .border_color(ink.accent),
+                )
+            },
+        )
         .child(time_cell(cue.start_ms, tw, ink.muted))
         .child(time_cell(cue.end_ms, tw, ink.muted))
         .child(

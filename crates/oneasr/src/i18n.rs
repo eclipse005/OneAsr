@@ -12,8 +12,8 @@ pub mod L {
     pub const NAV_HOTWORDS: Str = Str::new("热词", "Hotwords");
     pub const NAV_SETTINGS: Str = Str::new("设置", "Settings");
     pub const NAV_GUIDE: Str = Str::new("说明", "Manual");
-    // 左栏导航与页面主标题共用（Screen::nav_label）：文案比上面的 NAV_* 长一档。
-    // NAV_* 留给说明书章节标题、未保存来源提示、队列空态按钮等处用短名，不跟着改。
+    // 左栏导航名（Screen::nav_label）。侧栏展开时顶栏不再复读这一句，
+    // 只在收成图标轨时把它放回 #page-title。NAV_* 是更短的名字，留给说明书和空态按钮。
     pub const SCR_QUEUE: Str = Str::new("语音转录", "Transcription");
     pub const SCR_TRANSCRIPT: Str = Str::new("文稿匹配", "Script matching");
     pub const SCR_SUBTITLE_EDIT: Str = Str::new("字幕编辑", "Subtitle editing");
@@ -66,8 +66,8 @@ pub mod L {
         "Drag to multi-select · Ctrl/Cmd+click toggle · Shift range · Esc exit",
     );
     pub const QUEUE_MULTI_STATUS_TITLE: Str = Str::new("状态分布", "Status breakdown");
-    pub const QUEUE_ADD: Str = Str::new("添加", "Add");
-    pub const QUEUE_ADD_MEDIA: Str = Str::new("添加音视频", "Add media");
+    pub const QUEUE_ADD: Str = Str::new("添加…", "Add…");
+    pub const QUEUE_ADD_MEDIA: Str = Str::new("添加音视频…", "Add media…");
     pub const DROP_TO_ADD: Str = Str::new("松开以添加文件", "Drop to add files");
     pub const QUEUE_DROP_FOOTER: Str = Str::new(
         "拖入音视频文件，或点击添加",
@@ -135,7 +135,7 @@ pub mod L {
     #[cfg(test)]
     pub const SCRIPT_ATTACH: Str = Str::new("加文稿", "Add script");
 
-    pub const MATCH_ADD_TASK: Str = Str::new("添加", "Add");
+    pub const MATCH_ADD_TASK: Str = Str::new("添加…", "Add…");
     pub const MATCH_ADD_TASK_TIP: Str = Str::new(
         "拖入或选择音视频与同名文稿（txt/srt/vtt/ass）自动配对，也可先添音视频",
         "Drop or pick media with matching scripts (txt/srt/vtt/ass) to auto-pair, or add media first",
@@ -178,7 +178,7 @@ pub mod L {
     );
     pub const TR_REMOVE: Str = Str::new("移除文稿", "Remove script");
     pub const TR_EDIT_LINE: Str = Str::new("编辑这一行", "Edit line");
-    pub const TR_PICK: Str = Str::new("选择文稿", "Choose a script");
+    pub const TR_PICK: Str = Str::new("选择文稿…", "Choose a script…");
     pub const TR_COL_INDEX: Str = Str::new("序号", "No.");
     pub const TR_COL_TEXT: Str = Str::new("正文", "Text");
     pub const TR_COL_CHARS: Str = Str::new("字数", "Chars");
@@ -258,9 +258,9 @@ pub mod L {
     );
     pub const SE_SAVE_AS: Str = Str::new("另存为…", "Save as…");
     pub const SE_EXPORT: Str = Str::new("导出", "Export");
-    pub const SE_EXPORT_SRT: Str = Str::new("导出 SRT", "Export SRT");
-    pub const SE_EXPORT_VTT: Str = Str::new("导出 VTT", "Export VTT");
-    pub const SE_EXPORT_ASS: Str = Str::new("导出 ASS", "Export ASS");
+    pub const SE_EXPORT_SRT: Str = Str::new("导出 SRT…", "Export SRT…");
+    pub const SE_EXPORT_VTT: Str = Str::new("导出 VTT…", "Export VTT…");
+    pub const SE_EXPORT_ASS: Str = Str::new("导出 ASS…", "Export ASS…");
     pub const SE_ADD_CUE: Str = Str::new("添加条目", "Add cue");
     pub const SE_DELETE_CUE: Str = Str::new("删除条目", "Delete cue");
     pub const SE_ALIGN_START: Str = Str::new("起点对齐播放头 [", "Align start to playhead [");
@@ -468,7 +468,7 @@ pub mod L {
 
     pub const HISTORY_CLEAR: Str = Str::new("清空选择", "Clear selection");
     pub const HISTORY_BATCH_DELETE: Str = Str::new("删除所选", "Delete selected");
-    pub const HISTORY_BATCH_EXPORT: Str = Str::new("导出所选", "Export selected");
+    pub const HISTORY_BATCH_EXPORT: Str = Str::new("导出所选…", "Export selected…");
     pub const HISTORY_EXPORT_MORE: Str = Str::new("导出…", "Export…");
     pub const HISTORY_DURATION: Str = Str::new("媒体总时长", "Total duration");
     pub const HISTORY_VISIBLE: Str = Str::new("可见记录", "Visible records");
@@ -510,7 +510,7 @@ pub mod L {
     pub const HISTORY_CLEAR_SEARCH: Str = Str::new("清除搜索", "Clear search");
     pub const HISTORY_SEARCH: Str = Str::new("搜索文件名或日期", "Search name or date");
     pub const HISTORY_SELECT_ALL: Str = Str::new("全选", "Select all");
-    pub const HISTORY_EXPORT: Str = Str::new("导出", "Export");
+    pub const HISTORY_EXPORT: Str = Str::new("导出…", "Export…");
     pub const HISTORY_EXPORT_ONE: Str = Str::new("导出这一行…", "Export this row…");
     pub const HISTORY_DELETE: Str = Str::new("删除", "Delete");
     pub const HISTORY_DELETE_DESC: Str = Str::new(
@@ -668,7 +668,7 @@ pub mod L {
     pub const S_SEG_SHORT: Str = Str::new("短", "Short");
     pub const S_SEG_NORMAL: Str = Str::new("标准", "Normal");
     pub const S_SEG_LOOSE: Str = Str::new("宽松", "Loose");
-    pub const S_BROWSE: Str = Str::new("选择", "Browse");
+    pub const S_BROWSE: Str = Str::new("选择…", "Browse…");
 
     // 分区说明的入口：每个分区都能一键到说明书里对应的那一节。
     pub const S_SECTION_MANUAL: Str = Str::new("看这一节的说明", "Read about this section");
@@ -908,7 +908,7 @@ pub mod L {
     );
     pub const ENGINE_RESIDENT_BADGE: Str = Str::new("常驻", "Resident");
     pub const ENGINE_SWITCH: Str = Str::new("点击切换模型", "Click to switch model");
-    pub const ENGINE_OPEN_MODELS: Str = Str::new("打开模型页…", "Open models…");
+    pub const ENGINE_OPEN_MODELS: Str = Str::new("打开模型页", "Open models");
     pub const DOWNLOAD_CANCELLED: Str = Str::new("下载已取消", "Download cancelled");
     pub const SETTINGS_SAVED_OK: Str = Str::new("设置已保存", "Settings saved");
     pub const SETTINGS_DISCARDED: Str = Str::new("已放弃未保存的改动", "Unsaved changes discarded");
@@ -1149,20 +1149,20 @@ pub mod L {
         "A quick first pass with SenseVoice finds the sound-alikes; download it first.",
     );
     pub const M_F_KEYS_BODY: Str = Str::new(
-        "语音转录、文稿匹配与字幕编辑都可用键盘走完常用操作。",
-        "Keyboard moves work across Transcription, Script matching and Subtitle editing.",
+        "语音转录与文稿匹配共用快捷键，字幕编辑另有一套。",
+        "Transcription and Script matching share one shortcut list; Subtitle editing has its own.",
     );
     pub const M_F_KEYS_1: Str = Str::new(
-        "↑↓ 选行；Enter 开始或停止；Delete 删除。",
-        "↑↓ selects a row; Enter starts or stops; Delete removes it.",
+        "语音转录与文稿匹配：↑↓ 选行；Enter 开始或停止；Delete 删除。",
+        "Transcription and Script matching: ↑↓ selects a row; Enter starts or stops; Delete removes it.",
     );
     pub const M_F_KEYS_2: Str = Str::new(
-        "Ctrl+O 添加文件；Ctrl+Shift+A 全部开始。",
-        "Ctrl+O adds files; Ctrl+Shift+A starts all.",
+        "这两页：Ctrl+O 添加文件；Ctrl+Shift+A 全部开始。",
+        "On those two pages: Ctrl+O adds files; Ctrl+Shift+A starts all.",
     );
     pub const M_F_KEYS_3: Str = Str::new(
-        "Ctrl+S 保存；Ctrl+Z 撤销；Esc 取消编辑。",
-        "Ctrl+S saves; Ctrl+Z undoes; Esc cancels editing.",
+        "字幕编辑：↑↓ 选中并跳转；Enter 编辑条目；Delete 删除；Space 播放或暂停；Esc 取消编辑。Ctrl+S 保存未写盘的改动；Ctrl+Z 在字幕页撤销条目，在其他页撤销最近一次清空、删除或卸下文稿。",
+        "Subtitle editing: ↑↓ selects and seeks; Enter edits the cue; Delete deletes it; Space plays or pauses; Esc cancels the edit. Ctrl+S saves unsaved changes; Ctrl+Z undoes a cue edit on the subtitle page, and a recent clear, removal, or script detach elsewhere.",
     );
     pub const M_F_HIST_BODY: Str = Str::new(
         "只留成功任务的本地副本，源文件移走也能再导出。",
@@ -2543,6 +2543,45 @@ mod tests {
         // 只写取舍结论：体积卡上已经有了，不在这里重复一遍。
         assert_eq!(setup_variant_hint(UiLang::Zh), "显存占用更低，精度不变");
         assert_eq!(setup_variant_hint(UiLang::En), "Lower VRAM, same accuracy");
+    }
+
+    #[test]
+    fn dialog_commands_use_ellipsis_and_immediate_commands_do_not() {
+        let opens_dialog = [
+            L::QUEUE_ADD,
+            L::QUEUE_ADD_MEDIA,
+            L::MATCH_ADD_TASK,
+            L::TR_PICK,
+            L::HISTORY_BATCH_EXPORT,
+            L::HISTORY_EXPORT,
+            L::S_BROWSE,
+            L::SE_EXPORT_SRT,
+            L::SE_EXPORT_VTT,
+            L::SE_EXPORT_ASS,
+        ];
+        let immediate = [
+            L::ENGINE_OPEN_MODELS,
+            L::SE_EXPORT,
+            L::GUIDE_GO_QUEUE,
+            L::HW_ADD_WORD,
+            L::S_LOG_OPEN,
+            L::GUIDE_GO_MODELS,
+        ];
+        for label in opens_dialog {
+            assert!(
+                label.zh.ends_with('…') && label.en.ends_with('…'),
+                "打开对话框的命令两种语言都要有省略号：{:?}",
+                (label.zh, label.en)
+            );
+            assert!(!label.zh.contains("...") && !label.en.contains("..."));
+        }
+        for label in immediate {
+            assert!(
+                !label.zh.contains('…') && !label.en.contains('…'),
+                "立刻完成的命令不能带省略号：{:?}",
+                (label.zh, label.en)
+            );
+        }
     }
 
     #[test]

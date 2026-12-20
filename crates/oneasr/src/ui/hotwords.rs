@@ -615,16 +615,24 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     })),
             );
     }
-    let save = btn::primary("hotwords-save")
-        .icon(IconName::Save)
-        .label(t(L::HW_SAVE))
-        .tooltip(if dirty {
-            t(L::SAVE_SHORTCUT)
-        } else {
-            t(L::S_NO_CHANGES)
-        })
-        .disabled(!dirty)
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_hotwords(cx)));
+    let has_group = app
+        .hotword_current()
+        .as_deref()
+        .and_then(|id| app.hotword_store().group(id))
+        .is_some();
+    let save = btn::commit(
+        "hotwords-save",
+        crate::ui::policy::hotwords_save_is_primary(has_group),
+    )
+    .icon(IconName::Save)
+    .label(t(L::HW_SAVE))
+    .tooltip(if dirty {
+        t(L::SAVE_SHORTCUT)
+    } else {
+        t(L::S_NO_CHANGES)
+    })
+    .disabled(!dirty)
+    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_hotwords(cx)));
     row.child(save).into_any_element()
 }
 

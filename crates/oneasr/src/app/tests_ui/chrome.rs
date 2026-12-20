@@ -1321,15 +1321,19 @@ fn page_title_scales_to_card_title_when_compact(cx: &mut TestAppContext) {
     });
     let handle = open_sized_window(cx, &app, 1200.0, 800.0);
 
+    // 1200px 侧栏是展开的：顶栏不再复读「语音转录」，空队列左槽留空，
+    // 所以它比空态章节标题矮。1000px 收成图标轨，#page-title 才写回导航名。
     let wide_title = cx
         .update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let title = window.find("page-title").bounds();
             let section = window.find("queue-empty-title").bounds();
-            assert_eq!(
-                title.size.height, section.size.height,
-                "页面标题必须与章节标题同级（fs::SECTION），不能是大标题 fs::PAGE"
+            assert!(
+                title.size.height < section.size.height,
+                "展开侧栏的顶栏不能再是一枚章节标题：title={title:?} section={section:?}"
             );
+            assert!(window.try_find("context-bar").is_some());
+            assert!(window.try_find("start-all").is_some());
             title
         })
         .expect("measure the page title");
@@ -1341,9 +1345,14 @@ fn page_title_scales_to_card_title_when_compact(cx: &mut TestAppContext) {
             .try_find("page-title")
             .expect("紧凑视口下必须保留页面标题，不能留左上空白")
             .bounds();
+        let section = window.find("queue-empty-title").bounds();
         assert!(
-            compact_title.size.height < wide_title.size.height,
-            "紧凑标题应缩到卡片标题级：compact={compact_title:?}, wide={wide_title:?}"
+            compact_title.size.height > wide_title.size.height,
+            "图标轨必须写出导航名，展开侧栏的空队列不再复读：compact={compact_title:?}, wide={wide_title:?}"
+        );
+        assert!(
+            compact_title.size.height < section.size.height,
+            "图标轨上的导航名是卡片标题级，不是大标题：compact={compact_title:?} section={section:?}"
         );
         let add = window.find("add-media").bounds();
         assert!(

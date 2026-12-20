@@ -22,6 +22,7 @@ pub mod manual;
 pub mod menu;
 pub mod models;
 pub(crate) mod motion;
+pub(crate) mod policy;
 pub mod queue;
 pub(crate) mod score_tip;
 pub(crate) mod scores;
@@ -544,7 +545,7 @@ impl OneAsrApp {
             .role(Role::Group)
             .aria_label(self.screen.nav_label())
             .accessibility_id("canvas")
-            .child(self.header(cx, gutter, width))
+            .child(self.header(window, cx, gutter, width))
             .child({
                 let content: AnyElement = match self.screen {
                     Screen::Queue => div()
@@ -597,14 +598,53 @@ impl OneAsrApp {
             })
     }
 
+    /// 展开顶栏只写当前对象。文稿、字幕、热词、统计、模型、设置、说明
+    /// 页内已经有标题，这里留空，避免和侧栏、状态栏、文档标题各说一遍。
+    fn context_object(&self, cx: &App) -> policy::ContextObject {
+        match self.screen {
+            Screen::Queue => {
+                let count = self.selected_count_for(crate::app::task::TaskPageKind::Auto);
+                policy::ContextObject::OneName {
+                    count,
+                    name: self.selected_task().map(|task| task.name.clone()),
+                }
+            }
+            Screen::History => {
+                let selected = self.history_view().read(cx).state().selected_entries();
+                policy::ContextObject::OneName {
+                    count: selected.len(),
+                    name: selected.first().map(|entry| entry.name.clone()),
+                }
+            }
+            Screen::Transcript
+            | Screen::SubtitleEdit
+            | Screen::Hotwords
+            | Screen::Stats
+            | Screen::Models
+            | Screen::Settings
+            | Screen::Guide => policy::ContextObject::Quiet,
+        }
+    }
+
     fn header(
         &self,
+        window: &mut Window,
         cx: &mut Context<Self>,
         gutter: f32,
         width: layout::Width,
     ) -> impl IntoElement {
         let ink = ink(cx);
-        let compact = matches!(width, layout::Width::Compact);
+        let window_compact = matches!(width, layout::Width::Compact);
+        let settled = chrome::settled_sidebar_width(
+            f32::from(window.viewport_size().width),
+            self.sidebar_collapsed,
+            oneasr_core::i18n::ui_lang(),
+        );
+        let heading = policy::page_heading(
+            policy::sidebar_is_icon_rail(settled),
+            self.screen.nav_label(),
+            policy::context_label(self.context_object(cx)),
+        );
         let actions = match self.screen {
             Screen::Queue => queue::actions(self, cx).into_any_element(),
             Screen::Transcript => transcript::match_actions(self, width, cx),
@@ -617,15 +657,40 @@ impl OneAsrApp {
             _ => div().into_any_element(),
         };
 
-        let left = div()
-            .id("page-title")
-            .test_support()
-            .flex_shrink_0()
-            .whitespace_nowrap()
-            .text_size(px(if compact { fs::CARD_TITLE } else { fs::SECTION }))
-            .font_weight(FontWeight(650.0))
-            .text_color(ink.fg)
-            .child(self.screen.nav_label());
+        // 图标轨：导航名就是位置。展开：当前对象用次级字号，没有对象就留空，
+        // 不把侧栏上已经写着的导航名再印一遍。空槽仍挂着 #page-title，操作靠右。
+        let left = match heading {
+            policy::PageHeading::Place(label) => div()
+                .id("page-title")
+                .test_support()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_size(px(if window_compact {
+                    fs::CARD_TITLE
+                } else {
+                    fs::SECTION
+                }))
+                .font_weight(FontWeight(650.0))
+                .text_color(ink.fg)
+                .child(label),
+            policy::PageHeading::Object(text) => {
+                let slot = div()
+                    .id("page-title")
+                    .test_support()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis();
+                if text.is_empty() {
+                    slot.flex_shrink_0()
+                } else {
+                    slot.flex_1()
+                        .text_size(px(fs::BODY))
+                        .text_color(ink.muted)
+                        .child(text)
+                }
+            }
+        };
         let row: Div = div()
             .w_full()
             .min_w_0()
@@ -633,7 +698,7 @@ impl OneAsrApp {
             .items_center()
             .justify_between()
             .gap(px(space::S4))
-            .pt(px(if compact { space::S3 } else { space::S4 }))
+            .pt(px(if window_compact { space::S3 } else { space::S4 }))
             .pb(px(space::S3))
             .child(left)
             .child(actions);

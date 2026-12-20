@@ -50,6 +50,21 @@ use crate::i18n::{self, L, t};
 use crate::ui::btn;
 
 const TWO_PANE_MIN: f32 = 1080.;
+
+fn transcript_facts(app: &OneAsrApp) -> crate::ui::policy::TranscriptFacts {
+    let task = app.match_selected_task();
+    crate::ui::policy::TranscriptFacts {
+        script_rows: app.queue_view_indices(TaskPageKind::Script).len(),
+        selected: app.selected_count_for(TaskPageKind::Script),
+        unpaired: task.is_some_and(|task| task.script().is_none()),
+        can_save: task.is_some_and(|task| {
+            !task.status.locks_transcript_actions()
+                && task
+                    .script()
+                    .is_some_and(|st| st.dirty() && st.can_save_in_place())
+        }),
+    }
+}
 // 紧凑窗口顶栏列表恰好露出整 2 行，避免第 3 行被字中腰斩，同时把更多高度留给编辑器。
 const COMPACT_STRIP_H: f32 = size::ROW_2 * 2. + 1.;
 
@@ -66,6 +81,10 @@ pub fn match_actions(
         .map(|ix| &app.tasks()[ix])
         .collect();
     let has_matched = !matched.is_empty();
+    let header_owns = matches!(
+        crate::ui::policy::transcript_commit(transcript_facts(app)),
+        crate::ui::policy::TranscriptCommit::HeaderStart
+    );
     let first_ready_pending = matched
         .iter()
         .find(|t| t.status == TaskStatus::Pending && t.has_script());
@@ -103,7 +122,7 @@ pub fn match_actions(
         clear = clear.danger();
     }
 
-    let mut start = btn::primary("match-start-all")
+    let mut start = btn::commit("match-start-all", header_owns)
         .icon(IconName::Play)
         .label(t(L::QUEUE_START_ALL))
         .min_w(px(104.0))
@@ -416,15 +435,21 @@ fn match_batch_bar(
             })
             .child(div().w(px(1.0)).h(px(16.0)).bg(ink.border))
             .child(
-                btn::primary("match-batch-start")
-                    .small()
-                    .icon(IconName::Play)
-                    .accessibility_label(t(L::TASK_START_ALIGN))
-                    .tooltip(t(L::TASK_START_ALIGN))
-                    .disabled(!snap.can_start)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.start_selected_on_page(TaskPageKind::Script, cx);
-                    })),
+                btn::commit(
+                    "match-batch-start",
+                    matches!(
+                        crate::ui::policy::transcript_commit(transcript_facts(app)),
+                        crate::ui::policy::TranscriptCommit::BatchStart
+                    ),
+                )
+                .small()
+                .icon(IconName::Play)
+                .accessibility_label(t(L::TASK_START_ALIGN))
+                .tooltip(t(L::TASK_START_ALIGN))
+                .disabled(!snap.can_start)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.start_selected_on_page(TaskPageKind::Script, cx);
+                })),
             )
             .when(snap.has_active, |d| {
                 d.child(
@@ -1137,82 +1162,93 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 IconName::FileText,
                 t(L::MATCH_EMPTY),
                 t(L::MATCH_ADD_TASK_TIP),
-                btn::primary("match-empty-add")
-                    .icon(IconName::Plus)
-                    .label(L::MATCH_ADD_TASK.get(app.ui_lang()))
-                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))
-                    .into_any_element(),
+                btn::commit(
+                    "match-empty-add",
+                    matches!(
+                        crate::ui::policy::transcript_commit(transcript_facts(app)),
+                        crate::ui::policy::TranscriptCommit::EmptyAdd
+                    ),
+                )
+                .icon(IconName::Plus)
+                .label(L::MATCH_ADD_TASK.get(app.ui_lang()))
+                .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))
+                .into_any_element(),
             ))
             .into_any_element();
     }
-    let body =
-        match app.match_selected_task() {
-            None => empty
-                .id("transcript-no-selection")
-                .test_support()
+    let body = match app.match_selected_task() {
+        None => empty
+            .id("transcript-no-selection")
+            .test_support()
+            .child(super::empty_content(
+                &ink,
+                "tr-empty-title",
+                IconName::FileText,
+                t(L::TR_NO_TASK_TITLE),
+                t(L::TR_NO_TASK_EMPTY_HINT),
+                div().into_any_element(),
+            ))
+            .into_any_element(),
+        Some(task) => {
+            if let Some(st) = task.script() {
+                document(window, app, task, st, wide, cx)
+            } else {
+                let id = task.id.clone();
+                drop_target(
+                    empty
+                        .id("transcript-unpaired")
+                        .test_support()
+                        .gap(px(space::S3))
+                        .px(px(space::S6)),
+                    task,
+                    cx,
+                )
                 .child(super::empty_content(
                     &ink,
                     "tr-empty-title",
                     IconName::FileText,
-                    t(L::TR_NO_TASK_TITLE),
-                    t(L::TR_NO_TASK_EMPTY_HINT),
-                    div().into_any_element(),
+                    t(L::TR_NONE_ROW),
+                    t(L::TR_UNPAIRED_HINT),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(space::S3))
+                        .child(
+                            div()
+                                .max_w(px(520.0))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .rounded(px(radius::PILL))
+                                .px(px(space::S3))
+                                .py(px(space::S1))
+                                .bg(ink.raised)
+                                .text_size(px(fs::META))
+                                .text_color(ink.muted)
+                                .child(task.name.clone()),
+                        )
+                        .child(
+                            btn::commit(
+                                "tr-pick-script",
+                                matches!(
+                                    crate::ui::policy::transcript_commit(transcript_facts(app)),
+                                    crate::ui::policy::TranscriptCommit::PickScript
+                                ),
+                            )
+                            .icon(IconName::FileText)
+                            .label(t(L::TR_PICK))
+                            .disabled(task.status.locks_transcript_actions())
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.pick_transcript(&id, cx)),
+                            ),
+                        )
+                        .into_any_element(),
                 ))
-                .into_any_element(),
-            Some(task) => {
-                if let Some(st) = task.script() {
-                    document(window, app, task, st, wide, cx)
-                } else {
-                    let id = task.id.clone();
-                    drop_target(
-                        empty
-                            .id("transcript-unpaired")
-                            .test_support()
-                            .gap(px(space::S3))
-                            .px(px(space::S6)),
-                        task,
-                        cx,
-                    )
-                    .child(super::empty_content(
-                        &ink,
-                        "tr-empty-title",
-                        IconName::FileText,
-                        t(L::TR_NONE_ROW),
-                        t(L::TR_UNPAIRED_HINT),
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(space::S3))
-                            .child(
-                                div()
-                                    .max_w(px(520.0))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .rounded(px(radius::PILL))
-                                    .px(px(space::S3))
-                                    .py(px(space::S1))
-                                    .bg(ink.raised)
-                                    .text_size(px(fs::META))
-                                    .text_color(ink.muted)
-                                    .child(task.name.clone()),
-                            )
-                            .child(
-                                btn::primary("tr-pick-script")
-                                    .icon(IconName::FileText)
-                                    .label(t(L::TR_PICK))
-                                    .disabled(task.status.locks_transcript_actions())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.pick_transcript(&id, cx)
-                                    })),
-                            )
-                            .into_any_element(),
-                    ))
-                    .into_any_element()
-                }
+                .into_any_element()
             }
-        };
+        }
+    };
     div()
         .flex_1()
         .w_full()
@@ -1286,6 +1322,7 @@ fn document_actions(
     task: &Task,
     st: &StagedTranscript,
     wide: bool,
+    save_owns: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     let locked = task.status.locks_transcript_actions();
@@ -1405,11 +1442,7 @@ fn document_actions(
         );
     }
     let id = task.id.clone();
-    let save = if can_save {
-        btn::primary("tr-save")
-    } else {
-        btn::secondary("tr-save")
-    };
+    let save = btn::commit("tr-save", save_owns);
     div()
         .flex()
         .flex_shrink_0()
@@ -1957,6 +1990,10 @@ fn document(
             task,
             st,
             wide,
+            matches!(
+                crate::ui::policy::transcript_commit(transcript_facts(app)),
+                crate::ui::policy::TranscriptCommit::Save
+            ),
             cx,
         ));
 
