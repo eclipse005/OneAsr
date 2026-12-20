@@ -394,8 +394,8 @@ fn normalize_path(path: &Path) -> PathBuf {
 /// ass 滤镜参数里的路径转义：`ass='C\:/a/b.ass'` 这一路子。
 /// 滤镜图里 `:` 分隔选项、`'` 是引用符、`\` 是转义符，Windows 盘符与
 /// 反斜杠全要处理：先反斜杠转正斜杠，再转义引号与冒号，最后单引号包裹。
-pub fn ass_filter_arg(ass_path: &Path) -> String {
-    let raw = ass_path.to_string_lossy().replace('\\', "/");
+fn escape_filter_path(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
     let mut escaped = String::with_capacity(raw.len());
     for ch in raw.chars() {
         match ch {
@@ -404,7 +404,21 @@ pub fn ass_filter_arg(ass_path: &Path) -> String {
             _ => escaped.push(ch),
         }
     }
-    format!("ass='{escaped}'")
+    escaped
+}
+
+/// `ass='…'`，或者带上 libass 的字体目录：`ass='…':fontsdir='…'`。
+/// 转义规则与 [`ass_filter_arg`] 相同。`fonts_dir` 为空时不写 `fontsdir`。
+pub fn ass_filter_arg_with_fontsdir(ass_path: &Path, fonts_dir: Option<&Path>) -> String {
+    let ass = escape_filter_path(ass_path);
+    match fonts_dir {
+        Some(dir) => format!("ass='{ass}':fontsdir='{}'", escape_filter_path(dir)),
+        None => format!("ass='{ass}'"),
+    }
+}
+
+pub fn ass_filter_arg(ass_path: &Path) -> String {
+    ass_filter_arg_with_fontsdir(ass_path, None)
 }
 
 /// 压制错误（界面侧翻成双语短句，详情保留在 `message` 里给诊断行）。
@@ -483,6 +497,7 @@ fn extract_frame_inner(
     ffmpeg: &Path,
     video: &Path,
     ass_text: Option<&str>,
+    fonts_dir: Option<&Path>,
     at_sec: f64,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, BurnError> {
@@ -514,7 +529,7 @@ fn extract_frame_inner(
         ])
         .arg(video);
         if let Some(path) = &ass_path {
-            cmd.args(["-vf", &ass_filter_arg(path)]);
+            cmd.args(["-vf", &ass_filter_arg_with_fontsdir(path, fonts_dir)]);
         }
         cmd.args(["-frames:v", "1", "-y"]).arg(&out_path);
         run_ffmpeg(&mut cmd, cancelled)?;
@@ -539,7 +554,18 @@ pub fn extract_burned_frame(
     at_sec: f64,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, BurnError> {
-    extract_frame_inner(ffmpeg, video, Some(ass_text), at_sec, cancelled)
+    extract_frame_inner(ffmpeg, video, Some(ass_text), None, at_sec, cancelled)
+}
+
+pub fn extract_burned_frame_with_fonts(
+    ffmpeg: &Path,
+    video: &Path,
+    ass_text: &str,
+    fonts_dir: Option<&Path>,
+    at_sec: f64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, BurnError> {
+    extract_frame_inner(ffmpeg, video, Some(ass_text), fonts_dir, at_sec, cancelled)
 }
 
 /// 普通一帧（无 ass 滤镜时）：只有画面，字幕样式没有被渲染，界面须明示降级。
@@ -549,7 +575,7 @@ pub fn extract_plain_frame(
     at_sec: f64,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, BurnError> {
-    extract_frame_inner(ffmpeg, video, None, at_sec, cancelled)
+    extract_frame_inner(ffmpeg, video, None, None, at_sec, cancelled)
 }
 
 /// 连续预览共用一次解码进程。接收端只缓存少量帧，拖动、暂停、换片时释放
@@ -562,7 +588,23 @@ pub fn preview_stream(
     ass: String,
     start_ms: u64,
 ) -> std::sync::mpsc::Receiver<Vec<u8>> {
-    preview_stream_inner(ffmpeg, video, Some(ass), start_ms)
+    preview_stream_inner(ffmpeg, video, Some(ass), None, start_ms)
+}
+
+pub fn preview_stream_with_fonts(
+    ffmpeg: PathBuf,
+    video: PathBuf,
+    ass: String,
+    fonts_dir: Option<&Path>,
+    start_ms: u64,
+) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    preview_stream_inner(
+        ffmpeg,
+        video,
+        Some(ass),
+        fonts_dir.map(Path::to_path_buf),
+        start_ms,
+    )
 }
 
 /// 普通预览流（无 ass 滤镜时）：只有画面帧，字幕样式没有被渲染。
@@ -571,13 +613,14 @@ pub fn preview_stream_plain(
     video: PathBuf,
     start_ms: u64,
 ) -> std::sync::mpsc::Receiver<Vec<u8>> {
-    preview_stream_inner(ffmpeg, video, None, start_ms)
+    preview_stream_inner(ffmpeg, video, None, None, start_ms)
 }
 
 fn preview_stream_inner(
     ffmpeg: PathBuf,
     video: PathBuf,
     ass: Option<String>,
+    fonts_dir: Option<PathBuf>,
     start_ms: u64,
 ) -> std::sync::mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = std::sync::mpsc::sync_channel(3);
@@ -591,7 +634,7 @@ fn preview_stream_inner(
         };
         let mut filter_parts: Vec<String> = Vec::new();
         if let Some(path) = &ass_path {
-            filter_parts.push(ass_filter_arg(path));
+            filter_parts.push(ass_filter_arg_with_fontsdir(path, fonts_dir.as_deref()));
         }
         filter_parts.push("setpts=PTS-STARTPTS".to_string());
         filter_parts.push(format!("fps={PREVIEW_FPS}"));
@@ -678,6 +721,17 @@ pub fn burn_mp4(
     output: &Path,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), BurnError> {
+    burn_mp4_with_fonts(ffmpeg, video, ass_text, output, None, cancelled)
+}
+
+pub fn burn_mp4_with_fonts(
+    ffmpeg: &Path,
+    video: &Path,
+    ass_text: &str,
+    output: &Path,
+    fonts_dir: Option<&Path>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), BurnError> {
     validate_burn_output(video, output).map_err(|code| BurnError::Failed(code.to_string()))?;
     let ass_path = write_temp_ass(ass_text, "burn")?;
     let parent = output
@@ -699,7 +753,7 @@ pub fn burn_mp4(
             .arg(video)
             .args([
                 "-vf",
-                &ass_filter_arg(&ass_path),
+                &ass_filter_arg_with_fontsdir(&ass_path, fonts_dir),
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -849,6 +903,32 @@ mod tests {
         assert!(arg.contains("\\'"), "内嵌单引号要转义：{arg}");
         // Unix 路径无冒号无反斜杠，原样（加引号）。
         assert_eq!(ass_filter_arg(Path::new("/tmp/x.ass")), "ass='/tmp/x.ass'");
+    }
+
+    #[test]
+    fn ass_filter_arg_with_fontsdir_escapes_drive_space_quotes_and_unix() {
+        let ass = Path::new(r"C:\Users\A B\temp\burn_1.ass");
+        let fonts = Path::new(r"C:\Program Files\OneAsr\fonts");
+        assert_eq!(
+            ass_filter_arg_with_fontsdir(ass, Some(fonts)),
+            "ass='C\\:/Users/A B/temp/burn_1.ass':fontsdir='C\\:/Program Files/OneAsr/fonts'"
+        );
+        let quoted = PathBuf::from("a'b").join("x.ass");
+        let quoted_dir = PathBuf::from("q'fonts");
+        let arg = ass_filter_arg_with_fontsdir(&quoted, Some(&quoted_dir));
+        assert!(arg.contains("fontsdir="), "{arg}");
+        assert!(arg.contains("\\'"), "内嵌单引号要转义：{arg}");
+        assert_eq!(
+            ass_filter_arg_with_fontsdir(
+                Path::new("/tmp/x.ass"),
+                Some(Path::new("/opt/OneAsr/fonts"))
+            ),
+            "ass='/tmp/x.ass':fontsdir='/opt/OneAsr/fonts'"
+        );
+        assert_eq!(
+            ass_filter_arg_with_fontsdir(Path::new("/tmp/x.ass"), None),
+            ass_filter_arg(Path::new("/tmp/x.ass"))
+        );
     }
 
     #[test]

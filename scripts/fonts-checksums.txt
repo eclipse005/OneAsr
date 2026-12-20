@@ -1,0 +1,43 @@
+# 随产物分发的开源可商用字幕字体（SIL OFL 1.1）——来源声明 + 供应链哈希清单。
+#
+# 本文件是这 5 个字体来源的**唯一出处**：打包脚本与 CI 的校验脚本都从这里读
+# URL 与哈希。换字体只改下面的条目，不要在脚本里再抄一份地址。
+#
+# 每条字体一组，顺序就是安装顺序：
+#   # font <id>
+#   # url <下载地址，必须是 https，钉死 tag 或 commit>
+#   # file <装进 fonts/ 的目标文件名>
+#   <下载内容 sha256>  <下载文件名>
+#   # extract <zip 内成员> <解出后 sha256>
+# 直链文件没有 # extract：下载哈希就是最终文件哈希。
+# zip 既钉归档、也钉解出来的那一个成员——取错成员会当场失败。
+#
+# 信任锚点是内容哈希，不是 URL。GitHub release 资产仍可能被重传。
+#
+# <!-- hash-section -->
+
+# font noto-sans-sc
+# url https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/SubsetOTF/SC/NotoSansSC-Bold.otf
+# file NotoSansSC-Bold.otf
+c6cb5a93abaa9edc8ee7463b7ebb7f42d618d40e6ed2f7a5371c97b0b64767c0  NotoSansSC-Bold.otf
+
+# font smiley-sans
+# url https://github.com/atelier-anchor/smiley-sans/releases/download/v2.0.1/smiley-sans-v2.0.1.zip
+# file SmileySans-Oblique.ttf
+299c0be6c960ae37361762eca76f7d0cd516615435bb96c0d4b98a1e70178a07  smiley-sans-v2.0.1.zip
+# extract SmileySans-Oblique.ttf b447d7e781f08bc95c4c9f23ba71ed2b8ebb639aa7184485c71c4ca5afcd25c4
+
+# font lxgw-wenkai
+# url https://github.com/lxgw/LxgwWenKai-Lite/releases/download/v1.530/LXGWWenKaiLite-Medium.ttf
+# file LXGWWenKaiLite-Medium.ttf
+9282063131640c9558a102560cf6d6f8ecc4bb441e74f2bcff032ce4786238d0  LXGWWenKaiLite-Medium.ttf
+
+# font noto-serif-sc
+# url https://raw.githubusercontent.com/notofonts/noto-cjk/Serif2.003/Serif/SubsetOTF/SC/NotoSerifSC-Bold.otf
+# file NotoSerifSC-Bold.otf
+24693d48bdb9152f0a06b02af625638a1097abd6de4010ebba027f6e82710527  NotoSerifSC-Bold.otf
+
+# font montserrat
+# url https://raw.githubusercontent.com/JulietaUla/Montserrat/555facfb2a18c72c3c0380f0d9c0f060453a9058/fonts/ttf/Montserrat-Bold.ttf
+# file Montserrat-Bold.ttf
+bc6e854971cea46b463be6f9eef4d9cd52f51cfc1fc0dd90c9d3e6483dc0ec61  Montserrat-Bold.ttf

@@ -54,9 +54,10 @@ pub use model::{
     resolve_models_root,
 };
 pub use paths::{
-    DataEnv, DataRoot, DataRootError, DataRootSource, Platform, data_dir, data_root,
-    data_root_log_line, default_output_dir, hotwords_path, install_settings_path, redact_home,
-    resolve_data_root, set_data_root_override, settings_path, user_data_base,
+    DataEnv, DataRoot, DataRootError, DataRootSource, FONTS_DIR, Platform, data_dir, data_root,
+    data_root_log_line, default_output_dir, ensure_fonts_dir, fonts_dir, hotwords_path,
+    install_settings_path, redact_home, resolve_data_root, resolve_fonts_dir,
+    set_data_root_override, settings_path, user_data_base,
 };
 pub use plan::{PipelinePlan, TRANSCRIPT_ALIGNER, TimingSource};
 pub use runtime::init_runtime;

@@ -1246,3 +1246,56 @@ fn history_srt_with_timeline_enables_karaoke_toggle(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn builtin_font_chip_sets_ass_family(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let fonts = dir.join("fonts");
+    std::fs::create_dir_all(&fonts).unwrap();
+    // 文件名对上内置清单即可。用例不读仓库 fonts/，CI 上那个目录不存在。
+    std::fs::write(fonts.join("SmileySans-Oblique.ttf"), b"not-a-font").unwrap();
+    let srt = write_srt(
+        &dir,
+        "字体芯片.srt",
+        "1\n00:00:00,020 --> 00:00:01,040\n你好。\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("se-style-toggle", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.find("se-font-chip-smiley-sans");
+        window.find("se-open-fonts-dir");
+        window.find("se-refresh-fonts");
+        window.click("se-font-chip-smiley-sans", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(
+            app.read(cx).effective_style().font_name,
+            "Smiley Sans Oblique"
+        );
+        let input = app
+            .read(cx)
+            .style_state()
+            .controls()
+            .unwrap()
+            .font_input()
+            .clone();
+        assert_eq!(input.read(cx).value().as_ref(), "Smiley Sans Oblique");
+    });
+}

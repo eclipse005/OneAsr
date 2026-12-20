@@ -14,6 +14,7 @@
 # （Cargo.toml 等交给 cargo 解析的 toml 不在此列，无需额外约定。）
 rust-toolchain.toml text eol=lf
 scripts/ffmpeg-checksums.txt text eol=lf
+scripts/fonts-checksums.txt text eol=lf
 
 # pack-release.ps1 必须带 UTF-8 BOM。Windows PowerShell 5.1（本地开发最常用的那个，
 # AGENTS.md 里的 `./scripts/pack-release.ps1` 就是它）在没有 BOM 时按系统 ANSI 代码页

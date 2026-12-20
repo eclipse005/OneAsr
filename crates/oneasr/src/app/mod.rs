@@ -469,6 +469,14 @@ impl OneAsrApp {
         }
         let mut subtitle_style = subtitle_style::SubtitleStyleState::default();
         subtitle_style.user_presets = user_presets;
+        let (fonts_dir, loaded_fonts) = subtitle_style::load_subtitle_fonts_into_text_system(
+            subtitle_style::font_app_root().as_deref(),
+            &oneasr_core::data_dir(),
+            cx.text_system().as_ref(),
+        );
+        subtitle_style.fonts_dir = fonts_dir;
+        subtitle_style.loaded_fonts = loaded_fonts;
+        subtitle_style.system_fonts = cx.text_system().all_font_names();
         let startup_notice = settings_notice.or(hotword_notice);
         let (tx, rx) = mpsc::channel();
 

@@ -1,0 +1,49 @@
+OneAsr bundled subtitle fonts
+==============================
+
+These five static fonts are free to use, including commercially, under the
+SIL Open Font License 1.1. The license text is FONTS-OFL-1.1.txt in this
+folder. OneAsr does not sell the fonts and does not modify them; it ships
+the upstream files named below so subtitle preview and hard-subtitle burn-in
+can use the same faces without a network connection.
+
+Copyright lines are the English name-table notices stored in each file.
+
+1. Noto Sans SC Bold
+   File:    NotoSansSC-Bold.otf
+   Copyright: (c) 2014-2021 Adobe (http://www.adobe.com/).
+   Source:  https://github.com/notofonts/noto-cjk tag Sans2.004
+            Sans/SubsetOTF/SC/NotoSansSC-Bold.otf
+
+2. Smiley Sans Oblique 2.0.1
+   File:    SmileySans-Oblique.ttf
+   Copyright: (c) 2022-2024 atelierAnchor. All rights reserved.
+   Source:  https://github.com/atelier-anchor/smiley-sans/releases/tag/v2.0.1
+            smiley-sans-v2.0.1.zip member SmileySans-Oblique.ttf
+
+3. LXGW WenKai Lite Medium 1.530
+   File:    LXGWWenKaiLite-Medium.ttf
+   Copyright: 2021-2026 LXGW (https://github.com/lxgw/LxgwWenKai-Lite),
+            with Reserved Font Name '霞鹜', '霞鶩', '落霞孤鹜', '落霞孤鶩' and 'LXGW'.
+            Copyright 2020 The Klee Project Authors
+            (https://github.com/fontworks-fonts/Klee).
+   Source:  https://github.com/lxgw/LxgwWenKai-Lite/releases/tag/v1.530
+            LXGWWenKaiLite-Medium.ttf
+
+4. Noto Serif SC Bold
+   File:    NotoSerifSC-Bold.otf
+   Copyright: (c) 2017-2024 Adobe (http://www.adobe.com/).
+   Source:  https://github.com/notofonts/noto-cjk tag Serif2.003
+            Serif/SubsetOTF/SC/NotoSerifSC-Bold.otf
+
+5. Montserrat Bold
+   File:    Montserrat-Bold.ttf
+   Copyright: 2011 The Montserrat Project Authors
+            (https://github.com/JulietaUla/Montserrat).
+   Source:  https://github.com/JulietaUla/Montserrat
+            commit 555facfb2a18c72c3c0380f0d9c0f060453a9058
+            fonts/ttf/Montserrat-Bold.ttf
+
+Users may also drop extra .ttf / .otf files into the fonts folder next to
+the app. Those files are the user's own; this notice covers only the five
+fonts listed above.

@@ -366,9 +366,18 @@ pub mod L {
     pub const SE_PRESET_TOP: Str = Str::new("顶部字幕", "Top subtitle");
     pub const SE_FONT: Str = Str::new("字体", "Font");
     pub const SE_FONT_HINT: Str = Str::new(
-        "系统字体；找不到时由系统回退",
-        "System fonts; falls back if missing",
+        "内置字体可免费商用（SIL OFL 1.1）。也可选系统字体，或把 .ttf / .otf 放进 fonts 目录。",
+        "Built-in fonts are free for commercial use (SIL OFL 1.1). You can also pick a system font, or drop .ttf / .otf files into the fonts folder.",
     );
+    pub const SE_FONT_BUILTIN: Str = Str::new("内置免费商用", "Built-in free commercial");
+    pub const SE_FONT_OPEN_DIR: Str = Str::new("打开字体目录", "Open fonts folder");
+    pub const SE_FONT_REFRESH: Str = Str::new("刷新", "Refresh");
+    pub const SE_FONT_GROUP_BUILTIN: Str = Str::new("内置字体", "Built-in fonts");
+    pub const SE_FONT_GROUP_CUSTOM: Str = Str::new("自定义字体", "Custom fonts");
+    pub const SE_FONT_GROUP_SYSTEM: Str = Str::new("系统字体", "System fonts");
+    pub const SE_FONT_NONE: Str = Str::new("没有匹配的字体", "No matching fonts");
+    pub const SE_FONT_DIR_FAILED: Str =
+        Str::new("无法创建字体目录", "Could not create the fonts folder");
     pub const SE_FONT_SIZE: Str = Str::new("字号", "Font size");
     pub const SE_TEXT_COLOR: Str = Str::new("文字颜色", "Text color");
     pub const SE_OUTLINE_COLOR: Str = Str::new("描边颜色", "Outline color");
@@ -455,7 +464,7 @@ pub mod L {
     pub const SE_BURN_NO_CUES: Str = Str::new("字幕还没有可用的条目", "No cues to burn yet");
     pub const SE_EXPORT_STYLED: Str =
         Str::new("导出 ASS（当前样式）…", "Export ASS (current style)…");
-    pub const SE_OPEN_FONTS: Str = Str::new("选择系统字体", "Choose a system font");
+    pub const SE_OPEN_FONTS: Str = Str::new("浏览全部字体", "Browse all fonts");
 
     pub const HISTORY_CLEAR: Str = Str::new("清空选择", "Clear selection");
     pub const HISTORY_BATCH_DELETE: Str = Str::new("删除所选", "Delete selected");

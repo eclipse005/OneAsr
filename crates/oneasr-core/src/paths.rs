@@ -345,6 +345,76 @@ pub fn hotwords_path() -> PathBuf {
     data_dir().join(HOTWORDS_FILE)
 }
 
+pub const FONTS_DIR: &str = "fonts";
+
+/// 字幕字体目录。libass 的 `fontsdir` 只认一个目录，所以内置字体和用户
+/// 丢进来的 `.ttf` / `.otf` 都放在这里。
+pub fn fonts_dir() -> PathBuf {
+    data_dir().join(FONTS_DIR)
+}
+
+/// 保证 `data_root/fonts` 存在，并在安装目录与数据目录不是同一处时，
+/// 把安装包里还没有的 `.ttf` / `.otf` 补进来。已有同名文件不覆盖
+/// （用户替换过的字体留着）。同一目录不自己拷自己。
+pub fn resolve_fonts_dir(app_root: Option<&Path>, data_root: &Path) -> PathBuf {
+    ensure_fonts_dir(app_root, data_root)
+}
+
+pub fn ensure_fonts_dir(app_root: Option<&Path>, data_root: &Path) -> PathBuf {
+    let dest = data_root.join(FONTS_DIR);
+    let _ = std::fs::create_dir_all(&dest);
+    let Some(app_root) = app_root else {
+        return dest;
+    };
+    let src = app_root.join(FONTS_DIR);
+    if !src.is_dir() || same_dir(&src, &dest) {
+        return dest;
+    }
+    copy_missing_font_files(&src, &dest);
+    dest
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => {
+            let left: Vec<_> = a.components().collect();
+            let right: Vec<_> = b.components().collect();
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right.iter())
+                    .all(|(x, y)| x.as_os_str().eq_ignore_ascii_case(y.as_os_str()))
+        }
+    }
+}
+
+fn copy_missing_font_files(src: &Path, dest: &Path) {
+    let Ok(entries) = std::fs::read_dir(src) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() || !is_font_ext(&path) {
+            continue;
+        }
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        let target = dest.join(name);
+        if target.is_file() {
+            continue;
+        }
+        let _ = std::fs::copy(&path, &target);
+    }
+}
+
+fn is_font_ext(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf"))
+}
+
 pub fn log_fallback_base() -> Option<PathBuf> {
     data_root().as_ref().ok().map(|root| root.path.clone())
 }
@@ -630,5 +700,69 @@ mod tests {
             "作用域内不得指向安装目录"
         );
         set_scoped_data_root(None);
+    }
+
+    #[test]
+    fn fonts_dir_follows_the_scoped_data_root() {
+        let base = std::env::temp_dir().join(format!("oneasr-fonts-scope-{}", std::process::id()));
+        set_scoped_data_root(Some(base.clone()));
+        assert_eq!(fonts_dir(), base.join(FONTS_DIR));
+        set_scoped_data_root(None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ensure_fonts_dir_same_root_does_not_rewrite_itself() {
+        let root = std::env::temp_dir().join(format!("oneasr-fonts-same-{}", std::process::id()));
+        let fonts = root.join(FONTS_DIR);
+        std::fs::create_dir_all(&fonts).unwrap();
+        std::fs::write(fonts.join("Keep.ttf"), b"keep").unwrap();
+        let out = resolve_fonts_dir(Some(&root), &root);
+        assert_eq!(out, fonts);
+        assert_eq!(std::fs::read(fonts.join("Keep.ttf")).unwrap(), b"keep");
+        let fonts_present = std::fs::read_dir(&fonts)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| is_font_ext(&entry.path()))
+            .count();
+        assert_eq!(fonts_present, 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ensure_fonts_dir_split_root_copies_only_missing_fonts() {
+        let base = std::env::temp_dir().join(format!("oneasr-fonts-split-{}", std::process::id()));
+        let app = base.join("app");
+        let data = base.join("data");
+        std::fs::create_dir_all(app.join(FONTS_DIR)).unwrap();
+        std::fs::create_dir_all(data.join(FONTS_DIR)).unwrap();
+        std::fs::write(app.join(FONTS_DIR).join("Only.ttf"), b"only").unwrap();
+        std::fs::write(app.join(FONTS_DIR).join("Bundled.otf"), b"bundled").unwrap();
+        std::fs::write(app.join(FONTS_DIR).join("UPPER.TTF"), b"upper").unwrap();
+        std::fs::write(app.join(FONTS_DIR).join("note.txt"), b"note").unwrap();
+        std::fs::write(data.join(FONTS_DIR).join("Bundled.otf"), b"user").unwrap();
+        std::fs::write(data.join(FONTS_DIR).join("Custom.ttf"), b"custom").unwrap();
+
+        let out = ensure_fonts_dir(Some(&app), &data);
+        assert_eq!(out, data.join(FONTS_DIR));
+        assert_eq!(std::fs::read(out.join("Only.ttf")).unwrap(), b"only");
+        assert_eq!(std::fs::read(out.join("UPPER.TTF")).unwrap(), b"upper");
+        assert_eq!(
+            std::fs::read(out.join("Bundled.otf")).unwrap(),
+            b"user",
+            "数据目录里已有的同名字体不能被安装包覆盖"
+        );
+        assert_eq!(std::fs::read(out.join("Custom.ttf")).unwrap(), b"custom");
+        assert!(!out.join("note.txt").exists(), "非字体文件不进 fontsdir");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ensure_fonts_dir_without_app_root_creates_the_data_dir() {
+        let data = std::env::temp_dir().join(format!("oneasr-fonts-none-{}", std::process::id()));
+        let out = resolve_fonts_dir(None, &data);
+        assert_eq!(out, data.join(FONTS_DIR));
+        assert!(out.is_dir());
+        let _ = std::fs::remove_dir_all(&data);
     }
 }

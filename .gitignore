@@ -8,6 +8,10 @@
 # 免得哪天多出一个平台的文件就被误提交。
 /bin/*
 !/bin/.gitkeep
+# 随包分发的开源字幕字体（SIL OFL 1.1）只本地存在，从不入库。
+# 清单与校验在 scripts/fonts-checksums.txt；打包时再装进产物。
+/fonts/*
+!/fonts/.gitkeep
 # Downloaded ASR/aligner weights (multi-GB; never commit)
 /models
 # CUDA DLLs installed next to the exe / into dll/

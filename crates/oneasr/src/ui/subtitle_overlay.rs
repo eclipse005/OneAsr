@@ -93,12 +93,22 @@ pub(crate) fn hud_overlay_insets(
 }
 
 /// 样例与视频共用文字层，前景由调用方追加（视频还要标记卡拉 OK 进度）。
-pub(super) fn styled_text_layers(style: &AssStyle, content: &str, m: OverlayMetrics) -> Div {
+pub(super) fn styled_text_layers(
+    style: &AssStyle,
+    content: &str,
+    m: OverlayMetrics,
+    preview_family: &str,
+) -> Div {
+    let family = if preview_family.is_empty() {
+        style.font_name.clone()
+    } else {
+        preview_family.to_string()
+    };
     let mut text = div()
         .relative()
         .text_size(px(m.font_size))
         .line_height(px(m.font_size * 1.2))
-        .font_family(style.font_name.clone())
+        .font_family(family)
         .font_weight(if style.bold {
             FontWeight::BOLD
         } else {
@@ -135,6 +145,7 @@ pub(crate) fn render_subtitle_overlay(
     insets: (f32, f32),
     cue: &Cue,
     ranges: Option<(Range<usize>, Option<Range<usize>>)>,
+    preview_family: &str,
 ) -> AnyElement {
     let m = overlay_metrics(style, rect);
     let layer = div()
@@ -183,7 +194,7 @@ pub(crate) fn render_subtitle_overlay(
             ));
         }
     }
-    let text = styled_text_layers(style, &cue.text, m);
+    let text = styled_text_layers(style, &cue.text, m, preview_family);
     let foreground = div()
         .id("se-subtitle-overlay-text")
         .test_support()

@@ -3,6 +3,7 @@ pub mod ass;
 pub mod beautify;
 pub mod burn;
 pub mod finished;
+pub mod fonts;
 pub mod polish;
 pub mod presets;
 pub mod segmenter;

@@ -15,7 +15,8 @@
       bin/ffmpeg.exe
       dxcompiler.dll      # DX12 着色器编译器（不带它 = 退 FXC，装载慢两个数量级）
       dxil.dll            # 上面那枚的 DXIL 签名器
-      licenses/           # 第三方许可文本（DXC、FFmpeg GPL；FFmpeg 来源见 FFMPEG-SOURCE.txt）
+      licenses/           # 第三方许可文本（DXC、FFmpeg GPL、字体 OFL；FFmpeg 来源见 FFMPEG-SOURCE.txt）
+      fonts/              # 内置字幕字体（SIL OFL 1.1）；也可自行放入 .ttf / .otf
       models/ output/ runs/
 
   No assets/ folder — SVG/WAV are compile-time embedded.
@@ -206,6 +207,30 @@ release page):
   $utf8NoBomLocal = New-Object System.Text.UTF8Encoding $false
   [System.IO.File]::WriteAllText((Join-Path $destDir "FFMPEG-SOURCE.txt"), $note, $utf8NoBomLocal)
   Write-Host "    ffmpeg license + source note -> $destDir"
+}
+
+# 内置字幕字体：清单是 scripts/fonts-checksums.txt。这里只负责装进 GUI 产物。
+# python3 在本机可能是商店别名（退出码 9009），那种情况再试 python。
+function Invoke-Python {
+  param([Parameter(ValueFromRemainingArguments = $true)][string[]]$PyArgs)
+  foreach ($name in @("python3", "python")) {
+    $cmd = Get-Command $name -ErrorAction SilentlyContinue
+    if (-not $cmd) { continue }
+    & $cmd.Source @PyArgs
+    if ($LASTEXITCODE -eq 0) { return }
+    if ($LASTEXITCODE -eq 9009) { continue }
+    throw "python failed ($name, exit $LASTEXITCODE)"
+  }
+  throw "python3/python not found (need 3.11+ for scripts/verify-fonts-manifest.py)"
+}
+
+function Install-BundledFonts([string]$StageDir) {
+  $script = Join-Path $Root "scripts\verify-fonts-manifest.py"
+  $dest = Join-Path $StageDir "fonts"
+  $cache = Join-Path $Root "dist\fonts-cache"
+  $licenses = Join-Path $StageDir "licenses"
+  Invoke-Python $script --install $dest --cache $cache --licenses-dir $licenses
+  Write-Host "    bundled fonts -> $dest"
 }
 
 # DXC（DirectX Shader Compiler）的来源同样只声明在清单里（scripts/dxc-checksums.txt）。
@@ -456,6 +481,7 @@ Copy-Item -LiteralPath $ffmpeg -Destination (Join-Path $stage "bin\ffmpeg.exe") 
 # FXC，首次装载从几秒变成十几分钟，所以它跟 exe 必须同层。
 Expand-Dxc $dxcPackage $stage
 Copy-FfmpegLicense $stage $ffmpegAsset
+Install-BundledFonts $stage
 Assert-GuiSubsystem (Join-Path $stage "oneasr.exe")
 
 # CLI 是单独发布的资产，不进主安装目录（也不进 setup.exe / portable.zip）。
@@ -487,7 +513,8 @@ Layout
   bin\ffmpeg.exe  media convert
   dxcompiler.dll  HLSL shader compiler for the DX12 backend (keep next to the exes)
   dxil.dll        DXIL signing for the above
-  licenses\       third-party licence texts (DXC, FFmpeg - see FFMPEG-SOURCE.txt)
+  licenses\       third-party licence texts (DXC, FFmpeg, font OFL - see FFMPEG-SOURCE.txt)
+  fonts\          built-in subtitle fonts (SIL OFL 1.1); drop extra .ttf/.otf files here
   models\         ASR / Aligner weights (Settings -> download models)
   output\         exported *.srt
   runs\           intermediate work files (safe to delete)

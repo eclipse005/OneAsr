@@ -147,6 +147,12 @@ jobs:
         run: |
           python3 scripts/verify-dxc-manifest.py
           python3 scripts/test_verify_dxc_manifest.py
+      # 字幕字体：SIL OFL 1.1 的 5 款静态字体，二进制不入库。清单在
+      # scripts/fonts-checksums.txt。这里下载并核对 sha256，同时跑离线自测。
+      - name: Verify bundled font digests
+        run: |
+          python3 scripts/verify-fonts-manifest.py
+          python3 scripts/test_verify_fonts_manifest.py
       # 依赖漏洞 + 依赖来源（deny.toml：只允许 crates.io 与本组织 GitHub 仓库，
       # 且 git 依赖必须带 tag/rev）。
       #

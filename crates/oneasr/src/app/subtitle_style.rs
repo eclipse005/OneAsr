@@ -12,9 +12,11 @@ use oneasr_core::subtitle::video_stream::{
     DEFAULT_PREVIEW_FPS, DecodedVideoFrame, FULLSCREEN_MAX_WIDTH, PREVIEW_MAX_WIDTH,
     clean_video_stream, extract_clean_frame, preferred_frame_transport,
 };
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
@@ -129,8 +131,13 @@ pub(crate) struct SubtitleStyleState {
     pub(crate) inspector_open: bool,
     pub(crate) scroll: ScrollHandle,
     pub(crate) controls: Option<StyleControls>,
-    /// 系统字体表（打开检查器时枚举一次；枚举失败就只剩手输）。
+    /// 系统字体表（打开检查器时枚举；枚举失败就只剩手输）。
     pub(crate) system_fonts: Vec<String>,
+    /// `fonts/` 里扫到的内置字体和用户丢进来的 `.ttf` / `.otf`。
+    /// ASS 写 `ass_family`（Name ID 1）；预览再换成 GPUI 登记的名字。
+    pub(crate) loaded_fonts: Vec<oneasr_core::subtitle::fonts::DiscoveredFont>,
+    /// libass `fontsdir` 与「打开字体目录」共用这一处。
+    pub(crate) fonts_dir: PathBuf,
     pub(crate) video: Option<LinkedVideo>,
     pub(crate) ffmpeg_path: Option<PathBuf>,
     pub(crate) caps: CapsState,
@@ -190,6 +197,8 @@ impl Default for SubtitleStyleState {
             scroll: ScrollHandle::new(),
             controls: None,
             system_fonts: Vec::new(),
+            loaded_fonts: Vec::new(),
+            fonts_dir: PathBuf::new(),
             video: None,
             ffmpeg_path: None,
             caps: CapsState::Unknown,
@@ -336,6 +345,54 @@ pub(crate) fn frame_step_ms(fps: Option<f64>) -> u64 {
         }
         _ => 33,
     }
+}
+
+/// 测试里不要把仓库里的真字体拷进每个用例的数据根（那是几十 MB）。
+/// 正式运行才从安装目录把还没有的内置字体补进数据目录。
+pub(crate) fn font_app_root() -> Option<PathBuf> {
+    if cfg!(test) {
+        None
+    } else {
+        oneasr_core::media::resolve_app_root()
+    }
+}
+
+fn loaded_font_paths() -> &'static Mutex<HashSet<PathBuf>> {
+    static LOADED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    LOADED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// 扫 `fonts/`，并把还没登记过的文件交给 GPUI。同一路径进程内只 `add_fonts` 一次；
+/// 读失败或登记失败不记入集合，下次刷新还能再试。
+pub(crate) fn load_subtitle_fonts_into_text_system(
+    app_root: Option<&Path>,
+    data_root: &Path,
+    text_system: &gpui_kit::TextSystem,
+) -> (PathBuf, Vec<oneasr_core::subtitle::fonts::DiscoveredFont>) {
+    let fonts_dir = oneasr_core::paths::resolve_fonts_dir(app_root, data_root);
+    let discovered = oneasr_core::subtitle::fonts::scan_fonts_dir(&fonts_dir);
+    let mut seen = loaded_font_paths()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    for font in &discovered {
+        let key = std::fs::canonicalize(&font.path).unwrap_or_else(|_| font.path.clone());
+        if seen.contains(&key) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&font.path) else {
+            continue;
+        };
+        if text_system.add_fonts(vec![Cow::Owned(bytes)]).is_ok() {
+            seen.insert(key);
+        }
+    }
+    (fonts_dir, discovered)
+}
+
+fn window_text_system(window: &Window) -> &gpui_kit::TextSystem {
+    use std::ops::Deref;
+    // WindowTextSystem 解引用到 Arc<TextSystem>，再解引用到 TextSystem。
+    window.text_system().as_ref().deref().deref()
 }
 
 pub(crate) fn in_fullscreen_hud_hotzone(pointer_y: f32, viewport_h: f32) -> bool {
@@ -521,6 +578,15 @@ impl OneAsrApp {
             .unwrap_or_else(|| self.subtitle_style.style.clone())
     }
 
+    /// GPUI 预览用的家族名。内置字体的 ASS 名是 Name ID 1，GPUI 登记的常常是 Name ID 16。
+    pub(crate) fn preview_font_family(&self, ass_family: &str) -> String {
+        oneasr_core::subtitle::fonts::resolve_preview_family(
+            ass_family,
+            &self.subtitle_style.loaded_fonts,
+            &self.subtitle_style.system_fonts,
+        )
+    }
+
     /// 当前字幕是否带逐字/逐词时间戳。外部 `.srt` / `.vtt` 没有这份数据，
     /// 卡拉 OK 开关据此禁用；关掉永远允许。
     pub(crate) fn subtitle_has_karaoke_words(&self) -> bool {
@@ -567,7 +633,9 @@ impl OneAsrApp {
         if open {
             // 文档样式可能在上次关检查器后被载入/撤销/重做改过：先追镜像，
             // 再（懒）建/刷控件，保证开着的检查器永远对着当前文档说话。
+            // 顺手重扫 fonts/，新丢进去的字体不用重启就能出现。
             self.sync_style_from_doc(cx);
+            self.refresh_subtitle_fonts(window, cx);
             self.ensure_style_controls(window, cx);
             self.flush_stale_style_controls(window, cx);
             if let Some(controls) = self.subtitle_style.controls() {
@@ -577,6 +645,34 @@ impl OneAsrApp {
             self.subtitle_focus.focus(window, cx);
         }
         cx.notify();
+    }
+
+    pub(crate) fn refresh_subtitle_fonts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (fonts_dir, loaded) = load_subtitle_fonts_into_text_system(
+            font_app_root().as_deref(),
+            &oneasr_core::data_dir(),
+            window_text_system(window),
+        );
+        self.subtitle_style.fonts_dir = fonts_dir;
+        self.subtitle_style.loaded_fonts = loaded;
+        self.subtitle_style.system_fonts = window.text_system().all_font_names();
+        cx.notify();
+    }
+
+    pub(crate) fn open_fonts_dir(&mut self, cx: &mut Context<Self>) {
+        let dir = if self.subtitle_style.fonts_dir.as_os_str().is_empty() {
+            oneasr_core::paths::fonts_dir()
+        } else {
+            self.subtitle_style.fonts_dir.clone()
+        };
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            self.notice =
+                Some(Notice::error(t(L::SE_FONT_DIR_FAILED)).with_detail(err.to_string()));
+            cx.notify();
+            return;
+        }
+        self.subtitle_style.fonts_dir = dir.clone();
+        self.apply_effects(AppEffects::command(AppCommand::OpenDir(dir)), cx);
     }
 
     fn ensure_style_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2119,6 +2215,10 @@ impl OneAsrApp {
             return;
         }
         let ass_text = self.styled_ass_with_karaoke(&cues);
+        let fonts_dir = {
+            let dir = self.subtitle_style.fonts_dir.clone();
+            dir.is_dir().then_some(dir)
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         self.subtitle_style.burn = Some(BurnRun {
             output: output.clone(),
@@ -2128,11 +2228,12 @@ impl OneAsrApp {
         cx.background_executor()
             .spawn(async move {
                 let cancelled_flag = cancel.clone();
-                let result = oneasr_core::subtitle::burn::burn_mp4(
+                let result = oneasr_core::subtitle::burn::burn_mp4_with_fonts(
                     &ffmpeg,
                     &video,
                     &ass_text,
                     &output,
+                    fonts_dir.as_deref(),
                     &move || cancelled_flag.load(Ordering::Relaxed),
                 )
                 .map_err(|err| match err {

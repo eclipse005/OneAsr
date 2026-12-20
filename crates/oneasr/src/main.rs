@@ -128,6 +128,13 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
+            // 窗口出来之前先把 fonts/ 登记进文字系统，预览第一帧就能用内置字体。
+            // 应用实体创建时还会再扫一遍；同一路径进程内只 add_fonts 一次。
+            let _ = crate::app::subtitle_style::load_subtitle_fonts_into_text_system(
+                oneasr_core::media::resolve_app_root().as_deref(),
+                &oneasr_core::data_dir(),
+                cx.text_system().as_ref(),
+            );
             bind_app_keys(cx);
             ui::init(cx);
 
