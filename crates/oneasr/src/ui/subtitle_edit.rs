@@ -255,6 +255,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let width = layout::Width::from_px(f32::from(window.viewport_size().width));
     let tw = time_w(width);
     let Some(state) = app.subtitle_state() else {
+        // 空文档不挂检查器，预览宽度跟「检查器关闭」同一条规则，避免再写一个 0.44。
+        let layout = subtitle_style::settled_body_layout(app, window, false);
         return div()
             .flex_1()
             .min_h_0()
@@ -267,14 +269,18 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .min_h_0()
                     .child(
                         div()
-                            .w(relative(0.44))
-                            .child(subtitle_style::preview(app, window, cx)),
+                            .h_full()
+                            .w(px(layout.preview_w))
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .child(subtitle_style::preview(app, layout, window, cx)),
                     )
                     .child(empty_body(app, &ink, window, cx)),
             )
             .child(super::subtitle_tracks::tracks(app, window, cx))
             .into_any_element();
     };
+    let layout = subtitle_style::editor_body_layout(app, window);
 
     let title = state.title.clone();
     let kind_label = state.source_kind_label().to_owned();
@@ -463,7 +469,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
             .w_full()
             .flex()
             .flex_col()
-            .child(header_row(&ink, tw, char_based))
+            .child(header_row(&ink, tw, char_based, layout.compact_list))
             .child(
                 div()
                     .relative()
@@ -491,7 +497,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     };
 
     let inspector_open = app.style_state().inspector_open;
-    let wide = f32::from(window.viewport_size().width) >= 1430.;
     let body_row = div()
         .flex_1()
         .min_h_0()
@@ -501,11 +506,12 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .child(
             div()
                 .h_full()
-                .w(relative(if inspector_open && wide { 0.33 } else { 0.44 }))
+                .w(px(layout.preview_w))
                 .flex_shrink_0()
-                .child(subtitle_style::preview(app, window, cx)),
+                .min_w_0()
+                .child(subtitle_style::preview(app, layout, window, cx)),
         )
-        .when(!inspector_open || wide, |row| {
+        .when(layout.show_list, |row| {
             row.child(
                 div()
                     .flex_1()
@@ -609,24 +615,26 @@ fn cue_op_button(
         .into_any_element()
 }
 
-/// 正文可用宽度：窗口宽减去预览列与固定列（序号/两段时间/字数/间隔），
-/// 给长英文行估算折行行数用——行高宁高勿低，截断比多一行难看。
+/// 正文列宽：列表实宽减去当前形态下表头/行真正占掉的固定列和间距。
+/// 列表没挂上时没有正文列，返回下限，不用整窗宽度去估。
 fn cue_text_width_px(app: &OneAsrApp, window: &Window, tw: f32) -> f32 {
-    let vw = f32::from(window.viewport_size().width);
-    let preview_frac = if app.style_state().inspector_open && vw >= 1430. {
-        0.33
-    } else {
-        0.44
-    };
-    (vw * (1.0 - preview_frac)
-        - (space::S4
-            + NUM_W
-            + tw * 2.0
-            + COUNT_W
-            + size::SCROLLBAR_GUTTER
-            + space::S1
-            + space::S3 * 4.0))
-        .max(40.0)
+    cue_text_width(&subtitle_style::editor_body_layout(app, window), tw)
+}
+
+pub(crate) fn cue_text_width(layout: &subtitle_style::SubtitleBodyLayout, tw: f32) -> f32 {
+    if !layout.show_list {
+        return 40.0;
+    }
+    (layout.list_w - list_column_fixed_px(layout.compact_list, tw)).max(40.0)
+}
+
+/// 与 `header_row` / `cue_row` 的 padding、间距、列宽同一套数。
+/// 紧凑形态收起字数/词数列，并把列间距从 S3 收到 S2。
+pub(crate) fn list_column_fixed_px(compact: bool, tw: f32) -> f32 {
+    let gap = if compact { space::S2 } else { space::S3 };
+    let gaps = if compact { 3.0 } else { 4.0 };
+    let count = if compact { 0.0 } else { COUNT_W };
+    space::S4 + NUM_W + tw * 2.0 + count + size::SCROLLBAR_GUTTER + space::S1 + gap * gaps
 }
 
 /// 按可用宽度估算折行数：CJK 按全角、ASCII 按约半角计宽，硬换行逐段累加。
@@ -656,7 +664,7 @@ fn cue_row_height(lines: usize) -> f32 {
     CUE_ROW_H + (lines.saturating_sub(1) as f32) * CUE_ROW_EXTRA_LINE_H
 }
 
-fn header_row(ink: &crate::design::Ink, tw: f32, char_based: bool) -> AnyElement {
+fn header_row(ink: &crate::design::Ink, tw: f32, char_based: bool, compact: bool) -> AnyElement {
     let unit_col = t(if char_based {
         L::TR_COL_CHARS
     } else {
@@ -669,7 +677,7 @@ fn header_row(ink: &crate::design::Ink, tw: f32, char_based: bool) -> AnyElement
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(space::S3))
+        .gap(px(if compact { space::S2 } else { space::S3 }))
         .pl(px(space::S4))
         .pr(px(size::SCROLLBAR_GUTTER + space::S1))
         .py(px(space::S2))
@@ -678,22 +686,42 @@ fn header_row(ink: &crate::design::Ink, tw: f32, char_based: bool) -> AnyElement
         .bg(ink.raised)
         .text_size(px(fs::META))
         .text_color(ink.faint)
-        .child(div().w(px(NUM_W)).flex_shrink_0().child(t(L::TR_COL_INDEX)))
-        .child(div().w(px(tw)).flex_shrink_0().child(t(L::SE_COL_START)))
-        .child(div().w(px(tw)).flex_shrink_0().child(t(L::SE_COL_END)))
-        .child(div().flex_1().min_w_0().child(t(L::TR_COL_TEXT)))
         .child(
             div()
-                .id("subtitle-col-units")
-                .test_support()
-                .aria_label(unit_col)
-                .w(px(COUNT_W))
+                .w(px(NUM_W))
                 .flex_shrink_0()
-                .flex()
-                .justify_end()
                 .whitespace_nowrap()
-                .child(unit_col),
+                .child(t(L::TR_COL_INDEX)),
         )
+        .child(
+            div()
+                .w(px(tw))
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .child(t(L::SE_COL_START)),
+        )
+        .child(
+            div()
+                .w(px(tw))
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .child(t(L::SE_COL_END)),
+        )
+        .child(div().flex_1().min_w_0().child(t(L::TR_COL_TEXT)))
+        .when(!compact, |row| {
+            row.child(
+                div()
+                    .id("subtitle-col-units")
+                    .test_support()
+                    .aria_label(unit_col)
+                    .w(px(COUNT_W))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_end()
+                    .whitespace_nowrap()
+                    .child(unit_col),
+            )
+        })
         .into_any_element()
 }
 
@@ -758,6 +786,7 @@ fn cue_row(
         .as_ref()
         .filter(|(at, _, _, _)| *at == ix)
         .map(|(_, start, end, text)| (start.clone(), end.clone(), text.clone()));
+    let compact = subtitle_style::editor_body_layout(app, window).compact_list;
     let height = cue_row_height(wrapped_line_count(
         &cue.text,
         cue_text_width_px(app, window, tw),
@@ -772,7 +801,7 @@ fn cue_row(
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(space::S3))
+        .gap(px(if compact { space::S2 } else { space::S3 }))
         .pl(px(space::S4))
         .pr(px(size::SCROLLBAR_GUTTER + space::S1))
         .border_b_1()
@@ -807,6 +836,7 @@ fn cue_row(
                     el.text_color(ink.fg).font_weight(FontWeight(600.0))
                 })
                 .font_features(crate::design::tabular())
+                .whitespace_nowrap()
                 .child(format!("{}", ix + 1)),
         );
 
@@ -855,7 +885,7 @@ fn cue_row(
                         .h(px((height - 12.0).max(28.0))),
                 ),
             )
-            .child(count_cell(ix, units, ink.muted))
+            .when(!compact, |row| row.child(count_cell(ix, units, ink.muted)))
             .child(
                 div()
                     .absolute()
@@ -941,7 +971,7 @@ fn cue_row(
                 .overflow_hidden()
                 .child(StyledText::new(cue.text.clone()).with_highlights(highlights)),
         )
-        .child(count_cell(ix, units, ink.muted));
+        .when(!compact, |row| row.child(count_cell(ix, units, ink.muted)));
 
     let edit_at = ix;
     let edit_handler: MenuHandler =
@@ -1023,6 +1053,7 @@ fn time_cell(ms: u64, tw: f32, color: gpui_kit::Hsla) -> Div {
         .text_size(px(fs::META))
         .text_color(color)
         .font_features(crate::design::tabular())
+        .whitespace_nowrap()
         .child(oneasr_core::subtitle::finished::format_srt_timestamp(ms))
 }
 
@@ -1138,4 +1169,153 @@ fn empty_body(
             cx,
         )))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cue_text_width;
+    use crate::design::tokens::size;
+    use crate::ui::chrome::{expanded_sidebar_width, settled_sidebar_width};
+    use crate::ui::subtitle_style::{self, body_layout};
+    use oneasr_core::i18n::UiLang;
+
+    fn side(lang: UiLang) -> f32 {
+        expanded_sidebar_width(lang)
+    }
+
+    #[test]
+    fn nav_labels_set_the_sidebar_the_layout_reads() {
+        assert_eq!(side(UiLang::Zh), 124.0);
+        assert_eq!(side(UiLang::En), 196.0);
+        assert_eq!(size::SIDEBAR_COMPACT, 56.0);
+        assert_eq!(settled_sidebar_width(1360.0, None, UiLang::En), 196.0);
+        assert_eq!(settled_sidebar_width(1360.0, Some(true), UiLang::Zh), 56.0);
+        assert_eq!(settled_sidebar_width(1024.0, None, UiLang::Zh), 56.0);
+        // 用户在窄窗里手动展开，落定宽度跟标签走，不按 1024 再收成图标轨。
+        assert_eq!(
+            settled_sidebar_width(1024.0, Some(false), UiLang::En),
+            196.0
+        );
+    }
+
+    #[test]
+    fn inspector_open_keeps_the_cue_list_at_1360_in_both_languages() {
+        let zh = body_layout(1360.0, side(UiLang::Zh), true, false);
+        let en = body_layout(1360.0, side(UiLang::En), true, false);
+        for (name, layout) in [("zh", zh), ("en", en)] {
+            assert!(layout.show_list, "{name}");
+            assert!(layout.inspector_fixed, "{name}");
+            assert!(
+                (layout.preview_w - 350.0).abs() < 0.01,
+                "{name} preview {}",
+                layout.preview_w
+            );
+            assert!(layout.compact_transport, "{name}");
+            assert!(layout.compact_clock, "{name}");
+            assert!(layout.preview_w < subtitle_style::transport_min_px(false, false));
+            let text = cue_text_width(&layout, 98.0);
+            assert!(
+                (text - 230.0).abs() < 0.01,
+                "{name} text column {text}, expected 230"
+            );
+            assert!(
+                text < layout.list_w,
+                "{name} text {text} list {}",
+                layout.list_w
+            );
+            assert!(text < layout.content_w);
+        }
+        assert!(!zh.compact_list, "zh list {}", zh.list_w);
+        assert!((zh.list_w - 586.0).abs() < 0.01, "{}", zh.list_w);
+        assert!(en.compact_list, "en list {}", en.list_w);
+        assert!((en.list_w - 514.0).abs() < 0.01, "{}", en.list_w);
+        assert!((en.content_w - 1164.0).abs() < 0.01, "{}", en.content_w);
+    }
+
+    #[test]
+    fn wide_1600_keeps_full_columns_and_the_full_transport() {
+        let zh = body_layout(1600.0, side(UiLang::Zh), true, false);
+        let en = body_layout(1600.0, side(UiLang::En), true, false);
+        for (name, layout) in [("zh", zh), ("en", en)] {
+            assert!(layout.show_list, "{name}");
+            assert!(layout.inspector_fixed, "{name}");
+            assert!(!layout.compact_list, "{name} list {}", layout.list_w);
+            assert!(
+                !layout.compact_transport,
+                "{name} preview {}",
+                layout.preview_w
+            );
+            assert!(!layout.compact_clock, "{name}");
+            assert!(layout.preview_w >= subtitle_style::transport_min_px(false, false));
+            let text = cue_text_width(&layout, 98.0);
+            assert!(text >= 230.0, "{name} {text}");
+            assert!(text < layout.list_w);
+        }
+        assert!(
+            (en.preview_w - 446.0).abs() < 0.5,
+            "en 1600 preview {}",
+            en.preview_w
+        );
+        assert!(
+            (zh.preview_w / zh.content_w - 0.33).abs() < 0.02,
+            "zh 1600 preview {} / content {}",
+            zh.preview_w,
+            zh.content_w
+        );
+    }
+
+    #[test]
+    fn narrow_1024_falls_back_to_preview_plus_inspector() {
+        let layout = body_layout(1024.0, size::SIDEBAR_COMPACT, true, false);
+        assert!(!layout.show_list);
+        assert!(!layout.inspector_fixed);
+        assert_eq!(layout.list_w, 0.0);
+        assert_eq!(cue_text_width(&layout, 96.0), 40.0);
+        // 两栏时预览拿回 0.44，完整播控（含 ±5 秒和毫秒）仍然放得下。
+        assert!(!layout.compact_transport);
+        assert!(layout.content_w < subtitle_style::PANEL_W + 350.0 + 514.0);
+    }
+
+    #[test]
+    fn collapsed_sidebar_gives_the_reclaimed_width_to_preview_and_list() {
+        for lang in [UiLang::Zh, UiLang::En] {
+            let expanded = side(lang);
+            let open = body_layout(1360.0, expanded, true, false);
+            let shut = body_layout(1360.0, size::SIDEBAR_COMPACT, true, false);
+            let gained = (shut.preview_w + shut.list_w) - (open.preview_w + open.list_w);
+            assert!(
+                (gained - (expanded - size::SIDEBAR_COMPACT)).abs() < 0.6,
+                "{lang:?} gained {gained}"
+            );
+            assert!(shut.show_list && shut.inspector_fixed, "{lang:?}");
+        }
+        let en = body_layout(1360.0, size::SIDEBAR_COMPACT, true, false);
+        assert!(!en.compact_list, "collapsed en list {}", en.list_w);
+        assert!(en.list_w > 580.0);
+    }
+
+    #[test]
+    fn cue_text_width_shrinks_with_the_inspector_and_stays_inside_the_list() {
+        for (lang, sidebar) in [(UiLang::Zh, 124.0), (UiLang::En, 196.0)] {
+            let closed = body_layout(1360.0, sidebar, false, false);
+            let open = body_layout(1360.0, sidebar, true, false);
+            let closed_text = cue_text_width(&closed, 98.0);
+            let open_text = cue_text_width(&open, 98.0);
+            assert!(
+                open_text < closed_text,
+                "{lang:?} open {open_text} closed {closed_text}"
+            );
+            assert!(closed_text < closed.list_w);
+            assert!(open_text < open.list_w);
+            assert!(open_text < open.content_w);
+            assert!(closed_text < 1360.0 && open_text < 1360.0);
+        }
+    }
+
+    #[test]
+    fn fullscreen_inspector_stays_fixed_on_a_narrow_window() {
+        let layout = body_layout(1024.0, size::SIDEBAR_COMPACT, true, true);
+        assert!(layout.inspector_fixed);
+        assert!(!layout.show_list);
+    }
 }

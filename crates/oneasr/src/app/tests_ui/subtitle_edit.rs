@@ -3099,6 +3099,162 @@ fn playback_controls_menu_and_reset(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+/// 检查器打开后，1360 仍留着条目表；播控在预览列里不重叠。
+/// 断言不依赖界面语言：中英都该藏起 ±5 秒、时钟不带毫秒。
+#[gpui_kit::test]
+fn inspector_open_keeps_the_cue_list_and_an_unclipped_transport(cx: &mut TestAppContext) {
+    use gpui_kit::px;
+    use gpui_kit::test::TestWindowExt as _;
+
+    fn open_at(
+        cx: &mut TestAppContext,
+        name: &str,
+        w: f32,
+        h: f32,
+    ) -> (
+        gpui_kit::Entity<crate::app::OneAsrApp>,
+        gpui_kit::AnyWindowHandle,
+    ) {
+        let app = fresh_app(cx);
+        let dir = pin_data_root();
+        let srt = write_srt(
+            &dir,
+            name,
+            "1\n00:00:00,020 --> 00:00:01,040\n嗯。\n\n2\n00:00:01,200 --> 00:00:02,500\n好的。\n",
+        );
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = Screen::SubtitleEdit;
+                app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            });
+        });
+        let handle = open_sized_window(cx, &app, w, h);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("se-style-toggle", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).style_state().inspector_open);
+        })
+        .expect("open inspector");
+        (app, handle)
+    }
+
+    fn overlaps(
+        a: gpui_kit::Bounds<gpui_kit::Pixels>,
+        b: gpui_kit::Bounds<gpui_kit::Pixels>,
+    ) -> bool {
+        let x = f32::from(a.right().min(b.right()) - a.left().max(b.left()));
+        let y = f32::from(a.bottom().min(b.bottom()) - a.top().max(b.top()));
+        x > 0.5 && y > 0.5
+    }
+
+    let (_, handle) = open_at(cx, "三栏1360.srt", 1360.0, 760.0);
+    cx.update_window(handle, |_, window, _| {
+        window.find("subtitle-header");
+        window.find("se-inspector");
+        assert!(window.try_find("se-seek-back").is_none());
+        assert!(window.try_find("se-seek-fwd").is_none());
+        let card = window.find("se-preview-card").bounds();
+        let ids = [
+            "se-prev-cue",
+            "se-play-toggle",
+            "se-next-cue",
+            "se-loop-cue",
+            "se-speed-toggle",
+            "se-mute-toggle",
+            "se-transport-clock",
+            "se-fullscreen-toggle",
+        ];
+        let mut boxes = Vec::new();
+        for id in ids {
+            let node = window.find(id);
+            let bounds = node.bounds();
+            let slop = px(1.0);
+            assert!(
+                bounds.left() >= card.left() - slop && bounds.right() <= card.right() + slop,
+                "{id} 横向溢出预览列 {:?} vs {:?}",
+                bounds,
+                card
+            );
+            assert!(
+                bounds.top() >= card.top() - slop && bounds.bottom() <= card.bottom() + slop,
+                "{id} 纵向溢出预览列"
+            );
+            boxes.push((id, bounds));
+        }
+        let clock = window.find("se-transport-clock");
+        let clock = clock.label().unwrap_or("");
+        assert!(!clock.contains('.'), "紧凑时钟不该带毫秒：{clock}");
+        for (i, (id_a, a)) in boxes.iter().enumerate() {
+            for (id_b, b) in boxes.iter().skip(i + 1) {
+                assert!(!overlaps(*a, *b), "{id_a} 与 {id_b} 重叠");
+            }
+        }
+    })
+    .expect("1360 transport");
+
+    let (_, handle) = open_at(cx, "三栏1600.srt", 1600.0, 900.0);
+    cx.update_window(handle, |_, window, _| {
+        window.find("se-seek-back");
+        window.find("se-seek-fwd");
+        window.find("subtitle-col-units");
+        window.find("subtitle-header");
+        let clock = window.find("se-transport-clock");
+        let clock = clock.label().unwrap_or("");
+        assert!(clock.contains('.'), "宽预览应保留毫秒：{clock}");
+    })
+    .expect("1600 transport");
+
+    // 装入 5 款内置字体芯片与长视频文件名，还原真机上检查器内容宽于 542px 的情况：
+    // 历史上 `.flex_1().flex_shrink_0()` 会让检查器按内容撑开溢出 1024 窗。
+    let (app, handle) = open_at(cx, "两栏1024.srt", 1024.0, 700.0);
+    cx.update_window(handle, |_, window, cx| {
+        let builtins = oneasr_core::subtitle::fonts::BUILTIN_FONTS
+            .iter()
+            .map(|spec| oneasr_core::subtitle::fonts::DiscoveredFont {
+                path: std::path::PathBuf::from(spec.file_name),
+                file_name: spec.file_name.to_owned(),
+                builtin_id: Some(spec.id),
+                ass_family: spec.ass_family.to_owned(),
+                preview_candidates: vec![spec.typographic_family.to_owned()],
+            })
+            .collect();
+        app.update(cx, |app, cx| {
+            app.subtitle_style.loaded_fonts = builtins;
+            app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
+                path: std::path::PathBuf::from(format!("{}.mp4", "W".repeat(120))),
+                duration_sec: Some(422.0),
+                dimensions: Some((1920, 1080)),
+                fps: Some(30.0),
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+    })
+    .expect("load builtin font chips");
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("subtitle-header").is_none());
+        let inspector = window.find("se-inspector").bounds();
+        let preview = window.find("se-preview-card").bounds();
+        let close = window.find("se-inspector-close").bounds();
+        let slop = px(1.0);
+        assert!(
+            inspector.right() <= px(1024.0) + slop,
+            "1024 检查器溢出窗口右边：{inspector:?}"
+        );
+        assert!(
+            preview.right() <= inspector.left() + slop,
+            "1024 预览与检查器重叠：{preview:?} vs {inspector:?}"
+        );
+        assert!(
+            close.right() <= px(1024.0) + slop,
+            "1024 检查器关闭按钮溢出窗口右边：{close:?}"
+        );
+    })
+    .expect("1024 fallback");
+}
+
 #[gpui_kit::test]
 fn precise_loop_controls(cx: &mut TestAppContext) {
     use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};

@@ -15,6 +15,7 @@ use crate::design::tokens::{fs, layout, radius, size, space};
 use crate::design::{Ink, ink, motion};
 use crate::i18n::{L, t};
 use crate::ui::btn;
+use oneasr_core::i18n::{UiLang, ui_lang};
 
 type EngineMenuHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -144,6 +145,45 @@ fn product_mark(ink: &Ink, toggle: Option<AnyElement>) -> Div {
         )
 }
 
+const NAV_MAIN: &[Screen] = &[Screen::Queue, Screen::Transcript, Screen::SubtitleEdit];
+const NAV_SECONDARY: &[Screen] = &[Screen::Hotwords, Screen::Stats, Screen::History];
+const NAV_BOTTOM: &[Screen] = &[Screen::Models, Screen::Settings, Screen::Guide];
+
+fn nav_screens() -> impl Iterator<Item = Screen> {
+    NAV_MAIN
+        .iter()
+        .chain(NAV_SECONDARY)
+        .chain(NAV_BOTTOM)
+        .copied()
+}
+
+/// 左栏展开宽度。标签清单与 `sidebar` 画的三组导航是同一份，
+/// 按传入的语言量最宽一项，不读全局界面语言。
+pub(crate) fn expanded_sidebar_width(lang: UiLang) -> f32 {
+    let labels: Vec<&str> = nav_screens()
+        .map(|screen| screen.nav_str().get(lang))
+        .collect();
+    size::sidebar_width(&labels)
+}
+
+/// 落定后的左栏宽度：手动覆盖优先，否则窄窗收成图标轨。
+///
+/// 弹簧只负责画出来的过渡。字幕三栏用这个落定值决定要不要卸下列表，
+/// 免得动画中途在两栏/三栏之间跳。不在这里再采样 `sidebar-width`，
+/// 否则同一次布局会把弹簧推进两次。
+pub(crate) fn settled_sidebar_width(viewport_w: f32, collapsed: Option<bool>, lang: UiLang) -> f32 {
+    let expanded = expanded_sidebar_width(lang);
+    let collapsed = collapsed.unwrap_or(matches!(
+        layout::Width::from_px(viewport_w),
+        layout::Width::Compact
+    ));
+    if collapsed {
+        size::SIDEBAR_COMPACT
+    } else {
+        expanded
+    }
+}
+
 pub fn sidebar(
     app: &OneAsrApp,
     window: &mut Window,
@@ -155,18 +195,15 @@ pub fn sidebar(
         layout::Width::Compact
     );
     let collapsed = sidebar_collapsed_now(app, window);
-    const MAIN: &[Screen] = &[Screen::Queue, Screen::Transcript, Screen::SubtitleEdit];
-    const SECONDARY: &[Screen] = &[Screen::Hotwords, Screen::Stats, Screen::History];
-    const BOTTOM: &[Screen] = &[Screen::Models, Screen::Settings, Screen::Guide];
-    let main_active = MAIN.iter().position(|s| *s == app.screen);
-    let secondary_active = SECONDARY.iter().position(|s| *s == app.screen);
-    let bottom_active = BOTTOM.iter().position(|s| *s == app.screen);
-    let main_col = nav_group("top", MAIN, main_active, collapsed, app, window, cx)
+    let main_active = NAV_MAIN.iter().position(|s| *s == app.screen);
+    let secondary_active = NAV_SECONDARY.iter().position(|s| *s == app.screen);
+    let bottom_active = NAV_BOTTOM.iter().position(|s| *s == app.screen);
+    let main_col = nav_group("top", NAV_MAIN, main_active, collapsed, app, window, cx)
         .px(px(space::S2))
         .pt(px(space::S3));
     let secondary_col = nav_group(
         "middle",
-        SECONDARY,
+        NAV_SECONDARY,
         secondary_active,
         collapsed,
         app,
@@ -178,20 +215,22 @@ pub fn sidebar(
     .mt(px(space::S2))
     .border_t_1()
     .border_color(ink.border);
-    let bottom_col = nav_group("bottom", BOTTOM, bottom_active, collapsed, app, window, cx)
-        .px(px(space::S2))
-        .pt(px(space::S3))
-        .mt(px(space::S2))
-        .border_t_1()
-        .border_color(ink.border);
+    let bottom_col = nav_group(
+        "bottom",
+        NAV_BOTTOM,
+        bottom_active,
+        collapsed,
+        app,
+        window,
+        cx,
+    )
+    .px(px(space::S2))
+    .pt(px(space::S3))
+    .mt(px(space::S2))
+    .border_t_1()
+    .border_color(ink.border);
 
-    let labels: Vec<&str> = MAIN
-        .iter()
-        .chain(SECONDARY.iter())
-        .chain(BOTTOM.iter())
-        .map(|s| s.nav_label())
-        .collect();
-    let expanded_w = size::sidebar_width(&labels);
+    let expanded_w = expanded_sidebar_width(ui_lang());
     // 手动切换的宽度走 spring 短过渡（进度常量采样，静止时官方实现不请求帧）；
     // 窗宽自动收起/语言切换保持即时换宽，免得拖窗口时整栏追尾。
     let manual = spring(

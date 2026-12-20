@@ -1443,3 +1443,108 @@ fn transcript_multi_select_floating_bar_and_editor_ctrl_a_isolation(cx: &mut Tes
     })
     .unwrap();
 }
+
+/// 滚到文稿最后一行时，这一行必须完整落在编辑器视口里，并且停在页脚之上。
+/// 页脚是 `transcript-editor-wrap` 的兄弟，不是盖在滚动内容上的条。
+#[gpui_kit::test]
+fn transcript_last_line_stays_above_the_footer(cx: &mut TestAppContext) {
+    use gpui_kit::component::input::Position;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{point, px};
+
+    let lines: Vec<String> = (1..=80)
+        .map(|i| format!("第{i}行 文稿末行要完整露在页脚上面"))
+        .collect();
+    let (app, handle, _) = fixture(cx, "last-line", &lines.join("\n"), "zh", 1360., 760.);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let state = app
+            .read(cx)
+            .transcript_editor
+            .as_ref()
+            .expect("editor")
+            .state
+            .clone();
+        let last = state.read(cx).value().lines().count().saturating_sub(1);
+        assert!(last >= 70, "文稿行数不够，测不到滚动：{last}");
+
+        macro_rules! measure {
+            ($tag:expr) => {{
+                let ed = state.read(cx);
+                let row = ed.row_bounds(last).unwrap_or_else(|| {
+                    panic!(
+                        "{}: 最后一行不在视口里 scroll_y={} content_h={}",
+                        $tag,
+                        ed.scroll_y_f64(),
+                        ed.content_height_f64()
+                    )
+                });
+                let input = ed.input_bounds();
+                let line_h = ed.line_height().unwrap_or(px(0.));
+                let wrap = window.find("transcript-editor-wrap").bounds();
+                let footer = window.find("transcript-editor-footer").bounds();
+                let gap_input = f32::from(input.bottom() - row.bottom());
+                let gap_wrap = f32::from(wrap.bottom() - row.bottom());
+                let gap_footer = f32::from(footer.top() - row.bottom());
+                let input_past_wrap = f32::from(input.bottom() - wrap.bottom());
+                eprintln!(
+                    "{}: row_bottom={} input_bottom={} wrap_bottom={} footer_top={} line_h={} gap_input={gap_input} gap_wrap={gap_wrap} gap_footer={gap_footer} input_past_wrap={input_past_wrap} scroll_y={}",
+                    $tag,
+                    f32::from(row.bottom()),
+                    f32::from(input.bottom()),
+                    f32::from(wrap.bottom()),
+                    f32::from(footer.top()),
+                    f32::from(line_h),
+                    ed.scroll_y_f64(),
+                );
+                assert!(
+                    input.bottom() <= wrap.bottom() + px(0.5),
+                    "{}: 编辑器视口画出了 wrap，会被 overflow 裁掉 input_past_wrap={input_past_wrap}",
+                    $tag
+                );
+                assert!(
+                    row.top() >= input.top() - px(0.5),
+                    "{}: 最后一行顶出了视口",
+                    $tag
+                );
+                assert!(
+                    row.bottom() <= input.bottom() + px(0.5),
+                    "{}: 最后一行底被视口裁切 gap_input={gap_input}",
+                    $tag
+                );
+                assert!(
+                    gap_input + 0.5 >= f32::from(line_h) * 0.5,
+                    "{}: 最后一行贴着视口底，没有呼吸空间 gap_input={gap_input} line_h={}",
+                    $tag,
+                    f32::from(line_h)
+                );
+                assert!(
+                    footer.top() + px(0.5) >= wrap.bottom(),
+                    "{}: 页脚盖住了编辑器",
+                    $tag
+                );
+                assert!(
+                    row.bottom() <= footer.top() - px(1.),
+                    "{}: 最后一行压到页脚 gap_footer={gap_footer}",
+                    $tag
+                );
+            }};
+        }
+
+        state.update(cx, |editor, cx| {
+            editor.set_scroll_offset(point(px(0.), px(-1_000_000.)), cx);
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        measure!("max-scroll");
+
+        state.update(cx, |editor, cx| {
+            editor.set_cursor_position(Position::new(last as u32, 0), window, cx);
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        measure!("cursor-end");
+    })
+    .unwrap();
+}

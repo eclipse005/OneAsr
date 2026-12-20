@@ -215,18 +215,24 @@ impl Screen {
         Screen::Guide,
     ];
 
-    pub fn nav_label(self) -> &'static str {
+    /// 左栏标签的双语条目。宽度计算要按指定语言取字，不能读全局 `ui_lang`
+    /// （测试并行时全局语言会互相踩）。
+    pub fn nav_str(self) -> oneasr_core::i18n::Str {
         match self {
-            Screen::Queue => t(L::SCR_QUEUE),
-            Screen::Transcript => t(L::SCR_TRANSCRIPT),
-            Screen::SubtitleEdit => t(L::SCR_SUBTITLE_EDIT),
-            Screen::Hotwords => t(L::SCR_HOTWORDS),
-            Screen::Stats => t(L::SCR_STATS),
-            Screen::History => t(L::SCR_HISTORY),
-            Screen::Models => t(L::SCR_MODELS),
-            Screen::Settings => t(L::SCR_SETTINGS),
-            Screen::Guide => t(L::SCR_GUIDE),
+            Screen::Queue => L::SCR_QUEUE,
+            Screen::Transcript => L::SCR_TRANSCRIPT,
+            Screen::SubtitleEdit => L::SCR_SUBTITLE_EDIT,
+            Screen::Hotwords => L::SCR_HOTWORDS,
+            Screen::Stats => L::SCR_STATS,
+            Screen::History => L::SCR_HISTORY,
+            Screen::Models => L::SCR_MODELS,
+            Screen::Settings => L::SCR_SETTINGS,
+            Screen::Guide => L::SCR_GUIDE,
         }
+    }
+
+    pub fn nav_label(self) -> &'static str {
+        t(self.nav_str())
     }
 
     pub fn nav_id(self) -> &'static str {

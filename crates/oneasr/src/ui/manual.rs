@@ -1,5 +1,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use oneasr_core::i18n::Str;
 
@@ -509,12 +510,16 @@ fn feature_card(feature: &Feature, ink: &Ink) -> Div {
                         .text_color(ink.muted)
                         .whitespace_normal();
                     if contains_shortcut_token(text) {
+                        // 外层不再加 gap：词与词的间距写在片段尾部的 3px 上，
+                        // 这样中文按字折行时字与字之间不会被 gap 撑开。
+                        // 行高跟普通条目一样走父级的 line_body，不再另加一行间距。
                         cell.child(
                             div()
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
-                                .gap(px(3.0))
+                                .w_full()
+                                .min_w_0()
                                 .children(render_with_keycaps(text, ink)),
                         )
                     } else {
@@ -542,37 +547,151 @@ fn contains_shortcut_token(text: &str) -> bool {
     SHORTCUT_TOKENS.iter().any(|token| text.contains(token))
 }
 
-fn render_with_keycaps(text: &str, ink: &Ink) -> Vec<AnyElement> {
-    let mut out: Vec<AnyElement> = Vec::new();
+/// 快捷键之间的一段说明。拉丁文按空白切成单词（标点粘在词上）；
+/// 没有空格的中文整段标成可折行，渲染时按字断开，不在字间插空。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GuidePiece {
+    Word(String),
+    Soft(String),
+    Keycap {
+        token: &'static str,
+        trailing: String,
+    },
+}
+
+fn is_sticky_punct(c: char) -> bool {
+    matches!(
+        c,
+        '.' | ','
+            | ';'
+            | ':'
+            | '!'
+            | '?'
+            | ')'
+            | ']'
+            | '}'
+            | '，'
+            | '。'
+            | '、'
+            | '；'
+            | '：'
+            | '！'
+            | '？'
+            | '）'
+            | '」'
+            | '』'
+    )
+}
+
+fn next_keycap(rest: &str) -> Option<(usize, &'static str)> {
+    SHORTCUT_TOKENS
+        .iter()
+        .filter_map(|token| rest.find(token).map(|at| (at, *token)))
+        .min_by(|a, b| a.0.cmp(&b.0).then(b.1.len().cmp(&a.1.len())))
+}
+
+fn take_sticky_punct(rest: &str) -> &str {
+    let mut end = 0;
+    for (i, ch) in rest.char_indices() {
+        if is_sticky_punct(ch) {
+            end = i + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    &rest[..end]
+}
+
+fn push_prose(out: &mut Vec<GuidePiece>, prose: &str) {
+    for word in prose.split_whitespace() {
+        if !word.is_ascii() {
+            out.push(GuidePiece::Soft(word.to_owned()));
+        } else {
+            out.push(GuidePiece::Word(word.to_owned()));
+        }
+    }
+}
+
+fn split_guide_pieces(text: &str) -> Vec<GuidePiece> {
+    let mut out = Vec::new();
     let mut rest = text;
     while !rest.is_empty() {
-        let hit = SHORTCUT_TOKENS
-            .iter()
-            .filter_map(|token| rest.find(token).map(|at| (at, *token)))
-            .min_by_key(|(at, _)| *at);
-        let Some((at, token)) = hit else {
-            out.push(div().child(rest.to_owned()).into_any_element());
+        let Some((at, token)) = next_keycap(rest) else {
+            push_prose(&mut out, rest);
             break;
         };
         if at > 0 {
-            out.push(div().child(rest[..at].to_owned()).into_any_element());
+            push_prose(&mut out, &rest[..at]);
         }
-        out.push(
-            div()
-                .px(px(5.0))
-                .py(px(1.0))
-                .rounded(px(4.0))
-                .border_1()
-                .border_color(ink.control)
-                .bg(ink.raised)
-                .text_size(px(fs::META))
-                .font_weight(FontWeight(500.0))
-                .text_color(ink.fg)
-                .whitespace_nowrap()
-                .child(token.to_owned())
-                .into_any_element(),
-        );
         rest = &rest[at + token.len()..];
+        let trailing = take_sticky_punct(rest);
+        rest = &rest[trailing.len()..];
+        out.push(GuidePiece::Keycap {
+            token,
+            trailing: trailing.to_owned(),
+        });
+    }
+    out
+}
+
+fn with_gap(el: Div, gap: bool) -> AnyElement {
+    el.when(gap, |el| el.pr(px(3.0))).into_any_element()
+}
+
+fn keycap_pill(token: &str, ink: &Ink) -> Div {
+    div()
+        .flex_shrink_0()
+        .px(px(5.0))
+        .py(px(1.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(ink.control)
+        .bg(ink.raised)
+        .text_size(px(fs::META))
+        .font_weight(FontWeight(500.0))
+        .text_color(ink.fg)
+        .whitespace_nowrap()
+        .child(token.to_owned())
+}
+
+fn render_with_keycaps(text: &str, ink: &Ink) -> Vec<AnyElement> {
+    let pieces = split_guide_pieces(text);
+    let last = pieces.len().saturating_sub(1);
+    let mut out = Vec::new();
+    for (i, piece) in pieces.into_iter().enumerate() {
+        let gap = i != last;
+        match piece {
+            GuidePiece::Word(word) => {
+                out.push(with_gap(
+                    div().flex_shrink_0().whitespace_nowrap().child(word),
+                    gap,
+                ));
+            }
+            GuidePiece::Soft(run) => {
+                let chars: Vec<char> = run.chars().collect();
+                let n = chars.len();
+                for (j, ch) in chars.into_iter().enumerate() {
+                    out.push(with_gap(
+                        div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .child(ch.to_string()),
+                        gap && j + 1 == n,
+                    ));
+                }
+            }
+            GuidePiece::Keycap { token, trailing } => {
+                let mut group = div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .child(keycap_pill(token, ink));
+                if !trailing.is_empty() {
+                    group = group.child(div().flex_shrink_0().whitespace_nowrap().child(trailing));
+                }
+                out.push(with_gap(group, gap));
+            }
+        }
     }
     out
 }
@@ -789,7 +908,11 @@ fn cell(width: f32, label: &'static str, color: gpui_kit::Hsla) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{BLOCKS, FEATURES, ManualSection, ManualTab};
+    use super::{
+        BLOCKS, FEATURES, GuidePiece, ManualSection, ManualTab, contains_shortcut_token,
+        is_sticky_punct, split_guide_pieces,
+    };
+    use crate::i18n::L;
 
     /// 每个分区都要有自己的一节——说明书是设置的完整对照，不是零散几段。
     #[test]
@@ -898,5 +1021,203 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn piece_text(piece: &GuidePiece) -> String {
+        match piece {
+            GuidePiece::Word(word) | GuidePiece::Soft(word) => word.clone(),
+            GuidePiece::Keycap { token, trailing } => format!("{token}{trailing}"),
+        }
+    }
+
+    /// 片段按原文顺序拼回去，只跳过片段之间原本就有的空白。
+    fn assert_round_trip(src: &str) {
+        let pieces = split_guide_pieces(src);
+        assert!(!pieces.is_empty(), "{src}");
+        let mut rest = src;
+        for piece in &pieces {
+            let text = piece_text(piece);
+            assert!(!text.is_empty(), "空片段：{src}");
+            assert!(
+                !text.chars().all(char::is_whitespace),
+                "空白片段：{text:?} in {src}"
+            );
+            rest = rest.trim_start_matches(char::is_whitespace);
+            assert!(
+                rest.starts_with(&text),
+                "对不上 {src:?}：期望 {text:?}，剩下 {rest:?}"
+            );
+            rest = &rest[text.len()..];
+            match piece {
+                GuidePiece::Word(word) => {
+                    assert!(
+                        word.is_ascii() && !word.chars().any(char::is_whitespace),
+                        "{word}"
+                    );
+                    assert_eq!(word.split_whitespace().count(), 1, "{word}");
+                }
+                GuidePiece::Soft(run) => {
+                    assert!(!run.is_ascii(), "{run}");
+                    assert!(!run.chars().any(char::is_whitespace), "{run}");
+                }
+                GuidePiece::Keycap { trailing, .. } => {
+                    assert!(trailing.chars().all(is_sticky_punct), "{trailing:?}");
+                }
+            }
+        }
+        assert!(
+            rest.trim_start_matches(char::is_whitespace).is_empty(),
+            "剩下 {rest:?}，来自 {src}"
+        );
+    }
+
+    #[test]
+    fn english_enter_bullet_has_no_multi_word_token() {
+        let src = L::M_F_TR_2.en;
+        let pieces = split_guide_pieces(src);
+        assert!(pieces.iter().any(|piece| {
+            matches!(
+                piece,
+                GuidePiece::Keycap {
+                    token: "Enter",
+                    trailing
+                } if trailing.is_empty()
+            )
+        }));
+        assert!(
+            pieces
+                .iter()
+                .any(|piece| matches!(piece, GuidePiece::Word(word) if word == "edit."))
+        );
+        assert!(
+            pieces
+                .iter()
+                .any(|piece| matches!(piece, GuidePiece::Word(word) if word == "Backspace"))
+        );
+        for piece in &pieces {
+            if let GuidePiece::Word(word) = piece {
+                assert!(!word.contains(' '), "不可折的多词片段：{word}");
+            }
+        }
+        assert_round_trip(src);
+    }
+
+    #[test]
+    fn chinese_shortcut_bullets_keep_every_character() {
+        let tr = split_guide_pieces(L::M_F_TR_2.zh);
+        assert_eq!(
+            tr,
+            vec![
+                GuidePiece::Soft("点击正文编辑，".into()),
+                GuidePiece::Keycap {
+                    token: "Enter",
+                    trailing: String::new(),
+                },
+                GuidePiece::Soft("断行，行首按".into()),
+                GuidePiece::Word("Backspace".into()),
+                GuidePiece::Soft("合并。".into()),
+            ]
+        );
+        let keys = split_guide_pieces(L::M_F_KEYS_3.zh);
+        assert!(keys.iter().any(|piece| {
+            matches!(
+                piece,
+                GuidePiece::Keycap {
+                    token: "Ctrl+S",
+                    ..
+                }
+            )
+        }));
+        assert!(keys.iter().any(|piece| {
+            matches!(
+                piece,
+                GuidePiece::Keycap {
+                    token: "Ctrl+Z",
+                    ..
+                }
+            )
+        }));
+        assert!(
+            keys.iter()
+                .any(|piece| { matches!(piece, GuidePiece::Keycap { token: "Esc", .. }) })
+        );
+        for src in [L::M_F_TR_2.zh, L::M_F_KEYS_3.zh, L::M_F_KEYS_3.en] {
+            assert_round_trip(src);
+            let joined: String = split_guide_pieces(src).iter().map(piece_text).collect();
+            let expected: String = src.chars().filter(|ch| !ch.is_whitespace()).collect();
+            assert_eq!(joined, expected, "{src}");
+        }
+    }
+
+    #[test]
+    fn punctuation_after_a_keycap_is_not_its_own_gap() {
+        assert_eq!(
+            split_guide_pieces("Enter."),
+            vec![GuidePiece::Keycap {
+                token: "Enter",
+                trailing: ".".into(),
+            }]
+        );
+        assert_eq!(
+            split_guide_pieces("Delete,"),
+            vec![GuidePiece::Keycap {
+                token: "Delete",
+                trailing: ",".into(),
+            }]
+        );
+        for src in ["[Enter].", "[Delete],"] {
+            assert_round_trip(src);
+            assert!(
+                split_guide_pieces(src).iter().all(|piece| match piece {
+                    GuidePiece::Word(word) | GuidePiece::Soft(word) => {
+                        !word.chars().all(char::is_whitespace)
+                    }
+                    GuidePiece::Keycap { trailing, .. } =>
+                        !trailing.chars().any(char::is_whitespace),
+                }),
+                "{src}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_longer_shortcut_wins_when_one_token_prefixes_another() {
+        let pieces = split_guide_pieces(L::M_F_KEYS_2.en);
+        assert!(pieces.iter().any(|piece| {
+            matches!(
+                piece,
+                GuidePiece::Keycap {
+                    token: "Ctrl+Shift+A",
+                    ..
+                }
+            )
+        }));
+        assert!(!pieces.iter().any(|piece| {
+            matches!(
+                piece,
+                GuidePiece::Keycap {
+                    token: "Ctrl+S",
+                    ..
+                }
+            )
+        }));
+        assert_round_trip(L::M_F_KEYS_2.zh);
+        assert_round_trip(L::M_F_KEYS_2.en);
+    }
+
+    #[test]
+    fn every_shortcut_feature_round_trips_in_both_languages() {
+        let mut seen = 0;
+        for feature in FEATURES {
+            for text in std::iter::once(feature.body).chain(feature.points.iter().copied()) {
+                for src in [text.zh, text.en] {
+                    if contains_shortcut_token(src) {
+                        assert_round_trip(src);
+                        seen += 1;
+                    }
+                }
+            }
+        }
+        assert!(seen >= 12, "快捷键文案少了：{seen}");
     }
 }

@@ -32,6 +32,120 @@ use oneasr_core::i18n::{UiLang, ui_lang};
 
 pub(crate) const PANEL_W: f32 = 300.0;
 
+/// 小图标按钮走 kit `Size::Small` 的 `size_6`（1.5rem）。默认 rem 16 → 24。
+const TRANSPORT_ICON: f32 = 24.0;
+/// `se-speed-toggle` 显式宽度。
+const TRANSPORT_SPEED: f32 = 70.0;
+/// Segoe UI 12px（META）GenericTypographic 实测后再留余量给 tabular 与整形：
+/// `10:00.000 / 10:00` 实测 90.2，预算 100；
+/// `120:00 / 120:00` 实测 81.1，预算 84（两位数 `10:00 / 10:00` 实测 68.2）。
+const CLOCK_WITH_MILLIS: f32 = 100.0;
+const CLOCK_SHORT: f32 = 84.0;
+/// 检查器打开时预览列的下限。再窄，紧凑播控（去掉 ±5 秒、去掉毫秒）就贴不住。
+const PREVIEW_FLOOR: f32 = 350.0;
+/// 中文 1360（侧栏 124、内容 1236）扣掉检查器后的预览+列表预算。
+/// 更宽时从这里把多出来的宽度按斜率分给预览：英文 1600 约 446，
+/// 中文 1600 约落到内容宽的 1/3。
+const PREVIEW_GROW_ORIGIN: f32 = 936.0;
+const PREVIEW_GROW_NUM: f32 = 96.0;
+const PREVIEW_GROW_DEN: f32 = 168.0;
+/// 列表窄于这个值就收起「字数/词数」列，把宽度还给正文。
+const LIST_FULL_MIN: f32 = 580.0;
+/// 三栏还成立时，紧凑列表至少要留下约 230px 正文（固定列 284 + 230）。
+const LIST_COMPACT_MIN: f32 = 514.0;
+/// 检查器关掉时预览占内容宽的比例（原先的 `relative(0.44)`，只留这一处）。
+const PREVIEW_SHARE: f32 = 0.44;
+
+/// 播控栏在当前形态下的最小宽度：图标、倍速、内边距、间距，加上时钟预算。
+/// `compact_transport` 去掉 ±5 秒；`compact_clock` 再去掉毫秒。
+pub(crate) fn transport_min_px(compact_transport: bool, compact_clock: bool) -> f32 {
+    let icons = if compact_transport { 6.0 } else { 8.0 };
+    let children = icons + 2.0;
+    let gaps = (children - 1.0) * space::S1;
+    let clock = if compact_clock {
+        CLOCK_SHORT
+    } else {
+        CLOCK_WITH_MILLIS
+    };
+    icons * TRANSPORT_ICON + TRANSPORT_SPEED + space::S3 * 2.0 + gaps + clock
+}
+
+/// 字幕编辑器正文那一行的几何。预览、条目表、检查器、播控和行高估算都读它。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SubtitleBodyLayout {
+    pub content_w: f32,
+    pub show_list: bool,
+    pub inspector_fixed: bool,
+    pub preview_w: f32,
+    pub list_w: f32,
+    pub compact_transport: bool,
+    pub compact_clock: bool,
+    pub compact_list: bool,
+}
+
+/// `sidebar_w` 用 `chrome::settled_sidebar_width`（与左栏同一条规则，含手动收起）。
+/// 内容宽 = 窗口宽 − 侧栏。三栏要同时装下检查器、预览下限和紧凑列表，
+/// 中英 1360 都过线，1024 及更窄退回「预览 + 检查器」。
+pub(crate) fn body_layout(
+    viewport_w: f32,
+    sidebar_w: f32,
+    inspector_open: bool,
+    fullscreen_preview: bool,
+) -> SubtitleBodyLayout {
+    let content_w = (viewport_w - sidebar_w).max(0.0);
+    let three_min = PANEL_W + PREVIEW_FLOOR + LIST_COMPACT_MIN;
+    let three = inspector_open && content_w >= three_min;
+    // 全屏预览盖住整窗，检查器仍钉在 300；普通窄窗才让检查器跟预览对半挤。
+    let inspector_fixed = fullscreen_preview || three;
+    let (preview_w, list_w, show_list) = if !inspector_open {
+        let preview_w = content_w * PREVIEW_SHARE;
+        (preview_w, (content_w - preview_w).max(0.0), true)
+    } else if three {
+        let pair = (content_w - PANEL_W).max(0.0);
+        let grown = PREVIEW_FLOOR
+            + (pair - PREVIEW_GROW_ORIGIN).max(0.0) * PREVIEW_GROW_NUM / PREVIEW_GROW_DEN;
+        let cap = (pair - LIST_COMPACT_MIN).max(0.0);
+        let preview_w = grown.min(cap).min(pair).max(0.0);
+        (preview_w, (pair - preview_w).max(0.0), true)
+    } else {
+        (content_w * PREVIEW_SHARE, 0.0, false)
+    };
+    let full_min = transport_min_px(false, false);
+    let millis_min = transport_min_px(true, false);
+    let compact_transport = preview_w < full_min;
+    let compact_clock = compact_transport && preview_w < millis_min;
+    let compact_list = show_list && list_w < LIST_FULL_MIN;
+    SubtitleBodyLayout {
+        content_w,
+        show_list,
+        inspector_fixed,
+        preview_w,
+        list_w,
+        compact_transport,
+        compact_clock,
+        compact_list,
+    }
+}
+
+pub(crate) fn editor_body_layout(app: &OneAsrApp, window: &Window) -> SubtitleBodyLayout {
+    settled_body_layout(app, window, app.style_state().inspector_open)
+}
+
+/// `inspector_open` 单独传入：空文档那一屏不挂检查器，宽度按关闭来算。
+pub(crate) fn settled_body_layout(
+    app: &OneAsrApp,
+    window: &Window,
+    inspector_open: bool,
+) -> SubtitleBodyLayout {
+    let viewport_w = f32::from(window.viewport_size().width);
+    body_layout(
+        viewport_w,
+        super::chrome::settled_sidebar_width(viewport_w, app.sidebar_collapsed, ui_lang()),
+        inspector_open,
+        app.style_state().fullscreen_preview,
+    )
+}
+
 pub fn inspector(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let state = app.style_state();
@@ -71,6 +185,7 @@ pub fn inspector(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
     let body = div()
         .relative()
         .flex_1()
+        .min_w_0()
         .min_h_0()
         .w_full()
         .flex()
@@ -80,6 +195,7 @@ pub fn inspector(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
                 .id("se-inspector-scroll")
                 .test_support()
                 .flex_1()
+                .min_w_0()
                 .min_h_0()
                 .w_full()
                 .flex()
@@ -97,14 +213,13 @@ pub fn inspector(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
         )
         .child(Scrollbar::vertical(&state.scroll));
 
-    let fixed = state.fullscreen_preview || f32::from(window.viewport_size().width) >= 1430.;
+    let fixed = editor_body_layout(app, window).inspector_fixed;
     div()
         .id("se-inspector")
         .track_focus(&controls.focus)
         .test_support()
-        .when(fixed, |el| el.w(px(PANEL_W)))
-        .when(!fixed, |el| el.flex_1())
-        .flex_shrink_0()
+        .when(fixed, |el| el.w(px(PANEL_W)).flex_shrink_0())
+        .when(!fixed, |el| el.flex_1().min_w_0())
         .h_full()
         .flex()
         .flex_col()
@@ -126,6 +241,7 @@ fn card(
         .id(ElementId::Name(id.into()))
         .test_support()
         .w_full()
+        .min_w_0()
         .flex_shrink_0()
         .flex()
         .flex_col()
@@ -148,6 +264,7 @@ fn card(
 
 pub(super) fn preview(
     app: &OneAsrApp,
+    layout: SubtitleBodyLayout,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
@@ -195,7 +312,7 @@ pub(super) fn preview(
                 ),
         )
         .child(preview_stage(app, cx))
-        .child(transport_controls(app, false, window, cx))
+        .child(transport_controls(app, false, layout, window, cx))
         .into_any_element()
 }
 
@@ -346,12 +463,31 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
 fn transport_controls(
     app: &OneAsrApp,
     fullscreen: bool,
+    layout: SubtitleBodyLayout,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let ink = ink(cx);
     let state = app.style_state();
+    // 全屏铺满整窗，播控保持完整。预览列窄于完整栏时先藏 ±5 秒（键盘和时间轴仍可跳），
+    // 再窄就去掉毫秒，让上一句/播放/下一句/循环/倍速/静音/全屏和 m:ss 不互相压住。
+    let compact = !fullscreen && layout.compact_transport;
+    let show_millis = fullscreen || !layout.compact_clock;
     let duration_ms = app.transport_duration();
+    let clock = if show_millis {
+        format!(
+            "{}.{:03} / {}",
+            format_clock(state.position_ms),
+            state.position_ms % 1000,
+            format_clock(duration_ms)
+        )
+    } else {
+        format!(
+            "{} / {}",
+            format_clock(state.position_ms),
+            format_clock(duration_ms)
+        )
+    };
     let play_icon = if state.playing {
         IconName::Pause
     } else {
@@ -379,14 +515,16 @@ fn transport_controls(
         .h(px(42.))
         .px(px(space::S3))
         .gap(px(space::S1))
-        .child(transport_btn(
-            "se-seek-back",
-            IconName::RotateCcw,
-            t(L::SE_SEEK_BACK),
-            duration_ms == 0,
-            cx,
-            |this, _w, cx| this.seek_by_ms(-5_000, _w, cx),
-        ))
+        .when(!compact, |bar| {
+            bar.child(transport_btn(
+                "se-seek-back",
+                IconName::RotateCcw,
+                t(L::SE_SEEK_BACK),
+                duration_ms == 0,
+                cx,
+                |this, _w, cx| this.seek_by_ms(-5_000, _w, cx),
+            ))
+        })
         .child(transport_btn(
             "se-prev-cue",
             IconName::SkipBack,
@@ -434,14 +572,16 @@ fn transport_controls(
             cx,
             |this, _w, cx| this.seek_to_neighbor_cue(true, _w, cx),
         ))
-        .child(transport_btn(
-            "se-seek-fwd",
-            IconName::RotateCw,
-            t(L::SE_SEEK_FWD),
-            duration_ms == 0,
-            cx,
-            |this, _w, cx| this.seek_by_ms(5_000, _w, cx),
-        ))
+        .when(!compact, |bar| {
+            bar.child(transport_btn(
+                "se-seek-fwd",
+                IconName::RotateCw,
+                t(L::SE_SEEK_FWD),
+                duration_ms == 0,
+                cx,
+                |this, _w, cx| this.seek_by_ms(5_000, _w, cx),
+            ))
+        })
         .child(
             btn::icon("se-loop-cue", IconName::Repeat1, loop_tip)
                 .small()
@@ -457,6 +597,7 @@ fn transport_controls(
         .child(
             div()
                 .relative()
+                .flex_shrink_0()
                 .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
                     let dy = f32::from(e.delta.pixel_delta(px(24.)).y);
                     if duration_ms > 0 && dy != 0. {
@@ -507,6 +648,7 @@ fn transport_controls(
         )
         .child(
             div()
+                .flex_shrink_0()
                 .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
                     if duration_ms > 0 {
                         let dy = f32::from(e.delta.pixel_delta(px(24.)).y);
@@ -543,18 +685,25 @@ fn transport_controls(
         )
         .child(
             div()
+                .id("se-transport-clock")
+                .test_support()
+                .aria_label(clock.clone())
                 .flex_1()
+                .flex_shrink_0()
+                .min_w(px(if show_millis {
+                    CLOCK_WITH_MILLIS
+                } else {
+                    CLOCK_SHORT
+                }))
+                .h_full()
                 .flex()
+                .items_center()
                 .justify_end()
+                .whitespace_nowrap()
                 .text_size(px(fs::META))
                 .text_color(ink.muted)
                 .font_features(crate::design::tabular())
-                .child(format!(
-                    "{}.{:03} / {}",
-                    format_clock(state.position_ms),
-                    state.position_ms % 1000,
-                    format_clock(duration_ms)
-                )),
+                .child(clock),
         );
 
     transport
@@ -900,7 +1049,13 @@ pub(crate) fn fullscreen_preview(
                         .bottom_0()
                         .flex_col()
                         .child(fullscreen_scrubber(app, cx))
-                        .child(transport_controls(app, true, window, cx)),
+                        .child(transport_controls(
+                            app,
+                            true,
+                            editor_body_layout(app, window),
+                            window,
+                            cx,
+                        )),
                 )
         });
     div()
@@ -1251,7 +1406,12 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         return div().into_any_element();
     };
 
-    let mut preset_row = div().flex().flex_wrap().gap(px(space::S1));
+    let mut preset_row = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_wrap()
+        .gap(px(space::S1));
     let current = oneasr_core::subtitle::styled::matched_preset_id(style);
     for preset in oneasr_core::subtitle::styled::PRESETS {
         let is_current = current == Some(preset.id);
@@ -1536,7 +1696,12 @@ fn builtin_font_chips(
     let loaded = app.style_state().loaded_fonts.clone();
     let current = app.style_state().style.font_name.clone();
     let zh = matches!(ui_lang(), UiLang::Zh);
-    let mut row = div().flex().flex_wrap().gap(px(space::S1));
+    let mut row = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_wrap()
+        .gap(px(space::S1));
     for font in loaded.into_iter().filter(|font| font.builtin_id.is_some()) {
         let Some(spec) = font
             .builtin_id
