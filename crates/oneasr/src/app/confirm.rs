@@ -26,6 +26,9 @@ pub(crate) enum ConfirmKind {
     ResetModelDir {
         id: oneasr_core::ModelId,
     },
+    DeleteUserPreset {
+        id: String,
+    },
 }
 
 #[derive(Clone, Debug)]

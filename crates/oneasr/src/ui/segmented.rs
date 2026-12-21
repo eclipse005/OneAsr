@@ -171,7 +171,7 @@ pub(crate) fn segmented_with(
                     .text_color(ink.muted)
                     .into_any_element(),
             ),
-            Some(SegIcon::Flag(lang)) => Some(crate::ui::flags::flag_element(lang)),
+            Some(SegIcon::Flag(lang)) => Some(crate::ui::flags::flag_element(lang, ink.border)),
             None => None,
         };
         let Some(handle) = focus.get(ix).cloned() else {

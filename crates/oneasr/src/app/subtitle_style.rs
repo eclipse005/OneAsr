@@ -1014,6 +1014,13 @@ impl OneAsrApp {
         self.subtitle_style.renaming_preset_id = None;
         cx.notify();
     }
+    pub(crate) fn request_delete_user_preset(
+        &self,
+        id: &str,
+    ) -> Option<crate::app::confirm::Confirm> {
+        confirm_delete_user_preset(&self.subtitle_style.user_presets, id)
+    }
+
     pub(crate) fn delete_user_style_preset(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.subtitle_style.renaming_preset_id.as_deref() == Some(id) {
             self.cancel_rename_user_preset(cx);
@@ -2445,6 +2452,28 @@ impl StyleControls {
     }
 }
 
+/// 删除自定义预设前的确认。库里没有这个 id 就不弹。
+pub(crate) fn confirm_delete_user_preset(
+    store: &UserStylePresetStore,
+    id: &str,
+) -> Option<crate::app::confirm::Confirm> {
+    use crate::app::confirm::{Confirm, ConfirmKind};
+
+    let preset = store.get(id)?;
+    Some(Confirm {
+        kind: ConfirmKind::DeleteUserPreset {
+            id: preset.id.clone(),
+        },
+        title: crate::i18n::se_preset_delete_title(&preset.name),
+        body: t(L::SE_PRESET_DELETE_BODY).to_owned(),
+        primary: t(L::SE_PRESET_DELETE_OK).to_owned(),
+        secondary: None,
+        cancel: t(L::HISTORY_EXPORT_CANCEL).to_owned(),
+        primary_danger: true,
+        secondary_danger: false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2506,6 +2535,32 @@ mod tests {
         fullscreen_scrub_ms, hsla_of, neighbor_cue_start, opacity_pct, rgba_of,
     };
     use oneasr_core::subtitle::styled::Rgba8;
+
+    #[test]
+    fn delete_user_preset_confirm_is_danger_and_names_the_preset() {
+        use crate::app::confirm::ConfirmKind;
+        use crate::i18n::{L, t};
+        use oneasr_core::subtitle::presets::UserStylePresetStore;
+        use oneasr_core::subtitle::styled::AssStyle;
+
+        let mut store = UserStylePresetStore::default();
+        assert!(super::confirm_delete_user_preset(&store, "missing").is_none());
+        let id = {
+            let preset = store.add("夜场", AssStyle::default()).expect("preset");
+            preset.id.clone()
+        };
+        let confirm = super::confirm_delete_user_preset(&store, &id).expect("confirm");
+        assert_eq!(
+            confirm.kind,
+            ConfirmKind::DeleteUserPreset { id: id.clone() }
+        );
+        assert!(confirm.primary_danger);
+        assert!(confirm.secondary.is_none());
+        assert_eq!(confirm.title, crate::i18n::se_preset_delete_title("夜场"));
+        assert_eq!(confirm.body, t(L::SE_PRESET_DELETE_BODY));
+        assert_eq!(confirm.primary, t(L::SE_PRESET_DELETE_OK));
+        assert_eq!(confirm.cancel, t(L::HISTORY_EXPORT_CANCEL));
+    }
 
     #[test]
     fn fullscreen_scrub_ms_clamps_and_maps() {

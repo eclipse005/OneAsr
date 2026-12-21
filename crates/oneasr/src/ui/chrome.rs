@@ -1333,8 +1333,8 @@ fn engine_trigger(
 
 fn engine_panel_section(title: &str, ink: &Ink) -> impl IntoElement {
     div()
-        .px(px(6.0))
-        .py(px(3.0))
+        .px(px(space::S2))
+        .py(px(space::S1))
         .text_size(px(fs::META))
         .text_color(ink.faint)
         .child(title.to_owned())
@@ -1410,7 +1410,7 @@ fn engine_open_models_row(
         ))
         .test_support()
         .h(px(26.0))
-        .px(px(6.0))
+        .px(px(space::S2))
         .rounded(px(radius::CONTROL))
         .flex()
         .items_center()
@@ -1660,7 +1660,7 @@ fn engine_chip(
                 // 两行模型卡的内容宽：英文「Not downloaded」与规格 duo 同屏不截断，
                 // 加上浮层自身的内边距后仍远小于 1024 的紧凑窗。
                 .w(px(364.0))
-                .p(px(3.0))
+                .p(px(space::S1))
                 .flex()
                 .flex_col()
                 .gap(px(1.0))
@@ -1669,8 +1669,8 @@ fn engine_chip(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .px(px(6.0))
-                        .py(px(3.0))
+                        .px(px(space::S2))
+                        .py(px(space::S1))
                         .text_size(px(fs::META))
                         .text_color(panel_ink.faint)
                         .child(t(L::MODELS_GROUP_ASR))

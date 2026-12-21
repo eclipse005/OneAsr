@@ -356,6 +356,11 @@ pub mod L {
         Str::new("保存自定义预设失败", "Could not save custom preset");
     pub const SE_PRESET_RENAME: Str = Str::new("重命名预设", "Rename preset");
     pub const SE_PRESET_DELETE: Str = Str::new("删除预设", "Delete preset");
+    pub const SE_PRESET_DELETE_BODY: Str = Str::new(
+        "会从自定义预设里去掉，不能撤销。",
+        "Removed from custom presets. This cannot be undone.",
+    );
+    pub const SE_PRESET_DELETE_OK: Str = Str::new("删除", "Delete");
     pub const SE_PRESET_RENAME_OK: Str = Str::new("确认重命名", "Confirm rename");
     pub const SE_PRESET_RENAME_CANCEL: Str = Str::new("取消重命名", "Cancel rename");
     pub const SE_PRESET_CLASSIC: Str = Str::new("经典描边", "Classic outline");
@@ -692,7 +697,7 @@ pub mod L {
     );
     pub const S_HINT_POLISH: Str = Str::new(
         "只改标点与空格，不动文字",
-        "Touches punctuation and spacing only, never the words",
+        "Changes punctuation and spacing only",
     );
     pub const S_HINT_TRAY: Str = Str::new(
         "关掉窗口后，任务仍在后台继续",
@@ -1915,6 +1920,17 @@ pub fn transcript_rate(rate: f64, cjk: bool) -> String {
     }
 }
 
+pub fn se_preset_delete_title(name: &str) -> String {
+    se_preset_delete_title_in(ui_lang(), name)
+}
+
+pub fn se_preset_delete_title_in(lang: UiLang, name: &str) -> String {
+    match lang {
+        UiLang::Zh => format!("删除「{name}」？"),
+        UiLang::En => format!("Delete \"{name}\"?"),
+    }
+}
+
 pub fn se_volume_tooltip(muted: bool, pct: u32) -> String {
     se_volume_tooltip_in(ui_lang(), muted, pct)
 }
@@ -2276,6 +2292,25 @@ mod tests {
         // 只写取舍结论：体积卡上已经有了，不在这里重复一遍。
         assert_eq!(setup_variant_hint(UiLang::Zh), "显存占用更低，精度不变");
         assert_eq!(setup_variant_hint(UiLang::En), "Lower VRAM, same accuracy");
+    }
+
+    #[test]
+    fn preset_delete_title_names_the_preset() {
+        assert_eq!(
+            se_preset_delete_title_in(UiLang::Zh, "夜场"),
+            "删除「夜场」？"
+        );
+        assert_eq!(
+            se_preset_delete_title_in(UiLang::En, "Night"),
+            "Delete \"Night\"?"
+        );
+    }
+
+    #[test]
+    fn polish_hint_is_one_short_english_line() {
+        assert_eq!(L::S_HINT_POLISH.zh, "只改标点与空格，不动文字");
+        assert_eq!(L::S_HINT_POLISH.en, "Changes punctuation and spacing only");
+        assert!(!L::S_HINT_POLISH.en.contains('\n'));
     }
 
     #[test]

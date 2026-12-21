@@ -1606,6 +1606,7 @@ impl OneAsrApp {
             ConfirmKind::DeleteHotword { group } => self.remove_hotword_group_now(&group, cx),
             ConfirmKind::ResetSettings => self.settings_reset_default(window, cx),
             ConfirmKind::ResetModelDir { id } => self.reset_model_dir(id, cx),
+            ConfirmKind::DeleteUserPreset { id } => self.delete_user_style_preset(&id, cx),
             ConfirmKind::ClearTaskLog => self.clear_task_log(cx),
             ConfirmKind::DeleteHistory => self.delete_history_now(cx),
             ConfirmKind::DiscardSubtitle { open } => self.load_subtitle(open, cx),

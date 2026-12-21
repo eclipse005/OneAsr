@@ -246,6 +246,11 @@ pub fn preview(id: &str) -> ThemePreview {
     }
 }
 
+/// 模态遮罩：纯黑乘透明度。明暗两套只改 alpha，不从调色板另取一个灰。
+fn overlay_scrim(alpha: f32) -> gpui_kit::Hsla {
+    gpui_kit::black().alpha(alpha)
+}
+
 /// 保持色相与饱和度，让实心按钮按下时比悬停时更深。
 fn deeper(mut color: gpui_kit::Hsla, amount: f32) -> gpui_kit::Hsla {
     color.l *= 1.0 - amount;
@@ -311,12 +316,7 @@ fn apply_palette(p: Palette, mode: ThemeMode, cx: &mut App) {
 
         theme.background = p.ground;
         theme.foreground = p.text;
-        theme.overlay = gpui_kit::Hsla::from(gpui_kit::Rgba {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: scrim,
-        });
+        theme.overlay = overlay_scrim(scrim);
         theme.popover = p.surface;
         theme.popover_foreground = p.text;
         theme.border = p.border;
@@ -387,6 +387,20 @@ fn apply_palette(p: Palette, mode: ThemeMode, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_scrim_stays_pure_black() {
+        for alpha in [0.27_f32, 0.45] {
+            let color = overlay_scrim(alpha);
+            assert_eq!(color.h, 0.0);
+            assert_eq!(color.s, 0.0);
+            assert_eq!(color.l, 0.0);
+            assert!((color.a - alpha).abs() < 1e-6, "alpha {alpha}");
+            let rgba: gpui_kit::Rgba = color.into();
+            assert!(rgba.r.abs() < 1e-5 && rgba.g.abs() < 1e-5 && rgba.b.abs() < 1e-5);
+            assert!((rgba.a - alpha).abs() < 1e-4);
+        }
+    }
 
     #[test]
     fn there_are_five_distinct_themes() {

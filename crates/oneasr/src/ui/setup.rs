@@ -685,7 +685,7 @@ fn language_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
     let more_lead = match more_langs_lead(&current) {
         MoreLangsLead::Flag(flag) => div()
             .flex_shrink_0()
-            .child(crate::ui::flags::flag_element(flag))
+            .child(crate::ui::flags::flag_element(flag, ink.border))
             .into_any_element(),
         MoreLangsLead::Ellipsis => Icon::new(IconName::Ellipsis)
             .small()
@@ -849,7 +849,7 @@ fn language_choice_card(
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .child(crate::ui::flags::flag_element(id)),
+                                .child(crate::ui::flags::flag_element(id, ink.border)),
                         )
                         .child(
                             div()

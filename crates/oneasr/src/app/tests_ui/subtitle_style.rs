@@ -895,6 +895,7 @@ fn fullscreen_hud_resets_on_activity(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn builtin_templates_and_custom_presets_persist_end_to_end(cx: &mut TestAppContext) {
     use crate::app::subtitle_style::StyleToggleKind;
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use oneasr_core::subtitle::{
         presets::UserStylePresetStore,
@@ -1060,6 +1061,38 @@ fn builtin_templates_and_custom_presets_persist_end_to_end(cx: &mut TestAppConte
     cx.run_until_parked();
     assert!(cx.update(|cx| app.read(cx).style_state().renaming_preset_id.is_none()));
     click(cx, "se-user-preset-delete-user-1");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.has_active_dialog(cx),
+            "删除自定义预设必须先确认，不能立刻删掉"
+        );
+        assert!(
+            window.try_find(user).is_some(),
+            "确认框还开着时预设必须还在"
+        );
+    })
+    .unwrap();
+    assert!(
+        UserStylePresetStore::load().0.get("user-1").is_some(),
+        "确认前不能落盘删除"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.close_dialog(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        UserStylePresetStore::load().0.get("user-1").is_some(),
+        "取消确认之后预设必须还在"
+    );
+    click(cx, "se-user-preset-delete-user-1");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ok", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find(user).is_none());

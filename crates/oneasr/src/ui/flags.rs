@@ -105,13 +105,23 @@ fn flag_images() -> &'static HashMap<&'static str, Arc<Image>> {
 }
 
 /// 语言旗子元素。没有旗子的语言给一个空 div（不留空白）。
-pub(crate) fn flag_element(lang: &str) -> AnyElement {
+/// `border` 用主题描边：白底旗（日、韩）在白卡片上仍有 1px 框，深色主题沿用各自的描边，不改旗面。
+pub(crate) fn flag_element(lang: &str, border: Hsla) -> AnyElement {
     let key = oneasr_core::lang::to_lang_key(lang);
     // 旗子表与解码缓存是同一份数据：表里没有这门语言，就不画旗子。
     match (flag_png(&key), flag_images().get(key.as_str())) {
-        (Some(_), Some(image)) => gpui_kit::img(ImageSource::Image(image.clone()))
+        (Some(_), Some(image)) => div()
             .w(px(FLAG_W))
             .h(px(FLAG_H))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .border_1()
+            .border_color(border)
+            .child(
+                gpui_kit::img(ImageSource::Image(image.clone()))
+                    .w_full()
+                    .h_full(),
+            )
             .into_any_element(),
         _ => div().into_any_element(),
     }

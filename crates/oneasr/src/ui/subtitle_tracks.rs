@@ -32,6 +32,78 @@ struct TimelineInteractionState {
     drag_repaint_pending: Rc<Cell<bool>>,
 }
 
+/// 已唱词跟块底至少要拉开的对比。正文小字用 3:1，再低就看不清。
+const MIN_KARAOKE_CONTRAST: f32 = 3.0;
+
+/// 时间轴上的已唱词颜色。优先用样式里的卡拉 OK 色（与浮层同一字段）；
+/// 跟当前块底对比不够时，沿色相把亮度往反方向推，仍不够再退到块上的前景色。
+fn karaoke_timeline_color(sung: Hsla, background: Hsla, fallback: Hsla) -> Hsla {
+    if contrast_ratio(sung, background) >= MIN_KARAOKE_CONTRAST {
+        return sung;
+    }
+    let nudged = nudge_for_background(sung, background);
+    if contrast_ratio(nudged, background) >= MIN_KARAOKE_CONTRAST {
+        return nudged;
+    }
+    if contrast_ratio(fallback, background) >= contrast_ratio(nudged, background) {
+        fallback
+    } else {
+        nudged
+    }
+}
+
+fn nudge_for_background(color: Hsla, background: Hsla) -> Hsla {
+    let toward_dark = relative_luminance(background) > relative_luminance(color);
+    let (mut lo, mut hi) = if toward_dark {
+        (0.05, color.l.max(0.05))
+    } else {
+        (color.l.min(0.96), 0.96)
+    };
+    let mut best = color;
+    for _ in 0..10 {
+        let mid = (lo + hi) * 0.5;
+        let candidate = Hsla {
+            h: color.h,
+            s: color.s,
+            l: mid,
+            a: color.a,
+        };
+        let passes = contrast_ratio(candidate, background) >= MIN_KARAOKE_CONTRAST;
+        if toward_dark {
+            if passes {
+                best = candidate;
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        } else if passes {
+            best = candidate;
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    best
+}
+
+fn relative_luminance(color: Hsla) -> f32 {
+    let rgba: Rgba = color.into();
+    fn channel(v: f32) -> f32 {
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * channel(rgba.r) + 0.7152 * channel(rgba.g) + 0.0722 * channel(rgba.b)
+}
+
+fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
+    let (la, lb) = (relative_luminance(a), relative_luminance(b));
+    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
 /// 单列波形的两层半高：外层 Peak 包络、内层 RMS 能量核。
 fn wave_bar_half_heights(sample: WaveSample, half_h: f32) -> (f32, Option<f32>) {
     let peak = sample.peak.clamp(0.0, 1.0);
@@ -500,6 +572,7 @@ pub(super) fn tracks(
     }
     let mut blocks = div().relative().h(px(38.)).w_full().overflow_hidden();
     if let Some(doc) = app.subtitle_state() {
+        let sung = crate::app::subtitle_style::hsla_of(app.effective_style().karaoke_color);
         let cues = doc.doc.cues();
         let mut indices: Vec<usize> = visible_cue_indices(cues, span, doc.cues_monotonic())
             .into_iter()
@@ -528,14 +601,16 @@ pub(super) fn tracks(
             let active = cue_start <= now && now < cue_end;
             // 卡拉OK块与列表同节奏：已唱与当前词同色、只文字变色（不加粗、
             // 词不设背景）；普通块无逐字（空表）。整块活动底色保持不变。
+            // 颜色取样式里的卡拉 OK 色；浅底上看不清时压暗或退到块的前景色。
+            let block_bg = if active { ink.accent } else { ink.accent_soft };
+            let block_fg = if active { ink.on_accent } else { ink.accent_fg };
             let block_highlights: Vec<(Range<usize>, HighlightStyle)> = doc
                 .highlight_range(cue, now)
                 .map(|range| {
                     vec![(
                         range,
                         HighlightStyle {
-                            // 深色块底上 warn 太暗看不清：用亮黄。
-                            color: Some(yellow()),
+                            color: Some(karaoke_timeline_color(sung, block_bg, block_fg)),
                             ..Default::default()
                         },
                     )]
@@ -982,5 +1057,35 @@ mod tests {
         // 但镜头仍停在原地而不是跳回播放头。
         let anchor_ms = before.time(0.5);
         assert!((span.fraction(anchor_ms) - 0.75).abs() <= 2. / span.len as f32);
+    }
+
+    #[test]
+    fn karaoke_keeps_saturated_yellow_on_a_dark_block() {
+        let dark = gpui_kit::hsla(0.08, 0.55, 0.18, 1.0);
+        let sung = gpui_kit::yellow();
+        assert!(
+            super::contrast_ratio(sung, dark) >= super::MIN_KARAOKE_CONTRAST,
+            "用例前提：亮黄在深色块上本来就看得清"
+        );
+        assert_eq!(
+            super::karaoke_timeline_color(sung, dark, gpui_kit::white()),
+            sung
+        );
+    }
+
+    #[test]
+    fn karaoke_does_not_leave_pale_colors_on_a_light_block() {
+        let light = gpui_kit::hsla(0.08, 0.45, 0.93, 1.0);
+        let fallback = gpui_kit::hsla(0.05, 0.6, 0.22, 1.0);
+        for sung in [gpui_kit::white(), gpui_kit::yellow()] {
+            let out = super::karaoke_timeline_color(sung, light, fallback);
+            let ratio = super::contrast_ratio(out, light);
+            assert!(
+                ratio >= super::MIN_KARAOKE_CONTRAST,
+                "浅底上的已唱词对比只有 {ratio:.2}:1"
+            );
+            assert!(out.l < sung.l, "浅底上必须压暗，不能仍是原来的浅色");
+            assert_ne!(out, sung);
+        }
     }
 }

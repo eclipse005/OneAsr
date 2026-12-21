@@ -1106,15 +1106,8 @@ fn trend_card(
             );
         }
 
-        let plot = plot.child(
-            trend_bars(&days, ink, animate, window, cx).opacity(chart_progress(
-                "stats-chart",
-                "trend",
-                animate,
-                window,
-                cx,
-            )),
-        );
+        // 柱子自己按高度长出来，外层不再叠一层同进度的透明度。
+        let plot = plot.child(trend_bars(&days, ink, animate, window, cx));
 
         let labels = [0usize, 7, 14, 21, 29]
             .iter()
@@ -1336,6 +1329,7 @@ fn recent_card(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
                             .flex()
                             .justify_end()
                             .text_size(px(fs::META))
+                            .font_features(crate::design::tabular())
                             .text_color(ink.muted)
                             .child(format!("{} {}", t(L::STATS_TOOK), human_secs(item.secs))),
                     ),
@@ -1568,7 +1562,6 @@ fn column_chart(
         };
         plot = plot.child(slot);
     }
-    let plot = plot.opacity(chart_progress("stats-chart", id, animate, window, cx));
 
     let mut row = div()
         .flex()

@@ -226,6 +226,8 @@ pub fn inspector(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
         .border_l_1()
         .border_color(ink.border)
         .bg(ink.raised)
+        // 每次打开从 0.72 淡到 1；计数固定为单选，文档出现时不重播。减弱动效直接是 1。
+        .opacity(motion::inspector_opacity("se-inspector", 1, window, cx))
         .child(header)
         .child(body)
         .into_any_element()
@@ -726,6 +728,28 @@ fn transport_controls(
         .into_any_element()
 }
 
+/// 倍速胶囊的透明度。减弱动效时开着就是 1、关掉立刻卸；
+/// 正常退出仍跟 presence 进度走，卸完返回 None。
+fn speed_capsule_opacity(
+    open: bool,
+    reduce_motion: bool,
+    progress: f32,
+    should_render: bool,
+) -> Option<f32> {
+    if !open && (reduce_motion || !should_render) {
+        return None;
+    }
+    if reduce_motion {
+        return Some(1.0);
+    }
+    Some(progress.clamp(0.0, 1.0))
+}
+
+/// 滑块左缘。减弱动效时钉在目标档，不吃弹簧过冲。
+fn speed_thumb_left(reduce_motion: bool, target: f32, sprung: f32) -> f32 {
+    if reduce_motion { target } else { sprung }
+}
+
 /// 贴着播控栏向上浮出的横向倍速胶囊：仅占一行高度，不遮挡视频与字幕，
 /// 当前档位由弹簧滑块承载。
 fn speed_popover(
@@ -743,6 +767,7 @@ fn speed_popover(
         SPEEDS.len() as f32 * SEG_W + (SPEEDS.len() - 1) as f32 * SEG_GAP + PAD * 2.0 + 2.0;
 
     let duration_fast = cx.theme().motion_tokens().duration_fast;
+    let reduce = cx.reduce_motion();
     let sample = motion::presence_sample("se-speed-popover", open, duration_fast, window, cx);
     let slide = motion::overlay_slide_offset(
         "se-speed-popover",
@@ -752,9 +777,8 @@ fn speed_popover(
         window,
         cx,
     );
-    if !open && (!sample.should_render() || cx.reduce_motion()) {
-        return None;
-    }
+    // 减弱动效：开着直接全显，关掉立刻卸，不做延迟退出。
+    let opacity = speed_capsule_opacity(open, reduce, sample.progress, sample.should_render())?;
 
     let ink = ink(cx);
     let state = app.style_state();
@@ -763,13 +787,15 @@ fn speed_popover(
         .iter()
         .position(|s| (speed - s).abs() < 1e-4)
         .unwrap_or(2);
-    let pill_x = gpui_kit::base::motion::spring(
-        "se-speed-pill-x",
-        px(active_ix as f32 * (SEG_W + SEG_GAP)),
-        motion::spring_snappy_px(),
-        window,
-        cx,
-    );
+    let target = active_ix as f32 * (SEG_W + SEG_GAP);
+    // 减弱动效时弹簧不走行程，画出来的位置也钉在目标档，不吃过冲。
+    let spring = if reduce {
+        motion::spring_snappy_px().with_travel(false)
+    } else {
+        motion::spring_snappy_px()
+    };
+    let sprung = gpui_kit::base::motion::spring("se-speed-pill-x", px(target), spring, window, cx);
+    let pill_x = px(speed_thumb_left(reduce, target, sprung.as_f32()));
 
     let trigger_bounds = state.speed_trigger_bounds.clone();
     let trigger = trigger_bounds.get();
@@ -831,7 +857,7 @@ fn speed_popover(
         .border_1()
         .border_color(ink.control)
         .shadow_lg()
-        .opacity(sample.progress)
+        .opacity(opacity)
         .when(open, |el| {
             let trigger_bounds = trigger_bounds.clone();
             el.on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -846,6 +872,8 @@ fn speed_popover(
                 .flex()
                 .items_center()
                 .gap(px(SEG_GAP))
+                // 滑块弹簧约 9% 过冲，不裁切会画出胶囊圆角。
+                .overflow_hidden()
                 .child(
                     div()
                         .absolute()
@@ -1387,8 +1415,10 @@ fn user_preset_rows(
                     )
                     .small()
                     .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.delete_user_style_preset(&delete, cx)
+                        move |this, _: &ClickEvent, window, cx| {
+                            if let Some(confirm) = this.request_delete_user_preset(&delete) {
+                                this.present_confirm(window, cx, confirm);
+                            }
                         },
                     )),
                 )
@@ -2189,17 +2219,24 @@ fn sample_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         })
         .child(text_el);
 
-    // 舞台层按横向对齐摆盒（左/中/右），盒子宽高由布局量文本得来。
+    // 舞台给足高度，纵向（上/中/下）走主轴，横向（左/中/右）走交叉轴。
+    // 默认底中才会真的落在卡片底部，而不是贴着被内容撑开的那一行。
+    let vertical = style.alignment.vertical();
+    let horizontal = style.alignment.horizontal();
     let stage = div()
         .id("se-sample-stage")
         .test_support()
         .w_full()
+        .h(px(96.))
+        .overflow_hidden()
         .flex()
-        .when(style.alignment.horizontal() == 0, |this| this.items_start())
-        .when(style.alignment.horizontal() == 2, |this| this.items_end())
-        .when(style.alignment.horizontal() == 1, |this| {
-            this.items_center()
-        })
+        .flex_col()
+        .when(vertical == 0, |this| this.justify_start())
+        .when(vertical == 1, |this| this.justify_center())
+        .when(vertical == 2, |this| this.justify_end())
+        .when(horizontal == 0, |this| this.items_start())
+        .when(horizontal == 1, |this| this.items_center())
+        .when(horizontal == 2, |this| this.items_end())
         .child(sample_box)
         .into_any_element();
 
@@ -2307,4 +2344,25 @@ fn output_card(
         }
     }
     card("se-output-card", t(L::SE_EXPORT), &ink, children)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{speed_capsule_opacity, speed_thumb_left};
+
+    #[test]
+    fn speed_capsule_snaps_when_motion_is_reduced() {
+        assert_eq!(speed_capsule_opacity(false, true, 0.4, true), None);
+        assert_eq!(speed_capsule_opacity(false, false, 0.4, false), None);
+        assert_eq!(speed_capsule_opacity(false, false, 0.4, true), Some(0.4));
+        assert_eq!(speed_capsule_opacity(true, true, 0.2, true), Some(1.0));
+        assert_eq!(speed_capsule_opacity(true, false, 0.2, true), Some(0.2));
+    }
+
+    #[test]
+    fn speed_thumb_ignores_overshoot_when_motion_is_reduced() {
+        assert_eq!(speed_thumb_left(true, 48.0, 52.4), 48.0);
+        assert_eq!(speed_thumb_left(true, 48.0, 40.0), 48.0);
+        assert_eq!(speed_thumb_left(false, 48.0, 52.4), 52.4);
+    }
 }
