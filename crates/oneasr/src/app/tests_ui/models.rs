@@ -1044,3 +1044,116 @@ fn models_reset_dir_asks_before_clearing_the_custom_path(cx: &mut TestAppContext
         "确认之后必须清掉自定义路径"
     );
 }
+
+#[gpui_kit::test]
+fn model_card_variant_does_not_desync_preview_when_save_fails(cx: &mut TestAppContext) {
+    use oneasr_core::ModelId;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.set_default_model(ModelId::Qwen3Asr06B, cx);
+        });
+    });
+    let dir = pin_data_root();
+    let path = dir.join("settings.json");
+    std::fs::remove_file(&path).ok();
+    std::fs::create_dir(&path).expect("make settings path unwritable as a directory");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.set_model_card_variant(ModelId::Qwen3Asr06B, true, cx);
+        });
+    });
+    cx.update(|cx| {
+        let app = app.read(cx);
+        assert_eq!(
+            app.settings().selected_asr_id(),
+            ModelId::Qwen3Asr06B,
+            "保存失败应保持原选中规格"
+        );
+        assert_eq!(
+            app.model_card_variant(ModelId::Qwen3Asr06B),
+            ModelId::Qwen3Asr06B,
+            "保存失败后预览规格不能被提前改成 int8"
+        );
+    });
+    std::fs::remove_dir(&path).ok();
+}
+
+#[gpui_kit::test]
+fn model_card_keeps_sibling_download_visible_and_disables_folder_menu(cx: &mut TestAppContext) {
+    use crate::i18n::{L, t};
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::ModelId;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let custom = dir.join("custom-qwen");
+    std::fs::create_dir_all(&custom).unwrap();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.update_settings(cx, |s| {
+                s.set_model_dir(ModelId::Qwen3Asr06B, custom.clone())
+            });
+            app.settings_save(cx);
+            app.set_default_model(ModelId::Qwen3Asr06B, cx);
+            // 正在下载的是这张卡的兄弟规格（int8），当前预览仍是标准规格。
+            app.downloads
+                .mark_active_for_test(ModelId::Qwen3Asr06BInt8, 42);
+            app.set_model_card_variant(ModelId::Qwen3Asr06B, false, cx);
+            app.open_models(cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("models-prog-Qwen3-ASR-0.6B-int8").is_some(),
+            "兄弟规格在下载时卡片仍要显示进度条"
+        );
+        assert!(
+            window
+                .try_find("models-cancel-Qwen3-ASR-0.6B-int8")
+                .is_some(),
+            "兄弟规格在下载时卡片仍要给出取消入口"
+        );
+        assert!(
+            window
+                .try_find("models-download-Qwen3-ASR-0.6B-hf")
+                .is_none(),
+            "下载中不应把取消入口换成另一个下载按钮"
+        );
+    })
+    .expect("render model card");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // 进度条把卡片撑高后页脚可能滚出视口；右键卡面打开同一份菜单。
+        right_click_at(
+            window,
+            "models-card-Qwen3-ASR-0.6B-hf",
+            gpui_kit::point(gpui_kit::px(16.0), gpui_kit::px(16.0)),
+            cx,
+        );
+    })
+    .expect("open card menu");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let pick = window
+            .within("popup-menu")
+            .find_by_label(t(L::MODELS_ACT_PICK_DIR));
+        assert_eq!(pick.disabled(), Some(true), "下载中「选择目录…」必须置灰");
+        let reset = window
+            .within("popup-menu")
+            .find_by_label(t(L::MODELS_ACT_RESET_DIR));
+        assert_eq!(
+            reset.disabled(),
+            Some(true),
+            "下载中「恢复默认目录…」必须置灰"
+        );
+    })
+    .expect("inspect disabled folder menu items");
+}

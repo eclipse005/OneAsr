@@ -948,6 +948,10 @@ fn setup_asr_featured_widget_crossfades_and_springs_height(cx: &mut TestAppConte
     })
     .expect("pick Qwen 0.6B from the grid");
     cx.run_until_parked();
+    // 真实事件循环在点击后还会画一帧把新卡高度量进弹簧目标；
+    // 这里补上这一帧，时钟推进后的半路采样才有起点。
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("measure the newly picked card");
 
     // Qwen 只有规格行（一行配置），比 Nano 矮：60ms 时槽高应在半路。
     executor.advance_clock(std::time::Duration::from_millis(60));
@@ -1049,4 +1053,429 @@ fn setup_language_cards_accept_keyboard(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn setup_formats_lists_json_counts_it_and_keyboard_toggles_the_checkbox(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let handle = open_sized_window(cx, &app, 1280.0, 760.0);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.enter_setup_for_test();
+            let setup = app.setup.as_mut().expect("向导应在打开状态");
+            setup.step = crate::ui::setup::SetupStep::Formats;
+            setup.asr_base = oneasr_core::ModelId::Qwen3Asr06B;
+            setup.asr_variant = false;
+            setup.native_timestamps = false;
+            setup.output_srt = true;
+            setup.output_txt = false;
+            setup.output_vtt = false;
+            setup.output_ass = false;
+            setup.output_json = false;
+            cx.notify();
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("setup-fmt-card-json").is_some(),
+            "格式步必须列出 JSON 卡片"
+        );
+        assert!(window.try_find("setup-fmt-json").is_some());
+        // 点复选框本身：只能切换一次（回调阻断冒泡，不能和卡片点击互相抵销）。
+        window.click("setup-fmt-txt", cx);
+    })
+    .expect("click txt checkbox");
+    cx.update(|cx| {
+        assert_eq!(
+            app.read(cx).setup.as_ref().map(|s| s.output_txt),
+            Some(true),
+            "点复选框必须勾上 TXT，且只切一次"
+        );
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // 复选框保留「指针按下不夺焦点」的约定：键盘用户要靠 Tab 走到它。
+        let mut focused = false;
+        for _ in 0..20 {
+            window.focus_next(cx);
+            window.render_frame(cx);
+            if window.find("setup-fmt-txt").focused() == Some(true) {
+                focused = true;
+                break;
+            }
+        }
+        assert!(focused, "格式复选框必须能被 Tab 聚焦");
+        window.press("space", cx);
+        assert_eq!(
+            app.read(cx).setup.as_ref().map(|s| s.output_txt),
+            Some(false),
+            "空格应通过复选框自己的开关取消勾选"
+        );
+        window.press("enter", cx);
+        assert_eq!(
+            app.read(cx).setup.as_ref().map(|s| s.output_txt),
+            Some(true),
+            "Enter 同样切换一次"
+        );
+    })
+    .expect("keyboard toggle txt checkbox");
+
+    // JSON 成为唯一格式：复选框禁用、卡片点击无效、setup_set_format 也不能把它关掉。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let setup = app.setup.as_mut().expect("向导应在打开状态");
+            setup.output_srt = false;
+            setup.output_txt = false;
+            setup.output_vtt = false;
+            setup.output_ass = false;
+            setup.output_json = true;
+            app.setup_set_format("json", false, cx);
+            assert!(
+                app.setup.as_ref().is_some_and(|s| s.output_json),
+                "只剩 JSON 时关闭必须被挡住（计数必须算上 JSON）"
+            );
+            cx.notify();
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("setup-fmt-json").disabled(),
+            Some(true),
+            "只剩 JSON 时复选框必须禁用"
+        );
+        window.click("setup-fmt-card-json", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).setup.as_ref().is_some_and(|s| s.output_json));
+        // 只有 JSON 勾选时 JSON 带时间轴：没有内置时间轴的卡仍需要时间轴模型。
+        assert!(
+            app.read(cx)
+                .setup
+                .as_ref()
+                .is_some_and(|s| s.needs_aligner())
+        );
+    })
+    .expect("json-only lock");
+}
+
+#[gpui_kit::test]
+fn setup_model_and_language_handlers_refresh_variant_clean_and_native_flags(
+    cx: &mut TestAppContext,
+) {
+    use oneasr_core::ModelId;
+    use oneasr_core::settings::AsrTiming;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| {
+                s.set_clean_mode_for(ModelId::CohereTranscribe2B, true);
+                s.set_asr_timing(
+                    ModelId::CohereTranscribe2B,
+                    AsrTiming::Aligner(ModelId::OmniAsrCtc300M),
+                );
+                s.set_clean_mode_for(ModelId::Qwen3Asr06B, true);
+                s.set_clean_mode_for(ModelId::FluidSpeechPro, false);
+                s.set_asr_timing(ModelId::FluidSpeechPro, AsrTiming::Builtin);
+            });
+            app.enter_setup_for_test();
+            let setup = app.setup.as_mut().expect("向导应在打开状态");
+            setup.asr_base = ModelId::Qwen3Asr06B;
+            setup.asr_variant = true;
+            setup.clean_mode = false;
+            setup.native_timestamps = true;
+            app.setup_set_language("zh", cx);
+            let setup = app.setup.as_ref().expect("setup");
+            assert_eq!(setup.asr_base, ModelId::CohereTranscribe2B);
+            assert!(!setup.asr_variant, "换语言要重置规格为标准");
+            assert!(setup.clean_mode, "口语净化必须刷新成新卡记着的值");
+            assert!(
+                !setup.native_timestamps,
+                "时间轴要刷新成新卡记着的值（Cohere 2.0 记的是外挂对齐器）"
+            );
+        });
+        app.update(cx, |app, cx| {
+            let setup = app.setup.as_mut().expect("setup");
+            setup.asr_variant = true;
+            app.setup_set_language("en", cx);
+            let setup = app.setup.as_ref().expect("setup");
+            assert_eq!(setup.asr_base, ModelId::CohereTranscribe2B);
+            assert!(!setup.asr_variant, "同卡换语言也要重置规格");
+            assert!(setup.clean_mode);
+            assert!(!setup.native_timestamps);
+        });
+        app.update(cx, |app, cx| {
+            let setup = app.setup.as_mut().expect("setup");
+            setup.asr_base = ModelId::CohereTranscribe2B;
+            setup.asr_variant = true;
+            setup.clean_mode = false;
+            setup.native_timestamps = false;
+            app.setup_set_asr(ModelId::Qwen3Asr06B, cx);
+            let setup = app.setup.as_ref().expect("setup");
+            assert_eq!(setup.asr_base, ModelId::Qwen3Asr06B);
+            assert!(!setup.asr_variant);
+            assert!(setup.clean_mode);
+            assert!(!setup.native_timestamps, "Qwen 没有内置时间轴");
+        });
+        app.update(cx, |app, cx| {
+            let setup = app.setup.as_mut().expect("setup");
+            setup.asr_base = ModelId::Qwen3Asr06B;
+            setup.asr_variant = true;
+            setup.clean_mode = true;
+            setup.native_timestamps = false;
+            app.setup_set_asr(ModelId::FluidSpeechPro, cx);
+            let setup = app.setup.as_ref().expect("setup");
+            assert_eq!(setup.asr_base, ModelId::FluidSpeechPro);
+            assert!(!setup.asr_variant);
+            assert!(!setup.clean_mode, "Fluid 记着的净化是关");
+            assert!(setup.native_timestamps, "Fluid 记着的时间轴是内置");
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn setup_more_grid_shows_the_standard_variant_clicking_it_selects(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::ModelId;
+
+    let app = fresh_app(cx);
+    let handle = open_sized_window(cx, &app, 1180.0, 760.0);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.enter_setup_for_test();
+            let setup = app.setup.as_mut().expect("setup");
+            setup.step = crate::ui::setup::SetupStep::AsrModel;
+            setup.language = "zh".to_owned();
+            setup.asr_base = ModelId::Qwen3Asr06B;
+            setup.asr_variant = true; // 顶部卡开着量化，兄弟卡不能被传染
+            setup.asr_more_open = true;
+            cx.notify();
+        });
+    });
+    let card_id = format!("setup-model-{}", ModelId::CohereTranscribe2B.as_str());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let lang = oneasr_core::i18n::ui_lang();
+        let expected = format!(
+            "{} · {}",
+            ModelId::CohereTranscribe2B.label(lang),
+            crate::i18n::format_size(oneasr_core::model::model_total_bytes(
+                ModelId::CohereTranscribe2B
+            ))
+        );
+        assert_eq!(
+            window.find(card_id.clone()).label(),
+            Some(expected.as_str()),
+            "网格里的兄弟卡必须展示标准规格，与点它之后会选中的规格一致"
+        );
+        window.click(card_id.clone(), cx);
+    })
+    .expect("click cohere card");
+    cx.update(|cx| {
+        let setup = app.read(cx).setup.clone().expect("setup");
+        assert_eq!(setup.asr_base, ModelId::CohereTranscribe2B);
+        assert!(!setup.asr_variant, "点网格卡必须选中标准规格");
+    });
+}
+
+#[gpui_kit::test]
+fn restart_setup_guards_dirty_settings_and_cancel_returns_without_welcome_done(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Settings;
+            app.update_settings(cx, |s| s.sound = !s.sound);
+            assert!(app.settings_dirty());
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.restart_setup(window, cx));
+        assert!(
+            !app.read(cx).in_setup(),
+            "设置有未保存改动时必须拦下重新引导，不能让选目录动作再报一句无解的 save_first"
+        );
+        let notice = app.read(cx).notice.clone().expect("要有提示");
+        assert_eq!(
+            notice.message(app.read(cx).ui_lang()),
+            crate::i18n::t(crate::i18n::L::SAVE_FIRST)
+        );
+    })
+    .expect("guard dirty restart");
+
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.settings_discard(window, cx));
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| s.welcome_done = false);
+            app.settings_save(cx);
+        });
+        app.update(cx, |app, cx| app.restart_setup(window, cx));
+    })
+    .expect("restart with clean settings");
+    cx.update(|cx| {
+        let app = app.read(cx);
+        assert!(app.in_setup(), "干净设置可以重新引导");
+        assert!(!app.settings().welcome_done, "前提：首启标记还没写");
+        assert_eq!(app.screen, crate::ui::Screen::Settings);
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("setup-skip").is_none(),
+            "从设置页重跑第一步不该给会写 welcome_done 的「暂时跳过」"
+        );
+        assert!(
+            window.try_find("setup-back-settings").is_some(),
+            "第一步要能取消回设置页"
+        );
+        app.update(cx, |app, _| app.notice = None);
+        window.click("setup-back-settings", cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).in_setup());
+        assert!(
+            app.read(cx).notice.is_none(),
+            "取消不能走 finish_setup 写出 welcome_done 与完成通知"
+        );
+        assert!(
+            !app.read(cx).settings().welcome_done,
+            "取消不能把 welcome_done 写成 true"
+        );
+        assert_eq!(app.read(cx).screen, crate::ui::Screen::Settings);
+
+        // Esc 同样回设置页，而不是卡死在第一步。
+        app.update(cx, |app, cx| app.restart_setup(window, cx));
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.setup_escape(window, cx));
+        window.render_frame(cx);
+        assert!(!app.read(cx).in_setup(), "第一步 Esc 应回设置页");
+
+        // GoUnsaved 通知在向导顶部要长出可点的「去处理」。
+        app.update(cx, |app, cx| {
+            app.restart_setup(window, cx);
+            app.notice = Some(crate::app::Notice::save_first());
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(
+            window.try_find("setup-notice-go").is_some(),
+            "GoUnsaved 通知必须画出动作按钮"
+        );
+        window.click("setup-notice-go", cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).in_setup(), "点去处理应先离开向导");
+
+        // 首启向导第一步仍保留「暂时跳过」，Esc 不关闭向导。
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.enter_setup_for_test();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(
+            window.try_find("setup-skip").is_some(),
+            "首启向导第一步仍保留暂时跳过"
+        );
+        app.update(cx, |app, cx| app.setup_escape(window, cx));
+        assert!(app.read(cx).in_setup(), "首启向导第一步按 Esc 不应关闭向导");
+        app.update(cx, |app, _| app.setup = None);
+    })
+    .expect("cancel back to settings");
+}
+
+#[gpui_kit::test]
+fn language_popover_close_does_not_reopen_during_exit_fade(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.enter_setup_for_test();
+            app.set_lang_picker_open("setup".into(), true, cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1180.0, 760.0);
+    let executor = cx.executor();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("lang-panel-setup").is_some(),
+            "前提：浮层已打开"
+        );
+    })
+    .expect("open language popover");
+    // 让入场 Presence 走到稳态，退场才真的处在 100ms 淡出中。
+    executor.advance_clock(std::time::Duration::from_millis(200));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("lang-opt-setup-yue", cx);
+        assert_eq!(app.read(cx).lang_picker_open("setup"), (false, false));
+        // 退场 100ms 淡出期间立刻再画一帧：逻辑关闭必须立即释放焦点与命中层，
+        // 不能把 open=true 传回 Popover 重新激活、把面板又挂回来。
+        window.render_frame(cx);
+        assert!(
+            window.try_find("lang-panel-setup").is_none(),
+            "关闭后的退场帧不许再把语言面板挂回来"
+        );
+    })
+    .expect("close language popover");
+}
+
+#[gpui_kit::test]
+fn language_picker_rows_are_keyboard_focusable_and_navigable(cx: &mut TestAppContext) {
+    use gpui_kit::Role;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.enter_setup_for_test();
+            app.set_lang_picker_open("setup".into(), true, cx);
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("lang-opt-setup-yue").role(),
+            Some(Role::RadioButton),
+            "语言选项必须是可读的单选项"
+        );
+        // 面板在 Tab 顺序里：从当前焦点往前走到第一个语言选项。
+        let mut reached = false;
+        for _ in 0..8 {
+            window.focus_next(cx);
+            window.render_frame(cx);
+            if window.find("lang-opt-setup-yue").focused() == Some(true) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "语言选项必须能被 Tab 聚焦");
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("lang-opt-setup-fr").focused(),
+            Some(true),
+            "方向键应把焦点移到下一个语言选项"
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).setup.as_ref().map(|s| s.language.clone()),
+            Some("fr".to_owned()),
+            "Enter 应选中当前聚焦的语言"
+        );
+        assert_eq!(app.read(cx).lang_picker_open("setup"), (false, false));
+    })
+    .expect("keyboard navigate language picker");
 }

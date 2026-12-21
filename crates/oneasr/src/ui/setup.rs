@@ -18,7 +18,7 @@ use gpui_kit::*;
 use oneasr_core::settings::Settings;
 use oneasr_core::{ModelId, ModelKind};
 
-use crate::app::{DirTarget, Notice, NoticeKind, OneAsrApp};
+use crate::app::{DirTarget, Notice, NoticeAction, NoticeKind, OneAsrApp};
 use crate::design::tokens::{fs, radius, space};
 use crate::design::{Ink, ink, motion};
 use crate::i18n::{self, L, t};
@@ -139,6 +139,9 @@ pub(crate) struct SetupState {
     pub(crate) clean_mode: bool,
     pub(crate) aligner: ModelId,
     pub(crate) errors: BTreeMap<String, String>,
+    /// 是不是从设置页「重新引导」拉起来的：这一步的取消/Esc 应回到设置，
+    /// 而不是用首启向导的「暂时跳过」（那会把 welcome_done 写成 true）。
+    pub(crate) launched_from_settings: bool,
 }
 
 impl SetupState {
@@ -159,7 +162,21 @@ impl SetupState {
             clean_mode: s.clean_mode_of(asr),
             aligner: s.timeline_aligner(),
             errors: BTreeMap::new(),
+            launched_from_settings: false,
         }
+    }
+
+    /// 换到一张基础卡时，把规格、口语净化、内置时间轴三项一起对齐到新卡：
+    /// 规格从标准起步，另两项读这张卡在设置里记着的值。
+    pub(crate) fn adopt_asr_base(&mut self, base: ModelId, settings: &Settings) {
+        let base = base.asr_base();
+        self.asr_base = base;
+        self.asr_variant = false;
+        self.clean_mode = settings.clean_mode_of(base);
+        self.native_timestamps = matches!(
+            settings.asr_timing_of(base),
+            oneasr_core::settings::AsrTiming::Builtin
+        );
     }
 
     pub(crate) fn effective_asr(&self) -> ModelId {
@@ -286,20 +303,25 @@ pub(crate) fn render(
         .as_ref()
         .filter(|n| matches!(n.kind, NoticeKind::Warn | NoticeKind::Error) && !n.is_blocked())
     {
-        root = root.child(notice_bar(notice, app.ui_lang(), &ink));
+        root = root.child(notice_bar(notice, app.ui_lang(), &ink, cx));
     }
     root.child(body)
         .child(footer(app, step, &ink, window, cx))
         .into_any_element()
 }
 
-fn notice_bar(notice: &Notice, lang: oneasr_core::i18n::UiLang, ink: &Ink) -> impl IntoElement {
+fn notice_bar(
+    notice: &Notice,
+    lang: oneasr_core::i18n::UiLang,
+    ink: &Ink,
+    cx: &mut Context<OneAsrApp>,
+) -> impl IntoElement {
     let (icon, color) = match notice.kind {
         NoticeKind::Warn => (IconName::TriangleAlert, ink.warn),
         NoticeKind::Error => (IconName::CircleX, ink.danger),
         _ => (IconName::Info, ink.muted),
     };
-    div()
+    let mut bar = div()
         .id("setup-notice")
         .test_support()
         .w_full()
@@ -323,7 +345,20 @@ fn notice_bar(notice: &Notice, lang: oneasr_core::i18n::UiLang, ink: &Ink) -> im
                 .text_size(px(fs::META))
                 .text_color(color)
                 .child(notice.message(lang)),
-        )
+        );
+    if notice.action == Some(NoticeAction::GoUnsaved) {
+        let label = t(L::DIRTY_GO_SAVE);
+        bar = bar.child(
+            btn::ghost("setup-notice-go")
+                .small()
+                .label(label)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.setup = None;
+                    this.go_dirty_target(window, cx);
+                })),
+        );
+    }
+    bar
 }
 
 fn footer(
@@ -341,22 +376,29 @@ fn footer(
         .unwrap_or_else(|| vec![step]);
     let current_ix = visible.iter().position(|&s| s == step).unwrap_or(0);
 
-    let back =
-        if let Some(prev) = step.prev_for(needs_aligner) {
-            btn::ghost("setup-back")
-                .label(t(L::SETUP_BACK))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+    let launched_from_settings = app.setup.as_ref().is_some_and(|s| s.launched_from_settings);
+    let back = if let Some(prev) = step.prev_for(needs_aligner) {
+        btn::ghost("setup-back")
+            .label(t(L::SETUP_BACK))
+            .on_click(
+                cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.setup_go(prev, window, cx)
-                }))
-                .into_any_element()
-        } else {
-            btn::ghost("setup-skip")
-                .label(t(L::SETUP_SKIP))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.setup_finish_to(None, window, cx)
-                }))
-                .into_any_element()
-        };
+                }),
+            )
+            .into_any_element()
+    } else if launched_from_settings {
+        btn::ghost("setup-back-settings")
+            .label(t(L::SETUP_BACK_SETTINGS))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.setup_back_to_settings(cx)))
+            .into_any_element()
+    } else {
+        btn::ghost("setup-skip")
+            .label(t(L::SETUP_SKIP))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.setup_finish_to(None, window, cx)
+            }))
+            .into_any_element()
+    };
 
     let mut dots = div().flex().items_center().gap(px(space::S2));
     for ix in 0..visible.len() {
@@ -824,14 +866,10 @@ fn language_choice_card(
         .aria_selected(selected)
         .aria_label(i18n::source_language_label(id, ui))
         .hover(|style| style.bg(ink.hover))
+        // 只挂 on_click：聚焦的可点击元素在 Enter/Space 松开时会再合成一次
+        // 点击，再挂 on_key_down 会触发两次。
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.setup_set_language(id, cx);
-        }))
-        .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
-            if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
-                this.setup_set_language(id, cx);
-                cx.stop_propagation();
-            }
         }))
         .child(
             div()
@@ -872,12 +910,23 @@ fn language_choice_card(
 
 fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
-    let (srt, txt, vtt, ass) = app
+    let (srt, txt, vtt, ass, json) = app
         .setup
         .as_ref()
-        .map(|s| (s.output_srt, s.output_txt, s.output_vtt, s.output_ass))
-        .unwrap_or((true, false, false, false));
-    let enabled = [srt, txt, vtt, ass].into_iter().filter(|on| *on).count();
+        .map(|s| {
+            (
+                s.output_srt,
+                s.output_txt,
+                s.output_vtt,
+                s.output_ass,
+                s.output_json,
+            )
+        })
+        .unwrap_or((true, false, false, false, false));
+    let enabled = [srt, txt, vtt, ass, json]
+        .into_iter()
+        .filter(|on| *on)
+        .count();
     let cards = div()
         .flex()
         .flex_wrap()
@@ -890,7 +939,7 @@ fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             srt,
             srt && enabled == 1,
             &ink,
-            cx.listener(|this, on: &bool, _, cx| this.setup_set_format("srt", *on, cx)),
+            cx,
         ))
         .child(format_card(
             "vtt",
@@ -899,7 +948,7 @@ fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             vtt,
             vtt && enabled == 1,
             &ink,
-            cx.listener(|this, on: &bool, _, cx| this.setup_set_format("vtt", *on, cx)),
+            cx,
         ))
         .child(format_card(
             "ass",
@@ -908,7 +957,7 @@ fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             ass,
             ass && enabled == 1,
             &ink,
-            cx.listener(|this, on: &bool, _, cx| this.setup_set_format("ass", *on, cx)),
+            cx,
         ))
         .child(format_card(
             "txt",
@@ -917,7 +966,16 @@ fn formats_step(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             txt,
             txt && enabled == 1,
             &ink,
-            cx.listener(|this, on: &bool, _, cx| this.setup_set_format("txt", *on, cx)),
+            cx,
+        ))
+        .child(format_card(
+            "json",
+            t(L::SETUP_FMT_JSON),
+            t(L::SETUP_FMT_JSON_DESC),
+            json,
+            json && enabled == 1,
+            &ink,
+            cx,
         ));
     div()
         .w_full()
@@ -956,9 +1014,9 @@ fn asr_card_desc(base: ModelId) -> &'static str {
 /// 收起是向导默认状态，见 `asr_step` 里的 `then`。
 fn asr_more_grid(
     app: &OneAsrApp,
-    setup: &SetupState,
     selected: ModelId,
     recommended: ModelId,
+    window: &mut Window,
     ink: &Ink,
     tip: &crate::ui::scores::TipHandler,
     cx: &mut Context<OneAsrApp>,
@@ -974,19 +1032,21 @@ fn asr_more_grid(
         if base == selected {
             continue;
         }
-        let effective = base.with_variant(setup.asr_variant);
+        // 画廊里每张卡展示的就是点它之后会选中的规格（标准规格）：
+        // 不能把顶部卡的量化开关传染给兄弟卡，否则卡面与点选结果对不上。
         grid = grid.child(model_choice_card(
             ModelChoiceSpec {
                 base,
-                effective,
+                effective: base,
                 selected: false,
                 paint_selected: true,
                 recommended: base == recommended,
-                ready: app.model_ready(effective),
+                ready: app.model_ready(base),
                 desc: asr_card_desc(base),
                 width: ASR_CARD_W,
                 footer: None,
             },
+            window,
             ink,
             tip,
             OneAsrApp::setup_set_asr,
@@ -1063,6 +1123,7 @@ fn asr_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -
             width: FEATURED_CARD_W,
             footer: options_footer,
         },
+        window,
         &ink,
         &tip,
         OneAsrApp::setup_set_asr,
@@ -1140,7 +1201,7 @@ fn asr_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -
     // 收起状态下那四张卡的构造（刻度、回调、字符串）就不用白做一遍。
     let grid = setup
         .asr_more_open
-        .then(|| asr_more_grid(app, setup, selected, recommended, &ink, &tip, cx));
+        .then(|| asr_more_grid(app, selected, recommended, window, &ink, &tip, cx));
 
     div()
         .w_full()
@@ -1262,6 +1323,7 @@ fn aligner_step(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp
                 width: ALIGN_CARD_W,
                 footer: None,
             },
+            window,
             &ink,
             &tip,
             OneAsrApp::setup_set_aligner,
@@ -1443,21 +1505,31 @@ fn summary_row(label: &str, value: String, ink: &Ink) -> Div {
 }
 
 fn format_card(
-    id: &str,
+    id: &'static str,
     title: &'static str,
     desc: &'static str,
     checked: bool,
     only_one: bool,
     ink: &Ink,
-    handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
     // 最后一种格式：复选框禁用，悬停文案与设置页同一句。
     // 禁用的复选框会把点击冒泡到卡片，卡片这里也必须空操作。
+    let weak = cx.entity().downgrade();
     let check = Checkbox::new(ElementId::Name(format!("setup-fmt-{id}").into()))
         .checked(checked)
         .disabled(only_one)
         .label(title)
-        .tooltip(if only_one { t(L::S_ONE_FORMAT) } else { title });
+        .tooltip(if only_one { t(L::S_ONE_FORMAT) } else { title })
+        // 复选框本身就是键盘可达的开关（Tab 停上去，Space/Enter 切换）：
+        // 回调必须直连到格式开关，同时阻断冒泡，免得卡片再点一次抵销。
+        .on_change(move |on: &bool, _window, cx| {
+            let on = *on;
+            let _ = weak.update(cx, |this, cx| {
+                this.setup_set_format(id, on, cx);
+            });
+            cx.stop_propagation();
+        });
     div()
         .id(ElementId::Name(format!("setup-fmt-card-{id}").into()))
         .test_support()
@@ -1475,12 +1547,12 @@ fn format_card(
             ink.surface
         })
         .hover(|style| style.bg(if checked { ink.accent_soft } else { ink.hover }))
-        .on_click(move |_, window, cx| {
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             if only_one {
                 return;
             }
-            handler(&!checked, window, cx);
-        })
+            this.setup_set_format(id, !checked, cx);
+        }))
         .child(check)
         .child(
             div()
@@ -1506,6 +1578,7 @@ struct ModelChoiceSpec {
 
 fn model_choice_card(
     spec: ModelChoiceSpec,
+    window: &mut Window,
     ink: &Ink,
     tip: &crate::ui::scores::TipHandler,
     on_pick: fn(&mut OneAsrApp, ModelId, &mut Context<OneAsrApp>),
@@ -1530,6 +1603,11 @@ fn model_choice_card(
     let bg = if paint { ink.accent_soft } else { ink.surface };
     let id = ElementId::Name(format!("setup-model-{}", base.as_str()).into());
     let aria = format!("{label} · {size}");
+    let focus = crate::ui::keyed_tab_focus(
+        window,
+        cx,
+        ElementId::Name(format!("setup-model-focus-{}", base.as_str()).into()),
+    );
 
     let pill = |text: &str| {
         div()
@@ -1660,18 +1738,14 @@ fn model_choice_card(
         .border_color(border)
         .bg(bg)
         .hover(|style| style.bg(if paint { ink.accent_soft } else { ink.hover }))
+        .track_focus(&focus)
         .role(Role::RadioButton)
         .aria_label(aria)
         .aria_selected(selected)
         .tab_index(0)
         .focus_visible(|style| style.border_color(ink.accent))
+        // 只挂 on_click：Enter/Space 由原生可点击元素合成为同一次点击。
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_pick(this, base, cx)))
-        .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
-            if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
-                on_pick(this, base, cx);
-                cx.stop_propagation();
-            }
-        }))
         .child(body)
         .when_some(footer, |this, footer| {
             this.child(

@@ -7,6 +7,12 @@ use oneasr_core::{ModelId, ModelKind};
 
 use crate::app::effects::{AppCommand, AppEffects};
 use crate::app::settings::DirTarget;
+
+/// 这次转写要不要带时间轴的产物。与 `PipelinePlan::for_transcribe` 同一套判据
+/// （SRT / VTT / ASS / JSON 任一开启），不能再漏 JSON。
+pub(crate) fn settings_want_timed_output(s: &Settings) -> bool {
+    s.output_srt || s.output_vtt || s.output_ass || s.output_json
+}
 use crate::app::{Notice, OneAsrApp};
 use crate::i18n::L;
 
@@ -27,6 +33,11 @@ pub(crate) struct DownloadState {
 impl DownloadState {
     pub(crate) fn is_active(&self, key: &str) -> bool {
         self.active.contains_key(key)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_active_for_test(&mut self, id: ModelId, percent: u32) {
+        self.active.insert(id.as_str().to_owned(), percent);
     }
 
     pub(crate) fn cancel_all(&mut self) {
@@ -165,7 +176,8 @@ impl OneAsrApp {
                 self.apply_effects(AppEffects::notice(Notice::save_first()), cx);
                 return;
             }
-            self.downloads.set_preview_variant(base, variant);
+            // 预览规格等 set_default_model 保存成功后再同步：落盘失败时
+            // settings 会回滚，预览先改就会和真实选中规格脱节。
             self.set_default_model(target, cx);
             return;
         }
@@ -178,8 +190,7 @@ impl OneAsrApp {
         let asr_id = s.selected_asr_id();
         let align_id = s.timeline_aligner();
         let asr_err = oneasr_core::check_model_dir(asr_id, &s.asr_model_dir).err();
-        let wants_timed =
-            oneasr_core::settings::timed_output_selected(s.output_srt, s.output_vtt, s.output_ass);
+        let wants_timed = settings_want_timed_output(s);
         let needs_aligner = s.needs_external_aligner(None);
 
         let align = if wants_timed && s.uses_native_timestamps() {
@@ -344,5 +355,28 @@ mod tests {
             Some(NoticeKind::Info),
             "主动取消不能标成 Error"
         );
+    }
+
+    #[test]
+    fn timed_output_helper_counts_json_but_not_txt() {
+        use super::settings_want_timed_output;
+        use oneasr_core::settings::Settings;
+        let mut s = Settings {
+            output_srt: false,
+            output_vtt: false,
+            output_ass: false,
+            output_json: false,
+            output_txt: true,
+            ..Settings::default()
+        };
+        assert!(!settings_want_timed_output(&s), "纯 TXT 不需要时间轴");
+        s.output_json = true;
+        assert!(
+            settings_want_timed_output(&s),
+            "JSON 带时间轴，必须计入时间轴产物（与 PipelinePlan 同源）"
+        );
+        s.output_json = false;
+        s.output_vtt = true;
+        assert!(settings_want_timed_output(&s), "VTT 需要时间轴");
     }
 }

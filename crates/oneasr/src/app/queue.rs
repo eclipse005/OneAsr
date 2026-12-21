@@ -1925,11 +1925,17 @@ impl OneAsrApp {
     }
 
     pub(crate) fn undo_last(&mut self, cx: &mut Context<Self>) {
-        // 字幕编辑页的 Ctrl+Z 撤条目编辑，队列撤销只在其它页面生效。
-        if self.screen == Screen::SubtitleEdit {
-            self.subtitle_undo(cx);
-            return;
+        // Ctrl+Z 只撤当前页的东西：字幕编辑页撤条目编辑，队列/文稿页撤队列，
+        // 其余页面不把快捷键误接到看不见的队列删除上。
+        match self.screen {
+            Screen::SubtitleEdit => self.subtitle_undo(cx),
+            Screen::Queue | Screen::Transcript => self.undo_queue_last(cx),
+            _ => {}
         }
+    }
+
+    /// 底栏「撤销」按钮的明确入口：不管当前停在哪一页，点的都是队列删除的撤销。
+    pub(crate) fn undo_queue_last(&mut self, cx: &mut Context<Self>) {
         self.transcript_editor_preserve_undo = false;
         let running = self.runner.running_id().map(str::to_owned);
         let effects = self.queue.undo_last(Instant::now(), running.as_deref());

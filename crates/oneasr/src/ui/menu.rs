@@ -126,6 +126,11 @@ impl OneAsrMenu {
             })
             .find(|&i| !self.items[i].disabled)
     }
+    fn last(&self) -> Option<usize> {
+        (0..self.items.len())
+            .rev()
+            .find(|&i| !self.items[i].disabled)
+    }
 }
 
 struct MenuPane {
@@ -158,6 +163,19 @@ impl MenuPane {
         let out = rows.get(ix).copied();
         self.rows.set(rows);
         out
+    }
+
+    /// 尚无量测时的初始宽度估算：按最长标签粗算，
+    /// 免得长标签的子菜单在首帧一律按 180 判方向、到下一帧才翻面。
+    fn initial_width_estimate(&self) -> Pixels {
+        let longest = self
+            .menu
+            .items
+            .iter()
+            .filter(|i| !i.separator)
+            .map(|i| i.label.chars().count() as f32 * 13.0 + 56.0)
+            .fold(0.0_f32, |acc, w| acc.max(w));
+        px(longest)
     }
 
     fn highlight(&mut self, active: bool, w: &mut Window, cx: &mut App) -> Option<Div> {
@@ -420,6 +438,8 @@ struct Session {
     focus: FocusHandle,
     restore: Option<FocusHandle>,
     open: bool,
+    /// 被其它浮层程序性关闭时暂存的焦点归还目标（交给 layer 在 Render 里用窗口归还）。
+    pending_restore: Option<Option<FocusHandle>>,
 }
 
 fn current<'a>(w: &Window, cx: &'a App) -> Option<&'a Session> {
@@ -474,9 +494,32 @@ fn open(
             focus,
             restore,
             open: true,
+            pending_restore: None,
         },
     );
     w.refresh();
+}
+
+pub(crate) fn is_open(w: &Window, cx: &App) -> bool {
+    current(w, cx).is_some()
+}
+
+/// 别的浮层（引擎浮层 / 语言下拉）打开时，把窗口菜单清掉（同为互斥浮层）。
+/// 只改全局会话的开关，不在这里重入窗口；下一帧 layer 负责退场与还焦点。
+pub(crate) fn close_all(cx: &mut App) {
+    if !cx.has_global::<Menus>() {
+        return;
+    }
+    for s in cx.global_mut::<Menus>().0.values_mut() {
+        if s.open {
+            s.open = false;
+            s.pending_restore = Some(s.restore.clone());
+            if let Some(sub) = s.submenu.as_mut() {
+                sub.open = false;
+                sub.focused = false;
+            }
+        }
+    }
 }
 fn cancel(w: &mut Window, cx: &mut App) {
     let handler = current(w, cx).and_then(|s| s.root.menu.cancel.clone());
@@ -719,6 +762,39 @@ fn key(ev: &KeyDownEvent, w: &mut Window, cx: &mut App) {
     let key = ev.keystroke.key.as_str();
     match key {
         "escape" => cancel(w, cx),
+        "tab" => close(w, cx),
+        "home" | "end" => {
+            let first = key == "home";
+            change(w, cx, |s| {
+                if let Some(sub) = s.submenu.as_mut().filter(|sub| sub.open && sub.focused) {
+                    sub.pane.selected = if first {
+                        sub.pane.menu.next(None, true)
+                    } else {
+                        sub.pane.menu.last()
+                    };
+                    if let Some(ix) = sub.pane.selected {
+                        sub.pane.scroll.scroll_to_item(ix + 1);
+                    }
+                } else {
+                    s.root.selected = if first {
+                        s.root.menu.next(None, true)
+                    } else {
+                        s.root.menu.last()
+                    };
+                    if let Some(ix) = s.root.selected {
+                        s.root.scroll.scroll_to_item(ix + 1);
+                        if s.submenu
+                            .as_ref()
+                            .is_some_and(|sub| sub.open && sub.owner_ix != ix)
+                            && let Some(sub) = s.submenu.as_mut()
+                        {
+                            sub.open = false;
+                            sub.focused = false;
+                        }
+                    }
+                }
+            });
+        }
         "up" | "down" | "arrowup" | "arrowdown" => {
             let down = key.ends_with("down");
             change(w, cx, |s| {
@@ -880,15 +956,15 @@ impl Session {
                 .row_bounds(sub.owner_ix)
                 .map(|b| b.top())
                 .unwrap_or(sub.anchor_bounds.top());
-            let est_sub_w = sub
-                .pane
-                .panel_bounds
-                .get()
-                .size
-                .width
-                .max(sub.pane.menu.min_width)
-                .max(px(180.))
-                .min(width);
+            let measured_w = sub.pane.panel_bounds.get().size.width;
+            let est_sub_w = if measured_w > px(0.) {
+                measured_w
+            } else {
+                sub.pane.initial_width_estimate()
+            }
+            .max(sub.pane.menu.min_width)
+            .max(px(180.))
+            .min(width);
             let right_space =
                 (viewport.width - margin - (parent_bounds.right() + px(4.))).max(px(0.));
             let left_space = ((parent_bounds.left() - px(4.)) - margin).max(px(0.));
@@ -975,6 +1051,15 @@ pub(super) fn layer(w: &mut Window, cx: &mut App) -> Vec<AnyElement> {
     let Some(mut s) = cx.global_mut::<Menus>().0.remove(&id) else {
         return Vec::new();
     };
+    if let Some(restore) = s.pending_restore.take()
+        && s.focus.is_focused(w)
+    {
+        if let Some(focus) = restore {
+            focus.focus(w, cx)
+        } else {
+            w.blur(cx)
+        }
+    }
     if !open && (!sample.should_render() || cx.reduce_motion()) {
         return Vec::new();
     }
@@ -1419,6 +1504,48 @@ mod tests {
             w.render_frame(cx);
             assert!(w.try_find("popup-submenu").is_none());
             assert!(w.try_find("popup-menu").is_some());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn menu_home_end_and_tab_follow_the_keyboard_contract(cx: &mut TestAppContext) {
+        let h = fixture(cx);
+        let focus = h.update(cx, |v, _, _| v.2.clone()).unwrap();
+        cx.update_window(h.into(), |_, w, cx| {
+            w.right_click("row", cx);
+            w.render_frame(cx);
+            w.within("popup-menu").press("end", cx);
+            assert_eq!(
+                current(w, cx).unwrap().root.selected,
+                Some(4),
+                "End 应跳到最后一个可用项"
+            );
+            w.within("popup-menu").press("home", cx);
+            assert_eq!(
+                current(w, cx).unwrap().root.selected,
+                Some(0),
+                "Home 应回到第一个可用项"
+            );
+            w.within("popup-menu").press("tab", cx);
+            assert!(w.try_find("popup-menu").is_none(), "Tab 应干净关闭菜单");
+            assert!(focus.is_focused(w), "关闭后焦点回到打开前的位置");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn close_all_marks_sessions_closed_and_layer_restores_focus(cx: &mut TestAppContext) {
+        let h = fixture(cx);
+        let focus = h.update(cx, |v, _, _| v.2.clone()).unwrap();
+        cx.update_window(h.into(), |_, w, cx| {
+            w.right_click("row", cx);
+            assert!(is_open(w, cx));
+            close_all(cx);
+            assert!(!is_open(w, cx), "别的浮层打开时菜单会话应立即标记关闭");
+            w.render_frame(cx);
+            assert!(w.try_find("popup-menu").is_none());
+            assert!(focus.is_focused(w), "焦点归还给打开菜单前的句柄");
         })
         .unwrap();
     }

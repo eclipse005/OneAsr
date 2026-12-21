@@ -1,7 +1,7 @@
 use gpui_kit::*;
 use oneasr_core::ModelId;
 
-use crate::app::OneAsrApp;
+use crate::app::{Notice, OneAsrApp};
 
 pub(super) fn first_setup(welcome_done: bool, opening_with_media: bool) -> bool {
     !welcome_done && !opening_with_media
@@ -53,13 +53,28 @@ impl OneAsrApp {
             .and_then(|s| s.step.prev_for(s.needs_aligner()));
         if let Some(prev) = prev {
             self.setup_go(prev, window, cx);
+        } else if self
+            .setup
+            .as_ref()
+            .is_some_and(|s| s.launched_from_settings)
+        {
+            // 从设置页重新进入的第一步：Esc 回设置，不走首启向导的流程。
+            self.setup_back_to_settings(cx);
         }
     }
 
+    pub(crate) fn setup_back_to_settings(&mut self, cx: &mut Context<Self>) {
+        self.setup = None;
+        self.score_tip_close(cx);
+        cx.notify();
+    }
+
     pub(crate) fn setup_set_language(&mut self, lang: &str, cx: &mut Context<Self>) {
+        let base = crate::ui::setup::recommended_asr_for_language(lang);
+        let settings = self.settings().clone();
         self.mutate_setup(cx, |s| {
             s.language = lang.to_owned();
-            s.asr_base = crate::ui::setup::recommended_asr_for_language(lang);
+            s.adopt_asr_base(base, &settings);
             s.aligner = crate::ui::setup::recommended_aligner_for(s.asr_base, lang);
         });
     }
@@ -71,33 +86,38 @@ impl OneAsrApp {
         cx: &mut Context<Self>,
     ) {
         self.mutate_setup(cx, |s| {
-            let count = [s.output_srt, s.output_txt, s.output_vtt, s.output_ass]
-                .into_iter()
-                .filter(|v| *v)
-                .count();
+            let count = [
+                s.output_srt,
+                s.output_txt,
+                s.output_vtt,
+                s.output_ass,
+                s.output_json,
+            ]
+            .into_iter()
+            .filter(|v| *v)
+            .count();
             let can_off = count > 1;
             match which {
                 "srt" => s.output_srt = on || (s.output_srt && !can_off),
                 "vtt" => s.output_vtt = on || (s.output_vtt && !can_off),
                 "ass" => s.output_ass = on || (s.output_ass && !can_off),
                 "txt" => s.output_txt = on || (s.output_txt && !can_off),
+                "json" => s.output_json = on || (s.output_json && !can_off),
                 _ => {}
             }
         });
     }
 
     pub(crate) fn setup_set_asr(&mut self, base: ModelId, cx: &mut Context<Self>) {
-        // 口语净化每卡独立：换卡时把开关刷新成新卡记着的值。
-        let clean = self.settings().clean_mode_of(base);
+        let base = base.asr_base();
+        let settings = self.settings().clone();
         self.mutate_setup(cx, |s| {
-            let base = base.asr_base();
             if s.asr_base != base {
-                // 换卡就从标准规格起步：不同卡的规格含义不同（Qwen 是 int8、
-                // Cohere 是 Nano），带着上一张卡的选择走会莫名其妙落到别的规格上。
-                s.asr_variant = false;
-                s.clean_mode = clean;
+                // 换卡就把规格、口语净化、内置时间轴三项一起对齐到新卡：
+                // 不同卡的规格含义不同（Qwen 是 int8、Cohere 是 Nano），
+                // 带着上一张卡的选择走会莫名其妙落到别的规格上。
+                s.adopt_asr_base(base, &settings);
             }
-            s.asr_base = base;
             s.aligner = crate::ui::setup::recommended_aligner_for(s.asr_base, &s.language);
         });
     }
@@ -184,6 +204,14 @@ impl OneAsrApp {
 
     pub(crate) fn restart_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.score_tip_close(cx);
+        if self.settings.is_dirty() {
+            // 设置页有未保存改动时先存/放弃再重跑向导：向导里的
+            // 「选目录」等动作会走立即落盘事务，脏态下只会报 save_first，
+            // 而向导顶部又不能替用户存盘，所以干脆在这里拦下并指回设置页。
+            self.notice = Some(Notice::save_first());
+            cx.notify();
+            return;
+        }
         if self
             .notice
             .as_ref()
@@ -191,9 +219,9 @@ impl OneAsrApp {
         {
             self.notice = None;
         }
-        self.setup = Some(crate::ui::setup::SetupState::from_settings(
-            self.settings.current(),
-        ));
+        let mut state = crate::ui::setup::SetupState::from_settings(self.settings.current());
+        state.launched_from_settings = true;
+        self.setup = Some(state);
         self.focus.focus(window, cx);
         cx.notify();
     }

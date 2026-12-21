@@ -6,7 +6,6 @@ use oneasr_core::settings::Settings;
 
 use crate::app::confirm::{Confirm, ConfirmKind};
 use crate::app::effects::{AppCommand, AppEffects};
-use crate::app::hotwords::HotwordState;
 use crate::app::{Notice, OneAsrApp};
 use crate::i18n::L;
 use crate::ui::setup::SetupState;
@@ -31,6 +30,14 @@ impl DirTarget {
         match self {
             DirTarget::Model(id) => id.label(oneasr_core::i18n::ui_lang()),
             DirTarget::Output => crate::i18n::t(L::S_OUTPUT_DIR),
+        }
+    }
+
+    /// 控件 ElementId 用的稳定后缀：不跟界面语言走，测试与焦点定位都靠它。
+    pub(crate) fn slug(self) -> String {
+        match self {
+            DirTarget::Output => "output".to_owned(),
+            DirTarget::Model(id) => format!("model-{}", id.as_str()),
         }
     }
 }
@@ -138,7 +145,8 @@ impl SettingsState {
 
     pub(crate) fn mutate(&mut self, f: impl FnOnce(&mut Settings)) {
         f(&mut self.current);
-        self.dirty = true;
+        // 真的和已保存快照比：改回原值就等于没改，dirty 必须跟着清掉。
+        self.dirty = self.current != self.snapshot;
     }
 
     pub(crate) fn save_raw(&mut self) -> Result<(), String> {
@@ -148,35 +156,22 @@ impl SettingsState {
         Ok(())
     }
 
-    pub(crate) fn save_with_hotwords(&mut self, hotwords: &mut HotwordState) -> AppEffects {
-        let hotwords_dirty = hotwords.is_dirty();
-        let settings_result = self.current.save();
-        let hotwords_result = if hotwords_dirty {
-            Some(hotwords.save_raw())
-        } else {
-            None
-        };
-        let settings_ok = settings_result.is_ok();
+    /// 只存设置页自己，不越界替热词页落盘：设置页的成功/失败提示
+    /// 不能把另一页没保存的改动一并吞掉或撞成半提交。两页都要存走
+    /// `Ctrl+S`（`save_all_dirty`）。
+    pub(crate) fn save(&mut self) -> AppEffects {
         let mut effects = AppEffects::notify();
-        if settings_ok {
-            self.snapshot = self.current.clone();
-            self.dirty = false;
-            effects.sync_ui_lang = true;
-            effects.sync_theme = Some(self.current.selected_theme.clone());
-            effects.sync_worker = true;
-        }
-        let notice = match (settings_result, hotwords_result) {
-            (Ok(_), Some(Err(err))) => {
-                Notice::error(crate::i18n::half_commit_hotwords_failed(&err))
-            }
-            (Err(err), Some(Ok(_))) => {
-                Notice::error(crate::i18n::half_commit_settings_failed(&err))
-            }
-            (Err(err), _) => Notice::error(err),
-            (Ok(_), _) => {
+        let notice = match self.current.save() {
+            Ok(_) => {
+                self.snapshot = self.current.clone();
+                self.dirty = false;
+                effects.sync_ui_lang = true;
+                effects.sync_theme = Some(self.current.selected_theme.clone());
+                effects.sync_worker = true;
                 effects.beep = Some(crate::sfx::Sfx::Click);
                 Notice::ok(crate::i18n::t(L::SETTINGS_SAVED_OK))
             }
+            Err(err) => Notice::error(err),
         };
         effects.with_notice(notice)
     }
@@ -508,7 +503,7 @@ impl OneAsrApp {
     }
 
     pub(crate) fn settings_save(&mut self, cx: &mut Context<Self>) {
-        let effects = self.settings.save_with_hotwords(&mut self.hotwords);
+        let effects = self.settings.save();
         self.apply_effects(effects, cx);
     }
 
@@ -807,5 +802,27 @@ mod tests {
                 Some(expected_timing)
             );
         }
+    }
+
+    #[test]
+    fn mutating_a_setting_back_to_the_saved_value_clears_dirty() {
+        let mut st = SettingsState::from_settings(Settings::default());
+        let saved_sound = st.current().sound;
+        st.mutate(|s| s.sound = !saved_sound);
+        assert!(st.is_dirty(), "改到与快照不同的值必须标脏");
+        st.mutate(|s| s.sound = saved_sound);
+        assert!(
+            !st.is_dirty(),
+            "改回与已保存快照一致的值后，dirty 必须自动清掉"
+        );
+    }
+
+    #[test]
+    fn dir_target_slugs_are_stable_and_language_independent() {
+        assert_eq!(DirTarget::Output.slug(), "output");
+        assert_eq!(
+            DirTarget::Model(ModelId::Qwen3Asr06B).slug(),
+            format!("model-{}", ModelId::Qwen3Asr06B.as_str())
+        );
     }
 }

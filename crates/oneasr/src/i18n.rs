@@ -3,6 +3,50 @@ use oneasr_core::i18n::{Str, UiLang, ui_lang};
 
 pub use oneasr_core::i18n::t;
 
+/// 快捷键提示里的主修饰键属于平台，不属于界面语言：macOS 写 Cmd+，
+/// 其他平台写 Ctrl+。拆成吃平台参数的纯函数，Linux CI 上也能验证两条路径。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShortcutPlatform {
+    Mac,
+    Other,
+}
+
+impl ShortcutPlatform {
+    pub(crate) fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::Mac
+        } else {
+            Self::Other
+        }
+    }
+
+    /// 主修饰键前缀。
+    pub(crate) fn modifier(self) -> &'static str {
+        match self {
+            Self::Mac => "Cmd+",
+            Self::Other => "Ctrl+",
+        }
+    }
+
+    /// 展开/收起替换的快捷键：macOS 是 Cmd+Shift+F，其他平台是 Ctrl+H。
+    fn replace_key(self) -> &'static str {
+        match self {
+            Self::Mac => "Cmd+Shift+F",
+            Self::Other => "Ctrl+H",
+        }
+    }
+}
+
+/// 把双语文案里的 `{mod}` / `{replace}` 换成当前平台的快捷键拼写。
+pub(crate) fn shortcut(text: &str) -> String {
+    shortcut_for(ShortcutPlatform::current(), text)
+}
+
+pub(crate) fn shortcut_for(platform: ShortcutPlatform, text: &str) -> String {
+    text.replace("{mod}", platform.modifier())
+        .replace("{replace}", platform.replace_key())
+}
+
 #[allow(non_snake_case)]
 pub mod L {
     use super::Str;
@@ -157,8 +201,8 @@ pub mod L {
     pub const TR_OVER_BUDGET_TIP: Str =
         Str::new("跳到下一行超长字幕", "Jump to the next long line");
     pub const TR_EDITOR_HINTS: Str = Str::new(
-        "Enter 断行 · Backspace 合并 · Ctrl+F 查找 · Ctrl+S 保存",
-        "Enter split · Backspace merge · Ctrl+F find · Ctrl+S save",
+        "Enter 断行 · Backspace 合并 · {mod}F 查找 · {mod}S 保存",
+        "Enter split · Backspace merge · {mod}F find · {mod}S save",
     );
     pub const TR_EDITOR_ARIA: Str = Str::new("文稿编辑器", "Script editor");
     pub const TR_SRT_COUNT_CHANGED: Str = Str::new(
@@ -200,9 +244,9 @@ pub mod L {
     pub const TR_NO_TASK_TITLE: Str = Str::new("未选择任务", "No task selected");
     pub const SCRIPT_LABEL: Str = Str::new("文稿", "Script");
     pub const TR_SAVE: Str = Str::new("保存文稿", "Save script");
-    pub const TR_UNDO_TIP: Str = Str::new("撤销 (Ctrl+Z)", "Undo (Ctrl+Z)");
-    pub const TR_REDO_TIP: Str = Str::new("重做 (Ctrl+Shift+Z)", "Redo (Ctrl+Shift+Z)");
-    pub const TR_FIND_TIP: Str = Str::new("查找与替换 (Ctrl+F)", "Find & replace (Ctrl+F)");
+    pub const TR_UNDO_TIP: Str = Str::new("撤销 ({mod}Z)", "Undo ({mod}Z)");
+    pub const TR_REDO_TIP: Str = Str::new("重做 ({mod}Shift+Z)", "Redo ({mod}Shift+Z)");
+    pub const TR_FIND_TIP: Str = Str::new("查找与替换 ({mod}F)", "Find & replace ({mod}F)");
     pub const TR_SEARCH_PLACEHOLDER: Str = Str::new("查找正文…", "Find in script…");
     pub const TR_REPLACE_PLACEHOLDER: Str = Str::new("替换为…", "Replace with…");
     pub const TR_CASE_SENSITIVE: Str = Str::new("区分大小写", "Match case");
@@ -212,7 +256,7 @@ pub mod L {
     pub const TR_SEARCH_CLOSE: Str = Str::new("关闭 (Esc)", "Close (Esc)");
     pub const TR_SEARCH_NO_MATCH: Str = Str::new("无匹配", "No match");
     pub const TR_REPLACE_TOGGLE_TIP: Str =
-        Str::new("展开/收起替换 (Ctrl+H)", "Toggle replace (Ctrl+H)");
+        Str::new("展开/收起替换 ({replace})", "Toggle replace ({replace})");
     pub const TR_REPLACE_ONE: Str = Str::new("替换", "Replace");
     pub const TR_REPLACE_ALL: Str = Str::new("全部", "All");
     pub const TR_UNSAVED: Str = Str::new("未保存", "Unsaved");
@@ -737,13 +781,11 @@ pub mod L {
         "关掉窗口后，任务仍在后台继续",
         "Tasks keep running after the window closes",
     );
-    pub const S_HINT_ALONGSIDE: Str = Str::new(
-        "关掉后改写到下面的输出目录",
-        "Off writes to the output folder below",
-    );
+    pub const S_HINT_ALONGSIDE: Str =
+        Str::new("关闭后可指定输出目录", "Off lets you pick an output folder");
     pub const S_HINT_FORMATS: Str = Str::new(
-        "SRT 和 ASS 需要时间轴，纯 TXT 不用",
-        "SRT and ASS need timing; TXT does not",
+        "SRT / VTT / ASS / JSON 需要时间轴，纯 TXT 不用",
+        "SRT, VTT, ASS, and JSON need timing; TXT does not",
     );
     pub const S_HINT_SEGMENT: Str = Str::new(
         "中文按字数、英文按词数切行",
@@ -992,7 +1034,7 @@ pub mod L {
     pub const DIRTY_SCRIPT: Str = Str::new("文稿有未保存的改动", "Script has unsaved changes");
     pub const DIRTY_SCRIPT_OF: Str = Str::new("的文稿", "'s script");
     pub const DIRTY_GO_SAVE: Str = Str::new("去处理", "Review");
-    pub const SAVE_SHORTCUT: Str = Str::new("保存（Ctrl+S）", "Save (Ctrl+S)");
+    pub const SAVE_SHORTCUT: Str = Str::new("保存（{mod}S）", "Save ({mod}S)");
     pub const SAVED_ALL: Str = Str::new("已保存", "Saved");
     pub const QUIT_UNSAVED_TITLE: Str =
         Str::new("退出前还有未保存的改动", "Unsaved changes before quitting");
@@ -1114,6 +1156,7 @@ pub mod L {
 
     pub const SETUP_SKIP: Str = Str::new("暂时跳过", "Skip for now");
     pub const SETUP_BACK: Str = Str::new("返回", "Back");
+    pub const SETUP_BACK_SETTINGS: Str = Str::new("返回设置", "Back to Settings");
     pub const SETUP_NEXT: Str = Str::new("下一步", "Next");
     pub const SETUP_RECOMMENDED: Str = Str::new("推荐", "Recommended");
     pub const SETUP_READY: Str = Str::new("已就绪", "Ready");
@@ -1150,8 +1193,8 @@ pub mod L {
         "Which output formats do you need?",
     );
     pub const SETUP_FMT_HINT: Str = Str::new(
-        "可多选，至少保留一种；仅选 TXT 时无需下载时间轴模型。",
-        "Select one or more. Choosing TXT only skips downloading an alignment model.",
+        "可多选，至少保留一种；SRT / VTT / ASS / JSON 需要时间轴，仅选 TXT 时无需下载时间轴模型。",
+        "Select one or more. SRT, VTT, ASS, and JSON need timing; TXT only skips the alignment model.",
     );
     pub const SETUP_FMT_SRT: Str = Str::new("SRT · 通用字幕", "SRT · Standard subtitles");
     pub const SETUP_FMT_SRT_DESC: Str = Str::new(
@@ -1172,6 +1215,11 @@ pub mod L {
     pub const SETUP_FMT_TXT_DESC: Str = Str::new(
         "不含时间轴，适合整理文字记录与文稿",
         "Text only without timestamps, ideal for notes and drafts",
+    );
+    pub const SETUP_FMT_JSON: Str = Str::new("JSON · 带时间轴数据", "JSON · Timed data");
+    pub const SETUP_FMT_JSON_DESC: Str = Str::new(
+        "带时间戳的逐句数据，方便后续程序处理",
+        "Timestamped segments for downstream tooling",
     );
     pub const SETUP_ASR_TITLE: Str =
         Str::new("选择语音转写模型", "Choose a speech recognition model");
@@ -1662,20 +1710,6 @@ pub fn transcript_save_failed(reason: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("文稿保存失败：{reason}"),
         UiLang::En => format!("Could not save the script: {reason}"),
-    }
-}
-
-pub fn half_commit_settings_failed(reason: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("热词已保存，但设置未保存：{reason}"),
-        UiLang::En => format!("Hotwords saved, but settings were not: {reason}"),
-    }
-}
-
-pub fn half_commit_hotwords_failed(reason: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("设置已保存，但热词未保存：{reason}"),
-        UiLang::En => format!("Settings saved, but hotwords were not: {reason}"),
     }
 }
 
@@ -2750,5 +2784,44 @@ mod tests {
         assert!(L::SCRIPT_NO_MEDIA.zh.contains("「挂载文稿」"));
         assert!(L::SCRIPT_NO_MEDIA.en.contains("Attach script"));
         assert!(!L::SCRIPT_NO_MEDIA.zh.contains("加文稿"));
+    }
+
+    #[test]
+    fn shortcut_hints_swap_modifier_per_platform_in_both_languages() {
+        use super::{ShortcutPlatform, shortcut_for};
+        for lang in [UiLang::Zh, UiLang::En] {
+            for (entry, mac, other) in [
+                (L::SAVE_SHORTCUT, "Cmd+S", "Ctrl+S"),
+                (L::TR_UNDO_TIP, "Cmd+Z", "Ctrl+Z"),
+                (L::TR_REDO_TIP, "Cmd+Shift+Z", "Ctrl+Shift+Z"),
+                (L::TR_FIND_TIP, "Cmd+F", "Ctrl+F"),
+                (L::TR_EDITOR_HINTS, "Cmd+F", "Ctrl+F"),
+                (L::TR_REPLACE_TOGGLE_TIP, "Cmd+Shift+F", "Ctrl+H"),
+            ] {
+                let text = entry.get(lang);
+                let mac_text = shortcut_for(ShortcutPlatform::Mac, text);
+                let other_text = shortcut_for(ShortcutPlatform::Other, text);
+                assert!(
+                    mac_text.contains(mac),
+                    "{lang:?} {text:?} 在 macOS 应包含 {mac}，实际 {mac_text:?}"
+                );
+                assert!(
+                    !mac_text.contains("Ctrl+"),
+                    "{lang:?} {text:?} 在 macOS 不应出现 Ctrl+：{mac_text:?}"
+                );
+                assert!(
+                    other_text.contains(other),
+                    "{lang:?} {text:?} 在非 macOS 应包含 {other}，实际 {other_text:?}"
+                );
+                assert!(
+                    !other_text.contains("Cmd+"),
+                    "{lang:?} {text:?} 在非 macOS 不应出现 Cmd+：{other_text:?}"
+                );
+            }
+            let editor = shortcut_for(ShortcutPlatform::Mac, L::TR_EDITOR_HINTS.get(lang));
+            assert!(editor.contains("Cmd+S"), "编辑器提示也要整句替换：{editor}");
+        }
+        assert_eq!(ShortcutPlatform::Mac.modifier(), "Cmd+");
+        assert_eq!(ShortcutPlatform::Other.modifier(), "Ctrl+");
     }
 }

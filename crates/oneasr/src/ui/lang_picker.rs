@@ -137,6 +137,42 @@ fn language_popover_with_mode(
         })
         .collect();
 
+    let item_focus: Vec<FocusHandle> = items
+        .iter()
+        .map(|(lang_id, ..)| {
+            crate::ui::keyed_tab_focus(
+                window,
+                cx,
+                ElementId::Name(format!("lang-opt-focus-{key}-{lang_id}").into()),
+            )
+        })
+        .collect();
+    let has_toggle = rest_count > 0 && mode == LangPickerMode::Folded;
+    let toggle_focus = has_toggle.then(|| {
+        crate::ui::keyed_tab_focus(
+            window,
+            cx,
+            ElementId::Name(format!("lang-toggle-focus-{key}").into()),
+        )
+    });
+    let footer_focus = footer.as_ref().map(|_| {
+        crate::ui::keyed_tab_focus(
+            window,
+            cx,
+            ElementId::Name(format!("lang-footer-focus-{key}").into()),
+        )
+    });
+    let toggle_ix = item_focus.len();
+    let footer_ix = item_focus.len() + usize::from(toggle_focus.is_some());
+    let mut nav_handles: Vec<FocusHandle> = item_focus.clone();
+    if let Some(focus) = toggle_focus.as_ref() {
+        nav_handles.push(focus.clone());
+    }
+    if let Some(focus) = footer_focus.as_ref() {
+        nav_handles.push(focus.clone());
+    }
+    let nav_handles = Rc::new(nav_handles);
+
     let key_open = key.clone();
     let on_open = cx.listener(move |this, next_open: &bool, _, cx| {
         if locked && *next_open {
@@ -177,20 +213,22 @@ fn language_popover_with_mode(
         window,
         cx,
     );
-    let effective_open = open || sample.should_render();
     let progress = sample.progress;
 
     let key_popover = key.clone();
     Popover::new(ElementId::Name(
         format!("lang-popover-{key_popover}").into(),
     ))
-    .open(effective_open)
+    // 逻辑关闭立刻把 open=false 交给 Popover 释放焦点与命中测试；
+    // 退场淡出期间若继续传 true，Popover 会 sync_open(true) 把浮层重新
+    // 注册成开启态，抢回焦点并继续用 .occlude() 吞掉外面的点击。
+    .open(open)
     .on_open_change(move |next_open, window, cx| on_open(next_open, window, cx))
     .trigger(trigger)
     .content(move |_, _, cx| {
         let ink = ink(cx);
         let mut list = div().flex().flex_col().gap(px(2.0));
-        for (lang_id, label, checked, handler) in &items {
+        for (ix, (lang_id, label, checked, handler)) in items.iter().enumerate() {
             list = list.child(lang_option_row(
                 &key,
                 lang_id,
@@ -198,6 +236,9 @@ fn language_popover_with_mode(
                 *checked,
                 handler.clone(),
                 open,
+                &item_focus[ix],
+                nav_handles.clone(),
+                ix,
                 &ink,
             ));
         }
@@ -266,6 +307,15 @@ fn language_popover_with_mode(
                             } else {
                                 ink.muted
                             })
+                            .when_some(toggle_focus.as_ref(), |el, focus| {
+                                el.track_focus(focus)
+                                    .role(Role::Button)
+                                    .aria_label(label.to_owned())
+                                    .aria_expanded(expanded)
+                                    .tab_index(0)
+                                    .focus_visible(|style| style.bg(ink.hover))
+                                    .on_key_down(lang_row_key_down(nav_handles.clone(), toggle_ix))
+                            })
                             .when(open, |el| {
                                 el.hover(|style| style.bg(ink.hover))
                                     .on_click(move |ev, window, cx| toggle(ev, window, cx))
@@ -312,6 +362,14 @@ fn language_popover_with_mode(
                             .items_center()
                             .text_size(px(fs::META))
                             .text_color(ink.muted)
+                            .when_some(footer_focus.as_ref(), |el, focus| {
+                                el.track_focus(focus)
+                                    .role(Role::Button)
+                                    .aria_label(footer.label)
+                                    .tab_index(0)
+                                    .focus_visible(|style| style.bg(ink.hover))
+                                    .on_key_down(lang_row_key_down(nav_handles.clone(), footer_ix))
+                            })
                             .when(open, |el| {
                                 el.hover(|style| style.bg(ink.hover).text_color(ink.fg))
                                     .on_click(move |ev, window, cx| handler(ev, window, cx))
@@ -325,6 +383,28 @@ fn language_popover_with_mode(
     })
 }
 
+fn lang_row_key_down(
+    handles: Rc<Vec<FocusHandle>>,
+    ix: usize,
+) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
+    move |ev, window, cx| {
+        let n = handles.len();
+        if n == 0 {
+            return;
+        }
+        let next = match ev.keystroke.key.as_str() {
+            "down" | "arrowdown" => (ix + 1) % n,
+            "up" | "arrowup" => (ix + n - 1) % n,
+            "home" => 0,
+            "end" => n - 1,
+            _ => return,
+        };
+        handles[next].focus(window, cx);
+        cx.stop_propagation();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn lang_option_row(
     key: &str,
     lang_id: &'static str,
@@ -332,11 +412,21 @@ fn lang_option_row(
     checked: bool,
     on_click: LangClickHandler,
     interactive: bool,
+    focus: &FocusHandle,
+    nav: Rc<Vec<FocusHandle>>,
+    ix: usize,
     ink: &Ink,
 ) -> impl IntoElement {
     div()
         .id(ElementId::Name(format!("lang-opt-{key}-{lang_id}").into()))
         .test_support()
+        .track_focus(focus)
+        .role(Role::RadioButton)
+        .aria_label(label.to_owned())
+        .aria_selected(checked)
+        .tab_index(0)
+        .focus_visible(|style| style.bg(ink.hover))
+        .on_key_down(lang_row_key_down(nav, ix))
         .h(px(30.0))
         .px(px(space::S2))
         .rounded(px(radius::CONTROL))

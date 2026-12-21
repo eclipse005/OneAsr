@@ -296,6 +296,14 @@ fn fps_overlay(_window: &mut Window, _cx: &mut Context<OneAsrApp>) -> AnyElement
 
 impl Render for OneAsrApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 窗口菜单一开，状态栏的引擎浮层与语言下拉就得让位：
+        // 同屏只留一个弹出层，不能两层浮层嘴对嘴。
+        if crate::ui::menu::is_open(window, cx)
+            && (self.engine_menu.is_some() || self.lang_picker.is_some())
+        {
+            self.engine_menu = None;
+            self.lang_picker = None;
+        }
         if self.screen == Screen::Transcript {
             self.ensure_transcript_editor(window, cx);
         } else {
@@ -384,7 +392,12 @@ impl Render for OneAsrApp {
             .on_action(cx.listener(|this, _: &crate::RedoLast, _, cx| this.redo_last(cx)))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let k = &ev.keystroke;
-                if k.modifiers.control
+                let save_mod = if cfg!(target_os = "macos") {
+                    k.modifiers.platform
+                } else {
+                    k.modifiers.control
+                };
+                if save_mod
                     && !k.modifiers.shift
                     && !k.modifiers.alt
                     && k.key.eq_ignore_ascii_case("s")

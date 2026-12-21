@@ -68,44 +68,67 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     crate::ui::page_scroll("models-scroll", &app.models_scroll, width, body)
 }
 
+/// 模型页顶部摘要条的时间轴段该报什么：
+/// 先看这次要不要带时间轴的产物（纯 TXT 一律「不参与」），再看时间轴来源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StackTimingSource {
+    Skipped,
+    Native,
+    Aligner,
+}
+
+pub(crate) fn stack_timing_source(
+    wants_timed: bool,
+    native_timing: bool,
+    needs_aligner: bool,
+) -> StackTimingSource {
+    if !wants_timed {
+        StackTimingSource::Skipped
+    } else if native_timing {
+        StackTimingSource::Native
+    } else if needs_aligner {
+        StackTimingSource::Aligner
+    } else {
+        StackTimingSource::Skipped
+    }
+}
+
+/// 模型目录状态 →（状态字，是否就绪）。
+/// 「不完整」与「缺失」必须分开说，不能一律当成「模型缺失」。
+pub(crate) fn stack_status_in(status: ModelDirStatus, lang: UiLang) -> (&'static str, bool) {
+    match status {
+        ModelDirStatus::Ready => (L::ENGINE_READY.get(lang), true),
+        ModelDirStatus::Incomplete => (L::ENGINE_MODEL_PARTIAL.get(lang), false),
+        ModelDirStatus::Absent => (L::ENGINE_NO_MODEL.get(lang), false),
+    }
+}
+
 fn active_stack_bar(app: &OneAsrApp, ink: &Ink, compact: bool) -> impl IntoElement {
     let s = app.settings();
     let lang = oneasr_core::i18n::ui_lang();
     let asr = s.selected_asr_id();
     let align = s.timeline_aligner();
-    let asr_ready = app.model_ready(asr);
-    let align_ready = app.model_ready(align);
+    let wants_timed = crate::app::settings_want_timed_output(s);
     let native_timing = s.uses_native_timestamps();
     let needs_aligner = s.needs_external_aligner(None);
+    let asr_status = oneasr_core::asr::model_dir_status(asr, &app.model_home_dir(asr));
+    let align_status = oneasr_core::asr::model_dir_status(align, &app.model_home_dir(align));
+    let (asr_state_text, asr_ready) = stack_status_in(asr_status, lang);
+    let (align_state_text, align_ready) = stack_status_in(align_status, lang);
+    let timing_source = stack_timing_source(wants_timed, native_timing, needs_aligner);
 
-    let (timing_dot, timing_value, timing_status) = if native_timing {
-        (
+    let (timing_dot, timing_value, timing_status) = match timing_source {
+        StackTimingSource::Skipped => (ink.faint, t(L::ENGINE_SKIPPED).to_owned(), None),
+        StackTimingSource::Native => (
             if asr_ready { ink.success } else { ink.warn },
             format!("{} · {}", asr.label(lang), t(L::MODELS_BADGE_NATIVE_TIMING)),
-            Some(
-                if asr_ready {
-                    t(L::ENGINE_READY)
-                } else {
-                    t(L::ENGINE_NO_MODEL)
-                }
-                .to_owned(),
-            ),
-        )
-    } else if needs_aligner {
-        (
+            Some(asr_state_text.to_owned()),
+        ),
+        StackTimingSource::Aligner => (
             if align_ready { ink.success } else { ink.warn },
             align.label(lang).to_owned(),
-            Some(
-                if align_ready {
-                    t(L::ENGINE_READY)
-                } else {
-                    t(L::ENGINE_NO_MODEL)
-                }
-                .to_owned(),
-            ),
-        )
-    } else {
-        (ink.faint, t(L::ENGINE_SKIPPED).to_owned(), None)
+            Some(align_state_text.to_owned()),
+        ),
     };
 
     div()
@@ -136,14 +159,7 @@ fn active_stack_bar(app: &OneAsrApp, ink: &Ink, compact: bool) -> impl IntoEleme
             if asr_ready { ink.success } else { ink.warn },
             t(L::MODELS_SUMMARY_ASR),
             asr.label(lang).to_owned(),
-            Some(
-                if asr_ready {
-                    t(L::ENGINE_READY)
-                } else {
-                    t(L::ENGINE_NO_MODEL)
-                }
-                .to_owned(),
-            ),
+            Some(asr_state_text.to_owned()),
             ink,
         ))
         .child(stack_divider(ink))
@@ -455,12 +471,24 @@ fn model_select_card(
         ElementId::Name(format!("models-title-focus-{}", card_id.as_str()).into()),
     );
     let dir = app.model_home_dir(effective);
-    let percent = app.download_percent(effective.as_str());
+    // 正在下载的规格：优先当前预览规格；若下的是兄弟规格，也要把它的进度
+    // 与取消入口留在卡上，不能切一下预览就把正在下的那一份藏起来。
+    let sibling = card_id
+        .has_variant()
+        .then(|| card_id.with_variant(!effective.is_variant()));
+    let download_id = if app.is_downloading(effective.as_str()) {
+        effective
+    } else if let Some(sibling) = sibling.filter(|id| app.is_downloading(id.as_str())) {
+        sibling
+    } else {
+        effective
+    };
+    let percent = app.download_percent(download_id.as_str());
     let status = oneasr_core::asr::model_dir_status(effective, &dir);
     let (state_text, state_fg) = status_display(percent, status, ink);
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(effective));
     let missing = status == ModelDirStatus::Absent && percent.is_none();
-    let card_menu = model_card_menu_spec(app, effective, selected, true, cx);
+    let card_menu = model_card_menu_spec(app, effective, selected, true, percent.is_some(), cx);
     let context_menu = card_menu.clone();
     div()
         .id(ElementId::Name(
@@ -494,6 +522,8 @@ fn model_select_card(
         })
         .child(
             div()
+                .flex_1()
+                .min_h_0()
                 .flex()
                 .flex_col()
                 .gap(px(space::S2))
@@ -548,7 +578,7 @@ fn model_select_card(
                 .when_some(percent, |this, pct| {
                     this.child(
                         Progress::new(ElementId::Name(
-                            format!("models-prog-{}", effective.as_str()).into(),
+                            format!("models-prog-{}", download_id.as_str()).into(),
                         ))
                         .value(crate::ui::progress_percent(pct))
                         .w_full(),
@@ -556,39 +586,34 @@ fn model_select_card(
                 }),
         )
         .child(
-            // 同一排由网格拉成等高：中间这块吃掉多余高度，页脚钉在底边，
-            // 选项区保持内容高度，不被 justify_between 拉开。
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .justify_end()
-                .child(
-                    div()
-                        .id(ElementId::Name(
-                            format!("models-footer-{}", card_id.as_str()).into(),
-                        ))
-                        .test_support()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(space::S2))
-                        .child(
-                            div()
-                                .text_size(px(fs::META))
-                                .text_color(ink.muted)
-                                .font_features(crate::design::tabular())
-                                .child(size_text),
-                        )
-                        .child(card_icon_actions(
-                            effective,
-                            status,
-                            percent.is_some(),
-                            &card_menu,
-                            cx,
-                        )),
-                ),
+            // 卡身 flex_1 吃掉多余高度，页脚自然钉在底边；同一排由网格等高，
+            // 选项区保持内容高度不被拉开。
+            div().child(
+                div()
+                    .id(ElementId::Name(
+                        format!("models-footer-{}", card_id.as_str()).into(),
+                    ))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(space::S2))
+                    .child(
+                        div()
+                            .text_size(px(fs::META))
+                            .text_color(ink.muted)
+                            .font_features(crate::design::tabular())
+                            .child(size_text),
+                    )
+                    .child(card_icon_actions(
+                        effective,
+                        download_id,
+                        status,
+                        percent.is_some(),
+                        &card_menu,
+                        cx,
+                    )),
+            ),
         )
         .context_menu(move |menu, window, cx| {
             model_card_menu_items(&context_menu, menu, window, cx)
@@ -849,7 +874,7 @@ fn install_strip(
     let status = oneasr_core::asr::model_dir_status(id, &dir);
     let (state_text, state_fg) = status_display(percent, status, ink);
     let size_text = crate::i18n::format_size(oneasr_core::model::model_total_bytes(id));
-    let card_menu = model_card_menu_spec(app, id, false, false, cx);
+    let card_menu = model_card_menu_spec(app, id, false, false, percent.is_some(), cx);
     let context_menu = card_menu.clone();
 
     div()
@@ -902,6 +927,7 @@ fn install_strip(
                                 .child(size_text),
                         )
                         .child(card_icon_actions(
+                            id,
                             id,
                             status,
                             percent.is_some(),
@@ -1022,6 +1048,7 @@ struct ModelCardMenuSpec {
     can_default: bool,
     active: bool,
     can_reset: bool,
+    downloading: bool,
     set_default: crate::ui::MenuHandler,
     open: crate::ui::MenuHandler,
     pick: crate::ui::MenuHandler,
@@ -1033,6 +1060,7 @@ fn model_card_menu_spec(
     id: ModelId,
     active: bool,
     can_default: bool,
+    downloading: bool,
     cx: &mut Context<OneAsrApp>,
 ) -> Rc<ModelCardMenuSpec> {
     let set_default = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1051,6 +1079,7 @@ fn model_card_menu_spec(
         can_default,
         active,
         can_reset: app.settings().model_dir_is_custom(id),
+        downloading,
         set_default,
         open,
         pick,
@@ -1084,8 +1113,11 @@ fn model_card_menu_items(
                 .on_click(move |e, w, cx| (*open)(e, w, cx)),
         )
         .item(
+            // 下载中不许换目录或恢复默认目录：处理函数会静默拒绝，
+            // 菜单里必须直接置灰，不能让人点了没反应。
             OneAsrMenuItem::new(t(L::MODELS_ACT_PICK_DIR))
                 .icon(IconName::FolderInput)
+                .disabled(spec.downloading)
                 .on_click(move |e, w, cx| (*pick)(e, w, cx)),
         );
     if spec.can_reset {
@@ -1094,6 +1126,7 @@ fn model_card_menu_items(
             OneAsrMenuItem::new(t(L::MODELS_ACT_RESET_DIR))
                 .icon(IconName::RotateCcw)
                 .danger()
+                .disabled(spec.downloading)
                 .on_click(move |e, w, cx| (*reset)(e, w, cx)),
         );
     }
@@ -1102,6 +1135,7 @@ fn model_card_menu_items(
 
 fn card_icon_actions(
     id: ModelId,
+    cancel_id: ModelId,
     status: ModelDirStatus,
     downloading: bool,
     spec: &Rc<ModelCardMenuSpec>,
@@ -1120,14 +1154,14 @@ fn card_icon_actions(
     if downloading {
         actions = actions.child(
             btn::danger_icon(
-                format!("models-cancel-{}", id.as_str()),
+                format!("models-cancel-{}", cancel_id.as_str()),
                 IconName::X,
                 t(L::MODELS_ACT_CANCEL),
             )
             .small()
-            .on_click(
-                cx.listener(move |this, _: &ClickEvent, _, cx| this.cancel_download_id(id, cx)),
-            ),
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.cancel_download_id(cancel_id, cx)
+            })),
         );
     } else if status != ModelDirStatus::Ready {
         let size = crate::i18n::format_size(oneasr_core::model::model_total_bytes(id));
@@ -1335,6 +1369,52 @@ mod tests {
     use oneasr_core::ModelId;
     use oneasr_core::i18n::UiLang;
     use oneasr_core::model::ModelKind;
+
+    #[test]
+    fn stack_timing_reports_skipped_before_native_when_only_txt_is_on() {
+        use super::{StackTimingSource, stack_timing_source};
+        assert_eq!(
+            stack_timing_source(false, true, false),
+            StackTimingSource::Skipped,
+            "纯 TXT 即使模型自带时间轴也不参与"
+        );
+        assert_eq!(
+            stack_timing_source(true, true, false),
+            StackTimingSource::Native,
+            "JSON-only 等带时间轴的产物应走内置时间轴"
+        );
+        assert_eq!(
+            stack_timing_source(true, false, true),
+            StackTimingSource::Aligner
+        );
+        assert_eq!(
+            stack_timing_source(true, false, false),
+            StackTimingSource::Skipped,
+            "无时间轴来源时跳过"
+        );
+    }
+
+    #[test]
+    fn stack_status_distinguishes_incomplete_from_absent() {
+        use super::stack_status_in;
+        use crate::i18n::L;
+        use oneasr_core::asr::ModelDirStatus;
+        for lang in [UiLang::Zh, UiLang::En] {
+            assert_eq!(
+                stack_status_in(ModelDirStatus::Ready, lang),
+                (L::ENGINE_READY.get(lang), true)
+            );
+            assert_eq!(
+                stack_status_in(ModelDirStatus::Incomplete, lang),
+                (L::ENGINE_MODEL_PARTIAL.get(lang), false),
+                "不完整必须报「不完整」而不是「缺失」"
+            );
+            assert_eq!(
+                stack_status_in(ModelDirStatus::Absent, lang),
+                (L::ENGINE_NO_MODEL.get(lang), false)
+            );
+        }
+    }
 
     #[test]
     fn every_option_carries_a_hint() {

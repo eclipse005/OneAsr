@@ -65,12 +65,14 @@ pub(crate) fn bind_app_keys(cx: &mut App) {
             KeyBinding::new(replace, TranscriptReplace, Some(context)),
         ]);
     }
-    let select_all = if cfg!(target_os = "macos") {
-        "cmd-a"
+    let mac = cfg!(target_os = "macos");
+    let select_all = if mac { "cmd-a" } else { "ctrl-a" };
+    let (open_media, start_all, save, undo, redo) = if mac {
+        ("cmd-o", "cmd-shift-a", "cmd-s", "cmd-z", "cmd-shift-z")
     } else {
-        "ctrl-a"
+        ("ctrl-o", "ctrl-shift-a", "ctrl-s", "ctrl-z", "ctrl-shift-z")
     };
-    cx.bind_keys([
+    let mut bindings = vec![
         KeyBinding::new("up", SelectPrevRow, Some("Queue")),
         KeyBinding::new("down", SelectNextRow, Some("Queue")),
         KeyBinding::new("shift-up", ExtendPrevRow, Some("Queue")),
@@ -78,20 +80,14 @@ pub(crate) fn bind_app_keys(cx: &mut App) {
         KeyBinding::new(select_all, SelectAllRows, Some("Queue")),
         KeyBinding::new("enter", StartSelectedRow, Some("Queue")),
         KeyBinding::new("delete", DeleteSelectedRow, Some("Queue")),
-        KeyBinding::new("ctrl-o", AddMedia, Some("Queue")),
-        KeyBinding::new("ctrl-shift-a", StartAllRows, Some("Queue")),
-        KeyBinding::new("ctrl-s", SaveDirty, None),
-        KeyBinding::new("ctrl-z", UndoLast, None),
-        KeyBinding::new("ctrl-shift-z", RedoLast, None),
+        KeyBinding::new(open_media, AddMedia, Some("Queue")),
+        KeyBinding::new(start_all, StartAllRows, Some("Queue")),
+        KeyBinding::new(save, SaveDirty, None),
+        KeyBinding::new(undo, UndoLast, None),
+        KeyBinding::new(redo, RedoLast, None),
         // 同一按键后注册的绑定优先，输入框里的撤销不能被全局队列撤销抢走。
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-z", gpui_kit::component::input::Undo, Some("Input")),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new(
-            "ctrl-shift-z",
-            gpui_kit::component::input::Redo,
-            Some("Input"),
-        ),
+        KeyBinding::new(undo, gpui_kit::component::input::Undo, Some("Input")),
+        KeyBinding::new(redo, gpui_kit::component::input::Redo, Some("Input")),
         // 文稿页左侧配对列表与队列同一套键盘契约（上下文随页走）。
         KeyBinding::new("up", SelectPrevRow, Some("Transcript")),
         KeyBinding::new("down", SelectNextRow, Some("Transcript")),
@@ -100,8 +96,8 @@ pub(crate) fn bind_app_keys(cx: &mut App) {
         KeyBinding::new(select_all, SelectAllRows, Some("Transcript")),
         KeyBinding::new("enter", StartSelectedRow, Some("Transcript")),
         KeyBinding::new("delete", DeleteSelectedRow, Some("Transcript")),
-        KeyBinding::new("ctrl-o", AddMedia, Some("Transcript")),
-        KeyBinding::new("ctrl-shift-a", StartAllRows, Some("Transcript")),
+        KeyBinding::new(open_media, AddMedia, Some("Transcript")),
+        KeyBinding::new(start_all, StartAllRows, Some("Transcript")),
         KeyBinding::new("up", SelectPrevRow, Some("SubtitleEdit")),
         KeyBinding::new("down", SelectNextRow, Some("SubtitleEdit")),
         KeyBinding::new(select_all, SelectAllRows, Some("History")),
@@ -110,7 +106,17 @@ pub(crate) fn bind_app_keys(cx: &mut App) {
         KeyBinding::new("shift-up", ExtendPrevRow, Some("History")),
         KeyBinding::new("shift-down", ExtendNextRow, Some("History")),
         KeyBinding::new("delete", DeleteSelectedRow, Some("History")),
-    ]);
+    ];
+    if mac {
+        // macOS 笔记本键盘上只有退格键，没有独立的 Delete：
+        // 列表删除用退格也得能触发。
+        bindings.extend([
+            KeyBinding::new("backspace", DeleteSelectedRow, Some("Queue")),
+            KeyBinding::new("backspace", DeleteSelectedRow, Some("Transcript")),
+            KeyBinding::new("backspace", DeleteSelectedRow, Some("History")),
+        ]);
+    }
+    cx.bind_keys(bindings);
 }
 
 fn main() {

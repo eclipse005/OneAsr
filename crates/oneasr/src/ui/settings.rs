@@ -46,9 +46,9 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .icon(IconName::Save)
         .label(t(L::S_SAVE))
         .tooltip(if dirty {
-            t(L::SAVE_SHORTCUT)
+            crate::i18n::shortcut(t(L::SAVE_SHORTCUT))
         } else {
-            t(L::S_NO_CHANGES)
+            t(L::S_NO_CHANGES).to_owned()
         })
         .disabled(!dirty)
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.settings_save(cx)));
@@ -105,7 +105,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                 false,
                 t(L::S_THEME),
                 None,
-                theme_chips(app, s, width, cx),
+                theme_chips(app, s, width, window, cx),
             ))
             .child(switch_row(
                 "sound",
@@ -823,7 +823,8 @@ fn path_row(
     cx: &mut Context<OneAsrApp>,
 ) -> Div {
     let ink = ink(cx);
-    let browse = btn::secondary(ElementId::Name(format!("pick-{label}").into()))
+    // 元素 id 用目标的稳定 slug，不跟界面语言变。
+    let browse = btn::secondary(ElementId::Name(format!("pick-{}", target.slug()).into()))
         .small()
         .icon(IconName::FolderOpen)
         .label(t(L::S_BROWSE))
@@ -1039,6 +1040,7 @@ fn theme_chips(
     _app: &OneAsrApp,
     s: &Settings,
     width: layout::Width,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let ink = ink(cx);
@@ -1050,9 +1052,17 @@ fn theme_chips(
     // 两种排布都要 min_w_0 + max_w_full，否则 Taffy 下默认 min-width: auto
     // 会按五枚色卡的自然总宽撑开，英文标签在双栏里会向左顶出卡片。
     let mut row = if grid {
-        div().grid().grid_cols(3).w_full().gap(px(6.0))
+        div()
+            .id("settings-theme-grid")
+            .test_support()
+            .grid()
+            .grid_cols(3)
+            .w_full()
+            .gap(px(6.0))
     } else {
         div()
+            .id("settings-theme-row")
+            .test_support()
             .flex()
             .flex_wrap()
             .min_w_0()
@@ -1061,15 +1071,23 @@ fn theme_chips(
             .justify_end()
             .gap(px(6.0))
     };
+    row = row.role(Role::RadioGroup).aria_label(t(L::S_THEME));
     for item in theme::ALL {
         let id = item.id;
         let selected = id == s.selected_theme;
         let preview = theme::preview(id);
         let label = theme_label(id, lang);
+        let focus = crate::ui::keyed_tab_focus(
+            window,
+            cx,
+            ElementId::Name(format!("theme-pick-focus-{id}").into()),
+        );
         row = row.child(
             div()
                 .id(ElementId::Name(format!("theme-pick-{id}").into()))
                 .test_support()
+                .track_focus(&focus)
+                .tab_index(0)
                 .h(px(size::CONTROL_FIELD))
                 .min_w_0()
                 .px(px(space::S2))
@@ -1090,6 +1108,8 @@ fn theme_chips(
                 .role(Role::RadioButton)
                 .aria_label(label)
                 .aria_selected(selected)
+                // 焦点只换描边颜色，不改边框宽度（避免卡片位置跳动）。
+                .focus_visible(|style| style.border_color(ink.accent))
                 // 万一某种语言的译名仍宽过格子，省略号旁边要有全名的恢复路径。
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
@@ -1125,12 +1145,18 @@ fn theme_chips(
     row.into_any_element()
 }
 
+/// 色点描边：取前景色加透明度，比 `ink.border` 对比强——
+/// 浅色主题的白底药丸与深色主题的深底药丸上都看得见圆点。
+fn swatch_stroke(fg: Hsla) -> Hsla {
+    fg.alpha(0.24)
+}
+
 fn swatch(color: Hsla, ink: &Ink) -> Div {
     div()
         .size(px(9.0))
         .rounded(px(radius::PILL))
         .border_1()
-        .border_color(ink.border)
+        .border_color(swatch_stroke(ink.fg))
         .bg(color)
 }
 
@@ -1164,7 +1190,7 @@ fn _settings_ty(_: &Settings) {}
 mod tests {
     use super::{
         UI_LANG_ICONS, backend_choices, han_choices, section_top_rule, segment_choices,
-        ui_lang_choices,
+        swatch_stroke, ui_lang_choices,
     };
 
     #[test]
@@ -1231,6 +1257,19 @@ mod tests {
                     "{lang} 没有旗子"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn theme_swatch_stroke_uses_a_visible_foreground_alpha() {
+        for l in [0.15_f32, 0.95] {
+            let fg = gpui_kit::hsla(0.0, 0.0, l, 1.0);
+            let stroke = swatch_stroke(fg);
+            assert!(
+                (stroke.a - 0.24).abs() < 1e-6,
+                "色点描边必须用高对比的前景色透明度，不能被 ink.border 般的淡色淹死：{stroke:?}"
+            );
+            assert_ne!(stroke, fg, "描边仍应是半透明而不是实心盖住色点");
         }
     }
 }

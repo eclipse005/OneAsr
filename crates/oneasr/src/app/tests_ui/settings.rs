@@ -183,7 +183,10 @@ fn settings_vad_refine_switch_writes_the_setting(cx: &mut TestAppContext) {
     .expect("click again");
     cx.update(|cx| {
         assert!(!app.read(cx).settings().vad_refine, "再点一次必须关掉");
-        assert!(app.read(cx).settings_dirty(), "改了设置要标记未保存");
+        assert!(
+            !app.read(cx).settings_dirty(),
+            "改回与已保存值一致后，未保存标记必须自动清掉"
+        );
     });
 }
 
@@ -542,4 +545,137 @@ fn go_dirty_target_navigates_away_from_current_dirty_screen(cx: &mut TestAppCont
         });
     })
     .expect("check dirty target navigation");
+}
+
+#[gpui_kit::test]
+fn settings_dirty_clears_when_toggled_back_and_save_leaves_hotwords_alone(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Settings;
+            let sound = app.settings().sound;
+            app.update_settings(cx, |s| s.sound = !sound);
+            assert!(app.settings_dirty());
+            app.update_settings(cx, |s| s.sound = sound);
+            assert!(!app.settings_dirty(), "改回原值必须清掉 dirty");
+        });
+    });
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.hotwords.add_group("未保存热词组");
+            app.update_settings(cx, |s| s.sound = !s.sound);
+        });
+    });
+    assert!(cx.update(|cx| app.read(cx).hotwords.is_dirty()));
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.settings_save(cx));
+    });
+    cx.update(|cx| {
+        let app = app.read(cx);
+        assert!(!app.settings_dirty(), "设置自己应已保存");
+        assert!(
+            app.hotwords.is_dirty(),
+            "设置页的保存不许越界把热词页的未保存改动一起落盘"
+        );
+        let notice = app.notice.clone().expect("保存应给通知");
+        assert_eq!(
+            notice.kind,
+            crate::app::NoticeKind::Ok,
+            "只存设置不该报半提交错误"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn settings_browse_button_id_is_stable_across_ui_languages(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Settings;
+            app.update_settings(cx, |s| {
+                s.save_next_to_source = false;
+                s.ui_language = "zh".to_owned();
+            });
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("pick-output").is_some(),
+            "输出目录选钮必须有稳定 ID"
+        );
+        assert!(window.try_find("pick-输出目录").is_none());
+    })
+    .expect("zh browse id");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| s.ui_language = "en".to_owned());
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("pick-output").is_some(),
+            "切成英文后选择按钮 ID 不能变"
+        );
+        assert!(window.try_find("pick-Output folder").is_none());
+    })
+    .expect("en browse id");
+}
+
+#[gpui_kit::test]
+fn theme_swatches_are_a_focusable_radio_group(cx: &mut TestAppContext) {
+    use gpui_kit::Role;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Settings;
+            cx.notify();
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("settings-theme-grid").role(),
+            Some(Role::RadioGroup),
+            "主题色卡要有单选组角色"
+        );
+        assert_eq!(
+            window.find("theme-pick-celadon").role(),
+            Some(Role::RadioButton)
+        );
+        window.click("theme-pick-celadon", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("theme-pick-celadon").focused(),
+            Some(true),
+            "色卡要能拿键盘焦点"
+        );
+        window.focus_next(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("theme-pick-paper").focused(),
+            Some(true),
+            "Tab 应走到下一枚色卡"
+        );
+        window.press("enter", cx);
+    })
+    .expect("focus swatches");
+    cx.update(|cx| {
+        assert_eq!(
+            app.read(cx).settings().selected_theme,
+            "paper",
+            "Enter 应选中当前聚焦的主题"
+        );
+    });
 }

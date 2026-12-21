@@ -876,10 +876,13 @@ pub fn status_bar(
     let message_slot = if (shown.is_none() && unsaved_slot.is_some()) || running_only {
         div().into_any_element()
     } else {
+        // 右侧槽不能把左侧引擎芯片饿死：宽度跟着窗口收，最小宽度下
+        // （WINDOW_MIN_W = 880）仍给芯片留出可读的一段。
+        let viewport_w = f32::from(window.viewport_size().width);
         let max_w = if running.is_some() && compact {
-            240.0
+            (viewport_w * 0.24).clamp(160.0, 240.0)
         } else {
-            360.0
+            (viewport_w * 0.32).clamp(160.0, 360.0)
         };
         div()
             .max_w(px(max_w))
@@ -924,7 +927,7 @@ fn unsaved_pill(
     div()
         .id("status-unsaved")
         .test_support()
-        .flex_shrink_0()
+        .min_w_0()
         .max_w(px(340.0))
         .flex()
         .items_center()
@@ -1001,7 +1004,7 @@ fn status_message_row(
                     .xsmall()
                     .label(L::UNDO.get(lang))
                     .accessibility_label(L::UNDO.get(lang))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.undo_last(cx))),
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.undo_queue_last(cx))),
             );
         }
         return row;
@@ -1104,15 +1107,17 @@ pub(crate) fn build_engine_asr_rows(
         .iter()
         .map(|&base| {
             let timing = timing_of(base);
+            let effective = effective_of(base);
             let timing_warn = match timing {
-                AsrTiming::Builtin => false,
+                // 内置时间轴用的是转写模型自己：它没就绪，时间轴同样没着落。
+                AsrTiming::Builtin => state_of(effective) != EngineRowState::Ready,
                 AsrTiming::Aligner(aligner) => state_of(aligner) != EngineRowState::Ready,
             };
             EngineAsrRow {
                 base,
-                effective: effective_of(base),
+                effective,
                 checked: base == current.asr_base(),
-                state: state_of(effective_of(base)),
+                state: state_of(effective),
                 timing,
                 timing_warn,
             }
@@ -1157,7 +1162,14 @@ fn engine_row_state(app: &OneAsrApp, id: ModelId) -> EngineRowState {
     if let Some(pct) = app.download_percent(id.as_str()) {
         return EngineRowState::Downloading(pct);
     }
-    match oneasr_core::asr::model_dir_status(id, &app.model_home_dir(id)) {
+    engine_row_state_of(oneasr_core::asr::model_dir_status(
+        id,
+        &app.model_home_dir(id),
+    ))
+}
+
+fn engine_row_state_of(status: oneasr_core::asr::ModelDirStatus) -> EngineRowState {
+    match status {
         oneasr_core::asr::ModelDirStatus::Ready => EngineRowState::Ready,
         oneasr_core::asr::ModelDirStatus::Incomplete => EngineRowState::Incomplete,
         oneasr_core::asr::ModelDirStatus::Absent => EngineRowState::Absent,
@@ -1313,9 +1325,7 @@ fn engine_trigger(
                 .when_some(spec.asr_tail, |this, (text, fg)| {
                     this.child(chip_label(text, fg, 400.0))
                 })
-                .when(!spec.compact, |this| {
-                    this.child(div().flex_shrink_0().w(px(1.0)).h(px(12.0)).bg(ink.border))
-                })
+                .child(div().flex_shrink_0().w(px(1.0)).h(px(12.0)).bg(ink.border))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -1373,6 +1383,7 @@ fn engine_timing_strip(
     options: &[EngineTimingOption],
     labels: &[&'static str],
     handlers: &[EngineMenuHandler],
+    focuses: &[FocusHandle],
     interactive: bool,
     ink: &Ink,
 ) -> impl IntoElement {
@@ -1387,7 +1398,9 @@ fn engine_timing_strip(
         .bg(ink.raised)
         .children(options.iter().enumerate().map(|(ix, option)| {
             let handler = handlers[ix].clone();
-            let (_, dot_fg) = engine_state_display(option.state, &ink);
+            let (state_text, dot_fg) = engine_state_display(option.state, &ink);
+            let focus = &focuses[ix];
+            let aria = format!("{} · {state_text}", labels[ix]);
             div()
                 .id(ElementId::Name(format!("engine-timing-{ix}").into()))
                 .test_support()
@@ -1400,9 +1413,10 @@ fn engine_timing_strip(
                 .justify_center()
                 .gap(px(6.0))
                 .rounded(px(radius::CONTROL - 2.0))
+                .border_1()
+                .border_color(gpui_kit::transparent_black())
                 .when(option.selected, |this| {
                     this.bg(ink.surface)
-                        .border_1()
                         .border_color(ink.border)
                         .text_color(ink.fg)
                 })
@@ -1412,6 +1426,12 @@ fn engine_timing_strip(
                 })
                 .text_size(px(fs::META))
                 .font_weight(FontWeight(if option.selected { 600.0 } else { 400.0 }))
+                .track_focus(focus)
+                .role(Role::RadioButton)
+                .aria_label(aria)
+                .aria_selected(option.selected)
+                .tab_index(0)
+                .focus_visible(|style| style.border_color(ink.accent))
                 .when(interactive, |el| {
                     el.on_click(move |e, w, cx| (*handler)(e, w, cx))
                 })
@@ -1429,10 +1449,12 @@ fn engine_timing_strip(
 
 fn engine_open_models_row(
     handler: &EngineMenuHandler,
+    focus: &FocusHandle,
     interactive: bool,
     ink: &Ink,
 ) -> impl IntoElement {
     let handler = handler.clone();
+    let label = t(L::ENGINE_OPEN_MODELS);
     div()
         .id(ElementId::Name(
             format!("engine-open-models-{ENGINE_ROLE}").into(),
@@ -1447,6 +1469,11 @@ fn engine_open_models_row(
         .gap(px(6.0))
         .text_size(px(fs::META))
         .text_color(ink.muted)
+        .track_focus(focus)
+        .role(Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .focus_visible(|style| style.bg(ink.hover).text_color(ink.fg))
         .when(interactive, |el| {
             el.hover(|style| style.bg(ink.hover).text_color(ink.fg))
                 .on_click(move |e, w, cx| (*handler)(e, w, cx))
@@ -1658,15 +1685,31 @@ fn engine_chip(
         window,
         cx,
     );
-    let effective_open = is_open || sample.should_render();
     let progress = sample.progress;
+    let timing_focus: Vec<FocusHandle> = timing_options
+        .iter()
+        .enumerate()
+        .map(|(ix, _)| {
+            crate::ui::keyed_tab_focus(
+                window,
+                cx,
+                ElementId::Name(format!("engine-timing-focus-{ROLE}-{ix}").into()),
+            )
+        })
+        .collect();
+    let open_models_focus = crate::ui::keyed_tab_focus(
+        window,
+        cx,
+        ElementId::Name(format!("engine-open-models-focus-{ROLE}").into()),
+    );
 
     Popover::new(ElementId::Name(format!("engine-popover-{ROLE}").into()))
         // 状态栏贴在窗口底边：浮层必须向上展开。TopLeft 会向下弹出
         // 直接溢出窗口（之前就是这个锚点，一直向下延伸出界）。
         .anchor(Anchor::BottomLeft)
         .offset(px(space::S2))
-        .open(effective_open)
+        // 逻辑关闭立刻交出焦点与命中测试，不能借 Presence 退场把开启态传回去。
+        .open(is_open)
         .on_open_change(
             cx.listener(move |this, open: &bool, _, cx| this.set_engine_menu(ROLE, *open, cx)),
         )
@@ -1731,6 +1774,7 @@ fn engine_chip(
                     &panel_timing,
                     &panel_timing_labels,
                     &panel_timing_handlers,
+                    &timing_focus,
                     is_open,
                     &panel_ink,
                 ))
@@ -1743,6 +1787,7 @@ fn engine_chip(
                 )
                 .child(engine_open_models_row(
                     &open_models_row,
+                    &open_models_focus,
                     is_open,
                     &panel_ink,
                 ))
@@ -1912,6 +1957,11 @@ fn engine_asr_row(
                         div()
                             .flex()
                             .gap(px(1.0))
+                            .p(px(2.0))
+                            .rounded(px(radius::CONTROL))
+                            .border_1()
+                            .border_color(ink.border)
+                            .bg(ink.raised)
                             .flex_shrink_0()
                             .children((0..2).map(|seg| {
                                 let selected = row.effective.is_variant() == (seg == 1);
@@ -1951,6 +2001,7 @@ fn engine_asr_row(
                                         el.track_focus(&seg_focus)
                                             .role(Role::Button)
                                             .aria_label(seg_label)
+                                            .aria_selected(selected)
                                             .tab_index(0)
                                             .focus_visible(|style| style.border_color(ink.accent))
                                             .on_click(move |e, w, cx| (*seg_handler)(e, w, cx))
@@ -2087,13 +2138,39 @@ mod tests {
                     super::EngineRowState::Ready
                 }
             },
-            &|_| AsrTiming::Builtin,
+            &|_| AsrTiming::Aligner(ModelId::QwenAlignUltra),
         );
         let qwen = &rows[0];
         assert_eq!(qwen.effective, ModelId::Qwen3Asr06BInt8, "行展示生效规格");
         assert_eq!(qwen.state, super::EngineRowState::Downloading(42));
         assert!(qwen.checked, "当前是 int8 时基础卡照样算选中");
-        assert!(!qwen.timing_warn, "内置时间轴没有可缺的对齐器");
+        assert!(!qwen.timing_warn, "对齐器就绪时不警告");
+    }
+
+    #[test]
+    fn builtin_timing_warns_when_its_asr_is_not_ready() {
+        use oneasr_core::settings::AsrTiming;
+        let build = |asr_state: super::EngineRowState| {
+            super::build_engine_asr_rows(
+                ModelId::CohereTranscribe2B,
+                &[ModelId::CohereTranscribe2B],
+                &|base| base,
+                &move |_| asr_state,
+                &|_| AsrTiming::Builtin,
+            )
+        };
+        assert!(
+            build(super::EngineRowState::Absent)[0].timing_warn,
+            "内置时间轴的转写模型缺失时必须警告"
+        );
+        assert!(
+            build(super::EngineRowState::Incomplete)[0].timing_warn,
+            "内置时间轴的转写模型不完整时必须警告"
+        );
+        assert!(
+            !build(super::EngineRowState::Ready)[0].timing_warn,
+            "内置时间轴的转写模型就绪时不警告"
+        );
     }
 
     #[test]
@@ -2157,6 +2234,24 @@ mod tests {
         assert!(
             external[0].selected
                 && external[0].timing == AsrTiming::Aligner(ModelId::QwenAlignUltra)
+        );
+    }
+
+    #[test]
+    fn engine_row_state_maps_incomplete_separately_from_absent() {
+        use oneasr_core::asr::ModelDirStatus;
+        assert_eq!(
+            super::engine_row_state_of(ModelDirStatus::Ready),
+            super::EngineRowState::Ready
+        );
+        assert_eq!(
+            super::engine_row_state_of(ModelDirStatus::Incomplete),
+            super::EngineRowState::Incomplete,
+            "不完整与缺失必须分开报"
+        );
+        assert_eq!(
+            super::engine_row_state_of(ModelDirStatus::Absent),
+            super::EngineRowState::Absent
         );
     }
 

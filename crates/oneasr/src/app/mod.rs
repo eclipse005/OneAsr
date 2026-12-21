@@ -32,7 +32,7 @@ pub(crate) mod transcript;
 pub mod worker;
 
 use confirm::{Confirm, ConfirmKind};
-pub(crate) use download::DownloadState;
+pub(crate) use download::{DownloadState, settings_want_timed_output};
 use effects::{AppCommand, AppEffects};
 pub(crate) use history::{HistoryEvent, HistoryView};
 pub(crate) use hotwords::{HotwordState, hotword_group_is_default};
@@ -617,6 +617,7 @@ impl OneAsrApp {
 
     pub(crate) fn set_engine_menu(&mut self, key: &str, open: bool, cx: &mut Context<Self>) {
         if open {
+            crate::ui::menu::close_all(cx);
             self.engine_menu = Some(key.to_owned());
         } else if self.engine_menu_open(key) {
             self.engine_menu = None;
@@ -639,6 +640,7 @@ impl OneAsrApp {
 
     pub(crate) fn set_lang_picker_open(&mut self, key: String, open: bool, cx: &mut Context<Self>) {
         if open {
+            crate::ui::menu::close_all(cx);
             self.lang_picker = Some((key, false));
         } else if self
             .lang_picker

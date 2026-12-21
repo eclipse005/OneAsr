@@ -46,7 +46,7 @@ pub fn clamp_asr_batch(value: usize) -> usize {
     value.clamp(ASR_BATCH_MIN, ASR_BATCH_MAX)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default = "default_asr_model")]
     pub asr_model: String,

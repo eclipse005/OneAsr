@@ -1462,10 +1462,15 @@ fn document_actions(
             ed.history.can_redo,
         ),
     ] {
+        let tip_text = if locked {
+            t(L::WHY_LOCKED).to_owned()
+        } else {
+            crate::i18n::shortcut(t(tip))
+        };
         history = history.child(
-            btn::icon(id, icon, t(tip))
+            btn::icon(id, icon, tip_text.clone())
                 .small()
-                .tooltip(t(if locked { L::WHY_LOCKED } else { tip }))
+                .tooltip(tip_text)
                 .disabled(locked || !enabled)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     leave_length_input(this, None, window, cx);
@@ -1481,10 +1486,14 @@ fn document_actions(
     }
     let mut actions = cluster()
         .child(
-            btn::icon("tr-find", IconName::Search, t(L::TR_FIND_TIP))
-                .small()
-                .selected(ed.search_open)
-                .on_click(cx.listener(|this, _, w, cx| this.open_transcript_search(false, w, cx))),
+            btn::icon(
+                "tr-find",
+                IconName::Search,
+                crate::i18n::shortcut(t(L::TR_FIND_TIP)),
+            )
+            .small()
+            .selected(ed.search_open)
+            .on_click(cx.listener(|this, _, w, cx| this.open_transcript_search(false, w, cx))),
         )
         .child(smart);
     if wide {
@@ -2268,7 +2277,7 @@ fn document(
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_color(ink.faint)
-                    .child(t(L::TR_EDITOR_HINTS)),
+                    .child(crate::i18n::shortcut(t(L::TR_EDITOR_HINTS))),
             )
         });
     div()

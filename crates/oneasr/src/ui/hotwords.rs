@@ -662,9 +662,9 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     .icon(IconName::Save)
     .label(t(L::HW_SAVE))
     .tooltip(if dirty {
-        t(L::SAVE_SHORTCUT)
+        crate::i18n::shortcut(t(L::SAVE_SHORTCUT))
     } else {
-        t(L::S_NO_CHANGES)
+        t(L::S_NO_CHANGES).to_owned()
     })
     .disabled(!dirty)
     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_hotwords(cx)));

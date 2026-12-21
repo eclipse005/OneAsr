@@ -776,6 +776,32 @@ fn status_bar_timing_slot_reports_the_real_provider(cx: &mut TestAppContext) {
         "不参与时仍报对齐模型名"
     );
     assert!(!align.ready);
+
+    // 只开 JSON：JSON 带时间轴，第二格不能再说「不参与」。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.update_settings(cx, |s| {
+                s.asr_model = ModelId::FluidSpeechPro.as_str().into();
+                s.asr_model_dir = fluid_dir.clone();
+                s.set_asr_timing(
+                    ModelId::FluidSpeechPro,
+                    oneasr_core::settings::AsrTiming::Builtin,
+                );
+                s.output_srt = false;
+                s.output_vtt = false;
+                s.output_ass = false;
+                s.output_txt = false;
+                s.output_json = true;
+            });
+        });
+    });
+    let (asr, align) = cx.update(|cx| app.read(cx).engine_status());
+    assert!(
+        align.skipped.is_none(),
+        "只开 JSON 也要时间轴，第二格不能报不参与"
+    );
+    assert_eq!(align.label, asr.label);
+    assert_eq!(align.label, ModelId::FluidSpeechPro.short_label());
 }
 
 #[gpui_kit::test]
@@ -2594,7 +2620,9 @@ fn compact_status_chip_ellipsis_keeps_full_hint(cx: &mut TestAppContext) {
     let handle = open_sized_window(cx, &app, 1024.0, 700.0);
     let trigger_id = format!("engine-asr-{}", ModelId::CohereTranscribe2B.as_str());
     let mut ellipsized = false;
-    for width in [1024.0_f32, 880.0, 760.0, 720.0, 640.0] {
+    // 右侧提示槽宽度现在跟着窗口收，芯片在 640 之前已经不会被挤到省略号；
+    // 再往下收到 520 仍必须能触发省略号，且悬停全文不丢。
+    for width in [1024.0_f32, 880.0, 760.0, 720.0, 640.0, 560.0, 520.0] {
         cx.simulate_window_resize(
             handle,
             gpui_kit::size(gpui_kit::px(width), gpui_kit::px(700.0)),
@@ -2653,8 +2681,49 @@ fn compact_status_chip_ellipsis_keeps_full_hint(cx: &mut TestAppContext) {
     }
     assert!(
         ellipsized,
-        "收窄到 640 后「Cohere 2B」仍按整词宽度排版，省略号没有生效"
+        "收窄后「Cohere 2B」仍按整词宽度排版，省略号没有生效"
     );
+}
+
+#[gpui_kit::test]
+fn status_bar_right_slot_does_not_starve_engine_chip_at_min_window(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::ModelId;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.set_default_model(ModelId::CohereTranscribe2B, cx);
+            app.notice = Some(crate::app::Notice::warn(
+                "A long notice that would otherwise take the whole right side of the status bar",
+            ));
+            app.update_settings(cx, |s| s.sound = !s.sound);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 880.0, 560.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let trigger = window
+            .find(format!(
+                "engine-asr-{}",
+                ModelId::CohereTranscribe2B.as_str()
+            ))
+            .bounds();
+        let width = f32::from(trigger.size.width);
+        assert!(
+            width >= 180.0,
+            "880px（WINDOW_MIN_W）下右侧槽不能把引擎芯片挤到只剩 {width}px：trigger={trigger:?}"
+        );
+        let right = window.find("status-right").bounds();
+        assert!(
+            f32::from(trigger.origin.x) + width <= f32::from(right.origin.x) + 1.0,
+            "芯片不许压到右侧槽：trigger={trigger:?} right={right:?}"
+        );
+    })
+    .expect("measure chip at min window");
 }
 
 #[gpui_kit::test]
@@ -2781,4 +2850,237 @@ fn status_bar_keeps_progress_and_notice_or_undo_while_running(cx: &mut TestAppCo
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn engine_popover_timing_and_open_models_rows_are_keyboard_focusable(cx: &mut TestAppContext) {
+    use gpui_kit::Role;
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::ModelId;
+    use oneasr_core::settings::AsrTiming;
+
+    let app = fresh_app(cx);
+    let handle = open_app_window(cx, &app, gpui_kit::WindowOptions::default());
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.set_default_model(ModelId::CohereTranscribe2B, cx);
+            app.set_asr_timing(ModelId::CohereTranscribe2B, AsrTiming::Builtin, cx);
+            app.set_engine_menu("asr", true, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("engine-timing-0").role(),
+            Some(Role::RadioButton),
+            "时间轴档位是可键盘选中的单选项"
+        );
+        assert!(window.find("engine-timing-0").label().is_some());
+        assert_eq!(
+            window.find("engine-open-models-asr").role(),
+            Some(Role::Button)
+        );
+        assert_eq!(
+            window.find("engine-open-models-asr").label(),
+            Some(crate::i18n::t(crate::i18n::L::ENGINE_OPEN_MODELS))
+        );
+        window.click("engine-timing-1", cx);
+    })
+    .expect("click timing option");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(
+            app.read(cx)
+                .settings()
+                .asr_timing_of(ModelId::CohereTranscribe2B),
+            AsrTiming::Aligner(ModelId::QwenAlignUltra),
+            "点时间轴档位应落到设置"
+        );
+        app.update(cx, |app, cx| {
+            app.set_asr_timing(ModelId::CohereTranscribe2B, AsrTiming::Builtin, cx);
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("engine-timing-1").focused(),
+            Some(true),
+            "时间轴档位要能保持键盘焦点"
+        );
+        window.press("enter", cx);
+    })
+    .expect("enter timing option");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(
+            app.read(cx)
+                .settings()
+                .asr_timing_of(ModelId::CohereTranscribe2B),
+            AsrTiming::Aligner(ModelId::QwenAlignUltra),
+            "Enter 应选中聚焦的时间轴档位"
+        );
+        assert!(
+            app.read(cx).engine_menu_open("asr"),
+            "切换时间轴档位不关浮层"
+        );
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("engine-timing-2", cx);
+        window.render_frame(cx);
+        window.focus_next(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("engine-open-models-asr").focused(),
+            Some(true),
+            "Tab 应进入「打开模型库」行"
+        );
+        window.press("enter", cx);
+    })
+    .expect("enter open models row");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let app = app.read(cx);
+        assert_eq!(app.screen, crate::ui::Screen::Models, "Enter 应打开模型页");
+        assert!(!app.engine_menu_open("asr"), "打开模型页后引擎浮层收起");
+    });
+}
+
+#[gpui_kit::test]
+fn window_menu_and_engine_popover_are_mutually_exclusive(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::ModelId;
+
+    let app = fresh_app(cx);
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.open_models(cx);
+            app.set_default_model(ModelId::Qwen3Asr06B, cx);
+        });
+    });
+    // 1. 引擎浮层已开时打开卡片右键菜单：引擎浮层必须让位。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.set_engine_menu("asr", true, cx));
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("engine-popover-panel-asr").is_some(),
+            "前提：引擎浮层已渲染"
+        );
+        right_click_at(
+            window,
+            "models-card-fluid-speech-pro",
+            gpui_kit::point(gpui_kit::px(16.0), gpui_kit::px(16.0)),
+            cx,
+        );
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("popup-menu").is_some(), "右键菜单应打开");
+        assert!(
+            !app.read(cx).engine_menu_open("asr"),
+            "菜单打开后引擎浮层状态必须清掉"
+        );
+        assert!(
+            window.try_find("engine-popover-panel-asr").is_none(),
+            "引擎浮层内容必须收起"
+        );
+    })
+    .expect("menu closes engine popover");
+    // 2. 反过来：菜单开着时打开引擎浮层，菜单必须关闭。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.set_engine_menu("asr", true, cx));
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("engine-popover-panel-asr").is_some(),
+            "引擎浮层应重新打开"
+        );
+        assert!(
+            window.try_find("popup-menu").is_none(),
+            "菜单必须被引擎浮层顶掉"
+        );
+        assert!(app.read(cx).engine_menu_open("asr"));
+    })
+    .expect("engine popover closes menu");
+}
+
+#[gpui_kit::test]
+fn ctrl_z_scope_only_undoes_queue_on_queue_and_transcript_but_button_always_works(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let media = dir.join("undo-scope.wav");
+    std::fs::write(&media, b"stub").ok();
+    clear_rows(cx, &app);
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update(|cx| {
+        app.update(cx, |app, _cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+        });
+    });
+    for screen in [
+        crate::ui::Screen::Hotwords,
+        crate::ui::Screen::History,
+        crate::ui::Screen::Stats,
+        crate::ui::Screen::Models,
+        crate::ui::Screen::Settings,
+    ] {
+        cx.update_window(handle, |_, window, cx| {
+            app.update(cx, |app, cx| {
+                if app.tasks().is_empty() {
+                    app.add_paths(vec![media.clone()], cx);
+                }
+                let id = app.tasks()[0].id.clone();
+                app.remove_task(&id, cx);
+                app.go_screen(screen, window, cx);
+            });
+            window.render_frame(cx);
+        })
+        .expect("switch screen");
+        cx.update(|cx| {
+            assert_eq!(app.read(cx).tasks().len(), 0);
+            assert!(
+                app.read(cx).undo_live().is_some(),
+                "前提：有可撤销的队列删除"
+            );
+            app.update(cx, |app, cx| app.undo_last(cx));
+        });
+        cx.update(|cx| {
+            assert_eq!(
+                app.read(cx).tasks().len(),
+                0,
+                "在 {} 页按 Ctrl+Z 不许偷偷撤销队列删除",
+                screen.nav_label()
+            );
+            assert!(app.read(cx).undo_live().is_some(), "撤销条应仍在");
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("undo-last", cx);
+            window.render_frame(cx);
+        })
+        .expect("click undo-last button");
+        cx.update(|cx| {
+            assert_eq!(
+                app.read(cx).tasks().len(),
+                1,
+                "底栏撤销按钮在 {} 页也必须能用",
+                screen.nav_label()
+            );
+        });
+    }
 }

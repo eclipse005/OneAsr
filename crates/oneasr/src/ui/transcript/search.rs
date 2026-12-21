@@ -102,7 +102,7 @@ pub(super) fn card(
             .replace((!session.query.is_empty(), count, empty));
     }
     let (show_count, count, empty) = cache.read(cx).borrow().clone();
-    let icon = |id: &'static str, name, tip: &'static str| {
+    let icon = |id: &'static str, name, tip: &str| {
         btn::icon(id, Icon::new(name).small(), tip)
             .small()
             .w(px(24.))
@@ -116,7 +116,7 @@ pub(super) fn card(
         } else {
             IconName::ChevronRight
         },
-        t(L::TR_REPLACE_TOGGLE_TIP),
+        &crate::i18n::shortcut(t(L::TR_REPLACE_TOGGLE_TIP)),
     )
     .disabled(locked || card_exiting)
     .when(!card_exiting, |el| {
