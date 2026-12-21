@@ -1257,6 +1257,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex_1()
         .w_full()
         .min_h_0()
+        .min_w_0()
         .flex()
         .when(!wide, |d| d.flex_col())
         .child(match_list_panel(viewport, app, &ink, window, cx))
@@ -1645,6 +1646,7 @@ fn editor_wrap(
     let editor = Editor::new(&ed.state)
         .h_full()
         .w_full()
+        .min_w_0()
         .appearance(false)
         .bordered(false)
         .readonly(task.status.locks_transcript_actions())
@@ -1754,7 +1756,78 @@ fn editor_wrap(
         window,
         cx,
     );
-    let wrap = drop_target(
+    let surface = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .w_full()
+        .overflow_hidden()
+        .child(editor)
+        .child(guide)
+        .when(readout.should_render(), |d| {
+            let text = cached_label(
+                "tr-readout-text",
+                show.then(|| i18n::guide_readout(budget.limit, over, chars, lang)),
+                window,
+                cx,
+            );
+            let pill = div()
+                .id("transcript-guide-readout")
+                .test_support()
+                .aria_label(text.clone())
+                .absolute()
+                .opacity(readout.progress)
+                .top(px(space::S2) + offset)
+                .rounded(px(radius::PILL))
+                .bg(ink.accent_soft)
+                .text_color(ink.accent_fg)
+                .text_size(px(fs::META))
+                .px(px(space::S2))
+                .py(px(space::S1))
+                .max_w(px(READOUT_MAX_W))
+                .whitespace_nowrap()
+                .child(text);
+            d.child(match readout_anchor(x, w) {
+                ReadoutAnchor::After(l) => pill.left(px(l)),
+                ReadoutAnchor::Before(r) => pill.right(px(r)),
+            })
+        })
+        .when(drag, |d| {
+            d.child(
+                div()
+                    .id("transcript-guide-drag-shield")
+                    .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+                        let Some(ed) = &mut this.transcript_editor else {
+                            return;
+                        };
+                        let Some((delta, _)) = ed.guide_drag else {
+                            return;
+                        };
+                        if e.pressed_button != Some(MouseButton::Left) {
+                            ed.guide_drag = None;
+                            cx.notify();
+                            return;
+                        }
+                        let raw = f32::from(e.position.x) - delta;
+                        ed.guide_drag = Some((delta, raw));
+                        cx.notify();
+                        let n = snapped_guide_limit(raw, chars);
+                        if n != budget.limit {
+                            this.set_transcript_custom_limit(n, &measure, chars, cx);
+                        }
+                    }))
+                    .on_mouse_up(MouseButton::Left, cx.listener(end_drag))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(end_drag))
+                    .test_support()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .cursor_col_resize(),
+            )
+        });
+    // 搜索卡是浮层：挂在 overflow_hidden 的兄弟层，进场位移和阴影才不会被切角。
+    drop_target(
         div()
             .on_children_prepainted(move |bounds, window, cx| {
                 let Some(first) = bounds.first() else { return };
@@ -1786,82 +1859,22 @@ fn editor_wrap(
             .test_support()
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .w_full()
-            .overflow_hidden()
+            .flex()
+            .flex_col()
             .bg(ink.surface),
         task,
         cx,
     )
-    .child(editor)
-    .child(guide)
-    .when(readout.should_render(), |d| {
-        let text = cached_label(
-            "tr-readout-text",
-            show.then(|| i18n::guide_readout(budget.limit, over, chars, lang)),
-            window,
-            cx,
-        );
-        let pill = div()
-            .id("transcript-guide-readout")
-            .test_support()
-            .aria_label(text.clone())
-            .absolute()
-            .opacity(readout.progress)
-            .top(px(space::S2) + offset)
-            .rounded(px(radius::PILL))
-            .bg(ink.accent_soft)
-            .text_color(ink.accent_fg)
-            .text_size(px(fs::META))
-            .px(px(space::S2))
-            .py(px(space::S1))
-            .max_w(px(READOUT_MAX_W))
-            .whitespace_nowrap()
-            .child(text);
-        d.child(match readout_anchor(x, w) {
-            ReadoutAnchor::After(l) => pill.left(px(l)),
-            ReadoutAnchor::Before(r) => pill.right(px(r)),
-        })
-    })
+    .child(surface)
     .children(search::card(
         ed,
         task.status.locks_transcript_actions(),
         window,
         cx,
     ))
-    .when(drag, |d| {
-        d.child(
-            div()
-                .id("transcript-guide-drag-shield")
-                .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
-                    let Some(ed) = &mut this.transcript_editor else {
-                        return;
-                    };
-                    let Some((delta, _)) = ed.guide_drag else {
-                        return;
-                    };
-                    if e.pressed_button != Some(MouseButton::Left) {
-                        ed.guide_drag = None;
-                        cx.notify();
-                        return;
-                    }
-                    let raw = f32::from(e.position.x) - delta;
-                    ed.guide_drag = Some((delta, raw));
-                    cx.notify();
-                    let n = snapped_guide_limit(raw, chars);
-                    if n != budget.limit {
-                        this.set_transcript_custom_limit(n, &measure, chars, cx);
-                    }
-                }))
-                .on_mouse_up(MouseButton::Left, cx.listener(end_drag))
-                .on_mouse_up_out(MouseButton::Left, cx.listener(end_drag))
-                .test_support()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .cursor_col_resize(),
-        )
-    });
-    wrap.into_any_element()
+    .into_any_element()
 }
 
 fn document(

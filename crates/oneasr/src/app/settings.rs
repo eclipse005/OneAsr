@@ -266,6 +266,19 @@ impl SettingsState {
         })
     }
 
+    pub(crate) fn request_reset_model_dir(id: ModelId) -> Confirm {
+        Confirm {
+            kind: ConfirmKind::ResetModelDir { id },
+            title: crate::i18n::t(L::MODELS_RESET_DIR_TITLE).to_owned(),
+            body: crate::i18n::t(L::MODELS_RESET_DIR_BODY).to_owned(),
+            primary: crate::i18n::t(L::MODELS_RESET_DIR_OK).to_owned(),
+            secondary: None,
+            cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
+            primary_danger: true,
+            secondary_danger: false,
+        }
+    }
+
     pub(crate) fn set_default_model(&mut self, id: ModelId) -> AppEffects {
         let asr = id.has_role(oneasr_core::ModelKind::Asr);
         let align = id.has_role(oneasr_core::ModelKind::Align);
@@ -509,6 +522,22 @@ impl OneAsrApp {
         self.present_confirm(window, cx, confirm);
     }
 
+    pub(crate) fn request_reset_model_dir(
+        &mut self,
+        id: ModelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.downloads.is_active(id.as_str()) {
+            return;
+        }
+        if self.settings.is_dirty() {
+            self.apply_effects(AppEffects::notice(Notice::save_first()), cx);
+            return;
+        }
+        self.present_confirm(window, cx, SettingsState::request_reset_model_dir(id));
+    }
+
     pub(crate) fn settings_reset_default(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let effects = self.settings.reset_default();
         self.apply_effects(effects, cx);
@@ -553,6 +582,20 @@ mod tests {
     use oneasr_core::ModelId;
     use oneasr_core::settings::Settings;
     use std::path::PathBuf;
+
+    #[test]
+    fn request_reset_model_dir_is_a_danger_confirm() {
+        use crate::app::confirm::ConfirmKind;
+        use crate::i18n::{L, t};
+        let id = ModelId::Qwen3Asr17B;
+        let confirm = SettingsState::request_reset_model_dir(id);
+        assert_eq!(confirm.kind, ConfirmKind::ResetModelDir { id });
+        assert!(confirm.primary_danger);
+        assert_eq!(confirm.title, t(L::MODELS_RESET_DIR_TITLE));
+        assert_eq!(confirm.body, t(L::MODELS_RESET_DIR_BODY));
+        assert_eq!(confirm.primary, t(L::MODELS_RESET_DIR_OK));
+        assert!(confirm.secondary.is_none());
+    }
 
     #[test]
     fn picking_a_model_folder_remembers_it_per_model() {

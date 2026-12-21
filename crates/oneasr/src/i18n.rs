@@ -799,9 +799,16 @@ pub mod L {
     pub const MODELS_ACT_OPEN_DIR: Str = Str::new("打开文件夹", "Open folder");
     pub const SAVE_FIRST: Str = Str::new("先保存设置再继续", "Save settings before continuing");
     pub const MODELS_ACT_PICK_DIR: Str = Str::new("选择目录…", "Choose folder…");
-    pub const MODELS_ACT_RESET_DIR: Str = Str::new("恢复默认目录", "Reset to default folder");
+    pub const MODELS_ACT_RESET_DIR: Str = Str::new("恢复默认目录…", "Reset to default folder…");
     pub const MODELS_ACT_MORE: Str = Str::new("模型目录操作", "Model folder actions");
     pub const MODELS_DIR_RESET: Str = Str::new("已恢复默认目录", "Default folder restored");
+    pub const MODELS_RESET_DIR_TITLE: Str =
+        Str::new("恢复默认目录？", "Reset to the default folder?");
+    pub const MODELS_RESET_DIR_BODY: Str = Str::new(
+        "自定义路径会清掉，模型回到安装目录下的默认位置。",
+        "The custom path is cleared and the model returns to its default folder.",
+    );
+    pub const MODELS_RESET_DIR_OK: Str = Str::new("恢复默认目录", "Reset folder");
     pub const GUIDE_GO_MODELS: Str = Str::new("打开模型库", "Open models");
     pub const MODELS_INFO_LANGS: Str = Str::new("语言", "Languages");
     pub const MODELS_INFO_FIT: Str = Str::new("特点", "Strong at");

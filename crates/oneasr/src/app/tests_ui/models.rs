@@ -795,3 +795,189 @@ fn sliding_frame_stops_requesting_frames_at_pixel_tolerance(cx: &mut TestAppCont
     cx.run_until_parked();
     assert_eq!(pending(cx), 0, "选框落位后仍请求帧");
 }
+
+#[gpui_kit::test]
+fn models_asr_card_footers_share_the_row_baseline(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{px, size};
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.open_models(cx);
+        });
+    });
+
+    for (width, height, label) in [(1360.0, 760.0, "3-col 1360"), (1024.0, 700.0, "2-col 1024")] {
+        let handle = open_sized_window(cx, &app, width, height);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(size(px(width), px(height)));
+            window.render_frame(cx);
+            let nano = window
+                .find("models-card-cohere-transcribe-2.0-nano")
+                .bounds();
+            let cohere = window.find("models-card-cohere-transcribe-2.0").bounds();
+            let fluid = window.find("models-card-fluid-speech-pro").bounds();
+            let same_row = |a: gpui_kit::Bounds<gpui_kit::Pixels>,
+                            b: gpui_kit::Bounds<gpui_kit::Pixels>| {
+                (f32::from(a.origin.y) - f32::from(b.origin.y)).abs() <= 2.0
+            };
+            assert!(
+                same_row(nano, cohere),
+                "{label}：Nano 与 Cohere 2.0 必须同排：nano={nano:?} cohere={cohere:?}"
+            );
+            let mut row = vec![
+                ("cohere-transcribe-2.0-nano", nano),
+                ("cohere-transcribe-2.0", cohere),
+            ];
+            if same_row(fluid, cohere) {
+                row.push(("fluid-speech-pro", fluid));
+            }
+            let bottoms: Vec<f32> = row
+                .iter()
+                .map(|(id, _)| {
+                    let footer = window.find(format!("models-footer-{id}")).bounds();
+                    f32::from(footer.bottom())
+                })
+                .collect();
+            assert!(
+                bottoms
+                    .windows(2)
+                    .all(|pair| (pair[0] - pair[1]).abs() <= 1.0),
+                "{label}：同一排页脚底边必须对齐：{bottoms:?}"
+            );
+            let cohere_opts = window
+                .find("models-asr-options-cohere-transcribe-2.0")
+                .bounds();
+            let nano_opts = window
+                .find("models-asr-options-cohere-transcribe-2.0-nano")
+                .bounds();
+            assert!(
+                f32::from(cohere_opts.size.height) > f32::from(nano_opts.size.height) + 8.0,
+                "{label}：Cohere 2.0 的规格行必须让选项区比 Nano 高，而不是把 Nano 选项区拉高：cohere={:?} nano={:?}",
+                cohere_opts.size.height,
+                nano_opts.size.height
+            );
+            let nano_footer = window
+                .find("models-footer-cohere-transcribe-2.0-nano")
+                .bounds();
+            assert!(
+                nano_opts.bottom() <= nano_footer.top(),
+                "{label}：选项区必须停在页脚之上：opts={nano_opts:?} footer={nano_footer:?}"
+            );
+            let title = window.find("models-title-cohere-transcribe-2.0").bounds();
+            let status = window.find("models-status-cohere-transcribe-2.0").bounds();
+            assert!(
+                f32::from(title.right()) <= f32::from(status.origin.x) + 0.5,
+                "{label}：英文长标题不得压到状态胶囊：title={title:?} status={status:?}"
+            );
+        })
+        .expect("measure model card footers");
+    }
+}
+
+#[gpui_kit::test]
+fn models_reset_dir_asks_before_clearing_the_custom_path(cx: &mut TestAppContext) {
+    use crate::i18n::{L, t};
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::ModelId;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let custom = dir.join("custom-asr");
+    std::fs::create_dir_all(&custom).unwrap();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.open_models(cx);
+            app.update_settings(cx, |s| {
+                s.set_model_dir(ModelId::Qwen3Asr17B, custom.clone());
+            });
+            app.settings_save(cx);
+        });
+    });
+    assert!(
+        cx.update(|cx| app
+            .read(cx)
+            .settings()
+            .model_dir_is_custom(ModelId::Qwen3Asr17B)),
+        "用例先把目录改成自定义，才能测恢复确认"
+    );
+
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+    let more = format!("models-more-{}", ModelId::Qwen3Asr17B.as_str());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(more.clone(), cx);
+    })
+    .expect("open the more menu");
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        click_menu_label(window, cx, t(L::MODELS_ACT_RESET_DIR));
+    })
+    .expect("click reset folder");
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.has_active_dialog(cx),
+            "点「恢复默认目录」必须先弹确认，不能立刻清掉自定义路径"
+        );
+    })
+    .expect("confirm dialog opened");
+    assert!(
+        cx.update(|cx| app
+            .read(cx)
+            .settings()
+            .model_dir_is_custom(ModelId::Qwen3Asr17B)),
+        "确认框还开着时，自定义路径必须还在"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.close_dialog(cx);
+        window.render_frame(cx);
+        assert!(!window.has_active_dialog(cx), "取消应关掉确认框");
+    })
+    .expect("cancel the confirm dialog");
+    cx.run_until_parked();
+    assert!(
+        cx.update(|cx| app
+            .read(cx)
+            .settings()
+            .model_dir_is_custom(ModelId::Qwen3Asr17B)),
+        "取消确认之后自定义路径必须还在"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(more, cx);
+    })
+    .expect("open the more menu again");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        click_menu_label(window, cx, t(L::MODELS_ACT_RESET_DIR));
+    })
+    .expect("click reset folder again");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ok", cx);
+    })
+    .expect("confirm reset folder");
+    cx.run_until_parked();
+    assert!(
+        !cx.update(|cx| app
+            .read(cx)
+            .settings()
+            .model_dir_is_custom(ModelId::Qwen3Asr17B)),
+        "确认之后必须清掉自定义路径"
+    );
+}

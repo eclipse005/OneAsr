@@ -462,9 +462,9 @@ fn model_select_card(
         .test_support()
         .flex_1()
         .min_w_0()
+        .h_full()
         .flex()
         .flex_col()
-        .justify_between()
         .gap(px(space::S3))
         .p(px(space::S4))
         .rounded(px(radius::CARD))
@@ -501,13 +501,23 @@ fn model_select_card(
                         .items_center()
                         .justify_between()
                         .gap(px(space::S2))
-                        .child(title_with_info(
-                            card_id.label(lang),
-                            effective,
-                            selected,
-                            ink,
-                        ))
-                        .child(status_pill(state_text, state_fg)),
+                        .child(
+                            div()
+                                .id(ElementId::Name(
+                                    format!("models-title-{}", card_id.as_str()).into(),
+                                ))
+                                .test_support()
+                                .min_w_0()
+                                .flex_1()
+                                .overflow_hidden()
+                                .child(title_with_info(
+                                    card_id.label(lang),
+                                    effective,
+                                    selected,
+                                    ink,
+                                )),
+                        )
+                        .child(status_pill(card_id.as_str(), state_text, state_fg)),
                 )
                 .child(crate::ui::scores::meter(effective, ink, false, tip.clone()))
                 .child(facts)
@@ -523,29 +533,39 @@ fn model_select_card(
                 }),
         )
         .child(
+            // 同一排由网格拉成等高：中间这块吃掉多余高度，页脚钉在底边，
+            // 选项区保持内容高度，不被 justify_between 拉开。
             div()
-                .id(ElementId::Name(
-                    format!("models-footer-{}", card_id.as_str()).into(),
-                ))
-                .test_support()
+                .flex_1()
+                .min_h_0()
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(space::S2))
+                .flex_col()
+                .justify_end()
                 .child(
                     div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.muted)
-                        .font_features(crate::design::tabular())
-                        .child(size_text),
-                )
-                .child(card_icon_actions(
-                    effective,
-                    status,
-                    percent.is_some(),
-                    &card_menu,
-                    cx,
-                )),
+                        .id(ElementId::Name(
+                            format!("models-footer-{}", card_id.as_str()).into(),
+                        ))
+                        .test_support()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(space::S2))
+                        .child(
+                            div()
+                                .text_size(px(fs::META))
+                                .text_color(ink.muted)
+                                .font_features(crate::design::tabular())
+                                .child(size_text),
+                        )
+                        .child(card_icon_actions(
+                            effective,
+                            status,
+                            percent.is_some(),
+                            &card_menu,
+                            cx,
+                        )),
+                ),
         )
         .context_menu(move |menu, window, cx| {
             model_card_menu_items(&context_menu, menu, window, cx)
@@ -850,7 +870,7 @@ fn install_strip(
                         .flex()
                         .items_center()
                         .gap(px(space::S3))
-                        .child(status_pill(state_text, state_fg))
+                        .child(status_pill(id.as_str(), state_text, state_fg))
                         .child(
                             div()
                                 .text_size(px(fs::META))
@@ -918,8 +938,19 @@ fn title_with_info_key(
         .open_delay(crate::design::motion::DELAY_HOVER_OPEN)
         .close_delay(crate::design::motion::DELAY_HOVER_CLOSE)
         .anchor(Anchor::TopLeft)
+        .trigger_style(
+            StyleRefinement::default()
+                .min_w(px(0.))
+                .w_full()
+                .overflow_hidden(),
+        )
         .trigger(
             div()
+                .min_w_0()
+                .w_full()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .text_size(px(fs::BODY))
                 .font_weight(FontWeight(600.0))
                 .text_color(ink.fg)
@@ -946,8 +977,10 @@ fn status_display(percent: Option<u32>, status: ModelDirStatus, ink: &Ink) -> (S
     }
 }
 
-fn status_pill(text: String, fg: Hsla) -> Div {
+fn status_pill(key: &str, text: String, fg: Hsla) -> impl IntoElement {
     div()
+        .id(ElementId::Name(format!("models-status-{key}").into()))
+        .test_support()
         .flex()
         .items_center()
         .gap(px(5.0))
@@ -988,8 +1021,8 @@ fn model_card_menu_spec(
     let pick = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
         this.pick_model_dir(id, cx);
     }));
-    let reset = Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        this.reset_model_dir(id, cx);
+    let reset = Rc::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        this.request_reset_model_dir(id, window, cx);
     }));
     Rc::new(ModelCardMenuSpec {
         can_default,
@@ -1037,6 +1070,7 @@ fn model_card_menu_items(
         menu = menu.item(OneAsrMenuItem::separator()).item(
             OneAsrMenuItem::new(t(L::MODELS_ACT_RESET_DIR))
                 .icon(IconName::RotateCcw)
+                .danger()
                 .on_click(move |e, w, cx| (*reset)(e, w, cx)),
         );
     }
@@ -1155,7 +1189,11 @@ fn info_card(id: ModelId, active: bool, ink: &Ink) -> Div {
                     )
                 })
                 .when(active, |this| {
-                    this.child(status_pill(t(L::MODELS_ACTIVE).to_owned(), ink.accent))
+                    this.child(status_pill(
+                        &format!("info-{}", id.as_str()),
+                        t(L::MODELS_ACTIVE).to_owned(),
+                        ink.accent,
+                    ))
                 }),
         )
         .child(crate::ui::scores::star_block(id, ink))

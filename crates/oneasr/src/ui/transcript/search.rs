@@ -54,14 +54,19 @@ pub(super) fn card(
         window,
         cx,
     );
+    let rest = px(space::S3);
+    let distance = cx
+        .theme()
+        .motion_tokens()
+        .distance_medium
+        .to_pixels(window.rem_size());
+    // 进场从 rest 上方滑入，滑距不超过 rest，顶边（含圆角边框）不越过编辑器。
+    let slide = if distance > rest { rest } else { distance };
     let offset = motion::overlay_slide_offset(
         "transcript-search-presence",
         ed.search_open,
         sample.should_render(),
-        -cx.theme()
-            .motion_tokens()
-            .distance_medium
-            .to_pixels(window.rem_size()),
+        -slide,
         window,
         cx,
     );
@@ -222,7 +227,7 @@ pub(super) fn card(
             .test_support()
             .absolute()
             .opacity(sample.progress)
-            .top(px(space::S3) + offset)
+            .top(rest + offset)
             .right(px(space::S3))
             .w(px(if wide { 388. } else { 360. }))
             .max_w_full()

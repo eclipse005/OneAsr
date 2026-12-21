@@ -1573,3 +1573,93 @@ fn transcript_empty_page_keeps_transcript_key_context(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn transcript_editor_wrap_fills_the_pane_at_default_window(cx: &mut TestAppContext) {
+    let (app, handle, _) = fixture(cx, "editor-fill", EN_SAMPLE, "en", 1360., 760.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let wrap = window.find("transcript-editor-wrap").bounds();
+        let doc = window.find("transcript-document").bounds();
+        let workspace = window.find("transcript-workspace").bounds();
+        assert_eq!(wrap.size.width, doc.size.width, "编辑器外框必须吃满文稿栏");
+        assert_eq!(wrap.left(), doc.left());
+        assert_eq!(wrap.right(), doc.right());
+        assert_eq!(workspace.size.width, doc.size.width);
+        assert!(f32::from(wrap.size.width) >= 650.0);
+        let guide = window.find("transcript-guide").bounds();
+        assert!(
+            guide.left() >= wrap.left() && guide.right() <= wrap.right(),
+            "字幕长度标尺必须落在编辑器外框内：guide={guide:?} wrap={wrap:?}"
+        );
+        let ed = app
+            .read(cx)
+            .transcript_editor
+            .as_ref()
+            .expect("editor")
+            .state
+            .read(cx);
+        let input = ed.input_bounds();
+        let slack = crate::design::tokens::size::SCROLLBAR_GUTTER + 1.0;
+        let delta = f32::from(wrap.size.width) - f32::from(input.size.width);
+        assert!(
+            (-1.0..=slack).contains(&delta),
+            "编辑器正文必须吃满外框（允许滚动条槽）：input={:?} wrap={:?} delta={delta}",
+            input.size.width,
+            wrap.size.width
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn transcript_search_card_stays_inside_the_editor_on_enter(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+    use gpui_kit::component::ActiveTheme as _;
+
+    let (app, handle, _) = fixture(cx, "search-clip", EN_SAMPLE, "en", 1360., 760.);
+    cx.update_window(handle, |_, window, cx| {
+        cx.set_reduce_motion(false);
+        app.read(cx)
+            .transcript_editor
+            .as_ref()
+            .unwrap()
+            .state
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
+        window.render_frame(cx);
+        window.key_down(FIND_KEY, false, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    let assert_inside = |cx: &mut TestAppContext, tag: &str| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let wrap = window.find("transcript-editor-wrap").bounds();
+            let bar = window.find("transcript-search-bar").bounds();
+            assert!(
+                bar.top() >= wrap.top(),
+                "{tag}：搜索卡顶边（含圆角边框）不得越过编辑器：bar={bar:?} wrap={wrap:?}"
+            );
+            assert!(
+                bar.left() >= wrap.left() && bar.right() <= wrap.right(),
+                "{tag}：搜索卡必须完整落在编辑器外框内：bar={bar:?} wrap={wrap:?}"
+            );
+        })
+        .unwrap();
+    };
+
+    assert_inside(cx, "open");
+    let duration = cx.update(|cx| cx.theme().motion_tokens().duration_normal);
+    assert!(
+        duration > std::time::Duration::from_millis(40),
+        "要用 duration_normal 结束前的帧来验进场裁切"
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(40));
+    assert_inside(cx, "early");
+    cx.executor().advance_clock(duration);
+    assert_inside(cx, "rest");
+}

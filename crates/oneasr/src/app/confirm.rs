@@ -23,6 +23,9 @@ pub(crate) enum ConfirmKind {
         path: Option<std::path::PathBuf>,
         task: String,
     },
+    ResetModelDir {
+        id: oneasr_core::ModelId,
+    },
 }
 
 #[derive(Clone, Debug)]
