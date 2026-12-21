@@ -676,7 +676,7 @@ pub fn status_bar(
         layout::Width::from_px(f32::from(window.viewport_size().width)),
         layout::Width::Compact
     );
-    let bar = StatusBar::new().left(engines(app, &ink, compact, window, cx));
+    let mut bar = StatusBar::new().left(engines(app, &ink, compact, window, cx));
 
     let last_message =
         window.use_keyed_state(ElementId::Name("status-presence".into()), cx, |_, _| {
@@ -685,16 +685,9 @@ pub fn status_bar(
             }
         });
 
-    if let Some((current, total)) = app.batch_progress() {
-        // 批量运行时提示位让给进度：Presence 按逻辑关采样，退场在批量期间播完。
-        motion::presence_sample(
-            "status-presence",
-            false,
-            cx.theme().motion_tokens().duration_fast,
-            window,
-            cx,
-        );
-        let running = crate::i18n::status_running(current, total);
+    let running = app.batch_progress();
+    let running_progress: Option<AnyElement> = running.map(|(current, total)| {
+        let running_text = crate::i18n::status_running(current, total);
         let fraction = app.progress_fraction().map(|part| {
             let completed = current.saturating_sub(1);
             let safe_total = total.max(1) as f32;
@@ -706,7 +699,8 @@ pub fn status_bar(
                 div()
                     .flex()
                     .items_center()
-                    .child(format!("{running} · "))
+                    .whitespace_nowrap()
+                    .child(format!("{running_text} · "))
                     .child(crate::ui::motion::rolling::rolling_digits(
                         "status-remaining",
                         &remaining_text,
@@ -715,38 +709,50 @@ pub fn status_bar(
                     ))
                     .into_any_element()
             }
-            None => div().child(running.clone()).into_any_element(),
+            None => div()
+                .whitespace_nowrap()
+                .child(running_text.clone())
+                .into_any_element(),
         };
         let mut progress = Progress::new("status-run-progress")
             .w(px(96.))
-            .accessibility_label(running.clone());
+            .accessibility_label(running_text.clone());
         progress = match fraction {
             Some(value) => progress.value(crate::design::motion::fraction_percent(value)),
             None => progress.loading(true),
         };
-        return bar.child(
-            div()
-                .id("status-run")
-                .flex()
-                .items_center()
-                .gap(px(space::S2))
-                .role(Role::Status)
-                .aria_label(running)
-                .child(progress)
-                .child(
-                    div()
-                        .text_size(px(fs::META))
-                        .text_color(ink.accent_fg)
-                        .font_features(crate::design::tabular())
-                        .child(text),
-                ),
-        );
-    }
+        div()
+            .id("status-run")
+            .test_support()
+            .flex()
+            .items_center()
+            .gap(px(space::S2))
+            .min_w_0()
+            .overflow_hidden()
+            .role(Role::Status)
+            .aria_label(running_text)
+            .child(progress)
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_size(px(fs::META))
+                    .text_color(ink.accent_fg)
+                    .font_features(crate::design::tabular())
+                    .child(text),
+            )
+            .into_any_element()
+    });
 
     let undo = app.undo_live();
 
     let lang = app.ui_lang();
-    let dirty = app.dirty_hint_text(lang);
+    // 批量运行时把宽度让给进度与可操作的撤销/通知；普通脏提示仍在空闲时显示。
+    let dirty = if running.is_some() {
+        None
+    } else {
+        app.dirty_hint_text(lang)
+    };
 
     // 提示位只放一条：撤销 > 通知 > 未保存。
     // 「被未保存挡住」的通知与底栏的未保存提示说的是同一件事，所以它们共用同一个
@@ -866,11 +872,17 @@ pub fn status_bar(
     };
 
     // 只有未保存提示、没有别的消息时，右侧就放那颗胶囊，别再挤一句队列汇总。
-    let message_slot = if shown.is_none() && unsaved_slot.is_some() {
+    let running_only = running.is_some() && shown.is_none() && unsaved_slot.is_none();
+    let message_slot = if (shown.is_none() && unsaved_slot.is_some()) || running_only {
         div().into_any_element()
     } else {
+        let max_w = if running.is_some() && compact {
+            240.0
+        } else {
+            360.0
+        };
         div()
-            .max_w(px(360.0))
+            .max_w(px(max_w))
             .min_w_0()
             .flex()
             .items_center()
@@ -879,18 +891,24 @@ pub fn status_bar(
             .into_any_element()
     };
 
-    bar.right(
-        div()
-            .id("status-right")
-            .test_support()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(px(space::S3))
-            .min_w_0()
-            .children(unsaved_slot)
-            .child(message_slot),
-    )
+    if let Some(progress) = running_progress {
+        bar = bar.child(progress);
+    }
+    if !running_only {
+        bar = bar.right(
+            div()
+                .id("status-right")
+                .test_support()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(space::S3))
+                .min_w_0()
+                .children(unsaved_slot)
+                .child(message_slot),
+        );
+    }
+    bar
 }
 
 /// 未保存提示：它自己就是入口——点「去处理」跳到该保存的地方。

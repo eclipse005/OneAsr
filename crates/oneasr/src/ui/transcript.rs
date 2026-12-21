@@ -5,6 +5,7 @@ use crate::ui::menu::{ContextMenuExt, DropdownMenuExt, OneAsrMenuItem};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, v_virtual_list};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::input::{Editor, GutterStyle, Redo, Undo};
 use gpui_kit::component::{ActiveTheme as _, Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -85,13 +86,16 @@ pub fn match_actions(
         crate::ui::policy::transcript_commit(transcript_facts(app)),
         crate::ui::policy::TranscriptCommit::HeaderStart
     );
-    let first_ready_pending = matched
+    let ready_pending: Vec<&Task> = matched
         .iter()
-        .find(|t| t.status == TaskStatus::Pending && t.has_script());
-    let blocked = first_ready_pending
-        .and_then(|task| app.start_blocker_for(task))
+        .copied()
+        .filter(|t| t.status == TaskStatus::Pending && t.has_script())
+        .collect();
+    let blocked = ready_pending
+        .iter()
+        .find_map(|task| app.start_blocker_for(task))
         .map(|reason| i18n::short_reason_in(app.ui_lang(), &reason));
-    let can_start = first_ready_pending.is_some() && blocked.is_none();
+    let can_start = !ready_pending.is_empty() && blocked.is_none();
 
     let armed = app.clear_armed_for(TaskPageKind::Script);
     let mut clear = btn::danger_ghost("match-clear")
@@ -153,21 +157,26 @@ pub fn match_actions(
             crate::ui::queue::QueuePrimary::Start { .. } => start.into_any_element(),
         };
 
+    let add = btn::secondary("match-add")
+        .icon(IconName::Plus)
+        .label(L::MATCH_ADD_TASK.get(app.ui_lang()))
+        .accessibility_label(L::MATCH_ADD_TASK.get(app.ui_lang()))
+        .tooltip(t(L::MATCH_ADD_TASK_TIP))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.pick_files(cx);
+        }));
+    let add = if has_matched {
+        add.secondary()
+    } else {
+        add.ghost()
+    };
+
     div()
         .flex()
         .items_center()
         .gap(px(space::S2))
         .child(clear)
-        .child(
-            btn::secondary("match-add")
-                .icon(IconName::Plus)
-                .label(L::MATCH_ADD_TASK.get(app.ui_lang()))
-                .accessibility_label(L::MATCH_ADD_TASK.get(app.ui_lang()))
-                .tooltip(t(L::MATCH_ADD_TASK_TIP))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.pick_files(cx);
-                })),
-        )
+        .child(add)
         .child(primary)
         .into_any_element()
 }
@@ -368,10 +377,17 @@ fn match_batch_bar(
             .iter()
             .filter_map(|id| app.tasks().iter().find(|t| t.id == *id))
             .collect();
-        let first_startable = tasks.iter().find(|t| {
-            !matches!(t.status, TaskStatus::Processing | TaskStatus::Queued) && t.has_script()
-        });
-        let can_start = first_startable.is_some_and(|task| app.start_blocker_for(task).is_none());
+        let startable: Vec<&Task> = tasks
+            .iter()
+            .copied()
+            .filter(|t| {
+                !matches!(t.status, TaskStatus::Processing | TaskStatus::Queued) && t.has_script()
+            })
+            .collect();
+        let can_start = !startable.is_empty()
+            && startable
+                .iter()
+                .all(|task| app.start_blocker_for(task).is_none());
         let has_active = tasks
             .iter()
             .any(|t| matches!(t.status, TaskStatus::Processing | TaskStatus::Queued));
@@ -389,12 +405,15 @@ fn match_batch_bar(
     }
     let snap = cache.read(cx).borrow().clone();
     let count_label = i18n::selected_count_in(app.ui_lang(), snap.count);
+    let narrow_bar = f32::from(window.viewport_size().width) < layout::WIDE_MIN;
     let bar_base = div()
         .flex()
         .items_center()
-        .gap(px(space::S1))
-        .px(px(space::S2))
+        .gap(px(if narrow_bar { 2.0 } else { space::S1 }))
+        .px(px(if narrow_bar { space::S1 } else { space::S2 }))
         .py(px(5.0))
+        .max_w_full()
+        .min_w_0()
         .rounded(px(radius::PANEL))
         .bg(ink.surface)
         .border_1()
@@ -424,14 +443,19 @@ fn match_batch_bar(
                     .child(count_label),
             )
             .when(snap.count < snap.total, |d| {
-                d.child(
+                let label = L::QUEUE_SELECT_ALL.get(app.ui_lang());
+                let button = if narrow_bar {
                     btn::ghost("match-batch-select-all")
                         .small()
-                        .label(t(L::QUEUE_SELECT_ALL))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.select_all_on_page(TaskPageKind::Script, cx);
-                        })),
-                )
+                        .icon(IconName::Check)
+                        .accessibility_label(label)
+                        .tooltip(label)
+                } else {
+                    btn::ghost("match-batch-select-all").small().label(label)
+                };
+                d.child(button.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.select_all_on_page(TaskPageKind::Script, cx);
+                })))
             })
             .child(div().w(px(1.0)).h(px(16.0)).bg(ink.border))
             .child(
@@ -508,6 +532,8 @@ fn match_batch_bar(
             .left(px(space::S2))
             .right(px(space::S2))
             .flex()
+            .min_w_0()
+            .max_w_full()
             .justify_center()
             .child(bar)
             .into_any_element(),
@@ -657,6 +683,9 @@ fn match_row(
         L::MATCH_ATTACH
     });
     let status = match_status_label(task);
+    let error_message = (task.status == TaskStatus::Error && !task.interrupted)
+        .then_some(task.error.as_deref())
+        .flatten();
     let color = match task.status {
         _ if !has_script => ink.warn,
         TaskStatus::Done => ink.success,
@@ -681,13 +710,53 @@ fn match_row(
             .child(script_row_label(task, st))
     };
     let detail = if task.interrupted || task.status != TaskStatus::Pending {
+        let status_el: AnyElement = if let Some(message) = error_message {
+            let err_id = task.id.clone();
+            let message = message.to_owned();
+            let aria = format!("{status} · {message}");
+            HoverCard::new(ElementId::Name(format!("match-err-{}", task.id).into()))
+                .anchor(Anchor::TopLeft)
+                .open_delay(motion::DELAY_HOVER_OPEN)
+                .close_delay(motion::DELAY_HOVER_CLOSE)
+                .trigger(
+                    div()
+                        .id(ElementId::Name(format!("match-row-err-{}", task.id).into()))
+                        .test_support()
+                        .flex_shrink_0()
+                        .aria_label(aria)
+                        .text_color(if task.interrupted { ink.warn } else { color })
+                        .child(status),
+                )
+                .content(move |_, window, cx| {
+                    let p = motion::enter_progress(
+                        ("match-err-in", err_id.clone()),
+                        cx.theme().motion_tokens().duration_fast,
+                        window,
+                        cx,
+                    );
+                    div()
+                        .w(px(360.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(space::S1))
+                        .child(
+                            div()
+                                .text_size(px(fs::META))
+                                .text_color(ink.fg)
+                                .child(message.clone()),
+                        )
+                        .opacity(p)
+                })
+                .into_any_element()
+        } else {
+            div()
+                .flex_shrink_0()
+                .text_color(if task.interrupted { ink.warn } else { color })
+                .child(status)
+                .into_any_element()
+        };
         detail
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_color(if task.interrupted { ink.warn } else { color })
-                    .child(status),
-            )
+            .child(status_el)
             .when_some(task.script(), |d, st| d.child(" · ").child(filename(st)))
     } else if let Some(st) = task.script() {
         let suffix = if st.dirty() {
@@ -778,6 +847,11 @@ fn match_row(
         cx.stop_propagation();
         this.remove_task(&remove_task_id, cx)
     }));
+    let copy_error: Option<ActionHandler> = task.error.clone().map(|message| {
+        let message = message.clone();
+        Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| this.copy_error(&message, cx)))
+            as ActionHandler
+    });
 
     let attach = btn::icon(
         ElementId::Name(format!("match-attach-{id}").into()),
@@ -827,10 +901,15 @@ fn match_row(
             .filter_map(|sid| app.tasks().iter().find(|t| t.id == *sid))
             .collect();
         let count = sel_tasks.len();
-        let first_startable = sel_tasks.iter().find(|t| {
-            !matches!(t.status, TaskStatus::Processing | TaskStatus::Queued) && t.has_script()
-        });
-        let start_disabled = !first_startable.is_some_and(|t| app.start_blocker_for(t).is_none());
+        let startable: Vec<&Task> = sel_tasks
+            .iter()
+            .copied()
+            .filter(|t| {
+                !matches!(t.status, TaskStatus::Processing | TaskStatus::Queued) && t.has_script()
+            })
+            .collect();
+        let start_disabled =
+            startable.is_empty() || startable.iter().any(|t| app.start_blocker_for(t).is_some());
         let has_active = sel_tasks
             .iter()
             .any(|t| matches!(t.status, TaskStatus::Processing | TaskStatus::Queued));
@@ -1075,19 +1154,27 @@ fn match_row(
             let remove_script = remove_script.clone();
             let open_folder = open_folder.clone();
             let remove_task = remove_task.clone();
+            let mut menu = menu
+                .item(
+                    OneAsrMenuItem::new(label)
+                        .icon(IconName::FileText)
+                        .disabled(script_locked)
+                        .on_click(move |e, w, cx| (*replace)(e, w, cx)),
+                )
+                .item(
+                    OneAsrMenuItem::new(t(L::TR_REMOVE))
+                        .icon(IconName::Trash)
+                        .disabled(script_locked || !has_script)
+                        .on_click(move |e, w, cx| (*remove_script)(e, w, cx)),
+                );
+            if let Some(copy) = copy_error.clone() {
+                menu = menu.item(
+                    OneAsrMenuItem::new(t(L::COPY_ERROR))
+                        .icon(IconName::Clipboard)
+                        .on_click(move |e, w, cx| (*copy)(e, w, cx)),
+                );
+            }
             menu.item(
-                OneAsrMenuItem::new(label)
-                    .icon(IconName::FileText)
-                    .disabled(script_locked)
-                    .on_click(move |e, w, cx| (*replace)(e, w, cx)),
-            )
-            .item(
-                OneAsrMenuItem::new(t(L::TR_REMOVE))
-                    .icon(IconName::Trash)
-                    .disabled(script_locked || !has_script)
-                    .on_click(move |e, w, cx| (*remove_script)(e, w, cx)),
-            )
-            .item(
                 OneAsrMenuItem::new(t(L::TASK_OPEN_DIR))
                     .icon(IconName::Folder)
                     .on_click(move |e, w, cx| (*open_folder)(e, w, cx)),
@@ -1473,6 +1560,8 @@ fn document_actions(
                     L::TR_SAVE_READONLY_FORMAT
                 } else if can_save {
                     L::TR_SAVE_TIP
+                } else if st.dirty() && st.path.is_none() {
+                    L::TR_SAVE_NO_PATH
                 } else {
                     L::S_NO_CHANGES
                 }))
@@ -1542,10 +1631,12 @@ fn length_controls(
         ("tr-len-loose", L::TR_LOOSE),
     ]) {
         let input_focus = ed.len_input.read(cx).focus_handle(cx);
+        let focus =
+            crate::ui::keyed_tab_focus(window, cx, ElementId::Name(format!("{id}-focus").into()));
         let rule = TranscriptLengthRule::Preset(preset);
         let n = rule.budget(st.measure_language()).limit;
         let active = app.transcript_rule(chars) == rule;
-        let title = format!("{} {n}", t(name));
+        let title = format!("{} {n}", name.get(lang));
         let tip = format!(
             "{title} · {}",
             i18n::transcript_budget_pill(n as usize, chars, lang)
@@ -1554,6 +1645,7 @@ fn length_controls(
             div()
                 .id(id)
                 .test_support()
+                .track_focus(&focus)
                 .aria_label(tip.clone())
                 .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                 .role(Role::Button)
@@ -1565,12 +1657,6 @@ fn length_controls(
                     }
                 })
                 .focus_visible(|s| s.bg(ink.hover))
-                .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
-                    if matches!(e.keystroke.key.as_str(), "enter" | " ") {
-                        this.set_transcript_preset(preset, chars, cx);
-                        cx.stop_propagation();
-                    }
-                }))
                 .h(px(22.))
                 .px(px(space::S2))
                 .flex()
@@ -1978,6 +2064,8 @@ fn document(
                         .id("transcript-context-meta")
                         .test_support()
                         .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
                         .flex()
                         .items_center()
                         .gap(px(space::S1))
@@ -2065,7 +2153,10 @@ fn document(
                     div()
                         .id("transcript-format-badge")
                         .test_support()
-                        .flex_shrink_0()
+                        .min_w(px(64.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
                         .text_color(ink.faint)
                         .child(out_formats),
                 )
@@ -2075,12 +2166,12 @@ fn document(
                             div()
                                 .id("transcript-srt-mismatch")
                                 .test_support()
-                                .min_w_0()
+                                .min_w(px(56.0))
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .text_color(ink.warn)
-                                .child(t(L::TR_SRT_COUNT_CHANGED)),
+                                .child(L::TR_SRT_COUNT_CHANGED.get(lang)),
                         )
                 }),
         )
@@ -2112,25 +2203,26 @@ fn document(
                     .text_color(ink.warn)
                     .aria_label(jump_label.clone())
                     .when(over > 0, |d| {
-                        d.hover(|s| {
-                            s.bg(ink.warn.alpha(0.22))
-                                .border_color(ink.warn.alpha(0.45))
-                        })
-                        .focus_visible(|s| s.border_color(ink.warn))
-                        .role(Role::Button)
-                        .tab_index(0)
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(jump_tip).build(window, cx)
-                        })
-                        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                            if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
-                                this.jump_next_over_budget_line(window, cx);
-                                cx.stop_propagation();
-                            }
-                        }))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.jump_next_over_budget_line(window, cx)
-                        }))
+                        let focus = crate::ui::keyed_tab_focus(
+                            window,
+                            cx,
+                            ElementId::Name("transcript-over-budget-focus".into()),
+                        );
+                        d.track_focus(&focus)
+                            .hover(|s| {
+                                s.bg(ink.warn.alpha(0.22))
+                                    .border_color(ink.warn.alpha(0.45))
+                            })
+                            .focus_visible(|s| s.border_color(ink.warn))
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(jump_tip)
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.jump_next_over_budget_line(window, cx)
+                            }))
                     })
                     .child(
                         Icon::new(IconName::TriangleAlert)

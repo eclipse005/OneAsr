@@ -2379,3 +2379,100 @@ fn status_bar_surfaces_notice_detail_in_accessible_label(cx: &mut TestAppContext
     let description = description.expect("status message detail description");
     assert_eq!(description, "unsupported subtitle extension");
 }
+
+#[gpui_kit::test]
+fn status_bar_keeps_progress_and_notice_or_undo_while_running(cx: &mut TestAppContext) {
+    use crate::app::Notice;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let media = dir.join("running-feedback.wav");
+    std::fs::write(&media, b"stub").unwrap();
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.add_paths(vec![media], cx);
+            app.notice = None;
+            app.runner.set_test_progress("run-active", Some(0.5));
+            app.notice = Some(Notice::warn("运行中也要看到这条通知"));
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 880.0, 560.0);
+    let assert_feedback = |cx: &mut TestAppContext, width: f32, message: &str| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(
+                window.try_find("status-right").is_some(),
+                "{width}：运行中右侧反馈槽不能被进度顶掉"
+            );
+            let right = window.find("status-right").bounds();
+            let slot = window.find("status-message");
+            assert_eq!(
+                slot.label(),
+                Some(message.to_owned()).as_deref(),
+                "{width}：提示文案没有显示出来"
+            );
+            assert!(
+                window.try_find("status-run").is_some(),
+                "{width}：批次进度不能在运行中消失"
+            );
+            assert!(
+                window.try_find("status-run-progress").is_some(),
+                "{width}：进度条必须仍在"
+            );
+            let run = window.find("status-run").bounds();
+            assert!(
+                f32::from(run.size.width) > 1.0 && f32::from(run.size.height) > 1.0,
+                "{width}：进度被压成 0 尺寸：{run:?}"
+            );
+            assert!(
+                f32::from(run.origin.x) + f32::from(run.size.width)
+                    <= f32::from(right.origin.x) + 1.0,
+                "{width}：进度区压到了右侧反馈槽：run={run:?} right={right:?}"
+            );
+            assert!(
+                f32::from(right.origin.x) + f32::from(right.size.width) <= width + 0.5,
+                "{width}：右侧反馈溢出窗口：right={right:?}"
+            );
+        })
+        .expect("render status bar while running");
+    };
+    assert_feedback(cx, 880.0, "运行中也要看到这条通知");
+    cx.update_window(handle, |_, window, cx| {
+        window.resize(gpui_kit::size(gpui_kit::px(1360.0), gpui_kit::px(760.0)));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_feedback(cx, 1360.0, "运行中也要看到这条通知");
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let id = app.tasks()[0].id.clone();
+            app.queue.remove_task(&id, std::time::Instant::now());
+            app.notice = None;
+            cx.notify();
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.resize(gpui_kit::size(gpui_kit::px(880.0), gpui_kit::px(560.0)));
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("status-run").is_some());
+        assert!(
+            window.try_find("undo-last").is_some(),
+            "运行中撤销条也必须可见、可点"
+        );
+        let run = window.find("status-run").bounds();
+        let right = window.find("status-right").bounds();
+        assert!(
+            f32::from(run.origin.x) + f32::from(run.size.width) <= f32::from(right.origin.x) + 1.0,
+            "撤销条出现时进度不能被挤出去：run={run:?} right={right:?}"
+        );
+    })
+    .unwrap();
+}

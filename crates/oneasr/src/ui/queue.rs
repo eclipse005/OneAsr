@@ -134,7 +134,6 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         });
 
     let banner = app.start_blocker().map(|reason| {
-        let short = i18n::short_reason_in(app.ui_lang(), &reason);
         div()
             .id("queue-blocked")
             .w_full()
@@ -153,7 +152,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .small()
                     .text_color(ink.warn),
             )
-            .child(div().flex_1().min_w_0().child(i18n::queue_blocked(&short)))
+            .child(div().flex_1().min_w_0().child(i18n::queue_blocked(&reason)))
             .child(
                 btn::ghost("queue-blocked-models")
                     .small()
@@ -576,8 +575,12 @@ fn detail_body(
                 )
                 .child(
                     div()
+                        .id("queue-detail-status")
+                        .test_support()
                         .flex()
                         .items_center()
+                        .min_w_0()
+                        .overflow_hidden()
                         .gap(px(space::S2))
                         .child(status_tag(task, &status, cx))
                         .when(dismissible, |this| {
@@ -834,7 +837,7 @@ fn multi_detail_body(
     let can_start = tasks
         .iter()
         .any(|t| !matches!(t.status, TaskStatus::Processing | TaskStatus::Queued))
-        && app.start_blocker().is_none();
+        && first_start_blocker(app, tasks.iter().copied()).is_none();
     let has_active = queued > 0 || running > 0;
     let removable = tasks.iter().any(|t| !t.status.locks_row_actions());
 
@@ -971,6 +974,7 @@ struct BatchBarSnapshot {
     count: usize,
     total: usize,
     can_start: bool,
+    start_why: Option<String>,
     has_active: bool,
     removable: bool,
 }
@@ -1069,18 +1073,25 @@ fn queue_batch_bar(
             .iter()
             .filter_map(|id| app.tasks().iter().find(|t| t.id == *id))
             .collect();
+        let startable = tasks
+            .iter()
+            .copied()
+            .filter(|t| !matches!(t.status, TaskStatus::Processing | TaskStatus::Queued));
+        let blocked = first_start_blocker(app, startable);
         let can_start = tasks
             .iter()
             .any(|t| !matches!(t.status, TaskStatus::Processing | TaskStatus::Queued))
-            && app.start_blocker().is_none();
+            && blocked.is_none();
         let has_active = tasks
             .iter()
             .any(|t| matches!(t.status, TaskStatus::Processing | TaskStatus::Queued));
         let removable = tasks.iter().any(|t| !t.status.locks_row_actions());
+        let lang = app.ui_lang();
         *cache.read(cx).borrow_mut() = BatchBarSnapshot {
             count: tasks.len(),
             total,
             can_start,
+            start_why: blocked.map(|reason| i18n::short_reason_in(lang, &reason)),
             has_active,
             removable,
         };
@@ -1092,12 +1103,18 @@ fn queue_batch_bar(
     let lang = app.ui_lang();
     let count_label = i18n::selected_count_in(lang, snap.count);
 
+    let compact_bar = matches!(
+        layout::Width::from_px(f32::from(window.viewport_size().width)),
+        layout::Width::Compact
+    );
     let bar_base = div()
         .flex()
         .items_center()
-        .gap(px(space::S2))
-        .px(px(space::S3))
+        .gap(px(if compact_bar { space::S1 } else { space::S2 }))
+        .px(px(if compact_bar { space::S2 } else { space::S3 }))
         .py(px(6.0))
+        .max_w_full()
+        .min_w_0()
         .rounded(px(radius::PANEL))
         .bg(ink.surface)
         .border_1()
@@ -1149,7 +1166,7 @@ fn queue_batch_bar(
                 d.child(
                     btn::ghost("queue-batch-select-all")
                         .small()
-                        .label(t(L::QUEUE_SELECT_ALL))
+                        .label(L::QUEUE_SELECT_ALL.get(lang))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.select_all_on_page(TaskPageKind::Auto, cx);
                         })),
@@ -1163,8 +1180,9 @@ fn queue_batch_bar(
                 )
                 .small()
                 .icon(IconName::Play)
-                .label(t(L::QUEUE_BATCH_START))
+                .label(L::QUEUE_BATCH_START.get(lang))
                 .disabled(!snap.can_start)
+                .when_some(snap.start_why.clone(), |b, why| b.tooltip(why))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.start_selected_on_page(TaskPageKind::Auto, cx);
                 })),
@@ -1174,7 +1192,7 @@ fn queue_batch_bar(
                     btn::secondary("queue-batch-stop")
                         .small()
                         .icon(Icon::default().data(btn::STOP_GLYPH))
-                        .label(t(L::QUEUE_BATCH_STOP))
+                        .label(L::QUEUE_BATCH_STOP.get(lang))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.stop_selected_on_page(TaskPageKind::Auto, cx);
                         })),
@@ -1184,7 +1202,7 @@ fn queue_batch_bar(
                 btn::secondary("queue-batch-lang")
                     .small()
                     .icon(IconName::Languages)
-                    .label(t(L::QUEUE_BATCH_LANG))
+                    .label(L::QUEUE_BATCH_LANG.get(lang))
                     .disabled(!snap.removable)
                     .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                         let mut menu = menu.max_h(px(280.0)).min_w(px(196.0)).anchor_gap(px(12.0));
@@ -1203,7 +1221,7 @@ fn queue_batch_bar(
                     btn::secondary("queue-batch-hotwords")
                         .small()
                         .icon(IconName::Tags)
-                        .label(t(L::QUEUE_BATCH_HOTWORDS))
+                        .label(L::QUEUE_BATCH_HOTWORDS.get(lang))
                         .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                             hotword_menu_items(&hw, menu.anchor_gap(px(12.0)))
                         }),
@@ -1213,7 +1231,7 @@ fn queue_batch_bar(
                 btn::danger_ghost("queue-batch-remove")
                     .small()
                     .icon(IconName::Trash)
-                    .label(t(L::TASK_REMOVE))
+                    .label(L::TASK_REMOVE.get(lang))
                     .disabled(!snap.removable)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.remove_selected_on_page(TaskPageKind::Auto, cx);
@@ -1223,7 +1241,7 @@ fn queue_batch_bar(
                 btn::icon(
                     "queue-batch-clear",
                     IconName::X,
-                    t(L::QUEUE_CLEAR_SELECTION),
+                    L::QUEUE_CLEAR_SELECTION.get(lang),
                 )
                 .small()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1257,6 +1275,8 @@ fn queue_batch_bar(
             .left(px(space::S4))
             .right(px(space::S4))
             .flex()
+            .min_w_0()
+            .max_w_full()
             .justify_center()
             .child(bar)
             .into_any_element(),
@@ -1283,8 +1303,7 @@ fn start_verb(task: &Task) -> &'static str {
 
 fn start_block(app: &OneAsrApp, task: &Task) -> Option<String> {
     app.start_blocker_for(task)
-        .filter(|reason| i18n::is_model_reason(reason))
-        .map(|reason| i18n::engine_reason(&reason).to_owned())
+        .map(|reason| i18n::short_reason_in(app.ui_lang(), &reason))
 }
 
 #[derive(Clone)]
@@ -1634,12 +1653,16 @@ fn row(
                 .gap(px(status_gap))
                 .child(
                     div()
+                        .id(ElementId::Name(format!("queue-status-{}", task.id).into()))
+                        .test_support()
                         .w(px(status_col))
                         .flex_shrink_0()
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .justify_end()
                         .gap(px(space::S1))
+                        .overflow_hidden()
                         .child(status_tag(task, &status, cx)),
                 )
                 .child(
@@ -1838,6 +1861,9 @@ fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElem
     let failure = failure_message(task);
 
     let mut label = div()
+        .min_w_0()
+        .overflow_hidden()
+        .text_ellipsis()
         .text_size(px(fs::META))
         .font_weight(FontWeight(500.0))
         .font_features(crate::design::tabular())
@@ -1852,9 +1878,10 @@ fn status_tag(task: &Task, status: &str, cx: &mut Context<OneAsrApp>) -> AnyElem
             .hover(|style| style.text_color(ink.fg));
     }
 
-    let dot_el = div().size(px(6.0)).rounded_full().bg(dot);
+    let dot_el = div().flex_shrink_0().size(px(6.0)).rounded_full().bg(dot);
     let content = div()
-        .flex_shrink_0()
+        .min_w_0()
+        .max_w_full()
         .flex()
         .items_center()
         .gap(px(space::S1))
@@ -2067,8 +2094,9 @@ fn queue_area_menu(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> Rc<QueueArea
         this.select_all_on_page(TaskPageKind::Auto, cx);
     }));
     let clear = Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_all(cx)));
+    let pending_tasks = indices.iter().map(|&ix| &app.tasks()[ix]);
     Rc::new(QueueAreaMenu {
-        start_disabled: no_pending || app.start_blocker().is_some(),
+        start_disabled: no_pending || first_pending_blocker(app, pending_tasks).is_some(),
         select_all_disabled: indices.is_empty() || app.all_selected_for(TaskPageKind::Auto),
         clear_armed: app.clear_armed_for(TaskPageKind::Auto),
         add,
@@ -2171,7 +2199,7 @@ fn batch_row_menu_spec(
 
     Rc::new(BatchRowMenuSpec {
         count,
-        start_disabled: !has_startable || app.start_blocker().is_some(),
+        start_disabled: !has_startable || first_start_blocker(app, tasks.iter().copied()).is_some(),
         has_active,
         remove_disabled: !removable,
         start: Rc::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -2483,6 +2511,28 @@ pub(crate) enum QueuePrimary {
     Start { enabled: bool },
 }
 
+fn first_start_blocker<'a>(
+    app: &OneAsrApp,
+    tasks: impl IntoIterator<Item = &'a Task>,
+) -> Option<String> {
+    tasks
+        .into_iter()
+        .filter(|t| {
+            !matches!(t.status, TaskStatus::Processing | TaskStatus::Queued) && !t.needs_script()
+        })
+        .find_map(|t| app.start_blocker_for(t))
+}
+
+fn first_pending_blocker<'a>(
+    app: &OneAsrApp,
+    tasks: impl IntoIterator<Item = &'a Task>,
+) -> Option<String> {
+    tasks
+        .into_iter()
+        .filter(|t| t.status == TaskStatus::Pending && !t.needs_script())
+        .find_map(|t| app.start_blocker_for(t))
+}
+
 pub(crate) fn queue_primary(statuses: impl IntoIterator<Item = TaskStatus>) -> QueuePrimary {
     let mut pending = false;
     let mut active = false;
@@ -2521,7 +2571,11 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             .min_w(px(104.0))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_all(cx))),
         QueuePrimary::Start { enabled } => {
-            let blocked = app.start_blocker();
+            let pending_tasks = app
+                .queue_view_indices(TaskPageKind::Auto)
+                .into_iter()
+                .map(|ix| &app.tasks()[ix]);
+            let blocked = first_pending_blocker(app, pending_tasks);
             let mut button = btn::commit("start-all", header_owns)
                 .icon(IconName::Play)
                 .label(t(L::QUEUE_START_ALL))
@@ -2565,7 +2619,9 @@ pub fn actions(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             })
             .min_w(px(88.0))
             .disabled(!has_tasks)
-            .tooltip(if has_tasks {
+            .tooltip(if armed {
+                t(L::QUEUE_CLEAR_CONFIRM)
+            } else if has_tasks {
                 t(L::QUEUE_CLEAR)
             } else {
                 t(L::WHY_QUEUE_EMPTY)

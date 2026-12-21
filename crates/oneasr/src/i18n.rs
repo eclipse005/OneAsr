@@ -146,7 +146,7 @@ pub mod L {
 
     pub const MATCH_ADD_TASK: Str = Str::new("添加…", "Add…");
     pub const MATCH_ADD_TASK_TIP: Str = Str::new(
-        "拖入或选择音视频与同名文稿（txt/srt/vtt/ass）自动配对，也可先添音视频",
+        "拖入或选择音视频与同名文稿（txt/srt/vtt/ass）自动配对，也可先添加音视频",
         "Drop or pick media with matching scripts (txt/srt/vtt/ass) to auto-pair, or add media first",
     );
     pub const MATCH_UNPAIRED: Str = Str::new("未挂载文稿", "No script attached");
@@ -880,6 +880,10 @@ pub mod L {
         "语音转录仅支持音视频；文稿请到「文稿匹配」添加",
         "Transcription accepts media only; add scripts in Script matching",
     );
+    pub const DROP_NOTHING_ADDED: Str = Str::new(
+        "没有可添加的文件：支持音视频与 TXT / SRT / VTT / ASS 文稿，已在队列里的会跳过",
+        "Nothing to add: media and TXT / SRT / VTT / ASS scripts are accepted; items already in the queue are skipped",
+    );
     pub const TR_SAVE_READONLY_FORMAT: Str = Str::new(
         "VTT / ASS 仅提取正文用于打轴，不回写原文件",
         "VTT / ASS text is staged for alignment; source file isn't overwritten",
@@ -945,8 +949,8 @@ pub mod L {
     pub const NO_PENDING: Str = Str::new("没有待处理的任务", "No pending tasks");
     pub const SCRIPT_ATTACHED_OK: Str = Str::new("已挂上文稿", "Script attached");
     pub const SCRIPT_NO_MEDIA: Str = Str::new(
-        "没有可配对的媒体：把它和同名音视频一起拖进来，或在某一行上点「加文稿」",
-        "No matching media: drop it together with the same-named audio/video, or use Add script on a row",
+        "没有可配对的媒体：把它和同名音视频一起拖进来，或在某一行上点「挂载文稿」",
+        "No matching media: drop it together with the same-named audio/video, or use Attach script on a row",
     );
     pub const SPLITTING: Str = Str::new("正在断句…", "Splitting…");
     pub const SPLIT_DONE: Str = Str::new("已按长度断句", "Long lines split");
@@ -1297,13 +1301,23 @@ pub fn quit_body(parts: &[String], running: bool) -> String {
     out
 }
 
-pub fn queue_blocked(short: &str) -> String {
-    match ui_lang() {
-        UiLang::Zh => format!("模型还没就绪（{short}）。先选择目录或下载模型，再开始。"),
-        UiLang::En => {
-            format!("Models are not ready ({short}). Choose a folder or download weights first.")
-        }
+pub fn queue_blocked(reason: &str) -> String {
+    queue_blocked_in(ui_lang(), reason)
+}
+
+pub fn queue_blocked_in(lang: UiLang, reason: &str) -> String {
+    if is_model_reason(reason) {
+        let short = short_reason_in(lang, reason);
+        return match lang {
+            UiLang::Zh => format!("模型还没就绪（{short}）。先选择目录或下载模型，再开始。"),
+            UiLang::En => {
+                format!(
+                    "Models are not ready ({short}). Choose a folder or download weights first."
+                )
+            }
+        };
     }
+    short_reason_in(lang, reason)
 }
 
 pub fn saved_all(n: usize) -> String {
@@ -1325,6 +1339,14 @@ pub fn hotword_delete_body(name: &str, n: usize) -> String {
 
 pub fn is_model_reason(reason: &str) -> bool {
     let lower = reason.to_ascii_lowercase();
+    // 语言/热词拦截文案里也会提到「模型」，但它们不是模型没就绪。
+    if reason.contains("支持的语种")
+        || lower.contains("not supported by")
+        || reason.contains("热词组")
+        || lower.contains("hotword group")
+    {
+        return false;
+    }
     reason.contains("模型")
         || reason.contains("权重")
         || lower.contains("model folder")
@@ -1333,6 +1355,7 @@ pub fn is_model_reason(reason: &str) -> bool {
         || lower.contains(".nemo weights")
 }
 
+#[cfg(test)]
 pub fn engine_reason(reason: &str) -> &'static str {
     engine_reason_in(ui_lang(), reason)
 }
@@ -2673,5 +2696,39 @@ mod tests {
         assert_eq!(source_language_short("zh", UiLang::Zh), "中文");
         assert_eq!(source_language_short("zh", UiLang::En), "ZH");
         assert_eq!(source_language_short("yue", UiLang::En), "YUE");
+    }
+
+    #[test]
+    fn queue_blocked_names_non_model_reasons_instead_of_blaming_models() {
+        let lang_zh = oneasr_core::i18n::language_not_supported_by_model("zh", "Fluid Speech Pro");
+        assert!(!is_model_reason(&lang_zh), "{lang_zh}");
+        let msg = queue_blocked_in(UiLang::Zh, &lang_zh);
+        assert_eq!(msg, lang_zh, "非模型原因必须原样展示真正原因");
+        assert!(!msg.contains("模型还没就绪"));
+
+        let hotword_zh = oneasr_core::i18n::hotword_group_empty("空组");
+        assert!(!is_model_reason(&hotword_zh));
+        assert_eq!(queue_blocked_in(UiLang::Zh, &hotword_zh), hotword_zh);
+        let model_zh = "语音识别 模型目录不存在: /tmp/models";
+        assert!(is_model_reason(model_zh));
+        assert!(queue_blocked_in(UiLang::Zh, model_zh).contains("模型还没就绪"));
+
+        let lang_en = "\"zh\" is not supported by Fluid Speech Pro — pick another language or switch models in settings";
+        assert!(!is_model_reason(lang_en), "{lang_en}");
+        let msg = queue_blocked_in(UiLang::En, lang_en);
+        assert_eq!(msg, lang_en, "non-model blocker must keep its own wording");
+        assert!(!msg.contains("Models are not ready"));
+        let hotword_en = oneasr_core::i18n::hotword_group_empty("Empty");
+        assert_eq!(queue_blocked_in(UiLang::En, &hotword_en), hotword_en);
+        let model_en = "Speech recognition model folder not found: /tmp/models";
+        assert!(queue_blocked_in(UiLang::En, model_en).contains("Models are not ready"));
+    }
+
+    #[test]
+    fn script_copy_uses_current_ui_labels() {
+        assert!(L::MATCH_ADD_TASK_TIP.zh.contains("也可先添加音视频"));
+        assert!(L::SCRIPT_NO_MEDIA.zh.contains("「挂载文稿」"));
+        assert!(L::SCRIPT_NO_MEDIA.en.contains("Attach script"));
+        assert!(!L::SCRIPT_NO_MEDIA.zh.contains("加文稿"));
     }
 }

@@ -471,12 +471,17 @@ impl RunnerState {
         tx: &Sender<Msg>,
         page: Option<TaskPageKind>,
     ) -> AppEffects {
-        let first_pending = queue.tasks().iter().find(|t| {
-            t.status == TaskStatus::Pending
-                && !t.needs_script()
-                && page.is_none_or(|want| t.page_kind() == want)
-        });
-        let Some(first_pending) = first_pending else {
+        let candidates: Vec<Task> = queue
+            .tasks()
+            .iter()
+            .filter(|t| {
+                t.status == TaskStatus::Pending
+                    && !t.needs_script()
+                    && page.is_none_or(|want| t.page_kind() == want)
+            })
+            .cloned()
+            .collect();
+        if candidates.is_empty() {
             if page == Some(TaskPageKind::Script)
                 && queue
                     .tasks()
@@ -486,16 +491,21 @@ impl RunnerState {
                 return AppEffects::notice(Notice::warn(crate::i18n::t(L::WHY_NO_SCRIPT)));
             }
             return AppEffects::notice(Notice::info(crate::i18n::t(L::NO_PENDING)));
-        };
-        // 拦截原因按页取：自动页看全局就绪，文稿页只看这一行要的对齐器等条件。
-        let blocked = match page {
-            Some(TaskPageKind::Script) => {
-                Self::start_blocker_for(settings, hotwords, first_pending)
+        }
+        // 每一行都要过自己的门禁：自动页也一样，不能只看全局设置而漏掉
+        // 某一行不支持的语言或空热词组。
+        for task in &candidates {
+            if let Some(reason) = Self::start_blocker_for(settings, hotwords, task) {
+                return AppEffects::notice(blocked_notice(reason));
             }
-            _ => Self::start_blocker(settings),
-        };
-        if let Some(reason) = blocked {
-            return AppEffects::notice(Notice::warn(reason));
+        }
+        // 文稿页全部开始与单行开始同一口径：先把可回写的脏文稿保存好，
+        // 只读格式或 SRT 拆行不匹配留在内存里交给 worker。
+        if page == Some(TaskPageKind::Script) {
+            let ids: Vec<String> = candidates.iter().map(|t| t.id.clone()).collect();
+            if let Err(err) = queue.save_ready_scripts(&ids) {
+                return AppEffects::notice(Notice::error(crate::i18n::script_save_blocked(&err)));
+            }
         }
 
         self.batch.get_or_insert(BatchState::default());
@@ -542,17 +552,9 @@ impl RunnerState {
         {
             return AppEffects::default();
         }
-        // SRT 拆并行后只能用内存正文打轴，保留脏标记和源文件时间戳。
-        let needs_save = row
-            .transcript
-            .as_ref()
-            .is_some_and(|s| s.dirty() && !s.is_srt_line_count_mismatch());
-        if needs_save
-            && let Some(Err(err)) = queue
-                .find_task_mut(id)
-                .and_then(|t| t.transcript.as_mut())
-                .map(|s| s.save())
-        {
+        // 只保存可回写的文稿；VTT/ASS 与 SRT 拆行不匹配只把内存正文交给
+        // worker，保留脏标记和源文件时间戳。
+        if let Err(err) = queue.save_ready_scripts(std::slice::from_ref(&row.id)) {
             return AppEffects::notice(Notice::error(crate::i18n::script_save_blocked(&err)));
         }
         if let Some(reason) = Self::start_blocker_for(settings, hotwords, &row) {
@@ -586,7 +588,7 @@ impl RunnerState {
                     && !t.needs_script()
             })
             .collect();
-        let Some(first) = eligible.first() else {
+        if eligible.is_empty() {
             if ids
                 .iter()
                 .filter_map(|id| queue.find_task(id))
@@ -595,23 +597,15 @@ impl RunnerState {
                 return AppEffects::notice(Notice::warn(crate::i18n::t(L::WHY_NO_SCRIPT)));
             }
             return AppEffects::notice(Notice::info(crate::i18n::t(L::NO_PENDING)));
-        };
-        if let Some(reason) = Self::start_blocker_for(settings, hotwords, first) {
-            return AppEffects::notice(blocked_notice(reason));
         }
         for row in &eligible {
-            let needs_save = row
-                .transcript
-                .as_ref()
-                .is_some_and(|s| s.dirty() && !s.is_srt_line_count_mismatch());
-            if needs_save
-                && let Some(Err(err)) = queue
-                    .find_task_mut(&row.id)
-                    .and_then(|t| t.transcript.as_mut())
-                    .map(|s| s.save())
-            {
-                return AppEffects::notice(Notice::error(crate::i18n::script_save_blocked(&err)));
+            if let Some(reason) = Self::start_blocker_for(settings, hotwords, row) {
+                return AppEffects::notice(blocked_notice(reason));
             }
+        }
+        let ids: Vec<String> = eligible.iter().map(|row| row.id.clone()).collect();
+        if let Err(err) = queue.save_ready_scripts(&ids) {
+            return AppEffects::notice(Notice::error(crate::i18n::script_save_blocked(&err)));
         }
         self.batch.get_or_insert(BatchState::default());
         for row in &eligible {
@@ -2026,6 +2020,207 @@ mod tests {
         assert_eq!(queue.find_task("b.wav").unwrap().status, TaskStatus::Queued);
         assert_eq!(
             queue.find_task("d.wav").unwrap().status,
+            TaskStatus::Pending
+        );
+    }
+
+    fn script_task(
+        dir: &std::path::Path,
+        name: &str,
+        script_name: &str,
+        original: &str,
+    ) -> (Task, PathBuf) {
+        let media = dir.join(name);
+        let script_path = dir.join(script_name);
+        std::fs::write(&media, b"stub").unwrap();
+        std::fs::write(&script_path, original).unwrap();
+        let mut row = task(name);
+        row.path = media;
+        row.page = crate::app::task::TaskPageKind::Script;
+        let parsed = oneasr_core::transcript::read_transcript(&script_path).unwrap();
+        let mut staged = crate::app::task::StagedTranscript::from_core_with_language(
+            &parsed,
+            Some(script_path.clone()),
+            "zh",
+        );
+        staged.set_text("edited".into());
+        row.transcript = Some(staged);
+        (row, script_path)
+    }
+
+    #[test]
+    fn readonly_dirty_scripts_start_and_save_on_quit_without_error() {
+        let dir = crate::app::task::TaskTestDir::new();
+        let settings = alignment_settings(&dir.0);
+        let store = HotwordStore::default();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut runner = RunnerState::default();
+        runner.running_id = Some("active".into());
+        let mut queue = QueueState::default();
+        let (vtt, vtt_path) = script_task(
+            &dir.0,
+            "v.wav",
+            "v.vtt",
+            "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nold\n",
+        );
+        let (ass, ass_path) = script_task(
+            &dir.0,
+            "a.wav",
+            "a.ass",
+            "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,old",
+        );
+        queue.tasks = vec![vtt, ass];
+
+        let fx = runner.start_task(&mut queue, "v.wav", &settings, &store, &tx);
+        assert!(fx.notice.is_none(), "只读文稿开始不应被回写错误挡住");
+        assert_eq!(queue.find_task("v.wav").unwrap().status, TaskStatus::Queued);
+        assert_eq!(
+            queue.find_task("v.wav").unwrap().script().unwrap().text(),
+            "edited"
+        );
+
+        let fx = runner.start_tasks(&mut queue, &["a.wav".into()], &settings, &store, &tx);
+        assert!(fx.notice.is_none(), "批量开始只读文稿也不应报回写错误");
+        assert_eq!(queue.find_task("a.wav").unwrap().status, TaskStatus::Queued);
+
+        let (saved, errors) = queue.save_dirty_scripts();
+        assert_eq!(saved, 0);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(std::fs::read_to_string(vtt_path).unwrap().contains("old"));
+        assert!(std::fs::read_to_string(ass_path).unwrap().contains("old"));
+    }
+
+    #[test]
+    fn start_all_for_validates_each_row_and_saves_transcript_script() {
+        let dir = crate::app::task::TaskTestDir::new();
+        let settings = alignment_settings(&dir.0);
+        let store = HotwordStore::default();
+        let (tx, _rx) = std::sync::mpsc::channel();
+
+        // Auto 页：第一行就绪、第二行语言不受支持，必须整批拒绝且不排入第一行。
+        let dir2 = crate::app::task::TaskTestDir::new();
+        let mut settings_auto = qwen_settings();
+        settings_auto.output_srt = true;
+        let asr_id = oneasr_core::ModelId::Qwen3Asr06B;
+        let align_id = settings_auto.timeline_aligner();
+        settings_auto.set_model_dir(
+            asr_id,
+            oneasr_core::model::testing::install_catalog_dir(asr_id, &dir2.0),
+        );
+        settings_auto.set_model_dir(
+            align_id,
+            oneasr_core::model::testing::install_catalog_dir(align_id, &dir2.0),
+        );
+        let mut good = task("good.wav");
+        good.language = "zh".into();
+        let mut bad = task("bad.wav");
+        bad.language = "uk".into();
+        let mut queue = QueueState::default();
+        queue.tasks = vec![good, bad];
+        let mut runner = RunnerState::default();
+        runner.running_id = Some("active".into());
+        let fx = runner.start_all_for(
+            &mut queue,
+            &settings_auto,
+            &store,
+            &tx,
+            Some(crate::app::task::TaskPageKind::Auto),
+        );
+        let notice = fx.notice.expect("第二行被挡住时要报原因");
+        assert_eq!(notice.kind, NoticeKind::Warn);
+        assert!(
+            notice.message(oneasr_core::i18n::UiLang::En).contains("uk"),
+            "提示要点名挡住的那一行原因：{}",
+            notice.message(oneasr_core::i18n::UiLang::En)
+        );
+        assert_eq!(
+            queue.find_task("good.wav").unwrap().status,
+            TaskStatus::Pending
+        );
+        assert_eq!(
+            queue.find_task("bad.wav").unwrap().status,
+            TaskStatus::Pending
+        );
+
+        // Transcript 页：全部开始前要保存可回写的脏文稿。
+        let (row, path) = script_task(&dir.0, "ready.wav", "ready.txt", "original");
+        let mut queue = QueueState::default();
+        queue.tasks = vec![row];
+        let fx = runner.start_all_for(
+            &mut queue,
+            &settings,
+            &store,
+            &tx,
+            Some(crate::app::task::TaskPageKind::Script),
+        );
+        assert!(fx.notice.is_none());
+        assert_eq!(
+            queue.find_task("ready.wav").unwrap().status,
+            TaskStatus::Queued
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "edited");
+        assert!(
+            !queue
+                .find_task("ready.wav")
+                .unwrap()
+                .script()
+                .unwrap()
+                .dirty()
+        );
+    }
+
+    #[test]
+    fn start_tasks_prevalidates_all_saves_before_writing_any() {
+        let dir = crate::app::task::TaskTestDir::new();
+        let settings = alignment_settings(&dir.0);
+        let store = HotwordStore::default();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (first, first_path) = script_task(&dir.0, "first.wav", "first.txt", "original first");
+        assert_eq!(first.script().unwrap().text(), "edited");
+        let blocked_dir = dir.0.join("target-is-a-directory.txt");
+        std::fs::create_dir_all(&blocked_dir).unwrap();
+        let mut second = task("second.wav");
+        second.page = crate::app::task::TaskPageKind::Script;
+        let parsed = oneasr_core::transcript::read_transcript(&first_path).unwrap();
+        let mut second_staged = crate::app::task::StagedTranscript::from_core_with_language(
+            &parsed,
+            Some(blocked_dir),
+            "zh",
+        );
+        second_staged.set_text("edited second".into());
+        second.transcript = Some(second_staged);
+        let mut queue = QueueState::default();
+        queue.tasks = vec![first, second];
+        let mut runner = RunnerState::default();
+        runner.running_id = Some("active".into());
+        let fx = runner.start_tasks(
+            &mut queue,
+            &["first.wav".into(), "second.wav".into()],
+            &settings,
+            &store,
+            &tx,
+        );
+        let notice = fx.notice.expect("第二份保存预校验失败必须挡住整批");
+        assert_eq!(notice.kind, NoticeKind::Error);
+        assert_eq!(
+            std::fs::read_to_string(&first_path).unwrap(),
+            "original first",
+            "预校验失败时第一份也不能先写下去"
+        );
+        assert!(
+            queue
+                .find_task("first.wav")
+                .unwrap()
+                .script()
+                .unwrap()
+                .dirty()
+        );
+        assert_eq!(
+            queue.find_task("first.wav").unwrap().status,
+            TaskStatus::Pending
+        );
+        assert_eq!(
+            queue.find_task("second.wav").unwrap().status,
             TaskStatus::Pending
         );
     }

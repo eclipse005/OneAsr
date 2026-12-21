@@ -1623,3 +1623,106 @@ fn queue_batch_bar_leaves_the_last_row_clear_when_scrolled_to_the_end(cx: &mut T
     })
     .expect("scroll queue to the end");
 }
+
+#[gpui_kit::test]
+fn long_queue_status_truncates_inside_fixed_status_column(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let media = dir.join("long-status.wav");
+    std::fs::write(&media, b"stub").unwrap();
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.add_paths(vec![media], cx);
+            let id = app.tasks()[0].id.clone();
+            let task = app.queue.find_task_mut(&id).unwrap();
+            task.interrupted = true;
+            task.resume_hint = Some("非常长的状态文案".repeat(8));
+            app.select(&id, cx);
+        });
+    });
+    let id = cx.update(|cx| app.read(cx).tasks()[0].id.clone());
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        for container in [
+            format!("queue-status-{id}"),
+            "queue-detail-status".to_owned(),
+        ] {
+            let outer = window.find(container.clone()).bounds();
+            let left = f32::from(outer.origin.x);
+            let right = left + f32::from(outer.size.width);
+            for element in window.within(container.clone()).elements() {
+                let b = element.bounds();
+                let l = f32::from(b.origin.x);
+                let r = l + f32::from(b.size.width);
+                assert!(
+                    l >= left - 0.5 && r <= right + 0.5,
+                    "{container} 里状态文本溢出固定宽度：{:?} at {b:?} outer={outer:?}",
+                    element.path()
+                );
+            }
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn queue_batch_bar_fits_at_minimum_window_width(cx: &mut TestAppContext) {
+    use crate::app::task::TaskPageKind;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let files: Vec<_> = ["qfit-a.wav", "qfit-b.wav", "qfit-c.wav"]
+        .into_iter()
+        .map(|name| {
+            let p = dir.join(name);
+            std::fs::write(&p, b"stub").unwrap();
+            p
+        })
+        .collect();
+    clear_rows(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.settings.mutate(|s| s.ui_language = "en".into());
+            app.add_paths(files, cx);
+            let first = app.tasks()[0].id.clone();
+            let second = app.tasks()[1].id.clone();
+            app.toggle_select_row(TaskPageKind::Auto, &first, cx);
+            app.toggle_select_row(TaskPageKind::Auto, &second, cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 880.0, 560.0);
+    cx.update_window(handle, |_, window, cx| {
+        cx.set_reduce_motion(true);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let bar = window.find("queue-batch-bar").bounds();
+        let wrap = window.find("queue-list-wrap").bounds();
+        assert!(
+            f32::from(bar.origin.x) >= f32::from(wrap.origin.x) - 0.5
+                && f32::from(bar.origin.x) + f32::from(bar.size.width)
+                    <= f32::from(wrap.origin.x) + f32::from(wrap.size.width) + 0.5,
+            "批量栏必须收在窗口内：bar={bar:?} wrap={wrap:?}"
+        );
+        for element in window.within("queue-batch-bar").elements() {
+            let b = element.bounds();
+            assert!(
+                f32::from(b.origin.x) >= f32::from(bar.origin.x) - 0.5
+                    && f32::from(b.origin.x) + f32::from(b.size.width)
+                        <= f32::from(bar.origin.x) + f32::from(bar.size.width) + 0.5,
+                "批量栏控件溢出被裁切：{:?} at {b:?} bar={bar:?}",
+                element.path()
+            );
+        }
+    })
+    .unwrap();
+}

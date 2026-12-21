@@ -101,6 +101,7 @@ impl OneAsrApp {
         chars: bool,
         cx: &mut Context<Self>,
     ) {
+        crate::app::note_activation();
         self.set_length_rule(TranscriptLengthRule::Preset(p), chars, cx);
     }
     pub fn set_transcript_custom_limit(
@@ -753,12 +754,23 @@ impl OneAsrApp {
     }
 
     pub(crate) fn close_transcript_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let return_to_editor = self.transcript_editor.as_ref().is_some_and(|ed| {
+            ed.state.read(cx).focus_handle(cx).is_focused(window)
+                || ed.search_input.read(cx).focus_handle(cx).is_focused(window)
+                || ed
+                    .replace_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+        });
         if let Some(ed) = &mut self.transcript_editor {
             ed.search_open = false;
             ed.search_decorations.clear(cx);
             ed.state.update(cx, |s, cx| {
                 s.close_search(cx);
-                s.focus(window, cx);
+                if return_to_editor {
+                    s.focus(window, cx);
+                }
             });
             cx.notify();
         }
@@ -859,6 +871,7 @@ impl OneAsrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        crate::app::note_activation();
         let Some(ed) = &mut self.transcript_editor else {
             return;
         };
@@ -923,6 +936,17 @@ impl OneAsrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .queue
+            .find_task(id)
+            .is_some_and(|t| t.status.locks_transcript_actions())
+        {
+            self.apply_effects(
+                AppEffects::notice(Notice::warn(crate::i18n::t(L::TR_EDIT_LOCKED))),
+                cx,
+            );
+            return;
+        }
         self.sync_from_transcript_editor(cx);
         let dirty = self
             .queue

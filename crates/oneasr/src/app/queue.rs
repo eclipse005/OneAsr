@@ -697,20 +697,37 @@ impl QueueState {
             .map(|t| (t.id.as_str(), t.name.as_str()))
     }
 
-    pub(crate) fn save_dirty_scripts(&mut self) -> (usize, Vec<String>) {
-        let dirty_ids: Vec<(String, String)> = self
-            .tasks
-            .iter()
-            .filter(|t| t.script().is_some_and(|s| s.dirty()))
-            .map(|t| (t.id.clone(), t.name.clone()))
-            .collect();
-        let mut saved = 0usize;
+    /// 先把所有待保存的文稿内容都算好/校验完，再逐份落盘；任何一份
+    /// 预校验失败时一份都不写，避免退出/批量开始被挡住前已改了一半磁盘。
+    fn save_matching_dirty_scripts(
+        &mut self,
+        mut select: impl FnMut(&Task) -> bool,
+    ) -> (usize, Vec<String>) {
+        let mut prepared: Vec<(String, String, PathBuf, String)> = Vec::new();
         let mut errors = Vec::new();
-        for (id, name) in dirty_ids {
+        for task in &self.tasks {
+            if !select(task) {
+                continue;
+            }
+            let Some(st) = task.script() else {
+                continue;
+            };
+            match st.prepare_save() {
+                Ok((path, payload)) => {
+                    prepared.push((task.id.clone(), task.name.clone(), path, payload));
+                }
+                Err(err) => errors.push(format!("{}：{err}", task.name)),
+            }
+        }
+        if !errors.is_empty() {
+            return (0, errors);
+        }
+        let mut saved = 0usize;
+        for (id, name, path, payload) in prepared {
             let outcome = self
                 .find_task_mut(&id)
                 .and_then(|t| t.script_mut())
-                .map(|st| st.save());
+                .map(|st| st.commit_save(&path, payload));
             match outcome {
                 Some(Ok(())) => saved += 1,
                 Some(Err(err)) => errors.push(format!("{name}：{err}")),
@@ -718,6 +735,32 @@ impl QueueState {
             }
         }
         (saved, errors)
+    }
+
+    pub(crate) fn save_dirty_scripts(&mut self) -> (usize, Vec<String>) {
+        // 只读格式（VTT / ASS）与无源文件文稿只把编辑留在内存里供本次
+        // 打轴使用，不能因为无法回写原文件而挡住「保存并退出」。
+        self.save_matching_dirty_scripts(|t| {
+            t.script()
+                .is_some_and(|s| s.dirty() && s.can_save_in_place())
+        })
+    }
+
+    /// 开始任务前保存指定行里可回写的脏文稿；SRT 拆行不匹配保持原行为，
+    /// 只留在内存里，不在这里报错。
+    pub(crate) fn save_ready_scripts(&mut self, ids: &[String]) -> Result<usize, String> {
+        let target: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let (saved, errors) = self.save_matching_dirty_scripts(|t| {
+            target.contains(t.id.as_str())
+                && t.script().is_some_and(|s| {
+                    s.dirty() && s.can_save_in_place() && !s.is_srt_line_count_mismatch()
+                })
+        });
+        if let Some(err) = errors.into_iter().next() {
+            Err(err)
+        } else {
+            Ok(saved)
+        }
     }
 
     pub(crate) fn records(&self) -> Vec<oneasr_core::task::QueueRecord> {
@@ -914,7 +957,17 @@ impl QueueState {
                 .map(|t| t.id.clone())
                 .or_else(|| {
                     if media.is_empty() {
-                        self.match_selected_id().map(str::to_owned)
+                        // 空白区/窗口拖入不回退到已挂文稿的选中行：那种替换
+                        // 必须走 request_replace 的脏改动确认，不能从队列层
+                        // 静默覆盖。只允许给未挂载的选中行补一份文稿。
+                        self.match_selected_id()
+                            .and_then(|id| {
+                                self.tasks
+                                    .iter()
+                                    .find(|t| t.id == id && t.page_kind() == TaskPageKind::Script)
+                            })
+                            .filter(|t| !t.has_script())
+                            .map(|t| t.id.clone())
                     } else {
                         None
                     }
@@ -965,6 +1018,13 @@ impl QueueState {
             } else {
                 crate::i18n::tasks_added(added)
             }));
+        } else if added == 0
+            && paired == 0
+            && !saw_error
+            && !scripts_ignored
+            && effects.notice.is_none()
+        {
+            effects.notice = Some(Notice::warn(crate::i18n::t(L::DROP_NOTHING_ADDED)));
         }
         if added > 0 {
             if last_attached.is_none() && screen == Screen::Transcript {
@@ -1571,14 +1631,18 @@ impl QueueState {
         asr: ModelId,
         hotwords: &HotwordStore,
     ) -> AppEffects {
-        if let Some(t) = self.find_task_mut(id) {
-            t.language = lang.to_owned();
-            if let Some(staged) = t.script_mut() {
-                staged.set_task_language(lang);
-            }
-            t.hotword_group =
-                reconcile_hotword_group(hotwords, asr, &t.language, t.hotword_group.clone());
+        let Some(t) = self
+            .find_task_mut(id)
+            .filter(|t| !t.status.locks_row_actions())
+        else {
+            return AppEffects::default();
+        };
+        t.language = lang.to_owned();
+        if let Some(staged) = t.script_mut() {
+            staged.set_task_language(lang);
         }
+        t.hotword_group =
+            reconcile_hotword_group(hotwords, asr, &t.language, t.hotword_group.clone());
         AppEffects::notify().with_save_queue()
     }
 
@@ -1588,9 +1652,13 @@ impl QueueState {
         group: Option<String>,
         asr: ModelId,
     ) -> AppEffects {
-        if let Some(t) = self.find_task_mut(id)
-            && asr.supports_hotwords(&t.language)
-        {
+        let Some(t) = self
+            .find_task_mut(id)
+            .filter(|t| !t.status.locks_row_actions())
+        else {
+            return AppEffects::default();
+        };
+        if asr.supports_hotwords(&t.language) {
             t.hotword_group = group;
         }
         AppEffects::notify().with_save_queue()
@@ -1824,6 +1892,11 @@ impl OneAsrApp {
             Screen::Transcript => TaskPageKind::Script,
             _ => TaskPageKind::Auto,
         };
+        if page == TaskPageKind::Script {
+            // 撤销快照取的是队列里的文稿状态：先收下编辑器里尚未同步的
+            // 最新正文，否则清空后撤销回来的会是上一版。
+            self.sync_from_transcript_editor(cx);
+        }
         let running_on_page = self
             .runner
             .running_id()
@@ -3355,5 +3428,144 @@ mod tests {
         assert!(q.update_row_swipe(TaskPageKind::Auto, "b.wav"));
         assert_eq!(q.selected_ids(TaskPageKind::Auto), vec!["d.wav", "e.wav"]);
         assert!(q.consume_row_swipe_click());
+    }
+
+    #[test]
+    fn readonly_dirty_scripts_are_skipped_by_save_dirty_scripts() {
+        let dir = crate::app::task::TaskTestDir::new();
+        let mut q = QueueState::default();
+        for (name, ext, raw) in [
+            (
+                "a.wav",
+                "vtt",
+                "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nold\n",
+            ),
+            (
+                "b.wav",
+                "ass",
+                "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,old",
+            ),
+        ] {
+            let script_path = dir
+                .0
+                .join(format!("{}.{ext}", name.trim_end_matches(".wav")));
+            std::fs::write(&script_path, raw).unwrap();
+            let mut row = task(name);
+            row.page = TaskPageKind::Script;
+            let parsed = oneasr_core::transcript::read_transcript(&script_path).unwrap();
+            let mut staged = crate::app::task::StagedTranscript::from_core_with_language(
+                &parsed,
+                Some(script_path.clone()),
+                "zh",
+            );
+            staged.set_text("edited in memory".into());
+            assert!(staged.dirty() && !staged.can_save_in_place());
+            row.transcript = Some(staged);
+            q.tasks.push(row);
+        }
+        let (saved, errors) = q.save_dirty_scripts();
+        assert_eq!(saved, 0);
+        assert!(errors.is_empty(), "只读文稿不能挡住保存并退出：{errors:?}");
+        for (name, ext) in [("a.wav", "vtt"), ("b.wav", "ass")] {
+            let path = dir
+                .0
+                .join(format!("{}.{ext}", name.trim_end_matches(".wav")));
+            let on_disk = std::fs::read_to_string(path).unwrap();
+            assert!(on_disk.contains("old"), "源文件不应被改写：{on_disk}");
+            let row = q.find_task(name).unwrap();
+            assert_eq!(row.script().unwrap().text(), "edited in memory");
+            assert!(row.script().unwrap().dirty());
+        }
+    }
+
+    #[test]
+    fn empty_unsupported_and_duplicate_drops_emit_a_notice() {
+        let dir = crate::app::task::TaskTestDir::new();
+        let media = dir.0.join("clip.wav");
+        let pdf = dir.0.join("notes.pdf");
+        let empty = dir.0.join("empty-folder");
+        std::fs::write(&media, b"stub").unwrap();
+        std::fs::write(&pdf, b"pdf").unwrap();
+        std::fs::create_dir_all(&empty).unwrap();
+        let settings = Settings::default();
+        let store = HotwordStore::default();
+        let mut q = QueueState::default();
+        let first = q.add_paths(vec![media.clone()], &settings, &store, Screen::Queue);
+        assert!(first.notice.is_some());
+        assert_eq!(q.tasks.len(), 1);
+        for dropped in [vec![pdf], vec![media], vec![empty]] {
+            let fx = q.add_paths(dropped, &settings, &store, Screen::Queue);
+            let notice = fx.notice.expect("没有新增内容时不能静默无反应");
+            assert_eq!(notice.kind, NoticeKind::Warn);
+            assert_eq!(
+                notice.text,
+                crate::i18n::t(crate::i18n::L::DROP_NOTHING_ADDED)
+            );
+        }
+        assert_eq!(q.tasks.len(), 1);
+    }
+
+    #[test]
+    fn single_language_and_hotword_setters_respect_row_lock() {
+        let store = HotwordStore {
+            groups: vec![HotwordGroup {
+                id: "zh-only".into(),
+                name: "中文".into(),
+                words: "一".into(),
+                language: "zh".into(),
+            }],
+            ..Default::default()
+        };
+        let mut locked = task("locked.wav");
+        locked.status = TaskStatus::Processing;
+        locked.language = "zh".into();
+        let mut free = task("free.wav");
+        free.language = "zh".into();
+        let mut q = QueueState {
+            tasks: vec![locked, free],
+            ..Default::default()
+        };
+        let asr = oneasr_core::ModelId::Qwen3Asr06B;
+        q.set_language("locked.wav", "en", asr, &store);
+        q.set_hotword_group("locked.wav", Some("zh-only".into()), asr);
+        let locked = q.find_task("locked.wav").unwrap();
+        assert_eq!(locked.language, "zh");
+        assert_eq!(locked.hotword_group, None);
+
+        q.set_language("free.wav", "en", asr, &store);
+        q.set_hotword_group("free.wav", Some("zh-only".into()), asr);
+        let free = q.find_task("free.wav").unwrap();
+        assert_eq!(free.language, "en");
+    }
+
+    #[test]
+    fn blank_transcript_drop_only_fills_an_unpaired_selection() {
+        let dir = crate::app::task::TaskTestDir::new();
+        let script = |name: &str, text: &str| {
+            let path = dir.0.join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let media = dir.0.join("clip.wav");
+        std::fs::write(&media, b"stub").unwrap();
+        let settings = Settings::default();
+        let store = HotwordStore::default();
+        let mut q = QueueState::default();
+        q.add_paths(
+            vec![media.clone(), script("clip.txt", "original")],
+            &settings,
+            &store,
+            Screen::Transcript,
+        );
+        let id = q.tasks[0].id.clone();
+        q.set_match_selected(Some(id.clone()));
+        let replacement = script("other.txt", "replacement");
+        let fx = q.add_paths(vec![replacement], &settings, &store, Screen::Transcript);
+        assert_eq!(
+            q.find_task(&id).unwrap().script().unwrap().text(),
+            "original",
+            "空白区拖入不能静默覆盖已挂文稿的选中行"
+        );
+        assert_eq!(fx.notice.map(|n| n.kind), Some(NoticeKind::Error));
     }
 }

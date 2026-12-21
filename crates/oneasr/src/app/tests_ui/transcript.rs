@@ -1663,3 +1663,452 @@ fn transcript_search_card_stays_inside_the_editor_on_enter(cx: &mut TestAppConte
     cx.executor().advance_clock(duration);
     assert_inside(cx, "rest");
 }
+
+#[gpui_kit::test]
+fn transcript_blank_drop_does_not_overwrite_dirty_paired_script(cx: &mut TestAppContext) {
+    use crate::app::task::TaskStatus;
+    use gpui_kit::{ExternalPaths, FileDropEvent, InputEvent as _};
+
+    let (app, handle, id) = fixture(cx, "blank-drop", "原稿", "zh", 1360.0, 760.0);
+    let path = pin_data_root().join("blank-replacement.txt");
+    std::fs::write(&path, "替换文稿").unwrap();
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            let task = app.queue.find_task_mut(&id).unwrap();
+            task.status = TaskStatus::Pending;
+            task.script_mut().unwrap().set_text("未保存的改动".into());
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let position = window.find("match-list-panel").bounds().center();
+        let paths = ExternalPaths(vec![path.clone()].into());
+        for ev in [
+            FileDropEvent::Entered { position, paths },
+            FileDropEvent::Pending { position },
+            FileDropEvent::Submit { position },
+        ] {
+            window.dispatch_event(ev.to_platform_input(), cx);
+            window.render_frame(cx);
+        }
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let app = app.read(cx);
+        assert_eq!(
+            app.match_selected_task().unwrap().script().unwrap().text(),
+            "未保存的改动",
+            "空白区拖入不得绕过脏确认静默覆盖已挂文稿的选中行"
+        );
+        let notice = app.notice.as_ref().expect("空白区拖入应给出原因提示");
+        assert!(
+            notice.text == crate::i18n::L::SCRIPT_NO_MEDIA.zh
+                || notice.text == crate::i18n::L::SCRIPT_NO_MEDIA.en,
+            "{}",
+            notice.text
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn transcript_locked_drop_rejects_before_replace_dialog(cx: &mut TestAppContext) {
+    use crate::app::task::TaskStatus;
+    use crate::i18n::L;
+    use gpui_kit::component::WindowExt as _;
+
+    let (app, handle, id) = fixture(cx, "locked-drop", "原稿", "zh", 1360.0, 760.0);
+    let path = pin_data_root().join("locked-replacement.txt");
+    std::fs::write(&path, "替换文稿").unwrap();
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            let task = app.queue.find_task_mut(&id).unwrap();
+            task.script_mut().unwrap().set_text("未保存的编辑".into());
+            task.status = TaskStatus::Queued;
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.attach_dropped_transcript(&id, path.clone(), window, cx)
+        });
+        window.render_frame(cx);
+        assert!(
+            !window.has_active_dialog(cx),
+            "锁定行不应先弹出破坏性的替换确认框"
+        );
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let app = app.read(cx);
+        let notice = app.notice.as_ref().expect("锁定行拖入要提示被锁");
+        assert!(
+            notice.text == L::TR_EDIT_LOCKED.zh || notice.text == L::TR_EDIT_LOCKED.en,
+            "{}",
+            notice.text
+        );
+        assert_eq!(
+            app.match_selected_task().unwrap().script().unwrap().text(),
+            "未保存的编辑"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn failed_transcript_row_exposes_error_detail_and_copy(cx: &mut TestAppContext) {
+    use crate::app::task::TaskStatus;
+    use crate::i18n::L;
+
+    let (app, handle, id) = fixture(cx, "failed-transcript", "原稿", "zh", 1360.0, 760.0);
+    let message = "解码失败：ffmpeg 退出码 1（D:/tmp/broken.wav）".to_owned();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            let task = app.queue.find_task_mut(&id).unwrap();
+            task.status = TaskStatus::Error;
+            task.error = Some(message.clone());
+            cx.notify();
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let label = window
+            .find(format!("match-row-err-{id}"))
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            label.contains(&message),
+            "失败行要暴露完整错误详情：{label:?}"
+        );
+        window.right_click(format!("match-row-{id}"), cx);
+        window.render_frame(cx);
+        let copy_label = [L::COPY_ERROR.zh, L::COPY_ERROR.en]
+            .into_iter()
+            .find(|label| {
+                window
+                    .within("popup-menu")
+                    .try_find_by_label(label)
+                    .is_some()
+            })
+            .unwrap_or_else(|| panic!("失败行的右键菜单要有复制错误信息"));
+        click_menu_label(window, cx, copy_label);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let (copied, notice) = cx.update(|cx| {
+        (
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            app.read(cx).notice.as_ref().map(|n| n.text.clone()),
+        )
+    });
+    assert_eq!(copied.as_deref(), Some(message.as_str()));
+    assert!(
+        notice.as_deref() == Some(L::ERROR_COPIED.zh)
+            || notice.as_deref() == Some(L::ERROR_COPIED.en),
+        "{notice:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn clear_all_syncs_unflushed_transcript_editor_before_undo(cx: &mut TestAppContext) {
+    let (app, handle, _) = fixture(cx, "clear-sync", "原稿", "zh", 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let editor = app
+            .read(cx)
+            .transcript_editor
+            .as_ref()
+            .unwrap()
+            .state
+            .clone();
+        editor.update(cx, |state, cx| {
+            state.set_value("未同步的新正文", window, cx);
+        });
+        assert_eq!(
+            app.read(cx)
+                .match_selected_task()
+                .unwrap()
+                .script()
+                .unwrap()
+                .text(),
+            "原稿",
+            "set_value 不发 Change，用来制造尚未同步的编辑"
+        );
+        app.update(cx, |app, cx| app.clear_all(cx));
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.undo_last(cx));
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx)
+                .match_selected_task()
+                .unwrap()
+                .script()
+                .unwrap()
+                .text(),
+            "未同步的新正文",
+            "清空前的撤销快照必须带上编辑器里最新的未同步正文"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn transcript_keyboard_activation_fires_each_control_once(cx: &mut TestAppContext) {
+    use crate::app::transcript::TranscriptLengthRule;
+    use oneasr_core::sentence_boundary::SubtitleLengthPreset;
+
+    let (app, handle, _) = fixture(cx, "key-preset", &"春夏秋冬".repeat(8), "zh", 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        cx.set_reduce_motion(true);
+        window.render_frame(cx);
+        let mut found = false;
+        for _ in 0..120 {
+            window.focus_next(cx);
+            window.render_frame(cx);
+            if window.try_find("tr-len-short").and_then(|el| el.focused()) == Some(true) {
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "短预设必须能被 Tab 聚焦");
+        crate::app::activation_probe::reset();
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert_eq!(
+            crate::app::activation_probe::get(),
+            1,
+            "Enter 在预设置上只能触发一次"
+        );
+        assert_eq!(
+            app.read(cx).transcript_rule(true),
+            TranscriptLengthRule::Preset(SubtitleLengthPreset::Short)
+        );
+    });
+
+    let long = "长".repeat(50);
+    let (app, handle, _) = fixture(
+        cx,
+        "key-over-budget",
+        &format!("短\n{long}\n短\n{long}"),
+        "zh",
+        1360.0,
+        760.0,
+    );
+    cx.update_window(handle, |_, window, cx| {
+        cx.set_reduce_motion(true);
+        window.render_frame(cx);
+        let mut found = false;
+        for _ in 0..160 {
+            window.focus_next(cx);
+            window.render_frame(cx);
+            if window
+                .try_find("transcript-over-budget")
+                .and_then(|el| el.focused())
+                == Some(true)
+            {
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "超长提示必须能被 Tab 聚焦");
+        crate::app::activation_probe::reset();
+        window.press("enter", cx);
+        window.render_frame(cx);
+        let line = app
+            .read(cx)
+            .transcript_editor
+            .as_ref()
+            .unwrap()
+            .state
+            .read(cx)
+            .cursor_position()
+            .line;
+        assert_eq!(line, 1, "Enter 只能跳到下一处超长行一次");
+    })
+    .unwrap();
+    cx.update(|_cx| {
+        assert_eq!(
+            crate::app::activation_probe::get(),
+            1,
+            "Enter 在超长提示上只能触发一次"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn transcript_escape_from_search_keeps_list_focus(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+
+    let (app, handle, _) = fixture(cx, "search-list-focus", "cat cat", "en", 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        cx.set_reduce_motion(true);
+        window.render_frame(cx);
+        let state = app
+            .read(cx)
+            .transcript_editor
+            .as_ref()
+            .unwrap()
+            .state
+            .clone();
+        state.read(cx).focus_handle(cx).focus(window, cx);
+        window.render_frame(cx);
+        window.key_down(FIND_KEY, false, cx);
+        window.render_frame(cx);
+        window.find("transcript-search-bar");
+        let list_focus = app.read(cx).match_focus.clone();
+        list_focus.focus(window, cx);
+        window.render_frame(cx);
+        window.key_down("escape", false, cx);
+        window.render_frame(cx);
+        assert!(window.try_find("transcript-search-bar").is_none());
+        assert!(
+            app.read(cx).match_focus.is_focused(window),
+            "Esc 关闭搜索时焦点本来在列表上，就必须留在列表上"
+        );
+        assert!(
+            !state.read(cx).focus_handle(cx).is_focused(window),
+            "不能把列表焦点抢回编辑器"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn match_batch_bar_fits_inside_narrow_transcript_panel(cx: &mut TestAppContext) {
+    use crate::app::task::TaskPageKind;
+
+    let (app, handle, first_id) = fixture(cx, "fit-bar", "原稿", "zh", 1080.0, 680.0);
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.settings.mutate(|s| s.ui_language = "en".into());
+        });
+    });
+    let dir = pin_data_root();
+    for stem in ["fit-b", "fit-c"] {
+        let wav = dir.join(format!("{stem}.wav"));
+        let txt = dir.join(format!("{stem}.txt"));
+        std::fs::write(&wav, b"stub").unwrap();
+        std::fs::write(&txt, "script").unwrap();
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.add_paths(vec![wav.clone(), txt.clone()], cx)
+            });
+        });
+    }
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.toggle_select_row(TaskPageKind::Script, &first_id, cx);
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        cx.set_reduce_motion(true);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let panel = window.find("match-list-panel").bounds();
+        let bar = window.find("match-batch-bar").bounds();
+        assert!(
+            f32::from(bar.origin.x) >= f32::from(panel.origin.x) - 0.5
+                && f32::from(bar.origin.x) + f32::from(bar.size.width)
+                    <= f32::from(panel.origin.x) + f32::from(panel.size.width) + 0.5,
+            "批量栏必须收在 304px 左栏内：bar={bar:?} panel={panel:?}"
+        );
+        for element in window.within("match-batch-bar").elements() {
+            let b = element.bounds();
+            assert!(
+                f32::from(b.origin.x) >= f32::from(bar.origin.x) - 0.5
+                    && f32::from(b.origin.x) + f32::from(b.size.width)
+                        <= f32::from(bar.origin.x) + f32::from(bar.size.width) + 0.5,
+                "批量栏控件溢出被裁切：{:?} at {b:?} bar={bar:?}",
+                element.path()
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn transcript_diag_bar_keeps_format_and_srt_mismatch_visible_at_1080(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+    cx.update(crate::bind_app_keys);
+    clear_rows(cx, &app);
+    pin_row_controls_settings(cx, &app);
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.settings.mutate(|s| s.ui_language = "en".into());
+        });
+    });
+    let srt = "1\n00:00:00,000 --> 00:00:01,000\none two\n\n2\n00:00:01,000 --> 00:00:02,000\nthree four\n";
+    let id = paired_task_id(
+        cx,
+        &app,
+        &pin_data_root(),
+        "diag-1080.wav",
+        "diag-1080.srt",
+        srt,
+        "zh",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.queue
+                .find_task_mut(&id)
+                .unwrap()
+                .script_mut()
+                .unwrap()
+                .set_text("只剩一句".into());
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1080.0, 680.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let bar = window.find("transcript-diag-bar").bounds();
+        let format = window.find("transcript-format-badge").bounds();
+        let mismatch = window.find("transcript-srt-mismatch").bounds();
+        assert!(
+            f32::from(format.size.width) > 1.0 && f32::from(mismatch.size.width) > 1.0,
+            "输出格式与 SRT 不匹配提示都不能被压成 0 宽：format={format:?} mismatch={mismatch:?}"
+        );
+        let bar_right = f32::from(bar.origin.x) + f32::from(bar.size.width);
+        let format_right = f32::from(format.origin.x) + f32::from(format.size.width);
+        let mismatch_right = f32::from(mismatch.origin.x) + f32::from(mismatch.size.width);
+        assert!(
+            format_right <= bar_right + 0.5 && mismatch_right <= bar_right + 0.5,
+            "诊断条标签不能溢出右边界：bar={bar:?} format={format:?} mismatch={mismatch:?}"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn transcript_context_meta_stays_clear_of_document_actions_at_1080(cx: &mut TestAppContext) {
+    let (app, handle, id) = fixture(cx, "meta-1080", EN_SAMPLE, "en", 1080.0, 680.0);
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.settings.mutate(|s| s.ui_language = "en".into());
+            app.queue.find_task_mut(&id).unwrap().duration =
+                crate::app::task::DurationState::Known(3.0);
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let meta = window.find("transcript-context-meta").bounds();
+        let action = window.find("tr-undo").bounds();
+        let meta_right = f32::from(meta.origin.x) + f32::from(meta.size.width);
+        assert!(
+            meta_right <= f32::from(action.origin.x) + 0.5,
+            "文稿统计不能压到文档操作按钮：meta={meta:?} action={action:?}"
+        );
+        for element in window.within("transcript-context-meta").elements() {
+            let b = element.bounds();
+            let right = f32::from(b.origin.x) + f32::from(b.size.width);
+            assert!(
+                right <= meta_right + 0.5,
+                "统计内容溢出到操作区：{:?} at {b:?} meta={meta:?}",
+                element.path()
+            );
+        }
+    })
+    .unwrap();
+}

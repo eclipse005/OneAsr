@@ -293,11 +293,26 @@ impl StagedTranscript {
         )
     }
 
-    pub fn save(&mut self) -> Result<(), String> {
+    /// 先算好要写回的内容并做纯路径校验，不落盘。批量保存先全部校验，
+    /// 再统一提交，避免前几份已经写下去、后一份才发现写不了。
+    pub fn prepare_save(&self) -> Result<(PathBuf, String), String> {
         use oneasr_core::transcript::TranscriptKind;
         let Some(path) = self.path.as_deref() else {
             return Err(crate::i18n::t(crate::i18n::L::TR_SAVE_NO_PATH).to_owned());
         };
+        if path.is_dir() {
+            return Err(crate::i18n::transcript_save_failed(
+                "destination is a directory",
+            ));
+        }
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+            && parent.exists()
+            && !parent.is_dir()
+        {
+            return Err(crate::i18n::transcript_save_failed(
+                "destination folder is not a directory",
+            ));
+        }
         let payload = match TranscriptKind::from_path(path) {
             Some(TranscriptKind::Plain) => self.text.clone(),
             Some(TranscriptKind::SubRip) => rewrite_srt(&self.original, &self.text)?,
@@ -306,12 +321,20 @@ impl StagedTranscript {
             }
             None => return Err(crate::i18n::t(crate::i18n::L::TR_SAVE_NO_PATH).to_owned()),
         };
+        Ok((path.to_path_buf(), payload))
+    }
+
+    pub fn commit_save(&mut self, path: &Path, payload: String) -> Result<(), String> {
         oneasr_core::media::write_atomic(path, payload.as_bytes())
             .map_err(|e| crate::i18n::transcript_save_failed(&e.to_string()))?;
-
         self.original = payload;
         self.saved_text = self.text.clone();
         Ok(())
+    }
+
+    pub fn save(&mut self) -> Result<(), String> {
+        let (path, payload) = self.prepare_save()?;
+        self.commit_save(&path, payload)
     }
 
     #[cfg(test)]
