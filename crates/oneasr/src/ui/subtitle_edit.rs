@@ -67,12 +67,18 @@ pub fn actions(app: &OneAsrApp, width: layout::Width, cx: &mut Context<OneAsrApp
     let can_redo = state.is_some_and(|state| state.doc.can_redo());
     // 无回写来源时保存同样可用：save_subtitle 会走另存为，不在按钮上拦。
     let can_save = dirty;
-    let save_tip = if state.is_some_and(|state| state.source_path.is_none()) {
-        t(L::SE_NO_SOURCE_TIP).to_owned()
-    } else if dirty {
-        t(L::S_SAVE).to_owned()
-    } else {
+    let save_tip = if !dirty {
         t(L::S_NO_CHANGES).to_owned()
+    } else if app.subtitle_save_as_needed() {
+        let style_dirty = state.is_some_and(|state| state.doc.style_dirty());
+        t(if style_dirty {
+            L::SE_SAVE_AS_ASS_TIP
+        } else {
+            L::SE_SAVE_AS_TIP
+        })
+        .to_owned()
+    } else {
+        t(L::S_SAVE).to_owned()
     };
     let has_regen = state.is_some_and(|state| state.regen.is_some());
     let regen_tip = if has_regen {
@@ -290,6 +296,20 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let char_based = state.is_char_based();
     // dirty 含未回车的活动编辑输入（app.subtitle_dirty）。
     let dirty = app.subtitle_dirty();
+    let edit_hint_sample = motion::presence_sample(
+        "se-edit-hint-presence",
+        app.subtitle_edit.is_some(),
+        cx.theme().motion_tokens().duration_fast,
+        window,
+        cx,
+    );
+    let dirty_sample = motion::presence_sample(
+        "se-dirty-presence",
+        dirty,
+        cx.theme().motion_tokens().duration_fast,
+        window,
+        cx,
+    );
     let selected = state.selected;
     let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
         state
@@ -351,7 +371,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                         .child(doc_meta),
                 ),
         )
-        .when(app.subtitle_edit.is_some(), |this| {
+        .when(edit_hint_sample.should_render(), |this| {
             this.child(
                 div()
                     .id("subtitle-edit-hint")
@@ -366,10 +386,11 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .bg(ink.surface)
                     .text_size(px(fs::META))
                     .text_color(ink.muted)
+                    .opacity(edit_hint_sample.progress)
                     .child(t(L::SE_EDITING_HINT)),
             )
         })
-        .when(dirty, |this| {
+        .when(dirty_sample.should_render(), |this| {
             this.child(
                 div()
                     .id("subtitle-dirty")
@@ -381,9 +402,21 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .bg(ink.warn_soft)
                     .text_size(px(fs::META))
                     .text_color(ink.warn)
+                    .opacity(dirty_sample.progress)
                     .child(t(L::TR_UNSAVED)),
             )
         })
+        .child(
+            btn::ghost("se-close-subtitle")
+                .small()
+                .icon(IconName::Close)
+                .label(t(L::SE_CLOSE_SUBTITLE))
+                .accessibility_label(t(L::SE_CLOSE_SUBTITLE))
+                .tooltip(t(L::SE_CLOSE_SUBTITLE))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.request_close_subtitle(window, cx);
+                })),
+        )
         .child(
             btn::secondary("se-style-toggle")
                 .when(!app.style_state().inspector_open, |b| {
@@ -496,7 +529,10 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     };
 
     let inspector_open = app.style_state().inspector_open;
+    let (inspector_visible, inspector_opacity) =
+        subtitle_style::inspector_presence(app, window, cx);
     let body_row = div()
+        .relative()
         .flex_1()
         .min_h_0()
         .w_full()
@@ -521,8 +557,23 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     .child(list_area),
             )
         })
-        .when(inspector_open, |row| {
-            row.child(subtitle_style::inspector(app, window, cx))
+        .when(inspector_open || inspector_visible, |row| {
+            let panel = subtitle_style::inspector(
+                app,
+                window,
+                cx,
+                if inspector_open {
+                    layout.inspector_fixed
+                } else {
+                    true
+                },
+                inspector_opacity,
+            );
+            if inspector_open {
+                row.child(panel)
+            } else {
+                row.child(div().absolute().right_0().top_0().bottom_0().child(panel))
+            }
         });
     div()
         .flex_1()
@@ -746,6 +797,11 @@ fn cycle_edit_field(
     }
 }
 
+/// 逐字高亮只在样式里的卡拉 OK 开关打开时显示（与预览浮层同口径）。
+fn karaoke_highlight_range(enabled: bool, range: Option<Range<usize>>) -> Option<Range<usize>> {
+    if enabled { range } else { None }
+}
+
 fn cue_row(
     app: &OneAsrApp,
     ix: usize,
@@ -768,18 +824,20 @@ fn cue_row(
     // 只有带真实卡拉OK计时的条目才有逐字高亮；普通条目只靠行底色示意播放行，
     // 绝不按字数估算进度。已唱与当前词同色、只文字变色（不加粗、词不设
     // 背景——移动小色块即原来的当前词底色）。
-    let highlights: Vec<(Range<usize>, HighlightStyle)> = state
-        .highlight_range(&cue, now)
-        .map(|range| {
-            vec![(
-                range,
-                HighlightStyle {
-                    color: Some(ink.warn),
-                    ..Default::default()
-                },
-            )]
-        })
-        .unwrap_or_default();
+    let highlights: Vec<(Range<usize>, HighlightStyle)> = karaoke_highlight_range(
+        app.effective_style().karaoke_enabled,
+        state.highlight_range(&cue, now),
+    )
+    .map(|range| {
+        vec![(
+            range,
+            HighlightStyle {
+                color: Some(ink.warn),
+                ..Default::default()
+            },
+        )]
+    })
+    .unwrap_or_default();
     let editing = app
         .subtitle_edit
         .as_ref()
@@ -1212,7 +1270,7 @@ fn empty_body(
 
 #[cfg(test)]
 mod tests {
-    use super::cue_text_width;
+    use super::{cue_text_width, karaoke_highlight_range};
     use crate::design::tokens::size;
     use crate::ui::chrome::{expanded_sidebar_width, settled_sidebar_width};
     use crate::ui::subtitle_style::{self, body_layout};
@@ -1220,6 +1278,13 @@ mod tests {
 
     fn side(lang: UiLang) -> f32 {
         expanded_sidebar_width(lang)
+    }
+
+    #[test]
+    fn karaoke_highlight_range_honors_style_toggle() {
+        assert_eq!(karaoke_highlight_range(false, Some(0..4)), None);
+        assert_eq!(karaoke_highlight_range(true, Some(0..4)), Some(0..4));
+        assert_eq!(karaoke_highlight_range(true, None), None);
     }
 
     #[test]

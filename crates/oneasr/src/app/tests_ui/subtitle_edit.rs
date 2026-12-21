@@ -3336,6 +3336,564 @@ fn inspector_open_keeps_the_cue_list_and_an_unclipped_transport(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn subtitle_close_clears_doc_and_media_with_confirm(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "关闭字幕.srt",
+        "1\n00:00:00,000 --> 00:00:02,000\n一\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt.clone()), cx);
+            app.subtitle.as_mut().expect("doc").doc.set_text(0, "改过");
+            app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
+                path: dir.join("clip.mp4"),
+                duration_sec: Some(5.),
+                dimensions: Some((16, 9)),
+                fps: None,
+            });
+            app.subtitle_style.playing = true;
+            app.subtitle_style.scrub = Some((0, false));
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("se-close-subtitle", cx);
+        window.render_frame(cx);
+        assert!(
+            window.has_active_dialog(cx),
+            "有未保存修改时关闭字幕要先确认"
+        );
+    })
+    .unwrap();
+    assert!(
+        cx.update(|cx| app.read(cx).subtitle_state().is_some()),
+        "确认前文档不能消失"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.apply_confirm(window, cx, crate::app::confirm::ConfirmKind::CloseSubtitle)
+        });
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+        }
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let (doc_none, video_none, playing, scrub_none, dirty) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_state().is_none(),
+            app.style_state().video.is_none(),
+            app.style_state().playing,
+            app.style_state().scrub.is_none(),
+            app.subtitle_dirty(),
+        )
+    });
+    assert!(doc_none, "确认后应清空文档回到空态");
+    assert!(video_none, "关闭字幕应同步清掉关联媒体");
+    assert!(!playing && scrub_none, "播放与拖动状态必须停干净");
+    assert!(!dirty, "关闭后不应遗留未保存标记");
+    assert_eq!(cx.update(|cx| app.read(cx).tasks().len()), 0);
+
+    // 干净文档点关闭不弹确认。
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("se-close-subtitle", cx);
+        window.render_frame(cx);
+        assert!(!window.has_active_dialog(cx), "干净文档关闭不弹确认");
+        assert!(
+            app.read(cx).subtitle_state().is_none(),
+            "干净文档点关闭直接回空态"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn unlink_video_buttons_clear_preview_media(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "取消关联.srt",
+        "1\n00:00:00,000 --> 00:00:02,000\n一\n",
+    );
+    let media = dir.join("取消关联.mp4");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
+                path: media.clone(),
+                duration_sec: Some(4.),
+                dimensions: Some((16, 9)),
+                fps: Some(24.),
+            });
+            app.subtitle_style.playing = true;
+            app.subtitle_style.scrub = Some((0, false));
+            app.subtitle_style.position_ms = 900;
+            app.subtitle_style.frame_error = true;
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("se-preview-unlink-video").is_some());
+        window.click("se-preview-unlink-video", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let cleared = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let state = app.read(cx).style_state();
+            (
+                state.video.is_none(),
+                state.playing,
+                state.scrub.is_none(),
+                state.position_ms,
+                state.frame_error,
+            )
+        })
+    };
+    let (video_none, playing, scrub_none, position, frame_error) = cleared(cx);
+    assert!(video_none && !playing && scrub_none);
+    assert_eq!(position, 0);
+    assert!(!frame_error);
+
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
+                path: media,
+                duration_sec: Some(4.),
+                dimensions: Some((16, 9)),
+                fps: Some(24.),
+            });
+            app.subtitle_style.playing = true;
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("se-style-toggle", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("se-unlink-video").is_some());
+        window.click("se-unlink-video", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let (video_none, playing, ..) = cleared(cx);
+    assert!(video_none && !playing, "检查器里的取消关联按钮也要清媒体");
+}
+
+#[gpui_kit::test]
+fn external_subtitle_open_keeps_linked_media(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let first = write_srt(
+        &dir,
+        "保留媒体一.srt",
+        "1\n00:00:00,000 --> 00:00:01,000\n一\n",
+    );
+    let second = write_srt(
+        &dir,
+        "保留媒体二.srt",
+        "1\n00:00:00,000 --> 00:00:01,000\n二\n",
+    );
+    let media = dir.join("已关联.mp4");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(first), cx);
+            app.subtitle_style.video = Some(crate::app::subtitle_style::LinkedVideo {
+                path: media.clone(),
+                duration_sec: Some(3.),
+                dimensions: Some((16, 9)),
+                fps: None,
+            });
+            app.load_subtitle(SubtitleOpenRequest::External(second), cx);
+        });
+    });
+    let (title, video) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_state().map(|state| state.title.clone()),
+            app.style_state()
+                .video
+                .as_ref()
+                .map(|video| video.path.clone()),
+        )
+    });
+    assert_eq!(title.as_deref(), Some("保留媒体二.srt"));
+    assert_eq!(
+        video,
+        Some(media),
+        "已关联的预览媒体不能被第二份外部字幕静默清掉"
+    );
+}
+
+#[gpui_kit::test]
+fn subtitle_editor_drop_routes_without_touching_queue(cx: &mut TestAppContext) {
+    use crate::i18n::{L, t};
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    clear_rows(cx, &app);
+    let sub1 = write_srt(&dir, "拖入一.srt", "1\n00:00:00,000 --> 00:00:01,000\n一\n");
+    let sub2 = write_srt(&dir, "拖入二.srt", "1\n00:00:00,000 --> 00:00:01,000\n二\n");
+    let media = dir.join("拖入.mp4");
+    std::fs::write(&media, b"stub").ok();
+    let txt = dir.join("拖入.txt");
+    std::fs::write(&txt, "words").ok();
+    let nested = dir.join("拖入目录");
+    std::fs::create_dir_all(&nested).ok();
+    std::fs::write(
+        nested.join("内部.srt"),
+        "1\n00:00:00,000 --> 00:00:01,000\n目录\n",
+    )
+    .ok();
+    std::fs::write(nested.join("忽略.pdf"), b"pdf").ok();
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    let drop = |cx: &mut TestAppContext, paths: Vec<std::path::PathBuf>| {
+        cx.update_window(handle, |_, window, cx| {
+            app.update(cx, |app, cx| app.handle_dropped_paths(paths, window, cx));
+        })
+        .unwrap();
+    };
+
+    drop(cx, vec![sub1.clone()]);
+    let (title, screen, tasks) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_state().map(|state| state.title.clone()),
+            app.screen,
+            app.tasks().len(),
+        )
+    });
+    assert_eq!(title.as_deref(), Some("拖入一.srt"));
+    assert_eq!(screen, Screen::SubtitleEdit);
+    assert_eq!(tasks, 0, "字幕编辑页拖入字幕不能进转写队列");
+
+    drop(cx, vec![media.clone()]);
+    let (video, screen, tasks) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.style_state()
+                .video
+                .as_ref()
+                .map(|video| video.path.clone()),
+            app.screen,
+            app.tasks().len(),
+        )
+    });
+    assert_eq!(video, Some(media.clone()));
+    assert_eq!(screen, Screen::SubtitleEdit);
+    assert_eq!(tasks, 0, "字幕编辑页拖入音视频只关联预览，不进队列");
+
+    drop(cx, vec![sub2.clone(), media.clone()]);
+    let (title, video, tasks) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_state().map(|state| state.title.clone()),
+            app.style_state()
+                .video
+                .as_ref()
+                .map(|video| video.path.clone()),
+            app.tasks().len(),
+        )
+    });
+    assert_eq!(title.as_deref(), Some("拖入二.srt"));
+    assert_eq!(video, Some(media));
+    assert_eq!(tasks, 0, "字幕+媒体混合拖入也不能进队列");
+
+    drop(cx, vec![sub1.clone(), sub2]);
+    let (title, notice) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_state().map(|state| state.title.clone()),
+            app.notice.clone(),
+        )
+    });
+    assert_eq!(title.as_deref(), Some("拖入一.srt"), "多份字幕只打开第一份");
+    let notice = notice.expect("忽略多余字幕应有提示");
+    assert_eq!(notice.kind, crate::app::NoticeKind::Warn);
+    assert_eq!(notice.text, crate::i18n::se_drop_extra_subtitles(1));
+
+    drop(cx, vec![txt]);
+    let (notice, tasks, screen) = cx.update(|cx| {
+        let app = app.read(cx);
+        (app.notice.clone(), app.tasks().len(), app.screen)
+    });
+    let notice = notice.expect("不支持文件应提示");
+    assert_eq!(notice.kind, crate::app::NoticeKind::Warn);
+    assert_eq!(notice.text, t(L::SE_DROP_UNSUPPORTED));
+    assert_ne!(notice.text, t(L::QUEUE_MEDIA_ONLY_NOTICE));
+    assert_eq!(tasks, 0);
+    assert_eq!(screen, Screen::SubtitleEdit);
+
+    drop(cx, vec![nested]);
+    let title = cx.update(|cx| {
+        app.read(cx)
+            .subtitle_state()
+            .map(|state| state.title.clone())
+    });
+    assert_eq!(
+        title.as_deref(),
+        Some("内部.srt"),
+        "目录拖入应展开到支持的字幕文件"
+    );
+
+    // 初始引导期间拖放只警告，不吞文件也不跳出引导。
+    cx.update(|cx| {
+        app.update(cx, |app, _| app.enter_setup_for_test());
+    });
+    drop(cx, vec![sub1]);
+    let (setup, notice) = cx.update(|cx| {
+        let app = app.read(cx);
+        (app.in_setup(), app.notice.clone())
+    });
+    assert!(setup, "引导期间拖放不能跳出引导");
+    let notice = notice.expect("引导期间拖放应有提示");
+    assert_eq!(notice.kind, crate::app::NoticeKind::Warn);
+    assert_eq!(notice.text, t(L::SETUP_DROP_BLOCKED));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("setup-notice").is_some(),
+            "引导页自身也要把拖放警告画出来，不能只写进不可见的 notice"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn subtitle_save_as_updates_title_and_appends_unknown_extension(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "另存标题.srt",
+        "1\n00:00:00,000 --> 00:00:01,000\n一\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle.as_mut().expect("doc").doc.set_text(0, "改过");
+        });
+    });
+    let typed = dir.join("my.subtitles.v1");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.subtitle_save_as_picked(Some(typed), cx);
+        });
+    });
+    cx.run_until_parked();
+    let expected = dir.join("my.subtitles.v1.srt");
+    assert!(
+        expected.is_file(),
+        "未知扩展名要追加 .srt，而不是把 SRT 写进 .v1"
+    );
+    assert!(!dir.join("my.subtitles.v1").is_file());
+    let (title, source, format) = cx.update(|cx| {
+        let app = app.read(cx);
+        let state = app.subtitle_state().expect("doc");
+        (
+            state.title.clone(),
+            state.source_path.clone(),
+            state.source_format,
+        )
+    });
+    assert_eq!(title, "my.subtitles.v1.srt", "另存后标题应跟新文件名");
+    assert_eq!(source, Some(expected));
+    assert_eq!(format, oneasr_core::subtitle::finished::FinishedFormat::Srt);
+
+    let out = dir.join("导出.vtt");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.subtitle_export_picked(
+                Some(out),
+                oneasr_core::subtitle::finished::FinishedFormat::Srt,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        dir.join("导出.vtt.srt").is_file(),
+        "导出扩展名不匹配时应追加正确扩展名"
+    );
+}
+
+#[gpui_kit::test]
+fn close_guard_catches_active_burn_and_cancel_burn_signals(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            let cancel = Arc::new(AtomicBool::new(false));
+            app.subtitle_style.burn = Some(crate::app::subtitle_style::BurnRun {
+                output: dir.join("out.mp4"),
+                cancel: cancel.clone(),
+            });
+            let confirm = app.close_guard().expect("压制中关闭必须弹确认");
+            assert_eq!(
+                confirm.kind,
+                crate::app::confirm::ConfirmKind::Quit { running: true }
+            );
+            assert_eq!(
+                confirm.title,
+                crate::i18n::t(crate::i18n::L::QUIT_RUNNING_TITLE)
+            );
+            app.cancel_burn(cx);
+            assert!(cancel.load(Ordering::Relaxed), "取消压制要置取消标志");
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn subtitle_delete_shrinks_playhead_when_no_media_linked(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "删条收时长.srt",
+        "1\n00:00:00,000 --> 00:00:02,000\n一\n\n2\n00:00:02,000 --> 00:00:05,000\n二\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.select_subtitle_cue(1, cx);
+            app.subtitle_style.position_ms = 5_000;
+            app.subtitle_delete_cue(cx);
+        });
+    });
+    let (position, duration) = cx.update(|cx| {
+        let app = app.read(cx);
+        (app.style_state().position_ms, app.transport_duration())
+    });
+    assert_eq!(duration, 2_000);
+    assert_eq!(position, 2_000, "删掉最长条后播放头要夹回总时长");
+}
+
+#[gpui_kit::test]
+fn dismiss_overlays_cancels_inline_subtitle_edit(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "浮层取消编辑.srt",
+        "1\n00:00:00,000 --> 00:00:01,000\n原文\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.double_click("cue-0", cx);
+        window.render_frame(cx);
+        window.press("x", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.update(|cx| app.read(cx).subtitle_edit.is_some()));
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.dismiss_overlays(window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let (editing, text, dirty) = cx.update(|cx| {
+        let app = app.read(cx);
+        (
+            app.subtitle_edit.is_some(),
+            app.subtitle_state()
+                .and_then(|state| state.doc.get(0).map(|cue| cue.text.clone())),
+            app.subtitle_dirty(),
+        )
+    });
+    assert!(!editing, "Esc 路径应取消活动编辑而不是提交");
+    assert_eq!(text.as_deref(), Some("原文"), "取消后正文保持原样");
+    assert!(!dirty);
+}
+
+#[gpui_kit::test]
+fn inspector_control_up_down_does_not_change_cue_selection(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let (app, handle) = keyboard_editor(cx, "检查器方向键.srt");
+    cx.update(|cx| {
+        cx.bind_keys([
+            gpui_kit::KeyBinding::new("up", crate::SelectPrevRow, Some("SubtitleEdit")),
+            gpui_kit::KeyBinding::new("down", crate::SelectNextRow, Some("SubtitleEdit")),
+        ]);
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // 打开检查器后焦点落在检查器容器上，而不是字幕列表。
+        window.click("se-style-toggle", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| app.update(cx, |app, cx| app.select_subtitle_cue(0, cx)));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).subtitle_state().unwrap().selected, Some(0));
+        window.press("down", cx);
+        assert_eq!(
+            app.read(cx).subtitle_state().unwrap().selected,
+            Some(0),
+            "检查器容器聚焦时下键不能穿透改选中条"
+        );
+        window.press("up", cx);
+        assert_eq!(
+            app.read(cx).subtitle_state().unwrap().selected,
+            Some(0),
+            "检查器容器聚焦时上键不能穿透改选中条"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn precise_loop_controls(cx: &mut TestAppContext) {
     use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
     let (app, handle) = drag_scene(cx);

@@ -851,6 +851,13 @@ fn fullscreen_hud_resets_on_activity(cx: &mut TestAppContext) {
     // 暂停态 2.5s 后同样自动隐藏，便于静帧看纯净字幕效果。
     executor.advance_clock(Duration::from_millis(2501));
     cx.run_until_parked();
+    // 先渲染一帧启动退场动效，再让退场播完。
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+    executor.advance_clock(crate::design::motion::DUR_EXIT * 2);
+    cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("se-fs-controls").is_none());
@@ -877,6 +884,12 @@ fn fullscreen_hud_resets_on_activity(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.update(|cx| app.read(cx).fullscreen_hud_visible()));
     executor.advance_clock(Duration::from_millis(501));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+    executor.advance_clock(crate::design::motion::DUR_EXIT * 2);
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1449,4 +1462,101 @@ fn builtin_font_chip_sets_ass_family(cx: &mut TestAppContext) {
             .clone();
         assert_eq!(input.read(cx).value().as_ref(), "Smiley Sans Oblique");
     });
+}
+
+#[gpui_kit::test]
+fn hud_cannot_auto_hide_while_speed_popover_open(cx: &mut TestAppContext) {
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.subtitle_style.fullscreen_preview = true;
+            app.subtitle_style.fullscreen_chrome_visible = false;
+            app.subtitle_style.inspector_open = false;
+            app.subtitle_style.scrub = None;
+            app.subtitle_style.speed_popover_open = true;
+            assert!(
+                app.fullscreen_hud_visible(),
+                "倍速胶囊打开时全屏 HUD 不能自动隐藏"
+            );
+            app.subtitle_style.speed_popover_open = false;
+            assert!(
+                !app.fullscreen_hud_visible(),
+                "倍速胶囊收起后自动隐藏条件恢复"
+            );
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn fullscreen_escape_closes_speed_popover_before_leaving_fullscreen(cx: &mut TestAppContext) {
+    use crate::app::subtitle_style::LinkedVideo;
+    use gpui_kit::test::TestWindowExt as _;
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "fs-escape.srt",
+        "1\n00:00:00,000 --> 00:00:06,000\n字幕\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+            app.subtitle_style.video = Some(LinkedVideo {
+                path: dir.join("fs-escape.mp4"),
+                dimensions: Some((16, 9)),
+                duration_sec: Some(6.),
+                fps: Some(24.),
+            });
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360., 760.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("se-fullscreen-toggle", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).preview_fullscreen());
+        window.click("se-speed-toggle", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).style_state().speed_popover_open);
+        let popover = window
+            .try_find("se-speed-popover")
+            .expect("倍速胶囊应展开")
+            .bounds();
+        let scrubber = window.find("se-fs-scrubber").bounds();
+        assert!(
+            popover.bottom() <= scrubber.top() + gpui_kit::px(0.5),
+            "全屏倍速胶囊不能盖住进度条轨道：popover={popover:?} scrubber={scrubber:?}"
+        );
+        window.key_down("escape", false, cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).style_state().speed_popover_open);
+        assert!(
+            app.read(cx).preview_fullscreen(),
+            "第一下 Esc 只关倍速胶囊，不能直接退出全屏"
+        );
+        assert!(window.try_find("se-speed-popover").is_none());
+        window.key_down("escape", false, cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).preview_fullscreen());
+        assert!(!app.read(cx).style_state().speed_popover_open);
+
+        // 不经 Esc 直接退出全屏，也必须把倍速浮层状态清掉，不能遗留到普通窗口。
+        window.click("se-fullscreen-toggle", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click("se-speed-toggle", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).style_state().speed_popover_open);
+        app.update(cx, |app, cx| app.exit_preview_fullscreen(window, cx));
+        window.render_frame(cx);
+        assert!(!app.read(cx).preview_fullscreen());
+        assert!(
+            !app.read(cx).style_state().speed_popover_open,
+            "退出全屏必须清掉倍速浮层状态"
+        );
+    })
+    .unwrap();
 }

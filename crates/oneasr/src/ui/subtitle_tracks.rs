@@ -35,8 +35,102 @@ struct TimelineInteractionState {
 /// 已唱词跟块底至少要拉开的对比。正文小字用 3:1，再低就看不清。
 const MIN_KARAOKE_CONTRAST: f32 = 3.0;
 
+/// 标尺主刻度候选步长（毫秒），从细到粗。
+const RULER_MAJOR_STEPS_MS: [u64; 13] = [
+    100, 200, 500, 1_000, 2_000, 5_000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000, 600_000,
+];
+/// 主刻度最小像素间距：再密就只留次刻度。
+const RULER_MIN_MAJOR_PX: f32 = 56.0;
+/// 主刻度间细分 5 份画次刻度。
+const RULER_MINOR_DIVISIONS: u64 = 5;
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RulerTick {
+    pub(crate) ms: u64,
+    pub(crate) fraction: f32,
+    pub(crate) major: bool,
+    pub(crate) label: Option<String>,
+}
+
+pub(crate) fn ruler_major_step_ms(span_len: u64, width_px: f32) -> u64 {
+    let width = if width_px.is_finite() && width_px > 0. {
+        width_px
+    } else {
+        1.
+    };
+    let len = span_len.max(1) as f32;
+    for step in RULER_MAJOR_STEPS_MS {
+        if width * step as f32 / len >= RULER_MIN_MAJOR_PX {
+            return step;
+        }
+    }
+    *RULER_MAJOR_STEPS_MS.last().unwrap_or(&600_000)
+}
+
+pub(crate) fn format_ruler_label(ms: u64, step_ms: u64) -> String {
+    if step_ms >= 1_000 {
+        format_clock(ms)
+    } else if step_ms == 500 {
+        format!("{}.{}", format_clock(ms), (ms % 1_000) / 100)
+    } else {
+        format!("{}.{:02}", format_clock(ms), (ms % 1_000) / 10)
+    }
+}
+
+/// 按视口时间与像素宽度生成标尺刻度：主刻度落在步长的整数倍上（不丢秒、
+/// 不与真实时间错位），次刻度按 1/5 均分。
+pub(crate) fn ruler_ticks(span: TimelineSpan, width_px: f32) -> Vec<RulerTick> {
+    if span.len == 0 {
+        return Vec::new();
+    }
+    let major_step = ruler_major_step_ms(span.len, width_px);
+    let minor_step = (major_step / RULER_MINOR_DIVISIONS).max(1);
+    let end = span.end();
+    let Some(mut ms) = span.from.div_ceil(minor_step).checked_mul(minor_step) else {
+        return Vec::new();
+    };
+    let mut ticks = Vec::new();
+    while ms <= end {
+        let major = ms % major_step == 0;
+        ticks.push(RulerTick {
+            ms,
+            fraction: span.fraction(ms),
+            major,
+            label: major.then(|| format_ruler_label(ms, major_step)),
+        });
+        match ms.checked_add(minor_step) {
+            Some(next) => ms = next,
+            None => break,
+        }
+    }
+    ticks
+}
+
 /// 时间轴上的已唱词颜色。优先用样式里的卡拉 OK 色（与浮层同一字段）；
 /// 跟当前块底对比不够时，沿色相把亮度往反方向推，仍不够再退到块上的前景色。
+fn timeline_block_highlights(
+    enabled: bool,
+    range: Option<Range<usize>>,
+    sung: Hsla,
+    background: Hsla,
+    fallback: Hsla,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    if !enabled {
+        return Vec::new();
+    }
+    range
+        .map(|range| {
+            vec![(
+                range,
+                HighlightStyle {
+                    color: Some(karaoke_timeline_color(sung, background, fallback)),
+                    ..Default::default()
+                },
+            )]
+        })
+        .unwrap_or_default()
+}
+
 fn karaoke_timeline_color(sung: Hsla, background: Hsla, fallback: Hsla) -> Hsla {
     if contrast_ratio(sung, background) >= MIN_KARAOKE_CONTRAST {
         return sung;
@@ -538,29 +632,29 @@ pub(super) fn tracks(
                 .border_color(ink.accent),
         );
     }
-    for i in 0..50 {
-        let pos = i as f32 / 50.;
-        let major = i % 5 == 0;
+    let track_w = {
+        let live = f32::from(interaction.track_bounds.get().size.width);
+        if live > 1. {
+            live
+        } else {
+            (f32::from(window.viewport_size().width) - 200.0).max(120.0)
+        }
+    };
+    for tick in ruler_ticks(span, track_w) {
         ruler = ruler.child(
             div()
                 .absolute()
-                .left(relative(pos))
+                .left(relative(tick.fraction))
                 .bottom_0()
                 .w(px(1.))
-                .h(px(if major { 9. } else { 4. }))
+                .h(px(if tick.major { 9. } else { 4. }))
                 .bg(ink.faint.alpha(0.6)),
         );
-        if major {
-            let ms = span.time(pos);
-            let label = if span.len < 10_000 {
-                format!("{}.{:02}", format_clock(ms), (ms % 1000) / 10)
-            } else {
-                format_clock(ms)
-            };
+        if let Some(label) = tick.label {
             ruler = ruler.child(
                 div()
                     .absolute()
-                    .left(relative(pos))
+                    .left(relative(tick.fraction))
                     .top(px(1.))
                     .pl(px(4.))
                     .text_size(px(fs::META))
@@ -572,7 +666,9 @@ pub(super) fn tracks(
     }
     let mut blocks = div().relative().h(px(38.)).w_full().overflow_hidden();
     if let Some(doc) = app.subtitle_state() {
-        let sung = crate::app::subtitle_style::hsla_of(app.effective_style().karaoke_color);
+        let style = app.effective_style();
+        let karaoke_enabled = style.karaoke_enabled;
+        let sung = crate::app::subtitle_style::hsla_of(style.karaoke_color);
         let cues = doc.doc.cues();
         let mut indices: Vec<usize> = visible_cue_indices(cues, span, doc.cues_monotonic())
             .into_iter()
@@ -594,7 +690,8 @@ pub(super) fn tracks(
                 .map(|d| (d.preview_start_ms, d.preview_end_ms))
                 .unwrap_or((cue.start_ms, cue.end_ms));
             let left = span.fraction(cue_start);
-            let right = span.fraction(cue_end);
+            let edge_inset = (2.0 / track_w.max(1.0)).min(0.05);
+            let right = span.fraction(cue_end).min(1.0 - edge_inset);
             if right <= left {
                 continue;
             }
@@ -604,18 +701,13 @@ pub(super) fn tracks(
             // 颜色取样式里的卡拉 OK 色；浅底上看不清时压暗或退到块的前景色。
             let block_bg = if active { ink.accent } else { ink.accent_soft };
             let block_fg = if active { ink.on_accent } else { ink.accent_fg };
-            let block_highlights: Vec<(Range<usize>, HighlightStyle)> = doc
-                .highlight_range(cue, now)
-                .map(|range| {
-                    vec![(
-                        range,
-                        HighlightStyle {
-                            color: Some(karaoke_timeline_color(sung, block_bg, block_fg)),
-                            ..Default::default()
-                        },
-                    )]
-                })
-                .unwrap_or_default();
+            let block_highlights = timeline_block_highlights(
+                karaoke_enabled,
+                doc.highlight_range(cue, now),
+                sung,
+                block_bg,
+                block_fg,
+            );
             let is_dragging = drag.is_some();
             let mut pill = div()
                 .id(ElementId::Name(format!("se-block-{ix}").into()))
@@ -949,11 +1041,63 @@ pub(super) fn tracks(
 #[cfg(test)]
 mod tests {
     use super::{
-        MIN_THUMB_FRACTION, PAN_BAR_HEIGHT, pan_click_start_ms, pan_drag_target_ms,
-        pan_thumb_layout, wave_bar_half_heights,
+        MIN_THUMB_FRACTION, PAN_BAR_HEIGHT, format_ruler_label, pan_click_start_ms,
+        pan_drag_target_ms, pan_thumb_layout, ruler_major_step_ms, ruler_ticks,
+        timeline_block_highlights, wave_bar_half_heights,
     };
     use crate::app::subtitle_timeline::{TimelineSpan, TimelineViewport};
     use crate::app::subtitle_waveform::WaveSample;
+
+    #[test]
+    fn ruler_ticks_keep_every_second_and_align_to_real_time() {
+        let span = TimelineSpan {
+            from: 0,
+            len: 12_000,
+        };
+        assert_eq!(ruler_major_step_ms(span.len, 900.), 1_000);
+        let ticks = ruler_ticks(span, 900.);
+        let labels: Vec<String> = ticks.iter().filter_map(|tick| tick.label.clone()).collect();
+        assert_eq!(
+            labels,
+            [
+                "0:00", "0:01", "0:02", "0:03", "0:04", "0:05", "0:06", "0:07", "0:08", "0:09",
+                "0:10", "0:11", "0:12"
+            ],
+            "12 秒视口不能跳过 0:05，也不能把整秒标签错位"
+        );
+        for tick in ticks.iter().filter(|tick| tick.major) {
+            assert_eq!(tick.ms % 1_000, 0);
+            let expected = tick.ms as f32 / span.len as f32;
+            assert!((tick.fraction - expected).abs() < 1e-6, "{tick:?}");
+        }
+        assert!(ticks.iter().any(|tick| !tick.major), "主刻度之间应有次刻度");
+        assert_eq!(format_ruler_label(500, 500), "0:00.5");
+        assert_eq!(format_ruler_label(200, 200), "0:00.20");
+        assert_eq!(format_ruler_label(65_000, 5_000), "1:05");
+        // 非零起点的视口也从步长整数倍开始。
+        let shifted = ruler_ticks(
+            TimelineSpan {
+                from: 3_300,
+                len: 12_000,
+            },
+            900.,
+        );
+        assert!(shifted.iter().all(|tick| tick.ms >= 3_300));
+        assert_eq!(shifted.first().map(|tick| tick.ms), Some(3_400));
+    }
+
+    #[test]
+    fn timeline_highlights_honor_karaoke_switch() {
+        let sung = gpui_kit::yellow();
+        let bg = gpui_kit::hsla(0.08, 0.55, 0.18, 1.0);
+        let fg = gpui_kit::white();
+        assert!(timeline_block_highlights(false, Some(0..4), sung, bg, fg).is_empty());
+        assert_eq!(
+            timeline_block_highlights(true, Some(0..4), sung, bg, fg).len(),
+            1
+        );
+        assert!(timeline_block_highlights(true, None, sung, bg, fg).is_empty());
+    }
 
     #[test]
     fn pan_bar_layout_reserves_a_constant_height() {

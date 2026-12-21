@@ -21,7 +21,8 @@ use gpui_kit::*;
 
 use crate::app::OneAsrApp;
 use crate::app::subtitle_style::{
-    CapsState, StyleColorKind, StyleSliderKind, StyleToggleKind, format_clock, fullscreen_scrub_ms,
+    CapsState, StyleColorKind, StyleSliderKind, StyleToggleKind, format_clock,
+    format_transport_clock, fullscreen_scrub_ms,
 };
 use crate::design::tokens::{fs, radius, size, space};
 use crate::design::{ink, motion};
@@ -31,6 +32,10 @@ use crate::ui::btn;
 use oneasr_core::i18n::{UiLang, ui_lang};
 
 pub(crate) const PANEL_W: f32 = 300.0;
+/// 全屏预览底部进度条行高（倍速浮层要避开它）。
+const FULLSCREEN_SCRUBBER_H: f32 = 22.0;
+/// 播控栏行高（倍速浮层按控件垂直居中算抬升量）。
+const TRANSPORT_ROW_H: f32 = 42.0;
 
 /// 小图标按钮走 kit `Size::Small` 的 `size_6`（1.5rem）。默认 rem 16 → 24。
 const TRANSPORT_ICON: f32 = 24.0;
@@ -146,7 +151,34 @@ pub(crate) fn settled_body_layout(
     )
 }
 
-pub fn inspector(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
+/// 检查器开合的存在感采样：离场期间仍保持挂载（调用方用绝对定位覆盖层
+/// 避免挤压布局），进度用于透明度。返回 `(should_render, opacity)`。
+pub(crate) fn inspector_presence(
+    app: &OneAsrApp,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+) -> (bool, f32) {
+    let sample = motion::presence_sample(
+        "se-inspector-presence",
+        app.style_state().inspector_open,
+        cx.theme().motion_tokens().duration_fast,
+        window,
+        cx,
+    );
+    let enter = motion::inspector_opacity("se-inspector", 1, window, cx);
+    (
+        sample.should_render(),
+        sample.progress.clamp(0.0, 1.0) * enter,
+    )
+}
+
+pub fn inspector(
+    app: &OneAsrApp,
+    window: &mut Window,
+    cx: &mut Context<OneAsrApp>,
+    fixed: bool,
+    opacity: f32,
+) -> AnyElement {
     let ink = ink(cx);
     let state = app.style_state();
     let Some(controls) = state.controls() else {
@@ -213,7 +245,6 @@ pub fn inspector(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
         )
         .child(Scrollbar::vertical(&state.scroll));
 
-    let fixed = editor_body_layout(app, window).inspector_fixed;
     div()
         .id("se-inspector")
         .track_focus(&controls.focus)
@@ -226,8 +257,7 @@ pub fn inspector(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
         .border_l_1()
         .border_color(ink.border)
         .bg(ink.raised)
-        // 每次打开从 0.72 淡到 1；计数固定为单选，文档出现时不重播。减弱动效直接是 1。
-        .opacity(motion::inspector_opacity("se-inspector", 1, window, cx))
+        .opacity(opacity)
         .child(header)
         .child(body)
         .into_any_element()
@@ -311,11 +341,28 @@ pub(super) fn preview(
                         .on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| this.pick_link_video(cx)),
                         ),
-                ),
+                )
+                .when(app.style_state().video.is_some(), |row| {
+                    row.child(
+                        btn::icon(
+                            "se-preview-unlink-video",
+                            IconName::X,
+                            t(L::SE_UNLINK_VIDEO),
+                        )
+                        .small()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.unlink_video(cx))),
+                    )
+                }),
         )
         .child(preview_stage(app, cx))
         .child(transport_controls(app, false, layout, window, cx))
         .into_any_element()
+}
+
+/// 预览舞台底色：有关联视频或已打开字幕时保持恒定深色，白色默认字幕始终
+/// 可读，也消除无视频时暂停/到条之间的黑/浅底闪烁。
+fn stage_is_dark(app: &OneAsrApp) -> bool {
+    app.style_state().video.is_some() || app.subtitle_state().is_some()
 }
 
 fn video_name(app: &OneAsrApp) -> Option<String> {
@@ -355,7 +402,7 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex_1()
         .min_h_0()
         .overflow_hidden()
-        .bg(if state.video.is_some() || active.is_some() {
+        .bg(if stage_is_dark(app) {
             black()
         } else {
             ink.raised
@@ -363,7 +410,7 @@ fn preview_stage(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
         .flex()
         .items_center()
         .justify_center();
-    let hint_color = if state.video.is_some() || active.is_some() {
+    let hint_color = if stage_is_dark(app) {
         white().alpha(0.75)
     } else {
         ink.muted
@@ -476,20 +523,7 @@ fn transport_controls(
     let compact = !fullscreen && layout.compact_transport;
     let show_millis = fullscreen || !layout.compact_clock;
     let duration_ms = app.transport_duration();
-    let clock = if show_millis {
-        format!(
-            "{}.{:03} / {}",
-            format_clock(state.position_ms),
-            state.position_ms % 1000,
-            format_clock(duration_ms)
-        )
-    } else {
-        format!(
-            "{} / {}",
-            format_clock(state.position_ms),
-            format_clock(duration_ms)
-        )
-    };
+    let clock = format_transport_clock(state.position_ms, duration_ms, show_millis);
     let play_icon = if state.playing {
         IconName::Pause
     } else {
@@ -507,14 +541,14 @@ fn transport_controls(
     let speed_open = state.speed_popover_open && duration_ms > 0;
     let speed_modified = (speed - 1.0).abs() > 1e-4;
     let trigger_bounds = state.speed_trigger_bounds.clone();
-    let popover = speed_popover(app, speed_open, window, cx);
+    let popover = speed_popover(app, fullscreen, speed_open, window, cx);
     let muted = state.audio.muted();
     let mute_tip = t(if muted { L::SE_UNMUTE } else { L::SE_MUTE });
     let transport = div()
         .flex()
         .items_center()
         .flex_shrink_0()
-        .h(px(42.))
+        .h(px(TRANSPORT_ROW_H))
         .px(px(space::S3))
         .gap(px(space::S1))
         .when(!compact, |bar| {
@@ -754,6 +788,7 @@ fn speed_thumb_left(reduce_motion: bool, target: f32, sprung: f32) -> f32 {
 /// 当前档位由弹簧滑块承载。
 fn speed_popover(
     app: &OneAsrApp,
+    fullscreen: bool,
     open: bool,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
@@ -802,7 +837,14 @@ fn speed_popover(
     let margin = px(8.);
     let max_x = (window.viewport_size().width - px(CAPSULE_W) - margin).max(margin);
     let x = (trigger.center().x - px(CAPSULE_W * 0.5)).clamp(margin, max_x);
-    let attach = Bounds::new(point(x, trigger.top()), size(px(0.), px(0.)));
+    // 全屏时播控条上方还有 22px 进度条，且倍速按钮在 42px 播控行里垂直居中：
+    // 把胶囊抬过进度条整行，避免盖住可拖动的滑块轨道。
+    let lift = if fullscreen {
+        px(FULLSCREEN_SCRUBBER_H + (TRANSPORT_ROW_H - TRANSPORT_ICON) * 0.5)
+    } else {
+        px(0.)
+    };
+    let attach = Bounds::new(point(x, trigger.top() - lift), size(px(0.), px(0.)));
 
     let segments: Vec<AnyElement> = SPEEDS
         .into_iter()
@@ -934,7 +976,7 @@ fn fullscreen_scrubber(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyEleme
         .test_support()
         .aria_label(t(L::SE_FS_PROGRESS))
         .relative()
-        .h(px(22.))
+        .h(px(FULLSCREEN_SCRUBBER_H))
         .mx(px(space::S3))
         .when(duration_ms > 0, |el| el.cursor_ew_resize())
         .child(
@@ -994,6 +1036,43 @@ fn fullscreen_scrubber(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyEleme
         .into_any_element()
 }
 
+/// 全屏进度条拖动时的窗口级捕获：指针拖出窗口、在外面松手也要收尾，
+/// 不能把 `scrub` 留成 `Some(...)`。
+fn register_fullscreen_scrub_capture(window: &mut Window, view: Entity<OneAsrApp>) {
+    window.on_mouse_event({
+        let view = view.clone();
+        move |event: &MouseMoveEvent, phase, window, cx| {
+            if !phase.capture() {
+                return;
+            }
+            view.update(cx, |this, cx| {
+                if this.style_state().scrub.is_none() {
+                    return;
+                }
+                if event.pressed_button == Some(MouseButton::Left) {
+                    scrub_to(this, event.position.x, cx);
+                } else {
+                    this.finish_scrub(window, cx);
+                    this.bump_fullscreen_hud(cx);
+                    cx.stop_propagation();
+                }
+            });
+        }
+    });
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+        if !phase.capture() || event.button != MouseButton::Left {
+            return;
+        }
+        view.update(cx, |this, cx| {
+            if this.style_state().scrub.is_some() {
+                this.finish_scrub(window, cx);
+                this.bump_fullscreen_hud(cx);
+                cx.stop_propagation();
+            }
+        });
+    });
+}
+
 pub(crate) fn fullscreen_preview(
     app: &OneAsrApp,
     window: &mut Window,
@@ -1001,7 +1080,45 @@ pub(crate) fn fullscreen_preview(
 ) -> AnyElement {
     let ink = ink(cx);
     let open = app.style_state().inspector_open;
-    let bar = |id: &'static str| {
+    let hud_visible = app.fullscreen_hud_visible();
+    let enter_duration = cx.theme().motion_tokens().duration_normal;
+    let distance = cx
+        .theme()
+        .motion_tokens()
+        .distance_medium
+        .to_pixels(window.rem_size());
+    let top_sample = motion::presence_sample(
+        "se-fs-topbar-presence",
+        hud_visible,
+        enter_duration,
+        window,
+        cx,
+    );
+    let top_offset = motion::overlay_slide_offset(
+        "se-fs-topbar-presence",
+        hud_visible,
+        top_sample.should_render(),
+        -distance,
+        window,
+        cx,
+    );
+    let bottom_sample = motion::presence_sample(
+        "se-fs-controls-presence",
+        hud_visible,
+        enter_duration,
+        window,
+        cx,
+    );
+    let bottom_offset = motion::overlay_slide_offset(
+        "se-fs-controls-presence",
+        hud_visible,
+        bottom_sample.should_render(),
+        -distance,
+        window,
+        cx,
+    );
+    let (inspector_visible, inspector_opacity) = inspector_presence(app, window, cx);
+    let bar = |id: &'static str, interactive: bool| {
         div()
             .id(id)
             .test_support()
@@ -1014,10 +1131,21 @@ pub(crate) fn fullscreen_preview(
             .border_1()
             .border_color(ink.border)
             .rounded(px(radius::CARD))
+            .when(interactive, |el| {
+                el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, _, cx| cx.stop_propagation())
+            })
+    };
+    let block_pointer = |id: &'static str| {
+        div()
+            .id(id)
+            .absolute()
+            .inset_0()
+            .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
     };
-    let stage = div()
+    let mut stage = div()
         .flex_1()
         .min_w_0()
         .h_full()
@@ -1025,70 +1153,80 @@ pub(crate) fn fullscreen_preview(
         .flex()
         .flex_col()
         .bg(black())
-        .child(preview_stage(app, cx))
-        .when(app.fullscreen_hud_visible(), |stage| {
-            stage
+        .child(preview_stage(app, cx));
+    if top_sample.should_render() {
+        stage = stage.child(
+            bar("se-fs-topbar", hud_visible)
+                .top(top_offset)
+                .opacity(top_sample.progress.clamp(0.0, 1.0))
+                .items_center()
+                .px(px(space::S3))
+                .gap(px(space::S2))
+                .h(px(40.))
                 .child(
-                    bar("se-fs-topbar")
-                        .top_0()
-                        .items_center()
-                        .px(px(space::S3))
-                        .gap(px(space::S2))
-                        .h(px(40.))
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(fs::META))
+                        .text_color(ink.fg)
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(fs::META))
-                                .text_color(ink.fg)
-                                .child(
-                                    video_name(app)
-                                        .unwrap_or_else(|| t(L::SE_PREVIEW_TITLE).to_owned()),
-                                ),
-                        )
-                        .child(
-                            btn::ghost("se-fs-style-toggle")
-                                .small()
-                                .icon(IconName::SlidersHorizontal)
-                                .label(t(L::SE_STYLE_TOGGLE))
-                                .accessibility_label(t(L::SE_STYLE_TOGGLE))
-                                .tooltip(t(L::SE_STYLE_TOGGLE))
-                                .selected(open)
-                                .toggled(open)
-                                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                                    this.toggle_style_inspector(w, cx)
-                                })),
-                        )
-                        .child(
-                            btn::ghost("se-fs-exit")
-                                .small()
-                                .icon(IconName::Minimize2)
-                                .label(t(L::SE_EXIT_FULLSCREEN))
-                                .accessibility_label(t(L::SE_EXIT_FULLSCREEN))
-                                .tooltip(t(L::SE_EXIT_FULLSCREEN))
-                                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                                    this.exit_preview_fullscreen(w, cx)
-                                })),
+                            video_name(app).unwrap_or_else(|| t(L::SE_PREVIEW_TITLE).to_owned()),
                         ),
                 )
                 .child(
-                    bar("se-fs-controls")
-                        .bottom_0()
-                        .flex_col()
-                        .child(fullscreen_scrubber(app, cx))
-                        .child(transport_controls(
-                            app,
-                            true,
-                            editor_body_layout(app, window),
-                            window,
-                            cx,
-                        )),
+                    btn::ghost("se-fs-style-toggle")
+                        .small()
+                        .icon(IconName::SlidersHorizontal)
+                        .label(t(L::SE_STYLE_TOGGLE))
+                        .accessibility_label(t(L::SE_STYLE_TOGGLE))
+                        .tooltip(t(L::SE_STYLE_TOGGLE))
+                        .selected(open)
+                        .toggled(open)
+                        .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                            this.toggle_style_inspector(w, cx)
+                        })),
                 )
-        });
+                .child(
+                    btn::ghost("se-fs-exit")
+                        .small()
+                        .icon(IconName::Minimize2)
+                        .label(t(L::SE_EXIT_FULLSCREEN))
+                        .accessibility_label(t(L::SE_EXIT_FULLSCREEN))
+                        .tooltip(t(L::SE_EXIT_FULLSCREEN))
+                        .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                            this.exit_preview_fullscreen(w, cx)
+                        })),
+                )
+                .when(!hud_visible, |el| {
+                    el.child(block_pointer("se-fs-topbar-block"))
+                }),
+        );
+    }
+    if bottom_sample.should_render() {
+        stage = stage.child(
+            bar("se-fs-controls", hud_visible)
+                .bottom(bottom_offset)
+                .opacity(bottom_sample.progress.clamp(0.0, 1.0))
+                .flex_col()
+                .child(fullscreen_scrubber(app, cx))
+                .child(transport_controls(
+                    app,
+                    true,
+                    editor_body_layout(app, window),
+                    window,
+                    cx,
+                ))
+                .when(!hud_visible, |el| {
+                    el.child(block_pointer("se-fs-controls-block"))
+                }),
+        );
+    }
+    let capture_view = cx.entity();
     div()
         .id("se-fullscreen-view")
         .test_support()
+        .relative()
         .flex_1()
         .min_h_0()
         .w_full()
@@ -1112,10 +1250,15 @@ pub(crate) fn fullscreen_preview(
         }))
         .on_mouse_up(MouseButton::Left, cx.listener(end_scrub))
         .capture_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+            let k = &e.keystroke;
+            if this.style_state().speed_popover_open && k.key.eq_ignore_ascii_case("escape") {
+                this.close_speed_popover(true, w, cx);
+                cx.stop_propagation();
+                return;
+            }
             if this.subtitle_text_input_focused(w, cx) {
                 return;
             }
-            let k = &e.keystroke;
             if k.key.eq_ignore_ascii_case("escape") {
                 this.exit_preview_fullscreen(w, cx);
                 cx.stop_propagation();
@@ -1125,8 +1268,26 @@ pub(crate) fn fullscreen_preview(
                 cx.stop_propagation();
             }
         }))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    register_fullscreen_scrub_capture(window, capture_view.clone());
+                },
+            )
+            .absolute()
+            .inset_0()
+            .size_full(),
+        )
         .child(stage)
-        .when(open, |row| row.child(inspector(app, window, cx)))
+        .when(open || inspector_visible, |row| {
+            let panel = inspector(app, window, cx, true, inspector_opacity);
+            if open {
+                row.child(panel)
+            } else {
+                row.child(div().absolute().right_0().top_0().bottom_0().child(panel))
+            }
+        })
         .into_any_element()
 }
 type TransportAction = fn(&mut OneAsrApp, &mut Window, &mut Context<OneAsrApp>);
@@ -1218,6 +1379,8 @@ fn video_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             name_line,
             div()
                 .flex()
+                .items_center()
+                .gap(px(space::S2))
                 .child(
                     btn::secondary("se-pick-video")
                         .small()
@@ -1227,6 +1390,17 @@ fn video_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                         .tooltip(t(L::SE_VIDEO_PICK))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.pick_link_video(cx);
+                        })),
+                )
+                .child(
+                    btn::secondary("se-unlink-video")
+                        .small()
+                        .icon(IconName::X)
+                        .label(t(L::SE_UNLINK_VIDEO))
+                        .accessibility_label(t(L::SE_UNLINK_VIDEO))
+                        .tooltip(t(L::SE_UNLINK_VIDEO))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.unlink_video(cx);
                         })),
                 )
                 .into_any_element(),

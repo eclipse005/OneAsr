@@ -12,7 +12,7 @@ use oneasr_core::settings::Settings;
 use crate::app::effects::{AppCommand, AppEffects};
 use crate::app::hotwords::reconcile_hotword_group;
 use crate::app::task::{Task, TaskPageKind, TaskStatus, accept_input_path};
-use crate::app::{Notice, OneAsrApp};
+use crate::app::{Notice, NoticeKind, OneAsrApp};
 use crate::i18n::L;
 use crate::ui::Screen;
 use oneasr_core::task::QueuePageKind;
@@ -889,14 +889,13 @@ impl QueueState {
             added += 1;
         }
 
-        if !allow_scripts && !scripts.is_empty() {
-            if added == 0 {
-                effects.notice = Some(Notice::info(crate::i18n::t(L::QUEUE_MEDIA_ONLY_NOTICE)));
-            }
+        let scripts_ignored = !allow_scripts && !scripts.is_empty();
+        if scripts_ignored {
             scripts.clear();
         }
         let mut paired = 0usize;
         let mut last_attached: Option<String> = None;
+        let mut saw_error = false;
         for script in scripts {
             let rows: Vec<(PathBuf, bool)> = self.tasks[first_new..]
                 .iter()
@@ -922,12 +921,30 @@ impl QueueState {
                 });
             let Some(id) = target else {
                 effects.notice = Some(Notice::error(crate::i18n::t(L::SCRIPT_NO_MEDIA)));
+                saw_error = true;
                 continue;
             };
             let attached = self.attach_transcript(&id, script);
+            if attached
+                .notice
+                .as_ref()
+                .is_some_and(|notice| notice.kind == NoticeKind::Error)
+            {
+                saw_error = true;
+            }
             if attached.save_queue {
                 paired += 1;
                 last_attached = Some(id);
+            }
+            let mut attached = attached;
+            if saw_error
+                && attached
+                    .notice
+                    .as_ref()
+                    .is_some_and(|notice| notice.kind != NoticeKind::Error)
+            {
+                // 同一批拖入里已经报过错：成功挂接的提示不能把错误盖掉。
+                attached.notice = None;
             }
             effects.merge(attached);
         }
@@ -936,12 +953,20 @@ impl QueueState {
             self.set_match_selected(Some(attached_id.clone()));
             effects.scroll_match_to = self.view_position(TaskPageKind::Script, &attached_id);
         }
-        if added > 0 {
+        if scripts_ignored && !saw_error {
+            let mut warn = Notice::warn(crate::i18n::t(L::QUEUE_MEDIA_ONLY_NOTICE));
+            if added > 0 {
+                warn = warn.with_detail(crate::i18n::tasks_added(added));
+            }
+            effects.notice = Some(warn);
+        } else if added > 0 && !saw_error {
             effects.notice = Some(Notice::info(if paired > 0 {
                 crate::i18n::script_paired(paired)
             } else {
                 crate::i18n::tasks_added(added)
             }));
+        }
+        if added > 0 {
             if last_attached.is_none() && screen == Screen::Transcript {
                 let id = self.tasks[first_new].id.clone();
                 effects.scroll_match_to = self.view_position(TaskPageKind::Script, &id);
@@ -2601,14 +2626,42 @@ mod tests {
         assert_eq!(q.tasks[0].page_kind(), TaskPageKind::Auto);
         assert!(!q.tasks[0].has_script());
         assert!(!fx.jump_to_transcript);
+        let mixed = fx.notice.as_ref().expect("混入文稿时不能静默吞掉提示");
+        assert_eq!(mixed.kind, NoticeKind::Warn, "跳过文稿必须是警告");
+        assert_eq!(
+            mixed.text,
+            crate::i18n::t(crate::i18n::L::QUEUE_MEDIA_ONLY_NOTICE)
+        );
         let fx = q.add_paths(vec![script], &settings, &store, Screen::Queue);
         assert_eq!(q.tasks.len(), 1);
         assert!(!q.tasks[0].has_script());
         assert!(!fx.jump_to_transcript);
+        let notice = fx.notice.unwrap();
+        assert_eq!(notice.kind, NoticeKind::Warn);
         assert_eq!(
-            fx.notice.unwrap().text,
+            notice.text,
             crate::i18n::t(crate::i18n::L::QUEUE_MEDIA_ONLY_NOTICE)
         );
+    }
+
+    #[test]
+    fn queue_drop_error_is_not_overwritten_by_added_info() {
+        let dir = crate::app::task::TaskTestDir::new();
+        let media = dir.0.join("clip.wav");
+        let orphan_script = dir.0.join("orphan.txt");
+        std::fs::write(&media, b"stub").unwrap();
+        std::fs::write(&orphan_script, "words").unwrap();
+        let mut q = QueueState::default();
+        let fx = q.add_paths(
+            vec![media, orphan_script],
+            &Settings::default(),
+            &HotwordStore::default(),
+            Screen::Transcript,
+        );
+        assert_eq!(q.tasks.len(), 1);
+        let notice = fx.notice.expect("缺配对媒体应报错");
+        assert_eq!(notice.kind, NoticeKind::Error);
+        assert_eq!(notice.text, crate::i18n::t(crate::i18n::L::SCRIPT_NO_MEDIA));
     }
 
     #[test]

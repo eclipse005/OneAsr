@@ -18,6 +18,7 @@ pub(crate) enum ConfirmKind {
     DiscardSubtitle {
         open: crate::app::subtitle_edit::SubtitleOpenRequest,
     },
+    CloseSubtitle,
     RegenerateSubtitle,
     ReplaceTranscript {
         path: Option<std::path::PathBuf>,

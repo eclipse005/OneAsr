@@ -255,6 +255,87 @@ fn file_name_of(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+/// 拖入的字幕/媒体分类：字幕、音视频、其余不支持的文件。
+pub(crate) fn classify_subtitle_drop(
+    paths: &[PathBuf],
+) -> (Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) {
+    let mut subtitles = Vec::new();
+    let mut media = Vec::new();
+    let mut unsupported = Vec::new();
+    for path in paths {
+        if is_subtitle_path(path) {
+            subtitles.push(path.clone());
+        } else if crate::app::task::is_media_path(path) {
+            media.push(path.clone());
+        } else {
+            unsupported.push(path.clone());
+        }
+    }
+    (subtitles, media, unsupported)
+}
+
+pub(crate) fn is_subtitle_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .and_then(FinishedFormat::from_extension)
+        .is_some()
+}
+
+fn is_subtitle_drop_file(path: &Path) -> bool {
+    is_subtitle_path(path) || crate::app::task::is_media_path(path)
+}
+
+/// 字幕编辑页的目录拖入：递归展开到支持的媒体/字幕文件，忽略其它文件。
+pub(crate) fn expand_subtitle_drop_dirs(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    fn collect(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        if depth >= crate::app::queue::MAX_DROP_DEPTH {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        children.sort();
+        for path in children {
+            if path.is_dir() {
+                collect(&path, depth + 1, out);
+            } else if is_subtitle_drop_file(&path) {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for path in paths {
+        if path.is_dir() {
+            collect(&path, 0, &mut out);
+        } else {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// 保证输出路径带当前格式的扩展名：缺扩展名时补上，未知/不匹配扩展名时
+/// 追加（不替换），避免把 SRT 文本写进 `.v1` 这类打不开的文件里。
+fn ensure_subtitle_extension(path: &Path, format: FinishedFormat) -> PathBuf {
+    let matches = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .and_then(FinishedFormat::from_extension)
+        .is_some_and(|ext_format| ext_format == format);
+    if matches {
+        return path.to_path_buf();
+    }
+    if path.extension().is_some() {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(".");
+        name.push(format.extension());
+        PathBuf::from(name)
+    } else {
+        path.with_extension(format.extension())
+    }
+}
+
 fn stem_of(path: &Path) -> String {
     path.file_stem()
         .map(|name| name.to_string_lossy().into_owned())
@@ -586,6 +667,133 @@ impl OneAsrApp {
         self.subtitle_edit.as_ref().map(|(ix, _, _, _)| *ix)
     }
 
+    /// 字幕页工具栏的「关闭字幕」入口：先校验提交活动编辑；有未保存修改
+    /// 时走确认，确认后清空文档与关联媒体，回到干净的空态。
+    pub(crate) fn request_close_subtitle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.subtitle.is_none() {
+            return;
+        }
+        if !self.try_commit_subtitle_edit(cx) {
+            return;
+        }
+        if self.subtitle_dirty() {
+            let title = self
+                .subtitle
+                .as_ref()
+                .map(|state| state.title.clone())
+                .unwrap_or_default();
+            self.present_confirm(
+                window,
+                cx,
+                Confirm {
+                    kind: crate::app::confirm::ConfirmKind::CloseSubtitle,
+                    title: crate::i18n::se_close_title(&title),
+                    body: crate::i18n::t(L::SE_CLOSE_DESC).to_owned(),
+                    primary: crate::i18n::t(L::SE_CLOSE_OK).to_owned(),
+                    secondary: None,
+                    cancel: crate::i18n::t(L::HISTORY_EXPORT_CANCEL).to_owned(),
+                    primary_danger: true,
+                    secondary_danger: false,
+                },
+            );
+            return;
+        }
+        self.close_subtitle_now(window, cx);
+    }
+
+    pub(super) fn close_subtitle_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview_fullscreen() {
+            self.exit_preview_fullscreen(window, cx);
+        }
+        self.cancel_subtitle_edit(cx);
+        self.subtitle = None;
+        self.subtitle_edit_dirty = false;
+        self.subtitle_pending_open = None;
+        self.reset_preview(None, cx);
+        self.subtitle_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// 解除预览关联的音视频（预览头与检查器视频卡共用）。
+    pub(crate) fn unlink_video(&mut self, cx: &mut Context<Self>) {
+        if self.subtitle_style.video.is_none() && self.subtitle_style.frame_image.is_none() {
+            return;
+        }
+        self.reset_preview(None, cx);
+        cx.notify();
+    }
+
+    /// 拖放与 CLI 初始参数的统一入口：引导期间只提示、不吞文件也不跳页；
+    /// 字幕编辑页走专用路由，其余页沿用队列添加。
+    pub(crate) fn handle_dropped_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.setup.is_some() {
+            self.notice = Some(Notice::warn(crate::i18n::t(L::SETUP_DROP_BLOCKED)));
+            cx.notify();
+            return;
+        }
+        if self.screen == Screen::SubtitleEdit {
+            self.handle_subtitle_edit_drop(paths, window, cx);
+            return;
+        }
+        self.add_paths(paths, cx);
+    }
+
+    pub(crate) fn apply_initial_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        self.handle_dropped_paths(paths, window, cx);
+    }
+
+    fn handle_subtitle_edit_drop(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = expand_subtitle_drop_dirs(paths);
+        let (subtitles, media, unsupported) = classify_subtitle_drop(&paths);
+        let extra_subtitles = subtitles.len().saturating_sub(1);
+        if let Some(subtitle) = subtitles.first().cloned() {
+            self.request_open_subtitle(SubtitleOpenRequest::External(subtitle), window, cx);
+        }
+        if let Some(media) = media.first().cloned() {
+            self.link_video_picked(Some(media), cx);
+        }
+        // 打开字幕失败/编辑校验失败留下的错误提示优先于“忽略多余文件”警告。
+        let open_error = self
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.kind == crate::app::NoticeKind::Error);
+        if !open_error {
+            if extra_subtitles > 0 {
+                self.notice = Some(Notice::warn(crate::i18n::se_drop_extra_subtitles(
+                    extra_subtitles,
+                )));
+            } else if !unsupported.is_empty() {
+                self.notice = Some(Notice::warn(crate::i18n::t(L::SE_DROP_UNSUPPORTED)));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn clamp_playhead_to_duration(&mut self) {
+        let duration = self.transport_duration();
+        if self.subtitle_style.position_ms > duration {
+            self.subtitle_style.position_ms = duration;
+        }
+    }
+
     /// 打开入口：当前文档有未保存修改时先确认，确认后原请求继续执行。
     pub(crate) fn request_open_subtitle(
         &mut self,
@@ -616,8 +824,7 @@ impl OneAsrApp {
                 let blocked = state.blocked_source_path.clone();
                 let has_cues = !state.doc.is_empty();
                 self.cancel_subtitle_edit(cx);
-                let keep_media =
-                    self.subtitle.is_none() && matches!(request, SubtitleOpenRequest::External(_));
+                let keep_media = matches!(request, SubtitleOpenRequest::External(_));
                 self.subtitle = Some(state);
                 // 成功载入（含换文档）后把文档样式同步回界面镜像。
                 self.sync_style_from_doc(cx);
@@ -791,6 +998,7 @@ impl OneAsrApp {
                     state.selected = Some(0);
                     self.sync_style_from_doc(cx);
                 }
+                self.clamp_playhead_to_duration();
                 self.subtitle_scroll
                     .scroll_to_item(0, ScrollStrategy::Center);
                 self.notice = Some(Notice::info(crate::i18n::t(L::SE_REGENERATE)));
@@ -990,6 +1198,7 @@ impl OneAsrApp {
                 if let Some(state) = self.subtitle.as_mut() {
                     state.refresh_measurement();
                 }
+                self.clamp_playhead_to_duration();
                 self.subtitle_edit_dirty = false;
             }
             Some(Err(_)) => {
@@ -1064,6 +1273,7 @@ impl OneAsrApp {
                 state.refresh_measurement();
             }
             self.clamp_subtitle_selection(cx);
+            self.clamp_playhead_to_duration();
             self.notice = Some(Notice::info(crate::i18n::t(L::SE_CUE_DELETED)));
         }
         cx.notify();
@@ -1107,6 +1317,7 @@ impl OneAsrApp {
         state.refresh_measurement();
         state.selected = Some(ix);
         self.sync_style_from_doc(cx);
+        self.clamp_playhead_to_duration();
         cx.notify();
         true
     }
@@ -1140,6 +1351,7 @@ impl OneAsrApp {
             return false;
         }
         state.refresh_measurement();
+        self.clamp_playhead_to_duration();
         cx.notify();
         true
     }
@@ -1159,6 +1371,7 @@ impl OneAsrApp {
             state.refresh_measurement();
             state.selected = Some(ix);
             self.sync_style_from_doc(cx);
+            self.clamp_playhead_to_duration();
         }
         cx.notify();
     }
@@ -1176,6 +1389,7 @@ impl OneAsrApp {
         }
         // 撤销可能回退样式：同步镜像，预览/检查器立刻跟上文档。
         self.clamp_subtitle_selection(cx);
+        self.clamp_playhead_to_duration();
         cx.notify();
     }
 
@@ -1198,6 +1412,7 @@ impl OneAsrApp {
         }
         // 重做可能恢复样式：同步镜像（同撤销）。
         self.clamp_subtitle_selection(cx);
+        self.clamp_playhead_to_duration();
         cx.notify();
     }
 
@@ -1313,17 +1528,14 @@ impl OneAsrApp {
             } else {
                 FinishedFormat::Srt
             });
-        let target = if path.extension().is_some() {
-            path
-        } else {
-            path.with_extension(format.extension())
-        };
+        let target = ensure_subtitle_extension(&path, format);
         // 回报「样式仍未存」给外层的提示判定：只有 ASS 写回了样式元数据。
         let outcome = self.subtitle.as_mut().map(|state| {
             let style_pending = state.doc.style_dirty() && format != FinishedFormat::Ass;
             let style = state.doc.style().clone();
             let text = render_document(state, format, &style);
             write_subtitle_file(&target, &text)?;
+            state.title = file_name_of(&target);
             state.source_path = Some(target.clone());
             state.blocked_source_path = None;
             state.source_format = format;
@@ -1375,9 +1587,10 @@ impl OneAsrApp {
         // 来源、格式与脏状态——导出只是写一份副本。
         let style = state.doc.style().clone();
         let text = render_document(state, format, &style);
-        match write_subtitle_file(&path, &text) {
+        let target = ensure_subtitle_extension(&path, format);
+        match write_subtitle_file(&target, &text) {
             Ok(()) => {
-                self.notice = Some(Notice::ok(crate::i18n::se_exported(&file_name_of(&path))));
+                self.notice = Some(Notice::ok(crate::i18n::se_exported(&file_name_of(&target))));
             }
             Err(err) => {
                 self.notice = Some(Notice::error(err));

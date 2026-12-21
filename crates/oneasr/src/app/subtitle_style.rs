@@ -307,6 +307,29 @@ pub(crate) fn format_clock(ms: u64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
+/// 播控时钟：当前时间与总时长保持同一精度（带毫秒时两侧都带，紧凑时都不带）。
+pub(crate) fn format_transport_clock(
+    position_ms: u64,
+    duration_ms: u64,
+    show_millis: bool,
+) -> String {
+    if show_millis {
+        format!(
+            "{}.{:03} / {}.{:03}",
+            format_clock(position_ms),
+            position_ms % 1_000,
+            format_clock(duration_ms),
+            duration_ms % 1_000
+        )
+    } else {
+        format!(
+            "{} / {}",
+            format_clock(position_ms),
+            format_clock(duration_ms)
+        )
+    }
+}
+
 fn make_slider(
     cx: &mut Context<OneAsrApp>,
     window: &mut Window,
@@ -411,7 +434,7 @@ impl OneAsrApp {
 
     fn hud_can_hide(&self) -> bool {
         let s = &self.subtitle_style;
-        !s.inspector_open && s.scrub.is_none() && !s.fullscreen_hud_hovered
+        !s.inspector_open && s.scrub.is_none() && !s.fullscreen_hud_hovered && !s.speed_popover_open
     }
 
     pub(crate) fn fullscreen_hud_visible(&self) -> bool {
@@ -512,6 +535,7 @@ impl OneAsrApp {
 
     // 无窗口的切页路径先清理播放状态，下一次渲染再归还原生窗口。
     pub(crate) fn leave_preview_page(&mut self) {
+        self.subtitle_style.speed_popover_open = false;
         if self.preview_fullscreen() {
             self.reset_fullscreen();
             self.stop_preview();
@@ -521,6 +545,7 @@ impl OneAsrApp {
     fn reset_fullscreen(&mut self) {
         let s = &mut self.subtitle_style;
         s.fullscreen_preview = false;
+        s.speed_popover_open = false;
         s.fullscreen_chrome_visible = true;
         s.fullscreen_hud_hovered = false;
         s.fullscreen_hud_gen = s.fullscreen_hud_gen.wrapping_add(1);
@@ -537,6 +562,7 @@ impl OneAsrApp {
     }
 
     pub(crate) fn exit_preview_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.subtitle_style.speed_popover_open = false;
         if !self.preview_fullscreen() {
             return;
         }
@@ -1643,6 +1669,9 @@ impl OneAsrApp {
         if focus_subtitles {
             self.subtitle_focus.focus(window, cx);
         }
+        if self.preview_fullscreen() {
+            self.bump_fullscreen_hud(cx);
+        }
         cx.notify();
     }
 
@@ -2017,6 +2046,7 @@ impl OneAsrApp {
                 state.refresh_measurement();
                 state.selected = Some(drag.ix);
                 self.sync_style_from_doc(cx);
+                self.clamp_playhead_to_duration();
             }
         }
         cx.notify();
@@ -2532,7 +2562,8 @@ mod tests {
 
     use super::{
         alpha_of_pct, burn_output_name, clamp_position, cue_ix_at, format_clock,
-        fullscreen_scrub_ms, hsla_of, neighbor_cue_start, opacity_pct, rgba_of,
+        format_transport_clock, fullscreen_scrub_ms, hsla_of, neighbor_cue_start, opacity_pct,
+        rgba_of,
     };
     use oneasr_core::subtitle::styled::Rgba8;
 
@@ -2652,6 +2683,19 @@ mod tests {
         assert_eq!(burn_output_name(Path::new("clip.mp4")), "clip-hardsub.mp4");
         assert_eq!(burn_output_name(Path::new("a.b.mkv")), "a.b-hardsub.mp4");
         assert_eq!(burn_output_name(Path::new("noext")), "noext-hardsub.mp4");
+    }
+
+    #[test]
+    fn transport_clock_uses_the_same_precision_on_both_sides() {
+        assert_eq!(
+            format_transport_clock(0, 12_000, true),
+            "0:00.000 / 0:12.000"
+        );
+        assert_eq!(format_transport_clock(1_250, 12_000, false), "0:01 / 0:12");
+        assert_eq!(
+            format_transport_clock(65_500, 125_250, true),
+            "1:05.500 / 2:05.250"
+        );
     }
 
     #[test]

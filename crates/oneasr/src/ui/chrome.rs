@@ -759,6 +759,7 @@ pub fn status_bar(
             undo: true,
             go_unsaved: false,
             anim: "status-undo".to_owned(),
+            detail: None,
             text: match state.kind {
                 UndoKind::Clear => crate::i18n::cleared_undo_in(lang, state.removed),
                 UndoKind::Remove => crate::i18n::rows_removed_undo_in(lang, state.removed),
@@ -783,6 +784,7 @@ pub fn status_bar(
             undo: false,
             go_unsaved: notice.action == Some(NoticeAction::GoUnsaved),
             anim: notice_anim_id(notice),
+            detail: notice.detail.clone(),
         })
     };
 
@@ -952,6 +954,8 @@ struct StatusMessage {
     go_unsaved: bool,
     /// 动画身份：同一条提示换一个身份才重新播入场动画。
     anim: String,
+    /// 附带的错误/原因详情：状态栏放不下，挂到 tooltip 与可达名称里。
+    detail: Option<String>,
 }
 
 /// 官方 Presence 只管进度不存内容：退场期间要继续渲染的最后一帧消息存这里。
@@ -996,16 +1000,23 @@ fn status_message_row(
     if let Some(icon) = message.icon {
         row = row.child(Icon::new(icon).small().text_color(message.tone));
     }
-    row = row.child(
-        div()
-            .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .text_color(message.tone)
-            .font_features(crate::design::tabular())
-            .child(message.text.clone()),
-    );
+    let mut text = div()
+        .id("status-message-text")
+        .test_support()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_color(message.tone)
+        .font_features(crate::design::tabular())
+        .child(message.text.clone());
+    if let Some(detail) = message.detail.clone() {
+        let tip = detail.clone();
+        text = text.aria_description(detail).tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        });
+    }
+    row = row.child(text);
     row
 }
 

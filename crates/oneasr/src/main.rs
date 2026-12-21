@@ -217,8 +217,9 @@ fn main() {
             // and panics.
             let open = gpui_kit::open_window(options, cx, move |window, cx| {
                 let app = cx.new(|cx| {
-                    let mut app = OneAsrApp::new(cx, initial);
+                    let mut app = OneAsrApp::new(cx, initial.clone());
                     app.init_cli_overrides(force_setup, screen);
+                    app.apply_initial_paths(initial.clone(), window, cx);
                     if app.screen == ui::Screen::Hotwords {
                         app.ensure_hotword_input(window, cx);
                     }

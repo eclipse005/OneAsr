@@ -2350,3 +2350,32 @@ fn compact_status_chip_ellipsis_keeps_full_hint(cx: &mut TestAppContext) {
         "收窄到 640 后「Cohere 2B」仍按整词宽度排版，省略号没有生效"
     );
 }
+
+#[gpui_kit::test]
+fn status_bar_surfaces_notice_detail_in_accessible_label(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            app.notice = Some(
+                crate::app::Notice::error("字幕打开失败")
+                    .with_detail("unsupported subtitle extension"),
+            );
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+    let description = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find("status-message-text")
+                .description()
+                .map(str::to_owned)
+        })
+        .expect("render status bar");
+    let description = description.expect("status message detail description");
+    assert_eq!(description, "unsupported subtitle extension");
+}

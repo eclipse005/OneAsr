@@ -585,9 +585,6 @@ impl OneAsrApp {
         }
         app.start_pump(cx);
         app.apply_effects(restore_fx, cx);
-        if !initial.is_empty() {
-            app.add_paths(initial, cx);
-        }
         app
     }
 
@@ -1340,9 +1337,9 @@ impl OneAsrApp {
             changed = true;
         }
         if self.subtitle_edit.is_some() {
-            // 关浮层不吞编辑输入：先校验提交（失败保留输入并报错），
-            // 合法则进文档计 dirty，由关闭保护接手。
-            self.commit_and_focus_subtitles(window, cx);
+            // 与行内 Esc 同一口径：取消活动编辑并回焦列表。
+            self.cancel_subtitle_edit(cx);
+            self.subtitle_focus.focus(window, cx);
             changed = true;
         }
         if !changed && self.screen == crate::ui::Screen::History {
@@ -1539,7 +1536,9 @@ impl OneAsrApp {
 
     pub(crate) fn close_guard(&self) -> Option<Confirm> {
         let parts = self.unsaved_parts();
-        let running = self.runner.in_flight() || self.queue.has_running_or_queued();
+        let running = self.runner.in_flight()
+            || self.queue.has_running_or_queued()
+            || self.subtitle_style.burn.is_some();
         if parts.is_empty() && !running {
             return None;
         }
@@ -1572,13 +1571,16 @@ impl OneAsrApp {
     fn apply_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>, kind: ConfirmKind) {
         match kind {
             ConfirmKind::Quit { running: _ } => {
-                let running_now = self.runner.in_flight() || self.queue.has_running_or_queued();
+                let running_now = self.runner.in_flight()
+                    || self.queue.has_running_or_queued()
+                    || self.subtitle_style.burn.is_some();
                 if self.has_unsaved() {
                     match self.save_all_dirty(cx) {
                         Ok(_) => {
                             if running_now {
                                 self.runner.halt_run(&mut self.queue);
                                 self.queue.save_index();
+                                self.cancel_burn(cx);
                             }
                             self.downloads.cancel_all();
                             crate::tray::shutdown();
@@ -1595,6 +1597,7 @@ impl OneAsrApp {
                     if running_now {
                         self.runner.halt_run(&mut self.queue);
                         self.queue.save_index();
+                        self.cancel_burn(cx);
                     }
                     self.downloads.cancel_all();
                     crate::tray::shutdown();
@@ -1610,6 +1613,7 @@ impl OneAsrApp {
             ConfirmKind::ClearTaskLog => self.clear_task_log(cx),
             ConfirmKind::DeleteHistory => self.delete_history_now(cx),
             ConfirmKind::DiscardSubtitle { open } => self.load_subtitle(open, cx),
+            ConfirmKind::CloseSubtitle => self.close_subtitle_now(window, cx),
             ConfirmKind::RegenerateSubtitle => self.do_regenerate_subtitle(cx),
             ConfirmKind::ReplaceTranscript { task, path } => match path {
                 Some(path) => self.attach_transcript(&task, path, cx),
@@ -1621,6 +1625,7 @@ impl OneAsrApp {
     fn quit_discard(&mut self, handle: AnyWindowHandle, cx: &mut Context<Self>) {
         self.runner.halt_run(&mut self.queue);
         self.queue.save_index();
+        self.cancel_burn(cx);
         self.downloads.cancel_all();
         crate::tray::shutdown();
         request_quit(Some(handle), cx);

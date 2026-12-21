@@ -68,6 +68,16 @@ pub mod L {
     pub const QUEUE_ADD: Str = Str::new("添加…", "Add…");
     pub const QUEUE_ADD_MEDIA: Str = Str::new("添加音视频…", "Add media…");
     pub const DROP_TO_ADD: Str = Str::new("松开以添加文件", "Drop to add files");
+    pub const DROP_TO_ADD_SUBTITLE_EDIT: Str = Str::new(
+        "松开以打开字幕或关联音视频",
+        "Drop to open subtitles or link media",
+    );
+    pub const DROP_TO_ADD_TRANSCRIPT: Str =
+        Str::new("松开以添加音视频或文稿", "Drop to add media or scripts");
+    pub const SETUP_DROP_BLOCKED: Str = Str::new(
+        "请先完成初始设置，再添加文件",
+        "Finish setup before adding files",
+    );
     pub const QUEUE_DROP_FOOTER: Str = Str::new(
         "拖入音视频文件，或点击添加",
         "Drop audio or video files here, or click to add",
@@ -250,6 +260,22 @@ pub mod L {
         "The new file will be read in; edits made here will not be kept.",
     );
     pub const TR_REPLACE_OK: Str = Str::new("更换文稿", "Replace script");
+    pub const SE_CLOSE_SUBTITLE: Str = Str::new("关闭字幕", "Close subtitle");
+    pub const SE_CLOSE_DESC: Str = Str::new(
+        "关闭会丢掉这份字幕的未保存修改，并解除已关联的音视频。",
+        "Closing discards unsaved changes to this subtitle and unlinks the linked media.",
+    );
+    pub const SE_CLOSE_OK: Str = Str::new("放弃并关闭", "Discard and close");
+    pub const SE_UNLINK_VIDEO: Str = Str::new("取消关联音视频", "Unlink media");
+    pub const SE_DROP_UNSUPPORTED: Str = Str::new(
+        "已忽略不支持的文件；字幕编辑只接收 SRT / VTT / ASS 与音视频",
+        "Ignored unsupported files; the subtitle editor accepts SRT / VTT / ASS and media",
+    );
+    pub const SE_SAVE_AS_TIP: Str = Str::new("保存会打开另存为", "Save opens Save as");
+    pub const SE_SAVE_AS_ASS_TIP: Str = Str::new(
+        "样式尚未保存，保存会打开另存为（ASS）",
+        "Style isn't saved yet; Save opens Save as (ASS)",
+    );
     pub const SE_IMPORT_SUBTITLES: Str = Str::new("导入字幕…", "Import subtitles…");
     pub const SE_IMPORT_HINT: Str = Str::new(
         "支持 SRT、VTT 与 ASS 卡拉OK（保留逐字时间）；ASS 其它复杂特效不保留",
@@ -852,7 +878,7 @@ pub mod L {
     pub const ADD_MEDIA_FILTER: Str = Str::new("音视频", "Media");
     pub const QUEUE_MEDIA_ONLY_NOTICE: Str = Str::new(
         "语音转录仅支持音视频；文稿请到「文稿匹配」添加",
-        "Transcribe accepts media only; add scripts in Script Match",
+        "Transcription accepts media only; add scripts in Script matching",
     );
     pub const TR_SAVE_READONLY_FORMAT: Str = Str::new(
         "VTT / ASS 仅提取正文用于打轴，不回写原文件",
@@ -1978,6 +2004,20 @@ pub fn se_exported(name: &str) -> String {
     match ui_lang() {
         UiLang::Zh => format!("已导出 {name}"),
         UiLang::En => format!("Exported {name}"),
+    }
+}
+
+pub fn se_close_title(name: &str) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("关闭「{name}」？"),
+        UiLang::En => format!("Close \"{name}\"?"),
+    }
+}
+
+pub fn se_drop_extra_subtitles(ignored: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("一次只打开第一份字幕，已忽略其余 {ignored} 份"),
+        UiLang::En => format!("Only the first subtitle was opened; ignored {ignored} more"),
     }
 }
 

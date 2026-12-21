@@ -322,6 +322,11 @@ impl Render for OneAsrApp {
                 .text_color(ink.fg)
                 .child(chrome::titlebar(self, window, cx))
                 .child(setup::render(self, window, cx))
+                .can_drop(|drag, _, _| drag.is::<ExternalPaths>())
+                .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                    this.handle_dropped_paths(paths.paths().to_vec(), window, cx);
+                    this.external_drag_over = false;
+                }))
                 .children(menu::layer(window, cx))
                 // 评分明细浮层：贴着光标，画在根上（根的原点就是窗口原点）。
                 .when_some(self.score_tip.shown.clone(), |this, tip| this.child(tip))
@@ -341,12 +346,18 @@ impl Render for OneAsrApp {
             .on_action(cx.listener(|this, _: &crate::DismissOverlays, window, cx| {
                 this.dismiss_overlays(window, cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &crate::SelectPrevRow, _, cx| this.select_prev_row(cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &crate::SelectNextRow, _, cx| this.select_next_row(cx)),
-            )
+            .on_action(cx.listener(|this, _: &crate::SelectPrevRow, window, cx| {
+                if this.screen == Screen::SubtitleEdit && !this.subtitle_focus.is_focused(window) {
+                    return;
+                }
+                this.select_prev_row(cx)
+            }))
+            .on_action(cx.listener(|this, _: &crate::SelectNextRow, window, cx| {
+                if this.screen == Screen::SubtitleEdit && !this.subtitle_focus.is_focused(window) {
+                    return;
+                }
+                this.select_next_row(cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &crate::ExtendPrevRow, _, cx| this.extend_prev_row(cx)),
             )
@@ -400,8 +411,8 @@ impl Render for OneAsrApp {
             .bg(ink.bg)
             .text_color(ink.fg)
             .can_drop(|drag, _, _| drag.is::<ExternalPaths>())
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                this.add_paths(paths.paths().to_vec(), cx);
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.handle_dropped_paths(paths.paths().to_vec(), window, cx);
                 this.external_drag_over = false;
             }))
             .on_drag_move::<ExternalPaths>(cx.listener(
@@ -439,7 +450,13 @@ impl Render for OneAsrApp {
                         .child(chrome::status_bar(window, self, cx))
                 }
             })
-            .child(drop_overlay(&ink, self.external_drag_over, window, cx))
+            .child(drop_overlay(
+                &ink,
+                self.screen,
+                self.external_drag_over,
+                window,
+                cx,
+            ))
             // 评分明细浮层：贴着光标，画在根上（根的原点就是窗口原点）。
             .when_some(self.score_tip.shown.clone(), |this, tip| this.child(tip))
             .when_some(export_popover, |this, (anchor, popover)| {
@@ -455,6 +472,7 @@ impl Render for OneAsrApp {
 
 fn drop_overlay(
     ink: &Ink,
+    screen: Screen,
     external_drag_over: bool,
     window: &mut Window,
     cx: &mut Context<OneAsrApp>,
@@ -483,7 +501,11 @@ fn drop_overlay(
         return div().into_any_element();
     }
     let presence = sample.progress;
-    let label = t(L::DROP_TO_ADD);
+    let label = t(match screen {
+        Screen::SubtitleEdit => L::DROP_TO_ADD_SUBTITLE_EDIT,
+        Screen::Transcript => L::DROP_TO_ADD_TRANSCRIPT,
+        _ => L::DROP_TO_ADD,
+    });
     div()
         .id("drop-overlay")
         .test_support()
