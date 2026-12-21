@@ -237,12 +237,10 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     cx,
                 ))
             })
-            .child(form_row(
+            .child(formats_row(
                 &ink,
-                false,
-                Some("formats"),
                 t(L::S_FORMATS),
-                Some(t(L::S_HINT_FORMATS)),
+                t(L::S_HINT_FORMATS),
                 formats_control(s, enabled_formats, cx),
             ))
             .child(switch_row(
@@ -994,6 +992,54 @@ fn format_toggle(
         }))
 }
 
+/// 输出格式有 5 枚复选框，长说明占住左侧时宽屏双栏也会把 JSON 挤到第二行。
+/// 把标签与复选框排在第一行（左标签、右复选框一行排齐），说明独占下面一行。
+fn formats_row(ink: &Ink, label: &'static str, hint: &'static str, control: Div) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .min_w_0()
+        .py(px(10.0))
+        .border_b_1()
+        .border_color(ink.border)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S3))
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_size(px(fs::BODY))
+                        .font_weight(FontWeight(500.0))
+                        .text_color(ink.fg)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .child(control),
+                ),
+        )
+        .child(
+            div()
+                .id("settings-hint-formats")
+                .test_support()
+                .aria_label(hint)
+                .text_size(px(fs::META))
+                .line_height(crate::design::line_meta())
+                .text_color(ink.faint)
+                .child(hint),
+        )
+}
+
 fn formats_control(s: &Settings, enabled: usize, cx: &mut Context<OneAsrApp>) -> Div {
     // 「至少保留一种格式」不再常驻一行说明：只剩一项时那枚复选框已经是禁用的，
     // 悬停它就是原生 tooltip（t(L::S_ONE_FORMAT)），说明不丢。
@@ -1001,6 +1047,7 @@ fn formats_control(s: &Settings, enabled: usize, cx: &mut Context<OneAsrApp>) ->
         .flex()
         .flex_wrap()
         .items_center()
+        .justify_end()
         .gap(px(space::S2))
         .child(format_toggle("srt", "SRT", s.output_srt, enabled, cx))
         .child(format_toggle("txt", "TXT", s.output_txt, enabled, cx))

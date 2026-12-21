@@ -679,3 +679,40 @@ fn theme_swatches_are_a_focusable_radio_group(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui_kit::test]
+fn settings_output_formats_stay_on_one_row_at_1360(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    for lang in ["zh", "en"] {
+        cx.update(|cx| {
+            app.update(cx, |app, cx| {
+                app.setup = None;
+                app.screen = crate::ui::Screen::Settings;
+                app.update_settings(cx, |s| s.ui_language = lang.to_owned());
+                app.set_ui_language(lang, cx);
+            });
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let ys: Vec<f32> = ["fmt-srt", "fmt-txt", "fmt-vtt", "fmt-ass", "fmt-json"]
+                .into_iter()
+                .map(|id| f32::from(window.find(id).bounds().origin.y))
+                .collect();
+            let first = ys[0];
+            assert!(
+                ys.iter().all(|y| (y - first).abs() < 1.0),
+                "{lang} 下 5 枚输出格式复选框必须在同一行，不能把 JSON 单独折行：{ys:?}"
+            );
+            let hint_y = f32::from(window.find("settings-hint-formats").bounds().origin.y);
+            let row_bottom = first + f32::from(window.find("fmt-srt").bounds().size.height);
+            assert!(
+                hint_y >= row_bottom - 1.0,
+                "{lang} 下说明文字应独占复选框下面一行（row_bottom={row_bottom}, hint_y={hint_y}）"
+            );
+        })
+        .expect("check output formats row layout");
+    }
+}

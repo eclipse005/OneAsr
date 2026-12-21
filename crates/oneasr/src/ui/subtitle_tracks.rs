@@ -43,6 +43,17 @@ const RULER_MAJOR_STEPS_MS: [u64; 13] = [
 const RULER_MIN_MAJOR_PX: f32 = 56.0;
 /// 主刻度间细分 5 份画次刻度。
 const RULER_MINOR_DIVISIONS: u64 = 5;
+/// 标尺右侧剩余宽度不足一个标签宽时改为右对齐，避免最末整秒（如 0:12）被右缘裁掉。
+const RULER_LABEL_END_PAD_PX: f32 = 38.0;
+
+fn ruler_label_aligns_right(fraction: f32, width_px: f32) -> bool {
+    let width = if width_px.is_finite() && width_px > 0. {
+        width_px
+    } else {
+        1.
+    };
+    width * (1.0 - fraction) < RULER_LABEL_END_PAD_PX
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RulerTick {
@@ -641,10 +652,16 @@ pub(super) fn tracks(
         }
     };
     for tick in ruler_ticks(span, track_w) {
+        let at_end = tick.fraction >= 0.999;
+        let label_right = ruler_label_aligns_right(tick.fraction, track_w);
         ruler = ruler.child(
             div()
                 .absolute()
-                .left(relative(tick.fraction))
+                .when_else(
+                    at_end,
+                    |el| el.right_0(),
+                    |el| el.left(relative(tick.fraction)),
+                )
                 .bottom_0()
                 .w(px(1.))
                 .h(px(if tick.major { 9. } else { 4. }))
@@ -654,9 +671,12 @@ pub(super) fn tracks(
             ruler = ruler.child(
                 div()
                     .absolute()
-                    .left(relative(tick.fraction))
+                    .when_else(
+                        label_right,
+                        |el| el.right(relative(1.0 - tick.fraction)).pr(px(4.)),
+                        |el| el.left(relative(tick.fraction)).pl(px(4.)),
+                    )
                     .top(px(1.))
-                    .pl(px(4.))
                     .text_size(px(fs::META))
                     .text_color(ink.muted)
                     .font_features(crate::design::tabular())
@@ -1042,8 +1062,8 @@ pub(super) fn tracks(
 mod tests {
     use super::{
         MIN_THUMB_FRACTION, PAN_BAR_HEIGHT, format_ruler_label, pan_click_start_ms,
-        pan_drag_target_ms, pan_thumb_layout, ruler_major_step_ms, ruler_ticks,
-        timeline_block_highlights, wave_bar_half_heights,
+        pan_drag_target_ms, pan_thumb_layout, ruler_label_aligns_right, ruler_major_step_ms,
+        ruler_ticks, timeline_block_highlights, wave_bar_half_heights,
     };
     use crate::app::subtitle_timeline::{TimelineSpan, TimelineViewport};
     use crate::app::subtitle_waveform::WaveSample;
@@ -1084,6 +1104,23 @@ mod tests {
         );
         assert!(shifted.iter().all(|tick| tick.ms >= 3_300));
         assert_eq!(shifted.first().map(|tick| tick.ms), Some(3_400));
+    }
+
+    #[test]
+    fn ruler_label_aligns_right_near_the_end_edge() {
+        assert!(
+            ruler_label_aligns_right(1.0, 1115.),
+            "最末刻度（如 0:12）必须右对齐贴住容器右缘，避免文字跑到屏外"
+        );
+        assert!(
+            ruler_label_aligns_right(0.98, 1115.),
+            "右侧剩余 ~22px 放不下标签时也应右对齐"
+        );
+        assert!(
+            !ruler_label_aligns_right(11.0 / 12.0, 1115.),
+            "倒数第二个整秒 0:11 距右缘 ~93px，仍应正常向左贴刻度"
+        );
+        assert!(ruler_label_aligns_right(1.0, 0.));
     }
 
     #[test]
