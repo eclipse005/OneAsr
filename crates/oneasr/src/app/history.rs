@@ -97,6 +97,7 @@ impl HistoryState {
 
     pub(crate) fn set_query(&mut self, query: String) {
         self.query = query;
+        self.export = None;
         if !self.checked.is_empty() {
             let visible: BTreeSet<_> = self.filtered().into_iter().map(|e| e.id.clone()).collect();
             self.checked.retain(|id| visible.contains(id));
@@ -105,6 +106,7 @@ impl HistoryState {
 
     pub(crate) fn clear_query(&mut self) {
         self.query.clear();
+        self.export = None;
     }
 
     pub(crate) fn search_active(&self) -> bool {
@@ -195,6 +197,7 @@ impl HistoryState {
     pub(crate) fn delete_single_now(&mut self, id: &str) -> AppEffects {
         let mut kept = Vec::new();
         let mut removed = 0usize;
+        let mut errors = Vec::new();
         for entry in std::mem::take(&mut self.entries) {
             if entry.id == id {
                 match crate::history::delete(&entry) {
@@ -202,6 +205,7 @@ impl HistoryState {
                     Err(err) => {
                         crate::crashlog::log_warn(format!("history delete: {err}"));
                         kept.push(entry);
+                        errors.push(err);
                     }
                 }
             } else {
@@ -211,8 +215,9 @@ impl HistoryState {
         self.entries = kept;
         self.haystacks = self.entries.iter().map(haystack_of).collect();
         self.revision += 1;
+        self.export = None;
         self.checked.remove(id);
-        AppEffects::notice(Notice::info(crate::i18n::history_deleted(removed)))
+        delete_notice(removed, &errors)
     }
 
     pub(crate) fn prepare_delete_checked(&self) -> Option<Confirm> {
@@ -236,6 +241,7 @@ impl HistoryState {
         let ids = self.checked.clone();
         let mut kept = Vec::new();
         let mut removed = 0usize;
+        let mut errors = Vec::new();
         for entry in std::mem::take(&mut self.entries) {
             if ids.contains(&entry.id) {
                 match crate::history::delete(&entry) {
@@ -243,6 +249,7 @@ impl HistoryState {
                     Err(err) => {
                         crate::crashlog::log_warn(format!("history delete: {err}"));
                         kept.push(entry);
+                        errors.push(err);
                     }
                 }
             } else {
@@ -252,8 +259,9 @@ impl HistoryState {
         self.entries = kept;
         self.haystacks = self.entries.iter().map(haystack_of).collect();
         self.revision += 1;
+        self.export = None;
         self.checked.clear();
-        AppEffects::notice(Notice::info(crate::i18n::history_deleted(removed)))
+        delete_notice(removed, &errors)
     }
 
     pub(crate) fn begin_export(&mut self) -> AppEffects {
@@ -336,10 +344,21 @@ impl HistoryState {
                 if clear_selection {
                     self.checked.clear();
                 }
-                AppEffects::notice(Notice::ok_sticky(crate::i18n::history_exported(
-                    report.written,
-                    report.skipped,
-                )))
+                let notice = if report.written == 0 && !report.errors.is_empty() {
+                    Notice::error(crate::i18n::t(L::HISTORY_EXPORT_FAILED))
+                        .with_detail(report.errors.join("; "))
+                } else {
+                    let notice = Notice::ok_sticky(crate::i18n::history_exported(
+                        report.written,
+                        report.skipped,
+                    ));
+                    if report.errors.is_empty() {
+                        notice
+                    } else {
+                        notice.with_detail(report.errors.join("; "))
+                    }
+                };
+                AppEffects::notice(notice)
             }
             Err(err) => AppEffects::notice(Notice::error(err)),
         }
@@ -351,6 +370,19 @@ impl HistoryState {
         self.haystacks.insert(0, haystack);
         self.revision += 1;
     }
+}
+
+fn delete_notice(removed: usize, errors: &[String]) -> AppEffects {
+    if errors.is_empty() {
+        return AppEffects::notice(Notice::info(crate::i18n::history_deleted(removed)));
+    }
+    AppEffects::notice(
+        Notice::error(crate::i18n::t(L::HISTORY_DELETE_FAILED)).with_detail(format!(
+            "{}; {}",
+            crate::i18n::history_deleted(removed),
+            errors.join("; ")
+        )),
+    )
 }
 
 #[derive(Clone)]
@@ -394,6 +426,7 @@ pub(crate) struct HistoryView {
     editable: bool,
     swipe: Option<HistorySwipe>,
     suppress_click: bool,
+    last_scroll: Option<Point<Pixels>>,
 }
 
 impl HistoryView {
@@ -417,6 +450,7 @@ impl HistoryView {
             editable: false,
             swipe: None,
             suppress_click: false,
+            last_scroll: None,
         }
     }
 
@@ -564,6 +598,23 @@ impl HistoryView {
             state.update(cx, |input, cx| input.set_value("", window, cx));
         }
         cx.emit(HistoryEvent::SyncChrome);
+        cx.notify();
+    }
+
+    pub(crate) fn search_is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.search_input
+            .as_ref()
+            .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// 搜索框上的 Esc：有查询先清查询，否则把焦点还给历史列表；
+    /// 绝不能顺手把勾选行也清掉。
+    pub(crate) fn on_search_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.search_active() {
+            self.on_clear_search(window, cx);
+            return;
+        }
+        self.focus.focus(window, cx);
         cx.notify();
     }
 
@@ -758,6 +809,18 @@ impl HistoryView {
         self.suppress_click = self.swipe.take().is_some_and(|s| s.active);
     }
 
+    /// 鼠标在各层之间松开：只清掉残存的 swipe，不动 suppress_click
+    /// （列表自身已处理时，suppress_click 要留给紧随的 click）。
+    pub(crate) fn clear_row_swipe(&mut self) {
+        self.swipe = None;
+    }
+
+    /// 鼠标在列表外松开 / 离开列表：清 swipe 也不吞下一次点击。
+    pub(crate) fn cancel_row_swipe(&mut self) {
+        self.swipe = None;
+        self.suppress_click = false;
+    }
+
     /// 当前右键菜单指着的行（没有打开菜单时为 `None`）。
     pub(crate) fn menu_target(&self) -> Option<&str> {
         self.menu_target.as_ref().map(|(id, _)| id.as_str())
@@ -886,15 +949,41 @@ impl HistoryView {
 
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let [entry] = self.state.selected_entries().as_slice()
-            && self
+        let viewport = window.viewport_size();
+        let resized = {
+            let last = window.use_keyed_state("history-viewport", cx, |_, _| {
+                std::cell::Cell::new(viewport)
+            });
+            let last = last.read(cx);
+            let changed = last.get() != viewport;
+            if changed {
+                last.set(viewport);
+            }
+            changed
+        };
+        if resized {
+            self.dismiss_export(cx);
+        }
+        let offset = self.scroll.offset();
+        if self.last_scroll.is_some_and(|last| last != offset) {
+            self.dismiss_export(cx);
+        }
+        self.last_scroll = Some(offset);
+        if let [entry] = self.state.selected_entries().as_slice() {
+            let editable = crate::history::can_open_in_editor(entry);
+            let stale = self
                 .preview_cache
                 .as_ref()
                 .is_none_or(|(id, _)| id != &entry.id)
-        {
-            self.editable = crate::history::can_open_in_editor(entry);
-            self.preview_cache = Some((entry.id.clone(), crate::history::load_preview(entry, 4)));
-            self.detail_scroll.set_offset(point(px(0.), px(0.)));
+                || self.editable != editable;
+            if stale {
+                self.editable = editable;
+                self.preview_cache =
+                    Some((entry.id.clone(), crate::history::load_preview(entry, 4)));
+                self.detail_scroll.set_offset(point(px(0.), px(0.)));
+            }
+        } else if self.preview_cache.take().is_some() {
+            self.editable = false;
         }
         crate::ui::history::render_view(self, window, cx)
     }
@@ -917,12 +1006,7 @@ impl OneAsrApp {
                 cx.notify();
             }
             HistoryEvent::OpenSubtitle(id) => {
-                self.go_screen(crate::ui::Screen::SubtitleEdit, window, cx);
-                self.request_open_subtitle(
-                    super::subtitle_edit::SubtitleOpenRequest::HistoryDone(id.clone()),
-                    window,
-                    cx,
-                );
+                self.open_history_subtitle(id, window, cx);
             }
             HistoryEvent::GoToQueue => {
                 self.screen = crate::ui::Screen::Queue;
@@ -953,6 +1037,38 @@ impl OneAsrApp {
     pub(crate) fn toggle_all_history(&mut self, on: bool, cx: &mut Context<Self>) {
         self.history.update(cx, |view, cx| view.toggle_all(on, cx));
         cx.notify();
+    }
+
+    /// 从历史页打开一条成品字幕：先做脏检查/放弃确认，确认通过前绝不切页
+    /// （切页会退出全屏预览并停掉播放，取消确认不能把用户搁在错页上）。
+    pub(crate) fn open_history_subtitle(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let request = super::subtitle_edit::SubtitleOpenRequest::HistoryDone(id.to_owned());
+        if !self.try_commit_subtitle_edit(cx) {
+            return;
+        }
+        if self.subtitle_dirty() {
+            self.present_confirm(
+                window,
+                cx,
+                super::subtitle_edit::discard_subtitle_confirm(request),
+            );
+            return;
+        }
+        self.go_screen(crate::ui::Screen::SubtitleEdit, window, cx);
+        self.load_subtitle(request, cx);
+    }
+
+    pub(crate) fn end_history_row_swipe(&mut self, cx: &mut Context<Self>) {
+        self.history.update(cx, |view, _| view.clear_row_swipe());
+    }
+
+    pub(crate) fn cancel_history_row_swipe(&mut self, cx: &mut Context<Self>) {
+        self.history.update(cx, |view, _| view.cancel_row_swipe());
     }
 
     #[cfg(test)]
@@ -1004,6 +1120,7 @@ impl OneAsrApp {
             );
             return;
         }
+        // 与其他文件/目录选择器一致：已有一个对话框在等时不重复弹、也不报错。
         if self.picking {
             return;
         }
@@ -1210,6 +1327,88 @@ mod tests {
         let fx = st.begin_export();
         assert!(st.export().is_none());
         assert_eq!(fx.notice.as_ref().map(|n| n.kind), Some(NoticeKind::Warn));
+    }
+
+    #[test]
+    fn deleting_a_missing_directory_entry_clears_the_row_as_removed() {
+        let missing =
+            std::env::temp_dir().join(format!("oneasr-hist-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&missing);
+        let mut e = entry("gone", "gone", &["srt"]);
+        e.dir = missing;
+        let mut st = HistoryState::from_entries(vec![e]);
+        let fx = st.delete_single_now("gone");
+        assert!(st.entries().is_empty(), "磁盘已不存在的行必须能清掉");
+        assert_eq!(
+            fx.notice.as_ref().map(|n| n.kind),
+            Some(NoticeKind::Info),
+            "真删掉了就该报已删除，而不是报错"
+        );
+    }
+
+    #[test]
+    fn a_real_delete_error_keeps_the_row_and_reports_an_error_with_detail() {
+        let path =
+            std::env::temp_dir().join(format!("oneasr-hist-not-a-dir-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, b"not a directory").unwrap();
+        let mut e = entry("stuck", "stuck", &["srt"]);
+        e.dir = path.clone();
+        let mut st = HistoryState::from_entries(vec![e]);
+        let fx = st.delete_single_now("stuck");
+        assert_eq!(st.entries().len(), 1, "删失败的条目必须留在列表里");
+        let notice = fx.notice.expect("要有错误提示");
+        assert_eq!(notice.kind, NoticeKind::Error, "不能假报成功：{notice:?}");
+        assert!(
+            notice.detail.as_deref().is_some_and(|d| !d.is_empty()),
+            "错误提示要带具体原因：{notice:?}"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn export_popover_dismisses_on_query_and_delete() {
+        let root =
+            std::env::temp_dir().join(format!("oneasr-hist-export-dismiss-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut e = entry("keep", "会议", &["srt"]);
+        e.dir = root.join("keep");
+        std::fs::create_dir_all(&e.dir).unwrap();
+        let mut st = HistoryState::from_entries(vec![e]);
+        st.begin_export_one("keep");
+        assert!(st.export().is_some());
+        st.set_query("会".into());
+        assert!(st.export().is_none(), "改搜索词应关闭导出浮层");
+
+        st.begin_export_one("keep");
+        assert!(st.export().is_some());
+        let _ = st.delete_single_now("keep");
+        assert!(st.export().is_none(), "删除行应关闭导出浮层");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn timeline_export_failure_surfaces_an_error_notice_with_detail() {
+        let root =
+            std::env::temp_dir().join(format!("oneasr-hist-export-error-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut e = entry("broken", "broken", &["srt"]);
+        e.dir = root.join("broken");
+        e.has_timeline = true;
+        std::fs::create_dir_all(&e.dir).unwrap();
+        let mut st = HistoryState::from_entries(vec![e]);
+        let fx = st.export_to(
+            &root.join("dest"),
+            std::collections::BTreeSet::from(["srt".to_string()]),
+            &["broken".to_string()],
+            false,
+        );
+        let notice = fx.notice.expect("失败要有提示");
+        assert_eq!(notice.kind, NoticeKind::Error, "{notice:?}");
+        assert!(notice.detail.is_some(), "失败原因不能丢：{notice:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -345,6 +345,9 @@ pub(crate) struct OneAsrApp {
     rename_sub: Option<Subscription>,
     pub(crate) hotword_new_word: Option<Entity<gpui_kit::component::input::InputState>>,
     word_sub: Option<Subscription>,
+    /// 热词组分名行的焦点句柄表（按组 id）。
+    /// 不能用 window.use_keyed_state 在事件回调里取：它只能在渲染阶段调用。
+    hotword_group_focus: std::cell::RefCell<std::collections::HashMap<String, FocusHandle>>,
     pub(crate) transcript_char_rule: transcript::TranscriptLengthRule,
     pub(crate) transcript_word_rule: transcript::TranscriptLengthRule,
     pub(crate) transcript_editor: Option<transcript::TranscriptEditorState>,
@@ -564,6 +567,7 @@ impl OneAsrApp {
             rename_sub: None,
             hotword_new_word: None,
             word_sub: None,
+            hotword_group_focus: Default::default(),
             transcript_char_rule: Default::default(),
             transcript_word_rule: Default::default(),
             transcript_editor: None,
@@ -1276,6 +1280,10 @@ impl OneAsrApp {
     ) {
         // 早退之前计数：已经在这一页时第二次触发也要能被测试看见。
         note_activation();
+        // 切页先把挂在根上的浮层/悬停读数收掉，不跟着跑到其他页。
+        self.dismiss_history_export(cx);
+        self.score_tip_close(cx);
+        self.stats.clear_hover();
         if self.screen == screen {
             return;
         }
@@ -1318,6 +1326,7 @@ impl OneAsrApp {
     }
 
     pub(crate) fn dismiss_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.score_tip_close(cx);
         if self.screen == crate::ui::Screen::Transcript && self.is_transcript_search_open() {
             self.close_transcript_search(window, cx);
             return;
@@ -1333,7 +1342,8 @@ impl OneAsrApp {
         }
         let mut changed = self.history.update(cx, |view, cx| view.dismiss_export(cx));
         if self.hotword_rename.is_some() {
-            self.commit_rename_hotword_group(cx);
+            // 与行内 Esc 同一口径：Esc 取消重命名，不提交。
+            self.cancel_rename_hotword_group(window, cx);
             changed = true;
         }
         if self.subtitle_edit.is_some() {
@@ -1341,6 +1351,16 @@ impl OneAsrApp {
             self.cancel_subtitle_edit(cx);
             self.subtitle_focus.focus(window, cx);
             changed = true;
+        }
+        if !changed
+            && self.screen == crate::ui::Screen::History
+            && self.history.read(cx).search_is_focused(window, cx)
+        {
+            // 搜索框上的 Esc：先清查询，没查询就把焦点还给列表；
+            // 绝不能跳到清勾选。
+            self.history
+                .update(cx, |view, cx| view.on_search_escape(window, cx));
+            return;
         }
         if !changed && self.screen == crate::ui::Screen::History {
             changed = self.history.update(cx, |view, cx| view.clear_checked(cx));
@@ -1463,6 +1483,9 @@ impl OneAsrApp {
         route_subtitle_save_as: bool,
     ) -> Result<usize, String> {
         self.sync_from_transcript_editor(cx);
+        // 正在行内重命名词组时先提交，否则新名字既不在 store 里也不脏，
+        // 保存会静默丢掉刚敲的名字。
+        self.commit_rename_hotword_group_no_focus(cx);
         let mut saved = 0usize;
         let mut subtitle_save_as = false;
         let mut errors: Vec<String> = Vec::new();
@@ -1519,11 +1542,22 @@ impl OneAsrApp {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn save_shortcut(&mut self, cx: &mut Context<Self>) {
+        self.save_shortcut_inner(None, cx);
+    }
+
+    pub(crate) fn save_shortcut_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_shortcut_inner(Some(window), cx);
+    }
+
+    fn save_shortcut_inner(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         // 同步刷新未回车输入的 dirty 标记（Change 事件正常已维护，
         // 这里兜底任何未发事件的输入变化），再走统一保存。
         self.refresh_subtitle_edit_dirty(cx);
         self.sync_from_transcript_editor(cx);
+        // Ctrl+S 也要把正在行内改名的词组名落进 store 并标脏。
+        self.commit_rename_hotword_group_in(window, cx);
         if !self.has_unsaved() {
             return;
         }
@@ -1612,7 +1646,11 @@ impl OneAsrApp {
             ConfirmKind::DeleteUserPreset { id } => self.delete_user_style_preset(&id, cx),
             ConfirmKind::ClearTaskLog => self.clear_task_log(cx),
             ConfirmKind::DeleteHistory => self.delete_history_now(cx),
-            ConfirmKind::DiscardSubtitle { open } => self.load_subtitle(open, cx),
+            ConfirmKind::DiscardSubtitle { open } => {
+                // 确认后真正开始加载时才切到字幕页（取消则留在原页、预览不动）。
+                self.go_screen(crate::ui::Screen::SubtitleEdit, window, cx);
+                self.load_subtitle(open, cx);
+            }
             ConfirmKind::CloseSubtitle => self.close_subtitle_now(window, cx),
             ConfirmKind::RegenerateSubtitle => self.do_regenerate_subtitle(cx),
             ConfirmKind::ReplaceTranscript { task, path } => match path {

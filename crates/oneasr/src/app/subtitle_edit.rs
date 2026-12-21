@@ -551,7 +551,7 @@ fn doc_from_history_files(
 }
 
 /// 放弃未保存字幕修改、打开另一份的确认框（request_open 与拾取回调共用）。
-fn discard_subtitle_confirm(request: SubtitleOpenRequest) -> Confirm {
+pub(crate) fn discard_subtitle_confirm(request: SubtitleOpenRequest) -> Confirm {
     Confirm {
         kind: crate::app::confirm::ConfirmKind::DiscardSubtitle { open: request },
         title: crate::i18n::t(L::SE_DISCARD_TITLE).to_owned(),
@@ -643,7 +643,7 @@ impl OneAsrApp {
     /// 先校验提交活动编辑行：通过返回 true；校验失败保持编辑态并报错
     /// （commit_subtitle_edit 已置 notice），调用方停在原地保留输入，
     /// 不许静默取消或覆盖。
-    fn try_commit_subtitle_edit(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn try_commit_subtitle_edit(&mut self, cx: &mut Context<Self>) -> bool {
         if self.subtitle_edit.is_none() {
             return true;
         }

@@ -563,6 +563,11 @@ pub mod L {
         "选中的记录没有可导出的格式",
         "The selected records have no exportable format",
     );
+    pub const HISTORY_DELETE_FAILED: Str = Str::new(
+        "有历史记录删除失败",
+        "Some history entries could not be deleted",
+    );
+    pub const HISTORY_EXPORT_FAILED: Str = Str::new("导出历史失败", "Failed to export history");
 
     pub const HW_NEW_GROUP: Str = Str::new("新建词组", "New group");
     pub const HW_SAVE: Str = Str::new("保存", "Save");
@@ -574,6 +579,9 @@ pub mod L {
     pub const HW_WORD_ADDED: Str = Str::new("已加词（记得保存）", "Word added (save to apply)");
     pub const HW_WORD_DUPLICATE: Str =
         Str::new("这个词已经在组里了", "That word is already in this group");
+    pub const HW_NAME_EMPTY: Str = Str::new("组名不能为空", "Group name cannot be empty");
+    pub const HW_NAME_DUPLICATE: Str =
+        Str::new("已存在同名词组", "A group with that name already exists");
     pub const HW_EMPTY: Str = Str::new("还没有词组", "No hotword groups yet");
     pub const HW_GROUP_EMPTY: Str = Str::new("这一组还没有词", "This group has no words yet");
     pub const HW_SET_DEFAULT: Str = Str::new(
@@ -1728,6 +1736,22 @@ pub fn hotword_delete(word: &str) -> String {
     }
 }
 
+pub fn hotword_words_added(added: usize, skipped: usize) -> String {
+    match ui_lang() {
+        UiLang::Zh => format!("已加 {added} 个词，跳过 {skipped} 个重复项（记得保存）"),
+        UiLang::En if added == 1 && skipped == 1 => {
+            "Added 1 word, skipped 1 duplicate (save to apply)".to_owned()
+        }
+        UiLang::En if added == 1 => {
+            format!("Added 1 word, skipped {skipped} duplicates (save to apply)")
+        }
+        UiLang::En if skipped == 1 => {
+            format!("Added {added} words, skipped 1 duplicate (save to apply)")
+        }
+        UiLang::En => format!("Added {added} words, skipped {skipped} duplicates (save to apply)"),
+    }
+}
+
 pub fn hotword_default_group(n: usize) -> String {
     match ui_lang() {
         UiLang::Zh => format!("组 {n}"),
@@ -2285,10 +2309,6 @@ pub fn duration_h_in(lang: UiLang, h: u64) -> String {
         UiLang::Zh => format!("{h} 小时"),
         UiLang::En => format!("{h}h"),
     }
-}
-
-pub fn duration_hm(h: u64, m: u64) -> String {
-    duration_hm_in(ui_lang(), h, m)
 }
 
 pub fn duration_hm_in(lang: UiLang, h: u64, m: u64) -> String {

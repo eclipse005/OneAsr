@@ -2109,6 +2109,312 @@ fn history_export_popover_opens_at_the_row_button_and_stays_compact(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn history_export_popover_stays_in_the_list_pane_and_dismisses_on_navigation_resize_and_scroll(
+    cx: &mut TestAppContext,
+) {
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{ScrollDelta, point, px, size};
+
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let app = fresh_app(cx);
+    let history = cx.update(|cx| app.read(cx).history_view().clone());
+    let dir = pin_data_root();
+    cx.update(|cx| {
+        history.update(cx, |view, cx| {
+            for ix in 0..24 {
+                view.push_entry(history_run(&dir, &format!("export-row-{ix}")), cx);
+            }
+        });
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::History;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+
+    // 打开后向左展开，右缘不越过列表/详情分隔线。
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("hist-export-export-row-23", cx);
+        window.render_frame(cx);
+        let panel = window.find("history-export-panel").bounds();
+        let detail = window.find("history-detail").bounds();
+        assert!(
+            panel.right() <= detail.left() + px(1.0),
+            "导出浮层不能盖住右侧任务详情：panel={panel:?} detail={detail:?}"
+        );
+        assert!(
+            panel.left() >= px(0.0)
+                && panel.top() >= px(0.0)
+                && panel.right() <= px(1600.0)
+                && panel.bottom() <= px(900.0),
+            "导出浮层要钳在窗口内：{panel:?}"
+        );
+    })
+    .unwrap();
+    assert!(cx.update(|cx| {
+        app.read(cx)
+            .history_view()
+            .read(cx)
+            .state()
+            .export()
+            .is_some()
+    }));
+
+    // 切页关闭。
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.go_screen(Screen::Queue, window, cx));
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.go_screen(Screen::History, window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert!(
+        cx.update(|cx| app
+            .read(cx)
+            .history_view()
+            .read(cx)
+            .state()
+            .export()
+            .is_none()),
+        "切页应关闭导出浮层"
+    );
+
+    // 改窗口尺寸关闭。
+    cx.simulate_window_resize(handle, size(px(1500.0), px(820.0)));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("hist-export-export-row-23", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert!(cx.update(|cx| {
+        app.read(cx)
+            .history_view()
+            .read(cx)
+            .state()
+            .export()
+            .is_some()
+    }));
+    cx.simulate_window_resize(handle, size(px(1600.0), px(900.0)));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert!(
+        cx.update(|cx| app
+            .read(cx)
+            .history_view()
+            .read(cx)
+            .state()
+            .export()
+            .is_none()),
+        "窗口尺寸变化应关闭导出浮层（旧锚点已过时）"
+    );
+
+    // 列表滚动关闭。
+    cx.update_window(handle, |_, window, cx| {
+        window.click("hist-export-export-row-23", cx);
+        window.render_frame(cx);
+        window.scroll(
+            "hist-row-export-row-23",
+            ScrollDelta::Pixels(point(px(0.0), px(-240.0))),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert!(
+        cx.update(|cx| app
+            .read(cx)
+            .history_view()
+            .read(cx)
+            .state()
+            .export()
+            .is_none()),
+        "列表滚动应关闭导出浮层"
+    );
+}
+
+#[gpui_kit::test]
+fn history_swipe_leaving_the_list_does_not_swallow_the_next_click(cx: &mut TestAppContext) {
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{MouseButton, px};
+
+    let app = fresh_app(cx);
+    let history = cx.update(|cx| app.read(cx).history_view().clone());
+    let dir = pin_data_root();
+    cx.update(|cx| {
+        history.update(cx, |view, cx| {
+            view.push_entry(history_run(&dir, "swipe-a"), cx);
+            view.push_entry(history_run(&dir, "swipe-b"), cx);
+        });
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::History;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let row_pt = |window: &mut gpui_kit::Window, id: &str| {
+            let bound = window.find(format!("hist-row-{id}")).bounds();
+            gpui_kit::point(bound.origin.x + px(120.0), bound.center().y)
+        };
+        let pa = row_pt(window, "swipe-a");
+        let pb = row_pt(window, "swipe-b");
+        window.pointer_move(pa, None, cx);
+        window.pointer_down(pa, MouseButton::Left, cx);
+        window.pointer_move(pb, Some(MouseButton::Left), cx);
+        assert_eq!(
+            history.read(cx).state().checked().len(),
+            2,
+            "拖拽应多选两行"
+        );
+        // 在列表外松开：不能把 suppress_click 留到下一次点击。
+        window.pointer_up(gpui_kit::point(px(1200.0), pb.y), MouseButton::Left, cx);
+        window.render_frame(cx);
+        window.click("hist-row-swipe-b", cx);
+        window.render_frame(cx);
+        let checked: Vec<_> = history.read(cx).state().checked().iter().cloned().collect();
+        assert_eq!(
+            checked,
+            vec!["swipe-b".to_owned()],
+            "列表外松开后的下一次点击不能被吞掉"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn score_tip_closes_when_leaving_or_dismissing_overlays(cx: &mut TestAppContext) {
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let tip = cx.update(|cx| {
+        cx.new(|_| {
+            crate::ui::score_tip::ScoreTip::new(
+                "精度 5.0".into(),
+                gpui_kit::point(gpui_kit::px(40.0), gpui_kit::px(40.0)),
+            )
+        })
+    });
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.setup = None;
+            app.score_tip.shown = Some(tip.clone());
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.dismiss_overlays(window, cx));
+        window.render_frame(cx);
+        assert!(
+            app.read(cx).score_tip.shown.is_none(),
+            "Esc/取消浮层时应收起评分浮层"
+        );
+    })
+    .unwrap();
+
+    let tip = cx.update(|cx| {
+        cx.new(|_| {
+            crate::ui::score_tip::ScoreTip::new(
+                "速度 4.0".into(),
+                gpui_kit::point(gpui_kit::px(40.0), gpui_kit::px(40.0)),
+            )
+        })
+    });
+    cx.update(|cx| {
+        app.update(cx, |app, _| app.score_tip.shown = Some(tip));
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.go_screen(Screen::Stats, window, cx));
+        window.render_frame(cx);
+        assert!(
+            app.read(cx).score_tip.shown.is_none(),
+            "切页后不能留着跟着光标的评分浮层"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn stats_year_total_and_column_hover_label_and_go_screen_clear(cx: &mut TestAppContext) {
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let ledger = dir.join(oneasr_core::stats::LEDGER_FILE);
+    let record = |day: &str| oneasr_core::stats::StatsRecord {
+        v: oneasr_core::stats::LEDGER_VERSION,
+        day: day.to_owned(),
+        media_sec: Some(600.0),
+        process_ms: 60_000,
+        lang: "zh".to_owned(),
+        transcript: false,
+        ok: true,
+        cues: 10,
+    };
+    std::fs::write(
+        &ledger,
+        serde_json::to_string(&record("2026-11-05")).unwrap()
+            + "\n"
+            + &serde_json::to_string(&record("2026-11-06")).unwrap()
+            + "\n",
+    )
+    .unwrap();
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.stats.reload();
+            app.screen = Screen::Stats;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 1600.0);
+    let lang = oneasr_core::i18n::ui_lang();
+    let total = crate::ui::stats::human_secs_in(lang, 1200.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let shown = window.find("stats-year-total");
+        assert_eq!(
+            shown.label(),
+            Some(total.as_str()),
+            "年度汇总必须显示总时长（宽屏/堆叠两条路一致）"
+        );
+
+        window.hover("stats-month-slot-m11", cx);
+        window.render_frame(cx);
+        let hover = app.read(cx).stats_hover().expect("month bar hover");
+        assert_eq!(hover.chart, "stats-month");
+        let month = crate::i18n::stats_month_tick(11);
+        assert!(
+            hover.text.contains(&month) && hover.text.contains(&total),
+            "柱图悬停读数要带月份标签和时长：{:?}",
+            hover.text
+        );
+
+        app.update(cx, |app, cx| {
+            app.set_stats_bar_hover(true, "trend", "2026-11-05".into(), "stale".into(), cx);
+            app.go_screen(Screen::Queue, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            app.read(cx).stats_hover().is_none(),
+            "切页后不能留着上次柱子的悬停读数"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn settings_enabled_formats_counts_json_and_theme_cards_switch_theme(cx: &mut TestAppContext) {
     use gpui_kit::component::Theme;
     use gpui_kit::test::TestWindowExt as _;

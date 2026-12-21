@@ -412,3 +412,323 @@ fn hotword_group_name_enter_starts_rename_once(cx: &mut TestAppContext) {
         assert!(app.read(cx).hotword_rename.is_some(), "Enter 应进入改名");
     });
 }
+
+#[gpui_kit::test]
+fn hotword_escape_cancels_rename_and_ctrl_s_commits_it(cx: &mut TestAppContext) {
+    use crate::app::NoticeKind;
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.add_hotword_group(cx);
+            app.screen = Screen::Hotwords;
+            cx.notify();
+        });
+    });
+    let group = cx.update(|cx| app.read(cx).hotword_current().expect("current group"));
+    let old_name = cx.update(|cx| {
+        app.read(cx)
+            .hotword_store()
+            .group(&group)
+            .map(|g| g.name.clone())
+            .unwrap_or_default()
+    });
+    let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.begin_rename_hotword_group(&group, window, cx)
+        });
+        let state = app
+            .read(cx)
+            .hotword_rename
+            .as_ref()
+            .expect("rename open")
+            .1
+            .clone();
+        state.update(cx, |input, cx| input.set_value("临时改名", window, cx));
+        app.update(cx, |app, cx| app.dismiss_overlays(window, cx));
+        window.render_frame(cx);
+        assert!(app.read(cx).hotword_rename.is_none(), "Esc 必须取消重命名");
+        let name = app
+            .read(cx)
+            .hotword_store()
+            .group(&group)
+            .map(|g| g.name.clone())
+            .unwrap_or_default();
+        assert_eq!(name, old_name, "Esc 是取消，不能把新名字提交进去");
+        assert_eq!(
+            window
+                .try_find(format!("hotword-group-name-{group}"))
+                .and_then(|el| el.focused()),
+            Some(true),
+            "取消后焦点回到组名"
+        );
+    })
+    .unwrap();
+
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.begin_rename_hotword_group(&group, window, cx)
+        });
+        let state = app
+            .read(cx)
+            .hotword_rename
+            .as_ref()
+            .expect("rename open")
+            .1
+            .clone();
+        state.update(cx, |input, cx| input.set_value("保存后的名字", window, cx));
+        app.update(cx, |app, cx| app.save_shortcut_in(window, cx));
+        window.render_frame(cx);
+        assert!(
+            app.read(cx).hotword_rename.is_none(),
+            "Ctrl+S 应提交行内重命名"
+        );
+        let name = app
+            .read(cx)
+            .hotword_store()
+            .group(&group)
+            .map(|g| g.name.clone())
+            .unwrap_or_default();
+        assert_eq!(name, "保存后的名字", "Ctrl+S 要保存刚敲的新组名");
+        assert!(!app.read(cx).hotword_dirty(), "保存后不应还脏");
+        assert_eq!(
+            app.read(cx).notice.as_ref().map(|n| n.kind),
+            Some(NoticeKind::Ok),
+            "应给出保存成功提示"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn hotword_add_group_gets_a_unique_name_and_cleans_up_rename(cx: &mut TestAppContext) {
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.add_hotword_group(cx);
+            app.add_hotword_group(cx);
+            app.screen = Screen::Hotwords;
+            cx.notify();
+        });
+    });
+    let first = cx.update(|cx| app.read(cx).hotword_store().groups[0].id.clone());
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.remove_hotword_group_now(&first, cx));
+        app.update(cx, |app, cx| app.add_hotword_group(cx));
+    });
+    cx.update(|cx| {
+        let names: Vec<String> = app
+            .read(cx)
+            .hotword_store()
+            .groups
+            .iter()
+            .map(|g| g.name.clone())
+            .collect();
+        let mut unique = names.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            names.len(),
+            "删过组后新建的组名也必须唯一：{names:?}"
+        );
+    });
+
+    let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+    let group = cx.update(|cx| app.read(cx).hotword_current().expect("current group"));
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.begin_rename_hotword_group(&group, window, cx)
+        });
+        let state = app
+            .read(cx)
+            .hotword_rename
+            .as_ref()
+            .expect("rename open")
+            .1
+            .clone();
+        state.update(cx, |input, cx| input.set_value("另一组名", window, cx));
+        app.update(cx, |app, cx| app.add_hotword_group_in(window, cx));
+        window.render_frame(cx);
+        let app = app.read(cx);
+        assert!(
+            app.hotword_rename.is_none(),
+            "新建词组时必须先收掉上一组悬着的重命名状态"
+        );
+        assert_ne!(app.hotword_current().as_deref(), Some(group.as_str()));
+        assert!(
+            app.hotword_store()
+                .groups
+                .iter()
+                .any(|g| g.name == "另一组名"),
+            "切换前先提交正在改的名字"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn removing_a_group_only_clears_its_own_rename_after_confirmation(cx: &mut TestAppContext) {
+    use crate::ui::Screen;
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.add_hotword_group(cx);
+            app.add_hotword_group(cx);
+            app.screen = Screen::Hotwords;
+            cx.notify();
+        });
+    });
+    let groups: Vec<String> = cx.update(|cx| {
+        app.read(cx)
+            .hotword_store()
+            .groups
+            .iter()
+            .map(|g| g.id.clone())
+            .collect()
+    });
+    let (a, b) = (groups[0].clone(), groups[1].clone());
+    let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.begin_rename_hotword_group(&a, window, cx));
+        app.update(cx, |app, cx| {
+            app.request_remove_hotword_group_of(&b, window, cx)
+        });
+        assert!(window.has_active_dialog(cx));
+        assert_eq!(
+            app.read(cx)
+                .hotword_rename
+                .as_ref()
+                .map(|(id, _)| id.as_str()),
+            Some(a.as_str()),
+            "删别的组不能清掉本组正在进行的重命名"
+        );
+        window.close_dialog(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx)
+                .hotword_rename
+                .as_ref()
+                .map(|(id, _)| id.as_str()),
+            Some(a.as_str()),
+            "取消删除不能清掉重命名"
+        );
+
+        app.update(cx, |app, cx| app.remove_hotword_group_now(&b, cx));
+        assert_eq!(
+            app.read(cx)
+                .hotword_rename
+                .as_ref()
+                .map(|(id, _)| id.as_str()),
+            Some(a.as_str()),
+            "确认删除别的组也不能清掉重命名"
+        );
+
+        app.update(cx, |app, cx| {
+            app.request_remove_hotword_group_of(&a, window, cx)
+        });
+        assert!(window.has_active_dialog(cx));
+        assert_eq!(
+            app.read(cx)
+                .hotword_rename
+                .as_ref()
+                .map(|(id, _)| id.as_str()),
+            Some(a.as_str()),
+            "刚弹确认框、还没确认时不能提前清掉重命名"
+        );
+        window.close_dialog(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx)
+                .hotword_rename
+                .as_ref()
+                .map(|(id, _)| id.as_str()),
+            Some(a.as_str()),
+            "取消确认不能清掉重命名"
+        );
+        app.update(cx, |app, cx| app.remove_hotword_group_now(&a, cx));
+        assert!(
+            app.read(cx).hotword_rename.is_none(),
+            "确认删掉正在改名的那组后才清重命名状态"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn hotword_word_input_keeps_draft_on_zero_added_and_reports_mixed_paste(cx: &mut TestAppContext) {
+    use crate::app::NoticeKind;
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.add_hotword_group(cx);
+            let _ = app.hotwords.add_words("旧词");
+            app.screen = Screen::Hotwords;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.ensure_hotword_input(window, cx));
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("hotwords-add-word-confirm").disabled(),
+            Some(true),
+            "空输入时添加按钮应禁用"
+        );
+        let state = app.read(cx).hotword_new_word.clone().expect("word input");
+        state.update(cx, |input, cx| input.set_value("旧词", window, cx));
+        app.update(cx, |app, cx| app.commit_new_hotword_word(window, cx));
+        assert_eq!(
+            state.read(cx).value(),
+            "旧词",
+            "一个都没加进去时不能清掉输入草稿"
+        );
+        assert_eq!(
+            app.read(cx).notice.as_ref().map(|n| n.kind),
+            Some(NoticeKind::Warn),
+            "全是重复词时要提示重复"
+        );
+
+        app.update(cx, |app, _| app.notice = None);
+        state.update(cx, |input, cx| {
+            input.set_value("新词,旧词,新词", window, cx)
+        });
+        app.update(cx, |app, cx| app.commit_new_hotword_word(window, cx));
+        assert_eq!(state.read(cx).value(), "", "有新增时清掉输入");
+        let notice = app.read(cx).notice.clone().expect("mixed paste notice");
+        assert_eq!(notice.kind, NoticeKind::Info);
+        assert_eq!(
+            notice.text,
+            crate::i18n::hotword_words_added(1, 2),
+            "混合粘贴要同时报新增数和跳过的重复数"
+        );
+
+        app.update(cx, |app, _| app.notice = None);
+        state.update(cx, |input, cx| input.set_value("   ", window, cx));
+        app.update(cx, |app, cx| app.commit_new_hotword_word(window, cx));
+        assert!(
+            app.read(cx).notice.is_none(),
+            "空输入不能把占位文案当提示发出去"
+        );
+        assert_eq!(state.read(cx).value(), "   ");
+    })
+    .unwrap();
+}

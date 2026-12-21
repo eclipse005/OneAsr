@@ -377,7 +377,9 @@ impl Render for OneAsrApp {
             )
             .on_action(cx.listener(|this, _: &crate::AddMedia, _, cx| this.pick_files(cx)))
             .on_action(cx.listener(|this, _: &crate::StartAllRows, _, cx| this.start_all(cx)))
-            .on_action(cx.listener(|this, _: &crate::SaveDirty, _, cx| this.save_shortcut(cx)))
+            .on_action(cx.listener(|this, _: &crate::SaveDirty, window, cx| {
+                this.save_shortcut_in(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &crate::UndoLast, _, cx| this.undo_last(cx)))
             .on_action(cx.listener(|this, _: &crate::RedoLast, _, cx| this.redo_last(cx)))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
@@ -387,7 +389,7 @@ impl Render for OneAsrApp {
                     && !k.modifiers.alt
                     && k.key.eq_ignore_ascii_case("s")
                 {
-                    this.save_shortcut(cx);
+                    this.save_shortcut_in(window, cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -399,11 +401,17 @@ impl Render for OneAsrApp {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, _| this.end_row_swipe()),
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.end_row_swipe();
+                    this.end_history_row_swipe(cx);
+                }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, _| this.end_row_swipe()),
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.end_row_swipe();
+                    this.cancel_history_row_swipe(cx);
+                }),
             )
             .size_full()
             .flex()

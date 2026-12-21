@@ -863,3 +863,251 @@ fn history_entry_down_moves_selection_without_a_prior_click(cx: &mut TestAppCont
     })
     .unwrap();
 }
+
+fn history_fixture_entry(
+    dir: &std::path::Path,
+    id: &str,
+    name: &str,
+    body: &str,
+) -> crate::history::HistoryEntry {
+    let entry_dir = dir.join("history").join(id);
+    std::fs::create_dir_all(&entry_dir).unwrap();
+    std::fs::write(
+        entry_dir.join(format!("{id}.srt")),
+        format!("1\n00:00:00,000 --> 00:00:01,000\n{body}\n"),
+    )
+    .unwrap();
+    crate::history::HistoryEntry {
+        id: id.into(),
+        created_at: "2026-11-25 12:00:00".into(),
+        day: "2026-11-25".into(),
+        name: name.into(),
+        stem: id.into(),
+        source: dir.join(format!("{name}.wav")),
+        language: "zh".into(),
+        media_sec: 10.0,
+        process_sec: 1.0,
+        formats: vec!["srt".into()],
+        dir: entry_dir,
+        has_timeline: false,
+        preset: "standard".into(),
+        script: String::new(),
+        beautify: false,
+        has_transcript: false,
+        alignment: false,
+        asr_model: "0.6b".into(),
+        aligner_model: "ultra".into(),
+        size_bytes: 512,
+        stages: Vec::new(),
+    }
+}
+
+#[gpui_kit::test]
+fn history_search_escape_clears_query_then_blurs_without_clearing_checked(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(crate::bind_app_keys);
+    let history = cx.update(|cx| app.read(cx).history_view().clone());
+    let dir = pin_data_root();
+    cx.update(|cx| {
+        history.update(cx, |view, cx| {
+            view.push_entry(history_fixture_entry(&dir, "esc-a", "esc-a.wav", "一"), cx);
+            view.push_entry(history_fixture_entry(&dir, "esc-b", "esc-b.wav", "二"), cx);
+        });
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::History;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.ensure_history_search(window, cx));
+        window.render_frame(cx);
+        window.click("hist-row-esc-a", cx);
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.set_history_query_for_test("esc-a", cx));
+        let search_focus = history
+            .read(cx)
+            .search_input()
+            .expect("search input")
+            .read(cx)
+            .focus_handle(cx);
+        search_focus.focus(window, cx);
+        window.render_frame(cx);
+        assert!(history.read(cx).state().search_active());
+        assert!(history.read(cx).state().checked().contains("esc-a"));
+
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            !history.read(cx).state().search_active(),
+            "搜索框上的 Esc 应先清查询"
+        );
+        assert!(
+            history.read(cx).state().checked().contains("esc-a"),
+            "Esc 清查询绝不能顺手清掉勾选行"
+        );
+        assert!(
+            history
+                .read(cx)
+                .search_input()
+                .unwrap()
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window),
+            "有查询内容时 Esc 只清查询，焦点留在搜索框"
+        );
+
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            history.read(cx).focus().is_focused(window),
+            "空查询时 Esc 把焦点还给历史列表"
+        );
+        assert!(
+            history.read(cx).state().checked().contains("esc-a"),
+            "清焦点也不许清勾选"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn history_open_edit_checks_dirty_document_before_switching_screen(cx: &mut TestAppContext) {
+    use crate::app::subtitle_edit::SubtitleOpenRequest;
+    use crate::ui::Screen;
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let history = cx.update(|cx| app.read(cx).history_view().clone());
+    let dir = pin_data_root();
+    cx.update(|cx| {
+        history.update(cx, |view, cx| {
+            view.push_entry(
+                history_fixture_entry(&dir, "edit-a", "edit-a.wav", "甲"),
+                cx,
+            );
+            view.push_entry(
+                history_fixture_entry(&dir, "edit-b", "edit-b.wav", "乙"),
+                cx,
+            );
+        });
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::History;
+            app.load_subtitle(SubtitleOpenRequest::HistoryDone("edit-b".into()), cx);
+            app.subtitle
+                .as_mut()
+                .expect("loaded doc")
+                .doc
+                .set_text(0, "改过未保存");
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        app.update(cx, |app, cx| app.ensure_history_search(window, cx));
+        window.render_frame(cx);
+        assert!(app.read(cx).subtitle_dirty(), "测试前提：字幕文档应是脏的");
+        window.click("hist-row-edit-a", cx);
+        window.render_frame(cx);
+        assert_ne!(
+            window.find("history-detail-edit").disabled(),
+            Some(true),
+            "测试前提：目标行应可编辑"
+        );
+        window.click("history-detail-edit", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).screen,
+            Screen::History,
+            "脏文稿要先弹确认，确认前不能切到字幕页"
+        );
+        assert!(window.has_active_dialog(cx), "未保存时需要放弃确认弹窗");
+        window.close_dialog(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).screen,
+            Screen::History,
+            "取消确认后应留在历史页"
+        );
+        assert_eq!(
+            app.read(cx)
+                .subtitle_state()
+                .map(|state| state.title.as_str()),
+            Some("edit-b"),
+            "取消确认不能丢掉当前字幕文档"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn history_detail_refreshes_when_subtitle_files_disappear_or_return(cx: &mut TestAppContext) {
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let mut entry = history_fixture_entry(&dir, "ghost", "ghost.wav", "正文");
+    let srt = entry.dir.join("ghost.srt");
+    std::fs::remove_file(&srt).unwrap();
+    entry.formats = vec!["srt".into()];
+    cx.update(|cx| {
+        app.read(cx).history_view().clone().update(cx, |view, cx| {
+            view.push_entry(entry, cx);
+        });
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::History;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("hist-row-ghost", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("history-detail-edit").disabled(),
+            Some(true),
+            "磁盘上没字幕文件时，即使格式清单写着 srt 也不能编辑"
+        );
+        assert!(window.try_find("history-detail-preview").is_none());
+    })
+    .unwrap();
+
+    std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:01,000\n正文\n").unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_ne!(
+            window.find("history-detail-edit").disabled(),
+            Some(true),
+            "文件回到磁盘后编辑按钮要恢复可用"
+        );
+        window.find("history-detail-preview");
+    })
+    .unwrap();
+
+    std::fs::remove_file(&srt).unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("history-detail-edit").disabled(),
+            Some(true),
+            "文件再次消失后缓存不能还留着旧预览/可编辑状态"
+        );
+        assert!(window.try_find("history-detail-preview").is_none());
+    })
+    .unwrap();
+    std::fs::remove_dir_all(dir.join("history")).ok();
+}

@@ -15,6 +15,7 @@ use crate::design::tokens::{fs, layout, radius, space};
 use crate::design::{Ink, ink};
 use crate::i18n::{self, L, t};
 use crate::ui::btn;
+use oneasr_core::i18n::UiLang;
 
 pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
@@ -252,6 +253,8 @@ fn card_title(icon: Option<IconName>, title: &str, hint: &'static str, ink: &Ink
     }
     row.child(
         div()
+            .flex_shrink_0()
+            .whitespace_nowrap()
             .text_size(px(fs::CARD_TITLE))
             .font_weight(FontWeight(600.0))
             .text_color(ink.fg)
@@ -302,6 +305,7 @@ fn hero(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
         .test_support()
         .flex()
         .flex_col()
+        .min_w_0()
         .gap(px(space::S1))
         .child(
             div()
@@ -332,6 +336,7 @@ fn hero(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
         .test_support()
         .flex()
         .items_center()
+        .flex_shrink_0()
         .gap(px(space::S4))
         .child(quick_fact(
             t(L::STATS_PROCESS_TIME),
@@ -347,6 +352,7 @@ fn hero(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
     let content = div()
         .w_full()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(space::S5))
@@ -459,7 +465,7 @@ fn kpi_row(stats: &StatsSummary, ink: &Ink, compact: bool) -> Div {
             Metric {
                 label: t(L::STATS_SUCCESS),
                 value: rate,
-                tone: Some(ink.success),
+                tone: non_zero_tone(stats.tasks_ok, ink.success),
             },
         ],
         ink,
@@ -721,7 +727,14 @@ fn heat_legend(ink: &Ink) -> Div {
     legend.child(t(L::STATS_MORE))
 }
 
+const LOW_DATA_ACTIVE_DAYS: usize = 14;
+
+fn low_data_note(active: usize) -> Option<String> {
+    (active < LOW_DATA_ACTIVE_DAYS).then(|| i18n::stats_low_data(active))
+}
+
 fn year_summary(overview: &YearOverview, ink: &Ink) -> Div {
+    let total_text = human_secs(overview.total);
     let best = overview
         .best
         .as_ref()
@@ -752,34 +765,6 @@ fn year_summary(overview: &YearOverview, ink: &Ink) -> Div {
         .gap(px(space::S3))
         .child(
             div()
-                .text_size(px(fs::SECTION))
-                .font_weight(FontWeight(600.0))
-                .text_color(ink.fg)
-                .child(t(L::STATS_YEAR_TOTAL)),
-        )
-        .child(facts)
-        .child(
-            div()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(i18n::stats_low_data(overview.active)),
-        )
-}
-
-fn year_summary_stacked(overview: &YearOverview, ink: &Ink) -> Div {
-    let best = overview
-        .best
-        .as_ref()
-        .map(|(day, secs)| i18n::stats_best_day(short_day(day), &human_secs(*secs)))
-        .unwrap_or_else(|| "—".to_owned());
-
-    div()
-        .w_full()
-        .flex()
-        .items_end()
-        .gap(px(space::S4))
-        .child(
-            div()
                 .flex()
                 .flex_col()
                 .gap(px(space::S1))
@@ -791,10 +776,63 @@ fn year_summary_stacked(overview: &YearOverview, ink: &Ink) -> Div {
                 )
                 .child(
                     div()
+                        .id("stats-year-total")
+                        .test_support()
+                        .aria_label(total_text.clone())
                         .text_size(px(fs::SECTION))
                         .font_weight(FontWeight(600.0))
+                        .font_features(crate::design::tabular())
                         .text_color(ink.fg)
-                        .child(human_secs(overview.total)),
+                        .child(total_text),
+                ),
+        )
+        .child(facts)
+        .when_some(low_data_note(overview.active), |d, note| {
+            d.child(
+                div()
+                    .text_size(px(fs::META))
+                    .text_color(ink.faint)
+                    .child(note),
+            )
+        })
+}
+
+fn year_summary_stacked(overview: &YearOverview, ink: &Ink) -> Div {
+    let total_text = human_secs(overview.total);
+    let best = overview
+        .best
+        .as_ref()
+        .map(|(day, secs)| i18n::stats_best_day(short_day(day), &human_secs(*secs)))
+        .unwrap_or_else(|| "—".to_owned());
+
+    div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_end()
+        .gap(px(space::S4))
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap(px(space::S1))
+                .child(
+                    div()
+                        .text_size(px(fs::META))
+                        .text_color(ink.faint)
+                        .child(t(L::STATS_YEAR_TOTAL)),
+                )
+                .child(
+                    div()
+                        .id("stats-year-total")
+                        .test_support()
+                        .aria_label(total_text.clone())
+                        .text_size(px(fs::SECTION))
+                        .font_weight(FontWeight(600.0))
+                        .font_features(crate::design::tabular())
+                        .text_color(ink.fg)
+                        .child(total_text),
                 ),
         )
         .child(fact_cell(
@@ -808,13 +846,16 @@ fn year_summary_stacked(overview: &YearOverview, ink: &Ink) -> Div {
             ink,
         ))
         .child(fact_cell(t(L::STATS_BEST_DAY), &best, ink))
-        .child(
-            div()
-                .flex_1()
-                .text_size(px(fs::META))
-                .text_color(ink.faint)
-                .child(i18n::stats_low_data(overview.active)),
-        )
+        .when_some(low_data_note(overview.active), |d, note| {
+            d.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(fs::META))
+                    .text_color(ink.faint)
+                    .child(note),
+            )
+        })
 }
 
 fn fact_cell(label: &'static str, value: &str, ink: &Ink) -> Div {
@@ -1207,6 +1248,7 @@ fn trend_bars(
 
         let slot = div()
             .id(ElementId::Name(format!("trend-slot-{day}").into()))
+            .test_support()
             .w_full()
             .h(px(PLOT_H))
             .flex()
@@ -1214,7 +1256,7 @@ fn trend_bars(
             .child(bar);
 
         let slot = if *secs > 0.0 {
-            slot.on_hover(hover_bar(cx, "trend", label))
+            slot.on_hover(hover_bar(cx, "trend", day.clone(), label))
         } else {
             slot
         };
@@ -1239,10 +1281,11 @@ fn hover_text<'a>(hover: Option<&'a StatsHover>, chart: &str) -> Option<&'a str>
 fn hover_bar(
     cx: &mut Context<OneAsrApp>,
     chart: &'static str,
+    key: String,
     text: String,
 ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
     cx.listener(move |this, hovered: &bool, _window, cx| {
-        this.set_stats_bar_hover(*hovered, chart, text.clone(), cx);
+        this.set_stats_bar_hover(*hovered, chart, key.clone(), text.clone(), cx);
     })
 }
 
@@ -1309,12 +1352,15 @@ fn recent_card(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_size(px(fs::BODY))
                             .text_color(ink.fg)
                             .child(item.name.clone()),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .text_size(px(fs::META))
                             .text_color(if item.ok { ink.success } else { ink.danger })
                             .child(if item.ok {
@@ -1325,7 +1371,8 @@ fn recent_card(app: &OneAsrApp, ink: &Ink, cx: &mut Context<OneAsrApp>) -> Div {
                     )
                     .child(
                         div()
-                            .w(px(72.0))
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .flex()
                             .justify_end()
                             .text_size(px(fs::META))
@@ -1550,13 +1597,14 @@ fn column_chart(
         let bar = bar.when(*secs > 0.0, |bar| bar.h(px(2.0 + (height - 2.0) * grow)));
         let slot = div()
             .id(ElementId::Name(format!("{id}-slot-{key}").into()))
+            .test_support()
             .w_full()
             .h(px(PLOT_H))
             .flex()
             .items_end()
             .child(bar);
         let slot = if *secs > 0.0 {
-            slot.on_hover(hover_bar(cx, id, took))
+            slot.on_hover(hover_bar(cx, id, (*key).to_owned(), label.clone()))
         } else {
             slot
         };
@@ -1651,14 +1699,19 @@ fn lang_card(stats: &StatsSummary, ink: &Ink) -> Div {
         .child(body)
 }
 
-fn language_color(ix: usize, ink: &Ink) -> Hsla {
+fn language_palette_slot(ix: usize) -> Option<usize> {
     match ix {
-        0 => ink.stats[4],
-        1 => ink.stats[3],
-        2 => ink.stats[2],
-        3 => ink.stats[1],
-        _ => ink.stats[0],
+        0 => Some(4),
+        1 => Some(3),
+        2 => Some(2),
+        3 => Some(1),
+        _ => None,
     }
+}
+
+fn language_color(ix: usize, ink: &Ink) -> Hsla {
+    // stats[0] 是热力图空格子的底色，极浅；第 5 种语言起用可读的次要前景色。
+    language_palette_slot(ix).map_or(ink.muted, |slot| ink.stats[slot])
 }
 
 fn active_days(stats: &StatsSummary) -> usize {
@@ -1750,23 +1803,36 @@ fn year_of(stats: &StatsSummary) -> i32 {
         .next_back()
         .and_then(|day| day.get(..4))
         .and_then(|y| y.parse::<i32>().ok())
-        .unwrap_or(2026)
+        .or_else(|| {
+            crate::history::today()
+                .get(..4)
+                .and_then(|y| y.parse::<i32>().ok())
+        })
+        .unwrap_or(1970)
 }
 
 fn short_day(day: &str) -> &str {
     day.get(5..).unwrap_or(day)
 }
 
-fn human_secs(secs: f64) -> String {
+pub(crate) fn human_secs(secs: f64) -> String {
+    human_secs_in(oneasr_core::i18n::ui_lang(), secs)
+}
+
+pub(crate) fn human_secs_in(lang: UiLang, secs: f64) -> String {
     let total = secs.max(0.0).round() as u64;
     let h = total / 3600;
     let m = (total % 3600) / 60;
     if h > 0 {
-        i18n::duration_hm(h, m)
+        if m == 0 {
+            i18n::duration_h_in(lang, h)
+        } else {
+            i18n::duration_hm_in(lang, h, m)
+        }
     } else if m > 0 {
-        i18n::duration_m(m)
+        i18n::duration_m_in(lang, m)
     } else {
-        i18n::duration_s(total)
+        i18n::duration_s_in(lang, total)
     }
 }
 
@@ -1774,8 +1840,10 @@ fn human_secs(secs: f64) -> String {
 mod tests {
 
     use super::{
-        active_days, format_thousands, month_buckets, short_day, weekday_buckets, year_overview,
+        active_days, format_thousands, human_secs_in, language_palette_slot, low_data_note,
+        month_buckets, short_day, weekday_buckets, year_of, year_overview,
     };
+    use oneasr_core::i18n::UiLang;
     use oneasr_core::stats::StatsSummary;
 
     #[test]
@@ -1843,6 +1911,44 @@ mod tests {
         assert_eq!(format_thousands(1_000), "1,000");
         assert_eq!(format_thousands(8_838), "8,838");
         assert_eq!(format_thousands(123_456_789), "123,456,789");
+    }
+
+    #[test]
+    fn human_secs_formats_exact_hours_without_zero_minutes() {
+        assert_eq!(human_secs_in(UiLang::En, 3600.0), "1h");
+        assert_eq!(human_secs_in(UiLang::Zh, 3600.0), "1 小时");
+        assert_eq!(human_secs_in(UiLang::En, 7200.0), "2h");
+        assert_eq!(human_secs_in(UiLang::En, 3660.0), "1h 1m");
+        assert_eq!(human_secs_in(UiLang::En, 1200.0), "20m");
+        assert_eq!(human_secs_in(UiLang::En, 45.0), "45s");
+    }
+
+    #[test]
+    fn low_data_note_only_shows_for_sparse_years() {
+        assert!(low_data_note(0).is_some());
+        assert!(low_data_note(13).is_some());
+        assert!(low_data_note(14).is_none(), "14 天以上不是低数据");
+        assert!(low_data_note(200).is_none(), "200 活跃天不能还说只有几天");
+    }
+
+    #[test]
+    fn year_of_uses_latest_record_or_current_year_without_lying() {
+        let mut stats = StatsSummary::default();
+        stats.per_day.insert("2025-03-01".into(), 10.0);
+        stats.per_day.insert("2025-12-31".into(), 10.0);
+        assert_eq!(year_of(&stats), 2025);
+        let empty = StatsSummary::default();
+        let today = crate::history::today();
+        let expected: i32 = today[..4].parse().unwrap();
+        assert_eq!(year_of(&empty), expected, "空数据回退当年，不能写死 2026");
+    }
+
+    #[test]
+    fn extra_language_colors_never_use_the_empty_cell_color() {
+        assert_eq!(language_palette_slot(0), Some(4));
+        assert_eq!(language_palette_slot(3), Some(1));
+        assert_eq!(language_palette_slot(4), None);
+        assert_eq!(language_palette_slot(9), None);
     }
 
     #[test]

@@ -13,6 +13,9 @@ pub(crate) struct RecentTask {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct StatsHover {
     pub(crate) chart: &'static str,
+    /// 具体是哪一根柱子（日期 / 月份 / 星期），不是展示文字：
+    /// 两根时长相同的柱子文字一样，不能靠文字认。
+    pub(crate) key: String,
     pub(crate) text: String,
 }
 
@@ -85,6 +88,11 @@ impl StatsState {
             &oneasr_core::paths::data_dir(),
         ));
         self.fingerprint = stats_fingerprint(&self.summary);
+        self.hover = None;
+    }
+
+    pub(crate) fn clear_hover(&mut self) -> bool {
+        self.hover.take().is_some()
     }
 
     pub(crate) fn record(
@@ -135,10 +143,11 @@ impl StatsState {
         &mut self,
         hovered: bool,
         chart: &'static str,
+        key: String,
         text: String,
     ) -> bool {
         if hovered {
-            let next = Some(StatsHover { chart, text });
+            let next = Some(StatsHover { chart, key, text });
             if self.hover == next {
                 return false;
             }
@@ -147,7 +156,7 @@ impl StatsState {
         } else if self
             .hover
             .as_ref()
-            .is_some_and(|h| h.chart == chart && h.text == text)
+            .is_some_and(|h| h.chart == chart && h.key == key)
         {
             self.hover = None;
             true
@@ -195,10 +204,11 @@ impl OneAsrApp {
         &mut self,
         hovered: bool,
         chart: &'static str,
+        key: String,
         text: String,
         cx: &mut Context<Self>,
     ) {
-        if self.stats.update_hover(hovered, chart, text) {
+        if self.stats.update_hover(hovered, chart, key, text) {
             cx.notify();
         }
     }
@@ -206,7 +216,7 @@ impl OneAsrApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{EntranceMemo, StatsState, deliverable_count, stats_fingerprint};
+    use super::{EntranceMemo, StatsHover, StatsState, deliverable_count, stats_fingerprint};
     use oneasr_core::stats::StatsSummary;
     use std::time::{Duration, Instant};
 
@@ -276,5 +286,57 @@ mod tests {
         assert_eq!(deliverable_count(ass, "ass"), 2);
 
         assert_eq!(deliverable_count("一\n二\n\n三\n", "txt"), 3);
+    }
+
+    #[test]
+    fn hover_is_keyed_by_bar_not_formatted_text() {
+        let mut state = StatsState {
+            summary: StatsSummary::default(),
+            hover: None,
+            recent: Vec::new(),
+            fingerprint: 0,
+            entrance: Default::default(),
+        };
+        assert!(state.update_hover(true, "stats-month", "m1".into(), "10m".into()));
+        assert!(
+            state.update_hover(true, "stats-month", "m2".into(), "10m".into()),
+            "两根时长相同的柱子文字一样，但换了柱子读数要跟过去"
+        );
+        assert!(
+            !state.update_hover(false, "stats-month", "m1".into(), "10m".into()),
+            "旧柱子的离场事件不能把新柱子的读数清掉"
+        );
+        assert_eq!(
+            state.hover.as_ref().map(|h| h.key.as_str()),
+            Some("m2"),
+            "当前读数必须还指向 m2"
+        );
+        assert!(state.update_hover(false, "stats-month", "m2".into(), "10m".into()));
+        assert!(state.hover.is_none());
+    }
+
+    #[test]
+    fn reload_and_clear_hover_drop_a_stale_readout() {
+        let mut state = StatsState {
+            summary: StatsSummary::default(),
+            hover: Some(StatsHover {
+                chart: "trend",
+                key: "2026-11-05".into(),
+                text: "旧读数".into(),
+            }),
+            recent: Vec::new(),
+            fingerprint: 0,
+            entrance: Default::default(),
+        };
+        state.reload();
+        assert!(state.hover.is_none(), "后台重载后不能留着旧读数");
+        state.hover = Some(StatsHover {
+            chart: "trend",
+            key: "2026-11-05".into(),
+            text: "旧读数".into(),
+        });
+        assert!(state.clear_hover());
+        assert!(state.hover.is_none());
+        assert!(!state.clear_hover());
     }
 }

@@ -25,6 +25,7 @@ impl OneAsrApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.score_tip_close(cx);
         self.mutate_setup(cx, |s| s.step = step);
     }
 
@@ -162,6 +163,7 @@ impl OneAsrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.score_tip_close(cx);
         match self.settings.finish_setup() {
             Ok(effects) => {
                 self.setup = None;
@@ -181,6 +183,7 @@ impl OneAsrApp {
     }
 
     pub(crate) fn restart_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.score_tip_close(cx);
         if self
             .notice
             .as_ref()

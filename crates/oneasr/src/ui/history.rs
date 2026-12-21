@@ -248,7 +248,7 @@ fn history_list(
         )
         .on_mouse_up_out(
             MouseButton::Left,
-            cx.listener(|this, _: &MouseUpEvent, _, _| this.end_row_swipe()),
+            cx.listener(|this, _: &MouseUpEvent, _, _| this.cancel_row_swipe()),
         )
         .child(
             v_virtual_list(
@@ -396,10 +396,15 @@ fn history_row(
         IconName::AudioLines
     };
 
-    let facts = div().flex().items_center().child(chip(
-        crate::i18n::source_language_short(&entry.language, oneasr_core::i18n::ui_lang()),
-        ink,
-    ));
+    let facts = div()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .child(chip(
+            language_badge(&entry.language, oneasr_core::i18n::ui_lang()),
+            ink,
+        ));
 
     let open_dir = entry.dir.clone();
     let export_id = id.clone();
@@ -650,12 +655,7 @@ fn history_row(
                             entry.id.as_str(),
                             &facts_line(entry),
                             &entry.stages,
-                            entry
-                                .stages
-                                .iter()
-                                .map(|(_, ms)| *ms)
-                                .sum::<u64>()
-                                .max((entry.process_sec * 1000.0) as u64),
+                            entry_total_ms(entry),
                             Some(entry.media_sec),
                         )),
                 ),
@@ -663,6 +663,8 @@ fn history_row(
         .child(facts)
         .child(
             div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .text_size(px(fs::META))
                 .text_color(ink.faint)
                 .child(short_stamp(&entry.created_at)),
@@ -849,7 +851,7 @@ fn detail(
         let facts = format!(
             "{} · {} · {}",
             facts_line(e),
-            i18n::source_language_short(&e.language, lang),
+            language_badge(&e.language, lang),
             e.created_at
         );
         let body = body
@@ -1170,12 +1172,7 @@ fn run_details(
     .filter(|s| !s.is_empty())
     .collect::<Vec<_>>()
     .join(" · ");
-    let ms = e
-        .stages
-        .iter()
-        .map(|(_, ms)| *ms)
-        .sum::<u64>()
-        .max((e.process_sec * 1000.).round() as u64);
+    let ms = entry_total_ms(e);
     let peak = e.stages.iter().map(|(_, ms)| *ms).max().unwrap_or(0).max(1);
     let total = div()
         .flex()
@@ -1429,6 +1426,27 @@ fn facts_line(entry: &HistoryEntry) -> String {
     parts.join(" · ")
 }
 
+/// 历史行与详情面板共用的总耗时：阶段之和与 process_sec 都四舍五入到毫秒。
+fn entry_total_ms(entry: &HistoryEntry) -> u64 {
+    entry
+        .stages
+        .iter()
+        .map(|(_, ms)| *ms)
+        .sum::<u64>()
+        .max((entry.process_sec * 1000.0).round() as u64)
+}
+
+/// 历史页的语言徽标：同一界面语言下统一用大写语言代码（自动检测仍走本地化标签），
+/// 不再出现 zh 界面下「中文 / EN」混排。
+fn language_badge(id: &str, lang: oneasr_core::i18n::UiLang) -> String {
+    if oneasr_core::lang::is_auto_language(id) {
+        return i18n::source_language_short(id, lang);
+    }
+    oneasr_core::lang::source_language_by_id(id)
+        .map(|language| language.id.to_uppercase())
+        .unwrap_or_else(|| id.to_uppercase())
+}
+
 fn chip(text: String, ink: &Ink) -> Div {
     div()
         .text_size(px(fs::META))
@@ -1518,6 +1536,7 @@ pub(crate) fn export_popover(
     Some((
         anchor,
         Popover::new("history-export-popover")
+            .anchor(Anchor::TopRight)
             .open(effective_open)
             .on_open_change(move |open, window, cx| on_open(open, window, cx))
             .trigger(
@@ -1530,7 +1549,7 @@ pub(crate) fn export_popover(
             .content(move |_, _, cx| {
                 let ink = ink(cx);
                 // 格式两列排：一列清单又高又窄，浮层显得空。
-                let mut grid = div().grid().grid_cols(2).gap(px(space::S1));
+                let mut grid = div().grid().grid_cols(2).gap(px(space::S2));
                 for (format, checked, handler) in &items {
                     let name = format.to_ascii_uppercase();
                     let handler = handler.clone();
@@ -1674,7 +1693,9 @@ fn short_stamp(stamp: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Line, RowTone, build_lines, row_tone, short_stamp};
+    use super::{
+        Line, RowTone, build_lines, entry_total_ms, language_badge, row_tone, short_stamp,
+    };
     use crate::history::HistoryEntry;
     use std::path::PathBuf;
 
@@ -1702,6 +1723,32 @@ mod tests {
             size_bytes: 512,
             stages: Vec::new(),
         }
+    }
+
+    #[test]
+    fn language_badge_is_consistent_in_each_locale() {
+        use oneasr_core::i18n::UiLang;
+        for lang in [UiLang::Zh, UiLang::En] {
+            assert_eq!(language_badge("zh", lang), "ZH");
+            assert_eq!(language_badge("en", lang), "EN");
+            assert_eq!(language_badge("yue", lang), "YUE");
+            assert!(
+                language_badge("zh", lang) != language_badge("en", lang),
+                "中英文不能一个像中文名一个大写代码：{lang:?}"
+            );
+        }
+        assert_eq!(language_badge("unknown-x", UiLang::Zh), "UNKNOWN-X");
+    }
+
+    #[test]
+    fn history_row_and_detail_round_process_time_the_same_way() {
+        let mut e = entry("round", "2026-11-25");
+        e.process_sec = 1.6;
+        assert_eq!(entry_total_ms(&e), 1600);
+        e.process_sec = 0.0006;
+        assert_eq!(entry_total_ms(&e), 1, "不足 1ms 要四舍五入，不能截断成 0");
+        e.stages = vec![("asr".into(), 250)];
+        assert_eq!(entry_total_ms(&e), 250);
     }
 
     #[test]

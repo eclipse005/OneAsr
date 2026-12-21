@@ -295,7 +295,13 @@ pub fn record_success(
 }
 
 pub fn delete(entry: &HistoryEntry) -> Result<(), String> {
-    std::fs::remove_dir_all(&entry.dir).map_err(|e| format!("history delete: {e}"))
+    match std::fs::remove_dir_all(&entry.dir) {
+        Ok(()) => Ok(()),
+        // 目录本来就不在了（被外部清掉、旧记录等）：这一条已经不在磁盘上，
+        // 视作删除成功，行才能从列表里清掉，不会变成删不掉的幽灵行。
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("history delete: {e}")),
+    }
 }
 
 pub fn available_formats(entries: &[&HistoryEntry]) -> BTreeSet<String> {
@@ -321,10 +327,11 @@ pub fn available_formats(entries: &[&HistoryEntry]) -> BTreeSet<String> {
     out
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExportReport {
     pub written: usize,
     pub skipped: usize,
+    pub errors: Vec<String>,
 }
 
 pub fn export(
@@ -344,7 +351,10 @@ pub fn export(
                         report.written += 1;
                     }
                 }
-                Err(_) => report.skipped += formats.len(),
+                Err(err) => {
+                    report.skipped += formats.len();
+                    report.errors.push(err);
+                }
             }
             continue;
         }
@@ -437,15 +447,10 @@ fn render_formats(
 }
 
 fn derived_text(entry: &HistoryEntry) -> Option<String> {
-    let srt = entry.dir.join(format!("{}.srt", entry.stem));
-    if let Ok(raw) = std::fs::read_to_string(&srt) {
-        return Some(text_from_srt(&raw));
-    }
-    let ass = entry.dir.join(format!("{}.ass", entry.stem));
-    if let Ok(raw) = std::fs::read_to_string(&ass) {
-        return Some(text_from_ass(&raw));
-    }
-    None
+    ["srt", "vtt", "ass"].into_iter().find_map(|ext| {
+        let raw = std::fs::read(entry.dir.join(format!("{}.{ext}", entry.stem))).ok()?;
+        Some(subtitle_text(&raw, ext))
+    })
 }
 
 #[derive(Debug)]
@@ -456,11 +461,12 @@ pub struct HistoryPreview {
 }
 
 pub fn can_open_in_editor(entry: &HistoryEntry) -> bool {
-    entry.has_timeline
-        || ["srt", "vtt", "ass"].iter().any(|ext| {
-            entry.formats.iter().any(|f| f.eq_ignore_ascii_case(ext))
-                || entry.dir.join(format!("{}.{ext}", entry.stem)).is_file()
-        })
+    if entry.has_timeline {
+        return true;
+    }
+    ["srt", "vtt", "ass"]
+        .iter()
+        .any(|ext| entry.dir.join(format!("{}.{ext}", entry.stem)).is_file())
 }
 
 fn subtitle_text(bytes: &[u8], ext: &str) -> String {
@@ -742,14 +748,115 @@ mod tests {
         std::fs::write(dir.join("run.txt"), "copy").unwrap();
         assert_eq!(load_preview(&e, 5).unwrap().lines, ["preview"]);
         assert_eq!(read_plain_text(&e).as_deref(), Some("copy"));
-        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
         assert!(load_preview(&e, 5).is_none());
         assert!(read_plain_text(&e).is_none());
         e.formats.push("vtt".into());
-        assert!(can_open_in_editor(&e));
+        assert!(
+            !can_open_in_editor(&e),
+            "磁盘上文件已不在，光格式清单写着 vtt 不算可编辑"
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("run.vtt"),
+            "WEBVTT\n\n00:00.000 --> 00:01.000\nrestored",
+        )
+        .unwrap();
+        assert!(can_open_in_editor(&e), "文件回到磁盘后应恢复可编辑");
         e.formats.clear();
         e.has_timeline = true;
         assert!(can_open_in_editor(&e));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn vtt_only_entry_exports_txt_without_skipping() {
+        let root = temp_dir("vtt-txt");
+        let dir = root.join("entry");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("run.vtt"),
+            "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n你好世界\n",
+        )
+        .unwrap();
+        let entry = entry_from_meta(
+            &json!({
+                "created_at": "2026-11-25 12:00:00",
+                "day": "2026-11-25",
+                "name": "run.mp4",
+                "source": "",
+                "stem": "run",
+                "language": "zh",
+                "formats": ["vtt"],
+                "has_timeline": false
+            }),
+            &dir,
+        )
+        .unwrap();
+        assert!(
+            available_formats(&[&entry]).contains("txt"),
+            "只有 VTT 的记录也承诺能导出 TXT"
+        );
+        let dest = root.join("dest");
+        let formats = BTreeSet::from(["txt".to_string()]);
+        let report = export(std::slice::from_ref(&entry), &formats, &dest).unwrap();
+        assert_eq!(report.written, 1);
+        assert_eq!(report.skipped, 0);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(
+            std::fs::read_to_string(dest.join("run.txt"))
+                .unwrap()
+                .trim_end(),
+            "你好世界"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_treats_a_missing_directory_as_already_removed() {
+        let root = temp_dir("missing-delete");
+        let entry = entry_from_meta(
+            &json!({
+                "created_at": "2026-11-25 12:00:00",
+                "day": "2026-11-25",
+                "name": "gone.mp4",
+                "source": "",
+                "stem": "gone",
+                "language": "zh",
+                "formats": ["srt"]
+            }),
+            &root.join("missing-dir"),
+        )
+        .unwrap();
+        assert!(delete(&entry).is_ok(), "目录已不存在时应视作已删除");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn timeline_render_failures_keep_their_reason() {
+        let root = temp_dir("render-fail");
+        let dir = root.join("entry");
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = entry_from_meta(
+            &json!({
+                "created_at": "2026-11-25 12:00:00",
+                "day": "2026-11-25",
+                "name": "broken.mp4",
+                "source": "",
+                "stem": "broken",
+                "language": "zh",
+                "formats": ["srt"],
+                "has_timeline": true
+            }),
+            &dir,
+        )
+        .unwrap();
+        let formats = BTreeSet::from(["srt".to_string()]);
+        let report = export(&[entry], &formats, &root.join("dest")).unwrap();
+        assert_eq!(report.written, 0);
+        assert_eq!(report.skipped, 1);
+        assert!(!report.errors.is_empty(), "失败原因必须留下来");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

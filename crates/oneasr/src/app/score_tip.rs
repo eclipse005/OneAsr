@@ -76,7 +76,7 @@ impl OneAsrApp {
     }
 
     /// 鼠标离开了：浮层收起来，没到点的延时也作废。
-    fn score_tip_close(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn score_tip_close(&mut self, cx: &mut Context<Self>) {
         self.score_tip.open = None;
         self.score_tip.at = None;
         if self.score_tip.shown.take().is_some() {

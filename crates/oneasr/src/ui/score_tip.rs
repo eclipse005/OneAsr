@@ -20,9 +20,9 @@ const MAX_W: f32 = 280.0;
 
 /// 翻边判断用的高度上限。
 ///
-/// 明细最多折成两行（中文一行、英文一行），两行时真实高度比这个数大——
+/// 明细最多折成两行（中文一行、英文一行），加上内边距与行高约 48px；
 /// 宁可早翻（浮层往上长），也不要出窗口下沿。
-const MAX_H: f32 = 30.0;
+const MAX_H: f32 = 48.0;
 
 /// 浮层摆在光标的哪一侧。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +170,13 @@ mod tests {
         assert_eq!(
             tip_side(gpui_kit::point(px(980.0), px(400.0)), viewport),
             TipSide::BottomLeft
+        );
+
+        // 两行明细靠近底边：旧上限 30px 会误判为放得下，实际会裁到下沿。
+        assert_eq!(
+            tip_side(gpui_kit::point(px(400.0), px(745.0)), viewport),
+            TipSide::TopRight,
+            "两行高的浮层在 800 高窗口的 745 处必须往上翻"
         );
 
         // 靠下：翻到上面。
