@@ -413,6 +413,110 @@ fn engine_popover_lists_unready_selects_without_closing_and_switches_timing(
 }
 
 #[gpui_kit::test]
+fn nav_enter_activates_once(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = crate::ui::Screen::Queue;
+            cx.notify();
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-stats", cx);
+    })
+    .expect("click stats nav");
+    cx.update(|cx| {
+        app.update(cx, |app, _| {
+            app.screen = crate::ui::Screen::Queue;
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("nav-stats").focused(),
+            Some(true),
+            "导航项必须能拿到键盘焦点"
+        );
+        crate::app::activation_probe::reset();
+        window.press("enter", cx);
+    })
+    .expect("enter on stats nav");
+    cx.update(|cx| {
+        assert_eq!(crate::app::activation_probe::get(), 1, "Enter 只能切一次页");
+        assert_eq!(app.read(cx).screen, crate::ui::Screen::Stats);
+    });
+}
+
+#[gpui_kit::test]
+fn engine_row_enter_selects_once_without_nesting_variant_buttons(cx: &mut TestAppContext) {
+    use gpui_kit::Role;
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::ModelId;
+
+    let app = fresh_app(cx);
+    let cohere = ModelId::CohereTranscribe2B;
+    let qwen = ModelId::Qwen3Asr06B;
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.set_default_model(qwen, cx);
+            app.set_engine_menu("asr", true, cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    let row = format!("engine-row-{}", cohere.as_str());
+    let opt = format!("engine-opt-{}", cohere.as_str());
+    let var = format!("engine-var-{}-0", cohere.as_str());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(opt).role(),
+            None,
+            "外层卡片不能是按钮，规格钮不能套在里面"
+        );
+        assert_eq!(
+            window.find(row.clone()).role(),
+            Some(Role::RadioButton),
+            "名称行是可键盘选中的单选项"
+        );
+        assert_eq!(
+            window.find(var).role(),
+            Some(Role::Button),
+            "规格钮必须是名称行的兄弟按钮"
+        );
+        window.click(row.clone(), cx);
+    })
+    .expect("click cohere row");
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.set_default_model(qwen, cx));
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(row).focused(),
+            Some(true),
+            "名称行必须能保持键盘焦点"
+        );
+        assert!(app.read(cx).engine_menu_open("asr"));
+        crate::app::activation_probe::reset();
+        window.press("enter", cx);
+    })
+    .expect("enter selects the row");
+    cx.update(|cx| {
+        assert_eq!(crate::app::activation_probe::get(), 1, "Enter 只能选中一次");
+        assert_eq!(app.read(cx).settings().selected_asr_id().asr_base(), cohere);
+        assert!(app.read(cx).engine_menu_open("asr"), "选中不许关掉浮层");
+    });
+}
+
+#[gpui_kit::test]
 fn selecting_a_theme_updates_settings_and_active_theme(cx: &mut TestAppContext) {
     use gpui_kit::component::Theme;
 

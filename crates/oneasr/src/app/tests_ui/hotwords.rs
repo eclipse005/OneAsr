@@ -369,3 +369,46 @@ fn hotword_rail_keeps_many_groups_inside_bounds_without_clipping(cx: &mut TestAp
         .expect("measure hotword rail at responsive width");
     }
 }
+
+#[gpui_kit::test]
+fn hotword_group_name_enter_starts_rename_once(cx: &mut TestAppContext) {
+    use crate::ui::Screen;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.add_hotword_group(cx);
+            app.screen = Screen::Hotwords;
+            cx.notify();
+        });
+    });
+    let group = cx.update(|cx| app.read(cx).hotword_current().expect("a current group"));
+    let handle = open_sized_window(cx, &app, 1200.0, 800.0);
+    let id = format!("hotword-group-name-{group}");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let mut found = false;
+        for _ in 0..80 {
+            window.focus_next(cx);
+            window.render_frame(cx);
+            if window.try_find(id.clone()).and_then(|el| el.focused()) == Some(true) {
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "组名必须能被 Tab 到");
+        crate::app::activation_probe::reset();
+        window.press("enter", cx);
+    })
+    .expect("rename the group from the keyboard");
+    cx.update(|cx| {
+        assert_eq!(
+            crate::app::activation_probe::get(),
+            1,
+            "Enter 只能开始一次改名"
+        );
+        assert!(app.read(cx).hotword_rename.is_some(), "Enter 应进入改名");
+    });
+}

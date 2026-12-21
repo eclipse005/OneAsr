@@ -233,6 +233,8 @@ fn history_list(
         // test_support 必须写在 track_focus 前面，观察层才能看见这个句柄。
         .test_support()
         .track_focus(view.focus())
+        // 滚动条按最近的 relative 祖先锚定，否则会跨过工具栏分隔线。
+        .relative()
         .key_context("History")
         .flex_1()
         .min_h_0()

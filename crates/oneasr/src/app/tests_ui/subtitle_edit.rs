@@ -483,6 +483,86 @@ fn subtitle_keyboard_row_space(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn cue_tab_stops_rove_with_selection_and_arrows_still_move(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let app = fresh_app(cx);
+    let dir = pin_data_root();
+    let srt = write_srt(
+        &dir,
+        "漫游焦点.srt",
+        "1\n00:00:00,020 --> 00:00:01,040\n一。\n\n2\n00:00:01,200 --> 00:00:02,500\n二。\n\n3\n00:00:02,600 --> 00:00:03,500\n三。\n",
+    );
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.screen = Screen::SubtitleEdit;
+            app.load_subtitle(SubtitleOpenRequest::External(srt), cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1360.0, 760.0);
+    let tab_stops = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..80 {
+            window.focus_next(cx);
+            window.render_frame(cx);
+            for id in ["cue-0", "cue-1", "cue-2"] {
+                if window.try_find(id).and_then(|el| el.focused()) == Some(true) {
+                    seen.insert(id.to_owned());
+                }
+            }
+        }
+        seen
+    };
+    let seen = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            tab_stops(window, cx)
+        })
+        .expect("walk the initial tab order");
+    assert_eq!(
+        seen,
+        std::collections::BTreeSet::from(["cue-0".to_owned()]),
+        "未改选中时只有第一条进 Tab 序：{seen:?}"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let mut on_row = false;
+        for _ in 0..80 {
+            window.focus_next(cx);
+            window.render_frame(cx);
+            if window.try_find("cue-0").and_then(|el| el.focused()) == Some(true) {
+                on_row = true;
+                break;
+            }
+        }
+        assert!(on_row, "应能把焦点放回第一条");
+        window.press("down", cx);
+        assert_eq!(app.read(cx).subtitle_state().unwrap().selected, Some(1));
+        assert!(
+            app.read(cx).subtitle_focus.is_focused(window),
+            "下键之后焦点回到列表，下一记方向键走列表自己的处理"
+        );
+        window.press("down", cx);
+        assert_eq!(app.read(cx).subtitle_state().unwrap().selected, Some(2));
+    })
+    .expect("move selection from the focused row");
+
+    let seen = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            tab_stops(window, cx)
+        })
+        .expect("walk the tab order after the selection moves");
+    assert_eq!(
+        seen,
+        std::collections::BTreeSet::from(["cue-2".to_owned()]),
+        "选中第三条后只有它进 Tab 序：{seen:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn subtitle_polish_tab_cycle(cx: &mut TestAppContext) {
     use gpui_kit::{Focusable as _, test::TestWindowExt as _};
     let (app, handle) = keyboard_editor(cx, "字段循环.srt");

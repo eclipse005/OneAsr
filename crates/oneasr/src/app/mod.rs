@@ -43,6 +43,33 @@ pub use settings::DirTarget;
 pub(crate) use settings::{SettingsState, UpdateState};
 pub(crate) use stats::{StatsHover, StatsState};
 
+/// 测试里数「一次按键触发了几次动作」。生产构建里函数体是空的。
+#[cfg(test)]
+pub(crate) mod activation_probe {
+    use std::cell::Cell;
+
+    thread_local! {
+        static HITS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn reset() {
+        HITS.set(0);
+    }
+
+    pub(crate) fn hit() {
+        HITS.set(HITS.get().saturating_add(1));
+    }
+
+    pub(crate) fn get() -> u32 {
+        HITS.get()
+    }
+}
+
+pub(crate) fn note_activation() {
+    #[cfg(test)]
+    activation_probe::hit();
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NoticeKind {
     Info,
@@ -1250,6 +1277,8 @@ impl OneAsrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 早退之前计数：已经在这一页时第二次触发也要能被测试看见。
+        note_activation();
         if self.screen == screen {
             return;
         }

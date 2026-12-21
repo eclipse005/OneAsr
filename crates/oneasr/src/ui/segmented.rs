@@ -29,7 +29,7 @@ pub(crate) enum SegIcon {
 
 pub(crate) const SEG_INSET: f32 = 2.0;
 pub(crate) const SEG_BORDER: f32 = 1.0;
-const SEG_INNER_RADIUS: f32 = radius::CONTROL - SEG_INSET - SEG_BORDER;
+const SEG_INNER_RADIUS: f32 = (radius::CONTROL - SEG_INSET - SEG_BORDER).max(2.0);
 
 struct SegThumbState {
     cells: Rc<RefCell<Vec<SegCell>>>,
@@ -216,7 +216,7 @@ pub(crate) fn segmented_with(
                 .role(Role::RadioButton)
                 .aria_label((*label).to_owned())
                 .aria_selected(is_selected)
-                .focus_visible(|s| s.border_color(ink.accent))
+                .focus_visible(|s| s.border_color(ink.accent).bg(ink.accent_soft))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_click(this, ix, cx)))
                 .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                     let step = match ev.keystroke.key.as_str() {
@@ -311,6 +311,13 @@ mod tests {
             SegCell { x: 40.0, w: 64.0 },
             SegCell { x: 104.0, w: 48.0 },
         ]
+    }
+
+    #[test]
+    fn inner_radius_is_the_control_radius_minus_the_inset() {
+        let want = (crate::design::tokens::radius::CONTROL - super::SEG_INSET - super::SEG_BORDER)
+            .max(2.0);
+        assert_eq!(super::SEG_INNER_RADIUS, want);
     }
 
     #[test]

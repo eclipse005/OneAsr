@@ -616,16 +616,24 @@ fn model_card_menu_matches_the_more_menu_and_closes_on_escape(cx: &mut TestAppCo
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         let snapshot = window.find(card);
-        assert_eq!(snapshot.role(), Some(Role::Button), "整张卡是可点的按钮");
+        let lang = oneasr_core::i18n::ui_lang();
+        assert_eq!(
+            snapshot.role(),
+            Some(Role::Group),
+            "整张卡是分组，里面的控件不能再套一层按钮"
+        );
         assert_eq!(
             snapshot.label(),
+            Some(ModelId::Qwen3Asr17B.label(lang)),
+            "分组用模型名"
+        );
+        let title = window.find("models-title-Qwen3-ASR-1.7B-hf");
+        assert_eq!(title.role(), Some(Role::Button), "标题是选择按钮");
+        assert_eq!(
+            title.label(),
             Some(
-                crate::i18n::models_card_action(
-                    oneasr_core::i18n::ui_lang(),
-                    ModelId::Qwen3Asr17B.label(oneasr_core::i18n::ui_lang()),
-                    false,
-                )
-                .as_str()
+                crate::i18n::models_card_action(lang, ModelId::Qwen3Asr17B.label(lang), false)
+                    .as_str()
             ),
             "读屏名字要说清动词与对象"
         );
@@ -705,6 +713,61 @@ fn model_card_menu_matches_the_more_menu_and_closes_on_escape(cx: &mut TestAppCo
         assert_eq!(rows, 1, "同一个命令只出现一次");
     })
     .expect("inspect the more menu");
+}
+
+#[gpui_kit::test]
+fn model_title_enter_selects_once(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::ModelId;
+
+    let app = fresh_app(cx);
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.setup = None;
+            app.open_models(cx);
+            app.set_default_model(ModelId::Qwen3Asr06B, cx);
+        });
+    });
+    let handle = open_sized_window(cx, &app, 1600.0, 900.0);
+    let title = "models-title-Qwen3-ASR-1.7B-hf";
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        crate::app::activation_probe::reset();
+        window.click(title, cx);
+    })
+    .expect("click the model title");
+    cx.update(|cx| {
+        assert_eq!(
+            crate::app::activation_probe::get(),
+            1,
+            "点标题只能选中一次，不能再冒泡到卡身"
+        );
+        assert_eq!(
+            app.read(cx).settings().selected_asr_id().asr_base(),
+            ModelId::Qwen3Asr17B
+        );
+        app.update(cx, |app, cx| {
+            app.set_default_model(ModelId::Qwen3Asr06B, cx)
+        });
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(title).focused(),
+            Some(true),
+            "标题必须能保持键盘焦点"
+        );
+        crate::app::activation_probe::reset();
+        window.press("enter", cx);
+    })
+    .expect("enter on the model title");
+    cx.update(|cx| {
+        assert_eq!(crate::app::activation_probe::get(), 1, "Enter 只能选中一次");
+        assert_eq!(
+            app.read(cx).settings().selected_asr_id().asr_base(),
+            ModelId::Qwen3Asr17B
+        );
+    });
 }
 
 #[gpui_kit::test]

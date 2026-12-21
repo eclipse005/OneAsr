@@ -402,6 +402,15 @@ pub mod L {
     );
     pub const SE_RADIUS: Str = Str::new("圆角", "Corner radius");
     pub const SE_ALIGN: Str = Str::new("对齐", "Alignment");
+    pub const SE_ALIGN_TOP_LEFT: Str = Str::new("左上", "Top left");
+    pub const SE_ALIGN_TOP: Str = Str::new("上中", "Top");
+    pub const SE_ALIGN_TOP_RIGHT: Str = Str::new("右上", "Top right");
+    pub const SE_ALIGN_LEFT: Str = Str::new("左中", "Left");
+    pub const SE_ALIGN_CENTER: Str = Str::new("正中", "Center");
+    pub const SE_ALIGN_RIGHT: Str = Str::new("右中", "Right");
+    pub const SE_ALIGN_BOTTOM_LEFT: Str = Str::new("左下", "Bottom left");
+    pub const SE_ALIGN_BOTTOM: Str = Str::new("下中", "Bottom");
+    pub const SE_ALIGN_BOTTOM_RIGHT: Str = Str::new("右下", "Bottom right");
     pub const SE_SAMPLE: Str = Str::new("样例文字", "Sample text");
     pub const SE_AUDIO_TRACK: Str = Str::new("音频", "Audio");
     pub const SE_WAVE_LOADING: Str = Str::new("正在分析音频…", "Analyzing audio…");
@@ -1963,6 +1972,22 @@ pub fn se_dirty_of(name: &str) -> String {
     }
 }
 
+/// 九宫格一格的短名。界面在渲染边界再 `t()`，单测直接 `.get(lang)`。
+pub fn se_align_str(alignment: oneasr_core::subtitle::styled::AssAlignment) -> Str {
+    use oneasr_core::subtitle::styled::AssAlignment as A;
+    match alignment {
+        A::TopLeft => L::SE_ALIGN_TOP_LEFT,
+        A::TopCenter => L::SE_ALIGN_TOP,
+        A::TopRight => L::SE_ALIGN_TOP_RIGHT,
+        A::MiddleLeft => L::SE_ALIGN_LEFT,
+        A::Center => L::SE_ALIGN_CENTER,
+        A::MiddleRight => L::SE_ALIGN_RIGHT,
+        A::BottomLeft => L::SE_ALIGN_BOTTOM_LEFT,
+        A::BottomCenter => L::SE_ALIGN_BOTTOM,
+        A::BottomRight => L::SE_ALIGN_BOTTOM_RIGHT,
+    }
+}
+
 /// 预设名按稳定的预设 id 查双语表（core 里只有 id 和参数，不带文案）。
 pub fn se_preset_label(id: &str) -> &'static str {
     match id {
@@ -2464,6 +2489,25 @@ mod tests {
         for (lang, want) in [(UiLang::Zh, "1 小时 5 分"), (UiLang::En, "1h 5m")] {
             assert_eq!(duration_hm_in(lang, 1, 5), want, "{lang:?}");
         }
+    }
+
+    #[test]
+    fn alignment_cell_labels_are_bilingual_and_distinct() {
+        use oneasr_core::subtitle::styled::AssAlignment;
+        let mut zh = std::collections::BTreeSet::new();
+        let mut en = std::collections::BTreeSet::new();
+        for alignment in AssAlignment::ALL {
+            let label = se_align_str(alignment);
+            assert!(
+                !label.zh.is_empty() && !label.en.is_empty(),
+                "{alignment:?}"
+            );
+            assert_ne!(label.zh, label.en, "{alignment:?}");
+            assert!(zh.insert(label.zh), "中文重了：{}", label.zh);
+            assert!(en.insert(label.en), "英文重了：{}", label.en);
+        }
+        assert_eq!(zh.len(), 9);
+        assert_eq!(en.len(), 9);
     }
 
     #[test]

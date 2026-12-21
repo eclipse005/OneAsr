@@ -418,6 +418,7 @@ fn asr_family_card(
         app,
         ink,
         tip,
+        window,
         cx,
     )
 }
@@ -437,6 +438,7 @@ fn model_select_card(
     app: &OneAsrApp,
     ink: &Ink,
     tip: &TipHandler,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     let ModelCardSpec {
@@ -447,6 +449,11 @@ fn model_select_card(
         extra,
     } = spec;
     let lang = oneasr_core::i18n::ui_lang();
+    let title_focus = crate::ui::keyed_tab_focus(
+        window,
+        cx,
+        ElementId::Name(format!("models-title-focus-{}", card_id.as_str()).into()),
+    );
     let dir = app.model_home_dir(effective);
     let percent = app.download_percent(effective.as_str());
     let status = oneasr_core::asr::model_dir_status(effective, &dir);
@@ -477,14 +484,9 @@ fn model_select_card(
         // 未下载只靠虚线框 + 状态字表达，底色与已就绪卡统一为 surface。
         .bg(ink.surface)
         .hover(|style| style.bg(ink.hover))
-        .focus_visible(|style| style.border_1().border_color(ink.accent))
-        .role(Role::Button)
-        .aria_label(crate::i18n::models_card_action(
-            lang,
-            effective.label(lang),
-            selected,
-        ))
-        .aria_selected(selected)
+        // 卡身是分组：规格、开关、下载和「…」都是里面的控件，不能再套一层按钮。
+        .role(Role::Group)
+        .aria_label(card_id.label(lang).to_owned())
         .when(!selected, |this| {
             this.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.set_default_model(effective, cx);
@@ -507,9 +509,30 @@ fn model_select_card(
                                     format!("models-title-{}", card_id.as_str()).into(),
                                 ))
                                 .test_support()
+                                .track_focus(&title_focus)
                                 .min_w_0()
                                 .flex_1()
                                 .overflow_hidden()
+                                .rounded(px(radius::CONTROL))
+                                .border_1()
+                                .border_color(gpui_kit::transparent_black())
+                                .role(Role::Button)
+                                .aria_label(crate::i18n::models_card_action(
+                                    lang,
+                                    effective.label(lang),
+                                    selected,
+                                ))
+                                .aria_selected(selected)
+                                .tab_index(0)
+                                .focus_visible(|style| {
+                                    style.border_color(ink.accent).bg(ink.accent_soft)
+                                })
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    if !selected {
+                                        this.set_default_model(effective, cx);
+                                    }
+                                }))
                                 .child(title_with_info(
                                     card_id.label(lang),
                                     effective,

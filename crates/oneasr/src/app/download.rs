@@ -271,6 +271,7 @@ impl OneAsrApp {
     }
 
     pub(crate) fn set_default_model(&mut self, id: ModelId, cx: &mut Context<Self>) {
+        super::note_activation();
         let effects = self.settings.set_default_model(id);
         if id.has_role(ModelKind::Asr)
             && self.settings.current().selected_asr_id() == id

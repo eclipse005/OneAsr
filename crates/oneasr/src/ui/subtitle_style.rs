@@ -207,7 +207,7 @@ pub fn inspector(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrAp
                 .track_scroll(&state.scroll)
                 .overflow_y_scroll()
                 .when(state.video.is_some(), |el| el.child(video_card(app, cx)))
-                .child(style_card(app, cx))
+                .child(style_card(app, window, cx))
                 .child(sample_card(app, cx))
                 .child(output_card(app, has_doc, burn_reason, cx)),
         )
@@ -908,7 +908,7 @@ fn fullscreen_scrubber(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyEleme
         .relative()
         .h(px(22.))
         .mx(px(space::S3))
-        .when(duration_ms > 0, |el| el.cursor_pointer())
+        .when(duration_ms > 0, |el| el.cursor_ew_resize())
         .child(
             canvas(
                 move |b, _, _| bounds.set((b.origin.x.into(), b.size.width.into())),
@@ -1398,7 +1398,7 @@ fn user_preset_rows(
     list.into_any_element()
 }
 
-fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+fn style_card(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let state = app.style_state();
     let style = &state.style;
@@ -1614,7 +1614,7 @@ fn style_card(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
     }
     children.push(divider());
     children.push(field_label(&ink, t(L::SE_ALIGN)));
-    children.push(alignment_grid(app, cx));
+    children.push(alignment_grid(app, window, cx));
     for (kind, label, margin) in [
         (StyleSliderKind::MarginH, L::SE_MARGIN_H, style.margin_h),
         (StyleSliderKind::MarginV, L::SE_MARGIN_V, style.margin_v),
@@ -2073,7 +2073,7 @@ fn toggle_row(
         .into_any_element()
 }
 
-fn alignment_grid(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
+fn alignment_grid(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>) -> AnyElement {
     let ink = ink(cx);
     let current = app.style_state().style.alignment;
     let mut rows = Vec::new();
@@ -2086,11 +2086,20 @@ fn alignment_grid(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
             let selected = alignment == current;
             let h = alignment.horizontal();
             let v = alignment.vertical();
+            let label = t(crate::i18n::se_align_str(alignment)).to_owned();
+            let tip = label.clone();
+            let focus = crate::ui::keyed_tab_focus(
+                window,
+                cx,
+                ElementId::Name(format!("se-align-focus-{}", alignment.code()).into()),
+            );
             let cell = div()
                 .id(ElementId::Name(
                     format!("se-align-{}", alignment.code()).into(),
                 ))
                 .test_support()
+                .track_focus(&focus)
+                .tab_index(0)
                 .w(px(34.0))
                 .h(px(26.0))
                 .p(px(4.0))
@@ -2114,7 +2123,12 @@ fn alignment_grid(app: &OneAsrApp, cx: &mut Context<OneAsrApp>) -> AnyElement {
                     ink.surface
                 })
                 .role(Role::Button)
+                .aria_label(label)
                 .aria_selected(selected)
+                .focus_visible(|style| style.border_color(ink.accent))
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
                 .when(!selected, |el| {
                     el.hover(|s| s.bg(ink.hover).border_color(ink.control))
                 })

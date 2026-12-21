@@ -922,12 +922,27 @@ fn cue_row(
     }
 
     let aria_label = format!("{} · {}", cue.text.replace('\n', " "), t(L::SE_EDIT_TIP));
+    // 只有当前选中行（没有选中时第一条）进 Tab 序。每行都是 Tab 站会把焦点困在列表里。
+    // 句柄按条目下标保留：元素上的 tab_index 建的是测试看不见的隐式句柄。
+    let primary_tab = selected || (state.selected.is_none() && ix == 0);
+    let focus = window
+        .use_keyed_state(
+            ElementId::Name(format!("cue-focus-{ix}").into()),
+            cx,
+            |_, cx| cx.focus_handle(),
+        )
+        .read(cx)
+        .clone()
+        .tab_index(0)
+        .tab_stop(primary_tab);
     row = row
+        .track_focus(&focus)
         .role(Role::Button)
         .aria_label(aria_label)
         .accessibility_id(format!("cue-{ix}"))
         .aria_selected(selected)
         .tab_index(0)
+        .tab_stop(primary_tab)
         .focus_visible(|style| style.border_color(ink.accent))
         .when(!active && !selected, |el| {
             el.hover(|style| style.bg(ink.hover))
@@ -938,6 +953,23 @@ fn cue_row(
                 "delete" => {
                     this.select_subtitle_cue(ix, cx);
                     this.subtitle_delete_cue(cx);
+                }
+                // 行自己拿到焦点时，上下键仍要换条，然后把焦点交回列表。
+                // 下一记方向键走列表的捕获处理，不必每行都停在 Tab 序里。
+                "up" | "down" => {
+                    if ev.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    let delta = if ev.keystroke.key == "down" { 1 } else { -1 };
+                    this.move_subtitle_selection(delta, cx);
+                    if let Some(ms) = this.subtitle_state().and_then(|s| {
+                        s.selected
+                            .and_then(|index| s.doc.get(index))
+                            .map(|cue| cue.start_ms)
+                    }) {
+                        this.seek_to_ms(ms as i64, window, cx);
+                    }
+                    this.subtitle_focus.focus(window, cx);
                 }
                 _ => return,
             }

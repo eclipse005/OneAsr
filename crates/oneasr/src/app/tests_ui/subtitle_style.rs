@@ -293,6 +293,67 @@ fn style_inspector_opens_and_preset_applies(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn alignment_cells_accept_keyboard_once(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use oneasr_core::subtitle::styled::AssAlignment;
+
+    let (app, handle) = super::subtitle_edit::keyboard_editor(cx, "对齐键盘.srt");
+    cx.update_window(handle, |_, window, cx| {
+        window.click("se-style-toggle", cx);
+        window.render_frame(cx);
+        let scroll = &app.read(cx).subtitle_style.scroll;
+        let top = window.find("se-inspector-scroll").bounds().origin.y;
+        let target = window.find("se-align-7").bounds().origin.y;
+        let mut offset = scroll.offset();
+        offset.y += top + gpui_kit::px(40.) - target;
+        scroll.set_offset(offset);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("se-align-8").label(),
+            Some(crate::i18n::t(crate::i18n::se_align_str(
+                AssAlignment::TopCenter
+            )))
+        );
+        assert_eq!(
+            window.find("se-align-8").role(),
+            Some(gpui_kit::Role::Button)
+        );
+        window.click("se-align-7", cx);
+    })
+    .expect("focus the top-left cell");
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("se-align-7").focused(),
+            Some(true),
+            "对齐格必须能拿到键盘焦点"
+        );
+        window.focus_next(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("se-align-8").focused(),
+            Some(true),
+            "Tab 应走到下一格"
+        );
+        crate::app::activation_probe::reset();
+        window.press("enter", cx);
+    })
+    .expect("enter on the top-center cell");
+    cx.update(|cx| {
+        assert_eq!(
+            crate::app::activation_probe::get(),
+            1,
+            "Enter 只能改一次对齐"
+        );
+        assert_eq!(
+            app.read(cx).subtitle_style.style.alignment,
+            AssAlignment::TopCenter
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn burn_pick_commits_pending_edit_and_invalid_edit_blocks_it(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
 

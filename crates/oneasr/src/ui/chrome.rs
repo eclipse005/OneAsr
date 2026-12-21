@@ -534,7 +534,7 @@ fn nav_group(
         },
     );
     for screen in screens {
-        rows_col = rows_col.child(nav_item(app, *screen, compact, cx));
+        rows_col = rows_col.child(nav_item(app, *screen, compact, window, cx));
     }
 
     div()
@@ -547,6 +547,7 @@ fn nav_item(
     app: &OneAsrApp,
     screen: Screen,
     compact: bool,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> impl IntoElement {
     let ink = ink(cx);
@@ -567,10 +568,18 @@ fn nav_item(
         screen.nav_label().to_owned()
     };
     let tooltip_label = aria_label.clone();
+    // 只挂 on_click：聚焦的可点击元素在 Enter/Space 松开时会再合成一次点击，
+    // 同时挂 on_key_down 会切两次页。
+    let focus = crate::ui::keyed_tab_focus(
+        window,
+        cx,
+        ElementId::Name(format!("nav-focus-{}", screen.nav_id()).into()),
+    );
 
     let item = div()
         .id(ElementId::Name(format!("nav-{}", screen.nav_id()).into()))
         .test_support()
+        .track_focus(&focus)
         .relative()
         .h(px(size::NAV_ROW))
         .mb(px(2.0))
@@ -589,12 +598,7 @@ fn nav_item(
         .tab_index(0)
         .border(px(NAV_ROW_BORDER))
         .border_color(gpui_kit::transparent_black())
-        .focus_visible(|style| style.bg(ink.accent_soft).border_color(ink.accent))
-        .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
-            if ev.keystroke.key == "enter" || ev.keystroke.key == " " {
-                this.go_screen(screen, window, cx);
-            }
-        }));
+        .focus_visible(|style| style.bg(ink.accent_soft).border_color(ink.accent));
 
     let icon = div()
         .id(ElementId::Name(
@@ -1415,8 +1419,7 @@ fn engine_open_models_row(
         .text_size(px(fs::META))
         .text_color(ink.muted)
         .when(interactive, |el| {
-            el.cursor_pointer()
-                .hover(|style| style.bg(ink.hover).text_color(ink.fg))
+            el.hover(|style| style.bg(ink.hover).text_color(ink.fg))
                 .on_click(move |e, w, cx| (*handler)(e, w, cx))
         })
         .child(t(L::ENGINE_OPEN_MODELS))
@@ -1568,7 +1571,6 @@ fn engine_chip(
     let panel_ink = *ink;
     let open_models_row = open_models.clone();
     let panel_rows = rows.clone();
-    let panel_select = select_handlers.clone();
     let panel_timing = timing_options.clone();
     let panel_timing_handlers = timing_handlers.clone();
     let panel_timing_labels = timing_labels.clone();
@@ -1579,6 +1581,34 @@ fn engine_chip(
         .filter(|row| row.state == EngineRowState::Ready)
         .count();
     let total_count = rows.len();
+    // 浮层 content 闭包里没有窗口，焦点句柄得在这里按模型 id 预先建好。
+    let panel_focus: Vec<EngineRowFocus> = rows
+        .iter()
+        .enumerate()
+        .map(|(ix, row)| {
+            let slug = row.base.as_str();
+            EngineRowFocus {
+                select: crate::ui::keyed_tab_focus(
+                    window,
+                    cx,
+                    ElementId::Name(format!("engine-row-focus-{slug}").into()),
+                ),
+                on_select: select_handlers[ix].clone(),
+                variants: [
+                    crate::ui::keyed_tab_focus(
+                        window,
+                        cx,
+                        ElementId::Name(format!("engine-var-focus-{slug}-0").into()),
+                    ),
+                    crate::ui::keyed_tab_focus(
+                        window,
+                        cx,
+                        ElementId::Name(format!("engine-var-focus-{slug}-1").into()),
+                    ),
+                ],
+            }
+        })
+        .collect();
 
     // 退场：逻辑关后保持挂载淡出（官方 Presence），播完才卸载。
     let sample = motion::presence_sample(
@@ -1652,7 +1682,7 @@ fn engine_chip(
                 .children(panel_rows.iter().enumerate().map(|(ix, row)| {
                     engine_asr_row(
                         row,
-                        &panel_select[ix],
+                        &panel_focus[ix],
                         &panel_variant_handlers[ix],
                         panel_variant_ready[ix],
                         lang,
@@ -1696,21 +1726,31 @@ fn engine_chip(
 /// 勾选槽宽。第二行用同一宽度加上与名称之间的 `S2`，让时间轴落在名称的竖线上。
 const ENGINE_CHECK_SLOT: f32 = 16.0;
 
+/// 一行模型的键盘焦点：名称是选择钮，规格 duo 是它的兄弟，不能包进同一个按钮。
+/// 选择回调跟焦点句柄放在一起，免得 `engine_asr_row` 再多一个参数。
+#[derive(Clone)]
+struct EngineRowFocus {
+    select: FocusHandle,
+    on_select: EngineMenuHandler,
+    variants: [FocusHandle; 2],
+}
+
 /// 浮层模型行，两行一张卡：
 /// 上行（`engine-row`）是勾、简写名、状态徽章；
 /// 下行是时间轴，规格 duo 与它同排但在 `engine-row` 外面。
 /// 点规格因此不会选中整行，也不用靠 stop_propagation 抢时序。
 fn engine_asr_row(
     row: &EngineAsrRow,
-    select_handler: &EngineMenuHandler,
+    focus: &EngineRowFocus,
     variant_handlers: &[EngineMenuHandler],
     variant_ready: [bool; 2],
     lang: oneasr_core::i18n::UiLang,
     interactive: bool,
     ink: &Ink,
 ) -> impl IntoElement {
-    let handler = select_handler.clone();
-    let timing_handler = select_handler.clone();
+    let handler = focus.on_select.clone();
+    let timing_handler = focus.on_select.clone();
+    let select_focus = focus.select.clone();
     let (badge_text, badge_fg) = engine_state_display(row.state, ink);
     let timing_text = match row.timing {
         oneasr_core::settings::AsrTiming::Builtin => t(L::MODELS_BADGE_NATIVE_TIMING).to_owned(),
@@ -1720,6 +1760,8 @@ fn engine_asr_row(
     };
     let variant_labels = crate::ui::models::variant_choices(lang, row.base).0;
     let name = crate::i18n::short_label_in(row.base, lang);
+    let variant_name = name.clone();
+    let select_label = format!("{name} · {badge_text}");
     div()
         .id(ElementId::Name(
             format!("engine-opt-{}", row.base.as_str()).into(),
@@ -1746,8 +1788,17 @@ fn engine_asr_row(
                 .flex()
                 .items_center()
                 .gap(px(space::S2))
+                // 名称行与时间轴行各留 1px 透明边，焦点只改颜色，两行的文字仍对齐。
+                .border_1()
+                .border_color(gpui_kit::transparent_black())
                 .when(interactive, |el| {
-                    el.on_click(move |e, w, cx| (*handler)(e, w, cx))
+                    el.track_focus(&select_focus)
+                        .role(Role::RadioButton)
+                        .aria_label(select_label.clone())
+                        .aria_selected(row.checked)
+                        .tab_index(0)
+                        .focus_visible(|style| style.border_color(ink.accent).bg(ink.accent_soft))
+                        .on_click(move |e, w, cx| (*handler)(e, w, cx))
                 })
                 .child(
                     div()
@@ -1820,6 +1871,8 @@ fn engine_asr_row(
                         .whitespace_nowrap()
                         .text_size(px(fs::META))
                         .text_color(if row.timing_warn { ink.warn } else { ink.faint })
+                        .border_1()
+                        .border_color(gpui_kit::transparent_black())
                         .when(interactive, |el| {
                             el.on_click(move |e, w, cx| (*timing_handler)(e, w, cx))
                         })
@@ -1834,6 +1887,8 @@ fn engine_asr_row(
                             .children((0..2).map(|seg| {
                                 let selected = row.effective.is_variant() == (seg == 1);
                                 let seg_handler = variant_handlers[seg].clone();
+                                let seg_focus = focus.variants[seg].clone();
+                                let seg_label = format!("{variant_name} · {}", variant_labels[seg]);
                                 div()
                                     .id(ElementId::Name(
                                         format!("engine-var-{}-{seg}", row.base.as_str()).into(),
@@ -1864,7 +1919,12 @@ fn engine_asr_row(
                                     .text_size(px(fs::META))
                                     .whitespace_nowrap()
                                     .when(interactive, |el| {
-                                        el.on_click(move |e, w, cx| (*seg_handler)(e, w, cx))
+                                        el.track_focus(&seg_focus)
+                                            .role(Role::Button)
+                                            .aria_label(seg_label)
+                                            .tab_index(0)
+                                            .focus_visible(|style| style.border_color(ink.accent))
+                                            .on_click(move |e, w, cx| (*seg_handler)(e, w, cx))
                                     })
                                     .child(div().size(px(5.0)).rounded_full().bg(
                                         if variant_ready[seg] {

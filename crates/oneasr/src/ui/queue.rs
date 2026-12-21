@@ -54,6 +54,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
     let list = div()
         .id("queue-list-wrap")
         .test_support()
+        // 滚动条按最近的 relative 祖先锚定，否则会跨过工具栏分隔线。
+        .relative()
         .flex_1()
         .min_h_0()
         .w_full()

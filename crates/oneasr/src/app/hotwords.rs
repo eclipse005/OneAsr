@@ -269,6 +269,7 @@ impl OneAsrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        super::note_activation();
         let current = self.hotwords.rename_seed(id);
         let state = cx.new(|cx| {
             let s = gpui_kit::component::input::InputState::new(window, cx);

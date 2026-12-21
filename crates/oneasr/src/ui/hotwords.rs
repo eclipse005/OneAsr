@@ -255,11 +255,16 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                     hotword_word_menu_items(&spec, menu, window, cx)
                 })
                 .child(word_owned.clone())
-                .child(
+                .child({
+                    let delete_label = i18n::hotword_delete(&word_owned);
                     div()
                         .id(ElementId::Name(format!("word-del-{word_owned}").into()))
                         .role(Role::Button)
-                        .aria_label(i18n::hotword_delete(&word_owned))
+                        .aria_label(delete_label.clone())
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(delete_label.clone())
+                                .build(window, cx)
+                        })
                         .accessibility_id(format!("word-{word_owned}"))
                         .size(px(20.0))
                         .flex()
@@ -283,8 +288,8 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
                             Icon::new(IconName::X)
                                 .with_size(Size::Size(px(12.0)))
                                 .text_color(ink.faint),
-                        ),
-                ),
+                        )
+                }),
         );
     }
 
@@ -293,7 +298,7 @@ pub fn render(app: &OneAsrApp, window: &mut Window, cx: &mut Context<OneAsrApp>)
         .flex()
         .items_center()
         .gap(px(space::S2))
-        .child(group_name_editor(app, &group_id, &name, &ink, cx))
+        .child(group_name_editor(app, &group_id, &name, &ink, window, cx))
         .child(
             div()
                 .flex_shrink_0()
@@ -710,6 +715,7 @@ fn group_name_editor(
     group_id: &str,
     name: &str,
     ink: &Ink,
+    window: &mut Window,
     cx: &mut Context<OneAsrApp>,
 ) -> AnyElement {
     if let Some((_, state)) = app.hotword_rename.as_ref().filter(|(id, _)| id == group_id) {
@@ -741,11 +747,17 @@ fn group_name_editor(
     }
     let tip = i18n::hotword_rename_tip(name);
     let id_click = group_id.to_owned();
+    let focus = crate::ui::keyed_tab_focus(
+        window,
+        cx,
+        ElementId::Name(format!("hotword-group-name-focus-{group_id}").into()),
+    );
     div()
         .id(ElementId::Name(
             format!("hotword-group-name-{group_id}").into(),
         ))
         .test_support()
+        .track_focus(&focus)
         .flex_1()
         .min_w_0()
         .px(px(space::S2))
@@ -753,8 +765,12 @@ fn group_name_editor(
         .flex()
         .items_center()
         .rounded(px(radius::CONTROL))
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
         .role(Role::Button)
         .aria_label(tip.clone())
+        .tab_index(0)
+        .focus_visible(|style| style.border_color(ink.accent).bg(ink.accent_soft))
         .tooltip(move |window, cx| {
             gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
         })

@@ -39,6 +39,18 @@ pub(crate) fn progress_percent(pct: u32) -> f32 {
     pct.min(100) as f32
 }
 
+/// 显式焦点句柄。只写元素上的 `tab_index` 时，GPUI 另建一个测试看不见的隐式句柄，
+/// Enter / 空格对不上这个控件。句柄自己声明 `tab_stop`：元素上的 `tab_index`
+/// 不会作用到交给 `track_focus` 的句柄。
+pub(crate) fn keyed_tab_focus(window: &mut Window, cx: &mut App, key: ElementId) -> FocusHandle {
+    window
+        .use_keyed_state(key, cx, |_, cx| {
+            cx.focus_handle().tab_stop(true).tab_index(0)
+        })
+        .read(cx)
+        .clone()
+}
+
 pub(crate) fn enabled_formats_label(s: &oneasr_core::settings::Settings) -> String {
     [
         (s.output_srt, "SRT"),

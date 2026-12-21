@@ -1043,6 +1043,8 @@ impl OneAsrApp {
     }
 
     pub(crate) fn set_style_alignment(&mut self, alignment: AssAlignment, cx: &mut Context<Self>) {
+        // 早退之前计数：对齐没变时第二次触发也要能被测试看见。
+        super::note_activation();
         if !self.mutate_style(|style| style.alignment = alignment) {
             return;
         }

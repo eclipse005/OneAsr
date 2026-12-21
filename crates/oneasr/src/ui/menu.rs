@@ -1,5 +1,6 @@
 //! 菜单由窗口根节点绘制，触发它的虚拟列表行可以随时回收。
 use super::{MenuHandler, btn::OneAsrButton};
+use crate::design::tokens::{radius, size};
 use crate::design::{ink, motion};
 use gpui_kit::base::{A11yDisabledExt, Scrollbar, ScrollbarMode};
 use gpui_kit::{
@@ -9,6 +10,12 @@ use gpui_kit::{
     *,
 };
 use std::{cell::Cell, collections::HashMap, rc::Rc};
+
+/// 菜单行高走控件字段令牌。估算高度必须和行的 `.h` 用同一个值，
+/// 否则短菜单会被算成可滚动。
+const MENU_ROW_H: f32 = size::CONTROL_FIELD;
+/// 面板上下内边距 4+4 加边框 1+1。这是裁切余量，不是滚动条槽。
+const MENU_CHROME_Y: f32 = 10.0;
 
 type CancelHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -196,7 +203,7 @@ impl MenuPane {
                 .left_0()
                 .right_0()
                 .h(h)
-                .rounded(px(5.))
+                .rounded(px(radius::CONTROL))
                 .bg(color)
         })
     }
@@ -213,7 +220,8 @@ impl MenuPane {
         let palette = ink(cx);
         let width = max_size.width;
         let height = max_size.height;
-        let limit = (self.menu.max_height.unwrap_or(height).min(height) - px(10.)).max(px(1.));
+        let limit =
+            (self.menu.max_height.unwrap_or(height).min(height) - px(MENU_CHROME_Y)).max(px(1.));
         let rows = self.rows.clone();
         let scroll = self.scroll.clone();
         let count = self.menu.items.len();
@@ -222,7 +230,13 @@ impl MenuPane {
             .menu
             .items
             .iter()
-            .map(|item| if item.separator { px(9.) } else { px(30.) })
+            .map(|item| {
+                if item.separator {
+                    px(9.)
+                } else {
+                    px(MENU_ROW_H)
+                }
+            })
             .fold(px(0.), |acc, h| acc + h);
         let scrollable = estimated_h > limit;
         self.scrollbar_mounted = active && scrollable;
@@ -230,7 +244,7 @@ impl MenuPane {
             .relative()
             .flex()
             .flex_col()
-            .when(scrollable, |d| d.pr(px(10.)))
+            .when(scrollable, |d| d.pr(px(size::SCROLLBAR_GUTTER)))
             // 用等高裁切层兜住高亮胶囊：弹簧滑向首尾项过冲时不会撑大滚动内容高度，
             // 也不会让未溢出的短菜单闪出滚动条。
             .child(
@@ -256,7 +270,7 @@ impl MenuPane {
                 .flex_none()
                 .flex()
                 .items_center()
-                .h(px(30.))
+                .h(px(MENU_ROW_H))
                 .px(px(8.))
                 .gap(px(8.))
                 .text_size(px(13.))
@@ -327,7 +341,7 @@ impl MenuPane {
             .min_w(self.menu.min_width.max(px(180.)).min(width))
             .max_w(width)
             .p(px(4.))
-            .rounded(px(9.))
+            .rounded(px(radius::CARD))
             .bg(palette.surface)
             .border_1()
             .border_color(palette.border)
@@ -1289,6 +1303,21 @@ mod tests {
             let s = current(w, cx).unwrap();
             assert!(s.root.scrollbar_mounted, "溢出的长菜单必须挂载滚动条");
             assert!(s.root.scroll.max_offset().y > px(0.));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn menu_row_height_follows_the_control_field_token(cx: &mut TestAppContext) {
+        use crate::design::tokens::size;
+
+        let h = fixture(cx);
+        cx.update_window(h.into(), |_, w, cx| w.right_click("row", cx))
+            .unwrap();
+        advance(cx, h, Duration::from_secs(1));
+        cx.update_window(h.into(), |_, w, _| {
+            let row = w.within("popup-menu").find_by_label("first").bounds();
+            assert_eq!(row.size.height, px(size::CONTROL_FIELD));
         })
         .unwrap();
     }
